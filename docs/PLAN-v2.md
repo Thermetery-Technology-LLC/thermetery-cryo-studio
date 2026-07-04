@@ -396,3 +396,53 @@ research]. WebGPU flag spike + TSL-seam doc [O]. Perf/bundle pass + CI budget [S
 
 - `src/engine/types.ts` · `src/engine/cycle/loopModel.ts` · `src/store/appStore.ts` ·
   `src/ui/builder/compile.ts` · `src/store/graphTypes.ts`
+
+---
+
+## North Star & Simulation Roadmap (added 2026-07-04, user decision)
+
+**The moat: conjugate heat transfer of the evaporator/cold-plate region + faithful suction/discharge
+line hydraulics, in an accessible tool.** Full GPU-strategy evaluation: `docs/research/gpu-strategy.md`
+(three-lane decision: browser → WebGPU f32 preview → desktop shell + native f64 compute sidecar).
+Reference hardware: AMD RX 6800M (RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound, so the
+GPU win is 15–30× per CG iteration).
+
+Fidelity ladder (each level ships value; later levels never invalidate earlier ones):
+
+- **E0 — shipped (v1):** 3D solid conduction FDM, uniform manual h, fixed Tsat from the cycle solve.
+- **E1 — correlation-coupled plate (v2.x, CPU f64):** per-channel 1D two-phase march (quality, mass
+  flux, ΔP evolve along each channel; parallel-channel flow split solved for maldistribution) driving
+  LOCAL h(x) via boiling correlations (Gungor-Winterton / Kandlikar), outer-iterated with the 3D
+  conduction field. Outputs that matter at the bench: per-channel exit superheat, dryout-risk flags,
+  channel-by-channel ΔP feeding the suction-line state. This is most of the engineering value of
+  "CHT" for cold plates and needs no GPU.
+- **E2 — the moat (v3):** coupled 3D-conduction ↔ 1D two-phase flow-network CHT at engineering
+  precision, GPU-accelerated: WebGPU f32 for live interactive preview (drag a heat source, watch the
+  field re-converge), native sidecar (HIP/Vulkan, f64) for truth runs and transient sims (pull-down,
+  load steps). Preview results always visually badged as preview; the engineering number always comes
+  from the f64 path. Suction/discharge line model graduates from lumped ΔP (M1) to distributed
+  segments (ΔP + heat gain per routed segment).
+- **E3 — out of scope:** full 3D two-phase CFD. Research-grade; revisit only via academic
+  collaboration if ever.
+
+Architecture consequences pulled INTO v2 (cheap now, expensive later):
+1. Worker protocol gains a `SolverBackend` discriminator ('wasm-cpu' | 'webgpu-preview' |
+   'native-sidecar') when M5's WebGPU spike lands — solvers swappable without UI changes.
+2. Field solvers stay pure modules with typed-array I/O (already true) — the sidecar implements the
+   same protocol over IPC.
+3. Desktop shell (Electron or Tauri) is promoted from "maybe" to a **planned v2.x deliverable** —
+   same codebase, pinned Chromium, elevated WebGPU limits, `powerPreference: 'high-performance'`,
+   filesystem access for STL/STEP, and the mount point for the sidecar.
+4. Plate data model keeps channel topology (not just wetted faces) so E1's per-channel march has
+   geometry to walk — voxelizer already flood-fills distinct internal voids; preserve void
+   connectivity/labels in PlateSimResult rather than discarding them.
+
+## Licensing & IP posture (added 2026-07-04, user decision)
+
+- Everything is **proprietary / all rights reserved** for now (private repo; LICENSE file states it).
+- The **2D frontend may be open-sourced later**; engine, 3D workshop, and CHT solvers stay closed.
+- Boundary discipline so a future split is a repo split, not surgery: potential-OSS surface is
+  `src/ui/builder/`, `src/ui/results/`, `src/store/graphTypes.ts` + the type-only engine contracts
+  they consume. New code in those directories must not import engine internals beyond
+  `src/engine/types.ts` (types only). Solver knowledge (correlations, numerics, tuning constants)
+  never lives in UI files.
