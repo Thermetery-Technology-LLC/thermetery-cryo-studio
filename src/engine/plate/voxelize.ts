@@ -9,25 +9,30 @@
  *    produce a spurious extra layer).
  *  - Triangles are bucketed into an (nx × ny) XY grid by their XY bounding box
  *    so each column only tests nearby triangles.
- *  - For each (i,j) column, a +z ray is cast through the column CENTER and the
- *    z values of all triangle crossings are collected (triangles that project
- *    to zero XY area — vertical walls — never cross a vertical ray and are
- *    skipped via a denominator threshold). Sorted crossings pair up into
- *    inside intervals; voxels whose center z lies STRICTLY inside an interval
- *    are marked solid.
- *  - Ray-through-edge robustness: for a watertight mesh the crossing count of
- *    a generic vertical ray is even. Rays that pass exactly through a shared
- *    edge/vertex register the SAME geometric crossing once per incident
- *    triangle (e.g. the diagonal edge of a triangulated rectangle yields two
- *    crossings at identical z, turning a real interval into a zero-width one).
- *    So crossings are first sorted and DEDUPLICATED with a tolerance of
- *    1e-6·dx — coincident hits collapse to a single crossing. If the count is
- *    still odd after dedup (edge graze / vertex hit), the column center is
- *    re-cast with a small jitter (1e-7·dx first, then a few progressively
- *    larger offsets, in x and y with incommensurate factors to escape diagonal
- *    edges). If every attempt stays odd (genuinely non-watertight mesh) the
- *    last unpaired crossing is dropped and a MESH_PARITY warning is emitted
- *    once.
+ *  - For each (i,j) column, a +z ray is cast through the column CENTER and
+ *    every triangle crossing is collected as a SIGNED event: entering the
+ *    solid (triangle normal pointing down — negative projected XY area) or
+ *    exiting it (normal pointing up). Triangles that project to zero XY area —
+ *    vertical walls — never cross a vertical ray and are skipped via a
+ *    denominator threshold. Crossings are sorted by z and accumulated as a
+ *    winding depth (+1 enter, −1 exit); voxels whose center z lies STRICTLY
+ *    inside a depth > 0 interval are marked solid. Signed winding makes
+ *    multi-body meshes (two watertight bodies stacked face-to-face or
+ *    overlapping, as in CAD assembly exports) voxelize as their union:
+ *    coincident exit/enter pairs at a mating plane cancel through the depth
+ *    instead of breaking parity.
+ *  - Ray-through-edge robustness: a ray that passes exactly through a shared
+ *    edge/vertex of two coplanar-adjacent triangles of the SAME surface
+ *    registers the same geometric crossing once per incident triangle (e.g.
+ *    the diagonal edge of a triangulated rectangle). SAME-orientation
+ *    crossings closer than 1e-6·dx therefore collapse to a single crossing;
+ *    opposite-orientation crossings are always kept (mating faces of separate
+ *    bodies cancel via the winding depth). If the crossings are still
+ *    unbalanced (edge graze / vertex hit), the column center is re-cast with a
+ *    small jitter (1e-7·dx first, then a few progressively larger offsets, in
+ *    x and y with incommensurate factors to escape diagonal edges). If every
+ *    attempt stays unbalanced (genuinely non-watertight mesh) the unmatched
+ *    crossings are dropped and a MESH_PARITY warning is emitted once.
  */
 import type { HeatSourceRect, SimWarning, TriangleMesh, VoxelGridInfo, WettedMode } from '../types';
 import { meshBounds } from './stl';
@@ -120,9 +125,18 @@ export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome
   const xyScale = Math.max(max[0] - min[0], max[1] - min[1], dx);
   const denomEps = 1e-14 * xyScale * xyScale;
 
-  /** Collect z crossings of the +z ray through (px,py) against bucket triangles. */
-  const castColumn = (px: number, py: number, tris: number[], out: number[]): void => {
-    out.length = 0;
+  /**
+   * Collect SIGNED z crossings of the +z ray through (px,py) against bucket
+   * triangles into crossZ/crossS. `denom` is the z-component of the triangle
+   * normal (twice the signed projected area), so its sign tells whether the
+   * ray enters the solid (downward-facing triangle, denom < 0 → +1) or exits
+   * it (upward-facing, denom > 0 → −1).
+   */
+  const crossZ: number[] = [];
+  const crossS: number[] = [];
+  const castColumn = (px: number, py: number, tris: number[]): void => {
+    crossZ.length = 0;
+    crossS.length = 0;
     for (const t of tris) {
       const b = t * 9;
       const x1 = positions[b];
@@ -140,7 +154,8 @@ export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome
       const wb = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / denom;
       const wc = 1 - wa - wb;
       if (wa >= 0 && wb >= 0 && wc >= 0) {
-        out.push(wa * z1 + wb * z2 + wc * z3);
+        crossZ.push(wa * z1 + wb * z2 + wc * z3);
+        crossS.push(denom < 0 ? 1 : -1);
       }
     }
   };
@@ -148,17 +163,70 @@ export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome
   const solid = new Uint8Array(total);
   let solidCount = 0;
   let parityColumns = 0;
-  const crossings: number[] = [];
   const nxny = nx * ny;
   const zEps = 1e-6 * dx;
 
-  /** Collapse crossings closer than zEps (same edge/vertex hit by several triangles). */
-  const dedupe = (arr: number[]): void => {
-    let w = 0;
-    for (let r = 0; r < arr.length; r++) {
-      if (w === 0 || arr[r] - arr[w - 1] > zEps) arr[w++] = arr[r];
+  // Crossing order (indices into crossZ/crossS): ascending z; at exactly equal
+  // z process entering crossings first so a mating-plane exit/enter pair keeps
+  // one continuous inside interval.
+  const order: number[] = [];
+  const byZThenEnterFirst = (a: number, b: number): number =>
+    crossZ[a] - crossZ[b] || crossS[b] - crossS[a];
+
+  /** Inside intervals [z0,z1] as flat pairs, rebuilt per cast. */
+  const ivals: number[] = [];
+
+  /**
+   * Build the inside intervals of the current cast via winding depth
+   * (increment on entering, decrement on exiting; inside where depth > 0).
+   * SAME-orientation crossings closer than zEps collapse to one — a ray
+   * through the shared edge/vertex of coplanar-adjacent triangles of one
+   * surface registers the same geometric crossing once per triangle. Opposite
+   * orientations are kept: coincident exit/enter pairs from mating faces of a
+   * multi-body mesh cancel through the depth (the interval is stitched back
+   * together when it would restart within zEps of where it ended).
+   * Returns false when the column is degenerate — an exit with depth already
+   * 0, or unmatched enters at the end — so the caller re-casts with jitter;
+   * the (best-effort) intervals ignore such unmatched crossings.
+   */
+  const buildIntervals = (): boolean => {
+    ivals.length = 0;
+    const n = crossZ.length;
+    order.length = n;
+    for (let m = 0; m < n; m++) order[m] = m;
+    order.sort(byZThenEnterFirst);
+    let balanced = true;
+    let depth = 0;
+    let start = 0;
+    let keptZ = Number.NEGATIVE_INFINITY;
+    let keptS = 0;
+    for (let m = 0; m < n; m++) {
+      const z = crossZ[order[m]];
+      const s = crossS[order[m]];
+      if (s === keptS && z - keptZ <= zEps) continue; // shared-edge double hit
+      keptZ = z;
+      keptS = s;
+      if (s > 0) {
+        if (depth === 0) {
+          if (ivals.length > 0 && z - ivals[ivals.length - 1] <= zEps) {
+            // Re-entering right where the previous interval ended (mating
+            // plane between two bodies): continue that interval instead.
+            start = ivals[ivals.length - 2];
+            ivals.length -= 2;
+          } else {
+            start = z;
+          }
+        }
+        depth++;
+      } else if (depth > 0) {
+        depth--;
+        if (depth === 0) ivals.push(start, z);
+      } else {
+        balanced = false; // exit with no matching enter — dropped
+      }
     }
-    arr.length = w;
+    if (depth !== 0) balanced = false; // unmatched enter(s) — interval dropped
+    return balanced;
   };
 
   for (let j = 0; j < ny; j++) {
@@ -167,24 +235,19 @@ export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome
       if (!tris) continue;
       const cx = ox + (i + 0.5) * dx;
       const cy = oy + (j + 0.5) * dx;
-      let even = false;
+      let balanced = false;
       for (const jit of JITTERS) {
-        castColumn(cx + jit * dx, cy + jit * JITTER_Y_FACTOR * dx, tris, crossings);
-        crossings.sort((a, b) => a - b);
-        dedupe(crossings);
-        if (crossings.length % 2 === 0) {
-          even = true;
+        castColumn(cx + jit * dx, cy + jit * JITTER_Y_FACTOR * dx, tris);
+        if (buildIntervals()) {
+          balanced = true;
           break;
         }
       }
-      if (!even) {
-        // Non-watertight mesh: drop the unpaired last crossing.
-        parityColumns++;
-        crossings.pop();
-      }
-      for (let m = 0; m + 1 < crossings.length; m += 2) {
-        const z0 = crossings[m];
-        const z1 = crossings[m + 1];
+      // Non-watertight mesh: keep the last cast's best-effort intervals.
+      if (!balanced) parityColumns++;
+      for (let m = 0; m + 1 < ivals.length; m += 2) {
+        const z0 = ivals[m];
+        const z1 = ivals[m + 1];
         // voxel centers STRICTLY inside (z0, z1)
         let kLo = Math.floor((z0 - oz) / dx - 0.5) + 1;
         let kHi = Math.ceil((z1 - oz) / dx - 0.5) - 1;
@@ -206,8 +269,8 @@ export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome
       code: 'MESH_PARITY',
       severity: 'warning',
       message:
-        `${parityColumns} voxel column(s) had an odd ray-crossing count even after jittering; ` +
-        `the mesh may not be watertight. The unpaired crossing was dropped in those columns.`,
+        `${parityColumns} voxel column(s) had unbalanced enter/exit ray crossings even after ` +
+        `jittering; the mesh may not be watertight. Unmatched crossings were dropped in those columns.`,
     });
   }
   if (solidCount > MAX_SOLID_CELLS) {

@@ -49,6 +49,12 @@ export interface PlateLabState {
   result: PlateSimResult | null;
   running: boolean;
   progress: { pct: number | null; note: string } | null;
+  /**
+   * meshName recorded in the most recently loaded design file when it differs
+   * from the session's current mesh (geometry itself is not serialized in v1);
+   * surfaced as a re-import hint in the Plate Lab mesh panel. null = no mismatch.
+   */
+  expectedMeshName: string | null;
 }
 
 export interface AppStore {
@@ -76,6 +82,8 @@ export interface AppStore {
   fluids: FluidInfo[];
   initEngine: () => Promise<void>;
   cycleResult: SystemResult | null;
+  /** True when the graph changed after cycleResult was produced — results are stale. */
+  cycleStale: boolean;
   cycleRunning: boolean;
   compileErrors: string[];
   domes: Record<string, SaturationDome>;
@@ -97,6 +105,83 @@ export interface AppStore {
 }
 
 let nodeCounter = 1;
+
+/** Keep the addPart id counter ahead of externally supplied node ids. */
+function advanceNodeCounter(nodes: PartNode[]): void {
+  for (const n of nodes) {
+    const m = /-(\d+)$/.exec(n.id);
+    if (m) nodeCounter = Math.max(nodeCounter, Number(m[1]) + 1);
+  }
+}
+
+const PART_KINDS = Object.keys(PART_LABELS) as PartKind[];
+
+function isPartKind(v: unknown): v is PartKind {
+  return typeof v === 'string' && (PART_KINDS as string[]).includes(v);
+}
+
+/**
+ * Validate + normalize one node from a design file. The kind must be a known
+ * PartKind (otherwise the whole file is rejected, naming the offending node);
+ * data is rebuilt as defaults overlaid with only the known fields that have
+ * the correct primitive type (numbers finite — except mediumFlowCapacity,
+ * which may legitimately be +Infinity for a fixed-T reservoir).
+ */
+function sanitizeNode(raw: unknown, index: number): { node: PartNode } | { error: string } {
+  const n = raw as { id?: unknown; position?: unknown; data?: unknown } | null;
+  if (typeof n !== 'object' || n === null || typeof n.id !== 'string' || n.id === '') {
+    return { error: `Design file node #${index + 1} is malformed (missing string id)` };
+  }
+  const d = n.data as Record<string, unknown> | null;
+  if (typeof d !== 'object' || d === null || !isPartKind(d.kind)) {
+    const kind = typeof d?.kind === 'string' ? `'${d.kind}'` : 'missing';
+    return { error: `Design file node '${n.id}' has an unknown part kind (${kind})` };
+  }
+  const kind = d.kind;
+  const clean = { ...defaultPartData(kind) } as Record<string, unknown>;
+  for (const key of Object.keys(clean)) {
+    const dv = clean[key];
+    const rv = d[key];
+    if (typeof rv !== typeof dv) continue;
+    if (typeof dv === 'number') {
+      const num = rv as number;
+      if (
+        Number.isFinite(num) ||
+        (key === 'mediumFlowCapacity' && num === Number.POSITIVE_INFINITY)
+      ) {
+        clean[key] = num;
+      }
+    } else if (typeof dv === 'boolean' || typeof dv === 'string') {
+      clean[key] = rv;
+    }
+  }
+  const pos = n.position as { x?: unknown; y?: unknown } | null;
+  const x = typeof pos?.x === 'number' && Number.isFinite(pos.x) ? pos.x : 0;
+  const y = typeof pos?.y === 'number' && Number.isFinite(pos.y) ? pos.y : 0;
+  return { node: { id: n.id, type: kind, position: { x, y }, data: clean as PartData } };
+}
+
+function isEdgeLike(e: unknown): e is PartEdge {
+  const r = e as { id?: unknown; source?: unknown; target?: unknown } | null;
+  return (
+    typeof r === 'object' &&
+    r !== null &&
+    typeof r.id === 'string' &&
+    typeof r.source === 'string' &&
+    typeof r.target === 'string'
+  );
+}
+
+/** Plate-section keys that serializeDesign writes (meshName is handled separately). */
+const PLATE_FILE_KEYS = [
+  'material',
+  'hCoolant',
+  'TcoolantMode',
+  'TcoolantManual',
+  'wettedMode',
+  'voxelSize',
+  'load',
+] as const;
 
 function meshBoundsOf(mesh: TriangleMesh): [[number, number, number], [number, number, number]] {
   const p = mesh.positions;
@@ -127,6 +212,7 @@ const defaultPlate: PlateLabState = {
   result: null,
   running: false,
   progress: null,
+  expectedMeshName: null,
 };
 
 export const useAppStore = create<AppStore>((set, get) => ({
@@ -136,8 +222,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
   nodes: [],
   edges: [],
   selectedNodeId: null,
-  onNodesChange: (changes) => set({ nodes: applyNodeChanges(changes, get().nodes) }),
-  onEdgesChange: (changes) => set({ edges: applyEdgeChanges(changes, get().edges) }),
+  onNodesChange: (changes) =>
+    set({
+      nodes: applyNodeChanges(changes, get().nodes),
+      // only removals change the system being solved; position/selection don't
+      ...(changes.some((c) => c.type === 'remove') ? { cycleStale: true } : {}),
+    }),
+  onEdgesChange: (changes) =>
+    set({
+      edges: applyEdgeChanges(changes, get().edges),
+      ...(changes.some((c) => c.type === 'remove') ? { cycleStale: true } : {}),
+    }),
   onConnect: (connection) => {
     const edge: PartEdge = {
       id: `e${connection.source}:${connection.sourceHandle ?? 'out'}-${connection.target}:${connection.targetHandle ?? 'in'}`,
@@ -152,7 +247,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         !(e.source === edge.source && (e.sourceHandle ?? 'out') === (edge.sourceHandle ?? 'out')) &&
         !(e.target === edge.target && (e.targetHandle ?? 'in') === (edge.targetHandle ?? 'in')),
     );
-    set({ edges: [...edges, edge] });
+    set({ edges: [...edges, edge], cycleStale: true });
   },
   addPart: (kind, position) => {
     const id = `${kind}-${nodeCounter++}`;
@@ -162,13 +257,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       position,
       data: defaultPartData(kind),
     };
-    set({ nodes: [...get().nodes, node], selectedNodeId: id });
+    set({ nodes: [...get().nodes, node], selectedNodeId: id, cycleStale: true });
   },
   updateNodeData: (id, patch) =>
     set({
       nodes: get().nodes.map((n) =>
         n.id === id ? { ...n, data: { ...n.data, ...patch } as PartData } : n,
       ),
+      cycleStale: true,
     }),
   setSelectedNode: (id) => set({ selectedNodeId: id }),
   deleteNode: (id) =>
@@ -176,9 +272,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       nodes: get().nodes.filter((n) => n.id !== id),
       edges: get().edges.filter((e) => e.source !== id && e.target !== id),
       selectedNodeId: get().selectedNodeId === id ? null : get().selectedNodeId,
+      cycleStale: true,
     }),
-  clearGraph: () => set({ nodes: [], edges: [], cycleResult: null, compileErrors: [] }),
-  setGraph: (nodes, edges) => set({ nodes, edges, cycleResult: null, compileErrors: [] }),
+  clearGraph: () =>
+    set({ nodes: [], edges: [], cycleResult: null, cycleStale: false, compileErrors: [] }),
+  setGraph: (nodes, edges) => {
+    advanceNodeCounter(nodes); // ids from loaded graphs must not collide with addPart
+    set({ nodes, edges, cycleResult: null, cycleStale: false, compileErrors: [] });
+  },
 
   workerStatus: 'booting',
   workerError: null,
@@ -192,6 +293,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
   cycleResult: null,
+  cycleStale: false,
   cycleRunning: false,
   compileErrors: [],
   domes: {},
@@ -214,7 +316,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           }
         }
       }
-      set({ cycleResult: result, domes, view: 'results' });
+      set({ cycleResult: result, domes, view: 'results', cycleStale: false });
     } catch (err) {
       set({
         cycleResult: {
@@ -227,6 +329,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
           warnings: [],
           error: err instanceof Error ? err.message : String(err),
         },
+        // the error result was produced from the current graph — not stale
+        cycleStale: false,
       });
     } finally {
       set({ cycleRunning: false, workerStatus: 'ready' });
@@ -235,17 +339,22 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   plate: defaultPlate,
   setPlate: (patch) => set({ plate: { ...get().plate, ...patch } }),
-  setPlateMesh: (mesh, name) =>
+  setPlateMesh: (mesh, name) => {
+    const p = get().plate;
     set({
       plate: {
-        ...get().plate,
+        ...p,
         mesh,
         meshName: name,
         meshTriangles: mesh ? mesh.positions.length / 9 : 0,
         meshBounds: mesh ? meshBoundsOf(mesh) : null,
         result: null,
+        // importing the mesh the design file expected resolves the mismatch hint
+        expectedMeshName:
+          name !== null && name === p.expectedMeshName ? null : p.expectedMeshName,
       },
-    }),
+    });
+  },
   runPlate: async () => {
     const s = get();
     const p = s.plate;
@@ -321,28 +430,67 @@ export const useAppStore = create<AppStore>((set, get) => ({
           meshName: s.plate.meshName, // mesh geometry itself is not serialized in v1
         },
       },
-      (_k, v) => (v === Number.POSITIVE_INFINITY ? 'Infinity' : v),
+      // Only mediumFlowCapacity may legitimately be Infinity (fixed-T reservoir);
+      // key-scoping keeps user text that happens to say "Infinity" intact.
+      (k, v: unknown) =>
+        k === 'mediumFlowCapacity' && v === Number.POSITIVE_INFINITY ? 'Infinity' : v,
       2,
     );
   },
   loadDesign: (json) => {
     try {
-      const data = JSON.parse(json, (_k, v) => (v === 'Infinity' ? Number.POSITIVE_INFINITY : v));
+      const data = JSON.parse(json, (k, v: unknown) =>
+        k === 'mediumFlowCapacity' && v === 'Infinity' ? Number.POSITIVE_INFINITY : v,
+      ) as Record<string, unknown>;
       if (data?.app !== 'cryobench' || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
         return { ok: false, error: 'Not a CryoBench design file' };
       }
-      // keep node id counter ahead of loaded ids
-      for (const n of data.nodes as PartNode[]) {
-        const m = /-(\d+)$/.exec(n.id);
-        if (m) nodeCounter = Math.max(nodeCounter, Number(m[1]) + 1);
+      // validate + normalize every node; an unknown kind rejects the whole file
+      const nodes: PartNode[] = [];
+      for (let i = 0; i < data.nodes.length; i++) {
+        const res = sanitizeNode(data.nodes[i], i);
+        if ('error' in res) return { ok: false, error: res.error };
+        nodes.push(res.node);
       }
+      // drop edges that don't reference existing nodes (dangling) silently
+      const ids = new Set(nodes.map((n) => n.id));
+      const edges = (data.edges as unknown[]).filter(
+        (e): e is PartEdge => isEdgeLike(e) && ids.has(e.source) && ids.has(e.target),
+      );
+      // keep node id counter ahead of loaded ids
+      advanceNodeCounter(nodes);
+
+      const plateIn: Record<string, unknown> =
+        data.plate !== null && typeof data.plate === 'object' && !Array.isArray(data.plate)
+          ? (data.plate as Record<string, unknown>)
+          : {};
+      const platePatch: Record<string, unknown> = {};
+      for (const key of PLATE_FILE_KEYS) {
+        if (key in plateIn) platePatch[key] = plateIn[key];
+      }
+      const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
+      const cur = get().plate;
       set({
-        nodes: data.nodes,
-        edges: data.edges,
+        nodes,
+        edges,
         cycleResult: null,
+        cycleStale: false,
         compileErrors: [],
         selectedNodeId: null,
-        plate: { ...get().plate, ...(data.plate ?? {}), mesh: get().plate.mesh, result: null },
+        plate: {
+          ...cur,
+          ...(platePatch as Partial<PlateLabState>),
+          // The mesh is session state (geometry is not serialized): keep name,
+          // triangle count and bounds pinned to the CURRENT mesh so they all
+          // describe the same object; surface the file's meshName as a hint.
+          mesh: cur.mesh,
+          meshName: cur.meshName,
+          meshTriangles: cur.meshTriangles,
+          meshBounds: cur.meshBounds,
+          result: null,
+          expectedMeshName:
+            fileMeshName !== null && fileMeshName !== cur.meshName ? fileMeshName : null,
+        },
       });
       return { ok: true };
     } catch (err) {

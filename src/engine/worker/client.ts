@@ -19,6 +19,8 @@ class WorkerEngineClient implements EngineClient {
   private pending = new Map<number, Pending>();
   private nextId = 1;
   private readyPromise: Promise<FluidInfo[]> | null = null;
+  /** Set when the worker fired onerror — the Worker object is unusable from then on. */
+  private deadReason: string | null = null;
 
   constructor() {
     this.worker = new Worker(new URL('./engine.worker.ts', import.meta.url), {
@@ -40,10 +42,21 @@ class WorkerEngineClient implements EngineClient {
       else if (msg.kind === 'domeResult') p.resolve(msg.dome);
     };
     this.worker.onerror = (ev) => {
-      const err = new Error(`Engine worker crashed: ${ev.message}`);
+      this.deadReason = ev.message || 'unknown error';
+      const err = new Error(`Engine worker crashed: ${this.deadReason}`);
       for (const p of this.pending.values()) p.reject(err);
       this.pending.clear();
     };
+  }
+
+  /** True once the worker crashed; getEngine() then replaces this client. */
+  get isDead(): boolean {
+    return this.deadReason !== null;
+  }
+
+  /** Tear down the underlying Worker (used when a dead client is replaced). */
+  terminate(): void {
+    this.worker.terminate();
   }
 
   private send<T>(
@@ -51,6 +64,12 @@ class WorkerEngineClient implements EngineClient {
     transfer: Transferable[] = [],
     onProgress?: (pct: number | null, note: string) => void,
   ): Promise<T> {
+    if (this.deadReason !== null) {
+      // Posting into a dead worker would hang forever — fail fast instead.
+      return Promise.reject(
+        new Error(`Engine worker crashed — reload or retry. (${this.deadReason})`),
+      );
+    }
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
@@ -60,7 +79,12 @@ class WorkerEngineClient implements EngineClient {
 
   ready(): Promise<FluidInfo[]> {
     if (!this.readyPromise) {
-      this.readyPromise = this.send<FluidInfo[]>({ kind: 'init' });
+      const attempt = this.send<FluidInfo[]>({ kind: 'init' });
+      this.readyPromise = attempt;
+      // A failed boot must not be cached, so a retry can re-attempt init.
+      attempt.catch(() => {
+        if (this.readyPromise === attempt) this.readyPromise = null;
+      });
     }
     return this.readyPromise;
   }
@@ -88,9 +112,14 @@ class WorkerEngineClient implements EngineClient {
   }
 }
 
-let client: EngineClient | null = null;
+let client: WorkerEngineClient | null = null;
 
 export function getEngine(): EngineClient {
+  if (client?.isDead) {
+    // Replace a crashed worker with a fresh one so the app can recover.
+    client.terminate();
+    client = null;
+  }
   if (!client) client = new WorkerEngineClient();
   return client;
 }

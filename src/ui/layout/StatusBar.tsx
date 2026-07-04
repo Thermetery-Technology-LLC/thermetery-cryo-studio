@@ -17,6 +17,7 @@ export default function StatusBar() {
   const workerError = useAppStore((s) => s.workerError);
   const compileErrors = useAppStore((s) => s.compileErrors);
   const cycleResult = useAppStore((s) => s.cycleResult);
+  const cycleStale = useAppStore((s) => s.cycleStale);
   const setView = useAppStore((s) => s.setView);
 
   return (
@@ -50,14 +51,27 @@ export default function StatusBar() {
       )}
 
       {cycleResult?.ok && (
-        <span className="status-kpis">
+        <span
+          className={`status-kpis${cycleStale ? ' stale' : ''}`}
+          title={
+            cycleStale
+              ? 'Design changed since this solve — results are stale; hit Run'
+              : undefined
+          }
+        >
           <span className="status-kpi">
             <span className="status-kpi-label">net capacity</span>
-            <span className="status-kpi-value cold">{fmtQ(cycleResult.netCapacity)}</span>
+            <span className="status-kpi-value cold">
+              {fmtQ(cycleResult.netCapacity)}
+              {cycleStale ? '*' : ''}
+            </span>
           </span>
           <span className="status-kpi">
             <span className="status-kpi-label">system COP</span>
-            <span className="status-kpi-value">{fmtCOP(cycleResult.systemCOP)}</span>
+            <span className="status-kpi-value">
+              {fmtCOP(cycleResult.systemCOP)}
+              {cycleStale ? '*' : ''}
+            </span>
           </span>
         </span>
       )}

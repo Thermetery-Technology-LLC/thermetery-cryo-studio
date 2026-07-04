@@ -369,3 +369,8 @@
 .status-kpi-value.cold {
   color: var(--accent);
 }
+
+/* readouts from a solve the design has drifted away from */
+.status-kpis.stale {
+  opacity: 0.55;
+}

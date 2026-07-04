@@ -123,6 +123,15 @@ function CompileErrorList({ errors }: { errors: string[] }) {
   );
 }
 
+function StaleBanner() {
+  return (
+    <div className="rv-card rv-banner">
+      <strong>Design changed since this solve</strong> — these results are stale; hit{' '}
+      <strong>Run</strong> to refresh them.
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // top-level states
 // ---------------------------------------------------------------------------
@@ -160,9 +169,10 @@ function EmptyState({ compileErrors }: { compileErrors: string[] }) {
   );
 }
 
-function ErrorState({ result }: { result: SystemResult }) {
+function ErrorState({ result, stale }: { result: SystemResult; stale: boolean }) {
   return (
     <div className="results-view">
+      {stale && <StaleBanner />}
       <div className="rv-card rv-card-danger">
         <h3 className="rv-card-title rv-danger-t">Solver failed</h3>
         <p className="rv-error-msg">{result.error ?? 'Unknown solver error'}</p>
@@ -182,16 +192,19 @@ function FullResults({
   result,
   domes,
   compileErrors,
+  stale,
 }: {
   result: SystemResult;
   domes: Record<string, SaturationDome>;
   compileErrors: string[];
+  stale: boolean;
 }) {
   const labels = stageLabels(result);
   const isCascade = result.loops.length === 2;
 
   return (
     <div className="results-view">
+      {stale && <StaleBanner />}
       {compileErrors.length > 0 && (
         <div className="rv-card rv-banner">
           <strong>Current graph doesn’t compile</strong> — showing the last successful run.
@@ -271,10 +284,11 @@ function FullResults({
 
 export default function ResultsView() {
   const result = useAppStore((s) => s.cycleResult);
+  const stale = useAppStore((s) => s.cycleStale);
   const domes = useAppStore((s) => s.domes);
   const compileErrors = useAppStore((s) => s.compileErrors);
 
   if (result === null) return <EmptyState compileErrors={compileErrors} />;
-  if (!result.ok) return <ErrorState result={result} />;
-  return <FullResults result={result} domes={domes} compileErrors={compileErrors} />;
+  if (!result.ok) return <ErrorState result={result} stale={stale} />;
+  return <FullResults result={result} domes={domes} compileErrors={compileErrors} stale={stale} />;
 }

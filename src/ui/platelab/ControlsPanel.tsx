@@ -32,6 +32,7 @@ export default function ControlsPanel() {
   const setPlate = useAppStore((s) => s.setPlate);
   const runPlate = useAppStore((s) => s.runPlate);
   const cycleResult = useAppStore((s) => s.cycleResult);
+  const cycleStale = useAppStore((s) => s.cycleStale);
   const effectiveTcoolant = useAppStore((s) => s.effectiveTcoolant);
 
   const matKind: MatKind =
@@ -125,6 +126,12 @@ export default function ControlsPanel() {
             <p className="hint">
               No cycle result yet — run the cycle in Builder, or the manual value below is used as
               fallback.
+            </p>
+          ) : null}
+          {plate.TcoolantMode === 'fromCycle' && hasCycleTe && cycleStale ? (
+            <p className="hint">
+              Design changed since the last cycle solve — this temperature is stale; re-run the
+              cycle in Builder.
             </p>
           ) : null}
           <label className="radio-item">

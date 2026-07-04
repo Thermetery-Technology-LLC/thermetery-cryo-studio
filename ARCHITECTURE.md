@@ -115,5 +115,7 @@ instance; the main thread never loads WASM. Plate solves report `progress` messa
   never NaN propagation.
 - Reference-value tests for props: e.g. R290 dew T at 101325 Pa ≈ 231.0 K; CO2 P_crit = 7.3773 MPa;
   R134a h(300 K, 1 bar, gas) cross-checked against CoolProp docs.
+- R508B is unavailable in the bundled coolprop-wasm build (plain `R508B` is unknown and `R508B.mix`
+  has a broken critical region), so the props module ships without it — R23/R170/R1150 are the ULT options.
 - The cycle solver test computes expected enthalpies directly via PropsAPI at the solved (Pe, Pc) and
   verifies internal consistency + energy balance, plus sanity ranges for COP (e.g. R134a −10/45 °C, ηis 0.7 ⇒ COP 2.0–3.2).

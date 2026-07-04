@@ -3,6 +3,7 @@
  * Store values are strict SI; every field converts to display units
  * (cm³/rev, rpm, °C, mm) via src/ui/units.ts at this presentation boundary.
  */
+import { useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import type {
   ColdPlateData,
@@ -58,24 +59,46 @@ function NumRow({
   title,
   onCommit,
 }: NumRowProps) {
+  // Buffer the text locally while the field is focused: committing (and
+  // clamping) per keystroke rewrites the input under the cursor, so "0.7"
+  // typed into a min-0.05 field would be clamped at "0" and end up wrong.
+  // draft === null → not editing → render the store-derived value.
+  const [draft, setDraft] = useState<string | null>(null);
   const display = roundTo(toDisplay(value), digits);
+  const storeText = Number.isFinite(display) ? String(display) : '';
+
+  const commit = (raw: string) => {
+    const d = Number.parseFloat(raw);
+    if (!Number.isFinite(d)) return; // empty/partial input: keep the store value
+    const lo = min ?? -Infinity;
+    const hi = max ?? Infinity;
+    onCommit(fromDisplay(Math.min(hi, Math.max(lo, d))));
+  };
+
   return (
     <label className="insp-row" title={title}>
       <span className="insp-label">{label}</span>
       <span className="insp-input">
         <input
           type="number"
-          value={Number.isFinite(display) ? display : ''}
+          value={draft ?? storeText}
           step={step}
           min={min}
           max={max}
           disabled={disabled}
-          onChange={(e) => {
-            const d = e.target.valueAsNumber;
-            if (!Number.isFinite(d)) return;
-            const lo = min ?? -Infinity;
-            const hi = max ?? Infinity;
-            onCommit(fromDisplay(Math.min(hi, Math.max(lo, d))));
+          onFocus={() => setDraft(storeText)}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={(e) => {
+            // untouched focus+blur must not re-commit (it would mark results stale)
+            if (draft !== null && draft !== storeText) commit(e.currentTarget.value);
+            setDraft(null); // re-sync to the (possibly clamped) committed value
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur(); // blur commits
+            } else if (e.key === 'Escape') {
+              setDraft(storeText); // revert the draft
+            }
           }}
         />
         <span className="insp-unit">{unit}</span>

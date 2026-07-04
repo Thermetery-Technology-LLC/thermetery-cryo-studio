@@ -67,14 +67,16 @@ export default function NumberField({
         onFocus={() => setFocused(true)}
         onBlur={(e) => {
           setFocused(false);
-          commit(e.currentTarget.value);
+          // Commit only here (and via Enter → blur): committing per keystroke
+          // clamps partial input like "0.7" at "0" before the user finishes.
+          // Untouched focus+blur doesn't re-commit; the !focused effect above
+          // re-syncs the text afterwards.
+          if (e.currentTarget.value !== fmtNum(value, digits)) commit(e.currentTarget.value);
         }}
-        onChange={(e) => {
-          setText(e.currentTarget.value);
-          commit(e.currentTarget.value);
-        }}
+        onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur();
+          else if (e.key === 'Escape') setText(fmtNum(value, digits)); // revert draft
         }}
       />
       {suffix ? <span className="nf-suffix">{suffix}</span> : null}

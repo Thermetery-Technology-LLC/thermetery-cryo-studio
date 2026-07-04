@@ -2,6 +2,7 @@
  * Tests 2 & 4 — voxelizer correctness and wetted-face enumeration.
  */
 import { describe, expect, it } from 'vitest';
+import type { TriangleMesh } from '../types';
 import { makeBoxMesh } from './sample';
 import {
   classifyVoids,
@@ -15,6 +16,14 @@ function voxelizeOk(mesh: ReturnType<typeof makeBoxMesh>, dx: number) {
   const out = voxelize(mesh, dx);
   if (!out.ok) throw new Error(`voxelize failed: ${out.error}`);
   return out;
+}
+
+/** Concatenate two meshes into one TriangleMesh (multi-body STL export). */
+function concatMeshes(a: TriangleMesh, b: TriangleMesh): TriangleMesh {
+  const positions = new Float32Array(a.positions.length + b.positions.length);
+  positions.set(a.positions, 0);
+  positions.set(b.positions, a.positions.length);
+  return { positions };
 }
 
 describe('voxelize', () => {
@@ -37,6 +46,35 @@ describe('voxelize', () => {
     expect(out.grid.nz).toBe(10);
     expect(out.solidCount).toBe(1000);
     for (let a = 0; a < 3; a++) expect(out.grid.origin[a]).toBeCloseTo(min[a], 6);
+  });
+
+  it('two stacked watertight boxes sharing a face voxelize as their union (1000/1000)', () => {
+    // Two 10×10×5 mm boxes stacked at the z = 5 mm plane — the mating plane
+    // produces coincident exit/enter crossings that must cancel via signed
+    // winding, not get deduplicated away (multi-body CAD assembly export).
+    const mesh = concatMeshes(
+      makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.005]),
+      makeBoxMesh([0, 0, 0.005], [0.01, 0.01, 0.01]),
+    );
+    const out = voxelizeOk(mesh, 1e-3);
+    expect(out.grid.nz).toBe(10);
+    expect(out.solidCount).toBe(1000);
+    for (let i = 0; i < out.grid.solid.length; i++) expect(out.grid.solid[i]).toBe(1);
+    expect(out.warnings).toHaveLength(0);
+  });
+
+  it('two overlapping boxes voxelize as their union with no hole in the overlap', () => {
+    // 10×10 mm footprint, z ∈ [0,6] and [4,10] mm — the winding depth reaches 2
+    // inside the overlap band and every layer must stay solid.
+    const mesh = concatMeshes(
+      makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.006]),
+      makeBoxMesh([0, 0, 0.004], [0.01, 0.01, 0.01]),
+    );
+    const out = voxelizeOk(mesh, 1e-3);
+    expect(out.grid.nz).toBe(10);
+    expect(out.solidCount).toBe(1000);
+    for (let i = 0; i < out.grid.solid.length; i++) expect(out.grid.solid[i]).toBe(1);
+    expect(out.warnings).toHaveLength(0);
   });
 
   it('rejects an oversized grid with a coarser-voxel suggestion', () => {

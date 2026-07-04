@@ -15,6 +15,7 @@ export default function MeshPanel() {
   const meshName = useAppStore((s) => s.plate.meshName);
   const meshTriangles = useAppStore((s) => s.plate.meshTriangles);
   const meshBounds = useAppStore((s) => s.plate.meshBounds);
+  const expectedMeshName = useAppStore((s) => s.plate.expectedMeshName);
   const setPlateMesh = useAppStore((s) => s.setPlateMesh);
 
   const [unit, setUnit] = useState<MeshUnit>('mm');
@@ -115,6 +116,11 @@ export default function MeshPanel() {
       ) : (
         <p className="hint">No mesh loaded. Import an STL (base at z-min carries the heat load).</p>
       )}
+      {expectedMeshName ? (
+        <p className="hint">
+          Design was saved with mesh: “{expectedMeshName}” — re-import it to match the saved setup.
+        </p>
+      ) : null}
     </section>
   );
 }
