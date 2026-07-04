@@ -9,7 +9,9 @@ import { fmt, fmtT, toKJkg } from '../units';
 import {
   computePhDomain,
   domeOutlinePoints,
+  domePressureFloor,
   enthalpyTicks,
+  filterDomeToFloor,
   makePhScale,
   pressureTicksBar,
   svgPath,
@@ -41,13 +43,21 @@ export default function PhDiagram({ loop, dome, otherBand }: PhDiagramProps) {
       p !== undefined && Number.isFinite(p.h) && Number.isFinite(p.P) && p.P > 0,
   );
 
-  const domeOk = dome !== undefined && dome.P.length >= 2;
+  // Clip the dome's low-pressure tail (CoolProp domes reach the EOS limit —
+  // nano-bar for propane — which would flood the log axis with "0" ticks).
+  const relevantPs = [
+    ...pts.map((p) => p.P),
+    ...(otherBand ? [otherBand.Pe, otherBand.Pc] : []),
+  ];
+  const pFloor = domePressureFloor(relevantPs);
+  const clippedDome = dome !== undefined ? filterDomeToFloor(dome, pFloor) : undefined;
+  const domeOk = clippedDome !== undefined && clippedDome.P.length >= 2;
 
   const hSamples: number[] = pts.map((p) => p.h);
   const pSamples: number[] = pts.map((p) => p.P);
   if (domeOk) {
-    hSamples.push(...dome.hLiq, ...dome.hVap);
-    pSamples.push(...dome.P);
+    hSamples.push(...clippedDome.hLiq, ...clippedDome.hVap);
+    pSamples.push(...clippedDome.P);
   }
   if (otherBand) pSamples.push(otherBand.Pe, otherBand.Pc);
 
@@ -57,7 +67,9 @@ export default function PhDiagram({ loop, dome, otherBand }: PhDiagramProps) {
 
   // saturation dome
   const domePx = domeOk
-    ? domeOutlinePoints(dome).map(([h, P]) => [scale.x(h), scale.y(P)] as [number, number])
+    ? domeOutlinePoints(clippedDome).map(
+        ([h, P]) => [scale.x(h), scale.y(P)] as [number, number],
+      )
     : [];
   const domeFillPath = svgPath(domePx, true);
   const domeStrokePath = svgPath(domePx, false);

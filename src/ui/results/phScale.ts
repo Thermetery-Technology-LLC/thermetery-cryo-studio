@@ -201,6 +201,40 @@ export function svgPath(points: Array<[number, number]>, close = false): string 
 }
 
 /**
+ * Pressure floor for plotting a saturation dome. CoolProp domes extend down to
+ * the fluid's EOS limit (nano-bar for propane), which would stretch a log axis
+ * into a wall of "0" ticks. Anchor the floor a fixed factor below the lowest
+ * pressure that matters to the reader (cycle points + cascade band), with an
+ * absolute floor for safety when no cycle exists.
+ */
+export function domePressureFloor(
+  relevantPs: number[],
+  factor = 6,
+  absFloorPa = 2000,
+): number {
+  const ps = relevantPs.filter((v) => isFin(v) && v > 0);
+  if (ps.length === 0) return absFloorPa;
+  return Math.max(Math.min(...ps) / factor, absFloorPa);
+}
+
+/** Dome arrays restricted to samples with P >= floorPa (order preserved). */
+export function filterDomeToFloor(
+  dome: { P: number[]; Tbubble: number[]; Tdew: number[]; hLiq: number[]; hVap: number[] },
+  floorPa: number,
+): { P: number[]; Tbubble: number[]; Tdew: number[]; hLiq: number[]; hVap: number[] } {
+  const keep: number[] = [];
+  for (let i = 0; i < dome.P.length; i++) if (dome.P[i] >= floorPa) keep.push(i);
+  const pick = (a: number[]): number[] => keep.map((i) => a[i]).filter(isFin);
+  return {
+    P: keep.map((i) => dome.P[i]),
+    Tbubble: pick(dome.Tbubble),
+    Tdew: pick(dome.Tdew),
+    hLiq: pick(dome.hLiq),
+    hVap: pick(dome.hVap),
+  };
+}
+
+/**
  * Saturation dome outline as (h, P) pairs: bubble line from low P up to the
  * critical region, then dew line back down — the two branches join at the top.
  */

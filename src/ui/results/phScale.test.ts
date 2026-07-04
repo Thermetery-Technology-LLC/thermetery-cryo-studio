@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   computePhDomain,
   domeOutlinePoints,
+  domePressureFloor,
+  filterDomeToFloor,
   enthalpyTicks,
   FALLBACK_DOMAIN,
   makePhScale,
@@ -231,5 +233,44 @@ describe('domeOutlinePoints', () => {
   it('tolerates mismatched array lengths', () => {
     const pts = domeOutlinePoints({ P: [1e5, 2e5], hLiq: [1, 2, 3], hVap: [9] });
     expect(pts).toHaveLength(2); // min length 1 → 2 points
+  });
+});
+
+describe('domePressureFloor / filterDomeToFloor', () => {
+  const dome = {
+    P: [1e-4, 10, 2000, 5e4, 1.2e5, 8e5, 30e5],
+    Tbubble: [80, 100, 150, 200, 230, 280, 330],
+    Tdew: [80, 100, 150, 200, 231, 281, 331],
+    hLiq: [1e3, 5e3, 2e4, 8e4, 1.2e5, 2.4e5, 4e5],
+    hVap: [4e5, 4.2e5, 4.5e5, 5e5, 5.2e5, 5.6e5, 5.8e5],
+  };
+
+  it('anchors the floor a factor below the lowest relevant pressure', () => {
+    expect(domePressureFloor([1.2e5, 10e5])).toBeCloseTo(1.2e5 / 6, 6);
+  });
+
+  it('falls back to the absolute floor with no cycle pressures', () => {
+    expect(domePressureFloor([])).toBe(2000);
+    expect(domePressureFloor([NaN, -1, 0])).toBe(2000);
+  });
+
+  it('never returns below the absolute floor (nano-bar EOS tails)', () => {
+    expect(domePressureFloor([3000])).toBe(2000);
+  });
+
+  it('filters all dome arrays consistently', () => {
+    const f = filterDomeToFloor(dome, 1.2e5 / 6);
+    expect(f.P).toEqual([5e4, 1.2e5, 8e5, 30e5]);
+    expect(f.hLiq).toEqual([8e4, 1.2e5, 2.4e5, 4e5]);
+    expect(f.hVap).toEqual([5e5, 5.2e5, 5.6e5, 5.8e5]);
+    expect(f.Tdew).toEqual([200, 231, 281, 331]);
+  });
+
+  it('keeps ticks sane after clipping a propane-like dome', () => {
+    const f = filterDomeToFloor(dome, domePressureFloor([1.4e5, 10.3e5]));
+    const d = computePhDomain([...f.hLiq, ...f.hVap], [...f.P, 1.4e5, 10.3e5]);
+    const ticks = pressureTicksBar(d.pMin, d.pMax);
+    expect(ticks[0]).toBeGreaterThanOrEqual(0.2);
+    expect(ticks.length).toBeLessThan(12);
   });
 });
