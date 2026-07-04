@@ -1,9 +1,27 @@
-# CryoBench v2 — Implementation Plan (3D Workshop + Line-Loss Physics)
+# Cryo Studio v2 — Implementation Plan (3D Workshop + Line-Loss Physics)
 
 Authored 2026-07-04. Decisions of record: full 3D builder ships in v2; tube routing **coupled to physics
 from day one**; 2D builder retained (both views project the same graph store); parts DB = schema +
 provenance only (see `docs/legal/parts-data-legality.md`); private GitHub repo + CI in M0.
 Stack rationale in `docs/research/3d-stack-2026.md`.
+
+Updates 2026-07-04 (post-planning):
+- **Renamed CryoBench → Cryo Studio** ("CryoBench" collides with a Princeton project). Repo:
+  `https://github.com/jiacheng-thermetery/thermetery-cryo-studio` (private). User-visible strings and the
+  design-file sentinel renamed (`app: 'cryo-studio'`; legacy `'cryobench'` files still load).
+- **3D part models: generic + CC0 only.** Ship procedural/self-modeled generic lookalikes and, where
+  useful, CC0-licensed HVAC part models (CC0 = public-domain dedication — commercially safe; keep a
+  per-asset provenance file `assets/CREDITS.md` with source URLs anyway). No branded replicas, no CAD-
+  portal downloads (see legality memo §6). This supersedes nothing — it confirms the plan's default.
+- **Mentor pattern, two levels.** (a) Harness level (what the milestones use): Sonnet/Opus workers with
+  the stuck-report protocol, Fable mentor via subagent + SendMessage resume — smoke-tested 2026-07-04.
+  (b) API level, for future in-product/tooling use: Anthropic's **advisor tool** (beta
+  `advisor-tool-2026-03-01`, type `advisor_20260301`) officially supports executor `claude-sonnet-5` +
+  advisor `claude-fable-5` (Fable advisors return `advisor_redacted_result`); 1P API / Claude Platform on
+  AWS only. Ready-to-run smoke script: `scripts/advisor-smoke.sh` (needs ANTHROPIC_API_KEY).
+- **R508B partially usable**: worker discovered `'R508B.MIX'` produces valid low-temperature saturation
+  calls (dew at 1.5 bar = 192.85 K, plausible) even though bare `'R508B'` returns Infinity and the
+  critical region is broken. Future option: re-add R508B in a degraded mode (no dome above ~273 K).
 
 Model-tier delegation (user directive): easier tasks → Sonnet/Opus subagents; contracts, thermo-critical,
 solver internals, cross-module design → Fable; stuck [S]/[O] agents escalate to a Fable mentor after two

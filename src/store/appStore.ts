@@ -416,7 +416,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     return JSON.stringify(
       {
         version: 1,
-        app: 'cryobench',
+        app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,
         plate: {
@@ -442,8 +442,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const data = JSON.parse(json, (k, v: unknown) =>
         k === 'mediumFlowCapacity' && v === 'Infinity' ? Number.POSITIVE_INFINITY : v,
       ) as Record<string, unknown>;
-      if (data?.app !== 'cryobench' || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
-        return { ok: false, error: 'Not a CryoBench design file' };
+      if (data?.app !== 'cryo-studio' && data?.app !== 'cryobench' || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
+        return { ok: false, error: 'Not a Cryo Studio design file' };
       }
       // validate + normalize every node; an unknown kind rejects the whole file
       const nodes: PartNode[] = [];

@@ -39,7 +39,7 @@ function saveDesignFile(json: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `cryobench-${stamp}.cryobench.json`;
+  a.download = `cryo-studio-${stamp}.cryostudio.json`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -120,7 +120,7 @@ export default function TopBar() {
       <div className="brand">
         <SnowflakeIcon />
         <span className="brand-name">
-          <span className="brand-cryo">Cryo</span>Bench
+          <span className="brand-cryo">Cryo</span>Studio
         </span>
         <span className="brand-tag">design it cold, before you braze it</span>
       </div>
@@ -177,14 +177,14 @@ export default function TopBar() {
           )}
         </div>
 
-        <button type="button" className="btn" onClick={handleSave} title="Download the current design as a .cryobench.json file">
+        <button type="button" className="btn" onClick={handleSave} title="Download the current design as a .cryostudio.json file">
           Save
         </button>
         <button
           type="button"
           className="btn"
           onClick={() => fileRef.current?.click()}
-          title="Load a .cryobench.json design file"
+          title="Load a .cryostudio.json design file"
         >
           Load
         </button>

@@ -1,4 +1,4 @@
-# CryoBench — Architecture
+# Cryo Studio (formerly CryoBench) — Architecture
 
 A web-based refrigeration system builder + faithful simulator ("PC Building Simulator for HVAC/phase-change").
 Users assemble vapor-compression systems from parts (manually parameterized), run a steady-state

@@ -276,7 +276,7 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
         }
       } else if (singles.length === 2) {
         fatal.push(
-          'Two independent single-stage loops found — CryoBench simulates one system at a time. Couple them through a cascade HX or remove one loop.',
+          'Two independent single-stage loops found — Cryo Studio simulates one system at a time. Couple them through a cascade HX or remove one loop.',
         );
       } else if (lows.length === 2) {
         fatal.push(
