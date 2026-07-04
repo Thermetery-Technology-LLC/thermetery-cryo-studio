@@ -1,0 +1,487 @@
+/* Builder view: palette | React Flow canvas | inspector */
+
+.builder-view {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr) 264px;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ---------------------------------------------------------------------------
+ * Palette (left)
+ * ------------------------------------------------------------------------- */
+
+.builder-palette {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 10px;
+  overflow-y: auto;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.palette-title,
+.insp-title {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.palette-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  text-align: left;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.palette-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel-2));
+}
+
+.palette-card:active {
+  transform: translateY(1px);
+}
+
+.palette-card__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: calc(var(--radius) - 2px);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--accent);
+}
+
+.palette-card__icon--condenser,
+.insp-kind--condenser {
+  color: var(--hot);
+}
+
+.palette-card__icon--evaporator,
+.palette-card__icon--coldplate,
+.insp-kind--evaporator,
+.insp-kind--coldplate {
+  color: var(--ok);
+}
+
+.palette-card__icon--txv,
+.palette-card__icon--captube,
+.insp-kind--txv,
+.insp-kind--captube {
+  color: var(--muted);
+}
+
+.palette-card__icon--cascadehx,
+.insp-kind--cascadehx {
+  color: #b78cf5;
+}
+
+.palette-card__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.palette-card__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.palette-card__desc {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
+}
+
+.palette-hint {
+  margin-top: auto;
+  padding-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------------
+ * Canvas (center)
+ * ------------------------------------------------------------------------- */
+
+.builder-canvas {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.builder-canvas .react-flow {
+  background: transparent;
+}
+
+.builder-canvas .react-flow__background {
+  color: rgba(126, 163, 201, 0.28);
+}
+
+.builder-canvas .react-flow__edge-path {
+  stroke: color-mix(in srgb, var(--accent) 55%, var(--border));
+  stroke-width: 1.8;
+}
+
+.builder-canvas .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.builder-canvas .react-flow__connection-path {
+  stroke: var(--accent);
+  stroke-dasharray: 5 4;
+}
+
+.builder-canvas .react-flow__controls,
+.builder-canvas .react-flow__minimap {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+
+.builder-canvas .react-flow__controls-button {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+
+.builder-canvas .react-flow__controls-button:hover {
+  background: var(--panel-2);
+}
+
+.builder-canvas .react-flow__controls-button svg {
+  fill: var(--muted);
+}
+
+.builder-canvas .react-flow__minimap-mask {
+  fill: rgba(11, 15, 20, 0.72);
+}
+
+/* --- part nodes --- */
+
+.part-node {
+  min-width: 148px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.part-node.is-selected {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent),
+    0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.part-node__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.part-node__icon {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.part-node--condenser .part-node__icon {
+  color: var(--hot);
+}
+
+.part-node--evaporator .part-node__icon,
+.part-node--coldplate .part-node__icon {
+  color: var(--ok);
+}
+
+.part-node--txv .part-node__icon,
+.part-node--captube .part-node__icon {
+  color: var(--muted);
+}
+
+.part-node--cascadehx .part-node__icon {
+  color: #b78cf5;
+}
+
+.part-node__title {
+  font-weight: 650;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.part-node__body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px 8px;
+}
+
+.fluid-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.fig {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.fig--hot {
+  color: var(--hot);
+}
+
+.fig--linked {
+  color: var(--accent);
+  font-size: 10.5px;
+}
+
+/* --- cascade HX node internals --- */
+
+.part-node__body--hx {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+
+.hx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hx-row--mid {
+  justify-content: center;
+  border-block: 1px dashed color-mix(in srgb, var(--border) 80%, transparent);
+  padding: 2px 0;
+}
+
+.hx-side {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.hx-side--hot,
+.hx-arrow--hot {
+  color: var(--hot);
+}
+
+.hx-side--cold,
+.hx-arrow--cold {
+  color: var(--accent);
+}
+
+/* --- ports (React Flow handles) --- */
+
+.part-node .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--bg);
+}
+
+.react-flow__handle.port--cold {
+  background: var(--accent);
+}
+
+.react-flow__handle.port--hot {
+  background: var(--hot);
+}
+
+/* --- canvas overlays --- */
+
+.canvas-empty-hint {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  pointer-events: none;
+  padding: 24px;
+}
+
+.canvas-empty-hint__loop {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.compile-issues {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  max-height: 34%;
+  overflow-y: auto;
+  padding: 10px 14px;
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  border-radius: var(--radius);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  font-size: 12.5px;
+  z-index: 8;
+}
+
+.compile-issues__title {
+  display: block;
+  font-weight: 650;
+  color: var(--danger);
+  margin-bottom: 4px;
+}
+
+.compile-issues ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text);
+  display: grid;
+  gap: 3px;
+}
+
+/* ---------------------------------------------------------------------------
+ * Inspector (right)
+ * ------------------------------------------------------------------------- */
+
+.builder-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  overflow-y: auto;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+
+.insp-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+
+.insp-kind {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.insp-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.insp-empty {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.insp-fields {
+  display: grid;
+  gap: 7px;
+}
+
+.insp-row {
+  display: grid;
+  grid-template-columns: 1fr 118px;
+  align-items: center;
+  gap: 8px;
+}
+
+.insp-row--check {
+  grid-template-columns: 1fr auto;
+}
+
+.insp-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.insp-input {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.insp-input input[type='number'],
+.insp-input select {
+  width: 100%;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.insp-unit {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 34px;
+}
+
+.insp-note {
+  font-size: 11.5px;
+  color: var(--accent);
+  line-height: 1.4;
+}
+
+.insp-delete {
+  margin-top: 14px;
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+  color: var(--danger);
+}
+
+.insp-delete:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel-2));
+}
+
+/* narrow screens: collapse the sidebars over the canvas is overkill for v1 —
+   just let them shrink */
+@media (max-width: 980px) {
+  .builder-view {
+    grid-template-columns: 176px minmax(0, 1fr) 220px;
+  }
+}

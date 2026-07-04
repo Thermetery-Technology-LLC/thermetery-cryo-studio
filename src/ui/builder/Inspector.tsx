@@ -1,0 +1,414 @@
+/**
+ * Part inspector — right-hand panel editing the selected node's parameters.
+ * Store values are strict SI; every field converts to display units
+ * (cm³/rev, rpm, °C, mm) via src/ui/units.ts at this presentation boundary.
+ */
+import { useAppStore } from '../../store/appStore';
+import type {
+  ColdPlateData,
+  CompressorData,
+  CondenserData,
+  EvaporatorData,
+  PartData,
+  PartNode,
+} from '../../store/graphTypes';
+import { PART_LABELS } from '../../store/graphTypes';
+import { fmtQ, fromC, fromCm3, fromMm, fromRpm, toC, toCm3, toMm, toRpm } from '../units';
+import { partName } from './compile';
+import { PartIcon } from './icons';
+
+// ---------------------------------------------------------------------------
+// Small controlled number field (display units in/out via to/from converters)
+// ---------------------------------------------------------------------------
+
+function roundTo(v: number, digits: number): number {
+  const f = 10 ** digits;
+  return Math.round(v * f) / f;
+}
+
+interface NumRowProps {
+  label: string;
+  unit: string;
+  /** Current SI value. */
+  value: number;
+  /** SI → display. Default identity. */
+  toDisplay?: (si: number) => number;
+  /** Display → SI. Default identity. */
+  fromDisplay?: (d: number) => number;
+  digits?: number;
+  step?: number;
+  min?: number; // display units
+  max?: number; // display units
+  disabled?: boolean;
+  title?: string;
+  onCommit: (si: number) => void;
+}
+
+function NumRow({
+  label,
+  unit,
+  value,
+  toDisplay = (v) => v,
+  fromDisplay = (v) => v,
+  digits = 3,
+  step,
+  min,
+  max,
+  disabled,
+  title,
+  onCommit,
+}: NumRowProps) {
+  const display = roundTo(toDisplay(value), digits);
+  return (
+    <label className="insp-row" title={title}>
+      <span className="insp-label">{label}</span>
+      <span className="insp-input">
+        <input
+          type="number"
+          value={Number.isFinite(display) ? display : ''}
+          step={step}
+          min={min}
+          max={max}
+          disabled={disabled}
+          onChange={(e) => {
+            const d = e.target.valueAsNumber;
+            if (!Number.isFinite(d)) return;
+            const lo = min ?? -Infinity;
+            const hi = max ?? Infinity;
+            onCommit(fromDisplay(Math.min(hi, Math.max(lo, d))));
+          }}
+        />
+        <span className="insp-unit">{unit}</span>
+      </span>
+    </label>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Per-kind editors
+// ---------------------------------------------------------------------------
+
+type Patch = (patch: Partial<PartData>) => void;
+
+function CompressorEditor({ d, patch }: { d: CompressorData; patch: Patch }) {
+  const fluids = useAppStore((s) => s.fluids);
+  const options = fluids.length > 0 ? fluids : [{ name: d.refrigerant, label: d.refrigerant }];
+  return (
+    <>
+      <label className="insp-row">
+        <span className="insp-label">Refrigerant</span>
+        <span className="insp-input">
+          <select value={d.refrigerant} onChange={(e) => patch({ refrigerant: e.target.value })}>
+            {!options.some((f) => f.name === d.refrigerant) && (
+              <option value={d.refrigerant}>{d.refrigerant}</option>
+            )}
+            {options.map((f) => (
+              <option key={f.name} value={f.name}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+        </span>
+      </label>
+      <NumRow
+        label="Displacement"
+        unit="cm³/rev"
+        value={d.displacement}
+        toDisplay={toCm3}
+        fromDisplay={fromCm3}
+        digits={2}
+        step={0.5}
+        min={0.01}
+        onCommit={(v) => patch({ displacement: v })}
+      />
+      <NumRow
+        label="Speed"
+        unit="rpm"
+        value={d.speed}
+        toDisplay={toRpm}
+        fromDisplay={fromRpm}
+        digits={0}
+        step={50}
+        min={1}
+        onCommit={(v) => patch({ speed: v })}
+      />
+      <NumRow
+        label="η volumetric"
+        unit=""
+        value={d.etaVolumetric}
+        digits={2}
+        step={0.01}
+        min={0.05}
+        max={1}
+        onCommit={(v) => patch({ etaVolumetric: v })}
+      />
+      <NumRow
+        label="η-vol slope"
+        unit="/PR"
+        title="Volumetric efficiency lost per unit of pressure ratio above 1"
+        value={d.etaVolSlope}
+        digits={3}
+        step={0.005}
+        min={0}
+        max={0.2}
+        onCommit={(v) => patch({ etaVolSlope: v })}
+      />
+      <NumRow
+        label="η isentropic"
+        unit=""
+        value={d.etaIsentropic}
+        digits={2}
+        step={0.01}
+        min={0.05}
+        max={1}
+        onCommit={(v) => patch({ etaIsentropic: v })}
+      />
+      <NumRow
+        label="Heat loss"
+        unit="frac"
+        title="Fraction of shaft work rejected to ambient instead of entering the gas"
+        value={d.heatLossFraction}
+        digits={2}
+        step={0.01}
+        min={0}
+        max={0.5}
+        onCommit={(v) => patch({ heatLossFraction: v })}
+      />
+    </>
+  );
+}
+
+function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
+  const fixedT = !Number.isFinite(d.mediumFlowCapacity);
+  return (
+    <>
+      <NumRow
+        label="UA"
+        unit="W/K"
+        value={d.UA}
+        digits={1}
+        step={10}
+        min={0.1}
+        onCommit={(v) => patch({ UA: v })}
+      />
+      <NumRow
+        label="Medium inlet"
+        unit="°C"
+        value={d.mediumInletT}
+        toDisplay={toC}
+        fromDisplay={fromC}
+        digits={1}
+        step={1}
+        onCommit={(v) => patch({ mediumInletT: v })}
+      />
+      <label className="insp-row insp-row--check">
+        <span className="insp-label">Fixed-T reservoir</span>
+        <input
+          type="checkbox"
+          checked={fixedT}
+          onChange={(e) =>
+            patch({ mediumFlowCapacity: e.target.checked ? Number.POSITIVE_INFINITY : 500 })
+          }
+        />
+      </label>
+      {!fixedT && (
+        <NumRow
+          label="Medium ṁ·cp"
+          unit="W/K"
+          value={d.mediumFlowCapacity}
+          digits={0}
+          step={50}
+          min={1}
+          onCommit={(v) => patch({ mediumFlowCapacity: v })}
+        />
+      )}
+      <NumRow
+        label="Subcooling"
+        unit="K"
+        value={d.subcooling}
+        digits={1}
+        step={0.5}
+        min={0}
+        onCommit={(v) => patch({ subcooling: v })}
+      />
+    </>
+  );
+}
+
+function EvaporatorEditor({ d, patch }: { d: EvaporatorData; patch: Patch }) {
+  return (
+    <>
+      <NumRow
+        label="UA"
+        unit="W/K"
+        value={d.UA}
+        digits={1}
+        step={10}
+        min={0.1}
+        onCommit={(v) => patch({ UA: v })}
+      />
+      <NumRow
+        label="Medium inlet"
+        unit="°C"
+        value={d.mediumInletT}
+        toDisplay={toC}
+        fromDisplay={fromC}
+        digits={1}
+        step={1}
+        onCommit={(v) => patch({ mediumInletT: v })}
+      />
+      <NumRow
+        label="Medium ṁ·cp"
+        unit="W/K"
+        value={d.mediumFlowCapacity}
+        digits={0}
+        step={50}
+        min={1}
+        onCommit={(v) => patch({ mediumFlowCapacity: v })}
+      />
+    </>
+  );
+}
+
+function ColdPlateEditor({ d, patch }: { d: ColdPlateData; patch: Patch }) {
+  const totalLoad = useAppStore((s) => s.totalLoad);
+  return (
+    <>
+      <label className="insp-row insp-row--check">
+        <span className="insp-label" title="Mirror the Plate Lab load-map total into this part's Q">
+          Link to Plate Lab
+        </span>
+        <input
+          type="checkbox"
+          checked={d.linkedToPlateLab}
+          onChange={(e) => {
+            const linked = e.target.checked;
+            patch(linked ? { linkedToPlateLab: true, Q: totalLoad() } : { linkedToPlateLab: false });
+          }}
+        />
+      </label>
+      <NumRow
+        label="Imposed load"
+        unit="W"
+        value={d.Q}
+        digits={0}
+        step={25}
+        min={1}
+        disabled={d.linkedToPlateLab}
+        title={d.linkedToPlateLab ? 'Driven by the Plate Lab load map' : undefined}
+        onCommit={(v) => patch({ Q: v })}
+      />
+      {d.linkedToPlateLab && (
+        <p className="insp-note">Q follows the Plate Lab load map ({fmtQ(d.Q)}).</p>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function Editor({ node }: { node: PartNode }) {
+  const updateNodeData = useAppStore((s) => s.updateNodeData);
+  const patch: Patch = (p) => updateNodeData(node.id, p);
+  const d = node.data;
+  switch (d.kind) {
+    case 'compressor':
+      return <CompressorEditor d={d} patch={patch} />;
+    case 'condenser':
+      return <CondenserEditor d={d} patch={patch} />;
+    case 'evaporator':
+      return <EvaporatorEditor d={d} patch={patch} />;
+    case 'coldplate':
+      return <ColdPlateEditor d={d} patch={patch} />;
+    case 'txv':
+      return (
+        <NumRow
+          label="Superheat"
+          unit="K"
+          value={d.superheat}
+          digits={1}
+          step={0.5}
+          min={0}
+          onCommit={(v) => patch({ superheat: v })}
+        />
+      );
+    case 'captube':
+      return (
+        <>
+          <NumRow
+            label="Inner ⌀"
+            unit="mm"
+            value={d.diameter}
+            toDisplay={toMm}
+            fromDisplay={fromMm}
+            digits={2}
+            step={0.05}
+            min={0.1}
+            onCommit={(v) => patch({ diameter: v })}
+          />
+          <NumRow
+            label="Length"
+            unit="m"
+            value={d.length}
+            digits={2}
+            step={0.1}
+            min={0.05}
+            onCommit={(v) => patch({ length: v })}
+          />
+        </>
+      );
+    case 'cascadehx':
+      return (
+        <NumRow
+          label="UA"
+          unit="W/K"
+          value={d.UA}
+          digits={1}
+          step={10}
+          min={0.1}
+          onCommit={(v) => patch({ UA: v })}
+        />
+      );
+  }
+}
+
+export default function Inspector() {
+  const selectedNodeId = useAppStore((s) => s.selectedNodeId);
+  const node = useAppStore((s) =>
+    s.selectedNodeId === null ? undefined : s.nodes.find((n) => n.id === s.selectedNodeId),
+  );
+  const deleteNode = useAppStore((s) => s.deleteNode);
+
+  if (selectedNodeId === null || node === undefined) {
+    return (
+      <aside className="builder-inspector">
+        <h3 className="insp-title">Inspector</h3>
+        <p className="insp-empty">
+          Select a part on the canvas to edit its parameters.
+          <br />
+          <br />
+          Drag from a part's right port to another part's left port to plumb the refrigerant
+          line; close the loop back into the compressor suction.
+        </p>
+      </aside>
+    );
+  }
+
+  return (
+    <aside className="builder-inspector">
+      <h3 className="insp-title">
+        <span className={`insp-kind insp-kind--${node.data.kind}`}>
+          <PartIcon kind={node.data.kind} size={16} />
+        </span>
+        {partName(node)}
+      </h3>
+      <p className="insp-sub">{PART_LABELS[node.data.kind]}</p>
+      <div className="insp-fields">
+        <Editor node={node} />
+      </div>
+      <button type="button" className="btn insp-delete" onClick={() => deleteNode(node.id)}>
+        Delete part
+      </button>
+    </aside>
+  );
+}

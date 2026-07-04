@@ -1,37 +1,309 @@
 /**
- * STUB — replaced by the plate agent.
- * Contract:
- *   runPlateSim(input, onProgress?) — voxelize mesh + steady FDM conduction solve.
- *   parseSTL(buffer) — binary or ASCII STL → TriangleMesh (units as-authored; caller scales).
- *   scaleMesh(mesh, factor) — returns a new scaled mesh.
- *   generateSamplePlate() — procedural finned copper cold plate (~60×60×15 mm) in meters,
- *     watertight, with internal channels detectable in 'internalChannels' mode.
- *   loadPresets — LoadPreset[] (uniform, Threadripper-style chiplets, A100+HBM).
+ * Cold-plate thermal solver (plate module entry point).
+ *
+ * Pipeline: TriangleMesh → voxelize (z-column ray parity) → void classification
+ * (flood fill from the domain boundary) → wetted/ambient face enumeration →
+ * heat-load placement on the lowest solid voxel per column → 7-point
+ * finite-volume steady conduction solved with Jacobi-preconditioned CG.
+ *
+ * See voxelize.ts / fdm.ts for the numerical details and documented
+ * approximations (no half-cell Robin correction, edge-hit jitter, etc.).
+ *
+ * Conventions adopted where the contract leaves latitude:
+ *  - `totalPower` in the result is the power actually APPLIED to solved cells:
+ *    rects that cover no solid column are dropped with a LOAD_OUTSIDE_PLATE
+ *    warning, and load landing on solid islands with no wetted face is dropped
+ *    with an ISOLATED_SOLID warning. Rjc and the energy balance use this
+ *    applied power so they stay physically meaningful.
+ *  - The ambient Robin BC requires BOTH hAmbient and Tambient; if only one is
+ *    given it is ignored with an AMBIENT_BC_INCOMPLETE warning.
  */
-import type { LoadPreset, PlateSimInput, PlateSimResult, TriangleMesh } from '../types';
+import type { PlateSimInput, PlateSimResult, SimWarning } from '../types';
+import { solveConduction, type NeumannSource, type RobinFace } from './fdm';
+import {
+  classifyVoids,
+  collectBoundaryFaces,
+  findLoadedCells,
+  voxelize,
+  type VoxelGrid,
+} from './voxelize';
+
+export { parseSTL, scaleMesh } from './stl';
+export { generateSamplePlate } from './sample';
+export { loadPresets } from './presets';
+
+function emptyResult(error: string, warnings: SimWarning[]): PlateSimResult {
+  return {
+    ok: false,
+    grid: { nx: 0, ny: 0, nz: 0, dx: 0, origin: [0, 0, 0] },
+    solid: new Uint8Array(0),
+    T: new Float32Array(0),
+    Tmax: NaN,
+    TmaxLocation: [0, 0, 0],
+    TbaseAvg: NaN,
+    Rjc: NaN,
+    totalPower: 0,
+    wettedArea: 0,
+    energyBalance: { Qin: 0, Qout: 0, relError: NaN },
+    iterations: 0,
+    residual: NaN,
+    warnings,
+    error,
+  };
+}
+
+function gridResult(grid: VoxelGrid, warnings: SimWarning[], error: string): PlateSimResult {
+  const total = grid.nx * grid.ny * grid.nz;
+  return {
+    ...emptyResult(error, warnings),
+    grid: { nx: grid.nx, ny: grid.ny, nz: grid.nz, dx: grid.dx, origin: grid.origin },
+    solid: grid.solid,
+    T: new Float32Array(total).fill(NaN),
+  };
+}
 
 export function runPlateSim(
   input: PlateSimInput,
   onProgress?: (pct: number | null, note: string) => void,
 ): PlateSimResult {
-  void input;
-  void onProgress;
-  throw new Error('plate module not implemented yet');
-}
+  const progress = (pct: number | null, note: string): void => {
+    if (onProgress) onProgress(pct, note);
+  };
+  const warnings: SimWarning[] = [];
 
-export function parseSTL(buffer: ArrayBuffer): TriangleMesh {
-  void buffer;
-  throw new Error('plate module not implemented yet');
-}
+  if (!input.mesh || input.mesh.positions.length === 0) {
+    warnings.push({ code: 'EMPTY_MESH', severity: 'critical', message: 'The mesh has no triangles.' });
+    return emptyResult('Empty mesh', warnings);
+  }
+  if (!(input.hCoolant > 0) || !Number.isFinite(input.Tcoolant)) {
+    warnings.push({
+      code: 'BAD_COOLANT_BC',
+      severity: 'critical',
+      message: `Invalid coolant boundary condition (h=${input.hCoolant} W/m²K, T=${input.Tcoolant} K).`,
+    });
+    return emptyResult('Invalid coolant boundary condition', warnings);
+  }
 
-export function scaleMesh(mesh: TriangleMesh, factor: number): TriangleMesh {
-  void mesh;
-  void factor;
-  throw new Error('plate module not implemented yet');
-}
+  // --- voxelize ---------------------------------------------------------------
+  progress(2, 'voxelizing mesh');
+  const vox = voxelize(input.mesh, input.voxelSize);
+  warnings.push(...vox.warnings);
+  if (!vox.ok) return emptyResult(vox.error, warnings);
+  const grid = vox.grid;
+  if (vox.solidCount === 0) {
+    warnings.push({
+      code: 'NO_SOLID_VOXELS',
+      severity: 'critical',
+      message: 'Voxelization produced no solid voxels — check units (mm vs m) and voxel size.',
+    });
+    return gridResult(grid, warnings, 'No solid voxels');
+  }
 
-export function generateSamplePlate(): TriangleMesh {
-  throw new Error('plate module not implemented yet');
-}
+  // --- classify voids & enumerate boundary faces -------------------------------
+  progress(15, 'classifying voids');
+  const cls = classifyVoids(grid);
+  progress(22, 'detecting wetted surfaces');
+  const faces = collectBoundaryFaces(grid, cls, input.wettedMode);
+  const faceArea = grid.dx * grid.dx;
+  const wettedArea = faces.wetted.length * faceArea;
+  if (faces.wetted.length === 0) {
+    warnings.push({
+      code: 'PLATE_NOT_WETTED',
+      severity: 'critical',
+      message:
+        input.wettedMode === 'internalChannels'
+          ? 'No internal channels found — the mesh has no enclosed cavities. Check the geometry or use the allExceptBase wetted mode.'
+          : 'No wetted faces found.',
+    });
+    return gridResult(grid, warnings, 'Plate is not wetted');
+  }
 
-export const loadPresets: LoadPreset[] = [];
+  const robin: RobinFace[] = faces.wetted.map((cell) => ({
+    cell,
+    h: input.hCoolant,
+    Tf: input.Tcoolant,
+  }));
+  const hasAmbient = input.hAmbient !== undefined || input.Tambient !== undefined;
+  const ambientValid =
+    input.hAmbient !== undefined &&
+    input.Tambient !== undefined &&
+    input.hAmbient > 0 &&
+    Number.isFinite(input.Tambient);
+  if (hasAmbient && !ambientValid) {
+    warnings.push({
+      code: 'AMBIENT_BC_INCOMPLETE',
+      severity: 'info',
+      message: 'Ambient convection ignored: both hAmbient (> 0) and Tambient must be provided.',
+    });
+  }
+  if (ambientValid) {
+    const hA = input.hAmbient as number;
+    const TA = input.Tambient as number;
+    for (const cell of faces.exteriorUnwetted) robin.push({ cell, h: hA, Tf: TA });
+  }
+
+  // --- heat loads ---------------------------------------------------------------
+  progress(26, 'applying heat loads');
+  const neumann: NeumannSource[] = [];
+  const loadedCellPower = new Map<number, number>(); // cell → W (dedup for TbaseAvg)
+  let appliedPower = 0;
+  let droppedPower = 0;
+  for (const rect of input.load.sources) {
+    if (!(rect.power >= 0) || !(rect.w > 0) || !(rect.d > 0)) {
+      warnings.push({
+        code: 'BAD_LOAD_RECT',
+        severity: 'warning',
+        message: `Heat source "${rect.label ?? '?'}" has invalid geometry/power and was skipped.`,
+      });
+      continue;
+    }
+    const cells = findLoadedCells(grid, rect);
+    if (cells.length === 0) {
+      droppedPower += rect.power;
+      warnings.push({
+        code: 'LOAD_OUTSIDE_PLATE',
+        severity: 'warning',
+        message:
+          `Heat source "${rect.label ?? 'unnamed'}" (${rect.power.toFixed(1)} W) covers no solid ` +
+          `column of the plate — its power was dropped from the simulation.`,
+      });
+      continue;
+    }
+    const perCell = rect.power / cells.length;
+    for (const cell of cells) {
+      neumann.push({ cell, Q: perCell });
+      loadedCellPower.set(cell, (loadedCellPower.get(cell) ?? 0) + perCell);
+    }
+    appliedPower += rect.power;
+  }
+  if (appliedPower <= 0) {
+    warnings.push({
+      code: 'NO_LOAD',
+      severity: 'info',
+      message: 'No heat load applied — the temperature field will be uniform at the fluid temperature.',
+    });
+  }
+
+  // --- solve ----------------------------------------------------------------------
+  progress(30, 'solving conduction (CG)');
+  const sol = solveConduction({
+    nx: grid.nx,
+    ny: grid.ny,
+    nz: grid.nz,
+    dx: grid.dx,
+    solid: grid.solid,
+    k: input.material.k,
+    robin,
+    neumann,
+    tolerance: input.tolerance,
+    maxIterations: input.maxIterations,
+    onProgress: (p, it, res) =>
+      progress(30 + 69 * p, `CG iteration ${it}, residual ${res.toExponential(1)}`),
+  });
+
+  if (sol.excludedSolidCells > 0) {
+    warnings.push({
+      code: 'ISOLATED_SOLID',
+      severity: 'warning',
+      message:
+        `${sol.excludedSolidCells} solid voxel(s) belong to island(s) with no wetted face and were ` +
+        `excluded from the solve` +
+        (sol.excludedPower > 0 ? ` (${sol.excludedPower.toFixed(1)} W of load dropped with them).` : '.'),
+    });
+    appliedPower -= sol.excludedPower;
+    droppedPower += sol.excludedPower;
+  }
+  if (!sol.ok) {
+    warnings.push({
+      code: 'NO_CONVERGENCE',
+      severity: 'critical',
+      message: sol.error ?? 'Conduction solve did not converge.',
+    });
+  }
+
+  // --- post-process -----------------------------------------------------------------
+  progress(99, 'post-processing');
+  const total = grid.nx * grid.ny * grid.nz;
+  const T = new Float32Array(total);
+  for (let idx = 0; idx < total; idx++) T[idx] = sol.T[idx]; // NaN preserved for voids
+  let Tmax = -Infinity;
+  let TmaxIdx = -1;
+  for (let idx = 0; idx < total; idx++) {
+    const v = sol.T[idx];
+    if (Number.isFinite(v) && v > Tmax) {
+      Tmax = v;
+      TmaxIdx = idx;
+    }
+  }
+  let TmaxLocation: [number, number, number] = [0, 0, 0];
+  if (TmaxIdx >= 0) {
+    const i = TmaxIdx % grid.nx;
+    const j = ((TmaxIdx - i) / grid.nx) % grid.ny;
+    const k = (TmaxIdx - i - grid.nx * j) / (grid.nx * grid.ny);
+    TmaxLocation = [
+      grid.origin[0] + (i + 0.5) * grid.dx,
+      grid.origin[1] + (j + 0.5) * grid.dx,
+      grid.origin[2] + (k + 0.5) * grid.dx,
+    ];
+  } else {
+    Tmax = NaN;
+  }
+
+  // Area-weighted mean over loaded base cells — all faces share area dx², so
+  // this is a plain mean over the distinct loaded cells (finite T only).
+  let baseSum = 0;
+  let baseN = 0;
+  for (const cell of loadedCellPower.keys()) {
+    const v = sol.T[cell];
+    if (Number.isFinite(v)) {
+      baseSum += v;
+      baseN++;
+    }
+  }
+  const TbaseAvg = baseN > 0 ? baseSum / baseN : NaN;
+  const Rjc = appliedPower > 0 ? (TbaseAvg - input.Tcoolant) / appliedPower : NaN;
+
+  // Energy balance: Qin = applied Neumann power; Qout = Σ h·A·(T − Tf) over all
+  // Robin faces (coolant + ambient).
+  let Qout = 0;
+  for (const f of robin) {
+    const v = sol.T[f.cell];
+    if (Number.isFinite(v)) Qout += f.h * faceArea * (v - f.Tf);
+  }
+  const Qin = appliedPower;
+  const relError = Math.abs(Qin - Qout) / Math.max(Qin, 1e-9);
+  if (sol.ok && appliedPower > 0 && relError > 0.01) {
+    warnings.push({
+      code: 'ENERGY_IMBALANCE',
+      severity: 'warning',
+      message: `Energy balance error ${(relError * 100).toFixed(2)}% (in ${Qin.toFixed(2)} W, out ${Qout.toFixed(2)} W).`,
+    });
+  }
+  if (droppedPower > 0) {
+    // Reflected in the balance report: dropped power is absent from Qin.
+    warnings.push({
+      code: 'POWER_DROPPED',
+      severity: 'info',
+      message: `${droppedPower.toFixed(1)} W of the requested load was not applied (see warnings above); Qin/Rjc use the applied ${appliedPower.toFixed(1)} W.`,
+    });
+  }
+
+  progress(100, 'done');
+  return {
+    ok: sol.ok,
+    grid: { nx: grid.nx, ny: grid.ny, nz: grid.nz, dx: grid.dx, origin: grid.origin },
+    solid: grid.solid,
+    T,
+    Tmax,
+    TmaxLocation,
+    TbaseAvg,
+    Rjc,
+    totalPower: appliedPower,
+    wettedArea,
+    energyBalance: { Qin, Qout, relError },
+    iterations: sol.iterations,
+    residual: sol.residual,
+    warnings,
+    error: sol.ok ? undefined : (sol.error ?? 'Solve failed'),
+  };
+}

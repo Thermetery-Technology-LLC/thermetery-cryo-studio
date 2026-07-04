@@ -1,0 +1,212 @@
+import { describe, expect, it } from 'vitest';
+import type { HeatSourceRect, VoxelGridInfo } from '../../engine/types';
+import {
+  centerPresetSources,
+  clamp,
+  extractSurfaceVoxels,
+  finiteTempRange,
+  fluxWcm2,
+  junctionEstimates,
+  snapM,
+  tempColor,
+  totalPower,
+} from './geometry';
+
+describe('snapM', () => {
+  it('snaps to 0.5 mm grid', () => {
+    expect(snapM(0.01234)).toBeCloseTo(0.0125, 9);
+    expect(snapM(0.01224)).toBeCloseTo(0.012, 9);
+    expect(snapM(0)).toBe(0);
+    expect(snapM(-0.00026)).toBeCloseTo(-0.0005, 9);
+  });
+  it('supports custom step', () => {
+    expect(snapM(0.0107, 0.001)).toBeCloseTo(0.011, 9);
+  });
+});
+
+describe('clamp', () => {
+  it('clamps to range', () => {
+    expect(clamp(5, 0, 3)).toBe(3);
+    expect(clamp(-1, 0, 3)).toBe(0);
+    expect(clamp(2, 0, 3)).toBe(2);
+  });
+});
+
+describe('fluxWcm2 / totalPower', () => {
+  it('computes W/cm² from SI rect', () => {
+    // 400 W over 30×30 mm = 9 cm² → 44.44 W/cm²
+    const s: HeatSourceRect = { x: 0, y: 0, w: 0.03, d: 0.03, power: 400 };
+    expect(fluxWcm2(s)).toBeCloseTo(400 / 9, 6);
+  });
+  it('returns NaN for degenerate rects', () => {
+    expect(fluxWcm2({ x: 0, y: 0, w: 0, d: 0.01, power: 10 })).toBeNaN();
+  });
+  it('sums power', () => {
+    expect(
+      totalPower([
+        { x: 0, y: 0, w: 0.01, d: 0.01, power: 150 },
+        { x: 0, y: 0, w: 0.01, d: 0.01, power: 250 },
+      ]),
+    ).toBe(400);
+  });
+});
+
+describe('centerPresetSources', () => {
+  const src: HeatSourceRect[] = [{ x: 0.005, y: 0.01, w: 0.01, d: 0.01, power: 100 }];
+
+  it('centers a smaller preset on a larger plate', () => {
+    // preset 40×40 mm on plate 60×60 mm → offset +10 mm each axis
+    const { sources, fits } = centerPresetSources(src, 0.04, 0.04, 0.06, 0.06);
+    expect(fits).toBe(true);
+    expect(sources[0].x).toBeCloseTo(0.015, 9);
+    expect(sources[0].y).toBeCloseTo(0.02, 9);
+    // untouched fields
+    expect(sources[0].w).toBe(0.01);
+    expect(sources[0].power).toBe(100);
+  });
+
+  it('flags a preset larger than the plate and does not mutate input', () => {
+    const { sources, fits } = centerPresetSources(src, 0.08, 0.04, 0.06, 0.06);
+    expect(fits).toBe(false);
+    expect(sources[0].x).toBeCloseTo(0.005 - 0.01, 9); // negative offset, still centered
+    expect(src[0].x).toBe(0.005); // input untouched
+  });
+
+  it('treats exact fit as fitting', () => {
+    expect(centerPresetSources(src, 0.06, 0.06, 0.06, 0.06).fits).toBe(true);
+  });
+});
+
+describe('extractSurfaceVoxels', () => {
+  const idxOf = (i: number, j: number, k: number, nx: number, ny: number) => i + nx * (j + ny * k);
+
+  it('3×3×3 solid cube: everything but the center is surface', () => {
+    const solid = new Uint8Array(27).fill(1);
+    const { indices, cumByLayer } = extractSurfaceVoxels(3, 3, 3, solid);
+    expect(indices.length).toBe(26);
+    expect(indices).not.toContain(idxOf(1, 1, 1, 3, 3));
+    expect(cumByLayer).toEqual([0, 9, 17, 26]);
+  });
+
+  it('single voxel is surface', () => {
+    const { indices, cumByLayer } = extractSurfaceVoxels(1, 1, 1, new Uint8Array([1]));
+    expect(indices).toEqual([0]);
+    expect(cumByLayer).toEqual([0, 1]);
+  });
+
+  it('void voxels never appear; interior void exposes its neighbors', () => {
+    // 3×3×3 solid with a void center: all 26 remaining are still surface
+    const solid = new Uint8Array(27).fill(1);
+    solid[idxOf(1, 1, 1, 3, 3)] = 0;
+    const { indices } = extractSurfaceVoxels(3, 3, 3, solid);
+    expect(indices.length).toBe(26);
+    expect(indices).not.toContain(idxOf(1, 1, 1, 3, 3));
+  });
+
+  it('indices are sorted ascending by z layer', () => {
+    const solid = new Uint8Array(27).fill(1);
+    const { indices } = extractSurfaceVoxels(3, 3, 3, solid);
+    const layers = indices.map((idx) => Math.floor(idx / 9));
+    const sorted = [...layers].sort((a, b) => a - b);
+    expect(layers).toEqual(sorted);
+  });
+
+  it('handles mismatched buffer length gracefully', () => {
+    const { indices, cumByLayer } = extractSurfaceVoxels(2, 2, 2, new Uint8Array(3));
+    expect(indices).toEqual([]);
+    expect(cumByLayer.length).toBe(3);
+  });
+});
+
+describe('finiteTempRange', () => {
+  it('ignores void voxels and NaN', () => {
+    const solid = new Uint8Array([1, 1, 0, 1]);
+    const T = new Float32Array([250, 300, 9999, NaN]);
+    expect(finiteTempRange(solid, T)).toEqual([250, 300]);
+  });
+  it('returns null when nothing finite', () => {
+    expect(finiteTempRange(new Uint8Array([1]), new Float32Array([NaN]))).toBeNull();
+    expect(finiteTempRange(new Uint8Array(0), new Float32Array(0))).toBeNull();
+  });
+});
+
+describe('tempColor', () => {
+  it('hits the four anchor colors', () => {
+    expect(tempColor(0)).toEqual([0, 0, 1]); // blue
+    const cyan = tempColor(1 / 3);
+    expect(cyan[0]).toBeCloseTo(0, 6);
+    expect(cyan[1]).toBeCloseTo(1, 6);
+    expect(cyan[2]).toBeCloseTo(1, 6);
+    const yellow = tempColor(2 / 3);
+    expect(yellow[0]).toBeCloseTo(1, 6);
+    expect(yellow[1]).toBeCloseTo(1, 6);
+    expect(yellow[2]).toBeCloseTo(0, 6);
+    expect(tempColor(1)).toEqual([1, 0, 0]); // red
+  });
+  it('clamps out-of-range and guards NaN', () => {
+    expect(tempColor(-5)).toEqual([0, 0, 1]);
+    expect(tempColor(7)).toEqual([1, 0, 0]);
+    const gray = tempColor(NaN);
+    expect(gray.every((c) => Number.isFinite(c))).toBe(true);
+  });
+});
+
+describe('junctionEstimates', () => {
+  // 4×4×2 grid, 1 mm voxels, origin at world 0, mesh bbox min at world 0.
+  const grid: VoxelGridInfo = { nx: 4, ny: 4, nz: 2, dx: 0.001, origin: [0, 0, 0] };
+  const n = 4 * 4 * 2;
+
+  it('averages the lowest solid voxel under the rect', () => {
+    const solid = new Uint8Array(n).fill(1);
+    const T = new Float32Array(n);
+    // bottom layer (k=0): T = 300 + i + 10*j, top layer: 999 (must be ignored)
+    for (let j = 0; j < 4; j++)
+      for (let i = 0; i < 4; i++) {
+        T[i + 4 * j] = 300 + i + 10 * j;
+        T[i + 4 * (j + 4)] = 999;
+      }
+    const sources: HeatSourceRect[] = [
+      { x: 0, y: 0, w: 0.002, d: 0.002, power: 100, label: 'die' },
+    ];
+    const [est] = junctionEstimates(grid, solid, T, [0, 0, 0], sources);
+    // columns (0,0),(1,0),(0,1),(1,1) → T = 300, 301, 310, 311 → mean 305.5
+    expect(est.label).toBe('die');
+    expect(est.columns).toBe(4);
+    expect(est.meanT).toBeCloseTo(305.5, 6);
+  });
+
+  it('skips void bottom cells and uses the next solid voxel up', () => {
+    const solid = new Uint8Array(n).fill(1);
+    solid[0] = 0; // column (0,0) void at k=0
+    const T = new Float32Array(n).fill(NaN);
+    T[1] = 350; // (1,0,0)
+    T[4] = 352; // (0,1,0)
+    T[5] = 354; // (1,1,0)
+    T[0 + 16] = 400; // (0,0,1) — lowest solid in column (0,0)
+    const sources: HeatSourceRect[] = [{ x: 0, y: 0, w: 0.002, d: 0.002, power: 100 }];
+    const [est] = junctionEstimates(grid, solid, T, [0, 0, 0], sources);
+    expect(est.columns).toBe(4);
+    expect(est.meanT).toBeCloseTo((350 + 352 + 354 + 400) / 4, 6);
+    expect(est.label).toBe('source 1');
+  });
+
+  it('respects mesh bbox offset from grid origin', () => {
+    const solid = new Uint8Array(n).fill(1);
+    const T = new Float32Array(n);
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) T[i + 4 * j] = 300 + i + 10 * j;
+    // bbox min at world (0.001, 0.001): source at local (0,0) covers world [0.001, 0.002]
+    const sources: HeatSourceRect[] = [{ x: 0, y: 0, w: 0.001, d: 0.001, power: 50 }];
+    const [est] = junctionEstimates(grid, solid, T, [0.001, 0.001, 0], sources);
+    expect(est.columns).toBe(1); // only column (1,1)
+    expect(est.meanT).toBeCloseTo(311, 6);
+  });
+
+  it('returns NaN mean for a rect off the grid', () => {
+    const solid = new Uint8Array(n).fill(1);
+    const T = new Float32Array(n).fill(300);
+    const sources: HeatSourceRect[] = [{ x: 0.05, y: 0.05, w: 0.001, d: 0.001, power: 50 }];
+    const [est] = junctionEstimates(grid, solid, T, [0, 0, 0], sources);
+    expect(est.columns).toBe(0);
+    expect(est.meanT).toBeNaN();
+  });
+});

@@ -1,0 +1,311 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { demos } from './demos';
+import { compileGraph } from '../ui/builder/compile';
+import { solveSystem } from '../engine/cycle';
+import { getProps } from '../engine/props';
+import type { PropsAPI } from '../engine/props/api';
+import type { SystemResult, SystemSpec } from '../engine/types';
+import { defaultPartData, PART_PORTS, type PartKind } from './graphTypes';
+import type {
+  CascadeHxData,
+  ColdPlateData,
+  CompressorData,
+  CondenserData,
+  TxvData,
+} from './graphTypes';
+
+const KINDS = Object.keys(PART_PORTS) as PartKind[];
+
+describe('demos: structural validity', () => {
+  it('exports exactly two demos with unique ids and non-empty metadata', () => {
+    expect(demos).toHaveLength(2);
+    const ids = demos.map((d) => d.id);
+    expect(new Set(ids).size).toBe(2);
+    for (const d of demos) {
+      expect(d.name.length).toBeGreaterThan(0);
+      expect(d.description.length).toBeGreaterThan(0);
+    }
+  });
+
+  for (const demo of demos) {
+    describe(demo.name, () => {
+      const nodeById = new Map(demo.nodes.map((n) => [n.id, n]));
+
+      it('has unique node and edge ids', () => {
+        expect(nodeById.size).toBe(demo.nodes.length);
+        expect(new Set(demo.edges.map((e) => e.id)).size).toBe(demo.edges.length);
+      });
+
+      it('node ids cannot collide with store-generated addPart ids', () => {
+        // addPart() generates ids of the form `${kind}-${counter}`
+        for (const n of demo.nodes) {
+          expect(n.id).not.toMatch(new RegExp(`^(${KINDS.join('|')})-\\d+$`));
+        }
+      });
+
+      it('every node has a valid kind, matching type, complete data, finite position', () => {
+        for (const n of demo.nodes) {
+          const kind = n.data.kind as PartKind;
+          expect(KINDS).toContain(kind);
+          expect(n.type).toBe(kind);
+          // complete per-kind data: at least every key of the default shape
+          for (const key of Object.keys(defaultPartData(kind))) {
+            expect(n.data, `${n.id} missing ${key}`).toHaveProperty(key);
+          }
+          expect(Number.isFinite(n.position.x)).toBe(true);
+          expect(Number.isFinite(n.position.y)).toBe(true);
+        }
+      });
+
+      it('every edge references existing nodes and legal handles, out -> in', () => {
+        for (const e of demo.edges) {
+          const src = nodeById.get(e.source);
+          const tgt = nodeById.get(e.target);
+          expect(src, `edge ${e.id} source`).toBeDefined();
+          expect(tgt, `edge ${e.id} target`).toBeDefined();
+          expect(typeof e.sourceHandle).toBe('string');
+          expect(typeof e.targetHandle).toBe('string');
+          expect(PART_PORTS[src!.data.kind as PartKind].outputs).toContain(e.sourceHandle);
+          expect(PART_PORTS[tgt!.data.kind as PartKind].inputs).toContain(e.targetHandle);
+        }
+      });
+
+      it('every port of every node is connected exactly once (closed loops)', () => {
+        const usedOutputs = demo.edges.map((e) => `${e.source}:${e.sourceHandle}`);
+        const usedInputs = demo.edges.map((e) => `${e.target}:${e.targetHandle}`);
+        expect(new Set(usedOutputs).size).toBe(usedOutputs.length);
+        expect(new Set(usedInputs).size).toBe(usedInputs.length);
+        for (const n of demo.nodes) {
+          const ports = PART_PORTS[n.data.kind as PartKind];
+          for (const out of ports.outputs) {
+            expect(usedOutputs, `${n.id}:${out} unconnected`).toContain(`${n.id}:${out}`);
+          }
+          for (const inp of ports.inputs) {
+            expect(usedInputs, `${n.id}:${inp} unconnected`).toContain(`${n.id}:${inp}`);
+          }
+        }
+      });
+    });
+  }
+});
+
+describe('demo 1: R290 chiller, 1 kW cold plate', () => {
+  const demo = demos[0];
+  const byKind = (k: PartKind) => demo.nodes.filter((n) => n.data.kind === k);
+
+  it('is a single-stage ring: compressor, condenser, txv, coldplate', () => {
+    expect(demo.nodes).toHaveLength(4);
+    expect(demo.edges).toHaveLength(4);
+    for (const k of ['compressor', 'condenser', 'txv', 'coldplate'] as PartKind[]) {
+      expect(byKind(k)).toHaveLength(1);
+    }
+  });
+
+  it('has the specified part parameters (SI)', () => {
+    const comp = byKind('compressor')[0].data as CompressorData;
+    expect(comp.refrigerant).toBe('R290');
+    expect(comp.displacement).toBeCloseTo(16e-6, 12);
+    expect(comp.speed).toBeCloseTo(48.33, 6);
+    expect(comp.etaVolumetric).toBe(0.85);
+    expect(comp.etaVolSlope).toBe(0.02);
+    expect(comp.etaIsentropic).toBe(0.65);
+    expect(comp.heatLossFraction).toBe(0.1);
+
+    const cond = byKind('condenser')[0].data as CondenserData;
+    expect(cond.UA).toBe(250);
+    expect(cond.mediumInletT).toBe(298.15);
+    expect(cond.mediumFlowCapacity).toBe(800);
+    expect(cond.subcooling).toBe(3);
+
+    const txv = byKind('txv')[0].data as TxvData;
+    expect(txv.superheat).toBe(6);
+
+    const plate = byKind('coldplate')[0].data as ColdPlateData;
+    expect(plate.Q).toBe(1000);
+    expect(plate.linkedToPlateLab).toBe(false);
+  });
+
+  it('follows compressor -> condenser -> txv -> coldplate -> compressor', () => {
+    const next = new Map(demo.edges.map((e) => [e.source, e.target]));
+    const comp = demo.nodes.find((n) => n.data.kind === 'compressor')!;
+    const order: PartKind[] = [];
+    let cur = comp.id;
+    for (let i = 0; i < 4; i++) {
+      cur = next.get(cur)!;
+      order.push(demo.nodes.find((n) => n.id === cur)!.data.kind as PartKind);
+    }
+    expect(order).toEqual(['condenser', 'txv', 'coldplate', 'compressor']);
+  });
+});
+
+describe('demo 2: cascade -45 C, 400 W', () => {
+  const demo = demos[1];
+  const byKind = (k: PartKind) => demo.nodes.filter((n) => n.data.kind === k);
+
+  it('has two compressors, one shared cascadehx, condenser, two txv, coldplate', () => {
+    expect(demo.nodes).toHaveLength(7);
+    expect(demo.edges).toHaveLength(8);
+    expect(byKind('compressor')).toHaveLength(2);
+    expect(byKind('cascadehx')).toHaveLength(1);
+    expect(byKind('condenser')).toHaveLength(1);
+    expect(byKind('txv')).toHaveLength(2);
+    expect(byKind('coldplate')).toHaveLength(1);
+  });
+
+  it('low stage is R507A feeding the cascade hot side; plate is 400 W, linked', () => {
+    const cascade = byKind('cascadehx')[0];
+    expect((cascade.data as CascadeHxData).UA).toBe(120);
+
+    const intoHot = demo.edges.find(
+      (e) => e.target === cascade.id && e.targetHandle === 'hot-in',
+    )!;
+    const lowComp = demo.nodes.find((n) => n.id === intoHot.source)!;
+    const low = lowComp.data as CompressorData;
+    expect(low.refrigerant).toBe('R507A');
+    expect(low.displacement).toBeCloseTo(9e-6, 12);
+    expect(low.etaVolumetric).toBe(0.8);
+    expect(low.etaIsentropic).toBe(0.6);
+
+    // hot-out -> low txv (6 K) -> cold plate -> low compressor
+    const hotOut = demo.edges.find(
+      (e) => e.source === cascade.id && e.sourceHandle === 'hot-out',
+    )!;
+    const lowTxv = demo.nodes.find((n) => n.id === hotOut.target)!;
+    expect((lowTxv.data as TxvData).superheat).toBe(6);
+
+    const plate = byKind('coldplate')[0].data as ColdPlateData;
+    expect(plate.Q).toBe(400);
+    expect(plate.linkedToPlateLab).toBe(true);
+  });
+
+  it('high stage is R290 through condenser and 5 K txv into the cascade cold side', () => {
+    const cascade = byKind('cascadehx')[0];
+    const coldOut = demo.edges.find(
+      (e) => e.source === cascade.id && e.sourceHandle === 'cold-out',
+    )!;
+    const hiComp = demo.nodes.find((n) => n.id === coldOut.target)!;
+    const hi = hiComp.data as CompressorData;
+    expect(hi.refrigerant).toBe('R290');
+    expect(hi.displacement).toBeCloseTo(14e-6, 12);
+    expect(hi.etaVolumetric).toBe(0.85);
+    expect(hi.etaIsentropic).toBe(0.65);
+
+    // high compressor -> condenser
+    const hiOut = demo.edges.find((e) => e.source === hiComp.id)!;
+    const cond = demo.nodes.find((n) => n.id === hiOut.target)!;
+    expect(cond.data.kind).toBe('condenser');
+    expect((cond.data as CondenserData).UA).toBe(250);
+    expect((cond.data as CondenserData).mediumInletT).toBe(298.15);
+    expect((cond.data as CondenserData).mediumFlowCapacity).toBe(800);
+    expect((cond.data as CondenserData).subcooling).toBe(3);
+
+    // condenser -> high txv (5 K) -> cascade cold-in
+    const condOut = demo.edges.find((e) => e.source === cond.id)!;
+    const hiTxv = demo.nodes.find((n) => n.id === condOut.target)!;
+    expect(hiTxv.data.kind).toBe('txv');
+    expect((hiTxv.data as TxvData).superheat).toBe(5);
+    const txvOut = demo.edges.find((e) => e.source === hiTxv.id)!;
+    expect(txvOut.target).toBe(cascade.id);
+    expect(txvOut.targetHandle).toBe('cold-in');
+  });
+
+  it('demos are safe to deep-clone for setGraph', () => {
+    const clone = structuredClone(demo.nodes);
+    expect(clone).toEqual(demo.nodes);
+    expect(clone[0]).not.toBe(demo.nodes[0]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// End-to-end integrity: compile each demo graph and solve it with real
+// CoolProp properties. These are the first things a user runs — they must
+// converge and produce plausible numbers.
+// ---------------------------------------------------------------------------
+
+describe('demo integrity: compileGraph → solveSystem (real CoolProp)', () => {
+  let props: PropsAPI;
+
+  beforeAll(async () => {
+    props = await getProps();
+  }, 60_000);
+
+  function compileDemo(index: number): SystemSpec {
+    const demo = demos[index];
+    const { spec, errors } = compileGraph(
+      structuredClone(demo.nodes),
+      structuredClone(demo.edges),
+    );
+    expect(errors, `demo '${demo.id}' compile diagnostics`).toEqual([]);
+    expect(spec, `demo '${demo.id}' should compile`).not.toBeNull();
+    return spec!;
+  }
+
+  function expectEnergyBalance(result: SystemResult) {
+    for (const loop of result.loops) {
+      const heatLoss = 0.1; // both demos use heatLossFraction 0.1
+      const expected = loop.Qevap + loop.Wcomp * (1 - heatLoss);
+      expect(Math.abs(loop.Qcond - expected) / expected).toBeLessThan(1e-3);
+    }
+  }
+
+  it('demo 1 (R290 chiller) solves: netCapacity ≈ 1000 W, COP > 1', () => {
+    const spec = compileDemo(0);
+    expect(spec.kind).toBe('single');
+
+    const result = solveSystem(spec, props);
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(result.netCapacity).toBeCloseTo(1000, -1); // within ±0.5 W of the imposed load
+    expect(result.systemCOP).toBeGreaterThan(1);
+    expect(result.systemCOP).toBeLessThan(6);
+
+    const loop = result.loops[0];
+    expect(loop.refrigerant).toBe('R290');
+    // plausible operating envelope: evaporating below ambient, condensing above 25 °C
+    expect(loop.Te).toBeLessThan(298.15);
+    expect(loop.Te).toBeGreaterThan(213.15);
+    expect(loop.Tc).toBeGreaterThan(298.15);
+    expect(loop.Tc).toBeLessThan(363.15);
+    expect(loop.pressureRatio).toBeGreaterThan(1);
+    expect(loop.massFlow).toBeGreaterThan(0);
+    expect(loop.suctionSuperheat).toBeCloseTo(6, 1);
+    expect(loop.subcooling).toBeCloseTo(3, 1);
+    expectEnergyBalance(result);
+
+    const critical = [...result.warnings, ...loop.warnings].filter(
+      (w) => w.severity === 'critical',
+    );
+    expect(critical, JSON.stringify(critical)).toEqual([]);
+  });
+
+  it('demo 2 (cascade) solves: netCapacity ≈ 400 W, low-stage Te < −35 °C', () => {
+    const spec = compileDemo(1);
+    expect(spec.kind).toBe('cascade');
+    expect(spec.loops[0].refrigerant).toBe('R507A'); // low stage first
+    expect(spec.loops[1].refrigerant).toBe('R290');
+
+    const result = solveSystem(spec, props);
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(result.netCapacity).toBeCloseTo(400, -1);
+    expect(result.systemCOP).toBeGreaterThan(0.4);
+    expect(result.systemCOP).toBeLessThan(3);
+
+    const [low, high] = result.loops;
+    expect(low.Te).toBeLessThan(238.15); // < −35 °C at the cold end
+    expect(low.Te).toBeGreaterThan(198.15); // but not absurdly cold
+    expect(high.Tc).toBeGreaterThan(298.15); // rejecting above 25 °C ambient
+    // the cascade HX must transfer the low-stage heat rejection into the high stage
+    expect(result.cascadeQ).toBeDefined();
+    expect(result.cascadeQ!).toBeGreaterThan(400);
+    expect(high.Qevap).toBeCloseTo(result.cascadeQ!, -1);
+    // high-stage evaporating T sits between the low-stage condensing T and ambient
+    expect(high.Te).toBeLessThan(low.Tc);
+    expectEnergyBalance(result);
+
+    const critical = [...result.warnings, ...low.warnings, ...high.warnings].filter(
+      (w) => w.severity === 'critical',
+    );
+    expect(critical, JSON.stringify(critical)).toEqual([]);
+  });
+});

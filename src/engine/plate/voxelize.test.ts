@@ -1,0 +1,88 @@
+/**
+ * Tests 2 & 4 — voxelizer correctness and wetted-face enumeration.
+ */
+import { describe, expect, it } from 'vitest';
+import { makeBoxMesh } from './sample';
+import {
+  classifyVoids,
+  collectBoundaryFaces,
+  findLoadedCells,
+  VOID_INTERNAL,
+  voxelize,
+} from './voxelize';
+
+function voxelizeOk(mesh: ReturnType<typeof makeBoxMesh>, dx: number) {
+  const out = voxelize(mesh, dx);
+  if (!out.ok) throw new Error(`voxelize failed: ${out.error}`);
+  return out;
+}
+
+describe('voxelize', () => {
+  it('fills a 10×10×10 mm box at 1 mm with exactly 1000 solid voxels', () => {
+    const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
+    expect(out.grid.nx).toBe(10);
+    expect(out.grid.ny).toBe(10);
+    expect(out.grid.nz).toBe(10);
+    expect(out.solidCount).toBe(1000);
+    for (let i = 0; i < out.grid.solid.length; i++) expect(out.grid.solid[i]).toBe(1);
+    expect(out.warnings).toHaveLength(0);
+  });
+
+  it('handles a shifted origin (bbox min ≠ 0)', () => {
+    const min: [number, number, number] = [0.0032, -0.0047, 0.0011];
+    const max: [number, number, number] = [min[0] + 0.01, min[1] + 0.01, min[2] + 0.01];
+    const out = voxelizeOk(makeBoxMesh(min, max), 1e-3);
+    expect(out.grid.nx).toBe(10);
+    expect(out.grid.ny).toBe(10);
+    expect(out.grid.nz).toBe(10);
+    expect(out.solidCount).toBe(1000);
+    for (let a = 0; a < 3; a++) expect(out.grid.origin[a]).toBeCloseTo(min[a], 6);
+  });
+
+  it('rejects an oversized grid with a coarser-voxel suggestion', () => {
+    const out = voxelize(makeBoxMesh([0, 0, 0], [1, 1, 1]), 1e-3); // 1e9 cells
+    expect(out.ok).toBe(false);
+    expect(out.warnings.some((w) => w.code === 'GRID_TOO_LARGE')).toBe(true);
+    expect(out.warnings[0].message).toMatch(/coarser/i);
+  });
+});
+
+describe('classifyVoids / collectBoundaryFaces', () => {
+  it("'allExceptBase' on a plain box wets sides + top but never the bottom", () => {
+    const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
+    const cls = classifyVoids(out.grid);
+    const faces = collectBoundaryFaces(out.grid, cls, 'allExceptBase');
+    // 4 sides × 100 + top 100 = 500 faces; the 100 bottom faces are excluded
+    // entirely (not even ambient candidates).
+    expect(faces.wetted.length).toBe(500);
+    expect(faces.exteriorUnwetted.length).toBe(0);
+    expect(faces.wetted.length * out.grid.dx * out.grid.dx).toBeCloseTo(5e-4, 9);
+  });
+
+  it("'internalChannels' on a solid box finds nothing wetted, exterior stays ambient-eligible", () => {
+    const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
+    const cls = classifyVoids(out.grid);
+    let internal = 0;
+    for (let i = 0; i < cls.length; i++) if (cls[i] === VOID_INTERNAL) internal++;
+    expect(internal).toBe(0);
+    const faces = collectBoundaryFaces(out.grid, cls, 'internalChannels');
+    expect(faces.wetted.length).toBe(0);
+    expect(faces.exteriorUnwetted.length).toBe(500); // everything but the bottom plane
+  });
+});
+
+describe('findLoadedCells', () => {
+  it('selects the lowest solid voxel of each column under the rect', () => {
+    const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
+    // 4×4 mm rect at (3,3) mm → columns i,j ∈ {3..6} (16 columns), k = 0
+    const cells = findLoadedCells(out.grid, { x: 0.003, y: 0.003, w: 0.004, d: 0.004, power: 10 });
+    expect(cells.length).toBe(16);
+    for (const c of cells) expect(c).toBeLessThan(out.grid.nx * out.grid.ny); // k = 0 layer
+  });
+
+  it('returns no cells for a rect fully outside the plate', () => {
+    const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
+    const cells = findLoadedCells(out.grid, { x: 1, y: 1, w: 0.01, d: 0.01, power: 10 });
+    expect(cells.length).toBe(0);
+  });
+});
