@@ -139,5 +139,21 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cycle::props_spot_test" PROPERTIES
       LABELS "cpu;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # ---- cycle_golden_test (label cpu;coolprop;golden): the full Gate C1 cycle parity battery.
+    # Parses each cycle-* SystemSpec via cryo_core's json_adapters (transitively through
+    # cryo_test_support), solves with cryo::cycle::solveSystem + makeCoolPropBackend, and gates
+    # against the committed wasm-cpu goldens. cryo_core (json_adapters.hpp) arrives via
+    # cryo_test_support's PUBLIC link; nlohmann_json for the result (de)serialization. ----
+    add_executable(cycle_golden_test tests/cycle_golden_test.cpp)
+    target_link_libraries(cycle_golden_test PRIVATE
+      cryo_cycle cryo_props cryo_core cryo_test_support nlohmann_json)
+    target_include_directories(cycle_golden_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    cryo_target_warnings(cycle_golden_test)
+    cryo_fp_strict(cycle_golden_test)
+    add_test(NAME "cycle::cycle_golden_test" COMMAND cycle_golden_test)
+    set_tests_properties("cycle::cycle_golden_test" PROPERTIES
+      LABELS "cpu;coolprop;golden"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
   endif()
 endif()
