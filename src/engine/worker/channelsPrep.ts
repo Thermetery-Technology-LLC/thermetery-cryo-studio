@@ -1,0 +1,85 @@
+/**
+ * Worker-side prep for the E1 per-channel march: builds the saturation table
+ * that `runPlateSim` needs when `PlateSimInput.channels` is present, and
+ * resolves an optional inlet-quality spec into `inletEnthalpy` (the plate
+ * module itself stays CoolProp-free — it only ever sees a finished SatTable).
+ *
+ * Pure-ish: takes a PropsAPI + PlateSimInput, returns a (possibly copied)
+ * input, a table (or null), and warnings. Never mutates the input it is
+ * given. All PropsAPI failures are caught here — this function never throws.
+ */
+import { buildSatTable, makeSatInterp } from '../plate/channels/satTable';
+import { PropsError } from '../props/api';
+import type { PropsAPI } from '../props/api';
+import type { PlateSimInput, SatTable, SimWarning } from '../types';
+
+/** SimWarning code emitted when the saturation table cannot be built at all. */
+export const CHANNEL_TABLE_MISSING = 'CHANNEL_TABLE_MISSING';
+
+/** Table range: [0.4·inletPressure, 1.6·inletPressure] (buildSatTable clamps further). */
+const RANGE_LO_FACTOR = 0.4;
+const RANGE_HI_FACTOR = 1.6;
+
+export interface ChannelsPrepResult {
+  input: PlateSimInput;
+  table: SatTable | null;
+  warnings: SimWarning[];
+}
+
+/**
+ * Prepare a `runPlateSim` call for the E1 per-channel path.
+ *
+ *  - `input.channels` absent ⇒ verbatim pass-through, no table, no warnings.
+ *  - Otherwise builds a saturation table spanning the requested inlet
+ *    pressure (buildSatTable clamps internally to the fluid's valid range).
+ *  - If the table build fails (or any other PropsAPI call throws), returns
+ *    `table: null` with a critical CHANNEL_TABLE_MISSING warning — the caller
+ *    (plate/index.ts) then emits its own E0-fallback warning, so this
+ *    function's warning is the ONLY extra one added for a failed build.
+ *  - If `channels.inletQuality` is present, resolves it to `inletEnthalpy` via
+ *    the built table's interpolator and returns a COPY of `input` (the
+ *    original object and its `channels` sub-object are never mutated).
+ */
+export function prepareChannelsRun(props: PropsAPI, input: PlateSimInput): ChannelsPrepResult {
+  const channels = input.channels;
+  if (!channels) {
+    return { input, table: null, warnings: [] };
+  }
+
+  try {
+    const pLo = RANGE_LO_FACTOR * channels.inletPressure;
+    const pHi = RANGE_HI_FACTOR * channels.inletPressure;
+    const { table, warnings } = buildSatTable(props, channels.refrigerant, pLo, pHi);
+
+    if (!table) {
+      return { input, table: null, warnings };
+    }
+
+    if (channels.inletQuality !== undefined) {
+      const interp = makeSatInterp(table);
+      const sample = interp.at(channels.inletPressure);
+      const x = Math.min(1, Math.max(0, channels.inletQuality));
+      const h = sample.hF + x * sample.hfg;
+      const copiedInput: PlateSimInput = {
+        ...input,
+        channels: { ...channels, inletEnthalpy: h },
+      };
+      return { input: copiedInput, table, warnings };
+    }
+
+    return { input, table, warnings };
+  } catch (err) {
+    const message = err instanceof PropsError ? err.message : err instanceof Error ? err.message : String(err);
+    return {
+      input,
+      table: null,
+      warnings: [
+        {
+          code: CHANNEL_TABLE_MISSING,
+          severity: 'critical',
+          message: `prepareChannelsRun('${channels.refrigerant}'): ${message}`,
+        },
+      ],
+    };
+  }
+}

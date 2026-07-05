@@ -2,7 +2,7 @@
  * Pure geometry/color helpers for the plate lab UI. No React, no three.js —
  * everything here is unit-testable in node. SI units (meters, W, K) unless noted.
  */
-import type { HeatSourceRect, VoxelGridInfo } from '../../engine/types';
+import type { ChannelResult, HeatSourceRect, PortRegion, VoxelGridInfo } from '../../engine/types';
 
 /** Editor snap step: 0.5 mm in meters. */
 export const SNAP_M = 0.0005;
@@ -182,4 +182,114 @@ export function junctionEstimates(
     }
     return { label, meanT: count > 0 ? sum / count : NaN, columns: count };
   });
+}
+
+// ---------------------------------------------------------------------------
+// E1: refrigerant-channel port proposal + overlay color mapping
+// ---------------------------------------------------------------------------
+
+/** Fraction of the longest-axis extent used as the auto-proposed port band thickness. */
+export const PORT_BAND_FRAC = 0.06;
+
+/**
+ * Auto-propose inlet/outlet port regions: two axis-aligned box bands at the two
+ * ends of the mesh bounding box's LONGEST HORIZONTAL axis (x or y — z is the
+ * thickness axis and never chosen). Each band is `PORT_BAND_FRAC` of that axis'
+ * extent thick and spans the full cross-section in the other two axes.
+ * Coordinates are PLATE-LOCAL (mesh-bbox min subtracted). Returns null when the
+ * bounds are degenerate (no positive horizontal extent).
+ */
+export function proposePorts(
+  boundsMin: [number, number, number],
+  boundsMax: [number, number, number],
+): { inlet: PortRegion; outlet: PortRegion } | null {
+  const ext: [number, number, number] = [
+    boundsMax[0] - boundsMin[0],
+    boundsMax[1] - boundsMin[1],
+    boundsMax[2] - boundsMin[2],
+  ];
+  if (!(ext[0] > 0) && !(ext[1] > 0)) return null;
+  // longest of the two horizontal axes (x=0, y=1); ties resolve to x
+  const axis = ext[1] > ext[0] ? 1 : 0;
+  if (!(ext[axis] > 0)) return null;
+  // plate-local spans the full box from origin to extent on every axis
+  const localMin: [number, number, number] = [0, 0, 0];
+  const localMax: [number, number, number] = [ext[0], ext[1], ext[2]];
+  const band = ext[axis] * PORT_BAND_FRAC;
+  const inletMax: [number, number, number] = [...localMax];
+  inletMax[axis] = localMin[axis] + band; // low end of the long axis
+  const outletMin: [number, number, number] = [...localMin];
+  outletMin[axis] = localMax[axis] - band; // high end of the long axis
+  return {
+    inlet: { shape: 'box', min: [...localMin], max: inletMax },
+    outlet: { shape: 'box', min: outletMin, max: [...localMax] },
+  };
+}
+
+/**
+ * Distinct RGB hue for a channel id (evenly spaced around the hue wheel via the
+ * golden-angle sequence for good separation at small counts). id < 0 ⇒ neutral
+ * gray (not a fed channel). Deterministic; returns [r,g,b] each in [0,1].
+ */
+export function channelColor(id: number): [number, number, number] {
+  if (id < 0 || !Number.isFinite(id)) return [0.35, 0.35, 0.4];
+  const hue = (id * 0.61803398875) % 1; // golden-ratio conjugate spacing
+  return hslToRgb(hue, 0.62, 0.55);
+}
+
+/** HSL → RGB, all inputs/outputs in [0,1]. */
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  if (s <= 0) return [l, l, l];
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hk = ((h % 1) + 1) % 1;
+  const t = [hk + 1 / 3, hk, hk - 1 / 3];
+  const conv = (tc: number): number => {
+    let x = tc;
+    if (x < 0) x += 1;
+    if (x > 1) x -= 1;
+    if (x < 1 / 6) return p + (q - p) * 6 * x;
+    if (x < 1 / 2) return q;
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+    return p;
+  };
+  return [conv(t[0]), conv(t[1]), conv(t[2])];
+}
+
+/**
+ * Blue → white → red diverging ramp for vapor quality x ∈ [0,1] (clamped);
+ * non-finite input returns a neutral gray. x=0 (all liquid) blue, x=0.5 white,
+ * x=1 (all vapor) red. Returns [r,g,b] each in [0,1].
+ */
+export function qualityColor(x: number): [number, number, number] {
+  if (!Number.isFinite(x)) return [0.35, 0.35, 0.4];
+  const t = clamp(x, 0, 1);
+  if (t < 0.5) {
+    const f = t * 2; // 0 → blue, 1 → white
+    return [f, f, 1];
+  }
+  const f = (t - 0.5) * 2; // 0 → white, 1 → red
+  return [1, 1 - f, 1 - f];
+}
+
+/**
+ * Look up a per-voxel profile scalar for the Quality/h overlays. Given the
+ * per-voxel channelId + sBin overlays and the channels' self-sized profiles,
+ * returns `channels[id].<field>[sBin]` when the voxel belongs to a fed channel
+ * with an in-range bin; NaN otherwise (id < 0, no such channel, or bin out of
+ * range) — callers map NaN to the neutral gray via qualityColor/tempColor.
+ */
+export function channelProfileValue(
+  channels: ChannelResult[],
+  channelId: number,
+  sBin: number,
+  field: 'x' | 'h',
+): number {
+  if (channelId < 0 || sBin < 0) return NaN;
+  const ch = channels.find((c) => c.id === channelId);
+  if (!ch) return NaN;
+  const arr = field === 'x' ? ch.x : ch.h;
+  if (sBin >= arr.length) return NaN;
+  const v = arr[sBin];
+  return Number.isFinite(v) ? v : NaN;
 }

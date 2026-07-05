@@ -5,6 +5,7 @@
  */
 import { useAppStore } from '../../store/appStore';
 import { fmt, fmtT, fromC, fromMm, toC, toMm } from '../units';
+import ChannelsCard from './ChannelsCard';
 import NumberField from './NumberField';
 
 type MatKind = 'copper' | 'aluminum' | 'custom';
@@ -59,6 +60,7 @@ export default function ControlsPanel() {
   const progressPct = plate.progress?.pct ?? null;
 
   return (
+    <>
     <section className="pl-panel">
       <h3>Plate sim</h3>
 
@@ -219,5 +221,7 @@ export default function ControlsPanel() {
         </>
       ) : null}
     </section>
+    <ChannelsCard />
+    </>
   );
 }

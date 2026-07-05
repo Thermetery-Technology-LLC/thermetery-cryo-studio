@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { HeatSourceRect, VoxelGridInfo } from '../../engine/types';
+import type { ChannelResult, HeatSourceRect, VoxelGridInfo } from '../../engine/types';
 import {
   centerPresetSources,
+  channelColor,
+  channelProfileValue,
   clamp,
   extractSurfaceVoxels,
   finiteTempRange,
   fluxWcm2,
   junctionEstimates,
+  proposePorts,
+  qualityColor,
   snapM,
   tempColor,
   totalPower,
@@ -208,5 +212,120 @@ describe('junctionEstimates', () => {
     const [est] = junctionEstimates(grid, solid, T, [0, 0, 0], sources);
     expect(est.columns).toBe(0);
     expect(est.meanT).toBeNaN();
+  });
+});
+
+describe('proposePorts', () => {
+  it('bands the longest horizontal axis (x) and writes plate-local box coords', () => {
+    // bbox min offset from origin; extent 100 mm (x) × 40 mm (y) × 10 mm (z)
+    const min: [number, number, number] = [0.01, 0.02, 0.03];
+    const max: [number, number, number] = [0.11, 0.06, 0.04];
+    const p = proposePorts(min, max);
+    expect(p).not.toBeNull();
+    const { inlet, outlet } = p!;
+    // x is the longest axis: band = 6% of 0.1 = 0.006 m; local coords 0..extent
+    expect(inlet.shape).toBe('box');
+    if (inlet.shape !== 'box' || outlet.shape !== 'box') throw new Error('expected boxes');
+    expect(inlet.min).toEqual([0, 0, 0]);
+    expect(inlet.max[0]).toBeCloseTo(0.006, 9);
+    expect(inlet.max[1]).toBeCloseTo(0.04, 9); // full y cross-section
+    expect(inlet.max[2]).toBeCloseTo(0.01, 9); // full z cross-section
+    // outlet at the high end of x
+    expect(outlet.min[0]).toBeCloseTo(0.1 - 0.006, 9);
+    expect(outlet.min[1]).toBeCloseTo(0, 9);
+    expect(outlet.max[0]).toBeCloseTo(0.1, 9);
+    expect(outlet.max[1]).toBeCloseTo(0.04, 9);
+    expect(outlet.max[2]).toBeCloseTo(0.01, 9);
+  });
+
+  it('chooses y when it is the longer horizontal axis and ignores z thickness', () => {
+    // y extent 200 mm dwarfs x 30 mm; z 50 mm must never be chosen
+    const p = proposePorts([0, 0, 0], [0.03, 0.2, 0.05]);
+    expect(p).not.toBeNull();
+    const { inlet, outlet } = p!;
+    if (inlet.shape !== 'box' || outlet.shape !== 'box') throw new Error('expected boxes');
+    const band = 0.2 * 0.06;
+    expect(inlet.max[1]).toBeCloseTo(band, 9); // banded on y
+    expect(inlet.max[0]).toBeCloseTo(0.03, 9); // full x
+    expect(outlet.min[1]).toBeCloseTo(0.2 - band, 9);
+  });
+
+  it('returns null for degenerate horizontal extent', () => {
+    expect(proposePorts([0, 0, 0], [0, 0, 0.01])).toBeNull();
+  });
+});
+
+describe('channelColor', () => {
+  it('neutral gray for id < 0 (not a fed channel)', () => {
+    expect(channelColor(-1)).toEqual([0.35, 0.35, 0.4]);
+  });
+  it('distinct finite colors for non-negative ids', () => {
+    const a = channelColor(0);
+    const b = channelColor(1);
+    expect(a.every((c) => c >= 0 && c <= 1)).toBe(true);
+    expect(b.every((c) => c >= 0 && c <= 1)).toBe(true);
+    expect(a).not.toEqual(b);
+  });
+  it('is deterministic', () => {
+    expect(channelColor(3)).toEqual(channelColor(3));
+  });
+});
+
+describe('qualityColor', () => {
+  it('blue at x=0, white at x=0.5, red at x=1', () => {
+    expect(qualityColor(0)).toEqual([0, 0, 1]);
+    expect(qualityColor(0.5)).toEqual([1, 1, 1]);
+    expect(qualityColor(1)).toEqual([1, 0, 0]);
+  });
+  it('clamps out of range and guards NaN', () => {
+    expect(qualityColor(-1)).toEqual([0, 0, 1]);
+    expect(qualityColor(2)).toEqual([1, 0, 0]);
+    expect(qualityColor(NaN).every((c) => Number.isFinite(c))).toBe(true);
+  });
+});
+
+describe('channelProfileValue', () => {
+  const mk = (id: number, x: number[], h: number[]): ChannelResult =>
+    ({
+      id,
+      cellCount: 0,
+      length: 0,
+      volume: 0,
+      avgHydraulicDiameter: 0,
+      mdot: 0,
+      dP: 0,
+      exitQuality: null,
+      exitSuperheat: 0,
+      dryout: false,
+      dryoutS: null,
+      dryoutMarginK: 0,
+      hMean: 0,
+      charge: 0,
+      s: new Float64Array(x.length),
+      h: new Float64Array(h),
+      x: new Float64Array(x),
+      P: new Float64Array(x.length),
+      Tf: new Float64Array(x.length),
+      qpp: new Float64Array(x.length),
+    }) as ChannelResult;
+
+  const channels = [mk(0, [0.1, 0.5, 0.9], [1000, 2000, 3000]), mk(2, [0.2, 0.4], [500, 600])];
+
+  it('maps a voxel to the right channel/bin quality value', () => {
+    expect(channelProfileValue(channels, 0, 1, 'x')).toBe(0.5);
+    expect(channelProfileValue(channels, 2, 0, 'x')).toBe(0.2);
+  });
+  it('maps h from the profile', () => {
+    expect(channelProfileValue(channels, 0, 2, 'h')).toBe(3000);
+  });
+  it('finds channels by id, not array index', () => {
+    // id 2 lives at array index 1 — value must come from id lookup
+    expect(channelProfileValue(channels, 2, 1, 'h')).toBe(600);
+  });
+  it('NaN for id < 0 (neutral), missing id, or out-of-range bin', () => {
+    expect(channelProfileValue(channels, -1, 0, 'x')).toBeNaN();
+    expect(channelProfileValue(channels, 5, 0, 'x')).toBeNaN();
+    expect(channelProfileValue(channels, 0, 9, 'x')).toBeNaN();
+    expect(channelProfileValue(channels, 0, -1, 'x')).toBeNaN();
   });
 });

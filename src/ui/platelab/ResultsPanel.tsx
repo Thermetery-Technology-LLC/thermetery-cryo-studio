@@ -3,9 +3,10 @@
  * warnings, plus a cheap per-source junction estimate from the result grid.
  * Never renders NaN — everything goes through units.ts formatters ('—' fallback).
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
-import { fmt, fmtK, fmtRes, fmtT } from '../units';
+import type { PlateChannelsResult } from '../../engine/types';
+import { fmt, fmtDeltaP, fmtK, fmtQ, fmtRes, fmtT, toGs } from '../units';
 import { junctionEstimates, type JunctionEstimate } from './geometry';
 
 export default function ResultsPanel() {
@@ -83,8 +84,147 @@ export default function ResultsPanel() {
         </>
       ) : null}
 
+      {result.channels ? <ChannelsResults channels={result.channels} /> : null}
+
       {result.warnings.length > 0 ? <WarningList warnings={result.warnings} /> : null}
     </section>
+  );
+}
+
+/**
+ * E1 per-channel readouts: duty-vs-loop discrepancy, converged badge, total ΔP,
+ * mixed exit superheat; a per-channel table; a boiling-h accuracy chip; the
+ * exit-superheat-vs-TXV-setpoint discrepancy (readout ONLY, never written); and
+ * the "Apply duty + ΔP to loop" action with an inline {ok, reason} status line.
+ */
+function ChannelsResults({ channels }: { channels: PlateChannelsResult }) {
+  const cycleResult = useAppStore((s) => s.cycleResult);
+  const nodes = useAppStore((s) => s.nodes);
+  const applyPlateToLoop = useAppStore((s) => s.applyPlateToLoop);
+  const [applyStatus, setApplyStatus] = useState<{ ok: boolean; reason?: string } | null>(null);
+
+  const loop = cycleResult?.ok ? cycleResult.loops[0] : undefined;
+  const loopQevap = loop ? loop.Qevap : null;
+
+  // TXV setpoint (first txv node), for the exit-superheat discrepancy readout.
+  const txv = nodes.find((n) => n.data.kind === 'txv');
+  const txvSuperheat =
+    txv && typeof (txv.data as { superheat?: unknown }).superheat === 'number'
+      ? (txv.data as { superheat: number }).superheat
+      : null;
+
+  return (
+    <>
+      <h4 className="res-sub">Refrigerant channels</h4>
+      <dl className="res-grid">
+        <dt>Plate duty</dt>
+        <dd>{fmtQ(channels.duty)}</dd>
+        {loopQevap !== null ? (
+          <>
+            <dt>vs loop Q_evap</dt>
+            <dd
+              className={
+                loopQevap > 0 && Math.abs(channels.duty - loopQevap) / loopQevap > 0.05
+                  ? 'res-warn'
+                  : undefined
+              }
+              title="Plate-computed refrigerant duty vs the cycle's evaporator load"
+            >
+              {`plate ${fmtQ(channels.duty)} vs loop ${fmtQ(loopQevap)}`}
+            </dd>
+          </>
+        ) : null}
+        <dt>Convergence</dt>
+        <dd>
+          {channels.converged ? (
+            <span className="chip chip-ok">converged</span>
+          ) : (
+            <span className="chip chip-warn">not converged</span>
+          )}
+        </dd>
+        <dt>Total ΔP</dt>
+        <dd>{fmtDeltaP(channels.totalDP)}</dd>
+        <dt>Mixed exit SH</dt>
+        <dd>{fmtK(channels.mixedExitSuperheat)}</dd>
+      </dl>
+
+      {txvSuperheat !== null ? (
+        <p
+          className="hint"
+          title="Discrepancy against the TXV setpoint — a readout only; never written back to the valve."
+        >
+          exit SH vs TXV setpoint: {fmtK(channels.mixedExitSuperheat)} vs {fmtK(txvSuperheat)} (
+          {fmtK(channels.mixedExitSuperheat - txvSuperheat)} off)
+        </p>
+      ) : null}
+
+      <div className="pl-chan-table-wrap">
+        <table className="pl-chan-table">
+          <thead>
+            <tr>
+              <th>id</th>
+              <th>ṁ (g/s)</th>
+              <th>ΔP (kPa)</th>
+              <th>exit</th>
+              <th>dryout</th>
+              <th>h̄</th>
+              <th>charge (g)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {channels.channels.map((c) => (
+              <tr key={c.id}>
+                <td>{c.id}</td>
+                <td className="mono">{fmt(toGs(c.mdot), 2)}</td>
+                <td className="mono">{fmt(c.dP / 1e3, 1)}</td>
+                <td className="mono">
+                  {c.exitQuality !== null
+                    ? `x ${fmt(c.exitQuality, 2)}`
+                    : `SH ${fmt(c.exitSuperheat, 1)} K`}
+                </td>
+                <td>
+                  {c.dryout ? (
+                    <span
+                      className="chip chip-warn"
+                      title={`dryout margin ${fmt(c.dryoutMarginK, 1)} K`}
+                    >
+                      dryout
+                    </span>
+                  ) : (
+                    <span className="mono" title={`dryout margin ${fmt(c.dryoutMarginK, 1)} K`}>
+                      —
+                    </span>
+                  )}
+                </td>
+                <td className="mono">{fmt(c.hMean, 0)}</td>
+                <td className="mono">{fmt(c.charge * 1e3, 3)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <p className="chip chip-accuracy" title="Gungor–Winterton boiling-h correlation accuracy class">
+        boiling h: Gungor-Winterton ±20–25% class
+      </p>
+
+      <div className="pl-apply-row">
+        <button
+          type="button"
+          className="pl-btn"
+          onClick={() => setApplyStatus(applyPlateToLoop())}
+        >
+          Apply duty + ΔP to loop
+        </button>
+      </div>
+      {applyStatus ? (
+        <p className={applyStatus.ok ? 'res-ok pl-apply-status' : 'error-text pl-apply-status'}>
+          {applyStatus.ok
+            ? 'Applied duty + ΔP to the cold-plate node — re-run the cycle to see the effect.'
+            : (applyStatus.reason ?? 'Could not apply to the loop.')}
+        </p>
+      ) : null}
+    </>
   );
 }
 

@@ -1,17 +1,31 @@
 /**
  * three.js viewport. Imperative scene managed via refs + effects:
  *  - CAD mesh (semi-transparent steel blue) rebuilt on plate.mesh change
- *  - after a sim: InstancedMesh of SURFACE solid voxels colored by temperature,
- *    z-slice slider (instances are sorted by layer so slicing is a count change),
- *    CAD surface auto-hidden but toggleable, color legend with fmtT labels.
- * Everything is disposed on unmount / rebuild.
+ *  - after a sim: InstancedMesh of SURFACE solid voxels colored by the active
+ *    overlay (temperature / channel id / quality / h), z-slice slider (instances
+ *    are sorted by layer so slicing is a count change), CAD surface auto-hidden
+ *    but toggleable, color legend.
+ *  - translucent port gizmo boxes/spheres (green inlet / orange outlet) when set.
+ * Everything is disposed on unmount / rebuild. The per-voxel → color mapping is
+ * pure and lives in geometry.ts (tested); this file stays imperative-three only.
  */
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { useAppStore } from '../../store/appStore';
+import type { PortRegion } from '../../engine/types';
 import { fmtMm, fmtT } from '../units';
-import { extractSurfaceVoxels, finiteTempRange, tempColor } from './geometry';
+import {
+  channelColor,
+  channelProfileValue,
+  extractSurfaceVoxels,
+  finiteTempRange,
+  qualityColor,
+  tempColor,
+} from './geometry';
+
+/** Overlay coloring modes; Channels/Quality/h require result.channels. */
+type OverlayMode = 'temperature' | 'channels' | 'quality' | 'h';
 
 interface ThreeCtx {
   renderer: THREE.WebGLRenderer;
@@ -24,6 +38,10 @@ interface ThreeCtx {
   voxelMesh: THREE.InstancedMesh | null;
   marker: THREE.Mesh | null;
   cumByLayer: number[] | null;
+  /** Linear voxel indices backing each instance, instance-order (for recolor). */
+  surfIndices: number[] | null;
+  /** Port-region gizmos (inlet + outlet), disposed together. */
+  portGizmos: THREE.Mesh[];
 }
 
 function cssColor(name: string, fallback: string): THREE.Color {
@@ -66,6 +84,8 @@ export default function Viewport3D() {
   const mesh = useAppStore((s) => s.plate.mesh);
   const bounds = useAppStore((s) => s.plate.meshBounds);
   const result = useAppStore((s) => s.plate.result);
+  const inletPort = useAppStore((s) => s.plate.channels.inlet);
+  const outletPort = useAppStore((s) => s.plate.channels.outlet);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const ctxRef = useRef<ThreeCtx | null>(null);
@@ -74,6 +94,12 @@ export default function Viewport3D() {
   const [tempRange, setTempRange] = useState<[number, number] | null>(null);
   const [sliceZ, setSliceZ] = useState<number | null>(null); // world z cutoff for readout, m
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [overlayMode, setOverlayMode] = useState<OverlayMode>('temperature');
+
+  const channels = result?.ok ? result.channels : undefined;
+  const hasChannels = channels !== undefined;
+  // Channels/Quality/h are only meaningful with a per-channel result; fall back.
+  const effectiveMode: OverlayMode = hasChannels ? overlayMode : 'temperature';
 
   // --- mount / unmount -------------------------------------------------------
   useEffect(() => {
@@ -133,6 +159,8 @@ export default function Viewport3D() {
       voxelMesh: null,
       marker: null,
       cumByLayer: null,
+      surfIndices: null,
+      portGizmos: [],
     };
     ctxRef.current = ctx;
 
@@ -150,6 +178,8 @@ export default function Viewport3D() {
       disposeObject(scene, ctx.cadMesh);
       disposeObject(scene, ctx.voxelMesh);
       disposeObject(scene, ctx.marker);
+      for (const g of ctx.portGizmos) disposeObject(scene, g);
+      ctx.portGizmos = [];
       grid.geometry.dispose();
       (grid.material as THREE.Material).dispose();
       renderer.dispose();
@@ -184,7 +214,7 @@ export default function Viewport3D() {
     setShowCad(true);
   }, [mesh, bounds]);
 
-  // --- voxel temperature field -----------------------------------------------
+  // --- voxel field (built with temperature colors; recolored per overlay) ----
   useEffect(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
@@ -193,8 +223,10 @@ export default function Viewport3D() {
     ctx.voxelMesh = null;
     ctx.marker = null;
     ctx.cumByLayer = null;
+    ctx.surfIndices = null;
     setTempRange(null);
     setSliceZ(null);
+    setOverlayMode('temperature'); // a fresh result starts on the temperature overlay
 
     if (!result || !result.ok) return;
     const { nx, ny, nz, dx, origin } = result.grid;
@@ -236,6 +268,7 @@ export default function Viewport3D() {
     ctx.scene.add(im);
     ctx.voxelMesh = im;
     ctx.cumByLayer = cumByLayer;
+    ctx.surfIndices = indices;
 
     // Tmax marker
     const loc = result.TmaxLocation;
@@ -254,6 +287,63 @@ export default function Viewport3D() {
     setShowCad(false); // peek at the field; toggleable in the overlay
   }, [result]);
 
+  // --- overlay recolor (channels / quality / h) -------------------------------
+  // Re-bakes the existing instance colors when the overlay mode changes, reusing
+  // the same setColorAt pattern as the build. Temperature is baked at build time
+  // so this only overrides for the channel-derived overlays; when the mode is
+  // temperature we re-bake it too (so switching back restores the field exactly).
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    const im = ctx?.voxelMesh;
+    const indices = ctx?.surfIndices;
+    if (!ctx || !im || !indices || !result?.ok) return;
+
+    const col = new THREE.Color();
+    if (effectiveMode === 'temperature') {
+      const range = finiteTempRange(result.solid, result.T);
+      if (!range) return;
+      const [tmin, tmax] = range;
+      const span = tmax - tmin > 0 ? tmax - tmin : 1;
+      for (let n = 0; n < indices.length; n++) {
+        const t = result.T[indices[n]];
+        const [r, g, b] = tempColor(Number.isFinite(t) ? (t - tmin) / span : NaN);
+        im.setColorAt(n, col.setRGB(r, g, b));
+      }
+    } else if (channels) {
+      const { channelId, sBin } = channels;
+      // h overlay reuses the temperature ramp over the channel h-range.
+      let hLo = Infinity;
+      let hHi = -Infinity;
+      if (effectiveMode === 'h') {
+        for (const ch of channels.channels)
+          for (const hv of ch.h) {
+            if (!Number.isFinite(hv)) continue;
+            if (hv < hLo) hLo = hv;
+            if (hv > hHi) hHi = hv;
+          }
+      }
+      const hSpan = hHi - hLo > 0 ? hHi - hLo : 1;
+      for (let n = 0; n < indices.length; n++) {
+        const idx = indices[n];
+        const cid = idx < channelId.length ? channelId[idx] : -1;
+        let rgb: [number, number, number];
+        if (effectiveMode === 'channels') {
+          rgb = channelColor(cid);
+        } else {
+          const sb = idx < sBin.length ? sBin[idx] : -1;
+          const field = effectiveMode === 'quality' ? 'x' : 'h';
+          const v = channelProfileValue(channels.channels, cid, sb, field);
+          rgb =
+            effectiveMode === 'quality'
+              ? qualityColor(v)
+              : tempColor(Number.isFinite(v) ? (v - hLo) / hSpan : NaN);
+        }
+        im.setColorAt(n, col.setRGB(rgb[0], rgb[1], rgb[2]));
+      }
+    }
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  }, [effectiveMode, result, channels]);
+
   // --- CAD visibility toggle ---------------------------------------------------
   useEffect(() => {
     const ctx = ctxRef.current;
@@ -269,6 +359,49 @@ export default function Viewport3D() {
     ctx.voxelMesh.count = ctx.cumByLayer[layers];
     setSliceZ(result.grid.origin[2] + layers * result.grid.dx);
   }, [slicePct, result]);
+
+  // --- port-region gizmos (green inlet / orange outlet) -----------------------
+  // Ports are plate-local (relative to bounds min); world = bounds[0] + local.
+  useEffect(() => {
+    const ctx = ctxRef.current;
+    if (!ctx) return;
+    for (const g of ctx.portGizmos) disposeObject(ctx.scene, g);
+    ctx.portGizmos = [];
+    if (!bounds) return;
+    const add = (region: PortRegion | null, colorHex: number) => {
+      if (!region) return;
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      let gizmo: THREE.Mesh;
+      if (region.shape === 'box') {
+        const sx = Math.max(1e-4, region.max[0] - region.min[0]);
+        const sy = Math.max(1e-4, region.max[1] - region.min[1]);
+        const sz = Math.max(1e-4, region.max[2] - region.min[2]);
+        gizmo = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+        gizmo.position.set(
+          bounds[0][0] + (region.min[0] + region.max[0]) / 2,
+          bounds[0][1] + (region.min[1] + region.max[1]) / 2,
+          bounds[0][2] + (region.min[2] + region.max[2]) / 2,
+        );
+      } else {
+        gizmo = new THREE.Mesh(new THREE.SphereGeometry(region.radius, 16, 16), mat);
+        gizmo.position.set(
+          bounds[0][0] + region.center[0],
+          bounds[0][1] + region.center[1],
+          bounds[0][2] + region.center[2],
+        );
+      }
+      ctx.scene.add(gizmo);
+      ctx.portGizmos.push(gizmo);
+    };
+    add(inletPort, 0x35d07f); // green inlet
+    add(outletPort, 0xff8a2a); // orange outlet
+  }, [inletPort, outletPort, bounds]);
 
   const hasField = tempRange !== null;
 
@@ -292,6 +425,29 @@ export default function Viewport3D() {
             <input type="checkbox" checked={showCad} onChange={(e) => setShowCad(e.currentTarget.checked)} />
             <span>CAD surface</span>
           </label>
+          {hasChannels ? (
+            <div className="vp-seg" role="radiogroup" aria-label="Overlay mode">
+              {(
+                [
+                  ['temperature', 'Temp'],
+                  ['channels', 'Channels'],
+                  ['quality', 'Quality'],
+                  ['h', 'h'],
+                ] as [OverlayMode, string][]
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={effectiveMode === m}
+                  className={`vp-seg-btn${effectiveMode === m ? ' active' : ''}`}
+                  onClick={() => setOverlayMode(m)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {hasField ? (
             <label className="vp-slice">
               <span>
@@ -308,13 +464,50 @@ export default function Viewport3D() {
           ) : null}
         </div>
       ) : null}
-      {hasField && tempRange ? (
-        <div className="vp-legend">
-          <span className="mono">{fmtT(tempRange[0])}</span>
-          <div className="vp-grad" />
-          <span className="mono">{fmtT(tempRange[1])}</span>
-        </div>
-      ) : null}
+      {hasField && tempRange ? <OverlayLegend mode={effectiveMode} tempRange={tempRange} /> : null}
+    </div>
+  );
+}
+
+/** Color legend for the active overlay: gradient + endpoint labels, or per-channel swatches. */
+function OverlayLegend({
+  mode,
+  tempRange,
+}: {
+  mode: OverlayMode;
+  tempRange: [number, number];
+}) {
+  if (mode === 'channels') {
+    return (
+      <div className="vp-legend">
+        <span>channel id</span>
+        <div className="vp-grad vp-grad-channels" />
+      </div>
+    );
+  }
+  if (mode === 'quality') {
+    return (
+      <div className="vp-legend">
+        <span className="mono">x 0</span>
+        <div className="vp-grad vp-grad-quality" />
+        <span className="mono">1</span>
+      </div>
+    );
+  }
+  if (mode === 'h') {
+    return (
+      <div className="vp-legend">
+        <span className="mono">h low</span>
+        <div className="vp-grad" />
+        <span className="mono">high</span>
+      </div>
+    );
+  }
+  return (
+    <div className="vp-legend">
+      <span className="mono">{fmtT(tempRange[0])}</span>
+      <div className="vp-grad" />
+      <span className="mono">{fmtT(tempRange[1])}</span>
     </div>
   );
 }

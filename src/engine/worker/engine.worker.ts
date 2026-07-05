@@ -7,6 +7,7 @@ import { solveSystem } from '../cycle';
 import { runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
 import type { WorkerRequest, WorkerResponse } from './protocol';
+import { prepareChannelsRun } from './channelsPrep';
 
 let props: PropsAPI | null = null;
 
@@ -30,13 +31,19 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         break;
       }
       case 'runPlate': {
-        const result = runPlateSim(req.input, (pct, note) =>
-          post({ id: req.id, kind: 'progress', pct, note }),
+        if (!props) props = await getProps();
+        const prep = prepareChannelsRun(props, req.input);
+        const result = runPlateSim(
+          prep.input,
+          (pct, note) => post({ id: req.id, kind: 'progress', pct, note }),
+          prep.table,
         );
-        post({ id: req.id, kind: 'plateResult', result }, [
-          result.T.buffer,
-          result.solid.buffer,
-        ]);
+        result.warnings.push(...prep.warnings);
+        const transfer: Transferable[] = [result.T.buffer, result.solid.buffer];
+        if (result.channels) {
+          transfer.push(result.channels.channelId.buffer, result.channels.sBin.buffer);
+        }
+        post({ id: req.id, kind: 'plateResult', result }, transfer);
         break;
       }
       case 'dome': {

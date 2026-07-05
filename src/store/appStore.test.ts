@@ -39,6 +39,7 @@ vi.mock('../engine/worker/client', () => {
 });
 
 import { useAppStore } from './appStore';
+import type { PlateChannelsUI } from './appStore';
 import {
   defaultPartData,
   type PartEdge,
@@ -46,7 +47,7 @@ import {
   type PartNode,
 } from './graphTypes';
 import type { CompressorData, CondenserData } from './graphTypes';
-import type { TriangleMesh } from '../engine/types';
+import type { PlateChannelsResult, PortRegion, TriangleMesh } from '../engine/types';
 
 const initialPlate = useAppStore.getState().plate;
 
@@ -372,5 +373,245 @@ describe('cycleStale (finding 2)', () => {
     // loading a fresh graph resets staleness
     useAppStore.getState().setGraph([], []);
     expect(useAppStore.getState().cycleStale).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// M9.2: plate.channels persistence + effectiveChannelSpec + applyPlateToLoop
+// ---------------------------------------------------------------------------
+
+/** A syntactically valid PortRegion for inlet/outlet fixtures. */
+const PORT_A: PortRegion = { shape: 'box', min: [0, 0, 0], max: [0.01, 0.01, 0.001] };
+const PORT_B: PortRegion = { shape: 'box', min: [0.02, 0, 0], max: [0.03, 0.01, 0.001] };
+
+describe('design v3: plate.channels round-trip', () => {
+  it('serializeDesign emits version 3 and a plate.channels object matching the store state', () => {
+    const channels: PlateChannelsUI = {
+      enabled: true,
+      source: 'manual',
+      refrigerantManual: 'R290',
+      mdotManual: 0.0042,
+      inletPressureManual: 3e5,
+      inletQualityManual: 0.25,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      correlation: 'kandlikar',
+    };
+    useAppStore.getState().setPlate({ channels });
+    const json = useAppStore.getState().serializeDesign();
+    const parsed = JSON.parse(json) as { version: number; plate: { channels: unknown } };
+    expect(parsed.version).toBe(3);
+    expect(parsed.plate.channels).toEqual(channels);
+  });
+
+  it('loadDesign round-trips channels exactly (enabled/source/ports/correlation)', () => {
+    const channels: PlateChannelsUI = {
+      enabled: true,
+      source: 'fromCycle',
+      refrigerantManual: null,
+      mdotManual: 0.0031,
+      inletPressureManual: 2.2e5,
+      inletQualityManual: 0.15,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      correlation: 'gungorWinterton',
+    };
+    useAppStore.getState().setPlate({ channels });
+    const json = useAppStore.getState().serializeDesign();
+    useAppStore.getState().setPlate({ channels: { ...initialPlate.channels } });
+
+    const res = useAppStore.getState().loadDesign(json);
+    expect(res.ok).toBe(true);
+    expect(useAppStore.getState().plate.channels).toEqual(channels);
+  });
+});
+
+describe('loadDesign sanitization: malformed plate.channels', () => {
+  it('malformed fields fall back to defaults; well-formed ones are dropped only if malformed', () => {
+    const res = useAppStore.getState().loadDesign(
+      designJson({
+        plate: {
+          channels: {
+            enabled: true,
+            source: 'manual',
+            inlet: { shape: 'box', min: 'x' },
+            outlet: { shape: 'box', min: 'x' },
+            correlation: 'bogus',
+            mdotManual: NaN,
+            inletQualityManual: 7,
+          },
+        },
+      }),
+    );
+    expect(res.ok).toBe(true);
+    const ch = useAppStore.getState().plate.channels;
+    expect(ch.inlet).toBeNull();
+    expect(ch.outlet).toBeNull();
+    expect(ch.correlation).toBe('gungorWinterton');
+    expect(ch.mdotManual).toBe(0.005);
+    expect(ch.inletQualityManual).toBe(0.2);
+  });
+
+  it('a v2 file WITHOUT plate.channels keeps the current (default) channels state', () => {
+    // Pre-seed something non-default to prove loadDesign leaves it alone.
+    const seeded: PlateChannelsUI = { ...initialPlate.channels, enabled: true, mdotManual: 0.009 };
+    useAppStore.getState().setPlate({ channels: seeded });
+
+    const res = useAppStore.getState().loadDesign(
+      designJson({ version: 2, plate: { material: { name: 'Copper', k: 390 } } }),
+    );
+    expect(res.ok).toBe(true);
+    expect(useAppStore.getState().plate.channels).toEqual(seeded);
+  });
+});
+
+describe('effectiveChannelSpec', () => {
+  beforeEach(() => {
+    useAppStore.getState().setPlate({
+      channels: {
+        enabled: true,
+        source: 'fromCycle',
+        refrigerantManual: null,
+        mdotManual: 0.005,
+        inletPressureManual: 2e5,
+        inletQualityManual: 0.2,
+        inlet: PORT_A,
+        outlet: PORT_B,
+        correlation: 'gungorWinterton',
+      },
+    });
+  });
+
+  it('disabled -> null', () => {
+    useAppStore.getState().setPlate({ channels: { ...useAppStore.getState().plate.channels, enabled: false } });
+    expect(useAppStore.getState().effectiveChannelSpec()).toBeNull();
+  });
+
+  it('enabled + ports set + source fromCycle + no cycleResult -> null', () => {
+    expect(useAppStore.getState().cycleResult).toBeNull();
+    expect(useAppStore.getState().effectiveChannelSpec()).toBeNull();
+  });
+
+  it('manual source with refrigerantManual set builds a spec from the UI fields', () => {
+    useAppStore.getState().setPlate({
+      channels: {
+        ...useAppStore.getState().plate.channels,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        mdotManual: 0.004,
+        inletPressureManual: 2.5e5,
+        inletQualityManual: 0.3,
+      },
+    });
+    const spec = useAppStore.getState().effectiveChannelSpec();
+    expect(spec).not.toBeNull();
+    expect(spec?.refrigerant).toBe('R290');
+    expect(spec?.mdotTotal).toBe(0.004);
+    expect(spec?.inletPressure).toBe(2.5e5);
+    expect(spec?.inletQuality).toBe(0.3);
+    expect(spec?.inletEnthalpy).toBe(0);
+  });
+
+  it('manual source without refrigerantManual falls back to the graph compressor refrigerant', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerant: 'R507A' });
+    useAppStore.getState().setPlate({
+      channels: {
+        ...useAppStore.getState().plate.channels,
+        source: 'manual',
+        refrigerantManual: null,
+        mdotManual: 0.004,
+        inletPressureManual: 2.5e5,
+      },
+    });
+    const spec = useAppStore.getState().effectiveChannelSpec();
+    expect(spec).not.toBeNull();
+    expect(spec?.refrigerant).toBe('R507A');
+  });
+});
+
+describe('applyPlateToLoop', () => {
+  /** Minimal fake PlateChannelsResult — just enough to typecheck; unused fields are empty. */
+  function fakeChannelsResult(overrides: Partial<PlateChannelsResult> = {}): PlateChannelsResult {
+    return {
+      channels: [],
+      nBins: 0,
+      totalDP: 12000,
+      mixedExitEnthalpy: 0,
+      mixedExitSuperheat: 0,
+      duty: 850,
+      outerIterations: 1,
+      converged: true,
+      channelId: new Int32Array(0),
+      sBin: new Int16Array(0),
+      ...overrides,
+    };
+  }
+
+  it('no plate result -> {ok:false}', () => {
+    expect(useAppStore.getState().plate.result).toBeNull();
+    const res = useAppStore.getState().applyPlateToLoop();
+    expect(res.ok).toBe(false);
+  });
+
+  it('a fake channels result plus exactly one coldplate node applies Q/evapDP and marks the cycle stale', () => {
+    useAppStore.getState().addPart('coldplate', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.setState({ cycleStale: false });
+
+    useAppStore.getState().setPlate({
+      result: {
+        ok: true,
+        grid: { nx: 1, ny: 1, nz: 1, dx: 1e-3, origin: [0, 0, 0] },
+        solid: new Uint8Array(1),
+        T: new Float32Array(1),
+        Tmax: 300,
+        TmaxLocation: [0, 0, 0],
+        TbaseAvg: 290,
+        Rjc: 0.01,
+        totalPower: 850,
+        wettedArea: 0,
+        energyBalance: { Qin: 850, Qout: 850, relError: 0 },
+        iterations: 1,
+        residual: 1e-9,
+        warnings: [],
+        channels: fakeChannelsResult(),
+      },
+    });
+
+    const res = useAppStore.getState().applyPlateToLoop();
+    expect(res.ok).toBe(true);
+    const node = useAppStore.getState().nodes.find((n) => n.id === id);
+    const data = node?.data as { Q: number; evapDP: number; linkedToPlateLab: boolean };
+    expect(data.Q).toBe(850);
+    expect(data.evapDP).toBe(12000);
+    expect(data.linkedToPlateLab).toBe(false);
+    expect(useAppStore.getState().cycleStale).toBe(true);
+  });
+
+  it('zero cold-plate nodes -> {ok:false} with a reason mentioning cold-plate', () => {
+    useAppStore.getState().setPlate({
+      result: {
+        ok: true,
+        grid: { nx: 1, ny: 1, nz: 1, dx: 1e-3, origin: [0, 0, 0] },
+        solid: new Uint8Array(1),
+        T: new Float32Array(1),
+        Tmax: 300,
+        TmaxLocation: [0, 0, 0],
+        TbaseAvg: 290,
+        Rjc: 0.01,
+        totalPower: 850,
+        wettedArea: 0,
+        energyBalance: { Qin: 850, Qout: 850, relError: 0 },
+        iterations: 1,
+        residual: 1e-9,
+        warnings: [],
+        channels: fakeChannelsResult(),
+      },
+    });
+    const res = useAppStore.getState().applyPlateToLoop();
+    expect(res.ok).toBe(false);
+    expect(res.reason).toMatch(/cold-plate/);
   });
 });
