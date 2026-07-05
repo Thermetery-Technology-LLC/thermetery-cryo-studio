@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "app": "cryobench",
+  "nodes": [
+    {
+      "id": "v1-comp",
+      "type": "compressor",
+      "position": {
+        "x": 100,
+        "y": 100
+      },
+      "data": {
+        "kind": "compressor",
+        "refrigerant": "R290",
+        "displacement": 0.000012,
+        "speed": 48.33,
+        "etaVolumetric": 0.88,
+        "etaVolSlope": 0.02,
+        "etaIsentropic": 0.65,
+        "heatLossFraction": 0.1
+      }
+    },
+    {
+      "id": "v1-cond",
+      "type": "condenser",
+      "position": {
+        "x": 300,
+        "y": 100
+      },
+      "data": {
+        "kind": "condenser",
+        "UA": 120,
+        "mediumInletT": 298.15,
+        "mediumFlowCapacity": 500,
+        "subcooling": 3,
+        "medium": "air",
+        "airflow": 0
+      }
+    },
+    {
+      "id": "v1-txv",
+      "type": "txv",
+      "position": {
+        "x": 300,
+        "y": 300
+      },
+      "data": {
+        "kind": "txv",
+        "superheat": 7
+      }
+    },
+    {
+      "id": "v1-plate",
+      "type": "coldplate",
+      "position": {
+        "x": 100,
+        "y": 300
+      },
+      "data": {
+        "kind": "coldplate",
+        "Q": 400,
+        "linkedToPlateLab": true,
+        "evapDP": 0
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "v1-e1",
+      "source": "v1-comp",
+      "sourceHandle": "out",
+      "target": "v1-cond",
+      "targetHandle": "in"
+    },
+    {
+      "id": "v1-e2",
+      "source": "v1-cond",
+      "sourceHandle": "out",
+      "target": "v1-txv",
+      "targetHandle": "in"
+    },
+    {
+      "id": "v1-e3",
+      "source": "v1-txv",
+      "sourceHandle": "out",
+      "target": "v1-plate",
+      "targetHandle": "in"
+    },
+    {
+      "id": "v1-e4",
+      "source": "v1-plate",
+      "sourceHandle": "out",
+      "target": "v1-comp",
+      "targetHandle": "in"
+    }
+  ]
+}
