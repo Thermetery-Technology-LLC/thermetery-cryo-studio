@@ -31,8 +31,10 @@ async function getServer() {
   if (serverPromise) return serverPromise;
   serverPromise = (async () => {
     const server = await createServer({
-      // Headless: no HMR websocket, no file watching, no browser.
-      server: { middlewareMode: true, hmr: false, watch: null },
+      // Headless: no HMR, no WebSocket server (ws:false frees us from binding
+      // port 24678, which otherwise collides when two loaders run at once), no
+      // file watching, no browser.
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: 'custom',
       logLevel: 'error',
       clearScreen: false,
