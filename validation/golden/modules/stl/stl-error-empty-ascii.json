@@ -1,0 +1,1 @@
+{"caseId":"stl-error-empty-ascii","engine":{"e1":"e1-0.1.0"},"expected":{"ok":false,"threw":true},"inputs":{"bytes":[115,111,108,105,100,32,101,109,112,116,121,10,101,110,100,115,111,108,105,100,32,101,109,112,116,121,10],"format":"error"},"module":"stl","schema":"cryobench-module-golden-v1"}

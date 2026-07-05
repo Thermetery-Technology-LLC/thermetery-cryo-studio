@@ -105,6 +105,16 @@ export interface CoupleArgs {
   /** Total applied load power, W (duty⁰ + residual floors). */
   appliedPower: number;
   onProgress?: (pct: number | null, note: string) => void;
+  /**
+   * M10.4 golden-fixture hook (additive, optional): called once per outer
+   * evaluation (including the bootstrap, eval index 0) with the same
+   * {fNorm, qRes, cgIterations} triple the E1_DEBUG console line already
+   * prints — the strongest drift detector for the native N4.3 port. Never
+   * called during the final polish solve (that is a single extra CG solve at
+   * the accepted robin set, not an outer evaluation). No effect on solver
+   * math; purely an observation seam.
+   */
+  onOuterEvaluation?: (step: { evalIndex: number; fNorm: number; qRes: number; cgIterations: number }) => void;
 }
 
 export type CoupleOutcome =
@@ -431,6 +441,7 @@ export function runCoupledChannels(args: CoupleArgs): CoupleOutcome {
   progress(26, 'bootstrap conduction solve');
   let evals = 0;
   const boot = evalG(null);
+  args.onOuterEvaluation?.({ evalIndex: 0, fNorm: boot.fNorm, qRes: boot.qRes, cgIterations: boot.sol.iterations });
   evals++;
   if (!boot.sol.ok && boot.sol.error) {
     warnings.push(fatal('CHANNEL_CONDUCTION_FAILED', `E1 conduction solve failed (${boot.sol.error}) — uniform-h fallback.`));
@@ -447,6 +458,7 @@ export function runCoupledChannels(args: CoupleArgs): CoupleOutcome {
   while (evals < maxOuter) {
     progress(30 + Math.round((55 * evals) / maxOuter), `outer evaluation ${evals + 1}/${maxOuter}`);
     const ev = evalG(w);
+    args.onOuterEvaluation?.({ evalIndex: evals, fNorm: ev.fNorm, qRes: ev.qRes, cgIterations: ev.sol.iterations });
     evals++;
     const f = new Float64Array(nFacesTotal);
     for (let i = 0; i < nFacesTotal; i++) f[i] = ev.wNext[i] - w[i];
