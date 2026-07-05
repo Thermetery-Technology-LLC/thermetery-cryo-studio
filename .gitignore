@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Agent worktrees (session tooling, never part of the tree)
+.claude/
