@@ -1,6 +1,8 @@
 # Gate C1 Audit Record
 
-**Overall verdict: Gate C1 PASSED-WITH-CAVEATS** — 8/9 criteria PASS, 1 PARTIAL (CI three-consecutive-green streak). The gate is **not yet cleanly passed**: the CI streak criterion explicitly requires three consecutive green matrix runs on `main`, and only two exist at audited HEAD (`13dedc6`). Every physics/parity/determinism/license/provenance/contract criterion is fully verified; the sole shortfall is the third (audit-doc) green run, which lands with this commit.
+**Overall verdict: Gate C1 PASSED.** 9/9 criteria satisfied. The audit at HEAD `13dedc6` returned 8/9 PASS with the CI three-consecutive-green streak the sole PARTIAL (two greens then present). That caveat resolved as designed: the commit carrying this audit doc (`08b1d8a`) produced CI run `28756901319` on `main` — build + native-msvc + native-gcc all green — which is the **third consecutive green matrix run**. Every physics/parity/determinism/license/provenance/contract criterion was independently verified below.
+
+> **Resolution stamp (2026-07-05):** third green run `28756901319` @ `08b1d8a` confirmed; streak criterion closed; verdict upgraded PASSED-WITH-CAVEATS → PASSED.
 
 ## Criteria summary
 
