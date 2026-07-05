@@ -1,0 +1,369 @@
+// ============================================================================================
+// design_file.cpp — design JSON v4 open/sanitize/save, document-preserving (N1.1).
+// Semantics ported from src/store/appStore.ts (serializeDesign / loadDesign / cleanLineSpec /
+// cleanLineSegments / sanitizePortRegion / sanitizeChannelsUI / sanitizeNode).
+// ============================================================================================
+#include "design_file.hpp"
+
+#include <array>
+#include <cmath>
+#include <limits>
+#include <string>
+
+#include "json_adapters.hpp"
+
+namespace cryo {
+
+using ojson = nlohmann::ordered_json;
+
+namespace {
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+// Known builder part kinds (graphTypes.ts PART_KINDS). An unknown kind rejects the file.
+bool isKnownPartKind(const std::string& k) {
+  return k == "compressor" || k == "condenser" || k == "evaporator" || k == "coldplate" ||
+         k == "txv" || k == "captube" || k == "cascadehx";
+}
+
+template <typename Json>
+bool isFinite(const Json& j) {
+  return j.is_number() && std::isfinite(j.template get<double>());
+}
+template <typename Json>
+bool isFinitePos(const Json& j) {
+  return isFinite(j) && j.template get<double>() > 0.0;
+}
+template <typename Json>
+bool isFiniteNonNeg(const Json& j) {
+  return isFinite(j) && j.template get<double>() >= 0.0;
+}
+
+// Recursively revive the string "Infinity" to +inf under the mediumFlowCapacity key ONLY
+// (key-scoped, appStore.ts finding 4). Applied to the whole document on open().
+void reviveInfinity(ojson& j) {
+  if (j.is_object()) {
+    for (auto& [key, val] : j.items()) {
+      if (key == "mediumFlowCapacity" && val.is_string() && val.get<std::string>() == "Infinity") {
+        val = kInf;
+      } else {
+        reviveInfinity(val);
+      }
+    }
+  } else if (j.is_array()) {
+    for (auto& e : j) reviveInfinity(e);
+  }
+}
+
+// Inverse of reviveInfinity: encode +inf under mediumFlowCapacity as the string "Infinity".
+void encodeInfinity(ojson& j) {
+  if (j.is_object()) {
+    for (auto& [key, val] : j.items()) {
+      if (key == "mediumFlowCapacity" && val.is_number() && std::isinf(val.get<double>()) &&
+          val.get<double>() > 0) {
+        val = "Infinity";
+      } else {
+        encodeInfinity(val);
+      }
+    }
+  } else if (j.is_array()) {
+    for (auto& e : j) encodeInfinity(e);
+  }
+}
+
+template <typename Json>
+bool finiteTriple(const Json& v, std::array<double, 3>& out) {
+  if (!v.is_array() || v.size() != 3) return false;
+  for (size_t i = 0; i < 3; ++i) {
+    if (!isFinite(v[i])) return false;
+    out[i] = v[i].template get<double>();
+  }
+  return true;
+}
+
+}  // namespace
+
+// --------------------------------------------------------------------------------------------
+// Sanitizer primitives
+// --------------------------------------------------------------------------------------------
+template <typename Json>
+std::optional<std::vector<LineSegment>> cleanLineSegments(const Json& raw, const LineSpec& line) {
+  if (!raw.is_array() || raw.empty()) return std::nullopt;
+  std::vector<LineSegment> segs;
+  for (const auto& rawSeg : raw) {
+    if (!rawSeg.is_object()) return std::nullopt;
+    if (!rawSeg.contains("length") || !isFinitePos(rawSeg["length"])) return std::nullopt;
+    if (!rawSeg.contains("innerDiameter") || !isFinitePos(rawSeg["innerDiameter"])) return std::nullopt;
+    if (!rawSeg.contains("bendCount") || !isFiniteNonNeg(rawSeg["bendCount"])) return std::nullopt;
+    if (rawSeg.contains("totalBendAngle") && !isFiniteNonNeg(rawSeg["totalBendAngle"]))
+      return std::nullopt;
+    if (rawSeg.contains("heatGain") && !isFiniteNonNeg(rawSeg["heatGain"])) return std::nullopt;
+    LineSegment seg;
+    seg.length = rawSeg["length"].template get<double>();
+    seg.innerDiameter = rawSeg["innerDiameter"].template get<double>();
+    seg.bendCount = rawSeg["bendCount"].template get<double>();
+    if (rawSeg.contains("totalBendAngle"))
+      seg.totalBendAngle = rawSeg["totalBendAngle"].template get<double>();
+    if (rawSeg.contains("heatGain")) seg.heatGain = rawSeg["heatGain"].template get<double>();
+    segs.push_back(seg);
+  }
+  double len = 0, bends = 0, angle = 0;
+  for (const auto& s : segs) {
+    len += s.length;
+    bends += s.bendCount;
+    angle += s.totalBendAngle.value_or(0.0);
+  }
+  if (std::fabs(len - line.length) > 1e-3 * line.length) return std::nullopt;
+  if (bends != line.bendCount) return std::nullopt;
+  if (line.totalBendAngle.has_value() &&
+      std::fabs(angle - *line.totalBendAngle) > std::max(1e-3 * *line.totalBendAngle, 1e-4)) {
+    return std::nullopt;
+  }
+  return segs;
+}
+
+template <typename Json>
+std::optional<LineSpec> cleanLineSpec(const Json& raw) {
+  if (!raw.is_object()) return std::nullopt;
+  if (!raw.contains("length") || !isFinitePos(raw["length"])) return std::nullopt;
+  if (!raw.contains("innerDiameter") || !isFinitePos(raw["innerDiameter"])) return std::nullopt;
+  if (!raw.contains("bendCount") || !isFiniteNonNeg(raw["bendCount"])) return std::nullopt;
+  if (raw.contains("totalBendAngle") && !isFiniteNonNeg(raw["totalBendAngle"])) return std::nullopt;
+  if (raw.contains("heatGain") && !isFiniteNonNeg(raw["heatGain"])) return std::nullopt;
+  LineSpec line;
+  line.length = raw["length"].template get<double>();
+  line.innerDiameter = raw["innerDiameter"].template get<double>();
+  line.bendCount = raw["bendCount"].template get<double>();
+  if (raw.contains("totalBendAngle")) line.totalBendAngle = raw["totalBendAngle"].template get<double>();
+  if (raw.contains("heatGain")) line.heatGain = raw["heatGain"].template get<double>();
+  if (raw.contains("segments")) {
+    auto segs = cleanLineSegments(raw["segments"], line);
+    if (segs.has_value()) line.segments = std::move(segs);
+    // else: segments dropped, lumped scalars kept (fail-safe to the proven path).
+  }
+  return line;
+}
+
+template <typename Json>
+std::optional<PortRegion> sanitizePortRegion(const Json& v) {
+  if (v.is_null() || !v.is_object()) return std::nullopt;
+  const auto shapeIt = v.find("shape");
+  if (shapeIt == v.end() || !shapeIt->is_string()) return std::nullopt;
+  const std::string shape = shapeIt->template get<std::string>();
+  if (shape == "box") {
+    std::array<double, 3> mn{}, mx{};
+    if (v.contains("min") && v.contains("max") && finiteTriple(v["min"], mn) &&
+        finiteTriple(v["max"], mx)) {
+      PortBox b;
+      b.min = mn;
+      b.max = mx;
+      return PortRegion{b};
+    }
+    return std::nullopt;
+  }
+  if (shape == "sphere") {
+    std::array<double, 3> c{};
+    if (v.contains("center") && finiteTriple(v["center"], c) && v.contains("radius") &&
+        v["radius"].is_number() && v["radius"].template get<double>() > 0) {
+      PortSphere s;
+      s.center = c;
+      s.radius = v["radius"].template get<double>();
+      return PortRegion{s};
+    }
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+// Explicit instantiations so the templated sanitizers link from cryo_core for both json flavors.
+template std::optional<LineSpec> cleanLineSpec<nlohmann::json>(const nlohmann::json&);
+template std::optional<LineSpec> cleanLineSpec<nlohmann::ordered_json>(const nlohmann::ordered_json&);
+template std::optional<std::vector<LineSegment>> cleanLineSegments<nlohmann::json>(
+    const nlohmann::json&, const LineSpec&);
+template std::optional<std::vector<LineSegment>> cleanLineSegments<nlohmann::ordered_json>(
+    const nlohmann::ordered_json&, const LineSpec&);
+template std::optional<PortRegion> sanitizePortRegion<nlohmann::json>(const nlohmann::json&);
+template std::optional<PortRegion> sanitizePortRegion<nlohmann::ordered_json>(
+    const nlohmann::ordered_json&);
+
+// --------------------------------------------------------------------------------------------
+// DesignFile::open
+// --------------------------------------------------------------------------------------------
+DesignOpenResult DesignFile::open(const std::string& jsonText) {
+  ojson data;
+  try {
+    data = ojson::parse(jsonText);
+  } catch (const std::exception& e) {
+    return {false, std::string("design parse error: ") + e.what()};
+  }
+  reviveInfinity(data);
+
+  if (!data.is_object()) return {false, "Not a Cryo Studio design file"};
+  const std::string app = data.value("app", std::string{});
+  if (app != "cryo-studio" && app != "cryobench") {
+    return {false, "Not a Cryo Studio design file"};
+  }
+  if (!data.contains("nodes") || !data["nodes"].is_array() || !data.contains("edges") ||
+      !data["edges"].is_array()) {
+    return {false, "Not a Cryo Studio design file"};
+  }
+
+  // Version: accept 1..4. A missing version is treated as v1 (legacy files predate the field).
+  int version = 1;
+  if (data.contains("version") && data["version"].is_number_integer()) {
+    version = data["version"].get<int>();
+  } else if (data.contains("version") && data["version"].is_number()) {
+    version = static_cast<int>(data["version"].get<double>());
+  }
+  if (version < 1 || version > 4) {
+    return {false, "Unsupported design file version " + std::to_string(version) +
+                       " (this build accepts 1-4)"};
+  }
+
+  // Validate node kinds; an unknown kind rejects the whole file, naming the node.
+  std::vector<std::string> nodeIds;
+  for (size_t i = 0; i < data["nodes"].size(); ++i) {
+    const auto& n = data["nodes"][i];
+    if (!n.is_object() || !n.contains("id") || !n["id"].is_string() ||
+        n["id"].get<std::string>().empty()) {
+      return {false, "Design file node #" + std::to_string(i + 1) + " is malformed (missing string id)"};
+    }
+    const std::string id = n["id"].get<std::string>();
+    const auto dataIt = n.find("data");
+    std::string kind;
+    if (dataIt != n.end() && dataIt->is_object() && dataIt->contains("kind") &&
+        (*dataIt)["kind"].is_string()) {
+      kind = (*dataIt)["kind"].get<std::string>();
+    }
+    if (!isKnownPartKind(kind)) {
+      const std::string kindStr = kind.empty() ? "missing" : ("'" + kind + "'");
+      return {false, "Design file node '" + id + "' has an unknown part kind (" + kindStr + ")"};
+    }
+    nodeIds.push_back(id);
+  }
+
+  // Drop dangling edges silently; sanitize each surviving edge's data.line and extract it.
+  std::vector<EdgeLine> edgeLines;
+  ojson keptEdges = ojson::array();
+  auto idKnown = [&](const std::string& s) {
+    for (const auto& id : nodeIds)
+      if (id == s) return true;
+    return false;
+  };
+  for (const auto& e : data["edges"]) {
+    if (!e.is_object() || !e.contains("id") || !e["id"].is_string() || !e.contains("source") ||
+        !e["source"].is_string() || !e.contains("target") || !e["target"].is_string()) {
+      continue;  // not edge-like: drop
+    }
+    if (!idKnown(e["source"].get<std::string>()) || !idKnown(e["target"].get<std::string>())) {
+      continue;  // dangling: drop silently
+    }
+    ojson edge = e;  // preserve the edge document
+    // Sanitize data.line (v2): keep a validated copy or drop the field. Document-preserving —
+    // we mutate the existing ordered_json line in place (drop `segments` if the sanitizer
+    // dropped them; drop the whole `line` field if the spec is invalid) rather than
+    // reconstructing it, so untouched numeric fields keep their exact source text.
+    if (edge.contains("data") && edge["data"].is_object() && edge["data"].contains("line")) {
+      auto line = cleanLineSpec(edge["data"]["line"]);
+      if (line.has_value()) {
+        if (!line->segments.has_value() && edge["data"]["line"].contains("segments")) {
+          edge["data"]["line"].erase("segments");
+        }
+        edgeLines.push_back({edge["id"].get<std::string>(), *line});
+      } else {
+        edge["data"].erase("line");
+      }
+    }
+    keptEdges.push_back(std::move(edge));
+  }
+  data["edges"] = std::move(keptEdges);
+
+  // Plate view + channels UI sanitization (design v3+).
+  PlateView plate;
+  ChannelsUIView chUI;  // defaults per defaultChannelsUI in appStore.ts
+  if (data.contains("plate") && data["plate"].is_object()) {
+    const auto& p = data["plate"];
+    plate.present = true;
+    if (p.contains("material") && p["material"].is_object()) {
+      try {
+        plate.material = p["material"].get<PlateMaterial>();
+      } catch (...) {
+      }
+    }
+    if (p.contains("hCoolant") && isFinite(p["hCoolant"])) plate.hCoolant = p["hCoolant"].get<double>();
+    if (p.contains("TcoolantMode") && p["TcoolantMode"].is_string())
+      plate.tcoolantMode = p["TcoolantMode"].get<std::string>();
+    if (p.contains("TcoolantManual") && isFinite(p["TcoolantManual"]))
+      plate.tcoolantManual = p["TcoolantManual"].get<double>();
+    if (p.contains("wettedMode") && p["wettedMode"].is_string()) {
+      const std::string wm = p["wettedMode"].get<std::string>();
+      if (wm == "internalChannels") plate.wettedMode = WettedMode::InternalChannels;
+      else if (wm == "allExceptBase") plate.wettedMode = WettedMode::AllExceptBase;
+    }
+    if (p.contains("voxelSize") && isFinite(p["voxelSize"])) plate.voxelSize = p["voxelSize"].get<double>();
+    if (p.contains("load") && p["load"].is_object()) {
+      try {
+        plate.load = p["load"].get<LoadMap>();
+      } catch (...) {
+      }
+    }
+    if (p.contains("meshName") && p["meshName"].is_string())
+      plate.meshName = p["meshName"].get<std::string>();
+
+    if (p.contains("channels")) {
+      const auto& c = p["channels"];
+      if (c.is_object()) {
+        // Match sanitizeChannelsUI: enabled true only if strictly === true.
+        chUI.enabled = c.contains("enabled") && c["enabled"].is_boolean() && c["enabled"].get<bool>();
+        chUI.source = (c.contains("source") && c["source"].is_string() &&
+                       c["source"].get<std::string>() == "manual")
+                          ? "manual"
+                          : "fromCycle";
+        if (c.contains("refrigerantManual") && c["refrigerantManual"].is_string()) {
+          const std::string r = c["refrigerantManual"].get<std::string>();
+          if (!r.empty() && r.size() < 40) chUI.refrigerantManual = r;
+        }
+        auto numIn = [&](const char* key, double fb, double lo, double hi) {
+          if (c.contains(key) && isFinite(c[key])) {
+            double x = c[key].get<double>();
+            if (x > lo && x < hi) return x;
+          }
+          return fb;
+        };
+        chUI.mdotManual = numIn("mdotManual", 0.005, 0, 100);
+        chUI.inletPressureManual = numIn("inletPressureManual", 2e5, 0, 2e8);
+        if (c.contains("inletQualityManual") && c["inletQualityManual"].is_number()) {
+          double q = c["inletQualityManual"].get<double>();
+          if (q >= 0 && q <= 1) chUI.inletQualityManual = q;
+        }
+        if (c.contains("inlet")) chUI.inlet = sanitizePortRegion(c["inlet"]);
+        if (c.contains("outlet")) chUI.outlet = sanitizePortRegion(c["outlet"]);
+        chUI.correlation = (c.contains("correlation") && c["correlation"].is_string() &&
+                            c["correlation"].get<std::string>() == "kandlikar")
+                               ? BoilingCorrelation::Kandlikar
+                               : BoilingCorrelation::GungorWinterton;
+      }
+    }
+  }
+
+  // Commit.
+  doc_ = std::move(data);
+  version_ = version;
+  app_ = app;
+  plate_ = std::move(plate);
+  channelsUI_ = std::move(chUI);
+  edgeLines_ = std::move(edgeLines);
+  return {true, {}};
+}
+
+// --------------------------------------------------------------------------------------------
+// DesignFile::save
+// --------------------------------------------------------------------------------------------
+std::string DesignFile::save() const {
+  ojson out = doc_;
+  out["version"] = 4;  // writer always stamps v4.
+  encodeInfinity(out);
+  return out.dump(2);
+}
+
+}  // namespace cryo

@@ -145,4 +145,31 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(fp_contract_canary_test)
   add_test(NAME "canary::fp_contract" COMMAND fp_contract_canary_test)
   set_tests_properties("canary::fp_contract" PROPERTIES LABELS "determinism")
+
+  # ---- N1.1 core + golden-support ctests -------------------------------------------------
+  # Shared golden/test support (golden.cpp) as a small STATIC lib so every suite reuses it.
+  # The validation/ root is baked in as CRYO_VALIDATION_DIR_DEFAULT and also exported per-test
+  # via the CRYO_VALIDATION_DIR environment variable (D-N7); the env var wins at runtime.
+  add_library(cryo_test_support STATIC tests/support/golden.cpp)
+  target_include_directories(cryo_test_support PUBLIC "${CMAKE_SOURCE_DIR}/tests/support")
+  target_link_libraries(cryo_test_support PUBLIC cryo_core nlohmann_json)
+  target_compile_definitions(cryo_test_support PUBLIC
+    "CRYO_VALIDATION_DIR_DEFAULT=\"${CRYO_VALIDATION_DIR}\"")
+  cryo_target_warnings(cryo_test_support)
+  cryo_fp_strict(cryo_test_support)
+
+  function(cryo_add_cpu_test name src)
+    add_executable(${name} ${src})
+    target_link_libraries(${name} PRIVATE cryo_core cryo_test_support nlohmann_json)
+    cryo_target_warnings(${name})
+    cryo_fp_strict(${name})
+    add_test(NAME "cpu::${name}" COMMAND ${name})
+    set_tests_properties("cpu::${name}" PROPERTIES
+      LABELS "cpu"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+  endfunction()
+
+  cryo_add_cpu_test(design_roundtrip_test  tests/design_roundtrip_test.cpp)
+  cryo_add_cpu_test(golden_support_test     tests/golden_support_test.cpp)
+  cryo_add_cpu_test(warnings_registry_test  tests/warnings_registry_test.cpp)
 endif()
