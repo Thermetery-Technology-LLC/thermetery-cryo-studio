@@ -50,7 +50,11 @@ target_include_directories(cryo_plate
 # conduction header; couple.cpp reaches it through this include path (the symbols are compiled
 # into libcryo_conduction.a). Mirrors how cryo_props includes its own src/ locals.
 target_include_directories(cryo_plate PRIVATE "${CMAKE_SOURCE_DIR}/libs/conduction/src")
-target_link_libraries(cryo_plate PUBLIC cryo_core cryo_conduction)
+# cryo_cycle for the E1 march's per-bin lineLoss (singlePhaseDP/twoPhaseDP/ziviMeanDensity,
+# design R3). cryo_cycle is a STATIC lib whose CoolProp dependency lives only in cycle.cpp
+# (solveSystem); the plate lib never references solveSystem, so the linker pulls only the pure
+# lineLoss objects and cryo_plate stays COOLPROP-free.
+target_link_libraries(cryo_plate PUBLIC cryo_core cryo_conduction cryo_cycle)
 cryo_target_warnings(cryo_plate)
 cryo_fp_strict(cryo_plate)
 
