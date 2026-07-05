@@ -1,0 +1,176 @@
+// ============================================================================================
+// voxelize_test.cpp (plate::voxelize) — golden gate for the mesh → VoxelGrid rasterizer.
+//
+// Drives validation/golden/modules/voxelize/. For each case it builds the input mesh (either
+// generateSamplePlate() when inputs.generator == "samplePlate", else a TriangleMesh from the
+// f32 meshPositions, or — for the deliberate over-cap case whose meshPositions is null with no
+// generator — makeBoxMesh([0,0,0],[1,1,1])), runs cryo::plate::voxelize, and gates the parts
+// THIS module owns, BIT-EXACT:
+//   ok; nx; ny; nz; origin (3 doubles bit-equal); solidCount; solidHash (FNV-1a 32-bit over the
+//   solid mask, matching moduleGoldens.ts fnv1a); warnings multiset; and — for the small cases
+//   that embed a full `solid` array — the solid mask byte-for-byte (loadU8Array).
+// The over-cap case gates ok=false + the same error text + the same warning codes.
+// Each case is run TWICE and the two VoxelGrids are memcmp'd (determinism).
+//
+// cls / wetted / wettedVoid / exteriorUnwetted / allExceptBase* / loadedCells are NOT gated here
+// — conduction_golden_test already gates those against the SAME fixtures.
+// ============================================================================================
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "cryo/plate/sample.hpp"
+#include "cryo/plate/voxelize.hpp"
+#include "golden.hpp"
+
+using cryo::testing::bitEqualF64;
+using cryo::testing::check;
+using cryo::testing::compareWarningSets;
+using cryo::testing::exitCode;
+using cryo::testing::fail;
+using cryo::testing::listModuleCaseIds;
+using cryo::testing::loadModuleCase;
+using cryo::testing::loadU8Array;
+
+namespace {
+
+/// FNV-1a 32-bit over the solid mask — bit-for-bit port of moduleGoldens.ts `fnv1a`:
+///   h = 0x811c9dc5; for each byte: h ^= byte; h = Math.imul(h, 0x01000193);
+///   return (h >>> 0).toString(16).padStart(8, '0');
+/// uint32 arithmetic wraps mod 2^32 exactly as Math.imul's low 32 bits do.
+std::string fnv1a(const std::vector<uint8_t>& bytes) {
+  uint32_t h = 0x811c9dc5u;
+  for (uint8_t b : bytes) {
+    h ^= b;
+    h = h * 0x01000193u;
+  }
+  char buf[9];
+  std::snprintf(buf, sizeof(buf), "%08x", h);
+  return std::string(buf);
+}
+
+/// Warning (code, severity) pairs from a native outcome, for compareWarningSets.
+std::vector<std::pair<std::string, std::string>> nativeWarnings(
+    const std::vector<cryo::SimWarning>& ws) {
+  std::vector<std::pair<std::string, std::string>> out;
+  for (const auto& w : ws) out.emplace_back(w.code, cryo::toString(w.severity));
+  return out;
+}
+
+/// Expected warning (code, severity) pairs from a fixture's `warnings` block.
+std::vector<std::pair<std::string, std::string>> expectedWarnings(const nlohmann::json& e) {
+  std::vector<std::pair<std::string, std::string>> out;
+  if (e.contains("warnings") && e.at("warnings").is_array()) {
+    for (const auto& w : e.at("warnings")) {
+      out.emplace_back(w.at("code").get<std::string>(), w.at("severity").get<std::string>());
+    }
+  }
+  return out;
+}
+
+/// Build the input mesh for a case exactly as the exporter (moduleGoldens.ts) did.
+cryo::TriangleMesh buildMesh(const nlohmann::json& inputs) {
+  const bool hasGenerator = inputs.contains("generator") && !inputs.at("generator").is_null();
+  if (hasGenerator && inputs.at("generator").get<std::string>() == "samplePlate") {
+    return cryo::plate::generateSamplePlate();
+  }
+  const nlohmann::json& mp = inputs.at("meshPositions");
+  if (mp.is_null()) {
+    // The over-cap case: meshPositions null, no generator — makeBoxMesh([0,0,0],[1,1,1]).
+    return cryo::plate::makeBoxMesh({0, 0, 0}, {1, 1, 1});
+  }
+  cryo::TriangleMesh mesh;
+  mesh.positions.reserve(mp.size());
+  for (const auto& v : mp) mesh.positions.push_back(static_cast<float>(v.get<double>()));
+  return mesh;
+}
+
+/// Bit-exact equality of two VoxelGrids (the determinism memcmp).
+bool sameGrid(const cryo::plate::VoxelizeOutcome& a, const cryo::plate::VoxelizeOutcome& b) {
+  if (a.ok != b.ok) return false;
+  if (a.error != b.error) return false;
+  if (a.solidCount != b.solidCount) return false;
+  if (a.grid.nx != b.grid.nx || a.grid.ny != b.grid.ny || a.grid.nz != b.grid.nz) return false;
+  if (a.grid.dx != b.grid.dx) return false;
+  for (int i = 0; i < 3; i++)
+    if (!bitEqualF64({a.grid.origin[i]}, {b.grid.origin[i]})) return false;
+  return a.grid.solid == b.grid.solid;
+}
+
+void runCase(const std::string& caseId) {
+  const nlohmann::json j = loadModuleCase("voxelize", caseId);
+  const nlohmann::json& inputs = j.at("inputs");
+  const nlohmann::json& e = j.at("expected");
+  const double voxelSize = inputs.at("voxelSize").get<double>();
+
+  const cryo::TriangleMesh mesh = buildMesh(inputs);
+  const cryo::plate::VoxelizeOutcome out = cryo::plate::voxelize(mesh, voxelSize);
+
+  const bool okExp = e.at("ok").get<bool>();
+  check(out.ok == okExp, caseId + ": ok matches fixture",
+        "got " + std::to_string(out.ok) + " expected " + std::to_string(okExp));
+
+  // Warnings multiset (both branches).
+  const auto wr = compareWarningSets(expectedWarnings(e), nativeWarnings(out.warnings));
+  check(wr.pass, caseId + ": warnings multiset matches", wr.describe());
+
+  if (!okExp) {
+    // Over-cap error path: same error text.
+    const std::string errExp = e.at("error").get<std::string>();
+    check(out.error == errExp, caseId + ": error text matches",
+          "got '" + out.error + "' expected '" + errExp + "'");
+  } else {
+    check(out.ok, caseId + ": voxelize ok", out.error);
+    if (out.ok) {
+      const int64_t nx = e.at("nx").get<int64_t>();
+      const int64_t ny = e.at("ny").get<int64_t>();
+      const int64_t nz = e.at("nz").get<int64_t>();
+      check(out.grid.nx == nx, caseId + ": nx",
+            "got " + std::to_string(out.grid.nx) + " expected " + std::to_string(nx));
+      check(out.grid.ny == ny, caseId + ": ny",
+            "got " + std::to_string(out.grid.ny) + " expected " + std::to_string(ny));
+      check(out.grid.nz == nz, caseId + ": nz",
+            "got " + std::to_string(out.grid.nz) + " expected " + std::to_string(nz));
+
+      // origin: 3 doubles, bit-equal.
+      std::vector<double> originExp;
+      for (const auto& v : e.at("origin")) originExp.push_back(v.get<double>());
+      std::vector<double> originAct = {out.grid.origin[0], out.grid.origin[1], out.grid.origin[2]};
+      check(bitEqualF64(originExp, originAct), caseId + ": origin[] bit-equal");
+
+      const int64_t solidCount = e.at("solidCount").get<int64_t>();
+      check(out.solidCount == solidCount, caseId + ": solidCount",
+            "got " + std::to_string(out.solidCount) + " expected " + std::to_string(solidCount));
+
+      // solidHash: FNV-1a over the mask.
+      const std::string hashExp = e.at("solidHash").get<std::string>();
+      const std::string hashAct = fnv1a(out.grid.solid);
+      check(hashAct == hashExp, caseId + ": solidHash (FNV-1a) matches",
+            "got " + hashAct + " expected " + hashExp);
+
+      // Full solid array when the fixture embeds it (small cases).
+      if (e.contains("solid") && e.at("solid").is_array()) {
+        const std::vector<uint8_t> solidExp = loadU8Array(e.at("solid"));
+        check(out.grid.solid == solidExp, caseId + ": solid[] byte-exact vs fixture");
+      }
+    }
+  }
+
+  // Determinism: re-run, memcmp the two grids.
+  const cryo::plate::VoxelizeOutcome out2 = cryo::plate::voxelize(mesh, voxelSize);
+  check(sameGrid(out, out2), caseId + ": deterministic across repeated voxelize()");
+}
+
+}  // namespace
+
+int main() {
+  try {
+    const std::vector<std::string> ids = listModuleCaseIds("voxelize");
+    check(!ids.empty(), "voxelize: module fixtures present");
+    for (const std::string& id : ids) runCase(id);
+  } catch (const std::exception& ex) {
+    fail("plate::voxelize threw", ex.what());
+  }
+  return exitCode();
+}

@@ -1,9 +1,119 @@
-// sample.cpp — N4.1 [O] port target. STUB (foundation skeleton).
+// ============================================================================================
+// sample.cpp — 1:1 port of src/engine/plate/sample.ts.
+//
+// Procedural sample cold plate (copper, all coordinates in METERS) + makeBoxMesh. Vertex/
+// triangle emission ORDER is load-bearing: the winding and vertex order feed the signed-crossing
+// rasterizer verbatim, so any reordering breaks voxel parity. The TS builds a number[] scratch
+// list and freezes it into a Float32Array (double→float rounding); we mirror that exactly by
+// collecting doubles and narrowing to float on push.
+// ============================================================================================
 #include "cryo/plate/sample.hpp"
 
 namespace cryo::plate {
 
-cryo::TriangleMesh generateSamplePlate() { return {}; }
-cryo::TriangleMesh makeBoxMesh(const V3& /*min*/, const V3& /*max*/) { return {}; }
+namespace {
+
+const double X = 0.06;  // m
+const double Y = 0.06;
+const double Z = 0.008;
+const double CH_X0 = 0.002;
+const double CH_X1 = 0.058;
+const double CH_Z0 = 0.002;  // floor thickness
+const double CH_Z1 = 0.006;  // floor + channel height
+const double CH_W = 0.005;
+/** Channel y-start positions (12 mm pitch). */
+const double CH_Y0[5] = {0.004, 0.016, 0.028, 0.04, 0.052};
+
+/** Push a quad as two triangles; (a,b,c,d) counter-clockwise seen from outside. */
+void quad(std::vector<float>& out, const V3& a, const V3& b, const V3& c, const V3& d) {
+  // out.push(...a, ...b, ...c, ...a, ...c, ...d);
+  out.push_back(static_cast<float>(a[0]));
+  out.push_back(static_cast<float>(a[1]));
+  out.push_back(static_cast<float>(a[2]));
+  out.push_back(static_cast<float>(b[0]));
+  out.push_back(static_cast<float>(b[1]));
+  out.push_back(static_cast<float>(b[2]));
+  out.push_back(static_cast<float>(c[0]));
+  out.push_back(static_cast<float>(c[1]));
+  out.push_back(static_cast<float>(c[2]));
+  out.push_back(static_cast<float>(a[0]));
+  out.push_back(static_cast<float>(a[1]));
+  out.push_back(static_cast<float>(a[2]));
+  out.push_back(static_cast<float>(c[0]));
+  out.push_back(static_cast<float>(c[1]));
+  out.push_back(static_cast<float>(c[2]));
+  out.push_back(static_cast<float>(d[0]));
+  out.push_back(static_cast<float>(d[1]));
+  out.push_back(static_cast<float>(d[2]));
+}
+
+}  // namespace
+
+cryo::TriangleMesh generateSamplePlate() {
+  std::vector<float> t;
+
+  // --- extruded walls from the outer profile edges (full length in x) --------
+  // bottom (z=0), outward normal -z
+  quad(t, {0, 0, 0}, {0, Y, 0}, {X, Y, 0}, {X, 0, 0});
+  // top (z=Z), +z
+  quad(t, {0, 0, Z}, {X, 0, Z}, {X, Y, Z}, {0, Y, Z});
+  // y=0 wall, -y
+  quad(t, {0, 0, 0}, {X, 0, 0}, {X, 0, Z}, {0, 0, Z});
+  // y=Y wall, +y
+  quad(t, {0, Y, 0}, {0, Y, Z}, {X, Y, Z}, {X, Y, 0});
+
+  // --- side caps at x = 0 and x = X (solid sections; strip decomposition) ----
+  // Strips echo the profile decomposition: below the holes, the hole band
+  // (solid at the cap plane), and above the holes.
+  const V3 capStrips[3] = {
+      {0, CH_Z0, 0},
+      {CH_Z0, CH_Z1, 0},
+      {CH_Z1, Z, 0},
+  };
+  for (const auto& strip : capStrips) {
+    const double z0 = strip[0];
+    const double z1 = strip[1];
+    // x = 0 cap, -x
+    quad(t, {0, 0, z0}, {0, 0, z1}, {0, Y, z1}, {0, Y, z0});
+    // x = X cap, +x
+    quad(t, {X, 0, z0}, {X, Y, z0}, {X, Y, z1}, {X, 0, z1});
+  }
+
+  // --- per-channel surfaces (walls from hole edges + end caps) ---------------
+  for (const double y0 : CH_Y0) {
+    const double y1 = y0 + CH_W;
+    // floor of channel (solid below → outward normal +z, into the channel)
+    quad(t, {CH_X0, y0, CH_Z0}, {CH_X1, y0, CH_Z0}, {CH_X1, y1, CH_Z0}, {CH_X0, y1, CH_Z0});
+    // roof of channel (solid above → -z)
+    quad(t, {CH_X0, y0, CH_Z1}, {CH_X0, y1, CH_Z1}, {CH_X1, y1, CH_Z1}, {CH_X1, y0, CH_Z1});
+    // side wall y = y0 (solid at y < y0 → +y)
+    quad(t, {CH_X0, y0, CH_Z0}, {CH_X0, y0, CH_Z1}, {CH_X1, y0, CH_Z1}, {CH_X1, y0, CH_Z0});
+    // side wall y = y1 (solid at y > y1 → -y)
+    quad(t, {CH_X0, y1, CH_Z0}, {CH_X1, y1, CH_Z0}, {CH_X1, y1, CH_Z1}, {CH_X0, y1, CH_Z1});
+    // end cap x = CH_X0 (solid at x < CH_X0 → +x)
+    quad(t, {CH_X0, y0, CH_Z0}, {CH_X0, y1, CH_Z0}, {CH_X0, y1, CH_Z1}, {CH_X0, y0, CH_Z1});
+    // end cap x = CH_X1 (solid at x > CH_X1 → -x)
+    quad(t, {CH_X1, y0, CH_Z0}, {CH_X1, y0, CH_Z1}, {CH_X1, y1, CH_Z1}, {CH_X1, y1, CH_Z0});
+  }
+
+  return {std::move(t)};
+}
+
+cryo::TriangleMesh makeBoxMesh(const V3& min, const V3& max) {
+  const double x0 = min[0];
+  const double y0 = min[1];
+  const double z0 = min[2];
+  const double x1 = max[0];
+  const double y1 = max[1];
+  const double z1 = max[2];
+  std::vector<float> t;
+  quad(t, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x1, y0, z0});  // -z
+  quad(t, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1});  // +z
+  quad(t, {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1});  // -y
+  quad(t, {x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0});  // +y
+  quad(t, {x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0});  // -x
+  quad(t, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1});  // +x
+  return {std::move(t)};
+}
 
 }  // namespace cryo::plate

@@ -1,8 +1,311 @@
-// voxelize.cpp — N4.1 [O] port target. STUB (foundation skeleton).
+// ============================================================================================
+// voxelize.cpp — 1:1 port of the voxelize() rasterizer in src/engine/plate/voxelize.ts.
+//
+// Signed-winding ray-crossing rasterizer over a uniform grid. VERBATIM transliteration: same
+// names, constants, arithmetic association, TS section-anchor comments. All rasterizer math is
+// f64; mesh positions are f32 (TriangleMesh) and — exactly as JS reads a Float32Array element
+// as a Number — every position is promoted to double before use.
+//
+// The POST-voxelization geometry (classifyVoids / collectBoundaryFaces / findLoadedCells) is NOT
+// here — it is reused from cryo_conduction (faces.cpp). This module owns only mesh → VoxelGrid.
+// ============================================================================================
 #include "cryo/plate/voxelize.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <utility>
+#include <vector>
 
 namespace cryo::plate {
 
-VoxelizeOutcome voxelize(const cryo::TriangleMesh& /*mesh*/, double /*voxelSize*/) { return {}; }
+namespace {
+
+/** ceil(extent/dx) with a relative epsilon guarding float32-rounded extents. */
+double gridDim(double extent, double dx) {
+  const double ratio = extent / dx;
+  return std::max(1.0, std::ceil(ratio - std::max(1e-9, 1e-6 * ratio)));
+}
+
+/** Jitter multipliers (× dx) tried in order until the crossing parity is even. */
+const double JITTERS[6] = {0, 1e-7, -3e-7, 1e-5, -3e-5, 1e-3};
+/** Incommensurate y-jitter factor so diagonal edges are escaped too. */
+const double JITTER_Y_FACTOR = 0.7548776662466927;
+
+/// meshBounds (src/engine/plate/stl.ts): axis-aligned bbox; each f32 position read as a double.
+struct Bounds {
+  double min[3];
+  double max[3];
+};
+
+Bounds meshBounds(const std::vector<float>& p) {
+  Bounds b;
+  for (int a = 0; a < 3; a++) {
+    b.min[a] = std::numeric_limits<double>::infinity();
+    b.max[a] = -std::numeric_limits<double>::infinity();
+  }
+  for (size_t i = 0; i < p.size(); i += 3) {
+    for (int a = 0; a < 3; a++) {
+      const double v = static_cast<double>(p[i + a]);
+      if (v < b.min[a]) b.min[a] = v;
+      if (v > b.max[a]) b.max[a] = v;
+    }
+  }
+  return b;
+}
+
+}  // namespace
+
+VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize) {
+  std::vector<cryo::SimWarning> warnings;
+  if (!std::isfinite(voxelSize) || voxelSize <= 0) {
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Invalid voxel size " + std::to_string(voxelSize) + " m";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  if (mesh.positions.empty()) {
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Mesh has no triangles";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  const Bounds bounds = meshBounds(mesh.positions);
+  const double* min = bounds.min;
+  const double* max = bounds.max;
+  for (int a = 0; a < 3; a++) {
+    if (!std::isfinite(min[a]) || !std::isfinite(max[a])) {
+      VoxelizeOutcome out;
+      out.ok = false;
+      out.error = "Mesh bounding box is not finite";
+      out.warnings = std::move(warnings);
+      return out;
+    }
+  }
+  const double dx = voxelSize;
+  const int64_t nx = static_cast<int64_t>(gridDim(max[0] - min[0], dx));
+  const int64_t ny = static_cast<int64_t>(gridDim(max[1] - min[1], dx));
+  const int64_t nz = static_cast<int64_t>(gridDim(max[2] - min[2], dx));
+  const int64_t total = nx * ny * nz;
+  if (total > MAX_TOTAL_CELLS) {
+    warnings.push_back({"GRID_TOO_LARGE", cryo::WarningSeverity::Critical, "Voxel grid too large"});
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Voxel grid too large";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+
+  const std::vector<float>& positions = mesh.positions;
+  const int64_t triCount = static_cast<int64_t>(positions.size()) / 9;
+  const double ox = min[0];
+  const double oy = min[1];
+  const double oz = min[2];
+
+  // --- bucket triangles into the XY grid by XY bbox ---------------------------
+  std::vector<std::vector<int64_t>> buckets(static_cast<size_t>(nx * ny));
+  for (int64_t t = 0; t < triCount; t++) {
+    const int64_t b = t * 9;
+    const double px0 = static_cast<double>(positions[b]);
+    const double px3 = static_cast<double>(positions[b + 3]);
+    const double px6 = static_cast<double>(positions[b + 6]);
+    const double py1 = static_cast<double>(positions[b + 1]);
+    const double py4 = static_cast<double>(positions[b + 4]);
+    const double py7 = static_cast<double>(positions[b + 7]);
+    const double x0 = std::min(px0, std::min(px3, px6));
+    const double x1 = std::max(px0, std::max(px3, px6));
+    const double y0 = std::min(py1, std::min(py4, py7));
+    const double y1 = std::max(py1, std::max(py4, py7));
+    int64_t i0 = std::max(static_cast<int64_t>(0), static_cast<int64_t>(std::floor((x0 - ox) / dx)));
+    int64_t i1 = std::min(nx - 1, static_cast<int64_t>(std::floor((x1 - ox) / dx)));
+    int64_t j0 = std::max(static_cast<int64_t>(0), static_cast<int64_t>(std::floor((y0 - oy) / dx)));
+    int64_t j1 = std::min(ny - 1, static_cast<int64_t>(std::floor((y1 - oy) / dx)));
+    for (int64_t j = j0; j <= j1; j++) {
+      for (int64_t i = i0; i <= i1; i++) {
+        const int64_t bi = i + nx * j;
+        buckets[static_cast<size_t>(bi)].push_back(t);
+      }
+    }
+  }
+
+  // Triangles whose XY projection is thinner than this are treated as vertical
+  // walls (a vertical ray cannot generically cross them).
+  const double xyScale = std::max(max[0] - min[0], std::max(max[1] - min[1], dx));
+  const double denomEps = 1e-14 * xyScale * xyScale;
+
+  /**
+   * Collect SIGNED z crossings of the +z ray through (px,py) against bucket
+   * triangles into crossZ/crossS. `denom` is the z-component of the triangle
+   * normal (twice the signed projected area), so its sign tells whether the
+   * ray enters the solid (downward-facing triangle, denom < 0 → +1) or exits
+   * it (upward-facing, denom > 0 → −1).
+   */
+  std::vector<double> crossZ;
+  std::vector<double> crossS;
+  const auto castColumn = [&](double px, double py, const std::vector<int64_t>& tris) {
+    crossZ.clear();
+    crossS.clear();
+    for (const int64_t t : tris) {
+      const int64_t b = t * 9;
+      const double x1 = static_cast<double>(positions[b]);
+      const double y1 = static_cast<double>(positions[b + 1]);
+      const double z1 = static_cast<double>(positions[b + 2]);
+      const double x2 = static_cast<double>(positions[b + 3]);
+      const double y2 = static_cast<double>(positions[b + 4]);
+      const double z2 = static_cast<double>(positions[b + 5]);
+      const double x3 = static_cast<double>(positions[b + 6]);
+      const double y3 = static_cast<double>(positions[b + 7]);
+      const double z3 = static_cast<double>(positions[b + 8]);
+      const double denom = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3);
+      if (std::abs(denom) < denomEps) continue;  // vertical wall
+      const double wa = ((y2 - y3) * (px - x3) + (x3 - x2) * (py - y3)) / denom;
+      const double wb = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / denom;
+      const double wc = 1 - wa - wb;
+      if (wa >= 0 && wb >= 0 && wc >= 0) {
+        crossZ.push_back(wa * z1 + wb * z2 + wc * z3);
+        crossS.push_back(denom < 0 ? 1 : -1);
+      }
+    }
+  };
+
+  std::vector<uint8_t> solid(static_cast<size_t>(total), 0);
+  int64_t solidCount = 0;
+  int64_t parityColumns = 0;
+  const int64_t nxny = nx * ny;
+  const double zEps = 1e-6 * dx;
+
+  // Crossing order (indices into crossZ/crossS): ascending z; at exactly equal
+  // z process entering crossings first so a mating-plane exit/enter pair keeps
+  // one continuous inside interval.
+  std::vector<int64_t> order;
+  // byZThenEnterFirst(a,b) = crossZ[a] - crossZ[b] || crossS[b] - crossS[a]; JS sort is stable
+  // (std::stable_sort) — comparator "less": a precedes b iff that expression is < 0.
+  const auto byZThenEnterFirst = [&](int64_t a, int64_t b) -> bool {
+    const double d = crossZ[static_cast<size_t>(a)] - crossZ[static_cast<size_t>(b)];
+    if (d != 0) return d < 0;
+    return (crossS[static_cast<size_t>(b)] - crossS[static_cast<size_t>(a)]) < 0;
+  };
+
+  /** Inside intervals [z0,z1] as flat pairs, rebuilt per cast. */
+  std::vector<double> ivals;
+
+  /**
+   * Build the inside intervals of the current cast via winding depth
+   * (increment on entering, decrement on exiting; inside where depth > 0).
+   * SAME-orientation crossings closer than zEps collapse to one — a ray
+   * through the shared edge/vertex of coplanar-adjacent triangles of one
+   * surface registers the same geometric crossing once per triangle. Opposite
+   * orientations are kept: coincident exit/enter pairs from mating faces of a
+   * multi-body mesh cancel through the depth (the interval is stitched back
+   * together when it would restart within zEps of where it ended).
+   * Returns false when the column is degenerate — an exit with depth already
+   * 0, or unmatched enters at the end — so the caller re-casts with jitter;
+   * the (best-effort) intervals ignore such unmatched crossings.
+   */
+  const auto buildIntervals = [&]() -> bool {
+    ivals.clear();
+    const int64_t n = static_cast<int64_t>(crossZ.size());
+    order.resize(static_cast<size_t>(n));
+    for (int64_t m = 0; m < n; m++) order[static_cast<size_t>(m)] = m;
+    std::stable_sort(order.begin(), order.end(), byZThenEnterFirst);
+    bool balanced = true;
+    int64_t depth = 0;
+    double start = 0;
+    double keptZ = -std::numeric_limits<double>::infinity();
+    double keptS = 0;
+    for (int64_t m = 0; m < n; m++) {
+      const double z = crossZ[static_cast<size_t>(order[static_cast<size_t>(m)])];
+      const double s = crossS[static_cast<size_t>(order[static_cast<size_t>(m)])];
+      if (s == keptS && z - keptZ <= zEps) continue;  // shared-edge double hit
+      keptZ = z;
+      keptS = s;
+      if (s > 0) {
+        if (depth == 0) {
+          if (ivals.size() > 0 && z - ivals[ivals.size() - 1] <= zEps) {
+            // Re-entering right where the previous interval ended (mating
+            // plane between two bodies): continue that interval instead.
+            start = ivals[ivals.size() - 2];
+            ivals.resize(ivals.size() - 2);
+          } else {
+            start = z;
+          }
+        }
+        depth++;
+      } else if (depth > 0) {
+        depth--;
+        if (depth == 0) {
+          ivals.push_back(start);
+          ivals.push_back(z);
+        }
+      } else {
+        balanced = false;  // exit with no matching enter — dropped
+      }
+    }
+    if (depth != 0) balanced = false;  // unmatched enter(s) — interval dropped
+    return balanced;
+  };
+
+  for (int64_t j = 0; j < ny; j++) {
+    for (int64_t i = 0; i < nx; i++) {
+      const std::vector<int64_t>& tris = buckets[static_cast<size_t>(i + nx * j)];
+      if (tris.empty()) continue;
+      const double cx = ox + (static_cast<double>(i) + 0.5) * dx;
+      const double cy = oy + (static_cast<double>(j) + 0.5) * dx;
+      bool balanced = false;
+      for (const double jit : JITTERS) {
+        castColumn(cx + jit * dx, cy + jit * JITTER_Y_FACTOR * dx, tris);
+        if (buildIntervals()) {
+          balanced = true;
+          break;
+        }
+      }
+      // Non-watertight mesh: keep the last cast's best-effort intervals.
+      if (!balanced) parityColumns++;
+      for (int64_t m = 0; m + 1 < static_cast<int64_t>(ivals.size()); m += 2) {
+        const double z0 = ivals[static_cast<size_t>(m)];
+        const double z1 = ivals[static_cast<size_t>(m + 1)];
+        // voxel centers STRICTLY inside (z0, z1)
+        int64_t kLo = static_cast<int64_t>(std::floor((z0 - oz) / dx - 0.5)) + 1;
+        int64_t kHi = static_cast<int64_t>(std::ceil((z1 - oz) / dx - 0.5)) - 1;
+        if (kLo < 0) kLo = 0;
+        if (kHi > nz - 1) kHi = nz - 1;
+        for (int64_t k = kLo; k <= kHi; k++) {
+          const int64_t idx = i + nx * j + nxny * k;
+          if (solid[static_cast<size_t>(idx)] == 0) {
+            solid[static_cast<size_t>(idx)] = 1;
+            solidCount++;
+          }
+        }
+      }
+    }
+  }
+
+  if (parityColumns > 0) {
+    warnings.push_back({"MESH_PARITY", cryo::WarningSeverity::Warning, "mesh may not be watertight"});
+  }
+  if (solidCount > MAX_SOLID_CELLS) {
+    warnings.push_back({"TOO_MANY_SOLID_CELLS", cryo::WarningSeverity::Critical, "Too many solid voxels"});
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Too many solid voxels";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+
+  VoxelizeOutcome out;
+  out.ok = true;
+  out.grid.nx = static_cast<int>(nx);
+  out.grid.ny = static_cast<int>(ny);
+  out.grid.nz = static_cast<int>(nz);
+  out.grid.dx = dx;
+  out.grid.origin = {ox, oy, oz};
+  out.grid.solid = std::move(solid);
+  out.solidCount = solidCount;
+  out.warnings = std::move(warnings);
+  return out;
+}
 
 }  // namespace cryo::plate
