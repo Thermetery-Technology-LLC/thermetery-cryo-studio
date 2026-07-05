@@ -393,4 +393,10 @@ in THIS document (each edit is marked "Amendment 2" in place):
 - **Stale-text sweep:** couple.ts/hField.ts headers (claimed Anderson was the shipped
   scheme), e2-native-program.md §4.5/§2.4, validation-tiering.md §2/§4.2/§6 — all corrected
   or banner-superseded in the same commit as this amendment.
-- **N0.3 branch-cut log (to fill at execution):** CUT_SHA = ___, first native commit = ___.
+- **N0.3 branch-cut log (executed 2026-07-05):** CUT_SHA = `962995d` (= tags `v2.2` and
+  `web-classic-base`; the repo's first green remote CI run). Branch `web-classic` cut +
+  provenance-stamped (`460b061`); branch protection unavailable on the private-repo plan
+  (the immutable `web-classic-base` tag is the provenance record). `native/scaffold`
+  (5 commits, N0.2 complete, CoolProp clean under GCC 16 with no patches) rebased onto the
+  cut SHA — first native commit on main = `c4efae9`, merge = `abca283`. First native commit
+  on main provably postdates web-classic-base.

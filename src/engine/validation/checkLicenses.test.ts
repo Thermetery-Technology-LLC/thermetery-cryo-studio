@@ -363,6 +363,37 @@ describe('check-licenses.mjs — native half (MANIFEST.json extension point)', (
     expect(stdout).toMatch(/absent, skipping/);
   });
 
+  it('defers (notice, no failure) when the licenseFile lives in an uninitialized submodule', () => {
+    // A gitlink that was never initialized checks out as an empty directory.
+    // The gate must not fail the web job / bare clones over evidence that only
+    // exists in submodule-initialized checkouts — but it must say so loudly.
+    const root = makeTmpRoot();
+    writeLockfile(root, {
+      'node_modules/good-mit-dep': { version: '1.0.0', license: 'MIT' },
+    });
+    writePackage(root, 'node_modules/good-mit-dep', {
+      name: 'good-mit-dep',
+      version: '1.0.0',
+      license: 'MIT',
+    });
+    const tp = join(root, 'native', 'third_party');
+    mkdirSync(join(tp, 'SubmoduleDep'), { recursive: true }); // empty = uninitialized
+    writeJson(join(tp, 'MANIFEST.json'), [
+      {
+        name: 'SubmoduleDep-hosted',
+        spdx: 'MIT',
+        licenseFile: 'SubmoduleDep/externals/thing/LICENSE',
+        scope: 'shipped',
+      },
+    ]);
+
+    const { status, stdout, stderr } = runGate(root);
+
+    expect(stdout + stderr).toContain('uninitialized submodule');
+    expect(stdout + stderr).toContain('GATE PASSED');
+    expect(status).toBe(0);
+  });
+
   it('fails when a MANIFEST entry references a missing licenseFile', () => {
     const root = makeTmpRoot();
     writeLockfile(root, {

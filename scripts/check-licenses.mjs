@@ -46,7 +46,7 @@
  * src/engine/validation/checkLicenses.test.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 
 // ---------------------------------------------------------------------------
@@ -555,7 +555,27 @@ function runNativeHalf(root) {
     }
     if (typeof entry.licenseFile === 'string' && entry.licenseFile.trim() !== '') {
       const licenseFilePath = join(thirdPartyDir, entry.licenseFile);
-      if (!existsSync(licenseFilePath)) {
+      // Submodule-hosted evidence (e.g. CoolProp/externals/**) only exists in
+      // checkouts that initialized the submodule; the web CI job and bare
+      // clones don't. When the entry's top-level directory is an absent/empty
+      // gitlink, DEFER the existence check with a notice instead of failing —
+      // the spdx bucket check below still runs, and any checkout that builds
+      // the native tree (submodules recursive) re-verifies the file.
+      const topDir = join(thirdPartyDir, entry.licenseFile.split('/')[0]);
+      let topDirEntries = null;
+      try {
+        topDirEntries = readdirSync(topDir);
+      } catch {
+        topDirEntries = null;
+      }
+      const uninitializedSubmodule =
+        entry.licenseFile.includes('/') && (topDirEntries === null || topDirEntries.length === 0);
+      if (uninitializedSubmodule && !existsSync(licenseFilePath)) {
+        notices.push(
+          `${label}: licenseFile "${entry.licenseFile}" lives in an uninitialized submodule — ` +
+            'existence check deferred to submodule-initialized checkouts (native CI jobs / dev builds)',
+        );
+      } else if (!existsSync(licenseFilePath)) {
         violations.push(`${label}: licenseFile "${entry.licenseFile}" does not exist`);
       } else {
         let stat;
