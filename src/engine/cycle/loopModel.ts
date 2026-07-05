@@ -23,6 +23,7 @@ import type {
 import { PropsError, type PropsAPI } from '../props/api';
 import { compressorFlow } from './compressor';
 import { singlePhaseDP, twoPhaseDP } from './lineLoss';
+import { marchLine } from './lineSegments';
 import { SAT_EPS_K } from './constants';
 import { clamp } from './solverUtils';
 
@@ -263,7 +264,9 @@ export function evalCycleCore(
     const muEo = satEo
       ? mu(VAPOR_MU_FALLBACK, 'P', Pe, 'Q', 1)
       : mu(VAPOR_MU_FALLBACK, 'P', Pe, 'T', TevapOut);
-    dPsuc = singlePhaseDP(mdot0, suction, rhoEo, muEo);
+    dPsuc = suction.segments?.length
+      ? marchLine(props, fluid, 'suction', mdot0, suction.segments, { P: Pe, h: hEo, rho: rhoEo, mu: muEo }, { vaporMuFallback: VAPOR_MU_FALLBACK, liquidMuFallback: LIQUID_MU_FALLBACK, pFloorFrac: SUCTION_P1_FLOOR, heatGain: suction.heatGain, onFallback: () => { viscosityFallback = true; } }).dP
+      : singlePhaseDP(mdot0, suction, rhoEo, muEo);
   }
   // evapDP joins as a constant term: the flange sees the evaporator-internal
   // drop plus the suction line; lineDrops.suction stays line-only, so
@@ -296,7 +299,9 @@ export function evalCycleCore(
     const h2Est = h1 + ((h2sEst - h1) / comp.etaIsentropic) * (1 - comp.heatLossFraction);
     const rho2Est = props.props('D', 'P', Pc, 'H', h2Est, fluid);
     const mu2Est = mu(VAPOR_MU_FALLBACK, 'P', Pc, 'H', h2Est);
-    dPdis = singlePhaseDP(mdot0, discharge, rho2Est, mu2Est);
+    dPdis = discharge.segments?.length
+      ? marchLine(props, fluid, 'discharge', mdot0, discharge.segments, { P: Pc, h: h2Est, rho: rho2Est, mu: mu2Est }, { vaporMuFallback: VAPOR_MU_FALLBACK, liquidMuFallback: LIQUID_MU_FALLBACK, onFallback: () => { viscosityFallback = true; } }).dP
+      : singlePhaseDP(mdot0, discharge, rho2Est, mu2Est);
     P2 = Pc + dPdis;
   }
   const flow = compressorFlow(comp, P1, P2, rho1);
@@ -322,7 +327,9 @@ export function evalCycleCore(
     const mu3 = satC
       ? mu(LIQUID_MU_FALLBACK, 'P', Pc, 'Q', 0)
       : mu(LIQUID_MU_FALLBACK, 'P', Pc, 'T', T3);
-    dPliq = singlePhaseDP(flow.mdot, liquid, rho3, mu3);
+    dPliq = liquid.segments?.length
+      ? marchLine(props, fluid, 'liquid', flow.mdot, liquid.segments, { P: Pc, h: h3, rho: rho3, mu: mu3 }, { vaporMuFallback: VAPOR_MU_FALLBACK, liquidMuFallback: LIQUID_MU_FALLBACK, onFallback: () => { viscosityFallback = true; } }).dP
+      : singlePhaseDP(flow.mdot, liquid, rho3, mu3);
   }
 
   // 7. Two-phase line: expansion device + line treated as one lumped
@@ -340,7 +347,9 @@ export function evalCycleCore(
     const x4 = clamp((h4 - hF) / Math.max(hG - hF, 1e-9), 0, 1);
     const muF = mu(LIQUID_MU_FALLBACK, 'P', Pe, 'Q', 0);
     const muG = mu(VAPOR_MU_FALLBACK, 'P', Pe, 'Q', 1);
-    dP2ph = twoPhaseDP(flow.mdot, twoPhase, rhoF, rhoG, muF, muG, x4);
+    dP2ph = twoPhase.segments?.length
+      ? marchLine(props, fluid, 'twoPhase', flow.mdot, twoPhase.segments, { P: Pe, h: h4, rho: rhoF, mu: muF }, { vaporMuFallback: VAPOR_MU_FALLBACK, liquidMuFallback: LIQUID_MU_FALLBACK, onFallback: () => { viscosityFallback = true; } }).dP
+      : twoPhaseDP(flow.mdot, twoPhase, rhoF, rhoG, muF, muG, x4);
   }
 
   // 8. Duties. Suction heat gain is NOT evaporator capacity: Qevap spans
