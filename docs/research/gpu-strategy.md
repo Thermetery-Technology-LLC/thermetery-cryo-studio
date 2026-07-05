@@ -66,3 +66,60 @@ so backends are swappable without UI changes.
 - **WebGPU-only (no WebGL2 fallback)**: strands ~15% of desktop configs for zero feature gain in v2.
 - **f64-in-browser workarounds** (double-double emulation in WGSL): 10–20× slowdown, kills the
   bandwidth advantage; the sidecar is the honest answer.
+
+## Revision 2026-07-05 — Lane C superseded: native application
+
+Decision context: E1+E2 planning (`docs/PLAN-E1-native.md`) forced the Lane C question — Electron
+shell + IPC sidecar vs. a standalone native program — and the user chose native. This section
+supersedes Lane C above; Lanes A and B stand (Lane B is further demoted below).
+
+**Decision: Lane C becomes a single native C++20 + Vulkan application, not a shell + sidecar.**
+Compute (f64) and rendering share one Vulkan context, zero-copy — the solver's field buffers are the
+rendering source, no IPC frame, no serialization boundary, no second process to keep alive. UI is
+Dear ImGui (docking branch) + ImPlot for P-h/profile plots, windowed via GLFW. Stack is **all-MIT**:
+Dear ImGui, ImPlot, GLFW (zlib, MIT-compatible), volk + Vulkan Memory Allocator (MIT), CoolProp
+(MIT) — no LGPL/GPL anywhere in the native third_party tree (license-gate CI enforces this, matching
+the existing npm-tree discipline).
+
+**Electron was evaluated in depth and rejected.** The prior sidecar design (`docs/design/e2-native-program.md`
+§3) weighed Electron against Tauri v2 and picked Electron on pinned-Chromium WebGPU determinism and
+stack reuse (same TS/Vite/React surface, mature `child_process` stdio IPC for the sidecar). That
+comparison was sound as far as it went, but it was answering the wrong question: it assumed the
+truth-grade compute engine had to live behind a browser-rendering process at all. Put head-to-head
+against a native app:
+- **For Electron/shell+sidecar:** reuses the existing React/zustand/worker stack for the UI; pinned
+  Chromium removes WebView2/Dawn drift as a variable; stdio frame IPC is well-understood.
+- **For native:** zero-copy compute→render (no frame serialization, no second process, no IPC
+  protocol to version and fuzz); no Chromium/V8/Node runtime tax (RSS, startup, installer size); no
+  browser feature ceiling (WebGPU's f32-only compute, buffer-size negotiation, `navigator.gpu`
+  worker-availability quirks) — Vulkan compute f64 runs directly against the vendor driver; one
+  process, one crash domain, one profiler (RenderDoc/Nsight/RGP all attach directly).
+- The user's call: native wins. The determinism and stack-reuse arguments for Electron are real but
+  smaller than the cost of permanently capping the truth backend at what a browser sandbox will
+  allow. Going native also collapses the "sidecar" IPC/versioning surface (frames.ts, protocolRev,
+  supervisor/respawn logic) entirely — that whole design layer is unneeded, not just relocated.
+
+**Dual-surface posture.** The web app is not retired — it remains the zero-install demo/reach
+surface (no download, no install, works from a link on a client call). A branch `web-classic` is cut
+from `main` immediately before the first `native/` commit: a lightweight, web-only snapshot that
+seeds the eventual OSS drop of the 2D frontend (`docs/ARCHITECTURE-v2.md`'s licensing boundary
+continues to apply on `main`). The native app is the pro/engineering surface: 3D workshop + CHT lab,
+full engine ported to C++ with the TS implementation as golden reference.
+
+**Cross-vendor Vulkan f64 required, HIP demoted.** The former plan (`docs/design/e2-native-program.md`
+§D6, §4.4) was HIP-first (gfx1031 / RX 6800M) with Vulkan as a fallback. That is now inverted:
+`shaderFloat64` is a **required Vulkan device feature** for the truth backend — cross-vendor
+correctness (not just the reference AMD box) is a launch requirement. Deterministic threaded CPU-f64
+is the universal fallback when a device lacks the feature or on driver failure. HIP is demoted to an
+optional, indefinitely-deferred AMD-tuning lane — it may still be worth revisiting for RDNA-specific
+throughput, but it is off the critical path and not gating anything.
+
+**Lane B demoted to optional milestone W1.** WebGPU f32 browser preview — "drag the heat source,
+watch it re-converge," entirely in-browser — is no longer a v2.x-in-sequence deliverable. It survives
+as **W1**: an optional, droppable, demo-surface milestone in `docs/PLAN-E1-native.md`'s Track C,
+undertaken only after the native Vulkan PCG core (N1) stabilizes, since W1 is explicitly a WGSL port
+of that same kernel structure. Rationale for demotion: with the truth backend now native from day
+one, the preview's original purpose (bridge the gap until a sidecar existed) is gone — it is now
+purely a marketing/demo nicety on the web-classic surface, not a step on the path to engineering
+numbers.
+

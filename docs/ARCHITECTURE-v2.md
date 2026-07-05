@@ -396,3 +396,50 @@ RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win ≈ 15–30
    STL/STEP, and the sidecar mount point.
 4. Plate data model keeps **channel topology** (not just wetted faces) so E1's per-channel march has
    geometry to walk — preserve void connectivity/labels in `PlateSimResult` rather than discarding them.
+
+---
+
+## 7. Ownership additions (E1 + native program, added 2026-07-05)
+
+Full rationale and milestones: `docs/PLAN-E1-native.md`; panel designs: `docs/design/e1-plate-march.md`,
+`docs/design/e2-native-program.md`, `docs/design/validation-tiering.md`. These rows extend
+`ARCHITECTURE.md`'s module-ownership table for the E1 channel engine and the native (`native/`)
+program; the licensing-boundary and contract-file rules there are unchanged and apply here too.
+
+| Path | Owner | Contents |
+|---|---|---|
+| `src/engine/plate/channels/**` | plate agent | E1 per-channel two-phase march: `label.ts`/`geodesic.ts`/`satTable.ts`/`correlations.ts`/`march.ts`/`flowSplit.ts`/`hField.ts`/`couple.ts`. **march/split/couple/wall-flux = [F]** (thermo-critical solver internals, determinism load-bearing); **label/geodesic/satTable/correlations = [O] with [F] constant review** (well-specified pure modules, but transcription errors in correlation constants are silent); closed side (OSS boundary — UI consumes `types.ts` types only). |
+| `src/engine/cycle/lineSegments.ts` | cycle agent | Distributed suction/discharge line segment march (Track B). **[F]** — thermo-critical, splices into the existing fixed two-pass in `evalCycleCore`; determinism/FD-smoothness invariants are load-bearing. |
+| `src/engine/validation/**` + `validation/` goldens | validation lane | Parity gates (`parity.ts`), bench agreement metrics (`bench.ts`), golden fixtures + `goldens.test.ts`. **Spec = [F]** (defines what "validated" means publicly, cross-cutting); **impl = [O]** (tests-to-spec once anchors/gates are given). |
+| `native/**` | native agent | C++20 program: CMake build (GLFW+volk+VMA+ImGui docking+ImPlot vendored, all-MIT), Vulkan f64 compute + rendering, ImGui shell, ported engine (cycle/lineLoss/charge/plate/channels) with the TS implementation as golden reference. **contracts/frames/numerics = [F]** (frame/design-file model, CG kernels, CHT coupling loop, cross-language goldens — thermo-critical and cross-module); **ports = [O] with [F] review** (mechanical transliteration against TS goldens, e.g. voxelizer/router/correlation ports). |
+
+## 8. Determinism rulebook (binding, 2026-07-05)
+
+Binding for every solver path added under E1/E2/native — not a suggestion. Full derivation:
+`docs/PLAN-E1-native.md` § "Panel-synthesis corrections" and `docs/design/validation-tiering.md` §4.2.
+
+**The governing distinction:** fixed iteration counts wherever an FD Jacobian differentiates through
+the loop; data-deterministic tolerance exits are allowed only where nothing differentiates through
+it. Getting this backwards is the most likely way a well-intentioned contributor silently breaks the
+byte-identical determinism guarantee — treat the table below as exhaustive for the levels it names,
+and default to "fixed count" for anything new that sits inside a differentiated residual.
+
+| Level | Exit rule | Why |
+|---|---|---|
+| wall-flux point solve | fixed 40 bisections (safeguarded bisection on ln q″) | FD-differentiated by flow-split above; smoothness + byte-determinism |
+| channel march | fixed N_z steps (grid-derived, spec'd in input) | it's a discretization, not an iteration |
+| flow-split | damped updates (0.7, ±50% clamp, floor 2%/N), fixed relative FD step (0.001), cap 12; tol-exit allowed on spread `(maxΔP_i − minΔP_i)/max(ΔP̄, 1 Pa) < 1e-3` | FD'd only by itself; tol-exit is data-deterministic (adopted E1 spec — `PLAN-E1-native.md` flowSplit.ts) |
+| outer CHT | under-relax ω=0.5 fixed on h-field, per-face h clamp [0.25×, 4×]/iter; tol-exit `Q-vector L∞ change < 1% ∧ |ΔTmax| < 0.05 K`; cap = `maxOuterIterations` (default 12, clamp [2, 30]); deterministic best-iterate fallback on non-convergence | nothing differentiates through it (adopted E1 spec — couple.ts) |
+| inner CG | existing (tol 1e-6, cap 5000) + fixed tolerance ladder by outer index (early outers 1e-5; final 1e-6) + warm-start from previous outer field | ~5–10× runtime cut; ladder is indexed by outer-iteration count, never by wall-clock → deterministic |
+| all reductions (CPU) | plain forward loops in array-index order; if threads ever added: fixed-tree reduction, thread count from spec not from `navigator.hardwareConcurrency` | byte-identity across machines |
+| GPU reductions (f32 preview) | two-pass fixed-shape: workgroup partial sums to distinct slots → fixed-order second pass; **no float atomics**; Kahan-compensated accumulation in WGSL dot products (delays f32 CG stagnation ~1 decade) | device-stable determinism |
+| forbidden everywhere | `Date.now`, `Math.random`, adaptive caps, `hardwareConcurrency`-dependent tiling in truth paths | product feature |
+
+**Cross-cutting determinism scope (unchanged product promise, restated for the native program):**
+truth backends (WASM CPU f64, native CPU-f64, native Vulkan f64) are **byte-identical per backend** —
+same spec → same result JSON on the same backend, every time. GPU/f32 preview paths are
+**device-stable** only (run-to-run stable on one device/driver pair) — cross-device bitwise identity
+is not promised and not chased. **Cross-backend parity is always a tolerance gate, never a byte
+gate** (FMA contraction, libm, vectorization/reduction order legitimately differ across compilers and
+vendors) — see `PREVIEW_GATES`/`SIDECAR_GATES` in `docs/design/validation-tiering.md` §2 (the
+sidecar-era gate constants are adopted unchanged by the native program as `NATIVE_GATES`).

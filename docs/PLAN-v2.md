@@ -459,3 +459,6 @@ Shipped in `src/ui/workshop/tubes/collision.ts` (+ defaultRoute/routeSync/worksh
   Results live in `workshopStore.collisions` (structural no-op setter — loop-safe), paint the offending
   tube with the danger material, and list in the TubeInspector with named parts.
 - Still out of scope: avoidance for manual routes (user geometry is never rewritten) and part-vs-part.
+
+Amendment 2026-07-05: E1/E2 execution plan adopted — see docs/PLAN-E1-native.md (E2 delivery pivoted
+from Electron+sidecar to a native C++/Vulkan/ImGui application).

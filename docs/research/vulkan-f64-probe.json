@@ -1,0 +1,20 @@
+{
+  "device": "AMD Radeon RX 6800M",
+  "apiVersion": "1.4.315",
+  "driverVersion": "0x00800161",
+  "driverVersionDecoded": "2.0.353",
+  "vendorID": "0x1002",
+  "deviceID": "0x73df",
+  "shaderFloat64": true,
+  "saxpyMaxRelErr": 2.220446e-16,
+  "dotMaxRelErr": 7.467884e-15,
+  "dotCpuRef": 1496524.5313729888,
+  "dotGpu": 1496524.531373,
+  "deterministic": true,
+  "dotRun1Bits": "0x4136d5cc88080f99",
+  "dotRun2Bits": "0x4136d5cc88080f99",
+  "bandwidthGBs": 333.37,
+  "bandwidthRunsGBs": [280.15, 333.16, 333.35, 333.37, 333.24, 332.46, 332.24],
+  "bandwidthWorkingSetMB": 1024,
+  "verdict": "GO: Vulkan f64 compute lane viable"
+}

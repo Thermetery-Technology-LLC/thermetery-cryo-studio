@@ -44,6 +44,10 @@ final report instead of editing it. **Never run `npm install`** — all dependen
 | `src/data/partsdb/` | data agent | Parts-DB schema + validators + provenance (v2, M5; **schema/provenance only — no real data shipped**) |
 | `src/ui/units.ts` | contracts | SI ↔ display conversions |
 | `.github/workflows/ci.yml` + `scripts/check-bundle.mjs` | shell agent | CI (npm ci → typecheck → lint → test → build → bundle budgets) + workshop-chunk budget check (v2, M0/M5) |
+| `src/engine/plate/channels/` | plate agent | E1 per-channel two-phase march (label/geodesic/satTable/correlations/march/flowSplit/hField/couple); march/split/couple/wall-flux are [F]-tier — see `docs/ARCHITECTURE-v2.md` §7 |
+| `src/engine/cycle/lineSegments.ts` | cycle agent | Distributed line-segment march (E2 Track B; [F], splices into the fixed two-pass) |
+| `src/engine/validation/` + `validation/` | validation lane | Parity gates, bench agreement harness, golden fixtures ([F] spec / [O] impl) |
+| `native/` | native agent | C++20 + Vulkan + Dear ImGui program (workshop + CHT lab); TS engine is the golden reference — see `docs/ARCHITECTURE-v2.md` §7–8 |
 
 **Licensing boundary (v2).** Everything is proprietary for now, but the **2D frontend may be
 open-sourced later**. Potential-OSS surface = `src/ui/builder/`, `src/ui/results/`,
