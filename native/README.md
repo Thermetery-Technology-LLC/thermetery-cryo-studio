@@ -56,6 +56,48 @@ exits 0; ctest runs `spirv_current::smoke.comp` (byte-compare vs committed .spv)
 `CRYO_TOOLCHAIN_ROOT` (env) overrides the toolchain root; it defaults to the box path above.
 Presets: `dev-w64devkit` (Release), `dev-w64devkit-debug` (Debug).
 
+## Release parity check (`cryoparity`)
+
+`apps/cryoparity` is the parity-ledger CLI a release manager runs before tagging: it executes
+the **entire** native-vs-golden parity battery in one invocation and emits a deterministic,
+machine-readable ledger. It is the native analogue of the web validation story.
+
+It iterates every system golden under `validation/golden/cases/`:
+
+- `cycle-*`  → `solveSystem` + `makeCoolPropBackend`, gated to the Gate C1 tolerances (same as
+  the `cycle::cycle_golden_test` ctest);
+- `plate-e0-*` → the conduction backend (CPU by default; `--backend gpu` uses
+  `makeConductionBackend(Gpu)`, which degrades to CPU with a recorded reason when no
+  shaderFloat64 device is present), gated `|ΔT|∞ ≤ 1e-3 K` + `Rjc ±0.05%` (same as
+  `cpu::conduction_golden`);
+- `plate-e1-*` → **skipped** with reason "E1 coupled port lands in N4" (listed in the ledger,
+  never silently absent).
+
+The target is only built when `CRYO_BUILD_COOLPROP=ON` **and** `CRYO_BUILD_TESTS=ON` (it reuses
+`cryo_test_support` for the golden loaders/comparators and the cycle/props libs for the solve).
+
+```powershell
+# from a configured build tree (add -DCRYO_BUILD_COOLPROP=ON at configure time)
+$env:CRYO_VALIDATION_DIR = "$PWD\..\validation"   # or rely on the baked default
+.\build\dev-w64devkit\apps\cryoparity\cryoparity.exe --backend cpu --check-determinism
+.\build\dev-w64devkit\apps\cryoparity\cryoparity.exe --backend gpu --check-determinism
+```
+
+Options: `--backend cpu|gpu` (default `cpu`), `--out <path>` (default
+`validation/reports/parity-<git-sha>.json`), `--check-determinism` (runs the whole battery twice
+and asserts the two serialized ledgers are byte-identical), `--help`.
+
+The ledger body carries **no wall-clock timestamps** — it is keyed by the git sha (injected at
+configure time as `-DCRYO_GIT_SHA`, with a runtime `../.git` read and an `"unknown"` fallback),
+so byte-identical reruns for the same sha+backend hold.
+
+**Exit codes:** `0` = all non-skip cases pass (skips allowed); `1` = at least one case failed
+(or a `--check-determinism` mismatch); `2` = usage or environment error (e.g. no `validation/`).
+
+The `cryoparity::smoke` ctest (labels `cpu;coolprop;golden`) runs the CLI on the CPU backend and
+asserts exit 0 plus a ledger with ≥5 non-skip cases, all `pass`. Committed reference ledgers for
+both backends live at `validation/reports/parity-<sha>-{cpu,gpu}.json`.
+
 ## CoolProp submodule
 
 CoolProp is the one submodule (pinned to the tag matching `coolprop-wasm ^6.6.0`). A fresh
