@@ -21,9 +21,10 @@
  * Picard outer loop on these pairs oscillates, and Newton-style tangent
  * linearization overshoots across the convex curve (both observed on the
  * sample plate). The stabilization lives one level up: couple.ts runs the
- * outer fixed point on the WALL-TEMPERATURE field with Anderson(3)
- * acceleration + Picard warmup + growth safeguard — the same scheme the
- * native program's coupled CHT (N4.3) specifies, so this TS implementation
+ * outer fixed point on the WALL-TEMPERATURE field as safeguarded Picard with
+ * the closure's E/S factors frozen at the lagged bin flux (Anderson(3) was
+ * tried and rejected — see couple.ts header). That Picard scheme is what the
+ * native program's coupled CHT (N4.3) ports 1:1, so this TS implementation
  * doubles as its golden reference. This module stays a pure evaluation:
  * given a proposed wall field (per-face `TwFace` override or the full-grid
  * `Twall`), produce h/Tf per face.

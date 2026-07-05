@@ -41,6 +41,9 @@ This plan covers:
    loads) runs whenever Thermetery rig time is free. Not a gate on E1 shipping.
 8. **License hygiene:** license-gate CI step (allowlist MIT/BSD/Apache/ISC/0BSD/CC0/zlib; flag MPL;
    deny GPL/LGPL/AGPL in shipped deps) for both npm tree and native third_party.
+   *Amendment 2:* allowlist additionally includes BSL-1.0 (msgpack-c via CoolProp externals);
+   Eigen (CoolProp externals) is MPL-2.0 → flagged, acknowledged in the third_party manifest,
+   compiled with `EIGEN_MPL2_ONLY`.
 
 Product-default decisions taken without asking (veto in review): port regions auto-proposed as
 axis-aligned bands at channel-bbox ends with click-to-place sphere override; PlateLab refrigerant
@@ -137,9 +140,11 @@ transfer list).
 
 ## Milestone todo list
 
-Tiers: [S]=Sonnet, [O]=Opus, [F]=Fable. Standing protocol: acceptance tests handed up front;
-[S]/[O] get 2 attempts → stuck-report → Fable mentor → retake. Contract files + npm install remain
-[F]-only. ⚠ = high stuck-risk (budget mentor time).
+Tiers: [S]=Sonnet, [O]=Opus, [F]=Fable. Standing protocol (escalation ladder revised by
+Amendment 2 — Opus proved stronger than the original map assumed): acceptance tests handed up
+front; **[S] stuck (2 attempts) → [O] advisor → still stuck → [F] mentor; [O] stuck (2
+attempts) → [F] mentor directly.** Contract files + dependency installs remain [F]-only.
+⚠ = high stuck-risk (budget mentor time).
 
 ### Track A — E1 in the TS engine (v2.2)
 
@@ -170,12 +175,17 @@ Tiers: [S]=Sonnet, [O]=Opus, [F]=Fable. Standing protocol: acceptance tests hand
 - **M9.3** loopModel.ts evapDP in pass-2 [F]
 - **M9.4** PlateLab UI: channels card [S]; port pick mode + gizmos + overlay modes (T / channel /
   x(s) / h(s)) [O]; per-channel table + discrepancy banner + Apply button + accuracy badges [S]
-- **M10.1** Validation ledger: `validation/` goldens + `parity.ts` gates + goldens.test.ts [F spec, O impl]
+- **M10.1** Validation ledger: `validation/` goldens + `parity.ts` gates + goldens.test.ts
+  [O spec+impl, F reviews gates/tolerances — Amendment 2 re-tier]
 - **M10.2** Bench harness: `bench.ts` CSV schema + agreement metrics (MAE, signed bias, log-log
   shape exponent; pass / pass-with-bias / fail; bands ±15% 1-phase ΔP, ±25% 2-phase/Rjc) +
-  `scripts/validate-bench.mjs` + synthetic tests [F schema, O impl]
+  `scripts/validate-bench.mjs` + synthetic tests [O spec+impl, F reviews verdict bands —
+  Amendment 2 re-tier]
 - **M10.3** Rig-metadata template + example CSVs + how-to doc [S] — *measurement campaign
   data-gated on Thermetery rig time; not blocking*
+- **M10.4** (added by Amendment 2) Per-module E1 port-parity goldens:
+  `validation/golden/modules/<module>/` fixtures + `scripts/export-e1-goldens.mjs` [F spec,
+  S impl] — reuses M10.1's canonicalizer; blocks N4.1/N4.2, not Gate C1
 
 Gate A: all v1/v2 tests + E0 pinned snapshot green; coupled sample-plate integration converges ≤12
 outers, duty vs applied power ±1%, byte-identical repeat; perf smoke <30 s CI.
@@ -183,10 +193,14 @@ outers, duty vs applied power ±1%, byte-identical repeat; perf smoke <30 s CI.
 ### Track B — Distributed line segments (TS engine; parallel with Track A after M6.1)
 
 - **M11.1** types.ts LineSegment rev (segments authoritative when present; aggregates =
-  denormalized summary, loader drops on >0.1% mismatch) + compile.ts mapping + routeSync
-  per-leg emission + sanitizeEdgeLine [F]
+  denormalized summary, loader drops `segments` and keeps the lumped scalars on >0.1%
+  mismatch) + compile.ts mapping + routeMath legs + writeback per-leg segment emission
+  (routeSync unchanged — it already flows through deriveLineSpec/lineSpecEquals) +
+  sanitizeEdgeLine; serializeDesign → v4 [F]
 - **M11.2** `lineSegments.ts` fixed forward march + evalCycleCore pass-2 splice (no new loops;
-  determinism + FD smoothness preserved) [F]
+  determinism + FD smoothness preserved; segment 0 uses caller-provided inlet ρ/μ verbatim ⇒
+  1-segment ≡ lumped byte-identically) [O ⚠ from F-authored spec, F reviews the loopModel
+  splice diff + byte-identity tests — Amendment 2 re-tier]
 - **M11.3** Charge per-segment + LineDrops.profiles decoration + charge source-of-truth switch
   ('lumped' | 'segmented', never both per role) [O]
 - **M11.4** Segment tests: N-segment identity = lumped to 1e-12; 2-segment hand case; R134a 6 m/8-seg
@@ -194,10 +208,20 @@ outers, duty vs applied power ±1%, byte-identical repeat; perf smoke <30 s CI.
 
 ### Track C — Native program (C++20 + Vulkan + Dear ImGui; repo dir `native/`)
 
-- **N0.1** ⚠ Vulkan f64 probe on the RX 6800M: shaderFloat64 feature check + f64 saxpy/dot
-  microbench (1M elements, match CPU ≤1e-12 rel, sustained ≥200 GB/s) [O] — *day one, gates N1*
-- **N0.2** Repo restructure: `native/` CMake skeleton (GLFW+volk+VMA+ImGui docking+ImPlot vendored),
-  MSVC CI compile+ctest job, license-gate CI (npm + native third_party) [S, F reviews layout]
+- **N0.1** ✅ DONE 2026-07-05 (verdict GO — `docs/research/vulkan-f64-probe.md`): shaderFloat64
+  exercised on the RX 6800M, f64 SAXPY 1 ULP vs CPU, tree-order dot 7.5e-15, byte-identical
+  across process launches, 333 GB/s sustained (87% of peak). Its dynamic-loader
+  (VK_NO_PROTOTYPES) + fixed-shape no-atomics tree-reduction pattern is the binding blueprint
+  for N1.3. Artifacts: `~/tools/vulkan-probe-n01`.
+- **N0.2** Repo restructure: `native/` CMake skeleton (GLFW+volk+VMA+ImGui docking+ImPlot+
+  nlohmann/json vendored; CoolProp pinned submodule; committed SPIR-V). *Amendment 2 CI
+  matrix:* (a) windows-latest **MSVC** compile+ctest (portability gate — MSVC is NOT installed
+  locally), (b) windows-latest **w64devkit GCC 16.1.0** (pinned download, cached)
+  compile+ctest+golden-parity for exact-local parity; local dev builds use the vendored
+  toolchain at `~/tools/native-toolchain`, the only compiler on the box. GPU targets compile
+  in both CI jobs; GPU tests (ctest label `gpu`) execute only via scripted local runs on the
+  6800M (`scripts/native/run-gpu-gates.ps1`, committed reports). License-gate CI (npm + native
+  third_party) [S, F reviews layout]
 - **N0.3** Cut branch `web-classic` immediately before first native/ merge (OSS-prep snapshot) [S]
 - **N1.1** Frame/design-file model: C++ mirror of design JSON v3 + golden frame fixtures shared
   with vitest [F contract, O impl]
@@ -206,19 +230,41 @@ outers, duty vs applied power ±1%, byte-identical repeat; perf smoke <30 s CI.
 - **N1.3** ⚠ Vulkan f64 CG kernels (stencil/axpy/fixed-shape two-pass reductions, no atomics;
   scalars device-resident; chunked convergence checks) — byte-identical rerun same device;
   500k-cell iter ≤ 2 ms on 6800M [F]
-- **N2.1** CoolProp native + FluidTables generation + property layer parity vs TS tables (<0.1%) [O]
+- **N2.1** CoolProp native + FluidTables generation + property layer parity vs TS tables (<0.1%)
+  [O] — *Amendment 2:* native SatTable builder is parameterized, default n=128 to mirror the TS
+  march tables knot-for-knot (minimizes N4.2 parity noise); the 256-pt FluidTables + vapor
+  h(P,T) subgrid remains the native CHT-lane format
 - **N2.2** ⚠ Cycle engine port (solver, lineLoss, charge, warnings) vs TS goldens: full cycle test
   fixture export from vitest → ctest golden parity (tolerance gates, order-normalized warnings) [F
   design + port review, O transliteration]
-- **N3.1** ImGui shell: window/docking/Vulkan renderer + design open/save + STL import [O]
+- **N3.1** ImGui shell: window/docking/Vulkan renderer + design open/save + STL import [O] —
+  *Amendment 2:* design model + sanitizers come from N1.1 (document-preserving save, design
+  file v4); STL import = the `stl.ts` parser ported verbatim, pulled forward from N4.1 and
+  shared with it; prerequisite sub-task **N3.0** unifies the N1.3 compute device with a
+  present-capable graphics queue (zero-copy viz requires one VkDevice); sub-task **N3.3** puts
+  the solver on its own thread (SPSC job queue, shared_ptr + GpuFieldHandle handoff)
 - **N3.2** App chrome: theme, panels, error surfaces, credits/licenses screen [S]
 - **N4.1** Voxelizer + label/geodesic port vs TS goldens [O]
-- **N4.2** E1 channel modules port (correlations/march/split/couple) vs TS E1 goldens [O, F review]
-- **N4.3** ⚠ Coupled CHT steady: Anderson(3) on wall-T fixed point (2 Picard warmup ω=0.5, QR with
-  column drop, safeguard restart + ω halving, cap 50, energy closure ≤0.1%) — GPU f64 conduction +
-  CPU march/split [F]
+- **N4.2** E1 channel modules port (satTable-interp / correlations / wallFlux / hField / march /
+  flowSplit) vs TS E1 goldens [O, F review] — couple belongs wholly to N4.3 (Amendment 2)
+- **N4.3** ⚠ Coupled CHT steady (REWRITTEN by Amendment 2 — the original Anderson(3) spec is
+  void): **1:1 port of the proven TS scheme** (couple.ts, e1-0.1.0) — fixed point on the
+  wall-temperature field with full Picard steps (ω=1; the lagged-E map is self-contractive,
+  measured gain 0.6–0.83), growth safeguard (2 consecutive ‖f‖∞ increases → one 0.25 step),
+  duty under-relax ω=0.5 with the E/S lag flux read from the RAW previous extraction, wall-flux
+  closure fixed 40 ln-bisections with E/S frozen at the lagged bin flux, gates ‖G(w)−w‖∞
+  < 0.05 K AND per-channel duty totals < 1%, cap min(30, max(2, spec ?? 12)), best-iterate
+  fallback, final CG polish 1e-6 — GPU f64 conduction (N1.3 kernels; field device-resident
+  across outers; wall samples gathered on GPU) + CPU march/split. Anderson(3) was implemented
+  and REJECTED in TS (duty-state mutation defeats secant extrapolation); natively it is an
+  optional flag-gated experiment against a frozen-duty G (off by default, stamped
+  experimental, never a gate). N1/N2 contracts must not bake in AA assumptions [F]
 - **N4.4** Zero-copy field viz: temperature volume/slice rendering straight from solver buffers +
-  probe readouts + channel overlays [O]
+  probe readouts + channel overlays [O] — *Amendment 2:* zero-copy = zero **host** round-trip
+  (a GPU-side f64→R32F publish pass is allowed and is the only f64 consumer in the viz path);
+  v1 = slice-plane raster + surface-voxel overlays at web-lab parity
+  (temperature/channels/quality/h, CAD toggle, legend) plus a point probe; raymarched volume
+  deferred to v3.0 stretch
 - **N5.1** Native 3D workshop: parts/tubes rendering from design file (registry-equivalent
   visuals), camera/picking [O]
 - **N5.2** Router port (routeMath/ArcCurve3/defaultRoute/collision — pure math) vs TS goldens [O]
@@ -232,17 +278,32 @@ outers, duty vs applied power ±1%, byte-identical repeat; perf smoke <30 s CI.
   flags match unless |marginK| < 0.5 → "marginal") [O, F numerics review] — only after N1 stabilizes
 
 Gate C1 (N1–N2): native truth backend passes NATIVE_GATES vs WASM goldens (|ΔT|∞ ≤ 1e-3 K,
-Rjc/mdot ±0.05%, x_out ±0.001, identical warning sets); byte-identical rerun.
-Gate C2 (N4): coupled CHT on sample plate matches TS E1 within correlation-free invariants (energy
-closure, symmetry) and TS-golden tolerance; Anderson ≤ 8 iters on the manufactured contraction case.
+Rjc/mdot ±0.05%, x_out ±0.001, identical warning sets); byte-identical rerun. *Amendment 2:*
+warning-set identity = order-normalized multiset of (code, severity); message text is
+report-only; the parity comparator ignores provenance.backend/engineVersion (TS `'e1-0.1.0'`,
+native `'native-0.1.0'`).
+Gate C2 (N4, REWORDED by Amendment 2): native coupled CHT on the sample plate matches TS E1 —
+module golden suites green on MSVC and GCC (bit-exact stl/voxelize/label/geodesic under
+fp-contract-off; toleranced correlations/wallFlux/march/flowSplit per the N4 tolerance table);
+coupled solve vs TS goldens (same outer count, duty/ṁ/ΔP ≤ 1e-6 rel, |ΔT|∞ ≤ 1e-4 K,
+identical order-normalized warnings); correlation-free invariants re-derived natively (march
+energy 1e-12, mass 1e-12, duty ±2%, energy balance <1%, mirror ΔP ≤ 2e-3 — assert ΔP, not ṁ);
+byte-identical rerun per backend; GPU-vs-CPU cross-backend |ΔT|∞ ≤ 1e-3 K, duty/ṁ ≤ 0.05%
+(toleranced, explicitly not byte). The Picard scheme is the gated baseline; **no Anderson
+criterion exists** (AA, if flag-enabled, must reproduce the same fixed point ±1e-3 K — never
+a gate).
 Gate C3 (N5): a design built in the web 2D builder opens natively, solves, and round-trips.
 
 ### Sequencing
 
 1. M6 → M7 → M8 → M9 (serial spine; M7.1∥M7.2∥M7.4 and M9.4∥M10 parallel-safe — disjoint files).
 2. M11 parallel with M7+ (disjoint: cycle vs plate trees). N0.1 probe runs day one (independent).
-3. N0.2/N0.3 after M9 lands (branch cut captures E1 in the web snapshot). Then N1 → N2 → N3 → N4 →
-   N5 → N6; N1.2∥N1.3 after N1.1; N4.1∥N4.2.
+3. (REVISED by Amendment 2) M9 has landed, so native work starts immediately — on a side
+   branch: N0.2+ develops on `native/scaffold`, never merged to main until the cut.
+   `web-classic` is cut from main only after M10/M11 land (they belong in the snapshot); the
+   native side branch then rebases onto the cut SHA and merges as the first native/ commit on
+   main. Then N1 → N2 → N3 → N4 → N5 → N6; N1.2∥N1.3 after N1.1; N4.1∥N4.2 (after M10.4);
+   N4.4 in parallel with N4.2/N4.3 against a synthetic-field generator.
 4. Never parallel: contract files (F serializes); voxelize.ts (M6.2 → M6.3 sequential);
    plate/index.ts during M8.
 5. Mentor budget priority: N1.3/N4.3 > M8.2 > N2.2 > M6.3 > N0.1.
@@ -255,7 +316,9 @@ cadence: v2.2 = A+B; v3.0-alpha = N0–N4 (CHT lab); v3.0 = +N5 (workshop).
 ## Verification
 
 - Every milestone lands with its acceptance tests (listed above) in the same commit; CI (Node 22:
-  typecheck → oxlint → vitest → build → bundle gates; MSVC: compile → ctest → goldens) stays green
+  typecheck → oxlint → vitest → build → bundle gates; native CI per Amendment 2: MSVC
+  compile+ctest for portability AND pinned-GCC compile+ctest+goldens for local parity; GPU
+  gates via `scripts/native/run-gpu-gates.ps1` on the 6800M with committed reports) stays green
   throughout; byte-identical determinism tests extended to E1 and native backends.
 - E2E after M9: dev server (`cryobench-dev`), load sample plate, enable channels, auto-ports,
   run → per-channel table + overlays; Apply-to-loop → cycle re-solve shows evapDP in suction state;
@@ -308,3 +371,26 @@ details above and bind the native port (N4.2/N4.3):
 5. **Flow split warm-starts from the previous distribution** (Ledinegg branch continuation);
    ṁ is the split's soft variable — mirror-symmetric cases match ṁ only to a few percent
    inside the 1e-3 ΔP-spread tolerance, while ΔP matches to ~0.1%. Tests assert ΔP, not ṁ.
+
+## Amendment 2 (2026-07-05) — E2 kickoff planning round
+
+Adopted with the v3.0-alpha plan (`docs/PLAN-E2-kickoff.md`, the plan of record for M10/M11
+and Track C through N4; panel designs in `docs/design/v3alpha-*.md`). Summary of what changed
+in THIS document (each edit is marked "Amendment 2" in place):
+
+- **User decisions:** execution horizon = v3.0-alpha (through N4); native work proceeds in
+  parallel on side branch `native/scaffold` with the `web-classic` cut after M10/M11 land;
+  expanded Opus delegation + revised escalation ladder ([S] → [O] advisor → [F] mentor).
+- **N0.1 marked DONE** (GO verdict; probe artifacts + report referenced).
+- **N0.2 CI matrix restated:** MSVC exists only on CI runners; local = vendored w64devkit
+  GCC 16.1.0. Dual MSVC+GCC CI, GPU gates local-scripted.
+- **N4.3 rewritten:** the shipped Picard scheme (Amendment 1) is the port target AND the
+  gate; Anderson(3) demoted to a flag-gated experiment. Gate C2 reworded accordingly.
+- **Gate C1 clarified:** warning multiset semantics; provenance fields excluded from parity.
+- **M10.4 added** (per-module port-parity goldens); M10.1/M10.2/M11.2 re-tiered to
+  [O with F review]; M11.1 wording corrected (writeback, not routeSync, emits segments);
+  design file → v4 with M11.
+- **Stale-text sweep:** couple.ts/hField.ts headers (claimed Anderson was the shipped
+  scheme), e2-native-program.md §4.5/§2.4, validation-tiering.md §2/§4.2/§6 — all corrected
+  or banner-superseded in the same commit as this amendment.
+- **N0.3 branch-cut log (to fill at execution):** CUT_SHA = ___, first native commit = ___.

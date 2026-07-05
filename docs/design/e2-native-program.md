@@ -17,6 +17,21 @@
 > shell/sidecar supersession and remains adopted as originally written. Original text is kept intact
 > below as the engineering record — the frame protocol, contracts, and numerics it describes are
 > still the reference for the native port's design, just without the process boundary.
+>
+> **Amendment 2 (2026-07-05) — outer-loop scheme SUPERSEDED.** §4.5's coupled-CHT outer loop
+> ("Anderson(m=3) … 2 Picard warmup ω=0.5 … tolWallK 1e-3 … cap 50") and §2.4's
+> `ChtSteadyInput.outer { andersonDepth, tolWallK: 1e-3, maxIterations: 50, relax: 0.5 }` are
+> superseded by the SHIPPED TS scheme (`src/engine/plate/channels/couple.ts`, e1-0.1.0;
+> PLAN-E1-native Amendments 1–2): damped Picard on the wall-temperature field, ω=1 full steps
+> with lagged-E/S freeze, growth safeguard 0.25 after 2 consecutive residual increases, duty
+> under-relax ω=0.5, gates ‖G(w)−w‖∞ < 0.05 K AND duty totals < 1%, cap min(30, max(2,
+> spec ?? 12)). Anderson(3) was implemented in TS and REJECTED (duty-state mutation defeats
+> secant extrapolation); `andersonDepth` is retired to an off-by-default experimental flag and
+> §4.5's "Anderson ≤ 8 iterations" test is no longer a gate anywhere. Likewise §4.5's flow
+> split ("damped Newton on ln ṁ, equal-split start, tol 1e-4") is superseded by shipped
+> `flowSplit.ts` (secant-to-common-ΔP, damping 0.7, ±50% clamp, floor 2%/N, spread 1e-3,
+> warm-start branch continuation), and §2.4's `ChannelStation` shape by the shipped
+> `ChannelBins` (`geodesic.ts`).
 
 ---
 

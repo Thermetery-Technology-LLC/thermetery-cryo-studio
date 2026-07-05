@@ -3,8 +3,23 @@
 > panel-synthesis corrections listed in `docs/PLAN-E1-native.md` — the corrections are consistent
 > with this document (this panelist independently derived the same bisection mandate for the
 > per-point wall-flux closure in §4.1, and the determinism-rulebook table in §4.2 is the one carried
-> into `docs/PLAN-E1-native.md` and `docs/ARCHITECTURE-v2.md` verbatim). No section of this document
-> is superseded; kept intact below as the engineering record.
+> into `docs/PLAN-E1-native.md` and `docs/ARCHITECTURE-v2.md` verbatim).
+>
+> **Amendment 2 (2026-07-05) — partial supersessions.** Kept intact below as the engineering
+> record, but the following details drifted from the as-built E1 and are superseded:
+> (a) §2/§3's `'native-sidecar'` backend discriminator and `SIDECAR_GATES` — as-built is
+> `'native'` and the gates are named `NATIVE_GATES` (native-app decision, no sidecar);
+> (b) §4.2's flow-split row ("damped Newton, cap 30, FD step 1e-6 in ln ṁ, backtracking 8")
+> — shipped `flowSplit.ts` is a secant-to-common-ΔP scheme: damping 0.7, FD step 1e-3 rel,
+> ±50% clamp, floor 2%/N, cap 12, spread exit 1e-3;
+> (c) §D4/§4.2's illustrative outer-CHT exit ("|Δh|/h < 1e-3 AND |ΔT|max < 0.01 K, cap 30")
+> — shipped gates are ‖G(w)−w‖∞ < 0.05 K AND per-channel duty totals < 1%, cap
+> min(30, max(2, spec ?? 12)) (`couple.ts`, PLAN-E1-native Amendment 1);
+> (d) §3's `scripts/parity-report.mjs` — deferred to the native phase
+> (`generate-goldens.mjs --check` covers the single-backend need; `native/apps/cryoparity`
+> is the cross-backend ledger CLI);
+> (e) §6's milestone numbering is historical — `docs/PLAN-E1-native.md` Track A/B numbering
+> governs (M10 = ledger+bench, M11 = line segments, W1 = WebGPU preview).
 
 ---
 

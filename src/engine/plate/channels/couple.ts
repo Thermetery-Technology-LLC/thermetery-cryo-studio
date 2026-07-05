@@ -7,21 +7,27 @@
  *          boiling closure evaluated AT w (hField.ts), with the channel
  *          hydraulics (split + march) fed by the under-relaxed duty state.
  *
- * Why Anderson: the boiling closure makes face flux ≈ ΔT³ in Cooper-dominated
- * states, so plain Picard on the Robin pairs rings (period-2, observed on the
- * sample plate) and tangent-Newton overshoots across the convex curve (also
- * observed). Anderson(depth 3) over the wall field with 2 Picard warmup steps
- * (ω = 0.5) and a growth safeguard (2 consecutive ‖f‖∞ increases → flush
- * history, take a 0.25·f step) is the scheme the native program's coupled CHT
- * (N4.3) specifies — implementing it here makes the TS solver the golden
- * reference for that port.
+ * Scheme (as shipped, e1-0.1.0): damped Picard on the wall field, with the
+ * wall-flux closure's GW E/S factors frozen at the LAGGED bin flux
+ * (wallFlux.ts). The raw closure makes face flux ≈ ΔT³ in Cooper-dominated
+ * states — plain Picard on Robin pairs rings and tangent-Newton overshoots
+ * (both observed on the sample plate) — but with lagged E/S the wall map is
+ * self-contractive (measured gain 0.6–0.83), so full ω = 1 steps converge; a
+ * growth safeguard (2 consecutive ‖f‖∞ increases → one 0.25·f step) guards
+ * the dryout cliff. Anderson(3) was implemented here and REJECTED: the duty
+ * state mutating under the map makes G too noisy for secant extrapolation
+ * (residual 4 K → 18 K the moment AA engaged). This Picard loop IS the scheme
+ * the native program's coupled CHT (N4.3) ports 1:1 and gates against — the
+ * TS solver is the golden reference; AA survives natively only as a
+ * flag-gated experiment (off by default, never a gate). See
+ * docs/PLAN-E1-native.md Amendments 1–2.
  *
- * Determinism: fixed warmup count, fixed depth, fixed safeguard rule, fixed
- * Tikhonov-regularized normal equations in fixed elimination order, fixed
- * evaluation cap; the duty state is under-relaxed with fixed ω = 0.5 (damps
- * the cross-channel duty↔split redistribution mode, which the wall fixed
- * point does not see). Tolerance exits are data-deterministic and allowed —
- * nothing finite-differences through this loop (rulebook, ARCHITECTURE-v2 §8).
+ * Determinism: fixed safeguard rule, fixed evaluation cap; the duty state is
+ * under-relaxed with fixed ω = 0.5 (damps the cross-channel duty↔split
+ * redistribution mode, which the wall fixed point does not see) while the
+ * E/S lag flux reads the RAW last extraction. Tolerance exits are
+ * data-deterministic and allowed — nothing finite-differences through this
+ * loop (rulebook, ARCHITECTURE-v2 §8).
  *
  * Integration seam (for plate/index.ts): the caller voxelizes and builds the
  * Neumann loads exactly as E0 does; this module owns classification, faces,
