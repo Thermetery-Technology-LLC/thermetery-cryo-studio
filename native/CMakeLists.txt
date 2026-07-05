@@ -109,6 +109,12 @@ if(CRYO_BUILD_COOLPROP)
 endif()
 
 # ============================================================================================
+# libs (N1+: contract headers now; STATIC impl targets land with their milestones)
+# ============================================================================================
+add_subdirectory(libs/core)
+add_subdirectory(libs/props)
+
+# ============================================================================================
 # shaders (glslang recompile + spirv_current byte-compare; SKIPPED when glslang absent)
 # ============================================================================================
 include(CompileShaders)

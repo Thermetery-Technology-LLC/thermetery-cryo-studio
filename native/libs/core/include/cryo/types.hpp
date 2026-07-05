@@ -1,0 +1,602 @@
+// ============================================================================================
+// cryo/types.hpp — C++ mirror of the TS engine contract (src/engine/types.ts).
+//
+// [F]-ONLY CONTRACT FILE. Field-for-field, name-for-name mirror; port modules must not edit
+// it. STRICT SI UNITS THROUGHOUT: Pa, K, J/kg, J/(kg·K), kg/s, W, m, m², m³, kg/m³, W/K,
+// W/(m²·K), W/(m·K). Display conversion never happens below the UI layer.
+//
+// Mirroring conventions (binding for every port):
+//   - TS `number`            → double (f64 everywhere; f32 only where the TS type is
+//                              Float32Array, i.e. mesh positions and the plate T field).
+//   - TS `field?: T`         → std::optional<T>. Absent means ABSENT — several contracts
+//                              key behavior on absence (e.g. LoopLines absent ⇒ v1 path
+//                              byte-identical); never substitute defaults at parse time.
+//   - TS `T | null`          → std::optional<T> where null is a VALUE in a scalar position
+//                              (StatePoint.quality, ChannelResult.exitQuality/dryoutS,
+//                              LineProfilePoint.x). In canonical-JSON *arrays*, null encodes
+//                              NaN (typed-array voids) — see tests/support/golden.hpp.
+//   - TS string unions       → enum class + to/from-string helpers (below). Open string
+//                              sets (warning codes, fluid names, ids) stay std::string.
+//   - TS tagged unions       → std::variant of named alternative structs; the JSON tag
+//                              field ('mode' / 'kind' / 'shape') selects the alternative.
+//   - Typed arrays           → std::vector<double> (Float64Array), std::vector<float>
+//                              (Float32Array), std::vector<uint8_t> (Uint8Array),
+//                              std::vector<int32_t> (Int32Array), std::vector<int16_t>
+//                              (Int16Array).
+//
+// JSON field names are the C++ member names verbatim (the design/golden files are the
+// interchange format; nlohmann adapters in libs/core/src/design_json.* rely on this).
+// ============================================================================================
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace cryo {
+
+// --------------------------------------------------------------------------------------------
+// Engine-version / policy constants (contract level)
+// --------------------------------------------------------------------------------------------
+
+/// TS engine versions the goldens are pinned to (parity comparators ignore provenance
+/// backend/engineVersion by contract — Gate C1 amendment — but ports reference these when
+/// reasoning about fixture provenance).
+inline constexpr const char* TS_CYCLE_ENGINE_VERSION = "cycle-2.2.0";
+inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.1.0";
+/// Stamped by the native truth backend (ResultProvenance.engineVersion).
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
+
+/// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
+///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)
+/// pressureBounds() clamps Pe near the EOS floor and P1 = Pe − ΔP could undercut it —
+/// flooring P1 keeps the EOS from throwing mid-Newton; SUCTION_DP_EXCESSIVE fires (at
+/// decoration) long before the floor is reached. The distributed-line march reuses the same
+/// fraction as its internal pressure floor on the suction role.
+inline constexpr double SUCTION_P1_FLOOR = 0.6;
+
+// --------------------------------------------------------------------------------------------
+// Warnings
+// --------------------------------------------------------------------------------------------
+
+enum class WarningSeverity : uint8_t { Info, Warning, Critical };
+
+inline constexpr const char* toString(WarningSeverity s) {
+  switch (s) {
+    case WarningSeverity::Info: return "info";
+    case WarningSeverity::Warning: return "warning";
+    case WarningSeverity::Critical: return "critical";
+  }
+  return "info";
+}
+
+struct SimWarning {
+  std::string code;      ///< e.g. "HIGH_DISCHARGE_TEMP", "DRYOUT_RISK" (open set; byte-matches TS)
+  WarningSeverity severity{WarningSeverity::Info};
+  /// Human text. NEVER part of a parity gate (JS/C++ number formatting differs) — gates use
+  /// the order-normalized multiset of (code, severity) pairs only.
+  std::string message;
+};
+
+// --------------------------------------------------------------------------------------------
+// Observability / provenance (E1+)
+// --------------------------------------------------------------------------------------------
+
+/// Honest accuracy tier for a reported number.
+enum class AccuracyClass : uint8_t {
+  Exact,           ///< "exact" — geometry/mass bookkeeping
+  Discretization,  ///< "discretization" — grid-limited only
+  Correlation20,   ///< "correlation20" — boiling h, GW/Kandlikar class (±20–25%)
+  Correlation30,   ///< "correlation30" — homogeneous two-phase ΔP class (±30%)
+};
+
+/// Nested solver levels, exactly the five the TS engine reports.
+enum class AuditLevel : uint8_t { OuterCHT, FlowSplit, ChannelMarch, WallFlux, Cg };
+
+inline constexpr const char* toString(AuditLevel l) {
+  switch (l) {
+    case AuditLevel::OuterCHT: return "outerCHT";
+    case AuditLevel::FlowSplit: return "flowSplit";
+    case AuditLevel::ChannelMarch: return "channelMarch";
+    case AuditLevel::WallFlux: return "wallFlux";
+    case AuditLevel::Cg: return "cg";
+  }
+  return "cg";
+}
+
+/// Iteration audit for one nested solver level.
+struct SolveAudit {
+  AuditLevel level{AuditLevel::Cg};
+  int iterations{0};   ///< Iterations actually used.
+  int cap{0};          ///< Fixed cap — never adapts at runtime (determinism rulebook).
+  double residual{0};  ///< Final residual, level-appropriate norm.
+  bool converged{false};  ///< false ⇒ a warning was emitted; result is the best iterate.
+};
+
+enum class Backend : uint8_t { WasmCpu, WebGpuPreview, Native };
+
+inline constexpr const char* toString(Backend b) {
+  switch (b) {
+    case Backend::WasmCpu: return "wasm-cpu";
+    case Backend::WebGpuPreview: return "webgpu-preview";
+    case Backend::Native: return "native";
+  }
+  return "native";
+}
+
+/// Stamped on results from E1+ solver paths. Determinism policy: truth results are
+/// byte-identical per backend (per environment); f32 previews are device-stable, always
+/// badged, never persisted.
+struct ResultProvenance {
+  Backend backend{Backend::Native};
+  bool precisionF64{true};       ///< TS 'precision': "f64" | "f32".
+  bool deterministicByte{true};  ///< TS 'deterministic': "byte" | "device-stable".
+  std::string engineVersion{NATIVE_ENGINE_VERSION};  ///< Solver semver — never a build stamp.
+  std::vector<SolveAudit> audits;
+};
+
+// --------------------------------------------------------------------------------------------
+// Cycle: state points and components
+// --------------------------------------------------------------------------------------------
+
+struct StatePoint {
+  std::string id;     ///< '1' suction, '2' discharge, '2s' isentropic, '3' cond out, '4' evap in
+  std::string label;
+  double P{0};    ///< Pa
+  double T{0};    ///< K
+  double h{0};    ///< J/kg
+  double s{0};    ///< J/(kg·K)
+  double rho{0};  ///< kg/m³
+  std::optional<double> quality;  ///< 0..1, nullopt when single-phase (TS null).
+};
+
+struct CompressorParams {
+  double displacement{0};   ///< Swept volume per revolution, m³.
+  double speed{0};          ///< Shaft speed, rev/s.
+  double etaVolumetric{0};  ///< Volumetric efficiency at reference PR (0..1].
+  /// Optional linear degradation: etaVol_eff = etaVolumetric − etaVolSlope·(PR − 1),
+  /// clamped to [0.05, 1]. Absent ⇒ 0 (constant).
+  std::optional<double> etaVolSlope;
+  double etaIsentropic{0};    ///< Isentropic efficiency (0..1].
+  double heatLossFraction{0}; ///< Fraction of shaft work rejected to ambient (0..0.5).
+};
+
+struct CondenserParams {
+  double UA{0};            ///< W/K.
+  double mediumInletT{0};  ///< K.
+  /// W/K; +Infinity encodes a fixed-temperature reservoir. NOTE: serialized as the STRING
+  /// "Infinity" in design JSON — the (de)serializer transform is key-scoped to exactly this
+  /// field (appStore.ts finding 4).
+  double mediumFlowCapacity{0};
+  double subcooling{0};    ///< K, ≥ 0.
+};
+
+/// EvaporatorSpec — TS tagged union on 'mode'.
+struct EvaporatorThermal {
+  // mode: "thermal" — ε-NTU balance against a medium stream.
+  double UA{0};                  ///< W/K.
+  double mediumInletT{0};        ///< K.
+  double mediumFlowCapacity{0};  ///< W/K; +Infinity = fixed-T source.
+};
+struct EvaporatorImposedLoad {
+  // mode: "imposedLoad" — solver floats Pe until capacity matches Q.
+  double Q{0};  ///< W.
+};
+using EvaporatorSpec = std::variant<EvaporatorThermal, EvaporatorImposedLoad>;
+
+/// ExpansionSpec — TS tagged union on 'kind'.
+struct ExpansionTxv {
+  // kind: "txv" — enforces fixed suction superheat.
+  double superheat{0};  ///< K above dew at Pe.
+};
+struct ExpansionCapTube {
+  // kind: "captube" — empirical power-law model; superheat becomes an output.
+  double diameter{0};  ///< Inner diameter, m.
+  double length{0};    ///< m.
+};
+using ExpansionSpec = std::variant<ExpansionTxv, ExpansionCapTube>;
+
+// --------------------------------------------------------------------------------------------
+// Refrigerant lines (v2 + M11 distributed segments)
+// --------------------------------------------------------------------------------------------
+
+/// One physical leg of a refrigerant line, in flow order (M11). A leg is one straight run
+/// plus its trailing fillet arc; a trailing straight has bendCount 0.
+struct LineSegment {
+  double length{0};         ///< Developed length (straight + arc), m. > 0.
+  double innerDiameter{0};  ///< m. > 0 (may differ per segment — reducers).
+  double bendCount{0};      ///< Fillet arcs inside this segment. ≥ 0. (TS number.)
+  std::optional<double> totalBendAngle;  ///< rad.
+  /// This segment's share of the line heat gain, W. When absent on a segmented line,
+  /// LineSpec.heatGain is distributed by length share; when ANY segment carries it, the
+  /// per-segment values are authoritative.
+  std::optional<double> heatGain;
+};
+
+/// One refrigerant line run. Absent or zero length ⇒ v1 behavior exactly.
+struct LineSpec {
+  double length{0};         ///< Developed centerline length, m.
+  double innerDiameter{0};  ///< m.
+  double bendCount{0};      ///< Fillet arcs along the route. (TS number.)
+  /// Sum of bend angles, rad; absent ⇒ each bend treated as 90°.
+  std::optional<double> totalBendAngle;
+  std::optional<double> heatGain;  ///< W into the line (meaningful on suction). Absent ⇒ 0.
+  /// M11 per-leg refinement. AUTHORITATIVE for the ΔP/charge march when present — the
+  /// scalars above are then a denormalized summary (the loader drops `segments` and keeps
+  /// the lumped scalars when aggregates disagree beyond 0.1%). Absent ⇒ lumped v2 exactly.
+  std::optional<std::vector<LineSegment>> segments;
+};
+
+struct LoopLines {
+  std::optional<LineSpec> suction;    ///< Evap outlet → compressor suction.
+  std::optional<LineSpec> discharge;  ///< Compressor discharge → condenser/cascade-hot inlet.
+  std::optional<LineSpec> liquid;     ///< Condenser outlet → expansion inlet.
+  std::optional<LineSpec> twoPhase;   ///< Expansion outlet → evaporator inlet.
+};
+
+/// Per-component refrigerant-side internal volumes for charge inventory, m³.
+struct ComponentVolumes {
+  std::optional<double> condenser;
+  std::optional<double> evaporator;
+};
+
+/// One state sample at a segment boundary of a segmented line march (M11, decoration only).
+struct LineProfilePoint {
+  double s{0};    ///< Cumulative position from the flow inlet, m.
+  double P{0};    ///< Pa.
+  double h{0};    ///< J/kg.
+  std::optional<double> x;  ///< Quality 0..1; nullopt in single-phase vapor roles (TS null).
+  double rho{0};  ///< kg/m³.
+};
+
+/// Pressure drop per line role, Pa (+ optional M11 decoration profiles).
+struct LineDrops {
+  double suction{0};
+  double discharge{0};
+  double liquid{0};
+  double twoPhase{0};
+  struct Profiles {
+    std::optional<std::vector<LineProfilePoint>> suction;
+    std::optional<std::vector<LineProfilePoint>> discharge;
+    std::optional<std::vector<LineProfilePoint>> liquid;
+    std::optional<std::vector<LineProfilePoint>> twoPhase;
+  };
+  /// Present only for roles whose LineSpec carried `segments` (decoration-time only).
+  std::optional<Profiles> profiles;
+};
+
+enum class ChargeSegment : uint8_t {
+  SuctionLine, DischargeLine, LiquidLine, TwoPhaseLine, Condenser, Evaporator,
+};
+
+inline constexpr const char* toString(ChargeSegment s) {
+  switch (s) {
+    case ChargeSegment::SuctionLine: return "suctionLine";
+    case ChargeSegment::DischargeLine: return "dischargeLine";
+    case ChargeSegment::LiquidLine: return "liquidLine";
+    case ChargeSegment::TwoPhaseLine: return "twoPhaseLine";
+    case ChargeSegment::Condenser: return "condenser";
+    case ChargeSegment::Evaporator: return "evaporator";
+  }
+  return "evaporator";
+}
+
+/// One entry of the refrigerant-charge inventory.
+struct ChargeItem {
+  ChargeSegment segment{ChargeSegment::Evaporator};
+  double volume{0};       ///< m³.
+  double meanDensity{0};  ///< kg/m³.
+  double mass{0};         ///< kg.
+  /// M11: "lumped" | "segmented". Present only when the LOOP contains ≥1 segmented line
+  /// (absent keeps pre-M11 results byte-identical). Exactly one ChargeItem per line role.
+  std::optional<std::string> model;
+  struct SubSegment {
+    double length{0};
+    double volume{0};
+    double meanDensity{0};
+    double mass{0};
+  };
+  /// Per-segment inventory when model == "segmented" (line roles only).
+  std::optional<std::vector<SubSegment>> segments;
+};
+
+// --------------------------------------------------------------------------------------------
+// Loop / system spec
+// --------------------------------------------------------------------------------------------
+
+struct CascadeHXSpec {
+  double UA{0};  ///< W/K between low-stage condensing and high-stage evaporating refrigerant.
+};
+
+/// Ambient air state (dew-point/condensation advisory only — never changes cycle numbers).
+struct AmbientConditions {
+  double T{0};  ///< Dry-bulb, K.
+  std::optional<double> relHumidity;  ///< 0–1; enables dew point + condensation warnings.
+};
+
+struct LoopSpec {
+  std::string id;
+  std::string refrigerant;  ///< CoolProp name, e.g. "R290", "R507A".
+  CompressorParams compressor;
+  std::optional<CondenserParams> condenser;   ///< Absent on a cascade low stage.
+  std::optional<EvaporatorSpec> evaporator;   ///< Absent on a cascade high stage.
+  ExpansionSpec expansion{ExpansionTxv{}};
+  std::optional<double> cascadeSubcooling;    ///< K, low stage only. Absent ⇒ 2.
+  std::optional<LoopLines> lines;             ///< Absent ⇒ v1 behavior exactly.
+  std::optional<ComponentVolumes> volumes;
+  /// E1: evaporator-internal ΔP, Pa (PlateLab "Apply to loop"). Added as a constant term to
+  /// the suction-line ΔP in pass 2 of the fixed two-pass update; P1 floors at
+  /// SUCTION_P1_FLOOR·Pe. Absent or 0 ⇒ v1/v2 behavior exactly.
+  std::optional<double> evapDP;
+};
+
+enum class SystemKind : uint8_t { Single, Cascade };
+
+inline constexpr const char* toString(SystemKind k) {
+  return k == SystemKind::Single ? "single" : "cascade";
+}
+
+struct SystemSpec {
+  SystemKind kind{SystemKind::Single};
+  /// 'single': loops = [only]. 'cascade': loops = [low, high]; low has evaporator + no
+  /// condenser, high has condenser + no evaporator.
+  std::vector<LoopSpec> loops;
+  std::optional<CascadeHXSpec> cascadeHX;
+  std::optional<AmbientConditions> ambient;
+};
+
+// --------------------------------------------------------------------------------------------
+// Cycle: results
+// --------------------------------------------------------------------------------------------
+
+struct LoopResult {
+  std::string loopId;
+  std::string refrigerant;
+  double Pe{0};  ///< Evaporating pressure, Pa.
+  double Pc{0};  ///< Condensing pressure, Pa.
+  double Te{0};  ///< Dew temperature at Pe, K.
+  double Tc{0};  ///< Dew temperature at Pc, K.
+  double massFlow{0};  ///< kg/s.
+  double Qevap{0};     ///< W absorbed.
+  double Qcond{0};     ///< W rejected.
+  double Wcomp{0};     ///< W shaft power.
+  double COP{0};       ///< Qevap / Wcomp.
+  double pressureRatio{0};
+  double dischargeT{0};       ///< K.
+  double suctionSuperheat{0}; ///< K (defined at the compressor flange: T1 − Te).
+  double subcooling{0};       ///< K.
+  std::vector<StatePoint> statePoints;
+  std::vector<SimWarning> warnings;
+  std::optional<LineDrops> lineDrops;  ///< Present iff the spec had active lines.
+  struct Charge {
+    double total{0};
+    std::vector<ChargeItem> items;
+  };
+  std::optional<Charge> charge;  ///< Present iff any line/volume was given.
+  /// Compressor-flange pressures (P1 = Pe − ΔPsuc − evapDP, P2 = Pc + ΔPdis), Pa. Present
+  /// iff active lines OR evapDP > 0; absent ⇒ flange pressures equal Pe/Pc exactly (v1 fast
+  /// path).
+  std::optional<double> P1;
+  std::optional<double> P2;
+  /// Evaporator-outlet temperature (dew(Pe) + evaporator superheat), K — UPSTREAM end of the
+  /// suction line, before suction heat gain. Present iff active lines. NOTE Te +
+  /// suctionSuperheat is NOT a substitute (that sum is algebraically T1).
+  std::optional<double> TevapOut;
+};
+
+struct SystemResult {
+  bool ok{false};
+  std::vector<LoopResult> loops;  ///< Same order as SystemSpec.loops.
+  double netCapacity{0};          ///< Cold-end capacity, W (low-stage Qevap).
+  double systemCOP{0};
+  std::optional<double> cascadeQ;  ///< W through the cascade HX (cascade only).
+  int iterations{0};
+  double residual{0};
+  std::vector<SimWarning> warnings;
+  std::optional<std::string> error;  ///< Set when ok == false.
+  struct AmbientEcho {
+    double T{0};
+    std::optional<double> relHumidity;
+    std::optional<double> dewPoint;  ///< K, Magnus; present iff relHumidity was given.
+  };
+  std::optional<AmbientEcho> ambient;
+};
+
+// --------------------------------------------------------------------------------------------
+// Cold plate / evaporator FDM
+// --------------------------------------------------------------------------------------------
+
+/// Triangle soup in meters. positions has 9 floats per triangle (x,y,z × 3 vertices).
+/// f32 BY CONTRACT — the STL parser stores exactly the double→float rounding the TS parser
+/// produces; voxelizer parity depends on these bits.
+struct TriangleMesh {
+  std::vector<float> positions;
+};
+
+/// Rectangle heat source on the plate's bottom face (z = min), meters, plate-local coords.
+struct HeatSourceRect {
+  double x{0};      ///< min-corner x from mesh bbox min, m.
+  double y{0};      ///< min-corner y, m.
+  double w{0};      ///< width (x extent), m.
+  double d{0};      ///< depth (y extent), m.
+  double power{0};  ///< W, spread uniformly over the rectangle.
+  std::optional<std::string> label;
+};
+
+struct LoadMap {
+  std::vector<HeatSourceRect> sources;
+};
+
+struct PlateMaterial {
+  std::string name;
+  double k{0};  ///< W/(m·K).
+};
+
+enum class WettedMode : uint8_t { InternalChannels, AllExceptBase };
+
+inline constexpr const char* toString(WettedMode m) {
+  return m == WettedMode::InternalChannels ? "internalChannels" : "allExceptBase";
+}
+
+// ---- E1 channel spec (declared before PlateSimInput which carries it) ----
+
+/// User-designated port region, plate-local meters. Doubles as a flood-fill seal.
+/// TS tagged union on 'shape'.
+struct PortBox {
+  std::array<double, 3> min{};
+  std::array<double, 3> max{};
+};
+struct PortSphere {
+  std::array<double, 3> center{};
+  double radius{0};
+};
+using PortRegion = std::variant<PortBox, PortSphere>;
+
+enum class BoilingCorrelation : uint8_t { GungorWinterton, Kandlikar };
+
+inline constexpr const char* toString(BoilingCorrelation c) {
+  return c == BoilingCorrelation::GungorWinterton ? "gungorWinterton" : "kandlikar";
+}
+
+/// Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
+struct ChannelFlowSpec {
+  std::string refrigerant;   ///< CoolProp name.
+  double mdotTotal{0};       ///< kg/s into the plate.
+  double inletPressure{0};   ///< Pa.
+  double inletEnthalpy{0};   ///< J/kg.
+  /// Optional inlet quality 0–1. When present the WORKER-equivalent layer overwrites
+  /// inletEnthalpy with hF + x·hfg from the built saturation table at inletPressure (callers
+  /// pass inletEnthalpy = 0 alongside it). The native shell mirrors this resolution rule.
+  std::optional<double> inletQuality;
+  PortRegion inlet{PortBox{}};
+  PortRegion outlet{PortBox{}};
+  std::optional<BoilingCorrelation> correlation;   ///< Absent ⇒ gungorWinterton.
+  std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12; clamped to [2, 30].
+};
+
+struct PlateSimInput {
+  TriangleMesh mesh;
+  double voxelSize{0};  ///< Voxel edge length, m (uniform).
+  PlateMaterial material;
+  double hCoolant{0};   ///< W/(m²·K).
+  double Tcoolant{0};   ///< K (evaporating Tsat, or manual).
+  WettedMode wettedMode{WettedMode::InternalChannels};
+  LoadMap load;
+  std::optional<double> hAmbient;  ///< W/(m²·K); absent ⇒ adiabatic exterior.
+  std::optional<double> Tambient;  ///< K.
+  std::optional<int> maxIterations;   ///< Absent ⇒ 5000.
+  std::optional<double> tolerance;    ///< Relative residual; absent ⇒ 1e-6.
+  /// E1: absent ⇒ E0 behavior byte-identical.
+  std::optional<ChannelFlowSpec> channels;
+};
+
+struct VoxelGridInfo {
+  int nx{0};
+  int ny{0};
+  int nz{0};
+  double dx{0};  ///< Voxel size, m.
+  std::array<double, 3> origin{};  ///< World position of voxel (0,0,0) min corner, m.
+};
+
+// ---- E1 channel results (declared before PlateSimResult which carries them) ----
+
+struct ChannelResult {
+  int id{0};  ///< 0-based, deterministic (first-encounter order in the linear voxel scan).
+  int cellCount{0};
+  double length{0};  ///< Geodesic inlet→outlet, m.
+  double volume{0};  ///< m³.
+  double avgHydraulicDiameter{0};  ///< m.
+  double mdot{0};    ///< kg/s.
+  double dP{0};      ///< Pa.
+  std::optional<double> exitQuality;  ///< nullopt when superheated at exit (TS null).
+  double exitSuperheat{0};  ///< K; 0 while two-phase at exit.
+  bool dryout{false};
+  std::optional<double> dryoutS;  ///< Onset position, m; nullopt when none (TS null).
+  /// Continuous margin to the dryout threshold (positive = margin remaining), K-equivalent.
+  /// Flag-parity gates key off this margin (|marginK| < marginEscapeK escape), not the bool.
+  double dryoutMarginK{0};
+  double hMean{0};   ///< Area-weighted mean h over wetted faces, W/(m²·K).
+  double charge{0};  ///< kg (Zivi mean density per bin).
+  // Per-bin profiles, sized to THIS channel's bin count (self-describing).
+  std::vector<double> s;    ///< m.
+  std::vector<double> h;    ///< W/(m²·K).
+  std::vector<double> x;    ///< Quality (clamped for regime tests).
+  std::vector<double> P;    ///< Pa.
+  std::vector<double> Tf;   ///< K, local fluid temperature.
+  std::vector<double> qpp;  ///< W/m², wall heat flux.
+};
+
+struct PlateChannelsResult {
+  std::vector<ChannelResult> channels;
+  int nBins{0};       ///< Largest per-channel bin count.
+  double totalDP{0};  ///< Common inlet→outlet ΔP, Pa.
+  double mixedExitEnthalpy{0};   ///< J/kg.
+  double mixedExitSuperheat{0};  ///< K.
+  double duty{0};     ///< Heat into the refrigerant at convergence, W.
+  int outerIterations{0};
+  bool converged{false};
+  std::vector<int32_t> channelId;  ///< Per-voxel channel id, −1 = not fed. Indexing = solid.
+  std::vector<int16_t> sBin;       ///< Per-voxel s-bin index, −1 = n/a.
+};
+
+struct PlateSimResult {
+  bool ok{false};
+  VoxelGridInfo grid;
+  /// 1 = solid, 0 = void. Length nx·ny·nz, x-fastest (i + nx*(j + ny*k)).
+  std::vector<uint8_t> solid;
+  /// Temperature per voxel, K. NaN for void voxels (canonical JSON encodes NaN as null).
+  /// f32 BY CONTRACT (matches the TS Float32Array; the f64 solve rounds on publish).
+  std::vector<float> T;
+  double Tmax{0};  ///< K.
+  std::array<double, 3> TmaxLocation{};  ///< World coords, m.
+  double TbaseAvg{0};  ///< Area-weighted average over heated base cells, K.
+  double Rjc{0};       ///< (TbaseAvg − Tcoolant) / totalPower, K/W.
+  double totalPower{0};   ///< W.
+  double wettedArea{0};   ///< m².
+  struct EnergyBalance {
+    double Qin{0};
+    double Qout{0};
+    double relError{0};
+  };
+  EnergyBalance energyBalance;
+  int iterations{0};
+  double residual{0};
+  std::vector<SimWarning> warnings;
+  std::optional<std::string> error;
+  std::optional<PlateChannelsResult> channels;  ///< Present iff input carried channels.
+  std::optional<ResultProvenance> provenance;   ///< E1+ paths only.
+};
+
+// --------------------------------------------------------------------------------------------
+// E1 saturation table (built by the props layer; the plate module stays CoolProp-free)
+// --------------------------------------------------------------------------------------------
+
+/// Precomputed saturation-property table. All arrays share one length, P ascending
+/// log-spaced; interpolation is Fritsch–Carlson monotone cubic in ln P (C¹). Accessors clamp
+/// to the table range and warn (PROPS_TABLE_CLAMP) — never NaN. The march table defaults to
+/// n = 128 knots, mirroring the TS builder knot-for-knot (Amendment 2, N2.1).
+struct SatTable {
+  std::string fluid;
+  double Pcrit{0};      ///< Pa.
+  double Tcrit{0};      ///< K.
+  double molarMass{0};  ///< kg/mol.
+  std::vector<double> P;
+  std::vector<double> Tbubble;
+  std::vector<double> Tdew;
+  std::vector<double> hF;
+  std::vector<double> hG;
+  std::vector<double> rhoF;
+  std::vector<double> rhoG;
+  std::vector<double> muF;
+  std::vector<double> muG;
+  std::vector<double> kF;
+  std::vector<double> kG;
+  std::vector<double> cpF;
+  std::vector<double> cpG;
+  std::vector<double> sigma;  ///< N/m.
+};
+
+}  // namespace cryo
