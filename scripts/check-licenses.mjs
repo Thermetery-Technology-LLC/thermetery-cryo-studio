@@ -295,6 +295,29 @@ function readNpmLsProdPackages(root) {
 }
 
 /**
+ * Top-level directory names under native/third_party/ that .gitmodules
+ * declares as submodules — the only paths whose missing license evidence may
+ * be deferred (uninitialized gitlink) instead of failing the gate.
+ * @param {string} root
+ * @returns {Set<string>}
+ */
+function declaredSubmoduleDirs(root) {
+  const set = new Set();
+  try {
+    const text = readFileSync(join(root, '.gitmodules'), 'utf8');
+    for (const m of text.matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)) {
+      const p = m[1].replace(/\\/g, '/');
+      if (p.startsWith('native/third_party/')) {
+        set.add(p.slice('native/third_party/'.length).split('/')[0]);
+      }
+    }
+  } catch {
+    // no .gitmodules ⇒ no submodules ⇒ nothing deferrable
+  }
+  return set;
+}
+
+/**
  * Count of production dependencies DECLARED by the project's package.json
  * (fail-closed guard input: declared > 0 while 0 installed packages were
  * readable means the scan ran against a tree without node_modules).
@@ -557,19 +580,23 @@ function runNativeHalf(root) {
       const licenseFilePath = join(thirdPartyDir, entry.licenseFile);
       // Submodule-hosted evidence (e.g. CoolProp/externals/**) only exists in
       // checkouts that initialized the submodule; the web CI job and bare
-      // clones don't. When the entry's top-level directory is an absent/empty
-      // gitlink, DEFER the existence check with a notice instead of failing —
-      // the spdx bucket check below still runs, and any checkout that builds
+      // clones don't. DEFER the existence check with a notice — never a
+      // failure — but ONLY for paths whose top directory is declared as a
+      // submodule in .gitmodules AND is absent/empty (an uninitialized
+      // gitlink). A broken path outside a declared submodule still fails.
+      // The spdx bucket check below always runs; any checkout that builds
       // the native tree (submodules recursive) re-verifies the file.
-      const topDir = join(thirdPartyDir, entry.licenseFile.split('/')[0]);
+      const topSeg = entry.licenseFile.split('/')[0];
       let topDirEntries = null;
       try {
-        topDirEntries = readdirSync(topDir);
+        topDirEntries = readdirSync(join(thirdPartyDir, topSeg));
       } catch {
         topDirEntries = null;
       }
       const uninitializedSubmodule =
-        entry.licenseFile.includes('/') && (topDirEntries === null || topDirEntries.length === 0);
+        entry.licenseFile.includes('/') &&
+        declaredSubmoduleDirs(root).has(topSeg) &&
+        (topDirEntries === null || topDirEntries.length === 0);
       if (uninitializedSubmodule && !existsSync(licenseFilePath)) {
         notices.push(
           `${label}: licenseFile "${entry.licenseFile}" lives in an uninitialized submodule — ` +

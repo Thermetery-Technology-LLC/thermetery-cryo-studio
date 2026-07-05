@@ -378,6 +378,13 @@ describe('check-licenses.mjs — native half (MANIFEST.json extension point)', (
     });
     const tp = join(root, 'native', 'third_party');
     mkdirSync(join(tp, 'SubmoduleDep'), { recursive: true }); // empty = uninitialized
+    // Deferral requires the dir to be DECLARED a submodule — a broken path
+    // outside .gitmodules still fails closed (covered by the test below).
+    writeFileSync(
+      join(root, '.gitmodules'),
+      '[submodule "SubmoduleDep"]\n\tpath = native/third_party/SubmoduleDep\n\turl = https://example.invalid/dep.git\n',
+      'utf8',
+    );
     writeJson(join(tp, 'MANIFEST.json'), [
       {
         name: 'SubmoduleDep-hosted',
