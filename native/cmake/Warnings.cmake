@@ -11,6 +11,10 @@
 function(cryo_target_warnings tgt)
   if(MSVC)
     target_compile_options(${tgt} PRIVATE /W4 /WX)
+    # Standard C/C++ calls (getenv, fopen, …) trip MSVC's CRT-security deprecation
+    # (C4996) under /WX. The "_s" variants are Microsoft-only; we write standard C++
+    # and keep /WX strict for everything else.
+    target_compile_definitions(${tgt} PRIVATE _CRT_SECURE_NO_WARNINGS)
   else()
     target_compile_options(${tgt} PRIVATE -Wall -Wextra -Werror)
   endif()
