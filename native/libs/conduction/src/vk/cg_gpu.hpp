@@ -1,0 +1,103 @@
+// ============================================================================================
+// vk/cg_gpu.hpp — the N1.3 chunked GPU PCG engine (D-N6) behind the ConductionBackend surface.
+//
+// Implements CG_KERNELS.md exactly: one 10-binding descriptor set written once per solve,
+// host SCAL init {0,0,0,0,0,0,G,0}, the documented init sequence (cg_scalar mode 2 rotate),
+// a PRE-RECORDED K = 50-iteration command buffer resubmitted between 8-byte SCAL[rr]
+// readbacks, fixed dispatch shapes (1024×256 elementwise/partials, 1 workgroup cg_dot2,
+// 1×1 cg_scalar), and the final cg_true_residual honest-report pass.
+//
+// Convergence semantics vs the CPU engine (cg_cpu.cpp) — DOCUMENTED QUANTIZATION:
+//   * The exit formula is the CPU's: relRes = sqrt(r·r)/‖b‖ ≤ tolerance, with ‖b‖ computed
+//     host-side by the SAME fixed-256-block + binary-tree reduction shape the CPU uses.
+//   * The test runs ONLY at chunk boundaries (every 50 iterations — determinism invariant 3),
+//     so the GPU iteration count quantizes UP to the next multiple of 50 past the point the
+//     CPU engine would have stopped. The SOLUTION gate is toleranced (|ΔT|∞, Rjc); the
+//     iteration count is report-only for the GPU path.
+//   * sol.residual is the HONEST true residual ‖b−A·x‖/‖b‖ from cg_true_residual (contract
+//     "final" step), not the recursive CG residual the CPU engine reports. Both satisfy the
+//     tolerance at convergence.
+//   * residualHistory holds CHUNK-BOUNDARY values only (init + one entry per chunk), by
+//     construction — per-iteration residuals never leave the device.
+// ============================================================================================
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "../assemble.hpp"
+#include "context.hpp"
+#include "cryo/conduction.hpp"
+
+namespace cryo::conduction {
+
+// Opaque in conduction.hpp; concrete here. Keeps the device-resident solution vector (and the
+// context that owns it) alive after a solve for the future N4.4 device-side publish path.
+struct GpuFieldHandle {
+  std::shared_ptr<vk::CgContext> context;  ///< owning context (device outlives the buffer).
+  vk::GpuBuffer x;                         ///< device-resident solution, double[n].
+  int64_t n{0};                            ///< active unknown count.
+  std::vector<int32_t> active;             ///< full-grid cell → active index (−1 = none).
+  ~GpuFieldHandle();
+  GpuFieldHandle() = default;
+  GpuFieldHandle(const GpuFieldHandle&) = delete;
+  GpuFieldHandle& operator=(const GpuFieldHandle&) = delete;
+};
+
+namespace vk {
+
+// Chunk protocol constant (CG_KERNELS.md / D-N6): iterations per pre-recorded command buffer.
+inline constexpr int64_t kChunkIterations = 50;
+
+/// Perf/diagnostic surface for the gpu ctests. GPU times come from the 2-slot timestamp query
+/// pool written at chunk start/end (absent on queues without timestamp support — chunkMs then
+/// stays empty; the math is identical either way).
+struct GpuSolveStats {
+  int64_t chunks{0};             ///< 50-iteration chunks submitted (excludes init/final passes).
+  int64_t iterations{0};         ///< chunk-quantized iteration count (== chunks·50).
+  std::vector<double> chunkMs;   ///< GPU milliseconds per chunk, submission order.
+};
+
+/// The concrete GPU backend. Create via makeGpuBackend(); use through ConductionBackend or
+/// directly (the gpu ctests need lastStats()).
+class GpuBackend final : public ConductionBackend {
+ public:
+  ~GpuBackend() override;
+
+  /// solve(): assembly is IDENTICAL to the CPU path (assemble.cpp — the same nbTable/diag/b);
+  /// only the PCG loop runs on the device. threadCount is accepted for interface parity and
+  /// steers only the CPU-fallback path taken on an internal device failure.
+  ConductionSolution solve(const ConductionProblem& problem, int threadCount = 0) override;
+
+  const char* kind() const override { return "gpu"; }
+  const std::string& fallbackReason() const override { return fallbackReason_; }
+  std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
+
+  const GpuSolveStats& lastStats() const { return stats_; }
+  const CgContext& context() const { return *ctx_; }
+
+ private:
+  friend std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir);
+  explicit GpuBackend(std::shared_ptr<CgContext> ctx);
+
+  // Device-side PCG per CG_KERNELS.md. false = device-level failure (reason set) → caller
+  // falls back to the CPU engine for this solve. Never throws.
+  bool solveOnDevice(const AssembledSystem& A, const ConductionProblem& problem,
+                     ConductionSolution& sol, std::string& reason);
+
+  std::shared_ptr<CgContext> ctx_;
+  VkDescriptorSet descriptorSet_{VK_NULL_HANDLE};  // allocated once; rewritten once per solve.
+  std::string fallbackReason_;
+  std::shared_ptr<GpuFieldHandle> lastField_;
+  GpuSolveStats stats_;
+};
+
+/// Try to stand up the GPU backend: volk → instance → device pick (shaderFloat64 required) →
+/// pipelines from the committed SPIR-V. nullptr + reason on ANY failure (never throws, never
+/// crashes) — the makeConductionBackend() factory maps that to the CPU fallback.
+std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir = {});
+
+}  // namespace vk
+}  // namespace cryo::conduction

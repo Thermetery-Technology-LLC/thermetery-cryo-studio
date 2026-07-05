@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -105,5 +106,49 @@ struct ConductionSolution {
 /// Solve the steady conduction problem. `threadCount` controls the parallel-for width only and
 /// CANNOT change the result (D-N5). threadCount <= 0 ⇒ std::thread::hardware_concurrency().
 ConductionSolution solveConduction(const ConductionProblem& problem, int threadCount = 0);
+
+// --------------------------------------------------------------------------------------------
+// Backend factory (N1.3 / D-N6)
+// --------------------------------------------------------------------------------------------
+
+/// Opaque handle to a device-resident solution field kept alive after a GPU solve (the future
+/// N4.4 device-side publish path). Defined in src/vk/cg_gpu.hpp; CPU builds only ever see the
+/// forward declaration and a null pointer.
+struct GpuFieldHandle;
+
+/// Which engine the caller wants. Gpu DEGRADES to the CPU engine (with a reason string) when
+/// no shaderFloat64 Vulkan device is reachable; Cpu is the forced mode the CPU test suites use.
+enum class BackendPreference { Gpu, Cpu };
+
+/// A conduction solver engine. Both engines consume the SAME assembly (assemble.cpp) and honor
+/// the same ConductionProblem/ConductionSolution shapes. GPU specifics (chunk-quantized
+/// iteration counts, chunk-boundary residualHistory, honest true-residual report) are
+/// documented in src/vk/cg_gpu.hpp.
+class ConductionBackend {
+ public:
+  virtual ~ConductionBackend() = default;
+
+  /// Solve. `threadCount` steers the CPU engine's parallel-for width only (D-N5); the GPU
+  /// engine ignores it except on its internal-failure CPU fallback.
+  virtual ConductionSolution solve(const ConductionProblem& problem, int threadCount = 0) = 0;
+
+  /// "gpu" or "cpu" — the engine actually running the PCG loop.
+  virtual const char* kind() const = 0;
+
+  /// Empty when the requested preference was honored; otherwise why the GPU path degraded
+  /// (no device, feature absent, allocation failure, ...) — the provenance stamp source.
+  virtual const std::string& fallbackReason() const = 0;
+
+  /// GPU backend: the device-resident field of the most recent successful solve (nullptr
+  /// before the first solve). CPU backend: always nullptr.
+  virtual std::shared_ptr<GpuFieldHandle> lastField() const { return nullptr; }
+};
+
+/// Build a backend per `preference` (D-N6 degradation ladder):
+///   Gpu → attempt the Vulkan context (volk, shaderFloat64 device, committed SPIR-V);
+///         on ANY failure returns the CPU engine with fallbackReason() set. Never throws for
+///         missing runtime/device; never crashes.
+///   Cpu → the N1.2 deterministic CPU engine, always available (the CPU floor always ships).
+std::unique_ptr<ConductionBackend> makeConductionBackend(BackendPreference preference);
 
 }  // namespace cryo::conduction

@@ -1,11 +1,15 @@
-# libs/conduction — the deterministic CPU-f64 conduction backend (N1.2).
+# libs/conduction — the deterministic CPU-f64 conduction backend (N1.2) + the N1.3 Vulkan
+# GPU CG engine (src/vk/) behind the same public surface.
 #
 # cryo_conduction: STATIC lib. Assembly (fdm.ts front-half port), the void/face collection
-# (voxelize.ts ports), and the deterministic threaded Jacobi-PCG (D-N5). Public surface is
-# include/cryo/conduction.hpp. Strict warnings + deterministic FP everywhere.
+# (voxelize.ts ports), the deterministic threaded Jacobi-PCG (D-N5), and — when CRYO_BUILD_GPU
+# — the chunked GPU PCG (shaders/CG_KERNELS.md) with the makeConductionBackend() degradation
+# ladder. Public surface is include/cryo/conduction.hpp (no Vulkan types leak: GpuFieldHandle
+# stays opaque there). Strict warnings + deterministic FP everywhere except the vendored VMA
+# implementation TU (third-party warning policy).
 #
-# The N1.3 GPU backend (vk/) lands later behind the same public surface; nothing here depends
-# on Vulkan, so this lib builds on the MSVC/GCC portability matrix with no SDK.
+# With CRYO_BUILD_GPU=OFF the lib builds exactly as in N1.2 (no Vulkan anywhere) and
+# makeConductionBackend(Gpu) degrades to the CPU engine with a build-level reason.
 
 # std::jthread + std::latch need a threading backend (pthreads under GCC/w64devkit).
 find_package(Threads REQUIRED)
@@ -21,6 +25,24 @@ target_include_directories(cryo_conduction
 target_link_libraries(cryo_conduction PUBLIC Threads::Threads)
 cryo_target_warnings(cryo_conduction)
 cryo_fp_strict(cryo_conduction)
+
+if(CRYO_BUILD_GPU)
+  # VMA implementation TU (vendored code): its own static lib so the third-party warning
+  # policy applies to it alone, never to our vk/ sources.
+  add_library(cryo_vma_impl STATIC src/vk/vma_impl.cpp)
+  target_link_libraries(cryo_vma_impl PUBLIC volk vma)
+  cryo_thirdparty_warnings(cryo_vma_impl)
+
+  target_sources(cryo_conduction PRIVATE
+    src/vk/context.cpp
+    src/vk/cg_gpu.cpp)
+  # PRIVATE: only the gpu ctests reach into src/vk/ headers (they link volk/vma themselves);
+  # ordinary consumers see the Vulkan-free public surface.
+  target_link_libraries(cryo_conduction PRIVATE volk vma cryo_vma_impl)
+  target_compile_definitions(cryo_conduction PRIVATE
+    CRYO_HAS_VULKAN=1
+    "CRYO_SPV_DIR_DEFAULT=\"${CMAKE_SOURCE_DIR}/shaders/compiled\"")
+endif()
 
 # ---- ctests (labels: cpu; +golden on the parity suites) -------------------------------------
 if(CRYO_BUILD_TESTS)
@@ -57,4 +79,31 @@ if(CRYO_BUILD_TESTS)
       -DCONDUCTION_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
       -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/grep_guard.cmake)
   set_tests_properties("cpu::conduction_grep_guard" PROPERTIES LABELS "cpu")
+
+  # ---- N1.3 gpu ctests (label gpu) -----------------------------------------------------------
+  # Compiled on the whole matrix (CRYO_BUILD_GPU is ON in every preset); EXECUTED only where a
+  # shaderFloat64 device exists. Each binary self-checks the device at startup and exits 125
+  # (SKIP_RETURN_CODE) when the GPU path is unavailable, so CI runners without a discrete GPU
+  # register SKIPPED rather than FAILED. Local runner: scripts/native/run-gpu-gates.ps1.
+  if(CRYO_BUILD_GPU)
+    function(cryo_add_gpu_test name ctestname src)
+      add_executable(${name} ${src})
+      target_link_libraries(${name} PRIVATE cryo_conduction cryo_test_support nlohmann_json volk vma)
+      target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+      cryo_target_warnings(${name})
+      cryo_fp_strict(${name})
+      add_test(NAME "${ctestname}" COMMAND ${name})
+      set_tests_properties("${ctestname}" PROPERTIES
+        LABELS "gpu"
+        SKIP_RETURN_CODE 125
+        ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+    endfunction()
+
+    # GPU vs CPU + golden parity: anchors + plate-e0 (|ΔT|∞ ≤ 1e-3 K, Rjc ±0.05%).
+    cryo_add_gpu_test(gpu_cg_parity_test "gpu::cg_parity" tests/gpu_cg_parity_test.cpp)
+    # Byte-identity: in-process rerun + cross-process re-exec bit-compare.
+    cryo_add_gpu_test(gpu_cg_determinism_test "gpu::cg_determinism" tests/gpu_cg_determinism_test.cpp)
+    # ~500k-cell slab, timestamped 50-iteration chunks, ≤ 2 ms/iteration gate.
+    cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
+  endif()
 endif()
