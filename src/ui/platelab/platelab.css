@@ -306,13 +306,21 @@
   overflow: hidden;
 }
 
+/* The WebGL canvas is appended imperatively (el.appendChild), so it lands
+   among the React-rendered HUD siblings in a DOM order that shifts on
+   remount. Without explicit z-index they share z-index:auto and paint by DOM
+   order, which let the canvas cover the overlay (the Z-slice "disappearing"
+   after a view switch while the legend, ordered after the canvas, survived).
+   Pin the canvas to the base layer and lift every HUD element above it. */
 .pl-viewport canvas {
   position: absolute;
   inset: 0;
   display: block;
+  z-index: 0;
 }
 
 .vp-overlay {
+  z-index: 2;
   position: absolute;
   top: 8px;
   left: 8px;
@@ -351,6 +359,7 @@
 }
 
 .vp-legend {
+  z-index: 2;
   position: absolute;
   right: 10px;
   bottom: 10px;
@@ -374,6 +383,7 @@
 }
 
 .vp-empty {
+  z-index: 1;
   position: absolute;
   inset: 0;
   display: flex;
