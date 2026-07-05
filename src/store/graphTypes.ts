@@ -57,6 +57,12 @@ export interface ColdPlateData extends Record<string, unknown> {
   Q: number;
   /** When true, Q mirrors the plate lab's load map total. */
   linkedToPlateLab: boolean;
+  /**
+   * Evaporator-internal pressure drop, Pa (E1: plate-computed channel ΔP
+   * written by PlateLab's "Apply to loop"). 0 = none. Compiled into
+   * LoopSpec.evapDP (constant suction term in the solver's pass 2).
+   */
+  evapDP: number;
 }
 
 export interface TxvData extends Record<string, unknown> {
@@ -139,7 +145,7 @@ export function defaultPartData(kind: PartKind): PartData {
     case 'evaporator':
       return { kind, UA: 150, mediumInletT: 285.15, mediumFlowCapacity: 300 };
     case 'coldplate':
-      return { kind, Q: 400, linkedToPlateLab: true };
+      return { kind, Q: 400, linkedToPlateLab: true, evapDP: 0 };
     case 'txv':
       return { kind, superheat: 7 };
     case 'captube':

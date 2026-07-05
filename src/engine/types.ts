@@ -441,6 +441,13 @@ export interface ChannelFlowSpec {
   inletPressure: number;
   /** Inlet enthalpy, J/kg (cycle h4, or derived from a manual inlet quality). */
   inletEnthalpy: number;
+  /**
+   * Optional inlet quality, 0–1. When present the WORKER overwrites
+   * inletEnthalpy with hF + x·hfg from the built saturation table at
+   * inletPressure (the UI layer has no property access; callers pass
+   * inletEnthalpy = 0 alongside it).
+   */
+  inletQuality?: number;
   inlet: PortRegion;
   outlet: PortRegion;
   /** Default 'gungorWinterton'. */

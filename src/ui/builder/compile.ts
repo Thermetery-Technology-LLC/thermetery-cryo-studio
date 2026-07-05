@@ -472,7 +472,11 @@ function classifyLoop(info: LoopInfo, fatal: string[]): void {
       mediumFlowCapacity: d.mediumFlowCapacity,
     };
   } else if (abs.node.data.kind === 'coldplate') {
-    loop.evaporator = { mode: 'imposedLoad', Q: (abs.node.data as ColdPlateData).Q };
+    const d = abs.node.data as ColdPlateData;
+    loop.evaporator = { mode: 'imposedLoad', Q: d.Q };
+    // E1: plate-derived evaporator ΔP (Apply-to-loop) rides pass 2's suction
+    // term; absent/0 keeps the solver's prior behavior byte-identical.
+    if (Number.isFinite(d.evapDP) && d.evapDP > 0) loop.evapDP = d.evapDP;
   } else {
     role = 'high';
     hx = abs.node;

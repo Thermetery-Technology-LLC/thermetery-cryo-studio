@@ -31,9 +31,30 @@ import {
   type PartNode,
 } from './graphTypes';
 import { compileGraph } from '../ui/builder/compile';
+import type { BoilingCorrelation, ChannelFlowSpec, PortRegion } from '../engine/types';
 
 export type AppView = 'builder' | 'workshop' | 'platelab' | 'results';
 export type WorkerStatus = 'booting' | 'ready' | 'busy' | 'error';
+
+/**
+ * E1 per-channel simulation UI state. The solver-facing ChannelFlowSpec is
+ * assembled by effectiveChannelSpec() — this holds only what the user set.
+ * Display/input only; no property math lives here.
+ */
+export interface PlateChannelsUI {
+  enabled: boolean;
+  /** 'fromCycle': refrigerant/ṁ/inlet state from cycleResult.loops[0]. */
+  source: 'fromCycle' | 'manual';
+  /** Manual-mode refrigerant; null = first compressor's refrigerant. */
+  refrigerantManual: string | null;
+  mdotManual: number; // kg/s
+  inletPressureManual: number; // Pa
+  /** 0..1; the worker converts quality → enthalpy via the saturation table. */
+  inletQualityManual: number;
+  inlet: PortRegion | null;
+  outlet: PortRegion | null;
+  correlation: BoilingCorrelation;
+}
 
 export interface PlateLabState {
   mesh: TriangleMesh | null;
@@ -57,6 +78,8 @@ export interface PlateLabState {
    * surfaced as a re-import hint in the Plate Lab mesh panel. null = no mismatch.
    */
   expectedMeshName: string | null;
+  /** E1 per-channel simulation settings (persisted in design v3). */
+  channels: PlateChannelsUI;
 }
 
 export interface AppStore {
@@ -123,6 +146,18 @@ export interface AppStore {
   effectiveTcoolant: () => number;
   /** Total power of the current load map, W. */
   totalLoad: () => number;
+  /**
+   * E1: assemble the solver-facing ChannelFlowSpec from the UI state and the
+   * cycle result. Null when disabled, ports unset, or the source is
+   * unavailable (e.g. fromCycle without a solved cycle).
+   */
+  effectiveChannelSpec: () => ChannelFlowSpec | null;
+  /**
+   * E1 "Apply to loop" (scope per user decision 2026-07-05: duty Q + evapDP
+   * ONLY — exit superheat is a discrepancy readout, never written to the TXV
+   * setpoint). Writes into the single cold-plate node; marks the cycle stale.
+   */
+  applyPlateToLoop: () => { ok: boolean; reason?: string };
 
   // --- persistence ---
   serializeDesign: () => string;
@@ -233,6 +268,54 @@ function sanitizeEdgeLine(edge: PartEdge): PartEdge {
   return { ...edge, data: line !== null ? { ...rest, line } : rest };
 }
 
+/** Finite-triple check for port-region corners/centers. */
+function finiteTriple(v: unknown): v is [number, number, number] {
+  return Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x));
+}
+
+/** Sanitize a persisted PortRegion; anything malformed becomes null (unset). */
+function sanitizePortRegion(v: unknown): PortRegion | null {
+  if (v === null || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  if (r.shape === 'box' && finiteTriple(r.min) && finiteTriple(r.max)) {
+    return { shape: 'box', min: r.min, max: r.max };
+  }
+  if (r.shape === 'sphere' && finiteTriple(r.center) && typeof r.radius === 'number' && r.radius > 0) {
+    return { shape: 'sphere', center: r.center, radius: r.radius };
+  }
+  return null;
+}
+
+/**
+ * Sanitize the persisted E1 channels UI state (design v3). Field-by-field:
+ * unknown/malformed values fall back to the defaults — a hostile or stale
+ * file can disable the feature but never inject NaN into a solve.
+ */
+function sanitizeChannelsUI(v: unknown): PlateChannelsUI {
+  const d = defaultChannelsUI;
+  if (v === null || typeof v !== 'object') return { ...d };
+  const c = v as Record<string, unknown>;
+  const num = (x: unknown, fb: number, min: number, max: number): number =>
+    typeof x === 'number' && Number.isFinite(x) && x > min && x < max ? x : fb;
+  return {
+    enabled: c.enabled === true,
+    source: c.source === 'manual' ? 'manual' : 'fromCycle',
+    refrigerantManual:
+      typeof c.refrigerantManual === 'string' && c.refrigerantManual.length > 0 && c.refrigerantManual.length < 40
+        ? c.refrigerantManual
+        : null,
+    mdotManual: num(c.mdotManual, d.mdotManual, 0, 100),
+    inletPressureManual: num(c.inletPressureManual, d.inletPressureManual, 0, 2e8),
+    inletQualityManual:
+      typeof c.inletQualityManual === 'number' && c.inletQualityManual >= 0 && c.inletQualityManual <= 1
+        ? c.inletQualityManual
+        : d.inletQualityManual,
+    inlet: sanitizePortRegion(c.inlet),
+    outlet: sanitizePortRegion(c.outlet),
+    correlation: c.correlation === 'kandlikar' ? 'kandlikar' : 'gungorWinterton',
+  };
+}
+
 /** Plate-section keys that serializeDesign writes (meshName is handled separately). */
 const PLATE_FILE_KEYS = [
   'material',
@@ -258,8 +341,21 @@ function meshBoundsOf(mesh: TriangleMesh): [[number, number, number], [number, n
   return [min, max];
 }
 
+const defaultChannelsUI: PlateChannelsUI = {
+  enabled: false,
+  source: 'fromCycle',
+  refrigerantManual: null,
+  mdotManual: 0.005,
+  inletPressureManual: 2e5,
+  inletQualityManual: 0.2,
+  inlet: null,
+  outlet: null,
+  correlation: 'gungorWinterton',
+};
+
 const defaultPlate: PlateLabState = {
   mesh: null,
+  channels: defaultChannelsUI,
   meshName: null,
   meshTriangles: 0,
   meshBounds: null,
@@ -466,6 +562,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           Tcoolant: s.effectiveTcoolant(),
           wettedMode: p.wettedMode,
           load: p.load,
+          channels: s.effectiveChannelSpec() ?? undefined,
         },
         (pct, note) => set({ plate: { ...get().plate, progress: { pct, note } } }),
       );
@@ -507,12 +604,67 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   totalLoad: () => get().plate.load.sources.reduce((acc, r) => acc + r.power, 0),
 
+  effectiveChannelSpec: () => {
+    const s = get();
+    const ui = s.plate.channels;
+    if (!ui.enabled || !ui.inlet || !ui.outlet) return null;
+    if (ui.source === 'fromCycle') {
+      const loop = s.cycleResult?.ok ? s.cycleResult.loops[0] : undefined;
+      if (!loop) return null;
+      const p4 = loop.statePoints.find((sp) => sp.id === '4');
+      if (!p4) return null;
+      return {
+        refrigerant: loop.refrigerant,
+        mdotTotal: loop.massFlow,
+        inletPressure: p4.P,
+        inletEnthalpy: p4.h,
+        inlet: ui.inlet,
+        outlet: ui.outlet,
+        correlation: ui.correlation,
+      };
+    }
+    const comp = s.nodes.find((n) => n.data.kind === 'compressor');
+    const refrigerant =
+      ui.refrigerantManual ?? ((comp?.data as { refrigerant?: string } | undefined)?.refrigerant ?? null);
+    if (!refrigerant || !(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return null;
+    return {
+      refrigerant,
+      mdotTotal: ui.mdotManual,
+      inletPressure: ui.inletPressureManual,
+      inletEnthalpy: 0, // worker resolves from inletQuality via the sat table
+      inletQuality: Math.min(1, Math.max(0, ui.inletQualityManual)),
+      inlet: ui.inlet,
+      outlet: ui.outlet,
+      correlation: ui.correlation,
+    };
+  },
+
+  applyPlateToLoop: () => {
+    const s = get();
+    const ch = s.plate.result?.channels;
+    if (!ch) return { ok: false, reason: 'No per-channel plate result to apply — run the plate sim with channels enabled.' };
+    const plates = s.nodes.filter((n) => n.data.kind === 'coldplate');
+    if (plates.length !== 1) {
+      return {
+        ok: false,
+        reason:
+          plates.length === 0
+            ? 'The graph has no cold-plate part to receive the plate results.'
+            : 'Multiple cold-plate parts in the graph — apply the values manually.',
+      };
+    }
+    // Apply scope (user decision 2026-07-05): duty Q + evapDP ONLY. Unlink
+    // from the load-map mirror so the applied duty is not overwritten.
+    s.updateNodeData(plates[0].id, { Q: ch.duty, evapDP: ch.totalDP, linkedToPlateLab: false });
+    return { ok: true };
+  },
+
   serializeDesign: () => {
     const s = get();
     const ws = useWorkshopStore.getState();
     return JSON.stringify(
       {
-        version: 2,
+        version: 3, // v3 adds plate.channels (E1); loaders accept 1/2/3
         app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,
@@ -527,6 +679,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           voxelSize: s.plate.voxelSize,
           load: s.plate.load,
           meshName: s.plate.meshName, // mesh geometry itself is not serialized in v1
+          channels: s.plate.channels, // v3 (E1) — sanitized on load
         },
       },
       // Only mediumFlowCapacity may legitimately be Infinity (fixed-T reservoir);
@@ -576,6 +729,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const platePatch: Record<string, unknown> = {};
       for (const key of PLATE_FILE_KEYS) {
         if (key in plateIn) platePatch[key] = plateIn[key];
+      }
+      // v3 (E1): channels UI state — sanitized field-by-field, never trusted.
+      if ('channels' in plateIn) {
+        platePatch.channels = sanitizeChannelsUI(plateIn.channels);
       }
       const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
       // ambient (v2.1+): finite plausible values or keep the current setting

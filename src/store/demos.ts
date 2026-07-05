@@ -68,6 +68,7 @@ const r290ChillerNodes: PartNode[] = [
       kind: 'coldplate',
       Q: 1000, // W imposed load
       linkedToPlateLab: false,
+      evapDP: 0,
     },
   },
 ];
@@ -175,6 +176,7 @@ const cascadeNodes: PartNode[] = [
       kind: 'coldplate',
       Q: 400,
       linkedToPlateLab: true,
+      evapDP: 0,
     },
   },
   {

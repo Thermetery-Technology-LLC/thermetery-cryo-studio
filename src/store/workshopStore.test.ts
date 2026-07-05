@@ -106,7 +106,8 @@ describe('design-file persistence (v1 → v2)', () => {
     useWorkshopStore.setState({ transforms, routes });
 
     const json = useAppStore.getState().serializeDesign();
-    expect((JSON.parse(json) as { version: number }).version).toBe(2);
+    // v3 since E1 (plate.channels); the workshop payload is unchanged from v2.
+    expect((JSON.parse(json) as { version: number }).version).toBe(3);
 
     useAppStore.getState().clearGraph();
     useWorkshopStore.setState({ transforms: {}, routes: {}, selected: null });
