@@ -80,20 +80,90 @@ uint32_t getUint32LE(const std::vector<uint8_t>& bytes, size_t off) {
          (static_cast<uint32_t>(bytes[off + 3]) << 24);
 }
 
-/// Parse a full token as JS Number() does: strtod over the whole string, requiring the ENTIRE
-/// token to be consumed (JS Number() returns NaN on any trailing garbage). Accepts the tokens
-/// the TS accepts — "1e+5", leading "+", "Infinity" (strtod parses "inf"/"infinity"
-/// case-insensitively). An unparseable/partly-parsed token yields NaN, so isDegenerate's
-/// !Number.isFinite path drops it — but the ASCII parser's own finiteness check throws first,
-/// exactly like the TS.
+/// True when byte `c` is JS whitespace within a token (ASCII subset of StrWhiteSpaceChar):
+/// space, tab, LF, VT, FF, CR. (JS trims a wider Unicode set incl. NBSP/U+FEFF, but STL vertex
+/// tokens are ASCII; the multi-byte members are handled at the head-trim/BOM level below.)
+bool isJsSpace(unsigned char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+/// Faithful port of JS `Number(string)` coercion (ECMAScript StringToNumber → StrNumericLiteral)
+/// — NOT `strtod`. `strtod` diverges from JS in several ways this reimplements exactly:
+///   ACCEPTS: decimal floats ("1e-5", leading "+"/"-", "0.5", ".5", "5."), leading/trailing JS
+///     whitespace; unsigned `0x`/`0X` hex, `0o`/`0O` octal, `0b`/`0B` binary INTEGER literals
+///     (integer value); the exact words "Infinity" / "+Infinity" / "-Infinity"; an empty /
+///     all-whitespace string → +0 (Number("")===0).
+///   REJECTS (→ NaN, differing from strtod): hex-FLOATS with a binary `p` exponent
+///     ("0x1p4", "0X1.8p1") — strtod parses these finite, JS does not; the lower-case words
+///     "inf"/"infinity"/"nan" that are not exactly "Infinity" — strtod accepts them, JS does
+///     not; and ANY token with trailing garbage after the number (Number("1.0x")===NaN).
+/// A vertex token that yields NaN here is caught by parseASCII's !isFinite check → throw →
+/// (contract) empty mesh, matching the TS end-to-end.
 double jsNumber(const std::string& tok) {
-  const char* c = tok.c_str();
-  char* end = nullptr;
-  const double d = std::strtod(c, &end);
-  if (end != c + tok.size()) {
-    return std::nan("");  // trailing non-numeric chars ⇒ JS Number() is NaN
+  // 1. Trim leading/trailing JS whitespace (ASCII subset).
+  size_t a = 0, b = tok.size();
+  while (a < b && isJsSpace(static_cast<unsigned char>(tok[a]))) a++;
+  while (b > a && isJsSpace(static_cast<unsigned char>(tok[b - 1]))) b--;
+  const std::string s = tok.substr(a, b - a);
+
+  // 2. Empty (or all-whitespace) → +0, per Number("") === 0.
+  if (s.empty()) return 0.0;
+
+  // 3. Exact-case Infinity words.
+  if (s == "Infinity" || s == "+Infinity") return INFINITY;
+  if (s == "-Infinity") return -INFINITY;
+
+  // 4. Unsigned radix-prefixed INTEGER literals (0x/0o/0b). No sign, no fraction/exponent; JS
+  //    parses the whole run of radix digits and rejects any stray char.
+  if (s.size() >= 2 && s[0] == '0') {
+    int radix = 0;
+    switch (s[1]) {
+      case 'x': case 'X': radix = 16; break;
+      case 'o': case 'O': radix = 8; break;
+      case 'b': case 'B': radix = 2; break;
+      default: break;
+    }
+    if (radix != 0) {
+      if (s.size() == 2) return std::nan("");  // "0x" with no digits → NaN
+      double value = 0.0;
+      for (size_t i = 2; i < s.size(); i++) {
+        const unsigned char ch = static_cast<unsigned char>(s[i]);
+        int digit;
+        if (ch >= '0' && ch <= '9') digit = ch - '0';
+        else if (ch >= 'a' && ch <= 'f') digit = ch - 'a' + 10;
+        else if (ch >= 'A' && ch <= 'F') digit = ch - 'A' + 10;
+        else return std::nan("");  // non-radix char anywhere ⇒ NaN (no trailing garbage)
+        if (digit >= radix) return std::nan("");
+        value = value * radix + digit;
+      }
+      return value;
+    }
   }
-  return d;
+
+  // 5. StrDecimalLiteral: optional sign, decimal digits with optional '.' and optional e/E
+  //    exponent. Validate the grammar explicitly (NO hex-float 'p', NO trailing garbage), then
+  //    let strtod compute the correctly-rounded double over the validated ASCII.
+  size_t i = 0;
+  const size_t n = s.size();
+  if (s[i] == '+' || s[i] == '-') i++;
+  bool digitsBefore = false, digitsAfter = false;
+  while (i < n && s[i] >= '0' && s[i] <= '9') { i++; digitsBefore = true; }
+  if (i < n && s[i] == '.') {
+    i++;
+    while (i < n && s[i] >= '0' && s[i] <= '9') { i++; digitsAfter = true; }
+  }
+  if (!digitsBefore && !digitsAfter) return std::nan("");  // needs at least one digit
+  if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+    i++;
+    if (i < n && (s[i] == '+' || s[i] == '-')) i++;
+    bool expDigits = false;
+    while (i < n && s[i] >= '0' && s[i] <= '9') { i++; expDigits = true; }
+    if (!expDigits) return std::nan("");  // exponent needs digits
+  }
+  if (i != n) return std::nan("");  // trailing garbage ⇒ NaN (Number("1.0x") === NaN)
+
+  // Grammar-validated decimal literal → correctly-rounded double.
+  return std::strtod(s.c_str(), nullptr);
 }
 
 cryo::TriangleMesh parseBinary(const std::vector<uint8_t>& buffer, uint32_t count) {
@@ -112,12 +182,6 @@ cryo::TriangleMesh parseBinary(const std::vector<uint8_t>& buffer, uint32_t coun
   }
   if (w != positions.size()) positions.resize(w);
   return {positions};
-}
-
-/// True when byte `c` is JS regex \s (whitespace): space, tab, LF, VT, FF, CR (the ASCII
-/// subset the fixtures exercise; TS \s also covers a few Unicode spaces not used here).
-bool isSpace(unsigned char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
 }
 
 /// Transliteration of the /\bvertex\s+([^\s]+)\s+([^\s]+)\s+([^\s]+)/g scan: find each
@@ -143,15 +207,15 @@ cryo::TriangleMesh parseASCII(const std::string& text) {
     std::array<std::string, 3> tokens;
     bool matched = true;
     for (int a = 0; a < 3; a++) {
-      // Require at least one whitespace char.
-      if (p >= n || !isSpace(static_cast<unsigned char>(text[p]))) {
+      // Require at least one whitespace char. (JS regex \s == our ASCII whitespace set.)
+      if (p >= n || !isJsSpace(static_cast<unsigned char>(text[p]))) {
         matched = false;
         break;
       }
-      while (p < n && isSpace(static_cast<unsigned char>(text[p]))) p++;
+      while (p < n && isJsSpace(static_cast<unsigned char>(text[p]))) p++;
       // [^\s]+ — at least one non-space char.
       const size_t start = p;
-      while (p < n && !isSpace(static_cast<unsigned char>(text[p]))) p++;
+      while (p < n && !isJsSpace(static_cast<unsigned char>(text[p]))) p++;
       if (p == start) {
         matched = false;
         break;
@@ -206,7 +270,14 @@ cryo::TriangleMesh parseSTLOrThrow(const std::vector<uint8_t>& buffer) {
   // head = decode(bytes[0..headLen]).trimStart().toLowerCase()
   std::string head(reinterpret_cast<const char*>(bytes.data()), headLen);
   size_t s = 0;
-  while (s < head.size() && isSpace(static_cast<unsigned char>(head[s]))) s++;
+  // JS String.trimStart() strips the full JS WhiteSpace set INCLUDING U+FEFF (BOM). In UTF-8
+  // that leading BOM is the 3 bytes EF BB BF; strip it first, then ASCII whitespace, so a
+  // BOM-prefixed ASCII "solid" file is detected as ASCII (matches TS).
+  if (head.size() >= 3 && static_cast<unsigned char>(head[0]) == 0xEF &&
+      static_cast<unsigned char>(head[1]) == 0xBB && static_cast<unsigned char>(head[2]) == 0xBF) {
+    s = 3;
+  }
+  while (s < head.size() && isJsSpace(static_cast<unsigned char>(head[s]))) s++;
   head = head.substr(s);
   for (char& ch : head) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
   if (head.rfind("solid", 0) == 0) {  // startsWith("solid")
@@ -241,8 +312,14 @@ cryo::TriangleMesh scaleMesh(const cryo::TriangleMesh& mesh, double factor) {
   return {out};
 }
 
-/// Axis-aligned bounding box of a mesh. (TS throws on an empty mesh; the C++ contract returns
-/// zeros — mirrored here.)
+/// Axis-aligned bounding box of a mesh.
+///
+/// INTENTIONAL NATIVE DIVERGENCE from the TS: TS `meshBounds` THROWS on an empty mesh
+/// (`throw new Error('meshBounds: empty mesh')`). The C++ contract (stl.hpp) declares a
+/// value-returning `MeshBounds` with no error channel, so we return an all-zeros MeshBounds
+/// (`{}`) for an empty mesh instead of throwing. This is a deliberate contract choice for the
+/// native tree — callers here guard emptiness upstream; the divergence never reaches a golden
+/// (meshBounds is not gated) and is documented here rather than in the [F]-fixed header.
 MeshBounds meshBounds(const cryo::TriangleMesh& mesh) {
   const std::vector<float>& p = mesh.positions;
   if (p.size() == 0) return {};
