@@ -504,7 +504,7 @@ export interface ChannelResult {
   hMean: number;
   /** Refrigerant mass in this channel (Zivi mean density per bin), kg. */
   charge: number;
-  /** Per-bin profiles, length nBins. */
+  /** Per-bin profiles, sized to THIS channel's bin count (self-describing). */
   s: Float64Array; // m
   h: Float64Array; // W/(m²·K)
   x: Float64Array; // quality (clamped for regime tests)
@@ -515,6 +515,7 @@ export interface ChannelResult {
 
 export interface PlateChannelsResult {
   channels: ChannelResult[];
+  /** Largest per-channel bin count (channels may differ; profiles are self-sized). */
   nBins: number;
   /** Common inlet→outlet ΔP across the parallel channels, Pa. */
   totalDP: number;

@@ -18,8 +18,9 @@
  *  - The ambient Robin BC requires BOTH hAmbient and Tambient; if only one is
  *    given it is ignored with an AMBIENT_BC_INCOMPLETE warning.
  */
-import type { PlateSimInput, PlateSimResult, SimWarning } from '../types';
-import { solveConduction, type NeumannSource, type RobinFace } from './fdm';
+import type { PlateSimInput, PlateSimResult, SatTable, SimWarning } from '../types';
+import { runCoupledChannels } from './channels/couple';
+import { solveConduction, type ConductionSolution, type NeumannSource, type RobinFace } from './fdm';
 import {
   classifyVoids,
   collectBoundaryFaces,
@@ -62,9 +63,117 @@ function gridResult(grid: VoxelGrid, warnings: SimWarning[], error: string): Pla
   };
 }
 
+/**
+ * Shared post-processing for both the E0 (uniform-h) and E1 (coupled-channels)
+ * solves: Tmax/TmaxLocation, TbaseAvg over loaded base cells, Rjc, and the
+ * energy balance (Qout = Σ h·A·(T − Tf) over the accepted robin set). Pushes the
+ * ENERGY_IMBALANCE and POWER_DROPPED warnings onto `warnings` in the same order
+ * the original E0 body did, then returns the E0-shaped result literal. Callers
+ * layer `channels`/`provenance` on top for E1 — the E0 literal itself is left
+ * byte-identical (same fields, same order).
+ */
+function finalizeResult(args: {
+  input: PlateSimInput;
+  grid: VoxelGrid;
+  sol: ConductionSolution;
+  robin: RobinFace[];
+  loadedCellPower: Map<number, number>;
+  appliedPower: number;
+  droppedPower: number;
+  wettedArea: number;
+  faceArea: number;
+  warnings: SimWarning[];
+}): PlateSimResult {
+  const { input, grid, sol, robin, loadedCellPower, appliedPower, droppedPower, wettedArea, faceArea, warnings } = args;
+
+  const total = grid.nx * grid.ny * grid.nz;
+  const T = new Float32Array(total);
+  for (let idx = 0; idx < total; idx++) T[idx] = sol.T[idx]; // NaN preserved for voids
+  let Tmax = -Infinity;
+  let TmaxIdx = -1;
+  for (let idx = 0; idx < total; idx++) {
+    const v = sol.T[idx];
+    if (Number.isFinite(v) && v > Tmax) {
+      Tmax = v;
+      TmaxIdx = idx;
+    }
+  }
+  let TmaxLocation: [number, number, number] = [0, 0, 0];
+  if (TmaxIdx >= 0) {
+    const i = TmaxIdx % grid.nx;
+    const j = ((TmaxIdx - i) / grid.nx) % grid.ny;
+    const k = (TmaxIdx - i - grid.nx * j) / (grid.nx * grid.ny);
+    TmaxLocation = [
+      grid.origin[0] + (i + 0.5) * grid.dx,
+      grid.origin[1] + (j + 0.5) * grid.dx,
+      grid.origin[2] + (k + 0.5) * grid.dx,
+    ];
+  } else {
+    Tmax = NaN;
+  }
+
+  // Area-weighted mean over loaded base cells — all faces share area dx², so
+  // this is a plain mean over the distinct loaded cells (finite T only).
+  let baseSum = 0;
+  let baseN = 0;
+  for (const cell of loadedCellPower.keys()) {
+    const v = sol.T[cell];
+    if (Number.isFinite(v)) {
+      baseSum += v;
+      baseN++;
+    }
+  }
+  const TbaseAvg = baseN > 0 ? baseSum / baseN : NaN;
+  const Rjc = appliedPower > 0 ? (TbaseAvg - input.Tcoolant) / appliedPower : NaN;
+
+  // Energy balance: Qin = applied Neumann power; Qout = Σ h·A·(T − Tf) over all
+  // Robin faces (coolant + ambient).
+  let Qout = 0;
+  for (const f of robin) {
+    const v = sol.T[f.cell];
+    if (Number.isFinite(v)) Qout += f.h * faceArea * (v - f.Tf);
+  }
+  const Qin = appliedPower;
+  const relError = Math.abs(Qin - Qout) / Math.max(Qin, 1e-9);
+  if (sol.ok && appliedPower > 0 && relError > 0.01) {
+    warnings.push({
+      code: 'ENERGY_IMBALANCE',
+      severity: 'warning',
+      message: `Energy balance error ${(relError * 100).toFixed(2)}% (in ${Qin.toFixed(2)} W, out ${Qout.toFixed(2)} W).`,
+    });
+  }
+  if (droppedPower > 0) {
+    // Reflected in the balance report: dropped power is absent from Qin.
+    warnings.push({
+      code: 'POWER_DROPPED',
+      severity: 'info',
+      message: `${droppedPower.toFixed(1)} W of the requested load was not applied (see warnings above); Qin/Rjc use the applied ${appliedPower.toFixed(1)} W.`,
+    });
+  }
+
+  return {
+    ok: sol.ok,
+    grid: { nx: grid.nx, ny: grid.ny, nz: grid.nz, dx: grid.dx, origin: grid.origin },
+    solid: grid.solid,
+    T,
+    Tmax,
+    TmaxLocation,
+    TbaseAvg,
+    Rjc,
+    totalPower: appliedPower,
+    wettedArea,
+    energyBalance: { Qin, Qout, relError },
+    iterations: sol.iterations,
+    residual: sol.residual,
+    warnings,
+    error: sol.ok ? undefined : (sol.error ?? 'Solve failed'),
+  };
+}
+
 export function runPlateSim(
   input: PlateSimInput,
   onProgress?: (pct: number | null, note: string) => void,
+  satTable?: SatTable | null,
 ): PlateSimResult {
   const progress = (pct: number | null, note: string): void => {
     if (onProgress) onProgress(pct, note);
@@ -184,7 +293,55 @@ export function runPlateSim(
     });
   }
 
-  // --- solve ----------------------------------------------------------------------
+  // --- E1 coupled-channels branch ---------------------------------------------------
+  // Present `channels` + a usable saturation table ⇒ the per-channel two-phase
+  // march replaces the uniform hCoolant/Tcoolant BC on the fed channels. couple.ts
+  // owns void classification (sealed ports), face collection, the Robin sets and
+  // the outer CHT loop — so we do NOT reuse the E0 robin here. On any fatal
+  // geometry/spec problem it returns ok:false and we fall through to E0 (E1 must
+  // never produce a dead result); a missing table degrades with one warning.
+  if (input.channels) {
+    if (satTable) {
+      const outcome = runCoupledChannels({
+        input,
+        grid,
+        table: satTable,
+        neumann,
+        appliedPower,
+        onProgress,
+      });
+      if (outcome.ok) {
+        warnings.push(...outcome.warnings);
+        const result = finalizeResult({
+          input,
+          grid,
+          sol: outcome.sol,
+          robin: outcome.robin,
+          loadedCellPower,
+          appliedPower,
+          droppedPower,
+          wettedArea: outcome.wettedArea,
+          faceArea,
+          warnings,
+        });
+        progress(100, 'done');
+        result.channels = outcome.channels;
+        result.provenance = outcome.provenance;
+        return result;
+      }
+      // Fatal E1 problem: keep its warnings and fall through to the E0 solve.
+      warnings.push(...outcome.warnings);
+    } else {
+      warnings.push({
+        code: 'CHANNEL_TABLE_MISSING',
+        severity: 'critical',
+        message:
+          'Per-channel simulation requested but the saturation table is unavailable — fell back to the uniform-h solve.',
+      });
+    }
+  }
+
+  // --- solve (E0 uniform-h) -------------------------------------------------------
   progress(30, 'solving conduction (CG)');
   const sol = solveConduction({
     nx: grid.nx,
@@ -223,87 +380,18 @@ export function runPlateSim(
 
   // --- post-process -----------------------------------------------------------------
   progress(99, 'post-processing');
-  const total = grid.nx * grid.ny * grid.nz;
-  const T = new Float32Array(total);
-  for (let idx = 0; idx < total; idx++) T[idx] = sol.T[idx]; // NaN preserved for voids
-  let Tmax = -Infinity;
-  let TmaxIdx = -1;
-  for (let idx = 0; idx < total; idx++) {
-    const v = sol.T[idx];
-    if (Number.isFinite(v) && v > Tmax) {
-      Tmax = v;
-      TmaxIdx = idx;
-    }
-  }
-  let TmaxLocation: [number, number, number] = [0, 0, 0];
-  if (TmaxIdx >= 0) {
-    const i = TmaxIdx % grid.nx;
-    const j = ((TmaxIdx - i) / grid.nx) % grid.ny;
-    const k = (TmaxIdx - i - grid.nx * j) / (grid.nx * grid.ny);
-    TmaxLocation = [
-      grid.origin[0] + (i + 0.5) * grid.dx,
-      grid.origin[1] + (j + 0.5) * grid.dx,
-      grid.origin[2] + (k + 0.5) * grid.dx,
-    ];
-  } else {
-    Tmax = NaN;
-  }
-
-  // Area-weighted mean over loaded base cells — all faces share area dx², so
-  // this is a plain mean over the distinct loaded cells (finite T only).
-  let baseSum = 0;
-  let baseN = 0;
-  for (const cell of loadedCellPower.keys()) {
-    const v = sol.T[cell];
-    if (Number.isFinite(v)) {
-      baseSum += v;
-      baseN++;
-    }
-  }
-  const TbaseAvg = baseN > 0 ? baseSum / baseN : NaN;
-  const Rjc = appliedPower > 0 ? (TbaseAvg - input.Tcoolant) / appliedPower : NaN;
-
-  // Energy balance: Qin = applied Neumann power; Qout = Σ h·A·(T − Tf) over all
-  // Robin faces (coolant + ambient).
-  let Qout = 0;
-  for (const f of robin) {
-    const v = sol.T[f.cell];
-    if (Number.isFinite(v)) Qout += f.h * faceArea * (v - f.Tf);
-  }
-  const Qin = appliedPower;
-  const relError = Math.abs(Qin - Qout) / Math.max(Qin, 1e-9);
-  if (sol.ok && appliedPower > 0 && relError > 0.01) {
-    warnings.push({
-      code: 'ENERGY_IMBALANCE',
-      severity: 'warning',
-      message: `Energy balance error ${(relError * 100).toFixed(2)}% (in ${Qin.toFixed(2)} W, out ${Qout.toFixed(2)} W).`,
-    });
-  }
-  if (droppedPower > 0) {
-    // Reflected in the balance report: dropped power is absent from Qin.
-    warnings.push({
-      code: 'POWER_DROPPED',
-      severity: 'info',
-      message: `${droppedPower.toFixed(1)} W of the requested load was not applied (see warnings above); Qin/Rjc use the applied ${appliedPower.toFixed(1)} W.`,
-    });
-  }
-
-  progress(100, 'done');
-  return {
-    ok: sol.ok,
-    grid: { nx: grid.nx, ny: grid.ny, nz: grid.nz, dx: grid.dx, origin: grid.origin },
-    solid: grid.solid,
-    T,
-    Tmax,
-    TmaxLocation,
-    TbaseAvg,
-    Rjc,
-    totalPower: appliedPower,
+  const result = finalizeResult({
+    input,
+    grid,
+    sol,
+    robin,
+    loadedCellPower,
+    appliedPower,
+    droppedPower,
     wettedArea,
-    energyBalance: { Qin, Qout, relError },
-    iterations: sol.iterations,
-    residual: sol.residual,
+    faceArea,
     warnings,
-    error: sol.ok ? undefined : (sol.error ?? 'Solve failed'),
-  };
+  });
+  progress(100, 'done');
+  return result;
 }
