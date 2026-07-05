@@ -1,3 +1,11 @@
+> **`web-classic` — OSS-prep snapshot (cut 2026-07-05).**
+> This branch is the web-only snapshot of Cryo Studio at tag `web-classic-base`
+> (commit `962995d`, = tag `v2.2`), cut immediately before the first `native/`
+> commit landed on `main`. It contains no native code and seeds the future
+> open-source drop of the 2D builder surface. Do **not** merge `main` into this
+> branch — web fixes reach it by explicit cherry-pick when an OSS release is
+> prepared. License remains proprietary until a separate OSS grant is published.
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
