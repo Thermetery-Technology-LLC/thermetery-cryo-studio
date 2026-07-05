@@ -9,8 +9,8 @@
  * Uses theme CSS vars only (--bg/--panel/--border/--text/--muted/--accent/
  * --radius/--mono) so it matches the shell regardless of view.
  */
-import { useState } from 'react';
 import { useAppStore } from '../../../store/appStore';
+import { useUiPrefs } from '../../../store/uiPrefsStore';
 import type { RouteWriteback } from '../tubes/writeback';
 import PhHud from './PhHud';
 import LiveReadouts from './LiveReadouts';
@@ -58,7 +58,10 @@ export interface HudPanelProps {
 }
 
 export default function HudPanel({ writeback }: HudPanelProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  // Collapse state lives in the UI-prefs store so it survives a tab switch
+  // (the whole workshop view unmounts on switch — see uiPrefsStore).
+  const collapsed = useUiPrefs((s) => s.hudCollapsed);
+  const setCollapsed = useUiPrefs((s) => s.setHudCollapsed);
   const result = useAppStore((s) => s.cycleResult);
   const stale = useAppStore((s) => s.cycleStale);
   const domes = useAppStore((s) => s.domes);
@@ -71,7 +74,7 @@ export default function HudPanel({ writeback }: HudPanelProps) {
           type="button"
           className="ws-hud-toggle"
           aria-expanded={!collapsed}
-          onClick={() => setCollapsed((v) => !v)}
+          onClick={() => setCollapsed(!collapsed)}
           title={collapsed ? 'Expand HUD' : 'Collapse HUD'}
         >
           <span className={`ws-hud-caret${collapsed ? ' collapsed' : ''}`} aria-hidden="true">

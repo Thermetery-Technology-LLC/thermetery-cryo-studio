@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { useAppStore } from '../../store/appStore';
+import { useUiPrefs } from '../../store/uiPrefsStore';
 import type { PortRegion } from '../../engine/types';
 import { fmtMm, fmtT } from '../units';
 import {
@@ -93,12 +94,21 @@ export default function Viewport3D() {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const ctxRef = useRef<ThreeCtx | null>(null);
-  const [showCad, setShowCad] = useState(true);
-  const [slicePct, setSlicePct] = useState(100);
+  // showCad / slicePct / overlayMode live in the UI-prefs store so they survive
+  // a tab switch (the plate-lab view unmounts on switch). They still snap back
+  // to fresh-sim defaults on a NEW mesh/result via notePlateMesh/notePlateResult
+  // (identity-guarded there — a bare remount keeps the user's last view).
+  const showCad = useUiPrefs((s) => s.plateShowCad);
+  const setShowCad = useUiPrefs((s) => s.setPlateShowCad);
+  const slicePct = useUiPrefs((s) => s.plateSlicePct);
+  const setSlicePct = useUiPrefs((s) => s.setPlateSlicePct);
+  const overlayMode = useUiPrefs((s) => s.plateOverlayMode);
+  const setOverlayMode = useUiPrefs((s) => s.setPlateOverlayMode);
+  const notePlateMesh = useUiPrefs((s) => s.notePlateMesh);
+  const notePlateResult = useUiPrefs((s) => s.notePlateResult);
   const [tempRange, setTempRange] = useState<[number, number] | null>(null);
   const [sliceZ, setSliceZ] = useState<number | null>(null); // world z cutoff for readout, m
   const [webglError, setWebglError] = useState<string | null>(null);
-  const [overlayMode, setOverlayMode] = useState<OverlayMode>('temperature');
   // Bumped when the WebGL context is restored after a loss; forces the scene
   // meshes (whose GPU buffers were invalidated) to rebuild.
   const [restoreKey, setRestoreKey] = useState(0);
@@ -239,8 +249,10 @@ export default function Viewport3D() {
     ctx.scene.add(obj);
     ctx.cadMesh = obj;
     if (bounds) fitCamera(ctx, bounds[0], bounds[1]);
-    setShowCad(true);
-  }, [mesh, bounds, restoreKey]);
+    // Reveal the CAD surface for a NEW mesh only (identity-guarded in the
+    // store) — a bare remount keeps the user's last CAD toggle.
+    notePlateMesh(mesh);
+  }, [mesh, bounds, restoreKey, notePlateMesh]);
 
   // --- voxel field (built with temperature colors; recolored per overlay) ----
   useEffect(() => {
@@ -254,7 +266,9 @@ export default function Viewport3D() {
     ctx.surfIndices = null;
     setTempRange(null);
     setSliceZ(null);
-    setOverlayMode('temperature'); // a fresh result starts on the temperature overlay
+    // Fresh-sim view defaults (full slice, temperature overlay, CAD hidden) are
+    // applied by notePlateResult below — but only for a NEW result, so a bare
+    // remount keeps the user's last overlay/slice.
 
     if (!result || !result.ok) return;
     const { nx, ny, nz, dx, origin } = result.grid;
@@ -311,9 +325,10 @@ export default function Viewport3D() {
     }
 
     setTempRange([tmin, tmax]);
-    setSlicePct(100);
-    setShowCad(false); // peek at the field; toggleable in the overlay
-  }, [result, restoreKey]);
+    // New result ⇒ reset to full slice / temperature overlay / CAD hidden;
+    // remount with the same result keeps the user's last view (guarded in store).
+    notePlateResult(result);
+  }, [result, restoreKey, notePlateResult]);
 
   // --- overlay recolor (channels / quality / h) -------------------------------
   // Re-bakes the existing instance colors when the overlay mode changes, reusing
