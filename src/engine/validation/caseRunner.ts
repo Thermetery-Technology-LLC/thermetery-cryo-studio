@@ -1,0 +1,268 @@
+/**
+ * Golden-case materialization + solve (M10.1 validation ledger, design §1.1–§1.3).
+ *
+ * The single shared path both the Node generator (`scripts/generate-goldens.mjs`)
+ * and the vitest byte-gate (`goldens.test.ts`) run, so a case solved on either
+ * side canonicalizes to byte-identical text. It:
+ *   - parses a hand-authored case JSON (design §1.2 schema),
+ *   - materializes the input (sample-plate generator reference, embedded
+ *     synthetic SatTable, or a `satTableBuild` policy resolved through the
+ *     injected PropsAPI — the same worker-side RANGE policy from channelsPrep),
+ *   - solves (`solveSystem` for cycle, `runPlateSim` for plate),
+ *   - builds the expected-file payload (schema, engine block, nodeMajor, sorted
+ *     warning codes, canonicalized result).
+ *
+ * CoolProp access is injected as a PropsAPI so this module stays environment-
+ * agnostic; the caller owns loading it (real WASM in Node, adapter in tests).
+ *
+ * Determinism rulebook: no Date.now / Math.random (grep-guard covered).
+ */
+import { solveSystem } from '../cycle';
+import { CYCLE_ENGINE_VERSION } from '../cycle/constants';
+import { E1_ENGINE_VERSION } from '../plate/channels/couple';
+import { buildSatTable } from '../plate/channels/satTable';
+import { generateSamplePlate } from '../plate/sample';
+import { runPlateSim } from '../plate';
+import type { PropsAPI } from '../props/api';
+import type {
+  PlateSimInput,
+  PlateSimResult,
+  SatTable,
+  SystemResult,
+  SystemSpec,
+} from '../types';
+import { canonicalize, type CanonicalValue } from './goldens';
+import { normalizeWarningCodes } from './parity';
+
+// ---------------------------------------------------------------------------
+// Fixture schema (design §1.2)
+// ---------------------------------------------------------------------------
+
+export const CASE_SCHEMA = 'cryobench-golden-case-v1';
+export const EXPECTED_SCHEMA = 'cryobench-golden-expected-v1';
+
+/** The single truth backend this phase (design §1.1). */
+export const TRUTH_BACKEND = 'wasm-cpu';
+
+export type CaseKind = 'plate' | 'cycle';
+
+/** Engine-version block recorded at authoring time and re-checked on regen. */
+export interface EngineBlock {
+  cycle: string;
+  e1: string;
+}
+
+/** Cross-backend tolerance gates (consumed by the native ctest, not the TS byte-gate). */
+export interface ToleranceGates {
+  plate?: Record<string, number | boolean>;
+  cycle?: Record<string, number | boolean>;
+}
+
+/** All SatTable columns as plain number arrays (the embedded synthetic case). */
+export type SatTableJson = {
+  fluid: string;
+  Pcrit: number;
+  Tcrit: number;
+  molarMass: number;
+  P: number[];
+  Tbubble: number[];
+  Tdew: number[];
+  hF: number[];
+  hG: number[];
+  rhoF: number[];
+  rhoG: number[];
+  muF: number[];
+  muG: number[];
+  kF: number[];
+  kG: number[];
+  cpF: number[];
+  cpG: number[];
+  sigma: number[];
+};
+
+/** The worker RANGE policy written out so native reproduces the build inputs. */
+export interface SatTableBuild {
+  fluid: string;
+  /** Low pressure bound, Pa (RANGE_LO_FACTOR · inletPressure, pre-clamp). */
+  pLo: number;
+  /** High pressure bound, Pa (RANGE_HI_FACTOR · inletPressure, pre-clamp). */
+  pHi: number;
+}
+
+/** Plate input with mesh replaced by a generator reference (triangle soup never embedded). */
+export interface PlateCaseInput {
+  generator: 'samplePlate';
+  voxelSize: number;
+  material: PlateSimInput['material'];
+  hCoolant: number;
+  Tcoolant: number;
+  wettedMode: PlateSimInput['wettedMode'];
+  load: PlateSimInput['load'];
+  hAmbient?: number;
+  Tambient?: number;
+  maxIterations?: number;
+  tolerance?: number;
+  /** Absent ⇒ E0 conduction path (no per-channel march, no SatTable). */
+  channels?: PlateSimInput['channels'];
+  /** Synthetic E1 case: the constant-property table embedded verbatim. */
+  satTable?: SatTableJson;
+  /** Real-fluid E1 case: rebuild the table from props with this explicit range. */
+  satTableBuild?: SatTableBuild;
+}
+
+export interface GoldenCase {
+  schema: typeof CASE_SCHEMA;
+  caseId: string;
+  kind: CaseKind;
+  units: string;
+  engine: EngineBlock;
+  toleranceGates: ToleranceGates;
+  /** cycle: a SystemSpec verbatim. plate: a PlateCaseInput. */
+  input: SystemSpec | PlateCaseInput;
+}
+
+export interface GoldenExpected {
+  schema: typeof EXPECTED_SCHEMA;
+  caseId: string;
+  backend: string;
+  engine: EngineBlock;
+  nodeMajor: number;
+  warningCodes: string[];
+  result: CanonicalValue;
+}
+
+/** Current engine-version block from the live consts. */
+export function currentEngineBlock(): EngineBlock {
+  return { cycle: CYCLE_ENGINE_VERSION, e1: E1_ENGINE_VERSION };
+}
+
+// ---------------------------------------------------------------------------
+// SatTable (de)materialization
+// ---------------------------------------------------------------------------
+
+function satTableFromJson(j: SatTableJson): SatTable {
+  return {
+    fluid: j.fluid,
+    Pcrit: j.Pcrit,
+    Tcrit: j.Tcrit,
+    molarMass: j.molarMass,
+    P: new Float64Array(j.P),
+    Tbubble: new Float64Array(j.Tbubble),
+    Tdew: new Float64Array(j.Tdew),
+    hF: new Float64Array(j.hF),
+    hG: new Float64Array(j.hG),
+    rhoF: new Float64Array(j.rhoF),
+    rhoG: new Float64Array(j.rhoG),
+    muF: new Float64Array(j.muF),
+    muG: new Float64Array(j.muG),
+    kF: new Float64Array(j.kF),
+    kG: new Float64Array(j.kG),
+    cpF: new Float64Array(j.cpF),
+    cpG: new Float64Array(j.cpG),
+    sigma: new Float64Array(j.sigma),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Solve a case
+// ---------------------------------------------------------------------------
+
+/**
+ * Materialize the plate input from a case, resolving the SatTable when the case
+ * runs the E1 per-channel path. `table` is null for an E0 conduction case
+ * (no `channels`), which `runPlateSim` runs without a table.
+ */
+function materializePlate(
+  input: PlateCaseInput,
+  props: PropsAPI,
+): { plateInput: PlateSimInput; table: SatTable | null } {
+  const plateInput: PlateSimInput = {
+    mesh: generateSamplePlate(),
+    voxelSize: input.voxelSize,
+    material: input.material,
+    hCoolant: input.hCoolant,
+    Tcoolant: input.Tcoolant,
+    wettedMode: input.wettedMode,
+    load: input.load,
+    ...(input.hAmbient !== undefined ? { hAmbient: input.hAmbient } : {}),
+    ...(input.Tambient !== undefined ? { Tambient: input.Tambient } : {}),
+    ...(input.maxIterations !== undefined ? { maxIterations: input.maxIterations } : {}),
+    ...(input.tolerance !== undefined ? { tolerance: input.tolerance } : {}),
+    ...(input.channels !== undefined ? { channels: input.channels } : {}),
+  };
+
+  // E0 conduction case: no channels ⇒ no table.
+  if (!input.channels) {
+    if (input.satTable || input.satTableBuild) {
+      throw new Error('caseRunner: E0 plate case (no channels) must not carry a SatTable');
+    }
+    return { plateInput, table: null };
+  }
+
+  let table: SatTable;
+  if (input.satTable) {
+    table = satTableFromJson(input.satTable);
+  } else if (input.satTableBuild) {
+    const { table: built, warnings } = buildSatTable(
+      props,
+      input.satTableBuild.fluid,
+      input.satTableBuild.pLo,
+      input.satTableBuild.pHi,
+    );
+    if (!built) {
+      const codes = warnings.map((w) => w.code).join(', ');
+      throw new Error(
+        `caseRunner: buildSatTable('${input.satTableBuild.fluid}') returned no table (${codes})`,
+      );
+    }
+    table = built;
+  } else {
+    throw new Error('caseRunner: E1 plate case (with channels) needs satTable or satTableBuild');
+  }
+
+  return { plateInput, table };
+}
+
+/**
+ * Revive the key-scoped `mediumFlowCapacity: "Infinity"` sentinel to
+ * +Infinity, matching the appStore design-JSON convention (JSON has no
+ * Infinity literal, and a fixed-temperature reservoir legitimately needs it).
+ * Returns a deep copy so the case object stays JSON-safe.
+ */
+function reviveCycleSpec(spec: SystemSpec): SystemSpec {
+  return JSON.parse(JSON.stringify(spec), (k, v) =>
+    k === 'mediumFlowCapacity' && v === 'Infinity' ? Number.POSITIVE_INFINITY : v,
+  ) as SystemSpec;
+}
+
+/** Solve one case; returns the raw engine result + its warning list. */
+export function solveCase(
+  gcase: GoldenCase,
+  props: PropsAPI,
+): { result: SystemResult | PlateSimResult; warningCodes: string[] } {
+  if (gcase.kind === 'cycle') {
+    const result = solveSystem(reviveCycleSpec(gcase.input as SystemSpec), props);
+    return { result, warningCodes: normalizeWarningCodes(result.warnings) };
+  }
+  const { plateInput, table } = materializePlate(gcase.input as PlateCaseInput, props);
+  const result = runPlateSim(plateInput, undefined, table);
+  return { result, warningCodes: normalizeWarningCodes(result.warnings) };
+}
+
+/**
+ * Solve a case and assemble the full expected-file payload. `nodeMajor` is
+ * passed in by the caller (V8 Math-fn provenance; the generator reads it from
+ * process.versions, the byte-gate reads it from the fixture it is comparing).
+ */
+export function buildExpected(gcase: GoldenCase, props: PropsAPI, nodeMajor: number): GoldenExpected {
+  const { result, warningCodes } = solveCase(gcase, props);
+  return {
+    schema: EXPECTED_SCHEMA,
+    caseId: gcase.caseId,
+    backend: TRUTH_BACKEND,
+    engine: currentEngineBlock(),
+    nodeMajor,
+    warningCodes,
+    result: canonicalize(result),
+  };
+}
