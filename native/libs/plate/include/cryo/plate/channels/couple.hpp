@@ -1,0 +1,80 @@
+// ============================================================================================
+// cryo/plate/channels/couple.hpp — E1 outer coupling orchestrator (N4.3, [F]).
+//
+// 1:1 port of src/engine/plate/channels/couple.ts (e1-0.1.0). The outer problem is the fixed
+// point G: T_w → T_w′ on the wall-temperature field at the fed wetted faces. Scheme (frozen,
+// binding): damped Picard on the wall field with the GW E/S factors frozen at the LAGGED bin
+// flux, full ω = 1 steps (map self-contractive, gain 0.6–0.83), growth safeguard (2 consecutive
+// ‖f‖∞ increases → one 0.25·f step), duty under-relax ω = 0.5 with the E/S lag reading the RAW
+// previous extraction, gates walls < 0.05 K AND per-channel duty totals < 1%. Anderson(3) is a
+// flag-gated experiment only (off by default, excluded from every gate). See couple.ts header
+// and docs/PLAN-E1-native.md Amendments 1–2.
+//
+// Determinism: fixed safeguard rule, fixed evaluation cap min(30, max(2, spec.maxOuter ?? 12)),
+// tolerance exits are data-deterministic (nothing finite-differences through this loop). The
+// per-outer onOuterEvaluation hook emits {evalIndex, fNorm, qRes, cgIterations} — the strongest
+// drift detector, gated by validation/golden/modules/couple/.
+// ============================================================================================
+#pragma once
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cryo/conduction.hpp"        // ConductionSolution, RobinFace, NeumannSource, ConductionBackend
+#include "cryo/plate/voxelize.hpp"    // VoxelGrid
+#include "cryo/types.hpp"             // PlateSimInput, SatTable, PlateChannelsResult, ResultProvenance, SimWarning
+
+namespace cryo::plate {
+
+/// E1 (plate per-channel) engine semver — also read by the golden ledger (algorithm identity).
+inline constexpr const char* E1_ENGINE_VERSION = "e1-0.1.0";
+
+/// One per-outer-evaluation observation (the golden-gated trajectory triple).
+struct OuterEvaluationStep {
+  int evalIndex{0};
+  double fNorm{0};
+  double qRes{0};
+  int cgIterations{0};
+};
+
+struct CoupleArgs {
+  /// PlateSimInput with `channels` present (caller-checked). Owned/borrowed by the caller for
+  /// the duration of the call.
+  cryo::PlateSimInput input;
+  VoxelGrid grid;
+  cryo::SatTable table;
+  /// Neumann loads built by the caller exactly as in the E0 path.
+  std::vector<cryo::conduction::NeumannSource> neumann;
+  /// Total applied load power, W (duty⁰ + residual floors).
+  double appliedPower{0};
+
+  /// Conduction engine (CPU-f64 or GPU-f64 behind the same interface). When null the port uses
+  /// a fresh CPU backend (the N4.3(a) build order — CPU first, trajectory goldens gate here).
+  cryo::conduction::ConductionBackend* backend{nullptr};
+
+  /// Progress callback (pct may be null ⇒ indeterminate). No effect on solver math.
+  std::function<void(std::optional<double>, const std::string&)> onProgress;
+  /// Per-outer-evaluation hook (incl. the bootstrap, evalIndex 0). Never called during the
+  /// final polish solve. No effect on solver math — purely the golden observation seam.
+  std::function<void(const OuterEvaluationStep&)> onOuterEvaluation;
+};
+
+struct CoupleOutcome {
+  bool ok{false};
+  /// Final conduction solution (tol 1e-6, accepted robin set). Valid iff ok.
+  cryo::conduction::ConductionSolution sol;
+  /// Robin faces of the accepted iterate (for energy balance / Rjc). Valid iff ok.
+  std::vector<cryo::conduction::RobinFace> robin;
+  double wettedArea{0};
+  cryo::PlateChannelsResult channels;
+  cryo::ResultProvenance provenance;
+  std::vector<cryo::SimWarning> warnings;
+};
+
+/// Run the coupled steady-CHT solve. Fatal geometry/spec problems return ok=false and the
+/// caller degrades to the E0 uniform-h solve (warnings carry the reason).
+CoupleOutcome runCoupledChannels(const CoupleArgs& args);
+
+}  // namespace cryo::plate

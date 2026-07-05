@@ -115,6 +115,7 @@ add_subdirectory(libs/core)
 add_subdirectory(libs/props)
 add_subdirectory(libs/conduction)
 add_subdirectory(libs/cycle)
+add_subdirectory(libs/plate)  # N4 — cold-plate CHT lab
 
 # ============================================================================================
 # shaders (glslang recompile + spirv_current byte-compare; SKIPPED when glslang absent)

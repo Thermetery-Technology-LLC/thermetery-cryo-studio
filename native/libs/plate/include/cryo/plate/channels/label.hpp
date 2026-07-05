@@ -1,0 +1,55 @@
+// ============================================================================================
+// cryo/plate/channels/label.hpp — void sealing, connected-component labeling, port resolution
+// (1:1 port of src/engine/plate/channels/label.ts).
+//
+// Verbatim-carry (module golden bit-exact — integer arrays): classifyVoidsSealed (seal mask,
+// seed scan order); labelComponents (first-encounter component ids, iterative stack);
+// resolvePorts (leak detection incl. the 6-adjacent case, mouth assignment smallest-adjacent-id,
+// sphere snap 3×r with strict-less linear-index tie-break, warning codes/severities).
+// ============================================================================================
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "cryo/plate/voxelize.hpp"  // VoxelGrid
+#include "cryo/types.hpp"           // PortRegion, SimWarning
+
+namespace cryo::plate {
+
+/// True when world point (x,y,z) lies inside the port region (box: inclusive; sphere: |·|≤r).
+bool pointInRegion(const cryo::PortRegion& r, double x, double y, double z);
+
+/// classifyVoids with the inlet/outlet regions sealing the exterior flood fill (void cells
+/// inside a port region are never traversed by the outside fill). Result length nx·ny·nz:
+/// CELL_SOLID=0, VOID_OUTSIDE=1, VOID_INTERNAL=2 (mirrors conduction faces.hpp constants).
+std::vector<uint8_t> classifyVoidsSealed(const VoxelGrid& grid, const cryo::PortRegion& inlet,
+                                         const cryo::PortRegion& outlet);
+
+struct LabelComponentsResult {
+  /// Per cell: component id (≥0) for VOID_INTERNAL cells, −1 otherwise. Length nx·ny·nz.
+  std::vector<int32_t> compId;
+  /// Number of components (ids 0..count−1).
+  int32_t count{0};
+};
+
+/// Label VOID_INTERNAL cells into 6-connected components (first-encounter ids in linear scan).
+LabelComponentsResult labelComponents(const VoxelGrid& grid, const std::vector<uint8_t>& cls);
+
+struct ResolvePortsResult {
+  /// Component ids fed by BOTH regions, ascending.
+  std::vector<int32_t> fedChannelIds;
+  /// Parallel to fedChannelIds: ascending inlet-mouth linear indices per channel.
+  std::vector<std::vector<int32_t>> inletCells;
+  /// Parallel to fedChannelIds: ascending outlet-mouth linear indices per channel.
+  std::vector<std::vector<int32_t>> outletCells;
+  std::vector<cryo::SimWarning> warnings;
+};
+
+/// Resolve inlet/outlet regions onto the labeled components (mouth assignment, sphere snap,
+/// leak detection). All deterministic (ascending scan order / linear-index tie-breaks).
+ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t>& cls,
+                                const std::vector<int32_t>& compId, int32_t count,
+                                const cryo::PortRegion& inlet, const cryo::PortRegion& outlet);
+
+}  // namespace cryo::plate

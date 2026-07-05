@@ -1,0 +1,95 @@
+# libs/plate — the E1 cold-plate CHT lab (N4): geometry ports (voxelize rasterizer, label,
+# geodesic, sample, stl), the per-channel two-phase physics (satTable interp, correlations,
+# wallFlux, march, hField, flowSplit), and the coupled steady CHT orchestrator (couple, N4.3).
+#
+# 1:1 transliteration of src/engine/plate/ + src/engine/plate/channels/ (namespace cryo::plate).
+# Everything is f64 (double); mesh positions stay f32 (TriangleMesh). Deterministic FP
+# (cryo_fp_strict: fp-contract off + canary) everywhere — the module goldens gate to a few ulp.
+#
+# Reuse (do NOT re-port):
+#   - classifyVoids / collectBoundaryFaces / findLoadedCells : cryo_conduction (faces.cpp),
+#     already golden-gated vs validation/golden/modules/voxelize/. couple.cpp consumes them
+#     through the conduction src header (private include path below).
+#   - solveConduction / ConductionBackend / makeConductionBackend : cryo_conduction public API.
+#   - SatTable / plate contract DTOs : cryo_core (cryo/types.hpp).
+# COOLPROP-FREE: the plate lab never links CoolProp. The satTable module re-ports the interp
+#   half (SatSample/SatInterp) — the *build* (buildSatTable) lives in cryo_props and is only
+#   used by the worker/caller; the module + couple goldens embed their SatTable verbatim.
+
+add_library(cryo_plate_headers INTERFACE)
+target_include_directories(cryo_plate_headers INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(cryo_plate_headers INTERFACE cryo_core_headers)
+
+# --------------------------------------------------------------------------------------------
+# cryo_plate (N4.1/N4.2/N4.3) — STATIC. Sources land per module; the skeleton ships compiling
+# stubs so the tree configures + builds green from foundation day one (stub ctests fail as
+# expected until each module is ported).
+# --------------------------------------------------------------------------------------------
+add_library(cryo_plate STATIC
+  # N4.1 geometry
+  src/stl.cpp
+  src/sample.cpp
+  src/voxelize.cpp
+  src/channels/geodesic.cpp
+  src/channels/label.cpp
+  # N4.2 physics
+  src/channels/satTable.cpp
+  src/channels/correlations.cpp
+  src/channels/wallFlux.cpp
+  src/channels/march.cpp
+  src/channels/hField.cpp
+  src/channels/flowSplit.cpp
+  src/channels/warnings.cpp
+  # N4.3 coupled CHT
+  src/channels/couple.cpp)
+target_include_directories(cryo_plate
+  PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# Reuse the already-ported void/face geometry from cryo_conduction. faces.hpp is a private
+# conduction header; couple.cpp reaches it through this include path (the symbols are compiled
+# into libcryo_conduction.a). Mirrors how cryo_props includes its own src/ locals.
+target_include_directories(cryo_plate PRIVATE "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+target_link_libraries(cryo_plate PUBLIC cryo_core cryo_conduction)
+cryo_target_warnings(cryo_plate)
+cryo_fp_strict(cryo_plate)
+
+# --------------------------------------------------------------------------------------------
+# ctests — one test binary per module family (matches the existing props/conduction idiom).
+# Each binary loops its module's goldens (validation/golden/modules/<module>/) via
+# cryo_test_support and applies the N4 tolerance table (design v3alpha-native-app.md §2.3).
+# The whole block is TEST-guarded; CRYO_VALIDATION_DIR is exported per-test (D-N7).
+# --------------------------------------------------------------------------------------------
+if(CRYO_BUILD_TESTS)
+  set(_plate_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  # name -> source file (module-family test binaries). Each real golden test is authored
+  # independently of the port (the gate must not be gameable by the executor); a test is wired
+  # only once its file exists, so the skeleton builds green before the gates land.
+  foreach(_t
+      stl voxelize label geodesic
+      satTable correlations wallFlux march hField flowSplit
+      couple)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
+      continue()
+    endif()
+    add_executable(plate_${_t}_test tests/${_t}_test.cpp)
+    target_link_libraries(plate_${_t}_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_${_t}_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_${_t}_test)
+    cryo_fp_strict(plate_${_t}_test)
+    add_test(NAME "plate::${_t}" COMMAND plate_${_t}_test)
+    set_tests_properties("plate::${_t}" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endforeach()
+
+  # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.
+  add_test(NAME "plate::determinism_guard"
+           COMMAND "${CMAKE_COMMAND}"
+                   -DPLATE_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DeterminismGuard.cmake")
+  set_tests_properties("plate::determinism_guard" PROPERTIES LABELS "determinism;plate")
+endif()
