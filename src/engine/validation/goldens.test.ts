@@ -32,8 +32,9 @@ const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
 const CASES_DIR = path.join(REPO_ROOT, 'validation', 'golden', 'cases');
 const EXPECTED_DIR = path.join(REPO_ROOT, 'validation', 'golden', 'expected', 'wasm-cpu');
 
-// Cases whose expected fixture is produced by a later milestone (design §1.1).
-const DEFERRED_CASE_IDS = new Set(['cycle-single-r134a-seg8-suction']);
+// No cases are deferred: the segmented golden landed with M11.4, so every
+// committed case has a checked-in expected fixture.
+const DEFERRED_CASE_IDS = new Set<string>();
 
 function loadCase(file: string): GoldenCase {
   return JSON.parse(readFileSync(path.join(CASES_DIR, file), 'utf8')) as GoldenCase;
@@ -54,10 +55,10 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 6 committed cases are all present', () => {
+  it('the 7 committed cases are all present', () => {
     // Guards against a case file silently disappearing (which would make the
     // per-case loop vacuously pass).
-    expect(caseFiles.length).toBe(6);
+    expect(caseFiles.length).toBe(7);
   });
 
   for (const file of caseFiles) {

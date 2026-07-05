@@ -1,0 +1,63 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "cycle-single-r134a-seg8-suction",
+  "kind": "cycle",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.1.0" },
+  "toleranceGates": {
+    "cycle": {
+      "TAbsK": 1e-3,
+      "pRelTol": 5e-4,
+      "hRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "qRelTol": 5e-4,
+      "warningSetsIdentical": true
+    }
+  },
+  "input": {
+    "kind": "single",
+    "loops": [
+      {
+        "id": "L",
+        "refrigerant": "R134a",
+        "compressor": {
+          "displacement": 30e-6,
+          "speed": 50,
+          "etaVolumetric": 0.92,
+          "etaIsentropic": 0.7,
+          "heatLossFraction": 0.1
+        },
+        "condenser": {
+          "UA": 250,
+          "mediumInletT": 305,
+          "mediumFlowCapacity": "Infinity",
+          "subcooling": 3
+        },
+        "evaporator": {
+          "mode": "thermal",
+          "UA": 180,
+          "mediumInletT": 278,
+          "mediumFlowCapacity": "Infinity"
+        },
+        "expansion": { "kind": "txv", "superheat": 6 },
+        "lines": {
+          "suction": {
+            "length": 6,
+            "innerDiameter": 0.01,
+            "bendCount": 8,
+            "segments": [
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 },
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 },
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 },
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 },
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 },
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 },
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 },
+              { "length": 0.75, "innerDiameter": 0.01, "bendCount": 1 }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}
