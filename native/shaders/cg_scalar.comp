@@ -1,0 +1,31 @@
+#version 450
+// Single-thread scalar update (device-resident α/β — they never round-trip to the host):
+//   mode 0: SCAL[3] (alpha) = SCAL[0] / SCAL[2]          (pq == 0 ⇒ alpha = 0 guard)
+//   mode 1: SCAL[4] (beta)  = SCAL[0] / SCAL[1], then SCAL[1] = SCAL[0]   (rotate)
+//   mode 2: SCAL[1] = SCAL[0]                             (pure rotate — init sequencing)
+// Dispatch: 1×1×1 workgroup, and only lane 0 writes. See CG_KERNELS.md.
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 1) in;
+
+layout(std430, binding = 9) buffer ScalBuf { double SCAL[]; };
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint mode;
+    uint dstA;
+    uint dstB;
+} pc;
+
+void main() {
+    if (pc.mode == 0u) {
+        double pq = SCAL[2];
+        SCAL[3] = (pq == 0.0lf) ? 0.0lf : SCAL[0] / pq;
+    } else if (pc.mode == 1u) {
+        double rzOld = SCAL[1];
+        SCAL[4] = (rzOld == 0.0lf) ? 0.0lf : SCAL[0] / rzOld;
+        SCAL[1] = SCAL[0];
+    } else if (pc.mode == 2u) {
+        SCAL[1] = SCAL[0];
+    }
+}

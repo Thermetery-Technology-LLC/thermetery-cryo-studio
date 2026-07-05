@@ -1,0 +1,53 @@
+#version 450
+// Second reduction pass: exactly ONE workgroup tree-reduces the fixed 1024-partial arrays
+// into device scalars (the probe's dot_reduce mode-1 pattern, generalized to dual output).
+//   mode 0: SCAL[dstA] = treeSum(PART[0 .. 1023])
+//   mode 1: SCAL[dstA] = treeSum(PART[0 .. 1023]); SCAL[dstB] = treeSum(PART[1024 .. 2047])
+// Each lane loads 4 partials in fixed order (t, t+256, t+512, t+768 — sequential adds),
+// then the 256-lane tree. Fixed shape for NGROUPS = 1024 always. Dispatch: 1 workgroup.
+// See CG_KERNELS.md.
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 256) in;
+const uint LS = 256u;
+const uint NGROUPS = 1024u;
+
+layout(std430, binding = 8) readonly buffer PartBuf { double PART[]; };
+layout(std430, binding = 9) buffer ScalBuf { double SCAL[]; };
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint mode;
+    uint dstA;
+    uint dstB;
+} pc;
+
+shared double sdata[LS];
+
+double treeSum(uint base) {
+    uint tid = gl_LocalInvocationID.x;
+    // Fixed 4-load sequential accumulation per lane, in ascending offset order.
+    double acc = PART[base + tid];
+    acc += PART[base + tid + 256u];
+    acc += PART[base + tid + 512u];
+    acc += PART[base + tid + 768u];
+    sdata[tid] = acc;
+    barrier();
+    for (uint s = LS >> 1u; s > 0u; s >>= 1u) {
+        if (tid < s) sdata[tid] += sdata[tid + s];
+        barrier();
+    }
+    double result = sdata[0];
+    barrier();  // protect sdata before any subsequent treeSum call
+    return result;
+}
+
+void main() {
+    double a = treeSum(0u);
+    if (gl_LocalInvocationID.x == 0u) SCAL[pc.dstA] = a;
+    if (pc.mode == 1u) {
+        barrier();
+        double b = treeSum(NGROUPS);
+        if (gl_LocalInvocationID.x == 0u) SCAL[pc.dstB] = b;
+    }
+}

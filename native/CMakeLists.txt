@@ -119,6 +119,16 @@ add_subdirectory(libs/props)
 # ============================================================================================
 include(CompileShaders)
 cryo_compile_shader(smoke.comp)
+# N1.3 CG kernel set ([F]-authored; contract in shaders/CG_KERNELS.md).
+cryo_compile_shader(cg_stencil.comp)
+cryo_compile_shader(cg_init_residual.comp)
+cryo_compile_shader(cg_precond_dot1.comp)
+cryo_compile_shader(cg_dot1_pq.comp)
+cryo_compile_shader(cg_dot2.comp)
+cryo_compile_shader(cg_scalar.comp)
+cryo_compile_shader(cg_update_xr.comp)
+cryo_compile_shader(cg_update_p.comp)
+cryo_compile_shader(cg_true_residual.comp)
 cryo_finalize_shaders()
 
 # ============================================================================================

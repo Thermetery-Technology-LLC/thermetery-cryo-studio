@@ -1,0 +1,35 @@
+#version 450
+// r = b − A·x (same stencil structure as cg_stencil, reading X/B, writing R). Used once at
+// solve start — warm starts leave X as published by the previous solve (device-resident).
+// Fixed dispatch 1024×256, grid-stride. See CG_KERNELS.md.
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer XBuf { double X[]; };
+layout(std430, binding = 1) writeonly buffer RBuf { double R[]; };
+layout(std430, binding = 5) readonly buffer DiagBuf { double DIAG[]; };
+layout(std430, binding = 6) readonly buffer BBuf { double B[]; };
+layout(std430, binding = 7) readonly buffer NbBuf { int NB[]; };
+layout(std430, binding = 9) readonly buffer ScalBuf { double SCAL[]; };
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint mode;
+    uint dstA;
+    uint dstB;
+} pc;
+
+void main() {
+    uint gsize = gl_NumWorkGroups.x * 256u;
+    double G = SCAL[6];
+    for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
+        double ax = DIAG[i] * X[i];
+        uint base = 6u * i;
+        for (uint k = 0u; k < 6u; k++) {
+            int nb = NB[base + k];
+            if (nb >= 0) ax -= G * X[uint(nb)];
+        }
+        R[i] = B[i] - ax;
+    }
+}
