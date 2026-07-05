@@ -1,0 +1,54 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "cycle-single-r290-captube-lines",
+  "kind": "cycle",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.1.0" },
+  "toleranceGates": {
+    "cycle": {
+      "TAbsK": 1e-3,
+      "pRelTol": 5e-4,
+      "hRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "qRelTol": 5e-4,
+      "warningSetsIdentical": true
+    }
+  },
+  "input": {
+    "kind": "single",
+    "loops": [
+      {
+        "id": "captube-r290",
+        "refrigerant": "R290",
+        "compressor": {
+          "displacement": 8e-6,
+          "speed": 48.33,
+          "etaVolumetric": 0.85,
+          "etaVolSlope": 0.015,
+          "etaIsentropic": 0.7,
+          "heatLossFraction": 0.08
+        },
+        "condenser": {
+          "UA": 200,
+          "mediumInletT": 305.15,
+          "mediumFlowCapacity": 800,
+          "subcooling": 5
+        },
+        "evaporator": {
+          "mode": "thermal",
+          "UA": 120,
+          "mediumInletT": 298.15,
+          "mediumFlowCapacity": 400
+        },
+        "expansion": { "kind": "captube", "diameter": 2.5e-3, "length": 2.0 },
+        "lines": {
+          "suction": { "length": 2.0, "innerDiameter": 0.01, "bendCount": 2 },
+          "discharge": { "length": 1.5, "innerDiameter": 0.008, "bendCount": 2 },
+          "liquid": { "length": 2.0, "innerDiameter": 0.006, "bendCount": 1 },
+          "twoPhase": { "length": 1.0, "innerDiameter": 0.008, "bendCount": 1 }
+        },
+        "volumes": { "condenser": 3e-4, "evaporator": 2e-4 }
+      }
+    ]
+  }
+}

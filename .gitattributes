@@ -1,0 +1,5 @@
+# Golden expected fixtures are machine-generated (M10.1 validation ledger).
+# Mark them so diffs stay quiet and GitHub language stats ignore them; the
+# per-voxel arrays are large and reviewed via the regeneration workflow, not
+# line-by-line (docs/validation.md §Regeneration).
+validation/golden/expected/** -diff linguist-generated=true

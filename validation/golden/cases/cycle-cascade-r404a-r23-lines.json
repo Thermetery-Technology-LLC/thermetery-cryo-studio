@@ -1,0 +1,67 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "cycle-cascade-r404a-r23-lines",
+  "kind": "cycle",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.1.0" },
+  "toleranceGates": {
+    "cycle": {
+      "TAbsK": 1e-3,
+      "pRelTol": 5e-4,
+      "hRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "qRelTol": 5e-4,
+      "warningSetsIdentical": true
+    }
+  },
+  "input": {
+    "kind": "cascade",
+    "loops": [
+      {
+        "id": "low-r23",
+        "refrigerant": "R23",
+        "compressor": {
+          "displacement": 9e-6,
+          "speed": 48.33,
+          "etaVolumetric": 0.8,
+          "etaIsentropic": 0.6,
+          "heatLossFraction": 0.1
+        },
+        "evaporator": { "mode": "imposedLoad", "Q": 400 },
+        "expansion": { "kind": "txv", "superheat": 6 },
+        "cascadeSubcooling": 2,
+        "lines": {
+          "suction": { "length": 2.0, "innerDiameter": 0.01, "bendCount": 2 },
+          "discharge": { "length": 1.5, "innerDiameter": 0.008, "bendCount": 2 },
+          "liquid": { "length": 2.0, "innerDiameter": 0.006, "bendCount": 1 },
+          "twoPhase": { "length": 1.0, "innerDiameter": 0.008, "bendCount": 1 }
+        }
+      },
+      {
+        "id": "high-r404a",
+        "refrigerant": "R404A",
+        "compressor": {
+          "displacement": 14e-6,
+          "speed": 48.33,
+          "etaVolumetric": 0.85,
+          "etaIsentropic": 0.65,
+          "heatLossFraction": 0.1
+        },
+        "condenser": {
+          "UA": 250,
+          "mediumInletT": 298.15,
+          "mediumFlowCapacity": 800,
+          "subcooling": 3
+        },
+        "expansion": { "kind": "txv", "superheat": 5 },
+        "lines": {
+          "suction": { "length": 2.5, "innerDiameter": 0.012, "bendCount": 2 },
+          "discharge": { "length": 1.5, "innerDiameter": 0.01, "bendCount": 2 },
+          "liquid": { "length": 2.0, "innerDiameter": 0.008, "bendCount": 1 },
+          "twoPhase": { "length": 0.8, "innerDiameter": 0.01, "bendCount": 1 }
+        }
+      }
+    ],
+    "cascadeHX": { "UA": 120 }
+  }
+}
