@@ -344,3 +344,79 @@ describe('B5 — parser', () => {
     expect(pred.rows).toHaveLength(3);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Review hardening — both former fail-open paths must fail closed:
+//   (1) non-positive physical magnitudes are parse errors, never metrics fuel;
+//   (2) an uncomputed shape fit denies (not grants) the dpFlow bias exemption.
+// ---------------------------------------------------------------------------
+
+describe('review hardening — parse-time positivity', () => {
+  const mdots = logSpacedMdots();
+  const dps = mdots.map(measuredDp);
+
+  it('rejects a zero mdot_kg_per_s with a locating message', () => {
+    const badM = [...mdots];
+    badM[0] = 0;
+    const csv = dpFlowCsv(badM, dps);
+    expect(() => parseDpFlowCsv(csv)).toThrow(BenchParseError);
+    expect(() => parseDpFlowCsv(csv)).toThrow(/Non-positive "mdot_kg_per_s".*row 1/);
+  });
+
+  it('rejects a negative dP_Pa with a locating message', () => {
+    const badD = [...dps];
+    badD[2] = -badD[2];
+    expect(() => parseDpFlowCsv(dpFlowCsv(mdots, badD))).toThrow(/Non-positive "dP_Pa".*row 3/);
+  });
+
+  it('rejects a negative Q_W in an rjc file', () => {
+    const bad = rjcCsv().replace('R01,100,', 'R01,-100,');
+    expect(() => parseRjcCsv(bad)).toThrow(/Non-positive "Q_W".*row 1/);
+  });
+
+  it('rejects a zero Q_W in an rjc file', () => {
+    const bad = rjcCsv().replace('R01,100,', 'R01,0,');
+    expect(() => parseRjcCsv(bad)).toThrow(/Non-positive "Q_W"/);
+  });
+
+  it('rejects T_case ≤ T_coolant_in (nonphysical derived Rjc), naming the test_id', () => {
+    // Tin = 295.1; push R01's T_case below it. The parse itself succeeds
+    // (all cells finite, Q > 0) — the physics check lives in rjcMeasured.
+    const bad = rjcCsv().replace(/^R01,100,[^,]+,/m, 'R01,100,294.0,');
+    const data = parseRjcCsv(bad);
+    expect(() => rjcMeasured(data)).toThrow(BenchParseError);
+    expect(() => rjcMeasured(data)).toThrow(/Nonphysical derived Rjc.*"R01"/);
+  });
+});
+
+describe('review hardening — uncomputed shape denies the bias exemption', () => {
+  it('1-point series: clean +30% offset but no shape evidence → fail', () => {
+    const m = [0.02];
+    const d = m.map(measuredDp);
+    const measured = dpFlowMeasured(parseDpFlowCsv(dpFlowCsv(m, d)));
+    const predicted = parsePredictedCsv(predictedDpCsv(d.map((v) => 1.3 * v)));
+    const report = computeAgreement('dpFlow', measured, predicted);
+    // MAE beyond band with zero scatter — the exact profile the bias
+    // exemption exists for...
+    expect(Math.abs(report.maeRel - 0.3)).toBeLessThan(1e-12);
+    expect(Math.abs(report.maeRel - Math.abs(report.biasRel))).toBeLessThan(1e-12);
+    // ...but one point cannot support a fit: no evidence, no exemption.
+    expect(report.shapeExponent).toBeUndefined();
+    expect(report.verdict).toBe('fail');
+    expect(report.adequate).toBe(false);
+  });
+
+  it('non-positive predicted values: fit skipped → fail, not pass-with-bias', () => {
+    const mdots = logSpacedMdots();
+    const dps = mdots.map(measuredDp);
+    const measured = dpFlowMeasured(parseDpFlowCsv(dpFlowCsv(mdots, dps)));
+    // predicted = −1.2 × measured: relErr = −2.2 at every point, so
+    // maeRel = |biasRel| = 2.2 (perfectly clean offset) — but the log-log
+    // fit cannot run on negative values, so the exemption must be denied.
+    const predicted = parsePredictedCsv(predictedDpCsv(dps.map((v) => -1.2 * v)));
+    const report = computeAgreement('dpFlow', measured, predicted);
+    expect(Math.abs(report.maeRel - Math.abs(report.biasRel))).toBeLessThan(1e-12);
+    expect(report.shapeExponent).toBeUndefined();
+    expect(report.verdict).toBe('fail');
+  });
+});

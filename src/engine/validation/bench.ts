@@ -286,6 +286,29 @@ function cell(
   return n;
 }
 
+/**
+ * Like {@link cell} but additionally requires the value to be strictly
+ * positive. Used for the physical magnitudes a strict-SI measurement file can
+ * never legitimately report as ≤ 0 (ṁ, ΔP, Q̇): a zero or negative reading is
+ * sensor garbage, and letting it through would poison the downstream metrics
+ * (span → ∞ marks the dataset adequate; the log-log fit silently skips).
+ */
+function positiveCell(
+  row: string[],
+  idx: number,
+  colName: string,
+  rowNum: number,
+  schema: string,
+): number {
+  const n = cell(row, idx, colName, rowNum, schema);
+  if (n <= 0) {
+    throw new BenchParseError(
+      `Non-positive "${colName}" in ${schema} at data row ${rowNum}: ${n} (must be > 0)`,
+    );
+  }
+  return n;
+}
+
 /** Parse the shared measurement metadata block (dpFlow + rjc). */
 function parseBenchMeta(meta: Map<string, string>, schema: string): BenchMeta {
   const out: BenchMeta = {
@@ -353,8 +376,8 @@ export function parseDpFlowCsv(text: string): DpFlowData {
 
   const rows: DpFlowRow[] = raw.rows.map((r, k) => ({
     testId: r[0],
-    mdot: cell(r, 1, 'mdot_kg_per_s', k + 1, DPFLOW_SCHEMA),
-    dP: cell(r, 2, 'dP_Pa', k + 1, DPFLOW_SCHEMA),
+    mdot: positiveCell(r, 1, 'mdot_kg_per_s', k + 1, DPFLOW_SCHEMA),
+    dP: positiveCell(r, 2, 'dP_Pa', k + 1, DPFLOW_SCHEMA),
     Tin: cell(r, 3, 'T_in_K', k + 1, DPFLOW_SCHEMA),
   }));
   requireUniqueIds(
@@ -373,7 +396,7 @@ export function parseRjcCsv(text: string): RjcData {
 
   const rows: RjcRow[] = raw.rows.map((r, k) => ({
     testId: r[0],
-    Q: cell(r, 1, 'Q_W', k + 1, RJC_SCHEMA),
+    Q: positiveCell(r, 1, 'Q_W', k + 1, RJC_SCHEMA),
     Tcase: cell(r, 2, 'T_case_K', k + 1, RJC_SCHEMA),
     TcoolantIn: cell(r, 3, 'T_coolant_in_K', k + 1, RJC_SCHEMA),
     mdot: cell(r, 4, 'mdot_kg_per_s', k + 1, RJC_SCHEMA),
@@ -442,19 +465,25 @@ export function dpFlowMeasured(data: DpFlowData): MeasuredSeries {
 /**
  * Reduce a parsed rjc file to the measured series. Measured Rjc is derived
  * per point as `(T_case_K − T_coolant_in_K) / Q_W` (K/W).
+ *
+ * A derived Rjc ≤ 0 (T_case at or below T_coolant_in while dissipating Q > 0)
+ * is nonphysical — a sensor-swap or wiring fault — and throws rather than
+ * feeding a garbage point into the agreement metrics. Q > 0 is already
+ * guaranteed by {@link parseRjcCsv}; the finiteness check covers series
+ * constructed outside the parser.
  */
 export function rjcMeasured(data: RjcData): MeasuredSeries {
   return {
     metric: 'rjc',
     points: data.rows.map((r) => {
-      if (r.Q === 0) {
-        throw new BenchParseError(`Q_W is zero for test_id "${r.testId}" — cannot derive Rjc`);
+      const value = (r.Tcase - r.TcoolantIn) / r.Q;
+      if (!Number.isFinite(value) || value <= 0) {
+        throw new BenchParseError(
+          `Nonphysical derived Rjc ${value} K/W for test_id "${r.testId}" ` +
+            `(T_case_K must exceed T_coolant_in_K under load)`,
+        );
       }
-      return {
-        testId: r.testId,
-        value: (r.Tcase - r.TcoolantIn) / r.Q,
-        mdot: r.mdot,
-      };
+      return { testId: r.testId, value, mdot: r.mdot };
     }),
   };
 }
@@ -552,9 +581,14 @@ export function computeAgreement(
 
   const passBand = PASS_BAND[kind];
 
-  // Shape exponent (dpFlow only): log-log LSQ of both series vs ṁ.
+  // Shape exponent (dpFlow only): log-log LSQ of both series vs ṁ. The fit
+  // needs ≥2 points and all-positive samples (log domain); parse-time
+  // positivity covers the measured side, but predicted values are not
+  // constrained, so the fit can still be impossible. When it is, record that
+  // fact — an uncomputed shape must never grant the bias exemption below.
   let shapeExponent: ShapeExponent | undefined;
   let deltaN = 0;
+  let shapeComputed = false;
   if (kind === 'dpFlow') {
     const mdots = measured.points.map((m) => m.mdot);
     const meas = measured.points.map((m) => m.value);
@@ -566,6 +600,7 @@ export function computeAgreement(
       const nPred = logLogExponent(mdots, pred);
       shapeExponent = { measured: nMeas, predicted: nPred };
       deltaN = nPred - nMeas;
+      shapeComputed = true;
     }
   }
 
@@ -591,12 +626,16 @@ export function computeAgreement(
   //   else pass-with-bias iff |maeRel − |biasRel|| ≤ 0.05
   //        AND (dpFlow only) |Δn| ≤ 0.2;
   //   else fail.
+  // The dpFlow shape condition is evidence-based: if the exponent fit could
+  // not run at all, there is no shape evidence, so the exemption is denied
+  // (fail closed) rather than trivially granted with Δn = 0.
   let verdict: 'pass' | 'pass-with-bias' | 'fail';
   if (maeRel <= passBand) {
     verdict = 'pass';
   } else {
     const cleanOffset = Math.abs(maeRel - Math.abs(biasRel)) <= BIAS_SCATTER_TOL;
-    const shapeOk = kind === 'dpFlow' ? Math.abs(deltaN) <= SHAPE_EXPONENT_TOL : true;
+    const shapeOk =
+      kind === 'dpFlow' ? shapeComputed && Math.abs(deltaN) <= SHAPE_EXPONENT_TOL : true;
     verdict = cleanOffset && shapeOk ? 'pass-with-bias' : 'fail';
   }
 
