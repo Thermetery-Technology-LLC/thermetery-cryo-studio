@@ -21,9 +21,32 @@ add_library(cryo_cycle STATIC
   src/lineLoss.cpp
   src/compressor.cpp
   src/hx.cpp
-  src/captube.cpp)
+  src/captube.cpp
+  # ---- N2.2 chunks 3–5 (this session): the remaining cycle modules ----
+  src/loopModel.cpp
+  src/lineSegments.cpp
+  src/charge.cpp
+  src/report.cpp
+  src/warnings.cpp
+  src/env.cpp
+  src/singleStage.cpp
+  src/cascade.cpp
+  src/cycle.cpp)
 target_include_directories(cryo_cycle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(cryo_cycle PUBLIC cryo_core_headers)
+# cryo_props_headers is the [F] PropsAPI contract (header-only INTERFACE, always available even
+# with COOLPROP OFF) and PUBLIC-links cryo_core_headers, so the pure foundation still sees
+# cryo/types.hpp exactly as before. The chunk 3–5 modules take a PropsAPI& (DI, same as TS).
+target_link_libraries(cryo_cycle PUBLIC cryo_props_headers)
+# cycle.cpp (solveSystem) needs makeCachedProps from cryo_props (libs/props/src/props_cache.hpp).
+# That symbol lives in the COOLPROP-guarded cryo_props static lib; PRIVATE-include the props src
+# dir for the header and PUBLIC-link cryo_props when present. Because cryo_cycle is a STATIC lib,
+# a consumer that never references solveSystem (the pure cycle_* ctests) does NOT pull cycle.cpp's
+# object in, so it links cleanly with COOLPROP OFF too (makeCachedProps stays unreferenced).
+target_include_directories(cryo_cycle PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../props/src")
+if(CRYO_BUILD_COOLPROP)
+  target_link_libraries(cryo_cycle PUBLIC cryo_props)
+endif()
 cryo_target_warnings(cryo_cycle)
 cryo_fp_strict(cryo_cycle)
 
@@ -39,12 +62,30 @@ set(_cycle_guard_sources
   src/compressor.cpp
   src/hx.cpp
   src/captube.cpp
+  src/loopModel.cpp
+  src/lineSegments.cpp
+  src/charge.cpp
+  src/report.cpp
+  src/warnings.cpp
+  src/env.cpp
+  src/singleStage.cpp
+  src/cascade.cpp
+  src/cycle.cpp
   include/cryo/cycle/constants.hpp
   include/cryo/cycle/solverUtils.hpp
   include/cryo/cycle/lineLoss.hpp
   include/cryo/cycle/compressor.hpp
   include/cryo/cycle/hx.hpp
-  include/cryo/cycle/captube.hpp)
+  include/cryo/cycle/captube.hpp
+  include/cryo/cycle/loopModel.hpp
+  include/cryo/cycle/lineSegments.hpp
+  include/cryo/cycle/charge.hpp
+  include/cryo/cycle/report.hpp
+  include/cryo/cycle/warnings.hpp
+  include/cryo/cycle/env.hpp
+  include/cryo/cycle/singleStage.hpp
+  include/cryo/cycle/cascade.hpp
+  include/cryo/cycle/cycle.hpp)
 # Forbidden non-determinism sources. Word-ish anchors so ordinary identifiers don't false-trip.
 set(_cycle_forbidden
   "std::rand"
