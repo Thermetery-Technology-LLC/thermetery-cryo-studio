@@ -1,0 +1,23 @@
+#version 450
+// N0.2 smoke compute shader (adapted from the N0.1 probe's saxpy.comp).
+// f64 SAXPY: y[i] = a * x[i] + y[i]  (in-place on y). One invocation per element.
+// Purpose: exercise the local glslang -> SPIR-V (vulkan1.2) toolchain and prove the
+// committed .spv byte-matches a fresh recompile (spirv_current ctest). Not dispatched
+// by the smoke app (which is headless and only probes instance/device enumeration).
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly  buffer XBuf { double x[]; };
+layout(std430, binding = 1)           buffer YBuf { double y[]; };
+
+layout(push_constant) uniform PC {
+    double a;
+    uint   n;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    y[i] = pc.a * x[i] + y[i];
+}

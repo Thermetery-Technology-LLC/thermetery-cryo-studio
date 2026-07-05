@@ -1,0 +1,79 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "dev-w64devkit",
+      "displayName": "Local w64devkit GCC (Ninja, Release)",
+      "description": "The only compiler on the box. -O2 -std=c++20 -ffp-contract=off, GPU on.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dev-w64devkit",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-w64devkit.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CRYO_BUILD_GPU": "ON",
+        "CRYO_BUILD_TESTS": "ON",
+        "CRYO_GLSLANG": "ON"
+      }
+    },
+    {
+      "name": "dev-w64devkit-debug",
+      "inherits": "dev-w64devkit",
+      "displayName": "Local w64devkit GCC (Ninja, Debug)",
+      "binaryDir": "${sourceDir}/build/dev-w64devkit-debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "ci-msvc",
+      "displayName": "CI MSVC (portability gate)",
+      "description": "windows-latest preinstalled MSVC. /O2 /std:c++20 /fp:precise, committed .spv (no glslang).",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ci-msvc",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CRYO_BUILD_GPU": "ON",
+        "CRYO_BUILD_TESTS": "ON",
+        "CRYO_GLSLANG": "OFF"
+      }
+    },
+    {
+      "name": "ci-gcc",
+      "displayName": "CI w64devkit GCC (local-parity gate)",
+      "description": "windows-latest + CI-fetched w64devkit via CRYO_TOOLCHAIN_ROOT. Mirrors dev-w64devkit.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/ci-gcc",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-w64devkit.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CRYO_BUILD_GPU": "ON",
+        "CRYO_BUILD_TESTS": "ON",
+        "CRYO_GLSLANG": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev-w64devkit",       "configurePreset": "dev-w64devkit" },
+    { "name": "dev-w64devkit-debug", "configurePreset": "dev-w64devkit-debug" },
+    { "name": "ci-msvc",             "configurePreset": "ci-msvc" },
+    { "name": "ci-gcc",              "configurePreset": "ci-gcc" }
+  ],
+  "testPresets": [
+    {
+      "name": "dev-w64devkit",
+      "configurePreset": "dev-w64devkit",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "ci-msvc",
+      "configurePreset": "ci-msvc",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "gpu" } }
+    },
+    {
+      "name": "ci-gcc",
+      "configurePreset": "ci-gcc",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "gpu" } }
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+# Warning + floating-point policy per D-N2.
+#
+#   cryo_target_warnings(<target>)      -> our code: strict warnings-as-errors.
+#   cryo_thirdparty_warnings(<target>)  -> vendored code: warnings silenced (-w / /W0).
+#   cryo_fp_strict(<target>)            -> deterministic FP: no contraction, precise.
+#
+# FP policy (binding, D-N2 / cross-track reconciliation 4):
+#   GCC : -O2 -std=c++20 -ffp-contract=off
+#   MSVC: /O2 /std:c++20 /fp:precise + a forced-include pragma header (fp_contract off)
+
+function(cryo_target_warnings tgt)
+  if(MSVC)
+    target_compile_options(${tgt} PRIVATE /W4 /WX)
+  else()
+    target_compile_options(${tgt} PRIVATE -Wall -Wextra -Werror)
+  endif()
+endfunction()
+
+function(cryo_thirdparty_warnings tgt)
+  if(MSVC)
+    target_compile_options(${tgt} PRIVATE /W0)
+  else()
+    target_compile_options(${tgt} PRIVATE -w)
+  endif()
+endfunction()
+
+function(cryo_fp_strict tgt)
+  if(MSVC)
+    target_compile_options(${tgt} PRIVATE /fp:precise)
+    # Force-include a header that emits #pragma fp_contract(off) in every TU.
+    target_compile_options(${tgt} PRIVATE
+      "/FI${CMAKE_SOURCE_DIR}/cmake/fp_contract_off.h")
+  else()
+    target_compile_options(${tgt} PRIVATE -ffp-contract=off)
+  endif()
+endfunction()
