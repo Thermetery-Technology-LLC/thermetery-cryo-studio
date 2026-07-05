@@ -36,6 +36,7 @@ export function TubeInspector({ writeback }: TubeInspectorProps) {
   const selected = useWorkshopStore((s) => s.selected);
   const routes = useWorkshopStore((s) => s.routes);
   const setRoute = useWorkshopStore((s) => s.setRoute);
+  const allCollisions = useWorkshopStore((s) => s.collisions);
   const nodes = useAppStore((s) => s.nodes);
   const edges = useAppStore((s) => s.edges);
 
@@ -82,6 +83,7 @@ export function TubeInspector({ writeback }: TubeInspectorProps) {
 
   const geom = resolved?.geometry;
   const violations = geom?.violations ?? [];
+  const collisions = allCollisions.filter((c) => c.edgeId === edgeId);
 
   return (
     <div className="ws-tube-insp">
@@ -192,6 +194,26 @@ export function TubeInspector({ writeback }: TubeInspectorProps) {
         <p className="ws-tube-ok">No min-bend violations.</p>
       ) : (
         <p className="hint">Tube endpoints are not placed yet.</p>
+      )}
+
+      {/* v2.1 collision detection (tubes/collision.ts): the whole tube is
+          painted with the danger material while any entry exists here. */}
+      {collisions.length > 0 && (
+        <div className="ws-tube-violations" role="alert">
+          <h4>Collisions</h4>
+          <ul>
+            {collisions.map((c, i) => (
+              <li key={i}>
+                {c.kind === 'part'
+                  ? `Passes through ${(() => {
+                      const n = nodeById.get(c.otherId);
+                      return n ? partName(n) : c.otherId;
+                    })()} — move the part or reroute`
+                  : 'Crosses another tube — offset a waypoint or change decks'}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {/* Deleting a tube = deleting the edge (PLAN-v2 §3.3). Same action as

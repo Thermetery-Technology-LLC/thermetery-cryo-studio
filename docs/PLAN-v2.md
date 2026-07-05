@@ -447,3 +447,15 @@ Architecture consequences pulled INTO v2 (cheap now, expensive later):
   they consume. New code in those directories must not import engine internals beyond
   `src/engine/types.ts` (types only). Solver knowledge (correlations, numerics, tuning constants)
   never lives in UI files.
+
+## Amendment 2026-07-05 — collision avoidance + detection (v2.1, supersedes §3.4's out-of-scope note)
+
+Shipped in `src/ui/workshop/tubes/collision.ts` (+ defaultRoute/routeSync/workshopStore wiring):
+- **Avoidance (auto-routes)**: part obstacle AABBs (rotation-hulled footprints, bench-seated) steer the
+  deck traverse via plan-view corner detours (cheaper side, recursive, depth-bounded); direct low routes
+  that would pierce a box escalate to the dogleg first. Inflation = tube radius + 20 mm clearance.
+- **Detection (all routes)**: sampled centerlines tested tube-vs-part (own endpoints excluded — riser
+  blockers can only be fixed by moving the part) and tube-vs-tube (min segment distance < Σradii + 5 mm; pairs sharing an endpoint part are exempt — manifold convergence is by design).
+  Results live in `workshopStore.collisions` (structural no-op setter — loop-safe), paint the offending
+  tube with the danger material, and list in the TubeInspector with named parts.
+- Still out of scope: avoidance for manual routes (user geometry is never rewritten) and part-vs-part.

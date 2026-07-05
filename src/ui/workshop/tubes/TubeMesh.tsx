@@ -106,6 +106,12 @@ export interface TubeMeshProps {
   range?: LoopTempRange;
   /** Stale solve → desaturate the paint toward gray (§2.6). */
   stale?: boolean;
+  /**
+   * v2.1 collision detection: the tube passes through a part or another tube.
+   * Overrides live/base paint with the shared danger (violation) material so
+   * the offending run reads instantly on the bench.
+   */
+  collided?: boolean;
   /** Click handler — selects the tube (TubesLayer wires selection + picking). */
   onClick?: (e: ThreeEvent<MouseEvent>) => void;
   /** Double-click handler — inserts a waypoint at the nearest segment (§3.3). */
@@ -156,7 +162,7 @@ function buildViolationSweep(geometry: RouteGeometry, od: number): TubeGeometry 
  * `rebuild` so drag frames re-sweep without re-rendering React.
  */
 export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeMesh(
-  { geometry, od, selected, live, range, stale, onClick, onDoubleClick },
+  { geometry, od, selected, live, range, stale, collided, onClick, onDoubleClick },
   ref,
 ) {
   const meshRef = useRef<Mesh>(null);
@@ -224,9 +230,15 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
     if (step > 0) flow.advance(step);
   });
 
-  // The material actually shown: flow paint when live, else copper base. Derived
-  // in render so R3F's per-render `material=` reconciliation stays consistent.
-  const activeMat = live && flowRef.current ? flowRef.current.material : baseMat;
+  // The material actually shown: collision danger paint trumps everything
+  // (per-instance violation material, so the emissive tweak below stays
+  // local), else flow paint when live, else copper base. Derived in render so
+  // R3F's per-render `material=` reconciliation stays consistent.
+  const activeMat = collided
+    ? violationMat
+    : live && flowRef.current
+      ? flowRef.current.material
+      : baseMat;
   // Keep the ACTIVE material's emissive in sync with selection each render.
   activeMat.emissive = selected ? cssColor('--accent', '#53d7f0') : cssColor('--bg', '#000000');
   activeMat.emissiveIntensity = selected ? SELECTED_EMISSIVE_INTENSITY : 0;

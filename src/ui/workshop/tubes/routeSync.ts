@@ -27,10 +27,11 @@
  */
 import { Vector3 } from 'three';
 import type { PartEdge, PartNode } from '../../../store/graphTypes';
-import type { PartTransform, TubeRoute } from '../../../store/workshopStore';
+import type { PartTransform, TubeCollision, TubeRoute } from '../../../store/workshopStore';
 import { edgePorts } from './portPose';
 import { defaultRouteWaypoints } from './defaultRoute';
 import { assignDeckHeights } from './deckHeights';
+import { detectCollisions, partObstacles, type TubeSample } from './collision';
 import { buildRoute } from './routeMath';
 import { gaugeById } from './gauges';
 import { leadOutFor } from './tubeParams';
@@ -45,6 +46,17 @@ export interface RouteSyncArgs {
   setRoute: (edgeId: string, r: TubeRoute) => void;
   /** Shared debounced route→engine writeback. */
   writeback: RouteWriteback;
+  /**
+   * Receive the collision list detected over the freshly built geometries
+   * (v2.1). The store action no-ops on structural equality, so calling it on
+   * every pass cannot loop the effect.
+   */
+  setCollisions?: (collisions: TubeCollision[]) => void;
+}
+
+/** Centerline sample count for detection: ~3 cm spacing, bounded. */
+function sampleCount(developedLength: number): number {
+  return Math.min(120, Math.max(16, Math.round(developedLength / 0.03)));
 }
 
 export function syncRoutesToEngine({
@@ -54,10 +66,15 @@ export function syncRoutesToEngine({
   transforms,
   setRoute,
   writeback,
+  setCollisions,
 }: RouteSyncArgs): void {
   // Per-edge tube-deck heights, layered by segment role + loop so auto-routes
   // never intersect where they cross in plan view (see deckHeights.ts).
   const decks = assignDeckHeights([...nodeById.values()], edges);
+  // Part obstacle boxes (v2.1): auto-routes detour around them; every built
+  // geometry is collision-tested against them afterwards.
+  const obstacles = partObstacles(nodeById.values(), transforms);
+  const samples: TubeSample[] = [];
   for (const edge of edges) {
     const route = routes[edge.id];
     if (!route) continue;
@@ -73,6 +90,9 @@ export function syncRoutesToEngine({
         minBendRadius: gauge.minBendRadius,
         leadOut: leadOutFor(gauge.minBendRadius),
         deckHeight: decks[edge.id],
+        // A tube may legitimately hug its own two parts at the ports.
+        obstacles: obstacles.filter((o) => o.nodeId !== edge.source && o.nodeId !== edge.target),
+        tubeRadius: gauge.od / 2,
       });
       const changed =
         wps.length !== route.waypoints.length ||
@@ -99,5 +119,14 @@ export function syncRoutesToEngine({
     } else {
       writeback.schedule(edge.id, geom, gauge);
     }
+
+    samples.push({
+      edgeId: edge.id,
+      points: geom.curve.getPoints(sampleCount(geom.developedLength)),
+      radius: gauge.od / 2,
+      endpointNodeIds: [edge.source, edge.target],
+    });
   }
+
+  setCollisions?.(detectCollisions(samples, obstacles));
 }

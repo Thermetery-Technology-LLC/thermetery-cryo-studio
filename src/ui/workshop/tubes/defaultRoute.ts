@@ -26,6 +26,7 @@
  */
 import { Vector3 } from 'three';
 import type { PortPose } from './routeMath';
+import { segmentHitsBox, traverseDetourXZ, AVOID_CLEARANCE, type ObstacleBox } from './collision';
 
 /** Standard tube-deck height above the bench plane, m (routes run at this Y). */
 export const DECK_HEIGHT = 0.35;
@@ -43,6 +44,15 @@ export interface DefaultRouteInput {
    * intersect in 3D. Default: the legacy shared DECK_HEIGHT.
    */
   deckHeight?: number;
+  /**
+   * Part obstacle boxes to route around (v2.1 avoidance — the caller excludes
+   * this tube's own two endpoint parts). Direct low routes that would pierce a
+   * box escalate to a deck dogleg; the dogleg's traverse then detours in plan
+   * view around every box tall enough to reach its deck.
+   */
+  obstacles?: ObstacleBox[];
+  /** Tube outer radius, m — sets the avoidance inflation with AVOID_CLEARANCE. */
+  tubeRadius?: number;
 }
 
 /** Lead-out tip: the point the mandatory straight lead-out reaches from a port. */
@@ -66,6 +76,8 @@ function leadOutTip(pose: PortPose, leadOut: number): Vector3 {
 export function defaultRouteWaypoints(input: DefaultRouteInput): [number, number, number][] {
   const { start, end, minBendRadius, leadOut } = input;
   const deckHeight = input.deckHeight ?? DECK_HEIGHT;
+  const obstacles = input.obstacles ?? [];
+  const tubeRadius = input.tubeRadius ?? 0;
   // Minimum straight-segment length so a 90° fillet (setback = r) fits twice over.
   const minSeg = 2 * minBendRadius;
 
@@ -74,8 +86,14 @@ export function defaultRouteWaypoints(input: DefaultRouteInput): [number, number
 
   // Route over the deck only when it buys clearance: at least one lead-out tip
   // must sit a full riser below the deck (otherwise a straight tube between two
-  // already-elevated ports is fine and a forced dogleg is just clutter).
-  const needsLift = a.y < deckHeight - minSeg || b.y < deckHeight - minSeg;
+  // already-elevated ports is fine and a forced dogleg is just clutter)…
+  let needsLift = a.y < deckHeight - minSeg || b.y < deckHeight - minSeg;
+  // …UNLESS the direct low run would pierce a part box — then escalate to the
+  // deck dogleg, whose traverse can detour (v2.1 avoidance).
+  if (!needsLift && obstacles.length > 0) {
+    const inflate = tubeRadius + AVOID_CLEARANCE;
+    needsLift = obstacles.some((o) => segmentHitsBox(a, b, o, inflate));
+  }
   if (!needsLift) return [];
 
   // Deck sits at the assigned height, but never less than a full riser above the
@@ -89,8 +107,17 @@ export function defaultRouteWaypoints(input: DefaultRouteInput): [number, number
     return [[(a.x + b.x) / 2, deck, (a.z + b.z) / 2]];
   }
 
-  // Full two-elbow dogleg: up to deck, traverse, down to the far lead-out tip.
+  // Full two-elbow dogleg: up to deck, traverse, down to the far lead-out tip —
+  // with the traverse steered around any part box tall enough to reach this
+  // deck (corner waypoints on the cheaper side; see collision.ts).
+  const corners = traverseDetourXZ(
+    { x: a.x, z: a.z },
+    { x: b.x, z: b.z },
+    deck,
+    obstacles,
+    tubeRadius,
+  );
   const up: [number, number, number] = [a.x, deck, a.z];
   const down: [number, number, number] = [b.x, deck, b.z];
-  return [up, down];
+  return [up, ...corners.map((c): [number, number, number] => [c.x, deck, c.z]), down];
 }

@@ -29,13 +29,29 @@ export interface TubeRoute {
   autoRouted: boolean;
 }
 
+/**
+ * One detected tube collision (v2.1 — tubes/collision.ts). `kind: 'part'` ⇒
+ * otherId is a node id the tube passes through; `kind: 'tube'` ⇒ otherId is the
+ * other edge id (each tube of a colliding pair carries its own entry, so
+ * per-tube paint is a set lookup).
+ */
+export interface TubeCollision {
+  edgeId: string;
+  kind: 'part' | 'tube';
+  otherId: string;
+}
+
 export interface WorkshopStore {
   transforms: Record<string, PartTransform>;
   routes: Record<string, TubeRoute>;
   selected: { kind: 'part' | 'tube' | 'waypoint'; id: string; waypointIndex?: number } | null;
+  /** Current tube collisions (recomputed by routeSync after every re-route pass). */
+  collisions: TubeCollision[];
   setTransform(nodeId: string, t: PartTransform): void;
   setRoute(edgeId: string, r: TubeRoute): void;
   select(sel: WorkshopStore['selected']): void;
+  /** Replace the collision list; no-ops (no store churn) when structurally unchanged. */
+  setCollisions(next: TubeCollision[]): void;
   /** Seed defaults for new node/edge ids (bench-grid auto-placement), prune orphans. */
   syncToGraph(nodes: PartNode[], edges: PartEdge[]): void;
 }
@@ -78,14 +94,33 @@ function defaultRouteSeed(): TubeRoute {
 // Store
 // ---------------------------------------------------------------------------
 
+/** Canonical key for structural equality of collision lists. */
+function collisionKey(c: TubeCollision): string {
+  return `${c.edgeId}|${c.kind}|${c.otherId}`;
+}
+
+function collisionsEqual(a: TubeCollision[], b: TubeCollision[]): boolean {
+  if (a.length !== b.length) return false;
+  const ka = a.map(collisionKey).sort();
+  const kb = b.map(collisionKey).sort();
+  return ka.every((k, i) => k === kb[i]);
+}
+
 export const useWorkshopStore = create<WorkshopStore>((set, get) => ({
   transforms: {},
   routes: {},
   selected: null,
+  collisions: [],
 
   setTransform: (nodeId, t) => set({ transforms: { ...get().transforms, [nodeId]: t } }),
   setRoute: (edgeId, r) => set({ routes: { ...get().routes, [edgeId]: r } }),
   select: (sel) => set({ selected: sel }),
+  // Structural no-op guard: routeSync calls this after every pass; an
+  // unchanged list must not create new state (it would re-trigger effects
+  // that depend on the store and loop).
+  setCollisions: (next) => {
+    if (!collisionsEqual(get().collisions, next)) set({ collisions: next });
+  },
 
   syncToGraph: (nodes, edges) => {
     const s = get();

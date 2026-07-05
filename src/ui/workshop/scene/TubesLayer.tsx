@@ -97,6 +97,8 @@ interface TubeEdgeProps {
   range?: LoopTempRange;
   /** Stale solve → desaturate paint, §2.6. */
   stale: boolean;
+  /** v2.1: this tube collides with a part or another tube — danger paint. */
+  collided: boolean;
   onSelectTube: (edgeId: string) => void;
   onInsertWaypoint: (edgeId: string, index: number, point: Vector3) => void;
   onSelectWaypoint: (edgeId: string, index: number) => void;
@@ -111,6 +113,7 @@ function TubeEdge({
   live,
   range,
   stale,
+  collided,
   onSelectTube,
   onInsertWaypoint,
   onSelectWaypoint,
@@ -184,6 +187,7 @@ function TubeEdge({
         live={live}
         range={range}
         stale={stale}
+        collided={collided}
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
       />
@@ -334,6 +338,9 @@ export default function TubesLayer({ writeback }: TubesLayerProps) {
   const setRoute = useWorkshopStore((s) => s.setRoute);
   const selected = useWorkshopStore((s) => s.selected);
   const select = useWorkshopStore((s) => s.select);
+  const setCollisions = useWorkshopStore((s) => s.setCollisions);
+  const collisions = useWorkshopStore((s) => s.collisions);
+  const collidedEdges = useMemo(() => new Set(collisions.map((c) => c.edgeId)), [collisions]);
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n] as const)), [nodes]);
 
@@ -365,8 +372,11 @@ export default function TubesLayer({ writeback }: TubesLayerProps) {
   // edge.data.line — the guard that breaks the schedule → setEdgeLine → new
   // `edges` identity → re-run debounce loop.
   useEffect(() => {
-    syncRoutesToEngine({ edges, routes, nodeById, transforms, setRoute, writeback });
-  }, [transforms, edges, routes, nodeById, setRoute, writeback]);
+    // setCollisions no-ops on structural equality (workshopStore), so feeding
+    // the detection result back into store state cannot re-trigger this effect
+    // in a loop (its deps don't include `collisions` anyway).
+    syncRoutesToEngine({ edges, routes, nodeById, transforms, setRoute, writeback, setCollisions });
+  }, [transforms, edges, routes, nodeById, setRoute, writeback, setCollisions]);
 
   // --- connect gesture ---------------------------------------------------------
   const [pending, setPending] = useState<PendingPort | null>(null);
@@ -492,6 +502,7 @@ export default function TubesLayer({ writeback }: TubesLayerProps) {
             live={live}
             range={range}
             stale={liveBinding.stale}
+            collided={collidedEdges.has(edge.id)}
             onSelectTube={selectTube}
             onInsertWaypoint={insertWaypoint}
             onSelectWaypoint={selectWaypoint}
