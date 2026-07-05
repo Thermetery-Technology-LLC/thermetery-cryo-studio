@@ -8,6 +8,7 @@ import './layout.css';
 
 const TABS: { id: AppView; label: string }[] = [
   { id: 'builder', label: 'Builder' },
+  { id: 'workshop', label: 'Workshop' },
   { id: 'platelab', label: 'Plate Lab' },
   { id: 'results', label: 'Results' },
 ];

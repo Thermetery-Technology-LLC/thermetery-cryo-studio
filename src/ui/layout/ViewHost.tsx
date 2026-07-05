@@ -1,12 +1,13 @@
 /**
- * Renders the active view (builder / plate lab / results) lazily.
- * The three view modules are owned by other agents and code-split here.
+ * Renders the active view (builder / workshop / plate lab / results) lazily.
+ * The view modules are owned by other agents and code-split here.
  */
 import { Component, lazy, Suspense, type ReactNode } from 'react';
 import { useAppStore } from '../../store/appStore';
 import './layout.css';
 
 const BuilderView = lazy(() => import('../builder/BuilderView'));
+const WorkshopView = lazy(() => import('../workshop/WorkshopView'));
 const ResultsView = lazy(() => import('../results/ResultsView'));
 const PlateLabView = lazy(() => import('../platelab/PlateLabView'));
 
@@ -59,6 +60,7 @@ export default function ViewHost() {
     <ViewErrorBoundary key={view}>
       <Suspense fallback={<ViewLoading />}>
         {view === 'builder' && <BuilderView />}
+        {view === 'workshop' && <WorkshopView />}
         {view === 'platelab' && <PlateLabView />}
         {view === 'results' && <ResultsView />}
       </Suspense>

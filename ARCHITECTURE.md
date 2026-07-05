@@ -31,14 +31,28 @@ final report instead of editing it. **Never run `npm install`** — all dependen
 | `src/engine/types.ts` | contracts | All shared engine types |
 | `src/engine/props/` | props agent | CoolProp WASM loader + `PropsAPI` impl + reference-value tests |
 | `src/engine/cycle/` | cycle agent | Steady-state cycle solver, single-stage + cascade, component models |
+| `src/engine/cycle/lineLoss.ts` + `charge.ts` | cycle agent | Pure line-loss correlations (Churchill/Zivi) + refrigerant-charge inventory (v2; no CoolProp imports in `lineLoss.ts`) |
 | `src/engine/plate/` | plate agent | STL parse, voxelizer, FDM conduction solver, load-map presets |
 | `src/engine/worker/` | shell agent | Web Worker entry + client wrapper (protocol in `protocol.ts`) |
 | `src/store/` | contracts + shell agent | zustand store (`appStore.ts` is contract; shell may add files) |
+| `src/store/workshopStore.ts` | contracts | Workshop 3D sub-store: part transforms, tube routes, selection, `syncToGraph` (v2 contract) |
 | `src/ui/layout/` + `src/App.tsx` + `src/index.css` | shell agent | App chrome, tabs, toolbar, run button |
 | `src/ui/builder/` | builder agent | React Flow canvas, part palette, node components, inspector, graph→SystemSpec compiler |
 | `src/ui/results/` | results agent | P-h diagram (SVG), KPI cards, state-point table, warnings |
 | `src/ui/platelab/` | plate-lab agent | three.js viewer, STL import, load-map editor, plate sim controls/readouts |
+| `src/ui/workshop/` | workshop agent | 3D workshop view: R3F scene, procedural part meshes, tube router, gizmos, live-physics HUD (v2) |
+| `src/data/partsdb/` | data agent | Parts-DB schema + validators + provenance (v2, M5; **schema/provenance only — no real data shipped**) |
 | `src/ui/units.ts` | contracts | SI ↔ display conversions |
+| `.github/workflows/ci.yml` + `scripts/check-bundle.mjs` | shell agent | CI (npm ci → typecheck → lint → test → build → bundle budgets) + workshop-chunk budget check (v2, M0/M5) |
+
+**Licensing boundary (v2).** Everything is proprietary for now, but the **2D frontend may be
+open-sourced later**. Potential-OSS surface = `src/ui/builder/`, `src/ui/results/`,
+`src/store/graphTypes.ts`, and the type-only engine contracts they consume. **New code in those
+directories must not import engine internals beyond `src/engine/types.ts` (types only)** — solver
+knowledge (correlations, numerics, tuning constants) never lives in a UI file. This keeps a future OSS
+split a repo split, not surgery. The 3D workshop (`src/ui/workshop/`), engine, and CHT solvers stay
+closed. See `docs/ARCHITECTURE-v2.md` for the full v2 architecture (line-loss contract, workshop/router
+data models, renderer decision, and the E0–E3 fidelity ladder).
 
 ## Simulation model (v1)
 

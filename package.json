@@ -10,15 +10,22 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "check:bundle": "node scripts/check-bundle.mjs"
   },
   "dependencies": {
+    "@react-three/drei": "^10.7.7",
+    "@react-three/fiber": "^9.6.1",
     "@xyflow/react": "^12.11.1",
     "coolprop-wasm": "^6.6.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "three": "^0.185.1",
+    "three-mesh-bvh": "^0.9.10",
     "zustand": "^5.0.14"
+  },
+  "overrides": {
+    "three": "$three"
   },
   "devDependencies": {
     "@types/node": "^24.13.2",

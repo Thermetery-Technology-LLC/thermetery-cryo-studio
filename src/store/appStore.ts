@@ -11,6 +11,7 @@ import {
   type NodeChange,
 } from '@xyflow/react';
 import type {
+  LineSpec,
   LoadMap,
   PlateMaterial,
   PlateSimResult,
@@ -18,6 +19,7 @@ import type {
   TriangleMesh,
   WettedMode,
 } from '../engine/types';
+import { sanitizeWorkshop, useWorkshopStore } from './workshopStore';
 import type { FluidInfo, SaturationDome } from '../engine/props/api';
 import { getEngine } from '../engine/worker/client';
 import {
@@ -30,7 +32,7 @@ import {
 } from './graphTypes';
 import { compileGraph } from '../ui/builder/compile';
 
-export type AppView = 'builder' | 'platelab' | 'results';
+export type AppView = 'builder' | 'workshop' | 'platelab' | 'results';
 export type WorkerStatus = 'booting' | 'ready' | 'busy' | 'error';
 
 export interface PlateLabState {
@@ -70,6 +72,12 @@ export interface AppStore {
   onEdgesChange: (changes: EdgeChange<PartEdge>[]) => void;
   onConnect: (connection: Connection) => void;
   addPart: (kind: PartKind, position: { x: number; y: number }) => void;
+  /**
+   * Set (or clear, with undefined) the routed-line spec on an edge (v2 —
+   * written back by the 3D tube router or a manual line editor). Marks the
+   * cycle result stale.
+   */
+  setEdgeLine: (edgeId: string, line: LineSpec | undefined) => void;
   updateNodeData: (id: string, patch: Partial<PartData>) => void;
   setSelectedNode: (id: string | null) => void;
   deleteNode: (id: string) => void;
@@ -172,6 +180,42 @@ function isEdgeLike(e: unknown): e is PartEdge {
   );
 }
 
+/**
+ * Rebuild a LineSpec from untrusted design-file data: known fields only,
+ * finite positive numbers (bendCount/totalBendAngle/heatGain ≥ 0). Any
+ * violation drops the whole line spec (the engine then takes the v1 path
+ * for that segment) — never let NaN/garbage reach the solver.
+ */
+function cleanLineSpec(raw: unknown): LineSpec | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const l = raw as Record<string, unknown>;
+  const pos = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const nonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (!pos(l.length) || !pos(l.innerDiameter) || !nonNeg(l.bendCount)) return null;
+  if (l.totalBendAngle !== undefined && !nonNeg(l.totalBendAngle)) return null;
+  if (l.heatGain !== undefined && !nonNeg(l.heatGain)) return null;
+  const line: LineSpec = {
+    length: l.length,
+    innerDiameter: l.innerDiameter,
+    bendCount: l.bendCount,
+  };
+  if (l.totalBendAngle !== undefined) line.totalBendAngle = l.totalBendAngle;
+  if (l.heatGain !== undefined) line.heatGain = l.heatGain;
+  return line;
+}
+
+/**
+ * Sanitize `edge.data.line` on a loaded edge (isEdgeLike passes arbitrary
+ * extra props, so this is mandatory): keep a validated copy or drop the field.
+ */
+function sanitizeEdgeLine(edge: PartEdge): PartEdge {
+  const data = edge.data as Record<string, unknown> | undefined;
+  if (data === undefined || !('line' in data)) return edge;
+  const { line: rawLine, ...rest } = data;
+  const line = cleanLineSpec(rawLine);
+  return { ...edge, data: line !== null ? { ...rest, line } : rest };
+}
+
 /** Plate-section keys that serializeDesign writes (meshName is handled separately). */
 const PLATE_FILE_KEYS = [
   'material',
@@ -259,6 +303,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
     set({ nodes: [...get().nodes, node], selectedNodeId: id, cycleStale: true });
   },
+  setEdgeLine: (edgeId, line) =>
+    set({
+      edges: get().edges.map((e) => {
+        if (e.id !== edgeId) return e;
+        const data = { ...(e.data ?? {}) };
+        if (line !== undefined) data.line = line;
+        else delete data.line;
+        return { ...e, data };
+      }),
+      cycleStale: true,
+    }),
   updateNodeData: (id, patch) =>
     set({
       nodes: get().nodes.map((n) =>
@@ -413,12 +468,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   serializeDesign: () => {
     const s = get();
+    const ws = useWorkshopStore.getState();
     return JSON.stringify(
       {
-        version: 1,
+        version: 2,
         app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,
+        workshop: { transforms: ws.transforms, routes: ws.routes },
         plate: {
           material: s.plate.material,
           hCoolant: s.plate.hCoolant,
@@ -452,13 +509,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if ('error' in res) return { ok: false, error: res.error };
         nodes.push(res.node);
       }
-      // drop edges that don't reference existing nodes (dangling) silently
+      // drop edges that don't reference existing nodes (dangling) silently;
+      // sanitize any routed-line spec riding on edge.data (v2)
       const ids = new Set(nodes.map((n) => n.id));
-      const edges = (data.edges as unknown[]).filter(
-        (e): e is PartEdge => isEdgeLike(e) && ids.has(e.source) && ids.has(e.target),
-      );
+      const edges = (data.edges as unknown[])
+        .filter((e): e is PartEdge => isEdgeLike(e) && ids.has(e.source) && ids.has(e.target))
+        .map(sanitizeEdgeLine);
       // keep node id counter ahead of loaded ids
       advanceNodeCounter(nodes);
+
+      // workshop section: v2 files carry { transforms, routes } (sanitized:
+      // finite vectors, known gauge ids, orphans dropped); v1 files have none,
+      // so the workshop state resets and regenerates through syncToGraph.
+      const workshop = sanitizeWorkshop(
+        data.workshop,
+        ids,
+        new Set(edges.map((e) => e.id)),
+      );
 
       const plateIn: Record<string, unknown> =
         data.plate !== null && typeof data.plate === 'object' && !Array.isArray(data.plate)
@@ -491,6 +558,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
           expectedMeshName:
             fileMeshName !== null && fileMeshName !== cur.meshName ? fileMeshName : null,
         },
+      });
+      useWorkshopStore.setState({
+        transforms: workshop.transforms,
+        routes: workshop.routes,
+        selected: null,
       });
       return { ok: true };
     } catch (err) {

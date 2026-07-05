@@ -1,0 +1,81 @@
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc -b
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npx vitest run
+
+      - name: Build
+        run: npm run build
+
+      - name: Bundle report
+        run: |
+          set -eu
+          ASSETS_DIR="dist/assets"
+
+          if [ ! -d "$ASSETS_DIR" ]; then
+            echo "Bundle report: $ASSETS_DIR not found (did the build run?)" >&2
+            exit 1
+          fi
+
+          echo "== $ASSETS_DIR contents =="
+          ls -la "$ASSETS_DIR"
+
+          # Budget: any JS chunk NOT belonging to the three.js or CoolProp WASM
+          # bundles must stay under 900 kB. three/coolprop are large, expected,
+          # and tracked separately (see docs/PLAN-v2.md sec. 2.7 bundle budget).
+          LIMIT_BYTES=921600 # 900 KiB
+          FAIL=0
+
+          for f in "$ASSETS_DIR"/*.js; do
+            [ -e "$f" ] || continue
+            base="$(basename "$f")"
+
+            case "$base" in
+              *[Tt]hree* | *coolprop* | *[Cc]oolProp* )
+                continue
+                ;;
+            esac
+
+            size=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")
+            if [ "$size" -gt "$LIMIT_BYTES" ]; then
+              echo "FAIL: $base is $size bytes (> $LIMIT_BYTES byte budget)" >&2
+              FAIL=1
+            else
+              echo "OK: $base is $size bytes"
+            fi
+          done
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "Bundle budget exceeded — see failures above." >&2
+            exit 1
+          fi
+
+      - name: Workshop bundle budget
+        run: npm run check:bundle

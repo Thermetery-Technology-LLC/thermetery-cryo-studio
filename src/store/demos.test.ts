@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { demos } from './demos';
+import { useAppStore } from './appStore';
 import { compileGraph } from '../ui/builder/compile';
 import { solveSystem } from '../engine/cycle';
 import { getProps } from '../engine/props';
@@ -307,5 +308,67 @@ describe('demo integrity: compileGraph → solveSystem (real CoolProp)', () => {
       (w) => w.severity === 'critical',
     );
     expect(critical, JSON.stringify(critical)).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // v2 routed-line writeback, end to end through the store: load demo 2, set a
+  // suction LineSpec on the low-stage absorber→compressor edge via setEdgeLine,
+  // recompile, and solve. Exercises the full 3D-router→engine seam
+  // (setEdgeLine → edge.data.line → compileGraph segment mapping →
+  // LoopSpec.lines → evalCycleCore ΔP path → LoopResult.lineDrops).
+  // -------------------------------------------------------------------------
+
+  it('demo 2 + 6 m × 10 mm suction line via setEdgeLine: lines.suction compiles, solve stays ok, ΔP reported', () => {
+    // Baseline: demo 2 exactly as shipped (no lines).
+    const base = solveSystem(compileDemo(1), props);
+    expect(base.ok).toBe(true);
+
+    // Load demo 2 into the app store and attach the routed suction line to the
+    // low-stage cold plate → compressor edge (the suction hop of loop 0).
+    const demo = demos[1];
+    const store = useAppStore.getState();
+    store.setGraph(structuredClone(demo.nodes), structuredClone(demo.edges));
+    store.setEdgeLine('demo2-e-plate-complo', {
+      length: 6, // m
+      innerDiameter: 0.01, // 10 mm
+      bendCount: 4,
+    });
+    expect(useAppStore.getState().cycleStale).toBe(true);
+
+    const { nodes, edges } = useAppStore.getState();
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    expect(spec).not.toBeNull();
+    expect(spec!.loops[0].refrigerant).toBe('R507A'); // low stage first
+    expect(spec!.loops[0].lines?.suction).toEqual({
+      length: 6,
+      innerDiameter: 0.01,
+      bendCount: 4,
+    });
+    // only the suction hop carries a line; the other three segments stay absent
+    expect(spec!.loops[0].lines?.discharge).toBeUndefined();
+    expect(spec!.loops[0].lines?.liquid).toBeUndefined();
+    expect(spec!.loops[0].lines?.twoPhase).toBeUndefined();
+    expect(spec!.loops[1].lines).toBeUndefined();
+
+    const result = solveSystem(spec!, props);
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+
+    const low = result.loops[0];
+    expect(low.lineDrops).toBeDefined();
+    expect(low.lineDrops!.suction).toBeGreaterThan(0);
+    // flange pressure reflects the drop exactly
+    expect(low.P1).toBeCloseTo(low.Pe - low.lineDrops!.suction, 6);
+
+    // The suction ΔP costs compressor capacity (lower flange density → lower
+    // mdot at a given Pe). With an IMPOSED-LOAD evaporator the solver must
+    // float Pe UP to keep delivering the 400 W plate load, so the solved
+    // evaporating temperature is strictly WARMER than the no-lines baseline —
+    // the engineering cost of a long suction line. (Measured: +0.17 K for
+    // 6 m × 10 mm at ~950 Pa drop.)
+    expect(low.Te).toBeGreaterThan(base.loops[0].Te);
+    // ...but the line ΔP is a small perturbation, not a regime change.
+    expect(low.Te - base.loops[0].Te).toBeLessThan(2);
   });
 });

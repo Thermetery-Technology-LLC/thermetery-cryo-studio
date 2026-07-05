@@ -1,0 +1,397 @@
+# Cryo Studio v2 — Developer Architecture
+
+Distilled, developer-facing companion to `docs/PLAN-v2.md`. PLAN-v2 is the binding spec and the
+rationale of record; this document is the "what you need to build against" version: contracts, the
+solver integration rules, the workshop/router data models, and the invariants that must not drift.
+
+Scope of v2: full 3D workshop (tube routing coupled to physics from day one) + engine line-loss &
+refrigerant-charge model. 2D builder is retained — both views project the **same** graph store.
+
+> Read alongside `ARCHITECTURE.md` (v1 model + module ownership) and `docs/PLAN-v2.md` (full rationale,
+> milestones M0–M5, tier delegation). Where this doc and PLAN-v2 disagree, PLAN-v2 wins.
+
+---
+
+## 0. Cross-cutting rules (do not violate)
+
+- **Strict SI in engine + store.** Pa, K, J/kg, kg/s, W, m, m³, kg/m³. Display conversion only via
+  `src/ui/units.ts`. CoolProp PropsSI is already SI — never convert around it.
+- **Licensing boundary.** Everything is proprietary for now; the **2D frontend may be open-sourced
+  later**. Potential-OSS surface = `src/ui/builder/`, `src/ui/results/`, `src/store/graphTypes.ts`
+  and the type-only engine contracts they consume. **New code in those directories must not import
+  engine internals beyond `src/engine/types.ts` (types only).** Solver knowledge — correlations,
+  numerics, tuning constants — never lives in a UI file. This makes a future OSS split a repo split,
+  not surgery. The 3D workshop, engine, and CHT solvers stay closed.
+- **Contract files are `[F]`-only** (Fable / integrator tier): `src/engine/types.ts`,
+  `src/store/appStore.ts`, `src/store/graphTypes.ts`, `src/ui/builder/compile.ts`,
+  `src/engine/cycle/loopModel.ts`, `worker/protocol.ts`. If a contract is insufficient, report it —
+  don't edit it out of turn.
+- **Never** run `npm install`, start dev servers, or commit/push. Deps preinstalled; integrator commits.
+- **No NaN propagation.** Every property call that can fail surfaces as a `SimWarning`, never a NaN.
+
+---
+
+## 1. Engine — line-loss contract
+
+The line-loss model is a strictly additive, **opt-in** extension. Absent or all-zero `lines` reproduces
+v1 byte-for-byte (the determinism test enforces this).
+
+### 1.1 Type contract (`src/engine/types.ts`, contracts-tier)
+
+```ts
+/** One refrigerant line run. Absent or zero length ⇒ v1 behavior exactly. */
+export interface LineSpec {
+  length: number;             // developed centerline length, m (router or manual)
+  innerDiameter: number;      // m
+  bendCount: number;          // fillet arcs along the route
+  totalBendAngle?: number;    // rad; refinement over bendCount (each bend = 90° if absent)
+  heatGain?: number;          // ambient → line, W (meaningful on suction). Default 0.
+}
+export interface LoopLines {
+  suction?: LineSpec;    // evaporator outlet → compressor suction
+  discharge?: LineSpec;  // compressor discharge → condenser (or cascade HX hot) inlet
+  liquid?: LineSpec;     // condenser outlet → expansion device inlet
+  twoPhase?: LineSpec;   // expansion outlet → evaporator inlet
+}
+export interface ComponentVolumes { condenser?: number; evaporator?: number; } // m³, charge inventory
+
+export interface LoopSpec { /* existing unchanged */ lines?: LoopLines; volumes?: ComponentVolumes; }
+
+export interface LineDrops { suction: number; discharge: number; liquid: number; twoPhase: number; } // Pa
+export interface ChargeItem {
+  segment: 'suctionLine'|'dischargeLine'|'liquidLine'|'twoPhaseLine'|'condenser'|'evaporator';
+  volume: number; meanDensity: number; mass: number;
+}
+export interface LoopResult {
+  /* existing unchanged */
+  lineDrops?: LineDrops;                            // present iff spec had lines
+  charge?: { total: number; items: ChargeItem[] };  // present iff any line/volume given
+  P1?: number; P2?: number;                         // compressor-flange pressures; = Pe/Pc with no lines
+}
+```
+
+**Nothing else changes shape.** `SystemSpec`, worker protocol, and `PropsAPI` are untouched — optional
+fields pass through structured clone; viscosity comes through the existing `props('V', ...)` path
+(cached by `propsCache.ts`).
+
+### 1.2 Solver integration rules — the load-bearing invariants
+
+Primary unknowns are **unchanged**: `[ln Pe, ln Pc]` (4 for cascade), and they keep their meaning as
+**heat-exchanger saturation pressures**. Every residual reaches pressure only through
+`TsatE/TsatC/TdewE/TbubbleC`, so the index-wise residual↔unknown pairing the coordinate-bisection
+fallback relies on survives. Line ΔP is applied **inside** the residual evaluation, never as a new unknown.
+
+`evalCycleCore` gains an optional `lines?: LoopLines` parameter.
+
+- **v1-exact fast path (mandatory).** `lines` absent or all-zero ⇒ existing v1 code runs verbatim
+  (`P1 = Pe`, `P2 = Pc`). This guarantees the byte-identical determinism test and zero cost for v1
+  designs. This is not an optimization — it is a correctness contract. Do not route v1 specs through the
+  line-loss branch "for uniformity."
+
+- **With lines**, per evaluation:
+  1. Evaporator outlet `eo`: `P = Pe`, `T = TdewE + superheat` → `h_eo, s_eo, rho_eo`.
+  2. Suction line: `ΔP_suc = lineDP(suction, mdot, rho_eo, mu_eo)`; state 1 at
+     `P1 = max(Pe − ΔP_suc, 0.6·Pe)`, `h1 = h_eo + heatGain/mdot` → flash (P1,h1). Lower rho1 → lower
+     mdot → the physical capacity penalty.
+  3. Compressor: `compressorFlow(comp, P1, P2, rho1)` — ratio is the physical flange ratio `P2/P1`
+     (reduces to `Pc/Pe` at zero lines; `etaVolSlope` behavior v1-identical).
+  4. Discharge line: `P2 = Pc + ΔP_dis(mdot, rho2, mu2)`; `h2s = h(P2, s1)`;
+     `wShaft = (h2s − h1)/ηis`; `h2 = h1 + wShaft·(1 − heatLoss)`. Discharge line adiabatic.
+  5. State 3 unchanged at Pc (subcooling vs `Tbubble(Pc)`).
+  6. Liquid line: `P3' = Pc − ΔP_liq`, `h3' = h3`. If `h3 > h(P3', Q=0)` → emit `LIQUID_LINE_FLASH`
+     (decoration time, not per-residual).
+  7. Two-phase line: expansion discharges to `P4 = Pe + ΔP_2ph`, `h4 = h3'` (isenthalpic through
+     expansion + line, lumped). Inert for TXV loops; matters for cap-tube back-pressure and charge.
+  8. Duties: `Qevap = mdot·(h_eo − h4)` (**suction heat gain is NOT capacity**), `Qcond = mdot·(h2 − h3)`,
+     `Wcomp = mdot·wShaft`.
+
+- **New energy invariant** (replaces the v1 one when lines present):
+  `Qcond = Qevap + Wcomp·(1 − heatLoss) + heatGain_suction` (tests: ±0.2%).
+
+- **The fixed two-pass mdot/ΔP rule (critical).** mdot and ΔP are circular (ΔP needs mdot; mdot's
+  suction density needs ΔP). Resolve it with a **fixed two-pass update inside `evalCycleCore`**:
+  - **Pass 1:** compute mdot⁰ at ΔP = 0.
+  - **Pass 2:** compute ΔPs from mdot⁰, re-flash state 1, recompute mdot.
+  - **Fixed pass count — NOT tolerance-driven.** A convergence loop here would put an inner tolerance
+    inside the outer Newton residual and destroy the smoothness the FD Jacobian needs (`fdStep = 1e-4`
+    in ln P) and break determinism. Two passes, always. Error is `O((ΔP/P)²)`.
+  - If `ΔP_suc > 0.2·Pe` → emit `SUCTION_DP_EXCESSIVE` (critical) instead of iterating further.
+
+- **Pressure floor.** `P1 = Pe − ΔP_suc` can undercut the EOS floor that `pressureBounds` clamps Pe to.
+  Clamp `P1 ≥ 0.6·Pe` and warn — never let CoolProp throw mid-Newton.
+
+- **Cap tube priming.** `capTubeMassFlow` receives post-line conditions
+  `(d, L, rho3', P3', P4, subcoolEff)` with `rho3' = D(P3', h3')`,
+  `subcoolEff = max(0, Tbubble(P3') − T3)`. The existing cap-tube test recomputes the correlation from
+  `(loop.Pc, loop.Pe)` and stays green **only because its spec has no lines**; new tests assert the
+  primed form.
+
+- **CycleCore additions:** `P1, P2, hEvapOut, TevapOut, lineDrops?, suctionHeatGain`. `report.ts` copies
+  `lineDrops/P1/P2` into `LoopResult` and calls the charge module **once** at the solved point.
+
+### 1.3 Correlations (`src/engine/cycle/lineLoss.ts`) — pure, NO CoolProp imports
+
+```ts
+export function churchillF(Re: number, relRough: number): number;
+export function singlePhaseDP(mdot: number, line: LineSpec, rho: number, mu: number): number;
+export function twoPhaseDP(mdot: number, line: LineSpec,
+  rhoF: number, rhoG: number, muF: number, muG: number, x: number): number;
+export function ziviVoidFraction(x: number, rhoG: number, rhoF: number): number;
+export function ziviMeanDensity(x: number, rhoG: number, rhoF: number): number;
+```
+
+- **Single-phase:** Darcy–Weisbach; `Re = 4·mdot/(π·μ·D)`; **Churchill 1977** friction factor (one
+  smooth laminar→turbulent expression — no branch discontinuity, Newton-friendly); roughness
+  ε = 1.5e-6 m (drawn copper).
+- **Bends as equivalent length:** `L_eq = L + 15·D·(totalBendAngle/(π/2))`, fallback `15·D·bendCount`.
+  Crane TP-410 gives Le/D ≈ 12–16 for r/D ≈ 3–5 (the router's fillet regime). L_eq rides the same
+  friction factor so bend loss scales with Re.
+- **Two-phase line:** homogeneous equilibrium (ρ_h harmonic in quality; McAdams viscosity) then
+  Darcy/Churchill on the mixture. ±30% class → emit `TWO_PHASE_DP_APPROX` (info) when ΔP_2ph > 2%·Pe.
+  Lockhart–Martinelli deferred to v3.
+- **Void fraction:** **Zivi (1964)** `α = [1 + ((1−x)/x)·(ρg/ρf)^(2/3)]⁻¹`. Standard closed-form;
+  homogeneous over-predicts void / under-predicts mass. Both exposed; Zivi used for inventory.
+- **Viscosity fallback:** try/catch(PropsError) → fixed reps (vapor 12 µPa·s, liquid 200 µPa·s) +
+  `LINE_VISCOSITY_FALLBACK` info. **Never NaN.**
+
+### 1.4 Charge inventory (`src/engine/cycle/charge.ts`) — decoration-time only
+
+Called from `report.ts` at the solved state, never inside a residual.
+
+- Lines: `V = (π/4)·ID²·length`. Suction at mean of (Pe,eo) & (P1,1) densities; discharge at (P2,h2);
+  liquid at (Pc − ΔP_liq/2, T3); two-phase at `ρ̄ = ziviMeanDensity(x4, ρg(Pe), ρf(Pe))`.
+- Evaporator volume: mean liquid fraction via 20-point quadrature of `1 − α_Zivi(x)` over x ∈ [x4, 1]
+  (linear-quality-with-length). Condenser: three zones (desuperheat / condensing / subcooled) weighted
+  by per-zone Δh, Zivi in the wet zone.
+- Excluded & documented: compressor shell gas, oil-dissolved refrigerant, receiver/accumulator.
+
+### 1.5 Test contract
+
+- All **146 v1 tests stay green unchanged** (determinism test enforces the fast path).
+- `lineLoss.test.ts` (pure, hand-calculable): churchillF vs 64/Re @ Re=500 ±2%; Re=1e5 → f≈0.0180 ±3%;
+  Hagen–Poiseuille laminar DP to 0.5%; zero length → 0; 4×90° adds exactly 4·15·D; Zivi x=0.5,
+  ρg/ρf=0.05 → α=0.8805; ziviMeanDensity monotonic/bounded; twoPhaseDP monotonic in x.
+- `lineLossIntegration.test.ts` (real WASM): zero-length JSON-identical to no-lines; R134a 6 m×10 mm
+  suction → mdot & Qevap strictly decrease, ΔP matches hand Darcy ±2%; 50 W suction gain → invariant
+  ±0.2% + discharge T rises; 15 m liquid @ 0.2 K subcool → LIQUID_LINE_FLASH; cap tube satisfies
+  correlation at (P3',P4); cascade with lines both loops converges deterministically.
+- `charge.test.ts`: liquid-line mass = ρAL exact; Zivi > homogeneous > all-vapor mass; evaporator
+  inventory decreases with inlet quality; total = Σ items.
+
+---
+
+## 2. Workshop module map (`src/ui/workshop/`)
+
+New view. `AppView` gains `'workshop'`; `ViewHost` adds the lazy import; `TopBar` gets the tab (same
+error-boundary pattern as existing views).
+
+```
+src/ui/workshop/
+  WorkshopView.tsx            default export for ViewHost lazy(); Canvas + panels + HUD
+  workshop.css
+  scene/    WorkshopScene.tsx (bench/lights/grid) · PartsLayer.tsx · TubesLayer.tsx ·
+            CameraRig.tsx (OrbitControls + presets) · PartGizmo.tsx (PivotControls)
+  parts/    registry.ts (PartVisualRegistry — THE art-swap boundary) · ports.ts (PORT_ANCHORS) ·
+            procedural/ (7 part meshes)
+  tubes/    routeMath.ts (pure) · ArcCurve3.ts · defaultRoute.ts · gauges.ts · TubeMesh.tsx ·
+            TubeInspector.tsx
+  hud/      HudPanel.tsx · PhHud.tsx (reuses results/PhDiagram) · LiveReadouts.tsx
+  bindings/ liveValues.ts · segments.ts
+  picking/  bvh.ts (three-mesh-bvh install + boundsTree lifecycle)
+  materials/ index.ts (factory = TSL/WebGPU seam) · tempScale.ts (pure T→color)
+```
+
+- **Art-swap boundary:** `registry.ts` maps `PartKind → PartVisual { Component, ports, footprint }`.
+  v2.0 ships `procedural/` meshes (generic/CC0 only — no branded replicas). A later glTF pass replaces
+  **only** `Component` per kind; `ports` stay data-driven in `ports.ts` so routing is art-agnostic.
+- **Ports/anchors:** `ports.ts` anchors are part-local; world pose = part `Matrix4` × local. Port-id
+  namespace **is** the 2D handle namespace (`PART_PORTS`) — edges bind without translation. Mandatory
+  straight lead-out `max(2·minBendRadius, 30 mm)` at every port before the first fillet.
+- **Selection reuse:** part click → `appStore.setSelectedNode` → existing `Inspector.tsx` renders in the
+  workshop right panel (store-driven, view-agnostic). Tube click → new `TubeInspector`. Workshop
+  selection lives in `workshopStore.selected`; part selection is mirrored to `appStore.selectedNodeId`.
+- **P-h HUD:** `PhHud.tsx` reuses `PhDiagram` in a collapsible overlay and must **lift the
+  `results.css` `rv-ph-*` styles** (PhDiagram depends on them). `cycleStale` desaturates paint + badge.
+
+### Rendering & performance seams
+
+- **Single three instance is mandatory** (lockfile audit when adding R3F/drei). Only one view is mounted
+  at a time; PlateLab (raw three) and Workshop (R3F) both dispose promptly on unmount. React 19
+  StrictMode double-mount is dev-only noise.
+- **zustand + R3F:** per-frame data flows via **transient** `subscribe` into refs/uniforms; store `set()`
+  only at interaction boundaries (drag end, gauge change). PartsLayer selects id/kind lists shallowly;
+  3D positions come from `workshopStore`.
+- **Bundles:** `manualChunks: { three: ['three'], r3f: ['@react-three/fiber','@react-three/drei','three-mesh-bvh'] }`
+  → PlateLab + Workshop share one three chunk. Member-level drei imports. CI budget: workshop chunk
+  (excl. shared three) < ~350 kB.
+
+### Renderer decision (of record)
+
+**WebGLRenderer is the v2.0 default.** A `workshopRenderer: 'webgl' | 'webgpu'` flag (URL param +
+setting) selects the backend. The `materials/index.ts` factory + pure `materials/tempScale.ts` keep the
+TSL/WebGPU migration a **one-module** change. The default flips to WebGPU only in v2.x **after field
+validation**. Do not hardcode `WebGLRenderer` anywhere but the factory; do not put T→color math anywhere
+but `tempScale.ts`.
+
+---
+
+## 3. Workshop sub-store + sync (`src/store/workshopStore.ts`)
+
+The workshop keeps its 3D-only state in a **separate zustand store**, so per-frame 3D churn never
+re-renders the graph and the appStore contract stays clean. The graph store remains the single source of
+connection truth.
+
+```ts
+export interface PartTransform { position: [number, number, number]; rotationY: number; }
+export interface TubeRoute {
+  waypoints: [number, number, number][]; // INTERIOR only; endpoints derive from ports
+  gaugeId: string;
+  autoRouted: boolean;
+}
+export interface WorkshopStore {
+  transforms: Record<string, PartTransform>;   // keyed by node id
+  routes: Record<string, TubeRoute>;           // keyed by edge id
+  selected: { kind: 'part'|'tube'|'waypoint'; id: string; waypointIndex?: number } | null;
+  setTransform(nodeId: string, t: PartTransform): void;
+  setRoute(edgeId: string, r: TubeRoute): void;
+  select(sel: WorkshopStore['selected']): void;
+  syncToGraph(nodes: PartNode[], edges: PartEdge[]): void; // seed defaults, drop orphans
+}
+```
+
+### Sync design (graph ⇒ workshop is one-directional for existence)
+
+- `WorkshopView` installs `useAppStore.subscribe` (shallow on `[nodes, edges]`) on mount →
+  `syncToGraph`:
+  - **edge deleted in 2D** → its route is pruned;
+  - **new node** → bench-grid auto-placement seeds a `PartTransform`;
+  - **new edge** → `defaultRoute` seeds a `TubeRoute`.
+- Existence of parts/edges is owned by the **graph** (2D builder + workshop connect gesture both call
+  `appStore.onConnect`). The workshop store owns only *placement and routing* of things that exist.
+- **Persistence:** `serializeDesign` → **version 2**, adding `workshop: { transforms, routes }`.
+  `loadDesign` accepts v1 (workshop regenerates from defaults) and v2 (sanitize: finite vectors, known
+  `gaugeId`s, drop orphan routes). These `appStore.ts` changes are **contracts-tier**.
+
+---
+
+## 4. Tube router — data model + writeback
+
+### 4.1 Data model
+
+- Per edge in `workshopStore.routes`: interior waypoints + `gaugeId` + `autoRouted`.
+- **Endpoints always derive from port poses** — tubes never dangle; moving a part re-terminates the
+  route automatically.
+- `gauges.ts`: soft-copper ACR presets (1/4, 3/8, 1/2, 5/8, 3/4, 7/8: `od`, `wall`,
+  `minBendRadius ≈ 3.5·od`) — hand-authored typical values with provenance comments.
+
+### 4.2 Path construction (`tubes/routeMath.ts`) — pure
+
+```ts
+export interface PortPose { position: Vector3; direction: Vector3; }
+export interface RouteInput {
+  start: PortPose; end: PortPose; waypoints: Vector3[]; minBendRadius: number; leadOut: number;
+}
+export interface BendInfo { vertex: Vector3; angle: number; radius: number; ok: boolean; }
+export interface RouteGeometry {
+  curve: CurvePath<Vector3>;   // LineCurve3 straights + ArcCurve3 fillets
+  developedLength: number;     // Σ shortened straights + Σ r·θ (analytic)
+  bends: BendInfo[]; bendCount: number; totalBendAngle: number;
+  violations: { waypointIndex: number; requiredRadius: number; achievedRadius: number }[];
+}
+export function buildRoute(input: RouteInput): RouteGeometry;
+```
+
+Polyline = `[portA, portA + dirA·leadOut, ...waypoints, portB + dirB·leadOut, portB]`. At each interior
+vertex with turn angle θ: tangent setback `t = r·tan(θ/2)`; if `t` exceeds half of either adjacent
+segment, clamp `r` to the feasible max and record a **violation** (geometry stays valid, physics still
+gets a length, UI paints red). Exact circular `ArcCurve3` (center = vertex + bisector·r/sin(θ/2)) ⇒
+analytic `developedLength`. `θ < 2°` ⇒ no bend. Sweep: `TubeGeometry(curve, ceil(length/od)·2 clamped
+[16,400], od/2, 12)`.
+
+### 4.3 Interaction
+
+- Picking via three-mesh-bvh `acceleratedRaycast`; boundsTree rebuilt on geometry swap, disposed after.
+- Waypoint drag: drei `PivotControls`; `onDrag` rebuilds curve+geometry imperatively per frame;
+  `onDragEnd` commits (`autoRouted: false`).
+- Double-click tube inserts a waypoint at nearest segment; Delete removes the selected interior waypoint.
+- **Connect gesture** (click port A → click port B) calls the existing `appStore.onConnect` — single
+  source of connection truth with the 2D builder. Deleting a tube = deleting the edge.
+- `defaultRoute.ts`: lead-outs + one/two-elbow axis-aligned dogleg at tube-deck height, segment lengths
+  ≥ 2× fillet setback; regenerated on part move **while `autoRouted`**.
+- **Collision detection (tube–part / tube–tube) is explicitly out of scope for v2.0** (noted in UI).
+  Min-bend violations are painted red + listed in `TubeInspector` + a compile warning string; they
+  **do not block simulation**.
+
+### 4.4 Writeback flow to the engine
+
+```ts
+// graphTypes.ts (contract rev — deliberate, minimal)
+export interface PartEdgeData extends Record<string, unknown> { line?: LineSpec; }
+export type PartEdge = Edge<PartEdgeData>;
+```
+
+1. Route commit → **debounce 300 ms** → `appStore.setEdgeLine(edgeId, { length, innerDiameter: od −
+   2·wall, bendCount, totalBendAngle })` (sets `cycleStale`).
+2. `compileGraph` records which edge covered each hop and assigns `LoopSpec.lines` **by segment role**:
+   `comp→rejecter = discharge`, `rejecter→expansion = liquid`, `expansion→absorber = twoPhase`,
+   `absorber→comp = suction`. Valid loops are exactly these four hops; **cascade maps identically**.
+3. Edges without `data.line` → engine v1 path — **2D-only users are unaffected**.
+4. `loadDesign` gains `sanitizeEdgeLine` (finite positive numbers, or drop) — **mandatory**, since
+   `isEdgeLike` currently passes arbitrary extra props through (NaN-injection risk into the solver).
+
+Tests: `routeMath.test.ts` — straight A→B length = |AB| + 2·leadOut, 0 bends; L-shape 1 m+1 m, r=50 mm →
+`developedLength = 2 − 2·0.05 + (π/2)·0.05` exactly; collinear waypoint adds no bend; hairpin clamps
+radius + reports violation; `curve.getLength()` vs analytic ±0.5%; <2° bends excluded. `compile.test.ts`
+— line specs assigned by segment role (single + cascade hot-side hop = discharge); absent line data ⇒
+`lines` undefined.
+
+---
+
+## 5. Assumptions register (the 7 flags — where v1 code touches v2 assumptions)
+
+Each of these is a place where an existing v1 behavior constrains the v2 implementation. Treat them as
+must-verify checkpoints, not suggestions.
+
+1. **Fixed-pass mdot/ΔP.** The mdot↔ΔP resolution must be a **fixed two-pass** update — required by
+   FD-Jacobian smoothness (`fdStep = 1e-4` in ln P) and the byte-identical determinism test. No inner
+   convergence loop.
+2. **Pressure floor.** `pressureBounds` clamps Pe near the EOS floor; `P1 = Pe − ΔP_suc` can undercut
+   it. Clamp `P1 ≥ 0.6·Pe` **and warn** instead of letting CoolProp throw mid-Newton.
+3. **Cap-tube test coupling.** The existing cap-tube test recomputes from `(Pc, Pe)` — it stays green
+   **only while its spec has no lines**. New tests must assert the primed `(P3',P4)` form.
+4. **Edge sanitization.** `loadDesign`'s `isEdgeLike` passes arbitrary extra edge fields through;
+   `sanitizeEdgeLine` on `edge.data.line` is **mandatory** to avoid NaN injection.
+5. **Ownership table + discipline.** `ARCHITECTURE.md`'s ownership table needs workshop/store/cycle/data
+   rows (done in this milestone); contract-file and `npm install` discipline preserved.
+6. **HUD CSS lift.** `PhDiagram` depends on `results.css` classes — the HUD must import/lift those
+   `rv-ph-*` styles.
+7. **Live-binding key.** `LoopResult.loopId === compressor node id` (verified in `compile.ts`) — safe
+   for live 3D binding of results to parts/tubes.
+
+---
+
+## 6. Fidelity ladder (E0–E3 summary)
+
+Each level ships standalone value; later levels never invalidate earlier ones. The moat: **conjugate
+heat transfer of the evaporator/cold-plate region + faithful suction/discharge line hydraulics, in an
+accessible tool.** (Full GPU strategy: `docs/research/gpu-strategy.md`. Reference HW: AMD RX 6800M,
+RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win ≈ 15–30× per CG iteration.)
+
+| Level | Ship | What it adds |
+|---|---|---|
+| **E0** | v1 (shipped) | 3D solid conduction FDM, uniform manual h, fixed Tsat from the cycle solve. |
+| **E1** | v2.x (CPU f64) | Correlation-coupled plate: per-channel 1D two-phase march (quality, mass flux, ΔP along each channel; parallel-channel flow split for maldistribution) driving **local h(x)** via boiling correlations (Gungor-Winterton / Kandlikar), outer-iterated with the 3D conduction field. Outputs: per-channel exit superheat, dryout-risk flags, channel-by-channel ΔP feeding the suction-line state. Most of the CHT engineering value for cold plates — **no GPU needed**. |
+| **E2** | v3 (the moat) | Coupled 3D-conduction ↔ 1D two-phase flow-network CHT at engineering precision, GPU-accelerated. **WebGPU f32** for live interactive preview (drag a heat source, watch it re-converge), **native sidecar (HIP/Vulkan, f64)** for truth runs + transients (pull-down, load steps). Preview always visually badged as preview; the engineering number always comes from the f64 path. Line model graduates from lumped ΔP (M1) to distributed per-segment ΔP + heat gain. |
+| **E3** | out of scope | Full 3D two-phase CFD. Research-grade; only via academic collaboration if ever. |
+
+**v2 architecture consequences (cheap now, expensive later):**
+
+1. Worker protocol will gain a `SolverBackend` discriminator (`'wasm-cpu' | 'webgpu-preview' |
+   'native-sidecar'`) when M5's WebGPU spike lands — solvers swappable without UI changes.
+2. Field solvers stay pure modules with typed-array I/O (already true) — the sidecar implements the same
+   protocol over IPC.
+3. Desktop shell (Electron or Tauri) is promoted to a **planned v2.x deliverable**: same codebase,
+   pinned Chromium, elevated WebGPU limits, `powerPreference: 'high-performance'`, filesystem access for
+   STL/STEP, and the sidecar mount point.
+4. Plate data model keeps **channel topology** (not just wetted faces) so E1's per-channel march has
+   geometry to walk — preserve void connectivity/labels in `PlateSimResult` rather than discarding them.

@@ -9,6 +9,7 @@ export const toC = (K: number): number => K - KC;
 export const fromC = (C: number): number => C + KC;
 export const toBar = (Pa: number): number => Pa / 1e5;
 export const fromBar = (bar: number): number => bar * 1e5;
+export const toKPa = (Pa: number): number => Pa / 1e3;
 export const toKJkg = (Jkg: number): number => Jkg / 1e3;
 export const toGs = (kgs: number): number => kgs * 1e3;
 export const toMm = (m: number): number => m * 1e3;
@@ -35,3 +36,5 @@ export const fmtCOP = (v: number, digits = 2): string => fmt(v, digits);
 export const fmtK = (K: number, digits = 1): string => `${fmt(K, digits)} K`;
 export const fmtMm = (m: number, digits = 1): string => `${fmt(toMm(m), digits)} mm`;
 export const fmtRes = (KW: number, digits = 4): string => `${fmt(KW, digits)} K/W`;
+/** Pressure *drop* (e.g. line loss), Pa → kPa — distinct scale from fmtP's bar. */
+export const fmtDeltaP = (Pa: number, digits = 1): string => `${fmt(toKPa(Pa), digits)} kPa`;

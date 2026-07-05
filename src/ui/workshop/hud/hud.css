@@ -1,0 +1,180 @@
+/* Workshop HUD overlay (PLAN-v2 §2.6) — collapsible dock over the Canvas.
+   Theme vars only: --bg --panel --panel-2 --border --text --muted --accent
+   --radius --mono (see src/index.css / workshop.css). */
+
+.ws-hud {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  right: 12px;
+  max-height: calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ws-hud.collapsed {
+  right: auto;
+  width: max-content;
+}
+
+.ws-hud-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+}
+
+.ws-hud-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+  padding: 2px 4px;
+  font-size: 12px;
+}
+
+.ws-hud-caret {
+  display: inline-block;
+  transition: transform 0.15s ease;
+  color: var(--muted);
+}
+
+.ws-hud-caret.collapsed {
+  transform: rotate(-90deg);
+}
+
+.ws-hud-title {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ws-hud-run {
+  flex: none;
+}
+
+.ws-hud-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-hud-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ws-hud-hint.ws-hud-error {
+  color: var(--danger, #ff5d5d);
+}
+
+/* ---- LiveReadouts ---- */
+
+.ws-hud-readouts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-hud-readouts.stale {
+  opacity: 0.6;
+}
+
+.ws-hud-loop {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ws-hud-loop-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.ws-hud-stale-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--warn, #e8b23c);
+  border: 1px solid color-mix(in srgb, var(--warn, #e8b23c) 45%, transparent);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.ws-hud-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ws-hud-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2, #182230);
+  white-space: nowrap;
+}
+
+.ws-hud-chip-label {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 9.5px;
+}
+
+.ws-hud-chip-value {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+
+/* ---- PhHud ---- */
+
+.ws-hud-ph-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ws-hud-ph-card {
+  flex: 1 1 260px;
+  min-width: 220px;
+  max-width: 360px;
+}
+
+.ws-hud-ph-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+/* PhDiagram's SVG uses a fixed viewBox (560x420); results.css's `.rv-ph-svg`
+   already sets `width: 100%; height: auto` so it scales to this card's max
+   width — nothing to override here. */
