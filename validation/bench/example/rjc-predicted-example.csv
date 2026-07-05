@@ -1,0 +1,6 @@
+# schema: cryobench-bench-predicted-v1
+# source: synthetic perfect-agreement example (predicted Rjc == measured 0.048 K/W)
+test_id,predicted_Rjc_K_per_W
+R01,0.048
+R02,0.048
+R03,0.048

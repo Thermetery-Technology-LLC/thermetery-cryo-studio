@@ -12,7 +12,8 @@
     "test:watch": "vitest",
     "typecheck": "tsc -b",
     "check:bundle": "node scripts/check-bundle.mjs",
-    "check:licenses": "node scripts/check-licenses.mjs"
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "bench:validate": "node scripts/validate-bench.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",

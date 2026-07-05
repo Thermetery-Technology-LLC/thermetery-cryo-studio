@@ -22,6 +22,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: License gate (npm prod tree + native MANIFEST when present)
+        run: npm run check:licenses
+
       - name: Typecheck
         run: npx tsc -b
 
@@ -30,6 +33,12 @@ jobs:
 
       - name: Test
         run: npx vitest run
+
+      - name: Bench CLI smoke (plain-Node entry point, example fixtures)
+        run: >
+          node scripts/validate-bench.mjs compare --kind dpflow
+          --measured validation/bench/example/dpflow-example.csv
+          --predicted validation/bench/example/dpflow-predicted-example.csv
 
       - name: Build
         run: npm run build
