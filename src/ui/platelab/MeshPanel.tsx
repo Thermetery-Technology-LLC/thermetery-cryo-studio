@@ -5,6 +5,7 @@
 import { useRef, useState } from 'react';
 import { generateSamplePlate, parseSTL, scaleMesh } from '../../engine/plate';
 import { useAppStore } from '../../store/appStore';
+import { useUiPrefs } from '../../store/uiPrefsStore';
 import { fmt, fmtMm } from '../units';
 
 type MeshUnit = 'mm' | 'inch' | 'm';
@@ -17,6 +18,8 @@ export default function MeshPanel() {
   const meshBounds = useAppStore((s) => s.plate.meshBounds);
   const expectedMeshName = useAppStore((s) => s.plate.expectedMeshName);
   const setPlateMesh = useAppStore((s) => s.setPlateMesh);
+  const persistCamera = useUiPrefs((s) => s.persistCamera);
+  const setPersistCamera = useUiPrefs((s) => s.setPersistCamera);
 
   const [unit, setUnit] = useState<MeshUnit>('mm');
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +124,17 @@ export default function MeshPanel() {
           Design was saved with mesh: “{expectedMeshName}” — re-import it to match the saved setup.
         </p>
       ) : null}
+      <label
+        className="pl-check"
+        title="Keep the 3D camera angle when switching tabs, in both the plate lab and the workshop, instead of re-framing to the default view."
+      >
+        <input
+          type="checkbox"
+          checked={persistCamera}
+          onChange={(e) => setPersistCamera(e.currentTarget.checked)}
+        />
+        <span>Remember camera view</span>
+      </label>
     </section>
   );
 }

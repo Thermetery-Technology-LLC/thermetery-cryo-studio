@@ -208,6 +208,14 @@ export default function Viewport3D() {
     canvasEl.addEventListener('webglcontextrestored', onRestored, false);
 
     return () => {
+      // Save the camera pose (before disposal) so a tab switch can restore it
+      // when the user has opted into camera persistence.
+      if (useUiPrefs.getState().persistCamera) {
+        useUiPrefs.getState().setPlateCamera({
+          position: [camera.position.x, camera.position.y, camera.position.z],
+          target: [controls.target.x, controls.target.y, controls.target.z],
+        });
+      }
       cancelAnimationFrame(ctx.raf);
       canvasEl.removeEventListener('webglcontextlost', onLost);
       canvasEl.removeEventListener('webglcontextrestored', onRestored);
@@ -248,7 +256,18 @@ export default function Viewport3D() {
     const obj = new THREE.Mesh(geo, mat);
     ctx.scene.add(obj);
     ctx.cadMesh = obj;
-    if (bounds) fitCamera(ctx, bounds[0], bounds[1]);
+    if (bounds) {
+      // fitCamera always runs first so near/far and the dolly clamps are sized
+      // to the geometry; when camera persistence is on and a pose was saved,
+      // override the framing with it (keeps the user's angle across tabs).
+      fitCamera(ctx, bounds[0], bounds[1]);
+      const { persistCamera, plateCamera } = useUiPrefs.getState();
+      if (persistCamera && plateCamera) {
+        ctx.camera.position.set(...plateCamera.position);
+        ctx.controls.target.set(...plateCamera.target);
+        ctx.controls.update();
+      }
+    }
     // Reveal the CAD surface for a NEW mesh only (identity-guarded in the
     // store) — a bare remount keeps the user's last CAD toggle.
     notePlateMesh(mesh);
@@ -396,11 +415,7 @@ export default function Viewport3D() {
   // --- z-slice ----------------------------------------------------------------
   useEffect(() => {
     const ctx = ctxRef.current;
-    if (!ctx?.voxelMesh || !ctx.cumByLayer || !result?.ok) {
-      // eslint-disable-next-line no-console
-      console.log('[SLICE] skip', { voxel: !!ctx?.voxelMesh, cum: !!ctx?.cumByLayer, ok: result?.ok, slicePct });
-      return;
-    }
+    if (!ctx?.voxelMesh || !ctx.cumByLayer || !result?.ok) return;
     const nz = ctx.cumByLayer.length - 1;
     const layers = Math.min(nz, Math.max(1, Math.round((slicePct / 100) * nz)));
     ctx.voxelMesh.count = ctx.cumByLayer[layers];

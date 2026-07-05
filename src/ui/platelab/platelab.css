@@ -57,6 +57,21 @@
   color: var(--muted);
 }
 
+.pl-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.pl-check input {
+  margin: 0;
+  cursor: pointer;
+}
+
 .pl-panel-head {
   display: flex;
   align-items: center;

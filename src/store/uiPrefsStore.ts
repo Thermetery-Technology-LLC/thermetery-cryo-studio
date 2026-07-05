@@ -21,10 +21,27 @@ import { create } from 'zustand';
 
 export type PlateOverlayMode = 'temperature' | 'channels' | 'quality' | 'h';
 
+/** An orbit camera pose: eye position + look-at target, world meters. */
+export interface CameraPose {
+  position: [number, number, number];
+  target: [number, number, number];
+}
+
 export interface UiPrefsStore {
   // --- workshop HUD (pure preference; no lifecycle reset) ---
   hudCollapsed: boolean;
   setHudCollapsed: (v: boolean) => void;
+
+  // --- camera-pose persistence (opt-in; user toggle in the Geometry panel) ---
+  /** When on, the plate-lab and workshop 3D cameras keep their angle across a
+   *  tab switch instead of re-framing to the default view. Default off. */
+  persistCamera: boolean;
+  setPersistCamera: (v: boolean) => void;
+  /** Last camera pose per viewport, saved on unmount when persistCamera is on. */
+  plateCamera: CameraPose | null;
+  workshopCamera: CameraPose | null;
+  setPlateCamera: (p: CameraPose) => void;
+  setWorkshopCamera: (p: CameraPose) => void;
 
   // --- plate-lab viewport view state ---
   plateShowCad: boolean;
@@ -49,6 +66,13 @@ export interface UiPrefsStore {
 export const useUiPrefs = create<UiPrefsStore>((set, get) => ({
   hudCollapsed: false,
   setHudCollapsed: (v) => set({ hudCollapsed: v }),
+
+  persistCamera: false,
+  setPersistCamera: (v) => set({ persistCamera: v }),
+  plateCamera: null,
+  workshopCamera: null,
+  setPlateCamera: (p) => set({ plateCamera: p }),
+  setWorkshopCamera: (p) => set({ workshopCamera: p }),
 
   plateShowCad: true,
   plateOverlayMode: 'temperature',

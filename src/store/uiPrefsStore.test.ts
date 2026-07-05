@@ -10,6 +10,9 @@ beforeEach(() => {
     plateSlicePct: 100,
     plateMeshRef: null,
     plateResultRef: null,
+    persistCamera: false,
+    plateCamera: null,
+    workshopCamera: null,
   });
 });
 
@@ -63,6 +66,19 @@ describe('uiPrefsStore', () => {
     expect(useUiPrefs.getState().plateOverlayMode).toBe('temperature');
     expect(useUiPrefs.getState().plateSlicePct).toBe(100);
     expect(useUiPrefs.getState().plateResultRef).toBe(resultB);
+  });
+
+  it('camera persistence: toggle defaults off, and per-viewport poses round-trip', () => {
+    expect(useUiPrefs.getState().persistCamera).toBe(false);
+    useUiPrefs.getState().setPersistCamera(true);
+    expect(useUiPrefs.getState().persistCamera).toBe(true);
+
+    const plate = { position: [1, 2, 3] as [number, number, number], target: [0, 0, 0] as [number, number, number] };
+    const shop = { position: [4, 5, 6] as [number, number, number], target: [1, 1, 1] as [number, number, number] };
+    useUiPrefs.getState().setPlateCamera(plate);
+    useUiPrefs.getState().setWorkshopCamera(shop);
+    expect(useUiPrefs.getState().plateCamera).toEqual(plate);
+    expect(useUiPrefs.getState().workshopCamera).toEqual(shop);
   });
 
   it('plain setters update their fields', () => {
