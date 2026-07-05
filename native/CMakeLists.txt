@@ -113,6 +113,7 @@ endif()
 # ============================================================================================
 add_subdirectory(libs/core)
 add_subdirectory(libs/props)
+add_subdirectory(libs/conduction)
 
 # ============================================================================================
 # shaders (glslang recompile + spirv_current byte-compare; SKIPPED when glslang absent)
