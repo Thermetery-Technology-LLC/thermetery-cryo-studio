@@ -1,0 +1,17 @@
+# schema: cryobench-bench-dpflow-v1
+# rig_id: THM-RIG-01
+# fluid: Water
+# stl_sha256: 0000000000000000000000000000000000000000000000000000000000000000
+# dp_uncertainty_rel: 0.02
+# t_uncertainty_K: 0.2
+# mdot_uncertainty_rel: 0.01
+# notes: synthetic example, dP = 2.9e6*mdot^1.78, 8 log-spaced pts (3.2x span). stl_sha256 is 64 zeros (no real sample-plate STL hash available for this template).
+test_id,mdot_kg_per_s,dP_Pa,T_in_K
+P01,0.01,799,298.2
+P02,0.01181,1074,298.2
+P03,0.01394,1443,298.2
+P04,0.01646,1939,298.2
+P05,0.01944,2608,298.2
+P06,0.02295,3504,298.2
+P07,0.0271,4711,298.2
+P08,0.032,6332,298.2

@@ -1,0 +1,12 @@
+# schema: cryobench-bench-rjc-v1
+# rig_id: THM-RIG-01
+# fluid: Water
+# stl_sha256: 0000000000000000000000000000000000000000000000000000000000000000
+# dp_uncertainty_rel: 0.02
+# t_uncertainty_K: 0.2
+# mdot_uncertainty_rel: 0.01
+# notes: synthetic example, flat Rjc = 0.048 K/W over 3 loads. Rjc measured = (T_case_K - T_coolant_in_K)/Q_W. stl_sha256 is 64 zeros (no real sample-plate STL hash available for this template).
+test_id,Q_W,T_case_K,T_coolant_in_K,mdot_kg_per_s,sensor_layout_id
+R01,100,299.9,295.1,0.048,SL-A
+R02,200,304.7,295.1,0.048,SL-A
+R03,300,309.5,295.1,0.048,SL-A
