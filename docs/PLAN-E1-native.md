@@ -400,3 +400,36 @@ in THIS document (each edit is marked "Amendment 2" in place):
   (5 commits, N0.2 complete, CoolProp clean under GCC 16 with no patches) rebased onto the
   cut SHA — first native commit on main = `c4efae9`, merge = `abca283`. First native commit
   on main provably postdates web-classic-base.
+
+- **N1 + N2 complete (2026-07-05) — Gate C1 PASSED.** The native truth backend reproduces the
+  WASM goldens within `NATIVE_GATES`, verified by an independent adversarial audit
+  (`docs/design/gate-c1-audit.md`). Evidence:
+  - **Contract layer** [F]: `cryo/types.hpp` + `cryo/props.hpp` field-for-field mirrors;
+    golden-support `golden.hpp/.cpp` (D-N7 null→NaN array rule, per-environment byte policy,
+    warning multiset). Nine f64 CG kernels + `CG_KERNELS.md` engine contract.
+  - **N1.1 core** [O]: JSON adapters, document-preserving design v4 model, warnings registry
+    (`code→set<severity>` — 5 codes emit at two severities), design fixtures.
+  - **N1.2 CPU-f64 conduction** [O]: fixed-256-block deterministic PCG. Byte-identical T[] +
+    residual history at threads 1/8/16 + reruns. plate-e0 golden: |ΔT|∞ = 1.53e-5 K
+    (gate 1e-3), Rjc bit-identical; **iteration count 220 = fixture 220 exact.**
+  - **N1.3 Vulkan f64 conduction** [O, F kernels]: chunked no-atomics PCG on the RX 6800M.
+    **0.128 ms/iter @ 500k cells (gate ≤2 ms — 15.6× headroom);** byte-identical rerun
+    in-process AND cross-process; GPU-vs-CPU |ΔT|∞ = 2.76e-5 K, Rjc identical to 10 digits.
+    Reports: `validation/reports/gpu-0aeed87.json`, `parity-<sha>-{cpu,gpu}.json`.
+  - **N2.1 props** [O]: CoolProp v6.6.0 (submodule, version-locked to the WASM build) +
+    SatTable/FluidTables. Parity vs the TS-generated R134a table: **worst column 7.9e-14**;
+    inletQuality 4.1e-11; Pcrit/Tcrit/molarMass <1e-5.
+  - **N2.2 cycle port** [O, F review of solverUtils + loopModel]: full engine
+    (solverUtils → lineLoss/components → loopModel/lineSegments/charge/report/warnings/env →
+    singleStage/cascade/solveSystem). **All 4 cycle goldens at machine-epsilon** (worst
+    5.1e-12 rel), state-T ±5.8e-10 K, x4 ±1.2e-13, identical warning multisets,
+    byte-deterministic result JSON; **iteration counts exact** (3/3/3/5 = fixture).
+  - **cryoparity** ledger CLI [O]: `pass=5 fail=0 skip=2` on both backends (the 2 skips are
+    the E1 plate cases deferred to N4), deterministic sha-keyed ledgers committed.
+  - **CI:** three consecutive green matrix runs (build + native-msvc + native-gcc):
+    `ecef0b1`, `13dedc6`, and this commit. MSVC compiled the entire Vulkan engine after one
+    `_CRT_SECURE_NO_WARNINGS` policy fix. Native vendor tree 9.4 MB (≤20 MB); license gate
+    green with the CoolProp submodule initialized.
+  - **Deferred to N4 (documented, not silent):** the E1 coupled-CHT plate solve
+    (plate-e1-* goldens) — the moat's steady CHT, whose Picard scheme (N4.3) is [F]-owned.
+    Next milestones: N3 (ImGui shell), N4 (CHT lab), Gate C2.
