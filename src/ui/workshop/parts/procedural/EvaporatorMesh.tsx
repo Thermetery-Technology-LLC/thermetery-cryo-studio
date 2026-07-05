@@ -2,7 +2,7 @@
  * Stylized evaporator: a finned coil block — a core box with a bundle of
  * horizontal cylindrical "coil pass" tubes running through the fin stack.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { PartVisualProps } from '../registry';
 import { makePartMaterial, applySelection, applyTint, cssColor } from '../../materials';
 
@@ -21,6 +21,17 @@ export function EvaporatorMesh({ selected, tint, tintMin, tintMax, stale }: Part
   const coilMat = useMemo(
     () => makePartMaterial({ color: cssColor('--accent', '#53d7f0'), metalness: 0.75, roughness: 0.25 }),
     [],
+  );
+
+  // Dispose the factory materials on unmount: R3F auto-disposes only objects
+  // it instantiated from JSX, never externally created `material=` props —
+  // the same rule TubeMesh handles with its explicit cleanup effect.
+  useEffect(
+    () => () => {
+      coreMat.dispose();
+      coilMat.dispose();
+    },
+    [coreMat, coilMat],
   );
 
   applyTint(coreMat, base, { tint, tintMin, tintMax, stale });

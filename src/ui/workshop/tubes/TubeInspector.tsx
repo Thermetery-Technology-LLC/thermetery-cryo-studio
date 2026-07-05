@@ -15,6 +15,7 @@ import { fmt, fmtMdot, fmtMm, fmtP, fmtT } from '../../units';
 import { partName } from '../../builder/compile';
 import { TUBE_GAUGES, gaugeById, innerDiameter } from './gauges';
 import { resolveRoute } from './resolveRoute';
+import { deleteTubeEdge } from './deleteTube';
 import type { RouteWriteback } from './writeback';
 import { useLiveBinding } from '../bindings/useLiveBinding';
 
@@ -192,6 +193,17 @@ export function TubeInspector({ writeback }: TubeInspectorProps) {
       ) : (
         <p className="hint">Tube endpoints are not placed yet.</p>
       )}
+
+      {/* Deleting a tube = deleting the edge (PLAN-v2 §3.3). Same action as
+          pressing Delete with the tube selected. */}
+      <button
+        type="button"
+        className="btn ws-tube-delete"
+        onClick={() => deleteTubeEdge(edgeId, writeback)}
+        title="Remove this tube (deletes the graph edge)"
+      >
+        Delete tube
+      </button>
     </div>
   );
 }

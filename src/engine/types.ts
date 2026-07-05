@@ -227,6 +227,15 @@ export interface LoopResult {
    */
   P1?: number;
   P2?: number;
+  /**
+   * Evaporator-outlet temperature (dew(Pe) + evaporator superheat), K — the
+   * UPSTREAM end of the suction line, before any suction-line heat gain.
+   * Present iff the spec had active lines (same condition as lineDrops);
+   * absent means it equals state 1 exactly. Note `Te + suctionSuperheat` is
+   * NOT a substitute: suctionSuperheat is defined at the compressor flange
+   * (T1 − Te), so that sum is algebraically T1.
+   */
+  TevapOut?: number;
 }
 
 export interface SystemResult {

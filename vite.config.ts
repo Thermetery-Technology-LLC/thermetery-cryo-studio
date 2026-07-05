@@ -21,11 +21,22 @@ export default defineConfig({
         // PLAN-v2 §2.7 specifies the Rollup object form
         // `{ three: ['three'], r3f: [...] }`; Vite 8 bundles with Rolldown,
         // which only supports the function form — this is its exact equivalent.
+        //
+        // The `three/webgpu` and `three/tsl` builds are deliberately NOT
+        // folded into the eager shared chunk: renderer.ts loads them via a
+        // dynamic import('three/webgpu') behind the workshopRenderer flag
+        // (default 'webgl', §2.7), and putting them in `three` would ship the
+        // whole WebGPU backend + TSL node system to every workshop/platelab
+        // user with the flag off. They get their own lazily-fetched chunk
+        // (scripts/check-bundle.mjs asserts the split holds).
         manualChunks: (id: string) => {
           const m = /[\\/]node_modules[\\/](@[^\\/]+[\\/])?[^\\/]+/.exec(id);
           if (!m) return null;
           const pkg = m[0].replace(/^[\\/]node_modules[\\/]/, '').replace(/\\/g, '/');
-          if (pkg === 'three') return 'three';
+          if (pkg === 'three') {
+            if (/[\\/]three[\\/]build[\\/]three\.(webgpu|tsl)/.test(id)) return 'three-webgpu';
+            return 'three';
+          }
           if (pkg === '@react-three/fiber' || pkg === '@react-three/drei' || pkg === 'three-mesh-bvh') {
             return 'r3f';
           }

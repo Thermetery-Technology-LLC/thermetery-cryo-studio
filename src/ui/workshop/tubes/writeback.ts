@@ -40,6 +40,26 @@ export function deriveLineSpec(geometry: RouteGeometry, gauge: TubeGauge): LineS
   };
 }
 
+/**
+ * Equality on the engine-facing LineSpec fields a route writeback derives
+ * (length, innerDiameter, bendCount, totalBendAngle). Used to SKIP redundant
+ * writes: re-deriving from unchanged inputs is deterministic, so equal numbers
+ * mean "nothing new to tell the engine" — without the skip, the re-route
+ * effect's schedule → debounced setEdgeLine (new `edges` identity +
+ * cycleStale) → effect re-run would loop forever at the debounce period.
+ * `heatGain` is deliberately ignored: the router never derives it, so a
+ * manually-authored value on the edge must not defeat the comparison.
+ */
+export function lineSpecEquals(a: LineSpec | undefined, b: LineSpec | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.length === b.length &&
+    a.innerDiameter === b.innerDiameter &&
+    a.bendCount === b.bendCount &&
+    a.totalBendAngle === b.totalBendAngle
+  );
+}
+
 /** A per-edge debounced writer over a store's setEdgeLine action. */
 export interface RouteWriteback {
   /** Queue a derived write for an edge, resetting its debounce window. */

@@ -17,15 +17,16 @@
  *     discharge  : compressor out (state 2)  →  rejecter in  (≈ state 2)     [hot gas, ~flat at Pc/T2]
  *     liquid     : rejecter out   (state 3)  →  expansion in (≈ state 3)     [subcooled liquid, ~flat]
  *     twoPhase   : expansion out  (state 4)  →  absorber in  (≈ state 4)     [flash, ~flat]
- *     suction    : absorber out   (Te + SH)  →  compressor in (state 1)      [gradient Te+SH → T1]
+ *     suction    : absorber out  (TevapOut)  →  compressor in (state 1)      [gradient TevapOut → T1]
  *
  * The named single point per segment (2/3/4/1) is the value the plan pins for
  * readouts and the diagram; the gradient endpoints refine the paint. For the
  * discharge/liquid/twoPhase lines the two endpoints coincide with one solved
  * state (the line is between two components at the same solved point, modulo the
  * line ΔP the engine already folded into P1/P2), so their gradient is flat. The
- * suction line genuinely spans two temperatures — the evaporator-outlet dew+SH
- * and the compressor-inlet state 1 — and paints a real gradient.
+ * suction line genuinely spans two temperatures — the evaporator outlet
+ * (LoopResult.TevapOut, exported when lines are active) and the compressor-inlet
+ * state 1 — and paints a real gradient whenever a suction heat gain separates them.
  *
  * SI units throughout: K, Pa, kg/s. Display conversion is the caller's job
  * (src/ui/units.ts).
@@ -87,17 +88,19 @@ function pointT(loop: LoopResult, id: string): number {
 }
 
 /**
- * Evaporator-outlet temperature = dew(Pe) + superheat. The suction line's
- * upstream end (state 1 is the compressor-inlet end, after any suction heat
- * gain). Te is the dew temperature at Pe (LoopResult.Te), superheat is
- * LoopResult.suctionSuperheat. Falls back to state 1 if either is non-finite.
+ * Evaporator-outlet temperature — the suction line's upstream end (state 1 is
+ * the compressor-inlet end, after any suction-line ΔP/heat gain). The engine
+ * exports it as LoopResult.TevapOut whenever lines were active. It must NOT be
+ * reconstructed as `Te + suctionSuperheat`: report.ts defines suctionSuperheat
+ * at the compressor flange (T1 − Te), so that sum is algebraically T1 for every
+ * real LoopResult and would paint the suction gradient identically flat.
+ * Without TevapOut (v1 / no-lines result) the outlet genuinely IS state 1.
  */
 function evapOutletT(loop: LoopResult): number {
-  const t1 = pointT(loop, '1');
-  if (Number.isFinite(loop.Te) && Number.isFinite(loop.suctionSuperheat)) {
-    return loop.Te + loop.suctionSuperheat;
+  if (loop.TevapOut !== undefined && Number.isFinite(loop.TevapOut)) {
+    return loop.TevapOut;
   }
-  return t1;
+  return pointT(loop, '1');
 }
 
 /** The [Pe/Pc] segment pressure the tooltip shows. Uses flange P1/P2 when present. */
@@ -145,7 +148,7 @@ function gradient(loop: LoopResult, segment: SegmentRole): { tStart: number; tEn
       // Expansion outlet (4) → evaporator inlet (≈4). Flat flash state.
       return { tStart: t4, tEnd: t4 };
     case 'suction':
-      // Evaporator outlet (Te+SH) → compressor suction (1). Real gradient.
+      // Evaporator outlet (TevapOut) → compressor suction (1). Real gradient.
       return { tStart: evapOutletT(loop), tEnd: t1 };
   }
 }

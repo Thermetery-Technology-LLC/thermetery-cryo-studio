@@ -29,17 +29,29 @@ import { PORT_ANCHORS } from '../parts/ports';
 import { anchorWorldPose, edgePorts } from '../tubes/portPose';
 import { resolveRoute } from '../tubes/resolveRoute';
 import { leadOutFor } from '../tubes/tubeParams';
-import { defaultRouteWaypoints } from '../tubes/defaultRoute';
 import { buildRoute } from '../tubes/routeMath';
 import { gaugeById } from '../tubes/gauges';
 import { TubeMesh, type TubeMeshHandle } from '../tubes/TubeMesh';
 import type { RouteWriteback } from '../tubes/writeback';
+import { syncRoutesToEngine } from '../tubes/routeSync';
+import { deleteTubeEdge } from '../tubes/deleteTube';
 import { useLiveBinding } from '../bindings/useLiveBinding';
 import type { LoopTempRange, SegmentLive } from '../bindings/liveValues';
 
 // ---------------------------------------------------------------------------
 // Nearest-segment helper for double-click waypoint insertion
 // ---------------------------------------------------------------------------
+
+/**
+ * True when the event target is a form control (mirrors WorkshopView's guard):
+ * Delete/Backspace inside an Inspector field must edit text, not the scene.
+ */
+function isEditingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (el === null) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || el.isContentEditable;
+}
 
 /** Closest point on segment [a,b] to p, and the squared distance to it. */
 function closestOnSegment(p: Vector3, a: Vector3, b: Vector3): { point: Vector3; d2: number } {
@@ -180,26 +192,35 @@ function TubeEdge({
         route.waypoints.map((w, i) => {
           const pos = new Vector3(w[0], w[1], w[2]);
           const isActive = selectedWaypoint === i;
+          // Controlled pivot matrix. With autoTransform=false drei re-assigns
+          // `group.matrix = matrix` every frame, so the gizmo only follows a
+          // drag if onDrag mutates THIS Matrix4 in place (same rule PartGizmo
+          // documents with its matrixRef). A drag triggers no re-render (the
+          // sweep rebuild is imperative), so this instance stays live for the
+          // whole gesture and is re-derived from the committed route after
+          // onDragEnd's store write re-renders.
           const matrix = new Matrix4().setPosition(pos);
+          const handleSphere = (
+            <mesh
+              // Active: child of PivotControls at the gizmo origin, so it rides
+              // the controlled matrix during the drag. Idle: world position.
+              position={isActive ? undefined : pos}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectWaypoint(edge.id, i);
+              }}
+            >
+              <sphereGeometry args={[resolved.gauge.od * 1.6, 16, 12]} />
+              <meshStandardMaterial
+                color={isActive ? '#53d7f0' : '#f2b134'}
+                emissive={isActive ? '#53d7f0' : '#000000'}
+                emissiveIntensity={isActive ? 0.5 : 0}
+              />
+            </mesh>
+          );
           return (
             <group key={i}>
-              {/* Handle sphere: click selects the waypoint. */}
-              <mesh
-                position={pos}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectWaypoint(edge.id, i);
-                }}
-              >
-                <sphereGeometry args={[resolved.gauge.od * 1.6, 16, 12]} />
-                <meshStandardMaterial
-                  color={isActive ? '#53d7f0' : '#f2b134'}
-                  emissive={isActive ? '#53d7f0' : '#000000'}
-                  emissiveIntensity={isActive ? 0.5 : 0}
-                />
-              </mesh>
-
-              {isActive && (
+              {isActive ? (
                 <PivotControls
                   matrix={matrix}
                   autoTransform={false}
@@ -212,10 +233,13 @@ function TubeEdge({
                       (p) => new Vector3(p[0], p[1], p[2]),
                     );
                   }}
-                  onDrag={(_l, _dl, w) => {
+                  onDrag={(_l, _dl, w2) => {
                     if (!dragWaypoints.current) return;
-                    const t = new Vector3().setFromMatrixPosition(w);
+                    const t = new Vector3().setFromMatrixPosition(w2);
                     dragWaypoints.current[i] = t;
+                    // Keep the gizmo (and the handle sphere inside it) under
+                    // the pointer — see the controlled-matrix note above.
+                    matrix.setPosition(t);
                     rebuildFrom(dragWaypoints.current);
                   }}
                   onDragEnd={() => {
@@ -224,7 +248,11 @@ function TubeEdge({
                       dragWaypoints.current = null;
                     }
                   }}
-                />
+                >
+                  {handleSphere}
+                </PivotControls>
+              ) : (
+                handleSphere
               )}
             </group>
           );
@@ -330,44 +358,14 @@ export default function TubesLayer({ writeback }: TubesLayerProps) {
     [writeback],
   );
 
-  // Re-route autoRouted tubes when an endpoint part moves (§3.3). Runs whenever
-  // transforms change: for each auto route, regenerate the default dogleg and,
-  // if it differs, write it back to the store (which re-renders the tube) and
-  // schedule the engine writeback.
+  // Re-route tubes + refresh the engine numbers when an endpoint part moves
+  // (§3.3/§3.5, see routeSync.ts): auto routes regenerate their dogleg; manual
+  // routes keep their waypoints but re-terminate at the moved ports and write
+  // back too. Writes are skipped when the derived LineSpec already matches
+  // edge.data.line — the guard that breaks the schedule → setEdgeLine → new
+  // `edges` identity → re-run debounce loop.
   useEffect(() => {
-    for (const edge of edges) {
-      const route = routes[edge.id];
-      if (!route || !route.autoRouted) continue;
-      const ports = edgePorts(edge, nodeById, transforms);
-      if (!ports) continue;
-      const gauge = gaugeById(route.gaugeId) ?? gaugeById('3/8')!;
-      const wps = defaultRouteWaypoints({
-        start: ports.start,
-        end: ports.end,
-        minBendRadius: gauge.minBendRadius,
-        leadOut: leadOutFor(gauge.minBendRadius),
-      });
-      const changed =
-        wps.length !== route.waypoints.length ||
-        wps.some(
-          (w, i) =>
-            Math.abs(w[0] - route.waypoints[i][0]) > 1e-6 ||
-            Math.abs(w[1] - route.waypoints[i][1]) > 1e-6 ||
-            Math.abs(w[2] - route.waypoints[i][2]) > 1e-6,
-        );
-      if (changed) {
-        setRoute(edge.id, { ...route, waypoints: wps });
-      }
-      // Always refresh the engine numbers for auto routes on a move.
-      const geom = buildRoute({
-        start: ports.start,
-        end: ports.end,
-        waypoints: wps.map((w) => new Vector3(w[0], w[1], w[2])),
-        minBendRadius: gauge.minBendRadius,
-        leadOut: leadOutFor(gauge.minBendRadius),
-      });
-      writeback.schedule(edge.id, geom, gauge);
-    }
+    syncRoutesToEngine({ edges, routes, nodeById, transforms, setRoute, writeback });
   }, [transforms, edges, routes, nodeById, setRoute, writeback]);
 
   // --- connect gesture ---------------------------------------------------------
@@ -448,12 +446,21 @@ export default function TubesLayer({ writeback }: TubesLayerProps) {
     [setRoute, select, scheduleWriteback],
   );
 
-  // Delete removes the selected interior waypoint (§3.3).
+  // Delete removes the selected interior waypoint, or — with a whole tube
+  // selected — deletes the tube by deleting its edge (§3.3 "Deleting a tube =
+  // deleting the edge"). Never while a form field (Inspector input) has focus.
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
+      if (isEditingTarget(ev.target)) return;
       const sel = useWorkshopStore.getState().selected;
-      if (!sel || sel.kind !== 'waypoint' || sel.waypointIndex === undefined) return;
+      if (!sel) return;
+      if (sel.kind === 'tube') {
+        ev.preventDefault();
+        deleteTubeEdge(sel.id, writeback);
+        return;
+      }
+      if (sel.kind !== 'waypoint' || sel.waypointIndex === undefined) return;
       const route = useWorkshopStore.getState().routes[sel.id];
       if (!route) return;
       const wps = route.waypoints.filter((_, i) => i !== sel.waypointIndex);
@@ -463,7 +470,7 @@ export default function TubesLayer({ writeback }: TubesLayerProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [setRoute, select, scheduleWriteback]);
+  }, [setRoute, select, scheduleWriteback, writeback]);
 
   return (
     <group>

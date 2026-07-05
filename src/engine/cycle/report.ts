@@ -85,12 +85,15 @@ export function buildLoopResult(
     warnings,
   };
 
-  // lineDrops/P1/P2 present iff the spec had active lines (core.lineDrops is
-  // set exactly then), so v1 / zero-length-line results stay byte-identical.
+  // lineDrops/P1/P2/TevapOut present iff the spec had active lines
+  // (core.lineDrops is set exactly then), so v1 / zero-length-line results
+  // stay byte-identical. TevapOut lets the UI paint the real suction-line
+  // gradient TevapOut → T1 (Te + suctionSuperheat reconstructs T1, not this).
   if (core.lineDrops) {
     result.lineDrops = core.lineDrops;
     result.P1 = core.P1;
     result.P2 = core.P2;
+    result.TevapOut = core.TevapOut;
   }
 
   // Charge inventory — once, at the solved point, iff any line/volume given.

@@ -11,23 +11,39 @@
  */
 import { useState } from 'react';
 import { useAppStore } from '../../../store/appStore';
+import type { RouteWriteback } from '../tubes/writeback';
 import PhHud from './PhHud';
 import LiveReadouts from './LiveReadouts';
 import './hud.css';
 
-function RunButton() {
+interface RunButtonProps {
+  /** The view's debounced route→engine writeback, flushed before a solve. */
+  writeback?: RouteWriteback;
+}
+
+function RunButton({ writeback }: RunButtonProps) {
   const runCycle = useAppStore((s) => s.runCycle);
   const cycleRunning = useAppStore((s) => s.cycleRunning);
   const workerStatus = useAppStore((s) => s.workerStatus);
   // Mirrors TopBar.tsx's runDisabled exactly: not ready or already solving.
   const runDisabled = workerStatus !== 'ready' || cycleRunning;
 
+  const onRun = (): void => {
+    // Push any pending debounced route writes into the graph first so the
+    // compile sees the drawn geometry, then solve WITHOUT leaving the
+    // workshop: runCycle's default success path navigates to Results, which
+    // would unmount this HUD (and the live paint) the moment a result exists
+    // — the opposite of the M4 gate "run from workshop; HUD live".
+    writeback?.flush();
+    void runCycle({ stay: true });
+  };
+
   return (
     <button
       type="button"
       className="btn btn-primary btn-run ws-hud-run"
       disabled={runDisabled}
-      onClick={() => void runCycle()}
+      onClick={onRun}
       title={workerStatus !== 'ready' ? 'Engine is not ready' : 'Compile the graph and solve the cycle'}
     >
       {cycleRunning ? <span className="spinner" aria-hidden="true" /> : <span aria-hidden="true">▶</span>}
@@ -36,7 +52,12 @@ function RunButton() {
   );
 }
 
-export default function HudPanel() {
+export interface HudPanelProps {
+  /** Shared debounced route→engine writeback (owned by WorkshopView). */
+  writeback?: RouteWriteback;
+}
+
+export default function HudPanel({ writeback }: HudPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
   const result = useAppStore((s) => s.cycleResult);
   const stale = useAppStore((s) => s.cycleStale);
@@ -58,7 +79,7 @@ export default function HudPanel() {
           </span>
           <span className="ws-hud-title">Live physics</span>
         </button>
-        <RunButton />
+        <RunButton writeback={writeback} />
       </div>
 
       {!collapsed && (

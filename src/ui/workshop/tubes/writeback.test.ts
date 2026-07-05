@@ -124,6 +124,28 @@ describe('createRouteWriteback — setEdgeLine receives the derived numbers', ()
     expect(setEdgeLine).not.toHaveBeenCalled();
   });
 
+  it('flush-then-dispose (the unmount path) delivers every pending write exactly once', () => {
+    // Regression: WorkshopView's cleanup used to dispose() only, silently
+    // DROPPING any route commit made within the 300 ms debounce window before
+    // a view switch — the engine kept a stale LineSpec with no stale flag.
+    // Unmount must flush first; dispose afterwards is pure timer hygiene.
+    const setEdgeLine = vi.fn<SetEdgeLine>();
+    const wb = createRouteWriteback(setEdgeLine);
+    const geom = buildRoute(twoElbowRoute());
+
+    wb.schedule('edge-A', geom, GAUGE);
+    wb.schedule('edge-B', geom, GAUGE);
+
+    wb.flush();
+    wb.dispose();
+    expect(setEdgeLine).toHaveBeenCalledTimes(2);
+    expect(setEdgeLine.mock.calls.map((c) => c[0]).sort()).toEqual(['edge-A', 'edge-B']);
+
+    // Nothing left behind: a later flush writes nothing more.
+    wb.flush();
+    expect(setEdgeLine).toHaveBeenCalledTimes(2);
+  });
+
   it('fires through the real timer after the debounce window', () => {
     vi.useFakeTimers();
     try {

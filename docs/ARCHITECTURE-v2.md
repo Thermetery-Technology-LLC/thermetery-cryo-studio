@@ -304,7 +304,8 @@ export function buildRoute(input: RouteInput): RouteGeometry;
 Polyline = `[portA, portA + dirA·leadOut, ...waypoints, portB + dirB·leadOut, portB]`. At each interior
 vertex with turn angle θ: tangent setback `t = r·tan(θ/2)`; if `t` exceeds half of either adjacent
 segment, clamp `r` to the feasible max and record a **violation** (geometry stays valid, physics still
-gets a length, UI paints red). Exact circular `ArcCurve3` (center = vertex + bisector·r/sin(θ/2)) ⇒
+gets a length, UI paints red). Exact circular `ArcCurve3` (center = vertex + bisector·r/cos(θ/2),
+θ = turn/deflection angle — equivalently r/sin(interiorAngle/2); consistent with t = r·tan(θ/2)) ⇒
 analytic `developedLength`. `θ < 2°` ⇒ no bend. Sweep: `TubeGeometry(curve, ceil(length/od)·2 clamped
 [16,400], od/2, 12)`.
 

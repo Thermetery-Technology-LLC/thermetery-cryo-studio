@@ -6,8 +6,38 @@
  *    file's meshName as expectedMeshName (finding 6)
  *  - setGraph advances the addPart id counter (bonus A)
  *  - graph edits mark cycleResult stale; position changes do not (finding 2)
+ *  - setEdgeLine no-ops on a deep-equal LineSpec / missing edge (v2 —
+ *    debounce-loop breaker for the workshop's re-route effect)
+ *  - runCycle navigates to Results by default but stays put with
+ *    { stay: true } (v2 — workshop HUD Run, M4 gate)
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The engine worker cannot exist in node — mock the client for the runCycle
+// tests (everything else in this file never reaches it).
+vi.mock('../engine/worker/client', () => {
+  return {
+    getEngine: () => ({
+      ready: async () => [],
+      runCycle: async () => ({
+        ok: true,
+        loops: [],
+        netCapacity: 1000,
+        systemCOP: 3,
+        iterations: 3,
+        residual: 1e-9,
+        warnings: [],
+      }),
+      dome: async () => {
+        throw new Error('no dome in tests');
+      },
+      runPlate: async () => {
+        throw new Error('no plate in tests');
+      },
+    }),
+  };
+});
+
 import { useAppStore } from './appStore';
 import {
   defaultPartData,
@@ -220,6 +250,103 @@ describe('setGraph id-counter advance (bonus A)', () => {
     expect(added).toBeDefined();
     const m = /-(\d+)$/.exec(added?.id ?? '');
     expect(Number(m?.[1])).toBeGreaterThanOrEqual(9001);
+  });
+});
+
+describe('setEdgeLine — deep-equal no-op (v2 debounce-loop breaker)', () => {
+  const LINE = { length: 6, innerDiameter: 0.008, bendCount: 2, totalBendAngle: Math.PI };
+  const EDGE_ID = 'e1';
+
+  beforeEach(() => {
+    useAppStore.getState().setGraph(
+      [node('compressor', 'compressor-1'), node('condenser', 'condenser-1')],
+      [edge(EDGE_ID, 'compressor-1', 'condenser-1')],
+    );
+  });
+
+  it('a first write lands and marks the cycle stale', () => {
+    useAppStore.getState().setEdgeLine(EDGE_ID, { ...LINE });
+    const e = useAppStore.getState().edges.find((x) => x.id === EDGE_ID)!;
+    expect(e.data?.line).toEqual(LINE);
+    expect(useAppStore.getState().cycleStale).toBe(true);
+  });
+
+  it('re-writing a deep-equal spec changes neither the edges identity nor cycleStale', () => {
+    useAppStore.getState().setEdgeLine(EDGE_ID, { ...LINE });
+    useAppStore.setState({ cycleStale: false }); // as after a fresh solve
+    const identityBefore = useAppStore.getState().edges;
+
+    useAppStore.getState().setEdgeLine(EDGE_ID, { ...LINE }); // value-identical
+    expect(useAppStore.getState().edges).toBe(identityBefore);
+    expect(useAppStore.getState().cycleStale).toBe(false); // solve stays fresh
+  });
+
+  it('an actually-different spec still writes and re-flags stale', () => {
+    useAppStore.getState().setEdgeLine(EDGE_ID, { ...LINE });
+    useAppStore.setState({ cycleStale: false });
+    useAppStore.getState().setEdgeLine(EDGE_ID, { ...LINE, length: 2 });
+    const e = useAppStore.getState().edges.find((x) => x.id === EDGE_ID)!;
+    expect(e.data?.line?.length).toBe(2);
+    expect(useAppStore.getState().cycleStale).toBe(true);
+  });
+
+  it('clearing an absent line is a no-op; clearing a present one is not', () => {
+    const identityBefore = useAppStore.getState().edges;
+    useAppStore.getState().setEdgeLine(EDGE_ID, undefined);
+    expect(useAppStore.getState().edges).toBe(identityBefore);
+    expect(useAppStore.getState().cycleStale).toBe(false);
+
+    useAppStore.getState().setEdgeLine(EDGE_ID, { ...LINE });
+    useAppStore.setState({ cycleStale: false });
+    useAppStore.getState().setEdgeLine(EDGE_ID, undefined);
+    const e = useAppStore.getState().edges.find((x) => x.id === EDGE_ID)!;
+    expect(e.data?.line).toBeUndefined();
+    expect(useAppStore.getState().cycleStale).toBe(true);
+  });
+
+  it('a write for a missing edge (e.g. flushed after tube deletion) is a no-op', () => {
+    const identityBefore = useAppStore.getState().edges;
+    useAppStore.getState().setEdgeLine('gone', { ...LINE });
+    expect(useAppStore.getState().edges).toBe(identityBefore);
+    expect(useAppStore.getState().cycleStale).toBe(false);
+  });
+});
+
+describe('runCycle view navigation (v2 workshop HUD Run)', () => {
+  /** A minimal valid single loop: comp → cond → txv → evap → comp. */
+  function seedLoop(): void {
+    useAppStore.getState().setGraph(
+      [
+        node('compressor', 'compressor-1'),
+        node('condenser', 'condenser-1'),
+        node('txv', 'txv-1'),
+        node('evaporator', 'evaporator-1'),
+      ],
+      [
+        edge('e1', 'compressor-1', 'condenser-1'),
+        edge('e2', 'condenser-1', 'txv-1'),
+        edge('e3', 'txv-1', 'evaporator-1'),
+        edge('e4', 'evaporator-1', 'compressor-1'),
+      ],
+    );
+  }
+
+  it('navigates to Results by default (TopBar behavior unchanged)', async () => {
+    seedLoop();
+    useAppStore.setState({ view: 'builder' });
+    await useAppStore.getState().runCycle();
+    expect(useAppStore.getState().compileErrors).toEqual([]);
+    expect(useAppStore.getState().cycleResult?.ok).toBe(true);
+    expect(useAppStore.getState().view).toBe('results');
+  });
+
+  it('stays in the workshop with { stay: true } (HUD stays mounted)', async () => {
+    seedLoop();
+    useAppStore.setState({ view: 'workshop' });
+    await useAppStore.getState().runCycle({ stay: true });
+    expect(useAppStore.getState().cycleResult?.ok).toBe(true);
+    expect(useAppStore.getState().view).toBe('workshop');
+    expect(useAppStore.getState().cycleStale).toBe(false);
   });
 });
 

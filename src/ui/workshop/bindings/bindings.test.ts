@@ -8,7 +8,7 @@
  *     compressor node id). Invalid/incomplete graphs classify to nothing.
  *   - liveValues.ts `liveEdgeValues`: segment → state-point value mapping
  *     (discharge '2', liquid '3', twoPhase '4', suction '1'), the suction
- *     gradient (Te+SH → T1), pressure (flange P1/P2), mass flow, line drops,
+ *     gradient (TevapOut → T1), pressure (flange P1/P2), mass flow, line drops,
  *     per-loop temperature range, and stale pass-through.
  *   - liveValues.ts `partTint`: condenser '2'→'3', evaporator '4'→'1'.
  */
@@ -102,6 +102,7 @@ interface LoopOverrides {
   T2?: number;
   T3?: number;
   T4?: number;
+  TevapOut?: number;
   massFlow?: number;
   P1?: number;
   P2?: number;
@@ -138,6 +139,7 @@ function mockLoop(o: LoopOverrides = {}): LoopResult {
   };
   if (o.P1 !== undefined) loop.P1 = o.P1;
   if (o.P2 !== undefined) loop.P2 = o.P2;
+  if (o.TevapOut !== undefined) loop.TevapOut = o.TevapOut;
   if (o.withLineDrops) {
     loop.lineDrops = { suction: 1000, discharge: 2000, liquid: 500, twoPhase: 300 };
   }
@@ -276,12 +278,34 @@ describe('liveEdgeValues', () => {
     expect(segments[ids.suction].tPoint).toBe(270); // '1'
   });
 
-  it('paints the suction line as a gradient Te+SH → T1', () => {
-    const loop = mockLoop({ Te: 260, suctionSuperheat: 8, T1: 275 });
+  it('paints the suction line as a gradient TevapOut → T1', () => {
+    // Real engine contract: suctionSuperheat = T1 − Te (flange superheat), so
+    // Te + suctionSuperheat is algebraically T1 — the true evaporator outlet
+    // must come from LoopResult.TevapOut. Here a 4 K suction heat gain
+    // separates them: TevapOut = 259, T1 = 263.
+    const loop = mockLoop({ Te: 251, T1: 263, suctionSuperheat: 263 - 251, TevapOut: 259 });
     const { segments } = liveEdgeValues(mockResult([loop]), edgeSegments, false);
     const suc = segments[ids.suction];
-    expect(suc.tStart).toBe(268); // Te + SH = 260 + 8
-    expect(suc.tEnd).toBe(275); // state 1
+    expect(suc.tStart).toBe(259); // TevapOut (real evaporator outlet)
+    expect(suc.tEnd).toBe(263); // state 1 (after the suction heat gain)
+    expect(suc.tEnd - suc.tStart).toBeGreaterThan(3); // a real painted span
+  });
+
+  it('regression: never reconstructs the outlet as Te + suctionSuperheat (≡ T1)', () => {
+    // A LoopResult that honors the report.ts invariant (SH = T1 − Te) but has
+    // no TevapOut (v1 / no-lines solve): the outlet genuinely IS state 1, so
+    // the gradient is flat at T1 — NOT at Te + SH interpreted as an outlet.
+    const flat = mockLoop({ Te: 251, T1: 263, suctionSuperheat: 12 });
+    const flatSeg = liveEdgeValues(mockResult([flat]), edgeSegments, false).segments[ids.suction];
+    expect(flatSeg.tStart).toBe(263);
+    expect(flatSeg.tEnd).toBe(263);
+
+    // With lines active the engine exports TevapOut; the same invariant-true
+    // loop must now paint the TevapOut → T1 span instead of collapsing to T1.
+    const gained = mockLoop({ Te: 251, T1: 263, suctionSuperheat: 12, TevapOut: 259 });
+    const seg = liveEdgeValues(mockResult([gained]), edgeSegments, false).segments[ids.suction];
+    expect(seg.tStart).not.toBe(seg.tEnd);
+    expect(seg.tStart).toBe(259);
   });
 
   it('paints discharge/liquid/twoPhase as flat gradients at their state', () => {
@@ -327,8 +351,14 @@ describe('liveEdgeValues', () => {
   it('computes a per-loop temperature range spanning all state points', () => {
     const loop = mockLoop({ Te: 260, suctionSuperheat: 7, T1: 270, T2: 360, T3: 310, T4: 258 });
     const { ranges } = liveEdgeValues(mockResult([loop]), edgeSegments, false);
-    // min over {T1,T2,T3,T4, Te+SH=267} = T4 258; max = T2 360
+    // min over {T1,T2,T3,T4, evap outlet (= T1 without TevapOut)} = T4 258; max = T2 360
     expect(ranges['compressor-1']).toEqual({ tMin: 258, tMax: 360 });
+  });
+
+  it('includes TevapOut in the per-loop range when it extends the span', () => {
+    const loop = mockLoop({ T1: 270, T2: 360, T3: 310, T4: 258, TevapOut: 255 });
+    const { ranges } = liveEdgeValues(mockResult([loop]), edgeSegments, false);
+    expect(ranges['compressor-1']).toEqual({ tMin: 255, tMax: 360 });
   });
 
   it('passes cycleStale straight through', () => {

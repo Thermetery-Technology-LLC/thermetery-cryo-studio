@@ -2,7 +2,7 @@
  * Stylized air-cooled condenser: a finned slab — a shallow core box with a
  * stack of thin plate fins running through it.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { PartVisualProps } from '../registry';
 import { makePartMaterial, applySelection, applyTint, cssColor } from '../../materials';
 
@@ -21,6 +21,17 @@ export function CondenserMesh({ selected, tint, tintMin, tintMax, stale }: PartV
   const finMat = useMemo(
     () => makePartMaterial({ color: cssColor('--muted', '#7e93a9'), metalness: 0.7, roughness: 0.3 }),
     [],
+  );
+
+  // Dispose the factory materials on unmount: R3F auto-disposes only objects
+  // it instantiated from JSX, never externally created `material=` props —
+  // the same rule TubeMesh handles with its explicit cleanup effect.
+  useEffect(
+    () => () => {
+      coreMat.dispose();
+      finMat.dispose();
+    },
+    [coreMat, finMat],
   );
 
   applyTint(coreMat, base, { tint, tintMin, tintMax, stale });

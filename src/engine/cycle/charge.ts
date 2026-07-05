@@ -197,9 +197,36 @@ export function computeCharge(
   // ---- Liquid line -------------------------------------------------------
   // Subcooled/saturated liquid at the mid-line pressure (Pc − ΔP_liq/2) and the
   // condenser-outlet temperature T3.
+  //
+  // PHASE GUARD: when the mid-line saturation-temperature shift exceeds the
+  // subcooling (long line / low subcool — exactly the LIQUID_LINE_FLASH
+  // regime), T3 sits ABOVE Tsat(Pmid) and a bare (P,T) flash returns the
+  // superheated-VAPOR root, silently under-counting the largest inventory
+  // item ~20×. Decide the phase from enthalpy instead: h3 ≤ hLiq(Pmid) ⇒
+  // genuinely subcooled, the PT flash is safe; otherwise the line contents
+  // have begun to flash ⇒ Zivi slip-corrected mean density at the local
+  // quality (liquid holdup still dominates a barely-flashed line, so the
+  // mean stays liquid-dominated and continuous across the threshold).
   if (lines?.liquid && lines.liquid.length > 0) {
     const Pmid = state.Pc - 0.5 * state.dpLiquid;
-    const rho = props.props('D', 'P', Pmid, 'T', state.T3, fluid);
+    const hLiqMid = props.props('H', 'P', Pmid, 'Q', 0, fluid);
+    const rhoFmid = props.props('D', 'P', Pmid, 'Q', 0, fluid);
+    let rho: number;
+    if (state.h3 > hLiqMid) {
+      const rhoGmid = props.props('D', 'P', Pmid, 'Q', 1, fluid);
+      const xMid = qualityAt(props, fluid, Pmid, state.h3, 'liquid');
+      rho = ziviMeanDensity(xMid, rhoGmid, rhoFmid);
+    } else {
+      try {
+        rho = props.props('D', 'P', Pmid, 'T', state.T3, fluid);
+      } catch (e) {
+        if (!(e instanceof PropsError)) throw e;
+        rho = rhoFmid; // PT flash rejected at the exact saturation boundary
+      }
+      // Belt-and-braces: a (sub)cooled liquid can never be less dense than
+      // sat liquid at Pmid — clamp kills any residual vapor-root escape.
+      if (rho < rhoFmid) rho = rhoFmid;
+    }
     push('liquidLine', lineVolume(lines.liquid.innerDiameter, lines.liquid.length), rho);
   }
 

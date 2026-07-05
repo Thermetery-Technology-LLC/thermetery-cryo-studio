@@ -3,7 +3,7 @@
  * grooves cut into the top face (represented as thin inset strips, cheap and
  * robust rather than boolean-cut geometry).
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { PartVisualProps } from '../registry';
 import { makePartMaterial, applySelection, applyTint } from '../../materials';
 
@@ -27,6 +27,17 @@ export function ColdPlateMesh({ selected, tint, tintMin, tintMax, stale }: PartV
   const grooveMat = useMemo(
     () => makePartMaterial({ color: COPPER_DARK, metalness: 0.7, roughness: 0.5 }),
     [],
+  );
+
+  // Dispose the factory materials on unmount: R3F auto-disposes only objects
+  // it instantiated from JSX, never externally created `material=` props —
+  // the same rule TubeMesh handles with its explicit cleanup effect.
+  useEffect(
+    () => () => {
+      bodyMat.dispose();
+      grooveMat.dispose();
+    },
+    [bodyMat, grooveMat],
   );
 
   applyTint(bodyMat, COPPER, { tint, tintMin, tintMax, stale });

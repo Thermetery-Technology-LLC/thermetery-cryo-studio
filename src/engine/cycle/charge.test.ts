@@ -172,6 +172,58 @@ describe('computeCharge — liquid line', () => {
   });
 });
 
+describe('computeCharge — liquid-line phase guard (long line / low subcool)', () => {
+  // PLAN-v2 §1.5 scenario: R134a, 15 m × 4 mm liquid line, 0.2 K subcool,
+  // ΔP_liq ≈ 40.2 kPa. The mid-line saturation shift exceeds the subcooling,
+  // so T3 > Tsat(Pc − ΔP/2) and an UNGUARDED (P,T) flash lands on the
+  // superheated-vapor root (~50 kg/m³ instead of ~1145 — a ~23× mass
+  // under-count on the largest single inventory item).
+  function lowSubcoolState(dpLiquid: number): ChargeStateInputs {
+    const TbubC = props.TbubbleAtP(FLUID, baseState.Pc);
+    const T3 = TbubC - 0.2;
+    const h3 = props.props('H', 'P', baseState.Pc, 'T', T3, FLUID);
+    return { ...baseState, T3, h3, h4: h3, dpLiquid };
+  }
+
+  it('keeps a liquid-dominated density when Tsat(Pmid) shifts below T3', () => {
+    const st = lowSubcoolState(40.2e3);
+    const spec = baseSpec();
+    spec.lines = { liquid: line(15, 0.004) };
+
+    const res = computeCharge(props, FLUID, spec, st);
+    const item = res.items.find((i) => i.segment === 'liquidLine')!;
+    expect(item).toBeDefined();
+
+    const Pmid = st.Pc - 0.5 * st.dpLiquid;
+    const rhoF = props.props('D', 'P', Pmid, 'Q', 0, FLUID);
+    const rhoG = props.props('D', 'P', Pmid, 'Q', 1, FLUID);
+    // Sanity: this really is the flip regime (T3 above Tsat at mid-line).
+    expect(st.T3).toBeGreaterThan(props.TdewAtP(FLUID, Pmid));
+    // Not the superheated-vapor root…
+    expect(item.meanDensity).toBeGreaterThan(10 * rhoG);
+    // …but a liquid-dominated two-phase mean for a barely-flashed line.
+    expect(item.meanDensity).toBeGreaterThan(0.8 * rhoF);
+    expect(item.meanDensity).toBeLessThanOrEqual(rhoF);
+  });
+
+  it('is continuous in ΔP_liq across the flip threshold (no ~20× cliff)', () => {
+    const spec = baseSpec();
+    spec.lines = { liquid: line(15, 0.004) };
+    const densityAt = (dp: number): number => {
+      const res = computeCharge(props, FLUID, spec, lowSubcoolState(dp));
+      return res.items.find((i) => i.segment === 'liquidLine')!.meanDensity;
+    };
+    // Sweep across the threshold (~11 kPa at 0.2 K subcool for R134a).
+    const dps = [0, 5e3, 10e3, 12e3, 15e3, 20e3, 30e3, 40e3];
+    const rhos = dps.map(densityAt);
+    for (let i = 1; i < rhos.length; i++) {
+      const ratio = rhos[i - 1] / rhos[i];
+      expect(ratio).toBeGreaterThan(1 / 1.1);
+      expect(ratio).toBeLessThan(1.1);
+    }
+  });
+});
+
 describe('computeCharge — two-phase line ordering', () => {
   it('Zivi mass > homogeneous mass > all-vapor mass', () => {
     const spec = baseSpec();

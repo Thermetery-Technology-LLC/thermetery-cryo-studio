@@ -4,7 +4,7 @@
  * side, "cold"), joined by a small coupling band. Port anchors in ports.ts
  * place hot-in/out on the lower core and cold-in/out on the upper core.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { PartVisualProps } from '../registry';
 import { makePartMaterial, applySelection, cssColor } from '../../materials';
 
@@ -26,6 +26,18 @@ export function CascadeHxMesh({ selected }: PartVisualProps) {
   const bandMat = useMemo(
     () => makePartMaterial({ color: cssColor('--border', '#24344a'), metalness: 0.6, roughness: 0.4 }),
     [],
+  );
+
+  // Dispose the factory materials on unmount: R3F auto-disposes only objects
+  // it instantiated from JSX, never externally created `material=` props —
+  // the same rule TubeMesh handles with its explicit cleanup effect.
+  useEffect(
+    () => () => {
+      hotMat.dispose();
+      coldMat.dispose();
+      bandMat.dispose();
+    },
+    [hotMat, coldMat, bandMat],
   );
 
   applySelection(hotMat, selected);

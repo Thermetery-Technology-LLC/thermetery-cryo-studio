@@ -198,3 +198,11 @@
   color: var(--muted);
   margin: 0;
 }
+
+/* Deleting a tube = deleting the edge (PLAN-v2 §3.3). */
+.ws-tube-delete {
+  margin-top: 12px;
+  align-self: flex-start;
+  color: var(--danger, #e5484d);
+  border-color: var(--danger, #e5484d);
+}

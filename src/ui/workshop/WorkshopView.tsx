@@ -75,15 +75,24 @@ export default function WorkshopView() {
   );
 
   // One debounced route→engine writeback for the whole view (tube layer +
-  // inspector share it), bound to the stable setEdgeLine action; disposed on
-  // unmount. Install the accelerated-raycast patch once for tube picking.
+  // inspector + HUD share it), bound to the stable setEdgeLine action.
+  // Install the accelerated-raycast patch once for tube picking.
   const writeback = useMemo(
     () => createRouteWriteback(useAppStore.getState().setEdgeLine),
     [],
   );
   useEffect(() => {
     installAcceleratedRaycast();
-    return () => writeback.dispose();
+    return () => {
+      // FLUSH (never drop) pending debounced writes on unmount: a route
+      // commit inside the 300 ms window must still reach edge.data.line, or
+      // the engine keeps a stale LineSpec with no stale flag while the stored
+      // route (and the serialized design) carry the new geometry. setEdgeLine
+      // no-ops for edges deleted in the meantime. dispose() afterwards is
+      // pure timer hygiene — flush already drained the queue.
+      writeback.flush();
+      writeback.dispose();
+    };
   }, [writeback]);
 
   // Dock switches between the part Inspector and the TubeInspector by the
@@ -159,7 +168,7 @@ export default function WorkshopView() {
             <TubesLayer writeback={writeback} />
           </Suspense>
         </Canvas>
-        <HudPanel />
+        <HudPanel writeback={writeback} />
       </div>
 
       <div className="workshop-dock" aria-label="Inspector">

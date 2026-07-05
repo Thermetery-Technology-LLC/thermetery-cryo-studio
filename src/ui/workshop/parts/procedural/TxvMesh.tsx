@@ -2,7 +2,7 @@
  * Stylized thermostatic expansion valve: a small inline valve body (box) with
  * a hex-ish bonnet nub and a thin capillary/sensing-bulb line stub on top.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { PartVisualProps } from '../registry';
 import { makePartMaterial, applySelection, applyTint, cssColor } from '../../materials';
 
@@ -21,6 +21,17 @@ export function TxvMesh({ selected, tint, tintMin, tintMax, stale }: PartVisualP
   const lineMat = useMemo(
     () => makePartMaterial({ color: cssColor('--border', '#24344a'), metalness: 0.5, roughness: 0.5 }),
     [],
+  );
+
+  // Dispose the factory materials on unmount: R3F auto-disposes only objects
+  // it instantiated from JSX, never externally created `material=` props —
+  // the same rule TubeMesh handles with its explicit cleanup effect.
+  useEffect(
+    () => () => {
+      bodyMat.dispose();
+      lineMat.dispose();
+    },
+    [bodyMat, lineMat],
   );
 
   applyTint(bodyMat, base, { tint, tintMin, tintMax, stale });

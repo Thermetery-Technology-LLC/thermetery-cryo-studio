@@ -24,25 +24,35 @@
  * and the exact names vite.config.ts assigns via manualChunks:
  *   - workshop chunk:  WorkshopView-*.js   (the lazy-loaded view module)
  *   - shared three:    three-*.js
+ *   - lazy WebGPU:     three-webgpu-*.js   (renderer-flag dynamic import)
  *   - shared r3f:      r3f-*.js
  *
- * WorkshopView is not wired into ViewHost yet in this tree (that's a
- * separate, shell-agent task per PLAN-v2 §2.1/M2) — no WorkshopView-*.js
- * chunk is emitted until it lands. When absent, this script prints the size
- * table and WARNS (does not fail): there is nothing to budget-check yet, and
- * failing the build for another module's not-yet-landed wiring would be
- * wrong. Once WorkshopView is lazy-imported, its chunk appears automatically
- * and the assertion becomes live.
+ * WorkshopView is lazy-imported by ViewHost, so a WorkshopView-*.js chunk is
+ * expected; when absent this script prints the size table and WARNS (does
+ * not fail) so a tree mid-refactor can still build.
+ *
+ * WEBGPU SPLIT REGRESSION GATE: the eager shared three chunk must NOT
+ * contain the three/webgpu build. renderer.ts pulls `three/webgpu` via a
+ * dynamic import behind the workshopRenderer flag (default 'webgl'), and
+ * vite.config.ts's manualChunks routes it to its own `three-webgpu` chunk —
+ * if a manualChunks regression folds it back into `three`, every
+ * workshop/platelab user re-downloads the whole WebGPU backend + TSL node
+ * system with the flag off. We detect it by scanning the three chunk for
+ * WebGPU backend markers.
  */
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const ASSETS_DIR = join(process.cwd(), 'dist', 'assets');
 const WORKSHOP_BUDGET_BYTES = 350 * 1024; // 350 kB per PLAN-v2 §2.7
 
+const THREE_WEBGPU_RE = /^three-webgpu-/i;
 const SHARED_THREE_RE = /^three-/i;
 const SHARED_R3F_RE = /^r3f-/i;
 const WORKSHOP_RE = /^WorkshopView-/;
+
+/** Strings that only appear in the three/webgpu build, never in core three. */
+const WEBGPU_MARKERS = ['WGSLNodeBuilder', 'WebGPUBackend'];
 
 function fmtKB(bytes) {
   return `${(bytes / 1024).toFixed(2)} kB`;
@@ -50,6 +60,7 @@ function fmtKB(bytes) {
 
 function classify(name) {
   if (WORKSHOP_RE.test(name)) return 'workshop';
+  if (THREE_WEBGPU_RE.test(name)) return 'three-webgpu (lazy)';
   if (SHARED_THREE_RE.test(name)) return 'three (shared)';
   if (SHARED_R3F_RE.test(name)) return 'r3f (shared)';
   return 'other';
@@ -96,12 +107,31 @@ async function main() {
   console.log(`${'TOTAL'.padEnd(nameWidth)}  ${fmtKB(total).padStart(12)}`);
   console.log('');
 
+  // --- WebGPU split gate: the eager three chunk must stay WebGPU-free. -----
+  const threeChunks = rows.filter((r) => r.group === 'three (shared)');
+  for (const r of threeChunks) {
+    const code = await readFile(join(ASSETS_DIR, r.name), 'utf8');
+    const hit = WEBGPU_MARKERS.find((m) => code.includes(m));
+    if (hit) {
+      console.error(
+        `check-bundle: FAIL — shared three chunk ${r.name} contains '${hit}' ` +
+          '(the three/webgpu build leaked into the eager chunk; it must stay in ' +
+          "its own lazily-imported 'three-webgpu' chunk — see vite.config.ts " +
+          'manualChunks).',
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (threeChunks.length > 0) {
+    console.log('check-bundle: OK — shared three chunk is WebGPU-free (lazy split holds).');
+  }
+
   const workshopChunks = rows.filter((r) => r.group === 'workshop');
   if (workshopChunks.length === 0) {
     console.warn(
-      'check-bundle: WARN — no WorkshopView-*.js chunk found (WorkshopView is not yet ' +
-        'wired into ViewHost/lazy-loaded in this tree). Skipping the workshop budget ' +
-        'assertion; nothing to check yet.',
+      'check-bundle: WARN — no WorkshopView-*.js chunk found (is the ViewHost ' +
+        'lazy import missing?). Skipping the workshop budget assertion.',
     );
     return;
   }

@@ -75,7 +75,11 @@ export interface AppStore {
   /**
    * Set (or clear, with undefined) the routed-line spec on an edge (v2 —
    * written back by the 3D tube router or a manual line editor). Marks the
-   * cycle result stale.
+   * cycle result stale. No-ops (no new edges identity, no stale re-flag) when
+   * the edge is missing (e.g. a flushed write for a deleted tube) or the spec
+   * is deep-equal to the current one — a redundant write must not re-flag a
+   * fresh solve or feed the workshop's re-route effect a fresh `edges`
+   * identity (debounce-loop hazard).
    */
   setEdgeLine: (edgeId: string, line: LineSpec | undefined) => void;
   updateNodeData: (id: string, patch: Partial<PartData>) => void;
@@ -95,7 +99,13 @@ export interface AppStore {
   cycleRunning: boolean;
   compileErrors: string[];
   domes: Record<string, SaturationDome>;
-  runCycle: () => Promise<void>;
+  /**
+   * Compile the graph and solve the cycle. By default a successful solve
+   * navigates to the Results view; pass `{ stay: true }` to keep the current
+   * view (the workshop HUD's Run — PLAN-v2 §2.6/M4 "run from workshop" —
+   * must not unmount the workshop the moment the result exists).
+   */
+  runCycle: (opts?: { stay?: boolean }) => Promise<void>;
 
   // --- plate lab ---
   plate: PlateLabState;
@@ -303,9 +313,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
     set({ nodes: [...get().nodes, node], selectedNodeId: id, cycleStale: true });
   },
-  setEdgeLine: (edgeId, line) =>
+  setEdgeLine: (edgeId, line) => {
+    const edges = get().edges;
+    const edge = edges.find((e) => e.id === edgeId);
+    if (!edge) return; // e.g. a flushed write for a just-deleted tube
+    const current = edge.data?.line;
+    const unchanged =
+      line === undefined
+        ? current === undefined
+        : current !== undefined &&
+          current.length === line.length &&
+          current.innerDiameter === line.innerDiameter &&
+          current.bendCount === line.bendCount &&
+          current.totalBendAngle === line.totalBendAngle &&
+          current.heatGain === line.heatGain;
+    if (unchanged) return;
     set({
-      edges: get().edges.map((e) => {
+      edges: edges.map((e) => {
         if (e.id !== edgeId) return e;
         const data = { ...(e.data ?? {}) };
         if (line !== undefined) data.line = line;
@@ -313,7 +337,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         return { ...e, data };
       }),
       cycleStale: true,
-    }),
+    });
+  },
   updateNodeData: (id, patch) =>
     set({
       nodes: get().nodes.map((n) =>
@@ -352,7 +377,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   cycleRunning: false,
   compileErrors: [],
   domes: {},
-  runCycle: async () => {
+  runCycle: async (opts) => {
     const { nodes, edges } = get();
     const { spec, errors } = compileGraph(nodes, edges);
     set({ compileErrors: errors });
@@ -371,7 +396,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
           }
         }
       }
-      set({ cycleResult: result, domes, view: 'results', cycleStale: false });
+      set({
+        cycleResult: result,
+        domes,
+        cycleStale: false,
+        ...(opts?.stay ? {} : { view: 'results' }),
+      });
     } catch (err) {
       set({
         cycleResult: {
