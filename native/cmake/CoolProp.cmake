@@ -50,6 +50,33 @@ foreach(_ext Eigen msgpack-c fmtlib rapidjson IF97 REFPROP-headers)
   endif()
 endforeach()
 
+# --- apply any committed patches (idempotent; guarded by a stamp) ---
+# Applied FIRST -- before header generation and the source glob -- so a patch may fix a source,
+# the generator, or fluid data. The escape hatch for cross-compiler breaks (D-N1 / the N0.2
+# timebox); currently empty (CoolProp v6.6.0 builds clean under GCC 16 with no patches).
+set(_patch_dir "${CMAKE_SOURCE_DIR}/third_party/patches")
+if(EXISTS "${_patch_dir}")
+  file(GLOB _patches "${_patch_dir}/*.patch")
+  find_program(GIT_EXECUTABLE git)
+  foreach(_p ${_patches})
+    get_filename_component(_pn "${_p}" NAME)
+    set(_stamp "${CMAKE_BINARY_DIR}/coolprop-patch-${_pn}.applied")
+    if(NOT EXISTS "${_stamp}" AND GIT_EXECUTABLE)
+      execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --whitespace=nowarn "${_p}"
+        WORKING_DIRECTORY "${COOLPROP_ROOT}"
+        RESULT_VARIABLE _pr OUTPUT_VARIABLE _po ERROR_VARIABLE _pe)
+      if(_pr EQUAL 0)
+        file(WRITE "${_stamp}" "applied")
+        message(STATUS "cryo: applied CoolProp patch ${_pn}")
+      else()
+        # A patch that is already applied (re-configure) is not fatal.
+        message(STATUS "cryo: CoolProp patch ${_pn} not applied (may already be present): ${_pe}")
+      endif()
+    endif()
+  endforeach()
+endif()
+
 # --- generated headers: run dev/generate_headers.py (embeds fluid JSON as C++ headers) ---
 # We drive it at configure time (execute_process) so the headers exist before the coolprop
 # target's compile, and also register a custom target so a re-generate is available. The
@@ -88,30 +115,6 @@ if(NOT EXISTS "${_cp_gen_sentinel}" OR NOT EXISTS "${_cp_gen_gitrev}")
     message(FATAL_ERROR "CoolProp generate_headers.py ran but did not produce the expected headers "
                         "(all_fluids_JSON.h / gitrevision.h).")
   endif()
-endif()
-
-# --- apply any committed patches (idempotent; guarded by a stamp) ---
-set(_patch_dir "${CMAKE_SOURCE_DIR}/third_party/patches")
-if(EXISTS "${_patch_dir}")
-  file(GLOB _patches "${_patch_dir}/*.patch")
-  find_program(GIT_EXECUTABLE git)
-  foreach(_p ${_patches})
-    get_filename_component(_pn "${_p}" NAME)
-    set(_stamp "${CMAKE_BINARY_DIR}/coolprop-patch-${_pn}.applied")
-    if(NOT EXISTS "${_stamp}" AND GIT_EXECUTABLE)
-      execute_process(
-        COMMAND "${GIT_EXECUTABLE}" apply --whitespace=nowarn "${_p}"
-        WORKING_DIRECTORY "${COOLPROP_ROOT}"
-        RESULT_VARIABLE _pr OUTPUT_VARIABLE _po ERROR_VARIABLE _pe)
-      if(_pr EQUAL 0)
-        file(WRITE "${_stamp}" "applied")
-        message(STATUS "cryo: applied CoolProp patch ${_pn}")
-      else()
-        # A patch that is already applied (re-configure) is not fatal.
-        message(STATUS "cryo: CoolProp patch ${_pn} not applied (may already be present): ${_pe}")
-      endif()
-    endif()
-  endforeach()
 endif()
 
 # --- source set: mirror the upstream COOLPROP_STATIC_LIBRARY glob ---
