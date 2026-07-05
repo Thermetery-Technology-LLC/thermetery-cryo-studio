@@ -4,7 +4,13 @@
  */
 import type { LineSpec, LoopResult, LoopSpec, SimWarning, SystemResult } from '../types';
 import { PropsError, type PropsAPI } from '../props/api';
-import { buildStatePoints, type CycleCore } from './loopModel';
+import {
+  buildStatePoints,
+  LIQUID_MU_FALLBACK,
+  SUCTION_P1_FLOOR,
+  VAPOR_MU_FALLBACK,
+  type CycleCore,
+} from './loopModel';
 import { compressorFlow } from './compressor';
 import { marchLine } from './lineSegments';
 import { computeCharge, type SegmentMarches } from './charge';
@@ -15,13 +21,9 @@ import type { SolveOutcome } from './solverUtils';
 // ---------------------------------------------------------------------------
 // Distributed-line profile/charge decoration (M11.3) — decoration-time ONLY.
 // Runs marchLine ONCE per segmented role at the CONVERGED state, mirroring the
-// exact inlet constructions the loopModel.ts splice sites use in pass 2. These
-// constants MIRROR loopModel.ts's private consts (kept in sync by S2's
-// byte-identity coverage; loopModel is [O]-frozen so they can't be exported).
+// exact inlet constructions the loopModel.ts splice sites use in pass 2, with
+// the same residual-path constants imported from loopModel.
 // ---------------------------------------------------------------------------
-const SUCTION_P1_FLOOR = 0.6;
-const VAPOR_MU_FALLBACK = 12e-6;
-const LIQUID_MU_FALLBACK = 200e-6;
 
 /** A line participates only when it has developed length (LineSpec contract). */
 function activeLine(line: LineSpec | undefined): LineSpec | undefined {

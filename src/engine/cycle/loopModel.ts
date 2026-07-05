@@ -33,15 +33,16 @@ import { clamp } from './solverUtils';
  * keeps CoolProp from throwing mid-Newton; SUCTION_DP_EXCESSIVE fires (at
  * decoration) long before the floor is reached.
  */
-const SUCTION_P1_FLOOR = 0.6;
+export const SUCTION_P1_FLOOR = 0.6;
 
 /**
  * Representative fallback viscosities for refrigerants whose EOS lacks
  * transport data (some blends), Pa·s. Used with a LINE_VISCOSITY_FALLBACK
- * info warning — never NaN propagation.
+ * info warning — never NaN propagation. Exported (with SUCTION_P1_FLOOR)
+ * so report.ts's decoration march reuses the exact residual-path values.
  */
-const VAPOR_MU_FALLBACK = 12e-6;
-const LIQUID_MU_FALLBACK = 200e-6;
+export const VAPOR_MU_FALLBACK = 12e-6;
+export const LIQUID_MU_FALLBACK = 200e-6;
 
 export interface CycleCore {
   Pe: number;
