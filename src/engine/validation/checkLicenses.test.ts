@@ -130,11 +130,11 @@ describe('check-licenses.mjs — npm half', () => {
     });
     // Deliberately NO node_modules/good-mit-dep/package.json on disk.
 
-    const { status, stdout } = runGate(root);
+    const { status, stdout, stderr } = runGate(root);
 
-    expect(stdout).toContain('node_modules is missing or unreadable');
-    expect(stdout).toContain('GATE FAILED');
     expect(status).toBe(1);
+    expect(stdout + stderr).toContain('node_modules is missing or unreadable');
+    expect(stdout + stderr).toContain('GATE FAILED');
   });
 
   it('exits 1 when a production dependency has a denied (GPL) license', () => {
