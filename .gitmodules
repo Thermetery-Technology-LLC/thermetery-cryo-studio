@@ -1,0 +1,4 @@
+[submodule "native/third_party/CoolProp"]
+	path = native/third_party/CoolProp
+	url = https://github.com/CoolProp/CoolProp.git
+	branch = v6.6.0

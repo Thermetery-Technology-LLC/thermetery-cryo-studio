@@ -103,3 +103,98 @@ jobs:
 
       - name: Workshop bundle budget
         run: npm run check:bundle
+
+  # ============================================================================
+  # Native (Track C) — two Windows build+ctest jobs (D-N2). Both compile ALL
+  # targets incl. Vulkan code (volk needs no SDK / import lib) and run
+  # `ctest -LE gpu` (GPU-labeled tests are compiled but executed only locally).
+  #
+  # UNTESTED-IN-CI as of N0.2: these jobs are wired per D-N2 but have never run on
+  # a real Actions runner (no MSVC / no runner available on the dev box). Expect a
+  # first-run iteration.
+  # ============================================================================
+
+  native-msvc:
+    name: native-msvc (portability gate)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up Python (CoolProp header generation)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache CoolProp build
+        uses: actions/cache@v4
+        with:
+          path: native/build/ci-msvc/CMakeFiles/coolprop.dir
+          key: coolprop-${{ hashFiles('.gitmodules') }}-msvc-release-${{ hashFiles('native/cmake/CoolProp.cmake') }}
+
+      - name: Configure (ci-msvc)
+        working-directory: native
+        run: cmake --preset ci-msvc -DCRYO_BUILD_COOLPROP=ON
+
+      - name: Build
+        working-directory: native
+        run: cmake --build build/ci-msvc
+
+      - name: Test (ctest -LE gpu)
+        working-directory: native
+        run: ctest --test-dir build/ci-msvc -LE gpu --output-on-failure
+
+  native-gcc:
+    name: native-gcc (local-parity gate)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Python (CoolProp header generation)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache w64devkit toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\cryo-toolchain
+          key: w64devkit-2.8.0
+
+      - name: Fetch w64devkit (retry + SHA256)
+        shell: pwsh
+        run: scripts/native/fetch-ci-toolchain.ps1 -Root "${{ runner.temp }}\cryo-toolchain"
+
+      - name: Put toolchain on PATH
+        shell: pwsh
+        run: |
+          $root = "${{ runner.temp }}\cryo-toolchain"
+          "CRYO_TOOLCHAIN_ROOT=$root"          | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$root\w64devkit\bin"                | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Cache CoolProp build
+        uses: actions/cache@v4
+        with:
+          path: native/build/ci-gcc/CMakeFiles/coolprop.dir
+          key: coolprop-${{ hashFiles('.gitmodules') }}-gcc-2.8.0-release-${{ hashFiles('native/cmake/CoolProp.cmake') }}
+
+      - name: Configure (ci-gcc)
+        working-directory: native
+        run: cmake --preset ci-gcc -DCRYO_BUILD_COOLPROP=ON
+
+      - name: Build
+        working-directory: native
+        run: cmake --build build/ci-gcc
+
+      - name: Test (ctest -LE gpu)
+        working-directory: native
+        run: ctest --test-dir build/ci-gcc -LE gpu --output-on-failure

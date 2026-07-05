@@ -7,3 +7,8 @@ validation/** text eol=lf
 # language stats ignore them. The per-voxel arrays are large and reviewed via the
 # regeneration workflow, not line-by-line (validation/README.md §Regeneration).
 validation/golden/expected/** -diff linguist-generated=true
+
+# Native tree: committed SPIR-V is binary (byte-compared by spirv_current);
+# sources check out LF on every platform (CI runs the same bytes GCC saw).
+*.spv binary
+native/** text eol=lf

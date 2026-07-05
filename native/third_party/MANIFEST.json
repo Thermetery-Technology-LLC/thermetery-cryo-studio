@@ -1,0 +1,129 @@
+[
+  {
+    "name": "volk",
+    "version": "1.4.304",
+    "commit": "1.4.304",
+    "spdx": "MIT",
+    "licenseFile": "volk/LICENSE",
+    "scope": "shipped",
+    "notes": "Vulkan meta-loader; built with VK_NO_PROTOTYPES. Files fetched raw (no archive); per-file SHA256 in volk/UPSTREAM.md."
+  },
+  {
+    "name": "VulkanMemoryAllocator",
+    "version": "3.3.0",
+    "commit": "v3.3.0",
+    "spdx": "MIT",
+    "licenseFile": "VulkanMemoryAllocator/LICENSE",
+    "scope": "shipped",
+    "notes": "Single header include/vk_mem_alloc.h. One TU defines VMA_IMPLEMENTATION."
+  },
+  {
+    "name": "imgui",
+    "version": "docking@4be08b1",
+    "commit": "4be08b1ecf7709f15e4274fb2ddac37e121d7d9a",
+    "spdx": "MIT",
+    "licenseFile": "imgui/LICENSE",
+    "scope": "shipped",
+    "notes": "Docking branch, pinned SHA. Trimmed to core imgui*.{h,cpp} + backends/imgui_impl_{glfw,vulkan}.*. Vulkan backend uses IMGUI_IMPL_VULKAN_USE_VOLK. Archive SHA256 in imgui/UPSTREAM.md."
+  },
+  {
+    "name": "implot",
+    "version": "master@d65a2be",
+    "commit": "d65a2bef53d32502407de3a4be80f191e2f412d7",
+    "spdx": "MIT",
+    "licenseFile": "implot/LICENSE",
+    "scope": "shipped",
+    "notes": "Pinned SHA (no compatible release tag). Trimmed to implot{,_internal}.h + implot{,_items}.cpp."
+  },
+  {
+    "name": "glfw",
+    "version": "3.4",
+    "commit": "3.4",
+    "spdx": "Zlib",
+    "licenseFile": "glfw/LICENSE",
+    "scope": "shipped",
+    "notes": "Trimmed to src/ + include/ + CMake/ + CMakeLists.txt. Built via add_subdirectory, Windows-only. Archive SHA256 in glfw/UPSTREAM.md."
+  },
+  {
+    "name": "Vulkan-Headers",
+    "version": "1.4.356",
+    "commit": "v1.4.356",
+    "spdx": "Apache-2.0 OR MIT",
+    "licenseFile": "Vulkan-Headers/LICENSE",
+    "scope": "shipped",
+    "notes": "C headers only (vulkan/*.h + vk_video/*.h; no vulkan.hpp/RAII/registry). Copied from local toolchain checkout matching the N0.1 probe; provenance + per-file SHA256 in Vulkan-Headers/UPSTREAM.md and SHA256SUMS.txt."
+  },
+  {
+    "name": "nlohmann_json",
+    "version": "3.12.0",
+    "commit": "v3.12.0",
+    "spdx": "MIT",
+    "licenseFile": "nlohmann_json/LICENSE",
+    "scope": "shipped",
+    "notes": "Amalgamated single header include/nlohmann/json.hpp. ordered_json for byte-stable re-serialization."
+  },
+  {
+    "name": "CoolProp",
+    "version": "6.6.0",
+    "commit": "v6.6.0",
+    "spdx": "MIT",
+    "licenseFile": "CoolProp/LICENSE",
+    "scope": "shipped",
+    "notes": "Git submodule at native/third_party/CoolProp (pinned to tag matching coolprop-wasm ^6.6.0). Not committed into the main tree. LICENSE path resolves after `git submodule update --init --recursive`."
+  },
+  {
+    "name": "fmt (via CoolProp externals)",
+    "version": "bundled-by-CoolProp-6.6.0",
+    "commit": "CoolProp externals/fmtlib pin",
+    "spdx": "MIT",
+    "licenseFile": "CoolProp/externals/fmtlib/LICENSE.rst",
+    "scope": "shipped",
+    "notes": "CoolProp transitive submodule. License path resolves after recursive submodule init."
+  },
+  {
+    "name": "msgpack-c (via CoolProp externals)",
+    "version": "bundled-by-CoolProp-6.6.0",
+    "commit": "CoolProp externals/msgpack-c pin",
+    "spdx": "BSL-1.0",
+    "licenseFile": "CoolProp/externals/msgpack-c/LICENSE_1_0.txt",
+    "scope": "shipped",
+    "notes": "Boost Software License 1.0 — allowlist addition per D-N4. CoolProp transitive submodule."
+  },
+  {
+    "name": "Eigen (via CoolProp externals)",
+    "version": "bundled-by-CoolProp-6.6.0",
+    "commit": "CoolProp externals/Eigen pin",
+    "spdx": "MPL-2.0",
+    "licenseFile": "CoolProp/externals/Eigen/COPYING.MPL2",
+    "scope": "shipped",
+    "mplAcknowledged": true,
+    "notes": "MPL-2.0 flag bucket. cmake/CoolProp.cmake defines EIGEN_MPL2_ONLY so ONLY MPL2-licensed Eigen modules compile; the GPL/LGPL-licensed Eigen modules (and their COPYING.GPL/COPYING.LGPL text files in the submodule) are never compiled into libcoolprop.a. Eigen is a transitive submodule, not committed into the main tree."
+  },
+  {
+    "name": "rapidjson (via CoolProp externals)",
+    "version": "bundled-by-CoolProp-6.6.0",
+    "commit": "CoolProp externals/rapidjson pin",
+    "spdx": "MIT",
+    "licenseFile": "CoolProp/externals/rapidjson/license.txt",
+    "scope": "shipped",
+    "notes": "Required: CoolProp sources include rapidjson via the repo-root path. MIT (the JSON-licensed bin/jsonchecker/ component is a test tool, not compiled into libcoolprop.a). CoolProp transitive submodule."
+  },
+  {
+    "name": "IF97 (via CoolProp externals)",
+    "version": "bundled-by-CoolProp-6.6.0",
+    "commit": "CoolProp externals/IF97 pin",
+    "spdx": "MIT",
+    "licenseFile": "CoolProp/externals/IF97/LICENSE",
+    "scope": "shipped",
+    "notes": "Required: the CoolProp IF97 backend TU includes externals/IF97/IF97.h. CoolProp transitive submodule."
+  },
+  {
+    "name": "REFPROP-headers (via CoolProp externals)",
+    "version": "bundled-by-CoolProp-6.6.0",
+    "commit": "CoolProp externals/REFPROP-headers pin",
+    "spdx": "MIT",
+    "licenseFile": "CoolProp/externals/REFPROP-headers/LICENSE",
+    "scope": "shipped",
+    "notes": "Required to compile: the CoolProp REFPROP backend TU includes externals/REFPROP-headers/REFPROP_lib.h. Headers only (no REFPROP DLL shipped); the backend is inert unless a REFPROP library is present at runtime. CoolProp transitive submodule."
+  }
+]

@@ -1,0 +1,5 @@
+# CMake build trees (all presets emit under native/build/)
+/build/
+
+# CMake user presets (local overrides)
+CMakeUserPresets.json
