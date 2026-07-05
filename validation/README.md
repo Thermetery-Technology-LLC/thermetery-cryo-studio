@@ -1,5 +1,7 @@
 # Validation ledger
 
+Campaign how-to: ../docs/validation.md
+
 Committed golden fixtures that pin the Cryo Studio engine's numeric output, and
 the tolerance-gate metadata the native truth backend re-validates against. This
 is the M10.1 ledger (design `docs/design/v3alpha-m10-m11.md` §1); the bench

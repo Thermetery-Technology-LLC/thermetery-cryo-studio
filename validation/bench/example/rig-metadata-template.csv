@@ -1,0 +1,100 @@
+# Rig-metadata header template for a cryobench-bench-dpflow-v1 file. Copy
+# this whole file to start a new campaign CSV, fill in the real values below,
+# and delete any explanation comment you don't need. See docs/validation.md
+# ("Bench campaign how-to") for the full procedure this supports.
+#
+# CSV grammar reminder (src/engine/validation/bench.ts) -- every metadata
+# line the parser reads is "# key: value"; it strips the leading "#", splits
+# on the first ":", and trims whitespace on both sides. Below, each key has
+# exactly ONE such line (search for "# schema:", "# rig_id:", etc. -- those
+# are the only lines that are actually parsed as metadata). Every other
+# comment line is prose explaining that key and is invisible to the parser.
+#
+# -- schema -----------------------------------------------------------------
+# Which of the two measurement schemas this file is -- dpflow for a
+# single-phase pressure-drop-vs-flow sweep, rjc for a case-to-coolant
+# thermal-resistance-vs-load sweep (different column set, see "Data rows"
+# below). This template is dpflow.
+# schema: cryobench-bench-dpflow-v1
+#
+# -- rig_id -------------------------------------------------------------
+# Identifies the physical test rig -- pump, flow loop, sensor rack -- NOT
+# the sample plate under test (that is stl_sha256, below). Naming
+# convention -- THM-RIG-NN, zero-padded two-digit rig number, assigned in
+# the Thermetery rig log the first time a rig is used for a Cryo Studio
+# campaign. THM-RIG-01 is the first bench built out.
+# rig_id: THM-RIG-01
+#
+# -- fluid --------------------------------------------------------------
+# Working fluid for this sweep, CoolProp fluid-name capitalization (Water,
+# R134a, R290, ...). Single-phase dP-vs-flow campaigns run water first (see
+# docs/validation.md for why); Rjc campaigns run whatever coolant the loop
+# actually carries.
+# fluid: Water
+#
+# -- stl_sha256 -----------------------------------------------------------
+# SHA-256 of the EXACT STL file sent to manufacturing for the sample plate
+# under test, 64 lowercase hex characters. This binds the measured data to
+# one specific geometry so a later re-cut or revision can never be silently
+# compared against stale numbers. Hash the file you actually sent to the
+# machine shop, not a re-export or re-triangulation.
+#   Windows      -- certutil -hashfile plate.stl SHA256
+#   Linux/macOS  -- sha256sum plate.stl
+# certutil prints the hash uppercase on its own line; paste it lowercase by
+# convention (the parser treats this value as an opaque string -- it does
+# not case-fold or validate it, so uppercase would also parse). The all-zero
+# value below is a placeholder -- there is no real sample-plate STL for this
+# template -- replace it before using this file for a real campaign.
+# stl_sha256: 0000000000000000000000000000000000000000000000000000000000000000
+#
+# -- dp_uncertainty_rel -----------------------------------------------------
+# Relative uncertainty (a fraction, not a percent) of the differential-
+# pressure instrument, from its datasheet accuracy spec at the range you are
+# operating in -- e.g. a transducer rated "plus or minus 2% of reading"
+# gives 0.02. Not read by the pass/fail verdict math (bench.ts computes
+# MAE/bias/shape from the readings themselves) but required by the parser,
+# and load-bearing for a human judging whether a marginal verdict is inside
+# or outside instrument noise.
+# dp_uncertainty_rel: 0.02
+#
+# -- t_uncertainty_K ----------------------------------------------------
+# Absolute uncertainty, in kelvin, of the temperature instrumentation (RTD
+# or thermocouple plus DAQ chain) -- combine sensor and DAQ datasheet specs
+# (root-sum-square) if both contribute meaningfully.
+# t_uncertainty_K: 0.2
+#
+# -- mdot_uncertainty_rel -------------------------------------------------
+# Relative uncertainty (a fraction) of the flow meter, from its datasheet at
+# your operating flow range -- e.g. a Coriolis meter rated "plus or minus 1%
+# of reading" gives 0.01.
+# mdot_uncertainty_rel: 0.01
+#
+# -- notes (optional) -----------------------------------------------------
+# Free text -- omit this line entirely if there is nothing to say (every
+# other key above is required). Good uses -- instrument model numbers,
+# calibration date, ambient conditions, deviations from the nominal test
+# procedure, unit-conversion notes for the uncertainty fields.
+# notes: replace this whole header with real campaign metadata; see docs/validation.md
+#
+# -- Data rows ------------------------------------------------------------
+# One header row (uncommented, exactly the columns below, in this order),
+# then comma-separated data rows, CRLF tolerated. Strict SI, unit suffixes;
+# an unrecognized, extra, missing, or reordered column is a hard parse
+# error.
+#   test_id          free-form unique id per point, e.g. P01, P02, ...
+#   mdot_kg_per_s    mass flow rate, kg/s -- must be > 0 (a zero or negative
+#                    reading is sensor garbage and is rejected at parse time)
+#   dP_Pa            differential pressure, Pa -- must be > 0
+#   T_in_K           inlet temperature, K
+#
+# (For an rjc file the header row is instead
+# "test_id,Q_W,T_case_K,T_coolant_in_K,mdot_kg_per_s,sensor_layout_id", with
+# Q_W dissipated power (> 0) and sensor_layout_id (e.g. "SL-A") referencing a
+# sensor-placement diagram kept with the rig log -- see docs/validation.md.)
+#
+# Example row below is commented out (delete the leading "# " to use it) --
+# a real campaign needs at least 8 points spanning at least a 3x flow range;
+# see docs/validation.md for the shape-exponent rationale behind that
+# minimum.
+test_id,mdot_kg_per_s,dP_Pa,T_in_K
+# P01,0.0100,799,298.2
