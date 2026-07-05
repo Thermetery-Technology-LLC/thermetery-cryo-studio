@@ -8,9 +8,12 @@
   configured build dir and emits validation/reports/gpu-<sha>.json - release-blocking (not
   merge-blocking). It is MANDATORY for PRs touching native/shaders/** or libs/conduction/src/vk/**.
 
-  N0.2 status: NO gpu-labeled tests exist yet (they arrive with the N1.3 GPU CG engine). This
-  script handles the empty case gracefully - it writes a report with testCount=0 and status
-  "no-gpu-tests" and exits 0, so wiring it now is safe.
+  N1.3: the three gpu suites exist (gpu::cg_parity, gpu::cg_determinism, gpu::cg_perf). The
+  report content is a pure function of the commit + the box: the date is the COMMIT's own
+  timestamp (git %cI - never wall clock), the device name is parsed from the suites'
+  "[gpu] device=" line, and the perf numbers from gpu::cg_perf's "[gpu] perf ms/iter=" line.
+  Suites exit 125 (ctest SKIP_RETURN_CODE) where no shaderFloat64 device exists, so a no-GPU
+  box yields status "skipped", never "fail".
 
 .PARAMETER BuildDir
   A configured+built CMake build dir. Default: native/build/dev-w64devkit.
@@ -37,21 +40,22 @@ if (-not $OutDir)   { $OutDir   = Join-Path $repoRoot 'validation\reports' }
 $toolRoot = if ($env:CRYO_TOOLCHAIN_ROOT) { $env:CRYO_TOOLCHAIN_ROOT } else { 'C:\Users\Administrator\tools\native-toolchain' }
 $env:PATH = (Join-Path $toolRoot 'w64devkit\bin') + ';' + $env:PATH
 
-# Current commit sha (best-effort).
+# Commit identity: short sha + the COMMIT's own timestamp (deterministic report content).
 $sha = 'unknown'
+$commitDate = 'unknown'
 try {
-  $sha = (& git -C $repoRoot rev-parse --short HEAD).Trim()
+  $sha        = (& git -C $repoRoot rev-parse --short HEAD).Trim()
+  $commitDate = (& git -C $repoRoot show -s --format=%cI HEAD).Trim()
 } catch { }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $reportPath = Join-Path $OutDir "gpu-$sha.json"
-$timestamp  = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 
 if (-not (Test-Path (Join-Path $BuildDir 'CMakeCache.txt'))) {
   $report = [ordered]@{
-    schema = 'cryo-gpu-gate-v1'; sha = $sha; timestamp = $timestamp
+    schema = 'cryo-gpu-gate-v1'; sha = $sha; commitDate = $commitDate
     status = 'error'; message = "build dir not configured: $BuildDir"
-    testCount = 0; passed = 0; failed = 0; tests = @()
+    device = $null; testCount = 0; passed = 0; failed = 0; skipped = 0; tests = @(); perf = $null
   }
   $report | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 $reportPath
   Write-Host "[gpu-gates] ERROR: $BuildDir is not a configured build dir. Report: $reportPath"
@@ -70,40 +74,63 @@ foreach ($line in $listLines) {
 
 if ($gpuTestNames.Count -eq 0) {
   $report = [ordered]@{
-    schema = 'cryo-gpu-gate-v1'; sha = $sha; timestamp = $timestamp
+    schema = 'cryo-gpu-gate-v1'; sha = $sha; commitDate = $commitDate
     status = 'no-gpu-tests'
-    message = 'No ctest tests carry the "gpu" label yet (expected until N1.3 lands the GPU CG engine).'
-    buildDir = "$BuildDir"; testCount = 0; passed = 0; failed = 0; tests = @()
+    message = 'No ctest tests carry the "gpu" label - unexpected past N1.3.'
+    device = $null; testCount = 0; passed = 0; failed = 0; skipped = 0; tests = @(); perf = $null
   }
   $report | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 $reportPath
   Write-Host "[gpu-gates] no gpu-labeled tests - wrote $reportPath (status=no-gpu-tests), exit 0"
   exit 0
 }
 
-# Run them. ctest exit code != 0 means at least one failed; we still write a report.
-$runLines = & ctest --test-dir $BuildDir -L gpu --output-on-failure 2>&1
+# Run VERBOSE so passing-test stdout (device name, perf numbers) is captured for the report.
+$runLines = & ctest --test-dir $BuildDir -L gpu -V 2>&1
 $ctestExit = $LASTEXITCODE
 $runLines | ForEach-Object { Write-Host ([string]$_) }
 
-$passed = 0; $failed = 0; $tests = @()
+$passed = 0; $failed = 0; $skipped = 0; $tests = @()
+$device = $null; $msPerIter = $null; $bandwidthGBs = $null; $perfCells = $null
 foreach ($line in $runLines) {
   $s = [string]$line
-  if ($s -match '^\s*\d+/\d+\s+Test\s+#\d+:\s+(.+?)\s+\.+\s+(Passed|Failed)\s+(.+)$') {
-    $name = $Matches[1].Trim()
-    $ok   = ($Matches[2] -eq 'Passed')
-    if ($ok) { $passed++ } else { $failed++ }
-    $tests += [ordered]@{ name = $name; passed = $ok; detail = $Matches[3].Trim() }
+  if ($s -match '^\s*\d+/\d+\s+Test\s+#\d+:\s+(.+?)\s+\.+\s*(.+?)\s+([\d.]+)\s+sec\s*$') {
+    $name    = $Matches[1].Trim()
+    $verdict = $Matches[2].Trim()
+    $secs    = $Matches[3].Trim()
+    $result = 'failed'
+    if ($verdict -match 'Passed')      { $result = 'passed';  $passed++ }
+    elseif ($verdict -match 'Skipped') { $result = 'skipped'; $skipped++ }
+    else                               { $failed++ }
+    $tests += [ordered]@{ name = $name; result = $result; seconds = [double]$secs }
+  }
+  if ($null -eq $device -and $s -match '\[gpu\] device=(.+?)\s+\(vendorID') {
+    $device = $Matches[1].Trim()
+  }
+  if ($s -match '\[gpu\] perf ms/iter=([\d.]+).*?@\s*(\d+)\s+cells.*?bandwidth\s+([\d.]+)\s+GB/s') {
+    $msPerIter    = [double]$Matches[1]
+    $perfCells    = [long]$Matches[2]
+    $bandwidthGBs = [double]$Matches[3]
   }
 }
 
-$status = if ($ctestExit -eq 0 -and $failed -eq 0) { 'pass' } else { 'fail' }
+$status = 'fail'
+if ($ctestExit -eq 0 -and $failed -eq 0) {
+  if ($passed -gt 0) { $status = 'pass' } else { $status = 'skipped' }
+}
+$perf = $null
+if ($null -ne $msPerIter) {
+  $perf = [ordered]@{
+    msPerIter = $msPerIter; gateMsPerIter = 2.0; cells = $perfCells
+    estBandwidthGBs = $bandwidthGBs; bandwidthModel = '160 B/cell/iter nominal'
+  }
+}
 $report = [ordered]@{
-  schema = 'cryo-gpu-gate-v1'; sha = $sha; timestamp = $timestamp
-  status = $status; buildDir = "$BuildDir"
-  testCount = $gpuTestNames.Count; passed = $passed; failed = $failed
-  ctestExit = $ctestExit; tests = $tests
+  schema = 'cryo-gpu-gate-v1'; sha = $sha; commitDate = $commitDate
+  status = $status; device = $device
+  testCount = $gpuTestNames.Count; passed = $passed; failed = $failed; skipped = $skipped
+  ctestExit = $ctestExit; tests = $tests; perf = $perf
 }
 $report | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 $reportPath
-Write-Host "[gpu-gates] status=$status passed=$passed failed=$failed - wrote $reportPath"
+Write-Host "[gpu-gates] status=$status passed=$passed failed=$failed skipped=$skipped - wrote $reportPath"
 
-exit $(if ($status -eq 'pass') { 0 } else { 1 })
+exit $(if ($status -eq 'fail') { 1 } else { 0 })
