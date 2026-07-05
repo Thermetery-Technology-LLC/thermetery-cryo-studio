@@ -3,8 +3,9 @@
  * convergence bookkeeping and warning aggregation.
  */
 import type { LoopResult, LoopSpec, SimWarning, SystemResult } from '../types';
-import type { PropsAPI } from '../props/api';
+import { PropsError, type PropsAPI } from '../props/api';
 import { buildStatePoints, type CycleCore } from './loopModel';
+import { computeCharge } from './charge';
 import { loopWarnings } from './warnings';
 import { OK_RESIDUAL, SOLVE_TOL } from './constants';
 import type { SolveOutcome } from './solverUtils';
@@ -29,6 +30,27 @@ export function buildLoopResult(
     core,
     opts.isCascadeLow ? 'Cascade HX outlet (liquid)' : 'Condenser outlet',
   );
+
+  // Liquid-line flash detection — decoration time only (PLAN-v2 §1.2 step 6):
+  // flash gas forms when h3 exceeds the saturated-liquid enthalpy at the line
+  // exit pressure P3' = Pc − ΔP_liq.
+  let liquidLineFlash = false;
+  if (core.lineDrops && core.lineDrops.liquid > 0) {
+    try {
+      const hSatExit = props.props(
+        'H',
+        'P',
+        core.Pc - core.lineDrops.liquid,
+        'Q',
+        0,
+        spec.refrigerant,
+      );
+      liquidLineFlash = core.h3 > hSatExit;
+    } catch (e) {
+      if (!(e instanceof PropsError)) throw e;
+    }
+  }
+
   const warnings = loopWarnings({
     Pe: core.Pe,
     Pc: core.Pc,
@@ -38,9 +60,12 @@ export function buildLoopResult(
     isCaptube: opts.isCaptube,
     shPinnedLow: opts.shPinnedLow,
     shPinnedHigh: opts.shPinnedHigh,
+    lineDrops: core.lineDrops,
+    liquidLineFlash,
+    viscosityFallback: core.viscosityFallback,
   });
 
-  return {
+  const result: LoopResult = {
     loopId: spec.id,
     refrigerant: spec.refrigerant,
     Pe: core.Pe,
@@ -59,6 +84,39 @@ export function buildLoopResult(
     statePoints: points,
     warnings,
   };
+
+  // lineDrops/P1/P2 present iff the spec had active lines (core.lineDrops is
+  // set exactly then), so v1 / zero-length-line results stay byte-identical.
+  if (core.lineDrops) {
+    result.lineDrops = core.lineDrops;
+    result.P1 = core.P1;
+    result.P2 = core.P2;
+  }
+
+  // Charge inventory — once, at the solved point, iff any line/volume given.
+  const l = spec.lines;
+  const hasActiveLine =
+    !!l && [l.suction, l.discharge, l.liquid, l.twoPhase].some((s) => !!s && s.length > 0);
+  const v = spec.volumes;
+  const hasVolume = !!v && ((v.condenser ?? 0) > 0 || (v.evaporator ?? 0) > 0);
+  if (hasActiveLine || hasVolume) {
+    result.charge = computeCharge(props, spec.refrigerant, spec, {
+      Pe: core.Pe,
+      Pc: core.Pc,
+      P1: core.P1,
+      P2: core.P2,
+      hEvapOut: core.hEvapOut,
+      h1: core.h1,
+      h2: core.h2,
+      T3: core.T3,
+      h3: core.h3,
+      h4: core.h4,
+      dpLiquid: core.lineDrops?.liquid ?? 0,
+      dpTwoPhase: core.lineDrops?.twoPhase ?? 0,
+    });
+  }
+
+  return result;
 }
 
 export interface SystemBuildArgs {

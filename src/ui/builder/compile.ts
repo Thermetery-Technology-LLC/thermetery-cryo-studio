@@ -14,7 +14,7 @@
  * Orphan (unused) parts produce warning-level errors; if the core loops are valid
  * the spec is still returned alongside those warnings.
  */
-import type { LoopSpec, SystemSpec } from '../../engine/types';
+import type { LineSpec, LoopLines, LoopSpec, SystemSpec } from '../../engine/types';
 import {
   PART_LABELS,
   PART_PORTS,
@@ -66,6 +66,8 @@ interface Step {
   node: PartNode;
   /** Input handle the flow entered through ('in', 'hot-in' or 'cold-in'). */
   inHandle: string;
+  /** The edge the flow arrived on — carries the routed-line spec, if any (v2). */
+  edge: PartEdge;
 }
 
 type LoopRole = 'single' | 'low' | 'high';
@@ -74,6 +76,8 @@ interface LoopInfo {
   comp: PartNode;
   /** Parts traversed after the compressor (partial when the walk failed). */
   steps: Step[];
+  /** The edge that closed the loop back into the compressor (suction line). */
+  closingEdge?: PartEdge;
   loop?: LoopSpec;
   role?: LoopRole;
   /** The cascade HX node this loop passes through, if any. */
@@ -145,6 +149,7 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
   const infos: LoopInfo[] = [];
   for (const comp of wired) {
     const steps: Step[] = [];
+    let closingEdge: PartEdge | undefined;
     let cur = comp;
     let outHandle = 'out';
     let failed = false;
@@ -166,7 +171,10 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
         break;
       }
       const th = edge.targetHandle ?? 'in';
-      if (next.id === comp.id) break; // loop closed
+      if (next.id === comp.id) {
+        closingEdge = edge; // suction line back into the compressor
+        break; // loop closed
+      }
       if (next.data.kind === 'compressor') {
         fatal.push(
           `The loop starting at ${partName(comp)} runs into ${partName(next)} — each loop must contain exactly one compressor.`,
@@ -184,12 +192,12 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
         failed = true;
         break;
       }
-      steps.push({ node: next, inHandle: th });
+      steps.push({ node: next, inHandle: th, edge });
       cur = next;
       outHandle =
         next.data.kind === 'cascadehx' ? (th === 'hot-in' ? 'hot-out' : 'cold-out') : 'out';
     }
-    const info: LoopInfo = { comp, steps };
+    const info: LoopInfo = { comp, steps, closingEdge };
     if (!failed) classifyLoop(info, fatal);
     infos.push(info);
   }
@@ -321,6 +329,20 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
 // ---------------------------------------------------------------------------
 // Sequence classification → LoopSpec
 // ---------------------------------------------------------------------------
+
+/** Copy the routed-line spec riding on an edge (known fields only), if any. */
+function edgeLine(edge: PartEdge | undefined): LineSpec | undefined {
+  const l = edge?.data?.line;
+  if (l === undefined) return undefined;
+  const out: LineSpec = {
+    length: l.length,
+    innerDiameter: l.innerDiameter,
+    bendCount: l.bendCount,
+  };
+  if (l.totalBendAngle !== undefined) out.totalBendAngle = l.totalBendAngle;
+  if (l.heatGain !== undefined) out.heatGain = l.heatGain;
+  return out;
+}
 
 /** Classify a successfully closed walk. Fills info.loop/role/hx or pushes fatal errors. */
 function classifyLoop(info: LoopInfo, fatal: string[]): void {
@@ -454,6 +476,24 @@ function classifyLoop(info: LoopInfo, fatal: string[]): void {
   } else {
     role = 'high';
     hx = abs.node;
+  }
+
+  // Routed-line specs (v2): each valid loop is exactly the four hops
+  // comp→rejecter (discharge), rejecter→expansion (liquid), expansion→absorber
+  // (twoPhase), absorber→comp (suction) — cascade identical, with the cascade
+  // HX sides in the rejecter/absorber roles. Edges without data.line leave
+  // their segment (and, if none at all, loop.lines) absent — engine v1 path.
+  const discharge = edgeLine(rej.edge);
+  const liquid = edgeLine(exp.edge);
+  const twoPhase = edgeLine(abs.edge);
+  const suction = edgeLine(info.closingEdge);
+  if (discharge || liquid || twoPhase || suction) {
+    const lines: LoopLines = {};
+    if (suction) lines.suction = suction;
+    if (discharge) lines.discharge = discharge;
+    if (liquid) lines.liquid = liquid;
+    if (twoPhase) lines.twoPhase = twoPhase;
+    loop.lines = lines;
   }
 
   info.loop = loop;

@@ -9,9 +9,11 @@
 import type { SystemResult, SystemSpec } from '../types';
 import { PropsError, type PropsAPI } from '../props/api';
 import {
+  capTubeConditions,
   evalCycleCore,
   pdewClamped,
   pressureBounds,
+  type CapTubeConditions,
   type CycleCore,
 } from './loopModel';
 import { hxHeatFlow } from './hx';
@@ -65,6 +67,7 @@ export function solveSingleStage(spec: SystemSpec, props: PropsAPI): SystemResul
       Math.exp(x[1]),
       capGeom ? x[2] : fixedSH,
       cond.subcooling,
+      loop.lines,
     );
 
   // --- Initial guess ---------------------------------------------------------
@@ -108,14 +111,16 @@ export function solveSingleStage(spec: SystemSpec, props: PropsAPI): SystemResul
       const Qc = hxHeatFlow(cond.UA, cond.mediumFlowCapacity, core.TsatC - cond.mediumInletT);
       const r = [(core.Qevap - Qe) / Qchar, (core.Qcond - Qc) / Qchar];
       if (capGeom) {
-        const mTube = capTubeMassFlow(
-          capGeom.d,
-          capGeom.L,
-          core.rho3,
-          core.Pc,
-          core.Pe,
-          core.subcooling,
-        );
+        // Cap tube sees post-line conditions (P3', P4) — v1 (Pc, Pe) exactly
+        // when the loop has no liquid/two-phase line drops.
+        let ct: CapTubeConditions;
+        try {
+          ct = capTubeConditions(props, fluid, core);
+        } catch (e) {
+          if (e instanceof PropsError) return null;
+          throw e;
+        }
+        const mTube = capTubeMassFlow(capGeom.d, capGeom.L, ct.rho3, ct.Pin, ct.Pout, ct.subcool);
         r.push((mTube - core.mdot) / mScale);
       }
       return r;

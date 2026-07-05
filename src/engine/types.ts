@@ -104,6 +104,60 @@ export type ExpansionSpec =
       length: number;
     };
 
+// ---------------------------------------------------------------------------
+// Refrigerant lines (v2) — optional everywhere; absent ⇒ v1 behavior exactly
+// ---------------------------------------------------------------------------
+
+/** One refrigerant line run. Absent or zero length ⇒ v1 behavior exactly. */
+export interface LineSpec {
+  /** Developed centerline length, m (from 3D router or manual). */
+  length: number;
+  /** Inner diameter, m. */
+  innerDiameter: number;
+  /** Fillet arcs along the route. */
+  bendCount: number;
+  /**
+   * Sum of bend angles, rad. Optional refinement over bendCount (router provides
+   * it); when absent each bend is treated as 90°.
+   */
+  totalBendAngle?: number;
+  /** Heat gain from ambient into the line, W (meaningful on suction). Default 0. */
+  heatGain?: number;
+}
+
+export interface LoopLines {
+  /** Evaporator outlet → compressor suction. */
+  suction?: LineSpec;
+  /** Compressor discharge → condenser (or cascade HX hot) inlet. */
+  discharge?: LineSpec;
+  /** Condenser outlet → expansion device inlet. */
+  liquid?: LineSpec;
+  /** Expansion outlet → evaporator inlet. */
+  twoPhase?: LineSpec;
+}
+
+/** Per-component refrigerant-side internal volumes for charge inventory, m³. */
+export interface ComponentVolumes {
+  condenser?: number;
+  evaporator?: number;
+}
+
+/** Pressure drop per line segment, Pa. */
+export interface LineDrops {
+  suction: number;
+  discharge: number;
+  liquid: number;
+  twoPhase: number;
+}
+
+/** One entry of the refrigerant-charge inventory. */
+export interface ChargeItem {
+  segment: 'suctionLine' | 'dischargeLine' | 'liquidLine' | 'twoPhaseLine' | 'condenser' | 'evaporator';
+  volume: number; // m³
+  meanDensity: number; // kg/m³
+  mass: number; // kg
+}
+
 /** One refrigeration loop. Heat rejection/absorption side may be replaced by the cascade HX. */
 export interface LoopSpec {
   id: string;
@@ -117,6 +171,10 @@ export interface LoopSpec {
   expansion: ExpansionSpec;
   /** Subcooling used when condensing into the cascade HX (low stage only), K. Default 2. */
   cascadeSubcooling?: number;
+  /** Refrigerant line runs (v2). Absent ⇒ v1 behavior exactly. */
+  lines?: LoopLines;
+  /** Component internal volumes for charge inventory (v2). */
+  volumes?: ComponentVolumes;
 }
 
 export interface CascadeHXSpec {
@@ -158,6 +216,17 @@ export interface LoopResult {
   subcooling: number; // K
   statePoints: StatePoint[];
   warnings: SimWarning[];
+  /** Per-line pressure drops, Pa. Present iff the spec had active lines. */
+  lineDrops?: LineDrops;
+  /** Refrigerant-charge inventory. Present iff any line/volume was given. */
+  charge?: { total: number; items: ChargeItem[] };
+  /**
+   * Compressor-flange pressures (P1 = Pe − ΔPsuc, P2 = Pc + ΔPdis), Pa.
+   * Present iff the spec had active lines (same condition as lineDrops);
+   * absent means the flange pressures equal Pe/Pc exactly (v1 fast path).
+   */
+  P1?: number;
+  P2?: number;
 }
 
 export interface SystemResult {

@@ -14,6 +14,7 @@
 import type { SimWarning, SystemResult, SystemSpec } from '../types';
 import { PropsError, type PropsAPI } from '../props/api';
 import {
+  capTubeConditions,
   evalCycleCore,
   pdewClamped,
   pressureBounds,
@@ -97,6 +98,7 @@ export function solveCascade(spec: SystemSpec, props: PropsAPI): SystemResult {
       Math.exp(x[1]),
       capL ? x[idxShL] : shLfix,
       cascSub,
+      low.lines,
     );
   const coreHAt = (x: number[]): CycleCore =>
     evalCycleCore(
@@ -107,6 +109,7 @@ export function solveCascade(spec: SystemSpec, props: PropsAPI): SystemResult {
       Math.exp(x[3]),
       capH ? x[idxShH] : shHfix,
       condH.subcooling,
+      high.lines,
     );
 
   // --- Initial guess ---------------------------------------------------------
@@ -169,13 +172,24 @@ export function solveCascade(spec: SystemSpec, props: PropsAPI): SystemResult {
         (coreH.Qevap - coreL.Qcond) / Qchar,
         (coreH.Qcond - QcH) / Qchar,
       ];
-      if (capL) {
-        const mTube = capTubeMassFlow(capL.d, capL.L, coreL.rho3, coreL.Pc, coreL.Pe, coreL.subcooling);
-        r.push((mTube - coreL.mdot) / mScaleL);
-      }
-      if (capH) {
-        const mTube = capTubeMassFlow(capH.d, capH.L, coreH.rho3, coreH.Pc, coreH.Pe, coreH.subcooling);
-        r.push((mTube - coreH.mdot) / mScaleH);
+      if (capL || capH) {
+        // Cap tubes see post-line conditions (P3', P4) — v1 (Pc, Pe) exactly
+        // when the loop has no liquid/two-phase line drops.
+        try {
+          if (capL) {
+            const ct = capTubeConditions(props, fluidL, coreL);
+            const mTube = capTubeMassFlow(capL.d, capL.L, ct.rho3, ct.Pin, ct.Pout, ct.subcool);
+            r.push((mTube - coreL.mdot) / mScaleL);
+          }
+          if (capH) {
+            const ct = capTubeConditions(props, fluidH, coreH);
+            const mTube = capTubeMassFlow(capH.d, capH.L, ct.rho3, ct.Pin, ct.Pout, ct.subcool);
+            r.push((mTube - coreH.mdot) / mScaleH);
+          }
+        } catch (e) {
+          if (e instanceof PropsError) return null;
+          throw e;
+        }
       }
       return r;
     },

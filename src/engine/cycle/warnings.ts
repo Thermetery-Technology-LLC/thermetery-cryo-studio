@@ -7,14 +7,25 @@
  *  - CAPTUBE_APPROX: info (cap-tube correlation is approximate)
  *  - NEGATIVE_SUPERHEAT_LIMIT / HIGH_SUPERHEAT_LIMIT: cap-tube superheat
  *    unknown pinned at its bounds
+ *
+ * Line-loss codes (v2, PLAN-v2 §1.2/§1.3):
+ *  - SUCTION_DP_EXCESSIVE: critical ΔP_suc > 20% of Pe
+ *  - LIQUID_LINE_FLASH: warning (flash gas forms in the liquid line)
+ *  - TWO_PHASE_DP_APPROX: info ΔP_2ph > 2% of Pe (homogeneous model ±30%)
+ *  - LINE_VISCOSITY_FALLBACK: info (transport data unavailable; fixed
+ *    representative viscosities used for line ΔP)
  */
-import type { SimWarning } from '../types';
+import type { LineDrops, SimWarning } from '../types';
 
 const T_DISCHARGE_WARN = 383.15; // 110 °C
 const T_DISCHARGE_CRIT = 408.15; // 135 °C
 const PR_WARN = 10;
 const PR_CRIT = 16;
 const P_ATM = 101325;
+/** Suction-line ΔP above this fraction of Pe: two-pass model out of range. */
+const SUCTION_DP_FRACTION = 0.2;
+/** Two-phase line ΔP above this fraction of Pe: homogeneous model materially approximate. */
+const TWO_PHASE_DP_FRACTION = 0.02;
 
 const degC = (K: number): string => `${(K - 273.15).toFixed(1)} °C`;
 
@@ -27,6 +38,12 @@ export interface LoopWarningArgs {
   isCaptube: boolean;
   shPinnedLow: boolean;
   shPinnedHigh: boolean;
+  /** Per-line pressure drops at the solved state; undefined when the loop has no active lines. */
+  lineDrops?: LineDrops;
+  /** True when h3 exceeds the saturated-liquid enthalpy at the liquid-line exit pressure. */
+  liquidLineFlash?: boolean;
+  /** True when a line viscosity lookup failed and the representative fallback was used. */
+  viscosityFallback?: boolean;
 }
 
 export function loopWarnings(a: LoopWarningArgs): SimWarning[] {
@@ -99,6 +116,40 @@ export function loopWarnings(a: LoopWarningArgs): SimWarning[] {
           'Cap-tube balance drove suction superheat to the 40 K upper bound — the tube is undersized for this compressor',
       });
     }
+  }
+
+  if (a.lineDrops && a.lineDrops.suction > SUCTION_DP_FRACTION * a.Pe) {
+    w.push({
+      code: 'SUCTION_DP_EXCESSIVE',
+      severity: 'critical',
+      message: `Suction-line pressure drop ${(a.lineDrops.suction / 1e3).toFixed(1)} kPa exceeds 20% of the evaporating pressure — the fixed two-pass line model is out of its range; increase the suction line diameter`,
+    });
+  }
+
+  if (a.liquidLineFlash) {
+    w.push({
+      code: 'LIQUID_LINE_FLASH',
+      severity: 'warning',
+      message:
+        'Liquid-line pressure drop flashes the refrigerant upstream of the expansion device — expansion capacity and the cycle solution are unreliable; add subcooling or enlarge the liquid line',
+    });
+  }
+
+  if (a.lineDrops && a.lineDrops.twoPhase > TWO_PHASE_DP_FRACTION * a.Pe) {
+    w.push({
+      code: 'TWO_PHASE_DP_APPROX',
+      severity: 'info',
+      message: `Two-phase line pressure drop ${(a.lineDrops.twoPhase / 1e3).toFixed(1)} kPa exceeds 2% of the evaporating pressure — the homogeneous model (±30%) materially affects the result`,
+    });
+  }
+
+  if (a.viscosityFallback) {
+    w.push({
+      code: 'LINE_VISCOSITY_FALLBACK',
+      severity: 'info',
+      message:
+        'Viscosity data unavailable for this refrigerant — line pressure drops use fixed representative viscosities (vapor 12 µPa·s, liquid 200 µPa·s)',
+    });
   }
 
   return w;

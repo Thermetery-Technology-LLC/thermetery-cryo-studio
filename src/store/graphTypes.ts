@@ -4,6 +4,7 @@
  * src/engine/types.ts component params so the graph→spec compiler is a projection.
  */
 import type { Edge, Node } from '@xyflow/react';
+import type { LineSpec } from '../engine/types';
 
 export type PartKind =
   | 'compressor'
@@ -76,7 +77,16 @@ export type PartData =
   | CascadeHxData;
 
 export type PartNode = Node<PartData>;
-export type PartEdge = Edge;
+
+/**
+ * Edge data (v2): an optional routed-tube line spec written back by the 3D
+ * workshop (or entered manually). Absent ⇒ engine v1 path for that segment.
+ */
+export interface PartEdgeData extends Record<string, unknown> {
+  line?: LineSpec;
+}
+
+export type PartEdge = Edge<PartEdgeData>;
 
 /**
  * Port (handle) ids used on nodes and edges — the compiler depends on these:

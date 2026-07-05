@@ -7,6 +7,7 @@ import {
   type PartKind,
   type PartNode,
 } from '../../store/graphTypes';
+import type { LineSpec } from '../../engine/types';
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -184,6 +185,80 @@ describe('compileGraph — valid cascade', () => {
     expect(high.condenser).toBeDefined();
     expect(high.evaporator).toBeUndefined();
     expect(high.expansion).toEqual({ kind: 'txv', superheat: 8 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Routed line specs on edges (v2)
+// ---------------------------------------------------------------------------
+
+describe('compileGraph — routed line specs (v2)', () => {
+  /** Distinct, recognizable line specs keyed by developed length. */
+  function line(length: number, extra?: Partial<LineSpec>): LineSpec {
+    return { length, innerDiameter: 7.899e-3, bendCount: 2, ...extra };
+  }
+  /** Attach a line spec to the edge from source:handle to target:handle. */
+  function withLine(edges: PartEdge[], source: string, target: string, l: LineSpec): void {
+    const e = edges.find((x) => x.source === source && x.target === target);
+    e!.data = { line: l };
+  }
+
+  it('assigns LoopSpec.lines from edge.data.line by segment role (single stage)', () => {
+    const { nodes, edges } = singleStageFixture();
+    const discharge = line(0.8);
+    const liquid = line(2.5);
+    const twoPhase = line(0.4);
+    const suction = line(1.6, { totalBendAngle: Math.PI, heatGain: 12 });
+    withLine(edges, 'compressor-1', 'condenser-1', discharge);
+    withLine(edges, 'condenser-1', 'txv-1', liquid);
+    withLine(edges, 'txv-1', 'coldplate-1', twoPhase);
+    withLine(edges, 'coldplate-1', 'compressor-1', suction);
+
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    expect(spec!.loops[0].lines).toEqual({ suction, discharge, liquid, twoPhase });
+  });
+
+  it('cascade: the compressor → cascade HX hot-side hop is the low-stage discharge line', () => {
+    const { nodes, edges } = cascadeFixture();
+    const lowDischarge = line(0.5);
+    const lowLiquid = line(1.2);
+    const highTwoPhase = line(0.3);
+    const highSuction = line(0.9);
+    // low stage: comp-1 → hx hot (discharge), hx hot-out → txv-1 (liquid)
+    withLine(edges, 'compressor-1', 'cascadehx-1', lowDischarge);
+    withLine(edges, 'cascadehx-1', 'txv-1', lowLiquid);
+    // high stage: txv-2 → hx cold (twoPhase), hx cold-out → comp-2 (suction)
+    withLine(edges, 'txv-2', 'cascadehx-1', highTwoPhase);
+    // the cold-out → compressor-2 edge shares source 'cascadehx-1' with the
+    // hot-out → txv-1 edge, so match on the handle explicitly
+    const suctionEdge = edges.find(
+      (e) => e.source === 'cascadehx-1' && e.sourceHandle === 'cold-out',
+    );
+    suctionEdge!.data = { line: highSuction };
+
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    const [low, high] = spec!.loops;
+    expect(low.lines).toEqual({ discharge: lowDischarge, liquid: lowLiquid });
+    expect(high.lines).toEqual({ twoPhase: highTwoPhase, suction: highSuction });
+  });
+
+  it('edges without line data leave LoopSpec.lines (or the segment) absent', () => {
+    // no lines at all → the field itself is absent (engine v1 path, byte-identical)
+    const bare = singleStageFixture();
+    const { spec: bareSpec, errors: bareErrors } = compileGraph(bare.nodes, bare.edges);
+    expect(bareErrors).toEqual([]);
+    expect(bareSpec!.loops[0].lines).toBeUndefined();
+    expect('lines' in bareSpec!.loops[0]).toBe(false);
+
+    // one lined hop → only that segment key is present
+    const partial = singleStageFixture();
+    const suction = line(3.1);
+    withLine(partial.edges, 'coldplate-1', 'compressor-1', suction);
+    const { spec, errors } = compileGraph(partial.nodes, partial.edges);
+    expect(errors).toEqual([]);
+    expect(spec!.loops[0].lines).toEqual({ suction });
   });
 });
 
