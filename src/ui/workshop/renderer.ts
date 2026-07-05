@@ -4,12 +4,12 @@
  *
  * v2 ships **WebGL-first**. `workshopRenderer` ('webgl' | 'webgpu', default
  * 'webgl') is read from the `?renderer=` URL param and persisted in
- * localStorage; WorkshopView asks this module for the R3F `gl` prop. On the
- * webgpu path we build a `three/webgpu` WebGPURenderer via R3F v9's async gl
- * factory (a `(defaultProps) => Promise<Renderer>` — see the R3F GLProps type),
- * requesting a high-performance adapter with elevated buffer/storage limits, and
- * **fall back to WebGL** if `navigator.gpu` is absent or init throws (logged
- * with console.info, never a throw into React).
+ * localStorage; WorkshopView asks this module for the R3F `gl` prop:
+ * a **sync** factory on the webgl path, an **async** factory on the webgpu path
+ * (which builds a `three/webgpu` WebGPURenderer with a high-performance adapter
+ * and elevated buffer/storage limits, and **falls back to WebGL** if
+ * `navigator.gpu` is absent or init throws — logged with console.info, never a
+ * throw into React).
  *
  * This is intentionally the *only* renderer-selection logic; the materials
  * factory (materials/index.ts) is the separate shader seam. Both must exist for
@@ -19,24 +19,37 @@ import { WebGLRenderer, type WebGLRendererParameters } from 'three';
 import type { GLProps } from '@react-three/fiber';
 
 /**
- * The props R3F v9 passes to a `gl` factory: the default WebGL renderer params
- * with the mounted canvas attached. R3F exports this shape internally as
- * `DefaultGLProps` but does not re-export it from the package root, so we mirror
- * a structurally-compatible subset here — we only read `canvas` and `antialias`.
- * The public `makeWorkshopGL` return is annotated as R3F's exported `GLProps`,
- * so the exact param nominal identity here is internal only.
+ * Fiber's `gl` prop union (GLProps) has exactly two factory arms:
+ *   (defaultProps: DefaultGLProps) => Renderer
+ *   (defaultProps: DefaultGLProps) => Promise<Renderer>
+ * `DefaultGLProps` and `Renderer` are NOT re-exported from the package root,
+ * and DefaultGLProps' `canvas` uses fiber's private OffscreenCanvas stub — so a
+ * hand-mirrored copy can never be structurally identical. Derive every type
+ * from the exported GLProps instead: these aliases ARE fiber's types, which is
+ * what lets `gl={makeWorkshopGL(...)}` typecheck with no cast at the call site.
+ * Note a single factory returning `Renderer | Promise<Renderer>` is NOT
+ * assignable to GLProps — the return type must be one arm or the other, hence
+ * the WorkshopGL discriminated union below.
  */
-type DefaultGLProps = Omit<WebGLRendererParameters, 'canvas'> & {
-  canvas: HTMLCanvasElement;
-};
+type GLFactory = Extract<GLProps, (defaultProps: never) => unknown>;
+type DefaultGLProps = Parameters<GLFactory>[0];
+type R3FRenderer = Awaited<ReturnType<GLFactory>>;
+type SyncGLFactory = Extract<GLFactory, (defaultProps: never) => R3FRenderer>;
+type AsyncGLFactory = Extract<GLFactory, (defaultProps: never) => Promise<R3FRenderer>>;
+
+/** The two factory shapes fiber's `gl` prop accepts: sync (webgl) | async (webgpu). */
+export type WorkshopGL = SyncGLFactory | AsyncGLFactory;
 
 /**
- * The minimal renderer shape R3F requires (its `Renderer` interface). Both
- * WebGLRenderer and three/webgpu's WebGPURenderer satisfy it structurally; we
- * name it so the async factory's return type matches R3F's `GLProps` exactly.
+ * Recover the real DOM canvas type from fiber's `DefaultGLProps['canvas']`
+ * (HTMLCanvasElement | private-OffscreenCanvas-stub) via runtime `instanceof`
+ * narrowing — no casts. The workshop only mounts on a DOM canvas today; the
+ * OffscreenCanvas branch future-proofs worker-driven rendering.
  */
-interface R3FRenderer {
-  render: (...args: never[]) => unknown;
+function resolveCanvas(canvas: DefaultGLProps['canvas']): HTMLCanvasElement | OffscreenCanvas {
+  if (canvas instanceof HTMLCanvasElement) return canvas;
+  if (typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) return canvas;
+  throw new Error('[workshop] gl factory received an unrecognized canvas object');
 }
 
 /** Renderer backends the workshop can select. */
@@ -119,8 +132,10 @@ export function setRendererPreference(pref: WorkshopRenderer): void {
 function createWebGLRenderer(defaultProps: DefaultGLProps): WebGLRenderer {
   // R3F hands us the mounted canvas + its default params; keep them and layer
   // our fixed knobs on top.
+  const { canvas, ...rest } = defaultProps;
   const params: WebGLRendererParameters = {
-    ...defaultProps,
+    ...rest,
+    canvas: resolveCanvas(canvas),
     antialias: defaultProps.antialias ?? true,
     powerPreference: POWER_PREFERENCE,
   };
@@ -168,7 +183,7 @@ async function createWebGPURenderer(defaultProps: DefaultGLProps): Promise<R3FRe
     };
 
     const renderer = new webgpu.WebGPURenderer({
-      canvas: defaultProps.canvas as HTMLCanvasElement,
+      canvas: resolveCanvas(defaultProps.canvas),
       antialias: defaultProps.antialias ?? true,
       powerPreference: POWER_PREFERENCE,
       requiredLimits,
@@ -188,21 +203,18 @@ async function createWebGPURenderer(defaultProps: DefaultGLProps): Promise<R3FRe
 }
 
 /**
- * The R3F `gl` prop factory for the workshop `<Canvas>`. Always an async factory
- * (a single `(defaultProps) => Promise<Renderer>` — the shape R3F's GLProps
- * union accepts) so the webgl and webgpu branches share one type: webgl resolves
- * immediately to a WebGLRenderer, webgpu resolves to a WebGPURenderer or its
- * WebGL fallback. Assigning `gl={makeWorkshopGL(pref)}` on <Canvas> typechecks
- * against GLProps.
+ * The R3F `gl` prop factory for the workshop `<Canvas>`. Returns one of the two
+ * factory shapes GLProps accepts, discriminated by preference: a **sync**
+ * factory for webgl (no async mount hop for the default path), an **async**
+ * factory for webgpu (device/adapter init is inherently async, with WebGL
+ * fallback inside). Both are typed against fiber's own GLProps arms, so
+ * `gl={makeWorkshopGL(pref)}` on <Canvas> needs no cast.
  */
-export function makeWorkshopGL(pref: WorkshopRenderer): GLProps {
-  const factory: (defaultProps: DefaultGLProps) => Promise<R3FRenderer> =
-    pref === 'webgpu'
-      ? (defaultProps) => createWebGPURenderer(defaultProps)
-      : (defaultProps) => Promise.resolve(createWebGLRenderer(defaultProps));
-  // R3F's GLProps async-factory arm uses its own internal DefaultGLProps (an
-  // OffscreenCanvas variant we don't touch — web always hands an
-  // HTMLCanvasElement). Cast at this one boundary; the factory body only reads
-  // `canvas`/`antialias`, both present on either canvas type.
-  return factory as unknown as GLProps;
+export function makeWorkshopGL(pref: WorkshopRenderer): WorkshopGL {
+  if (pref === 'webgpu') {
+    const webgpuFactory: AsyncGLFactory = (defaultProps) => createWebGPURenderer(defaultProps);
+    return webgpuFactory;
+  }
+  const webglFactory: SyncGLFactory = (defaultProps) => createWebGLRenderer(defaultProps);
+  return webglFactory;
 }

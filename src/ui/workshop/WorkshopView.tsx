@@ -20,7 +20,7 @@
  * with zustand's `subscribeWithSelector` middleware (contract file — not
  * edited), so the selector form of `subscribe` is unavailable.
  */
-import { Suspense, useEffect, useMemo, type ComponentProps } from 'react';
+import { Suspense, useEffect, useMemo } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { useAppStore } from '../../store/appStore';
 import { useWorkshopStore } from '../../store/workshopStore';
@@ -56,23 +56,12 @@ export default function WorkshopView() {
   const bg = useMemo(() => cssColor('--bg', '#0b0f14'), []);
 
   // Resolve the workshopRenderer preference (?renderer= / localStorage, default
-  // 'webgl') once per mount and build the matching R3F gl factory. The webgpu
-  // path is async and self-falls-back to WebGL — see renderer.ts. Bound once so
-  // toggling the flag takes effect on remount, not mid-session.
-  //
-  // The cast narrows makeWorkshopGL's declared union return
-  // (`Renderer | Promise<Renderer>`) to the exact `gl` prop type the Canvas
-  // accepts. R3F accepts both a sync `(props) => Renderer` and an async
-  // `(props) => Promise<Renderer>` factory at runtime, but its GLProps type
-  // doesn't admit a factory whose return is the *union* of the two, and
-  // renderer.ts redeclares DefaultGLProps locally (OffscreenCanvas identity
-  // clash) rather than importing fiber's. See contractIssues — the proper fix
-  // lives in renderer.ts (§2.7 owner); this keeps the workshop wiring green.
-  type CanvasGL = ComponentProps<typeof Canvas>['gl'];
-  const gl = useMemo(
-    () => makeWorkshopGL(getRendererPreference()) as unknown as CanvasGL,
-    [],
-  );
+  // 'webgl') once per mount and build the matching R3F gl factory: sync for
+  // webgl, async (self-falling-back) for webgpu. makeWorkshopGL's return type
+  // is the union of fiber's own two GLProps factory arms, so this assigns to
+  // the Canvas `gl` prop with no cast. Bound once so toggling the flag takes
+  // effect on remount, not mid-session.
+  const gl = useMemo(() => makeWorkshopGL(getRendererPreference()), []);
 
   // One debounced route→engine writeback for the whole view (tube layer +
   // inspector + HUD share it), bound to the stable setEdgeLine action.
