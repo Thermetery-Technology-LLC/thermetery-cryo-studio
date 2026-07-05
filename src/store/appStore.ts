@@ -31,7 +31,7 @@ import {
   type PartNode,
 } from './graphTypes';
 import { compileGraph } from '../ui/builder/compile';
-import type { BoilingCorrelation, ChannelFlowSpec, PortRegion } from '../engine/types';
+import type { BoilingCorrelation, ChannelFlowSpec, LineSegment, PortRegion } from '../engine/types';
 
 export type AppView = 'builder' | 'workshop' | 'platelab' | 'results';
 export type WorkerStatus = 'booting' | 'ready' | 'busy' | 'error';
@@ -253,7 +253,78 @@ function cleanLineSpec(raw: unknown): LineSpec | null {
   };
   if (l.totalBendAngle !== undefined) line.totalBendAngle = l.totalBendAngle;
   if (l.heatGain !== undefined) line.heatGain = l.heatGain;
+  if (l.segments !== undefined) {
+    const segments = cleanLineSegments(l.segments, line);
+    if (segments !== null) line.segments = segments;
+    // null ⇒ segments dropped, lumped scalars kept (fail-safe to the proven path)
+  }
   return line;
+}
+
+/**
+ * Validate LineSpec.segments from untrusted data (M11). Returns null —
+ * "drop the segments, keep the lumped scalars" — when any segment is
+ * malformed OR the aggregates disagree with the denormalized scalars beyond
+ * 0.1%: segments are authoritative only when they demonstrably describe the
+ * same line. Never rejects the whole spec; the lumped path is the fallback.
+ */
+function cleanLineSegments(raw: unknown, line: LineSpec): LineSegment[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const pos = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const nonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const segs: LineSegment[] = [];
+  for (const rawSeg of raw) {
+    if (typeof rawSeg !== 'object' || rawSeg === null) return null;
+    const s = rawSeg as Record<string, unknown>;
+    if (!pos(s.length) || !pos(s.innerDiameter) || !nonNeg(s.bendCount)) return null;
+    if (s.totalBendAngle !== undefined && !nonNeg(s.totalBendAngle)) return null;
+    if (s.heatGain !== undefined && !nonNeg(s.heatGain)) return null;
+    const seg: LineSegment = { length: s.length, innerDiameter: s.innerDiameter, bendCount: s.bendCount };
+    if (s.totalBendAngle !== undefined) seg.totalBendAngle = s.totalBendAngle;
+    if (s.heatGain !== undefined) seg.heatGain = s.heatGain;
+    segs.push(seg);
+  }
+  let len = 0;
+  let bends = 0;
+  let angle = 0;
+  for (const s of segs) {
+    len += s.length;
+    bends += s.bendCount;
+    angle += s.totalBendAngle ?? 0;
+  }
+  if (Math.abs(len - line.length) > 1e-3 * line.length) return null;
+  if (bends !== line.bendCount) return null;
+  if (
+    line.totalBendAngle !== undefined &&
+    Math.abs(angle - line.totalBendAngle) > Math.max(1e-3 * line.totalBendAngle, 1e-4)
+  ) {
+    return null;
+  }
+  return segs;
+}
+
+/**
+ * Exact element-wise equality on LineSpec.segments; undefined-vs-array is
+ * unequal. Keep in sync with writeback.lineSegmentsEqual (duplicated here so
+ * the store never imports from src/ui).
+ */
+function sameSegments(a: LineSegment[] | undefined, b: LineSegment[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.length !== y.length ||
+      x.innerDiameter !== y.innerDiameter ||
+      x.bendCount !== y.bendCount ||
+      x.totalBendAngle !== y.totalBendAngle ||
+      x.heatGain !== y.heatGain
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -429,7 +500,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
           current.innerDiameter === line.innerDiameter &&
           current.bendCount === line.bendCount &&
           current.totalBendAngle === line.totalBendAngle &&
-          current.heatGain === line.heatGain;
+          current.heatGain === line.heatGain &&
+          sameSegments(current.segments, line.segments);
     if (unchanged) return;
     set({
       edges: edges.map((e) => {
@@ -664,7 +736,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const ws = useWorkshopStore.getState();
     return JSON.stringify(
       {
-        version: 3, // v3 adds plate.channels (E1); loaders accept 1/2/3
+        version: 4, // v4 adds LineSpec.segments (M11); loaders accept 1–4 (v3 added plate.channels)
         app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,

@@ -14,7 +14,7 @@
  * Orphan (unused) parts produce warning-level errors; if the core loops are valid
  * the spec is still returned alongside those warnings.
  */
-import type { LineSpec, LoopLines, LoopSpec, SystemSpec } from '../../engine/types';
+import type { LineSegment, LineSpec, LoopLines, LoopSpec, SystemSpec } from '../../engine/types';
 import {
   PART_LABELS,
   PART_PORTS,
@@ -341,6 +341,18 @@ function edgeLine(edge: PartEdge | undefined): LineSpec | undefined {
   };
   if (l.totalBendAngle !== undefined) out.totalBendAngle = l.totalBendAngle;
   if (l.heatGain !== undefined) out.heatGain = l.heatGain;
+  if (l.segments !== undefined) {
+    out.segments = l.segments.map((s) => {
+      const seg: LineSegment = {
+        length: s.length,
+        innerDiameter: s.innerDiameter,
+        bendCount: s.bendCount,
+      };
+      if (s.totalBendAngle !== undefined) seg.totalBendAngle = s.totalBendAngle;
+      if (s.heatGain !== undefined) seg.heatGain = s.heatGain;
+      return seg;
+    });
+  }
   return out;
 }
 

@@ -17,9 +17,11 @@ import { gaugeById, innerDiameter, type TubeGauge } from './gauges';
 import {
   createRouteWriteback,
   deriveLineSpec,
+  lineSpecEquals,
   WRITEBACK_DEBOUNCE_MS,
   type SetEdgeLine,
 } from './writeback';
+import type { LineSpec } from '../../../engine/types';
 
 const R = 0.05; // minBendRadius, m
 const LEAD = 0.1; // leadOut, m
@@ -65,6 +67,88 @@ describe('deriveLineSpec — two-elbow route', () => {
   it('bendCount and totalBendAngle come from the router', () => {
     expect(line.bendCount).toBe(2);
     expect(line.totalBendAngle).toBeCloseTo(Math.PI, 12);
+  });
+});
+
+describe('route legs → LineSpec.segments (M11.1)', () => {
+  const geom = buildRoute(twoElbowRoute());
+  const line = deriveLineSpec(geom, GAUGE);
+
+  it('legs decompose the two-elbow route: two bend legs + the trailing straight', () => {
+    expect(geom.legs.length).toBe(3);
+    expect(geom.legs[0].bendAngle).toBeCloseTo(Math.PI / 2, 12);
+    expect(geom.legs[1].bendAngle).toBeCloseTo(Math.PI / 2, 12);
+    expect(geom.legs[2].bendAngle).toBe(0);
+    expect(geom.legs[2].bendRadius).toBe(0);
+  });
+
+  it('Σ leg.bendAngle reproduces totalBendAngle in exact floats', () => {
+    let sum = 0;
+    for (const leg of geom.legs) sum += leg.bendAngle;
+    expect(sum).toBe(geom.totalBendAngle);
+  });
+
+  it('Σ leg developed lengths matches developedLength to re-association precision', () => {
+    let sum = 0;
+    for (const leg of geom.legs) sum += leg.straightLength + leg.bendRadius * leg.bendAngle;
+    expect(sum).toBeCloseTo(geom.developedLength, 12);
+  });
+
+  it('segments: one per leg; scalars derived FROM the segments in exact floats', () => {
+    const segs = line.segments!;
+    expect(segs.length).toBe(3);
+    expect(segs.map((s) => s.bendCount)).toEqual([1, 1, 0]);
+    let len = 0;
+    let bends = 0;
+    let angle = 0;
+    for (const s of segs) {
+      len += s.length;
+      bends += s.bendCount;
+      angle += s.totalBendAngle ?? 0;
+    }
+    // Exact identities — this is what makes the loader's 0.1% aggregate
+    // check trivially pass for every router-authored spec.
+    expect(len).toBe(line.length);
+    expect(bends).toBe(line.bendCount);
+    expect(angle).toBe(line.totalBendAngle);
+    for (const s of segs) expect(s.innerDiameter).toBe(innerDiameter(GAUGE));
+  });
+
+  it('a straight route derives a single zero-bend segment', () => {
+    const straight = buildRoute({
+      start: pose([0, 0, 0], [1, 0, 0]),
+      end: pose([1, 0, 0], [-1, 0, 0]),
+      waypoints: [],
+      minBendRadius: R,
+      leadOut: LEAD,
+    });
+    const l = deriveLineSpec(straight, GAUGE);
+    expect(l.segments!.length).toBe(1);
+    expect(l.segments![0].bendCount).toBe(0);
+    expect(l.segments![0].length).toBe(l.length);
+  });
+
+  it('re-derivation is stable and lineSpecEquals is segment-sensitive', () => {
+    const again = deriveLineSpec(buildRoute(twoElbowRoute()), GAUGE);
+    expect(lineSpecEquals(line, again)).toBe(true); // anti-loop guard holds
+
+    // Same totals, segments absent → unequal (one migration write, then stable).
+    const { segments: _drop, ...scalarsOnly } = line;
+    expect(lineSpecEquals(line, scalarsOnly)).toBe(false);
+
+    // Same totals, different segmentation → unequal.
+    const merged: LineSpec = {
+      ...line,
+      segments: [
+        {
+          length: line.length,
+          innerDiameter: line.innerDiameter,
+          bendCount: line.bendCount,
+          totalBendAngle: line.totalBendAngle,
+        },
+      ],
+    };
+    expect(lineSpecEquals(line, merged)).toBe(false);
   });
 });
 

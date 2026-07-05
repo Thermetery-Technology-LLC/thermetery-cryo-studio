@@ -162,6 +162,35 @@ export interface LineSpec {
   totalBendAngle?: number;
   /** Heat gain from ambient into the line, W (meaningful on suction). Default 0. */
   heatGain?: number;
+  /**
+   * Per-leg refinement (M11). AUTHORITATIVE for the ΔP/charge march when
+   * present — the scalar fields above then act as a denormalized summary
+   * (the loader drops `segments` and keeps the lumped scalars when the
+   * aggregates disagree beyond 0.1%). Absent ⇒ lumped v2 behavior exactly.
+   */
+  segments?: LineSegment[];
+}
+
+/**
+ * One physical leg of a refrigerant line, in flow order (M11). Same units
+ * and semantics as the LineSpec scalars it refines. A leg is one straight
+ * run plus its trailing fillet arc; a trailing straight has bendCount 0.
+ */
+export interface LineSegment {
+  /** Developed length of this segment (straight + its arc), m. > 0. */
+  length: number;
+  /** Inner diameter, m. > 0 (may differ per segment — reducers). */
+  innerDiameter: number;
+  /** Fillet arcs inside this segment. ≥ 0. */
+  bendCount: number;
+  /** Sum of bend angles in this segment, rad. */
+  totalBendAngle?: number;
+  /**
+   * This segment's share of the line heat gain, W (meaningful on suction).
+   * When absent on a segmented line, LineSpec.heatGain is distributed by
+   * length share; when present, the segment values are authoritative.
+   */
+  heatGain?: number;
 }
 
 export interface LoopLines {
@@ -187,6 +216,31 @@ export interface LineDrops {
   discharge: number;
   liquid: number;
   twoPhase: number;
+  /**
+   * Segment-boundary state profiles per role (M11). Decoration-time only —
+   * computed once at the converged state, never inside the residual. Present
+   * only for roles whose LineSpec carries `segments`.
+   */
+  profiles?: {
+    suction?: LineProfilePoint[];
+    discharge?: LineProfilePoint[];
+    liquid?: LineProfilePoint[];
+    twoPhase?: LineProfilePoint[];
+  };
+}
+
+/** One state sample at a segment boundary of a segmented line march (M11). */
+export interface LineProfilePoint {
+  /** Cumulative position from the flow inlet, m. */
+  s: number;
+  /** Pressure, Pa. */
+  P: number;
+  /** Specific enthalpy, J/kg. */
+  h: number;
+  /** Vapor quality 0..1; null in single-phase vapor roles. */
+  x: number | null;
+  /** Local (mixture) density, kg/m³. */
+  rho: number;
 }
 
 /** One entry of the refrigerant-charge inventory. */
@@ -195,6 +249,15 @@ export interface ChargeItem {
   volume: number; // m³
   meanDensity: number; // kg/m³
   mass: number; // kg
+  /**
+   * Charge model for this item (M11). Present only when the loop contains at
+   * least one segmented line — absent keeps pre-M11 results byte-identical.
+   * There is exactly one ChargeItem per line role either way ('lumped' and
+   * 'segmented' never coexist for the same role).
+   */
+  model?: 'lumped' | 'segmented';
+  /** Per-segment inventory when model === 'segmented' (line roles only). */
+  segments?: { length: number; volume: number; meanDensity: number; mass: number }[];
 }
 
 /** One refrigeration loop. Heat rejection/absorption side may be replaced by the cascade HX. */

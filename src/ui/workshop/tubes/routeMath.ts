@@ -72,6 +72,29 @@ export interface RouteGeometry {
   /** Σ bend angles, rad (feeds LineSpec.totalBendAngle). */
   totalBendAngle: number;
   violations: RouteViolation[];
+  /**
+   * Per-leg decomposition in traversal order (M11): each leg is a straight
+   * run (spanning collinear pass-throughs) plus its trailing fillet arc; the
+   * final leg has bendAngle 0. Σ leg.bendAngle reproduces totalBendAngle in
+   * identical float fold order; Σ(straightLength + bendRadius·bendAngle)
+   * equals developedLength up to summation re-association (a few ulp) — the
+   * exact aggregate identity the loader checks is established downstream in
+   * deriveLineSpec, which derives the LineSpec scalars FROM the segments.
+   */
+  legs: RouteLeg[];
+}
+
+/** One leg of the developed route: a straight run + its trailing fillet arc. */
+export interface RouteLeg {
+  /** Shortened straight length preceding the arc, m. */
+  straightLength: number;
+  /** Trailing fillet angle, rad; 0 on the final leg (no arc). */
+  bendAngle: number;
+  /**
+   * Trailing fillet radius, m; 0 on the final leg AND on near-180° degenerate
+   * corners (which contribute a counted bend but no arc length).
+   */
+  bendRadius: number;
 }
 
 /** Turns below 2° are treated as collinear — no fillet, no bend counted. */
@@ -107,12 +130,14 @@ export function buildRoute(input: RouteInput): RouteGeometry {
   const curve = new CurvePath<Vector3>();
   const bends: BendInfo[] = [];
   const violations: RouteViolation[] = [];
+  const legs: RouteLeg[] = [];
   let developedLength = 0;
   let totalBendAngle = 0;
+  let legStraight = 0;
 
   if (pts.length < 2) {
     // Degenerate (coincident ports, zero lead-out): empty but well-formed.
-    return { curve, developedLength: 0, bends, bendCount: 0, totalBendAngle: 0, violations };
+    return { curve, developedLength: 0, bends, bendCount: 0, totalBendAngle: 0, violations, legs };
   }
 
   let cursor = pts[0].p;
@@ -121,6 +146,7 @@ export function buildRoute(input: RouteInput): RouteGeometry {
     if (len > EPS) {
       curve.add(new LineCurve3(cursor.clone(), to.clone()));
       developedLength += len;
+      legStraight += len;
     }
     cursor = to;
   };
@@ -164,6 +190,10 @@ export function buildRoute(input: RouteInput): RouteGeometry {
 
     if (radius <= EPS) {
       addLine(vert); // near-180° degenerate: sharp corner, zero arc length
+      // Counted bend, but no arc contributes to developedLength — bendRadius 0
+      // keeps the leg's length contribution equal to what was actually added.
+      legs.push({ straightLength: legStraight, bendAngle: theta, bendRadius: 0 });
+      legStraight = 0;
       continue;
     }
 
@@ -178,8 +208,11 @@ export function buildRoute(input: RouteInput): RouteGeometry {
     curve.add(new ArcCurve3(center, uBasis, dIn, radius, theta));
     developedLength += radius * theta;
     cursor = arcEnd;
+    legs.push({ straightLength: legStraight, bendAngle: theta, bendRadius: radius });
+    legStraight = 0;
   }
   addLine(pts[pts.length - 1].p);
+  if (legStraight > 0) legs.push({ straightLength: legStraight, bendAngle: 0, bendRadius: 0 });
 
-  return { curve, developedLength, bends, bendCount: bends.length, totalBendAngle, violations };
+  return { curve, developedLength, bends, bendCount: bends.length, totalBendAngle, violations, legs };
 }

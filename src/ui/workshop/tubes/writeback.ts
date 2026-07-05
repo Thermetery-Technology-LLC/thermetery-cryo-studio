@@ -14,7 +14,7 @@
  *
  * Strict SI: meters, radians.
  */
-import type { LineSpec } from '../../../engine/types';
+import type { LineSegment, LineSpec } from '../../../engine/types';
 import type { TubeGauge } from './gauges';
 import { innerDiameter } from './gauges';
 import type { RouteGeometry } from './routeMath';
@@ -26,18 +26,50 @@ export type SetEdgeLine = (edgeId: string, line: LineSpec | undefined) => void;
 export const WRITEBACK_DEBOUNCE_MS = 300;
 
 /**
- * Derive the engine LineSpec from a routed geometry + tube gauge. Length is the
- * analytic developed centerline length; innerDiameter = od − 2·wall; bendCount
- * and totalBendAngle come straight from the router. Always finite/valid for a
- * well-formed RouteGeometry (buildRoute guarantees it).
+ * Derive the engine LineSpec from a routed geometry + tube gauge (M11: with
+ * per-leg segments). One segment per route leg (straight run + trailing
+ * fillet); consecutive zero-bend legs merge (defensive — only the final leg
+ * is zero-bend by construction). The denormalized scalars are derived FROM
+ * the segments in the same fold order, so the loader's 0.1%
+ * aggregate-consistency check is exact for router-authored specs. A geometry
+ * with no legs (degenerate route) falls back to the lumped scalars only.
  */
 export function deriveLineSpec(geometry: RouteGeometry, gauge: TubeGauge): LineSpec {
-  return {
-    length: geometry.developedLength,
-    innerDiameter: innerDiameter(gauge),
-    bendCount: geometry.bendCount,
-    totalBendAngle: geometry.totalBendAngle,
-  };
+  const id = innerDiameter(gauge);
+  if (geometry.legs.length === 0) {
+    return {
+      length: geometry.developedLength,
+      innerDiameter: id,
+      bendCount: geometry.bendCount,
+      totalBendAngle: geometry.totalBendAngle,
+    };
+  }
+  const segments: LineSegment[] = [];
+  for (const leg of geometry.legs) {
+    const segLength = leg.straightLength + leg.bendRadius * leg.bendAngle;
+    const hasBend = leg.bendAngle > 0;
+    const prev = segments[segments.length - 1];
+    if (!hasBend && prev !== undefined && prev.bendCount === 0) {
+      prev.length += segLength;
+      continue;
+    }
+    if (!hasBend && segLength <= 0) continue; // empty trailing leg
+    segments.push({
+      length: segLength,
+      innerDiameter: id,
+      bendCount: hasBend ? 1 : 0,
+      totalBendAngle: hasBend ? leg.bendAngle : 0,
+    });
+  }
+  let length = 0;
+  let bendCount = 0;
+  let totalBendAngle = 0;
+  for (const s of segments) {
+    length += s.length;
+    bendCount += s.bendCount;
+    totalBendAngle += s.totalBendAngle ?? 0;
+  }
+  return { length, innerDiameter: id, bendCount, totalBendAngle, segments };
 }
 
 /**
@@ -56,8 +88,36 @@ export function lineSpecEquals(a: LineSpec | undefined, b: LineSpec | undefined)
     a.length === b.length &&
     a.innerDiameter === b.innerDiameter &&
     a.bendCount === b.bendCount &&
-    a.totalBendAngle === b.totalBendAngle
+    a.totalBendAngle === b.totalBendAngle &&
+    lineSegmentsEqual(a.segments, b.segments)
   );
+}
+
+/**
+ * Exact element-wise equality on LineSpec.segments (M11). undefined-vs-array
+ * is UNEQUAL by design: the first re-derive after this feature lands migrates
+ * a pre-segments edge with one extra write, then the anti-loop guard holds.
+ */
+export function lineSegmentsEqual(
+  a: LineSegment[] | undefined,
+  b: LineSegment[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.length !== y.length ||
+      x.innerDiameter !== y.innerDiameter ||
+      x.bendCount !== y.bendCount ||
+      x.totalBendAngle !== y.totalBendAngle ||
+      x.heatGain !== y.heatGain
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** A per-edge debounced writer over a store's setEdgeLine action. */

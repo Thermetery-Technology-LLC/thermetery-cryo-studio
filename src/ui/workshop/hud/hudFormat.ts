@@ -12,13 +12,16 @@ export function stageLabels(result: SystemResult): string[] {
   return result.loops.map((_, i) => (result.loops.length > 1 ? `Loop ${i + 1}` : 'Loop'));
 }
 
+/** The four ΔP roles of LineDrops (excludes the M11 `profiles` decoration). */
+export type LineDropKey = 'suction' | 'discharge' | 'liquid' | 'twoPhase';
+
 export interface LineDropChip {
-  key: keyof LineDrops;
+  key: LineDropKey;
   label: string;
   value: string;
 }
 
-const LINE_DROP_ORDER: { key: keyof LineDrops; label: string }[] = [
+const LINE_DROP_ORDER: { key: LineDropKey; label: string }[] = [
   { key: 'suction', label: 'Suction ΔP' },
   { key: 'discharge', label: 'Discharge ΔP' },
   { key: 'liquid', label: 'Liquid ΔP' },

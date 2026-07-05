@@ -244,6 +244,26 @@ describe('compileGraph — routed line specs (v2)', () => {
     expect(high.lines).toEqual({ twoPhase: highTwoPhase, suction: highSuction });
   });
 
+  it('deep-copies LineSpec.segments per role (M11.1)', () => {
+    const { nodes, edges } = singleStageFixture();
+    const suction = line(1.6, {
+      totalBendAngle: Math.PI / 2,
+      segments: [
+        { length: 1.0, innerDiameter: 7.899e-3, bendCount: 2, totalBendAngle: Math.PI / 2 },
+        { length: 0.6, innerDiameter: 7.899e-3, bendCount: 0, totalBendAngle: 0 },
+      ],
+    });
+    withLine(edges, 'coldplate-1', 'compressor-1', suction);
+
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    const compiled = spec!.loops[0].lines!.suction!;
+    expect(compiled.segments).toEqual(suction.segments);
+    // Known-fields deep copy — mutating the graph edge must not reach the spec.
+    expect(compiled.segments).not.toBe(suction.segments);
+    expect(compiled.segments![0]).not.toBe(suction.segments![0]);
+  });
+
   it('edges without line data leave LoopSpec.lines (or the segment) absent', () => {
     // no lines at all → the field itself is absent (engine v1 path, byte-identical)
     const bare = singleStageFixture();

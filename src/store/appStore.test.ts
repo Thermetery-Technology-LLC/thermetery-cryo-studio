@@ -204,6 +204,67 @@ describe('Infinity handling is key-scoped (finding 4)', () => {
   });
 });
 
+describe('loadDesign line segments (M11.1, fail-safe loader)', () => {
+  const SEG_A = { length: 0.9, innerDiameter: 7.9e-3, bendCount: 1, totalBendAngle: Math.PI / 2 };
+  const SEG_B = { length: 0.7, innerDiameter: 7.9e-3, bendCount: 1, totalBendAngle: Math.PI / 2 };
+  const lineWith = (segments: unknown): unknown => ({
+    length: 1.6,
+    innerDiameter: 7.9e-3,
+    bendCount: 2,
+    totalBendAngle: Math.PI,
+    segments,
+  });
+  const design = (lineSpec: unknown): string =>
+    designJson({
+      nodes: [node('compressor', 'compressor-1'), node('condenser', 'condenser-2')],
+      edges: [{ ...edge('e1', 'compressor-1', 'condenser-2'), data: { line: lineSpec } }],
+    });
+
+  it('keeps valid, aggregate-consistent segments', () => {
+    const res = useAppStore.getState().loadDesign(design(lineWith([SEG_A, SEG_B])));
+    expect(res.ok).toBe(true);
+    expect(useAppStore.getState().edges[0].data?.line?.segments).toEqual([SEG_A, SEG_B]);
+  });
+
+  it('drops segments but KEEPS the lumped scalars on a >0.1% length mismatch', () => {
+    const res = useAppStore
+      .getState()
+      .loadDesign(design(lineWith([SEG_A, { ...SEG_B, length: 0.71 }]))); // Σ 0.6% off
+    expect(res.ok).toBe(true);
+    const line = useAppStore.getState().edges[0].data?.line;
+    expect(line).toBeDefined();
+    expect(line!.length).toBe(1.6); // proven lumped path survives
+    expect(line!.segments).toBeUndefined();
+  });
+
+  it('drops segments on bendCount mismatch and on a malformed segment', () => {
+    const badCount = useAppStore
+      .getState()
+      .loadDesign(design(lineWith([{ ...SEG_A, bendCount: 2 }, SEG_B]))); // Σ 3 ≠ 2
+    expect(badCount.ok).toBe(true);
+    expect(useAppStore.getState().edges[0].data?.line?.segments).toBeUndefined();
+
+    const malformed = useAppStore
+      .getState()
+      .loadDesign(design(lineWith([{ ...SEG_A, length: -1 }, SEG_B])));
+    expect(malformed.ok).toBe(true);
+    const line = useAppStore.getState().edges[0].data?.line;
+    expect(line).toBeDefined();
+    expect(line!.segments).toBeUndefined();
+  });
+
+  it('survives a serialize → load round trip at design v4', () => {
+    const first = useAppStore.getState().loadDesign(design(lineWith([SEG_A, SEG_B])));
+    expect(first.ok).toBe(true);
+    const json = useAppStore.getState().serializeDesign();
+    expect((JSON.parse(json) as { version: number }).version).toBe(4);
+    useAppStore.getState().clearGraph();
+    const res = useAppStore.getState().loadDesign(json);
+    expect(res.ok).toBe(true);
+    expect(useAppStore.getState().edges[0].data?.line?.segments).toEqual([SEG_A, SEG_B]);
+  });
+});
+
 describe('loadDesign mesh pinning (finding 6)', () => {
   const mesh: TriangleMesh = { positions: new Float32Array([0, 0, 0, 0.01, 0, 0, 0, 0.01, 0]) };
 
@@ -400,7 +461,7 @@ describe('design v3: plate.channels round-trip', () => {
     useAppStore.getState().setPlate({ channels });
     const json = useAppStore.getState().serializeDesign();
     const parsed = JSON.parse(json) as { version: number; plate: { channels: unknown } };
-    expect(parsed.version).toBe(3);
+    expect(parsed.version).toBe(4);
     expect(parsed.plate.channels).toEqual(channels);
   });
 
