@@ -34,9 +34,9 @@ const EXPECTED_DIR = path.join(REPO_ROOT, 'validation', 'golden', 'expected', 'w
 
 const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
 
-// Cases added by a later milestone but not yet solvable here are skipped by id
-// (design §1.1: the segmented golden lands with M11.4, after M10.1+M11.2).
-const DEFERRED_CASE_IDS = new Set(['cycle-single-r134a-seg8-suction']);
+// No cases are deferred: the segmented golden (cycle-single-r134a-seg8-suction)
+// landed with M11.4, so every committed case is solvable here.
+const DEFERRED_CASE_IDS = new Set();
 
 function parseArgs(argv) {
   const flags = new Set(argv.slice(2));
