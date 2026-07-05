@@ -295,6 +295,22 @@ function readNpmLsProdPackages(root) {
 }
 
 /**
+ * Count of production dependencies DECLARED by the project's package.json
+ * (fail-closed guard input: declared > 0 while 0 installed packages were
+ * readable means the scan ran against a tree without node_modules).
+ * @param {string} root
+ * @returns {number}
+ */
+function declaredProdDepCount(root) {
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    return pkg && typeof pkg === 'object' && pkg.dependencies ? Object.keys(pkg.dependencies).length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * @param {string} root
  * @param {PackageEntry} entry
  * @returns {{ license: string | null | undefined; version: string | null; missingPackageJson: boolean }}
@@ -451,6 +467,17 @@ function runNpmHalf(root) {
   }
 
   console.log(`check-licenses: npm half — source=${source}, production packages seen=${prodCount}`);
+
+  // Fail closed: if the project DECLARES production dependencies but not a
+  // single installed package was readable (node_modules absent or unreadable —
+  // e.g. the gate ran before `npm ci`, or against a bare checkout), an empty
+  // scan must not read as a clean pass.
+  if (prodCount === 0 && declaredProdDepCount(root) > 0) {
+    prodViolations.push(
+      'no installed production packages were readable although package.json declares ' +
+        'dependencies — node_modules is missing or unreadable; run `npm ci` before the gate',
+    );
+  }
 
   return {
     ok: prodViolations.length === 0,

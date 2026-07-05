@@ -109,6 +109,34 @@ describe('check-licenses.mjs — npm half', () => {
     expect(status).toBe(0);
   });
 
+  it('fails closed when dependencies are declared but node_modules is absent', () => {
+    // Guard against the empty-scan false pass: every lockfile entry with a
+    // missing installed package.json is skipped, so without this guard a bare
+    // checkout (no `npm ci`) would sail through with "seen=0 → OK".
+    const root = makeTmpRoot();
+    writeJson(join(root, 'package.json'), {
+      name: 'fixture-project',
+      version: '0.0.0',
+      dependencies: { 'good-mit-dep': '^1.0.0' },
+    });
+    writeJson(join(root, 'package-lock.json'), {
+      name: 'fixture-project',
+      version: '0.0.0',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture-project', version: '0.0.0', dependencies: { 'good-mit-dep': '^1.0.0' } },
+        'node_modules/good-mit-dep': { version: '1.0.0', license: 'MIT' },
+      },
+    });
+    // Deliberately NO node_modules/good-mit-dep/package.json on disk.
+
+    const { status, stdout } = runGate(root);
+
+    expect(stdout).toContain('node_modules is missing or unreadable');
+    expect(stdout).toContain('GATE FAILED');
+    expect(status).toBe(1);
+  });
+
   it('exits 1 when a production dependency has a denied (GPL) license', () => {
     const root = makeTmpRoot();
     writeLockfile(root, {
