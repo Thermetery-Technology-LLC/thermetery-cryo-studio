@@ -100,6 +100,13 @@ export interface AppStore {
   compileErrors: string[];
   domes: Record<string, SaturationDome>;
   /**
+   * Bench-room air state (SI: K, RH fraction). Attached to every SystemSpec at
+   * run time for the dew-point/condensation advisory; edited in the Inspector's
+   * Environment card. Changing it marks results stale (the warnings depend on it).
+   */
+  ambient: { T: number; relHumidity: number };
+  setAmbient: (patch: Partial<{ T: number; relHumidity: number }>) => void;
+  /**
    * Compile the graph and solve the cycle. By default a successful solve
    * navigates to the Results view; pass `{ stay: true }` to keep the current
    * view (the workshop HUD's Run — PLAN-v2 §2.6/M4 "run from workshop" —
@@ -377,11 +384,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
   cycleRunning: false,
   compileErrors: [],
   domes: {},
+  ambient: { T: 298.15, relHumidity: 0.45 },
+  setAmbient: (patch) =>
+    set((s) => ({ ambient: { ...s.ambient, ...patch }, cycleStale: s.cycleResult !== null })),
   runCycle: async (opts) => {
-    const { nodes, edges } = get();
+    const { nodes, edges, ambient } = get();
     const { spec, errors } = compileGraph(nodes, edges);
     set({ compileErrors: errors });
     if (!spec) return;
+    spec.ambient = { T: ambient.T, relHumidity: ambient.relHumidity };
     set({ cycleRunning: true, workerStatus: 'busy' });
     try {
       const result = await getEngine().runCycle(spec);
@@ -505,6 +516,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,
+        ambient: s.ambient,
         workshop: { transforms: ws.transforms, routes: ws.routes },
         plate: {
           material: s.plate.material,
@@ -566,10 +578,30 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if (key in plateIn) platePatch[key] = plateIn[key];
       }
       const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
+      // ambient (v2.1+): finite plausible values or keep the current setting
+      const ambIn =
+        data.ambient !== null && typeof data.ambient === 'object' && !Array.isArray(data.ambient)
+          ? (data.ambient as Record<string, unknown>)
+          : {};
+      const curAmb = get().ambient;
+      const ambient = {
+        T:
+          typeof ambIn.T === 'number' && Number.isFinite(ambIn.T) && ambIn.T > 200 && ambIn.T < 350
+            ? ambIn.T
+            : curAmb.T,
+        relHumidity:
+          typeof ambIn.relHumidity === 'number' &&
+          ambIn.relHumidity >= 0 &&
+          ambIn.relHumidity <= 1
+            ? ambIn.relHumidity
+            : curAmb.relHumidity,
+      };
+
       const cur = get().plate;
       set({
         nodes,
         edges,
+        ambient,
         cycleResult: null,
         cycleStale: false,
         compileErrors: [],

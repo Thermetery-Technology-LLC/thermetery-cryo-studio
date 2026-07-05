@@ -14,7 +14,7 @@ import type {
   PartNode,
 } from '../../store/graphTypes';
 import { PART_LABELS } from '../../store/graphTypes';
-import { fmtQ, fromC, fromCm3, fromMm, fromRpm, toC, toCm3, toMm, toRpm } from '../units';
+import { fmtQ, fmtT, fromC, fromCm3, fromMm, fromRpm, toC, toCm3, toMm, toRpm } from '../units';
 import { partName } from './compile';
 import { PartIcon } from './icons';
 
@@ -201,8 +201,29 @@ function CompressorEditor({ d, patch }: { d: CompressorData; patch: Patch }) {
   );
 }
 
+/**
+ * Volumetric heat capacity ρ·cp of the condenser cooling medium, J/(m³·K) —
+ * the display-boundary conversion between the fan/pump flow knob (m³/h) and
+ * the engine's mediumFlowCapacity (W/K): C = ρ·cp · V̇/3600.
+ * Air at ~25 °C: 1.184 kg/m³ × 1006 J/(kg·K); water: 997 × 4180.
+ */
+const MEDIUM_RHO_CP: Record<'air' | 'water', number> = {
+  air: 1191,
+  water: 4.167e6,
+};
+
+function condenserMedium(d: CondenserData): 'air' | 'water' {
+  return d.medium === 'water' ? 'water' : 'air';
+}
+
+function capacityFromFlow(medium: 'air' | 'water', flowM3h: number): number {
+  return (MEDIUM_RHO_CP[medium] * flowM3h) / 3600;
+}
+
 function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
   const fixedT = !Number.isFinite(d.mediumFlowCapacity);
+  const medium = condenserMedium(d);
+  const fanDriven = d.airflow > 0 && !fixedT;
   return (
     <>
       <NumRow
@@ -230,20 +251,64 @@ function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
           type="checkbox"
           checked={fixedT}
           onChange={(e) =>
-            patch({ mediumFlowCapacity: e.target.checked ? Number.POSITIVE_INFINITY : 500 })
+            patch(
+              e.target.checked
+                ? { mediumFlowCapacity: Number.POSITIVE_INFINITY, airflow: 0 }
+                : { mediumFlowCapacity: 500 },
+            )
           }
         />
       </label>
       {!fixedT && (
-        <NumRow
-          label="Medium ṁ·cp"
-          unit="W/K"
-          value={d.mediumFlowCapacity}
-          digits={0}
-          step={50}
-          min={1}
-          onCommit={(v) => patch({ mediumFlowCapacity: v })}
-        />
+        <>
+          <label className="insp-row">
+            <span className="insp-label">Medium</span>
+            <span className="insp-input">
+              <select
+                value={medium}
+                onChange={(e) => {
+                  const m = e.target.value === 'water' ? 'water' : 'air';
+                  // keep the derived capacity in sync when the fan is driving it
+                  patch(
+                    d.airflow > 0
+                      ? { medium: m, mediumFlowCapacity: capacityFromFlow(m, d.airflow) }
+                      : { medium: m },
+                  );
+                }}
+              >
+                <option value="air">Air</option>
+                <option value="water">Water</option>
+              </select>
+            </span>
+          </label>
+          <NumRow
+            label="Fan / pump flow"
+            unit="m³/h"
+            title="Volumetric flow of the cooling medium — sets ṁ·cp below (0 = enter ṁ·cp directly)"
+            value={d.airflow}
+            digits={0}
+            step={medium === 'air' ? 50 : 0.2}
+            min={0}
+            onCommit={(v) => patch({ airflow: v, mediumFlowCapacity: capacityFromFlow(medium, v) })}
+          />
+          <NumRow
+            label="Medium ṁ·cp"
+            unit="W/K"
+            value={d.mediumFlowCapacity}
+            digits={0}
+            step={50}
+            min={1}
+            title={fanDriven ? 'Derived from the fan/pump flow above; editing decouples it' : undefined}
+            // A hand-entered capacity takes over: zero the fan knob so the two
+            // never silently disagree.
+            onCommit={(v) => patch({ mediumFlowCapacity: v, airflow: 0 })}
+          />
+          {fanDriven && (
+            <p className="insp-note">
+              ṁ·cp = {medium} × {d.airflow.toFixed(0)} m³/h
+            </p>
+          )}
+        </>
       )}
       <NumRow
         label="Subcooling"
@@ -329,6 +394,54 @@ function ColdPlateEditor({ d, patch }: { d: ColdPlateData; patch: Patch }) {
 }
 
 // ---------------------------------------------------------------------------
+// Environment (bench-room air) — shown when nothing is selected. SI in the
+// store (K, RH fraction); dew point comes from the last solve's result so no
+// psychrometrics live in this (potential-OSS) UI layer.
+// ---------------------------------------------------------------------------
+
+function EnvironmentCard() {
+  const ambient = useAppStore((s) => s.ambient);
+  const setAmbient = useAppStore((s) => s.setAmbient);
+  const dewPoint = useAppStore((s) => s.cycleResult?.ambient?.dewPoint);
+  const stale = useAppStore((s) => s.cycleStale);
+  return (
+    <div className="insp-fields">
+      <p className="insp-sub">Environment</p>
+      <NumRow
+        label="Ambient T"
+        unit="°C"
+        title="Bench-room air temperature — drives the dew-point / condensation advisory"
+        value={ambient.T}
+        toDisplay={toC}
+        fromDisplay={fromC}
+        digits={1}
+        step={0.5}
+        min={-40}
+        max={60}
+        onCommit={(v) => setAmbient({ T: v })}
+      />
+      <NumRow
+        label="Rel. humidity"
+        unit="%"
+        value={ambient.relHumidity}
+        toDisplay={(f) => f * 100}
+        fromDisplay={(p) => p / 100}
+        digits={0}
+        step={5}
+        min={0}
+        max={100}
+        onCommit={(v) => setAmbient({ relHumidity: v })}
+      />
+      <p className="insp-note">
+        {dewPoint !== undefined
+          ? `Dew point: ${fmtT(dewPoint)}${stale ? ' (stale — re-run)' : ''} — cold surfaces below this will sweat.`
+          : 'Run the cycle to compute the dew point and condensation warnings.'}
+      </p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 
 function Editor({ node }: { node: PartNode }) {
   const updateNodeData = useAppStore((s) => s.updateNodeData);
@@ -406,6 +519,7 @@ export default function Inspector() {
     return (
       <aside className="builder-inspector">
         <h3 className="insp-title">Inspector</h3>
+        <EnvironmentCard />
         <p className="insp-empty">
           Select a part on the canvas to edit its parameters.
           <br />

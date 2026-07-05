@@ -19,15 +19,18 @@ import { makeCachedProps } from './propsCache';
 import { solveSingleStage } from './singleStage';
 import { solveCascade } from './cascade';
 import { errorResult } from './report';
+import { decorateAmbient } from './env';
 
 export function solveSystem(spec: SystemSpec, props: PropsAPI): SystemResult {
   try {
     const specError = validateSpec(spec);
     if (specError) return errorResult(specError, 'INVALID_SPEC');
     const cached = makeCachedProps(props);
-    return spec.kind === 'single'
-      ? solveSingleStage(spec, cached)
-      : solveCascade(spec, cached);
+    const result =
+      spec.kind === 'single' ? solveSingleStage(spec, cached) : solveCascade(spec, cached);
+    // Advisory only — attaches result.ambient + condensation/frost warnings;
+    // absent ambient leaves the result byte-identical (determinism test).
+    return spec.ambient ? decorateAmbient(spec.ambient, result) : result;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return errorResult(
@@ -42,6 +45,15 @@ export function solveSystem(spec: SystemSpec, props: PropsAPI): SystemResult {
 // ---------------------------------------------------------------------------
 
 function validateSpec(spec: SystemSpec): string | null {
+  if (spec.ambient) {
+    if (!Number.isFinite(spec.ambient.T) || !(spec.ambient.T > 0)) {
+      return 'ambient.T must be a finite absolute temperature in K';
+    }
+    const rh = spec.ambient.relHumidity;
+    if (rh !== undefined && !(rh >= 0 && rh <= 1)) {
+      return 'ambient.relHumidity must be within [0, 1]';
+    }
+  }
   if (spec.kind === 'single') {
     if (spec.loops.length !== 1) {
       return `single system must have exactly 1 loop (got ${spec.loops.length})`;

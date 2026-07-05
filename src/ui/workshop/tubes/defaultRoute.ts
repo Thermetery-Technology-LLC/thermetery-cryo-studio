@@ -37,6 +37,12 @@ export interface DefaultRouteInput {
   minBendRadius: number;
   /** Mandatory straight lead-out at each port, m (§2.4). */
   leadOut: number;
+  /**
+   * Tube-deck height for THIS route, m. Callers layer routes in z (one deck
+   * per segment role + loop — see deckHeights.ts) so plan-view crossings never
+   * intersect in 3D. Default: the legacy shared DECK_HEIGHT.
+   */
+  deckHeight?: number;
 }
 
 /** Lead-out tip: the point the mandatory straight lead-out reaches from a port. */
@@ -59,6 +65,7 @@ function leadOutTip(pose: PortPose, leadOut: number): Vector3 {
  */
 export function defaultRouteWaypoints(input: DefaultRouteInput): [number, number, number][] {
   const { start, end, minBendRadius, leadOut } = input;
+  const deckHeight = input.deckHeight ?? DECK_HEIGHT;
   // Minimum straight-segment length so a 90° fillet (setback = r) fits twice over.
   const minSeg = 2 * minBendRadius;
 
@@ -68,12 +75,12 @@ export function defaultRouteWaypoints(input: DefaultRouteInput): [number, number
   // Route over the deck only when it buys clearance: at least one lead-out tip
   // must sit a full riser below the deck (otherwise a straight tube between two
   // already-elevated ports is fine and a forced dogleg is just clutter).
-  const needsLift = a.y < DECK_HEIGHT - minSeg || b.y < DECK_HEIGHT - minSeg;
+  const needsLift = a.y < deckHeight - minSeg || b.y < deckHeight - minSeg;
   if (!needsLift) return [];
 
-  // Deck sits at the standard height, but never less than a full riser above the
+  // Deck sits at the assigned height, but never less than a full riser above the
   // higher tip so both vertical segments can carry their fillets.
-  const deck = Math.max(DECK_HEIGHT, a.y + minSeg, b.y + minSeg);
+  const deck = Math.max(deckHeight, a.y + minSeg, b.y + minSeg);
 
   // Horizontal separation of the two risers (the traverse length at deck level).
   const traverse = Math.hypot(b.x - a.x, b.z - a.z);

@@ -17,9 +17,39 @@ const STALE_TITLE = 'Design changed since this solve — these readouts are stal
 
 export default function LiveReadouts({ result, stale }: LiveReadoutsProps) {
   const labels = stageLabels(result);
+  const dewPoint = result.ambient?.dewPoint;
+  const condensation = result.warnings.some(
+    (w) => w.code === 'CONDENSATION_RISK' || w.code === 'FROST_RISK',
+  );
+  const frost = result.warnings.some((w) => w.code === 'FROST_RISK');
 
   return (
     <div className={`ws-hud-readouts${stale ? ' stale' : ''}`} title={stale ? STALE_TITLE : undefined}>
+      {result.ambient !== undefined && (
+        <div className="ws-hud-loop">
+          <div className="ws-hud-chips">
+            <span className="ws-hud-chip">
+              <span className="ws-hud-chip-label">ambient</span>
+              <span className="ws-hud-chip-value num">{fmtT(result.ambient.T)}</span>
+            </span>
+            {dewPoint !== undefined && (
+              <span className="ws-hud-chip">
+                <span className="ws-hud-chip-label">dew point</span>
+                <span className="ws-hud-chip-value num">{fmtT(dewPoint)}</span>
+              </span>
+            )}
+            {condensation && (
+              <span
+                className="ws-hud-chip ws-hud-chip--warn"
+                title="Cold surfaces sit below the ambient dew point — insulate the suction side (see warnings in Results)"
+              >
+                <span className="ws-hud-chip-label">⚠</span>
+                <span className="ws-hud-chip-value">{frost ? 'frost risk' : 'condensation'}</span>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
       {result.loops.map((loop, i) => {
         const chips = lineDropChips(loop.lineDrops);
         const chargeLabel = chargeTotalLabel(loop.charge);

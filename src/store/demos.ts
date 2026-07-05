@@ -47,6 +47,8 @@ const r290ChillerNodes: PartNode[] = [
       mediumInletT: 298.15, // 25 °C air
       mediumFlowCapacity: 800, // W/K
       subcooling: 3, // K
+      medium: 'air',
+      airflow: 0, // mcp entered directly
     },
   },
   {
@@ -132,6 +134,8 @@ const cascadeNodes: PartNode[] = [
       mediumInletT: 298.15,
       mediumFlowCapacity: 800,
       subcooling: 3,
+      medium: 'air',
+      airflow: 0,
     },
   },
   {

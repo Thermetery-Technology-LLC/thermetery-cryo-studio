@@ -34,6 +34,14 @@ export interface CondenserData extends Record<string, unknown> {
   /** W/K; Number.POSITIVE_INFINITY = fixed-T reservoir (serialized as null in JSON). */
   mediumFlowCapacity: number;
   subcooling: number; // K
+  /**
+   * Fan/pump knob (UI convenience — the engine only ever sees the derived
+   * mediumFlowCapacity): cooling medium and its volumetric flow in m³/h.
+   * airflow 0 = "capacity entered directly"; the Inspector sets it back to 0
+   * whenever mediumFlowCapacity is edited by hand, so the two never disagree.
+   */
+  medium: 'air' | 'water';
+  airflow: number; // m³/h; 0 = unset
 }
 
 export interface EvaporatorData extends Record<string, unknown> {
@@ -125,6 +133,8 @@ export function defaultPartData(kind: PartKind): PartData {
         mediumInletT: 298.15,
         mediumFlowCapacity: 500,
         subcooling: 3,
+        medium: 'air',
+        airflow: 0,
       };
     case 'evaporator':
       return { kind, UA: 150, mediumInletT: 285.15, mediumFlowCapacity: 300 };

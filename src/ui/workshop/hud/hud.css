@@ -178,3 +178,12 @@
 /* PhDiagram's SVG uses a fixed viewBox (560x420); results.css's `.rv-ph-svg`
    already sets `width: 100%; height: auto` so it scales to this card's max
    width — nothing to override here. */
+
+/* Ambient condensation/frost advisory chip */
+.ws-hud-chip--warn {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.ws-hud-chip--warn .ws-hud-chip-label {
+  color: var(--warn);
+}

@@ -30,6 +30,7 @@ import type { PartEdge, PartNode } from '../../../store/graphTypes';
 import type { PartTransform, TubeRoute } from '../../../store/workshopStore';
 import { edgePorts } from './portPose';
 import { defaultRouteWaypoints } from './defaultRoute';
+import { assignDeckHeights } from './deckHeights';
 import { buildRoute } from './routeMath';
 import { gaugeById } from './gauges';
 import { leadOutFor } from './tubeParams';
@@ -54,6 +55,9 @@ export function syncRoutesToEngine({
   setRoute,
   writeback,
 }: RouteSyncArgs): void {
+  // Per-edge tube-deck heights, layered by segment role + loop so auto-routes
+  // never intersect where they cross in plan view (see deckHeights.ts).
+  const decks = assignDeckHeights([...nodeById.values()], edges);
   for (const edge of edges) {
     const route = routes[edge.id];
     if (!route) continue;
@@ -68,6 +72,7 @@ export function syncRoutesToEngine({
         end: ports.end,
         minBendRadius: gauge.minBendRadius,
         leadOut: leadOutFor(gauge.minBendRadius),
+        deckHeight: decks[edge.id],
       });
       const changed =
         wps.length !== route.waypoints.length ||

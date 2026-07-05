@@ -182,6 +182,19 @@ export interface CascadeHXSpec {
   UA: number;
 }
 
+/**
+ * Room/ambient air state around the bench. Optional on SystemSpec; when present
+ * the solver reports it back (with the Magnus dew point when relHumidity is
+ * given) and emits condensation/frost warnings for cold surfaces below the dew
+ * point. Never changes the cycle numbers — absent ⇒ results byte-identical.
+ */
+export interface AmbientConditions {
+  /** Ambient dry-bulb temperature, K. */
+  T: number;
+  /** Relative humidity, 0–1. Optional; enables dew point + condensation warnings. */
+  relHumidity?: number;
+}
+
 export interface SystemSpec {
   kind: 'single' | 'cascade';
   /**
@@ -190,6 +203,8 @@ export interface SystemSpec {
    */
   loops: LoopSpec[];
   cascadeHX?: CascadeHXSpec;
+  /** Ambient air state (dew point / condensation advisory only). */
+  ambient?: AmbientConditions;
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +268,11 @@ export interface SystemResult {
   warnings: SimWarning[];
   /** Set when ok=false. */
   error?: string;
+  /**
+   * Echo of SystemSpec.ambient plus the computed Magnus dew point (K; present
+   * iff relHumidity was given). Present iff the spec carried ambient conditions.
+   */
+  ambient?: { T: number; relHumidity?: number; dewPoint?: number };
 }
 
 // ---------------------------------------------------------------------------
