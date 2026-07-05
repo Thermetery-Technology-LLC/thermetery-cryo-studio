@@ -77,6 +77,10 @@ function fitCamera(
   ctx.camera.near = size / 100;
   ctx.camera.far = size * 100;
   ctx.camera.updateProjectionMatrix();
+  // Clamp dolly so the plate can't be zoomed inside the near plane (vanish) or
+  // pushed past the far plane while orbiting.
+  ctx.controls.minDistance = size * 0.4;
+  ctx.controls.maxDistance = size * 12;
   ctx.controls.update();
 }
 
@@ -95,6 +99,9 @@ export default function Viewport3D() {
   const [sliceZ, setSliceZ] = useState<number | null>(null); // world z cutoff for readout, m
   const [webglError, setWebglError] = useState<string | null>(null);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>('temperature');
+  // Bumped when the WebGL context is restored after a loss; forces the scene
+  // meshes (whose GPU buffers were invalidated) to rebuild.
+  const [restoreKey, setRestoreKey] = useState(0);
 
   const channels = result?.ok ? result.channels : undefined;
   const hasChannels = channels !== undefined;
@@ -164,15 +171,36 @@ export default function Viewport3D() {
     };
     ctxRef.current = ctx;
 
+    let contextLost = false;
     const loop = () => {
+      ctx.raf = requestAnimationFrame(loop);
+      if (contextLost) return; // don't touch a dead context
       controls.update();
       renderer.render(scene, camera);
-      ctx.raf = requestAnimationFrame(loop);
     };
     ctx.raf = requestAnimationFrame(loop);
 
+    // WebGL context loss recovery. Without preventDefault the browser never
+    // restores the context, so the canvas stays blank after a single drop —
+    // the usual cause of the 3D view "randomly disappearing" mid-interaction,
+    // especially on a heavily-clocked/undervolted GPU. On restore we rebuild
+    // the meshes (their GPU buffers are gone) via restoreKey.
+    const onLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+    };
+    const onRestored = () => {
+      contextLost = false;
+      setRestoreKey((k) => k + 1);
+    };
+    const canvasEl = renderer.domElement;
+    canvasEl.addEventListener('webglcontextlost', onLost, false);
+    canvasEl.addEventListener('webglcontextrestored', onRestored, false);
+
     return () => {
       cancelAnimationFrame(ctx.raf);
+      canvasEl.removeEventListener('webglcontextlost', onLost);
+      canvasEl.removeEventListener('webglcontextrestored', onRestored);
       ro.disconnect();
       controls.dispose();
       disposeObject(scene, ctx.cadMesh);
@@ -212,7 +240,7 @@ export default function Viewport3D() {
     ctx.cadMesh = obj;
     if (bounds) fitCamera(ctx, bounds[0], bounds[1]);
     setShowCad(true);
-  }, [mesh, bounds]);
+  }, [mesh, bounds, restoreKey]);
 
   // --- voxel field (built with temperature colors; recolored per overlay) ----
   useEffect(() => {
@@ -285,7 +313,7 @@ export default function Viewport3D() {
     setTempRange([tmin, tmax]);
     setSlicePct(100);
     setShowCad(false); // peek at the field; toggleable in the overlay
-  }, [result]);
+  }, [result, restoreKey]);
 
   // --- overlay recolor (channels / quality / h) -------------------------------
   // Re-bakes the existing instance colors when the overlay mode changes, reusing
@@ -353,7 +381,11 @@ export default function Viewport3D() {
   // --- z-slice ----------------------------------------------------------------
   useEffect(() => {
     const ctx = ctxRef.current;
-    if (!ctx?.voxelMesh || !ctx.cumByLayer || !result?.ok) return;
+    if (!ctx?.voxelMesh || !ctx.cumByLayer || !result?.ok) {
+      // eslint-disable-next-line no-console
+      console.log('[SLICE] skip', { voxel: !!ctx?.voxelMesh, cum: !!ctx?.cumByLayer, ok: result?.ok, slicePct });
+      return;
+    }
     const nz = ctx.cumByLayer.length - 1;
     const layers = Math.min(nz, Math.max(1, Math.round((slicePct / 100) * nz)));
     ctx.voxelMesh.count = ctx.cumByLayer[layers];
@@ -401,7 +433,7 @@ export default function Viewport3D() {
     };
     add(inletPort, 0x35d07f); // green inlet
     add(outletPort, 0xff8a2a); // orange outlet
-  }, [inletPort, outletPort, bounds]);
+  }, [inletPort, outletPort, bounds, restoreKey]);
 
   const hasField = tempRange !== null;
 
