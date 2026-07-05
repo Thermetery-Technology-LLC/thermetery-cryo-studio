@@ -15,7 +15,9 @@
     "check:licenses": "node scripts/check-licenses.mjs",
     "bench:validate": "node scripts/validate-bench.mjs",
     "goldens:gen": "node scripts/generate-goldens.mjs --write",
-    "goldens:check": "node scripts/generate-goldens.mjs --check"
+    "goldens:check": "node scripts/generate-goldens.mjs --check",
+    "goldens:modules:gen": "node scripts/export-e1-goldens.mjs --write",
+    "goldens:modules:check": "node scripts/export-e1-goldens.mjs --check"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",
