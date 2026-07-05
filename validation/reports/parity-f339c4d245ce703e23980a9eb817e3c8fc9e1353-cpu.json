@@ -1,0 +1,233 @@
+{
+  "schema": "cryobench-parity-ledger-v1",
+  "sha": "f339c4d245ce703e23980a9eb817e3c8fc9e1353",
+  "backend": "cpu",
+  "cases": [
+    {
+      "caseId": "cycle-cascade-r404a-r23-lines",
+      "kind": "cycle",
+      "worst": {
+        "charge": {
+          "field": "high-r404a.charge.dischargeLine.mass",
+          "expected": 0.0070593183817059145,
+          "actual": 0.007059318381711312,
+          "relErr": 7.64605278250318e-13,
+          "tol": 0.0005
+        },
+        "lineDrops": {
+          "field": "high-r404a.lineDrops.liquid",
+          "expected": 46.055695542273014,
+          "actual": 46.05569554233249,
+          "relErr": 1.2913153581305181e-12,
+          "tol": 0.001
+        },
+        "scalar": {
+          "field": "high-r404a.COP",
+          "expected": 1.711070904498685,
+          "actual": 1.7110709045034425,
+          "relErr": 2.780438667161836e-12,
+          "tol": 0.0005
+        },
+        "stateHSRho": {
+          "field": "high-r404a.sp2.rho",
+          "expected": 59.92135548309202,
+          "actual": 59.92135548313784,
+          "relErr": 7.645987850648519e-13,
+          "tol": 0.0005
+        },
+        "stateT": {
+          "field": "high-r404a.sp2.T",
+          "expected": 331.0067618837308,
+          "actual": 331.00676188358545,
+          "absErr": 1.453486220270861e-10,
+          "tol": 0.02
+        },
+        "stateX": {
+          "field": "high-r404a.sp4.x",
+          "expected": 0.43180576924842373,
+          "actual": 0.43180576924837566,
+          "absErr": 4.807265696626928e-14,
+          "tol": 0.001
+        }
+      },
+      "status": "pass"
+    },
+    {
+      "caseId": "cycle-single-r134a-seg8-suction",
+      "kind": "cycle",
+      "worst": {
+        "charge": {
+          "field": "L.charge.total",
+          "expected": 0.005011035038856816,
+          "actual": 0.0050110350388598525,
+          "relErr": 6.059892659202316e-13,
+          "tol": 0.0005
+        },
+        "lineDrops": {
+          "field": "L.lineDrops.suction",
+          "expected": 22079.150665185753,
+          "actual": 22079.15066516116,
+          "relErr": 1.1138443280210788e-12,
+          "tol": 0.001
+        },
+        "scalar": {
+          "field": "systemCOP",
+          "expected": 2.8318213615532226,
+          "actual": 2.831821361567749,
+          "relErr": 5.1297734880556584e-12,
+          "tol": 0.0005
+        },
+        "stateHSRho": {
+          "field": "L.sp2.rho",
+          "expected": 46.41364040880099,
+          "actual": 46.41364040884836,
+          "relErr": 1.020645736380187e-12,
+          "tol": 0.0005
+        },
+        "stateT": {
+          "field": "L.sp2.T",
+          "expected": 338.7767129592513,
+          "actual": 338.7767129590239,
+          "absErr": 2.2743051886209287e-10,
+          "tol": 0.02
+        },
+        "stateX": {
+          "field": "L.sp4.x",
+          "expected": 0.31469353184524146,
+          "actual": 0.3146935318452417,
+          "absErr": 2.220446049250313e-16,
+          "tol": 0.001
+        }
+      },
+      "status": "pass"
+    },
+    {
+      "caseId": "cycle-single-r134a-txv-noline",
+      "kind": "cycle",
+      "worst": {
+        "scalar": {
+          "field": "L.massFlow",
+          "expected": 0.015000923392507665,
+          "actual": 0.015000923392507984,
+          "relErr": 2.1277964777765226e-14,
+          "tol": 0.0005
+        },
+        "stateHSRho": {
+          "field": "L.sp1.rho",
+          "expected": 10.870234342396857,
+          "actual": 10.87023434239709,
+          "relErr": 2.1407334803614037e-14,
+          "tol": 0.0005
+        },
+        "stateT": {
+          "field": "L.sp2s.T",
+          "expected": 327.8101468044478,
+          "actual": 327.8101468044471,
+          "absErr": 7.389644451905042e-13,
+          "tol": 0.02
+        },
+        "stateX": {
+          "field": "L.sp4.x",
+          "expected": 0.3234875921306421,
+          "actual": 0.3234875921306447,
+          "absErr": 2.609024107869118e-15,
+          "tol": 0.001
+        }
+      },
+      "status": "pass"
+    },
+    {
+      "caseId": "cycle-single-r290-captube-lines",
+      "kind": "cycle",
+      "worst": {
+        "charge": {
+          "field": "captube-r290.charge.suctionLine.mass",
+          "expected": 0.0019020067396989591,
+          "actual": 0.0019020067396937933,
+          "relErr": 2.715968121039388e-12,
+          "tol": 0.0005
+        },
+        "lineDrops": {
+          "field": "captube-r290.lineDrops.liquid",
+          "expected": 222.1228985251343,
+          "actual": 222.12289852408074,
+          "relErr": 4.7431595475800535e-12,
+          "tol": 0.001
+        },
+        "scalar": {
+          "field": "captube-r290.massFlow",
+          "expected": 0.0038996463670730574,
+          "actual": 0.003899646367062401,
+          "relErr": 2.732659659322869e-12,
+          "tol": 0.0005
+        },
+        "stateHSRho": {
+          "field": "captube-r290.sp1.rho",
+          "expected": 12.10380639858732,
+          "actual": 12.103806398554449,
+          "relErr": 2.7157971823589467e-12,
+          "tol": 0.0005
+        },
+        "stateT": {
+          "field": "captube-r290.sp2.T",
+          "expected": 356.96767967540194,
+          "actual": 356.9676796759797,
+          "absErr": 5.777565093012527e-10,
+          "tol": 0.02
+        },
+        "stateX": {
+          "field": "captube-r290.sp4.x",
+          "expected": 0.18570102499214092,
+          "actual": 0.18570102499225866,
+          "absErr": 1.1773915176149785e-13,
+          "tol": 0.001
+        }
+      },
+      "status": "pass"
+    },
+    {
+      "caseId": "plate-e0-sample-200w",
+      "kind": "plate-e0",
+      "worst": {
+        "Rjc": {
+          "field": "Rjc",
+          "expected": 0.05021743309824956,
+          "actual": 0.05021743309824956,
+          "relErr": 0.0,
+          "tol": 0.0005
+        },
+        "dTmax": {
+          "field": "T[2854]",
+          "expected": 0.0,
+          "actual": 1.525670984392491e-05,
+          "absErr": 1.525670984392491e-05,
+          "tol": 0.001
+        }
+      },
+      "status": "pass"
+    },
+    {
+      "caseId": "plate-e1-sample-r134a",
+      "kind": "plate-e1",
+      "reason": "E1 coupled port lands in N4",
+      "status": "skip"
+    },
+    {
+      "caseId": "plate-e1-sample-synthetic",
+      "kind": "plate-e1",
+      "reason": "E1 coupled port lands in N4",
+      "status": "skip"
+    }
+  ],
+  "conductionBackend": {
+    "requested": "cpu",
+    "actual": "cpu",
+    "fallbackReason": ""
+  },
+  "summary": {
+    "total": 7,
+    "pass": 5,
+    "fail": 0,
+    "skip": 2
+  }
+}
