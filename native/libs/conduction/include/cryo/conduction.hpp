@@ -1,0 +1,109 @@
+// ============================================================================================
+// cryo/conduction.hpp — public surface of the N1.2 CPU-f64 conduction backend.
+//
+// This is NOT an [F]-frozen contract header; it is the minimal public API of libs/conduction.
+// It mirrors the inputs/outputs of the TS reference `solveConduction` (src/engine/plate/fdm.ts)
+// so the native port is a faithful, side-by-side transliteration:
+//
+//   ConductionProblem  ↔  fdm.ts ConductionProblem
+//   ConductionSolution ↔  fdm.ts ConductionSolution
+//   solveConduction()  ↔  fdm.ts solveConduction()  (+ an explicit threadCount)
+//
+// Everything is f64 internally (double). The solver is a matrix-free Jacobi-preconditioned CG
+// on a 7-point finite-volume stencil over a uniform voxel grid (uniform material k, uniform dx).
+//
+// Determinism (D-N5): the result is a pure function of the ConductionProblem — it is
+// byte-identical regardless of `threadCount`. `threadCount` steers ONLY how the parallel-for
+// work is distributed; it is never read inside the solver math. See src/cg_cpu.cpp for the
+// fixed-block reduction model that guarantees this.
+// ============================================================================================
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace cryo::conduction {
+
+// --------------------------------------------------------------------------------------------
+// Boundary conditions (mirror fdm.ts RobinFace / NeumannSource)
+// --------------------------------------------------------------------------------------------
+
+/// One convective (Robin) face on a solid cell. Area is implicitly dx² (uniform grid).
+struct RobinFace {
+  int64_t cell{0};  ///< Linear cell index i + nx*(j + ny*k) of the owning solid cell.
+  double h{0.0};    ///< Convection coefficient, W/(m²·K).
+  double Tf{0.0};   ///< Fluid temperature, K.
+};
+
+/// A Neumann heat source: power INTO a cell, W.
+struct NeumannSource {
+  int64_t cell{0};
+  double Q{0.0};
+};
+
+// --------------------------------------------------------------------------------------------
+// Problem (mirror fdm.ts ConductionProblem)
+// --------------------------------------------------------------------------------------------
+
+struct ConductionProblem {
+  int64_t nx{0};
+  int64_t ny{0};
+  int64_t nz{0};
+  double dx{0.0};  ///< Voxel edge length, m.
+
+  /// 1 = solid, 0 = void; length nx·ny·nz, x-fastest.
+  std::vector<uint8_t> solid;
+
+  double k{0.0};  ///< Thermal conductivity, W/(m·K) (uniform).
+
+  std::vector<RobinFace> robin;
+  std::vector<NeumannSource> neumann;
+
+  /// Relative residual target, default 1e-6 (matches fdm.ts).
+  double tolerance{1e-6};
+  /// Max CG iterations, default 5000 (matches fdm.ts).
+  int64_t maxIterations{5000};
+
+  /// Optional warm start: full-grid temperature field (non-finite entries ignored). Empty ⇒
+  /// the constant-field guess (E0 byte-identity). When non-empty MUST have length nx·ny·nz.
+  std::vector<double> initialT;
+};
+
+// --------------------------------------------------------------------------------------------
+// Solution (mirror fdm.ts ConductionSolution)
+// --------------------------------------------------------------------------------------------
+
+struct ConductionSolution {
+  bool ok{false};
+
+  /// Length nx·ny·nz; NaN for void cells and for excluded solid components.
+  std::vector<double> T;
+
+  int64_t iterations{0};
+  /// Final relative residual ‖r‖/‖b‖.
+  double residual{0.0};
+
+  /// Solid cells excluded because their component has no Robin face.
+  int64_t excludedSolidCells{0};
+  /// Neumann power (W) dropped along with excluded cells.
+  double excludedPower{0.0};
+
+  /// Empty when ok; otherwise the failure message (mirrors fdm.ts `error`).
+  std::string error;
+
+  /// Per-chunk relative-residual history (one entry per CG iteration that computed a residual,
+  /// in order). This is the "residual history" the determinism gate memcmp-compares across
+  /// thread counts and reruns. Not part of the TS shape — a native diagnostic surface.
+  std::vector<double> residualHistory;
+};
+
+// --------------------------------------------------------------------------------------------
+// Solver
+// --------------------------------------------------------------------------------------------
+
+/// Solve the steady conduction problem. `threadCount` controls the parallel-for width only and
+/// CANNOT change the result (D-N5). threadCount <= 0 ⇒ std::thread::hardware_concurrency().
+ConductionSolution solveConduction(const ConductionProblem& problem, int threadCount = 0);
+
+}  // namespace cryo::conduction

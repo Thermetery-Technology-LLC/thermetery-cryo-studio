@@ -1,0 +1,62 @@
+// ============================================================================================
+// faces.hpp — geometric BC plumbing ported from src/engine/plate/voxelize.ts.
+//
+// classifyVoids + collectBoundaryFaces (+ wettedVoid) + findLoadedCells, verbatim-semantics
+// transliteration of the TS (same names, same constants, same traversal order). The mesh→solid
+// VOXELIZER itself is N4.1 and lives elsewhere; this file starts from a solid mask and produces
+// the boundary conditions the FDM assembly needs.
+//
+// Void classes (mirror voxelize.ts):
+//   CELL_SOLID = 0, VOID_OUTSIDE = 1, VOID_INTERNAL = 2.
+// ============================================================================================
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+namespace cryo::conduction {
+
+inline constexpr uint8_t CELL_SOLID = 0;
+inline constexpr uint8_t VOID_OUTSIDE = 1;
+inline constexpr uint8_t VOID_INTERNAL = 2;
+
+enum class WettedMode { InternalChannels, AllExceptBase };
+
+/// Minimal grid view for the face ports (mirrors voxelize.ts VoxelGrid's used fields).
+struct GridView {
+  int64_t nx{0};
+  int64_t ny{0};
+  int64_t nz{0};
+  double dx{0.0};
+  const std::vector<uint8_t>* solid{nullptr};  ///< length nx·ny·nz, x-fastest.
+};
+
+/// Rectangle heat source in plate-local coordinates (mirrors HeatSourceRect's geometry).
+struct LoadRect {
+  double x{0.0};
+  double y{0.0};
+  double w{0.0};
+  double d{0.0};
+};
+
+/// Boundary faces (mirror voxelize.ts BoundaryFaces).
+struct BoundaryFaces {
+  std::vector<int64_t> wetted;            ///< owning solid cell per wetted face.
+  std::vector<int64_t> wettedVoid;        ///< void neighbor per wetted face (-1 = outside grid).
+  std::vector<int64_t> exteriorUnwetted;  ///< ambient-candidate exterior faces.
+};
+
+/// classifyVoids: CELL_SOLID for solids; voids 6-connected to a domain-boundary void are
+/// VOID_OUTSIDE; the rest (enclosed cavities) are VOID_INTERNAL.
+std::vector<uint8_t> classifyVoids(const GridView& grid);
+
+/// collectBoundaryFaces: enumerate solid boundary faces per WettedMode (dir order 0:-x 1:+x
+/// 2:-y 3:+y 4:-z 5:+z).
+BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8_t>& cls,
+                                   WettedMode mode);
+
+/// findLoadedCells: for each (i,j) column whose center lies inside the rect, the LOWEST solid
+/// voxel of that column.
+std::vector<int64_t> findLoadedCells(const GridView& grid, const LoadRect& rect);
+
+}  // namespace cryo::conduction
