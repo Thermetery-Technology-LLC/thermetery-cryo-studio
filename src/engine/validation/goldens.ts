@@ -106,3 +106,58 @@ export function canonicalStringify(value: unknown, indent: 0 | 2 = 2): string {
   const text = indent === 0 ? JSON.stringify(canonical) : JSON.stringify(canonical, null, 2);
   return `${text}\n`;
 }
+
+/**
+ * Locate the FIRST difference between two canonical-JSON texts as a JSON path
+ * plus both leaf values. The byte diff vitest renders truncates megabyte-scale
+ * golden strings into uselessness — failures must name the exact drifting
+ * leaf (this is how cross-platform ulp drift gets diagnosed from a CI log).
+ * Falls back to a byte-offset excerpt when either side fails to parse.
+ */
+export function firstJsonDiff(expectedText: string, actualText: string): string {
+  let e: unknown;
+  let a: unknown;
+  try {
+    e = JSON.parse(expectedText);
+    a = JSON.parse(actualText);
+  } catch {
+    const n = Math.min(expectedText.length, actualText.length);
+    let i = 0;
+    while (i < n && expectedText[i] === actualText[i]) i++;
+    return (
+      `first byte difference at offset ${i}: ` +
+      `expected …${expectedText.slice(i, i + 40)}… got …${actualText.slice(i, i + 40)}…`
+    );
+  }
+  return findFirstDiff(e, a, '$') ?? 'no structural difference (whitespace/key-order only?)';
+}
+
+function findFirstDiff(e: unknown, a: unknown, path: string): string | null {
+  if (Object.is(e, a)) return null;
+  if (
+    e === null ||
+    a === null ||
+    typeof e !== 'object' ||
+    typeof a !== 'object' ||
+    Array.isArray(e) !== Array.isArray(a)
+  ) {
+    const fmt = (v: unknown): string => (JSON.stringify(v) ?? 'undefined').slice(0, 60);
+    return `${path}: expected ${fmt(e)}, got ${fmt(a)}`;
+  }
+  if (Array.isArray(e) && Array.isArray(a)) {
+    const n = Math.max(e.length, a.length);
+    for (let i = 0; i < n; i++) {
+      const d = findFirstDiff(e[i], a[i], `${path}[${i}]`);
+      if (d !== null) return d;
+    }
+    return null;
+  }
+  const eo = e as Record<string, unknown>;
+  const ao = a as Record<string, unknown>;
+  const keys = [...new Set([...Object.keys(eo), ...Object.keys(ao)])].sort();
+  for (const k of keys) {
+    const d = findFirstDiff(eo[k], ao[k], `${path}.${k}`);
+    if (d !== null) return d;
+  }
+  return null;
+}

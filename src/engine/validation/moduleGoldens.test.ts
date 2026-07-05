@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { getProps } from '../props';
 import type { PropsAPI } from '../props/api';
-import { canonicalStringify } from './goldens';
+import { canonicalStringify, firstJsonDiff } from './goldens';
 import {
   MODULE_NAMES,
   MODULE_SCHEMA,
@@ -87,10 +87,12 @@ describe('module goldens — byte-gate', () => {
           if (actual !== committed) {
             const committedEngine = (JSON.parse(committed).engine ?? {}) as { e1?: string };
             const bumped = committedEngine.e1 !== engineBlock().e1;
-            const reason = bumped
-              ? "Engine version bumped without regenerating module goldens — run 'npm run goldens:modules:gen' and commit the reviewed fixture diff."
-              : `Numeric drift at ${moduleName}/${c.caseId} without an engine-version bump — either revert ` +
-                'the change or bump E1_ENGINE_VERSION and regenerate.';
+            const reason =
+              (bumped
+                ? "Engine version bumped without regenerating module goldens — run 'npm run goldens:modules:gen' and commit the reviewed fixture diff."
+                : `Numeric drift at ${moduleName}/${c.caseId} without an engine-version bump — either revert ` +
+                  'the change or bump E1_ENGINE_VERSION and regenerate.') +
+              `\nFirst diff — ${firstJsonDiff(committed, actual)}`;
             expect(actual, reason).toBe(committed);
           }
           expect(actual).toBe(committed);
@@ -122,6 +124,9 @@ describe('module goldens — byte-gate', () => {
         const [c] = buildCoupleCasesSynthetic();
         const committed = readCommitted('couple', c.caseId);
         const actual = fixtureText('couple', c);
+        if (actual !== committed) {
+          expect(actual, `First diff — ${firstJsonDiff(committed, actual)}`).toBe(committed);
+        }
         expect(actual).toBe(committed);
       },
     );
@@ -133,6 +138,9 @@ describe('module goldens — byte-gate', () => {
         const c = await buildCoupleCaseR134a(props);
         const committed = readCommitted('couple', c.caseId);
         const actual = fixtureText('couple', c);
+        if (actual !== committed) {
+          expect(actual, `First diff — ${firstJsonDiff(committed, actual)}`).toBe(committed);
+        }
         expect(actual).toBe(committed);
       },
     );

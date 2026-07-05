@@ -67,14 +67,27 @@ jobs:
           for f in "$ASSETS_DIR"/*.js; do
             [ -e "$f" ] || continue
             base="$(basename "$f")"
+            size=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")
 
             case "$base" in
               *[Tt]hree* | *coolprop* | *[Cc]oolProp* )
                 continue
                 ;;
+              r3f-* )
+                # three.js-ecosystem vendor chunk (@react-three/fiber + drei,
+                # vite.config manualChunks 'r3f'), lazy-loaded with the 3D
+                # views. Vendor, not app code — tracked against its own cap
+                # instead of the 900 KiB app budget. ~1.13 MiB as of v2.2.
+                if [ "$size" -gt 1572864 ]; then
+                  echo "FAIL: $base is $size bytes (> 1572864 byte r3f vendor cap)" >&2
+                  FAIL=1
+                else
+                  echo "OK (r3f vendor): $base is $size bytes"
+                fi
+                continue
+                ;;
             esac
 
-            size=$(stat -c%s "$f" 2>/dev/null || stat -f%z "$f")
             if [ "$size" -gt "$LIMIT_BYTES" ]; then
               echo "FAIL: $base is $size bytes (> $LIMIT_BYTES byte budget)" >&2
               FAIL=1

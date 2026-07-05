@@ -25,7 +25,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { getProps } from '../props';
 import type { PropsAPI } from '../props/api';
 import { buildExpected, currentEngineBlock, solveCase, type GoldenCase } from './caseRunner';
-import { canonicalStringify } from './goldens';
+import { canonicalStringify, firstJsonDiff } from './goldens';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
@@ -79,12 +79,14 @@ describe('validation ledger — golden byte-gate', () => {
           const committedEngine = JSON.parse(expectedText).engine ?? {};
           const cur = currentEngineBlock();
           const bumped = committedEngine.cycle !== cur.cycle || committedEngine.e1 !== cur.e1;
-          const reason = bumped
-            ? "Engine version bumped without regenerating goldens — run 'npm run goldens:gen' and commit the reviewed fixture diff."
-            : `Numeric drift at ${gcase.caseId} without an engine-version bump — either revert ` +
-              'the change or bump CYCLE_ENGINE_VERSION/E1_ENGINE_VERSION and regenerate ' +
-              '(docs/validation.md §Regeneration).';
-          // Attach the guidance, then let toBe render the byte diff.
+          const reason =
+            (bumped
+              ? "Engine version bumped without regenerating goldens — run 'npm run goldens:gen' and commit the reviewed fixture diff."
+              : `Numeric drift at ${gcase.caseId} without an engine-version bump — either revert ` +
+                'the change or bump CYCLE_ENGINE_VERSION/E1_ENGINE_VERSION and regenerate ' +
+                '(docs/validation.md §Regeneration).') +
+            `\nFirst diff — ${firstJsonDiff(expectedText, actual)}`;
+          // Attach the guidance + exact drifting leaf, then let toBe render.
           expect(actual, reason).toBe(expectedText);
         }
         expect(actual).toBe(expectedText);
