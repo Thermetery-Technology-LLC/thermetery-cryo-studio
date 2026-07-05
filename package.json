@@ -11,7 +11,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -b",
-    "check:bundle": "node scripts/check-bundle.mjs"
+    "check:bundle": "node scripts/check-bundle.mjs",
+    "goldens:gen": "node scripts/generate-goldens.mjs --write",
+    "goldens:check": "node scripts/generate-goldens.mjs --check"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",
