@@ -10,3 +10,15 @@
 add_library(cryo_core_headers INTERFACE)
 target_include_directories(cryo_core_headers INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
+# cryo_core: STATIC impl target (N1.1). JSON adapters, the document-preserving design-file
+# model, and the warnings registry. PUBLIC-links the contract headers + nlohmann_json so every
+# consumer sees the same types and the same JSON reader. Strict warnings + deterministic FP.
+add_library(cryo_core STATIC
+  src/json_adapters.cpp
+  src/design_file.cpp
+  src/warnings_registry.cpp)
+target_include_directories(cryo_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(cryo_core PUBLIC cryo_core_headers nlohmann_json)
+cryo_target_warnings(cryo_core)
+cryo_fp_strict(cryo_core)

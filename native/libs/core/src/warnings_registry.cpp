@@ -1,0 +1,111 @@
+// ============================================================================================
+// warnings_registry.cpp — the (code -> severities) table. Every entry below is anchored to a
+// TS emission site (file:line at the time of N1.1); comments carry the source so a reviewer
+// can line-lock the byte-match. See warnings_registry.hpp for the multi-severity rationale.
+// ============================================================================================
+#include "warnings_registry.hpp"
+
+namespace cryo {
+
+namespace {
+using S = WarningSeverity;
+const S kInfo = S::Info;
+const S kWarn = S::Warning;
+const S kCrit = S::Critical;
+}  // namespace
+
+const std::vector<WarningRegistryEntry>& warningsRegistry() {
+  static const std::vector<WarningRegistryEntry> kRegistry = {
+      // ---- cycle solver: cycle/warnings.ts ----
+      {"HIGH_DISCHARGE_TEMP", {kWarn, kCrit}, "cycle/warnings.ts"},   // >110C warn / >135C crit
+      {"HIGH_PRESSURE_RATIO", {kWarn, kCrit}, "cycle/warnings.ts"},   // >10 warn / >16 crit
+      {"SUBATMOSPHERIC_EVAP", {kInfo}, "cycle/warnings.ts"},
+      {"NEAR_CRITICAL_COND", {kWarn}, "cycle/warnings.ts"},
+      {"CAPTUBE_APPROX", {kInfo}, "cycle/warnings.ts"},
+      {"NEGATIVE_SUPERHEAT_LIMIT", {kWarn}, "cycle/warnings.ts"},
+      {"HIGH_SUPERHEAT_LIMIT", {kWarn}, "cycle/warnings.ts"},
+      {"SUCTION_DP_EXCESSIVE", {kCrit}, "cycle/warnings.ts"},
+      {"LIQUID_LINE_FLASH", {kWarn}, "cycle/warnings.ts"},
+      {"TWO_PHASE_DP_APPROX", {kInfo}, "cycle/warnings.ts"},
+      {"LINE_VISCOSITY_FALLBACK", {kInfo}, "cycle/warnings.ts"},
+
+      // ---- cycle solver: cycle/report.ts + cycle/cascade.ts ----
+      {"NO_CONVERGENCE", {kCrit}, "cycle/report.ts"},        // report.ts:326,371; plate/index.ts:375
+      {"LOOSE_CONVERGENCE", {kWarn}, "cycle/report.ts"},     // report.ts:329
+      {"CASCADE_DT_INVERTED", {kWarn}, "cycle/cascade.ts"},  // cascade.ts:232
+
+      // ---- cycle env: cycle/env.ts (frost vs condensation, both warning) ----
+      {"FROST_RISK", {kWarn}, "cycle/env.ts"},         // env.ts:57 (frost branch)
+      {"CONDENSATION_RISK", {kWarn}, "cycle/env.ts"},  // env.ts:57 (condensation branch)
+
+      // ---- plate voxelize: plate/voxelize.ts ----
+      {"GRID_TOO_LARGE", {kCrit}, "plate/voxelize.ts"},         // voxelize.ts:87
+      {"MESH_PARITY", {kWarn}, "plate/voxelize.ts"},            // voxelize.ts:269
+      {"TOO_MANY_SOLID_CELLS", {kCrit}, "plate/voxelize.ts"},   // voxelize.ts:279
+
+      // ---- plate BC / loads / solve: plate/index.ts ----
+      {"ENERGY_IMBALANCE", {kWarn}, "plate/index.ts"},        // index.ts:140
+      {"POWER_DROPPED", {kInfo}, "plate/index.ts"},           // index.ts:148
+      {"EMPTY_MESH", {kCrit}, "plate/index.ts"},              // index.ts:184
+      {"BAD_COOLANT_BC", {kCrit}, "plate/index.ts"},          // index.ts:189
+      {"NO_SOLID_VOXELS", {kCrit}, "plate/index.ts"},         // index.ts:204
+      {"PLATE_NOT_WETTED", {kCrit}, "plate/index.ts"},        // index.ts:220
+      {"AMBIENT_BC_INCOMPLETE", {kInfo}, "plate/index.ts"},   // index.ts:243
+      {"BAD_LOAD_RECT", {kWarn}, "plate/index.ts"},           // index.ts:263
+      {"LOAD_OUTSIDE_PLATE", {kWarn}, "plate/index.ts"},      // index.ts:273
+      {"NO_LOAD", {kInfo}, "plate/index.ts"},                 // index.ts:290
+      {"CHANNEL_TABLE_MISSING", {kCrit}, "plate/index.ts"},   // index.ts:336 + worker/channelsPrep.ts:78
+      {"ISOLATED_SOLID", {kWarn}, "plate/index.ts"},          // index.ts:363
+
+      // ---- E1 channel geometry / labeling: plate/channels/label.ts ----
+      {"CHANNEL_PORT_LEAK", {kCrit}, "plate/channels/label.ts"},       // label.ts:292
+      {"CHANNEL_PORT_SNAPPED", {kInfo}, "plate/channels/label.ts"},    // label.ts:382
+      {"CHANNEL_PORT_UNMATCHED", {kCrit}, "plate/channels/label.ts"},  // label.ts:396,403
+      {"CHANNEL_UNFED", {kWarn}, "plate/channels/label.ts"},           // label.ts:438
+
+      // ---- E1 saturation table: plate/channels/satTable.ts ----
+      // critical (read fail / empty range / <8 points) OR warning (>10% dropped)
+      {"CHANNEL_PROPS_RANGE", {kWarn, kCrit}, "plate/channels/satTable.ts"},  // satTable.ts:152,173,266,278
+
+      // ---- E1 two-phase channel march: plate/channels/warnings.ts ----
+      {"DRYOUT_RISK", {kWarn, kCrit}, "plate/channels/warnings.ts"},          // warnings.ts:58,67 exit/interior
+      {"LEDINEGG_RISK", {kWarn}, "plate/channels/warnings.ts"},               // warnings.ts:84
+      {"FLOW_MALDISTRIBUTION", {kInfo, kWarn}, "plate/channels/warnings.ts"}, // warnings.ts:99 (>1.5 info / >2.0 warn)
+      {"CHANNEL_SPLIT_NOT_CONVERGED", {kWarn}, "plate/channels/warnings.ts"}, // warnings.ts:110
+      {"CHANNEL_OUTER_NOT_CONVERGED", {kWarn}, "plate/channels/warnings.ts"}, // warnings.ts:123
+      {"CHANNEL_MARCH_PRESSURE_FLOOR", {kCrit}, "plate/channels/warnings.ts"},// warnings.ts:139
+      {"PROPS_TABLE_CLAMP", {kInfo}, "plate/channels/warnings.ts"},           // warnings.ts:151
+      {"CORRELATION_RANGE", {kInfo}, "plate/channels/warnings.ts"},           // warnings.ts:164
+      {"CHANNEL_RESOLUTION_LOW", {kWarn}, "plate/channels/warnings.ts"},      // warnings.ts:179
+      {"CHANNEL_TOPOLOGY_BRANCHED", {kInfo}, "plate/channels/warnings.ts"},   // warnings.ts:194
+      {"KANDLIKAR_FFL_FALLBACK", {kInfo}, "plate/channels/warnings.ts"},      // warnings.ts:203
+
+      // ---- E1 channel hard-failure codes: plate/channels/couple.ts fatal() (all critical) ----
+      {"CHANNEL_SPEC_INVALID", {kCrit}, "plate/channels/couple.ts"},        // couple.ts:167,183
+      {"CHANNEL_MODE_UNSUPPORTED", {kCrit}, "plate/channels/couple.ts"},    // couple.ts:172
+      {"CHANNEL_NONE_FED", {kCrit}, "plate/channels/couple.ts"},            // couple.ts:200
+      {"CHANNEL_CONDUCTION_FAILED", {kCrit}, "plate/channels/couple.ts"},   // couple.ts:447
+  };
+  return kRegistry;
+}
+
+bool isRegisteredWarning(const std::string& code, WarningSeverity severity) {
+  for (const auto& e : warningsRegistry()) {
+    if (code == e.code) {
+      for (WarningSeverity s : e.severities) {
+        if (s == severity) return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+bool isRegisteredCode(const std::string& code) {
+  for (const auto& e : warningsRegistry()) {
+    if (code == e.code) return true;
+  }
+  return false;
+}
+
+}  // namespace cryo
