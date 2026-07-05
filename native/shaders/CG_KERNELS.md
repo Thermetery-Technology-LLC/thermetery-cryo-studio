@@ -57,9 +57,10 @@ iterate ×K:   cg_stencil              q = A·p
               cg_scalar (mode 0)      α = rz/pq (pq = 0 ⇒ α = 0)
               cg_update_xr            x += α·p; r −= α·q
               cg_precond_dot1         z = r/diag; PART ← {r·z, r·r}
-              cg_dot2 (mode 1, dstA=rz′, dstB=rr)   — writes NEW rz into a scratch slot?
-                                       NO: mode 1 writes dstA/dstB directly; use dstA=0 (rz)
-                                       AFTER cg_scalar mode 1 consumed the old value — see below
+              cg_dot2 (mode 1, dstA=0 (rz), dstB=5 (rr))
+                                       — writes the NEW rz directly into SCAL[0]; the OLD rz
+                                       survives in SCAL[1] until cg_scalar mode 1 consumes it
+                                       and rotates (ordering rule below)
               cg_scalar (mode 1)      β = rz_new/rz_old; rzOld ← rz_new
               cg_update_p             p = z + β·p
 
@@ -84,4 +85,11 @@ At iteration 0 the init sequence leaves `rz` in SCAL[0]; the first loop iteratio
 - Inactive-neighbor handling is branch-per-slot on the −1 sentinel (no gather compaction —
   memory-bound anyway, and the branch pattern is data-fixed).
 - Double literals use the GLSL `lf` suffix; extension `GL_ARB_gpu_shader_fp64 : require`
-  (probe-proven on the 6800M driver).
+  (probe-proven on the 6800M driver; supersedes D-N6's draft mention of
+  GL_EXT_shader_explicit_arithmetic_types — the committed kernels are the truth).
+- **Residual-report semantics (as-built, N1.3):** the GPU engine's `sol.residual` is the
+  honest TRUE residual from cg_true_residual, while the CPU engine reports the recursive
+  CG residual (matching the TS solver). Both satisfy the identical tolerance-exit formula;
+  the difference is report-only and documented in cg_gpu.hpp. CG breakdown (pq ≤ 0) is a
+  harmless fixed point on the GPU (the α = 0 kernel guard) and non-finite rr is flagged at
+  chunk boundaries — never a mid-chunk readback.
