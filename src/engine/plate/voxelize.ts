@@ -357,6 +357,13 @@ export interface BoundaryFaces {
    */
   wetted: number[];
   /**
+   * Parallel to `wetted` (same length and order): the linear index of the
+   * VOID cell on the other side of that wetted face — the void neighbor whose
+   * adjacency made the face wetted. -1 when that neighbor lies outside the
+   * grid (the face is on the domain boundary with no neighbor cell to index).
+   */
+  wettedVoid: number[];
+  /**
    * One entry per EXTERIOR face (adjacent to outside void or domain boundary)
    * that is neither wetted nor on the bottom plane — candidates for the
    * optional ambient Robin BC.
@@ -375,6 +382,7 @@ export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: Wet
   const { nx, ny, nz, solid } = grid;
   const nxny = nx * ny;
   const wetted: number[] = [];
+  const wettedVoid: number[] = [];
   const exteriorUnwetted: number[] = [];
 
   for (let k = 0; k < nz; k++) {
@@ -420,6 +428,7 @@ export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: Wet
             mode === 'internalChannels' ? isInternal : isExterior && !isBottomPlane;
           if (isWetted) {
             wetted.push(idx);
+            wettedVoid.push(inGrid ? nIdx : -1);
           } else if (isExterior && !isBottomPlane) {
             exteriorUnwetted.push(idx);
           }
@@ -427,7 +436,7 @@ export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: Wet
       }
     }
   }
-  return { wetted, exteriorUnwetted };
+  return { wetted, wettedVoid, exteriorUnwetted };
 }
 
 // ---------------------------------------------------------------------------

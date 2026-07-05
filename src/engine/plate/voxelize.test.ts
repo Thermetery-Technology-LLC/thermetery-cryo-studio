@@ -3,12 +3,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { TriangleMesh } from '../types';
-import { makeBoxMesh } from './sample';
+import { generateSamplePlate, makeBoxMesh } from './sample';
 import {
   classifyVoids,
   collectBoundaryFaces,
   findLoadedCells,
   VOID_INTERNAL,
+  VOID_OUTSIDE,
   voxelize,
 } from './voxelize';
 
@@ -106,6 +107,79 @@ describe('classifyVoids / collectBoundaryFaces', () => {
     const faces = collectBoundaryFaces(out.grid, cls, 'internalChannels');
     expect(faces.wetted.length).toBe(0);
     expect(faces.exteriorUnwetted.length).toBe(500); // everything but the bottom plane
+  });
+
+  it("M6.4: wettedVoid on the sample plate ('internalChannels') indexes the adjacent VOID_INTERNAL cell", () => {
+    const out = voxelizeOk(generateSamplePlate(), 1e-3);
+    const cls = classifyVoids(out.grid);
+    const faces = collectBoundaryFaces(out.grid, cls, 'internalChannels');
+    const { nx, ny } = out.grid;
+    const nxny = nx * ny;
+
+    expect(faces.wetted.length).toBeGreaterThan(0);
+    expect(faces.wettedVoid.length).toBe(faces.wetted.length);
+
+    for (let m = 0; m < faces.wetted.length; m++) {
+      const solidIdx = faces.wetted[m];
+      const voidIdx = faces.wettedVoid[m];
+
+      // Every void neighbor must be classified VOID_INTERNAL in this mode.
+      expect(cls[voidIdx]).toBe(VOID_INTERNAL);
+
+      // The void cell must be 6-adjacent to the solid cell (differ by exactly
+      // one of the three linear-index steps, i.e. a valid ±x/±y/±z neighbor).
+      const si = solidIdx % nx;
+      const sj = ((solidIdx - si) / nx) % ny;
+      const sk = (solidIdx - si - nx * sj) / nxny;
+      const vi = voidIdx % nx;
+      const vj = ((voidIdx - vi) / nx) % ny;
+      const vk = (voidIdx - vi - nx * vj) / nxny;
+      const dist = Math.abs(si - vi) + Math.abs(sj - vj) + Math.abs(sk - vk);
+      expect(dist).toBe(1);
+    }
+  });
+
+  it('M6.4: wettedVoid on a solid box (allExceptBase) is VOID_OUTSIDE, or -1 on the domain boundary', () => {
+    // A single solid box fills the whole grid, so every wetted face's void
+    // neighbor is either outside the grid entirely (-1 sentinel, documented in
+    // the BoundaryFaces JSDoc) or a VOID_OUTSIDE cell — there are no
+    // VOID_INTERNAL cells to find since the box has no internal cavity.
+    const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
+    const cls = classifyVoids(out.grid);
+    const faces = collectBoundaryFaces(out.grid, cls, 'allExceptBase');
+    expect(faces.wettedVoid.length).toBe(faces.wetted.length);
+    expect(faces.wetted.length).toBeGreaterThan(0);
+
+    let sentinelCount = 0;
+    for (let m = 0; m < faces.wettedVoid.length; m++) {
+      const v = faces.wettedVoid[m];
+      if (v === -1) {
+        sentinelCount++;
+      } else {
+        expect(cls[v]).toBe(VOID_OUTSIDE);
+      }
+    }
+    // This grid is exactly the mesh bounding box (10×10×10 voxels with no
+    // margin), so every non-bottom face of the box sits exactly on the domain
+    // boundary and has no in-grid neighbor cell: all entries are the -1
+    // sentinel. Assert the convention explicitly rather than just "some -1".
+    expect(sentinelCount).toBe(faces.wetted.length);
+  });
+
+  it('M6.4: collectBoundaryFaces (including wettedVoid) is deterministic across repeated calls', () => {
+    const out = voxelizeOk(generateSamplePlate(), 1e-3);
+    const cls = classifyVoids(out.grid);
+    const a = collectBoundaryFaces(out.grid, cls, 'internalChannels');
+    const b = collectBoundaryFaces(out.grid, cls, 'internalChannels');
+    expect(a.wetted).toEqual(b.wetted);
+    expect(a.wettedVoid).toEqual(b.wettedVoid);
+    expect(a.exteriorUnwetted).toEqual(b.exteriorUnwetted);
+
+    const c = collectBoundaryFaces(out.grid, cls, 'allExceptBase');
+    const d = collectBoundaryFaces(out.grid, cls, 'allExceptBase');
+    expect(c.wetted).toEqual(d.wetted);
+    expect(c.wettedVoid).toEqual(d.wettedVoid);
+    expect(c.exteriorUnwetted).toEqual(d.exteriorUnwetted);
   });
 });
 
