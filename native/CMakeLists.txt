@@ -21,6 +21,10 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 # ---- options ----
 option(CRYO_BUILD_GPU "Build GPU (Vulkan) code paths" ON)
 option(CRYO_BUILD_TESTS "Build ctest suites" ON)
+# CoolProp is a submodule; building it is opt-in until N2.1 wires props against it. When ON,
+# the submodule (+ externals) must be initialised. Default OFF so the scaffold builds on a
+# fresh clone with no submodule fetch.
+option(CRYO_BUILD_COOLPROP "Build the CoolProp static library (requires the submodule)" OFF)
 # CRYO_GLSLANG is defined in CompileShaders.cmake (default ON).
 
 # Golden directory (D-N7): default to repo-root validation/, overridable.
@@ -96,6 +100,13 @@ add_library(implot STATIC
 target_include_directories(implot PUBLIC "${CMAKE_SOURCE_DIR}/third_party/implot")
 target_link_libraries(implot PUBLIC imgui)
 cryo_thirdparty_warnings(implot)
+
+# ============================================================================================
+# CoolProp (submodule static lib; opt-in via CRYO_BUILD_COOLPROP)
+# ============================================================================================
+if(CRYO_BUILD_COOLPROP)
+  include(CoolProp)
+endif()
 
 # ============================================================================================
 # shaders (glslang recompile + spirv_current byte-compare; SKIPPED when glslang absent)
