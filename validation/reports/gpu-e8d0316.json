@@ -1,0 +1,36 @@
+﻿{
+    "schema":  "cryo-gpu-gate-v1",
+    "sha":  "e8d0316",
+    "commitDate":  "2026-07-05T14:30:28-07:00",
+    "status":  "pass",
+    "device":  "AMD Radeon RX 6800M",
+    "testCount":  3,
+    "passed":  3,
+    "failed":  0,
+    "skipped":  0,
+    "ctestExit":  0,
+    "tests":  [
+                  {
+                      "name":  "gpu::cg_parity",
+                      "result":  "passed",
+                      "seconds":  0.37
+                  },
+                  {
+                      "name":  "gpu::cg_determinism",
+                      "result":  "passed",
+                      "seconds":  0.38
+                  },
+                  {
+                      "name":  "gpu::cg_perf",
+                      "result":  "passed",
+                      "seconds":  0.26
+                  }
+              ],
+    "perf":  {
+                 "msPerIter":  0.1283,
+                 "gateMsPerIter":  2,
+                 "cells":  500000,
+                 "estBandwidthGBs":  623.5,
+                 "bandwidthModel":  "160 B/cell/iter nominal"
+             }
+}
