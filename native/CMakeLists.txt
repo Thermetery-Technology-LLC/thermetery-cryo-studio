@@ -138,6 +138,29 @@ cryo_finalize_shaders()
 # ============================================================================================
 add_subdirectory(apps/smoke)
 
+# ---- git sha for the parity ledger (C1 hardening) ------------------------------------------
+# Computed once at configure time and passed to cryoparity as -DCRYO_GIT_SHA (design D-N7 /
+# C1-hardening: "prefer a -DCRYO_GIT_SHA compile definition wired in CMake with a fallback
+# 'unknown'"). The CLI keeps a runtime ../.git read as a secondary fallback. find_package(Git)
+# is header-free and already used by CoolProp.cmake on this box.
+set(CRYO_GIT_SHA "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" rev-parse HEAD
+    OUTPUT_VARIABLE _cryo_git_sha
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+    RESULT_VARIABLE _cryo_git_rc)
+  if(_cryo_git_rc EQUAL 0 AND _cryo_git_sha)
+    set(CRYO_GIT_SHA "${_cryo_git_sha}")
+  endif()
+endif()
+message(STATUS "cryo: CRYO_GIT_SHA = ${CRYO_GIT_SHA}")
+
+# cryoparity guards itself on CRYO_BUILD_COOLPROP + CRYO_BUILD_TESTS (see its CMakeLists).
+add_subdirectory(apps/cryoparity)
+
 # ============================================================================================
 # tests (determinism ctests available from N0.2 day one)
 # ============================================================================================
