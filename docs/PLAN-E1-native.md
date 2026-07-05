@@ -278,3 +278,33 @@ cadence: v2.2 = A+B; v3.0-alpha = N0–N4 (CHT lab); v3.0 = +N5 (workshop).
 | C++ port drift vs TS reference | Golden fixtures exported from vitest, consumed by ctest; tolerance gates honest about FMA/libm (byte-parity only per-backend) |
 | Native program scope creep | Workshop+CHT only; 2D builder/results permanently web; W1/N6 explicitly droppable |
 | GW/Kandlikar out of validity in mini-channels | CORRELATION_RANGE warnings (G∉[50,4000], Dh<2 mm), accuracy-class bands, correlation cross-check readout |
+
+## Amendment 2026-07-05 — M8 implementation findings (binding refinements)
+
+Empirical results from the sample-plate coupled solve; these supersede the corresponding
+details above and bind the native port (N4.2/N4.3):
+
+1. **Wall-flux closure: E/S frozen at the lagged bin flux.** The full Bo-in-E dependence
+   (E = 1 + 24000·Bo^1.16, Bo ∝ q″) is superlinear — in boiling-dominated states (low G,
+   e.g. 50 kg/m²s) q = h(q)·ΔT then has NO stable root and h(ΔT) is non-monotone; no outer
+   scheme converges on it (Picard, tangent-Newton, Anderson all verified ringing). Bo inside
+   E/S is evaluated at the lagged bin flux (bulk-agitation quantity, bin-scale); the closure
+   bisects only the Cooper q^0.67 dependence (concave ⇒ unique stable root). Fully
+   self-consistent at convergence.
+2. **Outer loop = fixed point on the wall-temperature field.** Full Picard steps (ω = 1;
+   the lagged-E map is self-contractive, measured gain ≈ 0.6–0.83) with a growth safeguard
+   (2 consecutive ‖f‖∞ increases → 0.25 step). Anderson(3) was implemented and REJECTED for
+   the TS solver: the duty state mutating under the map makes G too noisy for secant
+   extrapolation (residual 4 K → 18 K the moment AA engaged). The native N4.3 solve may
+   re-attempt AA against a cleaner fixed-G evaluation; this Picard loop is its mandatory
+   fallback and golden reference.
+3. **Duty state under-relaxed at ω = 0.5** — damps the cross-channel redistribution mode
+   (duty→split/quality→h→duty has positive feedback; observed period-2 duty/split swap).
+   The E/S lag reads the RAW last extraction (wall-loop dynamics), the march reads the
+   relaxed state.
+4. **Convergence gate**: walls ‖G(w)−w‖∞ < 0.05 K AND per-channel duty totals < 1%.
+   Per-bin duty L∞ keeps a slow physically-inert slosh at extreme-G corners and is
+   diagnostic only (E1_DEBUG).
+5. **Flow split warm-starts from the previous distribution** (Ledinegg branch continuation);
+   ṁ is the split's soft variable — mirror-symmetric cases match ṁ only to a few percent
+   inside the 1e-3 ΔP-spread tolerance, while ΔP matches to ~0.1%. Tests assert ΔP, not ṁ.

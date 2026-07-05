@@ -55,6 +55,14 @@ export interface ConductionProblem {
   /** Default 5000. */
   maxIterations?: number;
   /**
+   * Optional warm start: full-grid temperature field (NaN entries ignored).
+   * Cells without a finite entry fall back to the constant-field guess —
+   * absent ⇒ behavior is byte-identical to the pre-E1 solver (E0 guarantee).
+   * Used by the E1 outer loop (couple.ts), where successive conduction solves
+   * differ only by relaxed Robin coefficients.
+   */
+  initialT?: Float64Array;
+  /**
    * Called every ~50 CG iterations. `progress01` is monotone in [0,1]:
    * max(iteration fraction, log-scaled residual progress).
    */
@@ -212,6 +220,13 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
   const x0 = hAll > 0 ? hTAll / hAll : 0;
 
   const x = new Float64Array(n).fill(x0);
+  if (problem.initialT) {
+    const init = problem.initialT;
+    for (let idx = 0; idx < total; idx++) {
+      const m = active[idx];
+      if (m >= 0 && Number.isFinite(init[idx])) x[m] = init[idx];
+    }
+  }
   const r = new Float64Array(n);
   const z = new Float64Array(n);
   const p = new Float64Array(n);

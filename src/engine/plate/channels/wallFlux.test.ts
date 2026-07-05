@@ -1,10 +1,12 @@
 /**
- * M7.3 wall-flux bisection closure ([F]). Pure — no CoolProp.
- * The GW-1 canon state (docs/PLAN-E1-native.md anchor vectors) is reused so the
- * closure is pinned to the same blind-verified chain as correlations.test.ts.
+ * M7.3/M8 wall-flux closure tests ([F]). Pure — no CoolProp.
+ * The GW-1 canon state (docs/PLAN-E1-native.md anchor vectors) is reused so
+ * the closure is pinned to the same blind-verified chain as
+ * correlations.test.ts. E/S are frozen at the LAGGED flux (see wallFlux.ts
+ * header for why the full Bo-in-E dependence is ill-posed in a closure).
  */
 import { describe, expect, it } from 'vitest';
-import { gungorWinterton } from './correlations';
+import { cooperPoolH, gungorWinterton, gwFactors } from './correlations';
 import { Q_HARD_CAP, solveWallFlux, type WallFluxInput } from './wallFlux';
 
 /** GW-1 frozen state (R134a-like), vertical — no Froude correction. */
@@ -24,31 +26,37 @@ const GW1_STATE = {
   horizontal: false,
 } as const;
 
-function input(Tw: number, Tf: number, sigma = 0.0106): WallFluxInput {
-  return { Tw, Tf, state: { ...GW1_STATE }, sigma };
+function input(Tw: number, Tf: number, laggedQpp = 20_000, sigma = 0.0106): WallFluxInput {
+  return { Tw, Tf, state: { ...GW1_STATE }, laggedQpp, sigma };
+}
+
+/** Reference h(q) with E/S frozen at the lagged flux — the closure's model. */
+function hRef(q: number, laggedQpp: number): number {
+  const f = gwFactors({ ...GW1_STATE, qpp: laggedQpp });
+  return f.E * f.hL + f.S * cooperPoolH(GW1_STATE.pr, GW1_STATE.mGramsPerMol, q);
 }
 
 describe('solveWallFlux', () => {
-  it('root satisfies q = h_GW(q)·ΔT (self-consistency ≤ 1e-6 rel)', () => {
+  it('root satisfies q = h_lag(q)·ΔT (self-consistency ≤ 1e-6 rel)', () => {
     const r = solveWallFlux(input(253.15 + 4, 253.15));
     expect(r.chf).toBe(false);
-    const hAtQ = gungorWinterton({ ...GW1_STATE, qpp: r.qpp }).h;
-    expect(Math.abs(r.qpp - hAtQ * 4) / r.qpp).toBeLessThan(1e-6);
+    expect(Math.abs(r.qpp - hRef(r.qpp, 20_000) * 4) / r.qpp).toBeLessThan(1e-6);
     // Returned h is exactly q/ΔT (Robin-consistency contract).
     expect(r.h).toBeCloseTo(r.qpp / 4, 10);
   });
 
-  it('pins to the GW-1 canon vector: ΔT chosen so q″ = 20 kW/m² is the root', () => {
-    // h(20000) from the implementation ⇒ ΔT = 20000/h makes 20000 the fixed point.
-    const href = gungorWinterton({ ...GW1_STATE, qpp: 20000 }).h; // ≈ 5090 (anchored)
-    const dT = 20000 / href;
-    const r = solveWallFlux(input(300 + dT, 300));
+  it('pins to the GW-1 canon vector: at lag = root = 20 kW/m² the closure is exact', () => {
+    // With E/S frozen at 20 kW/m², h(20000) IS the canon gungorWinterton value,
+    // so ΔT = 20000/h makes q″ = 20000 the self-consistent fixed point.
+    const href = gungorWinterton({ ...GW1_STATE, qpp: 20_000 }).h; // ≈ 5090 (anchored)
+    const dT = 20_000 / href;
+    const r = solveWallFlux(input(300 + dT, 300, 20_000));
     expect(r.chf).toBe(false);
-    expect(Math.abs(r.qpp - 20000) / 20000).toBeLessThan(1e-3);
+    expect(Math.abs(r.qpp - 20_000) / 20_000).toBeLessThan(1e-6);
   });
 
-  it('ΔT ≤ 0 ⇒ q″ = 0 with the Bo = 0 convective coefficient, no NaN', () => {
-    const expected = gungorWinterton({ ...GW1_STATE, qpp: 0 }).h;
+  it('ΔT ≤ 0 ⇒ q″ = 0 with the lagged-flux GW coefficient, no NaN', () => {
+    const expected = gungorWinterton({ ...GW1_STATE, qpp: 20_000 }).h;
     for (const dT of [0, -5]) {
       const r = solveWallFlux(input(250 + dT, 250));
       expect(r.qpp).toBe(0);
@@ -71,7 +79,7 @@ describe('solveWallFlux', () => {
   it('runaway (demand above the CHF cap) clamps to the cap and flags chf', () => {
     // Weak fluid (low hfg, tiny sigma) + huge superheat: h·ΔT exceeds the
     // Zuber-derived cap everywhere in the bracket.
-    const weak = input(340, 260, 0.001);
+    const weak = input(340, 260, 20_000, 0.001);
     weak.state = { ...weak.state, hfg: 5e4 };
     const r = solveWallFlux(weak);
     expect(r.chf).toBe(true);
@@ -81,10 +89,24 @@ describe('solveWallFlux', () => {
   });
 
   it('sigma ≤ 0 disables the CHF cap (hard cap only), still solves', () => {
-    const r = solveWallFlux(input(253.15 + 4, 253.15, 0));
+    const r = solveWallFlux(input(253.15 + 4, 253.15, 20_000, 0));
     expect(r.chf).toBe(false);
     expect(r.qpp).toBeGreaterThan(0);
     expect(r.qpp).toBeLessThan(Q_HARD_CAP);
+  });
+
+  it('well-posed at low G (boiling-dominated): the lagged-E freeze has a stable root', () => {
+    // G = 50 kg/m²s — the regime where the full Bo-in-E closure has no stable
+    // root (see header). With E/S frozen the root exists, is unique, and h is
+    // monotone in ΔT.
+    const lowG = { ...GW1_STATE, G: 50 };
+    let prev = 0;
+    for (const dT of [1, 2, 4]) {
+      const r = solveWallFlux({ Tw: 250 + dT, Tf: 250, state: { ...lowG }, laggedQpp: 40_000, sigma: 0.0106 });
+      expect(Number.isFinite(r.qpp)).toBe(true);
+      expect(r.qpp).toBeGreaterThan(prev);
+      prev = r.qpp;
+    }
   });
 
   it('byte-deterministic: repeated solves produce identical bits', () => {
