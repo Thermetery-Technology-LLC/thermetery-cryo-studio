@@ -19,6 +19,45 @@ export interface SimWarning {
 }
 
 // ---------------------------------------------------------------------------
+// Observability / provenance (E1+) — solvers report what they actually did
+// ---------------------------------------------------------------------------
+
+/** Honest accuracy tier for a reported number (the UI communicates the class). */
+export type AccuracyClass =
+  | 'exact' // geometry/mass bookkeeping (e.g. line volume)
+  | 'discretization' // grid-limited only (e.g. conduction Rjc at fixed h)
+  | 'correlation20' // boiling h, Gungor-Winterton/Kandlikar class (±20–25%)
+  | 'correlation30'; // homogeneous two-phase ΔP class (±30%)
+
+/** Iteration audit for one nested solver level. */
+export interface SolveAudit {
+  level: 'outerCHT' | 'flowSplit' | 'channelMarch' | 'wallFlux' | 'cg';
+  /** Iterations actually used. */
+  iterations: number;
+  /** Fixed cap — never adapts at runtime (determinism rulebook). */
+  cap: number;
+  /** Final residual, level-appropriate norm. */
+  residual: number;
+  /** false ⇒ a warning was emitted alongside; result is the best iterate. */
+  converged: boolean;
+}
+
+/**
+ * Stamped on results from E1+ solver paths. Absent on E0 paths — existing
+ * results stay byte-identical. Determinism policy: truth backends are
+ * byte-identical per backend; f32 previews are device-stable, always badged,
+ * never persisted.
+ */
+export interface ResultProvenance {
+  backend: 'wasm-cpu' | 'webgpu-preview' | 'native';
+  precision: 'f32' | 'f64';
+  deterministic: 'byte' | 'device-stable';
+  /** Solver semver — never a build timestamp. */
+  engineVersion: string;
+  audits: SolveAudit[];
+}
+
+// ---------------------------------------------------------------------------
 // Cycle: state points and components
 // ---------------------------------------------------------------------------
 
@@ -175,6 +214,14 @@ export interface LoopSpec {
   lines?: LoopLines;
   /** Component internal volumes for charge inventory (v2). */
   volumes?: ComponentVolumes;
+  /**
+   * Evaporator-internal pressure drop, Pa (E1: plate-computed channel ΔP,
+   * written by the PlateLab "Apply to loop" action). Added as a constant term
+   * to the suction-line ΔP inside pass 2 of the existing fixed two-pass
+   * update — no new iteration, FD-Jacobian smoothness preserved. Absent or 0
+   * ⇒ v1/v2 behavior exactly.
+   */
+  evapDP?: number;
 }
 
 export interface CascadeHXSpec {
@@ -322,6 +369,11 @@ export interface PlateSimInput {
   /** Solver caps. */
   maxIterations?: number; // default 5000
   tolerance?: number; // relative residual, default 1e-6
+  /**
+   * E1: per-channel two-phase march — replaces the uniform hCoolant/Tcoolant
+   * BC on fed channels. Absent ⇒ E0 behavior byte-identical.
+   */
+  channels?: ChannelFlowSpec;
 }
 
 export interface VoxelGridInfo {
@@ -353,6 +405,129 @@ export interface PlateSimResult {
   residual: number;
   warnings: SimWarning[];
   error?: string;
+  /** E1 per-channel results. Present iff the input carried `channels`. */
+  channels?: PlateChannelsResult;
+  /** Present on E1+ solver paths only (E0 results stay byte-identical). */
+  provenance?: ResultProvenance;
+}
+
+// ---------------------------------------------------------------------------
+// E1: refrigerant-channel simulation (per-channel two-phase march)
+// ---------------------------------------------------------------------------
+
+/**
+ * User-designated port region, plate-local meters. Doubles as a flood-fill
+ * seal: void cells inside a port region are never traversed by the outside
+ * flood fill, so a channel open to the exterior only through its ports still
+ * classifies as internal.
+ */
+export type PortRegion =
+  | { shape: 'box'; min: [number, number, number]; max: [number, number, number] }
+  | { shape: 'sphere'; center: [number, number, number]; radius: number };
+
+export type BoilingCorrelation = 'gungorWinterton' | 'kandlikar';
+
+/**
+ * Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
+ * Absent ⇒ E0 behavior byte-identical (no new work, no new result fields).
+ */
+export interface ChannelFlowSpec {
+  /** CoolProp fluid name. */
+  refrigerant: string;
+  /** Total refrigerant mass flow into the plate, kg/s (cycle massFlow or manual). */
+  mdotTotal: number;
+  /** Inlet pressure, Pa (cycle Pe or manual). */
+  inletPressure: number;
+  /** Inlet enthalpy, J/kg (cycle h4, or derived from a manual inlet quality). */
+  inletEnthalpy: number;
+  inlet: PortRegion;
+  outlet: PortRegion;
+  /** Default 'gungorWinterton'. */
+  correlation?: BoilingCorrelation;
+  /** Outer CHT iteration cap. Default 12, clamped to [2, 30]. */
+  maxOuterIterations?: number;
+}
+
+/**
+ * Precomputed saturation-property table, built worker-side (the plate module
+ * stays CoolProp-free). All arrays share one length, P ascending log-spaced;
+ * interpolation is Fritsch–Carlson monotone cubic in ln P (C¹ — smooth for
+ * every layer that finite-differences through it). Accessors clamp to the
+ * table range and warn (PROPS_TABLE_CLAMP) — never NaN.
+ */
+export interface SatTable {
+  fluid: string;
+  Pcrit: number; // Pa
+  Tcrit: number; // K
+  molarMass: number; // kg/mol
+  P: Float64Array;
+  Tbubble: Float64Array;
+  Tdew: Float64Array;
+  hF: Float64Array;
+  hG: Float64Array;
+  rhoF: Float64Array;
+  rhoG: Float64Array;
+  muF: Float64Array;
+  muG: Float64Array;
+  kF: Float64Array;
+  kG: Float64Array;
+  cpF: Float64Array;
+  cpG: Float64Array;
+  /** Surface tension, N/m (future correlations; range-guarded like the rest). */
+  sigma: Float64Array;
+}
+
+export interface ChannelResult {
+  /** 0-based, deterministic (first-encounter order in the linear voxel scan). */
+  id: number;
+  cellCount: number;
+  /** Geodesic inlet→outlet length, m. */
+  length: number;
+  volume: number; // m³
+  avgHydraulicDiameter: number; // m
+  mdot: number; // kg/s
+  dP: number; // Pa
+  /** Vapor quality at exit; null when superheated at exit. */
+  exitQuality: number | null;
+  /** K; 0 when still two-phase at exit. */
+  exitSuperheat: number;
+  dryout: boolean;
+  /** Onset position (first bin with x ≥ threshold), m; null when no dryout. */
+  dryoutS: number | null;
+  /**
+   * Continuous margin to the dryout threshold (positive = margin remaining),
+   * K-equivalent. Mandated by the validation lane: flag-parity gates between
+   * preview and truth backends key off this margin, not the boolean.
+   */
+  dryoutMarginK: number;
+  /** Area-weighted mean h over this channel's wetted faces, W/(m²·K). */
+  hMean: number;
+  /** Refrigerant mass in this channel (Zivi mean density per bin), kg. */
+  charge: number;
+  /** Per-bin profiles, length nBins. */
+  s: Float64Array; // m
+  h: Float64Array; // W/(m²·K)
+  x: Float64Array; // quality (clamped for regime tests)
+  P: Float64Array; // Pa
+  Tf: Float64Array; // K, local fluid temperature
+  qpp: Float64Array; // W/m², wall heat flux
+}
+
+export interface PlateChannelsResult {
+  channels: ChannelResult[];
+  nBins: number;
+  /** Common inlet→outlet ΔP across the parallel channels, Pa. */
+  totalDP: number;
+  mixedExitEnthalpy: number; // J/kg
+  mixedExitSuperheat: number; // K
+  /** Heat into the refrigerant at convergence, W. */
+  duty: number;
+  outerIterations: number;
+  converged: boolean;
+  /** Per-voxel channel id, -1 = not a fed channel. Indexing = solid. Transferable. */
+  channelId: Int32Array;
+  /** Per-voxel s-bin index, -1 = n/a. Indexing = solid. Transferable. */
+  sBin: Int16Array;
 }
 
 // ---------------------------------------------------------------------------
