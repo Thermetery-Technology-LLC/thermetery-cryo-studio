@@ -218,6 +218,86 @@ describe('check-licenses.mjs — npm half', () => {
     expect(stdout).toContain('GATE PASSED');
   });
 
+  it('applies the seeded override for a missing-license package when the LICENSE evidence verifies', () => {
+    // Mirrors the real webgl-constants@1.1.1 case: package.json has no
+    // license field, but the package ships an MIT LICENSE file. The seeded
+    // LICENSE_OVERRIDES entry should fire (with a NOTICE) only after the
+    // script verifies the MIT preamble in the on-disk LICENSE.
+    const root = makeTmpRoot();
+    writeLockfile(root, {
+      'node_modules/webgl-constants': { version: '1.1.1' },
+    });
+    writePackage(root, 'node_modules/webgl-constants', {
+      name: 'webgl-constants',
+      version: '1.1.1',
+      // no `license` field — matches the real upstream metadata gap
+    });
+    writeFileSync(
+      join(root, 'node_modules', 'webgl-constants', 'LICENSE'),
+      'MIT License\n\nCopyright (c) 2019 Tim van Scherpenzeel\n\n' +
+        'Permission is hereby granted, free of charge, to any person obtaining a copy\n',
+      'utf8',
+    );
+
+    const { status, stdout } = runGate(root);
+
+    expect(status).toBe(0);
+    expect(stdout).toContain('GATE PASSED');
+    expect(stdout).toMatch(/NOTICE/);
+    expect(stdout).toMatch(/override applied: webgl-constants@1\.1\.1/);
+    expect(stdout).toMatch(/MIT/);
+  });
+
+  it('does NOT fire the override when the package DECLARES a denied license', () => {
+    // Same name@version as the seeded override, and the MIT LICENSE file is
+    // even present on disk — but the package.json DECLARES GPL-3.0. An
+    // override must only fill metadata gaps, never relax a declared
+    // license, so the deny stands.
+    const root = makeTmpRoot();
+    writeLockfile(root, {
+      'node_modules/webgl-constants': { version: '1.1.1', license: 'GPL-3.0' },
+    });
+    writePackage(root, 'node_modules/webgl-constants', {
+      name: 'webgl-constants',
+      version: '1.1.1',
+      license: 'GPL-3.0',
+    });
+    writeFileSync(
+      join(root, 'node_modules', 'webgl-constants', 'LICENSE'),
+      'Permission is hereby granted, free of charge, to any person obtaining a copy\n',
+      'utf8',
+    );
+
+    const { status, stdout, stderr } = runGate(root);
+    const output = stdout + stderr;
+
+    expect(status).toBe(1);
+    expect(output).toContain('GATE FAILED');
+    expect(output).toMatch(/denied license "GPL-3\.0"/);
+    expect(output).not.toMatch(/override applied/);
+  });
+
+  it('ignores the override when the LICENSE evidence file is absent — deny stands', () => {
+    const root = makeTmpRoot();
+    writeLockfile(root, {
+      'node_modules/webgl-constants': { version: '1.1.1' },
+    });
+    writePackage(root, 'node_modules/webgl-constants', {
+      name: 'webgl-constants',
+      version: '1.1.1',
+      // no license field AND no LICENSE file written — the override's
+      // evidence check must fail, leaving the conservative deny in place.
+    });
+
+    const { status, stdout, stderr } = runGate(root);
+    const output = stdout + stderr;
+
+    expect(status).toBe(1);
+    expect(output).toContain('GATE FAILED');
+    expect(output).toMatch(/override for webgl-constants@1\.1\.1 NOT applied/);
+    expect(output).not.toMatch(/override applied/);
+  });
+
   it('denies an AND SPDX expression when any operand is not allowed', () => {
     const root = makeTmpRoot();
     writeLockfile(root, {

@@ -18,6 +18,13 @@
  *   failure (exit 1). Violations found only on `devDependencies` packages
  *   are reported but do not fail the run (warn-only).
  *
+ *   LICENSE_OVERRIDES (below) can vouch for a package whose package.json
+ *   license field is MISSING or unparseable, keyed by exact name@version.
+ *   An override never relaxes a DECLARED license, and it only takes effect
+ *   after its on-disk evidence verifies (the named license file must exist
+ *   and contain the expected license-text phrase); otherwise the
+ *   conservative deny stands. Applied overrides print a labeled NOTICE.
+ *
  * native half (extension point, D-N4 / N0.2):
  *   If native/third_party/MANIFEST.json exists, validate it:
  *     - every entry has name/spdx/licenseFile/scope
@@ -64,6 +71,36 @@ const FLAG = new Set(['MPL-2.0', 'CDDL-1.0']);
 // GPL-*, LGPL-*, AGPL-* are prefix-matched; the rest are exact ids.
 const DENY_EXACT = new Set(['SSPL', 'SSPL-1.0', 'BUSL', 'BUSL-1.1', 'EUPL', 'EUPL-1.1', 'EUPL-1.2']);
 const DENY_PREFIXES = ['GPL-', 'LGPL-', 'AGPL-'];
+
+// ---------------------------------------------------------------------------
+// Explicit overrides for packages whose package.json license metadata is
+// MISSING or unparseable but whose actual license is known and verified.
+//
+// Rules (enforced below, not just documented):
+//   - Keyed by exact `name@version` — a version bump invalidates the
+//     override until re-verified.
+//   - An override applies ONLY when the package.json license field is
+//     missing/unparseable (bucket 'unknown'). It must NEVER relax a package
+//     that DECLARES a denied or flagged license.
+//   - The override is only honored if the on-disk evidence checks out:
+//     `licenseFile` (relative to the package dir) must exist and contain
+//     `mustContain` (a distinctive phrase from the claimed license's text).
+//     If the evidence is absent or doesn't match, the override is IGNORED
+//     and the conservative deny stands.
+//   - Every applied override prints a clearly-labeled NOTICE so it shows in
+//     CI logs.
+// ---------------------------------------------------------------------------
+
+const LICENSE_OVERRIDES = {
+  'webgl-constants@1.1.1': {
+    spdx: 'MIT',
+    reason: 'package.json lacks a license field; upstream ships an MIT LICENSE file',
+    evidence: 'node_modules/webgl-constants/LICENSE verified MIT text',
+    licenseFile: 'LICENSE',
+    // MIT preamble — present verbatim in every MIT license text.
+    mustContain: 'Permission is hereby granted, free of charge',
+  },
+};
 
 /**
  * @typedef {'allow' | 'flag' | 'deny' | 'unknown'} Bucket
@@ -260,17 +297,18 @@ function readNpmLsProdPackages(root) {
 /**
  * @param {string} root
  * @param {PackageEntry} entry
- * @returns {{ license: string | null | undefined; missingPackageJson: boolean }}
+ * @returns {{ license: string | null | undefined; version: string | null; missingPackageJson: boolean }}
  */
 function readPackageLicense(root, entry) {
   const pkgJsonPath = join(root, ...entry.path.split('/'), 'package.json');
   if (!existsSync(pkgJsonPath)) {
-    return { license: undefined, missingPackageJson: true };
+    return { license: undefined, version: null, missingPackageJson: true };
   }
   try {
     const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+    const version = typeof pkg.version === 'string' ? pkg.version : null;
     if (typeof pkg.license === 'string') {
-      return { license: pkg.license, missingPackageJson: false };
+      return { license: pkg.license, version, missingPackageJson: false };
     }
     // Legacy `licenses: [{ type }]` array — combine as an OR expression
     // (any one of the historically-listed licenses being acceptable is the
@@ -278,18 +316,72 @@ function readPackageLicense(root, entry) {
     if (Array.isArray(pkg.licenses) && pkg.licenses.length > 0) {
       const types = pkg.licenses.map((l) => (l && typeof l.type === 'string' ? l.type : null));
       if (types.every((t) => t)) {
-        return { license: types.join(' OR '), missingPackageJson: false };
+        return { license: types.join(' OR '), version, missingPackageJson: false };
       }
     }
-    return { license: null, missingPackageJson: false };
+    return { license: null, version, missingPackageJson: false };
   } catch {
-    return { license: null, missingPackageJson: false };
+    return { license: null, version: null, missingPackageJson: false };
   }
 }
 
 /**
+ * Attempts to apply a LICENSE_OVERRIDES entry to a package whose declared
+ * license landed in the 'unknown' bucket (missing or unparseable). Never
+ * called for declared allow/flag/deny licenses — the caller gates on
+ * bucket === 'unknown', so an override can only fill a metadata gap, never
+ * relax a declared license.
+ *
  * @param {string} root
- * @returns {{ ok: boolean; prodViolations: string[]; devViolations: string[]; prodCount: number; allowedProd: {name: string, license: string}[] }}
+ * @param {PackageEntry} entry
+ * @param {string | null} version installed version (from the package's own package.json)
+ * @returns {{ applied: boolean; key: string; override: typeof LICENSE_OVERRIDES[string]; why?: string } | null}
+ *   null when no override exists for this name@version.
+ */
+function tryLicenseOverride(root, entry, version) {
+  if (!version) return null;
+  const key = `${entry.name}@${version}`;
+  const override = LICENSE_OVERRIDES[key];
+  if (!override) return null;
+
+  const evidencePath = join(root, ...entry.path.split('/'), override.licenseFile);
+  let evidenceText;
+  try {
+    evidenceText = readFileSync(evidencePath, 'utf8');
+  } catch {
+    return {
+      applied: false,
+      key,
+      override,
+      why: `evidence file "${override.licenseFile}" is absent or unreadable — override IGNORED, deny stands`,
+    };
+  }
+  if (!evidenceText.includes(override.mustContain)) {
+    return {
+      applied: false,
+      key,
+      override,
+      why: `evidence file "${override.licenseFile}" does not contain the expected license text — override IGNORED, deny stands`,
+    };
+  }
+  // The overriding SPDX id must itself clear the allow bucket; an override
+  // can never introduce a flagged/denied/unknown license through the back
+  // door.
+  const { bucket } = classifyLicenseExpression(override.spdx);
+  if (bucket !== 'allow') {
+    return {
+      applied: false,
+      key,
+      override,
+      why: `override spdx "${override.spdx}" is not in the allow bucket — override IGNORED, deny stands`,
+    };
+  }
+  return { applied: true, key, override };
+}
+
+/**
+ * @param {string} root
+ * @returns {{ ok: boolean; prodViolations: string[]; devViolations: string[]; notices: string[]; prodCount: number; allowedProd: {name: string, license: string}[] }}
  */
 function runNpmHalf(root) {
   let entries = readLockfilePackages(root);
@@ -305,10 +397,11 @@ function runNpmHalf(root) {
   const prodViolations = [];
   const devViolations = [];
   const allowedProd = [];
+  const notices = [];
   let prodCount = 0;
 
   for (const entry of entries) {
-    const { license, missingPackageJson } = readPackageLicense(root, entry);
+    const { license, version, missingPackageJson } = readPackageLicense(root, entry);
     if (missingPackageJson) {
       // A lockfile entry with no installed package.json (e.g. optional dep
       // that didn't install on this platform). Nothing to check.
@@ -322,9 +415,30 @@ function runNpmHalf(root) {
       continue;
     }
 
+    // Overrides fill metadata gaps ONLY: they are consulted exclusively for
+    // the 'unknown' bucket (missing/unparseable license). A declared
+    // denied/flagged license is never overridden.
+    let overrideNote = '';
+    if (bucket === 'unknown') {
+      const result = tryLicenseOverride(root, entry, version);
+      if (result && result.applied) {
+        notices.push(
+          `license override applied: ${result.key} -> ${result.override.spdx} ` +
+            `(reason: ${result.override.reason}; evidence: ${result.override.evidence})`,
+        );
+        if (!entry.dev) {
+          allowedProd.push({ name: entry.name, license: `${result.override.spdx} (override)` });
+        }
+        continue;
+      }
+      if (result && !result.applied) {
+        overrideNote = ` [override for ${result.key} NOT applied: ${result.why}]`;
+      }
+    }
+
     const label =
       bucket === 'unknown'
-        ? `${entry.path}: missing/unparseable license (${JSON.stringify(license)})`
+        ? `${entry.path}: missing/unparseable license (${JSON.stringify(license)})${overrideNote}`
         : bucket === 'flag'
           ? `${entry.path}: flagged license "${detail}" (requires native-style acknowledgment; npm deps cannot be acknowledged — treat as a denial and replace/vendor the license text before shipping)`
           : `${entry.path}: denied license "${detail}"`;
@@ -338,7 +452,14 @@ function runNpmHalf(root) {
 
   console.log(`check-licenses: npm half — source=${source}, production packages seen=${prodCount}`);
 
-  return { ok: prodViolations.length === 0, prodViolations, devViolations, prodCount, allowedProd };
+  return {
+    ok: prodViolations.length === 0,
+    prodViolations,
+    devViolations,
+    notices,
+    prodCount,
+    allowedProd,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -489,6 +610,10 @@ function main() {
       console.log(`  - ${name}: ${license}`);
     }
     console.log('');
+  }
+
+  for (const notice of npmResult.notices) {
+    console.log(`check-licenses: NOTICE — ${notice}`);
   }
 
   if (npmResult.prodViolations.length > 0) {
