@@ -99,6 +99,7 @@ export function solveCascade(spec: SystemSpec, props: PropsAPI): SystemResult {
       capL ? x[idxShL] : shLfix,
       cascSub,
       low.lines,
+      low.evapDP,
     );
   const coreHAt = (x: number[]): CycleCore =>
     evalCycleCore(
@@ -110,6 +111,7 @@ export function solveCascade(spec: SystemSpec, props: PropsAPI): SystemResult {
       capH ? x[idxShH] : shHfix,
       condH.subcooling,
       high.lines,
+      high.evapDP,
     );
 
   // --- Initial guess ---------------------------------------------------------

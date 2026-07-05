@@ -283,9 +283,10 @@ export interface LoopResult {
   /** Refrigerant-charge inventory. Present iff any line/volume was given. */
   charge?: { total: number; items: ChargeItem[] };
   /**
-   * Compressor-flange pressures (P1 = Pe − ΔPsuc, P2 = Pc + ΔPdis), Pa.
-   * Present iff the spec had active lines (same condition as lineDrops);
-   * absent means the flange pressures equal Pe/Pc exactly (v1 fast path).
+   * Compressor-flange pressures (P1 = Pe − ΔPsuc − evapDP, P2 = Pc + ΔPdis),
+   * Pa. Present iff the spec had active lines OR evapDP > 0 (same condition
+   * as lineDrops); absent means the flange pressures equal Pe/Pc exactly
+   * (v1 fast path).
    */
   P1?: number;
   P2?: number;

@@ -68,6 +68,7 @@ export function solveSingleStage(spec: SystemSpec, props: PropsAPI): SystemResul
       capGeom ? x[2] : fixedSH,
       cond.subcooling,
       loop.lines,
+      loop.evapDP,
     );
 
   // --- Initial guess ---------------------------------------------------------

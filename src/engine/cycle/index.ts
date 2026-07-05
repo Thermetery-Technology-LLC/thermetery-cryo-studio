@@ -125,5 +125,8 @@ function validateLoop(loop: LoopSpec): string | null {
   if (loop.cascadeSubcooling !== undefined && !(loop.cascadeSubcooling >= 0)) {
     return `loop '${id}': cascadeSubcooling must be >= 0 K`;
   }
+  if (loop.evapDP !== undefined && !(Number.isFinite(loop.evapDP) && loop.evapDP >= 0)) {
+    return `loop '${id}': evapDP must be a finite pressure drop >= 0 Pa`;
+  }
   return null;
 }

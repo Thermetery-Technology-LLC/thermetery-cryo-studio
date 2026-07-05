@@ -76,7 +76,7 @@ export interface CycleCore {
   Qcond: number;
   /** Shaft power m_dot·wShaft, W. */
   Wcomp: number;
-  /** Compressor suction-flange pressure max(Pe − ΔP_suc, 0.6·Pe); = Pe without lines. */
+  /** Compressor suction-flange pressure max(Pe − ΔP_suc − evapDP, 0.6·Pe); = Pe without lines/evapDP. */
   P1: number;
   /** Compressor discharge-flange pressure Pc + ΔP_dis; = Pc without lines. */
   P2: number;
@@ -110,6 +110,13 @@ export function evalCycleCore(
   superheat: number,
   subcooling: number,
   lines?: LoopLines,
+  /**
+   * Evaporator-internal pressure drop, Pa (E1: plate-computed channel ΔP via
+   * "Apply to loop"). Rides the suction ΔP as an additive CONSTANT inside the
+   * same fixed two-pass structure — no new iteration, FD smoothness intact.
+   * Absent/0 ⇒ prior behavior byte-identical (incl. the v1 fast path).
+   */
+  evapDP = 0,
 ): CycleCore {
   const TdewE = props.TdewAtP(fluid, Pe);
   const TbubbleE = props.TbubbleAtP(fluid, Pe);
@@ -122,8 +129,9 @@ export function evalCycleCore(
   const discharge = activeLine(lines?.discharge);
   const liquid = activeLine(lines?.liquid);
   const twoPhase = activeLine(lines?.twoPhase);
+  const evap = Number.isFinite(evapDP) && evapDP > 0 ? evapDP : 0;
 
-  if (!suction && !discharge && !liquid && !twoPhase) {
+  if (!suction && !discharge && !liquid && !twoPhase && evap === 0) {
     // ---- v1 fast path (verbatim) — lines absent or all zero-length. -------
     // Guarantees the byte-identical determinism test and zero cost for v1
     // designs: P1 = Pe, P2 = Pc, no extra property calls.
@@ -245,7 +253,7 @@ export function evalCycleCore(
   // 2. Suction line: ΔP from mdot⁰ at evaporator-outlet properties; state 1
   //    re-flashed at the flange (P1, h1) with the line heat gain. Lower rho1
   //    → lower mdot → the physical capacity penalty.
-  let dPsuc = 0;
+  let dPsuc = 0; // suction LINE drop only (reported in lineDrops.suction)
   let P1 = Pe;
   let h1: number;
   let T1: number;
@@ -256,8 +264,14 @@ export function evalCycleCore(
       ? mu(VAPOR_MU_FALLBACK, 'P', Pe, 'Q', 1)
       : mu(VAPOR_MU_FALLBACK, 'P', Pe, 'T', TevapOut);
     dPsuc = singlePhaseDP(mdot0, suction, rhoEo, muEo);
-    P1 = Math.max(Pe - dPsuc, SUCTION_P1_FLOOR * Pe);
-    h1 = hEo + (suction.heatGain ?? 0) / mdot0;
+  }
+  // evapDP joins as a constant term: the flange sees the evaporator-internal
+  // drop plus the suction line; lineDrops.suction stays line-only, so
+  // P1 = max(Pe − lineDrops.suction − evapDP, 0.6·Pe).
+  const dPsucTotal = dPsuc + evap;
+  if (dPsucTotal > 0) {
+    P1 = Math.max(Pe - dPsucTotal, SUCTION_P1_FLOOR * Pe);
+    h1 = hEo + (suction ? (suction.heatGain ?? 0) / mdot0 : 0);
     T1 = props.props('T', 'P', P1, 'H', h1, fluid);
     s1 = props.props('S', 'P', P1, 'H', h1, fluid);
     rho1 = props.props('D', 'P', P1, 'H', h1, fluid);
