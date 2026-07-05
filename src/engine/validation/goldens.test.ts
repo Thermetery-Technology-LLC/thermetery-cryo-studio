@@ -1,0 +1,104 @@
+/**
+ * M10.1 — the validation-ledger byte-gate.
+ *
+ * For every committed case, re-solve through the SAME shared path the Node
+ * generator uses (`caseRunner` + `canonicalStringify`), then assert the fresh
+ * canonical text is byte-identical to the committed expected fixture. This is
+ * the in-vitest half of `scripts/generate-goldens.mjs --check`; the two share
+ * the canonicalizer module so their outputs cannot diverge.
+ *
+ * Failure UX mirrors the script (design §1.3): a mismatch whose committed
+ * `engine` block differs from the current consts means the engine was bumped
+ * without regenerating; a mismatch with a matching engine block means numeric
+ * drift without a version bump.
+ *
+ * A double-solve byte-repeat per case pins that the engine path is itself
+ * deterministic (no run-to-run wobble hiding behind the fixture comparison).
+ *
+ * Uses the real CoolProp WASM backend (`getProps`) in Node — the same backend
+ * the generator loads — so the goldens are pinned to that one truth backend.
+ */
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { getProps } from '../props';
+import type { PropsAPI } from '../props/api';
+import { buildExpected, currentEngineBlock, solveCase, type GoldenCase } from './caseRunner';
+import { canonicalStringify } from './goldens';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
+const CASES_DIR = path.join(REPO_ROOT, 'validation', 'golden', 'cases');
+const EXPECTED_DIR = path.join(REPO_ROOT, 'validation', 'golden', 'expected', 'wasm-cpu');
+
+// Cases whose expected fixture is produced by a later milestone (design §1.1).
+const DEFERRED_CASE_IDS = new Set(['cycle-single-r134a-seg8-suction']);
+
+function loadCase(file: string): GoldenCase {
+  return JSON.parse(readFileSync(path.join(CASES_DIR, file), 'utf8')) as GoldenCase;
+}
+
+function readExpected(caseId: string): string {
+  return readFileSync(path.join(EXPECTED_DIR, `${caseId}.json`), 'utf8');
+}
+
+let props: PropsAPI;
+beforeAll(async () => {
+  props = await getProps();
+}, 120_000);
+
+const caseFiles = readdirSync(CASES_DIR)
+  .filter((f) => f.endsWith('.json'))
+  .sort()
+  .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
+
+describe('validation ledger — golden byte-gate', () => {
+  it('the 6 committed cases are all present', () => {
+    // Guards against a case file silently disappearing (which would make the
+    // per-case loop vacuously pass).
+    expect(caseFiles.length).toBe(6);
+  });
+
+  for (const file of caseFiles) {
+    const gcase = loadCase(file);
+
+    it(
+      `${gcase.caseId}: fresh solve is byte-identical to the committed golden`,
+      { timeout: 120_000 },
+      () => {
+        const expectedText = readExpected(gcase.caseId);
+        // NODE_MAJOR must match the fixture's recorded value for a byte match;
+        // read it back from the fixture so the comparison is about numerics,
+        // not the environment (a genuine Node bump is caught by the field diff).
+        const nodeMajor = JSON.parse(expectedText).nodeMajor as number;
+        const actual = canonicalStringify(buildExpected(gcase, props, nodeMajor), 0);
+
+        if (actual !== expectedText) {
+          const committedEngine = JSON.parse(expectedText).engine ?? {};
+          const cur = currentEngineBlock();
+          const bumped = committedEngine.cycle !== cur.cycle || committedEngine.e1 !== cur.e1;
+          const reason = bumped
+            ? "Engine version bumped without regenerating goldens — run 'npm run goldens:gen' and commit the reviewed fixture diff."
+            : `Numeric drift at ${gcase.caseId} without an engine-version bump — either revert ` +
+              'the change or bump CYCLE_ENGINE_VERSION/E1_ENGINE_VERSION and regenerate ' +
+              '(docs/validation.md §Regeneration).';
+          // Attach the guidance, then let toBe render the byte diff.
+          expect(actual, reason).toBe(expectedText);
+        }
+        expect(actual).toBe(expectedText);
+      },
+    );
+
+    it(
+      `${gcase.caseId}: double-solve is byte-repeatable`,
+      { timeout: 120_000 },
+      () => {
+        const a = solveCase(gcase, props);
+        const b = solveCase(gcase, props);
+        expect(canonicalStringify(a.result, 0)).toBe(canonicalStringify(b.result, 0));
+        expect(a.warningCodes).toEqual(b.warningCodes);
+      },
+    );
+  }
+});

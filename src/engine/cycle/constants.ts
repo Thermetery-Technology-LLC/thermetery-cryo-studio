@@ -2,6 +2,15 @@
  * Cycle-solver policy constants. SI units throughout.
  */
 
+/**
+ * Cycle-engine semantic version — bumped only when the cycle solver's numerics
+ * change. Recorded in the validation-ledger fixture metadata (M10.1) so a golden
+ * diff can distinguish an intentional numeric change (version bumped in the same
+ * commit) from silent drift. It is NOT stamped onto SystemResult — the result
+ * shape is unchanged (design D-8).
+ */
+export const CYCLE_ENGINE_VERSION = 'cycle-2.2.0';
+
 /** Outer iteration cap for the damped-Newton / bisection solver. */
 export const MAX_ITERATIONS = 150;
 

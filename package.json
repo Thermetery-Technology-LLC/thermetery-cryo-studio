@@ -13,7 +13,9 @@
     "typecheck": "tsc -b",
     "check:bundle": "node scripts/check-bundle.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
-    "bench:validate": "node scripts/validate-bench.mjs"
+    "bench:validate": "node scripts/validate-bench.mjs",
+    "goldens:gen": "node scripts/generate-goldens.mjs --write",
+    "goldens:check": "node scripts/generate-goldens.mjs --check"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",

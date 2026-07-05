@@ -1,0 +1,9 @@
+# Golden fixtures are byte-gated: the vitest byte-gate reads them from disk and
+# compares against LF-canonicalized generator output, so they MUST check out as
+# LF on every platform regardless of core.autocrlf (this box has autocrlf=true).
+validation/** text eol=lf
+
+# Expected files are machine-generated: mark them so diffs stay quiet and GitHub
+# language stats ignore them. The per-voxel arrays are large and reviewed via the
+# regeneration workflow, not line-by-line (validation/README.md §Regeneration).
+validation/golden/expected/** -diff linguist-generated=true

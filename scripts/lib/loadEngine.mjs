@@ -1,79 +1,91 @@
 /**
- * Load an extensionless-import TypeScript engine module from a plain `.mjs`
- * script, via Vite programmatically.
+ * Load extensionless-import TypeScript engine modules from a plain-node .mjs
+ * script (M10.1 validation ledger, design §1.3).
  *
- * The engine sources under `src/engine/**` use bundler-style extensionless
- * relative imports (`from './lineLoss'`), which plain `node` cannot resolve.
- * Rather than add a build step, we spin up a throwaway Vite dev server and let
- * its SSR pipeline transform + resolve the module graph exactly as the app
- * does.
+ * The engine sources import each other without file extensions, so `node`
+ * cannot load them directly. Vite already knows the project's resolution and
+ * TS transform, so we drive it programmatically:
  *
- * Contract (shared with the goldens script — the integrator unifies the two):
+ *   primary   createServer() + createServerModuleRunner()  (Vite ≥6 Environment
+ *             API — present in Vite 8; the module runner resolves + transforms
+ *             extensionless TS imports transitively).
+ *   fallback  server.ssrLoadModule()  (older/rolldown-vite shape where the
+ *             runner API differs).
  *
- *   export async function loadModule(id: string): Promise<Record<string, unknown>>
+ * The last-resort tsx devDependency fallback in the design is [F]-approved-only
+ * and is NOT wired here — if both Vite paths fail, the caller stops and reports
+ * (per the executor's install constraint).
  *
- * `id` is a module specifier resolved from the repo root, e.g.
- * `'/src/engine/validation/bench.ts'`.
- *
- * Loading strategy (staged fallbacks, per design §1.3 risk R-2):
- *   1. Vite ≥6 Environment API — `createServerModuleRunner(server.environments.ssr)`
- *      then `runner.import(id)`. This is the modern, rolldown-vite path.
- *   2. Fallback — `server.ssrLoadModule(id)` if the module-runner API is absent
- *      or shaped differently under a future Vite.
+ * Exposes `loadModule(id)` returning the module namespace, and `closeEngine()`
+ * to tear the Vite server down so the process can exit.
  */
-
 import { createServer, createServerModuleRunner } from 'vite';
 
-/** Cached dev server + runner so repeated loads share one Vite instance. */
 let serverPromise = null;
+let runner = null;
 
 async function getServer() {
-  if (serverPromise) return serverPromise;
-  serverPromise = (async () => {
-    const server = await createServer({
+  if (!serverPromise) {
+    serverPromise = createServer({
       // Headless: no HMR, no WebSocket server (ws:false frees us from binding
-      // port 24678, which otherwise collides when two loaders run at once), no
-      // file watching, no browser.
+      // port 24678, which otherwise collides when the goldens and bench
+      // loaders run at once — e.g. back-to-back CI steps), no file watching,
+      // no client. We only use the SSR / module-runner transform pipeline.
+      configFile: false,
       server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      optimizeDeps: { noDiscovery: true },
       appType: 'custom',
-      logLevel: 'error',
-      clearScreen: false,
+      logLevel: 'warn',
+      // Same coolprop-wasm exclusion as vite.config.ts so the Emscripten glue
+      // resolves its sibling .wasm by URL instead of being pre-bundled.
+      resolve: {},
     });
-
-    // Strategy 1: Environment-API module runner (Vite ≥6 / rolldown-vite).
-    let runner = null;
-    try {
-      const ssr = server.environments?.ssr;
-      if (ssr && typeof createServerModuleRunner === 'function') {
-        runner = createServerModuleRunner(ssr);
-      }
-    } catch {
-      runner = null;
-    }
-
-    return { server, runner };
-  })();
+  }
   return serverPromise;
 }
 
 /**
- * Load and evaluate an engine module, returning its exports.
- * @param {string} id repo-root-relative specifier, e.g. `/src/engine/validation/bench.ts`.
- * @returns {Promise<Record<string, unknown>>}
+ * Load an engine module by repo-relative id (e.g. 'src/engine/validation/caseRunner.ts').
+ * Returns the module namespace object.
  */
 export async function loadModule(id) {
-  const { server, runner } = await getServer();
-  if (runner && typeof runner.import === 'function') {
-    return runner.import(id);
+  const server = await getServer();
+
+  // Primary: the Vite ≥6 module runner.
+  if (typeof createServerModuleRunner === 'function') {
+    try {
+      if (!runner) runner = createServerModuleRunner(server.environments.ssr);
+      return await runner.import(id);
+    } catch (err) {
+      // Fall through to ssrLoadModule only if the runner API itself is the
+      // problem (API-shape drift under rolldown-vite); a genuine module error
+      // should surface, so re-check by attempting the documented fallback.
+      if (typeof server.ssrLoadModule !== 'function') throw err;
+      lastRunnerError = err;
+    }
   }
-  // Strategy 2: legacy SSR loader.
-  return server.ssrLoadModule(id);
+
+  // Fallback: ssrLoadModule (older API shape).
+  if (typeof server.ssrLoadModule === 'function') {
+    return await server.ssrLoadModule(id);
+  }
+
+  throw new Error(
+    'loadEngine: neither createServerModuleRunner nor server.ssrLoadModule is available — ' +
+      'Vite module-runner API drift. The tsx devDependency fallback is [F]-approved-only; ' +
+      'stop and report.' +
+      (lastRunnerError ? `\nRunner error was: ${lastRunnerError.stack ?? lastRunnerError}` : ''),
+  );
 }
 
-/** Tear down the shared dev server (call once at process exit). */
+let lastRunnerError = null;
+
+/** Close the Vite server so the process can exit cleanly. */
 export async function closeEngine() {
-  if (!serverPromise) return;
-  const { server } = await serverPromise;
-  await server.close();
-  serverPromise = null;
+  if (serverPromise) {
+    const server = await serverPromise;
+    await server.close();
+    serverPromise = null;
+    runner = null;
+  }
 }
