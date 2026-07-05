@@ -98,7 +98,7 @@ describe('validation ledger — golden byte-gate', () => {
             const report = checkCycleParity(
               fx.result as SystemResult,
               fresh.result as SystemResult,
-              gcase.toleranceGates.cycle as CycleParityGates,
+              gcase.toleranceGates.cycle as unknown as CycleParityGates,
             );
             expect(
               report.pass,
@@ -108,7 +108,7 @@ describe('validation ledger — golden byte-gate', () => {
             const report = checkPlateParity(
               fx.result as PlateSimResult,
               fresh.result as PlateSimResult,
-              gcase.toleranceGates.plate as PlateParityGates,
+              gcase.toleranceGates.plate as unknown as PlateParityGates,
             );
             expect(
               report.pass,
