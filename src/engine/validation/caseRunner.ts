@@ -127,6 +127,13 @@ export interface GoldenExpected {
   backend: string;
   engine: EngineBlock;
   nodeMajor: number;
+  /**
+   * OS platform (process.platform) that generated the fixture. Byte identity
+   * is a PER-ENVIRONMENT promise (policy D3: libm/codegen drift across OS
+   * builds of V8 is ulp-real) — the byte gate applies only when the running
+   * platform matches; elsewhere the tolerance parity gates certify.
+   */
+  platform: string;
   warningCodes: string[];
   result: CanonicalValue;
 }
@@ -254,7 +261,12 @@ export function solveCase(
  * passed in by the caller (V8 Math-fn provenance; the generator reads it from
  * process.versions, the byte-gate reads it from the fixture it is comparing).
  */
-export function buildExpected(gcase: GoldenCase, props: PropsAPI, nodeMajor: number): GoldenExpected {
+export function buildExpected(
+  gcase: GoldenCase,
+  props: PropsAPI,
+  nodeMajor: number,
+  platform: string,
+): GoldenExpected {
   const { result, warningCodes } = solveCase(gcase, props);
   return {
     schema: EXPECTED_SCHEMA,
@@ -262,6 +274,7 @@ export function buildExpected(gcase: GoldenCase, props: PropsAPI, nodeMajor: num
     backend: TRUTH_BACKEND,
     engine: currentEngineBlock(),
     nodeMajor,
+    platform,
     warningCodes,
     result: canonicalize(result),
   };

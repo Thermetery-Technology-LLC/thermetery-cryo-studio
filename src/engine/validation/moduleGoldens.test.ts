@@ -39,11 +39,22 @@ function fixtureText(moduleName: ModuleName, c: ModuleCase): string {
     module: moduleName,
     caseId: c.caseId,
     engine: engineBlock(),
+    platform: process.platform,
     inputs: c.inputs,
     expected: c.expected,
     ...(c.marginWaiver ? { marginWaiver: c.marginWaiver } : {}),
   };
   return canonicalStringify(file, 0);
+}
+
+/**
+ * Byte gates are a per-platform promise (policy D3): skip them when the
+ * committed fixture was generated on a different OS. Cross-platform
+ * regression coverage comes from the system-level tolerance certification in
+ * goldens.test.ts; the native ctest consumer reads tolerance metadata (D-N7).
+ */
+function committedPlatform(committed: string): string | undefined {
+  return (JSON.parse(committed) as { platform?: string }).platform;
 }
 
 function readCommitted(moduleName: ModuleName, caseId: string): string {
@@ -81,8 +92,9 @@ describe('module goldens — byte-gate', () => {
       });
 
       for (const c of cases) {
-        it(`${c.caseId}: fresh build is byte-identical to the committed fixture`, () => {
+        it(`${c.caseId}: fresh build is byte-identical to the committed fixture`, (ctx) => {
           const committed = readCommitted(moduleName, c.caseId);
+          if (committedPlatform(committed) !== process.platform) return ctx.skip();
           const actual = fixtureText(moduleName, c);
           if (actual !== committed) {
             const committedEngine = (JSON.parse(committed).engine ?? {}) as { e1?: string };
@@ -120,9 +132,10 @@ describe('module goldens — byte-gate', () => {
     it(
       'couple-sample-plate-synthetic: fresh build is byte-identical to the committed fixture',
       { timeout: 120_000 },
-      () => {
+      (ctx) => {
         const [c] = buildCoupleCasesSynthetic();
         const committed = readCommitted('couple', c.caseId);
+        if (committedPlatform(committed) !== process.platform) return ctx.skip();
         const actual = fixtureText('couple', c);
         if (actual !== committed) {
           expect(actual, `First diff — ${firstJsonDiff(committed, actual)}`).toBe(committed);
@@ -134,9 +147,10 @@ describe('module goldens — byte-gate', () => {
     it(
       'couple-sample-plate-r134a: fresh build is byte-identical to the committed fixture',
       { timeout: 120_000 },
-      async () => {
+      async (ctx) => {
         const c = await buildCoupleCaseR134a(props);
         const committed = readCommitted('couple', c.caseId);
+        if (committedPlatform(committed) !== process.platform) return ctx.skip();
         const actual = fixtureText('couple', c);
         if (actual !== committed) {
           expect(actual, `First diff — ${firstJsonDiff(committed, actual)}`).toBe(committed);

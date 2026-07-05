@@ -66,6 +66,14 @@ authored, 2-space indent:
 - `nodeMajor`: the Node major that generated it (V8 Math-fn provenance; risk
   R-1 — a Node major bump means re-running `goldens:check` and, on drift,
   regenerating with a reviewed metadata-only diff).
+- `platform`: the OS (`process.platform`) that generated it. **Byte identity
+  is a per-environment promise** (policy D3): cross-OS builds of V8 differ by
+  ULPs in `pow`/`log` chains, so on a platform other than the fixture's,
+  `goldens.test.ts` certifies with the tolerance parity gates
+  (`NATIVE_GATES`/`CYCLE_NATIVE_GATES` from `parity.ts` — the same machinery
+  the native port uses against these fixtures) plus warning-set identity.
+  Module goldens (`modules/`) byte-gate only on the generation platform; the
+  native ctest consumer reads tolerance metadata, never bytes.
 - `warningCodes`: sorted unique codes (order-normalized convenience copy).
 - `result`: the canonicalized engine result.
 

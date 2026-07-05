@@ -121,6 +121,7 @@ async function main() {
         module: moduleName,
         caseId: c.caseId,
         engine: currentEngine,
+        platform: process.platform,
         inputs: c.inputs,
         expected: c.expected,
         ...(c.marginWaiver ? { marginWaiver: c.marginWaiver } : {}),

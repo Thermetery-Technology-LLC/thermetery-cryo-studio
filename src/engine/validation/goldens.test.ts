@@ -26,6 +26,13 @@ import { getProps } from '../props';
 import type { PropsAPI } from '../props/api';
 import { buildExpected, currentEngineBlock, solveCase, type GoldenCase } from './caseRunner';
 import { canonicalStringify, firstJsonDiff } from './goldens';
+import {
+  checkCycleParity,
+  checkPlateParity,
+  type CycleParityGates,
+  type PlateParityGates,
+} from './parity';
+import type { PlateSimResult, SystemResult } from '../types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
@@ -69,11 +76,52 @@ describe('validation ledger — golden byte-gate', () => {
       { timeout: 120_000 },
       () => {
         const expectedText = readExpected(gcase.caseId);
-        // NODE_MAJOR must match the fixture's recorded value for a byte match;
-        // read it back from the fixture so the comparison is about numerics,
-        // not the environment (a genuine Node bump is caught by the field diff).
-        const nodeMajor = JSON.parse(expectedText).nodeMajor as number;
-        const actual = canonicalStringify(buildExpected(gcase, props, nodeMajor), 0);
+        const fx = JSON.parse(expectedText) as {
+          nodeMajor: number;
+          platform?: string;
+          engine?: Record<string, string>;
+          warningCodes: string[];
+          result: unknown;
+        };
+
+        // Byte identity is a PER-ENVIRONMENT promise (policy D3): cross-OS
+        // builds of V8 differ by ulps in pow/log chains, so on a platform
+        // other than the fixture's we certify with the SAME tolerance parity
+        // gates the native port uses against these fixtures (nulls in the
+        // canonical JSON behave as NaN under the checkers' isFinite guards),
+        // plus warning-set identity.
+        const fxPlatform = fx.platform ?? process.platform;
+        if (fxPlatform !== process.platform) {
+          const fresh = solveCase(gcase, props);
+          expect(fresh.warningCodes).toEqual(fx.warningCodes);
+          if (gcase.kind === 'cycle') {
+            const report = checkCycleParity(
+              fx.result as SystemResult,
+              fresh.result as SystemResult,
+              gcase.toleranceGates.cycle as CycleParityGates,
+            );
+            expect(
+              report.pass,
+              `cross-platform parity vs ${fxPlatform} fixture — ${JSON.stringify(report.gates)}`,
+            ).toBe(true);
+          } else {
+            const report = checkPlateParity(
+              fx.result as PlateSimResult,
+              fresh.result as PlateSimResult,
+              gcase.toleranceGates.plate as PlateParityGates,
+            );
+            expect(
+              report.pass,
+              `cross-platform parity vs ${fxPlatform} fixture — ${JSON.stringify(report.gates)}`,
+            ).toBe(true);
+          }
+          return;
+        }
+
+        // Same environment: NODE_MAJOR/platform read back from the fixture so
+        // the byte comparison is about numerics, not the environment (a
+        // genuine Node bump is caught by the field diff).
+        const actual = canonicalStringify(buildExpected(gcase, props, fx.nodeMajor, fxPlatform), 0);
 
         if (actual !== expectedText) {
           const committedEngine = JSON.parse(expectedText).engine ?? {};

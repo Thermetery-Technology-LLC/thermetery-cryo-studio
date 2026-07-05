@@ -33,6 +33,7 @@ const CASES_DIR = path.join(REPO_ROOT, 'validation', 'golden', 'cases');
 const EXPECTED_DIR = path.join(REPO_ROOT, 'validation', 'golden', 'expected', 'wasm-cpu');
 
 const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
+const PLATFORM = process.platform;
 
 // No cases are deferred: the segmented golden (cycle-single-r134a-seg8-suction)
 // landed with M11.4, so every committed case is solvable here.
@@ -118,7 +119,7 @@ async function main() {
     }
 
     const t0 = Date.now();
-    const expected = runner.buildExpected(gcase, props, NODE_MAJOR);
+    const expected = runner.buildExpected(gcase, props, NODE_MAJOR, PLATFORM);
     const solveMs = Date.now() - t0;
 
     // Expected files: no indent (size — they carry the per-voxel arrays).

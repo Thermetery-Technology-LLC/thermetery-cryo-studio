@@ -127,14 +127,20 @@ Before approving a PR that touches `validation/golden/expected/`:
       spot-checking a few scalar fields (Rjc, mdot, warning codes) by eye if
       you're suspicious, not scrolling a JSON diff.
 
-### Node-major provenance rule
+### Environment provenance rule (Node major + platform)
 
-Every expected fixture records `nodeMajor` — the major version of Node that
-generated it. This exists because V8's `Math.*` implementations can drift
-very slightly (ULP-level) between major versions, and the byte-gate has zero
-tolerance. CI pins **Node 24** (`.github/workflows/ci.yml`, `actions/setup-node@v4`
-with `node-version: 24`) to match the fixtures. If you ever bump the Node
-major the project targets:
+Every expected fixture records `nodeMajor` and `platform` — the environment
+that generated it. This exists because V8's `Math.*` implementations drift
+very slightly (ULP-level) between major versions AND between OS builds, and
+the byte-gate has zero tolerance. The byte gate therefore applies only in a
+matching environment; anywhere else (e.g. ubuntu CI checking Windows-born
+fixtures) `goldens.test.ts` automatically switches to the tolerance parity
+gates from `parity.ts` plus warning-set identity — a genuine cross-platform
+certification using the same machinery the native port will use. Module
+goldens byte-gate only on their generation platform (the native ctest
+consumer reads tolerance metadata, never bytes). CI pins **Node 24**
+(`.github/workflows/ci.yml`) to match the fixtures. If you ever bump the
+Node major the project targets:
 
 1. Run `npm run goldens:check` first. If everything still matches, you got
    lucky — Node's `Math.*` output didn't move for these inputs, and you can

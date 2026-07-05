@@ -74,6 +74,13 @@ export interface ModuleGoldenFile {
   module: ModuleName;
   caseId: string;
   engine: { e1: string };
+  /**
+   * OS platform (process.platform) that generated the fixture. Module byte
+   * gates run only on a matching platform (policy D3 — cross-OS V8 libm
+   * drift is ulp-real); the native ctest consumer reads tolerance metadata,
+   * never bytes (D-N7), and Linux CI cross-certifies at the system level.
+   */
+  platform: string;
   inputs: unknown;
   expected: unknown;
   /** Present only when a warning-margin rule cannot be met (design mandate). */
