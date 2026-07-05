@@ -1,12 +1,12 @@
-# libs/cycle — N2.2 cycle-engine port (chunk 1: constants + solverUtils, the foundation).
+# libs/cycle — N2.2 cycle-engine port (chunks 1–2: the pure foundation modules).
 #
-# File-per-module 1:1 transliteration of src/engine/cycle/{constants,solverUtils}.ts
-# (docs/design/v3alpha-native-foundation.md, binding conventions). The remaining chunk-2 pure
-# modules (lineLoss/compressor/hx/captube) and the props_spot_test land in the next commit;
-# loopModel/singleStage/cascade in a later session (after Fable review of solverUtils).
+# File-per-module 1:1 transliteration of src/engine/cycle/{constants,solverUtils,lineLoss,
+# compressor,hx,captube}.ts (docs/design/v3alpha-native-foundation.md, binding conventions).
+# loopModel/singleStage/cascade land in a later session (after Fable review of solverUtils).
 #
-#   cryo_cycle : STATIC lib. Links cryo_core_headers (cryo/types.hpp) PUBLIC so consumers see the
-#                contract types. Strict warnings + strict FP.
+#   cryo_cycle : STATIC lib. Links cryo_core_headers (cryo/types.hpp: LineSpec, CompressorParams)
+#                PUBLIC so consumers see the contract types. lineLoss.hpp signatures are kept
+#                free-standing for the E1 march port (request R3). Strict warnings + strict FP.
 #
 # Determinism grep-guard (below): the conduction sibling owns the shared pattern; libs/cycle
 # carries its own small guard forbidding Date-like / rand-like calls in its sources (the cycle
@@ -17,7 +17,11 @@
 # --------------------------------------------------------------------------------------------
 add_library(cryo_cycle STATIC
   src/constants.cpp
-  src/solverUtils.cpp)
+  src/solverUtils.cpp
+  src/lineLoss.cpp
+  src/compressor.cpp
+  src/hx.cpp
+  src/captube.cpp)
 target_include_directories(cryo_cycle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(cryo_cycle PUBLIC cryo_core_headers)
 cryo_target_warnings(cryo_cycle)
@@ -31,8 +35,16 @@ cryo_fp_strict(cryo_cycle)
 set(_cycle_guard_sources
   src/constants.cpp
   src/solverUtils.cpp
+  src/lineLoss.cpp
+  src/compressor.cpp
+  src/hx.cpp
+  src/captube.cpp
   include/cryo/cycle/constants.hpp
-  include/cryo/cycle/solverUtils.hpp)
+  include/cryo/cycle/solverUtils.hpp
+  include/cryo/cycle/lineLoss.hpp
+  include/cryo/cycle/compressor.hpp
+  include/cryo/cycle/hx.hpp
+  include/cryo/cycle/captube.hpp)
 # Forbidden non-determinism sources. Word-ish anchors so ordinary identifiers don't false-trip.
 set(_cycle_forbidden
   "std::rand"
@@ -62,8 +74,8 @@ endforeach()
 # ctests
 # --------------------------------------------------------------------------------------------
 if(CRYO_BUILD_TESTS)
-  # ---- solverUtils unit tests (label cpu; no CoolProp needed) ----
-  foreach(_t cycle_solver_utils)
+  # ---- Pure-module suites (label cpu; no CoolProp needed) ----
+  foreach(_t cycle_solver_utils cycle_lineloss cycle_components)
     add_executable(${_t}_test tests/${_t}_test.cpp)
     target_link_libraries(${_t}_test PRIVATE cryo_cycle cryo_core_headers)
     target_include_directories(${_t}_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
@@ -72,4 +84,19 @@ if(CRYO_BUILD_TESTS)
     add_test(NAME "cycle::${_t}" COMMAND ${_t}_test)
     set_tests_properties("cycle::${_t}" PROPERTIES LABELS "cpu")
   endforeach()
+
+  # ---- props_spot_test (label cpu;coolprop): proves the pure modules compose with cryo_props.
+  # COOLPROP-guarded so the target is cleanly ABSENT when the submodule is not built (cryo_props
+  # only exists behind CRYO_BUILD_COOLPROP). Uses the cryo_test_support golden loaders. ----
+  if(CRYO_BUILD_COOLPROP)
+    add_executable(props_spot_test tests/props_spot_test.cpp)
+    target_link_libraries(props_spot_test PRIVATE cryo_cycle cryo_props cryo_test_support nlohmann_json)
+    target_include_directories(props_spot_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    cryo_target_warnings(props_spot_test)
+    cryo_fp_strict(props_spot_test)
+    add_test(NAME "cycle::props_spot_test" COMMAND props_spot_test)
+    set_tests_properties("cycle::props_spot_test" PROPERTIES
+      LABELS "cpu;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+  endif()
 endif()
