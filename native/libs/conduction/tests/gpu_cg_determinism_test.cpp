@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -115,14 +116,16 @@ int runChild(const char* outPath) {
     std::fprintf(stderr, "child: GPU solve failed: %s\n", sol.error.c_str());
     return 1;
   }
-  std::FILE* f = std::fopen(outPath, "wb");
-  if (!f) {
+  std::ofstream f(outPath, std::ios::binary);
+  if (!f.is_open()) {
     std::fprintf(stderr, "child: cannot open %s\n", outPath);
     return 1;
   }
-  const size_t wrote = std::fwrite(sol.T.data(), sizeof(double), sol.T.size(), f);
-  std::fclose(f);
-  return wrote == sol.T.size() ? 0 : 1;
+  f.write(reinterpret_cast<const char*>(sol.T.data()),
+          static_cast<std::streamsize>(sol.T.size() * sizeof(double)));
+  const bool ok = f.good();
+  f.close();
+  return ok ? 0 : 1;
 }
 
 // Re-execute this binary with CRYO_GPU_DET_CHILD set. Returns the child exit code (-1 = spawn
@@ -198,17 +201,25 @@ int main(int argc, char** argv) {
     const int rc = spawnChild(exe.c_str(), outPath);
     check(rc == 0, "child re-execution succeeded", "exit code " + std::to_string(rc));
     if (rc == 0) {
-      std::FILE* f = std::fopen(outPath.c_str(), "rb");
-      check(f != nullptr, "child T[] dump readable");
-      if (f) {
-        std::vector<double> childT(s1.T.size(), 0.0);
-        const size_t got = std::fread(childT.data(), sizeof(double), childT.size(), f);
+      std::ifstream f(outPath, std::ios::binary | std::ios::ate);
+      check(f.is_open(), "child T[] dump readable");
+      if (f.is_open()) {
+        const std::streamoff sz = f.tellg();
+        const std::streamoff want =
+            static_cast<std::streamoff>(s1.T.size() * sizeof(double));
         // Confirm the dump is exactly the expected length (no short file / no trailing bytes).
-        const int extra = std::fgetc(f);
-        std::fclose(f);
-        check(got == childT.size() && extra == EOF, "child T[] dump has the exact length");
-        check(bytesEqual(s1.T, childT, "cross-process T[]"),
-              "T[] byte-identical across processes");
+        check(sz == want, "child T[] dump has the exact length",
+              std::to_string(static_cast<long long>(sz)) + " vs expected " +
+                  std::to_string(static_cast<long long>(want)));
+        if (sz == want) {
+          std::vector<double> childT(s1.T.size(), 0.0);
+          f.seekg(0);
+          f.read(reinterpret_cast<char*>(childT.data()), sz);
+          check(f.good(), "child T[] dump fully read");
+          check(bytesEqual(s1.T, childT, "cross-process T[]"),
+                "T[] byte-identical across processes");
+        }
+        f.close();
       }
       std::remove(outPath.c_str());
     }

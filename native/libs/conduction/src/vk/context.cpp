@@ -15,9 +15,9 @@
 #include "context.hpp"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 namespace cryo::conduction::vk {
@@ -43,23 +43,21 @@ bool ensureVolk(std::string& reason) {
 
 // Read a whole SPIR-V file. Empty vector = failure (reason set).
 std::vector<uint32_t> readSpv(const std::string& path, std::string& reason) {
-  std::FILE* f = std::fopen(path.c_str(), "rb");
-  if (!f) {
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  if (!f.is_open()) {
     reason = "cannot open committed SPIR-V: " + path;
     return {};
   }
-  std::fseek(f, 0, SEEK_END);
-  const long size = std::ftell(f);
-  std::fseek(f, 0, SEEK_SET);
+  const std::streamoff size = f.tellg();
   if (size <= 0 || (size % 4) != 0) {
-    std::fclose(f);
-    reason = "bad SPIR-V size (" + std::to_string(size) + " bytes): " + path;
+    reason = "bad SPIR-V size (" + std::to_string(static_cast<long long>(size)) +
+             " bytes): " + path;
     return {};
   }
   std::vector<uint32_t> code(static_cast<size_t>(size) / 4);
-  const size_t got = std::fread(code.data(), 1, static_cast<size_t>(size), f);
-  std::fclose(f);
-  if (got != static_cast<size_t>(size)) {
+  f.seekg(0);
+  f.read(reinterpret_cast<char*>(code.data()), size);
+  if (!f.good()) {
     reason = "short SPIR-V read: " + path;
     return {};
   }
