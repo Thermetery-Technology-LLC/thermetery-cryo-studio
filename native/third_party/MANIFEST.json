@@ -76,7 +76,7 @@
     "version": "bundled-by-CoolProp-6.6.0",
     "commit": "CoolProp externals/fmtlib pin",
     "spdx": "MIT",
-    "licenseFile": "CoolProp/externals/fmtlib/LICENSE",
+    "licenseFile": "CoolProp/externals/fmtlib/LICENSE.rst",
     "scope": "shipped",
     "notes": "CoolProp transitive submodule. License path resolves after recursive submodule init."
   },
