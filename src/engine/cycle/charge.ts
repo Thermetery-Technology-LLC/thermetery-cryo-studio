@@ -35,6 +35,7 @@
 import type { ChargeItem, LoopSpec } from '../types';
 import { PropsError, type PropsAPI } from '../props/api';
 import { ziviMeanDensity, ziviVoidFraction } from './lineLoss';
+import type { LineMarchResult, LineRole } from './lineSegments';
 
 /** Number of quadrature nodes for the evaporator/condenser wet-zone integrals. */
 const QUADRATURE_POINTS = 20;
@@ -84,9 +85,82 @@ export interface ChargeResult {
   items: ChargeItem[];
 }
 
+/**
+ * Per-role converged marches (M11) handed in from `report.ts` decoration.
+ * Present only for roles whose LineSpec carries `segments`; a role listed here
+ * emits a single `model: 'segmented'` ChargeItem instead of the lumped one.
+ */
+export type SegmentMarches = Partial<Record<LineRole, LineMarchResult>>;
+
+/** One row of a segmented line's per-segment inventory breakdown. */
+type ChargeSegment = { length: number; volume: number; meanDensity: number; mass: number };
+
 /** Circular-tube internal volume, m³. */
 function lineVolume(innerDiameter: number, length: number): number {
   return (Math.PI / 4) * innerDiameter * innerDiameter * length;
+}
+
+/**
+ * Per-segment charge mean density (M11), consistent with the lumped Zivi policy
+ * in this file:
+ *   - single-phase segment (vapor role, or a liquid/two-phase segment whose
+ *     segment-mid quality is 0): trapezoid of the two boundary densities.
+ *   - two-phase segment: Zivi slip-corrected mean at the segment-mid quality,
+ *     with rhoF/rhoG evaluated at the segment-mid pressure.
+ * `role` selects the property model exactly like {@link marchLine}: vapor roles
+ * never flash, so their segments are always single-phase.
+ */
+function segmentMeanDensity(
+  props: PropsAPI,
+  fluid: string,
+  role: LineRole,
+  march: LineMarchResult,
+  i: number,
+): number {
+  const a = march.boundaries[i];
+  const b = march.boundaries[i + 1];
+  const vapor = role === 'suction' || role === 'discharge';
+  if (!vapor) {
+    // Segment-mid state; decide the phase from the mid quality (matches the
+    // march's clamped-x flash policy, continuous across flash onset).
+    const Pmid = 0.5 * (a.P + b.P);
+    const hmid = 0.5 * (a.h + b.h);
+    const hF = props.props('H', 'P', Pmid, 'Q', 0, fluid);
+    const hG = props.props('H', 'P', Pmid, 'Q', 1, fluid);
+    const xMid = Math.max(0, Math.min(1, (hmid - hF) / Math.max(hG - hF, 1e-9)));
+    if (xMid > 0) {
+      const rhoFmid = props.props('D', 'P', Pmid, 'Q', 0, fluid);
+      const rhoGmid = props.props('D', 'P', Pmid, 'Q', 1, fluid);
+      return ziviMeanDensity(xMid, rhoGmid, rhoFmid);
+    }
+  }
+  // Single-phase: trapezoid of the boundary densities.
+  return 0.5 * (a.rho + b.rho);
+}
+
+/**
+ * Build the per-segment inventory + total mass for a segmented line role,
+ * mass = Σ V_i·ρ̄_i, with V_i from the segment geometry the march recorded.
+ */
+function segmentedLineItem(
+  props: PropsAPI,
+  fluid: string,
+  role: LineRole,
+  march: LineMarchResult,
+): { volume: number; mass: number; segments: ChargeSegment[] } {
+  const segments: ChargeSegment[] = [];
+  let volume = 0;
+  let mass = 0;
+  for (let i = 0; i < march.perSegment.length; i++) {
+    const V = march.perSegment[i].volume;
+    const length = march.boundaries[i + 1].s - march.boundaries[i].s;
+    const meanDensity = segmentMeanDensity(props, fluid, role, march, i);
+    const m = V * meanDensity;
+    segments.push({ length, volume: V, meanDensity, mass: m });
+    volume += V;
+    mass += m;
+  }
+  return { volume, mass, segments };
 }
 
 /**
@@ -152,6 +226,10 @@ function twoPhaseDensity(rhoG: number, rhoF: number, liquidFraction: number): nu
  * @param fluid  CoolProp fluid name (`spec.refrigerant`).
  * @param spec   Loop spec — supplies `lines` and `volumes`.
  * @param state  Solved-state scalars (see {@link ChargeStateInputs}).
+ * @param segmentMarches  Optional per-role converged marches (M11). A role
+ *   present here emits one `model: 'segmented'` line item (per-segment ρ̄); when
+ *   ANY role is present every OTHER item in the loop is stamped `model: 'lumped'`.
+ *   Omitted/empty ⇒ no `model` field anywhere (pre-M11 byte-identical output).
  * @returns `{ total, items }`; `total` is the exact sum of item masses.
  */
 export function computeCharge(
@@ -159,39 +237,68 @@ export function computeCharge(
   fluid: string,
   spec: LoopSpec,
   state: ChargeStateInputs,
+  segmentMarches?: SegmentMarches,
 ): ChargeResult {
   const items: ChargeItem[] = [];
   const lines = spec.lines;
   const volumes = spec.volumes;
+
+  // Whether THIS loop carries at least one segmented line — decides the `model`
+  // tagging policy. When false, `model` is omitted everywhere (byte-compat).
+  const marches = segmentMarches;
+  const hasSegmented = !!marches && Object.keys(marches).length > 0;
 
   // Saturated-phase densities at the two heat-exchanger pressures. Used by the
   // two-phase line, evaporator, and condenser wet-zone models.
   const rhoGe = props.props('D', 'P', state.Pe, 'Q', 1, fluid); // sat vapor @ Pe
   const rhoFe = props.props('D', 'P', state.Pe, 'Q', 0, fluid); // sat liquid @ Pe
 
+  // Lumped push: the pre-M11 arithmetic. `model: 'lumped'` is stamped only when
+  // the loop has ≥1 segmented line; otherwise the field stays absent.
   const push = (
     segment: ChargeItem['segment'],
     volume: number,
     meanDensity: number,
   ): void => {
-    items.push({ segment, volume, meanDensity, mass: volume * meanDensity });
+    const item: ChargeItem = { segment, volume, meanDensity, mass: volume * meanDensity };
+    if (hasSegmented) item.model = 'lumped';
+    items.push(item);
+  };
+
+  // Segmented push: one item per line role, `model: 'segmented'` + breakdown.
+  const pushSegmented = (
+    segment: ChargeItem['segment'],
+    role: LineRole,
+    march: LineMarchResult,
+  ): void => {
+    const { volume, mass, segments } = segmentedLineItem(props, fluid, role, march);
+    const meanDensity = volume > 0 ? mass / volume : 0;
+    items.push({ segment, volume, meanDensity, mass, model: 'segmented', segments });
   };
 
   // ---- Suction line ------------------------------------------------------
   // Volume at the mean of the two endpoint densities: evaporator outlet
   // (Pe, h_eo) and compressor suction (P1, h1). Both single-phase vapor.
   if (lines?.suction && lines.suction.length > 0) {
-    const rhoEo = props.props('D', 'P', state.Pe, 'H', state.hEvapOut, fluid);
-    const rho1 = props.props('D', 'P', state.P1, 'H', state.h1, fluid);
-    const mean = 0.5 * (rhoEo + rho1);
-    push('suctionLine', lineVolume(lines.suction.innerDiameter, lines.suction.length), mean);
+    if (marches?.suction) {
+      pushSegmented('suctionLine', 'suction', marches.suction);
+    } else {
+      const rhoEo = props.props('D', 'P', state.Pe, 'H', state.hEvapOut, fluid);
+      const rho1 = props.props('D', 'P', state.P1, 'H', state.h1, fluid);
+      const mean = 0.5 * (rhoEo + rho1);
+      push('suctionLine', lineVolume(lines.suction.innerDiameter, lines.suction.length), mean);
+    }
   }
 
   // ---- Discharge line ----------------------------------------------------
   // Superheated vapor at the discharge flange (P2, h2).
   if (lines?.discharge && lines.discharge.length > 0) {
-    const rho = props.props('D', 'P', state.P2, 'H', state.h2, fluid);
-    push('dischargeLine', lineVolume(lines.discharge.innerDiameter, lines.discharge.length), rho);
+    if (marches?.discharge) {
+      pushSegmented('dischargeLine', 'discharge', marches.discharge);
+    } else {
+      const rho = props.props('D', 'P', state.P2, 'H', state.h2, fluid);
+      push('dischargeLine', lineVolume(lines.discharge.innerDiameter, lines.discharge.length), rho);
+    }
   }
 
   // ---- Liquid line -------------------------------------------------------
@@ -207,7 +314,9 @@ export function computeCharge(
   // have begun to flash ⇒ Zivi slip-corrected mean density at the local
   // quality (liquid holdup still dominates a barely-flashed line, so the
   // mean stays liquid-dominated and continuous across the threshold).
-  if (lines?.liquid && lines.liquid.length > 0) {
+  if (lines?.liquid && lines.liquid.length > 0 && marches?.liquid) {
+    pushSegmented('liquidLine', 'liquid', marches.liquid);
+  } else if (lines?.liquid && lines.liquid.length > 0) {
     const Pmid = state.Pc - 0.5 * state.dpLiquid;
     const hLiqMid = props.props('H', 'P', Pmid, 'Q', 0, fluid);
     const rhoFmid = props.props('D', 'P', Pmid, 'Q', 0, fluid);
@@ -234,9 +343,13 @@ export function computeCharge(
   // Slip-corrected Zivi mean density at the evaporator-inlet quality x4,
   // evaluated with the saturated-phase densities at Pe.
   if (lines?.twoPhase && lines.twoPhase.length > 0) {
-    const x4 = qualityAt(props, fluid, state.Pe, state.h4, 'liquid');
-    const mean = ziviMeanDensity(x4, rhoGe, rhoFe);
-    push('twoPhaseLine', lineVolume(lines.twoPhase.innerDiameter, lines.twoPhase.length), mean);
+    if (marches?.twoPhase) {
+      pushSegmented('twoPhaseLine', 'twoPhase', marches.twoPhase);
+    } else {
+      const x4 = qualityAt(props, fluid, state.Pe, state.h4, 'liquid');
+      const mean = ziviMeanDensity(x4, rhoGe, rhoFe);
+      push('twoPhaseLine', lineVolume(lines.twoPhase.innerDiameter, lines.twoPhase.length), mean);
+    }
   }
 
   // ---- Evaporator internal volume ---------------------------------------
