@@ -73,6 +73,8 @@ struct Options {
   std::string meshPath;      // --mesh <file.stl>: geometry for a design's named (non-sample) mesh
   bool solveAsync{false};    // --solve-async: headless SolverThread self-test (no window), exit
   bool printCredits{false};  // --credits: print the embedded third-party manifest, exit
+  double camAz{35.0};        // --cam <az> <el>: 3D camera for --dump-3d + the interactive default
+  double camEl{33.0};
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -94,6 +96,9 @@ Options parseArgs(int argc, char** argv) {
       o.solveAsync = true;
     } else if (std::strcmp(argv[i], "--credits") == 0) {
       o.printCredits = true;
+    } else if (std::strcmp(argv[i], "--cam") == 0 && i + 2 < argc) {
+      o.camAz = std::atof(argv[++i]);
+      o.camEl = std::atof(argv[++i]);
     }
   }
   return o;
@@ -272,6 +277,8 @@ struct AppState {
   cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3)
   bool showCredits{false};                     // Help > About toggles the Credits window
   bool view3d{false};                          // Viewport: 3D surface render vs the 2D z-slice
+  double camAz{35.0};                          // 3D orbit camera azimuth (deg), dragged in-viewport
+  double camEl{33.0};                          // 3D orbit camera elevation (deg)
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -311,7 +318,8 @@ void reuploadSlice(AppState& st) {
   if (!st.hasResult || !st.fieldTex) return;
   if (st.view3d) {
     const int W = 640, H = 480;
-    const std::vector<std::array<uint8_t, 4>> px = cryostudio::renderSurface3D(st.result, W, H);
+    const std::vector<std::array<uint8_t, 4>> px =
+        cryostudio::renderSurface3D(st.result, W, H, st.camAz, st.camEl);
     st.fieldTex->upload(W, H, px);
   } else {
     const std::vector<std::array<uint8_t, 4>> px = colorizeSlice(st.result, st.sliceK);
@@ -529,11 +537,19 @@ void buildUi(AppState& st) {
       const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
       const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
       if (st.view3d)
-        ImGui::TextUnformatted("3D surface voxels (temperature; blue=cool -> red=hot)");
+        ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
       else
         ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
       const ImVec2 imgPos = ImGui::GetCursorScreenPos();
       ImGui::Image(st.fieldTex->textureId(), sz);
+      // 3D: left-drag over the image orbits the camera (az/el), re-rendering the surface voxels.
+      if (st.view3d && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+        st.camAz += d.x * 0.4;
+        st.camEl = std::clamp(st.camEl - static_cast<double>(d.y) * 0.4, 5.0, 87.0);
+        ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
+        reuploadSlice(st);
+      }
       // Point probe (N4.4): hovering the 2D slice reads the voxel temperature under the cursor via
       // the CPU-side probePoint (no GPU readback). The slice texture is row-major with j=0 at top.
       // Only meaningful for the 2D slice (the 3D render is a projected view, not a voxel grid).
@@ -655,7 +671,8 @@ int main(int argc, char** argv) {
     const cryo::PlateSimResult r = cryo::plate::simulatePlate(input, table);
     if (!r.ok) { std::fprintf(stderr, "dump-3d: solve failed\n"); return 1; }
     const int W = 900, H = 675;
-    const std::vector<std::array<uint8_t, 4>> px = cryostudio::renderSurface3D(r, W, H);
+    const std::vector<std::array<uint8_t, 4>> px =
+        cryostudio::renderSurface3D(r, W, H, opts.camAz, opts.camEl);
     if (!writeBmp(opts.dump3dPath, W, H, px)) {
       std::fprintf(stderr, "dump-3d: BMP write failed\n");
       return 1;
@@ -770,6 +787,8 @@ int main(int argc, char** argv) {
 
   // ---- app state + an initial sample solve (so the window opens showing the field) ---------
   AppState app;
+  app.camAz = opts.camAz;
+  app.camEl = opts.camEl;
   app.fieldTex = std::make_unique<cryostudio::FieldTexture>(
       gpu->physicalDevice(), gpu->device(), gpu->queueFamily(), gpu->queue());
   // Startup case: an opened design (--open) if given + loadable, else the built-in sample.

@@ -61,7 +61,8 @@ Mat4 perspective(double fovyRad, double aspect, double zn, double zf) {
 
 }  // namespace
 
-std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h) {
+std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h,
+                                                    double azimuthDeg, double elevationDeg) {
   const std::array<uint8_t, 4> bg{28, 28, 34, 255};
   std::vector<std::array<uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
                                               static_cast<std::size_t>(std::max(0, h)),
@@ -81,8 +82,11 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
   const Vec3 ext{nx * dx, ny * dx, nz * dx};
   const Vec3 center{org[0] + 0.5 * ext[0], org[1] + 0.5 * ext[1], org[2] + 0.5 * ext[2]};
   const double maxExt = std::max({ext[0], ext[1], ext[2]});
-  // Fixed isometric-ish camera: front, above, to the right; +z up.
-  const Vec3 dir = normalize({0.55, -1.0, 0.75});
+  // Orbit camera: azimuth around +z (az=0 looks from -y, the front), elevation above the xy-plane.
+  const double kDeg = 3.14159265358979323846 / 180.0;
+  const double az = azimuthDeg * kDeg;
+  const double el = std::clamp(elevationDeg, 2.0, 88.0) * kDeg;
+  const Vec3 dir = normalize({std::sin(az) * std::cos(el), -std::cos(az) * std::cos(el), std::sin(el)});
   const double dist = 2.3 * maxExt;
   const Vec3 eye{center[0] + dir[0] * dist, center[1] + dir[1] * dist, center[2] + dir[2] * dist};
   const double fovy = 42.0 * 3.14159265358979323846 / 180.0;

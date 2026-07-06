@@ -18,8 +18,12 @@
 
 namespace cryostudio {
 
-// Render the surface voxels of `r` into a w*h row-major RGBA8 image. Empty result / no solid ⇒
-// a cleared (dark) image. Deterministic.
-std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h);
+// Render the surface voxels of `r` into a w*h row-major RGBA8 image from a camera orbiting the
+// plate at (azimuthDeg around +z, elevationDeg above the xy-plane). Empty result / no solid ⇒ a
+// cleared (dark) image. Deterministic. The interactive viewport drags az/el; --dump-3d uses the
+// defaults (a front-above isometric view).
+std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h,
+                                                    double azimuthDeg = 35.0,
+                                                    double elevationDeg = 33.0);
 
 }  // namespace cryostudio
