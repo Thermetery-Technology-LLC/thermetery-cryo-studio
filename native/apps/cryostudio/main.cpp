@@ -19,6 +19,7 @@
 #include "field_texture.hpp"
 #include "render3d.hpp"
 #include "solver_thread.hpp"
+#include "win32_dialog.hpp"
 
 #include <volk.h>
 
@@ -59,6 +60,8 @@
 
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>  // glfwGetWin32Window → HWND for the native file dialogs
 #endif
 
 namespace {
@@ -75,6 +78,8 @@ struct Options {
   bool printCredits{false};  // --credits: print the embedded third-party manifest, exit
   double camAz{35.0};        // --cam <az> <el>: 3D camera for --dump-3d + the interactive default
   double camEl{33.0};
+  std::string saveRtIn;      // --save-roundtrip <in.design.json> <out.json>: headless Save test
+  std::string saveRtOut;
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -99,6 +104,9 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--cam") == 0 && i + 2 < argc) {
       o.camAz = std::atof(argv[++i]);
       o.camEl = std::atof(argv[++i]);
+    } else if (std::strcmp(argv[i], "--save-roundtrip") == 0 && i + 2 < argc) {
+      o.saveRtIn = argv[++i];
+      o.saveRtOut = argv[++i];
     }
   }
   return o;
@@ -279,6 +287,8 @@ struct AppState {
   bool view3d{false};                          // Viewport: 3D surface render vs the 2D z-slice
   double camAz{35.0};                          // 3D orbit camera azimuth (deg), dragged in-viewport
   double camEl{33.0};                          // 3D orbit camera elevation (deg)
+  void* hwnd{nullptr};                         // GLFW window HWND, for the native file dialogs
+  std::optional<cryo::DesignFile> design;      // the opened design doc, for document-preserving Save
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -375,7 +385,8 @@ cryo::SatTable buildE1Table(cryo::PlateSimInput& input) {
 std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
                                                    const std::string& meshPath,
                                                    std::optional<cryo::SatTable>& tableOut,
-                                                   std::string& err) {
+                                                   std::string& err,
+                                                   cryo::DesignFile* captured = nullptr) {
   tableOut.reset();
   std::ifstream f(path, std::ios::binary);
   if (!f) { err = "cannot open design file: " + path; return std::nullopt; }
@@ -413,6 +424,7 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
     return std::nullopt;
 #endif
   }
+  if (captured) *captured = design;  // keep the parsed document for a document-preserving Save
   err.clear();
   return low.input;
 }
@@ -442,14 +454,94 @@ void runSolve(AppState& st, const cryo::PlateSimInput& input,
   applyResult(st, cryo::plate::simulatePlate(input, table), srcLabel);
 }
 
+// Serialize the current editable plate state as a v4 design file at `path`. If a design was opened
+// (st.design), patch the edited scalars into its PRESERVED document and save() — channels/ambient/
+// workshop and any unmodeled sections round-trip losslessly. Otherwise build a fresh E0 design from
+// the input. Returns false on write failure.
+bool saveDesignTo(const cryo::PlateSimInput& input, std::optional<cryo::DesignFile>& design,
+                  const std::string& path) {
+  std::string text;
+  if (design.has_value()) {
+    nlohmann::ordered_json& doc = design->mutableDocument();
+    if (doc.contains("plate") && doc["plate"].is_object()) {
+      nlohmann::ordered_json& p = doc["plate"];
+      if (p.contains("material") && p["material"].is_object()) p["material"]["k"] = input.material.k;
+      p["hCoolant"] = input.hCoolant;
+      p["TcoolantManual"] = input.Tcoolant;
+      if (!input.load.sources.empty() && p.contains("load") && p["load"].is_object() &&
+          p["load"].contains("sources") && p["load"]["sources"].is_array() &&
+          !p["load"]["sources"].empty()) {
+        p["load"]["sources"][0]["power"] = input.load.sources[0].power;
+      }
+    }
+    text = design->save();
+  } else {
+    nlohmann::ordered_json d;
+    d["version"] = 4;
+    d["app"] = "cryo-studio";
+    d["nodes"] = nlohmann::ordered_json::array();
+    d["edges"] = nlohmann::ordered_json::array();
+    nlohmann::ordered_json p;
+    p["material"]["name"] = input.material.name.empty() ? "copper" : input.material.name;
+    p["material"]["k"] = input.material.k;
+    p["hCoolant"] = input.hCoolant;
+    p["TcoolantMode"] = "manual";
+    p["TcoolantManual"] = input.Tcoolant;
+    p["wettedMode"] =
+        input.wettedMode == cryo::WettedMode::AllExceptBase ? "allExceptBase" : "internalChannels";
+    p["voxelSize"] = input.voxelSize;
+    nlohmann::ordered_json srcs = nlohmann::ordered_json::array();
+    for (const cryo::HeatSourceRect& s : input.load.sources) {
+      nlohmann::ordered_json o;
+      o["x"] = s.x; o["y"] = s.y; o["w"] = s.w; o["d"] = s.d; o["power"] = s.power;
+      if (s.label) o["label"] = *s.label;
+      srcs.push_back(o);
+    }
+    p["load"]["sources"] = srcs;
+    p["meshName"] = cryo::plate::kSampleMeshName;
+    p["channels"]["enabled"] = false;
+    d["plate"] = p;
+    text = d.dump(2);
+  }
+  std::ofstream out(path, std::ios::binary);
+  if (!out) return false;
+  out << text;
+  return static_cast<bool>(out);
+}
+
+// Open + solve a design chosen from the File menu (UI thread). Sets st.input/table/design + submits
+// an async solve; on failure leaves the current result and shows the error in the status line.
+void openDesignInteractive(AppState& st, const std::string& path) {
+  cryo::DesignFile design;
+  std::string err;
+  std::optional<cryo::SatTable> table;
+  std::optional<cryo::PlateSimInput> loaded = inputFromDesign(path, std::string(), table, err, &design);
+  if (!loaded) {
+    st.status = "Open failed: " + err;
+    return;
+  }
+  st.input = std::move(*loaded);
+  st.table = std::move(table);
+  st.design = std::move(design);
+  st.srcLabel = st.table ? "Design solve OK (E1)" : "Design solve OK (E0)";
+  st.solver.submit(st.input, st.table, st.srcLabel);
+  st.status = "solving " + path + " ...";
+}
+
 // Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
 void buildUi(AppState& st) {
   ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
 
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("File")) {
-      ImGui::MenuItem("Open...", nullptr, false, false);
-      ImGui::MenuItem("Save", nullptr, false, false);
+      if (ImGui::MenuItem("Open design...")) {
+        if (std::optional<std::string> p = cryostudio::openDesignDialog(st.hwnd))
+          openDesignInteractive(st, *p);
+      }
+      if (ImGui::MenuItem("Save design...")) {
+        if (std::optional<std::string> p = cryostudio::saveDesignDialog(st.hwnd, "design.json"))
+          st.status = saveDesignTo(st.input, st.design, *p) ? ("Saved " + *p) : ("Save failed: " + *p);
+      }
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -713,6 +805,35 @@ int main(int argc, char** argv) {
     return (r.ok && matches) ? 0 : 1;
   }
 
+  // ---- headless Save self-test: open → save (doc-preserving + fresh-build) → re-open → compare -
+  if (!opts.saveRtIn.empty()) {
+    std::optional<cryo::SatTable> t0;
+    std::string err;
+    cryo::DesignFile design;
+    std::optional<cryo::PlateSimInput> in =
+        inputFromDesign(opts.saveRtIn, std::string(), t0, err, &design);
+    if (!in) { std::fprintf(stderr, "save-rt open: %s\n", err.c_str()); return 1; }
+
+    auto reopenMatches = [&](const std::string& path) -> bool {
+      std::optional<cryo::SatTable> t;
+      std::string e;
+      std::optional<cryo::PlateSimInput> r = inputFromDesign(path, std::string(), t, e);
+      if (!r) { std::fprintf(stderr, "save-rt reopen %s: %s\n", path.c_str(), e.c_str()); return false; }
+      return r->material.k == in->material.k && r->hCoolant == in->hCoolant &&
+             r->Tcoolant == in->Tcoolant && r->voxelSize == in->voxelSize &&
+             r->load.sources.size() == in->load.sources.size() &&
+             (in->load.sources.empty() || r->load.sources[0].power == in->load.sources[0].power);
+    };
+
+    std::optional<cryo::DesignFile> designOpt = design;  // document-preserving save
+    const bool okDoc = saveDesignTo(*in, designOpt, opts.saveRtOut) && reopenMatches(opts.saveRtOut);
+    std::optional<cryo::DesignFile> none;                // fresh-build save
+    const std::string freshPath = opts.saveRtOut + ".fresh.json";
+    const bool okFresh = saveDesignTo(*in, none, freshPath) && reopenMatches(freshPath);
+    std::printf("save-roundtrip: doc-preserving=%d fresh-build=%d\n", okDoc ? 1 : 0, okFresh ? 1 : 0);
+    return (okDoc && okFresh) ? 0 : 1;
+  }
+
   // ---- print the embedded third-party manifest (credits) and exit ---------------------------
   if (opts.printCredits) {
     const nlohmann::json& m = creditsManifest();
@@ -789,6 +910,9 @@ int main(int argc, char** argv) {
   AppState app;
   app.camAz = opts.camAz;
   app.camEl = opts.camEl;
+#ifdef _WIN32
+  app.hwnd = glfwGetWin32Window(gpu->glfwWindow());
+#endif
   app.fieldTex = std::make_unique<cryostudio::FieldTexture>(
       gpu->physicalDevice(), gpu->device(), gpu->queueFamily(), gpu->queue());
   // Startup case: an opened design (--open) if given + loadable, else the built-in sample.

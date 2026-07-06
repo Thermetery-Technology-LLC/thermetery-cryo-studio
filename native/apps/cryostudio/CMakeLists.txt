@@ -21,7 +21,13 @@ add_executable(cryostudio
   gpu_window.cpp
   field_texture.cpp
   solver_thread.cpp
-  render3d.cpp)
+  render3d.cpp
+  win32_dialog.cpp)
+
+# Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
+if(WIN32)
+  target_link_libraries(cryostudio PRIVATE ole32 uuid shell32)
+endif()
 target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the
@@ -52,4 +58,13 @@ cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinis
 if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
   set_tests_properties("cryostudio::credits" PROPERTIES LABELS "app")
+
+  # File > Save logic (headless): open the E0 design, save it both document-preserving and
+  # fresh-build, re-open each, and confirm the plate scalars round-trip. Exits 0 iff both paths
+  # match. Returns before any GLFW/Vulkan init.
+  add_test(NAME "cryostudio::save_roundtrip"
+           COMMAND cryostudio --save-roundtrip
+                   "${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                   "${CMAKE_CURRENT_BINARY_DIR}/save_rt_out.json")
+  set_tests_properties("cryostudio::save_roundtrip" PROPERTIES LABELS "app")
 endif()
