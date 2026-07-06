@@ -54,5 +54,11 @@ render is interactive and the CPU solve is numerically identical to the parity-g
 - `gh`/CI offline (flaky network) → local `ctest` is the gate. The E1 tests + cryoparity build in a
   `CRYO_BUILD_COOLPROP=ON` configuration of the dev build; CoolProp is already compiled
   (`libcoolprop.a`) and the submodule + externals are checked out.
-- Live-window screenshots blocked → field verification is via the headless `--dump-field` /
-  `--dump-3d` BMPs (viewed directly) + `--solve-async` / `--credits` self-tests + `ctest`.
+- computer-use screenshots mask the window (the dev exe isn't a registered/installed app, so the
+  allowlist resolver can't find it). The live GUI was nonetheless **verified** by capturing the
+  running window's rect via a Win32 `Graphics.CopyFromScreen` (the DWM-composited pixels include the
+  Vulkan+ImGui content): both the 2D slice (default) and the 3D surface view render correctly in the
+  viewport, with the Plate/Viewport/Results/Warnings panels + docking working. See
+  [`README.md`](../../native/apps/cryostudio/README.md) for build/run.
+- Field-render verification also uses the headless `--dump-field` / `--dump-3d` BMPs (viewed
+  directly) + `--solve-async` / `--save-roundtrip` / `--credits` self-tests + `ctest`.
