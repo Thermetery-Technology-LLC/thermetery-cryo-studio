@@ -237,6 +237,32 @@ void runOne(const std::string& caseId) {
     else
       ct::check(a.exitQuality.has_value() && absOk(*a.exitQuality, e.at("exitQuality").get<double>(), 1e-8),
                 caseId + " ch exitQuality@" + std::to_string(i));
+    // hField/march/geodesic-derived per-channel fields — gates the outputs the hField audit
+    // flagged as otherwise couple-invisible (dryoutMarginK, hMean, per-bin h, etc.).
+    ct::check(a.dryout == e.at("dryout").get<bool>(), caseId + " ch dryout@" + std::to_string(i));
+    ct::check(relOk(a.dryoutMarginK, e.at("dryoutMarginK").get<double>(), 1e-6),
+              caseId + " ch dryoutMarginK@" + std::to_string(i));
+    if (e.at("dryoutS").is_null())
+      ct::check(!a.dryoutS.has_value(), caseId + " ch dryoutS null@" + std::to_string(i));
+    else
+      ct::check(a.dryoutS.has_value() && relOk(*a.dryoutS, e.at("dryoutS").get<double>(), 1e-6),
+                caseId + " ch dryoutS@" + std::to_string(i));
+    ct::check(relOk(a.hMean, e.at("hMean").get<double>(), 1e-6), caseId + " ch hMean@" + std::to_string(i));
+    ct::check(relOk(a.charge, e.at("charge").get<double>(), 1e-6), caseId + " ch charge@" + std::to_string(i));
+    ct::check(relOk(a.length, e.at("length").get<double>(), 1e-9), caseId + " ch length@" + std::to_string(i));
+    ct::check(relOk(a.avgHydraulicDiameter, e.at("avgHydraulicDiameter").get<double>(), 1e-9),
+              caseId + " ch avgDh@" + std::to_string(i));
+    ct::check(a.cellCount == e.at("cellCount").get<int>(), caseId + " ch cellCount@" + std::to_string(i));
+    auto cmpArr = [&](const char* key, const std::vector<double>& av, double relTol, double absTol) {
+      const ct::ArrayCompareReport r = ct::compareF64Arrays(ct::loadF64Array(e.at(key)), av, relTol, absTol);
+      ct::check(r.pass, caseId + " ch " + std::string(key) + "@" + std::to_string(i), r.describe());
+    };
+    cmpArr("h", a.h, 1e-6, 1e-6);     // hField per-bin mean film coefficient
+    cmpArr("x", a.x, 1e-6, 1e-8);     // march quality (near-zero bins need the abs floor)
+    cmpArr("P", a.P, 1e-6, 1e-3);
+    cmpArr("Tf", a.Tf, 1e-6, 1e-6);
+    cmpArr("qpp", a.qpp, 1e-6, 1e-3);  // final wall heat flux
+    cmpArr("s", a.s, 1e-9, 1e-12);     // geodesic bin centers
   }
 
   // --- provenance audits (iterations/cap/converged EXACT; residual toleranced) --------------

@@ -1,0 +1,7 @@
+﻿# couple GPU-f64 vs CPU-f64 cross-backend parity (N4.3 c)
+# device: AMD RX 6800M (RDNA2, shaderFloat64) | sha: dc76796 | rc: 0
+# gate: |dT|inf <= 1e-3 K AND duty/mdot/dP <= 5e-4 rel AND outer count within +/-1
+
+couple GPU-vs-CPU cross-backend parity (RX 6800M) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+  couple-sample-plate-r134a        |dT|inf=2.827e-04 K  dutyRel=7.723e-06  mdotRel=6.367e-06  dPRel=3.185e-06  outer(gpu=12,cpu=12)
+  couple-sample-plate-synthetic    |dT|inf=2.474e-04 K  dutyRel=3.636e-06  mdotRel=3.097e-05  dPRel=2.427e-05  outer(gpu=11,cpu=11)

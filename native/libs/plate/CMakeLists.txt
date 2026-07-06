@@ -90,6 +90,23 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endforeach()
 
+  # N4.3 (b)+(c): coupled solve on the GPU-f64 backend vs CPU, cross-backend toleranced. Label
+  # "gpu" — runs LOCALLY on the RX 6800M only (excluded from CI via the testPreset gpu filter),
+  # like the N1.3 conduction GPU gates. Only built with CRYO_BUILD_GPU (the Vulkan path).
+  if(CRYO_BUILD_GPU AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/couple_gpu_parity_test.cpp")
+    add_executable(plate_couple_gpu_parity_test tests/couple_gpu_parity_test.cpp)
+    target_link_libraries(plate_couple_gpu_parity_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_couple_gpu_parity_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_couple_gpu_parity_test)
+    cryo_fp_strict(plate_couple_gpu_parity_test)
+    add_test(NAME "gpu::plate_couple_parity" COMMAND plate_couple_gpu_parity_test)
+    set_tests_properties("gpu::plate_couple_parity" PROPERTIES
+      LABELS "gpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.
   add_test(NAME "plate::determinism_guard"
            COMMAND "${CMAKE_COMMAND}"
