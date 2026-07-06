@@ -29,6 +29,9 @@ if(WIN32)
   target_link_libraries(cryostudio PRIVATE ole32 uuid shell32)
 endif()
 target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# json_adapters.hpp / design_file.hpp live in cryo_core's PRIVATE src dir (symbols compiled into
+# libcryo_core.a; reached via this include path, exactly how the app/cycle tests reach them).
+target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the
 # IMGUI_IMPL_VULKAN_USE_VOLK + VK_NO_PROTOTYPES compile defs. Linking it transitively brings
@@ -38,14 +41,28 @@ target_link_libraries(cryostudio PRIVATE
   glfw
   volk
   cryo_vulkan_headers
-  cryo_plate)  # simulatePlate + viz helpers (COOLPROP-free E0/E1; brings cryo_conduction/core/cycle)
+  cryo_plate   # simulatePlate + viz helpers (COOLPROP-free E0/E1; brings cryo_conduction/core/cycle)
+  cryo_app)    # N5.1: AppState + demos + compile (graph→SystemSpec); COOLPROP-free, ctest-able
 
 # E1 in the app: when CoolProp is built, link the props lane so the app can build a saturation
 # table (buildSatTable) for channels-enabled designs and run the coupled solve. Off by default —
-# the app stays COOLPROP-free and rejects E1 designs with a clear message.
+# the app stays COOLPROP-free and rejects E1 designs with a clear message. cryo_cycle (solveSystem
+# for the N5.1 headless cycle) arrives transitively via cryo_plate's PUBLIC link.
 if(CRYO_BUILD_COOLPROP)
   target_link_libraries(cryostudio PRIVATE cryo_props)
   target_compile_definitions(cryostudio PRIVATE CRYO_HAVE_COOLPROP)
+endif()
+
+# --check-golden reuses the golden loaders + comparators (loadJsonFile, compareWarningSets) from
+# cryo_test_support — a lightweight static lib (golden.cpp + cryo_core + nlohmann_json; NO GPU/
+# CoolProp/ImGui baggage). Linked ONLY when tests AND CoolProp are on (the two demo cycle ctests
+# need both); CRYO_HAVE_TEST_SUPPORT guards the flag's comparator so the shipping/non-test exe
+# stays free of the test-only global check/fail state. The flags themselves (--load-demo/
+# --run-cycle/--dump-results-json/--check-spec) are always available.
+if(CRYO_BUILD_TESTS AND CRYO_BUILD_COOLPROP)
+  target_link_libraries(cryostudio PRIVATE cryo_test_support)
+  target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/tests/support")
+  target_compile_definitions(cryostudio PRIVATE CRYO_HAVE_TEST_SUPPORT)
 endif()
 
 cryo_target_warnings(cryostudio)   # -Wall -Wextra -Werror  (our code, strict)
@@ -67,4 +84,30 @@ if(CRYO_BUILD_TESTS)
                    "${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
                    "${CMAKE_CURRENT_BINARY_DIR}/save_rt_out.json")
   set_tests_properties("cryostudio::save_roundtrip" PROPERTIES LABELS "app")
+
+  # N5.1 cycle-in-app gates (COOLPROP-guarded): load a canned demo, compile its graph to a
+  # SystemSpec, solve it SYNC and ASYNC (the exe asserts async==sync byte-identical internally),
+  # dump the canonical async SystemResult, then gate it against the committed wasm-cpu golden with
+  # the Gate C1 cycle tolerances (inside the exe via --check-golden, reusing cryo_test_support's
+  # loaders + comparators). demo1 additionally asserts the COMPILED spec == the case file's
+  # embedded `input` spec, field-for-field (--check-spec, the compile-parity clause). Both need
+  # CoolProp AND tests (guarded above); env-exported CRYO_VALIDATION_DIR like the other suites.
+  if(CRYO_BUILD_COOLPROP)
+    add_test(NAME "cryostudio::cycle_demo1"
+             COMMAND cryostudio --load-demo r290-chiller-1kw --run-cycle
+                     --dump-results-json "${CMAKE_CURRENT_BINARY_DIR}/cycle_demo1_out.json"
+                     --check-golden "${CRYO_VALIDATION_DIR}/golden/expected/wasm-cpu/demo1-system.json"
+                     --check-spec "${CRYO_VALIDATION_DIR}/golden/cases/demo1-system.json")
+    set_tests_properties("cryostudio::cycle_demo1" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    add_test(NAME "cryostudio::cycle_demo2"
+             COMMAND cryostudio --load-demo cascade-minus45-400w --run-cycle
+                     --dump-results-json "${CMAKE_CURRENT_BINARY_DIR}/cycle_demo2_out.json"
+                     --check-golden "${CRYO_VALIDATION_DIR}/golden/expected/wasm-cpu/demo2-system.json")
+    set_tests_properties("cryostudio::cycle_demo2" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+  endif()
 endif()

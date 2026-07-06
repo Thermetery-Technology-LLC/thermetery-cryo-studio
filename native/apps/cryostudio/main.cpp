@@ -10,6 +10,21 @@
 //                the executor confirm the render loop without a persistent window.
 //   (no arg)     run until the window is closed.
 //
+// Headless cycle modes (N5.1 — no window/Vulkan; before window creation, following the same
+// early-return block style as the field/save/credits self-tests above):
+//   --load-demo <id>         load a canned demo design (cryo::app::demos) into an AppState.
+//                            ids: "r290-chiller-1kw", "cascade-minus45-400w". Composes with
+//                            --run-cycle. With --open instead of --load-demo, the opened design
+//                            is loaded via AppState::loadDesign (its graph compiled the same way).
+//   --run-cycle              AppState::beginRunCycle() → SystemSpec; solve it BOTH synchronously
+//                            (makeCoolPropBackend + solveSystem on the main thread) AND through
+//                            the SolverThread submitCycle path; canonicalize both SystemResults to
+//                            JSON and byte-compare (the async==sync gate — nonzero on mismatch).
+//   --dump-results-json <p>  write the canonicalized async SystemResult to <p>.
+//   --check-golden <exp.json>  gate the async SystemResult against a wasm-cpu expected fixture
+//                            within the Gate C1 cycle tolerances (labels the two demo ctests).
+//   Cycle modes need a CoolProp build; without it the SystemResult is error-shaped and they exit 1.
+//
 // The frame loop follows the canonical ImGui GLFW+Vulkan example's FrameRender/FramePresent
 // pair over the ImGui_ImplVulkanH_Window helper (robust swapchain sync — we do NOT hand-roll
 // it). volk is wired into the ImGui backend via ImGui_ImplVulkan_LoadFunctions (REQUIRED under
@@ -45,6 +60,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/app/app_state.hpp"  // cryo::app::AppState (N5.1 headless cycle path — COOLPROP-free)
+#include "cryo/app/demos.hpp"      // cryo::app::demos / findDemo (canned demo designs)
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
@@ -52,10 +69,16 @@
 #include "cryo/plate/viz.hpp"
 #include "credits_manifest.hpp"  // generated: kCreditsManifestJson (embedded third_party MANIFEST)
 #include "design_file.hpp"       // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
+#include "json_adapters.hpp"     // cryo_core: SystemSpec/SystemResult (de)serialize (ADL; canonical JSON)
 
 #ifdef CRYO_HAVE_COOLPROP
+#include "cryo/cycle/cycle.hpp"               // cryo::cycle::solveSystem (synchronous cycle gate)
 #include "cryo/plate/channels/satTable.hpp"  // makeSatInterp / SatInterp / SatSample
 #include "cryo/props.hpp"                     // makeCoolPropBackend, buildSatTable
+#endif
+
+#ifdef CRYO_HAVE_TEST_SUPPORT
+#include "golden.hpp"  // cryo_test_support: compareWarningSets / WarningSetReport (--check-golden)
 #endif
 
 #ifdef _WIN32
@@ -80,6 +103,11 @@ struct Options {
   double camEl{33.0};
   std::string saveRtIn;      // --save-roundtrip <in.design.json> <out.json>: headless Save test
   std::string saveRtOut;
+  std::string loadDemo;      // --load-demo <id>: load a canned demo design into the AppState
+  bool runCycle{false};      // --run-cycle: compile+solve the cycle (sync AND async), gate equal
+  std::string dumpResultsJson;  // --dump-results-json <path>: write the canonical async SystemResult
+  std::string checkGolden;   // --check-golden <expected.json>: gate the cycle result vs a fixture
+  std::string checkSpec;     // --check-spec <case.json>: compiled spec == case.input, field-for-field
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -107,6 +135,16 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--save-roundtrip") == 0 && i + 2 < argc) {
       o.saveRtIn = argv[++i];
       o.saveRtOut = argv[++i];
+    } else if (std::strcmp(argv[i], "--load-demo") == 0 && i + 1 < argc) {
+      o.loadDemo = argv[++i];
+    } else if (std::strcmp(argv[i], "--run-cycle") == 0) {
+      o.runCycle = true;
+    } else if (std::strcmp(argv[i], "--dump-results-json") == 0 && i + 1 < argc) {
+      o.dumpResultsJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-golden") == 0 && i + 1 < argc) {
+      o.checkGolden = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-spec") == 0 && i + 1 < argc) {
+      o.checkSpec = argv[++i];
     }
   }
   return o;
@@ -509,6 +547,173 @@ bool saveDesignTo(const cryo::PlateSimInput& input, std::optional<cryo::DesignFi
   return static_cast<bool>(out);
 }
 
+// ============================================================================================
+// N5.1 headless cycle path (no window/Vulkan). Shared helpers below; the driver block lives in
+// main() beside the field/save/credits self-tests.
+// ============================================================================================
+
+// Canonical SystemResult JSON: plain nlohmann::json (ADL to_json), whose object keys sort
+// alphabetically — the SAME canonical form cryoparity/cycle_golden use for their byte-compare
+// (determinism check `json j1 = r1; j1.dump() == j2.dump()`). Never ordered_json here.
+// [[maybe_unused]]: consumed only inside the CRYO_HAVE_COOLPROP cycle path — the COOLPROP-off
+// build compiles the app (rejecting the cycle solve) but never canonicalizes a result.
+[[maybe_unused]] nlohmann::json canonicalSystemJson(const cryo::SystemResult& r) {
+  nlohmann::json j = r;  // ADL to_json(SystemResult)
+  return j;
+}
+
+// Load the cycle source into an AppState: --load-demo <id> (cryo::app::demos → setGraph) takes
+// precedence; else --open <design.json> (AppState::loadDesign). Returns false + sets `err` on a
+// bad id / unreadable / unparseable design. The compiled graph is produced later by beginRunCycle.
+bool loadCycleAppState(cryo::app::AppState& st, const std::string& demoId, const std::string& openPath,
+                       std::string& err) {
+  if (!demoId.empty()) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(demoId);
+    if (demo == nullptr) {
+      err = "unknown demo id '" + demoId + "' (expected r290-chiller-1kw or cascade-minus45-400w)";
+      return false;
+    }
+    st.setGraph(demo->nodes, demo->edges);  // copies (setGraph takes by value + moves)
+    return true;
+  }
+  if (!openPath.empty()) {
+    std::ifstream f(openPath, std::ios::binary);
+    if (!f) { err = "cannot open design file: " + openPath; return false; }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    cryo::app::AppState::LoadResult lr = st.loadDesign(ss.str());
+    if (!lr.ok) { err = "design load: " + lr.error; return false; }
+    return true;
+  }
+  err = "no cycle source: pass --load-demo <id> or --open <design.json>";
+  return false;
+}
+
+#ifdef CRYO_HAVE_TEST_SUPPORT
+// Gate the native cycle result JSON against a wasm-cpu expected fixture within the Gate C1 cycle
+// tolerances. This is a deliberate LOCAL DUPLICATION of cycle_golden_test.cpp's gateLoop body
+// (same tolerances, same traversal) — extracting it into cryo_test_support would require adding
+// gate-orchestration types to the [F]-owned golden.hpp, which port work must not do; the shared
+// *primitives* (loadJsonFile, compareWarningSets) ARE reused (cryoparity documents this pattern).
+// `gotResult` is canonicalSystemJson(result); `expectedDoc` is the fixture's `result` object.
+// Prints each failure and returns false on any hard miss (warnings, scalars, per-loop, state).
+bool gateCycleGolden(const nlohmann::json& gotResult, const nlohmann::json& expectedResult) {
+  // Gate C1 tolerances — IDENTICAL to cycle_golden_test.cpp.
+  constexpr double kRelScalar = 5e-4;    // ±0.05% — mdot/Q*/W/COP/Pe/Pc/P1/P2, state h/s/rho
+  constexpr double kAbsTK = 0.02;        // ±0.02 K — state-point T
+  constexpr double kAbsX = 0.001;        // ±0.001 — state 4 quality
+  constexpr double kRelLineDrop = 1e-3;  // ±0.1% — lineDrops per role
+  bool ok = true;
+
+  auto relFail = [&](const std::string& field, double exp, double got, double tol) {
+    const double denom = std::fabs(exp);
+    const double relErr = denom > 0 ? std::fabs(got - exp) / denom : (got == exp ? 0.0 : 1e300);
+    if (!(relErr <= tol)) {
+      std::fprintf(stderr, "  [scalar] %s exp=%.10g got=%.10g relErr=%.3e tol=%.3e\n",
+                   field.c_str(), exp, got, relErr, tol);
+      ok = false;
+    }
+  };
+  auto absFail = [&](const std::string& field, double exp, double got, double tol) {
+    const double absErr = std::fabs(got - exp);
+    if (!(absErr <= tol)) {
+      std::fprintf(stderr, "  [abs] %s exp=%.10g got=%.10g absErr=%.3e tol=%.3e\n", field.c_str(),
+                   exp, got, absErr, tol);
+      ok = false;
+    }
+  };
+  auto structFail = [&](bool cond, const std::string& note) {
+    if (!cond) { std::fprintf(stderr, "  [struct] %s\n", note.c_str()); ok = false; }
+  };
+
+  // ---- ok flag ----
+  structFail(gotResult.at("ok").get<bool>(), "native solve not ok");
+  structFail(expectedResult.at("ok").get<bool>() == gotResult.at("ok").get<bool>(),
+             "ok mismatch vs expected");
+
+  // ---- system-level scalars ----
+  relFail("netCapacity", expectedResult.at("netCapacity").get<double>(),
+          gotResult.at("netCapacity").get<double>(), kRelScalar);
+  relFail("systemCOP", expectedResult.at("systemCOP").get<double>(),
+          gotResult.at("systemCOP").get<double>(), kRelScalar);
+  if (expectedResult.contains("cascadeQ")) {
+    structFail(gotResult.contains("cascadeQ"), "cascadeQ expected present, native absent");
+    if (gotResult.contains("cascadeQ"))
+      relFail("cascadeQ", expectedResult.at("cascadeQ").get<double>(),
+              gotResult.at("cascadeQ").get<double>(), kRelScalar);
+  }
+
+  // ---- warning multiset (system-level, order-normalized) — reuse the shared comparator ----
+  auto warnPairs = [](const nlohmann::json& warnings) {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& w : warnings)
+      out.emplace_back(w.at("code").get<std::string>(), w.at("severity").get<std::string>());
+    return out;
+  };
+  const cryo::testing::WarningSetReport wrep = cryo::testing::compareWarningSets(
+      warnPairs(expectedResult.at("warnings")), warnPairs(gotResult.at("warnings")));
+  structFail(wrep.pass, "system warning multiset: " + wrep.describe());
+
+  // ---- per-loop ----
+  const nlohmann::json& expLoops = expectedResult.at("loops");
+  const nlohmann::json& gotLoops = gotResult.at("loops");
+  structFail(gotLoops.size() == expLoops.size(),
+             "loop count: expected " + std::to_string(expLoops.size()) + " native " +
+                 std::to_string(gotLoops.size()));
+  const std::size_t nLoops = std::min(expLoops.size(), gotLoops.size());
+  auto findState = [](const nlohmann::json& sps, const std::string& id) -> const nlohmann::json* {
+    for (const auto& p : sps)
+      if (p.at("id").get<std::string>() == id) return &p;
+    return nullptr;
+  };
+  for (std::size_t i = 0; i < nLoops; i++) {
+    const nlohmann::json& eL = expLoops[i];
+    const nlohmann::json& gL = gotLoops[i];
+    const std::string pfx = eL.at("loopId").get<std::string>() + ".";
+    for (const char* f : {"massFlow", "Qevap", "Qcond", "Wcomp", "COP", "Pe", "Pc"})
+      relFail(pfx + f, eL.at(f).get<double>(), gL.at(f).get<double>(), kRelScalar);
+    for (const char* f : {"P1", "P2"}) {
+      if (eL.contains(f)) {
+        structFail(gL.contains(f), pfx + std::string(f) + " expected present, native absent");
+        if (gL.contains(f)) relFail(pfx + f, eL.at(f).get<double>(), gL.at(f).get<double>(), kRelScalar);
+      } else {
+        structFail(!gL.contains(f), pfx + std::string(f) + " expected absent, native present");
+      }
+    }
+    for (const auto& ep : eL.at("statePoints")) {
+      const std::string id = ep.at("id").get<std::string>();
+      const nlohmann::json* gp = findState(gL.at("statePoints"), id);
+      structFail(gp != nullptr, pfx + "point " + id + " present");
+      if (!gp) continue;
+      absFail(pfx + "sp" + id + ".T", ep.at("T").get<double>(), gp->at("T").get<double>(), kAbsTK);
+      for (const char* f : {"h", "s", "rho"})
+        relFail(pfx + "sp" + id + "." + f, ep.at(f).get<double>(), gp->at(f).get<double>(), kRelScalar);
+      const bool eNull = ep.at("quality").is_null();
+      const bool gNull = gp->at("quality").is_null();
+      structFail(eNull == gNull, pfx + "sp" + id + ".x nullness mismatch");
+      if (id == "4" && !eNull && !gNull)
+        absFail(pfx + "sp4.x", ep.at("quality").get<double>(), gp->at("quality").get<double>(), kAbsX);
+    }
+    if (eL.contains("lineDrops")) {
+      structFail(gL.contains("lineDrops"), pfx + "lineDrops present");
+      if (gL.contains("lineDrops")) {
+        for (const char* role : {"suction", "discharge", "liquid", "twoPhase"})
+          relFail(pfx + "lineDrops." + role, eL.at("lineDrops").at(role).get<double>(),
+                  gL.at("lineDrops").at(role).get<double>(), kRelLineDrop);
+      }
+    }
+    if (eL.contains("charge")) {
+      structFail(gL.contains("charge"), pfx + "charge present");
+      if (gL.contains("charge")) {
+        relFail(pfx + "charge.total", eL.at("charge").at("total").get<double>(),
+                gL.at("charge").at("total").get<double>(), kRelScalar);
+      }
+    }
+  }
+  return ok;
+}
+#endif  // CRYO_HAVE_TEST_SUPPORT
+
 // Open + solve a design chosen from the File menu (UI thread). Sets st.input/table/design + submits
 // an async solve; on failure leaves the current result and shows the error in the status line.
 void openDesignInteractive(AppState& st, const std::string& path) {
@@ -832,6 +1037,134 @@ int main(int argc, char** argv) {
     const bool okFresh = saveDesignTo(*in, none, freshPath) && reopenMatches(freshPath);
     std::printf("save-roundtrip: doc-preserving=%d fresh-build=%d\n", okDoc ? 1 : 0, okFresh ? 1 : 0);
     return (okDoc && okFresh) ? 0 : 1;
+  }
+
+  // ---- headless cycle solve (N5.1, no window): load demo/design → compile → solve sync AND ----
+  // async → async==sync byte gate → optional --dump-results-json → optional --check-golden.
+  if (opts.runCycle) {
+    // 1) Load the graph into an AppState (demo id or --open design), then compile it to a spec.
+    cryo::app::AppState app;
+    std::string loadErr;
+    if (!loadCycleAppState(app, opts.loadDemo, opts.openPath, loadErr)) {
+      std::fprintf(stderr, "run-cycle: %s\n", loadErr.c_str());
+      return 1;
+    }
+    std::optional<cryo::SystemSpec> spec = app.beginRunCycle();
+    if (!spec.has_value()) {
+      std::fprintf(stderr, "run-cycle: compile failed (%zu error(s)):\n", app.compileErrors.size());
+      for (const std::string& e : app.compileErrors) std::fprintf(stderr, "  - %s\n", e.c_str());
+      return 1;
+    }
+
+    // Compile-parity clause: the COMPILED spec (beginRunCycle output) must equal the case file's
+    // embedded `input` spec, field-for-field. Serialize via the json_adapters and compare with
+    // nlohmann's order-independent json::operator== (object keys compared by name, not position).
+    // Runs in ALL builds (no CoolProp needed — it never solves). Fixture read directly (plain path).
+    if (!opts.checkSpec.empty()) {
+      nlohmann::json caseDoc;
+      try {
+        std::ifstream cf(opts.checkSpec, std::ios::binary);
+        if (!cf) { std::fprintf(stderr, "run-cycle: cannot open --check-spec '%s'\n", opts.checkSpec.c_str()); return 1; }
+        cf >> caseDoc;
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "run-cycle: --check-spec parse error: %s\n", e.what());
+        return 1;
+      }
+      const nlohmann::json compiled = *spec;       // ADL to_json(SystemSpec)
+      const nlohmann::json embedded = caseDoc.at("input");
+      const bool specMatch = (compiled == embedded);
+      std::printf("run-cycle: compile-parity (%s) = %s\n", opts.checkSpec.c_str(),
+                  specMatch ? "PASS" : "FAIL");
+      if (!specMatch) {
+        // nlohmann diff pinpoints the field(s) that differ (RFC 6902 patch ops).
+        std::fprintf(stderr, "run-cycle: compiled spec != case.input:\n%s\n",
+                     nlohmann::json::diff(embedded, compiled).dump(2).c_str());
+        return 1;
+      }
+    }
+#ifndef CRYO_HAVE_COOLPROP
+    std::fprintf(stderr,
+                 "run-cycle: this shell was built without CoolProp — the cycle solve is "
+                 "unavailable. Rebuild with CRYO_BUILD_COOLPROP=ON.\n");
+    return 1;
+#else
+    // Refrigerants whose saturation domes the async path fetches (mirrors web runCycle: one per
+    // loop, deduped by the worker's cache) — proves the dome-fetch path end-to-end.
+    std::vector<std::string> domesWanted;
+    for (const cryo::LoopSpec& lp : spec->loops) domesWanted.push_back(lp.refrigerant);
+
+    // 2) Synchronous reference solve on the MAIN thread (its own fresh backend — mirrors the
+    //    per-backend determinism contract: worker owns props; this reference owns its own).
+    std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+    const cryo::SystemResult sync = cryo::cycle::solveSystem(*spec, *props);
+
+    // 3) Async solve through the SolverThread submitCycle path.
+    cryostudio::SolverThread solver;
+    solver.submitCycle(*spec, domesWanted, "run-cycle");
+    std::optional<cryostudio::SolverThread::CycleDone> done;
+    for (int i = 0; i < 20000 && !done; ++i) {  // up to ~100 s; a cycle solve is sub-second
+      done = solver.takeCycleResult();
+      if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (!done || !done->result) {
+      std::fprintf(stderr, "run-cycle: async produced no result\n");
+      return 1;
+    }
+    const cryo::SystemResult& async = *done->result;
+
+    // 4) async == sync byte gate on the canonical JSON (the determinism-critical clause).
+    const std::string syncJson = canonicalSystemJson(sync).dump();
+    const std::string asyncJson = canonicalSystemJson(async).dump();
+    const bool bytesMatch = (syncJson == asyncJson);
+    std::printf(
+        "run-cycle: sync.ok=%d async.ok=%d netCapacity=%.6g systemCOP=%.6g iters=%d domes=%zu; "
+        "async==sync=%d\n",
+        sync.ok ? 1 : 0, async.ok ? 1 : 0, async.netCapacity, async.systemCOP, async.iterations,
+        done->domes.size(), bytesMatch ? 1 : 0);
+    if (!async.ok && async.error) std::fprintf(stderr, "run-cycle: solve error: %s\n", async.error->c_str());
+    if (!bytesMatch) {
+      std::fprintf(stderr, "run-cycle: FAIL — async result is NOT byte-identical to sync\n");
+      return 1;
+    }
+    if (!async.ok) { std::fprintf(stderr, "run-cycle: FAIL — solve not ok\n"); return 1; }
+
+    // 5) Optional: dump the canonicalized async SystemResult.
+    if (!opts.dumpResultsJson.empty()) {
+      std::ofstream out(opts.dumpResultsJson, std::ios::binary);
+      if (!out) {
+        std::fprintf(stderr, "run-cycle: cannot open --dump-results-json path '%s'\n",
+                     opts.dumpResultsJson.c_str());
+        return 1;
+      }
+      out << asyncJson << '\n';
+      if (!out) { std::fprintf(stderr, "run-cycle: write failed\n"); return 1; }
+      std::printf("run-cycle: wrote %s\n", opts.dumpResultsJson.c_str());
+    }
+
+    // 6) Optional: gate the async result against a wasm-cpu expected fixture (the demo ctests).
+    if (!opts.checkGolden.empty()) {
+#ifdef CRYO_HAVE_TEST_SUPPORT
+      nlohmann::json expectedDoc;
+      try {
+        expectedDoc = cryo::testing::loadJsonFile(opts.checkGolden);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "run-cycle: cannot load --check-golden fixture: %s\n", e.what());
+        return 1;
+      }
+      const nlohmann::json gotJson = canonicalSystemJson(async);
+      const bool gated = gateCycleGolden(gotJson, expectedDoc.at("result"));
+      std::printf("run-cycle: golden gate (%s) = %s\n", opts.checkGolden.c_str(),
+                  gated ? "PASS" : "FAIL");
+      if (!gated) return 1;
+#else
+      std::fprintf(stderr,
+                   "run-cycle: --check-golden requires a CRYO_BUILD_TESTS build (cryo_test_support "
+                   "not linked)\n");
+      return 1;
+#endif
+    }
+    return 0;
+#endif  // CRYO_HAVE_COOLPROP
   }
 
   // ---- print the embedded third-party manifest (credits) and exit ---------------------------
