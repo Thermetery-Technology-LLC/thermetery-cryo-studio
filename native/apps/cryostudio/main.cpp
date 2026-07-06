@@ -30,14 +30,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/viz.hpp"
+#include "design_file.hpp"  // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
 
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
@@ -50,6 +54,7 @@ struct Options {
   bool headless{false};      // --frames given
   int frames{0};             // number of frames to render in headless mode
   std::string dumpFieldPath; // --dump-field <path.bmp>: solve, write the colorized slice, exit
+  std::string openPath;      // --open <design.json>: solve this design instead of the sample
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -61,6 +66,8 @@ Options parseArgs(int argc, char** argv) {
       if (o.frames < 0) o.frames = 0;
     } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {
       o.dumpFieldPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
+      o.openPath = argv[++i];
     }
   }
   return o;
@@ -220,6 +227,8 @@ struct AppState {
   cryo::PlateSimResult result;
   int sliceK{0};
   std::string status{"Press Run to solve the sample plate."};
+  cryo::PlateSimInput input;              // the case the Run button (re)solves
+  std::string srcLabel{"E0 sample solve OK"};  // its status prefix (sample vs opened design)
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -279,15 +288,38 @@ cryo::PlateSimInput sampleInput() {
   return input;
 }
 
-// Run the E0 sample-plate solve (no channels ⇒ uniform-h conduction) and upload the mid-z slice.
-void runSampleSolve(AppState& st) {
-  st.result = cryo::plate::simulatePlate(sampleInput(), std::nullopt);
+// Read a Cryo Studio design file, open (DesignFile) + lower (lowerDesign) it to a PlateSimInput.
+// On success returns the input; on failure returns nullopt and sets `err`. E1 designs (channels
+// enabled ⇒ needsSatTable) are rejected here: building the saturation table needs a CoolProp
+// build this shell does not link — the design still OPENS, but only E0 solves are wired.
+std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path, std::string& err) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) { err = "cannot open design file: " + path; return std::nullopt; }
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  cryo::DesignFile design;
+  const cryo::DesignOpenResult opened = design.open(ss.str());
+  if (!opened.ok) { err = "design parse: " + opened.error; return std::nullopt; }
+  const cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(design);
+  if (!low.ok) { err = low.error; return std::nullopt; }
+  if (low.needsSatTable) {
+    err = "design enables channels (E1); this shell has no CoolProp build to construct the "
+          "saturation table — only E0 (channels-off) designs solve here.";
+    return std::nullopt;
+  }
+  err.clear();
+  return low.input;
+}
+
+// Solve `input` (E0: no channels), stash the result, upload the mid-z slice, and set the status.
+void runSolve(AppState& st, const cryo::PlateSimInput& input, const char* srcLabel) {
+  st.result = cryo::plate::simulatePlate(input, std::nullopt);
   st.hasResult = st.result.ok;
   st.sliceK = st.result.grid.nz / 2;
   if (st.result.ok) {
     reuploadSlice(st);
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "E0 solve OK — Tmax %.2f K, Rjc %.4f K/W, %d CG iters",
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "%s — Tmax %.2f K, Rjc %.4f K/W, %d CG iters", srcLabel,
                   st.result.Tmax, st.result.Rjc, st.result.iterations);
     st.status = buf;
   } else {
@@ -314,7 +346,7 @@ void buildUi(AppState& st) {
 
   if (ImGui::Begin("Plate & Channels")) {
     ImGui::TextUnformatted("Sample cold plate (5-bore, 1 mm voxels, copper).");
-    if (ImGui::Button("Run CHT solve (E0)")) runSampleSolve(st);
+    if (ImGui::Button("Run CHT solve (E0)")) runSolve(st, st.input, st.srcLabel.c_str());
     ImGui::TextWrapped("%s", st.status.c_str());
     if (st.hasResult) {
       int k = st.sliceK;
@@ -373,7 +405,15 @@ int main(int argc, char** argv) {
 
   // ---- headless field dump (no window/Vulkan): solve on CPU, colorize slice, write BMP -----
   if (!opts.dumpFieldPath.empty()) {
-    const cryo::PlateSimResult r = cryo::plate::simulatePlate(sampleInput(), std::nullopt);
+    cryo::PlateSimInput input = sampleInput();
+    if (!opts.openPath.empty()) {
+      std::string err;
+      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, err);
+      if (!loaded) { std::fprintf(stderr, "dump: %s\n", err.c_str()); return 1; }
+      input = std::move(*loaded);
+      std::printf("opened design %s\n", opts.openPath.c_str());
+    }
+    const cryo::PlateSimResult r = cryo::plate::simulatePlate(input, std::nullopt);
     if (!r.ok) { std::fprintf(stderr, "dump: solve failed\n"); return 1; }
     const int k = r.grid.nz / 2;
     const auto px = colorizeSlice(r, k);
@@ -450,7 +490,23 @@ int main(int argc, char** argv) {
   AppState app;
   app.fieldTex = std::make_unique<cryostudio::FieldTexture>(
       gpu->physicalDevice(), gpu->device(), gpu->queueFamily(), gpu->queue());
-  runSampleSolve(app);
+  // Startup case: an opened design (--open) if given + loadable, else the built-in sample.
+  if (!opts.openPath.empty()) {
+    std::string err;
+    std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, err);
+    if (loaded) {
+      app.input = std::move(*loaded);
+      app.srcLabel = "Design solve OK";
+      std::printf("opened design %s\n", opts.openPath.c_str());
+    } else {
+      app.input = sampleInput();
+      app.srcLabel = "Design open failed (see console) — sample solve OK";
+      std::fprintf(stderr, "open %s: %s\n", opts.openPath.c_str(), err.c_str());
+    }
+  } else {
+    app.input = sampleInput();
+  }
+  runSolve(app, app.input, app.srcLabel.c_str());
   std::printf("startup solve: %s\n", app.status.c_str());
 
   // ---- main loop ---------------------------------------------------------------------------

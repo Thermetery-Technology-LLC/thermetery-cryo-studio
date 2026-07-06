@@ -1,0 +1,41 @@
+{
+  "version": 4,
+  "app": "cryo-studio",
+  "nodes": [],
+  "edges": [],
+  "plate": {
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 5000,
+    "TcoolantMode": "manual",
+    "TcoolantManual": 250,
+    "wettedMode": "internalChannels",
+    "voxelSize": 0.001,
+    "load": {
+      "sources": [
+        {
+          "x": 0.01,
+          "y": 0.01,
+          "w": 0.04,
+          "d": 0.04,
+          "power": 200,
+          "label": "die"
+        }
+      ]
+    },
+    "meshName": "Sample cold plate (procedural)",
+    "channels": {
+      "enabled": false,
+      "source": "fromCycle",
+      "refrigerantManual": null,
+      "mdotManual": 0.005,
+      "inletPressureManual": 200000,
+      "inletQualityManual": 0.2,
+      "inlet": null,
+      "outlet": null,
+      "correlation": "gungorWinterton"
+    }
+  }
+}
