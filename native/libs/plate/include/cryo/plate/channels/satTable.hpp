@@ -37,16 +37,27 @@ struct SatSample {
   double hfg{0};      // J/kg — latent heat of vaporization (hG − hF).
 };
 
+/// Abstract saturation-interpolator interface. march/hField/couple consume this so the module
+/// goldens can inject a constant-property test fake (the fixtures use a fake interp, not a real
+/// SatInterp — see march.test.ts marchFakeInterp). SatInterp below is the production impl.
+class ISatInterp {
+ public:
+  virtual ~ISatInterp() = default;
+  virtual SatSample at(double P) = 0;
+  virtual bool clampedLow() const noexcept = 0;
+  virtual bool clampedHigh() const noexcept = 0;
+};
+
 /// C¹ Fritsch–Carlson interpolator over a built SatTable. at(P) returns a fully finite sample
 /// for any P; out-of-range clamps and sets the sticky flags. Tangents precomputed once.
-class SatInterp {
+class SatInterp : public ISatInterp {
  public:
   explicit SatInterp(const cryo::SatTable& table);
 
-  SatSample at(double P);
+  SatSample at(double P) override;
 
-  bool clampedLow() const noexcept { return clampedLow_; }
-  bool clampedHigh() const noexcept { return clampedHigh_; }
+  bool clampedLow() const noexcept override { return clampedLow_; }
+  bool clampedHigh() const noexcept override { return clampedHigh_; }
 
  private:
   static constexpr std::size_t kNumCols = 13;  // COLUMN_KEYS order of satTable.ts.

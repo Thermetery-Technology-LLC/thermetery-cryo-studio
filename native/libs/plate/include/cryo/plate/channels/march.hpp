@@ -23,9 +23,10 @@ struct MarchInput {
   double inletP{0};              ///< Inlet pressure, Pa.
   double inletH{0};              ///< Inlet enthalpy, J/kg.
   std::vector<double> Q;         ///< Prescribed per-bin duty, W; length bins->nBins.
-  /// Saturation interpolator, SHARED and mutating (sticky clamp flags aggregate across every
-  /// channel + hField, exactly as couple.ts shares one makeSatInterp(table)).
-  SatInterp* interp{nullptr};
+  /// Saturation interpolator (abstract — production SatInterp or a test fake), SHARED and
+  /// mutating (sticky clamp flags aggregate across every channel + hField, exactly as couple.ts
+  /// shares one makeSatInterp(table)).
+  ISatInterp* interp{nullptr};
   double pFloor{0};              ///< Lowest valid table pressure, Pa — the march's hard floor.
 };
 

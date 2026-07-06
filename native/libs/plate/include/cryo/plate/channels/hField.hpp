@@ -42,8 +42,8 @@ struct ChannelFieldPack {
 };
 
 struct HFieldOptions {
-  /// Shared, mutating saturation interpolator (clamp flags aggregate — see march.hpp).
-  SatInterp* interp{nullptr};
+  /// Shared, mutating saturation interpolator (abstract; clamp flags aggregate — see march.hpp).
+  ISatInterp* interp{nullptr};
   double Pcrit{0};
   double molarMassGPerMol{0};  ///< SatTable.molarMass × 1000 (Cooper convention).
   std::string fluid;           ///< CoolProp fluid name (Kandlikar Ffl lookup).
