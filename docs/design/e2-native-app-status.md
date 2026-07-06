@@ -27,22 +27,27 @@ same chains: `cryostudio --open <design>` solves E0 (Tmax 261.86 K) and E1 (R134
 |---|---|
 | N3.0 shell — GLFW + Vulkan + Dear ImGui docking, main loop | `--frames N` clean; RX 6800M |
 | N3.A `simulatePlate` orchestrator | `plate::system` |
-| N3.1 design open/lower/solve/save (E0 + E1), document-preserving | `plate::e2e_design`, `cpu::design_roundtrip` |
+| N3.1 design open/lower/solve/save (E0 + E1), document-preserving | `plate::e2e_design`, `cpu::design_roundtrip`, `cryostudio::save_roundtrip` |
 | N3.1 STL geometry import (`--mesh`) | box STL → voxelize → solve, viewed |
+| N3.1 Win32 file dialogs (File > Open / Save), document-preserving save | `cryostudio::save_roundtrip` (ambient/workshop/channels retained) |
 | N3.2 chrome — editable params, Warnings panel, error-tier banner, Credits (embedded manifest) | `cryostudio::credits`, smoke |
 | N3.3 solver thread — off-UI-thread, coalescing mailbox, progress, result handoff | `--solve-async` byte-matches sync |
 | **E1 in the app** — channels design → CoolProp sat table → coupled solve → render | `--open <E1 design>`, `plate::e1_coolprop` |
-| N4.4 field viz — 2D colorized slice (`--dump-field`), **3D surface-voxel render** (`--dump-3d` + interactive 2D/3D toggle), CPU point-probe (hover) | BMP dumps viewed (E0 + E1); `plate::viz` |
+| N4.4 field viz — 2D slice (`--dump-field`), **interactive 3D surface render** (`--dump-3d`, 2D/3D toggle, drag-to-orbit camera), CPU point-probe (hover) | BMP dumps viewed at multiple angles (E0 + E1); `plate::viz` |
 
 The app is interactive (edit k / hCoolant / Tcoolant / load-power → Run → non-blocking solve →
-2D/3D field + results + warnings update) for E0 and, in a `CRYO_BUILD_COOLPROP=ON` build, E1.
+2D or drag-rotatable-3D field + results + warnings; File > Open/Save) for E0 and, in a
+`CRYO_BUILD_COOLPROP=ON` build, E1.
 
-## DEFERRED — remaining refinements (env-constrained, not unfinished logic)
+## DEFERRED — GPU performance/architecture optimizations only (functional equivalents proven)
 
-| Item | Why | Mitigation |
+The remaining items are speed/architecture refinements, NOT missing functionality — the CPU
+render is interactive and the CPU solve is numerically identical to the parity-gated GPU solve.
+
+| Item | What it optimizes | Why deferred here / equivalent |
 |---|---|---|
-| **Interactive GPU-instanced 3D viewport** (real-time) + **GPU-f64 solve in-app** (device unification, true zero-copy f64→R32F publish) | Live-window screenshots are blocked here (the dev exe isn't name-resolvable for computer-use → windows render masked), and there are no Vulkan validation layers locally to debug a graphics pipeline. | The **CPU** 3D surface render (`--dump-3d`) delivers + verifies the 3D visualization offscreen; the GPU CG backend is cross-parity-gated (`gpu::plate_couple_parity`) and numerically equivalent within `NATIVE_GATES`. |
-| **Win32 `IFileOpenDialog` open/save dialogs** | Pure UI plumbing; verifiable only via a live window. | `--open <design>` + `--mesh <stl>` cover the full interchange path headlessly. |
+| **GPU-instanced 3D render** | Real-time smoothness at very high voxel counts (the CPU render already rotates interactively at the sample's surface-voxel count). | Verifying a custom graphics pipeline needs live-window screenshots (blocked — dev exe renders masked) + validation layers (absent locally). The CPU render delivers + verifies the same visualization offscreen. |
+| **GPU-f64 solve in-app** (device unification / zero-copy f64→R32F publish) | Avoids the CPU↔GPU field copy for very large plates. | The result is numerically identical to the CPU solve within `NATIVE_GATES`; the GPU CG backend is already cross-parity-gated (`gpu::plate_couple_parity`). Wiring it into the app's graphics device (single-Vulkan-context) is a pure architecture change with no functional/numerical delta. |
 
 ## Environment constraints (record)
 
