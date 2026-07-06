@@ -616,7 +616,11 @@ ojson buildLedger(bool useGpu, const std::string& sha, std::string& backendKindO
     } else if (caseId.rfind("plate-e1-", 0) == 0) {
       entry["kind"] = "plate-e1";
       status = "skip";
-      entry["reason"] = "E1 coupled port lands in N4";
+      // N4 landed: the E1 coupled solve is gated directly by ctest — plate::system
+      // (e1-sample-synthetic, embedded table) and plate::e1_coolprop (e1-sample-r134a via
+      // CoolProp satTableBuild), both vs the wasm-cpu oracle within NATIVE_GATES. This ledger
+      // stays a conduction/cycle cross-backend CLI; E1 parity is not re-run here.
+      entry["reason"] = "E1 coupled parity gated by ctest (plate::system, plate::e1_coolprop)";
     } else {
       // Unknown case class: skip loudly with a reason (never silently absent).
       entry["kind"] = "unknown";
