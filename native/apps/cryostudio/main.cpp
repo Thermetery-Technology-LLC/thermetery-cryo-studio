@@ -47,8 +47,9 @@ namespace {
 
 // Parsed command line.
 struct Options {
-  bool headless{false};  // --frames given
-  int frames{0};         // number of frames to render in headless mode
+  bool headless{false};      // --frames given
+  int frames{0};             // number of frames to render in headless mode
+  std::string dumpFieldPath; // --dump-field <path.bmp>: solve, write the colorized slice, exit
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -58,9 +59,38 @@ Options parseArgs(int argc, char** argv) {
       o.headless = true;
       o.frames = std::atoi(argv[++i]);
       if (o.frames < 0) o.frames = 0;
+    } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {
+      o.dumpFieldPath = argv[++i];
     }
   }
   return o;
+}
+
+// Write a 24-bit uncompressed BMP (BGR, bottom-up, 4-byte row padding) from RGBA pixels. Tiny,
+// dependency-free — a headless artifact to eyeball the solved+colorized field.
+bool writeBmp(const std::string& path, int w, int h, const std::vector<std::array<uint8_t, 4>>& rgba) {
+  if (w <= 0 || h <= 0 || rgba.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) return false;
+  const int rowBytes = w * 3;
+  const int pad = (4 - (rowBytes % 4)) % 4;
+  const int imgSize = (rowBytes + pad) * h;
+  const int fileSize = 54 + imgSize;
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) return false;
+  auto u16 = [&](int v) { unsigned char b[2] = {static_cast<unsigned char>(v & 0xFF), static_cast<unsigned char>((v >> 8) & 0xFF)}; std::fwrite(b, 1, 2, f); };
+  auto u32 = [&](int v) { unsigned char b[4] = {static_cast<unsigned char>(v & 0xFF), static_cast<unsigned char>((v >> 8) & 0xFF), static_cast<unsigned char>((v >> 16) & 0xFF), static_cast<unsigned char>((v >> 24) & 0xFF)}; std::fwrite(b, 1, 4, f); };
+  std::fputc('B', f); std::fputc('M', f); u32(fileSize); u16(0); u16(0); u32(54);
+  u32(40); u32(w); u32(h); u16(1); u16(24); u32(0); u32(imgSize); u32(2835); u32(2835); u32(0); u32(0);
+  const unsigned char zero[3] = {0, 0, 0};
+  for (int j = h - 1; j >= 0; --j) {  // BMP rows bottom-up
+    for (int i = 0; i < w; ++i) {
+      const auto& c = rgba[static_cast<std::size_t>(i) + static_cast<std::size_t>(w) * static_cast<std::size_t>(j)];
+      const unsigned char bgr[3] = {c[2], c[1], c[0]};
+      std::fwrite(bgr, 1, 3, f);
+    }
+    if (pad) std::fwrite(zero, 1, static_cast<std::size_t>(pad), f);
+  }
+  std::fclose(f);
+  return true;
 }
 
 // Resolve the imgui.ini path: %APPDATA%\CryoStudio\imgui.ini (dir created if absent), else the
@@ -231,8 +261,10 @@ void reuploadSlice(AppState& st) {
   st.fieldTex->upload(st.result.grid.nx, st.result.grid.ny, px);
 }
 
-// Run the E0 sample-plate solve (no channels ⇒ uniform-h conduction) and upload the mid-z slice.
-void runSampleSolve(AppState& st) {
+// The built-in E0 demo case: a 60x60x8 mm copper sample plate with a central 200 W load and no
+// channel table (⇒ uniform-h conduction). Shared by the interactive startup solve and the
+// headless --dump-field path so the two can't drift.
+cryo::PlateSimInput sampleInput() {
   cryo::PlateSimInput input;
   input.mesh = cryo::plate::generateSamplePlate();
   input.voxelSize = 0.001;
@@ -244,7 +276,12 @@ void runSampleSolve(AppState& st) {
   cryo::HeatSourceRect rect;
   rect.x = 0.01; rect.y = 0.01; rect.w = 0.04; rect.d = 0.04; rect.power = 200;
   input.load.sources.push_back(rect);
-  st.result = cryo::plate::simulatePlate(input, std::nullopt);
+  return input;
+}
+
+// Run the E0 sample-plate solve (no channels ⇒ uniform-h conduction) and upload the mid-z slice.
+void runSampleSolve(AppState& st) {
+  st.result = cryo::plate::simulatePlate(sampleInput(), std::nullopt);
   st.hasResult = st.result.ok;
   st.sliceK = st.result.grid.nz / 2;
   if (st.result.ok) {
@@ -333,6 +370,21 @@ int main(int argc, char** argv) {
   const Options opts = parseArgs(argc, argv);
   std::printf("Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)\n");
   if (opts.headless) std::printf("headless-verify: rendering %d frame(s)\n", opts.frames);
+
+  // ---- headless field dump (no window/Vulkan): solve on CPU, colorize slice, write BMP -----
+  if (!opts.dumpFieldPath.empty()) {
+    const cryo::PlateSimResult r = cryo::plate::simulatePlate(sampleInput(), std::nullopt);
+    if (!r.ok) { std::fprintf(stderr, "dump: solve failed\n"); return 1; }
+    const int k = r.grid.nz / 2;
+    const auto px = colorizeSlice(r, k);
+    if (!writeBmp(opts.dumpFieldPath, r.grid.nx, r.grid.ny, px)) {
+      std::fprintf(stderr, "dump: BMP write failed\n");
+      return 1;
+    }
+    std::printf("dumped %dx%d field slice z=%d to %s (Tmax %.2f K, Rjc %.4f K/W)\n", r.grid.nx,
+                r.grid.ny, k, opts.dumpFieldPath.c_str(), r.Tmax, r.Rjc);
+    return 0;
+  }
 
   // ---- window + Vulkan context -------------------------------------------------------------
   std::string reason;
