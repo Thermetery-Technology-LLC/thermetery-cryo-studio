@@ -305,11 +305,34 @@ void runOne(const std::string& caseId) {
                 (std::isnan(traj[k].fNorm) && std::isnan(traj2[k].fNorm)) ||
                 (!std::isfinite(traj[k].fNorm) && !std::isfinite(traj2[k].fNorm)));
   ct::check(trajSame, caseId + ": rerun trajectory identical");
+
+  // --- couple-level thread-invariance: 1-thread vs N-thread byte-identical (Gate C2) ---------
+  // Re-derives thread-invariance of the WHOLE outer loop (~12 conduction solves + CPU marches/
+  // reductions), not just the bare conduction solve inherited from N1.2.
+  std::vector<cp::OuterEvaluationStep> trajT1, trajT8;
+  cp::CoupleArgs a1 = args;
+  a1.threadCount = 1;
+  a1.onOuterEvaluation = [&](const cp::OuterEvaluationStep& s) { trajT1.push_back(s); };
+  cp::CoupleArgs a8 = args;
+  a8.threadCount = 8;
+  a8.onOuterEvaluation = [&](const cp::OuterEvaluationStep& s) { trajT8.push_back(s); };
+  const cp::CoupleOutcome o1 = cp::runCoupledChannels(a1);
+  const cp::CoupleOutcome o8 = cp::runCoupledChannels(a8);
+  ct::check(ct::bitEqualF64(o1.sol.T, o8.sol.T), caseId + ": 1-vs-8-thread T byte-identical");
+  bool tThreadSame = trajT1.size() == trajT8.size();
+  for (std::size_t k = 0; k < std::min(trajT1.size(), trajT8.size()); ++k)
+    tThreadSame = tThreadSame && trajT1[k].evalIndex == trajT8[k].evalIndex &&
+                  trajT1[k].cgIterations == trajT8[k].cgIterations &&
+                  trajT1[k].fNorm == trajT8[k].fNorm && trajT1[k].qRes == trajT8[k].qRes;
+  ct::check(tThreadSame, caseId + ": 1-vs-8-thread trajectory identical");
 }
 
 }  // namespace
 
 int main() {
-  for (const std::string& id : ct::listModuleCaseIds("couple")) runOne(id);
+  const std::vector<std::string> ids = ct::listModuleCaseIds("couple");
+  ct::check(ids.size() >= 2, "couple: >= 2 golden cases required (synthetic + r134a)",
+            "found " + std::to_string(ids.size()));
+  for (const std::string& id : ids) runOne(id);
   return ct::exitCode();
 }

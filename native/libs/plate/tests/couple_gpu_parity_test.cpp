@@ -11,6 +11,7 @@
 // One Vulkan context per process: a single GPU backend is created once and reused for every
 // solve; the CPU comparison run uses couple's internal CPU backend (no Vulkan).
 // ============================================================================================
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -149,16 +150,24 @@ int main() {
 
   const double DT_GATE = 1e-3, REL_GATE = 5e-4;
 
-  for (const std::string& id : ct::listModuleCaseIds("couple")) {
+  const std::vector<std::string> ids = ct::listModuleCaseIds("couple");
+  ct::check(ids.size() >= 2, "couple: >= 2 golden cases required", "found " + std::to_string(ids.size()));
+
+  for (const std::string& id : ids) {
     cp::CoupleArgs args = buildArgs(ct::loadModuleCase("couple", id).at("inputs"));
 
     args.backend = gpu.get();
     const cp::CoupleOutcome og = cp::runCoupledChannels(args);
+    const cp::CoupleOutcome og2 = cp::runCoupledChannels(args);  // GPU self-rerun (same device)
     args.backend = nullptr;  // couple builds its own CPU backend
     const cp::CoupleOutcome oc = cp::runCoupledChannels(args);
 
     ct::check(og.ok && oc.ok, id + ": both backends ok");
     if (!(og.ok && oc.ok)) continue;
+
+    // GPU same-device byte-determinism: fixed-shape no-atomics CG reductions ⇒ the whole coupled
+    // solve reproduces itself bit-for-bit on rerun (design §3.3 per-backend byte gate).
+    ct::check(ct::bitEqualF64(og.sol.T, og2.sol.T), id + ": GPU self-rerun byte-identical");
 
     const double dT = maxAbsDT(og.sol.T, oc.sol.T);
     const double dutyRel = relErr(og.channels.duty, oc.channels.duty);
@@ -179,6 +188,32 @@ int main() {
     ct::check(dPRel <= REL_GATE, id + ": dP <= 5e-4 rel", std::to_string(dPRel));
     ct::check(outerDelta <= 1, id + ": outer count within +/-1",
               "gpu=" + std::to_string(og.channels.outerIterations) + " cpu=" + std::to_string(oc.channels.outerIterations));
+  }
+
+  // --- 0.5mm perf: GPU-vs-CPU wall-time (Gate C2: 0.5mm ≤25s, GPU not slower than CPU) --------
+  // Local-only (label gpu) — the CPU 0.5mm solve is expensive and must never run in CI. The
+  // 0.5mm sample plate (120×120×16 ≈ 230k cells) is where GPU conduction is meant to earn its
+  // place; couple's physics (hField/march) is CPU-side for both backends, so this isolates the
+  // conduction win.
+  {
+    json in05 = ct::loadModuleCase("couple", "couple-sample-plate-synthetic").at("inputs");
+    in05["voxelSize"] = 0.0005;
+    cp::CoupleArgs a = buildArgs(in05);
+    a.backend = gpu.get();
+    const auto g0 = std::chrono::steady_clock::now();
+    const cp::CoupleOutcome og = cp::runCoupledChannels(a);
+    const double gsec = std::chrono::duration<double>(std::chrono::steady_clock::now() - g0).count();
+    a.backend = nullptr;
+    const auto c0 = std::chrono::steady_clock::now();
+    const cp::CoupleOutcome oc = cp::runCoupledChannels(a);
+    const double csec = std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
+    const long long kcells = static_cast<long long>(a.grid.nx * a.grid.ny * a.grid.nz) / 1000;
+    std::printf("perf 0.5mm (%lldk cells): GPU %.2f s, CPU %.2f s (gate: GPU <=25s, GPU not slower)\n",
+                kcells, gsec, csec);
+    ct::check(og.ok && oc.ok, "0.5mm: both backends ok");
+    ct::check(gsec < 25.0, "0.5mm: GPU solve < 25 s (warm path)", std::to_string(gsec) + " s");
+    ct::check(gsec <= csec * 1.05, "0.5mm: GPU not slower than CPU",
+              "gpu=" + std::to_string(gsec) + " cpu=" + std::to_string(csec));
   }
   return ct::exitCode();
 }

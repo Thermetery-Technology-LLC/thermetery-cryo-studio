@@ -50,6 +50,11 @@ struct CoupleArgs {
   /// Total applied load power, W (duty⁰ + residual floors).
   double appliedPower{0};
 
+  /// Conduction parallel-for width (D-N5). The coupled result is byte-identical regardless of
+  /// this value; it exists only so the gate can re-derive thread-invariance of the WHOLE outer
+  /// loop (1-thread vs N-thread), not just the bare conduction solve. 0 ⇒ hardware_concurrency.
+  int threadCount{0};
+
   /// Conduction engine (CPU-f64 or GPU-f64 behind the same interface). When null the port uses
   /// a fresh CPU backend (the N4.3(a) build order — CPU first, trajectory goldens gate here).
   cryo::conduction::ConductionBackend* backend{nullptr};

@@ -382,7 +382,7 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
     problem.tolerance = LADDER_TOL;
     problem.maxIterations = input.maxIterations.value_or(5000);
     problem.initialT = prevT;
-    ev.sol = backend->solve(problem);
+    ev.sol = backend->solve(problem, args.threadCount);
 
     const DutyOut d = extractDuty(ev.sol.T, ev.hf);
     ev.Qraw = d.Qraw;
@@ -500,7 +500,7 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
   finalProblem.tolerance = std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL));
   finalProblem.maxIterations = input.maxIterations.value_or(5000);
   finalProblem.initialT = accepted.sol.T;
-  cc::ConductionSolution solF = backend->solve(finalProblem);
+  cc::ConductionSolution solF = backend->solve(finalProblem, args.threadCount);
   const DutyOut finalDuty = extractDuty(solF.T, accepted.hf);
   const std::vector<std::vector<double>>& QF = finalDuty.Qraw;
 

@@ -190,8 +190,10 @@ int main() {
       double total = 0;
       std::vector<double> duties, xs;
       for (const auto& c : ch) {
-        const double d = c.mdot * (HF + (*c.exitQuality) * HFG - H_IN);
-        duties.push_back(d); total += d; xs.push_back(*c.exitQuality);
+        ct::check(c.exitQuality.has_value(), "mirror: channel exit is two-phase (quality present)");
+        const double xq = c.exitQuality.value_or(1.0);  // guarded — superheat would fail the check above
+        const double d = c.mdot * (HF + xq * HFG - H_IN);
+        duties.push_back(d); total += d; xs.push_back(xq);
       }
       for (double d : duties) ct::check(std::abs(d - 40) < 0.05 * 40, "mirror: per-channel duty ≈ 40 W (±5%)", "d=" + std::to_string(d));
       ct::check(std::abs(total - 200) < 0.02 * 200, "mirror: total duty closes to 200 W (±2%)", "Σ=" + std::to_string(total));
@@ -218,9 +220,19 @@ int main() {
     const cp::CoupleOutcome o = run(base, {rect(0.01, 0.01, 0.04, 0.04, 300)}, 0.01);
     ct::check(o.ok, "energy: couple ok");
     if (o.ok) {
-      ct::check(std::abs(o.channels.duty - 300) / 300 < 0.02, "energy closure: duty → 300 W (±2%)",
+      ct::check(std::abs(o.channels.duty - 300) / 300 < 0.02, "energy closure: fluid-side duty → 300 W (±2%)",
                 "duty=" + std::to_string(o.channels.duty));
       ct::check(o.channels.converged, "energy closure: converged");
+      // Conduction-side energy balance (the TS energyBalance.relError, absent from CoupleOutcome):
+      // total wall heat leaving the solid over the accepted Robin set closes to the applied 300 W.
+      const double faceArea = base.grid.dx * base.grid.dx;
+      double Qout = 0;
+      for (const auto& rf : o.robin) {
+        const double Tc = o.sol.T[static_cast<std::size_t>(rf.cell)];
+        if (std::isfinite(Tc)) Qout += rf.h * faceArea * (Tc - rf.Tf);
+      }
+      ct::check(std::abs(Qout - 300.0) / 300.0 < 0.01, "energy closure: conduction-side Qout → 300 W (<1%)",
+                "Qout=" + std::to_string(Qout));
     }
   }
 
