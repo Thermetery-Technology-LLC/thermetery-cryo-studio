@@ -34,9 +34,9 @@ class SolverThread {
   SolverThread(const SolverThread&) = delete;
   SolverThread& operator=(const SolverThread&) = delete;
 
-  // Submit a job (UI thread). Coalescing: replaces any not-yet-started pending job. `label` is a
-  // status prefix echoed back with the result.
-  void submit(cryo::PlateSimInput input, std::string label);
+  // Submit a job (UI thread). Coalescing: replaces any not-yet-started pending job. `table` is the
+  // E1 saturation table (nullopt ⇒ E0). `label` is a status prefix echoed back with the result.
+  void submit(cryo::PlateSimInput input, std::optional<cryo::SatTable> table, std::string label);
 
   struct Done {
     std::shared_ptr<const cryo::PlateSimResult> result;
@@ -60,6 +60,7 @@ class SolverThread {
   bool stop_{false};
   bool hasJob_{false};
   cryo::PlateSimInput pendingInput_;
+  std::optional<cryo::SatTable> pendingTable_;
   std::string pendingLabel_;
   bool hasResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneResult_;

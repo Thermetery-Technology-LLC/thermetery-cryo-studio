@@ -49,6 +49,11 @@
 #include "credits_manifest.hpp"  // generated: kCreditsManifestJson (embedded third_party MANIFEST)
 #include "design_file.hpp"       // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
 
+#ifdef CRYO_HAVE_COOLPROP
+#include "cryo/plate/channels/satTable.hpp"  // makeSatInterp / SatInterp / SatSample
+#include "cryo/props.hpp"                     // makeCoolPropBackend, buildSatTable
+#endif
+
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
 #endif
@@ -253,6 +258,7 @@ struct AppState {
   int sliceK{0};
   std::string status{"Press Run to solve the sample plate."};
   cryo::PlateSimInput input;                   // the case the Run button (re)solves
+  std::optional<cryo::SatTable> table;         // E1 saturation table for `input` (nullopt ⇒ E0)
   std::string srcLabel{"E0 sample solve OK"};  // its status prefix (sample vs opened design)
   cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3)
   bool showCredits{false};                     // Help > About toggles the Credits window
@@ -315,11 +321,37 @@ cryo::PlateSimInput sampleInput() {
   return input;
 }
 
+#ifdef CRYO_HAVE_COOLPROP
+// Build the E1 saturation table for input.channels (worker channelsPrep.ts port): a 128-knot table
+// over [0.4·P, 1.6·P] around the inlet pressure; when the spec carries an inlet quality, resolve
+// inletEnthalpy = hF + x·hfg from the table at the inlet pressure. Throws on a bad fluid (caught by
+// the caller). The CoolProp backend is created once (thread-confined to whoever calls this).
+cryo::SatTable buildE1Table(cryo::PlateSimInput& input) {
+  static std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  cryo::ChannelFlowSpec& ch = *input.channels;
+  const double pLo = 0.4 * ch.inletPressure;
+  const double pHi = 1.6 * ch.inletPressure;
+  std::vector<cryo::SimWarning> warnings;
+  cryo::SatTable table = cryo::buildSatTable(*props, ch.refrigerant, pLo, pHi, 128, warnings);
+  if (ch.inletQuality.has_value()) {
+    cryo::plate::SatInterp interp = cryo::plate::makeSatInterp(table);
+    const cryo::plate::SatSample s = interp.at(ch.inletPressure);
+    const double x = std::min(1.0, std::max(0.0, *ch.inletQuality));
+    ch.inletEnthalpy = s.hF + x * s.hfg;
+  }
+  return table;
+}
+#endif
+
 // Read a Cryo Studio design file, open (DesignFile) + lower (lowerDesign) it to a PlateSimInput.
-// On success returns the input; on failure returns nullopt and sets `err`. E1 designs (channels
-// enabled ⇒ needsSatTable) are rejected here: building the saturation table needs a CoolProp
-// build this shell does not link — the design still OPENS, but only E0 solves are wired.
-std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path, std::string& err) {
+// On success returns the input and sets `tableOut` (an E1 saturation table when the design enables
+// channels, else nullopt for E0). On failure returns nullopt and sets `err`. E1 designs need a
+// CoolProp build: without CRYO_HAVE_COOLPROP the design still OPENS but the channels can't be
+// solved, so it is rejected with a clear message.
+std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
+                                                   std::optional<cryo::SatTable>& tableOut,
+                                                   std::string& err) {
+  tableOut.reset();
   std::ifstream f(path, std::ios::binary);
   if (!f) { err = "cannot open design file: " + path; return std::nullopt; }
   std::ostringstream ss;
@@ -327,12 +359,21 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path, std:
   cryo::DesignFile design;
   const cryo::DesignOpenResult opened = design.open(ss.str());
   if (!opened.ok) { err = "design parse: " + opened.error; return std::nullopt; }
-  const cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(design);
+  cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(design);
   if (!low.ok) { err = low.error; return std::nullopt; }
   if (low.needsSatTable) {
-    err = "design enables channels (E1); this shell has no CoolProp build to construct the "
-          "saturation table — only E0 (channels-off) designs solve here.";
+#ifdef CRYO_HAVE_COOLPROP
+    try {
+      tableOut = buildE1Table(low.input);
+    } catch (const std::exception& e) {
+      err = std::string("E1 saturation-table build failed: ") + e.what();
+      return std::nullopt;
+    }
+#else
+    err = "design enables channels (E1); this shell was built without CoolProp. Rebuild with "
+          "CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 solve.";
     return std::nullopt;
+#endif
   }
   err.clear();
   return low.input;
@@ -358,8 +399,9 @@ void applyResult(AppState& st, const cryo::PlateSimResult& r, const char* srcLab
 
 // Synchronous solve (startup path): solve on the calling thread, then apply. The interactive Run
 // path instead uses st.solver.submit(...) so the UI never blocks (result applied via the poll).
-void runSolve(AppState& st, const cryo::PlateSimInput& input, const char* srcLabel) {
-  applyResult(st, cryo::plate::simulatePlate(input, std::nullopt), srcLabel);
+void runSolve(AppState& st, const cryo::PlateSimInput& input,
+              const std::optional<cryo::SatTable>& table, const char* srcLabel) {
+  applyResult(st, cryo::plate::simulatePlate(input, table), srcLabel);
 }
 
 // Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
@@ -397,8 +439,8 @@ void buildUi(AppState& st) {
 
     const bool busy = st.solver.busy();
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button("Run CHT solve (E0)")) {
-      st.solver.submit(st.input, st.srcLabel);  // async — result applied by the main-loop poll
+    if (ImGui::Button("Run CHT solve")) {
+      st.solver.submit(st.input, st.table, st.srcLabel);  // async — applied by the main-loop poll
       st.status = "solving...";
     }
     ImGui::EndDisabled();
@@ -539,14 +581,15 @@ int main(int argc, char** argv) {
   // ---- headless field dump (no window/Vulkan): solve on CPU, colorize slice, write BMP -----
   if (!opts.dumpFieldPath.empty()) {
     cryo::PlateSimInput input = sampleInput();
+    std::optional<cryo::SatTable> table;
     if (!opts.openPath.empty()) {
       std::string err;
-      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, err);
+      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, table, err);
       if (!loaded) { std::fprintf(stderr, "dump: %s\n", err.c_str()); return 1; }
       input = std::move(*loaded);
-      std::printf("opened design %s\n", opts.openPath.c_str());
+      std::printf("opened design %s (%s)\n", opts.openPath.c_str(), table ? "E1" : "E0");
     }
-    const cryo::PlateSimResult r = cryo::plate::simulatePlate(input, std::nullopt);
+    const cryo::PlateSimResult r = cryo::plate::simulatePlate(input, table);
     if (!r.ok) { std::fprintf(stderr, "dump: solve failed\n"); return 1; }
     const int k = r.grid.nz / 2;
     const auto px = colorizeSlice(r, k);
@@ -564,16 +607,17 @@ int main(int argc, char** argv) {
   // checks it reproduces the synchronous solve. No Vulkan needed.
   if (opts.solveAsync) {
     cryo::PlateSimInput input = sampleInput();
+    std::optional<cryo::SatTable> table;
     if (!opts.openPath.empty()) {
       std::string err;
-      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, err);
+      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, table, err);
       if (!loaded) { std::fprintf(stderr, "async: %s\n", err.c_str()); return 1; }
       input = std::move(*loaded);
     }
-    const cryo::PlateSimResult sync = cryo::plate::simulatePlate(input, std::nullopt);
+    const cryo::PlateSimResult sync = cryo::plate::simulatePlate(input, table);
 
     cryostudio::SolverThread solver;
-    solver.submit(input, "async");
+    solver.submit(input, table, "async");
     std::optional<cryostudio::SolverThread::Done> done;
     for (int i = 0; i < 20000 && !done; ++i) {  // up to ~100 s; the sample is sub-second
       done = solver.takeResult();
@@ -667,20 +711,21 @@ int main(int argc, char** argv) {
   // Startup case: an opened design (--open) if given + loadable, else the built-in sample.
   if (!opts.openPath.empty()) {
     std::string err;
-    std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, err);
+    std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, app.table, err);
     if (loaded) {
       app.input = std::move(*loaded);
-      app.srcLabel = "Design solve OK";
-      std::printf("opened design %s\n", opts.openPath.c_str());
+      app.srcLabel = app.table ? "Design solve OK (E1)" : "Design solve OK (E0)";
+      std::printf("opened design %s (%s)\n", opts.openPath.c_str(), app.table ? "E1" : "E0");
     } else {
       app.input = sampleInput();
+      app.table.reset();
       app.srcLabel = "Design open failed (see console) — sample solve OK";
       std::fprintf(stderr, "open %s: %s\n", opts.openPath.c_str(), err.c_str());
     }
   } else {
     app.input = sampleInput();
   }
-  runSolve(app, app.input, app.srcLabel.c_str());
+  runSolve(app, app.input, app.table, app.srcLabel.c_str());
   std::printf("startup solve: %s\n", app.status.c_str());
 
   // ---- main loop ---------------------------------------------------------------------------

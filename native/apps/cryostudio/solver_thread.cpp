@@ -18,10 +18,12 @@ SolverThread::~SolverThread() {
   if (worker_.joinable()) worker_.join();
 }
 
-void SolverThread::submit(cryo::PlateSimInput input, std::string label) {
+void SolverThread::submit(cryo::PlateSimInput input, std::optional<cryo::SatTable> table,
+                          std::string label) {
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingInput_ = std::move(input);
+    pendingTable_ = std::move(table);
     pendingLabel_ = std::move(label);
     hasJob_ = true;  // coalesce: overwrite any prior not-yet-started job
   }
@@ -45,12 +47,14 @@ std::string SolverThread::note() const {
 void SolverThread::run() {
   for (;;) {
     cryo::PlateSimInput job;
+    std::optional<cryo::SatTable> table;
     std::string label;
     {
       std::unique_lock<std::mutex> lk(m_);
       cv_.wait(lk, [this] { return stop_ || hasJob_; });
       if (stop_) return;
       job = std::move(pendingInput_);
+      table = std::move(pendingTable_);
       label = std::move(pendingLabel_);
       hasJob_ = false;
     }
@@ -64,7 +68,7 @@ void SolverThread::run() {
     };
 
     auto result = std::make_shared<cryo::PlateSimResult>(
-        cryo::plate::simulatePlate(job, std::nullopt, nullptr, onProgress));
+        cryo::plate::simulatePlate(job, table, nullptr, onProgress));
 
     {
       std::lock_guard<std::mutex> lk(m_);

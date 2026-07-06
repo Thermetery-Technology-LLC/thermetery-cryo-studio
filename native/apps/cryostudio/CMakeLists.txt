@@ -33,6 +33,14 @@ target_link_libraries(cryostudio PRIVATE
   cryo_vulkan_headers
   cryo_plate)  # simulatePlate + viz helpers (COOLPROP-free E0/E1; brings cryo_conduction/core/cycle)
 
+# E1 in the app: when CoolProp is built, link the props lane so the app can build a saturation
+# table (buildSatTable) for channels-enabled designs and run the coupled solve. Off by default —
+# the app stays COOLPROP-free and rejects E1 designs with a clear message.
+if(CRYO_BUILD_COOLPROP)
+  target_link_libraries(cryostudio PRIVATE cryo_props)
+  target_compile_definitions(cryostudio PRIVATE CRYO_HAVE_COOLPROP)
+endif()
+
 cryo_target_warnings(cryostudio)   # -Wall -Wextra -Werror  (our code, strict)
 cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinism policy)
 
