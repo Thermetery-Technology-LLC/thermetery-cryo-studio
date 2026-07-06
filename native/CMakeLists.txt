@@ -139,6 +139,12 @@ cryo_finalize_shaders()
 # ============================================================================================
 add_subdirectory(apps/smoke)
 
+# N3.0 native application shell (GLFW + Vulkan + Dear ImGui docking). GPU-only — the window
+# needs a Vulkan surface + swapchain, so it is guarded on CRYO_BUILD_GPU.
+if(CRYO_BUILD_GPU)
+  add_subdirectory(apps/cryostudio)
+endif()
+
 # ---- git sha for the parity ledger (C1 hardening) ------------------------------------------
 # Computed once at configure time and passed to cryoparity as -DCRYO_GIT_SHA (design D-N7 /
 # C1-hardening: "prefer a -DCRYO_GIT_SHA compile definition wired in CMake with a fallback
