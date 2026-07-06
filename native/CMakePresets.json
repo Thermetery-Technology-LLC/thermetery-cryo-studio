@@ -24,6 +24,14 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
     },
     {
+      "name": "dev-w64devkit-full",
+      "inherits": "dev-w64devkit",
+      "displayName": "Local w64devkit GCC (Ninja, Release, CoolProp ON)",
+      "description": "The documented app-dev preset (E3): dev-w64devkit + CRYO_BUILD_COOLPROP so cryostudio solves cycles in-app (E1 + cryoparity also build). Needs the CoolProp submodule checked out.",
+      "binaryDir": "${sourceDir}/build/dev-w64devkit-full",
+      "cacheVariables": { "CRYO_BUILD_COOLPROP": "ON" }
+    },
+    {
       "name": "ci-msvc",
       "displayName": "CI MSVC (portability gate)",
       "description": "windows-latest preinstalled MSVC. /O2 /std:c++20 /fp:precise, committed .spv (no glslang).",
@@ -53,6 +61,7 @@
   ],
   "buildPresets": [
     { "name": "dev-w64devkit",       "configurePreset": "dev-w64devkit" },
+    { "name": "dev-w64devkit-full",  "configurePreset": "dev-w64devkit-full" },
     { "name": "dev-w64devkit-debug", "configurePreset": "dev-w64devkit-debug" },
     { "name": "ci-msvc",             "configurePreset": "ci-msvc" },
     { "name": "ci-gcc",              "configurePreset": "ci-gcc" }
@@ -61,6 +70,11 @@
     {
       "name": "dev-w64devkit",
       "configurePreset": "dev-w64devkit",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "dev-w64devkit-full",
+      "configurePreset": "dev-w64devkit-full",
       "output": { "outputOnFailure": true }
     },
     {

@@ -1,0 +1,76 @@
+# libs/app — the native app-layer store (E3/N5.0): builder-graph model + sanitizer reification
+# (graph_io over the DesignFile document), the graph→SystemSpec compiler (1:1 port of
+# src/ui/builder/compile.ts), canned demos, the AppState store mirror (src/store/appStore.ts
+# action rules as pure transitions), display units, and the P-h scale port (N5.3).
+#
+# Layering (mirrors the web deliberately): compile/state live in the UI/store layer, OUTSIDE
+# the engine — cryo_core stays the types/DesignFile contract mirror and does not reify the
+# builder graph. cryo_app links cryo_core (+ cryo_props_headers for the SaturationDome/
+# FluidInfo TYPES only) and NEVER links CoolProp, GPU, or ImGui: everything here is
+# ctest-able without a window ("the gate of record on this box is ctest").
+#
+# Contract headers (include/cryo/app/{graph_types,app_state}.hpp) are [F]-owned — same rule
+# as cryo/types.hpp. Do not modify them in port work.
+
+add_library(cryo_app_headers INTERFACE)
+target_include_directories(cryo_app_headers INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(cryo_app_headers INTERFACE cryo_core_headers cryo_props_headers)
+
+# --------------------------------------------------------------------------------------------
+# cryo_app (N5.0) — STATIC. Sources land per module (EXISTS-guarded, plate-skeleton idiom) so
+# the tree configures + builds green while executor ports land in parallel.
+# --------------------------------------------------------------------------------------------
+set(_app_sources "")
+foreach(_s
+    graph_types   # PART_PORTS/defaultPartData/kindOf tables ([F], with the contract headers)
+    units         # src/ui/units.ts port (display-only conversions + en-US formatting)
+    demos         # src/store/demos.ts port (2 canned designs, verbatim)
+    compile       # src/ui/builder/compile.ts port (error strings verbatim — test contract)
+    graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
+    app_state     # appStore.ts action rules as pure transitions
+    ph_scale)     # src/ui/results/phScale.ts port (N5.3)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_s}.cpp")
+    list(APPEND _app_sources "src/${_s}.cpp")
+  endif()
+endforeach()
+
+add_library(cryo_app STATIC ${_app_sources})
+target_include_directories(cryo_app
+  PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# design_file.hpp is a private core header; graph_io/app_state reach it through this include
+# path (the symbols are compiled into libcryo_core.a). Mirrors cryo_plate → conduction/src.
+target_include_directories(cryo_app PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")
+target_link_libraries(cryo_app
+  PUBLIC cryo_core cryo_props_headers
+  PRIVATE nlohmann_json)
+cryo_target_warnings(cryo_app)
+cryo_fp_strict(cryo_app)
+
+# --------------------------------------------------------------------------------------------
+# ctests — one binary per module (props/conduction/plate idiom). A test is wired only once its
+# file exists, so the skeleton builds green before each port lands. CRYO_VALIDATION_DIR gives
+# the demo/design round-trip tests the web-generated fixtures (D-N7).
+# --------------------------------------------------------------------------------------------
+if(CRYO_BUILD_TESTS)
+  set(_app_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+  foreach(_t
+      graph_types units demos compile graph_io app_state ph_scale)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
+      continue()
+    endif()
+    add_executable(app_${_t}_test tests/${_t}_test.cpp)
+    target_link_libraries(app_${_t}_test PRIVATE cryo_app cryo_test_support nlohmann_json)
+    target_include_directories(app_${_t}_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/core/src")
+    cryo_target_warnings(app_${_t}_test)
+    cryo_fp_strict(app_${_t}_test)
+    add_test(NAME "app::${_t}" COMMAND app_${_t}_test)
+    set_tests_properties("app::${_t}" PROPERTIES
+      LABELS "cpu;app"
+      ENVIRONMENT "${_app_test_env}")
+  endforeach()
+endif()

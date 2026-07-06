@@ -1,0 +1,38 @@
+# E3 — Native GUI feature parity: status
+
+Records the state of E3 (N5–N8: cycle-in-app + Builder + Results, Plate Lab parity, Workshop
+3D). Plan of record: [PLAN-E3-kickoff.md](../PLAN-E3-kickoff.md). Branch: `e3/n5-core`.
+Local `ctest` on the vendored w64devkit toolchain remains the gate of record (gh/CI offline on
+this box; see e2-native-app-status.md environment notes — they all still hold).
+
+## Marquee gate — Gate C3 (system workflow: build graph → solve → results, natively): OPEN
+
+Target: the two demo designs compile (graph→SystemSpec, error strings byte-matching the web
+compiler) and solve in-app on the solver thread, matching the web `wasm-cpu` oracle within
+`CYCLE_NATIVE_GATES`; results render in a native Results view (KPI/loop cards, state-point
+table, P-h with CoolProp domes); design open→save stays byte-stable including sections the
+GUI now edits.
+
+## Status
+
+| Item | State | Evidence |
+|---|---|---|
+| N5.0 `libs/app` scaffold + [F] contract headers (`graph_types.hpp`, `app_state.hpp`) | DONE (2026-07-06) | builds green under dev-w64devkit; headers mirror graphTypes.ts/appStore.ts field-for-field |
+| N5.0 `dev-w64devkit-full` preset (COOLPROP ON app-dev preset, D-E3-5) | DONE | CMakePresets.json |
+| N5.0 ports: units [S], demos [S], compile [O], graph_io [O], app_state [O] | IN FLIGHT | executor fan-out running; `ctest -L app` is the gate |
+| N5.1 SolveCycle on the solver thread + dome cache + headless run flags | pending | |
+| N5.2 shell chrome (top bar / status bar / per-view docking) | pending | |
+| N5.3 Results view + P-h diagram (ImPlot + phScale port) | pending | |
+| N6 Builder view (hand-rolled canvas, D-E3-1) | pending | |
+| N7 Plate Lab parity | pending | |
+| N8 Workshop 3D (re-scoped old "N5", Amendment 1) | pending | |
+
+## Decisions applied so far
+
+- D-E3-3/D-E3-4: `cryo_app` STATIC lib at `native/libs/app` — graph model + compile + demos +
+  store rules + units, no CoolProp/GPU/ImGui linkage; contract headers [F]-owned.
+- Async split of the web store (binding, documented in `app_state.hpp`): each web async action
+  maps to pure begin/finish/fail transitions; the shell wires them to the solver-thread
+  mailbox. This keeps every store rule ctest-able without a window.
+- The `AppState` owns a `DesignFile` backing document; graph edits patch in place via
+  `graph_io` so unknown fields/sections (workshop until N8) round-trip byte-losslessly.
