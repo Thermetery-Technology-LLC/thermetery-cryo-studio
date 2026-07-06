@@ -20,12 +20,21 @@ GUI now edits.
 | N5.0 `libs/app` scaffold + [F] contract headers (`graph_types.hpp`, `app_state.hpp`) | DONE (2026-07-06) | builds green under dev-w64devkit; headers mirror graphTypes.ts/appStore.ts field-for-field |
 | N5.0 `dev-w64devkit-full` preset (COOLPROP ON app-dev preset, D-E3-5) | DONE | CMakePresets.json |
 | N5.0 ports: units [S], demos [S], compile [O], graph_io [O], app_state [O] | IN FLIGHT | executor fan-out running; `ctest -L app` is the gate |
+| N5.1 (web side) demo-system goldens: `demo1-system`/`demo2-system` cases + expected | DONE (2026-07-06, commit 26df847) | generate-goldens.mjs bootstrap; byte-deterministic clean-state rerun; `--check` 9/9; vitest goldens.test.ts 19/19 (count guard 7→9); tolerances = CYCLE_NATIVE_GATES verbatim; both demos solve ok (FROST_RISK advisories expected at default ambient) |
 | N5.1 SolveCycle on the solver thread + dome cache + headless run flags | pending | |
 | N5.2 shell chrome (top bar / status bar / per-view docking) | pending | |
 | N5.3 Results view + P-h diagram (ImPlot + phScale port) | pending | |
 | N6 Builder view (hand-rolled canvas, D-E3-1) | pending | |
 | N7 Plate Lab parity | pending | |
 | N8 Workshop 3D (re-scoped old "N5", Amendment 1) | pending | |
+
+## Baseline (pre-E3 reference for every gate's "nothing regressed" clause)
+
+- `ctest --preset dev-w64devkit -L cpu`: **33/33 passed** (2026-07-06, includes the coolprop-
+  labeled E1 suite — that build dir has COOLPROP cached ON from E1 work).
+- `dev-w64devkit-full` (D-E3-5) configured + fully built (242 targets incl. cryostudio.exe,
+  cryoparity.exe, CoolProp, implot) — the N5.1+ gate environment.
+- Branch `e3/n5-core` pushed, tracking origin.
 
 ## Decisions applied so far
 
