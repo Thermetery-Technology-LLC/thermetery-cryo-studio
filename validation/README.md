@@ -22,20 +22,24 @@ validation/
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
 
-## The six cases
+## The nine cases
 
 | caseId | kind | what it proves |
 |---|---|---|
 | `cycle-single-r134a-txv-noline` | cycle | single-stage TXV, no lines — the v1 fast path (no lineDrops/charge/P1) |
 | `cycle-single-r290-captube-lines` | cycle | cap-tube + 4 lumped lines + component volumes → lineDrops / P1 / P2 / charge |
 | `cycle-cascade-r404a-r23-lines` | cycle | two-stage cascade with lines on both loops; cascade HX coupling |
+| `cycle-single-r134a-seg8-suction` | cycle | segmented suction line (M11.4): 8 per-leg segments over the lumped scalars |
+| `demo1-system` | cycle | E3/N5.1 — the "R290 chiller" demo graph exactly as `compileGraph` + default ambient produce it (the native in-app solve gate) |
+| `demo2-system` | cycle | E3/N5.1 — the "Cascade −45 °C" demo graph, same bootstrap (cascade in-app solve gate) |
 | `plate-e0-sample-200w` | plate | E0 conduction on the sample plate (no channels, no provenance keys) |
 | `plate-e1-sample-synthetic` | plate | E1 per-channel march with the 16-pt constant synthetic SatTable embedded verbatim |
 | `plate-e1-sample-r134a` | plate | E1 march with a real-fluid SatTable rebuilt from CoolProp via the `satTableBuild` range policy |
 
-A seventh case, `cycle-single-r134a-seg8-suction`, is added by M11.4 (segmented
-lines) once M10.1 and M11.2 have landed; the generator and byte-gate skip it by
-id until its expected fixture exists.
+The demo-system cases are bootstrapped (once, when missing) by
+`scripts/generate-goldens.mjs` from `src/store/demos.ts` + `compileGraph()` with
+the store's default ambient attached — byte-for-byte the spec the native app's
+`beginRunCycle()` must produce from an untouched demo.
 
 ## Fixture schema
 
