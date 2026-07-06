@@ -3,6 +3,14 @@
   "app": "cryo-studio",
   "nodes": [],
   "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
   "plate": {
     "material": {
       "name": "copper",

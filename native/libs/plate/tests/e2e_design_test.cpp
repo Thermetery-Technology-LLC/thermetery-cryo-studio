@@ -12,7 +12,8 @@
 //
 // The design's plate section lowers to the SAME PlateSimInput as the plate-e0-sample-200w case
 // (which system_test already gates against the same expected fixture), so the fixture is a valid
-// web oracle here. Lossless-interchange is proven independently by DesignFile save() idempotency.
+// web oracle here. Lossless interchange is proven by save() BYTE-REPRODUCING the on-disk file
+// (the web's JSON.stringify(_, 2) shape, untouched ambient/workshop sections preserved).
 // COOLPROP-free: the design has channels disabled ⇒ E0 (no sat table).
 // ============================================================================================
 #include <cmath>
@@ -60,12 +61,23 @@ int main() {
   ct::check(design.version() == 4, "design version 4");
   ct::check(design.app() == "cryo-studio", "design app tag");
 
-  // 2) Lossless interchange: open(save())→save() is byte-identical (round-trip idempotent). ------
+  // 2) Lossless interchange. The on-disk design is byte-REPRODUCED by DesignFile::save() — save()
+  //    emits exactly the web's JSON.stringify(design, _, 2) shape (2-space indent, no trailing
+  //    newline, document order preserved, incl. the untouched ambient/workshop sections the native
+  //    app does not model). That equality is the strong lossless-interchange proof, not merely
+  //    writer fixed-point.
   const std::string s1 = design.save();
+  {
+    std::size_t d = 0;
+    while (d < s1.size() && d < text.size() && s1[d] == text[d]) ++d;
+    const std::string detail = "save()=" + std::to_string(s1.size()) + " B, file=" +
+                               std::to_string(text.size()) + " B, first diff @" + std::to_string(d);
+    ct::check(s1 == text, "save() byte-reproduces the on-disk design file", detail);
+  }
+  // …and the writer is a fixed point: re-open save() and save again → identical.
   cryo::DesignFile reopened;
   ct::check(reopened.open(s1).ok, "re-open of saved text");
-  const std::string s2 = reopened.save();
-  ct::check(s1 == s2, "save() idempotent (untouched sections byte-preserved)");
+  ct::check(reopened.save() == s1, "save() idempotent (fixed point)");
 
   // 3) Lowers to an E0 PlateSimInput (channels disabled ⇒ no sat table). -------------------------
   const cp::DesignLowerResult low = cp::lowerDesign(design);

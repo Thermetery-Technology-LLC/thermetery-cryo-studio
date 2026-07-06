@@ -12,9 +12,11 @@
 //     inletEnthalpy = 0 and inletQuality set; the CALLER resolves the enthalpy from a saturation
 //     table (prepareChannelsRun/buildSatTable — CoolProp-gated, hence `needsSatTable`).
 //
-// Mesh geometry is NOT stored in a design file (only meshName; appStore.ts:753). The procedural
-// sample plate ("Sample cold plate (procedural)") is rebuilt via generateSamplePlate(); any
-// other mesh name errors here — the STL must be re-imported to supply the geometry.
+// Mesh geometry is NOT stored in a design file (only meshName; appStore.ts:753). ONLY the sample
+// plate's sentinel name ("Sample cold plate (procedural)") is rebuilt via generateSamplePlate();
+// a named STL — or a blank name — is an error (the geometry must be re-imported). The sample is
+// never auto-substituted: the web keeps the in-session mesh and only hints a differing file
+// meshName, so silently swapping in the sample would risk solving the wrong geometry.
 // ============================================================================================
 #pragma once
 

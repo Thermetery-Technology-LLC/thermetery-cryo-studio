@@ -32,11 +32,18 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design) {
 
   PlateSimInput input;
 
-  // --- mesh: geometry is not serialized (only meshName). Rebuild the procedural sample; a named
-  //     STL cannot be reconstructed from the design file alone (needs re-import). ---------------
+  // --- mesh: geometry is not serialized (only meshName). Rebuild ONLY the procedural sample from
+  //     its sentinel name; never auto-substitute it (the web keeps the in-session mesh and only
+  //     surfaces a differing file meshName as a hint — it never swaps in the sample). A named STL
+  //     or a blank name is therefore an error here rather than a silent wrong-geometry solve. ----
   const std::string meshName = plate.meshName.value_or(std::string{});
-  if (meshName.empty() || meshName == kSampleMeshName) {
+  if (meshName == kSampleMeshName) {
     input.mesh = generateSamplePlate();
+  } else if (meshName.empty()) {
+    out.error = "Design does not name a mesh; the native standalone can only rebuild the "
+                "procedural sample plate and never auto-substitutes geometry (the web solves the "
+                "in-session mesh, which this shell has none of).";
+    return out;
   } else {
     out.error = "Design references imported mesh \"" + meshName +
                 "\"; re-import the STL to solve (native standalone rebuilds only the procedural "
@@ -64,10 +71,20 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design) {
   const auto& ui = design.channelsUI();
   if (ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
     if (ui.source == "manual") {
-      // refrigerant = refrigerantManual ?? compressor node's refrigerant. The native DesignFile
-      // does not reify the builder graph, so only refrigerantManual is available here.
+      // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
+      // DesignFile does not reify the builder graph, so when refrigerantManual is unset we cannot
+      // tell whether the web would have resolved a refrigerant from the compressor (⇒ E1 march) or
+      // not (⇒ E0). Fail loudly rather than silently solving E0 — silent wrong-physics is the
+      // worse outcome for a design that explicitly enabled channels.
       const bool haveRefrigerant = ui.refrigerantManual.has_value() && !ui.refrigerantManual->empty();
-      if (haveRefrigerant && ui.mdotManual > 0 && ui.inletPressureManual > 0) {
+      if (!haveRefrigerant) {
+        out.error = "Design enables channels but channels.refrigerantManual is unset; the native "
+                    "standalone resolves the channel refrigerant only from refrigerantManual (the "
+                    "web also reads it from the compressor node, which this shell does not model). "
+                    "Set channels.refrigerantManual, or disable channels to solve E0.";
+        return out;
+      }
+      if (ui.mdotManual > 0 && ui.inletPressureManual > 0) {
         ChannelFlowSpec spec;
         spec.refrigerant = *ui.refrigerantManual;
         spec.mdotTotal = ui.mdotManual;
@@ -80,7 +97,8 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design) {
         input.channels = std::move(spec);
         out.needsSatTable = true;
       }
-      // else: effectiveChannelSpec returns null ⇒ E0 (channels left absent).
+      // else: mdot/pressure non-positive ⇒ effectiveChannelSpec returns null ⇒ E0. Faithful: the
+      // web sees the same values here and also degrades (no graph dependency for these).
     }
     // source == "fromCycle": no low loop natively ⇒ effectiveChannelSpec returns null ⇒ E0.
   }
