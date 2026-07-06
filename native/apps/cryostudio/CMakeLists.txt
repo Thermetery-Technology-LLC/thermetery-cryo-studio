@@ -20,7 +20,8 @@ add_executable(cryostudio
   main.cpp
   gpu_window.cpp
   field_texture.cpp
-  solver_thread.cpp)
+  solver_thread.cpp
+  render3d.cpp)
 target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the

@@ -17,6 +17,7 @@
 // ============================================================================================
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
+#include "render3d.hpp"
 #include "solver_thread.hpp"
 
 #include <volk.h>
@@ -67,6 +68,7 @@ struct Options {
   bool headless{false};      // --frames given
   int frames{0};             // number of frames to render in headless mode
   std::string dumpFieldPath; // --dump-field <path.bmp>: solve, write the colorized slice, exit
+  std::string dump3dPath;    // --dump-3d <path.bmp>: solve, write a 3D surface-voxel render, exit
   std::string openPath;      // --open <design.json>: solve this design instead of the sample
   std::string meshPath;      // --mesh <file.stl>: geometry for a design's named (non-sample) mesh
   bool solveAsync{false};    // --solve-async: headless SolverThread self-test (no window), exit
@@ -82,6 +84,8 @@ Options parseArgs(int argc, char** argv) {
       if (o.frames < 0) o.frames = 0;
     } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {
       o.dumpFieldPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-3d") == 0 && i + 1 < argc) {
+      o.dump3dPath = argv[++i];
     } else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
       o.openPath = argv[++i];
     } else if (std::strcmp(argv[i], "--mesh") == 0 && i + 1 < argc) {
@@ -267,6 +271,7 @@ struct AppState {
   std::string srcLabel{"E0 sample solve OK"};  // its status prefix (sample vs opened design)
   cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3)
   bool showCredits{false};                     // Help > About toggles the Credits window
+  bool view3d{false};                          // Viewport: 3D surface render vs the 2D z-slice
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -304,8 +309,14 @@ std::vector<std::array<uint8_t, 4>> colorizeSlice(const cryo::PlateSimResult& r,
 
 void reuploadSlice(AppState& st) {
   if (!st.hasResult || !st.fieldTex) return;
-  const auto px = colorizeSlice(st.result, st.sliceK);
-  st.fieldTex->upload(st.result.grid.nx, st.result.grid.ny, px);
+  if (st.view3d) {
+    const int W = 640, H = 480;
+    const std::vector<std::array<uint8_t, 4>> px = cryostudio::renderSurface3D(st.result, W, H);
+    st.fieldTex->upload(W, H, px);
+  } else {
+    const std::vector<std::array<uint8_t, 4>> px = colorizeSlice(st.result, st.sliceK);
+    st.fieldTex->upload(st.result.grid.nx, st.result.grid.ny, px);
+  }
 }
 
 // The built-in E0 demo case: a 60x60x8 mm copper sample plate with a central 200 W load and no
@@ -474,10 +485,13 @@ void buildUi(AppState& st) {
     ImGui::TextWrapped("%s", st.status.c_str());
 
     if (st.hasResult) {
-      int k = st.sliceK;
-      if (ImGui::SliderInt("z slice", &k, 0, std::max(0, st.result.grid.nz - 1))) {
-        st.sliceK = k;
-        reuploadSlice(st);
+      if (ImGui::Checkbox("3D surface view", &st.view3d)) reuploadSlice(st);
+      if (!st.view3d) {
+        int k = st.sliceK;
+        if (ImGui::SliderInt("z slice", &k, 0, std::max(0, st.result.grid.nz - 1))) {
+          st.sliceK = k;
+          reuploadSlice(st);
+        }
       }
     }
   }
@@ -514,12 +528,16 @@ void buildUi(AppState& st) {
       const float th = static_cast<float>(st.fieldTex->height());
       const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
       const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
-      ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
+      if (st.view3d)
+        ImGui::TextUnformatted("3D surface voxels (temperature; blue=cool -> red=hot)");
+      else
+        ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
       const ImVec2 imgPos = ImGui::GetCursorScreenPos();
       ImGui::Image(st.fieldTex->textureId(), sz);
-      // Point probe (N4.4): hovering the slice reads the voxel temperature under the cursor via
+      // Point probe (N4.4): hovering the 2D slice reads the voxel temperature under the cursor via
       // the CPU-side probePoint (no GPU readback). The slice texture is row-major with j=0 at top.
-      if (ImGui::IsItemHovered() && sz.x > 0 && sz.y > 0) {
+      // Only meaningful for the 2D slice (the 3D render is a projected view, not a voxel grid).
+      if (!st.view3d && ImGui::IsItemHovered() && sz.x > 0 && sz.y > 0) {
         const ImVec2 mp = ImGui::GetMousePos();
         const int i = static_cast<int>((mp.x - imgPos.x) / sz.x * static_cast<float>(st.result.grid.nx));
         const int j = static_cast<int>((mp.y - imgPos.y) / sz.y * static_cast<float>(st.result.grid.ny));
@@ -619,6 +637,31 @@ int main(int argc, char** argv) {
     }
     std::printf("dumped %dx%d field slice z=%d to %s (Tmax %.2f K, Rjc %.4f K/W)\n", r.grid.nx,
                 r.grid.ny, k, opts.dumpFieldPath.c_str(), r.Tmax, r.Rjc);
+    return 0;
+  }
+
+  // ---- headless 3D surface-voxel render (no window/Vulkan): solve + render + BMP -------------
+  if (!opts.dump3dPath.empty()) {
+    cryo::PlateSimInput input = sampleInput();
+    std::optional<cryo::SatTable> table;
+    if (!opts.openPath.empty()) {
+      std::string err;
+      std::optional<cryo::PlateSimInput> loaded =
+          inputFromDesign(opts.openPath, opts.meshPath, table, err);
+      if (!loaded) { std::fprintf(stderr, "dump-3d: %s\n", err.c_str()); return 1; }
+      input = std::move(*loaded);
+      std::printf("opened design %s (%s)\n", opts.openPath.c_str(), table ? "E1" : "E0");
+    }
+    const cryo::PlateSimResult r = cryo::plate::simulatePlate(input, table);
+    if (!r.ok) { std::fprintf(stderr, "dump-3d: solve failed\n"); return 1; }
+    const int W = 900, H = 675;
+    const std::vector<std::array<uint8_t, 4>> px = cryostudio::renderSurface3D(r, W, H);
+    if (!writeBmp(opts.dump3dPath, W, H, px)) {
+      std::fprintf(stderr, "dump-3d: BMP write failed\n");
+      return 1;
+    }
+    std::printf("dumped %dx%d 3D surface-voxel render to %s (Tmax %.2f K)\n", W, H,
+                opts.dump3dPath.c_str(), r.Tmax);
     return 0;
   }
 
