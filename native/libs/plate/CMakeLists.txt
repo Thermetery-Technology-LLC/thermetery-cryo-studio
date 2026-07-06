@@ -113,6 +113,23 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endif()
 
+  # E1 CoolProp system parity (plate-e1-sample-r134a): the satTableBuild path — builds the R134a
+  # saturation table via cryo_props (CoolProp) and gates the coupled solve vs the wasm-cpu oracle.
+  # Links CoolProp, so built only with CRYO_BUILD_COOLPROP (the plate lab itself stays COOLPROP-free).
+  if(CRYO_BUILD_COOLPROP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/e1_coolprop_test.cpp")
+    add_executable(plate_e1_coolprop_test tests/e1_coolprop_test.cpp)
+    target_link_libraries(plate_e1_coolprop_test PRIVATE cryo_plate cryo_props cryo_test_support nlohmann_json)
+    target_include_directories(plate_e1_coolprop_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_e1_coolprop_test)
+    cryo_fp_strict(plate_e1_coolprop_test)
+    add_test(NAME "plate::e1_coolprop" COMMAND plate_e1_coolprop_test)
+    set_tests_properties("plate::e1_coolprop" PROPERTIES
+      LABELS "cpu;plate;coolprop"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.
   add_test(NAME "plate::determinism_guard"
            COMMAND "${CMAKE_COMMAND}"
