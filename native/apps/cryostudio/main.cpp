@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -45,6 +46,7 @@
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/stl.hpp"  // parseSTL (import geometry for a design's named mesh)
 #include "cryo/plate/viz.hpp"
 #include "credits_manifest.hpp"  // generated: kCreditsManifestJson (embedded third_party MANIFEST)
 #include "design_file.hpp"       // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
@@ -66,6 +68,7 @@ struct Options {
   int frames{0};             // number of frames to render in headless mode
   std::string dumpFieldPath; // --dump-field <path.bmp>: solve, write the colorized slice, exit
   std::string openPath;      // --open <design.json>: solve this design instead of the sample
+  std::string meshPath;      // --mesh <file.stl>: geometry for a design's named (non-sample) mesh
   bool solveAsync{false};    // --solve-async: headless SolverThread self-test (no window), exit
   bool printCredits{false};  // --credits: print the embedded third-party manifest, exit
 };
@@ -81,6 +84,8 @@ Options parseArgs(int argc, char** argv) {
       o.dumpFieldPath = argv[++i];
     } else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
       o.openPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--mesh") == 0 && i + 1 < argc) {
+      o.meshPath = argv[++i];
     } else if (std::strcmp(argv[i], "--solve-async") == 0) {
       o.solveAsync = true;
     } else if (std::strcmp(argv[i], "--credits") == 0) {
@@ -349,6 +354,7 @@ cryo::SatTable buildE1Table(cryo::PlateSimInput& input) {
 // CoolProp build: without CRYO_HAVE_COOLPROP the design still OPENS but the channels can't be
 // solved, so it is rejected with a clear message.
 std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
+                                                   const std::string& meshPath,
                                                    std::optional<cryo::SatTable>& tableOut,
                                                    std::string& err) {
   tableOut.reset();
@@ -359,7 +365,20 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
   cryo::DesignFile design;
   const cryo::DesignOpenResult opened = design.open(ss.str());
   if (!opened.ok) { err = "design parse: " + opened.error; return std::nullopt; }
-  cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(design);
+
+  // Optional STL geometry for a design that names an imported (non-sample) mesh.
+  std::optional<cryo::TriangleMesh> meshOverride;
+  if (!meshPath.empty()) {
+    std::ifstream mf(meshPath, std::ios::binary);
+    if (!mf) { err = "cannot open mesh file: " + meshPath; return std::nullopt; }
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(mf)),
+                                     std::istreambuf_iterator<char>());
+    cryo::TriangleMesh mesh = cryo::plate::parseSTL(bytes);
+    if (mesh.positions.size() < 9) { err = "mesh file has no triangles: " + meshPath; return std::nullopt; }
+    meshOverride = std::move(mesh);
+  }
+
+  cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(design, std::move(meshOverride));
   if (!low.ok) { err = low.error; return std::nullopt; }
   if (low.needsSatTable) {
 #ifdef CRYO_HAVE_COOLPROP
@@ -584,7 +603,8 @@ int main(int argc, char** argv) {
     std::optional<cryo::SatTable> table;
     if (!opts.openPath.empty()) {
       std::string err;
-      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, table, err);
+      std::optional<cryo::PlateSimInput> loaded =
+          inputFromDesign(opts.openPath, opts.meshPath, table, err);
       if (!loaded) { std::fprintf(stderr, "dump: %s\n", err.c_str()); return 1; }
       input = std::move(*loaded);
       std::printf("opened design %s (%s)\n", opts.openPath.c_str(), table ? "E1" : "E0");
@@ -610,7 +630,8 @@ int main(int argc, char** argv) {
     std::optional<cryo::SatTable> table;
     if (!opts.openPath.empty()) {
       std::string err;
-      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, table, err);
+      std::optional<cryo::PlateSimInput> loaded =
+          inputFromDesign(opts.openPath, opts.meshPath, table, err);
       if (!loaded) { std::fprintf(stderr, "async: %s\n", err.c_str()); return 1; }
       input = std::move(*loaded);
     }
@@ -711,7 +732,8 @@ int main(int argc, char** argv) {
   // Startup case: an opened design (--open) if given + loadable, else the built-in sample.
   if (!opts.openPath.empty()) {
     std::string err;
-    std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, app.table, err);
+    std::optional<cryo::PlateSimInput> loaded =
+        inputFromDesign(opts.openPath, opts.meshPath, app.table, err);
     if (loaded) {
       app.input = std::move(*loaded);
       app.srcLabel = app.table ? "Design solve OK (E1)" : "Design solve OK (E0)";

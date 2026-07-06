@@ -20,6 +20,7 @@
 // ============================================================================================
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include "cryo/types.hpp"
@@ -48,6 +49,12 @@ struct DesignLowerResult {
 /// Lower `design`'s plate section into a PlateSimInput for a standalone (no-cycle) solve.
 /// Returns {ok:false,error} when the design carries no plate section, a required field is
 /// missing/invalid, or the referenced mesh cannot be rebuilt without an STL re-import.
-DesignLowerResult lowerDesign(const cryo::DesignFile& design);
+///
+/// `meshOverride` supplies the geometry for a design that references an imported (non-sample)
+/// mesh — the app passes a parsed STL here (the design file stores only meshName, not geometry).
+/// It is used ONLY when the design does NOT name the procedural sample (the sentinel always wins,
+/// so an override can't silently replace the built-in sample).
+DesignLowerResult lowerDesign(const cryo::DesignFile& design,
+                              std::optional<cryo::TriangleMesh> meshOverride = std::nullopt);
 
 }  // namespace cryo::plate

@@ -22,7 +22,8 @@ constexpr double kDefaultVoxelSize = 1e-3;       // m
 
 }  // namespace
 
-DesignLowerResult lowerDesign(const cryo::DesignFile& design) {
+DesignLowerResult lowerDesign(const cryo::DesignFile& design,
+                              std::optional<cryo::TriangleMesh> meshOverride) {
   DesignLowerResult out;
   const auto& plate = design.plate();
   if (!plate.present) {
@@ -32,13 +33,16 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design) {
 
   PlateSimInput input;
 
-  // --- mesh: geometry is not serialized (only meshName). Rebuild ONLY the procedural sample from
-  //     its sentinel name; never auto-substitute it (the web keeps the in-session mesh and only
-  //     surfaces a differing file meshName as a hint — it never swaps in the sample). A named STL
-  //     or a blank name is therefore an error here rather than a silent wrong-geometry solve. ----
+  // --- mesh: geometry is not serialized (only meshName). The procedural sample's sentinel name
+  //     always rebuilds via generateSamplePlate (the sentinel wins so an override can't silently
+  //     replace the built-in sample). Otherwise, a caller-supplied meshOverride (e.g. an STL the
+  //     app imported) provides the geometry; without one, a named STL or a blank name is an error
+  //     rather than a silent wrong-geometry solve. ----------------------------------------------
   const std::string meshName = plate.meshName.value_or(std::string{});
   if (meshName == kSampleMeshName) {
     input.mesh = generateSamplePlate();
+  } else if (meshOverride.has_value()) {
+    input.mesh = std::move(*meshOverride);
   } else if (meshName.empty()) {
     out.error = "Design does not name a mesh; the native standalone can only rebuild the "
                 "procedural sample plate and never auto-substitutes geometry (the web solves the "
@@ -46,7 +50,8 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design) {
     return out;
   } else {
     out.error = "Design references imported mesh \"" + meshName +
-                "\"; re-import the STL to solve (native standalone rebuilds only the procedural "
+                "\"; supply it with --mesh <file.stl> (the design stores only the mesh name, not "
+                "the geometry — the native standalone otherwise rebuilds only the procedural "
                 "sample plate).";
     return out;
   }
