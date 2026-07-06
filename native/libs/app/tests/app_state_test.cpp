@@ -1,0 +1,959 @@
+// ============================================================================================
+// app_state_test.cpp (labels cpu;app) — the appStore.ts action-rule contract as pure
+// transitions (app_state.hpp). Mirrors src/store/appStore.test.ts intent where one exists and
+// otherwise derives each check from appStore.ts directly:
+//   - the full staleness matrix (move/select never stale; delete/add/connect/updateNodeData/
+//     setEdgeLine-real-change do; setAmbient IFF a result exists; failRunCycle NOT stale;
+//     clear/setGraph reset);
+//   - onConnect replacement filter (same source handle → 1 edge; same target handle → replace);
+//   - setEdgeLine no-op branches (missing edge / unchanged / clear-when-absent) + real change;
+//   - addPart id template + advanceNodeCounter (load "compressor-7" → addPart yields "-8");
+//   - applyPlateToLoop 3 branches with VERBATIM reason strings + the success write;
+//   - effectiveChannelSpec fromCycle (fabricated ok SystemResult with a statePoint id '4') and
+//     manual (quality clamp, compressor-refrigerant fallback);
+//   - effectiveTcoolant both modes; totalLoad;
+//   - loadDesign for each committed fixture (node/edge counts + ambient rule) + the open→
+//     serializeDesign byte round-trip for the v4 fixtures (the round-trip gate) + minimal-v1's
+//     v1→v4 restamp accepted; serialize of a NEW design (addPart) → loadDesign accepts it.
+// ============================================================================================
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "cryo/app/app_state.hpp"
+#include "cryo/app/graph_types.hpp"
+#include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
+#include "golden.hpp"
+
+namespace fs = std::filesystem;
+using namespace cryo;
+using namespace cryo::app;
+using cryo::testing::check;
+using cryo::testing::exitCode;
+using cryo::testing::fail;
+using cryo::testing::validationRoot;
+
+namespace {
+
+std::string readFile(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+// A small linear graph the store can operate on: compressor-a -> condenser-b.
+void seedTwoNodeGraph(AppState& s) {
+  PartNode a;
+  a.id = "compressor-a";
+  a.position = Vec2{0, 0};
+  a.data = defaultPartData(PartKind::Compressor);
+  PartNode b;
+  b.id = "condenser-b";
+  b.position = Vec2{100, 0};
+  b.data = defaultPartData(PartKind::Condenser);
+  s.setGraph({a, b}, {});  // setGraph resets stale to false
+}
+
+// ---- staleness matrix ----------------------------------------------------------------------
+void stalenessMatrix() {
+  // moveNode never stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    s.moveNode("compressor-a", Vec2{5, 5});
+    check(!s.cycleStale, "moveNode never marks stale");
+    // position actually moved.
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "compressor-a"; });
+    check(it != s.nodes.end() && it->position.x == 5 && it->position.y == 5,
+          "moveNode updates position");
+  }
+  // setSelectedNode never stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    s.setSelectedNode(std::string("condenser-b"));
+    check(!s.cycleStale, "setSelectedNode never marks stale");
+    check(s.selectedNodeId == std::optional<std::string>("condenser-b"), "selection set");
+  }
+  // deleteEdge marks stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.onConnect(Connection{"compressor-a", "condenser-b", std::string("out"), std::string("in")});
+    s.cycleStale = false;
+    s.deleteEdge("ecompressor-a:out-condenser-b:in");
+    check(s.cycleStale, "deleteEdge marks stale");
+    check(s.edges.empty(), "deleteEdge removed the edge");
+  }
+  // deleteNode marks stale + removes incident edges + clears matching selection.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.onConnect(Connection{"compressor-a", "condenser-b", std::string("out"), std::string("in")});
+    s.setSelectedNode(std::string("compressor-a"));
+    s.cycleStale = false;
+    s.deleteNode("compressor-a");
+    check(s.cycleStale, "deleteNode marks stale");
+    check(s.nodes.size() == 1 && s.nodes[0].id == "condenser-b", "deleteNode removed the node");
+    check(s.edges.empty(), "deleteNode removed incident edges");
+    check(!s.selectedNodeId.has_value(), "deleteNode cleared selection pointing at it");
+  }
+  // deleteNode does NOT clear a selection pointing elsewhere.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.setSelectedNode(std::string("condenser-b"));
+    s.deleteNode("compressor-a");
+    check(s.selectedNodeId == std::optional<std::string>("condenser-b"),
+          "deleteNode keeps unrelated selection");
+  }
+  // addPart marks stale (also covered below).
+  {
+    AppState s;
+    s.cycleStale = false;
+    s.addPart(PartKind::Txv, Vec2{0, 0});
+    check(s.cycleStale, "addPart marks stale");
+  }
+  // onConnect marks stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    s.onConnect(Connection{"compressor-a", "condenser-b", std::string("out"), std::string("in")});
+    check(s.cycleStale, "onConnect marks stale");
+  }
+  // updateNodeData marks stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "compressor-a"; });
+    CompressorData d = std::get<CompressorData>(it->data);
+    d.speed = 60.0;
+    s.updateNodeData("compressor-a", PartData{d});
+    check(s.cycleStale, "updateNodeData marks stale");
+    auto it2 = std::find_if(s.nodes.begin(), s.nodes.end(),
+                            [](const PartNode& n) { return n.id == "compressor-a"; });
+    check(std::get<CompressorData>(it2->data).speed == 60.0, "updateNodeData applied the patch");
+  }
+  // setAmbient stale IFF a cycleResult exists.
+  {
+    AppState s;
+    s.cycleStale = false;
+    s.setAmbient(300.0, std::nullopt);
+    check(!s.cycleStale, "setAmbient with no result does NOT mark stale");
+    check(s.ambient.T == 300.0, "setAmbient patched T");
+    check(s.ambient.relHumidity == 0.45, "setAmbient left RH untouched (nullopt)");
+
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    s.cycleResult = res;
+    s.cycleStale = false;
+    s.setAmbient(std::nullopt, 0.6);
+    check(s.cycleStale, "setAmbient WITH a result marks stale");
+    check(s.ambient.relHumidity == 0.6, "setAmbient patched RH");
+  }
+  // failRunCycle NOT stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = true;
+    s.cycleRunning = true;
+    s.workerStatus = WorkerStatus::Busy;
+    s.failRunCycle("boom");
+    check(!s.cycleStale, "failRunCycle result is NOT stale");
+    check(s.cycleResult && !s.cycleResult->ok &&
+              s.cycleResult->error == std::optional<std::string>("boom"),
+          "failRunCycle produced an error-shaped result");
+    check(s.cycleResult->loops.empty() && s.cycleResult->netCapacity == 0 &&
+              s.cycleResult->systemCOP == 0,
+          "failRunCycle result has empty loops + zeros");
+    check(!s.cycleRunning && s.workerStatus == WorkerStatus::Ready,
+          "failRunCycle clears running + sets Ready");
+  }
+  // clearGraph resets result/stale/compileErrors.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleResult = std::make_shared<SystemResult>();
+    s.cycleStale = true;
+    s.compileErrors = {"x"};
+    s.clearGraph();
+    check(s.nodes.empty() && s.edges.empty(), "clearGraph empties the graph");
+    check(!s.cycleResult && !s.cycleStale && s.compileErrors.empty(),
+          "clearGraph resets result/stale/compileErrors");
+  }
+  // setGraph resets result/stale/compileErrors.
+  {
+    AppState s;
+    s.cycleResult = std::make_shared<SystemResult>();
+    s.cycleStale = true;
+    s.compileErrors = {"y"};
+    seedTwoNodeGraph(s);
+    check(s.nodes.size() == 2, "setGraph installed nodes");
+    check(!s.cycleResult && !s.cycleStale && s.compileErrors.empty(),
+          "setGraph resets result/stale/compileErrors");
+  }
+}
+
+// ---- onConnect replacement filter ----------------------------------------------------------
+void onConnectReplacement() {
+  // Two connects from the SAME source handle collapse to one edge (the newer one).
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode c{"evaporator-1", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    s.setGraph({a, b, c}, {});
+    s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+    s.onConnect(Connection{"compressor-1", "evaporator-1", std::string("out"), std::string("in")});
+    check(s.edges.size() == 1, "same source handle → single edge after replacement");
+    check(s.edges[0].target == "evaporator-1", "the newer edge survives");
+    check(s.edges[0].id == "ecompressor-1:out-evaporator-1:in", "onConnect id template");
+  }
+  // Two connects into the SAME target handle collapse to one edge.
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode c{"evaporator-1", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    s.setGraph({a, b, c}, {});
+    s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+    s.onConnect(Connection{"evaporator-1", "condenser-1", std::string("out"), std::string("in")});
+    check(s.edges.size() == 1, "same target handle → single edge after replacement");
+    check(s.edges[0].source == "evaporator-1", "the newer incoming edge survives");
+  }
+  // Default handles ('out'/'in') apply in the comparison when the connection omits them.
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode c{"evaporator-1", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    s.setGraph({a, b, c}, {});
+    // First with explicit 'out', then omit the handle — same effective source handle → replace.
+    s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+    s.onConnect(Connection{"compressor-1", "evaporator-1", std::nullopt, std::nullopt});
+    check(s.edges.size() == 1, "omitted handle defaults to 'out'/'in' in the replacement filter");
+    check(s.edges[0].id == "ecompressor-1:out-evaporator-1:in",
+          "omitted handle still uses defaults in the id");
+    check(!s.edges[0].sourceHandle.has_value() && !s.edges[0].targetHandle.has_value(),
+          "omitted handles stored as absent (defaults applied only at use time)");
+  }
+  // Distinct handles do NOT collide (cascade cold-in vs hot-in on the same target).
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"compressor-2", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode hx{"cascadehx-1", Vec2{0, 0}, defaultPartData(PartKind::Cascadehx)};
+    s.setGraph({a, b, hx}, {});
+    s.onConnect(Connection{"compressor-1", "cascadehx-1", std::string("out"), std::string("hot-in")});
+    s.onConnect(Connection{"compressor-2", "cascadehx-1", std::string("out"), std::string("cold-in")});
+    check(s.edges.size() == 2, "distinct target handles coexist (no false replacement)");
+  }
+}
+
+// ---- setEdgeLine no-op + real change --------------------------------------------------------
+void setEdgeLineBranches() {
+  AppState s;
+  PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+  PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+  s.setGraph({a, b}, {});
+  s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+  const std::string eid = "ecompressor-1:out-condenser-1:in";
+
+  // Missing edge: no-op (no stale re-flag).
+  s.cycleStale = false;
+  s.setEdgeLine("no-such-edge", LineSpec{});
+  check(!s.cycleStale, "setEdgeLine on a missing edge is a no-op (not stale)");
+
+  // Clear when already absent: no-op.
+  s.cycleStale = false;
+  s.setEdgeLine(eid, std::nullopt);
+  check(!s.cycleStale, "setEdgeLine clear-when-absent is a no-op (not stale)");
+
+  // Real change: set a line → stale, line stored.
+  LineSpec line;
+  line.length = 6.0;
+  line.innerDiameter = 0.01;
+  line.bendCount = 2.0;
+  line.heatGain = 5.0;
+  s.cycleStale = false;
+  s.setEdgeLine(eid, line);
+  check(s.cycleStale, "setEdgeLine real change marks stale");
+  auto it = std::find_if(s.edges.begin(), s.edges.end(),
+                         [&](const PartEdge& e) { return e.id == eid; });
+  check(it != s.edges.end() && it->line.has_value() && it->line->length == 6.0 &&
+            it->line->heatGain == std::optional<double>(5.0),
+        "setEdgeLine stored the line");
+
+  // Deep-equal write of the SAME line: no-op.
+  s.cycleStale = false;
+  LineSpec sameLine = line;
+  s.setEdgeLine(eid, sameLine);
+  check(!s.cycleStale, "setEdgeLine deep-equal write is a no-op (not stale)");
+
+  // A differing field (heatGain) is a real change.
+  s.cycleStale = false;
+  LineSpec changed = line;
+  changed.heatGain = 7.0;
+  s.setEdgeLine(eid, changed);
+  check(s.cycleStale, "setEdgeLine differing heatGain marks stale");
+
+  // Clearing a present line is a real change.
+  s.cycleStale = false;
+  s.setEdgeLine(eid, std::nullopt);
+  check(s.cycleStale, "setEdgeLine clearing a present line marks stale");
+  auto it2 = std::find_if(s.edges.begin(), s.edges.end(),
+                          [&](const PartEdge& e) { return e.id == eid; });
+  check(it2 != s.edges.end() && !it2->line.has_value(), "line cleared");
+
+  // segments deep-equal guard: same segments → no-op, differing segment → change.
+  LineSpec seg;
+  seg.length = 5.0;
+  seg.innerDiameter = 0.01;
+  seg.bendCount = 2.0;
+  seg.segments = std::vector<LineSegment>{
+      LineSegment{2.5, 0.01, 1.0, std::nullopt, std::nullopt},
+      LineSegment{2.5, 0.01, 1.0, std::nullopt, std::nullopt}};
+  s.setEdgeLine(eid, seg);
+  s.cycleStale = false;
+  s.setEdgeLine(eid, seg);
+  check(!s.cycleStale, "setEdgeLine identical segments is a no-op");
+  LineSpec seg2 = seg;
+  seg2.segments->at(0).length = 2.4;
+  seg2.segments->at(1).length = 2.6;  // keep the aggregate consistent, differ per-segment
+  s.cycleStale = false;
+  s.setEdgeLine(eid, seg2);
+  check(s.cycleStale, "setEdgeLine differing segment lengths marks stale");
+}
+
+// ---- addPart id template + advanceNodeCounter ----------------------------------------------
+void addPartAndCounter() {
+  // Fresh store: first addPart uses counter 1.
+  {
+    AppState s;
+    std::string id = s.addPart(PartKind::Compressor, Vec2{0, 0});
+    check(id == "compressor-1", "first addPart id is <kind>-1", id);
+    check(s.selectedNodeId == std::optional<std::string>("compressor-1"),
+          "addPart selects the new node");
+    std::string id2 = s.addPart(PartKind::Condenser, Vec2{0, 0});
+    check(id2 == "condenser-2", "counter increments across kinds", id2);
+  }
+  // Loading ids like "compressor-7" advances the counter → next addPart is <kind>-8.
+  {
+    AppState s;
+    PartNode n{"compressor-7", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    s.setGraph({n}, {});
+    std::string id = s.addPart(PartKind::Txv, Vec2{0, 0});
+    check(id == "txv-8", "advanceNodeCounter: after loading -7, addPart yields -8", id);
+  }
+  // Demo-style ids (no trailing -<digits>) do NOT advance the counter.
+  {
+    AppState s;
+    PartNode n{"demo1-comp", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    s.setGraph({n}, {});
+    std::string id = s.addPart(PartKind::Txv, Vec2{0, 0});
+    check(id == "txv-1", "ids without a trailing -<digits> keep the counter at 1", id);
+  }
+  // The max wins across several loaded ids.
+  {
+    AppState s;
+    PartNode n1{"compressor-3", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode n2{"condenser-11", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode n3{"txv-5", Vec2{0, 0}, defaultPartData(PartKind::Txv)};
+    s.setGraph({n1, n2, n3}, {});
+    std::string id = s.addPart(PartKind::Coldplate, Vec2{0, 0});
+    check(id == "coldplate-12", "advanceNodeCounter takes the max (11) + 1", id);
+  }
+}
+
+// ---- applyPlateToLoop 3 branches + success write -------------------------------------------
+void applyPlateToLoopBranches() {
+  // Branch A: no per-channel result.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "applyPlateToLoop with no channel result fails");
+    check(r.reason ==
+              "No per-channel plate result to apply — run the plate sim with channels enabled.",
+          "verbatim reason: no channel result", r.reason);
+  }
+  // Build a plate result WITH channels for the remaining branches.
+  auto plateResultWithChannels = [](double duty, double totalDP) {
+    auto res = std::make_shared<PlateSimResult>();
+    res->ok = true;
+    PlateChannelsResult ch;
+    ch.duty = duty;
+    ch.totalDP = totalDP;
+    res->channels = ch;
+    return res;
+  };
+  // Branch B: zero cold-plate parts.
+  {
+    AppState s;
+    PartNode c{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    s.setGraph({c}, {});
+    s.plate.result = plateResultWithChannels(123.0, 456.0);
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "applyPlateToLoop with no cold-plate fails");
+    check(r.reason == "The graph has no cold-plate part to receive the plate results.",
+          "verbatim reason: no cold-plate", r.reason);
+  }
+  // Branch C: multiple cold-plate parts.
+  {
+    AppState s;
+    PartNode p1{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    PartNode p2{"coldplate-2", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p1, p2}, {});
+    s.plate.result = plateResultWithChannels(123.0, 456.0);
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "applyPlateToLoop with multiple cold-plates fails");
+    check(r.reason == "Multiple cold-plate parts in the graph — apply the values manually.",
+          "verbatim reason: multiple cold-plates", r.reason);
+  }
+  // Success: single cold-plate gets Q + evapDP, unlinks, marks stale.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    s.plate.result = plateResultWithChannels(777.0, 8888.0);
+    s.cycleStale = false;
+    auto r = s.applyPlateToLoop();
+    check(r.ok, "applyPlateToLoop success");
+    check(r.reason.empty(), "success reason is empty");
+    check(s.cycleStale, "applyPlateToLoop marks stale (via updateNodeData)");
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "coldplate-1"; });
+    const auto& cp = std::get<ColdPlateData>(it->data);
+    check(cp.Q == 777.0, "duty written to Q");
+    check(cp.evapDP == 8888.0, "totalDP written to evapDP");
+    check(cp.linkedToPlateLab == false, "cold-plate unlinked from plate lab");
+  }
+}
+
+// ---- effectiveTcoolant + totalLoad ---------------------------------------------------------
+void effectiveTcoolantAndLoad() {
+  // fromCycle with a solved cycle → low-stage Te.
+  {
+    AppState s;
+    s.plate.tcoolantMode = TcoolantMode::FromCycle;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.Te = 233.0;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    check(s.effectiveTcoolant() == 233.0, "effectiveTcoolant fromCycle uses low-stage Te");
+  }
+  // fromCycle without a solved cycle → manual fallback.
+  {
+    AppState s;
+    s.plate.tcoolantMode = TcoolantMode::FromCycle;
+    s.plate.tcoolantManual = 250.0;
+    check(s.effectiveTcoolant() == 250.0, "effectiveTcoolant fromCycle falls back to manual");
+  }
+  // manual mode always uses the manual value even with a solved cycle.
+  {
+    AppState s;
+    s.plate.tcoolantMode = TcoolantMode::Manual;
+    s.plate.tcoolantManual = 260.0;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.Te = 233.0;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    check(s.effectiveTcoolant() == 260.0, "effectiveTcoolant manual ignores the cycle");
+  }
+  // totalLoad sums source powers (default load = one 400 W source).
+  {
+    AppState s;
+    check(s.totalLoad() == 400.0, "totalLoad of the default single source is 400 W");
+    s.plate.load.sources.push_back(HeatSourceRect{0, 0, 0.01, 0.01, 150, std::nullopt});
+    check(s.totalLoad() == 550.0, "totalLoad sums multiple sources");
+  }
+}
+
+// ---- effectiveChannelSpec: fromCycle + manual ----------------------------------------------
+void effectiveChannelSpecBranches() {
+  PortBox inletBox;
+  inletBox.min = {0, 0, 0};
+  inletBox.max = {0.01, 0.01, 0.01};
+  PortBox outletBox;
+  outletBox.min = {0.02, 0, 0};
+  outletBox.max = {0.03, 0.01, 0.01};
+
+  // Disabled → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = false;
+    check(!s.effectiveChannelSpec().has_value(), "effectiveChannelSpec disabled → nullopt");
+  }
+  // Enabled but ports unset → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    check(!s.effectiveChannelSpec().has_value(),
+          "effectiveChannelSpec without ports → nullopt");
+  }
+  // fromCycle without a solved cycle → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    check(!s.effectiveChannelSpec().has_value(),
+          "fromCycle without a solved cycle → nullopt");
+  }
+  // fromCycle with a solved cycle carrying a statePoint id '4'.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.correlation = BoilingCorrelation::Kandlikar;
+
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R290";
+    loop.massFlow = 0.012;
+    StatePoint p3;
+    p3.id = "3";
+    p3.P = 9e5;
+    p3.h = 250000;
+    StatePoint p4;
+    p4.id = "4";
+    p4.P = 3e5;
+    p4.h = 240000;
+    loop.statePoints = {p3, p4};
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "fromCycle with a solved cycle → a spec");
+    if (spec) {
+      check(spec->refrigerant == "R290", "fromCycle refrigerant from loop");
+      check(spec->mdotTotal == 0.012, "fromCycle mdotTotal from loop massFlow");
+      check(spec->inletPressure == 3e5, "fromCycle inletPressure from statePoint '4'");
+      check(spec->inletEnthalpy == 240000, "fromCycle inletEnthalpy from statePoint '4'");
+      check(spec->correlation == std::optional<BoilingCorrelation>(BoilingCorrelation::Kandlikar),
+            "fromCycle carries the UI correlation");
+      check(!spec->inletQuality.has_value(), "fromCycle does NOT set inletQuality");
+    }
+  }
+  // fromCycle solved but missing statePoint '4' → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R290";
+    StatePoint p1;
+    p1.id = "1";
+    loop.statePoints = {p1};
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    check(!s.effectiveChannelSpec().has_value(),
+          "fromCycle missing statePoint '4' → nullopt");
+  }
+  // manual with explicit refrigerant + quality clamp.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::string("R134a");
+    s.plate.channels.mdotManual = 0.007;
+    s.plate.channels.inletPressureManual = 4e5;
+    s.plate.channels.inletQualityManual = 1.5;  // out of range → clamps to 1
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "manual with explicit refrigerant → a spec");
+    if (spec) {
+      check(spec->refrigerant == "R134a", "manual uses refrigerantManual");
+      check(spec->mdotTotal == 0.007, "manual mdotTotal");
+      check(spec->inletPressure == 4e5, "manual inletPressure");
+      check(spec->inletEnthalpy == 0, "manual inletEnthalpy is 0 (worker resolves)");
+      check(spec->inletQuality == std::optional<double>(1.0), "manual inletQuality clamps to 1");
+    }
+  }
+  // manual with a negative quality clamps to 0.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::string("R134a");
+    s.plate.channels.inletQualityManual = -0.3;
+    auto spec = s.effectiveChannelSpec();
+    check(spec && spec->inletQuality == std::optional<double>(0.0),
+          "manual inletQuality clamps to 0");
+  }
+  // manual WITHOUT refrigerantManual falls back to the first compressor's refrigerant.
+  {
+    AppState s;
+    PartNode c{"compressor-1", Vec2{0, 0},
+               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1}};
+    s.setGraph({c}, {});
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::nullopt;
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "manual falls back to compressor refrigerant → a spec");
+    check(spec && spec->refrigerant == "R507A", "manual fallback picks the first compressor");
+  }
+  // manual with no refrigerant available at all → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::nullopt;
+    check(!s.effectiveChannelSpec().has_value(),
+          "manual with no compressor + no manual refrigerant → nullopt");
+  }
+}
+
+// ---- beginRunCycle / finishRunCycle basics --------------------------------------------------
+void runCyclePhases() {
+  // No graph → compile fails, compileErrors set, nullopt, cycleRunning untouched.
+  {
+    AppState s;
+    s.cycleRunning = false;
+    auto spec = s.beginRunCycle();
+    check(!spec.has_value(), "beginRunCycle on an empty graph returns nullopt");
+    check(!s.compileErrors.empty(), "beginRunCycle sets compileErrors on failure");
+    check(!s.cycleRunning, "beginRunCycle failure leaves cycleRunning untouched");
+  }
+  // finishRunCycle merges domes without clobbering, clears stale, navigates unless stay.
+  {
+    AppState s;
+    s.domes.emplace("R290", SaturationDome{});
+    s.domes["R290"].fluid = "existing";
+    std::map<std::string, SaturationDome> newDomes;
+    SaturationDome d290;
+    d290.fluid = "new-should-not-win";
+    newDomes.emplace("R290", d290);
+    SaturationDome d507;
+    d507.fluid = "R507A";
+    newDomes.emplace("R507A", d507);
+
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    s.cycleStale = true;
+    s.cycleRunning = true;
+    s.workerStatus = WorkerStatus::Busy;
+    s.finishRunCycle(res, newDomes, /*stay=*/false);
+    check(s.cycleResult == res, "finishRunCycle installs the result");
+    check(!s.cycleStale, "finishRunCycle clears stale");
+    check(s.view == AppView::Results, "finishRunCycle navigates to Results (not stay)");
+    check(!s.cycleRunning && s.workerStatus == WorkerStatus::Ready,
+          "finishRunCycle clears running + Ready");
+    check(s.domes["R290"].fluid == "existing", "finishRunCycle does NOT clobber an existing dome");
+    check(s.domes.count("R507A") == 1 && s.domes["R507A"].fluid == "R507A",
+          "finishRunCycle merges a new dome");
+  }
+  // stay=true keeps the current view.
+  {
+    AppState s;
+    s.view = AppView::Workshop;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    s.finishRunCycle(res, {}, /*stay=*/true);
+    check(s.view == AppView::Workshop, "finishRunCycle stay=true keeps the current view");
+  }
+}
+
+// ---- plate run phases -----------------------------------------------------------------------
+void runPlatePhases() {
+  // No mesh → nullopt (early return), running untouched.
+  {
+    AppState s;
+    auto in = s.beginRunPlate();
+    check(!in.has_value(), "beginRunPlate with no mesh → nullopt");
+    check(!s.plate.running, "beginRunPlate with no mesh leaves running false");
+  }
+  // With a mesh → input assembled, running + indeterminate "starting" progress.
+  {
+    AppState s;
+    auto mesh = std::make_shared<TriangleMesh>();
+    // one triangle (9 floats) so meshTriangles = 1.
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    check(s.plate.meshTriangles == 1, "setPlateMesh: triangles = positions/9");
+    check(s.plate.meshBounds.has_value(), "setPlateMesh computed bounds");
+
+    auto in = s.beginRunPlate();
+    check(in.has_value(), "beginRunPlate with a mesh → an input");
+    check(s.plate.running, "beginRunPlate sets running");
+    check(s.plate.progress.has_value() && !s.plate.progress->pct.has_value() &&
+              s.plate.progress->note == "starting",
+          "beginRunPlate sets indeterminate 'starting' progress");
+    if (in) {
+      check(in->voxelSize == s.plate.voxelSize, "beginRunPlate carries voxelSize");
+      check(in->Tcoolant == s.effectiveTcoolant(), "beginRunPlate Tcoolant = effectiveTcoolant");
+      check(!in->channels.has_value(), "beginRunPlate channels absent when disabled");
+    }
+
+    // setPlateProgress updates progress.
+    s.setPlateProgress(0.5, "solving");
+    check(s.plate.progress->pct == std::optional<double>(0.5) &&
+              s.plate.progress->note == "solving",
+          "setPlateProgress updates pct + note");
+
+    // finishRunPlate installs the result + clears running/progress.
+    auto ok = std::make_shared<PlateSimResult>();
+    ok->ok = true;
+    s.finishRunPlate(ok);
+    check(s.plate.result == ok, "finishRunPlate installs the result");
+    check(!s.plate.running && !s.plate.progress.has_value(),
+          "finishRunPlate clears running + progress");
+  }
+  // failRunPlate → error-shaped result with NaNs, running/progress cleared.
+  {
+    AppState s;
+    s.plate.running = true;
+    s.plate.progress = PlateProgress{0.3, "solving"};
+    s.failRunPlate("mesh exploded");
+    check(s.plate.result && !s.plate.result->ok &&
+              s.plate.result->error == std::optional<std::string>("mesh exploded"),
+          "failRunPlate produced an error-shaped result");
+    check(std::isnan(s.plate.result->Tmax) && std::isnan(s.plate.result->Rjc) &&
+              std::isnan(s.plate.result->residual),
+          "failRunPlate wrote NaNs where the TS writes NaN");
+    check(s.plate.result->totalPower == 0 && s.plate.result->wettedArea == 0,
+          "failRunPlate zeros totalPower/wettedArea");
+    check(!s.plate.running && !s.plate.progress.has_value(),
+          "failRunPlate clears running + progress");
+  }
+}
+
+// ---- loadDesign per fixture + round-trip ----------------------------------------------------
+struct FixtureExpect {
+  std::string name;
+  size_t nodes;
+  size_t edges;
+  bool hasAmbient;      // file carried an ambient block
+  double ambientT;      // expected resulting ambient.T (default 298.15 kept when absent)
+  double ambientRH;
+  bool v4;              // file already at v4 (round-trip byte gate applies)
+};
+
+void loadDesignFixtures(const fs::path& designsDir) {
+  const std::vector<FixtureExpect> fixtures = {
+      {"demo1-r290-chiller.json", 4, 4, true, 298.15, 0.45, true},
+      {"demo2-cascade.json", 7, 8, true, 298.15, 0.45, true},
+      {"segmented-suction-v4.json", 4, 4, true, 298.15, 0.45, true},
+      {"minimal-v1.json", 4, 4, false, 298.15, 0.45, false},
+  };
+
+  for (const auto& fx : fixtures) {
+    const fs::path path = designsDir / fx.name;
+    check(fs::exists(path), "fixture present: " + fx.name, path.string());
+    if (!fs::exists(path)) continue;
+    const std::string text = readFile(path);
+
+    AppState s;
+    // Set a distinctive ambient so the "keep current" rule is observable on minimal-v1.
+    s.ambient.T = 298.15;
+    s.ambient.relHumidity = 0.45;
+    auto r = s.loadDesign(text);
+    check(r.ok, "loadDesign ok: " + fx.name, r.error);
+    if (!r.ok) continue;
+
+    check(s.nodes.size() == fx.nodes,
+          "loadDesign node count: " + fx.name + " = " + std::to_string(s.nodes.size()));
+    check(s.edges.size() == fx.edges,
+          "loadDesign edge count: " + fx.name + " = " + std::to_string(s.edges.size()));
+    check(std::fabs(s.ambient.T - fx.ambientT) < 1e-9,
+          "loadDesign ambient T: " + fx.name);
+    check(std::fabs(s.ambient.relHumidity - fx.ambientRH) < 1e-9,
+          "loadDesign ambient RH: " + fx.name);
+    // Resets.
+    check(!s.cycleResult && !s.cycleStale && s.compileErrors.empty() &&
+              !s.selectedNodeId.has_value(),
+          "loadDesign resets result/stale/compileErrors/selection: " + fx.name);
+
+    // Round-trip gate: serializeDesign of the freshly-loaded, UNEDITED store must equal the
+    // opened document's canonical save() form byte-for-byte (patch-in-place is a true no-op —
+    // node/edge/ambient/plate tokens, "Infinity", segments all survive). We compare against
+    // DesignFile::save() rather than the raw fixture text because save() canonicalizes number
+    // formatting (0.000016 → 1.6e-05) and drops the trailing newline; the design-file model
+    // itself is only byte-idempotent under save()→open()→save(), never against the TS-emitted
+    // source text (design_roundtrip_test uses the same save()-based gate).
+    const std::string serialized = s.serializeDesign();
+    if (fx.v4) {
+      DesignFile canonDf;
+      auto cr = canonDf.open(text);
+      check(cr.ok, "round-trip: fixture re-opens for canonical save: " + fx.name, cr.error);
+      const std::string canon = cr.ok ? canonDf.save() : std::string{};
+      check(serialized == canon,
+            "round-trip: serializeDesign byte-equals DesignFile::save() (v4): " + fx.name,
+            serialized == canon
+                ? ""
+                : ("first diff at byte " +
+                   std::to_string(std::distance(
+                       serialized.begin(),
+                       std::mismatch(serialized.begin(), serialized.end(), canon.begin(),
+                                     canon.begin() + std::min(serialized.size(), canon.size()))
+                           .first))));
+    } else {
+      // minimal-v1: no ambient/workshop/plate sections in the file; serializeDesign ENRICHES the
+      // document with them (mirrors the web serializeDesign, which always emits ambient/workshop/
+      // plate). It must re-open cleanly and be idempotent under a second serialize.
+      AppState s2;
+      auto r2 = s2.loadDesign(serialized);
+      check(r2.ok, "round-trip: v1 re-serialization re-opens: " + fx.name, r2.error);
+      if (r2.ok) {
+        check(s2.serializeDesign() == serialized,
+              "round-trip: v1 serialize is idempotent after enrichment: " + fx.name);
+        check(s2.nodes.size() == fx.nodes && s2.edges.size() == fx.edges,
+              "round-trip: v1 re-open preserves node/edge counts: " + fx.name);
+      }
+    }
+  }
+}
+
+// ---- ambient plausibility rule --------------------------------------------------------------
+void ambientPlausibility() {
+  // Implausible T (1000) + RH (5) → keep the current setting.
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("ambient":{"T":1000,"relHumidity":5}})";
+    AppState s;
+    s.ambient.T = 297.0;
+    s.ambient.relHumidity = 0.5;
+    auto r = s.loadDesign(src);
+    check(r.ok, "implausible-ambient fixture loads", r.error);
+    check(s.ambient.T == 297.0, "implausible T rejected, current kept");
+    check(s.ambient.relHumidity == 0.5, "implausible RH rejected, current kept");
+  }
+  // Plausible values adopted.
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("ambient":{"T":305,"relHumidity":0.6}})";
+    AppState s;
+    auto r = s.loadDesign(src);
+    check(r.ok, "plausible-ambient fixture loads", r.error);
+    check(s.ambient.T == 305.0 && s.ambient.relHumidity == 0.6,
+          "plausible ambient adopted");
+  }
+  // Boundary: T must be strictly inside (200,350); T=200 rejected, T=350 rejected.
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],"ambient":{"T":200}})";
+    AppState s;
+    s.ambient.T = 298.15;
+    s.loadDesign(src);
+    check(s.ambient.T == 298.15, "T=200 (boundary) rejected");
+  }
+}
+
+// ---- loadDesign rejects a non-design file ---------------------------------------------------
+void loadDesignRejects() {
+  AppState s;
+  auto r = s.loadDesign(R"({"app":"something-else","nodes":[],"edges":[]})");
+  check(!r.ok, "loadDesign rejects a non-cryo file");
+  check(!r.error.empty(), "loadDesign reports an error string");
+  // A malformed JSON is rejected too.
+  auto r2 = s.loadDesign("{not json");
+  check(!r2.ok, "loadDesign rejects malformed JSON");
+}
+
+// ---- serialize a NEW (addPart) design → loadDesign accepts its own output ------------------
+void serializeNewDesignRoundTrips() {
+  AppState s;
+  // Build a minimal valid ring via addPart + onConnect.
+  std::string comp = s.addPart(PartKind::Compressor, Vec2{0, 0});
+  std::string cond = s.addPart(PartKind::Condenser, Vec2{100, 0});
+  std::string txv = s.addPart(PartKind::Txv, Vec2{100, 100});
+  std::string plate = s.addPart(PartKind::Coldplate, Vec2{0, 100});
+  s.onConnect(Connection{comp, cond, std::string("out"), std::string("in")});
+  s.onConnect(Connection{cond, txv, std::string("out"), std::string("in")});
+  s.onConnect(Connection{txv, plate, std::string("out"), std::string("in")});
+  s.onConnect(Connection{plate, comp, std::string("out"), std::string("in")});
+
+  const std::string json = s.serializeDesign();
+  // Parse to confirm shape + key presence.
+  auto parsed = nlohmann::json::parse(json);
+  check(parsed["version"] == 4, "new-design serialize stamps v4");
+  check(parsed["app"] == "cryo-studio", "new-design app tag");
+  check(parsed["nodes"].size() == 4, "new-design has 4 nodes");
+  check(parsed["edges"].size() == 4, "new-design has 4 edges");
+  check(parsed.contains("ambient") && parsed.contains("workshop") && parsed.contains("plate"),
+        "new-design carries ambient/workshop/plate sections");
+
+  // loadDesign accepts its own output; the graph round-trips.
+  AppState s2;
+  auto r = s2.loadDesign(json);
+  check(r.ok, "loadDesign accepts a serialized new design", r.error);
+  check(s2.nodes.size() == 4 && s2.edges.size() == 4,
+        "serialized new design re-loads with the same graph");
+  // Serialize is idempotent on the re-loaded store.
+  check(s2.serializeDesign() == json, "new-design serialize is idempotent");
+
+  // The added coldplate carries defaultPartData.
+  auto it = std::find_if(s2.nodes.begin(), s2.nodes.end(),
+                         [&](const PartNode& n) { return n.id == plate; });
+  check(it != s2.nodes.end() && kindOf(it->data) == PartKind::Coldplate,
+        "serialized coldplate reifies");
+}
+
+void run() {
+  const fs::path designsDir = validationRoot() / "designs";
+  check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
+
+  stalenessMatrix();
+  onConnectReplacement();
+  setEdgeLineBranches();
+  addPartAndCounter();
+  applyPlateToLoopBranches();
+  effectiveTcoolantAndLoad();
+  effectiveChannelSpecBranches();
+  runCyclePhases();
+  runPlatePhases();
+  loadDesignFixtures(designsDir);
+  ambientPlausibility();
+  loadDesignRejects();
+  serializeNewDesignRoundTrips();
+}
+
+}  // namespace
+
+int main() {
+  try {
+    run();
+  } catch (const std::exception& e) {
+    fail("app_state_test threw", e.what());
+  }
+  return exitCode();
+}
