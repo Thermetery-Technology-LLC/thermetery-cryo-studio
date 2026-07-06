@@ -42,7 +42,9 @@ add_library(cryo_plate STATIC
   src/channels/flowSplit.cpp
   src/channels/warnings.cpp
   # N4.3 coupled CHT
-  src/channels/couple.cpp)
+  src/channels/couple.cpp
+  # N3.A full plate orchestrator (runPlateSim port)
+  src/simulate.cpp)
 target_include_directories(cryo_plate
   PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -73,7 +75,7 @@ if(CRYO_BUILD_TESTS)
   foreach(_t
       stl voxelize label geodesic
       satTable correlations wallFlux march hField flowSplit
-      couple couple_invariants)
+      couple couple_invariants system)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

@@ -1,0 +1,172 @@
+// ============================================================================================
+// system_test — N3.A: the full plate orchestrator (simulatePlate) vs the deferred plate-e1/e0
+// SYSTEM goldens (validation/golden/cases + expected/wasm-cpu), under NATIVE_GATES
+// (dTmaxK 1e-3, rjcRelTol 5e-4, mdotRelTol 5e-4, xOutAbsTol 1e-3, flags match). Closes two of
+// the cryoparity skip=2 cases (the r134a variant needs CoolProp buildSatTable — COOLPROP-gated,
+// added separately). COOLPROP-free here: plate-e0-sample-200w (E0) + plate-e1-sample-synthetic
+// (E1, embedded TESTFLUID table).
+// ============================================================================================
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
+#include "golden.hpp"
+
+using nlohmann::json;
+namespace ct = cryo::testing;
+namespace cp = cryo::plate;
+
+namespace {
+
+cryo::PortRegion parsePortRegion(const json& r) {
+  if (r.at("shape").get<std::string>() == "sphere") {
+    cryo::PortSphere s;
+    const auto c = ct::loadF64Array(r.at("center"));
+    s.center = {c[0], c[1], c[2]};
+    s.radius = r.at("radius").get<double>();
+    return s;
+  }
+  cryo::PortBox b;
+  const auto mn = ct::loadF64Array(r.at("min"));
+  const auto mx = ct::loadF64Array(r.at("max"));
+  b.min = {mn[0], mn[1], mn[2]};
+  b.max = {mx[0], mx[1], mx[2]};
+  return b;
+}
+
+cryo::SatTable parseSatTable(const json& t) {
+  cryo::SatTable s;
+  s.fluid = t.at("fluid").get<std::string>();
+  s.Pcrit = t.at("Pcrit").get<double>();
+  s.Tcrit = t.at("Tcrit").get<double>();
+  s.molarMass = t.at("molarMass").get<double>();
+  s.P = ct::loadF64Array(t.at("P"));
+  s.Tbubble = ct::loadF64Array(t.at("Tbubble"));
+  s.Tdew = ct::loadF64Array(t.at("Tdew"));
+  s.hF = ct::loadF64Array(t.at("hF"));
+  s.hG = ct::loadF64Array(t.at("hG"));
+  s.rhoF = ct::loadF64Array(t.at("rhoF"));
+  s.rhoG = ct::loadF64Array(t.at("rhoG"));
+  s.muF = ct::loadF64Array(t.at("muF"));
+  s.muG = ct::loadF64Array(t.at("muG"));
+  s.kF = ct::loadF64Array(t.at("kF"));
+  s.kG = ct::loadF64Array(t.at("kG"));
+  s.cpF = ct::loadF64Array(t.at("cpF"));
+  s.cpG = ct::loadF64Array(t.at("cpG"));
+  s.sigma = ct::loadF64Array(t.at("sigma"));
+  return s;
+}
+
+cryo::PlateSimInput buildInput(const json& in) {
+  cryo::PlateSimInput input;
+  input.mesh = cp::generateSamplePlate();  // all cases use generator:"samplePlate"
+  input.voxelSize = in.at("voxelSize").get<double>();
+  input.material.k = in.at("material").at("k").get<double>();
+  input.material.name = in.at("material").value("name", std::string());
+  input.hCoolant = in.at("hCoolant").get<double>();
+  input.Tcoolant = in.at("Tcoolant").get<double>();
+  input.wettedMode = in.at("wettedMode").get<std::string>() == "allExceptBase"
+                         ? cryo::WettedMode::AllExceptBase
+                         : cryo::WettedMode::InternalChannels;
+  for (const json& src : in.at("load").at("sources")) {
+    cryo::HeatSourceRect r;
+    r.x = src.at("x").get<double>(); r.y = src.at("y").get<double>();
+    r.w = src.at("w").get<double>(); r.d = src.at("d").get<double>();
+    r.power = src.at("power").get<double>();
+    input.load.sources.push_back(r);
+  }
+  if (in.contains("hAmbient")) input.hAmbient = in.at("hAmbient").get<double>();
+  if (in.contains("Tambient")) input.Tambient = in.at("Tambient").get<double>();
+  if (in.contains("channels")) {
+    const json& jc = in.at("channels");
+    cryo::ChannelFlowSpec spec;
+    spec.refrigerant = jc.at("refrigerant").get<std::string>();
+    spec.mdotTotal = jc.at("mdotTotal").get<double>();
+    spec.inletPressure = jc.at("inletPressure").get<double>();
+    spec.inletEnthalpy = jc.at("inletEnthalpy").get<double>();
+    spec.inlet = parsePortRegion(jc.at("inlet"));
+    spec.outlet = parsePortRegion(jc.at("outlet"));
+    if (jc.contains("maxOuterIterations")) spec.maxOuterIterations = jc.at("maxOuterIterations").get<int>();
+    input.channels = spec;
+  }
+  return input;
+}
+
+bool relOk(double a, double e, double tol) { return std::abs(a - e) <= tol * std::max(1.0, std::abs(e)); }
+
+void runCase(const std::string& caseId) {
+  const json in = ct::loadSystemCase(caseId).at("input");
+  const json exWrap = ct::loadSystemExpected(caseId);
+  const json& ex = exWrap.at("result");
+
+  const cryo::PlateSimInput input = buildInput(in);
+  std::optional<cryo::SatTable> table;
+  if (in.contains("satTable")) table = parseSatTable(in.at("satTable"));
+
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+
+  // NATIVE_GATES on the system-level scalars.
+  ct::check(r.ok == ex.at("ok").get<bool>(), caseId + ": ok");
+  ct::check(std::abs(r.Tmax - ex.at("Tmax").get<double>()) <= 1e-3,
+            caseId + ": Tmax dTmaxK<=1e-3 K", "native=" + std::to_string(r.Tmax));
+  ct::check(std::abs(r.TbaseAvg - ex.at("TbaseAvg").get<double>()) <= 1e-3, caseId + ": TbaseAvg<=1e-3 K");
+  ct::check(relOk(r.Rjc, ex.at("Rjc").get<double>(), 5e-4), caseId + ": Rjc rjcRelTol<=5e-4",
+            "native=" + std::to_string(r.Rjc));
+  ct::check(relOk(r.totalPower, ex.at("totalPower").get<double>(), 1e-9), caseId + ": totalPower");
+  ct::check(relOk(r.wettedArea, ex.at("wettedArea").get<double>(), 1e-9), caseId + ": wettedArea");
+  ct::check(static_cast<int>(r.iterations) == ex.at("iterations").get<int>(), caseId + ": iterations exact",
+            "native=" + std::to_string(r.iterations));
+  ct::check(r.energyBalance.relError < 0.01, caseId + ": energy closes (<1%)",
+            "relError=" + std::to_string(r.energyBalance.relError));
+
+  // E1 per-channel gates.
+  if (ex.contains("channels") && !ex.at("channels").is_null()) {
+    ct::check(r.channels.has_value(), caseId + ": channels present");
+    const json& ejc = ex.at("channels");
+    ct::check(r.channels->outerIterations == ejc.at("outerIterations").get<int>(),
+              caseId + ": outerIterations exact");
+    ct::check(relOk(r.channels->duty, ejc.at("duty").get<double>(), 5e-4), caseId + ": duty");
+    const json& echs = ejc.at("channels");
+    ct::check(r.channels->channels.size() == echs.size(), caseId + ": channel count");
+    for (std::size_t i = 0; i < std::min(r.channels->channels.size(), echs.size()); ++i) {
+      const cryo::ChannelResult& a = r.channels->channels[i];
+      const json& e = echs[i];
+      ct::check(relOk(a.mdot, e.at("mdot").get<double>(), 5e-4), caseId + " ch mdot@" + std::to_string(i));
+      ct::check(a.dryout == e.at("dryout").get<bool>(), caseId + " ch dryout@" + std::to_string(i));
+      if (e.at("exitQuality").is_null())
+        ct::check(!a.exitQuality.has_value(), caseId + " ch exitQuality null@" + std::to_string(i));
+      else
+        ct::check(a.exitQuality.has_value() && std::abs(*a.exitQuality - e.at("exitQuality").get<double>()) <= 1e-3,
+                  caseId + " ch exitQuality xOutAbsTol@" + std::to_string(i));
+    }
+  }
+
+  // Warning-code multiset.
+  std::vector<std::pair<std::string, std::string>> actW, expW;
+  for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
+  for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
+  const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
+  ct::check(wr.pass, caseId + ": warning codes", wr.describe());
+
+  // Determinism: a second solve is byte-identical (same backend, same threadCount).
+  const cryo::PlateSimResult r2 = cp::simulatePlate(input, table);
+  bool same = r.T.size() == r2.T.size();
+  for (std::size_t i = 0; i < std::min(r.T.size(), r2.T.size()); ++i) {
+    const float a = r.T[i], b = r2.T[i];
+    same = same && (a == b || (std::isnan(a) && std::isnan(b)));
+  }
+  ct::check(same, caseId + ": rerun T byte-identical");
+}
+
+}  // namespace
+
+int main() {
+  // COOLPROP-free plate system cases (r134a needs CoolProp buildSatTable — gated elsewhere).
+  runCase("plate-e0-sample-200w");
+  runCase("plate-e1-sample-synthetic");
+  return ct::exitCode();
+}

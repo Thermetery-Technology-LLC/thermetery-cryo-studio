@@ -1,0 +1,289 @@
+// ============================================================================================
+// simulate.cpp — 1:1 port of runPlateSim + finalizeResult from src/engine/plate/index.ts. See
+// simulate.hpp. Warning codes/severities carried verbatim (goldens gate the order-normalized
+// multiset); message text is report-only.
+// ============================================================================================
+#include "cryo/plate/simulate.hpp"
+
+#include <cmath>
+#include <limits>
+#include <map>
+#include <memory>
+
+#include "cryo/plate/channels/couple.hpp"  // runCoupledChannels
+#include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
+#include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, collectBoundaryFaces, findLoadedCells}
+
+namespace cryo::plate {
+
+namespace {
+
+namespace cc = cryo::conduction;
+using cryo::SimWarning;
+using cryo::WarningSeverity;
+
+SimWarning W(const char* code, WarningSeverity sev, std::string msg) {
+  return {code, sev, std::move(msg)};
+}
+double qnan() { return std::numeric_limits<double>::quiet_NaN(); }
+float fnan() { return std::numeric_limits<float>::quiet_NaN(); }
+
+cryo::PlateSimResult emptyResult(std::string error, std::vector<SimWarning> warnings) {
+  cryo::PlateSimResult r;
+  r.ok = false;
+  r.Tmax = qnan();
+  r.TbaseAvg = qnan();
+  r.Rjc = qnan();
+  r.energyBalance = {0, 0, qnan()};
+  r.residual = qnan();
+  r.warnings = std::move(warnings);
+  r.error = std::move(error);
+  return r;
+}
+
+cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWarning> warnings,
+                                std::string error) {
+  cryo::PlateSimResult r = emptyResult(std::move(error), std::move(warnings));
+  r.grid = grid;  // slices VoxelGrid -> VoxelGridInfo (nx/ny/nz/dx/origin)
+  r.solid = grid.solid;
+  r.T.assign(static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
+                 static_cast<std::size_t>(grid.nz),
+             fnan());
+  return r;
+}
+
+// Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
+cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const VoxelGrid& grid,
+                                    const cc::ConductionSolution& sol,
+                                    const std::vector<cc::RobinFace>& robin,
+                                    const std::map<int64_t, double>& loadedCellPower,
+                                    double appliedPower, double droppedPower, double wettedArea,
+                                    double faceArea, std::vector<SimWarning>& warnings) {
+  const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
+                            static_cast<std::size_t>(grid.nz);
+  std::vector<float> T(total);
+  for (std::size_t i = 0; i < total; ++i) T[i] = static_cast<float>(sol.T[i]);  // NaN preserved
+
+  double Tmax = -std::numeric_limits<double>::infinity();
+  int64_t TmaxIdx = -1;
+  for (std::size_t idx = 0; idx < total; ++idx) {
+    const double v = sol.T[idx];
+    if (std::isfinite(v) && v > Tmax) {
+      Tmax = v;
+      TmaxIdx = static_cast<int64_t>(idx);
+    }
+  }
+  std::array<double, 3> TmaxLocation{0, 0, 0};
+  if (TmaxIdx >= 0) {
+    const int64_t nx = grid.nx, ny = grid.ny;
+    const int64_t i = TmaxIdx % nx;
+    const int64_t j = ((TmaxIdx - i) / nx) % ny;
+    const int64_t k = (TmaxIdx - i - nx * j) / (nx * ny);
+    TmaxLocation = {grid.origin[0] + (static_cast<double>(i) + 0.5) * grid.dx,
+                    grid.origin[1] + (static_cast<double>(j) + 0.5) * grid.dx,
+                    grid.origin[2] + (static_cast<double>(k) + 0.5) * grid.dx};
+  } else {
+    Tmax = qnan();
+  }
+
+  double baseSum = 0;
+  int64_t baseN = 0;
+  for (const auto& [cell, power] : loadedCellPower) {
+    (void)power;
+    const double v = sol.T[static_cast<std::size_t>(cell)];
+    if (std::isfinite(v)) {
+      baseSum += v;
+      baseN++;
+    }
+  }
+  const double TbaseAvg = baseN > 0 ? baseSum / static_cast<double>(baseN) : qnan();
+  const double Rjc = appliedPower > 0 ? (TbaseAvg - input.Tcoolant) / appliedPower : qnan();
+
+  double Qout = 0;
+  for (const cc::RobinFace& f : robin) {
+    const double v = sol.T[static_cast<std::size_t>(f.cell)];
+    if (std::isfinite(v)) Qout += f.h * faceArea * (v - f.Tf);
+  }
+  const double Qin = appliedPower;
+  const double relError = std::abs(Qin - Qout) / std::max(Qin, 1e-9);
+  if (sol.ok && appliedPower > 0 && relError > 0.01)
+    warnings.push_back(W("ENERGY_IMBALANCE", WarningSeverity::Warning, "Energy balance error."));
+  if (droppedPower > 0)
+    warnings.push_back(W("POWER_DROPPED", WarningSeverity::Info, "Requested load partly unapplied."));
+
+  cryo::PlateSimResult r;
+  r.ok = sol.ok;
+  r.grid = grid;
+  r.solid = grid.solid;
+  r.T = std::move(T);
+  r.Tmax = Tmax;
+  r.TmaxLocation = TmaxLocation;
+  r.TbaseAvg = TbaseAvg;
+  r.Rjc = Rjc;
+  r.totalPower = appliedPower;
+  r.wettedArea = wettedArea;
+  r.energyBalance = {Qin, Qout, relError};
+  r.iterations = static_cast<int>(sol.iterations);
+  r.residual = sol.residual;
+  r.warnings = warnings;
+  if (!sol.ok) r.error = sol.error.empty() ? std::string("Solve failed") : sol.error;
+  return r;
+}
+
+}  // namespace
+
+cryo::PlateSimResult simulatePlate(
+    const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
+    cc::ConductionBackend* backend,
+    const std::function<void(std::optional<double>, const std::string&)>& onProgress) {
+  const auto progress = [&](double pct, const std::string& note) {
+    if (onProgress) onProgress(std::optional<double>(pct), note);
+  };
+  std::vector<SimWarning> warnings;
+
+  if (input.mesh.positions.empty()) {
+    warnings.push_back(W("EMPTY_MESH", WarningSeverity::Critical, "The mesh has no triangles."));
+    return emptyResult("Empty mesh", std::move(warnings));
+  }
+  if (!(input.hCoolant > 0) || !std::isfinite(input.Tcoolant)) {
+    warnings.push_back(W("BAD_COOLANT_BC", WarningSeverity::Critical, "Invalid coolant BC."));
+    return emptyResult("Invalid coolant boundary condition", std::move(warnings));
+  }
+
+  // --- voxelize ------------------------------------------------------------------------------
+  progress(2, "voxelizing mesh");
+  const VoxelizeOutcome vox = voxelize(input.mesh, input.voxelSize);
+  for (const auto& w : vox.warnings) warnings.push_back(w);
+  if (!vox.ok) return emptyResult(vox.error, std::move(warnings));
+  const VoxelGrid& grid = vox.grid;
+  if (vox.solidCount == 0) {
+    warnings.push_back(W("NO_SOLID_VOXELS", WarningSeverity::Critical, "No solid voxels."));
+    return gridResult(grid, std::move(warnings), "No solid voxels");
+  }
+
+  cc::GridView gv{grid.nx, grid.ny, grid.nz, grid.dx, &grid.solid};
+
+  // --- classify voids + boundary faces -------------------------------------------------------
+  progress(15, "classifying voids");
+  const std::vector<uint8_t> cls = cc::classifyVoids(gv);
+  progress(22, "detecting wetted surfaces");
+  const cc::WettedMode mode = input.wettedMode == cryo::WettedMode::InternalChannels
+                                  ? cc::WettedMode::InternalChannels
+                                  : cc::WettedMode::AllExceptBase;
+  const cc::BoundaryFaces faces = cc::collectBoundaryFaces(gv, cls, mode);
+  const double faceArea = grid.dx * grid.dx;
+  const double wettedArea = static_cast<double>(faces.wetted.size()) * faceArea;
+  if (faces.wetted.empty()) {
+    warnings.push_back(W("PLATE_NOT_WETTED", WarningSeverity::Critical, "Plate is not wetted."));
+    return gridResult(grid, std::move(warnings), "Plate is not wetted");
+  }
+
+  // --- E0 uniform-h Robin set (+ ambient) ----------------------------------------------------
+  std::vector<cc::RobinFace> robin;
+  robin.reserve(faces.wetted.size());
+  for (int64_t cell : faces.wetted) robin.push_back({cell, input.hCoolant, input.Tcoolant});
+  const bool hasAmbient = input.hAmbient.has_value() || input.Tambient.has_value();
+  const bool ambientValid = input.hAmbient.has_value() && input.Tambient.has_value() &&
+                            *input.hAmbient > 0 && std::isfinite(*input.Tambient);
+  if (hasAmbient && !ambientValid)
+    warnings.push_back(W("AMBIENT_BC_INCOMPLETE", WarningSeverity::Info, "Ambient BC ignored."));
+  if (ambientValid)
+    for (int64_t cell : faces.exteriorUnwetted) robin.push_back({cell, *input.hAmbient, *input.Tambient});
+
+  // --- heat loads ----------------------------------------------------------------------------
+  progress(26, "applying heat loads");
+  std::vector<cc::NeumannSource> neumann;
+  std::map<int64_t, double> loadedCellPower;
+  double appliedPower = 0;
+  double droppedPower = 0;
+  for (const cryo::HeatSourceRect& rect : input.load.sources) {
+    if (!(rect.power >= 0) || !(rect.w > 0) || !(rect.d > 0)) {
+      warnings.push_back(W("BAD_LOAD_RECT", WarningSeverity::Warning, "Heat source skipped (invalid)."));
+      continue;
+    }
+    const std::vector<int64_t> cells = cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
+    if (cells.empty()) {
+      droppedPower += rect.power;
+      warnings.push_back(W("LOAD_OUTSIDE_PLATE", WarningSeverity::Warning, "Heat source covers no solid column."));
+      continue;
+    }
+    const double perCell = rect.power / static_cast<double>(cells.size());
+    for (int64_t cell : cells) {
+      neumann.push_back({cell, perCell});
+      loadedCellPower[cell] += perCell;
+    }
+    appliedPower += rect.power;
+  }
+  if (appliedPower <= 0)
+    warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));
+
+  // Conduction engine: caller-supplied, else a fresh CPU-f64 backend (shared for E0 + E1).
+  std::unique_ptr<cc::ConductionBackend> owned;
+  cc::ConductionBackend* be = backend;
+  if (be == nullptr) {
+    owned = cc::makeConductionBackend(cc::BackendPreference::Cpu);
+    be = owned.get();
+  }
+
+  // --- E1 coupled-channels branch ------------------------------------------------------------
+  if (input.channels.has_value()) {
+    if (table.has_value()) {
+      CoupleArgs cargs;
+      cargs.input = input;
+      cargs.grid = grid;
+      cargs.table = *table;
+      cargs.neumann = neumann;
+      cargs.appliedPower = appliedPower;
+      cargs.backend = be;
+      if (onProgress) cargs.onProgress = onProgress;
+      const CoupleOutcome outcome = runCoupledChannels(cargs);
+      if (outcome.ok) {
+        for (const auto& w : outcome.warnings) warnings.push_back(w);
+        cryo::PlateSimResult result = finalizeResult(input, grid, outcome.sol, outcome.robin,
+                                                      loadedCellPower, appliedPower, droppedPower,
+                                                      outcome.wettedArea, faceArea, warnings);
+        progress(100, "done");
+        result.channels = outcome.channels;
+        result.provenance = outcome.provenance;
+        return result;
+      }
+      for (const auto& w : outcome.warnings) warnings.push_back(w);  // fatal E1 → fall through to E0
+    } else {
+      warnings.push_back(W("CHANNEL_TABLE_MISSING", WarningSeverity::Critical,
+                           "Per-channel simulation requested but no saturation table — uniform-h fallback."));
+    }
+  }
+
+  // --- E0 uniform-h solve --------------------------------------------------------------------
+  progress(30, "solving conduction (CG)");
+  cc::ConductionProblem problem;
+  problem.nx = grid.nx;
+  problem.ny = grid.ny;
+  problem.nz = grid.nz;
+  problem.dx = grid.dx;
+  problem.solid = grid.solid;
+  problem.k = input.material.k;
+  problem.robin = robin;
+  problem.neumann = neumann;
+  problem.tolerance = input.tolerance.value_or(1e-6);
+  problem.maxIterations = input.maxIterations.value_or(5000);
+  const cc::ConductionSolution sol = be->solve(problem);
+
+  if (sol.excludedSolidCells > 0) {
+    warnings.push_back(W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
+    appliedPower -= sol.excludedPower;
+    droppedPower += sol.excludedPower;
+  }
+  if (!sol.ok)
+    warnings.push_back(W("NO_CONVERGENCE", WarningSeverity::Critical,
+                         sol.error.empty() ? "Conduction solve did not converge." : sol.error));
+
+  progress(99, "post-processing");
+  cryo::PlateSimResult result =
+      finalizeResult(input, grid, sol, robin, loadedCellPower, appliedPower, droppedPower,
+                     wettedArea, faceArea, warnings);
+  progress(100, "done");
+  return result;
+}
+
+}  // namespace cryo::plate
