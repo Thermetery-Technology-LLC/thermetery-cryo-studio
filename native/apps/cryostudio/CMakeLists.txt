@@ -9,7 +9,8 @@
 add_executable(cryostudio
   main.cpp
   gpu_window.cpp
-  field_texture.cpp)
+  field_texture.cpp
+  solver_thread.cpp)
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the
 # IMGUI_IMPL_VULKAN_USE_VOLK + VK_NO_PROTOTYPES compile defs. Linking it transitively brings

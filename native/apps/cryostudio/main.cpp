@@ -17,6 +17,7 @@
 // ============================================================================================
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
+#include "solver_thread.hpp"
 
 #include <volk.h>
 
@@ -26,6 +27,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +37,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cryo/plate/design_lower.hpp"
@@ -55,6 +58,7 @@ struct Options {
   int frames{0};             // number of frames to render in headless mode
   std::string dumpFieldPath; // --dump-field <path.bmp>: solve, write the colorized slice, exit
   std::string openPath;      // --open <design.json>: solve this design instead of the sample
+  bool solveAsync{false};    // --solve-async: headless SolverThread self-test (no window), exit
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -68,6 +72,8 @@ Options parseArgs(int argc, char** argv) {
       o.dumpFieldPath = argv[++i];
     } else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
       o.openPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--solve-async") == 0) {
+      o.solveAsync = true;
     }
   }
   return o;
@@ -227,8 +233,9 @@ struct AppState {
   cryo::PlateSimResult result;
   int sliceK{0};
   std::string status{"Press Run to solve the sample plate."};
-  cryo::PlateSimInput input;              // the case the Run button (re)solves
+  cryo::PlateSimInput input;                   // the case the Run button (re)solves
   std::string srcLabel{"E0 sample solve OK"};  // its status prefix (sample vs opened design)
+  cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3)
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -311,9 +318,11 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path, std:
   return low.input;
 }
 
-// Solve `input` (E0: no channels), stash the result, upload the mid-z slice, and set the status.
-void runSolve(AppState& st, const cryo::PlateSimInput& input, const char* srcLabel) {
-  st.result = cryo::plate::simulatePlate(input, std::nullopt);
+// Apply a finished PlateSimResult to the UI state (UI THREAD only — it uploads the field texture):
+// stash the result, pick the mid-z slice, upload it, set the status. Shared by the synchronous
+// startup solve and the per-frame poll of the async solver thread.
+void applyResult(AppState& st, const cryo::PlateSimResult& r, const char* srcLabel) {
+  st.result = r;
   st.hasResult = st.result.ok;
   st.sliceK = st.result.grid.nz / 2;
   if (st.result.ok) {
@@ -325,6 +334,12 @@ void runSolve(AppState& st, const cryo::PlateSimInput& input, const char* srcLab
   } else {
     st.status = st.result.error ? *st.result.error : std::string("Solve failed.");
   }
+}
+
+// Synchronous solve (startup path): solve on the calling thread, then apply. The interactive Run
+// path instead uses st.solver.submit(...) so the UI never blocks (result applied via the poll).
+void runSolve(AppState& st, const cryo::PlateSimInput& input, const char* srcLabel) {
+  applyResult(st, cryo::plate::simulatePlate(input, std::nullopt), srcLabel);
 }
 
 // Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
@@ -345,9 +360,38 @@ void buildUi(AppState& st) {
   }
 
   if (ImGui::Begin("Plate & Channels")) {
-    ImGui::TextUnformatted("Sample cold plate (5-bore, 1 mm voxels, copper).");
-    if (ImGui::Button("Run CHT solve (E0)")) runSolve(st, st.input, st.srcLabel.c_str());
+    ImGui::TextUnformatted("Cold plate (geometry voxelized on solve).");
+    ImGui::Separator();
+
+    // Editable E0 plate parameters — edit st.input, then Run to (re)solve off the UI thread.
+    ImGui::InputDouble("k [W/m.K]", &st.input.material.k, 1.0, 10.0, "%.1f");
+    ImGui::InputDouble("hCoolant [W/m2.K]", &st.input.hCoolant, 100.0, 1000.0, "%.0f");
+    ImGui::InputDouble("Tcoolant [K]", &st.input.Tcoolant, 1.0, 10.0, "%.2f");
+    if (!st.input.load.sources.empty()) {
+      ImGui::InputDouble("load power [W]", &st.input.load.sources[0].power, 10.0, 100.0, "%.0f");
+    }
+    // Keep the inputs physically sane (avoid k<=0 division / negative h).
+    if (st.input.material.k < 1.0) st.input.material.k = 1.0;
+    if (st.input.hCoolant < 0.0) st.input.hCoolant = 0.0;
+    ImGui::Separator();
+
+    const bool busy = st.solver.busy();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button("Run CHT solve (E0)")) {
+      st.solver.submit(st.input, st.srcLabel);  // async — result applied by the main-loop poll
+      st.status = "solving...";
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (busy) {
+      const double p = st.solver.progress();
+      if (p >= 0.0) ImGui::Text("solving... %.0f%%", p * 100.0);
+      else ImGui::TextUnformatted("solving...");
+    } else {
+      ImGui::TextUnformatted("idle");
+    }
     ImGui::TextWrapped("%s", st.status.c_str());
+
     if (st.hasResult) {
       int k = st.sliceK;
       if (ImGui::SliderInt("z slice", &k, 0, std::max(0, st.result.grid.nz - 1))) {
@@ -424,6 +468,35 @@ int main(int argc, char** argv) {
     std::printf("dumped %dx%d field slice z=%d to %s (Tmax %.2f K, Rjc %.4f K/W)\n", r.grid.nx,
                 r.grid.ny, k, opts.dumpFieldPath.c_str(), r.Tmax, r.Rjc);
     return 0;
+  }
+
+  // ---- headless async-solver self-test (no window): submit → poll → print → exit ------------
+  // Exercises the N3.3 SolverThread end-to-end (submit/run/takeResult) off the caller thread and
+  // checks it reproduces the synchronous solve. No Vulkan needed.
+  if (opts.solveAsync) {
+    cryo::PlateSimInput input = sampleInput();
+    if (!opts.openPath.empty()) {
+      std::string err;
+      std::optional<cryo::PlateSimInput> loaded = inputFromDesign(opts.openPath, err);
+      if (!loaded) { std::fprintf(stderr, "async: %s\n", err.c_str()); return 1; }
+      input = std::move(*loaded);
+    }
+    const cryo::PlateSimResult sync = cryo::plate::simulatePlate(input, std::nullopt);
+
+    cryostudio::SolverThread solver;
+    solver.submit(input, "async");
+    std::optional<cryostudio::SolverThread::Done> done;
+    for (int i = 0; i < 20000 && !done; ++i) {  // up to ~100 s; the sample is sub-second
+      done = solver.takeResult();
+      if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (!done || !done->result) { std::fprintf(stderr, "async: no result produced\n"); return 1; }
+    const cryo::PlateSimResult& r = *done->result;
+    const bool matches = r.ok && sync.ok && r.Tmax == sync.Tmax && r.Rjc == sync.Rjc &&
+                         r.iterations == sync.iterations;
+    std::printf("async solve: ok=%d Tmax %.2f K Rjc %.4f K/W %d iters; matches sync=%d\n",
+                r.ok ? 1 : 0, r.Tmax, r.Rjc, r.iterations, matches ? 1 : 0);
+    return (r.ok && matches) ? 0 : 1;
   }
 
   // ---- window + Vulkan context -------------------------------------------------------------
@@ -536,6 +609,12 @@ int main(int argc, char** argv) {
         ImGui_ImplVulkan_SetMinImageCount(gpu->minImageCount());
         gpu->createOrResizeSwapchain(fbW, fbH);
       }
+    }
+
+    // Drain the solver thread: apply the latest finished solve (the UI thread owns the GPU
+    // upload; the worker only produced a CPU-side result).
+    if (auto done = app.solver.takeResult()) {
+      applyResult(app, *done->result, done->label.c_str());
     }
 
     ImGui_ImplVulkan_NewFrame();
