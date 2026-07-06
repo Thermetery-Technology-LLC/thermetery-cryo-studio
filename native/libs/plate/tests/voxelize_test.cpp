@@ -162,6 +162,22 @@ void runCase(const std::string& caseId) {
   check(sameGrid(out, out2), caseId + ": deterministic across repeated voxelize()");
 }
 
+// -------------------------------------------------------------------------------------------
+// Native (non-golden) assertion pinning voxelize()'s invalid-voxelSize guard. Every fixture feeds a
+// finite, positive voxelSize, so the `!isfinite(voxelSize) || voxelSize <= 0` early-out is never
+// exercised by the goldens — a mutation dropping that guard would slip past them. A valid box mesh
+// with voxelSize = -1.0 (≤ 0) must return ok==false with a non-empty error. We deliberately do NOT
+// match the exact error text: it embeds std::to_string(voxelSize), which differs from the JS
+// template and is report-only in gated cases — asserting ok==false pins the guard itself.
+void runInvalidVoxelSizeGuardAssert() {
+  const cryo::TriangleMesh mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {1, 1, 1});
+  const cryo::plate::VoxelizeOutcome out = cryo::plate::voxelize(mesh, -1.0);
+  check(!out.ok, "native: voxelize(validMesh, voxelSize=-1) returns ok==false (invalid-size guard)",
+        std::string("got ok=") + std::to_string(out.ok));
+  check(!out.error.empty(), "native: invalid-size guard sets a non-empty error message",
+        "error='" + out.error + "'");
+}
+
 }  // namespace
 
 int main() {
@@ -169,6 +185,9 @@ int main() {
     const std::vector<std::string> ids = listModuleCaseIds("voxelize");
     check(!ids.empty(), "voxelize: module fixtures present");
     for (const std::string& id : ids) runCase(id);
+
+    // Native (non-golden) assertion pinning the invalid-voxelSize guard.
+    runInvalidVoxelSizeGuardAssert();
   } catch (const std::exception& ex) {
     fail("plate::voxelize threw", ex.what());
   }

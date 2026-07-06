@@ -379,6 +379,53 @@ void runCase(const std::string& id) {
   }
 }
 
+// -------------------------------------------------------------------------------------------
+// Native (non-golden) branch assertions. The panel/sweep fixtures only exercise singlePhaseNu at
+// its two BLEND ENDPOINTS (Re=2300, Re=4000) and never construct an input whose x/pr lands on a
+// clamp boundary, so the three early-return / clamp branches below are otherwise untested — an
+// adversarial mutation of them (dropping the Re<2300 laminar return, the Re>4000 turbulent return,
+// or the X_MIN quality/pr clamps) would slip past the goldens. Each expected value is computed HERE
+// from the documented rule (design §2.3 / correlations.cpp), not read from a fixture, and every
+// pair below is BIT-IDENTICAL by construction (same literal or same op-chain on the same clamped
+// argument) — so we gate bit-exact, which is strictly tighter than the requested ≤1e-13.
+void runNativeBranchAsserts() {
+  const double Pr = 3.8;  // representative liquid Prandtl (matches GW1_STATE PrF)
+
+  // (a) Pure-laminar early return: singlePhaseNu(Re<2300) == LAMINAR_NU (4.36) exactly.
+  //     Re=1000 is strictly below 2300, so the `if (Re < 2300) return LAMINAR_NU;` branch fires
+  //     and the returned value is the LAMINAR_NU literal itself — bit-identical.
+  checkBitExact(singlePhaseNu(1000.0, Pr), cryo::plate::LAMINAR_NU,
+                "native: singlePhaseNu(1000,Pr)==LAMINAR_NU (pure-laminar Re<2300 early return)");
+
+  // (b) Pure-turbulent early return: singlePhaseNu(Re>4000) == gnielinskiNu(Re,Pr) exactly.
+  //     Re=1e4 is strictly above 4000, so `if (Re > 4000) return gnielinskiNu(Re, Pr);` fires and
+  //     returns gnielinskiNu called with the identical (Re,Pr) — bit-identical, no blend arithmetic.
+  checkBitExact(singlePhaseNu(1.0e4, Pr), gnielinskiNu(1.0e4, Pr),
+                "native: singlePhaseNu(1e4,Pr)==gnielinskiNu(1e4,Pr) (pure-turbulent Re>4000 early return)");
+
+  // (c) Quality clamp in convectionNumber: x is clamped into [X_MIN, 1-X_MIN] = [1e-6, 1-1e-6].
+  //     X_MIN is internal, so we prove the clamp by equality of a below-boundary x vs the boundary
+  //     x: both clamp to the SAME clamped quality, then run the identical op-chain → bit-identical.
+  //     rhoG/rhoF are sane R134a-ish vapor/liquid densities (kg/m³).
+  const double rhoG = 14.4;
+  const double rhoF = 1295.0;
+  checkBitExact(convectionNumber(1e-7, rhoG, rhoF), convectionNumber(1e-6, rhoG, rhoF),
+                "native: convectionNumber x clamped below to X_MIN (1e-7 == 1e-6)");
+  checkBitExact(convectionNumber(1 - 1e-7, rhoG, rhoF), convectionNumber(1 - 1e-6, rhoG, rhoF),
+                "native: convectionNumber x clamped above to 1-X_MIN (1-1e-7 == 1-1e-6)");
+
+  // (d) pr clamp in cooperPoolH: READ correlations.cpp confirms cooperPoolH DOES clamp pr into
+  //     [X_MIN, 1-X_MIN] = [1e-6, 1-1e-6] (the `prC = pr<X_MIN ? X_MIN : pr>1-X_MIN ? 1-X_MIN : pr`
+  //     ternary), identical bounds to the quality clamp. Same proof-by-equality: below-boundary pr
+  //     vs boundary pr both clamp to the same prC → bit-identical h. M in g/mol, q in W/m².
+  const double M = 102.0;      // R134a molar mass, g/mol (Cooper convention)
+  const double q = 20000.0;    // sane wall flux, W/m²
+  checkBitExact(cooperPoolH(1e-7, M, q), cooperPoolH(1e-6, M, q),
+                "native: cooperPoolH pr clamped below to X_MIN (1e-7 == 1e-6)");
+  checkBitExact(cooperPoolH(1 - 1e-7, M, q), cooperPoolH(1 - 1e-6, M, q),
+                "native: cooperPoolH pr clamped above to 1-X_MIN (1-1e-7 == 1-1e-6)");
+}
+
 }  // namespace
 
 int main() {
@@ -386,6 +433,10 @@ int main() {
     const std::vector<std::string> ids = listModuleCaseIds("correlations");
     check(!ids.empty(), "correlations: at least one module fixture present");
     for (const std::string& id : ids) runCase(id);
+
+    // Native (non-golden) assertions pinning the singlePhaseNu early returns and the
+    // quality/pr X_MIN clamps that the fixtures do not otherwise exercise.
+    runNativeBranchAsserts();
 
     std::printf("[correlations] ran %zu module case(s)\n", ids.size());
     std::printf("[correlations] worst rel error per function (gate 2e-13):\n");

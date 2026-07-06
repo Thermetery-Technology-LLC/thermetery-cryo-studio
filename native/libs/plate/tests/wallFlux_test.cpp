@@ -162,6 +162,45 @@ void runCase(const std::string& id) {
   check(deterministic(inp), id + ": determinism (identical bits on rerun)");
 }
 
+// -------------------------------------------------------------------------------------------
+// Native (non-golden) assertion PINNING Q_HARD_CAP (=1e7). The fixtures cover the sigma≤0 branch,
+// but none forces the 1e7 HARD cap to be the binding one — a mutation of Q_HARD_CAP would go
+// unobserved. Here we disable the CHF (Zuber) cap with sigma=0 so `qHi = Q_HARD_CAP` verbatim, and
+// drive a HUGE ΔT (Tw≫Tf) so the demanded flux h(q)·ΔT exceeds 1e7 for all q in the bracket →
+// residual(qHi)<0 → solveFluxBisection returns {qHi, runaway=true}. The result must then have
+// qpp == Q_HARD_CAP exactly (the cap value flows through unmodified) and chf==true.
+void runQHardCapAssert() {
+  GungorWintertonInput state;  // GW1_STATE-style property block, all finite/positive.
+  state.G = 300.0;
+  state.x = 0.2;
+  state.Dh = 0.005;
+  state.rhoF = 1295.0;
+  state.rhoG = 14.4;
+  state.muF = 2.67e-4;
+  state.muG = 1.07e-5;
+  state.kF = 0.092;
+  state.PrF = 3.8;
+  state.hfg = 1.986e5;
+  state.horizontal = true;
+  state.pr = 0.072;
+  state.mGramsPerMol = 102.0;
+  // state.qpp left default (0) — solveWallFlux uses the lagged flux for E/S.
+
+  WallFluxInput inp;
+  inp.Tw = 1.0e6;  // enormous wall temperature → ΔT ≫ 0 so demanded flux blows past 1e7.
+  inp.Tf = 300.0;
+  inp.state = state;
+  inp.laggedQpp = 20000.0;  // sane lagged flux for the frozen E/S factors.
+  inp.sigma = 0.0;          // ≤ 0 disables the Zuber CHF cap → qHi = Q_HARD_CAP (1e7).
+
+  const WallFluxResult r = solveWallFlux(inp);
+  // Bit-exact: the cap value passes through solveFluxBisection's runaway return unmodified.
+  checkBitExact(r.qpp, cryo::plate::Q_HARD_CAP,
+                "native: runaway clamps qpp to Q_HARD_CAP (1e7) when sigma=0 and ΔT huge");
+  check(r.chf, "native: runaway sets chf=true when demanded flux exceeds Q_HARD_CAP",
+        std::string("got chf=") + (r.chf ? "true" : "false"));
+}
+
 }  // namespace
 
 int main() {
@@ -171,6 +210,9 @@ int main() {
     check(ids.size() == 8, "wallFlux: all 8 fixtures present",
           "found " + std::to_string(ids.size()));
     for (const std::string& id : ids) runCase(id);
+
+    // Native (non-golden) assertion pinning the 1e7 hard cap as the binding runaway clamp.
+    runQHardCapAssert();
 
     std::printf("[wallFlux] ran %zu module case(s)\n", ids.size());
     std::printf("[wallFlux] worst rel error (gates: qpp/h 1e-9, factors 2e-13):\n");
