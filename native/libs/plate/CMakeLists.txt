@@ -73,7 +73,7 @@ if(CRYO_BUILD_TESTS)
   foreach(_t
       stl voxelize label geodesic
       satTable correlations wallFlux march hField flowSplit
-      couple)
+      couple couple_invariants)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
