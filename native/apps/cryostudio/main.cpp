@@ -40,11 +40,14 @@
 #include <thread>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/viz.hpp"
-#include "design_file.hpp"  // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
+#include "credits_manifest.hpp"  // generated: kCreditsManifestJson (embedded third_party MANIFEST)
+#include "design_file.hpp"       // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
 
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
@@ -59,6 +62,7 @@ struct Options {
   std::string dumpFieldPath; // --dump-field <path.bmp>: solve, write the colorized slice, exit
   std::string openPath;      // --open <design.json>: solve this design instead of the sample
   bool solveAsync{false};    // --solve-async: headless SolverThread self-test (no window), exit
+  bool printCredits{false};  // --credits: print the embedded third-party manifest, exit
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -74,6 +78,8 @@ Options parseArgs(int argc, char** argv) {
       o.openPath = argv[++i];
     } else if (std::strcmp(argv[i], "--solve-async") == 0) {
       o.solveAsync = true;
+    } else if (std::strcmp(argv[i], "--credits") == 0) {
+      o.printCredits = true;
     }
   }
   return o;
@@ -227,6 +233,19 @@ void framePresent(cryostudio::GpuWindow& gpu, uint32_t imageIndex) {
 }
 
 // ---- app state: a solved plate + its colorized field texture -------------------------------
+// Parse the embedded third-party manifest once (a JSON array of dependency records). Returns an
+// empty array only if the compiled-in JSON were malformed (it is validated by a ctest).
+const nlohmann::json& creditsManifest() {
+  static const nlohmann::json m = [] {
+    try {
+      return nlohmann::json::parse(cryostudio::kCreditsManifestJson);
+    } catch (...) {
+      return nlohmann::json::array();
+    }
+  }();
+  return m;
+}
+
 struct AppState {
   std::unique_ptr<cryostudio::FieldTexture> fieldTex;
   bool hasResult{false};
@@ -236,6 +255,7 @@ struct AppState {
   cryo::PlateSimInput input;                   // the case the Run button (re)solves
   std::string srcLabel{"E0 sample solve OK"};  // its status prefix (sample vs opened design)
   cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3)
+  bool showCredits{false};                     // Help > About toggles the Credits window
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -353,7 +373,7 @@ void buildUi(AppState& st) {
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
-      ImGui::MenuItem("About Cryo Studio", nullptr, false, false);
+      ImGui::MenuItem("About / Credits", nullptr, &st.showCredits);
       ImGui::EndMenu();
     }
     ImGui::EndMainMenuBar();
@@ -413,6 +433,13 @@ void buildUi(AppState& st) {
                   st.result.energyBalance.Qout, st.result.energyBalance.relError);
       ImGui::Text("CG iters    : %d (residual %.2e)", st.result.iterations, st.result.residual);
       ImGui::Text("warnings    : %zu", st.result.warnings.size());
+      // Error-tier: a persistent banner when the solve degraded (any Critical warning — e.g. the
+      // E1 saturation-table build failing ⇒ E0 fallback). Transient status lives in the status line.
+      bool critical = false;
+      for (const cryo::SimWarning& w : st.result.warnings)
+        critical = critical || w.severity == cryo::WarningSeverity::Critical;
+      if (critical)
+        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "! solve degraded — see Warnings");
     } else {
       ImGui::TextUnformatted("No result yet.");
     }
@@ -438,6 +465,53 @@ void buildUi(AppState& st) {
     ImGui::TextUnformatted(st.status.c_str());
   }
   ImGui::End();
+
+  // Warnings panel — every SimWarning, colored by severity (never modal; design N3.2 error tiers).
+  if (ImGui::Begin("Warnings")) {
+    if (!st.hasResult) {
+      ImGui::TextUnformatted("No result yet.");
+    } else if (st.result.warnings.empty()) {
+      ImGui::TextUnformatted("No warnings — clean solve.");
+    } else {
+      for (const cryo::SimWarning& w : st.result.warnings) {
+        ImVec4 col(0.70f, 0.70f, 0.72f, 1.0f);  // info
+        if (w.severity == cryo::WarningSeverity::Warning) col = ImVec4(1.0f, 0.80f, 0.20f, 1.0f);
+        else if (w.severity == cryo::WarningSeverity::Critical) col = ImVec4(1.0f, 0.35f, 0.30f, 1.0f);
+        ImGui::TextColored(col, "[%s] %s", cryo::toString(w.severity), w.code.c_str());
+        if (!w.message.empty()) ImGui::TextWrapped("    %s", w.message.c_str());
+      }
+    }
+  }
+  ImGui::End();
+
+  // About / Credits — the embedded third-party manifest (opened from Help > About). License
+  // compliance for the proprietary product: every bundled component is permissive.
+  if (st.showCredits) {
+    ImGui::SetNextWindowSize(ImVec2(560, 420), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("About / Credits", &st.showCredits)) {
+      ImGui::TextUnformatted("Cryo Studio — a Thermetery engineering simulator (proprietary).");
+      ImGui::TextUnformatted("Bundled third-party components (all permissive licenses):");
+      ImGui::Separator();
+      if (ImGui::BeginTable("credits", 3,
+                            ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupColumn("component");
+        ImGui::TableSetupColumn("version");
+        ImGui::TableSetupColumn("license");
+        ImGui::TableHeadersRow();
+        for (const auto& d : creditsManifest()) {
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(d.value("name", std::string("?")).c_str());
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(d.value("version", std::string("?")).c_str());
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(d.value("spdx", std::string("?")).c_str());
+        }
+        ImGui::EndTable();
+      }
+    }
+    ImGui::End();
+  }
 }
 
 }  // namespace
@@ -497,6 +571,18 @@ int main(int argc, char** argv) {
     std::printf("async solve: ok=%d Tmax %.2f K Rjc %.4f K/W %d iters; matches sync=%d\n",
                 r.ok ? 1 : 0, r.Tmax, r.Rjc, r.iterations, matches ? 1 : 0);
     return (r.ok && matches) ? 0 : 1;
+  }
+
+  // ---- print the embedded third-party manifest (credits) and exit ---------------------------
+  if (opts.printCredits) {
+    const nlohmann::json& m = creditsManifest();
+    std::printf("Cryo Studio third-party components (%zu):\n", m.size());
+    for (const auto& d : m) {
+      std::printf("  %-32s %-26s %s\n", d.value("name", std::string("?")).c_str(),
+                  d.value("version", std::string("?")).c_str(),
+                  d.value("spdx", std::string("?")).c_str());
+    }
+    return m.empty() ? 1 : 0;
   }
 
   // ---- window + Vulkan context -------------------------------------------------------------

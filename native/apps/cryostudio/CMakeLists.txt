@@ -6,11 +6,22 @@
 # GPU-only (needs Vulkan present); the parent guards add_subdirectory on CRYO_BUILD_GPU.
 # Console kept (NOT WIN32) so printf diagnostics are visible.
 
+# Embed the third-party manifest into the binary at build time so the Credits screen stays in
+# lockstep with the shipped tree (design N3.2). Reconfigures when the manifest changes.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_SOURCE_DIR}/third_party/MANIFEST.json")
+file(READ "${CMAKE_SOURCE_DIR}/third_party/MANIFEST.json" CRYO_MANIFEST_JSON)
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/credits_manifest.hpp.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/credits_manifest.hpp"
+  @ONLY)
+
 add_executable(cryostudio
   main.cpp
   gpu_window.cpp
   field_texture.cpp
   solver_thread.cpp)
+target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the
 # IMGUI_IMPL_VULKAN_USE_VOLK + VK_NO_PROTOTYPES compile defs. Linking it transitively brings
@@ -24,3 +35,12 @@ target_link_libraries(cryostudio PRIVATE
 
 cryo_target_warnings(cryostudio)   # -Wall -Wextra -Werror  (our code, strict)
 cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinism policy)
+
+# Credits-integrity guard: `--credits` parses the build-time-embedded third_party manifest and
+# exits 0 iff it is non-empty. Combined with the configure_file CONFIGURE_DEPENDS re-embed, the
+# credits screen cannot silently drift from third_party/MANIFEST.json. Returns before any GLFW /
+# Vulkan init, so it runs on headless CI too.
+if(CRYO_BUILD_TESTS)
+  add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
+  set_tests_properties("cryostudio::credits" PROPERTIES LABELS "app")
+endif()
