@@ -8,7 +8,8 @@
 
 add_executable(cryostudio
   main.cpp
-  gpu_window.cpp)
+  gpu_window.cpp
+  field_texture.cpp)
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the
 # IMGUI_IMPL_VULKAN_USE_VOLK + VK_NO_PROTOTYPES compile defs. Linking it transitively brings
@@ -17,7 +18,8 @@ target_link_libraries(cryostudio PRIVATE
   imgui
   glfw
   volk
-  cryo_vulkan_headers)
+  cryo_vulkan_headers
+  cryo_plate)  # simulatePlate + viz helpers (COOLPROP-free E0/E1; brings cryo_conduction/core/cycle)
 
 cryo_target_warnings(cryostudio)   # -Wall -Wextra -Werror  (our code, strict)
 cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinism policy)

@@ -16,6 +16,7 @@
 // VK_NO_PROTOTYPES). No validation layers exist on the target box.
 // ============================================================================================
 #include "gpu_window.hpp"
+#include "field_texture.hpp"
 
 #include <volk.h>
 
@@ -24,10 +25,19 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
+
+#include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
+#include "cryo/plate/viz.hpp"
 
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
@@ -173,23 +183,89 @@ void framePresent(cryostudio::GpuWindow& gpu, uint32_t imageIndex) {
   wd->SemaphoreIndex = (wd->SemaphoreIndex + 1) % wd->SemaphoreCount;
 }
 
-// Build the per-frame ImGui UI: a full-window dockspace + menu bar + two placeholder panels.
-void buildUi() {
-  // Full-window dockspace hosting all panels (passthrough central node so a future 3D
-  // viewport can occupy it). This is the docking pin's canonical one-call host.
-  ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(),
-                               ImGuiDockNodeFlags_PassthruCentralNode);
+// ---- app state: a solved plate + its colorized field texture -------------------------------
+struct AppState {
+  std::unique_ptr<cryostudio::FieldTexture> fieldTex;
+  bool hasResult{false};
+  cryo::PlateSimResult result;
+  int sliceK{0};
+  std::string status{"Press Run to solve the sample plate."};
+};
+
+// Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
+// finite temperature range). Void/NaN voxels → a neutral gray.
+std::vector<std::array<uint8_t, 4>> colorizeSlice(const cryo::PlateSimResult& r, int sliceK) {
+  const int nx = r.grid.nx, ny = r.grid.ny, nz = r.grid.nz;
+  std::vector<std::array<uint8_t, 4>> px(static_cast<std::size_t>(std::max(0, nx)) *
+                                         static_cast<std::size_t>(std::max(0, ny)));
+  if (nx <= 0 || ny <= 0 || nz <= 0) return px;
+  const int k = std::min(std::max(0, sliceK), nz - 1);
+  const auto range = cryo::plate::viz::finiteTempRange(r.solid, r.T);
+  const double lo = range ? (*range)[0] : 0.0;
+  const double hi = range ? (*range)[1] : 1.0;
+  const double span = (hi > lo) ? (hi - lo) : 1.0;
+  for (int j = 0; j < ny; ++j) {
+    for (int i = 0; i < nx; ++i) {
+      const std::size_t idx = static_cast<std::size_t>(i) +
+                              static_cast<std::size_t>(nx) *
+                                  (static_cast<std::size_t>(j) + static_cast<std::size_t>(ny) *
+                                                                     static_cast<std::size_t>(k));
+      const std::size_t dst = static_cast<std::size_t>(i) + static_cast<std::size_t>(nx) * static_cast<std::size_t>(j);
+      const float T = idx < r.T.size() ? r.T[idx] : std::nanf("");
+      if (std::isfinite(T)) {
+        const auto c = cryo::plate::viz::tempColor((static_cast<double>(T) - lo) / span);
+        px[dst] = {static_cast<uint8_t>(std::lround(c[0] * 255)),
+                   static_cast<uint8_t>(std::lround(c[1] * 255)),
+                   static_cast<uint8_t>(std::lround(c[2] * 255)), 255};
+      } else {
+        px[dst] = {40, 40, 48, 255};  // void gray
+      }
+    }
+  }
+  return px;
+}
+
+void reuploadSlice(AppState& st) {
+  if (!st.hasResult || !st.fieldTex) return;
+  const auto px = colorizeSlice(st.result, st.sliceK);
+  st.fieldTex->upload(st.result.grid.nx, st.result.grid.ny, px);
+}
+
+// Run the E0 sample-plate solve (no channels ⇒ uniform-h conduction) and upload the mid-z slice.
+void runSampleSolve(AppState& st) {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material.k = 390;
+  input.material.name = "copper";
+  input.hCoolant = 5000;
+  input.Tcoolant = 250;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect rect;
+  rect.x = 0.01; rect.y = 0.01; rect.w = 0.04; rect.d = 0.04; rect.power = 200;
+  input.load.sources.push_back(rect);
+  st.result = cryo::plate::simulatePlate(input, std::nullopt);
+  st.hasResult = st.result.ok;
+  st.sliceK = st.result.grid.nz / 2;
+  if (st.result.ok) {
+    reuploadSlice(st);
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "E0 solve OK — Tmax %.2f K, Rjc %.4f K/W, %d CG iters",
+                  st.result.Tmax, st.result.Rjc, st.result.iterations);
+    st.status = buf;
+  } else {
+    st.status = st.result.error ? *st.result.error : std::string("Solve failed.");
+  }
+}
+
+// Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
+void buildUi(AppState& st) {
+  ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
 
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("File")) {
       ImGui::MenuItem("Open...", nullptr, false, false);
       ImGui::MenuItem("Save", nullptr, false, false);
-      ImGui::Separator();
-      ImGui::MenuItem("Exit", nullptr, false, false);
-      ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("View")) {
-      ImGui::MenuItem("Reset layout", nullptr, false, false);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -199,16 +275,54 @@ void buildUi() {
     ImGui::EndMainMenuBar();
   }
 
-  // Placeholder panel 1 — the plate/channels editor lands in N3.2 / N4.
   if (ImGui::Begin("Plate & Channels")) {
-    ImGui::TextUnformatted("Plate & channel editor (placeholder).");
-    ImGui::TextUnformatted("N3.0 shell: dockspace + Vulkan present loop online.");
+    ImGui::TextUnformatted("Sample cold plate (5-bore, 1 mm voxels, copper).");
+    if (ImGui::Button("Run CHT solve (E0)")) runSampleSolve(st);
+    ImGui::TextWrapped("%s", st.status.c_str());
+    if (st.hasResult) {
+      int k = st.sliceK;
+      if (ImGui::SliderInt("z slice", &k, 0, std::max(0, st.result.grid.nz - 1))) {
+        st.sliceK = k;
+        reuploadSlice(st);
+      }
+    }
   }
   ImGui::End();
 
-  // Placeholder panel 2 — the log/status surface.
+  if (ImGui::Begin("Results")) {
+    if (st.hasResult) {
+      ImGui::Text("Tmax        : %.3f K", st.result.Tmax);
+      ImGui::Text("TbaseAvg    : %.3f K", st.result.TbaseAvg);
+      ImGui::Text("Rjc         : %.5f K/W", st.result.Rjc);
+      ImGui::Text("total power : %.1f W", st.result.totalPower);
+      ImGui::Text("wetted area : %.5f m^2", st.result.wettedArea);
+      ImGui::Text("energy bal  : Qin %.2f / Qout %.2f W (%.2e rel)", st.result.energyBalance.Qin,
+                  st.result.energyBalance.Qout, st.result.energyBalance.relError);
+      ImGui::Text("CG iters    : %d (residual %.2e)", st.result.iterations, st.result.residual);
+      ImGui::Text("warnings    : %zu", st.result.warnings.size());
+    } else {
+      ImGui::TextUnformatted("No result yet.");
+    }
+  }
+  ImGui::End();
+
+  if (ImGui::Begin("Viewport")) {
+    if (st.hasResult && st.fieldTex && st.fieldTex->valid()) {
+      const ImVec2 avail = ImGui::GetContentRegionAvail();
+      const float tw = static_cast<float>(st.fieldTex->width());
+      const float th = static_cast<float>(st.fieldTex->height());
+      const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
+      const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
+      ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
+      ImGui::Image(st.fieldTex->textureId(), sz);
+    } else {
+      ImGui::TextUnformatted("Run a solve to see the temperature field.");
+    }
+  }
+  ImGui::End();
+
   if (ImGui::Begin("Log")) {
-    ImGui::TextUnformatted("Log (placeholder).");
+    ImGui::TextUnformatted(st.status.c_str());
   }
   ImGui::End();
 }
@@ -280,6 +394,13 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  // ---- app state + an initial sample solve (so the window opens showing the field) ---------
+  AppState app;
+  app.fieldTex = std::make_unique<cryostudio::FieldTexture>(
+      gpu->physicalDevice(), gpu->device(), gpu->queueFamily(), gpu->queue());
+  runSampleSolve(app);
+  std::printf("startup solve: %s\n", app.status.c_str());
+
   // ---- main loop ---------------------------------------------------------------------------
   int rendered = 0;
   while (true) {
@@ -313,7 +434,7 @@ int main(int argc, char** argv) {
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
-    buildUi();
+    buildUi(app);
 
     ImGui::Render();
     ImDrawData* drawData = ImGui::GetDrawData();
@@ -332,6 +453,7 @@ int main(int argc, char** argv) {
 
   // ---- clean shutdown (reverse order; device-idle first) -----------------------------------
   vkDeviceWaitIdle(gpu->device());
+  app.fieldTex.reset();  // RemoveTexture (ImGui backend still alive) + destroy image (device alive)
   ImGui_ImplVulkan_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
