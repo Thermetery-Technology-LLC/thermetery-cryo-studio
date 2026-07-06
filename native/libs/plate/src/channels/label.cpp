@@ -423,8 +423,16 @@ ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t
       std::vector<int64_t>& outArr = outIt->second;
       std::sort(inArr.begin(), inArr.end(), [](int64_t a, int64_t b) { return a < b; });
       std::sort(outArr.begin(), outArr.end(), [](int64_t a, int64_t b) { return a < b; });
-      inletCells.emplace_back(inArr.begin(), inArr.end());
-      outletCells.emplace_back(outArr.begin(), outArr.end());
+      // Explicit int64→int32 narrowing at the result boundary (MSVC /WX rejects the implicit
+      // vector<int32_t>(int64_t range) constructor with C4244; GCC allows it silently).
+      std::vector<int32_t> inNarrow;
+      inNarrow.reserve(inArr.size());
+      for (int64_t v : inArr) inNarrow.push_back(static_cast<int32_t>(v));
+      inletCells.push_back(std::move(inNarrow));
+      std::vector<int32_t> outNarrow;
+      outNarrow.reserve(outArr.size());
+      for (int64_t v : outArr) outNarrow.push_back(static_cast<int32_t>(v));
+      outletCells.push_back(std::move(outNarrow));
     }
   }
 
