@@ -40,7 +40,7 @@ percentage; omitted `E1_DEBUG` console log) — neither touches the solve or any
 | 6 | No Anderson criterion | **PASS (N/A)** | Anderson(3) not implemented; the safeguarded Picard is the shipped scheme and its own golden reference (Amendment 2). |
 | 7 | Perf: 1mm ≤5s / 0.5mm ≤25s / GPU not slower @0.5mm | **PASS** | 1mm couple solve 4.76 s; **0.5mm (230k cells) GPU 3.51 s vs CPU 18.02 s** — GPU 5.1× faster, both <25 s. |
 | 8 | couple.cpp faithful to couple.ts (the moat) | **PASS** | Independent line-by-line audit (above) — solver math byte-for-byte; only cosmetic divergences. |
-| 9 | 3 consecutive green matrix runs (build + native-gcc + native-msvc) | **PASS** | `4b3221a`, `dc76796`, `a242427` green; re-armed after the blocker fixes on `a2e35e2`/`0a8865b`. |
+| 9 | 3 consecutive green matrix runs (build + native-gcc + native-msvc) | **PASS** | **4 consecutive green: `dc76796`, `a242427`, `f7ee62d`, `0a8865b` (CI run 28761729876)** — the last carries all 5 blocker fixes. `couple_test` (label `cpu`) runs in the MSVC job, so the coupled solve is verified on both compilers, not just local GCC. |
 
 ## The 5 audit blockers — all closed
 
