@@ -454,7 +454,22 @@ void buildUi(AppState& st) {
       const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
       const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
       ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
+      const ImVec2 imgPos = ImGui::GetCursorScreenPos();
       ImGui::Image(st.fieldTex->textureId(), sz);
+      // Point probe (N4.4): hovering the slice reads the voxel temperature under the cursor via
+      // the CPU-side probePoint (no GPU readback). The slice texture is row-major with j=0 at top.
+      if (ImGui::IsItemHovered() && sz.x > 0 && sz.y > 0) {
+        const ImVec2 mp = ImGui::GetMousePos();
+        const int i = static_cast<int>((mp.x - imgPos.x) / sz.x * static_cast<float>(st.result.grid.nx));
+        const int j = static_cast<int>((mp.y - imgPos.y) / sz.y * static_cast<float>(st.result.grid.ny));
+        const std::array<double, 3> p{
+            st.result.grid.origin[0] + (i + 0.5) * st.result.grid.dx,
+            st.result.grid.origin[1] + (j + 0.5) * st.result.grid.dx,
+            st.result.grid.origin[2] + (st.sliceK + 0.5) * st.result.grid.dx};
+        const double t = cryo::plate::viz::probePoint(st.result.grid, st.result.T, p);
+        if (std::isfinite(t)) ImGui::Text("probe (%d,%d,%d): %.2f K", i, j, st.sliceK, t);
+        else ImGui::Text("probe (%d,%d,%d): void", i, j, st.sliceK);
+      }
     } else {
       ImGui::TextUnformatted("Run a solve to see the temperature field.");
     }

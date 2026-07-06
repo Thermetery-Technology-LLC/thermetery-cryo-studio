@@ -49,4 +49,11 @@ double channelProfileValue(const std::vector<cryo::ChannelResult>& channels, int
 /// ramp is one of tempColor/qualityColor (normalized value ramps).
 std::vector<std::array<uint8_t, 4>> buildLut256(Color3 (*ramp)(double));
 
+/// CPU-side point probe (N4.4): the temperature at the voxel containing world-space point `p`
+/// (metres), or NaN when `p` is outside the grid or the voxel is void/non-finite. Reads the CPU
+/// T array directly — NO GPU readback — so the interactive viewport probe and scripted checks
+/// share one deterministic lookup.
+double probePoint(const cryo::VoxelGridInfo& grid, const std::vector<float>& T,
+                  const std::array<double, 3>& p);
+
 }  // namespace cryo::plate::viz
