@@ -8,9 +8,12 @@ import {
   extractSurfaceVoxels,
   finiteTempRange,
   fluxWcm2,
+  groupMoveDelta,
+  marqueeHits,
   junctionEstimates,
   proposePorts,
   qualityColor,
+  rectsIntersect,
   snapM,
   tempColor,
   totalPower,
@@ -52,6 +55,123 @@ describe('fluxWcm2 / totalPower', () => {
         { x: 0, y: 0, w: 0.01, d: 0.01, power: 250 },
       ]),
     ).toBe(400);
+  });
+});
+
+describe('rectsIntersect', () => {
+  const a = { x: 0, y: 0, w: 10, d: 10 };
+
+  it('detects overlap and nesting', () => {
+    expect(rectsIntersect(a, { x: 5, y: 5, w: 10, d: 10 })).toBe(true); // partial overlap
+    expect(rectsIntersect(a, { x: 2, y: 2, w: 3, d: 3 })).toBe(true); // b inside a
+    expect(rectsIntersect({ x: 2, y: 2, w: 3, d: 3 }, a)).toBe(true); // a contains b (order-free)
+  });
+
+  it('returns false when separated on either axis', () => {
+    expect(rectsIntersect(a, { x: 11, y: 0, w: 5, d: 5 })).toBe(false); // gap in x
+    expect(rectsIntersect(a, { x: 0, y: 11, w: 5, d: 5 })).toBe(false); // gap in y
+  });
+
+  it('counts edge and corner touching as intersecting (inclusive rule)', () => {
+    expect(rectsIntersect(a, { x: 10, y: 0, w: 5, d: 5 })).toBe(true); // right edge touches
+    expect(rectsIntersect(a, { x: 10, y: 10, w: 5, d: 5 })).toBe(true); // corner touches
+    expect(rectsIntersect(a, { x: -5, y: 0, w: 5, d: 5 })).toBe(true); // left edge touches
+  });
+});
+
+describe('groupMoveDelta', () => {
+  it('returns the anchor-snapped delta unclamped for an empty selection', () => {
+    const anchor: HeatSourceRect = { x: 0.01, y: 0.02, w: 0.01, d: 0.01, power: 100 };
+    // on-grid anchor + grid-multiple deltas ⇒ snap is a value-preserving round trip
+    // (snapM(a + d) − a re-derives the delta, so compare with FP tolerance)
+    const r = groupMoveDelta(anchor, [], 0.003, -0.002, 0.06, 0.06);
+    expect(r.dx).toBeCloseTo(0.003, 12);
+    expect(r.dy).toBeCloseTo(-0.002, 12);
+  });
+
+  it('single member reproduces the plain single-rect move clamp', () => {
+    const m: HeatSourceRect = { x: 0.01, y: 0.02, w: 0.01, d: 0.01, power: 100 };
+    // in-range delta passes through (snap round-trip ⇒ FP tolerance)
+    const thru = groupMoveDelta(m, [m], 0.005, -0.005, 0.06, 0.06);
+    expect(thru.dx).toBeCloseTo(0.005, 12);
+    expect(thru.dy).toBeCloseTo(-0.005, 12);
+    // clamp at the far edge: x can grow to plateW - w - x = 0.04; y to -0.02 (down to 0)
+    const far = groupMoveDelta(m, [m], 0.1, -0.1, 0.06, 0.06);
+    expect(far.dx).toBeCloseTo(0.04, 9);
+    expect(far.dy).toBeCloseTo(-0.02, 9);
+    // clamp at the near edge (x down to 0 ⇒ dx = -0.01)
+    const near = groupMoveDelta(m, [m], -0.1, 0.1, 0.06, 0.06);
+    expect(near.dx).toBeCloseTo(-0.01, 9);
+    expect(near.dy).toBeCloseTo(0.03, 9); // y up to plateD - d - y = 0.03
+  });
+
+  it('an OFF-GRID anchor lands on the 0.5 mm grid, matching clamp(snapM(o.x + dxM), …)', () => {
+    // Preset-centered sources are generically off-grid (centerPresetSources offsets by
+    // (plateW − presetW)/2). The single-rect path lands them back on the grid on the next
+    // drag; the group path must reproduce that exactly. x = 7.3 mm, drag +1.1 mm:
+    // old single-rect result = snapM(8.4 mm) = 8.5 mm (ON grid) — NOT 7.3 + snapM(1.1) = 8.3.
+    const m: HeatSourceRect = { x: 0.0073, y: 0.0041, w: 0.01, d: 0.01, power: 100 };
+    const r = groupMoveDelta(m, [m], 0.0011, 0.0011, 0.06, 0.06);
+    expect(m.x + r.dx).toBeCloseTo(0.0085, 12); // snapM(0.0084) = 0.0085 (16.8 → 17)
+    expect(m.y + r.dy).toBeCloseTo(0.005, 12); // snapM(0.0052) = 0.0050 (10.4 → 10)
+    // and the landing positions are exact grid multiples
+    expect((m.x + r.dx) / 0.0005).toBeCloseTo(Math.round((m.x + r.dx) / 0.0005), 9);
+    expect((m.y + r.dy) / 0.0005).toBeCloseTo(Math.round((m.y + r.dy) / 0.0005), 9);
+  });
+
+  it('clamps to the tightest member on each axis without deforming', () => {
+    // A pinned at the left/top, B further right/down — the group can move right/down
+    // only until B hits the edge, and left/up only until A hits 0.
+    const A: HeatSourceRect = { x: 0, y: 0, w: 0.01, d: 0.01, power: 1 };
+    const B: HeatSourceRect = { x: 0.02, y: 0.03, w: 0.01, d: 0.01, power: 1 };
+    // rightward: B allows +(0.06-0.01-0.02)=0.03; A allows +0.05 → min 0.03
+    expect(groupMoveDelta(A, [A, B], 0.1, 0, 0.06, 0.06).dx).toBeCloseTo(0.03, 9);
+    // downward (y): B allows +(0.06-0.01-0.03)=0.02; A allows +0.05 → min 0.02
+    expect(groupMoveDelta(A, [A, B], 0, 0.1, 0.06, 0.06).dy).toBeCloseTo(0.02, 9);
+    // leftward/up: A at 0 blocks any negative move → clamp to 0
+    const blocked = groupMoveDelta(A, [A, B], -0.1, -0.1, 0.06, 0.06);
+    expect(blocked.dx).toBeCloseTo(0, 9);
+    expect(blocked.dy).toBeCloseTo(0, 9);
+  });
+
+  it('clamps both axes simultaneously for a partial-range delta', () => {
+    const A: HeatSourceRect = { x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 1 };
+    const B: HeatSourceRect = { x: 0.04, y: 0.045, w: 0.01, d: 0.01, power: 1 };
+    // x: B allows +(0.06-0.01-0.04)=0.01 → dx clamped from 0.02 to 0.01
+    // y: B allows +(0.06-0.01-0.045)=0.005 → dy clamped from 0.02 to 0.005
+    const r = groupMoveDelta(A, [A, B], 0.02, 0.02, 0.06, 0.06);
+    expect(r.dx).toBeCloseTo(0.01, 9);
+    expect(r.dy).toBeCloseTo(0.005, 9);
+  });
+});
+
+describe('marqueeHits', () => {
+  // 60×60 mm plate (Dmm = 60). Source at plate-local (x=10mm, y=10mm, 10×10mm):
+  // svg AABB = { x: 10, y: 60 − 20 = 40, w: 10, d: 10 }.
+  const src: HeatSourceRect[] = [
+    { x: 0.01, y: 0.01, w: 0.01, d: 0.01, power: 100 },
+    { x: 0.04, y: 0.045, w: 0.01, d: 0.01, power: 50 },
+  ];
+
+  it('selects via the y-FLIPPED svg AABB (a band at raw plate-y misses)', () => {
+    // Band over svg-y [38, 52] × svg-x [8, 22] intersects source 0's flipped AABB…
+    expect([...marqueeHits({ x: 8, y: 38, w: 14, d: 14 }, src, 60)]).toEqual([0]);
+    // …while a band drawn at the UNflipped y (plate-y 10 ⇒ svg 8-22) hits nothing there.
+    expect(marqueeHits({ x: 8, y: 8, w: 6, d: 6 }, src, 60).size).toBe(0);
+  });
+
+  it('edge contact counts (inclusive rule) and multi-hit bands select every member', () => {
+    // Band's right edge exactly touches source 0's left edge (x: 10).
+    expect([...marqueeHits({ x: 0, y: 40, w: 10, d: 5 }, src, 60)]).toEqual([0]);
+    // A full-plate band selects both.
+    expect([...marqueeHits({ x: 0, y: 0, w: 60, d: 60 }, src, 60)].sort()).toEqual([0, 1]);
+  });
+
+  it('a hairline source is still selectable through its 0.1 mm minimum visual extent', () => {
+    const hair: HeatSourceRect[] = [{ x: 0.01, y: 0.01, w: 0, d: 0, power: 10 }];
+    // Rendered AABB = { x: 10, y: 60 − 10 = 50, w: 0.1, d: 0.1 }; a band grazing
+    // x ∈ [10.05, 12] overlaps only because of the min visual extent.
+    expect(marqueeHits({ x: 10.05, y: 49, w: 2, d: 2 }, hair, 60).size).toBe(1);
   });
 });
 
