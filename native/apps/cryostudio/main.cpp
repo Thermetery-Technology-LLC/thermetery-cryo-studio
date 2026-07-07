@@ -40,6 +40,8 @@
 #include "ui/builder/builder_canvas.hpp"   // N6: BuilderUiState + drawBuilderCanvas
 #include "ui/builder/builder_palette.hpp"  // N6: drawBuilderPalette
 #include "ui/builder/inspector.hpp"        // N6: drawInspector
+#include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
+#include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "win32_dialog.hpp"
 
 #include <volk.h>
@@ -368,6 +370,13 @@ struct ShellState {
   // N6 Builder view --------------------------------------------------------------------------
   cryostudio::ui::BuilderUiState builder;  // canvas view transform + interaction state
   cryo::app::AppView lastView{cryo::app::AppView::Builder};  // detects tab switches INTO Builder
+
+  // N7 Plate Lab parity ------------------------------------------------------------------------
+  cryostudio::ui::PlateLabUiState platelab;  // panel + load-map transient UI state
+  /// "Remember camera view" (MeshPanel.tsx / uiPrefsStore.persistCamera). Session-scoped
+  /// (recorded deviation: the web persists it in localStorage). When false, switching INTO the
+  /// plate-lab view re-frames the 3D orbit camera to the defaults (the web re-frames on mount).
+  bool persistCamera{false};
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -877,10 +886,12 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
 // Per-view initial dock layout, rebuilt through the DockBuilder API when the layout-version marker
 // changes or on first sight of a view's dockspace (the plan requires the marker). Bumping the
 // marker forces every view's default arrangement to be re-seeded on next run. The layouts are kept
-// minimal + robust; the plate-lab layout reproduces the pre-N5.2 arrangement (Plate & Channels left,
-// Viewport centre, Results/Warnings right, Log bottom). Persisted user docking (imgui.ini) still
-// wins after the first seed — DockBuilder only writes the DEFAULT nodes into an empty dockspace.
-constexpr int kDockLayoutVersion = 1;
+// minimal + robust. Persisted user docking (imgui.ini) still wins after the first seed —
+// DockBuilder only writes the DEFAULT nodes into an empty dockspace.
+// v2 (N7): the plate-lab view became the single "Plate Lab" window (the web three-column grid
+// lives INSIDE it, like the Builder) — the five-window classic arrangement is gone, so seeded
+// v1 trees must be rebuilt.
+constexpr int kDockLayoutVersion = 2;
 
 // Seed the default node tree for `view` under `dockspaceId` over `workArea`. Called only when a
 // (re)build is due. Splits are chosen per view; unknown views get a single full-area node.
@@ -894,16 +905,8 @@ void buildDefaultDockLayout(cryo::app::AppView view, ImGuiID dockspaceId, const 
 
   switch (view) {
     case cryo::app::AppView::Platelab: {
-      // Reproduce the classic plate-lab arrangement: left params, right results/warnings, bottom log.
-      ImGuiID centre = dockspaceId;
-      ImGuiID left = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Left, 0.24f, nullptr, &centre);
-      ImGuiID right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.30f, nullptr, &centre);
-      ImGuiID bottom = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Down, 0.22f, nullptr, &centre);
-      ImGui::DockBuilderDockWindow("Plate & Channels", left);
-      ImGui::DockBuilderDockWindow("Viewport", centre);
-      ImGui::DockBuilderDockWindow("Plate Results", right);
-      ImGui::DockBuilderDockWindow("Warnings", right);
-      ImGui::DockBuilderDockWindow("Log", bottom);
+      // N7: one window — the web three-column grid renders inside it (drawPlateLabView).
+      ImGui::DockBuilderDockWindow("Plate Lab", dockspaceId);
       break;
     }
     case cryo::app::AppView::Results: {
@@ -959,144 +962,123 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
   return dockspaceId;
 }
 
-// Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
-// The plate-lab panel set (Plate & Channels / Plate Results / Viewport / Log / Warnings). Byte-
-// identical to the pre-N5.2 body EXCEPT the results window title "Results" -> "Plate Results" (the
-// bare "Results" name is reserved for N5.3's cycle-results view). Docked into the plate-lab view's
-// own dockspace (see buildDefaultDockLayout). Every widget is unchanged.
-void drawPlateLabView(ShellState& st) {
-  if (ImGui::Begin("Plate & Channels")) {
-    ImGui::TextUnformatted("Cold plate (geometry voxelized on solve).");
-    ImGui::Separator();
-
-    // Editable E0 plate parameters — edit st.input, then Run to (re)solve off the UI thread.
-    ImGui::InputDouble("k [W/m.K]", &st.input.material.k, 1.0, 10.0, "%.1f");
-    ImGui::InputDouble("hCoolant [W/m2.K]", &st.input.hCoolant, 100.0, 1000.0, "%.0f");
-    ImGui::InputDouble("Tcoolant [K]", &st.input.Tcoolant, 1.0, 10.0, "%.2f");
-    if (!st.input.load.sources.empty()) {
-      ImGui::InputDouble("load power [W]", &st.input.load.sources[0].power, 10.0, 100.0, "%.0f");
-    }
-    // Keep the inputs physically sane (avoid k<=0 division / negative h).
-    if (st.input.material.k < 1.0) st.input.material.k = 1.0;
-    if (st.input.hCoolant < 0.0) st.input.hCoolant = 0.0;
-    ImGui::Separator();
-
-    const bool busy = st.solver.busy();
-    ImGui::BeginDisabled(busy);
-    if (ImGui::Button("Run CHT solve")) {
-      st.solver.submit(st.input, st.table, st.srcLabel);  // async — applied by the main-loop poll
-      st.status = "solving...";
-    }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (busy) {
-      const double p = st.solver.progress();
-      if (p >= 0.0) ImGui::Text("solving... %.0f%%", p * 100.0);
-      else ImGui::TextUnformatted("solving...");
-    } else {
-      ImGui::TextUnformatted("idle");
-    }
-    ImGui::TextWrapped("%s", st.status.c_str());
-
-    if (st.hasResult) {
-      if (ImGui::Checkbox("3D surface view", &st.view3d)) reuploadSlice(st);
-      if (!st.view3d) {
-        int k = st.sliceK;
-        if (ImGui::SliderInt("z slice", &k, 0, std::max(0, st.result.grid.nz - 1))) {
-          st.sliceK = k;
-          reuploadSlice(st);
-        }
-      }
-    }
-  }
-  ImGui::End();
-
-  if (ImGui::Begin("Plate Results")) {
-    if (st.hasResult) {
-      ImGui::Text("Tmax        : %.3f K", st.result.Tmax);
-      ImGui::Text("TbaseAvg    : %.3f K", st.result.TbaseAvg);
-      ImGui::Text("Rjc         : %.5f K/W", st.result.Rjc);
-      ImGui::Text("total power : %.1f W", st.result.totalPower);
-      ImGui::Text("wetted area : %.5f m^2", st.result.wettedArea);
-      ImGui::Text("energy bal  : Qin %.2f / Qout %.2f W (%.2e rel)", st.result.energyBalance.Qin,
-                  st.result.energyBalance.Qout, st.result.energyBalance.relError);
-      ImGui::Text("CG iters    : %d (residual %.2e)", st.result.iterations, st.result.residual);
-      ImGui::Text("warnings    : %zu", st.result.warnings.size());
-      // Error-tier: a persistent banner when the solve degraded (any Critical warning — e.g. the
-      // E1 saturation-table build failing ⇒ E0 fallback). Transient status lives in the status line.
-      bool critical = false;
-      for (const cryo::SimWarning& w : st.result.warnings)
-        critical = critical || w.severity == cryo::WarningSeverity::Critical;
-      if (critical)
-        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "! solve degraded — see Warnings");
-    } else {
-      ImGui::TextUnformatted("No result yet.");
-    }
-  }
-  ImGui::End();
-
-  if (ImGui::Begin("Viewport")) {
-    if (st.hasResult && st.fieldTex && st.fieldTex->valid()) {
-      const ImVec2 avail = ImGui::GetContentRegionAvail();
-      const float tw = static_cast<float>(st.fieldTex->width());
-      const float th = static_cast<float>(st.fieldTex->height());
-      const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
-      const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
-      if (st.view3d)
-        ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
-      else
-        ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
-      const ImVec2 imgPos = ImGui::GetCursorScreenPos();
-      ImGui::Image(st.fieldTex->textureId(), sz);
-      // 3D: left-drag over the image orbits the camera (az/el), re-rendering the surface voxels.
-      if (st.view3d && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
-        st.camAz += d.x * 0.4;
-        st.camEl = std::clamp(st.camEl - static_cast<double>(d.y) * 0.4, 5.0, 87.0);
-        ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
+// Centre viewport: the native 2D-slice / 3D-orbit temperature painter (N4.4) with the point
+// probe, plus the view toggles that used to live in the legacy "Plate & Channels" panel (the
+// web keeps its view controls inside Viewport3D too). N7 scope note (plan of record): the web
+// three.js viewport (overlay modes, z-cutoff, port ghosts) is NOT ported — this stays the
+// proven native painter. [F]-mount (N7.0) still reads the legacy ShellState result fields;
+// Lane D re-points the solve poll at the authoritative store (app.plate) and retires them.
+void drawPlateViewport(ShellState& st) {
+  if (st.hasResult) {
+    if (ImGui::Checkbox("3D surface view", &st.view3d)) reuploadSlice(st);
+    if (!st.view3d) {
+      int k = st.sliceK;
+      if (ImGui::SliderInt("z slice", &k, 0, std::max(0, st.result.grid.nz - 1))) {
+        st.sliceK = k;
         reuploadSlice(st);
       }
-      // Point probe (N4.4): hovering the 2D slice reads the voxel temperature under the cursor via
-      // the CPU-side probePoint (no GPU readback). The slice texture is row-major with j=0 at top.
-      // Only meaningful for the 2D slice (the 3D render is a projected view, not a voxel grid).
-      if (!st.view3d && ImGui::IsItemHovered() && sz.x > 0 && sz.y > 0) {
-        const ImVec2 mp = ImGui::GetMousePos();
-        const int i = static_cast<int>((mp.x - imgPos.x) / sz.x * static_cast<float>(st.result.grid.nx));
-        const int j = static_cast<int>((mp.y - imgPos.y) / sz.y * static_cast<float>(st.result.grid.ny));
-        const std::array<double, 3> p{
-            st.result.grid.origin[0] + (i + 0.5) * st.result.grid.dx,
-            st.result.grid.origin[1] + (j + 0.5) * st.result.grid.dx,
-            st.result.grid.origin[2] + (st.sliceK + 0.5) * st.result.grid.dx};
-        const double t = cryo::plate::viz::probePoint(st.result.grid, st.result.T, p);
-        if (std::isfinite(t)) ImGui::Text("probe (%d,%d,%d): %.2f K", i, j, st.sliceK, t);
-        else ImGui::Text("probe (%d,%d,%d): void", i, j, st.sliceK);
-      }
-    } else {
-      ImGui::TextUnformatted("Run a solve to see the temperature field.");
     }
   }
-  ImGui::End();
-
-  if (ImGui::Begin("Log")) {
-    ImGui::TextUnformatted(st.status.c_str());
-  }
-  ImGui::End();
-
-  // Warnings panel — every SimWarning, colored by severity (never modal; design N3.2 error tiers).
-  if (ImGui::Begin("Warnings")) {
-    if (!st.hasResult) {
-      ImGui::TextUnformatted("No result yet.");
-    } else if (st.result.warnings.empty()) {
-      ImGui::TextUnformatted("No warnings — clean solve.");
-    } else {
-      for (const cryo::SimWarning& w : st.result.warnings) {
-        ImVec4 col(0.70f, 0.70f, 0.72f, 1.0f);  // info
-        if (w.severity == cryo::WarningSeverity::Warning) col = ImVec4(1.0f, 0.80f, 0.20f, 1.0f);
-        else if (w.severity == cryo::WarningSeverity::Critical) col = ImVec4(1.0f, 0.35f, 0.30f, 1.0f);
-        ImGui::TextColored(col, "[%s] %s", cryo::toString(w.severity), w.code.c_str());
-        if (!w.message.empty()) ImGui::TextWrapped("    %s", w.message.c_str());
-      }
+  if (st.hasResult && st.fieldTex && st.fieldTex->valid()) {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float tw = static_cast<float>(st.fieldTex->width());
+    const float th = static_cast<float>(st.fieldTex->height());
+    const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
+    const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
+    if (st.view3d)
+      ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
+    else
+      ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
+    const ImVec2 imgPos = ImGui::GetCursorScreenPos();
+    ImGui::Image(st.fieldTex->textureId(), sz);
+    // 3D: left-drag over the image orbits the camera (az/el), re-rendering the surface voxels.
+    if (st.view3d && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+      const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+      st.camAz += d.x * 0.4;
+      st.camEl = std::clamp(st.camEl - static_cast<double>(d.y) * 0.4, 5.0, 87.0);
+      ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
+      reuploadSlice(st);
     }
+    // Point probe (N4.4): hovering the 2D slice reads the voxel temperature under the cursor via
+    // the CPU-side probePoint (no GPU readback). The slice texture is row-major with j=0 at top.
+    // Only meaningful for the 2D slice (the 3D render is a projected view, not a voxel grid).
+    if (!st.view3d && ImGui::IsItemHovered() && sz.x > 0 && sz.y > 0) {
+      const ImVec2 mp = ImGui::GetMousePos();
+      const int i = static_cast<int>((mp.x - imgPos.x) / sz.x * static_cast<float>(st.result.grid.nx));
+      const int j = static_cast<int>((mp.y - imgPos.y) / sz.y * static_cast<float>(st.result.grid.ny));
+      const std::array<double, 3> p{
+          st.result.grid.origin[0] + (i + 0.5) * st.result.grid.dx,
+          st.result.grid.origin[1] + (j + 0.5) * st.result.grid.dx,
+          st.result.grid.origin[2] + (st.sliceK + 0.5) * st.result.grid.dx};
+      const double t = cryo::plate::viz::probePoint(st.result.grid, st.result.T, p);
+      if (std::isfinite(t)) ImGui::Text("probe (%d,%d,%d): %.2f K", i, j, st.sliceK, t);
+      else ImGui::Text("probe (%d,%d,%d): void", i, j, st.sliceK);
+    }
+  } else {
+    ImGui::TextUnformatted("Run a solve to see the temperature field.");
+  }
+}
+
+// PlateLabActions wiring (the ChromeActions pattern — constructed fresh each frame): ONLY the
+// shell services the panels cannot own — the STL open dialog (hwnd) and the Run submission
+// (solver thread). Everything else the panels drive through the store directly.
+cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
+  cryostudio::ui::PlateLabActions actions;
+  actions.openStlDialog = [&st]() {
+    return cryostudio::openFileDialog(
+        st.hwnd, {{"STL mesh (*.stl)", "*.stl"}, {"All files (*.*)", "*.*"}});
+  };
+  actions.runPlate = [&st]() {
+    // N7.0 STUB — Lane D replaces with the authoritative run path: app.beginRunPlate() →
+    // solver-thread submit (sat table built worker-side when the spec carries an inlet
+    // quality) → finishRunPlate/failRunPlate via the frame poll, progress via
+    // setPlateProgress. The legacy st.input path is retired with it.
+    (void)st;
+  };
+  return actions;
+}
+
+// The plate-lab view (N7): ONE dockable "Plate Lab" window mirroring the web's three-column
+// grid — platelab.css `.platelab`: 300px | minmax(0,1fr) | 400px, gap/padding 10px, with the
+// ≤1200px breakpoint dropping the columns to 260/340 (applied here on the window's content
+// width — the closest native analogue of the page-width media query). Card content is owned
+// by ui/platelab/{plate_panels,loadmap_editor}.cpp per their [F] contracts; the centre column
+// is the native viewport above. Replaces the legacy five-window set (Plate & Channels /
+// Viewport / Plate Results / Warnings / Log): warnings render inside the Results card and the
+// status line lives in the N5.2 status bar, exactly like the web.
+void drawPlateLabView(ShellState& st) {
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
+  const bool open = ImGui::Begin("Plate Lab");
+  ImGui::PopStyleVar();
+  if (open) {
+    const bool narrow = ImGui::GetContentRegionAvail().x < 1200.0f;
+    const float kLeftW = narrow ? 260.0f : 300.0f;
+    const float kRightW = narrow ? 340.0f : 400.0f;
+    const float kGap = 10.0f;
+    const cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kGap, 0.0f));
+
+    if (ImGui::BeginChild("platelab-left", ImVec2(kLeftW, 0))) {
+      cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
+      cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    const float centreW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kRightW - kGap);
+    if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0))) {
+      drawPlateViewport(st);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0))) {
+      cryostudio::ui::drawLoadMapEditor(st.app, st.platelab);
+      cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
+    }
+    ImGui::EndChild();
+
+    ImGui::PopStyleVar();
   }
   ImGui::End();
 }
@@ -1179,7 +1161,15 @@ ImFont* addEmbeddedUiFont(ImGuiIO& io) {
         // web's ⛓ U+26D3 — documented deviation in builder_layout.hpp nodeVisual), ← cascade
         // cold arrow, ṁ/η/ε inspector + palette labels (ṁ·cp, η volumetric, ε-NTU), • the
         // compile-issues list marker (U+2022 — '·' U+00B7 is a different glyph).
-        "⌀⇄←ṁηε•");
+        "⌀⇄←ṁηε•"
+        // N7 Plate Lab strings: “ ” the expectedMeshName re-import hint quotes, Δ the
+        // ΔT-to-coolant / ΔP readouts, ≈ the grid-cell estimate. U+0304 (combining macron) for
+        // the channel table's h̄ header — DejaVu's zero-advance mark overstrikes the h exactly
+        // like the proven Q̇ (U+0307) in results_view.cpp; same literal-splitting rule applies
+        // (\xCC\x84 must not be followed by a hex-digit-leading word in ONE literal — the GCC
+        // greedy hex-escape gotcha, see results_view.cpp).
+        "“”Δ≈"
+        "\xCC\x84");
     rb.BuildRanges(&ranges);
   }
   ImFontConfig fontCfg;

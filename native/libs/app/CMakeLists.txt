@@ -31,7 +31,9 @@ foreach(_s
     app_state     # appStore.ts action rules as pure transitions
     ph_scale      # src/ui/results/phScale.ts port (N5.3)
     builder_layout      # N6.1: canvas geometry (node metrics/pins/smoothstep/fitView/hit-test)
-    builder_interaction)# N6.1: canvas interaction state machine (select/drag/wire/pan/zoom)
+    builder_interaction # N6.1: canvas interaction state machine (select/drag/wire/pan/zoom)
+    plate_geometry      # N7: src/ui/platelab/geometry.ts port (ported subset — see contract)
+    loadmap)            # N7: LoadMapEditor.tsx non-rendering half (layout/drag/list/preset)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_s}.cpp")
     list(APPEND _app_sources "src/${_s}.cpp")
   endif()
@@ -60,7 +62,7 @@ if(CRYO_BUILD_TESTS)
 
   foreach(_t
       graph_types units demos compile graph_io app_state ph_scale
-      builder_layout builder_interaction)
+      builder_layout builder_interaction plate_geometry loadmap)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
