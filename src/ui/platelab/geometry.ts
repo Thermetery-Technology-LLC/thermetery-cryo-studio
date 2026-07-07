@@ -51,22 +51,34 @@ export function rectsIntersect(a: RectXYWD, b: RectXYWD): boolean {
 }
 
 /**
- * Clamp a desired translation of a RIGID group of source rects so every member
- * stays in bounds. The whole group shifts by a single (dx, dy) delta and never
- * deforms; per axis the delta is clamped to the tightest member constraint —
- * each member must keep x ∈ [0, max(0, plateW − w)] and y ∈ [0, max(0, plateD −
- * d)], exactly the bounds the single-rect move path uses (so a one-member group
- * reproduces a plain move). Empty selection ⇒ the desired delta is returned
- * unchanged (nothing to constrain). Inputs in meters.
+ * Translation of a RIGID group of source rects: snap is anchored to the GRABBED
+ * rect, then the delta is clamped so every member stays in bounds.
+ *
+ * Snap rule: dxSnap = snapM(anchor.x + dx) − anchor.x (and y alike) — the
+ * anchor's resulting position is the same on-grid target the single-rect move
+ * path produces (clamp(snapM(o.x + dxM), …)), for on- AND off-grid anchors
+ * (preset-centered sources are generically off-grid: centerPresetSources
+ * offsets by (plateW − presetW)/2). Snapping the raw delta instead would lose
+ * the 0.5 mm grid permanently for such sources.
+ *
+ * Clamp rule: the whole group shifts by one delta and never deforms; per axis
+ * the delta is clamped to the tightest member constraint — each member keeps
+ * x ∈ [0, max(0, plateW − w)] and y ∈ [0, max(0, plateD − d)], the exact
+ * single-rect bounds (so a one-member group reproduces a plain move exactly,
+ * including the pre-existing off-grid-at-the-boundary clamp behavior). Empty
+ * selection ⇒ the anchor-snapped delta is returned unclamped. Inputs in meters.
  */
 export function groupMoveDelta(
+  anchor: HeatSourceRect,
   members: HeatSourceRect[],
   dx: number,
   dy: number,
   plateW: number,
   plateD: number,
 ): { dx: number; dy: number } {
-  if (members.length === 0) return { dx, dy };
+  const dxSnap = snapM(anchor.x + dx) - anchor.x;
+  const dySnap = snapM(anchor.y + dy) - anchor.y;
+  if (members.length === 0) return { dx: dxSnap, dy: dySnap };
   let loX = -Infinity;
   let hiX = Infinity;
   let loY = -Infinity;
@@ -77,7 +89,33 @@ export function groupMoveDelta(
     loY = Math.max(loY, -m.y);
     hiY = Math.min(hiY, Math.max(0, plateD - m.d) - m.y);
   }
-  return { dx: clamp(dx, loX, hiX), dy: clamp(dy, loY, hiY) };
+  return { dx: clamp(dxSnap, loX, hiX), dy: clamp(dySnap, loY, hiY) };
+}
+
+/**
+ * Marquee hit test: indices of sources whose RENDERED svg-mm AABB intersects
+ * the band (inclusive edges, rectsIntersect). Builds each source's AABB exactly
+ * as the editor renders it — y-flipped (sy = Dmm − toMmLocal(y + d)) and with
+ * the 0.1 mm minimum visual extent — so a hairline source is selectable by the
+ * band that visually touches it. `band` is in svg-mm (min-corner + extents).
+ */
+export function marqueeHits(
+  band: RectXYWD,
+  sources: HeatSourceRect[],
+  Dmm: number,
+): Set<number> {
+  const toMmLocal = (m: number): number => m * 1e3;
+  const hits = new Set<number>();
+  sources.forEach((s, i) => {
+    const rect: RectXYWD = {
+      x: toMmLocal(s.x),
+      y: Dmm - toMmLocal(s.y + s.d),
+      w: Math.max(0.1, toMmLocal(s.w)),
+      d: Math.max(0.1, toMmLocal(s.d)),
+    };
+    if (rectsIntersect(band, rect)) hits.add(i);
+  });
+  return hits;
 }
 
 /**

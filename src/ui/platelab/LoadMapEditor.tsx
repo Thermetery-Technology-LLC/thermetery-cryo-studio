@@ -15,7 +15,7 @@ import {
   clamp,
   fluxWcm2,
   groupMoveDelta,
-  rectsIntersect,
+  marqueeHits,
   SNAP_M,
   snapM,
   totalPower,
@@ -187,11 +187,13 @@ export default function LoadMapEditor() {
         d: clamp(snapM(o.d + dyM), SNAP_M, Math.max(SNAP_M, plateD - o.y)),
       };
     } else {
-      // Rigid group translation by a single snapped, in-bounds delta.
+      // Rigid group translation: snap anchored to the grabbed rect (its landing
+      // position matches the single-rect path exactly), clamped to the group.
       const { dx, dy } = groupMoveDelta(
+        d.orig,
         d.members.map((m) => m.orig),
-        snapM(dxM),
-        snapM(dyM),
+        dxM,
+        dyM,
         plateW,
         plateD,
       );
@@ -244,24 +246,15 @@ export default function LoadMapEditor() {
       return;
     }
     const p = svgPoint(e.clientX, e.clientY);
-    // Intersection test runs in svg-mm space: build each source's on-screen AABB
-    // exactly as it is rendered, and the marquee's AABB from its two corners.
-    const band: { x: number; y: number; w: number; d: number } = {
+    // Intersection runs in svg-mm space; the y-flip + min-visual-size AABB
+    // construction lives in the unit-tested marqueeHits helper.
+    const band = {
       x: Math.min(m.startX, p.x),
       y: Math.min(m.startY, p.y),
       w: Math.abs(p.x - m.startX),
       d: Math.abs(p.y - m.startY),
     };
-    const hits = new Set<number>();
-    sources.forEach((s, i) => {
-      const rect = {
-        x: toMm(s.x),
-        y: Dmm - toMm(s.y + s.d),
-        w: Math.max(0.1, toMm(s.w)),
-        d: Math.max(0.1, toMm(s.d)),
-      };
-      if (rectsIntersect(band, rect)) hits.add(i);
-    });
+    const hits = marqueeHits(band, sources, Dmm);
     if (m.additive) setSelected((prev) => new Set([...prev, ...hits]));
     else setSelected(hits);
   };
@@ -320,7 +313,11 @@ export default function LoadMapEditor() {
 
   const removeSource = (idx: number) => {
     applySources(sources.filter((_, i) => i !== idx));
-    setSelected(new Set());
+    // Reindex the surviving selection past the removed row (keeps the rest of a
+    // multi-selection selected; no stale indices).
+    setSelected(
+      (prev) => new Set([...prev].filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i))),
+    );
   };
 
   const applyPreset = () => {
