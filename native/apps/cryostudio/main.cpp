@@ -140,6 +140,9 @@ struct Options {
                                  // byte-compare the canonical result JSON vs the sync solve
   std::string plateDemo;         // --plate-demo <design.json>: WINDOWED staging for the [F] visual
                                  // review (mirror --demo-run) — load, sample mesh, Platelab, Run
+  int view3d{0};                 // --view3d <layers>: WINDOWED review staging — start the plate
+                                 // viewport in 3D with the z-cutoff at <layers> (0 = flag absent;
+                                 // <0 = full solid). Composes with --plate-demo.
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -197,6 +200,9 @@ Options parseArgs(int argc, char** argv) {
       o.plateAsync = true;
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
+    } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
+      o.view3d = std::atoi(argv[++i]);
+      if (o.view3d == 0) o.view3d = -1;  // "--view3d 0" reads as full solid
     }
   }
   return o;
@@ -395,6 +401,9 @@ struct ShellState {
 
   // N7 Plate Lab parity ------------------------------------------------------------------------
   cryostudio::ui::PlateLabUiState platelab;  // panel + load-map transient UI state
+  /// 3D-view z-cutoff in layers (web Viewport3D "Z slice ≤ …"): draw only layers < cutoff3d.
+  /// -1 ⇒ full solid (and the value a new result resets to; --dump-3d always renders full).
+  int cutoff3d{-1};
   /// "Remember camera view" (MeshPanel.tsx / uiPrefsStore.persistCamera). Session-scoped
   /// (recorded deviation: the web persists it in localStorage). When false, switching INTO the
   /// plate-lab view re-frames the 3D orbit camera to the defaults (the web re-frames on mount).
@@ -443,7 +452,7 @@ void reuploadSliceFromApp(ShellState& st) {
   if (st.view3d) {
     const int W = 640, H = 480;
     const std::vector<std::array<uint8_t, 4>> px =
-        cryostudio::renderSurface3D(*res, W, H, st.camAz, st.camEl);
+        cryostudio::renderSurface3D(*res, W, H, st.camAz, st.camEl, st.cutoff3d);
     st.fieldTex->upload(W, H, px);
   } else {
     const std::vector<std::array<uint8_t, 4>> px = colorizeSlice(*res, st.sliceK);
@@ -959,6 +968,20 @@ void drawPlateViewport(ShellState& st) {
         st.sliceK = k;
         reuploadSliceFromApp(st);
       }
+    } else {
+      // 3D z-cutoff (web Viewport3D "Z slice ≤ {mm}"): the slider stays LIVE in 3D — it cuts
+      // the solid open at a layer, exposing the interior field (count = cumByLayer[layers]).
+      // Pre-N7.3 the control was hidden in 3D (the legacy painter had no cutoff), which read
+      // as the slider being "deactivated" vs the web.
+      const int nz = std::max(1, res->grid.nz);
+      int layers = st.cutoff3d < 0 ? nz : std::clamp(st.cutoff3d, 1, nz);
+      if (ImGui::SliderInt("##zcutoff", &layers, 1, nz)) {
+        st.cutoff3d = (layers >= nz) ? -1 : layers;  // full ⇒ back to the -1 sentinel
+        reuploadSliceFromApp(st);
+      }
+      ImGui::SameLine();
+      const double zTop = res->grid.origin[2] + layers * res->grid.dx;
+      ImGui::Text("Z slice ≤ %s", cryo::app::fmtMm(zTop, 1).c_str());
     }
   }
   if (haveResult && st.fieldTex && st.fieldTex->valid()) {
@@ -1153,7 +1176,9 @@ ImFont* addEmbeddedUiFont(ImGuiIO& io) {
         // (\xCC\x84 must not be followed by a hex-digit-leading word in ONE literal — the GCC
         // greedy hex-escape gotcha, see results_view.cpp).
         "“”Δ≈"
-        "\xCC\x84");
+        "\xCC\x84"
+        // N7.3 viewport z-cutoff readout: ≤ (U+2264, "Z slice ≤ {mm}" — Viewport3D.tsx:516).
+        "≤");
     rb.BuildRanges(&ranges);
   }
   ImFontConfig fontCfg;
@@ -1873,6 +1898,12 @@ int main(int argc, char** argv) {
     plateDemoPending = true;
     std::printf("plate-demo: staged '%s'; Run fires when the engine is ready\n",
                 opts.plateDemo.c_str());
+  }
+  // --view3d <layers>: review staging — the viewport opens in 3D with the z-cutoff pre-set (the
+  // on-arrival reupload renders through it once the staged solve lands).
+  if (opts.view3d != 0) {
+    app.view3d = true;
+    app.cutoff3d = opts.view3d < 0 ? -1 : opts.view3d;
   }
 
   // --demo-run <id> (N5.3 self-proof): stage the demo graph now and open the Results view; the

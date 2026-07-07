@@ -62,7 +62,8 @@ Mat4 perspective(double fovyRad, double aspect, double zn, double zf) {
 }  // namespace
 
 std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h,
-                                                    double azimuthDeg, double elevationDeg) {
+                                                    double azimuthDeg, double elevationDeg,
+                                                    int maxLayers) {
   const std::array<uint8_t, 4> bg{28, 28, 34, 255};
   std::vector<std::array<uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
                                               static_cast<std::size_t>(std::max(0, h)),
@@ -70,8 +71,15 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
   const int nx = r.grid.nx, ny = r.grid.ny, nz = r.grid.nz;
   if (w <= 0 || h <= 0 || nx <= 0 || ny <= 0 || nz <= 0) return img;
 
-  const cryo::plate::viz::SurfaceVoxels sv =
+  cryo::plate::viz::SurfaceVoxels sv =
       cryo::plate::viz::extractSurfaceVoxels(nx, ny, nz, r.solid);
+  // z-cutoff (web Viewport3D: voxelMesh.count = cumByLayer[layers]) — indices are sorted
+  // ascending by layer, so truncating at cumByLayer[layers] keeps exactly the layers below it.
+  if (maxLayers >= 0) {
+    const int layers = std::clamp(maxLayers, 1, nz);
+    if (static_cast<std::size_t>(layers) < sv.cumByLayer.size())
+      sv.indices.resize(static_cast<std::size_t>(sv.cumByLayer[layers]));
+  }
   if (sv.indices.empty()) return img;
   const auto range = cryo::plate::viz::finiteTempRange(r.solid, r.T);
   const double lo = range ? (*range)[0] : 0.0;
