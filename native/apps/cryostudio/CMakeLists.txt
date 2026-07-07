@@ -24,7 +24,9 @@ add_executable(cryostudio
   render3d.cpp
   win32_dialog.cpp
   ui/top_bar.cpp
-  ui/status_bar.cpp)
+  ui/status_bar.cpp
+  ui/results_view.cpp
+  ui/ph_diagram.cpp)
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)

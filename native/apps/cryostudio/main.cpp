@@ -35,6 +35,7 @@
 #include "render3d.hpp"
 #include "solver_thread.hpp"
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
+#include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
 #include "win32_dialog.hpp"
 
 #include <volk.h>
@@ -1074,10 +1075,8 @@ void drawPlateLabView(ShellState& st) {
   ImGui::End();
 }
 
-// A minimal placeholder window for a view not yet ported (Builder N6 / Workshop N8 / Results N5.3).
-// `windowName` is the DockBuilder-registered title; `body` the "lands in Nx" note. The Results
-// placeholder additionally shows the just-run cycle's headline KPIs (via the optional st) so Run
-// has a visible effect before N5.3 — see drawResultsPlaceholder.
+// A minimal placeholder window for a view not yet ported (Builder N6 / Workshop N8).
+// `windowName` is the DockBuilder-registered title; `body` the "lands in Nx" note.
 void drawPlaceholderView(const char* windowName, const char* body) {
   if (ImGui::Begin(windowName)) {
     ImGui::TextUnformatted(body);
@@ -1085,24 +1084,11 @@ void drawPlaceholderView(const char* windowName, const char* body) {
   ImGui::End();
 }
 
-// Results view placeholder (until N5.3's full cycle-results + P-h view). When an OK cycle result is
-// present it prints the headline KPIs (netCapacity via fmtQ, systemCOP via fmtCOP) and the stale
-// flag, so a Run produces a visible result here even before N5.3. Non-ok / absent results fall back
-// to the "lands in N5.3" note (the status bar already surfaces the solve-failed / compile errors).
-void drawResultsPlaceholder(ShellState& st) {
+// Results view (N5.3): the shell owns the dockable "Results" window; ui/results_view.cpp owns
+// its content (empty / solver-error / full-dashboard states per the results_view.hpp contract).
+void drawResultsWindow(ShellState& st) {
   if (ImGui::Begin("Results")) {
-    const std::shared_ptr<const cryo::SystemResult> result = st.app.cycleResult;
-    if (result && result->ok) {
-      ImGui::TextUnformatted("Cycle results (full view + P-h diagram land in N5.3).");
-      ImGui::Separator();
-      ImGui::Text("net capacity : %s", cryo::app::fmtQ(result->netCapacity).c_str());
-      ImGui::Text("system COP   : %s", cryo::app::fmtCOP(result->systemCOP).c_str());
-      if (st.app.cycleStale)
-        ImGui::TextColored(ImVec4(1.0f, 0.70f, 0.16f, 1.0f),
-                           "* results are stale — design changed since this solve; hit Run");
-    } else {
-      ImGui::TextUnformatted("Results view lands in N5.3. Hit Run to solve the cycle.");
-    }
+    cryostudio::ui::drawResultsView(st.app);
   }
   ImGui::End();
 }
@@ -1148,7 +1134,7 @@ void buildUi(ShellState& st) {
     case cryo::app::AppView::Platelab: drawPlateLabView(st); break;
     case cryo::app::AppView::Builder:  drawPlaceholderView("Builder", "Builder view lands in N6."); break;
     case cryo::app::AppView::Workshop: drawPlaceholderView("Workshop", "Workshop view lands in N8."); break;
-    case cryo::app::AppView::Results:  drawResultsPlaceholder(st); break;
+    case cryo::app::AppView::Results:  drawResultsWindow(st); break;
   }
 
   // About / Credits — the embedded third-party manifest (opened from Help > About). License

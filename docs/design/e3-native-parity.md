@@ -58,3 +58,10 @@ under `--frames` (used to prove the N5.2 action-cluster rect stable across 400 f
   mailbox. This keeps every store rule ctest-able without a window.
 - The `AppState` owns a `DesignFile` backing document; graph edits patch in place via
   `graph_io` so unknown fields/sections (workshop until N8) round-trip byte-losslessly.
+- D-E3-6 (2026-07-06, amends the plan's "ImPlot" line for N5.3): the P-h diagram is a
+  hand-rolled ImDrawList painter over the already-ported-and-tested `cryo::app` ph_scale —
+  the exact math PhDiagram.tsx composes. ImPlot's axis/fill model cannot represent the
+  parametric dome outline without dropping to its raw draw list anyway (the fill is not a
+  function of h), so it would add a context + lifecycle wiring while the geometry still got
+  hand-rolled; `{ph_scale + painter}` stays a 1:1 mirror of the web's `{phScale.ts + SVG}`.
+  implot remains built at the root for potential N8 HUD use.
