@@ -108,6 +108,7 @@ inline constexpr double kBodyGap = 6;          // fig gap (standard body, horizo
 inline constexpr double kHxRowGap = 3;         // __body--hx vertical gap
 inline constexpr double kTitleFontPx = 12;     // .part-node font-size (title inherits)
 inline constexpr double kFigFontPx = 11.5;     // .fig
+inline constexpr double kFigLinkedFontPx = 10.5;  // .fig--linked (coldplate ⇄ chip)
 inline constexpr double kChipFontPx = 11;      // .fluid-chip
 inline constexpr double kChipPadX = 8, kChipPadY = 1, kChipBorder = 1;  // .fluid-chip pill
 inline constexpr double kHxSideFontPx = 10;    // .hx-side

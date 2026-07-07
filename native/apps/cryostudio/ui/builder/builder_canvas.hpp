@@ -11,8 +11,10 @@
 //   2. edges             smoothStepPolyline, stroke #3E8EA5 1.8 (color-mix accent 55% border)
 //                        * zoom; SELECTED edge --accent #53d7f0, 2.2 * zoom
 //   3. in-flight wire    origin pin -> wire.flowPos, --accent, dashed 5-4 (* zoom)
-//   4. nodes (array order; selected node last=on top): rounded card r=8*zoom, vertical
-//      gradient --panel-2 #182230 -> --panel #111823 (AddRectFilledMultiColor), border
+//   4. nodes (array order; selected node last=on top): rounded card r=8*zoom, fill --panel-2
+//      #182230 (web: vertical gradient --panel-2 -> --panel #111823; ACCEPTED DEVIATION —
+//      AddRectFilledMultiColor cannot round corners, and the dark-on-dark gradient is nearly
+//      invisible, so the rounded silhouette wins), border
 //      --border #24344a (selected: --accent + 1px glow ring); head icon (partKindColor) +
 //      title --text #d8e4ef; body per NodeVisual (chip pill accent-tinted, figs --muted
 //      #7e93a9 mono, figHot --hot #ff8a3d, linked chip --accent, hx rows HOT/--hot arrows +

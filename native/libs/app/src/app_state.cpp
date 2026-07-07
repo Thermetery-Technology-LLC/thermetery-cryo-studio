@@ -219,8 +219,11 @@ void AppState::moveNode(const std::string& id, Vec2 position) {
 
 // onEdgesChange(remove) analogue — marks stale (appStore.ts:459-463 remove branch).
 void AppState::deleteEdge(const std::string& id) {
+  // Detach from caller storage: `id` may alias the very edge this erase shifts/destroys (the
+  // remove_if predicate keeps reading it while elements move), e.g. a caller passing edge.id.
+  const std::string edgeId = id;
   edges.erase(std::remove_if(edges.begin(), edges.end(),
-                             [&](const PartEdge& e) { return e.id == id; }),
+                             [&](const PartEdge& e) { return e.id == edgeId; }),
               edges.end());
   cycleStale = true;
 }
@@ -308,13 +311,18 @@ void AppState::updateNodeData(const std::string& id, const PartData& data) {
 // deleteNode (appStore.ts:525-531): remove the node + its edges; clear selection if it pointed
 // here. Marks stale.
 void AppState::deleteNode(const std::string& id) {
+  // Detach from caller storage: `id` may alias the erased node's own id string (the Inspector's
+  // Delete-part passes node->id) — the node erase would leave it dangling for the edge-cascade
+  // filter and the selection compare below (UB; N6 gate fix).
+  const std::string nodeId = id;
   nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
-                             [&](const PartNode& n) { return n.id == id; }),
+                             [&](const PartNode& n) { return n.id == nodeId; }),
               nodes.end());
-  edges.erase(std::remove_if(edges.begin(), edges.end(),
-                             [&](const PartEdge& e) { return e.source == id || e.target == id; }),
-              edges.end());
-  if (selectedNodeId.has_value() && *selectedNodeId == id) selectedNodeId = std::nullopt;
+  edges.erase(
+      std::remove_if(edges.begin(), edges.end(),
+                     [&](const PartEdge& e) { return e.source == nodeId || e.target == nodeId; }),
+      edges.end());
+  if (selectedNodeId.has_value() && *selectedNodeId == nodeId) selectedNodeId = std::nullopt;
   cycleStale = true;
 }
 

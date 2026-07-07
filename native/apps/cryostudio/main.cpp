@@ -120,6 +120,13 @@ struct Options {
   std::string demoRun;       // --demo-run <id>: WINDOWED self-proof — load demo, auto-Run via the
                              // chrome action once the engine boots, open the Results view (N5.3
                              // visual-review path; composes with --frames)
+  std::string dumpGraphLayout;  // --dump-graph-layout <out.json>: headless (no window) Builder
+                                // canvas layout dump for the demo/design graph — node rects, pins,
+                                // fitView transform, smoothstep edge corner points (N6 goldens)
+  std::string checkLayout;   // --check-layout <expected.json>: byte-gate the dump vs a golden
+  std::string selectNode;    // --select <node-id>: windowed review affordance — select this node
+                             // after --load-demo staging so PrintWindow captures show the
+                             // Inspector's per-kind editor without desktop input (N6)
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -159,6 +166,12 @@ Options parseArgs(int argc, char** argv) {
       o.checkSpec = argv[++i];
     } else if (std::strcmp(argv[i], "--demo-run") == 0 && i + 1 < argc) {
       o.demoRun = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-graph-layout") == 0 && i + 1 < argc) {
+      o.dumpGraphLayout = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-layout") == 0 && i + 1 < argc) {
+      o.checkLayout = argv[++i];
+    } else if (std::strcmp(argv[i], "--select") == 0 && i + 1 < argc) {
+      o.selectNode = argv[++i];
     }
   }
   return o;
@@ -1148,6 +1161,35 @@ void drawBuilderWindow(ShellState& st) {
   ImGui::End();
 }
 
+// Load the embedded DejaVu Sans UI font into an ImGui IO's atlas (windowed shell AND the
+// headless --dump-graph-layout measurer share it — the layout goldens must measure through the
+// SAME atlas the app renders with). ImGui's ProggyClean default covers Latin-1 only; the chrome
+// + results + builder views draw a handful of glyphs past it. Ranges = default Latin + exactly
+// those extras via ImFontGlyphRangesBuilder. `ranges` is static: the atlas keeps a pointer to
+// it. FontDataOwnedByAtlas=false: the TTF bytes live in the binary (generated font_data.cpp)
+// and must not be freed by the atlas.
+ImFont* addEmbeddedUiFont(ImGuiIO& io) {
+  static ImVector<ImWchar> ranges;
+  if (ranges.empty()) {
+    ImFontGlyphRangesBuilder rb;
+    rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
+    rb.AddText(
+        "❄▾▶…—–’·ρ̇°³→ŁΣẆ✓"
+        // N6 Builder strings: ⌀ cap-tube diameter fig, ⇄ plate-lab link chip (DejaVu lacks the
+        // web's ⛓ U+26D3 — documented deviation in builder_layout.hpp nodeVisual), ← cascade
+        // cold arrow, ṁ/η/ε inspector + palette labels (ṁ·cp, η volumetric, ε-NTU), • the
+        // compile-issues list marker (U+2022 — '·' U+00B7 is a different glyph).
+        "⌀⇄←ṁηε•");
+    rb.BuildRanges(&ranges);
+  }
+  ImFontConfig fontCfg;
+  fontCfg.FontDataOwnedByAtlas = false;
+  std::snprintf(fontCfg.Name, sizeof(fontCfg.Name), "DejaVuSans 15px");
+  return io.Fonts->AddFontFromMemoryTTF(
+      const_cast<unsigned char*>(cryostudio::dejaVuSansTTF()), cryostudio::dejaVuSansTTFSize(),
+      15.0f, &fontCfg, ranges.Data);
+}
+
 // Build the per-frame ImGui UI (N5.2): MainMenuBar → top chrome band → status band → the active
 // view's dockspace + its windows. The MainMenuBar keeps driving the EXISTING plate-design flow
 // (openDesignInteractive / saveDesignTo); the NEW TopBar Save/Load buttons drive the AppState
@@ -1348,6 +1390,98 @@ int main(int argc, char** argv) {
     return (okDoc && okFresh) ? 0 : 1;
   }
 
+  // ---- headless Builder layout dump (N6, no window/Vulkan): load demo/design → layoutGraph ----
+  // through the embedded font atlas → deterministic ordered-JSON dump (node rects/pins, fitView
+  // for a canonical 1280x720 canvas, smoothstep edge corner points) → optional --check-layout
+  // byte gate vs a committed golden. The measurer is the SAME atlas + CalcTextSizeA the canvas
+  // painter uses, so the golden trips on any layout-affecting change (font, metrics, port math).
+  if (!opts.dumpGraphLayout.empty()) {
+    cryo::app::AppState app;
+    std::string loadErr;
+    if (!loadCycleAppState(app, opts.loadDemo, opts.openPath, loadErr)) {
+      std::fprintf(stderr, "dump-layout: %s\n", loadErr.c_str());
+      return 1;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImFont* font = addEmbeddedUiFont(ImGui::GetIO());
+    if (font == nullptr) {
+      std::fprintf(stderr, "dump-layout: embedded font failed to load\n");
+      ImGui::DestroyContext();
+      return 1;
+    }
+    const cryo::app::TextMeasurer measure = [font](const std::string& text, double sizePx) {
+      const ImVec2 s = font->CalcTextSizeA(static_cast<float>(sizePx), FLT_MAX, 0.0f,
+                                           text.c_str(), text.c_str() + text.size());
+      return cryo::app::Vec2{static_cast<double>(s.x), static_cast<double>(s.y)};
+    };
+    const cryo::app::GraphLayout layout = cryo::app::layoutGraph(app.nodes, measure);
+    const cryo::app::ViewTransform fit = cryo::app::fitViewTransform(
+        cryo::app::graphBounds(layout), cryo::app::Vec2{1280, 720});
+
+    nlohmann::ordered_json doc;
+    doc["viewport"] = {{"w", 1280}, {"h", 720}};
+    doc["fitView"] = {{"x", fit.x}, {"y", fit.y}, {"zoom", fit.zoom}};
+    doc["nodes"] = nlohmann::ordered_json::array();
+    for (const cryo::app::NodeLayout& n : layout.nodes) {
+      nlohmann::ordered_json jn;
+      jn["id"] = n.id;
+      jn["kind"] = cryo::app::toString(n.kind);
+      jn["rect"] = {{"x", n.rect.x}, {"y", n.rect.y}, {"w", n.rect.w}, {"h", n.rect.h}};
+      jn["pins"] = nlohmann::ordered_json::array();
+      for (const cryo::app::PinLayout& p : n.pins) {
+        jn["pins"].push_back({{"id", p.id},
+                              {"out", p.isOutput},
+                              {"side", p.side == cryo::app::Side::Left ? "left" : "right"},
+                              {"x", p.pos.x},
+                              {"y", p.pos.y}});
+      }
+      doc["nodes"].push_back(std::move(jn));
+    }
+    doc["edges"] = nlohmann::ordered_json::array();
+    for (const cryo::app::PartEdge& e : app.edges) {
+      nlohmann::ordered_json je;
+      je["id"] = e.id;
+      je["points"] = nlohmann::ordered_json::array();
+      if (const std::optional<cryo::app::EdgeEndpoints> ep = cryo::app::edgeEndpoints(layout, e)) {
+        for (const cryo::app::Vec2& p : cryo::app::smoothStepPoints(ep->source, ep->sourceSide,
+                                                                    ep->target, ep->targetSide)) {
+          je["points"].push_back({p.x, p.y});
+        }
+      }
+      doc["edges"].push_back(std::move(je));
+    }
+    ImGui::DestroyContext();
+
+    const std::string dumped = doc.dump(2) + "\n";
+    {
+      std::ofstream out(opts.dumpGraphLayout, std::ios::binary);
+      out << dumped;
+      if (!out) {
+        std::fprintf(stderr, "dump-layout: write failed: %s\n", opts.dumpGraphLayout.c_str());
+        return 1;
+      }
+    }
+    std::printf("dump-layout: wrote %s (%zu nodes, %zu edges)\n", opts.dumpGraphLayout.c_str(),
+                layout.nodes.size(), app.edges.size());
+
+    if (!opts.checkLayout.empty()) {
+      std::ifstream gf(opts.checkLayout, std::ios::binary);
+      std::stringstream gs;
+      gs << gf.rdbuf();
+      if (!gf) {
+        std::fprintf(stderr, "dump-layout: golden unreadable: %s\n", opts.checkLayout.c_str());
+        return 1;
+      }
+      const bool match = gs.str() == dumped;
+      std::printf("dump-layout: golden gate (%s) = %s\n", opts.checkLayout.c_str(),
+                  match ? "MATCH" : "MISMATCH");
+      return match ? 0 : 1;
+    }
+    return 0;
+  }
+
   // ---- headless cycle solve (N5.1, no window): load demo/design → compile → solve sync AND ----
   // async → async==sync byte gate → optional --dump-results-json → optional --check-golden.
   if (opts.runCycle) {
@@ -1519,32 +1653,9 @@ int main(int argc, char** argv) {
   ImGui::StyleColorsDark();
 
   // ---- UI font: embedded DejaVu Sans 2.37 (third_party/dejavu-fonts) ------------------------
-  // ImGui's ProggyClean default covers Latin-1 only; the chrome + results view draw a handful
-  // of glyphs past it (❄ ▾ ▶ … — – ’ · ρ ° ³ → and the U+0307 combining dot in Q̇/Ẇ). Ranges =
-  // default Latin + exactly those extras via ImFontGlyphRangesBuilder. `ranges` is static: the
-  // atlas keeps a pointer to it. FontDataOwnedByAtlas=false: the TTF bytes live in the binary
-  // (generated font_data.cpp) and must not be freed by the atlas.
-  {
-    static ImVector<ImWchar> ranges;
-    ImFontGlyphRangesBuilder rb;
-    rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
-    rb.AddText(
-        "❄▾▶…—–’·ρ̇°³→ŁΣẆ✓"
-        // N6 Builder strings: ⌀ cap-tube diameter fig, ⇄ plate-lab link chip (DejaVu lacks the
-        // web's ⛓ U+26D3 — documented deviation in builder_layout.hpp nodeVisual), ← cascade
-        // cold arrow, ṁ/η/ε inspector + palette labels (ṁ·cp, η volumetric, ε-NTU).
-        "⌀⇄←ṁηε");
-    rb.BuildRanges(&ranges);
-    ImFontConfig fontCfg;
-    fontCfg.FontDataOwnedByAtlas = false;
-    std::snprintf(fontCfg.Name, sizeof(fontCfg.Name), "DejaVuSans 15px");
-    ImFont* uiFont = io.Fonts->AddFontFromMemoryTTF(
-        const_cast<unsigned char*>(cryostudio::dejaVuSansTTF()), cryostudio::dejaVuSansTTFSize(),
-        15.0f, &fontCfg, ranges.Data);
-    if (uiFont == nullptr) {
-      std::fprintf(stderr, "warning: embedded font failed to load; falling back to ProggyClean\n");
-      io.Fonts->AddFontDefault();
-    }
+  if (addEmbeddedUiFont(io) == nullptr) {
+    std::fprintf(stderr, "warning: embedded font failed to load; falling back to ProggyClean\n");
+    io.Fonts->AddFontDefault();
   }
 
   // ---- backends: GLFW-for-Vulkan + Vulkan-via-volk -----------------------------------------
@@ -1631,6 +1742,24 @@ int main(int argc, char** argv) {
     app.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value)
     app.app.setView(cryo::app::AppView::Results);
     std::printf("demo-run: staged '%s'; Run fires when the engine is ready\n", opts.demoRun.c_str());
+  }
+
+  // Windowed --load-demo <id> (N6 self-proof): stage the demo graph on the BUILDER view without
+  // running it — the visual-review path for the node canvas (PrintWindow captures the graph,
+  // palette, inspector without desktop input). Headless flag combos consumed --load-demo above.
+  if (!opts.loadDemo.empty() && opts.demoRun.empty()) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(opts.loadDemo);
+    if (demo == nullptr) {
+      std::fprintf(stderr, "load-demo: unknown demo id '%s'\n", opts.loadDemo.c_str());
+      return 1;
+    }
+    app.app.setGraph(demo->nodes, demo->edges);
+    app.app.setView(cryo::app::AppView::Builder);  // web loadDemo(): setGraph + view -> Builder
+    std::printf("load-demo: staged '%s' on the Builder view\n", opts.loadDemo.c_str());
+    if (!opts.selectNode.empty()) {
+      app.app.setSelectedNode(opts.selectNode);  // review affordance (Options::selectNode)
+      std::printf("load-demo: selected '%s'\n", opts.selectNode.c_str());
+    }
   }
 
   // ---- main loop ---------------------------------------------------------------------------

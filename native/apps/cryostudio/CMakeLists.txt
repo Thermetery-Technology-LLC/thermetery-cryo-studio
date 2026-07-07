@@ -108,6 +108,23 @@ if(CRYO_BUILD_TESTS)
                    "${CMAKE_CURRENT_BINARY_DIR}/save_rt_out.json")
   set_tests_properties("cryostudio::save_roundtrip" PROPERTIES LABELS "app")
 
+  # N6 Builder layout goldens: headless (no window/Vulkan) layoutGraph dump through the
+  # embedded font atlas, byte-gated against the committed goldens (native self-goldens — they
+  # trip on font/metric/port-math changes; regenerate + review via --dump-graph-layout).
+  # EXISTS-guarded so the tree stays green until the goldens are generated at the N6 gate.
+  foreach(_demo_pair "layout_demo1;r290-chiller-1kw;demo1" "layout_demo2;cascade-minus45-400w;demo2")
+    list(GET _demo_pair 0 _lt_name)
+    list(GET _demo_pair 1 _lt_id)
+    list(GET _demo_pair 2 _lt_file)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/goldens/${_lt_file}-layout.json")
+      add_test(NAME "cryostudio::${_lt_name}"
+               COMMAND cryostudio --load-demo ${_lt_id}
+                       --dump-graph-layout "${CMAKE_CURRENT_BINARY_DIR}/${_lt_file}_layout_out.json"
+                       --check-layout "${CMAKE_CURRENT_SOURCE_DIR}/goldens/${_lt_file}-layout.json")
+      set_tests_properties("cryostudio::${_lt_name}" PROPERTIES LABELS "app")
+    endif()
+  endforeach()
+
   # N5.1 cycle-in-app gates (COOLPROP-guarded): load a canned demo, compile its graph to a
   # SystemSpec, solve it SYNC and ASYNC (the exe asserts async==sync byte-identical internally),
   # dump the canonical async SystemResult, then gate it against the committed wasm-cpu golden with

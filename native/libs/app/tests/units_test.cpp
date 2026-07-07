@@ -108,5 +108,29 @@ int main() {
   expectEq(fmtQ(500), "500 W", "fmtQ(500) default digits 0");
   expectEq(fmtQ(500.5), "501 W", "fmtQ(500.5) rounds at digits 0");
 
+  // ---- jsNumberString: Number.prototype.toString() mirror (N6 Inspector NumberField) ----
+  // ECMAScript decimal/exponent placement (units.cpp comment): plain decimal for
+  // 1e-6 <= |v| < 1e21, "d.ddde±n" otherwise; -0 prints "0". Boundaries: n = -6, -5, 21, 22.
+  expectEq(jsNumberString(0.05), "0.05", "jsNumberString(0.05)");
+  expectEq(jsNumberString(1500), "1500", "jsNumberString(1500)");
+  expectEq(jsNumberString(0.145), "0.145", "jsNumberString(0.145)");
+  expectEq(jsNumberString(0.0001), "0.0001", "jsNumberString(0.0001) n=-3");
+  expectEq(jsNumberString(0.00001), "0.00001", "jsNumberString(0.00001) n=-4");
+  expectEq(jsNumberString(0.000001), "0.000001", "jsNumberString(1e-6) n=-5 plain");
+  expectEq(jsNumberString(1e-7), "1e-7", "jsNumberString(1e-7) n=-6 -> exponential");
+  expectEq(jsNumberString(1.5e-7), "1.5e-7", "jsNumberString(1.5e-7)");
+  expectEq(jsNumberString(1e20), "100000000000000000000", "jsNumberString(1e20) n=21 plain");
+  expectEq(jsNumberString(1e21), "1e+21", "jsNumberString(1e21) n=22 -> exponential");
+  expectEq(jsNumberString(-0.0), "0", "jsNumberString(-0) -> \"0\"");
+  expectEq(jsNumberString(0.0), "0", "jsNumberString(+0) -> \"0\"");
+
+  // ---- jsRoundTo: Math.round(v*10^d)/10^d on the EXACT double (half toward +Infinity) ----
+  check(jsRoundTo(0.49999999999999994, 0) == 0.0,
+        "jsRoundTo(0.4999...94,0) == 0 (V8 Math.round, not FP x+0.5)");
+  check(jsRoundTo(2.5, 0) == 3.0, "jsRoundTo(2.5,0) == 3");
+  check(jsRoundTo(-2.5, 0) == -2.0, "jsRoundTo(-2.5,0) == -2 (half toward +Infinity)");
+  // 1.005*100 == 100.49999999999999 in IEEE-754 (< 100.5): rounds DOWN to 1.00, NOT 1.01.
+  check(jsRoundTo(1.005, 2) == 1.0, "jsRoundTo(1.005,2) == 1 (exact-binary trap)");
+
   return exitCode();
 }
