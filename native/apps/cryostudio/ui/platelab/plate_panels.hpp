@@ -70,6 +70,16 @@ struct PlateLabActions {
   std::function<void()> runPlate;
 };
 
+/// The plate-lab NumberField (NumberField.tsx; semantics in the header comment above) as a
+/// shared widget — the load-map editor's preset/power fields use it too. Draws the input (+
+/// optional suffix) at the current cursor; returns the committed value IN DISPLAY UNITS when
+/// (and only when) a commit happened this frame, else nullopt. Draft text is keyed by the
+/// fully-scoped ImGui id of `label` (callers PushID their row/selection scope). The web
+/// `step` prop is dropped with the spinner arrows (recorded deviation (1)).
+std::optional<double> plateNumberField(const char* label, double value, int digits,
+                                       std::optional<double> min, std::optional<double> max,
+                                       const char* suffix, bool disabled = false);
+
 /// Left column, card 1 — "Geometry": STL units combo, Import STL… / Use sample plate,
 /// error line, mesh info grid (File / Triangles / Bounding box) or the no-mesh hint,
 /// expectedMeshName re-import hint, "Remember camera view" checkbox (binds persistCamera).

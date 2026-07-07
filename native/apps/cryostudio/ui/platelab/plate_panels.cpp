@@ -9,6 +9,20 @@
 
 namespace cryostudio::ui {
 
+std::optional<double> plateNumberField(const char* label, double value, int digits,
+                                       std::optional<double> min, std::optional<double> max,
+                                       const char* suffix, bool disabled) {
+  // N7.0 STUB — Lane C implements the draft-buffered component (Lane B links against this).
+  (void)label;
+  (void)value;
+  (void)digits;
+  (void)min;
+  (void)max;
+  (void)suffix;
+  (void)disabled;
+  return std::nullopt;
+}
+
 void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
                        const PlateLabActions& actions, bool& persistCamera) {
   (void)st;

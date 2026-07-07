@@ -28,9 +28,11 @@ inline constexpr double kSnapM = 0.0005;
 /// (geometry.ts PORT_BAND_FRAC).
 inline constexpr double kPortBandFrac = 0.06;
 
-/// Snap a length/coordinate (m) to the editor grid. round-half-away-from-zero via
-/// std::round mirrors JS Math.round ONLY for non-negative v/step quotients — editor inputs
-/// are clamped non-negative before snapping, and geometry.test.ts pins the behavior.
+/// Snap a length/coordinate (m) to the editor grid: Math.round(v/step)·step. JS Math.round
+/// is half-UP (toward +∞) — NOT std::round's half-away-from-zero: they diverge for negative
+/// quotients, which drag deltas DO produce (dragRect snaps BEFORE clamping). Implement the
+/// quotient rounding as std::floor(q + 0.5) (the N6 jsRoundTo precedent); the ctest pins a
+/// negative half case.
 double snapM(double v, double step = kSnapM);
 
 double clamp(double v, double lo, double hi);
