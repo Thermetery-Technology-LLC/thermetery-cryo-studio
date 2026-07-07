@@ -53,4 +53,19 @@ std::string fmtRes(double KW, int digits = 4);      ///< "<K/W> K/W"
 /// Pressure *drop* (e.g. line loss), Pa -> kPa — distinct scale from fmtP's bar.
 std::string fmtDeltaP(double Pa, int digits = 1);   ///< "<kPa> kPa"
 
+// --------------------------------------------------------------------------------------------
+// Raw JS number semantics (N6 Inspector NumberField contract — Inspector.tsx renders inputs
+// with `String(roundTo(toDisplay(value), digits))`, UNGROUPED, so fmt() is wrong there).
+// --------------------------------------------------------------------------------------------
+
+/// Inspector.tsx roundTo(): Math.round(v * 10^digits) / 10^digits. JS Math.round is
+/// half-toward-+infinity on the EXACT value (⌊x+½⌋ mathematically, not FP x+0.5 — V8 returns
+/// 0 for Math.round(0.49999999999999994)); implement as floor(x) + (frac >= 0.5).
+double jsRoundTo(double v, int digits);
+
+/// Number.prototype.toString() mirror for FINITE doubles: shortest round-trip digits with the
+/// ECMAScript decimal/exponent placement rules (plain decimal for 1e-6 < |v| < 1e21, else
+/// "d.dddde±n"; -0 -> "0"). Callers guard non-finite (the web NumberField renders '' there).
+std::string jsNumberString(double v);
+
 }  // namespace cryo::app

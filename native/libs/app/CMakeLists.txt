@@ -29,7 +29,9 @@ foreach(_s
     compile       # src/ui/builder/compile.ts port (error strings verbatim — test contract)
     graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
     app_state     # appStore.ts action rules as pure transitions
-    ph_scale)     # src/ui/results/phScale.ts port (N5.3)
+    ph_scale      # src/ui/results/phScale.ts port (N5.3)
+    builder_layout      # N6.1: canvas geometry (node metrics/pins/smoothstep/fitView/hit-test)
+    builder_interaction)# N6.1: canvas interaction state machine (select/drag/wire/pan/zoom)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_s}.cpp")
     list(APPEND _app_sources "src/${_s}.cpp")
   endif()
@@ -57,7 +59,8 @@ if(CRYO_BUILD_TESTS)
   set(_app_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   foreach(_t
-      graph_types units demos compile graph_io app_state ph_scale)
+      graph_types units demos compile graph_io app_state ph_scale
+      builder_layout builder_interaction)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

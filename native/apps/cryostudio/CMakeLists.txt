@@ -39,6 +39,10 @@ add_executable(cryostudio
   ui/status_bar.cpp
   ui/results_view.cpp
   ui/ph_diagram.cpp
+  ui/builder/part_icons.cpp
+  ui/builder/builder_canvas.cpp
+  ui/builder/builder_palette.cpp
+  ui/builder/inspector.cpp
   "${CMAKE_CURRENT_BINARY_DIR}/generated/font_data.cpp")
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.

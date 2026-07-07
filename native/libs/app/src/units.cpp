@@ -179,4 +179,58 @@ std::string fmtRes(double KW, int digits) { return fmt(KW, digits) + " K/W"; }
 // units.ts:40
 std::string fmtDeltaP(double Pa, int digits) { return fmt(toKPa(Pa), digits) + " kPa"; }
 
+// Inspector.tsx:26-29 (roundTo). JS Math.round is ⌊x+½⌋ on the exact value — computing
+// floor(x + 0.5) in doubles would round 0.49999999999999994 UP (x+0.5 == 1.0 exactly in FP),
+// where V8 returns 0; comparing the fractional part against 0.5 avoids that FP carry.
+double jsRoundTo(double v, int digits) {
+  if (!std::isfinite(v)) return v;
+  const double f = std::pow(10.0, digits);
+  const double x = v * f;
+  const double fl = std::floor(x);
+  const double rounded = (x - fl >= 0.5) ? fl + 1 : fl;
+  return rounded / f;
+}
+
+// ECMAScript Number::toString(x, 10) for finite x (ES2024 6.1.6.1.20): with s the shortest
+// round-trip digit string (k digits) and n the decimal exponent (value = 0.s * 10^n):
+//   k <= n <= 21 : s zero-padded to n integer digits          ("1230000")
+//   0 < n <= 21  : point inserted n digits in                  ("12.3")
+//   -6 < n <= 0  : "0." + (-n zeros) + s                       ("0.00123")
+//   otherwise    : exponential d[.ddd]e±(n-1)                  ("1.23e-7", "1.23e+21")
+std::string jsNumberString(double v) {
+  const bool negative = std::signbit(v) && v != 0;  // -0 prints "0"
+  const double absV = negative ? -v : v;
+  if (absV == 0) return "0";
+
+  const Decimal dec = shortestDecimal(absV);
+  const std::string& s = dec.digits;
+  const int k = static_cast<int>(s.size());
+  const int n = dec.exp10;
+
+  std::string out;
+  if (negative) out.push_back('-');
+  if (k <= n && n <= 21) {
+    out += s;
+    out.append(static_cast<size_t>(n - k), '0');
+  } else if (0 < n && n <= 21) {
+    out.append(s, 0, static_cast<size_t>(n));
+    out.push_back('.');
+    out.append(s, static_cast<size_t>(n), std::string::npos);
+  } else if (-6 < n && n <= 0) {
+    out += "0.";
+    out.append(static_cast<size_t>(-n), '0');
+    out += s;
+  } else {
+    out += s.substr(0, 1);
+    if (k > 1) {
+      out.push_back('.');
+      out.append(s, 1, std::string::npos);
+    }
+    out.push_back('e');
+    out.push_back(n - 1 >= 0 ? '+' : '-');
+    out += std::to_string(std::abs(n - 1));
+  }
+  return out;
+}
+
 }  // namespace cryo::app

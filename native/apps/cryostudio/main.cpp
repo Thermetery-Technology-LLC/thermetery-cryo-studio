@@ -37,6 +37,9 @@
 #include "solver_thread.hpp"
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
 #include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
+#include "ui/builder/builder_canvas.hpp"   // N6: BuilderUiState + drawBuilderCanvas
+#include "ui/builder/builder_palette.hpp"  // N6: drawBuilderPalette
+#include "ui/builder/inspector.hpp"        // N6: drawInspector
 #include "win32_dialog.hpp"
 
 #include <volk.h>
@@ -348,6 +351,10 @@ struct ShellState {
   cryostudio::ui::ChromeState chrome;  // transient chrome state (engine status, load-error banner)
   bool bootReturned{false};        // takeFluids() has published a BootDone this session
   bool bootOk{false};              // that BootDone was ok (engine ready) — else chrome.engineError holds why
+
+  // N6 Builder view --------------------------------------------------------------------------
+  cryostudio::ui::BuilderUiState builder;  // canvas view transform + interaction state
+  cryo::app::AppView lastView{cryo::app::AppView::Builder};  // detects tab switches INTO Builder
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -1099,6 +1106,48 @@ void drawResultsWindow(ShellState& st) {
   ImGui::End();
 }
 
+// Builder view (N6): the shell owns the dockable "Builder" window; the three panes mirror the
+// web's fixed grid (builder.css: 216px palette | 1fr canvas | 264px inspector). Pane CONTENT
+// is owned by ui/builder/{builder_palette,builder_canvas,inspector}.cpp per their contracts.
+void drawBuilderWindow(ShellState& st) {
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+  const bool open = ImGui::Begin("Builder");
+  ImGui::PopStyleVar();
+  if (open) {
+    const float kPaletteW = 216.0f, kInspectorW = 264.0f;
+    const ImU32 panelBg = IM_COL32(0x11, 0x18, 0x23, 0xff);  // --panel (sidebar background)
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, panelBg);
+    if (ImGui::BeginChild("builder-palette", ImVec2(kPaletteW, 0),
+                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar)) {
+      cryostudio::ui::drawBuilderPalette(st.app, st.builder);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    ImGui::SameLine();
+    const float canvasW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kInspectorW);
+    if (ImGui::BeginChild("builder-canvas", ImVec2(canvasW, 0))) {
+      cryostudio::ui::drawBuilderCanvas(st.app, st.builder);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, panelBg);
+    if (ImGui::BeginChild("builder-inspector", ImVec2(kInspectorW, 0),
+                          ImGuiChildFlags_AlwaysUseWindowPadding)) {
+      cryostudio::ui::drawInspector(st.app);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    ImGui::PopStyleVar();
+  }
+  ImGui::End();
+}
+
 // Build the per-frame ImGui UI (N5.2): MainMenuBar → top chrome band → status band → the active
 // view's dockspace + its windows. The MainMenuBar keeps driving the EXISTING plate-design flow
 // (openDesignInteractive / saveDesignTo); the NEW TopBar Save/Load buttons drive the AppState
@@ -1135,10 +1184,17 @@ void buildUi(ShellState& st) {
 
   // --- per-view dockspace over the remaining work area, then that view's windows ---
   const cryo::app::AppView view = st.app.view;
+  // Web parity: BuilderView remounts on each tab switch and ReactFlow re-fits the viewport
+  // then (builder_interaction.hpp CanvasState::needFitView). Detected here, same frame as the
+  // tab click.
+  if (view != st.lastView) {
+    if (view == cryo::app::AppView::Builder) st.builder.canvas.needFitView = true;
+    st.lastView = view;
+  }
   drawViewDockspace(view);
   switch (view) {
     case cryo::app::AppView::Platelab: drawPlateLabView(st); break;
-    case cryo::app::AppView::Builder:  drawPlaceholderView("Builder", "Builder view lands in N6."); break;
+    case cryo::app::AppView::Builder:  drawBuilderWindow(st); break;
     case cryo::app::AppView::Workshop: drawPlaceholderView("Workshop", "Workshop view lands in N8."); break;
     case cryo::app::AppView::Results:  drawResultsWindow(st); break;
   }
