@@ -76,7 +76,9 @@ using TextMeasurer = std::function<Vec2(const std::string& text, double fontSize
 /// via cryo/app/units.hpp verbatim: fmt/fmtUA/fmtQ/fmtK/fmtMm/toCm3):
 ///   compressor: chip = refrigerant (empty -> "—"), fig "<cm³> cm³/rev"   (fmt(toCm3(d),1))
 ///   condenser / evaporator / cascadehx: fig "UA <fmtUA(UA,0)>"
-///   coldplate:  fig fmtQ(Q) [hot]; linked -> extra "⛓ plate lab" fig [accent]
+///   coldplate:  fig fmtQ(Q) [hot]; linked -> extra "⇄ plate lab" fig [accent]
+///               (web says "⛓ plate lab"; DejaVu Sans lacks U+26D3 CHAINS, so the native
+///               string substitutes U+21C4 — documented N6 display deviation)
 ///   txv:        fig "SH <fmtK(superheat)>"
 ///   captube:    fig "⌀<fmtMm(diameter,2)> × <fmt(length,2)> m"
 /// Title (nodes.tsx nodeTitle): trailing /-(\d+)$/ of the id appended to the kind label —

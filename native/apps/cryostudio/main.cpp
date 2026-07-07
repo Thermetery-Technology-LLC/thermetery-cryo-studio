@@ -1529,7 +1529,11 @@ int main(int argc, char** argv) {
     ImFontGlyphRangesBuilder rb;
     rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
     rb.AddText(
-        "❄▾▶…—–’·ρ̇°³→ŁΣẆ✓");
+        "❄▾▶…—–’·ρ̇°³→ŁΣẆ✓"
+        // N6 Builder strings: ⌀ cap-tube diameter fig, ⇄ plate-lab link chip (DejaVu lacks the
+        // web's ⛓ U+26D3 — documented deviation in builder_layout.hpp nodeVisual), ← cascade
+        // cold arrow, ṁ/η/ε inspector + palette labels (ṁ·cp, η volumetric, ε-NTU).
+        "⌀⇄←ṁηε");
     rb.BuildRanges(&ranges);
     ImFontConfig fontCfg;
     fontCfg.FontDataOwnedByAtlas = false;
