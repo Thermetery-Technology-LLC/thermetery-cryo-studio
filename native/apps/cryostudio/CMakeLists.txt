@@ -16,6 +16,18 @@ configure_file(
   "${CMAKE_CURRENT_BINARY_DIR}/generated/credits_manifest.hpp"
   @ONLY)
 
+# Embed the UI font (DejaVu Sans — third_party/dejavu-fonts) the same way: hex-read at configure
+# time into a generated TU. Replaces ImGui's Latin-1-only ProggyClean default so the chrome /
+# results glyphs (snowflake, carets, ellipsis, dashes, rho, degree…) render as real glyphs.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_SOURCE_DIR}/third_party/dejavu-fonts/DejaVuSans.ttf")
+file(READ "${CMAKE_SOURCE_DIR}/third_party/dejavu-fonts/DejaVuSans.ttf" CRYO_FONT_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," CRYO_FONT_TTF_BYTES "${CRYO_FONT_HEX}")
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/font_data.cpp.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/font_data.cpp"
+  @ONLY)
+
 add_executable(cryostudio
   main.cpp
   gpu_window.cpp
@@ -26,13 +38,16 @@ add_executable(cryostudio
   ui/top_bar.cpp
   ui/status_bar.cpp
   ui/results_view.cpp
-  ui/ph_diagram.cpp)
+  ui/ph_diagram.cpp
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/font_data.cpp")
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
 if(WIN32)
   target_link_libraries(cryostudio PRIVATE ole32 uuid shell32)
 endif()
 target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+# The generated font_data.cpp lives in the binary dir but includes the source-dir font_data.hpp.
+target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # json_adapters.hpp / design_file.hpp live in cryo_core's PRIVATE src dir (symbols compiled into
 # libcryo_core.a; reached via this include path, exactly how the app/cycle tests reach them).
 target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")

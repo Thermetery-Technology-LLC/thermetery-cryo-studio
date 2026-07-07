@@ -32,6 +32,7 @@
 // ============================================================================================
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
+#include "font_data.hpp"  // embedded DejaVu Sans (generated TU; see third_party/dejavu-fonts)
 #include "render3d.hpp"
 #include "solver_thread.hpp"
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
@@ -113,6 +114,9 @@ struct Options {
   std::string dumpResultsJson;  // --dump-results-json <path>: write the canonical async SystemResult
   std::string checkGolden;   // --check-golden <expected.json>: gate the cycle result vs a fixture
   std::string checkSpec;     // --check-spec <case.json>: compiled spec == case.input, field-for-field
+  std::string demoRun;       // --demo-run <id>: WINDOWED self-proof — load demo, auto-Run via the
+                             // chrome action once the engine boots, open the Results view (N5.3
+                             // visual-review path; composes with --frames)
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -150,6 +154,8 @@ Options parseArgs(int argc, char** argv) {
       o.checkGolden = argv[++i];
     } else if (std::strcmp(argv[i], "--check-spec") == 0 && i + 1 < argc) {
       o.checkSpec = argv[++i];
+    } else if (std::strcmp(argv[i], "--demo-run") == 0 && i + 1 < argc) {
+      o.demoRun = argv[++i];
     }
   }
   return o;
@@ -1456,6 +1462,31 @@ int main(int argc, char** argv) {
   std::printf("imgui.ini: %s\n", iniPath.c_str());
   ImGui::StyleColorsDark();
 
+  // ---- UI font: embedded DejaVu Sans 2.37 (third_party/dejavu-fonts) ------------------------
+  // ImGui's ProggyClean default covers Latin-1 only; the chrome + results view draw a handful
+  // of glyphs past it (❄ ▾ ▶ … — – ’ · ρ ° ³ → and the U+0307 combining dot in Q̇/Ẇ). Ranges =
+  // default Latin + exactly those extras via ImFontGlyphRangesBuilder. `ranges` is static: the
+  // atlas keeps a pointer to it. FontDataOwnedByAtlas=false: the TTF bytes live in the binary
+  // (generated font_data.cpp) and must not be freed by the atlas.
+  {
+    static ImVector<ImWchar> ranges;
+    ImFontGlyphRangesBuilder rb;
+    rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
+    rb.AddText(
+        "❄▾▶…—–’·ρ̇°³→ŁΣẆ✓");
+    rb.BuildRanges(&ranges);
+    ImFontConfig fontCfg;
+    fontCfg.FontDataOwnedByAtlas = false;
+    std::snprintf(fontCfg.Name, sizeof(fontCfg.Name), "DejaVuSans 15px");
+    ImFont* uiFont = io.Fonts->AddFontFromMemoryTTF(
+        const_cast<unsigned char*>(cryostudio::dejaVuSansTTF()), cryostudio::dejaVuSansTTFSize(),
+        15.0f, &fontCfg, ranges.Data);
+    if (uiFont == nullptr) {
+      std::fprintf(stderr, "warning: embedded font failed to load; falling back to ProggyClean\n");
+      io.Fonts->AddFontDefault();
+    }
+  }
+
   // ---- backends: GLFW-for-Vulkan + Vulkan-via-volk -----------------------------------------
   if (!ImGui_ImplGlfw_InitForVulkan(gpu->glfwWindow(), /*install_callbacks=*/true)) {
     std::fprintf(stderr, "fatal: ImGui_ImplGlfw_InitForVulkan failed\n");
@@ -1526,6 +1557,22 @@ int main(int argc, char** argv) {
   // returns, chrome.engineStatus stays Booting (see the per-frame engineStatus computation below).
   app.solver.submitBoot();
 
+  // --demo-run <id> (N5.3 self-proof): stage the demo graph now and open the Results view; the
+  // main loop fires the REAL chrome onRun action once the engine boots (see demoRunPending below).
+  // Exercises the exact interactive path (beginRunCycle → submitCycle → finishRunCycle) so a
+  // PrintWindow review can capture a solved Results view without desktop input.
+  bool demoRunPending = !opts.demoRun.empty();
+  if (demoRunPending) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(opts.demoRun);
+    if (demo == nullptr) {
+      std::fprintf(stderr, "demo-run: unknown demo id '%s'\n", opts.demoRun.c_str());
+      return 1;
+    }
+    app.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value)
+    app.app.setView(cryo::app::AppView::Results);
+    std::printf("demo-run: staged '%s'; Run fires when the engine is ready\n", opts.demoRun.c_str());
+  }
+
   // ---- main loop ---------------------------------------------------------------------------
   int rendered = 0;
   while (true) {
@@ -1573,6 +1620,19 @@ int main(int argc, char** argv) {
       } else {
         app.chrome.engineError = bd->error;
         app.app.engineFailed(bd->error);
+      }
+    }
+
+    // --demo-run: fire the staged Run exactly once, through the same ChromeActions path the
+    // TopBar button uses, as soon as the boot resolves. A failed boot cancels it (the button
+    // would be disabled then too — same engineStatus==Ready gating).
+    if (demoRunPending && app.bootReturned) {
+      demoRunPending = false;
+      if (app.bootOk) {
+        makeChromeActions(app).onRun();
+        std::printf("demo-run: Run fired\n");
+      } else {
+        std::fprintf(stderr, "demo-run: engine boot failed — Run not fired\n");
       }
     }
 
