@@ -46,9 +46,14 @@ target_include_directories(cryo_app
 # design_file.hpp is a private core header; graph_io/app_state reach it through this include
 # path (the symbols are compiled into libcryo_core.a). Mirrors cryo_plate → conduction/src.
 target_include_directories(cryo_app PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")
+# cryo_plate (COOLPROP-free) supplies the N7 load-map presets (cryo::plate::loadPresets) that
+# the loadmap module's applyPreset consumes — the same engine/plate → UI dependency the web
+# LoadMapEditor.tsx has. PRIVATE: cryo_app's public headers do not expose any cryo_plate type
+# (applyPreset returns cryo/types.hpp rects), so the dependency stays a link/compile detail —
+# downstream consumers link cryo_plate.a (resolving loadPresets) without inheriting its headers.
 target_link_libraries(cryo_app
   PUBLIC cryo_core cryo_props_headers
-  PRIVATE nlohmann_json)
+  PRIVATE nlohmann_json cryo_plate)
 cryo_target_warnings(cryo_app)
 cryo_fp_strict(cryo_app)
 
