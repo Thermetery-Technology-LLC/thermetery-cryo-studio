@@ -34,6 +34,7 @@
 #include "field_texture.hpp"
 #include "render3d.hpp"
 #include "solver_thread.hpp"
+#include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
 #include "win32_dialog.hpp"
 
 #include <volk.h>
@@ -42,6 +43,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#include <imgui_internal.h>  // DockBuilder API (per-view initial dock layouts; N5.2)
 
 #include <array>
 #include <chrono>
@@ -49,6 +51,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -62,6 +65,7 @@
 
 #include "cryo/app/app_state.hpp"  // cryo::app::AppState (N5.1 headless cycle path — COOLPROP-free)
 #include "cryo/app/demos.hpp"      // cryo::app::demos / findDemo (canned demo designs)
+#include "cryo/app/units.hpp"      // cryo::app::fmtQ / fmtCOP (Results placeholder KPI text; N5.2)
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
@@ -311,7 +315,11 @@ const nlohmann::json& creditsManifest() {
   return m;
 }
 
-struct AppState {
+// N5.2: the plate-lab SHELL state (window-side, UI-thread-owned) — renamed from the old local
+// `AppState` to disambiguate it from the store mirror cryo::app::AppState, which now lives here as
+// the `app` member. Every plate field/behavior below is byte-identical to the pre-N5.2 struct; the
+// two new members (`app`, `chrome`) carry the N5.2 chrome contract (see ui/chrome_state.hpp).
+struct ShellState {
   std::unique_ptr<cryostudio::FieldTexture> fieldTex;
   bool hasResult{false};
   cryo::PlateSimResult result;
@@ -320,13 +328,19 @@ struct AppState {
   cryo::PlateSimInput input;                   // the case the Run button (re)solves
   std::optional<cryo::SatTable> table;         // E1 saturation table for `input` (nullopt ⇒ E0)
   std::string srcLabel{"E0 sample solve OK"};  // its status prefix (sample vs opened design)
-  cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3)
+  cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3 plate + N5.1 cycle)
   bool showCredits{false};                     // Help > About toggles the Credits window
   bool view3d{false};                          // Viewport: 3D surface render vs the 2D z-slice
   double camAz{35.0};                          // 3D orbit camera azimuth (deg), dragged in-viewport
   double camEl{33.0};                          // 3D orbit camera elevation (deg)
   void* hwnd{nullptr};                         // GLFW window HWND, for the native file dialogs
   std::optional<cryo::DesignFile> design;      // the opened design doc, for document-preserving Save
+
+  // N5.2 chrome integration ------------------------------------------------------------------
+  cryo::app::AppState app;         // the store mirror the chrome bars READ/WRITE (view, cycle, fluids…)
+  cryostudio::ui::ChromeState chrome;  // transient chrome state (engine status, load-error banner)
+  bool bootReturned{false};        // takeFluids() has published a BootDone this session
+  bool bootOk{false};              // that BootDone was ok (engine ready) — else chrome.engineError holds why
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -362,7 +376,7 @@ std::vector<std::array<uint8_t, 4>> colorizeSlice(const cryo::PlateSimResult& r,
   return px;
 }
 
-void reuploadSlice(AppState& st) {
+void reuploadSlice(ShellState& st) {
   if (!st.hasResult || !st.fieldTex) return;
   if (st.view3d) {
     const int W = 640, H = 480;
@@ -470,7 +484,7 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
 // Apply a finished PlateSimResult to the UI state (UI THREAD only — it uploads the field texture):
 // stash the result, pick the mid-z slice, upload it, set the status. Shared by the synchronous
 // startup solve and the per-frame poll of the async solver thread.
-void applyResult(AppState& st, const cryo::PlateSimResult& r, const char* srcLabel) {
+void applyResult(ShellState& st, const cryo::PlateSimResult& r, const char* srcLabel) {
   st.result = r;
   st.hasResult = st.result.ok;
   st.sliceK = st.result.grid.nz / 2;
@@ -487,7 +501,7 @@ void applyResult(AppState& st, const cryo::PlateSimResult& r, const char* srcLab
 
 // Synchronous solve (startup path): solve on the calling thread, then apply. The interactive Run
 // path instead uses st.solver.submit(...) so the UI never blocks (result applied via the poll).
-void runSolve(AppState& st, const cryo::PlateSimInput& input,
+void runSolve(ShellState& st, const cryo::PlateSimInput& input,
               const std::optional<cryo::SatTable>& table, const char* srcLabel) {
   applyResult(st, cryo::plate::simulatePlate(input, table), srcLabel);
 }
@@ -716,7 +730,7 @@ bool gateCycleGolden(const nlohmann::json& gotResult, const nlohmann::json& expe
 
 // Open + solve a design chosen from the File menu (UI thread). Sets st.input/table/design + submits
 // an async solve; on failure leaves the current result and shows the error in the status line.
-void openDesignInteractive(AppState& st, const std::string& path) {
+void openDesignInteractive(ShellState& st, const std::string& path) {
   cryo::DesignFile design;
   std::string err;
   std::optional<cryo::SatTable> table;
@@ -733,29 +747,197 @@ void openDesignInteractive(AppState& st, const std::string& path) {
   st.status = "solving " + path + " ...";
 }
 
-// Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
-void buildUi(AppState& st) {
-  ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+// ============================================================================================
+// N5.2 shell chrome integration (top bar + status bar + per-view docking). The chrome bars READ
+// st.app / st.chrome and drive their side effects through the ChromeActions callbacks below —
+// the exact web split (TopBar.tsx dispatches store actions; the shell wires them to the solver
+// thread + native file dialogs). All solve/save/load side effects stay in the shell.
+// ============================================================================================
 
-  if (ImGui::BeginMainMenuBar()) {
-    if (ImGui::BeginMenu("File")) {
-      if (ImGui::MenuItem("Open design...")) {
-        if (std::optional<std::string> p = cryostudio::openDesignDialog(st.hwnd))
-          openDesignInteractive(st, *p);
-      }
-      if (ImGui::MenuItem("Save design...")) {
-        if (std::optional<std::string> p = cryostudio::saveDesignDialog(st.hwnd, "design.json"))
-          st.status = saveDesignTo(st.input, st.design, *p) ? ("Saved " + *p) : ("Save failed: " + *p);
-      }
-      ImGui::EndMenu();
+// Date-stamped default Save filename, mirroring the web saveDesignFile: `cryo-studio-YYYY-MM-DD.
+// cryostudio.json` (TopBar.tsx: new Date().toISOString().slice(0,10)). Local-date stamping is a
+// UI-boundary nicety (the default text in the Save dialog only) — it NEVER reaches solver/app
+// state, so the determinism policy is untouched. std::time/std::strftime are display-only here.
+std::string dateStampedSaveName() {
+  std::time_t now = std::time(nullptr);
+  char buf[32] = {0};
+  std::tm tmv{};
+#ifdef _WIN32
+  localtime_s(&tmv, &now);
+#else
+  if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+  char stamp[16] = {0};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
+  std::snprintf(buf, sizeof(buf), "cryo-studio-%s.cryostudio.json", stamp);
+  return std::string(buf);
+}
+
+// Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
+// std::function over lambdas capturing &st; no per-frame allocation of note): keeps the wiring
+// beside the shell state it mutates and avoids any lifetime coupling to a persistent object.
+cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
+  cryostudio::ui::ChromeActions actions;
+
+  // onRun — web runCycle(): beginRunCycle() compiles the graph. On a compile failure the store
+  // already holds compileErrors (the status bar surfaces the chip; do nothing else — web parity,
+  // appStore.ts:562 early return). Else submit the spec to the solver thread with one dome wanted
+  // per loop refrigerant (mirrors the web dome fetch), and let the main-loop poll finish it.
+  actions.onRun = [&st]() {
+    std::optional<cryo::SystemSpec> spec = st.app.beginRunCycle();
+    if (!spec.has_value()) return;  // compile failed — compileErrors already set (web early return)
+    std::vector<std::string> domesWanted;
+    for (const cryo::LoopSpec& lp : spec->loops) domesWanted.push_back(lp.refrigerant);
+    st.solver.submitCycle(*spec, std::move(domesWanted), "ui-run");
+  };
+
+  // onSaveDesign — web handleSave(): native save dialog (date-stamped default) → write the store's
+  // serialized design bytes to the chosen path (binary, byte-exact — serializeDesign is document-
+  // preserving). This is the NEW AppState document flow; the File menu's plate-design Save is a
+  // separate flow (see the coexistence note in buildUi).
+  actions.onSaveDesign = [&st]() {
+    std::optional<std::string> path = cryostudio::saveDesignDialog(st.hwnd, dateStampedSaveName());
+    if (!path.has_value()) return;
+    const std::string bytes = st.app.serializeDesign();
+    std::ofstream out(*path, std::ios::binary);
+    if (out) {
+      out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+      st.status = out ? ("Saved design " + *path) : ("Save failed: " + *path);
+    } else {
+      st.status = "Save failed: " + *path;
     }
-    if (ImGui::BeginMenu("Help")) {
-      ImGui::MenuItem("About / Credits", nullptr, &st.showCredits);
-      ImGui::EndMenu();
+  };
+
+  // onLoadDesign — web handleFileChosen(): native open dialog → read bytes → AppState::loadDesign.
+  // On failure raise the transient TopBar banner (chrome.loadError + a 6 s ImGui::GetTime deadline,
+  // matching the web setTimeout(…, 6000)); on success clear the banner and switch to Builder
+  // (TopBar.tsx: setView('builder')).
+  actions.onLoadDesign = [&st]() {
+    std::optional<std::string> path = cryostudio::openDesignDialog(st.hwnd);
+    if (!path.has_value()) return;
+    std::ifstream f(*path, std::ios::binary);
+    if (!f) {
+      st.chrome.loadError = "cannot open file: " + *path;
+      st.chrome.loadErrorUntil = ImGui::GetTime() + 6.0;
+      return;
     }
-    ImGui::EndMainMenuBar();
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    cryo::app::AppState::LoadResult lr = st.app.loadDesign(ss.str());
+    if (!lr.ok) {
+      st.chrome.loadError = lr.error;
+      st.chrome.loadErrorUntil = ImGui::GetTime() + 6.0;
+    } else {
+      st.chrome.loadError.clear();
+      st.app.setView(cryo::app::AppView::Builder);
+    }
+  };
+
+  // onLoadDemo — web loadDemo(): findDemo(id) → setGraph(copies of the demo nodes/edges) → Builder.
+  // The demo objects are canonical singletons (demos()); pass COPIES so a reload never aliases them
+  // (the web deep-clones via structuredClone). setGraph takes its vectors BY VALUE, so handing it
+  // fresh copies of demo->nodes/edges gives it independent storage to move from.
+  actions.onLoadDemo = [&st](const std::string& demoId) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(demoId);
+    if (demo == nullptr) return;
+    st.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value + moves internally)
+    st.app.setView(cryo::app::AppView::Builder);
+  };
+
+  return actions;
+}
+
+// Per-view initial dock layout, rebuilt through the DockBuilder API when the layout-version marker
+// changes or on first sight of a view's dockspace (the plan requires the marker). Bumping the
+// marker forces every view's default arrangement to be re-seeded on next run. The layouts are kept
+// minimal + robust; the plate-lab layout reproduces the pre-N5.2 arrangement (Plate & Channels left,
+// Viewport centre, Results/Warnings right, Log bottom). Persisted user docking (imgui.ini) still
+// wins after the first seed — DockBuilder only writes the DEFAULT nodes into an empty dockspace.
+constexpr int kDockLayoutVersion = 1;
+
+// Seed the default node tree for `view` under `dockspaceId` over `workArea`. Called only when a
+// (re)build is due. Splits are chosen per view; unknown views get a single full-area node.
+void buildDefaultDockLayout(cryo::app::AppView view, ImGuiID dockspaceId, const ImVec2& workAreaSize) {
+  ImGui::DockBuilderRemoveNode(dockspaceId);
+  // ImGuiDockNodeFlags_DockSpace lives in the private enum; PassthruCentralNode is applied on the
+  // DockSpace() call below, so seed the node with just the (int-cast) dockspace flag to dodge the
+  // deprecated cross-enum-OR warning (-Werror=deprecated-enum-enum-conversion).
+  ImGui::DockBuilderAddNode(dockspaceId, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace));
+  ImGui::DockBuilderSetNodeSize(dockspaceId, workAreaSize);
+
+  switch (view) {
+    case cryo::app::AppView::Platelab: {
+      // Reproduce the classic plate-lab arrangement: left params, right results/warnings, bottom log.
+      ImGuiID centre = dockspaceId;
+      ImGuiID left = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Left, 0.24f, nullptr, &centre);
+      ImGuiID right = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Right, 0.30f, nullptr, &centre);
+      ImGuiID bottom = ImGui::DockBuilderSplitNode(centre, ImGuiDir_Down, 0.22f, nullptr, &centre);
+      ImGui::DockBuilderDockWindow("Plate & Channels", left);
+      ImGui::DockBuilderDockWindow("Viewport", centre);
+      ImGui::DockBuilderDockWindow("Plate Results", right);
+      ImGui::DockBuilderDockWindow("Warnings", right);
+      ImGui::DockBuilderDockWindow("Log", bottom);
+      break;
+    }
+    case cryo::app::AppView::Results: {
+      ImGui::DockBuilderDockWindow("Results", dockspaceId);
+      break;
+    }
+    case cryo::app::AppView::Builder: {
+      ImGui::DockBuilderDockWindow("Builder", dockspaceId);
+      break;
+    }
+    case cryo::app::AppView::Workshop: {
+      ImGui::DockBuilderDockWindow("Workshop", dockspaceId);
+      break;
+    }
   }
+  ImGui::DockBuilderFinish(dockspaceId);
+}
 
+// Draw a dockspace for the active view over the work area between the top/status bars, seeding its
+// default layout once per (view, layout-version). Each view gets its OWN dockspace id so switching
+// views swaps the whole panel set and its saved arrangement independently (per-view docking).
+// Returns the dockspace id so the caller's per-view windows dock into it.
+ImGuiID drawViewDockspace(cryo::app::AppView view) {
+  // One stable id per view (folded with the marker so a version bump seeds a fresh node tree).
+  char idName[48];
+  std::snprintf(idName, sizeof(idName), "##CryoDock_%s_v%d", cryo::app::toString(view), kDockLayoutVersion);
+  const ImGuiID dockspaceId = ImGui::GetID(idName);
+
+  // Cover the viewport work area (already shrunk by the top/status side bars).
+  ImGuiViewport* vp = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(vp->WorkPos);
+  ImGui::SetNextWindowSize(vp->WorkSize);
+  ImGui::SetNextWindowViewport(vp->ID);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+  const ImGuiWindowFlags hostFlags =
+      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+      ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground;
+  char hostName[48];
+  std::snprintf(hostName, sizeof(hostName), "##CryoDockHost_%s", cryo::app::toString(view));
+  ImGui::Begin(hostName, nullptr, hostFlags);
+  ImGui::PopStyleVar(3);
+
+  // Seed the default layout when this dockspace node does not yet exist (first run for this view /
+  // after a layout-version bump / cleared imgui.ini). Existing (user-arranged) nodes are left alone.
+  if (ImGui::DockBuilderGetNode(dockspaceId) == nullptr) {
+    buildDefaultDockLayout(view, dockspaceId, vp->WorkSize);
+  }
+  ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
+  ImGui::End();
+  return dockspaceId;
+}
+
+// Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
+// The plate-lab panel set (Plate & Channels / Plate Results / Viewport / Log / Warnings). Byte-
+// identical to the pre-N5.2 body EXCEPT the results window title "Results" -> "Plate Results" (the
+// bare "Results" name is reserved for N5.3's cycle-results view). Docked into the plate-lab view's
+// own dockspace (see buildDefaultDockLayout). Every widget is unchanged.
+void drawPlateLabView(ShellState& st) {
   if (ImGui::Begin("Plate & Channels")) {
     ImGui::TextUnformatted("Cold plate (geometry voxelized on solve).");
     ImGui::Separator();
@@ -802,7 +984,7 @@ void buildUi(AppState& st) {
   }
   ImGui::End();
 
-  if (ImGui::Begin("Results")) {
+  if (ImGui::Begin("Plate Results")) {
     if (st.hasResult) {
       ImGui::Text("Tmax        : %.3f K", st.result.Tmax);
       ImGui::Text("TbaseAvg    : %.3f K", st.result.TbaseAvg);
@@ -890,9 +1072,88 @@ void buildUi(AppState& st) {
     }
   }
   ImGui::End();
+}
+
+// A minimal placeholder window for a view not yet ported (Builder N6 / Workshop N8 / Results N5.3).
+// `windowName` is the DockBuilder-registered title; `body` the "lands in Nx" note. The Results
+// placeholder additionally shows the just-run cycle's headline KPIs (via the optional st) so Run
+// has a visible effect before N5.3 — see drawResultsPlaceholder.
+void drawPlaceholderView(const char* windowName, const char* body) {
+  if (ImGui::Begin(windowName)) {
+    ImGui::TextUnformatted(body);
+  }
+  ImGui::End();
+}
+
+// Results view placeholder (until N5.3's full cycle-results + P-h view). When an OK cycle result is
+// present it prints the headline KPIs (netCapacity via fmtQ, systemCOP via fmtCOP) and the stale
+// flag, so a Run produces a visible result here even before N5.3. Non-ok / absent results fall back
+// to the "lands in N5.3" note (the status bar already surfaces the solve-failed / compile errors).
+void drawResultsPlaceholder(ShellState& st) {
+  if (ImGui::Begin("Results")) {
+    const std::shared_ptr<const cryo::SystemResult> result = st.app.cycleResult;
+    if (result && result->ok) {
+      ImGui::TextUnformatted("Cycle results (full view + P-h diagram land in N5.3).");
+      ImGui::Separator();
+      ImGui::Text("net capacity : %s", cryo::app::fmtQ(result->netCapacity).c_str());
+      ImGui::Text("system COP   : %s", cryo::app::fmtCOP(result->systemCOP).c_str());
+      if (st.app.cycleStale)
+        ImGui::TextColored(ImVec4(1.0f, 0.70f, 0.16f, 1.0f),
+                           "* results are stale — design changed since this solve; hit Run");
+    } else {
+      ImGui::TextUnformatted("Results view lands in N5.3. Hit Run to solve the cycle.");
+    }
+  }
+  ImGui::End();
+}
+
+// Build the per-frame ImGui UI (N5.2): MainMenuBar → top chrome band → status band → the active
+// view's dockspace + its windows. The MainMenuBar keeps driving the EXISTING plate-design flow
+// (openDesignInteractive / saveDesignTo); the NEW TopBar Save/Load buttons drive the AppState
+// document flow (serializeDesign / loadDesign). The two flows COEXIST in N5.2 and are unified by
+// N7 (plan of record).
+void buildUi(ShellState& st) {
+  // --- MainMenuBar: the LEGACY plate-design File flow (unchanged behavior) + Help/About. This
+  //     drives the plate-lab openDesignInteractive / saveDesignTo path; the TopBar Save/Load drive
+  //     the AppState document flow. Both coexist in N5.2; N7 unifies them (plan of record). ---
+  if (ImGui::BeginMainMenuBar()) {
+    if (ImGui::BeginMenu("File")) {
+      if (ImGui::MenuItem("Open design...")) {
+        if (std::optional<std::string> p = cryostudio::openDesignDialog(st.hwnd))
+          openDesignInteractive(st, *p);
+      }
+      if (ImGui::MenuItem("Save design...")) {
+        if (std::optional<std::string> p = cryostudio::saveDesignDialog(st.hwnd, "design.json"))
+          st.status = saveDesignTo(st.input, st.design, *p) ? ("Saved " + *p) : ("Save failed: " + *p);
+      }
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Help")) {
+      ImGui::MenuItem("About / Credits", nullptr, &st.showCredits);
+      ImGui::EndMenu();
+    }
+    ImGui::EndMainMenuBar();
+  }
+
+  // --- N5.2 chrome bands: top bar (brand/tabs/Demos/Save/Load/Run) then status bar (engine dot +
+  //     KPIs). Drawn BEFORE the dockspace so their viewport side bars shrink the work area first. ---
+  const cryostudio::ui::ChromeActions actions = makeChromeActions(st);
+  cryostudio::ui::drawTopBar(st.app, st.chrome, actions);
+  cryostudio::ui::drawStatusBar(st.app, st.chrome);
+
+  // --- per-view dockspace over the remaining work area, then that view's windows ---
+  const cryo::app::AppView view = st.app.view;
+  drawViewDockspace(view);
+  switch (view) {
+    case cryo::app::AppView::Platelab: drawPlateLabView(st); break;
+    case cryo::app::AppView::Builder:  drawPlaceholderView("Builder", "Builder view lands in N6."); break;
+    case cryo::app::AppView::Workshop: drawPlaceholderView("Workshop", "Workshop view lands in N8."); break;
+    case cryo::app::AppView::Results:  drawResultsPlaceholder(st); break;
+  }
 
   // About / Credits — the embedded third-party manifest (opened from Help > About). License
-  // compliance for the proprietary product: every bundled component is permissive.
+  // compliance for the proprietary product: every bundled component is permissive. View-independent
+  // (a floating modal-less window), so drawn after the per-view windows.
   if (st.showCredits) {
     ImGui::SetNextWindowSize(ImVec2(560, 420), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("About / Credits", &st.showCredits)) {
@@ -1240,7 +1501,7 @@ int main(int argc, char** argv) {
   }
 
   // ---- app state + an initial sample solve (so the window opens showing the field) ---------
-  AppState app;
+  ShellState app;
   app.camAz = opts.camAz;
   app.camEl = opts.camEl;
 #ifdef _WIN32
@@ -1268,6 +1529,16 @@ int main(int argc, char** argv) {
   }
   runSolve(app, app.input, app.table, app.srcLabel.c_str());
   std::printf("startup solve: %s\n", app.status.c_str());
+
+  // N5.2: the shell opens on the plate lab (its existing panel set) rather than the store's default
+  // Builder view — this preserves the pre-N5.2 single-view launch experience while the tabs now let
+  // the user navigate to the other (placeholder) views. Store-level default stays Builder (contract).
+  app.app.setView(cryo::app::AppView::Platelab);
+
+  // Boot the engine ONCE (web App.tsx: initEngine on mount). The solver worker fetches the curated
+  // fluid list (props->fluids()); the main-loop poll drains takeFluids() to Ready/Error. Until it
+  // returns, chrome.engineStatus stays Booting (see the per-frame engineStatus computation below).
+  app.solver.submitBoot();
 
   // ---- main loop ---------------------------------------------------------------------------
   int rendered = 0;
@@ -1298,10 +1569,54 @@ int main(int argc, char** argv) {
       }
     }
 
-    // Drain the solver thread: apply the latest finished solve (the UI thread owns the GPU
+    // Drain the solver thread: apply the latest finished plate solve (the UI thread owns the GPU
     // upload; the worker only produced a CPU-side result).
     if (auto done = app.solver.takeResult()) {
       applyResult(app, *done->result, done->label.c_str());
+    }
+
+    // N5.2: drain the boot fluids. ok ⇒ store the curated fluid list on the AppState (engineReady)
+    // and mark boot ready; !ok ⇒ record chrome.engineError (its "rebuild with CoolProp" message)
+    // and leave the engine flagged failed. Consumed exactly once (takeFluids clears the flag).
+    if (auto bd = app.solver.takeFluids()) {
+      app.bootReturned = true;
+      app.bootOk = bd->ok;
+      if (bd->ok) {
+        app.app.engineReady(std::move(bd->fluids));  // fluids → AppState::fluids (web initEngine resolve)
+        app.chrome.engineError.clear();
+      } else {
+        app.chrome.engineError = bd->error;
+        app.app.engineFailed(bd->error);
+      }
+    }
+
+    // N5.2: drain a finished cycle solve. Route per app_state.hpp's async split, mirroring the web
+    // runCycle resolve-vs-reject: the worker ALWAYS publishes a CycleDone (it never throws to the
+    // UI), so a solveSystem-produced result (ok=true — a clean solve; view→Results) goes through
+    // finishRunCycle with domesWanted merged and stay=false. A null/absent result body — the only
+    // transport failure the UI thread can observe — is the reject analogue → failRunCycle. (An
+    // engine-unavailable ok=false result cannot arise here in the shipping CoolProp build: Run is
+    // gated on engineStatus==Ready, which requires a successful boot; a NO_CONVERGENCE ok=false
+    // result is a web *resolve* and is carried through finishRunCycle so the Results view shows it.)
+    if (auto cyc = app.solver.takeCycleResult()) {
+      if (cyc->result) {
+        app.app.finishRunCycle(cyc->result, std::move(cyc->domes), /*stay=*/false);
+      } else {
+        app.app.failRunCycle("cycle solve produced no result");
+      }
+    }
+
+    // N5.2: compute the DISPLAYED chrome engine status each frame (mirrors web workerStatus
+    // precedence): Error (boot failed) > Booting (boot not yet returned) > Busy (a solve is in
+    // flight: the solver worker is busy OR a cycle run is pending in the store) > Ready.
+    if (app.bootReturned && !app.bootOk) {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Error;
+    } else if (!app.bootReturned) {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Booting;
+    } else if (app.solver.busy() || app.app.cycleRunning) {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Busy;
+    } else {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Ready;
     }
 
     ImGui_ImplVulkan_NewFrame();
