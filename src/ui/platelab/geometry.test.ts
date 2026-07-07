@@ -8,9 +8,11 @@ import {
   extractSurfaceVoxels,
   finiteTempRange,
   fluxWcm2,
+  groupMoveDelta,
   junctionEstimates,
   proposePorts,
   qualityColor,
+  rectsIntersect,
   snapM,
   tempColor,
   totalPower,
@@ -52,6 +54,72 @@ describe('fluxWcm2 / totalPower', () => {
         { x: 0, y: 0, w: 0.01, d: 0.01, power: 250 },
       ]),
     ).toBe(400);
+  });
+});
+
+describe('rectsIntersect', () => {
+  const a = { x: 0, y: 0, w: 10, d: 10 };
+
+  it('detects overlap and nesting', () => {
+    expect(rectsIntersect(a, { x: 5, y: 5, w: 10, d: 10 })).toBe(true); // partial overlap
+    expect(rectsIntersect(a, { x: 2, y: 2, w: 3, d: 3 })).toBe(true); // b inside a
+    expect(rectsIntersect({ x: 2, y: 2, w: 3, d: 3 }, a)).toBe(true); // a contains b (order-free)
+  });
+
+  it('returns false when separated on either axis', () => {
+    expect(rectsIntersect(a, { x: 11, y: 0, w: 5, d: 5 })).toBe(false); // gap in x
+    expect(rectsIntersect(a, { x: 0, y: 11, w: 5, d: 5 })).toBe(false); // gap in y
+  });
+
+  it('counts edge and corner touching as intersecting (inclusive rule)', () => {
+    expect(rectsIntersect(a, { x: 10, y: 0, w: 5, d: 5 })).toBe(true); // right edge touches
+    expect(rectsIntersect(a, { x: 10, y: 10, w: 5, d: 5 })).toBe(true); // corner touches
+    expect(rectsIntersect(a, { x: -5, y: 0, w: 5, d: 5 })).toBe(true); // left edge touches
+  });
+});
+
+describe('groupMoveDelta', () => {
+  it('returns the desired delta unchanged for an empty selection', () => {
+    expect(groupMoveDelta([], 0.003, -0.002, 0.06, 0.06)).toEqual({ dx: 0.003, dy: -0.002 });
+  });
+
+  it('single member reproduces the plain single-rect move clamp', () => {
+    const m: HeatSourceRect = { x: 0.01, y: 0.02, w: 0.01, d: 0.01, power: 100 };
+    // in-range delta passes through
+    expect(groupMoveDelta([m], 0.005, -0.005, 0.06, 0.06)).toEqual({ dx: 0.005, dy: -0.005 });
+    // clamp at the far edge: x can grow to plateW - w - x = 0.04; y to -0.02 (down to 0)
+    const far = groupMoveDelta([m], 0.1, -0.1, 0.06, 0.06);
+    expect(far.dx).toBeCloseTo(0.04, 9);
+    expect(far.dy).toBeCloseTo(-0.02, 9);
+    // clamp at the near edge (x down to 0 ⇒ dx = -0.01)
+    const near = groupMoveDelta([m], -0.1, 0.1, 0.06, 0.06);
+    expect(near.dx).toBeCloseTo(-0.01, 9);
+    expect(near.dy).toBeCloseTo(0.03, 9); // y up to plateD - d - y = 0.03
+  });
+
+  it('clamps to the tightest member on each axis without deforming', () => {
+    // A pinned at the left/top, B further right/down — the group can move right/down
+    // only until B hits the edge, and left/up only until A hits 0.
+    const A: HeatSourceRect = { x: 0, y: 0, w: 0.01, d: 0.01, power: 1 };
+    const B: HeatSourceRect = { x: 0.02, y: 0.03, w: 0.01, d: 0.01, power: 1 };
+    // rightward: B allows +(0.06-0.01-0.02)=0.03; A allows +0.05 → min 0.03
+    expect(groupMoveDelta([A, B], 0.1, 0, 0.06, 0.06).dx).toBeCloseTo(0.03, 9);
+    // downward (y): B allows +(0.06-0.01-0.03)=0.02; A allows +0.05 → min 0.02
+    expect(groupMoveDelta([A, B], 0, 0.1, 0.06, 0.06).dy).toBeCloseTo(0.02, 9);
+    // leftward/up: A at 0 blocks any negative move → clamp to 0
+    const blocked = groupMoveDelta([A, B], -0.1, -0.1, 0.06, 0.06);
+    expect(blocked.dx).toBeCloseTo(0, 9);
+    expect(blocked.dy).toBeCloseTo(0, 9);
+  });
+
+  it('clamps both axes simultaneously for a partial-range delta', () => {
+    const A: HeatSourceRect = { x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 1 };
+    const B: HeatSourceRect = { x: 0.04, y: 0.045, w: 0.01, d: 0.01, power: 1 };
+    // x: B allows +(0.06-0.01-0.04)=0.01 → dx clamped from 0.02 to 0.01
+    // y: B allows +(0.06-0.01-0.045)=0.005 → dy clamped from 0.02 to 0.005
+    const r = groupMoveDelta([A, B], 0.02, 0.02, 0.06, 0.06);
+    expect(r.dx).toBeCloseTo(0.01, 9);
+    expect(r.dy).toBeCloseTo(0.005, 9);
   });
 });
 

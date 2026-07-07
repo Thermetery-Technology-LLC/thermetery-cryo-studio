@@ -27,6 +27,59 @@ export function totalPower(sources: HeatSourceRect[]): number {
   return sources.reduce((acc, s) => acc + s.power, 0);
 }
 
+// ---------------------------------------------------------------------------
+// Load-map multi-select geometry (marquee intersection + rigid group move)
+// ---------------------------------------------------------------------------
+
+/** Axis-aligned rectangle by min-corner + extents (any consistent unit). */
+export interface RectXYWD {
+  x: number;
+  y: number;
+  w: number;
+  d: number;
+}
+
+/**
+ * True when two axis-aligned rectangles overlap. Edge/corner contact COUNTS as
+ * intersecting (the comparisons are inclusive), so a marquee whose border just
+ * grazes a source still selects it. Both rects must live in the same coordinate
+ * space/units; the plate↔svg y-flip is irrelevant here because AABB overlap is
+ * invariant under a per-axis monotonic remap.
+ */
+export function rectsIntersect(a: RectXYWD, b: RectXYWD): boolean {
+  return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.d && a.y + a.d >= b.y;
+}
+
+/**
+ * Clamp a desired translation of a RIGID group of source rects so every member
+ * stays in bounds. The whole group shifts by a single (dx, dy) delta and never
+ * deforms; per axis the delta is clamped to the tightest member constraint —
+ * each member must keep x ∈ [0, max(0, plateW − w)] and y ∈ [0, max(0, plateD −
+ * d)], exactly the bounds the single-rect move path uses (so a one-member group
+ * reproduces a plain move). Empty selection ⇒ the desired delta is returned
+ * unchanged (nothing to constrain). Inputs in meters.
+ */
+export function groupMoveDelta(
+  members: HeatSourceRect[],
+  dx: number,
+  dy: number,
+  plateW: number,
+  plateD: number,
+): { dx: number; dy: number } {
+  if (members.length === 0) return { dx, dy };
+  let loX = -Infinity;
+  let hiX = Infinity;
+  let loY = -Infinity;
+  let hiY = Infinity;
+  for (const m of members) {
+    loX = Math.max(loX, -m.x);
+    hiX = Math.min(hiX, Math.max(0, plateW - m.w) - m.x);
+    loY = Math.max(loY, -m.y);
+    hiY = Math.min(hiY, Math.max(0, plateD - m.d) - m.y);
+  }
+  return { dx: clamp(dx, loX, hiX), dy: clamp(dy, loY, hiY) };
+}
+
 /**
  * Offset preset-built sources so the preset footprint is centered on the plate
  * footprint. `fits` is false when the preset is larger than the plate in either axis.
