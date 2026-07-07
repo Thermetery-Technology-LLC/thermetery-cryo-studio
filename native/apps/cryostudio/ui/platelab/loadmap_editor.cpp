@@ -47,12 +47,6 @@ constexpr ImU32 kHot = IM_COL32(0xff, 0x8a, 0x3d, 255);  // --hot (lm-rect strok
 constexpr ImU32 kRectFill = IM_COL32(0xff, 0x8a, 0x2a, 66);       // 0.26 * 255 ≈ 66
 constexpr ImU32 kRectFillSel = IM_COL32(0xff, 0x8a, 0x2a, 107);   // 0.42 * 255 ≈ 107
 
-// Drag-produced rect changes only x/y/w/d (power/label ride along) — compare those to decide
-// whether to push a store update this frame (web fires applySources per pointermove).
-bool sameGeom(const HeatSourceRect& a, const HeatSourceRect& b) {
-  return a.x == b.x && a.y == b.y && a.w == b.w && a.d == b.d;
-}
-
 const ca::ColdPlateData* firstLinkedColdplate(const ca::AppState& st) {
   for (const ca::PartNode& n : st.nodes) {
     if (ca::kindOf(n.data) != ca::PartKind::Coldplate) continue;
@@ -176,16 +170,25 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       lm.selected = static_cast<int>(i);
     }
 
-    // every active frame: dragRect → applyLoadSources when the geometry changed.
-    if ((rectActive || gripActive) && lm.drag.has_value() && lm.drag->idx == static_cast<int>(i)) {
-      const auto [mx, my] = pointerMm();
-      std::optional<HeatSourceRect> nr =
-          ca::dragRect(*lm.drag, sources.size(), mx, my, plateW, plateD);
-      if (nr.has_value() && !sameGeom(*nr, sources[i])) {
-        std::vector<HeatSourceRect> next = sources;
-        next[i] = *nr;
-        ca::applyLoadSources(st, next);
-        sources = st.plate.load.sources;  // reflect the update in this frame's paint
+    // Web parity (N7 review MAJOR fix): applySources fires on POINTERMOVE only — never on
+    // pointer-down (the activation frame, where dxM=dyM=0 would snap an off-grid preset rect
+    // on a bare select-click and spuriously re-stale a linked cycle) — and on EVERY move
+    // event even when the snapped/clamped geometry is unchanged (the same-value
+    // updateNodeData re-stale is part of the web contract; loadmap_test.cpp pins it).
+    // ImGui mapping: item active, NOT the activation frame, mouse moved this frame.
+    if ((rectActive || gripActive) && !(rectAct || gripAct) && lm.drag.has_value() &&
+        lm.drag->idx == static_cast<int>(i)) {
+      const ImVec2 md = ImGui::GetIO().MouseDelta;
+      if (md.x != 0.0f || md.y != 0.0f) {
+        const auto [mx, my] = pointerMm();
+        std::optional<HeatSourceRect> nr =
+            ca::dragRect(*lm.drag, sources.size(), mx, my, plateW, plateD);
+        if (nr.has_value()) {
+          std::vector<HeatSourceRect> next = sources;
+          next[i] = *nr;
+          ca::applyLoadSources(st, next);
+          sources = st.plate.load.sources;  // reflect the update in this frame's paint
+        }
       }
     }
     if ((rectDeact || gripDeact) && lm.drag.has_value() && lm.drag->idx == static_cast<int>(i)) {
@@ -223,9 +226,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     dl->AddRectFilled(a, b, sel ? kRectFillSel : kRectFill);
     dl->AddRect(a, b, kHot, 0.0f, 0, sel ? 2.0f : 1.0f);  // .selected -> heavier accent stroke
 
-    // centered label (tsx:213-215) — s.label ?? `src {i+1}`.
+    // centered label (tsx:213-215) — s.label ?? `src {i+1}`: NULLISH coalescing, so an
+    // empty-string label renders BLANK (web behavior; the truthy test is only for
+    // duplicate/junction). N7 review MINOR fix.
     const std::string label =
-        (s.label.has_value() && !s.label->empty()) ? *s.label : ("src " + std::to_string(i + 1));
+        s.label.has_value() ? *s.label : ("src " + std::to_string(i + 1));
     const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
     const ImVec2 mid = toScreen(sx + sw / 2.0, sy + sd / 2.0);
     dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), kText32, label.c_str());
@@ -259,10 +264,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::EndCombo();
     }
     ImGui::SameLine();
-    // Preset total power (NumberField.tsx: digits 0, min 1, max 100000, suffix "W").
-    ImGui::SetNextItemWidth(110.0f);
-    std::optional<double> committed =
-        plateNumberField("##lm_preset_pw", lm.presetPower, 0, 1.0, 100000.0, "W");
+    // Preset total power (NumberField.tsx: digits 0, min 1, max 100000, suffix "W"). Fixed
+    // input width so Apply keeps fitting on the row (N7 gate fix — the fill-width default
+    // pushed it past the column edge).
+    std::optional<double> committed = plateNumberField("##lm_preset_pw", lm.presetPower, 0, 1.0,
+                                                       100000.0, "W", false, 110.0f);
     if (committed.has_value()) lm.presetPower = *committed;
     ImGui::SameLine();
     const bool canApply = !lm.presetId.empty();
@@ -307,10 +313,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     }
     if (ImGui::IsItemActivated()) lm.selected = static_cast<int>(i);
 
-    // power NumberField (digits 1, min 0, max 100000, suffix "W").
+    // power NumberField (digits 1, min 0, max 100000, suffix "W"). Fixed input width so
+    // dup/× keep fitting on the row (N7 gate fix).
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(108.0f);
-    std::optional<double> pw = plateNumberField("##lm_power", s.power, 1, 0.0, 100000.0, "W");
+    std::optional<double> pw =
+        plateNumberField("##lm_power", s.power, 1, 0.0, 100000.0, "W", false, 108.0f);
     if (pw.has_value()) {
       std::vector<HeatSourceRect> next = sources;
       next[i].power = *pw;

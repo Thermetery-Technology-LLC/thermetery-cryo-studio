@@ -76,9 +76,14 @@ struct PlateLabActions {
 /// (and only when) a commit happened this frame, else nullopt. Draft text is keyed by the
 /// fully-scoped ImGui id of `label` (callers PushID their row/selection scope). The web
 /// `step` prop is dropped with the spinner arrows (recorded deviation (1)).
+/// `inputWidthPx` < 0 ⇒ the input fills the remaining row minus the suffix (the panel
+/// .pl-field default); ≥ 0 ⇒ fixed input width — the load-map preset/source rows use this so
+/// their trailing buttons (Apply / dup / ×) keep fitting on the row (N7 gate fix: the
+/// fill-width default clipped them past the column edge).
 std::optional<double> plateNumberField(const char* label, double value, int digits,
                                        std::optional<double> min, std::optional<double> max,
-                                       const char* suffix, bool disabled = false);
+                                       const char* suffix, bool disabled = false,
+                                       float inputWidthPx = -1.0f);
 
 /// Left column, card 1 — "Geometry": STL units combo, Import STL… / Use sample plate,
 /// error line, mesh info grid (File / Triangles / Bounding box) or the no-mesh hint,

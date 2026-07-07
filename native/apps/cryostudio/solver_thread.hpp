@@ -48,6 +48,23 @@
 
 namespace cryostudio {
 
+#ifdef CRYO_HAVE_COOLPROP
+// N7: worker-side channels prep — 1:1 port of engine.worker/channelsPrep.ts prepareChannelsRun.
+// NEVER throws (all PropsAPI failures caught). When input.channels is present it builds the E1
+// saturation table over [0.4·P, 1.6·P] via buildSatTable (default n = 128 knots, the DEFAULT_N
+// channelsPrep.ts relies on) and, when channels.inletQuality is set, resolves inletEnthalpy =
+// hF + x·hfg on a COPY of the input (the original is never mutated). A failed build returns
+// table = nullopt (the caller solves E0) plus buildSatTable's own warnings; a thrown non-Props
+// failure yields a critical CHANNEL_TABLE_MISSING warning ("prepareChannelsRun('{fluid}'):
+// {message}"). Shared by the worker (submitPlateAuto) AND the headless --run-plate sync path.
+struct ChannelsPrepResult {
+  cryo::PlateSimInput input;             ///< the (possibly copied) input to hand simulatePlate.
+  std::optional<cryo::SatTable> table;   ///< nullopt ⇒ E0 (absent channels or a failed build).
+  std::vector<cryo::SimWarning> warnings;
+};
+ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+#endif  // CRYO_HAVE_COOLPROP
+
 class SolverThread {
  public:
   SolverThread();
@@ -67,6 +84,20 @@ class SolverThread {
   // Poll (UI thread): the most recently finished plate solve since the last call, or nullopt.
   // Clears the ready flag so each finished solve is returned exactly once.
   std::optional<Done> takeResult();
+
+  // -- plate-auto mailbox (N7) — added BESIDE the plate mailbox -------------------------------
+  // Submit a plate job whose E1 saturation table is built ON THE WORKER ("the worker owns
+  // props"): when input.channels is present the worker runs prepareChannelsRun via its
+  // thread-confined props backend, then simulatePlate with the prep result (prep warnings
+  // appended AFTER the solve's own — result.warnings.push(...prep.warnings)). Channels absent ⇒
+  // a plain E0 solve (no props needed). COOLPROP-off + channels present ⇒ an error-shaped result
+  // (rebuild-with-CoolProp message). Coalescing: replaces any not-yet-started auto job. The
+  // legacy submit()/takeResult() mailbox above is UNTOUCHED (the --solve-async byte gate is the
+  // tripwire). `label` is echoed back with the result.
+  void submitPlateAuto(cryo::PlateSimInput input, std::string label);
+  // Poll (UI thread): the most recently finished plate-auto solve since the last call. Reuses
+  // the Done shape (result + label).
+  std::optional<Done> takePlateAutoResult();
 
   // -- cycle mailbox (N5.1) — added BESIDE the plate mailbox ----------------------------------
   // Submit a cycle job (UI thread). Coalescing: replaces any not-yet-started pending cycle job.
@@ -121,6 +152,14 @@ class SolverThread {
   bool hasResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneResult_;
   std::string doneLabel_;
+
+  // plate-auto mailbox (N7) — sat table built on the worker; added beside the plate mailbox
+  bool hasAutoJob_{false};
+  cryo::PlateSimInput pendingAutoInput_;
+  std::string pendingAutoLabel_;
+  bool hasAutoResult_{false};
+  std::shared_ptr<const cryo::PlateSimResult> doneAutoResult_;
+  std::string doneAutoLabel_;
 
   // cycle mailbox (N5.1)
   bool hasCycleJob_{false};

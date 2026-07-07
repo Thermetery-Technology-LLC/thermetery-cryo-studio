@@ -151,5 +151,22 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::cycle_demo2" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # N7 plate-lab parity gate of record: the E1 sample design through the NEW UI path
+    # (loadDesign → beginRunPlate → shared channelsPrep → simulatePlate → finishRunPlate). The
+    # driver (plate_e2e_ui.cmake) runs the exe TWICE + byte-compares the canonical dump
+    # (determinism); the exe asserts --check-input-vs-lower (new-UI-path == lowerDesign, pre-prep)
+    # and --plate-async (submitPlateAuto == sync, byte) internally via its exit code. COOLPROP-
+    # guarded (the E1 solve needs a sat table); env CRYO_VALIDATION_DIR like the other suites.
+    add_test(NAME "cryostudio::plate_e2e_ui"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-e1-sample-r134a.design.json"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_ui_1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_ui_2.json"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_ui.cmake")
+    set_tests_properties("cryostudio::plate_e2e_ui" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
   endif()
 endif()

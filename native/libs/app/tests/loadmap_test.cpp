@@ -132,6 +132,22 @@ int main() {
     check(r && r->x == 0.0, "move JS-round: snapM(-0.00025) rounds up to -0, clamp lo -> 0.0");
   }
   {
+    // Snap-BEFORE-clamp ORDER pin (N7 review): an OFF-GRID clamp boundary distinguishes the
+    // orders. plateW=0.0247 (not a 0.5mm multiple), o=(x 0.01, w 0.005) -> hi = 0.0197.
+    // Big +dx: snap(0.11)=0.11 -> clamp to 0.0197 (snap-before-clamp, tsx order).
+    // The swapped order would give snapM(clamp(0.11,0,0.0197)) = snapM(0.0197) = 0.0195.
+    // Hardcoded literal expected (NOT computed with snapM/clamp — anti-tautology).
+    LoadMapDrag d;
+    d.idx = 0;
+    d.mode = DragMode::Move;
+    d.startX = 0;
+    d.startY = 0;
+    d.orig = rect(0.01, 0.0, 0.005, 0.005, 10, std::nullopt);
+    auto r = dragRect(d, 1, 100, 0, 0.0247, 0.06);  // dxM = +0.1
+    check(r && closeTo(r->x, 0.0197, 12), "move order-pin: off-grid hi keeps 0.0197 (snap->clamp)");
+    check(r && !(closeTo(r->x, 0.0195, 12)), "move order-pin: NOT the clamp->snap value 0.0195");
+  }
+  {
     // Degenerate: source wider than the plate -> hi = max(0, plateW - o.w) = 0, so x clamps to 0
     // regardless of the (positive) snapped intermediate. o.w=0.08 > plateW=0.06.
     LoadMapDrag d;

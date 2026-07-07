@@ -545,7 +545,7 @@ void drawChannelsResults(cryo::app::AppState& st, PlateLabUiState& ui,
 
 std::optional<double> plateNumberField(const char* label, double value, int digits,
                                        std::optional<double> min, std::optional<double> max,
-                                       const char* suffix, bool disabled) {
+                                       const char* suffix, bool disabled, float inputWidthPx) {
   ImGui::PushID(label);
   const ImGuiID id = ImGui::GetID("##v");
   PlateFieldDraft& fb = plateFieldDrafts()[id];
@@ -559,7 +559,8 @@ std::optional<double> plateNumberField(const char* label, double value, int digi
   const bool haveSuffix = suffix != nullptr && suffix[0] != '\0';
   const float suffixW = haveSuffix ? ImGui::CalcTextSize(suffix).x : 0.0f;
   const float gap = haveSuffix ? 6.0f : 0.0f;
-  float inputW = ImGui::GetContentRegionAvail().x - suffixW - gap;
+  float inputW = inputWidthPx >= 0.0f ? inputWidthPx
+                                      : ImGui::GetContentRegionAvail().x - suffixW - gap;
   if (inputW < 24.0f) inputW = 24.0f;
   ImGui::SetNextItemWidth(inputW);
 
