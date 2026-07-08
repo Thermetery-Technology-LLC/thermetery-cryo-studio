@@ -47,7 +47,7 @@ import {
   type PartNode,
 } from './graphTypes';
 import type { CompressorData, CondenserData } from './graphTypes';
-import type { PlateChannelsResult, PortRegion, TriangleMesh } from '../engine/types';
+import type { LoopResult, PlateChannelsResult, PortRegion, TriangleMesh } from '../engine/types';
 import { meshBounds } from '../engine/plate/stl';
 
 const initialPlate = useAppStore.getState().plate;
@@ -1032,3 +1032,187 @@ describe('mesh import (E4/P1)', () => {
     expect(useAppStore.getState().plate.result).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// E4/P2 [L2-UI]: effectiveFloodedSpec + its interplay with effectiveChannelSpec
+// ---------------------------------------------------------------------------
+
+/** Minimal-but-fully-typed LoopResult fixture for the fromCycle source tests. */
+function fakeLoopResult(overrides: Partial<LoopResult> = {}): LoopResult {
+  return {
+    loopId: 'loop-1',
+    refrigerant: 'R404A',
+    Pe: 2.8e5,
+    Pc: 12e5,
+    Te: 250,
+    Tc: 310,
+    massFlow: 0.01,
+    Qevap: 500,
+    Qcond: 600,
+    Wcomp: 100,
+    COP: 5,
+    pressureRatio: 4.3,
+    dischargeT: 350,
+    suctionSuperheat: 5,
+    subcooling: 3,
+    statePoints: [],
+    warnings: [],
+    ...overrides,
+  };
+}
+
+describe('effectiveFloodedSpec (E4/P2)', () => {
+  it('non-flooded wettedMode -> null, even with a complete manual source', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'internalChannels',
+      channels: {
+        ...initialPlate.channels,
+        enabled: false,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 3e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('manual source with channels.enabled FALSE still builds a spec (enabled not required)', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        enabled: false,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 3.2e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R290',
+      pressure: 3.2e5,
+    });
+  });
+
+  it('manual source falls back to the graph compressor refrigerant when refrigerantManual is null', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerant: 'R507A' });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: null,
+        inletPressureManual: 3e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R507A',
+      pressure: 3e5,
+    });
+  });
+
+  it('manual source missing any refrigerant (no manual value, no graph compressor) -> null', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: null,
+        inletPressureManual: 3e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('manual source with pressure <= 0 (or non-finite) -> null', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 0,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+
+    useAppStore.getState().setPlate({
+      channels: { ...useAppStore.getState().plate.channels, inletPressureManual: -1e5 },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+
+    useAppStore.getState().setPlate({
+      channels: { ...useAppStore.getState().plate.channels, inletPressureManual: Number.NaN },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('fromCycle source without a solved cycle -> null', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    expect(useAppStore.getState().cycleResult).toBeNull();
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('fromCycle source reads refrigerant + Pe from cycleResult.loops[0]', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    useAppStore.setState({
+      cycleResult: {
+        ok: true,
+        loops: [fakeLoopResult({ refrigerant: 'R404A', Pe: 2.8e5 })],
+        netCapacity: 500,
+        systemCOP: 5,
+        iterations: 3,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
+  });
+});
+
+describe('effectiveChannelSpec is null in floodedPool mode (E4/P2)', () => {
+  it('channels enabled + valid ports + a solved fromCycle result still yields null (flooded replaces E1)', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        enabled: true,
+        source: 'fromCycle',
+        inlet: PORT_A,
+        outlet: PORT_B,
+      },
+    });
+    useAppStore.setState({
+      cycleResult: {
+        ok: true,
+        loops: [fakeLoopResult()],
+        netCapacity: 500,
+        systemCOP: 5,
+        iterations: 3,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+    expect(useAppStore.getState().effectiveChannelSpec()).toBeNull();
+  });
+});
+
+// NOTE (runPlate threading of effectiveFloodedSpec()): the top-of-file
+// vi.mock('../engine/worker/client', ...) factory returns getEngine as a
+// plain arrow function (not vi.fn()), and its runPlate always throws — there
+// is no call-args-capturing hook available without restructuring that mock
+// (out of this lane's append-only scope for this file). runPlate's `flooded:
+// s.effectiveFloodedSpec() ?? undefined` wiring is therefore exercised
+// indirectly: the truth table above pins effectiveFloodedSpec() itself, and
+// runPlate's source line was inspected by hand to confirm it reads that
+// selector the same way it already does for effectiveChannelSpec().
