@@ -557,6 +557,35 @@
   margin-top: 10px;
 }
 
+/* ---- mesh-import body list (E4/P1) ---- */
+
+.pl-body-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.pl-body-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.pl-body-row .pl-check {
+  margin-top: 0;
+}
+
+.pl-body-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
 .pl-mesh-info dd {
   max-width: 170px;
   overflow: hidden;

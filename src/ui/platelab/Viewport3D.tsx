@@ -36,6 +36,8 @@ interface ThreeCtx {
   raf: number;
   ro: ResizeObserver;
   cadMesh: THREE.Mesh | null;
+  /** Per-body CAD surfaces (E4/P1) when the import is split; visible + ghosted. */
+  cadBodies: THREE.Mesh[];
   voxelMesh: THREE.InstancedMesh | null;
   marker: THREE.Mesh | null;
   cumByLayer: number[] | null;
@@ -88,6 +90,8 @@ function fitCamera(
 export default function Viewport3D() {
   const mesh = useAppStore((s) => s.plate.mesh);
   const bounds = useAppStore((s) => s.plate.meshBounds);
+  const bodies = useAppStore((s) => s.plate.bodies);
+  const hiddenBodies = useAppStore((s) => s.plate.meshImport.hiddenBodies);
   const result = useAppStore((s) => s.plate.result);
   const inletPort = useAppStore((s) => s.plate.channels.inlet);
   const outletPort = useAppStore((s) => s.plate.channels.outlet);
@@ -173,6 +177,7 @@ export default function Viewport3D() {
       raf: 0,
       ro,
       cadMesh: null,
+      cadBodies: [],
       voxelMesh: null,
       marker: null,
       cumByLayer: null,
@@ -222,6 +227,8 @@ export default function Viewport3D() {
       ro.disconnect();
       controls.dispose();
       disposeObject(scene, ctx.cadMesh);
+      for (const b of ctx.cadBodies) disposeObject(scene, b);
+      ctx.cadBodies = [];
       disposeObject(scene, ctx.voxelMesh);
       disposeObject(scene, ctx.marker);
       for (const g of ctx.portGizmos) disposeObject(scene, g);
@@ -234,28 +241,56 @@ export default function Viewport3D() {
     };
   }, []);
 
-  // --- CAD surface mesh ------------------------------------------------------
+  // --- CAD surface mesh(es) --------------------------------------------------
+  // Single merged mesh (legacy / sample path) OR per-body when the import was split
+  // (E4/P1): visible bodies solid, hidden bodies ghosted so excluded geometry stays
+  // legible without occluding the solve mesh. Additive branch — same camera/note flow.
   useEffect(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
     disposeObject(ctx.scene, ctx.cadMesh);
     ctx.cadMesh = null;
-    if (!mesh || mesh.positions.length === 0) return;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
-    geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x64809c, // steel blue
-      metalness: 0.55,
-      roughness: 0.38,
-      transparent: true,
-      opacity: 0.55,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const obj = new THREE.Mesh(geo, mat);
-    ctx.scene.add(obj);
-    ctx.cadMesh = obj;
+    for (const b of ctx.cadBodies) disposeObject(ctx.scene, b);
+    ctx.cadBodies = [];
+
+    // Initial visibility follows the current CAD toggle (the effect below reacts to
+    // later changes; showCad is kept out of this effect's deps so a toggle doesn't
+    // rebuild geometry — same getState() pattern as persistCamera).
+    const showCadNow = useUiPrefs.getState().plateShowCad;
+    const buildMesh = (positions: Float32Array, ghost: boolean): THREE.Mesh => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x64809c, // steel blue
+        metalness: 0.55,
+        roughness: 0.38,
+        transparent: true,
+        opacity: ghost ? 0.12 : 0.55, // hidden bodies ghosted
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const obj = new THREE.Mesh(geo, mat);
+      obj.visible = showCadNow;
+      return obj;
+    };
+
+    if (bodies && bodies.length > 0) {
+      const hidden = new Set(hiddenBodies);
+      bodies.forEach((body, i) => {
+        if (body.positions.length === 0) return;
+        const obj = buildMesh(body.positions, hidden.has(i));
+        ctx.scene.add(obj);
+        ctx.cadBodies.push(obj);
+      });
+    } else if (mesh && mesh.positions.length > 0) {
+      const obj = buildMesh(mesh.positions, false);
+      ctx.scene.add(obj);
+      ctx.cadMesh = obj;
+    } else {
+      return;
+    }
+
     if (bounds) {
       // fitCamera always runs first so near/far and the dolly clamps are sized
       // to the geometry; when camera persistence is on and a pose was saved,
@@ -268,10 +303,11 @@ export default function Viewport3D() {
         ctx.controls.update();
       }
     }
-    // Reveal the CAD surface for a NEW mesh only (identity-guarded in the
-    // store) — a bare remount keeps the user's last CAD toggle.
-    notePlateMesh(mesh);
-  }, [mesh, bounds, restoreKey, notePlateMesh]);
+    // Reveal the CAD surface for a NEW mesh only (identity-guarded in the store) —
+    // a bare remount keeps the user's last CAD toggle. bodies and the merged mesh
+    // share a fresh identity per derivation, so either drives the "new import" signal.
+    notePlateMesh(bodies ?? mesh);
+  }, [mesh, bounds, bodies, hiddenBodies, restoreKey, notePlateMesh]);
 
   // --- voxel field (built with temperature colors; recolored per overlay) ----
   useEffect(() => {
@@ -409,8 +445,10 @@ export default function Viewport3D() {
   // --- CAD visibility toggle ---------------------------------------------------
   useEffect(() => {
     const ctx = ctxRef.current;
-    if (ctx?.cadMesh) ctx.cadMesh.visible = showCad;
-  }, [showCad, mesh, result]);
+    if (!ctx) return;
+    if (ctx.cadMesh) ctx.cadMesh.visible = showCad;
+    for (const b of ctx.cadBodies) b.visible = showCad;
+  }, [showCad, mesh, bodies, result]);
 
   // --- z-slice ----------------------------------------------------------------
   useEffect(() => {
@@ -466,6 +504,9 @@ export default function Viewport3D() {
   }, [inletPort, outletPort, bounds, restoreKey]);
 
   const hasField = tempRange !== null;
+  // Geometry is present as the merged mesh OR as split bodies (the all-hidden case
+  // has a null merged mesh but still renders ghosts) — the HUD tracks either.
+  const hasGeometry = mesh !== null || (bodies !== null && bodies.length > 0);
 
   return (
     <div className="pl-viewport" ref={containerRef}>
@@ -475,13 +516,13 @@ export default function Viewport3D() {
           <p className="hint">{webglError}</p>
         </div>
       ) : null}
-      {!webglError && !mesh ? (
+      {!webglError && !hasGeometry ? (
         <div className="vp-empty">
           <p>No geometry</p>
           <p className="hint">Import an STL or use the sample plate to get started.</p>
         </div>
       ) : null}
-      {!webglError && mesh ? (
+      {!webglError && hasGeometry ? (
         <div className="vp-overlay">
           <label className="vp-check">
             <input type="checkbox" checked={showCad} onChange={(e) => setShowCad(e.currentTarget.checked)} />
