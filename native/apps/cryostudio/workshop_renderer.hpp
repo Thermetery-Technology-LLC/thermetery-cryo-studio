@@ -63,6 +63,12 @@ class WorkshopRenderer {
   /// to a placeholder note and the shell keeps running (loud in the status, never fatal).
   static std::unique_ptr<WorkshopRenderer> create(GpuWindow& gpu, std::string& err);
 
+  /// SURFACELESS factory for headless --ws-image + the gpu:: renderer smoke: own instance +
+  /// device per conduction vk/context.cpp (no surface/swapchain extensions, graphics queue),
+  /// no ImGui backend — textureId() is unused on this path (readback only). nullptr + err on
+  /// any failure (callers exit 125-skippable in tests when no device exists).
+  static std::unique_ptr<WorkshopRenderer> createSurfaceless(std::string& err);
+
   /// (Re)create the offscreen RGBA8+D32 targets at this pixel size.
   virtual bool resize(int width, int height, std::string& err) = 0;
 

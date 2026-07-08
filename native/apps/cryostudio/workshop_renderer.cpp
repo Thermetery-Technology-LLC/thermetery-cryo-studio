@@ -12,4 +12,9 @@ std::unique_ptr<WorkshopRenderer> WorkshopRenderer::create(GpuWindow& gpu, std::
   return nullptr;
 }
 
+std::unique_ptr<WorkshopRenderer> WorkshopRenderer::createSurfaceless(std::string& err) {
+  err = "workshop renderer not implemented yet (N8 lane V1)";
+  return nullptr;
+}
+
 }  // namespace cryostudio
