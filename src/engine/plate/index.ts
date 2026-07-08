@@ -20,6 +20,8 @@
  */
 import type { PlateSimInput, PlateSimResult, SatTable, SimWarning } from '../types';
 import { runCoupledChannels } from './channels/couple';
+import { runFloodedPool } from './flooded';
+import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
 import { solveConduction, type ConductionSolution, type NeumannSource, type RobinFace } from './fdm';
 import {
   classifyVoids,
@@ -84,8 +86,15 @@ function finalizeResult(args: {
   wettedArea: number;
   faceArea: number;
   warnings: SimWarning[];
+  /**
+   * Fluid reference temperature for Rjc, K. Defaults to input.Tcoolant (E0/E1);
+   * the floodedPool branch passes the pool Tsat instead — hCoolant/Tcoolant
+   * are unused (and unvalidated) in that mode.
+   */
+  TfluidRef?: number;
 }): PlateSimResult {
   const { input, grid, sol, robin, loadedCellPower, appliedPower, droppedPower, wettedArea, faceArea, warnings } = args;
+  const TfluidRef = args.TfluidRef ?? input.Tcoolant;
 
   const total = grid.nx * grid.ny * grid.nz;
   const T = new Float32Array(total);
@@ -125,7 +134,7 @@ function finalizeResult(args: {
     }
   }
   const TbaseAvg = baseN > 0 ? baseSum / baseN : NaN;
-  const Rjc = appliedPower > 0 ? (TbaseAvg - input.Tcoolant) / appliedPower : NaN;
+  const Rjc = appliedPower > 0 ? (TbaseAvg - TfluidRef) / appliedPower : NaN;
 
   // Energy balance: Qin = applied Neumann power; Qout = Σ h·A·(T − Tf) over all
   // Robin faces (coolant + ambient).
@@ -185,24 +194,18 @@ export function runPlateSim(
     warnings.push({ code: 'EMPTY_MESH', severity: 'critical', message: 'The mesh has no triangles.' });
     return emptyResult('Empty mesh', warnings);
   }
-  if (!(input.hCoolant > 0) || !Number.isFinite(input.Tcoolant)) {
+  // hCoolant/Tcoolant are unused in floodedPool (the pool state comes from
+  // input.flooded); validate them only for the modes that consume them.
+  if (
+    input.wettedMode !== 'floodedPool' &&
+    (!(input.hCoolant > 0) || !Number.isFinite(input.Tcoolant))
+  ) {
     warnings.push({
       code: 'BAD_COOLANT_BC',
       severity: 'critical',
       message: `Invalid coolant boundary condition (h=${input.hCoolant} W/m²K, T=${input.Tcoolant} K).`,
     });
     return emptyResult('Invalid coolant boundary condition', warnings);
-  }
-  if (input.wettedMode === 'floodedPool') {
-    // Design v5 accepts and round-trips floodedPool since E4/P1; the pool-boiling solver
-    // branch lands in E4/P2. Reject explicitly — never fall back to another mode silently.
-    // Message byte-shared with the native simulate.cpp guard (parity tests compare it).
-    warnings.push({
-      code: 'FLOODED_POOL_UNAVAILABLE',
-      severity: 'critical',
-      message: 'floodedPool wetted mode is not solvable yet (E4/P2)',
-    });
-    return emptyResult('floodedPool wetted mode is not solvable yet (E4/P2)', warnings);
   }
 
   // --- voxelize ---------------------------------------------------------------
@@ -239,28 +242,41 @@ export function runPlateSim(
     return gridResult(grid, warnings, 'Plate is not wetted');
   }
 
-  const robin: RobinFace[] = faces.wetted.map((cell) => ({
-    cell,
-    h: input.hCoolant,
-    Tf: input.Tcoolant,
-  }));
-  const hasAmbient = input.hAmbient !== undefined || input.Tambient !== undefined;
-  const ambientValid =
-    input.hAmbient !== undefined &&
-    input.Tambient !== undefined &&
-    input.hAmbient > 0 &&
-    Number.isFinite(input.Tambient);
-  if (hasAmbient && !ambientValid) {
-    warnings.push({
-      code: 'AMBIENT_BC_INCOMPLETE',
-      severity: 'info',
-      message: 'Ambient convection ignored: both hAmbient (> 0) and Tambient must be provided.',
-    });
+  // E4/P2 floodedPool guards — checked at the Robin-build site so the mode
+  // NEVER falls back to another wetted mode (and never builds the uniform-h
+  // Robin set below, which reads the unused hCoolant/Tcoolant).
+  if (input.wettedMode === 'floodedPool' && !input.flooded) {
+    const w = floodedSourceMissing();
+    warnings.push(w);
+    return gridResult(grid, warnings, w.message);
   }
-  if (ambientValid) {
-    const hA = input.hAmbient as number;
-    const TA = input.Tambient as number;
-    for (const cell of faces.exteriorUnwetted) robin.push({ cell, h: hA, Tf: TA });
+  if (input.wettedMode === 'floodedPool' && !satTable) {
+    const w = floodedTableMissing();
+    warnings.push(w);
+    return gridResult(grid, warnings, w.message);
+  }
+
+  const robin: RobinFace[] = [];
+  if (input.wettedMode !== 'floodedPool') {
+    for (const cell of faces.wetted) robin.push({ cell, h: input.hCoolant, Tf: input.Tcoolant });
+    const hasAmbient = input.hAmbient !== undefined || input.Tambient !== undefined;
+    const ambientValid =
+      input.hAmbient !== undefined &&
+      input.Tambient !== undefined &&
+      input.hAmbient > 0 &&
+      Number.isFinite(input.Tambient);
+    if (hasAmbient && !ambientValid) {
+      warnings.push({
+        code: 'AMBIENT_BC_INCOMPLETE',
+        severity: 'info',
+        message: 'Ambient convection ignored: both hAmbient (> 0) and Tambient must be provided.',
+      });
+    }
+    if (ambientValid) {
+      const hA = input.hAmbient as number;
+      const TA = input.Tambient as number;
+      for (const cell of faces.exteriorUnwetted) robin.push({ cell, h: hA, Tf: TA });
+    }
   }
 
   // --- heat loads ---------------------------------------------------------------
@@ -303,6 +319,62 @@ export function runPlateSim(
       severity: 'info',
       message: 'No heat load applied — the temperature field will be uniform at the fluid temperature.',
     });
+  }
+
+  // --- E4/P2 flooded-pool branch ------------------------------------------------------
+  // The pool closure owns the Robin sets and the outer Picard loop; loads were
+  // built above exactly as for E0. Guards (missing flooded spec / table) were
+  // handled at the Robin-build site — this mode never falls back to E0.
+  if (input.wettedMode === 'floodedPool' && input.flooded && satTable) {
+    const outcome = runFloodedPool({
+      input,
+      grid,
+      cls,
+      faces,
+      table: satTable,
+      neumann,
+      appliedPower,
+      onProgress,
+    });
+    warnings.push(...outcome.warnings);
+    if (!outcome.ok) return gridResult(grid, warnings, outcome.error);
+    if (outcome.sol.excludedSolidCells > 0) {
+      warnings.push({
+        code: 'ISOLATED_SOLID',
+        severity: 'warning',
+        message:
+          `${outcome.sol.excludedSolidCells} solid voxel(s) belong to island(s) with no wetted face and were ` +
+          `excluded from the solve` +
+          (outcome.sol.excludedPower > 0
+            ? ` (${outcome.sol.excludedPower.toFixed(1)} W of load dropped with them).`
+            : '.'),
+      });
+      appliedPower -= outcome.sol.excludedPower;
+      droppedPower += outcome.sol.excludedPower;
+    }
+    if (!outcome.sol.ok) {
+      warnings.push({
+        code: 'NO_CONVERGENCE',
+        severity: 'critical',
+        message: outcome.sol.error ?? 'Conduction solve did not converge.',
+      });
+    }
+    progress(99, 'post-processing');
+    const result = finalizeResult({
+      input,
+      grid,
+      sol: outcome.sol,
+      robin: outcome.robin,
+      loadedCellPower,
+      appliedPower,
+      droppedPower,
+      wettedArea,
+      faceArea,
+      warnings,
+      TfluidRef: outcome.Tsat,
+    });
+    progress(100, 'done');
+    return result;
   }
 
   // --- E1 coupled-channels branch ---------------------------------------------------
