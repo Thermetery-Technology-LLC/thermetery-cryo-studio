@@ -72,6 +72,12 @@ struct MeshBuffers {
   std::vector<float> positions;  ///< xyz triplets
   std::vector<float> normals;    ///< xyz triplets, same count
   std::vector<uint32_t> indices; ///< triangle list
+  /// OPTIONAL per-vertex linear rgb triplets (same count as positions when present; empty =
+  /// constant white). N8 use: the tube sweep's temperature gradient (tStart→tEnd along the
+  /// developed length — the web TubeMesh temp paint; Gate N8's PrintWindow review lists
+  /// "tube gradients" explicitly). Part primitives leave it empty (instance rgba carries
+  /// their tint). The renderer multiplies vertexColor × instanceRGBA, so both compose.
+  std::vector<float> colors;
 };
 
 /// Deterministic three.js-order tessellation of one primitive (see header block).

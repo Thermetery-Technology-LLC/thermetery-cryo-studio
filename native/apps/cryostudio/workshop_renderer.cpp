@@ -825,10 +825,17 @@ bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera&
       vertices.push_back(mesh.normals[v * 3 + 0]);
       vertices.push_back(mesh.normals[v * 3 + 1]);
       vertices.push_back(mesh.normals[v * 3 + 2]);
-      // Per-vertex color: white — the DisplayList resolves color per instance (see header).
-      vertices.push_back(1.0f);
-      vertices.push_back(1.0f);
-      vertices.push_back(1.0f);
+      // Per-vertex color: MeshBuffers.colors when present (tube temperature gradients —
+      // the scene.hpp contract), else white; the shader multiplies vertexColor × instanceRGBA.
+      if (mesh.colors.size() == mesh.positions.size()) {
+        vertices.push_back(mesh.colors[v * 3 + 0]);
+        vertices.push_back(mesh.colors[v * 3 + 1]);
+        vertices.push_back(mesh.colors[v * 3 + 2]);
+      } else {
+        vertices.push_back(1.0f);
+        vertices.push_back(1.0f);
+        vertices.push_back(1.0f);
+      }
     }
     indices.insert(indices.end(), mesh.indices.begin(), mesh.indices.end());
 
