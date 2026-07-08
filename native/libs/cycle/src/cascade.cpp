@@ -47,6 +47,15 @@ cryo::SystemResult solveCascade(const cryo::SystemSpec& spec, cryo::PropsAPI& pr
       std::holds_alternative<cryo::ExpansionTxv>(expL) ? std::get<cryo::ExpansionTxv>(expL).superheat : 0;
   const double shHfix =
       std::holds_alternative<cryo::ExpansionTxv>(expH) ? std::get<cryo::ExpansionTxv>(expH).superheat : 0;
+  // E4/P4 flooded cycle exit (LOW loop only — the high stage's "evaporator" is the cascade HX,
+  // never an imposedLoad node): flooded + accumulator pins the low-stage suction to SATURATED
+  // VAPOR (x = 1, superheat = 0), bypassing the TXV setpoint; superheat = 0 at the sourcing
+  // site routes evalCycleCore into its existing saturated branch. Read ONLY from the
+  // imposedLoad evaporator's `flooded == true` — absent (or false) keeps every pre-existing
+  // cycle byte-identical.
+  const bool floodedL =
+      std::holds_alternative<cryo::EvaporatorImposedLoad>(evapL) &&
+      std::get<cryo::EvaporatorImposedLoad>(evapL).flooded.value_or(false);
 
   const double lnGap = std::log(PC_OVER_PE_MIN);
   std::vector<double> lower = {std::log(bL.lo), std::log(bL.lo) + lnGap, std::log(bH.lo),
@@ -77,8 +86,8 @@ cryo::SystemResult solveCascade(const cryo::SystemSpec& spec, cryo::PropsAPI& pr
 
   const auto coreLAt = [&](const std::vector<double>& x) -> CycleCore {
     return evalCycleCore(props, fluidL, low.compressor, std::exp(x[0]), std::exp(x[1]),
-                         capLon ? x[static_cast<std::size_t>(idxShL)] : shLfix, cascSub, low.lines,
-                         low.evapDP.value_or(0));
+                         floodedL ? 0 : (capLon ? x[static_cast<std::size_t>(idxShL)] : shLfix),
+                         cascSub, low.lines, low.evapDP.value_or(0));
   };
   const auto coreHAt = [&](const std::vector<double>& x) -> CycleCore {
     return evalCycleCore(props, fluidH, high.compressor, std::exp(x[2]), std::exp(x[3]),
@@ -183,8 +192,15 @@ cryo::SystemResult solveCascade(const cryo::SystemSpec& spec, cryo::PropsAPI& pr
   LoopBuildOpts lowOpts;
   lowOpts.isCascadeLow = true;
   lowOpts.isCaptube = capLon;
-  lowOpts.shPinnedLow = capLon && outcome.x[static_cast<std::size_t>(idxShL)] <= SH_MIN + 1e-3;
-  lowOpts.shPinnedHigh = capLon && outcome.x[static_cast<std::size_t>(idxShL)] >= SH_MAX - 1e-3;
+  // E4/P4 warning gating (singleStage.cpp mirror): NEGATIVE/HIGH_SUPERHEAT_LIMIT arise
+  // exclusively from these pinned-bound flags. A flooded low loop bypasses the superheat feed
+  // (pinned to 0 above), so its x[idxShL] is residual-inert and may drift to a bound — and a
+  // saturated suction is the intended accumulator state. Gate both flags so a flooded loop
+  // never emits setpoint noise from the bypassed superheat.
+  lowOpts.shPinnedLow =
+      capLon && !floodedL && outcome.x[static_cast<std::size_t>(idxShL)] <= SH_MIN + 1e-3;
+  lowOpts.shPinnedHigh =
+      capLon && !floodedL && outcome.x[static_cast<std::size_t>(idxShL)] >= SH_MAX - 1e-3;
   const cryo::LoopResult lowResult = buildLoopResult(props, low, coreL, lowOpts);
 
   LoopBuildOpts highOpts;

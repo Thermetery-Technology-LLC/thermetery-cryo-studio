@@ -38,6 +38,15 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
       std::holds_alternative<cryo::ExpansionTxv>(expansion)
           ? std::get<cryo::ExpansionTxv>(expansion).superheat
           : 0;
+  // E4/P4 flooded cycle exit: a flooded evaporator + suction accumulator pins the compressor
+  // suction state to SATURATED VAPOR (x = 1, superheat = 0) and BYPASSES the TXV superheat
+  // setpoint. Feeding superheat = 0 at the sourcing site below routes evalCycleCore into its
+  // existing saturated branch (superheat < SAT_EPS_K ⇒ Q = 1 props). Read ONLY from the
+  // imposedLoad evaporator's `flooded == true` — absent (or false) keeps every pre-existing
+  // cycle byte-identical.
+  const bool flooded =
+      std::holds_alternative<cryo::EvaporatorImposedLoad>(evap) &&
+      std::get<cryo::EvaporatorImposedLoad>(evap).flooded.value_or(false);
 
   const double lnGap = std::log(PC_OVER_PE_MIN);
   const int n = isCaptube ? 3 : 2;
@@ -57,7 +66,8 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
 
   const auto coreAt = [&](const std::vector<double>& x) -> CycleCore {
     return evalCycleCore(props, fluid, comp, std::exp(x[0]), std::exp(x[1]),
-                         isCaptube ? x[2] : fixedSH, cond.subcooling, loop.lines, loop.evapDP.value_or(0));
+                         flooded ? 0 : (isCaptube ? x[2] : fixedSH), cond.subcooling, loop.lines,
+                         loop.evapDP.value_or(0));
   };
 
   // --- Initial guess ---------------------------------------------------------
@@ -130,8 +140,14 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
   LoopBuildOpts bopts;
   bopts.isCascadeLow = false;
   bopts.isCaptube = isCaptube;
-  bopts.shPinnedLow = isCaptube && outcome.x[2] <= SH_MIN + 1e-3;
-  bopts.shPinnedHigh = isCaptube && outcome.x[2] >= SH_MAX - 1e-3;
+  // E4/P4 warning gating: NEGATIVE/HIGH_SUPERHEAT_LIMIT arise exclusively from these two
+  // pinned-bound flags (warnings gate on isCaptube && shPinned*). For a flooded loop the
+  // superheat feed is bypassed (pinned to 0 above), so x[2] no longer influences the residuals
+  // and can drift to a bound without meaning anything — and the accumulator makes a saturated
+  // suction the INTENDED state, not a compressor-flood hazard. Gate both flags so a flooded
+  // loop never emits setpoint noise from the bypassed superheat.
+  bopts.shPinnedLow = isCaptube && !flooded && outcome.x[2] <= SH_MIN + 1e-3;
+  bopts.shPinnedHigh = isCaptube && !flooded && outcome.x[2] >= SH_MAX - 1e-3;
   const cryo::LoopResult loopResult = buildLoopResult(props, loop, core, bopts);
 
   SystemBuildArgs sargs;

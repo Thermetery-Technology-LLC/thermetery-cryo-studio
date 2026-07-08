@@ -429,6 +429,16 @@ void coldPlateEditor(cryo::app::AppState& app, const ColdPlateData& d,
   if (d.linkedToPlateLab) {
     noteAccent("Q follows the Plate Lab load map (" + cryo::app::fmtQ(d.Q) + ").");
   }
+  // E4/P4 flooded cycle exit (web ColdPlateEditor mirror): plain bool on the node data;
+  // graph_io emits the doc key iff true and ERASES it at false (canonical-absent).
+  checkboxRow(
+      "Flooded evaporator", d.flooded,
+      [d, &patch](bool checked) {
+        ColdPlateData c = d;
+        c.flooded = checked;
+        patch(c);
+      },
+      "saturated suction (x = 1) via pool + accumulator — TXV superheat bypassed");
 }
 
 void drawEditor(cryo::app::AppState& app, cryo::app::PartNode& node) {
