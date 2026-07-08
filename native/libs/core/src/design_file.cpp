@@ -303,6 +303,10 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
     }
     if (p.contains("floodLevel") && isFinite(p["floodLevel"]))  // v5 (E4/P1)
       plate.floodLevel = p["floodLevel"].get<double>();
+    // v5 amendment (E4/P2): finite && >= 0 or nullopt (adopts as 0.0 — canonical-absent).
+    if (p.contains("floodVaporH") && isFinite(p["floodVaporH"]) &&
+        p["floodVaporH"].get<double>() >= 0)
+      plate.floodVaporH = p["floodVaporH"].get<double>();
     if (p.contains("voxelSize") && isFinite(p["voxelSize"])) plate.voxelSize = p["voxelSize"].get<double>();
     if (p.contains("load") && p["load"].is_object()) {
       try {

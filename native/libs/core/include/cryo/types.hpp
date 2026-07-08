@@ -487,6 +487,14 @@ struct ChannelFlowSpec {
   std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12; clamped to [2, 30].
 };
 
+/// floodedPool pool conditions (E4/P2). RUNTIME-ONLY — never a design-file section; the
+/// app/lowering layers assemble it from the channels source keys (mirror of the web
+/// FloodedPoolSpec in src/engine/types.ts).
+struct FloodedPoolSpec {
+  std::string refrigerant;  ///< CoolProp fluid name of the pool refrigerant.
+  double pressure{0};       ///< Pool (evaporating) pressure, Pa.
+};
+
 struct PlateSimInput {
   TriangleMesh mesh;
   double voxelSize{0};  ///< Voxel edge length, m (uniform).
@@ -497,6 +505,12 @@ struct PlateSimInput {
   /// floodedPool only (design v5): liquid level as a FRACTION of the solid z-extent (0..1).
   /// Ignored by the other modes; solver consumption lands in E4/P2.
   std::optional<double> floodLevel;
+  /// floodedPool only (design v5 amendment, E4/P2): vapor-side Robin h at Tsat above the
+  /// level, W/(m²·K). 0 (and absent) = adiabatic — those faces get no Robin entry. The
+  /// design file's canonical form of 0 is an ABSENT key (mirror of src/engine/types.ts).
+  std::optional<double> floodVaporH;
+  /// floodedPool only (E4/P2): pool fluid + pressure. Runtime-only, never serialized.
+  std::optional<FloodedPoolSpec> flooded;
   LoadMap load;
   std::optional<double> hAmbient;  ///< W/(m²·K); absent ⇒ adiabatic exterior.
   std::optional<double> Tambient;  ///< K.

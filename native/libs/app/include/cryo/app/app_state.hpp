@@ -202,6 +202,9 @@ struct PlateLabState {
   PlateChannelsUI channels;
   /// floodedPool liquid level as a FRACTION of the solid z-extent, 0..1 (design v5, E4/P1).
   double floodLevel{0.5};
+  /// floodedPool vapor-side Robin h above the level, W/(m²·K); 0 = adiabatic (design v5
+  /// amendment, E4/P2). Serialized iff > 0 — the canonical form of 0 is an ABSENT key.
+  double floodVaporH{0.0};
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,

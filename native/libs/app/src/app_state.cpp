@@ -112,9 +112,11 @@ ojson meshImportToOjson(const MeshImportSettings& m) {
 }
 
 // Whole plate section -> ordered_json in serializeDesign's key order (material, hCoolant,
-// TcoolantMode, TcoolantManual, wettedMode, floodLevel, voxelSize, load, meshName,
-// meshImport, channels — floodLevel/meshImport are v5, E4/P1). meshName is `string | null`
-// (null when the session has no mesh name).
+// TcoolantMode, TcoolantManual, wettedMode, floodLevel, [floodVaporH,] voxelSize, load,
+// meshName, meshImport, channels — floodLevel/meshImport are v5, E4/P1; floodVaporH is the
+// v5 amendment, E4/P2, emitted iff > 0: the canonical form of 0 is an ABSENT key, which
+// keeps every pre-P2 v5 fixture byte-identical). meshName is `string | null` (null when the
+// session has no mesh name).
 ojson plateSectionToOjson(const PlateLabState& p) {
   ojson j = ojson::object();
   ojson mat = ojson::object();
@@ -126,6 +128,7 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   j["TcoolantManual"] = p.tcoolantManual;
   j["wettedMode"] = std::string(toString(p.wettedMode));
   j["floodLevel"] = p.floodLevel;
+  if (p.floodVaporH > 0) j["floodVaporH"] = p.floodVaporH;  // v5 amendment (E4/P2)
   j["voxelSize"] = p.voxelSize;
   j["load"] = loadMapToOjson(p.load);
   j["meshName"] = p.meshName.has_value() ? ojson(*p.meshName) : ojson(nullptr);
@@ -630,6 +633,7 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
   in.Tcoolant = effectiveTcoolant();
   in.wettedMode = plate.wettedMode;
   in.floodLevel = plate.floodLevel;  // consumed by floodedPool only (guarded until E4/P2)
+  in.floodVaporH = plate.floodVaporH;  // floodedPool only; 0 = adiabatic vapor space
   in.load = plate.load;
   if (auto ch = effectiveChannelSpec(); ch.has_value()) in.channels = std::move(ch);
   return in;
@@ -854,6 +858,10 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   if (pv.tcoolantManual.has_value()) plate.tcoolantManual = *pv.tcoolantManual;
   if (pv.wettedMode.has_value()) plate.wettedMode = *pv.wettedMode;
   if (pv.floodLevel.has_value()) plate.floodLevel = *pv.floodLevel;  // v5 (E4/P1)
+  // v5 amendment (E4/P2): UNLIKE floodLevel, always set — absent/invalid ⇒ 0.0. Absence is
+  // the CANONICAL serialized form of 0 (adiabatic), not a pre-schema file; keep-session here
+  // would silently override an adiabatic design with stale session state (web parity).
+  plate.floodVaporH = pv.floodVaporH.value_or(0.0);
   if (pv.voxelSize.has_value()) plate.voxelSize = *pv.voxelSize;
   if (pv.load.has_value()) plate.load = *pv.load;
 

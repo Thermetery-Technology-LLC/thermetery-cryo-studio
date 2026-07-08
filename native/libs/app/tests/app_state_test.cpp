@@ -1023,6 +1023,51 @@ void v5SchemaRoundTrips() {
   check(hostile.plate.meshImport.loadFace == LoadFace::NegZ && !hostile.plate.meshImport.center &&
             hostile.plate.meshImport.hiddenBodies == std::vector<int>({0, 3}),
         "v5: hostile meshImport sanitized to defaults / filtered ints");
+
+  // v5 amendment (E4/P2): floodVaporH. Canonical-absent at 0 — the default-0 serialize above
+  // must NOT have emitted the key (pre-P2 v5 fixtures stay byte-identical).
+  check(json.find("floodVaporH") == std::string::npos,
+        "v5.1: floodVaporH absent from a default (0) save — canonical-absent", json);
+
+  // Present (> 0): emitted immediately after floodLevel, round-trips, byte-idempotent.
+  AppState sv;
+  sv.plate.wettedMode = WettedMode::FloodedPool;
+  sv.plate.floodLevel = 0.65;
+  sv.plate.floodVaporH = 40.0;
+  const std::string jv = sv.serializeDesign();
+  const std::size_t posLevel = jv.find("\"floodLevel\"");
+  const std::size_t posVapor = jv.find("\"floodVaporH\": 40.0");
+  const std::size_t posVoxel = jv.find("\"voxelSize\"");
+  check(posVapor != std::string::npos, "v5.1: floodVaporH > 0 serialized", jv);
+  check(posLevel < posVapor && posVapor < posVoxel,
+        "v5.1: floodVaporH sits between floodLevel and voxelSize (pinned key order)");
+  AppState rv;
+  AppState::LoadResult lrv = rv.loadDesign(jv);
+  check(lrv.ok, "v5.1: floodVaporH file reloads", lrv.error);
+  check(rv.plate.floodVaporH == 40.0, "v5.1: floodVaporH round-trips");
+  check(rv.serializeDesign() == jv, "v5.1: floodVaporH serialize is byte-idempotent");
+
+  // Absent means 0 (NOT keep-session): loading a no-key file into a session with a non-zero
+  // value must reset it — otherwise open→save would silently rewrite an adiabatic design.
+  AppState rz;
+  rz.plate.floodVaporH = 75.0;
+  AppState::LoadResult lrz = rz.loadDesign(json);
+  check(lrz.ok, "v5.1: no-key file reloads", lrz.error);
+  check(rz.plate.floodVaporH == 0.0, "v5.1: absent floodVaporH adopts as 0 (canonical-absent)");
+  check(rz.serializeDesign() == json, "v5.1: no-key save is byte-idempotent through a reload");
+
+  // Malformed / negative values adopt as 0 (parse-side gate mirrors the web loader).
+  nlohmann::json bad = nlohmann::json::parse(jv);
+  bad["plate"]["floodVaporH"] = "warm";
+  AppState rb;
+  rb.plate.floodVaporH = 75.0;
+  check(rb.loadDesign(bad.dump()).ok && rb.plate.floodVaporH == 0.0,
+        "v5.1: malformed floodVaporH adopts as 0");
+  bad["plate"]["floodVaporH"] = -12.0;
+  AppState rn;
+  rn.plate.floodVaporH = 75.0;
+  check(rn.loadDesign(bad.dump()).ok && rn.plate.floodVaporH == 0.0,
+        "v5.1: negative floodVaporH adopts as 0");
 }
 
 // ---- E4/P1.3: mesh-import derivation (importPlateMesh / setMeshImport) ---------------------

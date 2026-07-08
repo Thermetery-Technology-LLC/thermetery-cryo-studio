@@ -103,6 +103,11 @@ export interface PlateLabState {
   channels: PlateChannelsUI;
   /** floodedPool liquid level as a FRACTION of the solid z-extent, 0..1 (design v5). */
   floodLevel: number;
+  /**
+   * floodedPool vapor-side Robin h above the level, W/(m²·K); 0 = adiabatic (design v5
+   * amendment, E4/P2). Serialized iff > 0 — the canonical form of 0 is an ABSENT key.
+   */
+  floodVaporH: number;
   /** Mesh-import transform params (design v5) — see MeshImportSettings. */
   meshImport: MeshImportSettings;
   /** Post-unit-scale, PRE-transform import (the derivation re-runs from this when
@@ -440,6 +445,7 @@ const PLATE_FILE_KEYS = [
   'TcoolantManual',
   'wettedMode',
   'floodLevel', // v5 (E4)
+  'floodVaporH', // v5 amendment (E4/P2) — canonical-absent at 0
   'voxelSize',
   'load',
 ] as const;
@@ -570,6 +576,7 @@ const defaultPlate: PlateLabState = {
   mesh: null,
   channels: defaultChannelsUI,
   floodLevel: 0.5,
+  floodVaporH: 0,
   meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
   rawImport: null,
   bodies: null,
@@ -833,6 +840,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           Tcoolant: s.effectiveTcoolant(),
           wettedMode: p.wettedMode,
           floodLevel: p.floodLevel, // consumed by floodedPool only (guarded until E4/P2)
+          floodVaporH: p.floodVaporH, // floodedPool only; 0 = adiabatic vapor space
           load: p.load,
           channels: s.effectiveChannelSpec() ?? undefined,
         },
@@ -951,6 +959,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
           TcoolantManual: s.plate.TcoolantManual,
           wettedMode: s.plate.wettedMode,
           floodLevel: s.plate.floodLevel, // v5 (E4) — floodedPool liquid level fraction
+          // v5 amendment (E4/P2) — vapor-space h; canonical form of 0 is ABSENT (keeps
+          // every pre-P2 v5 fixture byte-identical; JSON.stringify elides undefined).
+          floodVaporH: s.plate.floodVaporH > 0 ? s.plate.floodVaporH : undefined,
           voxelSize: s.plate.voxelSize,
           load: s.plate.load,
           meshName: s.plate.meshName, // mesh geometry itself is not serialized in v1
@@ -1022,6 +1033,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
       ) {
         delete platePatch.floodLevel;
       }
+      // v5 amendment (E4/P2): floodVaporH — UNLIKE floodLevel, always set: valid (finite,
+      // ≥ 0) value adopted, absent/invalid ⇒ 0. Absence is the CANONICAL serialized form of
+      // 0 (adiabatic vapor space), not a pre-schema file; keep-session would silently
+      // override an adiabatic design with stale session state (native adoption mirrors).
+      platePatch.floodVaporH =
+        typeof platePatch.floodVaporH === 'number' &&
+        Number.isFinite(platePatch.floodVaporH) &&
+        platePatch.floodVaporH >= 0
+          ? platePatch.floodVaporH
+          : 0;
       const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
       // ambient (v2.1+): finite plausible values or keep the current setting
       const ambIn =

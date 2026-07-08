@@ -422,6 +422,17 @@ export interface PlateMaterial {
  */
 export type WettedMode = 'internalChannels' | 'allExceptBase' | 'floodedPool';
 
+/**
+ * floodedPool pool conditions (E4/P2). Runtime-only — never a design-file section; the
+ * store assembles it from the same source keys the channels UI persists.
+ */
+export interface FloodedPoolSpec {
+  /** CoolProp fluid name of the pool refrigerant. */
+  refrigerant: string;
+  /** Pool (evaporating) pressure, Pa. Tsat/pr/properties all derive from this. */
+  pressure: number;
+}
+
 export interface PlateSimInput {
   mesh: TriangleMesh;
   /** Voxel edge length, m (uniform). */
@@ -437,6 +448,18 @@ export interface PlateSimInput {
    * Ignored by the other modes; solver consumption lands in E4/P2.
    */
   floodLevel?: number;
+  /**
+   * floodedPool only (design v5 amendment, E4/P2): vapor-side Robin h applied at Tsat to
+   * wetted-set faces ABOVE the liquid level, W/(m²·K). 0 (and absent) = adiabatic — those
+   * faces get no Robin entry. Canonical serialized form of 0 is ABSENT.
+   */
+  floodVaporH?: number;
+  /**
+   * floodedPool only (E4/P2): pool fluid + pressure the Cooper closure evaluates at.
+   * RUNTIME-ONLY — assembled by the store from the channels source keys (fromCycle loop[0]
+   * Pe, or manual refrigerant+pressure); never serialized into the design file.
+   */
+  flooded?: FloodedPoolSpec;
   load: LoadMap;
   /** Optional convection on non-wetted, non-loaded exterior faces. Omit → adiabatic. */
   hAmbient?: number; // W/(m²·K)

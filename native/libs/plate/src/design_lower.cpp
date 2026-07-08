@@ -64,6 +64,9 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   // same value_or idiom as the scalars above, so beginRunPlate ≡ lowerDesign field-for-field
   // (the plate_e2e_ui --check-input-vs-lower clause). Solve guarded until P2.
   input.floodLevel = plate.floodLevel.value_or(0.5);
+  // v5 amendment (E4/P2): absent ⇒ 0.0 (canonical-absent — adiabatic vapor space), the SAME
+  // rule as AppState adoption, so --check-input-vs-lower stays field-for-field.
+  input.floodVaporH = plate.floodVaporH.value_or(0.0);
   input.voxelSize = plate.voxelSize.value_or(kDefaultVoxelSize);
   input.load = plate.load.value_or(LoadMap{});
 

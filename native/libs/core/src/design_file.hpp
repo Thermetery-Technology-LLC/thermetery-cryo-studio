@@ -67,9 +67,9 @@ class DesignFile {
   const std::string& app() const { return app_; }
 
   /// The plate section keys the native app models (material/hCoolant/TcoolantMode/
-  /// TcoolantManual/wettedMode/floodLevel/voxelSize/load/meshName), if a plate object was
-  /// present. meshImport (v5) is app-layer state — the app patches/reads it via the
-  /// document; design_lower never consumes it (geometry is not persisted).
+  /// TcoolantManual/wettedMode/floodLevel/floodVaporH/voxelSize/load/meshName), if a plate
+  /// object was present. meshImport (v5) is app-layer state — the app patches/reads it via
+  /// the document; design_lower never consumes it (geometry is not persisted).
   struct PlateView {
     bool present{false};
     std::optional<PlateMaterial> material;
@@ -78,6 +78,10 @@ class DesignFile {
     std::optional<double> tcoolantManual;
     std::optional<WettedMode> wettedMode;
     std::optional<double> floodLevel;  ///< v5 (E4): floodedPool level fraction, 0..1.
+    /// v5 amendment (E4/P2): vapor-space h above the level, W/(m²·K). Canonical-absent at
+    /// 0 — absent/non-finite/negative parses to nullopt and ADOPTS AS 0.0 (unlike
+    /// floodLevel's keep-session rule: absence here IS a v5 value, not a pre-schema file).
+    std::optional<double> floodVaporH;
     std::optional<double> voxelSize;
     std::optional<LoadMap> load;
     std::optional<std::string> meshName;

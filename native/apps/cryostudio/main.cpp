@@ -639,6 +639,12 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
   j["wettedMode"] = std::string(cryo::toString(in.wettedMode));
   j["floodLevel"] =  // v5 (E4/P1); both UI and lower paths set it (web-default fallback 0.5)
       in.floodLevel.has_value() ? nlohmann::json(*in.floodLevel) : nlohmann::json(nullptr);
+  j["floodVaporH"] =  // v5 amendment (E4/P2); both paths set it (canonical-absent ⇒ 0.0)
+      in.floodVaporH.has_value() ? nlohmann::json(*in.floodVaporH) : nlohmann::json(nullptr);
+  j["flooded"] =  // E4/P2 runtime pool spec; no ADL adapter — inline (mirrors channels' role)
+      in.flooded.has_value() ? nlohmann::json{{"refrigerant", in.flooded->refrigerant},
+                                              {"pressure", in.flooded->pressure}}
+                             : nlohmann::json(nullptr);
   j["load"] = in.load;  // ADL LoadMap
   j["hAmbient"] = in.hAmbient.has_value() ? nlohmann::json(*in.hAmbient) : nlohmann::json(nullptr);
   j["Tambient"] = in.Tambient.has_value() ? nlohmann::json(*in.Tambient) : nlohmann::json(nullptr);
