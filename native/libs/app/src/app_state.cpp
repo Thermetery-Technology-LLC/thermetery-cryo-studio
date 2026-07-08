@@ -657,7 +657,30 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
       }
     } else if (cycleResult && cycleResult->ok && !cycleResult->loops.empty()) {
       const LoopResult& loop = cycleResult->loops[0];
-      in.flooded = FloodedPoolSpec{loop.refrigerant, loop.Pe, std::nullopt};
+      FloodedPoolSpec spec{loop.refrigerant, loop.Pe, std::nullopt};
+      // E4/P3 M2: level-from-charge inverse — fromCycle ONLY (a manual pool source never
+      // attaches it; there is no cycle inventory to subtract). Present iff the FIRST
+      // compressor node (graph order) carries a commanded charge (grams, > 0) AND the solved
+      // loop carries the M10 charge inventory:
+      //   commandedKg         = node grams / 1000
+      //   externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator
+      //   mdotTotal           = loop massFlow (feeds the Zivi characteristic quality)
+      std::optional<double> chargeG;
+      for (const PartNode& n : nodes) {
+        if (kindOf(n.data) == PartKind::Compressor) {
+          chargeG = std::get<CompressorData>(n.data).refrigerantCharge;
+          break;
+        }
+      }
+      if (chargeG.has_value() && *chargeG > 0 && loop.charge.has_value()) {
+        double externalKg = 0;
+        for (const ChargeItem& item : loop.charge->items) {
+          if (item.segment != ChargeSegment::Evaporator) externalKg += item.mass;
+        }
+        spec.chargeInverse =
+            FloodedChargeInverse{*chargeG / 1000.0, externalKg, loop.massFlow};
+      }
+      in.flooded = std::move(spec);
     }
   }
   return in;

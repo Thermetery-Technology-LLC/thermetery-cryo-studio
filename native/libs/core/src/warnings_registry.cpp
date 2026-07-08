@@ -95,6 +95,12 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"FLOODED_SOURCE_MISSING", {kCrit}, "plate/flooded/warnings.ts"},       // warnings.ts:96
       {"FLOODED_CHF_MARGIN", {kWarn, kCrit}, "plate/flooded/warnings.ts"},    // warnings.ts:106 (>=0.7 warn / >=1.0 crit)
       {"COOPER_RANGE", {kInfo}, "plate/flooded/warnings.ts"},                 // warnings.ts:122
+
+      // ---- E4/P3 M2 level-from-charge: plate/flooded/warnings.ts ----
+      {"FLOODED_CHARGE_INSUFFICIENT", {kCrit}, "plate/flooded/warnings.ts"},  // warnings.ts:128
+      {"FLOODED_OVERCHARGED", {kWarn}, "plate/flooded/warnings.ts"},          // warnings.ts:142
+      {"FLOODED_VOLUME_MISMATCH", {kInfo}, "plate/flooded/warnings.ts"},      // warnings.ts:158 (factory-only pin)
+      {"FLOODED_LEVEL_NOT_CONVERGED", {kWarn}, "plate/flooded/warnings.ts"},  // warnings.ts:172
   };
   return kRegistry;
 }

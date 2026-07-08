@@ -300,6 +300,10 @@ cryo::PlateSimResult simulatePlate(
     cryo::PlateSimResult result =
         finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, appliedPower,
                        droppedPower, wettedArea, faceArea, warnings, outcome.Tsat);
+    // E4/P3 M2: level-from-charge readouts — present IFF the input carried
+    // flooded.chargeInverse (mirrors the result.channels presence rule; the M1
+    // user-set-level path never sets outcome.charge, keeping P2 results byte-identical).
+    if (outcome.charge.has_value()) result.flooded = outcome.charge;
     progress(100, "done");
     return result;
   }

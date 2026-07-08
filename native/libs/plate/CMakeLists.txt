@@ -45,6 +45,8 @@ add_library(cryo_plate STATIC
   src/channels/couple.cpp
   # E4/P2 flooded pool-boiling closure (src/engine/plate/flooded/{robin,index,warnings}.ts)
   src/flooded.cpp
+  # E4/P3 M2 level-from-charge inverse (src/engine/plate/flooded/level.ts)
+  src/level.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)
@@ -84,7 +86,7 @@ if(CRYO_BUILD_TESTS)
       stl voxelize label geodesic
       satTable correlations wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
-      robin flooded flooded_golden)
+      robin flooded flooded_golden level)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

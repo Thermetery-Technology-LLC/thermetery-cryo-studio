@@ -1574,6 +1574,153 @@ void beginRunPlateFloodedAssembly() {
   }
 }
 
+// ---- beginRunPlate chargeInverse assembly (E4/P3 M2) ------------------------------------------
+// Truth table for the level-from-charge inverse attach on the flooded fromCycle branch:
+// present IFF the FIRST compressor node carries refrigerantCharge (grams, > 0) AND
+// cycleResult loops[0] carries the M10 charge inventory. Then commandedKg = grams/1000,
+// externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator, mdotTotal = loop
+// massFlow. A manual pool source NEVER attaches it.
+void beginRunPlateChargeInverseAssembly() {
+  const auto withMesh = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+  };
+  const auto compressorNode = [](std::optional<double> chargeG) -> PartNode {
+    return PartNode{"compressor-1", Vec2{0, 0},
+                    CompressorData{"R290", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, chargeG}};
+  };
+  const auto chargeItem = [](ChargeSegment segment, double massKg) -> ChargeItem {
+    ChargeItem item;
+    item.segment = segment;
+    item.volume = 1e-5;
+    item.meanDensity = massKg / 1e-5;
+    item.mass = massKg;
+    return item;
+  };
+  // Solved single-loop cycle with the M10 charge inventory: evaporator 0.032 kg + external
+  // items summing 0.085 kg (suction 0.010 + condenser 0.055 + liquid 0.020).
+  const auto solvedCycle = [&](bool withCharge) -> std::shared_ptr<SystemResult> {
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R290";
+    loop.Pe = 2.8e5;
+    loop.massFlow = 0.0042;
+    if (withCharge) {
+      LoopResult::Charge charge;
+      charge.items.push_back(chargeItem(ChargeSegment::SuctionLine, 0.010));
+      charge.items.push_back(chargeItem(ChargeSegment::Condenser, 0.055));
+      charge.items.push_back(chargeItem(ChargeSegment::Evaporator, 0.032));
+      charge.items.push_back(chargeItem(ChargeSegment::LiquidLine, 0.020));
+      charge.total = 0.117;
+      loop.charge = charge;
+    }
+    res->loops.push_back(loop);
+    return res;
+  };
+
+  // fromCycle + compressor charge + cycle inventory ⇒ attached with the correct sums.
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(250.0)}, {});  // setGraph resets cycleResult — set it after.
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "chargeInverse: pool spec assembled");
+    check(in && in->flooded && in->flooded->chargeInverse.has_value(),
+          "chargeInverse: attached (fromCycle + charge + inventory)");
+    if (in && in->flooded && in->flooded->chargeInverse) {
+      const FloodedChargeInverse& ci = *in->flooded->chargeInverse;
+      check(ci.commandedKg == 0.25, "chargeInverse: commandedKg = grams/1000",
+            std::to_string(ci.commandedKg));
+      check(std::abs(ci.externalInventoryKg - 0.085) < 1e-15,
+            "chargeInverse: externalInventoryKg = Σ non-evaporator item mass",
+            std::to_string(ci.externalInventoryKg));
+      check(ci.mdotTotal == 0.0042, "chargeInverse: mdotTotal = loop massFlow",
+            std::to_string(ci.mdotTotal));
+    }
+  }
+  // manual source ⇒ NEVER attached, even with a charged compressor and a solved cycle.
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(250.0)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "chargeInverse manual: pool spec assembled");
+    check(in && in->flooded && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse manual: never attached on the manual source");
+  }
+  // no commanded charge on the compressor ⇒ absent (pool spec still assembled).
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(std::nullopt)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: no node charge ⇒ absent");
+  }
+  // non-positive node charge (native edit) ⇒ absent (the > 0 gate).
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(0.0)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: zero node charge ⇒ absent");
+  }
+  // charge on the node but no cycle charge inventory ⇒ absent.
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(250.0)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(false);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: no loop charge inventory ⇒ absent");
+  }
+  // FIRST-compressor rule: an uncharged first compressor wins over a charged second one.
+  {
+    AppState s;
+    withMesh(s);
+    PartNode second{"compressor-2", Vec2{1, 0},
+                    CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, 250.0}};
+    s.setGraph({compressorNode(std::nullopt), second}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: FIRST compressor (uncharged) wins over a charged later one");
+  }
+  // no compressor at all ⇒ absent (the pool spec itself still resolves fromCycle).
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: no compressor node ⇒ absent");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -1588,6 +1735,7 @@ void run() {
   runCyclePhases();
   runPlatePhases();
   beginRunPlateFloodedAssembly();
+  beginRunPlateChargeInverseAssembly();
   loadDesignFixtures(designsDir);
   ambientPlausibility();
   loadDesignRejects();

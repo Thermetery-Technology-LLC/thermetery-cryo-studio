@@ -23,6 +23,18 @@
 // wall-temperature field at the SUBMERGED wetted faces only, with the EXACT Cooper closure
 // evaluated at the LAGGED wall field (lagged wall-flux Picard, ω = 0.4; see flooded.cpp).
 //
+// E4/P3 M2 — level-from-charge inverse (input.flooded->chargeInverse present): the P2 solve
+// becomes the inner stage of a quasi-static outer loop
+//   level_i → P2 flooded solve at level_i → Q_liq (pool duty) → x_char → Zivi α →
+//   re-solve the level equation (level.hpp) → level_{i+1}
+// capped at FLOODED_CHARGE_MAX_OUTER = 6, converged when |Δlevel| < 0.005; on cap the best
+// iterate (smallest Δlevel) is reported with FLOODED_LEVEL_NOT_CONVERGED. The bootstrap α
+// uses Q_liq = total applied load. input.floodLevel is IGNORED on this path (the inverse owns
+// the level), and the outcome carries a FloodedChargeResult the caller surfaces as
+// PlateSimResult.flooded — ONLY on the chargeInverse path, keeping the M1 result byte-stable.
+// Warnings from intermediate P2 solves are discarded; the accepted iterate's solve
+// contributes its warnings exactly once.
+//
 // warnings.ts half — SimWarning factories. Message strings are PINNED byte-copies of the web
 // (parity compares warning sets verbatim): toFixed/toExponential formatting mirrors JS.
 //
@@ -88,6 +100,9 @@ std::vector<cryo::conduction::RobinFace> buildFloodedRobin(const FloodedRobinArg
 /// Outer-evaluation cap (bootstrap counts as evaluation 1). Mirrors FLOODED_MAX_OUTER.
 inline constexpr int FLOODED_MAX_OUTER = 12;
 
+/// E4/P3 M2: quasi-static level-from-charge outer-iteration cap (mirrors the web export).
+inline constexpr int FLOODED_CHARGE_MAX_OUTER = 6;
+
 struct FloodedArgs {
   /// PlateSimInput with `flooded` present (caller-checked).
   cryo::PlateSimInput input;
@@ -119,6 +134,11 @@ struct FloodedOutcome {
   /// Pool saturation temperature (fluid reference for Rjc), K. Valid iff ok.
   double Tsat{0};
   std::vector<cryo::SimWarning> warnings;
+  /// E4/P3 M2 level-from-charge readouts. Present IFF the input carried
+  /// flooded->chargeInverse AND the inverse reached a usable iterate; the caller copies it
+  /// onto PlateSimResult.flooded (never set on the M1 user-set-level path — the P2
+  /// byte-stability rule).
+  std::optional<cryo::FloodedChargeResult> charge;
   /// Set iff !ok — there is no solution to post-process (the caller returns an error result;
   /// floodedPool NEVER falls back to another wetted mode).
   std::string error;
@@ -155,5 +175,20 @@ cryo::SimWarning floodedChfMargin(double ratio);
 /// Pool state outside the Cooper (1984) fitted envelope (pr in [0.001, 0.9], M in [2, 200]
 /// g/mol) — the pool-boiling h is extrapolated. Emitted once per solve.
 cryo::SimWarning cooperRange();
+/// E4/P3 M2: the evaporator's share of the commanded charge cannot even cover the vapor fill
+/// (commandedKg − externalInventoryKg − V_total·ρ_g ≤ 0). Level pins to 0; the solve
+/// CONTINUES — the P2 degenerate paths take over.
+cryo::SimWarning floodedChargeInsufficient();
+/// E4/P3 M2: even a full liquid column (L = 1) cannot hold the evaporator's share of the
+/// commanded charge. Level pins to 1; the surplus liquid is NOT modeled.
+cryo::SimWarning floodedOvercharged();
+/// E4/P3 M2: the bbox-minus-solid z-profile volume disagrees with the cycle-side
+/// volumes.evaporator by more than 25%. FACTORY-ONLY pin (web parity): PlateSimInput /
+/// FloodedPoolSpec carry no cycle-side evaporator volume to compare against, so the runtime
+/// NEVER emits this (compute-and-warn deferred until the input grows such a field).
+cryo::SimWarning floodedVolumeMismatch();
+/// E4/P3 M2: the quasi-static outer loop (level → P2 flooded solve → duty → void → level)
+/// hit its iteration cap. The reported level is the best iterate (smallest Δlevel).
+cryo::SimWarning floodedLevelNotConverged(int iterations, double deltaLevel);
 
 }  // namespace cryo::plate

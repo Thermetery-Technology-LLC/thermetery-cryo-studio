@@ -377,6 +377,281 @@ void floodedLoweringIgnoresChannels() {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// E4/P3 M2 — level-from-charge inverse (flooded.chargeInverse); transliteration of the
+// flooded.test.ts 'level-from-charge inverse via runPlateSim' describe.
+// ---------------------------------------------------------------------------------------------
+
+/// Composite "finned" geometry with real free volume in its bounding box: a 20×20×2 mm base
+/// plate plus an 8×8×8 mm pillar. At voxelSize 1 mm the grid is 20×20×10; layers k = 0..1 are
+/// fully solid (zero free volume) and layers k = 2..9 hold (400 − 64)·1e-9 = 3.36e-7 m³ each
+/// ⇒ V_total = 2.688e-6 m³. With ρf = 1200 / ρg = 10 the interior-level target window is
+/// roughly (2.7e-5, 1.4e-3) kg depending on the swell.
+cryo::TriangleMesh makeFinMesh() {
+  const cryo::TriangleMesh base = cp::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.002});
+  const cryo::TriangleMesh pillar = cp::makeBoxMesh({0.006, 0.006, 0.002}, {0.014, 0.014, 0.01});
+  cryo::TriangleMesh mesh;
+  mesh.positions.reserve(base.positions.size() + pillar.positions.size());
+  mesh.positions.insert(mesh.positions.end(), base.positions.begin(), base.positions.end());
+  mesh.positions.insert(mesh.positions.end(), pillar.positions.begin(), pillar.positions.end());
+  return mesh;
+}
+
+/// External inventory used by every charge case, kg.
+constexpr double EXTERNAL_KG = 1e-3;
+
+/// chargeInverse input on the finned geometry. floodVaporH 0 keeps the pool duty equal to the
+/// applied load (no vapor-space leak), and floodLevel is set to a decoy value the inverse
+/// must IGNORE.
+PlateSimInput chargeInput(double commandedKg, double power) {
+  PlateSimInput in = boxInput();
+  in.mesh = makeFinMesh();
+  in.floodLevel = 0.2;
+  in.floodVaporH = 0;
+  in.load.sources.clear();
+  in.load.sources.push_back({0.005, 0.005, 0.01, 0.01, power, std::nullopt});
+  in.flooded = cryo::FloodedPoolSpec{
+      "TESTFLUID", POOL_P, cryo::FloodedChargeInverse{commandedKg, EXTERNAL_KG, 0.005}};
+  return in;
+}
+
+int countCode(const PlateSimResult& r, const std::string& code) {
+  int hits = 0;
+  for (const SimWarning& w : r.warnings)
+    if (w.code == code) hits++;
+  return hits;
+}
+
+void chargeInverseCases() {
+  // result.flooded is ABSENT on the M1 user-set-level path (P2 byte-stability rule).
+  {
+    const PlateSimResult result = cp::simulatePlate(boxInput(), syntheticTable());
+    check(result.ok, "charge M1: run ok", result.error.value_or(""));
+    check(!result.flooded.has_value(), "charge M1: result.flooded absent");
+  }
+
+  // interior charge lands a level in (0, 1) with converged readouts and exact charge closure.
+  {
+    // Target ≈ 5.5e-4 kg ⇒ level ≈ 0.5 at the ~0.56 swell of a 100 W pool.
+    const double commanded = EXTERNAL_KG + 5.5e-4;
+    const PlateSimResult result = cp::simulatePlate(chargeInput(commanded, 100), syntheticTable());
+
+    check(result.ok, "charge interior: ok", result.error.value_or(""));
+    check(!result.error.has_value(), "charge interior: no error");
+    check(result.flooded.has_value(), "charge interior: result.flooded present");
+    if (!result.flooded.has_value()) return;
+    const cryo::FloodedChargeResult& fl = *result.flooded;
+    check(fl.converged, "charge interior: converged");
+    check(!hasCode(result, "FLOODED_LEVEL_NOT_CONVERGED"), "charge interior: no cap warning");
+    check(!hasCode(result, "FLOODED_CHARGE_INSUFFICIENT"), "charge interior: no insufficient");
+    check(!hasCode(result, "FLOODED_OVERCHARGED"), "charge interior: no overcharged");
+
+    check(fl.levelFraction > 0.35, "charge interior: level > 0.35",
+          std::to_string(fl.levelFraction));
+    check(fl.levelFraction < 0.65, "charge interior: level < 0.65",
+          std::to_string(fl.levelFraction));
+    check(fl.outerIterations >= 1, "charge interior: iterations >= 1");
+    check(fl.outerIterations <= 6, "charge interior: iterations <= 6");
+    check(fl.swellFraction > 0.3, "charge interior: swell > 0.3",
+          std::to_string(fl.swellFraction));
+    check(fl.swellFraction < 0.8, "charge interior: swell < 0.8",
+          std::to_string(fl.swellFraction));
+
+    // Charge balance closes exactly at the reported level (bisection resolution).
+    check(std::abs(fl.liquidMassKg + fl.vaporMassKg - (commanded - EXTERNAL_KG)) < 1e-8,
+          "charge interior: charge balance closes",
+          std::to_string(fl.liquidMassKg + fl.vaporMassKg));
+    check(fl.liquidMassKg > 0, "charge interior: liquid mass > 0");
+    check(fl.vaporMassKg > 0, "charge interior: vapor mass > 0");
+
+    // levelHeightM reference: kminSolid·dx + level·(solid z-extent); kminSolid = 0 here, so
+    // it is levelFraction × 10 mm.
+    check(std::abs(fl.levelHeightM - fl.levelFraction * 0.01) < 0.5e-12,
+          "charge interior: levelHeightM = level × 10 mm", std::to_string(fl.levelHeightM));
+    check(fl.chfRatio >= 0, "charge interior: chfRatio >= 0");
+    check(std::isfinite(fl.chfRatio), "charge interior: chfRatio finite");
+
+    // Physics sanity: the plate still runs above Tsat and closes the balance.
+    check(result.Tmax > TSAT, "charge interior: Tmax above Tsat");
+    check(result.energyBalance.relError < 0.05, "charge interior: energy balance < 5%",
+          std::to_string(result.energyBalance.relError));
+  }
+
+  // IGNORES input.floodLevel when chargeInverse is present (the inverse owns the level).
+  {
+    const double commanded = EXTERNAL_KG + 5.5e-4;
+    PlateSimInput inA = chargeInput(commanded, 100);
+    inA.floodLevel = 0.05;
+    PlateSimInput inB = chargeInput(commanded, 100);
+    inB.floodLevel = 0.95;
+    const PlateSimResult a = cp::simulatePlate(inA, syntheticTable());
+    const PlateSimResult b = cp::simulatePlate(inB, syntheticTable());
+    check(a.ok, "charge decoy: a ok", a.error.value_or(""));
+    check(b.ok, "charge decoy: b ok", b.error.value_or(""));
+    check(a.flooded.has_value() && b.flooded.has_value(), "charge decoy: readouts present");
+    if (a.flooded && b.flooded) {
+      check(b.flooded->levelFraction == a.flooded->levelFraction,
+            "charge decoy: identical level regardless of floodLevel");
+    }
+    const bool tmaxSame = std::memcmp(&a.Tmax, &b.Tmax, sizeof(double)) == 0;
+    check(tmaxSame, "charge decoy: identical Tmax");
+    // And an out-of-range decoy level must NOT produce the clamp warning.
+    PlateSimInput inC = chargeInput(commanded, 100);
+    inC.floodLevel = 7;
+    const PlateSimResult c = cp::simulatePlate(inC, syntheticTable());
+    check(!hasCode(c, "FLOOD_LEVEL_CLAMPED"), "charge decoy: no clamp warning at level 7");
+    check(c.flooded.has_value() && a.flooded.has_value() &&
+              c.flooded->levelFraction == a.flooded->levelFraction,
+          "charge decoy: out-of-range decoy still ignored");
+  }
+
+  // MONOTONICITY: commandedKg up ⇒ levelFraction up (3 charges, fixed load).
+  {
+    const double targets[] = {2e-4, 5.5e-4, 1e-3};
+    double levels[3];
+    for (int i = 0; i < 3; ++i) {
+      const PlateSimResult r =
+          cp::simulatePlate(chargeInput(EXTERNAL_KG + targets[i], 100), syntheticTable());
+      check(r.ok, "charge monotone: run ok", r.error.value_or(""));
+      check(r.flooded.has_value(), "charge monotone: readouts present");
+      check(!hasCode(r, "FLOODED_OVERCHARGED"), "charge monotone: no overcharged");
+      check(!hasCode(r, "FLOODED_CHARGE_INSUFFICIENT"), "charge monotone: no insufficient");
+      levels[i] = r.flooded.has_value() ? r.flooded->levelFraction : -1;
+    }
+    check(levels[0] > 0, "charge monotone: first level > 0");
+    check(levels[1] > levels[0], "charge monotone: level rises with charge (1)");
+    check(levels[2] > levels[1], "charge monotone: level rises with charge (2)");
+    check(levels[2] < 1, "charge monotone: last level < 1");
+  }
+
+  // MONOTONICITY: applied load up ⇒ levelFraction up at fixed charge (Zivi swell). More duty
+  // → higher x_char → more void → lower ρ_mix → the same liquid mass needs a taller column.
+  // Verified sign of THIS implementation.
+  {
+    const double commanded = EXTERNAL_KG + 5.5e-4;
+    const double loads[] = {60, 150, 250};
+    double levels[3];
+    double swells[3];
+    for (int i = 0; i < 3; ++i) {
+      const PlateSimResult r =
+          cp::simulatePlate(chargeInput(commanded, loads[i]), syntheticTable());
+      check(r.ok, "duty monotone: run ok", r.error.value_or(""));
+      check(r.flooded.has_value(), "duty monotone: readouts present");
+      check(!hasCode(r, "FLOODED_OVERCHARGED"), "duty monotone: no overcharged");
+      levels[i] = r.flooded.has_value() ? r.flooded->levelFraction : -1;
+      swells[i] = r.flooded.has_value() ? r.flooded->swellFraction : -1;
+    }
+    check(levels[1] > levels[0], "duty monotone: level rises with load (1)");
+    check(levels[2] > levels[1], "duty monotone: level rises with load (2)");
+    // The driver is the swell itself — it must rise with the load too.
+    check(swells[1] > swells[0], "duty monotone: swell rises with load (1)");
+    check(swells[2] > swells[1], "duty monotone: swell rises with load (2)");
+  }
+
+  // insufficient charge + vapor-space h: level 0, pinned critical warning, vapor-only solve.
+  {
+    // external (1e-3) exceeds commanded (5e-4) ⇒ no liquid left for the pool.
+    PlateSimInput in = chargeInput(5e-4, 100);
+    in.floodVaporH = 40;
+    const PlateSimResult result = cp::simulatePlate(in, syntheticTable());
+    check(result.ok, "charge insufficient: ok", result.error.value_or(""));
+    check(countCode(result, "FLOODED_CHARGE_INSUFFICIENT") == 1,
+          "charge insufficient: warning exactly once");
+    const SimWarning* w = findCode(result, "FLOODED_CHARGE_INSUFFICIENT");
+    if (w) {
+      check(w->severity == WarningSeverity::Critical, "charge insufficient: severity critical");
+      check(w->message ==
+                "commanded charge leaves no liquid in the evaporator (external inventory "
+                "exceeds the commanded total) — flood level 0",
+            "charge insufficient: message byte-matches the web", w->message);
+    }
+    // The P2 degenerate path took over (vapor-only conduction solve).
+    check(hasCode(result, "FLOODED_NO_SUBMERGED"), "charge insufficient: vapor-only solve");
+    check(result.flooded.has_value(), "charge insufficient: readouts present");
+    if (result.flooded) {
+      const cryo::FloodedChargeResult& fl = *result.flooded;
+      check(fl.levelFraction == 0, "charge insufficient: level 0");
+      check(fl.converged, "charge insufficient: converged");
+      check(fl.liquidMassKg == 0, "charge insufficient: liquid 0");
+      check(fl.vaporMassKg > 0, "charge insufficient: vapor > 0");
+      check(fl.swellFraction == 0, "charge insufficient: swell 0");
+      check(fl.chfRatio == 0, "charge insufficient: chfRatio 0");
+    }
+  }
+
+  // insufficient charge + adiabatic vapor space: pinned warning then the P2 no-wetted failure.
+  {
+    const PlateSimResult result = cp::simulatePlate(chargeInput(5e-4, 100), syntheticTable());
+    check(!result.ok, "charge insufficient adiabatic: ok is false");
+    check(hasCode(result, "FLOODED_CHARGE_INSUFFICIENT"),
+          "charge insufficient adiabatic: insufficient warning");
+    check(hasCode(result, "FLOODED_NO_WETTED"),
+          "charge insufficient adiabatic: no-wetted failure");
+    check(result.error ==
+              std::optional<std::string>(
+                  "flood level leaves no submerged faces and the vapor space is adiabatic "
+                  "(floodVaporH = 0) — nothing to solve"),
+          "charge insufficient adiabatic: error is the no-wetted message",
+          result.error.value_or(""));
+    // No usable iterate ⇒ no charge readouts on the error result.
+    check(!result.flooded.has_value(), "charge insufficient adiabatic: no readouts");
+  }
+
+  // overcharged: level pins to 1 with the pinned warning and a full liquid column.
+  {
+    const PlateSimResult result = cp::simulatePlate(chargeInput(0.05, 100), syntheticTable());
+    check(result.ok, "charge overcharged: ok", result.error.value_or(""));
+    check(countCode(result, "FLOODED_OVERCHARGED") == 1,
+          "charge overcharged: warning exactly once");
+    const SimWarning* w = findCode(result, "FLOODED_OVERCHARGED");
+    if (w) {
+      check(w->severity == WarningSeverity::Warning, "charge overcharged: severity warning");
+      check(w->message ==
+                "commanded charge exceeds the evaporator free volume — flood level 1 (liquid "
+                "backing up the suction line is not modeled)",
+            "charge overcharged: message byte-matches the web", w->message);
+    }
+    check(result.flooded.has_value(), "charge overcharged: readouts present");
+    if (result.flooded) {
+      const cryo::FloodedChargeResult& fl = *result.flooded;
+      check(fl.levelFraction == 1, "charge overcharged: level 1");
+      check(fl.converged, "charge overcharged: converged");
+      check(fl.vaporMassKg == 0, "charge overcharged: vapor 0");
+      check(fl.liquidMassKg > 0, "charge overcharged: liquid > 0");
+      check(std::abs(fl.levelHeightM - 0.01) < 0.5e-12,
+            "charge overcharged: levelHeightM = 10 mm", std::to_string(fl.levelHeightM));
+    }
+  }
+
+  // is deterministic: two identical chargeInverse runs give identical readouts and fields.
+  {
+    const double commanded = EXTERNAL_KG + 5.5e-4;
+    const PlateSimResult a = cp::simulatePlate(chargeInput(commanded, 100), syntheticTable());
+    const PlateSimResult b = cp::simulatePlate(chargeInput(commanded, 100), syntheticTable());
+    check(a.ok, "charge determinism: run ok", a.error.value_or(""));
+    check(a.flooded.has_value() && b.flooded.has_value(),
+          "charge determinism: readouts present");
+    if (a.flooded && b.flooded) {
+      const cryo::FloodedChargeResult& fa = *a.flooded;
+      const cryo::FloodedChargeResult& fb = *b.flooded;
+      const bool same = fa.levelFraction == fb.levelFraction &&
+                        fa.levelHeightM == fb.levelHeightM &&
+                        fa.swellFraction == fb.swellFraction &&
+                        fa.liquidMassKg == fb.liquidMassKg &&
+                        fa.vaporMassKg == fb.vaporMassKg && fa.chfRatio == fb.chfRatio &&
+                        fa.outerIterations == fb.outerIterations &&
+                        fa.converged == fb.converged;
+      check(same, "charge determinism: identical readouts");
+    }
+    const bool tmaxSame = std::memcmp(&a.Tmax, &b.Tmax, sizeof(double)) == 0;
+    check(tmaxSame, "charge determinism: Tmax byte-identical");
+    const bool fieldSame =
+        a.T.size() == b.T.size() &&
+        (a.T.empty() || std::memcmp(a.T.data(), b.T.data(), a.T.size() * sizeof(float)) == 0);
+    check(fieldSame, "charge determinism: T field byte-identical");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -384,5 +659,6 @@ int main() {
   boxCases();
   formatterParity();
   floodedLoweringIgnoresChannels();
+  chargeInverseCases();
   return exitCode();
 }
