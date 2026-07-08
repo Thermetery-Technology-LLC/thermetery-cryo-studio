@@ -161,8 +161,12 @@ describe('loadPresets', () => {
   });
 });
 
-describe('floodedPool guard (E4/P1 — solver lands in P2)', () => {
-  it('rejects a floodedPool solve explicitly, never falling back to another mode', () => {
+describe('floodedPool dispatch (E4/P2 — the E4/P1 guard is gone)', () => {
+  it('an unresolved pool source yields FLOODED_SOURCE_MISSING, not the old wholesale rejection', () => {
+    // Same input the old FLOODED_POOL_UNAVAILABLE guard test used: floodedPool
+    // with no `flooded` spec and no satTable. The solver branch now dispatches
+    // and fails on the FIRST flooded guard (missing pool source) — it still
+    // never falls back to another wetted mode.
     const input: PlateSimInput = {
       mesh: generateSamplePlate(),
       voxelSize: 1e-3,
@@ -175,9 +179,14 @@ describe('floodedPool guard (E4/P1 — solver lands in P2)', () => {
     };
     const result = runPlateSim(input, () => {});
     expect(result.ok).toBe(false);
-    expect(result.error).toBe('floodedPool wetted mode is not solvable yet (E4/P2)');
     expect(
-      result.warnings.some((w) => w.code === 'FLOODED_POOL_UNAVAILABLE' && w.severity === 'critical'),
+      result.warnings.some((w) => w.code === 'FLOODED_SOURCE_MISSING' && w.severity === 'critical'),
     ).toBe(true);
+    expect(result.error).toBe(
+      'floodedPool pool source unresolved — set manual refrigerant + pressure or solve the cycle first',
+    );
+    expect(result.warnings.some((w) => w.code === 'FLOODED_POOL_UNAVAILABLE')).toBe(false);
+    // The guard now fires post-voxelization, so the grid is present in the result.
+    expect(result.grid.nx).toBeGreaterThan(0);
   });
 });
