@@ -848,9 +848,17 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
   // ---- Coolant HTC h ----
   mutedText("Coolant HTC h");
-  if (auto v = plateNumberField("Coolant HTC h", plate.hCoolant, 0, 10.0, 200000.0,
-                                "W/(m²·K)")) {
-    plate.hCoolant = *v;
+  {
+    const bool coolantHDisabled = plate.wettedMode == WettedMode::FloodedPool;
+    if (coolantHDisabled) ImGui::BeginDisabled();
+    if (auto v = plateNumberField("Coolant HTC h", plate.hCoolant, 0, 10.0, 200000.0,
+                                  "W/(m²·K)")) {
+      plate.hCoolant = *v;
+    }
+    if (coolantHDisabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("unused in flooded pool — the pool boils at Tsat of the pool pressure");
+    }
+    if (coolantHDisabled) ImGui::EndDisabled();
   }
   hintText("two-phase evap: 2000–15000");
 
@@ -901,8 +909,12 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     mutedText("Wetted surfaces");
     ImGui::PushID("wetted");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    const char* preview =
-        plate.wettedMode == WettedMode::InternalChannels ? "Internal channels" : "All except base";
+    const char* preview = "Internal channels";
+    switch (plate.wettedMode) {
+      case WettedMode::InternalChannels: preview = "Internal channels"; break;
+      case WettedMode::AllExceptBase: preview = "All except base"; break;
+      case WettedMode::FloodedPool: preview = "Flooded pool"; break;
+    }
     if (ImGui::BeginCombo("##c", preview)) {
       if (ImGui::Selectable("Internal channels", plate.wettedMode == WettedMode::InternalChannels)) {
         plate.wettedMode = WettedMode::InternalChannels;
@@ -910,13 +922,43 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       if (ImGui::Selectable("All except base", plate.wettedMode == WettedMode::AllExceptBase)) {
         plate.wettedMode = WettedMode::AllExceptBase;
       }
+      if (ImGui::Selectable("Flooded pool", plate.wettedMode == WettedMode::FloodedPool)) {
+        plate.wettedMode = WettedMode::FloodedPool;
+      }
       ImGui::EndCombo();
     }
     ImGui::PopID();
-    hintText(plate.wettedMode == WettedMode::InternalChannels
-                 ? "Sealed internal voids (not connected to the outside) act as coolant channels."
-                 : "Every exterior face except the bottom is wetted — plate flooded in a sealed "
-                   "housing.");
+    switch (plate.wettedMode) {
+      case WettedMode::InternalChannels:
+        hintText("Sealed internal voids (not connected to the outside) act as coolant channels.");
+        break;
+      case WettedMode::AllExceptBase:
+        hintText("Every exterior face except the bottom is wetted — plate flooded in a sealed "
+                 "housing.");
+        break;
+      case WettedMode::FloodedPool:
+        hintText("Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor "
+                 "space above.");
+        break;
+    }
+
+    if (plate.wettedMode == WettedMode::FloodedPool) {
+      mutedText("Liquid level");
+      if (auto v = plateNumberField("Liquid level", plate.floodLevel * 100.0, 0, 0.0, 100.0,
+                                    "%")) {
+        plate.floodLevel = *v / 100.0;
+      }
+
+      mutedText("Vapor-space h");
+      if (auto v = plateNumberField("Vapor-space h", plate.floodVaporH, 0, 0.0, std::nullopt,
+                                    "W/(m²·K)")) {
+        plate.floodVaporH = *v;
+      }
+      hintText("0 = adiabatic vapor space");
+
+      hintText("Pool refrigerant + pressure come from the Channels source fields (manual or "
+               "from cycle).");
+    }
   }
 
   // ---- Voxel size ----
