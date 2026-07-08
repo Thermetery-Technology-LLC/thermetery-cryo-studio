@@ -277,6 +277,17 @@ function sanitizeNode(raw: unknown, index: number): { node: PartNode } | { error
       clean[key] = rv;
     }
   }
+  // E4/P3: commanded charge — OPTIONAL key outside defaultPartData's key set (canonical
+  // form of "no charge" is ABSENT, so pre-P3 fixtures stay byte-identical). Adopt iff a
+  // finite positive number; anything else (junk, 0, negative) is dropped.
+  if (
+    kind === 'compressor' &&
+    typeof d.refrigerantCharge === 'number' &&
+    Number.isFinite(d.refrigerantCharge) &&
+    d.refrigerantCharge > 0
+  ) {
+    clean.refrigerantCharge = d.refrigerantCharge;
+  }
   const pos = n.position as { x?: unknown; y?: unknown } | null;
   const x = typeof pos?.x === 'number' && Number.isFinite(pos.x) ? pos.x : 0;
   const y = typeof pos?.y === 'number' && Number.isFinite(pos.y) ? pos.y : 0;

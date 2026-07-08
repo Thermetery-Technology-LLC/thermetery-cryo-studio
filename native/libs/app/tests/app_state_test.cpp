@@ -672,7 +672,7 @@ void effectiveChannelSpecBranches() {
   {
     AppState s;
     PartNode c{"compressor-1", Vec2{0, 0},
-               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1}};
+               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, std::nullopt}};
     s.setGraph({c}, {});
     s.plate.channels.enabled = true;
     s.plate.channels.source = ChannelsSource::Manual;
@@ -1070,6 +1070,62 @@ void v5SchemaRoundTrips() {
         "v5.1: negative floodVaporH adopts as 0");
 }
 
+// E4/P3 M2: commanded compressor charge — canonical-absent node key. Valid (> 0) values
+// adopt + round-trip byte-idempotently; junk/0/negative stay unadopted and the patch ERASES
+// the doc key on save (web sanitizeNode-drops-on-open parity); a native clear erases too.
+void commandedChargeRoundTrips() {
+  const auto designJson = [](const char* chargeField) {
+    return std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [{
+      "id": "compressor-1", "position": {"x": 0, "y": 0},
+      "data": {"kind": "compressor", "refrigerant": "R290", "displacement": 1e-05,
+        "speed": 50, "etaVolumetric": 0.9, "etaVolSlope": 0, "etaIsentropic": 0.7,
+        "heatLossFraction": 0)json") +
+           chargeField + R"json(}}], "edges": []})json";
+  };
+  {
+    AppState s;
+    AppState::LoadResult lr = s.loadDesign(designJson(R"(, "refrigerantCharge": 250)"));
+    check(lr.ok, "charge: design with charge loads", lr.error);
+    const auto& d = std::get<CompressorData>(s.nodes[0].data);
+    check(d.refrigerantCharge.has_value() && *d.refrigerantCharge == 250.0,
+          "charge: 250 g adopted onto the node");
+    const std::string saved = s.serializeDesign();
+    check(saved.find("\"refrigerantCharge\": 250") != std::string::npos,
+          "charge: serialized back", saved);
+    AppState re;
+    check(re.loadDesign(saved).ok && re.serializeDesign() == saved,
+          "charge: serialize is byte-idempotent through a reload");
+  }
+  {
+    AppState s;
+    check(s.loadDesign(designJson(R"(, "refrigerantCharge": "heavy")")).ok,
+          "charge: junk value still loads");
+    check(!std::get<CompressorData>(s.nodes[0].data).refrigerantCharge.has_value(),
+          "charge: junk not adopted");
+    check(s.serializeDesign().find("refrigerantCharge") == std::string::npos,
+          "charge: junk key erased on save (web drop-on-open parity)");
+    AppState z;
+    check(z.loadDesign(designJson(R"(, "refrigerantCharge": -50)")).ok &&
+              !std::get<CompressorData>(z.nodes[0].data).refrigerantCharge.has_value(),
+          "charge: negative not adopted");
+  }
+  {
+    AppState s;
+    check(s.loadDesign(designJson(R"(, "refrigerantCharge": 250)")).ok, "charge: reload");
+    std::get<CompressorData>(s.nodes[0].data).refrigerantCharge = std::nullopt;  // native clear
+    check(s.serializeDesign().find("refrigerantCharge") == std::string::npos,
+          "charge: native clear erases the doc key");
+  }
+  {
+    AppState s;
+    check(s.loadDesign(designJson("")).ok, "charge: absent key loads");
+    check(!std::get<CompressorData>(s.nodes[0].data).refrigerantCharge.has_value(),
+          "charge: absent stays absent");
+    check(s.serializeDesign().find("refrigerantCharge") == std::string::npos,
+          "charge: absent key not invented on save");
+  }
+}
+
 // ---- E4/P1.3: mesh-import derivation (importPlateMesh / setMeshImport) ---------------------
 // Transliterates the P1.2 store test list (src/store/appStore.test.ts contract, see
 // P1.2-web-ui.md) against a hand-rolled two-body fixture: body 0 = box [0,1]x[0,2]x[0,3] (12
@@ -1451,7 +1507,7 @@ void beginRunPlateFloodedAssembly() {
     AppState s;
     withMesh(s);
     PartNode c{"compressor-1", Vec2{0, 0},
-               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1}};
+               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, std::nullopt}};
     s.setGraph({c}, {});
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::Manual;
@@ -1537,6 +1593,7 @@ void run() {
   loadDesignRejects();
   serializeNewDesignRoundTrips();
   v5SchemaRoundTrips();
+  commandedChargeRoundTrips();
   meshImportDerivation();
 }
 

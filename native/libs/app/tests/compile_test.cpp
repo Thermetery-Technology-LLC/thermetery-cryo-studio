@@ -677,10 +677,36 @@ void test_two_different_hxs() {
 
 }  // namespace
 
+// E4/P3 M2: commanded charge rides the spec in kg iff the node's grams value is > 0
+// (compile.test.ts 'commanded charge' describe, transliterated).
+void test_commanded_charge() {
+  {
+    Graph g = singleStageFixture();
+    std::get<CompressorData>(g.nodes[0].data).refrigerantCharge = 250.0;
+    CompileOutput out = compileGraph(g.nodes, g.edges);
+    check(out.errors.empty(), "charge: compiles clean");
+    check(out.spec.has_value() && out.spec->loops[0].refrigerantCharge.has_value() &&
+              *out.spec->loops[0].refrigerantCharge == 0.25,
+          "charge: 250 g compiles to 0.25 kg on the loop");
+  }
+  {
+    Graph g = singleStageFixture();  // absent
+    CompileOutput out = compileGraph(g.nodes, g.edges);
+    check(out.spec.has_value() && !out.spec->loops[0].refrigerantCharge.has_value(),
+          "charge: absent node key ⇒ absent spec key");
+    Graph gz = singleStageFixture();
+    std::get<CompressorData>(gz.nodes[0].data).refrigerantCharge = 0.0;
+    CompileOutput oz = compileGraph(gz.nodes, gz.edges);
+    check(oz.spec.has_value() && !oz.spec->loops[0].refrigerantCharge.has_value(),
+          "charge: zero node value ⇒ absent spec key");
+  }
+}
+
 int main() {
   try {
     // valid single stage
     test_singleStage_basic();
+    test_commanded_charge();
     test_evaporator_and_captube();
     test_orphan_warning();
     // valid cascade

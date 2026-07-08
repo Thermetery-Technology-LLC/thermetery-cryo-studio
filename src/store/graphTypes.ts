@@ -25,6 +25,14 @@ export interface CompressorData extends Record<string, unknown> {
   etaVolSlope: number;
   etaIsentropic: number;
   heatLossFraction: number;
+  /**
+   * Commanded system charge, GRAMS (UI unit; compile converts to kg) — E4/P3 M2. Present
+   * iff > 0; absent = no commanded charge (the flooded level stays M1 user-set). NOT in
+   * defaultPartData — the canonical form of "no charge" is an ABSENT key, so every
+   * pre-P3 fixture (and every non-flooded design) stays byte-identical. sanitizeNode
+   * adopts it explicitly (finite > 0, else dropped).
+   */
+  refrigerantCharge?: number;
 }
 
 export interface CondenserData extends Record<string, unknown> {

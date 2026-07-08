@@ -68,6 +68,12 @@ PartData reifyData(PartKind kind, const ojson& data) {
       overlayNum(data, "etaVolSlope", d.etaVolSlope);
       overlayNum(data, "etaIsentropic", d.etaIsentropic);
       overlayNum(data, "heatLossFraction", d.heatLossFraction);
+      // E4/P3 commanded charge (grams): canonical-absent — adopt iff finite > 0 (web
+      // sanitizeNode mirror; junk/0/negative stays nullopt).
+      if (data.contains("refrigerantCharge") && data["refrigerantCharge"].is_number()) {
+        const double g = data["refrigerantCharge"].get<double>();
+        if (std::isfinite(g) && g > 0) d.refrigerantCharge = g;
+      }
       break;
     }
     case PartKind::Condenser: {
@@ -215,6 +221,8 @@ ojson buildNodeObject(const PartNode& n) {
           data["etaVolSlope"] = d.etaVolSlope;
           data["etaIsentropic"] = d.etaIsentropic;
           data["heatLossFraction"] = d.heatLossFraction;
+          // E4/P3 commanded charge: emitted iff set (canonical-absent).
+          if (d.refrigerantCharge.has_value()) data["refrigerantCharge"] = *d.refrigerantCharge;
         } else if constexpr (std::is_same_v<T, CondenserData>) {
           data["UA"] = d.UA;
           data["mediumInletT"] = d.mediumInletT;
@@ -267,6 +275,15 @@ void patchNodeObject(ojson& node, const PartNode& n) {
           writeNumIfChanged(data, "etaVolSlope", d.etaVolSlope);
           writeNumIfChanged(data, "etaIsentropic", d.etaIsentropic);
           writeNumIfChanged(data, "heatLossFraction", d.heatLossFraction);
+          // E4/P3 commanded charge: set ⇒ write-if-changed; cleared/unadopted ⇒ ERASE the
+          // doc key (web parity: sanitizeNode drops junk/0/negative on open and serialize
+          // omits it, so the key vanishes through a web open→save too; a stale doc value
+          // must not survive a native clear).
+          if (d.refrigerantCharge.has_value()) {
+            writeNumIfChanged(data, "refrigerantCharge", *d.refrigerantCharge);
+          } else if (data.contains("refrigerantCharge")) {
+            data.erase("refrigerantCharge");
+          }
         } else if constexpr (std::is_same_v<T, CondenserData>) {
           writeNumIfChanged(data, "UA", d.UA);
           writeNumIfChanged(data, "mediumInletT", d.mediumInletT);

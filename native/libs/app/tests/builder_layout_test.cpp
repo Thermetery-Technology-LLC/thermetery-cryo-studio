@@ -91,7 +91,7 @@ void nodeVisualStrings() {
   // empty refrigerant -> em dash chip.
   {
     PartNode n = makeNode("compressor-2", PartKind::Compressor, {});
-    n.data = CompressorData{"", 12e-6, 48.0, 0.88, 0.02, 0.65, 0.1};
+    n.data = CompressorData{"", 12e-6, 48.0, 0.88, 0.02, 0.65, 0.1, std::nullopt};
     NodeVisual v = nodeVisual(n);
     check(v.chip.has_value() && *v.chip == "\xE2\x80\x94", "compressor empty refrigerant -> em dash");
   }

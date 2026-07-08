@@ -656,10 +656,19 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
       in.floodLevel.has_value() ? nlohmann::json(*in.floodLevel) : nlohmann::json(nullptr);
   j["floodVaporH"] =  // v5 amendment (E4/P2); both paths set it (canonical-absent ⇒ 0.0)
       in.floodVaporH.has_value() ? nlohmann::json(*in.floodVaporH) : nlohmann::json(nullptr);
-  j["flooded"] =  // E4/P2 runtime pool spec; no ADL adapter — inline (mirrors channels' role)
-      in.flooded.has_value() ? nlohmann::json{{"refrigerant", in.flooded->refrigerant},
-                                              {"pressure", in.flooded->pressure}}
-                             : nlohmann::json(nullptr);
+  if (in.flooded.has_value()) {  // E4/P2 runtime pool spec; no ADL adapter — inline
+    nlohmann::json fl{{"refrigerant", in.flooded->refrigerant},
+                      {"pressure", in.flooded->pressure}};
+    if (in.flooded->chargeInverse.has_value()) {  // E4/P3 M2
+      const cryo::FloodedChargeInverse& ci = *in.flooded->chargeInverse;
+      fl["chargeInverse"] = {{"commandedKg", ci.commandedKg},
+                             {"externalInventoryKg", ci.externalInventoryKg},
+                             {"mdotTotal", ci.mdotTotal}};
+    }
+    j["flooded"] = std::move(fl);
+  } else {
+    j["flooded"] = nlohmann::json(nullptr);
+  }
   j["load"] = in.load;  // ADL LoadMap
   j["hAmbient"] = in.hAmbient.has_value() ? nlohmann::json(*in.hAmbient) : nlohmann::json(nullptr);
   j["Tambient"] = in.Tambient.has_value() ? nlohmann::json(*in.Tambient) : nlohmann::json(nullptr);
@@ -692,6 +701,13 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
   j["error"] = r.error.has_value() ? nlohmann::json(*r.error) : nlohmann::json(nullptr);
   j["channels"] =
       r.channels.has_value() ? nlohmann::json(*r.channels) : nlohmann::json(nullptr);  // ADL
+  if (r.flooded.has_value()) {  // E4/P3 M2 — key present IFF chargeInverse ran (web-parity
+    const cryo::FloodedChargeResult& f = *r.flooded;  // elision: absent stays absent)
+    j["flooded"] = {{"levelFraction", f.levelFraction},   {"levelHeightM", f.levelHeightM},
+                    {"swellFraction", f.swellFraction},   {"liquidMassKg", f.liquidMassKg},
+                    {"vaporMassKg", f.vaporMassKg},       {"chfRatio", f.chfRatio},
+                    {"outerIterations", f.outerIterations}, {"converged", f.converged}};
+  }
   return j;
 }
 

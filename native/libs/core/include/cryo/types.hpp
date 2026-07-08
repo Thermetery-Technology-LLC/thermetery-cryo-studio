@@ -327,6 +327,9 @@ struct LoopSpec {
   std::optional<double> cascadeSubcooling;    ///< K, low stage only. Absent ⇒ 2.
   std::optional<LoopLines> lines;             ///< Absent ⇒ v1 behavior exactly.
   std::optional<ComponentVolumes> volumes;
+  /// Commanded system charge, kg (E4/P3 M2; compiled from the compressor node's grams).
+  /// The cycle solver never reads it; present iff the node key was > 0 (web compile mirror).
+  std::optional<double> refrigerantCharge;
   /// E1: evaporator-internal ΔP, Pa (PlateLab "Apply to loop"). Added as a constant term to
   /// the suction-line ΔP in pass 2 of the fixed two-pass update; P1 floors at
   /// SUCTION_P1_FLOOR·Pe. Absent or 0 ⇒ v1/v2 behavior exactly.
@@ -487,12 +490,35 @@ struct ChannelFlowSpec {
   std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12; clamped to [2, 30].
 };
 
+/// Level-from-charge inverse inputs (E4/P3 M2). Present iff the compressor carries a
+/// commanded charge AND the cycle result supplies the external inventory; absent ⇒ M1
+/// user-set level. Runtime-only (mirror of the web FloodedPoolSpec.chargeInverse).
+struct FloodedChargeInverse {
+  double commandedKg{0};          ///< Commanded total system charge, kg.
+  double externalInventoryKg{0};  ///< Σ ChargeItem.mass over segments ≠ 'evaporator', kg.
+  double mdotTotal{0};            ///< Loop mass flow, kg/s (Zivi characteristic quality).
+};
+
+/// Level-from-charge solve readouts (E4/P3 M2) — the pinned result contract for the
+/// quasi-static duty↔void↔level↔h outer loop (mirror of the web FloodedChargeResult).
+struct FloodedChargeResult {
+  double levelFraction{0};   ///< Solved liquid level, fraction of the solid z-extent 0..1.
+  double levelHeightM{0};    ///< The same level as a height above the solid z-min, m.
+  double swellFraction{0};   ///< Void (swell) fraction of the liquid column, 0..1.
+  double liquidMassKg{0};    ///< Liquid inventory below the level, kg.
+  double vaporMassKg{0};     ///< Vapor-space inventory above the level, kg.
+  double chfRatio{0};        ///< Peak pool flux / Zuber CHF at the converged state.
+  int outerIterations{0};    ///< Outer quasi-static iterations consumed (cap 6).
+  bool converged{true};      ///< False ⇒ FLOODED_LEVEL_NOT_CONVERGED, best iterate.
+};
+
 /// floodedPool pool conditions (E4/P2). RUNTIME-ONLY — never a design-file section; the
 /// app/lowering layers assemble it from the channels source keys (mirror of the web
 /// FloodedPoolSpec in src/engine/types.ts).
 struct FloodedPoolSpec {
   std::string refrigerant;  ///< CoolProp fluid name of the pool refrigerant.
   double pressure{0};       ///< Pool (evaporating) pressure, Pa.
+  std::optional<FloodedChargeInverse> chargeInverse;  ///< E4/P3 M2; absent ⇒ M1.
 };
 
 struct PlateSimInput {
@@ -594,6 +620,10 @@ struct PlateSimResult {
   std::vector<SimWarning> warnings;
   std::optional<std::string> error;
   std::optional<PlateChannelsResult> channels;  ///< Present iff input carried channels.
+  /// Flooded level-from-charge readouts (E4/P3 M2). Present IFF the input carried
+  /// flooded.chargeInverse (the M1 user-set-level solve emits nothing here — the
+  /// channels-result presence rule keeps the P2 golden byte-stable).
+  std::optional<FloodedChargeResult> flooded;
   std::optional<ResultProvenance> provenance;   ///< E1+ paths only.
 };
 

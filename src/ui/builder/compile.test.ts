@@ -462,3 +462,24 @@ describe('compileGraph — broken graphs', () => {
     expect(errors.some((e) => /different cascade HXs/i.test(e))).toBe(true);
   });
 });
+
+describe('commanded charge (E4/P3 M2)', () => {
+  it('compiles the compressor refrigerantCharge (grams) onto the loop in kg, iff > 0', () => {
+    const { nodes, edges } = singleStageFixture();
+    (nodes[0].data as Record<string, unknown>).refrigerantCharge = 250;
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    expect(spec!.loops[0].refrigerantCharge).toBe(0.25);
+  });
+
+  it('absent or non-positive node charge leaves the spec key absent', () => {
+    const base = singleStageFixture();
+    const r1 = compileGraph(base.nodes, base.edges);
+    expect('refrigerantCharge' in r1.spec!.loops[0]).toBe(false);
+
+    const zero = singleStageFixture();
+    (zero.nodes[0].data as Record<string, unknown>).refrigerantCharge = 0;
+    const r2 = compileGraph(zero.nodes, zero.edges);
+    expect('refrigerantCharge' in r2.spec!.loops[0]).toBe(false);
+  });
+});

@@ -426,6 +426,7 @@ void to_json(json& j, const LoopSpec& v) {
   writeOpt(j, "cascadeSubcooling", v.cascadeSubcooling);
   writeOpt(j, "lines", v.lines);
   writeOpt(j, "volumes", v.volumes);
+  writeOpt(j, "refrigerantCharge", v.refrigerantCharge);  // E4/P3 M2, kg
   writeOpt(j, "evapDP", v.evapDP);
 }
 void from_json(const json& j, LoopSpec& v) {
@@ -439,6 +440,7 @@ void from_json(const json& j, LoopSpec& v) {
   readOpt(j, "cascadeSubcooling", v.cascadeSubcooling);
   readOpt(j, "lines", v.lines);
   readOpt(j, "volumes", v.volumes);
+  readOpt(j, "refrigerantCharge", v.refrigerantCharge);  // E4/P3 M2, kg
   readOpt(j, "evapDP", v.evapDP);
 }
 

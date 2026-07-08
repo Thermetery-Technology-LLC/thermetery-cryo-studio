@@ -79,7 +79,7 @@ PlateSimInput boxInput() {
   in.wettedMode = cryo::WettedMode::FloodedPool;
   in.floodLevel = 0.5;
   in.floodVaporH = 40;
-  in.flooded = cryo::FloodedPoolSpec{"TESTFLUID", POOL_P};
+  in.flooded = cryo::FloodedPoolSpec{"TESTFLUID", POOL_P, std::nullopt};
   in.load.sources.push_back({0.005, 0.005, 0.01, 0.01, 100, std::nullopt});
   return in;
 }

@@ -28,6 +28,7 @@ std::vector<PartNode> r290ChillerNodes() {
               0.02,
               0.65,
               0.1,
+              std::nullopt,  // refrigerantCharge (E4/P3): absent = no commanded charge
           },
       },
       PartNode{
@@ -90,6 +91,7 @@ std::vector<PartNode> cascadeNodes() {
               0.02,
               0.65,
               0.1,
+              std::nullopt,  // refrigerantCharge (E4/P3): absent = no commanded charge
           },
       },
       PartNode{
@@ -141,6 +143,7 @@ std::vector<PartNode> cascadeNodes() {
               0.02,
               0.6,
               0.1,
+              std::nullopt,  // refrigerantCharge (E4/P3): absent = no commanded charge
           },
       },
   };

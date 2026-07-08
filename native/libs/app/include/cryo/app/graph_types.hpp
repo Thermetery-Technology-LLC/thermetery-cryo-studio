@@ -82,6 +82,12 @@ struct CompressorData {
   double etaVolSlope{0};
   double etaIsentropic{0};
   double heatLossFraction{0};
+  /// Commanded system charge, GRAMS (UI unit; compile converts to kg) — E4/P3 M2. Present
+  /// iff > 0; absent = no commanded charge (M1 manual flooded level). Canonical-absent:
+  /// graph_io adopts iff finite > 0, emits iff has_value, and ERASES the doc key when a
+  /// native edit clears it — every pre-P3 fixture stays byte-identical (web sanitizeNode
+  /// mirror; the key is deliberately NOT in defaultPartData on either side).
+  std::optional<double> refrigerantCharge;
 };
 
 enum class CondenserMedium : uint8_t { Air, Water };

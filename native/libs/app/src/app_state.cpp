@@ -653,11 +653,11 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
       // isfinite mirrors the web Number.isFinite gate (parity: +inf must NOT resolve a spec).
       if (refrigerant.has_value() && !refrigerant->empty() &&
           std::isfinite(ui.inletPressureManual) && ui.inletPressureManual > 0) {
-        in.flooded = FloodedPoolSpec{*refrigerant, ui.inletPressureManual};
+        in.flooded = FloodedPoolSpec{*refrigerant, ui.inletPressureManual, std::nullopt};
       }
     } else if (cycleResult && cycleResult->ok && !cycleResult->loops.empty()) {
       const LoopResult& loop = cycleResult->loops[0];
-      in.flooded = FloodedPoolSpec{loop.refrigerant, loop.Pe};
+      in.flooded = FloodedPoolSpec{loop.refrigerant, loop.Pe, std::nullopt};
     }
   }
   return in;

@@ -278,6 +278,13 @@ export interface LoopSpec {
   /** Component internal volumes for charge inventory (v2). */
   volumes?: ComponentVolumes;
   /**
+   * Commanded system charge, kg (E4/P3 M2) — compiled from the compressor node's
+   * refrigerantCharge (grams, UI). The CYCLE solver never reads it (computeCharge stays
+   * forward/output-only); it rides the spec so the flooded level-from-charge inverse and
+   * the bench harness see a self-contained system. Present iff the node key was > 0.
+   */
+  refrigerantCharge?: number;
+  /**
    * Evaporator-internal pressure drop, Pa (E1: plate-computed channel ΔP,
    * written by the PlateLab "Apply to loop" action). Added as a constant term
    * to the suction-line ΔP inside pass 2 of the existing fixed two-pass
@@ -431,6 +438,20 @@ export interface FloodedPoolSpec {
   refrigerant: string;
   /** Pool (evaporating) pressure, Pa. Tsat/pr/properties all derive from this. */
   pressure: number;
+  /**
+   * Level-from-charge inverse inputs (E4/P3 M2). Present iff the compressor carries a
+   * commanded charge AND the cycle result supplies the external inventory — assembled by
+   * the store; absent ⇒ M1 user-set level (input.floodLevel). Runtime-only.
+   */
+  chargeInverse?: {
+    /** Commanded total system charge, kg. */
+    commandedKg: number;
+    /** Charge held OUTSIDE the evaporator: Σ ChargeItem.mass over segments ≠ 'evaporator'
+     *  from the cycle result's forward inventory, kg. */
+    externalInventoryKg: number;
+    /** Loop mass flow, kg/s — sets the characteristic quality for the Zivi void term. */
+    mdotTotal: number;
+  };
 }
 
 export interface PlateSimInput {
@@ -474,6 +495,29 @@ export interface PlateSimInput {
   channels?: ChannelFlowSpec;
 }
 
+/**
+ * Level-from-charge solve readouts (E4/P3 M2) — the pinned result contract for the
+ * quasi-static duty↔void↔level↔h outer loop.
+ */
+export interface FloodedChargeResult {
+  /** Solved liquid level as a fraction of the solid z-extent, 0..1. */
+  levelFraction: number;
+  /** The same level as a height above the solid z-min, m. */
+  levelHeightM: number;
+  /** Void (swell) fraction of the below-level liquid column at operating flux, 0..1. */
+  swellFraction: number;
+  /** Liquid inventory held below the level, kg. */
+  liquidMassKg: number;
+  /** Vapor-space inventory above the level (within the bbox-minus-solid profile), kg. */
+  vaporMassKg: number;
+  /** Peak pool flux / Zuber CHF at the converged state (the FLOODED_CHF_MARGIN ratio). */
+  chfRatio: number;
+  /** Outer quasi-static iterations consumed (cap 6). */
+  outerIterations: number;
+  /** False ⇒ FLOODED_LEVEL_NOT_CONVERGED was pushed and the level is the best iterate. */
+  converged: boolean;
+}
+
 export interface VoxelGridInfo {
   nx: number;
   ny: number;
@@ -505,6 +549,12 @@ export interface PlateSimResult {
   error?: string;
   /** E1 per-channel results. Present iff the input carried `channels`. */
   channels?: PlateChannelsResult;
+  /**
+   * Flooded level-from-charge readouts (E4/P3 M2). Present IFF the input carried
+   * `flooded.chargeInverse` (the M1 user-set-level solve emits nothing here, keeping the
+   * P2 golden byte-stable — the channels-result presence rule).
+   */
+  flooded?: FloodedChargeResult;
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */
   provenance?: ResultProvenance;
 }

@@ -1216,3 +1216,51 @@ describe('effectiveChannelSpec is null in floodedPool mode (E4/P2)', () => {
 // indirectly: the truth table above pins effectiveFloodedSpec() itself, and
 // runPlate's source line was inspected by hand to confirm it reads that
 // selector the same way it already does for effectiveChannelSpec().
+
+describe('commanded charge on the compressor node (E4/P3 M2)', () => {
+  const designWithCharge = (charge: unknown) =>
+    JSON.stringify({
+      version: 5,
+      app: 'cryo-studio',
+      nodes: [
+        {
+          id: 'compressor-1',
+          position: { x: 0, y: 0 },
+          data: {
+            kind: 'compressor',
+            refrigerant: 'R290',
+            displacement: 1e-5,
+            speed: 50,
+            etaVolumetric: 0.9,
+            etaVolSlope: 0,
+            etaIsentropic: 0.7,
+            heatLossFraction: 0,
+            ...(charge === undefined ? {} : { refrigerantCharge: charge }),
+          },
+        },
+      ],
+      edges: [],
+    });
+
+  it('adopts a finite positive charge and round-trips it (canonical-absent otherwise)', () => {
+    expect(useAppStore.getState().loadDesign(designWithCharge(250)).ok).toBe(true);
+    const node = useAppStore.getState().nodes.find((n) => n.id === 'compressor-1')!;
+    expect((node.data as Record<string, unknown>).refrigerantCharge).toBe(250);
+    const parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      nodes: { data: Record<string, unknown> }[];
+    };
+    expect(parsed.nodes[0].data.refrigerantCharge).toBe(250);
+  });
+
+  it('drops junk, zero, and negative charges on load (key absent through a re-save)', () => {
+    for (const bad of ['heavy', 0, -50, Number.NaN, undefined]) {
+      expect(useAppStore.getState().loadDesign(designWithCharge(bad)).ok).toBe(true);
+      const node = useAppStore.getState().nodes.find((n) => n.id === 'compressor-1')!;
+      expect('refrigerantCharge' in node.data).toBe(false);
+      const parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+        nodes: { data: Record<string, unknown> }[];
+      };
+      expect('refrigerantCharge' in parsed.nodes[0].data).toBe(false);
+    }
+  });
+});

@@ -139,7 +139,7 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
         return out;
       }
       if (ui.inletPressureManual > 0) {
-        input.flooded = FloodedPoolSpec{*ui.refrigerantManual, ui.inletPressureManual};
+        input.flooded = FloodedPoolSpec{*ui.refrigerantManual, ui.inletPressureManual, std::nullopt};
         out.needsSatTable = true;
       }
       // else: pressure non-positive ⇒ effectiveFloodedSpec returns null on the web too; the

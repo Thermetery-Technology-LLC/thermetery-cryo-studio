@@ -326,6 +326,11 @@ void classifyLoop(LoopInfo& info, std::vector<std::string>& fatal) {
   loop.compressor.etaVolSlope = c.etaVolSlope;  // node double → optional<double> (always set)
   loop.compressor.etaIsentropic = c.etaIsentropic;
   loop.compressor.heatLossFraction = c.heatLossFraction;
+  // E4/P3: commanded charge rides the spec in kg (node stores grams); present iff > 0 —
+  // the web compile.ts emit-rule mirror (--check-spec parity).
+  if (c.refrigerantCharge.has_value() && *c.refrigerantCharge > 0) {
+    loop.refrigerantCharge = *c.refrigerantCharge / 1000.0;
+  }
   if (kindOf(exp->node->data) == PartKind::Txv) {
     loop.expansion = ExpansionTxv{std::get<TxvData>(exp->node->data).superheat};
   } else {

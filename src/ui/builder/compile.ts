@@ -458,6 +458,12 @@ function classifyLoop(info: LoopInfo, fatal: string[]): void {
             length: (exp.node.data as CapTubeData).length,
           },
   };
+  // E4/P3: commanded charge rides the spec in kg (the node stores grams); present iff > 0 —
+  // absent ⇒ M1 manual level. The cycle solver never reads it (computeCharge stays
+  // forward-only); native compile.cpp mirrors this emit rule for --check-spec parity.
+  if (typeof c.refrigerantCharge === 'number' && c.refrigerantCharge > 0) {
+    loop.refrigerantCharge = c.refrigerantCharge / 1000;
+  }
 
   let role: LoopRole = 'single';
   let hx: PartNode | undefined;
