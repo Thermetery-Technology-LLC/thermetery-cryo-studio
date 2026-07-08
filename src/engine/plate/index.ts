@@ -29,7 +29,8 @@ import {
   type VoxelGrid,
 } from './voxelize';
 
-export { parseSTL, scaleMesh } from './stl';
+export { loadFaceRotation, parseSTL, rotateMesh90, scaleMesh, splitComponents, translateMesh } from './stl';
+export type { RotAxis } from './stl';
 export { generateSamplePlate } from './sample';
 export { loadPresets } from './presets';
 
