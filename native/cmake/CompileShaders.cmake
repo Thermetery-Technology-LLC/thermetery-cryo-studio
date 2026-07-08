@@ -39,10 +39,15 @@ endif()
 set(CRYO_SHADER_SRC_DIR      "${CMAKE_SOURCE_DIR}/shaders")
 set(CRYO_SHADER_COMMITTED_DIR "${CMAKE_SOURCE_DIR}/shaders/compiled")
 
-# cryo_compile_shader(<name.comp>): registers the recompile+compare for one shader.
-# The committed .spv is always what the app loads; this only guards drift.
+# cryo_compile_shader(<name.comp|.vert|.frag>): registers the recompile+compare for one
+# shader. The committed .spv is always what the app loads; this only guards drift.
+# N8.0: the glslang stage (-S) derives from the source extension — .comp shaders keep the
+# byte-identical command line they always had; graphics stages (workshop_lambert.vert/.frag,
+# lane V1) compile with -S vert / -S frag.
 function(cryo_compile_shader shader_file)
   get_filename_component(_stem "${shader_file}" NAME)      # e.g. smoke.comp
+  get_filename_component(_ext "${shader_file}" LAST_EXT)   # e.g. .comp
+  string(SUBSTRING "${_ext}" 1 -1 _stage)                  # comp | vert | frag
   set(_src       "${CRYO_SHADER_SRC_DIR}/${shader_file}")
   set(_committed "${CRYO_SHADER_COMMITTED_DIR}/${_stem}.spv")
 
@@ -55,7 +60,7 @@ function(cryo_compile_shader shader_file)
     add_custom_command(
       OUTPUT  "${_fresh}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/shaders"
-      COMMAND "${_glslang_exe}" -V --target-env vulkan1.2 -S comp "${_src}" -o "${_fresh}"
+      COMMAND "${_glslang_exe}" -V --target-env vulkan1.2 -S "${_stage}" "${_src}" -o "${_fresh}"
       DEPENDS "${_src}"
       COMMENT "glslang ${shader_file} -> ${_stem}.spv (vulkan1.2)"
       VERBATIM)

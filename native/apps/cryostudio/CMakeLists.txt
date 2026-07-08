@@ -45,6 +45,9 @@ add_executable(cryostudio
   ui/builder/inspector.cpp
   ui/platelab/plate_panels.cpp
   ui/platelab/loadmap_editor.cpp
+  ui/workshop/workshop_view.cpp   # N8 U1b (stub until the lane lands)
+  workshop_renderer.cpp           # N8 V1 (stub until the lane lands)
+  workshop_cli.cpp                # N8 gate infra (stub until the lane lands)
   "${CMAKE_CURRENT_BINARY_DIR}/generated/font_data.cpp")
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
@@ -124,6 +127,28 @@ if(CRYO_BUILD_TESTS)
                        --dump-graph-layout "${CMAKE_CURRENT_BINARY_DIR}/${_lt_file}_layout_out.json"
                        --check-layout "${CMAKE_CURRENT_SOURCE_DIR}/goldens/${_lt_file}-layout.json")
       set_tests_properties("cryostudio::${_lt_name}" PROPERTIES LABELS "app")
+    endif()
+  endforeach()
+
+  # N8 Workshop scene-JSON goldens (native self-goldens, the layout-golden lineage): headless
+  # --dump-workshop per (demo × camera preset), byte-gated against the committed goldens.
+  # EXISTS-guarded so the tree stays green until the goldens land at the N8 gate ([F] one-time
+  # byte audit attributes every emitted value on first commit).
+  foreach(_ws_tuple
+      "workshop_demo1_default;r290-chiller-1kw;demo1;default"
+      "workshop_demo1_top;r290-chiller-1kw;demo1;top"
+      "workshop_demo2_default;cascade-minus45-400w;demo2;default"
+      "workshop_demo2_top;cascade-minus45-400w;demo2;top")
+    list(GET _ws_tuple 0 _ws_name)
+    list(GET _ws_tuple 1 _ws_id)
+    list(GET _ws_tuple 2 _ws_file)
+    list(GET _ws_tuple 3 _ws_cam)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/goldens/${_ws_file}-workshop-${_ws_cam}.json")
+      add_test(NAME "cryostudio::${_ws_name}"
+               COMMAND cryostudio --load-demo ${_ws_id} --ws-camera ${_ws_cam}
+                       --dump-workshop "${CMAKE_CURRENT_BINARY_DIR}/${_ws_file}_workshop_${_ws_cam}_out.json"
+                       --check-workshop "${CMAKE_CURRENT_SOURCE_DIR}/goldens/${_ws_file}-workshop-${_ws_cam}.json")
+      set_tests_properties("cryostudio::${_ws_name}" PROPERTIES LABELS "app")
     endif()
   endforeach()
 

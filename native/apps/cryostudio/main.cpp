@@ -42,7 +42,10 @@
 #include "ui/builder/inspector.hpp"        // N6: drawInspector
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
+#include "ui/workshop/workshop_view.hpp"   // N8: WorkshopViewState + drawWorkshopView
 #include "win32_dialog.hpp"
+#include "workshop_cli.hpp"                // N8: headless workshop modes + --auto-route
+#include "workshop_renderer.hpp"           // N8: V1 offscreen pipeline (stub until V1 lands)
 
 #include <volk.h>
 
@@ -152,6 +155,10 @@ struct Options {
                                // --run-plate (headless gate) AND --plate-demo (windowed review).
   std::string checkPlateMesh;  // --check-plate-mesh WxDxH,tol (mm): assert the session mesh's
                                // bbox extents after all plate staging flags — nonzero on mismatch
+  // N8 Workshop 3D (contract + dispatch model in workshop_cli.hpp; flags compose with
+  // --load-demo/--open like every other headless family, and --auto-route additionally
+  // composes with --run-cycle for the workshop_route_cycle gate):
+  cryostudio::workshop::WorkshopCliOptions ws;
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -216,6 +223,20 @@ Options parseArgs(int argc, char** argv) {
       o.importStl = argv[++i];
     } else if (std::strcmp(argv[i], "--check-plate-mesh") == 0 && i + 1 < argc) {
       o.checkPlateMesh = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-workshop") == 0 && i + 1 < argc) {
+      o.ws.dumpWorkshop = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-workshop") == 0 && i + 1 < argc) {
+      o.ws.checkWorkshop = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-image") == 0 && i + 1 < argc) {
+      o.ws.wsImage = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-camera") == 0 && i + 1 < argc) {
+      o.ws.wsCamera = argv[++i];
+    } else if (std::strcmp(argv[i], "--auto-route") == 0) {
+      o.ws.autoRoute = true;
+    } else if (std::strcmp(argv[i], "--ws-e2e-dump") == 0 && i + 1 < argc) {
+      o.ws.wsE2eDump = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-demo") == 0) {
+      o.ws.wsDemo = true;
     }
   }
   return o;
@@ -414,6 +435,9 @@ struct ShellState {
 
   // N7 Plate Lab parity ------------------------------------------------------------------------
   cryostudio::ui::PlateLabUiState platelab;  // panel + load-map transient UI state
+
+  // N8 Workshop 3D -----------------------------------------------------------------------------
+  cryostudio::ui::WorkshopViewState workshopUi;  // camera + interaction + writeback + renderer
   /// 3D-view z-cutoff in layers (web Viewport3D "Z slice ≤ …"): draw only layers < cutoff3d.
   /// -1 ⇒ full solid (and the value a new result resets to; --dump-3d always renders full).
   int cutoff3d{-1};
@@ -1183,20 +1207,25 @@ void drawPlateLabView(ShellState& st) {
   ImGui::End();
 }
 
-// A minimal placeholder window for a view not yet ported (Builder N6 / Workshop N8).
-// `windowName` is the DockBuilder-registered title; `body` the "lands in Nx" note.
-void drawPlaceholderView(const char* windowName, const char* body) {
-  if (ImGui::Begin(windowName)) {
-    ImGui::TextUnformatted(body);
-  }
-  ImGui::End();
-}
-
 // Results view (N5.3): the shell owns the dockable "Results" window; ui/results_view.cpp owns
 // its content (empty / solver-error / full-dashboard states per the results_view.hpp contract).
 void drawResultsWindow(ShellState& st) {
   if (ImGui::Begin("Results")) {
     cryostudio::ui::drawResultsView(st.app);
+  }
+  ImGui::End();
+}
+
+// Workshop view (N8): the shell owns the dockable "Workshop" window; ui/workshop/
+// workshop_view.cpp owns its content per the workshop_view.hpp contract (U1b). The deps
+// carry the chrome Run handler + the frame clock for the writeback debounce.
+void drawWorkshopWindow(ShellState& st, const cryostudio::ui::ChromeActions& actions) {
+  if (ImGui::Begin("Workshop")) {
+    cryostudio::ui::WorkshopViewDeps deps;
+    deps.onRun = actions.onRun;
+    deps.nowMs = ImGui::GetTime() * 1000.0;
+    deps.solverBusy = st.solver.busy();
+    cryostudio::ui::drawWorkshopView(st.app, st.workshopUi, deps);
   }
   ImGui::End();
 }
@@ -1271,7 +1300,10 @@ ImFont* addEmbeddedUiFont(ImGuiIO& io) {
         "“”Δ≈"
         "\xCC\x84"
         // N7.3 viewport z-cutoff readout: ≤ (U+2264, "Z slice ≤ {mm}" — Viewport3D.tsx:516).
-        "≤");
+        "≤"
+        // N8 workshop gauge labels: ″ (U+2033 DOUBLE PRIME, tubes/gauges "3/8″ ACR"). Its own
+        // literal — never adjacent to a \x escape (the GCC greedy-hex gotcha above).
+        "″");
     rb.BuildRanges(&ranges);
   }
   ImFontConfig fontCfg;
@@ -1327,13 +1359,23 @@ void buildUi(ShellState& st) {
       st.camEl = 33.0;
       if (st.view3d) reuploadSliceFromApp(st);
     }
+    // N8 (CameraRig.tsx mount): re-frame the workshop orbit camera on the switch INTO Workshop
+    // unless "Remember camera view" is set (the shared persistCamera toggle names both views).
+    if (view == cryo::app::AppView::Workshop && !st.persistCamera) {
+      st.workshopUi.camera = cryo::app::workshop::WorkshopCamera{};
+    }
+    // N8 unmount rule (WorkshopView.tsx:73-85): switching AWAY from Workshop flushes (never
+    // drops) pending debounced route writes, then disposes the writeback.
+    if (st.lastView == cryo::app::AppView::Workshop) {
+      cryostudio::ui::workshopViewUnmounted(st.app, st.workshopUi);
+    }
     st.lastView = view;
   }
   drawViewDockspace(view);
   switch (view) {
     case cryo::app::AppView::Platelab: drawPlateLabView(st); break;
     case cryo::app::AppView::Builder:  drawBuilderWindow(st); break;
-    case cryo::app::AppView::Workshop: drawPlaceholderView("Workshop", "Workshop view lands in N8."); break;
+    case cryo::app::AppView::Workshop: drawWorkshopWindow(st, actions); break;
     case cryo::app::AppView::Results:  drawResultsWindow(st); break;
   }
 
@@ -1805,6 +1847,19 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  // ---- N8 headless workshop modes (no window unless --ws-image needs the surfaceless GPU ----
+  // path internally): load demo/design → settle (--auto-route semantics are implied by the
+  // dump contract) → dump/check/image/e2e. Dispatch + exit codes owned by workshop_cli.
+  if (opts.ws.anyHeadless()) {
+    cryo::app::AppState app;
+    std::string loadErr;
+    if (!loadCycleAppState(app, opts.loadDemo, opts.openPath, loadErr)) {
+      std::fprintf(stderr, "workshop: %s\n", loadErr.c_str());
+      return 1;
+    }
+    return cryostudio::workshop::runWorkshopCli(app, opts.ws);
+  }
+
   // ---- headless cycle solve (N5.1, no window): load demo/design → compile → solve sync AND ----
   // async → async==sync byte gate → optional --dump-results-json → optional --check-golden.
   if (opts.runCycle) {
@@ -1814,6 +1869,13 @@ int main(int argc, char** argv) {
     if (!loadCycleAppState(app, opts.loadDemo, opts.openPath, loadErr)) {
       std::fprintf(stderr, "run-cycle: %s\n", loadErr.c_str());
       return 1;
+    }
+    // N8 workshop_route_cycle gate: --auto-route settles the workshop routes and writes the
+    // derived edge.line specs BEFORE compile, so the solved cycle carries router-authored
+    // line drops (native --auto-route --run-cycle vs web expected under CYCLE_NATIVE_GATES).
+    if (opts.ws.autoRoute) {
+      const int rc = cryostudio::workshop::autoRouteAll(app);
+      if (rc != 0) return rc;
     }
     std::optional<cryo::SystemSpec> spec = app.beginRunCycle();
     if (!spec.has_value()) {
@@ -2099,6 +2161,14 @@ int main(int argc, char** argv) {
       app.app.setSelectedNode(opts.selectNode);  // review affordance (Options::selectNode)
       std::printf("load-demo: selected '%s'\n", opts.selectNode.c_str());
     }
+  }
+
+  // --ws-demo (N8 [F] visual-review staging, mirror --demo-run): land on the Workshop view so a
+  // PrintWindow review captures the bench (parts/tints/tube gradients/gizmo/HUD/Inspector)
+  // without desktop input. Composes with --load-demo/--open staging above and --frames.
+  if (opts.ws.wsDemo) {
+    app.app.setView(cryo::app::AppView::Workshop);
+    std::printf("ws-demo: staged the Workshop view\n");
   }
 
   // ---- main loop ---------------------------------------------------------------------------

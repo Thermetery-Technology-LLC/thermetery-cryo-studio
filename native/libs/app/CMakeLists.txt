@@ -33,7 +33,30 @@ foreach(_s
     builder_layout      # N6.1: canvas geometry (node metrics/pins/smoothstep/fitView/hit-test)
     builder_interaction # N6.1: canvas interaction state machine (select/drag/wire/pan/zoom)
     plate_geometry      # N7: src/ui/platelab/geometry.ts port (ported subset — see contract)
-    loadmap)            # N7: LoadMapEditor.tsx non-rendering half (layout/drag/list/preset)
+    loadmap             # N7: LoadMapEditor.tsx non-rendering half (layout/drag/list/preset)
+    # ---- N8 Workshop 3D (EXISTS-guarded skeleton; lanes drop files, never edit this list).
+    # vec_math / tubes/gauges / tubes/tubeParams are header-only (no .cpp entries).
+    workshop_state          # W1: workshopStore.ts port (sanitize/syncToGraph/actions)
+    tubes/curves            # R1: three.js Curve/LineCurve3/CurvePath subset + ArcCurve3
+    tubes/routeMath         # R1: buildRoute (statement-for-statement)
+    tubes/resolveRoute      # R2
+    tubes/routeSync         # R2
+    tubes/writeback         # R2: deriveLineSpec + debounced writeback (M11 seam)
+    tubes/defaultRoute      # R3
+    tubes/deckHeights       # R2
+    tubes/collision         # R3
+    tubes/deleteTube        # R2
+    tubes/portPose          # R2
+    workshop/parts          # V2: PORT_ANCHORS + footprints (data verbatim)
+    workshop/primitives     # V2: PrimitiveSpec tables + three.js-order tessellators
+    workshop/temp_scale     # V2
+    workshop/scene          # U1a: buildSceneList → DisplayList (determinism seam)
+    workshop/camera         # U1a
+    workshop/pick           # U1a
+    workshop/interaction    # U1a: gesture state machine
+    workshop/gizmo_transform # U1a
+    workshop/hud_format     # U1a
+    workshop/workshop_live) # R2: classifyEdges + liveEdgeValues + partTint
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_s}.cpp")
     list(APPEND _app_sources "src/${_s}.cpp")
   endif()
@@ -67,7 +90,13 @@ if(CRYO_BUILD_TESTS)
 
   foreach(_t
       graph_types units demos compile graph_io app_state ph_scale
-      builder_layout builder_interaction plate_geometry loadmap)
+      builder_layout builder_interaction plate_geometry loadmap
+      # ---- N8 Workshop 3D (flat tests/<name>_test.cpp; EXISTS-guarded like the sources).
+      vec_math workshop_state
+      curves routeMath resolveRoute routeSync writeback defaultRoute deckHeights collision
+      deleteTube portPose gauges tubeParams
+      parts primitives temp_scale scene camera pick interaction gizmo_transform hud_format
+      workshop_live)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

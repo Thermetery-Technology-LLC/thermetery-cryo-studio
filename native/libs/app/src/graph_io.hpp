@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/workshop_state.hpp"
 
 namespace cryo {
 class DesignFile;
@@ -67,5 +68,28 @@ void patchGraph(cryo::DesignFile& df, const std::vector<PartNode>& nodes,
 
 /// Patch the ambient block (creating it if absent).
 void patchAmbient(cryo::DesignFile& df, double T, double relHumidity);
+
+// --------------------------------------------------------------------------------------------
+// N8 workshop section (contract in cryo/app/workshop_state.hpp; lane W1 implements in
+// workshop_state.cpp or graph_io.cpp — W1's choice, declared here either way)
+// --------------------------------------------------------------------------------------------
+
+/// Reify + validate the `workshop` section (workshopStore.ts sanitizeWorkshop, rules pinned
+/// in workshop_state.hpp): malformed entries dropped SILENTLY; orphans (ids outside
+/// nodeIds/edgeIds) dropped; unknown gaugeIds drop the route; autoRouted defaults to
+/// waypoints.empty(). A missing/non-object section yields the empty section (v1 files).
+WorkshopFileSection sanitizeWorkshop(const cryo::DesignFile& df,
+                                     const std::vector<PartNode>& nodes,
+                                     const std::vector<PartEdge>& edges);
+
+/// Write the workshop state back with the TWO-STEP GUARD (pinned in workshop_state.hpp):
+/// (a) if sanitizeWorkshop(doc-as-is, current graph) == section → subtree UNTOUCHED (keeps
+/// unvisited designs byte-identical, incl. malformed-junk fixtures — design_roundtrip_test);
+/// (b) else build desired = ojson {"transforms": {...}, "routes": {...}} (records in state
+/// insertion order; transform objects {position, rotationY}; route objects {waypoints,
+/// gaugeId, autoRouted}) and assign iff doc["workshop"] != desired (nlohmann numeric-aware
+/// compare preserves original integer tokens on semantic equality).
+void patchWorkshop(cryo::DesignFile& df, const WorkshopFileSection& section,
+                   const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges);
 
 }  // namespace cryo::app::graph_io

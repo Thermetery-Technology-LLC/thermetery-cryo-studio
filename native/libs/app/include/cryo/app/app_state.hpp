@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/workshop_state.hpp"  // N8: WorkshopState member + section types
 #include "cryo/props.hpp"  // SaturationDome, FluidInfo (types only — no CoolProp linkage)
 #include "cryo/types.hpp"
 
@@ -343,9 +344,19 @@ class AppState {
   };
   ApplyResult applyPlateToLoop();
 
+  // --- workshop 3D (N8; contract in cryo/app/workshop_state.hpp, W1 implements) ---
+  /// The workshop sub-store mirror. loadDesign reifies it via graph_io sanitizeWorkshop;
+  /// serializeDesign writes it back via graph_io::patchWorkshop with the two-step guard
+  /// (state == reify(doc subtree) ⇒ subtree untouched — unvisited designs stay
+  /// byte-identical incl. the malformed-junk roundtrip fixture; else compare-then-write).
+  /// syncToGraph(workshop, nodes, edges) runs only while the Workshop view is mounted (or
+  /// from the pinned workshop CLI modes) — never inside loadDesign.
+  WorkshopState workshop;
+
   // --- persistence ---
-  /// v5 design JSON via the DesignFile backing document: graph/ambient/plate patched in
-  /// place (graph_io), untouched sections byte-preserved. Mirrors serializeDesign key order.
+  /// v5 design JSON via the DesignFile backing document: graph/ambient/plate/workshop
+  /// patched in place (graph_io), untouched sections byte-preserved. Mirrors serializeDesign
+  /// key order.
   std::string serializeDesign() const;
   struct LoadResult {
     bool ok{false};
