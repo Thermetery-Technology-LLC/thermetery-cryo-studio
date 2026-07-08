@@ -10,9 +10,9 @@
 //      capacity still matches the imposed load.
 //   2. non-flooded byte-identity: `flooded` ABSENT and `flooded = false` (the flag is read
 //      ONLY at == true) serialize byte-identically; the flooded solve itself is deterministic.
-//   3. no setpoint warnings: a flooded loop NEVER emits NEGATIVE_SUPERHEAT_LIMIT /
-//      HIGH_SUPERHEAT_LIMIT (the bypassed-superheat gating in singleStage.cpp/cascade.cpp) —
-//      exercised against a cap-tube twin whose NON-flooded solve pins the superheat bound.
+//   3. cap-tube inertness (D-P4-1): the flooded pin applies to fixed-superheat (TXV) loops
+//      only — a flooded cap-tube loop keeps its superheat-float unknown and its honest
+//      warnings, byte-identical to the non-flooded twin (mirrors the singleStage.ts rule).
 //   4. cascade: the flooded flag on the LOW imposedLoad evaporator pins the low-stage suction;
 //      the high stage is untouched (its "evaporator" is the cascade HX).
 // ============================================================================================
@@ -76,7 +76,7 @@ cryo::SystemSpec imposedTxvSpec(double Q) {
 }
 
 // Cap-tube twin: generous bore so the mass-flow balance drives the superheat unknown to a
-// bound on the NON-flooded solve (the setpoint-noise scenario the flooded gating silences).
+// bound — proving the inertness check below covers the non-trivial (warning-emitting) case.
 cryo::SystemSpec imposedCaptubeSpec(double Q, double diameter, double length) {
   cryo::SystemSpec spec = imposedTxvSpec(Q);
   cryo::ExpansionCapTube ct;
@@ -236,12 +236,16 @@ int main() {
     cyctest::check(ja.dump() != jAbsent.dump(), "flooded=true result differs from non-flooded");
   }
 
-  // ==== 3. cap-tube: flooded gating silences the pinned-superheat setpoint noise ============
+  // ==== 3. cap-tube: the flooded flag is INERT (D-P4-1) =====================================
   {
-    // Non-flooded twin first: a generous bore forces the cap-tube mass-flow balance to drive
-    // the superheat unknown into a bound, emitting a *_SUPERHEAT_LIMIT warning. (If CoolProp
-    // or solver evolution ever un-pins this geometry, the twin check below flags it so the
-    // case can be re-tuned — the flooded absence checks stay meaningful regardless.)
+    // The cap-tube superheat unknown is closed by the tube/compressor mass-flow residual;
+    // pinning it to 0 would overdetermine the system (3 residuals, 2 unknowns), and dropping
+    // the residual would silently make the tube geometry inert — so the flooded pin applies
+    // to fixed-superheat (TXV) loops only (singleStage.cpp comment, mirrors singleStage.ts).
+    // Non-flooded twin first: a generous bore drives the superheat unknown into a bound, so
+    // the inertness check covers the warning-emitting case, not a trivially quiet one. (If
+    // CoolProp or solver evolution ever un-pins this geometry, the twin check flags it so
+    // the case can be re-tuned.)
     const cryo::SystemResult base =
         cryo::cycle::solveSystem(imposedCaptubeSpec(600, 3e-3, 0.5), *props);
     bool basePinned = false;
@@ -250,29 +254,16 @@ int main() {
                    hasCode(l.warnings, "HIGH_SUPERHEAT_LIMIT");
     }
     cyctest::check(basePinned,
-                   "non-flooded cap-tube twin pins a superheat bound (setpoint-noise scenario)");
+                   "non-flooded cap-tube twin pins a superheat bound (non-trivial scenario)");
 
-    // Flooded: the superheat feed is bypassed (pinned to 0) — the loop must NEVER emit the
-    // NEGATIVE/HIGH_SUPERHEAT_LIMIT codes, whatever the inert unknown does at its bounds.
+    // Flooded twin must be byte-identical: superheat float, state points, and warnings —
+    // including the honest *_SUPERHEAT_LIMIT pin — all unchanged by the inert flag.
     cryo::SystemSpec spec = imposedCaptubeSpec(600, 3e-3, 0.5);
     setFlooded(spec, true);
-    const cryo::SystemResult res = cryo::cycle::solveSystem(spec, *props);
-    cyctest::check(!hasCode(res.warnings, "NEGATIVE_SUPERHEAT_LIMIT"),
-                   "flooded cap-tube: no NEGATIVE_SUPERHEAT_LIMIT (system)");
-    cyctest::check(!hasCode(res.warnings, "HIGH_SUPERHEAT_LIMIT"),
-                   "flooded cap-tube: no HIGH_SUPERHEAT_LIMIT (system)");
-    for (const cryo::LoopResult& l : res.loops) {
-      cyctest::check(!hasCode(l.warnings, "NEGATIVE_SUPERHEAT_LIMIT"),
-                     "flooded cap-tube: no NEGATIVE_SUPERHEAT_LIMIT (loop)");
-      cyctest::check(!hasCode(l.warnings, "HIGH_SUPERHEAT_LIMIT"),
-                     "flooded cap-tube: no HIGH_SUPERHEAT_LIMIT (loop)");
-      // The correlation-accuracy info warning is NOT gated — it is about the mass-flow model,
-      // not the bypassed setpoint.
-      cyctest::check(hasCode(l.warnings, "CAPTUBE_APPROX"),
-                     "flooded cap-tube keeps CAPTUBE_APPROX");
-      // Suction still saturated.
-      cyctest::exact(l.suctionSuperheat, 0.0, "flooded cap-tube suctionSuperheat is exactly 0");
-    }
+    const json jFlooded = cryo::cycle::solveSystem(spec, *props);
+    const json jBase = base;
+    cyctest::check(jFlooded.dump() == jBase.dump(),
+                   "flooded cap-tube byte-identical to non-flooded twin (flag inert, D-P4-1)");
   }
 
   // ==== 4. cascade: flooded LOW loop pins the low-stage suction; high stage untouched ========

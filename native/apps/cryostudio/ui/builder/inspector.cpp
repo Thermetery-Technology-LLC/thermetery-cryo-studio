@@ -438,7 +438,7 @@ void coldPlateEditor(cryo::app::AppState& app, const ColdPlateData& d,
         c.flooded = checked;
         patch(c);
       },
-      "saturated suction (x = 1) via pool + accumulator — TXV superheat bypassed");
+      "Saturated suction (x = 1) via pool + accumulator — TXV superheat bypassed");
 }
 
 void drawEditor(cryo::app::AppState& app, cryo::app::PartNode& node) {

@@ -459,4 +459,29 @@ describe('solveSystem — flooded cycle exit (E4/P4)', () => {
     // High stage keeps its TXV setpoint (5 K) — the flag does not leak across.
     expect(Math.abs(highLoop.suctionSuperheat - 5)).toBeLessThan(0.05);
   });
+
+  it('cap tube: the flooded flag is inert (D-P4-1, byte-identical to the non-flooded twin)', { timeout: 120_000 }, () => {
+    // The cap-tube superheat unknown is closed by the tube/compressor mass-flow
+    // residual; pinning it to 0 would overdetermine the system, and dropping the
+    // residual would silently make the tube geometry inert (singleStage.ts comment).
+    // So the flooded pin applies to fixed-superheat (TXV) loops only: a flooded
+    // cap-tube loop keeps its superheat float and its honest warnings, byte-for-byte.
+    const capSpec = (): SystemSpec => {
+      const spec = r134aImposedSpec(600);
+      // Generous bore drives the superheat unknown to a bound, so the inertness
+      // check covers the warning-emitting case rather than a trivially quiet one.
+      spec.loops[0].expansion = { kind: 'captube', diameter: 3e-3, length: 0.5 };
+      return spec;
+    };
+    const base = solveSystem(capSpec(), props);
+    const baseCodes = base.loops.flatMap((l) => l.warnings.map((w) => w.code));
+    expect(
+      baseCodes.includes('NEGATIVE_SUPERHEAT_LIMIT') || baseCodes.includes('HIGH_SUPERHEAT_LIMIT'),
+    ).toBe(true);
+
+    const spec = capSpec();
+    (spec.loops[0].evaporator as { flooded?: boolean }).flooded = true;
+    const flooded = solveSystem(spec, props);
+    expect(JSON.stringify(flooded)).toBe(JSON.stringify(base));
+  });
 });
