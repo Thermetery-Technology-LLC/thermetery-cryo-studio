@@ -160,3 +160,24 @@ describe('loadPresets', () => {
     expect(a100Rects[0].power).toBeCloseTo(85, 9);
   });
 });
+
+describe('floodedPool guard (E4/P1 — solver lands in P2)', () => {
+  it('rejects a floodedPool solve explicitly, never falling back to another mode', () => {
+    const input: PlateSimInput = {
+      mesh: generateSamplePlate(),
+      voxelSize: 1e-3,
+      material: COPPER,
+      hCoolant: 5000,
+      Tcoolant: 250,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      load: { sources: uniformLoadOnSampleBase(200) },
+    };
+    const result = runPlateSim(input, () => {});
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('floodedPool wetted mode is not solvable yet (E4/P2)');
+    expect(
+      result.warnings.some((w) => w.code === 'FLOODED_POOL_UNAVAILABLE' && w.severity === 'critical'),
+    ).toBe(true);
+  });
+});

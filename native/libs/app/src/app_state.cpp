@@ -98,9 +98,22 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
   return j;
 }
 
+// meshImport (design v5, E4/P1) -> ordered_json in serializeDesign's key order
+// (loadFace, center, hiddenBodies).
+ojson meshImportToOjson(const MeshImportSettings& m) {
+  ojson j = ojson::object();
+  j["loadFace"] = std::string(toString(m.loadFace));
+  j["center"] = m.center;
+  ojson hidden = ojson::array();
+  for (int i : m.hiddenBodies) hidden.push_back(i);
+  j["hiddenBodies"] = std::move(hidden);
+  return j;
+}
+
 // Whole plate section -> ordered_json in serializeDesign's key order (material, hCoolant,
-// TcoolantMode, TcoolantManual, wettedMode, voxelSize, load, meshName, channels). meshName is
-// `string | null` (null when the session has no mesh name).
+// TcoolantMode, TcoolantManual, wettedMode, floodLevel, voxelSize, load, meshName,
+// meshImport, channels — floodLevel/meshImport are v5, E4/P1). meshName is `string | null`
+// (null when the session has no mesh name).
 ojson plateSectionToOjson(const PlateLabState& p) {
   ojson j = ojson::object();
   ojson mat = ojson::object();
@@ -111,9 +124,11 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   j["TcoolantMode"] = (p.tcoolantMode == TcoolantMode::Manual) ? "manual" : "fromCycle";
   j["TcoolantManual"] = p.tcoolantManual;
   j["wettedMode"] = std::string(toString(p.wettedMode));
+  j["floodLevel"] = p.floodLevel;
   j["voxelSize"] = p.voxelSize;
   j["load"] = loadMapToOjson(p.load);
   j["meshName"] = p.meshName.has_value() ? ojson(*p.meshName) : ojson(nullptr);
+  j["meshImport"] = meshImportToOjson(p.meshImport);
   j["channels"] = channelsToOjson(p.channels);
   return j;
 }
@@ -458,6 +473,7 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
   in.hCoolant = plate.hCoolant;
   in.Tcoolant = effectiveTcoolant();
   in.wettedMode = plate.wettedMode;
+  in.floodLevel = plate.floodLevel;  // consumed by floodedPool only (guarded until E4/P2)
   in.load = plate.load;
   if (auto ch = effectiveChannelSpec(); ch.has_value()) in.channels = std::move(ch);
   return in;
@@ -681,8 +697,35 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   }
   if (pv.tcoolantManual.has_value()) plate.tcoolantManual = *pv.tcoolantManual;
   if (pv.wettedMode.has_value()) plate.wettedMode = *pv.wettedMode;
+  if (pv.floodLevel.has_value()) plate.floodLevel = *pv.floodLevel;  // v5 (E4/P1)
   if (pv.voxelSize.has_value()) plate.voxelSize = *pv.voxelSize;
   if (pv.load.has_value()) plate.load = *pv.load;
+
+  // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport
+  // (unknown/malformed values fall back to identity defaults; only adopt when the key is
+  // present, mirroring `'meshImport' in plateIn`). Read straight off the document — the
+  // params are app-layer state design_lower never consumes.
+  if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object() &&
+      df->document()["plate"].contains("meshImport")) {
+    const auto& mi = df->document()["plate"]["meshImport"];
+    MeshImportSettings s;  // identity defaults
+    if (mi.is_object()) {
+      if (mi.contains("loadFace") && mi["loadFace"].is_string()) {
+        if (auto f = loadFaceFromString(mi["loadFace"].get<std::string>()); f.has_value())
+          s.loadFace = *f;
+      }
+      s.center = mi.contains("center") && mi["center"].is_boolean() && mi["center"].get<bool>();
+      if (mi.contains("hiddenBodies") && mi["hiddenBodies"].is_array()) {
+        for (const auto& v : mi["hiddenBodies"]) {
+          if (v.is_number_integer()) {
+            const long long i = v.get<long long>();
+            if (i >= 0 && i < 10000) s.hiddenBodies.push_back(static_cast<int>(i));
+          }
+        }
+      }
+    }
+    plate.meshImport = std::move(s);
+  }
 
   // channels: v3 (E1) — the DesignFile ChannelsUIView is the sanitized field-by-field result
   // (always populated to defaults when the file omitted/malformed them). Web only writes

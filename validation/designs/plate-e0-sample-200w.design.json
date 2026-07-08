@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "app": "cryo-studio",
   "nodes": [],
   "edges": [],
@@ -20,6 +20,7 @@
     "TcoolantMode": "manual",
     "TcoolantManual": 250,
     "wettedMode": "internalChannels",
+    "floodLevel": 0.5,
     "voxelSize": 0.001,
     "load": {
       "sources": [
@@ -34,6 +35,11 @@
       ]
     },
     "meshName": "Sample cold plate (procedural)",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
     "channels": {
       "enabled": false,
       "source": "fromCycle",

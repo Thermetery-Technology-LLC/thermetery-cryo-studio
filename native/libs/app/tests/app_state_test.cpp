@@ -763,7 +763,7 @@ struct FixtureExpect {
   bool hasAmbient;      // file carried an ambient block
   double ambientT;      // expected resulting ambient.T (default 298.15 kept when absent)
   double ambientRH;
-  bool v4;              // file already at v4 (round-trip byte gate applies)
+  bool v4;              // file at the current writer version (round-trip byte gate applies)
 };
 
 void loadDesignFixtures(const fs::path& designsDir) {
@@ -815,7 +815,7 @@ void loadDesignFixtures(const fs::path& designsDir) {
       check(cr.ok, "round-trip: fixture re-opens for canonical save: " + fx.name, cr.error);
       const std::string canon = cr.ok ? canonDf.save() : std::string{};
       check(serialized == canon,
-            "round-trip: serializeDesign byte-equals DesignFile::save() (v4): " + fx.name,
+            "round-trip: serializeDesign byte-equals DesignFile::save() (v5): " + fx.name,
             serialized == canon
                 ? ""
                 : ("first diff at byte " +
@@ -905,7 +905,7 @@ void serializeNewDesignRoundTrips() {
   const std::string json = s.serializeDesign();
   // Parse to confirm shape + key presence.
   auto parsed = nlohmann::json::parse(json);
-  check(parsed["version"] == 4, "new-design serialize stamps v4");
+  check(parsed["version"] == 5, "new-design serialize stamps v5");
   check(parsed["app"] == "cryo-studio", "new-design app tag");
   check(parsed["nodes"].size() == 4, "new-design has 4 nodes");
   check(parsed["edges"].size() == 4, "new-design has 4 edges");
@@ -928,6 +928,48 @@ void serializeNewDesignRoundTrips() {
         "serialized coldplate reifies");
 }
 
+
+// v5 (E4/P1): floodLevel + meshImport + wettedMode floodedPool round-trip. The wettedMode
+// byte pin is the toString-trap gate: the pre-E4 2-way ternary silently serialized any third
+// enum value as "allExceptBase" — this check fails against that implementation.
+void v5SchemaRoundTrips() {
+  AppState s;
+  s.plate.wettedMode = WettedMode::FloodedPool;
+  s.plate.floodLevel = 0.65;
+  s.plate.meshImport.loadFace = LoadFace::NegY;
+  s.plate.meshImport.center = true;
+  s.plate.meshImport.hiddenBodies = {1, 2};
+
+  const std::string json = s.serializeDesign();
+  check(json.find("\"wettedMode\": \"floodedPool\"") != std::string::npos,
+        "v5: wettedMode serializes as floodedPool (toString switch, not the ternary)", json);
+  check(json.find("\"floodLevel\": 0.65") != std::string::npos, "v5: floodLevel serialized");
+  check(json.find("\"loadFace\": \"-y\"") != std::string::npos, "v5: meshImport.loadFace serialized");
+
+  AppState re;
+  AppState::LoadResult lr = re.loadDesign(json);
+  check(lr.ok, "v5: reloads", lr.error);
+  check(re.plate.wettedMode == WettedMode::FloodedPool, "v5: wettedMode round-trips");
+  check(re.plate.floodLevel == 0.65, "v5: floodLevel round-trips");
+  check(re.plate.meshImport.loadFace == LoadFace::NegY && re.plate.meshImport.center &&
+            re.plate.meshImport.hiddenBodies == std::vector<int>({1, 2}),
+        "v5: meshImport round-trips");
+  check(re.serializeDesign() == json, "v5: serialize is byte-idempotent through a reload");
+
+  // Hostile meshImport sanitizes field-by-field to identity defaults (mirror of the web
+  // sanitizeMeshImport vitest case).
+  nlohmann::json doc = nlohmann::json::parse(json);
+  doc["plate"]["meshImport"] = {{"loadFace", "diagonal"},
+                                {"center", "yes"},
+                                {"hiddenBodies", {0, -1, 2.5, "x", 3}}};
+  AppState hostile;
+  AppState::LoadResult hr = hostile.loadDesign(doc.dump());
+  check(hr.ok, "v5: hostile meshImport still loads", hr.error);
+  check(hostile.plate.meshImport.loadFace == LoadFace::NegZ && !hostile.plate.meshImport.center &&
+            hostile.plate.meshImport.hiddenBodies == std::vector<int>({0, 3}),
+        "v5: hostile meshImport sanitized to defaults / filtered ints");
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -945,6 +987,7 @@ void run() {
   ambientPlausibility();
   loadDesignRejects();
   serializeNewDesignRoundTrips();
+  v5SchemaRoundTrips();
 }
 
 }  // namespace

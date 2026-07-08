@@ -215,9 +215,9 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
   } else if (data.contains("version") && data["version"].is_number()) {
     version = static_cast<int>(data["version"].get<double>());
   }
-  if (version < 1 || version > 4) {
+  if (version < 1 || version > 5) {
     return {false, "Unsupported design file version " + std::to_string(version) +
-                       " (this build accepts 1-4)"};
+                       " (this build accepts 1-5)"};
   }
 
   // Validate node kinds; an unknown kind rejects the whole file, naming the node.
@@ -299,7 +299,10 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       const std::string wm = p["wettedMode"].get<std::string>();
       if (wm == "internalChannels") plate.wettedMode = WettedMode::InternalChannels;
       else if (wm == "allExceptBase") plate.wettedMode = WettedMode::AllExceptBase;
+      else if (wm == "floodedPool") plate.wettedMode = WettedMode::FloodedPool;  // v5 (E4/P1)
     }
+    if (p.contains("floodLevel") && isFinite(p["floodLevel"]))  // v5 (E4/P1)
+      plate.floodLevel = p["floodLevel"].get<double>();
     if (p.contains("voxelSize") && isFinite(p["voxelSize"])) plate.voxelSize = p["voxelSize"].get<double>();
     if (p.contains("load") && p["load"].is_object()) {
       try {
@@ -361,7 +364,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
 // --------------------------------------------------------------------------------------------
 std::string DesignFile::save() const {
   ojson out = doc_;
-  out["version"] = 4;  // writer always stamps v4.
+  out["version"] = 5;  // writer always stamps v5 (E4/P1; matches the web serializeDesign).
   encodeInfinity(out);
   return out.dump(2);
 }

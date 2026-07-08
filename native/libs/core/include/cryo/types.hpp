@@ -435,10 +435,20 @@ struct PlateMaterial {
   double k{0};  ///< W/(m·K).
 };
 
-enum class WettedMode : uint8_t { InternalChannels, AllExceptBase };
+/// FloodedPool (design v5, E4): flooded pool-boiling evaporator — schema-accepted since
+/// E4/P1; the SOLVER branch lands in E4/P2 (simulatePlate rejects it until then).
+enum class WettedMode : uint8_t { InternalChannels, AllExceptBase, FloodedPool };
 
+/// SWITCH, not a ternary (E4/P1): a ternary silently mis-serialized any third enum value as
+/// "allExceptBase" — round-trip corruption that parses cleanly. Pinned by the v5 round-trip
+/// byte test.
 inline constexpr const char* toString(WettedMode m) {
-  return m == WettedMode::InternalChannels ? "internalChannels" : "allExceptBase";
+  switch (m) {
+    case WettedMode::InternalChannels: return "internalChannels";
+    case WettedMode::AllExceptBase: return "allExceptBase";
+    case WettedMode::FloodedPool: return "floodedPool";
+  }
+  return "internalChannels";
 }
 
 // ---- E1 channel spec (declared before PlateSimInput which carries it) ----
@@ -484,6 +494,9 @@ struct PlateSimInput {
   double hCoolant{0};   ///< W/(m²·K).
   double Tcoolant{0};   ///< K (evaporating Tsat, or manual).
   WettedMode wettedMode{WettedMode::InternalChannels};
+  /// floodedPool only (design v5): liquid level as a FRACTION of the solid z-extent (0..1).
+  /// Ignored by the other modes; solver consumption lands in E4/P2.
+  std::optional<double> floodLevel;
   LoadMap load;
   std::optional<double> hAmbient;  ///< W/(m²·K); absent ⇒ adiabatic exterior.
   std::optional<double> Tambient;  ///< K.

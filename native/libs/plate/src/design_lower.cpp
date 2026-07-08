@@ -60,6 +60,10 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   input.material = plate.material.value_or(PlateMaterial{"Copper", 390.0});
   input.hCoolant = plate.hCoolant.value_or(kDefaultHCoolant);
   input.wettedMode = plate.wettedMode.value_or(WettedMode::InternalChannels);
+  // v5 (E4): file value, else the web store default (defaultPlate.floodLevel = 0.5) — the
+  // same value_or idiom as the scalars above, so beginRunPlate ≡ lowerDesign field-for-field
+  // (the plate_e2e_ui --check-input-vs-lower clause). Solve guarded until P2.
+  input.floodLevel = plate.floodLevel.value_or(0.5);
   input.voxelSize = plate.voxelSize.value_or(kDefaultVoxelSize);
   input.load = plate.load.value_or(LoadMap{});
 

@@ -15,11 +15,13 @@ const MATERIALS: Record<Exclude<MatKind, 'custom'>, { name: string; k: number }>
   aluminum: { name: 'Aluminum 6061', k: 167 },
 };
 
-const WETTED_HELP: Record<'internalChannels' | 'allExceptBase', string> = {
+const WETTED_HELP: Record<'internalChannels' | 'allExceptBase' | 'floodedPool', string> = {
   internalChannels:
     'Sealed internal voids (not connected to the outside) act as coolant channels.',
   allExceptBase:
     'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
+  floodedPool:
+    'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above. (Solver lands in E4/P2.)',
 };
 
 function fmtCells(n: number): string {
@@ -165,11 +167,14 @@ export default function ControlsPanel() {
           id="pl-wetted"
           value={plate.wettedMode}
           onChange={(e) =>
-            setPlate({ wettedMode: e.currentTarget.value as 'internalChannels' | 'allExceptBase' })
+            setPlate({
+              wettedMode: e.currentTarget.value as 'internalChannels' | 'allExceptBase' | 'floodedPool',
+            })
           }
         >
           <option value="internalChannels">Internal channels</option>
           <option value="allExceptBase">All except base</option>
+          <option value="floodedPool">Flooded pool (E4/P2)</option>
         </select>
         <p className="hint">{WETTED_HELP[plate.wettedMode]}</p>
       </div>

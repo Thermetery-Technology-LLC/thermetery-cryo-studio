@@ -56,6 +56,24 @@ export interface PlateChannelsUI {
   correlation: BoilingCorrelation;
 }
 
+/**
+ * Which mesh face carries the heat load: baked as a rotation at STL import so that face
+ * lands at z-min (the solver's base contract is untouched). '-z' = identity.
+ */
+export type LoadFace = '-z' | '+z' | '-x' | '+x' | '-y' | '+y';
+
+/**
+ * Mesh-import transform params (design v5, E4/P1). Persisted INSTEAD of geometry (mesh
+ * positions are never serialized) and re-applied when the named STL is re-imported.
+ * hiddenBodies = connected-component indices (deterministic first-triangle order) excluded
+ * from the merged solve mesh and the bounding box.
+ */
+export interface MeshImportSettings {
+  loadFace: LoadFace;
+  center: boolean;
+  hiddenBodies: number[];
+}
+
 export interface PlateLabState {
   mesh: TriangleMesh | null;
   meshName: string | null;
@@ -80,6 +98,10 @@ export interface PlateLabState {
   expectedMeshName: string | null;
   /** E1 per-channel simulation settings (persisted in design v3). */
   channels: PlateChannelsUI;
+  /** floodedPool liquid level as a FRACTION of the solid z-extent, 0..1 (design v5). */
+  floodLevel: number;
+  /** Mesh-import transform params (design v5) — see MeshImportSettings. */
+  meshImport: MeshImportSettings;
 }
 
 export interface AppStore {
@@ -394,9 +416,34 @@ const PLATE_FILE_KEYS = [
   'TcoolantMode',
   'TcoolantManual',
   'wettedMode',
+  'floodLevel', // v5 (E4)
   'voxelSize',
   'load',
 ] as const;
+
+const LOAD_FACES: readonly LoadFace[] = ['-z', '+z', '-x', '+x', '-y', '+y'];
+
+/**
+ * Sanitize the persisted mesh-import params (design v5). Field-by-field like
+ * sanitizeChannelsUI: unknown/malformed values fall back to the identity defaults — a stale
+ * or hostile file can at worst re-import the mesh untransformed.
+ */
+function sanitizeMeshImport(v: unknown): MeshImportSettings {
+  const d: MeshImportSettings = { loadFace: '-z', center: false, hiddenBodies: [] };
+  if (v === null || typeof v !== 'object') return d;
+  const m = v as Record<string, unknown>;
+  return {
+    loadFace: (LOAD_FACES as string[]).includes(m.loadFace as string)
+      ? (m.loadFace as LoadFace)
+      : d.loadFace,
+    center: m.center === true,
+    hiddenBodies: Array.isArray(m.hiddenBodies)
+      ? m.hiddenBodies.filter(
+          (i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < 10000,
+        )
+      : d.hiddenBodies,
+  };
+}
 
 function meshBoundsOf(mesh: TriangleMesh): [[number, number, number], [number, number, number]] {
   const p = mesh.positions;
@@ -427,6 +474,8 @@ const defaultChannelsUI: PlateChannelsUI = {
 const defaultPlate: PlateLabState = {
   mesh: null,
   channels: defaultChannelsUI,
+  floodLevel: 0.5,
+  meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
   meshName: null,
   meshTriangles: 0,
   meshBounds: null,
@@ -633,6 +682,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           hCoolant: p.hCoolant,
           Tcoolant: s.effectiveTcoolant(),
           wettedMode: p.wettedMode,
+          floodLevel: p.floodLevel, // consumed by floodedPool only (guarded until E4/P2)
           load: p.load,
           channels: s.effectiveChannelSpec() ?? undefined,
         },
@@ -736,7 +786,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const ws = useWorkshopStore.getState();
     return JSON.stringify(
       {
-        version: 4, // v4 adds LineSpec.segments (M11); loaders accept 1–4 (v3 added plate.channels)
+        // v5 (E4/P1) adds plate.floodLevel + plate.meshImport + wettedMode 'floodedPool';
+        // loaders accept 1–5 (v4 added LineSpec.segments; v3 added plate.channels).
+        version: 5,
         app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,
@@ -748,9 +800,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
           TcoolantMode: s.plate.TcoolantMode,
           TcoolantManual: s.plate.TcoolantManual,
           wettedMode: s.plate.wettedMode,
+          floodLevel: s.plate.floodLevel, // v5 (E4) — floodedPool liquid level fraction
           voxelSize: s.plate.voxelSize,
           load: s.plate.load,
           meshName: s.plate.meshName, // mesh geometry itself is not serialized in v1
+          meshImport: s.plate.meshImport, // v5 (E4) — import transform params, sanitized on load
           channels: s.plate.channels, // v3 (E1) — sanitized on load
         },
       },
@@ -805,6 +859,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       // v3 (E1): channels UI state — sanitized field-by-field, never trusted.
       if ('channels' in plateIn) {
         platePatch.channels = sanitizeChannelsUI(plateIn.channels);
+      }
+      // v5 (E4): mesh-import transform params — sanitized field-by-field, never trusted.
+      if ('meshImport' in plateIn) {
+        platePatch.meshImport = sanitizeMeshImport(plateIn.meshImport);
       }
       const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
       // ambient (v2.1+): finite plausible values or keep the current setting

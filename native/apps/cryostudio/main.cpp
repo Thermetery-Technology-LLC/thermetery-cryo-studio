@@ -583,6 +583,8 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
   j["hCoolant"] = in.hCoolant;
   j["Tcoolant"] = in.Tcoolant;
   j["wettedMode"] = std::string(cryo::toString(in.wettedMode));
+  j["floodLevel"] =  // v5 (E4/P1); both UI and lower paths set it (web-default fallback 0.5)
+      in.floodLevel.has_value() ? nlohmann::json(*in.floodLevel) : nlohmann::json(nullptr);
   j["load"] = in.load;  // ADL LoadMap
   j["hAmbient"] = in.hAmbient.has_value() ? nlohmann::json(*in.hAmbient) : nlohmann::json(nullptr);
   j["Tambient"] = in.Tambient.has_value() ? nlohmann::json(*in.Tambient) : nlohmann::json(nullptr);

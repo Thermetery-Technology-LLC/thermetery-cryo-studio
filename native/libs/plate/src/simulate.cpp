@@ -149,6 +149,14 @@ cryo::PlateSimResult simulatePlate(
     warnings.push_back(W("BAD_COOLANT_BC", WarningSeverity::Critical, "Invalid coolant BC."));
     return emptyResult("Invalid coolant boundary condition", std::move(warnings));
   }
+  if (input.wettedMode == cryo::WettedMode::FloodedPool) {
+    // Design v5 accepts and round-trips floodedPool since E4/P1; the pool-boiling solver branch
+    // lands in E4/P2. Reject explicitly — never fall back to another mode silently. Message
+    // byte-shared with the web runPlateSim guard (plate/index.ts).
+    warnings.push_back(W("FLOODED_POOL_UNAVAILABLE", WarningSeverity::Critical,
+                         "floodedPool wetted mode is not solvable yet (E4/P2)"));
+    return emptyResult("floodedPool wetted mode is not solvable yet (E4/P2)", std::move(warnings));
+  }
 
   // --- voxelize ------------------------------------------------------------------------------
   progress(2, "voxelizing mesh");

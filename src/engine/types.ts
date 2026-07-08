@@ -414,7 +414,13 @@ export interface PlateMaterial {
   k: number; // thermal conductivity, W/(m·K)
 }
 
-export type WettedMode = 'internalChannels' | 'allExceptBase';
+/**
+ * 'floodedPool' (design v5, E4): flooded pool-boiling evaporator — pool-boiling h on wetted
+ * cells below the liquid level, low vapor-space h above. Schema-accepted since E4/P1; the
+ * SOLVER branch lands in E4/P2 (runPlateSim rejects it until then — never a silent
+ * allExceptBase fallback).
+ */
+export type WettedMode = 'internalChannels' | 'allExceptBase' | 'floodedPool';
 
 export interface PlateSimInput {
   mesh: TriangleMesh;
@@ -426,6 +432,11 @@ export interface PlateSimInput {
   /** Coolant temperature (evaporating refrigerant Tsat, or manual), K. */
   Tcoolant: number;
   wettedMode: WettedMode;
+  /**
+   * floodedPool only (design v5): liquid level as a FRACTION of the solid z-extent (0..1).
+   * Ignored by the other modes; solver consumption lands in E4/P2.
+   */
+  floodLevel?: number;
   load: LoadMap;
   /** Optional convection on non-wetted, non-loaded exterior faces. Omit → adiabatic. */
   hAmbient?: number; // W/(m²·K)

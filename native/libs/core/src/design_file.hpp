@@ -61,13 +61,15 @@ class DesignFile {
 
   // ---- typed views (read-only projections over the backing document) ----
 
-  /// The `version` field as stored (writer will emit 4 regardless on save()).
+  /// The `version` field as stored (writer will emit 5 regardless on save()).
   int version() const { return version_; }
   /// The `app` tag ("cryo-studio" or "cryobench").
   const std::string& app() const { return app_; }
 
   /// The plate section keys the native app models (material/hCoolant/TcoolantMode/
-  /// TcoolantManual/wettedMode/voxelSize/load/meshName), if a plate object was present.
+  /// TcoolantManual/wettedMode/floodLevel/voxelSize/load/meshName), if a plate object was
+  /// present. meshImport (v5) is app-layer state — the app patches/reads it via the
+  /// document; design_lower never consumes it (geometry is not persisted).
   struct PlateView {
     bool present{false};
     std::optional<PlateMaterial> material;
@@ -75,6 +77,7 @@ class DesignFile {
     std::optional<std::string> tcoolantMode;
     std::optional<double> tcoolantManual;
     std::optional<WettedMode> wettedMode;
+    std::optional<double> floodLevel;  ///< v5 (E4): floodedPool level fraction, 0..1.
     std::optional<double> voxelSize;
     std::optional<LoadMap> load;
     std::optional<std::string> meshName;

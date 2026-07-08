@@ -125,6 +125,7 @@ SystemKind parseSystemKind(const std::string& s) {
 WettedMode parseWettedMode(const std::string& s) {
   if (s == "internalChannels") return WettedMode::InternalChannels;
   if (s == "allExceptBase") return WettedMode::AllExceptBase;
+  if (s == "floodedPool") return WettedMode::FloodedPool;  // design v5 (E4/P1)
   throw std::runtime_error("unknown WettedMode: " + s);
 }
 BoilingCorrelation parseBoilingCorrelation(const std::string& s) {

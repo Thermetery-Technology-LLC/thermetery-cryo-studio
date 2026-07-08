@@ -110,6 +110,42 @@ struct PlateProgress {
   std::string note;
 };
 
+/// Which mesh face carries the heat load (design v5, E4/P1): baked as a rotation at STL
+/// import so that face lands at z-min. NegZ = identity. Mirrors the web LoadFace union.
+enum class LoadFace : uint8_t { NegZ, PosZ, NegX, PosX, NegY, PosY };
+
+inline constexpr const char* toString(LoadFace f) {
+  switch (f) {
+    case LoadFace::NegZ: return "-z";
+    case LoadFace::PosZ: return "+z";
+    case LoadFace::NegX: return "-x";
+    case LoadFace::PosX: return "+x";
+    case LoadFace::NegY: return "-y";
+    case LoadFace::PosY: return "+y";
+  }
+  return "-z";
+}
+
+inline std::optional<LoadFace> loadFaceFromString(const std::string& s) {
+  if (s == "-z") return LoadFace::NegZ;
+  if (s == "+z") return LoadFace::PosZ;
+  if (s == "-x") return LoadFace::NegX;
+  if (s == "+x") return LoadFace::PosX;
+  if (s == "-y") return LoadFace::NegY;
+  if (s == "+y") return LoadFace::PosY;
+  return std::nullopt;
+}
+
+/// Mesh-import transform params (design v5, E4/P1; mirrors the web MeshImportSettings).
+/// Persisted INSTEAD of geometry (mesh positions are never serialized) and re-applied when
+/// the named STL is re-imported. hiddenBodies = connected-component indices (deterministic
+/// first-triangle order) excluded from the merged solve mesh and the bounding box.
+struct MeshImportSettings {
+  LoadFace loadFace{LoadFace::NegZ};
+  bool center{false};
+  std::vector<int> hiddenBodies;
+};
+
 struct PlateLabState {
   /// Session geometry — not serialized (v1 contract); shared_ptr for solver-thread handoff.
   std::shared_ptr<const TriangleMesh> mesh;
@@ -132,6 +168,10 @@ struct PlateLabState {
   std::optional<std::string> expectedMeshName;
   /// E1 per-channel simulation settings (persisted in design v3).
   PlateChannelsUI channels;
+  /// floodedPool liquid level as a FRACTION of the solid z-extent, 0..1 (design v5, E4/P1).
+  double floodLevel{0.5};
+  /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
+  MeshImportSettings meshImport;
 };
 
 // --------------------------------------------------------------------------------------------
