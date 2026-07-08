@@ -373,6 +373,11 @@ export function runPlateSim(
       warnings,
       TfluidRef: outcome.Tsat,
     });
+    // E4/P3 M2: level-from-charge readouts — present IFF the input carried
+    // flooded.chargeInverse (mirrors the result.channels presence rule; the
+    // M1 user-set-level path never sets outcome.charge, keeping P2 results
+    // byte-identical).
+    if (outcome.charge) result.flooded = outcome.charge;
     progress(100, 'done');
     return result;
   }

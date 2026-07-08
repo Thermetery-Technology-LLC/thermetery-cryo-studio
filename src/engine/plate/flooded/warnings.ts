@@ -25,6 +25,10 @@ export const FLOODED_WARNING_CODES = {
   FLOODED_SOURCE_MISSING: 'FLOODED_SOURCE_MISSING',
   FLOODED_CHF_MARGIN: 'FLOODED_CHF_MARGIN',
   COOPER_RANGE: 'COOPER_RANGE',
+  FLOODED_CHARGE_INSUFFICIENT: 'FLOODED_CHARGE_INSUFFICIENT',
+  FLOODED_OVERCHARGED: 'FLOODED_OVERCHARGED',
+  FLOODED_VOLUME_MISMATCH: 'FLOODED_VOLUME_MISMATCH',
+  FLOODED_LEVEL_NOT_CONVERGED: 'FLOODED_LEVEL_NOT_CONVERGED',
 } as const;
 
 /** The requested flood level fell outside [0, 1] and was clamped. */
@@ -112,6 +116,69 @@ export function floodedChfMargin(ratio: number): SimWarning {
     code: FLOODED_WARNING_CODES.FLOODED_CHF_MARGIN,
     severity,
     message: `peak pool flux is ${(ratio * 100).toFixed(2)}% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)`,
+  };
+}
+
+/**
+ * E4/P3 M2 level-from-charge: the evaporator's share of the commanded charge
+ * cannot even cover the vapor fill of the free volume
+ * (commandedKg − externalInventoryKg − V_total·ρ_g ≤ 0). The level pins to 0
+ * and the solve CONTINUES — the P2 degenerate paths take over.
+ */
+export function floodedChargeInsufficient(): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.FLOODED_CHARGE_INSUFFICIENT,
+    severity: 'critical',
+    message:
+      'commanded charge leaves no liquid in the evaporator (external inventory exceeds the commanded total) — flood level 0',
+  };
+}
+
+/**
+ * E4/P3 M2 level-from-charge: even a full liquid column (L = 1) cannot hold
+ * the evaporator's share of the commanded charge. The level pins to 1 and the
+ * solve continues; the surplus liquid is NOT modeled.
+ */
+export function floodedOvercharged(): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.FLOODED_OVERCHARGED,
+    severity: 'warning',
+    message:
+      'commanded charge exceeds the evaporator free volume — flood level 1 (liquid backing up the suction line is not modeled)',
+  };
+}
+
+/**
+ * E4/P3 M2 level-from-charge: the bbox-minus-solid z-profile volume disagrees
+ * with the cycle-side volumes.evaporator by more than 25%. NOTE: currently a
+ * factory-only pin — PlateSimInput/FloodedPoolSpec carry no cycle-side
+ * evaporator volume to compare against, so the runtime NEVER emits this
+ * (compute-and-warn deferred until the input grows such a field).
+ */
+export function floodedVolumeMismatch(): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.FLOODED_VOLUME_MISMATCH,
+    severity: 'info',
+    message:
+      'evaporator z-profile volume differs from the cycle volumes.evaporator by more than 25% — level accuracy degraded',
+  };
+}
+
+/**
+ * E4/P3 M2 level-from-charge: the quasi-static outer loop (level → P2 flooded
+ * solve → duty → void → level) hit its iteration cap. The reported level is
+ * the best iterate (smallest Δlevel), not a converged solution.
+ */
+export function floodedLevelNotConverged(iterations: number, deltaLevel: number): SimWarning {
+  return {
+    code: FLOODED_WARNING_CODES.FLOODED_LEVEL_NOT_CONVERGED,
+    severity: 'warning',
+    message:
+      'flooded pool: level-from-charge loop did not converge after ' +
+      iterations +
+      ' iterations (Δlevel ' +
+      deltaLevel.toExponential(2) +
+      ') — reporting the best-iterate level.',
   };
 }
 

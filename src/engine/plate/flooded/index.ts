@@ -24,6 +24,19 @@
  * keeps the best-fNorm iterate + FLOODED_OUTER_NOT_CONVERGED; the accepted
  * Robin set gets a final polish solve at 1e-6.
  *
+ * E4/P3 M2 — level-from-charge inverse (input.flooded.chargeInverse present):
+ * the P2 solve above becomes the inner stage of a quasi-static outer loop
+ *   level_i → P2 flooded solve at level_i → Q_liq (pool duty) → x_char →
+ *   Zivi α → re-solve the level equation (level.ts) → level_{i+1}
+ * capped at FLOODED_CHARGE_MAX_OUTER = 6, converged when |Δlevel| < 0.005;
+ * on cap the best iterate (smallest Δlevel) is reported with
+ * FLOODED_LEVEL_NOT_CONVERGED. The bootstrap α uses Q_liq = total applied
+ * load. input.floodLevel is IGNORED on this path (the inverse owns the
+ * level), and the outcome carries a FloodedChargeResult the caller surfaces
+ * as PlateSimResult.flooded — ONLY on the chargeInverse path, keeping the M1
+ * result byte-stable. Warnings from intermediate P2 solves are discarded; the
+ * accepted iterate's solve contributes its warnings exactly once.
+ *
  * Determinism: fixed safeguard rule, fixed evaluation cap, no Math.random /
  * Date; tolerance exits are data-deterministic (rulebook, ARCHITECTURE-v2 §8).
  *
@@ -37,7 +50,7 @@
  * to post-process (the caller returns an error result — floodedPool NEVER
  * falls back to another wetted mode).
  */
-import type { PlateSimInput, SatTable, SimWarning } from '../../types';
+import type { FloodedChargeResult, PlateSimInput, SatTable, SimWarning } from '../../types';
 import type { ConductionSolution, NeumannSource, RobinFace } from '../fdm';
 import { solveConduction } from '../fdm';
 import type { BoundaryFaces, VoxelGrid } from '../voxelize';
@@ -45,11 +58,23 @@ import { cooperPoolH, zuberCHF } from '../channels/correlations';
 import { makeSatInterp } from '../channels/satTable';
 import { buildFloodedRobin, classifySubmerged, floodedZLevel } from './robin';
 import {
+  buildFreeVolumeProfile,
+  characteristicQuality,
+  mixtureDensity,
+  solveLevelFromCharge,
+  ziviVoidFraction,
+  type LevelEdge,
+  type LevelSolveResult,
+} from './level';
+import {
   cooperRange,
+  floodedChargeInsufficient,
   floodedChfMargin,
+  floodedLevelNotConverged,
   floodedNoSubmerged,
   floodedNoWetted,
   floodedOuterNotConverged,
+  floodedOvercharged,
   floodLevelClamped,
 } from './warnings';
 
@@ -70,6 +95,11 @@ const LADDER_TOL = 1e-5;
 const FINAL_TOL = 1e-6;
 /** Outer-evaluation cap (bootstrap counts as evaluation 1). */
 export const FLOODED_MAX_OUTER = 12;
+
+/** E4/P3 M2: quasi-static level-from-charge outer-iteration cap. */
+export const FLOODED_CHARGE_MAX_OUTER = 6;
+/** E4/P3 M2: outer convergence tolerance on |level_{i+1} − level_i|. */
+const LEVEL_OUTER_TOL = 0.005;
 
 /** Cooper (1984) fitted envelope: reduced pressure. */
 const COOPER_PR_LO = 0.001;
@@ -107,6 +137,13 @@ export type FloodedOutcome =
       /** Pool saturation temperature (fluid reference for Rjc), K. */
       Tsat: number;
       warnings: SimWarning[];
+      /**
+       * E4/P3 M2 level-from-charge readouts. Present IFF the input carried
+       * `flooded.chargeInverse` AND the inverse reached a usable iterate; the
+       * caller copies it onto PlateSimResult.flooded (never set on the M1
+       * user-set-level path — the P2 byte-stability rule).
+       */
+      charge?: FloodedChargeResult;
     }
   | { ok: false; error: string; warnings: SimWarning[] };
 
@@ -123,11 +160,30 @@ interface Evaluation {
   fNorm: number;
 }
 
+/**
+ * One full P2 flooded solve at a FIXED level. Warnings go into the returned
+ * array only (the charge path keeps just the accepted iterate's).
+ */
+type CoreOutcome =
+  | { kind: 'error'; error: string; warnings: SimWarning[] }
+  | {
+      kind: 'ok';
+      sol: ConductionSolution;
+      robin: RobinFace[];
+      warnings: SimWarning[];
+      /** Total submerged pool duty at the FINAL (polished) field, W; 0 on the vapor-only path. */
+      Q: number;
+      /** Peak pool flux / Zuber CHF (0 when CHF is unavailable or nothing is submerged). */
+      chfRatio: number;
+      /** True ⇒ the bootstrap conduction solve hard-failed (sol.ok is false). */
+      hardFailed: boolean;
+    };
+
 export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   const { input, grid, table, faces } = args;
   const flooded = input.flooded;
   const warnings: SimWarning[] = [];
-  const progress = (pct: number, note: string): void => {
+  const progress = (pct: number | null, note: string): void => {
     if (args.onProgress) args.onProgress(pct, note);
   };
 
@@ -148,17 +204,10 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   // cooperPoolH at q = 1 (1^0.67 = 1) — constants never re-derived here.
   const K = cooperPoolH(pr, molarG, 1);
 
-  // --- level + vapor-space inputs ----------------------------------------------
-  const rawLevel = input.floodLevel ?? 0.5;
-  let floodLevel = rawLevel;
-  if (!(rawLevel >= 0)) floodLevel = 0;
-  else if (!(rawLevel <= 1)) floodLevel = 1;
-  if (floodLevel !== rawLevel || !Number.isFinite(rawLevel)) {
-    warnings.push(floodLevelClamped(rawLevel, floodLevel));
-  }
+  // --- vapor-space h ------------------------------------------------------------
   const floodVaporH = input.floodVaporH !== undefined && input.floodVaporH > 0 ? input.floodVaporH : 0;
 
-  // --- geometry: solid z-extent + submerged classification ----------------------
+  // --- geometry: solid z-extent -------------------------------------------------
   const { nx, ny, nz, dx, solid } = grid;
   const nxny = nx * ny;
   const faceArea = dx * dx;
@@ -186,15 +235,6 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
 
   const wetted = faces.wetted;
   const nFaces = wetted.length;
-  const zLevel = floodedZLevel(kminSolid, kmaxSolid, dx, floodLevel);
-  const sub = classifySubmerged(nx, ny, dx, wetted, zLevel);
-  let nSubmerged = 0;
-  for (let i = 0; i < nFaces; i++) {
-    if (sub[i] === 1) nSubmerged++;
-  }
-
-  const buildRobin = (hFace: Float64Array): RobinFace[] =>
-    buildFloodedRobin({ nx, ny, dx, wetted, kminSolid, kmaxSolid, floodLevel, floodVaporH, Tsat, hFace });
 
   const solve = (robin: RobinFace[], tolerance: number, initialT?: Float64Array): ConductionSolution =>
     solveConduction({
@@ -211,144 +251,267 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       initialT,
     });
 
-  // --- degenerate cases (evaluated BEFORE the loop) ------------------------------
-  if (nSubmerged === 0 && floodVaporH === 0) {
-    const w = floodedNoWetted();
-    warnings.push(w);
-    return { ok: false, error: w.message, warnings };
-  }
-  if (nSubmerged === 0) {
-    // Vapor-only: h is level-independent, one solve at final tolerance suffices.
-    warnings.push(floodedNoSubmerged());
-    progress(30, 'vapor-space conduction solve');
-    const robin = buildRobin(new Float64Array(nFaces));
-    const sol = solve(robin, Math.min(FINAL_TOL, input.tolerance ?? FINAL_TOL));
-    return { ok: true, sol, robin, Tsat, warnings };
-  }
+  // --- one full P2 flooded solve at a fixed level ---------------------------------
+  const solveAtLevel = (floodLevel: number): CoreOutcome => {
+    const coreWarnings: SimWarning[] = [];
+    const zLevel = floodedZLevel(kminSolid, kmaxSolid, dx, floodLevel);
+    const sub = classifySubmerged(nx, ny, dx, wetted, zLevel);
+    let nSubmerged = 0;
+    for (let i = 0; i < nFaces; i++) {
+      if (sub[i] === 1) nSubmerged++;
+    }
 
-  // Cooper envelope check — pushed once per solve, only when the pool closure
-  // actually runs (the vapor-only path above never evaluates Cooper).
-  if (pr < COOPER_PR_LO || pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI) {
-    warnings.push(cooperRange());
-  }
+    const buildRobin = (hFace: Float64Array): RobinFace[] =>
+      buildFloodedRobin({ nx, ny, dx, wetted, kminSolid, kmaxSolid, floodLevel, floodVaporH, Tsat, hFace });
 
-  // --- one evaluation of G (w = null ⇒ bootstrap at uniform flux) ---------------
-  let prevT: Float64Array | undefined;
-  let prevQ: number | null = null;
+    // --- degenerate cases (evaluated BEFORE the loop) ----------------------------
+    if (nSubmerged === 0 && floodVaporH === 0) {
+      const w = floodedNoWetted();
+      coreWarnings.push(w);
+      return { kind: 'error', error: w.message, warnings: coreWarnings };
+    }
+    if (nSubmerged === 0) {
+      // Vapor-only: h is level-independent, one solve at final tolerance suffices.
+      coreWarnings.push(floodedNoSubmerged());
+      progress(30, 'vapor-space conduction solve');
+      const robin = buildRobin(new Float64Array(nFaces));
+      const sol = solve(robin, Math.min(FINAL_TOL, input.tolerance ?? FINAL_TOL));
+      return { kind: 'ok', sol, robin, warnings: coreWarnings, Q: 0, chfRatio: 0, hardFailed: false };
+    }
 
-  const evalG = (w: Float64Array | null): Evaluation => {
-    const h = new Float64Array(nFaces);
-    if (w === null) {
-      // Bootstrap: uniform flux guess over the submerged faces.
-      const qpp0 = Math.max(0, args.appliedPower) / (nSubmerged * faceArea);
-      const h0 = cooperPoolH(pr, molarG, qpp0);
-      for (let i = 0; i < nFaces; i++) {
-        if (sub[i] === 1) h[i] = h0;
-      }
-    } else {
-      // Exact Cooper closure at the LAGGED wall field (lagged wall-flux Picard).
-      for (let i = 0; i < nFaces; i++) {
-        if (sub[i] !== 1) continue;
-        const dT = w[i] - Tsat;
-        if (dT > 0) {
-          const q = Math.pow(K * dT, 1 / 0.33);
-          h[i] = q / dT;
+    // Cooper envelope check — pushed once per solve, only when the pool closure
+    // actually runs (the vapor-only path above never evaluates Cooper).
+    if (pr < COOPER_PR_LO || pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI) {
+      coreWarnings.push(cooperRange());
+    }
+
+    // --- one evaluation of G (w = null ⇒ bootstrap at uniform flux) --------------
+    let prevT: Float64Array | undefined;
+    let prevQ: number | null = null;
+
+    const evalG = (w: Float64Array | null): Evaluation => {
+      const h = new Float64Array(nFaces);
+      if (w === null) {
+        // Bootstrap: uniform flux guess over the submerged faces.
+        const qpp0 = Math.max(0, args.appliedPower) / (nSubmerged * faceArea);
+        const h0 = cooperPoolH(pr, molarG, qpp0);
+        for (let i = 0; i < nFaces; i++) {
+          if (sub[i] === 1) h[i] = h0;
         }
-        // dT <= 0 ⇒ h stays 0: subcooled face, no Robin entry (robin.ts skip).
-      }
-    }
-    const robin = buildRobin(h);
-    const sol = solve(robin, LADDER_TOL, prevT);
-    prevT = sol.T;
-    const wNext = new Float64Array(nFaces);
-    for (let i = 0; i < nFaces; i++) {
-      if (sub[i] === 1) {
-        const v = sol.T[wetted[i]];
-        wNext[i] = Number.isFinite(v) ? v : Tsat;
       } else {
-        wNext[i] = Tsat;
+        // Exact Cooper closure at the LAGGED wall field (lagged wall-flux Picard).
+        for (let i = 0; i < nFaces; i++) {
+          if (sub[i] !== 1) continue;
+          const dT = w[i] - Tsat;
+          if (dT > 0) {
+            const q = Math.pow(K * dT, 1 / 0.33);
+            h[i] = q / dT;
+          }
+          // dT <= 0 ⇒ h stays 0: subcooled face, no Robin entry (robin.ts skip).
+        }
       }
-    }
-    let Q = 0;
-    for (let i = 0; i < nFaces; i++) {
-      if (sub[i] === 1) Q += h[i] * faceArea * (wNext[i] - Tsat);
-    }
-    const qRes = prevQ === null ? Number.POSITIVE_INFINITY : Math.abs(Q - prevQ) / Math.max(Math.abs(Q), 1e-12);
-    prevQ = Q;
-    let fNorm = Number.POSITIVE_INFINITY;
-    if (w) {
-      fNorm = 0;
+      const robin = buildRobin(h);
+      const sol = solve(robin, LADDER_TOL, prevT);
+      prevT = sol.T;
+      const wNext = new Float64Array(nFaces);
       for (let i = 0; i < nFaces; i++) {
-        if (sub[i] === 1) fNorm = Math.max(fNorm, Math.abs(wNext[i] - w[i]));
+        if (sub[i] === 1) {
+          const v = sol.T[wetted[i]];
+          wNext[i] = Number.isFinite(v) ? v : Tsat;
+        } else {
+          wNext[i] = Tsat;
+        }
       }
+      let Q = 0;
+      for (let i = 0; i < nFaces; i++) {
+        if (sub[i] === 1) Q += h[i] * faceArea * (wNext[i] - Tsat);
+      }
+      const qRes = prevQ === null ? Number.POSITIVE_INFINITY : Math.abs(Q - prevQ) / Math.max(Math.abs(Q), 1e-12);
+      prevQ = Q;
+      let fNorm = Number.POSITIVE_INFINITY;
+      if (w) {
+        fNorm = 0;
+        for (let i = 0; i < nFaces; i++) {
+          if (sub[i] === 1) fNorm = Math.max(fNorm, Math.abs(wNext[i] - w[i]));
+        }
+      }
+      return { wNext, sol, robin, h, Q, qRes, fNorm };
+    };
+
+    // --- bootstrap + damped Picard fixed point ------------------------------------
+    progress(26, 'bootstrap conduction solve');
+    let evals = 0;
+    const boot = evalG(null);
+    evals++;
+    if (!boot.sol.ok && boot.sol.error) {
+      // Hard solver failure (e.g. singular system): no wall field to iterate on.
+      // Hand the failed solution to the caller's post-processing (ok stays false
+      // there; floodedPool never falls back to another mode).
+      return { kind: 'ok', sol: boot.sol, robin: boot.robin, warnings: coreWarnings, Q: boot.Q, chfRatio: 0, hardFailed: true };
     }
-    return { wNext, sol, robin, h, Q, qRes, fNorm };
+    let w = boot.wNext;
+
+    let accepted: Evaluation | null = null;
+    let best: Evaluation | null = null;
+    let growthStreak = 0;
+    let prevFNorm = Number.POSITIVE_INFINITY;
+
+    while (evals < FLOODED_MAX_OUTER) {
+      progress(30 + Math.round((55 * evals) / FLOODED_MAX_OUTER), `outer evaluation ${evals + 1}/${FLOODED_MAX_OUTER}`);
+      const ev = evalG(w);
+      evals++;
+
+      if (best === null || ev.fNorm < best.fNorm) best = ev;
+      if (ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL) {
+        accepted = ev;
+        break;
+      }
+
+      // Growth safeguard: two consecutive residual increases → one damped step.
+      if (ev.fNorm > prevFNorm) growthStreak++;
+      else growthStreak = 0;
+      prevFNorm = ev.fNorm;
+
+      const omega = growthStreak >= 2 ? SAFEGUARD_OMEGA : PICARD_OMEGA;
+      const wNew = new Float64Array(nFaces);
+      for (let i = 0; i < nFaces; i++) wNew[i] = w[i] + omega * (ev.wNext[i] - w[i]);
+      w = wNew;
+      if (growthStreak >= 2) growthStreak = 0;
+    }
+
+    if (!accepted) {
+      accepted = best as Evaluation;
+      coreWarnings.push(floodedOuterNotConverged(accepted.fNorm, evals));
+    }
+
+    // --- final polish solve at 1e-6 with the accepted robin set --------------------
+    progress(90, 'final conduction solve');
+    const solF = solve(accepted.robin, Math.min(FINAL_TOL, input.tolerance ?? FINAL_TOL), accepted.sol.T);
+
+    // --- post-solve diagnostics: peak pool flux vs Zuber CHF ------------------------
+    let peakQpp = 0;
+    let QFinal = 0;
+    for (let i = 0; i < nFaces; i++) {
+      if (sub[i] !== 1) continue;
+      const Tc = solF.T[wetted[i]];
+      if (!Number.isFinite(Tc)) continue;
+      const qpp = accepted.h[i] * (Tc - Tsat);
+      QFinal += qpp * faceArea;
+      if (qpp > peakQpp) peakQpp = qpp;
+    }
+    const qCHF = zuberCHF(sat.rhoF, sat.rhoG, sat.hfg, sat.sigma);
+    let chfRatio = 0;
+    if (Number.isFinite(qCHF) && qCHF > 0) {
+      chfRatio = peakQpp / qCHF;
+      if (chfRatio >= CHF_WARN_RATIO) coreWarnings.push(floodedChfMargin(chfRatio));
+    }
+
+    return { kind: 'ok', sol: solF, robin: accepted.robin, warnings: coreWarnings, Q: QFinal, chfRatio, hardFailed: false };
   };
 
-  // --- bootstrap + damped Picard fixed point ------------------------------------
-  progress(26, 'bootstrap conduction solve');
-  let evals = 0;
-  const boot = evalG(null);
-  evals++;
-  if (!boot.sol.ok && boot.sol.error) {
-    // Hard solver failure (e.g. singular system): no wall field to iterate on.
-    // Hand the failed solution to the caller's post-processing (ok stays false
-    // there; floodedPool never falls back to another mode).
-    return { ok: true, sol: boot.sol, robin: boot.robin, Tsat, warnings };
-  }
-  let w = boot.wNext;
+  // --- E4/P3 M2: level-from-charge quasi-static outer loop --------------------------
+  const chargeSpec = flooded.chargeInverse;
+  if (chargeSpec) {
+    // input.floodLevel is IGNORED on this path — the inverse owns the level
+    // (no FLOOD_LEVEL_CLAMPED warning either; the key is never read).
+    const profile = buildFreeVolumeProfile(grid, kminSolid, kmaxSolid);
+    const rhoF = sat.rhoF;
+    const rhoG = sat.rhoG;
+    // hfg = hG − hF at the pool pressure (SatSample precomputes exactly that).
+    const hfg = sat.hfg;
 
-  let accepted: Evaluation | null = null;
-  let best: Evaluation | null = null;
-  let growthStreak = 0;
-  let prevFNorm = Number.POSITIVE_INFINITY;
+    const alphaAt = (qLiq: number): number =>
+      ziviVoidFraction(characteristicQuality(qLiq, chargeSpec.mdotTotal, hfg), rhoG, rhoF);
+    const levelAt = (alpha: number): LevelSolveResult =>
+      solveLevelFromCharge({
+        profile,
+        rhoMix: mixtureDensity(alpha, rhoF, rhoG),
+        rhoG,
+        commandedKg: chargeSpec.commandedKg,
+        externalInventoryKg: chargeSpec.externalInventoryKg,
+      });
+    const pushEdge = (edge: LevelEdge): void => {
+      if (edge === 'insufficient') warnings.push(floodedChargeInsufficient());
+      else if (edge === 'overcharged') warnings.push(floodedOvercharged());
+    };
 
-  while (evals < FLOODED_MAX_OUTER) {
-    progress(30 + Math.round((55 * evals) / FLOODED_MAX_OUTER), `outer evaluation ${evals + 1}/${FLOODED_MAX_OUTER}`);
-    const ev = evalG(w);
-    evals++;
+    // Bootstrap: α from x_char at Q_liq = total applied load.
+    let cur = levelAt(alphaAt(Math.max(0, args.appliedPower)));
+    let iter = 0;
+    let best: { delta: number; core: Extract<CoreOutcome, { kind: 'ok' }>; next: LevelSolveResult; alpha: number } | null =
+      null;
+    let converged = false;
 
-    if (best === null || ev.fNorm < best.fNorm) best = ev;
-    if (ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL) {
-      accepted = ev;
-      break;
+    while (iter < FLOODED_CHARGE_MAX_OUTER) {
+      progress(null, `level-from-charge outer ${iter + 1}/${FLOODED_CHARGE_MAX_OUTER}`);
+      const core = solveAtLevel(cur.levelFraction);
+      iter++;
+
+      if (core.kind === 'error') {
+        // Degenerate level with no heat path (e.g. insufficient charge + adiabatic
+        // vapor space): surface the edge that drove the level, then the P2 error.
+        pushEdge(cur.edge);
+        warnings.push(...core.warnings);
+        return { ok: false, error: core.error, warnings };
+      }
+      if (core.hardFailed) {
+        // Conduction hard failure: propagate the P2 behavior (the caller posts
+        // NO_CONVERGENCE on !sol.ok). No charge readouts — the inverse never
+        // reached a usable iterate.
+        warnings.push(...core.warnings);
+        return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings };
+      }
+
+      const alphaNext = alphaAt(core.Q);
+      const next = levelAt(alphaNext);
+      const delta = Math.abs(next.levelFraction - cur.levelFraction);
+      if (best === null || delta < best.delta) best = { delta, core, next, alpha: alphaNext };
+      if (delta < LEVEL_OUTER_TOL) {
+        converged = true;
+        break;
+      }
+      cur = next;
     }
 
-    // Growth safeguard: two consecutive residual increases → one damped step.
-    if (ev.fNorm > prevFNorm) growthStreak++;
-    else growthStreak = 0;
-    prevFNorm = ev.fNorm;
+    // best is non-null: the loop body ran at least once (cap ≥ 1) and every
+    // continue-path iteration sets it.
+    const acc = best as NonNullable<typeof best>;
+    pushEdge(acc.next.edge);
+    warnings.push(...acc.core.warnings);
+    if (!converged) warnings.push(floodedLevelNotConverged(iter, acc.delta));
 
-    const omega = growthStreak >= 2 ? SAFEGUARD_OMEGA : PICARD_OMEGA;
-    const wNew = new Float64Array(nFaces);
-    for (let i = 0; i < nFaces; i++) wNew[i] = w[i] + omega * (ev.wNext[i] - w[i]);
-    w = wNew;
-    if (growthStreak >= 2) growthStreak = 0;
+    // Readouts describe the accepted level-equation solve (charge balance closes
+    // exactly at next.levelFraction with the accepted α); the temperature field
+    // is the P2 solve at the PREVIOUS iterate's level, within LEVEL_OUTER_TOL of
+    // the reported level when converged. levelHeightM is in grid-local z
+    // (origin-relative, like floodedZLevel): kminSolid·dx + level·(solid z-extent),
+    // i.e. the solid z-min offset plus the level fraction of the solid z-extent.
+    const charge: FloodedChargeResult = {
+      levelFraction: acc.next.levelFraction,
+      levelHeightM: floodedZLevel(kminSolid, kmaxSolid, dx, acc.next.levelFraction),
+      swellFraction: acc.alpha,
+      liquidMassKg: acc.next.liquidMassKg,
+      vaporMassKg: acc.next.vaporMassKg,
+      chfRatio: acc.core.chfRatio,
+      outerIterations: iter,
+      converged,
+    };
+    return { ok: true, sol: acc.core.sol, robin: acc.core.robin, Tsat, warnings, charge };
   }
 
-  if (!accepted) {
-    accepted = best as Evaluation;
-    warnings.push(floodedOuterNotConverged(accepted.fNorm, evals));
+  // --- M1: user-set level (P2 behavior, byte-stable) ---------------------------------
+  const rawLevel = input.floodLevel ?? 0.5;
+  let floodLevel = rawLevel;
+  if (!(rawLevel >= 0)) floodLevel = 0;
+  else if (!(rawLevel <= 1)) floodLevel = 1;
+  if (floodLevel !== rawLevel || !Number.isFinite(rawLevel)) {
+    warnings.push(floodLevelClamped(rawLevel, floodLevel));
   }
 
-  // --- final polish solve at 1e-6 with the accepted robin set --------------------
-  progress(90, 'final conduction solve');
-  const solF = solve(accepted.robin, Math.min(FINAL_TOL, input.tolerance ?? FINAL_TOL), accepted.sol.T);
-
-  // --- post-solve diagnostics: peak pool flux vs Zuber CHF ------------------------
-  let peakQpp = 0;
-  for (let i = 0; i < nFaces; i++) {
-    if (sub[i] !== 1) continue;
-    const Tc = solF.T[wetted[i]];
-    if (!Number.isFinite(Tc)) continue;
-    const qpp = accepted.h[i] * (Tc - Tsat);
-    if (qpp > peakQpp) peakQpp = qpp;
+  const core = solveAtLevel(floodLevel);
+  warnings.push(...core.warnings);
+  if (core.kind === 'error') {
+    return { ok: false, error: core.error, warnings };
   }
-  const qCHF = zuberCHF(sat.rhoF, sat.rhoG, sat.hfg, sat.sigma);
-  if (Number.isFinite(qCHF) && qCHF > 0) {
-    const ratio = peakQpp / qCHF;
-    if (ratio >= CHF_WARN_RATIO) warnings.push(floodedChfMargin(ratio));
-  }
-
-  return { ok: true, sol: solF, robin: accepted.robin, Tsat, warnings };
+  return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings };
 }
