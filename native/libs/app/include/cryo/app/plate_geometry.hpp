@@ -43,6 +43,40 @@ double fluxWcm2(const cryo::HeatSourceRect& s);
 
 double totalPower(const std::vector<cryo::HeatSourceRect>& sources);
 
+/// Axis-aligned rectangle by min-corner + extents, any consistent unit (geometry.ts
+/// RectXYWD).
+struct RectXYWD {
+  double x{0}, y{0}, w{0}, d{0};
+};
+
+/// True when two AABBs overlap; edge/corner contact COUNTS (inclusive comparisons) — a
+/// marquee whose border just grazes a source still selects it. AABB overlap is invariant
+/// under per-axis monotonic remaps, so the plate↔svg y-flip is irrelevant here.
+bool rectsIntersect(const RectXYWD& a, const RectXYWD& b);
+
+/// Rigid group translation delta (geometry.ts groupMoveDelta, verbatim math). Snap is
+/// anchored to the GRABBED rect: dxSnap = snapM(anchor.x + dx) − anchor.x (y alike) — the
+/// anchor lands on the same on-grid target the single-rect move path produces, for on- AND
+/// off-grid anchors (preset-centered sources are generically off-grid); snapping the raw
+/// delta instead would lose the 0.5 mm grid permanently. Then per axis the delta is clamped
+/// to the tightest member constraint — each member keeps x ∈ [0, max(0, plateW − w)] and
+/// y ∈ [0, max(0, plateD − d)] — so a one-member group reproduces a plain move exactly.
+/// Empty members ⇒ the snapped delta unclamped. Inputs in meters.
+struct GroupDelta {
+  double dx{0}, dy{0};
+};
+GroupDelta groupMoveDelta(const cryo::HeatSourceRect& anchor,
+                          const std::vector<cryo::HeatSourceRect>& members, double dx,
+                          double dy, double plateW, double plateD);
+
+/// Marquee hit test (geometry.ts marqueeHits): indices of sources whose RENDERED svg-mm AABB
+/// intersects the band — built exactly as the editor renders: y-flipped
+/// (sy = Dmm − mm(y + d)) with the 0.1 mm minimum visual extent, so a hairline source is
+/// selectable by the band that visually touches it. `band` is svg-mm min-corner + extents.
+/// Ascending indices (the web returns a Set; the sorted vector is the deterministic mirror).
+std::vector<int> marqueeHits(const RectXYWD& band,
+                             const std::vector<cryo::HeatSourceRect>& sources, double Dmm);
+
 /// Offset preset-built sources so the preset footprint is centered on the plate footprint.
 /// `fits` is false when the preset is larger than the plate in either axis (eps 1e-9).
 struct CenteredPreset {

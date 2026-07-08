@@ -266,5 +266,121 @@ int main() {
     check(!proposePorts(bMin, bMax).has_value(), "proposePorts degenerate: nullopt");
   }
 
+  // ============================================================================
+  // describe('rectsIntersect')
+  // ============================================================================
+  {
+    const RectXYWD a{0, 0, 10, 10};
+
+    // 'detects overlap and nesting'
+    check(rectsIntersect(a, RectXYWD{5, 5, 10, 10}), "rectsIntersect: partial overlap");
+    check(rectsIntersect(a, RectXYWD{2, 2, 3, 3}), "rectsIntersect: b inside a");
+    check(rectsIntersect(RectXYWD{2, 2, 3, 3}, a), "rectsIntersect: a contains b (order-free)");
+
+    // 'returns false when separated on either axis'
+    check(!rectsIntersect(a, RectXYWD{11, 0, 5, 5}), "rectsIntersect: gap in x -> false");
+    check(!rectsIntersect(a, RectXYWD{0, 11, 5, 5}), "rectsIntersect: gap in y -> false");
+
+    // 'counts edge and corner touching as intersecting (inclusive rule)'
+    check(rectsIntersect(a, RectXYWD{10, 0, 5, 5}), "rectsIntersect: right edge touches");
+    check(rectsIntersect(a, RectXYWD{10, 10, 5, 5}), "rectsIntersect: corner touches");
+    check(rectsIntersect(a, RectXYWD{-5, 0, 5, 5}), "rectsIntersect: left edge touches");
+  }
+
+  // ============================================================================
+  // describe('groupMoveDelta')
+  // ============================================================================
+  {
+    // 'returns the anchor-snapped delta unclamped for an empty selection'
+    const HeatSourceRect anchor{0.01, 0.02, 0.01, 0.01, 100, std::nullopt};
+    // on-grid anchor + grid-multiple deltas => snap is a value-preserving round trip.
+    GroupDelta r = groupMoveDelta(anchor, {}, 0.003, -0.002, 0.06, 0.06);
+    check(closeTo(r.dx, 0.003, 12), "groupMoveDelta empty: dx = anchor-snapped 0.003");
+    check(closeTo(r.dy, -0.002, 12), "groupMoveDelta empty: dy = anchor-snapped -0.002");
+  }
+  {
+    // 'single member reproduces the plain single-rect move clamp'
+    const HeatSourceRect m{0.01, 0.02, 0.01, 0.01, 100, std::nullopt};
+    // in-range delta passes through (snap round-trip => FP tolerance)
+    GroupDelta thru = groupMoveDelta(m, {m}, 0.005, -0.005, 0.06, 0.06);
+    check(closeTo(thru.dx, 0.005, 12), "groupMoveDelta single: dx in-range 0.005");
+    check(closeTo(thru.dy, -0.005, 12), "groupMoveDelta single: dy in-range -0.005");
+    // clamp at the far edge: x can grow to plateW - w - x = 0.04; y to -0.02 (down to 0)
+    GroupDelta far = groupMoveDelta(m, {m}, 0.1, -0.1, 0.06, 0.06);
+    check(closeTo(far.dx, 0.04, 9), "groupMoveDelta single: dx clamps far to 0.04");
+    check(closeTo(far.dy, -0.02, 9), "groupMoveDelta single: dy clamps far to -0.02");
+    // clamp at the near edge (x down to 0 => dx = -0.01)
+    GroupDelta near = groupMoveDelta(m, {m}, -0.1, 0.1, 0.06, 0.06);
+    check(closeTo(near.dx, -0.01, 9), "groupMoveDelta single: dx clamps near to -0.01");
+    check(closeTo(near.dy, 0.03, 9), "groupMoveDelta single: dy up to plateD-d-y = 0.03");
+  }
+  {
+    // 'an OFF-GRID anchor lands on the 0.5 mm grid, matching clamp(snapM(o.x + dxM), ...)'
+    // x = 7.3 mm, drag +1.1 mm: single-rect result = snapM(8.4 mm) = 8.5 mm (ON grid).
+    const HeatSourceRect m{0.0073, 0.0041, 0.01, 0.01, 100, std::nullopt};
+    GroupDelta r = groupMoveDelta(m, {m}, 0.0011, 0.0011, 0.06, 0.06);
+    check(closeTo(m.x + r.dx, 0.0085, 12), "groupMoveDelta off-grid: x lands 0.0085 (16.8->17)");
+    check(closeTo(m.y + r.dy, 0.005, 12), "groupMoveDelta off-grid: y lands 0.005 (10.4->10)");
+    // and the landing positions are exact grid multiples
+    const double rx = (m.x + r.dx) / 0.0005;
+    const double ry = (m.y + r.dy) / 0.0005;
+    check(closeTo(rx, std::round(rx), 9), "groupMoveDelta off-grid: x is an exact grid multiple");
+    check(closeTo(ry, std::round(ry), 9), "groupMoveDelta off-grid: y is an exact grid multiple");
+  }
+  {
+    // 'clamps to the tightest member on each axis without deforming'
+    const HeatSourceRect A{0, 0, 0.01, 0.01, 1, std::nullopt};
+    const HeatSourceRect B{0.02, 0.03, 0.01, 0.01, 1, std::nullopt};
+    // rightward: B allows +(0.06-0.01-0.02)=0.03; A allows +0.05 -> min 0.03
+    check(closeTo(groupMoveDelta(A, {A, B}, 0.1, 0, 0.06, 0.06).dx, 0.03, 9),
+          "groupMoveDelta tightest: dx clamps to B's 0.03");
+    // downward (y): B allows +(0.06-0.01-0.03)=0.02; A allows +0.05 -> min 0.02
+    check(closeTo(groupMoveDelta(A, {A, B}, 0, 0.1, 0.06, 0.06).dy, 0.02, 9),
+          "groupMoveDelta tightest: dy clamps to B's 0.02");
+    // leftward/up: A at 0 blocks any negative move -> clamp to 0
+    GroupDelta blocked = groupMoveDelta(A, {A, B}, -0.1, -0.1, 0.06, 0.06);
+    check(closeTo(blocked.dx, 0, 9), "groupMoveDelta tightest: dx blocked at 0 (A pinned)");
+    check(closeTo(blocked.dy, 0, 9), "groupMoveDelta tightest: dy blocked at 0 (A pinned)");
+  }
+  {
+    // 'clamps both axes simultaneously for a partial-range delta'
+    const HeatSourceRect A{0.005, 0.005, 0.01, 0.01, 1, std::nullopt};
+    const HeatSourceRect B{0.04, 0.045, 0.01, 0.01, 1, std::nullopt};
+    // x: B allows +0.01 (from 0.02); y: B allows +0.005 (from 0.02)
+    GroupDelta r = groupMoveDelta(A, {A, B}, 0.02, 0.02, 0.06, 0.06);
+    check(closeTo(r.dx, 0.01, 9), "groupMoveDelta both-axes: dx clamped 0.02->0.01");
+    check(closeTo(r.dy, 0.005, 9), "groupMoveDelta both-axes: dy clamped 0.02->0.005");
+  }
+
+  // ============================================================================
+  // describe('marqueeHits')
+  // 60×60 mm plate (Dmm = 60). Source 0 at plate-local (10mm,10mm,10×10mm):
+  // svg AABB = { x: 10, y: 60 − 20 = 40, w: 10, d: 10 }.
+  // ============================================================================
+  {
+    const std::vector<HeatSourceRect> src{
+        {0.01, 0.01, 0.01, 0.01, 100, std::nullopt},
+        {0.04, 0.045, 0.01, 0.01, 50, std::nullopt},
+    };
+
+    // 'selects via the y-FLIPPED svg AABB (a band at raw plate-y misses)'
+    check((marqueeHits(RectXYWD{8, 38, 14, 14}, src, 60) == std::vector<int>{0}),
+          "marqueeHits: y-flipped band hits source 0");
+    check(marqueeHits(RectXYWD{8, 8, 6, 6}, src, 60).empty(),
+          "marqueeHits: unflipped plate-y band hits nothing");
+
+    // 'edge contact counts (inclusive rule) and multi-hit bands select every member'
+    check((marqueeHits(RectXYWD{0, 40, 10, 5}, src, 60) == std::vector<int>{0}),
+          "marqueeHits: band right edge grazes source 0's left edge");
+    check((marqueeHits(RectXYWD{0, 0, 60, 60}, src, 60) == std::vector<int>{0, 1}),
+          "marqueeHits: full-plate band selects both (ascending)");
+
+    // 'a hairline source is still selectable through its 0.1 mm minimum visual extent'
+    const std::vector<HeatSourceRect> hair{{0.01, 0.01, 0, 0, 10, std::nullopt}};
+    // Rendered AABB = { x: 10, y: 60 − 10 = 50, w: 0.1, d: 0.1 }; band grazes only via min extent.
+    check(marqueeHits(RectXYWD{10.05, 49, 2, 2}, hair, 60).size() == 1,
+          "marqueeHits: hairline source selectable via 0.1 mm min visual extent");
+  }
+
   return exitCode();
 }

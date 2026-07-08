@@ -7,8 +7,12 @@
 #include "cryo/app/loadmap.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <set>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/plate_geometry.hpp"  // snapM, clamp, totalPower, centerPresetSources, kSnapM
@@ -41,26 +45,207 @@ PlateFootprint plateFootprint(
 }
 
 // --------------------------------------------------------------------------------------------
-// moveDrag (tsx:83-105)
+// Selection edits (tsx toggleSelected:100-107, removeSource reindex:314-321)
 // --------------------------------------------------------------------------------------------
-std::optional<cryo::HeatSourceRect> dragRect(const LoadMapDrag& drag, std::size_t sourceCount,
-                                             double pointerXmm, double pointerYmm, double plateW,
-                                             double plateD) {
-  // Dead-drag guard (tsx:85 `d.idx >= sources.length`): nothing to replace.
-  if (drag.idx < 0 || static_cast<std::size_t>(drag.idx) >= sourceCount) return std::nullopt;
+void toggleSelected(std::set<int>& selected, int idx) {
+  if (selected.count(idx) > 0)
+    selected.erase(idx);
+  else
+    selected.insert(idx);
+}
 
-  const double dxM = fromMm(pointerXmm - drag.startX);
-  const double dyM = -fromMm(pointerYmm - drag.startY);  // svg y down, plate y up
-  const cryo::HeatSourceRect& o = drag.orig;
-  cryo::HeatSourceRect r = o;  // power/label ride along from orig
-  if (drag.mode == DragMode::Move) {
-    r.x = clamp(snapM(o.x + dxM), 0, std::max(0.0, plateW - o.w));
-    r.y = clamp(snapM(o.y + dyM), 0, std::max(0.0, plateD - o.d));
+std::set<int> reindexAfterRemove(const std::set<int>& selected, int idx) {
+  std::set<int> next;
+  for (const int i : selected) {
+    if (i == idx) continue;  // drop the removed row
+    next.insert(i > idx ? i - 1 : i);
+  }
+  return next;
+}
+
+// --------------------------------------------------------------------------------------------
+// startDrag (tsx:109-170) — resize / ctrl-toggle / group-move / single-move dispatch.
+// --------------------------------------------------------------------------------------------
+void beginDrag(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, int idx,
+               DragMode mode, bool ctrl, double pointerXmm, double pointerYmm) {
+  const cryo::HeatSourceRect grabbed = sources[static_cast<std::size_t>(idx)];
+
+  // Resize grips affect only their own rect and never touch the selection (tsx:118-131).
+  if (mode == DragMode::Resize) {
+    LoadMapDrag d;
+    d.idx = idx;
+    d.mode = mode;
+    d.startX = pointerXmm;
+    d.startY = pointerYmm;
+    d.orig = grabbed;
+    d.members = {DragMember{idx, grabbed}};
+    d.moved = false;
+    d.collapseTo = std::nullopt;
+    st.drag = std::move(d);
+    return;
+  }
+
+  // Ctrl/meta-click toggles membership; a selection edit, not a drag (tsx:133-137).
+  if (ctrl) {
+    toggleSelected(st.selected, idx);
+    return;
+  }
+
+  const bool inGroup = st.selected.count(idx) > 0 && st.selected.size() > 1;
+  if (inGroup) {
+    // Group move: translate every selected rect; a no-move click collapses to single-select.
+    LoadMapDrag d;
+    d.idx = idx;
+    d.mode = mode;
+    d.startX = pointerXmm;
+    d.startY = pointerYmm;
+    d.orig = grabbed;
+    for (const int i : st.selected) {  // tsx: [...selected].filter(i => i < sources.length)
+      if (static_cast<std::size_t>(i) < sources.size())
+        d.members.push_back(DragMember{i, sources[static_cast<std::size_t>(i)]});
+    }
+    d.moved = false;
+    d.collapseTo = idx;
+    st.drag = std::move(d);
   } else {
+    // Plain click / single move: select just this rect and move it alone (tsx:156-169).
+    st.selected = {idx};
+    LoadMapDrag d;
+    d.idx = idx;
+    d.mode = mode;
+    d.startX = pointerXmm;
+    d.startY = pointerYmm;
+    d.orig = grabbed;
+    d.members = {DragMember{idx, grabbed}};
+    d.moved = false;
+    d.collapseTo = std::nullopt;
+    st.drag = std::move(d);
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// moveDrag (tsx:172-206) — dead-drag guard, moved flip, resize / rigid group translation.
+// --------------------------------------------------------------------------------------------
+std::optional<std::vector<cryo::HeatSourceRect>> dragSources(
+    LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, double pointerXmm,
+    double pointerYmm, double plateW, double plateD) {
+  if (!st.drag.has_value()) return std::nullopt;
+  LoadMapDrag& d = *st.drag;
+  // Dead-drag guard (tsx:174 `d.idx >= sources.length`).
+  if (d.idx < 0 || static_cast<std::size_t>(d.idx) >= sources.size()) return std::nullopt;
+
+  const double dxMm = pointerXmm - d.startX;
+  const double dyMm = pointerYmm - d.startY;
+  if (!d.moved && std::hypot(dxMm, dyMm) >= kClickEpsMm) d.moved = true;
+  const double dxM = fromMm(dxMm);
+  const double dyM = -fromMm(dyMm);  // svg y down, plate y up
+
+  std::vector<cryo::HeatSourceRect> next = sources;
+  if (d.mode == DragMode::Resize) {
+    const cryo::HeatSourceRect& o = d.orig;
+    cryo::HeatSourceRect r = o;  // power/label ride along from orig
     r.w = clamp(snapM(o.w + dxM), kSnapM, std::max(kSnapM, plateW - o.x));
     r.d = clamp(snapM(o.d + dyM), kSnapM, std::max(kSnapM, plateD - o.y));
+    next[static_cast<std::size_t>(d.idx)] = r;
+  } else {
+    // Rigid group translation: snap anchored to the grabbed rect, clamped to the group.
+    std::vector<cryo::HeatSourceRect> memberOrigs;
+    memberOrigs.reserve(d.members.size());
+    for (const DragMember& m : d.members) memberOrigs.push_back(m.orig);
+    const GroupDelta gd = groupMoveDelta(d.orig, memberOrigs, dxM, dyM, plateW, plateD);
+    for (const DragMember& m : d.members) {
+      if (m.idx < 0 || static_cast<std::size_t>(m.idx) >= next.size()) continue;
+      cryo::HeatSourceRect r = m.orig;  // power/label ride along from each member's orig
+      r.x = m.orig.x + gd.dx;
+      r.y = m.orig.y + gd.dy;
+      next[static_cast<std::size_t>(m.idx)] = r;
+    }
   }
-  return r;
+  return next;
+}
+
+// endDrag (tsx:208-214) — clears drag; no-move Move click of a group member collapses.
+void endDrag(LoadMapUiState& st) {
+  if (!st.drag.has_value()) return;
+  const LoadMapDrag d = *st.drag;
+  st.drag.reset();
+  if (d.mode == DragMode::Move && !d.moved && d.collapseTo.has_value())
+    st.selected = {*d.collapseTo};
+}
+
+// --------------------------------------------------------------------------------------------
+// Marquee handlers (tsx startMarquee:217-227, moveMarquee:229-235, endMarquee:237-260).
+// --------------------------------------------------------------------------------------------
+void beginMarquee(LoadMapUiState& st, bool ctrl, double pointerXmm, double pointerYmm) {
+  LoadMapMarquee m;
+  m.startX = pointerXmm;
+  m.startY = pointerYmm;
+  m.curX = pointerXmm;
+  m.curY = pointerYmm;
+  m.additive = ctrl;
+  m.moved = false;
+  st.marquee = m;
+}
+
+void moveMarquee(LoadMapUiState& st, double pointerXmm, double pointerYmm) {
+  if (!st.marquee.has_value()) return;
+  LoadMapMarquee& m = *st.marquee;
+  if (!m.moved && std::hypot(pointerXmm - m.startX, pointerYmm - m.startY) >= kClickEpsMm)
+    m.moved = true;
+  m.curX = pointerXmm;
+  m.curY = pointerYmm;
+}
+
+void endMarquee(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, double Dmm,
+                double pointerXmm, double pointerYmm) {
+  if (!st.marquee.has_value()) return;
+  const LoadMapMarquee m = *st.marquee;
+  st.marquee.reset();
+  if (!m.moved) {
+    // Bare background click clears the selection; a ctrl-held click preserves it (tsx:242-247).
+    if (!m.additive) st.selected.clear();
+    return;
+  }
+  // Intersection runs in svg-mm space; the AABB of start..the final pointer.
+  const RectXYWD band{
+      std::min(m.startX, pointerXmm),
+      std::min(m.startY, pointerYmm),
+      std::abs(pointerXmm - m.startX),
+      std::abs(pointerYmm - m.startY),
+  };
+  const std::vector<int> hits = marqueeHits(band, sources, Dmm);
+  if (m.additive) {
+    for (const int h : hits) st.selected.insert(h);  // union with existing selection
+  } else {
+    st.selected = std::set<int>(hits.begin(), hits.end());
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// commitX/Y/W/D (tsx:285-300) — typed geometry, snapped+clamped exactly like the drag path.
+// --------------------------------------------------------------------------------------------
+std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
+    const std::vector<cryo::HeatSourceRect>& sources, int idx, GeomField f, double valueMm,
+    double plateW, double plateD) {
+  if (idx < 0 || static_cast<std::size_t>(idx) >= sources.size()) return std::nullopt;
+  std::vector<cryo::HeatSourceRect> next = sources;
+  cryo::HeatSourceRect& s = next[static_cast<std::size_t>(idx)];
+  const double v = snapM(fromMm(valueMm));
+  switch (f) {
+    case GeomField::X:
+      s.x = clamp(v, 0, std::max(0.0, plateW - s.w));
+      break;
+    case GeomField::Y:
+      s.y = clamp(v, 0, std::max(0.0, plateD - s.d));
+      break;
+    case GeomField::W:
+      s.w = clamp(v, kSnapM, std::max(kSnapM, plateW - s.x));
+      break;
+    case GeomField::D:
+      s.d = clamp(v, kSnapM, std::max(kSnapM, plateD - s.y));
+      break;
+  }
+  return next;
 }
 
 // --------------------------------------------------------------------------------------------

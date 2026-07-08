@@ -19,10 +19,14 @@
 // (FIRST match in node order), updateNodeData(linked.id, {Q: totalPower(next)}). Note the web
 // consequence, preserved verbatim: updateNodeData marks the cycle stale even when the total
 // (hence Q) is unchanged — dragging a source on a linked plate re-flags a fresh solve.
+// UX batch (E4/P1.4): multi-select (ctrl toggle, marquee, rigid group drag with the
+// anchor-snapped delta), typed x/y/w/d commits, remove-reindex — same web file, verbatim.
 // ============================================================================================
 #pragma once
 
+#include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,36 +63,115 @@ PlateFootprint plateFootprint(
 // Interaction state machine (DragState + the pointer handlers, verbatim math)
 // --------------------------------------------------------------------------------------------
 
+/// Movement threshold (svg mm) below which a pointer gesture counts as a click
+/// (LoadMapEditor.tsx CLICK_EPS_MM).
+inline constexpr double kClickEpsMm = 0.5;
+
 enum class DragMode : uint8_t { Move, Resize };
 
-/// Mirror of the web DragState ref. startX/startY are SVG mm at pointer-down; `orig` is the
-/// rect COPY taken at pointer-down (all drag math is orig-relative — never incremental).
+struct DragMember {
+  int idx{-1};
+  cryo::HeatSourceRect orig;
+};
+
+/// Mirror of the web DragState ref (UX batch). startX/startY are SVG mm at pointer-down;
+/// `orig` is the GRABBED rect's copy taken at pointer-down (resize math and the group-move
+/// snap anchor are orig-relative — never incremental). members = the rects a Move
+/// translates: the grabbed rect alone, or the whole selection when the grab is a member of
+/// a >1 selection (each with its own pointer-down copy). moved flips once the pointer
+/// exceeds kClickEpsMm (Euclidean) from start and never unflips. collapseTo: on a no-move
+/// click of a group member, endDrag single-selects this index (the web plain-click-on-member
+/// behavior).
 struct LoadMapDrag {
   int idx{-1};
   DragMode mode{DragMode::Move};
   double startX{0};
   double startY{0};
   cryo::HeatSourceRect orig;
+  std::vector<DragMember> members;
+  bool moved{false};
+  std::optional<int> collapseTo;
 };
 
-/// Transient editor UI state (mirrors the component's useState/useRef locals).
+/// Mirror of the web MarqueeDrag ref + MarqueeState render band. additive = ctrl/meta held
+/// at pointer-down (endMarquee unions with the existing selection instead of replacing).
+/// curX/curY = latest pointer (the painter derives the visual band from start..cur; the web
+/// keeps that in separate React state — folding it in here is a recorded representation
+/// deviation with identical behavior).
+struct LoadMapMarquee {
+  double startX{0};
+  double startY{0};
+  double curX{0};
+  double curY{0};
+  bool additive{false};
+  bool moved{false};
+};
+
+/// Transient editor UI state (mirrors the component's useState/useRef locals). selected is
+/// ordered where the web Set<number> is insertion-ordered; no ported behavior depends on
+/// iteration order (the group clamp is order-independent, reindexAfterRemove rebuilds).
 struct LoadMapUiState {
   std::optional<LoadMapDrag> drag;
-  std::optional<int> selected;      ///< selected source index (null ⇒ none)
+  std::optional<LoadMapMarquee> marquee;
+  std::set<int> selected;
   std::string presetId;             ///< "" ⇒ the "Preset…" placeholder option
   double presetPower{400};
   std::optional<std::string> presetWarn;
 };
 
-/// moveDrag (LoadMapEditor.tsx:83-105): given the CURRENT pointer position in SVG mm and the
-/// live sources array, return the replacement rect for drag.idx — or nullopt when the drag is
-/// dead (no drag, or idx >= sources.size(), the web guard). dxM=fromMm(px−startX),
-/// dyM=−fromMm(py−startY) (SVG y down, plate y up); Move: x=clamp(snapM(orig.x+dxM), 0,
-/// max(0, plateW−orig.w)) and y alike with plateD/orig.d; Resize: w=clamp(snapM(orig.w+dxM),
-/// kSnapM, max(kSnapM, plateW−orig.x)) and d alike. power/label ride along from orig.
-std::optional<cryo::HeatSourceRect> dragRect(const LoadMapDrag& drag,
-                                             std::size_t sourceCount, double pointerXmm,
-                                             double pointerYmm, double plateW, double plateD);
+/// Ctrl/meta-click membership toggle (tsx toggleSelected).
+void toggleSelected(std::set<int>& selected, int idx);
+
+/// Selection reindex after removing source `idx` (tsx removeSource): drop idx, indices above
+/// it shift down one — the rest of a multi-selection stays selected, no stale indices.
+std::set<int> reindexAfterRemove(const std::set<int>& selected, int idx);
+
+/// Pointer-down on a rect body or its resize grip (tsx startDrag). Resize: members = the
+/// rect alone, selection UNTOUCHED. Move with ctrl: toggleSelected only — no drag starts.
+/// Move on a member of a >1 selection: group drag — members = every selected index <
+/// sources.size() with pointer-down copies, collapseTo = idx. Any other Move: selection ←
+/// {idx}, single-member drag. Never touches st.marquee.
+void beginDrag(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, int idx,
+               DragMode mode, bool ctrl, double pointerXmm, double pointerYmm);
+
+/// Pointer-move while dragging (tsx moveDrag): the full replacement sources array for the
+/// current pointer, updating drag.moved. nullopt when there is no drag or drag.idx >=
+/// sources.size() (the web dead-drag guard). dxM = fromMm(px − startX), dyM = −fromMm(py −
+/// startY) (svg y down, plate y up). Resize (drag.idx only): w = clamp(snapM(orig.w + dxM),
+/// kSnapM, max(kSnapM, plateW − orig.x)), d alike with plateD/orig.y. Move: rigid
+/// translation of every member by groupMoveDelta(orig, members' origs, dxM, dyM) — member
+/// idx >= size skipped, power/label ride along from each member's orig.
+std::optional<std::vector<cryo::HeatSourceRect>> dragSources(
+    LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, double pointerXmm,
+    double pointerYmm, double plateW, double plateD);
+
+/// Pointer-up/cancel (tsx endDrag): clears drag; a no-move Move click of a group member
+/// collapses the selection to {collapseTo}.
+void endDrag(LoadMapUiState& st);
+
+/// Background pointer-down (tsx startMarquee): begins a marquee at the pointer with
+/// additive = ctrl.
+void beginMarquee(LoadMapUiState& st, bool ctrl, double pointerXmm, double pointerYmm);
+
+/// Background pointer-move (tsx moveMarquee): updates cur and the moved flip (kClickEpsMm
+/// from start, Euclidean). No-op without a marquee.
+void moveMarquee(LoadMapUiState& st, double pointerXmm, double pointerYmm);
+
+/// Background pointer-up (tsx endMarquee): clears the marquee. No-move: a bare click clears
+/// the selection, an additive click preserves it. Moved: band = the AABB of start..the final
+/// pointer, hits = marqueeHits(band, sources, Dmm); additive ⇒ selection ∪ hits, else
+/// selection ← hits.
+void endMarquee(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources,
+                double Dmm, double pointerXmm, double pointerYmm);
+
+/// Typed-geometry commit (tsx commitX/Y/W/D): `valueMm` in mm, snapped + clamped EXACTLY
+/// like the drag path — X: x = clamp(snapM(fromMm(mm)), 0, max(0, plateW − w)); Y alike with
+/// plateD/d; W: w = clamp(snapM(fromMm(mm)), kSnapM, max(kSnapM, plateW − x)); D alike with
+/// plateD/y. Returns the replacement array; idx out of range ⇒ nullopt.
+enum class GeomField : uint8_t { X, Y, W, D };
+std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
+    const std::vector<cryo::HeatSourceRect>& sources, int idx, GeomField f, double valueMm,
+    double plateW, double plateD);
 
 // --------------------------------------------------------------------------------------------
 // List operations (pure builders — the caller routes results through applyLoadSources)

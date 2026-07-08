@@ -2,8 +2,14 @@
 // loadmap_test.cpp (labels cpu;app) — the load-map editor pure module (cryo/app/loadmap.hpp),
 // transliterated behaviour of src/ui/platelab/LoadMapEditor.tsx's non-rendering half:
 //   - layoutLoadMap centering (xMidYMid meet) + plateFootprint default/from-bounds;
-//   - dragRect Move (snap→clamp, incl. a negative-delta case + the plateW−w<0 degenerate that
-//     clamps hi to 0) and Resize (floors at kSnapM), plus the dead-drag guard (idx>=count);
+//   - dragSources single-member Move (snap→clamp, incl. a negative-delta case + the plateW−w<0
+//     degenerate that clamps hi to 0, the off-grid snap-before-clamp order pin) and Resize
+//     (floors at kSnapM, ignores the selection), plus the dead-drag guard (idx>=count) —
+//     single-member group drag ≡ the old dragRect expectations (the contract guarantee);
+//   - multi-select: ctrl-click toggle (no drag), rigid anchor-snapped group drag (off-grid
+//     anchor, two rects), no-move collapse-to-single, marquee replace vs ctrl-additive union,
+//     bare vs ctrl background click, reindexAfterRemove;
+//   - withTypedGeom X/Y/W/D snap+clamp edges (mirror commitX/Y/W/D);
 //   - withAddedSource (centered, label "src {n+1}", power 100, NO upper clamp);
 //   - withDuplicatedSource label rules (present+non-empty → "{label} copy"; nullopt/empty → none);
 //   - applyPreset for all three presets (unknown id → nullopt; byte-exact warn on a too-big
@@ -14,6 +20,7 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -89,114 +96,274 @@ int main() {
   }
 
   // ============================================================================
-  // dragRect — Move (tsx:91-96)
+  // dragSources — single-member Move (tsx:172-206). The contract guarantees a single-member
+  // group drag reproduces the old dragRect Move math exactly; each case starts the drag via
+  // beginDrag (which captures orig = sources[idx], members = the grabbed rect alone).
   // ============================================================================
   {
     // Positive-delta move: startX=10mm, px=30mm -> dxM=+0.02; startY=20mm, py=10mm ->
     // dyM=-fromMm(10-20)=+0.01. o=(0.01,0.01,0.01,0.01). plate 0.06 x 0.06.
-    LoadMapDrag d;
-    d.idx = 0;
-    d.mode = DragMode::Move;
-    d.startX = 10;
-    d.startY = 20;
-    d.orig = rect(0.01, 0.01, 0.01, 0.01, 100, std::string("die"));
-    auto r = dragRect(d, 1, 30, 10, 0.06, 0.06);
-    check(r.has_value(), "move+: produces a rect");
-    check(r && closeTo(r->x, clamp(snapM(0.01 + 0.02), 0, 0.05), 9), "move+: x snap+clamp");
-    check(r && closeTo(r->y, clamp(snapM(0.01 + 0.01), 0, 0.05), 9), "move+: y snap+clamp");
-    check(r && r->power == 100 && r->label == std::string("die"), "move+: power/label ride along");
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 100, std::string("die"))};
+    beginDrag(st, sources, 0, DragMode::Move, false, 10, 20);
+    auto r = dragSources(st, sources, 30, 10, 0.06, 0.06);
+    check(r.has_value(), "move+: produces sources");
+    check(r && closeTo(r->at(0).x, clamp(snapM(0.01 + 0.02), 0, 0.05), 9), "move+: x snap+clamp");
+    check(r && closeTo(r->at(0).y, clamp(snapM(0.01 + 0.01), 0, 0.05), 9), "move+: y snap+clamp");
+    check(r && r->at(0).power == 100 && r->at(0).label == std::string("die"),
+          "move+: power/label ride along");
+    check(st.drag.has_value() && st.drag->moved, "move+: pointer past kClickEpsMm -> moved");
   }
   {
     // Negative-delta move landing cleanly positive: startX=30mm, px=20mm -> dxM=-0.01.
-    LoadMapDrag d;
-    d.idx = 0;
-    d.mode = DragMode::Move;
-    d.startX = 30;
-    d.startY = 0;
-    d.orig = rect(0.02, 0.02, 0.01, 0.01, 50, std::nullopt);
-    auto r = dragRect(d, 1, 20, 0, 0.06, 0.06);
-    check(r && closeTo(r->x, 0.01, 9), "move-: negative dx lands at 0.01");
-    check(r && closeTo(r->y, 0.02, 9), "move-: dy=0 keeps y");
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0.02, 0.02, 0.01, 0.01, 50, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Move, false, 30, 0);
+    auto r = dragSources(st, sources, 20, 0, 0.06, 0.06);
+    check(r && closeTo(r->at(0).x, 0.01, 9), "move-: negative dx lands at 0.01");
+    check(r && closeTo(r->at(0).y, 0.02, 9), "move-: dy=0 keeps y");
   }
   {
     // Negative-delta JS-round case: intermediate o.x+dxM = -0.00025 (q = -0.5). snapM rounds the
     // negative half UP toward +Inf (JS Math.round: floor(q+0.5)=floor(0)=0), then clamp lo 0 -> 0.
     // px=-0.25mm -> dxM=fromMm(-0.25)=-0.00025; o.x=0.
-    LoadMapDrag d;
-    d.idx = 0;
-    d.mode = DragMode::Move;
-    d.startX = 0;
-    d.startY = 0;
-    d.orig = rect(0.0, 0.005, 0.01, 0.01, 10, std::nullopt);
-    auto r = dragRect(d, 1, -0.25, 0, 0.06, 0.06);
-    check(r && r->x == 0.0, "move JS-round: snapM(-0.00025) rounds up to -0, clamp lo -> 0.0");
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0.0, 0.005, 0.01, 0.01, 10, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Move, false, 0, 0);
+    auto r = dragSources(st, sources, -0.25, 0, 0.06, 0.06);
+    check(r && r->at(0).x == 0.0, "move JS-round: snapM(-0.00025) rounds up to -0, clamp lo -> 0.0");
   }
   {
     // Snap-BEFORE-clamp ORDER pin (N7 review): an OFF-GRID clamp boundary distinguishes the
     // orders. plateW=0.0247 (not a 0.5mm multiple), o=(x 0.01, w 0.005) -> hi = 0.0197.
-    // Big +dx: snap(0.11)=0.11 -> clamp to 0.0197 (snap-before-clamp, tsx order).
-    // The swapped order would give snapM(clamp(0.11,0,0.0197)) = snapM(0.0197) = 0.0195.
-    // Hardcoded literal expected (NOT computed with snapM/clamp — anti-tautology).
-    LoadMapDrag d;
-    d.idx = 0;
-    d.mode = DragMode::Move;
-    d.startX = 0;
-    d.startY = 0;
-    d.orig = rect(0.01, 0.0, 0.005, 0.005, 10, std::nullopt);
-    auto r = dragRect(d, 1, 100, 0, 0.0247, 0.06);  // dxM = +0.1
-    check(r && closeTo(r->x, 0.0197, 12), "move order-pin: off-grid hi keeps 0.0197 (snap->clamp)");
-    check(r && !(closeTo(r->x, 0.0195, 12)), "move order-pin: NOT the clamp->snap value 0.0195");
+    // Big +dx: snap(0.11)=0.11 -> anchor-snapped delta clamped so x lands 0.0197 (snap->clamp).
+    // The swapped order would give 0.0195. Hardcoded literal (NOT computed — anti-tautology).
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0.01, 0.0, 0.005, 0.005, 10, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Move, false, 0, 0);
+    auto r = dragSources(st, sources, 100, 0, 0.0247, 0.06);  // dxM = +0.1
+    check(r && closeTo(r->at(0).x, 0.0197, 12), "move order-pin: off-grid hi keeps 0.0197");
+    check(r && !(closeTo(r->at(0).x, 0.0195, 12)), "move order-pin: NOT the clamp->snap 0.0195");
   }
   {
     // Degenerate: source wider than the plate -> hi = max(0, plateW - o.w) = 0, so x clamps to 0
     // regardless of the (positive) snapped intermediate. o.w=0.08 > plateW=0.06.
-    LoadMapDrag d;
-    d.idx = 0;
-    d.mode = DragMode::Move;
-    d.startX = 0;
-    d.startY = 0;
-    d.orig = rect(0.02, 0.02, 0.08, 0.08, 10, std::nullopt);
-    auto r = dragRect(d, 1, 50, -50, 0.06, 0.06);  // pushes x/y positive; hi is 0
-    check(r && r->x == 0.0, "move degenerate: plateW-w<0 -> clamp hi 0 -> x=0");
-    check(r && r->y == 0.0, "move degenerate: plateD-d<0 -> clamp hi 0 -> y=0");
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0.02, 0.02, 0.08, 0.08, 10, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Move, false, 0, 0);
+    auto r = dragSources(st, sources, 50, -50, 0.06, 0.06);  // pushes x/y positive; hi is 0
+    check(r && r->at(0).x == 0.0, "move degenerate: plateW-w<0 -> clamp hi 0 -> x=0");
+    check(r && r->at(0).y == 0.0, "move degenerate: plateD-d<0 -> clamp hi 0 -> y=0");
   }
 
   // ============================================================================
-  // dragRect — Resize (tsx:98-102) + dead-drag guard (tsx:85)
+  // dragSources — Resize (tsx:182-188): edits only the grabbed rect's w/d, ignores selection.
   // ============================================================================
   {
     // Shrink below the floor: o.w=0.01, dxM large-negative -> snapM(neg) clamps up to kSnapM.
-    LoadMapDrag d;
-    d.idx = 0;
-    d.mode = DragMode::Resize;
-    d.startX = 0;
-    d.startY = 0;
-    d.orig = rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt);
-    auto r = dragRect(d, 1, -50, 50, 0.06, 0.06);  // dxM=-0.05, dyM=-0.05
-    check(r && r->w == kSnapM, "resize: w floors at kSnapM");
-    check(r && r->d == kSnapM, "resize: d floors at kSnapM");
-    check(r && r->x == 0.01 && r->y == 0.01, "resize: x/y unchanged (Resize edits w/d only)");
+    LoadMapUiState st;
+    st.selected = {0, 1};  // pre-existing multi-selection must be left untouched by a resize
+    std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt),
+                                        rect(0.03, 0.03, 0.01, 0.01, 200, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Resize, false, 0, 0);
+    check((st.selected == std::set<int>{0, 1}), "resize: selection UNTOUCHED");
+    check(st.drag.has_value() && st.drag->members.size() == 1 && st.drag->members[0].idx == 0,
+          "resize: members = grabbed rect alone");
+    auto r = dragSources(st, sources, -50, 50, 0.06, 0.06);  // dxM=-0.05, dyM=-0.05
+    check(r && r->at(0).w == kSnapM, "resize: w floors at kSnapM");
+    check(r && r->at(0).d == kSnapM, "resize: d floors at kSnapM");
+    check(r && r->at(0).x == 0.01 && r->at(0).y == 0.01, "resize: x/y unchanged (edits w/d only)");
+    check(r && r->at(1).w == 0.01 && r->at(1).x == 0.03, "resize: the other rect is untouched");
   }
   {
     // Normal resize: grow. dxM=+0.01 -> w=clamp(snapM(0.01+0.01), kSnapM, plateW-o.x=0.05).
-    LoadMapDrag d;
-    d.idx = 0;
-    d.mode = DragMode::Resize;
-    d.startX = 0;
-    d.startY = 0;
-    d.orig = rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt);
-    auto r = dragRect(d, 1, 10, -10, 0.06, 0.06);  // dxM=+0.01, dyM=+0.01
-    check(r && closeTo(r->w, clamp(snapM(0.02), kSnapM, 0.05), 9), "resize: w snap+clamp hi");
-    check(r && closeTo(r->d, clamp(snapM(0.02), kSnapM, 0.05), 9), "resize: d snap+clamp hi");
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Resize, false, 0, 0);
+    auto r = dragSources(st, sources, 10, -10, 0.06, 0.06);  // dxM=+0.01, dyM=+0.01
+    check(r && closeTo(r->at(0).w, clamp(snapM(0.02), kSnapM, 0.05), 9), "resize: w snap+clamp hi");
+    check(r && closeTo(r->at(0).d, clamp(snapM(0.02), kSnapM, 0.05), 9), "resize: d snap+clamp hi");
   }
   {
-    // Dead-drag guard: idx >= sourceCount -> nullopt (tsx:85 `d.idx >= sources.length`).
+    // Dead-drag guard: drag.idx >= sources.size() -> nullopt (tsx:174 `d.idx >= sources.length`).
+    // Constructed directly (beginDrag would never capture an out-of-range idx).
+    LoadMapUiState st;
     LoadMapDrag d;
     d.idx = 3;
     d.mode = DragMode::Move;
     d.orig = rect(0, 0, 0.01, 0.01, 10, std::nullopt);
-    check(!dragRect(d, 2, 5, 5, 0.06, 0.06).has_value(),
-          "dead-drag: idx>=count returns nullopt");
+    st.drag = d;
+    std::vector<HeatSourceRect> sources{rect(0, 0, 0.01, 0.01, 10, std::nullopt),
+                                        rect(0, 0, 0.01, 0.01, 10, std::nullopt)};
+    check(!dragSources(st, sources, 5, 5, 0.06, 0.06).has_value(),
+          "dead-drag: idx>=size returns nullopt");
+  }
+  {
+    // No drag at all -> nullopt.
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0, 0, 0.01, 0.01, 10, std::nullopt)};
+    check(!dragSources(st, sources, 5, 5, 0.06, 0.06).has_value(), "no-drag: nullopt");
+  }
+
+  // ============================================================================
+  // Multi-select: ctrl-click toggle, group drag, no-move collapse (tsx startDrag/endDrag).
+  // ============================================================================
+  {
+    // ctrl-click toggles membership and starts NO drag (tsx:133-137).
+    LoadMapUiState st;
+    std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt),
+                                        rect(0.02, 0.02, 0.01, 0.01, 100, std::nullopt)};
+    beginDrag(st, sources, 1, DragMode::Move, true, 5, 5);
+    check(!st.drag.has_value(), "ctrl-click: no drag started");
+    check(st.selected.size() == 1 && st.selected.count(1) == 1, "ctrl-click: idx 1 toggled IN");
+    beginDrag(st, sources, 1, DragMode::Move, true, 5, 5);
+    check(!st.drag.has_value() && st.selected.count(1) == 0, "ctrl-click again: idx 1 toggled OUT");
+  }
+  {
+    // Rigid group drag with an OFF-GRID anchor: the anchor lands on the 0.5 mm grid, the whole
+    // group shifts by that one delta (relative offsets preserved, power/label ride along).
+    // rect0 anchor x=7.3mm y=4.1mm off-grid; drag +1.1mm both axes -> anchor -> (8.5mm, 5.0mm),
+    // delta = (0.0012, 0.0009). startX=0 px=1.1 -> dxM=+0.0011; startY=0 py=-1.1 -> dyM=+0.0011.
+    LoadMapUiState st;
+    st.selected = {0, 1};  // both selected -> grabbing a member is a group drag
+    std::vector<HeatSourceRect> sources{rect(0.0073, 0.0041, 0.01, 0.01, 100, std::string("a")),
+                                        rect(0.02, 0.02, 0.01, 0.01, 200, std::string("b"))};
+    beginDrag(st, sources, 0, DragMode::Move, false, 0, 0);
+    check(st.drag.has_value() && st.drag->members.size() == 2 && st.drag->collapseTo == 0,
+          "group drag: both members captured, collapseTo = grabbed idx");
+    check((st.selected == std::set<int>{0, 1}), "group drag: selection unchanged at drag start");
+    auto r = dragSources(st, sources, 1.1, -1.1, 0.06, 0.06);
+    check(r.has_value() && st.drag->moved, "group drag: moved past threshold");
+    // anchor snaps onto the grid
+    check(r && closeTo(r->at(0).x, 0.0085, 12), "group drag: anchor x lands 0.0085 (on grid)");
+    check(r && closeTo(r->at(0).y, 0.005, 12), "group drag: anchor y lands 0.005 (on grid)");
+    // the SAME delta applies to member 1 (rigid: relative offset preserved)
+    check(r && closeTo(r->at(1).x, 0.0212, 12), "group drag: member x = orig + same delta");
+    check(r && closeTo(r->at(1).y, 0.0209, 12), "group drag: member y = orig + same delta");
+    check(r && closeTo((r->at(1).x - r->at(0).x), (0.02 - 0.0073), 12),
+          "group drag: rigid (relative x spacing preserved)");
+    check(r && r->at(0).power == 100 && r->at(0).label == std::string("a") &&
+              r->at(1).power == 200 && r->at(1).label == std::string("b"),
+          "group drag: power/label ride along per member");
+  }
+  {
+    // No-move click of a group member collapses the selection to that member (tsx:208-214).
+    LoadMapUiState st;
+    st.selected = {0, 1, 2};
+    std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 1, std::nullopt),
+                                        rect(0.02, 0.02, 0.01, 0.01, 1, std::nullopt),
+                                        rect(0.03, 0.03, 0.01, 0.01, 1, std::nullopt)};
+    beginDrag(st, sources, 1, DragMode::Move, false, 5, 5);
+    check(st.selected.size() == 3, "collapse: selection unchanged during the down");
+    endDrag(st);  // no dragSources between down and up -> moved stays false
+    check(!st.drag.has_value(), "collapse: drag cleared");
+    check(st.selected.size() == 1 && st.selected.count(1) == 1,
+          "collapse: no-move click single-selects the grabbed member");
+  }
+  {
+    // A MOVED group drag does NOT collapse on release (moved guard).
+    LoadMapUiState st;
+    st.selected = {0, 1};
+    std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 1, std::nullopt),
+                                        rect(0.02, 0.02, 0.01, 0.01, 1, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Move, false, 0, 0);
+    dragSources(st, sources, 5, -5, 0.06, 0.06);  // big move -> moved = true
+    endDrag(st);
+    check((st.selected == std::set<int>{0, 1}), "moved group drag: selection preserved (no collapse)");
+  }
+
+  // ============================================================================
+  // Marquee: replace vs additive union, bare vs ctrl background click (tsx:217-260).
+  // Source 0 svg AABB {10,40,10,10}; source 1 svg AABB {40,5,10,10}; Dmm=60.
+  // ============================================================================
+  {
+    const std::vector<HeatSourceRect> src{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt),
+                                          rect(0.04, 0.045, 0.01, 0.01, 50, std::nullopt)};
+    // Replace: a moved full-plate band selects both, discarding the prior selection.
+    LoadMapUiState st;
+    st.selected = {5};  // stale prior selection -> replaced
+    beginMarquee(st, false, 0, 0);
+    moveMarquee(st, 60, 60);
+    check(st.marquee.has_value() && st.marquee->moved, "marquee replace: moved flips");
+    endMarquee(st, src, 60, 60, 60);
+    check(!st.marquee.has_value(), "marquee replace: marquee cleared");
+    check((st.selected == std::set<int>{0, 1}), "marquee replace: selection = hits (prior dropped)");
+
+    // Additive: ctrl-held band UNIONS its hits with the existing selection.
+    LoadMapUiState st2;
+    st2.selected = {5};
+    beginMarquee(st2, true, 8, 38);  // ctrl at pointer-down -> additive
+    moveMarquee(st2, 22, 52);
+    endMarquee(st2, src, 60, 22, 52);  // band {8,38,14,14} hits only source 0
+    check((st2.selected == std::set<int>{0, 5}), "marquee additive: union with existing selection");
+  }
+  {
+    const std::vector<HeatSourceRect> src{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt)};
+    // Bare (no-move) background click clears the selection.
+    LoadMapUiState st;
+    st.selected = {0};
+    beginMarquee(st, false, 5, 5);
+    endMarquee(st, src, 60, 5, 5);  // no moveMarquee -> moved stays false
+    check(st.selected.empty() && !st.marquee.has_value(), "bare bg click: clears selection");
+    // ctrl-held (no-move) background click preserves the selection.
+    LoadMapUiState st2;
+    st2.selected = {0};
+    beginMarquee(st2, true, 5, 5);
+    endMarquee(st2, src, 60, 5, 5);
+    check((st2.selected == std::set<int>{0}), "ctrl bg click: preserves selection");
+  }
+
+  // ============================================================================
+  // withTypedGeom (tsx commitX/Y/W/D:285-300) — snap+clamp exactly like the drag path.
+  // ============================================================================
+  {
+    const std::vector<HeatSourceRect> src{rect(0.01, 0.01, 0.01, 0.01, 100, std::string("s"))};
+    // X in-range: clamp(snapM(fromMm(20)), 0, plateW - w = 0.05) = 0.02.
+    auto x = withTypedGeom(src, 0, GeomField::X, 20, 0.06, 0.06);
+    check(x && closeTo(x->at(0).x, 0.02, 9), "typed X: in-range 20mm -> 0.02");
+    check(x && x->at(0).w == 0.01 && x->at(0).power == 100 && x->at(0).label == std::string("s"),
+          "typed X: other fields ride along");
+    // X clamp hi: 100mm snaps to 0.1, clamps to plateW - w = 0.05.
+    auto xhi = withTypedGeom(src, 0, GeomField::X, 100, 0.06, 0.06);
+    check(xhi && closeTo(xhi->at(0).x, 0.05, 9), "typed X: clamps to plateW - w = 0.05");
+    // X negative JS-round: -0.25mm -> snapM(-0.00025) rounds up to 0, clamp lo -> 0.
+    auto xlo = withTypedGeom(src, 0, GeomField::X, -0.25, 0.06, 0.06);
+    check(xlo && xlo->at(0).x == 0.0, "typed X: negative half rounds up, clamps to 0");
+    // Y in-range.
+    auto y = withTypedGeom(src, 0, GeomField::Y, 20, 0.06, 0.06);
+    check(y && closeTo(y->at(0).y, 0.02, 9), "typed Y: in-range 20mm -> 0.02");
+    // W floor: 0mm -> snapM(0)=0, clamps up to kSnapM.
+    auto wlo = withTypedGeom(src, 0, GeomField::W, 0, 0.06, 0.06);
+    check(wlo && wlo->at(0).w == kSnapM, "typed W: floors at kSnapM");
+    // W clamp hi: 100mm -> clamps to max(kSnapM, plateW - x = 0.05) = 0.05.
+    auto whi = withTypedGeom(src, 0, GeomField::W, 100, 0.06, 0.06);
+    check(whi && closeTo(whi->at(0).w, 0.05, 9), "typed W: clamps to plateW - x = 0.05");
+    // D floor.
+    auto dlo = withTypedGeom(src, 0, GeomField::D, 0, 0.06, 0.06);
+    check(dlo && dlo->at(0).d == kSnapM, "typed D: floors at kSnapM");
+    // idx out of range -> nullopt.
+    check(!withTypedGeom(src, 3, GeomField::X, 20, 0.06, 0.06).has_value(),
+          "typed: idx out of range -> nullopt");
+    check(!withTypedGeom(src, -1, GeomField::X, 20, 0.06, 0.06).has_value(),
+          "typed: negative idx -> nullopt");
+  }
+
+  // ============================================================================
+  // reindexAfterRemove (tsx removeSource:314-321).
+  // ============================================================================
+  {
+    // Remove an UNselected row below a selected one: indices above shift down, no stale idx.
+    check((reindexAfterRemove({0, 2, 3}, 1) == std::set<int>{0, 1, 2}),
+          "reindex: remove unselected 1 -> {0,1,2}");
+    // Remove a SELECTED row: it drops, higher survivors shift down.
+    check((reindexAfterRemove({1, 3, 4}, 3) == std::set<int>{1, 3}),
+          "reindex: remove selected 3 -> {1,3}");
+    // Remove an index above the whole selection: unchanged.
+    check((reindexAfterRemove({0, 1}, 5) == std::set<int>{0, 1}),
+          "reindex: remove above selection -> unchanged");
+    // Remove index 0.
+    check((reindexAfterRemove({0, 1, 2}, 0) == std::set<int>{0, 1}),
+          "reindex: remove 0 -> {0,1}");
   }
 
   // ============================================================================

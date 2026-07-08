@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -46,6 +47,9 @@ constexpr ImU32 kHot = IM_COL32(0xff, 0x8a, 0x3d, 255);  // --hot (lm-rect strok
 // .lm-rect fill rgba(255,138,42, .26); .selected .42.
 constexpr ImU32 kRectFill = IM_COL32(0xff, 0x8a, 0x2a, 66);       // 0.26 * 255 ≈ 66
 constexpr ImU32 kRectFillSel = IM_COL32(0xff, 0x8a, 0x2a, 107);   // 0.42 * 255 ≈ 107
+// .lm-marquee fill rgba(90,200,250, .12); stroke --accent (dashed in the web — a thin solid
+// outline here; the dash pattern is a recorded rendering deviation, ImDrawList has no dashes).
+constexpr ImU32 kMarqueeFill = IM_COL32(90, 200, 250, 31);  // 0.12 * 255 ≈ 31
 
 const ca::ColdPlateData* firstLinkedColdplate(const ca::AppState& st) {
   for (const ca::PartNode& n : st.nodes) {
@@ -66,6 +70,8 @@ void textColored(const ImVec4& col, const char* s) {
 
 void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   ca::LoadMapUiState& lm = ui.loadmap;
+  ImGuiIO& io = ImGui::GetIO();
+  const bool ctrl = io.KeyCtrl || io.KeySuper;  // web: e.ctrlKey || e.metaKey
 
   // Footprint (tsx:44-48) via the pure helper; Wmm/Dmm are the SVG viewBox extents.
   const bool hasMesh = st.plate.meshBounds.has_value();
@@ -119,12 +125,16 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   };
 
   // Background item first, allowing later rect/grip items to overlap it (grips submitted last are
-  // hit-tested first — loadmap_editor.hpp). A background click with no item hit clears selection.
+  // hit-tested first — loadmap_editor.hpp). A press on the empty background begins a marquee
+  // (svg onPointerDown = startMarquee); a source press captures that item instead (web:
+  // rect/grip stopPropagation), so the marquee begin is guarded on !itemActivated.
   ImGui::SetNextItemAllowOverlap();
   ImGui::SetCursorScreenPos(canvasOrigin);
   ImGui::InvisibleButton("##lm_canvas", ImVec2(availW, availH));
-  const bool bgClicked = ImGui::IsItemClicked();
-  bool itemHit = false;  // set when a rect/grip consumes the click
+  const bool bgAct = ImGui::IsItemActivated();
+  const bool bgActive = ImGui::IsItemActive();
+  const bool bgDeact = ImGui::IsItemDeactivated();
+  bool itemActivated = false;  // a rect/grip took this frame's press
 
   // Per-source interaction items (rect = move, grip = resize; grip AFTER rect).
   for (std::size_t i = 0; i < sources.size(); ++i) {
@@ -145,7 +155,6 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const bool rectAct = ImGui::IsItemActivated();
     const bool rectActive = ImGui::IsItemActive();
     const bool rectDeact = ImGui::IsItemDeactivated();
-    if (ImGui::IsItemClicked()) itemHit = true;
 
     // grip (resize) — 2×2 mm at plate-local (x+w, y+d) = svg top-right corner.
     ImGui::SetCursorScreenPos(toScreen(sx + sw - 1.0, sy - 1.0));
@@ -155,19 +164,15 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const bool gripAct = ImGui::IsItemActivated();
     const bool gripActive = ImGui::IsItemActive();
     const bool gripDeact = ImGui::IsItemDeactivated();
-    if (ImGui::IsItemClicked()) itemHit = true;
 
-    // start drag on activation (records LoadMapDrag with the mm pointer; selects the source).
+    // start drag on activation (tsx startDrag): beginDrag dispatches resize / ctrl-toggle /
+    // group-move / single-move and updates the selection; it never applies geometry (the N7
+    // apply-on-activation-frame guard) — a ctrl-toggle even starts no drag at all.
     if (rectAct || gripAct) {
+      itemActivated = true;
       const auto [mx, my] = pointerMm();
-      ca::LoadMapDrag d;
-      d.idx = static_cast<int>(i);
-      d.mode = gripAct ? ca::DragMode::Resize : ca::DragMode::Move;
-      d.startX = mx;
-      d.startY = my;
-      d.orig = s;
-      lm.drag = d;
-      lm.selected = static_cast<int>(i);
+      ca::beginDrag(lm, sources, static_cast<int>(i),
+                    gripAct ? ca::DragMode::Resize : ca::DragMode::Move, ctrl, mx, my);
     }
 
     // Web parity (N7 review MAJOR fix): applySources fires on POINTERMOVE only — never on
@@ -181,24 +186,38 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       const ImVec2 md = ImGui::GetIO().MouseDelta;
       if (md.x != 0.0f || md.y != 0.0f) {
         const auto [mx, my] = pointerMm();
-        std::optional<HeatSourceRect> nr =
-            ca::dragRect(*lm.drag, sources.size(), mx, my, plateW, plateD);
+        std::optional<std::vector<HeatSourceRect>> nr =
+            ca::dragSources(lm, sources, mx, my, plateW, plateD);
         if (nr.has_value()) {
-          std::vector<HeatSourceRect> next = sources;
-          next[i] = *nr;
-          ca::applyLoadSources(st, next);
+          ca::applyLoadSources(st, *nr);
           sources = st.plate.load.sources;  // reflect the update in this frame's paint
         }
       }
     }
     if ((rectDeact || gripDeact) && lm.drag.has_value() && lm.drag->idx == static_cast<int>(i)) {
-      lm.drag.reset();
+      ca::endDrag(lm);  // clears drag; a no-move group-member click collapses to single-select
     }
     ImGui::PopID();
   }
 
-  // Canvas-background click (no rect/grip hit) clears selection (tsx:190 svg onPointerDown).
-  if (bgClicked && !itemHit) lm.selected.reset();
+  // Marquee lifecycle on the background (tsx startMarquee/moveMarquee/endMarquee). A no-move
+  // endMarquee clears the selection (bare) or preserves it (ctrl-additive); a moved band
+  // replaces / unions via marqueeHits.
+  if (bgAct && !itemActivated) {
+    const auto [mx, my] = pointerMm();
+    ca::beginMarquee(lm, ctrl, mx, my);
+  }
+  if (bgActive && !bgAct && lm.marquee.has_value()) {
+    const ImVec2 md = ImGui::GetIO().MouseDelta;
+    if (md.x != 0.0f || md.y != 0.0f) {
+      const auto [mx, my] = pointerMm();
+      ca::moveMarquee(lm, mx, my);
+    }
+  }
+  if (bgDeact && lm.marquee.has_value()) {
+    const auto [mx, my] = pointerMm();
+    ca::endMarquee(lm, sources, Dmm, mx, my);
+  }
 
   // ---- paint the canvas (uses the possibly-updated snapshot) ----
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -219,7 +238,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const double sy = Dmm - ca::toMm(s.y + s.d);
     const double sw = std::max(0.1, ca::toMm(s.w));
     const double sd = std::max(0.1, ca::toMm(s.d));
-    const bool sel = lm.selected.has_value() && *lm.selected == static_cast<int>(i);
+    const bool sel = lm.selected.count(static_cast<int>(i)) > 0;  // .selected (multi-select)
 
     const ImVec2 a = toScreen(sx, sy);
     const ImVec2 b = toScreen(sx + sw, sy + sd);
@@ -239,6 +258,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const ImVec2 g0 = toScreen(sx + sw - 1.0, sy - 1.0);
     const ImVec2 g1 = toScreen(sx + sw + 1.0, sy + 1.0);
     dl->AddRectFilled(g0, g1, kAccent32);
+  }
+  // marquee band (tsx:407-415), painted last like the web svg child: derived from start..cur.
+  if (lm.marquee.has_value()) {
+    const ca::LoadMapMarquee& mq = *lm.marquee;
+    const ImVec2 a = toScreen(std::min(mq.startX, mq.curX), std::min(mq.startY, mq.curY));
+    const ImVec2 b = toScreen(std::max(mq.startX, mq.curX), std::max(mq.startY, mq.curY));
+    dl->AddRectFilled(a, b, kMarqueeFill);
+    dl->AddRect(a, b, kAccent32, 0.0f, 0, 0.6f);  // thin --accent outline
   }
   // advance the ImGui cursor past the canvas (InvisibleButton left it mid-canvas).
   ImGui::SetCursorScreenPos(ImVec2(canvasOrigin.x, canvasOrigin.y + availH + 8.0f));
@@ -279,7 +306,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       if (res.has_value()) {
         ca::applyLoadSources(st, res->sources);
         lm.presetWarn = res->warn;  // clears (nullopt) when the preset fits — tsx:161-165
-        lm.selected.reset();
+        lm.selected.clear();        // preset apply CLEARS the selection (tsx:340)
         sources = st.plate.load.sources;
       }
     }
@@ -311,7 +338,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ca::applyLoadSources(st, next);
       sources = st.plate.load.sources;
     }
-    if (ImGui::IsItemActivated()) lm.selected = static_cast<int>(i);
+    // Row click (tsx row onClick): plain ⇒ single-select, ctrl ⇒ toggle. Bound to the label
+    // field's activation (the row's primary affordance in the ImGui port).
+    if (ImGui::IsItemActivated()) {
+      if (ctrl)
+        ca::toggleSelected(lm.selected, static_cast<int>(i));
+      else
+        lm.selected = {static_cast<int>(i)};
+    }
 
     // power NumberField (digits 1, min 0, max 100000, suffix "W"). Fixed input width so
     // dup/× keep fitting on the row (N7 gate fix).
@@ -331,7 +365,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       const std::size_t newIdx = sources.size();  // duplicate appends -> select the new last
       ca::applyLoadSources(st, ca::withDuplicatedSource(sources, static_cast<int>(i), plateW,
                                                         plateD));
-      lm.selected = static_cast<int>(newIdx);
+      lm.selected = {static_cast<int>(newIdx)};
       sources = st.plate.load.sources;
       ImGui::PopID();
       continue;  // indices shifted intent: reflect on next frame (matches web re-render)
@@ -343,7 +377,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       for (std::size_t j = 0; j < sources.size(); ++j)
         if (j != i) next.push_back(sources[j]);
       ca::applyLoadSources(st, next);
-      lm.selected.reset();
+      lm.selected = ca::reindexAfterRemove(lm.selected, static_cast<int>(i));  // no stale indices
       sources = st.plate.load.sources;
       ImGui::PopID();
       continue;
@@ -354,6 +388,37 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                              ca::fmtMm(s.x, 1) + ", " + ca::fmtMm(s.y, 1) + ") — " +
                              ca::fmt(ca::fluxWcm2(s), 1) + " W/cm²";
     textColored(kMuted, meta.c_str());
+
+    // typed x/y/w/d quartet (tsx .src-geom): NumberField digits 1, min 0, suffix "mm", fixed
+    // input width — commits snap+clamp through withTypedGeom exactly like the drag path.
+    const HeatSourceRect gs = sources[i];  // snapshot the mm values before any cell commits
+    const struct {
+      const char* lbl;
+      ca::GeomField field;
+      double mm;
+    } cells[4] = {
+        {"x", ca::GeomField::X, ca::toMm(gs.x)},
+        {"y", ca::GeomField::Y, ca::toMm(gs.y)},
+        {"w", ca::GeomField::W, ca::toMm(gs.w)},
+        {"d", ca::GeomField::D, ca::toMm(gs.d)},
+    };
+    for (int c = 0; c < 4; ++c) {
+      if (c > 0) ImGui::SameLine();
+      ImGui::PushID(c);
+      textColored(kMuted, cells[c].lbl);
+      ImGui::SameLine();
+      std::optional<double> v = plateNumberField("##lm_geom", cells[c].mm, 1, 0.0, std::nullopt,
+                                                 "mm", false, 64.0f);
+      ImGui::PopID();
+      if (v.has_value()) {
+        std::optional<std::vector<HeatSourceRect>> nr =
+            ca::withTypedGeom(sources, static_cast<int>(i), cells[c].field, *v, plateW, plateD);
+        if (nr.has_value()) {
+          ca::applyLoadSources(st, *nr);
+          sources = st.plate.load.sources;
+        }
+      }
+    }
     ImGui::PopID();
   }
   if (sources.empty()) textColored(kMuted, "No heat sources — add one below.");
@@ -364,7 +429,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   if (ImGui::Button("+ Add source")) {
     const std::size_t newIdx = sources.size();  // append -> select the new last index
     ca::applyLoadSources(st, ca::withAddedSource(sources, plateW, plateD));
-    lm.selected = static_cast<int>(newIdx);
+    lm.selected = {static_cast<int>(newIdx)};
     sources = st.plate.load.sources;
   }
   ImGui::SameLine();

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 namespace cryo::app {
@@ -32,6 +33,46 @@ double totalPower(const std::vector<cryo::HeatSourceRect>& sources) {
   double acc = 0;
   for (const auto& s : sources) acc += s.power;
   return acc;
+}
+
+bool rectsIntersect(const RectXYWD& a, const RectXYWD& b) {
+  return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.d && a.y + a.d >= b.y;
+}
+
+GroupDelta groupMoveDelta(const cryo::HeatSourceRect& anchor,
+                          const std::vector<cryo::HeatSourceRect>& members, double dx, double dy,
+                          double plateW, double plateD) {
+  const double dxSnap = snapM(anchor.x + dx) - anchor.x;
+  const double dySnap = snapM(anchor.y + dy) - anchor.y;
+  if (members.empty()) return GroupDelta{dxSnap, dySnap};
+  double loX = -std::numeric_limits<double>::infinity();
+  double hiX = std::numeric_limits<double>::infinity();
+  double loY = -std::numeric_limits<double>::infinity();
+  double hiY = std::numeric_limits<double>::infinity();
+  for (const auto& m : members) {
+    loX = std::max(loX, -m.x);
+    hiX = std::min(hiX, std::max(0.0, plateW - m.w) - m.x);
+    loY = std::max(loY, -m.y);
+    hiY = std::min(hiY, std::max(0.0, plateD - m.d) - m.y);
+  }
+  return GroupDelta{clamp(dxSnap, loX, hiX), clamp(dySnap, loY, hiY)};
+}
+
+std::vector<int> marqueeHits(const RectXYWD& band,
+                             const std::vector<cryo::HeatSourceRect>& sources, double Dmm) {
+  const auto toMmLocal = [](double m) { return m * 1e3; };
+  std::vector<int> hits;  // ascending indices (the web Set is insertion-ordered = ascending here)
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    const cryo::HeatSourceRect& s = sources[i];
+    const RectXYWD rect{
+        toMmLocal(s.x),
+        Dmm - toMmLocal(s.y + s.d),
+        std::max(0.1, toMmLocal(s.w)),
+        std::max(0.1, toMmLocal(s.d)),
+    };
+    if (rectsIntersect(band, rect)) hits.push_back(static_cast<int>(i));
+  }
+  return hits;
 }
 
 CenteredPreset centerPresetSources(const std::vector<cryo::HeatSourceRect>& sources,
