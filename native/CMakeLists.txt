@@ -133,6 +133,10 @@ cryo_compile_shader(cg_scalar.comp)
 cryo_compile_shader(cg_update_xr.comp)
 cryo_compile_shader(cg_update_p.comp)
 cryo_compile_shader(cg_true_residual.comp)
+# N8 V1 workshop instanced-Lambert graphics pair (the first non-compute stages; the stage
+# flag derives from the extension — see CompileShaders.cmake).
+cryo_compile_shader(workshop_lambert.vert)
+cryo_compile_shader(workshop_lambert.frag)
 cryo_finalize_shaders()
 
 # ============================================================================================

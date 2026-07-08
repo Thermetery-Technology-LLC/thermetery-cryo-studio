@@ -45,7 +45,13 @@
 #include "ui/workshop/workshop_view.hpp"   // N8: WorkshopViewState + drawWorkshopView
 #include "win32_dialog.hpp"
 #include "workshop_cli.hpp"                // N8: headless workshop modes + --auto-route
-#include "workshop_renderer.hpp"           // N8: V1 offscreen pipeline (stub until V1 lands)
+#include "workshop_renderer.hpp"           // N8: V1 offscreen instanced-Lambert pipeline
+
+namespace cryostudio {
+// workshop_renderer.cpp — the --ws-smoke handler (gpu::workshop_renderer determinism tripwire;
+// declared here rather than in the pinned contract header: the smoke is a test-only entry).
+int smokeWorkshopRenderer();
+}  // namespace cryostudio
 
 #include <volk.h>
 
@@ -159,6 +165,8 @@ struct Options {
   // --load-demo/--open like every other headless family, and --auto-route additionally
   // composes with --run-cycle for the workshop_route_cycle gate):
   cryostudio::workshop::WorkshopCliOptions ws;
+  bool wsSmoke{false};  // --ws-smoke: N8 V1 surfaceless renderer determinism tripwire (the
+                        // gpu::workshop_renderer ctest; exit 125 = no device, SKIP)
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -237,6 +245,8 @@ Options parseArgs(int argc, char** argv) {
       o.ws.wsE2eDump = argv[++i];
     } else if (std::strcmp(argv[i], "--ws-demo") == 0) {
       o.ws.wsDemo = true;
+    } else if (std::strcmp(argv[i], "--ws-smoke") == 0) {
+      o.wsSmoke = true;
     }
   }
   return o;
@@ -1416,6 +1426,10 @@ int main(int argc, char** argv) {
   const Options opts = parseArgs(argc, argv);
   std::printf("Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)\n");
   if (opts.headless) std::printf("headless-verify: rendering %d frame(s)\n", opts.frames);
+
+  // ---- N8 V1 GPU smoke (no window/GLFW): surfaceless workshop renderer, hardcoded one-box ---
+  // DisplayList rendered twice into fresh targets + readback byte-compare. 125 = no device.
+  if (opts.wsSmoke) return cryostudio::smokeWorkshopRenderer();
 
   // ---- headless field dump (no window/Vulkan): solve on CPU, colorize slice, write BMP -----
   if (!opts.dumpFieldPath.empty()) {

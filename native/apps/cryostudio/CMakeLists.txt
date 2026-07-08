@@ -96,6 +96,12 @@ endif()
 cryo_target_warnings(cryostudio)   # -Wall -Wextra -Werror  (our code, strict)
 cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinism policy)
 
+# N8 V1: the workshop renderer loads its committed SPIR-V exactly like cryo_conduction does —
+# $CRYO_SPV_DIR env wins at runtime, else this build-baked default (conduction CMakeLists:42-44
+# mirrored; only those two targets consume committed .spv today).
+target_compile_definitions(cryostudio PRIVATE
+  "CRYO_SPV_DIR_DEFAULT=\"${CMAKE_SOURCE_DIR}/shaders/compiled\"")
+
 # Credits-integrity guard: `--credits` parses the build-time-embedded third_party manifest and
 # exits 0 iff it is non-empty. Combined with the configure_file CONFIGURE_DEPENDS re-embed, the
 # credits screen cannot silently drift from third_party/MANIFEST.json. Returns before any GLFW /
@@ -103,6 +109,15 @@ cryo_fp_strict(cryostudio)         # -ffp-contract=off / /fp:precise (determinis
 if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
   set_tests_properties("cryostudio::credits" PROPERTIES LABELS "app")
+
+  # N8 V1 renderer smoke (the first graphics-pipeline gate): surfaceless device → offscreen
+  # instanced-Lambert render of a hardcoded one-box DisplayList, TWICE into fresh targets,
+  # readback + byte-compare (determinism tripwire). Exit 125 = no Vulkan device (SKIPPED on
+  # GPU-less CI, the conduction gpu:: model); nothing written to disk.
+  add_test(NAME "gpu::workshop_renderer" COMMAND cryostudio --ws-smoke)
+  set_tests_properties("gpu::workshop_renderer" PROPERTIES
+    LABELS "gpu"
+    SKIP_RETURN_CODE 125)
 
   # File > Save logic (headless): open the E0 design, save it both document-preserving and
   # fresh-build, re-open each, and confirm the plate scalars round-trip. Exits 0 iff both paths
