@@ -160,7 +160,12 @@ export default function ControlsPanel() {
             max={150}
             step={1}
             suffix="°C"
-            disabled={plate.TcoolantMode !== 'manual'}
+            disabled={plate.TcoolantMode !== 'manual' || plate.wettedMode === 'floodedPool'}
+            title={
+              plate.wettedMode === 'floodedPool'
+                ? 'unused in flooded pool — the pool boils at Tsat of the pool pressure'
+                : undefined
+            }
             ariaLabel="Manual coolant temperature"
             onCommit={(c) => setPlate({ TcoolantManual: fromC(c) })}
           />

@@ -95,6 +95,7 @@ export default function Viewport3D() {
   const result = useAppStore((s) => s.plate.result);
   const inletPort = useAppStore((s) => s.plate.channels.inlet);
   const outletPort = useAppStore((s) => s.plate.channels.outlet);
+  const wettedMode = useAppStore((s) => s.plate.wettedMode);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const ctxRef = useRef<ThreeCtx | null>(null);
@@ -462,12 +463,15 @@ export default function Viewport3D() {
 
   // --- port-region gizmos (green inlet / orange outlet) -----------------------
   // Ports are plate-local (relative to bounds min); world = bounds[0] + local.
+  // floodedPool never runs the E1 per-channel march (effectiveChannelSpec is
+  // null there), so the inlet/outlet port regions are meaningless — skip
+  // drawing them (existing gizmos are still disposed on a mode switch).
   useEffect(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
     for (const g of ctx.portGizmos) disposeObject(ctx.scene, g);
     ctx.portGizmos = [];
-    if (!bounds) return;
+    if (!bounds || wettedMode === 'floodedPool') return;
     const add = (region: PortRegion | null, colorHex: number) => {
       if (!region) return;
       const mat = new THREE.MeshBasicMaterial({
@@ -501,7 +505,7 @@ export default function Viewport3D() {
     };
     add(inletPort, 0x35d07f); // green inlet
     add(outletPort, 0xff8a2a); // orange outlet
-  }, [inletPort, outletPort, bounds, restoreKey]);
+  }, [inletPort, outletPort, bounds, wettedMode, restoreKey]);
 
   const hasField = tempRange !== null;
   // Geometry is present as the merged mesh OR as split bodies (the all-hidden case
