@@ -6,6 +6,18 @@
 > branch — web fixes reach it by explicit cherry-pick when an OSS release is
 > prepared. License remains proprietary until a separate OSS grant is published.
 
+> **Cherry-pick pass (2026-07-08).**
+> mesh-import + flooded-evaporator web surface picked from `e3/n5-core`
+> (`cf1325e..0419ac5`), 11 picks: `cf1325e`, `a489452`, `7aa0966`, `c40bbf1`,
+> `d0b768c`, `382d53a`, `9294846`, `8bb2940`, `dc779de`, `d93c068`, `5e29f3e`.
+> Drop policy: `native/`, `validation/designs/`, `scripts/`, `docs/` content
+> excluded from every pick; the flooded golden gates
+> (`validation/golden/{cases,expected/wasm-cpu,modules/flooded}/…`) included.
+> Adaptations: `platelab.css` hunk offset auto-resolved by 3-way merge
+> (pure addition, no classic blocks touched); the golden case-count guard in
+> `src/engine/validation/goldens.test.ts` set to 8 (classic's 7 cases + the
+> flooded case) instead of upstream's 10.
+
 # React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
