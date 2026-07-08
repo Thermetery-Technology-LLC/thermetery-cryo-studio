@@ -1,5 +1,5 @@
 // ============================================================================================
-// design_file.hpp — Cryo Studio design JSON v4 open/sanitize/save (N1.1).
+// design_file.hpp — Cryo Studio design JSON open/sanitize/save (N1.1; schema v5 since E4/P1).
 //
 // DOCUMENT-PRESERVING. The parsed nlohmann::ordered_json is the backing store; save()
 // re-serializes the (possibly patched) document so sections the native app does not model —
@@ -9,7 +9,7 @@
 // does NOT reify the full builder graph (that payload is web-side).
 //
 // Semantics ported from src/store/appStore.ts serializeDesign/loadDesign:
-//   - versions 1..4 accepted; writer stamps version 4.
+//   - versions 1..5 accepted; writer stamps version 5 (E4/P1).
 //   - app must be "cryo-studio" or "cryobench"; nodes/edges must be arrays.
 //   - unknown node `kind` REJECTS the whole file (error names the offending node).
 //   - dangling edges (source/target not among node ids) drop SILENTLY.
@@ -54,7 +54,7 @@ class DesignFile {
   /// On success the sanitized ordered_json document is held; typed views become available.
   DesignOpenResult open(const std::string& jsonText);
 
-  /// Re-serialize the (patched) document as v4 design JSON (2-space indent, "Infinity"
+  /// Re-serialize the (patched) document as v5 design JSON (2-space indent, "Infinity"
   /// encoding for mediumFlowCapacity). Byte-idempotent: open(save())→save() reproduces the
   /// same text; untouched sections are byte-preserved.
   std::string save() const;

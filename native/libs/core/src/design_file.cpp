@@ -1,5 +1,5 @@
 // ============================================================================================
-// design_file.cpp — design JSON v4 open/sanitize/save, document-preserving (N1.1).
+// design_file.cpp — design JSON open/sanitize/save, document-preserving (N1.1; v5 since E4/P1).
 // Semantics ported from src/store/appStore.ts (serializeDesign / loadDesign / cleanLineSpec /
 // cleanLineSegments / sanitizePortRegion / sanitizeChannelsUI / sanitizeNode).
 // ============================================================================================
@@ -208,7 +208,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
     return {false, "Not a Cryo Studio design file"};
   }
 
-  // Version: accept 1..4. A missing version is treated as v1 (legacy files predate the field).
+  // Version: accept 1..5. A missing version is treated as v1 (legacy files predate the field).
   int version = 1;
   if (data.contains("version") && data["version"].is_number_integer()) {
     version = data["version"].get<int>();

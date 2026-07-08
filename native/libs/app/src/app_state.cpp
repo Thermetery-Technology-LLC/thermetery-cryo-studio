@@ -281,10 +281,11 @@ AppState::AppState() {
       LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
 
   // Empty new-design backing document, in serializeDesign's top-level key order so an
-  // unedited store already serializes to a valid v4 design. version/app/nodes/edges/ambient/
-  // workshop{transforms,routes}/plate.
+  // unedited store already serializes to a valid v5 design. version/app/nodes/edges/ambient/
+  // workshop{transforms,routes}/plate. (save() re-stamps version 5 regardless; the value
+  // here just keeps the backing doc self-consistent.)
   ojson doc = ojson::object();
-  doc["version"] = 4;
+  doc["version"] = 5;
   doc["app"] = "cryo-studio";
   doc["nodes"] = ojson::array();
   doc["edges"] = ojson::array();

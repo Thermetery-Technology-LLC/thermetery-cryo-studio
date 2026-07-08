@@ -344,7 +344,7 @@ class AppState {
   ApplyResult applyPlateToLoop();
 
   // --- persistence ---
-  /// v4 design JSON via the DesignFile backing document: graph/ambient/plate patched in
+  /// v5 design JSON via the DesignFile backing document: graph/ambient/plate patched in
   /// place (graph_io), untouched sections byte-preserved. Mirrors serializeDesign key order.
   std::string serializeDesign() const;
   struct LoadResult {
