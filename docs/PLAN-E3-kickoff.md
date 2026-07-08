@@ -19,6 +19,15 @@ PLAN-E2-kickoff reserved "N5 = native workshop, next round". E3 re-scopes it: **
 becomes N8** (it is the largest new surface and lands last); N5–N7 are the core parity
 milestones. References to the old reservation should read N8.
 
+## Amendment 2 — E4 runs between N7 and N8 (2026-07-07)
+
+E4 (Cold-Plate Lab upgrades, [PLAN-E4-kickoff.md](PLAN-E4-kickoff.md)) runs between N7 (DONE)
+and N8 — user decision: flooded-evaporator validation value lands first. N8 scope is
+unchanged. N8 inherits one new obligation: it starts against the **design-v5 schema**; its
+"natively-edited workshop re-opens in web" gate must use v5 fixtures (regenerated at the E4
+exit — see the E4 "N8 pre-flight" checklist, which also guarantees `app_state.{hpp,cpp}` are
+stable before N8 reifies the workshop section in the same functions).
+
 ## Corrections of record (verified 2026-07-06 — executor briefs must not inherit these errors)
 
 1. The graph→SystemSpec compile lives in `src/ui/builder/compile.ts` (518 lines + full test
