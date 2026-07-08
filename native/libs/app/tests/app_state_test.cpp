@@ -1402,6 +1402,39 @@ void beginRunPlateFloodedAssembly() {
     check(in && !in->channels.has_value(),
           "flooded manual: no channels spec rides along (disabled)");
   }
+  // Gate-P2 review fix (MAJOR): flooded mode with a FULLY-ENABLED, resolvable channels config
+  // still yields NO channels spec — effectiveChannelSpec short-circuits (web parity: flooded
+  // replaces the E1 march, never both at once; without this the channels-first worker
+  // dispatch would run prepareChannelsRun where the web runs prepareFloodedRun).
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.mdotManual = 0.005;
+    s.plate.channels.inletPressureManual = 3e5;
+    s.plate.channels.inlet = PortRegion{PortBox{}};
+    s.plate.channels.outlet = PortRegion{PortBox{}};
+    check(!s.effectiveChannelSpec().has_value(),
+          "flooded: effectiveChannelSpec null even with enabled+ports+manual (web parity)");
+    auto in = s.beginRunPlate();
+    check(in && !in->channels.has_value() && in->flooded.has_value(),
+          "flooded: enabled channels config rides along as POOL spec only, never channels");
+  }
+  // Gate-P2 review fix (MINOR): a non-finite manual pressure never resolves a pool spec
+  // (web Number.isFinite parity).
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = std::numeric_limits<double>::infinity();
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded manual: +inf pressure ⇒ no pool spec");
+  }
   // Other wetted modes never carry a pool spec, whatever the channels keys say.
   {
     AppState s;

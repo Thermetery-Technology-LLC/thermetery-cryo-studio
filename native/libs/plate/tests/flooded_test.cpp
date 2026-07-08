@@ -16,8 +16,11 @@
 #include <string>
 #include <vector>
 
+#include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
+#include "design_file.hpp"  // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
+#include "flooded.hpp"      // warning factories (formatter byte pins)
 #include "golden.hpp"
 
 namespace cp = cryo::plate;
@@ -295,10 +298,91 @@ void boxCases() {
   }
 }
 
+// Gate-P2 review fixes: byte-pin the formatter paths against Node ground truth (values below
+// were produced by the repo Node, v24). toFixed decimal-TIE cases are the JS-vs-printf
+// divergence the tie-aware native toFixed closes (1.125 → "1.13" where %.2f gives "1.12");
+// false-ties (2.675, 1.005) must stay on the %.2f path; the OUTER template pins the
+// wall-field-residual relabel + the toExponential zero-strip in one string.
+void formatterParity() {
+  using cryo::plate::floodedOuterNotConverged;
+  using cryo::plate::floodLevelClamped;
+  const auto msg = [](const SimWarning& w) { return w.message; };
+  check(msg(floodLevelClamped(1.125, 1.0)) ==
+            "flood level 1.13 is outside 0..1 — clamped to 1.00",
+        "toFixed tie 1.125 → 1.13 (JS half-away-from-zero)", msg(floodLevelClamped(1.125, 1.0)));
+  check(msg(floodLevelClamped(78.125, 1.0)) ==
+            "flood level 78.13 is outside 0..1 — clamped to 1.00",
+        "toFixed tie 78.125 → 78.13", msg(floodLevelClamped(78.125, 1.0)));
+  check(msg(floodLevelClamped(-0.125, 0.0)) ==
+            "flood level -0.13 is outside 0..1 — clamped to 0.00",
+        "toFixed tie -0.125 → -0.13 (magnitude rule)", msg(floodLevelClamped(-0.125, 0.0)));
+  check(msg(floodLevelClamped(1.375, 1.0)) ==
+            "flood level 1.38 is outside 0..1 — clamped to 1.00",
+        "toFixed tie 1.375 → 1.38 (even agrees)", msg(floodLevelClamped(1.375, 1.0)));
+  check(msg(floodLevelClamped(2.675, 1.0)) ==
+            "flood level 2.67 is outside 0..1 — clamped to 1.00",
+        "toFixed false-tie 2.675 → 2.67 (true expansion below the tie)",
+        msg(floodLevelClamped(2.675, 1.0)));
+  check(msg(floodLevelClamped(1.005, 1.0)) ==
+            "flood level 1.00 is outside 0..1 — clamped to 1.00",
+        "toFixed false-tie 1.005 → 1.00", msg(floodLevelClamped(1.005, 1.0)));
+  check(msg(floodedOuterNotConverged(0.23, 12)) ==
+            "flooded pool: Outer CHT loop did not converge after 12 iterations (wall-field "
+            "residual 2.30e-1 K) — reporting the best-iterate fallback rather than a converged "
+            "solution.",
+        "OUTER_NOT_CONVERGED template (relabel + exponent strip)",
+        msg(floodedOuterNotConverged(0.23, 12)));
+}
+
+// Gate-P2 review fix (MAJOR): design lowering ignores the channels config in floodedPool mode
+// (web-parity — effectiveChannelSpec is null in flooded mode; the E1 march never runs). A
+// flooded design carrying a stale ENABLED channels config must (a) lower with channels ABSENT
+// and the pool spec set, and (b) when the pool source itself is unresolvable, fail with the
+// FLOODED diagnosis — never the channels one the web would not produce.
+void floodedLoweringIgnoresChannels() {
+  const auto designJson = [](const char* refrigerantField) {
+    // R"json(...)json" delimiter: the mesh name contains the sequence `)"`.
+    return std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [], "edges": [],
+      "plate": {"wettedMode": "floodedPool", "floodLevel": 0.5,
+        "meshName": "Sample cold plate (procedural)",
+        "channels": {"enabled": true, "source": "manual",)json") +
+           refrigerantField +
+           R"json( "mdotManual": 0.005, "inletPressureManual": 300000,
+             "inletQualityManual": 0.2,
+             "inlet": {"shape": "box", "min": [0,0,0], "max": [0.01,0.01,0.01]},
+             "outlet": {"shape": "box", "min": [0.05,0,0], "max": [0.06,0.01,0.01]}}}})json";
+  };
+  {
+    cryo::DesignFile d;
+    const auto opened = d.open(designJson(R"("refrigerantManual": "R134a",)"));
+    check(opened.ok, "flooded-lowering: enabled-channels design opens", opened.error);
+    const cp::DesignLowerResult low = cp::lowerDesign(d, std::nullopt);
+    check(low.ok, "flooded-lowering: lowers despite enabled channels", low.error);
+    check(!low.input.channels.has_value(),
+          "flooded-lowering: channels ABSENT (flooded replaces the E1 march)");
+    check(low.input.flooded.has_value() && low.input.flooded->refrigerant == "R134a" &&
+              low.input.flooded->pressure == 300000.0,
+          "flooded-lowering: pool spec assembled from the manual source keys");
+    check(low.needsSatTable, "flooded-lowering: needsSatTable for the pool");
+  }
+  {
+    cryo::DesignFile d;
+    const auto opened = d.open(designJson(""));  // refrigerantManual unset
+    check(opened.ok, "flooded-lowering: no-refrigerant design opens", opened.error);
+    const cp::DesignLowerResult low = cp::lowerDesign(d, std::nullopt);
+    check(!low.ok, "flooded-lowering: unresolvable pool source fails loudly");
+    check(low.error.find("floodedPool wetted mode") != std::string::npos,
+          "flooded-lowering: the error is the FLOODED diagnosis, not the channels one",
+          low.error);
+  }
+}
+
 }  // namespace
 
 int main() {
   samplePlateClosure();
   boxCases();
+  formatterParity();
+  floodedLoweringIgnoresChannels();
   return exitCode();
 }

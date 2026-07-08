@@ -207,3 +207,41 @@ describe('runFloodedPool via runPlateSim — box cases', () => {
     );
   });
 });
+
+// Gate-P2 review fixes: the message-template pins the NATIVE formatterParity ctest
+// byte-compares against (flooded_test.cpp). The tie values (1.125 etc.) are the JS-vs-printf
+// half-rounding divergence the native tie-aware toFixed closes; on this side they are
+// trivially JS, but the literals pin the templates against refactors and give the cross-side
+// comparison a single source of truth.
+describe('warning-message formatter pins (native byte-parity)', () => {
+  it('FLOOD_LEVEL_CLAMPED template incl. decimal-tie values', async () => {
+    const { floodLevelClamped } = await import('./warnings');
+    expect(floodLevelClamped(1.125, 1).message).toBe(
+      'flood level 1.13 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(78.125, 1).message).toBe(
+      'flood level 78.13 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(-0.125, 0).message).toBe(
+      'flood level -0.13 is outside 0..1 — clamped to 0.00',
+    );
+    expect(floodLevelClamped(1.375, 1).message).toBe(
+      'flood level 1.38 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(2.675, 1).message).toBe(
+      'flood level 2.67 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(1.005, 1).message).toBe(
+      'flood level 1.00 is outside 0..1 — clamped to 1.00',
+    );
+  });
+
+  it('FLOODED_OUTER_NOT_CONVERGED reports the wall-field residual in kelvin', async () => {
+    const { floodedOuterNotConverged } = await import('./warnings');
+    expect(floodedOuterNotConverged(0.23, 12).message).toBe(
+      'flooded pool: Outer CHT loop did not converge after 12 iterations (wall-field ' +
+        'residual 2.30e-1 K) — reporting the best-iterate fallback rather than a converged ' +
+        'solution.',
+    );
+  });
+});

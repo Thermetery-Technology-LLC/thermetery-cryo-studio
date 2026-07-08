@@ -72,7 +72,6 @@ ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSi
   }
 }
 
-namespace {
 // 1:1 port of channelsPrep.ts prepareFloodedRun (E4/P2): builds the saturation table for
 // `input.flooded` over the same relative pressure range (and 128-knot grid) the channels prep
 // uses, centered on the pool pressure. NEVER throws.
@@ -112,7 +111,6 @@ ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSim
     return out;
   }
 }
-}  // namespace
 #endif  // CRYO_HAVE_COOLPROP
 
 namespace {

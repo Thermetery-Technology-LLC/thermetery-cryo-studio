@@ -63,6 +63,13 @@ struct ChannelsPrepResult {
   std::vector<cryo::SimWarning> warnings;
 };
 ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+// E4/P2: worker-side flooded prep — 1:1 port of channelsPrep.ts prepareFloodedRun. Builds the
+// pool saturation table over the same [0.4·P, 1.6·P]/128-knot policy when the input is a
+// floodedPool with a resolved pool spec; otherwise verbatim pass-through (no table, no
+// warnings). Shared by the worker (submitPlateAuto) AND the headless --run-plate sync path
+// (Gate-P2 review fix — the sync path previously prepped channels only, leaving flooded
+// designs unable to run --run-plate/--plate-async/--check-input-vs-lower).
+ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
 #endif  // CRYO_HAVE_COOLPROP
 
 class SolverThread {

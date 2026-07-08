@@ -650,7 +650,9 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
     if (ui.source == ChannelsSource::Manual) {
       std::optional<std::string> refrigerant = ui.refrigerantManual;
       if (!refrigerant.has_value()) refrigerant = firstCompressorRefrigerant(nodes);
-      if (refrigerant.has_value() && !refrigerant->empty() && ui.inletPressureManual > 0) {
+      // isfinite mirrors the web Number.isFinite gate (parity: +inf must NOT resolve a spec).
+      if (refrigerant.has_value() && !refrigerant->empty() &&
+          std::isfinite(ui.inletPressureManual) && ui.inletPressureManual > 0) {
         in.flooded = FloodedPoolSpec{*refrigerant, ui.inletPressureManual};
       }
     } else if (cycleResult && cycleResult->ok && !cycleResult->loops.empty()) {
@@ -723,6 +725,10 @@ double AppState::totalLoad() const {
 // effectiveChannelSpec (appStore.ts:679-712): assemble the solver-facing ChannelFlowSpec.
 // nullopt when disabled, ports unset, or the source is unavailable.
 std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
+  // E4/P2 (web parity, appStore.ts): flooded replaces the E1 march — never both at once. The
+  // worker dispatch is channels-first, so without this gate a stale enabled channels config
+  // would route a flooded run through prepareChannelsRun (Gate-P2 adversarial finding).
+  if (plate.wettedMode == WettedMode::FloodedPool) return std::nullopt;
   const PlateChannelsUI& ui = plate.channels;
   if (!ui.enabled || !ui.inlet.has_value() || !ui.outlet.has_value()) return std::nullopt;
 

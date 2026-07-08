@@ -1607,18 +1607,29 @@ int main(int argc, char** argv) {
       return 1;
     }
     cryo::PlateSimInput solvedInput = *in;
-    if (in->channels.has_value()) {
+    const bool needsFloodedPrep =
+        in->wettedMode == cryo::WettedMode::FloodedPool && in->flooded.has_value();
+    if (in->channels.has_value() || needsFloodedPrep) {
 #ifdef CRYO_HAVE_COOLPROP
       std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
-      cryostudio::ChannelsPrepResult prep = cryostudio::prepareChannelsRun(*props, *in);
+      // Web worker dispatch parity (engine.worker.ts): channels-first, else flooded prep —
+      // Gate-P2 review fix: the sync path previously prepped channels only, so a flooded
+      // design degraded to FLOODED_TABLE_MISSING and the silent-skip guard failed the run.
+      cryostudio::ChannelsPrepResult prep = in->channels.has_value()
+                                                ? cryostudio::prepareChannelsRun(*props, *in)
+                                                : cryostudio::prepareFloodedRun(*props, *in);
       solvedInput = prep.input;
       cryo::PlateSimResult res = cryo::plate::simulatePlate(prep.input, prep.table);
       for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
       app.finishRunPlate(std::make_shared<cryo::PlateSimResult>(std::move(res)));
 #else
       app.failRunPlate(
-          "plate channels (E1) unavailable — this shell was built without CoolProp. Rebuild with "
-          "CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 solve.");
+          in->channels.has_value()
+              ? "plate channels (E1) unavailable — this shell was built without CoolProp. "
+                "Rebuild with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels "
+                "for an E0 solve."
+              : "flooded pool unavailable — this shell was built without CoolProp. Rebuild "
+                "with CRYO_BUILD_COOLPROP=ON to build the pool saturation table.");
 #endif
     } else {
       cryo::PlateSimResult res = cryo::plate::simulatePlate(*in, std::nullopt);

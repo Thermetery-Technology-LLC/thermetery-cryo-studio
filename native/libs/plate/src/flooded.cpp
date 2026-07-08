@@ -79,13 +79,42 @@ constexpr const char* FLOODED_SOURCE_MISSING = "FLOODED_SOURCE_MISSING";
 constexpr const char* FLOODED_CHF_MARGIN = "FLOODED_CHF_MARGIN";
 constexpr const char* COOPER_RANGE = "COOPER_RANGE";
 
-// JS Number.prototype.toFixed(digits): "NaN"/"Infinity" spellings, else %.*f.
+// JS Number.prototype.toFixed(digits): "NaN"/"Infinity" spellings. V8 rounds the EXACT
+// decimal expansion of the double half-AWAY-FROM-ZERO on the magnitude; C's %.*f rounds
+// half-to-even — divergent exactly on decimal ties (1.125 → JS "1.13", printf "1.12";
+// verified against the repo Node and w64devkit gcc — Gate-P2 adversarial finding; a
+// file-supplied dyadic floodLevel like 1.125 reaches FLOOD_LEVEL_CLAMPED verbatim). Detect
+// a genuine tie by inspecting the exact expansion (digits+20 window: a cascade-false-tie
+// would need the true value within 10^-(digits+20) of the tie, below half an ulp for every
+// representable magnitude here) and hand-round it away from zero; otherwise defer to %.*f.
 std::string toFixed(double v, int digits) {
   if (std::isnan(v)) return "NaN";
   if (std::isinf(v)) return v > 0 ? "Infinity" : "-Infinity";
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), "%.*f", digits, v);
-  return std::string(buf);
+  char wide[512];
+  std::snprintf(wide, sizeof(wide), "%.*f", digits + 20, std::fabs(v));
+  const std::string w = wide;
+  const std::size_t dot = w.find('.');
+  bool tie = dot != std::string::npos && dot + static_cast<std::size_t>(digits) + 1 < w.size() &&
+             w[dot + digits + 1] == '5';
+  for (std::size_t i = dot + digits + 2; tie && i < w.size(); ++i) tie = w[i] == '0';
+  if (!tie) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*f", digits, v);
+    return std::string(buf);
+  }
+  // Genuine tie: truncate the magnitude at `digits` decimals and increment with carry.
+  std::string s = digits > 0 ? w.substr(0, dot + 1 + digits) : w.substr(0, dot);
+  int i = static_cast<int>(s.size()) - 1;
+  for (; i >= 0; --i) {
+    if (s[i] == '.') continue;
+    if (s[i] != '9') {
+      s[i] += 1;
+      break;
+    }
+    s[i] = '0';
+  }
+  if (i < 0) s.insert(s.begin(), '1');
+  return (v < 0 ? "-" : "") + s;
 }
 
 // JS Number.prototype.toExponential(digits): minimum-width exponent ("1.23e-5"); C's %.*e
@@ -187,11 +216,13 @@ SimWarning floodedNoSubmerged() {
           "flood level leaves no submerged faces — solving vapor-space convection only"};
 }
 
-SimWarning floodedOuterNotConverged(double qResidual, int iterations) {
+// The reported quantity is the WALL-FIELD residual in kelvin (fNorm), not a duty — the
+// channels template's "heat-duty residual … W" label would misstate it (Gate-P2 finding).
+SimWarning floodedOuterNotConverged(double fNormK, int iterations) {
   return {FLOODED_OUTER_NOT_CONVERGED, WarningSeverity::Warning,
           "flooded pool: Outer CHT loop did not converge after " + std::to_string(iterations) +
-              " iterations (heat-duty residual " + toExponential(qResidual, 2) +
-              " W) — reporting the best-iterate fallback rather than a converged solution."};
+              " iterations (wall-field residual " + toExponential(fNormK, 2) +
+              " K) — reporting the best-iterate fallback rather than a converged solution."};
 }
 
 SimWarning floodedTableMissing() {

@@ -141,8 +141,9 @@ cryo::SimWarning floodLevelClamped(double raw, double clamped);
 cryo::SimWarning floodedNoWetted();
 /// Zero submerged faces but floodVaporH > 0: single vapor-space convection solve.
 cryo::SimWarning floodedNoSubmerged();
-/// Outer CHT loop hit its cap; best-iterate fallback reported.
-cryo::SimWarning floodedOuterNotConverged(double qResidual, int iterations);
+/// Outer CHT loop hit its cap; best-iterate fallback reported. The value is the wall-field
+/// residual fNorm in kelvin (NOT a duty — Gate-P2 finding relabelled the template).
+cryo::SimWarning floodedOuterNotConverged(double fNormK, int iterations);
 /// The floodedPool saturation table could not be built (prep returned null).
 cryo::SimWarning floodedTableMissing();
 /// PlateSimInput.flooded is absent: the store could not resolve a pool source.

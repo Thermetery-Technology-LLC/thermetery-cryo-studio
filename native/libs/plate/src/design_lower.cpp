@@ -80,8 +80,12 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
 
   // --- channels (E1): mirror appStore.ts effectiveChannelSpec for a no-cycle context ----------
+  // E4/P2 (web parity): flooded replaces the E1 march — effectiveChannelSpec returns null in
+  // floodedPool mode, so a flooded design with a stale enabled channels config must lower with
+  // channels ABSENT (and must not hard-error on unresolvable channel fields the web ignores).
   const auto& ui = design.channelsUI();
-  if (ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
+  if (input.wettedMode != WettedMode::FloodedPool && ui.enabled && ui.inlet.has_value() &&
+      ui.outlet.has_value()) {
     if (ui.source == "manual") {
       // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
       // DesignFile does not reify the builder graph, so when refrigerantManual is unset we cannot

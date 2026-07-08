@@ -66,16 +66,20 @@ export function floodedNoSubmerged(): SimWarning {
 /**
  * The outer conjugate heat-transfer loop (plate conduction <-> Cooper pool
  * closure) did not converge within its iteration cap; the reported result is
- * the best-iterate fallback, not a converged solution. Mirrors
- * ../channels/warnings.ts outerNotConverged with the 'flooded pool: ' prefix.
+ * the best-iterate fallback, not a converged solution. Shape mirrors
+ * ../channels/warnings.ts outerNotConverged, but the reported quantity is the
+ * WALL-FIELD residual in kelvin (the value the caller passes is fNorm) — the
+ * channels template's "heat-duty residual … W" label would misstate it
+ * (Gate-P2 adversarial finding; the channels mislabel is pre-existing and out
+ * of P2 scope).
  */
-export function floodedOuterNotConverged(qResidual: number, iterations: number): SimWarning {
+export function floodedOuterNotConverged(fNormK: number, iterations: number): SimWarning {
   return {
     code: FLOODED_WARNING_CODES.FLOODED_OUTER_NOT_CONVERGED,
     severity: 'warning',
     message:
-      `flooded pool: Outer CHT loop did not converge after ${iterations} iterations (heat-duty residual ` +
-      `${qResidual.toExponential(2)} W) — reporting the best-iterate fallback rather than a ` +
+      `flooded pool: Outer CHT loop did not converge after ${iterations} iterations (wall-field residual ` +
+      `${fNormK.toExponential(2)} K) — reporting the best-iterate fallback rather than a ` +
       `converged solution.`,
   };
 }
