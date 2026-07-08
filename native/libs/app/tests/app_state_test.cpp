@@ -14,7 +14,10 @@
 //   - effectiveTcoolant both modes; totalLoad;
 //   - loadDesign for each committed fixture (node/edge counts + ambient rule) + the open→
 //     serializeDesign byte round-trip for the v4 fixtures (the round-trip gate) + minimal-v1's
-//     v1→v4 restamp accepted; serialize of a NEW design (addPart) → loadDesign accepts it.
+//     v1→v4 restamp accepted; serialize of a NEW design (addPart) → loadDesign accepts it;
+//   - N8/W1 workshop coupling: loadDesign reifies the workshop section (sanitizeWorkshop) and
+//     an UNVISITED design — empty or carrying real transforms/routes — serializes
+//     byte-identically (patchWorkshop guard step (a)).
 // ============================================================================================
 #include <algorithm>
 #include <array>
@@ -1732,6 +1735,73 @@ void beginRunPlateChargeInverseAssembly() {
   }
 }
 
+// ---- N8/W1: workshop section coupling (loadDesign reify + serializeDesign patch guard) ------
+void workshopSectionCoupling(const fs::path& designsDir) {
+  using ojson = nlohmann::ordered_json;
+
+  // 1. segmented-suction-v4.json carries an EMPTY workshop section: loadDesign reifies the
+  //    empty state (selection/collisions reset too) and the unedited serialize stays
+  //    byte-identical to the canonical save() — patchWorkshop's guard step (a) holds.
+  {
+    const fs::path path = designsDir / "segmented-suction-v4.json";
+    check(fs::exists(path), "workshop: fixture present", path.string());
+    const std::string text = readFile(path);
+    AppState s;
+    auto r = s.loadDesign(text);
+    check(r.ok, "workshop: fixture loads", r.error);
+    check(s.workshop.transforms.empty() && s.workshop.routes.empty() &&
+              !s.workshop.selected.has_value() && s.workshop.collisions.empty(),
+          "workshop: empty file section reifies to the empty state");
+    DesignFile ref;
+    check(ref.open(text).ok, "workshop: fixture re-opens for the canonical save");
+    check(s.serializeDesign() == ref.save(),
+          "workshop: unedited serialize byte-equals DesignFile::save()");
+  }
+
+  // 2. A web-authored design carrying real transforms+routes: loadDesign adopts them and an
+  //    UNVISITED serialize is byte-identical (guard step (a) on a non-empty section). The
+  //    graph half of the fixture is generated from a seed store so the ambient/plate sections
+  //    match state defaults; the workshop subtree is spliced in verbatim (web-shaped,
+  //    integer rotationY token included — a rewrite would restamp it 0.0 and fail the gate).
+  {
+    AppState seed;
+    const std::string comp = seed.addPart(PartKind::Compressor, Vec2{0, 0});
+    const std::string cond = seed.addPart(PartKind::Condenser, Vec2{100, 0});
+    seed.onConnect(Connection{comp, cond, std::string("out"), std::string("in")});
+    check(seed.edges.size() == 1, "workshop: seed edge exists");
+    const std::string edgeId = seed.edges[0].id;
+
+    ojson doc = ojson::parse(seed.serializeDesign());
+    ojson transforms = ojson::object();
+    transforms[comp] = ojson::parse(R"({"position":[-1.2,0,0],"rotationY":0})");
+    transforms[cond] = ojson::parse(R"({"position":[0.25,0,0.5],"rotationY":1.5707963267948966})");
+    doc["workshop"]["transforms"] = std::move(transforms);
+    doc["workshop"]["routes"][edgeId] = ojson::parse(
+        R"({"waypoints":[[0.1,0.2,0.3],[0.4,0.5,0.6]],"gaugeId":"5/8","autoRouted":false})");
+    const std::string fixture = doc.dump(2);
+
+    AppState s;
+    auto r = s.loadDesign(fixture);
+    check(r.ok, "workshop: authored fixture loads", r.error);
+    check(s.workshop.transforms.size() == 2 && s.workshop.routes.size() == 1,
+          "workshop: transforms+routes adopted");
+    const PartTransform* t = s.workshop.transforms.find(cond);
+    check(t != nullptr && t->position == std::array<double, 3>{0.25, 0, 0.5} &&
+              t->rotationY == 1.5707963267948966,
+          "workshop: transform values adopted verbatim");
+    const TubeRoute* route = s.workshop.routes.find(edgeId);
+    check(route != nullptr && route->waypoints.size() == 2 &&
+              route->waypoints[1] == std::array<double, 3>{0.4, 0.5, 0.6} &&
+              route->gaugeId == "5/8" && !route->autoRouted,
+          "workshop: route values adopted verbatim");
+
+    DesignFile ref;
+    check(ref.open(fixture).ok, "workshop: authored fixture re-opens");
+    check(s.serializeDesign() == ref.save(),
+          "workshop: unvisited authored design serialize is byte-identical");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -1754,6 +1824,7 @@ void run() {
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
   meshImportDerivation();
+  workshopSectionCoupling(designsDir);
 }
 
 }  // namespace

@@ -28,9 +28,11 @@
 //   - an error result from failRunCycle is NOT stale (produced from the current graph).
 //
 // Persistence: AppState owns a DesignFile backing document (document-preserving). loadDesign
-// reifies nodes/edges out of it (graph_io); edits patch back in place on serializeDesign so
-// sections the native app does not model in N5 (workshop transforms/routes until N8, unknown
-// node/top-level fields) round-trip byte-losslessly.
+// reifies nodes/edges (graph_io) and, since N8, the workshop section (typed reify via
+// sanitizeWorkshop) out of it; edits patch back in place on serializeDesign — the workshop
+// subtree behind patchWorkshop's sanitize-compare-then-write guard — so unknown node/
+// top-level fields and the workshop subtree of designs whose 3D state never changed
+// (unvisited designs) round-trip byte-losslessly.
 // ============================================================================================
 #pragma once
 

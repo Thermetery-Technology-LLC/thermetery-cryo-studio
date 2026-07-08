@@ -7,8 +7,9 @@
 // The web async members (initEngine/runCycle/runPlate) are split into begin/finish/fail
 // transitions per the app_state.hpp async-split contract; the shell wires the solver-thread
 // round-trip between them. Persistence rides the DesignFile backing document (document-
-// preserving): graph/ambient via graph_io, the plate section patched here in serializeDesign's
-// key order, untouched sections byte-preserved.
+// preserving): graph/ambient/workshop via graph_io (workshop behind the N8 two-step guard),
+// the plate section patched here in serializeDesign's key order, untouched sections
+// byte-preserved.
 //
 // Error strings (applyPlateToLoop reasons, loadDesign errors) are VERBATIM from appStore.ts —
 // they are the test contract. SI units throughout.
@@ -833,9 +834,11 @@ AppState::ApplyResult AppState::applyPlateToLoop() {
 // --------------------------------------------------------------------------------------------
 
 // serializeDesign (appStore.ts:734-763): patch graph/ambient (graph_io) + the plate section
-// (here, in serializeDesign's key order) into the backing document, then save(). Untouched
-// sections (workshop transforms/routes, unknown keys) are byte-preserved; an unedited store
-// reproduces the opened file's save() text byte-for-byte (the round-trip gate).
+// (here, in serializeDesign's key order) + the workshop section (graph_io::patchWorkshop,
+// N8) into the backing document, then save(). Untouched sections (unknown node/top-level
+// keys, a workshop subtree whose sanitized reification still equals the state) are
+// byte-preserved; an unedited store reproduces the opened file's save() text byte-for-byte
+// (the round-trip gate).
 std::string AppState::serializeDesign() const {
   graph_io::patchGraph(*doc_, nodes, edges);
   graph_io::patchAmbient(*doc_, ambient.T, ambient.relHumidity);
@@ -846,6 +849,12 @@ std::string AppState::serializeDesign() const {
   if (!doc.contains("plate") || !doc["plate"].is_object()) doc["plate"] = ojson::object();
   const ojson desired = plateSectionToOjson(plate);
   if (doc["plate"] != desired) doc["plate"] = desired;
+
+  // Workshop section (N8): two-step guard — sanitize-compare first (designs whose workshop
+  // state never changed keep their subtree byte-identical, malformed junk included), else
+  // compare-then-write the desired {transforms, routes} subtree. See workshop_state.hpp.
+  graph_io::patchWorkshop(*doc_, WorkshopFileSection{workshop.transforms, workshop.routes},
+                          nodes, edges);
 
   return doc_->save();
 }
@@ -981,6 +990,12 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // meshName hint: surface the file's meshName when it differs from the current session mesh.
   const std::optional<std::string> fileMeshName = pv.meshName;
 
+  // Workshop section (N8): reify via sanitizeWorkshop (appStore.ts:1080-1084 — orphans and
+  // malformed entries drop silently; v1 files yield the empty section). syncToGraph
+  // deliberately does NOT run here — mount-only rule (workshop_state.hpp): defaults seed when
+  // the Workshop view next mounts, exactly like the web's subscription.
+  WorkshopFileSection ws = graph_io::sanitizeWorkshop(*df, g.nodes, g.edges);
+
   // Commit graph + ambient + resets (appStore.ts set(...) block).
   nodes = std::move(g.nodes);
   edges = std::move(g.edges);
@@ -990,6 +1005,15 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   cycleStale = false;
   compileErrors.clear();
   selectedNodeId = std::nullopt;
+
+  // Workshop mirror (appStore.ts:1182-1186): adopt the sanitized section, reset the
+  // selection. The web leaves the stale collision list for the next routeSync pass to
+  // replace; natively it is cleared here so stale cross-design collisions never paint tubes
+  // (recorded deviation, pinned by the workshop_state.hpp coupling contract).
+  workshop.transforms = std::move(ws.transforms);
+  workshop.routes = std::move(ws.routes);
+  workshop.selected = std::nullopt;
+  workshop.collisions.clear();
 
   // keep node id counter ahead of loaded ids.
   advanceNodeCounter();

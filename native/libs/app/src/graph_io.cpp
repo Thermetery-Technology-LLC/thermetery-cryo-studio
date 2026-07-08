@@ -1,12 +1,15 @@
 // ============================================================================================
 // graph_io.cpp — DesignFile-document graph reification + patch-back (document-preserving).
 // Ports the reification half of src/store/appStore.ts loadDesign (sanitizeNode / sanitizeEdge)
-// and the node/edge/ambient shape of serializeDesign. See graph_io.hpp for the DesignFile /
-// graph_io split. The header for DesignFile (typed views + document access) is a private core
-// header reached through the cryo_app PRIVATE include path.
+// and the node/edge/ambient shape of serializeDesign, plus (N8/W1) the workshop section:
+// sanitizeWorkshop (workshopStore.ts:184-241, silent-drop rules pinned in workshop_state.hpp)
+// and patchWorkshop (the two-step sanitize-compare / compare-then-write guard). See
+// graph_io.hpp for the DesignFile / graph_io split. The header for DesignFile (typed views +
+// document access) is a private core header reached through the cryo_app PRIVATE include path.
 // ============================================================================================
 #include "graph_io.hpp"
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
@@ -14,7 +17,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "design_file.hpp"  // cryo::DesignFile (private core header)
+#include "cryo/app/tubes/gauges.hpp"  // gaugeById (sanitizeWorkshop's unknown-gauge drop)
+#include "design_file.hpp"            // cryo::DesignFile (private core header)
 
 namespace cryo::app::graph_io {
 
@@ -532,6 +536,156 @@ void patchAmbient(cryo::DesignFile& df, double T, double relHumidity) {
   ojson& a = doc["ambient"];
   writeNumIfChanged(a, "T", T);
   writeNumIfChanged(a, "relHumidity", relHumidity);
+}
+
+// --------------------------------------------------------------------------------------------
+// sanitizeWorkshop (workshopStore.ts:184-241; rules byte-pinned in workshop_state.hpp)
+// --------------------------------------------------------------------------------------------
+
+namespace {
+
+// isVec3 (workshopStore.ts:184-190): length-3 array, every component a finite number. JSON
+// booleans are not numbers on either side (JS typeof true !== 'number'; is_number() excludes
+// them too).
+bool isVec3(const ojson& v) {
+  if (!v.is_array() || v.size() != 3) return false;
+  for (const auto& c : v) {
+    if (!c.is_number() || !std::isfinite(c.template get<double>())) return false;
+  }
+  return true;
+}
+
+// Fresh copy of an isVec3-validated array (web: `[p[0], p[1], p[2]]`).
+std::array<double, 3> toVec3(const ojson& v) {
+  return {v[0].template get<double>(), v[1].template get<double>(),
+          v[2].template get<double>()};
+}
+
+}  // namespace
+
+WorkshopFileSection sanitizeWorkshop(const cryo::DesignFile& df,
+                                     const std::vector<PartNode>& nodes,
+                                     const std::vector<PartEdge>& edges) {
+  WorkshopFileSection out;
+  const ojson& doc = df.document();
+  auto wIt = doc.find("workshop");
+  if (wIt == doc.end()) return out;  // v1 file: no workshop key ⇒ empty section
+  const ojson& raw = *wIt;
+  // Web guard `typeof raw !== 'object' || raw === null` (:204): JSON objects AND arrays are
+  // typeof 'object' in JS; every other JSON value yields the empty section. (An array section
+  // then fails both member lookups below — find() on a non-object returns end(), exactly the
+  // web's `arr.transforms === undefined` — so it comes out empty the same way.)
+  if (!raw.is_object() && !raw.is_array()) return out;
+
+  std::unordered_set<std::string> nodeIds;
+  nodeIds.reserve(nodes.size());
+  for (const PartNode& n : nodes) nodeIds.insert(n.id);
+  std::unordered_set<std::string> edgeIds;
+  edgeIds.reserve(edges.size());
+  for (const PartEdge& e : edges) edgeIds.insert(e.id);
+
+  // transforms (:207-219). items() over an ARRAY subtree yields index-string keys — exactly
+  // what JS Object.entries does on an array (typeof [] === 'object' passes the web guard).
+  auto tIt = raw.find("transforms");
+  if (tIt != raw.end() && (tIt->is_object() || tIt->is_array())) {
+    for (const auto& el : tIt->items()) {
+      const std::string& id = el.key();
+      if (nodeIds.count(id) == 0) continue;  // orphan transform
+      const ojson& t = el.value();
+      // The web gates entries on `typeof t === 'object' && t !== null`; an ARRAY entry passes
+      // that but has no position/rotationY member, so is_object() drops the same entries.
+      if (!t.is_object()) continue;
+      auto pIt = t.find("position");
+      if (pIt == t.end() || !isVec3(*pIt)) continue;
+      auto rotIt = t.find("rotationY");
+      if (rotIt == t.end() || !rotIt->is_number()) continue;
+      const double rotationY = rotIt->template get<double>();
+      if (!std::isfinite(rotationY)) continue;
+      out.transforms.upsert(id, PartTransform{toVec3(*pIt), rotationY});
+    }
+  }
+
+  // routes (:221-238).
+  auto rIt = raw.find("routes");
+  if (rIt != raw.end() && (rIt->is_object() || rIt->is_array())) {
+    for (const auto& el : rIt->items()) {
+      const std::string& id = el.key();
+      if (edgeIds.count(id) == 0) continue;  // orphan route
+      const ojson& r = el.value();
+      if (!r.is_object()) continue;
+      auto gIt = r.find("gaugeId");
+      if (gIt == r.end() || !gIt->is_string()) continue;
+      const std::string gaugeId = gIt->template get<std::string>();
+      if (tubes::gaugeById(gaugeId) == nullptr) continue;  // unknown gauge DROPS the route
+      auto wpIt = r.find("waypoints");
+      if (wpIt == r.end() || !wpIt->is_array()) continue;
+      bool allVec3 = true;
+      for (const auto& p : *wpIt) {
+        if (!isVec3(p)) {
+          allVec3 = false;
+          break;
+        }
+      }
+      if (!allVec3) continue;
+      TubeRoute route;
+      route.waypoints.reserve(wpIt->size());
+      for (const auto& p : *wpIt) route.waypoints.push_back(toVec3(p));
+      route.gaugeId = gaugeId;
+      // missing/invalid flag: treat hand-authored waypoints as manual routes (:234-235).
+      auto aIt = r.find("autoRouted");
+      route.autoRouted = (aIt != r.end() && aIt->is_boolean()) ? aIt->template get<bool>()
+                                                               : route.waypoints.empty();
+      out.routes.upsert(id, std::move(route));
+    }
+  }
+
+  return out;
+}
+
+// --------------------------------------------------------------------------------------------
+// patchWorkshop (two-step guard pinned in workshop_state.hpp)
+// --------------------------------------------------------------------------------------------
+void patchWorkshop(cryo::DesignFile& df, const WorkshopFileSection& section,
+                   const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges) {
+  // (a) Reify-compare guard: when the document's CURRENT workshop subtree already sanitizes
+  // to exactly `section`, leave the subtree completely untouched. Unvisited designs stay
+  // byte-identical INCLUDING malformed junk the sanitizer would drop (the
+  // design_roundtrip_test fixture) — a recorded deviation from the web, which re-emits the
+  // sanitized store on every save; the junk still drops the moment the state actually
+  // changes (step b below), which is web parity for every edited file.
+  if (sanitizeWorkshop(df, nodes, edges) == section) return;
+
+  // (b) Desired subtree in the web serializeDesign shape (appStore.ts:1028): exactly
+  // {transforms, routes} in that order, records in state insertion order, transform objects
+  // {position, rotationY}, route objects {waypoints, gaugeId, autoRouted}.
+  ojson transforms = ojson::object();
+  for (const auto& [id, t] : section.transforms) {
+    ojson obj = ojson::object();
+    obj["position"] = ojson::array({t.position[0], t.position[1], t.position[2]});
+    obj["rotationY"] = t.rotationY;
+    transforms[id] = std::move(obj);
+  }
+  ojson routes = ojson::object();
+  for (const auto& [id, r] : section.routes) {
+    ojson obj = ojson::object();
+    ojson waypoints = ojson::array();
+    for (const auto& p : r.waypoints) waypoints.push_back(ojson::array({p[0], p[1], p[2]}));
+    obj["waypoints"] = std::move(waypoints);
+    obj["gaugeId"] = r.gaugeId;
+    obj["autoRouted"] = r.autoRouted;
+    routes[id] = std::move(obj);
+  }
+  ojson desired = ojson::object();
+  desired["transforms"] = std::move(transforms);
+  desired["routes"] = std::move(routes);
+
+  // Assign iff different (nlohmann numeric-aware deep compare) so semantically-equal original
+  // integer/float tokens survive (the writeNumIfChanged precedent); create the key when
+  // absent (appended — an existing key keeps its document position).
+  ojson& doc = df.mutableDocument();
+  if (!doc.contains("workshop") || doc["workshop"] != desired) {
+    doc["workshop"] = std::move(desired);
+  }
 }
 
 }  // namespace cryo::app::graph_io

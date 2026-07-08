@@ -2,11 +2,13 @@
 // design_file.hpp — Cryo Studio design JSON open/sanitize/save (N1.1; schema v5 since E4/P1).
 //
 // DOCUMENT-PRESERVING. The parsed nlohmann::ordered_json is the backing store; save()
-// re-serializes the (possibly patched) document so sections the native app does not model —
-// workshop transforms/routes, extra node fields, unknown top-level keys — round-trip
-// byte-losslessly. The native side exposes TYPED VIEWS over the document (version/app, the
-// plate section incl. PlateChannelsUI-shaped fields, and per-edge LineSpec extraction); it
-// does NOT reify the full builder graph (that payload is web-side).
+// re-serializes the (possibly patched) document so unmodelled content — extra node fields,
+// unknown top-level keys — round-trips byte-losslessly. Modelled sections patch in place
+// compare-then-write (graph/ambient/plate via the app layer; workshop since N8 through a
+// typed reify + sanitize-compare guard, so designs whose workshop state never changed stay
+// byte-identical). The native side exposes TYPED VIEWS over the document (version/app, the
+// plate section incl. PlateChannelsUI-shaped fields, and per-edge LineSpec extraction); the
+// full builder-graph/workshop reification is app-layer work (cryo_app graph_io).
 //
 // Semantics ported from src/store/appStore.ts serializeDesign/loadDesign:
 //   - versions 1..5 accepted; writer stamps version 5 (E4/P1).
