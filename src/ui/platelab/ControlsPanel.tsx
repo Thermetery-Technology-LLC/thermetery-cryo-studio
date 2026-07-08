@@ -21,7 +21,7 @@ const WETTED_HELP: Record<'internalChannels' | 'allExceptBase' | 'floodedPool', 
   allExceptBase:
     'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
   floodedPool:
-    'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above. (Solver lands in E4/P2.)',
+    'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
 };
 
 function fmtCells(n: number): string {
@@ -103,6 +103,12 @@ export default function ControlsPanel() {
           max={200000}
           step={500}
           suffix="W/(m²·K)"
+          disabled={plate.wettedMode === 'floodedPool'}
+          title={
+            plate.wettedMode === 'floodedPool'
+              ? 'unused in flooded pool — the pool boils at Tsat of the pool pressure'
+              : undefined
+          }
           ariaLabel="Coolant heat transfer coefficient"
           onCommit={(h) => setPlate({ hCoolant: h })}
         />
@@ -174,10 +180,47 @@ export default function ControlsPanel() {
         >
           <option value="internalChannels">Internal channels</option>
           <option value="allExceptBase">All except base</option>
-          <option value="floodedPool">Flooded pool (E4/P2)</option>
+          <option value="floodedPool">Flooded pool</option>
         </select>
         <p className="hint">{WETTED_HELP[plate.wettedMode]}</p>
       </div>
+
+      {plate.wettedMode === 'floodedPool' ? (
+        <>
+          <div className="pl-field">
+            <label htmlFor="pl-flood-level">Liquid level</label>
+            <NumberField
+              value={plate.floodLevel * 100}
+              digits={0}
+              min={0}
+              max={100}
+              step={1}
+              suffix="%"
+              ariaLabel="Flooded pool liquid level"
+              onCommit={(pct) => setPlate({ floodLevel: pct / 100 })}
+            />
+          </div>
+
+          <div className="pl-field">
+            <label htmlFor="pl-flood-vaporh">Vapor-space h</label>
+            <NumberField
+              value={plate.floodVaporH}
+              digits={0}
+              min={0}
+              step={5}
+              suffix="W/(m²·K)"
+              title="0 = adiabatic vapor space"
+              ariaLabel="Flooded pool vapor-space heat transfer coefficient"
+              onCommit={(h) => setPlate({ floodVaporH: h })}
+            />
+          </div>
+
+          <p className="hint">
+            Pool refrigerant + pressure come from the Channels source fields (manual or from
+            cycle).
+          </p>
+        </>
+      ) : null}
 
       <div className="pl-field">
         <label htmlFor="pl-voxel">Voxel size</label>

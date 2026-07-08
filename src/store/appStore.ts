@@ -11,6 +11,7 @@ import {
   type NodeChange,
 } from '@xyflow/react';
 import type {
+  FloodedPoolSpec,
   LineSpec,
   LoadMap,
   PlateMaterial,
@@ -202,6 +203,17 @@ export interface AppStore {
    * unavailable (e.g. fromCycle without a solved cycle).
    */
   effectiveChannelSpec: () => ChannelFlowSpec | null;
+  /**
+   * E4/P2: assemble the solver-facing FloodedPoolSpec from the same channels
+   * UI source keys (manual refrigerant/pressure, or fromCycle loop[0]
+   * refrigerant/Pe) — the pool has no channel geometry of its own, so it
+   * reuses those fields rather than duplicating them. Null unless wettedMode
+   * is 'floodedPool', or the source is unavailable (manual: refrigerant
+   * empty or pressure not finite > 0; fromCycle: no solved cycle). Unlike
+   * effectiveChannelSpec, channels.enabled is NOT required — flooded mode
+   * always needs the pool refrigerant/pressure regardless of the E1 toggle.
+   */
+  effectiveFloodedSpec: () => FloodedPoolSpec | null;
   /**
    * E1 "Apply to loop" (scope per user decision 2026-07-05: duty Q + evapDP
    * ONLY — exit superheat is a discrepancy readout, never written to the TXV
@@ -843,6 +855,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           floodVaporH: p.floodVaporH, // floodedPool only; 0 = adiabatic vapor space
           load: p.load,
           channels: s.effectiveChannelSpec() ?? undefined,
+          flooded: s.effectiveFloodedSpec() ?? undefined,
         },
         (pct, note) => set({ plate: { ...get().plate, progress: { pct, note } } }),
       );
@@ -886,6 +899,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   effectiveChannelSpec: () => {
     const s = get();
+    // floodedPool replaces the E1 per-channel march entirely (E4/P2) — never
+    // both at once, even if the channels UI is still enabled from a mode switch.
+    if (s.plate.wettedMode === 'floodedPool') return null;
     const ui = s.plate.channels;
     if (!ui.enabled || !ui.inlet || !ui.outlet) return null;
     if (ui.source === 'fromCycle') {
@@ -917,6 +933,28 @@ export const useAppStore = create<AppStore>((set, get) => ({
       outlet: ui.outlet,
       correlation: ui.correlation,
     };
+  },
+
+  effectiveFloodedSpec: () => {
+    const s = get();
+    if (s.plate.wettedMode !== 'floodedPool') return null;
+    const ui = s.plate.channels;
+    if (ui.source === 'fromCycle') {
+      const loop = s.cycleResult?.ok ? s.cycleResult.loops[0] : undefined;
+      if (!loop) return null;
+      return { refrigerant: loop.refrigerant, pressure: loop.Pe };
+    }
+    // Manual: same refrigerant fallback as effectiveChannelSpec (UI value, else
+    // the first graph compressor's refrigerant); channels.enabled is deliberately
+    // NOT checked — flooded mode needs the pool source regardless of the E1 toggle.
+    const comp = s.nodes.find((n) => n.data.kind === 'compressor');
+    const refrigerant =
+      ui.refrigerantManual ?? ((comp?.data as { refrigerant?: string } | undefined)?.refrigerant ?? null);
+    const pressure = ui.inletPressureManual;
+    if (!refrigerant || refrigerant.length === 0 || !Number.isFinite(pressure) || !(pressure > 0)) {
+      return null;
+    }
+    return { refrigerant, pressure };
   },
 
   applyPlateToLoop: () => {
