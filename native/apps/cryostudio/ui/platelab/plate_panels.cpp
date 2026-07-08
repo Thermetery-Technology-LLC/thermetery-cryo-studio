@@ -309,21 +309,81 @@ void useSamplePlate(cryo::app::AppState& st, PlateLabUiState& ui) {
 void drawChannelsCard(cryo::app::AppState& st, PlateLabUiState&) {
   using cryo::app::ChannelsSource;
   using cryo::BoilingCorrelation;
+  using cryo::WettedMode;
   cryo::app::PlateChannelsUI& channels = st.plate.channels;
   const bool hasMesh = st.plate.meshBounds.has_value();
   const bool hasCycle = st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty();
+  // floodedPool bypasses the E1 per-channel march entirely (effectiveChannelSpec/
+  // beginRunPlate never populate in.channels there); only the pool source
+  // (refrigerant/pressure) still matters, and beginRunPlate's flooded branch reads it
+  // regardless of channels.enabled — so the card shows just that, always visible,
+  // instead of the enable-gated march UI. Mirrors ChannelsCard.tsx.
+  const bool isFlooded = st.plate.wettedMode == WettedMode::FloodedPool;
 
   beginCardGroup();
   mutedText("Refrigerant channels");
-  ImGui::SameLine();
-  checkboxLine("ch-enable", "enable", channels.enabled,
-               "Run a per-channel two-phase march instead of the uniform coolant BC");
+  if (!isFlooded) {
+    ImGui::SameLine();
+    checkboxLine("ch-enable", "enable", channels.enabled,
+                 "Run a per-channel two-phase march instead of the uniform coolant BC");
+  }
 
-  if (!hasMesh) {
+  if (!isFlooded && !hasMesh) {
     hintText("Load a mesh to designate ports and run the per-channel march.");
   }
 
-  if (channels.enabled) {
+  if (isFlooded) {
+    // ---- Pool source ----
+    mutedText("Pool source");
+    ImGui::PushID("ch-source");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::BeginCombo("##c", channels.source == ChannelsSource::FromCycle ? "From cycle"
+                                                                                : "Manual")) {
+      if (ImGui::Selectable("From cycle", channels.source == ChannelsSource::FromCycle)) {
+        channels.source = ChannelsSource::FromCycle;
+      }
+      if (ImGui::Selectable("Manual", channels.source == ChannelsSource::Manual)) {
+        channels.source = ChannelsSource::Manual;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    if (channels.source == ChannelsSource::FromCycle && !hasCycle) {
+      hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+    }
+
+    if (channels.source == ChannelsSource::Manual) {
+      // ---- Refrigerant (free text) ----
+      mutedText("Refrigerant");
+      {
+        static char buf[64] = "";
+        static bool editing = false;
+        if (!editing) {
+          std::snprintf(buf, sizeof(buf), "%s", channels.refrigerantManual.value_or("").c_str());
+        }
+        ImGui::PushID("ch-refrig");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (ImGui::InputTextWithHint("##t", "from graph", buf, sizeof(buf))) {
+          const std::string trimmed = trimAscii(std::string(buf));
+          channels.refrigerantManual = trimmed.empty() ? std::nullopt
+                                                        : std::optional<std::string>(trimmed);
+        }
+        editing = ImGui::IsItemActive();
+        ImGui::PopID();
+      }
+
+      // ---- Inlet pressure ----
+      mutedText("Inlet pressure");
+      if (auto v = plateNumberField("Manual inlet pressure",
+                                    cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
+                                    2000.0, "bar")) {
+        channels.inletPressureManual = cryo::app::fromBar(*v);
+      }
+    }
+
+    hintText("Sets the pool state for the flooded solve — the per-channel march never runs in "
+             "flooded pool mode.");
+  } else if (channels.enabled) {
     // ---- Inlet state source ----
     mutedText("Inlet state source");
     ImGui::PushID("ch-source");
@@ -897,10 +957,14 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   ImGui::TextUnformatted("manual");
   ImGui::PopID();
   {
-    const bool tDisabled = plate.tcoolantMode != TcoolantMode::Manual;
+    const bool tFloodedDisabled = plate.wettedMode == WettedMode::FloodedPool;
+    const bool tDisabled = plate.tcoolantMode != TcoolantMode::Manual || tFloodedDisabled;
     if (auto v = plateNumberField("Manual coolant temperature", cryo::app::toC(plate.tcoolantManual),
                                   1, -150.0, 150.0, "°C", tDisabled)) {
       plate.tcoolantManual = cryo::app::fromC(*v);
+    }
+    if (tFloodedDisabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("unused in flooded pool — the pool boils at Tsat of the pool pressure");
     }
   }
 
