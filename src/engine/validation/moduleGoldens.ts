@@ -33,7 +33,8 @@ import {
   type GungorWintertonInput,
 } from '../plate/channels/correlations';
 import { E1_ENGINE_VERSION, runCoupledChannels, type CoupleArgs } from '../plate/channels/couple';
-import type { NeumannSource } from '../plate/fdm';
+import type { NeumannSource, RobinFace } from '../plate/fdm';
+import { buildFloodedRobin } from '../plate/flooded/robin';
 import { channelGeodesic, type ChannelGeodesicInput } from '../plate/channels/geodesic';
 import { classifyVoidsSealed, labelComponents, resolvePorts } from '../plate/channels/label';
 import { marchChannel, type MarchInput } from '../plate/channels/march';
@@ -54,7 +55,7 @@ import { Q_HARD_CAP, solveWallFlux, type WallFluxInput } from '../plate/channels
 
 export const MODULE_SCHEMA = 'cryobench-module-golden-v1';
 
-/** Modules covered, in the design §2.2 order. */
+/** Modules covered, in the design §2.2 order (E4/P2 'flooded' appended after 'couple'). */
 export const MODULE_NAMES = [
   'stl',
   'voxelize',
@@ -65,6 +66,7 @@ export const MODULE_NAMES = [
   'march',
   'flowSplit',
   'couple',
+  'flooded',
 ] as const;
 export type ModuleName = (typeof MODULE_NAMES)[number];
 
@@ -1631,6 +1633,128 @@ export async function buildCoupleCaseR134a(props: PropsAPI): Promise<ModuleCase>
 }
 
 // ---------------------------------------------------------------------------
+// flooded/ (E4/P2 M1 — buildFloodedRobin port-parity golden)
+// ---------------------------------------------------------------------------
+
+/**
+ * Tiny voxelized box (mirrors buildVoxelizeCases' small-box construction):
+ * a fully-solid closed box with no internal cavities, so every boundary face
+ * (mode 'floodedPool' lands in the allExceptBase branch of
+ * collectBoundaryFaces, per flooded/index.ts's integration-seam note) is
+ * wetted except the bottom (-z, k=0) plane. Multiple z-layers (nz=5) so
+ * floodLevel 0.6 splits the wetted set into a real submerged/above mix.
+ */
+function floodedGridSetup(): { grid: VoxelGrid; wetted: number[]; kminSolid: number; kmaxSolid: number } {
+  const mesh = makeBoxMesh([0, 0, 0], [0.004, 0.003, 0.005]);
+  const vox = voxelize(mesh, 0.001);
+  if (!vox.ok) throw new Error(`flooded module case: voxelize failed (${vox.error})`);
+  const grid = vox.grid;
+  const cls = classifyVoids(grid);
+  const faces = collectBoundaryFaces(grid, cls, 'floodedPool');
+
+  // Solid z-extent (mirrors runFloodedPool's kminSolid/kmaxSolid scan).
+  const { nx, ny, nz, solid } = grid;
+  const nxny = nx * ny;
+  const layerHasSolid = (k: number): boolean => {
+    for (let c = k * nxny; c < (k + 1) * nxny; c++) {
+      if (solid[c] === 1) return true;
+    }
+    return false;
+  };
+  let kminSolid = 0;
+  for (let k = 0; k < nz; k++) {
+    if (layerHasSolid(k)) {
+      kminSolid = k;
+      break;
+    }
+  }
+  let kmaxSolid = nz - 1;
+  for (let k = nz - 1; k >= 0; k--) {
+    if (layerHasSolid(k)) {
+      kmaxSolid = k;
+      break;
+    }
+  }
+  return { grid, wetted: faces.wetted, kminSolid, kmaxSolid };
+}
+
+/**
+ * Pinned Cooper pool-boiling inputs (pr, molar mass — an R134a-like point) used
+ * ONLY to derive a realistic, varied hFace vector; cooperPoolH itself is
+ * already pinned exhaustively by the correlations/ module goldens above, so
+ * this is not re-testing the correlation — it's feeding buildFloodedRobin a
+ * non-uniform per-face h so the module golden exercises the zero-h skip rule
+ * (qpp=0 ⇒ h=0) alongside genuinely submerged/above-level faces.
+ */
+const FLOODED_COOPER_PR = 0.15;
+const FLOODED_COOPER_MOLAR_G = 97; // g/mol (R134a-like)
+const FLOODED_QPP_CYCLE = [0, 5_000, 20_000, 50_000, 100_000]; // W/m², cycled per face index
+
+function floodedHFace(nFaces: number): { qppPerFace: number[]; hFace: Float64Array } {
+  const qppPerFace: number[] = [];
+  const hFace = new Float64Array(nFaces);
+  for (let i = 0; i < nFaces; i++) {
+    const qpp = FLOODED_QPP_CYCLE[i % FLOODED_QPP_CYCLE.length];
+    qppPerFace.push(qpp);
+    hFace[i] = cooperPoolH(FLOODED_COOPER_PR, FLOODED_COOPER_MOLAR_G, qpp);
+  }
+  return { qppPerFace, hFace };
+}
+
+function serializeRobinFaces(faces: RobinFace[]) {
+  return faces.map((f) => ({ cell: f.cell, h: f.h, Tf: f.Tf }));
+}
+
+export function buildFloodedCases(): ModuleCase[] {
+  const { grid, wetted, kminSolid, kmaxSolid } = floodedGridSetup();
+  const floodLevel = 0.6;
+  const floodVaporH = 25;
+  const Tsat = 250;
+  const { qppPerFace, hFace } = floodedHFace(wetted.length);
+
+  const robin = buildFloodedRobin({
+    nx: grid.nx,
+    ny: grid.ny,
+    dx: grid.dx,
+    wetted,
+    kminSolid,
+    kmaxSolid,
+    floodLevel,
+    floodVaporH,
+    Tsat,
+    hFace,
+  });
+
+  return [
+    finish(
+      'flooded-robin-box-mixed-level',
+      {
+        generator: 'makeBoxMesh',
+        boxMin: [0, 0, 0],
+        boxMax: [0.004, 0.003, 0.005],
+        voxelSize: 0.001,
+        nx: grid.nx,
+        ny: grid.ny,
+        nz: grid.nz,
+        dx: grid.dx,
+        wetted,
+        kminSolid,
+        kmaxSolid,
+        floodLevel,
+        floodVaporH,
+        Tsat,
+        cooperPr: FLOODED_COOPER_PR,
+        cooperMolarG: FLOODED_COOPER_MOLAR_G,
+        qppCycleWPerM2: FLOODED_QPP_CYCLE,
+        qppPerFace,
+        hFace: Array.from(hFace),
+      },
+      { robin: serializeRobinFaces(robin) },
+    ),
+  ];
+}
+
+// ---------------------------------------------------------------------------
 // Module builder registry — shared by the Node export script and the vitest
 // byte-gate, so neither side can define a fixture set the other doesn't know
 // about.
@@ -1646,4 +1770,5 @@ export const SYNC_MODULE_BUILDERS: Record<Exclude<ModuleName, 'couple'>, () => M
   wallFlux: buildWallFluxCases,
   march: buildMarchCases,
   flowSplit: buildFlowSplitCases,
+  flooded: buildFloodedCases,
 };

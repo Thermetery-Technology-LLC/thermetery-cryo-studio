@@ -25,6 +25,7 @@ import { generateSamplePlate } from '../plate/sample';
 import { runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
 import type {
+  FloodedPoolSpec,
   PlateSimInput,
   PlateSimResult,
   SatTable,
@@ -104,6 +105,12 @@ export interface PlateCaseInput {
   tolerance?: number;
   /** Absent ⇒ E0 conduction path (no per-channel march, no SatTable). */
   channels?: PlateSimInput['channels'];
+  /** floodedPool only (design v5): liquid level as a fraction of the solid z-extent. */
+  floodLevel?: number;
+  /** floodedPool only (design v5 amendment, E4/P2): vapor-side Robin h above the level. */
+  floodVaporH?: number;
+  /** floodedPool only (E4/P2): pool fluid + pressure the Cooper closure evaluates at. */
+  flooded?: FloodedPoolSpec;
   /** Synthetic E1 case: the constant-property table embedded verbatim. */
   satTable?: SatTableJson;
   /** Real-fluid E1 case: rebuild the table from props with this explicit range. */
@@ -196,12 +203,15 @@ function materializePlate(
     ...(input.maxIterations !== undefined ? { maxIterations: input.maxIterations } : {}),
     ...(input.tolerance !== undefined ? { tolerance: input.tolerance } : {}),
     ...(input.channels !== undefined ? { channels: input.channels } : {}),
+    ...(input.floodLevel !== undefined ? { floodLevel: input.floodLevel } : {}),
+    ...(input.floodVaporH !== undefined ? { floodVaporH: input.floodVaporH } : {}),
+    ...(input.flooded !== undefined ? { flooded: input.flooded } : {}),
   };
 
-  // E0 conduction case: no channels ⇒ no table.
-  if (!input.channels) {
+  // E0 conduction case: no channels and no flooded pool ⇒ no table.
+  if (!input.channels && !input.flooded) {
     if (input.satTable || input.satTableBuild) {
-      throw new Error('caseRunner: E0 plate case (no channels) must not carry a SatTable');
+      throw new Error('caseRunner: E0 plate case (no channels, no flooded) must not carry a SatTable');
     }
     return { plateInput, table: null };
   }
@@ -224,7 +234,9 @@ function materializePlate(
     }
     table = built;
   } else {
-    throw new Error('caseRunner: E1 plate case (with channels) needs satTable or satTableBuild');
+    throw new Error(
+      'caseRunner: E1/flooded plate case (with channels or flooded) needs satTable or satTableBuild',
+    );
   }
 
   return { plateInput, table };
