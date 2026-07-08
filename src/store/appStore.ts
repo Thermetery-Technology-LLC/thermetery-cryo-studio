@@ -1014,6 +1014,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if ('meshImport' in plateIn) {
         platePatch.meshImport = sanitizeMeshImport(plateIn.meshImport);
       }
+      // v5 (E4): floodLevel is adopted only as a finite number (native-parity — the native
+      // reader isFinite-gates it; a malformed value would poison state and re-serialize).
+      if (
+        'floodLevel' in platePatch &&
+        !(typeof platePatch.floodLevel === 'number' && Number.isFinite(platePatch.floodLevel))
+      ) {
+        delete platePatch.floodLevel;
+      }
       const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
       // ambient (v2.1+): finite plausible values or keep the current setting
       const ambIn =
@@ -1035,6 +1043,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
 
       const cur = get().plate;
+      // Live import pipeline (E4/P1): when the file's meshImport differs from the session's
+      // AND an import is live, re-derive from rawImport with the adopted settings — a stale
+      // derivation would show a bodies list and solve mesh that contradict the Geometry
+      // card. Geometry itself stays session state; a name mismatch still gets the hint.
+      const fileImport = platePatch.meshImport as MeshImportSettings | undefined;
+      const importChanged =
+        fileImport !== undefined && JSON.stringify(fileImport) !== JSON.stringify(cur.meshImport);
+      const derived =
+        importChanged && cur.rawImport ? deriveImportedMesh(cur.rawImport, fileImport) : null;
       set({
         nodes,
         edges,
@@ -1047,12 +1064,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
           ...cur,
           ...(platePatch as Partial<PlateLabState>),
           // The mesh is session state (geometry is not serialized): keep name,
-          // triangle count and bounds pinned to the CURRENT mesh so they all
-          // describe the same object; surface the file's meshName as a hint.
-          mesh: cur.mesh,
+          // triangle count and bounds pinned to the CURRENT (re-derived when the
+          // import settings changed) mesh; surface the file's meshName as a hint.
+          mesh: derived ? derived.merged : cur.mesh,
           meshName: cur.meshName,
-          meshTriangles: cur.meshTriangles,
-          meshBounds: cur.meshBounds,
+          meshTriangles: derived
+            ? derived.merged
+              ? derived.merged.positions.length / 9
+              : 0
+            : cur.meshTriangles,
+          meshBounds: derived
+            ? derived.merged
+              ? meshBoundsOf(derived.merged)
+              : null
+            : cur.meshBounds,
+          bodies: derived ? derived.bodies : cur.bodies,
           result: null,
           expectedMeshName:
             fileMeshName !== null && fileMeshName !== cur.meshName ? fileMeshName : null,

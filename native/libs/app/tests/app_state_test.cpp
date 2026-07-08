@@ -1221,6 +1221,108 @@ void meshImportDerivation() {
     s.setMeshImport(next);
     check(s.plate.result == nullptr, "setMeshImport(re-derive): prior result reset");
   }
+
+  // 10. loadDesign with a LIVE import re-derives with the adopted settings — the pipeline
+  //     must never contradict the just-loaded meshImport (web loadDesign parity).
+  {
+    AppState seed;
+    seed.plate.meshName = std::string("part.stl");
+    seed.plate.meshImport.hiddenBodies = {1};
+    const std::string json = seed.serializeDesign();
+
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    check(s.plate.meshTriangles == 24, "loadDesign(live import) precondition: both visible");
+    AppState::LoadResult lr = s.loadDesign(json);
+    check(lr.ok, "loadDesign(live import): loads", lr.error);
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "loadDesign(live import): file settings adopted");
+    check(s.plate.meshTriangles == 12,
+          "loadDesign(live import): derivation re-run (body 1 hidden)",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.bodies.size() == 2, "loadDesign(live import): ghost bodies intact");
+    check(!s.plate.expectedMeshName.has_value(),
+          "loadDesign(live import): matching name leaves no re-import hint");
+  }
+
+  // 10a. A file WITHOUT a meshImport key leaves the live derivation untouched (presence-based
+  //      adoption: a v4 design must not churn or reset the session pipeline).
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    s.setMeshImport(next);
+    const std::string v4 =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],"plate":{"meshName":"part.stl"}})";
+    AppState::LoadResult lr = s.loadDesign(v4);
+    check(lr.ok, "loadDesign(no meshImport key): loads", lr.error);
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "loadDesign(no meshImport key): session settings kept");
+    check(s.plate.meshTriangles == 12, "loadDesign(no meshImport key): derivation untouched");
+  }
+
+  // 11. Zero-offset derivation preserves -0.0f coordinates: the components are REUSED, never
+  //     run through translateMesh (float(double(-0.0f) + 0.0) flushes to +0.0f) — the web
+  //     skips the copy the same way. Bit-parity pin for the default center=false path.
+  {
+    AppState s;
+    TriangleMesh raw = twoBodyMesh();
+    raw.positions[2] = -0.0f;  // body 0, first vertex's z
+    s.importPlateMesh(std::make_shared<TriangleMesh>(std::move(raw)), "part.stl");
+    check(s.plate.bodies.size() == 2 && s.plate.bodies[0].positions.size() > 2 &&
+              s.plate.bodies[0].positions[2] == 0.0f &&
+              std::signbit(s.plate.bodies[0].positions[2]),
+          "deriveImportedMesh(zero offset): -0.0f survives bit-exactly");
+  }
+
+  // 12. loadFaceRotation table, pinned SEMANTICALLY for all six faces: a marker vertex pushed
+  //     along the face's outward normal lands at the mesh's z-minimum after the mapped
+  //     rotation (through deriveImportedMesh — the app test target has no plate include path).
+  {
+    struct Case {
+      LoadFace face;
+      std::array<float, 3> outward;
+    };
+    const Case cases[] = {
+        {LoadFace::NegZ, {0, 0, -5}}, {LoadFace::PosZ, {0, 0, 5}},
+        {LoadFace::NegY, {0, -5, 0}}, {LoadFace::PosY, {0, 5, 0}},
+        {LoadFace::NegX, {-5, 0, 0}}, {LoadFace::PosX, {5, 0, 0}},
+    };
+    for (const Case& c : cases) {
+      TriangleMesh m;
+      m.positions = {0.25f, 0.5f,         0.75f,        1.0f,         0.25f, 0.5f,
+                     c.outward[0], c.outward[1], c.outward[2]};
+      MeshImportSettings settings;
+      settings.loadFace = c.face;
+      const DerivedImport out = deriveImportedMesh(m, settings);
+      float zmin = out.merged.positions[2];
+      for (std::size_t k = 2; k < out.merged.positions.size(); k += 3) {
+        zmin = std::min(zmin, out.merged.positions[k]);
+      }
+      check(out.merged.positions[8] == -5.0f && zmin == -5.0f,
+            std::string("loadFaceRotation: ") + toString(c.face) + " marker lands at z-min");
+    }
+  }
+
+  // 13. Float-token hiddenBodies integers ("[1.0]") are adopted — the web rule is VALUE
+  //     integrality (Number.isInteger; all JSON numbers are doubles to JS), not token type.
+  //     Rejecting the token would silently unhide the body the web hides.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    const std::string doc =
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],"plate":{"meshName":"part.stl",)"
+        R"("meshImport":{"loadFace":"-z","center":false,"hiddenBodies":[1.0]}}})";
+    AppState::LoadResult lr = s.loadDesign(doc);
+    check(lr.ok, "loadDesign(float-token hide): loads", lr.error);
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "loadDesign(float-token hide): 1.0 adopted as integer 1");
+    check(s.plate.meshTriangles == 12, "loadDesign(float-token hide): body 1 hidden");
+  }
 }
 
 void run() {

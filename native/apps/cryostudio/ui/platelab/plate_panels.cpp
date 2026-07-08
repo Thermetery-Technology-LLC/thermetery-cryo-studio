@@ -714,6 +714,10 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     if (st.plate.bodies.size() > 1) {
       ImGui::Dummy(ImVec2(0.0f, 4.0f));
       mutedText("Bodies");
+      // Applied AFTER the table: setMeshImport re-derives and REPLACES st.plate.bodies and
+      // meshImport, so mutating mid-loop would dangle `body`/`hidden` (and the tri/bounds
+      // readouts below them) on the click frame.
+      std::optional<cryo::app::MeshImportSettings> pendingImport;
       if (ImGui::BeginTable("##bodies", 4, ImGuiTableFlags_SizingStretchProp)) {
         for (std::size_t i = 0; i < st.plate.bodies.size(); i++) {
           const cryo::TriangleMesh& body = st.plate.bodies[i];
@@ -733,7 +737,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
             } else if (std::find(hb.begin(), hb.end(), static_cast<int>(i)) == hb.end()) {
               hb.push_back(static_cast<int>(i));
             }
-            st.setMeshImport(next);
+            pendingImport = std::move(next);
           }
           ImGui::PopID();
 
@@ -755,6 +759,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         }
         ImGui::EndTable();
       }
+      if (pendingImport.has_value()) st.setMeshImport(*pendingImport);
     }
 
     if (geoDisabled) ImGui::EndDisabled();

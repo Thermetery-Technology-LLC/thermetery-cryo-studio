@@ -237,9 +237,16 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
   }
 
   DerivedImport out;
-  out.bodies.reserve(comps.size());
-  for (const TriangleMesh& c : comps) {
-    out.bodies.push_back(plate::translateMesh(c, offset[0], offset[1], offset[2]));
+  // Zero offset: reuse the components directly — web parity (appStore.ts skips the copy).
+  // translateMesh(0) is NOT a bit-identical no-op: float(double(-0.0f) + 0.0) flushes
+  // -0.0f to +0.0f, so translating would bit-diverge from the web for meshes carrying -0.
+  if (offset[0] == 0.0 && offset[1] == 0.0 && offset[2] == 0.0) {
+    out.bodies = std::move(comps);
+  } else {
+    out.bodies.reserve(comps.size());
+    for (const TriangleMesh& c : comps) {
+      out.bodies.push_back(plate::translateMesh(c, offset[0], offset[1], offset[2]));
+    }
   }
 
   std::size_t total = 0;
@@ -579,15 +586,12 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
 // (bodies + merged mesh + bounds + triangles, and result resets — the merged solve mesh
 // changed, so a prior sim no longer matches it); without rawImport only the settings are
 // stored (they apply at the next import) — the current mesh is left untouched.
-void AppState::setMeshImport(const MeshImportSettings& next) {
-  MeshImportSettings sanitized;
-  sanitized.loadFace = next.loadFace;
-  sanitized.center = next.center;
-  for (int i : next.hiddenBodies) {
-    if (i >= 0 && i < 10000) sanitized.hiddenBodies.push_back(i);
-  }
-  plate.meshImport = std::move(sanitized);
-
+// Re-derive the live import pipeline from rawImport with the CURRENT meshImport, refreshing
+// bodies/mesh/triangles/bounds and resetting the (now mismatched) result. No-op without a
+// live import. Shared by setMeshImport and loadDesign — both adopt new settings over an
+// existing derivation (web parity: both re-derive so the Geometry card never contradicts
+// the solve mesh).
+static void rederivePlateImport(PlateLabState& plate) {
   if (!plate.rawImport) return;
   const DerivedImport derived = deriveImportedMesh(*plate.rawImport, plate.meshImport);
   plate.bodies = derived.bodies;
@@ -597,6 +601,17 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
   plate.result.reset();
+}
+
+void AppState::setMeshImport(const MeshImportSettings& next) {
+  MeshImportSettings sanitized;
+  sanitized.loadFace = next.loadFace;
+  sanitized.center = next.center;
+  for (int i : next.hiddenBodies) {
+    if (i >= 0 && i < 10000) sanitized.hiddenBodies.push_back(i);
+  }
+  plate.meshImport = std::move(sanitized);
+  rederivePlateImport(plate);
 }
 
 // beginRunPlate (appStore.ts:622-626 + input assembly at 628-638): nullopt when no mesh (early
@@ -858,14 +873,26 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
       s.center = mi.contains("center") && mi["center"].is_boolean() && mi["center"].get<bool>();
       if (mi.contains("hiddenBodies") && mi["hiddenBodies"].is_array()) {
         for (const auto& v : mi["hiddenBodies"]) {
-          if (v.is_number_integer()) {
-            const long long i = v.get<long long>();
-            if (i >= 0 && i < 10000) s.hiddenBodies.push_back(static_cast<int>(i));
+          // Web rule is Number.isInteger on the VALUE: a float-token integer ("3.0") counts
+          // (JSON numbers are all doubles to JS). is_number_integer() would reject the token
+          // and silently unhide the body the web hides — value-integrality, not token type.
+          if (v.is_number()) {
+            const double d = v.get<double>();
+            if (std::isfinite(d) && d == std::floor(d) && d >= 0 && d < 10000) {
+              s.hiddenBodies.push_back(static_cast<int>(d));
+            }
           }
         }
       }
     }
+    // Live import pipeline (E4/P1): when the adopted settings differ and an import is live,
+    // re-derive so bodies/mesh reflect the file's settings, not the pre-load derivation
+    // (web loadDesign parity; geometry itself stays session state).
+    const bool importChanged =
+        !(s.loadFace == plate.meshImport.loadFace && s.center == plate.meshImport.center &&
+          s.hiddenBodies == plate.meshImport.hiddenBodies);
     plate.meshImport = std::move(s);
+    if (importChanged) rederivePlateImport(plate);
   }
 
   // channels: v3 (E1) — the DesignFile ChannelsUIView is the sanitized field-by-field result

@@ -229,6 +229,17 @@ describe('splitComponents', () => {
     expect(splitComponents({ positions: new Float32Array(0) })).toEqual([]);
   });
 
+  it('welds -0 with +0 (the string weld key renders both as "0")', () => {
+    // Two triangles whose only shared vertex is +0,0,0 in one and -0,0,0 in the other.
+    // `${-0}` === '0' in JS, so they weld into ONE component — the native bit_cast key
+    // normalizes -0.0f to +0.0f to mirror exactly this.
+    const positions = new Float32Array([
+      0, 0, 0, 1, 0, 0, 0, 1, 0,
+      -0, 0, 0, -1, 0, 0, 0, -1, 0,
+    ]);
+    expect(splitComponents({ positions }).length).toBe(1);
+  });
+
   it('does NOT weld near-but-not-exact vertices (no epsilon)', () => {
     const a = Math.fround(1);
     const b = Math.fround(1 + 1e-7);

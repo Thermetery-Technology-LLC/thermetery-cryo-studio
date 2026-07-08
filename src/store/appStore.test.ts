@@ -904,6 +904,56 @@ describe('mesh import (E4/P1)', () => {
     expect(p.bodies?.length).toBe(2);
   });
 
+  it('10. loadDesign with a live import re-derives with the adopted settings', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    const before = useAppStore.getState().plate.meshBounds;
+    // exact f32: the mesh stores fround'ed coordinates, so bounds are bit-exact f32 values
+    expect(before?.[1][0]).toBe(Math.fround(BOX_B.o[0] + BOX_B.s[0])); // both cubes visible
+    const lr = useAppStore
+      .getState()
+      .loadDesign(
+        designJson({ plate: { meshName: 'part.stl', meshImport: { hiddenBodies: [1] } } }),
+      );
+    expect(lr.ok).toBe(true);
+    const p = useAppStore.getState().plate;
+    // The pipeline reflects the file's settings, not the pre-load derivation.
+    expect(p.meshImport.hiddenBodies).toEqual([1]);
+    expect(p.meshBounds?.[1][0]).toBe(Math.fround(BOX_A.o[0] + BOX_A.s[0])); // cube B hidden
+    expect(p.bodies?.length).toBe(2); // ghosts intact
+    expect(p.meshName).toBe('part.stl'); // session name kept; no hint (names match)
+    expect(p.expectedMeshName).toBeNull();
+  });
+
+  it('10a. loadDesign without a meshImport key leaves the live derivation untouched', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    const before = useAppStore.getState().plate.meshBounds;
+    const lr = useAppStore.getState().loadDesign(designJson({ plate: { meshName: 'part.stl' } }));
+    expect(lr.ok).toBe(true);
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport.hiddenBodies).toEqual([1]); // session settings kept (key absent)
+    expect(p.meshBounds).toEqual(before); // no re-derivation churn
+  });
+
+  it('11. zero-offset derivation preserves -0 coordinates (skip-the-translate parity pin)', () => {
+    const raw = twoCubes();
+    raw.positions[2] = -0; // an exact negative zero z on cube A's first vertex
+    useAppStore.getState().importPlateMesh(raw, 'part.stl');
+    const p = useAppStore.getState().plate;
+    // center=false => zero offset => comps reused, never run through translateMesh
+    // (translate-by-0 would flush -0 to +0: fround(-0 + 0) is +0).
+    expect(Object.is(p.bodies?.[0].positions[2], -0)).toBe(true);
+  });
+
+  it('12. malformed floodLevel in a file is not adopted (native isFinite-gate parity)', () => {
+    useAppStore.getState().setPlate({ floodLevel: 0.7 });
+    const lr = useAppStore.getState().loadDesign(designJson({ plate: { floodLevel: 'high' } }));
+    expect(lr.ok).toBe(true);
+    expect(useAppStore.getState().plate.floodLevel).toBe(0.7); // kept, not poisoned
+    useAppStore.getState().loadDesign(designJson({ plate: { floodLevel: 0.25 } }));
+    expect(useAppStore.getState().plate.floodLevel).toBe(0.25); // finite values adopt
+  });
+
   it('9. re-derivation resets a prior result (the merged solve mesh changed)', () => {
     useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
     useAppStore.getState().setPlate({

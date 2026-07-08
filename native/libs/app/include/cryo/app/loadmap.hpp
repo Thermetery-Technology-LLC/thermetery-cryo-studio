@@ -79,9 +79,9 @@ struct DragMember {
 /// snap anchor are orig-relative — never incremental). members = the rects a Move
 /// translates: the grabbed rect alone, or the whole selection when the grab is a member of
 /// a >1 selection (each with its own pointer-down copy). moved flips once the pointer
-/// exceeds kClickEpsMm (Euclidean) from start and never unflips. collapseTo: on a no-move
-/// click of a group member, endDrag single-selects this index (the web plain-click-on-member
-/// behavior).
+/// reaches kClickEpsMm (Euclidean, INCLUSIVE — web `>=`) from start and never unflips.
+/// collapseTo: on a no-move click of a group member, endDrag single-selects this index (the
+/// web plain-click-on-member behavior).
 struct LoadMapDrag {
   int idx{-1};
   DragMode mode{DragMode::Move};
