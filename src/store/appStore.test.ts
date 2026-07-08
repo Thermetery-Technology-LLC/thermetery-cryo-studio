@@ -48,6 +48,7 @@ import {
 } from './graphTypes';
 import type { CompressorData, CondenserData } from './graphTypes';
 import type { PlateChannelsResult, PortRegion, TriangleMesh } from '../engine/types';
+import { meshBounds } from '../engine/plate/stl';
 
 const initialPlate = useAppStore.getState().plate;
 
@@ -732,5 +733,174 @@ describe('design v5: floodLevel + meshImport round-trip (E4/P1)', () => {
     // absent keys are not patched (presence-based loader) — session values survive
     expect(useAppStore.getState().plate.floodLevel).toBe(0.7);
     expect(useAppStore.getState().plate.meshImport.loadFace).toBe('+x');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E4/P1: mesh-import derivation pipeline (importPlateMesh / setMeshImport)
+// ---------------------------------------------------------------------------
+
+describe('mesh import (E4/P1)', () => {
+  /**
+   * One axis-aligned box as a 12-triangle soup. Every triangle reuses the same 8
+   * corner literals, so splitComponents welds it into a single connected component;
+   * distinct extents (sx/sy/sz) let the rotation tests read the axis swap off the bounds.
+   */
+  function box(ox: number, oy: number, oz: number, sx: number, sy: number, sz: number): number[] {
+    const c: Record<string, [number, number, number]> = {
+      '000': [ox, oy, oz],
+      '100': [ox + sx, oy, oz],
+      '010': [ox, oy + sy, oz],
+      '110': [ox + sx, oy + sy, oz],
+      '001': [ox, oy, oz + sz],
+      '101': [ox + sx, oy, oz + sz],
+      '011': [ox, oy + sy, oz + sz],
+      '111': [ox + sx, oy + sy, oz + sz],
+    };
+    const tris: [string, string, string][] = [
+      ['000', '100', '110'], ['000', '110', '010'], // bottom (z-)
+      ['001', '011', '111'], ['001', '111', '101'], // top (z+)
+      ['000', '001', '101'], ['000', '101', '100'], // front (y-)
+      ['010', '110', '111'], ['010', '111', '011'], // back (y+)
+      ['000', '010', '011'], ['000', '011', '001'], // left (x-)
+      ['100', '101', '111'], ['100', '111', '110'], // right (x+)
+    ];
+    const out: number[] = [];
+    for (const t of tris) for (const k of t) out.push(...c[k]);
+    return out;
+  }
+
+  // Body 0 = box A (tris 0-11), body 1 = box B (tris 12-23). Disjoint => 2 components,
+  // ordered [A, B] by smallest triangle index. Distinct extents on both.
+  const BOX_A = { o: [0, 0, 0] as const, s: [0.01, 0.02, 0.03] as const };
+  const BOX_B = { o: [1.0, 0, 0] as const, s: [0.04, 0.05, 0.06] as const };
+  function twoCubes(): TriangleMesh {
+    return {
+      positions: new Float32Array([
+        ...box(...BOX_A.o, ...BOX_A.s),
+        ...box(...BOX_B.o, ...BOX_B.s),
+      ]),
+    };
+  }
+
+  const DEFAULT_IMPORT = { loadFace: '-z', center: false, hiddenBodies: [] as number[] };
+
+  it('1. a fresh-named import resets meshImport and splits into bodies', () => {
+    useAppStore.getState().setPlate({ meshImport: { loadFace: '+x', center: true, hiddenBodies: [0] } });
+    const mesh = twoCubes();
+    useAppStore.getState().importPlateMesh(mesh, 'part.stl');
+    const p = useAppStore.getState().plate;
+    expect(p.rawImport).toBe(mesh); // untransformed input retained
+    expect(p.bodies?.length).toBe(2);
+    expect(p.meshImport).toEqual(DEFAULT_IMPORT); // new name => identity reset
+    expect(p.meshTriangles).toBe(24); // 12 + 12, both visible
+    const b = p.meshBounds!;
+    expect(b[0][0]).toBeCloseTo(0, 5);
+    expect(b[0][1]).toBeCloseTo(0, 5);
+    expect(b[0][2]).toBeCloseTo(0, 5);
+    expect(b[1][0]).toBeCloseTo(1.04, 4); // spans box B's far x
+    expect(b[1][1]).toBeCloseTo(0.05, 4);
+    expect(b[1][2]).toBeCloseTo(0.06, 4);
+  });
+
+  it('2. hiding a body shrinks the merged mesh but keeps every body and the setting', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    const p = useAppStore.getState().plate;
+    expect(p.bodies?.length).toBe(2); // hidden bodies are retained
+    expect(p.meshImport.hiddenBodies).toEqual([1]);
+    expect(p.meshTriangles).toBe(12); // only box A merged
+    const b = p.meshBounds!;
+    expect(b[1][0]).toBeCloseTo(0.01, 4); // box A extent, not box B's ~1.04
+    expect(b[1][1]).toBeCloseTo(0.02, 4);
+    expect(b[1][2]).toBeCloseTo(0.03, 4);
+  });
+
+  it('3. a loadFace change rotates the bounds and keeps hiding the same physical body', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    useAppStore.getState().setMeshImport({ loadFace: '-y' }); // x-axis +90°: (x,y,z)->(x,-z,y)
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport.hiddenBodies).toEqual([1]); // unchanged across the rotation
+    const b = p.meshBounds!;
+    // Still box A (visible body 0), not box B — x stays ~0.01, not ~1.04.
+    expect(b[1][0]).toBeCloseTo(0.01, 4);
+    // Original box A y-extent 0.02 / z-extent 0.03 swap to 0.03 / 0.02 after the turn.
+    expect(b[1][1] - b[0][1]).toBeCloseTo(0.03, 4);
+    expect(b[1][2] - b[0][2]).toBeCloseTo(0.02, 4);
+  });
+
+  it('4. centering re-centers the visible bbox and shifts hidden bodies by the same offset', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1], center: true });
+    const p = useAppStore.getState().plate;
+    const b = p.meshBounds!;
+    // Visible = box A: x/y centered on origin, z-min at 0.
+    expect((b[0][0] + b[1][0]) / 2).toBeCloseTo(0, 5);
+    expect((b[0][1] + b[1][1]) / 2).toBeCloseTo(0, 5);
+    expect(b[0][2]).toBeCloseTo(0, 5);
+    // Hidden box B translated by the same offset (dx=-0.005, dy=-0.01, dz=0).
+    const hb = meshBounds(p.bodies![1]);
+    expect(hb.min[0]).toBeCloseTo(0.995, 4);
+    expect(hb.min[1]).toBeCloseTo(-0.01, 4);
+    expect(hb.min[2]).toBeCloseTo(0, 5);
+    expect(hb.max[0]).toBeCloseTo(1.035, 4);
+    expect(hb.max[1]).toBeCloseTo(0.04, 4);
+    expect(hb.max[2]).toBeCloseTo(0.06, 4);
+  });
+
+  it('5. hiding all bodies clears the merged mesh and runPlate early-returns', async () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [0, 1] });
+    const p = useAppStore.getState().plate;
+    expect(p.mesh).toBeNull();
+    expect(p.meshTriangles).toBe(0);
+    expect(p.meshBounds).toBeNull();
+    expect(p.bodies?.length).toBe(2); // ghosts still present
+    // No mesh => runPlate returns before touching the (throwing) mock engine.
+    await useAppStore.getState().runPlate();
+    expect(useAppStore.getState().plate.result).toBeNull();
+    expect(useAppStore.getState().plate.running).toBe(false);
+  });
+
+  it('6a. re-importing the design-expected STL keeps its saved settings and clears the hint', () => {
+    useAppStore.getState().loadDesign(
+      designJson({ plate: { meshName: 'foo.stl', meshImport: { loadFace: '+z', hiddenBodies: [1] } } }),
+    );
+    expect(useAppStore.getState().plate.expectedMeshName).toBe('foo.stl');
+    useAppStore.getState().importPlateMesh(twoCubes(), 'foo.stl');
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport).toEqual({ loadFace: '+z', center: false, hiddenBodies: [1] });
+    expect(p.expectedMeshName).toBeNull();
+    expect(p.bodies?.length).toBe(2);
+  });
+
+  it('6b. importing a different STL resets meshImport to the identity defaults', () => {
+    useAppStore.getState().loadDesign(
+      designJson({ plate: { meshName: 'foo.stl', meshImport: { loadFace: '+z', hiddenBodies: [1] } } }),
+    );
+    useAppStore.getState().importPlateMesh(twoCubes(), 'other.stl');
+    expect(useAppStore.getState().plate.meshImport).toEqual(DEFAULT_IMPORT);
+  });
+
+  it('7. setPlateMesh (sample plate) after an import clears the pipeline back to identity', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ loadFace: '+x', hiddenBodies: [0] });
+    const sample: TriangleMesh = { positions: new Float32Array(box(0, 0, 0, 0.02, 0.02, 0.02)) };
+    useAppStore.getState().setPlateMesh(sample, 'Sample cold plate (procedural)');
+    const p = useAppStore.getState().plate;
+    expect(p.rawImport).toBeNull();
+    expect(p.bodies).toBeNull();
+    expect(p.meshImport).toEqual(DEFAULT_IMPORT);
+    expect(p.mesh).toBe(sample); // single-mesh path unchanged
+  });
+
+  it('8. out-of-range hiddenBodies are ignored in the merge but preserved in state', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [7] });
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport.hiddenBodies).toEqual([7]); // preserved
+    expect(p.meshTriangles).toBe(24); // nothing actually hidden
+    expect(p.bodies?.length).toBe(2);
   });
 });

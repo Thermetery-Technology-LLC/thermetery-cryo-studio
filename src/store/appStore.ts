@@ -22,6 +22,9 @@ import type {
 import { sanitizeWorkshop, useWorkshopStore } from './workshopStore';
 import type { FluidInfo, SaturationDome } from '../engine/props/api';
 import { getEngine } from '../engine/worker/client';
+// Pure geometry helpers only (from stl.ts, not the plate index) so the solver
+// subtree stays in the worker bundle and out of the store.
+import { loadFaceRotation, rotateMesh90, splitComponents, translateMesh } from '../engine/plate/stl';
 import {
   defaultPartData,
   PART_LABELS,
@@ -102,6 +105,12 @@ export interface PlateLabState {
   floodLevel: number;
   /** Mesh-import transform params (design v5) — see MeshImportSettings. */
   meshImport: MeshImportSettings;
+  /** Post-unit-scale, PRE-transform import (the derivation re-runs from this when
+   *  meshImport changes). null ⇒ non-import geometry (sample plate / legacy setPlateMesh). */
+  rawImport: TriangleMesh | null;
+  /** Derived: rotated + split bodies of the import, ALL of them (hidden included), with the
+   *  final translation applied so ghosts render in place. null ⇔ rawImport null. */
+  bodies: TriangleMesh[] | null;
 }
 
 export interface AppStore {
@@ -163,6 +172,20 @@ export interface AppStore {
   plate: PlateLabState;
   setPlate: (patch: Partial<PlateLabState>) => void;
   setPlateMesh: (mesh: TriangleMesh | null, name: string | null) => void;
+  /**
+   * Import an STL as the plate geometry through the mesh-import pipeline (E4/P1).
+   * Keeps the current meshImport when `name` matches the loaded design's expected
+   * mesh or the current mesh (a saved design's transforms re-apply when its named
+   * STL is re-imported); otherwise resets meshImport to the identity defaults
+   * before deriving.
+   */
+  importPlateMesh: (mesh: TriangleMesh, name: string) => void;
+  /**
+   * Patch the mesh-import transform params and, when a raw import is present,
+   * re-derive bodies + merged mesh + bounds + triangles. Without a raw import the
+   * patch is stored only (it applies at the next import) — the current mesh is untouched.
+   */
+  setMeshImport: (patch: Partial<MeshImportSettings>) => void;
   runPlate: () => Promise<void>;
   /** Tcoolant actually used by the plate sim (cycle low-stage Te or manual). */
   effectiveTcoolant: () => number;
@@ -459,6 +482,78 @@ function meshBoundsOf(mesh: TriangleMesh): [[number, number, number], [number, n
   return [min, max];
 }
 
+/**
+ * Re-derive the imported-mesh pipeline from the untransformed import. PINNED order:
+ *  1. rotate the raw import so `loadFace` lands at z-min (exact 90° permutation).
+ *  2. split into connected components (deterministic first-triangle order).
+ *  3. visible = components whose index is NOT in hiddenBodies; out-of-range/unknown
+ *     hidden indices match no component here (ignored) and are preserved in state.
+ *  4. offset: when `center` and at least one body is visible, translate so the VISIBLE
+ *     bounding box centers in x/y and its z-min sits at 0; otherwise zero. The SAME
+ *     offset is applied to EVERY component (hidden included) so ghosts line up.
+ *  5. merged = the visible (translated) components concatenated in component order;
+ *     null when nothing is visible (everything hidden).
+ * Component indices are stable across loadFace changes — the rotation is an exact
+ * coordinate permutation, so welding (and therefore the split) is unaffected — hence
+ * persisted hiddenBodies keeps hiding the same physical body after a face change.
+ */
+export function deriveImportedMesh(
+  raw: TriangleMesh,
+  s: MeshImportSettings,
+): { bodies: TriangleMesh[]; merged: TriangleMesh | null } {
+  const rot = loadFaceRotation(s.loadFace);
+  const rotated = rotateMesh90(raw, rot.axis, rot.turns);
+  const comps = splitComponents(rotated);
+  const hidden = new Set(s.hiddenBodies);
+  const isVisible = (i: number): boolean => !hidden.has(i);
+
+  let dx = 0;
+  let dy = 0;
+  let dz = 0;
+  if (s.center) {
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    let any = false;
+    for (let i = 0; i < comps.length; i++) {
+      if (!isVisible(i)) continue;
+      any = true;
+      const p = comps[i].positions;
+      for (let j = 0; j < p.length; j += 3) {
+        for (let a = 0; a < 3; a++) {
+          const v = p[j + a];
+          if (v < min[a]) min[a] = v;
+          if (v > max[a]) max[a] = v;
+        }
+      }
+    }
+    if (any) {
+      dx = -(min[0] + max[0]) / 2;
+      dy = -(min[1] + max[1]) / 2;
+      dz = -min[2];
+    }
+  }
+
+  // Skip the copy when the offset is exactly zero (non-centering / already at origin):
+  // translateMesh by 0 is a value-identical no-op, so comps can be reused directly.
+  const bodies =
+    dx !== 0 || dy !== 0 || dz !== 0 ? comps.map((c) => translateMesh(c, dx, dy, dz)) : comps;
+
+  let total = 0;
+  for (let i = 0; i < bodies.length; i++) if (isVisible(i)) total += bodies[i].positions.length;
+  let merged: TriangleMesh | null = null;
+  if (total > 0) {
+    const positions = new Float32Array(total);
+    let w = 0;
+    for (let i = 0; i < bodies.length; i++) {
+      if (!isVisible(i)) continue;
+      positions.set(bodies[i].positions, w);
+      w += bodies[i].positions.length;
+    }
+    merged = { positions };
+  }
+  return { bodies, merged };
+}
+
 const defaultChannelsUI: PlateChannelsUI = {
   enabled: false,
   source: 'fromCycle',
@@ -476,6 +571,8 @@ const defaultPlate: PlateLabState = {
   channels: defaultChannelsUI,
   floodLevel: 0.5,
   meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
+  rawImport: null,
+  bodies: null,
   meshName: null,
   meshTriangles: 0,
   meshBounds: null,
@@ -662,9 +759,62 @@ export const useAppStore = create<AppStore>((set, get) => ({
         meshTriangles: mesh ? mesh.positions.length / 9 : 0,
         meshBounds: mesh ? meshBoundsOf(mesh) : null,
         result: null,
+        // New (non-import) geometry: the previous import pipeline and its saved
+        // transforms are meaningless, so drop them back to identity.
+        rawImport: null,
+        bodies: null,
+        meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
         // importing the mesh the design file expected resolves the mismatch hint
         expectedMeshName:
           name !== null && name === p.expectedMeshName ? null : p.expectedMeshName,
+      },
+    });
+  },
+  importPlateMesh: (mesh, name) => {
+    const p = get().plate;
+    // Re-apply the saved transforms when this is the design's expected STL (or a
+    // re-import of the current one); a genuinely different file starts from identity.
+    const keep = name === p.expectedMeshName || name === p.meshName;
+    const meshImport: MeshImportSettings = keep
+      ? p.meshImport
+      : { loadFace: '-z', center: false, hiddenBodies: [] };
+    const { bodies, merged } = deriveImportedMesh(mesh, meshImport);
+    set({
+      plate: {
+        ...p,
+        meshImport,
+        rawImport: mesh,
+        bodies,
+        // merged carries the same invariants setPlateMesh maintains; meshTriangles/
+        // meshBounds come from the MERGED mesh (0/null when everything is hidden).
+        mesh: merged,
+        meshName: name,
+        meshTriangles: merged ? merged.positions.length / 9 : 0,
+        meshBounds: merged ? meshBoundsOf(merged) : null,
+        result: null,
+        expectedMeshName: name === p.expectedMeshName ? null : p.expectedMeshName,
+      },
+    });
+  },
+  setMeshImport: (patch) => {
+    const p = get().plate;
+    const meshImport = sanitizeMeshImport({ ...p.meshImport, ...patch });
+    if (!p.rawImport) {
+      // No geometry to transform yet: keep the patch so it applies at the next import.
+      set({ plate: { ...p, meshImport } });
+      return;
+    }
+    const { bodies, merged } = deriveImportedMesh(p.rawImport, meshImport);
+    set({
+      plate: {
+        ...p,
+        meshImport,
+        bodies,
+        mesh: merged,
+        meshTriangles: merged ? merged.positions.length / 9 : 0,
+        meshBounds: merged ? meshBoundsOf(merged) : null,
+        // the merged solve mesh changed — any prior result no longer matches it
+        result: null,
       },
     });
   },
