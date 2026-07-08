@@ -306,6 +306,16 @@ void compressorEditor(cryo::app::AppState& app, const CompressorData& d,
           .min = 0.0, .max = 0.5,
           .tooltip = "Fraction of shaft work rejected to ambient instead of entering the gas"},
          [d, &patch](double v) { CompressorData c = d; c.heatLossFraction = v; patch(c); });
+  // E4/P3 M2: commanded charge (grams). Mirrors Inspector.tsx's `refrigerantCharge ?? 0` /
+  // `v > 0 ? v : undefined` — commit 0 clears the optional (canonical-absent).
+  numRow({.label = "Refrigerant charge", .unit = "g", .value = d.refrigerantCharge.value_or(0.0),
+          .digits = 0, .min = 0.0,
+          .tooltip = "0 = no commanded charge (flooded level stays manual)"},
+         [d, &patch](double v) {
+           CompressorData c = d;
+           c.refrigerantCharge = v > 0.0 ? std::optional<double>(v) : std::nullopt;
+           patch(c);
+         });
 }
 
 void condenserEditor(const CondenserData& d,

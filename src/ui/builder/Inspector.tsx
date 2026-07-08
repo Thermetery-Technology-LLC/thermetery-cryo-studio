@@ -197,6 +197,16 @@ function CompressorEditor({ d, patch }: { d: CompressorData; patch: Patch }) {
         max={0.5}
         onCommit={(v) => patch({ heatLossFraction: v })}
       />
+      <NumRow
+        label="Refrigerant charge"
+        unit="g"
+        title="0 = no commanded charge (flooded level stays manual)"
+        value={d.refrigerantCharge ?? 0}
+        digits={0}
+        step={10}
+        min={0}
+        onCommit={(v) => patch({ refrigerantCharge: v > 0 ? v : undefined })}
+      />
     </>
   );
 }

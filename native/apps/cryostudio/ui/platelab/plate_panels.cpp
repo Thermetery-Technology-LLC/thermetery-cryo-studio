@@ -244,6 +244,19 @@ std::string fmtCells(double n) {
 // ChannelsCard.tsx local fromGs (units.ts is SI->display only).
 double fromGs(double gs) { return gs / 1e3; }
 
+// E4/P3 M2: does the first compressor node (graph order) carry a commanded charge > 0?
+// Mirrors the web's `s.nodes.find(n => n.data.kind === 'compressor')` — used only for the
+// Liquid-level disabled-field gate below (the actual chargeInverse assembly is AppState's).
+bool firstCompressorHasCommandedCharge(const std::vector<cryo::app::PartNode>& nodes) {
+  for (const cryo::app::PartNode& n : nodes) {
+    if (cryo::app::kindOf(n.data) == cryo::app::PartKind::Compressor) {
+      const auto& c = std::get<cryo::app::CompressorData>(n.data);
+      return c.refrigerantCharge.has_value() && *c.refrigerantCharge > 0.0;
+    }
+  }
+  return false;
+}
+
 // ControlsPanel.tsx MatKind derivation (verbatim: name AND k both match).
 enum class MatKind { Copper, Aluminum, Custom };
 MatKind deriveMatKind(const cryo::PlateMaterial& m) {
@@ -632,6 +645,24 @@ void drawChannelsResults(cryo::app::AppState& st, PlateLabUiState& ui,
   }
 }
 
+// --------------------------------------------------------------------------------------------
+// ResultsPanel.tsx FloodedResults (E4/P3 M2) — level-from-charge readouts, present IFF the
+// input carried flooded.chargeInverse (the M1 user-set-level solve never populates this).
+// --------------------------------------------------------------------------------------------
+
+void drawFloodedResults(const cryo::FloodedChargeResult& flooded) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  mutedText("Flooded level (from charge)");
+  if (ImGui::BeginTable("##res-flooded", 2, ImGuiTableFlags_SizingStretchProp)) {
+    resRow("Liquid level", cryo::app::fmt(flooded.levelFraction * 100.0, 1) + " %");
+    resRow("Swell", cryo::app::fmt(flooded.swellFraction * 100.0, 1) + " %");
+    resRow("Liquid mass", cryo::app::fmt(flooded.liquidMassKg * 1e3, 1) + " g");
+    resRow("CHF margin", cryo::app::fmt(flooded.chfRatio * 100.0, 1) + " %");
+    ImGui::EndTable();
+  }
+  if (!flooded.converged) hintText("level did not converge");
+}
+
 }  // namespace
 
 // ==============================================================================================
@@ -1008,10 +1039,22 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
     if (plate.wettedMode == WettedMode::FloodedPool) {
       mutedText("Liquid level");
+      // E4/P3 M2: level from charge — a commanded compressor charge (fromCycle source, solved
+      // cycle) drives the level via the level-from-charge inverse; the manual field is
+      // read-only then (same disabled idiom as Coolant HTC h / manual coolant T above).
+      const bool levelFromCharge =
+          plate.channels.source == cryo::app::ChannelsSource::FromCycle &&
+          firstCompressorHasCommandedCharge(st.nodes) && hasCycleTe;
+      if (levelFromCharge) ImGui::BeginDisabled();
       if (auto v = plateNumberField("Liquid level", plate.floodLevel * 100.0, 0, 0.0, 100.0,
                                     "%")) {
         plate.floodLevel = *v / 100.0;
       }
+      if (levelFromCharge && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(
+            "level from charge — commanded charge on the compressor sets the level");
+      }
+      if (levelFromCharge) ImGui::EndDisabled();
 
       mutedText("Vapor-space h");
       if (auto v = plateNumberField("Vapor-space h", plate.floodVaporH, 0, 0.0, std::nullopt,
@@ -1141,6 +1184,10 @@ void drawPlateResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
 
   if (result->channels.has_value()) {
     drawChannelsResults(st, ui, *result->channels);
+  }
+
+  if (result->flooded.has_value()) {
+    drawFloodedResults(*result->flooded);
   }
 
   if (!result->warnings.empty()) warnList(result->warnings);

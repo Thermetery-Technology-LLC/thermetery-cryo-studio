@@ -1264,3 +1264,143 @@ describe('commanded charge on the compressor node (E4/P3 M2)', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// E4/P3 M2 [L6]: effectiveFloodedSpec's chargeInverse — attached only for the
+// fromCycle source, only when the first compressor node carries a commanded
+// charge AND the solved loop supplies its forward charge inventory. Manual
+// source never attaches it (M1 user-set level always wins there).
+// ---------------------------------------------------------------------------
+
+describe('effectiveFloodedSpec chargeInverse (E4/P3 M2)', () => {
+  const chargeLoop = (overrides: Partial<LoopResult> = {}): LoopResult =>
+    fakeLoopResult({
+      refrigerant: 'R404A',
+      Pe: 2.8e5,
+      massFlow: 0.012,
+      charge: {
+        total: 0.5,
+        items: [
+          { segment: 'evaporator', volume: 1e-4, meanDensity: 900, mass: 0.3 },
+          { segment: 'suctionLine', volume: 1e-5, meanDensity: 5, mass: 0.05 },
+          { segment: 'liquidLine', volume: 2e-5, meanDensity: 1000, mass: 0.15 },
+        ],
+      },
+      ...overrides,
+    });
+
+  function setSolvedLoop(loop: LoopResult) {
+    useAppStore.setState({
+      cycleResult: {
+        ok: true,
+        loops: [loop],
+        netCapacity: 500,
+        systemCOP: 5,
+        iterations: 3,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+  }
+
+  it('fromCycle + commanded charge + loop charge inventory -> chargeInverse attached, externalInventoryKg excludes the evaporator item', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerantCharge: 250 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop());
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+      chargeInverse: {
+        commandedKg: 0.25,
+        externalInventoryKg: 0.2, // 0.05 (suction) + 0.15 (liquid); evaporator's 0.3 excluded
+        mdotTotal: 0.012,
+      },
+    });
+  });
+
+  it('fromCycle without a commanded charge on the compressor -> no chargeInverse', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop());
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
+  });
+
+  it('fromCycle + commanded charge but the loop carries no charge inventory -> no chargeInverse', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerantCharge: 250 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop({ charge: undefined }));
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
+  });
+
+  it('zero, negative, and non-finite commanded charges never attach chargeInverse', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop());
+    for (const bad of [0, -50, Number.NaN]) {
+      useAppStore.getState().updateNodeData(id, { refrigerantCharge: bad });
+      expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+        refrigerant: 'R404A',
+        pressure: 2.8e5,
+      });
+    }
+  });
+
+  it('manual source NEVER attaches chargeInverse, even with a commanded charge and a solved loop (M1)', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerant: 'R290', refrigerantCharge: 250 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 3e5,
+      },
+    });
+    setSolvedLoop(chargeLoop());
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R290',
+      pressure: 3e5,
+    });
+  });
+
+  it('only the FIRST compressor node (array order) is consulted for the commanded charge', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 }); // first: no charge
+    useAppStore.getState().addPart('compressor', { x: 100, y: 0 }); // second: has charge
+    const secondId = useAppStore.getState().nodes[1].id;
+    useAppStore.getState().updateNodeData(secondId, { refrigerantCharge: 300 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop());
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
+  });
+});

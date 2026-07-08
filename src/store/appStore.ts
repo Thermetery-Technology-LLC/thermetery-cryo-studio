@@ -953,7 +953,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (ui.source === 'fromCycle') {
       const loop = s.cycleResult?.ok ? s.cycleResult.loops[0] : undefined;
       if (!loop) return null;
-      return { refrigerant: loop.refrigerant, pressure: loop.Pe };
+      const spec: FloodedPoolSpec = { refrigerant: loop.refrigerant, pressure: loop.Pe };
+      // E4/P3 M2: level-from-charge inverse inputs — fromCycle ONLY (manual has no
+      // cycle charge inventory to invert against, so M1 user-set level always wins
+      // there). Needs the first compressor node's commanded charge AND the loop's
+      // forward charge inventory (the external-inventory subtrahend).
+      const comp = s.nodes.find((n) => n.data.kind === 'compressor');
+      const chargeG = (comp?.data as { refrigerantCharge?: number } | undefined)?.refrigerantCharge;
+      if (typeof chargeG === 'number' && chargeG > 0 && loop.charge) {
+        const externalInventoryKg = loop.charge.items
+          .filter((it) => it.segment !== 'evaporator')
+          .reduce((sum, it) => sum + it.mass, 0);
+        spec.chargeInverse = {
+          commandedKg: chargeG / 1000,
+          externalInventoryKg,
+          mdotTotal: loop.massFlow,
+        };
+      }
+      return spec;
     }
     // Manual: same refrigerant fallback as effectiveChannelSpec (UI value, else
     // the first graph compressor's refrigerant); channels.enabled is deliberately

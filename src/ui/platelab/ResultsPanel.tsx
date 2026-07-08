@@ -5,7 +5,7 @@
  */
 import { useMemo, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
-import type { PlateChannelsResult } from '../../engine/types';
+import type { PlateChannelsResult, PlateSimResult } from '../../engine/types';
 import { fmt, fmtDeltaP, fmtK, fmtQ, fmtRes, fmtT, toGs } from '../units';
 import { junctionEstimates, type JunctionEstimate } from './geometry';
 
@@ -86,8 +86,33 @@ export default function ResultsPanel() {
 
       {result.channels ? <ChannelsResults channels={result.channels} /> : null}
 
+      {result.flooded ? <FloodedResults flooded={result.flooded} /> : null}
+
       {result.warnings.length > 0 ? <WarningList warnings={result.warnings} /> : null}
     </section>
+  );
+}
+
+/**
+ * E4/P3 M2: level-from-charge solve readouts. Present IFF the input carried
+ * flooded.chargeInverse — the M1 user-set-level solve never populates result.flooded.
+ */
+function FloodedResults({ flooded }: { flooded: NonNullable<PlateSimResult['flooded']> }) {
+  return (
+    <>
+      <h4 className="res-sub">Flooded level (from charge)</h4>
+      <dl className="res-grid">
+        <dt>Liquid level</dt>
+        <dd>{fmt(flooded.levelFraction * 100, 1)} %</dd>
+        <dt>Swell</dt>
+        <dd>{fmt(flooded.swellFraction * 100, 1)} %</dd>
+        <dt>Liquid mass</dt>
+        <dd>{fmt(flooded.liquidMassKg * 1e3, 1)} g</dd>
+        <dt>CHF margin</dt>
+        <dd>{fmt(flooded.chfRatio * 100, 1)} %</dd>
+      </dl>
+      {!flooded.converged ? <p className="hint">level did not converge</p> : null}
+    </>
   );
 }
 

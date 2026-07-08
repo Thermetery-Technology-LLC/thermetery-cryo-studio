@@ -37,6 +37,7 @@ export default function ControlsPanel() {
   const cycleResult = useAppStore((s) => s.cycleResult);
   const cycleStale = useAppStore((s) => s.cycleStale);
   const effectiveTcoolant = useAppStore((s) => s.effectiveTcoolant);
+  const effectiveFloodedSpec = useAppStore((s) => s.effectiveFloodedSpec);
 
   const matKind: MatKind =
     plate.material.name === MATERIALS.copper.name && plate.material.k === MATERIALS.copper.k
@@ -60,6 +61,11 @@ export default function ControlsPanel() {
 
   const canRun = plate.mesh !== null && !plate.running;
   const progressPct = plate.progress?.pct ?? null;
+  // E4/P3 M2: a commanded compressor charge (fromCycle source, solved cycle) drives the
+  // level via the level-from-charge inverse — the manual level field is then read-only.
+  const levelFromCharge = Boolean(
+    plate.wettedMode === 'floodedPool' && effectiveFloodedSpec()?.chargeInverse,
+  );
 
   return (
     <>
@@ -201,6 +207,12 @@ export default function ControlsPanel() {
               max={100}
               step={1}
               suffix="%"
+              disabled={levelFromCharge}
+              title={
+                levelFromCharge
+                  ? 'level from charge — commanded charge on the compressor sets the level'
+                  : undefined
+              }
               ariaLabel="Flooded pool liquid level"
               onCommit={(pct) => setPlate({ floodLevel: pct / 100 })}
             />
