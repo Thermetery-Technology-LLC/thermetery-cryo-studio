@@ -58,6 +58,12 @@ cryo::PlateSimInput buildInput(const json& in) {
   cryo::FloodedPoolSpec fl;
   fl.refrigerant = in.at("flooded").at("refrigerant").get<std::string>();
   fl.pressure = in.at("flooded").at("pressure").get<double>();
+  if (in.at("flooded").contains("chargeInverse")) {  // E4/P3 M2
+    const json& ci = in.at("flooded").at("chargeInverse");
+    fl.chargeInverse = cryo::FloodedChargeInverse{ci.at("commandedKg").get<double>(),
+                                                  ci.at("externalInventoryKg").get<double>(),
+                                                  ci.at("mdotTotal").get<double>()};
+  }
   input.flooded = std::move(fl);
   for (const json& src : in.at("load").at("sources")) {
     cryo::HeatSourceRect r;
@@ -75,8 +81,9 @@ bool relOk(double a, double e, double tol) { return std::abs(a - e) <= tol * std
 
 }  // namespace
 
-int main() {
-  const std::string caseId = "plate-flooded-r134a";
+// One flooded system case vs the web oracle. expectCharge gates the E4/P3 M2
+// FloodedChargeResult parity block (present-iff-chargeInverse both sides).
+void runFloodedCase(const std::string& caseId, bool expectCharge) {
   const json caseDoc = ct::loadSystemCase(caseId);
   const json& in = caseDoc.at("input");
   const json gates = caseDoc.at("toleranceGates").at("plate");
@@ -119,8 +126,50 @@ int main() {
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());
 
-  // Design→case equivalence: the committed flooded design lowers to the SAME input the case
-  // builds (the fields the flooded solve consumes), and flags the table need.
+  // E4/P3 M2: FloodedChargeResult parity (present-iff-chargeInverse both sides). Level and
+  // swell are absolute-gated at 1e-3 (the dTmax spirit: the inner CG/libm noise feeds the
+  // bisection); masses/chfRatio at rjcRelTol; iteration count and convergence exact.
+  if (expectCharge) {
+    ct::check(r.flooded.has_value(), caseId + ": flooded charge result present");
+    ct::check(ex.contains("flooded") && !ex.at("flooded").is_null(),
+              caseId + ": web expected carries flooded");
+    if (r.flooded.has_value() && ex.contains("flooded")) {
+      const json& ef = ex.at("flooded");
+      const cryo::FloodedChargeResult& f = *r.flooded;
+      ct::check(std::abs(f.levelFraction - ef.at("levelFraction").get<double>()) <= 1e-3,
+                caseId + ": levelFraction",
+                "native=" + std::to_string(f.levelFraction) +
+                    " web=" + std::to_string(ef.at("levelFraction").get<double>()));
+      ct::check(std::abs(f.swellFraction - ef.at("swellFraction").get<double>()) <= 1e-3,
+                caseId + ": swellFraction");
+      ct::check(relOk(f.levelHeightM, ef.at("levelHeightM").get<double>(), 1e-3),
+                caseId + ": levelHeightM");
+      ct::check(relOk(f.liquidMassKg, ef.at("liquidMassKg").get<double>(), rjcRelTol),
+                caseId + ": liquidMassKg");
+      ct::check(relOk(f.vaporMassKg, ef.at("vaporMassKg").get<double>(), rjcRelTol),
+                caseId + ": vaporMassKg");
+      ct::check(relOk(f.chfRatio, ef.at("chfRatio").get<double>(), rjcRelTol),
+                caseId + ": chfRatio");
+      ct::check(f.outerIterations == ef.at("outerIterations").get<int>(),
+                caseId + ": outerIterations exact");
+      ct::check(f.converged == ef.at("converged").get<bool>(), caseId + ": converged exact");
+    }
+  } else {
+    ct::check(!r.flooded.has_value(), caseId + ": no charge result on the M1 path");
+    ct::check(!ex.contains("flooded") || ex.at("flooded").is_null(),
+              caseId + ": web expected has no flooded either");
+  }
+}
+
+int main() {
+  runFloodedCase("plate-flooded-r134a", false);
+  runFloodedCase("plate-flooded-charge", true);  // E4/P3 M2
+
+  // Design→case equivalence: the committed flooded design lowers to the SAME input the
+  // plate-flooded-r134a case builds (the fields the flooded solve consumes), and flags the
+  // table need.
+  const json in = ct::loadSystemCase("plate-flooded-r134a").at("input");
+  const cryo::PlateSimInput input = buildInput(in);
   const std::filesystem::path designPath =
       ct::validationRoot() / "designs" / "plate-flooded.design.json";
   cryo::DesignFile design;
