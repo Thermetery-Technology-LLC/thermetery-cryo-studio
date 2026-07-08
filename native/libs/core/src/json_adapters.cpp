@@ -239,9 +239,11 @@ void from_json(const json& j, EvaporatorThermal& v) {
 
 void to_json(json& j, const EvaporatorImposedLoad& v) {
   j = json{{"mode", "imposedLoad"}, {"Q", v.Q}};
+  writeOpt(j, "flooded", v.flooded);  // E4/P4, iff set (compile sets iff true)
 }
 void from_json(const json& j, EvaporatorImposedLoad& v) {
   v.Q = j.value("Q", 0.0);
+  readOpt(j, "flooded", v.flooded);  // E4/P4
 }
 
 void to_json(json& j, const EvaporatorSpec& v) {

@@ -130,6 +130,11 @@ struct ColdPlateData {
   /// Evaporator-internal pressure drop, Pa (E1: plate-computed channel ΔP written by
   /// PlateLab's "Apply to loop"). 0 = none. Compiled into LoopSpec.evapDP.
   double evapDP{0};
+  /// Flooded evaporator cycle exit (E4/P4): suction pinned to saturated vapor (x = 1), TXV
+  /// superheat bypassed. Canonical-absent (the charge-key pattern): graph_io adopts iff the
+  /// doc value is boolean true, emits iff true, and ERASES the doc key when false — every
+  /// pre-P4 fixture stays byte-identical (web sanitizeNode mirror).
+  bool flooded{false};
 };
 
 struct TxvData {

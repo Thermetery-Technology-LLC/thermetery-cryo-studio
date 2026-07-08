@@ -288,6 +288,11 @@ function sanitizeNode(raw: unknown, index: number): { node: PartNode } | { error
   ) {
     clean.refrigerantCharge = d.refrigerantCharge;
   }
+  // E4/P4: flooded cycle exit — the same canonical-absent pattern (true persists; false or
+  // junk never does).
+  if (kind === 'coldplate' && d.flooded === true) {
+    clean.flooded = true;
+  }
   const pos = n.position as { x?: unknown; y?: unknown } | null;
   const x = typeof pos?.x === 'number' && Number.isFinite(pos.x) ? pos.x : 0;
   const y = typeof pos?.y === 'number' && Number.isFinite(pos.y) ? pos.y : 0;

@@ -364,7 +364,12 @@ void classifyLoop(LoopInfo& info, std::vector<std::string>& fatal) {
     loop.evaporator = EvaporatorSpec{et};
   } else if (kindOf(abs->node->data) == PartKind::Coldplate) {
     const ColdPlateData& d = std::get<ColdPlateData>(abs->node->data);
-    loop.evaporator = EvaporatorSpec{EvaporatorImposedLoad{d.Q}};
+    EvaporatorImposedLoad imposed;
+    imposed.Q = d.Q;
+    // E4/P4: flooded cycle exit rides the spec iff true (canonical-absent; the web
+    // compile.ts emit-rule mirror — --check-spec parity).
+    if (d.flooded) imposed.flooded = true;
+    loop.evaporator = EvaporatorSpec{imposed};
     // E1: plate-derived evaporator ΔP (Apply-to-loop) rides pass 2's suction term; absent/0
     // keeps the solver's prior behavior byte-identical.
     if (std::isfinite(d.evapDP) && d.evapDP > 0) loop.evapDP = d.evapDP;

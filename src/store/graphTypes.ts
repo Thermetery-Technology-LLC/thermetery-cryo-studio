@@ -71,6 +71,13 @@ export interface ColdPlateData extends Record<string, unknown> {
    * LoopSpec.evapDP (constant suction term in the solver's pass 2).
    */
   evapDP: number;
+  /**
+   * Flooded evaporator cycle exit (E4/P4): the pool + accumulator pin the suction state to
+   * saturated vapor (x = 1) and the TXV superheat setpoint is bypassed. Canonical-absent:
+   * true is emitted, false/junk never persists (NOT in defaultPartData — the charge-key
+   * pattern; sanitizeNode adopts iff === true) so every pre-P4 fixture stays byte-identical.
+   */
+  flooded?: boolean;
 }
 
 export interface TxvData extends Record<string, unknown> {

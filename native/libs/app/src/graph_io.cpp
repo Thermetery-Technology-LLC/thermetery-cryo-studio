@@ -106,6 +106,10 @@ PartData reifyData(PartKind kind, const ojson& data) {
       overlayNum(data, "Q", d.Q);
       overlayBool(data, "linkedToPlateLab", d.linkedToPlateLab);
       overlayNum(data, "evapDP", d.evapDP);
+      // E4/P4 flooded exit: canonical-absent — adopt iff boolean true (web sanitizeNode
+      // mirror: false/junk never persists).
+      d.flooded = data.contains("flooded") && data["flooded"].is_boolean() &&
+                  data["flooded"].get<bool>();
       break;
     }
     case PartKind::Txv: {
@@ -238,6 +242,8 @@ ojson buildNodeObject(const PartNode& n) {
           data["Q"] = d.Q;
           data["linkedToPlateLab"] = d.linkedToPlateLab;
           data["evapDP"] = d.evapDP;
+          // E4/P4 flooded exit: emitted iff true (canonical-absent).
+          if (d.flooded) data["flooded"] = true;
         } else if constexpr (std::is_same_v<T, TxvData>) {
           data["superheat"] = d.superheat;
         } else if constexpr (std::is_same_v<T, CapTubeData>) {
@@ -299,6 +305,13 @@ void patchNodeObject(ojson& node, const PartNode& n) {
           writeNumIfChanged(data, "Q", d.Q);
           writeBoolIfChanged(data, "linkedToPlateLab", d.linkedToPlateLab);
           writeNumIfChanged(data, "evapDP", d.evapDP);
+          // E4/P4 flooded exit: true ⇒ write-if-changed; false ⇒ ERASE the doc key (web
+          // drop-on-open parity — the canonical form of false is an ABSENT key).
+          if (d.flooded) {
+            writeBoolIfChanged(data, "flooded", true);
+          } else if (data.contains("flooded")) {
+            data.erase("flooded");
+          }
         } else if constexpr (std::is_same_v<T, TxvData>) {
           writeNumIfChanged(data, "superheat", d.superheat);
         } else if constexpr (std::is_same_v<T, CapTubeData>) {

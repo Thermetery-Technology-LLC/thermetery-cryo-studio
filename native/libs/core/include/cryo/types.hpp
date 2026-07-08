@@ -184,6 +184,10 @@ struct EvaporatorThermal {
 struct EvaporatorImposedLoad {
   // mode: "imposedLoad" — solver floats Pe until capacity matches Q.
   double Q{0};  ///< W.
+  /// Flooded evaporator cycle exit (E4/P4): suction pinned to saturated vapor (x = 1); the
+  /// TXV superheat setpoint is bypassed (accumulator assumption). Emitted iff true — the web
+  /// compile emit-rule mirror (--check-spec parity).
+  std::optional<bool> flooded;
 };
 using EvaporatorSpec = std::variant<EvaporatorThermal, EvaporatorImposedLoad>;
 

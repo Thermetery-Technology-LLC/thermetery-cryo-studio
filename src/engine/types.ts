@@ -121,6 +121,12 @@ export type EvaporatorSpec =
        */
       mode: 'imposedLoad';
       Q: number; // W
+      /**
+       * Flooded evaporator cycle exit (E4/P4): suction pinned to saturated vapor (x = 1);
+       * the TXV superheat setpoint is bypassed (accumulator assumption). Present iff true
+       * (compile emit rule — native mirrors for --check-spec parity).
+       */
+      flooded?: boolean;
     };
 
 export type ExpansionSpec =
