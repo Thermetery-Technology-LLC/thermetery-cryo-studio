@@ -88,4 +88,20 @@ LiveBinding liveEdgeValues(const SystemResult* result,
 /// Part-body tint temperature, K; NaN when the loop didn't solve.
 double partTint(PartKind kind, const LoopResult* loop);
 
+/// Pre-resolved per-node tint + range — the useLiveBinding tintFor/rangeFor join flattened
+/// to data so buildSceneList consumes structs only (no cross-module calls at scene time).
+struct PartTintInfo {
+  double tintK{0};  ///< NaN ⇒ neutral (no live data)
+  LoopTempRange range{};  ///< the loop's colormap normalization range
+};
+
+/// The useLiveBinding node→loop join (both endpoints of a classified edge belong to that
+/// edge's loop) + partTint + ranges lookup, keyed by node id in nodes order. Nodes without
+/// a solved loop are ABSENT (callers treat missing as "authored base color"). R2 implements;
+/// the workshop view / --dump-workshop call it and hand the record to SceneInputs.
+OrderedRecord<PartTintInfo> resolvePartTints(const std::vector<PartNode>& nodes,
+                                             const std::vector<PartEdge>& edges,
+                                             const OrderedRecord<EdgeSegment>& edgeSegments,
+                                             const SystemResult* result);
+
 }  // namespace cryo::app::workshop

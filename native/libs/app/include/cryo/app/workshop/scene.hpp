@@ -72,16 +72,19 @@ struct SceneInputs {
   /// Selected node id (appStore.selectedNodeId mirror), empty = none.
   std::string selectedNodeId;
   bool stale{false};
-  /// Live-physics binding for part tints + tube temperature paint (workshop_live). null ⇒
-  /// no solve: base colors everywhere (the web's neutral-tube / authored-part-color state).
-  /// Parts: rgba = tempToRGB(partTint(kind, loop), loop range) on Tint-source primitives
-  /// (stale ⇒ mix 0.5 toward gray 0.35/0.35/0.4). Tubes: per-vertex temperature GRADIENT
-  /// tStart→tEnd along the developed length via MeshBuffers.colors (linear tempToRGB over
-  /// the loop range; the web TubeMesh temp paint — Gate N8's PrintWindow review lists "tube
-  /// gradients"); instance rgba stays the base/danger modulation. Collided tubes override
-  /// to the violation/danger paint; flow animation is renderer-transient and NEVER in the
-  /// DisplayList (dumps are static by construction).
+  /// Live-physics binding for tube temperature paint (workshop_live). null ⇒ no solve: base
+  /// colors everywhere (the web's neutral-tube / authored-part-color state). Tubes: per-
+  /// vertex temperature GRADIENT tStart→tEnd along the developed length via
+  /// MeshBuffers.colors (linear tempToRGB over the loop range; the web TubeMesh temp paint —
+  /// Gate N8's PrintWindow review lists "tube gradients"); instance rgba stays the
+  /// base/danger modulation. Collided tubes override to the violation/danger paint; flow
+  /// animation is renderer-transient and NEVER in the DisplayList (dumps are static).
   const LiveBinding* live{nullptr};
+  /// Pre-resolved per-node tints (workshop_live resolvePartTints — the caller runs the
+  /// join; buildSceneList consumes DATA only, no cross-module calls). null/absent node ⇒
+  /// authored base color. Tint applies to Tint-source primitives via tempToRGB(tintK,
+  /// range); stale ⇒ mix 0.5 toward gray (0.35, 0.35, 0.4).
+  const OrderedRecord<PartTintInfo>* partTints{nullptr};
 };
 
 DisplayList buildSceneList(const SceneInputs& in);
