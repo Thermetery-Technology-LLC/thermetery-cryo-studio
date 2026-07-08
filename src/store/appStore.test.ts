@@ -903,4 +903,28 @@ describe('mesh import (E4/P1)', () => {
     expect(p.meshTriangles).toBe(24); // nothing actually hidden
     expect(p.bodies?.length).toBe(2);
   });
+
+  it('9. re-derivation resets a prior result (the merged solve mesh changed)', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setPlate({
+      result: {
+        ok: true,
+        grid: { nx: 1, ny: 1, nz: 1, dx: 1e-3, origin: [0, 0, 0] },
+        solid: new Uint8Array(1),
+        T: new Float32Array(1),
+        Tmax: 300,
+        TmaxLocation: [0, 0, 0],
+        TbaseAvg: 290,
+        Rjc: 0.01,
+        totalPower: 100,
+        wettedArea: 0,
+        energyBalance: { Qin: 100, Qout: 100, relError: 0 },
+        iterations: 1,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    expect(useAppStore.getState().plate.result).toBeNull();
+  });
 });

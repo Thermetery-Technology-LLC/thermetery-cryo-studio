@@ -312,8 +312,9 @@ class AppState {
   /// no-mesh runPlate guard then applies). Clears a matching expectedMeshName hint.
   void importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name);
   /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
-  /// from rawImport when present; without rawImport stores the settings only (they apply at
-  /// the next import) and leaves the current mesh untouched.
+  /// from rawImport when present (the re-derivation also resets result — the merged solve
+  /// mesh changed); without rawImport stores the settings only (they apply at the next
+  /// import) and leaves the current mesh untouched.
   void setMeshImport(const MeshImportSettings& next);
   /// runPlate phase 1: nullopt when no mesh (web early return). Sets running + indeterminate
   /// progress ("starting"); assembles PlateSimInput from state (Tcoolant = effectiveTcoolant,

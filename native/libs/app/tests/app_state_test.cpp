@@ -1208,6 +1208,19 @@ void meshImportDerivation() {
     check(s.plate.meshImport.hiddenBodies == std::vector<int>({7}),
           "setMeshImport(out-of-range hide): the index is preserved verbatim in state");
   }
+
+  // 9. Re-derivation resets a prior result — the merged solve mesh changed, so a stale sim
+  //    must not survive a visibility/face/center edit (web appStore.ts setMeshImport parity).
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    s.plate.result = std::make_shared<const PlateSimResult>();
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    s.setMeshImport(next);
+    check(s.plate.result == nullptr, "setMeshImport(re-derive): prior result reset");
+  }
 }
 
 void run() {

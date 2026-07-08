@@ -576,8 +576,9 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
 // filter rule (integers in [0, 10000)) is re-applied here since hostile/odd values can still
 // reach this entry point via the UI or a caller. loadFace/center are already type-safe C++
 // domains (enum / bool) so nothing to sanitize there. Re-derives from rawImport when present
-// (bodies + merged mesh + bounds + triangles); without rawImport only the settings are stored
-// (they apply at the next import) — the current mesh is left untouched.
+// (bodies + merged mesh + bounds + triangles, and result resets — the merged solve mesh
+// changed, so a prior sim no longer matches it); without rawImport only the settings are
+// stored (they apply at the next import) — the current mesh is left untouched.
 void AppState::setMeshImport(const MeshImportSettings& next) {
   MeshImportSettings sanitized;
   sanitized.loadFace = next.loadFace;
@@ -595,6 +596,7 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   plate.mesh = hasMerged ? std::make_shared<const TriangleMesh>(derived.merged) : nullptr;
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
+  plate.result.reset();
 }
 
 // beginRunPlate (appStore.ts:622-626 + input assembly at 628-638): nullopt when no mesh (early
