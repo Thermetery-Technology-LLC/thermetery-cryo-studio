@@ -59,6 +59,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
+#include <filesystem>  // basename of --import-stl (importPlateMesh's name-match rule, E4/P1)
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -143,6 +144,14 @@ struct Options {
   int view3d{0};                 // --view3d <layers>: WINDOWED review staging — start the plate
                                  // viewport in 3D with the z-cutoff at <layers> (0 = flag absent;
                                  // <0 = full solid). Composes with --plate-demo.
+  // E4/P1 mesh-import E2E + review staging:
+  std::string importStl;       // --import-stl <file.stl>: route the STL through the REAL import
+                               // pipeline (parseSTL → mm→m → importPlateMesh, the web MeshPanel
+                               // path — the design's saved meshImport transforms re-apply when
+                               // the file's basename matches its meshName). Composes with
+                               // --run-plate (headless gate) AND --plate-demo (windowed review).
+  std::string checkPlateMesh;  // --check-plate-mesh WxDxH,tol (mm): assert the session mesh's
+                               // bbox extents after all plate staging flags — nonzero on mismatch
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -203,6 +212,10 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
       o.view3d = std::atoi(argv[++i]);
       if (o.view3d == 0) o.view3d = -1;  // "--view3d 0" reads as full solid
+    } else if (std::strcmp(argv[i], "--import-stl") == 0 && i + 1 < argc) {
+      o.importStl = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-plate-mesh") == 0 && i + 1 < argc) {
+      o.checkPlateMesh = argv[++i];
     }
   }
   return o;
@@ -519,6 +532,29 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
   const cryo::DesignOpenResult opened = design.open(ss.str());
   if (!opened.ok) { err = "design parse: " + opened.error; return std::nullopt; }
 
+  // v5 (E4/P1) guard: lowerDesign never applies plate.meshImport (those transforms are
+  // app-layer state), so solving a RAW --mesh override for a design that carries non-identity
+  // transforms would silently compute the wrong geometry — fail loudly instead. The
+  // interactive import and --import-stl (plate-e2e/plate-demo) paths apply the transforms.
+  if (!meshPath.empty()) {
+    const nlohmann::ordered_json& doc = design.document();
+    if (doc.contains("plate") && doc["plate"].is_object() && doc["plate"].contains("meshImport")) {
+      const nlohmann::ordered_json& mi = doc["plate"]["meshImport"];
+      const bool identity =
+          mi.is_object() &&
+          (!mi.contains("loadFace") || mi["loadFace"] == "-z") &&
+          (!mi.contains("center") || mi["center"] == false) &&
+          (!mi.contains("hiddenBodies") ||
+           (mi["hiddenBodies"].is_array() && mi["hiddenBodies"].empty()));
+      if (!identity) {
+        err = "design carries mesh-import transforms (plate.meshImport) that the raw --mesh "
+              "override does not apply; import the STL in the app (or use --import-stl with the "
+              "plate-e2e flags) so the saved rotation/visibility/centering take effect.";
+        return std::nullopt;
+      }
+    }
+  }
+
   // Optional STL geometry for a design that names an imported (non-sample) mesh.
   std::optional<cryo::TriangleMesh> meshOverride;
   if (!meshPath.empty()) {
@@ -550,6 +586,24 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
   if (captured) *captured = design;  // keep the parsed document for a document-preserving Save
   err.clear();
   return low.input;
+}
+
+// --import-stl (E4/P1): parse + mm→m + route through the REAL import pipeline (the web
+// MeshPanel path — importPlateMesh). The design's saved meshImport transforms re-apply exactly
+// when the file's basename matches the design's meshName/expectedMeshName; a foreign name
+// resets to identity (web parity). Assumes mm units, the MeshPanel default for CAD exports.
+bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std::string& err) {
+  std::ifstream mf(stlPath, std::ios::binary);
+  if (!mf) { err = "cannot open stl: " + stlPath; return false; }
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(mf)),
+                                   std::istreambuf_iterator<char>());
+  cryo::TriangleMesh mesh = cryo::plate::parseSTL(bytes);
+  if (mesh.positions.size() < 9) { err = "stl has no triangles: " + stlPath; return false; }
+  mesh = cryo::plate::scaleMesh(mesh, 1e-3);
+  app.importPlateMesh(std::make_shared<cryo::TriangleMesh>(std::move(mesh)),
+                      std::filesystem::path(stlPath).filename().string());
+  err.clear();
+  return true;
 }
 
 
@@ -1423,7 +1477,7 @@ int main(int argc, char** argv) {
   //   --plate-async          : the SAME input through SolverThread::submitPlateAuto, result JSON
   //                            byte-compared vs the sync solve ("matches sync=1", --solve-async style)
   if (opts.runPlateHeadless || opts.plateUseSample || !opts.dumpPlateJson.empty() ||
-      opts.checkInputVsLower || opts.plateAsync) {
+      opts.checkInputVsLower || opts.plateAsync || !opts.checkPlateMesh.empty()) {
     if (opts.openPath.empty()) {
       std::fprintf(stderr, "plate-e2e: --open <design.json> is required\n");
       return 1;
@@ -1445,6 +1499,41 @@ int main(int argc, char** argv) {
                        std::string(cryo::plate::kSampleMeshName));
     }
 
+    // --import-stl (E4/P1): the REAL import pipeline — the design's saved meshImport transforms
+    // (rotation, hidden bodies, centering) re-apply via the basename match.
+    if (!opts.importStl.empty()) {
+      std::string ierr;
+      if (!importStlIntoApp(app, opts.importStl, ierr)) {
+        std::fprintf(stderr, "plate-e2e: import-stl: %s\n", ierr.c_str());
+        return 1;
+      }
+    }
+
+    // --check-plate-mesh WxDxH,tol (mm): the derived session mesh's bbox extents. With
+    // --import-stl this pins the whole derivation — cpu-evap lands 66x66x79 only when the -y
+    // load face was baked AND the mounting frame is hidden (raw part: 110x10x90 frame over a
+    // 110x139x90 envelope; unrotated pot: 66x75x66).
+    if (!opts.checkPlateMesh.empty()) {
+      double ew = 0, ed = 0, eh = 0, tol = 0;
+      if (std::sscanf(opts.checkPlateMesh.c_str(), "%lfx%lfx%lf,%lf", &ew, &ed, &eh, &tol) != 4) {
+        std::fprintf(stderr, "plate-e2e: --check-plate-mesh expects WxDxH,tol in mm\n");
+        return 1;
+      }
+      if (!app.plate.meshBounds.has_value()) {
+        std::fprintf(stderr, "plate-e2e: check-plate-mesh: no session mesh\n");
+        return 1;
+      }
+      const auto& b = *app.plate.meshBounds;
+      const double w = (b[1][0] - b[0][0]) * 1e3;
+      const double d = (b[1][1] - b[0][1]) * 1e3;
+      const double h = (b[1][2] - b[0][2]) * 1e3;
+      const bool ok =
+          std::abs(w - ew) <= tol && std::abs(d - ed) <= tol && std::abs(h - eh) <= tol;
+      std::printf("plate-e2e: check-plate-mesh %s (%.1f x %.1f x %.1f mm vs %s)\n",
+                  ok ? "OK" : "FAIL", w, d, h, opts.checkPlateMesh.c_str());
+      if (!ok) return 1;
+    }
+
     // --check-input-vs-lower: the new-UI-path input (beginRunPlate) must equal the legacy lowering
     // (cryo::plate::lowerDesign), field-for-field, BEFORE quality→enthalpy resolution on BOTH sides
     // (beginRunPlate leaves inletEnthalpy=0/inletQuality set; lowerDesign does the same). This is
@@ -1460,7 +1549,20 @@ int main(int argc, char** argv) {
       cryo::DesignFile df;
       const cryo::DesignOpenResult opened = df.open(bytes);
       if (!opened.ok) { std::fprintf(stderr, "plate-e2e: lower open: %s\n", opened.error.c_str()); return 1; }
-      const cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(df);
+      // With --import-stl, hand lowerDesign the DERIVED merged mesh: lowerDesign never applies
+      // meshImport (app-layer state), so the web-equivalent lowering geometry for an imported
+      // design IS the derivation's output. Proves beginRunPlate ≡ lowerDesign given equivalent
+      // geometry (the raw-override trap itself is guarded in inputFromDesign).
+      std::optional<cryo::TriangleMesh> lowerMesh;
+      if (!opts.importStl.empty()) {
+        if (!app.plate.mesh) {
+          std::fprintf(stderr,
+                       "plate-e2e: check-input-vs-lower: import produced no visible mesh\n");
+          return 1;
+        }
+        lowerMesh = *app.plate.mesh;
+      }
+      const cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(df, std::move(lowerMesh));
       if (!low.ok) { std::fprintf(stderr, "plate-e2e: lowerDesign: %s\n", low.error.c_str()); return 1; }
       const nlohmann::json uiJson = canonicalPlateInputJson(*uiIn);
       const nlohmann::json lowJson = canonicalPlateInputJson(low.input);
@@ -1895,6 +1997,15 @@ int main(int argc, char** argv) {
         *app.app.plate.expectedMeshName == cryo::plate::kSampleMeshName) {
       app.app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
                            std::string(cryo::plate::kSampleMeshName));
+    }
+    // --import-stl (E4/P1 review staging): the design's named STL through the REAL import
+    // pipeline, saved transforms applied — the Geometry card shows the body list.
+    if (!opts.importStl.empty()) {
+      std::string ierr;
+      if (!importStlIntoApp(app.app, opts.importStl, ierr)) {
+        std::fprintf(stderr, "plate-demo: import-stl: %s\n", ierr.c_str());
+        return 1;
+      }
     }
     app.app.setView(cryo::app::AppView::Platelab);
     plateDemoPending = true;

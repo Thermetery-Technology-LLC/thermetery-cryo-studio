@@ -1,0 +1,57 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [],
+  "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
+  "plate": {
+    "material": {
+      "name": "Copper",
+      "k": 390
+    },
+    "hCoolant": 6000,
+    "TcoolantMode": "fromCycle",
+    "TcoolantManual": 253.15,
+    "wettedMode": "allExceptBase",
+    "floodLevel": 0.5,
+    "voxelSize": 0.001,
+    "load": {
+      "sources": [
+        {
+          "x": 0.015,
+          "y": 0.015,
+          "w": 0.03,
+          "d": 0.03,
+          "power": 400,
+          "label": "die"
+        }
+      ]
+    },
+    "meshName": "cpu-evap.stl",
+    "meshImport": {
+      "loadFace": "-y",
+      "center": true,
+      "hiddenBodies": [
+        0
+      ]
+    },
+    "channels": {
+      "enabled": false,
+      "source": "fromCycle",
+      "refrigerantManual": null,
+      "mdotManual": 0.005,
+      "inletPressureManual": 200000,
+      "inletQualityManual": 0.2,
+      "inlet": null,
+      "outlet": null,
+      "correlation": "gungorWinterton"
+    }
+  }
+}

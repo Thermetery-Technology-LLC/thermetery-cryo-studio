@@ -16,3 +16,7 @@ validation/golden/expected/** -diff linguist-generated=true
 native/** text eol=lf
 *.ttf binary
 *.spv binary
+
+# Binary STL fixtures (E4/P1: validation/meshes/) — MUST override the validation/** text
+# line above (later lines win), or autocrlf mangles the 84+50·n byte layout at commit.
+*.stl binary

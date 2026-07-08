@@ -127,6 +127,24 @@ if(CRYO_BUILD_TESTS)
     endif()
   endforeach()
 
+  # E4/P1 mesh-import gate of record: cpu-evap.stl through the REAL import pipeline (web
+  # MeshPanel parity) — loadDesign(v5 fixture: loadFace -y, mounting frame hidden, centered) →
+  # importPlateMesh → derived merged mesh asserted 66x66x79 mm → beginRunPlate ≡
+  # lowerDesign(derived mesh) → E0 solve → canonical dump byte-deterministic across two runs +
+  # submitPlateAuto == sync (all inside the driver/exe; see plate_e2e_import.cmake).
+  # COOLPROP-free: the fixture solves E0 with wettedMode allExceptBase.
+  add_test(NAME "cryostudio::plate_e2e_import"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/cpu-evap-import.design.json"
+                   "-DSTL=${CRYO_VALIDATION_DIR}/meshes/cpu-evap.stl"
+                   "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_import_1.json"
+                   "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_import_2.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_import.cmake")
+  set_tests_properties("cryostudio::plate_e2e_import" PROPERTIES
+    LABELS "app"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
   # N5.1 cycle-in-app gates (COOLPROP-guarded): load a canned demo, compile its graph to a
   # SystemSpec, solve it SYNC and ASYNC (the exe asserts async==sync byte-identical internally),
   # dump the canonical async SystemResult, then gate it against the committed wasm-cpu golden with
