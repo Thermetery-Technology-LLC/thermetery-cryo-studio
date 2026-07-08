@@ -1,0 +1,146 @@
+// ============================================================================================
+// flooded_coolprop_test — the E4/P2 SYSTEM parity gate: the plate-flooded-r134a golden, whose
+// saturation table is BUILT from CoolProp (satTableBuild), solved through the native flooded
+// closure and gated against the web (wasm-cpu) oracle within the case's own NATIVE_GATES.
+// ALSO pins the design→case equivalence: validation/designs/plate-flooded.design.json lowers
+// (lowerDesign) to the SAME PlateSimInput the case builds, field-for-field — the flooded twin
+// of e2e_design_test's pairing clause, CoolProp-gated because the solve needs the R134a table.
+// Authored by [F] at Gate P2, independently of the port lane.
+// ============================================================================================
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "cryo/plate/design_lower.hpp"
+#include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
+#include "cryo/props.hpp"   // makeCoolPropBackend, buildSatTable
+#include "design_file.hpp"  // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
+#include "golden.hpp"
+
+using nlohmann::json;
+namespace ct = cryo::testing;
+namespace cp = cryo::plate;
+
+namespace {
+
+std::string readText(const std::filesystem::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open " + p.string());
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+cryo::WettedMode parseWettedMode(const std::string& s) {
+  if (s == "internalChannels") return cryo::WettedMode::InternalChannels;
+  if (s == "allExceptBase") return cryo::WettedMode::AllExceptBase;
+  if (s == "floodedPool") return cryo::WettedMode::FloodedPool;
+  throw std::runtime_error("unknown wettedMode " + s);
+}
+
+cryo::PlateSimInput buildInput(const json& in) {
+  cryo::PlateSimInput input;
+  input.mesh = cp::generateSamplePlate();
+  input.voxelSize = in.at("voxelSize").get<double>();
+  input.material.k = in.at("material").at("k").get<double>();
+  input.material.name = in.at("material").value("name", std::string());
+  input.hCoolant = in.at("hCoolant").get<double>();
+  input.Tcoolant = in.at("Tcoolant").get<double>();
+  input.wettedMode = parseWettedMode(in.at("wettedMode").get<std::string>());
+  input.floodLevel = in.at("floodLevel").get<double>();
+  input.floodVaporH = in.at("floodVaporH").get<double>();
+  cryo::FloodedPoolSpec fl;
+  fl.refrigerant = in.at("flooded").at("refrigerant").get<std::string>();
+  fl.pressure = in.at("flooded").at("pressure").get<double>();
+  input.flooded = std::move(fl);
+  for (const json& src : in.at("load").at("sources")) {
+    cryo::HeatSourceRect r;
+    r.x = src.at("x").get<double>();
+    r.y = src.at("y").get<double>();
+    r.w = src.at("w").get<double>();
+    r.d = src.at("d").get<double>();
+    r.power = src.at("power").get<double>();
+    input.load.sources.push_back(r);
+  }
+  return input;
+}
+
+bool relOk(double a, double e, double tol) { return std::abs(a - e) <= tol * std::max(1.0, std::abs(e)); }
+
+}  // namespace
+
+int main() {
+  const std::string caseId = "plate-flooded-r134a";
+  const json caseDoc = ct::loadSystemCase(caseId);
+  const json& in = caseDoc.at("input");
+  const json gates = caseDoc.at("toleranceGates").at("plate");
+  const double dTmaxK = gates.at("dTmaxK").get<double>();
+  const double rjcRelTol = gates.at("rjcRelTol").get<double>();
+
+  const json exWrap = ct::loadSystemExpected(caseId);
+  const json& ex = exWrap.at("result");
+
+  // R134a saturation table from CoolProp over the case's satTableBuild range (the worker RANGE
+  // policy 0.4·P..1.6·P), n=128 — identical to the e1_coolprop clause.
+  const json& stb = in.at("satTableBuild");
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::vector<cryo::SimWarning> tblWarnings;
+  const cryo::SatTable table = cryo::buildSatTable(*props, stb.at("fluid").get<std::string>(),
+                                                   stb.at("pLo").get<double>(),
+                                                   stb.at("pHi").get<double>(), 128, tblWarnings);
+
+  const cryo::PlateSimInput input = buildInput(in);
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+
+  // System-level gates vs the web oracle.
+  ct::check(r.ok == ex.at("ok").get<bool>(), caseId + ": ok");
+  ct::check(std::abs(r.Tmax - ex.at("Tmax").get<double>()) <= dTmaxK, caseId + ": Tmax dTmaxK",
+            "native=" + std::to_string(r.Tmax) +
+                " web=" + std::to_string(ex.at("Tmax").get<double>()));
+  ct::check(std::abs(r.TbaseAvg - ex.at("TbaseAvg").get<double>()) <= dTmaxK,
+            caseId + ": TbaseAvg dTmaxK",
+            "native=" + std::to_string(r.TbaseAvg) +
+                " web=" + std::to_string(ex.at("TbaseAvg").get<double>()));
+  ct::check(relOk(r.Rjc, ex.at("Rjc").get<double>(), rjcRelTol), caseId + ": Rjc rjcRelTol",
+            "native=" + std::to_string(r.Rjc) +
+                " web=" + std::to_string(ex.at("Rjc").get<double>()));
+
+  // Warning-code multiset vs the web oracle (order-normalized; message text excluded here —
+  // the byte-copied message templates are pinned by plate::flooded).
+  std::vector<std::pair<std::string, std::string>> actW, expW;
+  for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
+  for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
+  const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
+  ct::check(wr.pass, caseId + ": warning codes", wr.describe());
+
+  // Design→case equivalence: the committed flooded design lowers to the SAME input the case
+  // builds (the fields the flooded solve consumes), and flags the table need.
+  const std::filesystem::path designPath =
+      ct::validationRoot() / "designs" / "plate-flooded.design.json";
+  cryo::DesignFile design;
+  const cryo::DesignOpenResult opened = design.open(readText(designPath));
+  ct::check(opened.ok, "flooded design opens", opened.error);
+  cp::DesignLowerResult low = cp::lowerDesign(design, std::nullopt);
+  ct::check(low.ok, "flooded design lowers", low.error);
+  ct::check(low.needsSatTable, "flooded design flags needsSatTable");
+  const cryo::PlateSimInput& d = low.input;
+  ct::check(d.wettedMode == input.wettedMode, "design≡case: wettedMode");
+  ct::check(d.floodLevel == input.floodLevel, "design≡case: floodLevel");
+  ct::check(d.floodVaporH == input.floodVaporH, "design≡case: floodVaporH");
+  ct::check(d.flooded.has_value() && d.flooded->refrigerant == input.flooded->refrigerant &&
+                d.flooded->pressure == input.flooded->pressure,
+            "design≡case: flooded pool spec");
+  ct::check(d.hCoolant == input.hCoolant, "design≡case: hCoolant");
+  ct::check(d.Tcoolant == input.Tcoolant, "design≡case: Tcoolant");
+  ct::check(d.voxelSize == input.voxelSize, "design≡case: voxelSize");
+  ct::check(d.material.k == input.material.k, "design≡case: material.k");
+  ct::check(d.load.sources.size() == input.load.sources.size(), "design≡case: load count");
+
+  return ct::exitCode();
+}

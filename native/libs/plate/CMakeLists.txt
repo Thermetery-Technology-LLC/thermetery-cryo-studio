@@ -84,7 +84,7 @@ if(CRYO_BUILD_TESTS)
       stl voxelize label geodesic
       satTable correlations wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
-      robin flooded)
+      robin flooded flooded_golden)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
@@ -131,6 +131,23 @@ if(CRYO_BUILD_TESTS)
     cryo_fp_strict(plate_e1_coolprop_test)
     add_test(NAME "plate::e1_coolprop" COMMAND plate_e1_coolprop_test)
     set_tests_properties("plate::e1_coolprop" PROPERTIES
+      LABELS "cpu;plate;coolprop"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E4/P2 flooded-pool system parity (plate-flooded-r134a): CoolProp-built R134a table, native
+  # flooded closure vs the wasm-cpu oracle under NATIVE_GATES, plus the design→case lowering
+  # equivalence for validation/designs/plate-flooded.design.json (the e2e_design flooded twin).
+  if(CRYO_BUILD_COOLPROP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/flooded_coolprop_test.cpp")
+    add_executable(plate_flooded_coolprop_test tests/flooded_coolprop_test.cpp)
+    target_link_libraries(plate_flooded_coolprop_test PRIVATE cryo_plate cryo_props cryo_test_support nlohmann_json)
+    target_include_directories(plate_flooded_coolprop_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_flooded_coolprop_test)
+    cryo_fp_strict(plate_flooded_coolprop_test)
+    add_test(NAME "plate::flooded_coolprop" COMMAND plate_flooded_coolprop_test)
+    set_tests_properties("plate::flooded_coolprop" PROPERTIES
       LABELS "cpu;plate;coolprop"
       ENVIRONMENT "${_plate_test_env}")
   endif()
