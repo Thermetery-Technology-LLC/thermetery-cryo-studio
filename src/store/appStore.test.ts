@@ -253,11 +253,11 @@ describe('loadDesign line segments (M11.1, fail-safe loader)', () => {
     expect(line!.segments).toBeUndefined();
   });
 
-  it('survives a serialize → load round trip at design v4', () => {
+  it('survives a serialize → load round trip (writer stamps v5 since E4/P1)', () => {
     const first = useAppStore.getState().loadDesign(design(lineWith([SEG_A, SEG_B])));
     expect(first.ok).toBe(true);
     const json = useAppStore.getState().serializeDesign();
-    expect((JSON.parse(json) as { version: number }).version).toBe(4);
+    expect((JSON.parse(json) as { version: number }).version).toBe(5);
     useAppStore.getState().clearGraph();
     const res = useAppStore.getState().loadDesign(json);
     expect(res.ok).toBe(true);
@@ -461,7 +461,7 @@ describe('design v3: plate.channels round-trip', () => {
     useAppStore.getState().setPlate({ channels });
     const json = useAppStore.getState().serializeDesign();
     const parsed = JSON.parse(json) as { version: number; plate: { channels: unknown } };
-    expect(parsed.version).toBe(4);
+    expect(parsed.version).toBe(5); // writer stamps v5 since E4/P1
     expect(parsed.plate.channels).toEqual(channels);
   });
 
@@ -674,5 +674,63 @@ describe('applyPlateToLoop', () => {
     const res = useAppStore.getState().applyPlateToLoop();
     expect(res.ok).toBe(false);
     expect(res.reason).toMatch(/cold-plate/);
+  });
+});
+
+describe('design v5: floodLevel + meshImport round-trip (E4/P1)', () => {
+  it('serializes floodLevel and meshImport and loads them back', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      floodLevel: 0.65,
+      meshImport: { loadFace: '-y', center: true, hiddenBodies: [1, 2] },
+    });
+    const json = useAppStore.getState().serializeDesign();
+    const parsed = JSON.parse(json) as {
+      version: number;
+      plate: { wettedMode: string; floodLevel: number; meshImport: unknown };
+    };
+    expect(parsed.version).toBe(5);
+    expect(parsed.plate.wettedMode).toBe('floodedPool');
+    expect(parsed.plate.floodLevel).toBe(0.65);
+    expect(parsed.plate.meshImport).toEqual({ loadFace: '-y', center: true, hiddenBodies: [1, 2] });
+
+    useAppStore.getState().setPlate({
+      wettedMode: 'internalChannels',
+      floodLevel: 0.5,
+      meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
+    });
+    const res = useAppStore.getState().loadDesign(json);
+    expect(res.ok).toBe(true);
+    const p = useAppStore.getState().plate;
+    expect(p.wettedMode).toBe('floodedPool');
+    expect(p.floodLevel).toBe(0.65);
+    expect(p.meshImport).toEqual({ loadFace: '-y', center: true, hiddenBodies: [1, 2] });
+  });
+
+  it('sanitizes a hostile meshImport field-by-field (fall back to identity defaults)', () => {
+    const json = useAppStore.getState().serializeDesign();
+    const doc = JSON.parse(json) as { plate: { meshImport: unknown } };
+    doc.plate.meshImport = { loadFace: 'diagonal', center: 'yes', hiddenBodies: [0, -1, 2.5, 'x', 3] };
+    const res = useAppStore.getState().loadDesign(JSON.stringify(doc));
+    expect(res.ok).toBe(true);
+    expect(useAppStore.getState().plate.meshImport).toEqual({
+      loadFace: '-z',
+      center: false,
+      hiddenBodies: [0, 3],
+    });
+  });
+
+  it('a v4 file without the v5 fields keeps the current session values', () => {
+    useAppStore.getState().setPlate({
+      floodLevel: 0.7,
+      meshImport: { loadFace: '+x', center: true, hiddenBodies: [4] },
+    });
+    const v4 = JSON.stringify({ version: 4, app: 'cryo-studio', nodes: [], edges: [], plate: {} });
+    const res = useAppStore.getState().loadDesign(v4);
+    expect(res.ok).toBe(true);
+    // absent keys are not patched (presence-based loader) — session values survive
+    expect(useAppStore.getState().plate.floodLevel).toBe(0.7);
+    expect(useAppStore.getState().plate.meshImport.loadFace).toBe('+x');
   });
 });

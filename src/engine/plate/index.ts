@@ -192,6 +192,17 @@ export function runPlateSim(
     });
     return emptyResult('Invalid coolant boundary condition', warnings);
   }
+  if (input.wettedMode === 'floodedPool') {
+    // Design v5 accepts and round-trips floodedPool since E4/P1; the pool-boiling solver
+    // branch lands in E4/P2. Reject explicitly — never fall back to another mode silently.
+    // Message byte-shared with the native simulate.cpp guard (parity tests compare it).
+    warnings.push({
+      code: 'FLOODED_POOL_UNAVAILABLE',
+      severity: 'critical',
+      message: 'floodedPool wetted mode is not solvable yet (E4/P2)',
+    });
+    return emptyResult('floodedPool wetted mode is not solvable yet (E4/P2)', warnings);
+  }
 
   // --- voxelize ---------------------------------------------------------------
   progress(2, 'voxelizing mesh');
