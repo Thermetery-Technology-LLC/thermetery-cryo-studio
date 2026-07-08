@@ -201,7 +201,14 @@ export default function ControlsPanel() {
           <div className="pl-field">
             <label htmlFor="pl-flood-level">Liquid level</label>
             <NumberField
-              value={plate.floodLevel * 100}
+              // While the inverse is armed the disabled field shows the SOLVED level (the
+              // number that actually governs), not the ignored manual value — Gate-P3
+              // UI-truthfulness finding. Falls back to the manual value pre-solve.
+              value={
+                (levelFromCharge && plate.result?.flooded
+                  ? plate.result.flooded.levelFraction
+                  : plate.floodLevel) * 100
+              }
               digits={0}
               min={0}
               max={100}

@@ -439,7 +439,11 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
       const std::vector<double> zeroH(nFaces, 0.0);
       core.robin = buildRobin(zeroH);
       core.sol = solve(core.robin, std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL)), {});
-      return core;  // Q = 0, chfRatio = 0, hardFailed = false
+      // A hard-failed vapor-only solve is no more usable than a hard-failed submerged
+      // bootstrap: flag it so the charge loop never attaches readouts to a failed iterate
+      // (Gate-P3 finding; web index.ts mirror). Q = 0, chfRatio = 0.
+      core.hardFailed = !core.sol.ok;
+      return core;
     }
 
     // Cooper envelope check — pushed once per solve, only when the pool closure actually runs

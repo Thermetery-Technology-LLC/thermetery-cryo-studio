@@ -39,6 +39,11 @@ FreeVolumeProfile buildFreeVolumeProfile(const FreeVolumeGrid& grid, int64_t kmi
 // Same body, same argument order as cryo::cycle::ziviVoidFraction (lineLoss.cpp) — the
 // deliberate local copy the level tests pin bit-identical on both sides.
 double ziviVoidFraction(double x, double rhoG, double rhoF) {
+  // JS Math.min/max PROPAGATE NaN while std::min/max return the first argument on an
+  // unordered compare — mirror JS exactly (Gate-P3 finding: unreachable through
+  // characteristicQuality's !(x > 0) guard, but the "same body" pin must hold for any
+  // future caller).
+  if (std::isnan(x)) return x;
   const double q = std::min(1.0, std::max(0.0, x));
   if (q <= 0) return 0;
   if (q >= 1) return 1;

@@ -276,7 +276,19 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       progress(30, 'vapor-space conduction solve');
       const robin = buildRobin(new Float64Array(nFaces));
       const sol = solve(robin, Math.min(FINAL_TOL, input.tolerance ?? FINAL_TOL));
-      return { kind: 'ok', sol, robin, warnings: coreWarnings, Q: 0, chfRatio: 0, hardFailed: false };
+      // A hard-failed vapor-only solve is no more usable than a hard-failed submerged
+      // bootstrap: flag it so the charge loop never attaches readouts to a failed
+      // iterate (Gate-P3 finding — the presence rule must not depend on which branch
+      // the failure happened in).
+      return {
+        kind: 'ok',
+        sol,
+        robin,
+        warnings: coreWarnings,
+        Q: 0,
+        chfRatio: 0,
+        hardFailed: !sol.ok,
+      };
     }
 
     // Cooper envelope check — pushed once per solve, only when the pool closure

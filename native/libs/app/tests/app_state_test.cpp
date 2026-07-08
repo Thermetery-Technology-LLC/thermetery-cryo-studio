@@ -1576,10 +1576,11 @@ void beginRunPlateFloodedAssembly() {
 
 // ---- beginRunPlate chargeInverse assembly (E4/P3 M2) ------------------------------------------
 // Truth table for the level-from-charge inverse attach on the flooded fromCycle branch:
-// present IFF the FIRST compressor node carries refrigerantCharge (grams, > 0) AND
-// cycleResult loops[0] carries the M10 charge inventory. Then commandedKg = grams/1000,
-// externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator, mdotTotal = loop
-// massFlow. A manual pool source NEVER attaches it.
+// present IFF THE COMPRESSOR OF loops[0] (node id == loop id — compile pins loop.id = comp.id;
+// Gate-P3 fix: the old first-node rule cross-wired cascade circuits) carries refrigerantCharge
+// (grams, > 0) AND cycleResult loops[0] carries the M10 charge inventory. Then commandedKg =
+// grams/1000, externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator, mdotTotal =
+// loop massFlow. A manual pool source NEVER attaches it.
 void beginRunPlateChargeInverseAssembly() {
   const auto withMesh = [](AppState& s) {
     auto mesh = std::make_shared<TriangleMesh>();
@@ -1604,6 +1605,7 @@ void beginRunPlateChargeInverseAssembly() {
     auto res = std::make_shared<SystemResult>();
     res->ok = true;
     LoopResult loop;
+    loop.loopId = "compressor-1";  // compile pins loop.id = comp.id (the Gate-P3 id-match)
     loop.refrigerant = "R290";
     loop.Pe = 2.8e5;
     loop.massFlow = 0.0042;
@@ -1698,15 +1700,24 @@ void beginRunPlateChargeInverseAssembly() {
   {
     AppState s;
     withMesh(s);
-    PartNode second{"compressor-2", Vec2{1, 0},
-                    CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, 250.0}};
-    s.setGraph({compressorNode(std::nullopt), second}, {});
+    // Gate-P3 id-match: a charged SIBLING-circuit compressor never arms the inverse for
+    // loops[0] ("compressor-1"), even when it comes first in node order …
+    PartNode chargedSibling{"compressor-2", Vec2{1, 0},
+                            CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, 250.0}};
+    s.setGraph({chargedSibling, compressorNode(std::nullopt)}, {});
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.cycleResult = solvedCycle(true);
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
-          "chargeInverse: FIRST compressor (uncharged) wins over a charged later one");
+          "chargeInverse: charged sibling-circuit compressor never arms loops[0]");
+    // … while a charge on the loops[0] compressor arms even with the sibling first.
+    s.setGraph({chargedSibling, compressorNode(300.0)}, {});
+    s.cycleResult = solvedCycle(true);  // setGraph resets cycleResult
+    auto in2 = s.beginRunPlate();
+    check(in2 && in2->flooded && in2->flooded->chargeInverse.has_value() &&
+              in2->flooded->chargeInverse->commandedKg == 0.3,
+          "chargeInverse: loops[0]-compressor charge arms despite a sibling first in order");
   }
   // no compressor at all ⇒ absent (the pool spec itself still resolves fromCycle).
   {

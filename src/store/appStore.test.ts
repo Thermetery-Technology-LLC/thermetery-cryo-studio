@@ -1311,7 +1311,9 @@ describe('effectiveFloodedSpec chargeInverse (E4/P3 M2)', () => {
       wettedMode: 'floodedPool',
       channels: { ...initialPlate.channels, source: 'fromCycle' },
     });
-    setSolvedLoop(chargeLoop());
+    // The charge comes from THE COMPRESSOR OF loops[0]: node id === loop id (compile pins
+    // loop.id = comp.id) — Gate-P3 fix; the mock loop must carry the real node's id.
+    setSolvedLoop(chargeLoop({ loopId: id }));
     expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
       refrigerant: 'R404A',
       pressure: 2.8e5,
@@ -1320,6 +1322,28 @@ describe('effectiveFloodedSpec chargeInverse (E4/P3 M2)', () => {
         externalInventoryKg: 0.2, // 0.05 (suction) + 0.15 (liquid); evaporator's 0.3 excluded
         mdotTotal: 0.012,
       },
+    });
+  });
+
+  it('cascade: the charge must sit on the loops[0] compressor — a sibling-circuit charge never arms, its own always does (Gate-P3 fix)', () => {
+    // Two compressors; the HIGH-stage one is FIRST in node order and carries a charge.
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    useAppStore.getState().addPart('compressor', { x: 100, y: 0 });
+    const [hiId, loId] = useAppStore.getState().nodes.map((n) => n.id);
+    useAppStore.getState().updateNodeData(hiId, { refrigerantCharge: 800 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    // loops[0] belongs to the OTHER (low-stage) compressor: the sibling's charge never arms.
+    setSolvedLoop(chargeLoop({ loopId: loId }));
+    expect(useAppStore.getState().effectiveFloodedSpec()?.chargeInverse).toBeUndefined();
+    // Charge on the loops[0] compressor arms even though another compressor is first.
+    useAppStore.getState().updateNodeData(loId, { refrigerantCharge: 300 });
+    expect(useAppStore.getState().effectiveFloodedSpec()?.chargeInverse).toEqual({
+      commandedKg: 0.3,
+      externalInventoryKg: 0.2,
+      mdotTotal: 0.012,
     });
   });
 

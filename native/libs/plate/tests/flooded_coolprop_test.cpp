@@ -144,9 +144,13 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
                 caseId + ": swellFraction");
       ct::check(relOk(f.levelHeightM, ef.at("levelHeightM").get<double>(), 1e-3),
                 caseId + ": levelHeightM");
-      ct::check(relOk(f.liquidMassKg, ef.at("liquidMassKg").get<double>(), rjcRelTol),
+      // Masses at rel 5e-3, NOT rjcRelTol: they couple to the level through the free-volume
+      // profile, so a level shift comfortably inside its own 1e-3 gate moves the masses by
+      // more than 5e-4 rel — a tighter gate would silently re-tighten the level gate
+      // (Gate-P3 review finding on gate self-consistency).
+      ct::check(relOk(f.liquidMassKg, ef.at("liquidMassKg").get<double>(), 5e-3),
                 caseId + ": liquidMassKg");
-      ct::check(relOk(f.vaporMassKg, ef.at("vaporMassKg").get<double>(), rjcRelTol),
+      ct::check(relOk(f.vaporMassKg, ef.at("vaporMassKg").get<double>(), 5e-3),
                 caseId + ": vaporMassKg");
       ct::check(relOk(f.chfRatio, ef.at("chfRatio").get<double>(), rjcRelTol),
                 caseId + ": chfRatio");

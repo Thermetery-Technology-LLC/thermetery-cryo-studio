@@ -244,12 +244,18 @@ std::string fmtCells(double n) {
 // ChannelsCard.tsx local fromGs (units.ts is SI->display only).
 double fromGs(double gs) { return gs / 1e3; }
 
-// E4/P3 M2: does the first compressor node (graph order) carry a commanded charge > 0?
-// Mirrors the web's `s.nodes.find(n => n.data.kind === 'compressor')` — used only for the
-// Liquid-level disabled-field gate below (the actual chargeInverse assembly is AppState's).
-bool firstCompressorHasCommandedCharge(const std::vector<cryo::app::PartNode>& nodes) {
-  for (const cryo::app::PartNode& n : nodes) {
-    if (cryo::app::kindOf(n.data) == cryo::app::PartKind::Compressor) {
+// E4/P3 M2: will beginRunPlate actually attach the level-from-charge inverse? TRUE iff the
+// solved loops[0] carries its M10 charge inventory AND the compressor OF THAT LOOP (node
+// id == loop id — compile pins loop.id = comp.id) carries a commanded charge > 0. Mirrors
+// the web gate `effectiveFloodedSpec()?.chargeInverse` EXACTLY — both Gate-P3 adversarial
+// findings live here: the old first-node rule cross-wired cascade circuits, and omitting
+// the loop.charge condition greyed the field out while the solve ignored the charge.
+bool chargeInverseArmed(const cryo::app::AppState& st) {
+  if (!(st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty())) return false;
+  const cryo::LoopResult& loop = st.cycleResult->loops[0];
+  if (!loop.charge.has_value()) return false;
+  for (const cryo::app::PartNode& n : st.nodes) {
+    if (n.id == loop.loopId && cryo::app::kindOf(n.data) == cryo::app::PartKind::Compressor) {
       const auto& c = std::get<cryo::app::CompressorData>(n.data);
       return c.refrigerantCharge.has_value() && *c.refrigerantCharge > 0.0;
     }
@@ -657,7 +663,7 @@ void drawFloodedResults(const cryo::FloodedChargeResult& flooded) {
     resRow("Liquid level", cryo::app::fmt(flooded.levelFraction * 100.0, 1) + " %");
     resRow("Swell", cryo::app::fmt(flooded.swellFraction * 100.0, 1) + " %");
     resRow("Liquid mass", cryo::app::fmt(flooded.liquidMassKg * 1e3, 1) + " g");
-    resRow("CHF margin", cryo::app::fmt(flooded.chfRatio * 100.0, 1) + " %");
+    resRow("CHF ratio", cryo::app::fmt(flooded.chfRatio * 100.0, 1) + " %");
     ImGui::EndTable();
   }
   if (!flooded.converged) hintText("level did not converge");
@@ -1044,9 +1050,16 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       // read-only then (same disabled idiom as Coolant HTC h / manual coolant T above).
       const bool levelFromCharge =
           plate.channels.source == cryo::app::ChannelsSource::FromCycle &&
-          firstCompressorHasCommandedCharge(st.nodes) && hasCycleTe;
+          chargeInverseArmed(st);
       if (levelFromCharge) ImGui::BeginDisabled();
-      if (auto v = plateNumberField("Liquid level", plate.floodLevel * 100.0, 0, 0.0, 100.0,
+      // While the inverse is armed the disabled field shows the SOLVED level (the number
+      // that actually governs), not the ignored manual value — Gate-P3 UI-truthfulness
+      // finding; ControlsPanel.tsx mirror. Falls back to the manual value pre-solve.
+      const double shownLevel =
+          levelFromCharge && plate.result && plate.result->flooded.has_value()
+              ? plate.result->flooded->levelFraction
+              : plate.floodLevel;
+      if (auto v = plateNumberField("Liquid level", shownLevel * 100.0, 0, 0.0, 100.0,
                                     "%")) {
         plate.floodLevel = *v / 100.0;
       }

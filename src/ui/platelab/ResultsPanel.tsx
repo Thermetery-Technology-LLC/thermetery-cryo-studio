@@ -108,7 +108,7 @@ function FloodedResults({ flooded }: { flooded: NonNullable<PlateSimResult['floo
         <dd>{fmt(flooded.swellFraction * 100, 1)} %</dd>
         <dt>Liquid mass</dt>
         <dd>{fmt(flooded.liquidMassKg * 1e3, 1)} g</dd>
-        <dt>CHF margin</dt>
+        <dt>CHF ratio</dt>
         <dd>{fmt(flooded.chfRatio * 100, 1)} %</dd>
       </dl>
       {!flooded.converged ? <p className="hint">level did not converge</p> : null}

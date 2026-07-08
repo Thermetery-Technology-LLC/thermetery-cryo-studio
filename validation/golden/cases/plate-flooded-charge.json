@@ -22,7 +22,7 @@
     "Tcoolant": 250,
     "wettedMode": "floodedPool",
     "floodLevel": 0.5,
-    "floodVaporH": 40,
+    "floodVaporH": 400,
     "flooded": {
       "refrigerant": "R134a",
       "pressure": 350000,

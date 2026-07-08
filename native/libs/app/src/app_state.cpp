@@ -659,15 +659,18 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
       const LoopResult& loop = cycleResult->loops[0];
       FloodedPoolSpec spec{loop.refrigerant, loop.Pe, std::nullopt};
       // E4/P3 M2: level-from-charge inverse — fromCycle ONLY (a manual pool source never
-      // attaches it; there is no cycle inventory to subtract). Present iff the FIRST
-      // compressor node (graph order) carries a commanded charge (grams, > 0) AND the solved
-      // loop carries the M10 charge inventory:
+      // attaches it; there is no cycle inventory to subtract). Present iff THE COMPRESSOR
+      // OF loops[0] carries a commanded charge (grams, > 0) AND the solved loop carries
+      // the M10 charge inventory. The node id IS the loop id (compile pins
+      // loop.id = comp.id), so a cascade's charge is inverted against ITS OWN circuit's
+      // inventory/ṁ, never a sibling's (Gate-P3 finding: the old first-node rule
+      // cross-wired hermetic circuits; web appStore.ts matches loop.loopId identically):
       //   commandedKg         = node grams / 1000
       //   externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator
       //   mdotTotal           = loop massFlow (feeds the Zivi characteristic quality)
       std::optional<double> chargeG;
       for (const PartNode& n : nodes) {
-        if (kindOf(n.data) == PartKind::Compressor) {
+        if (n.id == loop.loopId && kindOf(n.data) == PartKind::Compressor) {
           chargeG = std::get<CompressorData>(n.data).refrigerantCharge;
           break;
         }

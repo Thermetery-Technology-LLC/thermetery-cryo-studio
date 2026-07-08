@@ -956,9 +956,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const spec: FloodedPoolSpec = { refrigerant: loop.refrigerant, pressure: loop.Pe };
       // E4/P3 M2: level-from-charge inverse inputs — fromCycle ONLY (manual has no
       // cycle charge inventory to invert against, so M1 user-set level always wins
-      // there). Needs the first compressor node's commanded charge AND the loop's
-      // forward charge inventory (the external-inventory subtrahend).
-      const comp = s.nodes.find((n) => n.data.kind === 'compressor');
+      // there). The commanded charge comes from THE COMPRESSOR OF loops[0] — its node
+      // id IS the loop id (compile pins loop.id = comp.id), so in a cascade the charge
+      // is inverted against ITS OWN circuit's inventory/ṁ, never a sibling's (Gate-P3
+      // adversarial finding: the old first-node rule cross-wired hermetic circuits).
+      // Also needs the loop's forward charge inventory (the external subtrahend).
+      const comp = s.nodes.find((n) => n.id === loop.loopId && n.data.kind === 'compressor');
       const chargeG = (comp?.data as { refrigerantCharge?: number } | undefined)?.refrigerantCharge;
       if (typeof chargeG === 'number' && chargeG > 0 && loop.charge) {
         const externalInventoryKg = loop.charge.items
