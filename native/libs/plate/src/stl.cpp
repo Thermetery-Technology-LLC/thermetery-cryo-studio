@@ -25,12 +25,15 @@
 // ============================================================================================
 #include "cryo/plate/stl.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -334,6 +337,128 @@ MeshBounds meshBounds(const cryo::TriangleMesh& mesh) {
     }
   }
   return b;
+}
+
+/// Returns a NEW mesh with every vertex rotated by `turns` × 90° right-handed about `axis`.
+cryo::TriangleMesh rotateMesh90(const cryo::TriangleMesh& mesh, RotAxis axis, int turns) {
+  const int n = ((turns % 4) + 4) % 4;
+  std::vector<float> out = mesh.positions;
+  for (int step = 0; step < n; step++) {
+    for (size_t i = 0; i + 2 < out.size(); i += 3) {
+      const float x = out[i];
+      const float y = out[i + 1];
+      const float z = out[i + 2];
+      if (axis == RotAxis::X) {
+        out[i + 1] = -z;
+        out[i + 2] = y;
+      } else if (axis == RotAxis::Y) {
+        out[i] = z;
+        out[i + 2] = -x;
+      } else {
+        out[i] = -y;
+        out[i + 1] = x;
+      }
+    }
+  }
+  return {std::move(out)};
+}
+
+/// Returns a NEW mesh with (dx, dy, dz) meters added per-axis (single f64 add, one f32 store
+/// rounding — matches `static_cast<float>(double + double)`).
+cryo::TriangleMesh translateMesh(const cryo::TriangleMesh& mesh, double dx, double dy,
+                                 double dz) {
+  const std::array<double, 3> d{dx, dy, dz};
+  const std::vector<float>& p = mesh.positions;
+  std::vector<float> out(p.size(), 0.0f);
+  for (size_t i = 0; i < p.size(); i++) {
+    out[i] = static_cast<float>(static_cast<double>(p[i]) + d[i % 3]);
+  }
+  return {std::move(out)};
+}
+
+namespace {
+
+/// f32 vertex weld key: the three coordinate bit patterns, with −0.0f normalized to +0.0f so
+/// it welds with +0.0f (matches the web's `${-0}` === "0" template-literal string key).
+using VertexKey = std::array<uint32_t, 3>;
+
+VertexKey vertexKey(const std::vector<float>& p, size_t base) {
+  VertexKey key{};
+  for (int a = 0; a < 3; a++) {
+    float v = p[base + static_cast<size_t>(a)];
+    if (v == 0.0f) v = 0.0f;  // normalize -0.0f -> +0.0f
+    key[static_cast<size_t>(a)] = std::bit_cast<uint32_t>(v);
+  }
+  return key;
+}
+
+}  // namespace
+
+/// Splits a mesh into connected components (union-find over triangles, welded by exact f32
+/// vertex equality). See stl.hpp for the pinned ordering/weld-key contract.
+std::vector<cryo::TriangleMesh> splitComponents(const cryo::TriangleMesh& mesh) {
+  const std::vector<float>& p = mesh.positions;
+  const size_t triCount = p.size() / 9;
+  if (triCount == 0) return {};
+
+  // Union-find over triangle indices.
+  std::vector<int> parent(triCount);
+  for (size_t t = 0; t < triCount; t++) parent[t] = static_cast<int>(t);
+  auto find = [&](int a) {
+    while (parent[static_cast<size_t>(a)] != a) {
+      parent[static_cast<size_t>(a)] = parent[static_cast<size_t>(parent[static_cast<size_t>(a)])];
+      a = parent[static_cast<size_t>(a)];
+    }
+    return a;
+  };
+  auto unite = [&](int a, int b) {
+    const int ra = find(a);
+    const int rb = find(b);
+    if (ra != rb) parent[static_cast<size_t>(ra)] = rb;
+  };
+
+  // Weld: first triangle to touch each exact vertex key is unioned with every later triangle
+  // that touches the same key.
+  std::map<VertexKey, int> vertexFirstTri;
+  for (size_t t = 0; t < triCount; t++) {
+    for (int v = 0; v < 3; v++) {
+      const size_t base = t * 9 + static_cast<size_t>(v) * 3;
+      const VertexKey key = vertexKey(p, base);
+      auto it = vertexFirstTri.find(key);
+      if (it == vertexFirstTri.end()) {
+        vertexFirstTri.emplace(key, static_cast<int>(t));
+      } else {
+        unite(static_cast<int>(t), it->second);
+      }
+    }
+  }
+
+  // Group by DSU root; iterating t ascending means each group's list is already in input
+  // order, and its first entry is its smallest triangle index.
+  std::map<int, std::vector<size_t>> rootTriangles;
+  for (size_t t = 0; t < triCount; t++) {
+    rootTriangles[find(static_cast<int>(t))].push_back(t);
+  }
+
+  std::vector<std::vector<size_t>> components;
+  components.reserve(rootTriangles.size());
+  for (auto& [root, list] : rootTriangles) components.push_back(std::move(list));
+  std::sort(components.begin(), components.end(),
+            [](const std::vector<size_t>& a, const std::vector<size_t>& b) {
+              return a.front() < b.front();
+            });
+
+  std::vector<cryo::TriangleMesh> out;
+  out.reserve(components.size());
+  for (const std::vector<size_t>& triList : components) {
+    std::vector<float> pos(triList.size() * 9, 0.0f);
+    for (size_t i = 0; i < triList.size(); i++) {
+      const size_t src = triList[i] * 9;
+      for (int a = 0; a < 9; a++) pos[i * 9 + static_cast<size_t>(a)] = p[src + static_cast<size_t>(a)];
+    }
+    out.push_back({std::move(pos)});
+  }
+  return out;
 }
 
 }  // namespace cryo::plate

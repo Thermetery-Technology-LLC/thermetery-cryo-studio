@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
+#include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
 #include "design_file.hpp"          // cryo::DesignFile (private core header)
 #include "graph_io.hpp"             // readGraph/patchGraph/patchAmbient
 #include "json_adapters.hpp"        // to_json for PlateMaterial / LoadMap / PortRegion
@@ -178,6 +179,83 @@ std::optional<std::string> firstCompressorRefrigerant(const std::vector<PartNode
 }
 
 }  // namespace
+
+// loadFaceRotation (appStore.ts FACE_ROTATIONS table, mirrored in stl.ts loadFaceRotation):
+// pinned face -> (axis, turns) mapping. See app_state.hpp FaceRotation doc comment for the
+// full table; also pinned by the marker-lands-at-min-z sweep in plate_stl_test.cpp.
+FaceRotation loadFaceRotation(LoadFace face) {
+  switch (face) {
+    case LoadFace::NegZ: return {plate::RotAxis::X, 0};
+    case LoadFace::PosZ: return {plate::RotAxis::X, 2};
+    case LoadFace::NegY: return {plate::RotAxis::X, 1};
+    case LoadFace::PosY: return {plate::RotAxis::X, 3};
+    case LoadFace::PosX: return {plate::RotAxis::Y, 1};
+    case LoadFace::NegX: return {plate::RotAxis::Y, 3};
+  }
+  return {plate::RotAxis::X, 0};
+}
+
+// deriveImportedMesh (web appStore.ts deriveImportedMesh, P1.2 contract): rotate -> split ->
+// visible = components not in hiddenBodies (out-of-range indices simply don't match any
+// component index — they are neither applied nor rejected here, the caller's settings object
+// keeps them verbatim) -> center offset from the VISIBLE merged bbox, applied to ALL
+// components -> merged = concat of the visible (translated) components in component order.
+DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettings& s) {
+  const FaceRotation fr = loadFaceRotation(s.loadFace);
+  const TriangleMesh rotated = plate::rotateMesh90(raw, fr.axis, fr.turns);
+  std::vector<TriangleMesh> comps = plate::splitComponents(rotated);
+
+  auto isHidden = [&](std::size_t idx) {
+    return std::find(s.hiddenBodies.begin(), s.hiddenBodies.end(), static_cast<int>(idx)) !=
+           s.hiddenBodies.end();
+  };
+
+  // Offset: from the VISIBLE merged bbox when centering (x/y center -> 0, z-min -> 0); zero
+  // otherwise. Applied to every component (hidden included) so ghost bodies stay registered.
+  std::array<double, 3> offset{0.0, 0.0, 0.0};
+  if (s.center) {
+    std::array<double, 3> mn{kInf, kInf, kInf};
+    std::array<double, 3> mx{-kInf, -kInf, -kInf};
+    bool any = false;
+    for (std::size_t i = 0; i < comps.size(); i++) {
+      if (isHidden(i)) continue;
+      const std::vector<float>& p = comps[i].positions;
+      if (!p.empty()) any = true;
+      for (std::size_t k = 0; k + 2 < p.size(); k += 3) {
+        for (int a = 0; a < 3; a++) {
+          const double v = static_cast<double>(p[k + static_cast<std::size_t>(a)]);
+          if (v < mn[static_cast<std::size_t>(a)]) mn[static_cast<std::size_t>(a)] = v;
+          if (v > mx[static_cast<std::size_t>(a)]) mx[static_cast<std::size_t>(a)] = v;
+        }
+      }
+    }
+    if (any) {
+      offset[0] = -(mn[0] + mx[0]) / 2.0;
+      offset[1] = -(mn[1] + mx[1]) / 2.0;
+      offset[2] = -mn[2];
+    }
+  }
+
+  DerivedImport out;
+  out.bodies.reserve(comps.size());
+  for (const TriangleMesh& c : comps) {
+    out.bodies.push_back(plate::translateMesh(c, offset[0], offset[1], offset[2]));
+  }
+
+  std::size_t total = 0;
+  for (std::size_t i = 0; i < out.bodies.size(); i++) {
+    if (!isHidden(i)) total += out.bodies[i].positions.size();
+  }
+  std::vector<float> merged;
+  merged.reserve(total);
+  for (std::size_t i = 0; i < out.bodies.size(); i++) {
+    if (isHidden(i)) continue;
+    const std::vector<float>& p = out.bodies[i].positions;
+    merged.insert(merged.end(), p.begin(), p.end());
+  }
+  out.merged.positions = std::move(merged);
+  return out;
+}
 
 // --------------------------------------------------------------------------------------------
 // Ctor / dtor — defaults verbatim from defaultPlate / defaultChannelsUI (app_state.hpp already
@@ -438,7 +516,11 @@ void AppState::failRunCycle(const std::string& message) {
 // --------------------------------------------------------------------------------------------
 
 // setPlateMesh (appStore.ts:606-621): triangles = positions/9, bounds via meshBoundsOf, result
-// reset; expectedMeshName resolves when the imported name matches the pending hint.
+// reset; expectedMeshName resolves when the imported name matches the pending hint. E4/P1:
+// non-import geometry (sample plate / legacy caller) also clears the import pipeline —
+// rawImport/bodies null, meshImport back to identity defaults (old transforms are meaningless
+// for a different mesh). This keeps identity meshImport serializing byte-identically, so
+// v5SchemaRoundTrips stays green.
 void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
                             std::optional<std::string> name) {
   plate.mesh = mesh;
@@ -456,6 +538,63 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
     plate.expectedMeshName = std::nullopt;
   }
   // else: keep the existing hint (web: `name === expectedMeshName ? null : expectedMeshName`).
+  plate.rawImport.reset();
+  plate.bodies.clear();
+  plate.meshImport = MeshImportSettings{};
+}
+
+// importPlateMesh (web appStore.ts importPlateMesh, E4/P1): keep the current meshImport when
+// `name` matches expectedMeshName or the current meshName (re-importing a saved design's
+// named STL re-applies its transforms); otherwise reset to identity defaults first. Derives
+// via deriveImportedMesh, stashes rawImport + the full per-body split, and routes the merged
+// mesh through the SAME field rules setPlateMesh applies (mesh/meshName/meshTriangles/
+// meshBounds/result/expectedMeshName) — inlined rather than calling setPlateMesh, which would
+// immediately wipe the rawImport/bodies/meshImport this action just set.
+void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name) {
+  const bool keepSettings = (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) ||
+                            (plate.meshName.has_value() && *plate.meshName == name);
+  if (!keepSettings) plate.meshImport = MeshImportSettings{};
+
+  plate.rawImport = mesh;
+  const DerivedImport derived = mesh ? deriveImportedMesh(*mesh, plate.meshImport) : DerivedImport{};
+  plate.bodies = derived.bodies;
+
+  const bool hasMerged = !derived.merged.positions.empty();
+  plate.mesh = hasMerged ? std::make_shared<const TriangleMesh>(derived.merged) : nullptr;
+  plate.meshName = name;
+  plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
+  plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
+  plate.result.reset();
+  if (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) {
+    plate.expectedMeshName = std::nullopt;
+  }
+}
+
+// setMeshImport (web appStore.ts setMeshImport, E4/P1): `next` is the caller's ALREADY-merged
+// patch (the native signature takes the full settings rather than a Partial<> — the caller
+// copies plate.meshImport and edits the changed field); sanitizeMeshImport's hiddenBodies
+// filter rule (integers in [0, 10000)) is re-applied here since hostile/odd values can still
+// reach this entry point via the UI or a caller. loadFace/center are already type-safe C++
+// domains (enum / bool) so nothing to sanitize there. Re-derives from rawImport when present
+// (bodies + merged mesh + bounds + triangles); without rawImport only the settings are stored
+// (they apply at the next import) — the current mesh is left untouched.
+void AppState::setMeshImport(const MeshImportSettings& next) {
+  MeshImportSettings sanitized;
+  sanitized.loadFace = next.loadFace;
+  sanitized.center = next.center;
+  for (int i : next.hiddenBodies) {
+    if (i >= 0 && i < 10000) sanitized.hiddenBodies.push_back(i);
+  }
+  plate.meshImport = std::move(sanitized);
+
+  if (!plate.rawImport) return;
+  const DerivedImport derived = deriveImportedMesh(*plate.rawImport, plate.meshImport);
+  plate.bodies = derived.bodies;
+
+  const bool hasMerged = !derived.merged.positions.empty();
+  plate.mesh = hasMerged ? std::make_shared<const TriangleMesh>(derived.merged) : nullptr;
+  plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
+  plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
 }
 
 // beginRunPlate (appStore.ts:622-626 + input assembly at 628-638): nullopt when no mesh (early

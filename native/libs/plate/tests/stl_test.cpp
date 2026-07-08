@@ -13,20 +13,28 @@
 //   - triangleCount : positions.size()/9 == expected.triangleCount (when present).
 // Each case is run TWICE and the two position vectors are memcmp'd (determinism).
 // ============================================================================================
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "cryo/plate/sample.hpp"
 #include "cryo/plate/stl.hpp"
 #include "golden.hpp"
 
 using cryo::TriangleMesh;
+using cryo::plate::makeBoxMesh;
 using cryo::plate::MeshBounds;
 using cryo::plate::meshBounds;
 using cryo::plate::parseSTL;
+using cryo::plate::RotAxis;
+using cryo::plate::rotateMesh90;
 using cryo::plate::scaleMesh;
+using cryo::plate::splitComponents;
+using cryo::plate::translateMesh;
 using cryo::testing::bitEqualF32;
 using cryo::testing::check;
 using cryo::testing::exitCode;
@@ -65,6 +73,16 @@ std::vector<uint8_t> asciiSTL(const std::string& vx, const std::string& vy, cons
   s += "      vertex 1 0 0\n";
   s += "    endloop\n  endfacet\nendsolid t\n";
   return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+// Concatenate mesh positions in order (mirrors the web test's concatMeshes helper).
+TriangleMesh concatMeshes(const std::vector<TriangleMesh>& meshes) {
+  size_t total = 0;
+  for (const TriangleMesh& m : meshes) total += m.positions.size();
+  std::vector<float> out;
+  out.reserve(total);
+  for (const TriangleMesh& m : meshes) out.insert(out.end(), m.positions.begin(), m.positions.end());
+  return {std::move(out)};
 }
 
 }  // namespace
@@ -167,6 +185,178 @@ int main() {
       check(zeros, "native: meshBounds(empty) → all-zeros (intentional divergence; TS throws)");
     }
     std::printf("[stl] native faithfulness assertions (a-d) executed\n");
+
+    // ----------------------------------------------------------------------------------------
+    // Part A (E4/P1.3): rotateMesh90 / translateMesh / splitComponents. Transliterated 1:1
+    // from src/engine/plate/stl.test.ts (lane P1.1's new helpers), plus one native-only weld
+    // case (±0.0) pinned by the plate::splitComponents doc comment.
+    // ----------------------------------------------------------------------------------------
+
+    // rotateMesh90: one asymmetric triangle — vertex components are all distinct so a wrong
+    // axis/sign shows up immediately.
+    {
+      const TriangleMesh mesh{std::vector<float>{1, 2, 3, 4, 5, 6, 7, 8, 9}};
+
+      const TriangleMesh rx = rotateMesh90(mesh, RotAxis::X, 1);
+      check(bitEqualF32(rx.positions, {1, -3, 2, 4, -6, 5, 7, -9, 8}),
+            "rotateMesh90: 1 turn about x -> (x,-z,y)");
+
+      const TriangleMesh ry = rotateMesh90(mesh, RotAxis::Y, 1);
+      check(bitEqualF32(ry.positions, {3, 2, -1, 6, 5, -4, 9, 8, -7}),
+            "rotateMesh90: 1 turn about y -> (z,y,-x)");
+
+      const TriangleMesh rz = rotateMesh90(mesh, RotAxis::Z, 1);
+      check(bitEqualF32(rz.positions, {-2, 1, 3, -5, 4, 6, -8, 7, 9}),
+            "rotateMesh90: 1 turn about z -> (-y,x,z)");
+
+      const TriangleMesh r4 = rotateMesh90(mesh, RotAxis::X, 4);
+      check(bitEqualF32(r4.positions, mesh.positions),
+            "rotateMesh90: 4 turns is the identity (exact values)");
+      check(r4.positions.data() != mesh.positions.data(),
+            "rotateMesh90: 4 turns still returns a fresh copy (not the same storage)");
+
+      const TriangleMesh r0 = rotateMesh90(mesh, RotAxis::Z, 0);
+      check(bitEqualF32(r0.positions, mesh.positions),
+            "rotateMesh90: 0 turns returns a fresh copy with equal values");
+      check(r0.positions.data() != mesh.positions.data(),
+            "rotateMesh90: 0 turns never returns the same storage");
+
+      for (RotAxis axis : {RotAxis::X, RotAxis::Y, RotAxis::Z}) {
+        const TriangleMesh neg = rotateMesh90(mesh, axis, -1);
+        const TriangleMesh pos3 = rotateMesh90(mesh, axis, 3);
+        check(bitEqualF32(neg.positions, pos3.positions),
+              "rotateMesh90: negative turns normalize mod 4 (turns -1 === turns 3)");
+      }
+    }
+
+    // loadFaceRotation's pinned face->(axis,turns) table lives in the app layer (Part B); here
+    // we pin rotateMesh90 itself against the SAME table values, sweeping a marker sitting on
+    // each face's outward side to confirm it lands at min-z (pins signs, not just literals).
+    {
+      struct FaceCase {
+        const char* face;
+        RotAxis axis;
+        int turns;
+        std::array<float, 3> marker;
+      };
+      const FaceCase cases[] = {
+          {"-z", RotAxis::X, 0, {0, 0, -1}}, {"+z", RotAxis::X, 2, {0, 0, 1}},
+          {"-y", RotAxis::X, 1, {0, -1, 0}}, {"+y", RotAxis::X, 3, {0, 1, 0}},
+          {"+x", RotAxis::Y, 1, {1, 0, 0}},  {"-x", RotAxis::Y, 3, {-1, 0, 0}},
+      };
+      for (const FaceCase& c : cases) {
+        const auto [mx, my, mz] = c.marker;
+        const TriangleMesh marker{std::vector<float>{mx, my, mz, mx, my, mz, mx, my, mz}};
+        const TriangleMesh rotated = rotateMesh90(marker, c.axis, c.turns);
+        check(rotated.positions[2] == -1.0f,
+              std::string("rotateMesh90: brings the ") + c.face + " face's outward marker to min-z",
+              "got z=" + std::to_string(rotated.positions[2]));
+      }
+    }
+
+    // translateMesh
+    {
+      const TriangleMesh mesh = makeBoxMesh({0, 0, 0}, {1, 1, 1});
+      const TriangleMesh moved = translateMesh(mesh, 1, 2, 3);
+      check(moved.positions.data() != mesh.positions.data(),
+            "translateMesh: returns a fresh copy");
+      const MeshBounds mb = meshBounds(moved);
+      check(mb.min[0] == 1 && mb.min[1] == 2 && mb.min[2] == 3,
+            "translateMesh: min bound shifted by (dx,dy,dz)");
+      check(mb.max[0] == 2 && mb.max[1] == 3 && mb.max[2] == 4,
+            "translateMesh: max bound shifted by (dx,dy,dz)");
+      const MeshBounds ob = meshBounds(mesh);
+      check(ob.min[0] == 0 && ob.min[1] == 0 && ob.min[2] == 0,
+            "translateMesh: original mesh untouched");
+    }
+    {
+      const TriangleMesh mesh{std::vector<float>{1, 0, 0, 0, 0, 0, 0, 0, 0}};
+      const TriangleMesh moved = translateMesh(mesh, 0.1, 0, 0);
+      const float expected = static_cast<float>(static_cast<double>(mesh.positions[0]) + 0.1);
+      check(moved.positions[0] == expected,
+            "translateMesh: f32 store rounding matches static_cast<float>(f64 add)",
+            "got " + std::to_string(moved.positions[0]) + " expected " + std::to_string(expected));
+    }
+
+    // splitComponents
+    {
+      const TriangleMesh cubeA = makeBoxMesh({0, 0, 0}, {1, 1, 1});
+      const TriangleMesh cubeB = makeBoxMesh({10, 10, 10}, {11, 11, 11});
+      const TriangleMesh combined = concatMeshes({cubeA, cubeB});
+      const std::vector<TriangleMesh> parts = splitComponents(combined);
+      check(parts.size() == 2,
+            "splitComponents: two disjoint cubes split into two components",
+            "got " + std::to_string(parts.size()));
+      if (parts.size() == 2) {
+        check(parts[0].positions.size() == cubeA.positions.size(),
+              "splitComponents: component 0 has cubeA's triangle count");
+        check(parts[1].positions.size() == cubeB.positions.size(),
+              "splitComponents: component 1 has cubeB's triangle count");
+        check(bitEqualF32(parts[0].positions, cubeA.positions),
+              "splitComponents: component 0 order matches cubeA input order");
+        check(bitEqualF32(parts[1].positions, cubeB.positions),
+              "splitComponents: component 1 order matches cubeB input order");
+      }
+    }
+    {
+      // fan1 (t0,t1) and fan2 (t2,t3) bridge solely through the shared exact vertex (0,0,0).
+      const std::vector<float> positions{
+          0, 0, 0, 1, 0, 0,  1, 1, 0,  // t0
+          0, 0, 0, 1, 1, 0,  0, 1, 0,  // t1
+          0, 0, 0, 10, 0, 0, 10, 1, 0, // t2
+          0, 0, 0, 10, 1, 0, 9, 1, 0,  // t3
+      };
+      const std::vector<TriangleMesh> parts = splitComponents(TriangleMesh{positions});
+      check(parts.size() == 1,
+            "splitComponents: two fans sharing one exact vertex union into one component",
+            "got " + std::to_string(parts.size()));
+      if (parts.size() == 1) {
+        check(bitEqualF32(parts[0].positions, positions),
+              "splitComponents: single-component input order preserved");
+      }
+    }
+    {
+      const std::vector<TriangleMesh> parts = splitComponents(TriangleMesh{});
+      check(parts.empty(), "splitComponents: empty mesh -> []",
+            "got " + std::to_string(parts.size()) + " components");
+    }
+    {
+      const float a = static_cast<float>(1.0);
+      const float b = static_cast<float>(1.0 + 1e-7);
+      check(b != a, "splitComponents precondition: 1 and 1+1e-7 are distinguishable at f32");
+      const std::vector<float> positions{
+          100, 100, 100, 101, 100, 100, 100, 101, 100,  // t0: isolated
+          a,   0,   0,   1,   5,   0,   1,   6,   0,    // t1: first vertex is `a`
+          b,   0,   0,   2,   5,   0,   2,   6,   0,    // t2: first vertex is `b` (near a, not equal)
+      };
+      const std::vector<TriangleMesh> parts = splitComponents(TriangleMesh{positions});
+      check(parts.size() == 3,
+            "splitComponents: does NOT weld near-but-not-exact vertices (no epsilon)",
+            "got " + std::to_string(parts.size()));
+    }
+    {
+      // Native-only (weld-key hint, Part A brief): −0.0f welds with +0.0f, exactly like the
+      // web's `${-0}` === "0" template-literal string key.
+      const std::vector<float> positions{
+          -0.0f, 0, 0, 1, 0, 0, 0, 1, 0,  // t0: first vertex is -0.0
+          0.0f,  0, 0, 2, 0, 0, 0, 2, 0,  // t1: first vertex is +0.0 (same weld key)
+      };
+      const std::vector<TriangleMesh> parts = splitComponents(TriangleMesh{positions});
+      check(parts.size() == 1, "splitComponents: -0.0f welds with +0.0f (normalized weld key)",
+            "got " + std::to_string(parts.size()));
+    }
+    {
+      const TriangleMesh cubeA = makeBoxMesh({0, 0, 0}, {1, 1, 1});
+      const TriangleMesh cubeB = makeBoxMesh({10, 10, 10}, {11, 11, 11});
+      const TriangleMesh combined = concatMeshes({cubeA, cubeB});
+      const std::vector<TriangleMesh> first = splitComponents(combined);
+      const std::vector<TriangleMesh> second = splitComponents(combined);
+      check(first.size() == second.size(), "splitComponents: deterministic component count");
+      bool same = first.size() == second.size();
+      for (size_t i = 0; same && i < first.size(); i++) same = bitEqualF32(first[i].positions, second[i].positions);
+      check(same, "splitComponents: deterministic across repeated calls (bit-exact)");
+    }
+    std::printf("[stl] rotateMesh90/translateMesh/splitComponents assertions executed\n");
   } catch (const std::exception& ex) {
     fail("stl_test threw", ex.what());
   }

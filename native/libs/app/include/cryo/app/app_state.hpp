@@ -49,6 +49,15 @@
 namespace cryo {
 class DesignFile;  // libs/core/src/design_file.hpp (private core header; impl-only include)
 }
+namespace cryo::plate {
+// Opaque decl (matches cryo/plate/stl.hpp's definition exactly — same underlying type, so the
+// two declarations are ODR-compatible): cryo_app's PUBLIC headers do not otherwise depend on
+// cryo_plate's include path (only cryo_app's own .cpp files privately link cryo_plate, the
+// same boundary loadmap.cpp already relies on for cryo::plate::loadPresets). An opaque
+// enum-class declaration is a complete type, sufficient for the FaceRotation member below;
+// app_state.cpp includes the real cryo/plate/stl.hpp for the enumerators + mesh functions.
+enum class RotAxis : uint8_t;
+}  // namespace cryo::plate
 
 namespace cryo::app {
 
@@ -146,6 +155,29 @@ struct MeshImportSettings {
   std::vector<int> hiddenBodies;
 };
 
+/// loadFace → the plate::rotateMesh90 (axis, turns) that brings that face's outward normal
+/// to −z (the solver's base = z-min contract is untouched; the rotation moves the load face
+/// there). Table pinned by the [F] contract (E4/P1) and by the marker test both sides:
+/// -z→(x,0) +z→(x,2) -y→(x,1) +y→(x,3) +x→(y,1) -x→(y,3).
+struct FaceRotation {
+  cryo::plate::RotAxis axis{};
+  int turns{0};
+};
+FaceRotation loadFaceRotation(LoadFace face);
+
+/// Pure import derivation (web deriveImportedMesh, appStore.ts): rotate per loadFace →
+/// splitComponents → visible = components not in hiddenBodies (out-of-range indices ignored
+/// there, PRESERVED in the settings) → when center, translate ALL components (hidden too —
+/// ghosts must line up) so the VISIBLE merged bbox is x/y-centered at 0 with z-min 0 →
+/// merged = concat(visible) in component order; empty positions ⇔ nothing visible (the web
+/// null). Component indices are stable across loadFace changes (exact-permutation rotation
+/// never changes welding), so hiddenBodies survives a face change.
+struct DerivedImport {
+  std::vector<TriangleMesh> bodies;
+  TriangleMesh merged;
+};
+DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettings& s);
+
 struct PlateLabState {
   /// Session geometry — not serialized (v1 contract); shared_ptr for solver-thread handoff.
   std::shared_ptr<const TriangleMesh> mesh;
@@ -172,6 +204,13 @@ struct PlateLabState {
   double floodLevel{0.5};
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
+  /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,
+  /// PRE-transform import the derivation re-runs from when meshImport changes, and the
+  /// derived per-body split (ALL bodies, final translation applied — hidden ones included so
+  /// the Geometry card can list them). rawImport null ⇒ non-import geometry (sample plate /
+  /// legacy setPlateMesh); the card hides the body list.
+  std::shared_ptr<const TriangleMesh> rawImport;
+  std::vector<TriangleMesh> bodies;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -265,6 +304,17 @@ class AppState {
   // --- plate lab ---
   PlateLabState plate;
   void setPlateMesh(std::shared_ptr<const TriangleMesh> mesh, std::optional<std::string> name);
+  /// STL-import entry (web importPlateMesh): keeps the current meshImport when `name`
+  /// matches expectedMeshName or the current meshName (a saved design's transforms re-apply
+  /// on re-import of its named STL), else resets meshImport to defaults; derives via
+  /// deriveImportedMesh; routes the merged mesh through the setPlateMesh invariants
+  /// (triangles/bounds from the MERGED mesh — zeros/nullopt when everything is hidden, the
+  /// no-mesh runPlate guard then applies). Clears a matching expectedMeshName hint.
+  void importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const std::string& name);
+  /// Web setMeshImport: sanitizeMeshImport field rules on the merged patch, then re-derive
+  /// from rawImport when present; without rawImport stores the settings only (they apply at
+  /// the next import) and leaves the current mesh untouched.
+  void setMeshImport(const MeshImportSettings& next);
   /// runPlate phase 1: nullopt when no mesh (web early return). Sets running + indeterminate
   /// progress ("starting"); assembles PlateSimInput from state (Tcoolant = effectiveTcoolant,
   /// channels = effectiveChannelSpec or absent).

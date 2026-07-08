@@ -17,6 +17,7 @@
 //     v1→v4 restamp accepted; serialize of a NEW design (addPart) → loadDesign accepts it.
 // ============================================================================================
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
 #include <filesystem>
@@ -49,6 +50,60 @@ std::string readFile(const fs::path& p) {
   std::ostringstream ss;
   ss << in.rdbuf();
   return ss.str();
+}
+
+// ---- E4/P1.3 mesh-import fixtures -----------------------------------------------------------
+// This test binary does not link cryo_plate (app_state.hpp only forward-declares
+// cryo::plate::RotAxis; see its doc comment) so fixtures are hand-rolled rather than built via
+// cryo::plate::makeBoxMesh. An axis-aligned box's 12 triangles (2 per face, from its 8
+// corners) — every triangle shares a corner with at least one other, so splitComponents welds
+// the whole box into ONE component.
+TriangleMesh testBox(double x0, double y0, double z0, double x1, double y1, double z1) {
+  const std::array<std::array<double, 3>, 8> c{{
+      {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+      {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+  }};
+  const int faces[6][4] = {
+      {0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7},
+  };
+  std::vector<float> pos;
+  pos.reserve(6 * 2 * 9);
+  auto push = [&](int i) {
+    for (int a = 0; a < 3; a++) {
+      pos.push_back(static_cast<float>(c[static_cast<size_t>(i)][static_cast<size_t>(a)]));
+    }
+  };
+  for (const auto& f : faces) {
+    push(f[0]); push(f[1]); push(f[2]);
+    push(f[0]); push(f[2]); push(f[3]);
+  }
+  return {pos};
+}
+
+// Concatenate two meshes' positions (mirrors the concatMeshes helper the web test uses).
+TriangleMesh concatTwo(const TriangleMesh& a, const TriangleMesh& b) {
+  std::vector<float> pos = a.positions;
+  pos.insert(pos.end(), b.positions.begin(), b.positions.end());
+  return {pos};
+}
+
+struct TestBounds {
+  std::array<double, 3> min{};
+  std::array<double, 3> max{};
+};
+
+TestBounds boundsOf(const TriangleMesh& m) {
+  TestBounds b;
+  b.min = {HUGE_VAL, HUGE_VAL, HUGE_VAL};
+  b.max = {-HUGE_VAL, -HUGE_VAL, -HUGE_VAL};
+  for (size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+    for (int a = 0; a < 3; a++) {
+      const double v = m.positions[i + static_cast<size_t>(a)];
+      if (v < b.min[static_cast<size_t>(a)]) b.min[static_cast<size_t>(a)] = v;
+      if (v > b.max[static_cast<size_t>(a)]) b.max[static_cast<size_t>(a)] = v;
+    }
+  }
+  return b;
 }
 
 // A small linear graph the store can operate on: compressor-a -> condenser-b.
@@ -970,6 +1025,191 @@ void v5SchemaRoundTrips() {
         "v5: hostile meshImport sanitized to defaults / filtered ints");
 }
 
+// ---- E4/P1.3: mesh-import derivation (importPlateMesh / setMeshImport) ---------------------
+// Transliterates the P1.2 store test list (src/store/appStore.test.ts contract, see
+// P1.2-web-ui.md) against a hand-rolled two-body fixture: body 0 = box [0,1]x[0,2]x[0,3] (12
+// tri, distinct extents per axis so a rotation's effect on the bbox is unambiguous), body 1 =
+// box [100,101]^3 (12 tri), well separated so no vertex welds across bodies. Concatenated with
+// body 0 first, so component 0 == body 0 / component 1 == body 1 (smallest-triangle-index
+// order) for every case below.
+void meshImportDerivation() {
+  auto twoBodyMesh = []() { return concatTwo(testBox(0, 0, 0, 1, 2, 3), testBox(100, 100, 100, 101, 101, 101)); };
+
+  // 1. Fresh import: resets meshImport to identity defaults, splits into 2 bodies, merged
+  //    triangle count = sum, bounds span both.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    check(s.plate.bodies.size() == 2, "importPlateMesh: splits into 2 bodies",
+          std::to_string(s.plate.bodies.size()));
+    check(s.plate.meshImport.loadFace == LoadFace::NegZ && !s.plate.meshImport.center &&
+              s.plate.meshImport.hiddenBodies.empty(),
+          "importPlateMesh: fresh name resets meshImport to identity defaults");
+    check(s.plate.meshTriangles == 24, "importPlateMesh: merged triangle count = sum of both bodies",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.meshName == std::optional<std::string>("part.stl"), "importPlateMesh: meshName set");
+    if (check(s.plate.meshBounds.has_value(), "importPlateMesh: bounds computed"); s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      check(mn[0] == 0 && mn[1] == 0 && mn[2] == 0 && mx[0] == 101 && mx[1] == 101 && mx[2] == 101,
+            "importPlateMesh: merged bbox spans both bodies");
+    }
+  }
+
+  // 2. setMeshImport(hiddenBodies=[1]): merged shrinks to body 0's bounds; bodies stays length
+  //    2 (hidden included); hiddenBodies preserved.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    s.setMeshImport(next);
+    check(s.plate.bodies.size() == 2, "setMeshImport(hide 1): bodies list still carries both");
+    check(s.plate.meshTriangles == 12, "setMeshImport(hide 1): merged triangles = body 0 only",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "setMeshImport(hide 1): hiddenBodies preserved");
+    if (check(s.plate.meshBounds.has_value(), "setMeshImport(hide 1): bounds computed");
+        s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      check(mn[0] == 0 && mn[1] == 0 && mn[2] == 0 && mx[0] == 1 && mx[1] == 2 && mx[2] == 3,
+            "setMeshImport(hide 1): merged bbox = body 0's bbox");
+    }
+  }
+
+  // 3. setMeshImport(loadFace='-y'): rotates (axis x, turns 1: (x,y,z)->(x,-z,y)); component
+  //    indices are stable across the face change (exact-permutation rotation never changes
+  //    welding), so hiddenBodies=[1] keeps hiding the SAME physical body (body 1).
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    next.loadFace = LoadFace::NegY;
+    s.setMeshImport(next);
+    check(s.plate.meshTriangles == 12,
+          "setMeshImport(loadFace -y): still only body 0 visible (index stable across rotation)");
+    if (check(s.plate.meshBounds.has_value(), "setMeshImport(loadFace -y): bounds computed");
+        s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      // body 0 was x:[0,1] y:[0,2] z:[0,3] -> rotated x:[0,1] y:[-3,0] z:[0,2] (dims swap
+      // unambiguously since the box's 3 axes have distinct extents).
+      check(mn[0] == 0 && mn[1] == -3 && mn[2] == 0 && mx[0] == 1 && mx[1] == 0 && mx[2] == 2,
+            "setMeshImport(loadFace -y): merged bbox reflects the rotation");
+    }
+  }
+
+  // 4. setMeshImport(center=true): visible bbox x/y-centered at 0 with z-min 0; the hidden
+  //    body (index 1) is translated by the SAME offset so a ghost stays registered.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    next.loadFace = LoadFace::NegY;
+    next.center = true;
+    s.setMeshImport(next);
+    if (check(s.plate.meshBounds.has_value(), "setMeshImport(center): bounds computed");
+        s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      // pre-center rotated body-0 bbox x:[0,1] y:[-3,0] z:[0,2] -> offset (-0.5, 1.5, 0).
+      check(mn[0] == -0.5 && mn[1] == -1.5 && mn[2] == 0 && mx[0] == 0.5 && mx[1] == 1.5 && mx[2] == 2,
+            "setMeshImport(center): visible bbox x/y-centered at 0, z-min 0");
+    }
+    if (check(s.plate.bodies.size() == 2, "setMeshImport(center): still 2 bodies"); s.plate.bodies.size() == 2) {
+      const TestBounds b1 = boundsOf(s.plate.bodies[1]);
+      // body-1 pre-center rotated bbox x:[100,101] y:[-101,-100] z:[100,101] -> same offset.
+      check(b1.min[0] == 99.5 && b1.min[1] == -99.5 && b1.min[2] == 100 && b1.max[0] == 100.5 &&
+                b1.max[1] == -98.5 && b1.max[2] == 101,
+            "setMeshImport(center): hidden body translated by the SAME offset (ghost registered)");
+    }
+  }
+
+  // 5. All bodies hidden: merged mesh null, meshTriangles 0, meshBounds null; runPlate's
+  //    existing no-mesh guard then covers the all-hidden case.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {0, 1};
+    s.setMeshImport(next);
+    check(s.plate.mesh == nullptr, "setMeshImport(hide all): mesh null");
+    check(s.plate.meshTriangles == 0, "setMeshImport(hide all): meshTriangles 0");
+    check(!s.plate.meshBounds.has_value(), "setMeshImport(hide all): meshBounds null");
+    check(!s.beginRunPlate().has_value(),
+          "setMeshImport(hide all): runPlate's no-mesh guard early-returns");
+  }
+
+  // 6. expectedMeshName flow: a loaded design's meshImport + meshName re-apply when the SAME
+  //    STL name is re-imported (and the hint clears); a DIFFERENT name resets to defaults.
+  {
+    AppState seed;
+    seed.plate.meshName = std::string("foo.stl");
+    seed.plate.meshImport.loadFace = LoadFace::PosZ;
+    seed.plate.meshImport.hiddenBodies = {1};
+    const std::string json = seed.serializeDesign();
+
+    AppState fresh;
+    AppState::LoadResult lr = fresh.loadDesign(json);
+    check(lr.ok, "meshImportDerivation: seed design loads", lr.error);
+    check(fresh.plate.expectedMeshName == std::optional<std::string>("foo.stl"),
+          "meshImportDerivation: loadDesign surfaces the meshName hint");
+    check(fresh.plate.meshImport.loadFace == LoadFace::PosZ &&
+              fresh.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "meshImportDerivation: loadDesign carries the saved meshImport");
+
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    fresh.importPlateMesh(raw, "foo.stl");
+    check(!fresh.plate.expectedMeshName.has_value(),
+          "importPlateMesh: matching name clears the expectedMeshName hint");
+    check(fresh.plate.meshImport.loadFace == LoadFace::PosZ &&
+              fresh.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "importPlateMesh: matching expectedMeshName keeps the saved meshImport");
+
+    fresh.importPlateMesh(raw, "other.stl");
+    check(fresh.plate.meshImport.loadFace == LoadFace::NegZ && !fresh.plate.meshImport.center &&
+              fresh.plate.meshImport.hiddenBodies.empty(),
+          "importPlateMesh: a non-matching name resets meshImport to identity defaults");
+  }
+
+  // 7. setPlateMesh (non-import geometry, e.g. the procedural sample plate) clears the import
+  //    pipeline: rawImport/bodies null, meshImport back to identity defaults.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    check(s.plate.bodies.size() == 2, "precondition: import pipeline populated");
+
+    auto sample = std::make_shared<TriangleMesh>();
+    sample->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(sample, std::string("sample"));
+    check(s.plate.rawImport == nullptr, "setPlateMesh: clears rawImport");
+    check(s.plate.bodies.empty(), "setPlateMesh: clears bodies");
+    check(s.plate.meshImport.loadFace == LoadFace::NegZ && !s.plate.meshImport.center &&
+              s.plate.meshImport.hiddenBodies.empty(),
+          "setPlateMesh: resets meshImport to identity defaults");
+  }
+
+  // 8. Out-of-range hiddenBodies entries (no matching component on a 2-body mesh) are ignored
+  //    by the derivation (merged = both) but preserved verbatim in state.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {7};
+    s.setMeshImport(next);
+    check(s.plate.meshTriangles == 24, "setMeshImport(out-of-range hide): both bodies stay visible",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({7}),
+          "setMeshImport(out-of-range hide): the index is preserved verbatim in state");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -988,6 +1228,7 @@ void run() {
   loadDesignRejects();
   serializeNewDesignRoundTrips();
   v5SchemaRoundTrips();
+  meshImportDerivation();
 }
 
 }  // namespace

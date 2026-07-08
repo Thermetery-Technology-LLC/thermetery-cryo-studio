@@ -202,6 +202,38 @@ double meshUnitFactor(MeshUnit u) {
   return 1.0;
 }
 
+// MeshPanel.tsx "Load face" <select> option labels (pinned, E4/P1). Combo order matches the
+// LoadFace declaration order (-z, +z, -x, +x, -y, +y).
+const char* loadFaceComboLabel(cryo::app::LoadFace f) {
+  switch (f) {
+    case cryo::app::LoadFace::NegZ: return "-z — bottom, as authored";
+    case cryo::app::LoadFace::PosZ: return "+z — top";
+    case cryo::app::LoadFace::NegX: return "-x";
+    case cryo::app::LoadFace::PosX: return "+x";
+    case cryo::app::LoadFace::NegY: return "-y";
+    case cryo::app::LoadFace::PosY: return "+y";
+  }
+  return "-z — bottom, as authored";
+}
+
+bool isDefaultMeshImport(const cryo::app::MeshImportSettings& m) {
+  return m.loadFace == cryo::app::LoadFace::NegZ && !m.center && m.hiddenBodies.empty();
+}
+
+// "Saved import settings (face {face}{, centered}{, N hidden bodies}) will apply when you
+// re-import the STL." (pinned, E4/P1) — shown when a design's meshImport is non-default but
+// its STL hasn't been re-imported into this session yet (rawImport null).
+std::string meshImportHint(const cryo::app::MeshImportSettings& m) {
+  std::string s = "Saved import settings (face ";
+  s += cryo::app::toString(m.loadFace);
+  if (m.center) s += ", centered";
+  if (!m.hiddenBodies.empty()) {
+    s += ", " + std::to_string(m.hiddenBodies.size()) + " hidden bodies";
+  }
+  s += ") will apply when you re-import the STL.";
+  return s;
+}
+
 // ControlsPanel.tsx fmtCells.
 std::string fmtCells(double n) {
   if (n >= 1e6) return cryo::app::fmt(n / 1e6, 2) + " M";
@@ -250,7 +282,10 @@ void importStlFile(cryo::app::AppState& st, PlateLabUiState& ui, const std::stri
     if (mesh.positions.empty()) throw std::runtime_error("the file contains no triangles");
     const double factor = meshUnitFactor(ui.stlUnit);
     if (factor != 1.0) mesh = cryo::plate::scaleMesh(mesh, factor);
-    st.setPlateMesh(std::make_shared<const cryo::TriangleMesh>(std::move(mesh)), fileName);
+    // E4/P1: route through the import pipeline (rotate/split/hide/center) instead of the raw
+    // setPlateMesh — importPlateMesh keeps a matching saved meshImport (expectedMeshName /
+    // current meshName) and derives rawImport/bodies for the Geometry card's body list.
+    st.importPlateMesh(std::make_shared<const cryo::TriangleMesh>(std::move(mesh)), fileName);
   } catch (const std::exception& e) {
     ui.geoError = "Couldn't read \"" + fileName + "\" as STL — " + e.what();
   }
@@ -637,6 +672,94 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     useSamplePlate(st, ui);
   }
 
+  // E4/P1: load-face / center / body-visibility controls (MeshPanel.tsx additions). Disabled
+  // (but visible — feature discoverable) when there's nothing to transform yet: no import has
+  // landed in this session AND the saved settings are still identity defaults.
+  {
+    const bool geoDisabled = !st.plate.rawImport && isDefaultMeshImport(st.plate.meshImport);
+    if (geoDisabled) ImGui::BeginDisabled();
+
+    mutedText("Load face");
+    ImGui::PushID("load-face");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::BeginCombo("##c", loadFaceComboLabel(st.plate.meshImport.loadFace))) {
+      for (cryo::app::LoadFace f : {cryo::app::LoadFace::NegZ, cryo::app::LoadFace::PosZ,
+                                    cryo::app::LoadFace::NegX, cryo::app::LoadFace::PosX,
+                                    cryo::app::LoadFace::NegY, cryo::app::LoadFace::PosY}) {
+        if (ImGui::Selectable(loadFaceComboLabel(f), st.plate.meshImport.loadFace == f)) {
+          cryo::app::MeshImportSettings next = st.plate.meshImport;
+          next.loadFace = f;
+          st.setMeshImport(next);
+        }
+      }
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Which face of the part carries the heat load — the import is rotated so that face "
+          "becomes the base (z-min).");
+    }
+    ImGui::PopID();
+
+    bool center = st.plate.meshImport.center;
+    checkboxLine("center-on-origin", "Center on origin", center,
+                 "Translate so the visible bounding box is centered in x/y with its base at "
+                 "z = 0.");
+    if (center != st.plate.meshImport.center) {
+      cryo::app::MeshImportSettings next = st.plate.meshImport;
+      next.center = center;
+      st.setMeshImport(next);
+    }
+
+    if (st.plate.bodies.size() > 1) {
+      ImGui::Dummy(ImVec2(0.0f, 4.0f));
+      mutedText("Bodies");
+      if (ImGui::BeginTable("##bodies", 4, ImGuiTableFlags_SizingStretchProp)) {
+        for (std::size_t i = 0; i < st.plate.bodies.size(); i++) {
+          const cryo::TriangleMesh& body = st.plate.bodies[i];
+          const std::vector<int>& hidden = st.plate.meshImport.hiddenBodies;
+          const bool isHidden =
+              std::find(hidden.begin(), hidden.end(), static_cast<int>(i)) != hidden.end();
+
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          ImGui::PushID(static_cast<int>(i));
+          bool visible = !isHidden;
+          if (ImGui::Checkbox("##vis", &visible)) {
+            cryo::app::MeshImportSettings next = st.plate.meshImport;
+            std::vector<int>& hb = next.hiddenBodies;
+            if (visible) {
+              hb.erase(std::remove(hb.begin(), hb.end(), static_cast<int>(i)), hb.end());
+            } else if (std::find(hb.begin(), hb.end(), static_cast<int>(i)) == hb.end()) {
+              hb.push_back(static_cast<int>(i));
+            }
+            st.setMeshImport(next);
+          }
+          ImGui::PopID();
+
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(("Body " + std::to_string(i + 1)).c_str());
+
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(
+              cryo::app::fmt(static_cast<double>(body.positions.size() / 9), 0).c_str());
+
+          ImGui::TableNextColumn();
+          const cryo::plate::MeshBounds bb = cryo::plate::meshBounds(body);
+          const double dx = bb.max[0] - bb.min[0];
+          const double dy = bb.max[1] - bb.min[1];
+          const double dz = bb.max[2] - bb.min[2];
+          ImGui::TextUnformatted((cryo::app::fmtMm(dx) + " × " + cryo::app::fmtMm(dy) + " × " +
+                                  cryo::app::fmtMm(dz))
+                                     .c_str());
+        }
+        ImGui::EndTable();
+      }
+    }
+
+    if (geoDisabled) ImGui::EndDisabled();
+  }
+
   if (ui.geoError.has_value()) errorText(*ui.geoError);
 
   if (st.plate.meshName.has_value() && st.plate.meshBounds.has_value()) {
@@ -658,6 +781,12 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   if (st.plate.expectedMeshName.has_value()) {
     hintText("Design was saved with mesh: “" + *st.plate.expectedMeshName +
              "” — re-import it to match the saved setup.");
+  }
+
+  // E4/P1: a design loaded non-default meshImport settings but its STL hasn't landed in this
+  // session yet (rawImport null) — the settings are stashed and will apply on re-import.
+  if (!st.plate.rawImport && !isDefaultMeshImport(st.plate.meshImport)) {
+    hintText(meshImportHint(st.plate.meshImport));
   }
 
   ImGui::Dummy(ImVec2(0.0f, 6.0f));
