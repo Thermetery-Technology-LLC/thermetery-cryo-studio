@@ -1,0 +1,158 @@
+// ============================================================================================
+// flooded.hpp — E4/P2 flooded pool-boiling evaporator closure (wettedMode floodedPool).
+//
+// 1:1 transliteration of src/engine/plate/flooded/{robin,index,warnings}.ts. Private header
+// (faces.hpp idiom): simulate.cpp and the plate tests reach it through the src/ include path.
+//
+// robin.ts half — PURE Robin-face builder: no property lookups, no solver calls — takes the
+// wetted face list, a liquid level, and a per-face h vector, and emits the Robin set for one
+// conduction solve. Every rule below is deliberate (module-golden pinned):
+//  - zLevel spans the SOLID z-extent of the grid (kminSolid..kmaxSolid), not the full domain:
+//    zLevel = kminSolid·dx + floodLevel·((kmaxSolid+1)·dx − kminSolid·dx), all in grid-index z
+//    (origin-relative, like cell centers).
+//  - PINNED classification: the face owns cell c; k = floor(c/(nx·ny)); zc = (k + 0.5)·dx;
+//    the face is SUBMERGED iff zc <= zLevel (tie → liquid).
+//  - Submerged face i → { cell, h: hFace[i], Tf: Tsat }, EXCEPT hFace[i] == 0 which emits NO
+//    entry: a zero-h Robin face is a no-op in the FDM assembly, and skipping it keeps the set
+//    minimal and pins the subcooled-face rule (wall at/below Tsat ⇒ no boiling ⇒ adiabatic).
+//  - Above-level face → { cell, h: floodVaporH, Tf: Tsat } ONLY when floodVaporH > 0; at
+//    floodVaporH = 0 the vapor space is adiabatic and the face gets no entry.
+//
+// index.ts half — the outer problem mirrors channels/couple simplified: there is no hydraulics
+// (the pool is one saturated reservoir at fixed pressure), so the fixed point is on the
+// wall-temperature field at the SUBMERGED wetted faces only, with the EXACT Cooper closure
+// evaluated at the LAGGED wall field (lagged wall-flux Picard, ω = 0.4; see flooded.cpp).
+//
+// warnings.ts half — SimWarning factories. Message strings are PINNED byte-copies of the web
+// (parity compares warning sets verbatim): toFixed/toExponential formatting mirrors JS.
+//
+// Units: strict SI (m, K, W/(m²·K), Pa).
+// ============================================================================================
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cryo/conduction.hpp"      // ConductionSolution, RobinFace, NeumannSource, ConductionBackend
+#include "cryo/plate/voxelize.hpp"  // VoxelGrid
+#include "cryo/types.hpp"           // PlateSimInput, SatTable, SimWarning
+#include "faces.hpp"                // cryo::conduction::BoundaryFaces
+
+namespace cryo::plate {
+
+// --------------------------------------------------------------------------------------------
+// robin.ts — flooded Robin-face builder
+// --------------------------------------------------------------------------------------------
+
+struct FloodedRobinArgs {
+  int64_t nx{0};
+  int64_t ny{0};
+  /// Voxel edge length, m.
+  double dx{0};
+  /// Wetted faces: owning solid cell linear index per face (a cell may repeat).
+  const std::vector<int64_t>* wetted{nullptr};
+  /// Lowest solid k-layer index (inclusive).
+  int64_t kminSolid{0};
+  /// Highest solid k-layer index (inclusive).
+  int64_t kmaxSolid{0};
+  /// Liquid level as a fraction of the solid z-extent — ALREADY clamped into [0, 1].
+  double floodLevel{0};
+  /// Vapor-space Robin h applied at Tsat above the level, W/(m²·K); 0 = adiabatic.
+  double floodVaporH{0};
+  /// Pool saturation temperature (dew at pool pressure), K.
+  double Tsat{0};
+  /// Per-face h for SUBMERGED faces, W/(m²·K), parallel to `wetted`.
+  const std::vector<double>* hFace{nullptr};
+};
+
+/// Liquid-level height in grid-index z (origin-relative), spanning the SOLID z-extent:
+/// floodLevel 0 → bottom of the lowest solid layer, 1 → top of the highest solid layer.
+double floodedZLevel(int64_t kminSolid, int64_t kmaxSolid, double dx, double floodLevel);
+
+/// PINNED classification (see module header): per face i owning cell c, submerged (1) iff the
+/// cell-center z, zc = (k + 0.5)·dx with k = floor(c/(nx·ny)), satisfies zc <= zLevel
+/// (tie → liquid); else 0.
+std::vector<uint8_t> classifySubmerged(int64_t nx, int64_t ny, double dx,
+                                       const std::vector<int64_t>& wetted, double zLevel);
+
+/// Build the flooded-pool Robin set for one conduction solve (rules in the module header).
+std::vector<cryo::conduction::RobinFace> buildFloodedRobin(const FloodedRobinArgs& args);
+
+// --------------------------------------------------------------------------------------------
+// index.ts — runFloodedPool
+// --------------------------------------------------------------------------------------------
+
+/// Outer-evaluation cap (bootstrap counts as evaluation 1). Mirrors FLOODED_MAX_OUTER.
+inline constexpr int FLOODED_MAX_OUTER = 12;
+
+struct FloodedArgs {
+  /// PlateSimInput with `flooded` present (caller-checked).
+  cryo::PlateSimInput input;
+  VoxelGrid grid;
+  /// Void classification from classifyVoids(grid) (mode passthrough).
+  std::vector<uint8_t> cls;
+  /// Boundary faces from collectBoundaryFaces(grid, cls, floodedPool → AllExceptBase).
+  cryo::conduction::BoundaryFaces faces;
+  cryo::SatTable table;
+  /// Neumann loads built by the caller exactly as in the E0 path.
+  std::vector<cryo::conduction::NeumannSource> neumann;
+  /// Total applied load power, W (bootstrap flux guess).
+  double appliedPower{0};
+  /// Conduction parallel-for width (D-N5); 0 ⇒ the backend's default width. The flooded
+  /// result is byte-identical regardless of this value.
+  int threadCount{0};
+  /// Conduction engine; null ⇒ a fresh CPU-f64 backend.
+  cryo::conduction::ConductionBackend* backend{nullptr};
+  /// Progress callback (no effect on solver math).
+  std::function<void(std::optional<double>, const std::string&)> onProgress;
+};
+
+struct FloodedOutcome {
+  bool ok{false};
+  /// Final conduction solution (tol 1e-6, accepted robin set). Valid iff ok.
+  cryo::conduction::ConductionSolution sol;
+  /// Robin faces of the accepted iterate (for energy balance). Valid iff ok.
+  std::vector<cryo::conduction::RobinFace> robin;
+  /// Pool saturation temperature (fluid reference for Rjc), K. Valid iff ok.
+  double Tsat{0};
+  std::vector<cryo::SimWarning> warnings;
+  /// Set iff !ok — there is no solution to post-process (the caller returns an error result;
+  /// floodedPool NEVER falls back to another wetted mode).
+  std::string error;
+};
+
+/// Run the flooded pool-boiling closure. The caller (simulate.cpp) voxelizes, classifies
+/// voids, collects faces, and builds the Neumann loads exactly as E0 does; this module owns
+/// the Robin sets and the outer loop. The returned { sol, robin, Tsat } slot into the caller's
+/// finalizeResult with Tsat as the fluid reference for Rjc — hCoolant/Tcoolant are unused in
+/// this mode.
+FloodedOutcome runFloodedPool(const FloodedArgs& args);
+
+// --------------------------------------------------------------------------------------------
+// warnings.ts — SimWarning factories (message strings PINNED, byte-copied from the web)
+// --------------------------------------------------------------------------------------------
+
+/// The requested flood level fell outside [0, 1] and was clamped.
+cryo::SimWarning floodLevelClamped(double raw, double clamped);
+/// Zero submerged faces AND adiabatic vapor space: nothing to solve (system singular).
+cryo::SimWarning floodedNoWetted();
+/// Zero submerged faces but floodVaporH > 0: single vapor-space convection solve.
+cryo::SimWarning floodedNoSubmerged();
+/// Outer CHT loop hit its cap; best-iterate fallback reported.
+cryo::SimWarning floodedOuterNotConverged(double qResidual, int iterations);
+/// The floodedPool saturation table could not be built (prep returned null).
+cryo::SimWarning floodedTableMissing();
+/// PlateSimInput.flooded is absent: the store could not resolve a pool source.
+cryo::SimWarning floodedSourceMissing();
+/// Peak submerged-face pool flux vs Zuber (1959) flat-plate CHF: 'warning' at ratio >= 0.7,
+/// 'critical' at ratio >= 1.0 (severity picked from the ratio). Threshold check, not a
+/// dryout prediction — the message says so.
+cryo::SimWarning floodedChfMargin(double ratio);
+/// Pool state outside the Cooper (1984) fitted envelope (pr in [0.001, 0.9], M in [2, 200]
+/// g/mol) — the pool-boiling h is extrapolated. Emitted once per solve.
+cryo::SimWarning cooperRange();
+
+}  // namespace cryo::plate

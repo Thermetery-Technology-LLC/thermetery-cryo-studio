@@ -632,10 +632,32 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
   in.hCoolant = plate.hCoolant;
   in.Tcoolant = effectiveTcoolant();
   in.wettedMode = plate.wettedMode;
-  in.floodLevel = plate.floodLevel;  // consumed by floodedPool only (guarded until E4/P2)
+  in.floodLevel = plate.floodLevel;  // consumed by floodedPool only
   in.floodVaporH = plate.floodVaporH;  // floodedPool only; 0 = adiabatic vapor space
   in.load = plate.load;
   if (auto ch = effectiveChannelSpec(); ch.has_value()) in.channels = std::move(ch);
+  // E4/P2: pool source assembly — mirror of the web effectiveFloodedSpec (pinned rules). Only
+  // the floodedPool wetted mode carries a pool spec; it reuses the channels source keys but
+  // does NOT depend on channels.enabled or the port regions (no hydraulics in a pool):
+  //  - manual: refrigerant = refrigerantManual ?? first compressor's refrigerant (the same
+  //    fallback effectiveChannelSpec uses) + inletPressureManual; require a non-empty
+  //    refrigerant AND pressure > 0, else leave nullopt.
+  //  - fromCycle: cycleResult loops[0] refrigerant + Pe; nullopt when absent/not ok.
+  // Unresolvable ⇒ in.flooded stays nullopt and the engine emits its own critical
+  // FLOODED_SOURCE_MISSING (floodedPool never falls back to another mode).
+  if (plate.wettedMode == WettedMode::FloodedPool) {
+    const PlateChannelsUI& ui = plate.channels;
+    if (ui.source == ChannelsSource::Manual) {
+      std::optional<std::string> refrigerant = ui.refrigerantManual;
+      if (!refrigerant.has_value()) refrigerant = firstCompressorRefrigerant(nodes);
+      if (refrigerant.has_value() && !refrigerant->empty() && ui.inletPressureManual > 0) {
+        in.flooded = FloodedPoolSpec{*refrigerant, ui.inletPressureManual};
+      }
+    } else if (cycleResult && cycleResult->ok && !cycleResult->loops.empty()) {
+      const LoopResult& loop = cycleResult->loops[0];
+      in.flooded = FloodedPoolSpec{loop.refrigerant, loop.Pe};
+    }
+  }
   return in;
 }
 

@@ -71,6 +71,48 @@ ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSi
     return out;
   }
 }
+
+namespace {
+// 1:1 port of channelsPrep.ts prepareFloodedRun (E4/P2): builds the saturation table for
+// `input.flooded` over the same relative pressure range (and 128-knot grid) the channels prep
+// uses, centered on the pool pressure. NEVER throws.
+//  - Not a floodedPool input (or `flooded` absent) ⇒ verbatim pass-through, no table, no
+//    warnings. (A missing `flooded` on a floodedPool input is the engine's
+//    FLOODED_SOURCE_MISSING case — diagnosed in simulatePlate, not here.)
+//  - Table build failure ⇒ table nullopt + the builder's own warnings (same shape as
+//    prepareChannelsRun); the engine dispatch turns a null table into a critical
+//    FLOODED_TABLE_MISSING.
+//  - Never mutates or copies the input (nothing to resolve — the pool spec is already in SI).
+// File-local (the doAuto worker path is its only native caller); the web exports it from
+// channelsPrep.ts for the engine.worker dispatch this mirrors.
+ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input) {
+  ChannelsPrepResult out;
+  if (input.wettedMode != cryo::WettedMode::FloodedPool || !input.flooded.has_value()) {
+    out.input = input;  // TS: verbatim pass-through
+    return out;
+  }
+  const cryo::FloodedPoolSpec& flooded = *input.flooded;
+  try {
+    const double pLo = kRangeLoFactor * flooded.pressure;
+    const double pHi = kRangeHiFactor * flooded.pressure;
+    std::vector<cryo::SimWarning> warnings;
+    // buildSatTable returns an EMPTY table (P empty) + a critical warning on a property
+    // failure, mirroring the TS `{ table: null }`. table.P.empty() ≡ TS `!table`.
+    cryo::SatTable table =
+        cryo::buildSatTable(props, flooded.refrigerant, pLo, pHi, kSatTableKnots, warnings);
+    out.input = input;
+    if (!table.P.empty()) out.table = std::move(table);
+    out.warnings = std::move(warnings);
+    return out;
+  } catch (const std::exception& err) {  // TS catch: critical CHANNEL_TABLE_MISSING
+    out.input = input;
+    out.warnings.push_back({kChannelTableMissing, cryo::WarningSeverity::Critical,
+                            std::string("prepareFloodedRun('") + flooded.refrigerant +
+                                "'): " + err.what()});
+    return out;
+  }
+}
+}  // namespace
 #endif  // CRYO_HAVE_COOLPROP
 
 namespace {
@@ -374,29 +416,49 @@ void SolverThread::run() {
         note_ = msg;
       };
 
+      // A prep (and thus props) is needed when channels are present OR a flooded pool spec
+      // must resolve a saturation table (E4/P2). floodedPool WITHOUT a flooded spec skips the
+      // prep — simulatePlate's own FLOODED_SOURCE_MISSING guard owns that case (mirrors the
+      // web prepareFloodedRun pass-through).
+      const bool needsPrep =
+          autoJob.channels.has_value() ||
+          (autoJob.wettedMode == cryo::WettedMode::FloodedPool && autoJob.flooded.has_value());
       std::shared_ptr<const cryo::PlateSimResult> result;
-      if (autoJob.channels.has_value()) {
+      if (needsPrep) {
 #ifdef CRYO_HAVE_COOLPROP
         cryo::PropsAPI* p = props();
         if (p != nullptr) {
-          // Worker owns props: build the sat table + resolve inlet quality here, then solve; prep
-          // warnings are appended AFTER the solve's own (result.warnings.push(...prep.warnings)).
-          ChannelsPrepResult prep = prepareChannelsRun(*p, autoJob);
+          // Worker owns props: build the sat table (+ resolve inlet quality for channels)
+          // here, then solve; prep warnings are appended AFTER the solve's own
+          // (result.warnings.push(...prep.warnings)). Channels-first dispatch mirrors the web
+          // engine.worker runPlate: `input.channels ? prepareChannelsRun : prepareFloodedRun`.
+          ChannelsPrepResult prep = autoJob.channels.has_value()
+                                        ? prepareChannelsRun(*p, autoJob)
+                                        : prepareFloodedRun(*p, autoJob);
           cryo::PlateSimResult res =
               cryo::plate::simulatePlate(prep.input, prep.table, nullptr, onProgress);
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
           result = std::make_shared<cryo::PlateSimResult>(std::move(res));
         } else {
           result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
-              "plate channels engine unavailable — the CoolProp backend failed to initialize."));
+              autoJob.channels.has_value()
+                  ? "plate channels engine unavailable — the CoolProp backend failed to "
+                    "initialize."
+                  : "plate flooded-pool engine unavailable — the CoolProp backend failed to "
+                    "initialize."));
         }
 #else
         result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
-            "plate channels (E1) unavailable — this shell was built without CoolProp. Rebuild "
-            "with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 solve."));
+            autoJob.channels.has_value()
+                ? "plate channels (E1) unavailable — this shell was built without CoolProp. "
+                  "Rebuild with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels "
+                  "for an E0 solve."
+                : "plate flooded pool (E4) unavailable — this shell was built without CoolProp. "
+                  "Rebuild with CRYO_BUILD_COOLPROP=ON to build the pool saturation table, or "
+                  "switch the wetted mode."));
 #endif
       } else {
-        // No channels ⇒ a plain E0 solve; no props needed (works either build).
+        // No prep needed ⇒ a plain solve; no props needed (works either build).
         cryo::PlateSimResult res =
             cryo::plate::simulatePlate(autoJob, std::nullopt, nullptr, onProgress);
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));

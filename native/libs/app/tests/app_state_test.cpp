@@ -1370,6 +1370,121 @@ void meshImportDerivation() {
   }
 }
 
+// ---- beginRunPlate flooded assembly (E4/P2) --------------------------------------------------
+// Pins the effectiveFloodedSpec mirror inside beginRunPlate: only wettedMode floodedPool
+// carries a pool spec; manual source reuses the channels keys (refrigerantManual with the
+// compressor fallback + inletPressureManual, requiring non-empty refrigerant && pressure > 0);
+// fromCycle reads cycleResult loops[0] refrigerant + Pe. Unresolvable ⇒ flooded stays nullopt
+// (the engine emits FLOODED_SOURCE_MISSING — floodedPool never falls back).
+void beginRunPlateFloodedAssembly() {
+  const auto withMesh = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+  };
+
+  // manual source with an explicit refrigerant + positive pressure → flooded set.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    auto in = s.beginRunPlate();
+    check(in.has_value(), "flooded manual: beginRunPlate returns an input");
+    check(in && in->flooded.has_value(), "flooded manual: flooded spec assembled");
+    if (in && in->flooded) {
+      check(in->flooded->refrigerant == "R290", "flooded manual: refrigerantManual used");
+      check(in->flooded->pressure == 3e5, "flooded manual: inletPressureManual used");
+    }
+    // channels.enabled is false and the ports are unset — the pool spec must not care.
+    check(in && !in->channels.has_value(),
+          "flooded manual: no channels spec rides along (disabled)");
+  }
+  // Other wetted modes never carry a pool spec, whatever the channels keys say.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::AllExceptBase;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded: non-floodedPool mode ⇒ no pool spec");
+  }
+  // manual WITHOUT refrigerantManual falls back to the first compressor's refrigerant.
+  {
+    AppState s;
+    withMesh(s);
+    PartNode c{"compressor-1", Vec2{0, 0},
+               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1}};
+    s.setGraph({c}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::nullopt;
+    s.plate.channels.inletPressureManual = 2e5;
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "flooded manual: compressor-refrigerant fallback");
+    if (in && in->flooded) {
+      check(in->flooded->refrigerant == "R507A",
+            "flooded manual: fallback picks the first compressor");
+      check(in->flooded->pressure == 2e5, "flooded manual: fallback keeps the manual pressure");
+    }
+  }
+  // manual with no refrigerant available at all → flooded stays nullopt.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::nullopt;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(),
+          "flooded manual: no compressor + no manual refrigerant ⇒ nullopt");
+  }
+  // manual with a non-positive pressure → flooded stays nullopt.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 0;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded manual: pressure 0 ⇒ nullopt");
+  }
+  // fromCycle with a solved cycle → loops[0] refrigerant + Pe.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R290";
+    loop.Pe = 2.8e5;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "flooded fromCycle: spec assembled");
+    if (in && in->flooded) {
+      check(in->flooded->refrigerant == "R290", "flooded fromCycle: loop refrigerant");
+      check(in->flooded->pressure == 2.8e5, "flooded fromCycle: loop Pe as the pool pressure");
+    }
+  }
+  // fromCycle without a solved cycle → flooded stays nullopt.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded fromCycle: no solved cycle ⇒ nullopt");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -1383,6 +1498,7 @@ void run() {
   effectiveChannelSpecBranches();
   runCyclePhases();
   runPlatePhases();
+  beginRunPlateFloodedAssembly();
   loadDesignFixtures(designsDir);
   ambientPlausibility();
   loadDesignRejects();

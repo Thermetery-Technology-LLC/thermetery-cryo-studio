@@ -41,8 +41,11 @@ struct DesignLowerResult {
   std::string error;    ///< human-readable reason, set iff !ok.
   PlateSimInput input;  ///< valid iff ok.
   /// True iff channels were enabled AND resolvable (manual source with a refrigerant and
-  /// positive mdot/pressure). When true the caller MUST build a SatTable before simulating:
-  /// input.channels->inletEnthalpy is still 0 and is resolved from inletQuality via the table.
+  /// positive mdot/pressure), OR the wetted mode is floodedPool with a resolvable manual pool
+  /// source (E4/P2 — input.flooded set). When true the caller MUST build a SatTable before
+  /// simulating: for channels, input.channels->inletEnthalpy is still 0 and is resolved from
+  /// inletQuality via the table; for floodedPool the table spans the pool pressure (channels
+  /// take precedence when both are present, mirroring the web worker's channels-first prep).
   bool needsSatTable{false};
 };
 

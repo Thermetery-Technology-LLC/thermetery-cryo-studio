@@ -13,6 +13,7 @@
 #include "cryo/plate/channels/couple.hpp"  // runCoupledChannels
 #include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
 #include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, collectBoundaryFaces, findLoadedCells}
+#include "flooded.hpp"  // runFloodedPool, floodedSourceMissing, floodedTableMissing (E4/P2)
 
 namespace cryo::plate {
 
@@ -53,12 +54,17 @@ cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWarning> w
 }
 
 // Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
+// TfluidRef: fluid reference temperature for Rjc, K. Defaults to input.Tcoolant (E0/E1); the
+// floodedPool branch passes the pool Tsat instead — hCoolant/Tcoolant are unused (and
+// unvalidated) in that mode (mirrors the web finalizeResult TfluidRef rule).
 cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const VoxelGrid& grid,
                                     const cc::ConductionSolution& sol,
                                     const std::vector<cc::RobinFace>& robin,
                                     const std::map<int64_t, double>& loadedCellPower,
                                     double appliedPower, double droppedPower, double wettedArea,
-                                    double faceArea, std::vector<SimWarning>& warnings) {
+                                    double faceArea, std::vector<SimWarning>& warnings,
+                                    std::optional<double> TfluidRefOpt = std::nullopt) {
+  const double TfluidRef = TfluidRefOpt.value_or(input.Tcoolant);
   const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
                             static_cast<std::size_t>(grid.nz);
   std::vector<float> T(total);
@@ -97,7 +103,7 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
     }
   }
   const double TbaseAvg = baseN > 0 ? baseSum / static_cast<double>(baseN) : qnan();
-  const double Rjc = appliedPower > 0 ? (TbaseAvg - input.Tcoolant) / appliedPower : qnan();
+  const double Rjc = appliedPower > 0 ? (TbaseAvg - TfluidRef) / appliedPower : qnan();
 
   double Qout = 0;
   for (const cc::RobinFace& f : robin) {
@@ -145,17 +151,12 @@ cryo::PlateSimResult simulatePlate(
     warnings.push_back(W("EMPTY_MESH", WarningSeverity::Critical, "The mesh has no triangles."));
     return emptyResult("Empty mesh", std::move(warnings));
   }
-  if (!(input.hCoolant > 0) || !std::isfinite(input.Tcoolant)) {
+  // hCoolant/Tcoolant are unused in floodedPool (the pool state comes from input.flooded);
+  // validate them only for the modes that consume them (mirrors plate/index.ts, E4/P2).
+  if (input.wettedMode != cryo::WettedMode::FloodedPool &&
+      (!(input.hCoolant > 0) || !std::isfinite(input.Tcoolant))) {
     warnings.push_back(W("BAD_COOLANT_BC", WarningSeverity::Critical, "Invalid coolant BC."));
     return emptyResult("Invalid coolant boundary condition", std::move(warnings));
-  }
-  if (input.wettedMode == cryo::WettedMode::FloodedPool) {
-    // Design v5 accepts and round-trips floodedPool since E4/P1; the pool-boiling solver branch
-    // lands in E4/P2. Reject explicitly — never fall back to another mode silently. Message
-    // byte-shared with the web runPlateSim guard (plate/index.ts).
-    warnings.push_back(W("FLOODED_POOL_UNAVAILABLE", WarningSeverity::Critical,
-                         "floodedPool wetted mode is not solvable yet (E4/P2)"));
-    return emptyResult("floodedPool wetted mode is not solvable yet (E4/P2)", std::move(warnings));
   }
 
   // --- voxelize ------------------------------------------------------------------------------
@@ -175,9 +176,24 @@ cryo::PlateSimResult simulatePlate(
   progress(15, "classifying voids");
   const std::vector<uint8_t> cls = cc::classifyVoids(gv);
   progress(22, "detecting wetted surfaces");
-  const cc::WettedMode mode = input.wettedMode == cryo::WettedMode::InternalChannels
-                                  ? cc::WettedMode::InternalChannels
-                                  : cc::WettedMode::AllExceptBase;
+  // PINNED DECISION (E4/P2): cc::WettedMode STAYS 2-value — FloodedPool maps to
+  // cc::AllExceptBase because the WETTED SET is identical (every exterior face except the
+  // base; the web collectBoundaryFaces lands 'floodedPool' in the allExceptBase branch). The
+  // liquid-level cutoff is plate policy applied at the Robin build in flooded.cpp, NOT a
+  // conduction concern. Exhaustive switch, not a ternary: a silently mis-mapped new enum
+  // value must fail to compile here.
+  cc::WettedMode mode = cc::WettedMode::AllExceptBase;
+  switch (input.wettedMode) {
+    case cryo::WettedMode::InternalChannels:
+      mode = cc::WettedMode::InternalChannels;
+      break;
+    case cryo::WettedMode::AllExceptBase:
+      mode = cc::WettedMode::AllExceptBase;
+      break;
+    case cryo::WettedMode::FloodedPool:
+      mode = cc::WettedMode::AllExceptBase;
+      break;
+  }
   const cc::BoundaryFaces faces = cc::collectBoundaryFaces(gv, cls, mode);
   const double faceArea = grid.dx * grid.dx;
   const double wettedArea = static_cast<double>(faces.wetted.size()) * faceArea;
@@ -186,17 +202,35 @@ cryo::PlateSimResult simulatePlate(
     return gridResult(grid, std::move(warnings), "Plate is not wetted");
   }
 
-  // --- E0 uniform-h Robin set (+ ambient) ----------------------------------------------------
+  // E4/P2 floodedPool guards — checked at the Robin-build site so the mode NEVER falls back
+  // to another wetted mode (and never builds the uniform-h Robin set below, which reads the
+  // unused hCoolant/Tcoolant). Messages byte-copied from the web (flooded/warnings.ts).
+  if (input.wettedMode == cryo::WettedMode::FloodedPool && !input.flooded.has_value()) {
+    const SimWarning w = floodedSourceMissing();
+    warnings.push_back(w);
+    return gridResult(grid, std::move(warnings), w.message);
+  }
+  if (input.wettedMode == cryo::WettedMode::FloodedPool && !table.has_value()) {
+    const SimWarning w = floodedTableMissing();
+    warnings.push_back(w);
+    return gridResult(grid, std::move(warnings), w.message);
+  }
+
+  // --- E0 uniform-h Robin set (+ ambient) — skipped for floodedPool (flooded.cpp owns its
+  //     Robin sets; the ambient BC is not part of that mode, mirroring plate/index.ts) -------
   std::vector<cc::RobinFace> robin;
-  robin.reserve(faces.wetted.size());
-  for (int64_t cell : faces.wetted) robin.push_back({cell, input.hCoolant, input.Tcoolant});
-  const bool hasAmbient = input.hAmbient.has_value() || input.Tambient.has_value();
-  const bool ambientValid = input.hAmbient.has_value() && input.Tambient.has_value() &&
-                            *input.hAmbient > 0 && std::isfinite(*input.Tambient);
-  if (hasAmbient && !ambientValid)
-    warnings.push_back(W("AMBIENT_BC_INCOMPLETE", WarningSeverity::Info, "Ambient BC ignored."));
-  if (ambientValid)
-    for (int64_t cell : faces.exteriorUnwetted) robin.push_back({cell, *input.hAmbient, *input.Tambient});
+  if (input.wettedMode != cryo::WettedMode::FloodedPool) {
+    robin.reserve(faces.wetted.size());
+    for (int64_t cell : faces.wetted) robin.push_back({cell, input.hCoolant, input.Tcoolant});
+    const bool hasAmbient = input.hAmbient.has_value() || input.Tambient.has_value();
+    const bool ambientValid = input.hAmbient.has_value() && input.Tambient.has_value() &&
+                              *input.hAmbient > 0 && std::isfinite(*input.Tambient);
+    if (hasAmbient && !ambientValid)
+      warnings.push_back(W("AMBIENT_BC_INCOMPLETE", WarningSeverity::Info, "Ambient BC ignored."));
+    if (ambientValid)
+      for (int64_t cell : faces.exteriorUnwetted)
+        robin.push_back({cell, *input.hAmbient, *input.Tambient});
+  }
 
   // --- heat loads ----------------------------------------------------------------------------
   progress(26, "applying heat loads");
@@ -225,12 +259,49 @@ cryo::PlateSimResult simulatePlate(
   if (appliedPower <= 0)
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));
 
-  // Conduction engine: caller-supplied, else a fresh CPU-f64 backend (shared for E0 + E1).
+  // Conduction engine: caller-supplied, else a fresh CPU-f64 backend (shared for E0/E1/E4).
   std::unique_ptr<cc::ConductionBackend> owned;
   cc::ConductionBackend* be = backend;
   if (be == nullptr) {
     owned = cc::makeConductionBackend(cc::BackendPreference::Cpu);
     be = owned.get();
+  }
+
+  // --- E4/P2 flooded-pool branch ---------------------------------------------------------------
+  // The pool closure owns the Robin sets and the outer Picard loop; loads were built above
+  // exactly as for E0. Guards (missing flooded spec / table) were handled at the Robin-build
+  // site — this mode never falls back to E0.
+  if (input.wettedMode == cryo::WettedMode::FloodedPool && input.flooded.has_value() &&
+      table.has_value()) {
+    FloodedArgs fargs;
+    fargs.input = input;
+    fargs.grid = grid;
+    fargs.cls = cls;
+    fargs.faces = faces;
+    fargs.table = *table;
+    fargs.neumann = neumann;
+    fargs.appliedPower = appliedPower;
+    fargs.backend = be;
+    if (onProgress) fargs.onProgress = onProgress;
+    const FloodedOutcome outcome = runFloodedPool(fargs);
+    for (const auto& w : outcome.warnings) warnings.push_back(w);
+    if (!outcome.ok) return gridResult(grid, std::move(warnings), outcome.error);
+    if (outcome.sol.excludedSolidCells > 0) {
+      warnings.push_back(
+          W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
+      appliedPower -= outcome.sol.excludedPower;
+      droppedPower += outcome.sol.excludedPower;
+    }
+    if (!outcome.sol.ok)
+      warnings.push_back(W("NO_CONVERGENCE", WarningSeverity::Critical,
+                           outcome.sol.error.empty() ? "Conduction solve did not converge."
+                                                     : outcome.sol.error));
+    progress(99, "post-processing");
+    cryo::PlateSimResult result =
+        finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, appliedPower,
+                       droppedPower, wettedArea, faceArea, warnings, outcome.Tsat);
+    progress(100, "done");
+    return result;
   }
 
   // --- E1 coupled-channels branch ------------------------------------------------------------

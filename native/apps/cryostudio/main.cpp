@@ -492,16 +492,26 @@ cryo::PlateSimInput sampleInput() {
 }
 
 #ifdef CRYO_HAVE_COOLPROP
-// Build the E1 saturation table for input.channels (worker channelsPrep.ts port): a 128-knot table
-// over [0.4·P, 1.6·P] around the inlet pressure; when the spec carries an inlet quality, resolve
-// inletEnthalpy = hF + x·hfg from the table at the inlet pressure. Throws on a bad fluid (caught by
-// the caller). The CoolProp backend is created once (thread-confined to whoever calls this).
+// Build the saturation table a needsSatTable design demands (worker channelsPrep.ts port): a
+// 128-knot table over [0.4·P, 1.6·P]. Channels take precedence (mirrors the web worker's
+// channels-first prep dispatch): around the channel inlet pressure and, when the spec carries
+// an inlet quality, resolve inletEnthalpy = hF + x·hfg from the table at the inlet pressure.
+// Otherwise the flooded pool (E4/P2) is the reason: build from the pool spec's
+// refrigerant/pressure (prepareFloodedRun's range — nothing to resolve, the spec is already
+// SI). Throws on a bad fluid (caught by the caller). The CoolProp backend is created once
+// (thread-confined to whoever calls this).
 cryo::SatTable buildE1Table(cryo::PlateSimInput& input) {
   static std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::vector<cryo::SimWarning> warnings;
+  if (!input.channels.has_value() && input.flooded.has_value()) {
+    const cryo::FloodedPoolSpec& fl = *input.flooded;
+    const double pLo = 0.4 * fl.pressure;
+    const double pHi = 1.6 * fl.pressure;
+    return cryo::buildSatTable(*props, fl.refrigerant, pLo, pHi, 128, warnings);
+  }
   cryo::ChannelFlowSpec& ch = *input.channels;
   const double pLo = 0.4 * ch.inletPressure;
   const double pHi = 1.6 * ch.inletPressure;
-  std::vector<cryo::SimWarning> warnings;
   cryo::SatTable table = cryo::buildSatTable(*props, ch.refrigerant, pLo, pHi, 128, warnings);
   if (ch.inletQuality.has_value()) {
     cryo::plate::SatInterp interp = cryo::plate::makeSatInterp(table);
@@ -574,12 +584,17 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
     try {
       tableOut = buildE1Table(low.input);
     } catch (const std::exception& e) {
-      err = std::string("E1 saturation-table build failed: ") + e.what();
+      err = std::string("saturation-table build failed: ") + e.what();
       return std::nullopt;
     }
 #else
-    err = "design enables channels (E1); this shell was built without CoolProp. Rebuild with "
-          "CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 solve.";
+    err = low.input.channels.has_value()
+              ? "design enables channels (E1); this shell was built without CoolProp. Rebuild "
+                "with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 "
+                "solve."
+              : "design uses the floodedPool wetted mode (E4); this shell was built without "
+                "CoolProp. Rebuild with CRYO_BUILD_COOLPROP=ON to build the pool saturation "
+                "table, or switch the wetted mode.";
     return std::nullopt;
 #endif
   }
