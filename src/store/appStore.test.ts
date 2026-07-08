@@ -736,6 +736,60 @@ describe('design v5: floodLevel + meshImport round-trip (E4/P1)', () => {
   });
 });
 
+describe('design v5 amendment: floodVaporH (E4/P2)', () => {
+  it('serializes iff > 0, in the pinned key position (after floodLevel, before voxelSize)', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({ floodVaporH: 0 });
+    let parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      plate: Record<string, unknown>;
+    };
+    // canonical form of 0 is ABSENT — pre-P2 v5 fixtures stay byte-identical
+    expect('floodVaporH' in parsed.plate).toBe(false);
+
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      plate: Record<string, unknown>;
+    };
+    expect(parsed.plate.floodVaporH).toBe(40);
+    const keys = Object.keys(parsed.plate);
+    expect(keys.indexOf('floodVaporH')).toBe(keys.indexOf('floodLevel') + 1);
+    expect(keys.indexOf('voxelSize')).toBe(keys.indexOf('floodVaporH') + 1);
+  });
+
+  it('save → load → save is byte-identical with and without the key', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    const withKey = useAppStore.getState().serializeDesign();
+    expect(useAppStore.getState().loadDesign(withKey).ok).toBe(true);
+    expect(useAppStore.getState().serializeDesign()).toBe(withKey);
+
+    useAppStore.getState().setPlate({ floodVaporH: 0 });
+    const withoutKey = useAppStore.getState().serializeDesign();
+    // load into a session with a NON-zero value: absent must mean 0 (canonical-absent),
+    // not keep-session — otherwise open→save would silently rewrite an adiabatic design.
+    useAppStore.getState().setPlate({ floodVaporH: 75 });
+    expect(useAppStore.getState().loadDesign(withoutKey).ok).toBe(true);
+    expect(useAppStore.getState().plate.floodVaporH).toBe(0);
+    expect(useAppStore.getState().serializeDesign()).toBe(withoutKey);
+  });
+
+  it('malformed or negative floodVaporH is adopted as 0 (native value_or(0.0) parity)', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    const doc = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      plate: Record<string, unknown>;
+    };
+    doc.plate.floodVaporH = 'warm';
+    expect(useAppStore.getState().loadDesign(JSON.stringify(doc)).ok).toBe(true);
+    expect(useAppStore.getState().plate.floodVaporH).toBe(0);
+
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    doc.plate.floodVaporH = -12;
+    expect(useAppStore.getState().loadDesign(JSON.stringify(doc)).ok).toBe(true);
+    expect(useAppStore.getState().plate.floodVaporH).toBe(0);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // E4/P1: mesh-import derivation pipeline (importPlateMesh / setMeshImport)
 // ---------------------------------------------------------------------------
