@@ -399,6 +399,22 @@ function ColdPlateEditor({ d, patch }: { d: ColdPlateData; patch: Patch }) {
       {d.linkedToPlateLab && (
         <p className="insp-note">Q follows the Plate Lab load map ({fmtQ(d.Q)}).</p>
       )}
+      <label className="insp-row insp-row--check">
+        <span
+          className="insp-label"
+          title="Saturated suction (x = 1) via pool + accumulator — TXV superheat bypassed"
+        >
+          Flooded evaporator
+        </span>
+        <input
+          type="checkbox"
+          checked={d.flooded === true}
+          // Canonical-absent: unchecking REMOVES the key (undefined is elided by
+          // JSON.stringify in serializeDesign; sanitizeNode adopts iff === true).
+          // Independent of the Plate Lab floodedPool wetted mode — do not couple.
+          onChange={(e) => patch(e.target.checked ? { flooded: true } : { flooded: undefined })}
+        />
+      </label>
     </>
   );
 }

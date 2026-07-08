@@ -394,3 +394,69 @@ describe('solveSystem — determinism', () => {
     expect(JSON.stringify(d)).toBe(JSON.stringify(c));
   });
 });
+
+// ---------------------------------------------------------------------------
+// E4/P4 — flooded cycle exit (imposedLoad evaporator + suction accumulator)
+// ---------------------------------------------------------------------------
+
+function r134aFloodedSpec(Q: number, txvSetpoint: number): SystemSpec {
+  const spec = r134aThermalSpec();
+  spec.loops[0].evaporator = { mode: 'imposedLoad', Q, flooded: true };
+  spec.loops[0].expansion = { kind: 'txv', superheat: txvSetpoint };
+  return spec;
+}
+
+describe('solveSystem — flooded cycle exit (E4/P4)', () => {
+  it('flooded loop pins suction to saturated vapor and bypasses the TXV setpoint', { timeout: 120_000 }, () => {
+    // NONZERO setpoint proves the bypass: the solve must ignore the 8 K.
+    const res = solveSystem(r134aFloodedSpec(600, 8), props);
+    expect(res.ok).toBe(true);
+    const loop = res.loops[0];
+
+    // Suction superheat readout is exactly 0 (T1 = Tdew(Pe) in the fast path).
+    expect(loop.suctionSuperheat).toBe(0);
+
+    // State point 1 lands on the dome: h1 = hG(Pe), quality 1 (satEo branch).
+    const p1 = point(loop, '1');
+    const hG = props.props('H', 'P', loop.Pe, 'Q', 1, 'R134a');
+    expect(p1.h).toBe(hG);
+    expect(p1.quality).toBe(1);
+
+    // Capacity still matches the imposed load.
+    expect(relDiff(loop.Qevap, 600)).toBeLessThan(0.005);
+  });
+
+  it('extreme TXV setpoint on a flooded loop emits no superheat-limit warnings', { timeout: 120_000 }, () => {
+    const res = solveSystem(r134aFloodedSpec(600, 40), props);
+    expect(res.ok).toBe(true);
+    const loop = res.loops[0];
+    expect(loop.suctionSuperheat).toBe(0);
+    const codes = loop.warnings.map((w) => w.code);
+    expect(codes).not.toContain('NEGATIVE_SUPERHEAT_LIMIT');
+    expect(codes).not.toContain('HIGH_SUPERHEAT_LIMIT');
+  });
+
+  it('non-flooded solve is byte-identical with the flag machinery present (determinism pin)', { timeout: 120_000 }, () => {
+    // The flag is read ONLY as `flooded === true`: an absent key and an
+    // explicit false must take the exact pre-existing path byte-for-byte.
+    const absent = solveSystem(r134aImposedSpec(600), props);
+    const spec = r134aImposedSpec(600);
+    (spec.loops[0].evaporator as { flooded?: boolean }).flooded = false;
+    const explicitFalse = solveSystem(spec, props);
+    expect(JSON.stringify(explicitFalse)).toBe(JSON.stringify(absent));
+
+    // And the non-flooded TXV setpoint still binds (not pinned to 0).
+    expect(Math.abs(absent.loops[0].suctionSuperheat - 8)).toBeLessThan(0.05);
+  });
+
+  it('cascade: flooded low-stage evaporator pins the low suction only', { timeout: 120_000 }, () => {
+    const spec = cascadeSpec();
+    spec.loops[0].evaporator = { mode: 'imposedLoad', Q: 400, flooded: true };
+    const res = solveSystem(spec, props);
+    expect(res.ok).toBe(true);
+    const [lowLoop, highLoop] = res.loops;
+    expect(lowLoop.suctionSuperheat).toBe(0);
+    // High stage keeps its TXV setpoint (5 K) — the flag does not leak across.
+    expect(Math.abs(highLoop.suctionSuperheat - 5)).toBeLessThan(0.05);
+  });
+});

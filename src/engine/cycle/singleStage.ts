@@ -40,7 +40,23 @@ export function solveSingleStage(spec: SystemSpec, props: PropsAPI): SystemResul
   const expansion = loop.expansion;
   const capGeom =
     expansion.kind === 'captube' ? { d: expansion.diameter, L: expansion.length } : null;
-  const fixedSH = expansion.kind === 'txv' ? expansion.superheat : 0;
+  // E4/P4 flooded cycle exit: a flooded evaporator + suction accumulator pins
+  // the compressor suction to saturated vapor (x = 1, superheat = 0) and
+  // BYPASSES the TXV superheat setpoint. Read ONLY from the imposedLoad
+  // evaporator's `flooded === true` (compile emit rule; absent ⇒ prior
+  // behavior byte-identical). Cap-tube loops keep their superheat-float
+  // unknown untouched: pinning it to 0 while keeping the tube/compressor
+  // mass-flow residual would overdetermine the system (3 residuals, 2
+  // unknowns), and dropping that residual would silently make the tube
+  // geometry inert — structurally ambiguous, so the flooded pin applies to
+  // fixed-superheat (TXV) loops only (see lane STUCK-REPORT).
+  const flooded = evap.mode === 'imposedLoad' && evap.flooded === true;
+  const fixedSH = flooded ? 0 : expansion.kind === 'txv' ? expansion.superheat : 0;
+  // Warning honesty for the bypassed setpoint: NEGATIVE_SUPERHEAT_LIMIT /
+  // HIGH_SUPERHEAT_LIMIT arise exclusively from the cap-tube superheat
+  // unknown pinning at its [SH_MIN, SH_MAX] bounds (shPinnedLow/High below,
+  // gated on isCaptube in warnings.ts). A flooded TXV loop never creates
+  // that unknown, so no setpoint-limit noise can fire — nothing to gate.
 
   const lnGap = Math.log(PC_OVER_PE_MIN);
   const n = capGeom ? 3 : 2;

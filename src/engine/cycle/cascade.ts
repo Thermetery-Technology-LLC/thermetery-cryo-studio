@@ -51,7 +51,16 @@ export function solveCascade(spec: SystemSpec, props: PropsAPI): SystemResult {
   const expH = high.expansion;
   const capL = expL.kind === 'captube' ? { d: expL.diameter, L: expL.length } : null;
   const capH = expH.kind === 'captube' ? { d: expH.diameter, L: expH.length } : null;
-  const shLfix = expL.kind === 'txv' ? expL.superheat : 0;
+  // E4/P4 flooded cycle exit (see singleStage.ts for the full rationale): the
+  // low-stage imposedLoad evaporator carrying `flooded === true` pins its
+  // suction to saturated vapor (superheat 0), bypassing the TXV setpoint.
+  // Only the low stage can carry the flag (the high stage has no evaporator —
+  // validated in index.ts). Cap-tube loops keep the superheat-float unknown
+  // untouched (structurally ambiguous pin — lane STUCK-REPORT), and the
+  // setpoint-limit warnings (NEGATIVE/HIGH_SUPERHEAT_LIMIT) are cap-tube-only
+  // shPinned flags, so a flooded TXV loop cannot emit them by construction.
+  const floodedL = evapL.mode === 'imposedLoad' && evapL.flooded === true;
+  const shLfix = floodedL ? 0 : expL.kind === 'txv' ? expL.superheat : 0;
   const shHfix = expH.kind === 'txv' ? expH.superheat : 0;
 
   const lnGap = Math.log(PC_OVER_PE_MIN);

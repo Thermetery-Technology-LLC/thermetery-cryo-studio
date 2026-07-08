@@ -483,3 +483,29 @@ describe('commanded charge (E4/P3 M2)', () => {
     expect('refrigerantCharge' in r2.spec!.loops[0]).toBe(false);
   });
 });
+
+describe('flooded cycle exit (E4/P4)', () => {
+  it('coldplate flooded: true rides the imposedLoad evaporator spec', () => {
+    const { nodes, edges } = singleStageFixture();
+    (nodes[3].data as Record<string, unknown>).flooded = true;
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    expect(spec!.loops[0].evaporator).toEqual({ mode: 'imposedLoad', Q: 400, flooded: true });
+  });
+
+  it('absent / false / junk flooded leaves the spec key absent (canonical-absent)', () => {
+    const base = singleStageFixture();
+    const r1 = compileGraph(base.nodes, base.edges);
+    expect('flooded' in r1.spec!.loops[0].evaporator!).toBe(false);
+
+    const off = singleStageFixture();
+    (off.nodes[3].data as Record<string, unknown>).flooded = false;
+    const r2 = compileGraph(off.nodes, off.edges);
+    expect('flooded' in r2.spec!.loops[0].evaporator!).toBe(false);
+
+    const junk = singleStageFixture();
+    (junk.nodes[3].data as Record<string, unknown>).flooded = 1;
+    const r3 = compileGraph(junk.nodes, junk.edges);
+    expect('flooded' in r3.spec!.loops[0].evaporator!).toBe(false);
+  });
+});
