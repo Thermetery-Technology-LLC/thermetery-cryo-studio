@@ -74,6 +74,15 @@ struct WorkshopCliOptions {
 /// nonzero exit code. Also the --auto-route hook inside the --run-cycle block.
 int autoRouteAll(cryo::app::AppState& app);
 
+/// --check-route-spec <case.json> (the workshop_route_cycle gate's spec-side comparator):
+/// compile the (post---auto-route) graph and gate each loop's LoopLines against the golden
+/// case's embedded `input` spec. [F]-pinned thresholds: length/innerDiameter/totalBendAngle
+/// rel 1e-12 (abs floor 1e-15 — libm-ulp scale, ~1e3 tighter than the solver's lineDrops
+/// 0.1% gate); bendCount and segment COUNT exact; per-segment fields under the same
+/// tolerances; heatGain must be ABSENT on both sides (the router never derives it). Prints
+/// PASS/FAIL per field; returns 0/1.
+int checkRouteSpec(cryo::app::AppState& app, const std::string& casePath);
+
 /// Run the requested headless workshop mode(s) on an already-loaded AppState; returns the
 /// process exit code (0 success / MATCH, 1 failure / MISMATCH).
 int runWorkshopCli(cryo::app::AppState& app, const WorkshopCliOptions& opts);

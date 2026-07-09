@@ -20,7 +20,9 @@
 // ============================================================================================
 #include "workshop_cli.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -32,7 +34,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "json_adapters.hpp"  // cryo_core: to_json(SystemSpec) (ADL; canonical JSON)
+
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/compile.hpp"
 #include "cryo/app/tubes/portPose.hpp"
 #include "cryo/app/tubes/resolveRoute.hpp"
 #include "cryo/app/tubes/routeSync.hpp"
@@ -478,6 +483,114 @@ int autoRouteAll(cryo::app::AppState& app) {
   return 0;
 }
 
+namespace {
+
+/// Tolerance compare for --check-route-spec: rel 1e-12 with abs floor 1e-15 (libm-ulp
+/// scale — the route math is identical IEEE arithmetic both sides except libm calls).
+bool routeNear(double a, double b) {
+  const double tol = std::max(1e-15, 1e-12 * std::abs(b));
+  return std::abs(a - b) <= tol;
+}
+
+/// Gate one LineSpec (compiled, as json via the adapters) against the case's line json.
+bool gateLine(const nlohmann::json& got, const nlohmann::json& want, const std::string& where,
+              int& failures) {
+  auto fail = [&](const std::string& what) {
+    std::fprintf(stderr, "check-route-spec: %s: %s (got %s want %s)\n", where.c_str(),
+                 what.c_str(), got.dump().c_str(), want.dump().c_str());
+    failures++;
+    return false;
+  };
+  for (const char* key : {"length", "innerDiameter", "totalBendAngle"}) {
+    if (got.contains(key) != want.contains(key)) return fail(std::string(key) + " presence");
+    if (got.contains(key) &&
+        !routeNear(got[key].get<double>(), want[key].get<double>())) {
+      return fail(std::string(key) + " tolerance");
+    }
+  }
+  if (got.value("bendCount", 0.0) != want.value("bendCount", 0.0)) return fail("bendCount");
+  if (got.contains("heatGain") || want.contains("heatGain")) return fail("heatGain present");
+  const bool gs = got.contains("segments"), ws_ = want.contains("segments");
+  if (gs != ws_) return fail("segments presence");
+  if (gs) {
+    const auto& a = got["segments"];
+    const auto& b = want["segments"];
+    if (a.size() != b.size()) return fail("segment count");
+    for (std::size_t i = 0; i < a.size(); i++) {
+      for (const char* key : {"length", "innerDiameter", "totalBendAngle"}) {
+        if (a[i].contains(key) != b[i].contains(key) ||
+            (a[i].contains(key) &&
+             !routeNear(a[i][key].get<double>(), b[i][key].get<double>()))) {
+          return fail("segment " + std::to_string(i) + " " + key);
+        }
+      }
+      if (a[i].value("bendCount", 0.0) != b[i].value("bendCount", 0.0)) {
+        return fail("segment " + std::to_string(i) + " bendCount");
+      }
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+int checkRouteSpec(cryo::app::AppState& app, const std::string& casePath) {
+  nlohmann::json caseDoc;
+  try {
+    std::ifstream cf(casePath, std::ios::binary);
+    if (!cf) {
+      std::fprintf(stderr, "check-route-spec: cannot open '%s'\n", casePath.c_str());
+      return 1;
+    }
+    cf >> caseDoc;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "check-route-spec: parse error: %s\n", e.what());
+    return 1;
+  }
+  const cryo::app::CompileOutput compiled = cryo::app::compileGraph(app.nodes, app.edges);
+  if (!compiled.spec.has_value()) {
+    std::fprintf(stderr, "check-route-spec: graph does not compile (%zu errors)\n",
+                 compiled.errors.size());
+    return 1;
+  }
+  const nlohmann::json got = *compiled.spec;  // ADL to_json(SystemSpec)
+  const nlohmann::json& want = caseDoc.at("input");
+  const auto& gotLoops = got.at("loops");
+  const auto& wantLoops = want.at("loops");
+  if (gotLoops.size() != wantLoops.size()) {
+    std::fprintf(stderr, "check-route-spec: loop count %zu != %zu\n", gotLoops.size(),
+                 wantLoops.size());
+    return 1;
+  }
+  int failures = 0;
+  int gated = 0;
+  for (std::size_t li = 0; li < gotLoops.size(); li++) {
+    const bool gl = gotLoops[li].contains("lines"), wl = wantLoops[li].contains("lines");
+    if (gl != wl) {
+      std::fprintf(stderr, "check-route-spec: loop %zu lines presence mismatch\n", li);
+      failures++;
+      continue;
+    }
+    if (!gl) continue;
+    for (const char* role : {"suction", "discharge", "liquid", "twoPhase"}) {
+      const bool gr = gotLoops[li]["lines"].contains(role);
+      const bool wr = wantLoops[li]["lines"].contains(role);
+      if (gr != wr) {
+        std::fprintf(stderr, "check-route-spec: loop %zu %s presence mismatch\n", li, role);
+        failures++;
+        continue;
+      }
+      if (!gr) continue;
+      gated++;
+      gateLine(gotLoops[li]["lines"][role], wantLoops[li]["lines"][role],
+               "loop " + std::to_string(li) + " " + role, failures);
+    }
+  }
+  std::printf("check-route-spec: %d line(s) gated, %d failure(s) = %s\n", gated, failures,
+              failures == 0 ? "PASS" : "FAIL");
+  return failures == 0 ? 0 : 1;
+}
+
 int runWorkshopCli(cryo::app::AppState& app, const WorkshopCliOptions& opts) {
   // --ws-e2e-dump is its own mode (it mutates the design; never compose with dumps).
   if (!opts.wsE2eDump.empty()) return runE2e(app, opts.wsE2eDump);
@@ -520,34 +633,44 @@ int runWorkshopCli(cryo::app::AppState& app, const WorkshopCliOptions& opts) {
   }
 
   if (!opts.wsImage.empty()) {
-    std::string err;
-    std::unique_ptr<WorkshopRenderer> renderer = WorkshopRenderer::createSurfaceless(err);
-    if (renderer == nullptr) {
-      std::fprintf(stderr, "ws-image: no surfaceless renderer (%s) — SKIP\n", err.c_str());
-      return 125;  // gpu:: skip model (no Vulkan device on this box)
-    }
+    // The GPU BMP is a DOUBLE-RUN byte-compare tripwire built in: two fully fresh
+    // surfaceless renderers (fresh device/targets each — the gpu smoke's stronger
+    // end-to-end form), pixel-compared in-process; the file is a review artifact only,
+    // never committed (cross-driver variance).
     ws::SceneInputs in;
     in.nodes = &app.nodes;
     in.edges = &app.edges;
     in.workshop = &app.workshop;
     in.selectedNodeId = app.selectedNodeId.value_or("");
     const ws::DisplayList list = ws::buildSceneList(in);
-    if (!renderer->resize(kDumpW, kDumpH, err) || !renderer->render(list, *cam, err)) {
-      std::fprintf(stderr, "ws-image: render failed: %s\n", err.c_str());
-      return 1;
-    }
-    std::vector<std::array<uint8_t, 4>> rgba;
+    std::vector<std::array<uint8_t, 4>> runs[2];
     int w = 0, h = 0;
-    if (!renderer->readback(rgba, w, h, err)) {
-      std::fprintf(stderr, "ws-image: readback failed: %s\n", err.c_str());
+    for (int r = 0; r < 2; r++) {
+      std::string err;
+      std::unique_ptr<WorkshopRenderer> renderer = WorkshopRenderer::createSurfaceless(err);
+      if (renderer == nullptr) {
+        std::fprintf(stderr, "ws-image: no surfaceless renderer (%s) — SKIP\n", err.c_str());
+        return 125;  // gpu:: skip model (no Vulkan device on this box)
+      }
+      if (!renderer->resize(kDumpW, kDumpH, err) || !renderer->render(list, *cam, err)) {
+        std::fprintf(stderr, "ws-image: render failed: %s\n", err.c_str());
+        return 1;
+      }
+      if (!renderer->readback(runs[r], w, h, err)) {
+        std::fprintf(stderr, "ws-image: readback failed: %s\n", err.c_str());
+        return 1;
+      }
+    }
+    if (runs[0] != runs[1]) {
+      std::fprintf(stderr, "ws-image: DOUBLE-RUN MISMATCH — nondeterministic render\n");
       return 1;
     }
-    if (!writeBmpLocal(opts.wsImage, w, h, rgba)) {
+    if (!writeBmpLocal(opts.wsImage, w, h, runs[0])) {
       std::fprintf(stderr, "ws-image: BMP write failed: %s\n", opts.wsImage.c_str());
       return 1;
     }
-    std::printf("ws-image: wrote %s (%dx%d, %zu items)\n", opts.wsImage.c_str(), w, h,
-                list.items.size());
+    std::printf("ws-image: wrote %s (%dx%d, %zu items; double-run identical)\n",
+                opts.wsImage.c_str(), w, h, list.items.size());
     return 0;
   }
 

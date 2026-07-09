@@ -167,6 +167,33 @@ if(CRYO_BUILD_TESTS)
     endif()
   endforeach()
 
+  # N8 e2e gesture gate: the pinned --ws-e2e-dump script (real interaction machine) must
+  # reproduce the COMMITTED fixture byte-for-byte, twice (determinism), and the fixture must
+  # round-trip through the document-preserving save path. EXISTS-guarded on the fixture.
+  if(EXISTS "${CRYO_VALIDATION_DIR}/designs/native-workshop-edited.design.json")
+    add_test(NAME "cryostudio::workshop_e2e"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/native-workshop-edited.design.json"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/ws_e2e_1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/ws_e2e_2.json"
+                     "-DRT=${CMAKE_CURRENT_BINARY_DIR}/ws_e2e_rt.json"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/workshop_e2e.cmake")
+    set_tests_properties("cryostudio::workshop_e2e" PROPERTIES
+      LABELS "app"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+  endif()
+
+  # N8 GPU BMP tripwire: --ws-image renders TWICE on fresh surfaceless devices and
+  # byte-compares in-process (exit 1 on divergence, 125 when no Vulkan device). The BMP is a
+  # review artifact only — never committed (cross-driver variance).
+  add_test(NAME "gpu::workshop_bmp"
+           COMMAND cryostudio --load-demo r290-chiller-1kw
+                   --ws-image "${CMAKE_CURRENT_BINARY_DIR}/ws_tripwire.bmp")
+  set_tests_properties("gpu::workshop_bmp" PROPERTIES
+    LABELS "gpu"
+    SKIP_RETURN_CODE 125)
+
   # E4/P1 mesh-import gate of record: cpu-evap.stl through the REAL import pipeline (web
   # MeshPanel parity) — loadDesign(v5 fixture: loadFace -y, mounting frame hidden, centered) →
   # importPlateMesh → derived merged mesh asserted 66x66x79 mm → beginRunPlate ≡
