@@ -2096,6 +2096,16 @@ int main(int argc, char** argv) {
 #endif
   app.fieldTex = std::make_unique<cryostudio::FieldTexture>(
       gpu->physicalDevice(), gpu->device(), gpu->queueFamily(), gpu->queue());
+  // N8 (U1b): the workshop offscreen renderer shares fieldTex's lifecycle — created after the
+  // ImGui Vulkan backend init, reset beside fieldTex before backend shutdown. Creation failure
+  // is LOUD but never fatal: the view draws its placeholder note while renderer == nullptr.
+  {
+    std::string wsRendererErr;
+    app.workshopUi.renderer = cryostudio::WorkshopRenderer::create(*gpu, wsRendererErr);
+    if (app.workshopUi.renderer == nullptr) {
+      std::printf("workshop renderer unavailable: %s\n", wsRendererErr.c_str());
+    }
+  }
 
   // N7 (plan of record): the interactive startup sample solve is retired — the app opens with the
   // store defaults (no mesh set, view = Builder, web parity); the plate-lab tab shows its no-mesh
@@ -2326,6 +2336,7 @@ int main(int argc, char** argv) {
   // ---- clean shutdown (reverse order; device-idle first) -----------------------------------
   vkDeviceWaitIdle(gpu->device());
   app.fieldTex.reset();  // RemoveTexture (ImGui backend still alive) + destroy image (device alive)
+  app.workshopUi.renderer.reset();  // N8 (U1b): same teardown ordering (backend + device alive)
   ImGui_ImplVulkan_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
