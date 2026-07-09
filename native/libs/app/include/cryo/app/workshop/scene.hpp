@@ -73,12 +73,13 @@ struct SceneInputs {
   std::string selectedNodeId;
   bool stale{false};
   /// Live-physics binding for tube temperature paint (workshop_live). null ⇒ no solve: base
-  /// colors everywhere (the web's neutral-tube / authored-part-color state). Tubes: per-
-  /// vertex temperature GRADIENT tStart→tEnd along the developed length via
-  /// MeshBuffers.colors (linear tempToRGB over the loop range; the web TubeMesh temp paint —
-  /// Gate N8's PrintWindow review lists "tube gradients"); instance rgba stays the
-  /// base/danger modulation. Collided tubes override to the violation/danger paint; flow
-  /// animation is renderer-transient and NEVER in the DisplayList (dumps are static).
+  /// colors everywhere (the web's neutral-tube / authored-part-color state). Tube paint is
+  /// the web's MATERIAL SWAP mirrored (danger > gradient > copper, exactly one shows):
+  /// collided ⇒ danger rgba, no gradient colors; live ⇒ per-vertex GRADIENT tStart→tEnd via
+  /// MeshBuffers.colors (linear tempToRGB over the loop range; Gate N8's PrintWindow review
+  /// lists "tube gradients") with WHITE instance rgba so vertexColor × rgba is the pure
+  /// gradient; else the copper base rgba. Flow animation is renderer-transient and NEVER in
+  /// the DisplayList (dumps are static).
   const LiveBinding* live{nullptr};
   /// Pre-resolved per-node tints (workshop_live resolvePartTints — the caller runs the
   /// join; buildSceneList consumes DATA only, no cross-module calls). null/absent node ⇒

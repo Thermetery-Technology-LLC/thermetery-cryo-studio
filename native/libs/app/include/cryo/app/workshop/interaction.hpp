@@ -74,6 +74,11 @@ struct InteractionState {
   std::vector<std::array<double, 3>> transientWaypoints;  ///< DragWaypoint working copy
   double dragBenchY{0};                 ///< benchY captured at part-drag start
   double dragPrevRotationY{0};
+  /// Press-position NDC captured on pointer down while in Orbit mode — the R3F click-delta
+  /// mirror (release within kClickNdcThreshold ⇒ click, else camera drag). Added at the
+  /// Wave-2 gate to retire U1a's documented dragBenchY/dragPrevRotationY member reuse.
+  double pressNdcX{0};
+  double pressNdcY{0};
 };
 
 /// Events (U1b translates ImGui IO → these; gesture ctests emit them directly).

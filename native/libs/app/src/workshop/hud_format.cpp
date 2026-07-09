@@ -2,18 +2,18 @@
 // workshop/hud_format.cpp — 1:1 port of src/ui/workshop/hud/hudFormat.ts (49 lines), U1a.
 // Display strings are ctest-pinned (hud_format_test.cpp transliterates hudFormat.test.ts).
 //
-// STUCK-REPORT NOTE (recorded in the lane report): the web chargeTotalLabel uses raw
-// Number.prototype.toFixed (`${kg.toFixed(2)} kg` / `${(kg*1000).toFixed(0)} g`), which keeps
-// trailing zeros and never groups ("2.10 kg"); the [F] contract header pins the units.hpp
-// Intl-parity fmt() instead ("MUST go through the units.hpp Intl-parity fmt"), which strips
-// trailing fraction zeros and groups thousands ("2.1 kg"). Every case the web test pins
-// (2.156 → "2.16 kg", 0.45 → "450 g") agrees under both; the divergence is only observable
-// for values with trailing zeros at the rounding digit. The contract's explicit MUST wins
-// here (conservative pin); flagged for the [F] owner at the gate.
+// GATE ADJUDICATION (U1a stuck-report, resolved [F] at the Wave-2 merge): the web
+// chargeTotalLabel uses raw Number.prototype.toFixed (`${kg.toFixed(2)} kg` /
+// `${(kg*1000).toFixed(0)} g`) — trailing zeros kept, no grouping ("2.10 kg") — and the
+// contract header's original "MUST go through units.hpp fmt" pin was WRONG versus the web
+// source (fmt strips trailing zeros). Web parity wins: snprintf %.2f/%.0f below. ECMA
+// toFixed rounds the exact binary value half-UP where printf rounds half-EVEN; the tie is
+// unreachable for physical charge values (recorded, same class as the accepted libm notes).
 // ============================================================================================
 #include "cryo/app/workshop/hud_format.hpp"
 
 #include <cmath>
+#include <cstdio>
 
 #include "cryo/app/units.hpp"
 
@@ -68,12 +68,18 @@ std::vector<LineDropChip> lineDropChips(const std::optional<LineDrops>& lineDrop
   return chips;
 }
 
-// hudFormat.ts:45-49 — total charge KPI chip. See the file-header stuck-report note on
-// toFixed vs fmt (contract pins fmt).
+// hudFormat.ts:45-49 — total charge KPI chip. JS toFixed semantics (see the file-header
+// adjudication note): trailing zeros kept, never grouped.
 std::optional<std::string> chargeTotalLabel(std::optional<double> totalKg) {
   if (!totalKg.has_value() || !std::isfinite(*totalKg)) return std::nullopt;
   const double kg = *totalKg;
-  return kg >= 1 ? fmt(kg, 2) + " kg" : fmt(kg * 1000, 0) + " g";
+  char buf[64];
+  if (kg >= 1) {
+    std::snprintf(buf, sizeof(buf), "%.2f kg", kg);
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.0f g", kg * 1000);
+  }
+  return std::string(buf);
 }
 
 }  // namespace cryo::app::workshop

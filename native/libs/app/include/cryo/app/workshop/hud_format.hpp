@@ -9,9 +9,10 @@
 //   lineDropChips: role order suction/discharge/liquid/twoPhase with labels "Suction ΔP" /
 //     "Discharge ΔP" / "Liquid ΔP" / "2-phase ΔP"; a chip ONLY for finite drops > 0; value
 //     via fmtDeltaP (cryo/app/units.hpp — already ported).
-//   chargeTotalLabel: non-finite/absent → nullopt; kg ≥ 1 → fmt(kg, 2) + " kg" else
-//     fmt(kg·1000, 0) + " g" — MUST go through the units.hpp Intl-parity fmt (display
-//     strings are ctest-pinned against web output).
+//   chargeTotalLabel: non-finite/absent → nullopt; kg ≥ 1 → "{kg.toFixed(2)} kg" else
+//     "{(kg·1000).toFixed(0)} g" — RAW JS toFixed semantics (trailing zeros kept, never
+//     grouped: 2.1 → "2.10 kg"), NOT the Intl-parity fmt (gate adjudication of the U1a
+//     stuck-report: the original fmt pin here contradicted hudFormat.ts and web parity won).
 //
 // TubeInspector strings (verbatim, byte-pinned for U1b):
 //   SEGMENT_LABEL: suction "Suction line" · discharge "Discharge line" · liquid

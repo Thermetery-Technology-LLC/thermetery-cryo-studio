@@ -212,7 +212,11 @@ int main() {
                 tube->mesh.colors[n - 2] == static_cast<float>(last[1]) &&
                 tube->mesh.colors[n - 1] == static_cast<float>(last[2]),
             "last ring painted tempToRGB(tEnd)");
-      check(rgbaIs(tube->rgba, 0xb08d57), "instance rgba stays the base modulation");
+      // Material-swap mirror (gate adjudication): a live tube renders the PURE gradient —
+      // white instance rgba, vertexColor × white (web swaps copper out for the temp paint).
+      check(tube->rgba[0] == 1.0 && tube->rgba[1] == 1.0 && tube->rgba[2] == 1.0 &&
+                tube->rgba[3] == 1.0,
+            "live tube instance rgba is white (pure gradient, web material swap)");
     }
     // Stale: every gradient texel mixes 0.5 toward gray (0.35, 0.35, 0.4).
     SceneInputs inStale = inLive;
@@ -240,6 +244,25 @@ int main() {
     for (const DrawItem& item : list.items) {
       if (item.kind == DrawItem::Kind::Tube) {
         check(rgbaIs(item.rgba, 0xe5484d), "collided tube painted --danger #e5484d");
+      }
+    }
+    // danger > gradient (web material-swap order): a collided LIVE tube shows pure danger —
+    // no gradient colors emitted (gate adjudication).
+    LiveBinding liveC;
+    SegmentLive segC;
+    segC.loopId = "c1";
+    segC.segment = SegmentRole::Discharge;
+    segC.tStart = 280;
+    segC.tEnd = 285;
+    liveC.segments.upsert("e1", segC);
+    liveC.ranges.upsert("c1", LoopTempRange{250, 350});
+    SceneInputs inCL = inC;
+    inCL.live = &liveC;
+    const DisplayList listCL = buildSceneList(inCL);
+    for (const DrawItem& item : listCL.items) {
+      if (item.kind == DrawItem::Kind::Tube) {
+        check(item.mesh.colors.empty(), "collided live tube emits no gradient colors");
+        check(rgbaIs(item.rgba, 0xe5484d), "collided live tube stays pure danger");
       }
     }
   }

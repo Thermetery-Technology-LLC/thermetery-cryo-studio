@@ -121,5 +121,13 @@ int main() {
           label.value_or("(none)"));
   }
 
+  // chargeTotalLabel: JS toFixed keeps trailing zeros ("2.10 kg", NOT "2.1 kg") — the gate
+  // adjudication pin (web `${kg.toFixed(2)} kg`; see hud_format.cpp header).
+  {
+    const auto label = chargeTotalLabel(2.1);
+    check(label.has_value() && *label == "2.10 kg", "toFixed trailing zero kept",
+          label.value_or("(none)"));
+  }
+
   return exitCode();
 }

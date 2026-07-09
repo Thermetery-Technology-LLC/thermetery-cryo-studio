@@ -19,11 +19,10 @@
 //     getPointsPath(tubularSegments) samples with three computeFrenetFrames' initial-normal
 //     rule (the axis least aligned with the first tangent) and its per-step axis/angle
 //     rotation — deterministic, and exact on the polyline-with-fillets geometry.
-//   - LIVE PAINT composition: the web swaps the tube material (danger > gradient > copper);
-//     the DisplayList keeps instance rgba = base/danger modulation AND emits the gradient
-//     into MeshBuffers.colors whenever the edge has a live segment (scene.hpp pins this;
-//     the renderer multiplies vertexColor × instanceRGBA). Recorded as a stuck-report for
-//     the [F] owner (web replaces, native modulates).
+//   - LIVE PAINT composition (gate adjudication of this lane's stuck-report): the web swaps
+//     the tube material (danger > gradient > copper — exactly one paint shows) and the
+//     native list mirrors the swap: collided ⇒ danger rgba + NO gradient colors; live ⇒
+//     gradient colors + WHITE rgba (vertexColor × white = pure gradient); else copper base.
 //   - PORT NUB pending color: SceneInputs carries no pending-connect latch (contract gap,
 //     recorded) — nubs are emitted with the out/in colors only; the pending #53d7f0 override
 //     stays with U1b's view, which owns the InteractionState.
@@ -349,9 +348,14 @@ DisplayList buildSceneList(const SceneInputs& in) {
       item.id = edge.id;
       item.sub = 0;
       item.mesh = sweepTube(samples, od / 2);
-      // Live temperature gradient (scene.hpp: colors present iff the edge has a live
-      // segment; instance rgba stays the base/danger modulation).
-      const SegmentLive* seg = in.live != nullptr ? in.live->segments.find(edge.id) : nullptr;
+      // Live temperature gradient — MATERIAL-SWAP mirror (gate adjudication of the U1a
+      // stuck-report): the web TubeMesh swaps materials, danger > gradient > copper, so
+      // exactly one paint shows. Native: collided ⇒ danger rgba and NO gradient colors;
+      // live ⇒ gradient colors with WHITE rgba (vertexColor × white = pure gradient);
+      // else copper base. The original contract literal (gradient × copper multiply) would
+      // have rendered darkened brown gradients — web look wins for the PrintWindow review.
+      const SegmentLive* seg =
+          (!collided && in.live != nullptr) ? in.live->segments.find(edge.id) : nullptr;
       if (seg != nullptr) {
         const LoopTempRange* range = in.live->ranges.find(seg->loopId);
         const double tMin = range != nullptr ? range->tMin
@@ -371,7 +375,10 @@ DisplayList buildSceneList(const SceneInputs& in) {
           }
         }
       }
-      std::array<double, 4> rgba = rgbaFromHex(collided ? kDangerColor : kTubeBaseColor);
+      std::array<double, 4> rgba = collided ? rgbaFromHex(kDangerColor)
+                                   : seg != nullptr
+                                       ? std::array<double, 4>{1, 1, 1, 1}
+                                       : rgbaFromHex(kTubeBaseColor);
       if (tubeSelected) applySelectionBrighten(rgba);
       item.rgba = rgba;
       out.items.push_back(std::move(item));

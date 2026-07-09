@@ -8,9 +8,9 @@
 // machine has to reify):
 //   - CLICK vs DRAG: R3F suppresses click handlers (and onPointerMissed) when the pointer
 //     travelled more than ~2px between down and up. The machine mirrors that with
-//     kClickNdcThreshold = 0.004 (≈2px on a 1000px viewport) over NDC distance; while in
-//     Orbit mode the press NDC is stashed in dragBenchY/dragPrevRotationY (unused by Orbit —
-//     the contract struct has no dedicated field; documented member reuse).
+//     kClickNdcThreshold = 0.004 (≈2px on a 1000px viewport) over NDC distance; the press
+//     NDC lives in the dedicated pressNdcX/pressNdcY fields (added at the Wave-2 gate,
+//     retiring this lane's original documented member reuse).
 //   - Part selection happens on pointer DOWN (PartGizmo selectOnDown); tube / waypoint /
 //     port-nub selection resolve on the UP click (web onClick), re-picking at the release
 //     position.
@@ -325,10 +325,10 @@ void handlePointer(InteractionState& s, const InteractionContext& ctx, const Poi
       }
 
       // Everything else: the press starts a (potential) orbit; the release decides click vs
-      // drag. Press NDC stashed in the drag-capture fields (documented member reuse).
+      // drag. Press NDC captured in the dedicated fields.
       s.mode = InteractionState::Mode::Orbit;
-      s.dragBenchY = ev.ndcX;
-      s.dragPrevRotationY = ev.ndcY;
+      s.pressNdcX = ev.ndcX;
+      s.pressNdcY = ev.ndcY;
       return;
     }
 
@@ -391,8 +391,8 @@ void handlePointer(InteractionState& s, const InteractionContext& ctx, const Poi
 
       if (s.mode == InteractionState::Mode::Orbit) {
         // Click vs drag: R3F suppresses clicks past the movement threshold (file header).
-        const double dx = ev.ndcX - s.dragBenchY;
-        const double dy = ev.ndcY - s.dragPrevRotationY;
+        const double dx = ev.ndcX - s.pressNdcX;
+        const double dy = ev.ndcY - s.pressNdcY;
         if (std::sqrt(dx * dx + dy * dy) <= kClickNdcThreshold) {
           const auto hit = pickAt(ctx, ev.ndcX, ev.ndcY);
           if (!hit.has_value()) {
