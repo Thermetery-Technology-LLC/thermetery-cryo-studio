@@ -15,9 +15,13 @@
 //     color attribute is filled with 1,1,1 (the shader multiplies vertexColor × instanceRGBA;
 //     renderer-only chrome may use real vertex colors later).
 //   * Lighting: key light dir from position [2.5, 4, 1.5] (target origin ⇒ dir = −position,
-//     normalized); intensity + the [-3, 2, -2] fill are FOLDED into ambient 0.55 (recorded
-//     deviation per the contract). Culling: NONE (winding-proof first-correct; three.js
-//     FrontSide culling is a U1b polish item). Depth: LESS_OR_EQUAL (three.js default).
+//     normalized). GATE-RATIFIED DEVIATION (review corrected the original claim): the
+//     contract authorized folding only the FILL into ambient; the implementation ALSO drops
+//     the key intensity 1.6 (diffuse weight = 1−ambient = 0.45, no tonemapper/sRGB output),
+//     so lit faces are dimmer than the web's ACES-tonemapped look. Judged acceptable at the
+//     PrintWindow review (readable, tints correct); a tonemap/light-scale pass is polish.
+//     Culling: NONE (winding-proof first-correct; three.js FrontSide culling is a polish
+//     item). Depth: LESS_OR_EQUAL (three.js default).
 //   * Buffers: raw vkAllocateMemory host-visible|coherent (the field_texture.cpp idiom); the
 //     app stays VMA-free (VMA lives PRIVATE inside cryo_conduction — recorded deviation from
 //     the conduction context's VMA plumbing). Geometry buffers are rebuilt when the frame's
@@ -334,12 +338,17 @@ bool WorkshopRendererImpl::initSurfacelessDevice(std::string& err) {
     Candidate c;
     c.handle = phys[i];
     vkGetPhysicalDeviceProperties(phys[i], &c.props);
+    // Gate-review fix: the pipeline's negative-viewport-height Y flip requires Vulkan 1.1
+    // (maintenance1) on the DEVICE; a 1.0-only ICD would be invalid API usage (undefined
+    // rendering) rather than a clean skip, so filter it out here (⇒ exit-125 SKIP path when
+    // nothing remains).
+    if (c.props.apiVersion < VK_API_VERSION_1_1) continue;
     c.queueFamily = static_cast<uint32_t>(family);
     c.enumIndex = i;
     candidates.push_back(c);
   }
   if (candidates.empty()) {
-    err = "no Vulkan device with a graphics queue";
+    err = "no Vulkan 1.1+ device with a graphics queue";
     return false;
   }
   std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
@@ -785,6 +794,61 @@ bool WorkshopRendererImpl::submitAndWait(VkCommandBuffer cb, std::string& err) {
   return true;
 }
 
+namespace {
+
+/// Bench plane + grid chrome — the workshop_renderer.hpp contract pins them as RENDERER-OWNED
+/// (never in the DisplayList; the dump surface excludes them). The Gate N8 review caught the
+/// V1→U1b handoff dropping them; restored here [F]. Web reference (WorkshopScene.tsx): 2×1 m
+/// bench plane at y=0, --panel #111823, roughness 0.85; drei Grid at y=0.001, cellSize 0.05
+/// (#1a222c, thickness 0.5) / section 0.5 (#2a3644, thickness 1). Native mirror: thin Lambert
+/// boxes (the pipeline has no line primitive) — bench top face AT y=0, grid lines as 2 mm
+/// ribbons (sections 4 mm) whose tops sit ≈y=0.0014 (the web's 0.001 layer intent). Built
+/// once, function-local static ⇒ deterministic (the BMP double-run gate still holds).
+const cryo::app::workshop::DisplayList& benchChrome() {
+  using cryo::app::workshop::DisplayList;
+  using cryo::app::workshop::DrawItem;
+  using cryo::app::workshop::PrimitiveSpec;
+  static const DisplayList kChrome = [] {
+    DisplayList out;
+    const auto boxItem = [](double w, double h, double d, double x, double y, double z,
+                            uint32_t rgb, int sub) {
+      PrimitiveSpec spec;
+      spec.geom = PrimitiveSpec::Geom::Box;
+      spec.p0 = w;
+      spec.p1 = h;
+      spec.p2 = d;
+      DrawItem item;
+      item.kind = DrawItem::Kind::PartPrimitive;  // kind unused by the renderer path
+      item.id = "__bench";
+      item.sub = sub;
+      item.mesh = cryo::app::workshop::tessellate(spec);
+      item.transform.setPosition(x, y, z);
+      item.rgba = {static_cast<double>((rgb >> 16) & 0xffu) / 255.0,
+                   static_cast<double>((rgb >> 8) & 0xffu) / 255.0,
+                   static_cast<double>(rgb & 0xffu) / 255.0, 1.0};
+      return item;
+    };
+    int sub = 0;
+    // Bench slab: top face exactly at y = 0 (parts sit on it).
+    out.items.push_back(boxItem(2.0, 0.012, 1.0, 0, -0.006, 0, 0x111823, sub++));
+    // Grid ribbons at the web's 0.001 grid layer; sections every 0.5 m (every 10th cell).
+    for (int i = 0; i <= 40; i++) {
+      const bool section = (i % 10) == 0;
+      out.items.push_back(boxItem(section ? 0.004 : 0.002, 0.0008, 1.0, -1.0 + i * 0.05,
+                                  0.001, 0, section ? 0x2a3644 : 0x1a222c, sub++));
+    }
+    for (int j = 0; j <= 20; j++) {
+      const bool section = (j % 10) == 0;
+      out.items.push_back(boxItem(2.0, 0.0008, section ? 0.004 : 0.002, 0, 0.001,
+                                  -0.5 + j * 0.05, section ? 0x2a3644 : 0x1a222c, sub++));
+    }
+    return out;
+  }();
+  return kChrome;
+}
+
+}  // namespace
+
 bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera& camera,
                                   std::string& err) {
   if (w_ <= 0 || h_ <= 0 || framebuffer_ == VK_NULL_HANDLE) {
@@ -805,7 +869,10 @@ bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera&
   draws.reserve(list.items.size());
   instances.reserve(list.items.size() * kInstanceFloats);
 
-  for (const auto& item : list.items) {
+  const cryo::app::workshop::DisplayList& chrome = benchChrome();
+  const cryo::app::workshop::DisplayList* lists[2] = {&chrome, &list};
+  for (const auto* lp : lists) {
+  for (const auto& item : lp->items) {
     const auto& mesh = item.mesh;
     const std::size_t nVerts = mesh.positions.size() / 3;
     if (nVerts == 0 || mesh.indices.empty() || mesh.normals.size() != mesh.positions.size())
@@ -843,6 +910,7 @@ bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera&
     const std::array<float, 16> m = cryo::app::toFloat(item.transform);
     instances.insert(instances.end(), m.begin(), m.end());
     for (int c = 0; c < 4; ++c) instances.push_back(static_cast<float>(item.rgba[static_cast<std::size_t>(c)]));
+  }
   }
 
   // ---- UBO: viewProj (depth-fixup × three.js proj × view), light, ambient --------------------

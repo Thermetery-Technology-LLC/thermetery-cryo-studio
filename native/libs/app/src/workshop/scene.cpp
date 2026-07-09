@@ -23,9 +23,14 @@
 //     the tube material (danger > gradient > copper — exactly one paint shows) and the
 //     native list mirrors the swap: collided ⇒ danger rgba + NO gradient colors; live ⇒
 //     gradient colors + WHITE rgba (vertexColor × white = pure gradient); else copper base.
-//   - PORT NUB pending color: SceneInputs carries no pending-connect latch (contract gap,
-//     recorded) — nubs are emitted with the out/in colors only; the pending #53d7f0 override
-//     stays with U1b's view, which owns the InteractionState.
+//   - PORT NUB pending color: SceneInputs carries no pending-connect latch — nubs are
+//     emitted with the out/in colors only; the workshop VIEW overlays the pending #53d7f0
+//     highlight in 2D over the projected nub (workshop_view.cpp, gate-review fix).
+//   - VIOLATION ARC PAIRING (shared latent quirk, gate review): violationArcs skips the arc
+//     for bends with radius <= 0, but buildRoute emits no arc for radius <= 1e-9 (its EPS) —
+//     a clamped radius in (0, 1e-9] would desynchronize the bend→arc pairing. The web has
+//     the IDENTICAL quirk (TubeMesh.tsx:135), so parity holds bug-for-bug; any future fix
+//     must land on BOTH sides simultaneously.
 //   - VIOLATION ARC sampling: the web sweeps ONE TubeGeometry over a CurvePath of all
 //     violating arcs with segs = clamp(arcCount·8, 16, 400); the native list pins one
 //     DrawItem PER violating arc (sub = emission index), each sampled with that same
@@ -63,7 +68,10 @@ constexpr double kJsEpsilon = 2.220446049250313e-16;
 
 // Materials constants (inventory §6; materials/index.ts + TubeMesh.tsx + TubesLayer.tsx).
 constexpr uint32_t kTubeBaseColor = 0xb08d57;       // --accent-2 fallback (TubeMesh baseMat)
-constexpr uint32_t kDangerColor = 0xe5484d;         // --danger (violation / collision paint)
+constexpr uint32_t kDangerColor = 0xff5c5c;         // --danger (src/index.css :root — the
+                                                    // gate review caught the N8.0 contract
+                                                    // pinning the materials HEADLESS fallback
+                                                    // 0xe5484d instead of the CSS var)
 constexpr uint32_t kWaypointActiveColor = 0x53d7f0; // TubesLayer handle active
 constexpr uint32_t kWaypointIdleColor = 0xf2b134;   // TubesLayer handle idle
 constexpr uint32_t kNubOutColor = 0x7ad17a;         // PortNubs output

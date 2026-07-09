@@ -60,6 +60,7 @@
 #include "cryo/app/compile.hpp"                  // partName
 #include "cryo/app/tubes/deleteTube.hpp"         // deleteTubeEdge
 #include "cryo/app/tubes/gauges.hpp"             // tubeGauges, gaugeById, innerDiameter
+#include "cryo/app/tubes/portPose.hpp"          // portWorldPose (pending-nub overlay)
 #include "cryo/app/tubes/resolveRoute.hpp"       // resolveRoute
 #include "cryo/app/tubes/routeSync.hpp"          // syncRoutesToEngine
 #include "cryo/app/units.hpp"                    // fmt, fmtT, fmtP, fmtQ, fmtCOP, fmtMdot, fmtMm
@@ -740,6 +741,38 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
       if (state.renderer->render(list, state.camera, err)) {
         ImGui::Image(state.renderer->textureId(), viewSize);
         imageDrawn = true;
+        // Pending-connect nub highlight (gate-review fix: the web paints the armed OUTPUT
+        // nub #53d7f0 emissive while the connect gesture waits for its second click,
+        // TubesLayer.tsx:297-311; the DisplayList carries no pending latch — scene.cpp
+        // recorded note — so the view overlays it in 2D over the projected nub).
+        if (state.interaction.pending.has_value()) {
+          const auto& pend = *state.interaction.pending;
+          const ca::PartNode* pn = nullptr;
+          for (const ca::PartNode& n : app.nodes) {
+            if (n.id == pend.nodeId) { pn = &n; break; }
+          }
+          const ca::PartTransform* pt = app.workshop.transforms.find(pend.nodeId);
+          if (pn != nullptr && pt != nullptr) {
+            const auto pose =
+                ca::tubes::portWorldPose(ca::kindOf(pn->data), pend.handle, *pt);
+            if (pose.has_value()) {
+              ca::Mat4 pv;
+              pv.multiplyMatrices(
+                  ws::projectionMatrix(state.camera,
+                                       static_cast<double>(w) / static_cast<double>(h)),
+                  ws::viewMatrix(state.camera));
+              const ca::Vec3 ndc = ca::applyMatrix4(pose->position, pv);
+              if (ndc.z < 1.0) {  // in front of the camera
+                const float px = viewMin.x + static_cast<float>((ndc.x + 1.0) / 2.0) * viewSize.x;
+                const float py = viewMin.y + static_cast<float>((1.0 - ndc.y) / 2.0) * viewSize.y;
+                // Radius ≈ the projected 0.012 m nub scaled up like the web's emissive halo.
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddCircleFilled(ImVec2(px, py), 5.0f, IM_COL32(0x53, 0xd7, 0xf0, 0xb0));
+                dl->AddCircle(ImVec2(px, py), 8.0f, kAccentU32, 0, 2.0f);
+              }
+            }
+          }
+        }
       } else {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
         ImGui::PushStyleColor(ImGuiCol_Text, kDanger);

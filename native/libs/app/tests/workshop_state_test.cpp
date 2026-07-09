@@ -189,8 +189,11 @@ void sanitizeRuleTable() {
 }
 
 void sanitizeNonFinite() {
-  // JSON text cannot carry non-finite numbers, but a patched document can (the isVec3 /
-  // Number.isFinite gates are load-bearing for exactly that): inject and re-sanitize.
+  // Non-finite doubles reach sanitize through a patched document — and, ON THE WEB ONLY,
+  // through overflow literals (JSON.parse("1e999") → Infinity, then isVec3 drops the entry).
+  // Natively nlohmann REJECTS overflow literals at parse (out_of_range.406 — the whole file
+  // refuses to open), a gate-review-recorded load divergence for that hand-authored corner;
+  // the isVec3 / finite gates below stay load-bearing for the patched-document path.
   DesignFile df;
   check(df.open(sanitizeFixture()).ok, "sanitize: non-finite fixture opens");
   ojson& w = df.mutableDocument()["workshop"];

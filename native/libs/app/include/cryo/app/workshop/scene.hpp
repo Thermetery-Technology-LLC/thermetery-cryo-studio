@@ -22,7 +22,8 @@
 //
 // Colors resolve through materials constants (inventory §6): tube base --accent-2 #b08d57;
 // selection emissive intensity 0.6 (parts) / 0.5 (tubes, TubeMesh-local); violation overlay
-// --danger #e5484d; waypoint active #53d7f0 / idle #f2b134; port nub out #7ad17a / in
+// --danger #ff5c5c (the CSS :root var — NOT the materials headless fallback #e5484d;
+// gate-review correction); waypoint active #53d7f0 / idle #f2b134; port nub out #7ad17a / in
 // #d17a7a / pending #53d7f0; stale mix 0.5 toward gray (0.35, 0.35, 0.4). Flow animation is
 // renderer-transient (never in the DisplayList — dumps are static by construction).
 //

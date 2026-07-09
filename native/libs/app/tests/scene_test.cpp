@@ -243,7 +243,7 @@ int main() {
     const DisplayList list = buildSceneList(inC);
     for (const DrawItem& item : list.items) {
       if (item.kind == DrawItem::Kind::Tube) {
-        check(rgbaIs(item.rgba, 0xe5484d), "collided tube painted --danger #e5484d");
+        check(rgbaIs(item.rgba, 0xff5c5c), "collided tube painted --danger #ff5c5c");
       }
     }
     // danger > gradient (web material-swap order): a collided LIVE tube shows pure danger —
@@ -262,7 +262,7 @@ int main() {
     for (const DrawItem& item : listCL.items) {
       if (item.kind == DrawItem::Kind::Tube) {
         check(item.mesh.colors.empty(), "collided live tube emits no gradient colors");
-        check(rgbaIs(item.rgba, 0xe5484d), "collided live tube stays pure danger");
+        check(rgbaIs(item.rgba, 0xff5c5c), "collided live tube stays pure danger");
       }
     }
   }
@@ -359,7 +359,7 @@ int main() {
       if (item.kind == DrawItem::Kind::Tube) sawTube = true;
       if (item.kind == DrawItem::Kind::ViolationArc) {
         if (!sawTube) arcsAfterTube = false;
-        check(item.id == "e1" && rgbaIs(item.rgba, 0xe5484d) && !item.mesh.positions.empty(),
+        check(item.id == "e1" && rgbaIs(item.rgba, 0xff5c5c) && !item.mesh.positions.empty(),
               "violation arc: edge id, danger paint, swept geometry");
         check(item.sub == lastArcSub + 1, "violation arcs in emission order");
         lastArcSub = item.sub;

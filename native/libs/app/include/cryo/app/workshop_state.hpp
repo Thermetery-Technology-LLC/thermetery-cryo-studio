@@ -8,9 +8,13 @@
 //
 // INSERTION ORDER IS LOAD-BEARING. The web stores transforms/routes as plain JS objects and
 // serializeDesign dumps them as-is, so JS first-insertion key order == file key order ==
-// seed/patch order. OrderedRecord<T> below reproduces exactly that: upsert of an EXISTING key
-// keeps its position (JS `{...old, [k]: v}` preserves first-insertion order); a NEW key
-// appends. Never replace it with std::map/unordered_map.
+// seed/patch order. OrderedRecord<T> below reproduces that: upsert of an EXISTING key keeps
+// its position (JS `{...old, [k]: v}` preserves first-insertion order); a NEW key appends.
+// Never replace it with std::map/unordered_map. RECORDED DEVIATION (gate review): ES2015
+// additionally enumerates integer-LIKE string keys first in ascending numeric order —
+// reachable only through hand-authored files with pure-integer node/edge ids (app ids always
+// carry a kind prefix); native keeps document order there, and unvisited designs stay
+// byte-preserved either way via patchWorkshop's two-step guard.
 //
 // Web-parity semantics pinned for W1 (workshopStore.ts line refs):
 //   - benchCell(i): col = i % 5, row = floor(i / 5) →
