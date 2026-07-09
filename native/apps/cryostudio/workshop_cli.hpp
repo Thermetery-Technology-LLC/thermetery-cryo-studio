@@ -12,9 +12,10 @@
 //                                "viewport": {w 1280, h 720}, then the DisplayList in scene
 //                                order — per item {kind, id, sub, transform (16 doubles,
 //                                column-major), rgba, mesh: {vertexCount, indexCount,
-//                                positionsHash, normalsHash}} with FNV-1a 64 hex hashes over
-//                                the f32 buffer bytes (full buffers would be MB-scale; the
-//                                hash pins tessellation bytes exactly) — plus "workshop":
+//                                positionsHash, normalsHash, indicesHash, colorsHash when
+//                                colors are present}} with FNV-1a 64 hex hashes over the
+//                                f32/u32 buffer bytes (full buffers would be MB-scale; the
+//                                hashes pin tessellation bytes exactly) — plus "workshop":
 //                                {transforms, routes} as serialized and "collisions" list.
 //                                Iteration order = store/scene order; the dump runs
 //                                syncToGraph + a full routeSync pass (writeback flushed

@@ -1,0 +1,415 @@
+{
+  "version": 5,
+  "app": "cryo-studio",
+  "nodes": [
+    {
+      "id": "demo1-comp",
+      "type": "compressor",
+      "position": {
+        "x": 420.0,
+        "y": 40.0
+      },
+      "data": {
+        "kind": "compressor",
+        "refrigerant": "R290",
+        "displacement": 1.6e-05,
+        "speed": 48.33,
+        "etaVolumetric": 0.85,
+        "etaVolSlope": 0.02,
+        "etaIsentropic": 0.65,
+        "heatLossFraction": 0.1
+      }
+    },
+    {
+      "id": "demo1-cond",
+      "type": "condenser",
+      "position": {
+        "x": 760.0,
+        "y": 240.0
+      },
+      "data": {
+        "kind": "condenser",
+        "UA": 250.0,
+        "mediumInletT": 298.15,
+        "mediumFlowCapacity": 800.0,
+        "subcooling": 3.0,
+        "medium": "air",
+        "airflow": 0.0
+      }
+    },
+    {
+      "id": "demo1-txv",
+      "type": "txv",
+      "position": {
+        "x": 420.0,
+        "y": 440.0
+      },
+      "data": {
+        "kind": "txv",
+        "superheat": 6.0
+      }
+    },
+    {
+      "id": "demo1-plate",
+      "type": "coldplate",
+      "position": {
+        "x": 80.0,
+        "y": 240.0
+      },
+      "data": {
+        "kind": "coldplate",
+        "Q": 1000.0,
+        "linkedToPlateLab": false,
+        "evapDP": 0.0
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "demo1-e-comp-cond",
+      "source": "demo1-comp",
+      "sourceHandle": "out",
+      "target": "demo1-cond",
+      "targetHandle": "in",
+      "data": {
+        "line": {
+          "length": 3.013638083050331,
+          "innerDiameter": 0.0110744,
+          "bendCount": 5.0,
+          "totalBendAngle": 6.374357058920235,
+          "segments": [
+            {
+              "length": 0.11275689471745239,
+              "innerDiameter": 0.0110744,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.6292166165850612
+            },
+            {
+              "length": 0.3615115759210762,
+              "innerDiameter": 0.0110744,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5180625177880627
+            },
+            {
+              "length": 1.8904153470713445,
+              "innerDiameter": 0.0110744,
+              "bendCount": 1.0,
+              "totalBendAngle": 0.07901150962526304
+            },
+            {
+              "length": 0.1624726282468975,
+              "innerDiameter": 0.0110744,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5289924132077517
+            },
+            {
+              "length": 0.4420316370935605,
+              "innerDiameter": 0.0110744,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.6190740017140957
+            },
+            {
+              "length": 0.04444999999999999,
+              "innerDiameter": 0.0110744,
+              "bendCount": 0.0,
+              "totalBendAngle": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "demo1-e-txv-plate",
+      "source": "demo1-txv",
+      "sourceHandle": "out",
+      "target": "demo1-plate",
+      "targetHandle": "in",
+      "data": {
+        "line": {
+          "length": 1.2477656901780996,
+          "innerDiameter": 0.007899399999999999,
+          "bendCount": 4.0,
+          "totalBendAngle": 6.283185307179586,
+          "segments": [
+            {
+              "length": 0.08570392254452484,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.3956914225445249,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.34734142254452494,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.3856914225445249,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.03333750000000002,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 0.0,
+              "totalBendAngle": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "demo1-e-plate-comp",
+      "source": "demo1-plate",
+      "sourceHandle": "out",
+      "target": "demo1-comp",
+      "targetHandle": "in",
+      "data": {
+        "line": {
+          "length": 1.8461219248787257,
+          "innerDiameter": 0.007899399999999999,
+          "bendCount": 4.0,
+          "totalBendAngle": 6.283185307179586,
+          "segments": [
+            {
+              "length": 0.08570392254452487,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.4456914225445249,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.885697657245151,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.3956914225445249,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.03333749999999991,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 0.0,
+              "totalBendAngle": 0.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "edemo1-cond:out-demo1-txv:in",
+      "source": "demo1-cond",
+      "sourceHandle": "out",
+      "target": "demo1-txv",
+      "targetHandle": "in",
+      "data": {
+        "line": {
+          "length": 1.1477656901780995,
+          "innerDiameter": 0.007899399999999999,
+          "bendCount": 4.0,
+          "totalBendAngle": 6.283185307179586,
+          "segments": [
+            {
+              "length": 0.08570392254452487,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.4056914225445249,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.2873414225445249,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.3356914225445249,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 1.0,
+              "totalBendAngle": 1.5707963267948966
+            },
+            {
+              "length": 0.03333749999999999,
+              "innerDiameter": 0.007899399999999999,
+              "bendCount": 0.0,
+              "totalBendAngle": 0.0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {
+      "demo1-comp": {
+        "position": [
+          0.900000000000001,
+          0.0,
+          0.8999999999999992
+        ],
+        "rotationY": 0.0
+      },
+      "demo1-cond": {
+        "position": [
+          -0.6,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      },
+      "demo1-txv": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      },
+      "demo1-plate": {
+        "position": [
+          0.6,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      }
+    },
+    "routes": {
+      "demo1-e-comp-cond": {
+        "waypoints": [
+          [
+            1.056675000000001,
+            0.53,
+            0.8999999999999992
+          ],
+          [
+            -0.6863929375307185,
+            0.53,
+            0.069456278327932
+          ],
+          [
+            -0.806675,
+            0.53,
+            0.0
+          ]
+        ],
+        "gaugeId": "1/2",
+        "autoRouted": false
+      },
+      "demo1-e-txv-plate": {
+        "waypoints": [
+          [
+            0.09167499999999998,
+            0.41,
+            0.0
+          ],
+          [
+            0.45332500000000003,
+            0.41,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo1-e-plate-comp": {
+        "waypoints": [
+          [
+            0.746675,
+            0.47,
+            0.0
+          ],
+          [
+            0.7433250000000011,
+            0.47,
+            0.8999999999999992
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "edemo1-cond:out-demo1-txv:in": {
+        "waypoints": [
+          [
+            -0.393325,
+            0.35,
+            0.0
+          ],
+          [
+            -0.09167499999999998,
+            0.35,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      }
+    }
+  },
+  "plate": {
+    "material": {
+      "name": "Copper",
+      "k": 390.0
+    },
+    "hCoolant": 6000.0,
+    "TcoolantMode": "fromCycle",
+    "TcoolantManual": 253.15,
+    "wettedMode": "internalChannels",
+    "floodLevel": 0.5,
+    "voxelSize": 0.001,
+    "load": {
+      "sources": [
+        {
+          "x": 0.015,
+          "y": 0.015,
+          "w": 0.03,
+          "d": 0.03,
+          "power": 400.0,
+          "label": "die"
+        }
+      ]
+    },
+    "meshName": null,
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
+    "channels": {
+      "enabled": false,
+      "source": "fromCycle",
+      "refrigerantManual": null,
+      "mdotManual": 0.005,
+      "inletPressureManual": 200000.0,
+      "inletQualityManual": 0.2,
+      "inlet": null,
+      "outlet": null,
+      "correlation": "gungorWinterton"
+    }
+  }
+}
