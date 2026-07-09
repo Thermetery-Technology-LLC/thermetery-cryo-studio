@@ -62,6 +62,7 @@ struct WorkshopCliOptions {
   bool autoRoute{false};      ///< --auto-route
   std::string wsE2eDump;      ///< --ws-e2e-dump <out.design.json>
   bool wsDemo{false};         ///< --ws-demo (windowed staging; not a headless mode)
+  std::string checkRouteSpec; ///< --check-route-spec <case.json> (inside --run-cycle)
 
   /// True when any HEADLESS workshop mode was requested (dump/image/e2e — main dispatches).
   bool anyHeadless() const {

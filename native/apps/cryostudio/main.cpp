@@ -245,6 +245,8 @@ Options parseArgs(int argc, char** argv) {
       o.ws.wsE2eDump = argv[++i];
     } else if (std::strcmp(argv[i], "--ws-demo") == 0) {
       o.ws.wsDemo = true;
+    } else if (std::strcmp(argv[i], "--check-route-spec") == 0 && i + 1 < argc) {
+      o.ws.checkRouteSpec = argv[++i];
     } else if (std::strcmp(argv[i], "--ws-smoke") == 0) {
       o.wsSmoke = true;
     }
@@ -1313,7 +1315,11 @@ ImFont* addEmbeddedUiFont(ImGuiIO& io) {
         "≤"
         // N8 workshop gauge labels: ″ (U+2033 DOUBLE PRIME, tubes/gauges "3/8″ ACR"). Its own
         // literal — never adjacent to a \x escape (the GCC greedy-hex gotcha above).
-        "″");
+        "″"
+        // N8 workshop HUD (U1b deviation adjudicated): ⚠ (U+26A0, LiveReadouts condensation
+        // chip) + ▸ (U+25B8, collapsed-HUD caret) — U1b emitted the byte-verbatim strings;
+        // the atlas catches up here.
+        "⚠▸");
     rb.BuildRanges(&ranges);
   }
   ImFontConfig fontCfg;
@@ -1891,6 +1897,13 @@ int main(int argc, char** argv) {
       const int rc = cryostudio::workshop::autoRouteAll(app);
       if (rc != 0) return rc;
     }
+    // --check-route-spec: gate the router-authored LoopLines against the golden case's
+    // embedded web spec under the [F]-pinned tolerances (workshop_cli.hpp) — the spec-side
+    // half of the workshop_route_cycle gate (--check-golden gates the solved result).
+    if (!opts.ws.checkRouteSpec.empty()) {
+      const int rc = cryostudio::workshop::checkRouteSpec(app, opts.ws.checkRouteSpec);
+      if (rc != 0) return rc;
+    }
     std::optional<cryo::SystemSpec> spec = app.beginRunCycle();
     if (!spec.has_value()) {
       std::fprintf(stderr, "run-cycle: compile failed (%zu error(s)):\n", app.compileErrors.size());
@@ -2293,7 +2306,12 @@ int main(int argc, char** argv) {
     // result is a web *resolve* and is carried through finishRunCycle so the Results view shows it.)
     if (auto cyc = app.solver.takeCycleResult()) {
       if (cyc->result) {
-        app.app.finishRunCycle(cyc->result, std::move(cyc->domes), /*stay=*/false);
+        // N8 (U1b deviation adjudicated): a run finishing while the WORKSHOP view is active
+        // stays there — the web HUD's runCycle({stay: true}). The web TopBar run navigates
+        // to Results even from the workshop; native folds both into the view-based rule
+        // (accepted micro-deviation, recorded — the HUD is the workshop's primary Run).
+        const bool stay = app.app.view == cryo::app::AppView::Workshop;
+        app.app.finishRunCycle(cyc->result, std::move(cyc->domes), stay);
       } else {
         app.app.failRunCycle("cycle solve produced no result");
       }

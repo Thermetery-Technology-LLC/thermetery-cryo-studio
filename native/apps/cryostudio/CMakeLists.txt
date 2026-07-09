@@ -237,6 +237,19 @@ if(CRYO_BUILD_TESTS)
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+    # N8 workshop_route_cycle gate of record: demo1 auto-routed by the NATIVE workshop
+    # (syncToGraph + routeSync + writeback), spec-gated against the WEB-generated golden case
+    # (--check-route-spec, [F] tolerances) and result-gated against the web expected under
+    # the Gate C1 cycle tolerances incl. the lineDrops ±0.1% comparator (--check-golden).
+    add_test(NAME "cryostudio::workshop_route_cycle"
+             COMMAND cryostudio --load-demo r290-chiller-1kw --auto-route --run-cycle
+                     --check-route-spec "${CRYO_VALIDATION_DIR}/golden/cases/demo1-workshop-routed.json"
+                     --dump-results-json "${CMAKE_CURRENT_BINARY_DIR}/ws_route_cycle_out.json"
+                     --check-golden "${CRYO_VALIDATION_DIR}/golden/expected/wasm-cpu/demo1-workshop-routed.json")
+    set_tests_properties("cryostudio::workshop_route_cycle" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
     # N7 plate-lab parity gate of record: the E1 sample design through the NEW UI path
     # (loadDesign → beginRunPlate → shared channelsPrep → simulatePlate → finishRunPlate). The
     # driver (plate_e2e_ui.cmake) runs the exe TWICE + byte-compares the canonical dump
