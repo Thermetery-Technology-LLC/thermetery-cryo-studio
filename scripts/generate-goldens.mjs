@@ -61,6 +61,19 @@ const DEMO_SYSTEM_CASES = [
 const DEFAULT_AMBIENT = { T: 298.15, relHumidity: 0.45 };
 
 /**
+ * N8/W3 workshop-routed case(s) (design: docs/PLAN-E3-kickoff.md "N8", the
+ * workshop_route_cycle native gate). Unlike DEMO_SYSTEM_CASES above — which
+ * compiles the untouched demo graph, so `loop.lines` is entirely absent —
+ * each entry here is bootstrapped from a HEADLESS run of the real workshop
+ * routing pipeline (appStore.setGraph -> workshopStore.syncToGraph ->
+ * tubes/routeSync.syncRoutesToEngine -> a synchronously-flushed writeback),
+ * so the compiled SystemSpec carries router-authored LineSpec.segments on
+ * every loop edge. This is the WEB EXPECTED the native `--auto-route
+ * --run-cycle` gate is checked against (CYCLE_NATIVE_GATES incl. lineDrops).
+ */
+const WORKSHOP_ROUTED_CASES = [{ caseId: 'demo1-workshop-routed', demoId: 'r290-chiller-1kw' }];
+
+/**
  * Bootstrap any missing demo-system case files from the live demo graphs.
  * Never touches a case file that already exists — this is additions-only,
  * matching the executor constraint that pre-existing golden fixtures are
@@ -126,6 +139,160 @@ async function bootstrapDemoSystemCases(goldens, engineBlock) {
     // rerun of this bootstrap (were the file ever deleted) is byte-identical.
     writeFileSync(casePath, goldens.canonicalStringify(gcase, 2));
     console.log(`  ${caseId}: bootstrapped case from demos.ts + compileGraph()`);
+  }
+}
+
+/** cycle toleranceGates block shared by every hand-authored/bootstrapped cycle case here. */
+const CYCLE_TOLERANCE_GATES = {
+  TAbsK: 1e-3,
+  pRelTol: 5e-4,
+  hRelTol: 5e-4,
+  mdotRelTol: 5e-4,
+  qRelTol: 5e-4,
+  warningSetsIdentical: true,
+};
+
+/**
+ * Bootstrap any missing workshop-routed case files (WORKSHOP_ROUTED_CASES)
+ * by driving the REAL workshop routing pipeline headlessly, then compiling
+ * the routed graph — same additions-only contract as
+ * bootstrapDemoSystemCases: never touches a case file that already exists.
+ *
+ * Pipeline (mirrors WorkshopView.tsx's mount effect + TubesLayer.tsx's
+ * transforms-change effect, run once, synchronously, with no React):
+ *   1. appStore.setGraph(demo.nodes, demo.edges)              — load the demo
+ *   2. workshopStore.syncToGraph(nodes, edges)                — seed transforms + route stubs
+ *   3. tubes/routeSync.syncRoutesToEngine(...)                — auto-route + schedule writeback
+ *   4. writeback.flush()                                      — land edge.data.line synchronously
+ *   5. compileGraph(nodes, routedEdges)                       — SystemSpec with loop.lines
+ * Step 3's writeback is built with a 0 ms debounce AND explicitly flushed in
+ * step 4 so no setTimeout is left pending when step 5 reads the graph back —
+ * belt-and-suspenders determinism (design note: 0ms debounce OR flush() is
+ * enough; this uses both).
+ */
+async function bootstrapWorkshopRoutedCases(goldens, engineBlock) {
+  const missing = WORKSHOP_ROUTED_CASES.filter(
+    ({ caseId }) => !existsSync(path.join(CASES_DIR, `${caseId}.json`)),
+  );
+  if (missing.length === 0) return;
+
+  const demosMod = await loadModule('src/store/demos.ts');
+  const compileMod = await loadModule('src/ui/builder/compile.ts');
+  const appStoreMod = await loadModule('src/store/appStore.ts');
+  const workshopStoreMod = await loadModule('src/store/workshopStore.ts');
+  const routeSyncMod = await loadModule('src/ui/workshop/tubes/routeSync.ts');
+  const writebackMod = await loadModule('src/ui/workshop/tubes/writeback.ts');
+
+  const app = appStoreMod.useAppStore;
+  const workshop = workshopStoreMod.useWorkshopStore;
+
+  for (const { caseId, demoId } of missing) {
+    const demo = demosMod.demos.find((d) => d.id === demoId);
+    if (!demo) {
+      throw new Error(
+        `generate-goldens: no demo with id '${demoId}' in src/store/demos.ts (needed for ${caseId})`,
+      );
+    }
+
+    // 1. Load the demo exactly as the app does (deep-clone per demos.ts's
+    // documented convention — a demo can be loaded more than once without
+    // aliasing the source arrays).
+    app.getState().setGraph(structuredClone(demo.nodes), structuredClone(demo.edges));
+
+    // 2. Seed workshop transforms (bench-grid auto-placement) + route stubs
+    // for every node/edge in the freshly loaded graph.
+    {
+      const { nodes, edges } = app.getState();
+      workshop.getState().syncToGraph(nodes, edges);
+    }
+
+    // 3+4. Real routing + engine writeback pass. writeback debounce=0 AND an
+    // explicit flush() below — either alone is sufficient, both together
+    // leave nothing to chance in a headless one-shot script.
+    const writeback = writebackMod.createRouteWriteback(
+      (edgeId, line) => app.getState().setEdgeLine(edgeId, line),
+      0,
+    );
+    {
+      const { nodes, edges } = app.getState();
+      const nodeById = new Map(nodes.map((n) => [n.id, n]));
+      const ws = workshop.getState();
+      routeSyncMod.syncRoutesToEngine({
+        edges,
+        routes: ws.routes,
+        nodeById,
+        transforms: ws.transforms,
+        setRoute: workshop.getState().setRoute,
+        writeback,
+        setCollisions: workshop.getState().setCollisions,
+      });
+    }
+    writeback.flush(); // land every scheduled edge.data.line BEFORE compiling
+
+    // 5. Compile the now-routed graph — same compileGraph the builder UI uses,
+    // reading back the post-writeback edges (data.line populated).
+    const { nodes: routedNodes, edges: routedEdges } = app.getState();
+    const { spec, errors } = compileMod.compileGraph(
+      structuredClone(routedNodes),
+      structuredClone(routedEdges),
+    );
+    if (!spec) {
+      throw new Error(
+        `generate-goldens: compileGraph('${demoId}') returned no spec for ${caseId} after routing: ${errors.join('; ')}`,
+      );
+    }
+
+    // Loud assertion (design constraint): the route pass must be complete
+    // before compiling — every one of the four demo1 loop edges (discharge,
+    // liquid, twoPhase, suction) must carry a router-authored, SEGMENTED
+    // LineSpec (M11). A silent no-op route pass (e.g. a broken port-anchor
+    // lookup) would otherwise produce a case indistinguishable from the
+    // unrouted demo1-system fixture — fail loudly instead.
+    const roles = ['suction', 'discharge', 'liquid', 'twoPhase'];
+    const lines = spec.loops && spec.loops[0] && spec.loops[0].lines;
+    const summaries = {};
+    for (const role of roles) {
+      const line = lines && lines[role];
+      if (!line || !Array.isArray(line.segments) || line.segments.length === 0) {
+        throw new Error(
+          `generate-goldens: ${caseId} — the headless workshop routing pass did not land a ` +
+            `segmented LineSpec on loop role '${role}' (found: ${JSON.stringify(line)}). The ` +
+            'route pass (syncRoutesToEngine + writeback.flush()) must be complete before compiling.',
+        );
+      }
+      summaries[role] = {
+        length: line.length,
+        bendCount: line.bendCount,
+        totalBendAngle: line.totalBendAngle,
+      };
+    }
+    console.log(`  ${caseId}: routed line specs landed on all 4 loop roles —`);
+    for (const role of roles) {
+      const s = summaries[role];
+      console.log(
+        `    ${role}: length=${s.length.toFixed(4)} m  bendCount=${s.bendCount}  ` +
+          `totalBendAngle=${s.totalBendAngle.toFixed(4)} rad`,
+      );
+    }
+
+    // Mirror appStore.runCycle(): spec.ambient = {T, relHumidity} from the
+    // store's ambient default, attached post-compile (same as demo1-system).
+    spec.ambient = { T: DEFAULT_AMBIENT.T, relHumidity: DEFAULT_AMBIENT.relHumidity };
+
+    const gcase = {
+      schema: 'cryobench-golden-case-v1',
+      caseId,
+      kind: 'cycle',
+      units: 'SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)',
+      engine: engineBlock,
+      toleranceGates: { cycle: CYCLE_TOLERANCE_GATES },
+      input: spec,
+    };
+    const casePath = path.join(CASES_DIR, `${caseId}.json`);
+    writeFileSync(casePath, goldens.canonicalStringify(gcase, 2));
+    console.log(
+      `  ${caseId}: bootstrapped case from demos.ts + headless workshop routing + compileGraph()`,
+    );
   }
 }
 
@@ -202,6 +369,10 @@ async function main() {
   // case file). Must happen before the case-file listing below so a fresh
   // checkout picks them up in the same invocation.
   await bootstrapDemoSystemCases(goldens, current);
+
+  // N8/W3: materialize demo1-workshop-routed if missing — same first-run-only,
+  // additions-only contract (never touches an existing case file).
+  await bootstrapWorkshopRoutedCases(goldens, current);
 
   const caseFiles = readdirSync(CASES_DIR)
     .filter((f) => f.endsWith('.json'))
