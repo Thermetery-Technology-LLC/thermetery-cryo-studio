@@ -64,6 +64,12 @@ const ALLOW = new Set([
   'Zlib',
   'Unlicense',
   'BSL-1.0',
+  // Bitstream Vera Fonts License — permissive, MIT/X11-style (only restricts
+  // reuse of the "Bitstream Vera"/"DejaVu" names on modified fonts; no
+  // copyleft/source obligations). Ships with native/third_party/dejavu-fonts
+  // per its MANIFEST.json entry; attribution handled via the app's Credits
+  // screen (see e3-native-parity.md N5.3).
+  'Bitstream-Vera',
 ]);
 
 const FLAG = new Set(['MPL-2.0', 'CDDL-1.0']);
