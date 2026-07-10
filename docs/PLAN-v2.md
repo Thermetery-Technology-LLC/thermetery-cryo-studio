@@ -475,10 +475,12 @@ contact-resistance modeling for `HeatSourceRect` loads (α/β: decoration-time-o
 junction/case temperature reporting, no solver changes; γ: solve-for-power under a Tj limit).
 Uses Greek-letter phase tags (α/β/γ) rather than another Latin letter — see that doc's naming
 note for why.
-**E6 kickoff stubbed**: `docs/PLAN-E6-kickoff.md` — inverse HVAC system identification
-(estimate refrigerant charge, cap-tube length, etc. from measurements of a working system;
-parameter estimation over the forward cycle solver). Split out of E5's draft before adoption;
-not yet scoped to milestones.
+**E6 kickoff DRAFTED (same day, stub → full plan)**: `docs/PLAN-E6-kickoff.md` — inverse HVAC
+system identification (fit the forward cycle solver to one measured operating point, then read
+charge off `computeCharge()`; cap-tube length as a multiplicative interval). Scoped to α–ε
+(fit core / charge read-off / higher tiers / native parity / bench Cd calibration, ~25–30
+agent-days) with decisions D-E6-1..8 answering the stub's Q-E6-1..4. Status: DRAFT, pending
+user sign-off.
 
 Amendment 2026-07-05: E1/E2 execution plan adopted — see docs/PLAN-E1-native.md (E2 delivery pivoted
 from Electron+sidecar to a native C++/Vulkan/ImGui application).
