@@ -81,6 +81,28 @@ std::string fnv1a64Hex(const void* data, std::size_t bytes) {
   return std::string(buf);
 }
 
+/// Rounds to the nearest 1e-5 (scene coordinates/normals are O(1) — meters or unit vectors),
+/// computed in double then narrowed, so the quantization step itself doesn't reintroduce
+/// float-rounding noise ahead of the round().
+float quantize1e5(float v) {
+  return static_cast<float>(std::round(static_cast<double>(v) * 1e5) / 1e5);
+}
+
+/// FNV-1a-64 over a QUANTIZED copy of a float buffer, not the raw bytes. Trig-tessellated mesh
+/// vertices (procedural primitives, tube/arc curves — see primitives.cpp's std::sin/std::cos)
+/// are computed via platform libm, which can legitimately differ from the compiler used to
+/// generate the committed golden by a few float32 ULPs (~1.2e-7 relative) — this codebase's own
+/// "libm-ulp doctrine" (see routeNear below) already accepts that class of divergence elsewhere
+/// with a numeric tolerance; a raw byte hash can't express a tolerance, so quantize-then-hash is
+/// the hash-domain equivalent. 1e-5 is ~2 orders of magnitude looser than the expected ULP noise
+/// and ~2-3 orders tighter than any geometry change that would matter (wrong radius/scale/topology
+/// differs by centimeters, not hundredths of a millimeter), so it stays a real regression tripwire.
+std::string fnv1a64HexQuantized(const float* data, std::size_t count) {
+  std::vector<float> q(count);
+  for (std::size_t i = 0; i < count; i++) q[i] = quantize1e5(data[i]);
+  return fnv1a64Hex(q.data(), q.size() * sizeof(float));
+}
+
 // --------------------------------------------------------------------------------------------
 // Settle helpers
 // --------------------------------------------------------------------------------------------
@@ -155,15 +177,17 @@ ojson dumpScene(AppState& app, const std::string& presetName, const ws::Workshop
     ojson mesh;
     mesh["vertexCount"] = item.mesh.positions.size() / 3;
     mesh["indexCount"] = item.mesh.indices.size();
-    mesh["positionsHash"] = fnv1a64Hex(item.mesh.positions.data(),
-                                       item.mesh.positions.size() * sizeof(float));
-    mesh["normalsHash"] =
-        fnv1a64Hex(item.mesh.normals.data(), item.mesh.normals.size() * sizeof(float));
+    // positions/normals/colors: quantized hash (see fnv1a64HexQuantized) — these come from
+    // trig-tessellated geometry and are expected to carry a few ULPs of legitimate cross-compiler
+    // libm noise. indices are pure integer topology (no FP involved) and stay exact-hashed: any
+    // divergence there is a real structural difference, never noise.
+    mesh["positionsHash"] =
+        fnv1a64HexQuantized(item.mesh.positions.data(), item.mesh.positions.size());
+    mesh["normalsHash"] = fnv1a64HexQuantized(item.mesh.normals.data(), item.mesh.normals.size());
     mesh["indicesHash"] =
         fnv1a64Hex(item.mesh.indices.data(), item.mesh.indices.size() * sizeof(uint32_t));
     if (!item.mesh.colors.empty()) {
-      mesh["colorsHash"] =
-          fnv1a64Hex(item.mesh.colors.data(), item.mesh.colors.size() * sizeof(float));
+      mesh["colorsHash"] = fnv1a64HexQuantized(item.mesh.colors.data(), item.mesh.colors.size());
     }
     it["mesh"] = std::move(mesh);
     items.push_back(std::move(it));

@@ -51,8 +51,8 @@
       "mesh": {
         "vertexCount": 148,
         "indexCount": 288,
-        "positionsHash": "6d0897643bc27235",
-        "normalsHash": "b7c3cfc624e09455",
+        "positionsHash": "b4296fff055102e5",
+        "normalsHash": "f8c8eb94c39efbc5",
         "indicesHash": "9240afb483b3417d"
       }
     },
@@ -87,8 +87,8 @@
       "mesh": {
         "vertexCount": 196,
         "indexCount": 384,
-        "positionsHash": "6c2e58ef0690e285",
-        "normalsHash": "80ba60a7ad488255",
+        "positionsHash": "4832495d9871fa2d",
+        "normalsHash": "ad98c36a6e209ca5",
         "indicesHash": "fde8013de1780085"
       }
     },
@@ -123,8 +123,8 @@
       "mesh": {
         "vertexCount": 561,
         "indexCount": 2976,
-        "positionsHash": "6b7faa2c65a889d2",
-        "normalsHash": "b873f10c314366ba",
+        "positionsHash": "50e050ac65e7ac5d",
+        "normalsHash": "90f59cb1079e1a69",
         "indicesHash": "7fa9e659a71af28f"
       }
     },
@@ -555,8 +555,8 @@
       "mesh": {
         "vertexCount": 40,
         "indexCount": 72,
-        "positionsHash": "3ae491cecdd16e0d",
-        "normalsHash": "8d42c9e75d3705e5",
+        "positionsHash": "2bc57107f4999d95",
+        "normalsHash": "b86a62b88ef4cee5",
         "indicesHash": "950ebe5f20475a77"
       }
     },
@@ -591,8 +591,8 @@
       "mesh": {
         "vertexCount": 52,
         "indexCount": 96,
-        "positionsHash": "6065c38d9c1446b5",
-        "normalsHash": "9da0c61abf1694f5",
+        "positionsHash": "61d53c8a1a1ba185",
+        "normalsHash": "241033b23d435aa5",
         "indicesHash": "86c103f2eb546d8d"
       }
     },
@@ -843,8 +843,8 @@
       "mesh": {
         "vertexCount": 12766,
         "indexCount": 70632,
-        "positionsHash": "3f1cb5d38e0f84c2",
-        "normalsHash": "7b3fa3d0a29ac1ad",
+        "positionsHash": "b35a7f707eeff0d6",
+        "normalsHash": "c0a15f4c19e6c515",
         "indicesHash": "38150442249df2ff"
       }
     },
@@ -879,8 +879,8 @@
       "mesh": {
         "vertexCount": 12701,
         "indexCount": 70272,
-        "positionsHash": "66040d496c9c0612",
-        "normalsHash": "6e537aba4de9012e",
+        "positionsHash": "2d1161b57096f94e",
+        "normalsHash": "b530c37decb62aac",
         "indicesHash": "2f646eedf47a384f"
       }
     },
@@ -915,8 +915,8 @@
       "mesh": {
         "vertexCount": 13793,
         "indexCount": 76320,
-        "positionsHash": "b0c65aa20d31a2f1",
-        "normalsHash": "c00bde8082b08d5c",
+        "positionsHash": "814484ef3860925a",
+        "normalsHash": "91fd9481b2349078",
         "indicesHash": "a9e1dac9cf7007ba"
       }
     },
@@ -951,8 +951,8 @@
       "mesh": {
         "vertexCount": 20891,
         "indexCount": 115632,
-        "positionsHash": "ca715e24543760ed",
-        "normalsHash": "97894f0cf4cc8e1a",
+        "positionsHash": "cd04d9e6559b3c81",
+        "normalsHash": "165a2c478b5cfe2c",
         "indicesHash": "7091f485dc5f0674"
       }
     },
@@ -987,8 +987,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     },
@@ -1023,8 +1023,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     },
@@ -1059,8 +1059,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     },
@@ -1095,8 +1095,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     },
@@ -1131,8 +1131,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     },
@@ -1167,8 +1167,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     },
@@ -1203,8 +1203,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     },
@@ -1239,8 +1239,8 @@
       "mesh": {
         "vertexCount": 165,
         "indexCount": 756,
-        "positionsHash": "f8c5726a15145168",
-        "normalsHash": "a565862ad897ead9",
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
         "indicesHash": "0bee259edd163c87"
       }
     }
