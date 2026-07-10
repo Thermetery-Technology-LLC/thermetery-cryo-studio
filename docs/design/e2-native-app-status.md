@@ -49,6 +49,11 @@ render is interactive and the CPU solve is numerically identical to the parity-g
 | **GPU-instanced 3D render** | Real-time smoothness at very high voxel counts (the CPU render already rotates interactively at the sample's surface-voxel count). | Verifying a custom graphics pipeline needs live-window screenshots (blocked — dev exe renders masked) + validation layers (absent locally). The CPU render delivers + verifies the same visualization offscreen. |
 | **GPU-f64 solve in-app** (device unification / zero-copy f64→R32F publish) | Avoids the CPU↔GPU field copy for very large plates. | The result is numerically identical to the CPU solve within `NATIVE_GATES`; the GPU CG backend is already cross-parity-gated (`gpu::plate_couple_parity`). Wiring it into the app's graphics device (single-Vulkan-context) is a pure architecture change with no functional/numerical delta. |
 
+**Disposition (checked 2026-07-10, as of E4/N8 close):** both rows are still deferred — neither was
+picked back up in E3 (`e3-native-parity.md`) or E4 (`e4-coldplate-status.md`). N8's workshop got its
+own GPU-instanced render (`gpu::workshop_renderer`), but that is a separate pipeline for the 3D
+workshop scene, not the plate-lab field render/solve covered by this table.
+
 ## Environment constraints (record)
 
 - `gh`/CI offline (flaky network) → local `ctest` is the gate. The E1 tests + cryoparity build in a

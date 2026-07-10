@@ -1,32 +1,17 @@
-# React + TypeScript + Vite
+# Cryo Studio (formerly CryoBench)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A web-based refrigeration system builder + faithful simulator ("PC Building Simulator for
+HVAC/phase-change"). Assemble vapor-compression systems from parts, run a steady-state thermodynamic
+solve backed by CoolProp (WASM), and analyze cold plates / evaporators imported from CAD (STL) against
+spatially resolved heat loads.
 
-Currently, two official plugins are available:
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the stack, module ownership, and simulation model, and
+[`docs/ARCHITECTURE-v2.md`](docs/ARCHITECTURE-v2.md) for the v2 (3D workshop / line-loss / fidelity
+ladder) architecture. Planning docs live under [`docs/`](docs/); a companion native (C++20 + Vulkan)
+application lives in [`native/`](native/).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Development
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Vite + React 19 + TypeScript. `npm install` is pre-run — do not re-run it per-agent (see
+`ARCHITECTURE.md`). Standard scripts: `npm run dev`, `npm run build`, `npm test` (vitest), lint via
+Oxlint (`.oxlintrc.json`).
