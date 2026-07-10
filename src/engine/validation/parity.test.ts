@@ -239,6 +239,70 @@ describe('checkPlateParity gate thresholds', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Plate contactSources gate (E5/α)
+// ---------------------------------------------------------------------------
+
+describe('checkPlateParity — contactSources', () => {
+  const entry = () => ({
+    label: 'GPU die',
+    TbaseAvg: 295,
+    appliedPower: 340,
+    contactResistance: 20,
+    junctionTemp: 302.93,
+  });
+  const withCs = () => makePlate({ contactSources: [entry()] });
+
+  it('absent on both sides emits no contactSources gate', () => {
+    const r = checkPlateParity(makePlate(), clonePlate(makePlate()), NATIVE_GATES);
+    expect(r.gates.find((x) => x.gate === 'contactSources')).toBeUndefined();
+    expect(r.pass).toBe(true);
+  });
+
+  it('identical entries pass; junctionTemp drift trips at dTmaxK', () => {
+    expect(gate(checkPlateParity(withCs(), withCs(), NATIVE_GATES), 'contactSources').pass).toBe(true);
+
+    const inside = withCs();
+    inside.contactSources![0].junctionTemp += NATIVE_GATES.dTmaxK * 0.5;
+    expect(gate(checkPlateParity(withCs(), inside, NATIVE_GATES), 'contactSources').pass).toBe(true);
+
+    const over = withCs();
+    over.contactSources![0].junctionTemp += NATIVE_GATES.dTmaxK * 1.5;
+    const r = checkPlateParity(withCs(), over, NATIVE_GATES);
+    expect(gate(r, 'contactSources').pass).toBe(false);
+    expect(r.pass).toBe(false);
+  });
+
+  it('TbaseAvg drift trips at dTmaxK', () => {
+    const over = withCs();
+    over.contactSources![0].TbaseAvg += NATIVE_GATES.dTmaxK * 1.5;
+    expect(gate(checkPlateParity(withCs(), over, NATIVE_GATES), 'contactSources').pass).toBe(false);
+  });
+
+  it('presence and identity mismatches fail outright', () => {
+    const missing = checkPlateParity(withCs(), makePlate(), NATIVE_GATES);
+    expect(gate(missing, 'contactSources').pass).toBe(false);
+
+    const relabeled = withCs();
+    relabeled.contactSources![0].label = 'HBM1';
+    expect(gate(checkPlateParity(withCs(), relabeled, NATIVE_GATES), 'contactSources').pass).toBe(false);
+  });
+
+  it('NaN-vs-finite fails; NaN-vs-NaN agrees (the excluded-island case)', () => {
+    const nanSide = withCs();
+    nanSide.contactSources![0].junctionTemp = NaN;
+    expect(gate(checkPlateParity(withCs(), nanSide, NATIVE_GATES), 'contactSources').pass).toBe(false);
+
+    const bothNan = withCs();
+    bothNan.contactSources![0].TbaseAvg = NaN;
+    bothNan.contactSources![0].junctionTemp = NaN;
+    const otherNan = withCs();
+    otherNan.contactSources![0].TbaseAvg = NaN;
+    otherNan.contactSources![0].junctionTemp = NaN;
+    expect(gate(checkPlateParity(bothNan, otherNan, NATIVE_GATES), 'contactSources').pass).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Cycle gates
 // ---------------------------------------------------------------------------
 

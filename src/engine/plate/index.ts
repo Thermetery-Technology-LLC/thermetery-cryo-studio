@@ -18,7 +18,14 @@
  *  - The ambient Robin BC requires BOTH hAmbient and Tambient; if only one is
  *    given it is ignored with an AMBIENT_BC_INCOMPLETE warning.
  */
-import type { PlateSimInput, PlateSimResult, SatTable, SimWarning } from '../types';
+import type {
+  ContactSourceResult,
+  HeatSourceRect,
+  PlateSimInput,
+  PlateSimResult,
+  SatTable,
+  SimWarning,
+} from '../types';
 import { runCoupledChannels } from './channels/couple';
 import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
@@ -81,6 +88,11 @@ function finalizeResult(args: {
   sol: ConductionSolution;
   robin: RobinFace[];
   loadedCellPower: Map<number, number>;
+  /**
+   * E5/α: rects that carry contactResistance, with their loaded cells. Empty ⇒
+   * no contactSources field on the result (the channels/flooded presence rule).
+   */
+  contactTracks: { rect: HeatSourceRect; cells: number[] }[];
   appliedPower: number;
   droppedPower: number;
   wettedArea: number;
@@ -161,7 +173,7 @@ function finalizeResult(args: {
     });
   }
 
-  return {
+  const result: PlateSimResult = {
     ok: sol.ok,
     grid: { nx: grid.nx, ny: grid.ny, nz: grid.nz, dx: grid.dx, origin: grid.origin },
     solid: grid.solid,
@@ -178,6 +190,44 @@ function finalizeResult(args: {
     warnings,
     error: sol.ok ? undefined : (sol.error ?? 'Solve failed'),
   };
+
+  // E5/α decoration: per-source base temperature + implied junction temperature
+  // above the lumped TIM/IHS stack. Post-assigned (never in the literal) so the
+  // key is ABSENT — not undefined — when no rect carries contactResistance,
+  // keeping pre-E5 results byte-identical (the channels/flooded presence rule).
+  // Recorded α limits (both engines identical, parity treats both-NaN as agreement):
+  // a rect whose cells were ALL excluded by ISOLATED_SOLID emits NaN TbaseAvg/
+  // junctionTemp and appliedPower echoes the rect's REQUESTED power (per-rect
+  // exclusion accounting doesn't exist — the aggregate only knows the total);
+  // a partially-clipped rect keeps the nominal w·d flux area (the physical TIM
+  // footprint) even though the solve crams full power into the surviving columns.
+  if (args.contactTracks.length > 0) {
+    result.contactSources = args.contactTracks.map(({ rect, cells }): ContactSourceResult => {
+      let sum = 0;
+      let n = 0;
+      for (const cell of cells) {
+        const v = sol.T[cell];
+        if (Number.isFinite(v)) {
+          sum += v;
+          n++;
+        }
+      }
+      const TbaseSrc = n > 0 ? sum / n : NaN;
+      const R = rect.contactResistance as number; // K·mm²/W, validated at load placement
+      // (power / rect area)·R″·1e-6 — flux over the physical interface footprint
+      // w·d (not the voxelized cell area); 1e-6 converts R″ mm²→m².
+      const junctionTemp = TbaseSrc + (rect.power / (rect.w * rect.d)) * R * 1e-6;
+      return {
+        label: rect.label,
+        TbaseAvg: TbaseSrc,
+        appliedPower: rect.power,
+        contactResistance: R,
+        junctionTemp,
+      };
+    });
+  }
+
+  return result;
 }
 
 export function runPlateSim(
@@ -283,6 +333,9 @@ export function runPlateSim(
   progress(26, 'applying heat loads');
   const neumann: NeumannSource[] = [];
   const loadedCellPower = new Map<number, number>(); // cell → W (dedup for TbaseAvg)
+  // E5/α: per-rect cell lists for rects carrying contactResistance — tracked
+  // ALONGSIDE the aggregate dedup map above, O(loaded cells) like it (D-E5-4).
+  const contactTracks: { rect: HeatSourceRect; cells: number[] }[] = [];
   let appliedPower = 0;
   let droppedPower = 0;
   for (const rect of input.load.sources) {
@@ -312,6 +365,21 @@ export function runPlateSim(
       loadedCellPower.set(cell, (loadedCellPower.get(cell) ?? 0) + perCell);
     }
     appliedPower += rect.power;
+    // != null: a JSON-authored literal `null` means absent (the native readOpt rule
+    // treats present-but-null keys as absent — same file, same silence on both sides).
+    if (rect.contactResistance != null) {
+      if (Number.isFinite(rect.contactResistance) && rect.contactResistance >= 0) {
+        contactTracks.push({ rect, cells });
+      } else {
+        warnings.push({
+          code: 'BAD_CONTACT_RESISTANCE',
+          severity: 'warning',
+          message:
+            `Heat source "${rect.label ?? 'unnamed'}" has an invalid contact resistance ` +
+            `(${rect.contactResistance} K·mm²/W, must be a finite number ≥ 0) — ignored.`,
+        });
+      }
+    }
   }
   if (appliedPower <= 0) {
     warnings.push({
@@ -366,6 +434,7 @@ export function runPlateSim(
       sol: outcome.sol,
       robin: outcome.robin,
       loadedCellPower,
+      contactTracks,
       appliedPower,
       droppedPower,
       wettedArea,
@@ -407,6 +476,7 @@ export function runPlateSim(
           sol: outcome.sol,
           robin: outcome.robin,
           loadedCellPower,
+          contactTracks,
           appliedPower,
           droppedPower,
           wettedArea: outcome.wettedArea,
@@ -475,6 +545,7 @@ export function runPlateSim(
     sol,
     robin,
     loadedCellPower,
+    contactTracks,
     appliedPower,
     droppedPower,
     wettedArea,

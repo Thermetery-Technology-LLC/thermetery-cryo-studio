@@ -77,6 +77,9 @@ cryo::PlateSimInput buildInput(const json& in) {
     r.x = src.at("x").get<double>(); r.y = src.at("y").get<double>();
     r.w = src.at("w").get<double>(); r.d = src.at("d").get<double>();
     r.power = src.at("power").get<double>();
+    if (src.contains("label")) r.label = src.at("label").get<std::string>();
+    if (src.contains("contactResistance"))  // E5/α
+      r.contactResistance = src.at("contactResistance").get<double>();
     input.load.sources.push_back(r);
   }
   if (in.contains("hAmbient")) input.hAmbient = in.at("hAmbient").get<double>();
@@ -145,6 +148,37 @@ void runCase(const std::string& caseId) {
     }
   }
 
+  // E5/α contactSources gates: presence rule + per-entry identity and temperatures.
+  if (ex.contains("contactSources")) {
+    ct::check(r.contactSources.has_value(), caseId + ": contactSources present");
+    const json& ecs = ex.at("contactSources");
+    ct::check(r.contactSources.has_value() && r.contactSources->size() == ecs.size(),
+              caseId + ": contactSources count");
+    // ct::check records-and-continues, so guard the loop bound: a presence-rule
+    // regression must report FAIL above, not dereference an empty optional here.
+    const std::size_t nCs =
+        r.contactSources.has_value() ? std::min(r.contactSources->size(), ecs.size()) : 0;
+    for (std::size_t i = 0; i < nCs; ++i) {
+      const cryo::ContactSourceResult& a = (*r.contactSources)[i];
+      const json& e = ecs[i];
+      const std::string at = "@" + std::to_string(i);
+      if (e.contains("label"))
+        ct::check(a.label.has_value() && *a.label == e.at("label").get<std::string>(),
+                  caseId + " cs label" + at);
+      ct::check(relOk(a.appliedPower, e.at("appliedPower").get<double>(), 1e-9),
+                caseId + " cs appliedPower" + at);
+      ct::check(relOk(a.contactResistance, e.at("contactResistance").get<double>(), 1e-9),
+                caseId + " cs contactResistance" + at);
+      ct::check(std::abs(a.TbaseAvg - e.at("TbaseAvg").get<double>()) <= 1e-3,
+                caseId + " cs TbaseAvg dTmaxK<=1e-3" + at, "native=" + std::to_string(a.TbaseAvg));
+      ct::check(std::abs(a.junctionTemp - e.at("junctionTemp").get<double>()) <= 1e-3,
+                caseId + " cs junctionTemp dTmaxK<=1e-3" + at,
+                "native=" + std::to_string(a.junctionTemp));
+    }
+  } else {
+    ct::check(!r.contactSources.has_value(), caseId + ": contactSources absent (presence rule)");
+  }
+
   // Warning-code multiset.
   std::vector<std::pair<std::string, std::string>> actW, expW;
   for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
@@ -168,5 +202,6 @@ int main() {
   // COOLPROP-free plate system cases (r134a needs CoolProp buildSatTable — gated elsewhere).
   runCase("plate-e0-sample-200w");
   runCase("plate-e1-sample-synthetic");
+  runCase("plate-e0-a100-contact");  // E5/α — mixed R″/no-R″ A100 rects, contactSources gates
   return ct::exitCode();
 }

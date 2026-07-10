@@ -419,6 +419,23 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         }
       }
     }
+
+    // E5/α R″ contact cell (tsx .src-geom 5th cell): display `contactResistance ?? 0`,
+    // commit >0 else clear — the refrigerantCharge canonical-absent pattern (0 = direct
+    // contact ⇒ absent key ⇒ pre-E5-identical results). Units K·mm²/W (vendor datasheet).
+    ImGui::SameLine();
+    textColored(kMuted, "R″");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = direct contact (no IHS/TIM stack)");
+    ImGui::SameLine();
+    std::optional<double> rv = plateNumberField(
+        "##lm_rcontact", sources[i].contactResistance.value_or(0.0), 1, 0.0, std::nullopt,
+        "K·mm²/W", false, 64.0f);
+    if (rv.has_value()) {
+      std::vector<HeatSourceRect> next = sources;
+      next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
+      ca::applyLoadSources(st, next);
+      sources = st.plate.load.sources;
+    }
     ImGui::PopID();
   }
   if (sources.empty()) textColored(kMuted, "No heat sources — add one below.");

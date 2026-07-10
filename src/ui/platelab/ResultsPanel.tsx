@@ -84,12 +84,61 @@ export default function ResultsPanel() {
         </>
       ) : null}
 
+      {result.contactSources ? <ContactSourcesResults entries={result.contactSources} /> : null}
+
       {result.channels ? <ChannelsResults channels={result.channels} /> : null}
 
       {result.flooded ? <FloodedResults flooded={result.flooded} /> : null}
 
       {result.warnings.length > 0 ? <WarningList warnings={result.warnings} /> : null}
     </section>
+  );
+}
+
+/**
+ * E5/α: per-source junction/case temperature above the lumped TIM/IHS stack.
+ * Present IFF any load rect carries contactResistance (the channels/flooded
+ * presence rule). Unlike the grid-derived "Junction estimate" above, these come
+ * from the engine's contactSources decoration — the solved per-source base
+ * temperature plus (power/area)·R″.
+ */
+function ContactSourcesResults({
+  entries,
+}: {
+  entries: NonNullable<PlateSimResult['contactSources']>;
+}) {
+  return (
+    <>
+      <h4 className="res-sub">Contact stack (junction)</h4>
+      <dl className="res-grid">
+        {entries.map((e, i) => {
+          const label = e.label && e.label.length > 0 ? e.label : `source ${i + 1}`;
+          const tooltip = `R″ ${fmt(e.contactResistance, 1)} K·mm²/W over ${fmt(e.appliedPower, 1)} W`;
+          return (
+            <ContactSourceRow key={i} label={label} tooltip={tooltip} e={e} />
+          );
+        })}
+      </dl>
+    </>
+  );
+}
+
+function ContactSourceRow({
+  label,
+  tooltip,
+  e,
+}: {
+  label: string;
+  tooltip: string;
+  e: NonNullable<PlateSimResult['contactSources']>[number];
+}) {
+  return (
+    <>
+      <dt title={tooltip}>{label}</dt>
+      <dd className="res-hot">
+        {fmtT(e.junctionTemp)} (+{fmt(e.junctionTemp - e.TbaseAvg, 1)} K)
+      </dd>
+    </>
   );
 }
 

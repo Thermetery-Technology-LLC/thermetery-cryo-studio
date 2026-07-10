@@ -431,6 +431,12 @@ struct HeatSourceRect {
   double d{0};      ///< depth (y extent), m.
   double power{0};  ///< W, spread uniformly over the rectangle.
   std::optional<std::string> label;
+  /// E5/α: effective die→plate contact resistance R″ above this source (lumped TIM(s)+IHS
+  /// stack), K·mm²/W (D-E5-2). Decoration-only — never feeds back into the solve (D-E5-1).
+  /// Absent ⇒ no contactSources entry; results stay byte-identical. Declared last WITH a
+  /// default member initializer so the positional brace-init literals (presets.cpp etc.)
+  /// stay valid under -Wmissing-field-initializers.
+  std::optional<double> contactResistance{};
 };
 
 struct LoadMap {
@@ -599,6 +605,18 @@ struct PlateChannelsResult {
   std::vector<int16_t> sBin;       ///< Per-voxel s-bin index, −1 = n/a.
 };
 
+/// E5/α per-source contact-resistance readouts. One entry per load rect that carries
+/// contactResistance AND landed on solid cells (LOAD_OUTSIDE_PLATE rects emit nothing).
+/// Field order is the pinned serialization order (mirrors src/engine/types.ts).
+struct ContactSourceResult {
+  std::optional<std::string> label;  ///< Echo of HeatSourceRect.label.
+  double TbaseAvg{0};          ///< Mean base T over THIS rect's loaded cells (finite only), K.
+  double appliedPower{0};      ///< W this rect applied to the solve.
+  double contactResistance{0}; ///< Echo of the input R″, K·mm²/W.
+  /// TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 — implied junction/case T, K.
+  double junctionTemp{0};
+};
+
 struct PlateSimResult {
   bool ok{false};
   VoxelGridInfo grid;
@@ -628,6 +646,10 @@ struct PlateSimResult {
   /// flooded.chargeInverse (the M1 user-set-level solve emits nothing here — the
   /// channels-result presence rule keeps the P2 golden byte-stable).
   std::optional<FloodedChargeResult> flooded;
+  /// E5/α per-source junction/case readouts. Present IFF any load rect carries
+  /// contactResistance (the channels/flooded presence rule) — inputs without it keep
+  /// results byte-identical to pre-E5.
+  std::optional<std::vector<ContactSourceResult>> contactSources;
   std::optional<ResultProvenance> provenance;   ///< E1+ paths only.
 };
 
