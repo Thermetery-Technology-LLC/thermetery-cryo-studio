@@ -467,13 +467,18 @@ Shipped in `src/ui/workshop/tubes/collision.ts` (+ defaultRoute/routeSync/worksh
   tube with the danger material, and list in the TubeInspector with named parts.
 - Still out of scope: avoidance for manual routes (user geometry is never rewritten) and part-vs-part.
 
-## Amendment 2026-07-10 — E5 proposed: contact resistance (IHS + TIM)
+## Amendment 2026-07-10 — E5 adopted: contact resistance (IHS + TIM); E6 stubbed
 
 E1–E4 (execution epics) are all CLOSED; see each epic's own status doc under `docs/design/`.
-**E5 kickoff drafted**: `docs/PLAN-E5-kickoff.md` — engine-side IHS/TIM contact-resistance
-modeling for `HeatSourceRect` loads (decoration-time-only junction/case temperature reporting,
-no solver changes). Status: DRAFT, pending user sign-off. Uses Greek-letter phase tags (α/β/γ)
-rather than another Latin letter — see that doc's naming note for why.
+**E5 ACTIVE**: `docs/PLAN-E5-kickoff.md` adopted same day — engine-side IHS/TIM
+contact-resistance modeling for `HeatSourceRect` loads (α/β: decoration-time-only
+junction/case temperature reporting, no solver changes; γ: solve-for-power under a Tj limit).
+Uses Greek-letter phase tags (α/β/γ) rather than another Latin letter — see that doc's naming
+note for why.
+**E6 kickoff stubbed**: `docs/PLAN-E6-kickoff.md` — inverse HVAC system identification
+(estimate refrigerant charge, cap-tube length, etc. from measurements of a working system;
+parameter estimation over the forward cycle solver). Split out of E5's draft before adoption;
+not yet scoped to milestones.
 
 Amendment 2026-07-05: E1/E2 execution plan adopted — see docs/PLAN-E1-native.md (E2 delivery pivoted
 from Electron+sidecar to a native C++/Vulkan/ImGui application).

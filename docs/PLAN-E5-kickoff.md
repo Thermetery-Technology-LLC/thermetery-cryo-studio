@@ -1,8 +1,9 @@
 # Cryo Studio — E5 Kickoff: Contact Resistance — IHS + TIM (α–β–γ)
 
-Status: DRAFT — proposed 2026-07-10, pending user sign-off on the decisions below. Engine-only
+Status: ACTIVE — proposed and adopted 2026-07-10 (decisions below are of record). Engine-only
 addition; no dependency on E1–E4 (all closed) beyond building on the existing plate/coldplate
-contracts.
+contracts. A fourth milestone briefly drafted here (δ — inverse HVAC system identification)
+moved to its own epic before adoption: see `PLAN-E6-kickoff.md`.
 
 **Naming note.** Phase tags use Greek letters — **α, β, γ** (ASCII `alpha`/`beta`/`gamma` in
 branch/commit names, e.g. `e5/alpha`) — instead of another Latin letter. A survey of this repo's
@@ -25,11 +26,11 @@ resistance. That resistance doesn't change how much heat flows (power is the fix
 quantity in every validation scenario this tool targets), but it changes what temperature the
 actual die reaches for a given coldplate performance — exactly the number a real thermal
 validation cares about. The two existing realistic load presets, `buildThreadripper` and
-`buildA100` (`src/engine/plate/presets.ts`, native `libs/plate/src/presets.cpp`), both model real
+`buildA100` (`src/engine/plate/presets.ts`, native `native/libs/plate/src/presets.cpp`), both model real
 parts that ship with a real IHS+TIM stack, so this closes a genuine accuracy gap in the tool's
 own flagship scenarios, not a hypothetical one.
 
-## Decisions of record (proposed — need your sign-off)
+## Decisions of record (adopted 2026-07-10)
 
 - **D-E5-1 Decoration-time-only for v1, no solver changes.** Since load power is fixed/Neumann,
   the coldplate's own solved temperature field doesn't depend on anything upstream of it — contact
@@ -37,7 +38,8 @@ own flagship scenarios, not a hypothetical one.
   pure reporting addition: given the already-solved per-source base temperature and the known
   heat flux, compute an implied junction/case temperature. Zero changes to the FDM assembly,
   voxelizer, or Robin-BC machinery. This is the biggest scope-reduction in this plan — flag if you
-  want it re-examined. A feedback-coupled (temperature-driven) mode is γ, explicitly a stretch.
+  want it re-examined. The solve-for-power inverse is γ — a committed milestone, kept cheap by
+  the solve's linearity in source powers (verified fact #5).
 - **D-E5-2 One R'' number is the contract, not four.** Rather than requiring TIM1 (k, bond-line
   thickness) + IHS (thickness, k) + TIM2 (k, bond-line thickness) as separate inputs, the
   persisted/solver-facing field is a single `contactResistance` (R″, K·mm²/W per source) —
@@ -76,6 +78,14 @@ own flagship scenarios, not a hypothetical one.
 4. UI touch points: `src/ui/platelab/LoadMapEditor.tsx` — its own file header says the side list
    "edits label + power" today; that's where a per-rectangle R″ field slots in. Native mirror:
    `apps/cryostudio/ui/platelab/loadmap_editor.cpp`.
+5. The plate FDM solve is LINEAR in source powers on the uniform-h path: `solveConduction`
+   (`src/engine/plate/fdm.ts:87`) assembles an SPD system where Robin faces contribute fixed
+   `h·A` / `h·A·Tf` terms and Neumann sources land purely on the RHS — so for fixed coolant
+   conditions, superposition holds and Tj(P) is affine. Only the coupled-channel path is
+   nonlinear (boiling closures evaluate h at the wall temperature, and the per-channel march
+   heats the coolant downstream — `src/engine/plate/channels/couple.ts`, `march.ts`), and even
+   there each outer Picard iteration is a linear solve at a frozen Robin set. This is what
+   makes γ small (see below).
 
 ## Milestones
 
@@ -113,13 +123,25 @@ own flagship scenarios, not a hypothetical one.
   round-trips through α's solve; preset defaults produce plausible junction temperatures against
   known TDPs (sanity, not a validation claim).
 
-### γ — Temperature-driven / outer-coupled sources (sketch; decide at β exit)
+### γ — Solve-for-power under a Tj limit (~2–3 agent-days)
 
-Only relevant if a user wants to specify a max junction temperature and solve for allowable power
-(or the reverse: what power keeps Tj under a limit given coolant conditions) — a real outer
-iteration feeding contact resistance back into the solve, unlike α/β's decoration-only approach.
-**Default: not in scope for E5** unless a real validation need surfaces at β's exit review — every
-load source in this engine is specified as fixed power today, and α/β fully cover that case.
+The inverse of α on the plate side: specify a max junction temperature and solve for allowable
+power (or equivalently, what power keeps Tj under a limit given coolant conditions), feeding
+contact resistance back into the solve rather than decorating after it. Cheaper than "real
+outer iteration" suggests — see verified fact #5.
+
+- **[F] contract**: the real design question is multi-source semantics — solve for ONE
+  designated source's power with the others held fixed, or scale all sources by a common
+  factor? Proposal: designated-source, `solveFor?: {label, maxJunctionTemp}` on the sim input
+  (scale-all can be emulated by running it per source). Decide before [O] starts.
+- **[O] engine**: on the uniform-h path Tj(P) is affine (fact #5), so allowable power falls out
+  of two forward solves in closed form — no iteration at all. On the coupled-channel path it's
+  a scalar 1-D root-find (secant/bisection over power, ~5–10 outer solves) wrapped around the
+  existing solve — no new solver architecture either way.
+- **[S] web UI + [O] native mirror**: same touch points as α.
+- **Gate γ**: round-trip property — solve for allowable power, re-run forward at that power,
+  recover Tj = limit within tolerance, on BOTH the linear and coupled-channel paths; goldens
+  untouched when `solveFor` is absent.
 
 ## Out of scope (explicitly, indefinitely)
 
@@ -127,7 +149,15 @@ Spatially-resolved, meshed IHS/TIM geometry — asperity/void-level contact mode
 pressure-dependent bond-line thickness, TIM pump-out over thermal cycling. This would need
 multi-material FDM support that doesn't exist anywhere in the plate solver today (verified fact
 #1) and is research-grade scope for a tool whose value here is the lumped R″ number TIM vendors
-already publish and validate against. Revisit only if a specific campaign needs it.
+already publish and validate against.
+
+One bounded question IS worth answering without building any of it: at what precision does
+spatially-resolved contact modeling start to matter, and how far off is the lumped-R″ + voxel
+approach for a representative case? Frame it as a time-boxed [S] spike (an error-bound memo
+comparing α's decoration against a reference meshed solution — external tool or hand analysis,
+NOT new engine code), scheduled after Gate β so it can use α's shipped numbers. The memo's
+answer decides whether this section ever reopens; the implementation stays out of scope
+regardless.
 
 ## Risks (mitigations of record)
 
@@ -136,4 +166,4 @@ already publish and validate against. Revisit only if a specific campaign needs 
 | Per-source base-temp tracking doubles cell-walk cost on large plates | second map is O(loaded cells), same order as the existing dedup map it walks alongside — not O(grid) |
 | Users conflate R″ (area-specific, K·mm²/W) with a bare thermal resistance (K/W) | field label + units always "K·mm²/W" in both UIs; stack calculator shows the per-area math explicitly |
 | Materials-table numbers get treated as authoritative without real bench validation | `provenance` field mandatory (D-E5-3); no entry ships without a cited source, matching Parts-DB discipline |
-| Scope creep into first-principles contact physics | explicitly out of scope (above); γ requires a real surfaced need before starting, not default |
+| Scope creep into first-principles contact physics | explicitly out of scope (above); the post-β precision spike is a time-boxed memo, not engine work, and gates any reopening |
