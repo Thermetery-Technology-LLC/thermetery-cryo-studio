@@ -125,6 +125,7 @@ SystemKind parseSystemKind(const std::string& s) {
 WettedMode parseWettedMode(const std::string& s) {
   if (s == "internalChannels") return WettedMode::InternalChannels;
   if (s == "allExceptBase") return WettedMode::AllExceptBase;
+  if (s == "floodedPool") return WettedMode::FloodedPool;  // design v5 (E4/P1)
   throw std::runtime_error("unknown WettedMode: " + s);
 }
 BoilingCorrelation parseBoilingCorrelation(const std::string& s) {
@@ -238,9 +239,11 @@ void from_json(const json& j, EvaporatorThermal& v) {
 
 void to_json(json& j, const EvaporatorImposedLoad& v) {
   j = json{{"mode", "imposedLoad"}, {"Q", v.Q}};
+  writeOpt(j, "flooded", v.flooded);  // E4/P4, iff set (compile sets iff true)
 }
 void from_json(const json& j, EvaporatorImposedLoad& v) {
   v.Q = j.value("Q", 0.0);
+  readOpt(j, "flooded", v.flooded);  // E4/P4
 }
 
 void to_json(json& j, const EvaporatorSpec& v) {
@@ -425,6 +428,7 @@ void to_json(json& j, const LoopSpec& v) {
   writeOpt(j, "cascadeSubcooling", v.cascadeSubcooling);
   writeOpt(j, "lines", v.lines);
   writeOpt(j, "volumes", v.volumes);
+  writeOpt(j, "refrigerantCharge", v.refrigerantCharge);  // E4/P3 M2, kg
   writeOpt(j, "evapDP", v.evapDP);
 }
 void from_json(const json& j, LoopSpec& v) {
@@ -438,6 +442,7 @@ void from_json(const json& j, LoopSpec& v) {
   readOpt(j, "cascadeSubcooling", v.cascadeSubcooling);
   readOpt(j, "lines", v.lines);
   readOpt(j, "volumes", v.volumes);
+  readOpt(j, "refrigerantCharge", v.refrigerantCharge);  // E4/P3 M2, kg
   readOpt(j, "evapDP", v.evapDP);
 }
 

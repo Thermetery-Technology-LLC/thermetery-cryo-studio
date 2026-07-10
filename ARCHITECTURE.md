@@ -56,7 +56,8 @@ directories must not import engine internals beyond `src/engine/types.ts` (types
 knowledge (correlations, numerics, tuning constants) never lives in a UI file. This keeps a future OSS
 split a repo split, not surgery. The 3D workshop (`src/ui/workshop/`), engine, and CHT solvers stay
 closed. See `docs/ARCHITECTURE-v2.md` for the full v2 architecture (line-loss contract, workshop/router
-data models, renderer decision, and the E0–E3 fidelity ladder).
+data models, renderer decision, and the F0–F3 fidelity ladder — not to be confused with the E1/E2/E3
+execution epics of the same numbers; see that doc's §6 naming note).
 
 ## Simulation model (v1)
 

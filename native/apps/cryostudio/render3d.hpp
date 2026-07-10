@@ -22,8 +22,14 @@ namespace cryostudio {
 // plate at (azimuthDeg around +z, elevationDeg above the xy-plane). Empty result / no solid ⇒ a
 // cleared (dark) image. Deterministic. The interactive viewport drags az/el; --dump-3d uses the
 // defaults (a front-above isometric view).
+//
+// `maxLayers` is the web Viewport3D z-cutoff (voxelMesh.count = cumByLayer[layers]): draw only
+// the surface voxels of z-layers BELOW maxLayers, cutting the solid open to expose the interior
+// field. < 0 (the default, and the --dump-3d path — byte outputs unchanged) ⇒ all layers;
+// otherwise clamped to [1, nz].
 std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h,
                                                     double azimuthDeg = 35.0,
-                                                    double elevationDeg = 33.0);
+                                                    double elevationDeg = 33.0,
+                                                    int maxLayers = -1);
 
 }  // namespace cryostudio

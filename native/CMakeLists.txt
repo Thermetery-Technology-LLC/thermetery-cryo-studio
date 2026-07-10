@@ -116,6 +116,7 @@ add_subdirectory(libs/props)
 add_subdirectory(libs/conduction)
 add_subdirectory(libs/cycle)
 add_subdirectory(libs/plate)  # N4 — cold-plate CHT lab
+add_subdirectory(libs/app)    # E3/N5 — app-layer store (graph, compile, demos, units)
 
 # ============================================================================================
 # shaders (glslang recompile + spirv_current byte-compare; SKIPPED when glslang absent)
@@ -132,6 +133,10 @@ cryo_compile_shader(cg_scalar.comp)
 cryo_compile_shader(cg_update_xr.comp)
 cryo_compile_shader(cg_update_p.comp)
 cryo_compile_shader(cg_true_residual.comp)
+# N8 V1 workshop instanced-Lambert graphics pair (the first non-compute stages; the stage
+# flag derives from the extension — see CompileShaders.cmake).
+cryo_compile_shader(workshop_lambert.vert)
+cryo_compile_shader(workshop_lambert.frag)
 cryo_finalize_shaders()
 
 # ============================================================================================

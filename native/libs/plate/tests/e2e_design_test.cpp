@@ -58,7 +58,7 @@ int main() {
   cryo::DesignFile design;
   const cryo::DesignOpenResult opened = design.open(text);
   ct::check(opened.ok, "design opens", opened.error);
-  ct::check(design.version() == 4, "design version 4");
+  ct::check(design.version() == 5, "design version 5 (E4/P1 writer)");
   ct::check(design.app() == "cryo-studio", "design app tag");
 
   // 2) Lossless interchange. The on-disk design is byte-REPRODUCED by DesignFile::save() — save()

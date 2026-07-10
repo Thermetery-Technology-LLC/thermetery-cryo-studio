@@ -410,20 +410,27 @@ GPU win is 15–30× per CG iteration).
 
 Fidelity ladder (each level ships value; later levels never invalidate earlier ones):
 
-- **E0 — shipped (v1):** 3D solid conduction FDM, uniform manual h, fixed Tsat from the cycle solve.
-- **E1 — correlation-coupled plate (v2.x, CPU f64):** per-channel 1D two-phase march (quality, mass
+> **Naming note (added 2026-07-10):** these are physics-fidelity tiers (F0–F3), distinct from the
+> execution epics (E1, E2, E3...) tracked in `PLAN-E*-kickoff.md`. F1 shipped as execution epic **E1**
+> (`docs/design/e1-plate-march.md`) — same thing, consistent numbering. F2 and F3 below are NOT the
+> same as the completed execution epics **E2** (native app, `docs/design/e2-native-app-status.md`) or
+> **E3** (native GUI parity, `docs/design/e3-native-parity.md`) — they only happen to share a digit.
+> F2/F3 have no kickoff plan; nothing below has shipped beyond F1.
+
+- **F0 — shipped (v1):** 3D solid conduction FDM, uniform manual h, fixed Tsat from the cycle solve.
+- **F1 — correlation-coupled plate (v2.x, CPU f64):** per-channel 1D two-phase march (quality, mass
   flux, ΔP evolve along each channel; parallel-channel flow split solved for maldistribution) driving
   LOCAL h(x) via boiling correlations (Gungor-Winterton / Kandlikar), outer-iterated with the 3D
   conduction field. Outputs that matter at the bench: per-channel exit superheat, dryout-risk flags,
   channel-by-channel ΔP feeding the suction-line state. This is most of the engineering value of
-  "CHT" for cold plates and needs no GPU.
-- **E2 — the moat (v3):** coupled 3D-conduction ↔ 1D two-phase flow-network CHT at engineering
+  "CHT" for cold plates and needs no GPU. **Shipped as execution epic E1.**
+- **F2 — the moat (v3):** coupled 3D-conduction ↔ 1D two-phase flow-network CHT at engineering
   precision, GPU-accelerated: WebGPU f32 for live interactive preview (drag a heat source, watch the
   field re-converge), native sidecar (HIP/Vulkan, f64) for truth runs and transient sims (pull-down,
   load steps). Preview results always visually badged as preview; the engineering number always comes
   from the f64 path. Suction/discharge line model graduates from lumped ΔP (M1) to distributed
-  segments (ΔP + heat gain per routed segment).
-- **E3 — out of scope:** full 3D two-phase CFD. Research-grade; revisit only via academic
+  segments (ΔP + heat gain per routed segment). **Not started; no kickoff plan exists.**
+- **F3 — out of scope:** full 3D two-phase CFD. Research-grade; revisit only via academic
   collaboration if ever.
 
 Architecture consequences pulled INTO v2 (cheap now, expensive later):

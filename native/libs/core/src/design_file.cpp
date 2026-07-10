@@ -1,5 +1,5 @@
 // ============================================================================================
-// design_file.cpp — design JSON v4 open/sanitize/save, document-preserving (N1.1).
+// design_file.cpp — design JSON open/sanitize/save, document-preserving (N1.1; v5 since E4/P1).
 // Semantics ported from src/store/appStore.ts (serializeDesign / loadDesign / cleanLineSpec /
 // cleanLineSegments / sanitizePortRegion / sanitizeChannelsUI / sanitizeNode).
 // ============================================================================================
@@ -208,16 +208,16 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
     return {false, "Not a Cryo Studio design file"};
   }
 
-  // Version: accept 1..4. A missing version is treated as v1 (legacy files predate the field).
+  // Version: accept 1..5. A missing version is treated as v1 (legacy files predate the field).
   int version = 1;
   if (data.contains("version") && data["version"].is_number_integer()) {
     version = data["version"].get<int>();
   } else if (data.contains("version") && data["version"].is_number()) {
     version = static_cast<int>(data["version"].get<double>());
   }
-  if (version < 1 || version > 4) {
+  if (version < 1 || version > 5) {
     return {false, "Unsupported design file version " + std::to_string(version) +
-                       " (this build accepts 1-4)"};
+                       " (this build accepts 1-5)"};
   }
 
   // Validate node kinds; an unknown kind rejects the whole file, naming the node.
@@ -299,7 +299,14 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       const std::string wm = p["wettedMode"].get<std::string>();
       if (wm == "internalChannels") plate.wettedMode = WettedMode::InternalChannels;
       else if (wm == "allExceptBase") plate.wettedMode = WettedMode::AllExceptBase;
+      else if (wm == "floodedPool") plate.wettedMode = WettedMode::FloodedPool;  // v5 (E4/P1)
     }
+    if (p.contains("floodLevel") && isFinite(p["floodLevel"]))  // v5 (E4/P1)
+      plate.floodLevel = p["floodLevel"].get<double>();
+    // v5 amendment (E4/P2): finite && >= 0 or nullopt (adopts as 0.0 — canonical-absent).
+    if (p.contains("floodVaporH") && isFinite(p["floodVaporH"]) &&
+        p["floodVaporH"].get<double>() >= 0)
+      plate.floodVaporH = p["floodVaporH"].get<double>();
     if (p.contains("voxelSize") && isFinite(p["voxelSize"])) plate.voxelSize = p["voxelSize"].get<double>();
     if (p.contains("load") && p["load"].is_object()) {
       try {
@@ -361,7 +368,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
 // --------------------------------------------------------------------------------------------
 std::string DesignFile::save() const {
   ojson out = doc_;
-  out["version"] = 4;  // writer always stamps v4.
+  out["version"] = 5;  // writer always stamps v5 (E4/P1; matches the web serializeDesign).
   encodeInfinity(out);
   return out.dump(2);
 }

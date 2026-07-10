@@ -1,0 +1,55 @@
+{
+  "caseId": "demo1-system",
+  "engine": {
+    "cycle": "cycle-2.2.0",
+    "e1": "e1-0.1.0"
+  },
+  "input": {
+    "ambient": {
+      "T": 298.15,
+      "relHumidity": 0.45
+    },
+    "kind": "single",
+    "loops": [
+      {
+        "compressor": {
+          "displacement": 0.000016,
+          "etaIsentropic": 0.65,
+          "etaVolSlope": 0.02,
+          "etaVolumetric": 0.85,
+          "heatLossFraction": 0.1,
+          "speed": 48.33
+        },
+        "condenser": {
+          "UA": 250,
+          "mediumFlowCapacity": 800,
+          "mediumInletT": 298.15,
+          "subcooling": 3
+        },
+        "evaporator": {
+          "Q": 1000,
+          "mode": "imposedLoad"
+        },
+        "expansion": {
+          "kind": "txv",
+          "superheat": 6
+        },
+        "id": "demo1-comp",
+        "refrigerant": "R290"
+      }
+    ]
+  },
+  "kind": "cycle",
+  "schema": "cryobench-golden-case-v1",
+  "toleranceGates": {
+    "cycle": {
+      "TAbsK": 0.001,
+      "hRelTol": 0.0005,
+      "mdotRelTol": 0.0005,
+      "pRelTol": 0.0005,
+      "qRelTol": 0.0005,
+      "warningSetsIdentical": true
+    }
+  },
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)"
+}

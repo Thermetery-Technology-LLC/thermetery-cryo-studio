@@ -1,0 +1,209 @@
+// ============================================================================================
+// ui/status_bar.cpp — N5.2 bottom status band. Port of src/ui/layout/StatusBar.tsx.
+//
+// Full-width footer via ImGui::BeginViewportSideBar (ImGuiDir_Down, one frame-height), contents
+// left-to-right exactly like the web flex row: engine dot + label, an optional error text, an
+// optional compile-error chip (click -> Builder), an optional solve-failed text, and (mutually
+// exclusive with the failed text — mirrors cycleResult.ok vs !ok in the web JSX) the KPI chips.
+// Labels/colors are byte/hex-verbatim from STATUS_LABEL and layout.css's .status-dot classes —
+// see chrome_state.hpp for the field-by-field mapping this reads.
+// ============================================================================================
+#include "chrome_state.hpp"
+
+#include <imgui.h>
+#include <imgui_internal.h>  // BeginViewportSideBar (menu-bar-family helper, not in the public API)
+
+#include <cmath>
+#include <cstddef>
+#include <memory>
+#include <string>
+
+#include "cryo/app/units.hpp"  // fmtQ, fmtCOP
+
+namespace cryostudio::ui {
+
+namespace {
+
+// layout.css :root theme colors touched by the status bar (hex-verbatim from src/index.css).
+constexpr ImU32 kPanelBg = IM_COL32(0x11, 0x18, 0x23, 255);   // --panel
+constexpr ImU32 kBorder = IM_COL32(0x24, 0x34, 0x4a, 255);    // --border
+constexpr ImU32 kText = IM_COL32(0xd8, 0xe4, 0xef, 255);      // --text
+constexpr ImU32 kMuted = IM_COL32(0x7e, 0x93, 0xa9, 255);     // --muted
+constexpr ImU32 kAccent = IM_COL32(0x53, 0xd7, 0xf0, 255);    // --accent
+constexpr ImU32 kOk = IM_COL32(0x43, 0xd1, 0x8a, 255);        // --ok
+constexpr ImU32 kWarn = IM_COL32(0xf0, 0xb4, 0x29, 255);      // --warn
+constexpr ImU32 kDanger = IM_COL32(0xff, 0x5c, 0x5c, 255);    // --danger
+
+// STATUS_LABEL (StatusBar.tsx:8-13) — byte-verbatim, including the U+2026 ellipses.
+const char* statusLabel(EngineStatus s) {
+  switch (s) {
+    case EngineStatus::Booting: return "engine booting\xE2\x80\xA6";
+    case EngineStatus::Ready: return "engine ready";
+    case EngineStatus::Busy: return "solving\xE2\x80\xA6";
+    case EngineStatus::Error: return "engine error";
+  }
+  return "engine booting\xE2\x80\xA6";
+}
+
+// .status-dot.<class> (layout.css:279-304). Booting/busy pulse via a sine breathe on
+// ImGui::GetTime() (display-only timing, matches the CSS cb-pulse keyframes' feel); ready/error
+// are steady (the web's box-shadow glow has no cheap ImDrawList equivalent, so we skip it —
+// color match is the load-bearing part of the port).
+ImU32 statusDotColor(EngineStatus s) {
+  switch (s) {
+    case EngineStatus::Booting: return kAccent;
+    case EngineStatus::Ready: return kOk;
+    case EngineStatus::Busy: return kWarn;
+    case EngineStatus::Error: return kDanger;
+  }
+  return kAccent;
+}
+
+bool statusDotPulses(EngineStatus s) {
+  return s == EngineStatus::Booting || s == EngineStatus::Busy;
+}
+
+// cb-pulse: opacity 1 -> 0.35 -> 1 over the period (1.1s booting / 0.8s busy), ease-in-out.
+// Approximated with a cosine (matches the keyframe's symmetric ease well enough for a 9px dot).
+float pulseAlpha(double periodSec) {
+  const double t = ImGui::GetTime();
+  const double phase = std::fmod(t, periodSec) / periodSec;  // 0..1
+  const double wave = 0.5 - 0.5 * std::cos(phase * 2.0 * 3.14159265358979323846);  // 0..1..0
+  return static_cast<float>(1.0 - wave * 0.65);  // 1.0 .. 0.35 .. 1.0
+}
+
+ImU32 withAlpha(ImU32 col, float alpha) {
+  ImVec4 v = ImGui::ColorConvertU32ToFloat4(col);
+  v.w *= alpha;
+  return ImGui::ColorConvertFloat4ToU32(v);
+}
+
+// A small colored dot drawn at the current cursor position, then advances the cursor past it —
+// mirrors .status-dot's 9x9 circle sitting inline with the label text.
+void drawStatusDot(EngineStatus status) {
+  constexpr float kDiameter = 9.0f;
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float radius = kDiameter * 0.5f;
+  const ImVec2 center(p.x + radius, p.y + ImGui::GetTextLineHeight() * 0.5f);
+  ImU32 col = statusDotColor(status);
+  if (statusDotPulses(status)) {
+    const double period = status == EngineStatus::Booting ? 1.1 : 0.8;
+    col = withAlpha(col, pulseAlpha(period));
+  }
+  ImGui::GetWindowDrawList()->AddCircleFilled(center, radius, col);
+  ImGui::Dummy(ImVec2(kDiameter, ImGui::GetTextLineHeight()));
+}
+
+// title=... tooltip on hover of the immediately-preceding item (web `title` attribute analogue).
+void hoverTooltip(const std::string& text) {
+  if (!text.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text.c_str());
+}
+
+}  // namespace
+
+void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
+  ImGuiViewport* viewport = ImGui::GetMainViewport();
+  const float height = ImGui::GetFrameHeight();
+  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollWithMouse;
+
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, kPanelBg);
+  ImGui::PushStyleColor(ImGuiCol_Border, kBorder);
+  ImGui::PushStyleColor(ImGuiCol_Text, kText);
+  if (ImGui::BeginViewportSideBar("##CryoStatusBar", viewport, ImGuiDir_Down, height, flags)) {
+    // --- 1. engine status: dot + label (StatusBar.tsx:25-28) ---
+    drawStatusDot(chrome.engineStatus);
+    ImGui::SameLine(0.0f, 7.0f);
+    ImGui::TextUnformatted(statusLabel(chrome.engineStatus));
+    // title={workerError ?? STATUS_LABEL[workerStatus]} spans the whole .status-worker group;
+    // approximated here as a tooltip on the label (the dot already carries its own Dummy item).
+    hoverTooltip(!chrome.engineError.empty() ? chrome.engineError : std::string(statusLabel(chrome.engineStatus)));
+
+    // --- 2. error text when Error and workerError set (StatusBar.tsx:30-34) ---
+    if (chrome.engineStatus == EngineStatus::Error && !chrome.engineError.empty()) {
+      ImGui::SameLine(0.0f, 14.0f);
+      ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+      ImGui::TextUnformatted(chrome.engineError.c_str());
+      ImGui::PopStyleColor();
+      hoverTooltip(chrome.engineError);
+    }
+
+    // --- 3. compile-error chip (StatusBar.tsx:36-45) ---
+    if (!app.compileErrors.empty()) {
+      ImGui::SameLine(0.0f, 14.0f);
+      const std::size_t n = app.compileErrors.size();
+      const std::string label =
+          std::to_string(n) + " compile " + (n == 1 ? "error" : "errors");
+      ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+      ImGui::PushStyleColor(ImGuiCol_Button, withAlpha(kDanger, 0.12f));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, withAlpha(kDanger, 0.20f));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive, withAlpha(kDanger, 0.20f));
+      if (ImGui::SmallButton(label.c_str())) app.setView(cryo::app::AppView::Builder);
+      ImGui::PopStyleColor(4);
+      std::string joined;
+      for (std::size_t i = 0; i < n; ++i) {
+        if (i) joined += '\n';
+        joined += app.compileErrors[i];
+      }
+      hoverTooltip(joined);
+    }
+
+    // --- 4/5. solve-failed text (mutually exclusive with the KPI chips, StatusBar.tsx:47-77) ---
+    const std::shared_ptr<const cryo::SystemResult> result = app.cycleResult;
+    if (result && !result->ok && result->error.has_value()) {
+      ImGui::SameLine(0.0f, 14.0f);
+      ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
+      const std::string text = "solve failed: " + *result->error;
+      ImGui::TextUnformatted(text.c_str());
+      ImGui::PopStyleColor();
+      hoverTooltip(text);
+    } else if (result && result->ok) {
+      // status-kpis is margin-left: auto (pushed to the far right of the bar).
+      const bool stale = app.cycleStale;
+      const std::string netCapText = cryo::app::fmtQ(result->netCapacity) + (stale ? "*" : "");
+      const std::string copText = cryo::app::fmtCOP(result->systemCOP) + (stale ? "*" : "");
+
+      // Measure the chip group so it can be right-aligned like `margin-left: auto`.
+      const float labelNetW = ImGui::CalcTextSize("net capacity").x;
+      const float valueNetW = ImGui::CalcTextSize(netCapText.c_str()).x;
+      const float labelCopW = ImGui::CalcTextSize("system COP").x;
+      const float valueCopW = ImGui::CalcTextSize(copText.c_str()).x;
+      constexpr float kKpiInnerGap = 6.0f;   // .status-kpi gap
+      constexpr float kKpiOuterGap = 16.0f;  // .status-kpis gap
+      const float groupWidth = labelNetW + kKpiInnerGap + valueNetW + kKpiOuterGap + labelCopW +
+                                kKpiInnerGap + valueCopW;
+      // Right-edge X in the same window-local coordinate space GetCursorPosX() reports (avail is
+      // relative to the current cursor, so avail.x + current X == the window's right edge).
+      const float rightEdgeX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+      const float targetX = rightEdgeX - groupWidth;
+      if (targetX > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(targetX);
+      else ImGui::SameLine(0.0f, 14.0f);
+
+      const float dimAlpha = stale ? 0.55f : 1.0f;  // .status-kpis.stale { opacity: 0.55 }
+
+      ImGui::BeginGroup();
+      ImGui::PushStyleColor(ImGuiCol_Text, withAlpha(kMuted, dimAlpha));
+      ImGui::TextUnformatted("net capacity");
+      ImGui::PopStyleColor();
+      ImGui::SameLine(0.0f, kKpiInnerGap);
+      ImGui::PushStyleColor(ImGuiCol_Text, withAlpha(kAccent, dimAlpha));  // .status-kpi-value.cold
+      ImGui::TextUnformatted(netCapText.c_str());
+      ImGui::PopStyleColor();
+
+      ImGui::SameLine(0.0f, kKpiOuterGap);
+      ImGui::PushStyleColor(ImGuiCol_Text, withAlpha(kMuted, dimAlpha));
+      ImGui::TextUnformatted("system COP");
+      ImGui::PopStyleColor();
+      ImGui::SameLine(0.0f, kKpiInnerGap);
+      ImGui::PushStyleColor(ImGuiCol_Text, withAlpha(kText, dimAlpha));
+      ImGui::TextUnformatted(copText.c_str());
+      ImGui::PopStyleColor();
+      ImGui::EndGroup();
+
+      if (stale) hoverTooltip("Design changed since this solve \xE2\x80\x94 results are stale; hit Run");
+    }
+  }
+  ImGui::End();
+  ImGui::PopStyleColor(3);
+}
+
+}  // namespace cryostudio::ui

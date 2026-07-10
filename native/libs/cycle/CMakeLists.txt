@@ -155,5 +155,19 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cycle::cycle_golden_test" PROPERTIES
       LABELS "cpu;coolprop;golden"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # ---- cycle_flooded_test (label cpu;coolprop): E4/P4 flooded cycle exit, solver-level.
+    # Transliterates the web cycle test additions (flooded ⇒ saturated suction + TXV bypass;
+    # non-flooded byte-identity; setpoint-warning gating; cascade low-loop pin). Specs are
+    # built in code (cycle.test.ts style) — no golden ledger needed, but json_adapters
+    # (via cryo_core + cryo_test_support includes) serialize the byte-identity checks. ----
+    add_executable(cycle_flooded_test tests/cycle_flooded_test.cpp)
+    target_link_libraries(cycle_flooded_test PRIVATE
+      cryo_cycle cryo_props cryo_core cryo_test_support nlohmann_json)
+    target_include_directories(cycle_flooded_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    cryo_target_warnings(cycle_flooded_test)
+    cryo_fp_strict(cycle_flooded_test)
+    add_test(NAME "cycle::cycle_flooded_test" COMMAND cycle_flooded_test)
+    set_tests_properties("cycle::cycle_flooded_test" PROPERTIES LABELS "cpu;coolprop")
   endif()
 endif()

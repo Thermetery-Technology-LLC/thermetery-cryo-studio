@@ -85,6 +85,22 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"CHANNEL_MODE_UNSUPPORTED", {kCrit}, "plate/channels/couple.ts"},    // couple.ts:172
       {"CHANNEL_NONE_FED", {kCrit}, "plate/channels/couple.ts"},            // couple.ts:200
       {"CHANNEL_CONDUCTION_FAILED", {kCrit}, "plate/channels/couple.ts"},   // couple.ts:447
+
+      // ---- E4/P2 flooded pool boiling: plate/flooded/warnings.ts ----
+      {"FLOOD_LEVEL_CLAMPED", {kWarn}, "plate/flooded/warnings.ts"},          // warnings.ts:34
+      {"FLOODED_NO_WETTED", {kCrit}, "plate/flooded/warnings.ts"},            // warnings.ts:47
+      {"FLOODED_NO_SUBMERGED", {kWarn}, "plate/flooded/warnings.ts"},         // warnings.ts:61
+      {"FLOODED_OUTER_NOT_CONVERGED", {kWarn}, "plate/flooded/warnings.ts"},  // warnings.ts:75
+      {"FLOODED_TABLE_MISSING", {kCrit}, "plate/flooded/warnings.ts"},        // warnings.ts:87
+      {"FLOODED_SOURCE_MISSING", {kCrit}, "plate/flooded/warnings.ts"},       // warnings.ts:96
+      {"FLOODED_CHF_MARGIN", {kWarn, kCrit}, "plate/flooded/warnings.ts"},    // warnings.ts:106 (>=0.7 warn / >=1.0 crit)
+      {"COOPER_RANGE", {kInfo}, "plate/flooded/warnings.ts"},                 // warnings.ts:122
+
+      // ---- E4/P3 M2 level-from-charge: plate/flooded/warnings.ts ----
+      {"FLOODED_CHARGE_INSUFFICIENT", {kCrit}, "plate/flooded/warnings.ts"},  // warnings.ts:128
+      {"FLOODED_OVERCHARGED", {kWarn}, "plate/flooded/warnings.ts"},          // warnings.ts:142
+      {"FLOODED_VOLUME_MISMATCH", {kInfo}, "plate/flooded/warnings.ts"},      // warnings.ts:158 (factory-only pin)
+      {"FLOODED_LEVEL_NOT_CONVERGED", {kWarn}, "plate/flooded/warnings.ts"},  // warnings.ts:172
   };
   return kRegistry;
 }

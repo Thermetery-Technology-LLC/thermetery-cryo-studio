@@ -1,15 +1,17 @@
 // ============================================================================================
-// design_file.hpp — Cryo Studio design JSON v4 open/sanitize/save (N1.1).
+// design_file.hpp — Cryo Studio design JSON open/sanitize/save (N1.1; schema v5 since E4/P1).
 //
 // DOCUMENT-PRESERVING. The parsed nlohmann::ordered_json is the backing store; save()
-// re-serializes the (possibly patched) document so sections the native app does not model —
-// workshop transforms/routes, extra node fields, unknown top-level keys — round-trip
-// byte-losslessly. The native side exposes TYPED VIEWS over the document (version/app, the
-// plate section incl. PlateChannelsUI-shaped fields, and per-edge LineSpec extraction); it
-// does NOT reify the full builder graph (that payload is web-side).
+// re-serializes the (possibly patched) document so unmodelled content — extra node fields,
+// unknown top-level keys — round-trips byte-losslessly. Modelled sections patch in place
+// compare-then-write (graph/ambient/plate via the app layer; workshop since N8 through a
+// typed reify + sanitize-compare guard, so designs whose workshop state never changed stay
+// byte-identical). The native side exposes TYPED VIEWS over the document (version/app, the
+// plate section incl. PlateChannelsUI-shaped fields, and per-edge LineSpec extraction); the
+// full builder-graph/workshop reification is app-layer work (cryo_app graph_io).
 //
 // Semantics ported from src/store/appStore.ts serializeDesign/loadDesign:
-//   - versions 1..4 accepted; writer stamps version 4.
+//   - versions 1..5 accepted; writer stamps version 5 (E4/P1).
 //   - app must be "cryo-studio" or "cryobench"; nodes/edges must be arrays.
 //   - unknown node `kind` REJECTS the whole file (error names the offending node).
 //   - dangling edges (source/target not among node ids) drop SILENTLY.
@@ -54,20 +56,22 @@ class DesignFile {
   /// On success the sanitized ordered_json document is held; typed views become available.
   DesignOpenResult open(const std::string& jsonText);
 
-  /// Re-serialize the (patched) document as v4 design JSON (2-space indent, "Infinity"
+  /// Re-serialize the (patched) document as v5 design JSON (2-space indent, "Infinity"
   /// encoding for mediumFlowCapacity). Byte-idempotent: open(save())→save() reproduces the
   /// same text; untouched sections are byte-preserved.
   std::string save() const;
 
   // ---- typed views (read-only projections over the backing document) ----
 
-  /// The `version` field as stored (writer will emit 4 regardless on save()).
+  /// The `version` field as stored (writer will emit 5 regardless on save()).
   int version() const { return version_; }
   /// The `app` tag ("cryo-studio" or "cryobench").
   const std::string& app() const { return app_; }
 
   /// The plate section keys the native app models (material/hCoolant/TcoolantMode/
-  /// TcoolantManual/wettedMode/voxelSize/load/meshName), if a plate object was present.
+  /// TcoolantManual/wettedMode/floodLevel/floodVaporH/voxelSize/load/meshName), if a plate
+  /// object was present. meshImport (v5) is app-layer state — the app patches/reads it via
+  /// the document; design_lower never consumes it (geometry is not persisted).
   struct PlateView {
     bool present{false};
     std::optional<PlateMaterial> material;
@@ -75,6 +79,11 @@ class DesignFile {
     std::optional<std::string> tcoolantMode;
     std::optional<double> tcoolantManual;
     std::optional<WettedMode> wettedMode;
+    std::optional<double> floodLevel;  ///< v5 (E4): floodedPool level fraction, 0..1.
+    /// v5 amendment (E4/P2): vapor-space h above the level, W/(m²·K). Canonical-absent at
+    /// 0 — absent/non-finite/negative parses to nullopt and ADOPTS AS 0.0 (unlike
+    /// floodLevel's keep-session rule: absence here IS a v5 value, not a pre-schema file).
+    std::optional<double> floodVaporH;
     std::optional<double> voxelSize;
     std::optional<LoadMap> load;
     std::optional<std::string> meshName;

@@ -126,7 +126,7 @@ function segmentedSuctionV4() {
   const suction = seg8Case.input.loops[0].lines.suction; // { length, innerDiameter, bendCount, segments[8] }
 
   const doc = {
-    version: 4,
+    version: 5, // the current writer version (E4/P1)
     app: 'cryo-studio',
     nodes: [
       {
@@ -193,9 +193,11 @@ function segmentedSuctionV4() {
       TcoolantMode: 'fromCycle',
       TcoolantManual: 253.15,
       wettedMode: 'internalChannels',
+      floodLevel: 0.5, // v5 (E4/P1) — writer key order: after wettedMode
       voxelSize: 1e-3,
       load: { sources: [{ x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 400, label: 'die' }] },
       meshName: null,
+      meshImport: { loadFace: '-z', center: false, hiddenBodies: [] }, // v5 — after meshName
       channels: {
         enabled: false,
         source: 'fromCycle',

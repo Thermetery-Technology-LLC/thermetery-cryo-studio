@@ -394,3 +394,94 @@ describe('solveSystem — determinism', () => {
     expect(JSON.stringify(d)).toBe(JSON.stringify(c));
   });
 });
+
+// ---------------------------------------------------------------------------
+// E4/P4 — flooded cycle exit (imposedLoad evaporator + suction accumulator)
+// ---------------------------------------------------------------------------
+
+function r134aFloodedSpec(Q: number, txvSetpoint: number): SystemSpec {
+  const spec = r134aThermalSpec();
+  spec.loops[0].evaporator = { mode: 'imposedLoad', Q, flooded: true };
+  spec.loops[0].expansion = { kind: 'txv', superheat: txvSetpoint };
+  return spec;
+}
+
+describe('solveSystem — flooded cycle exit (E4/P4)', () => {
+  it('flooded loop pins suction to saturated vapor and bypasses the TXV setpoint', { timeout: 120_000 }, () => {
+    // NONZERO setpoint proves the bypass: the solve must ignore the 8 K.
+    const res = solveSystem(r134aFloodedSpec(600, 8), props);
+    expect(res.ok).toBe(true);
+    const loop = res.loops[0];
+
+    // Suction superheat readout is exactly 0 (T1 = Tdew(Pe) in the fast path).
+    expect(loop.suctionSuperheat).toBe(0);
+
+    // State point 1 lands on the dome: h1 = hG(Pe), quality 1 (satEo branch).
+    const p1 = point(loop, '1');
+    const hG = props.props('H', 'P', loop.Pe, 'Q', 1, 'R134a');
+    expect(p1.h).toBe(hG);
+    expect(p1.quality).toBe(1);
+
+    // Capacity still matches the imposed load.
+    expect(relDiff(loop.Qevap, 600)).toBeLessThan(0.005);
+  });
+
+  it('extreme TXV setpoint on a flooded loop emits no superheat-limit warnings', { timeout: 120_000 }, () => {
+    const res = solveSystem(r134aFloodedSpec(600, 40), props);
+    expect(res.ok).toBe(true);
+    const loop = res.loops[0];
+    expect(loop.suctionSuperheat).toBe(0);
+    const codes = loop.warnings.map((w) => w.code);
+    expect(codes).not.toContain('NEGATIVE_SUPERHEAT_LIMIT');
+    expect(codes).not.toContain('HIGH_SUPERHEAT_LIMIT');
+  });
+
+  it('non-flooded solve is byte-identical with the flag machinery present (determinism pin)', { timeout: 120_000 }, () => {
+    // The flag is read ONLY as `flooded === true`: an absent key and an
+    // explicit false must take the exact pre-existing path byte-for-byte.
+    const absent = solveSystem(r134aImposedSpec(600), props);
+    const spec = r134aImposedSpec(600);
+    (spec.loops[0].evaporator as { flooded?: boolean }).flooded = false;
+    const explicitFalse = solveSystem(spec, props);
+    expect(JSON.stringify(explicitFalse)).toBe(JSON.stringify(absent));
+
+    // And the non-flooded TXV setpoint still binds (not pinned to 0).
+    expect(Math.abs(absent.loops[0].suctionSuperheat - 8)).toBeLessThan(0.05);
+  });
+
+  it('cascade: flooded low-stage evaporator pins the low suction only', { timeout: 120_000 }, () => {
+    const spec = cascadeSpec();
+    spec.loops[0].evaporator = { mode: 'imposedLoad', Q: 400, flooded: true };
+    const res = solveSystem(spec, props);
+    expect(res.ok).toBe(true);
+    const [lowLoop, highLoop] = res.loops;
+    expect(lowLoop.suctionSuperheat).toBe(0);
+    // High stage keeps its TXV setpoint (5 K) — the flag does not leak across.
+    expect(Math.abs(highLoop.suctionSuperheat - 5)).toBeLessThan(0.05);
+  });
+
+  it('cap tube: the flooded flag is inert (D-P4-1, byte-identical to the non-flooded twin)', { timeout: 120_000 }, () => {
+    // The cap-tube superheat unknown is closed by the tube/compressor mass-flow
+    // residual; pinning it to 0 would overdetermine the system, and dropping the
+    // residual would silently make the tube geometry inert (singleStage.ts comment).
+    // So the flooded pin applies to fixed-superheat (TXV) loops only: a flooded
+    // cap-tube loop keeps its superheat float and its honest warnings, byte-for-byte.
+    const capSpec = (): SystemSpec => {
+      const spec = r134aImposedSpec(600);
+      // Generous bore drives the superheat unknown to a bound, so the inertness
+      // check covers the warning-emitting case rather than a trivially quiet one.
+      spec.loops[0].expansion = { kind: 'captube', diameter: 3e-3, length: 0.5 };
+      return spec;
+    };
+    const base = solveSystem(capSpec(), props);
+    const baseCodes = base.loops.flatMap((l) => l.warnings.map((w) => w.code));
+    expect(
+      baseCodes.includes('NEGATIVE_SUPERHEAT_LIMIT') || baseCodes.includes('HIGH_SUPERHEAT_LIMIT'),
+    ).toBe(true);
+
+    const spec = capSpec();
+    (spec.loops[0].evaporator as { flooded?: boolean }).flooded = true;
+    const flooded = solveSystem(spec, props);
+    expect(JSON.stringify(flooded)).toBe(JSON.stringify(base));
+  });
+});

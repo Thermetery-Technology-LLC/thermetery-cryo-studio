@@ -458,6 +458,12 @@ function classifyLoop(info: LoopInfo, fatal: string[]): void {
             length: (exp.node.data as CapTubeData).length,
           },
   };
+  // E4/P3: commanded charge rides the spec in kg (the node stores grams); present iff > 0 —
+  // absent ⇒ M1 manual level. The cycle solver never reads it (computeCharge stays
+  // forward-only); native compile.cpp mirrors this emit rule for --check-spec parity.
+  if (typeof c.refrigerantCharge === 'number' && c.refrigerantCharge > 0) {
+    loop.refrigerantCharge = c.refrigerantCharge / 1000;
+  }
 
   let role: LoopRole = 'single';
   let hx: PartNode | undefined;
@@ -486,6 +492,9 @@ function classifyLoop(info: LoopInfo, fatal: string[]): void {
   } else if (abs.node.data.kind === 'coldplate') {
     const d = abs.node.data as ColdPlateData;
     loop.evaporator = { mode: 'imposedLoad', Q: d.Q };
+    // E4/P4: flooded cycle exit rides the spec iff true (canonical-absent; native
+    // compile.cpp mirrors this emit rule for --check-spec parity).
+    if (d.flooded === true) loop.evaporator.flooded = true;
     // E1: plate-derived evaporator ΔP (Apply-to-loop) rides pass 2's suction
     // term; absent/0 keeps the solver's prior behavior byte-identical.
     if (Number.isFinite(d.evapDP) && d.evapDP > 0) loop.evapDP = d.evapDP;

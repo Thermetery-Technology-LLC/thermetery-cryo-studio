@@ -1,0 +1,14 @@
+// Generated at configure time from third_party/dejavu-fonts/DejaVuSans.ttf — DO NOT EDIT.
+// See font_data.hpp for the embed rationale and third_party/dejavu-fonts/UPSTREAM.md for
+// provenance (DejaVu Sans 2.37, Bitstream Vera license).
+#include "font_data.hpp"
+
+namespace cryostudio {
+namespace {
+const unsigned char kDejaVuSansTTF[] = {@CRYO_FONT_TTF_BYTES@};
+}  // namespace
+
+const unsigned char* dejaVuSansTTF() { return kDejaVuSansTTF; }
+int dejaVuSansTTFSize() { return static_cast<int>(sizeof(kDejaVuSansTTF)); }
+
+}  // namespace cryostudio

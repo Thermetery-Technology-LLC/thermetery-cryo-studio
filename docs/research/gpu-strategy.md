@@ -81,7 +81,7 @@ Dear ImGui, ImPlot, GLFW (zlib, MIT-compatible), volk + Vulkan Memory Allocator 
 (MIT) — no LGPL/GPL anywhere in the native third_party tree (license-gate CI enforces this, matching
 the existing npm-tree discipline).
 
-**Electron was evaluated in depth and rejected.** The prior sidecar design (`docs/design/e2-native-program.md`
+**Electron was evaluated in depth and rejected.** The prior sidecar design (`docs/design/superseded-e2-native-program.md`
 §3) weighed Electron against Tauri v2 and picked Electron on pinned-Chromium WebGPU determinism and
 stack reuse (same TS/Vite/React surface, mature `child_process` stdio IPC for the sidecar). That
 comparison was sound as far as it went, but it was answering the wrong question: it assumed the
@@ -106,7 +106,7 @@ seeds the eventual OSS drop of the 2D frontend (`docs/ARCHITECTURE-v2.md`'s lice
 continues to apply on `main`). The native app is the pro/engineering surface: 3D workshop + CHT lab,
 full engine ported to C++ with the TS implementation as golden reference.
 
-**Cross-vendor Vulkan f64 required, HIP demoted.** The former plan (`docs/design/e2-native-program.md`
+**Cross-vendor Vulkan f64 required, HIP demoted.** The former plan (`docs/design/superseded-e2-native-program.md`
 §D6, §4.4) was HIP-first (gfx1031 / RX 6800M) with Vulkan as a fallback. That is now inverted:
 `shaderFloat64` is a **required Vulkan device feature** for the truth backend — cross-vendor
 correctness (not just the reference AMD box) is a launch requirement. Deterministic threaded CPU-f64

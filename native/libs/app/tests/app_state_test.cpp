@@ -1,0 +1,1839 @@
+// ============================================================================================
+// app_state_test.cpp (labels cpu;app) — the appStore.ts action-rule contract as pure
+// transitions (app_state.hpp). Mirrors src/store/appStore.test.ts intent where one exists and
+// otherwise derives each check from appStore.ts directly:
+//   - the full staleness matrix (move/select never stale; delete/add/connect/updateNodeData/
+//     setEdgeLine-real-change do; setAmbient IFF a result exists; failRunCycle NOT stale;
+//     clear/setGraph reset);
+//   - onConnect replacement filter (same source handle → 1 edge; same target handle → replace);
+//   - setEdgeLine no-op branches (missing edge / unchanged / clear-when-absent) + real change;
+//   - addPart id template + advanceNodeCounter (load "compressor-7" → addPart yields "-8");
+//   - applyPlateToLoop 3 branches with VERBATIM reason strings + the success write;
+//   - effectiveChannelSpec fromCycle (fabricated ok SystemResult with a statePoint id '4') and
+//     manual (quality clamp, compressor-refrigerant fallback);
+//   - effectiveTcoolant both modes; totalLoad;
+//   - loadDesign for each committed fixture (node/edge counts + ambient rule) + the open→
+//     serializeDesign byte round-trip for the v4 fixtures (the round-trip gate) + minimal-v1's
+//     v1→v4 restamp accepted; serialize of a NEW design (addPart) → loadDesign accepts it;
+//   - N8/W1 workshop coupling: loadDesign reifies the workshop section (sanitizeWorkshop) and
+//     an UNVISITED design — empty or carrying real transforms/routes — serializes
+//     byte-identically (patchWorkshop guard step (a)).
+// ============================================================================================
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "cryo/app/app_state.hpp"
+#include "cryo/app/graph_types.hpp"
+#include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
+#include "golden.hpp"
+
+namespace fs = std::filesystem;
+using namespace cryo;
+using namespace cryo::app;
+using cryo::testing::check;
+using cryo::testing::exitCode;
+using cryo::testing::fail;
+using cryo::testing::validationRoot;
+
+namespace {
+
+std::string readFile(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+// ---- E4/P1.3 mesh-import fixtures -----------------------------------------------------------
+// This test binary does not link cryo_plate (app_state.hpp only forward-declares
+// cryo::plate::RotAxis; see its doc comment) so fixtures are hand-rolled rather than built via
+// cryo::plate::makeBoxMesh. An axis-aligned box's 12 triangles (2 per face, from its 8
+// corners) — every triangle shares a corner with at least one other, so splitComponents welds
+// the whole box into ONE component.
+TriangleMesh testBox(double x0, double y0, double z0, double x1, double y1, double z1) {
+  const std::array<std::array<double, 3>, 8> c{{
+      {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+      {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+  }};
+  const int faces[6][4] = {
+      {0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7},
+  };
+  std::vector<float> pos;
+  pos.reserve(6 * 2 * 9);
+  auto push = [&](int i) {
+    for (int a = 0; a < 3; a++) {
+      pos.push_back(static_cast<float>(c[static_cast<size_t>(i)][static_cast<size_t>(a)]));
+    }
+  };
+  for (const auto& f : faces) {
+    push(f[0]); push(f[1]); push(f[2]);
+    push(f[0]); push(f[2]); push(f[3]);
+  }
+  return {pos};
+}
+
+// Concatenate two meshes' positions (mirrors the concatMeshes helper the web test uses).
+TriangleMesh concatTwo(const TriangleMesh& a, const TriangleMesh& b) {
+  std::vector<float> pos = a.positions;
+  pos.insert(pos.end(), b.positions.begin(), b.positions.end());
+  return {pos};
+}
+
+struct TestBounds {
+  std::array<double, 3> min{};
+  std::array<double, 3> max{};
+};
+
+TestBounds boundsOf(const TriangleMesh& m) {
+  TestBounds b;
+  b.min = {HUGE_VAL, HUGE_VAL, HUGE_VAL};
+  b.max = {-HUGE_VAL, -HUGE_VAL, -HUGE_VAL};
+  for (size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+    for (int a = 0; a < 3; a++) {
+      const double v = m.positions[i + static_cast<size_t>(a)];
+      if (v < b.min[static_cast<size_t>(a)]) b.min[static_cast<size_t>(a)] = v;
+      if (v > b.max[static_cast<size_t>(a)]) b.max[static_cast<size_t>(a)] = v;
+    }
+  }
+  return b;
+}
+
+// A small linear graph the store can operate on: compressor-a -> condenser-b.
+void seedTwoNodeGraph(AppState& s) {
+  PartNode a;
+  a.id = "compressor-a";
+  a.position = Vec2{0, 0};
+  a.data = defaultPartData(PartKind::Compressor);
+  PartNode b;
+  b.id = "condenser-b";
+  b.position = Vec2{100, 0};
+  b.data = defaultPartData(PartKind::Condenser);
+  s.setGraph({a, b}, {});  // setGraph resets stale to false
+}
+
+// ---- staleness matrix ----------------------------------------------------------------------
+void stalenessMatrix() {
+  // moveNode never stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    s.moveNode("compressor-a", Vec2{5, 5});
+    check(!s.cycleStale, "moveNode never marks stale");
+    // position actually moved.
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "compressor-a"; });
+    check(it != s.nodes.end() && it->position.x == 5 && it->position.y == 5,
+          "moveNode updates position");
+  }
+  // setSelectedNode never stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    s.setSelectedNode(std::string("condenser-b"));
+    check(!s.cycleStale, "setSelectedNode never marks stale");
+    check(s.selectedNodeId == std::optional<std::string>("condenser-b"), "selection set");
+  }
+  // deleteEdge marks stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.onConnect(Connection{"compressor-a", "condenser-b", std::string("out"), std::string("in")});
+    s.cycleStale = false;
+    s.deleteEdge("ecompressor-a:out-condenser-b:in");
+    check(s.cycleStale, "deleteEdge marks stale");
+    check(s.edges.empty(), "deleteEdge removed the edge");
+  }
+  // deleteNode marks stale + removes incident edges + clears matching selection.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.onConnect(Connection{"compressor-a", "condenser-b", std::string("out"), std::string("in")});
+    s.setSelectedNode(std::string("compressor-a"));
+    s.cycleStale = false;
+    s.deleteNode("compressor-a");
+    check(s.cycleStale, "deleteNode marks stale");
+    check(s.nodes.size() == 1 && s.nodes[0].id == "condenser-b", "deleteNode removed the node");
+    check(s.edges.empty(), "deleteNode removed incident edges");
+    check(!s.selectedNodeId.has_value(), "deleteNode cleared selection pointing at it");
+  }
+  // deleteNode does NOT clear a selection pointing elsewhere.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.setSelectedNode(std::string("condenser-b"));
+    s.deleteNode("compressor-a");
+    check(s.selectedNodeId == std::optional<std::string>("condenser-b"),
+          "deleteNode keeps unrelated selection");
+  }
+  // addPart marks stale (also covered below).
+  {
+    AppState s;
+    s.cycleStale = false;
+    s.addPart(PartKind::Txv, Vec2{0, 0});
+    check(s.cycleStale, "addPart marks stale");
+  }
+  // onConnect marks stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    s.onConnect(Connection{"compressor-a", "condenser-b", std::string("out"), std::string("in")});
+    check(s.cycleStale, "onConnect marks stale");
+  }
+  // updateNodeData marks stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = false;
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "compressor-a"; });
+    CompressorData d = std::get<CompressorData>(it->data);
+    d.speed = 60.0;
+    s.updateNodeData("compressor-a", PartData{d});
+    check(s.cycleStale, "updateNodeData marks stale");
+    auto it2 = std::find_if(s.nodes.begin(), s.nodes.end(),
+                            [](const PartNode& n) { return n.id == "compressor-a"; });
+    check(std::get<CompressorData>(it2->data).speed == 60.0, "updateNodeData applied the patch");
+  }
+  // setAmbient stale IFF a cycleResult exists.
+  {
+    AppState s;
+    s.cycleStale = false;
+    s.setAmbient(300.0, std::nullopt);
+    check(!s.cycleStale, "setAmbient with no result does NOT mark stale");
+    check(s.ambient.T == 300.0, "setAmbient patched T");
+    check(s.ambient.relHumidity == 0.45, "setAmbient left RH untouched (nullopt)");
+
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    s.cycleResult = res;
+    s.cycleStale = false;
+    s.setAmbient(std::nullopt, 0.6);
+    check(s.cycleStale, "setAmbient WITH a result marks stale");
+    check(s.ambient.relHumidity == 0.6, "setAmbient patched RH");
+  }
+  // failRunCycle NOT stale.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleStale = true;
+    s.cycleRunning = true;
+    s.workerStatus = WorkerStatus::Busy;
+    s.failRunCycle("boom");
+    check(!s.cycleStale, "failRunCycle result is NOT stale");
+    check(s.cycleResult && !s.cycleResult->ok &&
+              s.cycleResult->error == std::optional<std::string>("boom"),
+          "failRunCycle produced an error-shaped result");
+    check(s.cycleResult->loops.empty() && s.cycleResult->netCapacity == 0 &&
+              s.cycleResult->systemCOP == 0,
+          "failRunCycle result has empty loops + zeros");
+    check(!s.cycleRunning && s.workerStatus == WorkerStatus::Ready,
+          "failRunCycle clears running + sets Ready");
+  }
+  // clearGraph resets result/stale/compileErrors.
+  {
+    AppState s;
+    seedTwoNodeGraph(s);
+    s.cycleResult = std::make_shared<SystemResult>();
+    s.cycleStale = true;
+    s.compileErrors = {"x"};
+    s.clearGraph();
+    check(s.nodes.empty() && s.edges.empty(), "clearGraph empties the graph");
+    check(!s.cycleResult && !s.cycleStale && s.compileErrors.empty(),
+          "clearGraph resets result/stale/compileErrors");
+  }
+  // setGraph resets result/stale/compileErrors.
+  {
+    AppState s;
+    s.cycleResult = std::make_shared<SystemResult>();
+    s.cycleStale = true;
+    s.compileErrors = {"y"};
+    seedTwoNodeGraph(s);
+    check(s.nodes.size() == 2, "setGraph installed nodes");
+    check(!s.cycleResult && !s.cycleStale && s.compileErrors.empty(),
+          "setGraph resets result/stale/compileErrors");
+  }
+}
+
+// ---- onConnect replacement filter ----------------------------------------------------------
+void onConnectReplacement() {
+  // Two connects from the SAME source handle collapse to one edge (the newer one).
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode c{"evaporator-1", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    s.setGraph({a, b, c}, {});
+    s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+    s.onConnect(Connection{"compressor-1", "evaporator-1", std::string("out"), std::string("in")});
+    check(s.edges.size() == 1, "same source handle → single edge after replacement");
+    check(s.edges[0].target == "evaporator-1", "the newer edge survives");
+    check(s.edges[0].id == "ecompressor-1:out-evaporator-1:in", "onConnect id template");
+  }
+  // Two connects into the SAME target handle collapse to one edge.
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode c{"evaporator-1", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    s.setGraph({a, b, c}, {});
+    s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+    s.onConnect(Connection{"evaporator-1", "condenser-1", std::string("out"), std::string("in")});
+    check(s.edges.size() == 1, "same target handle → single edge after replacement");
+    check(s.edges[0].source == "evaporator-1", "the newer incoming edge survives");
+  }
+  // Default handles ('out'/'in') apply in the comparison when the connection omits them.
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode c{"evaporator-1", Vec2{0, 0}, defaultPartData(PartKind::Evaporator)};
+    s.setGraph({a, b, c}, {});
+    // First with explicit 'out', then omit the handle — same effective source handle → replace.
+    s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+    s.onConnect(Connection{"compressor-1", "evaporator-1", std::nullopt, std::nullopt});
+    check(s.edges.size() == 1, "omitted handle defaults to 'out'/'in' in the replacement filter");
+    check(s.edges[0].id == "ecompressor-1:out-evaporator-1:in",
+          "omitted handle still uses defaults in the id");
+    check(!s.edges[0].sourceHandle.has_value() && !s.edges[0].targetHandle.has_value(),
+          "omitted handles stored as absent (defaults applied only at use time)");
+  }
+  // Distinct handles do NOT collide (cascade cold-in vs hot-in on the same target).
+  {
+    AppState s;
+    PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode b{"compressor-2", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode hx{"cascadehx-1", Vec2{0, 0}, defaultPartData(PartKind::Cascadehx)};
+    s.setGraph({a, b, hx}, {});
+    s.onConnect(Connection{"compressor-1", "cascadehx-1", std::string("out"), std::string("hot-in")});
+    s.onConnect(Connection{"compressor-2", "cascadehx-1", std::string("out"), std::string("cold-in")});
+    check(s.edges.size() == 2, "distinct target handles coexist (no false replacement)");
+  }
+}
+
+// ---- setEdgeLine no-op + real change --------------------------------------------------------
+void setEdgeLineBranches() {
+  AppState s;
+  PartNode a{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+  PartNode b{"condenser-1", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+  s.setGraph({a, b}, {});
+  s.onConnect(Connection{"compressor-1", "condenser-1", std::string("out"), std::string("in")});
+  const std::string eid = "ecompressor-1:out-condenser-1:in";
+
+  // Missing edge: no-op (no stale re-flag).
+  s.cycleStale = false;
+  s.setEdgeLine("no-such-edge", LineSpec{});
+  check(!s.cycleStale, "setEdgeLine on a missing edge is a no-op (not stale)");
+
+  // Clear when already absent: no-op.
+  s.cycleStale = false;
+  s.setEdgeLine(eid, std::nullopt);
+  check(!s.cycleStale, "setEdgeLine clear-when-absent is a no-op (not stale)");
+
+  // Real change: set a line → stale, line stored.
+  LineSpec line;
+  line.length = 6.0;
+  line.innerDiameter = 0.01;
+  line.bendCount = 2.0;
+  line.heatGain = 5.0;
+  s.cycleStale = false;
+  s.setEdgeLine(eid, line);
+  check(s.cycleStale, "setEdgeLine real change marks stale");
+  auto it = std::find_if(s.edges.begin(), s.edges.end(),
+                         [&](const PartEdge& e) { return e.id == eid; });
+  check(it != s.edges.end() && it->line.has_value() && it->line->length == 6.0 &&
+            it->line->heatGain == std::optional<double>(5.0),
+        "setEdgeLine stored the line");
+
+  // Deep-equal write of the SAME line: no-op.
+  s.cycleStale = false;
+  LineSpec sameLine = line;
+  s.setEdgeLine(eid, sameLine);
+  check(!s.cycleStale, "setEdgeLine deep-equal write is a no-op (not stale)");
+
+  // A differing field (heatGain) is a real change.
+  s.cycleStale = false;
+  LineSpec changed = line;
+  changed.heatGain = 7.0;
+  s.setEdgeLine(eid, changed);
+  check(s.cycleStale, "setEdgeLine differing heatGain marks stale");
+
+  // Clearing a present line is a real change.
+  s.cycleStale = false;
+  s.setEdgeLine(eid, std::nullopt);
+  check(s.cycleStale, "setEdgeLine clearing a present line marks stale");
+  auto it2 = std::find_if(s.edges.begin(), s.edges.end(),
+                          [&](const PartEdge& e) { return e.id == eid; });
+  check(it2 != s.edges.end() && !it2->line.has_value(), "line cleared");
+
+  // segments deep-equal guard: same segments → no-op, differing segment → change.
+  LineSpec seg;
+  seg.length = 5.0;
+  seg.innerDiameter = 0.01;
+  seg.bendCount = 2.0;
+  seg.segments = std::vector<LineSegment>{
+      LineSegment{2.5, 0.01, 1.0, std::nullopt, std::nullopt},
+      LineSegment{2.5, 0.01, 1.0, std::nullopt, std::nullopt}};
+  s.setEdgeLine(eid, seg);
+  s.cycleStale = false;
+  s.setEdgeLine(eid, seg);
+  check(!s.cycleStale, "setEdgeLine identical segments is a no-op");
+  LineSpec seg2 = seg;
+  seg2.segments->at(0).length = 2.4;
+  seg2.segments->at(1).length = 2.6;  // keep the aggregate consistent, differ per-segment
+  s.cycleStale = false;
+  s.setEdgeLine(eid, seg2);
+  check(s.cycleStale, "setEdgeLine differing segment lengths marks stale");
+}
+
+// ---- addPart id template + advanceNodeCounter ----------------------------------------------
+void addPartAndCounter() {
+  // Fresh store: first addPart uses counter 1.
+  {
+    AppState s;
+    std::string id = s.addPart(PartKind::Compressor, Vec2{0, 0});
+    check(id == "compressor-1", "first addPart id is <kind>-1", id);
+    check(s.selectedNodeId == std::optional<std::string>("compressor-1"),
+          "addPart selects the new node");
+    std::string id2 = s.addPart(PartKind::Condenser, Vec2{0, 0});
+    check(id2 == "condenser-2", "counter increments across kinds", id2);
+  }
+  // Loading ids like "compressor-7" advances the counter → next addPart is <kind>-8.
+  {
+    AppState s;
+    PartNode n{"compressor-7", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    s.setGraph({n}, {});
+    std::string id = s.addPart(PartKind::Txv, Vec2{0, 0});
+    check(id == "txv-8", "advanceNodeCounter: after loading -7, addPart yields -8", id);
+  }
+  // Demo-style ids (no trailing -<digits>) do NOT advance the counter.
+  {
+    AppState s;
+    PartNode n{"demo1-comp", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    s.setGraph({n}, {});
+    std::string id = s.addPart(PartKind::Txv, Vec2{0, 0});
+    check(id == "txv-1", "ids without a trailing -<digits> keep the counter at 1", id);
+  }
+  // The max wins across several loaded ids.
+  {
+    AppState s;
+    PartNode n1{"compressor-3", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    PartNode n2{"condenser-11", Vec2{0, 0}, defaultPartData(PartKind::Condenser)};
+    PartNode n3{"txv-5", Vec2{0, 0}, defaultPartData(PartKind::Txv)};
+    s.setGraph({n1, n2, n3}, {});
+    std::string id = s.addPart(PartKind::Coldplate, Vec2{0, 0});
+    check(id == "coldplate-12", "advanceNodeCounter takes the max (11) + 1", id);
+  }
+}
+
+// ---- applyPlateToLoop 3 branches + success write -------------------------------------------
+void applyPlateToLoopBranches() {
+  // Branch A: no per-channel result.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "applyPlateToLoop with no channel result fails");
+    check(r.reason ==
+              "No per-channel plate result to apply — run the plate sim with channels enabled.",
+          "verbatim reason: no channel result", r.reason);
+  }
+  // Build a plate result WITH channels for the remaining branches.
+  auto plateResultWithChannels = [](double duty, double totalDP) {
+    auto res = std::make_shared<PlateSimResult>();
+    res->ok = true;
+    PlateChannelsResult ch;
+    ch.duty = duty;
+    ch.totalDP = totalDP;
+    res->channels = ch;
+    return res;
+  };
+  // Branch B: zero cold-plate parts.
+  {
+    AppState s;
+    PartNode c{"compressor-1", Vec2{0, 0}, defaultPartData(PartKind::Compressor)};
+    s.setGraph({c}, {});
+    s.plate.result = plateResultWithChannels(123.0, 456.0);
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "applyPlateToLoop with no cold-plate fails");
+    check(r.reason == "The graph has no cold-plate part to receive the plate results.",
+          "verbatim reason: no cold-plate", r.reason);
+  }
+  // Branch C: multiple cold-plate parts.
+  {
+    AppState s;
+    PartNode p1{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    PartNode p2{"coldplate-2", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p1, p2}, {});
+    s.plate.result = plateResultWithChannels(123.0, 456.0);
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "applyPlateToLoop with multiple cold-plates fails");
+    check(r.reason == "Multiple cold-plate parts in the graph — apply the values manually.",
+          "verbatim reason: multiple cold-plates", r.reason);
+  }
+  // Success: single cold-plate gets Q + evapDP, unlinks, marks stale.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    s.plate.result = plateResultWithChannels(777.0, 8888.0);
+    s.cycleStale = false;
+    auto r = s.applyPlateToLoop();
+    check(r.ok, "applyPlateToLoop success");
+    check(r.reason.empty(), "success reason is empty");
+    check(s.cycleStale, "applyPlateToLoop marks stale (via updateNodeData)");
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "coldplate-1"; });
+    const auto& cp = std::get<ColdPlateData>(it->data);
+    check(cp.Q == 777.0, "duty written to Q");
+    check(cp.evapDP == 8888.0, "totalDP written to evapDP");
+    check(cp.linkedToPlateLab == false, "cold-plate unlinked from plate lab");
+  }
+}
+
+// ---- effectiveTcoolant + totalLoad ---------------------------------------------------------
+void effectiveTcoolantAndLoad() {
+  // fromCycle with a solved cycle → low-stage Te.
+  {
+    AppState s;
+    s.plate.tcoolantMode = TcoolantMode::FromCycle;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.Te = 233.0;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    check(s.effectiveTcoolant() == 233.0, "effectiveTcoolant fromCycle uses low-stage Te");
+  }
+  // fromCycle without a solved cycle → manual fallback.
+  {
+    AppState s;
+    s.plate.tcoolantMode = TcoolantMode::FromCycle;
+    s.plate.tcoolantManual = 250.0;
+    check(s.effectiveTcoolant() == 250.0, "effectiveTcoolant fromCycle falls back to manual");
+  }
+  // manual mode always uses the manual value even with a solved cycle.
+  {
+    AppState s;
+    s.plate.tcoolantMode = TcoolantMode::Manual;
+    s.plate.tcoolantManual = 260.0;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.Te = 233.0;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    check(s.effectiveTcoolant() == 260.0, "effectiveTcoolant manual ignores the cycle");
+  }
+  // totalLoad sums source powers (default load = one 400 W source).
+  {
+    AppState s;
+    check(s.totalLoad() == 400.0, "totalLoad of the default single source is 400 W");
+    s.plate.load.sources.push_back(HeatSourceRect{0, 0, 0.01, 0.01, 150, std::nullopt});
+    check(s.totalLoad() == 550.0, "totalLoad sums multiple sources");
+  }
+}
+
+// ---- effectiveChannelSpec: fromCycle + manual ----------------------------------------------
+void effectiveChannelSpecBranches() {
+  PortBox inletBox;
+  inletBox.min = {0, 0, 0};
+  inletBox.max = {0.01, 0.01, 0.01};
+  PortBox outletBox;
+  outletBox.min = {0.02, 0, 0};
+  outletBox.max = {0.03, 0.01, 0.01};
+
+  // Disabled → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = false;
+    check(!s.effectiveChannelSpec().has_value(), "effectiveChannelSpec disabled → nullopt");
+  }
+  // Enabled but ports unset → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    check(!s.effectiveChannelSpec().has_value(),
+          "effectiveChannelSpec without ports → nullopt");
+  }
+  // fromCycle without a solved cycle → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    check(!s.effectiveChannelSpec().has_value(),
+          "fromCycle without a solved cycle → nullopt");
+  }
+  // fromCycle with a solved cycle carrying a statePoint id '4'.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.correlation = BoilingCorrelation::Kandlikar;
+
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R290";
+    loop.massFlow = 0.012;
+    StatePoint p3;
+    p3.id = "3";
+    p3.P = 9e5;
+    p3.h = 250000;
+    StatePoint p4;
+    p4.id = "4";
+    p4.P = 3e5;
+    p4.h = 240000;
+    loop.statePoints = {p3, p4};
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "fromCycle with a solved cycle → a spec");
+    if (spec) {
+      check(spec->refrigerant == "R290", "fromCycle refrigerant from loop");
+      check(spec->mdotTotal == 0.012, "fromCycle mdotTotal from loop massFlow");
+      check(spec->inletPressure == 3e5, "fromCycle inletPressure from statePoint '4'");
+      check(spec->inletEnthalpy == 240000, "fromCycle inletEnthalpy from statePoint '4'");
+      check(spec->correlation == std::optional<BoilingCorrelation>(BoilingCorrelation::Kandlikar),
+            "fromCycle carries the UI correlation");
+      check(!spec->inletQuality.has_value(), "fromCycle does NOT set inletQuality");
+    }
+  }
+  // fromCycle solved but missing statePoint '4' → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R290";
+    StatePoint p1;
+    p1.id = "1";
+    loop.statePoints = {p1};
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    check(!s.effectiveChannelSpec().has_value(),
+          "fromCycle missing statePoint '4' → nullopt");
+  }
+  // manual with explicit refrigerant + quality clamp.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::string("R134a");
+    s.plate.channels.mdotManual = 0.007;
+    s.plate.channels.inletPressureManual = 4e5;
+    s.plate.channels.inletQualityManual = 1.5;  // out of range → clamps to 1
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "manual with explicit refrigerant → a spec");
+    if (spec) {
+      check(spec->refrigerant == "R134a", "manual uses refrigerantManual");
+      check(spec->mdotTotal == 0.007, "manual mdotTotal");
+      check(spec->inletPressure == 4e5, "manual inletPressure");
+      check(spec->inletEnthalpy == 0, "manual inletEnthalpy is 0 (worker resolves)");
+      check(spec->inletQuality == std::optional<double>(1.0), "manual inletQuality clamps to 1");
+    }
+  }
+  // manual with a negative quality clamps to 0.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::string("R134a");
+    s.plate.channels.inletQualityManual = -0.3;
+    auto spec = s.effectiveChannelSpec();
+    check(spec && spec->inletQuality == std::optional<double>(0.0),
+          "manual inletQuality clamps to 0");
+  }
+  // manual WITHOUT refrigerantManual falls back to the first compressor's refrigerant.
+  {
+    AppState s;
+    PartNode c{"compressor-1", Vec2{0, 0},
+               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, std::nullopt}};
+    s.setGraph({c}, {});
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::nullopt;
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "manual falls back to compressor refrigerant → a spec");
+    check(spec && spec->refrigerant == "R507A", "manual fallback picks the first compressor");
+  }
+  // manual with no refrigerant available at all → nullopt.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.refrigerantManual = std::nullopt;
+    check(!s.effectiveChannelSpec().has_value(),
+          "manual with no compressor + no manual refrigerant → nullopt");
+  }
+}
+
+// ---- beginRunCycle / finishRunCycle basics --------------------------------------------------
+void runCyclePhases() {
+  // No graph → compile fails, compileErrors set, nullopt, cycleRunning untouched.
+  {
+    AppState s;
+    s.cycleRunning = false;
+    auto spec = s.beginRunCycle();
+    check(!spec.has_value(), "beginRunCycle on an empty graph returns nullopt");
+    check(!s.compileErrors.empty(), "beginRunCycle sets compileErrors on failure");
+    check(!s.cycleRunning, "beginRunCycle failure leaves cycleRunning untouched");
+  }
+  // finishRunCycle merges domes without clobbering, clears stale, navigates unless stay.
+  {
+    AppState s;
+    s.domes.emplace("R290", SaturationDome{});
+    s.domes["R290"].fluid = "existing";
+    std::map<std::string, SaturationDome> newDomes;
+    SaturationDome d290;
+    d290.fluid = "new-should-not-win";
+    newDomes.emplace("R290", d290);
+    SaturationDome d507;
+    d507.fluid = "R507A";
+    newDomes.emplace("R507A", d507);
+
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    s.cycleStale = true;
+    s.cycleRunning = true;
+    s.workerStatus = WorkerStatus::Busy;
+    s.finishRunCycle(res, newDomes, /*stay=*/false);
+    check(s.cycleResult == res, "finishRunCycle installs the result");
+    check(!s.cycleStale, "finishRunCycle clears stale");
+    check(s.view == AppView::Results, "finishRunCycle navigates to Results (not stay)");
+    check(!s.cycleRunning && s.workerStatus == WorkerStatus::Ready,
+          "finishRunCycle clears running + Ready");
+    check(s.domes["R290"].fluid == "existing", "finishRunCycle does NOT clobber an existing dome");
+    check(s.domes.count("R507A") == 1 && s.domes["R507A"].fluid == "R507A",
+          "finishRunCycle merges a new dome");
+  }
+  // stay=true keeps the current view.
+  {
+    AppState s;
+    s.view = AppView::Workshop;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    s.finishRunCycle(res, {}, /*stay=*/true);
+    check(s.view == AppView::Workshop, "finishRunCycle stay=true keeps the current view");
+  }
+}
+
+// ---- plate run phases -----------------------------------------------------------------------
+void runPlatePhases() {
+  // No mesh → nullopt (early return), running untouched.
+  {
+    AppState s;
+    auto in = s.beginRunPlate();
+    check(!in.has_value(), "beginRunPlate with no mesh → nullopt");
+    check(!s.plate.running, "beginRunPlate with no mesh leaves running false");
+  }
+  // With a mesh → input assembled, running + indeterminate "starting" progress.
+  {
+    AppState s;
+    auto mesh = std::make_shared<TriangleMesh>();
+    // one triangle (9 floats) so meshTriangles = 1.
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    check(s.plate.meshTriangles == 1, "setPlateMesh: triangles = positions/9");
+    check(s.plate.meshBounds.has_value(), "setPlateMesh computed bounds");
+
+    auto in = s.beginRunPlate();
+    check(in.has_value(), "beginRunPlate with a mesh → an input");
+    check(s.plate.running, "beginRunPlate sets running");
+    check(s.plate.progress.has_value() && !s.plate.progress->pct.has_value() &&
+              s.plate.progress->note == "starting",
+          "beginRunPlate sets indeterminate 'starting' progress");
+    if (in) {
+      check(in->voxelSize == s.plate.voxelSize, "beginRunPlate carries voxelSize");
+      check(in->Tcoolant == s.effectiveTcoolant(), "beginRunPlate Tcoolant = effectiveTcoolant");
+      check(!in->channels.has_value(), "beginRunPlate channels absent when disabled");
+    }
+
+    // setPlateProgress updates progress.
+    s.setPlateProgress(0.5, "solving");
+    check(s.plate.progress->pct == std::optional<double>(0.5) &&
+              s.plate.progress->note == "solving",
+          "setPlateProgress updates pct + note");
+
+    // finishRunPlate installs the result + clears running/progress.
+    auto ok = std::make_shared<PlateSimResult>();
+    ok->ok = true;
+    s.finishRunPlate(ok);
+    check(s.plate.result == ok, "finishRunPlate installs the result");
+    check(!s.plate.running && !s.plate.progress.has_value(),
+          "finishRunPlate clears running + progress");
+  }
+  // failRunPlate → error-shaped result with NaNs, running/progress cleared.
+  {
+    AppState s;
+    s.plate.running = true;
+    s.plate.progress = PlateProgress{0.3, "solving"};
+    s.failRunPlate("mesh exploded");
+    check(s.plate.result && !s.plate.result->ok &&
+              s.plate.result->error == std::optional<std::string>("mesh exploded"),
+          "failRunPlate produced an error-shaped result");
+    check(std::isnan(s.plate.result->Tmax) && std::isnan(s.plate.result->Rjc) &&
+              std::isnan(s.plate.result->residual),
+          "failRunPlate wrote NaNs where the TS writes NaN");
+    check(s.plate.result->totalPower == 0 && s.plate.result->wettedArea == 0,
+          "failRunPlate zeros totalPower/wettedArea");
+    check(!s.plate.running && !s.plate.progress.has_value(),
+          "failRunPlate clears running + progress");
+  }
+}
+
+// ---- loadDesign per fixture + round-trip ----------------------------------------------------
+struct FixtureExpect {
+  std::string name;
+  size_t nodes;
+  size_t edges;
+  bool hasAmbient;      // file carried an ambient block
+  double ambientT;      // expected resulting ambient.T (default 298.15 kept when absent)
+  double ambientRH;
+  bool v4;              // file at the current writer version (round-trip byte gate applies)
+};
+
+void loadDesignFixtures(const fs::path& designsDir) {
+  const std::vector<FixtureExpect> fixtures = {
+      {"demo1-r290-chiller.json", 4, 4, true, 298.15, 0.45, true},
+      {"demo2-cascade.json", 7, 8, true, 298.15, 0.45, true},
+      {"segmented-suction-v4.json", 4, 4, true, 298.15, 0.45, true},
+      {"minimal-v1.json", 4, 4, false, 298.15, 0.45, false},
+  };
+
+  for (const auto& fx : fixtures) {
+    const fs::path path = designsDir / fx.name;
+    check(fs::exists(path), "fixture present: " + fx.name, path.string());
+    if (!fs::exists(path)) continue;
+    const std::string text = readFile(path);
+
+    AppState s;
+    // Set a distinctive ambient so the "keep current" rule is observable on minimal-v1.
+    s.ambient.T = 298.15;
+    s.ambient.relHumidity = 0.45;
+    auto r = s.loadDesign(text);
+    check(r.ok, "loadDesign ok: " + fx.name, r.error);
+    if (!r.ok) continue;
+
+    check(s.nodes.size() == fx.nodes,
+          "loadDesign node count: " + fx.name + " = " + std::to_string(s.nodes.size()));
+    check(s.edges.size() == fx.edges,
+          "loadDesign edge count: " + fx.name + " = " + std::to_string(s.edges.size()));
+    check(std::fabs(s.ambient.T - fx.ambientT) < 1e-9,
+          "loadDesign ambient T: " + fx.name);
+    check(std::fabs(s.ambient.relHumidity - fx.ambientRH) < 1e-9,
+          "loadDesign ambient RH: " + fx.name);
+    // Resets.
+    check(!s.cycleResult && !s.cycleStale && s.compileErrors.empty() &&
+              !s.selectedNodeId.has_value(),
+          "loadDesign resets result/stale/compileErrors/selection: " + fx.name);
+
+    // Round-trip gate: serializeDesign of the freshly-loaded, UNEDITED store must equal the
+    // opened document's canonical save() form byte-for-byte (patch-in-place is a true no-op —
+    // node/edge/ambient/plate tokens, "Infinity", segments all survive). We compare against
+    // DesignFile::save() rather than the raw fixture text because save() canonicalizes number
+    // formatting (0.000016 → 1.6e-05) and drops the trailing newline; the design-file model
+    // itself is only byte-idempotent under save()→open()→save(), never against the TS-emitted
+    // source text (design_roundtrip_test uses the same save()-based gate).
+    const std::string serialized = s.serializeDesign();
+    if (fx.v4) {
+      DesignFile canonDf;
+      auto cr = canonDf.open(text);
+      check(cr.ok, "round-trip: fixture re-opens for canonical save: " + fx.name, cr.error);
+      const std::string canon = cr.ok ? canonDf.save() : std::string{};
+      check(serialized == canon,
+            "round-trip: serializeDesign byte-equals DesignFile::save() (v5): " + fx.name,
+            serialized == canon
+                ? ""
+                : ("first diff at byte " +
+                   std::to_string(std::distance(
+                       serialized.begin(),
+                       std::mismatch(serialized.begin(), serialized.end(), canon.begin(),
+                                     canon.begin() + std::min(serialized.size(), canon.size()))
+                           .first))));
+    } else {
+      // minimal-v1: no ambient/workshop/plate sections in the file; serializeDesign ENRICHES the
+      // document with them (mirrors the web serializeDesign, which always emits ambient/workshop/
+      // plate). It must re-open cleanly and be idempotent under a second serialize.
+      AppState s2;
+      auto r2 = s2.loadDesign(serialized);
+      check(r2.ok, "round-trip: v1 re-serialization re-opens: " + fx.name, r2.error);
+      if (r2.ok) {
+        check(s2.serializeDesign() == serialized,
+              "round-trip: v1 serialize is idempotent after enrichment: " + fx.name);
+        check(s2.nodes.size() == fx.nodes && s2.edges.size() == fx.edges,
+              "round-trip: v1 re-open preserves node/edge counts: " + fx.name);
+      }
+    }
+  }
+}
+
+// ---- ambient plausibility rule --------------------------------------------------------------
+void ambientPlausibility() {
+  // Implausible T (1000) + RH (5) → keep the current setting.
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("ambient":{"T":1000,"relHumidity":5}})";
+    AppState s;
+    s.ambient.T = 297.0;
+    s.ambient.relHumidity = 0.5;
+    auto r = s.loadDesign(src);
+    check(r.ok, "implausible-ambient fixture loads", r.error);
+    check(s.ambient.T == 297.0, "implausible T rejected, current kept");
+    check(s.ambient.relHumidity == 0.5, "implausible RH rejected, current kept");
+  }
+  // Plausible values adopted.
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("ambient":{"T":305,"relHumidity":0.6}})";
+    AppState s;
+    auto r = s.loadDesign(src);
+    check(r.ok, "plausible-ambient fixture loads", r.error);
+    check(s.ambient.T == 305.0 && s.ambient.relHumidity == 0.6,
+          "plausible ambient adopted");
+  }
+  // Boundary: T must be strictly inside (200,350); T=200 rejected, T=350 rejected.
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],"ambient":{"T":200}})";
+    AppState s;
+    s.ambient.T = 298.15;
+    s.loadDesign(src);
+    check(s.ambient.T == 298.15, "T=200 (boundary) rejected");
+  }
+}
+
+// ---- loadDesign rejects a non-design file ---------------------------------------------------
+void loadDesignRejects() {
+  AppState s;
+  auto r = s.loadDesign(R"({"app":"something-else","nodes":[],"edges":[]})");
+  check(!r.ok, "loadDesign rejects a non-cryo file");
+  check(!r.error.empty(), "loadDesign reports an error string");
+  // A malformed JSON is rejected too.
+  auto r2 = s.loadDesign("{not json");
+  check(!r2.ok, "loadDesign rejects malformed JSON");
+}
+
+// ---- serialize a NEW (addPart) design → loadDesign accepts its own output ------------------
+void serializeNewDesignRoundTrips() {
+  AppState s;
+  // Build a minimal valid ring via addPart + onConnect.
+  std::string comp = s.addPart(PartKind::Compressor, Vec2{0, 0});
+  std::string cond = s.addPart(PartKind::Condenser, Vec2{100, 0});
+  std::string txv = s.addPart(PartKind::Txv, Vec2{100, 100});
+  std::string plate = s.addPart(PartKind::Coldplate, Vec2{0, 100});
+  s.onConnect(Connection{comp, cond, std::string("out"), std::string("in")});
+  s.onConnect(Connection{cond, txv, std::string("out"), std::string("in")});
+  s.onConnect(Connection{txv, plate, std::string("out"), std::string("in")});
+  s.onConnect(Connection{plate, comp, std::string("out"), std::string("in")});
+
+  const std::string json = s.serializeDesign();
+  // Parse to confirm shape + key presence.
+  auto parsed = nlohmann::json::parse(json);
+  check(parsed["version"] == 5, "new-design serialize stamps v5");
+  check(parsed["app"] == "cryo-studio", "new-design app tag");
+  check(parsed["nodes"].size() == 4, "new-design has 4 nodes");
+  check(parsed["edges"].size() == 4, "new-design has 4 edges");
+  check(parsed.contains("ambient") && parsed.contains("workshop") && parsed.contains("plate"),
+        "new-design carries ambient/workshop/plate sections");
+
+  // loadDesign accepts its own output; the graph round-trips.
+  AppState s2;
+  auto r = s2.loadDesign(json);
+  check(r.ok, "loadDesign accepts a serialized new design", r.error);
+  check(s2.nodes.size() == 4 && s2.edges.size() == 4,
+        "serialized new design re-loads with the same graph");
+  // Serialize is idempotent on the re-loaded store.
+  check(s2.serializeDesign() == json, "new-design serialize is idempotent");
+
+  // The added coldplate carries defaultPartData.
+  auto it = std::find_if(s2.nodes.begin(), s2.nodes.end(),
+                         [&](const PartNode& n) { return n.id == plate; });
+  check(it != s2.nodes.end() && kindOf(it->data) == PartKind::Coldplate,
+        "serialized coldplate reifies");
+}
+
+
+// v5 (E4/P1): floodLevel + meshImport + wettedMode floodedPool round-trip. The wettedMode
+// byte pin is the toString-trap gate: the pre-E4 2-way ternary silently serialized any third
+// enum value as "allExceptBase" — this check fails against that implementation.
+void v5SchemaRoundTrips() {
+  AppState s;
+  s.plate.wettedMode = WettedMode::FloodedPool;
+  s.plate.floodLevel = 0.65;
+  s.plate.meshImport.loadFace = LoadFace::NegY;
+  s.plate.meshImport.center = true;
+  s.plate.meshImport.hiddenBodies = {1, 2};
+
+  const std::string json = s.serializeDesign();
+  check(json.find("\"wettedMode\": \"floodedPool\"") != std::string::npos,
+        "v5: wettedMode serializes as floodedPool (toString switch, not the ternary)", json);
+  check(json.find("\"floodLevel\": 0.65") != std::string::npos, "v5: floodLevel serialized");
+  check(json.find("\"loadFace\": \"-y\"") != std::string::npos, "v5: meshImport.loadFace serialized");
+
+  AppState re;
+  AppState::LoadResult lr = re.loadDesign(json);
+  check(lr.ok, "v5: reloads", lr.error);
+  check(re.plate.wettedMode == WettedMode::FloodedPool, "v5: wettedMode round-trips");
+  check(re.plate.floodLevel == 0.65, "v5: floodLevel round-trips");
+  check(re.plate.meshImport.loadFace == LoadFace::NegY && re.plate.meshImport.center &&
+            re.plate.meshImport.hiddenBodies == std::vector<int>({1, 2}),
+        "v5: meshImport round-trips");
+  check(re.serializeDesign() == json, "v5: serialize is byte-idempotent through a reload");
+
+  // Hostile meshImport sanitizes field-by-field to identity defaults (mirror of the web
+  // sanitizeMeshImport vitest case).
+  nlohmann::json doc = nlohmann::json::parse(json);
+  doc["plate"]["meshImport"] = {{"loadFace", "diagonal"},
+                                {"center", "yes"},
+                                {"hiddenBodies", {0, -1, 2.5, "x", 3}}};
+  AppState hostile;
+  AppState::LoadResult hr = hostile.loadDesign(doc.dump());
+  check(hr.ok, "v5: hostile meshImport still loads", hr.error);
+  check(hostile.plate.meshImport.loadFace == LoadFace::NegZ && !hostile.plate.meshImport.center &&
+            hostile.plate.meshImport.hiddenBodies == std::vector<int>({0, 3}),
+        "v5: hostile meshImport sanitized to defaults / filtered ints");
+
+  // v5 amendment (E4/P2): floodVaporH. Canonical-absent at 0 — the default-0 serialize above
+  // must NOT have emitted the key (pre-P2 v5 fixtures stay byte-identical).
+  check(json.find("floodVaporH") == std::string::npos,
+        "v5.1: floodVaporH absent from a default (0) save — canonical-absent", json);
+
+  // Present (> 0): emitted immediately after floodLevel, round-trips, byte-idempotent.
+  AppState sv;
+  sv.plate.wettedMode = WettedMode::FloodedPool;
+  sv.plate.floodLevel = 0.65;
+  sv.plate.floodVaporH = 40.0;
+  const std::string jv = sv.serializeDesign();
+  const std::size_t posLevel = jv.find("\"floodLevel\"");
+  const std::size_t posVapor = jv.find("\"floodVaporH\": 40.0");
+  const std::size_t posVoxel = jv.find("\"voxelSize\"");
+  check(posVapor != std::string::npos, "v5.1: floodVaporH > 0 serialized", jv);
+  check(posLevel < posVapor && posVapor < posVoxel,
+        "v5.1: floodVaporH sits between floodLevel and voxelSize (pinned key order)");
+  AppState rv;
+  AppState::LoadResult lrv = rv.loadDesign(jv);
+  check(lrv.ok, "v5.1: floodVaporH file reloads", lrv.error);
+  check(rv.plate.floodVaporH == 40.0, "v5.1: floodVaporH round-trips");
+  check(rv.serializeDesign() == jv, "v5.1: floodVaporH serialize is byte-idempotent");
+
+  // Absent means 0 (NOT keep-session): loading a no-key file into a session with a non-zero
+  // value must reset it — otherwise open→save would silently rewrite an adiabatic design.
+  AppState rz;
+  rz.plate.floodVaporH = 75.0;
+  AppState::LoadResult lrz = rz.loadDesign(json);
+  check(lrz.ok, "v5.1: no-key file reloads", lrz.error);
+  check(rz.plate.floodVaporH == 0.0, "v5.1: absent floodVaporH adopts as 0 (canonical-absent)");
+  check(rz.serializeDesign() == json, "v5.1: no-key save is byte-idempotent through a reload");
+
+  // Malformed / negative values adopt as 0 (parse-side gate mirrors the web loader).
+  nlohmann::json bad = nlohmann::json::parse(jv);
+  bad["plate"]["floodVaporH"] = "warm";
+  AppState rb;
+  rb.plate.floodVaporH = 75.0;
+  check(rb.loadDesign(bad.dump()).ok && rb.plate.floodVaporH == 0.0,
+        "v5.1: malformed floodVaporH adopts as 0");
+  bad["plate"]["floodVaporH"] = -12.0;
+  AppState rn;
+  rn.plate.floodVaporH = 75.0;
+  check(rn.loadDesign(bad.dump()).ok && rn.plate.floodVaporH == 0.0,
+        "v5.1: negative floodVaporH adopts as 0");
+}
+
+// E4/P3 M2: commanded compressor charge — canonical-absent node key. Valid (> 0) values
+// adopt + round-trip byte-idempotently; junk/0/negative stay unadopted and the patch ERASES
+// the doc key on save (web sanitizeNode-drops-on-open parity); a native clear erases too.
+void commandedChargeRoundTrips() {
+  const auto designJson = [](const char* chargeField) {
+    return std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [{
+      "id": "compressor-1", "position": {"x": 0, "y": 0},
+      "data": {"kind": "compressor", "refrigerant": "R290", "displacement": 1e-05,
+        "speed": 50, "etaVolumetric": 0.9, "etaVolSlope": 0, "etaIsentropic": 0.7,
+        "heatLossFraction": 0)json") +
+           chargeField + R"json(}}], "edges": []})json";
+  };
+  {
+    AppState s;
+    AppState::LoadResult lr = s.loadDesign(designJson(R"(, "refrigerantCharge": 250)"));
+    check(lr.ok, "charge: design with charge loads", lr.error);
+    const auto& d = std::get<CompressorData>(s.nodes[0].data);
+    check(d.refrigerantCharge.has_value() && *d.refrigerantCharge == 250.0,
+          "charge: 250 g adopted onto the node");
+    const std::string saved = s.serializeDesign();
+    check(saved.find("\"refrigerantCharge\": 250") != std::string::npos,
+          "charge: serialized back", saved);
+    AppState re;
+    check(re.loadDesign(saved).ok && re.serializeDesign() == saved,
+          "charge: serialize is byte-idempotent through a reload");
+  }
+  {
+    AppState s;
+    check(s.loadDesign(designJson(R"(, "refrigerantCharge": "heavy")")).ok,
+          "charge: junk value still loads");
+    check(!std::get<CompressorData>(s.nodes[0].data).refrigerantCharge.has_value(),
+          "charge: junk not adopted");
+    check(s.serializeDesign().find("refrigerantCharge") == std::string::npos,
+          "charge: junk key erased on save (web drop-on-open parity)");
+    AppState z;
+    check(z.loadDesign(designJson(R"(, "refrigerantCharge": -50)")).ok &&
+              !std::get<CompressorData>(z.nodes[0].data).refrigerantCharge.has_value(),
+          "charge: negative not adopted");
+  }
+  {
+    AppState s;
+    check(s.loadDesign(designJson(R"(, "refrigerantCharge": 250)")).ok, "charge: reload");
+    std::get<CompressorData>(s.nodes[0].data).refrigerantCharge = std::nullopt;  // native clear
+    check(s.serializeDesign().find("refrigerantCharge") == std::string::npos,
+          "charge: native clear erases the doc key");
+  }
+  {
+    AppState s;
+    check(s.loadDesign(designJson("")).ok, "charge: absent key loads");
+    check(!std::get<CompressorData>(s.nodes[0].data).refrigerantCharge.has_value(),
+          "charge: absent stays absent");
+    check(s.serializeDesign().find("refrigerantCharge") == std::string::npos,
+          "charge: absent key not invented on save");
+  }
+}
+
+// ---- E4/P1.3: mesh-import derivation (importPlateMesh / setMeshImport) ---------------------
+// Transliterates the P1.2 store test list (src/store/appStore.test.ts contract, see
+// P1.2-web-ui.md) against a hand-rolled two-body fixture: body 0 = box [0,1]x[0,2]x[0,3] (12
+// tri, distinct extents per axis so a rotation's effect on the bbox is unambiguous), body 1 =
+// box [100,101]^3 (12 tri), well separated so no vertex welds across bodies. Concatenated with
+// body 0 first, so component 0 == body 0 / component 1 == body 1 (smallest-triangle-index
+// order) for every case below.
+void meshImportDerivation() {
+  auto twoBodyMesh = []() { return concatTwo(testBox(0, 0, 0, 1, 2, 3), testBox(100, 100, 100, 101, 101, 101)); };
+
+  // 1. Fresh import: resets meshImport to identity defaults, splits into 2 bodies, merged
+  //    triangle count = sum, bounds span both.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    check(s.plate.bodies.size() == 2, "importPlateMesh: splits into 2 bodies",
+          std::to_string(s.plate.bodies.size()));
+    check(s.plate.meshImport.loadFace == LoadFace::NegZ && !s.plate.meshImport.center &&
+              s.plate.meshImport.hiddenBodies.empty(),
+          "importPlateMesh: fresh name resets meshImport to identity defaults");
+    check(s.plate.meshTriangles == 24, "importPlateMesh: merged triangle count = sum of both bodies",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.meshName == std::optional<std::string>("part.stl"), "importPlateMesh: meshName set");
+    if (check(s.plate.meshBounds.has_value(), "importPlateMesh: bounds computed"); s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      check(mn[0] == 0 && mn[1] == 0 && mn[2] == 0 && mx[0] == 101 && mx[1] == 101 && mx[2] == 101,
+            "importPlateMesh: merged bbox spans both bodies");
+    }
+  }
+
+  // 2. setMeshImport(hiddenBodies=[1]): merged shrinks to body 0's bounds; bodies stays length
+  //    2 (hidden included); hiddenBodies preserved.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    s.setMeshImport(next);
+    check(s.plate.bodies.size() == 2, "setMeshImport(hide 1): bodies list still carries both");
+    check(s.plate.meshTriangles == 12, "setMeshImport(hide 1): merged triangles = body 0 only",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "setMeshImport(hide 1): hiddenBodies preserved");
+    if (check(s.plate.meshBounds.has_value(), "setMeshImport(hide 1): bounds computed");
+        s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      check(mn[0] == 0 && mn[1] == 0 && mn[2] == 0 && mx[0] == 1 && mx[1] == 2 && mx[2] == 3,
+            "setMeshImport(hide 1): merged bbox = body 0's bbox");
+    }
+  }
+
+  // 3. setMeshImport(loadFace='-y'): rotates (axis x, turns 1: (x,y,z)->(x,-z,y)); component
+  //    indices are stable across the face change (exact-permutation rotation never changes
+  //    welding), so hiddenBodies=[1] keeps hiding the SAME physical body (body 1).
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    next.loadFace = LoadFace::NegY;
+    s.setMeshImport(next);
+    check(s.plate.meshTriangles == 12,
+          "setMeshImport(loadFace -y): still only body 0 visible (index stable across rotation)");
+    if (check(s.plate.meshBounds.has_value(), "setMeshImport(loadFace -y): bounds computed");
+        s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      // body 0 was x:[0,1] y:[0,2] z:[0,3] -> rotated x:[0,1] y:[-3,0] z:[0,2] (dims swap
+      // unambiguously since the box's 3 axes have distinct extents).
+      check(mn[0] == 0 && mn[1] == -3 && mn[2] == 0 && mx[0] == 1 && mx[1] == 0 && mx[2] == 2,
+            "setMeshImport(loadFace -y): merged bbox reflects the rotation");
+    }
+  }
+
+  // 4. setMeshImport(center=true): visible bbox x/y-centered at 0 with z-min 0; the hidden
+  //    body (index 1) is translated by the SAME offset so a ghost stays registered.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    next.loadFace = LoadFace::NegY;
+    next.center = true;
+    s.setMeshImport(next);
+    if (check(s.plate.meshBounds.has_value(), "setMeshImport(center): bounds computed");
+        s.plate.meshBounds) {
+      const auto& [mn, mx] = *s.plate.meshBounds;
+      // pre-center rotated body-0 bbox x:[0,1] y:[-3,0] z:[0,2] -> offset (-0.5, 1.5, 0).
+      check(mn[0] == -0.5 && mn[1] == -1.5 && mn[2] == 0 && mx[0] == 0.5 && mx[1] == 1.5 && mx[2] == 2,
+            "setMeshImport(center): visible bbox x/y-centered at 0, z-min 0");
+    }
+    if (check(s.plate.bodies.size() == 2, "setMeshImport(center): still 2 bodies"); s.plate.bodies.size() == 2) {
+      const TestBounds b1 = boundsOf(s.plate.bodies[1]);
+      // body-1 pre-center rotated bbox x:[100,101] y:[-101,-100] z:[100,101] -> same offset.
+      check(b1.min[0] == 99.5 && b1.min[1] == -99.5 && b1.min[2] == 100 && b1.max[0] == 100.5 &&
+                b1.max[1] == -98.5 && b1.max[2] == 101,
+            "setMeshImport(center): hidden body translated by the SAME offset (ghost registered)");
+    }
+  }
+
+  // 5. All bodies hidden: merged mesh null, meshTriangles 0, meshBounds null; runPlate's
+  //    existing no-mesh guard then covers the all-hidden case.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {0, 1};
+    s.setMeshImport(next);
+    check(s.plate.mesh == nullptr, "setMeshImport(hide all): mesh null");
+    check(s.plate.meshTriangles == 0, "setMeshImport(hide all): meshTriangles 0");
+    check(!s.plate.meshBounds.has_value(), "setMeshImport(hide all): meshBounds null");
+    check(!s.beginRunPlate().has_value(),
+          "setMeshImport(hide all): runPlate's no-mesh guard early-returns");
+  }
+
+  // 6. expectedMeshName flow: a loaded design's meshImport + meshName re-apply when the SAME
+  //    STL name is re-imported (and the hint clears); a DIFFERENT name resets to defaults.
+  {
+    AppState seed;
+    seed.plate.meshName = std::string("foo.stl");
+    seed.plate.meshImport.loadFace = LoadFace::PosZ;
+    seed.plate.meshImport.hiddenBodies = {1};
+    const std::string json = seed.serializeDesign();
+
+    AppState fresh;
+    AppState::LoadResult lr = fresh.loadDesign(json);
+    check(lr.ok, "meshImportDerivation: seed design loads", lr.error);
+    check(fresh.plate.expectedMeshName == std::optional<std::string>("foo.stl"),
+          "meshImportDerivation: loadDesign surfaces the meshName hint");
+    check(fresh.plate.meshImport.loadFace == LoadFace::PosZ &&
+              fresh.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "meshImportDerivation: loadDesign carries the saved meshImport");
+
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    fresh.importPlateMesh(raw, "foo.stl");
+    check(!fresh.plate.expectedMeshName.has_value(),
+          "importPlateMesh: matching name clears the expectedMeshName hint");
+    check(fresh.plate.meshImport.loadFace == LoadFace::PosZ &&
+              fresh.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "importPlateMesh: matching expectedMeshName keeps the saved meshImport");
+
+    fresh.importPlateMesh(raw, "other.stl");
+    check(fresh.plate.meshImport.loadFace == LoadFace::NegZ && !fresh.plate.meshImport.center &&
+              fresh.plate.meshImport.hiddenBodies.empty(),
+          "importPlateMesh: a non-matching name resets meshImport to identity defaults");
+  }
+
+  // 7. setPlateMesh (non-import geometry, e.g. the procedural sample plate) clears the import
+  //    pipeline: rawImport/bodies null, meshImport back to identity defaults.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    check(s.plate.bodies.size() == 2, "precondition: import pipeline populated");
+
+    auto sample = std::make_shared<TriangleMesh>();
+    sample->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(sample, std::string("sample"));
+    check(s.plate.rawImport == nullptr, "setPlateMesh: clears rawImport");
+    check(s.plate.bodies.empty(), "setPlateMesh: clears bodies");
+    check(s.plate.meshImport.loadFace == LoadFace::NegZ && !s.plate.meshImport.center &&
+              s.plate.meshImport.hiddenBodies.empty(),
+          "setPlateMesh: resets meshImport to identity defaults");
+  }
+
+  // 8. Out-of-range hiddenBodies entries (no matching component on a 2-body mesh) are ignored
+  //    by the derivation (merged = both) but preserved verbatim in state.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {7};
+    s.setMeshImport(next);
+    check(s.plate.meshTriangles == 24, "setMeshImport(out-of-range hide): both bodies stay visible",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({7}),
+          "setMeshImport(out-of-range hide): the index is preserved verbatim in state");
+  }
+
+  // 9. Re-derivation resets a prior result — the merged solve mesh changed, so a stale sim
+  //    must not survive a visibility/face/center edit (web appStore.ts setMeshImport parity).
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    s.plate.result = std::make_shared<const PlateSimResult>();
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    s.setMeshImport(next);
+    check(s.plate.result == nullptr, "setMeshImport(re-derive): prior result reset");
+  }
+
+  // 10. loadDesign with a LIVE import re-derives with the adopted settings — the pipeline
+  //     must never contradict the just-loaded meshImport (web loadDesign parity).
+  {
+    AppState seed;
+    seed.plate.meshName = std::string("part.stl");
+    seed.plate.meshImport.hiddenBodies = {1};
+    const std::string json = seed.serializeDesign();
+
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    check(s.plate.meshTriangles == 24, "loadDesign(live import) precondition: both visible");
+    AppState::LoadResult lr = s.loadDesign(json);
+    check(lr.ok, "loadDesign(live import): loads", lr.error);
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "loadDesign(live import): file settings adopted");
+    check(s.plate.meshTriangles == 12,
+          "loadDesign(live import): derivation re-run (body 1 hidden)",
+          std::to_string(s.plate.meshTriangles));
+    check(s.plate.bodies.size() == 2, "loadDesign(live import): ghost bodies intact");
+    check(!s.plate.expectedMeshName.has_value(),
+          "loadDesign(live import): matching name leaves no re-import hint");
+  }
+
+  // 10a. A file WITHOUT a meshImport key leaves the live derivation untouched (presence-based
+  //      adoption: a v4 design must not churn or reset the session pipeline).
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    MeshImportSettings next = s.plate.meshImport;
+    next.hiddenBodies = {1};
+    s.setMeshImport(next);
+    const std::string v4 =
+        R"({"version":4,"app":"cryo-studio","nodes":[],"edges":[],"plate":{"meshName":"part.stl"}})";
+    AppState::LoadResult lr = s.loadDesign(v4);
+    check(lr.ok, "loadDesign(no meshImport key): loads", lr.error);
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "loadDesign(no meshImport key): session settings kept");
+    check(s.plate.meshTriangles == 12, "loadDesign(no meshImport key): derivation untouched");
+  }
+
+  // 11. Zero-offset derivation preserves -0.0f coordinates: the components are REUSED, never
+  //     run through translateMesh (float(double(-0.0f) + 0.0) flushes to +0.0f) — the web
+  //     skips the copy the same way. Bit-parity pin for the default center=false path.
+  {
+    AppState s;
+    TriangleMesh raw = twoBodyMesh();
+    raw.positions[2] = -0.0f;  // body 0, first vertex's z
+    s.importPlateMesh(std::make_shared<TriangleMesh>(std::move(raw)), "part.stl");
+    check(s.plate.bodies.size() == 2 && s.plate.bodies[0].positions.size() > 2 &&
+              s.plate.bodies[0].positions[2] == 0.0f &&
+              std::signbit(s.plate.bodies[0].positions[2]),
+          "deriveImportedMesh(zero offset): -0.0f survives bit-exactly");
+  }
+
+  // 12. loadFaceRotation table, pinned SEMANTICALLY for all six faces: a marker vertex pushed
+  //     along the face's outward normal lands at the mesh's z-minimum after the mapped
+  //     rotation (through deriveImportedMesh — the app test target has no plate include path).
+  {
+    struct Case {
+      LoadFace face;
+      std::array<float, 3> outward;
+    };
+    const Case cases[] = {
+        {LoadFace::NegZ, {0, 0, -5}}, {LoadFace::PosZ, {0, 0, 5}},
+        {LoadFace::NegY, {0, -5, 0}}, {LoadFace::PosY, {0, 5, 0}},
+        {LoadFace::NegX, {-5, 0, 0}}, {LoadFace::PosX, {5, 0, 0}},
+    };
+    for (const Case& c : cases) {
+      TriangleMesh m;
+      m.positions = {0.25f, 0.5f,         0.75f,        1.0f,         0.25f, 0.5f,
+                     c.outward[0], c.outward[1], c.outward[2]};
+      MeshImportSettings settings;
+      settings.loadFace = c.face;
+      const DerivedImport out = deriveImportedMesh(m, settings);
+      float zmin = out.merged.positions[2];
+      for (std::size_t k = 2; k < out.merged.positions.size(); k += 3) {
+        zmin = std::min(zmin, out.merged.positions[k]);
+      }
+      check(out.merged.positions[8] == -5.0f && zmin == -5.0f,
+            std::string("loadFaceRotation: ") + toString(c.face) + " marker lands at z-min");
+    }
+  }
+
+  // 13. Float-token hiddenBodies integers ("[1.0]") are adopted — the web rule is VALUE
+  //     integrality (Number.isInteger; all JSON numbers are doubles to JS), not token type.
+  //     Rejecting the token would silently unhide the body the web hides.
+  {
+    AppState s;
+    auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
+    s.importPlateMesh(raw, "part.stl");
+    const std::string doc =
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],"plate":{"meshName":"part.stl",)"
+        R"("meshImport":{"loadFace":"-z","center":false,"hiddenBodies":[1.0]}}})";
+    AppState::LoadResult lr = s.loadDesign(doc);
+    check(lr.ok, "loadDesign(float-token hide): loads", lr.error);
+    check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
+          "loadDesign(float-token hide): 1.0 adopted as integer 1");
+    check(s.plate.meshTriangles == 12, "loadDesign(float-token hide): body 1 hidden");
+  }
+}
+
+// ---- beginRunPlate flooded assembly (E4/P2) --------------------------------------------------
+// Pins the effectiveFloodedSpec mirror inside beginRunPlate: only wettedMode floodedPool
+// carries a pool spec; manual source reuses the channels keys (refrigerantManual with the
+// compressor fallback + inletPressureManual, requiring non-empty refrigerant && pressure > 0);
+// fromCycle reads cycleResult loops[0] refrigerant + Pe. Unresolvable ⇒ flooded stays nullopt
+// (the engine emits FLOODED_SOURCE_MISSING — floodedPool never falls back).
+void beginRunPlateFloodedAssembly() {
+  const auto withMesh = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+  };
+
+  // manual source with an explicit refrigerant + positive pressure → flooded set.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    auto in = s.beginRunPlate();
+    check(in.has_value(), "flooded manual: beginRunPlate returns an input");
+    check(in && in->flooded.has_value(), "flooded manual: flooded spec assembled");
+    if (in && in->flooded) {
+      check(in->flooded->refrigerant == "R290", "flooded manual: refrigerantManual used");
+      check(in->flooded->pressure == 3e5, "flooded manual: inletPressureManual used");
+    }
+    // channels.enabled is false and the ports are unset — the pool spec must not care.
+    check(in && !in->channels.has_value(),
+          "flooded manual: no channels spec rides along (disabled)");
+  }
+  // Gate-P2 review fix (MAJOR): flooded mode with a FULLY-ENABLED, resolvable channels config
+  // still yields NO channels spec — effectiveChannelSpec short-circuits (web parity: flooded
+  // replaces the E1 march, never both at once; without this the channels-first worker
+  // dispatch would run prepareChannelsRun where the web runs prepareFloodedRun).
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.mdotManual = 0.005;
+    s.plate.channels.inletPressureManual = 3e5;
+    s.plate.channels.inlet = PortRegion{PortBox{}};
+    s.plate.channels.outlet = PortRegion{PortBox{}};
+    check(!s.effectiveChannelSpec().has_value(),
+          "flooded: effectiveChannelSpec null even with enabled+ports+manual (web parity)");
+    auto in = s.beginRunPlate();
+    check(in && !in->channels.has_value() && in->flooded.has_value(),
+          "flooded: enabled channels config rides along as POOL spec only, never channels");
+  }
+  // Gate-P2 review fix (MINOR): a non-finite manual pressure never resolves a pool spec
+  // (web Number.isFinite parity).
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = std::numeric_limits<double>::infinity();
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded manual: +inf pressure ⇒ no pool spec");
+  }
+  // Other wetted modes never carry a pool spec, whatever the channels keys say.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::AllExceptBase;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded: non-floodedPool mode ⇒ no pool spec");
+  }
+  // manual WITHOUT refrigerantManual falls back to the first compressor's refrigerant.
+  {
+    AppState s;
+    withMesh(s);
+    PartNode c{"compressor-1", Vec2{0, 0},
+               CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, std::nullopt}};
+    s.setGraph({c}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::nullopt;
+    s.plate.channels.inletPressureManual = 2e5;
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "flooded manual: compressor-refrigerant fallback");
+    if (in && in->flooded) {
+      check(in->flooded->refrigerant == "R507A",
+            "flooded manual: fallback picks the first compressor");
+      check(in->flooded->pressure == 2e5, "flooded manual: fallback keeps the manual pressure");
+    }
+  }
+  // manual with no refrigerant available at all → flooded stays nullopt.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::nullopt;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(),
+          "flooded manual: no compressor + no manual refrigerant ⇒ nullopt");
+  }
+  // manual with a non-positive pressure → flooded stays nullopt.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 0;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded manual: pressure 0 ⇒ nullopt");
+  }
+  // fromCycle with a solved cycle → loops[0] refrigerant + Pe.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.refrigerant = "R290";
+    loop.Pe = 2.8e5;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "flooded fromCycle: spec assembled");
+    if (in && in->flooded) {
+      check(in->flooded->refrigerant == "R290", "flooded fromCycle: loop refrigerant");
+      check(in->flooded->pressure == 2.8e5, "flooded fromCycle: loop Pe as the pool pressure");
+    }
+  }
+  // fromCycle without a solved cycle → flooded stays nullopt.
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    auto in = s.beginRunPlate();
+    check(in && !in->flooded.has_value(), "flooded fromCycle: no solved cycle ⇒ nullopt");
+  }
+}
+
+// ---- beginRunPlate chargeInverse assembly (E4/P3 M2) ------------------------------------------
+// Truth table for the level-from-charge inverse attach on the flooded fromCycle branch:
+// present IFF THE COMPRESSOR OF loops[0] (node id == loop id — compile pins loop.id = comp.id;
+// Gate-P3 fix: the old first-node rule cross-wired cascade circuits) carries refrigerantCharge
+// (grams, > 0) AND cycleResult loops[0] carries the M10 charge inventory. Then commandedKg =
+// grams/1000, externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator, mdotTotal =
+// loop massFlow. A manual pool source NEVER attaches it.
+void beginRunPlateChargeInverseAssembly() {
+  const auto withMesh = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+  };
+  const auto compressorNode = [](std::optional<double> chargeG) -> PartNode {
+    return PartNode{"compressor-1", Vec2{0, 0},
+                    CompressorData{"R290", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, chargeG}};
+  };
+  const auto chargeItem = [](ChargeSegment segment, double massKg) -> ChargeItem {
+    ChargeItem item;
+    item.segment = segment;
+    item.volume = 1e-5;
+    item.meanDensity = massKg / 1e-5;
+    item.mass = massKg;
+    return item;
+  };
+  // Solved single-loop cycle with the M10 charge inventory: evaporator 0.032 kg + external
+  // items summing 0.085 kg (suction 0.010 + condenser 0.055 + liquid 0.020).
+  const auto solvedCycle = [&](bool withCharge) -> std::shared_ptr<SystemResult> {
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.loopId = "compressor-1";  // compile pins loop.id = comp.id (the Gate-P3 id-match)
+    loop.refrigerant = "R290";
+    loop.Pe = 2.8e5;
+    loop.massFlow = 0.0042;
+    if (withCharge) {
+      LoopResult::Charge charge;
+      charge.items.push_back(chargeItem(ChargeSegment::SuctionLine, 0.010));
+      charge.items.push_back(chargeItem(ChargeSegment::Condenser, 0.055));
+      charge.items.push_back(chargeItem(ChargeSegment::Evaporator, 0.032));
+      charge.items.push_back(chargeItem(ChargeSegment::LiquidLine, 0.020));
+      charge.total = 0.117;
+      loop.charge = charge;
+    }
+    res->loops.push_back(loop);
+    return res;
+  };
+
+  // fromCycle + compressor charge + cycle inventory ⇒ attached with the correct sums.
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(250.0)}, {});  // setGraph resets cycleResult — set it after.
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "chargeInverse: pool spec assembled");
+    check(in && in->flooded && in->flooded->chargeInverse.has_value(),
+          "chargeInverse: attached (fromCycle + charge + inventory)");
+    if (in && in->flooded && in->flooded->chargeInverse) {
+      const FloodedChargeInverse& ci = *in->flooded->chargeInverse;
+      check(ci.commandedKg == 0.25, "chargeInverse: commandedKg = grams/1000",
+            std::to_string(ci.commandedKg));
+      check(std::abs(ci.externalInventoryKg - 0.085) < 1e-15,
+            "chargeInverse: externalInventoryKg = Σ non-evaporator item mass",
+            std::to_string(ci.externalInventoryKg));
+      check(ci.mdotTotal == 0.0042, "chargeInverse: mdotTotal = loop massFlow",
+            std::to_string(ci.mdotTotal));
+    }
+  }
+  // manual source ⇒ NEVER attached, even with a charged compressor and a solved cycle.
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(250.0)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value(), "chargeInverse manual: pool spec assembled");
+    check(in && in->flooded && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse manual: never attached on the manual source");
+  }
+  // no commanded charge on the compressor ⇒ absent (pool spec still assembled).
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(std::nullopt)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: no node charge ⇒ absent");
+  }
+  // non-positive node charge (native edit) ⇒ absent (the > 0 gate).
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(0.0)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: zero node charge ⇒ absent");
+  }
+  // charge on the node but no cycle charge inventory ⇒ absent.
+  {
+    AppState s;
+    withMesh(s);
+    s.setGraph({compressorNode(250.0)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(false);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: no loop charge inventory ⇒ absent");
+  }
+  // FIRST-compressor rule: an uncharged first compressor wins over a charged second one.
+  {
+    AppState s;
+    withMesh(s);
+    // Gate-P3 id-match: a charged SIBLING-circuit compressor never arms the inverse for
+    // loops[0] ("compressor-1"), even when it comes first in node order …
+    PartNode chargedSibling{"compressor-2", Vec2{1, 0},
+                            CompressorData{"R507A", 12e-6, 48.0, 0.85, 0.02, 0.65, 0.1, 250.0}};
+    s.setGraph({chargedSibling, compressorNode(std::nullopt)}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: charged sibling-circuit compressor never arms loops[0]");
+    // … while a charge on the loops[0] compressor arms even with the sibling first.
+    s.setGraph({chargedSibling, compressorNode(300.0)}, {});
+    s.cycleResult = solvedCycle(true);  // setGraph resets cycleResult
+    auto in2 = s.beginRunPlate();
+    check(in2 && in2->flooded && in2->flooded->chargeInverse.has_value() &&
+              in2->flooded->chargeInverse->commandedKg == 0.3,
+          "chargeInverse: loops[0]-compressor charge arms despite a sibling first in order");
+  }
+  // no compressor at all ⇒ absent (the pool spec itself still resolves fromCycle).
+  {
+    AppState s;
+    withMesh(s);
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.cycleResult = solvedCycle(true);
+    auto in = s.beginRunPlate();
+    check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
+          "chargeInverse: no compressor node ⇒ absent");
+  }
+}
+
+// ---- N8/W1: workshop section coupling (loadDesign reify + serializeDesign patch guard) ------
+void workshopSectionCoupling(const fs::path& designsDir) {
+  using ojson = nlohmann::ordered_json;
+
+  // 1. segmented-suction-v4.json carries an EMPTY workshop section: loadDesign reifies the
+  //    empty state (selection/collisions reset too) and the unedited serialize stays
+  //    byte-identical to the canonical save() — patchWorkshop's guard step (a) holds.
+  {
+    const fs::path path = designsDir / "segmented-suction-v4.json";
+    check(fs::exists(path), "workshop: fixture present", path.string());
+    const std::string text = readFile(path);
+    AppState s;
+    auto r = s.loadDesign(text);
+    check(r.ok, "workshop: fixture loads", r.error);
+    check(s.workshop.transforms.empty() && s.workshop.routes.empty() &&
+              !s.workshop.selected.has_value() && s.workshop.collisions.empty(),
+          "workshop: empty file section reifies to the empty state");
+    DesignFile ref;
+    check(ref.open(text).ok, "workshop: fixture re-opens for the canonical save");
+    check(s.serializeDesign() == ref.save(),
+          "workshop: unedited serialize byte-equals DesignFile::save()");
+  }
+
+  // 2. A web-authored design carrying real transforms+routes: loadDesign adopts them and an
+  //    UNVISITED serialize is byte-identical (guard step (a) on a non-empty section). The
+  //    graph half of the fixture is generated from a seed store so the ambient/plate sections
+  //    match state defaults; the workshop subtree is spliced in verbatim (web-shaped,
+  //    integer rotationY token included — a rewrite would restamp it 0.0 and fail the gate).
+  {
+    AppState seed;
+    const std::string comp = seed.addPart(PartKind::Compressor, Vec2{0, 0});
+    const std::string cond = seed.addPart(PartKind::Condenser, Vec2{100, 0});
+    seed.onConnect(Connection{comp, cond, std::string("out"), std::string("in")});
+    check(seed.edges.size() == 1, "workshop: seed edge exists");
+    const std::string edgeId = seed.edges[0].id;
+
+    ojson doc = ojson::parse(seed.serializeDesign());
+    ojson transforms = ojson::object();
+    transforms[comp] = ojson::parse(R"({"position":[-1.2,0,0],"rotationY":0})");
+    transforms[cond] = ojson::parse(R"({"position":[0.25,0,0.5],"rotationY":1.5707963267948966})");
+    doc["workshop"]["transforms"] = std::move(transforms);
+    doc["workshop"]["routes"][edgeId] = ojson::parse(
+        R"({"waypoints":[[0.1,0.2,0.3],[0.4,0.5,0.6]],"gaugeId":"5/8","autoRouted":false})");
+    const std::string fixture = doc.dump(2);
+
+    AppState s;
+    auto r = s.loadDesign(fixture);
+    check(r.ok, "workshop: authored fixture loads", r.error);
+    check(s.workshop.transforms.size() == 2 && s.workshop.routes.size() == 1,
+          "workshop: transforms+routes adopted");
+    const PartTransform* t = s.workshop.transforms.find(cond);
+    check(t != nullptr && t->position == std::array<double, 3>{0.25, 0, 0.5} &&
+              t->rotationY == 1.5707963267948966,
+          "workshop: transform values adopted verbatim");
+    const TubeRoute* route = s.workshop.routes.find(edgeId);
+    check(route != nullptr && route->waypoints.size() == 2 &&
+              route->waypoints[1] == std::array<double, 3>{0.4, 0.5, 0.6} &&
+              route->gaugeId == "5/8" && !route->autoRouted,
+          "workshop: route values adopted verbatim");
+
+    DesignFile ref;
+    check(ref.open(fixture).ok, "workshop: authored fixture re-opens");
+    check(s.serializeDesign() == ref.save(),
+          "workshop: unvisited authored design serialize is byte-identical");
+  }
+}
+
+void run() {
+  const fs::path designsDir = validationRoot() / "designs";
+  check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
+
+  stalenessMatrix();
+  onConnectReplacement();
+  setEdgeLineBranches();
+  addPartAndCounter();
+  applyPlateToLoopBranches();
+  effectiveTcoolantAndLoad();
+  effectiveChannelSpecBranches();
+  runCyclePhases();
+  runPlatePhases();
+  beginRunPlateFloodedAssembly();
+  beginRunPlateChargeInverseAssembly();
+  loadDesignFixtures(designsDir);
+  ambientPlausibility();
+  loadDesignRejects();
+  serializeNewDesignRoundTrips();
+  v5SchemaRoundTrips();
+  commandedChargeRoundTrips();
+  meshImportDerivation();
+  workshopSectionCoupling(designsDir);
+}
+
+}  // namespace
+
+int main() {
+  try {
+    run();
+  } catch (const std::exception& e) {
+    fail("app_state_test threw", e.what());
+  }
+  return exitCode();
+}

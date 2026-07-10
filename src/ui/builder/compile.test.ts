@@ -462,3 +462,50 @@ describe('compileGraph — broken graphs', () => {
     expect(errors.some((e) => /different cascade HXs/i.test(e))).toBe(true);
   });
 });
+
+describe('commanded charge (E4/P3 M2)', () => {
+  it('compiles the compressor refrigerantCharge (grams) onto the loop in kg, iff > 0', () => {
+    const { nodes, edges } = singleStageFixture();
+    (nodes[0].data as Record<string, unknown>).refrigerantCharge = 250;
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    expect(spec!.loops[0].refrigerantCharge).toBe(0.25);
+  });
+
+  it('absent or non-positive node charge leaves the spec key absent', () => {
+    const base = singleStageFixture();
+    const r1 = compileGraph(base.nodes, base.edges);
+    expect('refrigerantCharge' in r1.spec!.loops[0]).toBe(false);
+
+    const zero = singleStageFixture();
+    (zero.nodes[0].data as Record<string, unknown>).refrigerantCharge = 0;
+    const r2 = compileGraph(zero.nodes, zero.edges);
+    expect('refrigerantCharge' in r2.spec!.loops[0]).toBe(false);
+  });
+});
+
+describe('flooded cycle exit (E4/P4)', () => {
+  it('coldplate flooded: true rides the imposedLoad evaporator spec', () => {
+    const { nodes, edges } = singleStageFixture();
+    (nodes[3].data as Record<string, unknown>).flooded = true;
+    const { spec, errors } = compileGraph(nodes, edges);
+    expect(errors).toEqual([]);
+    expect(spec!.loops[0].evaporator).toEqual({ mode: 'imposedLoad', Q: 400, flooded: true });
+  });
+
+  it('absent / false / junk flooded leaves the spec key absent (canonical-absent)', () => {
+    const base = singleStageFixture();
+    const r1 = compileGraph(base.nodes, base.edges);
+    expect('flooded' in r1.spec!.loops[0].evaporator!).toBe(false);
+
+    const off = singleStageFixture();
+    (off.nodes[3].data as Record<string, unknown>).flooded = false;
+    const r2 = compileGraph(off.nodes, off.edges);
+    expect('flooded' in r2.spec!.loops[0].evaporator!).toBe(false);
+
+    const junk = singleStageFixture();
+    (junk.nodes[3].data as Record<string, unknown>).flooded = 1;
+    const r3 = compileGraph(junk.nodes, junk.edges);
+    expect('flooded' in r3.spec!.loops[0].evaporator!).toBe(false);
+  });
+});

@@ -371,19 +371,24 @@ must-verify checkpoints, not suggestions.
 
 ---
 
-## 6. Fidelity ladder (E0–E3 summary)
+## 6. Fidelity ladder (F0–F3 summary)
 
 Each level ships standalone value; later levels never invalidate earlier ones. The moat: **conjugate
 heat transfer of the evaporator/cold-plate region + faithful suction/discharge line hydraulics, in an
 accessible tool.** (Full GPU strategy: `docs/research/gpu-strategy.md`. Reference HW: AMD RX 6800M,
 RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win ≈ 15–30× per CG iteration.)
 
+> **Naming note:** F0–F3 are physics-fidelity tiers, not execution epics. F1 = execution epic **E1**
+> (shipped, `docs/design/e1-plate-march.md`). F2/F3 are unrelated to — and share no relationship with
+> — the completed execution epics **E2** (native app) and **E3** (native GUI parity); F2 ("the moat")
+> has no kickoff plan yet.
+
 | Level | Ship | What it adds |
 |---|---|---|
-| **E0** | v1 (shipped) | 3D solid conduction FDM, uniform manual h, fixed Tsat from the cycle solve. |
-| **E1** | v2.x (CPU f64) | Correlation-coupled plate: per-channel 1D two-phase march (quality, mass flux, ΔP along each channel; parallel-channel flow split for maldistribution) driving **local h(x)** via boiling correlations (Gungor-Winterton / Kandlikar), outer-iterated with the 3D conduction field. Outputs: per-channel exit superheat, dryout-risk flags, channel-by-channel ΔP feeding the suction-line state. Most of the CHT engineering value for cold plates — **no GPU needed**. |
-| **E2** | v3 (the moat) | Coupled 3D-conduction ↔ 1D two-phase flow-network CHT at engineering precision, GPU-accelerated. **WebGPU f32** for live interactive preview (drag a heat source, watch it re-converge), **native sidecar (HIP/Vulkan, f64)** for truth runs + transients (pull-down, load steps). Preview always visually badged as preview; the engineering number always comes from the f64 path. Line model graduates from lumped ΔP (M1) to distributed per-segment ΔP + heat gain. |
-| **E3** | out of scope | Full 3D two-phase CFD. Research-grade; only via academic collaboration if ever. |
+| **F0** | v1 (shipped) | 3D solid conduction FDM, uniform manual h, fixed Tsat from the cycle solve. |
+| **F1** | v2.x (CPU f64) | Correlation-coupled plate: per-channel 1D two-phase march (quality, mass flux, ΔP along each channel; parallel-channel flow split for maldistribution) driving **local h(x)** via boiling correlations (Gungor-Winterton / Kandlikar), outer-iterated with the 3D conduction field. Outputs: per-channel exit superheat, dryout-risk flags, channel-by-channel ΔP feeding the suction-line state. Most of the CHT engineering value for cold plates — **no GPU needed**. Shipped as execution epic E1. |
+| **F2** | v3 (the moat) | Coupled 3D-conduction ↔ 1D two-phase flow-network CHT at engineering precision, GPU-accelerated. **WebGPU f32** for live interactive preview (drag a heat source, watch it re-converge), **native sidecar (HIP/Vulkan, f64)** for truth runs + transients (pull-down, load steps). Preview always visually badged as preview; the engineering number always comes from the f64 path. Line model graduates from lumped ΔP (M1) to distributed per-segment ΔP + heat gain. Not started; no kickoff plan exists. |
+| **F3** | out of scope | Full 3D two-phase CFD. Research-grade; only via academic collaboration if ever. |
 
 **v2 architecture consequences (cheap now, expensive later):**
 
@@ -402,7 +407,7 @@ RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win ≈ 15–30
 ## 7. Ownership additions (E1 + native program, added 2026-07-05)
 
 Full rationale and milestones: `docs/PLAN-E1-native.md`; panel designs: `docs/design/e1-plate-march.md`,
-`docs/design/e2-native-program.md`, `docs/design/validation-tiering.md`. These rows extend
+`docs/design/superseded-e2-native-program.md`, `docs/design/validation-tiering.md`. These rows extend
 `ARCHITECTURE.md`'s module-ownership table for the E1 channel engine and the native (`native/`)
 program; the licensing-boundary and contract-file rules there are unchanged and apply here too.
 

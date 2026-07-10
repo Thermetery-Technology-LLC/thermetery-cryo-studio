@@ -1,0 +1,754 @@
+// ============================================================================================
+// flooded.cpp — E4/P2 flooded pool-boiling evaporator closure + the E4/P3 M2 level-from-charge
+// quasi-static outer loop. 1:1 transliteration of
+// src/engine/plate/flooded/{robin,index,warnings}.ts (see flooded.hpp).
+//
+// Per-face exact Cooper closure, given lagged wall temp w_i:
+//   dT_i = max(w_i − Tsat, 0)
+//   Cooper h(q) = K·q^0.67 with K = 55·pr^0.12·(−log10 pr)^−0.55·M^−0.5
+//   (K reused from cooperPoolH at q = 1 — never re-derived), and q = h·dT solves EXACTLY:
+//   q_i = (K·dT_i)^(1/0.33); h_i = q_i / dT_i when dT_i > 0, else h_i = 0 (subcooled face →
+//   no Robin entry, see buildFloodedRobin).
+//
+// Scheme: damped Picard on the wall field, ω = 0.4 (Cooper-dominated h ∝ ΔT² makes the raw
+// Picard gain ≈ −2; at ω = 0.4 that mode contracts at |1 − ω + ω·(−2)| = 0.2), with the
+// couple.cpp growth safeguard (2 consecutive ‖f‖∞ increases → one 0.25·f step). Bootstrap
+// (evaluation 1) uses a uniform flux guess qpp0 = max(0, appliedPower)/(nSubmerged·dx²).
+// Non-convergence keeps the best-fNorm iterate + FLOODED_OUTER_NOT_CONVERGED; the accepted
+// Robin set gets a final polish solve at 1e-6.
+//
+// Determinism: fixed safeguard rule, fixed evaluation cap, no time()/rand(); tolerance exits
+// are data-deterministic (rulebook, ARCHITECTURE-v2 §8).
+//
+// Warning MESSAGES are byte-copied from the web flooded/warnings.ts (parity compares warning
+// sets verbatim): toFixed/toExponential mirror JS Number.prototype formatting incl. the
+// minimum-width exponent (results_view.cpp fmtResidual, [F] gate fix N5.3) and the
+// NaN/Infinity spellings.
+// ============================================================================================
+#include "flooded.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <memory>
+
+#include "cryo/plate/channels/correlations.hpp"  // cooperPoolH, zuberCHF
+#include "cryo/plate/channels/satTable.hpp"      // SatInterp / makeSatInterp / SatSample
+#include "level.hpp"                             // E4/P3 M2 level-from-charge inverse
+
+namespace cryo::plate {
+
+namespace {
+
+namespace cc = cryo::conduction;
+using cryo::SimWarning;
+using cryo::WarningSeverity;
+
+/// Fixed Picard step on the wall field. Cooper-dominated pool boiling has h ∝ ΔT² ⇒ raw
+/// Picard gain ≈ −2 on the global-superheat mode; ω = 0.4 contracts it at 0.2 (couple.cpp
+/// uses ω = 1.0 only because its E/S lag makes the channel map self-contractive — the pool
+/// closure has no such lag).
+constexpr double PICARD_OMEGA = 0.4;
+/// Extra-damped step after two consecutive residual growths.
+constexpr double SAFEGUARD_OMEGA = 0.25;
+/// Wall-field convergence: ‖G(w) − w‖∞ below this, K.
+constexpr double W_TOL_K = 0.05;
+/// Pool-duty convergence: relative change of the total submerged duty.
+constexpr double Q_TOL_REL = 0.01;
+constexpr double LADDER_TOL = 1e-5;
+constexpr double FINAL_TOL = 1e-6;
+
+/// E4/P3 M2: outer convergence tolerance on |level_{i+1} − level_i|.
+constexpr double LEVEL_OUTER_TOL = 0.005;
+
+/// Cooper (1984) fitted envelope: reduced pressure.
+constexpr double COOPER_PR_LO = 0.001;
+constexpr double COOPER_PR_HI = 0.9;
+/// Cooper (1984) fitted envelope: molar mass, g/mol.
+constexpr double COOPER_M_LO = 2;
+constexpr double COOPER_M_HI = 200;
+
+/// Zuber-CHF margin warning threshold (peak qpp / q_CHF).
+constexpr double CHF_WARN_RATIO = 0.7;
+
+constexpr double INF = std::numeric_limits<double>::infinity();
+
+// FLOODED_WARNING_CODES (kept in exact sync with the factories below / warnings.ts).
+constexpr const char* FLOOD_LEVEL_CLAMPED = "FLOOD_LEVEL_CLAMPED";
+constexpr const char* FLOODED_NO_WETTED = "FLOODED_NO_WETTED";
+constexpr const char* FLOODED_NO_SUBMERGED = "FLOODED_NO_SUBMERGED";
+constexpr const char* FLOODED_OUTER_NOT_CONVERGED = "FLOODED_OUTER_NOT_CONVERGED";
+constexpr const char* FLOODED_TABLE_MISSING = "FLOODED_TABLE_MISSING";
+constexpr const char* FLOODED_SOURCE_MISSING = "FLOODED_SOURCE_MISSING";
+constexpr const char* FLOODED_CHF_MARGIN = "FLOODED_CHF_MARGIN";
+constexpr const char* COOPER_RANGE = "COOPER_RANGE";
+constexpr const char* FLOODED_CHARGE_INSUFFICIENT = "FLOODED_CHARGE_INSUFFICIENT";
+constexpr const char* FLOODED_OVERCHARGED = "FLOODED_OVERCHARGED";
+constexpr const char* FLOODED_VOLUME_MISMATCH = "FLOODED_VOLUME_MISMATCH";
+constexpr const char* FLOODED_LEVEL_NOT_CONVERGED = "FLOODED_LEVEL_NOT_CONVERGED";
+
+// JS Number.prototype.toFixed(digits): "NaN"/"Infinity" spellings. V8 rounds the EXACT
+// decimal expansion of the double half-AWAY-FROM-ZERO on the magnitude; C's %.*f rounds
+// half-to-even — divergent exactly on decimal ties (1.125 → JS "1.13", printf "1.12";
+// verified against the repo Node and w64devkit gcc — Gate-P2 adversarial finding; a
+// file-supplied dyadic floodLevel like 1.125 reaches FLOOD_LEVEL_CLAMPED verbatim). Detect
+// a genuine tie by inspecting the exact expansion (digits+20 window: a cascade-false-tie
+// would need the true value within 10^-(digits+20) of the tie, below half an ulp for every
+// representable magnitude here) and hand-round it away from zero; otherwise defer to %.*f.
+std::string toFixed(double v, int digits) {
+  if (std::isnan(v)) return "NaN";
+  if (std::isinf(v)) return v > 0 ? "Infinity" : "-Infinity";
+  char wide[512];
+  std::snprintf(wide, sizeof(wide), "%.*f", digits + 20, std::fabs(v));
+  const std::string w = wide;
+  const std::size_t dot = w.find('.');
+  bool tie = dot != std::string::npos && dot + static_cast<std::size_t>(digits) + 1 < w.size() &&
+             w[dot + digits + 1] == '5';
+  for (std::size_t i = dot + digits + 2; tie && i < w.size(); ++i) tie = w[i] == '0';
+  if (!tie) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*f", digits, v);
+    return std::string(buf);
+  }
+  // Genuine tie: truncate the magnitude at `digits` decimals and increment with carry.
+  std::string s = digits > 0 ? w.substr(0, dot + 1 + digits) : w.substr(0, dot);
+  int i = static_cast<int>(s.size()) - 1;
+  for (; i >= 0; --i) {
+    if (s[i] == '.') continue;
+    if (s[i] != '9') {
+      s[i] += 1;
+      break;
+    }
+    s[i] = '0';
+  }
+  if (i < 0) s.insert(s.begin(), '1');
+  return (v < 0 ? "-" : "") + s;
+}
+
+// JS Number.prototype.toExponential(digits): minimum-width exponent ("1.23e-5"); C's %.*e
+// zero-pads it ("1.23e-05") — strip leading exponent zeros to byte-match the web (the
+// results_view.cpp fmtResidual rule, [F] gate fix N5.3).
+std::string toExponential(double v, int digits) {
+  if (std::isnan(v)) return "NaN";
+  if (std::isinf(v)) return v > 0 ? "Infinity" : "-Infinity";
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.*e", digits, v);
+  std::string s = buf;
+  const std::size_t e = s.find('e');
+  if (e != std::string::npos && e + 2 < s.size()) {
+    std::size_t d = e + 2;  // first digit after the exponent sign
+    std::size_t nz = d;
+    while (nz + 1 < s.size() && s[nz] == '0') ++nz;
+    if (nz > d) s.erase(d, nz - d);
+  }
+  return s;
+}
+
+/// One evaluation of the fixed-point map G.
+struct Evaluation {
+  std::vector<double> wNext;
+  cc::ConductionSolution sol;
+  std::vector<cc::RobinFace> robin;
+  /// Per-face h snapshot used for this solve (parallel to faces.wetted).
+  std::vector<double> h;
+  /// Total submerged pool duty Σ h·A·(w − Tsat), W.
+  double Q{0};
+  double qRes{INF};
+  double fNorm{INF};
+};
+
+}  // namespace
+
+// --------------------------------------------------------------------------------------------
+// robin.ts
+// --------------------------------------------------------------------------------------------
+
+double floodedZLevel(int64_t kminSolid, int64_t kmaxSolid, double dx, double floodLevel) {
+  const double zBottom = static_cast<double>(kminSolid) * dx;
+  const double zTop = static_cast<double>(kmaxSolid + 1) * dx;
+  return zBottom + floodLevel * (zTop - zBottom);
+}
+
+std::vector<uint8_t> classifySubmerged(int64_t nx, int64_t ny, double dx,
+                                       const std::vector<int64_t>& wetted, double zLevel) {
+  const int64_t nxny = nx * ny;
+  std::vector<uint8_t> sub(wetted.size(), 0);
+  for (std::size_t i = 0; i < wetted.size(); ++i) {
+    const int64_t c = wetted[i];
+    const int64_t k = c / nxny;  // c >= 0 ⇒ trunc == floor (TS Math.floor)
+    const double zc = (static_cast<double>(k) + 0.5) * dx;
+    if (zc <= zLevel) sub[i] = 1;
+  }
+  return sub;
+}
+
+std::vector<cc::RobinFace> buildFloodedRobin(const FloodedRobinArgs& args) {
+  const std::vector<int64_t>& wetted = *args.wetted;
+  const std::vector<double>& hFace = *args.hFace;
+  const double zLevel = floodedZLevel(args.kminSolid, args.kmaxSolid, args.dx, args.floodLevel);
+  const std::vector<uint8_t> sub = classifySubmerged(args.nx, args.ny, args.dx, wetted, zLevel);
+  std::vector<cc::RobinFace> robin;
+  for (std::size_t i = 0; i < wetted.size(); ++i) {
+    const int64_t cell = wetted[i];
+    if (sub[i] == 1) {
+      const double h = hFace[i];
+      // Zero-h Robin face is a no-op — skip keeps the set minimal and pins the
+      // subcooled-face rule.
+      if (h == 0) continue;
+      robin.push_back({cell, h, args.Tsat});
+    } else if (args.floodVaporH > 0) {
+      robin.push_back({cell, args.floodVaporH, args.Tsat});
+    }
+  }
+  return robin;
+}
+
+// --------------------------------------------------------------------------------------------
+// warnings.ts
+// --------------------------------------------------------------------------------------------
+
+SimWarning floodLevelClamped(double raw, double clamped) {
+  return {FLOOD_LEVEL_CLAMPED, WarningSeverity::Warning,
+          "flood level " + toFixed(raw, 2) + " is outside 0..1 — clamped to " +
+              toFixed(clamped, 2)};
+}
+
+SimWarning floodedNoWetted() {
+  return {FLOODED_NO_WETTED, WarningSeverity::Critical,
+          "flood level leaves no submerged faces and the vapor space is adiabatic "
+          "(floodVaporH = 0) — nothing to solve"};
+}
+
+SimWarning floodedNoSubmerged() {
+  return {FLOODED_NO_SUBMERGED, WarningSeverity::Warning,
+          "flood level leaves no submerged faces — solving vapor-space convection only"};
+}
+
+// The reported quantity is the WALL-FIELD residual in kelvin (fNorm), not a duty — the
+// channels template's "heat-duty residual … W" label would misstate it (Gate-P2 finding).
+SimWarning floodedOuterNotConverged(double fNormK, int iterations) {
+  return {FLOODED_OUTER_NOT_CONVERGED, WarningSeverity::Warning,
+          "flooded pool: Outer CHT loop did not converge after " + std::to_string(iterations) +
+              " iterations (wall-field residual " + toExponential(fNormK, 2) +
+              " K) — reporting the best-iterate fallback rather than a converged solution."};
+}
+
+SimWarning floodedTableMissing() {
+  return {FLOODED_TABLE_MISSING, WarningSeverity::Critical,
+          "floodedPool needs a pool refrigerant and pressure — saturation table unavailable"};
+}
+
+SimWarning floodedSourceMissing() {
+  return {FLOODED_SOURCE_MISSING, WarningSeverity::Critical,
+          "floodedPool pool source unresolved — set manual refrigerant + pressure or solve the "
+          "cycle first"};
+}
+
+SimWarning floodedChfMargin(double ratio) {
+  const WarningSeverity severity =
+      ratio >= 1.0 ? WarningSeverity::Critical : WarningSeverity::Warning;
+  return {FLOODED_CHF_MARGIN, severity,
+          "peak pool flux is " + toFixed(ratio * 100, 2) +
+              "% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)"};
+}
+
+SimWarning cooperRange() {
+  return {COOPER_RANGE, WarningSeverity::Info,
+          "pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated"};
+}
+
+// E4/P3 M2 level-from-charge factories — messages BYTE-COPIED from the landed web
+// flooded/warnings.ts (the level tests pin them verbatim).
+
+SimWarning floodedChargeInsufficient() {
+  return {FLOODED_CHARGE_INSUFFICIENT, WarningSeverity::Critical,
+          "commanded charge leaves no liquid in the evaporator (external inventory exceeds "
+          "the commanded total) — flood level 0"};
+}
+
+SimWarning floodedOvercharged() {
+  return {FLOODED_OVERCHARGED, WarningSeverity::Warning,
+          "commanded charge exceeds the evaporator free volume — flood level 1 (liquid "
+          "backing up the suction line is not modeled)"};
+}
+
+SimWarning floodedVolumeMismatch() {
+  return {FLOODED_VOLUME_MISMATCH, WarningSeverity::Info,
+          "evaporator z-profile volume differs from the cycle volumes.evaporator by more "
+          "than 25% — level accuracy degraded"};
+}
+
+SimWarning floodedLevelNotConverged(int iterations, double deltaLevel) {
+  return {FLOODED_LEVEL_NOT_CONVERGED, WarningSeverity::Warning,
+          "flooded pool: level-from-charge loop did not converge after " +
+              std::to_string(iterations) + " iterations (Δlevel " +
+              toExponential(deltaLevel, 2) + ") — reporting the best-iterate level."};
+}
+
+// --------------------------------------------------------------------------------------------
+// index.ts — runFloodedPool
+// --------------------------------------------------------------------------------------------
+
+FloodedOutcome runFloodedPool(const FloodedArgs& args) {
+  const cryo::PlateSimInput& input = args.input;
+  const VoxelGrid& grid = args.grid;
+  const cryo::SatTable& table = args.table;
+  const cc::BoundaryFaces& faces = args.faces;
+  std::vector<SimWarning> warnings;
+
+  // pct nullable (TS number | null): the charge outer loop reports indeterminate progress.
+  auto progress = [&](std::optional<double> pct, const std::string& note) {
+    if (args.onProgress) args.onProgress(pct, note);
+  };
+
+  if (!input.flooded.has_value()) {
+    // Caller-checked; kept as a hard invariant rather than a warning path.
+    FloodedOutcome out;
+    out.ok = false;
+    out.error = "floodedPool spec absent";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+
+  // Conduction engine: caller-supplied backend, else a fresh CPU-f64 backend.
+  std::unique_ptr<cc::ConductionBackend> ownedBackend;
+  cc::ConductionBackend* backend = args.backend;
+  if (backend == nullptr) {
+    ownedBackend = cc::makeConductionBackend(cc::BackendPreference::Cpu);
+    backend = ownedBackend.get();
+  }
+
+  // --- pool state -----------------------------------------------------------------------------
+  SatInterp interp(table);
+  const double P = input.flooded->pressure;
+  const SatSample sat = interp.at(P);
+  const double Tsat = sat.Tdew;
+  const double pr = P / table.Pcrit;
+  // SatTable stores kg/mol; cooperPoolH takes GRAMS PER MOLE — the trap.
+  const double molarG = table.molarMass * 1000.0;
+  // Cooper prefactor K = 55·pr^0.12·(−log10 pr)^−0.55·M^−0.5, reused from cooperPoolH at
+  // q = 1 (1^0.67 = 1) — constants never re-derived here.
+  const double K = cooperPoolH(pr, molarG, 1);
+
+  // --- vapor-space h ------------------------------------------------------------------------
+  const double floodVaporH =
+      (input.floodVaporH.has_value() && *input.floodVaporH > 0) ? *input.floodVaporH : 0.0;
+
+  // --- geometry: solid z-extent -------------------------------------------------------------
+  const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const double dx = grid.dx;
+  const std::vector<uint8_t>& solid = grid.solid;
+  const int64_t nxny = nx * ny;
+  const double faceArea = dx * dx;
+  const auto layerHasSolid = [&](int64_t k) -> bool {
+    for (int64_t c = k * nxny; c < (k + 1) * nxny; ++c) {
+      if (solid[static_cast<std::size_t>(c)] == 1) return true;
+    }
+    return false;
+  };
+  // Caller guarantees solidCount > 0 (NO_SOLID_VOXELS is checked upstream).
+  int64_t kminSolid = 0;
+  for (int64_t k = 0; k < nz; ++k) {
+    if (layerHasSolid(k)) {
+      kminSolid = k;
+      break;
+    }
+  }
+  int64_t kmaxSolid = nz - 1;
+  for (int64_t k = nz - 1; k >= 0; --k) {
+    if (layerHasSolid(k)) {
+      kmaxSolid = k;
+      break;
+    }
+  }
+
+  const std::vector<int64_t>& wetted = faces.wetted;
+  const std::size_t nFaces = wetted.size();
+
+  auto solve = [&](const std::vector<cc::RobinFace>& robin, double tolerance,
+                   const std::vector<double>& initialT) -> cc::ConductionSolution {
+    cc::ConductionProblem problem;
+    problem.nx = nx;
+    problem.ny = ny;
+    problem.nz = nz;
+    problem.dx = dx;
+    problem.solid = solid;
+    problem.k = input.material.k;
+    problem.robin = robin;
+    problem.neumann = args.neumann;
+    problem.tolerance = tolerance;
+    problem.maxIterations = input.maxIterations.value_or(5000);
+    problem.initialT = initialT;  // empty ⇒ constant-guess start (TS undefined)
+    return backend->solve(problem, args.threadCount);
+  };
+
+  // --- one full P2 flooded solve at a FIXED level ------------------------------------------------
+  // Warnings go into the returned struct only (the charge path keeps just the accepted
+  // iterate's). Mirrors the web CoreOutcome: kind 'error' ⇔ error == true.
+  struct CoreOutcome {
+    bool error{false};
+    std::string errorMsg;  ///< Set iff error.
+    cc::ConductionSolution sol;
+    std::vector<cc::RobinFace> robin;
+    std::vector<SimWarning> warnings;
+    /// Total submerged pool duty at the FINAL (polished) field, W; 0 on the vapor-only path.
+    double Q{0};
+    /// Peak pool flux / Zuber CHF (0 when CHF is unavailable or nothing is submerged).
+    double chfRatio{0};
+    /// True ⇒ the bootstrap conduction solve hard-failed (sol.ok is false).
+    bool hardFailed{false};
+  };
+
+  auto solveAtLevel = [&](double floodLevel) -> CoreOutcome {
+    CoreOutcome core;
+    const double zLevel = floodedZLevel(kminSolid, kmaxSolid, dx, floodLevel);
+    const std::vector<uint8_t> sub = classifySubmerged(nx, ny, dx, wetted, zLevel);
+    int64_t nSubmerged = 0;
+    for (std::size_t i = 0; i < nFaces; ++i) {
+      if (sub[i] == 1) nSubmerged++;
+    }
+
+    auto buildRobin = [&](const std::vector<double>& hFace) -> std::vector<cc::RobinFace> {
+      FloodedRobinArgs ra;
+      ra.nx = nx;
+      ra.ny = ny;
+      ra.dx = dx;
+      ra.wetted = &wetted;
+      ra.kminSolid = kminSolid;
+      ra.kmaxSolid = kmaxSolid;
+      ra.floodLevel = floodLevel;
+      ra.floodVaporH = floodVaporH;
+      ra.Tsat = Tsat;
+      ra.hFace = &hFace;
+      return buildFloodedRobin(ra);
+    };
+
+    // --- degenerate cases (evaluated BEFORE the loop) --------------------------------------------
+    if (nSubmerged == 0 && floodVaporH == 0) {
+      const SimWarning w = floodedNoWetted();
+      core.warnings.push_back(w);
+      core.error = true;
+      core.errorMsg = w.message;
+      return core;
+    }
+    if (nSubmerged == 0) {
+      // Vapor-only: h is level-independent, one solve at final tolerance suffices.
+      core.warnings.push_back(floodedNoSubmerged());
+      progress(30, "vapor-space conduction solve");
+      const std::vector<double> zeroH(nFaces, 0.0);
+      core.robin = buildRobin(zeroH);
+      core.sol = solve(core.robin, std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL)), {});
+      // A hard-failed vapor-only solve is no more usable than a hard-failed submerged
+      // bootstrap: flag it so the charge loop never attaches readouts to a failed iterate
+      // (Gate-P3 finding; web index.ts mirror). Q = 0, chfRatio = 0.
+      core.hardFailed = !core.sol.ok;
+      return core;
+    }
+
+    // Cooper envelope check — pushed once per solve, only when the pool closure actually runs
+    // (the vapor-only path above never evaluates Cooper).
+    if (pr < COOPER_PR_LO || pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI) {
+      core.warnings.push_back(cooperRange());
+    }
+
+    // --- one evaluation of G (w == nullptr ⇒ bootstrap at uniform flux) -------------------------
+    std::vector<double> prevT;  // empty ⇒ undefined (constant-guess warm start)
+    double prevQ = 0;
+    bool hasPrevQ = false;
+
+    auto evalG = [&](const std::vector<double>* w) -> Evaluation {
+      Evaluation ev;
+      ev.h.assign(nFaces, 0.0);
+      if (w == nullptr) {
+        // Bootstrap: uniform flux guess over the submerged faces.
+        const double qpp0 =
+            std::max(0.0, args.appliedPower) / (static_cast<double>(nSubmerged) * faceArea);
+        const double h0 = cooperPoolH(pr, molarG, qpp0);
+        for (std::size_t i = 0; i < nFaces; ++i) {
+          if (sub[i] == 1) ev.h[i] = h0;
+        }
+      } else {
+        // Exact Cooper closure at the LAGGED wall field (lagged wall-flux Picard).
+        for (std::size_t i = 0; i < nFaces; ++i) {
+          if (sub[i] != 1) continue;
+          const double dT = (*w)[i] - Tsat;
+          if (dT > 0) {
+            const double q = std::pow(K * dT, 1 / 0.33);
+            ev.h[i] = q / dT;
+          }
+          // dT <= 0 ⇒ h stays 0: subcooled face, no Robin entry (buildFloodedRobin skip).
+        }
+      }
+      ev.robin = buildRobin(ev.h);
+      ev.sol = solve(ev.robin, LADDER_TOL, prevT);
+      prevT = ev.sol.T;
+      ev.wNext.assign(nFaces, 0.0);
+      for (std::size_t i = 0; i < nFaces; ++i) {
+        if (sub[i] == 1) {
+          const double v = ev.sol.T[static_cast<std::size_t>(wetted[i])];
+          ev.wNext[i] = std::isfinite(v) ? v : Tsat;
+        } else {
+          ev.wNext[i] = Tsat;
+        }
+      }
+      double Q = 0;
+      for (std::size_t i = 0; i < nFaces; ++i) {
+        if (sub[i] == 1) Q += ev.h[i] * faceArea * (ev.wNext[i] - Tsat);
+      }
+      ev.Q = Q;
+      ev.qRes = !hasPrevQ ? INF : std::abs(Q - prevQ) / std::max(std::abs(Q), 1e-12);
+      prevQ = Q;
+      hasPrevQ = true;
+      double fNorm = INF;
+      if (w != nullptr) {
+        fNorm = 0;
+        for (std::size_t i = 0; i < nFaces; ++i) {
+          if (sub[i] == 1) fNorm = std::max(fNorm, std::abs(ev.wNext[i] - (*w)[i]));
+        }
+      }
+      ev.fNorm = fNorm;
+      return ev;
+    };
+
+    // --- bootstrap + damped Picard fixed point ---------------------------------------------------
+    progress(26, "bootstrap conduction solve");
+    int evals = 0;
+    Evaluation boot = evalG(nullptr);
+    evals++;
+    if (!boot.sol.ok && !boot.sol.error.empty()) {
+      // Hard solver failure (e.g. singular system): no wall field to iterate on. Hand the
+      // failed solution to the caller's post-processing (ok stays false there; floodedPool
+      // never falls back to another mode).
+      core.sol = std::move(boot.sol);
+      core.robin = std::move(boot.robin);
+      core.Q = boot.Q;
+      core.hardFailed = true;
+      return core;
+    }
+    std::vector<double> w = boot.wNext;
+
+    Evaluation accepted;
+    bool haveAccepted = false;
+    Evaluation best;
+    bool haveBest = false;
+    int growthStreak = 0;
+    double prevFNorm = INF;
+
+    while (evals < FLOODED_MAX_OUTER) {
+      progress(30 + std::floor((55.0 * evals) / FLOODED_MAX_OUTER + 0.5),  // TS Math.round
+               "outer evaluation " + std::to_string(evals + 1) + "/" +
+                   std::to_string(FLOODED_MAX_OUTER));
+      Evaluation ev = evalG(&w);
+      evals++;
+
+      if (!haveBest || ev.fNorm < best.fNorm) {
+        best = ev;
+        haveBest = true;
+      }
+      if (ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL) {
+        accepted = ev;
+        haveAccepted = true;
+        break;
+      }
+
+      // Growth safeguard: two consecutive residual increases → one damped step.
+      if (ev.fNorm > prevFNorm) growthStreak++;
+      else growthStreak = 0;
+      prevFNorm = ev.fNorm;
+
+      const double omega = growthStreak >= 2 ? SAFEGUARD_OMEGA : PICARD_OMEGA;
+      std::vector<double> wNew(nFaces);
+      for (std::size_t i = 0; i < nFaces; ++i) wNew[i] = w[i] + omega * (ev.wNext[i] - w[i]);
+      w = std::move(wNew);
+      if (growthStreak >= 2) growthStreak = 0;
+    }
+
+    if (!haveAccepted) {
+      accepted = best;
+      haveAccepted = true;
+      core.warnings.push_back(floodedOuterNotConverged(accepted.fNorm, evals));
+    }
+
+    // --- final polish solve at 1e-6 with the accepted robin set ----------------------------------
+    progress(90, "final conduction solve");
+    cc::ConductionSolution solF =
+        solve(accepted.robin, std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL)),
+              accepted.sol.T);
+
+    // --- post-solve diagnostics: peak pool flux vs Zuber CHF -------------------------------------
+    double peakQpp = 0;
+    double QFinal = 0;
+    for (std::size_t i = 0; i < nFaces; ++i) {
+      if (sub[i] != 1) continue;
+      const double Tc = solF.T[static_cast<std::size_t>(wetted[i])];
+      if (!std::isfinite(Tc)) continue;
+      const double qpp = accepted.h[i] * (Tc - Tsat);
+      QFinal += qpp * faceArea;
+      if (qpp > peakQpp) peakQpp = qpp;
+    }
+    const double qCHF = zuberCHF(sat.rhoF, sat.rhoG, sat.hfg, sat.sigma);
+    double chfRatio = 0;
+    if (std::isfinite(qCHF) && qCHF > 0) {
+      chfRatio = peakQpp / qCHF;
+      if (chfRatio >= CHF_WARN_RATIO) core.warnings.push_back(floodedChfMargin(chfRatio));
+    }
+
+    core.sol = std::move(solF);
+    core.robin = accepted.robin;
+    core.Q = QFinal;
+    core.chfRatio = chfRatio;
+    return core;
+  };
+
+  // --- E4/P3 M2: level-from-charge quasi-static outer loop ----------------------------------------
+  if (input.flooded->chargeInverse.has_value()) {
+    const cryo::FloodedChargeInverse& chargeSpec = *input.flooded->chargeInverse;
+    // input.floodLevel is IGNORED on this path — the inverse owns the level (no
+    // FLOOD_LEVEL_CLAMPED warning either; the key is never read).
+    FreeVolumeGrid fvGrid;
+    fvGrid.nx = nx;
+    fvGrid.ny = ny;
+    fvGrid.dx = dx;
+    fvGrid.solid = &solid;
+    const FreeVolumeProfile profile = buildFreeVolumeProfile(fvGrid, kminSolid, kmaxSolid);
+    const double rhoF = sat.rhoF;
+    const double rhoG = sat.rhoG;
+    // hfg = hG − hF at the pool pressure (SatSample precomputes exactly that).
+    const double hfg = sat.hfg;
+
+    auto alphaAt = [&](double qLiq) -> double {
+      return ziviVoidFraction(characteristicQuality(qLiq, chargeSpec.mdotTotal, hfg), rhoG,
+                              rhoF);
+    };
+    auto levelAt = [&](double alpha) -> LevelSolveResult {
+      LevelSolveArgs la;
+      la.profile = &profile;
+      la.rhoMix = mixtureDensity(alpha, rhoF, rhoG);
+      la.rhoG = rhoG;
+      la.commandedKg = chargeSpec.commandedKg;
+      la.externalInventoryKg = chargeSpec.externalInventoryKg;
+      return solveLevelFromCharge(la);
+    };
+    auto pushEdge = [&](LevelEdge edge) {
+      if (edge == LevelEdge::Insufficient) warnings.push_back(floodedChargeInsufficient());
+      else if (edge == LevelEdge::Overcharged) warnings.push_back(floodedOvercharged());
+    };
+
+    // Bootstrap: α from x_char at Q_liq = total applied load.
+    LevelSolveResult cur = levelAt(alphaAt(std::max(0.0, args.appliedPower)));
+    int iter = 0;
+    struct BestIterate {
+      double delta;
+      CoreOutcome core;
+      LevelSolveResult next;
+      double alpha;
+    };
+    std::optional<BestIterate> best;
+    bool converged = false;
+
+    while (iter < FLOODED_CHARGE_MAX_OUTER) {
+      progress(std::nullopt, "level-from-charge outer " + std::to_string(iter + 1) + "/" +
+                                 std::to_string(FLOODED_CHARGE_MAX_OUTER));
+      CoreOutcome core = solveAtLevel(cur.levelFraction);
+      iter++;
+
+      if (core.error) {
+        // Degenerate level with no heat path (e.g. insufficient charge + adiabatic vapor
+        // space): surface the edge that drove the level, then the P2 error.
+        pushEdge(cur.edge);
+        for (const SimWarning& w : core.warnings) warnings.push_back(w);
+        FloodedOutcome out;
+        out.ok = false;
+        out.error = core.errorMsg;
+        out.warnings = std::move(warnings);
+        return out;
+      }
+      if (core.hardFailed) {
+        // Conduction hard failure: propagate the P2 behavior (the caller posts
+        // NO_CONVERGENCE on !sol.ok). No charge readouts — the inverse never reached a
+        // usable iterate.
+        for (const SimWarning& w : core.warnings) warnings.push_back(w);
+        FloodedOutcome out;
+        out.ok = true;
+        out.sol = std::move(core.sol);
+        out.robin = std::move(core.robin);
+        out.Tsat = Tsat;
+        out.warnings = std::move(warnings);
+        return out;
+      }
+
+      const double alphaNext = alphaAt(core.Q);
+      const LevelSolveResult next = levelAt(alphaNext);
+      const double delta = std::abs(next.levelFraction - cur.levelFraction);
+      if (!best.has_value() || delta < best->delta) {
+        best = BestIterate{delta, std::move(core), next, alphaNext};
+      }
+      if (delta < LEVEL_OUTER_TOL) {
+        converged = true;
+        break;
+      }
+      cur = next;
+    }
+
+    // best is engaged: the loop body ran at least once (cap ≥ 1) and every continue-path
+    // iteration sets it.
+    BestIterate& acc = *best;
+    pushEdge(acc.next.edge);
+    for (const SimWarning& w : acc.core.warnings) warnings.push_back(w);
+    if (!converged) warnings.push_back(floodedLevelNotConverged(iter, acc.delta));
+
+    // Readouts describe the accepted level-equation solve (charge balance closes exactly at
+    // next.levelFraction with the accepted α); the temperature field is the P2 solve at the
+    // PREVIOUS iterate's level, within LEVEL_OUTER_TOL of the reported level when converged.
+    // levelHeightM is in grid-local z (origin-relative, like floodedZLevel): kminSolid·dx +
+    // level·(solid z-extent), i.e. the solid z-min offset plus the level fraction of the
+    // solid z-extent.
+    cryo::FloodedChargeResult charge;
+    charge.levelFraction = acc.next.levelFraction;
+    charge.levelHeightM = floodedZLevel(kminSolid, kmaxSolid, dx, acc.next.levelFraction);
+    charge.swellFraction = acc.alpha;
+    charge.liquidMassKg = acc.next.liquidMassKg;
+    charge.vaporMassKg = acc.next.vaporMassKg;
+    charge.chfRatio = acc.core.chfRatio;
+    charge.outerIterations = iter;
+    charge.converged = converged;
+
+    FloodedOutcome out;
+    out.ok = true;
+    out.sol = std::move(acc.core.sol);
+    out.robin = std::move(acc.core.robin);
+    out.Tsat = Tsat;
+    out.warnings = std::move(warnings);
+    out.charge = charge;
+    return out;
+  }
+
+  // --- M1: user-set level (P2 behavior, byte-stable) ----------------------------------------------
+  const double rawLevel = input.floodLevel.value_or(0.5);
+  double floodLevel = rawLevel;
+  if (!(rawLevel >= 0)) floodLevel = 0;
+  else if (!(rawLevel <= 1)) floodLevel = 1;
+  if (floodLevel != rawLevel || !std::isfinite(rawLevel)) {
+    warnings.push_back(floodLevelClamped(rawLevel, floodLevel));
+  }
+
+  CoreOutcome core = solveAtLevel(floodLevel);
+  for (const SimWarning& w : core.warnings) warnings.push_back(w);
+  if (core.error) {
+    FloodedOutcome out;
+    out.ok = false;
+    out.error = core.errorMsg;
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  FloodedOutcome out;
+  out.ok = true;
+  out.sol = std::move(core.sol);
+  out.robin = std::move(core.robin);
+  out.Tsat = Tsat;
+  out.warnings = std::move(warnings);
+  return out;
+}
+
+}  // namespace cryo::plate

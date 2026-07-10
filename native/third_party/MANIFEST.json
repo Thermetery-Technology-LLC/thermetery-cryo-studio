@@ -63,6 +63,15 @@
     "notes": "Amalgamated single header include/nlohmann/json.hpp. ordered_json for byte-stable re-serialization."
   },
   {
+    "name": "dejavu-fonts (DejaVu Sans)",
+    "version": "2.37",
+    "commit": "version 2.37 release TTF",
+    "spdx": "Bitstream-Vera",
+    "licenseFile": "dejavu-fonts/LICENSE",
+    "scope": "shipped",
+    "notes": "UI font for cryostudio (DejaVuSans.ttf only) — replaces ImGui's Latin-1-only ProggyClean so the chrome/results glyphs (snowflake, carets, ellipsis, dashes, rho, degree) render. Bitstream Vera license + DejaVu additions public domain; license text ships via this manifest's Credits screen. Embedded into the binary at configure time (hex read, same pattern as the credits manifest). Provenance + SHA256 in dejavu-fonts/UPSTREAM.md."
+  },
+  {
     "name": "CoolProp",
     "version": "6.6.0",
     "commit": "v6.6.0",

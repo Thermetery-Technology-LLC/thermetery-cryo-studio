@@ -149,7 +149,7 @@ attempts) → [F] mentor directly.** Contract files + dependency installs remain
 ### Track A — E1 in the TS engine (v2.2)
 
 - **M6.0** Commit plan + design docs: `docs/PLAN-E1-native.md` (this document distilled), full panel
-  designs to `docs/design/e1-plate-march.md`, `e2-native-program.md`, `validation-tiering.md`
+  designs to `docs/design/e1-plate-march.md`, `superseded-e2-native-program.md`, `validation-tiering.md`
   (sources in session scratchpad: design-e1/e2/val.md), amend gpu-strategy.md (Lane C revised:
   native app; Electron considered and rejected — rationale) + ARCHITECTURE ownership rows +
   determinism rulebook [S, F reviews the rulebook wording]
@@ -391,7 +391,7 @@ in THIS document (each edit is marked "Amendment 2" in place):
   [O with F review]; M11.1 wording corrected (writeback, not routeSync, emits segments);
   design file → v4 with M11.
 - **Stale-text sweep:** couple.ts/hField.ts headers (claimed Anderson was the shipped
-  scheme), e2-native-program.md §4.5/§2.4, validation-tiering.md §2/§4.2/§6 — all corrected
+  scheme), superseded-e2-native-program.md §4.5/§2.4, validation-tiering.md §2/§4.2/§6 — all corrected
   or banner-superseded in the same commit as this amendment.
 - **N0.3 branch-cut log (executed 2026-07-05):** CUT_SHA = `962995d` (= tags `v2.2` and
   `web-classic-base`; the repo's first green remote CI run). Branch `web-classic` cut +

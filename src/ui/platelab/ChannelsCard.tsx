@@ -32,6 +32,7 @@ function portReadout(r: PortRegion | null): string {
 export default function ChannelsCard() {
   const channels = useAppStore((s) => s.plate.channels);
   const bounds = useAppStore((s) => s.plate.meshBounds);
+  const wettedMode = useAppStore((s) => s.plate.wettedMode);
   const setPlate = useAppStore((s) => s.setPlate);
   const cycleResult = useAppStore((s) => s.cycleResult);
 
@@ -40,6 +41,11 @@ export default function ChannelsCard() {
 
   const hasMesh = bounds !== null;
   const hasCycle = Boolean(cycleResult?.ok && cycleResult.loops.length > 0);
+  // floodedPool bypasses the E1 per-channel march entirely (effectiveChannelSpec
+  // returns null); only the pool source (refrigerant/pressure) still matters, and
+  // effectiveFloodedSpec reads it regardless of channels.enabled — so the card
+  // shows just that, always visible, instead of the enable-gated march UI.
+  const isFlooded = wettedMode === 'floodedPool';
 
   const autoPropose = () => {
     if (!bounds) return;
@@ -54,21 +60,80 @@ export default function ChannelsCard() {
     <section className="pl-panel">
       <div className="pl-panel-head">
         <h3>Refrigerant channels</h3>
-        <label className="vp-check" title="Run a per-channel two-phase march instead of the uniform coolant BC">
-          <input
-            type="checkbox"
-            checked={channels.enabled}
-            onChange={(e) => patch({ enabled: e.currentTarget.checked })}
-          />
-          <span>enable</span>
-        </label>
+        {!isFlooded ? (
+          <label className="vp-check" title="Run a per-channel two-phase march instead of the uniform coolant BC">
+            <input
+              type="checkbox"
+              checked={channels.enabled}
+              onChange={(e) => patch({ enabled: e.currentTarget.checked })}
+            />
+            <span>enable</span>
+          </label>
+        ) : null}
       </div>
 
-      {!hasMesh ? (
+      {!isFlooded && !hasMesh ? (
         <p className="hint">Load a mesh to designate ports and run the per-channel march.</p>
       ) : null}
 
-      {channels.enabled ? (
+      {isFlooded ? (
+        <>
+          <div className="pl-field">
+            <label htmlFor="pl-ch-source">Pool source</label>
+            <select
+              id="pl-ch-source"
+              value={channels.source}
+              onChange={(e) =>
+                patch({ source: e.currentTarget.value as PlateChannelsUI['source'] })
+              }
+            >
+              <option value="fromCycle">From cycle</option>
+              <option value="manual">Manual</option>
+            </select>
+            {channels.source === 'fromCycle' && !hasCycle ? (
+              <p className="hint">No cycle result yet — run the cycle in Builder, or switch to Manual.</p>
+            ) : null}
+          </div>
+
+          {channels.source === 'manual' ? (
+            <>
+              <div className="pl-field">
+                <label htmlFor="pl-ch-refrig">Refrigerant</label>
+                <input
+                  id="pl-ch-refrig"
+                  type="text"
+                  value={channels.refrigerantManual ?? ''}
+                  placeholder="from graph"
+                  aria-label="Manual refrigerant fluid name"
+                  onChange={(e) => {
+                    const v = e.currentTarget.value.trim();
+                    patch({ refrigerantManual: v.length > 0 ? v : null });
+                  }}
+                />
+              </div>
+
+              <div className="pl-field">
+                <label htmlFor="pl-ch-pin">Inlet pressure</label>
+                <NumberField
+                  value={toBar(channels.inletPressureManual)}
+                  digits={2}
+                  min={0.1}
+                  max={2000}
+                  step={0.5}
+                  suffix="bar"
+                  ariaLabel="Manual inlet pressure"
+                  onCommit={(bar) => patch({ inletPressureManual: fromBar(bar) })}
+                />
+              </div>
+            </>
+          ) : null}
+
+          <p className="hint">
+            Sets the pool state for the flooded solve — the per-channel march never runs in
+            flooded pool mode.
+          </p>
+        </>
+      ) : channels.enabled ? (
         <>
           <div className="pl-field">
             <label htmlFor="pl-ch-source">Inlet state source</label>

@@ -10,5 +10,13 @@ validation/golden/expected/** -diff linguist-generated=true
 
 # Native tree: committed SPIR-V is binary (byte-compared by spirv_current);
 # sources check out LF on every platform (CI runs the same bytes GCC saw).
+# Fonts are binary too — pattern rules below OVERRIDE the native/** text line
+# (later lines win in gitattributes), so binary types must be listed after it.
 *.spv binary
 native/** text eol=lf
+*.ttf binary
+*.spv binary
+
+# Binary STL fixtures (E4/P1: validation/meshes/) — MUST override the validation/** text
+# line above (later lines win), or autocrlf mangles the 84+50·n byte layout at commit.
+*.stl binary

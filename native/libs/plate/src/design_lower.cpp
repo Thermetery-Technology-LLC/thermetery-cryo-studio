@@ -60,6 +60,13 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   input.material = plate.material.value_or(PlateMaterial{"Copper", 390.0});
   input.hCoolant = plate.hCoolant.value_or(kDefaultHCoolant);
   input.wettedMode = plate.wettedMode.value_or(WettedMode::InternalChannels);
+  // v5 (E4): file value, else the web store default (defaultPlate.floodLevel = 0.5) — the
+  // same value_or idiom as the scalars above, so beginRunPlate ≡ lowerDesign field-for-field
+  // (the plate_e2e_ui --check-input-vs-lower clause). Solve guarded until P2.
+  input.floodLevel = plate.floodLevel.value_or(0.5);
+  // v5 amendment (E4/P2): absent ⇒ 0.0 (canonical-absent — adiabatic vapor space), the SAME
+  // rule as AppState adoption, so --check-input-vs-lower stays field-for-field.
+  input.floodVaporH = plate.floodVaporH.value_or(0.0);
   input.voxelSize = plate.voxelSize.value_or(kDefaultVoxelSize);
   input.load = plate.load.value_or(LoadMap{});
 
@@ -73,8 +80,12 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
 
   // --- channels (E1): mirror appStore.ts effectiveChannelSpec for a no-cycle context ----------
+  // E4/P2 (web parity): flooded replaces the E1 march — effectiveChannelSpec returns null in
+  // floodedPool mode, so a flooded design with a stale enabled channels config must lower with
+  // channels ABSENT (and must not hard-error on unresolvable channel fields the web ignores).
   const auto& ui = design.channelsUI();
-  if (ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
+  if (input.wettedMode != WettedMode::FloodedPool && ui.enabled && ui.inlet.has_value() &&
+      ui.outlet.has_value()) {
     if (ui.source == "manual") {
       // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
       // DesignFile does not reify the builder graph, so when refrigerantManual is unset we cannot
@@ -106,6 +117,44 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
       // web sees the same values here and also degrades (no graph dependency for these).
     }
     // source == "fromCycle": no low loop natively ⇒ effectiveChannelSpec returns null ⇒ E0.
+  }
+
+  // --- flooded pool (E4/P2): mirror the web effectiveFloodedSpec for a no-cycle context -------
+  // The pool spec reuses the channels source keys (source/refrigerantManual/
+  // inletPressureManual); it does NOT depend on channels.enabled or the port regions —
+  // floodedPool has no hydraulics. Unlike channels, floodedPool NEVER falls back to another
+  // mode, so an unresolvable source here is a LOUD lowering error rather than a doomed solve.
+  if (input.wettedMode == WettedMode::FloodedPool) {
+    if (ui.source == "manual") {
+      // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
+      // DesignFile does not reify the builder graph (same limitation as the channels manual
+      // path above) — fail loudly rather than silently solving nothing.
+      const bool haveRefrigerant = ui.refrigerantManual.has_value() && !ui.refrigerantManual->empty();
+      if (!haveRefrigerant) {
+        out.error = "Design uses the floodedPool wetted mode with a manual pool source but "
+                    "channels.refrigerantManual is unset; the native standalone resolves the pool "
+                    "refrigerant only from refrigerantManual (the web also reads it from the "
+                    "compressor node, which this shell does not model). Set "
+                    "channels.refrigerantManual, or switch the wetted mode.";
+        return out;
+      }
+      if (ui.inletPressureManual > 0) {
+        input.flooded = FloodedPoolSpec{*ui.refrigerantManual, ui.inletPressureManual, std::nullopt};
+        out.needsSatTable = true;
+      }
+      // else: pressure non-positive ⇒ effectiveFloodedSpec returns null on the web too; the
+      // solve then dies with the engine's own critical FLOODED_SOURCE_MISSING (never E0).
+    } else {
+      // source == "fromCycle": the headless standalone has no cycle solve, so a cycle-sourced
+      // pool can never resolve — every solve would die with FLOODED_SOURCE_MISSING. Fail
+      // loudly at lowering instead of shipping a doomed input (never silently degrade).
+      out.error = "Design uses the floodedPool wetted mode with a cycle-sourced pool "
+                  "(channels.source \"fromCycle\"), but the native standalone has no cycle solve "
+                  "to read the pool refrigerant/pressure from. Set channels.source to \"manual\" "
+                  "with channels.refrigerantManual + channels.inletPressureManual, or switch the "
+                  "wetted mode.";
+      return out;
+    }
   }
 
   out.input = std::move(input);

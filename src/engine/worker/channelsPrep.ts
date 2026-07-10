@@ -83,3 +83,45 @@ export function prepareChannelsRun(props: PropsAPI, input: PlateSimInput): Chann
     };
   }
 }
+
+/**
+ * Prepare a `runPlateSim` call for the E4/P2 flooded-pool path: builds the
+ * saturation table for `input.flooded` over the same relative pressure range
+ * (and grid density) the channels prep uses, centered on the pool pressure.
+ *
+ *  - Not a floodedPool input (or `flooded` absent) ⇒ verbatim pass-through,
+ *    no table, no warnings. (A missing `flooded` on a floodedPool input is
+ *    the engine's FLOODED_SOURCE_MISSING case — diagnosed in plate/index.ts,
+ *    not here.)
+ *  - Table build failure ⇒ `table: null` + the builder's own warnings (same
+ *    shape as prepareChannelsRun); the engine dispatch turns a null table
+ *    into a critical FLOODED_TABLE_MISSING.
+ *  - Never mutates or copies the input (nothing to resolve — the pool spec is
+ *    already in SI).
+ */
+export function prepareFloodedRun(props: PropsAPI, input: PlateSimInput): ChannelsPrepResult {
+  const flooded = input.flooded;
+  if (input.wettedMode !== 'floodedPool' || !flooded) {
+    return { input, table: null, warnings: [] };
+  }
+
+  try {
+    const pLo = RANGE_LO_FACTOR * flooded.pressure;
+    const pHi = RANGE_HI_FACTOR * flooded.pressure;
+    const { table, warnings } = buildSatTable(props, flooded.refrigerant, pLo, pHi);
+    return { input, table, warnings };
+  } catch (err) {
+    const message = err instanceof PropsError ? err.message : err instanceof Error ? err.message : String(err);
+    return {
+      input,
+      table: null,
+      warnings: [
+        {
+          code: CHANNEL_TABLE_MISSING,
+          severity: 'critical',
+          message: `prepareFloodedRun('${flooded.refrigerant}'): ${message}`,
+        },
+      ],
+    };
+  }
+}

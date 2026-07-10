@@ -1,0 +1,2195 @@
+{
+  "camera": {
+    "preset": "default",
+    "position": [
+      2.4,
+      1.9,
+      2.6
+    ],
+    "target": [
+      0.0,
+      0.15,
+      0.0
+    ],
+    "fov": 45.0,
+    "near": 0.05,
+    "far": 100.0
+  },
+  "viewport": {
+    "w": 1280,
+    "h": 720
+  },
+  "items": [
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-comp-hi",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.0075,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.1411764705882353,
+        0.20392156862745098,
+        0.2901960784313726,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 148,
+        "indexCount": 288,
+        "positionsHash": "b4296fff055102e5",
+        "normalsHash": "f8c8eb94c39efbc5",
+        "indicesHash": "9240afb483b3417d"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-comp-hi",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.125,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.09411764705882353,
+        0.13333333333333333,
+        0.18823529411764706,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 196,
+        "indexCount": 384,
+        "positionsHash": "4832495d9871fa2d",
+        "normalsHash": "ad98c36a6e209ca5",
+        "indicesHash": "fde8013de1780085"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-comp-hi",
+      "sub": 2,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.235,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.09411764705882353,
+        0.13333333333333333,
+        0.18823529411764706,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 561,
+        "indexCount": 2976,
+        "positionsHash": "50e050ac65e7ac5d",
+        "normalsHash": "90f59cb1079e1a69",
+        "indicesHash": "7fa9e659a71af28f"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.09411764705882353,
+        0.13333333333333333,
+        0.18823529411764706,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "cdbd8bf0514a90a5",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.7148,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 2,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6860999999999999,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 3,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6574,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 4,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6286999999999999,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 5,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 6,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.5713,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 7,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.5426,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 8,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.5139,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cond",
+      "sub": 9,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.48519999999999996,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "be17d7006176ea35",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-txv-hi",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "efd35824cabb92e5",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-txv-hi",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.035,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 40,
+        "indexCount": 72,
+        "positionsHash": "2bc57107f4999d95",
+        "normalsHash": "b86a62b88ef4cee5",
+        "indicesHash": "950ebe5f20475a77"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-txv-hi",
+      "sub": 2,
+      "transform": [
+        0.9510565162951535,
+        0.30901699437494745,
+        0.0,
+        0.0,
+        -0.30901699437494745,
+        0.9510565162951535,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.018,
+        0.06,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.1411764705882353,
+        0.20392156862745098,
+        0.2901960784313726,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 52,
+        "indexCount": 96,
+        "positionsHash": "61d53c8a1a1ba185",
+        "normalsHash": "241033b23d435aa5",
+        "indicesHash": "86c103f2eb546d8d"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cascade",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.6,
+        -0.035,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        1.0,
+        0.5411764705882353,
+        0.23921568627450981,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "59f847663e6074b5",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cascade",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.6,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.1411764705882353,
+        0.20392156862745098,
+        0.2901960784313726,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "4a3089d78a152a65",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-cascade",
+      "sub": 2,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.6,
+        0.035,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.3254901960784314,
+        0.8431372549019608,
+        0.9411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "59f847663e6074b5",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-txv-lo",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.2,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "efd35824cabb92e5",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-txv-lo",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.2,
+        0.035,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.49411764705882355,
+        0.5764705882352941,
+        0.6627450980392157,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 40,
+        "indexCount": 72,
+        "positionsHash": "2bc57107f4999d95",
+        "normalsHash": "b86a62b88ef4cee5",
+        "indicesHash": "950ebe5f20475a77"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-txv-lo",
+      "sub": 2,
+      "transform": [
+        0.9510565162951535,
+        0.30901699437494745,
+        0.0,
+        0.0,
+        -0.30901699437494745,
+        0.9510565162951535,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.218,
+        0.06,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.1411764705882353,
+        0.20392156862745098,
+        0.2901960784313726,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 52,
+        "indexCount": 96,
+        "positionsHash": "61d53c8a1a1ba185",
+        "normalsHash": "241033b23d435aa5",
+        "indicesHash": "86c103f2eb546d8d"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-plate",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.0,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.7215686274509804,
+        0.45098039215686275,
+        0.2,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "a2f69d5c90f4e3e5",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-plate",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.0085,
+        0.565,
+        1.0
+      ],
+      "rgba": [
+        0.5411764705882353,
+        0.3411764705882353,
+        0.14901960784313725,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "c9291530a1391b25",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-plate",
+      "sub": 2,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.0085,
+        0.5825,
+        1.0
+      ],
+      "rgba": [
+        0.5411764705882353,
+        0.3411764705882353,
+        0.14901960784313725,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "c9291530a1391b25",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-plate",
+      "sub": 3,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.0085,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.5411764705882353,
+        0.3411764705882353,
+        0.14901960784313725,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "c9291530a1391b25",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-plate",
+      "sub": 4,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.0085,
+        0.6174999999999999,
+        1.0
+      ],
+      "rgba": [
+        0.5411764705882353,
+        0.3411764705882353,
+        0.14901960784313725,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "c9291530a1391b25",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-plate",
+      "sub": 5,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.2,
+        0.0085,
+        0.635,
+        1.0
+      ],
+      "rgba": [
+        0.5411764705882353,
+        0.3411764705882353,
+        0.14901960784313725,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 24,
+        "indexCount": 36,
+        "positionsHash": "c9291530a1391b25",
+        "normalsHash": "dc934a2af0f58665",
+        "indicesHash": "6bf1562199171865"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-comp-lo",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6,
+        0.0075,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.1411764705882353,
+        0.20392156862745098,
+        0.2901960784313726,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 148,
+        "indexCount": 288,
+        "positionsHash": "b4296fff055102e5",
+        "normalsHash": "f8c8eb94c39efbc5",
+        "indicesHash": "9240afb483b3417d"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-comp-lo",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6,
+        0.125,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.09411764705882353,
+        0.13333333333333333,
+        0.18823529411764706,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 196,
+        "indexCount": 384,
+        "positionsHash": "4832495d9871fa2d",
+        "normalsHash": "ad98c36a6e209ca5",
+        "indicesHash": "fde8013de1780085"
+      }
+    },
+    {
+      "kind": "partPrimitive",
+      "id": "demo2-comp-lo",
+      "sub": 2,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.6,
+        0.235,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.09411764705882353,
+        0.13333333333333333,
+        0.18823529411764706,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 561,
+        "indexCount": 2976,
+        "positionsHash": "50e050ac65e7ac5d",
+        "normalsHash": "90f59cb1079e1a69",
+        "indicesHash": "7fa9e659a71af28f"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-complo-cascade",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 20930,
+        "indexCount": 115848,
+        "positionsHash": "fca7be596746d552",
+        "normalsHash": "d269b48172ccd4fc",
+        "indicesHash": "b8f447321241734c"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-cascade-txvlo",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 13117,
+        "indexCount": 72576,
+        "positionsHash": "68ed4931933f90ae",
+        "normalsHash": "c109182a31283cd0",
+        "indicesHash": "6919d4a67d949b75"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-txvlo-plate",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 20956,
+        "indexCount": 115992,
+        "positionsHash": "7ef1c2d542f6488b",
+        "normalsHash": "cfae13c0ad453641",
+        "indicesHash": "42e2e9024b86bc0c"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-plate-complo",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 13715,
+        "indexCount": 75888,
+        "positionsHash": "94317d914fbd9457",
+        "normalsHash": "4b0c0d679d064c5c",
+        "indicesHash": "15942b8d34e6e48a"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-comphi-cond",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 13390,
+        "indexCount": 74088,
+        "positionsHash": "da1bc44e389c51d7",
+        "normalsHash": "835a87b41858c755",
+        "indicesHash": "d372d4a3e7e3a275"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-cond-txvhi",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 13325,
+        "indexCount": 73728,
+        "positionsHash": "8473a917e0436eb6",
+        "normalsHash": "528d3f4c75ea8508",
+        "indicesHash": "24f2efa8578d8cc5"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-txvhi-cascade",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 14066,
+        "indexCount": 77832,
+        "positionsHash": "db891ef62c531c60",
+        "normalsHash": "01c82d73bffb8475",
+        "indicesHash": "187643aeec6bb723"
+      }
+    },
+    {
+      "kind": "tube",
+      "id": "demo2-e-cascade-comphi",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.6901960784313725,
+        0.5529411764705883,
+        0.3411764705882353,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 20891,
+        "indexCount": 115632,
+        "positionsHash": "64d13065ec4bb099",
+        "normalsHash": "165a2c478b5cfe2c",
+        "indicesHash": "7091f485dc5f0674"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-comp-hi",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.29,
+        0.06,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-comp-hi",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.1099999999999999,
+        0.15,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-cond",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.74,
+        0.07,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-cond",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.45999999999999996,
+        -0.07,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-txv-hi",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.025,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-txv-hi",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.025,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-cascade",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.52,
+        -0.05,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-cascade",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.6799999999999999,
+        -0.05,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-cascade",
+      "sub": 2,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.52,
+        0.05,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-cascade",
+      "sub": 3,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.6799999999999999,
+        0.05,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-txv-lo",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.175,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-txv-lo",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.2249999999999999,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-plate",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.28,
+        0.01,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-plate",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.1199999999999999,
+        0.01,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-comp-lo",
+      "sub": 0,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.69,
+        0.06,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.8196078431372549,
+        0.47843137254901963,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    },
+    {
+      "kind": "portNub",
+      "id": "demo2-comp-lo",
+      "sub": 1,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -0.51,
+        0.15,
+        0.6,
+        1.0
+      ],
+      "rgba": [
+        0.47843137254901963,
+        0.8196078431372549,
+        0.47843137254901963,
+        1.0
+      ],
+      "mesh": {
+        "vertexCount": 165,
+        "indexCount": 756,
+        "positionsHash": "ed598406aa39d666",
+        "normalsHash": "ab9b4824cf03a6e0",
+        "indicesHash": "0bee259edd163c87"
+      }
+    }
+  ],
+  "workshop": {
+    "transforms": {
+      "demo2-comp-hi": {
+        "position": [
+          -1.2,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      },
+      "demo2-cond": {
+        "position": [
+          -0.6,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      },
+      "demo2-txv-hi": {
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      },
+      "demo2-cascade": {
+        "position": [
+          0.6,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      },
+      "demo2-txv-lo": {
+        "position": [
+          1.2,
+          0.0,
+          0.0
+        ],
+        "rotationY": 0.0
+      },
+      "demo2-plate": {
+        "position": [
+          -1.2,
+          0.0,
+          0.6
+        ],
+        "rotationY": 0.0
+      },
+      "demo2-comp-lo": {
+        "position": [
+          -0.6,
+          0.0,
+          0.6
+        ],
+        "rotationY": 0.0
+      }
+    },
+    "routes": {
+      "demo2-e-complo-cascade": {
+        "waypoints": [
+          [
+            -0.443325,
+            0.53,
+            0.6
+          ],
+          [
+            0.45332500000000003,
+            0.53,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo2-e-cascade-txvlo": {
+        "waypoints": [
+          [
+            0.746675,
+            0.35,
+            0.0
+          ],
+          [
+            1.108325,
+            0.35,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo2-e-txvlo-plate": {
+        "waypoints": [
+          [
+            1.291675,
+            0.41,
+            0.0
+          ],
+          [
+            -1.346675,
+            0.41,
+            0.6
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo2-e-plate-complo": {
+        "waypoints": [
+          [
+            -1.0533249999999998,
+            0.47,
+            0.6
+          ],
+          [
+            -0.756675,
+            0.47,
+            0.6
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo2-e-comphi-cond": {
+        "waypoints": [
+          [
+            -1.0433249999999998,
+            0.56,
+            0.0
+          ],
+          [
+            -0.806675,
+            0.56,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo2-e-cond-txvhi": {
+        "waypoints": [
+          [
+            -0.393325,
+            0.38,
+            0.0
+          ],
+          [
+            -0.09167499999999998,
+            0.38,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo2-e-txvhi-cascade": {
+        "waypoints": [
+          [
+            0.09167499999999998,
+            0.43999999999999995,
+            0.0
+          ],
+          [
+            0.45332500000000003,
+            0.43999999999999995,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      },
+      "demo2-e-cascade-comphi": {
+        "waypoints": [
+          [
+            0.746675,
+            0.5,
+            0.0
+          ],
+          [
+            -1.356675,
+            0.5,
+            0.0
+          ]
+        ],
+        "gaugeId": "3/8",
+        "autoRouted": true
+      }
+    }
+  },
+  "collisions": []
+}

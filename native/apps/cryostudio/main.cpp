@@ -10,6 +10,21 @@
 //                the executor confirm the render loop without a persistent window.
 //   (no arg)     run until the window is closed.
 //
+// Headless cycle modes (N5.1 — no window/Vulkan; before window creation, following the same
+// early-return block style as the field/save/credits self-tests above):
+//   --load-demo <id>         load a canned demo design (cryo::app::demos) into an AppState.
+//                            ids: "r290-chiller-1kw", "cascade-minus45-400w". Composes with
+//                            --run-cycle. With --open instead of --load-demo, the opened design
+//                            is loaded via AppState::loadDesign (its graph compiled the same way).
+//   --run-cycle              AppState::beginRunCycle() → SystemSpec; solve it BOTH synchronously
+//                            (makeCoolPropBackend + solveSystem on the main thread) AND through
+//                            the SolverThread submitCycle path; canonicalize both SystemResults to
+//                            JSON and byte-compare (the async==sync gate — nonzero on mismatch).
+//   --dump-results-json <p>  write the canonicalized async SystemResult to <p>.
+//   --check-golden <exp.json>  gate the async SystemResult against a wasm-cpu expected fixture
+//                            within the Gate C1 cycle tolerances (labels the two demo ctests).
+//   Cycle modes need a CoolProp build; without it the SystemResult is error-shaped and they exit 1.
+//
 // The frame loop follows the canonical ImGui GLFW+Vulkan example's FrameRender/FramePresent
 // pair over the ImGui_ImplVulkanH_Window helper (robust swapchain sync — we do NOT hand-roll
 // it). volk is wired into the ImGui backend via ImGui_ImplVulkan_LoadFunctions (REQUIRED under
@@ -17,9 +32,26 @@
 // ============================================================================================
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
+#include "font_data.hpp"  // embedded DejaVu Sans (generated TU; see third_party/dejavu-fonts)
 #include "render3d.hpp"
 #include "solver_thread.hpp"
+#include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
+#include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
+#include "ui/builder/builder_canvas.hpp"   // N6: BuilderUiState + drawBuilderCanvas
+#include "ui/builder/builder_palette.hpp"  // N6: drawBuilderPalette
+#include "ui/builder/inspector.hpp"        // N6: drawInspector
+#include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
+#include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
+#include "ui/workshop/workshop_view.hpp"   // N8: WorkshopViewState + drawWorkshopView
 #include "win32_dialog.hpp"
+#include "workshop_cli.hpp"                // N8: headless workshop modes + --auto-route
+#include "workshop_renderer.hpp"           // N8: V1 offscreen instanced-Lambert pipeline
+
+namespace cryostudio {
+// workshop_renderer.cpp — the --ws-smoke handler (gpu::workshop_renderer determinism tripwire;
+// declared here rather than in the pinned contract header: the smoke is a test-only entry).
+int smokeWorkshopRenderer();
+}  // namespace cryostudio
 
 #include <volk.h>
 
@@ -27,6 +59,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#include <imgui_internal.h>  // DockBuilder API (per-view initial dock layouts; N5.2)
 
 #include <array>
 #include <chrono>
@@ -34,6 +67,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
+#include <filesystem>  // basename of --import-stl (importPlateMesh's name-match rule, E4/P1)
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -45,6 +80,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cryo/app/app_state.hpp"  // cryo::app::AppState (N5.1 headless cycle path — COOLPROP-free)
+#include "cryo/app/demos.hpp"      // cryo::app::demos / findDemo (canned demo designs)
+#include "cryo/app/units.hpp"      // cryo::app::fmtQ / fmtCOP (Results placeholder KPI text; N5.2)
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
@@ -52,10 +90,16 @@
 #include "cryo/plate/viz.hpp"
 #include "credits_manifest.hpp"  // generated: kCreditsManifestJson (embedded third_party MANIFEST)
 #include "design_file.hpp"       // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
+#include "json_adapters.hpp"     // cryo_core: SystemSpec/SystemResult (de)serialize (ADL; canonical JSON)
 
 #ifdef CRYO_HAVE_COOLPROP
+#include "cryo/cycle/cycle.hpp"               // cryo::cycle::solveSystem (synchronous cycle gate)
 #include "cryo/plate/channels/satTable.hpp"  // makeSatInterp / SatInterp / SatSample
 #include "cryo/props.hpp"                     // makeCoolPropBackend, buildSatTable
+#endif
+
+#ifdef CRYO_HAVE_TEST_SUPPORT
+#include "golden.hpp"  // cryo_test_support: compareWarningSets / WarningSetReport (--check-golden)
 #endif
 
 #ifdef _WIN32
@@ -80,6 +124,49 @@ struct Options {
   double camEl{33.0};
   std::string saveRtIn;      // --save-roundtrip <in.design.json> <out.json>: headless Save test
   std::string saveRtOut;
+  std::string loadDemo;      // --load-demo <id>: load a canned demo design into the AppState
+  bool runCycle{false};      // --run-cycle: compile+solve the cycle (sync AND async), gate equal
+  std::string dumpResultsJson;  // --dump-results-json <path>: write the canonical async SystemResult
+  std::string checkGolden;   // --check-golden <expected.json>: gate the cycle result vs a fixture
+  std::string checkSpec;     // --check-spec <case.json>: compiled spec == case.input, field-for-field
+  std::string demoRun;       // --demo-run <id>: WINDOWED self-proof — load demo, auto-Run via the
+                             // chrome action once the engine boots, open the Results view (N5.3
+                             // visual-review path; composes with --frames)
+  std::string dumpGraphLayout;  // --dump-graph-layout <out.json>: headless (no window) Builder
+                                // canvas layout dump for the demo/design graph — node rects, pins,
+                                // fitView transform, smoothstep edge corner points (N6 goldens)
+  std::string checkLayout;   // --check-layout <expected.json>: byte-gate the dump vs a golden
+  std::string selectNode;    // --select <node-id>: windowed review affordance — select this node
+                             // after --load-demo staging so PrintWindow captures show the
+                             // Inspector's per-kind editor without desktop input (N6)
+  // N7 headless plate E2E (the plate_e2e_ui gate — the sample design through the NEW UI path):
+  bool plateUseSample{false};    // --plate-use-sample: setPlateMesh(sample) on the AppState
+  bool runPlateHeadless{false};  // --run-plate: loadDesign → beginRunPlate → prep → simulatePlate
+                                 // → finishRunPlate, synchronously (with --open <design>)
+  std::string dumpPlateJson;     // --dump-plate-json <p>: {"input":<solved input>,"result":<result>}
+  bool checkInputVsLower{false}; // --check-input-vs-lower: new-UI-path input == lowerDesign input,
+                                 // field-for-field, PRE-PREP (before quality→enthalpy on both sides)
+  bool plateAsync{false};        // --plate-async: same input through SolverThread::submitPlateAuto,
+                                 // byte-compare the canonical result JSON vs the sync solve
+  std::string plateDemo;         // --plate-demo <design.json>: WINDOWED staging for the [F] visual
+                                 // review (mirror --demo-run) — load, sample mesh, Platelab, Run
+  int view3d{0};                 // --view3d <layers>: WINDOWED review staging — start the plate
+                                 // viewport in 3D with the z-cutoff at <layers> (0 = flag absent;
+                                 // <0 = full solid). Composes with --plate-demo.
+  // E4/P1 mesh-import E2E + review staging:
+  std::string importStl;       // --import-stl <file.stl>: route the STL through the REAL import
+                               // pipeline (parseSTL → mm→m → importPlateMesh, the web MeshPanel
+                               // path — the design's saved meshImport transforms re-apply when
+                               // the file's basename matches its meshName). Composes with
+                               // --run-plate (headless gate) AND --plate-demo (windowed review).
+  std::string checkPlateMesh;  // --check-plate-mesh WxDxH,tol (mm): assert the session mesh's
+                               // bbox extents after all plate staging flags — nonzero on mismatch
+  // N8 Workshop 3D (contract + dispatch model in workshop_cli.hpp; flags compose with
+  // --load-demo/--open like every other headless family, and --auto-route additionally
+  // composes with --run-cycle for the workshop_route_cycle gate):
+  cryostudio::workshop::WorkshopCliOptions ws;
+  bool wsSmoke{false};  // --ws-smoke: N8 V1 surfaceless renderer determinism tripwire (the
+                        // gpu::workshop_renderer ctest; exit 125 = no device, SKIP)
 };
 
 Options parseArgs(int argc, char** argv) {
@@ -107,6 +194,61 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--save-roundtrip") == 0 && i + 2 < argc) {
       o.saveRtIn = argv[++i];
       o.saveRtOut = argv[++i];
+    } else if (std::strcmp(argv[i], "--load-demo") == 0 && i + 1 < argc) {
+      o.loadDemo = argv[++i];
+    } else if (std::strcmp(argv[i], "--run-cycle") == 0) {
+      o.runCycle = true;
+    } else if (std::strcmp(argv[i], "--dump-results-json") == 0 && i + 1 < argc) {
+      o.dumpResultsJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-golden") == 0 && i + 1 < argc) {
+      o.checkGolden = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-spec") == 0 && i + 1 < argc) {
+      o.checkSpec = argv[++i];
+    } else if (std::strcmp(argv[i], "--demo-run") == 0 && i + 1 < argc) {
+      o.demoRun = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-graph-layout") == 0 && i + 1 < argc) {
+      o.dumpGraphLayout = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-layout") == 0 && i + 1 < argc) {
+      o.checkLayout = argv[++i];
+    } else if (std::strcmp(argv[i], "--select") == 0 && i + 1 < argc) {
+      o.selectNode = argv[++i];
+    } else if (std::strcmp(argv[i], "--plate-use-sample") == 0) {
+      o.plateUseSample = true;
+    } else if (std::strcmp(argv[i], "--run-plate") == 0) {
+      o.runPlateHeadless = true;
+    } else if (std::strcmp(argv[i], "--dump-plate-json") == 0 && i + 1 < argc) {
+      o.dumpPlateJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-input-vs-lower") == 0) {
+      o.checkInputVsLower = true;
+    } else if (std::strcmp(argv[i], "--plate-async") == 0) {
+      o.plateAsync = true;
+    } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
+      o.plateDemo = argv[++i];
+    } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
+      o.view3d = std::atoi(argv[++i]);
+      if (o.view3d == 0) o.view3d = -1;  // "--view3d 0" reads as full solid
+    } else if (std::strcmp(argv[i], "--import-stl") == 0 && i + 1 < argc) {
+      o.importStl = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-plate-mesh") == 0 && i + 1 < argc) {
+      o.checkPlateMesh = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-workshop") == 0 && i + 1 < argc) {
+      o.ws.dumpWorkshop = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-workshop") == 0 && i + 1 < argc) {
+      o.ws.checkWorkshop = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-image") == 0 && i + 1 < argc) {
+      o.ws.wsImage = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-camera") == 0 && i + 1 < argc) {
+      o.ws.wsCamera = argv[++i];
+    } else if (std::strcmp(argv[i], "--auto-route") == 0) {
+      o.ws.autoRoute = true;
+    } else if (std::strcmp(argv[i], "--ws-e2e-dump") == 0 && i + 1 < argc) {
+      o.ws.wsE2eDump = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-demo") == 0) {
+      o.ws.wsDemo = true;
+    } else if (std::strcmp(argv[i], "--check-route-spec") == 0 && i + 1 < argc) {
+      o.ws.checkRouteSpec = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-smoke") == 0) {
+      o.wsSmoke = true;
     }
   }
   return o;
@@ -273,22 +415,48 @@ const nlohmann::json& creditsManifest() {
   return m;
 }
 
-struct AppState {
+// N5.2: the plate-lab SHELL state (window-side, UI-thread-owned) — renamed from the old local
+// `AppState` to disambiguate it from the store mirror cryo::app::AppState, which now lives here as
+// the `app` member. Every plate field/behavior below is byte-identical to the pre-N5.2 struct; the
+// two new members (`app`, `chrome`) carry the N5.2 chrome contract (see ui/chrome_state.hpp).
+struct ShellState {
   std::unique_ptr<cryostudio::FieldTexture> fieldTex;
-  bool hasResult{false};
-  cryo::PlateSimResult result;
+  // N7: the plate result is authoritative in app.plate.result (the store). ShellState owns only
+  // the VIEWPORT presentation state below — the GPU field texture + which slice/camera it shows.
+  // The legacy solve fields (result/hasResult/input/table/srcLabel/design) are retired: the
+  // interactive Run path now flows through app.beginRunPlate → SolverThread::submitPlateAuto →
+  // finishRunPlate, and the File menu re-points to the AppState document flow (chrome actions).
   int sliceK{0};
-  std::string status{"Press Run to solve the sample plate."};
-  cryo::PlateSimInput input;                   // the case the Run button (re)solves
-  std::optional<cryo::SatTable> table;         // E1 saturation table for `input` (nullopt ⇒ E0)
-  std::string srcLabel{"E0 sample solve OK"};  // its status prefix (sample vs opened design)
-  cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3)
+  std::string status;                          // legacy status line (still written by chrome actions)
+  cryostudio::SolverThread solver;             // runs solves off the UI thread (N3.3 plate + N5.1 cycle + N7 auto)
   bool showCredits{false};                     // Help > About toggles the Credits window
   bool view3d{false};                          // Viewport: 3D surface render vs the 2D z-slice
   double camAz{35.0};                          // 3D orbit camera azimuth (deg), dragged in-viewport
   double camEl{33.0};                          // 3D orbit camera elevation (deg)
   void* hwnd{nullptr};                         // GLFW window HWND, for the native file dialogs
-  std::optional<cryo::DesignFile> design;      // the opened design doc, for document-preserving Save
+
+  // N5.2 chrome integration ------------------------------------------------------------------
+  cryo::app::AppState app;         // the store mirror the chrome bars READ/WRITE (view, cycle, fluids…)
+  cryostudio::ui::ChromeState chrome;  // transient chrome state (engine status, load-error banner)
+  bool bootReturned{false};        // takeFluids() has published a BootDone this session
+  bool bootOk{false};              // that BootDone was ok (engine ready) — else chrome.engineError holds why
+
+  // N6 Builder view --------------------------------------------------------------------------
+  cryostudio::ui::BuilderUiState builder;  // canvas view transform + interaction state
+  cryo::app::AppView lastView{cryo::app::AppView::Builder};  // detects tab switches INTO Builder
+
+  // N7 Plate Lab parity ------------------------------------------------------------------------
+  cryostudio::ui::PlateLabUiState platelab;  // panel + load-map transient UI state
+
+  // N8 Workshop 3D -----------------------------------------------------------------------------
+  cryostudio::ui::WorkshopViewState workshopUi;  // camera + interaction + writeback + renderer
+  /// 3D-view z-cutoff in layers (web Viewport3D "Z slice ≤ …"): draw only layers < cutoff3d.
+  /// -1 ⇒ full solid (and the value a new result resets to; --dump-3d always renders full).
+  int cutoff3d{-1};
+  /// "Remember camera view" (MeshPanel.tsx / uiPrefsStore.persistCamera). Session-scoped
+  /// (recorded deviation: the web persists it in localStorage). When false, switching INTO the
+  /// plate-lab view re-frames the 3D orbit camera to the defaults (the web re-frames on mount).
+  bool persistCamera{false};
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -324,16 +492,20 @@ std::vector<std::array<uint8_t, 4>> colorizeSlice(const cryo::PlateSimResult& r,
   return px;
 }
 
-void reuploadSlice(AppState& st) {
-  if (!st.hasResult || !st.fieldTex) return;
+// N7: re-upload the field texture from the AUTHORITATIVE store result (app.plate.result), not the
+// retired ShellState.result. No-op until a successful solve lands. Called on a new result and on
+// every viewport control change (3D toggle / slice slider / camera drag).
+void reuploadSliceFromApp(ShellState& st) {
+  const std::shared_ptr<const cryo::PlateSimResult> res = st.app.plate.result;
+  if (!res || !res->ok || !st.fieldTex) return;
   if (st.view3d) {
     const int W = 640, H = 480;
     const std::vector<std::array<uint8_t, 4>> px =
-        cryostudio::renderSurface3D(st.result, W, H, st.camAz, st.camEl);
+        cryostudio::renderSurface3D(*res, W, H, st.camAz, st.camEl, st.cutoff3d);
     st.fieldTex->upload(W, H, px);
   } else {
-    const std::vector<std::array<uint8_t, 4>> px = colorizeSlice(st.result, st.sliceK);
-    st.fieldTex->upload(st.result.grid.nx, st.result.grid.ny, px);
+    const std::vector<std::array<uint8_t, 4>> px = colorizeSlice(*res, st.sliceK);
+    st.fieldTex->upload(res->grid.nx, res->grid.ny, px);
   }
 }
 
@@ -356,16 +528,26 @@ cryo::PlateSimInput sampleInput() {
 }
 
 #ifdef CRYO_HAVE_COOLPROP
-// Build the E1 saturation table for input.channels (worker channelsPrep.ts port): a 128-knot table
-// over [0.4·P, 1.6·P] around the inlet pressure; when the spec carries an inlet quality, resolve
-// inletEnthalpy = hF + x·hfg from the table at the inlet pressure. Throws on a bad fluid (caught by
-// the caller). The CoolProp backend is created once (thread-confined to whoever calls this).
+// Build the saturation table a needsSatTable design demands (worker channelsPrep.ts port): a
+// 128-knot table over [0.4·P, 1.6·P]. Channels take precedence (mirrors the web worker's
+// channels-first prep dispatch): around the channel inlet pressure and, when the spec carries
+// an inlet quality, resolve inletEnthalpy = hF + x·hfg from the table at the inlet pressure.
+// Otherwise the flooded pool (E4/P2) is the reason: build from the pool spec's
+// refrigerant/pressure (prepareFloodedRun's range — nothing to resolve, the spec is already
+// SI). Throws on a bad fluid (caught by the caller). The CoolProp backend is created once
+// (thread-confined to whoever calls this).
 cryo::SatTable buildE1Table(cryo::PlateSimInput& input) {
   static std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::vector<cryo::SimWarning> warnings;
+  if (!input.channels.has_value() && input.flooded.has_value()) {
+    const cryo::FloodedPoolSpec& fl = *input.flooded;
+    const double pLo = 0.4 * fl.pressure;
+    const double pHi = 1.6 * fl.pressure;
+    return cryo::buildSatTable(*props, fl.refrigerant, pLo, pHi, 128, warnings);
+  }
   cryo::ChannelFlowSpec& ch = *input.channels;
   const double pLo = 0.4 * ch.inletPressure;
   const double pHi = 1.6 * ch.inletPressure;
-  std::vector<cryo::SimWarning> warnings;
   cryo::SatTable table = cryo::buildSatTable(*props, ch.refrigerant, pLo, pHi, 128, warnings);
   if (ch.inletQuality.has_value()) {
     cryo::plate::SatInterp interp = cryo::plate::makeSatInterp(table);
@@ -396,6 +578,29 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
   const cryo::DesignOpenResult opened = design.open(ss.str());
   if (!opened.ok) { err = "design parse: " + opened.error; return std::nullopt; }
 
+  // v5 (E4/P1) guard: lowerDesign never applies plate.meshImport (those transforms are
+  // app-layer state), so solving a RAW --mesh override for a design that carries non-identity
+  // transforms would silently compute the wrong geometry — fail loudly instead. The
+  // interactive import and --import-stl (plate-e2e/plate-demo) paths apply the transforms.
+  if (!meshPath.empty()) {
+    const nlohmann::ordered_json& doc = design.document();
+    if (doc.contains("plate") && doc["plate"].is_object() && doc["plate"].contains("meshImport")) {
+      const nlohmann::ordered_json& mi = doc["plate"]["meshImport"];
+      const bool identity =
+          mi.is_object() &&
+          (!mi.contains("loadFace") || mi["loadFace"] == "-z") &&
+          (!mi.contains("center") || mi["center"] == false) &&
+          (!mi.contains("hiddenBodies") ||
+           (mi["hiddenBodies"].is_array() && mi["hiddenBodies"].empty()));
+      if (!identity) {
+        err = "design carries mesh-import transforms (plate.meshImport) that the raw --mesh "
+              "override does not apply; import the STL in the app (or use --import-stl with the "
+              "plate-e2e flags) so the saved rotation/visibility/centering take effect.";
+        return std::nullopt;
+      }
+    }
+  }
+
   // Optional STL geometry for a design that names an imported (non-sample) mesh.
   std::optional<cryo::TriangleMesh> meshOverride;
   if (!meshPath.empty()) {
@@ -415,12 +620,17 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
     try {
       tableOut = buildE1Table(low.input);
     } catch (const std::exception& e) {
-      err = std::string("E1 saturation-table build failed: ") + e.what();
+      err = std::string("saturation-table build failed: ") + e.what();
       return std::nullopt;
     }
 #else
-    err = "design enables channels (E1); this shell was built without CoolProp. Rebuild with "
-          "CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 solve.";
+    err = low.input.channels.has_value()
+              ? "design enables channels (E1); this shell was built without CoolProp. Rebuild "
+                "with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 "
+                "solve."
+              : "design uses the floodedPool wetted mode (E4); this shell was built without "
+                "CoolProp. Rebuild with CRYO_BUILD_COOLPROP=ON to build the pool saturation "
+                "table, or switch the wetted mode.";
     return std::nullopt;
 #endif
   }
@@ -429,119 +639,713 @@ std::optional<cryo::PlateSimInput> inputFromDesign(const std::string& path,
   return low.input;
 }
 
-// Apply a finished PlateSimResult to the UI state (UI THREAD only — it uploads the field texture):
-// stash the result, pick the mid-z slice, upload it, set the status. Shared by the synchronous
-// startup solve and the per-frame poll of the async solver thread.
-void applyResult(AppState& st, const cryo::PlateSimResult& r, const char* srcLabel) {
-  st.result = r;
-  st.hasResult = st.result.ok;
-  st.sliceK = st.result.grid.nz / 2;
-  if (st.result.ok) {
-    reuploadSlice(st);
-    char buf[192];
-    std::snprintf(buf, sizeof(buf), "%s — Tmax %.2f K, Rjc %.4f K/W, %d CG iters", srcLabel,
-                  st.result.Tmax, st.result.Rjc, st.result.iterations);
-    st.status = buf;
+// --import-stl (E4/P1): parse + mm→m + route through the REAL import pipeline (the web
+// MeshPanel path — importPlateMesh). The design's saved meshImport transforms re-apply exactly
+// when the file's basename matches the design's meshName/expectedMeshName; a foreign name
+// resets to identity (web parity). Assumes mm units, the MeshPanel default for CAD exports.
+bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std::string& err) {
+  std::ifstream mf(stlPath, std::ios::binary);
+  if (!mf) { err = "cannot open stl: " + stlPath; return false; }
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(mf)),
+                                   std::istreambuf_iterator<char>());
+  cryo::TriangleMesh mesh = cryo::plate::parseSTL(bytes);
+  if (mesh.positions.size() < 9) { err = "stl has no triangles: " + stlPath; return false; }
+  mesh = cryo::plate::scaleMesh(mesh, 1e-3);
+  app.importPlateMesh(std::make_shared<cryo::TriangleMesh>(std::move(mesh)),
+                      std::filesystem::path(stlPath).filename().string());
+  err.clear();
+  return true;
+}
+
+
+// ============================================================================================
+// N5.1 headless cycle path (no window/Vulkan). Shared helpers below; the driver block lives in
+// main() beside the field/save/credits self-tests.
+// ============================================================================================
+
+// Canonical SystemResult JSON: plain nlohmann::json (ADL to_json), whose object keys sort
+// alphabetically — the SAME canonical form cryoparity/cycle_golden use for their byte-compare
+// (determinism check `json j1 = r1; j1.dump() == j2.dump()`). Never ordered_json here.
+// [[maybe_unused]]: consumed only inside the CRYO_HAVE_COOLPROP cycle path — the COOLPROP-off
+// build compiles the app (rejecting the cycle solve) but never canonicalizes a result.
+[[maybe_unused]] nlohmann::json canonicalSystemJson(const cryo::SystemResult& r) {
+  nlohmann::json j = r;  // ADL to_json(SystemResult)
+  return j;
+}
+
+// N7: canonical PlateSimInput / PlateSimResult JSON. cryo_core has NO to_json for these two (only
+// their sub-objects), so — per the lane brief — build them field-for-field HERE (do NOT modify
+// cryo_core), reusing the ADL adapters for the sub-objects (VoxelGridInfo/PlateMaterial/LoadMap/
+// ChannelFlowSpec/SimWarning/PlateChannelsResult). Plain nlohmann::json ⇒ keys sort alphabetically
+// on dump(), so the same value serializes to the same bytes (the --dump-plate-json determinism
+// gate + the --plate-async async==sync byte compare). NaN encodes as null (the T-field contract).
+// provenance is deliberately omitted (report-only; not part of the byte gate).
+[[maybe_unused]] nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& in) {
+  nlohmann::json j;
+  j["mesh"] = {{"positions", in.mesh.positions}};  // TriangleMesh has no adapter — inline positions
+  j["voxelSize"] = in.voxelSize;
+  j["material"] = in.material;  // ADL PlateMaterial
+  j["hCoolant"] = in.hCoolant;
+  j["Tcoolant"] = in.Tcoolant;
+  j["wettedMode"] = std::string(cryo::toString(in.wettedMode));
+  j["floodLevel"] =  // v5 (E4/P1); both UI and lower paths set it (web-default fallback 0.5)
+      in.floodLevel.has_value() ? nlohmann::json(*in.floodLevel) : nlohmann::json(nullptr);
+  j["floodVaporH"] =  // v5 amendment (E4/P2); both paths set it (canonical-absent ⇒ 0.0)
+      in.floodVaporH.has_value() ? nlohmann::json(*in.floodVaporH) : nlohmann::json(nullptr);
+  if (in.flooded.has_value()) {  // E4/P2 runtime pool spec; no ADL adapter — inline
+    nlohmann::json fl{{"refrigerant", in.flooded->refrigerant},
+                      {"pressure", in.flooded->pressure}};
+    if (in.flooded->chargeInverse.has_value()) {  // E4/P3 M2
+      const cryo::FloodedChargeInverse& ci = *in.flooded->chargeInverse;
+      fl["chargeInverse"] = {{"commandedKg", ci.commandedKg},
+                             {"externalInventoryKg", ci.externalInventoryKg},
+                             {"mdotTotal", ci.mdotTotal}};
+    }
+    j["flooded"] = std::move(fl);
   } else {
-    st.status = st.result.error ? *st.result.error : std::string("Solve failed.");
+    j["flooded"] = nlohmann::json(nullptr);
   }
+  j["load"] = in.load;  // ADL LoadMap
+  j["hAmbient"] = in.hAmbient.has_value() ? nlohmann::json(*in.hAmbient) : nlohmann::json(nullptr);
+  j["Tambient"] = in.Tambient.has_value() ? nlohmann::json(*in.Tambient) : nlohmann::json(nullptr);
+  j["maxIterations"] =
+      in.maxIterations.has_value() ? nlohmann::json(*in.maxIterations) : nlohmann::json(nullptr);
+  j["tolerance"] = in.tolerance.has_value() ? nlohmann::json(*in.tolerance) : nlohmann::json(nullptr);
+  j["channels"] =
+      in.channels.has_value() ? nlohmann::json(*in.channels) : nlohmann::json(nullptr);  // ADL
+  return j;
 }
 
-// Synchronous solve (startup path): solve on the calling thread, then apply. The interactive Run
-// path instead uses st.solver.submit(...) so the UI never blocks (result applied via the poll).
-void runSolve(AppState& st, const cryo::PlateSimInput& input,
-              const std::optional<cryo::SatTable>& table, const char* srcLabel) {
-  applyResult(st, cryo::plate::simulatePlate(input, table), srcLabel);
+[[maybe_unused]] nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& r) {
+  nlohmann::json j;
+  j["ok"] = r.ok;
+  j["grid"] = r.grid;    // ADL VoxelGridInfo
+  j["solid"] = r.solid;  // vector<uint8_t> → JSON array of ints
+  j["T"] = r.T;          // vector<float>; non-finite (void voxels) → null on dump
+  j["Tmax"] = r.Tmax;
+  j["TmaxLocation"] = r.TmaxLocation;  // array<double,3>
+  j["TbaseAvg"] = r.TbaseAvg;
+  j["Rjc"] = r.Rjc;
+  j["totalPower"] = r.totalPower;
+  j["wettedArea"] = r.wettedArea;
+  j["energyBalance"] = {{"Qin", r.energyBalance.Qin},
+                        {"Qout", r.energyBalance.Qout},
+                        {"relError", r.energyBalance.relError}};
+  j["iterations"] = r.iterations;
+  j["residual"] = r.residual;
+  j["warnings"] = r.warnings;  // ADL vector<SimWarning>
+  j["error"] = r.error.has_value() ? nlohmann::json(*r.error) : nlohmann::json(nullptr);
+  j["channels"] =
+      r.channels.has_value() ? nlohmann::json(*r.channels) : nlohmann::json(nullptr);  // ADL
+  if (r.flooded.has_value()) {  // E4/P3 M2 — key present IFF chargeInverse ran (web-parity
+    const cryo::FloodedChargeResult& f = *r.flooded;  // elision: absent stays absent)
+    j["flooded"] = {{"levelFraction", f.levelFraction},   {"levelHeightM", f.levelHeightM},
+                    {"swellFraction", f.swellFraction},   {"liquidMassKg", f.liquidMassKg},
+                    {"vaporMassKg", f.vaporMassKg},       {"chfRatio", f.chfRatio},
+                    {"outerIterations", f.outerIterations}, {"converged", f.converged}};
+  }
+  return j;
 }
 
-// Serialize the current editable plate state as a v4 design file at `path`. If a design was opened
-// (st.design), patch the edited scalars into its PRESERVED document and save() — channels/ambient/
-// workshop and any unmodeled sections round-trip losslessly. Otherwise build a fresh E0 design from
-// the input. Returns false on write failure.
-bool saveDesignTo(const cryo::PlateSimInput& input, std::optional<cryo::DesignFile>& design,
-                  const std::string& path) {
-  std::string text;
-  if (design.has_value()) {
-    nlohmann::ordered_json& doc = design->mutableDocument();
-    if (doc.contains("plate") && doc["plate"].is_object()) {
-      nlohmann::ordered_json& p = doc["plate"];
-      if (p.contains("material") && p["material"].is_object()) p["material"]["k"] = input.material.k;
-      p["hCoolant"] = input.hCoolant;
-      p["TcoolantManual"] = input.Tcoolant;
-      if (!input.load.sources.empty() && p.contains("load") && p["load"].is_object() &&
-          p["load"].contains("sources") && p["load"]["sources"].is_array() &&
-          !p["load"]["sources"].empty()) {
-        p["load"]["sources"][0]["power"] = input.load.sources[0].power;
+// Load the cycle source into an AppState: --load-demo <id> (cryo::app::demos → setGraph) takes
+// precedence; else --open <design.json> (AppState::loadDesign). Returns false + sets `err` on a
+// bad id / unreadable / unparseable design. The compiled graph is produced later by beginRunCycle.
+bool loadCycleAppState(cryo::app::AppState& st, const std::string& demoId, const std::string& openPath,
+                       std::string& err) {
+  if (!demoId.empty()) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(demoId);
+    if (demo == nullptr) {
+      err = "unknown demo id '" + demoId + "' (expected r290-chiller-1kw or cascade-minus45-400w)";
+      return false;
+    }
+    st.setGraph(demo->nodes, demo->edges);  // copies (setGraph takes by value + moves)
+    return true;
+  }
+  if (!openPath.empty()) {
+    std::ifstream f(openPath, std::ios::binary);
+    if (!f) { err = "cannot open design file: " + openPath; return false; }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    cryo::app::AppState::LoadResult lr = st.loadDesign(ss.str());
+    if (!lr.ok) { err = "design load: " + lr.error; return false; }
+    return true;
+  }
+  err = "no cycle source: pass --load-demo <id> or --open <design.json>";
+  return false;
+}
+
+#ifdef CRYO_HAVE_TEST_SUPPORT
+// Gate the native cycle result JSON against a wasm-cpu expected fixture within the Gate C1 cycle
+// tolerances. This is a deliberate LOCAL DUPLICATION of cycle_golden_test.cpp's gateLoop body
+// (same tolerances, same traversal) — extracting it into cryo_test_support would require adding
+// gate-orchestration types to the [F]-owned golden.hpp, which port work must not do; the shared
+// *primitives* (loadJsonFile, compareWarningSets) ARE reused (cryoparity documents this pattern).
+// `gotResult` is canonicalSystemJson(result); `expectedDoc` is the fixture's `result` object.
+// Prints each failure and returns false on any hard miss (warnings, scalars, per-loop, state).
+bool gateCycleGolden(const nlohmann::json& gotResult, const nlohmann::json& expectedResult) {
+  // Gate C1 tolerances — IDENTICAL to cycle_golden_test.cpp.
+  constexpr double kRelScalar = 5e-4;    // ±0.05% — mdot/Q*/W/COP/Pe/Pc/P1/P2, state h/s/rho
+  constexpr double kAbsTK = 0.02;        // ±0.02 K — state-point T
+  constexpr double kAbsX = 0.001;        // ±0.001 — state 4 quality
+  constexpr double kRelLineDrop = 1e-3;  // ±0.1% — lineDrops per role
+  bool ok = true;
+
+  auto relFail = [&](const std::string& field, double exp, double got, double tol) {
+    const double denom = std::fabs(exp);
+    const double relErr = denom > 0 ? std::fabs(got - exp) / denom : (got == exp ? 0.0 : 1e300);
+    if (!(relErr <= tol)) {
+      std::fprintf(stderr, "  [scalar] %s exp=%.10g got=%.10g relErr=%.3e tol=%.3e\n",
+                   field.c_str(), exp, got, relErr, tol);
+      ok = false;
+    }
+  };
+  auto absFail = [&](const std::string& field, double exp, double got, double tol) {
+    const double absErr = std::fabs(got - exp);
+    if (!(absErr <= tol)) {
+      std::fprintf(stderr, "  [abs] %s exp=%.10g got=%.10g absErr=%.3e tol=%.3e\n", field.c_str(),
+                   exp, got, absErr, tol);
+      ok = false;
+    }
+  };
+  auto structFail = [&](bool cond, const std::string& note) {
+    if (!cond) { std::fprintf(stderr, "  [struct] %s\n", note.c_str()); ok = false; }
+  };
+
+  // ---- ok flag ----
+  structFail(gotResult.at("ok").get<bool>(), "native solve not ok");
+  structFail(expectedResult.at("ok").get<bool>() == gotResult.at("ok").get<bool>(),
+             "ok mismatch vs expected");
+
+  // ---- system-level scalars ----
+  relFail("netCapacity", expectedResult.at("netCapacity").get<double>(),
+          gotResult.at("netCapacity").get<double>(), kRelScalar);
+  relFail("systemCOP", expectedResult.at("systemCOP").get<double>(),
+          gotResult.at("systemCOP").get<double>(), kRelScalar);
+  if (expectedResult.contains("cascadeQ")) {
+    structFail(gotResult.contains("cascadeQ"), "cascadeQ expected present, native absent");
+    if (gotResult.contains("cascadeQ"))
+      relFail("cascadeQ", expectedResult.at("cascadeQ").get<double>(),
+              gotResult.at("cascadeQ").get<double>(), kRelScalar);
+  }
+
+  // ---- warning multiset (system-level, order-normalized) — reuse the shared comparator ----
+  auto warnPairs = [](const nlohmann::json& warnings) {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& w : warnings)
+      out.emplace_back(w.at("code").get<std::string>(), w.at("severity").get<std::string>());
+    return out;
+  };
+  const cryo::testing::WarningSetReport wrep = cryo::testing::compareWarningSets(
+      warnPairs(expectedResult.at("warnings")), warnPairs(gotResult.at("warnings")));
+  structFail(wrep.pass, "system warning multiset: " + wrep.describe());
+
+  // ---- per-loop ----
+  const nlohmann::json& expLoops = expectedResult.at("loops");
+  const nlohmann::json& gotLoops = gotResult.at("loops");
+  structFail(gotLoops.size() == expLoops.size(),
+             "loop count: expected " + std::to_string(expLoops.size()) + " native " +
+                 std::to_string(gotLoops.size()));
+  const std::size_t nLoops = std::min(expLoops.size(), gotLoops.size());
+  auto findState = [](const nlohmann::json& sps, const std::string& id) -> const nlohmann::json* {
+    for (const auto& p : sps)
+      if (p.at("id").get<std::string>() == id) return &p;
+    return nullptr;
+  };
+  for (std::size_t i = 0; i < nLoops; i++) {
+    const nlohmann::json& eL = expLoops[i];
+    const nlohmann::json& gL = gotLoops[i];
+    const std::string pfx = eL.at("loopId").get<std::string>() + ".";
+    for (const char* f : {"massFlow", "Qevap", "Qcond", "Wcomp", "COP", "Pe", "Pc"})
+      relFail(pfx + f, eL.at(f).get<double>(), gL.at(f).get<double>(), kRelScalar);
+    for (const char* f : {"P1", "P2"}) {
+      if (eL.contains(f)) {
+        structFail(gL.contains(f), pfx + std::string(f) + " expected present, native absent");
+        if (gL.contains(f)) relFail(pfx + f, eL.at(f).get<double>(), gL.at(f).get<double>(), kRelScalar);
+      } else {
+        structFail(!gL.contains(f), pfx + std::string(f) + " expected absent, native present");
       }
     }
-    text = design->save();
-  } else {
-    nlohmann::ordered_json d;
-    d["version"] = 4;
-    d["app"] = "cryo-studio";
-    d["nodes"] = nlohmann::ordered_json::array();
-    d["edges"] = nlohmann::ordered_json::array();
-    nlohmann::ordered_json p;
-    p["material"]["name"] = input.material.name.empty() ? "copper" : input.material.name;
-    p["material"]["k"] = input.material.k;
-    p["hCoolant"] = input.hCoolant;
-    p["TcoolantMode"] = "manual";
-    p["TcoolantManual"] = input.Tcoolant;
-    p["wettedMode"] =
-        input.wettedMode == cryo::WettedMode::AllExceptBase ? "allExceptBase" : "internalChannels";
-    p["voxelSize"] = input.voxelSize;
-    nlohmann::ordered_json srcs = nlohmann::ordered_json::array();
-    for (const cryo::HeatSourceRect& s : input.load.sources) {
-      nlohmann::ordered_json o;
-      o["x"] = s.x; o["y"] = s.y; o["w"] = s.w; o["d"] = s.d; o["power"] = s.power;
-      if (s.label) o["label"] = *s.label;
-      srcs.push_back(o);
+    for (const auto& ep : eL.at("statePoints")) {
+      const std::string id = ep.at("id").get<std::string>();
+      const nlohmann::json* gp = findState(gL.at("statePoints"), id);
+      structFail(gp != nullptr, pfx + "point " + id + " present");
+      if (!gp) continue;
+      absFail(pfx + "sp" + id + ".T", ep.at("T").get<double>(), gp->at("T").get<double>(), kAbsTK);
+      for (const char* f : {"h", "s", "rho"})
+        relFail(pfx + "sp" + id + "." + f, ep.at(f).get<double>(), gp->at(f).get<double>(), kRelScalar);
+      const bool eNull = ep.at("quality").is_null();
+      const bool gNull = gp->at("quality").is_null();
+      structFail(eNull == gNull, pfx + "sp" + id + ".x nullness mismatch");
+      if (id == "4" && !eNull && !gNull)
+        absFail(pfx + "sp4.x", ep.at("quality").get<double>(), gp->at("quality").get<double>(), kAbsX);
     }
-    p["load"]["sources"] = srcs;
-    p["meshName"] = cryo::plate::kSampleMeshName;
-    p["channels"]["enabled"] = false;
-    d["plate"] = p;
-    text = d.dump(2);
+    if (eL.contains("lineDrops")) {
+      structFail(gL.contains("lineDrops"), pfx + "lineDrops present");
+      if (gL.contains("lineDrops")) {
+        for (const char* role : {"suction", "discharge", "liquid", "twoPhase"})
+          relFail(pfx + "lineDrops." + role, eL.at("lineDrops").at(role).get<double>(),
+                  gL.at("lineDrops").at(role).get<double>(), kRelLineDrop);
+      }
+    }
+    if (eL.contains("charge")) {
+      structFail(gL.contains("charge"), pfx + "charge present");
+      if (gL.contains("charge")) {
+        relFail(pfx + "charge.total", eL.at("charge").at("total").get<double>(),
+                gL.at("charge").at("total").get<double>(), kRelScalar);
+      }
+    }
   }
-  std::ofstream out(path, std::ios::binary);
-  if (!out) return false;
-  out << text;
-  return static_cast<bool>(out);
+  return ok;
+}
+#endif  // CRYO_HAVE_TEST_SUPPORT
+
+// ============================================================================================
+// N5.2 shell chrome integration (top bar + status bar + per-view docking). The chrome bars READ
+// st.app / st.chrome and drive their side effects through the ChromeActions callbacks below —
+// the exact web split (TopBar.tsx dispatches store actions; the shell wires them to the solver
+// thread + native file dialogs). All solve/save/load side effects stay in the shell.
+// ============================================================================================
+
+// Date-stamped default Save filename, mirroring the web saveDesignFile: `cryo-studio-YYYY-MM-DD.
+// cryostudio.json` (TopBar.tsx: new Date().toISOString().slice(0,10)). Local-date stamping is a
+// UI-boundary nicety (the default text in the Save dialog only) — it NEVER reaches solver/app
+// state, so the determinism policy is untouched. std::time/std::strftime are display-only here.
+std::string dateStampedSaveName() {
+  std::time_t now = std::time(nullptr);
+  char buf[32] = {0};
+  std::tm tmv{};
+#ifdef _WIN32
+  localtime_s(&tmv, &now);
+#else
+  if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+  char stamp[16] = {0};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
+  std::snprintf(buf, sizeof(buf), "cryo-studio-%s.cryostudio.json", stamp);
+  return std::string(buf);
 }
 
-// Open + solve a design chosen from the File menu (UI thread). Sets st.input/table/design + submits
-// an async solve; on failure leaves the current result and shows the error in the status line.
-void openDesignInteractive(AppState& st, const std::string& path) {
-  cryo::DesignFile design;
-  std::string err;
-  std::optional<cryo::SatTable> table;
-  std::optional<cryo::PlateSimInput> loaded = inputFromDesign(path, std::string(), table, err, &design);
-  if (!loaded) {
-    st.status = "Open failed: " + err;
-    return;
-  }
-  st.input = std::move(*loaded);
-  st.table = std::move(table);
-  st.design = std::move(design);
-  st.srcLabel = st.table ? "Design solve OK (E1)" : "Design solve OK (E0)";
-  st.solver.submit(st.input, st.table, st.srcLabel);
-  st.status = "solving " + path + " ...";
+// Build the ChromeActions surface the TopBar invokes. Constructed fresh each frame (cheap —
+// std::function over lambdas capturing &st; no per-frame allocation of note): keeps the wiring
+// beside the shell state it mutates and avoids any lifetime coupling to a persistent object.
+cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
+  cryostudio::ui::ChromeActions actions;
+
+  // onRun — web runCycle(): beginRunCycle() compiles the graph. On a compile failure the store
+  // already holds compileErrors (the status bar surfaces the chip; do nothing else — web parity,
+  // appStore.ts:562 early return). Else submit the spec to the solver thread with one dome wanted
+  // per loop refrigerant (mirrors the web dome fetch), and let the main-loop poll finish it.
+  actions.onRun = [&st]() {
+    std::optional<cryo::SystemSpec> spec = st.app.beginRunCycle();
+    if (!spec.has_value()) return;  // compile failed — compileErrors already set (web early return)
+    std::vector<std::string> domesWanted;
+    for (const cryo::LoopSpec& lp : spec->loops) domesWanted.push_back(lp.refrigerant);
+    st.solver.submitCycle(*spec, std::move(domesWanted), "ui-run");
+  };
+
+  // onSaveDesign — web handleSave(): native save dialog (date-stamped default) → write the store's
+  // serialized design bytes to the chosen path (binary, byte-exact — serializeDesign is document-
+  // preserving). This is the NEW AppState document flow; the File menu's plate-design Save is a
+  // separate flow (see the coexistence note in buildUi).
+  actions.onSaveDesign = [&st]() {
+    std::optional<std::string> path = cryostudio::saveDesignDialog(st.hwnd, dateStampedSaveName());
+    if (!path.has_value()) return;
+    const std::string bytes = st.app.serializeDesign();
+    std::ofstream out(*path, std::ios::binary);
+    if (out) {
+      out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+      st.status = out ? ("Saved design " + *path) : ("Save failed: " + *path);
+    } else {
+      st.status = "Save failed: " + *path;
+    }
+  };
+
+  // onLoadDesign — web handleFileChosen(): native open dialog → read bytes → AppState::loadDesign.
+  // On failure raise the transient TopBar banner (chrome.loadError + a 6 s ImGui::GetTime deadline,
+  // matching the web setTimeout(…, 6000)); on success clear the banner and switch to Builder
+  // (TopBar.tsx: setView('builder')).
+  actions.onLoadDesign = [&st]() {
+    std::optional<std::string> path = cryostudio::openDesignDialog(st.hwnd);
+    if (!path.has_value()) return;
+    std::ifstream f(*path, std::ios::binary);
+    if (!f) {
+      st.chrome.loadError = "cannot open file: " + *path;
+      st.chrome.loadErrorUntil = ImGui::GetTime() + 6.0;
+      return;
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    cryo::app::AppState::LoadResult lr = st.app.loadDesign(ss.str());
+    if (!lr.ok) {
+      st.chrome.loadError = lr.error;
+      st.chrome.loadErrorUntil = ImGui::GetTime() + 6.0;
+    } else {
+      st.chrome.loadError.clear();
+      st.app.setView(cryo::app::AppView::Builder);
+    }
+  };
+
+  // onLoadDemo — web loadDemo(): findDemo(id) → setGraph(copies of the demo nodes/edges) → Builder.
+  // The demo objects are canonical singletons (demos()); pass COPIES so a reload never aliases them
+  // (the web deep-clones via structuredClone). setGraph takes its vectors BY VALUE, so handing it
+  // fresh copies of demo->nodes/edges gives it independent storage to move from.
+  actions.onLoadDemo = [&st](const std::string& demoId) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(demoId);
+    if (demo == nullptr) return;
+    st.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value + moves internally)
+    st.app.setView(cryo::app::AppView::Builder);
+  };
+
+  return actions;
 }
 
-// Build the per-frame ImGui UI: dockspace + menu + Plate/Results/Viewport/Log panels.
-void buildUi(AppState& st) {
-  ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+// Per-view initial dock layout, rebuilt through the DockBuilder API when the layout-version marker
+// changes or on first sight of a view's dockspace (the plan requires the marker). Bumping the
+// marker forces every view's default arrangement to be re-seeded on next run. The layouts are kept
+// minimal + robust. Persisted user docking (imgui.ini) still wins after the first seed —
+// DockBuilder only writes the DEFAULT nodes into an empty dockspace.
+// v2 (N7): the plate-lab view became the single "Plate Lab" window (the web three-column grid
+// lives INSIDE it, like the Builder) — the five-window classic arrangement is gone, so seeded
+// v1 trees must be rebuilt.
+constexpr int kDockLayoutVersion = 2;
 
+// Seed the default node tree for `view` under `dockspaceId` over `workArea`. Called only when a
+// (re)build is due. Splits are chosen per view; unknown views get a single full-area node.
+void buildDefaultDockLayout(cryo::app::AppView view, ImGuiID dockspaceId, const ImVec2& workAreaSize) {
+  ImGui::DockBuilderRemoveNode(dockspaceId);
+  // ImGuiDockNodeFlags_DockSpace lives in the private enum; PassthruCentralNode is applied on the
+  // DockSpace() call below, so seed the node with just the (int-cast) dockspace flag to dodge the
+  // deprecated cross-enum-OR warning (-Werror=deprecated-enum-enum-conversion).
+  ImGui::DockBuilderAddNode(dockspaceId, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace));
+  ImGui::DockBuilderSetNodeSize(dockspaceId, workAreaSize);
+
+  switch (view) {
+    case cryo::app::AppView::Platelab: {
+      // N7: one window — the web three-column grid renders inside it (drawPlateLabView).
+      ImGui::DockBuilderDockWindow("Plate Lab", dockspaceId);
+      break;
+    }
+    case cryo::app::AppView::Results: {
+      ImGui::DockBuilderDockWindow("Results", dockspaceId);
+      break;
+    }
+    case cryo::app::AppView::Builder: {
+      ImGui::DockBuilderDockWindow("Builder", dockspaceId);
+      break;
+    }
+    case cryo::app::AppView::Workshop: {
+      ImGui::DockBuilderDockWindow("Workshop", dockspaceId);
+      break;
+    }
+  }
+  ImGui::DockBuilderFinish(dockspaceId);
+}
+
+// Draw a dockspace for the active view over the work area between the top/status bars, seeding its
+// default layout once per (view, layout-version). Each view gets its OWN dockspace id so switching
+// views swaps the whole panel set and its saved arrangement independently (per-view docking).
+// Returns the dockspace id so the caller's per-view windows dock into it.
+ImGuiID drawViewDockspace(cryo::app::AppView view) {
+  // One stable id per view (folded with the marker so a version bump seeds a fresh node tree).
+  char idName[48];
+  std::snprintf(idName, sizeof(idName), "##CryoDock_%s_v%d", cryo::app::toString(view), kDockLayoutVersion);
+  const ImGuiID dockspaceId = ImGui::GetID(idName);
+
+  // Cover the viewport work area (already shrunk by the top/status side bars).
+  ImGuiViewport* vp = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(vp->WorkPos);
+  ImGui::SetNextWindowSize(vp->WorkSize);
+  ImGui::SetNextWindowViewport(vp->ID);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+  const ImGuiWindowFlags hostFlags =
+      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
+      ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoBackground;
+  char hostName[48];
+  std::snprintf(hostName, sizeof(hostName), "##CryoDockHost_%s", cryo::app::toString(view));
+  ImGui::Begin(hostName, nullptr, hostFlags);
+  ImGui::PopStyleVar(3);
+
+  // Seed the default layout when this dockspace node does not yet exist (first run for this view /
+  // after a layout-version bump / cleared imgui.ini). Existing (user-arranged) nodes are left alone.
+  if (ImGui::DockBuilderGetNode(dockspaceId) == nullptr) {
+    buildDefaultDockLayout(view, dockspaceId, vp->WorkSize);
+  }
+  ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
+  ImGui::End();
+  return dockspaceId;
+}
+
+// Centre viewport: the native 2D-slice / 3D-orbit temperature painter (N4.4) with the point
+// probe, plus the view toggles that used to live in the legacy "Plate & Channels" panel (the
+// web keeps its view controls inside Viewport3D too). N7 scope note (plan of record): the web
+// three.js viewport (overlay modes, z-cutoff, port ghosts) is NOT ported — this stays the
+// proven native painter. [F]-mount (N7.0) still reads the legacy ShellState result fields;
+// Lane D re-points the solve poll at the authoritative store (app.plate) and retires them.
+void drawPlateViewport(ShellState& st) {
+  // N7: the result is authoritative in the store (app.plate.result). The fieldTex is uploaded from
+  // it by the frame poll on arrival + on every control change here.
+  const std::shared_ptr<const cryo::PlateSimResult> res = st.app.plate.result;
+  const bool haveResult = res && res->ok;
+  if (haveResult) {
+    if (ImGui::Checkbox("3D surface view", &st.view3d)) reuploadSliceFromApp(st);
+    if (!st.view3d) {
+      int k = st.sliceK;
+      if (ImGui::SliderInt("z slice", &k, 0, std::max(0, res->grid.nz - 1))) {
+        st.sliceK = k;
+        reuploadSliceFromApp(st);
+      }
+    } else {
+      // 3D z-cutoff (web Viewport3D "Z slice ≤ {mm}"): the slider stays LIVE in 3D — it cuts
+      // the solid open at a layer, exposing the interior field (count = cumByLayer[layers]).
+      // Pre-N7.3 the control was hidden in 3D (the legacy painter had no cutoff), which read
+      // as the slider being "deactivated" vs the web.
+      const int nz = std::max(1, res->grid.nz);
+      int layers = st.cutoff3d < 0 ? nz : std::clamp(st.cutoff3d, 1, nz);
+      if (ImGui::SliderInt("##zcutoff", &layers, 1, nz)) {
+        st.cutoff3d = (layers >= nz) ? -1 : layers;  // full ⇒ back to the -1 sentinel
+        reuploadSliceFromApp(st);
+      }
+      ImGui::SameLine();
+      const double zTop = res->grid.origin[2] + layers * res->grid.dx;
+      ImGui::Text("Z slice ≤ %s", cryo::app::fmtMm(zTop, 1).c_str());
+    }
+  }
+  if (haveResult && st.fieldTex && st.fieldTex->valid()) {
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float tw = static_cast<float>(st.fieldTex->width());
+    const float th = static_cast<float>(st.fieldTex->height());
+    const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
+    const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
+    if (st.view3d)
+      ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
+    else
+      ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
+    const ImVec2 imgPos = ImGui::GetCursorScreenPos();
+    ImGui::Image(st.fieldTex->textureId(), sz);
+    // 3D: left-drag over the image orbits the camera (az/el), re-rendering the surface voxels.
+    if (st.view3d && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+      const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+      st.camAz += d.x * 0.4;
+      st.camEl = std::clamp(st.camEl - static_cast<double>(d.y) * 0.4, 5.0, 87.0);
+      ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
+      reuploadSliceFromApp(st);
+    }
+    // Point probe (N4.4): hovering the 2D slice reads the voxel temperature under the cursor via
+    // the CPU-side probePoint (no GPU readback). The slice texture is row-major with j=0 at top.
+    // Only meaningful for the 2D slice (the 3D render is a projected view, not a voxel grid).
+    if (!st.view3d && ImGui::IsItemHovered() && sz.x > 0 && sz.y > 0) {
+      const ImVec2 mp = ImGui::GetMousePos();
+      const int i = static_cast<int>((mp.x - imgPos.x) / sz.x * static_cast<float>(res->grid.nx));
+      const int j = static_cast<int>((mp.y - imgPos.y) / sz.y * static_cast<float>(res->grid.ny));
+      const std::array<double, 3> p{
+          res->grid.origin[0] + (i + 0.5) * res->grid.dx,
+          res->grid.origin[1] + (j + 0.5) * res->grid.dx,
+          res->grid.origin[2] + (st.sliceK + 0.5) * res->grid.dx};
+      const double t = cryo::plate::viz::probePoint(res->grid, res->T, p);
+      if (std::isfinite(t)) ImGui::Text("probe (%d,%d,%d): %.2f K", i, j, st.sliceK, t);
+      else ImGui::Text("probe (%d,%d,%d): void", i, j, st.sliceK);
+    }
+  } else {
+    ImGui::TextUnformatted("Run a solve to see the temperature field.");
+  }
+}
+
+// PlateLabActions wiring (the ChromeActions pattern — constructed fresh each frame): ONLY the
+// shell services the panels cannot own — the STL open dialog (hwnd) and the Run submission
+// (solver thread). Everything else the panels drive through the store directly.
+cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
+  cryostudio::ui::PlateLabActions actions;
+  actions.openStlDialog = [&st]() {
+    return cryostudio::openFileDialog(
+        st.hwnd, {{"STL mesh (*.stl)", "*.stl"}, {"All files (*.*)", "*.*"}});
+  };
+  actions.runPlate = [&st]() {
+    // Authoritative run path (web runPlate): beginRunPlate() assembles the PlateSimInput from the
+    // store (nullopt = no mesh, the web early return) and flips plate.running; the solver worker
+    // builds the sat table + resolves inlet quality ("the worker owns props") and solves. The
+    // frame poll routes the result through finishRunPlate and forwards progress via
+    // setPlateProgress.
+    std::optional<cryo::PlateSimInput> in = st.app.beginRunPlate();
+    if (in) st.solver.submitPlateAuto(std::move(*in), "plate-ui");
+  };
+  return actions;
+}
+
+// The plate-lab view (N7): ONE dockable "Plate Lab" window mirroring the web's three-column
+// grid — platelab.css `.platelab`: 300px | minmax(0,1fr) | 400px, gap/padding 10px, with the
+// ≤1200px breakpoint dropping the columns to 260/340 (applied here on the window's content
+// width — the closest native analogue of the page-width media query). Card content is owned
+// by ui/platelab/{plate_panels,loadmap_editor}.cpp per their [F] contracts; the centre column
+// is the native viewport above. Replaces the legacy five-window set (Plate & Channels /
+// Viewport / Plate Results / Warnings / Log): warnings render inside the Results card and the
+// status line lives in the N5.2 status bar, exactly like the web.
+void drawPlateLabView(ShellState& st) {
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
+  const bool open = ImGui::Begin("Plate Lab");
+  ImGui::PopStyleVar();
+  if (open) {
+    const bool narrow = ImGui::GetContentRegionAvail().x < 1200.0f;
+    const float kLeftW = narrow ? 260.0f : 300.0f;
+    const float kRightW = narrow ? 340.0f : 400.0f;
+    const float kGap = 10.0f;
+    const cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kGap, 0.0f));
+
+    if (ImGui::BeginChild("platelab-left", ImVec2(kLeftW, 0))) {
+      cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
+      cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    const float centreW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kRightW - kGap);
+    if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0))) {
+      drawPlateViewport(st);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0))) {
+      cryostudio::ui::drawLoadMapEditor(st.app, st.platelab);
+      cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
+    }
+    ImGui::EndChild();
+
+    ImGui::PopStyleVar();
+  }
+  ImGui::End();
+}
+
+// Results view (N5.3): the shell owns the dockable "Results" window; ui/results_view.cpp owns
+// its content (empty / solver-error / full-dashboard states per the results_view.hpp contract).
+void drawResultsWindow(ShellState& st) {
+  if (ImGui::Begin("Results")) {
+    cryostudio::ui::drawResultsView(st.app);
+  }
+  ImGui::End();
+}
+
+// Workshop view (N8): the shell owns the dockable "Workshop" window; ui/workshop/
+// workshop_view.cpp owns its content per the workshop_view.hpp contract (U1b). The deps
+// carry the chrome Run handler + the frame clock for the writeback debounce.
+void drawWorkshopWindow(ShellState& st, const cryostudio::ui::ChromeActions& actions) {
+  if (ImGui::Begin("Workshop")) {
+    cryostudio::ui::WorkshopViewDeps deps;
+    deps.onRun = actions.onRun;
+    deps.nowMs = ImGui::GetTime() * 1000.0;
+    deps.solverBusy = st.solver.busy();
+    cryostudio::ui::drawWorkshopView(st.app, st.workshopUi, deps);
+  }
+  ImGui::End();
+}
+
+// Builder view (N6): the shell owns the dockable "Builder" window; the three panes mirror the
+// web's fixed grid (builder.css: 216px palette | 1fr canvas | 264px inspector). Pane CONTENT
+// is owned by ui/builder/{builder_palette,builder_canvas,inspector}.cpp per their contracts.
+void drawBuilderWindow(ShellState& st) {
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+  const bool open = ImGui::Begin("Builder");
+  ImGui::PopStyleVar();
+  if (open) {
+    const float kPaletteW = 216.0f, kInspectorW = 264.0f;
+    const ImU32 panelBg = IM_COL32(0x11, 0x18, 0x23, 0xff);  // --panel (sidebar background)
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, panelBg);
+    if (ImGui::BeginChild("builder-palette", ImVec2(kPaletteW, 0),
+                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar)) {
+      cryostudio::ui::drawBuilderPalette(st.app, st.builder);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    ImGui::SameLine();
+    const float canvasW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kInspectorW);
+    if (ImGui::BeginChild("builder-canvas", ImVec2(canvasW, 0))) {
+      cryostudio::ui::drawBuilderCanvas(st.app, st.builder);
+    }
+    ImGui::EndChild();
+
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, panelBg);
+    if (ImGui::BeginChild("builder-inspector", ImVec2(kInspectorW, 0),
+                          ImGuiChildFlags_AlwaysUseWindowPadding)) {
+      cryostudio::ui::drawInspector(st.app);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
+    ImGui::PopStyleVar();
+  }
+  ImGui::End();
+}
+
+// Load the embedded DejaVu Sans UI font into an ImGui IO's atlas (windowed shell AND the
+// headless --dump-graph-layout measurer share it — the layout goldens must measure through the
+// SAME atlas the app renders with). ImGui's ProggyClean default covers Latin-1 only; the chrome
+// + results + builder views draw a handful of glyphs past it. Ranges = default Latin + exactly
+// those extras via ImFontGlyphRangesBuilder. `ranges` is static: the atlas keeps a pointer to
+// it. FontDataOwnedByAtlas=false: the TTF bytes live in the binary (generated font_data.cpp)
+// and must not be freed by the atlas.
+ImFont* addEmbeddedUiFont(ImGuiIO& io) {
+  static ImVector<ImWchar> ranges;
+  if (ranges.empty()) {
+    ImFontGlyphRangesBuilder rb;
+    rb.AddRanges(io.Fonts->GetGlyphRangesDefault());
+    rb.AddText(
+        "❄▾▶…—–’·ρ̇°³→ŁΣẆ✓"
+        // N6 Builder strings: ⌀ cap-tube diameter fig, ⇄ plate-lab link chip (DejaVu lacks the
+        // web's ⛓ U+26D3 — documented deviation in builder_layout.hpp nodeVisual), ← cascade
+        // cold arrow, ṁ/η/ε inspector + palette labels (ṁ·cp, η volumetric, ε-NTU), • the
+        // compile-issues list marker (U+2022 — '·' U+00B7 is a different glyph).
+        "⌀⇄←ṁηε•"
+        // N7 Plate Lab strings: “ ” the expectedMeshName re-import hint quotes, Δ the
+        // ΔT-to-coolant / ΔP readouts, ≈ the grid-cell estimate. U+0304 (combining macron) for
+        // the channel table's h̄ header — DejaVu's zero-advance mark overstrikes the h exactly
+        // like the proven Q̇ (U+0307) in results_view.cpp; same literal-splitting rule applies
+        // (\xCC\x84 must not be followed by a hex-digit-leading word in ONE literal — the GCC
+        // greedy hex-escape gotcha, see results_view.cpp).
+        "“”Δ≈"
+        "\xCC\x84"
+        // N7.3 viewport z-cutoff readout: ≤ (U+2264, "Z slice ≤ {mm}" — Viewport3D.tsx:516).
+        "≤"
+        // N8 workshop gauge labels: ″ (U+2033 DOUBLE PRIME, tubes/gauges "3/8″ ACR"). Its own
+        // literal — never adjacent to a \x escape (the GCC greedy-hex gotcha above).
+        "″"
+        // N8 workshop HUD (U1b deviation adjudicated): ⚠ (U+26A0, LiveReadouts condensation
+        // chip) + ▸ (U+25B8, collapsed-HUD caret) — U1b emitted the byte-verbatim strings;
+        // the atlas catches up here.
+        "⚠▸");
+    rb.BuildRanges(&ranges);
+  }
+  ImFontConfig fontCfg;
+  fontCfg.FontDataOwnedByAtlas = false;
+  std::snprintf(fontCfg.Name, sizeof(fontCfg.Name), "DejaVuSans 15px");
+  return io.Fonts->AddFontFromMemoryTTF(
+      const_cast<unsigned char*>(cryostudio::dejaVuSansTTF()), cryostudio::dejaVuSansTTFSize(),
+      15.0f, &fontCfg, ranges.Data);
+}
+
+// Build the per-frame ImGui UI: MainMenuBar → top chrome band → status band → the active view's
+// dockspace + its windows. N7 (plan of record) UNIFIES the document flow: the File menu Open/Save
+// now re-point to the SAME ChromeActions handlers as the TopBar (onLoadDesign/onSaveDesign) — one
+// AppState document flow (loadDesign / serializeDesign). The legacy plate-design menu path
+// (openDesignInteractive / saveDesignTo) is retired.
+void buildUi(ShellState& st) {
+  // ChromeActions built first so the File menu and the TopBar dispatch the SAME handlers.
+  const cryostudio::ui::ChromeActions actions = makeChromeActions(st);
+
+  // --- MainMenuBar: File (the unified AppState document flow) + Help/About. ---
   if (ImGui::BeginMainMenuBar()) {
     if (ImGui::BeginMenu("File")) {
-      if (ImGui::MenuItem("Open design...")) {
-        if (std::optional<std::string> p = cryostudio::openDesignDialog(st.hwnd))
-          openDesignInteractive(st, *p);
-      }
-      if (ImGui::MenuItem("Save design...")) {
-        if (std::optional<std::string> p = cryostudio::saveDesignDialog(st.hwnd, "design.json"))
-          st.status = saveDesignTo(st.input, st.design, *p) ? ("Saved " + *p) : ("Save failed: " + *p);
-      }
+      // Same handlers as the TopBar Load/Save (one document flow, N7): the handler opens the
+      // native dialog itself, so the menu item just dispatches.
+      if (ImGui::MenuItem("Open design...") && actions.onLoadDesign) actions.onLoadDesign();
+      if (ImGui::MenuItem("Save design...") && actions.onSaveDesign) actions.onSaveDesign();
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -551,143 +1355,49 @@ void buildUi(AppState& st) {
     ImGui::EndMainMenuBar();
   }
 
-  if (ImGui::Begin("Plate & Channels")) {
-    ImGui::TextUnformatted("Cold plate (geometry voxelized on solve).");
-    ImGui::Separator();
+  // --- N5.2 chrome bands: top bar (brand/tabs/Demos/Save/Load/Run) then status bar (engine dot +
+  //     KPIs). Drawn BEFORE the dockspace so their viewport side bars shrink the work area first. ---
+  cryostudio::ui::drawTopBar(st.app, st.chrome, actions);
+  cryostudio::ui::drawStatusBar(st.app, st.chrome);
 
-    // Editable E0 plate parameters — edit st.input, then Run to (re)solve off the UI thread.
-    ImGui::InputDouble("k [W/m.K]", &st.input.material.k, 1.0, 10.0, "%.1f");
-    ImGui::InputDouble("hCoolant [W/m2.K]", &st.input.hCoolant, 100.0, 1000.0, "%.0f");
-    ImGui::InputDouble("Tcoolant [K]", &st.input.Tcoolant, 1.0, 10.0, "%.2f");
-    if (!st.input.load.sources.empty()) {
-      ImGui::InputDouble("load power [W]", &st.input.load.sources[0].power, 10.0, 100.0, "%.0f");
+  // --- per-view dockspace over the remaining work area, then that view's windows ---
+  const cryo::app::AppView view = st.app.view;
+  // Web parity: BuilderView remounts on each tab switch and ReactFlow re-fits the viewport
+  // then (builder_interaction.hpp CanvasState::needFitView). Detected here, same frame as the
+  // tab click.
+  if (view != st.lastView) {
+    if (view == cryo::app::AppView::Builder) st.builder.canvas.needFitView = true;
+    // N7 (MeshPanel.tsx / uiPrefsStore.persistCamera): the web re-frames the 3D orbit camera on
+    // mount into the plate lab UNLESS "Remember camera view" is set. Detected on the switch INTO
+    // Platelab; reset to the ShellState defaults and re-upload if a 3D view is currently showing.
+    if (view == cryo::app::AppView::Platelab && !st.persistCamera) {
+      st.camAz = 35.0;
+      st.camEl = 33.0;
+      if (st.view3d) reuploadSliceFromApp(st);
     }
-    // Keep the inputs physically sane (avoid k<=0 division / negative h).
-    if (st.input.material.k < 1.0) st.input.material.k = 1.0;
-    if (st.input.hCoolant < 0.0) st.input.hCoolant = 0.0;
-    ImGui::Separator();
-
-    const bool busy = st.solver.busy();
-    ImGui::BeginDisabled(busy);
-    if (ImGui::Button("Run CHT solve")) {
-      st.solver.submit(st.input, st.table, st.srcLabel);  // async — applied by the main-loop poll
-      st.status = "solving...";
+    // N8 (CameraRig.tsx mount): re-frame the workshop orbit camera on the switch INTO Workshop
+    // unless "Remember camera view" is set (the shared persistCamera toggle names both views).
+    if (view == cryo::app::AppView::Workshop && !st.persistCamera) {
+      st.workshopUi.camera = cryo::app::workshop::WorkshopCamera{};
     }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (busy) {
-      const double p = st.solver.progress();
-      if (p >= 0.0) ImGui::Text("solving... %.0f%%", p * 100.0);
-      else ImGui::TextUnformatted("solving...");
-    } else {
-      ImGui::TextUnformatted("idle");
+    // N8 unmount rule (WorkshopView.tsx:73-85): switching AWAY from Workshop flushes (never
+    // drops) pending debounced route writes, then disposes the writeback.
+    if (st.lastView == cryo::app::AppView::Workshop) {
+      cryostudio::ui::workshopViewUnmounted(st.app, st.workshopUi);
     }
-    ImGui::TextWrapped("%s", st.status.c_str());
-
-    if (st.hasResult) {
-      if (ImGui::Checkbox("3D surface view", &st.view3d)) reuploadSlice(st);
-      if (!st.view3d) {
-        int k = st.sliceK;
-        if (ImGui::SliderInt("z slice", &k, 0, std::max(0, st.result.grid.nz - 1))) {
-          st.sliceK = k;
-          reuploadSlice(st);
-        }
-      }
-    }
+    st.lastView = view;
   }
-  ImGui::End();
-
-  if (ImGui::Begin("Results")) {
-    if (st.hasResult) {
-      ImGui::Text("Tmax        : %.3f K", st.result.Tmax);
-      ImGui::Text("TbaseAvg    : %.3f K", st.result.TbaseAvg);
-      ImGui::Text("Rjc         : %.5f K/W", st.result.Rjc);
-      ImGui::Text("total power : %.1f W", st.result.totalPower);
-      ImGui::Text("wetted area : %.5f m^2", st.result.wettedArea);
-      ImGui::Text("energy bal  : Qin %.2f / Qout %.2f W (%.2e rel)", st.result.energyBalance.Qin,
-                  st.result.energyBalance.Qout, st.result.energyBalance.relError);
-      ImGui::Text("CG iters    : %d (residual %.2e)", st.result.iterations, st.result.residual);
-      ImGui::Text("warnings    : %zu", st.result.warnings.size());
-      // Error-tier: a persistent banner when the solve degraded (any Critical warning — e.g. the
-      // E1 saturation-table build failing ⇒ E0 fallback). Transient status lives in the status line.
-      bool critical = false;
-      for (const cryo::SimWarning& w : st.result.warnings)
-        critical = critical || w.severity == cryo::WarningSeverity::Critical;
-      if (critical)
-        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "! solve degraded — see Warnings");
-    } else {
-      ImGui::TextUnformatted("No result yet.");
-    }
+  drawViewDockspace(view);
+  switch (view) {
+    case cryo::app::AppView::Platelab: drawPlateLabView(st); break;
+    case cryo::app::AppView::Builder:  drawBuilderWindow(st); break;
+    case cryo::app::AppView::Workshop: drawWorkshopWindow(st, actions); break;
+    case cryo::app::AppView::Results:  drawResultsWindow(st); break;
   }
-  ImGui::End();
-
-  if (ImGui::Begin("Viewport")) {
-    if (st.hasResult && st.fieldTex && st.fieldTex->valid()) {
-      const ImVec2 avail = ImGui::GetContentRegionAvail();
-      const float tw = static_cast<float>(st.fieldTex->width());
-      const float th = static_cast<float>(st.fieldTex->height());
-      const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
-      const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
-      if (st.view3d)
-        ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
-      else
-        ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
-      const ImVec2 imgPos = ImGui::GetCursorScreenPos();
-      ImGui::Image(st.fieldTex->textureId(), sz);
-      // 3D: left-drag over the image orbits the camera (az/el), re-rendering the surface voxels.
-      if (st.view3d && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
-        st.camAz += d.x * 0.4;
-        st.camEl = std::clamp(st.camEl - static_cast<double>(d.y) * 0.4, 5.0, 87.0);
-        ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
-        reuploadSlice(st);
-      }
-      // Point probe (N4.4): hovering the 2D slice reads the voxel temperature under the cursor via
-      // the CPU-side probePoint (no GPU readback). The slice texture is row-major with j=0 at top.
-      // Only meaningful for the 2D slice (the 3D render is a projected view, not a voxel grid).
-      if (!st.view3d && ImGui::IsItemHovered() && sz.x > 0 && sz.y > 0) {
-        const ImVec2 mp = ImGui::GetMousePos();
-        const int i = static_cast<int>((mp.x - imgPos.x) / sz.x * static_cast<float>(st.result.grid.nx));
-        const int j = static_cast<int>((mp.y - imgPos.y) / sz.y * static_cast<float>(st.result.grid.ny));
-        const std::array<double, 3> p{
-            st.result.grid.origin[0] + (i + 0.5) * st.result.grid.dx,
-            st.result.grid.origin[1] + (j + 0.5) * st.result.grid.dx,
-            st.result.grid.origin[2] + (st.sliceK + 0.5) * st.result.grid.dx};
-        const double t = cryo::plate::viz::probePoint(st.result.grid, st.result.T, p);
-        if (std::isfinite(t)) ImGui::Text("probe (%d,%d,%d): %.2f K", i, j, st.sliceK, t);
-        else ImGui::Text("probe (%d,%d,%d): void", i, j, st.sliceK);
-      }
-    } else {
-      ImGui::TextUnformatted("Run a solve to see the temperature field.");
-    }
-  }
-  ImGui::End();
-
-  if (ImGui::Begin("Log")) {
-    ImGui::TextUnformatted(st.status.c_str());
-  }
-  ImGui::End();
-
-  // Warnings panel — every SimWarning, colored by severity (never modal; design N3.2 error tiers).
-  if (ImGui::Begin("Warnings")) {
-    if (!st.hasResult) {
-      ImGui::TextUnformatted("No result yet.");
-    } else if (st.result.warnings.empty()) {
-      ImGui::TextUnformatted("No warnings — clean solve.");
-    } else {
-      for (const cryo::SimWarning& w : st.result.warnings) {
-        ImVec4 col(0.70f, 0.70f, 0.72f, 1.0f);  // info
-        if (w.severity == cryo::WarningSeverity::Warning) col = ImVec4(1.0f, 0.80f, 0.20f, 1.0f);
-        else if (w.severity == cryo::WarningSeverity::Critical) col = ImVec4(1.0f, 0.35f, 0.30f, 1.0f);
-        ImGui::TextColored(col, "[%s] %s", cryo::toString(w.severity), w.code.c_str());
-        if (!w.message.empty()) ImGui::TextWrapped("    %s", w.message.c_str());
-      }
-    }
-  }
-  ImGui::End();
 
   // About / Credits — the embedded third-party manifest (opened from Help > About). License
-  // compliance for the proprietary product: every bundled component is permissive.
+  // compliance for the proprietary product: every bundled component is permissive. View-independent
+  // (a floating modal-less window), so drawn after the per-view windows.
   if (st.showCredits) {
     ImGui::SetNextWindowSize(ImVec2(560, 420), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("About / Credits", &st.showCredits)) {
@@ -722,6 +1432,10 @@ int main(int argc, char** argv) {
   const Options opts = parseArgs(argc, argv);
   std::printf("Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)\n");
   if (opts.headless) std::printf("headless-verify: rendering %d frame(s)\n", opts.frames);
+
+  // ---- N8 V1 GPU smoke (no window/GLFW): surfaceless workshop renderer, hardcoded one-box ---
+  // DisplayList rendered twice into fresh targets + readback byte-compare. 125 = no device.
+  if (opts.wsSmoke) return cryostudio::smokeWorkshopRenderer();
 
   // ---- headless field dump (no window/Vulkan): solve on CPU, colorize slice, write BMP -----
   if (!opts.dumpFieldPath.empty()) {
@@ -805,33 +1519,507 @@ int main(int argc, char** argv) {
     return (r.ok && matches) ? 0 : 1;
   }
 
-  // ---- headless Save self-test: open → save (doc-preserving + fresh-build) → re-open → compare -
+  // ---- headless Save self-test (N7: driven through the AppState document flow — see report) ----
+  // The pre-existing gate's assertion INTENT is preserved (plate scalars round-trip through a
+  // document-preserving AND a fresh-build save), but now via loadDesign→serializeDesign, which is
+  // THE flow (saveDesignTo/inputFromDesign's design-capture retired). Document-preserving = the
+  // loaded store's backing document; fresh-build = a brand-new store's empty backing document
+  // holding the loaded plate state.
   if (!opts.saveRtIn.empty()) {
-    std::optional<cryo::SatTable> t0;
-    std::string err;
-    cryo::DesignFile design;
-    std::optional<cryo::PlateSimInput> in =
-        inputFromDesign(opts.saveRtIn, std::string(), t0, err, &design);
-    if (!in) { std::fprintf(stderr, "save-rt open: %s\n", err.c_str()); return 1; }
+    std::ifstream f(opts.saveRtIn, std::ios::binary);
+    if (!f) { std::fprintf(stderr, "save-rt open: cannot open %s\n", opts.saveRtIn.c_str()); return 1; }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const std::string bytes = ss.str();
 
-    auto reopenMatches = [&](const std::string& path) -> bool {
-      std::optional<cryo::SatTable> t;
-      std::string e;
-      std::optional<cryo::PlateSimInput> r = inputFromDesign(path, std::string(), t, e);
-      if (!r) { std::fprintf(stderr, "save-rt reopen %s: %s\n", path.c_str(), e.c_str()); return false; }
-      return r->material.k == in->material.k && r->hCoolant == in->hCoolant &&
-             r->Tcoolant == in->Tcoolant && r->voxelSize == in->voxelSize &&
-             r->load.sources.size() == in->load.sources.size() &&
-             (in->load.sources.empty() || r->load.sources[0].power == in->load.sources[0].power);
+    cryo::app::AppState src;
+    cryo::app::AppState::LoadResult lr = src.loadDesign(bytes);
+    if (!lr.ok) { std::fprintf(stderr, "save-rt open: %s\n", lr.error.c_str()); return 1; }
+
+    // Reference plate scalars come from the loaded store; a reopened save must reproduce them.
+    auto scalarsMatch = [&](const cryo::app::AppState& re) -> bool {
+      return re.plate.material.k == src.plate.material.k && re.plate.hCoolant == src.plate.hCoolant &&
+             re.plate.tcoolantManual == src.plate.tcoolantManual &&
+             re.plate.voxelSize == src.plate.voxelSize &&
+             re.plate.load.sources.size() == src.plate.load.sources.size() &&
+             (src.plate.load.sources.empty() ||
+              re.plate.load.sources[0].power == src.plate.load.sources[0].power);
+    };
+    auto reopenMatches = [&](const std::string& saved, const std::string& path) -> bool {
+      std::ofstream out(path, std::ios::binary);
+      if (!out) { std::fprintf(stderr, "save-rt write %s failed\n", path.c_str()); return false; }
+      out << saved;
+      if (!out) { std::fprintf(stderr, "save-rt write %s failed\n", path.c_str()); return false; }
+      cryo::app::AppState re;
+      cryo::app::AppState::LoadResult rr = re.loadDesign(saved);
+      if (!rr.ok) { std::fprintf(stderr, "save-rt reopen %s: %s\n", path.c_str(), rr.error.c_str()); return false; }
+      return scalarsMatch(re);
     };
 
-    std::optional<cryo::DesignFile> designOpt = design;  // document-preserving save
-    const bool okDoc = saveDesignTo(*in, designOpt, opts.saveRtOut) && reopenMatches(opts.saveRtOut);
-    std::optional<cryo::DesignFile> none;                // fresh-build save
-    const std::string freshPath = opts.saveRtOut + ".fresh.json";
-    const bool okFresh = saveDesignTo(*in, none, freshPath) && reopenMatches(freshPath);
+    // document-preserving: serialize the loaded store (backing doc = the opened file).
+    const std::string docSave = src.serializeDesign();
+    const bool okDoc = reopenMatches(docSave, opts.saveRtOut);
+    // fresh-build: a new store's empty backing document holding the loaded plate state.
+    cryo::app::AppState fresh;
+    fresh.plate = src.plate;
+    const std::string freshSave = fresh.serializeDesign();
+    const bool okFresh = reopenMatches(freshSave, opts.saveRtOut + ".fresh.json");
     std::printf("save-roundtrip: doc-preserving=%d fresh-build=%d\n", okDoc ? 1 : 0, okFresh ? 1 : 0);
     return (okDoc && okFresh) ? 0 : 1;
+  }
+
+  // ---- headless plate E2E (N7 gate of record, no window/Vulkan): the sample design through the ----
+  // NEW UI path. loadDesign → [--plate-use-sample: setPlateMesh(sample)] → beginRunPlate → shared
+  // channelsPrep → simulatePlate → finishRunPlate, synchronously; then the optional gates:
+  //   --check-input-vs-lower : new-UI-path input == cryo::plate::lowerDesign input (PRE-PREP)
+  //   --dump-plate-json <p>  : {"input":<solved input>,"result":<result>} canonical JSON
+  //   --plate-async          : the SAME input through SolverThread::submitPlateAuto, result JSON
+  //                            byte-compared vs the sync solve ("matches sync=1", --solve-async style)
+  if (opts.runPlateHeadless || opts.plateUseSample || !opts.dumpPlateJson.empty() ||
+      opts.checkInputVsLower || opts.plateAsync || !opts.checkPlateMesh.empty()) {
+    if (opts.openPath.empty()) {
+      std::fprintf(stderr, "plate-e2e: --open <design.json> is required\n");
+      return 1;
+    }
+    std::ifstream f(opts.openPath, std::ios::binary);
+    if (!f) { std::fprintf(stderr, "plate-e2e: cannot open design %s\n", opts.openPath.c_str()); return 1; }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const std::string bytes = ss.str();
+
+    cryo::app::AppState app;
+    cryo::app::AppState::LoadResult lr = app.loadDesign(bytes);
+    if (!lr.ok) { std::fprintf(stderr, "plate-e2e: design load: %s\n", lr.error.c_str()); return 1; }
+
+    // --plate-use-sample: the design names the procedural sample sentinel; supply that geometry
+    // (design files store only meshName, never geometry — appStore.ts setPlateMesh).
+    if (opts.plateUseSample) {
+      app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                       std::string(cryo::plate::kSampleMeshName));
+    }
+
+    // --import-stl (E4/P1): the REAL import pipeline — the design's saved meshImport transforms
+    // (rotation, hidden bodies, centering) re-apply via the basename match.
+    if (!opts.importStl.empty()) {
+      std::string ierr;
+      if (!importStlIntoApp(app, opts.importStl, ierr)) {
+        std::fprintf(stderr, "plate-e2e: import-stl: %s\n", ierr.c_str());
+        return 1;
+      }
+    }
+
+    // --check-plate-mesh WxDxH,tol (mm): the derived session mesh's bbox extents. With
+    // --import-stl this pins the whole derivation — cpu-evap lands 66x66x79 only when the -y
+    // load face was baked AND the mounting frame is hidden (raw part: 110x10x90 frame over a
+    // 110x139x90 envelope; unrotated pot: 66x75x66).
+    if (!opts.checkPlateMesh.empty()) {
+      double ew = 0, ed = 0, eh = 0, tol = 0;
+      if (std::sscanf(opts.checkPlateMesh.c_str(), "%lfx%lfx%lf,%lf", &ew, &ed, &eh, &tol) != 4) {
+        std::fprintf(stderr, "plate-e2e: --check-plate-mesh expects WxDxH,tol in mm\n");
+        return 1;
+      }
+      if (!app.plate.meshBounds.has_value()) {
+        std::fprintf(stderr, "plate-e2e: check-plate-mesh: no session mesh\n");
+        return 1;
+      }
+      const auto& b = *app.plate.meshBounds;
+      const double w = (b[1][0] - b[0][0]) * 1e3;
+      const double d = (b[1][1] - b[0][1]) * 1e3;
+      const double h = (b[1][2] - b[0][2]) * 1e3;
+      const bool ok =
+          std::abs(w - ew) <= tol && std::abs(d - ed) <= tol && std::abs(h - eh) <= tol;
+      std::printf("plate-e2e: check-plate-mesh %s (%.1f x %.1f x %.1f mm vs %s)\n",
+                  ok ? "OK" : "FAIL", w, d, h, opts.checkPlateMesh.c_str());
+      if (!ok) return 1;
+    }
+
+    // --check-input-vs-lower: the new-UI-path input (beginRunPlate) must equal the legacy lowering
+    // (cryo::plate::lowerDesign), field-for-field, BEFORE quality→enthalpy resolution on BOTH sides
+    // (beginRunPlate leaves inletEnthalpy=0/inletQuality set; lowerDesign does the same). This is
+    // the new-UI-path ≡ legacy-lowering proof. Runs in ANY build (no solve).
+    if (opts.checkInputVsLower) {
+      std::optional<cryo::PlateSimInput> uiIn = app.beginRunPlate();
+      if (!uiIn) {
+        std::fprintf(stderr,
+                     "plate-e2e: check-input-vs-lower: beginRunPlate returned nullopt (no mesh — "
+                     "pass --plate-use-sample)\n");
+        return 1;
+      }
+      cryo::DesignFile df;
+      const cryo::DesignOpenResult opened = df.open(bytes);
+      if (!opened.ok) { std::fprintf(stderr, "plate-e2e: lower open: %s\n", opened.error.c_str()); return 1; }
+      // With --import-stl, hand lowerDesign the DERIVED merged mesh: lowerDesign never applies
+      // meshImport (app-layer state), so the web-equivalent lowering geometry for an imported
+      // design IS the derivation's output. Proves beginRunPlate ≡ lowerDesign given equivalent
+      // geometry (the raw-override trap itself is guarded in inputFromDesign).
+      std::optional<cryo::TriangleMesh> lowerMesh;
+      if (!opts.importStl.empty()) {
+        if (!app.plate.mesh) {
+          std::fprintf(stderr,
+                       "plate-e2e: check-input-vs-lower: import produced no visible mesh\n");
+          return 1;
+        }
+        lowerMesh = *app.plate.mesh;
+      }
+      const cryo::plate::DesignLowerResult low = cryo::plate::lowerDesign(df, std::move(lowerMesh));
+      if (!low.ok) { std::fprintf(stderr, "plate-e2e: lowerDesign: %s\n", low.error.c_str()); return 1; }
+      const nlohmann::json uiJson = canonicalPlateInputJson(*uiIn);
+      const nlohmann::json lowJson = canonicalPlateInputJson(low.input);
+      const bool match = (uiJson == lowJson);
+      std::printf("plate-e2e: check-input-vs-lower = %s\n", match ? "MATCH" : "MISMATCH");
+      if (!match) {
+        std::fprintf(stderr, "plate-e2e: new-UI-path input != lowerDesign input:\n%s\n",
+                     nlohmann::json::diff(lowJson, uiJson).dump(2).c_str());
+        return 1;
+      }
+    }
+
+    // The synchronous solve through the new UI path (beginRunPlate → shared prep → simulatePlate →
+    // finishRunPlate). `solvedInput` is the input ACTUALLY handed to simulatePlate (post-prep for
+    // E1: inletEnthalpy resolved on the prep's copy).
+    std::optional<cryo::PlateSimInput> in = app.beginRunPlate();
+    if (!in) {
+      std::fprintf(stderr,
+                   "plate-e2e: run-plate: beginRunPlate returned nullopt (no mesh — pass "
+                   "--plate-use-sample)\n");
+      return 1;
+    }
+    cryo::PlateSimInput solvedInput = *in;
+    const bool needsFloodedPrep =
+        in->wettedMode == cryo::WettedMode::FloodedPool && in->flooded.has_value();
+    if (in->channels.has_value() || needsFloodedPrep) {
+#ifdef CRYO_HAVE_COOLPROP
+      std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+      // Web worker dispatch parity (engine.worker.ts): channels-first, else flooded prep —
+      // Gate-P2 review fix: the sync path previously prepped channels only, so a flooded
+      // design degraded to FLOODED_TABLE_MISSING and the silent-skip guard failed the run.
+      cryostudio::ChannelsPrepResult prep = in->channels.has_value()
+                                                ? cryostudio::prepareChannelsRun(*props, *in)
+                                                : cryostudio::prepareFloodedRun(*props, *in);
+      solvedInput = prep.input;
+      cryo::PlateSimResult res = cryo::plate::simulatePlate(prep.input, prep.table);
+      for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
+      app.finishRunPlate(std::make_shared<cryo::PlateSimResult>(std::move(res)));
+#else
+      app.failRunPlate(
+          in->channels.has_value()
+              ? "plate channels (E1) unavailable — this shell was built without CoolProp. "
+                "Rebuild with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels "
+                "for an E0 solve."
+              : "flooded pool unavailable — this shell was built without CoolProp. Rebuild "
+                "with CRYO_BUILD_COOLPROP=ON to build the pool saturation table.");
+#endif
+    } else {
+      cryo::PlateSimResult res = cryo::plate::simulatePlate(*in, std::nullopt);
+      app.finishRunPlate(std::make_shared<cryo::PlateSimResult>(std::move(res)));
+    }
+    const std::shared_ptr<const cryo::PlateSimResult> sync = app.plate.result;
+    if (!sync) { std::fprintf(stderr, "plate-e2e: run-plate produced no result\n"); return 1; }
+    std::printf("plate-e2e: run-plate ok=%d Tmax %.2f K Rjc %.4f K/W %d iters\n", sync->ok ? 1 : 0,
+                sync->Tmax, sync->Rjc, sync->iterations);
+
+    // Silent-skip guard (N7 gate-integrity review): a channels-prep failure degrades E1→E0 with
+    // a Critical warning while every downstream assertion (determinism, sync==async, PRE-prep
+    // input parity) still passes — so the gate must also assert the solve genuinely ran the
+    // fixture's physics: ok, no Critical warning, and a channels result whenever the lowered
+    // input carried a channels spec.
+    {
+      bool critical = false;
+      for (const cryo::SimWarning& w : sync->warnings)
+        critical = critical || w.severity == cryo::WarningSeverity::Critical;
+      if (!sync->ok || critical || (in->channels.has_value() && !sync->channels.has_value())) {
+        std::fprintf(stderr,
+                     "plate-e2e: FAIL — solve degraded (ok=%d critical=%d channels expected=%d "
+                     "present=%d)\n",
+                     sync->ok ? 1 : 0, critical ? 1 : 0, in->channels.has_value() ? 1 : 0,
+                     sync->channels.has_value() ? 1 : 0);
+        return 1;
+      }
+    }
+
+    const std::string syncJson = canonicalPlateResultJson(*sync).dump();
+
+    // --plate-async: the SAME pre-prep input through the REAL SolverThread::submitPlateAuto (prep
+    // + solve happen on the worker), canonical result JSON byte-compared vs the sync solve.
+    if (opts.plateAsync) {
+      cryostudio::SolverThread solver;
+      solver.submitPlateAuto(*in, "plate-async");
+      std::optional<cryostudio::SolverThread::Done> done;
+      for (int i = 0; i < 20000 && !done; ++i) {  // up to ~100 s; the sample is sub-second
+        done = solver.takePlateAutoResult();
+        if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      if (!done || !done->result) { std::fprintf(stderr, "plate-e2e: async produced no result\n"); return 1; }
+      const std::string asyncJson = canonicalPlateResultJson(*done->result).dump();
+      const bool bytesMatch = (asyncJson == syncJson);
+      std::printf("plate-e2e: async ok=%d; matches sync=%d\n", done->result->ok ? 1 : 0,
+                  bytesMatch ? 1 : 0);
+      if (!bytesMatch) {
+        std::fprintf(stderr, "plate-e2e: FAIL — async result is NOT byte-identical to sync\n");
+        return 1;
+      }
+    }
+
+    // --dump-plate-json: canonical {"input":<solved input>,"result":<result>}. Plain nlohmann::json
+    // (alphabetical keys) ⇒ deterministic bytes (the ctest runs this twice and byte-compares).
+    if (!opts.dumpPlateJson.empty()) {
+      nlohmann::json doc;
+      doc["input"] = canonicalPlateInputJson(solvedInput);
+      doc["result"] = canonicalPlateResultJson(*sync);
+      std::ofstream out(opts.dumpPlateJson, std::ios::binary);
+      if (!out) { std::fprintf(stderr, "plate-e2e: cannot open --dump-plate-json '%s'\n", opts.dumpPlateJson.c_str()); return 1; }
+      out << doc.dump() << '\n';
+      if (!out) { std::fprintf(stderr, "plate-e2e: dump write failed\n"); return 1; }
+      std::printf("plate-e2e: wrote %s\n", opts.dumpPlateJson.c_str());
+    }
+    return 0;
+  }
+
+  // ---- headless Builder layout dump (N6, no window/Vulkan): load demo/design → layoutGraph ----
+  // through the embedded font atlas → deterministic ordered-JSON dump (node rects/pins, fitView
+  // for a canonical 1280x720 canvas, smoothstep edge corner points) → optional --check-layout
+  // byte gate vs a committed golden. The measurer is the SAME atlas + CalcTextSizeA the canvas
+  // painter uses, so the golden trips on any layout-affecting change (font, metrics, port math).
+  if (!opts.dumpGraphLayout.empty()) {
+    cryo::app::AppState app;
+    std::string loadErr;
+    if (!loadCycleAppState(app, opts.loadDemo, opts.openPath, loadErr)) {
+      std::fprintf(stderr, "dump-layout: %s\n", loadErr.c_str());
+      return 1;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImFont* font = addEmbeddedUiFont(ImGui::GetIO());
+    if (font == nullptr) {
+      std::fprintf(stderr, "dump-layout: embedded font failed to load\n");
+      ImGui::DestroyContext();
+      return 1;
+    }
+    const cryo::app::TextMeasurer measure = [font](const std::string& text, double sizePx) {
+      const ImVec2 s = font->CalcTextSizeA(static_cast<float>(sizePx), FLT_MAX, 0.0f,
+                                           text.c_str(), text.c_str() + text.size());
+      return cryo::app::Vec2{static_cast<double>(s.x), static_cast<double>(s.y)};
+    };
+    const cryo::app::GraphLayout layout = cryo::app::layoutGraph(app.nodes, measure);
+    const cryo::app::ViewTransform fit = cryo::app::fitViewTransform(
+        cryo::app::graphBounds(layout), cryo::app::Vec2{1280, 720});
+
+    nlohmann::ordered_json doc;
+    doc["viewport"] = {{"w", 1280}, {"h", 720}};
+    doc["fitView"] = {{"x", fit.x}, {"y", fit.y}, {"zoom", fit.zoom}};
+    doc["nodes"] = nlohmann::ordered_json::array();
+    for (const cryo::app::NodeLayout& n : layout.nodes) {
+      nlohmann::ordered_json jn;
+      jn["id"] = n.id;
+      jn["kind"] = cryo::app::toString(n.kind);
+      jn["rect"] = {{"x", n.rect.x}, {"y", n.rect.y}, {"w", n.rect.w}, {"h", n.rect.h}};
+      jn["pins"] = nlohmann::ordered_json::array();
+      for (const cryo::app::PinLayout& p : n.pins) {
+        jn["pins"].push_back({{"id", p.id},
+                              {"out", p.isOutput},
+                              {"side", p.side == cryo::app::Side::Left ? "left" : "right"},
+                              {"x", p.pos.x},
+                              {"y", p.pos.y}});
+      }
+      doc["nodes"].push_back(std::move(jn));
+    }
+    doc["edges"] = nlohmann::ordered_json::array();
+    for (const cryo::app::PartEdge& e : app.edges) {
+      nlohmann::ordered_json je;
+      je["id"] = e.id;
+      je["points"] = nlohmann::ordered_json::array();
+      if (const std::optional<cryo::app::EdgeEndpoints> ep = cryo::app::edgeEndpoints(layout, e)) {
+        for (const cryo::app::Vec2& p : cryo::app::smoothStepPoints(ep->source, ep->sourceSide,
+                                                                    ep->target, ep->targetSide)) {
+          je["points"].push_back({p.x, p.y});
+        }
+      }
+      doc["edges"].push_back(std::move(je));
+    }
+    ImGui::DestroyContext();
+
+    const std::string dumped = doc.dump(2) + "\n";
+    {
+      std::ofstream out(opts.dumpGraphLayout, std::ios::binary);
+      out << dumped;
+      if (!out) {
+        std::fprintf(stderr, "dump-layout: write failed: %s\n", opts.dumpGraphLayout.c_str());
+        return 1;
+      }
+    }
+    std::printf("dump-layout: wrote %s (%zu nodes, %zu edges)\n", opts.dumpGraphLayout.c_str(),
+                layout.nodes.size(), app.edges.size());
+
+    if (!opts.checkLayout.empty()) {
+      std::ifstream gf(opts.checkLayout, std::ios::binary);
+      std::stringstream gs;
+      gs << gf.rdbuf();
+      if (!gf) {
+        std::fprintf(stderr, "dump-layout: golden unreadable: %s\n", opts.checkLayout.c_str());
+        return 1;
+      }
+      const bool match = gs.str() == dumped;
+      std::printf("dump-layout: golden gate (%s) = %s\n", opts.checkLayout.c_str(),
+                  match ? "MATCH" : "MISMATCH");
+      return match ? 0 : 1;
+    }
+    return 0;
+  }
+
+  // ---- N8 headless workshop modes (no window unless --ws-image needs the surfaceless GPU ----
+  // path internally): load demo/design → settle (--auto-route semantics are implied by the
+  // dump contract) → dump/check/image/e2e. Dispatch + exit codes owned by workshop_cli.
+  if (opts.ws.anyHeadless()) {
+    cryo::app::AppState app;
+    std::string loadErr;
+    if (!loadCycleAppState(app, opts.loadDemo, opts.openPath, loadErr)) {
+      std::fprintf(stderr, "workshop: %s\n", loadErr.c_str());
+      return 1;
+    }
+    return cryostudio::workshop::runWorkshopCli(app, opts.ws);
+  }
+
+  // ---- headless cycle solve (N5.1, no window): load demo/design → compile → solve sync AND ----
+  // async → async==sync byte gate → optional --dump-results-json → optional --check-golden.
+  if (opts.runCycle) {
+    // 1) Load the graph into an AppState (demo id or --open design), then compile it to a spec.
+    cryo::app::AppState app;
+    std::string loadErr;
+    if (!loadCycleAppState(app, opts.loadDemo, opts.openPath, loadErr)) {
+      std::fprintf(stderr, "run-cycle: %s\n", loadErr.c_str());
+      return 1;
+    }
+    // N8 workshop_route_cycle gate: --auto-route settles the workshop routes and writes the
+    // derived edge.line specs BEFORE compile, so the solved cycle carries router-authored
+    // line drops (native --auto-route --run-cycle vs web expected under CYCLE_NATIVE_GATES).
+    if (opts.ws.autoRoute) {
+      const int rc = cryostudio::workshop::autoRouteAll(app);
+      if (rc != 0) return rc;
+    }
+    // --check-route-spec: gate the router-authored LoopLines against the golden case's
+    // embedded web spec under the [F]-pinned tolerances (workshop_cli.hpp) — the spec-side
+    // half of the workshop_route_cycle gate (--check-golden gates the solved result).
+    if (!opts.ws.checkRouteSpec.empty()) {
+      const int rc = cryostudio::workshop::checkRouteSpec(app, opts.ws.checkRouteSpec);
+      if (rc != 0) return rc;
+    }
+    std::optional<cryo::SystemSpec> spec = app.beginRunCycle();
+    if (!spec.has_value()) {
+      std::fprintf(stderr, "run-cycle: compile failed (%zu error(s)):\n", app.compileErrors.size());
+      for (const std::string& e : app.compileErrors) std::fprintf(stderr, "  - %s\n", e.c_str());
+      return 1;
+    }
+
+    // Compile-parity clause: the COMPILED spec (beginRunCycle output) must equal the case file's
+    // embedded `input` spec, field-for-field. Serialize via the json_adapters and compare with
+    // nlohmann's order-independent json::operator== (object keys compared by name, not position).
+    // Runs in ALL builds (no CoolProp needed — it never solves). Fixture read directly (plain path).
+    if (!opts.checkSpec.empty()) {
+      nlohmann::json caseDoc;
+      try {
+        std::ifstream cf(opts.checkSpec, std::ios::binary);
+        if (!cf) { std::fprintf(stderr, "run-cycle: cannot open --check-spec '%s'\n", opts.checkSpec.c_str()); return 1; }
+        cf >> caseDoc;
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "run-cycle: --check-spec parse error: %s\n", e.what());
+        return 1;
+      }
+      const nlohmann::json compiled = *spec;       // ADL to_json(SystemSpec)
+      const nlohmann::json embedded = caseDoc.at("input");
+      const bool specMatch = (compiled == embedded);
+      std::printf("run-cycle: compile-parity (%s) = %s\n", opts.checkSpec.c_str(),
+                  specMatch ? "PASS" : "FAIL");
+      if (!specMatch) {
+        // nlohmann diff pinpoints the field(s) that differ (RFC 6902 patch ops).
+        std::fprintf(stderr, "run-cycle: compiled spec != case.input:\n%s\n",
+                     nlohmann::json::diff(embedded, compiled).dump(2).c_str());
+        return 1;
+      }
+    }
+#ifndef CRYO_HAVE_COOLPROP
+    std::fprintf(stderr,
+                 "run-cycle: this shell was built without CoolProp — the cycle solve is "
+                 "unavailable. Rebuild with CRYO_BUILD_COOLPROP=ON.\n");
+    return 1;
+#else
+    // Refrigerants whose saturation domes the async path fetches (mirrors web runCycle: one per
+    // loop, deduped by the worker's cache) — proves the dome-fetch path end-to-end.
+    std::vector<std::string> domesWanted;
+    for (const cryo::LoopSpec& lp : spec->loops) domesWanted.push_back(lp.refrigerant);
+
+    // 2) Synchronous reference solve on the MAIN thread (its own fresh backend — mirrors the
+    //    per-backend determinism contract: worker owns props; this reference owns its own).
+    std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+    const cryo::SystemResult sync = cryo::cycle::solveSystem(*spec, *props);
+
+    // 3) Async solve through the SolverThread submitCycle path.
+    cryostudio::SolverThread solver;
+    solver.submitCycle(*spec, domesWanted, "run-cycle");
+    std::optional<cryostudio::SolverThread::CycleDone> done;
+    for (int i = 0; i < 20000 && !done; ++i) {  // up to ~100 s; a cycle solve is sub-second
+      done = solver.takeCycleResult();
+      if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (!done || !done->result) {
+      std::fprintf(stderr, "run-cycle: async produced no result\n");
+      return 1;
+    }
+    const cryo::SystemResult& async = *done->result;
+
+    // 4) async == sync byte gate on the canonical JSON (the determinism-critical clause).
+    const std::string syncJson = canonicalSystemJson(sync).dump();
+    const std::string asyncJson = canonicalSystemJson(async).dump();
+    const bool bytesMatch = (syncJson == asyncJson);
+    std::printf(
+        "run-cycle: sync.ok=%d async.ok=%d netCapacity=%.6g systemCOP=%.6g iters=%d domes=%zu; "
+        "async==sync=%d\n",
+        sync.ok ? 1 : 0, async.ok ? 1 : 0, async.netCapacity, async.systemCOP, async.iterations,
+        done->domes.size(), bytesMatch ? 1 : 0);
+    if (!async.ok && async.error) std::fprintf(stderr, "run-cycle: solve error: %s\n", async.error->c_str());
+    if (!bytesMatch) {
+      std::fprintf(stderr, "run-cycle: FAIL — async result is NOT byte-identical to sync\n");
+      return 1;
+    }
+    if (!async.ok) { std::fprintf(stderr, "run-cycle: FAIL — solve not ok\n"); return 1; }
+
+    // 5) Optional: dump the canonicalized async SystemResult.
+    if (!opts.dumpResultsJson.empty()) {
+      std::ofstream out(opts.dumpResultsJson, std::ios::binary);
+      if (!out) {
+        std::fprintf(stderr, "run-cycle: cannot open --dump-results-json path '%s'\n",
+                     opts.dumpResultsJson.c_str());
+        return 1;
+      }
+      out << asyncJson << '\n';
+      if (!out) { std::fprintf(stderr, "run-cycle: write failed\n"); return 1; }
+      std::printf("run-cycle: wrote %s\n", opts.dumpResultsJson.c_str());
+    }
+
+    // 6) Optional: gate the async result against a wasm-cpu expected fixture (the demo ctests).
+    if (!opts.checkGolden.empty()) {
+#ifdef CRYO_HAVE_TEST_SUPPORT
+      nlohmann::json expectedDoc;
+      try {
+        expectedDoc = cryo::testing::loadJsonFile(opts.checkGolden);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "run-cycle: cannot load --check-golden fixture: %s\n", e.what());
+        return 1;
+      }
+      const nlohmann::json gotJson = canonicalSystemJson(async);
+      const bool gated = gateCycleGolden(gotJson, expectedDoc.at("result"));
+      std::printf("run-cycle: golden gate (%s) = %s\n", opts.checkGolden.c_str(),
+                  gated ? "PASS" : "FAIL");
+      if (!gated) return 1;
+#else
+      std::fprintf(stderr,
+                   "run-cycle: --check-golden requires a CRYO_BUILD_TESTS build (cryo_test_support "
+                   "not linked)\n");
+      return 1;
+#endif
+    }
+    return 0;
+#endif  // CRYO_HAVE_COOLPROP
   }
 
   // ---- print the embedded third-party manifest (credits) and exit ---------------------------
@@ -876,6 +2064,12 @@ int main(int argc, char** argv) {
   std::printf("imgui.ini: %s\n", iniPath.c_str());
   ImGui::StyleColorsDark();
 
+  // ---- UI font: embedded DejaVu Sans 2.37 (third_party/dejavu-fonts) ------------------------
+  if (addEmbeddedUiFont(io) == nullptr) {
+    std::fprintf(stderr, "warning: embedded font failed to load; falling back to ProggyClean\n");
+    io.Fonts->AddFontDefault();
+  }
+
   // ---- backends: GLFW-for-Vulkan + Vulkan-via-volk -----------------------------------------
   if (!ImGui_ImplGlfw_InitForVulkan(gpu->glfwWindow(), /*install_callbacks=*/true)) {
     std::fprintf(stderr, "fatal: ImGui_ImplGlfw_InitForVulkan failed\n");
@@ -906,8 +2100,8 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // ---- app state + an initial sample solve (so the window opens showing the field) ---------
-  AppState app;
+  // ---- app state (N7: opens with the store defaults — NO startup solve, NO mesh; web parity) ---
+  ShellState app;
   app.camAz = opts.camAz;
   app.camEl = opts.camEl;
 #ifdef _WIN32
@@ -915,26 +2109,104 @@ int main(int argc, char** argv) {
 #endif
   app.fieldTex = std::make_unique<cryostudio::FieldTexture>(
       gpu->physicalDevice(), gpu->device(), gpu->queueFamily(), gpu->queue());
-  // Startup case: an opened design (--open) if given + loadable, else the built-in sample.
-  if (!opts.openPath.empty()) {
-    std::string err;
-    std::optional<cryo::PlateSimInput> loaded =
-        inputFromDesign(opts.openPath, opts.meshPath, app.table, err);
-    if (loaded) {
-      app.input = std::move(*loaded);
-      app.srcLabel = app.table ? "Design solve OK (E1)" : "Design solve OK (E0)";
-      std::printf("opened design %s (%s)\n", opts.openPath.c_str(), app.table ? "E1" : "E0");
-    } else {
-      app.input = sampleInput();
-      app.table.reset();
-      app.srcLabel = "Design open failed (see console) — sample solve OK";
-      std::fprintf(stderr, "open %s: %s\n", opts.openPath.c_str(), err.c_str());
+  // N8 (U1b): the workshop offscreen renderer shares fieldTex's lifecycle — created after the
+  // ImGui Vulkan backend init, reset beside fieldTex before backend shutdown. Creation failure
+  // is LOUD but never fatal: the view draws its placeholder note while renderer == nullptr.
+  {
+    std::string wsRendererErr;
+    app.workshopUi.renderer = cryostudio::WorkshopRenderer::create(*gpu, wsRendererErr);
+    if (app.workshopUi.renderer == nullptr) {
+      std::printf("workshop renderer unavailable: %s\n", wsRendererErr.c_str());
     }
-  } else {
-    app.input = sampleInput();
   }
-  runSolve(app, app.input, app.table, app.srcLabel.c_str());
-  std::printf("startup solve: %s\n", app.status.c_str());
+
+  // N7 (plan of record): the interactive startup sample solve is retired — the app opens with the
+  // store defaults (no mesh set, view = Builder, web parity); the plate-lab tab shows its no-mesh
+  // hints when visited. Review staging flags below may override the landing view.
+
+  // Boot the engine ONCE (web App.tsx: initEngine on mount). The solver worker fetches the curated
+  // fluid list (props->fluids()); the main-loop poll drains takeFluids() to Ready/Error. Until it
+  // returns, chrome.engineStatus stays Booting (see the per-frame engineStatus computation below).
+  app.solver.submitBoot();
+
+  // --plate-demo <design.json> (N7 [F] visual-review staging, mirror --demo-run): load the design
+  // into the store, supply the procedural sample geometry when the design names the sentinel, open
+  // the Plate Lab, and fire the REAL runPlate action once the engine boots (plateDemoPending below).
+  bool plateDemoPending = false;
+  if (!opts.plateDemo.empty()) {
+    std::ifstream pf(opts.plateDemo, std::ios::binary);
+    if (!pf) { std::fprintf(stderr, "plate-demo: cannot open %s\n", opts.plateDemo.c_str()); return 1; }
+    std::ostringstream ps;
+    ps << pf.rdbuf();
+    cryo::app::AppState::LoadResult plr = app.app.loadDesign(ps.str());
+    if (!plr.ok) { std::fprintf(stderr, "plate-demo: design load: %s\n", plr.error.c_str()); return 1; }
+    if (app.app.plate.expectedMeshName.has_value() &&
+        *app.app.plate.expectedMeshName == cryo::plate::kSampleMeshName) {
+      app.app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                           std::string(cryo::plate::kSampleMeshName));
+    }
+    // --import-stl (E4/P1 review staging): the design's named STL through the REAL import
+    // pipeline, saved transforms applied — the Geometry card shows the body list.
+    if (!opts.importStl.empty()) {
+      std::string ierr;
+      if (!importStlIntoApp(app.app, opts.importStl, ierr)) {
+        std::fprintf(stderr, "plate-demo: import-stl: %s\n", ierr.c_str());
+        return 1;
+      }
+    }
+    app.app.setView(cryo::app::AppView::Platelab);
+    plateDemoPending = true;
+    std::printf("plate-demo: staged '%s'; Run fires when the engine is ready\n",
+                opts.plateDemo.c_str());
+  }
+  // --view3d <layers>: review staging — the viewport opens in 3D with the z-cutoff pre-set (the
+  // on-arrival reupload renders through it once the staged solve lands).
+  if (opts.view3d != 0) {
+    app.view3d = true;
+    app.cutoff3d = opts.view3d < 0 ? -1 : opts.view3d;
+  }
+
+  // --demo-run <id> (N5.3 self-proof): stage the demo graph now and open the Results view; the
+  // main loop fires the REAL chrome onRun action once the engine boots (see demoRunPending below).
+  // Exercises the exact interactive path (beginRunCycle → submitCycle → finishRunCycle) so a
+  // PrintWindow review can capture a solved Results view without desktop input.
+  bool demoRunPending = !opts.demoRun.empty();
+  if (demoRunPending) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(opts.demoRun);
+    if (demo == nullptr) {
+      std::fprintf(stderr, "demo-run: unknown demo id '%s'\n", opts.demoRun.c_str());
+      return 1;
+    }
+    app.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value)
+    app.app.setView(cryo::app::AppView::Results);
+    std::printf("demo-run: staged '%s'; Run fires when the engine is ready\n", opts.demoRun.c_str());
+  }
+
+  // Windowed --load-demo <id> (N6 self-proof): stage the demo graph on the BUILDER view without
+  // running it — the visual-review path for the node canvas (PrintWindow captures the graph,
+  // palette, inspector without desktop input). Headless flag combos consumed --load-demo above.
+  if (!opts.loadDemo.empty() && opts.demoRun.empty()) {
+    const cryo::app::DemoDesign* demo = cryo::app::findDemo(opts.loadDemo);
+    if (demo == nullptr) {
+      std::fprintf(stderr, "load-demo: unknown demo id '%s'\n", opts.loadDemo.c_str());
+      return 1;
+    }
+    app.app.setGraph(demo->nodes, demo->edges);
+    app.app.setView(cryo::app::AppView::Builder);  // web loadDemo(): setGraph + view -> Builder
+    std::printf("load-demo: staged '%s' on the Builder view\n", opts.loadDemo.c_str());
+    if (!opts.selectNode.empty()) {
+      app.app.setSelectedNode(opts.selectNode);  // review affordance (Options::selectNode)
+      std::printf("load-demo: selected '%s'\n", opts.selectNode.c_str());
+    }
+  }
+
+  // --ws-demo (N8 [F] visual-review staging, mirror --demo-run): land on the Workshop view so a
+  // PrintWindow review captures the bench (parts/tints/tube gradients/gizmo/HUD/Inspector)
+  // without desktop input. Composes with --load-demo/--open staging above and --frames.
+  if (opts.ws.wsDemo) {
+    app.app.setView(cryo::app::AppView::Workshop);
+    std::printf("ws-demo: staged the Workshop view\n");
+  }
 
   // ---- main loop ---------------------------------------------------------------------------
   int rendered = 0;
@@ -965,10 +2237,97 @@ int main(int argc, char** argv) {
       }
     }
 
-    // Drain the solver thread: apply the latest finished solve (the UI thread owns the GPU
-    // upload; the worker only produced a CPU-side result).
-    if (auto done = app.solver.takeResult()) {
-      applyResult(app, *done->result, done->label.c_str());
+    // N7: drain the latest finished plate-auto solve. The worker owns props (it built the sat
+    // table + resolved inlet quality); the UI thread owns the GPU upload. Route the result through
+    // the authoritative store (finishRunPlate — ok=false results included, the web resolve path),
+    // then re-point the viewport at app.plate.result: mid-z slice on arrival, view3d/camera
+    // preserved, field texture re-uploaded from the new result.
+    if (auto done = app.solver.takePlateAutoResult()) {
+      app.app.finishRunPlate(done->result);
+      app.sliceK = done->result ? done->result->grid.nz / 2 : 0;
+      reuploadSliceFromApp(app);
+    }
+    // While a plate solve is in flight, forward the worker's progress to the store (web runPlate's
+    // progress callback: set plate.progress). progress()<0 ⇒ indeterminate (web pct: null).
+    if (app.app.plate.running) {
+      const double pct = app.solver.progress();
+      const std::optional<double> pctOpt =
+          pct >= 0.0 ? std::optional<double>(pct) : std::nullopt;
+      app.app.setPlateProgress(pctOpt, app.solver.note());
+    }
+
+    // N5.2: drain the boot fluids. ok ⇒ store the curated fluid list on the AppState (engineReady)
+    // and mark boot ready; !ok ⇒ record chrome.engineError (its "rebuild with CoolProp" message)
+    // and leave the engine flagged failed. Consumed exactly once (takeFluids clears the flag).
+    if (auto bd = app.solver.takeFluids()) {
+      app.bootReturned = true;
+      app.bootOk = bd->ok;
+      if (bd->ok) {
+        app.app.engineReady(std::move(bd->fluids));  // fluids → AppState::fluids (web initEngine resolve)
+        app.chrome.engineError.clear();
+      } else {
+        app.chrome.engineError = bd->error;
+        app.app.engineFailed(bd->error);
+      }
+    }
+
+    // --demo-run: fire the staged Run exactly once, through the same ChromeActions path the
+    // TopBar button uses, as soon as the boot resolves. A failed boot cancels it (the button
+    // would be disabled then too — same engineStatus==Ready gating).
+    if (demoRunPending && app.bootReturned) {
+      demoRunPending = false;
+      if (app.bootOk) {
+        makeChromeActions(app).onRun();
+        std::printf("demo-run: Run fired\n");
+      } else {
+        std::fprintf(stderr, "demo-run: engine boot failed — Run not fired\n");
+      }
+    }
+
+    // --plate-demo: fire the staged plate Run exactly once, through the SAME PlateLabActions path
+    // the panel's Run button uses (beginRunPlate → submitPlateAuto), as soon as the boot resolves.
+    if (plateDemoPending && app.bootReturned) {
+      plateDemoPending = false;
+      if (app.bootOk) {
+        makePlateLabActions(app).runPlate();
+        std::printf("plate-demo: Run fired\n");
+      } else {
+        std::fprintf(stderr, "plate-demo: engine boot failed — Run not fired\n");
+      }
+    }
+
+    // N5.2: drain a finished cycle solve. Route per app_state.hpp's async split, mirroring the web
+    // runCycle resolve-vs-reject: the worker ALWAYS publishes a CycleDone (it never throws to the
+    // UI), so a solveSystem-produced result (ok=true — a clean solve; view→Results) goes through
+    // finishRunCycle with domesWanted merged and stay=false. A null/absent result body — the only
+    // transport failure the UI thread can observe — is the reject analogue → failRunCycle. (An
+    // engine-unavailable ok=false result cannot arise here in the shipping CoolProp build: Run is
+    // gated on engineStatus==Ready, which requires a successful boot; a NO_CONVERGENCE ok=false
+    // result is a web *resolve* and is carried through finishRunCycle so the Results view shows it.)
+    if (auto cyc = app.solver.takeCycleResult()) {
+      if (cyc->result) {
+        // N8 (U1b deviation adjudicated): a run finishing while the WORKSHOP view is active
+        // stays there — the web HUD's runCycle({stay: true}). The web TopBar run navigates
+        // to Results even from the workshop; native folds both into the view-based rule
+        // (accepted micro-deviation, recorded — the HUD is the workshop's primary Run).
+        const bool stay = app.app.view == cryo::app::AppView::Workshop;
+        app.app.finishRunCycle(cyc->result, std::move(cyc->domes), stay);
+      } else {
+        app.app.failRunCycle("cycle solve produced no result");
+      }
+    }
+
+    // N5.2: compute the DISPLAYED chrome engine status each frame (mirrors web workerStatus
+    // precedence): Error (boot failed) > Booting (boot not yet returned) > Busy (a solve is in
+    // flight: the solver worker is busy OR a cycle run is pending in the store) > Ready.
+    if (app.bootReturned && !app.bootOk) {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Error;
+    } else if (!app.bootReturned) {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Booting;
+    } else if (app.solver.busy() || app.app.cycleRunning) {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Busy;
+    } else {
+      app.chrome.engineStatus = cryostudio::ui::EngineStatus::Ready;
     }
 
     ImGui_ImplVulkan_NewFrame();
@@ -995,6 +2354,7 @@ int main(int argc, char** argv) {
   // ---- clean shutdown (reverse order; device-idle first) -----------------------------------
   vkDeviceWaitIdle(gpu->device());
   app.fieldTex.reset();  // RemoveTexture (ImGui backend still alive) + destroy image (device alive)
+  app.workshopUi.renderer.reset();  // N8 (U1b): same teardown ordering (backend + device alive)
   ImGui_ImplVulkan_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();

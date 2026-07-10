@@ -7,15 +7,22 @@
  * verdict. It is the M10.2 gate — the compare-mode arithmetic that decides
  * whether the engine agrees with the sample plate on the test stand.
  *
+ * The `level` kind (E4/P3.2) is the exception to "predicted comes from a
+ * file": a flooded-case liquid level has no standalone predicted CSV, it
+ * comes from solving the case (caseRunner). This module still parses the
+ * measured side and reduces the join purely — the CLI is the one that runs
+ * the engine and hands the solved values to {@link computeLevelAgreement}.
+ *
  * All SI. Column names carry explicit unit suffixes (`mdot_kg_per_s`, `dP_Pa`,
  * `T_in_K`, …); an unknown column is a hard parse error so a mislabelled or
  * non-SI file can never be silently interpreted.
  *
- * Three CSV schemas, each a `#`-prefixed `key: value` metadata header block
+ * Four CSV schemas, each a `#`-prefixed `key: value` metadata header block
  * followed by one header row and comma-separated data rows (CRLF tolerated):
  *   - `cryobench-bench-dpflow-v1`   single-phase ΔP vs ṁ sweep
  *   - `cryobench-bench-rjc-v1`      case-to-coolant thermal resistance vs load
  *   - `cryobench-bench-predicted-v1` model output, joined on `test_id`
+ *   - `cryobench-bench-level-v1`    flooded-case liquid level vs commanded charge
  *
  * Determinism: no Date.now / Math.random — every reduction runs in
  * array-index order so the report is a pure function of the file bytes.
@@ -104,6 +111,39 @@ export interface PredictedData {
   rows: PredictedRow[];
 }
 
+/** Metadata header of a `cryobench-bench-level-v1` file. */
+export interface LevelMeta {
+  schema: string;
+  rig_id: string;
+  /** Level-sensor measurement uncertainty, as a level-fraction (0..1 units), not relative. */
+  level_uncertainty_abs: number;
+  /** Optional free text. */
+  notes?: string;
+}
+
+/**
+ * One measured liquid-level point for a flooded case: `caseId` names a
+ * `cryobench-golden-case-v1` fixture (kind 'plate', wettedMode 'floodedPool',
+ * `input.flooded.chargeInverse` populated — the commanded charge + external
+ * inventory ride in the case, not the row) that the harness solves through
+ * `caseRunner.solveCase`; `measuredLevel` is what the rig read at that
+ * commanded charge.
+ */
+export interface LevelRow {
+  testId: string;
+  caseId: string;
+  /** Measured liquid level as a fraction of the solid z-extent, 0..1. */
+  measuredLevel: number;
+  /** Per-row absolute-tolerance override. Absent ⇒ {@link DEFAULT_LEVEL_TOL_ABS}. */
+  tolAbs?: number;
+}
+
+/** Parsed `cryobench-bench-level-v1` file. */
+export interface LevelData {
+  meta: LevelMeta;
+  rows: LevelRow[];
+}
+
 // ---------------------------------------------------------------------------
 // Report shape
 // ---------------------------------------------------------------------------
@@ -142,6 +182,37 @@ export interface AgreementReport {
   passBand: number;
 }
 
+/**
+ * One measured↔predicted level comparison point. Unlike {@link AgreementPoint}
+ * this is an ABSOLUTE comparison (level is a 0..1 fraction — a relative error
+ * blows up near zero), so each point carries its own effective tolerance and
+ * pass/fail rather than feeding a shared relative-error band.
+ */
+export interface LevelPoint {
+  testId: string;
+  caseId: string;
+  measured: number;
+  predicted: number;
+  /** |predicted − measured|. */
+  absErr: number;
+  /** Effective tolerance for this point (row `tol_abs` override, else {@link DEFAULT_LEVEL_TOL_ABS}). */
+  tolAbs: number;
+  pass: boolean;
+}
+
+/**
+ * Result of {@link computeLevelAgreement}. A rig-data hook, not a golden gate:
+ * no adequacy tier, no bias exemption — `pass` iff every point is within its
+ * tolerance, else `fail`.
+ */
+export interface LevelAgreementReport {
+  metric: 'level';
+  points: LevelPoint[];
+  /** Mean absolute error over the points (level-fraction units). */
+  maeAbs: number;
+  verdict: 'pass' | 'fail';
+}
+
 // ---------------------------------------------------------------------------
 // Constants (verdict bands + adequacy thresholds — tiering §4.3)
 // ---------------------------------------------------------------------------
@@ -160,6 +231,13 @@ const MIN_DPFLOW_POINTS = 8;
 
 /** dpFlow adequacy: ṁ range must span at least this factor (max/min). */
 const MIN_DPFLOW_SPAN = 3;
+
+/**
+ * level default pass band: |predicted − measured| ≤ 0.05 (the pinned ±5%
+ * proposal), level-fraction units (ABSOLUTE, not relative — level is a 0..1
+ * fraction). A row's `tol_abs` column overrides this per-point.
+ */
+export const DEFAULT_LEVEL_TOL_ABS = 0.05;
 
 // ---------------------------------------------------------------------------
 // CSV lexing
@@ -309,6 +387,49 @@ function positiveCell(
   return n;
 }
 
+/**
+ * Like {@link cell} but additionally requires the value to lie in [0, 1] — the
+ * physical range of a liquid-level fraction. Used for `measured_level`.
+ */
+function levelFractionCell(
+  row: string[],
+  idx: number,
+  colName: string,
+  rowNum: number,
+  schema: string,
+): number {
+  const n = cell(row, idx, colName, rowNum, schema);
+  if (n < 0 || n > 1) {
+    throw new BenchParseError(
+      `"${colName}" in ${schema} at data row ${rowNum} must be in [0, 1]: ${n}`,
+    );
+  }
+  return n;
+}
+
+/**
+ * Parse an OPTIONAL positive-numeric cell: an empty cell is a valid "use the
+ * default" signal and returns `undefined`; a present cell must be a finite,
+ * strictly positive number. Used for the per-row `tol_abs` override.
+ */
+function optionalPositiveCell(
+  row: string[],
+  idx: number,
+  colName: string,
+  rowNum: number,
+  schema: string,
+): number | undefined {
+  const raw = row[idx];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new BenchParseError(
+      `"${colName}" in ${schema} at data row ${rowNum} must be > 0 (or empty for the default): ${raw}`,
+    );
+  }
+  return n;
+}
+
 /** Parse the shared measurement metadata block (dpFlow + rjc). */
 function parseBenchMeta(meta: Map<string, string>, schema: string): BenchMeta {
   const out: BenchMeta = {
@@ -356,6 +477,9 @@ const RJC_COLUMNS = [
 const PREDICTED_SCHEMA = 'cryobench-bench-predicted-v1';
 const PREDICTED_DPFLOW_COLUMNS = ['test_id', 'predicted_dP_Pa'];
 const PREDICTED_RJC_COLUMNS = ['test_id', 'predicted_Rjc_K_per_W'];
+
+const LEVEL_SCHEMA = 'cryobench-bench-level-v1';
+const LEVEL_COLUMNS = ['test_id', 'case_id', 'measured_level', 'tol_abs'];
 
 /** Guard against a `test_id` appearing twice in a data body. */
 function requireUniqueIds(ids: string[], schema: string): void {
@@ -439,6 +563,48 @@ export function parsePredictedCsv(text: string): PredictedData {
     PREDICTED_SCHEMA,
   );
   return { meta: { schema: PREDICTED_SCHEMA, source }, metric, rows };
+}
+
+/**
+ * Parse a `cryobench-bench-level-v1` file — one row per measured liquid level
+ * on a flooded case (`case_id` names the `cryobench-golden-case-v1` fixture
+ * the harness solves; the commanded charge rides in that case's
+ * `flooded.chargeInverse`, not in this row). `tol_abs` is an OPTIONAL
+ * per-row absolute-tolerance override — an empty cell defers to
+ * {@link DEFAULT_LEVEL_TOL_ABS}.
+ */
+export function parseLevelCsv(text: string): LevelData {
+  const raw = lexCsv(text);
+  requireSchema(raw.meta, LEVEL_SCHEMA);
+  requireColumns(raw.header, LEVEL_COLUMNS, LEVEL_SCHEMA);
+
+  const meta: LevelMeta = {
+    schema: LEVEL_SCHEMA,
+    rig_id: metaString(raw.meta, 'rig_id', LEVEL_SCHEMA),
+    level_uncertainty_abs: metaNumber(raw.meta, 'level_uncertainty_abs', LEVEL_SCHEMA),
+  };
+  const notes = raw.meta.get('notes');
+  if (notes !== undefined) meta.notes = notes;
+
+  const rows: LevelRow[] = raw.rows.map((r, k) => {
+    const caseId = r[1];
+    if (caseId === undefined || caseId.trim() === '') {
+      throw new BenchParseError(`Empty case_id in ${LEVEL_SCHEMA} at data row ${k + 1}`);
+    }
+    const row: LevelRow = {
+      testId: r[0],
+      caseId,
+      measuredLevel: levelFractionCell(r, 2, 'measured_level', k + 1, LEVEL_SCHEMA),
+    };
+    const tolAbs = optionalPositiveCell(r, 3, 'tol_abs', k + 1, LEVEL_SCHEMA);
+    if (tolAbs !== undefined) row.tolAbs = tolAbs;
+    return row;
+  });
+  requireUniqueIds(
+    rows.map((r) => r.testId),
+    LEVEL_SCHEMA,
+  );
+  return { meta, rows };
 }
 
 // ---------------------------------------------------------------------------
@@ -651,4 +817,55 @@ export function computeAgreement(
   if (shapeExponent !== undefined) report.shapeExponent = shapeExponent;
   if (adequacyReason !== undefined) report.adequacyReason = adequacyReason;
   return report;
+}
+
+/**
+ * Join measured level rows to engine-solved predicted levels and gate each
+ * point on an ABSOLUTE tolerance band. This module stays engine-free (module
+ * docstring): the caller (the CLI, which has caseRunner + PropsAPI) solves
+ * each row's `caseId` and passes the results in, keyed by `testId`.
+ *
+ * Throws {@link BenchParseError} if a row's `testId` has no entry in
+ * `predictedByTestId` (a caller bug — every measured row must be solved).
+ *
+ * A rig-data hook, not a golden gate (design: E4/P3.2): no adequacy tier, no
+ * bias exemption. Each point passes or fails on its own
+ * `|predicted − measured| ≤ tolerance` (row `tol_abs` override, else
+ * {@link DEFAULT_LEVEL_TOL_ABS}); the report verdict is `pass` iff every
+ * point passes.
+ */
+export function computeLevelAgreement(
+  data: LevelData,
+  predictedByTestId: ReadonlyMap<string, number>,
+): LevelAgreementReport {
+  const missing: string[] = [];
+  for (const r of data.rows) {
+    if (!predictedByTestId.has(r.testId)) missing.push(r.testId);
+  }
+  if (missing.length > 0) {
+    throw new BenchParseError(`Join mismatch — predicted missing test_id(s): ${missing.join(', ')}`);
+  }
+
+  const points: LevelPoint[] = data.rows.map((r) => {
+    const predicted = predictedByTestId.get(r.testId)!;
+    const tolAbs = r.tolAbs ?? DEFAULT_LEVEL_TOL_ABS;
+    const absErr = Math.abs(predicted - r.measuredLevel);
+    return {
+      testId: r.testId,
+      caseId: r.caseId,
+      measured: r.measuredLevel,
+      predicted,
+      absErr,
+      tolAbs,
+      pass: absErr <= tolAbs,
+    };
+  });
+
+  let sum = 0;
+  for (const p of points) sum += p.absErr;
+  const maeAbs = points.length > 0 ? sum / points.length : 0;
+
+  const verdict: 'pass' | 'fail' = points.every((p) => p.pass) ? 'pass' : 'fail';
+
+  return { metric: 'level', points, maeAbs, verdict };
 }

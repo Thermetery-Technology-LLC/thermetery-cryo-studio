@@ -25,3 +25,6 @@ dist-ssr
 
 # Agent worktrees (session tooling, never part of the tree)
 .claude/
+
+# Disposable review-screenshot dirs (e.g. .n7-review, .n8-review) — findings live in docs/, not here
+.n*-review/

@@ -1,0 +1,340 @@
+// loadmap.cpp — load-map editor pure layout + interaction (1:1 port of the non-rendering half
+// of src/ui/platelab/LoadMapEditor.tsx). See loadmap.hpp for the binding contract.
+//
+// Math order is verbatim from the TSX (snapM BEFORE clamp; no re-bracketing of float
+// expressions). User-visible strings (the preset overhang warning) are byte-verbatim, formatted
+// through fmtMm(v, 0) exactly as tsx:164.
+#include "cryo/app/loadmap.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <set>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "cryo/app/graph_types.hpp"
+#include "cryo/app/plate_geometry.hpp"  // snapM, clamp, totalPower, centerPresetSources, kSnapM
+#include "cryo/app/units.hpp"           // fromMm, fmtMm
+#include "cryo/plate/presets.hpp"       // loadPresets, LoadPreset
+
+namespace cryo::app {
+
+// --------------------------------------------------------------------------------------------
+// Layout (tsx:185-191 viewBox = (-3, -3, Wmm+6, Dmm+6), preserveAspectRatio "xMidYMid meet")
+// --------------------------------------------------------------------------------------------
+LoadMapLayout layoutLoadMap(double availWpx, double availHpx, double Wmm, double Dmm) {
+  const double vbW = Wmm + 6;
+  const double vbH = Dmm + 6;
+  const double s = std::min(availWpx / vbW, availHpx / vbH);  // "meet": uniform min scale
+  LoadMapLayout out;
+  out.pxPerMm = s;
+  // xMidYMid: leftover space split evenly; originX/originY = device px of viewBox min (mm −3).
+  out.originX = (availWpx - vbW * s) / 2.0;
+  out.originY = (availHpx - vbH * s) / 2.0;
+  return out;
+}
+
+// tsx:44-48 — plate footprint from mesh bbox extents, 0.06×0.06 m default when no mesh.
+PlateFootprint plateFootprint(
+    const std::optional<std::array<std::array<double, 3>, 2>>& meshBounds) {
+  if (!meshBounds.has_value()) return PlateFootprint{0.06, 0.06};
+  const std::array<std::array<double, 3>, 2>& b = *meshBounds;
+  return PlateFootprint{b[1][0] - b[0][0], b[1][1] - b[0][1]};
+}
+
+// --------------------------------------------------------------------------------------------
+// Selection edits (tsx toggleSelected:100-107, removeSource reindex:314-321)
+// --------------------------------------------------------------------------------------------
+void toggleSelected(std::set<int>& selected, int idx) {
+  if (selected.count(idx) > 0)
+    selected.erase(idx);
+  else
+    selected.insert(idx);
+}
+
+std::set<int> reindexAfterRemove(const std::set<int>& selected, int idx) {
+  std::set<int> next;
+  for (const int i : selected) {
+    if (i == idx) continue;  // drop the removed row
+    next.insert(i > idx ? i - 1 : i);
+  }
+  return next;
+}
+
+// --------------------------------------------------------------------------------------------
+// startDrag (tsx:109-170) — resize / ctrl-toggle / group-move / single-move dispatch.
+// --------------------------------------------------------------------------------------------
+void beginDrag(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, int idx,
+               DragMode mode, bool ctrl, double pointerXmm, double pointerYmm) {
+  const cryo::HeatSourceRect grabbed = sources[static_cast<std::size_t>(idx)];
+
+  // Resize grips affect only their own rect and never touch the selection (tsx:118-131).
+  if (mode == DragMode::Resize) {
+    LoadMapDrag d;
+    d.idx = idx;
+    d.mode = mode;
+    d.startX = pointerXmm;
+    d.startY = pointerYmm;
+    d.orig = grabbed;
+    d.members = {DragMember{idx, grabbed}};
+    d.moved = false;
+    d.collapseTo = std::nullopt;
+    st.drag = std::move(d);
+    return;
+  }
+
+  // Ctrl/meta-click toggles membership; a selection edit, not a drag (tsx:133-137).
+  if (ctrl) {
+    toggleSelected(st.selected, idx);
+    return;
+  }
+
+  const bool inGroup = st.selected.count(idx) > 0 && st.selected.size() > 1;
+  if (inGroup) {
+    // Group move: translate every selected rect; a no-move click collapses to single-select.
+    LoadMapDrag d;
+    d.idx = idx;
+    d.mode = mode;
+    d.startX = pointerXmm;
+    d.startY = pointerYmm;
+    d.orig = grabbed;
+    for (const int i : st.selected) {  // tsx: [...selected].filter(i => i < sources.length)
+      if (static_cast<std::size_t>(i) < sources.size())
+        d.members.push_back(DragMember{i, sources[static_cast<std::size_t>(i)]});
+    }
+    d.moved = false;
+    d.collapseTo = idx;
+    st.drag = std::move(d);
+  } else {
+    // Plain click / single move: select just this rect and move it alone (tsx:156-169).
+    st.selected = {idx};
+    LoadMapDrag d;
+    d.idx = idx;
+    d.mode = mode;
+    d.startX = pointerXmm;
+    d.startY = pointerYmm;
+    d.orig = grabbed;
+    d.members = {DragMember{idx, grabbed}};
+    d.moved = false;
+    d.collapseTo = std::nullopt;
+    st.drag = std::move(d);
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// moveDrag (tsx:172-206) — dead-drag guard, moved flip, resize / rigid group translation.
+// --------------------------------------------------------------------------------------------
+std::optional<std::vector<cryo::HeatSourceRect>> dragSources(
+    LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, double pointerXmm,
+    double pointerYmm, double plateW, double plateD) {
+  if (!st.drag.has_value()) return std::nullopt;
+  LoadMapDrag& d = *st.drag;
+  // Dead-drag guard (tsx:174 `d.idx >= sources.length`).
+  if (d.idx < 0 || static_cast<std::size_t>(d.idx) >= sources.size()) return std::nullopt;
+
+  const double dxMm = pointerXmm - d.startX;
+  const double dyMm = pointerYmm - d.startY;
+  if (!d.moved && std::hypot(dxMm, dyMm) >= kClickEpsMm) d.moved = true;
+  const double dxM = fromMm(dxMm);
+  const double dyM = -fromMm(dyMm);  // svg y down, plate y up
+
+  std::vector<cryo::HeatSourceRect> next = sources;
+  if (d.mode == DragMode::Resize) {
+    const cryo::HeatSourceRect& o = d.orig;
+    cryo::HeatSourceRect r = o;  // power/label ride along from orig
+    r.w = clamp(snapM(o.w + dxM), kSnapM, std::max(kSnapM, plateW - o.x));
+    r.d = clamp(snapM(o.d + dyM), kSnapM, std::max(kSnapM, plateD - o.y));
+    next[static_cast<std::size_t>(d.idx)] = r;
+  } else {
+    // Rigid group translation: snap anchored to the grabbed rect, clamped to the group.
+    std::vector<cryo::HeatSourceRect> memberOrigs;
+    memberOrigs.reserve(d.members.size());
+    for (const DragMember& m : d.members) memberOrigs.push_back(m.orig);
+    const GroupDelta gd = groupMoveDelta(d.orig, memberOrigs, dxM, dyM, plateW, plateD);
+    for (const DragMember& m : d.members) {
+      if (m.idx < 0 || static_cast<std::size_t>(m.idx) >= next.size()) continue;
+      cryo::HeatSourceRect r = m.orig;  // power/label ride along from each member's orig
+      r.x = m.orig.x + gd.dx;
+      r.y = m.orig.y + gd.dy;
+      next[static_cast<std::size_t>(m.idx)] = r;
+    }
+  }
+  return next;
+}
+
+// endDrag (tsx:208-214) — clears drag; no-move Move click of a group member collapses.
+void endDrag(LoadMapUiState& st) {
+  if (!st.drag.has_value()) return;
+  const LoadMapDrag d = *st.drag;
+  st.drag.reset();
+  if (d.mode == DragMode::Move && !d.moved && d.collapseTo.has_value())
+    st.selected = {*d.collapseTo};
+}
+
+// --------------------------------------------------------------------------------------------
+// Marquee handlers (tsx startMarquee:217-227, moveMarquee:229-235, endMarquee:237-260).
+// --------------------------------------------------------------------------------------------
+void beginMarquee(LoadMapUiState& st, bool ctrl, double pointerXmm, double pointerYmm) {
+  LoadMapMarquee m;
+  m.startX = pointerXmm;
+  m.startY = pointerYmm;
+  m.curX = pointerXmm;
+  m.curY = pointerYmm;
+  m.additive = ctrl;
+  m.moved = false;
+  st.marquee = m;
+}
+
+void moveMarquee(LoadMapUiState& st, double pointerXmm, double pointerYmm) {
+  if (!st.marquee.has_value()) return;
+  LoadMapMarquee& m = *st.marquee;
+  if (!m.moved && std::hypot(pointerXmm - m.startX, pointerYmm - m.startY) >= kClickEpsMm)
+    m.moved = true;
+  m.curX = pointerXmm;
+  m.curY = pointerYmm;
+}
+
+void endMarquee(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, double Dmm,
+                double pointerXmm, double pointerYmm) {
+  if (!st.marquee.has_value()) return;
+  const LoadMapMarquee m = *st.marquee;
+  st.marquee.reset();
+  if (!m.moved) {
+    // Bare background click clears the selection; a ctrl-held click preserves it (tsx:242-247).
+    if (!m.additive) st.selected.clear();
+    return;
+  }
+  // Intersection runs in svg-mm space; the AABB of start..the final pointer.
+  const RectXYWD band{
+      std::min(m.startX, pointerXmm),
+      std::min(m.startY, pointerYmm),
+      std::abs(pointerXmm - m.startX),
+      std::abs(pointerYmm - m.startY),
+  };
+  const std::vector<int> hits = marqueeHits(band, sources, Dmm);
+  if (m.additive) {
+    for (const int h : hits) st.selected.insert(h);  // union with existing selection
+  } else {
+    st.selected = std::set<int>(hits.begin(), hits.end());
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// commitX/Y/W/D (tsx:285-300) — typed geometry, snapped+clamped exactly like the drag path.
+// --------------------------------------------------------------------------------------------
+std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
+    const std::vector<cryo::HeatSourceRect>& sources, int idx, GeomField f, double valueMm,
+    double plateW, double plateD) {
+  if (idx < 0 || static_cast<std::size_t>(idx) >= sources.size()) return std::nullopt;
+  std::vector<cryo::HeatSourceRect> next = sources;
+  cryo::HeatSourceRect& s = next[static_cast<std::size_t>(idx)];
+  const double v = snapM(fromMm(valueMm));
+  switch (f) {
+    case GeomField::X:
+      s.x = clamp(v, 0, std::max(0.0, plateW - s.w));
+      break;
+    case GeomField::Y:
+      s.y = clamp(v, 0, std::max(0.0, plateD - s.d));
+      break;
+    case GeomField::W:
+      s.w = clamp(v, kSnapM, std::max(kSnapM, plateW - s.x));
+      break;
+    case GeomField::D:
+      s.d = clamp(v, kSnapM, std::max(kSnapM, plateD - s.y));
+      break;
+  }
+  return next;
+}
+
+// --------------------------------------------------------------------------------------------
+// addSource (tsx:116-131) — NO upper clamp on x/y (verbatim).
+// --------------------------------------------------------------------------------------------
+std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRect> sources,
+                                                  double plateW, double plateD) {
+  const double w = std::min(0.01, plateW);
+  const double d = std::min(0.01, plateD);
+  const std::size_t n = sources.size();  // label uses the pre-append count (tsx `sources.length + 1`)
+  cryo::HeatSourceRect r;
+  r.x = std::max(0.0, snapM((plateW - w) / 2));
+  r.y = std::max(0.0, snapM((plateD - d) / 2));
+  r.w = w;
+  r.d = d;
+  r.power = 100;
+  r.label = std::string("src ") + std::to_string(n + 1);
+  sources.push_back(std::move(r));
+  return sources;
+}
+
+// --------------------------------------------------------------------------------------------
+// duplicateSource (tsx:133-143) — +2 mm offset snap-clamped like Move; label only when the
+// original label is present AND non-empty (web `s.label ?` truthiness), else undefined.
+// --------------------------------------------------------------------------------------------
+std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSourceRect> sources,
+                                                       int idx, double plateW, double plateD) {
+  if (idx < 0 || static_cast<std::size_t>(idx) >= sources.size()) return sources;
+  const cryo::HeatSourceRect s = sources[static_cast<std::size_t>(idx)];
+  cryo::HeatSourceRect copy = s;
+  copy.x = clamp(snapM(s.x + 0.002), 0, std::max(0.0, plateW - s.w));
+  copy.y = clamp(snapM(s.y + 0.002), 0, std::max(0.0, plateD - s.d));
+  if (s.label.has_value() && !s.label->empty())
+    copy.label = *s.label + " copy";
+  else
+    copy.label = std::nullopt;
+  sources.push_back(std::move(copy));
+  return sources;
+}
+
+// --------------------------------------------------------------------------------------------
+// applyPreset (tsx:150-168)
+// --------------------------------------------------------------------------------------------
+std::optional<PresetApplication> applyPreset(const std::string& presetId, double presetPower,
+                                             double plateW, double plateD) {
+  const std::vector<cryo::plate::LoadPreset>& presets = cryo::plate::loadPresets();
+  const cryo::plate::LoadPreset* preset = nullptr;
+  for (const cryo::plate::LoadPreset& p : presets) {
+    if (p.id == presetId) {
+      preset = &p;
+      break;
+    }
+  }
+  if (preset == nullptr) return std::nullopt;  // unknown/empty presetId (tsx:152 early return)
+
+  std::vector<cryo::HeatSourceRect> built = preset->build(presetPower);
+  CenteredPreset centered =
+      centerPresetSources(built, preset->footprintW, preset->footprintD, plateW, plateD);
+
+  PresetApplication out;
+  out.sources = std::move(centered.sources);
+  // tsx:161-165 — warn string byte-verbatim, every dimension through fmtMm(v, 0); fits ⇒ clear.
+  if (centered.fits) {
+    out.warn = std::nullopt;
+  } else {
+    out.warn = "Preset footprint " + fmtMm(preset->footprintW, 0) + " × " +
+               fmtMm(preset->footprintD, 0) + " exceeds the plate (" + fmtMm(plateW, 0) + " × " +
+               fmtMm(plateD, 0) + ") — sources overhang the base.";
+  }
+  return out;
+}
+
+// --------------------------------------------------------------------------------------------
+// applySources (tsx:57-60) — the STORE half. See loadmap.hpp STORE RULE.
+// --------------------------------------------------------------------------------------------
+void applyLoadSources(AppState& st, std::vector<cryo::HeatSourceRect> next) {
+  const double newTotal = totalPower(next);  // tsx `totalPower(next)` — from the argument
+  st.plate.load.sources = std::move(next);
+  // FIRST coldplate node (node order) with linkedToPlateLab == true: mirror Q. updateNodeData
+  // marks the cycle stale even when Q is unchanged — preserved verbatim (loadmap.hpp STORE RULE).
+  for (PartNode& n : st.nodes) {
+    if (kindOf(n.data) != PartKind::Coldplate) continue;
+    const ColdPlateData& cpd = std::get<ColdPlateData>(n.data);
+    if (!cpd.linkedToPlateLab) continue;
+    ColdPlateData patched = cpd;  // partial patch {Q}: preserve linkedToPlateLab + evapDP
+    patched.Q = newTotal;
+    st.updateNodeData(n.id, PartData{patched});
+    break;
+  }
+}
+
+}  // namespace cryo::app

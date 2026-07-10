@@ -25,6 +25,14 @@ export interface CompressorData extends Record<string, unknown> {
   etaVolSlope: number;
   etaIsentropic: number;
   heatLossFraction: number;
+  /**
+   * Commanded system charge, GRAMS (UI unit; compile converts to kg) — E4/P3 M2. Present
+   * iff > 0; absent = no commanded charge (the flooded level stays M1 user-set). NOT in
+   * defaultPartData — the canonical form of "no charge" is an ABSENT key, so every
+   * pre-P3 fixture (and every non-flooded design) stays byte-identical. sanitizeNode
+   * adopts it explicitly (finite > 0, else dropped).
+   */
+  refrigerantCharge?: number;
 }
 
 export interface CondenserData extends Record<string, unknown> {
@@ -63,6 +71,13 @@ export interface ColdPlateData extends Record<string, unknown> {
    * LoopSpec.evapDP (constant suction term in the solver's pass 2).
    */
   evapDP: number;
+  /**
+   * Flooded evaporator cycle exit (E4/P4): the pool + accumulator pin the suction state to
+   * saturated vapor (x = 1) and the TXV superheat setpoint is bypassed. Canonical-absent:
+   * true is emitted, false/junk never persists (NOT in defaultPartData — the charge-key
+   * pattern; sanitizeNode adopts iff === true) so every pre-P4 fixture stays byte-identical.
+   */
+  flooded?: boolean;
 }
 
 export interface TxvData extends Record<string, unknown> {

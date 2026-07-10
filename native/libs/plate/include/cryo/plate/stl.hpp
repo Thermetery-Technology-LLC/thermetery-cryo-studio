@@ -33,4 +33,36 @@ struct MeshBounds {
 /// Axis-aligned bounding box over all vertices (empty mesh ⇒ zeros, mirroring the TS).
 MeshBounds meshBounds(const cryo::TriangleMesh& mesh);
 
+enum class RotAxis : uint8_t { X, Y, Z };
+
+/// Returns a NEW mesh with every vertex rotated by `turns` × 90° right-handed about `axis`,
+/// through the origin. PINNED: implemented as exact coordinate permutation + negation — no
+/// trig, no matrix multiply — so f32 values pass through bit-identically (the web golden bit-
+/// compares). One +90° turn:
+///   x: (x, y, z) → (x, −z, y)
+///   y: (x, y, z) → (z, y, −x)
+///   z: (x, y, z) → (−y, x, z)
+/// `turns` may be any integer (negative included); normalized ((turns % 4) + 4) % 4. Triangle
+/// order and winding are whatever the permutation yields. Always returns a fresh mesh, even
+/// for 0 turns (matches scaleMesh's fresh-mesh convention).
+cryo::TriangleMesh rotateMesh90(const cryo::TriangleMesh& mesh, RotAxis axis, int turns);
+
+/// Returns a NEW mesh with (dx, dy, dz) meters added per-axis. PINNED: a single f64 add
+/// followed by one f32 store rounding — `static_cast<float>(double(p[i]) + d)` per axis — the
+/// same single rounding as the web Float32Array store.
+cryo::TriangleMesh translateMesh(const cryo::TriangleMesh& mesh, double dx, double dy,
+                                 double dz);
+
+/// Splits a mesh into connected components. PINNED semantics:
+///  - Weld key: the EXACT f32 coordinate triple (the stored bit pattern, no epsilon) — STL
+///    files repeat shared vertices byte-identically so exact welding is sufficient and
+///    intentional. −0.0f is normalized to +0.0f before keying (matches the web string key,
+///    where JS template-literal coercion `${-0}` === "0" welds −0.0 with +0.0).
+///  - Triangles sharing >= 1 welded vertex are connected.
+///  - Component order: ascending by each component's smallest triangle index in the input
+///    mesh; triangle order WITHIN a component is preserved (input order). This makes the
+///    persisted `hiddenBodies` indices deterministic across re-imports.
+///  - Empty mesh ⇒ {}. Single component ⇒ one entry (a fresh mesh, not the input identity).
+std::vector<cryo::TriangleMesh> splitComponents(const cryo::TriangleMesh& mesh);
+
 }  // namespace cryo::plate

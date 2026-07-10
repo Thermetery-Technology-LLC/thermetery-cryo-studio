@@ -452,6 +452,14 @@
   cursor: nesw-resize;
 }
 
+.lm-marquee {
+  fill: rgba(90, 200, 250, 0.12);
+  stroke: var(--accent);
+  stroke-width: 0.3;
+  stroke-dasharray: 1 1;
+  pointer-events: none;
+}
+
 .lm-label {
   fill: var(--text);
   font-size: 2.6px;
@@ -501,6 +509,40 @@
   font-size: 11px;
   color: var(--muted);
   font-family: var(--mono);
+}
+
+.src-geom {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.src-geom-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: text;
+}
+
+.src-geom-cell > span {
+  font-family: var(--mono);
+}
+
+.src-geom-cell .nf {
+  flex: 1;
+}
+
+.src-geom-cell .nf input {
+  padding: 3px 5px;
+  font-size: 12px;
+}
+
+.src-geom-cell .nf-suffix {
+  font-size: 10px;
 }
 
 .lm-footer {
@@ -555,6 +597,35 @@
 
 .pl-mesh-info {
   margin-top: 10px;
+}
+
+/* ---- mesh-import body list (E4/P1) ---- */
+
+.pl-body-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.pl-body-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.pl-body-row .pl-check {
+  margin-top: 0;
+}
+
+.pl-body-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono);
 }
 
 .pl-mesh-info dd {

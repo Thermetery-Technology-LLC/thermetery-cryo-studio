@@ -47,7 +47,8 @@ import {
   type PartNode,
 } from './graphTypes';
 import type { CompressorData, CondenserData } from './graphTypes';
-import type { PlateChannelsResult, PortRegion, TriangleMesh } from '../engine/types';
+import type { LoopResult, PlateChannelsResult, PortRegion, TriangleMesh } from '../engine/types';
+import { meshBounds } from '../engine/plate/stl';
 
 const initialPlate = useAppStore.getState().plate;
 
@@ -253,11 +254,11 @@ describe('loadDesign line segments (M11.1, fail-safe loader)', () => {
     expect(line!.segments).toBeUndefined();
   });
 
-  it('survives a serialize → load round trip at design v4', () => {
+  it('survives a serialize → load round trip (writer stamps v5 since E4/P1)', () => {
     const first = useAppStore.getState().loadDesign(design(lineWith([SEG_A, SEG_B])));
     expect(first.ok).toBe(true);
     const json = useAppStore.getState().serializeDesign();
-    expect((JSON.parse(json) as { version: number }).version).toBe(4);
+    expect((JSON.parse(json) as { version: number }).version).toBe(5);
     useAppStore.getState().clearGraph();
     const res = useAppStore.getState().loadDesign(json);
     expect(res.ok).toBe(true);
@@ -461,7 +462,7 @@ describe('design v3: plate.channels round-trip', () => {
     useAppStore.getState().setPlate({ channels });
     const json = useAppStore.getState().serializeDesign();
     const parsed = JSON.parse(json) as { version: number; plate: { channels: unknown } };
-    expect(parsed.version).toBe(4);
+    expect(parsed.version).toBe(5); // writer stamps v5 since E4/P1
     expect(parsed.plate.channels).toEqual(channels);
   });
 
@@ -674,5 +675,756 @@ describe('applyPlateToLoop', () => {
     const res = useAppStore.getState().applyPlateToLoop();
     expect(res.ok).toBe(false);
     expect(res.reason).toMatch(/cold-plate/);
+  });
+});
+
+describe('design v5: floodLevel + meshImport round-trip (E4/P1)', () => {
+  it('serializes floodLevel and meshImport and loads them back', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      floodLevel: 0.65,
+      meshImport: { loadFace: '-y', center: true, hiddenBodies: [1, 2] },
+    });
+    const json = useAppStore.getState().serializeDesign();
+    const parsed = JSON.parse(json) as {
+      version: number;
+      plate: { wettedMode: string; floodLevel: number; meshImport: unknown };
+    };
+    expect(parsed.version).toBe(5);
+    expect(parsed.plate.wettedMode).toBe('floodedPool');
+    expect(parsed.plate.floodLevel).toBe(0.65);
+    expect(parsed.plate.meshImport).toEqual({ loadFace: '-y', center: true, hiddenBodies: [1, 2] });
+
+    useAppStore.getState().setPlate({
+      wettedMode: 'internalChannels',
+      floodLevel: 0.5,
+      meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
+    });
+    const res = useAppStore.getState().loadDesign(json);
+    expect(res.ok).toBe(true);
+    const p = useAppStore.getState().plate;
+    expect(p.wettedMode).toBe('floodedPool');
+    expect(p.floodLevel).toBe(0.65);
+    expect(p.meshImport).toEqual({ loadFace: '-y', center: true, hiddenBodies: [1, 2] });
+  });
+
+  it('sanitizes a hostile meshImport field-by-field (fall back to identity defaults)', () => {
+    const json = useAppStore.getState().serializeDesign();
+    const doc = JSON.parse(json) as { plate: { meshImport: unknown } };
+    doc.plate.meshImport = { loadFace: 'diagonal', center: 'yes', hiddenBodies: [0, -1, 2.5, 'x', 3] };
+    const res = useAppStore.getState().loadDesign(JSON.stringify(doc));
+    expect(res.ok).toBe(true);
+    expect(useAppStore.getState().plate.meshImport).toEqual({
+      loadFace: '-z',
+      center: false,
+      hiddenBodies: [0, 3],
+    });
+  });
+
+  it('a v4 file without the v5 fields keeps the current session values', () => {
+    useAppStore.getState().setPlate({
+      floodLevel: 0.7,
+      meshImport: { loadFace: '+x', center: true, hiddenBodies: [4] },
+    });
+    const v4 = JSON.stringify({ version: 4, app: 'cryo-studio', nodes: [], edges: [], plate: {} });
+    const res = useAppStore.getState().loadDesign(v4);
+    expect(res.ok).toBe(true);
+    // absent keys are not patched (presence-based loader) — session values survive
+    expect(useAppStore.getState().plate.floodLevel).toBe(0.7);
+    expect(useAppStore.getState().plate.meshImport.loadFace).toBe('+x');
+  });
+});
+
+describe('design v5 amendment: floodVaporH (E4/P2)', () => {
+  it('serializes iff > 0, in the pinned key position (after floodLevel, before voxelSize)', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({ floodVaporH: 0 });
+    let parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      plate: Record<string, unknown>;
+    };
+    // canonical form of 0 is ABSENT — pre-P2 v5 fixtures stay byte-identical
+    expect('floodVaporH' in parsed.plate).toBe(false);
+
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      plate: Record<string, unknown>;
+    };
+    expect(parsed.plate.floodVaporH).toBe(40);
+    const keys = Object.keys(parsed.plate);
+    expect(keys.indexOf('floodVaporH')).toBe(keys.indexOf('floodLevel') + 1);
+    expect(keys.indexOf('voxelSize')).toBe(keys.indexOf('floodVaporH') + 1);
+  });
+
+  it('save → load → save is byte-identical with and without the key', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    const withKey = useAppStore.getState().serializeDesign();
+    expect(useAppStore.getState().loadDesign(withKey).ok).toBe(true);
+    expect(useAppStore.getState().serializeDesign()).toBe(withKey);
+
+    useAppStore.getState().setPlate({ floodVaporH: 0 });
+    const withoutKey = useAppStore.getState().serializeDesign();
+    // load into a session with a NON-zero value: absent must mean 0 (canonical-absent),
+    // not keep-session — otherwise open→save would silently rewrite an adiabatic design.
+    useAppStore.getState().setPlate({ floodVaporH: 75 });
+    expect(useAppStore.getState().loadDesign(withoutKey).ok).toBe(true);
+    expect(useAppStore.getState().plate.floodVaporH).toBe(0);
+    expect(useAppStore.getState().serializeDesign()).toBe(withoutKey);
+  });
+
+  it('malformed or negative floodVaporH is adopted as 0 (native value_or(0.0) parity)', () => {
+    useAppStore.getState().clearGraph();
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    const doc = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      plate: Record<string, unknown>;
+    };
+    doc.plate.floodVaporH = 'warm';
+    expect(useAppStore.getState().loadDesign(JSON.stringify(doc)).ok).toBe(true);
+    expect(useAppStore.getState().plate.floodVaporH).toBe(0);
+
+    useAppStore.getState().setPlate({ floodVaporH: 40 });
+    doc.plate.floodVaporH = -12;
+    expect(useAppStore.getState().loadDesign(JSON.stringify(doc)).ok).toBe(true);
+    expect(useAppStore.getState().plate.floodVaporH).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E4/P1: mesh-import derivation pipeline (importPlateMesh / setMeshImport)
+// ---------------------------------------------------------------------------
+
+describe('mesh import (E4/P1)', () => {
+  /**
+   * One axis-aligned box as a 12-triangle soup. Every triangle reuses the same 8
+   * corner literals, so splitComponents welds it into a single connected component;
+   * distinct extents (sx/sy/sz) let the rotation tests read the axis swap off the bounds.
+   */
+  function box(ox: number, oy: number, oz: number, sx: number, sy: number, sz: number): number[] {
+    const c: Record<string, [number, number, number]> = {
+      '000': [ox, oy, oz],
+      '100': [ox + sx, oy, oz],
+      '010': [ox, oy + sy, oz],
+      '110': [ox + sx, oy + sy, oz],
+      '001': [ox, oy, oz + sz],
+      '101': [ox + sx, oy, oz + sz],
+      '011': [ox, oy + sy, oz + sz],
+      '111': [ox + sx, oy + sy, oz + sz],
+    };
+    const tris: [string, string, string][] = [
+      ['000', '100', '110'], ['000', '110', '010'], // bottom (z-)
+      ['001', '011', '111'], ['001', '111', '101'], // top (z+)
+      ['000', '001', '101'], ['000', '101', '100'], // front (y-)
+      ['010', '110', '111'], ['010', '111', '011'], // back (y+)
+      ['000', '010', '011'], ['000', '011', '001'], // left (x-)
+      ['100', '101', '111'], ['100', '111', '110'], // right (x+)
+    ];
+    const out: number[] = [];
+    for (const t of tris) for (const k of t) out.push(...c[k]);
+    return out;
+  }
+
+  // Body 0 = box A (tris 0-11), body 1 = box B (tris 12-23). Disjoint => 2 components,
+  // ordered [A, B] by smallest triangle index. Distinct extents on both.
+  const BOX_A = { o: [0, 0, 0] as const, s: [0.01, 0.02, 0.03] as const };
+  const BOX_B = { o: [1.0, 0, 0] as const, s: [0.04, 0.05, 0.06] as const };
+  function twoCubes(): TriangleMesh {
+    return {
+      positions: new Float32Array([
+        ...box(...BOX_A.o, ...BOX_A.s),
+        ...box(...BOX_B.o, ...BOX_B.s),
+      ]),
+    };
+  }
+
+  const DEFAULT_IMPORT = { loadFace: '-z', center: false, hiddenBodies: [] as number[] };
+
+  it('1. a fresh-named import resets meshImport and splits into bodies', () => {
+    useAppStore.getState().setPlate({ meshImport: { loadFace: '+x', center: true, hiddenBodies: [0] } });
+    const mesh = twoCubes();
+    useAppStore.getState().importPlateMesh(mesh, 'part.stl');
+    const p = useAppStore.getState().plate;
+    expect(p.rawImport).toBe(mesh); // untransformed input retained
+    expect(p.bodies?.length).toBe(2);
+    expect(p.meshImport).toEqual(DEFAULT_IMPORT); // new name => identity reset
+    expect(p.meshTriangles).toBe(24); // 12 + 12, both visible
+    const b = p.meshBounds!;
+    expect(b[0][0]).toBeCloseTo(0, 5);
+    expect(b[0][1]).toBeCloseTo(0, 5);
+    expect(b[0][2]).toBeCloseTo(0, 5);
+    expect(b[1][0]).toBeCloseTo(1.04, 4); // spans box B's far x
+    expect(b[1][1]).toBeCloseTo(0.05, 4);
+    expect(b[1][2]).toBeCloseTo(0.06, 4);
+  });
+
+  it('2. hiding a body shrinks the merged mesh but keeps every body and the setting', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    const p = useAppStore.getState().plate;
+    expect(p.bodies?.length).toBe(2); // hidden bodies are retained
+    expect(p.meshImport.hiddenBodies).toEqual([1]);
+    expect(p.meshTriangles).toBe(12); // only box A merged
+    const b = p.meshBounds!;
+    expect(b[1][0]).toBeCloseTo(0.01, 4); // box A extent, not box B's ~1.04
+    expect(b[1][1]).toBeCloseTo(0.02, 4);
+    expect(b[1][2]).toBeCloseTo(0.03, 4);
+  });
+
+  it('3. a loadFace change rotates the bounds and keeps hiding the same physical body', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    useAppStore.getState().setMeshImport({ loadFace: '-y' }); // x-axis +90°: (x,y,z)->(x,-z,y)
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport.hiddenBodies).toEqual([1]); // unchanged across the rotation
+    const b = p.meshBounds!;
+    // Still box A (visible body 0), not box B — x stays ~0.01, not ~1.04.
+    expect(b[1][0]).toBeCloseTo(0.01, 4);
+    // Original box A y-extent 0.02 / z-extent 0.03 swap to 0.03 / 0.02 after the turn.
+    expect(b[1][1] - b[0][1]).toBeCloseTo(0.03, 4);
+    expect(b[1][2] - b[0][2]).toBeCloseTo(0.02, 4);
+  });
+
+  it('4. centering re-centers the visible bbox and shifts hidden bodies by the same offset', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1], center: true });
+    const p = useAppStore.getState().plate;
+    const b = p.meshBounds!;
+    // Visible = box A: x/y centered on origin, z-min at 0.
+    expect((b[0][0] + b[1][0]) / 2).toBeCloseTo(0, 5);
+    expect((b[0][1] + b[1][1]) / 2).toBeCloseTo(0, 5);
+    expect(b[0][2]).toBeCloseTo(0, 5);
+    // Hidden box B translated by the same offset (dx=-0.005, dy=-0.01, dz=0).
+    const hb = meshBounds(p.bodies![1]);
+    expect(hb.min[0]).toBeCloseTo(0.995, 4);
+    expect(hb.min[1]).toBeCloseTo(-0.01, 4);
+    expect(hb.min[2]).toBeCloseTo(0, 5);
+    expect(hb.max[0]).toBeCloseTo(1.035, 4);
+    expect(hb.max[1]).toBeCloseTo(0.04, 4);
+    expect(hb.max[2]).toBeCloseTo(0.06, 4);
+  });
+
+  it('5. hiding all bodies clears the merged mesh and runPlate early-returns', async () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [0, 1] });
+    const p = useAppStore.getState().plate;
+    expect(p.mesh).toBeNull();
+    expect(p.meshTriangles).toBe(0);
+    expect(p.meshBounds).toBeNull();
+    expect(p.bodies?.length).toBe(2); // ghosts still present
+    // No mesh => runPlate returns before touching the (throwing) mock engine.
+    await useAppStore.getState().runPlate();
+    expect(useAppStore.getState().plate.result).toBeNull();
+    expect(useAppStore.getState().plate.running).toBe(false);
+  });
+
+  it('6a. re-importing the design-expected STL keeps its saved settings and clears the hint', () => {
+    useAppStore.getState().loadDesign(
+      designJson({ plate: { meshName: 'foo.stl', meshImport: { loadFace: '+z', hiddenBodies: [1] } } }),
+    );
+    expect(useAppStore.getState().plate.expectedMeshName).toBe('foo.stl');
+    useAppStore.getState().importPlateMesh(twoCubes(), 'foo.stl');
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport).toEqual({ loadFace: '+z', center: false, hiddenBodies: [1] });
+    expect(p.expectedMeshName).toBeNull();
+    expect(p.bodies?.length).toBe(2);
+  });
+
+  it('6b. importing a different STL resets meshImport to the identity defaults', () => {
+    useAppStore.getState().loadDesign(
+      designJson({ plate: { meshName: 'foo.stl', meshImport: { loadFace: '+z', hiddenBodies: [1] } } }),
+    );
+    useAppStore.getState().importPlateMesh(twoCubes(), 'other.stl');
+    expect(useAppStore.getState().plate.meshImport).toEqual(DEFAULT_IMPORT);
+  });
+
+  it('7. setPlateMesh (sample plate) after an import clears the pipeline back to identity', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ loadFace: '+x', hiddenBodies: [0] });
+    const sample: TriangleMesh = { positions: new Float32Array(box(0, 0, 0, 0.02, 0.02, 0.02)) };
+    useAppStore.getState().setPlateMesh(sample, 'Sample cold plate (procedural)');
+    const p = useAppStore.getState().plate;
+    expect(p.rawImport).toBeNull();
+    expect(p.bodies).toBeNull();
+    expect(p.meshImport).toEqual(DEFAULT_IMPORT);
+    expect(p.mesh).toBe(sample); // single-mesh path unchanged
+  });
+
+  it('8. out-of-range hiddenBodies are ignored in the merge but preserved in state', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [7] });
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport.hiddenBodies).toEqual([7]); // preserved
+    expect(p.meshTriangles).toBe(24); // nothing actually hidden
+    expect(p.bodies?.length).toBe(2);
+  });
+
+  it('10. loadDesign with a live import re-derives with the adopted settings', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    const before = useAppStore.getState().plate.meshBounds;
+    // exact f32: the mesh stores fround'ed coordinates, so bounds are bit-exact f32 values
+    expect(before?.[1][0]).toBe(Math.fround(BOX_B.o[0] + BOX_B.s[0])); // both cubes visible
+    const lr = useAppStore
+      .getState()
+      .loadDesign(
+        designJson({ plate: { meshName: 'part.stl', meshImport: { hiddenBodies: [1] } } }),
+      );
+    expect(lr.ok).toBe(true);
+    const p = useAppStore.getState().plate;
+    // The pipeline reflects the file's settings, not the pre-load derivation.
+    expect(p.meshImport.hiddenBodies).toEqual([1]);
+    expect(p.meshBounds?.[1][0]).toBe(Math.fround(BOX_A.o[0] + BOX_A.s[0])); // cube B hidden
+    expect(p.bodies?.length).toBe(2); // ghosts intact
+    expect(p.meshName).toBe('part.stl'); // session name kept; no hint (names match)
+    expect(p.expectedMeshName).toBeNull();
+  });
+
+  it('10a. loadDesign without a meshImport key leaves the live derivation untouched', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    const before = useAppStore.getState().plate.meshBounds;
+    const lr = useAppStore.getState().loadDesign(designJson({ plate: { meshName: 'part.stl' } }));
+    expect(lr.ok).toBe(true);
+    const p = useAppStore.getState().plate;
+    expect(p.meshImport.hiddenBodies).toEqual([1]); // session settings kept (key absent)
+    expect(p.meshBounds).toEqual(before); // no re-derivation churn
+  });
+
+  it('11. zero-offset derivation preserves -0 coordinates (skip-the-translate parity pin)', () => {
+    const raw = twoCubes();
+    raw.positions[2] = -0; // an exact negative zero z on cube A's first vertex
+    useAppStore.getState().importPlateMesh(raw, 'part.stl');
+    const p = useAppStore.getState().plate;
+    // center=false => zero offset => comps reused, never run through translateMesh
+    // (translate-by-0 would flush -0 to +0: fround(-0 + 0) is +0).
+    expect(Object.is(p.bodies?.[0].positions[2], -0)).toBe(true);
+  });
+
+  it('12. malformed floodLevel in a file is not adopted (native isFinite-gate parity)', () => {
+    useAppStore.getState().setPlate({ floodLevel: 0.7 });
+    const lr = useAppStore.getState().loadDesign(designJson({ plate: { floodLevel: 'high' } }));
+    expect(lr.ok).toBe(true);
+    expect(useAppStore.getState().plate.floodLevel).toBe(0.7); // kept, not poisoned
+    useAppStore.getState().loadDesign(designJson({ plate: { floodLevel: 0.25 } }));
+    expect(useAppStore.getState().plate.floodLevel).toBe(0.25); // finite values adopt
+  });
+
+  it('9. re-derivation resets a prior result (the merged solve mesh changed)', () => {
+    useAppStore.getState().importPlateMesh(twoCubes(), 'part.stl');
+    useAppStore.getState().setPlate({
+      result: {
+        ok: true,
+        grid: { nx: 1, ny: 1, nz: 1, dx: 1e-3, origin: [0, 0, 0] },
+        solid: new Uint8Array(1),
+        T: new Float32Array(1),
+        Tmax: 300,
+        TmaxLocation: [0, 0, 0],
+        TbaseAvg: 290,
+        Rjc: 0.01,
+        totalPower: 100,
+        wettedArea: 0,
+        energyBalance: { Qin: 100, Qout: 100, relError: 0 },
+        iterations: 1,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+    useAppStore.getState().setMeshImport({ hiddenBodies: [1] });
+    expect(useAppStore.getState().plate.result).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E4/P2 [L2-UI]: effectiveFloodedSpec + its interplay with effectiveChannelSpec
+// ---------------------------------------------------------------------------
+
+/** Minimal-but-fully-typed LoopResult fixture for the fromCycle source tests. */
+function fakeLoopResult(overrides: Partial<LoopResult> = {}): LoopResult {
+  return {
+    loopId: 'loop-1',
+    refrigerant: 'R404A',
+    Pe: 2.8e5,
+    Pc: 12e5,
+    Te: 250,
+    Tc: 310,
+    massFlow: 0.01,
+    Qevap: 500,
+    Qcond: 600,
+    Wcomp: 100,
+    COP: 5,
+    pressureRatio: 4.3,
+    dischargeT: 350,
+    suctionSuperheat: 5,
+    subcooling: 3,
+    statePoints: [],
+    warnings: [],
+    ...overrides,
+  };
+}
+
+describe('effectiveFloodedSpec (E4/P2)', () => {
+  it('non-flooded wettedMode -> null, even with a complete manual source', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'internalChannels',
+      channels: {
+        ...initialPlate.channels,
+        enabled: false,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 3e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('manual source with channels.enabled FALSE still builds a spec (enabled not required)', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        enabled: false,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 3.2e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R290',
+      pressure: 3.2e5,
+    });
+  });
+
+  it('manual source falls back to the graph compressor refrigerant when refrigerantManual is null', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerant: 'R507A' });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: null,
+        inletPressureManual: 3e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R507A',
+      pressure: 3e5,
+    });
+  });
+
+  it('manual source missing any refrigerant (no manual value, no graph compressor) -> null', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: null,
+        inletPressureManual: 3e5,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('manual source with pressure <= 0 (or non-finite) -> null', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 0,
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+
+    useAppStore.getState().setPlate({
+      channels: { ...useAppStore.getState().plate.channels, inletPressureManual: -1e5 },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+
+    useAppStore.getState().setPlate({
+      channels: { ...useAppStore.getState().plate.channels, inletPressureManual: Number.NaN },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('fromCycle source without a solved cycle -> null', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    expect(useAppStore.getState().cycleResult).toBeNull();
+    expect(useAppStore.getState().effectiveFloodedSpec()).toBeNull();
+  });
+
+  it('fromCycle source reads refrigerant + Pe from cycleResult.loops[0]', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    useAppStore.setState({
+      cycleResult: {
+        ok: true,
+        loops: [fakeLoopResult({ refrigerant: 'R404A', Pe: 2.8e5 })],
+        netCapacity: 500,
+        systemCOP: 5,
+        iterations: 3,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
+  });
+});
+
+describe('effectiveChannelSpec is null in floodedPool mode (E4/P2)', () => {
+  it('channels enabled + valid ports + a solved fromCycle result still yields null (flooded replaces E1)', () => {
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        enabled: true,
+        source: 'fromCycle',
+        inlet: PORT_A,
+        outlet: PORT_B,
+      },
+    });
+    useAppStore.setState({
+      cycleResult: {
+        ok: true,
+        loops: [fakeLoopResult()],
+        netCapacity: 500,
+        systemCOP: 5,
+        iterations: 3,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+    expect(useAppStore.getState().effectiveChannelSpec()).toBeNull();
+  });
+});
+
+// NOTE (runPlate threading of effectiveFloodedSpec()): the top-of-file
+// vi.mock('../engine/worker/client', ...) factory returns getEngine as a
+// plain arrow function (not vi.fn()), and its runPlate always throws — there
+// is no call-args-capturing hook available without restructuring that mock
+// (out of this lane's append-only scope for this file). runPlate's `flooded:
+// s.effectiveFloodedSpec() ?? undefined` wiring is therefore exercised
+// indirectly: the truth table above pins effectiveFloodedSpec() itself, and
+// runPlate's source line was inspected by hand to confirm it reads that
+// selector the same way it already does for effectiveChannelSpec().
+
+describe('commanded charge on the compressor node (E4/P3 M2)', () => {
+  const designWithCharge = (charge: unknown) =>
+    JSON.stringify({
+      version: 5,
+      app: 'cryo-studio',
+      nodes: [
+        {
+          id: 'compressor-1',
+          position: { x: 0, y: 0 },
+          data: {
+            kind: 'compressor',
+            refrigerant: 'R290',
+            displacement: 1e-5,
+            speed: 50,
+            etaVolumetric: 0.9,
+            etaVolSlope: 0,
+            etaIsentropic: 0.7,
+            heatLossFraction: 0,
+            ...(charge === undefined ? {} : { refrigerantCharge: charge }),
+          },
+        },
+      ],
+      edges: [],
+    });
+
+  it('adopts a finite positive charge and round-trips it (canonical-absent otherwise)', () => {
+    expect(useAppStore.getState().loadDesign(designWithCharge(250)).ok).toBe(true);
+    const node = useAppStore.getState().nodes.find((n) => n.id === 'compressor-1')!;
+    expect((node.data as Record<string, unknown>).refrigerantCharge).toBe(250);
+    const parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      nodes: { data: Record<string, unknown> }[];
+    };
+    expect(parsed.nodes[0].data.refrigerantCharge).toBe(250);
+  });
+
+  it('drops junk, zero, and negative charges on load (key absent through a re-save)', () => {
+    for (const bad of ['heavy', 0, -50, Number.NaN, undefined]) {
+      expect(useAppStore.getState().loadDesign(designWithCharge(bad)).ok).toBe(true);
+      const node = useAppStore.getState().nodes.find((n) => n.id === 'compressor-1')!;
+      expect('refrigerantCharge' in node.data).toBe(false);
+      const parsed = JSON.parse(useAppStore.getState().serializeDesign()) as {
+        nodes: { data: Record<string, unknown> }[];
+      };
+      expect('refrigerantCharge' in parsed.nodes[0].data).toBe(false);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E4/P3 M2 [L6]: effectiveFloodedSpec's chargeInverse — attached only for the
+// fromCycle source, only when the first compressor node carries a commanded
+// charge AND the solved loop supplies its forward charge inventory. Manual
+// source never attaches it (M1 user-set level always wins there).
+// ---------------------------------------------------------------------------
+
+describe('effectiveFloodedSpec chargeInverse (E4/P3 M2)', () => {
+  const chargeLoop = (overrides: Partial<LoopResult> = {}): LoopResult =>
+    fakeLoopResult({
+      refrigerant: 'R404A',
+      Pe: 2.8e5,
+      massFlow: 0.012,
+      charge: {
+        total: 0.5,
+        items: [
+          { segment: 'evaporator', volume: 1e-4, meanDensity: 900, mass: 0.3 },
+          { segment: 'suctionLine', volume: 1e-5, meanDensity: 5, mass: 0.05 },
+          { segment: 'liquidLine', volume: 2e-5, meanDensity: 1000, mass: 0.15 },
+        ],
+      },
+      ...overrides,
+    });
+
+  function setSolvedLoop(loop: LoopResult) {
+    useAppStore.setState({
+      cycleResult: {
+        ok: true,
+        loops: [loop],
+        netCapacity: 500,
+        systemCOP: 5,
+        iterations: 3,
+        residual: 1e-9,
+        warnings: [],
+      },
+    });
+  }
+
+  it('fromCycle + commanded charge + loop charge inventory -> chargeInverse attached, externalInventoryKg excludes the evaporator item', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerantCharge: 250 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    // The charge comes from THE COMPRESSOR OF loops[0]: node id === loop id (compile pins
+    // loop.id = comp.id) — Gate-P3 fix; the mock loop must carry the real node's id.
+    setSolvedLoop(chargeLoop({ loopId: id }));
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+      chargeInverse: {
+        commandedKg: 0.25,
+        externalInventoryKg: 0.2, // 0.05 (suction) + 0.15 (liquid); evaporator's 0.3 excluded
+        mdotTotal: 0.012,
+      },
+    });
+  });
+
+  it('cascade: the charge must sit on the loops[0] compressor — a sibling-circuit charge never arms, its own always does (Gate-P3 fix)', () => {
+    // Two compressors; the HIGH-stage one is FIRST in node order and carries a charge.
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    useAppStore.getState().addPart('compressor', { x: 100, y: 0 });
+    const [hiId, loId] = useAppStore.getState().nodes.map((n) => n.id);
+    useAppStore.getState().updateNodeData(hiId, { refrigerantCharge: 800 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    // loops[0] belongs to the OTHER (low-stage) compressor: the sibling's charge never arms.
+    setSolvedLoop(chargeLoop({ loopId: loId }));
+    expect(useAppStore.getState().effectiveFloodedSpec()?.chargeInverse).toBeUndefined();
+    // Charge on the loops[0] compressor arms even though another compressor is first.
+    useAppStore.getState().updateNodeData(loId, { refrigerantCharge: 300 });
+    expect(useAppStore.getState().effectiveFloodedSpec()?.chargeInverse).toEqual({
+      commandedKg: 0.3,
+      externalInventoryKg: 0.2,
+      mdotTotal: 0.012,
+    });
+  });
+
+  it('fromCycle without a commanded charge on the compressor -> no chargeInverse', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop());
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
+  });
+
+  it('fromCycle + commanded charge but the loop carries no charge inventory -> no chargeInverse', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerantCharge: 250 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop({ charge: undefined }));
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
+  });
+
+  it('zero, negative, and non-finite commanded charges never attach chargeInverse', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop());
+    for (const bad of [0, -50, Number.NaN]) {
+      useAppStore.getState().updateNodeData(id, { refrigerantCharge: bad });
+      expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+        refrigerant: 'R404A',
+        pressure: 2.8e5,
+      });
+    }
+  });
+
+  it('manual source NEVER attaches chargeInverse, even with a commanded charge and a solved loop (M1)', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 });
+    const id = useAppStore.getState().nodes[0].id;
+    useAppStore.getState().updateNodeData(id, { refrigerant: 'R290', refrigerantCharge: 250 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: {
+        ...initialPlate.channels,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        inletPressureManual: 3e5,
+      },
+    });
+    setSolvedLoop(chargeLoop());
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R290',
+      pressure: 3e5,
+    });
+  });
+
+  it('only the FIRST compressor node (array order) is consulted for the commanded charge', () => {
+    useAppStore.getState().addPart('compressor', { x: 0, y: 0 }); // first: no charge
+    useAppStore.getState().addPart('compressor', { x: 100, y: 0 }); // second: has charge
+    const secondId = useAppStore.getState().nodes[1].id;
+    useAppStore.getState().updateNodeData(secondId, { refrigerantCharge: 300 });
+    useAppStore.getState().setPlate({
+      wettedMode: 'floodedPool',
+      channels: { ...initialPlate.channels, source: 'fromCycle' },
+    });
+    setSolvedLoop(chargeLoop());
+    expect(useAppStore.getState().effectiveFloodedSpec()).toEqual({
+      refrigerant: 'R404A',
+      pressure: 2.8e5,
+    });
   });
 });

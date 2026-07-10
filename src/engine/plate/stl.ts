@@ -116,6 +116,157 @@ export function scaleMesh(mesh: TriangleMesh, factor: number): TriangleMesh {
   return { positions: out };
 }
 
+export type RotAxis = 'x' | 'y' | 'z';
+
+/**
+ * Returns a NEW mesh with every vertex rotated by `turns` × 90° right-handed
+ * about `axis`, through the origin. PINNED: implemented as exact coordinate
+ * permutation + negation — no trig, no matrix multiply — so f32 values pass
+ * through bit-identically (the native port bit-compares this). One +90° turn:
+ *   x: (x, y, z) → (x, −z, y)
+ *   y: (x, y, z) → (z, y, −x)
+ *   z: (x, y, z) → (−y, x, z)
+ * `turns` may be any integer (negative included) and is normalized mod 4.
+ * Triangle order and winding are whatever the permutation yields — this does
+ * NOT re-wind degenerate-looking results. Always returns a fresh
+ * Float32Array, even for 0 turns (matches scaleMesh's fresh-mesh convention).
+ */
+export function rotateMesh90(mesh: TriangleMesh, axis: RotAxis, turns: number): TriangleMesh {
+  const n = ((turns % 4) + 4) % 4;
+  const p = mesh.positions;
+  const out = new Float32Array(p.length);
+  out.set(p);
+  for (let step = 0; step < n; step++) {
+    for (let i = 0; i < out.length; i += 3) {
+      const x = out[i];
+      const y = out[i + 1];
+      const z = out[i + 2];
+      if (axis === 'x') {
+        out[i + 1] = -z;
+        out[i + 2] = y;
+      } else if (axis === 'y') {
+        out[i] = z;
+        out[i + 2] = -x;
+      } else {
+        out[i] = -y;
+        out[i + 1] = x;
+      }
+    }
+  }
+  return { positions: out };
+}
+
+/**
+ * Returns a NEW mesh with (dx, dy, dz) meters added per-axis. PINNED: a
+ * single f64 add followed by one f32 store rounding — `out[i] = p[i] + d`
+ * into a Float32Array — exactly what the native port does with
+ * `static_cast<float>(double + double)`.
+ */
+export function translateMesh(mesh: TriangleMesh, dx: number, dy: number, dz: number): TriangleMesh {
+  const p = mesh.positions;
+  const out = new Float32Array(p.length);
+  const d = [dx, dy, dz];
+  for (let i = 0; i < p.length; i++) out[i] = p[i] + d[i % 3];
+  return { positions: out };
+}
+
+/**
+ * Splits a mesh into connected components. PINNED semantics:
+ *  - Weld key: the EXACT f32 coordinate triple (the stored Float32Array
+ *    values, no epsilon) — STL files repeat shared vertices byte-identically
+ *    so exact welding is sufficient and intentional.
+ *  - Triangles sharing >= 1 welded vertex are connected.
+ *  - Component order: ascending by each component's smallest triangle index
+ *    in the input mesh; triangle order WITHIN a component is preserved
+ *    (input order). This makes the persisted `hiddenBodies` indices
+ *    deterministic across re-imports.
+ *  - Empty mesh -> []. Single component -> one entry (a fresh mesh, not the
+ *    input identity).
+ */
+export function splitComponents(mesh: TriangleMesh): TriangleMesh[] {
+  const p = mesh.positions;
+  const triCount = p.length / 9;
+  if (triCount === 0) return [];
+
+  // Union-find over triangle indices.
+  const parent = new Int32Array(triCount);
+  for (let t = 0; t < triCount; t++) parent[t] = t;
+  function find(a: number): number {
+    while (parent[a] !== a) {
+      parent[a] = parent[parent[a]];
+      a = parent[a];
+    }
+    return a;
+  }
+  function union(a: number, b: number): void {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  }
+
+  // Weld: first triangle to touch each exact vertex key is unioned with every
+  // later triangle that touches the same key.
+  const vertexFirstTri = new Map<string, number>();
+  for (let t = 0; t < triCount; t++) {
+    for (let v = 0; v < 3; v++) {
+      const base = t * 9 + v * 3;
+      const key = `${p[base]},${p[base + 1]},${p[base + 2]}`;
+      const first = vertexFirstTri.get(key);
+      if (first === undefined) {
+        vertexFirstTri.set(key, t);
+      } else {
+        union(t, first);
+      }
+    }
+  }
+
+  // Group by DSU root; iterating t ascending means each group's array is
+  // already in input order, and its first entry is its smallest triangle index.
+  const rootTriangles = new Map<number, number[]>();
+  for (let t = 0; t < triCount; t++) {
+    const r = find(t);
+    let list = rootTriangles.get(r);
+    if (!list) {
+      list = [];
+      rootTriangles.set(r, list);
+    }
+    list.push(t);
+  }
+
+  const components = Array.from(rootTriangles.values());
+  components.sort((a, b) => a[0] - b[0]);
+
+  return components.map((triList) => {
+    const out = new Float32Array(triList.length * 9);
+    for (let i = 0; i < triList.length; i++) {
+      const src = triList[i] * 9;
+      for (let a = 0; a < 9; a++) out[i * 9 + a] = p[src + a];
+    }
+    return { positions: out };
+  });
+}
+
+const FACE_ROTATIONS: Record<'-z' | '+z' | '-x' | '+x' | '-y' | '+y', { axis: RotAxis; turns: number }> = {
+  '-z': { axis: 'x', turns: 0 },
+  '+z': { axis: 'x', turns: 2 },
+  '-y': { axis: 'x', turns: 1 },
+  '+y': { axis: 'x', turns: 3 },
+  '+x': { axis: 'y', turns: 1 },
+  '-x': { axis: 'y', turns: 3 },
+};
+
+/**
+ * Returns the rotateMesh90 (axis, turns) that brings the named face's
+ * outward normal to −z, i.e. moves that face onto the solver's base (the
+ * solver's base = z-min contract itself is untouched; this only picks the
+ * rotation that lands a given face there).
+ * This face union intentionally mirrors `LoadFace` in appStore.ts, but is
+ * redeclared here — the engine layer must not import from the store.
+ */
+export function loadFaceRotation(face: '-z' | '+z' | '-x' | '+x' | '-y' | '+y'): { axis: RotAxis; turns: number } {
+  return FACE_ROTATIONS[face];
+}
+
 /** Axis-aligned bounding box of a mesh. Throws on an empty mesh. */
 export function meshBounds(mesh: TriangleMesh): { min: [number, number, number]; max: [number, number, number] } {
   const p = mesh.positions;

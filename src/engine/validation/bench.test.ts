@@ -3,10 +3,13 @@ import {
   parseDpFlowCsv,
   parseRjcCsv,
   parsePredictedCsv,
+  parseLevelCsv,
   computeAgreement,
+  computeLevelAgreement,
   dpFlowMeasured,
   rjcMeasured,
   BenchParseError,
+  DEFAULT_LEVEL_TOL_ABS,
 } from './bench';
 
 // ---------------------------------------------------------------------------
@@ -418,5 +421,189 @@ describe('review hardening — uncomputed shape denies the bias exemption', () =
     expect(Math.abs(report.maeRel - Math.abs(report.biasRel))).toBeLessThan(1e-12);
     expect(report.shapeExponent).toBeUndefined();
     expect(report.verdict).toBe('fail');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// B6 — level kind (E4/P3.2 bench-harness level hook)
+//
+// bench.ts stays engine-free: the CLI is the one that runs caseRunner and
+// hands solved levels to computeLevelAgreement, keyed by testId. These tests
+// synthesize that predicted map directly rather than solving a real case.
+// ---------------------------------------------------------------------------
+
+const LEVEL_META = [
+  '# schema: cryobench-bench-level-v1',
+  '# rig_id: THM-RIG-01',
+  '# level_uncertainty_abs: 0.01',
+  '# notes: synthetic level self-test fixture',
+].join('\n');
+
+/** Build a level measured CSV. `tolAbs` entries of `undefined` render as an empty cell. */
+function levelCsv(
+  rows: { testId: string; caseId: string; measured: number; tolAbs?: number }[],
+  eol = '\n',
+): string {
+  const lines = [LEVEL_META, 'test_id,case_id,measured_level,tol_abs'];
+  for (const r of rows) {
+    lines.push(`${r.testId},${r.caseId},${r.measured},${r.tolAbs ?? ''}`);
+  }
+  return lines.join(eol) + eol;
+}
+
+describe('B6 — level kind', () => {
+  it('parses the metadata header and rows, tol_abs absent by default', () => {
+    const csv = levelCsv([
+      { testId: 'L01', caseId: 'plate-flooded-charge-01', measured: 0.60 },
+      { testId: 'L02', caseId: 'plate-flooded-charge-02', measured: 0.72 },
+    ]);
+    const data = parseLevelCsv(csv);
+    expect(data.meta.schema).toBe('cryobench-bench-level-v1');
+    expect(data.meta.rig_id).toBe('THM-RIG-01');
+    expect(data.meta.level_uncertainty_abs).toBe(0.01);
+    expect(data.meta.notes).toBe('synthetic level self-test fixture');
+    expect(data.rows).toHaveLength(2);
+    expect(data.rows[0]).toEqual({
+      testId: 'L01',
+      caseId: 'plate-flooded-charge-01',
+      measuredLevel: 0.6,
+    });
+    expect(data.rows[1].tolAbs).toBeUndefined();
+  });
+
+  it('parses a per-row tol_abs override', () => {
+    const csv = levelCsv([
+      { testId: 'L01', caseId: 'case-a', measured: 0.5, tolAbs: 0.1 },
+    ]);
+    const data = parseLevelCsv(csv);
+    expect(data.rows[0].tolAbs).toBe(0.1);
+  });
+
+  it('rejects a measured_level outside [0, 1]', () => {
+    const csv = levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 1.2 }]);
+    expect(() => parseLevelCsv(csv)).toThrow(/must be in \[0, 1\]/);
+  });
+
+  it('rejects a non-positive tol_abs override', () => {
+    const csv = levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 0.5, tolAbs: -0.1 }]);
+    expect(() => parseLevelCsv(csv)).toThrow(/must be > 0/);
+  });
+
+  it('rejects an empty case_id', () => {
+    const bad = levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 0.5 }]).replace(
+      'L01,case-a,0.5,',
+      'L01,,0.5,',
+    );
+    expect(() => parseLevelCsv(bad)).toThrow(/Empty case_id/);
+  });
+
+  it('rejects an unknown column', () => {
+    const bad = levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 0.5 }]).replace(
+      'test_id,case_id,measured_level,tol_abs',
+      'test_id,case_id,measured_level,tol_abs,bogus',
+    );
+    expect(() => parseLevelCsv(bad)).toThrow(/Unknown column/);
+  });
+
+  it('accepts CRLF line endings', () => {
+    const csv = levelCsv(
+      [{ testId: 'L01', caseId: 'case-a', measured: 0.5 }],
+      '\r\n',
+    );
+    const data = parseLevelCsv(csv);
+    expect(data.rows).toHaveLength(1);
+  });
+
+  it('rejects a duplicate test_id', () => {
+    const bad = levelCsv([
+      { testId: 'L01', caseId: 'case-a', measured: 0.5 },
+      { testId: 'L01', caseId: 'case-b', measured: 0.6 },
+    ]);
+    expect(() => parseLevelCsv(bad)).toThrow(/Duplicate test_id/);
+  });
+
+  describe('computeLevelAgreement — pass', () => {
+    it('within the default ±0.05 absolute band → pass', () => {
+      const data = parseLevelCsv(
+        levelCsv([
+          { testId: 'L01', caseId: 'case-a', measured: 0.60 },
+          { testId: 'L02', caseId: 'case-b', measured: 0.72 },
+        ]),
+      );
+      const predicted = new Map([
+        ['L01', 0.63], // |0.63 - 0.60| = 0.03 ≤ 0.05
+        ['L02', 0.68], // |0.68 - 0.72| = 0.04 ≤ 0.05
+      ]);
+      const report = computeLevelAgreement(data, predicted);
+      expect(report.metric).toBe('level');
+      expect(report.points.every((p) => p.pass)).toBe(true);
+      expect(report.points[0].tolAbs).toBe(DEFAULT_LEVEL_TOL_ABS);
+      expect(Math.abs(report.maeAbs - 0.035)).toBeLessThan(1e-12);
+      expect(report.verdict).toBe('pass');
+    });
+  });
+
+  describe('computeLevelAgreement — fail', () => {
+    it('outside the default ±0.05 absolute band → fail', () => {
+      const data = parseLevelCsv(
+        levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 0.60 }]),
+      );
+      const predicted = new Map([['L01', 0.70]]); // |0.70 - 0.60| = 0.10 > 0.05
+      const report = computeLevelAgreement(data, predicted);
+      expect(report.points[0].pass).toBe(false);
+      expect(Math.abs(report.points[0].absErr - 0.1)).toBeLessThan(1e-12);
+      expect(report.verdict).toBe('fail');
+    });
+
+    it('one failing point fails the whole report even if others pass', () => {
+      const data = parseLevelCsv(
+        levelCsv([
+          { testId: 'L01', caseId: 'case-a', measured: 0.60 },
+          { testId: 'L02', caseId: 'case-b', measured: 0.50 },
+        ]),
+      );
+      const predicted = new Map([
+        ['L01', 0.61], // pass
+        ['L02', 0.65], // |0.65-0.50| = 0.15 > 0.05, fail
+      ]);
+      const report = computeLevelAgreement(data, predicted);
+      expect(report.points[0].pass).toBe(true);
+      expect(report.points[1].pass).toBe(false);
+      expect(report.verdict).toBe('fail');
+    });
+  });
+
+  describe('computeLevelAgreement — per-row tol_abs override', () => {
+    it('a wider row override rescues a point that would otherwise fail', () => {
+      const data = parseLevelCsv(
+        levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 0.60, tolAbs: 0.2 }]),
+      );
+      const predicted = new Map([['L01', 0.70]]); // |Δ|=0.10 > default 0.05, ≤ override 0.2
+      const report = computeLevelAgreement(data, predicted);
+      expect(report.points[0].tolAbs).toBe(0.2);
+      expect(report.points[0].pass).toBe(true);
+      expect(report.verdict).toBe('pass');
+    });
+
+    it('a tighter row override fails a point that would otherwise pass', () => {
+      const data = parseLevelCsv(
+        levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 0.60, tolAbs: 0.02 }]),
+      );
+      const predicted = new Map([['L01', 0.63]]); // |Δ|=0.03 ≤ default 0.05, > override 0.02
+      const report = computeLevelAgreement(data, predicted);
+      expect(report.points[0].tolAbs).toBe(0.02);
+      expect(report.points[0].pass).toBe(false);
+      expect(report.verdict).toBe('fail');
+    });
+  });
+
+  describe('computeLevelAgreement — join', () => {
+    it('throws BenchParseError when a measured row has no predicted entry', () => {
+      const data = parseLevelCsv(
+        levelCsv([{ testId: 'L01', caseId: 'case-a', measured: 0.60 }]),
+      );
+      expect(() => computeLevelAgreement(data, new Map())).toThrow(BenchParseError);
+      expect(() => computeLevelAgreement(data, new Map())).toThrow(/Join mismatch/);
+    });
   });
 });

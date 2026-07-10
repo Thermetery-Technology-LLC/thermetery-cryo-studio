@@ -3,9 +3,138 @@
 // ============================================================================================
 #include "solver_thread.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <limits>
 #include <utility>
 
+#ifdef CRYO_HAVE_COOLPROP
+#include "cryo/cycle/cycle.hpp"               // solveSystem (pulls cryo_cycle/cryo_props — CoolProp lane only)
+#include "cryo/plate/channels/satTable.hpp"   // makeSatInterp / SatInterp / SatSample (COOLPROP-free)
+#endif
+
 namespace cryostudio {
+
+#ifdef CRYO_HAVE_COOLPROP
+namespace {
+// channelsPrep.ts RANGE_LO_FACTOR / RANGE_HI_FACTOR / DEFAULT_N.
+constexpr double kRangeLoFactor = 0.4;
+constexpr double kRangeHiFactor = 1.6;
+constexpr int kSatTableKnots = 128;
+// channelsPrep.ts CHANNEL_TABLE_MISSING.
+const char* const kChannelTableMissing = "CHANNEL_TABLE_MISSING";
+}  // namespace
+
+// 1:1 port of channelsPrep.ts prepareChannelsRun (see solver_thread.hpp). NEVER throws.
+ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input) {
+  ChannelsPrepResult out;
+  if (!input.channels.has_value()) {  // TS: if (!channels) return { input, table: null, warnings: [] }
+    out.input = input;
+    return out;
+  }
+  const cryo::ChannelFlowSpec& channels = *input.channels;
+  try {
+    const double pLo = kRangeLoFactor * channels.inletPressure;
+    const double pHi = kRangeHiFactor * channels.inletPressure;
+    std::vector<cryo::SimWarning> warnings;
+    // buildSatTable never throws for a property failure — it returns an EMPTY table (P empty) +
+    // a critical warning, mirroring the TS `{ table: null }`. table.P.empty() ≡ TS `!table`.
+    cryo::SatTable table =
+        cryo::buildSatTable(props, channels.refrigerant, pLo, pHi, kSatTableKnots, warnings);
+    if (table.P.empty()) {  // TS: if (!table) return { input, table: null, warnings }
+      out.input = input;
+      out.warnings = std::move(warnings);
+      return out;
+    }
+    if (channels.inletQuality.has_value()) {  // resolve inletEnthalpy = hF + x·hfg on a COPY
+      cryo::plate::SatInterp interp = cryo::plate::makeSatInterp(table);
+      const cryo::plate::SatSample sample = interp.at(channels.inletPressure);
+      const double x = std::min(1.0, std::max(0.0, *channels.inletQuality));
+      const double h = sample.hF + x * sample.hfg;
+      cryo::PlateSimInput copied = input;      // TS: { ...input, channels: { ...channels, ... } }
+      copied.channels->inletEnthalpy = h;
+      out.input = std::move(copied);
+      out.table = std::move(table);
+      out.warnings = std::move(warnings);
+      return out;
+    }
+    out.input = input;
+    out.table = std::move(table);
+    out.warnings = std::move(warnings);
+    return out;
+  } catch (const std::exception& err) {  // TS catch: critical CHANNEL_TABLE_MISSING, solve as E0
+    out.input = input;
+    out.warnings.push_back({kChannelTableMissing, cryo::WarningSeverity::Critical,
+                            std::string("prepareChannelsRun('") + channels.refrigerant +
+                                "'): " + err.what()});
+    return out;
+  }
+}
+
+// 1:1 port of channelsPrep.ts prepareFloodedRun (E4/P2): builds the saturation table for
+// `input.flooded` over the same relative pressure range (and 128-knot grid) the channels prep
+// uses, centered on the pool pressure. NEVER throws.
+//  - Not a floodedPool input (or `flooded` absent) ⇒ verbatim pass-through, no table, no
+//    warnings. (A missing `flooded` on a floodedPool input is the engine's
+//    FLOODED_SOURCE_MISSING case — diagnosed in simulatePlate, not here.)
+//  - Table build failure ⇒ table nullopt + the builder's own warnings (same shape as
+//    prepareChannelsRun); the engine dispatch turns a null table into a critical
+//    FLOODED_TABLE_MISSING.
+//  - Never mutates or copies the input (nothing to resolve — the pool spec is already in SI).
+// File-local (the doAuto worker path is its only native caller); the web exports it from
+// channelsPrep.ts for the engine.worker dispatch this mirrors.
+ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input) {
+  ChannelsPrepResult out;
+  if (input.wettedMode != cryo::WettedMode::FloodedPool || !input.flooded.has_value()) {
+    out.input = input;  // TS: verbatim pass-through
+    return out;
+  }
+  const cryo::FloodedPoolSpec& flooded = *input.flooded;
+  try {
+    const double pLo = kRangeLoFactor * flooded.pressure;
+    const double pHi = kRangeHiFactor * flooded.pressure;
+    std::vector<cryo::SimWarning> warnings;
+    // buildSatTable returns an EMPTY table (P empty) + a critical warning on a property
+    // failure, mirroring the TS `{ table: null }`. table.P.empty() ≡ TS `!table`.
+    cryo::SatTable table =
+        cryo::buildSatTable(props, flooded.refrigerant, pLo, pHi, kSatTableKnots, warnings);
+    out.input = input;
+    if (!table.P.empty()) out.table = std::move(table);
+    out.warnings = std::move(warnings);
+    return out;
+  } catch (const std::exception& err) {  // TS catch: critical CHANNEL_TABLE_MISSING
+    out.input = input;
+    out.warnings.push_back({kChannelTableMissing, cryo::WarningSeverity::Critical,
+                            std::string("prepareFloodedRun('") + flooded.refrigerant +
+                                "'): " + err.what()});
+    return out;
+  }
+}
+#endif  // CRYO_HAVE_COOLPROP
+
+namespace {
+// Error-shaped PlateSimResult (ok=false, message) matching AppState::failRunPlate's field shape.
+// Used by the plate-auto worker path when a channels solve cannot run (built without CoolProp, or
+// the props backend failed to construct). Never reached by a gated path — the plate_e2e_ui ctest
+// is COOLPROP-guarded — so its scalar values are not byte-compared against anything.
+cryo::PlateSimResult errorPlateResult(const std::string& message) {
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  cryo::PlateSimResult r;
+  r.ok = false;
+  r.grid = cryo::VoxelGridInfo{0, 0, 0, 0, {0, 0, 0}};
+  r.Tmax = kNaN;
+  r.TbaseAvg = kNaN;
+  r.Rjc = kNaN;
+  r.totalPower = 0;
+  r.wettedArea = 0;
+  r.energyBalance = cryo::PlateSimResult::EnergyBalance{0, 0, kNaN};
+  r.iterations = 0;
+  r.residual = kNaN;
+  r.error = message;
+  return r;
+}
+}  // namespace
 
 SolverThread::SolverThread() { worker_ = std::thread([this] { run(); }); }
 
@@ -18,6 +147,7 @@ SolverThread::~SolverThread() {
   if (worker_.joinable()) worker_.join();
 }
 
+// -- plate mailbox (N3.3) — UNCHANGED --------------------------------------------------------
 void SolverThread::submit(cryo::PlateSimInput input, std::optional<cryo::SatTable> table,
                           std::string label) {
   {
@@ -39,43 +169,305 @@ std::optional<SolverThread::Done> SolverThread::takeResult() {
   return d;
 }
 
+// -- plate-auto mailbox (N7) — sat table built on the worker ---------------------------------
+void SolverThread::submitPlateAuto(cryo::PlateSimInput input, std::string label) {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    pendingAutoInput_ = std::move(input);
+    pendingAutoLabel_ = std::move(label);
+    hasAutoJob_ = true;  // coalesce: overwrite any prior not-yet-started auto job
+  }
+  // Clear the previous run's terminal progress NOW (N7 review): the frame poll forwards
+  // progress()/note() while plate.running, and between this submit and the worker's own reset
+  // it would otherwise read the prior solve's final 100%/"done" and flash a completed bar on a
+  // freshly queued run. AUTO-path-only reset — the legacy submit()/submitCycle() slices stay
+  // untouched (the --solve-async tripwire discipline).
+  progress_.store(-1.0, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> nlk(noteM_);
+    note_.clear();
+  }
+  cv_.notify_one();
+}
+
+std::optional<SolverThread::Done> SolverThread::takePlateAutoResult() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasAutoResult_) return std::nullopt;
+  hasAutoResult_ = false;
+  Done d{std::move(doneAutoResult_), std::move(doneAutoLabel_)};
+  doneAutoResult_.reset();
+  return d;
+}
+
+// -- cycle mailbox (N5.1) --------------------------------------------------------------------
+void SolverThread::submitCycle(cryo::SystemSpec spec, std::vector<std::string> domesWanted,
+                               std::string label) {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    pendingSpec_ = std::move(spec);
+    pendingDomes_ = std::move(domesWanted);
+    pendingCycleLabel_ = std::move(label);
+    hasCycleJob_ = true;  // coalesce: overwrite any prior not-yet-started cycle job
+  }
+  cv_.notify_one();
+}
+
+std::optional<SolverThread::CycleDone> SolverThread::takeCycleResult() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasCycleResult_) return std::nullopt;
+  hasCycleResult_ = false;
+  CycleDone d{std::move(doneCycleResult_), std::move(doneCycleDomes_), std::move(doneCycleLabel_)};
+  doneCycleResult_.reset();
+  doneCycleDomes_.clear();
+  return d;
+}
+
+// -- boot / fluids (N5.1) --------------------------------------------------------------------
+void SolverThread::submitBoot() {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    hasBootJob_ = true;
+  }
+  cv_.notify_one();
+}
+
+std::optional<SolverThread::BootDone> SolverThread::takeFluids() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasFluids_) return std::nullopt;
+  hasFluids_ = false;
+  BootDone d = std::move(doneFluids_);
+  doneFluids_ = BootDone{};
+  return d;
+}
+
 std::string SolverThread::note() const {
   std::lock_guard<std::mutex> lk(noteM_);
   return note_;
 }
 
+// Lazily create the thread-confined props backend (worker thread only). One attempt: a throw is
+// recorded and never retried (matches buildE1Table's once-per-process backend). Returns nullptr
+// when built without CoolProp or if creation threw.
+cryo::PropsAPI* SolverThread::props() {
+#ifdef CRYO_HAVE_COOLPROP
+  if (!propsTried_) {
+    propsTried_ = true;
+    try {
+      props_ = cryo::makeCoolPropBackend();
+    } catch (...) {
+      props_.reset();  // leave nullptr — callers publish an error-shaped result
+    }
+  }
+  return props_.get();
+#else
+  propsTried_ = true;
+  return nullptr;
+#endif
+}
+
 void SolverThread::run() {
   for (;;) {
-    cryo::PlateSimInput job;
-    std::optional<cryo::SatTable> table;
-    std::string label;
+    // Snapshot which job(s) to run this wake. A cycle and a plate job may both be pending; run
+    // cycle first, then plate — each is idempotent so order is immaterial. A boot job is a
+    // fluids fetch that piggybacks on the same backend.
+    bool doBoot = false;
+    bool doCycle = false;
+    bool doPlate = false;
+    bool doAuto = false;
+
+    cryo::PlateSimInput plateJob;
+    std::optional<cryo::SatTable> plateTable;
+    std::string plateLabel;
+
+    cryo::PlateSimInput autoJob;
+    std::string autoLabel;
+
+    cryo::SystemSpec cycleSpec;
+    std::vector<std::string> cycleDomes;
+    std::string cycleLabel;
     {
       std::unique_lock<std::mutex> lk(m_);
-      cv_.wait(lk, [this] { return stop_ || hasJob_; });
+      cv_.wait(lk,
+               [this] { return stop_ || hasJob_ || hasAutoJob_ || hasCycleJob_ || hasBootJob_; });
       if (stop_) return;
-      job = std::move(pendingInput_);
-      table = std::move(pendingTable_);
-      label = std::move(pendingLabel_);
-      hasJob_ = false;
+      if (hasBootJob_) {
+        doBoot = true;
+        hasBootJob_ = false;
+      }
+      if (hasCycleJob_) {
+        doCycle = true;
+        cycleSpec = std::move(pendingSpec_);
+        cycleDomes = std::move(pendingDomes_);
+        cycleLabel = std::move(pendingCycleLabel_);
+        hasCycleJob_ = false;
+      }
+      if (hasJob_) {
+        doPlate = true;
+        plateJob = std::move(pendingInput_);
+        plateTable = std::move(pendingTable_);
+        plateLabel = std::move(pendingLabel_);
+        hasJob_ = false;
+      }
+      if (hasAutoJob_) {
+        doAuto = true;
+        autoJob = std::move(pendingAutoInput_);
+        autoLabel = std::move(pendingAutoLabel_);
+        hasAutoJob_ = false;
+      }
     }
 
     busy_.store(true, std::memory_order_relaxed);
-    progress_.store(-1.0, std::memory_order_relaxed);
-    auto onProgress = [this](std::optional<double> pct, const std::string& msg) {
-      progress_.store(pct.value_or(-1.0), std::memory_order_relaxed);
-      std::lock_guard<std::mutex> lk(noteM_);
-      note_ = msg;
-    };
 
-    auto result = std::make_shared<cryo::PlateSimResult>(
-        cryo::plate::simulatePlate(job, table, nullptr, onProgress));
+    // ---- boot: publish the curated fluid list once -----------------------------------------
+    if (doBoot) {
+      BootDone bd;
+      cryo::PropsAPI* p = props();
+      if (p != nullptr) {
+        try {
+          bd.fluids = p->fluids();
+          bd.ok = true;
+        } catch (const std::exception& e) {
+          bd.ok = false;
+          bd.error = std::string("fluids() failed: ") + e.what();
+        }
+      } else {
+        bd.ok = false;
+        bd.error = "engine unavailable (build with CRYO_BUILD_COOLPROP=ON)";
+      }
+      std::lock_guard<std::mutex> lk(m_);
+      doneFluids_ = std::move(bd);
+      hasFluids_ = true;
+    }
 
-    {
+    // ---- cycle: solveSystem + fetch missing domes ------------------------------------------
+    if (doCycle) {
+      auto result = std::make_shared<cryo::SystemResult>();
+      std::map<std::string, cryo::SaturationDome> outDomes;
+#ifdef CRYO_HAVE_COOLPROP
+      cryo::PropsAPI* p = props();
+      if (p != nullptr) {
+        progress_.store(-1.0, std::memory_order_relaxed);
+        {
+          std::lock_guard<std::mutex> lk(noteM_);
+          note_ = "solving cycle...";
+        }
+        *result = cryo::cycle::solveSystem(cycleSpec, *p);
+        // Fetch the wanted domes not already cached this session (mirrors web runCycle: cached,
+        // per-dome failure non-fatal — skip it, the Results view handles absence).
+        for (const std::string& fluid : cycleDomes) {
+          auto it = domeCache_.find(fluid);
+          if (it == domeCache_.end()) {
+            try {
+              cryo::SaturationDome dome = p->saturationDome(fluid);
+              it = domeCache_.emplace(fluid, std::move(dome)).first;
+            } catch (...) {
+              continue;  // per-dome failure is non-fatal
+            }
+          }
+          outDomes.emplace(fluid, it->second);
+        }
+      } else {
+        result->ok = false;
+        result->error =
+            "cycle engine unavailable — this shell was built without CoolProp. Rebuild with "
+            "CRYO_BUILD_COOLPROP=ON to run the cycle solve.";
+      }
+#else
+      result->ok = false;
+      result->error =
+          "cycle engine unavailable — this shell was built without CoolProp. Rebuild with "
+          "CRYO_BUILD_COOLPROP=ON to run the cycle solve.";
+      (void)cycleSpec;
+      (void)cycleDomes;
+#endif
+      std::lock_guard<std::mutex> lk(m_);
+      doneCycleResult_ = std::move(result);
+      doneCycleDomes_ = std::move(outDomes);
+      doneCycleLabel_ = std::move(cycleLabel);
+      hasCycleResult_ = true;
+    }
+
+    // ---- plate: simulatePlate (N3.3 path — UNCHANGED) --------------------------------------
+    if (doPlate) {
+      progress_.store(-1.0, std::memory_order_relaxed);
+      auto onProgress = [this](std::optional<double> pct, const std::string& msg) {
+        progress_.store(pct.value_or(-1.0), std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lk(noteM_);
+        note_ = msg;
+      };
+
+      auto result = std::make_shared<cryo::PlateSimResult>(
+          cryo::plate::simulatePlate(plateJob, plateTable, nullptr, onProgress));
+
       std::lock_guard<std::mutex> lk(m_);
       doneResult_ = std::move(result);
-      doneLabel_ = std::move(label);
+      doneLabel_ = std::move(plateLabel);
       hasResult_ = true;
     }
+
+    // ---- plate-auto: sat table built on the worker (channelsPrep), then simulatePlate ---------
+    if (doAuto) {
+      progress_.store(-1.0, std::memory_order_relaxed);
+      auto onProgress = [this](std::optional<double> pct, const std::string& msg) {
+        progress_.store(pct.value_or(-1.0), std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lk(noteM_);
+        note_ = msg;
+      };
+
+      // A prep (and thus props) is needed when channels are present OR a flooded pool spec
+      // must resolve a saturation table (E4/P2). floodedPool WITHOUT a flooded spec skips the
+      // prep — simulatePlate's own FLOODED_SOURCE_MISSING guard owns that case (mirrors the
+      // web prepareFloodedRun pass-through).
+      const bool needsPrep =
+          autoJob.channels.has_value() ||
+          (autoJob.wettedMode == cryo::WettedMode::FloodedPool && autoJob.flooded.has_value());
+      std::shared_ptr<const cryo::PlateSimResult> result;
+      if (needsPrep) {
+#ifdef CRYO_HAVE_COOLPROP
+        cryo::PropsAPI* p = props();
+        if (p != nullptr) {
+          // Worker owns props: build the sat table (+ resolve inlet quality for channels)
+          // here, then solve; prep warnings are appended AFTER the solve's own
+          // (result.warnings.push(...prep.warnings)). Channels-first dispatch mirrors the web
+          // engine.worker runPlate: `input.channels ? prepareChannelsRun : prepareFloodedRun`.
+          ChannelsPrepResult prep = autoJob.channels.has_value()
+                                        ? prepareChannelsRun(*p, autoJob)
+                                        : prepareFloodedRun(*p, autoJob);
+          cryo::PlateSimResult res =
+              cryo::plate::simulatePlate(prep.input, prep.table, nullptr, onProgress);
+          for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
+          result = std::make_shared<cryo::PlateSimResult>(std::move(res));
+        } else {
+          result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
+              autoJob.channels.has_value()
+                  ? "plate channels engine unavailable — the CoolProp backend failed to "
+                    "initialize."
+                  : "plate flooded-pool engine unavailable — the CoolProp backend failed to "
+                    "initialize."));
+        }
+#else
+        result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
+            autoJob.channels.has_value()
+                ? "plate channels (E1) unavailable — this shell was built without CoolProp. "
+                  "Rebuild with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels "
+                  "for an E0 solve."
+                : "plate flooded pool (E4) unavailable — this shell was built without CoolProp. "
+                  "Rebuild with CRYO_BUILD_COOLPROP=ON to build the pool saturation table, or "
+                  "switch the wetted mode."));
+#endif
+      } else {
+        // No prep needed ⇒ a plain solve; no props needed (works either build).
+        cryo::PlateSimResult res =
+            cryo::plate::simulatePlate(autoJob, std::nullopt, nullptr, onProgress);
+        result = std::make_shared<cryo::PlateSimResult>(std::move(res));
+      }
+
+      std::lock_guard<std::mutex> lk(m_);
+      doneAutoResult_ = std::move(result);
+      doneAutoLabel_ = std::move(autoLabel);
+      hasAutoResult_ = true;
+    }
+
     busy_.store(false, std::memory_order_relaxed);
   }
 }

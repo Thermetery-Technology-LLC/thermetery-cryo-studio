@@ -34,8 +34,22 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
   const bool isCaptube = std::holds_alternative<cryo::ExpansionCapTube>(expansion);
   const double capD = isCaptube ? std::get<cryo::ExpansionCapTube>(expansion).diameter : 0;
   const double capL = isCaptube ? std::get<cryo::ExpansionCapTube>(expansion).length : 0;
+  // E4/P4 flooded cycle exit: a flooded evaporator + suction accumulator pins the compressor
+  // suction state to SATURATED VAPOR (x = 1, superheat = 0) and BYPASSES the TXV superheat
+  // setpoint. Feeding superheat = 0 routes evalCycleCore into its existing saturated branch
+  // (superheat < SAT_EPS_K ⇒ Q = 1 props). Read ONLY from the imposedLoad evaporator's
+  // `flooded == true` — absent (or false) keeps every pre-existing cycle byte-identical.
+  // Cap-tube loops keep their superheat-float unknown untouched: pinning it to 0 while
+  // keeping the tube/compressor mass-flow residual would overdetermine the system (3
+  // residuals, 2 unknowns), and dropping that residual would silently make the tube geometry
+  // inert — structurally ambiguous, so the flooded pin applies to fixed-superheat (TXV)
+  // loops only (D-P4-1; mirrors singleStage.ts).
+  const bool flooded =
+      std::holds_alternative<cryo::EvaporatorImposedLoad>(evap) &&
+      std::get<cryo::EvaporatorImposedLoad>(evap).flooded.value_or(false);
   const double fixedSH =
-      std::holds_alternative<cryo::ExpansionTxv>(expansion)
+      flooded ? 0
+      : std::holds_alternative<cryo::ExpansionTxv>(expansion)
           ? std::get<cryo::ExpansionTxv>(expansion).superheat
           : 0;
 
@@ -57,7 +71,8 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
 
   const auto coreAt = [&](const std::vector<double>& x) -> CycleCore {
     return evalCycleCore(props, fluid, comp, std::exp(x[0]), std::exp(x[1]),
-                         isCaptube ? x[2] : fixedSH, cond.subcooling, loop.lines, loop.evapDP.value_or(0));
+                         isCaptube ? x[2] : fixedSH, cond.subcooling, loop.lines,
+                         loop.evapDP.value_or(0));
   };
 
   // --- Initial guess ---------------------------------------------------------
@@ -130,6 +145,11 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
   LoopBuildOpts bopts;
   bopts.isCascadeLow = false;
   bopts.isCaptube = isCaptube;
+  // Warning honesty for the bypassed setpoint: NEGATIVE_SUPERHEAT_LIMIT /
+  // HIGH_SUPERHEAT_LIMIT arise exclusively from the cap-tube superheat unknown pinning at
+  // its [SH_MIN, SH_MAX] bounds (the two flags below, gated on isCaptube in warnings). A
+  // flooded TXV loop never creates that unknown, and cap-tube loops keep it honestly live
+  // (flooded is inert for them, D-P4-1) — nothing to gate.
   bopts.shPinnedLow = isCaptube && outcome.x[2] <= SH_MIN + 1e-3;
   bopts.shPinnedHigh = isCaptube && outcome.x[2] >= SH_MAX - 1e-3;
   const cryo::LoopResult loopResult = buildLoopResult(props, loop, core, bopts);

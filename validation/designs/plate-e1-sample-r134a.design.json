@@ -1,8 +1,16 @@
 {
-  "version": 4,
+  "version": 5,
   "app": "cryo-studio",
   "nodes": [],
   "edges": [],
+  "ambient": {
+    "T": 298.15,
+    "relHumidity": 0.45
+  },
+  "workshop": {
+    "transforms": {},
+    "routes": {}
+  },
   "plate": {
     "material": {
       "name": "copper",
@@ -12,6 +20,7 @@
     "TcoolantMode": "manual",
     "TcoolantManual": 273.15,
     "wettedMode": "internalChannels",
+    "floodLevel": 0.5,
     "voxelSize": 0.001,
     "load": {
       "sources": [
@@ -25,6 +34,11 @@
       ]
     },
     "meshName": "Sample cold plate (procedural)",
+    "meshImport": {
+      "loadFace": "-z",
+      "center": false,
+      "hiddenBodies": []
+    },
     "channels": {
       "enabled": true,
       "source": "manual",
@@ -34,13 +48,29 @@
       "inletQualityManual": 0.2,
       "inlet": {
         "shape": "box",
-        "min": [0.0015, 0, 0],
-        "max": [0.004, 0.06, 0.008]
+        "min": [
+          0.0015,
+          0,
+          0
+        ],
+        "max": [
+          0.004,
+          0.06,
+          0.008
+        ]
       },
       "outlet": {
         "shape": "box",
-        "min": [0.056, 0, 0],
-        "max": [0.0585, 0.06, 0.008]
+        "min": [
+          0.056,
+          0,
+          0
+        ],
+        "max": [
+          0.0585,
+          0.06,
+          0.008
+        ]
       },
       "correlation": "gungorWinterton"
     }

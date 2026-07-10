@@ -11,6 +11,7 @@ import {
   type NodeChange,
 } from '@xyflow/react';
 import type {
+  FloodedPoolSpec,
   LineSpec,
   LoadMap,
   PlateMaterial,
@@ -22,6 +23,9 @@ import type {
 import { sanitizeWorkshop, useWorkshopStore } from './workshopStore';
 import type { FluidInfo, SaturationDome } from '../engine/props/api';
 import { getEngine } from '../engine/worker/client';
+// Pure geometry helpers only (from stl.ts, not the plate index) so the solver
+// subtree stays in the worker bundle and out of the store.
+import { loadFaceRotation, rotateMesh90, splitComponents, translateMesh } from '../engine/plate/stl';
 import {
   defaultPartData,
   PART_LABELS,
@@ -56,6 +60,24 @@ export interface PlateChannelsUI {
   correlation: BoilingCorrelation;
 }
 
+/**
+ * Which mesh face carries the heat load: baked as a rotation at STL import so that face
+ * lands at z-min (the solver's base contract is untouched). '-z' = identity.
+ */
+export type LoadFace = '-z' | '+z' | '-x' | '+x' | '-y' | '+y';
+
+/**
+ * Mesh-import transform params (design v5, E4/P1). Persisted INSTEAD of geometry (mesh
+ * positions are never serialized) and re-applied when the named STL is re-imported.
+ * hiddenBodies = connected-component indices (deterministic first-triangle order) excluded
+ * from the merged solve mesh and the bounding box.
+ */
+export interface MeshImportSettings {
+  loadFace: LoadFace;
+  center: boolean;
+  hiddenBodies: number[];
+}
+
 export interface PlateLabState {
   mesh: TriangleMesh | null;
   meshName: string | null;
@@ -80,6 +102,21 @@ export interface PlateLabState {
   expectedMeshName: string | null;
   /** E1 per-channel simulation settings (persisted in design v3). */
   channels: PlateChannelsUI;
+  /** floodedPool liquid level as a FRACTION of the solid z-extent, 0..1 (design v5). */
+  floodLevel: number;
+  /**
+   * floodedPool vapor-side Robin h above the level, W/(m²·K); 0 = adiabatic (design v5
+   * amendment, E4/P2). Serialized iff > 0 — the canonical form of 0 is an ABSENT key.
+   */
+  floodVaporH: number;
+  /** Mesh-import transform params (design v5) — see MeshImportSettings. */
+  meshImport: MeshImportSettings;
+  /** Post-unit-scale, PRE-transform import (the derivation re-runs from this when
+   *  meshImport changes). null ⇒ non-import geometry (sample plate / legacy setPlateMesh). */
+  rawImport: TriangleMesh | null;
+  /** Derived: rotated + split bodies of the import, ALL of them (hidden included), with the
+   *  final translation applied so ghosts render in place. null ⇔ rawImport null. */
+  bodies: TriangleMesh[] | null;
 }
 
 export interface AppStore {
@@ -141,6 +178,20 @@ export interface AppStore {
   plate: PlateLabState;
   setPlate: (patch: Partial<PlateLabState>) => void;
   setPlateMesh: (mesh: TriangleMesh | null, name: string | null) => void;
+  /**
+   * Import an STL as the plate geometry through the mesh-import pipeline (E4/P1).
+   * Keeps the current meshImport when `name` matches the loaded design's expected
+   * mesh or the current mesh (a saved design's transforms re-apply when its named
+   * STL is re-imported); otherwise resets meshImport to the identity defaults
+   * before deriving.
+   */
+  importPlateMesh: (mesh: TriangleMesh, name: string) => void;
+  /**
+   * Patch the mesh-import transform params and, when a raw import is present,
+   * re-derive bodies + merged mesh + bounds + triangles. Without a raw import the
+   * patch is stored only (it applies at the next import) — the current mesh is untouched.
+   */
+  setMeshImport: (patch: Partial<MeshImportSettings>) => void;
   runPlate: () => Promise<void>;
   /** Tcoolant actually used by the plate sim (cycle low-stage Te or manual). */
   effectiveTcoolant: () => number;
@@ -152,6 +203,17 @@ export interface AppStore {
    * unavailable (e.g. fromCycle without a solved cycle).
    */
   effectiveChannelSpec: () => ChannelFlowSpec | null;
+  /**
+   * E4/P2: assemble the solver-facing FloodedPoolSpec from the same channels
+   * UI source keys (manual refrigerant/pressure, or fromCycle loop[0]
+   * refrigerant/Pe) — the pool has no channel geometry of its own, so it
+   * reuses those fields rather than duplicating them. Null unless wettedMode
+   * is 'floodedPool', or the source is unavailable (manual: refrigerant
+   * empty or pressure not finite > 0; fromCycle: no solved cycle). Unlike
+   * effectiveChannelSpec, channels.enabled is NOT required — flooded mode
+   * always needs the pool refrigerant/pressure regardless of the E1 toggle.
+   */
+  effectiveFloodedSpec: () => FloodedPoolSpec | null;
   /**
    * E1 "Apply to loop" (scope per user decision 2026-07-05: duty Q + evapDP
    * ONLY — exit superheat is a discrepancy readout, never written to the TXV
@@ -214,6 +276,22 @@ function sanitizeNode(raw: unknown, index: number): { node: PartNode } | { error
     } else if (typeof dv === 'boolean' || typeof dv === 'string') {
       clean[key] = rv;
     }
+  }
+  // E4/P3: commanded charge — OPTIONAL key outside defaultPartData's key set (canonical
+  // form of "no charge" is ABSENT, so pre-P3 fixtures stay byte-identical). Adopt iff a
+  // finite positive number; anything else (junk, 0, negative) is dropped.
+  if (
+    kind === 'compressor' &&
+    typeof d.refrigerantCharge === 'number' &&
+    Number.isFinite(d.refrigerantCharge) &&
+    d.refrigerantCharge > 0
+  ) {
+    clean.refrigerantCharge = d.refrigerantCharge;
+  }
+  // E4/P4: flooded cycle exit — the same canonical-absent pattern (true persists; false or
+  // junk never does).
+  if (kind === 'coldplate' && d.flooded === true) {
+    clean.flooded = true;
   }
   const pos = n.position as { x?: unknown; y?: unknown } | null;
   const x = typeof pos?.x === 'number' && Number.isFinite(pos.x) ? pos.x : 0;
@@ -394,9 +472,35 @@ const PLATE_FILE_KEYS = [
   'TcoolantMode',
   'TcoolantManual',
   'wettedMode',
+  'floodLevel', // v5 (E4)
+  'floodVaporH', // v5 amendment (E4/P2) — canonical-absent at 0
   'voxelSize',
   'load',
 ] as const;
+
+const LOAD_FACES: readonly LoadFace[] = ['-z', '+z', '-x', '+x', '-y', '+y'];
+
+/**
+ * Sanitize the persisted mesh-import params (design v5). Field-by-field like
+ * sanitizeChannelsUI: unknown/malformed values fall back to the identity defaults — a stale
+ * or hostile file can at worst re-import the mesh untransformed.
+ */
+function sanitizeMeshImport(v: unknown): MeshImportSettings {
+  const d: MeshImportSettings = { loadFace: '-z', center: false, hiddenBodies: [] };
+  if (v === null || typeof v !== 'object') return d;
+  const m = v as Record<string, unknown>;
+  return {
+    loadFace: (LOAD_FACES as string[]).includes(m.loadFace as string)
+      ? (m.loadFace as LoadFace)
+      : d.loadFace,
+    center: m.center === true,
+    hiddenBodies: Array.isArray(m.hiddenBodies)
+      ? m.hiddenBodies.filter(
+          (i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < 10000,
+        )
+      : d.hiddenBodies,
+  };
+}
 
 function meshBoundsOf(mesh: TriangleMesh): [[number, number, number], [number, number, number]] {
   const p = mesh.positions;
@@ -410,6 +514,78 @@ function meshBoundsOf(mesh: TriangleMesh): [[number, number, number], [number, n
     }
   }
   return [min, max];
+}
+
+/**
+ * Re-derive the imported-mesh pipeline from the untransformed import. PINNED order:
+ *  1. rotate the raw import so `loadFace` lands at z-min (exact 90° permutation).
+ *  2. split into connected components (deterministic first-triangle order).
+ *  3. visible = components whose index is NOT in hiddenBodies; out-of-range/unknown
+ *     hidden indices match no component here (ignored) and are preserved in state.
+ *  4. offset: when `center` and at least one body is visible, translate so the VISIBLE
+ *     bounding box centers in x/y and its z-min sits at 0; otherwise zero. The SAME
+ *     offset is applied to EVERY component (hidden included) so ghosts line up.
+ *  5. merged = the visible (translated) components concatenated in component order;
+ *     null when nothing is visible (everything hidden).
+ * Component indices are stable across loadFace changes — the rotation is an exact
+ * coordinate permutation, so welding (and therefore the split) is unaffected — hence
+ * persisted hiddenBodies keeps hiding the same physical body after a face change.
+ */
+export function deriveImportedMesh(
+  raw: TriangleMesh,
+  s: MeshImportSettings,
+): { bodies: TriangleMesh[]; merged: TriangleMesh | null } {
+  const rot = loadFaceRotation(s.loadFace);
+  const rotated = rotateMesh90(raw, rot.axis, rot.turns);
+  const comps = splitComponents(rotated);
+  const hidden = new Set(s.hiddenBodies);
+  const isVisible = (i: number): boolean => !hidden.has(i);
+
+  let dx = 0;
+  let dy = 0;
+  let dz = 0;
+  if (s.center) {
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    let any = false;
+    for (let i = 0; i < comps.length; i++) {
+      if (!isVisible(i)) continue;
+      any = true;
+      const p = comps[i].positions;
+      for (let j = 0; j < p.length; j += 3) {
+        for (let a = 0; a < 3; a++) {
+          const v = p[j + a];
+          if (v < min[a]) min[a] = v;
+          if (v > max[a]) max[a] = v;
+        }
+      }
+    }
+    if (any) {
+      dx = -(min[0] + max[0]) / 2;
+      dy = -(min[1] + max[1]) / 2;
+      dz = -min[2];
+    }
+  }
+
+  // Skip the copy when the offset is exactly zero (non-centering / already at origin):
+  // translateMesh by 0 is a value-identical no-op, so comps can be reused directly.
+  const bodies =
+    dx !== 0 || dy !== 0 || dz !== 0 ? comps.map((c) => translateMesh(c, dx, dy, dz)) : comps;
+
+  let total = 0;
+  for (let i = 0; i < bodies.length; i++) if (isVisible(i)) total += bodies[i].positions.length;
+  let merged: TriangleMesh | null = null;
+  if (total > 0) {
+    const positions = new Float32Array(total);
+    let w = 0;
+    for (let i = 0; i < bodies.length; i++) {
+      if (!isVisible(i)) continue;
+      positions.set(bodies[i].positions, w);
+      w += bodies[i].positions.length;
+    }
+    merged = { positions };
+  }
+  return { bodies, merged };
 }
 
 const defaultChannelsUI: PlateChannelsUI = {
@@ -427,6 +603,11 @@ const defaultChannelsUI: PlateChannelsUI = {
 const defaultPlate: PlateLabState = {
   mesh: null,
   channels: defaultChannelsUI,
+  floodLevel: 0.5,
+  floodVaporH: 0,
+  meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
+  rawImport: null,
+  bodies: null,
   meshName: null,
   meshTriangles: 0,
   meshBounds: null,
@@ -613,9 +794,62 @@ export const useAppStore = create<AppStore>((set, get) => ({
         meshTriangles: mesh ? mesh.positions.length / 9 : 0,
         meshBounds: mesh ? meshBoundsOf(mesh) : null,
         result: null,
+        // New (non-import) geometry: the previous import pipeline and its saved
+        // transforms are meaningless, so drop them back to identity.
+        rawImport: null,
+        bodies: null,
+        meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
         // importing the mesh the design file expected resolves the mismatch hint
         expectedMeshName:
           name !== null && name === p.expectedMeshName ? null : p.expectedMeshName,
+      },
+    });
+  },
+  importPlateMesh: (mesh, name) => {
+    const p = get().plate;
+    // Re-apply the saved transforms when this is the design's expected STL (or a
+    // re-import of the current one); a genuinely different file starts from identity.
+    const keep = name === p.expectedMeshName || name === p.meshName;
+    const meshImport: MeshImportSettings = keep
+      ? p.meshImport
+      : { loadFace: '-z', center: false, hiddenBodies: [] };
+    const { bodies, merged } = deriveImportedMesh(mesh, meshImport);
+    set({
+      plate: {
+        ...p,
+        meshImport,
+        rawImport: mesh,
+        bodies,
+        // merged carries the same invariants setPlateMesh maintains; meshTriangles/
+        // meshBounds come from the MERGED mesh (0/null when everything is hidden).
+        mesh: merged,
+        meshName: name,
+        meshTriangles: merged ? merged.positions.length / 9 : 0,
+        meshBounds: merged ? meshBoundsOf(merged) : null,
+        result: null,
+        expectedMeshName: name === p.expectedMeshName ? null : p.expectedMeshName,
+      },
+    });
+  },
+  setMeshImport: (patch) => {
+    const p = get().plate;
+    const meshImport = sanitizeMeshImport({ ...p.meshImport, ...patch });
+    if (!p.rawImport) {
+      // No geometry to transform yet: keep the patch so it applies at the next import.
+      set({ plate: { ...p, meshImport } });
+      return;
+    }
+    const { bodies, merged } = deriveImportedMesh(p.rawImport, meshImport);
+    set({
+      plate: {
+        ...p,
+        meshImport,
+        bodies,
+        mesh: merged,
+        meshTriangles: merged ? merged.positions.length / 9 : 0,
+        meshBounds: merged ? meshBoundsOf(merged) : null,
+        // the merged solve mesh changed — any prior result no longer matches it
+        result: null,
       },
     });
   },
@@ -633,8 +867,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
           hCoolant: p.hCoolant,
           Tcoolant: s.effectiveTcoolant(),
           wettedMode: p.wettedMode,
+          floodLevel: p.floodLevel, // consumed by floodedPool only (guarded until E4/P2)
+          floodVaporH: p.floodVaporH, // floodedPool only; 0 = adiabatic vapor space
           load: p.load,
           channels: s.effectiveChannelSpec() ?? undefined,
+          flooded: s.effectiveFloodedSpec() ?? undefined,
         },
         (pct, note) => set({ plate: { ...get().plate, progress: { pct, note } } }),
       );
@@ -678,6 +915,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   effectiveChannelSpec: () => {
     const s = get();
+    // floodedPool replaces the E1 per-channel march entirely (E4/P2) — never
+    // both at once, even if the channels UI is still enabled from a mode switch.
+    if (s.plate.wettedMode === 'floodedPool') return null;
     const ui = s.plate.channels;
     if (!ui.enabled || !ui.inlet || !ui.outlet) return null;
     if (ui.source === 'fromCycle') {
@@ -711,6 +951,48 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
   },
 
+  effectiveFloodedSpec: () => {
+    const s = get();
+    if (s.plate.wettedMode !== 'floodedPool') return null;
+    const ui = s.plate.channels;
+    if (ui.source === 'fromCycle') {
+      const loop = s.cycleResult?.ok ? s.cycleResult.loops[0] : undefined;
+      if (!loop) return null;
+      const spec: FloodedPoolSpec = { refrigerant: loop.refrigerant, pressure: loop.Pe };
+      // E4/P3 M2: level-from-charge inverse inputs — fromCycle ONLY (manual has no
+      // cycle charge inventory to invert against, so M1 user-set level always wins
+      // there). The commanded charge comes from THE COMPRESSOR OF loops[0] — its node
+      // id IS the loop id (compile pins loop.id = comp.id), so in a cascade the charge
+      // is inverted against ITS OWN circuit's inventory/ṁ, never a sibling's (Gate-P3
+      // adversarial finding: the old first-node rule cross-wired hermetic circuits).
+      // Also needs the loop's forward charge inventory (the external subtrahend).
+      const comp = s.nodes.find((n) => n.id === loop.loopId && n.data.kind === 'compressor');
+      const chargeG = (comp?.data as { refrigerantCharge?: number } | undefined)?.refrigerantCharge;
+      if (typeof chargeG === 'number' && chargeG > 0 && loop.charge) {
+        const externalInventoryKg = loop.charge.items
+          .filter((it) => it.segment !== 'evaporator')
+          .reduce((sum, it) => sum + it.mass, 0);
+        spec.chargeInverse = {
+          commandedKg: chargeG / 1000,
+          externalInventoryKg,
+          mdotTotal: loop.massFlow,
+        };
+      }
+      return spec;
+    }
+    // Manual: same refrigerant fallback as effectiveChannelSpec (UI value, else
+    // the first graph compressor's refrigerant); channels.enabled is deliberately
+    // NOT checked — flooded mode needs the pool source regardless of the E1 toggle.
+    const comp = s.nodes.find((n) => n.data.kind === 'compressor');
+    const refrigerant =
+      ui.refrigerantManual ?? ((comp?.data as { refrigerant?: string } | undefined)?.refrigerant ?? null);
+    const pressure = ui.inletPressureManual;
+    if (!refrigerant || refrigerant.length === 0 || !Number.isFinite(pressure) || !(pressure > 0)) {
+      return null;
+    }
+    return { refrigerant, pressure };
+  },
+
   applyPlateToLoop: () => {
     const s = get();
     const ch = s.plate.result?.channels;
@@ -736,7 +1018,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const ws = useWorkshopStore.getState();
     return JSON.stringify(
       {
-        version: 4, // v4 adds LineSpec.segments (M11); loaders accept 1–4 (v3 added plate.channels)
+        // v5 (E4/P1) adds plate.floodLevel + plate.meshImport + wettedMode 'floodedPool';
+        // loaders accept 1–5 (v4 added LineSpec.segments; v3 added plate.channels).
+        version: 5,
         app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,
@@ -748,9 +1032,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
           TcoolantMode: s.plate.TcoolantMode,
           TcoolantManual: s.plate.TcoolantManual,
           wettedMode: s.plate.wettedMode,
+          floodLevel: s.plate.floodLevel, // v5 (E4) — floodedPool liquid level fraction
+          // v5 amendment (E4/P2) — vapor-space h; canonical form of 0 is ABSENT (keeps
+          // every pre-P2 v5 fixture byte-identical; JSON.stringify elides undefined).
+          floodVaporH: s.plate.floodVaporH > 0 ? s.plate.floodVaporH : undefined,
           voxelSize: s.plate.voxelSize,
           load: s.plate.load,
           meshName: s.plate.meshName, // mesh geometry itself is not serialized in v1
+          meshImport: s.plate.meshImport, // v5 (E4) — import transform params, sanitized on load
           channels: s.plate.channels, // v3 (E1) — sanitized on load
         },
       },
@@ -806,6 +1095,28 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if ('channels' in plateIn) {
         platePatch.channels = sanitizeChannelsUI(plateIn.channels);
       }
+      // v5 (E4): mesh-import transform params — sanitized field-by-field, never trusted.
+      if ('meshImport' in plateIn) {
+        platePatch.meshImport = sanitizeMeshImport(plateIn.meshImport);
+      }
+      // v5 (E4): floodLevel is adopted only as a finite number (native-parity — the native
+      // reader isFinite-gates it; a malformed value would poison state and re-serialize).
+      if (
+        'floodLevel' in platePatch &&
+        !(typeof platePatch.floodLevel === 'number' && Number.isFinite(platePatch.floodLevel))
+      ) {
+        delete platePatch.floodLevel;
+      }
+      // v5 amendment (E4/P2): floodVaporH — UNLIKE floodLevel, always set: valid (finite,
+      // ≥ 0) value adopted, absent/invalid ⇒ 0. Absence is the CANONICAL serialized form of
+      // 0 (adiabatic vapor space), not a pre-schema file; keep-session would silently
+      // override an adiabatic design with stale session state (native adoption mirrors).
+      platePatch.floodVaporH =
+        typeof platePatch.floodVaporH === 'number' &&
+        Number.isFinite(platePatch.floodVaporH) &&
+        platePatch.floodVaporH >= 0
+          ? platePatch.floodVaporH
+          : 0;
       const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
       // ambient (v2.1+): finite plausible values or keep the current setting
       const ambIn =
@@ -827,6 +1138,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
 
       const cur = get().plate;
+      // Live import pipeline (E4/P1): when the file's meshImport differs from the session's
+      // AND an import is live, re-derive from rawImport with the adopted settings — a stale
+      // derivation would show a bodies list and solve mesh that contradict the Geometry
+      // card. Geometry itself stays session state; a name mismatch still gets the hint.
+      const fileImport = platePatch.meshImport as MeshImportSettings | undefined;
+      const importChanged =
+        fileImport !== undefined && JSON.stringify(fileImport) !== JSON.stringify(cur.meshImport);
+      const derived =
+        importChanged && cur.rawImport ? deriveImportedMesh(cur.rawImport, fileImport) : null;
       set({
         nodes,
         edges,
@@ -839,12 +1159,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
           ...cur,
           ...(platePatch as Partial<PlateLabState>),
           // The mesh is session state (geometry is not serialized): keep name,
-          // triangle count and bounds pinned to the CURRENT mesh so they all
-          // describe the same object; surface the file's meshName as a hint.
-          mesh: cur.mesh,
+          // triangle count and bounds pinned to the CURRENT (re-derived when the
+          // import settings changed) mesh; surface the file's meshName as a hint.
+          mesh: derived ? derived.merged : cur.mesh,
           meshName: cur.meshName,
-          meshTriangles: cur.meshTriangles,
-          meshBounds: cur.meshBounds,
+          meshTriangles: derived
+            ? derived.merged
+              ? derived.merged.positions.length / 9
+              : 0
+            : cur.meshTriangles,
+          meshBounds: derived
+            ? derived.merged
+              ? meshBoundsOf(derived.merged)
+              : null
+            : cur.meshBounds,
+          bodies: derived ? derived.bodies : cur.bodies,
           result: null,
           expectedMeshName:
             fileMeshName !== null && fileMeshName !== cur.meshName ? fileMeshName : null,

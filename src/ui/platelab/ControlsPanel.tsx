@@ -15,11 +15,13 @@ const MATERIALS: Record<Exclude<MatKind, 'custom'>, { name: string; k: number }>
   aluminum: { name: 'Aluminum 6061', k: 167 },
 };
 
-const WETTED_HELP: Record<'internalChannels' | 'allExceptBase', string> = {
+const WETTED_HELP: Record<'internalChannels' | 'allExceptBase' | 'floodedPool', string> = {
   internalChannels:
     'Sealed internal voids (not connected to the outside) act as coolant channels.',
   allExceptBase:
     'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
+  floodedPool:
+    'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
 };
 
 function fmtCells(n: number): string {
@@ -35,6 +37,7 @@ export default function ControlsPanel() {
   const cycleResult = useAppStore((s) => s.cycleResult);
   const cycleStale = useAppStore((s) => s.cycleStale);
   const effectiveTcoolant = useAppStore((s) => s.effectiveTcoolant);
+  const effectiveFloodedSpec = useAppStore((s) => s.effectiveFloodedSpec);
 
   const matKind: MatKind =
     plate.material.name === MATERIALS.copper.name && plate.material.k === MATERIALS.copper.k
@@ -58,6 +61,11 @@ export default function ControlsPanel() {
 
   const canRun = plate.mesh !== null && !plate.running;
   const progressPct = plate.progress?.pct ?? null;
+  // E4/P3 M2: a commanded compressor charge (fromCycle source, solved cycle) drives the
+  // level via the level-from-charge inverse — the manual level field is then read-only.
+  const levelFromCharge = Boolean(
+    plate.wettedMode === 'floodedPool' && effectiveFloodedSpec()?.chargeInverse,
+  );
 
   return (
     <>
@@ -101,6 +109,12 @@ export default function ControlsPanel() {
           max={200000}
           step={500}
           suffix="W/(m²·K)"
+          disabled={plate.wettedMode === 'floodedPool'}
+          title={
+            plate.wettedMode === 'floodedPool'
+              ? 'unused in flooded pool — the pool boils at Tsat of the pool pressure'
+              : undefined
+          }
           ariaLabel="Coolant heat transfer coefficient"
           onCommit={(h) => setPlate({ hCoolant: h })}
         />
@@ -152,7 +166,12 @@ export default function ControlsPanel() {
             max={150}
             step={1}
             suffix="°C"
-            disabled={plate.TcoolantMode !== 'manual'}
+            disabled={plate.TcoolantMode !== 'manual' || plate.wettedMode === 'floodedPool'}
+            title={
+              plate.wettedMode === 'floodedPool'
+                ? 'unused in flooded pool — the pool boils at Tsat of the pool pressure'
+                : undefined
+            }
             ariaLabel="Manual coolant temperature"
             onCommit={(c) => setPlate({ TcoolantManual: fromC(c) })}
           />
@@ -165,14 +184,67 @@ export default function ControlsPanel() {
           id="pl-wetted"
           value={plate.wettedMode}
           onChange={(e) =>
-            setPlate({ wettedMode: e.currentTarget.value as 'internalChannels' | 'allExceptBase' })
+            setPlate({
+              wettedMode: e.currentTarget.value as 'internalChannels' | 'allExceptBase' | 'floodedPool',
+            })
           }
         >
           <option value="internalChannels">Internal channels</option>
           <option value="allExceptBase">All except base</option>
+          <option value="floodedPool">Flooded pool</option>
         </select>
         <p className="hint">{WETTED_HELP[plate.wettedMode]}</p>
       </div>
+
+      {plate.wettedMode === 'floodedPool' ? (
+        <>
+          <div className="pl-field">
+            <label htmlFor="pl-flood-level">Liquid level</label>
+            <NumberField
+              // While the inverse is armed the disabled field shows the SOLVED level (the
+              // number that actually governs), not the ignored manual value — Gate-P3
+              // UI-truthfulness finding. Falls back to the manual value pre-solve.
+              value={
+                (levelFromCharge && plate.result?.flooded
+                  ? plate.result.flooded.levelFraction
+                  : plate.floodLevel) * 100
+              }
+              digits={0}
+              min={0}
+              max={100}
+              step={1}
+              suffix="%"
+              disabled={levelFromCharge}
+              title={
+                levelFromCharge
+                  ? 'level from charge — commanded charge on the compressor sets the level'
+                  : undefined
+              }
+              ariaLabel="Flooded pool liquid level"
+              onCommit={(pct) => setPlate({ floodLevel: pct / 100 })}
+            />
+          </div>
+
+          <div className="pl-field">
+            <label htmlFor="pl-flood-vaporh">Vapor-space h</label>
+            <NumberField
+              value={plate.floodVaporH}
+              digits={0}
+              min={0}
+              step={5}
+              suffix="W/(m²·K)"
+              title="0 = adiabatic vapor space"
+              ariaLabel="Flooded pool vapor-space heat transfer coefficient"
+              onCommit={(h) => setPlate({ floodVaporH: h })}
+            />
+          </div>
+
+          <p className="hint">
+            Pool refrigerant + pressure come from the Channels source fields (manual or from
+            cycle).
+          </p>
+        </>
+      ) : null}
 
       <div className="pl-field">
         <label htmlFor="pl-voxel">Voxel size</label>

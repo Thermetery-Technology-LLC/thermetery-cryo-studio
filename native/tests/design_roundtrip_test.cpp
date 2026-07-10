@@ -3,7 +3,7 @@
 // model (design_file.hpp):
 //   - every committed validation/designs/*.json opens, saves, and is byte-idempotent
 //     (open(save())->save() reproduces the same text);
-//   - versions 1..4 accepted, version 5 rejected;
+//   - versions 1..5 accepted, version 6 rejected;
 //   - unknown node kind rejects the whole file, naming the node;
 //   - the "Infinity" mediumFlowCapacity rule revives to +inf and re-encodes to "Infinity";
 //   - the cleanLineSegments drop-segments case (>0.1% aggregate mismatch) keeps lumped scalars;
@@ -57,14 +57,14 @@ static void run() {
       if (r2.ok) {
         check(df2.save() == saved, "fixture save is byte-idempotent: " + name);
       }
-      // The writer always stamps version 4.
-      check(df2.version() == 4, "saved fixture is v4: " + name);
+      // The writer always stamps version 5 (E4/P1: floodLevel + meshImport + floodedPool).
+      check(df2.version() == 5, "saved fixture is v5: " + name);
     }
   }
   check(fixtureCount >= 3, "at least 3 committed design fixtures",
         std::to_string(fixtureCount) + " found");
 
-  // ---- versions 1..4 accepted, 5 rejected ----
+  // ---- versions 1..5 accepted, 6 rejected ----
   {
     auto make = [](int ver) {
       std::ostringstream os;
@@ -72,14 +72,14 @@ static void run() {
          << R"(,"app":"cryo-studio","nodes":[],"edges":[]})";
       return os.str();
     };
-    for (int v = 1; v <= 4; ++v) {
+    for (int v = 1; v <= 5; ++v) {
       DesignFile df;
       auto r = df.open(make(v));
       check(r.ok, "version " + std::to_string(v) + " accepted", r.error);
     }
-    DesignFile df5;
-    auto r5 = df5.open(make(5));
-    check(!r5.ok, "version 5 rejected");
+    DesignFile df6;
+    auto r6 = df6.open(make(6));
+    check(!r6.ok, "version 6 rejected");
     // A file with no version field is treated as legacy v1 and accepted.
     DesignFile dfNo;
     auto rNo = dfNo.open(R"({"app":"cryobench","nodes":[],"edges":[]})");
@@ -186,7 +186,7 @@ static void run() {
     check(reparsed["customKey"]["nested"] == true && reparsed["customKey"]["n"] == 7,
           "unknown top-level key preserved");
     check(reparsed["ambient"]["T"] == 300.0, "patched field applied");
-    check(reparsed["version"] == 4, "save stamps v4");
+    check(reparsed["version"] == 5, "save stamps v5");
     // And the save is still byte-idempotent after the patch.
     DesignFile df2;
     check(df2.open(saved).ok, "patched file re-opens");

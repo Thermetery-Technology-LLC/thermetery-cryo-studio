@@ -1,0 +1,447 @@
+/**
+ * E4/P2 M1 — flooded-pool closure integration tests, driven through
+ * runPlateSim (which also pins the dispatch: the E4/P1 FLOODED_POOL_UNAVAILABLE
+ * guard is gone). CoolProp WASM is not available under vitest, so the tests
+ * use a synthetic constant-property SatTable exactly the way couple.test.ts
+ * does; the pool state it encodes (pr = 3e5/4e6 = 0.075, M = 102 g/mol,
+ * Tsat = Tdew = 250 K) sits inside the Cooper envelope.
+ *
+ * The full sample plate exercises the real geometry once; the cheaper cases
+ * run on a small solid box (makeBoxMesh) to keep the suite fast.
+ */
+import { describe, expect, it } from 'vitest';
+import type { PlateSimInput, SatTable } from '../../types';
+import { generateSamplePlate, runPlateSim } from '../index';
+import { makeBoxMesh } from '../sample';
+
+const TSAT = 250;
+const POOL_P = 3e5;
+
+function syntheticTable(overrides?: Partial<SatTable>): SatTable {
+  const n = 16;
+  const P = new Float64Array(n);
+  const pLo = 5e4;
+  const pHi = 5e5;
+  for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(pLo) + ((Math.log(pHi) - Math.log(pLo)) * i) / (n - 1));
+  const c = (v: number) => {
+    const a = new Float64Array(n);
+    a.fill(v);
+    return a;
+  };
+  return {
+    fluid: 'TESTFLUID',
+    Pcrit: 4e6,
+    Tcrit: 374,
+    molarMass: 0.102,
+    P,
+    Tbubble: c(TSAT),
+    Tdew: c(TSAT),
+    hF: c(200_000),
+    hG: c(400_000),
+    rhoF: c(1200),
+    rhoG: c(10),
+    muF: c(2e-4),
+    muG: c(1e-5),
+    kF: c(0.09),
+    kG: c(0.012),
+    cpF: c(1400),
+    cpG: c(900),
+    sigma: c(0.01),
+    ...overrides,
+  };
+}
+
+/**
+ * Base flooded input on a 20×20×10 mm solid box. hCoolant/Tcoolant are set to
+ * INVALID values on purpose: floodedPool must not read (or validate) them.
+ */
+function boxInput(overrides?: Partial<PlateSimInput>): PlateSimInput {
+  return {
+    mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+    voxelSize: 1e-3,
+    material: { name: 'copper', k: 390 },
+    hCoolant: 0,
+    Tcoolant: Number.NaN,
+    wettedMode: 'floodedPool',
+    floodLevel: 0.5,
+    floodVaporH: 40,
+    flooded: { refrigerant: 'TESTFLUID', pressure: POOL_P },
+    load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100 }] },
+    ...overrides,
+  };
+}
+
+function hasCode(result: { warnings: { code: string }[] }, code: string): boolean {
+  return result.warnings.some((w) => w.code === code);
+}
+
+describe('runFloodedPool via runPlateSim — sample plate closure', () => {
+  it('converges within the outer cap at level 0.5 / vaporH 40 and closes the energy balance', { timeout: 120_000 }, () => {
+    const input: PlateSimInput = {
+      ...boxInput(),
+      mesh: generateSamplePlate(),
+      load: { sources: [{ x: 0.01, y: 0.01, w: 0.04, d: 0.04, power: 200 }] },
+    };
+    const result = runPlateSim(input, () => {}, syntheticTable());
+
+    expect(result.ok).toBe(true);
+    expect(result.error).toBeUndefined();
+    // Converged: the best-iterate fallback warning must NOT be present.
+    expect(hasCode(result, 'FLOODED_OUTER_NOT_CONVERGED')).toBe(false);
+    // The E4/P1 guard is gone and the invalid hCoolant/Tcoolant were ignored.
+    expect(hasCode(result, 'FLOODED_POOL_UNAVAILABLE')).toBe(false);
+    expect(hasCode(result, 'BAD_COOLANT_BC')).toBe(false);
+    // Pool state is inside the Cooper envelope.
+    expect(hasCode(result, 'COOPER_RANGE')).toBe(false);
+
+    // Physics sanity: the plate runs above Tsat and heat leaves at Tsat.
+    expect(result.Tmax).toBeGreaterThan(TSAT);
+    expect(result.TbaseAvg).toBeGreaterThan(TSAT);
+    expect(result.totalPower).toBeCloseTo(200, 6);
+    expect(result.energyBalance.relError).toBeLessThan(0.05);
+    // Rjc is referenced to the pool Tsat (NOT the NaN Tcoolant).
+    expect(Number.isFinite(result.Rjc)).toBe(true);
+    expect(result.Rjc).toBeGreaterThan(0);
+  });
+});
+
+describe('runFloodedPool via runPlateSim — box cases', () => {
+  it('is deterministic: two identical runs give identical fields', { timeout: 60_000 }, () => {
+    const a = runPlateSim(boxInput(), () => {}, syntheticTable());
+    const b = runPlateSim(boxInput(), () => {}, syntheticTable());
+    expect(a.ok).toBe(true);
+    expect(b.Tmax).toBe(a.Tmax);
+    expect(Array.from(b.T)).toEqual(Array.from(a.T));
+  });
+
+  it('monotone sanity: a higher flood level lowers the peak temperature at the same load', { timeout: 60_000 }, () => {
+    const low = runPlateSim(boxInput({ floodLevel: 0.3, floodVaporH: 0 }), () => {}, syntheticTable());
+    const high = runPlateSim(boxInput({ floodLevel: 0.9, floodVaporH: 0 }), () => {}, syntheticTable());
+    expect(low.ok).toBe(true);
+    expect(high.ok).toBe(true);
+    expect(high.Tmax).toBeLessThan(low.Tmax);
+  });
+
+  it('out-of-range floodLevel is clamped (warning + same field as the clamped value)', { timeout: 60_000 }, () => {
+    const clamped = runPlateSim(boxInput({ floodLevel: 1.5 }), () => {}, syntheticTable());
+    const unit = runPlateSim(boxInput({ floodLevel: 1 }), () => {}, syntheticTable());
+    expect(clamped.ok).toBe(true);
+    const w = clamped.warnings.find((x) => x.code === 'FLOOD_LEVEL_CLAMPED');
+    expect(w).toBeDefined();
+    expect(w!.severity).toBe('warning');
+    expect(w!.message).toBe('flood level 1.50 is outside 0..1 — clamped to 1.00');
+    expect(hasCode(unit, 'FLOOD_LEVEL_CLAMPED')).toBe(false);
+    expect(clamped.Tmax).toBe(unit.Tmax);
+  });
+
+  it('level 0 + adiabatic vapor space → critical FLOODED_NO_WETTED, no solve', () => {
+    const result = runPlateSim(boxInput({ floodLevel: 0, floodVaporH: 0 }), () => {}, syntheticTable());
+    expect(result.ok).toBe(false);
+    const w = result.warnings.find((x) => x.code === 'FLOODED_NO_WETTED');
+    expect(w).toBeDefined();
+    expect(w!.severity).toBe('critical');
+    expect(w!.message).toBe(
+      'flood level leaves no submerged faces and the vapor space is adiabatic (floodVaporH = 0) — nothing to solve',
+    );
+    expect(result.error).toBe(w!.message);
+  });
+
+  it('level 0 + vaporH > 0 → vapor-only solve with FLOODED_NO_SUBMERGED warning', { timeout: 60_000 }, () => {
+    const result = runPlateSim(boxInput({ floodLevel: 0, floodVaporH: 50 }), () => {}, syntheticTable());
+    expect(result.ok).toBe(true);
+    const w = result.warnings.find((x) => x.code === 'FLOODED_NO_SUBMERGED');
+    expect(w).toBeDefined();
+    expect(w!.severity).toBe('warning');
+    expect(w!.message).toBe('flood level leaves no submerged faces — solving vapor-space convection only');
+    expect(result.Tmax).toBeGreaterThan(TSAT);
+    // No Picard loop ran, so it can never report a non-converged outer loop.
+    expect(hasCode(result, 'FLOODED_OUTER_NOT_CONVERGED')).toBe(false);
+  });
+
+  it('missing flooded spec → critical FLOODED_SOURCE_MISSING (even with a table supplied)', () => {
+    const result = runPlateSim(boxInput({ flooded: undefined }), () => {}, syntheticTable());
+    expect(result.ok).toBe(false);
+    const w = result.warnings.find((x) => x.code === 'FLOODED_SOURCE_MISSING');
+    expect(w).toBeDefined();
+    expect(w!.severity).toBe('critical');
+    expect(w!.message).toBe(
+      'floodedPool pool source unresolved — set manual refrigerant + pressure or solve the cycle first',
+    );
+  });
+
+  it('missing saturation table → critical FLOODED_TABLE_MISSING', () => {
+    const result = runPlateSim(boxInput(), () => {});
+    expect(result.ok).toBe(false);
+    const w = result.warnings.find((x) => x.code === 'FLOODED_TABLE_MISSING');
+    expect(w).toBeDefined();
+    expect(w!.severity).toBe('critical');
+    expect(w!.message).toBe('floodedPool needs a pool refrigerant and pressure — saturation table unavailable');
+  });
+
+  it('a load far above Zuber CHF fires a critical FLOODED_CHF_MARGIN', { timeout: 60_000 }, () => {
+    // Fully flooded box, 2 kW on a 4 cm² footprint: average pool flux ≈ 1.7 MW/m²
+    // vs q_CHF ≈ 0.27 MW/m² for the synthetic fluid — ratio far above 1.
+    const result = runPlateSim(
+      boxInput({
+        floodLevel: 1,
+        floodVaporH: 0,
+        load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 2000 }] },
+      }),
+      () => {},
+      syntheticTable(),
+    );
+    const w = result.warnings.find((x) => x.code === 'FLOODED_CHF_MARGIN');
+    expect(w).toBeDefined();
+    expect(w!.severity).toBe('critical');
+    expect(w!.message).toContain('% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)');
+  });
+
+  it('pool state outside the Cooper envelope → COOPER_RANGE info, once', { timeout: 60_000 }, () => {
+    // molarMass 0.001 kg/mol → 1 g/mol, below the M ∈ [2, 200] envelope.
+    const result = runPlateSim(boxInput(), () => {}, syntheticTable({ molarMass: 0.001 }));
+    const hits = result.warnings.filter((x) => x.code === 'COOPER_RANGE');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].severity).toBe('info');
+    expect(hits[0].message).toBe(
+      'pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated',
+    );
+  });
+});
+
+// Gate-P2 review fixes: the message-template pins the NATIVE formatterParity ctest
+// byte-compares against (flooded_test.cpp). The tie values (1.125 etc.) are the JS-vs-printf
+// half-rounding divergence the native tie-aware toFixed closes; on this side they are
+// trivially JS, but the literals pin the templates against refactors and give the cross-side
+// comparison a single source of truth.
+describe('warning-message formatter pins (native byte-parity)', () => {
+  it('FLOOD_LEVEL_CLAMPED template incl. decimal-tie values', async () => {
+    const { floodLevelClamped } = await import('./warnings');
+    expect(floodLevelClamped(1.125, 1).message).toBe(
+      'flood level 1.13 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(78.125, 1).message).toBe(
+      'flood level 78.13 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(-0.125, 0).message).toBe(
+      'flood level -0.13 is outside 0..1 — clamped to 0.00',
+    );
+    expect(floodLevelClamped(1.375, 1).message).toBe(
+      'flood level 1.38 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(2.675, 1).message).toBe(
+      'flood level 2.67 is outside 0..1 — clamped to 1.00',
+    );
+    expect(floodLevelClamped(1.005, 1).message).toBe(
+      'flood level 1.00 is outside 0..1 — clamped to 1.00',
+    );
+  });
+
+  it('FLOODED_OUTER_NOT_CONVERGED reports the wall-field residual in kelvin', async () => {
+    const { floodedOuterNotConverged } = await import('./warnings');
+    expect(floodedOuterNotConverged(0.23, 12).message).toBe(
+      'flooded pool: Outer CHT loop did not converge after 12 iterations (wall-field ' +
+        'residual 2.30e-1 K) — reporting the best-iterate fallback rather than a converged ' +
+        'solution.',
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E4/P3 M2 — level-from-charge inverse (flooded.chargeInverse)
+// ---------------------------------------------------------------------------
+
+/**
+ * Composite "finned" geometry with real free volume in its bounding box: a
+ * 20×20×2 mm base plate plus an 8×8×8 mm pillar. At voxelSize 1 mm the grid
+ * is 20×20×10; layers k = 0..1 are fully solid (zero free volume) and layers
+ * k = 2..9 hold (400 − 64)·1e-9 = 3.36e-7 m³ each ⇒ V_total = 2.688e-6 m³.
+ * With ρf = 1200 / ρg = 10 the interior-level target window is roughly
+ * (2.7e-5, 1.4e-3) kg depending on the swell.
+ */
+function makeFinMesh(): { positions: Float32Array } {
+  const base = makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.002]);
+  const pillar = makeBoxMesh([0.006, 0.006, 0.002], [0.014, 0.014, 0.01]);
+  const positions = new Float32Array(base.positions.length + pillar.positions.length);
+  positions.set(base.positions, 0);
+  positions.set(pillar.positions, base.positions.length);
+  return { positions };
+}
+
+/** External inventory used by every charge case, kg. */
+const EXTERNAL_KG = 1e-3;
+
+/**
+ * chargeInverse input on the finned geometry. floodVaporH 0 keeps the pool
+ * duty equal to the applied load (no vapor-space leak), and floodLevel is set
+ * to a decoy value the inverse must IGNORE.
+ */
+function chargeInput(commandedKg: number, power: number, overrides?: Partial<PlateSimInput>): PlateSimInput {
+  return {
+    ...boxInput(),
+    mesh: makeFinMesh(),
+    floodLevel: 0.2,
+    floodVaporH: 0,
+    load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power }] },
+    flooded: {
+      refrigerant: 'TESTFLUID',
+      pressure: POOL_P,
+      chargeInverse: { commandedKg, externalInventoryKg: EXTERNAL_KG, mdotTotal: 0.005 },
+    },
+    ...overrides,
+  };
+}
+
+describe('level-from-charge inverse via runPlateSim — E4/P3 M2', () => {
+  it('result.flooded is ABSENT on the M1 user-set-level path (P2 byte-stability rule)', { timeout: 60_000 }, () => {
+    const result = runPlateSim(boxInput(), () => {}, syntheticTable());
+    expect(result.ok).toBe(true);
+    expect(result.flooded).toBeUndefined();
+    expect('flooded' in result).toBe(false);
+  });
+
+  it('interior charge lands a level in (0, 1) with converged readouts and exact charge closure', { timeout: 120_000 }, () => {
+    // Target ≈ 5.5e-4 kg ⇒ level ≈ 0.5 at the ~0.56 swell of a 100 W pool.
+    const commanded = EXTERNAL_KG + 5.5e-4;
+    const result = runPlateSim(chargeInput(commanded, 100), () => {}, syntheticTable());
+
+    expect(result.ok).toBe(true);
+    expect(result.error).toBeUndefined();
+    const fl = result.flooded;
+    expect(fl).toBeDefined();
+    expect(fl!.converged).toBe(true);
+    expect(hasCode(result, 'FLOODED_LEVEL_NOT_CONVERGED')).toBe(false);
+    expect(hasCode(result, 'FLOODED_CHARGE_INSUFFICIENT')).toBe(false);
+    expect(hasCode(result, 'FLOODED_OVERCHARGED')).toBe(false);
+
+    expect(fl!.levelFraction).toBeGreaterThan(0.35);
+    expect(fl!.levelFraction).toBeLessThan(0.65);
+    expect(fl!.outerIterations).toBeGreaterThanOrEqual(1);
+    expect(fl!.outerIterations).toBeLessThanOrEqual(6);
+    expect(fl!.swellFraction).toBeGreaterThan(0.3);
+    expect(fl!.swellFraction).toBeLessThan(0.8);
+
+    // Charge balance closes exactly at the reported level (bisection resolution).
+    expect(Math.abs(fl!.liquidMassKg + fl!.vaporMassKg - (commanded - EXTERNAL_KG))).toBeLessThan(1e-8);
+    expect(fl!.liquidMassKg).toBeGreaterThan(0);
+    expect(fl!.vaporMassKg).toBeGreaterThan(0);
+
+    // levelHeightM reference: kminSolid·dx + level·(solid z-extent); kminSolid = 0
+    // here, so it is levelFraction × 10 mm.
+    expect(fl!.levelHeightM).toBeCloseTo(fl!.levelFraction * 0.01, 12);
+    expect(fl!.chfRatio).toBeGreaterThanOrEqual(0);
+    expect(Number.isFinite(fl!.chfRatio)).toBe(true);
+
+    // Physics sanity: the plate still runs above Tsat and closes the balance.
+    expect(result.Tmax).toBeGreaterThan(TSAT);
+    expect(result.energyBalance.relError).toBeLessThan(0.05);
+  });
+
+  it('IGNORES input.floodLevel when chargeInverse is present (the inverse owns the level)', { timeout: 120_000 }, () => {
+    const commanded = EXTERNAL_KG + 5.5e-4;
+    const a = runPlateSim(chargeInput(commanded, 100, { floodLevel: 0.05 }), () => {}, syntheticTable());
+    const b = runPlateSim(chargeInput(commanded, 100, { floodLevel: 0.95 }), () => {}, syntheticTable());
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(b.flooded!.levelFraction).toBe(a.flooded!.levelFraction);
+    expect(b.Tmax).toBe(a.Tmax);
+    // And an out-of-range decoy level must NOT produce the clamp warning.
+    const c = runPlateSim(chargeInput(commanded, 100, { floodLevel: 7 }), () => {}, syntheticTable());
+    expect(hasCode(c, 'FLOOD_LEVEL_CLAMPED')).toBe(false);
+    expect(c.flooded!.levelFraction).toBe(a.flooded!.levelFraction);
+  });
+
+  it('MONOTONICITY: commandedKg up ⇒ levelFraction up (3 charges, fixed load)', { timeout: 180_000 }, () => {
+    const targets = [2e-4, 5.5e-4, 1e-3];
+    const levels = targets.map((t) => {
+      const r = runPlateSim(chargeInput(EXTERNAL_KG + t, 100), () => {}, syntheticTable());
+      expect(r.ok).toBe(true);
+      expect(r.flooded).toBeDefined();
+      expect(hasCode(r, 'FLOODED_OVERCHARGED')).toBe(false);
+      expect(hasCode(r, 'FLOODED_CHARGE_INSUFFICIENT')).toBe(false);
+      return r.flooded!.levelFraction;
+    });
+    expect(levels[0]).toBeGreaterThan(0);
+    expect(levels[1]).toBeGreaterThan(levels[0]);
+    expect(levels[2]).toBeGreaterThan(levels[1]);
+    expect(levels[2]).toBeLessThan(1);
+  });
+
+  it('MONOTONICITY: applied load up ⇒ levelFraction up at fixed charge (Zivi swell)', { timeout: 180_000 }, () => {
+    // More duty → higher x_char → more void → lower ρ_mix → the same liquid
+    // mass needs a taller column. Verified sign of THIS implementation.
+    const commanded = EXTERNAL_KG + 5.5e-4;
+    const loads = [60, 150, 250];
+    const out = loads.map((p) => {
+      const r = runPlateSim(chargeInput(commanded, p), () => {}, syntheticTable());
+      expect(r.ok).toBe(true);
+      expect(r.flooded).toBeDefined();
+      expect(hasCode(r, 'FLOODED_OVERCHARGED')).toBe(false);
+      return { level: r.flooded!.levelFraction, swell: r.flooded!.swellFraction };
+    });
+    expect(out[1].level).toBeGreaterThan(out[0].level);
+    expect(out[2].level).toBeGreaterThan(out[1].level);
+    // The driver is the swell itself — it must rise with the load too.
+    expect(out[1].swell).toBeGreaterThan(out[0].swell);
+    expect(out[2].swell).toBeGreaterThan(out[1].swell);
+  });
+
+  it('insufficient charge + vapor-space h: level 0, pinned critical warning, vapor-only solve', { timeout: 60_000 }, () => {
+    // external (1e-3) exceeds commanded (5e-4) ⇒ no liquid left for the pool.
+    const result = runPlateSim(chargeInput(5e-4, 100, { floodVaporH: 40 }), () => {}, syntheticTable());
+    expect(result.ok).toBe(true);
+    const w = result.warnings.filter((x) => x.code === 'FLOODED_CHARGE_INSUFFICIENT');
+    expect(w).toHaveLength(1);
+    expect(w[0].severity).toBe('critical');
+    expect(w[0].message).toBe(
+      'commanded charge leaves no liquid in the evaporator (external inventory exceeds the commanded total) — flood level 0',
+    );
+    // The P2 degenerate path took over (vapor-only conduction solve).
+    expect(hasCode(result, 'FLOODED_NO_SUBMERGED')).toBe(true);
+    const fl = result.flooded!;
+    expect(fl.levelFraction).toBe(0);
+    expect(fl.converged).toBe(true);
+    expect(fl.liquidMassKg).toBe(0);
+    expect(fl.vaporMassKg).toBeGreaterThan(0);
+    expect(fl.swellFraction).toBe(0);
+    expect(fl.chfRatio).toBe(0);
+  });
+
+  it('insufficient charge + adiabatic vapor space: pinned warning then the P2 no-wetted failure', () => {
+    const result = runPlateSim(chargeInput(5e-4, 100, { floodVaporH: 0 }), () => {}, syntheticTable());
+    expect(result.ok).toBe(false);
+    expect(hasCode(result, 'FLOODED_CHARGE_INSUFFICIENT')).toBe(true);
+    expect(hasCode(result, 'FLOODED_NO_WETTED')).toBe(true);
+    expect(result.error).toBe(
+      'flood level leaves no submerged faces and the vapor space is adiabatic (floodVaporH = 0) — nothing to solve',
+    );
+    // No usable iterate ⇒ no charge readouts on the error result.
+    expect(result.flooded).toBeUndefined();
+  });
+
+  it('overcharged: level pins to 1 with the pinned warning and a full liquid column', { timeout: 60_000 }, () => {
+    const result = runPlateSim(chargeInput(0.05, 100), () => {}, syntheticTable());
+    expect(result.ok).toBe(true);
+    const w = result.warnings.filter((x) => x.code === 'FLOODED_OVERCHARGED');
+    expect(w).toHaveLength(1);
+    expect(w[0].severity).toBe('warning');
+    expect(w[0].message).toBe(
+      'commanded charge exceeds the evaporator free volume — flood level 1 (liquid backing up the suction line is not modeled)',
+    );
+    const fl = result.flooded!;
+    expect(fl.levelFraction).toBe(1);
+    expect(fl.converged).toBe(true);
+    expect(fl.vaporMassKg).toBe(0);
+    expect(fl.liquidMassKg).toBeGreaterThan(0);
+    expect(fl.levelHeightM).toBeCloseTo(0.01, 12);
+  });
+
+  it('is deterministic: two identical chargeInverse runs give identical readouts and fields', { timeout: 120_000 }, () => {
+    const commanded = EXTERNAL_KG + 5.5e-4;
+    const a = runPlateSim(chargeInput(commanded, 100), () => {}, syntheticTable());
+    const b = runPlateSim(chargeInput(commanded, 100), () => {}, syntheticTable());
+    expect(a.ok).toBe(true);
+    expect(b.flooded).toEqual(a.flooded);
+    expect(b.Tmax).toBe(a.Tmax);
+    expect(Array.from(b.T)).toEqual(Array.from(a.T));
+  });
+});

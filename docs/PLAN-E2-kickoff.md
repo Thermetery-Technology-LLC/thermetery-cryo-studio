@@ -417,7 +417,7 @@ Exact replacement wording for the drifted Track C text:
     shipped flowSplit.ts constants; §2's `'native-sidecar'`/`SIDECAR_GATES` → `'native'`/
     `NATIVE_GATES`; §D4 note that shipped outer gates (0.05 K / 1% / cap min(30,max(2,
     spec??12))) are authoritative.
-14. **e2-native-program.md** → SUPERSEDED banners on §4.5 (Anderson outer loop; damped-Newton
+14. **superseded-e2-native-program.md** → SUPERSEDED banners on §4.5 (Anderson outer loop; damped-Newton
     flow split) and §2.4 (`ChtSteadyInput.outer.andersonDepth` retired to the experimental
     flag; shipped `ChannelBins` authoritative).
 15. **M11.1 wording** → "routeMath legs + writeback per-leg segment emission (routeSync
