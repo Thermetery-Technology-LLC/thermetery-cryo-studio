@@ -17,6 +17,10 @@
 > (pure addition, no classic blocks touched); the golden case-count guard in
 > `src/engine/validation/goldens.test.ts` set to 8 (classic's 7 cases + the
 > flooded case) instead of upstream's 10.
+>
+> Note: the `docs/` drop policy means this branch has the E4 mesh-import/flooded-evaporator
+> **code** without its design/status docs. For the rationale and design record, see `main`'s
+> `docs/PLAN-E4-kickoff.md` and `docs/design/e4-coldplate-status.md`.
 
 # React + TypeScript + Vite
 

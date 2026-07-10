@@ -1,3 +1,10 @@
+> **Branch note (added 2026-07-10).** This file is carried over unmodified from `main` and describes
+> the full v2 architecture, including native/. This `web-classic` branch is a pre-native snapshot (see
+> `README.md`'s provenance banner) and has **no `native/` directory** — the `native/` ownership row
+> below and the `docs/ARCHITECTURE-v2.md` §7–8 (native program) references do not apply here; treat
+> them as `main`-only. Everything else in this file (engine, store, 2D UI, E1 channels, E2 line
+> segments) is accurate for this branch.
+
 # Cryo Studio (formerly CryoBench) — Architecture
 
 A web-based refrigeration system builder + faithful simulator ("PC Building Simulator for HVAC/phase-change").
@@ -56,7 +63,8 @@ directories must not import engine internals beyond `src/engine/types.ts` (types
 knowledge (correlations, numerics, tuning constants) never lives in a UI file. This keeps a future OSS
 split a repo split, not surgery. The 3D workshop (`src/ui/workshop/`), engine, and CHT solvers stay
 closed. See `docs/ARCHITECTURE-v2.md` for the full v2 architecture (line-loss contract, workshop/router
-data models, renderer decision, and the E0–E3 fidelity ladder).
+data models, renderer decision, and the F0–F3 fidelity ladder — not to be confused with the E1/E2/E3
+execution epics of the same numbers; see that doc's §6 naming note).
 
 ## Simulation model (v1)
 
