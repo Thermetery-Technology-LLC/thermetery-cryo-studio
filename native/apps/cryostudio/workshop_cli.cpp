@@ -532,6 +532,70 @@ bool gateLine(const nlohmann::json& got, const nlohmann::json& want, const std::
   return true;
 }
 
+/// Diagnostic ONLY — never changes the --check-workshop MATCH/MISMATCH verdict (that stays a
+/// strict byte-exact compare, deliberately, since mesh buffers are pinned by FNV-1a-64 hash and
+/// a hash has no notion of "near"; loosening the verdict itself could mask a real regression).
+/// Depth-first structural walk, first divergence wins, so a MISMATCH is actionable instead of a
+/// bare verdict — e.g. distinguishing a `mesh.positionsHash` divergence (tessellation-value
+/// noise, incl. possible cross-compiler libm ULP drift in trig-based tube/primitive curves —
+/// see routeNear above) from a plain `transform`/`rgba` value drift (which WOULD be visible as
+/// literal numbers here, not hashed).
+bool describeFirstJsonDiff(const ojson& got, const ojson& want, const std::string& path,
+                           std::string& out) {
+  // nlohmann's value_t distinguishes number_integer/number_unsigned/number_float even though
+  // they're all semantically "number" (e.g. a literal 1280 parses as number_unsigned, while the
+  // same value assigned from a C++ int lands as number_integer) — compare numerically first so
+  // that doesn't read as a spurious type mismatch ahead of the real diff.
+  if (got.is_number() && want.is_number()) {
+    if (got.get<double>() != want.get<double>()) {
+      out = path + ": got " + got.dump() + " want " + want.dump();
+      return true;
+    }
+    return false;
+  }
+  if (got.type() != want.type()) {
+    out = path + ": type differs (got " + std::string(got.type_name()) + ", want " +
+          std::string(want.type_name()) + ")";
+    return true;
+  }
+  if (got.is_object()) {
+    for (auto it = want.begin(); it != want.end(); ++it) {
+      if (!got.contains(it.key())) {
+        out = path + "." + it.key() + ": missing in dump";
+        return true;
+      }
+    }
+    for (auto it = got.begin(); it != got.end(); ++it) {
+      if (!want.contains(it.key())) {
+        out = path + "." + it.key() + ": unexpected in dump (not in golden)";
+        return true;
+      }
+      if (describeFirstJsonDiff(it.value(), want.at(it.key()), path + "." + it.key(), out)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (got.is_array()) {
+    if (got.size() != want.size()) {
+      out = path + ": array size differs (got " + std::to_string(got.size()) + ", want " +
+            std::to_string(want.size()) + ")";
+      return true;
+    }
+    for (std::size_t i = 0; i < got.size(); i++) {
+      if (describeFirstJsonDiff(got[i], want[i], path + "[" + std::to_string(i) + "]", out)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (got != want) {
+    out = path + ": got " + got.dump() + " want " + want.dump();
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 int checkRouteSpec(cryo::app::AppState& app, const std::string& casePath) {
@@ -627,6 +691,23 @@ int runWorkshopCli(cryo::app::AppState& app, const WorkshopCliOptions& opts) {
       const bool match = gs.str() == dumped;
       std::printf("dump-workshop: golden gate (%s) = %s\n", opts.checkWorkshop.c_str(),
                   match ? "MATCH" : "MISMATCH");
+      if (!match) {
+        // Diagnostic only (see describeFirstJsonDiff) — the verdict above is unaffected.
+        try {
+          const ojson want = ojson::parse(gs.str());
+          std::string diff;
+          if (describeFirstJsonDiff(doc, want, "$", diff)) {
+            std::fprintf(stderr, "dump-workshop: first diff: %s\n", diff.c_str());
+          } else {
+            std::fprintf(stderr,
+                          "dump-workshop: parsed docs are structurally identical "
+                          "(byte diff is formatting-only, e.g. trailing whitespace)\n");
+          }
+        } catch (const std::exception& e) {
+          std::fprintf(stderr, "dump-workshop: golden parse failed for diagnostics: %s\n",
+                       e.what());
+        }
+      }
       return match ? 0 : 1;
     }
     if (opts.wsImage.empty()) return 0;
