@@ -143,7 +143,8 @@ void numRow(const NumField& f, const std::function<void(double)>& commit) {
 
   const float unitW = (f.unit != nullptr && f.unit[0] != '\0') ? ImGui::CalcTextSize(f.unit).x : 0.0f;
   float inputW = kColWScaled() - (unitW > 0.0f ? unitW + kGapScaled() : 0.0f);
-  if (inputW < 24.0f) inputW = 24.0f;
+  const float minInputW = 24.0f * uiScale();
+  if (inputW < minInputW) inputW = minInputW;
 
   ImGui::SameLine(0.0f, 0.0f);
   ImGui::SetCursorPosX(x0 + rowW - kColWScaled());
@@ -568,12 +569,12 @@ void drawInspector(cryo::app::AppState& app) {
 
   // .insp-title: per-kind icon (partKindColor) at 16px + partName(node), --text.
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  const float ih = 16.0f;
+  const float ih = 16.0f * uiScale();
   const ImVec2 cp = ImGui::GetCursorScreenPos();
   const float lh = ImGui::GetTextLineHeight();
   drawPartIcon(dl, kind, ImVec2(cp.x + ih * 0.5f, cp.y + lh * 0.5f), ih, partKindColor(kind));
   ImGui::Dummy(ImVec2(ih, lh));
-  ImGui::SameLine(0.0f, 7.0f);
+  ImGui::SameLine(0.0f, 7.0f * uiScale());
   ImGui::PushStyleColor(ImGuiCol_Text, kText);
   ImGui::TextUnformatted(cryo::app::partName(*node).c_str());
   ImGui::PopStyleColor();
@@ -587,7 +588,7 @@ void drawInspector(cryo::app::AppState& app) {
 
   // .insp-delete: full-width danger button (margin-top 14px), border danger-40% mix, hover
   // bg danger-10% mix + danger border.
-  ImGui::Dummy(ImVec2(0.0f, 8.0f));
+  ImGui::Dummy(ImVec2(0.0f, 8.0f * uiScale()));
   ImGui::PushStyleColor(ImGuiCol_Button, kPanel2);
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kDeleteHoverBg);
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, kDeleteHoverBg);

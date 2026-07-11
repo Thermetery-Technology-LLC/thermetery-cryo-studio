@@ -224,9 +224,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   // ---- paint the canvas (uses the possibly-updated snapshot) ----
   ImDrawList* dl = ImGui::GetWindowDrawList();
   dl->AddRectFilled(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH),
-                    kPanel2, 6.0f);
+                    kPanel2, 6.0f * uiScale());
   dl->AddRect(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH), kBorder,
-              6.0f);
+              6.0f * uiScale());
   // plate outline (rounded rect, rx 1 mm), fill --panel / stroke --border.
   {
     const ImVec2 a = toScreen(0, 0);
@@ -245,7 +245,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const ImVec2 a = toScreen(sx, sy);
     const ImVec2 b = toScreen(sx + sw, sy + sd);
     dl->AddRectFilled(a, b, sel ? kRectFillSel : kRectFill);
-    dl->AddRect(a, b, kHot, 0.0f, 0, sel ? 2.0f : 1.0f);  // .selected -> heavier accent stroke
+    dl->AddRect(a, b, kHot, 0.0f, 0, (sel ? 2.0f : 1.0f) * uiScale());  // .selected -> heavier accent stroke
 
     // centered label (tsx:213-215) — s.label ?? `src {i+1}`: NULLISH coalescing, so an
     // empty-string label renders BLANK (web behavior; the truthy test is only for
@@ -270,7 +270,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     dl->AddRect(a, b, kAccent32, 0.0f, 0, 0.6f);  // thin --accent outline
   }
   // advance the ImGui cursor past the canvas (InvisibleButton left it mid-canvas).
-  ImGui::SetCursorScreenPos(ImVec2(canvasOrigin.x, canvasOrigin.y + availH + 8.0f));
+  ImGui::SetCursorScreenPos(ImVec2(canvasOrigin.x, canvasOrigin.y + availH + 8.0f * uiScale()));
 
   // ============================================================================
   // Preset row (tsx:233-263)

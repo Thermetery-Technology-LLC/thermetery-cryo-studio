@@ -63,7 +63,7 @@ void endCardGroup(ImU32 borderColor = kBorder) {
   ImGui::EndGroup();
   const ImVec2 mn = ImGui::GetItemRectMin();
   const ImVec2 mx = ImGui::GetItemRectMax();
-  ImGui::GetWindowDrawList()->AddRect(mn, mx, borderColor, 6.0f);
+  ImGui::GetWindowDrawList()->AddRect(mn, mx, borderColor, 6.0f * cryostudio::ui::uiScale());
 }
 
 // .pl-panel h3 / .pl-field > label: both render as small muted text (11-12px --muted in the
@@ -101,7 +101,8 @@ void checkboxLine(const char* imguiId, const std::string& text, bool& value,
 // .chip: a small pill badge (border + text in `color`, no fill) — non-interactive so it can
 // repeat per-row in a table without ImGui id collisions (Dummy needs no id).
 void chipBadge(const char* text, ImVec4 color) {
-  const ImVec2 pad(8.0f, 2.0f);
+  const float us = cryostudio::ui::uiScale();
+  const ImVec2 pad(8.0f * us, 2.0f * us);
   const ImVec2 textSize = ImGui::CalcTextSize(text);
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const ImVec2 size(textSize.x + pad.x * 2.0f, textSize.y + pad.y * 2.0f);
@@ -537,7 +538,7 @@ void drawChannelsCard(cryo::app::AppState& st, PlateLabUiState&) {
 
 void drawChannelsResults(cryo::app::AppState& st, PlateLabUiState& ui,
                          const cryo::PlateChannelsResult& channels) {
-  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
   mutedText("Refrigerant channels");
 
   const cryo::LoopResult* loop = nullptr;
@@ -640,7 +641,7 @@ void drawChannelsResults(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::SetTooltip("Gungor–Winterton boiling-h correlation accuracy class");
   }
 
-  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
   if (ImGui::Button("Apply duty + ΔP to loop", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
     ui.applyStatus = st.applyPlateToLoop();
   }
@@ -659,7 +660,7 @@ void drawChannelsResults(cryo::app::AppState& st, PlateLabUiState& ui,
 // --------------------------------------------------------------------------------------------
 
 void drawFloodedResults(const cryo::FloodedChargeResult& flooded) {
-  ImGui::Dummy(ImVec2(0.0f, 4.0f));
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
   mutedText("Flooded level (from charge)");
   if (ImGui::BeginTable("##res-flooded", 2, ImGuiTableFlags_SizingStretchProp)) {
     resRow("Liquid level", cryo::app::fmt(flooded.levelFraction * 100.0, 1) + " %");
@@ -814,7 +815,7 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
 
     if (st.plate.bodies.size() > 1) {
-      ImGui::Dummy(ImVec2(0.0f, 4.0f));
+      ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
       mutedText("Bodies");
       // Applied AFTER the table: setMeshImport re-derives and REPLACES st.plate.bodies and
       // meshImport, so mutating mid-loop would dangle `body`/`hidden` (and the tri/bounds
@@ -896,13 +897,13 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     hintText(meshImportHint(st.plate.meshImport));
   }
 
-  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
   checkboxLine("persist-camera", "Remember camera view", persistCamera,
                "Keep the 3D camera angle when switching tabs, in both the plate lab and the "
                "workshop, instead of re-framing to the default view.");
 
   endCardGroup();
-  ImGui::Dummy(ImVec2(0.0f, 10.0f));
+  ImGui::Dummy(ImVec2(0.0f, 10.0f * cryostudio::ui::uiScale()));
 }
 
 // ==============================================================================================
@@ -1132,7 +1133,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
   }
 
   endCardGroup();
-  ImGui::Dummy(ImVec2(0.0f, 10.0f));
+  ImGui::Dummy(ImVec2(0.0f, 10.0f * cryostudio::ui::uiScale()));
 
   drawChannelsCard(st, ui);
 }
@@ -1188,7 +1189,7 @@ void drawPlateResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
                                              (*st.plate.meshBounds)[0], st.plate.load.sources);
   }
   if (!junctions.empty()) {
-    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
     mutedText("Junction estimate");
     if (ImGui::BeginTable("##res-junc", 2, ImGuiTableFlags_SizingStretchProp)) {
       for (const cryo::app::JunctionEstimate& j : junctions) {
@@ -1204,7 +1205,7 @@ void drawPlateResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
   // load rect carried contactResistance (ResultsPanel.tsx ContactSourcesResults; the
   // channels/flooded presence rule). Strings byte-verbatim vs the .tsx namesake.
   if (result->contactSources.has_value()) {
-    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
     mutedText("Contact stack (junction)");
     if (ImGui::BeginTable("##res-contact", 2, ImGuiTableFlags_SizingStretchProp)) {
       int idx = 0;

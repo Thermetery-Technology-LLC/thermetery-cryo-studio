@@ -174,7 +174,7 @@ void mutedTextWrapped(const char* s) {
 /// (Dummy) so tooltips/hover work. Pass an empty label for a value-only chip.
 void pillChip(const char* label, const char* value, ImU32 borderCol, ImU32 bgCol,
               ImU32 labelCol, ImU32 valueCol) {
-  const float padX = 8.0f, padY = 3.0f, gap = 5.0f;
+  const float padX = 8.0f * uiScale(), padY = 3.0f * uiScale(), gap = 5.0f * uiScale();
   const bool hasLabel = label != nullptr && label[0] != '\0';
   const bool hasValue = value != nullptr && value[0] != '\0';
   const ImVec2 lsz = hasLabel ? ImGui::CalcTextSize(label) : ImVec2(0, 0);
@@ -198,16 +198,16 @@ void pillChip(const char* label, const char* value, ImU32 borderCol, ImU32 bgCol
 float pillChipWidth(const char* label, const char* value) {
   const bool hasLabel = label != nullptr && label[0] != '\0';
   const bool hasValue = value != nullptr && value[0] != '\0';
-  float w = 16.0f;  // 2 * padX
+  float w = 16.0f * uiScale();  // 2 * padX
   if (hasLabel) w += ImGui::CalcTextSize(label).x;
-  if (hasLabel && hasValue) w += 5.0f;
+  if (hasLabel && hasValue) w += 5.0f * uiScale();
   if (hasValue) w += ImGui::CalcTextSize(value).x;
   return w;
 }
 
 /// SameLine with flex-wrap: break the row when the next chip won't fit (gap 6px).
 void chipSameLineWrap(float nextW) {
-  ImGui::SameLine(0.0f, 6.0f);
+  ImGui::SameLine(0.0f, 6.0f * uiScale());
   if (ImGui::GetContentRegionAvail().x < nextW) ImGui::NewLine();
 }
 
@@ -255,7 +255,7 @@ void drawLiveReadouts(const cryo::SystemResult& result, bool stale) {
                           "suction side (see warnings in Results)");
       }
     }
-    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * uiScale()));
   }
 
   for (std::size_t i = 0; i < result.loops.size(); ++i) {
@@ -266,10 +266,10 @@ void drawLiveReadouts(const cryo::SystemResult& result, bool stale) {
     ImGui::PushStyleColor(ImGuiCol_Text, kText);
     ImGui::TextUnformatted(title.c_str());
     ImGui::PopStyleColor();
-    ImGui::SameLine(0.0f, 8.0f);
+    ImGui::SameLine(0.0f, 8.0f * uiScale());
     fluidChip(loop.refrigerant);
     if (stale) {
-      ImGui::SameLine(0.0f, 8.0f);
+      ImGui::SameLine(0.0f, 8.0f * uiScale());
       staleBadge();
     }
 
@@ -295,7 +295,7 @@ void drawLiveReadouts(const cryo::SystemResult& result, bool stale) {
       chipSameLineWrap(pillChipWidth("charge", chargeLabel->c_str()));
       pillChip("charge", chargeLabel->c_str(), kBorder, kPanel2, kMutedU32, kTextU32);
     }
-    if (i + 1 < result.loops.size()) ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    if (i + 1 < result.loops.size()) ImGui::Dummy(ImVec2(0.0f, 4.0f * uiScale()));
   }
 
   ImGui::EndGroup();
@@ -324,13 +324,13 @@ void drawPhHud(const ca::AppState& app, const cryo::SystemResult& result) {
     }
 
     // .ws-hud-ph-card: max-width 360px; the diagram scales to the card width.
-    const float cardW = std::min(ImGui::GetContentRegionAvail().x, 360.0f);
+    const float cardW = std::min(ImGui::GetContentRegionAvail().x, 360.0f * uiScale());
     const std::string childId = "ws-hud-ph-" + loop.loopId;
     if (ImGui::BeginChild(childId.c_str(), ImVec2(cardW, 0.0f), ImGuiChildFlags_AutoResizeY,
                           ImGuiWindowFlags_NoScrollbar)) {
       const std::string& title = i < labels.size() ? labels[i] : loop.loopId;
       ImGui::TextUnformatted(title.c_str());
-      ImGui::SameLine(0.0f, 8.0f);
+      ImGui::SameLine(0.0f, 8.0f * uiScale());
       fluidChip(loop.refrigerant);
       const auto it = app.domes.find(loop.refrigerant);
       const cryo::SaturationDome* dome = (it != app.domes.end()) ? &it->second : nullptr;
@@ -352,21 +352,21 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
   const float runLabelW = app.cycleRunning
                               ? ImGui::CalcTextSize("Solving").x + ImGui::CalcTextSize("X ").x
                               : ImGui::CalcTextSize("▶ Run").x;
-  const float runW = std::max(104.0f, runLabelW + style.FramePadding.x * 2.0f);
-  const float caretTitleW = ImGui::CalcTextSize("▾").x + 6.0f +
+  const float runW = std::max(104.0f * uiScale(), runLabelW + style.FramePadding.x * 2.0f);
+  const float caretTitleW = ImGui::CalcTextSize("▾").x + 6.0f * uiScale() +
                             ImGui::CalcTextSize("Live physics").x;
-  const float headerW = style.WindowPadding.x * 2.0f + caretTitleW + 10.0f + runW;
+  const float headerW = style.WindowPadding.x * 2.0f + caretTitleW + 10.0f * uiScale() + runW;
 
-  const float maxW = std::max(60.0f, viewSize.x - 24.0f);
-  const float maxH = std::max(60.0f, viewSize.y - 24.0f);
+  const float maxW = std::max(60.0f * uiScale(), viewSize.x - 24.0f * uiScale());
+  const float maxH = std::max(60.0f * uiScale(), viewSize.y - 24.0f * uiScale());
   const float hudW = std::min(L.hudCollapsed ? headerW : maxW, maxW);
 
-  ImGui::SetCursorScreenPos(ImVec2(viewMin.x + 12.0f, viewMin.y + 12.0f));
+  ImGui::SetCursorScreenPos(ImVec2(viewMin.x + 12.0f * uiScale(), viewMin.y + 12.0f * uiScale()));
   ImGui::SetNextWindowSizeConstraints(ImVec2(hudW, 0.0f), ImVec2(hudW, maxH));
   ImGui::PushStyleColor(ImGuiCol_ChildBg, kHudBg);
   ImGui::PushStyleColor(ImGuiCol_Border, kBorder);
-  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);  // --radius
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f * uiScale());  // --radius
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
   const bool open = ImGui::BeginChild(
       "ws-hud", ImVec2(hudW, 0.0f),
       ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -375,7 +375,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
     const float rowAvail = ImGui::GetContentRegionAvail().x;
     ImGui::BeginGroup();
     mutedText(L.hudCollapsed ? "▶" : "▾");
-    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::SameLine(0.0f, 6.0f * uiScale());
     ImGui::PushStyleColor(ImGuiCol_Text, kText);
     ImGui::TextUnformatted("Live physics");
     ImGui::PopStyleColor();
@@ -390,7 +390,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
     // ready / already solving); deps.solverBusy adds the shell's solver-thread busy signal.
     const bool runDisabled = app.workerStatus != ca::WorkerStatus::Ready || app.cycleRunning ||
                              deps.solverBusy;
-    ImGui::SameLine(0.0f, std::max(10.0f, rowAvail - toggleW - runW));
+    ImGui::SameLine(0.0f, std::max(10.0f * uiScale(), rowAvail - toggleW - runW));
     ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccent);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccent);
@@ -458,7 +458,7 @@ void readoutRow(const char* dt, const std::string& dd) {
 
 void drawTubeInspector(ca::AppState& app, WorkshopViewState& state,
                        const WorkshopViewDeps& deps, const ws::LiveBinding& binding) {
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
 
   // <h3>Tube</h3>
   mutedText("Tube");
@@ -543,7 +543,7 @@ void drawTubeInspector(ca::AppState& app, WorkshopViewState& state,
                               ImGuiChildFlags_AlwaysUseWindowPadding)) {
       mutedText(segmentLabel(live->segment));
       if (binding.stale) {
-        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::SameLine(0.0f, 8.0f * uiScale());
         staleBadge();
       }
       readoutRow("Temperature", live->tStart == live->tEnd
@@ -687,7 +687,7 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
   bool imageDrawn = false;
   if (state.renderer == nullptr) {
     // V1 create failed (or hasn't landed): loud placeholder note, never fatal (contract).
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
     mutedTextWrapped(
         "Workshop renderer unavailable \xE2\x80\x94 the 3D viewport is disabled (see the "
         "startup log for the device error).");
@@ -769,14 +769,14 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
                 const float py = viewMin.y + static_cast<float>((1.0 - ndc.y) / 2.0) * viewSize.y;
                 // Radius ≈ the projected 0.012 m nub scaled up like the web's emissive halo.
                 ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->AddCircleFilled(ImVec2(px, py), 5.0f, IM_COL32(0x53, 0xd7, 0xf0, 0xb0));
-                dl->AddCircle(ImVec2(px, py), 8.0f, kAccentU32, 0, 2.0f);
+                dl->AddCircleFilled(ImVec2(px, py), 5.0f * uiScale(), IM_COL32(0x53, 0xd7, 0xf0, 0xb0));
+                dl->AddCircle(ImVec2(px, py), 8.0f * uiScale(), kAccentU32, 0, 2.0f * uiScale());
               }
             }
           }
         }
       } else {
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
         ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
         ImGui::TextWrapped("Workshop render failed: %s", err.c_str());
         ImGui::PopStyleColor();

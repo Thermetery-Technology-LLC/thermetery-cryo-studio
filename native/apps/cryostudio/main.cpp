@@ -1239,7 +1239,7 @@ void drawPlateViewport(ShellState& st) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float tw = static_cast<float>(st.fieldTex->width());
     const float th = static_cast<float>(st.fieldTex->height());
-    const float scale = std::min(avail.x / tw, (avail.y - 4.0f) / th);
+    const float scale = std::min(avail.x / tw, (avail.y - 4.0f * cryostudio::ui::uiScale()) / th);
     const ImVec2 sz(tw * (scale > 0 ? scale : 1.0f), th * (scale > 0 ? scale : 1.0f));
     if (st.view3d)
       ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
@@ -1309,14 +1309,15 @@ cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
 // Viewport / Plate Results / Warnings / Log): warnings render inside the Results card and the
 // status line lives in the N5.2 status bar, exactly like the web.
 void drawPlateLabView(ShellState& st) {
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
+  const float us = cryostudio::ui::uiScale();
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * us, 10.0f * us));
   const bool open = ImGui::Begin("Plate Lab");
   ImGui::PopStyleVar();
   if (open) {
-    const bool narrow = ImGui::GetContentRegionAvail().x < 1200.0f;
-    const float kLeftW = narrow ? 260.0f : 300.0f;
-    const float kRightW = narrow ? 340.0f : 400.0f;
-    const float kGap = 10.0f;
+    const bool narrow = ImGui::GetContentRegionAvail().x < 1200.0f * us;
+    const float kLeftW = (narrow ? 260.0f : 300.0f) * us;
+    const float kRightW = (narrow ? 340.0f : 400.0f) * us;
+    const float kGap = 10.0f * us;
     const cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kGap, 0.0f));
 
@@ -1537,7 +1538,8 @@ void buildUi(ShellState& st) {
   // compliance for the proprietary product: every bundled component is permissive. View-independent
   // (a floating modal-less window), so drawn after the per-view windows.
   if (st.showCredits) {
-    ImGui::SetNextWindowSize(ImVec2(560, 420), ImGuiCond_FirstUseEver);
+    const float us = cryostudio::ui::uiScale();
+    ImGui::SetNextWindowSize(ImVec2(560.0f * us, 420.0f * us), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("About / Credits", &st.showCredits)) {
       ImGui::TextUnformatted("Cryo Studio — a Thermetery engineering simulator (proprietary).");
       ImGui::TextUnformatted("Bundled third-party components (all permissive licenses):");

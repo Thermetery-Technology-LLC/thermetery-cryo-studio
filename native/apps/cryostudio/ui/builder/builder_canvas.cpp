@@ -465,11 +465,11 @@ struct ControlsHover {
   bool zoomIn{false}, zoomOut{false}, fit{false};
 };
 
-void paintControls(ImDrawList* dl, ImVec2 rectMin, float btnSize, ControlsHover hv) {
+void paintControls(ImDrawList* dl, ImVec2 rectMin, float btnSize, ControlsHover hv, float s) {
   ImFont* font = ImGui::GetFont();
   const ImVec2 rectMax(rectMin.x + btnSize, rectMin.y + btnSize * 3.0f);
-  dl->AddRectFilled(rectMin, rectMax, kPanel, 8.0f);
-  dl->AddRect(rectMin, rectMax, kBorder, 8.0f, 1.0f);
+  dl->AddRectFilled(rectMin, rectMax, kPanel, 8.0f * s);
+  dl->AddRect(rectMin, rectMax, kBorder, 8.0f * s, 1.0f);
   dl->AddLine(ImVec2(rectMin.x, rectMin.y + btnSize), ImVec2(rectMax.x, rectMin.y + btnSize),
              kBorder, 1.0f);
   dl->AddLine(ImVec2(rectMin.x, rectMin.y + 2.0f * btnSize),
@@ -523,7 +523,7 @@ void paintMiniMap(ImDrawList* dl, ImVec2 rectMin, ImVec2 rectSize, const ca::Gra
   dl->AddRectFilled(ImVec2(vpMax.x, vpMin.y), ImVec2(rectMax.x, vpMax.y), mask);          // right
 
   dl->PopClipRect();
-  dl->AddRect(rectMin, rectMax, kBorder, 8.0f, 1.0f);
+  dl->AddRect(rectMin, rectMax, kBorder, 8.0f * s, 1.0f);
 }
 
 }  // namespace
@@ -662,7 +662,7 @@ void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
 
   if (app.nodes.empty()) paintEmptyHint(dl, origin, avail, s);
   if (!app.compileErrors.empty()) paintCompileIssues(dl, origin, avail, app.compileErrors, s);
-  paintControls(dl, controlsMin, kBtnSize, ControlsHover{hoverIn, hoverOut, hoverFit});
+  paintControls(dl, controlsMin, kBtnSize, ControlsHover{hoverIn, hoverOut, hoverFit}, s);
   paintMiniMap(dl, miniMin, miniSize, layout, mini, viewportFlowRect, s);
 
   dl->PopClipRect();

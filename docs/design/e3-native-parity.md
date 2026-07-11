@@ -30,6 +30,8 @@ GUI now edits.
 
 **E3 CLOSED** (2026-07-08): all four milestones (N5 cycle-in-app + chrome + Results, N6 Builder, N7 Plate Lab, N8 Workshop 3D) DONE with gates PASSED. The native app carries full GUI feature parity with the web reference per the E3 kickoff plan; every recorded deviation is documented in the contract headers and lane reports referenced above.
 
+**Post-close amendment (2026-07-11)**: the N5.3 P-h painter deviation "text at the window font size" is retired — `ph_diagram.cpp` now draws at the results.css `.rv-ph-*` SVG sizes (10/11 px viewBox units) scaled with the plot, floored at 6 CSS px (the web has no floor; the floor is the replacement recorded deviation). Motivated by the display-scale audit at 150% Windows DPI: window-font text collided the point/band labels on the 360-px Workshop HUD card. The pt-label halo / y-axis rotation / dash / single-font deviations stand. Same change set: `uiScale()` applied to the 70 absolute-px display items the shallow DPI pass missed (see `fix/dpi-uiscale-sweep`).
+
 ## Baseline (pre-E3 reference for every gate's "nothing regressed" clause)
 
 - `ctest --preset dev-w64devkit -L cpu`: **33/33 passed** (2026-07-06, includes the coolprop-

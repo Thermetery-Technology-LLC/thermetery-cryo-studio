@@ -24,6 +24,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/types.hpp"
 #include "ph_diagram.hpp"
+#include "ui_scale.hpp"
 
 namespace cryostudio::ui {
 
@@ -54,7 +55,7 @@ void endCardGroup() {
   ImGui::EndGroup();
   const ImVec2 min = ImGui::GetItemRectMin();
   const ImVec2 max = ImGui::GetItemRectMax();
-  ImGui::GetWindowDrawList()->AddRect(min, max, kBorder, 6.0f);
+  ImGui::GetWindowDrawList()->AddRect(min, max, kBorder, 6.0f * uiScale());
 }
 
 // rv-card-title: small, bold-ish, uppercase-intent muted label. (No small-caps font wired; the
@@ -185,7 +186,7 @@ void loopCard(const cryo::LoopResult& loop, const std::string& title) {
   // Bounded width ≈ the web's .rv-loop-card grid column, so the right-aligned values sit next
   // to their labels instead of at the far window edge ([F] gate fix N5.3).
   if (ImGui::BeginTable(("##stats" + loop.loopId).c_str(), 2, ImGuiTableFlags_SizingStretchProp,
-                        ImVec2(460.0f, 0.0f))) {
+                        ImVec2(460.0f * uiScale(), 0.0f))) {
     statRow("Te / Tc \xE2\x80\x94 evap/cond (dew)",
             cryo::app::fmtT(loop.Te) + " / " + cryo::app::fmtT(loop.Tc));
     statRow("Pe / Pc", cryo::app::fmtP(loop.Pe) + " / " + cryo::app::fmtP(loop.Pc));
@@ -473,10 +474,10 @@ void drawEmptyState(cryo::app::AppState& app) {
 
   // Roughly center the empty-state block (rv-empty: margin: auto; max-width: 460px).
   const float avail = ImGui::GetContentRegionAvail().x;
-  const float blockWidth = std::min(avail, 460.0f);
+  const float blockWidth = std::min(avail, 460.0f * uiScale());
   const float indent = (avail - blockWidth) * 0.5f;
   if (indent > 0.0f) ImGui::Indent(indent);
-  ImGui::Dummy(ImVec2(1.0f, 48.0f));
+  ImGui::Dummy(ImVec2(1.0f, 48.0f * uiScale()));
 
   ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
   ImGui::SetWindowFontScale(2.0f);
