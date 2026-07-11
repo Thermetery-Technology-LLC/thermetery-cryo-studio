@@ -946,7 +946,7 @@ void drawWorkshopView(cryo::app::AppState& app, WorkshopViewState& state,
       ws::resolvePartTints(app.nodes, app.edges, edgeSegments, app.cycleResult.get());
 
   // ---- layout: full-bleed viewport + right dock column (builder-window idiom) --------------
-  const float kDockW = 264.0f;
+  const float kDockW = 264.0f * uiScale();  // CSS px × UI scale
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
 
   const float canvasW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kDockW);

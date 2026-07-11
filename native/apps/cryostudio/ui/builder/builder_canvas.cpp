@@ -20,6 +20,8 @@
 // TextMeasurer (same font, same raw px sizes) so the two agree pixel-for-pixel.
 #include "ui/builder/builder_canvas.hpp"
 
+#include "ui/ui_scale.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -391,10 +393,11 @@ void paintWire(ImDrawList* dl, ImVec2 origin, const ca::ViewTransform& view,
 // Screen-fixed overlays
 // ------------------------------------------------------------------------------------------
 
-void paintEmptyHint(ImDrawList* dl, ImVec2 origin, ImVec2 avail) {
+void paintEmptyHint(ImDrawList* dl, ImVec2 origin, ImVec2 avail, float s) {
   ImFont* font = ImGui::GetFont();
   // BuilderView.tsx EmptyHint, byte-verbatim ("out -> in" bold approximated: same bytes, no
   // bold font variant wired — same accepted gap as ui/results_view.cpp text weight).
+  // CSS px × the session UI scale `s` (explicit-size AddText bypasses FontScaleDpi).
   const char* line1 =
       "Add parts from the palette, then wire them out \xE2\x86\x92 in following the "
       "refrigerant flow:";
@@ -402,56 +405,58 @@ void paintEmptyHint(ImDrawList* dl, ImVec2 origin, ImVec2 avail) {
       "compressor \xE2\x86\x92 condenser \xE2\x86\x92 TXV / cap tube \xE2\x86\x92 evaporator / "
       "cold plate \xE2\x86\x92 compressor";
   const char* line3 = "\xE2\x80\xA6or load a demo from the top bar.";
-  constexpr float kGap = 8.0f;
-  const ImVec2 sz1 = font->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, line1);
-  const ImVec2 sz2 = font->CalcTextSizeA(12.0f, FLT_MAX, 0.0f, line2);
-  const ImVec2 sz3 = font->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, line3);
+  const float kGap = 8.0f * s;
+  const ImVec2 sz1 = font->CalcTextSizeA(13.0f * s, FLT_MAX, 0.0f, line1);
+  const ImVec2 sz2 = font->CalcTextSizeA(12.0f * s, FLT_MAX, 0.0f, line2);
+  const ImVec2 sz3 = font->CalcTextSizeA(13.0f * s, FLT_MAX, 0.0f, line3);
   const float totalH = sz1.y + sz2.y + sz3.y + 2.0f * kGap;
   const float cx = origin.x + avail.x * 0.5f;
   float y = origin.y + (avail.y - totalH) * 0.5f;
-  dl->AddText(font, 13.0f, ImVec2(cx - sz1.x * 0.5f, y), kMuted, line1);
+  dl->AddText(font, 13.0f * s, ImVec2(cx - sz1.x * 0.5f, y), kMuted, line1);
   y += sz1.y + kGap;
-  dl->AddText(font, 12.0f, ImVec2(cx - sz2.x * 0.5f, y), kAccent, line2);
+  dl->AddText(font, 12.0f * s, ImVec2(cx - sz2.x * 0.5f, y), kAccent, line2);
   y += sz2.y + kGap;
-  dl->AddText(font, 13.0f, ImVec2(cx - sz3.x * 0.5f, y), kMuted, line3);
+  dl->AddText(font, 13.0f * s, ImVec2(cx - sz3.x * 0.5f, y), kMuted, line3);
 }
 
 void paintCompileIssues(ImDrawList* dl, ImVec2 origin, ImVec2 avail,
-                       const std::vector<std::string>& errors) {
+                       const std::vector<std::string>& errors, float s) {
   if (errors.empty()) return;
   ImFont* font = ImGui::GetFont();
-  constexpr float kInset = 12.0f;
+  // CSS px × the session UI scale `s` (explicit-size AddText bypasses FontScaleDpi).
+  const float kFontPx = 12.5f * s;
+  const float kInset = 12.0f * s;
   const float maxH = avail.y * 0.34f;
   const float width = std::max(1.0f, avail.x - 2.0f * kInset);
-  const float textW = std::max(1.0f, width - 28.0f);
+  const float textW = std::max(1.0f, width - 28.0f * s);
 
   const std::string title =
       std::to_string(errors.size()) + (errors.size() == 1 ? " issue" : " issues");
-  const float titleH = font->CalcTextSizeA(12.5f, FLT_MAX, 0.0f, title.c_str()).y;
+  const float titleH = font->CalcTextSizeA(kFontPx, FLT_MAX, 0.0f, title.c_str()).y;
 
   std::vector<std::string> bullets;
   std::vector<ImVec2> sizes;
-  float contentH = titleH + 4.0f;
+  float contentH = titleH + 4.0f * s;
   for (const std::string& e : errors) {
     bullets.push_back("\xE2\x80\xA2 " + e);  // U+2022 bullet ~ <li>, approximating list markup
-    sizes.push_back(font->CalcTextSizeA(12.5f, FLT_MAX, textW, bullets.back().c_str()));
-    contentH += sizes.back().y + 3.0f;
+    sizes.push_back(font->CalcTextSizeA(kFontPx, FLT_MAX, textW, bullets.back().c_str()));
+    contentH += sizes.back().y + 3.0f * s;
   }
-  const float stripH = std::min(maxH, contentH + 20.0f);
+  const float stripH = std::min(maxH, contentH + 20.0f * s);
   const ImVec2 stripMin(origin.x + kInset, origin.y + avail.y - kInset - stripH);
   const ImVec2 stripMax(origin.x + avail.x - kInset, origin.y + avail.y - kInset);
 
   dl->PushClipRect(stripMin, stripMax, true);
-  dl->AddRectFilled(stripMin, stripMax, mixColor(kDanger, kPanel, 0.10f), 8.0f);
-  dl->AddRect(stripMin, stripMax, mixColor(kDanger, kBorder, 0.40f), 8.0f, 1.0f);
+  dl->AddRectFilled(stripMin, stripMax, mixColor(kDanger, kPanel, 0.10f), 8.0f * s);
+  dl->AddRect(stripMin, stripMax, mixColor(kDanger, kBorder, 0.40f), 8.0f * s, 1.0f);
 
-  const float x = stripMin.x + 14.0f;
-  float y = stripMin.y + 10.0f;
-  dl->AddText(font, 12.5f, ImVec2(x, y), kDanger, title.c_str());
-  y += titleH + 4.0f;
+  const float x = stripMin.x + 14.0f * s;
+  float y = stripMin.y + 10.0f * s;
+  dl->AddText(font, kFontPx, ImVec2(x, y), kDanger, title.c_str());
+  y += titleH + 4.0f * s;
   for (std::size_t i = 0; i < bullets.size(); ++i) {
-    dl->AddText(font, 12.5f, ImVec2(x, y), kTextCol, bullets[i].c_str(), nullptr, textW);
-    y += sizes[i].y + 3.0f;
+    dl->AddText(font, kFontPx, ImVec2(x, y), kTextCol, bullets[i].c_str(), nullptr, textW);
+    y += sizes[i].y + 3.0f * s;
   }
   dl->PopClipRect();
 }
@@ -479,22 +484,26 @@ void paintControls(ImDrawList* dl, ImVec2 rectMin, float btnSize, ControlsHover 
     const ImVec2 cellMin(rectMin.x, rectMin.y + btnSize * static_cast<float>(row));
     const ImVec2 cellMax(cellMin.x + btnSize, cellMin.y + btnSize);
     if (hovers[row]) dl->AddRectFilled(cellMin, cellMax, kPanel2);
-    const ImVec2 sz = font->CalcTextSizeA(13.0f, FLT_MAX, 0.0f, glyphs[row]);
-    dl->AddText(font, 13.0f,
+    // 13 CSS px at the 26-px button = btnSize/2 — btnSize already carries the UI scale.
+    const float glyphPx = btnSize * 0.5f;
+    const ImVec2 sz = font->CalcTextSizeA(glyphPx, FLT_MAX, 0.0f, glyphs[row]);
+    dl->AddText(font, glyphPx,
                ImVec2(cellMin.x + (btnSize - sz.x) * 0.5f, cellMin.y + (btnSize - sz.y) * 0.5f),
                kMuted, glyphs[row]);
   }
 }
 
 void paintMiniMap(ImDrawList* dl, ImVec2 rectMin, ImVec2 rectSize, const ca::GraphLayout& layout,
-                 const ca::MiniMapTransform& mini, const ca::Rect& viewportFlowRect) {
+                 const ca::MiniMapTransform& mini, const ca::Rect& viewportFlowRect, float s) {
   const ImVec2 rectMax(rectMin.x + rectSize.x, rectMin.y + rectSize.y);
-  dl->AddRectFilled(rectMin, rectMax, kPanel, 8.0f);
+  dl->AddRectFilled(rectMin, rectMax, kPanel, 8.0f * s);
   dl->PushClipRect(rectMin, rectMax, true);
 
+  // `mini` maps flow → CSS minimap px (miniMapFit ran on the CSS kMiniMapW/H); ×s lands it in
+  // physical px inside the s-scaled rect. miniMapDrag's input divides by s symmetrically.
   const auto M = [&](ca::Vec2 p) {
-    return ImVec2(rectMin.x + static_cast<float>(p.x * mini.scale + mini.offset.x),
-                 rectMin.y + static_cast<float>(p.y * mini.scale + mini.offset.y));
+    return ImVec2(rectMin.x + static_cast<float>(p.x * mini.scale + mini.offset.x) * s,
+                 rectMin.y + static_cast<float>(p.y * mini.scale + mini.offset.y) * s);
   };
   for (const ca::NodeLayout& n : layout.nodes) {
     dl->AddRectFilled(M({n.rect.x, n.rect.y}), M({n.rect.right(), n.rect.bottom()}),
@@ -523,7 +532,15 @@ void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
   ImVec2 avail = ImGui::GetContentRegionAvail();
   avail.x = std::max(1.0f, avail.x);
   avail.y = std::max(1.0f, avail.y);
-  ui.canvasSizeScreen = {static_cast<double>(avail.x), static_cast<double>(avail.y)};
+  // Session UI scale (fix 2026-07-11): the canvas VIEW (ui.canvas.view), canvasSizeScreen,
+  // and every interaction coordinate stay in CSS space — identical to the web, where the
+  // browser multiplies by devicePixelRatio at raster time. Painting goes through `paintView`
+  // (x·s, y·s, zoom·s) below, which scales nodes/text/pins/edges/dots uniformly; pointer
+  // input divides by s on the way in. The layout measurer stays UNSCALED — flow units are
+  // what zoom multiplies, and the headless --dump-graph-layout byte golden shares that
+  // measurer (headless uiScale() == 1.0, ui_scale.hpp).
+  const float s = uiScale();
+  ui.canvasSizeScreen = {static_cast<double>(avail.x / s), static_cast<double>(avail.y / s)};
   const ImVec2 origin = ImGui::GetCursorScreenPos();
 
   // Layout built ONCE/frame; beginFrame consumes needFitView (contract: called first).
@@ -534,12 +551,16 @@ void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
   };
   const ca::GraphLayout layout = ca::layoutGraph(app.nodes, measure);
   ca::beginFrame(ui.canvas, layout, ui.canvasSizeScreen);
+  const ca::ViewTransform paintView{ui.canvas.view.x * s, ui.canvas.view.y * s,
+                                    ui.canvas.view.zoom * s};
 
   // Overlay rects, computed once so the input pass and the paint pass agree on geometry.
-  constexpr float kMargin = 12.0f;
-  constexpr float kBtnSize = 26.0f;
+  // CSS px × s, the drawPlateLegend convention.
+  const float kMargin = 12.0f * s;
+  const float kBtnSize = 26.0f * s;
   const ImVec2 controlsMin(origin.x + kMargin, origin.y + avail.y - kMargin - kBtnSize * 3.0f);
-  const ImVec2 miniSize(static_cast<float>(ca::kMiniMapW), static_cast<float>(ca::kMiniMapH));
+  const ImVec2 miniSize(static_cast<float>(ca::kMiniMapW) * s,
+                        static_cast<float>(ca::kMiniMapH) * s);
   const ImVec2 miniMin(origin.x + avail.x - kMargin - miniSize.x,
                       origin.y + avail.y - kMargin - miniSize.y);
 
@@ -585,8 +606,11 @@ void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
   if (clickFit) ui.canvas.needFitView = true;
 
   if (miniActive && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
+    // miniMapDrag converts minimap px → flow via mini.scale, which is CSS-space — divide the
+    // physical mouse delta by s to match.
     ca::miniMapDrag(ui.canvas,
-                    {static_cast<double>(io.MouseDelta.x), static_cast<double>(io.MouseDelta.y)},
+                    {static_cast<double>(io.MouseDelta.x / s),
+                     static_cast<double>(io.MouseDelta.y / s)},
                     mini);
   }
   if (miniHovered && io.MouseWheel != 0.0f) {
@@ -597,8 +621,8 @@ void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
     ca::wheelZoom(ui.canvas, center, static_cast<double>(io.MouseWheel));
   }
 
-  const ca::Vec2 localMouse{static_cast<double>(io.MousePos.x - origin.x),
-                            static_cast<double>(io.MousePos.y - origin.y)};
+  const ca::Vec2 localMouse{static_cast<double>((io.MousePos.x - origin.x) / s),
+                            static_cast<double>((io.MousePos.y - origin.y) / s)};
   if (canvasClicked) ca::pointerDown(ui.canvas, app, layout, localMouse);
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && ui.canvas.drag != ca::DragKind::None) {
     ca::pointerMove(ui.canvas, app, layout, localMouse);
@@ -622,24 +646,24 @@ void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   dl->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
 
-  paintDots(dl, origin, avail, ui.canvas.view);
-  paintEdges(dl, origin, ui.canvas.view, layout, app.edges, ui.canvas.selectedEdgeId);
-  if (ui.canvas.wire) paintWire(dl, origin, ui.canvas.view, layout, *ui.canvas.wire);
+  paintDots(dl, origin, avail, paintView);
+  paintEdges(dl, origin, paintView, layout, app.edges, ui.canvas.selectedEdgeId);
+  if (ui.canvas.wire) paintWire(dl, origin, paintView, layout, *ui.canvas.wire);
 
   // Nodes: array order, selected node LAST (paints on top, mirrors DOM z-order on select).
   for (const ca::NodeLayout& n : layout.nodes) {
     const bool selected = app.selectedNodeId.has_value() && *app.selectedNodeId == n.id;
-    if (!selected) paintNode(dl, n, ui.canvas.view, origin, false, measure);
+    if (!selected) paintNode(dl, n, paintView, origin, false, measure);
   }
   if (app.selectedNodeId) {
     const ca::NodeLayout* sel = ca::findNode(layout, *app.selectedNodeId);
-    if (sel) paintNode(dl, *sel, ui.canvas.view, origin, true, measure);
+    if (sel) paintNode(dl, *sel, paintView, origin, true, measure);
   }
 
-  if (app.nodes.empty()) paintEmptyHint(dl, origin, avail);
-  if (!app.compileErrors.empty()) paintCompileIssues(dl, origin, avail, app.compileErrors);
+  if (app.nodes.empty()) paintEmptyHint(dl, origin, avail, s);
+  if (!app.compileErrors.empty()) paintCompileIssues(dl, origin, avail, app.compileErrors, s);
   paintControls(dl, controlsMin, kBtnSize, ControlsHover{hoverIn, hoverOut, hoverFit});
-  paintMiniMap(dl, miniMin, miniSize, layout, mini, viewportFlowRect);
+  paintMiniMap(dl, miniMin, miniSize, layout, mini, viewportFlowRect, s);
 
   dl->PopClipRect();
 }
