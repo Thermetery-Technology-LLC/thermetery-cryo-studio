@@ -36,6 +36,7 @@
 #include "render3d.hpp"
 #include "solver_thread.hpp"
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
+#include "ui/ui_scale.hpp"      // session UI scale (Windows display-scale mirror)
 #include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
 #include "ui/builder/builder_canvas.hpp"   // N6: BuilderUiState + drawBuilderCanvas
 #include "ui/builder/builder_palette.hpp"  // N6: drawBuilderPalette
@@ -480,7 +481,32 @@ struct ShellState {
   /// (the web `hasField && tempRange` presence rule).
   const void* legendKey{nullptr};
   std::optional<std::array<double, 2>> legendRange;
+
+  /// UI scaling (View ▸ "Scale UI with Windows display", default ON). `systemScale` is the
+  /// GLFW window content scale — the Windows resolution scaler (1.5 at 150%) — re-polled
+  /// every frame so monitor moves re-apply. Session-scoped like persistCamera. `uiScaleDirty`
+  /// defers (re)application to the TOP of the frame loop: fonts/style must never change
+  /// mid-frame.
+  bool scaleWithWindows{true};
+  float systemScale{1.0f};
+  bool uiScaleDirty{false};
 };
+
+// Apply the session UI scale: rebuild the style from its defaults at the chosen scale (the
+// app's only style setup is StyleColorsDark — ScaleAllSizes on a fresh style stays
+// deterministic and non-cumulative), let ImGui 1.92's dynamic-font path rasterize crisply via
+// style.FontScaleDpi (no atlas rebuild), and publish the scale for the absolute-px widgets
+// (cryostudio::ui::uiScale — field widths, the viewport legend). Call ONLY between frames.
+void applyUiScale(ShellState& st) {
+  const float s = st.scaleWithWindows ? st.systemScale : 1.0f;
+  ImGuiStyle& style = ImGui::GetStyle();
+  style = ImGuiStyle();
+  ImGui::StyleColorsDark();
+  style.ScaleAllSizes(s);
+  style.FontScaleDpi = s;
+  cryostudio::ui::setUiScale(s);
+  st.uiScaleDirty = false;
+}
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
 // finite temperature range). Void/NaN voxels → a neutral gray.
@@ -1125,8 +1151,10 @@ void drawPlateLegend(ImVec2 imgPos, ImVec2 imgSize, const std::array<double, 2>&
   const std::string hi = cryo::app::fmtT(range[1]);
   const ImVec2 loSz = ImGui::CalcTextSize(lo.c_str());
   const ImVec2 hiSz = ImGui::CalcTextSize(hi.c_str());
-  const float gradW = 140.0f, gradH = 10.0f, gap = 8.0f, padX = 10.0f, padY = 6.0f;
-  const float inset = 10.0f;
+  const float us = cryostudio::ui::uiScale();  // CSS px × devicePixelRatio, the web's own rule
+  const float gradW = 140.0f * us, gradH = 10.0f * us, gap = 8.0f * us, padX = 10.0f * us,
+              padY = 6.0f * us;
+  const float inset = 10.0f * us;
   const float rowH = std::max(gradH, std::max(loSz.y, hiSz.y));
   const ImVec2 pillSz(loSz.x + gap + gradW + gap + hiSz.x + 2 * padX, rowH + 2 * padY);
   const ImVec2 p1(imgPos.x + imgSize.x - inset, imgPos.y + imgSize.y - inset);  // pill max
@@ -1134,8 +1162,8 @@ void drawPlateLegend(ImVec2 imgPos, ImVec2 imgSize, const std::array<double, 2>&
   if (p0.x < imgPos.x || p0.y < imgPos.y) return;  // image too small for the overlay
 
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  dl->AddRectFilled(p0, p1, IM_COL32(8, 12, 18, 184), 6.0f);  // rgba(8,12,18,0.72), --radius
-  dl->AddRect(p0, p1, ImGui::GetColorU32(ImGuiCol_Border), 6.0f);
+  dl->AddRectFilled(p0, p1, IM_COL32(8, 12, 18, 184), 6.0f * us);  // rgba(8,12,18,0.72), --radius
+  dl->AddRect(p0, p1, ImGui::GetColorU32(ImGuiCol_Border), 6.0f * us);
   const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
   float x = p0.x + padX;
   const float midY = p0.y + padY + rowH * 0.5f;
@@ -1432,6 +1460,17 @@ void buildUi(ShellState& st) {
       // native dialog itself, so the menu item just dispatches.
       if (ImGui::MenuItem("Open design...") && actions.onLoadDesign) actions.onLoadDesign();
       if (ImGui::MenuItem("Save design...") && actions.onSaveDesign) actions.onSaveDesign();
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+      // Follow the Windows resolution scaler (GLFW content scale) for fonts, style metrics,
+      // and px-sized widgets. Session-scoped (the persistCamera precedent). The toggle only
+      // marks the scale dirty — fonts/style are rebuilt at the top of the NEXT frame, never
+      // mid-frame.
+      char scaleLabel[64];
+      std::snprintf(scaleLabel, sizeof(scaleLabel), "Scale UI with Windows display (%d%%)",
+                    static_cast<int>(st.systemScale * 100.0f + 0.5f));
+      if (ImGui::MenuItem(scaleLabel, nullptr, &st.scaleWithWindows)) st.uiScaleDirty = true;
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -2219,6 +2258,14 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "[solver] --plate-backend gpu is headless-only for now (windowed shell keeps "
                  "the CPU engine; volk global-dispatch constraint) — see e2-native-app-status.md\n");
+  // Windows display scale (150% ⇒ 1.5): follow it by default (View menu toggles). Applied
+  // here, before the first frame — fonts rasterize crisply at the scaled size from frame one.
+  {
+    float sx = 1.0f, sy = 1.0f;
+    glfwGetWindowContentScale(gpu->glfwWindow(), &sx, &sy);
+    app.systemScale = sx > 0.0f ? sx : 1.0f;
+    applyUiScale(app);
+  }
   app.camAz = opts.camAz;
   app.camEl = opts.camEl;
 #ifdef _WIN32
@@ -2335,6 +2382,19 @@ int main(int argc, char** argv) {
     }
 
     glfwPollEvents();
+
+    // UI scale upkeep (between frames — fonts/style must never change mid-frame): re-poll the
+    // window content scale (monitor moves / live scaler changes; GLFW_SCALE_TO_MONITOR already
+    // resizes the window) and apply any pending View-menu toggle.
+    {
+      float sx = 0.0f, sy = 0.0f;
+      glfwGetWindowContentScale(gpu->glfwWindow(), &sx, &sy);
+      if (sx > 0.0f && sx != app.systemScale) {
+        app.systemScale = sx;
+        if (app.scaleWithWindows) app.uiScaleDirty = true;
+      }
+    }
+    if (app.uiScaleDirty) applyUiScale(app);
 
     // Handle resize / minimize: rebuild the swapchain when requested or size changed; when
     // minimized (0-size framebuffer), sleep briefly and skip the frame.
