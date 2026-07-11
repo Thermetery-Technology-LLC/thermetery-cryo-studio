@@ -482,5 +482,25 @@ charge off `computeCharge()`; cap-tube length as a multiplicative interval). Sco
 agent-days) with decisions D-E6-1..8 answering the stub's Q-E6-1..4. Status: DRAFT, pending
 user sign-off.
 
+## Amendment 2026-07-11 — local release lane is the gate of record; cloud CI demoted
+
+Decision (user, 2026-07-11): private releases are built and gated LOCALLY; GitHub Actions no
+longer gates anything. `scripts/native/release.ps1` is the lane of record: clean clone of the
+COMMITTED state (replaces CI's missing-file check) + offline CoolProp submodule fill verified
+against the gitlink pin → dev-w64devkit-full build → FULL ctest (gpu labels run — the dev box
+has the device CI never had) → run-gpu-gates + cryoparity cpu/gpu `--check-determinism` →
+portable package `releases/cryostudio-<version>-<sha7>{,.zip}` (exe + shaders/compiled +
+third-party manifest + the gate ledgers + RELEASE.json) → temp clone DELETED → the PACKAGED
+exe re-runs a GPU plate solve, proving the new exe-relative SPIR-V lookup
+(vk/context.cpp resolveSpvDir: arg > $CRYO_SPV_DIR > exe-adjacent shaders/compiled > baked
+default) carried the release; degradation to CPU fails the lane. `ci.yml` triggers are now
+workflow_dispatch + a weekly cron — a non-blocking canary keeping the MSVC second-compiler
+check (the one thing the dev box cannot run) alive; the redundant native-gcc job (an exact
+duplicate of the local toolchain) is removed. First cut: `cryostudio-0.1.0-37289a5.zip`
+(5.9 MB), lane green end-to-end incl. the post-deletion portability smoke (gpu-gates 6/6;
+cryoparity 6 pass / 0 fail / 7 recorded skips per backend, determinism reruns byte-identical).
+RISK recorded: this box IS the release infrastructure — archive `~/tools/native-toolchain` +
+the CoolProp submodule off-box, or a dead disk means rebuilding the toolchain from scratch.
+
 Amendment 2026-07-05: E1/E2 execution plan adopted — see docs/PLAN-E1-native.md (E2 delivery pivoted
 from Electron+sidecar to a native C++/Vulkan/ImGui application).
