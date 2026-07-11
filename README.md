@@ -1,17 +1,87 @@
 # Cryo Studio (formerly CryoBench)
 
-A web-based refrigeration system builder + faithful simulator ("PC Building Simulator for
-HVAC/phase-change"). Assemble vapor-compression systems from parts, run a steady-state thermodynamic
-solve backed by CoolProp (WASM), and analyze cold plates / evaporators imported from CAD (STL) against
-spatially resolved heat loads.
+A refrigeration-system builder + faithful simulator — "PC Building Simulator for HVAC /
+phase-change." Assemble vapor-compression systems from parameterized parts, run a steady-state
+thermodynamic solve backed by CoolProp, and analyze cold plates / evaporators imported from CAD
+(STL) against spatially resolved heat loads. Engine and store are strict SI; unit conversion is
+isolated to the presentation layer.
 
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the stack, module ownership, and simulation model, and
-[`docs/ARCHITECTURE-v2.md`](docs/ARCHITECTURE-v2.md) for the v2 (3D workshop / line-loss / fidelity
-ladder) architecture. Planning docs live under [`docs/`](docs/); a companion native (C++20 + Vulkan)
-application lives in [`native/`](native/).
+Two mirrored implementations ship from this repo, kept in lockstep field-for-field:
+
+- **Web** (`src/`) — Vite + React 19 + TypeScript, zustand, React Flow, three.js. The 2D graph
+  builder, the 3D "workshop" scene, the cycle/plate solvers, and CoolProp (WASM) all run in a
+  Web Worker.
+- **Native** (`native/`) — a self-contained C++20 / Vulkan / Dear ImGui Windows desktop app
+  (`cryostudio.exe`, Track C). It opens the same design files as the web app and runs the same
+  solves natively: a Workshop 3D view, a Builder canvas, a Plate Lab (channels + flooded pool +
+  mesh import), and a Results view with a hand-rolled P-h diagram. Every native feature is
+  gated by ctests comparing its output against web-generated goldens within numeric tolerance —
+  see [`native/README.md`](native/README.md) and
+  [`native/apps/cryostudio/README.md`](native/apps/cryostudio/README.md) for the build and the
+  full UI surface.
+
+The web engine is the source of truth: physics lands web-first with tests/goldens, then is
+transliterated 1:1 into the native libs keeping the exact same arithmetic (never simplified —
+FP parity is gated). See `CLAUDE.md` for the full mirror-discipline contract.
+
+## Architecture
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — the v1 engine: 2D graph builder, steady-state cycle
+  solver, and a uniform-h cold-plate FDM lab.
+- [`docs/ARCHITECTURE-v2.md`](docs/ARCHITECTURE-v2.md) — the v2 additions: the 3D workshop
+  (coupled to physics from day one), an opt-in line-loss / refrigerant-charge model (byte-
+  identical to v1 when absent), and the F0–F3 cold-plate fidelity ladder (F0 uniform-h → F1
+  per-channel two-phase march → F2 coupled 3D-conduction/1D-flow-network CHT, GPU-accelerated →
+  F3 full CFD, out of scope). F-numbers (physics fidelity) are distinct from E-numbers
+  (execution epics below) despite sharing digits.
+- [`docs/PLAN-v2.md`](docs/PLAN-v2.md) — the dated planning ledger of record; per-epic kickoff
+  docs live alongside it (`docs/PLAN-E1-native.md` … `docs/PLAN-E6-kickoff.md`), and
+  command-verified status tables live under [`docs/design/`](docs/design/).
+
+## Status
+
+Execution epics **E1–E4 are CLOSED** (E1: plate per-channel march; E2: the native app shell +
+CHT lab; E3: native GUI parity with the web app; E4: cold-plate mesh-import + flooded-pool
+evaporator support). **E5** (engine-side contact-resistance modeling for heat-source loads) is
+**ACTIVE** — phase α (decoration-only contact resistance) is done, phases β (materials table +
+stack calculator) and γ (solve-for-power under a junction-temperature limit) are not started.
+**E6** (inverse system identification — fitting the cycle solver to a measured operating point)
+is drafted, pending sign-off. See `docs/PLAN-v2.md` for the current ledger.
 
 ## Development
 
-Vite + React 19 + TypeScript. `npm install` is pre-run — do not re-run it per-agent (see
-`ARCHITECTURE.md`). Standard scripts: `npm run dev`, `npm run build`, `npm test` (vitest), lint via
-Oxlint (`.oxlintrc.json`).
+Web (repo root):
+
+```
+npm test                      # vitest run (all)
+npm run typecheck             # tsc -b
+npm run lint                  # oxlint
+npm run goldens:check         # byte-compare all golden fixtures
+npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
+npm run goldens:modules:check # per-module port-parity fixtures
+npm run dev                   # vite dev server
+npm run build                 # tsc -b && vite build
+```
+
+`npm install` is pre-run — do not re-run it per-agent.
+
+Native — see [`native/README.md`](native/README.md) for the full build (the only local
+compiler on this box is w64devkit GCC; MSVC-only steps are CI-only) and
+[`native/apps/cryostudio/README.md`](native/apps/cryostudio/README.md) for running the app.
+Local `ctest` + `vitest` are the gates of record; cloud CI is a non-blocking weekly canary
+(manual dispatch only).
+
+## Layout
+
+```
+src/            web app: engine/ (cycle + plate/CHT solvers), store/ (zustand), ui/ (React)
+native/         C++20/Vulkan/ImGui desktop app + native solver libs (see native/README.md)
+docs/           architecture + planning docs, per-epic status tables (docs/design/)
+validation/     golden fixtures, bench (measured-vs-predicted) data, parity reports
+scripts/        Node build/CI helpers (goldens, bundle/license checks, bench validation)
+```
+
+## License
+
+Proprietary — see [`LICENSE`](LICENSE). No license is granted to use, copy, modify, or
+distribute this repository without prior written permission from the copyright holder.
