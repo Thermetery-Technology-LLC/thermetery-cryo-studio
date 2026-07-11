@@ -148,6 +148,13 @@ struct Options {
                                  // field-for-field, PRE-PREP (before quality→enthalpy on both sides)
   bool plateAsync{false};        // --plate-async: same input through SolverThread::submitPlateAuto,
                                  // byte-compare the canonical result JSON vs the sync solve
+  std::string plateBackend;      // --plate-backend <cpu|gpu>: conduction engine for HEADLESS plate
+                                 // solves (default cpu — every byte gate keeps its behavior). With
+                                 // "gpu", ONE backend is shared by the --plate-async sync and async
+                                 // sides (same-engine byte compare, single Vulkan context); no
+                                 // device ⇒ exit 125 (SKIP). The WINDOWED shell always keeps the
+                                 // CPU engine (volk global-dispatch constraint — see ShellState
+                                 // construction) and only warns when "gpu" was requested.
   std::string plateDemo;         // --plate-demo <design.json>: WINDOWED staging for the [F] visual
                                  // review (mirror --demo-run) — load, sample mesh, Platelab, Run
   int view3d{0};                 // --view3d <layers>: WINDOWED review staging — start the plate
@@ -222,6 +229,15 @@ Options parseArgs(int argc, char** argv) {
       o.checkInputVsLower = true;
     } else if (std::strcmp(argv[i], "--plate-async") == 0) {
       o.plateAsync = true;
+    } else if (std::strcmp(argv[i], "--plate-backend") == 0 && i + 1 < argc) {
+      o.plateBackend = argv[++i];
+      if (o.plateBackend != "cpu" && o.plateBackend != "gpu") {
+        // Reject rather than default: headless treats non-"gpu" as CPU, so a typo ("GPU",
+        // "vulkan") would silently gut the GPU gate while it reports Passed.
+        std::fprintf(stderr, "--plate-backend: expected 'cpu' or 'gpu', got '%s'\n",
+                     o.plateBackend.c_str());
+        std::exit(2);
+      }
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
@@ -1687,6 +1703,22 @@ int main(int argc, char** argv) {
     cryo::PlateSimInput solvedInput = *in;
     const bool needsFloodedPrep =
         in->wettedMode == cryo::WettedMode::FloodedPool && in->flooded.has_value();
+    // --plate-backend gpu (headless — no window ever exists on this path, so the volk global
+    // dispatch is exclusively the conduction context's): ONE GPU backend is created here and
+    // SHARED by the sync solve and (via setInjectedBackend) the SolverThread async solve —
+    // same engine on both sides keeps async==sync a byte compare, and a single Vulkan context
+    // means no second volkLoad* and no teardown through another context's pointers. A box with
+    // no shaderFloat64 device SKIPS (exit 125): a degraded CPU-vs-CPU run would let the gpu
+    // report claim "pass" with nothing executed on a GPU (adversarial-review finding).
+    // Default (flag absent): backend stays null ⇒ the CPU engine, every gate byte-unchanged.
+    std::unique_ptr<cryo::conduction::ConductionBackend> syncBackend;
+    if (opts.plateBackend == "gpu") {
+      syncBackend = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu);
+      if (!syncBackend->fallbackReason().empty()) {
+        std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncBackend->fallbackReason().c_str());
+        return 125;
+      }
+    }
     if (in->channels.has_value() || needsFloodedPrep) {
 #ifdef CRYO_HAVE_COOLPROP
       std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
@@ -1697,7 +1729,7 @@ int main(int argc, char** argv) {
                                                 ? cryostudio::prepareChannelsRun(*props, *in)
                                                 : cryostudio::prepareFloodedRun(*props, *in);
       solvedInput = prep.input;
-      cryo::PlateSimResult res = cryo::plate::simulatePlate(prep.input, prep.table);
+      cryo::PlateSimResult res = cryo::plate::simulatePlate(prep.input, prep.table, syncBackend.get());
       for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
       app.finishRunPlate(std::make_shared<cryo::PlateSimResult>(std::move(res)));
 #else
@@ -1710,7 +1742,7 @@ int main(int argc, char** argv) {
                 "with CRYO_BUILD_COOLPROP=ON to build the pool saturation table.");
 #endif
     } else {
-      cryo::PlateSimResult res = cryo::plate::simulatePlate(*in, std::nullopt);
+      cryo::PlateSimResult res = cryo::plate::simulatePlate(*in, std::nullopt, syncBackend.get());
       app.finishRunPlate(std::make_shared<cryo::PlateSimResult>(std::move(res)));
     }
     const std::shared_ptr<const cryo::PlateSimResult> sync = app.plate.result;
@@ -1743,6 +1775,8 @@ int main(int argc, char** argv) {
     // + solve happen on the worker), canonical result JSON byte-compared vs the sync solve.
     if (opts.plateAsync) {
       cryostudio::SolverThread solver;
+      // Share the sync solve's backend (single Vulkan context — see the syncBackend note).
+      if (syncBackend != nullptr) solver.setInjectedBackend(syncBackend.get());
       solver.submitPlateAuto(*in, "plate-async");
       std::optional<cryostudio::SolverThread::Done> done;
       for (int i = 0; i < 20000 && !done; ++i) {  // up to ~100 s; the sample is sub-second
@@ -2102,6 +2136,19 @@ int main(int argc, char** argv) {
 
   // ---- app state (N7: opens with the store defaults — NO startup solve, NO mesh; web parity) ---
   ShellState app;
+  // The INTERACTIVE shell keeps the CPU conduction engine (the SolverThread default) even when
+  // --plate-backend gpu was given: creating the conduction Vulkan context calls
+  // volkLoadInstance/volkLoadDevice, which rewrite the process-GLOBAL dispatch tables the live
+  // GpuWindow render loop is using — the exact constraint pinned at workshop_renderer.hpp
+  // ("NEVER create a surfaceless [context] while the windowed device is alive"; adversarial
+  // review 2026-07-10 confirmed it applies here, worst on hybrid-GPU boxes). In-app GPU solves
+  // are deferred until the conduction context owns per-context dispatch (VolkDeviceTable, the
+  // VMA pattern) — see e2-native-app-status.md. Headless paths (no window ever exists there)
+  // honor --plate-backend gpu; the CPU engine is now pool-threaded to memory bandwidth.
+  if (opts.plateBackend == "gpu")
+    std::fprintf(stderr,
+                 "[solver] --plate-backend gpu is headless-only for now (windowed shell keeps "
+                 "the CPU engine; volk global-dispatch constraint) — see e2-native-app-status.md\n");
   app.camAz = opts.camAz;
   app.camEl = opts.camEl;
 #ifdef _WIN32

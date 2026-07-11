@@ -20,10 +20,15 @@
 // The UI thread polls takeResult()/takeCycleResult()/takeFluids() once per frame; it NEVER
 // touches Vulkan from the worker (the only cross-thread payloads are CPU-side results).
 //
-// The worker runs single-threaded (default backend), so results stay deterministic (no
-// thread-count variance) and byte-match the synchronous solve. Mid-solve cancellation is not
-// offered — coalescing keeps each queue bounded to one pending job. The plate members and code
-// path are UNTOUCHED by N5.1 (the cycle path is added strictly beside them).
+// CONDUCTION BACKEND: the worker owns one lazily-created conduction backend (default CPU;
+// setBackendPreference(Gpu) BEFORE the first plate submit opts a session into the Vulkan-f64
+// engine, which degrades to CPU with a fallbackReason when no shaderFloat64 device exists —
+// conduction.hpp D-N6). Results stay deterministic either way: the CPU engine is thread-count-
+// invariant (D-N5) and the GPU engine is byte-deterministic per device, so a fixed preference
+// byte-matches the synchronous solve made with the SAME preference (the --plate-async gate).
+// Mid-solve cancellation is not offered — coalescing keeps each queue bounded to one pending
+// job. The plate members and code path are otherwise UNTOUCHED by N5.1 (the cycle path is
+// added strictly beside them).
 //
 // COOLPROP: the cycle/boot paths need the props backend, guarded on CRYO_HAVE_COOLPROP. Built
 // WITHOUT CoolProp, submitCycle still publishes an error-shaped SystemResult ("rebuild with
@@ -43,6 +48,7 @@
 #include <thread>
 #include <vector>
 
+#include "cryo/conduction.hpp"  // ConductionBackend + BackendPreference (D-N6 factory)
 #include "cryo/plate/simulate.hpp"
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
 
@@ -140,8 +146,33 @@ class SolverThread {
   double progress() const { return progress_.load(std::memory_order_relaxed); }
   std::string note() const;  // last progress note (copied under lock)
 
+  // Choose the conduction engine for plate solves. Call BEFORE the first plate submit — the
+  // backend is created lazily on the worker at the first plate job and reused for the session.
+  // Default Cpu, so every existing headless gate keeps its byte behavior. HEADLESS-ONLY for
+  // Gpu: the conduction Vulkan context loads the process-global volk dispatch tables, so it
+  // must never be created while a GpuWindow is alive (workshop_renderer.hpp constraint).
+  void setBackendPreference(cryo::conduction::BackendPreference p) {
+    backendPref_.store(static_cast<int>(p), std::memory_order_release);
+  }
+
+  // Inject an EXTERNAL, non-owning conduction backend the worker uses instead of creating its
+  // own. Call BEFORE the first plate submit; the pointee must outlive this SolverThread. This
+  // exists for the headless --plate-async gpu gate: sync and async sides share ONE Vulkan
+  // context, so there is never a second volkLoad* nor a teardown through another context's
+  // dispatch pointers. The backend's solve() is used strictly sequentially (sync completes
+  // before the async job is submitted).
+  void setInjectedBackend(cryo::conduction::ConductionBackend* b) {
+    injectedBackend_.store(b, std::memory_order_release);
+  }
+  // "gpu" or "cpu — <fallback reason>" once the first plate solve has created the backend;
+  // empty before that. Copied under lock (worker writes once, UI polls).
+  std::string engineDesc() const;
+
  private:
   void run();
+  // Lazily create the worker-confined conduction backend per backendPref_. Called ONLY from
+  // run(); logs the engine + any degradation reason to stderr once.
+  cryo::conduction::ConductionBackend* conductionBackend();
   // Lazily create the thread-confined props backend on the worker thread (mirrors buildE1Table
   // in main.cpp). Returns nullptr when built without CoolProp. Called ONLY from run().
   cryo::PropsAPI* props();
@@ -190,6 +221,15 @@ class SolverThread {
   // or if creation threw). Worker-thread-only after construction — never touched from the UI.
   std::unique_ptr<cryo::PropsAPI> props_;
   bool propsTried_{false};  // guards a single creation attempt (a throw is not retried)
+
+  // Conduction backend — worker-thread-only after creation (the GPU engine owns a Vulkan
+  // context; it must never be touched from the UI thread). Preference/injection read once at
+  // the first plate job.
+  std::atomic<int> backendPref_{static_cast<int>(cryo::conduction::BackendPreference::Cpu)};
+  std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
+  std::unique_ptr<cryo::conduction::ConductionBackend> backend_;
+  bool backendTried_{false};
+  std::string engineDesc_;  // guarded by noteM_ (worker writes once, UI reads)
 
   std::atomic<bool> busy_{false};
   std::atomic<double> progress_{-1.0};

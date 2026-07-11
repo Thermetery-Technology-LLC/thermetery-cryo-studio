@@ -54,6 +54,36 @@ picked back up in E3 (`e3-native-parity.md`) or E4 (`e4-coldplate-status.md`). N
 own GPU-instanced render (`gpu::workshop_renderer`), but that is a separate pipeline for the 3D
 workshop scene, not the plate-lab field render/solve covered by this table.
 
+**Amendment 2026-07-10 (perf/plate-parallel):** the **GPU-f64 solve in-app** row is now
+PARTIALLY shipped — headless only. `SolverThread` owns a lazily-created, worker-confined
+conduction backend (default CPU) and accepts either a `BackendPreference` or an injected
+external backend; `--plate-backend gpu` runs the headless sync+async plate flow on ONE shared
+GPU context (same-engine ⇒ the `--plate-async` byte compare holds; no shaderFloat64 device ⇒
+exit 125 SKIP so the gpu report never claims coverage that didn't run), gated by the new
+`gpu::plate_async_gpu` ctest. **The WINDOWED shell keeps the CPU engine on purpose**: the
+conduction Vulkan context calls volkLoadInstance/volkLoadDevice, which rewrite the
+process-GLOBAL dispatch tables the live GpuWindow render loop reads — the constraint already
+pinned at workshop_renderer.hpp ("NEVER create a surfaceless [context] while the windowed
+device is alive"); the 2026-07-10 adversarial review confirmed the hazard (worst on hybrid-GPU
+boxes, i.e. the reference laptop). Unlock path, now precisely scoped: move the conduction vk
+context to per-context dispatch (`VolkDeviceTable` + instance-proc struct + explicit
+`VmaVulkanFunctions` — the pattern the vendored VMA already uses), ~80 mechanical call sites
+in `libs/conduction/src/vk/**`, re-validated by the existing gpu byte-determinism gates and
+the MANDATORY run-gpu-gates.ps1 for that path. Also still deferred: N4.4 zero-copy publish and
+device-resident-across-outers buffers (v3alpha-native-app.md §3.2). In the same change the
+conduction `ThreadPool` became genuinely persistent (it had been spawning fresh jthreads on
+EVERY `parallelFor` call — ~7×(N−1) create/join cycles per CG iteration — despite its own
+"persistent" header comment; the D-N5 fixed-shape reductions and partition math are unchanged,
+so results stay byte-identical at any thread count, pinned by the existing 1-vs-8 invariance
+gate; the adversarial review caught a workless-worker republication race — fixed by counting
+ALL workers into the per-epoch barrier — and a ctor-exception hang, both before merge).
+Measured: `plate::system` 18.26 s → 2.7–4.9 s (3.7–6.8×; the spread tracks the laptop's
+power/boost state, not the code — `plate::couple` timed identically before/after the race
+fix) and the full plate ctest label 278.6 s → 44.5 s (6.3×, same-day identical-suite pair) on
+the 8C/16T reference box; the cpu-evap 3-body 1 mm import (1.38 M-cell bbox, 239 k solid)
+solves E0 in ~0.4 s, i.e. at memory bandwidth; the pool scales to any `hardware_concurrency`
+(no cap — 32T+ boxes get full width).
+
 ## Environment constraints (record)
 
 - `gh`/CI offline (flaky network) → local `ctest` is the gate. The E1 tests + cryoparity build in a
