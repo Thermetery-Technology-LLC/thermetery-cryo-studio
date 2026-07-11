@@ -7,6 +7,8 @@
 // ui/results_view.cpp / ui/builder/builder_canvas.cpp).
 #include "loadmap_editor.hpp"
 
+#include "../ui_scale.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -279,7 +281,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     for (const cryo::plate::LoadPreset& p : presets) {
       if (p.id == lm.presetId) preview = p.name.c_str();
     }
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 220.0f));
+    ImGui::SetNextItemWidth(
+        std::max(1.0f, ImGui::GetContentRegionAvail().x - 220.0f * uiScale()));
     if (ImGui::BeginCombo("##lm_preset", preview)) {
       if (ImGui::Selectable("Preset…", lm.presetId.empty())) lm.presetId.clear();
       for (const cryo::plate::LoadPreset& p : presets) {
@@ -331,7 +334,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const std::string cur = s.label.value_or("");
     std::snprintf(buf, sizeof(buf), "%s", cur.c_str());
     const std::string hint = "src " + std::to_string(i + 1);
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 210.0f));
+    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 210.0f * uiScale()));
     if (ImGui::InputTextWithHint("##lm_label", hint.c_str(), buf, sizeof(buf))) {
       std::vector<HeatSourceRect> next = sources;
       next[i].label = std::string(buf);

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <limits>
 #include <utility>
@@ -245,6 +246,35 @@ std::string SolverThread::note() const {
   return note_;
 }
 
+std::string SolverThread::engineDesc() const {
+  std::lock_guard<std::mutex> lk(noteM_);
+  return engineDesc_;
+}
+
+// Lazily create the worker-confined conduction backend per backendPref_ (worker thread only).
+// One creation for the session: the GPU engine's Vulkan context is expensive to stand up and
+// legal to reuse across solves; a degraded preference stays degraded (no per-solve retry).
+cryo::conduction::ConductionBackend* SolverThread::conductionBackend() {
+  if (!backendTried_) {
+    backendTried_ = true;
+    cryo::conduction::ConductionBackend* injected =
+        injectedBackend_.load(std::memory_order_acquire);
+    if (injected == nullptr) {
+      const auto pref = static_cast<cryo::conduction::BackendPreference>(
+          backendPref_.load(std::memory_order_acquire));
+      backend_ = cryo::conduction::makeConductionBackend(pref);
+    }
+    cryo::conduction::ConductionBackend* be = injected != nullptr ? injected : backend_.get();
+    std::string desc = be->kind();
+    if (!be->fallbackReason().empty()) desc += " — " + be->fallbackReason();
+    std::fprintf(stderr, "[solver] plate conduction engine: %s\n", desc.c_str());
+    std::lock_guard<std::mutex> lk(noteM_);
+    engineDesc_ = std::move(desc);
+  }
+  cryo::conduction::ConductionBackend* injected = injectedBackend_.load(std::memory_order_acquire);
+  return injected != nullptr ? injected : backend_.get();
+}
+
 // Lazily create the thread-confined props backend (worker thread only). One attempt: a throw is
 // recorded and never retried (matches buildE1Table's once-per-process backend). Returns nullptr
 // when built without CoolProp or if creation threw.
@@ -397,7 +427,7 @@ void SolverThread::run() {
       };
 
       auto result = std::make_shared<cryo::PlateSimResult>(
-          cryo::plate::simulatePlate(plateJob, plateTable, nullptr, onProgress));
+          cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(), onProgress));
 
       std::lock_guard<std::mutex> lk(m_);
       doneResult_ = std::move(result);
@@ -434,7 +464,7 @@ void SolverThread::run() {
                                         ? prepareChannelsRun(*p, autoJob)
                                         : prepareFloodedRun(*p, autoJob);
           cryo::PlateSimResult res =
-              cryo::plate::simulatePlate(prep.input, prep.table, nullptr, onProgress);
+              cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(), onProgress);
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
           result = std::make_shared<cryo::PlateSimResult>(std::move(res));
         } else {
@@ -458,7 +488,7 @@ void SolverThread::run() {
       } else {
         // No prep needed ⇒ a plain solve; no props needed (works either build).
         cryo::PlateSimResult res =
-            cryo::plate::simulatePlate(autoJob, std::nullopt, nullptr, onProgress);
+            cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(), onProgress);
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       }
 

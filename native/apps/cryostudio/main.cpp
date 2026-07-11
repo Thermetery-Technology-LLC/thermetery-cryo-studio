@@ -36,6 +36,7 @@
 #include "render3d.hpp"
 #include "solver_thread.hpp"
 #include "ui/chrome_state.hpp"  // N5.2: ChromeState/ChromeActions + drawTopBar/drawStatusBar
+#include "ui/ui_scale.hpp"      // session UI scale (Windows display-scale mirror)
 #include "ui/results_view.hpp"  // N5.3: drawResultsView (Results window content)
 #include "ui/builder/builder_canvas.hpp"   // N6: BuilderUiState + drawBuilderCanvas
 #include "ui/builder/builder_palette.hpp"  // N6: drawBuilderPalette
@@ -148,6 +149,13 @@ struct Options {
                                  // field-for-field, PRE-PREP (before quality→enthalpy on both sides)
   bool plateAsync{false};        // --plate-async: same input through SolverThread::submitPlateAuto,
                                  // byte-compare the canonical result JSON vs the sync solve
+  std::string plateBackend;      // --plate-backend <cpu|gpu>: conduction engine for HEADLESS plate
+                                 // solves (default cpu — every byte gate keeps its behavior). With
+                                 // "gpu", ONE backend is shared by the --plate-async sync and async
+                                 // sides (same-engine byte compare, single Vulkan context); no
+                                 // device ⇒ exit 125 (SKIP). The WINDOWED shell always keeps the
+                                 // CPU engine (volk global-dispatch constraint — see ShellState
+                                 // construction) and only warns when "gpu" was requested.
   std::string plateDemo;         // --plate-demo <design.json>: WINDOWED staging for the [F] visual
                                  // review (mirror --demo-run) — load, sample mesh, Platelab, Run
   int view3d{0};                 // --view3d <layers>: WINDOWED review staging — start the plate
@@ -222,6 +230,15 @@ Options parseArgs(int argc, char** argv) {
       o.checkInputVsLower = true;
     } else if (std::strcmp(argv[i], "--plate-async") == 0) {
       o.plateAsync = true;
+    } else if (std::strcmp(argv[i], "--plate-backend") == 0 && i + 1 < argc) {
+      o.plateBackend = argv[++i];
+      if (o.plateBackend != "cpu" && o.plateBackend != "gpu") {
+        // Reject rather than default: headless treats non-"gpu" as CPU, so a typo ("GPU",
+        // "vulkan") would silently gut the GPU gate while it reports Passed.
+        std::fprintf(stderr, "--plate-backend: expected 'cpu' or 'gpu', got '%s'\n",
+                     o.plateBackend.c_str());
+        std::exit(2);
+      }
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
@@ -457,7 +474,39 @@ struct ShellState {
   /// (recorded deviation: the web persists it in localStorage). When false, switching INTO the
   /// plate-lab view re-frames the 3D orbit camera to the defaults (the web re-frames on mount).
   bool persistCamera{false};
+
+  /// Temperature-legend cache (web Viewport3D OverlayLegend / finiteTempRange): the finite
+  /// [min, max] of the CURRENT result's T field, memoized by result identity so the O(n) scan
+  /// runs once per solve, not per frame/orbit-drag. nullopt ⇒ no finite temps ⇒ no legend
+  /// (the web `hasField && tempRange` presence rule).
+  const void* legendKey{nullptr};
+  std::optional<std::array<double, 2>> legendRange;
+
+  /// UI scaling (View ▸ "Scale UI with Windows display", default ON). `systemScale` is the
+  /// GLFW window content scale — the Windows resolution scaler (1.5 at 150%) — re-polled
+  /// every frame so monitor moves re-apply. Session-scoped like persistCamera. `uiScaleDirty`
+  /// defers (re)application to the TOP of the frame loop: fonts/style must never change
+  /// mid-frame.
+  bool scaleWithWindows{true};
+  float systemScale{1.0f};
+  bool uiScaleDirty{false};
 };
+
+// Apply the session UI scale: rebuild the style from its defaults at the chosen scale (the
+// app's only style setup is StyleColorsDark — ScaleAllSizes on a fresh style stays
+// deterministic and non-cumulative), let ImGui 1.92's dynamic-font path rasterize crisply via
+// style.FontScaleDpi (no atlas rebuild), and publish the scale for the absolute-px widgets
+// (cryostudio::ui::uiScale — field widths, the viewport legend). Call ONLY between frames.
+void applyUiScale(ShellState& st) {
+  const float s = st.scaleWithWindows ? st.systemScale : 1.0f;
+  ImGuiStyle& style = ImGui::GetStyle();
+  style = ImGuiStyle();
+  ImGui::StyleColorsDark();
+  style.ScaleAllSizes(s);
+  style.FontScaleDpi = s;
+  cryostudio::ui::setUiScale(s);
+  st.uiScaleDirty = false;
+}
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
 // finite temperature range). Void/NaN voxels → a neutral gray.
@@ -1081,14 +1130,75 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
 // Centre viewport: the native 2D-slice / 3D-orbit temperature painter (N4.4) with the point
 // probe, plus the view toggles that used to live in the legacy "Plate & Channels" panel (the
 // web keeps its view controls inside Viewport3D too). N7 scope note (plan of record): the web
-// three.js viewport (overlay modes, z-cutoff, port ghosts) is NOT ported — this stays the
-// proven native painter. [F]-mount (N7.0) still reads the legacy ShellState result fields;
-// Lane D re-points the solve poll at the authoritative store (app.plate) and retires them.
+// three.js viewport (overlay modes, port ghosts) is NOT ported — this stays the proven native
+// painter. Two deviations since closed: the 3D z-cutoff (N7.3) and the temperature color
+// legend (2026-07-10, drawPlateLegend below — the web OverlayLegend's temperature variant;
+// the channels/quality/h legend variants stay unported with their overlay modes). [F]-mount
+// (N7.0) still reads the legacy ShellState result fields; Lane D re-points the solve poll at
+// the authoritative store (app.plate) and retires them.
+
+// Temperature legend overlaid on the field image's bottom-right corner — a 1:1 mirror of the
+// web OverlayLegend temperature variant + .vp-legend/.vp-grad CSS (Viewport3D.tsx:613-619,
+// platelab.css:375-397): "<fmtT(min)>  [140×10 gradient]  <fmtT(max)>", 8 px gaps, 6×10 px
+// padding, translucent rgba(8,12,18,0.72) pill inset 10 px, theme border/text. The strip is
+// three AddRectFilledMultiColor segments sampling viz::tempColor at its knots (0, 1/3, 2/3, 1
+// = blue, cyan, yellow, red) — identical stops to the web's linear-gradient, and tied to the
+// real ramp so a ramp change can never desync the legend. Recorded deviations: the strip's
+// 5 px corner radius is not reproduced (ImGui multicolor rects are square) and the label uses
+// the app font (web: 11 px).
+void drawPlateLegend(ImVec2 imgPos, ImVec2 imgSize, const std::array<double, 2>& range) {
+  const std::string lo = cryo::app::fmtT(range[0]);
+  const std::string hi = cryo::app::fmtT(range[1]);
+  const ImVec2 loSz = ImGui::CalcTextSize(lo.c_str());
+  const ImVec2 hiSz = ImGui::CalcTextSize(hi.c_str());
+  const float us = cryostudio::ui::uiScale();  // CSS px × devicePixelRatio, the web's own rule
+  const float gradW = 140.0f * us, gradH = 10.0f * us, gap = 8.0f * us, padX = 10.0f * us,
+              padY = 6.0f * us;
+  const float inset = 10.0f * us;
+  const float rowH = std::max(gradH, std::max(loSz.y, hiSz.y));
+  const ImVec2 pillSz(loSz.x + gap + gradW + gap + hiSz.x + 2 * padX, rowH + 2 * padY);
+  const ImVec2 p1(imgPos.x + imgSize.x - inset, imgPos.y + imgSize.y - inset);  // pill max
+  const ImVec2 p0(p1.x - pillSz.x, p1.y - pillSz.y);                            // pill min
+  if (p0.x < imgPos.x || p0.y < imgPos.y) return;  // image too small for the overlay
+
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p0, p1, IM_COL32(8, 12, 18, 184), 6.0f * us);  // rgba(8,12,18,0.72), --radius
+  dl->AddRect(p0, p1, ImGui::GetColorU32(ImGuiCol_Border), 6.0f * us);
+  const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
+  float x = p0.x + padX;
+  const float midY = p0.y + padY + rowH * 0.5f;
+  dl->AddText(ImVec2(x, midY - loSz.y * 0.5f), text, lo.c_str());
+  x += loSz.x + gap;
+  const auto knot = [](double t) {
+    const cryo::plate::viz::Color3 c = cryo::plate::viz::tempColor(t);
+    return IM_COL32(static_cast<int>(c[0] * 255.0 + 0.5), static_cast<int>(c[1] * 255.0 + 0.5),
+                    static_cast<int>(c[2] * 255.0 + 0.5), 255);
+  };
+  const float y0 = midY - gradH * 0.5f, y1 = midY + gradH * 0.5f;
+  for (int s = 0; s < 3; ++s) {
+    const float sx0 = x + gradW * (static_cast<float>(s) / 3.0f);
+    const float sx1 = x + gradW * (static_cast<float>(s + 1) / 3.0f);
+    const ImU32 cl = knot(s / 3.0);
+    const ImU32 cr = knot((s + 1) / 3.0);
+    dl->AddRectFilledMultiColor(ImVec2(sx0, y0), ImVec2(sx1, y1), cl, cr, cr, cl);
+  }
+  x += gradW + gap;
+  dl->AddText(ImVec2(x, midY - hiSz.y * 0.5f), text, hi.c_str());
+}
+
 void drawPlateViewport(ShellState& st) {
   // N7: the result is authoritative in the store (app.plate.result). The fieldTex is uploaded from
   // it by the frame poll on arrival + on every control change here.
   const std::shared_ptr<const cryo::PlateSimResult> res = st.app.plate.result;
   const bool haveResult = res && res->ok;
+  // Legend range memo — one O(n) scan per new result (identity-keyed; slider/orbit changes
+  // reuse it). Same full-field finite range BOTH painters normalize their colors with
+  // (colorizeSlice + render3d call viz::finiteTempRange over the identical inputs), so one
+  // legend serves the 2D slice and the 3D surface alike.
+  if (haveResult && res.get() != st.legendKey) {
+    st.legendKey = res.get();
+    st.legendRange = cryo::plate::viz::finiteTempRange(res->solid, res->T);
+  }
   if (haveResult) {
     if (ImGui::Checkbox("3D surface view", &st.view3d)) reuploadSliceFromApp(st);
     if (!st.view3d) {
@@ -1125,6 +1235,10 @@ void drawPlateViewport(ShellState& st) {
       ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
     const ImVec2 imgPos = ImGui::GetCursorScreenPos();
     ImGui::Image(st.fieldTex->textureId(), sz);
+    // Temperature legend (web `hasField && tempRange` presence rule): only over a live field
+    // with at least one finite temperature. Pure draw-list overlay — never affects the image
+    // item's hover state, so the orbit-drag and probe below are untouched.
+    if (st.legendRange.has_value()) drawPlateLegend(imgPos, sz, *st.legendRange);
     // 3D: left-drag over the image orbits the camera (az/el), re-rendering the surface voxels.
     if (st.view3d && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
       const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
@@ -1346,6 +1460,17 @@ void buildUi(ShellState& st) {
       // native dialog itself, so the menu item just dispatches.
       if (ImGui::MenuItem("Open design...") && actions.onLoadDesign) actions.onLoadDesign();
       if (ImGui::MenuItem("Save design...") && actions.onSaveDesign) actions.onSaveDesign();
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+      // Follow the Windows resolution scaler (GLFW content scale) for fonts, style metrics,
+      // and px-sized widgets. Session-scoped (the persistCamera precedent). The toggle only
+      // marks the scale dirty — fonts/style are rebuilt at the top of the NEXT frame, never
+      // mid-frame.
+      char scaleLabel[64];
+      std::snprintf(scaleLabel, sizeof(scaleLabel), "Scale UI with Windows display (%d%%)",
+                    static_cast<int>(st.systemScale * 100.0f + 0.5f));
+      if (ImGui::MenuItem(scaleLabel, nullptr, &st.scaleWithWindows)) st.uiScaleDirty = true;
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -1687,6 +1812,22 @@ int main(int argc, char** argv) {
     cryo::PlateSimInput solvedInput = *in;
     const bool needsFloodedPrep =
         in->wettedMode == cryo::WettedMode::FloodedPool && in->flooded.has_value();
+    // --plate-backend gpu (headless — no window ever exists on this path, so the volk global
+    // dispatch is exclusively the conduction context's): ONE GPU backend is created here and
+    // SHARED by the sync solve and (via setInjectedBackend) the SolverThread async solve —
+    // same engine on both sides keeps async==sync a byte compare, and a single Vulkan context
+    // means no second volkLoad* and no teardown through another context's pointers. A box with
+    // no shaderFloat64 device SKIPS (exit 125): a degraded CPU-vs-CPU run would let the gpu
+    // report claim "pass" with nothing executed on a GPU (adversarial-review finding).
+    // Default (flag absent): backend stays null ⇒ the CPU engine, every gate byte-unchanged.
+    std::unique_ptr<cryo::conduction::ConductionBackend> syncBackend;
+    if (opts.plateBackend == "gpu") {
+      syncBackend = cryo::conduction::makeConductionBackend(cryo::conduction::BackendPreference::Gpu);
+      if (!syncBackend->fallbackReason().empty()) {
+        std::fprintf(stderr, "plate-e2e: SKIP — %s\n", syncBackend->fallbackReason().c_str());
+        return 125;
+      }
+    }
     if (in->channels.has_value() || needsFloodedPrep) {
 #ifdef CRYO_HAVE_COOLPROP
       std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
@@ -1697,7 +1838,7 @@ int main(int argc, char** argv) {
                                                 ? cryostudio::prepareChannelsRun(*props, *in)
                                                 : cryostudio::prepareFloodedRun(*props, *in);
       solvedInput = prep.input;
-      cryo::PlateSimResult res = cryo::plate::simulatePlate(prep.input, prep.table);
+      cryo::PlateSimResult res = cryo::plate::simulatePlate(prep.input, prep.table, syncBackend.get());
       for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
       app.finishRunPlate(std::make_shared<cryo::PlateSimResult>(std::move(res)));
 #else
@@ -1710,7 +1851,7 @@ int main(int argc, char** argv) {
                 "with CRYO_BUILD_COOLPROP=ON to build the pool saturation table.");
 #endif
     } else {
-      cryo::PlateSimResult res = cryo::plate::simulatePlate(*in, std::nullopt);
+      cryo::PlateSimResult res = cryo::plate::simulatePlate(*in, std::nullopt, syncBackend.get());
       app.finishRunPlate(std::make_shared<cryo::PlateSimResult>(std::move(res)));
     }
     const std::shared_ptr<const cryo::PlateSimResult> sync = app.plate.result;
@@ -1743,6 +1884,8 @@ int main(int argc, char** argv) {
     // + solve happen on the worker), canonical result JSON byte-compared vs the sync solve.
     if (opts.plateAsync) {
       cryostudio::SolverThread solver;
+      // Share the sync solve's backend (single Vulkan context — see the syncBackend note).
+      if (syncBackend != nullptr) solver.setInjectedBackend(syncBackend.get());
       solver.submitPlateAuto(*in, "plate-async");
       std::optional<cryostudio::SolverThread::Done> done;
       for (int i = 0; i < 20000 && !done; ++i) {  // up to ~100 s; the sample is sub-second
@@ -2102,6 +2245,27 @@ int main(int argc, char** argv) {
 
   // ---- app state (N7: opens with the store defaults — NO startup solve, NO mesh; web parity) ---
   ShellState app;
+  // The INTERACTIVE shell keeps the CPU conduction engine (the SolverThread default) even when
+  // --plate-backend gpu was given: creating the conduction Vulkan context calls
+  // volkLoadInstance/volkLoadDevice, which rewrite the process-GLOBAL dispatch tables the live
+  // GpuWindow render loop is using — the exact constraint pinned at workshop_renderer.hpp
+  // ("NEVER create a surfaceless [context] while the windowed device is alive"; adversarial
+  // review 2026-07-10 confirmed it applies here, worst on hybrid-GPU boxes). In-app GPU solves
+  // are deferred until the conduction context owns per-context dispatch (VolkDeviceTable, the
+  // VMA pattern) — see e2-native-app-status.md. Headless paths (no window ever exists there)
+  // honor --plate-backend gpu; the CPU engine is now pool-threaded to memory bandwidth.
+  if (opts.plateBackend == "gpu")
+    std::fprintf(stderr,
+                 "[solver] --plate-backend gpu is headless-only for now (windowed shell keeps "
+                 "the CPU engine; volk global-dispatch constraint) — see e2-native-app-status.md\n");
+  // Windows display scale (150% ⇒ 1.5): follow it by default (View menu toggles). Applied
+  // here, before the first frame — fonts rasterize crisply at the scaled size from frame one.
+  {
+    float sx = 1.0f, sy = 1.0f;
+    glfwGetWindowContentScale(gpu->glfwWindow(), &sx, &sy);
+    app.systemScale = sx > 0.0f ? sx : 1.0f;
+    applyUiScale(app);
+  }
   app.camAz = opts.camAz;
   app.camEl = opts.camEl;
 #ifdef _WIN32
@@ -2218,6 +2382,19 @@ int main(int argc, char** argv) {
     }
 
     glfwPollEvents();
+
+    // UI scale upkeep (between frames — fonts/style must never change mid-frame): re-poll the
+    // window content scale (monitor moves / live scaler changes; GLFW_SCALE_TO_MONITOR already
+    // resizes the window) and apply any pending View-menu toggle.
+    {
+      float sx = 0.0f, sy = 0.0f;
+      glfwGetWindowContentScale(gpu->glfwWindow(), &sx, &sy);
+      if (sx > 0.0f && sx != app.systemScale) {
+        app.systemScale = sx;
+        if (app.scaleWithWindows) app.uiScaleDirty = true;
+      }
+    }
+    if (app.uiScaleDirty) applyUiScale(app);
 
     // Handle resize / minimize: rebuild the swapchain when requested or size changed; when
     // minimized (0-size framebuffer), sleep briefly and skip the frame.

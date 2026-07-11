@@ -48,6 +48,8 @@
 
 #include "ui/workshop/workshop_view.hpp"
 
+#include "ui/ui_scale.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -492,7 +494,7 @@ void drawTubeInspector(ca::AppState& app, WorkshopViewState& state,
     const float startX = ImGui::GetCursorPosX();
     const float rowW = ImGui::GetContentRegionAvail().x;
     mutedText("Gauge");
-    const float comboW = 110.0f;
+    const float comboW = 110.0f * uiScale();
     ImGui::SameLine(std::max(startX, startX + rowW - comboW));
     ImGui::SetNextItemWidth(comboW);
     const char* preview = gaugePtr != nullptr ? gaugePtr->label.c_str() : route.gaugeId.c_str();

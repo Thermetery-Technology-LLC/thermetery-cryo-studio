@@ -12,6 +12,8 @@
 // ============================================================================================
 #include "plate_panels.hpp"
 
+#include "../ui_scale.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -690,10 +692,13 @@ std::optional<double> plateNumberField(const char* label, double value, int digi
 
   const bool haveSuffix = suffix != nullptr && suffix[0] != '\0';
   const float suffixW = haveSuffix ? ImGui::CalcTextSize(suffix).x : 0.0f;
-  const float gap = haveSuffix ? 6.0f : 0.0f;
-  float inputW = inputWidthPx >= 0.0f ? inputWidthPx
+  // Fixed widths are CSS-px mirrors — scale by the session UI scale so web parity holds under
+  // the Windows display scaler (the browser scales its px by devicePixelRatio for free).
+  const float us = cryostudio::ui::uiScale();
+  const float gap = haveSuffix ? 6.0f * us : 0.0f;
+  float inputW = inputWidthPx >= 0.0f ? inputWidthPx * us
                                       : ImGui::GetContentRegionAvail().x - suffixW - gap;
-  if (inputW < 24.0f) inputW = 24.0f;
+  if (inputW < 24.0f * us) inputW = 24.0f * us;
   ImGui::SetNextItemWidth(inputW);
 
   if (disabled) ImGui::BeginDisabled();

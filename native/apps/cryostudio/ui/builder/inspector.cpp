@@ -18,6 +18,8 @@
 // ============================================================================================
 #include "ui/builder/inspector.hpp"
 
+#include "ui/ui_scale.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -72,8 +74,9 @@ constexpr ImU32 kDeleteBorder = IM_COL32(0x7c, 0x44, 0x51, 0xff);
 constexpr ImU32 kDeleteHoverBg = IM_COL32(0x2f, 0x28, 0x34, 0xff);
 
 // .insp-row grid: `1fr 118px` — the right column (input + unit) is 118px; .insp-input gap 5px.
-constexpr float kColW = 118.0f;
-constexpr float kGap = 5.0f;
+// CSS px — scaled by the session UI scale like every fixed-px mirror (ui_scale.hpp).
+inline float kColWScaled() { return 118.0f * uiScale(); }
+inline float kGapScaled() { return 5.0f * uiScale(); }
 
 double identityD(double x) { return x; }
 
@@ -139,11 +142,11 @@ void numRow(const NumField& f, const std::function<void(double)>& commit) {
   }
 
   const float unitW = (f.unit != nullptr && f.unit[0] != '\0') ? ImGui::CalcTextSize(f.unit).x : 0.0f;
-  float inputW = kColW - (unitW > 0.0f ? unitW + kGap : 0.0f);
+  float inputW = kColWScaled() - (unitW > 0.0f ? unitW + kGapScaled() : 0.0f);
   if (inputW < 24.0f) inputW = 24.0f;
 
   ImGui::SameLine(0.0f, 0.0f);
-  ImGui::SetCursorPosX(x0 + rowW - kColW);
+  ImGui::SetCursorPosX(x0 + rowW - kColWScaled());
 
   const ImGuiID id = ImGui::GetID("##v");
   FieldBuf& fb = fieldDrafts()[id];
@@ -179,7 +182,7 @@ void numRow(const NumField& f, const std::function<void(double)>& commit) {
   }
 
   if (f.unit != nullptr && f.unit[0] != '\0') {
-    ImGui::SameLine(0.0f, kGap);
+    ImGui::SameLine(0.0f, kGapScaled());
     ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);  // .insp-unit 11px --muted
     ImGui::TextUnformatted(f.unit);
@@ -198,8 +201,8 @@ void comboRow(const char* label, const char* preview, const std::function<void()
   const float x0 = ImGui::GetCursorPosX();
   mutedLabel(label);
   ImGui::SameLine(0.0f, 0.0f);
-  ImGui::SetCursorPosX(x0 + rowW - kColW);
-  ImGui::SetNextItemWidth(kColW);
+  ImGui::SetCursorPosX(x0 + rowW - kColWScaled());
+  ImGui::SetNextItemWidth(kColWScaled());
   if (ImGui::BeginCombo("##c", preview)) {
     drawItems();
     ImGui::EndCombo();
