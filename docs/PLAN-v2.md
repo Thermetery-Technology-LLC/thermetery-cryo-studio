@@ -482,5 +482,35 @@ charge off `computeCharge()`; cap-tube length as a multiplicative interval). Sco
 agent-days) with decisions D-E6-1..8 answering the stub's Q-E6-1..4. Status: DRAFT, pending
 user sign-off.
 
+## Amendment 2026-07-10 — plate solve parallelism (perf/plate-parallel)
+
+Root-caused "only ~2 threads busy during a plate solve": the conduction `ThreadPool` spawned
+and joined fresh `std::jthread`s on every `parallelFor` call (~7×(N−1) create/join cycles per
+CG iteration around µs-scale bodies). It is now a genuinely persistent pool (workers spawned
+once per solve, dispatched via a C++20 atomic epoch; D-N5 partition/reduction shapes unchanged
+⇒ byte-identical at any thread count, no width cap; the review also caught and fixed a
+workless-worker republication race and a ctor-exception hang before merge). And the
+parity-gated GPU-f64 Vulkan CG backend — previously constructed only by tests/cryoparity — is
+wired into the app's HEADLESS paths: `SolverThread` accepts a preference or an injected
+backend, `--plate-backend gpu` runs the sync+async plate flow on ONE shared GPU context
+(SKIP=125 without a device), new `gpu::plate_async_gpu` ctest. The WINDOWED shell deliberately
+keeps the CPU engine: creating the conduction Vulkan context volkLoad*s the process-GLOBAL
+dispatch tables the live GpuWindow is rendering through (the workshop_renderer.hpp
+constraint; adversarial review 2026-07-10) — in-app GPU solves unlock only after the
+conduction context moves to per-context dispatch (VolkDeviceTable, the in-tree VMA pattern),
+recorded as the follow-up in e2-native-app-status.md. Details + measurements:
+`docs/design/e2-native-app-status.md` Amendment 2026-07-10. Reference numbers: `plate::system`
+18.26 s → 2.7–4.9 s (3.7–6.8×, spread = laptop power/boost state); full plate ctest label
+278.6 s → 44.5 s (6.3×); the cpu-evap 3-body import at 1 mm (1.38 M-cell bbox, 239 k solid)
+solves E0 in ~0.4 s on either engine — the threaded CPU CG now sits at the box's memory
+bandwidth, so the GPU's ~5× advantage (gate-c2-audit.md row 7) shows on larger active sets
+and multi-solve E1/flooded runs, not single small solves. Multi-GPU was evaluated and
+REJECTED: a 7-point-stencil CG at ≤100M cells is bandwidth-bound on ONE device; splitting it
+across GPUs adds per-iteration halo exchange over PCIe that erases the gain, and the second
+device on the reference box is a far slower iGPU (the deterministic device pick already
+prefers the discrete one). Still open (recorded, not started): device-resident-across-outers
+GPU buffers (v3alpha-native-app.md §3.2), parallel `assemble()`, web-side WASM-threads/WebGPU
+lanes (docs/research/gpu-strategy.md).
+
 Amendment 2026-07-05: E1/E2 execution plan adopted — see docs/PLAN-E1-native.md (E2 delivery pivoted
 from Electron+sidecar to a native C++/Vulkan/ImGui application).

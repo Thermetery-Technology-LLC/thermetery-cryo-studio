@@ -266,5 +266,19 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("cryostudio::plate_e2e_ui" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # App-side GPU wiring gate: the SAME plate-async byte compare with --plate-backend gpu.
+    # ONE GPU backend is shared by the sync solve and the SolverThread async solve (injected —
+    # single Vulkan context), so async==sync stays a same-engine byte compare (GPU reruns are
+    # byte-deterministic per gpu::cg_determinism). No shaderFloat64 device ⇒ the exe exits 125
+    # and ctest SKIPs — a degraded CPU-vs-CPU pass must never let the gpu report claim GPU
+    # coverage (run-gpu-gates.ps1 maps skips honestly). gpu-labeled so CI (-LE gpu) skips it.
+    add_test(NAME "gpu::plate_async_gpu"
+             COMMAND cryostudio --open "${CRYO_VALIDATION_DIR}/designs/plate-e1-sample-r134a.design.json"
+                     --plate-use-sample --run-plate --plate-async --plate-backend gpu)
+    set_tests_properties("gpu::plate_async_gpu" PROPERTIES
+      LABELS "app;gpu;coolprop"
+      SKIP_RETURN_CODE 125
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
   endif()
 endif()
