@@ -2,12 +2,12 @@ name: CI
 
 # DEMOTED 2026-07-11 (release/local-lane, PLAN-v2 amendment): cloud CI is a non-blocking
 # canary, not a gate — the LOCAL release lane (scripts/native/release.ps1) and local
-# vitest/ctest are the gates of record. Manual dispatch + a weekly run keep the MSVC
-# second-compiler check (the one thing the dev box cannot run) alive without gating merges.
+# vitest/ctest are the gates of record. Manual dispatch ONLY (weekly cron removed
+# 2026-07-11: it burned scheduled Windows minutes with no gating value). Fire the MSVC
+# second-compiler check (the one thing the dev box cannot run) by hand when portability
+# matters — `gh workflow run ci.yml` or the Actions "Run workflow" button.
 "on":
   workflow_dispatch:
-  schedule:
-    - cron: "0 6 * * 1"  # Mondays 06:00 UTC — weekly portability canary
 
 jobs:
   build:
