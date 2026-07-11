@@ -473,6 +473,13 @@ struct ShellState {
   /// (recorded deviation: the web persists it in localStorage). When false, switching INTO the
   /// plate-lab view re-frames the 3D orbit camera to the defaults (the web re-frames on mount).
   bool persistCamera{false};
+
+  /// Temperature-legend cache (web Viewport3D OverlayLegend / finiteTempRange): the finite
+  /// [min, max] of the CURRENT result's T field, memoized by result identity so the O(n) scan
+  /// runs once per solve, not per frame/orbit-drag. nullopt ⇒ no finite temps ⇒ no legend
+  /// (the web `hasField && tempRange` presence rule).
+  const void* legendKey{nullptr};
+  std::optional<std::array<double, 2>> legendRange;
 };
 
 // Colorize the z = sliceK slice of the result T field into nx*ny RGBA8 (viz::tempColor over the
@@ -1097,14 +1104,73 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
 // Centre viewport: the native 2D-slice / 3D-orbit temperature painter (N4.4) with the point
 // probe, plus the view toggles that used to live in the legacy "Plate & Channels" panel (the
 // web keeps its view controls inside Viewport3D too). N7 scope note (plan of record): the web
-// three.js viewport (overlay modes, z-cutoff, port ghosts) is NOT ported — this stays the
-// proven native painter. [F]-mount (N7.0) still reads the legacy ShellState result fields;
-// Lane D re-points the solve poll at the authoritative store (app.plate) and retires them.
+// three.js viewport (overlay modes, port ghosts) is NOT ported — this stays the proven native
+// painter. Two deviations since closed: the 3D z-cutoff (N7.3) and the temperature color
+// legend (2026-07-10, drawPlateLegend below — the web OverlayLegend's temperature variant;
+// the channels/quality/h legend variants stay unported with their overlay modes). [F]-mount
+// (N7.0) still reads the legacy ShellState result fields; Lane D re-points the solve poll at
+// the authoritative store (app.plate) and retires them.
+
+// Temperature legend overlaid on the field image's bottom-right corner — a 1:1 mirror of the
+// web OverlayLegend temperature variant + .vp-legend/.vp-grad CSS (Viewport3D.tsx:613-619,
+// platelab.css:375-397): "<fmtT(min)>  [140×10 gradient]  <fmtT(max)>", 8 px gaps, 6×10 px
+// padding, translucent rgba(8,12,18,0.72) pill inset 10 px, theme border/text. The strip is
+// three AddRectFilledMultiColor segments sampling viz::tempColor at its knots (0, 1/3, 2/3, 1
+// = blue, cyan, yellow, red) — identical stops to the web's linear-gradient, and tied to the
+// real ramp so a ramp change can never desync the legend. Recorded deviations: the strip's
+// 5 px corner radius is not reproduced (ImGui multicolor rects are square) and the label uses
+// the app font (web: 11 px).
+void drawPlateLegend(ImVec2 imgPos, ImVec2 imgSize, const std::array<double, 2>& range) {
+  const std::string lo = cryo::app::fmtT(range[0]);
+  const std::string hi = cryo::app::fmtT(range[1]);
+  const ImVec2 loSz = ImGui::CalcTextSize(lo.c_str());
+  const ImVec2 hiSz = ImGui::CalcTextSize(hi.c_str());
+  const float gradW = 140.0f, gradH = 10.0f, gap = 8.0f, padX = 10.0f, padY = 6.0f;
+  const float inset = 10.0f;
+  const float rowH = std::max(gradH, std::max(loSz.y, hiSz.y));
+  const ImVec2 pillSz(loSz.x + gap + gradW + gap + hiSz.x + 2 * padX, rowH + 2 * padY);
+  const ImVec2 p1(imgPos.x + imgSize.x - inset, imgPos.y + imgSize.y - inset);  // pill max
+  const ImVec2 p0(p1.x - pillSz.x, p1.y - pillSz.y);                            // pill min
+  if (p0.x < imgPos.x || p0.y < imgPos.y) return;  // image too small for the overlay
+
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p0, p1, IM_COL32(8, 12, 18, 184), 6.0f);  // rgba(8,12,18,0.72), --radius
+  dl->AddRect(p0, p1, ImGui::GetColorU32(ImGuiCol_Border), 6.0f);
+  const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
+  float x = p0.x + padX;
+  const float midY = p0.y + padY + rowH * 0.5f;
+  dl->AddText(ImVec2(x, midY - loSz.y * 0.5f), text, lo.c_str());
+  x += loSz.x + gap;
+  const auto knot = [](double t) {
+    const cryo::plate::viz::Color3 c = cryo::plate::viz::tempColor(t);
+    return IM_COL32(static_cast<int>(c[0] * 255.0 + 0.5), static_cast<int>(c[1] * 255.0 + 0.5),
+                    static_cast<int>(c[2] * 255.0 + 0.5), 255);
+  };
+  const float y0 = midY - gradH * 0.5f, y1 = midY + gradH * 0.5f;
+  for (int s = 0; s < 3; ++s) {
+    const float sx0 = x + gradW * (static_cast<float>(s) / 3.0f);
+    const float sx1 = x + gradW * (static_cast<float>(s + 1) / 3.0f);
+    const ImU32 cl = knot(s / 3.0);
+    const ImU32 cr = knot((s + 1) / 3.0);
+    dl->AddRectFilledMultiColor(ImVec2(sx0, y0), ImVec2(sx1, y1), cl, cr, cr, cl);
+  }
+  x += gradW + gap;
+  dl->AddText(ImVec2(x, midY - hiSz.y * 0.5f), text, hi.c_str());
+}
+
 void drawPlateViewport(ShellState& st) {
   // N7: the result is authoritative in the store (app.plate.result). The fieldTex is uploaded from
   // it by the frame poll on arrival + on every control change here.
   const std::shared_ptr<const cryo::PlateSimResult> res = st.app.plate.result;
   const bool haveResult = res && res->ok;
+  // Legend range memo — one O(n) scan per new result (identity-keyed; slider/orbit changes
+  // reuse it). Same full-field finite range BOTH painters normalize their colors with
+  // (colorizeSlice + render3d call viz::finiteTempRange over the identical inputs), so one
+  // legend serves the 2D slice and the 3D surface alike.
+  if (haveResult && res.get() != st.legendKey) {
+    st.legendKey = res.get();
+    st.legendRange = cryo::plate::viz::finiteTempRange(res->solid, res->T);
+  }
   if (haveResult) {
     if (ImGui::Checkbox("3D surface view", &st.view3d)) reuploadSliceFromApp(st);
     if (!st.view3d) {
@@ -1141,6 +1207,10 @@ void drawPlateViewport(ShellState& st) {
       ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", st.sliceK);
     const ImVec2 imgPos = ImGui::GetCursorScreenPos();
     ImGui::Image(st.fieldTex->textureId(), sz);
+    // Temperature legend (web `hasField && tempRange` presence rule): only over a live field
+    // with at least one finite temperature. Pure draw-list overlay — never affects the image
+    // item's hover state, so the orbit-drag and probe below are untouched.
+    if (st.legendRange.has_value()) drawPlateLegend(imgPos, sz, *st.legendRange);
     // 3D: left-drag over the image orbits the camera (az/el), re-rendering the surface voxels.
     if (st.view3d && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
       const ImVec2 d = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
