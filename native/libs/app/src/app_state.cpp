@@ -64,8 +64,8 @@ ojson portRegionToOjson(const std::optional<PortRegion>& region) {
   return j;
 }
 
-// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?} ] } in the HeatSourceRect field
-// order (label emitted only when present — optional key).
+// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?,contactResistance?} ] } in the
+// HeatSourceRect field order (optional keys emitted only when present).
 ojson loadMapToOjson(const LoadMap& load) {
   ojson sources = ojson::array();
   for (const auto& s : load.sources) {
@@ -76,6 +76,7 @@ ojson loadMapToOjson(const LoadMap& load) {
     sj["d"] = s.d;
     sj["power"] = s.power;
     if (s.label.has_value()) sj["label"] = *s.label;
+    if (s.contactResistance.has_value()) sj["contactResistance"] = *s.contactResistance;  // E5/α
     sources.push_back(std::move(sj));
   }
   ojson j = ojson::object();

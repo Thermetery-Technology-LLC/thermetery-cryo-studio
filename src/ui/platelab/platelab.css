@@ -528,6 +528,12 @@
   cursor: text;
 }
 
+/* E5/α: the R″ contact cell is 5th in the 4-column geometry grid — span half the
+   second row so the input + the wide "K·mm²/W" suffix stay readable. */
+.src-geom-cell.src-rcell {
+  grid-column: span 2;
+}
+
 .src-geom-cell > span {
   font-family: var(--mono);
 }

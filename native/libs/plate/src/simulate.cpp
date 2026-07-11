@@ -53,6 +53,13 @@ cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWarning> w
   return r;
 }
 
+// E5/α: rects that carry contactResistance, with their loaded cells — tracked per-rect
+// ALONGSIDE the aggregate loadedCellPower dedup (D-E5-4; mirrors index.ts contactTracks).
+struct ContactTrack {
+  const cryo::HeatSourceRect* rect;
+  std::vector<int64_t> cells;
+};
+
 // Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
 // TfluidRef: fluid reference temperature for Rjc, K. Defaults to input.Tcoolant (E0/E1); the
 // floodedPool branch passes the pool Tsat instead — hCoolant/Tcoolant are unused (and
@@ -61,6 +68,7 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
                                     const cc::ConductionSolution& sol,
                                     const std::vector<cc::RobinFace>& robin,
                                     const std::map<int64_t, double>& loadedCellPower,
+                                    const std::vector<ContactTrack>& contactTracks,
                                     double appliedPower, double droppedPower, double wettedArea,
                                     double faceArea, std::vector<SimWarning>& warnings,
                                     std::optional<double> TfluidRefOpt = std::nullopt) {
@@ -133,6 +141,37 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
   r.residual = sol.residual;
   r.warnings = warnings;
   if (!sol.ok) r.error = sol.error.empty() ? std::string("Solve failed") : sol.error;
+
+  // E5/α decoration: per-source base T + implied junction T above the lumped TIM/IHS stack.
+  // Present IFF any rect carried contactResistance — absent inputs keep results identical
+  // to pre-E5 (mirrors index.ts finalizeResult; the channels/flooded presence rule).
+  if (!contactTracks.empty()) {
+    std::vector<cryo::ContactSourceResult> cs;
+    cs.reserve(contactTracks.size());
+    for (const ContactTrack& t : contactTracks) {
+      double sum = 0;
+      int64_t n = 0;
+      for (int64_t cell : t.cells) {
+        const double v = sol.T[static_cast<std::size_t>(cell)];
+        if (std::isfinite(v)) {
+          sum += v;
+          n++;
+        }
+      }
+      const double TbaseSrc = n > 0 ? sum / static_cast<double>(n) : qnan();
+      const double R = *t.rect->contactResistance;  // K·mm²/W, validated at load placement
+      cryo::ContactSourceResult e;
+      e.label = t.rect->label;
+      e.TbaseAvg = TbaseSrc;
+      e.appliedPower = t.rect->power;
+      e.contactResistance = R;
+      // (power / (w·d))·R″·1e-6 — kept as the same arithmetic expression as the web
+      // source for exact FP parity; 1e-6 converts R″ mm²→m².
+      e.junctionTemp = TbaseSrc + (t.rect->power / (t.rect->w * t.rect->d)) * R * 1e-6;
+      cs.push_back(std::move(e));
+    }
+    r.contactSources = std::move(cs);
+  }
   return r;
 }
 
@@ -236,6 +275,7 @@ cryo::PlateSimResult simulatePlate(
   progress(26, "applying heat loads");
   std::vector<cc::NeumannSource> neumann;
   std::map<int64_t, double> loadedCellPower;
+  std::vector<ContactTrack> contactTracks;  // E5/α — per-rect, beside the aggregate dedup
   double appliedPower = 0;
   double droppedPower = 0;
   for (const cryo::HeatSourceRect& rect : input.load.sources) {
@@ -255,6 +295,14 @@ cryo::PlateSimResult simulatePlate(
       loadedCellPower[cell] += perCell;
     }
     appliedPower += rect.power;
+    if (rect.contactResistance.has_value()) {
+      if (std::isfinite(*rect.contactResistance) && *rect.contactResistance >= 0) {
+        contactTracks.push_back({&rect, cells});
+      } else {
+        warnings.push_back(W("BAD_CONTACT_RESISTANCE", WarningSeverity::Warning,
+                             "Invalid contact resistance ignored (must be finite and >= 0)."));
+      }
+    }
   }
   if (appliedPower <= 0)
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));
@@ -298,8 +346,8 @@ cryo::PlateSimResult simulatePlate(
                                                      : outcome.sol.error));
     progress(99, "post-processing");
     cryo::PlateSimResult result =
-        finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, appliedPower,
-                       droppedPower, wettedArea, faceArea, warnings, outcome.Tsat);
+        finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks,
+                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.Tsat);
     // E4/P3 M2: level-from-charge readouts — present IFF the input carried
     // flooded.chargeInverse (mirrors the result.channels presence rule; the M1
     // user-set-level path never sets outcome.charge, keeping P2 results byte-identical).
@@ -322,9 +370,10 @@ cryo::PlateSimResult simulatePlate(
       const CoupleOutcome outcome = runCoupledChannels(cargs);
       if (outcome.ok) {
         for (const auto& w : outcome.warnings) warnings.push_back(w);
-        cryo::PlateSimResult result = finalizeResult(input, grid, outcome.sol, outcome.robin,
-                                                      loadedCellPower, appliedPower, droppedPower,
-                                                      outcome.wettedArea, faceArea, warnings);
+        cryo::PlateSimResult result =
+            finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower,
+                           contactTracks, appliedPower, droppedPower, outcome.wettedArea,
+                           faceArea, warnings);
         progress(100, "done");
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
@@ -363,8 +412,8 @@ cryo::PlateSimResult simulatePlate(
 
   progress(99, "post-processing");
   cryo::PlateSimResult result =
-      finalizeResult(input, grid, sol, robin, loadedCellPower, appliedPower, droppedPower,
-                     wettedArea, faceArea, warnings);
+      finalizeResult(input, grid, sol, robin, loadedCellPower, contactTracks, appliedPower,
+                     droppedPower, wettedArea, faceArea, warnings);
   progress(100, "done");
   return result;
 }

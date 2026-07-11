@@ -551,6 +551,21 @@ export default function LoadMapEditor() {
                   onCommit={(mm) => commitD(i, mm)}
                 />
               </label>
+              {/* E5/α: R″ contact resistance in vendor-datasheet units. Display `?? 0`,
+                  commit >0 else clear — the refrigerantCharge canonical-absent pattern
+                  (0 = direct contact ⇒ absent key ⇒ pre-E5-identical results). */}
+              <label className="src-geom-cell src-rcell" title="0 = direct contact (no IHS/TIM stack)">
+                <span>R″</span>
+                <NumberField
+                  value={s.contactResistance ?? 0}
+                  digits={1}
+                  min={0}
+                  step={5}
+                  suffix="K·mm²/W"
+                  ariaLabel={`Source ${i + 1} contact resistance`}
+                  onCommit={(v) => patchSource(i, { contactResistance: v > 0 ? v : undefined })}
+                />
+              </label>
             </div>
           </div>
         ))}

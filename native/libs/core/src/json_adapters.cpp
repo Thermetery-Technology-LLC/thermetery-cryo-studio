@@ -560,6 +560,7 @@ void from_json(const json& j, SystemResult& v) {
 void to_json(json& j, const HeatSourceRect& v) {
   j = json{{"x", v.x}, {"y", v.y}, {"w", v.w}, {"d", v.d}, {"power", v.power}};
   writeOpt(j, "label", v.label);
+  writeOpt(j, "contactResistance", v.contactResistance);  // E5/α — absent ⇒ key absent
 }
 void from_json(const json& j, HeatSourceRect& v) {
   v.x = j.value("x", 0.0);
@@ -568,6 +569,7 @@ void from_json(const json& j, HeatSourceRect& v) {
   v.d = j.value("d", 0.0);
   v.power = j.value("power", 0.0);
   readOpt(j, "label", v.label);
+  readOpt(j, "contactResistance", v.contactResistance);  // E5/α
 }
 void to_json(json& j, const LoadMap& v) { j = json{{"sources", v.sources}}; }
 void from_json(const json& j, LoadMap& v) {

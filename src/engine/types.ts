@@ -416,6 +416,14 @@ export interface HeatSourceRect {
   d: number; // depth (y extent), m
   power: number; // W, spread uniformly over the rectangle
   label?: string;
+  /**
+   * E5/α: effective die→plate contact resistance R″ above this source (the lumped
+   * TIM(s)+IHS stack), K·mm²/W — the area-specific figure TIM vendors publish
+   * (D-E5-2). Decoration-only: never feeds back into the solve (D-E5-1). Absent ⇒
+   * this source emits no contactSources entry and results stay byte-identical.
+   * Declared AFTER label on both sides — native brace-init literals stay arity-stable.
+   */
+  contactResistance?: number;
 }
 
 export interface LoadMap {
@@ -524,6 +532,28 @@ export interface FloodedChargeResult {
   converged: boolean;
 }
 
+/**
+ * E5/α per-source contact-resistance readouts. One entry per load rect that
+ * carries `contactResistance` AND landed on solid cells (rects dropped with
+ * LOAD_OUTSIDE_PLATE emit nothing — they were not simulated). Field order is
+ * the pinned serialization order (parity/golden discipline).
+ */
+export interface ContactSourceResult {
+  /** Echo of HeatSourceRect.label; omitted when the rect carries none. */
+  label?: string;
+  /** Mean base temperature over THIS rect's loaded cells (finite T only), K. */
+  TbaseAvg: number;
+  /** Power this rect applied to the solve, W. */
+  appliedPower: number;
+  /** Echo of the input R″, K·mm²/W. */
+  contactResistance: number;
+  /**
+   * Implied die/junction-side temperature above the TIM/IHS stack, K:
+   * TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 (the 1e-6 is mm²→m²).
+   */
+  junctionTemp: number;
+}
+
 export interface VoxelGridInfo {
   nx: number;
   ny: number;
@@ -561,6 +591,12 @@ export interface PlateSimResult {
    * P2 golden byte-stable — the channels-result presence rule).
    */
   flooded?: FloodedChargeResult;
+  /**
+   * E5/α per-source junction/case readouts. Present IFF any load rect carries
+   * `contactResistance` (the channels/flooded presence rule) — inputs without
+   * it keep results byte-identical to pre-E5.
+   */
+  contactSources?: ContactSourceResult[];
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */
   provenance?: ResultProvenance;
 }

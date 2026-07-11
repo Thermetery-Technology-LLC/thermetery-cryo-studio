@@ -1200,6 +1200,30 @@ void drawPlateResultsPanel(cryo::app::AppState& st, PlateLabUiState& ui) {
     }
   }
 
+  // E5/α: per-source junction/case readouts above the TIM/IHS stack — present IFF any
+  // load rect carried contactResistance (ResultsPanel.tsx ContactSourcesResults; the
+  // channels/flooded presence rule). Strings byte-verbatim vs the .tsx namesake.
+  if (result->contactSources.has_value()) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    mutedText("Contact stack (junction)");
+    if (ImGui::BeginTable("##res-contact", 2, ImGuiTableFlags_SizingStretchProp)) {
+      int idx = 0;
+      for (const cryo::ContactSourceResult& e : *result->contactSources) {
+        const std::string label = (e.label.has_value() && !e.label->empty())
+                                      ? *e.label
+                                      : "source " + std::to_string(idx + 1);
+        const std::string tooltip = "R″ " + cryo::app::fmt(e.contactResistance, 1) +
+                                    " K·mm²/W over " + cryo::app::fmt(e.appliedPower, 1) + " W";
+        resRow(label,
+               cryo::app::fmtT(e.junctionTemp) + " (+" +
+                   cryo::app::fmt(e.junctionTemp - e.TbaseAvg, 1) + " K)",
+               kHot, tooltip.c_str());
+        ++idx;
+      }
+      ImGui::EndTable();
+    }
+  }
+
   if (result->channels.has_value()) {
     drawChannelsResults(st, ui, *result->channels);
   }

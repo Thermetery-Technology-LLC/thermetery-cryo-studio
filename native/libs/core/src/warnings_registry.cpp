@@ -53,6 +53,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"AMBIENT_BC_INCOMPLETE", {kInfo}, "plate/index.ts"},   // index.ts:243
       {"BAD_LOAD_RECT", {kWarn}, "plate/index.ts"},           // index.ts:263
       {"LOAD_OUTSIDE_PLATE", {kWarn}, "plate/index.ts"},      // index.ts:273
+      {"BAD_CONTACT_RESISTANCE", {kWarn}, "plate/index.ts"},  // E5/α invalid R″, ignored
       {"NO_LOAD", {kInfo}, "plate/index.ts"},                 // index.ts:290
       {"CHANNEL_TABLE_MISSING", {kCrit}, "plate/index.ts"},   // index.ts:336 + worker/channelsPrep.ts:78
       {"ISOLATED_SOLID", {kWarn}, "plate/index.ts"},          // index.ts:363

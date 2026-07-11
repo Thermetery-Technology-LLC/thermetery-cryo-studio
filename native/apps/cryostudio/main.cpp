@@ -793,6 +793,18 @@ bool importStlIntoApp(cryo::app::AppState& app, const std::string& stlPath, std:
                     {"vaporMassKg", f.vaporMassKg},       {"chfRatio", f.chfRatio},
                     {"outerIterations", f.outerIterations}, {"converged", f.converged}};
   }
+  if (r.contactSources.has_value()) {  // E5/α — key present IFF any rect carried
+    nlohmann::json arr = nlohmann::json::array();  // contactResistance (web-parity elision;
+    for (const cryo::ContactSourceResult& c : *r.contactSources) {  // no ADL adapter — inline)
+      nlohmann::json e{{"TbaseAvg", c.TbaseAvg},
+                       {"appliedPower", c.appliedPower},
+                       {"contactResistance", c.contactResistance},
+                       {"junctionTemp", c.junctionTemp}};
+      if (c.label.has_value()) e["label"] = *c.label;  // absent label ⇒ key absent (web rule)
+      arr.push_back(std::move(e));
+    }
+    j["contactSources"] = std::move(arr);
+  }
   return j;
 }
 

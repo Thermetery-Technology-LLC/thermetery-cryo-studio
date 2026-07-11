@@ -252,6 +252,62 @@ export function checkPlateParity(
     }
   }
 
+  // --- E5/α contactSources: per-source junction readouts, matched by index ----
+  // (entries derive from rect order, which both sides share). Presence/identity
+  // mismatches fail the gate outright; temperatures gate under dTmaxK like the
+  // other absolute-K checks.
+  const csA = a.contactSources;
+  const csB = b.contactSources;
+  if (csA || csB) {
+    let worst = 0;
+    let where = '(none)';
+    let identity = true;
+    if (!csA || !csB || csA.length !== csB.length) {
+      identity = false;
+      where = `contactSources length ${csA?.length ?? 'absent'} vs ${csB?.length ?? 'absent'}`;
+    } else {
+      for (let i = 0; i < csA.length; i++) {
+        const ea = csA[i];
+        const eb = csB[i];
+        if (
+          ea.label !== eb.label ||
+          relErr(ea.appliedPower, eb.appliedPower) > 1e-9 ||
+          relErr(ea.contactResistance, eb.contactResistance) > 1e-9
+        ) {
+          identity = false;
+          where = `contactSources[${i}] identity (label/power/R)`;
+          break;
+        }
+        // NaN discipline: NaN-vs-finite is a real mismatch (Math.abs(NaN−x) > worst
+        // is always false, so it needs an explicit check); NaN-vs-NaN is agreement
+        // (both engines emit NaN for a fully-excluded rect — same behavior).
+        for (const [field, va, vb] of [
+          ['TbaseAvg', ea.TbaseAvg, eb.TbaseAvg],
+          ['junctionTemp', ea.junctionTemp, eb.junctionTemp],
+        ] as const) {
+          if (Number.isFinite(va) !== Number.isFinite(vb)) {
+            identity = false;
+            where = `contactSources[${i}].${field} (finite vs non-finite)`;
+            break;
+          }
+          const d = Math.abs(va - vb);
+          if (d > worst) {
+            worst = d;
+            where = `contactSources[${i}].${field}`;
+          }
+        }
+        if (!identity) break;
+      }
+    }
+    gates.push({
+      gate: 'contactSources',
+      worst: identity ? worst : 1,
+      threshold: g.dTmaxK,
+      where,
+      pass: identity && worst <= g.dTmaxK,
+    });
+  }
+
   return { pass: gates.every((x) => x.pass), gates };
 }
 
