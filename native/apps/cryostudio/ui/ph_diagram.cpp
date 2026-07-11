@@ -29,6 +29,7 @@
 
 #include "cryo/app/ph_scale.hpp"
 #include "cryo/app/units.hpp"
+#include "ui_scale.hpp"
 
 namespace cryostudio::ui {
 
@@ -67,8 +68,9 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
   namespace app = cryo::app;
 
   // ---- reserve the item: avail width (clamped) at the 560:420 viewBox aspect --------------------
+  const double us = static_cast<double>(uiScale());
   double itemW = ImGui::GetContentRegionAvail().x;
-  itemW = std::clamp(itemW, 240.0, W * 2.0);  // sane [240, 1120] range
+  itemW = std::clamp(itemW, 240.0 * us, W * 2.0 * us);  // sane [240, 1120] CSS-px range, scaled
   const double itemH = itemW * H / W;          // uniform SVG-viewBox scale
   const double scaleF = itemW / W;             // logical(560x420) -> screen pixels
 

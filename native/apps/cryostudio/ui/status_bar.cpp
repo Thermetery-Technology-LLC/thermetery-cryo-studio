@@ -9,6 +9,7 @@
 // see chrome_state.hpp for the field-by-field mapping this reads.
 // ============================================================================================
 #include "chrome_state.hpp"
+#include "ui_scale.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>  // BeginViewportSideBar (menu-bar-family helper, not in the public API)
@@ -81,7 +82,7 @@ ImU32 withAlpha(ImU32 col, float alpha) {
 // A small colored dot drawn at the current cursor position, then advances the cursor past it —
 // mirrors .status-dot's 9x9 circle sitting inline with the label text.
 void drawStatusDot(EngineStatus status) {
-  constexpr float kDiameter = 9.0f;
+  const float kDiameter = 9.0f * uiScale();
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float radius = kDiameter * 0.5f;
   const ImVec2 center(p.x + radius, p.y + ImGui::GetTextLineHeight() * 0.5f);
@@ -112,7 +113,7 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
   if (ImGui::BeginViewportSideBar("##CryoStatusBar", viewport, ImGuiDir_Down, height, flags)) {
     // --- 1. engine status: dot + label (StatusBar.tsx:25-28) ---
     drawStatusDot(chrome.engineStatus);
-    ImGui::SameLine(0.0f, 7.0f);
+    ImGui::SameLine(0.0f, 7.0f * uiScale());
     ImGui::TextUnformatted(statusLabel(chrome.engineStatus));
     // title={workerError ?? STATUS_LABEL[workerStatus]} spans the whole .status-worker group;
     // approximated here as a tooltip on the label (the dot already carries its own Dummy item).
@@ -120,7 +121,7 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
 
     // --- 2. error text when Error and workerError set (StatusBar.tsx:30-34) ---
     if (chrome.engineStatus == EngineStatus::Error && !chrome.engineError.empty()) {
-      ImGui::SameLine(0.0f, 14.0f);
+      ImGui::SameLine(0.0f, 14.0f * uiScale());
       ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
       ImGui::TextUnformatted(chrome.engineError.c_str());
       ImGui::PopStyleColor();
@@ -129,7 +130,7 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
 
     // --- 3. compile-error chip (StatusBar.tsx:36-45) ---
     if (!app.compileErrors.empty()) {
-      ImGui::SameLine(0.0f, 14.0f);
+      ImGui::SameLine(0.0f, 14.0f * uiScale());
       const std::size_t n = app.compileErrors.size();
       const std::string label =
           std::to_string(n) + " compile " + (n == 1 ? "error" : "errors");
@@ -150,7 +151,7 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
     // --- 4/5. solve-failed text (mutually exclusive with the KPI chips, StatusBar.tsx:47-77) ---
     const std::shared_ptr<const cryo::SystemResult> result = app.cycleResult;
     if (result && !result->ok && result->error.has_value()) {
-      ImGui::SameLine(0.0f, 14.0f);
+      ImGui::SameLine(0.0f, 14.0f * uiScale());
       ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
       const std::string text = "solve failed: " + *result->error;
       ImGui::TextUnformatted(text.c_str());
@@ -167,8 +168,8 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
       const float valueNetW = ImGui::CalcTextSize(netCapText.c_str()).x;
       const float labelCopW = ImGui::CalcTextSize("system COP").x;
       const float valueCopW = ImGui::CalcTextSize(copText.c_str()).x;
-      constexpr float kKpiInnerGap = 6.0f;   // .status-kpi gap
-      constexpr float kKpiOuterGap = 16.0f;  // .status-kpis gap
+      const float kKpiInnerGap = 6.0f * uiScale();   // .status-kpi gap
+      const float kKpiOuterGap = 16.0f * uiScale();  // .status-kpis gap
       const float groupWidth = labelNetW + kKpiInnerGap + valueNetW + kKpiOuterGap + labelCopW +
                                 kKpiInnerGap + valueCopW;
       // Right-edge X in the same window-local coordinate space GetCursorPosX() reports (avail is
@@ -176,7 +177,7 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
       const float rightEdgeX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
       const float targetX = rightEdgeX - groupWidth;
       if (targetX > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(targetX);
-      else ImGui::SameLine(0.0f, 14.0f);
+      else ImGui::SameLine(0.0f, 14.0f * uiScale());
 
       const float dimAlpha = stale ? 0.55f : 1.0f;  // .status-kpis.stale { opacity: 0.55 }
 

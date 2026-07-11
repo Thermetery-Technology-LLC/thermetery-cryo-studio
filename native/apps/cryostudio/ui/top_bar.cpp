@@ -16,6 +16,7 @@
 // written back into AppState/ChromeState beyond that contract.
 // ============================================================================================
 #include "chrome_state.hpp"
+#include "ui_scale.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>  // ImGui::BeginViewportSideBar (viewport-docked chrome bands)
@@ -88,7 +89,7 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
 
   // ---- view tabs (segmented control) --------------------------------------------------------
   ImGui::SameLine();
-  ImGui::Dummy(ImVec2(18.0f, 1.0f));
+  ImGui::Dummy(ImVec2(18.0f * uiScale(), 1.0f));
   ImGui::SameLine();
   for (const TabSpec& tab : kTabs) {
     const bool active = app.view == tab.view;
@@ -136,7 +137,7 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
           ? ImGui::CalcTextSize("Solving").x + ImGui::CalcTextSize("X ").x
           : ImGui::CalcTextSize(kRunLabelIdle).x;
   const float runWidth =
-      std::max(104.0f, runLabelWidth + style.FramePadding.x * 2.0f);
+      std::max(104.0f * uiScale(), runLabelWidth + style.FramePadding.x * 2.0f);
   clusterWidth += runWidth;
 
   const float avail = ImGui::GetContentRegionAvail().x;
