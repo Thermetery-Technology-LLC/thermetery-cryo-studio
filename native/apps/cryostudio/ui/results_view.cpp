@@ -570,10 +570,19 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
   // Stacked vertically ([F] gate fix N5.3): SameLine-chaining put the second card past the
   // window's right edge because each card's stat table consumes the full remaining line width.
   // The diagram/table cards below already stack; this matches them (content > pixel layout).
+  //
+  // ID discipline (fix 2026-07-11): every per-loop section scopes its iteration with a
+  // SECTION-QUALIFIED PushID. Per-loop items repeat verbatim across iterations (the
+  // "##ph_diagram" InvisibleButton, the fluidChip SmallButton whose label IS the refrigerant
+  // string), so a cascade produced identical visible-item IDs and tripped ImGui's
+  // id-conflict overlay — and a bare index PushID would still collide the fluidChip ACROSS
+  // the three sections (same seed, same label). Section prefix + loop index is unique.
   for (std::size_t i = 0; i < result.loops.size(); ++i) {
     const cryo::LoopResult& loop = result.loops[i];
     const std::string title = i < labels.size() ? labels[i] : loop.loopId;
+    ImGui::PushID(("loopcard-" + std::to_string(i)).c_str());
     loopCard(loop, title);
+    ImGui::PopID();
   }
 
   // ---- P-h diagrams ----
@@ -591,6 +600,7 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
                                  other.Pe, other.Pc};
     }
 
+    ImGui::PushID(("ph-" + std::to_string(i)).c_str());
     beginCardGroup();
     cardTitle(title.c_str());
     ImGui::SameLine();
@@ -600,6 +610,7 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
     const cryo::SaturationDome* dome = (it != app.domes.end()) ? &it->second : nullptr;
     drawPhDiagram(loop, dome, otherBand.has_value() ? &*otherBand : nullptr);
     endCardGroup();
+    ImGui::PopID();
   }
 
   // ---- state points ----
@@ -607,12 +618,14 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
   for (std::size_t i = 0; i < result.loops.size(); ++i) {
     const cryo::LoopResult& loop = result.loops[i];
     const std::string title = i < labels.size() ? labels[i] : loop.loopId;
+    ImGui::PushID(("statepts-" + std::to_string(i)).c_str());
     beginCardGroup();
     cardTitle(title.c_str());
     ImGui::SameLine();
     fluidChip(loop.refrigerant);
     statePointTable(loop.statePoints);
     endCardGroup();
+    ImGui::PopID();
   }
 
   // ---- energy balance + warnings ----

@@ -1376,7 +1376,8 @@ void drawBuilderWindow(ShellState& st) {
   const bool open = ImGui::Begin("Builder");
   ImGui::PopStyleVar();
   if (open) {
-    const float kPaletteW = 216.0f, kInspectorW = 264.0f;
+    const float kPaletteW = 216.0f * cryostudio::ui::uiScale();  // CSS px × UI scale
+    const float kInspectorW = 264.0f * cryostudio::ui::uiScale();
     const ImU32 panelBg = IM_COL32(0x11, 0x18, 0x23, 0xff);  // --panel (sidebar background)
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
 

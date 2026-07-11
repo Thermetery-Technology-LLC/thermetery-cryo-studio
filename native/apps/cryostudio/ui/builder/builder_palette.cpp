@@ -16,6 +16,8 @@
 //   - .palette-card's :active translateY(1px) press nudge is not reproduced (purely decorative).
 #include "ui/builder/builder_palette.hpp"
 
+#include "ui/ui_scale.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -45,18 +47,32 @@ ImU32 mixColor(ImU32 a, ImU32 b, float t) {
   return ImGui::ColorConvertFloat4ToU32(r);
 }
 
-// builder.css .palette-card box model (px, unscaled — the palette pane is never zoomed).
-constexpr float kTitleFontPx = 11.0f;
-constexpr float kNameFontPx = 13.0f;
-constexpr float kDescFontPx = 11.0f;
-constexpr float kHintFontPx = 11.5f;
-constexpr float kIconBoxSize = 32.0f;
-constexpr float kIconGlyphSize = 20.0f;
-constexpr float kIconBoxRadius = 6.0f;   // calc(var(--radius) - 2px)
-constexpr float kCardRadius = 8.0f;      // var(--radius)
-constexpr float kCardPadX = 9.0f, kCardPadY = 8.0f;
-constexpr float kCardGap = 10.0f;        // icon <-> text column gap
-constexpr float kCardVGap = 6.0f;        // .builder-palette flex gap between cards
+// builder.css .palette-card box model (CSS px — the palette pane is never zoomed, but every
+// value scales with the session UI scale: explicit-size AddText/CalcTextSizeA bypass
+// FontScaleDpi, so these must carry the Windows display scale themselves; the browser gets
+// the same effect from devicePixelRatio. Draw, measurement, and the InvisibleButton hit rect
+// all derive from ONE snapshot, so text can never overflow its card (fix 2026-07-11).
+struct PalettePx {
+  float titleFont, nameFont, descFont, hintFont;
+  float iconBox, iconGlyph, iconRadius, cardRadius, padX, padY, gap, vGap;
+};
+PalettePx palettePx() {
+  const float s = uiScale();
+  PalettePx px;
+  px.titleFont = 11.0f * s;
+  px.nameFont = 13.0f * s;
+  px.descFont = 11.0f * s;
+  px.hintFont = 11.5f * s;
+  px.iconBox = 32.0f * s;
+  px.iconGlyph = 20.0f * s;
+  px.iconRadius = 6.0f * s;  // calc(var(--radius) - 2px)
+  px.cardRadius = 8.0f * s;  // var(--radius)
+  px.padX = 9.0f * s;
+  px.padY = 8.0f * s;
+  px.gap = 10.0f * s;   // icon <-> text column gap
+  px.vGap = 6.0f * s;   // .builder-palette flex gap between cards
+  return px;
+}
 constexpr ImU32 kIconBoxBg = IM_COL32(0, 0, 0, 64);  // rgba(0,0,0,0.25)
 
 // Palette.tsx ORDER (PART_KINDS order happens to match; spelled out for contract clarity).
@@ -91,20 +107,22 @@ struct CardMetrics {
   float cardH{0};
 };
 
-CardMetrics measureCard(ImFont* font, cryo::app::PartKind kind, float fullWidth) {
+CardMetrics measureCard(ImFont* font, const PalettePx& px, cryo::app::PartKind kind,
+                        float fullWidth) {
   CardMetrics m;
-  m.textColW = std::max(0.0f, fullWidth - 2.0f * kCardPadX - kIconBoxSize - kCardGap);
-  m.nameSz = font->CalcTextSizeA(kNameFontPx, FLT_MAX, 0.0f, cryo::app::partLabel(kind));
-  m.descSz = font->CalcTextSizeA(kDescFontPx, FLT_MAX, m.textColW, descriptionFor(kind));
+  m.textColW = std::max(0.0f, fullWidth - 2.0f * px.padX - px.iconBox - px.gap);
+  m.nameSz = font->CalcTextSizeA(px.nameFont, FLT_MAX, 0.0f, cryo::app::partLabel(kind));
+  m.descSz = font->CalcTextSizeA(px.descFont, FLT_MAX, m.textColW, descriptionFor(kind));
   const float textColH = m.nameSz.y + m.descSz.y;
-  m.rowH = std::max(kIconBoxSize, textColH);
-  m.cardH = 2.0f * kCardPadY + m.rowH;
+  m.rowH = std::max(px.iconBox, textColH);
+  m.cardH = 2.0f * px.padY + m.rowH;
   return m;
 }
 
 // Draws one full-width palette card and returns true iff it was clicked this frame.
-bool drawPaletteCard(ImDrawList* dl, ImFont* font, cryo::app::PartKind kind, float width) {
-  const CardMetrics m = measureCard(font, kind, width);
+bool drawPaletteCard(ImDrawList* dl, ImFont* font, const PalettePx& px,
+                     cryo::app::PartKind kind, float width) {
+  const CardMetrics m = measureCard(font, px, kind, width);
   const ImVec2 cardMin = ImGui::GetCursorScreenPos();
   ImGui::InvisibleButton(cryo::app::toString(kind), ImVec2(width, m.cardH));
   const bool hovered = ImGui::IsItemHovered();
@@ -115,21 +133,21 @@ bool drawPaletteCard(ImDrawList* dl, ImFont* font, cryo::app::PartKind kind, flo
   // .palette-card (+ :hover border-color/background mixes)
   const ImU32 bg = hovered ? mixColor(kAccent, kPanel2, 0.07f) : kPanel2;
   const ImU32 border = hovered ? mixColor(kAccent, kBorder, 0.45f) : kBorder;
-  dl->AddRectFilled(cardMin, cardMax, bg, kCardRadius);
-  dl->AddRect(cardMin, cardMax, border, kCardRadius, 1.0f);
+  dl->AddRectFilled(cardMin, cardMax, bg, px.cardRadius);
+  dl->AddRect(cardMin, cardMax, border, px.cardRadius, 1.0f);
 
-  const float rowTop = cardMin.y + kCardPadY;
-  const float iconTop = rowTop + (m.rowH - kIconBoxSize) * 0.5f;
-  const ImVec2 iconMin(cardMin.x + kCardPadX, iconTop);
-  const ImVec2 iconMax(iconMin.x + kIconBoxSize, iconMin.y + kIconBoxSize);
-  dl->AddRectFilled(iconMin, iconMax, kIconBoxBg, kIconBoxRadius);
+  const float rowTop = cardMin.y + px.padY;
+  const float iconTop = rowTop + (m.rowH - px.iconBox) * 0.5f;
+  const ImVec2 iconMin(cardMin.x + px.padX, iconTop);
+  const ImVec2 iconMax(iconMin.x + px.iconBox, iconMin.y + px.iconBox);
+  dl->AddRectFilled(iconMin, iconMax, kIconBoxBg, px.iconRadius);
   const ImVec2 iconCenter((iconMin.x + iconMax.x) * 0.5f, (iconMin.y + iconMax.y) * 0.5f);
-  drawPartIcon(dl, kind, iconCenter, kIconGlyphSize, partKindColor(kind));
+  drawPartIcon(dl, kind, iconCenter, px.iconGlyph, partKindColor(kind));
 
-  const float textX = iconMax.x + kCardGap;
+  const float textX = iconMax.x + px.gap;
   const float textTop = rowTop + (m.rowH - (m.nameSz.y + m.descSz.y)) * 0.5f;
-  dl->AddText(font, kNameFontPx, ImVec2(textX, textTop), kText, cryo::app::partLabel(kind));
-  dl->AddText(font, kDescFontPx, ImVec2(textX, textTop + m.nameSz.y), kMuted,
+  dl->AddText(font, px.nameFont, ImVec2(textX, textTop), kText, cryo::app::partLabel(kind));
+  dl->AddText(font, px.descFont, ImVec2(textX, textTop + m.nameSz.y), kMuted,
               descriptionFor(kind), nullptr, m.textColW);
 
   return clicked;
@@ -140,33 +158,34 @@ bool drawPaletteCard(ImDrawList* dl, ImFont* font, cryo::app::PartKind kind, flo
 void drawBuilderPalette(cryo::app::AppState& app, BuilderUiState& ui) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   ImFont* font = ImGui::GetFont();
+  const PalettePx px = palettePx();
   const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
 
   // .palette-title: "Parts" + text-transform:uppercase -> the literal rendered bytes "PARTS".
   {
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    dl->AddText(font, kTitleFontPx, pos, kMuted, "PARTS");
-    const float titleH = font->CalcTextSizeA(kTitleFontPx, FLT_MAX, 0.0f, "PARTS").y;
+    dl->AddText(font, px.titleFont, pos, kMuted, "PARTS");
+    const float titleH = font->CalcTextSizeA(px.titleFont, FLT_MAX, 0.0f, "PARTS").y;
     ImGui::Dummy(ImVec2(width, titleH));
   }
-  ImGui::Dummy(ImVec2(width, kCardVGap + 4.0f));  // flex gap(6) + h3 margin-bottom(4), approx
+  ImGui::Dummy(ImVec2(width, px.vGap + 4.0f * uiScale()));  // flex gap(6) + h3 margin-bottom(4)
 
   for (cryo::app::PartKind kind : kOrder) {
-    if (drawPaletteCard(dl, font, kind, width)) {
+    if (drawPaletteCard(dl, font, px, kind, width)) {
       cryo::app::addPartFromPalette(ui.canvas, app, kind, ui.canvasSizeScreen);
     }
-    ImGui::Dummy(ImVec2(width, kCardVGap));
+    ImGui::Dummy(ImVec2(width, px.vGap));
   }
 
   // .palette-hint (margin-top:auto pins it to the pane's bottom edge) — byte-verbatim.
   const char* hint =
       "Wire parts left \xE2\x86\x92 right following the refrigerant flow, back into the "
       "compressor suction.";
-  const ImVec2 hintSz = font->CalcTextSizeA(kHintFontPx, FLT_MAX, width, hint);
+  const ImVec2 hintSz = font->CalcTextSizeA(px.hintFont, FLT_MAX, width, hint);
   const float remaining = ImGui::GetContentRegionAvail().y;
   if (remaining > hintSz.y) ImGui::Dummy(ImVec2(width, remaining - hintSz.y));
   const ImVec2 hintPos = ImGui::GetCursorScreenPos();
-  dl->AddText(font, kHintFontPx, hintPos, kMuted, hint, nullptr, width);
+  dl->AddText(font, px.hintFont, hintPos, kMuted, hint, nullptr, width);
   ImGui::Dummy(ImVec2(width, hintSz.y));
 }
 
