@@ -35,10 +35,14 @@ ctest --test-dir build\dev-w64devkit-full --output-on-failure
 ctest --test-dir build\dev-w64devkit-full -R "plate::system"   # single test; labels: -L cpu|plate|app|coolprop|gpu
 ```
 
-`gpu`-labeled ctests run locally only (CI uses `-LE gpu`); `scripts/native/run-gpu-gates.ps1`
-is mandatory for PRs touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones
-need `git submodule update --init --recursive native/third_party/CoolProp`. gh/CI are flaky on
-this box — **local ctest + vitest are the gates of record**. If `cryostudio.exe` fails to link
+`gpu`-labeled ctests run locally only; `scripts/native/run-gpu-gates.ps1` is mandatory for PRs
+touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones need
+`git submodule update --init --recursive native/third_party/CoolProp`. **Local ctest + vitest
+are the gates of record** — cloud CI is a non-blocking weekly canary (manual dispatch;
+`native-msvc` is the only job with unique value: the second compiler this box lacks). Private
+releases are cut locally: `powershell scripts/native/release.ps1 [-Version x.y.z] [-Publish]`
+— clean clone, full gate battery incl. gpu, portable package under `releases/` (the exe finds
+`shaders/compiled` next to itself), packaged-exe GPU smoke. If `cryostudio.exe` fails to link
 with "cannot open output file", a running app instance holds the lock — you are authorized to
 kill it to unblock the build, escalating as needed: `taskkill /IM cryostudio.exe`, then
 `taskkill /F /IM cryostudio.exe` (or the POSIX equivalents up to `kill -9` / `sudo kill -9`).

@@ -20,6 +20,16 @@
 #include <fstream>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>  // GetModuleFileNameA — the exe-relative SPIR-V lookup (release lane)
+#endif
+
 namespace cryo::conduction::vk {
 
 namespace {
@@ -64,10 +74,33 @@ std::vector<uint32_t> readSpv(const std::string& path, std::string& reason) {
   return code;
 }
 
-// Resolve the committed-SPIR-V directory: explicit arg > $CRYO_SPV_DIR > build-baked default.
+// Resolve the committed-SPIR-V directory:
+//   explicit arg > $CRYO_SPV_DIR > shaders/compiled NEXT TO THE EXECUTABLE > build-baked default.
+// The exe-relative step is what makes a packaged release portable (the release lane ships
+// cryostudio.exe with shaders/compiled beside it; the baked default is an ABSOLUTE source-tree
+// path that only exists on the build box). Build-tree binaries have no shaders/compiled next
+// to them, so tests/dev fall through to the baked default exactly as before. Resolution is a
+// pure function of process environment + filesystem — no wall clock, no RNG (grep-guard-clean).
 std::string resolveSpvDir(const std::string& override_) {
   if (!override_.empty()) return override_;
   if (const char* env = std::getenv("CRYO_SPV_DIR"); env && env[0]) return env;
+#ifdef _WIN32
+  {
+    char exePath[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+      std::string dir(exePath, n);
+      const std::size_t slash = dir.find_last_of("\\/");
+      if (slash != std::string::npos) {
+        dir.resize(slash);
+        const std::string candidate = dir + "\\shaders\\compiled";
+        const DWORD attrs = GetFileAttributesA(candidate.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+          return candidate;
+      }
+    }
+  }
+#endif
 #ifdef CRYO_SPV_DIR_DEFAULT
   return CRYO_SPV_DIR_DEFAULT;
 #else

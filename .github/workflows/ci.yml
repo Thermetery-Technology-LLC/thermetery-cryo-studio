@@ -1,10 +1,13 @@
 name: CI
 
+# DEMOTED 2026-07-11 (release/local-lane, PLAN-v2 amendment): cloud CI is a non-blocking
+# canary, not a gate — the LOCAL release lane (scripts/native/release.ps1) and local
+# vitest/ctest are the gates of record. Manual dispatch + a weekly run keep the MSVC
+# second-compiler check (the one thing the dev box cannot run) alive without gating merges.
 "on":
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"  # Mondays 06:00 UTC — weekly portability canary
 
 jobs:
   build:
@@ -149,52 +152,6 @@ jobs:
         working-directory: native
         run: ctest --test-dir build/ci-msvc -LE gpu --output-on-failure
 
-  native-gcc:
-    name: native-gcc (local-parity gate)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Set up Python (CoolProp header generation)
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Cache w64devkit toolchain
-        id: cache-toolchain
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}\cryo-toolchain
-          key: w64devkit-2.8.0
-
-      - name: Fetch w64devkit (retry + SHA256)
-        shell: pwsh
-        run: scripts/native/fetch-ci-toolchain.ps1 -Root "${{ runner.temp }}\cryo-toolchain"
-
-      - name: Put toolchain on PATH
-        shell: pwsh
-        run: |
-          $root = "${{ runner.temp }}\cryo-toolchain"
-          "CRYO_TOOLCHAIN_ROOT=$root"          | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "$root\w64devkit\bin"                | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-
-      - name: Cache CoolProp build
-        uses: actions/cache@v4
-        with:
-          path: native/build/ci-gcc/CMakeFiles/coolprop.dir
-          key: coolprop-${{ hashFiles('.gitmodules') }}-gcc-2.8.0-release-${{ hashFiles('native/cmake/CoolProp.cmake') }}
-
-      - name: Configure (ci-gcc)
-        working-directory: native
-        run: cmake --preset ci-gcc -DCRYO_BUILD_COOLPROP=ON
-
-      - name: Build
-        working-directory: native
-        run: cmake --build build/ci-gcc
-
-      - name: Test (ctest -LE gpu)
-        working-directory: native
-        run: ctest --test-dir build/ci-gcc -LE gpu --output-on-failure
+  # native-gcc (local-parity gate) REMOVED 2026-07-11: it duplicated the dev box
+  # toolchain exactly (w64devkit 2.8.0) — the local release lane and dev ctest ARE that
+  # gate. MSVC above remains the only second-compiler coverage. History: git log ci.yml.
