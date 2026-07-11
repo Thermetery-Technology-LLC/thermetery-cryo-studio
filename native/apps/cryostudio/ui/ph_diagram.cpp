@@ -9,8 +9,12 @@
 // pipeline order (background → grid+ticks → dome → band → cycle → points → axes → note) is the
 // web's SVG document order verbatim.
 //
-// Text: drawn at the window font size (NOT the ~10-11px SVG font, and NOT scaled — see the DEVIATION
-// notes returned to [F]); anchor math (end/middle/start) is reproduced via CalcTextSize, then the
+// Text: drawn at the results.css .rv-ph-* SVG font sizes (10-11px in viewBox units) scaled by
+// the same viewBox->screen factor as the geometry — the web's own rule. (2026-07-11: amends the
+// N5.3 DEVIATION that drew at the window font size; that read fine on wide Results cards but
+// collided the point/band labels on the 360-px Workshop HUD card. Replacement deviation: a
+// 6-CSS-px legibility floor the web does not have.) Anchor math (end/middle/start) is reproduced
+// via CalcTextSizeA at the drawn size, then the
 // anchor point is mapped to screen space so labels sit where the SVG placed them. Colors are
 // hex-verbatim from src/index.css :root (the theme the SVG actually renders under — the same
 // values status_bar.cpp / top_bar.cpp already carry; results.css references them via
@@ -22,6 +26,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -84,6 +89,14 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
   auto S = [&](double lx, double ly) {
     return ImVec2(static_cast<float>(origin.x + scaleF * lx),
                   static_cast<float>(origin.y + scaleF * ly));
+  };
+
+  // results.css .rv-ph-* font sizes (viewBox units) mapped by the same scale as the geometry,
+  // floored at 6 CSS px so degenerate-narrow cards stay legible (the web has NO floor — recorded
+  // deviation; below the floor the text proportions gently diverge from the SVG).
+  ImFont* const font = ImGui::GetFont();
+  const auto phTextPx = [&](double svgPx) {
+    return static_cast<float>(std::max(svgPx * scaleF, 6.0 * us));
   };
 
   // ---- pts = statePoints filtered to CYCLE_IDS in order, finite h & P, P>0 (TSX:41-44) ----------
@@ -151,12 +164,13 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
     // fmtBarTick (TSX:38): bar<1 ? fmt(bar,2) : fmt(bar,0)
     const std::string label = bar < 1.0 ? app::fmt(bar, 2) : app::fmt(bar, 0);
     // textAnchor="end" at (x0-7, y+3): right-anchor, +3 baseline nudge in logical units.
-    const ImVec2 tsz = ImGui::CalcTextSize(label.c_str());
+    const float fs = phTextPx(10.0);  // .rv-ph-tick
+    const ImVec2 tsz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label.c_str());
     const ImVec2 anchor = S(x0 - 7.0, y + 3.0);
     // The SVG y is a text baseline; ImGui pos is the text top. Shift up by the ascent (~size)
     // so the glyph sits on the same visual line the SVG baseline implies.
-    const ImVec2 pos(anchor.x - tsz.x, anchor.y - ImGui::GetFontSize());
-    dl->AddText(pos, kMuted, label.c_str());
+    const ImVec2 pos(anchor.x - tsz.x, anchor.y - fs);
+    dl->AddText(font, fs, pos, kMuted, label.c_str());
   }
 
   const std::vector<double> hTicks = app::enthalpyTicks(domain.hMin, domain.hMax, 6);
@@ -166,10 +180,11 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
     dl->AddLine(S(x, y0), S(x, y1), kBorder, 1.0f);
     // textAnchor="middle" at (x, y1+15): fmt(toKJkg(h), 0)
     const std::string label = app::fmt(app::toKJkg(h), 0);
-    const ImVec2 tsz = ImGui::CalcTextSize(label.c_str());
+    const float fs = phTextPx(10.0);  // .rv-ph-tick
+    const ImVec2 tsz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label.c_str());
     const ImVec2 anchor = S(x, y1 + 15.0);
-    const ImVec2 pos(anchor.x - tsz.x * 0.5f, anchor.y - ImGui::GetFontSize());
-    dl->AddText(pos, kMuted, label.c_str());
+    const ImVec2 pos(anchor.x - tsz.x * 0.5f, anchor.y - fs);
+    dl->AddText(font, fs, pos, kMuted, label.c_str());
   }
 
   // ==== 3. saturation dome (TSX:69-75, 135-136) ==================================================
@@ -222,11 +237,12 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
     // .rv-ph-band-label: --hot @ fill-opacity 0.75; textAnchor="end" at
     // (x1-6, min(bot-5, y1-5)).
     const std::string& label = otherBand->label;
-    const ImVec2 tsz = ImGui::CalcTextSize(label.c_str());
+    const float fs = phTextPx(10.0);  // .rv-ph-band-label
+    const ImVec2 tsz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label.c_str());
     const double ly = std::min(bandBot - 5.0, y1 - 5.0);
     const ImVec2 anchor = S(x1 - 6.0, ly);
-    const ImVec2 pos(anchor.x - tsz.x, anchor.y - ImGui::GetFontSize());
-    dl->AddText(pos, withAlpha(kHot, 0.75f), label.c_str());
+    const ImVec2 pos(anchor.x - tsz.x, anchor.y - fs);
+    dl->AddText(font, fs, pos, withAlpha(kHot, 0.75f), label.c_str());
   }
 
   // ==== 5. cycle overlay 1→2→3→4→1 (TSX:78-79, 151, 152-166) ======================================
@@ -275,14 +291,15 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
     double ly = isUpper ? py - 8.0 : py + 15.0;
     ly = std::min(std::max(ly, y0 + 10.0), y1 - 4.0);  // clamp to [y0+10, y1-4]
 
-    const ImVec2 tsz = ImGui::CalcTextSize(label.c_str());
+    const float fs = phTextPx(11.0);  // .rv-ph-pt-label
+    const ImVec2 tsz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label.c_str());
     const ImVec2 anchor = S(lx, ly);
     const float tx = anchorEnd ? anchor.x - tsz.x : anchor.x;
-    const ImVec2 pos(tx, anchor.y - ImGui::GetFontSize());
+    const ImVec2 pos(tx, anchor.y - fs);
     // .rv-ph-pt-label paints a --panel-2 stroke halo (paint-order: stroke) behind --text glyphs
     // for legibility over the plot; ImDrawList text has no stroke, so we skip the halo (color +
     // placement are the parity) — recorded as a DEVIATION.
-    dl->AddText(pos, kText, label.c_str());
+    dl->AddText(font, fs, pos, kText, label.c_str());
   }
 
   // ==== 6. axes (TSX:169-182) ====================================================================
@@ -293,10 +310,11 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
   // x-axis label "h — kJ/kg" (U+2014 em-dash) centered at (xMid, H-10).
   {
     const char* xlabel = "h \xE2\x80\x94 kJ/kg";
-    const ImVec2 tsz = ImGui::CalcTextSize(xlabel);
+    const float fs = phTextPx(11.0);  // .rv-ph-axis-label
+    const ImVec2 tsz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, xlabel);
     const ImVec2 anchor = S(xMid, H - 10.0);
-    const ImVec2 pos(anchor.x - tsz.x * 0.5f, anchor.y - ImGui::GetFontSize());
-    dl->AddText(pos, kMuted, xlabel);
+    const ImVec2 pos(anchor.x - tsz.x * 0.5f, anchor.y - fs);
+    dl->AddText(font, fs, pos, kMuted, xlabel);
   }
 
   // y-axis label "P — bar (log)": the SVG rotates it -90°. DEVIATION (pre-approved by [F]):
@@ -305,17 +323,18 @@ void drawPhDiagram(const cryo::LoopResult& loop, const cryo::SaturationDome* dom
   {
     const char* ylabel = "P \xE2\x80\x94 bar (log)";
     const ImVec2 pos = S(4.0, 12.0);
-    dl->AddText(pos, kMuted, ylabel);
+    dl->AddText(font, phTextPx(11.0) /* .rv-ph-axis-label */, pos, kMuted, ylabel);
   }
 
   // ==== 7. no-dome note (TSX:184-188) ============================================================
   if (!domeOk) {
     const std::string note =
         "No saturation dome for " + loop.refrigerant + " \xE2\x80\x94 showing cycle only";
-    const ImVec2 tsz = ImGui::CalcTextSize(note.c_str());
+    const float fs = phTextPx(11.0);  // .rv-ph-note
+    const ImVec2 tsz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, note.c_str());
     const ImVec2 anchor = S(xMid, y0 + 16.0);
-    const ImVec2 pos(anchor.x - tsz.x * 0.5f, anchor.y - ImGui::GetFontSize());
-    dl->AddText(pos, kWarn, note.c_str());
+    const ImVec2 pos(anchor.x - tsz.x * 0.5f, anchor.y - fs);
+    dl->AddText(font, fs, pos, kWarn, note.c_str());
   }
 }
 
