@@ -67,6 +67,7 @@ int smokeWorkshopRenderer();
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>  // std::getenv (APPDATA lookup, _WIN32 boundary); parseArgs moved to cli_options
 #include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
 #include <filesystem>  // basename of --import-stl (importPlateMesh's name-match rule, E4/P1)
 #include <fstream>
