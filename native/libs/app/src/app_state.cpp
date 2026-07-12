@@ -639,55 +639,8 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
   in.floodVaporH = plate.floodVaporH;  // floodedPool only; 0 = adiabatic vapor space
   in.load = plate.load;
   if (auto ch = effectiveChannelSpec(); ch.has_value()) in.channels = std::move(ch);
-  // E4/P2: pool source assembly — mirror of the web effectiveFloodedSpec (pinned rules). Only
-  // the floodedPool wetted mode carries a pool spec; it reuses the channels source keys but
-  // does NOT depend on channels.enabled or the port regions (no hydraulics in a pool):
-  //  - manual: refrigerant = refrigerantManual ?? first compressor's refrigerant (the same
-  //    fallback effectiveChannelSpec uses) + inletPressureManual; require a non-empty
-  //    refrigerant AND pressure > 0, else leave nullopt.
-  //  - fromCycle: cycleResult loops[0] refrigerant + Pe; nullopt when absent/not ok.
-  // Unresolvable ⇒ in.flooded stays nullopt and the engine emits its own critical
-  // FLOODED_SOURCE_MISSING (floodedPool never falls back to another mode).
-  if (plate.wettedMode == WettedMode::FloodedPool) {
-    const PlateChannelsUI& ui = plate.channels;
-    if (ui.source == ChannelsSource::Manual) {
-      std::optional<std::string> refrigerant = ui.refrigerantManual;
-      if (!refrigerant.has_value()) refrigerant = firstCompressorRefrigerant(nodes);
-      // isfinite mirrors the web Number.isFinite gate (parity: +inf must NOT resolve a spec).
-      if (refrigerant.has_value() && !refrigerant->empty() &&
-          std::isfinite(ui.inletPressureManual) && ui.inletPressureManual > 0) {
-        in.flooded = FloodedPoolSpec{*refrigerant, ui.inletPressureManual, std::nullopt};
-      }
-    } else if (cycleResult && cycleResult->ok && !cycleResult->loops.empty()) {
-      const LoopResult& loop = cycleResult->loops[0];
-      FloodedPoolSpec spec{loop.refrigerant, loop.Pe, std::nullopt};
-      // E4/P3 M2: level-from-charge inverse — fromCycle ONLY (a manual pool source never
-      // attaches it; there is no cycle inventory to subtract). Present iff THE COMPRESSOR
-      // OF loops[0] carries a commanded charge (grams, > 0) AND the solved loop carries
-      // the M10 charge inventory. The node id IS the loop id (compile pins
-      // loop.id = comp.id), so a cascade's charge is inverted against ITS OWN circuit's
-      // inventory/ṁ, never a sibling's (Gate-P3 finding: the old first-node rule
-      // cross-wired hermetic circuits; web appStore.ts matches loop.loopId identically):
-      //   commandedKg         = node grams / 1000
-      //   externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator
-      //   mdotTotal           = loop massFlow (feeds the Zivi characteristic quality)
-      std::optional<double> chargeG;
-      for (const PartNode& n : nodes) {
-        if (n.id == loop.loopId && kindOf(n.data) == PartKind::Compressor) {
-          chargeG = std::get<CompressorData>(n.data).refrigerantCharge;
-          break;
-        }
-      }
-      if (chargeG.has_value() && *chargeG > 0 && loop.charge.has_value()) {
-        double externalKg = 0;
-        for (const ChargeItem& item : loop.charge->items) {
-          if (item.segment != ChargeSegment::Evaporator) externalKg += item.mass;
-        }
-        spec.chargeInverse =
-            FloodedChargeInverse{*chargeG / 1000.0, externalKg, loop.massFlow};
-      }
-      in.flooded = std::move(spec);
-    }
+  if (auto flooded = effectiveFloodedSpec(); flooded.has_value()) {
+    in.flooded = std::move(flooded);
   }
   return in;
 }
@@ -798,6 +751,61 @@ std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
   spec.inlet = *ui.inlet;
   spec.outlet = *ui.outlet;
   spec.correlation = ui.correlation;
+  return spec;
+}
+
+// effectiveFloodedSpec (appStore.ts:947-987): assemble the solver-facing FloodedPoolSpec.
+// nullopt outside floodedPool mode or when the selected source is unavailable.
+std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
+  // E4/P2: pool source assembly — mirror of the web effectiveFloodedSpec (pinned rules). Only
+  // the floodedPool wetted mode carries a pool spec; it reuses the channels source keys but
+  // does NOT depend on channels.enabled or the port regions (no hydraulics in a pool):
+  //  - manual: refrigerant = refrigerantManual ?? first compressor's refrigerant (the same
+  //    fallback effectiveChannelSpec uses) + inletPressureManual; require a non-empty
+  //    refrigerant AND pressure > 0, else leave nullopt.
+  //  - fromCycle: cycleResult loops[0] refrigerant + Pe; nullopt when absent/not ok.
+  // Unresolvable ⇒ nullopt and the engine emits its own critical FLOODED_SOURCE_MISSING
+  // (floodedPool never falls back to another mode).
+  if (plate.wettedMode != WettedMode::FloodedPool) return std::nullopt;
+  const PlateChannelsUI& ui = plate.channels;
+  if (ui.source == ChannelsSource::Manual) {
+    std::optional<std::string> refrigerant = ui.refrigerantManual;
+    if (!refrigerant.has_value()) refrigerant = firstCompressorRefrigerant(nodes);
+    // isfinite mirrors the web Number.isFinite gate (parity: +inf must NOT resolve a spec).
+    if (refrigerant.has_value() && !refrigerant->empty() &&
+        std::isfinite(ui.inletPressureManual) && ui.inletPressureManual > 0) {
+      return FloodedPoolSpec{*refrigerant, ui.inletPressureManual, std::nullopt};
+    }
+    return std::nullopt;
+  }
+
+  if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) return std::nullopt;
+  const LoopResult& loop = cycleResult->loops[0];
+  FloodedPoolSpec spec{loop.refrigerant, loop.Pe, std::nullopt};
+  // E4/P3 M2: level-from-charge inverse — fromCycle ONLY (a manual pool source never
+  // attaches it; there is no cycle inventory to subtract). Present iff THE COMPRESSOR
+  // OF loops[0] carries a commanded charge (grams, > 0) AND the solved loop carries
+  // the M10 charge inventory. The node id IS the loop id (compile pins
+  // loop.id = comp.id), so a cascade's charge is inverted against ITS OWN circuit's
+  // inventory/ṁ, never a sibling's (Gate-P3 finding: the old first-node rule
+  // cross-wired hermetic circuits; web appStore.ts matches loop.loopId identically):
+  //   commandedKg         = node grams / 1000
+  //   externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator
+  //   mdotTotal           = loop massFlow (feeds the Zivi characteristic quality)
+  std::optional<double> chargeG;
+  for (const PartNode& n : nodes) {
+    if (n.id == loop.loopId && kindOf(n.data) == PartKind::Compressor) {
+      chargeG = std::get<CompressorData>(n.data).refrigerantCharge;
+      break;
+    }
+  }
+  if (chargeG.has_value() && *chargeG > 0 && loop.charge.has_value()) {
+    double externalKg = 0;
+    for (const ChargeItem& item : loop.charge->items) {
+      if (item.segment != ChargeSegment::Evaporator) externalKg += item.mass;
+    }
+    spec.chargeInverse = FloodedChargeInverse{*chargeG / 1000.0, externalKg, loop.massFlow};
+  }
   return spec;
 }
 

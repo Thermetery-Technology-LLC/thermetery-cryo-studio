@@ -1,0 +1,75 @@
+{
+  "schema": "cryo-native-golden-ownership-v1",
+  "cases": {
+    "cycle-cascade-r404a-r23-lines": {
+      "kind": "cycle",
+      "ledgerMode": "run-cycle",
+      "nativeGate": "cycle::cycle_golden_test"
+    },
+    "cycle-single-r134a-seg8-suction": {
+      "kind": "cycle",
+      "ledgerMode": "run-cycle",
+      "nativeGate": "cycle::cycle_golden_test"
+    },
+    "cycle-single-r134a-txv-noline": {
+      "kind": "cycle",
+      "ledgerMode": "run-cycle",
+      "nativeGate": "cycle::cycle_golden_test"
+    },
+    "cycle-single-r290-captube-lines": {
+      "kind": "cycle",
+      "ledgerMode": "run-cycle",
+      "nativeGate": "cycle::cycle_golden_test"
+    },
+    "cycle-single-r290-flooded": {
+      "kind": "cycle",
+      "ledgerMode": "run-cycle",
+      "nativeGate": "cycle::cycle_golden_test"
+    },
+    "demo1-system": {
+      "kind": "cycle",
+      "ledgerMode": "delegated",
+      "nativeGate": "cryostudio::cycle_demo1"
+    },
+    "demo1-workshop-routed": {
+      "kind": "cycle",
+      "ledgerMode": "delegated",
+      "nativeGate": "cryostudio::workshop_route_cycle"
+    },
+    "demo2-system": {
+      "kind": "cycle",
+      "ledgerMode": "delegated",
+      "nativeGate": "cryostudio::cycle_demo2"
+    },
+    "plate-e0-a100-contact": {
+      "kind": "plate-e0",
+      "ledgerMode": "run-plate-e0",
+      "nativeGate": "plate::system"
+    },
+    "plate-e0-sample-200w": {
+      "kind": "plate-e0",
+      "ledgerMode": "run-plate-e0",
+      "nativeGate": "plate::system"
+    },
+    "plate-e1-sample-r134a": {
+      "kind": "plate-e1",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::e1_coolprop"
+    },
+    "plate-e1-sample-synthetic": {
+      "kind": "plate-e1",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
+    "plate-flooded-charge": {
+      "kind": "plate-flooded",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::flooded_coolprop"
+    },
+    "plate-flooded-r134a": {
+      "kind": "plate-flooded",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::flooded_coolprop"
+    }
+  }
+}

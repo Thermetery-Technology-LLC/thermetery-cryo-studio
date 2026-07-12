@@ -210,10 +210,17 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
 
   // Version: accept 1..5. A missing version is treated as v1 (legacy files predate the field).
   int version = 1;
-  if (data.contains("version") && data["version"].is_number_integer()) {
-    version = data["version"].get<int>();
-  } else if (data.contains("version") && data["version"].is_number()) {
-    version = static_cast<int>(data["version"].get<double>());
+  if (data.contains("version") && data["version"].is_number()) {
+    const double rawVersion = data["version"].get<double>();
+    // Range-check before narrowing. Large unsigned JSON integers otherwise wrap through `int`
+    // (e.g. 4294967297 → 1 on the supported compilers) and can masquerade as a supported file.
+    if (!std::isfinite(rawVersion) ||
+        rawVersion < static_cast<double>(std::numeric_limits<int>::min()) ||
+        rawVersion > static_cast<double>(std::numeric_limits<int>::max())) {
+      return {false, "Unsupported design file version " + data["version"].dump() +
+                         " (this build accepts 1-5)"};
+    }
+    version = static_cast<int>(rawVersion);
   }
   if (version < 1 || version > 5) {
     return {false, "Unsupported design file version " + std::to_string(version) +

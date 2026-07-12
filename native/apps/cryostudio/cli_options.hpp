@@ -1,0 +1,57 @@
+// ============================================================================================
+// cli_options.hpp — command-line contract for the native Cryo Studio shell.
+//
+// Keep parsing independent of main.cpp's Vulkan/ImGui bootstrap so every headless validation
+// flag can be exercised without linking or starting a window. Dispatch precedence remains in
+// main.cpp: this module only translates argv into data.
+// ============================================================================================
+#pragma once
+
+#include <string>
+
+#include "workshop_cli.hpp"
+
+namespace cryostudio {
+
+struct Options {
+  bool headless{false};       ///< --frames was supplied (windowed render-loop verification).
+  int frames{0};              ///< --frames N, clamped to non-negative.
+  std::string dumpFieldPath;  ///< --dump-field <bmp>
+  std::string dump3dPath;     ///< --dump-3d <bmp>
+  std::string openPath;       ///< --open <design.json>
+  std::string meshPath;       ///< --mesh <stl>, legacy raw geometry override.
+  bool solveAsync{false};     ///< --solve-async, legacy SolverThread self-test.
+  bool printCredits{false};   ///< --credits
+  double camAz{35.0};         ///< --cam <az> <el>
+  double camEl{33.0};
+  std::string saveRtIn;       ///< --save-roundtrip input path.
+  std::string saveRtOut;      ///< --save-roundtrip output path.
+  std::string loadDemo;       ///< --load-demo <id>
+  bool runCycle{false};       ///< --run-cycle
+  std::string dumpResultsJson;  ///< --dump-results-json <path>
+  std::string checkGolden;      ///< --check-golden <expected.json>
+  std::string checkSpec;        ///< --check-spec <case.json>
+  std::string demoRun;          ///< --demo-run <id>, windowed solved-results staging.
+  std::string dumpGraphLayout;  ///< --dump-graph-layout <path>
+  std::string checkLayout;      ///< --check-layout <expected.json>
+  std::string selectNode;       ///< --select <node-id>, windowed review staging.
+  bool plateUseSample{false};   ///< --plate-use-sample
+  bool runPlateHeadless{false}; ///< --run-plate
+  std::string dumpPlateJson;    ///< --dump-plate-json <path>
+  bool checkInputVsLower{false};  ///< --check-input-vs-lower
+  bool plateAsync{false};         ///< --plate-async
+  std::string plateBackend;       ///< --plate-backend <cpu|gpu>
+  std::string plateDemo;          ///< --plate-demo <design.json>, windowed staging.
+  int view3d{0};                  ///< --view3d <layers>; -1 means full solid.
+  std::string importStl;          ///< --import-stl <stl>, app import pipeline.
+  std::string checkPlateMesh;     ///< --check-plate-mesh <WxDxH,tol>
+  workshop::WorkshopCliOptions ws;  ///< Workshop-specific flag family.
+  bool wsSmoke{false};              ///< --ws-smoke
+};
+
+/// Parse the native shell's flags. Unknown flags and flags missing their operands remain ignored
+/// for backward compatibility. An invalid --plate-backend is a gate-integrity error and exits 2,
+/// matching the historical command-line behavior.
+Options parseArgs(int argc, char** argv);
+
+}  // namespace cryostudio

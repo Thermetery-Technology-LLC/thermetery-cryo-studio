@@ -1430,7 +1430,7 @@ void meshImportDerivation() {
 }
 
 // ---- beginRunPlate flooded assembly (E4/P2) --------------------------------------------------
-// Pins the effectiveFloodedSpec mirror inside beginRunPlate: only wettedMode floodedPool
+// Pins effectiveFloodedSpec directly and its threading through beginRunPlate: only wettedMode floodedPool
 // carries a pool spec; manual source reuses the channels keys (refrigerantManual with the
 // compressor fallback + inletPressureManual, requiring non-empty refrigerant && pressure > 0);
 // fromCycle reads cycleResult loops[0] refrigerant + Pe. Unresolvable ⇒ flooded stays nullopt
@@ -1450,6 +1450,12 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.source = ChannelsSource::Manual;
     s.plate.channels.refrigerantManual = std::string("R290");
     s.plate.channels.inletPressureManual = 3e5;
+    auto effective = s.effectiveFloodedSpec();
+    check(effective.has_value(), "effectiveFloodedSpec manual: spec assembled");
+    if (effective) {
+      check(effective->refrigerant == "R290", "effectiveFloodedSpec manual: refrigerantManual used");
+      check(effective->pressure == 3e5, "effectiveFloodedSpec manual: inletPressureManual used");
+    }
     auto in = s.beginRunPlate();
     check(in.has_value(), "flooded manual: beginRunPlate returns an input");
     check(in && in->flooded.has_value(), "flooded manual: flooded spec assembled");
@@ -1478,6 +1484,8 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.outlet = PortRegion{PortBox{}};
     check(!s.effectiveChannelSpec().has_value(),
           "flooded: effectiveChannelSpec null even with enabled+ports+manual (web parity)");
+    check(s.effectiveFloodedSpec().has_value(),
+          "flooded: effectiveFloodedSpec ignores enabled and port state");
     auto in = s.beginRunPlate();
     check(in && !in->channels.has_value() && in->flooded.has_value(),
           "flooded: enabled channels config rides along as POOL spec only, never channels");
@@ -1491,6 +1499,8 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.source = ChannelsSource::Manual;
     s.plate.channels.refrigerantManual = std::string("R290");
     s.plate.channels.inletPressureManual = std::numeric_limits<double>::infinity();
+    check(!s.effectiveFloodedSpec().has_value(),
+          "effectiveFloodedSpec manual: +inf pressure ⇒ nullopt");
     auto in = s.beginRunPlate();
     check(in && !in->flooded.has_value(), "flooded manual: +inf pressure ⇒ no pool spec");
   }
@@ -1502,6 +1512,8 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.source = ChannelsSource::Manual;
     s.plate.channels.refrigerantManual = std::string("R290");
     s.plate.channels.inletPressureManual = 3e5;
+    check(!s.effectiveFloodedSpec().has_value(),
+          "effectiveFloodedSpec: non-floodedPool mode ⇒ nullopt");
     auto in = s.beginRunPlate();
     check(in && !in->flooded.has_value(), "flooded: non-floodedPool mode ⇒ no pool spec");
   }
@@ -1516,6 +1528,9 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.source = ChannelsSource::Manual;
     s.plate.channels.refrigerantManual = std::nullopt;
     s.plate.channels.inletPressureManual = 2e5;
+    auto effective = s.effectiveFloodedSpec();
+    check(effective.has_value() && effective->refrigerant == "R507A" && effective->pressure == 2e5,
+          "effectiveFloodedSpec manual: compressor-refrigerant fallback");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value(), "flooded manual: compressor-refrigerant fallback");
     if (in && in->flooded) {
@@ -1531,6 +1546,8 @@ void beginRunPlateFloodedAssembly() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::Manual;
     s.plate.channels.refrigerantManual = std::nullopt;
+    check(!s.effectiveFloodedSpec().has_value(),
+          "effectiveFloodedSpec manual: no refrigerant ⇒ nullopt");
     auto in = s.beginRunPlate();
     check(in && !in->flooded.has_value(),
           "flooded manual: no compressor + no manual refrigerant ⇒ nullopt");
@@ -1543,6 +1560,8 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.source = ChannelsSource::Manual;
     s.plate.channels.refrigerantManual = std::string("R290");
     s.plate.channels.inletPressureManual = 0;
+    check(!s.effectiveFloodedSpec().has_value(),
+          "effectiveFloodedSpec manual: pressure 0 ⇒ nullopt");
     auto in = s.beginRunPlate();
     check(in && !in->flooded.has_value(), "flooded manual: pressure 0 ⇒ nullopt");
   }
@@ -1559,6 +1578,9 @@ void beginRunPlateFloodedAssembly() {
     loop.Pe = 2.8e5;
     res->loops.push_back(loop);
     s.cycleResult = res;
+    auto effective = s.effectiveFloodedSpec();
+    check(effective.has_value() && effective->refrigerant == "R290" && effective->pressure == 2.8e5,
+          "effectiveFloodedSpec fromCycle: loop refrigerant + Pe");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value(), "flooded fromCycle: spec assembled");
     if (in && in->flooded) {
@@ -1572,6 +1594,8 @@ void beginRunPlateFloodedAssembly() {
     withMesh(s);
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
+    check(!s.effectiveFloodedSpec().has_value(),
+          "effectiveFloodedSpec fromCycle: no solved cycle ⇒ nullopt");
     auto in = s.beginRunPlate();
     check(in && !in->flooded.has_value(), "flooded fromCycle: no solved cycle ⇒ nullopt");
   }
@@ -1633,6 +1657,18 @@ void beginRunPlateChargeInverseAssembly() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.cycleResult = solvedCycle(true);
+    auto effective = s.effectiveFloodedSpec();
+    check(effective && effective->chargeInverse.has_value(),
+          "effectiveFloodedSpec chargeInverse: attached (fromCycle + charge + inventory)");
+    if (effective && effective->chargeInverse) {
+      const FloodedChargeInverse& ci = *effective->chargeInverse;
+      check(ci.commandedKg == 0.25,
+            "effectiveFloodedSpec chargeInverse: commandedKg = grams/1000");
+      check(std::abs(ci.externalInventoryKg - 0.085) < 1e-15,
+            "effectiveFloodedSpec chargeInverse: external inventory excludes evaporator");
+      check(ci.mdotTotal == 0.0042,
+            "effectiveFloodedSpec chargeInverse: mdotTotal = loop massFlow");
+    }
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value(), "chargeInverse: pool spec assembled");
     check(in && in->flooded && in->flooded->chargeInverse.has_value(),
@@ -1658,6 +1694,9 @@ void beginRunPlateChargeInverseAssembly() {
     s.plate.channels.refrigerantManual = std::string("R290");
     s.plate.channels.inletPressureManual = 3e5;
     s.cycleResult = solvedCycle(true);
+    auto effective = s.effectiveFloodedSpec();
+    check(effective && !effective->chargeInverse.has_value(),
+          "effectiveFloodedSpec chargeInverse: manual source never attaches it");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value(), "chargeInverse manual: pool spec assembled");
     check(in && in->flooded && !in->flooded->chargeInverse.has_value(),
@@ -1671,6 +1710,9 @@ void beginRunPlateChargeInverseAssembly() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.cycleResult = solvedCycle(true);
+    auto effective = s.effectiveFloodedSpec();
+    check(effective && !effective->chargeInverse.has_value(),
+          "effectiveFloodedSpec chargeInverse: no node charge ⇒ absent");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: no node charge ⇒ absent");
@@ -1683,6 +1725,9 @@ void beginRunPlateChargeInverseAssembly() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.cycleResult = solvedCycle(true);
+    auto effective = s.effectiveFloodedSpec();
+    check(effective && !effective->chargeInverse.has_value(),
+          "effectiveFloodedSpec chargeInverse: zero node charge ⇒ absent");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: zero node charge ⇒ absent");
@@ -1695,11 +1740,14 @@ void beginRunPlateChargeInverseAssembly() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.cycleResult = solvedCycle(false);
+    auto effective = s.effectiveFloodedSpec();
+    check(effective && !effective->chargeInverse.has_value(),
+          "effectiveFloodedSpec chargeInverse: no loop charge inventory ⇒ absent");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: no loop charge inventory ⇒ absent");
   }
-  // FIRST-compressor rule: an uncharged first compressor wins over a charged second one.
+  // Loop-id rule: only the compressor that owns loops[0] may arm its charge inverse.
   {
     AppState s;
     withMesh(s);
@@ -1711,12 +1759,19 @@ void beginRunPlateChargeInverseAssembly() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.cycleResult = solvedCycle(true);
+    auto effective = s.effectiveFloodedSpec();
+    check(effective && !effective->chargeInverse.has_value(),
+          "effectiveFloodedSpec chargeInverse: charged sibling never arms loops[0]");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: charged sibling-circuit compressor never arms loops[0]");
     // … while a charge on the loops[0] compressor arms even with the sibling first.
     s.setGraph({chargedSibling, compressorNode(300.0)}, {});
     s.cycleResult = solvedCycle(true);  // setGraph resets cycleResult
+    auto effective2 = s.effectiveFloodedSpec();
+    check(effective2 && effective2->chargeInverse.has_value() &&
+              effective2->chargeInverse->commandedKg == 0.3,
+          "effectiveFloodedSpec chargeInverse: loops[0] compressor arms despite sibling order");
     auto in2 = s.beginRunPlate();
     check(in2 && in2->flooded && in2->flooded->chargeInverse.has_value() &&
               in2->flooded->chargeInverse->commandedKg == 0.3,
@@ -1729,6 +1784,9 @@ void beginRunPlateChargeInverseAssembly() {
     s.plate.wettedMode = WettedMode::FloodedPool;
     s.plate.channels.source = ChannelsSource::FromCycle;
     s.cycleResult = solvedCycle(true);
+    auto effective = s.effectiveFloodedSpec();
+    check(effective && !effective->chargeInverse.has_value(),
+          "effectiveFloodedSpec chargeInverse: no compressor node ⇒ absent");
     auto in = s.beginRunPlate();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: no compressor node ⇒ absent");

@@ -1,5 +1,5 @@
 // ============================================================================================
-// e1_coolprop_test — closes the last cryoparity skip: the plate-e1-sample-r134a SYSTEM golden,
+// e1_coolprop_test — specialized native owner of the plate-e1-sample-r134a SYSTEM golden,
 // whose saturation table is BUILT from CoolProp (satTableBuild), not embedded. Builds the R134a
 // table via cryo_props buildSatTable, runs the coupled solve (simulatePlate), and gates against
 // the web (wasm-cpu) oracle within the case's own NATIVE_GATES. COOLPROP-gated (links cryo_props);
@@ -74,7 +74,11 @@ bool relOk(double a, double e, double tol) { return std::abs(a - e) <= tol * std
 }  // namespace
 
 int main() {
-  const std::string caseId = "plate-e1-sample-r134a";
+  const std::vector<std::string> cases = ct::systemCaseIdsForGate("plate::e1_coolprop");
+  ct::check(cases.size() == 1,
+            "native ownership assigns exactly one case to plate::e1_coolprop");
+  if (cases.size() != 1) return ct::exitCode();
+  const std::string& caseId = cases.front();
   const json in = ct::loadSystemCase(caseId).at("input");
   const json gates = ct::loadSystemCase(caseId).at("toleranceGates").at("plate");
   const double dTmaxK = gates.at("dTmaxK").get<double>();

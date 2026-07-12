@@ -1,9 +1,9 @@
 # ============================================================================================
 # apps/cryoparity — the parity-ledger CLI (C1 hardening; design D-N7 + C1-hardening row).
 #
-# Headless program that runs the ENTIRE native-vs-golden parity battery in one invocation and
-# emits a machine-readable ledger (validation/reports/parity-<sha>.json) — the native analogue
-# of the web validation story, the tool a release manager runs before tagging.
+# Headless program that builds a fail-closed coverage ledger for every system golden. It executes
+# the aggregate cycle/E0 subset and records specialized cases with their registered ctest owner.
+# The machine-readable ledger is the release manager's one-view coverage report.
 #
 # GUARD: the target needs BOTH
 #   * cryo_props / cryo_cycle behind CRYO_BUILD_COOLPROP (the cycle-* system solve path), and
@@ -53,7 +53,8 @@ cryo_fp_strict(cryoparity)
 
 # ---- ctest: cryoparity::smoke (labels cpu;coolprop;golden) --------------------------------
 # Runs the CLI on the CPU backend against a scratch ledger, asserts exit 0 and that the ledger
-# parses + has >=5 non-skip cases all "pass". The assertion logic lives in a small pure-CMake
+# parses + has >=5 executed cases all "pass", with every skip explicitly delegated. The assertion
+# logic lives in a small pure-CMake
 # runner script (portable to MSVC CI — no jq/python dependency; nlohmann is C++-only). The CLI
 # itself writes the ledger; the runner greps the summary counts out of it.
 add_test(NAME "cryoparity::smoke"

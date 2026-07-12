@@ -179,6 +179,24 @@ static void run() {
     check(expected.contains("warningCodes"), "system expected has warningCodes");
     auto caseInput = loadSystemCase("cycle-single-r134a-txv-noline");
     check(caseInput.contains("input"), "system case has input");
+
+    // Every discovered case must have exactly one declared native owner. The loader throws on
+    // missing/extra/malformed entries or missing expected results, so merely reaching these
+    // assertions proves the manifest and fixture sets are equal.
+    const auto ownership = loadSystemCaseOwnership();
+    check(ownership.size() == ids.size(), "native ownership covers every system case");
+    const auto cycleOwned = systemCaseIdsForGate("cycle::cycle_golden_test");
+    check(!cycleOwned.empty(), "cycle golden gate owns at least one case");
+    const auto plateOwned = systemCaseIdsForGate("plate::system");
+    check(!plateOwned.empty(), "plate system gate owns at least one case");
+    bool routedOwner = false;
+    for (const SystemCaseOwnership& owned : ownership) {
+      if (owned.caseId == "demo1-workshop-routed") {
+        routedOwner = owned.nativeGate == "cryostudio::workshop_route_cycle" &&
+                      owned.ledgerMode == "delegated";
+      }
+    }
+    check(routedOwner, "workshop-routed golden has its specialized native owner");
   }
 
   // ---- real discovery + load: a committed MODULE golden ----

@@ -88,6 +88,28 @@ beforeEach(() => {
 });
 
 describe('loadDesign validation (finding 3)', () => {
+  it.each([1, 2, 3, 4, 5, 5.9])('accepts supported design version %f', (version) => {
+    expect(useAppStore.getState().loadDesign(designJson({ version })).ok).toBe(true);
+  });
+
+  it.each([0, 6, 999, -1, 4294967297])(
+    'rejects unsupported design version %f without mutating state',
+    (version) => {
+      const keep = [node('compressor', 'compressor-version-guard')];
+      useAppStore.getState().setGraph(keep, []);
+      useAppStore.getState().setPlate({ hCoolant: 4321 });
+
+      const res = useAppStore.getState().loadDesign(
+        designJson({ version, nodes: [], plate: { hCoolant: 9999 } }),
+      );
+
+      expect(res.ok).toBe(false);
+      expect(res.error).toBe(`Unsupported design file version ${version} (this build accepts 1-5)`);
+      expect(useAppStore.getState().nodes).toEqual(keep);
+      expect(useAppStore.getState().plate.hCoolant).toBe(4321);
+    },
+  );
+
   it('rejects the whole file when a node has an unknown kind, naming the node', () => {
     const keep = [node('compressor', 'compressor-100')];
     useAppStore.getState().setGraph(keep, []);
@@ -176,6 +198,76 @@ describe('loadDesign validation (finding 3)', () => {
     expect(res.ok).toBe(true);
     expect(useAppStore.getState().nodes).toEqual(nodes);
     expect(useAppStore.getState().edges).toEqual(edges);
+  });
+
+  it('ignores malformed persisted plate scalars instead of poisoning typed store state', () => {
+    const load = {
+      sources: [{ x: 0.01, y: 0.02, w: 0.03, d: 0.04, power: 250, label: 'seed' }],
+    };
+    useAppStore.getState().setPlate({
+      material: { name: 'Aluminum', k: 205 },
+      hCoolant: 4321,
+      TcoolantMode: 'manual',
+      TcoolantManual: 260,
+      wettedMode: 'allExceptBase',
+      floodLevel: 0.7,
+      floodVaporH: 40,
+      voxelSize: 0.002,
+      load,
+    });
+
+    const res = useAppStore.getState().loadDesign(
+      designJson({
+        version: 5,
+        plate: {
+          material: { name: 7, k: 'conductive' },
+          hCoolant: 'poison',
+          TcoolantMode: 'sometimes',
+          TcoolantManual: { kelvin: 250 },
+          wettedMode: 'outside',
+          floodLevel: 'high',
+          floodVaporH: 'warm',
+          voxelSize: { meters: 0.001 },
+          load: 'not-a-load-map',
+        },
+      }),
+    );
+
+    expect(res.ok).toBe(true);
+    const plate = useAppStore.getState().plate;
+    expect(plate.material).toEqual({ name: 'Aluminum', k: 205 });
+    expect(plate.hCoolant).toBe(4321);
+    expect(plate.TcoolantMode).toBe('fromCycle'); // native fallback for any non-"manual" string
+    expect(plate.TcoolantManual).toBe(260);
+    expect(plate.wettedMode).toBe('allExceptBase');
+    expect(plate.floodLevel).toBe(0.7);
+    expect(plate.floodVaporH).toBe(0); // canonical-absent/invalid rule, matching native value_or(0)
+    expect(plate.voxelSize).toBe(0.002);
+    expect(plate.load).toBe(load);
+  });
+
+  it('preserves unrelated load-map extension keys while validating modeled fields', () => {
+    const source = {
+      x: 0.01,
+      y: 0.02,
+      w: 0.03,
+      d: 0.04,
+      power: 250,
+      futureCalibrationId: 'cal-17',
+    };
+    const res = useAppStore.getState().loadDesign(
+      designJson({
+        version: 5,
+        plate: { load: { sources: [source], futureLoadPolicy: 'preserve-me' } },
+      }),
+    );
+    expect(res.ok).toBe(true);
+
+    const saved = JSON.parse(useAppStore.getState().serializeDesign()) as {
+      plate: { load: { sources: Array<Record<string, unknown>>; futureLoadPolicy?: string } };
+    };
+    expect(saved.plate.load.futureLoadPolicy).toBe('preserve-me');
+    expect(saved.plate.load.sources[0].futureCalibrationId).toBe('cal-17');
   });
 });
 

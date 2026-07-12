@@ -2,7 +2,7 @@
 // workshop_cli.hpp — headless workshop CLI modes (N8.0 [F] contract; the Wave-3 gate-infra
 // lane implements workshop_cli.cpp; the N8.0 stub errors loudly so the flags parse today).
 //
-// Flag surface (parsed in main.cpp Options; dispatched before window creation like the other
+// Flag surface (parsed in cli_options.cpp; dispatched before window creation like the other
 // headless families):
 //   --dump-workshop <out.json>   Scene-JSON dump per camera preset — THE N8 byte-golden
 //                                artifact, on the --dump-graph-layout model verbatim:

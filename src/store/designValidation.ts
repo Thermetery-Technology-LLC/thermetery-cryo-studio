@@ -1,0 +1,111 @@
+/** Pure design-file validation helpers. No Zustand, worker, UI, or geometry dependencies. */
+import type { LoadMap, PlateMaterial, WettedMode } from '../engine/types';
+
+export const MIN_DESIGN_VERSION = 1;
+export const CURRENT_DESIGN_VERSION = 5;
+
+export interface PersistedPlatePatch {
+  material: PlateMaterial;
+  hCoolant: number;
+  TcoolantMode: 'fromCycle' | 'manual';
+  TcoolantManual: number;
+  wettedMode: WettedMode;
+  floodLevel: number;
+  floodVaporH: number;
+  voxelSize: number;
+  load: LoadMap;
+}
+
+/** Match native DesignFile: missing/non-numeric is legacy v1; numeric tokens truncate. */
+export function readDesignVersion(value: unknown): number {
+  return typeof value === 'number' ? Math.trunc(value) : MIN_DESIGN_VERSION;
+}
+
+const finiteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * Validate the persisted load map without stripping fields the current engine does not know yet.
+ * New HeatSourceRect fields deliberately ride the raw subtree without a store migration.
+ */
+function sanitizeLoadMap(value: unknown): LoadMap | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rawLoad = value as Record<string, unknown>;
+  // Native `LoadMap::from_json` defaults a missing sources key to an empty vector, but rejects a
+  // present value of the wrong type. Preserve that distinction.
+  const rawSources = 'sources' in rawLoad ? rawLoad.sources : [];
+  if (!Array.isArray(rawSources)) return null;
+
+  const sources: LoadMap['sources'] = [];
+  for (const rawSource of rawSources) {
+    if (rawSource === null || typeof rawSource !== 'object' || Array.isArray(rawSource)) return null;
+    const source = rawSource as Record<string, unknown>;
+    // Native HeatSourceRect adapters default missing required scalars to zero; a present malformed
+    // scalar throws and causes the whole load-map field to be ignored.
+    const scalar = (key: 'x' | 'y' | 'w' | 'd' | 'power'): number | null =>
+      !(key in source) ? 0 : finiteNumber(source[key]) ? source[key] : null;
+    const x = scalar('x');
+    const y = scalar('y');
+    const w = scalar('w');
+    const d = scalar('d');
+    const power = scalar('power');
+    if (x === null || y === null || w === null || d === null || power === null) return null;
+    if (source.label != null && typeof source.label !== 'string') return null;
+    if (source.contactResistance != null && !finiteNumber(source.contactResistance)) return null;
+
+    const clean: Record<string, unknown> = { ...source, x, y, w, d, power };
+    // JSON null is the native readOpt spelling of absent for modeled optional fields.
+    if (clean.label == null) delete clean.label;
+    if (clean.contactResistance == null) delete clean.contactResistance;
+    sources.push(clean as unknown as LoadMap['sources'][number]);
+  }
+
+  return { ...rawLoad, sources } as unknown as LoadMap;
+}
+
+/**
+ * Adopt only well-typed persisted plate fields. Invalid fields stay absent from the patch, except
+ * floodVaporH: absent/invalid canonically means zero (adiabatic), matching native value_or(0).
+ */
+export function sanitizePersistedPlate(
+  plate: Record<string, unknown>,
+): Partial<PersistedPlatePatch> {
+  const patch: Partial<PersistedPlatePatch> = {};
+
+  const material = plate.material;
+  if (material !== null && typeof material === 'object' && !Array.isArray(material)) {
+    const candidate = material as Record<string, unknown>;
+    // Native PlateMaterial adapters default missing fields, but reject present wrong types.
+    const name = !('name' in candidate)
+      ? ''
+      : typeof candidate.name === 'string'
+        ? candidate.name
+        : null;
+    const k = !('k' in candidate) ? 0 : finiteNumber(candidate.k) ? candidate.k : null;
+    if (name !== null && k !== null) {
+      patch.material = { name, k };
+    }
+  }
+  if (finiteNumber(plate.hCoolant)) patch.hCoolant = plate.hCoolant;
+  if (typeof plate.TcoolantMode === 'string') {
+    patch.TcoolantMode = plate.TcoolantMode === 'manual' ? 'manual' : 'fromCycle';
+  }
+  if (finiteNumber(plate.TcoolantManual)) patch.TcoolantManual = plate.TcoolantManual;
+  if (
+    plate.wettedMode === 'internalChannels' ||
+    plate.wettedMode === 'allExceptBase' ||
+    plate.wettedMode === 'floodedPool'
+  ) {
+    patch.wettedMode = plate.wettedMode;
+  }
+  if (finiteNumber(plate.floodLevel)) patch.floodLevel = plate.floodLevel;
+  patch.floodVaporH =
+    finiteNumber(plate.floodVaporH) && plate.floodVaporH >= 0 ? plate.floodVaporH : 0;
+  if (finiteNumber(plate.voxelSize)) patch.voxelSize = plate.voxelSize;
+  if ('load' in plate) {
+    const load = sanitizeLoadMap(plate.load);
+    if (load !== null) patch.load = load;
+  }
+
+  return patch;
+}
