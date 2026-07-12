@@ -102,6 +102,17 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       "cryostudio::cycle_demo2",
       "cryostudio::workshop_route_cycle",
   };
+  // Valid kind->gate routings for a `delegated` case. The plate::*/cycle:: gates discover their
+  // case list from this ledger (systemCaseIdsForGate), so a case delegated to them is guaranteed
+  // to run; the cryostudio demo/workshop gates hardcode their case, so a case mis-delegated to one
+  // would silently never run. Pinning the routing here (mirroring the run-cycle/run-plate-e0
+  // invariants below) makes such a mis-edit fail-closed. Extend deliberately with any new kind/gate.
+  static const std::map<std::string, std::set<std::string>> kDelegatedGatesByKind = {
+      {"cycle",
+       {"cryostudio::cycle_demo1", "cryostudio::cycle_demo2", "cryostudio::workshop_route_cycle"}},
+      {"plate-e1", {"plate::system", "plate::e1_coolprop"}},
+      {"plate-flooded", {"plate::flooded_coolprop"}},
+  };
   const fs::path root = validationRoot();
   const nlohmann::json doc = loadJsonFile(root / "golden" / "native-ownership.json");
   if (!doc.is_object() || doc.value("schema", std::string{}) !=
@@ -164,6 +175,13 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
         (owned.kind != "plate-e0" || owned.nativeGate != "plate::system")) {
       throw std::runtime_error("native ownership: run-plate-e0 must be kind plate-e0 and owned "
                                "by plate::system: " + caseId);
+    }
+    if (owned.ledgerMode == "delegated") {
+      const auto allowed = kDelegatedGatesByKind.find(owned.kind);
+      if (allowed == kDelegatedGatesByKind.end() || !allowed->second.contains(owned.nativeGate)) {
+        throw std::runtime_error("native ownership: delegated kind '" + owned.kind +
+                                 "' may not delegate to gate '" + owned.nativeGate + "': " + caseId);
+      }
     }
     out.push_back(std::move(owned));
   }
