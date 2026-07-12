@@ -55,6 +55,22 @@ nlohmann::json loadSystemCase(const std::string& caseId);      ///< golden/cases
 nlohmann::json loadSystemExpected(const std::string& caseId);  ///< expected/wasm-cpu/<id>.json
 nlohmann::json loadModuleCase(const std::string& module, const std::string& caseId);
 
+/// Fail-closed ownership record from golden/native-ownership.json. `ledgerMode` is one of
+/// run-cycle, run-plate-e0, or delegated; `nativeGate` names the ctest that owns the case.
+struct SystemCaseOwnership {
+  std::string caseId;
+  std::string kind;
+  std::string ledgerMode;
+  std::string nativeGate;
+};
+
+/// Load and validate the native ownership ledger. Throws when its case-id set differs from
+/// golden/cases, an expected result is missing, or an entry is malformed/uses an unknown mode.
+std::vector<SystemCaseOwnership> loadSystemCaseOwnership();
+
+/// Sorted case ids assigned to one native ctest gate (derived from the validated ledger).
+std::vector<std::string> systemCaseIdsForGate(const std::string& nativeGate);
+
 // --------------------------------------------------------------------------------------------
 // Canonical-array decoding
 // --------------------------------------------------------------------------------------------

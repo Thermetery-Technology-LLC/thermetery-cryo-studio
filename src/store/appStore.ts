@@ -21,6 +21,12 @@ import type {
   WettedMode,
 } from '../engine/types';
 import { sanitizeWorkshop, useWorkshopStore } from './workshopStore';
+import {
+  CURRENT_DESIGN_VERSION,
+  MIN_DESIGN_VERSION,
+  readDesignVersion,
+  sanitizePersistedPlate,
+} from './designValidation';
 import type { FluidInfo, SaturationDome } from '../engine/props/api';
 import { getEngine } from '../engine/worker/client';
 // Pure geometry helpers only (from stl.ts, not the plate index) so the solver
@@ -464,19 +470,6 @@ function sanitizeChannelsUI(v: unknown): PlateChannelsUI {
     correlation: c.correlation === 'kandlikar' ? 'kandlikar' : 'gungorWinterton',
   };
 }
-
-/** Plate-section keys that serializeDesign writes (meshName is handled separately). */
-const PLATE_FILE_KEYS = [
-  'material',
-  'hCoolant',
-  'TcoolantMode',
-  'TcoolantManual',
-  'wettedMode',
-  'floodLevel', // v5 (E4)
-  'floodVaporH', // v5 amendment (E4/P2) — canonical-absent at 0
-  'voxelSize',
-  'load',
-] as const;
 
 const LOAD_FACES: readonly LoadFace[] = ['-z', '+z', '-x', '+x', '-y', '+y'];
 
@@ -1020,7 +1013,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       {
         // v5 (E4/P1) adds plate.floodLevel + plate.meshImport + wettedMode 'floodedPool';
         // loaders accept 1–5 (v4 added LineSpec.segments; v3 added plate.channels).
-        version: 5,
+        version: CURRENT_DESIGN_VERSION,
         app: 'cryo-studio',
         nodes: s.nodes,
         edges: s.edges,
@@ -1058,6 +1051,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (data?.app !== 'cryo-studio' && data?.app !== 'cryobench' || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) {
         return { ok: false, error: 'Not a Cryo Studio design file' };
       }
+      // Native DesignFile treats a missing/non-numeric version as legacy v1 and truncates a
+      // numeric token before applying the supported-range gate. Mirror that behavior so the
+      // two apps accept and reject the same envelopes.
+      const version = readDesignVersion(data.version);
+      if (version < MIN_DESIGN_VERSION || version > CURRENT_DESIGN_VERSION) {
+        return {
+          ok: false,
+          error: `Unsupported design file version ${version} (this build accepts ${MIN_DESIGN_VERSION}-${CURRENT_DESIGN_VERSION})`,
+        };
+      }
       // validate + normalize every node; an unknown kind rejects the whole file
       const nodes: PartNode[] = [];
       for (let i = 0; i < data.nodes.length; i++) {
@@ -1087,10 +1090,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         data.plate !== null && typeof data.plate === 'object' && !Array.isArray(data.plate)
           ? (data.plate as Record<string, unknown>)
           : {};
-      const platePatch: Record<string, unknown> = {};
-      for (const key of PLATE_FILE_KEYS) {
-        if (key in plateIn) platePatch[key] = plateIn[key];
-      }
+      const platePatch: Partial<PlateLabState> = sanitizePersistedPlate(plateIn);
       // v3 (E1): channels UI state — sanitized field-by-field, never trusted.
       if ('channels' in plateIn) {
         platePatch.channels = sanitizeChannelsUI(plateIn.channels);
@@ -1099,24 +1099,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if ('meshImport' in plateIn) {
         platePatch.meshImport = sanitizeMeshImport(plateIn.meshImport);
       }
-      // v5 (E4): floodLevel is adopted only as a finite number (native-parity — the native
-      // reader isFinite-gates it; a malformed value would poison state and re-serialize).
-      if (
-        'floodLevel' in platePatch &&
-        !(typeof platePatch.floodLevel === 'number' && Number.isFinite(platePatch.floodLevel))
-      ) {
-        delete platePatch.floodLevel;
-      }
-      // v5 amendment (E4/P2): floodVaporH — UNLIKE floodLevel, always set: valid (finite,
-      // ≥ 0) value adopted, absent/invalid ⇒ 0. Absence is the CANONICAL serialized form of
-      // 0 (adiabatic vapor space), not a pre-schema file; keep-session would silently
-      // override an adiabatic design with stale session state (native adoption mirrors).
-      platePatch.floodVaporH =
-        typeof platePatch.floodVaporH === 'number' &&
-        Number.isFinite(platePatch.floodVaporH) &&
-        platePatch.floodVaporH >= 0
-          ? platePatch.floodVaporH
-          : 0;
       const fileMeshName = typeof plateIn.meshName === 'string' ? plateIn.meshName : null;
       // ambient (v2.1+): finite plausible values or keep the current setting
       const ambIn =
@@ -1157,7 +1139,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         selectedNodeId: null,
         plate: {
           ...cur,
-          ...(platePatch as Partial<PlateLabState>),
+          ...platePatch,
           // The mesh is session state (geometry is not serialized): keep name,
           // triangle count and bounds pinned to the CURRENT (re-derived when the
           // import settings changed) mesh; surface the file's meshName as a hint.

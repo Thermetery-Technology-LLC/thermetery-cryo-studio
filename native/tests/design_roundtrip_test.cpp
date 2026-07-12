@@ -80,6 +80,15 @@ static void run() {
     DesignFile df6;
     auto r6 = df6.open(make(6));
     check(!r6.ok, "version 6 rejected");
+    DesignFile fractional;
+    auto r59 = fractional.open(
+        R"({"version":5.9,"app":"cryo-studio","nodes":[],"edges":[]})");
+    check(r59.ok && fractional.version() == 5, "fractional version 5.9 truncates to v5",
+          r59.error);
+    DesignFile huge;
+    auto rHuge = huge.open(
+        R"({"version":4294967297,"app":"cryo-studio","nodes":[],"edges":[]})");
+    check(!rHuge.ok, "oversized integer version rejected before int narrowing");
     // A file with no version field is treated as legacy v1 and accepted.
     DesignFile dfNo;
     auto rNo = dfNo.open(R"({"app":"cryobench","nodes":[],"edges":[]})");

@@ -2,9 +2,8 @@
 // system_test — N3.A: the full plate orchestrator (simulatePlate) vs the deferred plate-e1/e0
 // SYSTEM goldens (validation/golden/cases + expected/wasm-cpu), under NATIVE_GATES
 // (dTmaxK 1e-3, rjcRelTol 5e-4, mdotRelTol 5e-4, xOutAbsTol 1e-3, flags match). Closes two of
-// the cryoparity skip=2 cases (the r134a variant needs CoolProp buildSatTable — COOLPROP-gated,
-// added separately). COOLPROP-free here: plate-e0-sample-200w (E0) + plate-e1-sample-synthetic
-// (E1, embedded TESTFLUID table).
+// the COOLPROP-free cases assigned to plate::system by native-ownership.json. The real-fluid
+// R134a variant remains owned by the separate CoolProp-gated test.
 // ============================================================================================
 #include <cmath>
 #include <string>
@@ -199,9 +198,9 @@ void runCase(const std::string& caseId) {
 }  // namespace
 
 int main() {
-  // COOLPROP-free plate system cases (r134a needs CoolProp buildSatTable — gated elsewhere).
-  runCase("plate-e0-sample-200w");
-  runCase("plate-e1-sample-synthetic");
-  runCase("plate-e0-a100-contact");  // E5/α — mixed R″/no-R″ A100 rects, contactSources gates
+  // COOLPROP-free plate cases assigned by the fail-closed native ownership ledger.
+  const std::vector<std::string> cases = ct::systemCaseIdsForGate("plate::system");
+  ct::check(!cases.empty(), "native ownership assigns plate::system at least one case");
+  for (const std::string& caseId : cases) runCase(caseId);
   return ct::exitCode();
 }

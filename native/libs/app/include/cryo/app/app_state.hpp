@@ -338,6 +338,11 @@ class AppState {
   /// E1: assemble the solver-facing ChannelFlowSpec from the UI state and the cycle result.
   /// nullopt when disabled, ports unset, or the source is unavailable.
   std::optional<ChannelFlowSpec> effectiveChannelSpec() const;
+  /// E4: assemble the flooded-pool source from the shared channels source controls and cycle
+  /// result. nullopt outside floodedPool mode or when the selected source is unavailable.
+  /// chargeInverse is present only for a from-cycle source with both commanded compressor
+  /// charge and a solved loop charge inventory.
+  std::optional<FloodedPoolSpec> effectiveFloodedSpec() const;
   /// E1 "Apply to loop" (user decision 2026-07-05: duty Q + evapDP ONLY). Writes into the
   /// single cold-plate node (unlinks it); marks the cycle stale.
   struct ApplyResult {

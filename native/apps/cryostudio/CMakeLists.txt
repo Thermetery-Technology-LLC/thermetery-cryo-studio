@@ -30,6 +30,7 @@ configure_file(
 
 add_executable(cryostudio
   main.cpp
+  cli_options.cpp
   gpu_window.cpp
   field_texture.cpp
   solver_thread.cpp
@@ -107,6 +108,17 @@ target_compile_definitions(cryostudio PRIVATE
 # credits screen cannot silently drift from third_party/MANIFEST.json. Returns before any GLFW /
 # Vulkan init, so it runs on headless CI too.
 if(CRYO_BUILD_TESTS)
+  # The argv contract is independent of the Vulkan shell. Keep every composable validation flag
+  # directly testable so adding another headless mode does not grow unverified parsing in main().
+  add_executable(cryostudio_cli_options_test
+    tests/cli_options_test.cpp
+    cli_options.cpp)
+  target_include_directories(cryostudio_cli_options_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_cli_options_test)
+  cryo_fp_strict(cryostudio_cli_options_test)
+  add_test(NAME "cryostudio::cli_options" COMMAND cryostudio_cli_options_test)
+  set_tests_properties("cryostudio::cli_options" PROPERTIES LABELS "cpu;app")
+
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
   set_tests_properties("cryostudio::credits" PROPERTIES LABELS "app")
 

@@ -254,16 +254,8 @@ double fromGs(double gs) { return gs / 1e3; }
 // findings live here: the old first-node rule cross-wired cascade circuits, and omitting
 // the loop.charge condition greyed the field out while the solve ignored the charge.
 bool chargeInverseArmed(const cryo::app::AppState& st) {
-  if (!(st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty())) return false;
-  const cryo::LoopResult& loop = st.cycleResult->loops[0];
-  if (!loop.charge.has_value()) return false;
-  for (const cryo::app::PartNode& n : st.nodes) {
-    if (n.id == loop.loopId && cryo::app::kindOf(n.data) == cryo::app::PartKind::Compressor) {
-      const auto& c = std::get<cryo::app::CompressorData>(n.data);
-      return c.refrigerantCharge.has_value() && *c.refrigerantCharge > 0.0;
-    }
-  }
-  return false;
+  const std::optional<cryo::FloodedPoolSpec> flooded = st.effectiveFloodedSpec();
+  return flooded.has_value() && flooded->chargeInverse.has_value();
 }
 
 // ControlsPanel.tsx MatKind derivation (verbatim: name AND k both match).

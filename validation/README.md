@@ -16,13 +16,14 @@ validation/
   golden/
     cases/<caseId>.json                  # hand-authored inputs + tolerance-gate metadata
     expected/wasm-cpu/<caseId>.json      # machine-generated canonical results (one truth backend)
+    native-ownership.json                # fail-closed caseId → primary native ctest ownership
 ```
 
 `expected/**` is marked `-diff linguist-generated=true` in `.gitattributes`: the
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
 
-## The nine cases
+## The 14 cases
 
 | caseId | kind | what it proves |
 |---|---|---|
@@ -30,16 +31,29 @@ workflow below, not line-by-line.
 | `cycle-single-r290-captube-lines` | cycle | cap-tube + 4 lumped lines + component volumes → lineDrops / P1 / P2 / charge |
 | `cycle-cascade-r404a-r23-lines` | cycle | two-stage cascade with lines on both loops; cascade HX coupling |
 | `cycle-single-r134a-seg8-suction` | cycle | segmented suction line (M11.4): 8 per-leg segments over the lumped scalars |
+| `cycle-single-r290-flooded` | cycle | cycle-to-flooded-pool contract and flooded evaporator result decoration |
 | `demo1-system` | cycle | E3/N5.1 — the "R290 chiller" demo graph exactly as `compileGraph` + default ambient produce it (the native in-app solve gate) |
+| `demo1-workshop-routed` | cycle | demo 1 after deterministic native/web workshop routing writes line segments into the cycle spec |
 | `demo2-system` | cycle | E3/N5.1 — the "Cascade −45 °C" demo graph, same bootstrap (cascade in-app solve gate) |
 | `plate-e0-sample-200w` | plate | E0 conduction on the sample plate (no channels, no provenance keys) |
+| `plate-e0-a100-contact` | plate | mixed contact-resistance/no-contact A100 sources and optional contact result presence |
 | `plate-e1-sample-synthetic` | plate | E1 per-channel march with the 16-pt constant synthetic SatTable embedded verbatim |
 | `plate-e1-sample-r134a` | plate | E1 march with a real-fluid SatTable rebuilt from CoolProp via the `satTableBuild` range policy |
+| `plate-flooded-r134a` | plate | flooded-pool solve with a CoolProp-built R134a saturation table |
+| `plate-flooded-charge` | plate | flooded level-from-charge inverse and optional flooded result decoration |
 
 The demo-system cases are bootstrapped (once, when missing) by
 `scripts/generate-goldens.mjs` from `src/store/demos.ts` + `compileGraph()` with
 the store's default ambient attached — byte-for-byte the spec the native app's
 `beginRunCycle()` must produce from an untouched demo.
+
+## Native ownership
+
+`golden/native-ownership.json` assigns every system case to one primary native ctest and records
+whether the aggregate `cryoparity` CLI executes it directly or delegates it to that specialized gate.
+The shared native loader compares the manifest keys to `golden/cases/` and verifies that every case has
+an expected result. Missing, extra, or malformed ownership is a hard failure; adding a fixture can no
+longer silently become an unknown skip. Native gate loops consume this same ledger where practical.
 
 ## Fixture schema
 

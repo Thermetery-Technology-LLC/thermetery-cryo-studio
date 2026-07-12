@@ -1,0 +1,106 @@
+// ============================================================================================
+// cli_options.cpp — argv parsing for the native Cryo Studio shell.
+// ============================================================================================
+#include "cli_options.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace cryostudio {
+
+Options parseArgs(int argc, char** argv) {
+  Options o;
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
+      o.headless = true;
+      o.frames = std::atoi(argv[++i]);
+      if (o.frames < 0) o.frames = 0;
+    } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {
+      o.dumpFieldPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-3d") == 0 && i + 1 < argc) {
+      o.dump3dPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
+      o.openPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--mesh") == 0 && i + 1 < argc) {
+      o.meshPath = argv[++i];
+    } else if (std::strcmp(argv[i], "--solve-async") == 0) {
+      o.solveAsync = true;
+    } else if (std::strcmp(argv[i], "--credits") == 0) {
+      o.printCredits = true;
+    } else if (std::strcmp(argv[i], "--cam") == 0 && i + 2 < argc) {
+      o.camAz = std::atof(argv[++i]);
+      o.camEl = std::atof(argv[++i]);
+    } else if (std::strcmp(argv[i], "--save-roundtrip") == 0 && i + 2 < argc) {
+      o.saveRtIn = argv[++i];
+      o.saveRtOut = argv[++i];
+    } else if (std::strcmp(argv[i], "--load-demo") == 0 && i + 1 < argc) {
+      o.loadDemo = argv[++i];
+    } else if (std::strcmp(argv[i], "--run-cycle") == 0) {
+      o.runCycle = true;
+    } else if (std::strcmp(argv[i], "--dump-results-json") == 0 && i + 1 < argc) {
+      o.dumpResultsJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-golden") == 0 && i + 1 < argc) {
+      o.checkGolden = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-spec") == 0 && i + 1 < argc) {
+      o.checkSpec = argv[++i];
+    } else if (std::strcmp(argv[i], "--demo-run") == 0 && i + 1 < argc) {
+      o.demoRun = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-graph-layout") == 0 && i + 1 < argc) {
+      o.dumpGraphLayout = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-layout") == 0 && i + 1 < argc) {
+      o.checkLayout = argv[++i];
+    } else if (std::strcmp(argv[i], "--select") == 0 && i + 1 < argc) {
+      o.selectNode = argv[++i];
+    } else if (std::strcmp(argv[i], "--plate-use-sample") == 0) {
+      o.plateUseSample = true;
+    } else if (std::strcmp(argv[i], "--run-plate") == 0) {
+      o.runPlateHeadless = true;
+    } else if (std::strcmp(argv[i], "--dump-plate-json") == 0 && i + 1 < argc) {
+      o.dumpPlateJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-input-vs-lower") == 0) {
+      o.checkInputVsLower = true;
+    } else if (std::strcmp(argv[i], "--plate-async") == 0) {
+      o.plateAsync = true;
+    } else if (std::strcmp(argv[i], "--plate-backend") == 0 && i + 1 < argc) {
+      o.plateBackend = argv[++i];
+      if (o.plateBackend != "cpu" && o.plateBackend != "gpu") {
+        // Reject rather than default: headless treats non-"gpu" as CPU, so a typo would let a
+        // GPU gate report success without exercising the GPU backend.
+        std::fprintf(stderr, "--plate-backend: expected 'cpu' or 'gpu', got '%s'\n",
+                     o.plateBackend.c_str());
+        std::exit(2);
+      }
+    } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
+      o.plateDemo = argv[++i];
+    } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
+      o.view3d = std::atoi(argv[++i]);
+      if (o.view3d == 0) o.view3d = -1;
+    } else if (std::strcmp(argv[i], "--import-stl") == 0 && i + 1 < argc) {
+      o.importStl = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-plate-mesh") == 0 && i + 1 < argc) {
+      o.checkPlateMesh = argv[++i];
+    } else if (std::strcmp(argv[i], "--dump-workshop") == 0 && i + 1 < argc) {
+      o.ws.dumpWorkshop = argv[++i];
+    } else if (std::strcmp(argv[i], "--check-workshop") == 0 && i + 1 < argc) {
+      o.ws.checkWorkshop = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-image") == 0 && i + 1 < argc) {
+      o.ws.wsImage = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-camera") == 0 && i + 1 < argc) {
+      o.ws.wsCamera = argv[++i];
+    } else if (std::strcmp(argv[i], "--auto-route") == 0) {
+      o.ws.autoRoute = true;
+    } else if (std::strcmp(argv[i], "--ws-e2e-dump") == 0 && i + 1 < argc) {
+      o.ws.wsE2eDump = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-demo") == 0) {
+      o.ws.wsDemo = true;
+    } else if (std::strcmp(argv[i], "--check-route-spec") == 0 && i + 1 < argc) {
+      o.ws.checkRouteSpec = argv[++i];
+    } else if (std::strcmp(argv[i], "--ws-smoke") == 0) {
+      o.wsSmoke = true;
+    }
+  }
+  return o;
+}
+
+}  // namespace cryostudio

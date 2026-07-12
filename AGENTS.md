@@ -1,0 +1,137 @@
+# AGENTS.md
+
+This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+
+Cryo Studio: a refrigeration-system builder + steady-state simulator (vapor-compression cycles
+via CoolProp, plus a voxel/FDM cold-plate solver for CAD-imported evaporators). Two mirrored
+implementations ship from this repo: the web app (Vite + React 19 + TS, `src/`) and a native
+C++20/Vulkan/ImGui app (`native/`). Architecture docs: `ARCHITECTURE.md` (v1 engine),
+`docs/ARCHITECTURE-v2.md` (workshop/line-loss, cross-cutting rules).
+
+## Commands
+
+Web (repo root; **never run `npm install`** — dependencies are preinstalled):
+
+```
+npm test                      # vitest run (all)
+npx vitest run src/engine/plate/contact.test.ts   # single file (any vitest filter works)
+npx tsc -b                    # typecheck
+npm run lint                  # oxlint
+npm run goldens:check         # byte-compare all golden fixtures (see Validation below)
+npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
+npm run goldens:modules:check # per-module port-parity fixtures
+```
+
+Native (PowerShell; the only local compiler is w64devkit GCC — **PATH must include the
+toolchain bin in a shell whose children inherit it**, or g++ dies with `cannot execute 'as'`):
+
+```powershell
+$env:PATH = "C:\Users\Administrator\tools\native-toolchain\w64devkit\bin;" + $env:PATH
+$env:CRYO_TOOLCHAIN_ROOT = "C:\Users\Administrator\tools\native-toolchain"
+cd native
+cmake --preset dev-w64devkit-full          # the app-dev preset (CoolProp ON); dev-w64devkit = lighter
+ninja -C build\dev-w64devkit-full
+ctest --test-dir build\dev-w64devkit-full --output-on-failure
+ctest --test-dir build\dev-w64devkit-full -R "plate::system"   # single test; labels: -L cpu|plate|app|coolprop|gpu
+```
+
+`gpu`-labeled ctests run locally only; `scripts/native/run-gpu-gates.ps1` is mandatory for PRs
+touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones need
+`git submodule update --init --recursive native/third_party/CoolProp`. **Local ctest + vitest
+are the gates of record** — cloud CI is a non-blocking weekly canary (manual dispatch;
+`native-msvc` is the only job with unique value: the second compiler this box lacks). Private
+releases are cut locally: `powershell scripts/native/release.ps1 [-Version x.y.z] [-Publish]`
+— clean clone, full gate battery incl. gpu, portable package under `releases/` (the exe finds
+`shaders/compiled` next to itself), packaged-exe GPU smoke. If `cryostudio.exe` fails to link
+with "cannot open output file", a running app instance holds the lock — you are authorized to
+kill it to unblock the build, escalating as needed: `taskkill /IM cryostudio.exe`, then
+`taskkill /F /IM cryostudio.exe` (or the POSIX equivalents up to `kill -9` / `sudo kill -9`).
+Any in-flight solve in that instance is lost, which is accepted.
+
+## The two-engine mirror discipline (the core thing to understand)
+
+The web TS engine is the source of truth; physics lands web-first with tests/goldens, then is
+transliterated 1:1 into `native/libs/` keeping **the same arithmetic expressions** (never
+collapse `(1 - X) / 8` to a decimal — exact FP parity is gated). UI panels
+(`src/ui/platelab/*.tsx` ↔ `native/apps/cryostudio/ui/platelab/*.cpp`) mirror strings
+byte-verbatim and field-for-field. Every change to a mirrored file needs its twin in the same
+commit.
+
+Determinism rules that gate merges:
+
+- **Absent ⇒ byte-identical.** New optional input fields must leave results byte-identical
+  when absent; new result fields are present IFF the input opted in (the
+  `channels`/`flooded`/`contactSources` presence rule). Post-assign optional result fields —
+  never put them in the result literal (an `undefined` value still changes `in` checks).
+- **Canonical JSON**: web `src/engine/validation/goldens.ts` (sorted keys, undefined dropped,
+  NaN→null); native `writeOpt`/`readOpt` in `libs/core/src/json_adapters.cpp` (absent key ⇔
+  nullopt, never null for absent). The whole-result canonical dump lives in
+  `apps/cryostudio/main.cpp` (`canonicalPlateResultJson`) — do NOT add PlateSimResult adapters
+  to cryo_core (lane rule documented there).
+- **Warning parity** compares code multisets only; messages are never gated, but codes must
+  match across engines and be registered in `native/libs/core/src/warnings_registry.cpp`.
+- **Grep-guarded determinism**: no `Date.now`/`Math.random` under `src/engine/{cycle,plate,worker,validation}`
+  (determinismGuard.test.ts); no `chrono`/`rand` in `native/libs/conduction`; no
+  `hardware_concurrency`/`chrono` in `native/libs/plate` sources. FP contraction is OFF
+  everywhere (`-ffp-contract=off`, `canary::fp_contract`). The CPU conduction pool (D-N5) uses
+  fixed-shape reductions so results are byte-identical at any thread count — preserve that
+  when touching `libs/conduction/src/thread_pool.hpp`/`cg_cpu.cpp`.
+- Native GPU (Vulkan f64 CG) results are byte-deterministic per device but only
+  tolerance-compared vs CPU (`NATIVE_GATES`, `src/engine/validation/parity.ts`). The
+  conduction Vulkan context loads process-GLOBAL volk dispatch tables — **never create it
+  while the app's GpuWindow is alive** (see `workshop_renderer.hpp` and the ShellState note in
+  `apps/cryostudio/main.cpp`); that is why in-app interactive solves stay CPU.
+
+## Validation / goldens
+
+`validation/golden/cases/*.json` are hand-authored inputs (each embeds `toleranceGates`);
+`expected/wasm-cpu/*.json` are machine-generated on win32/node24 (byte-gated there,
+tolerance-gated off-platform); `modules/` are per-module port fixtures. Adding a system case:
+author the case JSON, `npm run goldens:gen` (writes only missing expected files), bump the
+count guard in `src/engine/validation/goldens.test.ts`, extend
+`native/libs/plate/tests/system_test.cpp` (its `buildInput` parses fields explicitly) or the
+cycle equivalent, and note `apps/cryoparity` dispatches by caseId prefix (`cycle-*`,
+`plate-e0-*`, `plate-e1-*`). Numeric changes require bumping `CYCLE_ENGINE_VERSION` /
+`E1_ENGINE_VERSION` in the same commit and regenerating. `validation/` changes must be
+additive-only within an epic. Bench/measured-data comparisons run through
+`npm run bench:validate` (fail-closed CSV harness, `docs/validation.md`).
+
+## Architecture (what takes many files to see)
+
+- **Engine** (`src/engine/`): `types.ts` is the contracts tier — every cross-module type.
+  `cycle/` solves ln-pressure unknowns with a damped-Newton/FD-Jacobian/coordinate-bisection
+  square solver (`solverUtils.ts`; the unknown↔residual index pairing is load-bearing for the
+  bisection fallback). Cap-tube systems add superheat as a third unknown. `computeCharge` and
+  everything in `report.ts` are decoration-time only — nothing there runs inside residuals.
+  `plate/` voxelizes an STL, then solves 7-point FDM conduction (Jacobi-PCG in `fdm.ts`) in
+  one of three branches: E0 uniform-h, E1 coupled channels (Robin sets from a boiling closure,
+  damped-Picard outer loop, `channels/couple.ts`), E4 flooded pool. All three share
+  `finalizeResult` for post-processing/decorations. Props come from CoolProp (WASM in the
+  browser worker, submodule natively); the worker owns props (`src/engine/worker/`,
+  mirrored by `SolverThread` + `channelsPrep` natively).
+- **Store** (`src/store/appStore.ts`): design-file v5 serialize/load; `PLATE_FILE_KEYS` adopts
+  the plate section (the `load` key rides raw — new HeatSourceRect fields round-trip without
+  store changes). Native mirror: `libs/core/src/design_file.cpp` (reads via ADL adapters) +
+  the hand-rolled writer `loadMapToOjson` in `libs/app/src/app_state.cpp` (must learn new
+  optional keys explicitly).
+- **Native app** (`apps/cryostudio/`): one `SolverThread` worker services coalescing plate /
+  plate-auto / cycle mailboxes; UI polls per frame, never blocks. Headless CLI flags
+  (`--run-plate`, `--plate-async`, `--dump-plate-json`, `--check-*`) are the ctest surface —
+  every registered app test early-returns before the window exists.
+- **Conduction backends** (`native/libs/conduction/`): `makeConductionBackend(Cpu|Gpu)`;
+  Gpu degrades to CPU with a `fallbackReason` (D-N6). Injected via the `backend` parameter of
+  `simulatePlate`/`CoupleArgs`; null ⇒ CPU.
+
+## Process conventions
+
+- Planning is document-driven: `docs/PLAN-v2.md` is the ledger (dated amendments); each epic
+  gets `docs/PLAN-En-kickoff.md` (decisions of record `D-En-N`, milestones with [S]/[O]/[F]
+  work items and per-milestone gates) and a status table `docs/design/en-*-status.md` whose
+  rows carry command-verified evidence. E5+ milestones use Greek phase tags (α, β, …; ASCII
+  `e5/alpha` in branch names). Record accepted deviations explicitly ("Recorded, accepted: …").
+- An adversarial review precedes every [F] gate (D-E3-6/D-E4-6/D-E5-5); findings are fixed or
+  recorded before the gate closes.
+- Units: engine and store are SI-only (K, Pa, W, m); convert at the presentation boundary via
+  `src/ui/units.ts` / `libs/app` units — both sides' formatters are byte-pinned. `units.ts` is
+  append-only ("Contract — do not edit").
+- Solver knowledge (correlations, numerics, tuning constants) never lives in UI files.

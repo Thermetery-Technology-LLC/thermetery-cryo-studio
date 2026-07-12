@@ -166,8 +166,15 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
 }
 
 int main() {
-  runFloodedCase("plate-flooded-r134a", false);
-  runFloodedCase("plate-flooded-charge", true);  // E4/P3 M2
+  const std::vector<std::string> cases =
+      ct::systemCaseIdsForGate("plate::flooded_coolprop");
+  ct::check(!cases.empty(),
+            "native ownership assigns plate::flooded_coolprop at least one case");
+  for (const std::string& caseId : cases) {
+    if (caseId == "plate-flooded-r134a") runFloodedCase(caseId, false);
+    else if (caseId == "plate-flooded-charge") runFloodedCase(caseId, true);
+    else ct::check(false, "flooded owner does not recognize case " + caseId);
+  }
 
   // Design→case equivalence: the committed flooded design lowers to the SAME input the
   // plate-flooded-r134a case builds (the fields the flooded solve consumes), and flags the

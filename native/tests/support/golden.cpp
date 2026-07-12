@@ -12,8 +12,10 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #ifndef CRYO_VALIDATION_DIR_DEFAULT
 #define CRYO_VALIDATION_DIR_DEFAULT ""
@@ -88,6 +90,92 @@ nlohmann::json loadSystemExpected(const std::string& caseId) {
 }
 nlohmann::json loadModuleCase(const std::string& module, const std::string& caseId) {
   return loadJsonFile(validationRoot() / "golden" / "modules" / module / (caseId + ".json"));
+}
+
+std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
+  static const std::set<std::string> kKnownNativeGates = {
+      "cycle::cycle_golden_test",
+      "plate::system",
+      "plate::e1_coolprop",
+      "plate::flooded_coolprop",
+      "cryostudio::cycle_demo1",
+      "cryostudio::cycle_demo2",
+      "cryostudio::workshop_route_cycle",
+  };
+  const fs::path root = validationRoot();
+  const nlohmann::json doc = loadJsonFile(root / "golden" / "native-ownership.json");
+  if (!doc.is_object() || doc.value("schema", std::string{}) !=
+                              "cryo-native-golden-ownership-v1") {
+    throw std::runtime_error(
+        "native ownership: missing/unknown schema (expected cryo-native-golden-ownership-v1)");
+  }
+  if (!doc.contains("cases") || !doc["cases"].is_object()) {
+    throw std::runtime_error("native ownership: cases must be an object keyed by caseId");
+  }
+
+  const std::vector<std::string> discovered = listSystemCaseIds();
+  const std::set<std::string> discoveredSet(discovered.begin(), discovered.end());
+  const nlohmann::json& cases = doc["cases"];
+  for (const auto& [caseId, unused] : cases.items()) {
+    (void)unused;
+    if (!discoveredSet.contains(caseId)) {
+      throw std::runtime_error("native ownership: manifest-only case has no input fixture: " +
+                               caseId);
+    }
+  }
+
+  std::vector<SystemCaseOwnership> out;
+  out.reserve(discovered.size());
+  for (const std::string& caseId : discovered) {
+    if (!cases.contains(caseId)) {
+      throw std::runtime_error("native ownership: unowned system case: " + caseId);
+    }
+    if (!fs::exists(root / "golden" / "expected" / "wasm-cpu" / (caseId + ".json"))) {
+      throw std::runtime_error("native ownership: case has no wasm-cpu expected result: " +
+                               caseId);
+    }
+    const nlohmann::json& entry = cases.at(caseId);
+    if (!entry.is_object() || !entry.contains("kind") || !entry["kind"].is_string() ||
+        !entry.contains("ledgerMode") || !entry["ledgerMode"].is_string() ||
+        !entry.contains("nativeGate") || !entry["nativeGate"].is_string()) {
+      throw std::runtime_error("native ownership: malformed entry for " + caseId);
+    }
+    SystemCaseOwnership owned{caseId, entry["kind"].get<std::string>(),
+                              entry["ledgerMode"].get<std::string>(),
+                              entry["nativeGate"].get<std::string>()};
+    if (owned.kind.empty() || owned.nativeGate.empty()) {
+      throw std::runtime_error("native ownership: empty kind/nativeGate for " + caseId);
+    }
+    if (!kKnownNativeGates.contains(owned.nativeGate)) {
+      throw std::runtime_error("native ownership: unknown nativeGate '" + owned.nativeGate +
+                               "' for " + caseId);
+    }
+    if (owned.ledgerMode != "run-cycle" && owned.ledgerMode != "run-plate-e0" &&
+        owned.ledgerMode != "delegated") {
+      throw std::runtime_error("native ownership: unknown ledgerMode '" + owned.ledgerMode +
+                               "' for " + caseId);
+    }
+    if (owned.ledgerMode == "run-cycle" &&
+        (owned.kind != "cycle" || owned.nativeGate != "cycle::cycle_golden_test")) {
+      throw std::runtime_error("native ownership: run-cycle must be kind cycle and owned by "
+                               "cycle::cycle_golden_test: " + caseId);
+    }
+    if (owned.ledgerMode == "run-plate-e0" &&
+        (owned.kind != "plate-e0" || owned.nativeGate != "plate::system")) {
+      throw std::runtime_error("native ownership: run-plate-e0 must be kind plate-e0 and owned "
+                               "by plate::system: " + caseId);
+    }
+    out.push_back(std::move(owned));
+  }
+  return out;
+}
+
+std::vector<std::string> systemCaseIdsForGate(const std::string& nativeGate) {
+  std::vector<std::string> out;
+  for (const SystemCaseOwnership& owned : loadSystemCaseOwnership()) {
+    if (owned.nativeGate == nativeGate) out.push_back(owned.caseId);
+  }
+  return out;
 }
 
 // --------------------------------------------------------------------------------------------

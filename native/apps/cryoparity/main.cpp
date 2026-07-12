@@ -1,31 +1,28 @@
 // ============================================================================================
 // cryoparity/main.cpp — the parity-ledger CLI (C1 hardening; design D-N7 + C1-hardening row).
 //
-// Runs the ENTIRE native-vs-golden parity battery in ONE invocation and emits a
-// machine-readable ledger. It is the native analogue of the web's validation story and the
-// tool a release manager runs before tagging.
+// Builds a fail-closed coverage ledger for EVERY native-vs-golden system case in one invocation.
+// Cases supported by this aggregate runner execute here; specialized cases are recorded as
+// delegated to their named ctest owner from validation/golden/native-ownership.json.
 //
-// What it does, per case discovered under validation/golden/cases/ (sorted, deterministic):
-//   * cycle-*      → parse SystemSpec, solveSystem + makeCoolPropBackend, gate to Gate C1.
-//   * plate-e0-*   → conduction backend (CPU by default; --backend gpu ⇒ makeConductionBackend
+// What it executes, according to the validated ownership ledger (sorted, deterministic):
+//   * run-cycle    → parse SystemSpec, solveSystem + makeCoolPropBackend, gate to Gate C1.
+//   * run-plate-e0 → conduction backend (CPU by default; --backend gpu ⇒ makeConductionBackend
 //                    with Gpu preference — degrades to CPU with a reason if no device), gate
 //                    |ΔT|∞ ≤ 1e-3 K + Rjc ±0.05% (grid+solid consumed FROM the expected fixture,
 //                    exactly like conduction_golden_test).
-//   * plate-e1-*   → SKIP with reason "E1 coupled port lands in N4" (listed, never absent).
+//   * delegated    → record the specialized nativeGate; never treat it as unknown coverage.
 //
-// GATE LOGIC PROVENANCE: the per-case gate orchestration below is a deliberate LOCAL
-// DUPLICATION of the ctest gate logic in libs/cycle/tests/cycle_golden_test.cpp and
-// libs/conduction/tests/conduction_golden_test.cpp. Extracting it into tests/support would have
-// required changing golden.hpp (the [F]-authored spec header) to add gate-orchestration types,
-// which the task forbids; the shared *support* (loaders + comparators in cryo_test_support) IS
-// reused. Tolerances and gate classes are kept identical to those suites — if they drift there,
-// they must drift here too. See the two ctests for the authoritative reference.
+// GATE LOGIC PROVENANCE: ownership/discovery is shared through cryo_test_support. Numeric gate
+// orchestration remains a deliberate local duplicate of cycle_golden_test and
+// conduction_golden_test; tolerances and gate classes must drift together with those suites.
 //
 // DETERMINISM: no wall-clock timestamps anywhere in the ledger body — the git sha keys it, and
 // byte-identical reruns for the same sha+backend must hold. --check-determinism runs the whole
 // battery twice and asserts the two serialized ledgers are byte-identical.
 //
-// EXIT CODES: 0 all pass (skips allowed); 1 any fail; 2 usage/environment error.
+// EXIT CODES: 0 all executed cases pass and every case has an owner; 1 any fail;
+//             2 usage/environment/ownership-ledger error.
 // ============================================================================================
 #include <algorithm>
 #include <cmath>
@@ -37,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -590,42 +588,42 @@ ojson buildLedger(bool useGpu, const std::string& sha, std::string& backendKindO
   ledger["backend"] = useGpu ? "gpu" : "cpu";
 
   ojson cases = ojson::array();
-  int nPass = 0, nFail = 0, nSkip = 0;
+  int nPass = 0, nFail = 0, nSkip = 0, nDelegated = 0;
 
   std::string conductionKind;      // "cpu"/"gpu" actually used (from the first plate-e0 solve)
   std::string conductionFallback;  // fallback reason if Gpu degraded
 
-  // Discover every system case, sorted (listSystemCaseIds is deterministic/sorted).
-  const std::vector<std::string> caseIds = cryo::testing::listSystemCaseIds();
-  for (const std::string& caseId : caseIds) {
+  // The loader proves fixture ids == ownership ids and every expected result exists. Any new
+  // unowned case throws before a ledger can report success.
+  const std::vector<cryo::testing::SystemCaseOwnership> ownership =
+      cryo::testing::loadSystemCaseOwnership();
+  for (const cryo::testing::SystemCaseOwnership& owned : ownership) {
+    const std::string& caseId = owned.caseId;
     ojson entry = ojson::object();
     entry["caseId"] = caseId;
+    entry["kind"] = owned.kind;
+    entry["nativeGate"] = owned.nativeGate;
 
     std::string status;
-    if (caseId.rfind("cycle-", 0) == 0) {
-      entry["kind"] = "cycle";
+    if (owned.ledgerMode == "run-cycle") {
+      entry["coverage"] = "executed";
       status = runCycleCase(caseId, entry);
-    } else if (caseId.rfind("plate-e0-", 0) == 0) {
-      entry["kind"] = "plate-e0";
+    } else if (owned.ledgerMode == "run-plate-e0") {
+      entry["coverage"] = "executed";
       std::string kind, fallback;
       status = runPlateE0Case(caseId, useGpu, entry, kind, fallback);
       if (!kind.empty()) {
         conductionKind = kind;
         conductionFallback = fallback;
       }
-    } else if (caseId.rfind("plate-e1-", 0) == 0) {
-      entry["kind"] = "plate-e1";
+    } else if (owned.ledgerMode == "delegated") {
+      entry["coverage"] = "delegated";
       status = "skip";
-      // N4 landed: the E1 coupled solve is gated directly by ctest — plate::system
-      // (e1-sample-synthetic, embedded table) and plate::e1_coolprop (e1-sample-r134a via
-      // CoolProp satTableBuild), both vs the wasm-cpu oracle within NATIVE_GATES. This ledger
-      // stays a conduction/cycle cross-backend CLI; E1 parity is not re-run here.
-      entry["reason"] = "E1 coupled parity gated by ctest (plate::system, plate::e1_coolprop)";
+      entry["reason"] = "delegated to registered native gate " + owned.nativeGate;
+      ++nDelegated;
     } else {
-      // Unknown case class: skip loudly with a reason (never silently absent).
-      entry["kind"] = "unknown";
-      status = "skip";
-      entry["reason"] = "no native runner for this case class";
+      throw std::runtime_error("unsupported ledgerMode after ownership validation: " +
+                               owned.ledgerMode);
     }
 
     entry["status"] = status;
@@ -647,10 +645,11 @@ ojson buildLedger(bool useGpu, const std::string& sha, std::string& backendKindO
   backendKindOut = conductionKind;
 
   ojson summary = ojson::object();
-  summary["total"] = static_cast<int>(caseIds.size());
+  summary["total"] = static_cast<int>(ownership.size());
   summary["pass"] = nPass;
   summary["fail"] = nFail;
   summary["skip"] = nSkip;
+  summary["delegated"] = nDelegated;
   ledger["summary"] = summary;
 
   return ledger;
@@ -661,8 +660,9 @@ void printHelp() {
   std::printf(
       "cryoparity — native-vs-golden parity ledger CLI (Cryo Studio, Gate C1)\n"
       "\n"
-      "Runs the entire native parity battery over validation/golden/cases/ in one invocation\n"
-      "and writes a deterministic, machine-readable ledger (keyed by git sha + backend).\n"
+      "Builds a deterministic coverage ledger over validation/golden/cases/. Aggregate cycle\n"
+      "and E0 runners execute here; specialized cases name their registered ctest owner.\n"
+      "The ownership manifest is fail-closed: a new unowned case is an error.\n"
       "\n"
       "Usage:\n"
       "  cryoparity [--backend cpu|gpu] [--out <path>] [--check-determinism] [--help]\n"
@@ -678,7 +678,7 @@ void printHelp() {
       "  --help               This message.\n"
       "\n"
       "Exit codes:\n"
-      "  0  all non-skip cases pass (skips are allowed)\n"
+      "  0  all executed cases pass and every delegated case has a registered owner\n"
       "  1  at least one case failed (or a determinism mismatch)\n"
       "  2  usage or environment error\n");
 }
@@ -785,19 +785,20 @@ int main(int argc, char** argv) {
   const int nPass = ledger["summary"]["pass"].get<int>();
   const int nFail = ledger["summary"]["fail"].get<int>();
   const int nSkip = ledger["summary"]["skip"].get<int>();
+  const int nDelegated = ledger["summary"]["delegated"].get<int>();
   const int nTotal = ledger["summary"]["total"].get<int>();
 
   std::printf(
       "[cryoparity] sha=%s backend=%s conduction=%s%s\n"
       "[cryoparity] ledger: %s\n"
-      "[cryoparity] summary: total=%d pass=%d fail=%d skip=%d\n",
+      "[cryoparity] summary: total=%d pass=%d fail=%d skip=%d delegated=%d\n",
       sha.c_str(), (useGpu ? "gpu" : "cpu"),
       backendKind.empty() ? "n/a" : backendKind.c_str(),
       ledger["conductionBackend"]["fallbackReason"].get<std::string>().empty()
           ? ""
           : (" (fallback: " + ledger["conductionBackend"]["fallbackReason"].get<std::string>() + ")")
                 .c_str(),
-      outPath.c_str(), nTotal, nPass, nFail, nSkip);
+      outPath.c_str(), nTotal, nPass, nFail, nSkip, nDelegated);
 
   return nFail > 0 ? 1 : 0;
 }

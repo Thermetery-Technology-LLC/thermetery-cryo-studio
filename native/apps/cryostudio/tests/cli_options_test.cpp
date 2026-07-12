@@ -1,0 +1,103 @@
+// ============================================================================================
+// cli_options_test.cpp — direct contract tests for every native shell flag family.
+// ============================================================================================
+#include <cstdio>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#include "cli_options.hpp"
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char* message) {
+  if (condition) return;
+  std::fprintf(stderr, "FAIL: %s\n", message);
+  ++failures;
+}
+
+cryostudio::Options parse(std::initializer_list<std::string> args) {
+  std::vector<std::string> storage(args);
+  std::vector<char*> argv;
+  argv.reserve(storage.size());
+  for (std::string& arg : storage) argv.push_back(arg.data());
+  return cryostudio::parseArgs(static_cast<int>(argv.size()), argv.data());
+}
+
+}  // namespace
+
+int main() {
+  {
+    const cryostudio::Options o = parse({"cryostudio"});
+    check(!o.headless && o.frames == 0, "default frame mode");
+    check(o.camAz == 35.0 && o.camEl == 33.0, "default camera");
+    check(o.plateBackend.empty() && o.view3d == 0, "default plate options");
+    check(o.ws.wsCamera == "default" && !o.ws.anyHeadless(), "default workshop options");
+  }
+
+  {
+    const cryostudio::Options o = parse(
+        {"cryostudio", "--frames", "12", "--dump-field", "slice.bmp", "--dump-3d",
+         "surface.bmp", "--open", "design.json", "--mesh", "plate.stl", "--solve-async",
+         "--credits", "--cam", "42.5", "-12.25", "--save-roundtrip", "in.json",
+         "out.json", "--load-demo", "demo", "--run-cycle", "--dump-results-json",
+         "result.json", "--check-golden", "expected.json", "--check-spec", "case.json",
+         "--demo-run", "window-demo", "--dump-graph-layout", "layout.json",
+         "--check-layout", "layout-golden.json", "--select", "compressor-1"});
+    check(o.headless && o.frames == 12, "frames parsed");
+    check(o.dumpFieldPath == "slice.bmp" && o.dump3dPath == "surface.bmp", "image paths parsed");
+    check(o.openPath == "design.json" && o.meshPath == "plate.stl", "design inputs parsed");
+    check(o.solveAsync && o.printCredits, "legacy headless switches parsed");
+    check(o.camAz == 42.5 && o.camEl == -12.25, "camera parsed");
+    check(o.saveRtIn == "in.json" && o.saveRtOut == "out.json", "round-trip paths parsed");
+    check(o.loadDemo == "demo" && o.runCycle, "cycle source parsed");
+    check(o.dumpResultsJson == "result.json" && o.checkGolden == "expected.json" &&
+              o.checkSpec == "case.json",
+          "cycle gate paths parsed");
+    check(o.demoRun == "window-demo" && o.selectNode == "compressor-1", "window staging parsed");
+    check(o.dumpGraphLayout == "layout.json" && o.checkLayout == "layout-golden.json",
+          "builder layout paths parsed");
+  }
+
+  {
+    const cryostudio::Options o = parse(
+        {"cryostudio", "--plate-use-sample", "--run-plate", "--dump-plate-json", "plate.json",
+         "--check-input-vs-lower", "--plate-async", "--plate-backend", "gpu",
+         "--plate-demo", "plate-design.json", "--view3d", "0", "--import-stl", "cad.stl",
+         "--check-plate-mesh", "66x66x79,0.1"});
+    check(o.plateUseSample && o.runPlateHeadless && o.plateAsync, "plate switches parsed");
+    check(o.checkInputVsLower && o.dumpPlateJson == "plate.json", "plate gates parsed");
+    check(o.plateBackend == "gpu" && o.plateDemo == "plate-design.json", "plate mode parsed");
+    check(o.view3d == -1, "view3d zero normalizes to full-solid sentinel");
+    check(o.importStl == "cad.stl" && o.checkPlateMesh == "66x66x79,0.1",
+          "mesh import gates parsed");
+  }
+
+  {
+    const cryostudio::Options o = parse(
+        {"cryostudio", "--dump-workshop", "scene.json", "--check-workshop", "scene-golden.json",
+         "--ws-image", "scene.bmp", "--ws-camera", "top", "--auto-route", "--ws-e2e-dump",
+         "edited.json", "--ws-demo", "--check-route-spec", "route-case.json", "--ws-smoke"});
+    check(o.ws.dumpWorkshop == "scene.json" && o.ws.checkWorkshop == "scene-golden.json",
+          "workshop JSON gates parsed");
+    check(o.ws.wsImage == "scene.bmp" && o.ws.wsCamera == "top", "workshop render flags parsed");
+    check(o.ws.autoRoute && o.ws.wsDemo && o.wsSmoke, "workshop switches parsed");
+    check(o.ws.wsE2eDump == "edited.json" && o.ws.checkRouteSpec == "route-case.json",
+          "workshop mutation gates parsed");
+    check(o.ws.anyHeadless(), "workshop headless predicate");
+  }
+
+  {
+    const cryostudio::Options negative = parse({"cryostudio", "--frames", "-4"});
+    check(negative.headless && negative.frames == 0, "negative frames clamp to zero");
+    const cryostudio::Options layers = parse({"cryostudio", "--view3d", "7"});
+    check(layers.view3d == 7, "positive view3d layer count preserved");
+    const cryostudio::Options ignored =
+        parse({"cryostudio", "--unknown", "value", "--open"});
+    check(ignored.openPath.empty(), "unknown and missing-operand flags remain ignored");
+  }
+
+  return failures == 0 ? 0 : 1;
+}

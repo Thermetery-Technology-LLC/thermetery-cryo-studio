@@ -30,6 +30,7 @@
 // it). volk is wired into the ImGui backend via ImGui_ImplVulkan_LoadFunctions (REQUIRED under
 // VK_NO_PROTOTYPES). No validation layers exist on the target box.
 // ============================================================================================
+#include "cli_options.hpp"
 #include "gpu_window.hpp"
 #include "field_texture.hpp"
 #include "font_data.hpp"  // embedded DejaVu Sans (generated TU; see third_party/dejavu-fonts)
@@ -66,8 +67,6 @@ int smokeWorkshopRenderer();
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <ctime>  // std::time/std::strftime — date-stamped default Save filename (UI boundary only)
 #include <filesystem>  // basename of --import-stl (importPlateMesh's name-match rule, E4/P1)
 #include <fstream>
@@ -110,166 +109,6 @@ int smokeWorkshopRenderer();
 #endif
 
 namespace {
-
-// Parsed command line.
-struct Options {
-  bool headless{false};      // --frames given
-  int frames{0};             // number of frames to render in headless mode
-  std::string dumpFieldPath; // --dump-field <path.bmp>: solve, write the colorized slice, exit
-  std::string dump3dPath;    // --dump-3d <path.bmp>: solve, write a 3D surface-voxel render, exit
-  std::string openPath;      // --open <design.json>: solve this design instead of the sample
-  std::string meshPath;      // --mesh <file.stl>: geometry for a design's named (non-sample) mesh
-  bool solveAsync{false};    // --solve-async: headless SolverThread self-test (no window), exit
-  bool printCredits{false};  // --credits: print the embedded third-party manifest, exit
-  double camAz{35.0};        // --cam <az> <el>: 3D camera for --dump-3d + the interactive default
-  double camEl{33.0};
-  std::string saveRtIn;      // --save-roundtrip <in.design.json> <out.json>: headless Save test
-  std::string saveRtOut;
-  std::string loadDemo;      // --load-demo <id>: load a canned demo design into the AppState
-  bool runCycle{false};      // --run-cycle: compile+solve the cycle (sync AND async), gate equal
-  std::string dumpResultsJson;  // --dump-results-json <path>: write the canonical async SystemResult
-  std::string checkGolden;   // --check-golden <expected.json>: gate the cycle result vs a fixture
-  std::string checkSpec;     // --check-spec <case.json>: compiled spec == case.input, field-for-field
-  std::string demoRun;       // --demo-run <id>: WINDOWED self-proof — load demo, auto-Run via the
-                             // chrome action once the engine boots, open the Results view (N5.3
-                             // visual-review path; composes with --frames)
-  std::string dumpGraphLayout;  // --dump-graph-layout <out.json>: headless (no window) Builder
-                                // canvas layout dump for the demo/design graph — node rects, pins,
-                                // fitView transform, smoothstep edge corner points (N6 goldens)
-  std::string checkLayout;   // --check-layout <expected.json>: byte-gate the dump vs a golden
-  std::string selectNode;    // --select <node-id>: windowed review affordance — select this node
-                             // after --load-demo staging so PrintWindow captures show the
-                             // Inspector's per-kind editor without desktop input (N6)
-  // N7 headless plate E2E (the plate_e2e_ui gate — the sample design through the NEW UI path):
-  bool plateUseSample{false};    // --plate-use-sample: setPlateMesh(sample) on the AppState
-  bool runPlateHeadless{false};  // --run-plate: loadDesign → beginRunPlate → prep → simulatePlate
-                                 // → finishRunPlate, synchronously (with --open <design>)
-  std::string dumpPlateJson;     // --dump-plate-json <p>: {"input":<solved input>,"result":<result>}
-  bool checkInputVsLower{false}; // --check-input-vs-lower: new-UI-path input == lowerDesign input,
-                                 // field-for-field, PRE-PREP (before quality→enthalpy on both sides)
-  bool plateAsync{false};        // --plate-async: same input through SolverThread::submitPlateAuto,
-                                 // byte-compare the canonical result JSON vs the sync solve
-  std::string plateBackend;      // --plate-backend <cpu|gpu>: conduction engine for HEADLESS plate
-                                 // solves (default cpu — every byte gate keeps its behavior). With
-                                 // "gpu", ONE backend is shared by the --plate-async sync and async
-                                 // sides (same-engine byte compare, single Vulkan context); no
-                                 // device ⇒ exit 125 (SKIP). The WINDOWED shell always keeps the
-                                 // CPU engine (volk global-dispatch constraint — see ShellState
-                                 // construction) and only warns when "gpu" was requested.
-  std::string plateDemo;         // --plate-demo <design.json>: WINDOWED staging for the [F] visual
-                                 // review (mirror --demo-run) — load, sample mesh, Platelab, Run
-  int view3d{0};                 // --view3d <layers>: WINDOWED review staging — start the plate
-                                 // viewport in 3D with the z-cutoff at <layers> (0 = flag absent;
-                                 // <0 = full solid). Composes with --plate-demo.
-  // E4/P1 mesh-import E2E + review staging:
-  std::string importStl;       // --import-stl <file.stl>: route the STL through the REAL import
-                               // pipeline (parseSTL → mm→m → importPlateMesh, the web MeshPanel
-                               // path — the design's saved meshImport transforms re-apply when
-                               // the file's basename matches its meshName). Composes with
-                               // --run-plate (headless gate) AND --plate-demo (windowed review).
-  std::string checkPlateMesh;  // --check-plate-mesh WxDxH,tol (mm): assert the session mesh's
-                               // bbox extents after all plate staging flags — nonzero on mismatch
-  // N8 Workshop 3D (contract + dispatch model in workshop_cli.hpp; flags compose with
-  // --load-demo/--open like every other headless family, and --auto-route additionally
-  // composes with --run-cycle for the workshop_route_cycle gate):
-  cryostudio::workshop::WorkshopCliOptions ws;
-  bool wsSmoke{false};  // --ws-smoke: N8 V1 surfaceless renderer determinism tripwire (the
-                        // gpu::workshop_renderer ctest; exit 125 = no device, SKIP)
-};
-
-Options parseArgs(int argc, char** argv) {
-  Options o;
-  for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
-      o.headless = true;
-      o.frames = std::atoi(argv[++i]);
-      if (o.frames < 0) o.frames = 0;
-    } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {
-      o.dumpFieldPath = argv[++i];
-    } else if (std::strcmp(argv[i], "--dump-3d") == 0 && i + 1 < argc) {
-      o.dump3dPath = argv[++i];
-    } else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) {
-      o.openPath = argv[++i];
-    } else if (std::strcmp(argv[i], "--mesh") == 0 && i + 1 < argc) {
-      o.meshPath = argv[++i];
-    } else if (std::strcmp(argv[i], "--solve-async") == 0) {
-      o.solveAsync = true;
-    } else if (std::strcmp(argv[i], "--credits") == 0) {
-      o.printCredits = true;
-    } else if (std::strcmp(argv[i], "--cam") == 0 && i + 2 < argc) {
-      o.camAz = std::atof(argv[++i]);
-      o.camEl = std::atof(argv[++i]);
-    } else if (std::strcmp(argv[i], "--save-roundtrip") == 0 && i + 2 < argc) {
-      o.saveRtIn = argv[++i];
-      o.saveRtOut = argv[++i];
-    } else if (std::strcmp(argv[i], "--load-demo") == 0 && i + 1 < argc) {
-      o.loadDemo = argv[++i];
-    } else if (std::strcmp(argv[i], "--run-cycle") == 0) {
-      o.runCycle = true;
-    } else if (std::strcmp(argv[i], "--dump-results-json") == 0 && i + 1 < argc) {
-      o.dumpResultsJson = argv[++i];
-    } else if (std::strcmp(argv[i], "--check-golden") == 0 && i + 1 < argc) {
-      o.checkGolden = argv[++i];
-    } else if (std::strcmp(argv[i], "--check-spec") == 0 && i + 1 < argc) {
-      o.checkSpec = argv[++i];
-    } else if (std::strcmp(argv[i], "--demo-run") == 0 && i + 1 < argc) {
-      o.demoRun = argv[++i];
-    } else if (std::strcmp(argv[i], "--dump-graph-layout") == 0 && i + 1 < argc) {
-      o.dumpGraphLayout = argv[++i];
-    } else if (std::strcmp(argv[i], "--check-layout") == 0 && i + 1 < argc) {
-      o.checkLayout = argv[++i];
-    } else if (std::strcmp(argv[i], "--select") == 0 && i + 1 < argc) {
-      o.selectNode = argv[++i];
-    } else if (std::strcmp(argv[i], "--plate-use-sample") == 0) {
-      o.plateUseSample = true;
-    } else if (std::strcmp(argv[i], "--run-plate") == 0) {
-      o.runPlateHeadless = true;
-    } else if (std::strcmp(argv[i], "--dump-plate-json") == 0 && i + 1 < argc) {
-      o.dumpPlateJson = argv[++i];
-    } else if (std::strcmp(argv[i], "--check-input-vs-lower") == 0) {
-      o.checkInputVsLower = true;
-    } else if (std::strcmp(argv[i], "--plate-async") == 0) {
-      o.plateAsync = true;
-    } else if (std::strcmp(argv[i], "--plate-backend") == 0 && i + 1 < argc) {
-      o.plateBackend = argv[++i];
-      if (o.plateBackend != "cpu" && o.plateBackend != "gpu") {
-        // Reject rather than default: headless treats non-"gpu" as CPU, so a typo ("GPU",
-        // "vulkan") would silently gut the GPU gate while it reports Passed.
-        std::fprintf(stderr, "--plate-backend: expected 'cpu' or 'gpu', got '%s'\n",
-                     o.plateBackend.c_str());
-        std::exit(2);
-      }
-    } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
-      o.plateDemo = argv[++i];
-    } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
-      o.view3d = std::atoi(argv[++i]);
-      if (o.view3d == 0) o.view3d = -1;  // "--view3d 0" reads as full solid
-    } else if (std::strcmp(argv[i], "--import-stl") == 0 && i + 1 < argc) {
-      o.importStl = argv[++i];
-    } else if (std::strcmp(argv[i], "--check-plate-mesh") == 0 && i + 1 < argc) {
-      o.checkPlateMesh = argv[++i];
-    } else if (std::strcmp(argv[i], "--dump-workshop") == 0 && i + 1 < argc) {
-      o.ws.dumpWorkshop = argv[++i];
-    } else if (std::strcmp(argv[i], "--check-workshop") == 0 && i + 1 < argc) {
-      o.ws.checkWorkshop = argv[++i];
-    } else if (std::strcmp(argv[i], "--ws-image") == 0 && i + 1 < argc) {
-      o.ws.wsImage = argv[++i];
-    } else if (std::strcmp(argv[i], "--ws-camera") == 0 && i + 1 < argc) {
-      o.ws.wsCamera = argv[++i];
-    } else if (std::strcmp(argv[i], "--auto-route") == 0) {
-      o.ws.autoRoute = true;
-    } else if (std::strcmp(argv[i], "--ws-e2e-dump") == 0 && i + 1 < argc) {
-      o.ws.wsE2eDump = argv[++i];
-    } else if (std::strcmp(argv[i], "--ws-demo") == 0) {
-      o.ws.wsDemo = true;
-    } else if (std::strcmp(argv[i], "--check-route-spec") == 0 && i + 1 < argc) {
-      o.ws.checkRouteSpec = argv[++i];
-    } else if (std::strcmp(argv[i], "--ws-smoke") == 0) {
-      o.wsSmoke = true;
-    }
-  }
-  return o;
-}
 
 // Write a 24-bit uncompressed BMP (BGR, bottom-up, 4-byte row padding) from RGBA pixels. Tiny,
 // dependency-free — a headless artifact to eyeball the solved+colorized field.
@@ -1569,7 +1408,7 @@ void buildUi(ShellState& st) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const Options opts = parseArgs(argc, argv);
+  const cryostudio::Options opts = cryostudio::parseArgs(argc, argv);
   std::printf("Cryo Studio N3.0 shell (GLFW + Vulkan + Dear ImGui docking)\n");
   if (opts.headless) std::printf("headless-verify: rendering %d frame(s)\n", opts.frames);
 

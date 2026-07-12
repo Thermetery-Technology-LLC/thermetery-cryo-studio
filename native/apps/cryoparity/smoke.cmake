@@ -2,9 +2,9 @@
 # smoke.cmake — ctest runner for cryoparity::smoke (labels cpu;coolprop;golden).
 #
 # Runs the cryoparity CLI on the CPU backend against a scratch ledger, then asserts:
-#   1. exit code 0 (all non-skip cases passed);
+#   1. exit code 0 (all executed cases passed and ownership validation succeeded);
 #   2. the ledger file exists and parses as JSON (via CMake's string(JSON ...) reader);
-#   3. it has >= 5 non-skip cases, ALL of which are "pass".
+#   3. it has >= 5 executed cases, all pass, and every skip is an owned delegation.
 #
 # Pure CMake so it has no jq/python dependency and runs identically under MSVC CI (nlohmann is
 # C++-only, not reachable from a -P script). Invoked with -DCRYOPARITY_EXE, -DCRYOPARITY_OUT,
@@ -48,22 +48,26 @@ if(_je)
 endif()
 string(JSON _failCount   GET "${_ledger}" summary fail)
 string(JSON _skipCount   GET "${_ledger}" summary skip)
+string(JSON _delegatedCount GET "${_ledger}" summary delegated)
 string(JSON _totalCount  GET "${_ledger}" summary total)
 
-message(STATUS "cryoparity::smoke ledger summary: total=${_totalCount} pass=${_passCount} fail=${_failCount} skip=${_skipCount}")
+message(STATUS "cryoparity::smoke ledger summary: total=${_totalCount} pass=${_passCount} fail=${_failCount} skip=${_skipCount} delegated=${_delegatedCount}")
 
 if(NOT _failCount EQUAL 0)
   message(FATAL_ERROR "cryoparity::smoke: ledger reports ${_failCount} failing case(s)")
 endif()
-
-math(EXPR _nonSkip "${_passCount} + ${_failCount}")
-if(_nonSkip LESS 5)
-  message(FATAL_ERROR "cryoparity::smoke: only ${_nonSkip} non-skip case(s) (expected >= 5)")
+if(NOT _skipCount EQUAL _delegatedCount)
+  message(FATAL_ERROR "cryoparity::smoke: ${_skipCount} skip(s) but only ${_delegatedCount} delegated owner(s)")
 endif()
 
-# All non-skip must be pass: fail==0 (checked above) AND pass==nonSkip.
-if(NOT _passCount EQUAL _nonSkip)
-  message(FATAL_ERROR "cryoparity::smoke: ${_passCount}/${_nonSkip} non-skip cases pass (expected all)")
+math(EXPR _executed "${_passCount} + ${_failCount}")
+if(_executed LESS 5)
+  message(FATAL_ERROR "cryoparity::smoke: only ${_executed} executed case(s) (expected >= 5)")
 endif()
 
-message(STATUS "cryoparity::smoke: OK (${_passCount} non-skip cases, all pass; ${_skipCount} skipped)")
+# All executed cases must pass: fail==0 (checked above) AND pass==executed.
+if(NOT _passCount EQUAL _executed)
+  message(FATAL_ERROR "cryoparity::smoke: ${_passCount}/${_executed} executed cases pass (expected all)")
+endif()
+
+message(STATUS "cryoparity::smoke: OK (${_passCount} executed cases, all pass; ${_delegatedCount} delegated)")
