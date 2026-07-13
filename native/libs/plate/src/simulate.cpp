@@ -370,6 +370,20 @@ cryo::PlateSimResult simulatePlate(
       const CoupleOutcome outcome = runCoupledChannels(cargs);
       if (outcome.ok) {
         for (const auto& w : outcome.warnings) warnings.push_back(w);
+        // Isolated-solid reconciliation, identical to the E0/flooded branches:
+        // couple.cpp owns its own conduction solves and returns outcome.sol with
+        // the excluded-island accounting but never adjusts the caller's applied
+        // power (mirrors plate/index.ts E1 fix; keeps Qin/Rjc/totalPower honest).
+        if (outcome.sol.excludedSolidCells > 0) {
+          warnings.push_back(
+              W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
+          appliedPower -= outcome.sol.excludedPower;
+          droppedPower += outcome.sol.excludedPower;
+        }
+        if (!outcome.sol.ok)
+          warnings.push_back(W("NO_CONVERGENCE", WarningSeverity::Critical,
+                               outcome.sol.error.empty() ? "Conduction solve did not converge."
+                                                         : outcome.sol.error));
         cryo::PlateSimResult result =
             finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower,
                            contactTracks, appliedPower, droppedPower, outcome.wettedArea,

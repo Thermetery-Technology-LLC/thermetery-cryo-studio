@@ -93,7 +93,7 @@ const Q_TOL_REL = 0.01;
 const LADDER_TOL = 1e-5;
 const FINAL_TOL = 1e-6;
 /** E1 (plate per-channel) engine semver — also read by the M10.1 golden ledger. */
-export const E1_ENGINE_VERSION = 'e1-0.1.0';
+export const E1_ENGINE_VERSION = 'e1-0.2.0';
 
 export interface CoupleArgs {
   /** PlateSimInput with `channels` present (caller-checked). */

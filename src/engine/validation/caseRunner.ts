@@ -21,7 +21,7 @@ import { solveSystem } from '../cycle';
 import { CYCLE_ENGINE_VERSION } from '../cycle/constants';
 import { E1_ENGINE_VERSION } from '../plate/channels/couple';
 import { buildSatTable } from '../plate/channels/satTable';
-import { generateSamplePlate } from '../plate/sample';
+import { generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
 import { runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
 import type {
@@ -92,7 +92,12 @@ export interface SatTableBuild {
 
 /** Plate input with mesh replaced by a generator reference (triangle soup never embedded). */
 export interface PlateCaseInput {
-  generator: 'samplePlate';
+  /**
+   * `samplePlate` — the 5-bore reference plate. `samplePlateDetached` — the same
+   * plate plus a fully detached solid island (no wetted face), the topology that
+   * exercises the ISOLATED_SOLID / POWER_DROPPED reconciliation on every branch.
+   */
+  generator: 'samplePlate' | 'samplePlateDetached';
   voxelSize: number;
   material: PlateSimInput['material'];
   hCoolant: number;
@@ -191,7 +196,7 @@ function materializePlate(
   props: PropsAPI,
 ): { plateInput: PlateSimInput; table: SatTable | null } {
   const plateInput: PlateSimInput = {
-    mesh: generateSamplePlate(),
+    mesh: input.generator === 'samplePlateDetached' ? generateSamplePlateDetached() : generateSamplePlate(),
     voxelSize: input.voxelSize,
     material: input.material,
     hCoolant: input.hCoolant,

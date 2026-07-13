@@ -51,6 +51,11 @@
       "ledgerMode": "run-plate-e0",
       "nativeGate": "plate::system"
     },
+    "plate-e1-detached-solid": {
+      "kind": "plate-e1",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
     "plate-e1-sample-r134a": {
       "kind": "plate-e1",
       "ledgerMode": "delegated",

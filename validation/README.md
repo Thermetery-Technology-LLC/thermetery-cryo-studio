@@ -23,7 +23,7 @@ validation/
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
 
-## The 14 cases
+## The 15 cases
 
 | caseId | kind | what it proves |
 |---|---|---|
@@ -38,6 +38,7 @@ workflow below, not line-by-line.
 | `plate-e0-sample-200w` | plate | E0 conduction on the sample plate (no channels, no provenance keys) |
 | `plate-e0-a100-contact` | plate | mixed contact-resistance/no-contact A100 sources and optional contact result presence |
 | `plate-e1-sample-synthetic` | plate | E1 per-channel march with the 16-pt constant synthetic SatTable embedded verbatim |
+| `plate-e1-detached-solid` | plate | E1 with a detached solid island (no wetted face) — exercises ISOLATED_SOLID / POWER_DROPPED reconciliation on the coupled-channels branch |
 | `plate-e1-sample-r134a` | plate | E1 march with a real-fluid SatTable rebuilt from CoolProp via the `satTableBuild` range policy |
 | `plate-flooded-r134a` | plate | flooded-pool solve with a CoolProp-built R134a saturation table |
 | `plate-flooded-charge` | plate | flooded level-from-charge inverse and optional flooded result decoration |

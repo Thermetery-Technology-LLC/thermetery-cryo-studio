@@ -40,7 +40,7 @@ import {
 
 export { loadFaceRotation, parseSTL, rotateMesh90, scaleMesh, splitComponents, translateMesh } from './stl';
 export type { RotAxis } from './stl';
-export { generateSamplePlate } from './sample';
+export { generateSamplePlate, generateSamplePlateDetached } from './sample';
 export { loadPresets } from './presets';
 
 function emptyResult(error: string, warnings: SimWarning[]): PlateSimResult {
@@ -470,6 +470,33 @@ export function runPlateSim(
       });
       if (outcome.ok) {
         warnings.push(...outcome.warnings);
+        // Isolated-solid reconciliation, identical to the E0/flooded branches:
+        // couple.ts owns its own conduction solves and returns outcome.sol with
+        // the excluded-island accounting, but never adjusts the caller's applied
+        // power — a detached solid island (no wetted face) would otherwise leave
+        // its dropped load in Qin/Rjc/totalPower and silence the warnings. Same
+        // ISOLATED_SOLID/NO_CONVERGENCE codes and message text as E0 (520-537).
+        if (outcome.sol.excludedSolidCells > 0) {
+          warnings.push({
+            code: 'ISOLATED_SOLID',
+            severity: 'warning',
+            message:
+              `${outcome.sol.excludedSolidCells} solid voxel(s) belong to island(s) with no wetted face and were ` +
+              `excluded from the solve` +
+              (outcome.sol.excludedPower > 0
+                ? ` (${outcome.sol.excludedPower.toFixed(1)} W of load dropped with them).`
+                : '.'),
+          });
+          appliedPower -= outcome.sol.excludedPower;
+          droppedPower += outcome.sol.excludedPower;
+        }
+        if (!outcome.sol.ok) {
+          warnings.push({
+            code: 'NO_CONVERGENCE',
+            severity: 'critical',
+            message: outcome.sol.error ?? 'Conduction solve did not converge.',
+          });
+        }
         const result = finalizeResult({
           input,
           grid,

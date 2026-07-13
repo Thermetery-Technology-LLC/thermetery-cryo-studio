@@ -3,8 +3,8 @@
  * plus watertightness of generateSamplePlate() verified via voxelization.
  */
 import { describe, expect, it } from 'vitest';
-import type { HeatSourceRect, PlateSimInput } from '../types';
-import { generateSamplePlate, loadPresets, runPlateSim } from './index';
+import type { HeatSourceRect, PlateSimInput, SatTable } from '../types';
+import { generateSamplePlate, generateSamplePlateDetached, loadPresets, runPlateSim } from './index';
 import { makeBoxMesh } from './sample';
 import { classifyVoids, VOID_INTERNAL, voxelize } from './voxelize';
 
@@ -158,6 +158,140 @@ describe('loadPresets', () => {
     expect(trRects[0].power).toBeCloseTo(15, 9);
     const a100Rects = a100 ? a100.build(100) : [];
     expect(a100Rects[0].power).toBeCloseTo(85, 9);
+  });
+});
+
+/**
+ * Regression for the E1 (coupled-channels) isolated-solid reconciliation bug:
+ * the success path used to skip the ISOLATED_SOLID / POWER_DROPPED reconciliation
+ * that E0 and flooded perform, so an E1 sim whose geometry has a detached solid
+ * island silently overstated totalPower/Qin and understated Rjc. See
+ * src/engine/plate/index.ts E1 branch + validation case plate-e1-detached-solid.
+ */
+describe('runPlateSim — E1 isolated-solid reconciliation (detached island)', () => {
+  /** 16-pt constant-property synthetic table (mirrors channels/couple.test.ts). */
+  function syntheticTable(): SatTable {
+    const n = 16;
+    const P = new Float64Array(n);
+    const pLo = 5e4;
+    const pHi = 5e5;
+    for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(pLo) + ((Math.log(pHi) - Math.log(pLo)) * i) / (n - 1));
+    const c = (v: number): Float64Array => {
+      const a = new Float64Array(n);
+      a.fill(v);
+      return a;
+    };
+    return {
+      fluid: 'TESTFLUID',
+      Pcrit: 4e6,
+      Tcrit: 374,
+      molarMass: 0.102,
+      P,
+      Tbubble: c(250),
+      Tdew: c(250),
+      hF: c(200_000),
+      hG: c(400_000),
+      rhoF: c(1200),
+      rhoG: c(10),
+      muF: c(2e-4),
+      muG: c(1e-5),
+      kF: c(0.09),
+      kG: c(0.012),
+      cpF: c(1400),
+      cpG: c(900),
+      sigma: c(0.01),
+    };
+  }
+
+  const CHANNELS = {
+    refrigerant: 'TESTFLUID',
+    mdotTotal: 0.005,
+    inletPressure: 3e5,
+    inletEnthalpy: 220_000,
+    inlet: { shape: 'box' as const, min: [0.0015, 0, 0] as [number, number, number], max: [0.004, 0.06, 0.008] as [number, number, number] },
+    outlet: { shape: 'box' as const, min: [0.056, 0, 0] as [number, number, number], max: [0.0585, 0.06, 0.008] as [number, number, number] },
+  };
+
+  /** Plate load (200 W) shared by the detached and control inputs. */
+  const PLATE_RECT: HeatSourceRect = { x: 0.01, y: 0.01, w: 0.04, d: 0.04, power: 200 };
+  /** A 50 W load that lands entirely on the detached island (x∈[66,74] mm). */
+  const ISLAND_RECT: HeatSourceRect = { x: 0.066, y: 0.026, w: 0.008, d: 0.008, power: 50, label: 'detached-island' };
+
+  function e1Base(): Omit<PlateSimInput, 'mesh' | 'load'> {
+    return {
+      voxelSize: 0.001,
+      material: COPPER,
+      hCoolant: 5000,
+      Tcoolant: 250,
+      wettedMode: 'internalChannels',
+      channels: CHANNELS,
+    };
+  }
+
+  it('emits ISOLATED_SOLID + POWER_DROPPED and reduces totalPower/Qin by the excluded island load', () => {
+    const input: PlateSimInput = {
+      ...e1Base(),
+      mesh: generateSamplePlateDetached(),
+      load: { sources: [PLATE_RECT, ISLAND_RECT] },
+    };
+    const result = runPlateSim(input, undefined, syntheticTable());
+
+    expect(result.ok).toBe(true);
+    // The E1 coupled-channels path actually ran (not the E0 fallback).
+    expect(result.channels).toBeDefined();
+    expect(result.provenance?.engineVersion).toBe('e1-0.2.0');
+
+    // Reconciliation fired: island (no wetted face) excluded, its 50 W dropped.
+    const iso = result.warnings.find((w) => w.code === 'ISOLATED_SOLID');
+    expect(iso).toBeDefined();
+    expect(iso?.severity).toBe('warning');
+    expect(result.warnings.some((w) => w.code === 'POWER_DROPPED')).toBe(true);
+
+    // totalPower/Qin are the APPLIED 200 W, not the requested 250 W — the bug.
+    expect(result.totalPower).toBeCloseTo(200, 9);
+    expect(result.energyBalance.Qin).toBeCloseTo(200, 9);
+    // Rjc uses the applied power and stays finite/positive.
+    expect(result.Rjc).toBeGreaterThan(0);
+    expect(result.energyBalance.relError).toBeLessThan(0.01);
+  });
+
+  it('control: the plain sample plate (no island) fires neither ISOLATED_SOLID nor POWER_DROPPED', () => {
+    const input: PlateSimInput = {
+      ...e1Base(),
+      mesh: generateSamplePlate(),
+      load: { sources: [PLATE_RECT] },
+    };
+    const result = runPlateSim(input, undefined, syntheticTable());
+
+    expect(result.ok).toBe(true);
+    expect(result.channels).toBeDefined();
+    expect(result.warnings.some((w) => w.code === 'ISOLATED_SOLID')).toBe(false);
+    expect(result.warnings.some((w) => w.code === 'POWER_DROPPED')).toBe(false);
+    expect(result.totalPower).toBeCloseTo(200, 9);
+  });
+
+  it('emits NO_CONVERGENCE from the E1 branch when the final inner solve does not converge', () => {
+    // The bootstrap/outer solves run on the fixed 1e-5 ladder; only the final
+    // polish solve honors input.tolerance. A machine-unreachable target (1e-20)
+    // with a maxIterations budget large enough for the bootstrap to reach 1e-5
+    // (~175) but smaller than the final needs to hit 1e-20 (~530) leaves the
+    // outer loop converged yet solF.ok=false — runCoupledChannels returns
+    // ok:true with a non-converged sol, so the E1 reconciliation must surface
+    // NO_CONVERGENCE (mirroring E0/flooded). 350 sits mid-window.
+    const input: PlateSimInput = {
+      ...e1Base(),
+      mesh: generateSamplePlateDetached(),
+      load: { sources: [PLATE_RECT, ISLAND_RECT] },
+      tolerance: 1e-20,
+      maxIterations: 350,
+    };
+    const result = runPlateSim(input, undefined, syntheticTable());
+
+    expect(result.channels).toBeDefined(); // E1 ran (did not fall through to E0)
+    expect(result.warnings.some((w) => w.code === 'NO_CONVERGENCE')).toBe(true);
+    expect(result.ok).toBe(false);
+    // The island reconciliation still fires alongside the convergence failure.
+    expect(result.warnings.some((w) => w.code === 'ISOLATED_SOLID')).toBe(true);
   });
 });
 

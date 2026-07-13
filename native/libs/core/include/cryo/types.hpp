@@ -46,7 +46,7 @@ namespace cryo {
 /// backend/engineVersion by contract — Gate C1 amendment — but ports reference these when
 /// reasoning about fixture provenance).
 inline constexpr const char* TS_CYCLE_ENGINE_VERSION = "cycle-2.2.0";
-inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.1.0";
+inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
