@@ -172,6 +172,13 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
   // so unmount disposal never touches a possibly-stale ref in cleanup.
   const baseGeomRef = useRef<TubeGeometry | null>(null);
   const violGeomRef = useRef<TubeGeometry | null>(null);
+  // A single reusable empty geometry the violation mesh parks on whenever there
+  // are no violations, so drag frames don't allocate + dispose a throwaway
+  // TubeGeometry every frame (the overlay is empty the vast majority of the
+  // time). Created lazily on the first violation→none transition, disposed on
+  // unmount. Kept out of `violGeomRef` (which tracks only real sweeps to
+  // dispose) so it survives across transitions.
+  const emptyViolGeomRef = useRef<TubeGeometry | null>(null);
 
   // Materials are stable across rebuilds and all come from the material factory
   // (materials/index.ts — the TSL/WebGPU seam), never `new`'d here. Collision
@@ -185,6 +192,15 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
     () => makeTubeAlertMaterials(),
     [],
   );
+
+  // Selection-highlight emissive colors, resolved from the theme once (the theme
+  // is fixed after load — no runtime switch). Resolving these via `cssColor`
+  // (`getComputedStyle`) in the render body every frame would force a style
+  // recalc on the drag hot path; memoizing matches the `useMemo(() => cssColor
+  // (...), [])` convention used for the base color above. Read-only sources —
+  // copied into the active material's own emissive Color, never mutated.
+  const selectedEmissive = useMemo(() => cssColor('--accent', '#53d7f0'), []);
+  const clearedEmissive = useMemo(() => cssColor('--bg', '#000000'), []);
 
   // Live temperature/flow paint (PLAN-v2 §2.6) — a FlowPaint owns a gradient
   // texture scrolled per frame (below) and re-pointed when live values change.
@@ -243,9 +259,11 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
       ? flowRef.current.material
       : baseMat;
   // Collision paint retains the factory's authored danger emissive. For the
-  // ordinary base/flow roles, selection owns emissive exactly as before.
+  // ordinary base/flow roles, selection owns emissive exactly as before —
+  // recolor the active material's own emissive in place from the memoized
+  // theme colors (no per-render `getComputedStyle`/allocation).
   if (!collided) {
-    activeMat.emissive = selected ? cssColor('--accent', '#53d7f0') : cssColor('--bg', '#000000');
+    activeMat.emissive.copy(selected ? selectedEmissive : clearedEmissive);
     activeMat.emissiveIntensity = selected ? SELECTED_EMISSIVE_INTENSITY : 0;
   }
 
@@ -286,12 +304,26 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
     const vMesh = violationMeshRef.current;
     if (vMesh) {
       const built = buildViolationSweep(g, od);
-      const vNext = built ?? new TubeGeometry();
       const vPrev = violGeomRef.current;
-      vMesh.geometry = vNext;
-      vMesh.visible = built !== null;
-      violGeomRef.current = vNext;
-      if (vPrev && vPrev !== vNext) vPrev.dispose();
+      if (built) {
+        vMesh.geometry = built;
+        vMesh.visible = true;
+        violGeomRef.current = built;
+        if (vPrev) vPrev.dispose();
+      } else {
+        // No violations (the common case): hide the overlay without churning a
+        // fresh empty TubeGeometry every drag frame. Only when a real sweep was
+        // previously mounted do we swap the mesh onto the shared empty geometry
+        // and release that sweep; with no prior sweep the mesh keeps its inert
+        // placeholder and nothing is allocated.
+        vMesh.visible = false;
+        if (vPrev) {
+          if (!emptyViolGeomRef.current) emptyViolGeomRef.current = new TubeGeometry();
+          vMesh.geometry = emptyViolGeomRef.current;
+          violGeomRef.current = null;
+          vPrev.dispose();
+        }
+      }
     }
   };
 
@@ -318,10 +350,12 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
     const viol = violationMat;
     const baseGeom = baseGeomRef;
     const violGeom = violGeomRef;
+    const emptyViolGeom = emptyViolGeomRef;
     const flow = flowRef;
     return () => {
       disposeGeometryWithTree(baseGeom.current);
       if (violGeom.current) violGeom.current.dispose();
+      if (emptyViolGeom.current) emptyViolGeom.current.dispose();
       base.dispose();
       collision.dispose();
       viol.dispose();
