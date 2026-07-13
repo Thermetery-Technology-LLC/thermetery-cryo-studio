@@ -3,8 +3,8 @@
 // place, document-preserving (E3/N5.0). Lib-internal header (lives in src/, not the public
 // include tree) — only app_state.cpp consumes it.
 //
-// Ports the reification half of src/store/appStore.ts loadDesign (sanitizeNode / sanitizeEdge)
-// and the serialization half (serializeDesign's node/edge/ambient shape). The DesignFile
+// Ports the reification half of src/store/designFile.ts parseDesignFile (node/edge sanitization)
+// and the serialization half (serializeDesignFile's node/edge/ambient shape). The DesignFile
 // already owns, at open() time: app/version validation, the UNKNOWN-KIND rejection and the
 // missing-string-id rejection (exact web error strings), dangling-edge drop, per-edge
 // data.line sanitization (cleanLineSpec), and the "Infinity" <-> +inf transform. graph_io does
@@ -74,7 +74,7 @@ void patchAmbient(cryo::DesignFile& df, double T, double relHumidity);
 // workshop_state.cpp or graph_io.cpp — W1's choice, declared here either way)
 // --------------------------------------------------------------------------------------------
 
-/// Reify + validate the `workshop` section (workshopStore.ts sanitizeWorkshop, rules pinned
+/// Reify + validate the `workshop` section (workshopState.ts sanitizeWorkshop, rules pinned
 /// in workshop_state.hpp): malformed entries dropped SILENTLY; orphans (ids outside
 /// nodeIds/edgeIds) dropped; unknown gaugeIds drop the route; autoRouted defaults to
 /// waypoints.empty(). A missing/non-object section yields the empty section (v1 files).

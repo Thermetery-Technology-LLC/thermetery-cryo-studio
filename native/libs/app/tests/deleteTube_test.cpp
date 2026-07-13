@@ -4,6 +4,7 @@
 // workshopStore; here a real AppState is built via setGraph and its WorkshopState member is
 // seeded via syncToGraph (the beforeEach seed), one fresh AppState per case.
 // ============================================================================================
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -50,14 +51,26 @@ void seed(AppState& app) {
 /// The vi.fn() writeback mock — records cancel calls only.
 class CancelSpy final : public RouteWriteback {
  public:
+  explicit CancelSpy(const AppState& app) : app_(app) {}
+
   std::vector<std::string> cancelled;
+  bool edgeExistedAtCancel{false};
 
   void schedule(const std::string&, const RouteGeometry&, const TubeGauge&, double) override {}
   void tick(double) override {}
   void flush(const std::string&) override {}
   void flushAll() override {}
-  void cancel(const std::string& edgeId) override { cancelled.push_back(edgeId); }
+  void cancel(const std::string& edgeId) override {
+    edgeExistedAtCancel =
+        std::any_of(app_.edges.begin(), app_.edges.end(), [&](const PartEdge& edge) {
+          return edge.id == edgeId;
+        });
+    cancelled.push_back(edgeId);
+  }
   void dispose() override {}
+
+ private:
+  const AppState& app_;
 };
 
 }  // namespace
@@ -94,10 +107,12 @@ int main() {
     // 'cancels any pending debounced writeback for the deleted edge'
     AppState app;
     seed(app);
-    CancelSpy wb;
+    CancelSpy wb(app);
     deleteTubeEdge(app, app.workshop, "e1", &wb);
     check(wb.cancelled == std::vector<std::string>{"e1"},
           "delete: pending writeback cancelled with 'e1'");
+    check(wb.edgeExistedAtCancel,
+          "delete: pending writeback is cancelled before graph removal");
   }
 
   {

@@ -36,12 +36,12 @@ constexpr ImU32 kWarn = IM_COL32(0xf0, 0xb4, 0x29, 255);      // --warn
 constexpr ImU32 kDanger = IM_COL32(0xff, 0x5c, 0x5c, 255);    // --danger
 
 // STATUS_LABEL (StatusBar.tsx:8-13) — byte-verbatim, including the U+2026 ellipses.
-const char* statusLabel(EngineStatus s) {
-  switch (s) {
-    case EngineStatus::Booting: return "engine booting\xE2\x80\xA6";
-    case EngineStatus::Ready: return "engine ready";
-    case EngineStatus::Busy: return "solving\xE2\x80\xA6";
-    case EngineStatus::Error: return "engine error";
+const char* statusLabel(cryo::app::WorkerStatus status) {
+  switch (status) {
+    case cryo::app::WorkerStatus::Booting: return "engine booting\xE2\x80\xA6";
+    case cryo::app::WorkerStatus::Ready: return "engine ready";
+    case cryo::app::WorkerStatus::Busy: return "solving\xE2\x80\xA6";
+    case cryo::app::WorkerStatus::Error: return "engine error";
   }
   return "engine booting\xE2\x80\xA6";
 }
@@ -50,18 +50,19 @@ const char* statusLabel(EngineStatus s) {
 // ImGui::GetTime() (display-only timing, matches the CSS cb-pulse keyframes' feel); ready/error
 // are steady (the web's box-shadow glow has no cheap ImDrawList equivalent, so we skip it —
 // color match is the load-bearing part of the port).
-ImU32 statusDotColor(EngineStatus s) {
-  switch (s) {
-    case EngineStatus::Booting: return kAccent;
-    case EngineStatus::Ready: return kOk;
-    case EngineStatus::Busy: return kWarn;
-    case EngineStatus::Error: return kDanger;
+ImU32 statusDotColor(cryo::app::WorkerStatus status) {
+  switch (status) {
+    case cryo::app::WorkerStatus::Booting: return kAccent;
+    case cryo::app::WorkerStatus::Ready: return kOk;
+    case cryo::app::WorkerStatus::Busy: return kWarn;
+    case cryo::app::WorkerStatus::Error: return kDanger;
   }
   return kAccent;
 }
 
-bool statusDotPulses(EngineStatus s) {
-  return s == EngineStatus::Booting || s == EngineStatus::Busy;
+bool statusDotPulses(cryo::app::WorkerStatus status) {
+  return status == cryo::app::WorkerStatus::Booting ||
+         status == cryo::app::WorkerStatus::Busy;
 }
 
 // cb-pulse: opacity 1 -> 0.35 -> 1 over the period (1.1s booting / 0.8s busy), ease-in-out.
@@ -81,14 +82,14 @@ ImU32 withAlpha(ImU32 col, float alpha) {
 
 // A small colored dot drawn at the current cursor position, then advances the cursor past it —
 // mirrors .status-dot's 9x9 circle sitting inline with the label text.
-void drawStatusDot(EngineStatus status) {
+void drawStatusDot(cryo::app::WorkerStatus status) {
   const float kDiameter = 9.0f * uiScale();
   const ImVec2 p = ImGui::GetCursorScreenPos();
   const float radius = kDiameter * 0.5f;
   const ImVec2 center(p.x + radius, p.y + ImGui::GetTextLineHeight() * 0.5f);
   ImU32 col = statusDotColor(status);
   if (statusDotPulses(status)) {
-    const double period = status == EngineStatus::Booting ? 1.1 : 0.8;
+    const double period = status == cryo::app::WorkerStatus::Booting ? 1.1 : 0.8;
     col = withAlpha(col, pulseAlpha(period));
   }
   ImGui::GetWindowDrawList()->AddCircleFilled(center, radius, col);
@@ -102,7 +103,9 @@ void hoverTooltip(const std::string& text) {
 
 }  // namespace
 
-void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
+void drawStatusBar(cryo::app::AppState& app) {
+  const cryo::app::WorkerStatus workerStatus = app.workerStatus();
+  const std::string workerError = app.workerError.value_or("");
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float height = ImGui::GetFrameHeight();
   const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollWithMouse;
@@ -112,20 +115,20 @@ void drawStatusBar(cryo::app::AppState& app, ChromeState& chrome) {
   ImGui::PushStyleColor(ImGuiCol_Text, kText);
   if (ImGui::BeginViewportSideBar("##CryoStatusBar", viewport, ImGuiDir_Down, height, flags)) {
     // --- 1. engine status: dot + label (StatusBar.tsx:25-28) ---
-    drawStatusDot(chrome.engineStatus);
+    drawStatusDot(workerStatus);
     ImGui::SameLine(0.0f, 7.0f * uiScale());
-    ImGui::TextUnformatted(statusLabel(chrome.engineStatus));
+    ImGui::TextUnformatted(statusLabel(workerStatus));
     // title={workerError ?? STATUS_LABEL[workerStatus]} spans the whole .status-worker group;
     // approximated here as a tooltip on the label (the dot already carries its own Dummy item).
-    hoverTooltip(!chrome.engineError.empty() ? chrome.engineError : std::string(statusLabel(chrome.engineStatus)));
+    hoverTooltip(!workerError.empty() ? workerError : std::string(statusLabel(workerStatus)));
 
     // --- 2. error text when Error and workerError set (StatusBar.tsx:30-34) ---
-    if (chrome.engineStatus == EngineStatus::Error && !chrome.engineError.empty()) {
+    if (workerStatus == cryo::app::WorkerStatus::Error && !workerError.empty()) {
       ImGui::SameLine(0.0f, 14.0f * uiScale());
       ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-      ImGui::TextUnformatted(chrome.engineError.c_str());
+      ImGui::TextUnformatted(workerError.c_str());
       ImGui::PopStyleColor();
-      hoverTooltip(chrome.engineError);
+      hoverTooltip(workerError);
     }
 
     // --- 3. compile-error chip (StatusBar.tsx:36-45) ---

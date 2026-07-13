@@ -4,26 +4,28 @@
  * import-transform controls (load face / center / per-body visibility) that drive
  * the store's derivation pipeline.
  */
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { generateSamplePlate, parseSTL, scaleMesh } from '../../engine/plate';
-import { meshBounds } from '../../engine/plate/stl';
 import { useAppStore, type LoadFace } from '../../store/appStore';
 import { useUiPrefs } from '../../store/uiPrefsStore';
 import { fmt, fmtMm } from '../units';
+import {
+  LOAD_FACE_OPTIONS,
+  MESH_UNIT_OPTIONS,
+  meshImportControlsDisabled,
+  meshUnitFactor,
+  presentPlateBodyRows,
+  reduceMeshImportIntent,
+  savedMeshImportHint,
+  type MeshImportIntent,
+  type MeshUnit,
+} from './platePanelModel';
 
-type MeshUnit = 'mm' | 'inch' | 'm';
-
-const UNIT_FACTOR: Record<MeshUnit, number> = { mm: 0.001, inch: 0.0254, m: 1 };
-
-/** Load-face options; labels are pinned (part of the design contract). */
-const FACE_OPTIONS: [LoadFace, string][] = [
-  ['-z', '-z — bottom, as authored'],
-  ['+z', '+z — top'],
-  ['-x', '-x'],
-  ['+x', '+x'],
-  ['-y', '-y'],
-  ['+y', '+y'],
-];
+function dispatchMeshImportIntent(intent: MeshImportIntent): void {
+  const state = useAppStore.getState();
+  const patch = reduceMeshImportIntent(state.plate.meshImport, intent);
+  if (patch) state.setMeshImport(patch);
+}
 
 export default function MeshPanel() {
   const meshName = useAppStore((s) => s.plate.meshName);
@@ -35,7 +37,6 @@ export default function MeshPanel() {
   const bodies = useAppStore((s) => s.plate.bodies);
   const setPlateMesh = useAppStore((s) => s.setPlateMesh);
   const importPlateMesh = useAppStore((s) => s.importPlateMesh);
-  const setMeshImport = useAppStore((s) => s.setMeshImport);
   const persistCamera = useUiPrefs((s) => s.persistCamera);
   const setPersistCamera = useUiPrefs((s) => s.setPersistCamera);
 
@@ -53,7 +54,7 @@ export default function MeshPanel() {
       if (mesh.positions.length === 0) {
         throw new Error('the file contains no triangles');
       }
-      const factor = UNIT_FACTOR[unit];
+      const factor = meshUnitFactor(unit);
       if (factor !== 1) mesh = scaleMesh(mesh, factor);
       // Through the import pipeline (rotate/split/center) — NOT setPlateMesh, which
       // is the sample-plate / non-import path that drops the transform settings.
@@ -84,24 +85,17 @@ export default function MeshPanel() {
   // Nothing to transform yet (no import AND untouched settings): the controls stay
   // visible for discoverability but disabled. A design that carried non-default
   // settings (rawImport still null) leaves them enabled so they can be pre-adjusted.
-  const importIsDefault =
-    meshImport.loadFace === '-z' && !meshImport.center && meshImport.hiddenBodies.length === 0;
-  const controlsDisabled = rawImport === null && importIsDefault;
-  const hidden = new Set(meshImport.hiddenBodies);
+  const controlsDisabled = meshImportControlsDisabled(meshImport, rawImport !== null);
+  const bodyRows = useMemo(
+    () => presentPlateBodyRows(bodies, meshImport.hiddenBodies),
+    [bodies, meshImport.hiddenBodies],
+  );
 
   const toggleBody = (i: number, visible: boolean) => {
-    const cur = meshImport.hiddenBodies;
-    const next = visible ? cur.filter((h) => h !== i) : cur.includes(i) ? cur : [...cur, i];
-    setMeshImport({ hiddenBodies: next });
+    dispatchMeshImportIntent({ kind: 'bodyVisible', index: i, visible });
   };
 
-  const savedHint =
-    !importIsDefault && rawImport === null
-      ? `Saved import settings (face ${meshImport.loadFace}` +
-        `${meshImport.center ? ', centered' : ''}` +
-        `${meshImport.hiddenBodies.length > 0 ? `, ${meshImport.hiddenBodies.length} hidden bodies` : ''}` +
-        `) will apply when you re-import the STL.`
-      : null;
+  const savedHint = savedMeshImportHint(meshImport, rawImport !== null);
 
   return (
     <section className="pl-panel">
@@ -113,9 +107,11 @@ export default function MeshPanel() {
           value={unit}
           onChange={(e) => setUnit(e.currentTarget.value as MeshUnit)}
         >
-          <option value="mm">mm (typical CAD export)</option>
-          <option value="inch">inch</option>
-          <option value="m">m</option>
+          {MESH_UNIT_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
         </select>
       </div>
       <div className="pl-btn-row">
@@ -154,9 +150,14 @@ export default function MeshPanel() {
           value={meshImport.loadFace}
           disabled={controlsDisabled}
           title="Which face of the part carries the heat load — the import is rotated so that face becomes the base (z-min)."
-          onChange={(e) => setMeshImport({ loadFace: e.currentTarget.value as LoadFace })}
+          onChange={(e) =>
+            dispatchMeshImportIntent({
+              kind: 'loadFace',
+              value: e.currentTarget.value as LoadFace,
+            })
+          }
         >
-          {FACE_OPTIONS.map(([value, label]) => (
+          {LOAD_FACE_OPTIONS.map(([value, label]) => (
             <option key={value} value={value}>
               {label}
             </option>
@@ -171,32 +172,28 @@ export default function MeshPanel() {
           type="checkbox"
           checked={meshImport.center}
           disabled={controlsDisabled}
-          onChange={(e) => setMeshImport({ center: e.currentTarget.checked })}
+          onChange={(e) =>
+            dispatchMeshImportIntent({ kind: 'center', value: e.currentTarget.checked })
+          }
         />
         <span>Center on origin</span>
       </label>
-      {bodies && bodies.length > 1 ? (
+      {bodyRows.length > 1 ? (
         <div className="pl-body-list">
-          {bodies.map((body, i) => {
-            const b = meshBounds(body);
-            return (
-              <div className="pl-body-row" key={i}>
+          {bodyRows.map((body) => (
+              <div className="pl-body-row" key={body.index}>
                 <label className="pl-check">
                   <input
                     type="checkbox"
-                    checked={!hidden.has(i)}
+                    checked={body.visible}
                     disabled={controlsDisabled}
-                    onChange={(e) => toggleBody(i, e.currentTarget.checked)}
+                    onChange={(e) => toggleBody(body.index, e.currentTarget.checked)}
                   />
-                  <span>Body {i + 1}</span>
+                  <span>{body.label}</span>
                 </label>
-                <span className="pl-body-meta">
-                  {fmt(body.positions.length / 9, 0)} tris · {fmtMm(b.max[0] - b.min[0])} ×{' '}
-                  {fmtMm(b.max[1] - b.min[1])} × {fmtMm(b.max[2] - b.min[2])}
-                </span>
+                <span className="pl-body-meta">{body.detail}</span>
               </div>
-            );
-          })}
+            ))}
         </div>
       ) : null}
       {savedHint ? <p className="hint">{savedHint}</p> : null}

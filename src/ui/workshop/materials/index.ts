@@ -132,6 +132,25 @@ export function makeViolationMaterial(params?: Partial<SurfaceParams>): MeshStan
   return mat;
 }
 
+export interface TubeAlertMaterials {
+  /** Whole-tube collision paint; selection may mutate this instance. */
+  collision: MeshStandardMaterial;
+  /** Min-bend overlay paint; must retain its authored danger emissive. */
+  violationOverlay: MeshStandardMaterial;
+}
+
+/**
+ * Allocate distinct danger-material roles for a tube. They intentionally look
+ * alike initially, but the collision role participates in selection styling
+ * while the overlay must stay red across collision/selection transitions.
+ */
+export function makeTubeAlertMaterials(): TubeAlertMaterials {
+  return {
+    collision: makeViolationMaterial(),
+    violationOverlay: makeViolationMaterial(),
+  };
+}
+
 /** Inputs to a temperature-paint material. */
 export interface TempPaintParams {
   /** Absolute temperature to paint, K. Non-finite → neutral gray. */

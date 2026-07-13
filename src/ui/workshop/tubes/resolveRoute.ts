@@ -12,7 +12,7 @@
 import { Vector3 } from 'three';
 import type { PartEdge, PartNode } from '../../../store/graphTypes';
 import type { PartTransform, TubeRoute } from '../../../store/workshopStore';
-import { gaugeById, type TubeGauge } from './gauges';
+import { gaugeById, type TubeGauge } from '../../../domain/workshop/gauges';
 import { buildRoute, type RouteGeometry } from './routeMath';
 import { edgePorts } from './portPose';
 import { leadOutFor } from './tubeParams';

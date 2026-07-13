@@ -8,7 +8,7 @@ import type { PartTransform, TubeRoute } from '../../../store/workshopStore';
 import { DECK_HEIGHT, defaultRouteWaypoints } from './defaultRoute';
 import { buildRoute, type PortPose } from './routeMath';
 import { leadOutFor } from './tubeParams';
-import { gaugeById } from './gauges';
+import { gaugeById } from '../../../domain/workshop/gauges';
 import { resolveRoute } from './resolveRoute';
 
 const GAUGE = gaugeById('3/8')!;
@@ -100,11 +100,11 @@ describe('resolveRoute', () => {
     expect(resolved!.geometry.developedLength).toBeGreaterThan(0);
   });
 
-  it('falls back to a valid gauge for an unknown gaugeId', () => {
+  it('falls back to the declared default gauge for an unknown gaugeId', () => {
     const route: TubeRoute = { waypoints: [], gaugeId: 'bogus', autoRouted: true };
     const resolved = resolveRoute(edge, route, nodeById, transforms);
     expect(resolved).not.toBeNull();
-    expect(resolved!.gauge).toBeDefined();
+    expect(resolved!.gauge.id).toBe('3/8');
   });
 
   it('returns null when an endpoint transform is missing', () => {

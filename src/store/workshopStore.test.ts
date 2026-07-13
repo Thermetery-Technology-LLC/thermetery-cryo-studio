@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useAppStore } from './appStore';
 import { useWorkshopStore, type PartTransform, type TubeRoute } from './workshopStore';
-import { DEFAULT_GAUGE_ID } from '../ui/workshop/tubes/gauges';
+import { DEFAULT_GAUGE_ID } from '../domain/workshop/gauges';
 import {
   defaultPartData,
   type PartEdge,
@@ -41,7 +41,7 @@ beforeEach(() => {
     cycleStale: false,
     compileErrors: [],
   });
-  useWorkshopStore.setState({ transforms: {}, routes: {}, selected: null });
+  useWorkshopStore.setState({ transforms: {}, routes: {}, selected: null, pendingPort: null });
 });
 
 describe('workshopStore.syncToGraph', () => {
@@ -68,6 +68,23 @@ describe('workshopStore.syncToGraph', () => {
     expect(after.transforms['compressor-1']).toEqual(t1);
     expect(after.selected).toBeNull(); // selection pointed at the pruned tube
   });
+
+  it('cancels a pending connection on every graph sync, including reused node ids', () => {
+    const nodes = [node('compressor', 'compressor-1'), node('condenser', 'condenser-1')];
+    const edges = [edge('e1', 'compressor-1', 'condenser-1')];
+    useWorkshopStore.getState().syncToGraph(nodes, edges);
+    useWorkshopStore.getState().setPendingPort({
+      nodeId: 'compressor-1',
+      handle: 'out',
+      isOutput: true,
+    });
+
+    // A loaded/replaced graph may reuse the exact same ids. The latch still belongs to the old
+    // graph identity and must not survive the synchronization boundary.
+    useWorkshopStore.getState().syncToGraph(structuredClone(nodes), structuredClone(edges));
+
+    expect(useWorkshopStore.getState().pendingPort).toBeNull();
+  });
 });
 
 describe('design-file persistence (v1 → v2)', () => {
@@ -77,6 +94,7 @@ describe('design-file persistence (v1 → v2)', () => {
       transforms: { 'ghost-1': { position: [1, 0, 1], rotationY: 0 } },
       routes: { 'ghost-e': { waypoints: [], gaugeId: DEFAULT_GAUGE_ID, autoRouted: true } },
       selected: { kind: 'part', id: 'ghost-1' },
+      pendingPort: { nodeId: 'ghost-1', handle: 'out', isOutput: true },
     });
     const res = useAppStore.getState().loadDesign(
       designJson({
@@ -90,6 +108,7 @@ describe('design-file persistence (v1 → v2)', () => {
     expect(ws.transforms).toEqual({});
     expect(ws.routes).toEqual({});
     expect(ws.selected).toBeNull();
+    expect(ws.pendingPort).toBeNull();
   });
 
   it('round-trips a v2 design (transforms + routes) exactly', () => {

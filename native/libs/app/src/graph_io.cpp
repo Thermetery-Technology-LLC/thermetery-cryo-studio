@@ -1,8 +1,8 @@
 // ============================================================================================
 // graph_io.cpp — DesignFile-document graph reification + patch-back (document-preserving).
-// Ports the reification half of src/store/appStore.ts loadDesign (sanitizeNode / sanitizeEdge)
-// and the node/edge/ambient shape of serializeDesign, plus (N8/W1) the workshop section:
-// sanitizeWorkshop (workshopStore.ts:184-241, silent-drop rules pinned in workshop_state.hpp)
+// Ports the reification half of src/store/designFile.ts parseDesignFile (node/edge sanitization)
+// and the node/edge/ambient shape of serializeDesignFile, plus (N8/W1) the workshop section:
+// sanitizeWorkshop (workshopState.ts, silent-drop rules pinned in workshop_state.hpp)
 // and patchWorkshop (the two-step sanitize-compare / compare-then-write guard). See
 // graph_io.hpp for the DesignFile / graph_io split. The header for DesignFile (typed views +
 // document access) is a private core header reached through the cryo_app PRIVATE include path.
@@ -28,7 +28,7 @@ namespace {
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
-// ---- sanitizeNode field-overlay primitives (appStore.ts sanitizeNode) ----------------------
+// ---- sanitizeNode field-overlay primitives (designFile.ts sanitizeNode) --------------------
 
 // Finite number, or (for the mediumFlowCapacity key only) +Infinity — the one legitimate
 // non-finite value in the graph (fixed-T reservoir). Mirrors the sanitizeNode number guard.
@@ -539,12 +539,12 @@ void patchAmbient(cryo::DesignFile& df, double T, double relHumidity) {
 }
 
 // --------------------------------------------------------------------------------------------
-// sanitizeWorkshop (workshopStore.ts:184-241; rules byte-pinned in workshop_state.hpp)
+// sanitizeWorkshop (workshopState.ts; rules byte-pinned in workshop_state.hpp)
 // --------------------------------------------------------------------------------------------
 
 namespace {
 
-// isVec3 (workshopStore.ts:184-190): length-3 array, every component a finite number. JSON
+// isVec3 (workshopState.ts): length-3 array, every component a finite number. JSON
 // booleans are not numbers on either side (JS typeof true !== 'number'; is_number() excludes
 // them too).
 bool isVec3(const ojson& v) {
@@ -655,7 +655,7 @@ void patchWorkshop(cryo::DesignFile& df, const WorkshopFileSection& section,
   // changes (step b below), which is web parity for every edited file.
   if (sanitizeWorkshop(df, nodes, edges) == section) return;
 
-  // (b) Desired subtree in the web serializeDesign shape (appStore.ts:1028): exactly
+  // (b) Desired subtree in the web serializeDesignFile shape: exactly
   // {transforms, routes} in that order, records in state insertion order, transform objects
   // {position, rotationY}, route objects {waypoints, gaugeId, autoRouted}.
   ojson transforms = ojson::object();

@@ -1,7 +1,7 @@
 /**
  * Bottom status bar: engine worker health, compile diagnostics, headline KPIs.
  */
-import { useAppStore, type WorkerStatus } from '../../store/appStore';
+import { selectWorkerStatus, useAppStore, type WorkerStatus } from '../../store/appStore';
 import { fmtCOP, fmtQ } from '../units';
 import './layout.css';
 
@@ -13,7 +13,7 @@ const STATUS_LABEL: Record<WorkerStatus, string> = {
 };
 
 export default function StatusBar() {
-  const workerStatus = useAppStore((s) => s.workerStatus);
+  const workerStatus = useAppStore(selectWorkerStatus);
   const workerError = useAppStore((s) => s.workerError);
   const compileErrors = useAppStore((s) => s.compileErrors);
   const cycleResult = useAppStore((s) => s.cycleResult);

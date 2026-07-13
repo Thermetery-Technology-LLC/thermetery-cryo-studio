@@ -102,7 +102,7 @@ std::unique_ptr<GpuWindow> GpuWindow::create(int width, int height, const char* 
   // Honor the Windows display scaler: the requested logical size is multiplied by the
   // monitor's content scale at creation (1280×800 ⇒ 1920×1200 at 150%), and GLFW resizes the
   // window when it moves to a monitor with a different scale. The shell reads the same
-  // content scale to size fonts/style (applyUiScale in main.cpp).
+  // content scale to size fonts/style (applyUiScale in window_app.cpp).
   glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
   w->glfwWindow_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
   if (w->glfwWindow_ == nullptr) {

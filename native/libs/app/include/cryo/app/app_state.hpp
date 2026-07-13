@@ -1,9 +1,12 @@
 // ============================================================================================
-// cryo/app/app_state.hpp — C++ mirror of the global app store contract (src/store/appStore.ts).
+// cryo/app/app_state.hpp — C++ mirror of the global app-store contract. The public web root is
+// src/store/appStore.ts; its contracts and behavior live in appStoreTypes.ts plus the composed
+// graph/cycle/plate/persistence modules.
 //
-// [F]-ONLY CONTRACT FILE (E3/N5.0). State shape and ACTION RULES mirror the zustand store
-// field-for-field; all state SI. UI-only unit conversion lives in cryo/app/units.hpp — never
-// below the presentation boundary.
+// [F]-ONLY CONTRACT FILE (E3/N5.0). Modeled state and ACTION RULES mirror the Zustand store;
+// native workerStatus()/cycleRunning() are derived methods matching the web selectors, not raw
+// fields or a claim of identical runtime object shape. All state SI. UI-only unit conversion
+// lives in cryo/app/units.hpp — never below the presentation boundary.
 //
 // Async split (binding for the app shell): the web store's async members
 // (initEngine/runCycle/runPlate) wrap worker round-trips. Natively the solver thread
@@ -14,18 +17,20 @@
 //
 //   web initEngine()  = boot job    → engineReady(fluids) | engineFailed(message)
 //   web runCycle(opts)= beginRunCycle() → [solver: solveSystem + fetch missing domes]
-//                       → finishRunCycle(result, newDomes, stay) | failRunCycle(message)
+//                       → finishRunCycle(token, result, newDomes, stay) | failRunCycle(token, message)
 //   web runPlate()    = beginRunPlate() → [solver: simulatePlate + progress callbacks]
-//                       → setPlateProgress(pct, note)* → finishRunPlate(result) |
-//                         failRunPlate(message)
+//                       → setPlateProgress(token, pct, note)* → finishRunPlate(token, result) |
+//                         failRunPlate(token, message)
 //
-// Graph-edit staleness rules (verbatim from appStore.ts — the ctest contract):
+// Graph-edit staleness rules (graphActions.ts/graphSlice.ts — the ctest contract):
 //   - node position moves and selection changes NEVER mark the cycle stale;
 //   - node/edge removals, addPart, onConnect, updateNodeData DO;
 //   - setEdgeLine deep-equal-no-ops (missing edge or unchanged spec: no stale re-flag, no
 //     edges identity churn);
 //   - setAmbient marks stale IFF a cycleResult exists;
-//   - an error result from failRunCycle is NOT stale (produced from the current graph).
+//   - an error result from failRunCycle is NOT stale when its captured input revision is current.
+// Every physics-relevant graph edit also advances cycleInputRevision and plateInputRevision;
+// completion/progress publishes only for the owning token and captured revision.
 //
 // Persistence: AppState owns a DesignFile backing document (document-preserving). loadDesign
 // reifies nodes/edges (graph_io) and, since N8, the workshop section (typed reify via
@@ -44,7 +49,9 @@
 #include <string>
 #include <vector>
 
+#include "cryo/app/engine_coordinator.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/plate_channel_context.hpp"
 #include "cryo/app/workshop_state.hpp"  // N8: WorkshopState member + section types
 #include "cryo/props.hpp"  // SaturationDome, FluidInfo (types only — no CoolProp linkage)
 #include "cryo/types.hpp"
@@ -65,7 +72,7 @@ enum class RotAxis : uint8_t;
 namespace cryo::app {
 
 // --------------------------------------------------------------------------------------------
-// Enums (mirrors of the appStore.ts string unions)
+// Enums (mirrors of the appStoreTypes.ts string unions)
 // --------------------------------------------------------------------------------------------
 
 enum class AppView : uint8_t { Builder, Workshop, Platelab, Results };
@@ -80,18 +87,6 @@ inline constexpr const char* toString(AppView v) {
   return "builder";
 }
 
-enum class WorkerStatus : uint8_t { Booting, Ready, Busy, Error };
-
-inline constexpr const char* toString(WorkerStatus s) {
-  switch (s) {
-    case WorkerStatus::Booting: return "booting";
-    case WorkerStatus::Ready: return "ready";
-    case WorkerStatus::Busy: return "busy";
-    case WorkerStatus::Error: return "error";
-  }
-  return "booting";
-}
-
 enum class TcoolantMode : uint8_t { FromCycle, Manual };    ///< 'fromCycle' | 'manual'
 enum class ChannelsSource : uint8_t { FromCycle, Manual };  ///< 'fromCycle' | 'manual'
 
@@ -99,9 +94,8 @@ enum class ChannelsSource : uint8_t { FromCycle, Manual };  ///< 'fromCycle' | '
 // Plate-lab state (mirrors PlateChannelsUI / PlateLabState)
 // --------------------------------------------------------------------------------------------
 
-/// E1 per-channel simulation UI state. The solver-facing ChannelFlowSpec is assembled by
-/// effectiveChannelSpec() — this holds only what the user set. Display/input only; no
-/// property math lives here. Defaults verbatim from appStore.ts defaultChannelsUI.
+/// E1 per-channel simulation UI state. Mirror of src/store/plateInput.ts PlateChannelsUI;
+/// effectiveChannelSpec() assembles the solver input. Defaults mirror plateInput.ts/plateSlice.ts.
 struct PlateChannelsUI {
   bool enabled{false};
   /// FromCycle: refrigerant/ṁ/inlet state from cycleResult.loops[0].
@@ -168,7 +162,7 @@ struct FaceRotation {
 };
 FaceRotation loadFaceRotation(LoadFace face);
 
-/// Pure import derivation (web deriveImportedMesh, appStore.ts): rotate per loadFace →
+/// Pure import derivation (web plateMeshState.ts deriveImportedMesh): rotate per loadFace →
 /// splitComponents → visible = components not in hiddenBodies (out-of-range indices ignored
 /// there, PRESERVED in the settings) → when center, translate ALL components (hidden too —
 /// ghosts must line up) so the VISIBLE merged bbox is x/y-centered at 0 with z-min 0 →
@@ -180,6 +174,13 @@ struct DerivedImport {
   TriangleMesh merged;
 };
 DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettings& s);
+
+struct PlateResultPresentationProvenance {
+  std::vector<HeatSourceRect> loadSources;
+  std::optional<BoilingCorrelation> channelsCorrelation;
+  /// From-cycle loop/TXV context captured by the accepted Plate solve.
+  std::optional<PlateChannelCycleContext> channelCycleContext;
+};
 
 struct PlateLabState {
   /// Session geometry — not serialized (v1 contract); shared_ptr for solver-thread handoff.
@@ -196,6 +197,8 @@ struct PlateLabState {
   double voxelSize{1e-3};            ///< m
   LoadMap load{};                    ///< default single 30×30 mm 400 W "die" set in app_state.cpp
   std::shared_ptr<const PlateSimResult> result;
+  /// Input snapshot paired with `result`; presentation must never mix in later edits.
+  std::optional<PlateResultPresentationProvenance> resultPresentationProvenance;
   bool running{false};
   std::optional<PlateProgress> progress;
   /// meshName recorded in the most recently loaded design file when it differs from the
@@ -229,6 +232,16 @@ struct Connection {
   std::string target;
   std::optional<std::string> sourceHandle;
   std::optional<std::string> targetHandle;
+};
+
+struct CycleRunRequest {
+  SystemSpec spec;
+  EngineJobToken token;
+};
+
+struct PlateRunRequest {
+  PlateSimInput input;
+  EngineJobToken token;
 };
 
 class AppState {
@@ -272,16 +285,22 @@ class AppState {
   void setGraph(std::vector<PartNode> newNodes, std::vector<PartEdge> newEdges);
 
   // --- engine / simulation ---
-  WorkerStatus workerStatus{WorkerStatus::Booting};
+  EngineCoordinator engineCoordinator;
+  WorkerStatus workerStatus() const { return cryo::app::workerStatus(engineCoordinator); }
+  bool cycleRunning() const {
+    return engineCoordinator.active.has_value() &&
+           engineCoordinator.active->kind == EngineJobKind::Cycle;
+  }
   std::optional<std::string> workerError;
   std::vector<FluidInfo> fluids;
   void engineReady(std::vector<FluidInfo> list);      ///< web initEngine resolve
   void engineFailed(const std::string& message);      ///< web initEngine reject
 
   std::shared_ptr<const SystemResult> cycleResult;
+  /// Monotonic ownership version for graph/ambient inputs captured by beginRunCycle().
+  uint64_t cycleInputRevision{0};
   /// True when the graph changed after cycleResult was produced — results are stale.
   bool cycleStale{false};
-  bool cycleRunning{false};
   std::vector<std::string> compileErrors;
   std::map<std::string, SaturationDome> domes;  ///< keyed by refrigerant
 
@@ -295,20 +314,23 @@ class AppState {
   void setAmbient(std::optional<double> T, std::optional<double> relHumidity);
 
   /// runCycle phase 1: compileGraph(nodes, edges) → set compileErrors. On errors returns
-  /// nullopt (mirrors the web early return; cycleRunning untouched). On success attaches
-  /// ambient to the spec, sets cycleRunning=true / workerStatus=Busy, returns the spec for
-  /// the solver thread.
-  std::optional<SystemSpec> beginRunCycle();
-  /// runCycle success: result + newly fetched domes merge; cycleStale=false; view→Results
-  /// unless stay; cycleRunning=false / workerStatus=Ready.
-  void finishRunCycle(std::shared_ptr<const SystemResult> result,
+  /// nullopt when compilation fails or another job owns the worker. On success attaches
+  /// ambient and returns the spec plus its generation-owned claim.
+  std::optional<CycleRunRequest> beginRunCycle();
+  /// runCycle success: only the owning token with a current captured input revision publishes
+  /// result/domes/navigation; an obsolete owner releases without publishing.
+  void finishRunCycle(const EngineJobToken& token, std::shared_ptr<const SystemResult> result,
                       std::map<std::string, SaturationDome> newDomes, bool stay);
-  /// runCycle catch: error-shaped SystemResult (ok=false, message); NOT stale (produced from
-  /// the current graph); cycleRunning=false / workerStatus=Ready.
-  void failRunCycle(const std::string& message);
+  /// runCycle catch: error-shaped SystemResult (ok=false, message) only for a current captured
+  /// input revision. An obsolete owner releases without publishing.
+  void failRunCycle(const EngineJobToken& token, const std::string& message);
 
   // --- plate lab ---
   PlateLabState plate;
+  /// Monotonic ownership version for every input captured by beginRunPlate().
+  uint64_t plateInputRevision{0};
+  /// Native panels edit typed plate fields directly; call once for each committed input edit.
+  void markPlateInputChanged() { ++plateInputRevision; }
   void setPlateMesh(std::shared_ptr<const TriangleMesh> mesh, std::optional<std::string> name);
   /// STL-import entry (web importPlateMesh): keeps the current meshImport when `name`
   /// matches expectedMeshName or the current meshName (a saved design's transforms re-apply
@@ -322,14 +344,19 @@ class AppState {
   /// mesh changed); without rawImport stores the settings only (they apply at the next
   /// import) and leaves the current mesh untouched.
   void setMeshImport(const MeshImportSettings& next);
-  /// runPlate phase 1: nullopt when no mesh (web early return). Sets running + indeterminate
-  /// progress ("starting"); assembles PlateSimInput from state (Tcoolant = effectiveTcoolant,
-  /// channels = effectiveChannelSpec or absent).
-  std::optional<PlateSimInput> beginRunPlate();
-  void setPlateProgress(std::optional<double> pct, const std::string& note);
-  void finishRunPlate(std::shared_ptr<const PlateSimResult> result);
-  /// Error-shaped PlateSimResult (ok=false, message), mirrors the web catch branch.
-  void failRunPlate(const std::string& message);
+  /// Pure plate-input derivation used by beginRunPlate and direct truth-table tests.
+  std::optional<PlateSimInput> plateInput() const;
+  /// runPlate phase 1: nullopt when no mesh or another job owns the worker. Sets running +
+  /// indeterminate progress and returns the assembled input plus its generation-owned claim.
+  std::optional<PlateRunRequest> beginRunPlate();
+  /// Publish progress only while `token` owns the plate generation and its input revision matches.
+  void setPlateProgress(const EngineJobToken& token, std::optional<double> pct,
+                        const std::string& note);
+  /// The owner always releases; returns true only when its current input revision published.
+  bool finishRunPlate(const EngineJobToken& token, std::shared_ptr<const PlateSimResult> result);
+  /// Error-shaped PlateSimResult (ok=false, message) publishes only for a current input revision;
+  /// the owner still clears progress/running and releases when obsolete.
+  void failRunPlate(const EngineJobToken& token, const std::string& message);
 
   /// Tcoolant actually used by the plate sim (cycle low-stage Te or manual).
   double effectiveTcoolant() const;
@@ -369,7 +396,7 @@ class AppState {
     bool ok{false};
     std::string error;
   };
-  /// DesignFile::open + graph reification (graph_io) + the appStore.ts load rules (plate
+  /// DesignFile::open + graph reification (graph_io) + the designFile.ts/designAdoption.ts load rules (plate
   /// patch, expectedMeshName hint, ambient plausibility, counter advance, result/stale/
   /// selection reset). The opened document becomes the new backing document.
   LoadResult loadDesign(const std::string& json);
@@ -377,8 +404,15 @@ class AppState {
  private:
   std::unique_ptr<DesignFile> doc_;  ///< backing document (document-preserving)
   int nodeCounter_{1};
+  uint64_t activeCycleInputRevision_{0};
+  uint64_t activePlateInputRevision_{0};
+  std::optional<PlateResultPresentationProvenance> activePlatePresentationProvenance_;
+  void invalidateGraphInputs() {
+    ++cycleInputRevision;
+    ++plateInputRevision;
+  }
   /// Keep the addPart id counter ahead of externally supplied node ids (mirror of
-  /// appStore.ts advanceNodeCounter).
+  /// graphActions.ts allocator.observe).
   void advanceNodeCounter();
 };
 

@@ -2,12 +2,8 @@
  * Warnings panel: system + per-loop SimWarnings grouped by severity
  * (critical, warning, info), each tagged with its source loop.
  */
-import type { SimWarning, WarningSeverity } from '../../engine/types';
-
-export interface TaggedWarning extends SimWarning {
-  /** Where the warning came from, e.g. 'System', 'Low stage'. */
-  source: string;
-}
+import type { WarningSeverity } from '../../engine/types';
+import type { TaggedWarning } from '../resultPresentation';
 
 const SEVERITY_ORDER: WarningSeverity[] = ['critical', 'warning', 'info'];
 

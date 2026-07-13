@@ -1,7 +1,8 @@
 # libs/app — the native app-layer store (E3/N5.0): builder-graph model + sanitizer reification
 # (graph_io over the DesignFile document), the graph→SystemSpec compiler (1:1 port of
-# src/ui/builder/compile.ts), canned demos, the AppState store mirror (src/store/appStore.ts
-# action rules as pure transitions), display units, and the P-h scale port (N5.3).
+# src/domain/graph/compile.ts), canned demos, the AppState store mirror (the composed
+# src/store graph/cycle/plate/persistence rules as pure transitions), display units, and the
+# P-h scale port (N5.3).
 #
 # Layering (mirrors the web deliberately): compile/state live in the UI/store layer, OUTSIDE
 # the engine — cryo_core stays the types/DesignFile contract mirror and does not reify the
@@ -24,14 +25,18 @@ target_link_libraries(cryo_app_headers INTERFACE cryo_core_headers cryo_props_he
 set(_app_sources "")
 foreach(_s
     graph_types   # PART_PORTS/defaultPartData/kindOf tables ([F], with the contract headers)
+    condenser_thermal # pure condenser editor state machine (web domain mirror)
     units         # src/ui/units.ts port (display-only conversions + en-US formatting)
     demos         # src/store/demos.ts port (2 canned designs, verbatim)
-    compile       # src/ui/builder/compile.ts port (error strings verbatim — test contract)
+    compile       # src/domain/graph/compile.ts port (error strings verbatim — test contract)
     graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
-    app_state     # appStore.ts action rules as pure transitions
+    app_state     # composed web-store action rules as pure transitions
+    result_presentation # shared Results/Workshop pure presentation selectors
+    plate_channel_context # Plate E1 result -> owning cycle/TXV presentation context
     ph_scale      # src/ui/results/phScale.ts port (N5.3)
     builder_layout      # N6.1: canvas geometry (node metrics/pins/smoothstep/fitView/hit-test)
     builder_interaction # N6.1: canvas interaction state machine (select/drag/wire/pan/zoom)
+    plate_material      # ControlsPanel material catalog/editor policy
     plate_geometry      # N7: src/ui/platelab/geometry.ts port (ported subset — see contract)
     loadmap             # N7: LoadMapEditor.tsx non-rendering half (layout/drag/list/preset)
     # ---- N8 Workshop 3D (EXISTS-guarded skeleton; lanes drop files, never edit this list).
@@ -89,8 +94,9 @@ if(CRYO_BUILD_TESTS)
   set(_app_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
   foreach(_t
-      graph_types units demos compile graph_io app_state ph_scale
-      builder_layout builder_interaction plate_geometry loadmap
+      graph_types condenser_thermal units demos compile graph_io engine_coordinator app_state
+      result_presentation plate_channel_context ph_scale
+      builder_layout builder_interaction plate_material plate_geometry loadmap
       # ---- N8 Workshop 3D (flat tests/<name>_test.cpp; EXISTS-guarded like the sources).
       vec_math workshop_state
       curves routeMath resolveRoute routeSync writeback defaultRoute deckHeights collision

@@ -57,6 +57,13 @@ Bounds meshBounds(const std::vector<float>& p) {
 
 }  // namespace
 
+VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double voxelSize) {
+  const int64_t nx = static_cast<int64_t>(gridDim(extents[0], voxelSize));
+  const int64_t ny = static_cast<int64_t>(gridDim(extents[1], voxelSize));
+  const int64_t nz = static_cast<int64_t>(gridDim(extents[2], voxelSize));
+  return {nx, ny, nz, nx * ny * nz};
+}
+
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize) {
   std::vector<cryo::SimWarning> warnings;
   if (!std::isfinite(voxelSize) || voxelSize <= 0) {
@@ -86,10 +93,12 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize) {
     }
   }
   const double dx = voxelSize;
-  const int64_t nx = static_cast<int64_t>(gridDim(max[0] - min[0], dx));
-  const int64_t ny = static_cast<int64_t>(gridDim(max[1] - min[1], dx));
-  const int64_t nz = static_cast<int64_t>(gridDim(max[2] - min[2], dx));
-  const int64_t total = nx * ny * nz;
+  const VoxelGridEstimate estimate =
+      voxelGridEstimate({max[0] - min[0], max[1] - min[1], max[2] - min[2]}, dx);
+  const int64_t nx = estimate.nx;
+  const int64_t ny = estimate.ny;
+  const int64_t nz = estimate.nz;
+  const int64_t total = estimate.total;
   if (total > MAX_TOTAL_CELLS) {
     warnings.push_back({"GRID_TOO_LARGE", cryo::WarningSeverity::Critical, "Voxel grid too large"});
     VoxelizeOutcome out;

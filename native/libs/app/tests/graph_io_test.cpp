@@ -1,6 +1,6 @@
 // ============================================================================================
 // graph_io_test.cpp (labels cpu;app) — byte-stability gates for the document-preserving graph
-// reifier (graph_io.hpp). Ports the reification half of appStore.ts loadDesign/serializeDesign.
+// reifier (graph_io.hpp). Ports designFile.ts parsing/serialization graph semantics.
 //
 // For each of the 4 committed builder-graph fixtures:
 //   1. NO-OP BYTE GATE: open → readGraph → patchGraph(UNMODIFIED vectors) + patchAmbient(same)
@@ -259,6 +259,26 @@ void errorOwnershipGate() {
   }
 }
 
+// ---- malformed edge.data is tolerated as an edge without modeled line data ----------------
+void primitiveEdgeDataGate() {
+  const std::string src =
+      R"({"version":5,"app":"cryo-studio","nodes":[)"
+      R"({"id":"a","position":{"x":0,"y":0},"data":{"kind":"compressor"}},)"
+      R"({"id":"b","position":{"x":1,"y":0},"data":{"kind":"condenser"}}],)"
+      R"("edges":[{"id":"e1","source":"a","target":"b","data":7}]})";
+  DesignFile df;
+  const auto opened = df.open(src);
+  check(opened.ok, "primitive edge.data fixture opens", opened.error);
+  if (!opened.ok) return;
+  auto graph = graph_io::readGraph(df);
+  check(graph.ok && graph.edges.size() == 1 && !graph.edges[0].line.has_value(),
+        "primitive edge.data reifies as an edge without a modeled line");
+  graph_io::patchGraph(df, graph.nodes, graph.edges);
+  const auto saved = nlohmann::json::parse(df.save());
+  check(saved["edges"][0]["data"] == 7,
+        "native document preservation retains the tolerated primitive edge.data subtree");
+}
+
 // ---- ambient reification is RAW (no plausibility clamp — that is app_state's job) ---------
 void ambientRawGate() {
   // An implausible ambient (T=1000, RH=5) is read raw by readGraph; app_state would reject it.
@@ -308,6 +328,7 @@ void run() {
   noopByteGate(designsDir);
   editGate(designsDir);
   errorOwnershipGate();
+  primitiveEdgeDataGate();
   ambientRawGate();
   realEditWritesGate();
 }

@@ -16,7 +16,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { useAppStore } from '../../store/appStore';
 import type { PartNode } from '../../store/graphTypes';
-import { nodeTypes } from './nodes';
+import { nodeTypes } from './nodeTypes';
 import { Palette } from './Palette';
 import Inspector from './Inspector';
 import './builder.css';

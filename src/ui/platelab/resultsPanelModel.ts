@@ -1,0 +1,315 @@
+/**
+ * Pure, display-ready presentation for Plate Lab results.
+ *
+ * The renderer supplies the result and the input provenance paired with that
+ * result.  This module never reads live Plate inputs, mesh bounds, graph nodes,
+ * or cycle output, so later edits cannot silently rewrite an older result's
+ * interpretation.  The returned model contains no voxel arrays or result
+ * reference and is therefore safe to memoize without retaining a large grid.
+ */
+import type {
+  BoilingCorrelation,
+  ChannelResult,
+  ContactSourceResult,
+  FloodedChargeResult,
+  PlateChannelsResult,
+  PlateSimResult,
+  SimWarning,
+} from '../../engine/types';
+import type { PlateResultPresentationProvenance } from '../../store/plateMeshState';
+import { fmt, fmtDeltaP, fmtK, fmtQ, fmtRes, fmtT, toGs } from '../units';
+import { junctionEstimates } from './geometry';
+
+export type PlateResultTone = 'default' | 'hot' | 'ok' | 'warning' | 'critical';
+
+export interface PlateResultRow {
+  label: string;
+  value: string;
+  tone: PlateResultTone;
+  tooltip?: string;
+  /** Render the value as a compact status badge instead of ordinary text. */
+  chip?: boolean;
+  /** Match a `<dd title>` contract instead of the default `<dt title>`. */
+  tooltipOnValue?: boolean;
+}
+
+export interface PlateResultHint {
+  text: string;
+  tooltip?: string;
+  chip?: boolean;
+}
+
+export interface PlateChannelTableRow {
+  id: string;
+  mdotGs: string;
+  deltaPKpa: string;
+  exit: string;
+  dryout: string;
+  dryoutTone: PlateResultTone;
+  dryoutTooltip: string;
+  dryoutChip: boolean;
+  hMean: string;
+  chargeG: string;
+}
+
+export interface PlateChannelsPresentation {
+  metrics: PlateResultRow[];
+  txvLine: PlateResultHint | null;
+  table: PlateChannelTableRow[];
+  accuracy: PlateResultHint;
+}
+
+export interface PlateFloodedPresentation {
+  rows: PlateResultRow[];
+  hint: string | null;
+}
+
+export interface PlateResultsReadyPresentation {
+  kind: 'ready';
+  main: PlateResultRow[];
+  junctions: PlateResultRow[];
+  /** null means the optional result field was absent; [] preserves a present empty field. */
+  contacts: PlateResultRow[] | null;
+  channels: PlateChannelsPresentation | null;
+  flooded: PlateFloodedPresentation | null;
+  warnings: SimWarning[];
+}
+
+export type PlateResultsPresentation =
+  | { kind: 'empty'; message: string }
+  | { kind: 'failed'; error: string; warnings: SimWarning[] }
+  | PlateResultsReadyPresentation;
+
+export interface PlateApplyStatus {
+  ok: boolean;
+  reason?: string;
+}
+
+export interface PlateApplyStatusPresentation {
+  text: string;
+  tone: 'ok' | 'critical';
+}
+
+const plainRow = (
+  label: string,
+  value: string,
+  tone: PlateResultTone = 'default',
+  tooltip?: string,
+  tooltipOnValue = false,
+): PlateResultRow => ({
+  label,
+  value,
+  tone,
+  ...(tooltip === undefined ? {} : { tooltip }),
+  ...(tooltipOnValue ? { tooltipOnValue: true } : {}),
+});
+
+function mainRows(result: PlateSimResult): PlateResultRow[] {
+  const dTtoCoolant = result.Rjc * result.totalPower;
+  const balancePct = result.energyBalance.relError * 100;
+  const balanceOk = Number.isFinite(balancePct) && Math.abs(balancePct) < 1;
+  return [
+    plainRow('T max', fmtT(result.Tmax), 'hot'),
+    plainRow('T base avg', fmtT(result.TbaseAvg)),
+    plainRow('R j–c', fmtRes(result.Rjc)),
+    plainRow('ΔT to coolant', fmtK(dTtoCoolant)),
+    plainRow('Total power', `${fmt(result.totalPower, 0)} W`),
+    plainRow('Wetted area', `${fmt(result.wettedArea * 1e4, 1)} cm²`),
+    plainRow(
+      'Energy balance',
+      Number.isFinite(balancePct) ? `${fmt(balancePct, 2)} %` : '—',
+      balanceOk ? 'ok' : 'warning',
+    ),
+    plainRow('Iterations', fmt(result.iterations, 0)),
+  ];
+}
+
+function junctionRows(
+  result: PlateSimResult,
+  provenance: PlateResultPresentationProvenance | null,
+): PlateResultRow[] {
+  if (!provenance || result.solid.length === 0 || result.T.length !== result.solid.length) {
+    return [];
+  }
+  // Voxelization pins grid.origin to the solve mesh's bounding-box minimum.
+  // Heat-source coordinates are local to that same minimum, so live meshBounds
+  // are both redundant and incorrect for an older result.
+  return junctionEstimates(
+    result.grid,
+    result.solid,
+    result.T,
+    result.grid.origin,
+    provenance.loadSources,
+  ).map((junction) =>
+    plainRow(
+      junction.label,
+      junction.columns > 0 ? fmtT(junction.meanT) : '—',
+      'default',
+      `mean of ${junction.columns} loaded voxel columns`,
+    ),
+  );
+}
+
+function contactRow(entry: ContactSourceResult, index: number): PlateResultRow {
+  const label = entry.label && entry.label.length > 0 ? entry.label : `source ${index + 1}`;
+  const tooltip =
+    `R″ ${fmt(entry.contactResistance, 1)} K·mm²/W over ` +
+    `${fmt(entry.appliedPower, 1)} W`;
+  return plainRow(
+    label,
+    `${fmtT(entry.junctionTemp)} (+${fmt(entry.junctionTemp - entry.TbaseAvg, 1)} K)`,
+    'hot',
+    tooltip,
+  );
+}
+
+function correlationAccuracy(correlation: BoilingCorrelation | null): PlateResultHint {
+  switch (correlation) {
+    case 'gungorWinterton':
+      return {
+        text: 'boiling h: Gungor-Winterton ±20–25% class',
+        tooltip: 'Gungor–Winterton boiling-h correlation accuracy class',
+        chip: true,
+      };
+    case 'kandlikar':
+      return {
+        text: 'boiling h: Kandlikar ±20–25% class',
+        tooltip: 'Kandlikar boiling-h correlation accuracy class',
+        chip: true,
+      };
+    case null:
+      return {
+        text: 'boiling h: ±20–25% correlation class',
+        tooltip: 'Flow-boiling correlation accuracy class',
+        chip: true,
+      };
+  }
+}
+
+function channelTableRow(channel: ChannelResult): PlateChannelTableRow {
+  return {
+    id: String(channel.id),
+    mdotGs: fmt(toGs(channel.mdot), 2),
+    deltaPKpa: fmt(channel.dP / 1e3, 1),
+    exit:
+      channel.exitQuality !== null
+        ? `x ${fmt(channel.exitQuality, 2)}`
+        : `SH ${fmt(channel.exitSuperheat, 1)} K`,
+    dryout: channel.dryout ? 'dryout' : '—',
+    dryoutTone: channel.dryout ? 'warning' : 'default',
+    dryoutTooltip: `dryout margin ${fmt(channel.dryoutMarginK, 1)} K`,
+    dryoutChip: channel.dryout,
+    hMean: fmt(channel.hMean, 0),
+    chargeG: fmt(channel.charge * 1e3, 3),
+  };
+}
+
+function channelsPresentation(
+  channels: PlateChannelsResult,
+  provenance: PlateResultPresentationProvenance | null,
+): PlateChannelsPresentation {
+  const metrics: PlateResultRow[] = [plainRow('Plate duty', fmtQ(channels.duty))];
+  const cycle = provenance?.channelCycleContext ?? null;
+  if (cycle) {
+    const dutyWarn =
+      cycle.loopQevap > 0 &&
+      Math.abs(channels.duty - cycle.loopQevap) / cycle.loopQevap > 0.05;
+    metrics.push(
+      plainRow(
+        'vs loop Q_evap',
+        `plate ${fmtQ(channels.duty)} vs loop ${fmtQ(cycle.loopQevap)}`,
+        dutyWarn ? 'warning' : 'default',
+        "Plate-computed refrigerant duty vs the cycle's evaporator load",
+        true,
+      ),
+    );
+  }
+  metrics.push({
+    label: 'Convergence',
+    value: channels.converged ? 'converged' : 'not converged',
+    tone: channels.converged ? 'ok' : 'warning',
+    chip: true,
+  });
+  metrics.push(
+    plainRow('Total ΔP', fmtDeltaP(channels.totalDP)),
+    plainRow('Mixed exit SH', fmtK(channels.mixedExitSuperheat)),
+  );
+
+  const txvLine =
+    cycle?.txvSuperheat === null || cycle?.txvSuperheat === undefined
+      ? null
+      : {
+          text:
+            `exit SH vs TXV setpoint: ${fmtK(channels.mixedExitSuperheat)} vs ` +
+            `${fmtK(cycle.txvSuperheat)} ` +
+            `(${fmtK(channels.mixedExitSuperheat - cycle.txvSuperheat)} off)`,
+          tooltip:
+            'Discrepancy against the TXV setpoint — a readout only; never written back to the valve.',
+        };
+
+  return {
+    metrics,
+    txvLine,
+    table: channels.channels.map(channelTableRow),
+    accuracy: correlationAccuracy(provenance?.channelsCorrelation ?? null),
+  };
+}
+
+function floodedPresentation(flooded: FloodedChargeResult): PlateFloodedPresentation {
+  return {
+    rows: [
+      plainRow('Liquid level', `${fmt(flooded.levelFraction * 100, 1)} %`),
+      plainRow('Swell', `${fmt(flooded.swellFraction * 100, 1)} %`),
+      plainRow('Liquid mass', `${fmt(flooded.liquidMassKg * 1e3, 1)} g`),
+      plainRow('CHF ratio', `${fmt(flooded.chfRatio * 100, 1)} %`),
+    ],
+    hint: flooded.converged ? null : 'level did not converge',
+  };
+}
+
+export function presentPlateResults(
+  result: PlateSimResult | null,
+  running: boolean,
+  provenance: PlateResultPresentationProvenance | null,
+): PlateResultsPresentation {
+  if (!result) {
+    return {
+      kind: 'empty',
+      message: running ? 'Solving…' : 'No plate result yet. Load a mesh and run the plate sim.',
+    };
+  }
+  if (!result.ok) {
+    return {
+      kind: 'failed',
+      error: result.error ?? 'Unknown error',
+      warnings: [...result.warnings],
+    };
+  }
+  return {
+    kind: 'ready',
+    main: mainRows(result),
+    junctions: junctionRows(result, provenance),
+    contacts: result.contactSources
+      ? result.contactSources.map((entry, index) => contactRow(entry, index))
+      : null,
+    channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
+    flooded: result.flooded ? floodedPresentation(result.flooded) : null,
+    warnings: [...result.warnings],
+  };
+}
+
+export function presentPlateApplyStatus(
+  status: PlateApplyStatus | null,
+): PlateApplyStatusPresentation | null {
+  if (!status) return null;
+  if (status.ok) {
+    return {
+      text: 'Applied duty + ΔP to the cold-plate node — re-run the cycle to see the effect.',
+      tone: 'ok',
+    };
+  }
+  return {
+    text: status.reason && status.reason.length > 0 ? status.reason : 'Could not apply to the loop.',
+    tone: 'critical',
+  };
+}

@@ -2,16 +2,14 @@
  * App chrome: brand, view tabs, Run, Save/Load design, demo loader.
  */
 import { useEffect, useRef, useState } from 'react';
-import { useAppStore, type AppView } from '../../store/appStore';
+import {
+  selectCycleRunning,
+  selectWorkerStatus,
+  useAppStore,
+} from '../../store/appStore';
 import { demos } from '../../store/demos';
+import { APP_VIEW_REGISTRY } from './viewRegistry';
 import './layout.css';
-
-const TABS: { id: AppView; label: string }[] = [
-  { id: 'builder', label: 'Builder' },
-  { id: 'workshop', label: 'Workshop' },
-  { id: 'platelab', label: 'Plate Lab' },
-  { id: 'results', label: 'Results' },
-];
 
 function SnowflakeIcon() {
   return (
@@ -51,8 +49,8 @@ export default function TopBar() {
   const view = useAppStore((s) => s.view);
   const setView = useAppStore((s) => s.setView);
   const runCycle = useAppStore((s) => s.runCycle);
-  const cycleRunning = useAppStore((s) => s.cycleRunning);
-  const workerStatus = useAppStore((s) => s.workerStatus);
+  const cycleRunning = useAppStore(selectCycleRunning);
+  const workerStatus = useAppStore(selectWorkerStatus);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const demoWrapRef = useRef<HTMLDivElement>(null);
@@ -127,7 +125,7 @@ export default function TopBar() {
       </div>
 
       <nav className="tabs" aria-label="Views">
-        {TABS.map((t) => (
+        {APP_VIEW_REGISTRY.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -135,7 +133,7 @@ export default function TopBar() {
             aria-current={view === t.id ? 'page' : undefined}
             onClick={() => setView(t.id)}
           >
-            {t.label}
+            {t.tabLabel}
           </button>
         ))}
       </nav>

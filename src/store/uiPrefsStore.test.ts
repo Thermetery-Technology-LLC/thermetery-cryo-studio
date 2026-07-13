@@ -26,17 +26,36 @@ describe('uiPrefsStore', () => {
 
   it('notePlateMesh reveals CAD only for a new mesh identity (remount is a no-op)', () => {
     const meshA = { positions: new Float32Array() };
+    const identityA = { geometry: meshA, loadFace: null, centered: null };
     useUiPrefs.getState().setPlateShowCad(false); // user hid CAD
     // A bare remount re-runs the effect with the SAME mesh → must not override.
-    useUiPrefs.setState({ plateMeshRef: meshA }); // pretend we've seen meshA
-    useUiPrefs.getState().notePlateMesh(meshA);
+    useUiPrefs.setState({ plateMeshRef: identityA }); // pretend we've seen meshA
+    useUiPrefs.getState().notePlateMesh({ ...identityA });
     expect(useUiPrefs.getState().plateShowCad).toBe(false); // unchanged (same mesh)
 
     // A genuinely new mesh reveals the CAD surface.
     const meshB = { positions: new Float32Array() };
-    useUiPrefs.getState().notePlateMesh(meshB);
+    const identityB = { geometry: meshB, loadFace: null, centered: null };
+    useUiPrefs.getState().notePlateMesh(identityB);
     expect(useUiPrefs.getState().plateShowCad).toBe(true);
-    expect(useUiPrefs.getState().plateMeshRef).toBe(meshB);
+    expect(useUiPrefs.getState().plateMeshRef).toBe(identityB);
+  });
+
+  it('treats load-face/centering changes as new geometry but ignores visibility-only derivation', () => {
+    const rawImport = { positions: new Float32Array([1, 2, 3]) };
+    const initial = { geometry: rawImport, loadFace: '-z', centered: false };
+    useUiPrefs.getState().notePlateMesh(initial);
+    useUiPrefs.getState().setPlateShowCad(false);
+
+    // A re-derived bodies array is intentionally not part of the identity.
+    useUiPrefs.getState().notePlateMesh({ ...initial });
+    expect(useUiPrefs.getState().plateShowCad).toBe(false);
+
+    useUiPrefs.getState().notePlateMesh({ ...initial, loadFace: '+x' });
+    expect(useUiPrefs.getState().plateShowCad).toBe(true);
+    useUiPrefs.getState().setPlateShowCad(false);
+    useUiPrefs.getState().notePlateMesh({ ...initial, loadFace: '+x', centered: true });
+    expect(useUiPrefs.getState().plateShowCad).toBe(true);
   });
 
   it('notePlateResult resets view to fresh-sim defaults for a new result only', () => {

@@ -23,9 +23,38 @@ refrigerant-charge model. 2D builder is retained — both views project the **sa
   numerics, tuning constants — never lives in a UI file. This makes a future OSS split a repo split,
   not surgery. The 3D workshop, engine, and CHT solvers stay closed.
 - **Contract files are `[F]`-only** (Fable / integrator tier): `src/engine/types.ts`,
-  `src/store/appStore.ts`, `src/store/graphTypes.ts`, `src/ui/builder/compile.ts`,
+  `src/store/appStore.ts`, `src/store/appStoreTypes.ts`, `src/store/graphActions.ts`,
+  `src/store/designFile.ts`, `src/store/plateInput.ts`, `src/store/plateMeshState.ts`,
+  `src/store/graphTypes.ts`,
+  `src/domain/graph/compile.ts`,
   `src/engine/cycle/loopModel.ts`, `worker/protocol.ts`. If a contract is insufficient, report it —
   don't edit it out of turn.
+- **The app store is a composition root, not a policy owner.** `src/store/appStore.ts` only composes
+  the view, graph, cycle, plate, and persistence slices. The action/type re-export surface is retained,
+  with one intentional state-API migration: mutable `workerStatus`/`cycleRunning` fields were removed;
+  consumers use `selectWorkerStatus`/`selectCycleRunning`, derived from `engineCoordinator`.
+  `graphActions.ts` owns graph transitions, `cycleSlice.ts` owns cycle lifecycle,
+  `plateInput.ts`/`plateMeshState.ts`/`plateSlice.ts` own Plate Lab policy and lifecycle, and
+  `designFile.ts`/`designAdoption.ts`/`persistenceSlice.ts` own design persistence. Pure workshop
+  persistence contracts live in `workshopState.ts`.
+- **Plate runtime input has a pure boundary.** `src/store/plateInput.ts` maps plate UI/persistence
+  state plus graph/cycle context into `PlateSimInput`; `plateSlice.runPlate` owns only admission,
+  progress, and completion. Optional `channels`/`flooded` branches are post-assigned when usable,
+  matching native `AppState::plateInput()` and its `std::optional` presence contract.
+- **Solve publication owns both a generation and an input revision.** The coordinator token prevents
+  one job from releasing another; `cycleInputRevision` and `plateInputRevision` prevent a completion
+  captured from older graph/ambient/cycle/plate inputs from publishing. Progress is gated by the same
+  plate token + revision. Native mirrors this in `AppState`, and `SolverThread` transports each progress
+  snapshot's `pct`/`note`/source token atomically.
+- **Native headless dispatch is selected before graphics initialization.**
+  `native/apps/cryostudio/headless_dispatch.cpp` owns the fixed first-match command precedence;
+  `headless_runner.cpp` exhaustively maps that selection to app-local runner modules, while
+  `main.cpp` is only the composition root and `window_app.cpp` owns the GLFW/Vulkan/ImGui lifetime.
+  `--frames`, source paths, check paths, and other modifiers do not select runners by themselves.
+  Selected commands must return before `GpuWindow` exists because Workshop/plate GPU runners and the
+  live window share process-global volk dispatch. Builder layout and the window shell share the single
+  `ui/ui_font.cpp` initializer. Whole-result Plate canonicalization remains app-local in
+  `plate_cli_json.cpp`; it is not a `cryo_core` adapter.
 - **Never** run `npm install`, start dev servers, or commit/push. Deps preinstalled; integrator commits.
 - **No NaN propagation.** Every property call that can fail surfaces as a `SimWarning`, never a NaN.
 
@@ -193,7 +222,7 @@ src/ui/workshop/
             CameraRig.tsx (OrbitControls + presets) · PartGizmo.tsx (PivotControls)
   parts/    registry.ts (PartVisualRegistry — THE art-swap boundary) · ports.ts (PORT_ANCHORS) ·
             procedural/ (7 part meshes)
-  tubes/    routeMath.ts (pure) · ArcCurve3.ts · defaultRoute.ts · gauges.ts · TubeMesh.tsx ·
+  tubes/    routeMath.ts (pure) · ArcCurve3.ts · defaultRoute.ts · TubeMesh.tsx ·
             TubeInspector.tsx
   hud/      HudPanel.tsx · PhHud.tsx (reuses results/PhDiagram) · LiveReadouts.tsx
   bindings/ liveValues.ts · segments.ts
@@ -212,6 +241,9 @@ src/ui/workshop/
   selection lives in `workshopStore.selected`; part selection is mirrored to `appStore.selectedNodeId`.
 - **P-h HUD:** `PhHud.tsx` reuses `PhDiagram` in a collapsible overlay and must **lift the
   `results.css` `rv-ph-*` styles** (PhDiagram depends on them). `cycleStale` desaturates paint + badge.
+- **Gauge catalog:** `src/domain/workshop/gauges.ts` owns the persisted gauge ids and their SI
+  dimensions. Store sanitization, routing, writeback, and presentation all consume this neutral
+  contract; the UI does not own persistence policy.
 
 ### Rendering & performance seams
 
@@ -235,11 +267,11 @@ but `tempScale.ts`.
 
 ---
 
-## 3. Workshop sub-store + sync (`src/store/workshopStore.ts`)
+## 3. Workshop state + live sub-store (`workshopState.ts`, `workshopStore.ts`)
 
-The workshop keeps its 3D-only state in a **separate zustand store**, so per-frame 3D churn never
-re-renders the graph and the appStore contract stays clean. The graph store remains the single source of
-connection truth.
+`workshopState.ts` owns the persistence-facing value types and sanitizer. `workshopStore.ts` keeps
+live 3D-only state in a **separate Zustand store**, so per-frame 3D churn never re-renders the graph.
+The graph store remains the single source of connection truth.
 
 ```ts
 export interface PartTransform { position: [number, number, number]; rotationY: number; }
@@ -248,13 +280,16 @@ export interface TubeRoute {
   gaugeId: string;
   autoRouted: boolean;
 }
+export interface TubeCollision { edgeId: string; kind: 'part'|'tube'; otherId: string; }
 export interface WorkshopStore {
   transforms: Record<string, PartTransform>;   // keyed by node id
   routes: Record<string, TubeRoute>;           // keyed by edge id
   selected: { kind: 'part'|'tube'|'waypoint'; id: string; waypointIndex?: number } | null;
+  collisions: TubeCollision[];
   setTransform(nodeId: string, t: PartTransform): void;
   setRoute(edgeId: string, r: TubeRoute): void;
   select(sel: WorkshopStore['selected']): void;
+  setCollisions(next: TubeCollision[]): void; // structural no-op guard
   syncToGraph(nodes: PartNode[], edges: PartEdge[]): void; // seed defaults, drop orphans
 }
 ```
@@ -268,9 +303,12 @@ export interface WorkshopStore {
   - **new edge** → `defaultRoute` seeds a `TubeRoute`.
 - Existence of parts/edges is owned by the **graph** (2D builder + workshop connect gesture both call
   `appStore.onConnect`). The workshop store owns only *placement and routing* of things that exist.
-- **Persistence:** `serializeDesign` → **version 2**, adding `workshop: { transforms, routes }`.
-  `loadDesign` accepts v1 (workshop regenerates from defaults) and v2 (sanitize: finite vectors, known
-  `gaugeId`s, drop orphan routes). These `appStore.ts` changes are **contracts-tier**.
+- **Persistence:** the current design format is **version 5**; `src/store/designFile.ts` parses and
+  serializes the typed web document, `workshopState.ts` sanitizes finite vectors/known `gaugeId`s and
+  drops orphans, and `designAdoption.ts` plans one successful state adoption before the thin
+  `persistenceSlice.ts` commits it. The persistence slice is the only app-store seam allowed to write
+  both Zustand stores. Loading never calls `syncToGraph`: live graph → workshop default seeding remains
+  mount-owned by `WorkshopView`, so an unvisited design is not silently rewritten.
 
 ---
 
@@ -281,7 +319,7 @@ export interface WorkshopStore {
 - Per edge in `workshopStore.routes`: interior waypoints + `gaugeId` + `autoRouted`.
 - **Endpoints always derive from port poses** — tubes never dangle; moving a part re-terminates the
   route automatically.
-- `gauges.ts`: soft-copper ACR presets (1/4, 3/8, 1/2, 5/8, 3/4, 7/8: `od`, `wall`,
+- `src/domain/workshop/gauges.ts`: soft-copper ACR presets (1/4, 3/8, 1/2, 5/8, 3/4, 7/8: `od`, `wall`,
   `minBendRadius ≈ 3.5·od`) — hand-authored typical values with provenance comments.
 
 ### 4.2 Path construction (`tubes/routeMath.ts`) — pure

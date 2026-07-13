@@ -2,8 +2,8 @@
 // e2e_design_test — Gate C2 E2E: a WEB-SAVED DESIGN opens natively, solves, matches.
 //
 //   validation/designs/plate-e0-sample-200w.design.json  (authored in the exact shape
-//   serializeDesign / src/store/appStore.ts emits — version 4, app "cryo-studio", plate section)
-//       → DesignFile::open   (cryo_core, document-preserving v1..4 reader)
+//   src/store/designFile.ts emits — app "cryo-studio" with a typed plate section)
+//       → DesignFile::open   (cryo_core, document-preserving v1..5 reader)
 //       → lowerDesign        (cryo_plate, the store→worker lowering port)
 //       → simulatePlate      (cryo_plate, the runPlateSim orchestrator)
 //       → compared to the WEB's recorded result for the equivalent system case

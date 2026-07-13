@@ -42,7 +42,7 @@
 //                                (web vitest re-opens it — the cross-side E2E).
 //   --ws-demo                    WINDOWED staging (PrintWindow review): load, switch to the
 //                                Workshop view, seed the bench (parity with --demo-run).
-//                                Parsed here, staged in main()'s windowed section.
+//                                Parsed here, staged by window_app.cpp.
 // ============================================================================================
 #pragma once
 
@@ -64,7 +64,7 @@ struct WorkshopCliOptions {
   bool wsDemo{false};         ///< --ws-demo (windowed staging; not a headless mode)
   std::string checkRouteSpec; ///< --check-route-spec <case.json> (inside --run-cycle)
 
-  /// True when any HEADLESS workshop mode was requested (dump/image/e2e — main dispatches).
+  /// True when any HEADLESS workshop mode was requested (dump/image/e2e — headless dispatches).
   bool anyHeadless() const {
     return !dumpWorkshop.empty() || !wsImage.empty() || !wsE2eDump.empty();
   }

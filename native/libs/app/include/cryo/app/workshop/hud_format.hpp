@@ -1,11 +1,11 @@
 // ============================================================================================
 // cryo/app/workshop/hud_format.hpp — 1:1 mirror of src/ui/workshop/hud/hudFormat.ts (49
-// lines) + the TubeInspector display strings (TubeInspector.tsx). N8.0 [F] contract; lane
-// U1a implements src/workshop/hud_format.cpp; U1b consumes the strings verbatim.
+// lines) + the TubeInspector display-string ledger (TubeInspector.tsx). N8.0 [F] contract;
+// hud_format.cpp implements the HUD helpers, while the mirrored Tube Inspector models emit
+// and directly test the strings below.
 //
 // hudFormat pins:
-//   stageLabels(result): 2 loops → {"Low stage", "High stage"}; else per loop
-//     "Loop N" (1-based) when > 1 loop, "Loop" when exactly one.
+//   stageLabels is re-exported from the shared result_presentation contract.
 //   lineDropChips: role order suction/discharge/liquid/twoPhase with labels "Suction ΔP" /
 //     "Discharge ΔP" / "Liquid ΔP" / "2-phase ΔP"; a chip ONLY for finite drops > 0; value
 //     via fmtDeltaP (cryo/app/units.hpp — already ported).
@@ -41,11 +41,12 @@
 #include <string>
 #include <vector>
 
+#include "cryo/app/result_presentation.hpp"
 #include "cryo/types.hpp"  // SystemResult, LineDrops
 
 namespace cryo::app::workshop {
 
-std::vector<std::string> stageLabels(const SystemResult& result);
+using ::cryo::app::stageLabels;
 
 enum class LineDropKey : uint8_t { Suction, Discharge, Liquid, TwoPhase };
 

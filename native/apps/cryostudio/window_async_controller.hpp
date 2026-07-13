@@ -1,0 +1,114 @@
+// ============================================================================================
+// window_async_controller.hpp — window-side async engine orchestration without GLFW/ImGui/Vulkan.
+//
+// The native shell polls SolverThread once per frame, but generation/revision acceptance belongs
+// to AppState and navigation intent belongs to the run invocation. This controller joins those
+// policies behind value-shaped events/effects so the frame loop remains an adapter and the full
+// transition order is directly testable without a window or a worker thread.
+// ============================================================================================
+#pragma once
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cryo/app/app_state.hpp"
+#include "window_run_policy.hpp"
+#include "window_startup_run.hpp"
+
+namespace cryostudio {
+
+struct WindowBootCompletion {
+  bool ok{false};
+  std::vector<cryo::FluidInfo> fluids;
+  std::string error;
+};
+
+struct WindowPlateCompletion {
+  std::shared_ptr<const cryo::PlateSimResult> result;
+  cryo::app::EngineJobToken token;
+};
+
+struct WindowPlateProgress {
+  std::optional<double> pct;
+  std::string note;
+  std::optional<cryo::app::EngineJobToken> token;
+};
+
+struct WindowCycleCompletion {
+  std::shared_ptr<const cryo::SystemResult> result;
+  std::map<std::string, cryo::SaturationDome> domes;
+  cryo::app::EngineJobToken token;
+};
+
+/// One ordered UI-frame poll batch across the independently locked worker mailboxes.
+struct WindowAsyncEvents {
+  std::optional<WindowPlateCompletion> plate;
+  std::optional<WindowPlateProgress> plateProgress;
+  std::optional<WindowBootCompletion> boot;
+  std::optional<WindowCycleCompletion> cycle;
+  bool plateCompletionTokenMissing{false};
+  bool cycleCompletionTokenMissing{false};
+};
+
+struct WindowCycleSubmission {
+  cryo::SystemSpec spec;
+  std::vector<std::string> domesWanted;
+  cryo::app::EngineJobToken token;
+};
+
+struct WindowPlateSubmission {
+  cryo::PlateSimInput input;
+  cryo::app::EngineJobToken token;
+};
+
+enum class WindowAsyncNotice {
+  DemoRunStarted,
+  DemoRunRejected,
+  DemoRunBootFailed,
+  PlateDemoStarted,
+  PlateDemoRejected,
+  PlateDemoBootFailed,
+  CycleCompletionPolicyMissing,
+  PlateCompletionTokenMissing,
+  CycleCompletionTokenMissing,
+};
+
+const char* windowAsyncNoticeText(WindowAsyncNotice notice);
+bool windowAsyncNoticeIsError(WindowAsyncNotice notice);
+
+struct WindowAsyncEffects {
+  std::optional<WindowCycleSubmission> cycleSubmission;
+  std::optional<WindowPlateSubmission> plateSubmission;
+  bool plateResultAccepted{false};
+  std::vector<WindowAsyncNotice> notices;
+};
+
+class WindowAsyncController {
+ public:
+  /// Arm the one legal review-staging run selected by stageWindowStartup().
+  void stageStartupRun(WindowStartupRun run);
+
+  /// Admit a user-initiated cycle/plate run and retain any invocation-owned completion policy.
+  /// `beforeCompile` structurally pairs the required Workshop-write flush with cycle admission;
+  /// the caller remains responsible only for sending the returned value to SolverThread.
+  std::optional<WindowCycleSubmission> beginCycleRun(
+      cryo::app::AppState& app, bool stay, std::function<void()> beforeCompile);
+  std::optional<WindowPlateSubmission> beginPlateRun(cryo::app::AppState& app);
+
+  /// Apply one frame's worker events in the historical order: plate completion, plate progress,
+  /// boot, startup latches, then cycle completion. `beforeStartupCycleRun` flushes debounced
+  /// Workshop writes only when a staged cycle is actually about to compile.
+  WindowAsyncEffects advance(
+      cryo::app::AppState& app, WindowAsyncEvents events,
+      std::function<void()> beforeStartupCycleRun = {});
+
+ private:
+  CycleCompletionPolicy cycleCompletion_;
+  WindowStartupRun startupRun_{WindowStartupRun::None};
+};
+
+}  // namespace cryostudio

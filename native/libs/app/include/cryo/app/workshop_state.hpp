@@ -1,7 +1,7 @@
 // ============================================================================================
-// cryo/app/workshop_state.hpp — C++ mirror of the Workshop 3D sub-store contract
-// (src/store/workshopStore.ts, 241 lines @ aadc8e5). N8.0 [F] CONTRACT FILE — port modules
-// must not edit it. Lane W1 implements src/workshop_state.cpp to these semantics.
+// cryo/app/workshop_state.hpp — C++ mirror of the split Workshop contracts:
+// src/store/workshopState.ts owns persisted value types + sanitization, while
+// src/store/workshopStore.ts owns the live Zustand state/actions. N8.0 [F] CONTRACT FILE.
 //
 // The graph store (AppState nodes/edges) stays the single source of truth for WHAT exists;
 // this state only knows WHERE things sit in 3D. Strict SI: meters, radians.
@@ -16,18 +16,18 @@
 // carry a kind prefix); native keeps document order there, and unvisited designs stay
 // byte-preserved either way via patchWorkshop's two-step guard.
 //
-// Web-parity semantics pinned for W1 (workshopStore.ts line refs):
+// Web-parity live-store semantics pinned from workshopStore.ts:
 //   - benchCell(i): col = i % 5, row = floor(i / 5) →
-//     [(col − 2)·0.6, 0, row·0.6]  (row-major, X-centered on the 5-wide row; :69-73).
-//   - occupies(t, cell): hypot(dx, dz) < 0.3 (SPACING/2; :75-79). nextFreeCell scans i = 0…
-//     over benchCell(i) for the first cell no placed transform occupies (:82-87).
-//   - defaultRouteSeed() = { waypoints: [], gaugeId: "3/8", autoRouted: true } (:89-91).
-//   - setTransform/setRoute: plain upsert (:115-116). select: assign (:117).
+//     [(col − 2)·0.6, 0, row·0.6] (row-major, X-centered on the 5-wide row).
+//   - occupies(t, cell): hypot(dx, dz) < 0.3 (SPACING/2). nextFreeCell scans i = 0…
+//     over benchCell(i) for the first cell no placed transform occupies.
+//   - defaultRouteSeed() = { waypoints: [], gaugeId: "3/8", autoRouted: true }.
+//   - setTransform/setRoute: plain upsert. select: assign.
 //   - setCollisions: STRUCTURAL NO-OP GUARD — only assign when collisionsEqual(current, next)
-//     is false; equality = sorted multiset compare of "edgeId|kind|otherId" keys (:98-107,
-//     :121-123). Returns whether the list was replaced (the web guard's observable effect:
+//     is false; equality = sorted multiset compare of "edgeId|kind|otherId" keys. Returns
+//     whether the list was replaced (the web guard's observable effect:
 //     no store churn ⇒ no effect re-trigger loops).
-//   - syncToGraph(nodes, edges) (:125-171), IN THIS ORDER:
+//   - syncToGraph(nodes, edges), IN THIS ORDER:
 //       1. prune orphan transforms (rebuild keeping ids ∈ nodeIds, original order; drop ⇒
 //          changed);
 //       2. seed NEW nodes in nodes-array order at nextFreeCell(placed) with rotationY 0,
@@ -43,7 +43,7 @@
 //     subscription — never from loadDesign, never from headless paths except the pinned
 //     workshop CLI modes (--auto-route / dumps), which sync explicitly.
 //
-// sanitizeWorkshop (workshopStore.ts:198-241) is json-facing and therefore lives in the
+// sanitizeWorkshop (workshopState.ts) is json-facing and therefore lives natively in the
 // PRIVATE graph_io.hpp (mirroring readGraph); its rules, byte-pinned:
 //   - non-object/null raw → empty section; v1 files (no workshop key) → empty section;
 //   - transforms: skip ids ∉ nodeIds; entry must be an object; position must be a length-3
@@ -57,7 +57,7 @@
 // AppState coupling (implemented by W1 in app_state.cpp; pinned here):
 //   - loadDesign: after readGraph, reify workshop = sanitizeWorkshop(doc["workshop"],
 //     nodeIds, edgeIds) into AppState::workshop {transforms, routes}; selected = nullopt;
-//     collisions cleared. (Web: appStore.ts:1080-1084 + setState :1182-1186.)
+//     collisions cleared. (Web: workshopState.ts sanitization + designAdoption.ts commit plan.)
 //   - serializeDesign: graph_io::patchWorkshop(doc, state) with the TWO-STEP GUARD:
 //       (a) if encode(sanitizeWorkshop(doc["workshop"], docIds)) == encode(state) → leave the
 //           subtree UNTOUCHED. This keeps unvisited designs byte-identical INCLUDING ones
@@ -69,7 +69,7 @@
 //           doc["workshop"] = desired; the != guard preserves original integer/float tokens
 //           when values are semantically equal (graph_io writeNumIfChanged precedent).
 //     desired = ojson {"transforms": {...}, "routes": {...}} — exactly the two keys, in that
-//     order (web serializeDesign appStore.ts:1028), records in state insertion order, route
+//     order (web designFile.ts serializeDesignFile), records in state insertion order, route
 //     objects in web key order {waypoints, gaugeId, autoRouted}, transform objects
 //     {position, rotationY}.
 //   - The empty-design ctor already seeds doc["workshop"] = {transforms:{}, routes:{}}
@@ -142,7 +142,7 @@ class OrderedRecord {
 };
 
 // --------------------------------------------------------------------------------------------
-// Value types (workshopStore.ts:16-42)
+// Persisted value types (web workshopState.ts) plus live-only collision/selection types
 // --------------------------------------------------------------------------------------------
 
 struct PartTransform {
@@ -205,7 +205,7 @@ struct WorkshopSelection {
   }
 };
 
-/// Shape of the `workshop` design-file section (workshopStore.ts:179-182).
+/// Shape of the `workshop` design-file section (web workshopState.ts WorkshopFileSection).
 struct WorkshopFileSection {
   OrderedRecord<PartTransform> transforms;
   OrderedRecord<TubeRoute> routes;
@@ -219,7 +219,7 @@ struct WorkshopFileSection {
 };
 
 // --------------------------------------------------------------------------------------------
-// State + actions (workshopStore.ts:44-171) — W1 implements in src/workshop_state.cpp
+// Live state + actions (web workshopStore.ts) — implemented in src/workshop_state.cpp
 // --------------------------------------------------------------------------------------------
 
 /// Grid spacing between auto-placed parts, m (exported on the web; BENCH_GRID_COLS = 5 and
@@ -236,7 +236,7 @@ struct WorkshopState {
 /// Canonical key for structural equality of collision lists: "edgeId|kind|otherId".
 std::string collisionKey(const TubeCollision& c);
 
-/// Sorted-multiset compare of collisionKey values (workshopStore.ts:102-107).
+/// Sorted-multiset compare of collisionKey values (workshopStore.ts collisionsEqual).
 bool collisionsEqual(const std::vector<TubeCollision>& a, const std::vector<TubeCollision>& b);
 
 void setTransform(WorkshopState& s, const std::string& nodeId, const PartTransform& t);

@@ -13,7 +13,7 @@ Options parseArgs(int argc, char** argv) {
   Options o;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
-      o.headless = true;
+      o.frameLimited = true;
       o.frames = std::atoi(argv[++i]);
       if (o.frames < 0) o.frames = 0;
     } else if (std::strcmp(argv[i], "--dump-field") == 0 && i + 1 < argc) {

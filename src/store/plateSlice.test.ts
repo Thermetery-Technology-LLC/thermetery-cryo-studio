@@ -1,0 +1,482 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const engine = vi.hoisted(() => ({
+  runPlate: vi.fn(),
+}));
+
+vi.mock('../engine/worker/client', () => ({ getEngine: () => engine }));
+
+import type {
+  PlateChannelsResult,
+  PlateSimResult,
+  SystemResult,
+  TriangleMesh,
+} from '../engine/types';
+import { demos } from './demos';
+import type {
+  AppStore,
+  AppStoreGet,
+  AppStoreSet,
+  PlateLabState,
+} from './appStoreTypes';
+import { createEngineCoordinator, type EngineCoordinator } from './engineCoordinator';
+import { defaultPartData, type PartEdge, type PartNode } from './graphTypes';
+import { defaultPlateChannelsUI } from './plateInput';
+import type { PlateResultPresentationProvenance } from './plateMeshState';
+import { createPlateSlice } from './plateSlice';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(reason?: unknown): void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const mesh: TriangleMesh = {
+  positions: new Float32Array([0, 0, 0, 0.01, 0, 0, 0, 0.01, 0]),
+};
+
+const plateResult: PlateSimResult = {
+  ok: true,
+  grid: { nx: 1, ny: 1, nz: 1, dx: 0.001, origin: [0, 0, 0] },
+  solid: new Uint8Array([1]),
+  T: new Float32Array([280]),
+  Tmax: 280,
+  TmaxLocation: [0, 0, 0],
+  TbaseAvg: 280,
+  Rjc: 0.1,
+  totalPower: 10,
+  wettedArea: 0.001,
+  energyBalance: { Qin: 10, Qout: 10, relError: 0 },
+  iterations: 1,
+  residual: 0,
+  warnings: [],
+};
+
+const channelsResult: PlateChannelsResult = {
+  channels: [],
+  nBins: 0,
+  totalDP: 12_000,
+  mixedExitEnthalpy: 0,
+  mixedExitSuperheat: 0,
+  duty: 850,
+  outerIterations: 1,
+  converged: true,
+  channelId: new Int32Array(0),
+  sBin: new Int16Array(0),
+};
+
+const previousProvenance: PlateResultPresentationProvenance = {
+  loadSources: [{ x: 0, y: 0, w: 0.01, d: 0.01, power: 77, label: 'previous solve' }],
+  channelsCorrelation: 'kandlikar',
+  channelCycleContext: { loopId: 'previous-loop', loopQevap: 77, txvSuperheat: 4 },
+};
+
+function solvedCycle(loopId: string, Qevap: number): SystemResult {
+  return {
+    ok: true,
+    loops: [
+      {
+        loopId,
+        refrigerant: 'R290',
+        Pe: 3e5,
+        Pc: 1.2e6,
+        Te: 250,
+        Tc: 310,
+        massFlow: 0.012,
+        Qevap,
+        Qcond: Qevap + 100,
+        Wcomp: 100,
+        COP: Qevap / 100,
+        pressureRatio: 4,
+        dischargeT: 330,
+        suctionSuperheat: 6,
+        subcooling: 3,
+        statePoints: [
+          {
+            id: '4',
+            label: 'Evaporator inlet',
+            P: 3e5,
+            T: 250,
+            h: 240_000,
+            s: 1_000,
+            rho: 12,
+            quality: 0.2,
+          },
+        ],
+        warnings: [],
+      },
+    ],
+    netCapacity: Qevap,
+    systemCOP: Qevap / 100,
+    iterations: 1,
+    residual: 0,
+    warnings: [],
+  };
+}
+
+function coldPlate(id: string): PartNode {
+  return {
+    id,
+    type: 'coldplate',
+    position: { x: 0, y: 0 },
+    data: defaultPartData('coldplate'),
+  };
+}
+
+interface Harness {
+  get: AppStoreGet;
+  set: AppStoreSet;
+  updateNodeData: ReturnType<typeof vi.fn>;
+  transitions: AppStore[];
+}
+
+/** Minimal root-state harness for the dependencies that PlateSlice actually reads. */
+function createHarness(options: {
+  plate?: Partial<PlateLabState>;
+  nodes?: PartNode[];
+  edges?: PartEdge[];
+  cycleResult?: SystemResult | null;
+  coordinator?: EngineCoordinator;
+} = {}): Harness {
+  let state!: AppStore;
+  const transitions: AppStore[] = [];
+  const get = (() => state) as AppStoreGet;
+  const set = ((
+    next: Partial<AppStore> | ((current: AppStore) => Partial<AppStore>),
+    replace?: boolean,
+  ) => {
+    const patch = typeof next === 'function' ? next(state) : next;
+    state = replace ? (patch as AppStore) : { ...state, ...patch };
+    transitions.push(state);
+  }) as AppStoreSet;
+  // Mirror the root graph slice's input invalidation so bridge revision tests
+  // exercise the real two-step setPlate -> updateNodeData behavior.
+  const updateNodeData = vi.fn(() => {
+    const current = get();
+    set({
+      cycleInputRevision: current.cycleInputRevision + 1,
+      plateInputRevision: current.plateInputRevision + 1,
+    });
+  });
+  const slice = createPlateSlice(set, get);
+
+  state = {
+    ...slice,
+    nodes: options.nodes ?? [],
+    edges: options.edges ?? [],
+    cycleResult: options.cycleResult ?? null,
+    cycleStale: false,
+    cycleInputRevision: 0,
+    engineCoordinator: options.coordinator ?? createEngineCoordinator('ready'),
+    updateNodeData,
+  } as unknown as AppStore;
+  state = {
+    ...state,
+    plate: { ...state.plate, mesh, ...options.plate },
+  };
+  return { get, set, updateNodeData, transitions };
+}
+
+beforeEach(() => {
+  engine.runPlate.mockReset();
+});
+
+describe('plateSlice run lifecycle', () => {
+  it('publishes owned progress and result, then releases the worker claim', async () => {
+    const pending = deferred<PlateSimResult>();
+    engine.runPlate.mockReturnValueOnce(pending.promise);
+    const harness = createHarness();
+
+    const run = harness.get().runPlate();
+    expect(harness.get().engineCoordinator.active).toEqual({ kind: 'plate', generation: 1 });
+    expect(harness.get().plate).toMatchObject({
+      running: true,
+      progress: { pct: null, note: 'starting' },
+    });
+
+    const reportProgress = engine.runPlate.mock.calls[0][1] as (
+      pct: number | null,
+      note: string,
+    ) => void;
+    reportProgress(0.25, 'voxelizing');
+    expect(harness.get().plate.progress).toEqual({ pct: 0.25, note: 'voxelizing' });
+
+    harness.transitions.length = 0;
+    pending.resolve(plateResult);
+    await run;
+
+    expect(harness.transitions).toHaveLength(1);
+    expect(harness.get().plate.result).toBe(plateResult);
+    expect(harness.get().plate.resultPresentationProvenance).toEqual({
+      loadSources: harness.get().plate.load.sources,
+      channelsCorrelation: null,
+      channelCycleContext: null,
+    });
+    const solvedSources = harness.get().plate.resultPresentationProvenance?.loadSources;
+    harness.get().setPlate({ load: { sources: [] } });
+    expect(solvedSources).not.toBe(harness.get().plate.load.sources);
+    expect(harness.get().plate.resultPresentationProvenance?.loadSources).toEqual(solvedSources);
+    expect(harness.get().plate.running).toBe(false);
+    expect(harness.get().plate.progress).toBeNull();
+    expect(harness.get().engineCoordinator.active).toBeNull();
+    expect(harness.get().engineCoordinator.nextGeneration).toBe(2);
+  });
+
+  it('turns an owned worker rejection into a plate error result and cleans up', async () => {
+    const pending = deferred<PlateSimResult>();
+    engine.runPlate.mockReturnValueOnce(pending.promise);
+    const harness = createHarness({
+      plate: {
+        channels: {
+          ...defaultPlateChannelsUI(),
+          enabled: true,
+          source: 'manual',
+          refrigerantManual: 'R290',
+          inlet: { shape: 'sphere', center: [0, 0, 0], radius: 0.01 },
+          outlet: { shape: 'sphere', center: [0.03, 0, 0], radius: 0.01 },
+        },
+      },
+    });
+
+    const run = harness.get().runPlate();
+    pending.reject(new Error('plate worker failed'));
+    await run;
+
+    expect(harness.get().plate.result).toMatchObject({
+      ok: false,
+      error: 'plate worker failed',
+      iterations: 0,
+    });
+    expect(harness.get().plate.resultPresentationProvenance).toEqual({
+      loadSources: harness.get().plate.load.sources,
+      channelsCorrelation: 'gungorWinterton',
+      channelCycleContext: null,
+    });
+    expect(harness.get().plate.running).toBe(false);
+    expect(harness.get().plate.progress).toBeNull();
+    expect(harness.get().engineCoordinator.active).toBeNull();
+  });
+
+  it('ignores stale progress, result, and cleanup after ownership moves to a newer generation', async () => {
+    const pending = deferred<PlateSimResult>();
+    engine.runPlate.mockReturnValueOnce(pending.promise);
+    const harness = createHarness();
+    const run = harness.get().runPlate();
+    const reportProgress = engine.runPlate.mock.calls[0][1] as (
+      pct: number | null,
+      note: string,
+    ) => void;
+    const newerResult = { ...plateResult, Tmax: 999 };
+    const newerCoordinator: EngineCoordinator = {
+      availability: 'ready',
+      nextGeneration: 3,
+      active: { kind: 'plate', generation: 2 },
+    };
+    harness.set({
+      engineCoordinator: newerCoordinator,
+      plate: {
+        ...harness.get().plate,
+        running: true,
+        progress: { pct: 0.75, note: 'new owner' },
+        result: newerResult,
+      },
+    });
+    harness.transitions.length = 0;
+
+    reportProgress(0.9, 'stale progress');
+    expect(harness.get().plate.progress).toEqual({ pct: 0.75, note: 'new owner' });
+
+    pending.resolve(plateResult);
+    await run;
+
+    expect(harness.get().plate.result).toBe(newerResult);
+    expect(harness.get().plate.running).toBe(true);
+    expect(harness.get().plate.progress).toEqual({ pct: 0.75, note: 'new owner' });
+    expect(harness.get().engineCoordinator).toBe(newerCoordinator);
+    expect(harness.transitions).toHaveLength(0);
+  });
+
+  it('returns before claiming or dispatching when no mesh input is available', async () => {
+    const harness = createHarness({ plate: { mesh: null } });
+
+    await harness.get().runPlate();
+
+    expect(engine.runPlate).not.toHaveBeenCalled();
+    expect(harness.get().engineCoordinator.active).toBeNull();
+    expect(harness.get().plate.running).toBe(false);
+  });
+
+  it('drops an in-flight result after a real plate-input edit and releases atomically', async () => {
+    const pending = deferred<PlateSimResult>();
+    engine.runPlate.mockReturnValueOnce(pending.promise);
+    const harness = createHarness({
+      plate: { result: plateResult, resultPresentationProvenance: previousProvenance },
+    });
+    const run = harness.get().runPlate();
+    const reportProgress = engine.runPlate.mock.calls[0][1] as (
+      pct: number | null,
+      note: string,
+    ) => void;
+
+    harness.get().setPlate({ hCoolant: 7000 });
+    reportProgress(0.5, 'obsolete input');
+    expect(harness.get().plate.progress).toEqual({ pct: null, note: 'starting' });
+
+    harness.transitions.length = 0;
+    pending.resolve({ ...plateResult, Tmax: 333 });
+    await run;
+
+    expect(harness.get().plate.hCoolant).toBe(7000);
+    expect(harness.get().plate.result).toBe(plateResult);
+    expect(harness.get().plate.resultPresentationProvenance).toBe(previousProvenance);
+    expect(harness.transitions).toHaveLength(1);
+    expect(harness.transitions[0].plate).toMatchObject({ running: false, result: plateResult });
+    expect(harness.transitions[0].engineCoordinator.active).toBeNull();
+    expect(harness.get().plate.progress).toBeNull();
+  });
+
+  it('pairs a real from-cycle channel result with its Kandlikar and owning-loop snapshot', async () => {
+    const demo = demos.find((candidate) => candidate.id === 'r290-chiller-1kw');
+    if (!demo) throw new Error('single-stage demo fixture missing');
+    const cycleResult = solvedCycle('demo1-comp', 875);
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      enabled: true,
+      source: 'fromCycle' as const,
+      correlation: 'kandlikar' as const,
+      inlet: {
+        shape: 'box' as const,
+        min: [0, 0, 0] as [number, number, number],
+        max: [0.01, 0.01, 0.01] as [number, number, number],
+      },
+      outlet: {
+        shape: 'box' as const,
+        min: [0.02, 0, 0] as [number, number, number],
+        max: [0.03, 0.01, 0.01] as [number, number, number],
+      },
+    };
+    engine.runPlate.mockResolvedValueOnce({ ...plateResult, channels: channelsResult });
+    const harness = createHarness({
+      nodes: demo.nodes,
+      edges: demo.edges,
+      cycleResult,
+      plate: { channels },
+    });
+
+    await harness.get().runPlate();
+
+    expect(engine.runPlate.mock.calls[0][0].channels?.correlation).toBe('kandlikar');
+    expect(harness.get().plate.resultPresentationProvenance).toEqual({
+      loadSources: harness.get().plate.load.sources,
+      channelsCorrelation: 'kandlikar',
+      channelCycleContext: {
+        loopId: 'demo1-comp',
+        loopQevap: 875,
+        txvSuperheat: 6,
+      },
+    });
+
+    harness.get().setPlate({
+      channels: { ...channels, correlation: 'gungorWinterton' },
+    });
+    expect(harness.get().plate.resultPresentationProvenance?.channelsCorrelation).toBe(
+      'kandlikar',
+    );
+    expect(harness.get().plate.resultPresentationProvenance?.channelCycleContext).toEqual({
+      loopId: 'demo1-comp',
+      loopQevap: 875,
+      txvSuperheat: 6,
+    });
+  });
+});
+
+describe('plateSlice applyPlateToLoop bridge', () => {
+  it('delegates the solved duty and pressure drop to the sole cold-plate node', () => {
+    const result = { ...plateResult, channels: channelsResult };
+    const harness = createHarness({ nodes: [coldPlate('plate-1')], plate: { result } });
+
+    expect(harness.get().applyPlateToLoop()).toEqual({ ok: true });
+    expect(harness.updateNodeData).toHaveBeenCalledOnce();
+    expect(harness.updateNodeData).toHaveBeenCalledWith('plate-1', {
+      Q: 850,
+      evapDP: 12_000,
+      linkedToPlateLab: false,
+    });
+  });
+
+  it('requires a per-channel result before touching the graph', () => {
+    const harness = createHarness({ nodes: [coldPlate('plate-1')], plate: { result: plateResult } });
+
+    const outcome = harness.get().applyPlateToLoop();
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toMatch(/per-channel plate result/);
+    expect(harness.updateNodeData).not.toHaveBeenCalled();
+  });
+
+  it('rejects an ambiguous graph with multiple cold-plate receivers', () => {
+    const result = { ...plateResult, channels: channelsResult };
+    const harness = createHarness({
+      nodes: [coldPlate('plate-1'), coldPlate('plate-2')],
+      plate: { result },
+    });
+
+    const outcome = harness.get().applyPlateToLoop();
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toMatch(/Multiple cold-plate parts/);
+    expect(harness.updateNodeData).not.toHaveBeenCalled();
+  });
+});
+
+describe('plateSlice load-map bridge', () => {
+  it('replaces sources and mirrors their total into the first linked cold plate', () => {
+    const first = coldPlate('plate-1');
+    const second = coldPlate('plate-2');
+    const harness = createHarness({ nodes: [first, second] });
+    const beforeRevision = harness.get().plateInputRevision;
+    const sources = [
+      { x: 0, y: 0, w: 0.01, d: 0.01, power: 150 },
+      { x: 0.01, y: 0, w: 0.01, d: 0.01, power: 100 },
+    ];
+
+    harness.get().applyLoadSources(sources);
+
+    expect(harness.get().plate.load.sources).toEqual(sources);
+    expect(harness.get().plateInputRevision).toBe(beforeRevision + 2);
+    expect(harness.updateNodeData).toHaveBeenCalledOnce();
+    expect(harness.updateNodeData).toHaveBeenCalledWith('plate-1', { Q: 250 });
+  });
+
+  it('still invalidates plate input but leaves the graph alone without a linked receiver', () => {
+    const unlinked = coldPlate('plate-1');
+    unlinked.data = { ...unlinked.data, linkedToPlateLab: false };
+    const harness = createHarness({ nodes: [unlinked] });
+
+    harness.get().applyLoadSources([{ x: 0, y: 0, w: 0.01, d: 0.01, power: 999 }]);
+
+    expect(harness.get().plate.load.sources[0].power).toBe(999);
+    expect(harness.get().plateInputRevision).toBe(1);
+    expect(harness.updateNodeData).not.toHaveBeenCalled();
+  });
+
+  it('routes an unchanged linked total through updateNodeData to preserve stale semantics', () => {
+    const harness = createHarness({ nodes: [coldPlate('plate-1')] });
+
+    harness.get().applyLoadSources([
+      { x: 0, y: 0, w: 0.02, d: 0.02, power: 400, label: 'die' },
+    ]);
+
+    expect(harness.updateNodeData).toHaveBeenCalledWith('plate-1', { Q: 400 });
+  });
+});

@@ -26,11 +26,11 @@
 //   - waypoint drag: working copy seeded from route at drag start; per-move rebuildRoute
 //     transient; drag end → commitWaypoints (waypoints replaced, autoRouted = false,
 //     writeback scheduled) (TubesLayer:235-254, 433-444).
-//   - connect gesture (TubesLayer:381-413): first click must be an OUTPUT port (input-first
+//   - connect gesture (`tubeInteraction.ts` + thin `TubesLayer` adapter): first click must be an OUTPUT port (input-first
 //     ignored); second click on the SAME node cancels; out→in or in→out completes via
 //     AppState::onConnect {source, sourceHandle, target, targetHandle}; anything else clears.
-//   - Escape: clear both selections (and cancel PendingConnect — native extension of the
-//     same "deselect" intent, recorded).
+//   - Escape: clear both selections and cancel PendingConnect (mirrors WorkshopView plus the
+//     workshopStore-owned transient latch).
 //   - Delete/Backspace, NEVER while a text field is active (ImGui WantTextInput mirror of
 //     isEditingTarget): tube selected → deleteTubeEdge; waypoint selected → remove that
 //     waypoint, freeze autoRouted = false, RESELECT THE TUBE, schedule writeback; else if a

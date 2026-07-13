@@ -9,7 +9,7 @@
 // IFileDialog::SetFileTypes, e.g. "*.cryostudio.json;*.json" or "*.stl". openFileDialog /
 // saveFileDialog are the general entry points (any caller supplies its own filter list);
 // openDesignDialog / saveDesignDialog are thin wrappers over them with the design filters, kept
-// with their exact original signatures so existing callers (main.cpp) compile unchanged. N7 will
+// with their exact original signatures so existing window-shell callers compile unchanged. N7 will
 // pass an STL filter through the general entry points directly — no STL-specific wrapper needed.
 // ============================================================================================
 #pragma once

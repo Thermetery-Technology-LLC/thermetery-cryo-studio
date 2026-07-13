@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compileGraph } from './compile';
+import { compileGraph, compileGraphWithTrace } from './compile';
 import {
   defaultPartData,
   type PartData,
@@ -159,6 +159,33 @@ describe('compileGraph — valid single stage', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(/Unused part/i);
     expect(errors[0]).toMatch(/Evaporator 9/);
+  });
+});
+
+describe('compileGraph trace', () => {
+  it('emits all four edge roles from the authoritative classified walk', () => {
+    const { nodes, edges } = singleStageFixture();
+    const { output, trace } = compileGraphWithTrace(nodes, edges);
+
+    expect(output.spec?.kind).toBe('single');
+    expect(trace.edgeSegments).toEqual({
+      'e-compressor-1:out->condenser-1:in': {
+        loopId: 'compressor-1',
+        segment: 'discharge',
+      },
+      'e-condenser-1:out->txv-1:in': { loopId: 'compressor-1', segment: 'liquid' },
+      'e-txv-1:out->coldplate-1:in': { loopId: 'compressor-1', segment: 'twoPhase' },
+      'e-coldplate-1:out->compressor-1:in': { loopId: 'compressor-1', segment: 'suction' },
+    });
+  });
+
+  it('keeps the public output shape unchanged and emits no partial trace on failure', () => {
+    const { nodes, edges } = singleStageFixture();
+    expect(Object.keys(compileGraph(nodes, edges)).sort()).toEqual(['errors', 'spec']);
+
+    const failed = compileGraphWithTrace(nodes, edges.slice(0, -1));
+    expect(failed.output.spec).toBeNull();
+    expect(failed.trace.edgeSegments).toEqual({});
   });
 });
 

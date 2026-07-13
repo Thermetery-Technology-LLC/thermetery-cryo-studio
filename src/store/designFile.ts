@@ -1,0 +1,437 @@
+/** Pure Cryo Studio design-file parsing, sanitization, and canonical web serialization. */
+import type { LineSegment, LineSpec, PortRegion } from '../engine/types';
+import {
+  CURRENT_DESIGN_VERSION,
+  MIN_DESIGN_VERSION,
+  readDesignVersion,
+  sanitizePersistedPlate,
+  type PersistedPlatePatch,
+} from './designValidation';
+import {
+  defaultPartData,
+  PART_LABELS,
+  type PartData,
+  type PartEdge,
+  type PartKind,
+  type PartNode,
+} from './graphTypes';
+import {
+  defaultPlateChannelsUI,
+  type PlateChannelsUI,
+  type PlateInputState,
+} from './plateInput';
+import {
+  sanitizeMeshImport,
+  type MeshImportSettings,
+} from './plateMeshState';
+import {
+  sanitizeWorkshop,
+  type WorkshopFileSection,
+} from './workshopState';
+import type { OptionalField } from './optionalField';
+
+export type { OptionalField } from './optionalField';
+
+export interface AmbientState {
+  T: number;
+  relHumidity: number;
+}
+
+export interface ParsedPlateSection {
+  values: Partial<PersistedPlatePatch>;
+  channels: OptionalField<PlateChannelsUI>;
+  meshImport: OptionalField<MeshImportSettings>;
+  meshName: string | null;
+}
+
+export interface ParsedDesign {
+  version: number;
+  nodes: PartNode[];
+  edges: PartEdge[];
+  ambientPatch: Partial<AmbientState>;
+  workshop: WorkshopFileSection;
+  plate: ParsedPlateSection;
+}
+
+export type ParseDesignResult =
+  | { ok: true; design: ParsedDesign }
+  | { ok: false; error: string };
+
+const PART_KINDS = Object.keys(PART_LABELS) as PartKind[];
+
+function isPartKind(value: unknown): value is PartKind {
+  return typeof value === 'string' && (PART_KINDS as string[]).includes(value);
+}
+
+function sanitizeNode(raw: unknown, index: number): { node: PartNode } | { error: string } {
+  const candidate = raw as { id?: unknown; position?: unknown; data?: unknown } | null;
+  if (
+    typeof candidate !== 'object' ||
+    candidate === null ||
+    typeof candidate.id !== 'string' ||
+    candidate.id === ''
+  ) {
+    return { error: `Design file node #${index + 1} is malformed (missing string id)` };
+  }
+  const rawData = candidate.data as Record<string, unknown> | null;
+  if (typeof rawData !== 'object' || rawData === null || !isPartKind(rawData.kind)) {
+    const kind = typeof rawData?.kind === 'string' ? `'${rawData.kind}'` : 'missing';
+    return { error: `Design file node '${candidate.id}' has an unknown part kind (${kind})` };
+  }
+
+  const kind = rawData.kind;
+  const clean = { ...defaultPartData(kind) } as Record<string, unknown>;
+  for (const key of Object.keys(clean)) {
+    const defaultValue = clean[key];
+    const rawValue = rawData[key];
+    if (typeof rawValue !== typeof defaultValue) continue;
+    if (typeof defaultValue === 'number') {
+      const number = rawValue as number;
+      if (
+        Number.isFinite(number) ||
+        (key === 'mediumFlowCapacity' && number === Number.POSITIVE_INFINITY)
+      ) {
+        clean[key] = number;
+      }
+    } else if (typeof defaultValue === 'boolean' || typeof defaultValue === 'string') {
+      clean[key] = rawValue;
+    }
+  }
+  if (
+    kind === 'compressor' &&
+    typeof rawData.refrigerantCharge === 'number' &&
+    Number.isFinite(rawData.refrigerantCharge) &&
+    rawData.refrigerantCharge > 0
+  ) {
+    clean.refrigerantCharge = rawData.refrigerantCharge;
+  }
+  if (kind === 'coldplate' && rawData.flooded === true) clean.flooded = true;
+
+  const position = candidate.position as { x?: unknown; y?: unknown } | null;
+  const x =
+    typeof position?.x === 'number' && Number.isFinite(position.x) ? position.x : 0;
+  const y =
+    typeof position?.y === 'number' && Number.isFinite(position.y) ? position.y : 0;
+  return {
+    node: {
+      id: candidate.id,
+      type: kind,
+      position: { x, y },
+      data: clean as PartData,
+    },
+  };
+}
+
+function isEdgeLike(value: unknown): value is PartEdge {
+  const edge = value as { id?: unknown; source?: unknown; target?: unknown } | null;
+  return (
+    typeof edge === 'object' &&
+    edge !== null &&
+    typeof edge.id === 'string' &&
+    typeof edge.source === 'string' &&
+    typeof edge.target === 'string'
+  );
+}
+
+function cleanLineSegments(raw: unknown, line: LineSpec): LineSegment[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const positive = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0;
+  const nonNegative = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  const segments: LineSegment[] = [];
+  for (const rawSegment of raw) {
+    if (typeof rawSegment !== 'object' || rawSegment === null) return null;
+    const segment = rawSegment as Record<string, unknown>;
+    if (
+      !positive(segment.length) ||
+      !positive(segment.innerDiameter) ||
+      !nonNegative(segment.bendCount)
+    ) {
+      return null;
+    }
+    if (segment.totalBendAngle !== undefined && !nonNegative(segment.totalBendAngle)) return null;
+    if (segment.heatGain !== undefined && !nonNegative(segment.heatGain)) return null;
+    const clean: LineSegment = {
+      length: segment.length,
+      innerDiameter: segment.innerDiameter,
+      bendCount: segment.bendCount,
+    };
+    if (segment.totalBendAngle !== undefined) clean.totalBendAngle = segment.totalBendAngle;
+    if (segment.heatGain !== undefined) clean.heatGain = segment.heatGain;
+    segments.push(clean);
+  }
+
+  let length = 0;
+  let bends = 0;
+  let angle = 0;
+  for (const segment of segments) {
+    length += segment.length;
+    bends += segment.bendCount;
+    angle += segment.totalBendAngle ?? 0;
+  }
+  if (Math.abs(length - line.length) > 1e-3 * line.length) return null;
+  if (bends !== line.bendCount) return null;
+  if (
+    line.totalBendAngle !== undefined &&
+    Math.abs(angle - line.totalBendAngle) > Math.max(1e-3 * line.totalBendAngle, 1e-4)
+  ) {
+    return null;
+  }
+  return segments;
+}
+
+function cleanLineSpec(raw: unknown): LineSpec | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const candidate = raw as Record<string, unknown>;
+  const positive = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0;
+  const nonNegative = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  if (
+    !positive(candidate.length) ||
+    !positive(candidate.innerDiameter) ||
+    !nonNegative(candidate.bendCount)
+  ) {
+    return null;
+  }
+  if (candidate.totalBendAngle !== undefined && !nonNegative(candidate.totalBendAngle)) return null;
+  if (candidate.heatGain !== undefined && !nonNegative(candidate.heatGain)) return null;
+  const line: LineSpec = {
+    length: candidate.length,
+    innerDiameter: candidate.innerDiameter,
+    bendCount: candidate.bendCount,
+  };
+  if (candidate.totalBendAngle !== undefined) line.totalBendAngle = candidate.totalBendAngle;
+  if (candidate.heatGain !== undefined) line.heatGain = candidate.heatGain;
+  if (candidate.segments !== undefined) {
+    const segments = cleanLineSegments(candidate.segments, line);
+    if (segments !== null) line.segments = segments;
+  }
+  return line;
+}
+
+/** Accept malformed edge.data as no modeled data instead of rejecting the whole design. */
+function sanitizeEdgeLine(edge: PartEdge): PartEdge {
+  const data = edge.data as unknown;
+  if (data === undefined) return edge;
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    const { data: _discarded, ...rest } = edge as PartEdge & { data?: unknown };
+    return rest as PartEdge;
+  }
+  const record = data as Record<string, unknown>;
+  if (!('line' in record)) return edge;
+  const { line: rawLine, ...rest } = record;
+  const line = cleanLineSpec(rawLine);
+  return { ...edge, data: line !== null ? { ...rest, line } : rest };
+}
+
+function finiteTriple(value: unknown): value is [number, number, number] {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  );
+}
+
+function sanitizePortRegion(value: unknown): PortRegion | null {
+  if (value === null || typeof value !== 'object') return null;
+  const region = value as Record<string, unknown>;
+  if (region.shape === 'box' && finiteTriple(region.min) && finiteTriple(region.max)) {
+    return { shape: 'box', min: region.min, max: region.max };
+  }
+  if (
+    region.shape === 'sphere' &&
+    finiteTriple(region.center) &&
+    typeof region.radius === 'number' &&
+    region.radius > 0
+  ) {
+    return { shape: 'sphere', center: region.center, radius: region.radius };
+  }
+  return null;
+}
+
+function sanitizeChannelsUI(value: unknown): PlateChannelsUI {
+  const defaults = defaultPlateChannelsUI();
+  if (value === null || typeof value !== 'object') return defaults;
+  const channels = value as Record<string, unknown>;
+  const number = (raw: unknown, fallback: number, min: number, max: number): number =>
+    typeof raw === 'number' && Number.isFinite(raw) && raw > min && raw < max
+      ? raw
+      : fallback;
+  return {
+    enabled: channels.enabled === true,
+    source: channels.source === 'manual' ? 'manual' : 'fromCycle',
+    refrigerantManual:
+      typeof channels.refrigerantManual === 'string' &&
+      channels.refrigerantManual.length > 0 &&
+      channels.refrigerantManual.length < 40
+        ? channels.refrigerantManual
+        : null,
+    mdotManual: number(channels.mdotManual, defaults.mdotManual, 0, 100),
+    inletPressureManual: number(
+      channels.inletPressureManual,
+      defaults.inletPressureManual,
+      0,
+      2e8,
+    ),
+    inletQualityManual:
+      typeof channels.inletQualityManual === 'number' &&
+      channels.inletQualityManual >= 0 &&
+      channels.inletQualityManual <= 1
+        ? channels.inletQualityManual
+        : defaults.inletQualityManual,
+    inlet: sanitizePortRegion(channels.inlet),
+    outlet: sanitizePortRegion(channels.outlet),
+    correlation:
+      channels.correlation === 'kandlikar' ? 'kandlikar' : 'gungorWinterton',
+  };
+}
+
+export function parseDesignFile(json: string): ParseDesignResult {
+  try {
+    const data = JSON.parse(json, (key, value: unknown) =>
+      key === 'mediumFlowCapacity' && value === 'Infinity'
+        ? Number.POSITIVE_INFINITY
+        : value,
+    ) as Record<string, unknown>;
+    if (
+      ((data?.app !== 'cryo-studio' && data?.app !== 'cryobench') ||
+        !Array.isArray(data.nodes) ||
+        !Array.isArray(data.edges))
+    ) {
+      return { ok: false, error: 'Not a Cryo Studio design file' };
+    }
+
+    const version = readDesignVersion(data.version);
+    if (version < MIN_DESIGN_VERSION || version > CURRENT_DESIGN_VERSION) {
+      return {
+        ok: false,
+        error: `Unsupported design file version ${version} (this build accepts ${MIN_DESIGN_VERSION}-${CURRENT_DESIGN_VERSION})`,
+      };
+    }
+
+    const nodes: PartNode[] = [];
+    for (let index = 0; index < data.nodes.length; index++) {
+      const result = sanitizeNode(data.nodes[index], index);
+      if ('error' in result) return { ok: false, error: result.error };
+      nodes.push(result.node);
+    }
+    const nodeIds = new Set(nodes.map((node) => node.id));
+    const edges = (data.edges as unknown[])
+      .filter(
+        (edge): edge is PartEdge =>
+          isEdgeLike(edge) && nodeIds.has(edge.source) && nodeIds.has(edge.target),
+      )
+      .map(sanitizeEdgeLine);
+    const edgeIds = new Set(edges.map((edge) => edge.id));
+
+    const plateObject =
+      data.plate !== null && typeof data.plate === 'object' && !Array.isArray(data.plate)
+        ? (data.plate as Record<string, unknown>)
+        : {};
+    const plate: ParsedPlateSection = {
+      values: sanitizePersistedPlate(plateObject),
+      channels:
+        'channels' in plateObject
+          ? { present: true, value: sanitizeChannelsUI(plateObject.channels) }
+          : { present: false },
+      meshImport:
+        'meshImport' in plateObject
+          ? { present: true, value: sanitizeMeshImport(plateObject.meshImport) }
+          : { present: false },
+      meshName: typeof plateObject.meshName === 'string' ? plateObject.meshName : null,
+    };
+
+    const ambientObject =
+      data.ambient !== null && typeof data.ambient === 'object' && !Array.isArray(data.ambient)
+        ? (data.ambient as Record<string, unknown>)
+        : {};
+    const ambientPatch: Partial<AmbientState> = {};
+    if (
+      typeof ambientObject.T === 'number' &&
+      Number.isFinite(ambientObject.T) &&
+      ambientObject.T > 200 &&
+      ambientObject.T < 350
+    ) {
+      ambientPatch.T = ambientObject.T;
+    }
+    if (
+      typeof ambientObject.relHumidity === 'number' &&
+      ambientObject.relHumidity >= 0 &&
+      ambientObject.relHumidity <= 1
+    ) {
+      ambientPatch.relHumidity = ambientObject.relHumidity;
+    }
+
+    return {
+      ok: true,
+      design: {
+        version,
+        nodes,
+        edges,
+        ambientPatch,
+        workshop: sanitizeWorkshop(data.workshop, nodeIds, edgeIds),
+        plate,
+      },
+    };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export interface DesignSavePlate {
+  material: PlateInputState['material'];
+  hCoolant: number;
+  TcoolantMode: PlateInputState['TcoolantMode'];
+  TcoolantManual: number;
+  wettedMode: PlateInputState['wettedMode'];
+  floodLevel: number;
+  floodVaporH: number;
+  voxelSize: number;
+  load: PlateInputState['load'];
+  meshName: string | null;
+  meshImport: MeshImportSettings;
+  channels: PlateChannelsUI;
+}
+
+export interface DesignSaveSnapshot {
+  nodes: readonly PartNode[];
+  edges: readonly PartEdge[];
+  ambient: AmbientState;
+  workshop: WorkshopFileSection;
+  plate: DesignSavePlate;
+}
+
+export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
+  return JSON.stringify(
+    {
+      version: CURRENT_DESIGN_VERSION,
+      app: 'cryo-studio',
+      nodes: snapshot.nodes,
+      edges: snapshot.edges,
+      ambient: snapshot.ambient,
+      workshop: snapshot.workshop,
+      plate: {
+        material: snapshot.plate.material,
+        hCoolant: snapshot.plate.hCoolant,
+        TcoolantMode: snapshot.plate.TcoolantMode,
+        TcoolantManual: snapshot.plate.TcoolantManual,
+        wettedMode: snapshot.plate.wettedMode,
+        floodLevel: snapshot.plate.floodLevel,
+        floodVaporH:
+          snapshot.plate.floodVaporH > 0 ? snapshot.plate.floodVaporH : undefined,
+        voxelSize: snapshot.plate.voxelSize,
+        load: snapshot.plate.load,
+        meshName: snapshot.plate.meshName,
+        meshImport: snapshot.plate.meshImport,
+        channels: snapshot.plate.channels,
+      },
+    },
+    (key, value: unknown) =>
+      key === 'mediumFlowCapacity' && value === Number.POSITIVE_INFINITY
+        ? 'Infinity'
+        : value,
+    2,
+  );
+}

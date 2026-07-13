@@ -31,11 +31,11 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 
 #include "cryo/app/compile.hpp"       // partName
+#include "cryo/app/condenser_thermal.hpp"
 #include "cryo/app/graph_types.hpp"   // PartData variants, kindOf, partLabel, CondenserMedium
 #include "cryo/app/units.hpp"         // jsRoundTo, jsNumberString, unit converters, fmtT/fmtQ
 #include "cryo/types.hpp"             // SystemResult (dew-point echo)
@@ -49,6 +49,7 @@ using cryo::app::CascadeHxData;
 using cryo::app::ColdPlateData;
 using cryo::app::CompressorData;
 using cryo::app::CondenserData;
+using cryo::app::CondenserCoolingMode;
 using cryo::app::CondenserMedium;
 using cryo::app::EvaporatorData;
 using cryo::app::PartKind;
@@ -61,6 +62,8 @@ using cryo::app::toC;
 using cryo::app::toCm3;
 using cryo::app::toMm;
 using cryo::app::toRpm;
+
+using DeferredActions = std::vector<InspectorDeferredAction>;
 
 // index.css :root theme values (hex-verbatim — same source of truth as ui/results_view.cpp).
 constexpr ImVec4 kText{0xd8 / 255.0f, 0xe4 / 255.0f, 0xef / 255.0f, 1.0f};    // --text
@@ -80,23 +83,12 @@ inline float kGapScaled() { return 5.0f * uiScale(); }
 
 double identityD(double x) { return x; }
 
-// NumberField draft buffers, keyed by the field's FULLY-SCOPED ImGui id — drawInspector pushes
+// NumberField draft buffers are keyed by the field's FULLY-SCOPED ImGui id — drawInspector pushes
 // the selected node's id (or "env") before any rows, so a "UA" field on condenser-1 and the
 // same-labelled field on cascadehx-3 are distinct ids, and ImGui's own active-item edit state
 // cannot bleed across a selection switch. The web's drafts are per-component React state that
-// dies on unmount (reselect); resetFieldDrafts() reproduces that death on selection change —
-// without BOTH the scoping and the reset, an in-progress draft would leak into (or mis-commit
-// onto) the next-selected node (N6 review MAJOR finding).
-struct FieldBuf {
-  char buf[64]{};
-  bool editing = false;
-  std::string snapshot;
-};
-std::unordered_map<ImGuiID, FieldBuf>& fieldDrafts() {
-  static std::unordered_map<ImGuiID, FieldBuf> m;
-  return m;
-}
-
+// dies on unmount. InspectorUiState gives each mounted view its own cache; selection changes and
+// explicit view unmounts clear it without committing an in-progress edit.
 // --------------------------------------------------------------------------------------------
 // NumberField (NumRow)
 // --------------------------------------------------------------------------------------------
@@ -122,7 +114,8 @@ void mutedLabel(const char* s) {
   ImGui::PopStyleColor();
 }
 
-void numRow(const NumField& f, const std::function<void(double)>& commit) {
+void numRow(InspectorUiState& ui, const NumField& f,
+            const std::function<void(double)>& commit) {
   ImGui::PushID(f.label);
 
   const float rowW = ImGui::GetContentRegionAvail().x;
@@ -150,12 +143,14 @@ void numRow(const NumField& f, const std::function<void(double)>& commit) {
   ImGui::SetCursorPosX(x0 + rowW - kColWScaled());
 
   const ImGuiID id = ImGui::GetID("##v");
-  FieldBuf& fb = fieldDrafts()[id];
-  if (!fb.editing) std::snprintf(fb.buf, sizeof(fb.buf), "%s", storeText.c_str());
+  InspectorFieldDraft& fb = inspectorFieldDraft(ui, static_cast<std::uint32_t>(id));
+  if (!fb.editing) {
+    std::snprintf(fb.buf.data(), fb.buf.size(), "%s", storeText.c_str());
+  }
 
   ImGui::SetNextItemWidth(inputW);
   if (f.disabled) ImGui::BeginDisabled();
-  ImGui::InputText("##v", fb.buf, sizeof(fb.buf), ImGuiInputTextFlags_CharsScientific);
+  ImGui::InputText("##v", fb.buf.data(), fb.buf.size(), ImGuiInputTextFlags_CharsScientific);
   const bool activated = ImGui::IsItemActivated();
   const bool deactivated = ImGui::IsItemDeactivated();
   if (f.disabled) ImGui::EndDisabled();
@@ -168,7 +163,7 @@ void numRow(const NumField& f, const std::function<void(double)>& commit) {
   }
   if (deactivated) {
     fb.editing = false;
-    const std::string cur = fb.buf;
+    const std::string cur = fb.buf.data();
     if (cur != fb.snapshot) {  // untouched focus+blur must not re-commit
       const char* s = cur.c_str();
       char* endp = nullptr;
@@ -237,24 +232,12 @@ void noteAccent(const std::string& s) {
 }
 
 // --------------------------------------------------------------------------------------------
-// Condenser medium helpers (Inspector.tsx MEDIUM_RHO_CP / capacityFromFlow)
-// --------------------------------------------------------------------------------------------
-
-double mediumRhoCp(CondenserMedium m) {
-  // Air at ~25 °C: 1.184 kg/m³ × 1006 J/(kg·K); water: 997 × 4180.
-  return m == CondenserMedium::Water ? 4.167e6 : 1191.0;
-}
-
-double capacityFromFlow(CondenserMedium m, double flowM3h) {
-  return (mediumRhoCp(m) * flowM3h) / 3600.0;
-}
-
-// --------------------------------------------------------------------------------------------
 // Per-kind editors
 // --------------------------------------------------------------------------------------------
 
-void compressorEditor(cryo::app::AppState& app, const CompressorData& d,
-                      const std::function<void(const cryo::app::PartData&)>& patch) {
+void compressorEditor(cryo::app::AppState& app, InspectorUiState& ui, const CompressorData& d,
+                      const std::function<void(const cryo::app::PartData&)>& patch,
+                      DeferredActions& deferred) {
   // Refrigerant select — options = app.fluids, else a single synthetic {name/label = current}.
   const std::vector<cryo::FluidInfo>& fluids = app.fluids;
   bool presentInFluids = false;
@@ -281,38 +264,37 @@ void compressorEditor(cryo::app::AppState& app, const CompressorData& d,
       const bool sel = fi.name == d.refrigerant;
       if (ImGui::Selectable((fi.label + "##" + fi.name).c_str(), sel)) {
         if (fi.name != d.refrigerant) {
-          CompressorData c = d;
-          c.refrigerant = fi.name;
-          patch(c);
+          deferred.emplace_back(SetCompressorRefrigerant{fi.name});
         }
       }
       if (sel) ImGui::SetItemDefaultFocus();
     }
   });
 
-  numRow({.label = "Displacement", .unit = "cm³/rev", .value = d.displacement,
+  numRow(ui, {.label = "Displacement", .unit = "cm³/rev", .value = d.displacement,
           .toDisplay = toCm3, .fromDisplay = fromCm3, .digits = 2, .min = 0.01},
          [d, &patch](double v) { CompressorData c = d; c.displacement = v; patch(c); });
-  numRow({.label = "Speed", .unit = "rpm", .value = d.speed, .toDisplay = toRpm,
+  numRow(ui, {.label = "Speed", .unit = "rpm", .value = d.speed, .toDisplay = toRpm,
           .fromDisplay = fromRpm, .digits = 0, .min = 1.0},
          [d, &patch](double v) { CompressorData c = d; c.speed = v; patch(c); });
-  numRow({.label = "η volumetric", .unit = "", .value = d.etaVolumetric, .digits = 2,
+  numRow(ui, {.label = "η volumetric", .unit = "", .value = d.etaVolumetric, .digits = 2,
           .min = 0.05, .max = 1.0},
          [d, &patch](double v) { CompressorData c = d; c.etaVolumetric = v; patch(c); });
-  numRow({.label = "η-vol slope", .unit = "/PR", .value = d.etaVolSlope, .digits = 3,
+  numRow(ui, {.label = "η-vol slope", .unit = "/PR", .value = d.etaVolSlope, .digits = 3,
           .min = 0.0, .max = 0.2,
           .tooltip = "Volumetric efficiency lost per unit of pressure ratio above 1"},
          [d, &patch](double v) { CompressorData c = d; c.etaVolSlope = v; patch(c); });
-  numRow({.label = "η isentropic", .unit = "", .value = d.etaIsentropic, .digits = 2,
+  numRow(ui, {.label = "η isentropic", .unit = "", .value = d.etaIsentropic, .digits = 2,
           .min = 0.05, .max = 1.0},
          [d, &patch](double v) { CompressorData c = d; c.etaIsentropic = v; patch(c); });
-  numRow({.label = "Heat loss", .unit = "frac", .value = d.heatLossFraction, .digits = 2,
+  numRow(ui, {.label = "Heat loss", .unit = "frac", .value = d.heatLossFraction, .digits = 2,
           .min = 0.0, .max = 0.5,
           .tooltip = "Fraction of shaft work rejected to ambient instead of entering the gas"},
          [d, &patch](double v) { CompressorData c = d; c.heatLossFraction = v; patch(c); });
   // E4/P3 M2: commanded charge (grams). Mirrors Inspector.tsx's `refrigerantCharge ?? 0` /
   // `v > 0 ? v : undefined` — commit 0 clears the optional (canonical-absent).
-  numRow({.label = "Refrigerant charge", .unit = "g", .value = d.refrigerantCharge.value_or(0.0),
+  numRow(ui, {.label = "Refrigerant charge", .unit = "g",
+              .value = d.refrigerantCharge.value_or(0.0),
           .digits = 0, .min = 0.0,
           .tooltip = "0 = no commanded charge (flooded level stays manual)"},
          [d, &patch](double v) {
@@ -322,31 +304,27 @@ void compressorEditor(cryo::app::AppState& app, const CompressorData& d,
          });
 }
 
-void condenserEditor(const CondenserData& d,
-                     const std::function<void(const cryo::app::PartData&)>& patch) {
-  const bool fixedT = !std::isfinite(d.mediumFlowCapacity);
+void condenserEditor(InspectorUiState& ui, const CondenserData& d,
+                     const std::function<void(const cryo::app::PartData&)>& patch,
+                     DeferredActions& deferred) {
+  const CondenserCoolingMode mode = cryo::app::condenserCoolingMode(d);
+  const bool fixedT = mode == CondenserCoolingMode::FixedTemperature;
   const CondenserMedium medium = d.medium;
-  const bool fanDriven = d.airflow > 0.0 && !fixedT;
+  const bool fanDriven = mode == CondenserCoolingMode::FlowDriven;
 
-  numRow({.label = "UA", .unit = "W/K", .value = d.UA, .digits = 1, .min = 0.1},
+  numRow(ui, {.label = "UA", .unit = "W/K", .value = d.UA, .digits = 1, .min = 0.1},
          [d, &patch](double v) { CondenserData c = d; c.UA = v; patch(c); });
-  numRow({.label = "Medium inlet", .unit = "°C", .value = d.mediumInletT, .toDisplay = toC,
+  numRow(ui, {.label = "Medium inlet", .unit = "°C", .value = d.mediumInletT,
+              .toDisplay = toC,
           .fromDisplay = fromC, .digits = 1},
          [d, &patch](double v) { CondenserData c = d; c.mediumInletT = v; patch(c); });
-  checkboxRow("Fixed-T reservoir", fixedT, [d, &patch](bool checked) {
-    CondenserData c = d;
-    if (checked) {
-      c.mediumFlowCapacity = std::numeric_limits<double>::infinity();
-      c.airflow = 0.0;
-    } else {
-      c.mediumFlowCapacity = 500.0;
-    }
-    patch(c);
+  checkboxRow("Fixed-T reservoir", fixedT, [&deferred](bool checked) {
+    deferred.emplace_back(SetCondenserFixedTemperature{checked});
   });
 
   if (!fixedT) {
     const char* preview = medium == CondenserMedium::Water ? "Water" : "Air";
-    comboRow("Medium", preview, [d, medium, &patch] {
+    comboRow("Medium", preview, [medium, &deferred] {
       struct Opt {
         CondenserMedium m;
         const char* name;
@@ -356,36 +334,25 @@ void condenserEditor(const CondenserData& d,
         const bool sel = medium == o.m;
         if (ImGui::Selectable(o.name, sel)) {
           if (o.m != medium) {
-            CondenserData c = d;
-            c.medium = o.m;
-            // Keep the derived capacity in sync while the fan is driving it.
-            if (d.airflow > 0.0) c.mediumFlowCapacity = capacityFromFlow(o.m, d.airflow);
-            patch(c);
+            deferred.emplace_back(SetCondenserMedium{o.m});
           }
         }
         if (sel) ImGui::SetItemDefaultFocus();
       }
     });
-    numRow({.label = "Fan / pump flow", .unit = "m³/h", .value = d.airflow, .digits = 0,
+    numRow(ui, {.label = "Fan / pump flow", .unit = "m³/h", .value = d.airflow, .digits = 0,
             .min = 0.0,
             .tooltip = "Volumetric flow of the cooling medium — sets ṁ·cp below "
                        "(0 = enter ṁ·cp directly)"},
-           [d, medium, &patch](double v) {
-             CondenserData c = d;
-             c.airflow = v;
-             c.mediumFlowCapacity = capacityFromFlow(medium, v);
-             patch(c);
+           [d, &patch](double v) {
+             patch(cryo::app::withVolumetricFlow(d, v));
            });
-    numRow({.label = "Medium ṁ·cp", .unit = "W/K", .value = d.mediumFlowCapacity, .digits = 0,
+    numRow(ui, {.label = "Medium ṁ·cp", .unit = "W/K", .value = d.mediumFlowCapacity,
+                .digits = 0,
             .min = 1.0,
             .tooltip = fanDriven ? "Derived from the fan/pump flow above; editing decouples it"
                                  : nullptr},
-           [d, &patch](double v) {
-             CondenserData c = d;
-             c.mediumFlowCapacity = v;
-             c.airflow = 0.0;  // hand-entered capacity takes over
-             patch(c);
-           });
+           [d, &patch](double v) { patch(cryo::app::withManualCapacity(d, v)); });
     if (fanDriven) {
       // Web renders d.airflow.toFixed(0); contract mandates jsNumberString(jsRoundTo(airflow,0)).
       const std::string note = std::string("ṁ·cp = ") + cryo::app::toString(medium) + " × " +
@@ -395,38 +362,35 @@ void condenserEditor(const CondenserData& d,
     }
   }
 
-  numRow({.label = "Subcooling", .unit = "K", .value = d.subcooling, .digits = 1, .min = 0.0},
+  numRow(ui, {.label = "Subcooling", .unit = "K", .value = d.subcooling, .digits = 1,
+              .min = 0.0},
          [d, &patch](double v) { CondenserData c = d; c.subcooling = v; patch(c); });
 }
 
-void evaporatorEditor(const EvaporatorData& d,
-                      const std::function<void(const cryo::app::PartData&)>& patch) {
-  numRow({.label = "UA", .unit = "W/K", .value = d.UA, .digits = 1, .min = 0.1},
+void evaporatorEditor(InspectorUiState& ui, const EvaporatorData& d,
+                       const std::function<void(const cryo::app::PartData&)>& patch) {
+  numRow(ui, {.label = "UA", .unit = "W/K", .value = d.UA, .digits = 1, .min = 0.1},
          [d, &patch](double v) { EvaporatorData c = d; c.UA = v; patch(c); });
-  numRow({.label = "Medium inlet", .unit = "°C", .value = d.mediumInletT, .toDisplay = toC,
+  numRow(ui, {.label = "Medium inlet", .unit = "°C", .value = d.mediumInletT,
+              .toDisplay = toC,
           .fromDisplay = fromC, .digits = 1},
          [d, &patch](double v) { EvaporatorData c = d; c.mediumInletT = v; patch(c); });
-  numRow({.label = "Medium ṁ·cp", .unit = "W/K", .value = d.mediumFlowCapacity, .digits = 0,
+  numRow(ui, {.label = "Medium ṁ·cp", .unit = "W/K", .value = d.mediumFlowCapacity,
+              .digits = 0,
           .min = 1.0},
          [d, &patch](double v) { EvaporatorData c = d; c.mediumFlowCapacity = v; patch(c); });
 }
 
-void coldPlateEditor(cryo::app::AppState& app, const ColdPlateData& d,
-                     const std::function<void(const cryo::app::PartData&)>& patch) {
+void coldPlateEditor(InspectorUiState& ui, const ColdPlateData& d,
+                     const std::function<void(const cryo::app::PartData&)>& patch,
+                     DeferredActions& deferred) {
   checkboxRow(
       "Link to Plate Lab", d.linkedToPlateLab,
-      [d, &app, &patch](bool checked) {
-        ColdPlateData c = d;
-        if (checked) {
-          c.linkedToPlateLab = true;
-          c.Q = app.totalLoad();
-        } else {
-          c.linkedToPlateLab = false;
-        }
-        patch(c);
+      [&deferred](bool checked) {
+        deferred.emplace_back(SetColdPlateLinked{checked});
       },
       "Mirror the Plate Lab load-map total into this part's Q");
-  numRow({.label = "Imposed load", .unit = "W", .value = d.Q, .digits = 0, .min = 1.0,
+  numRow(ui, {.label = "Imposed load", .unit = "W", .value = d.Q, .digits = 0, .min = 1.0,
           .disabled = d.linkedToPlateLab,
           .tooltip = d.linkedToPlateLab ? "Driven by the Plate Lab load map" : nullptr},
          [d, &patch](double v) { ColdPlateData c = d; c.Q = v; patch(c); });
@@ -437,54 +401,68 @@ void coldPlateEditor(cryo::app::AppState& app, const ColdPlateData& d,
   // graph_io emits the doc key iff true and ERASES it at false (canonical-absent).
   checkboxRow(
       "Flooded evaporator", d.flooded,
-      [d, &patch](bool checked) {
-        ColdPlateData c = d;
-        c.flooded = checked;
-        patch(c);
+      [&deferred](bool checked) {
+        deferred.emplace_back(SetColdPlateFlooded{checked});
       },
       "Saturated suction (x = 1) via pool + accumulator — TXV superheat bypassed");
 }
 
-void drawEditor(cryo::app::AppState& app, cryo::app::PartNode& node) {
+void drawEditor(cryo::app::AppState& app, InspectorUiState& ui, cryo::app::PartNode& node) {
   const std::string nodeId = node.id;
   const std::function<void(const cryo::app::PartData&)> patch =
       [&app, nodeId](const cryo::app::PartData& pd) { app.updateNodeData(nodeId, pd); };
-  const cryo::app::PartData& data = node.data;
+  // Keep one render snapshot. Numeric blur commits may update the node while later rows are
+  // still being submitted; structural actions below deliberately apply to the latest payload
+  // only after this snapshot's complete editor has rendered.
+  const cryo::app::PartData data = node.data;
+  DeferredActions deferred;
 
   switch (cryo::app::kindOf(data)) {
     case PartKind::Compressor:
-      compressorEditor(app, std::get<CompressorData>(data), patch);
+      compressorEditor(app, ui, std::get<CompressorData>(data), patch, deferred);
       break;
     case PartKind::Condenser:
-      condenserEditor(std::get<CondenserData>(data), patch);
+      condenserEditor(ui, std::get<CondenserData>(data), patch, deferred);
       break;
     case PartKind::Evaporator:
-      evaporatorEditor(std::get<EvaporatorData>(data), patch);
+      evaporatorEditor(ui, std::get<EvaporatorData>(data), patch);
       break;
     case PartKind::Coldplate:
-      coldPlateEditor(app, std::get<ColdPlateData>(data), patch);
+      coldPlateEditor(ui, std::get<ColdPlateData>(data), patch, deferred);
       break;
     case PartKind::Txv: {
       const TxvData& d = std::get<TxvData>(data);
-      numRow({.label = "Superheat", .unit = "K", .value = d.superheat, .digits = 1, .min = 0.0},
+      numRow(ui, {.label = "Superheat", .unit = "K", .value = d.superheat, .digits = 1,
+                  .min = 0.0},
              [d, &patch](double v) { TxvData c = d; c.superheat = v; patch(c); });
       break;
     }
     case PartKind::Captube: {
       const CapTubeData& d = std::get<CapTubeData>(data);
-      numRow({.label = "Inner ⌀", .unit = "mm", .value = d.diameter, .toDisplay = toMm,
+      numRow(ui, {.label = "Inner ⌀", .unit = "mm", .value = d.diameter, .toDisplay = toMm,
               .fromDisplay = fromMm, .digits = 2, .min = 0.1},
              [d, &patch](double v) { CapTubeData c = d; c.diameter = v; patch(c); });
-      numRow({.label = "Length", .unit = "m", .value = d.length, .digits = 2, .min = 0.05},
+      numRow(ui, {.label = "Length", .unit = "m", .value = d.length, .digits = 2, .min = 0.05},
              [d, &patch](double v) { CapTubeData c = d; c.length = v; patch(c); });
       break;
     }
     case PartKind::Cascadehx: {
       const CascadeHxData& d = std::get<CascadeHxData>(data);
-      numRow({.label = "UA", .unit = "W/K", .value = d.UA, .digits = 1, .min = 0.1},
+      numRow(ui, {.label = "UA", .unit = "W/K", .value = d.UA, .digits = 1, .min = 0.1},
              [d, &patch](double v) { CascadeHxData c = d; c.UA = v; patch(c); });
       break;
     }
+  }
+
+  for (const InspectorDeferredAction& action : deferred) {
+    const auto current = std::find_if(app.nodes.begin(), app.nodes.end(),
+                                      [&nodeId](const cryo::app::PartNode& candidate) {
+                                        return candidate.id == nodeId;
+                                      });
+    if (current == app.nodes.end()) break;
+    const std::optional<cryo::app::PartData> next =
+        applyInspectorDeferredAction(current->data, action, app.totalLoad());
+    if (next.has_value()) app.updateNodeData(nodeId, *next);
   }
 }
 
@@ -492,16 +470,17 @@ void drawEditor(cryo::app::AppState& app, cryo::app::PartNode& node) {
 // Environment card (shown when nothing is selected)
 // --------------------------------------------------------------------------------------------
 
-void environmentCard(cryo::app::AppState& app) {
+void environmentCard(cryo::app::AppState& app, InspectorUiState& ui) {
   ImGui::PushStyleColor(ImGuiCol_Text, kMuted);  // .insp-sub 11px --muted
   ImGui::TextUnformatted("Environment");
   ImGui::PopStyleColor();
 
-  numRow({.label = "Ambient T", .unit = "°C", .value = app.ambient.T, .toDisplay = toC,
+  numRow(ui, {.label = "Ambient T", .unit = "°C", .value = app.ambient.T,
+              .toDisplay = toC,
           .fromDisplay = fromC, .digits = 1, .min = -40.0, .max = 60.0,
           .tooltip = "Bench-room air temperature — drives the dew-point / condensation advisory"},
          [&app](double v) { app.setAmbient(v, std::nullopt); });
-  numRow({.label = "Rel. humidity", .unit = "%", .value = app.ambient.relHumidity,
+  numRow(ui, {.label = "Rel. humidity", .unit = "%", .value = app.ambient.relHumidity,
           .toDisplay = +[](double frac) { return frac * 100.0; },
           .fromDisplay = +[](double pct) { return pct / 100.0; }, .digits = 0, .min = 0.0,
           .max = 100.0},
@@ -523,7 +502,7 @@ void environmentCard(cryo::app::AppState& app) {
 
 }  // namespace
 
-void drawInspector(cryo::app::AppState& app) {
+void drawInspector(cryo::app::AppState& app, InspectorUiState& ui) {
   cryo::app::PartNode* node = nullptr;
   if (app.selectedNodeId.has_value()) {
     for (cryo::app::PartNode& n : app.nodes) {
@@ -539,20 +518,16 @@ void drawInspector(cryo::app::AppState& app) {
   // scopes every field's ImGui id, so the OLD selection's active InputText simply vanishes
   // (never resubmitted -> ImGui deactivates it at frame end with no IsItemDeactivated commit —
   // matching the web, where unmount drops an in-progress draft without committing).
-  static std::optional<std::string> lastDraftScope;
   const std::optional<std::string> draftScope =
       node != nullptr ? app.selectedNodeId : std::nullopt;
-  if (draftScope != lastDraftScope) {
-    fieldDrafts().clear();
-    lastDraftScope = draftScope;
-  }
+  setInspectorDraftScope(ui, draftScope);
 
   if (node == nullptr) {
     ImGui::PushID("env");
     ImGui::PushStyleColor(ImGuiCol_Text, kText);  // .insp-title 13px --text
     ImGui::TextUnformatted("Inspector");
     ImGui::PopStyleColor();
-    environmentCard(app);
+    environmentCard(app, ui);
     // .insp-empty 12.5px --muted (byte-verbatim two-paragraph hint with the blank line).
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
     ImGui::TextWrapped(
@@ -584,7 +559,7 @@ void drawInspector(cryo::app::AppState& app) {
   ImGui::TextUnformatted(cryo::app::partLabel(kind));
   ImGui::PopStyleColor();
 
-  drawEditor(app, *node);
+  drawEditor(app, ui, *node);
 
   // .insp-delete: full-width danger button (margin-top 14px), border danger-40% mix, hover
   // bg danger-10% mix + danger border.

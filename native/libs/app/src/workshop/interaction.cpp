@@ -24,10 +24,8 @@
 //   - Orbit-mode camera motion is the view's applyOrbit call (U1b translates ImGui deltas);
 //     the machine only tracks the gesture. Wheel dollies through applyOrbit with factor
 //     0.95^wheel (three OrbitControls zoom scale, feel-only pin).
-//   - TUBE DELETE is the INLINE MIRROR of tubes::deleteTubeEdge (deleteTube.ts:19-27):
-//     deleteTube.cpp is lane R2's concurrent deliverable, so linking it would cross lanes;
-//     the same pinned statements are inlined here (edge exists → writeback cancel FIRST →
-//     deleteEdge → clear a selection pointing at the edge).
+//   - TUBE DELETE delegates to tubes::deleteTubeEdge, the shared owner of exists-check →
+//     writeback cancel → graph deletion → selection cleanup ordering.
 // ============================================================================================
 // <cstdint> must precede the [F] contract headers: curves.hpp names uint8_t without
 // including it (R1 stuckReports precedent — every consumer TU needs this pre-include).
@@ -42,6 +40,7 @@
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/tubes/deleteTube.hpp"
 #include "cryo/app/tubes/gauges.hpp"
 #include "cryo/app/tubes/portPose.hpp"
 #include "cryo/app/tubes/resolveRoute.hpp"
@@ -244,19 +243,6 @@ void portClick(InteractionState& s, const InteractionContext& ctx, const std::st
   s.pending = std::nullopt;
 }
 
-// ---- tube delete (INLINE MIRROR of tubes::deleteTubeEdge — deleteTube.ts:19-27) --------------
-
-void deleteTubeInline(const InteractionContext& ctx, const std::string& edgeId) {
-  // deleteTube.cpp is lane R2's concurrent deliverable — do NOT link it; these are the same
-  // statements it pins, inlined (recorded).
-  if (findEdge(*ctx.app, edgeId) == nullptr) return;             // 1. edge must exist
-  if (ctx.writeback != nullptr) ctx.writeback->cancel(edgeId);   // 2. cancel FIRST
-  ctx.app->deleteEdge(edgeId);                                   // 3. remove the edge
-  if (ctx.workshop->selected.has_value() && ctx.workshop->selected->id == edgeId) {
-    select(*ctx.workshop, std::nullopt);                         // 4. clear a matching selection
-  }
-}
-
 // ---- helpers ---------------------------------------------------------------------------------
 
 std::optional<PickResult> pickAt(const InteractionContext& ctx, double ndcX, double ndcY) {
@@ -451,8 +437,7 @@ void handleKey(InteractionState& s, const InteractionContext& ctx, const KeyEven
   if (ev.textFieldActive) return;
 
   if (ev.key == KeyEvent::Key::Escape) {
-    // WorkshopView:119-121 + the pending-latch cancel (native extension of the same
-    // "deselect" intent — recorded in the contract header).
+    // WorkshopView clears selection and the workshopStore-owned pending latch together.
     clearSelections(ctx);
     s.pending = std::nullopt;
     return;
@@ -463,7 +448,7 @@ void handleKey(InteractionState& s, const InteractionContext& ctx, const KeyEven
   const std::optional<WorkshopSelection> sel = ctx.workshop->selected;
   if (sel.has_value() && sel->kind == WorkshopSelection::Kind::Tube) {
     // TubesLayer:468-471 — deleting a tube = deleting its edge.
-    deleteTubeInline(ctx, sel->id);
+    tubes::deleteTubeEdge(*ctx.app, *ctx.workshop, sel->id, ctx.writeback);
     return;
   }
   if (sel.has_value() && sel->kind == WorkshopSelection::Kind::Waypoint &&

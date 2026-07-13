@@ -12,8 +12,8 @@
 // vkCreateDevice + volkLoadDevice + vkGetDeviceQueue) — extended with the GLFW surface
 // extensions, a PRESENT-capable graphics+compute queue family, and VK_KHR_swapchain.
 //
-// Failure policy: create() returns nullptr + a reason string; it NEVER throws. main() prints
-// the reason and exits non-zero. No validation layers are available on the target box, so we
+// Failure policy: create() returns nullptr + a reason string; it NEVER throws. runWindowedApp()
+// prints the reason and exits non-zero. No validation layers are available on the target box, so we
 // stay strictly inside the probe/context-proven API surface.
 // ============================================================================================
 #pragma once

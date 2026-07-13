@@ -10,6 +10,7 @@ import {
   findLoadedCells,
   VOID_INTERNAL,
   VOID_OUTSIDE,
+  voxelGridEstimate,
   voxelize,
 } from './voxelize';
 
@@ -28,6 +29,15 @@ function concatMeshes(a: TriangleMesh, b: TriangleMesh): TriangleMesh {
 }
 
 describe('voxelize', () => {
+  it('shares the float32-relative grid epsilon with presentation callers', () => {
+    expect(voxelGridEstimate([0.06000000238418579, 0.04, 0.01], 0.001)).toEqual({
+      nx: 60,
+      ny: 40,
+      nz: 10,
+      total: 24_000,
+    });
+  });
+
   it('fills a 10×10×10 mm box at 1 mm with exactly 1000 solid voxels', () => {
     const out = voxelizeOk(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3);
     expect(out.grid.nx).toBe(10);

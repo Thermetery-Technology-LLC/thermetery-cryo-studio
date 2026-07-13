@@ -1,0 +1,293 @@
+import { describe, expect, it } from 'vitest';
+
+import type { PlateSimResult, TriangleMesh } from '../engine/types';
+import { planDesignAdoption } from './designAdoption';
+import type { ParsedDesign } from './designFile';
+import { defaultPartData, type PartNode } from './graphTypes';
+import { defaultPlateChannelsUI, type PlateInputState } from './plateInput';
+import {
+  defaultMeshImportSettings,
+  meshBoundsOf,
+  type PlateMeshSessionState,
+} from './plateMeshState';
+
+interface TestPlate extends PlateInputState, PlateMeshSessionState {
+  running: boolean;
+  progress: { pct: number | null; note: string } | null;
+}
+
+function triangle(offset = 0): TriangleMesh {
+  return {
+    positions: new Float32Array([
+      offset, 0, 0,
+      offset + 1, 0, 0,
+      offset, 1, 0,
+    ]),
+  };
+}
+
+function plate(overrides: Partial<TestPlate> = {}): TestPlate {
+  const mesh = triangle();
+  return {
+    mesh,
+    material: { name: 'Copper', k: 390 },
+    hCoolant: 6000,
+    TcoolantMode: 'manual',
+    TcoolantManual: 260,
+    wettedMode: 'internalChannels',
+    voxelSize: 0.001,
+    load: { sources: [{ x: 0, y: 0, w: 1, d: 1, power: 100 }] },
+    channels: defaultPlateChannelsUI(),
+    floodLevel: 0.5,
+    floodVaporH: 75,
+    meshName: 'session.stl',
+    meshTriangles: 1,
+    meshBounds: meshBoundsOf(mesh),
+    result: { ok: true } as PlateSimResult,
+    resultPresentationProvenance: {
+      loadSources: [{ x: 0, y: 0, w: 1, d: 1, power: 100 }],
+      channelsCorrelation: null,
+      channelCycleContext: null,
+    },
+    expectedMeshName: 'old-hint.stl',
+    meshImport: defaultMeshImportSettings(),
+    rawImport: mesh,
+    bodies: [mesh],
+    running: true,
+    progress: { pct: 12, note: 'old job' },
+    ...overrides,
+  };
+}
+
+function node(id: string): PartNode {
+  return {
+    id,
+    type: 'compressor',
+    position: { x: 0, y: 0 },
+    data: defaultPartData('compressor'),
+  };
+}
+
+function design(overrides: Partial<ParsedDesign> = {}): ParsedDesign {
+  return {
+    version: 5,
+    nodes: [node('compressor-7')],
+    edges: [],
+    ambientPatch: {},
+    workshop: { transforms: {}, routes: {} },
+    plate: {
+      // The parser always supplies canonical zero even when the key was absent.
+      values: { floodVaporH: 0 },
+      channels: { present: false },
+      meshImport: { present: false },
+      meshName: null,
+    },
+    ...overrides,
+  };
+}
+
+describe('planDesignAdoption', () => {
+  it('plans all store resets, ambient fallback, node observation, and workshop selection reset', () => {
+    const currentPlate = plate();
+    const parsed = design({
+      ambientPatch: { T: 310 },
+      workshop: {
+        transforms: {
+          'compressor-7': { position: [1, 2, 3], rotationY: 0.25 },
+        },
+        routes: {},
+      },
+    });
+    const plan = planDesignAdoption(parsed, {
+      ambient: { T: 295, relHumidity: 0.4 },
+      plate: currentPlate,
+    });
+
+    expect(plan.appPatch.nodes).toBe(parsed.nodes);
+    expect(plan.appPatch.edges).toBe(parsed.edges);
+    expect(plan.observedNodes).toBe(parsed.nodes);
+    expect(plan.appPatch.ambient).toEqual({ T: 310, relHumidity: 0.4 });
+    expect(plan.appPatch.cycleResult).toBeNull();
+    expect(plan.appPatch.cycleStale).toBe(false);
+    expect(plan.appPatch.compileErrors).toEqual([]);
+    expect(plan.appPatch.selectedNodeId).toBeNull();
+    expect(plan.workshopPatch).toEqual({
+      transforms: parsed.workshop.transforms,
+      routes: parsed.workshop.routes,
+      selected: null,
+      pendingPort: null,
+    });
+    expect('collisions' in plan.workshopPatch).toBe(false);
+  });
+
+  it('is a pure plan: it mutates neither the parsed design nor current session', () => {
+    const currentPlate = plate();
+    const parsed = design({
+      plate: {
+        values: { hCoolant: 4321, floodVaporH: 0 },
+        channels: { present: false },
+        meshImport: { present: false },
+        meshName: 'other.stl',
+      },
+    });
+    const currentSnapshot = structuredClone(currentPlate);
+    const parsedSnapshot = structuredClone(parsed);
+
+    const plan = planDesignAdoption(parsed, {
+      ambient: { T: 295, relHumidity: 0.4 },
+      plate: currentPlate,
+    });
+
+    expect(currentPlate).toEqual(currentSnapshot);
+    expect(parsed).toEqual(parsedSnapshot);
+    expect(plan.appPatch.plate).not.toBe(currentPlate);
+    expect(plan.appPatch.plate.hCoolant).toBe(4321);
+    expect(plan.appPatch.plate.floodVaporH).toBe(0);
+  });
+
+  it('keeps absent channels but adopts a present sanitized channel value', () => {
+    const seededChannels = {
+      ...defaultPlateChannelsUI(),
+      enabled: true,
+      mdotManual: 0.009,
+    };
+    const currentPlate = plate({ channels: seededChannels });
+
+    const absent = planDesignAdoption(design(), {
+      ambient: { T: 295, relHumidity: 0.4 },
+      plate: currentPlate,
+    });
+    expect(absent.appPatch.plate.channels).toBe(seededChannels);
+
+    const replacement = {
+      ...defaultPlateChannelsUI(),
+      source: 'manual' as const,
+      refrigerantManual: 'R290',
+    };
+    const present = planDesignAdoption(
+      design({
+        plate: {
+          values: { floodVaporH: 0 },
+          channels: { present: true, value: replacement },
+          meshImport: { present: false },
+          meshName: null,
+        },
+      }),
+      { ambient: { T: 295, relHumidity: 0.4 }, plate: currentPlate },
+    );
+    expect(present.appPatch.plate.channels).toBe(replacement);
+  });
+
+  it('keeps session geometry and settings when meshImport is absent while clearing the result', () => {
+    const currentPlate = plate();
+    const plan = planDesignAdoption(
+      design({
+        plate: {
+          values: { material: { name: 'Aluminum', k: 205 }, floodVaporH: 0 },
+          channels: { present: false },
+          meshImport: { present: false },
+          meshName: 'design.stl',
+        },
+      }),
+      { ambient: { T: 295, relHumidity: 0.4 }, plate: currentPlate },
+    );
+    const next = plan.appPatch.plate;
+
+    expect(next.material).toEqual({ name: 'Aluminum', k: 205 });
+    expect(next.meshImport).toBe(currentPlate.meshImport);
+    expect(next.mesh).toBe(currentPlate.mesh);
+    expect(next.rawImport).toBe(currentPlate.rawImport);
+    expect(next.bodies).toBe(currentPlate.bodies);
+    expect(next.meshBounds).toBe(currentPlate.meshBounds);
+    expect(next.meshTriangles).toBe(1);
+    expect(next.meshName).toBe('session.stl');
+    expect(next.expectedMeshName).toBe('design.stl');
+    expect(next.result).toBeNull();
+    expect(next.resultPresentationProvenance).toBeNull();
+    expect(next.running).toBe(true);
+    expect(next.progress).toEqual({ pct: 12, note: 'old job' });
+  });
+
+  it('does not rederive equal present settings and clears a missing/matching mesh hint', () => {
+    const currentPlate = plate();
+    const equalWithDifferentKeyOrder = {
+      hiddenBodies: [],
+      center: false,
+      loadFace: '-z' as const,
+    };
+    for (const fileMeshName of [null, 'session.stl']) {
+      const plan = planDesignAdoption(
+        design({
+          plate: {
+            values: { floodVaporH: 0 },
+            channels: { present: false },
+            meshImport: { present: true, value: equalWithDifferentKeyOrder },
+            meshName: fileMeshName,
+          },
+        }),
+        { ambient: { T: 295, relHumidity: 0.4 }, plate: currentPlate },
+      );
+      expect(plan.appPatch.plate.mesh).toBe(currentPlate.mesh);
+      expect(plan.appPatch.plate.bodies).toBe(currentPlate.bodies);
+      expect(plan.appPatch.plate.meshBounds).toBe(currentPlate.meshBounds);
+      expect(plan.appPatch.plate.expectedMeshName).toBeNull();
+    }
+  });
+
+  it('rederives a live raw import exactly when present settings change', () => {
+    const currentPlate = plate();
+    const nextSettings = { loadFace: '-z' as const, center: false, hiddenBodies: [0] };
+    const plan = planDesignAdoption(
+      design({
+        plate: {
+          values: { floodVaporH: 0 },
+          channels: { present: false },
+          meshImport: { present: true, value: nextSettings },
+          meshName: 'session.stl',
+        },
+      }),
+      { ambient: { T: 295, relHumidity: 0.4 }, plate: currentPlate },
+    );
+    const next = plan.appPatch.plate;
+
+    expect(next.meshImport).toBe(nextSettings);
+    expect(next.rawImport).toBe(currentPlate.rawImport);
+    expect(next.mesh).toBeNull();
+    expect(next.meshTriangles).toBe(0);
+    expect(next.meshBounds).toBeNull();
+    expect(next.bodies).not.toBe(currentPlate.bodies);
+    expect(next.bodies).toHaveLength(1);
+    expect(next.result).toBeNull();
+    expect(next.resultPresentationProvenance).toBeNull();
+  });
+
+  it('adopts changed settings without touching geometry when no raw import is live', () => {
+    const sessionMesh = triangle(10);
+    const currentPlate = plate({
+      mesh: sessionMesh,
+      meshName: 'sample',
+      meshTriangles: 1,
+      meshBounds: meshBoundsOf(sessionMesh),
+      rawImport: null,
+      bodies: null,
+    });
+    const nextSettings = { loadFace: '+z' as const, center: true, hiddenBodies: [4] };
+    const plan = planDesignAdoption(
+      design({
+        plate: {
+          values: { floodVaporH: 0 },
+          channels: { present: false },
+          meshImport: { present: true, value: nextSettings },
+          meshName: 'expected.stl',
+        },
+      }),
+      { ambient: { T: 295, relHumidity: 0.4 }, plate: currentPlate },
+    );
+
+    expect(plan.appPatch.plate.meshImport).toBe(nextSettings);
+    expect(plan.appPatch.plate.mesh).toBe(sessionMesh);
+    expect(plan.appPatch.plate.meshBounds).toBe(currentPlate.meshBounds);
+    expect(plan.appPatch.plate.meshTriangles).toBe(1);
+    expect(plan.appPatch.plate.expectedMeshName).toBe('expected.stl');
+  });
+});

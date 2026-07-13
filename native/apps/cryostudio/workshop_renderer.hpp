@@ -8,7 +8,7 @@
 //     repo's first depth buffer), classic VkRenderPass + VkFramebuffer (no dynamic-rendering
 //     precedent exists; stay classic), presented via ImGui_ImplVulkan_AddTexture →
 //     ImGui::Image (field_texture.cpp lifecycle verbatim: RemoveTexture while the backend is
-//     alive, destroy while the device is alive — main.cpp:2244 teardown ordering).
+//     alive, destroy while the device is alive — window_app.cpp session teardown ordering).
 //   - ONE instanced Lambert pipeline: per-vertex pos/normal/color (3+3+3 f32), per-instance
 //     mat4 + rgba (16+4 f32, VK_VERTEX_INPUT_RATE_INSTANCE); UBO {mat4 viewProj, vec4
 //     lightDir}. Shaders workshop_lambert.vert/.frag under native/shaders, committed SPIR-V
@@ -30,7 +30,7 @@
 //     vk/context.cpp:89-214 (no surface/swapchain extensions, volk + VMA), rendering into
 //     the same offscreen pass, then readback.
 //   - Readback (--ws-image / BMP double-run tripwire): vkCmdCopyImageToBuffer of the color
-//     target (the exact inverse of FieldTexture's upload copy) → writeBmp (main.cpp:226).
+//     target (the exact inverse of FieldTexture's upload copy) → workshop_cli's BMP writer.
 //     GPU BMPs are a double-run byte-compare tripwire ONLY, never committed (cross-driver
 //     variance — plan Phase E).
 //   - Determinism seam: the renderer consumes the DisplayList (cryo/app/workshop/scene.hpp)
@@ -88,5 +88,9 @@ class WorkshopRenderer {
   virtual bool readback(std::vector<std::array<uint8_t, 4>>& rgba, int& width, int& height,
                         std::string& err) = 0;
 };
+
+/// Headless, surfaceless renderer determinism smoke. Returns 125 when no suitable Vulkan
+/// device is available so CTest can treat the environment as skipped.
+int smokeWorkshopRenderer();
 
 }  // namespace cryostudio

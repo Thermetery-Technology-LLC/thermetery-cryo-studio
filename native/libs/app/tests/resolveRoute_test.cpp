@@ -53,12 +53,12 @@ int main() {
   }
 
   {
-    // 'falls back to a valid gauge for an unknown gaugeId'
+    // 'falls back to the declared default gauge for an unknown gaugeId'
     const TubeRoute route{{}, "bogus", true};
     const std::optional<ResolvedRoute> resolved = resolveRoute(edge, route, nodes, transforms);
     check(resolved.has_value(), "resolveRoute: unknown gaugeId still resolves");
     if (resolved.has_value()) {
-      check(!resolved->gauge.id.empty(), "resolveRoute: fallback gauge is defined");
+      check(resolved->gauge.id == "3/8", "resolveRoute: fallback is the declared default");
     }
   }
 

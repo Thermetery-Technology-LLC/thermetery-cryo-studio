@@ -17,6 +17,7 @@
 // ============================================================================================
 #include "chrome_state.hpp"
 #include "ui_scale.hpp"
+#include "view_registry.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>  // ImGui::BeginViewportSideBar (viewport-docked chrome bands)
@@ -42,19 +43,6 @@ constexpr ImVec4 kMuted{0x7e / 255.0f, 0x93 / 255.0f, 0xa9 / 255.0f, 1.0f};   //
 constexpr ImVec4 kDanger{0xff / 255.0f, 0x5c / 255.0f, 0x5c / 255.0f, 1.0f};  // --danger
 constexpr ImVec4 kText{0xd8 / 255.0f, 0xe4 / 255.0f, 0xef / 255.0f, 1.0f};    // --text
 constexpr ImVec4 kPanel2{0x18 / 255.0f, 0x22 / 255.0f, 0x30 / 255.0f, 1.0f};  // --panel-2
-
-struct TabSpec {
-  cryo::app::AppView view;
-  const char* label;
-};
-
-// TABS in TopBar.tsx, verbatim order/labels.
-constexpr TabSpec kTabs[] = {
-    {cryo::app::AppView::Builder, "Builder"},
-    {cryo::app::AppView::Workshop, "Workshop"},
-    {cryo::app::AppView::Platelab, "Plate Lab"},
-    {cryo::app::AppView::Results, "Results"},
-};
 
 // cb-spin: a 4-phase glyph spinner standing in for the web's rotating CSS ring (display-only;
 // GetTime() is UI-thread wall-clock, never solver state).
@@ -91,7 +79,7 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   ImGui::SameLine();
   ImGui::Dummy(ImVec2(18.0f * uiScale(), 1.0f));
   ImGui::SameLine();
-  for (const TabSpec& tab : kTabs) {
+  for (const ViewDescriptor& tab : viewRegistry()) {
     const bool active = app.view == tab.view;
     if (active) {
       ImGui::PushStyleColor(ImGuiCol_Button, static_cast<ImVec4>(kPanel2));
@@ -99,7 +87,7 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
       ImGui::PushStyleColor(ImGuiCol_ButtonActive, static_cast<ImVec4>(kPanel2));
       ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImVec4>(kAccent));
     }
-    if (ImGui::Button(tab.label)) {
+    if (ImGui::Button(tab.tabLabel)) {
       app.setView(tab.view);
     }
     if (active) {
@@ -133,7 +121,7 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   clusterWidth += ImGui::CalcTextSize("Save").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
   clusterWidth += ImGui::CalcTextSize("Load").x + style.FramePadding.x * 2.0f + style.ItemSpacing.x;
   const float runLabelWidth =
-      app.cycleRunning
+      app.cycleRunning()
           ? ImGui::CalcTextSize("Solving").x + ImGui::CalcTextSize("X ").x
           : ImGui::CalcTextSize(kRunLabelIdle).x;
   const float runWidth =
@@ -201,14 +189,15 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   ImGui::SameLine();
 
   // ---- Run (primary) -------------------------------------------------------------------------
-  const bool runDisabled = chrome.engineStatus != EngineStatus::Ready || app.cycleRunning;
+  const cryo::app::WorkerStatus workerStatus = app.workerStatus();
+  const bool runDisabled = workerStatus != cryo::app::WorkerStatus::Ready || app.cycleRunning();
   ImGui::PushStyleColor(ImGuiCol_Button, static_cast<ImVec4>(kAccent));
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, static_cast<ImVec4>(kAccent));
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, static_cast<ImVec4>(kAccent));
   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.02f, 0.05f, 0.07f, 1.0f));
   if (runDisabled) ImGui::BeginDisabled();
   char runLabel[64];
-  if (app.cycleRunning) {
+  if (app.cycleRunning()) {
     std::snprintf(runLabel, sizeof(runLabel), "%s Solving", spinnerGlyph(ImGui::GetTime()));
   } else {
     std::snprintf(runLabel, sizeof(runLabel), "%s", kRunLabelIdle);
@@ -220,7 +209,7 @@ void drawTopBar(cryo::app::AppState& app, ChromeState& chrome, const ChromeActio
   // button keeps its title tooltip even while disabled — Engine-not-ready is exactly when the
   // tooltip matters most.
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    ImGui::SetTooltip("%s", chrome.engineStatus != EngineStatus::Ready
+    ImGui::SetTooltip("%s", workerStatus != cryo::app::WorkerStatus::Ready
                                 ? "Engine is not ready"
                                 : "Compile the graph and solve the cycle");
   }

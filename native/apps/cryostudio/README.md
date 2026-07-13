@@ -43,38 +43,43 @@ the solve with a clear message (E0 designs always work).
 Double-click the exe, or:
 
 ```powershell
-.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe            # sample plate
-.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe --open my.design.json          # a design
-.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe --open my.design.json --mesh part.stl  # + STL geometry
+.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe                         # empty Builder document
+.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe --open my.design.json   # load a design
+.\build\dev-w64devkit\apps\cryostudio\cryostudio.exe --open my.design.json --mesh part.stl  # load + import STL
 ```
 
-The window opens with a dockspace and panels (layout persists to
-`%APPDATA%\CryoStudio\imgui.ini`):
+The four top-level views mirror the web app: **Builder**, **Workshop**, **Plate Lab**, and
+**Results**. The window layout persists to `%APPDATA%\CryoStudio\imgui.ini`. File ▸ Open / Save
+uses native Win32 dialogs; saving preserves document sections that the app does not model.
 
-- **Plate & Channels** — edit `k`, `hCoolant`, `Tcoolant`, `load power`; **Run CHT solve** (runs
-  off the UI thread, non-blocking); the **3D surface view** toggle; the **z slice** slider (2D).
-- **Viewport** — the temperature field. Default is the **2D z-slice** (hover to probe a voxel's
-  temperature); tick **3D surface view** for the shaded 3D plate (**left-drag to orbit** the
-  camera).
-- **Results** — Tmax, TbaseAvg, Rjc, total power, wetted area, energy balance, CG iterations.
-- **Warnings** — every solver warning by severity; a red "solve degraded" banner appears in
-  Results on a critical warning.
-- **File ▸ Open / Save** — native Win32 dialogs. Save is document-preserving: sections the app
-  doesn't model (channels/ambient/workshop) round-trip losslessly.
-- **Help ▸ About / Credits** — the bundled third-party components + licenses.
+Window startup accepts at most one source: `--open <design.json>`, `--load-demo <id>`,
+`--demo-run <id>`, or `--plate-demo <design.json>`. `--demo-run` and `--plate-demo` also submit
+the corresponding solve after engine boot. `--mesh` is the transform-aware STL import modifier
+for `--open`; `--import-stl` is the equivalent modifier for `--plate-demo`. `--ws-demo` may be
+added to land on Workshop after staging.
 
-## Run — headless (CI / scripting / verification)
+### Code ownership
 
-All of these exit without opening a window:
+`main.cpp` is intentionally only the process router: parse options, run one selected headless
+command, or transfer ownership to `runWindowedApp`. Headless precedence and execution live in
+`headless_dispatch` and `headless_runner`; GLFW/Vulkan/ImGui lifetime stays in `window_app`.
+Window-side worker transitions are isolated in `window_async_controller`, startup source policy in
+`window_staging`, and component enter/exit policy in `window_view_transition`. The mirrored
+`ui/view_registry` / web `viewRegistry.ts` pair owns stable view keys, labels, and dock titles.
+
+## Run — scripting and verification
+
+Most command modes exit without opening a window. `--frames` is the exception: it opens the real
+Vulkan/ImGui window, renders the requested number of frames, and then exits cleanly.
 
 | Flag | Effect |
 |---|---|
-| `--frames N` | Render N frames then exit 0 (render-loop smoke test). |
+| `--frames N` | Open the window, render N frames, then exit 0 (render-loop smoke test). |
 | `--dump-field <out.bmp>` | Solve, write the colorized 2D mid-z slice as a BMP. |
 | `--dump-3d <out.bmp>` | Solve, write the 3D surface-voxel render as a BMP. |
 | `--cam <az> <el>` | Camera azimuth/elevation (deg) for `--dump-3d` + the interactive default. |
-| `--open <design.json>` | Solve this design instead of the built-in sample (with any of the above). |
-| `--mesh <file.stl>` | Supply the geometry for a design that names an imported (non-sample) mesh. |
+| `--open <design.json>` | Use this design as the source for a compatible command or window startup. |
+| `--mesh <file.stl>` | Supply legacy solve geometry, or import the STL into a windowed `--open`. |
 | `--solve-async` | Self-test: run the solve on the solver thread; assert it matches the sync solve. |
 | `--save-roundtrip <in> <out>` | Self-test: open, save (doc-preserving + fresh), re-open, compare. |
 | `--credits` | Print the embedded third-party manifest. |

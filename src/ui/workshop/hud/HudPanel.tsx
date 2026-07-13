@@ -9,7 +9,11 @@
  * Uses theme CSS vars only (--bg/--panel/--border/--text/--muted/--accent/
  * --radius/--mono) so it matches the shell regardless of view.
  */
-import { useAppStore } from '../../../store/appStore';
+import {
+  selectCycleRunning,
+  selectWorkerStatus,
+  useAppStore,
+} from '../../../store/appStore';
 import { useUiPrefs } from '../../../store/uiPrefsStore';
 import type { RouteWriteback } from '../tubes/writeback';
 import PhHud from './PhHud';
@@ -23,8 +27,8 @@ interface RunButtonProps {
 
 function RunButton({ writeback }: RunButtonProps) {
   const runCycle = useAppStore((s) => s.runCycle);
-  const cycleRunning = useAppStore((s) => s.cycleRunning);
-  const workerStatus = useAppStore((s) => s.workerStatus);
+  const cycleRunning = useAppStore(selectCycleRunning);
+  const workerStatus = useAppStore(selectWorkerStatus);
   // Mirrors TopBar.tsx's runDisabled exactly: not ready or already solving.
   const runDisabled = workerStatus !== 'ready' || cycleRunning;
 

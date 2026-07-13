@@ -5,7 +5,7 @@
 // description) can match the CSS numbers exactly. Each card is a single InvisibleButton sized to
 // its measured content height; ImGui's own hover/click tracking drives the tooltip + add-part
 // action. The surrounding builder window pushes ImGuiStyleVar_ItemSpacing to (0,0) (see
-// main.cpp drawBuilderWindow), so vertical gaps between stacked items are added explicitly here
+// window_app.cpp drawBuilderWindow), so vertical gaps between stacked items are added explicitly here
 // via ImGui::Dummy rather than relying on default item spacing.
 //
 // DEVIATIONS:
@@ -84,7 +84,7 @@ constexpr cryo::app::PartKind kOrder[7] = {
 };
 
 // Palette.tsx DESCRIPTIONS, byte-verbatim (\xCE\xB5 = U+03B5 GREEK SMALL LETTER EPSILON,
-// \xE2\x80\x94 = U+2014 EM DASH — both in the embedded font's glyph ranges, main.cpp:1531-1536).
+// \xE2\x80\x94 = U+2014 EM DASH — both are in the embedded UI font's glyph ranges).
 const char* descriptionFor(cryo::app::PartKind kind) {
   using cryo::app::PartKind;
   switch (kind) {

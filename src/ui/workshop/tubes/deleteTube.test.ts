@@ -61,7 +61,9 @@ describe('deleteTubeEdge', () => {
   });
 
   it('cancels any pending debounced writeback for the deleted edge', () => {
-    const cancel = vi.fn();
+    const cancel = vi.fn(() => {
+      expect(useAppStore.getState().edges.some((edge) => edge.id === 'e1')).toBe(true);
+    });
     const wb: RouteWriteback = { schedule: vi.fn(), flush: vi.fn(), cancel, dispose: vi.fn() };
     deleteTubeEdge('e1', wb);
     expect(cancel).toHaveBeenCalledWith('e1');

@@ -1,7 +1,7 @@
 // ============================================================================================
-// app_state_test.cpp (labels cpu;app) — the appStore.ts action-rule contract as pure
-// transitions (app_state.hpp). Mirrors src/store/appStore.test.ts intent where one exists and
-// otherwise derives each check from appStore.ts directly:
+// app_state_test.cpp (labels cpu;app) — the composed web-store action contract as pure
+// transitions (app_state.hpp). Mirrors the direct graphActions/cycleSlice/plateInput/
+// plateMeshState/plateSlice/design-file suites where a corresponding rule exists:
 //   - the full staleness matrix (move/select never stale; delete/add/connect/updateNodeData/
 //     setEdgeLine-real-change do; setAmbient IFF a result exists; failRunCycle NOT stale;
 //     clear/setGraph reset);
@@ -13,8 +13,9 @@
 //     manual (quality clamp, compressor-refrigerant fallback);
 //   - effectiveTcoolant both modes; totalLoad;
 //   - loadDesign for each committed fixture (node/edge counts + ambient rule) + the open→
-//     serializeDesign byte round-trip for the v4 fixtures (the round-trip gate) + minimal-v1's
-//     v1→v4 restamp accepted; serialize of a NEW design (addPart) → loadDesign accepts it;
+//     serializeDesign byte round-trip for the current v5 fixtures (the round-trip gate) +
+//     minimal-v1's v1→v5 enrichment accepted; serialize of a NEW design (addPart) → loadDesign
+//     accepts it;
 //   - N8/W1 workshop coupling: loadDesign reifies the workshop section (sanitizeWorkshop) and
 //     an UNVISITED design — empty or carrying real transforms/routes — serializes
 //     byte-identically (patchWorkshop guard step (a)).
@@ -34,6 +35,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
@@ -120,6 +122,25 @@ void seedTwoNodeGraph(AppState& s) {
   b.position = Vec2{100, 0};
   b.data = defaultPartData(PartKind::Condenser);
   s.setGraph({a, b}, {});  // setGraph resets stale to false
+}
+
+EngineJobToken claimEngine(AppState& s, EngineJobKind kind) {
+  s.engineReady({});
+  const auto started = startEngineJob(s.engineCoordinator, kind);
+  check(started.has_value(), "test fixture claims a ready engine job");
+  if (!started) return EngineJobToken{kind, 0};
+  s.engineCoordinator = started->coordinator;
+  return started->token;
+}
+
+PlateResultPresentationProvenance solvedProvenance(const std::string& label) {
+  PlateResultPresentationProvenance provenance;
+  provenance.loadSources = {
+      HeatSourceRect{0, 0, 0.01, 0.01, 77, label, std::nullopt},
+  };
+  provenance.channelsCorrelation = BoilingCorrelation::Kandlikar;
+  provenance.channelCycleContext = PlateChannelCycleContext{"previous-loop", 77, 4};
+  return provenance;
 }
 
 // ---- staleness matrix ----------------------------------------------------------------------
@@ -228,11 +249,9 @@ void stalenessMatrix() {
   // failRunCycle NOT stale.
   {
     AppState s;
-    seedTwoNodeGraph(s);
     s.cycleStale = true;
-    s.cycleRunning = true;
-    s.workerStatus = WorkerStatus::Busy;
-    s.failRunCycle("boom");
+    const EngineJobToken token = claimEngine(s, EngineJobKind::Cycle);
+    s.failRunCycle(token, "boom");
     check(!s.cycleStale, "failRunCycle result is NOT stale");
     check(s.cycleResult && !s.cycleResult->ok &&
               s.cycleResult->error == std::optional<std::string>("boom"),
@@ -240,7 +259,7 @@ void stalenessMatrix() {
     check(s.cycleResult->loops.empty() && s.cycleResult->netCapacity == 0 &&
               s.cycleResult->systemCOP == 0,
           "failRunCycle result has empty loops + zeros");
-    check(!s.cycleRunning && s.workerStatus == WorkerStatus::Ready,
+    check(!s.cycleRunning() && s.workerStatus() == WorkerStatus::Ready,
           "failRunCycle clears running + sets Ready");
   }
   // clearGraph resets result/stale/compileErrors.
@@ -436,6 +455,19 @@ void addPartAndCounter() {
     s.setGraph({n1, n2, n3}, {});
     std::string id = s.addPart(PartKind::Coldplate, Vec2{0, 0});
     check(id == "coldplate-12", "advanceNodeCounter takes the max (11) + 1", id);
+  }
+  // Mirror the web allocator's overflow policy: 1e9 is accepted, anything larger is ignored.
+  {
+    AppState s;
+    PartNode tooLarge{"compressor-1000000001", Vec2{0, 0},
+                      defaultPartData(PartKind::Compressor)};
+    PartNode overflowSized{"condenser-999999999999999999999999999999", Vec2{0, 0},
+                           defaultPartData(PartKind::Condenser)};
+    PartNode boundary{"txv-1000000000", Vec2{0, 0}, defaultPartData(PartKind::Txv)};
+    s.setGraph({tooLarge, overflowSized, boundary}, {});
+    const std::string id = s.addPart(PartKind::Evaporator, Vec2{0, 0});
+    check(id == "evaporator-1000000001",
+          "advanceNodeCounter accepts 1e9 and ignores larger suffixes", id);
   }
 }
 
@@ -704,11 +736,10 @@ void runCyclePhases() {
   // No graph → compile fails, compileErrors set, nullopt, cycleRunning untouched.
   {
     AppState s;
-    s.cycleRunning = false;
     auto spec = s.beginRunCycle();
     check(!spec.has_value(), "beginRunCycle on an empty graph returns nullopt");
     check(!s.compileErrors.empty(), "beginRunCycle sets compileErrors on failure");
-    check(!s.cycleRunning, "beginRunCycle failure leaves cycleRunning untouched");
+    check(!s.cycleRunning(), "beginRunCycle failure leaves cycleRunning untouched");
   }
   // finishRunCycle merges domes without clobbering, clears stale, navigates unless stay.
   {
@@ -726,13 +757,12 @@ void runCyclePhases() {
     auto res = std::make_shared<SystemResult>();
     res->ok = true;
     s.cycleStale = true;
-    s.cycleRunning = true;
-    s.workerStatus = WorkerStatus::Busy;
-    s.finishRunCycle(res, newDomes, /*stay=*/false);
+    const EngineJobToken token = claimEngine(s, EngineJobKind::Cycle);
+    s.finishRunCycle(token, res, newDomes, /*stay=*/false);
     check(s.cycleResult == res, "finishRunCycle installs the result");
     check(!s.cycleStale, "finishRunCycle clears stale");
     check(s.view == AppView::Results, "finishRunCycle navigates to Results (not stay)");
-    check(!s.cycleRunning && s.workerStatus == WorkerStatus::Ready,
+    check(!s.cycleRunning() && s.workerStatus() == WorkerStatus::Ready,
           "finishRunCycle clears running + Ready");
     check(s.domes["R290"].fluid == "existing", "finishRunCycle does NOT clobber an existing dome");
     check(s.domes.count("R507A") == 1 && s.domes["R507A"].fluid == "R507A",
@@ -744,9 +774,94 @@ void runCyclePhases() {
     s.view = AppView::Workshop;
     auto res = std::make_shared<SystemResult>();
     res->ok = true;
-    s.finishRunCycle(res, {}, /*stay=*/true);
+    const EngineJobToken token = claimEngine(s, EngineJobKind::Cycle);
+    s.finishRunCycle(token, res, {}, /*stay=*/true);
     check(s.view == AppView::Workshop, "finishRunCycle stay=true keeps the current view");
   }
+  // A graph/ambient edit keeps the claim alive but revokes this run's publish rights.
+  {
+    AppState s;
+    const DemoDesign& demo = demos().front();
+    s.setGraph(demo.nodes, demo.edges);
+    auto previous = std::make_shared<SystemResult>();
+    previous->ok = false;
+    previous->error = "previous";
+    s.cycleResult = previous;
+    s.engineReady({});
+    const auto run = s.beginRunCycle();
+    check(run.has_value(), "input-revision cycle fixture admits a run");
+    if (run) {
+      s.setAmbient(300.0, std::nullopt);
+      auto obsolete = std::make_shared<SystemResult>();
+      obsolete->ok = true;
+      s.finishRunCycle(run->token, obsolete, {}, /*stay=*/false);
+      check(s.cycleResult == previous && s.cycleStale && s.view == AppView::Builder,
+            "an in-flight ambient edit prevents obsolete cycle publication");
+      check(!s.engineCoordinator.active.has_value(),
+            "an input-stale cycle completion still releases its own claim");
+    }
+  }
+  // A successful design adoption also revokes an older run without losing the loaded state.
+  {
+    AppState s;
+    const DemoDesign& demo = demos().front();
+    s.setGraph(demo.nodes, demo.edges);
+    s.engineReady({});
+    const auto run = s.beginRunCycle();
+    check(run.has_value(), "design-adoption cycle fixture admits a run");
+    if (run) {
+      const auto loaded = s.loadDesign(
+          R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[]})");
+      check(loaded.ok, "replacement design loads while the old cycle is in flight", loaded.error);
+      auto obsolete = std::make_shared<SystemResult>();
+      obsolete->ok = true;
+      s.finishRunCycle(run->token, obsolete, {}, /*stay=*/false);
+      check(s.nodes.empty() && !s.cycleResult && s.view == AppView::Builder,
+            "obsolete cycle completion leaves the newly loaded design authoritative");
+      check(!s.engineCoordinator.active.has_value(),
+            "design-invalidated cycle completion releases its own claim");
+    }
+  }
+}
+
+void engineCoordinatorAdmission() {
+  AppState s;
+  const DemoDesign& demo = demos().front();
+  s.setGraph(demo.nodes, demo.edges);
+  auto mesh = std::make_shared<TriangleMesh>();
+  mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+  s.setPlateMesh(mesh, std::string("plate.stl"));
+
+  check(!s.beginRunCycle().has_value(), "booting availability refuses a valid cycle");
+  check(s.workerStatus() == WorkerStatus::Booting,
+        "a refused booting request leaves status booting");
+
+  s.engineReady({});
+  auto cycle = s.beginRunCycle();
+  check(cycle.has_value() && s.cycleRunning(), "ready engine admits and owns a cycle");
+  check(s.workerStatus() == WorkerStatus::Busy, "cycle ownership derives busy status");
+  check(!s.beginRunPlate().has_value(), "an active cycle refuses a plate request");
+  check(!s.plate.running, "a refused plate request leaves plate state untouched");
+
+  auto result = std::make_shared<SystemResult>();
+  result->ok = true;
+  const EngineJobToken stale{EngineJobKind::Cycle, cycle->token.generation + 1};
+  s.finishRunCycle(stale, result, {}, /*stay=*/true);
+  check(!s.cycleResult && s.workerStatus() == WorkerStatus::Busy,
+        "a stale cycle completion neither publishes nor releases ownership");
+  s.finishRunCycle(cycle->token, result, {}, /*stay=*/true);
+  check(s.cycleResult == result && s.workerStatus() == WorkerStatus::Ready,
+        "the owning cycle completion publishes and releases");
+
+  auto plate = s.beginRunPlate();
+  check(plate.has_value() && s.plate.running, "released engine admits a plate request");
+  check(!s.beginRunCycle().has_value(), "an active plate refuses a cycle request");
+  auto plateResult = std::make_shared<PlateSimResult>();
+  plateResult->ok = true;
+  check(s.finishRunPlate(plate->token, plateResult),
+        "the owning plate completion is accepted");
+  check(s.plate.result == plateResult && s.workerStatus() == WorkerStatus::Ready,
+        "the owning plate completion publishes and releases");
 }
 
 // ---- plate run phases -----------------------------------------------------------------------
@@ -765,9 +880,11 @@ void runPlatePhases() {
     // one triangle (9 floats) so meshTriangles = 1.
     mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
     s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.plate.load.sources[0].label = "solved source";
     check(s.plate.meshTriangles == 1, "setPlateMesh: triangles = positions/9");
     check(s.plate.meshBounds.has_value(), "setPlateMesh computed bounds");
 
+    s.engineReady({});
     auto in = s.beginRunPlate();
     check(in.has_value(), "beginRunPlate with a mesh → an input");
     check(s.plate.running, "beginRunPlate sets running");
@@ -775,13 +892,14 @@ void runPlatePhases() {
               s.plate.progress->note == "starting",
           "beginRunPlate sets indeterminate 'starting' progress");
     if (in) {
-      check(in->voxelSize == s.plate.voxelSize, "beginRunPlate carries voxelSize");
-      check(in->Tcoolant == s.effectiveTcoolant(), "beginRunPlate Tcoolant = effectiveTcoolant");
-      check(!in->channels.has_value(), "beginRunPlate channels absent when disabled");
+      check(in->input.voxelSize == s.plate.voxelSize, "beginRunPlate carries voxelSize");
+      check(in->input.Tcoolant == s.effectiveTcoolant(),
+            "beginRunPlate Tcoolant = effectiveTcoolant");
+      check(!in->input.channels.has_value(), "beginRunPlate channels absent when disabled");
     }
 
     // setPlateProgress updates progress.
-    s.setPlateProgress(0.5, "solving");
+    s.setPlateProgress(in->token, 0.5, "solving");
     check(s.plate.progress->pct == std::optional<double>(0.5) &&
               s.plate.progress->note == "solving",
           "setPlateProgress updates pct + note");
@@ -789,17 +907,205 @@ void runPlatePhases() {
     // finishRunPlate installs the result + clears running/progress.
     auto ok = std::make_shared<PlateSimResult>();
     ok->ok = true;
-    s.finishRunPlate(ok);
+    check(s.finishRunPlate(in->token, ok), "finishRunPlate accepts the owning generation");
     check(s.plate.result == ok, "finishRunPlate installs the result");
+    check(s.plate.resultPresentationProvenance.has_value() &&
+              s.plate.resultPresentationProvenance->loadSources.size() == 1 &&
+              s.plate.resultPresentationProvenance->loadSources[0].label ==
+                  std::optional<std::string>("solved source") &&
+              !s.plate.resultPresentationProvenance->channelsCorrelation.has_value(),
+          "finishRunPlate pairs the result with its presentation inputs");
+    s.plate.load.sources[0].label = "later edit";
+    check(s.plate.resultPresentationProvenance->loadSources[0].label ==
+              std::optional<std::string>("solved source"),
+          "later load-map edits cannot rewrite result provenance");
     check(!s.plate.running && !s.plate.progress.has_value(),
           "finishRunPlate clears running + progress");
+  }
+  // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
+  // then later UI/graph edits cannot rewrite the accepted result's presentation context.
+  {
+    AppState s;
+    const DemoDesign& demo = demos().front();
+    s.setGraph(demo.nodes, demo.edges);
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+
+    PortBox inletBox;
+    inletBox.min = {0, 0, 0};
+    inletBox.max = {0.01, 0.01, 0.01};
+    PortBox outletBox;
+    outletBox.min = {0.02, 0, 0};
+    outletBox.max = {0.03, 0.01, 0.01};
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.correlation = BoilingCorrelation::Kandlikar;
+
+    auto cycle = std::make_shared<SystemResult>();
+    cycle->ok = true;
+    LoopResult loop;
+    loop.loopId = "demo1-comp";
+    loop.refrigerant = "R290";
+    loop.massFlow = 0.012;
+    loop.Qevap = 875;
+    StatePoint p4;
+    p4.id = "4";
+    p4.P = 3e5;
+    p4.h = 240000;
+    loop.statePoints = {p4};
+    cycle->loops = {loop};
+    s.cycleResult = cycle;
+    s.engineReady({});
+
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && run->input.channels.has_value(),
+          "channel provenance fixture admits a real channels request");
+    if (run && run->input.channels) {
+      check(run->input.channels->correlation ==
+                std::optional<BoilingCorrelation>(BoilingCorrelation::Kandlikar),
+            "channel provenance fixture solves with Kandlikar");
+      auto result = std::make_shared<PlateSimResult>();
+      result->ok = true;
+      result->channels = PlateChannelsResult{};
+      check(s.finishRunPlate(run->token, result),
+            "channel provenance fixture accepts the owning completion");
+      check(s.plate.resultPresentationProvenance.has_value() &&
+                s.plate.resultPresentationProvenance->channelsCorrelation ==
+                    std::optional<BoilingCorrelation>(BoilingCorrelation::Kandlikar) &&
+                s.plate.resultPresentationProvenance->channelCycleContext.has_value() &&
+                s.plate.resultPresentationProvenance->channelCycleContext->loopId ==
+                    "demo1-comp" &&
+                s.plate.resultPresentationProvenance->channelCycleContext->loopQevap == 875 &&
+                s.plate.resultPresentationProvenance->channelCycleContext->txvSuperheat ==
+                    std::optional<double>(6),
+            "accepted channel result carries Kandlikar and the owning 6 K TXV context");
+
+      s.plate.channels.correlation = BoilingCorrelation::GungorWinterton;
+      for (PartNode& node : s.nodes) {
+        if (node.id == "demo1-txv") std::get<TxvData>(node.data).superheat = 9;
+      }
+      s.markPlateInputChanged();
+      check(s.plate.resultPresentationProvenance->channelsCorrelation ==
+                std::optional<BoilingCorrelation>(BoilingCorrelation::Kandlikar) &&
+                s.plate.resultPresentationProvenance->channelCycleContext->txvSuperheat ==
+                    std::optional<double>(6),
+            "later correlation/TXV edits preserve the accepted channel provenance");
+    }
+  }
+  // A stale plate generation cannot publish progress/result or clean up a newer owner.
+  {
+    AppState s;
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.engineReady({});
+    const auto oldRun = s.beginRunPlate();
+    check(oldRun.has_value(), "stale-progress fixture admits the old plate generation");
+    if (oldRun) {
+      const EngineJobToken newerToken{EngineJobKind::Plate, oldRun->token.generation + 1};
+      const EngineCoordinator newerOwner{EngineAvailability::Ready,
+                                           newerToken.generation + 1, newerToken};
+      auto newerResult = std::make_shared<PlateSimResult>();
+      newerResult->ok = true;
+      newerResult->Tmax = 999;
+      s.engineCoordinator = newerOwner;
+      s.plate.running = true;
+      s.plate.progress = PlateProgress{0.75, "new owner"};
+      s.plate.result = newerResult;
+
+      s.setPlateProgress(oldRun->token, 0.9, "stale progress");
+      check(s.plate.progress.has_value() &&
+                s.plate.progress->pct == std::optional<double>(0.75) &&
+                s.plate.progress->note == "new owner",
+            "stale plate progress cannot overwrite the newer owner");
+
+      auto staleResult = std::make_shared<PlateSimResult>();
+      staleResult->ok = true;
+      check(!s.finishRunPlate(oldRun->token, staleResult),
+            "stale plate completion reports that it was rejected");
+      check(s.engineCoordinator.availability == newerOwner.availability &&
+                s.engineCoordinator.nextGeneration == newerOwner.nextGeneration &&
+                ownsEngineJob(s.engineCoordinator, newerToken) && s.plate.running &&
+                s.plate.result == newerResult && s.plate.progress.has_value() &&
+                s.plate.progress->note == "new owner",
+            "stale plate completion cannot publish or clean up the newer owner");
+
+      s.setPlateProgress(newerToken, 0.8, "owned progress");
+      check(s.plate.progress.has_value() &&
+                s.plate.progress->pct == std::optional<double>(0.8) &&
+                s.plate.progress->note == "owned progress",
+            "the current plate generation can publish progress");
+    }
+  }
+  // A committed plate-input edit revokes publication but not cleanup for the owning run.
+  {
+    AppState s;
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    auto previous = std::make_shared<PlateSimResult>();
+    previous->ok = true;
+    previous->Tmax = 280;
+    s.plate.result = previous;
+    const PlateResultPresentationProvenance previousProvenance =
+        solvedProvenance("previous solve");
+    s.plate.resultPresentationProvenance = previousProvenance;
+    s.engineReady({});
+    const auto run = s.beginRunPlate();
+    check(run.has_value(), "input-revision plate fixture admits a run");
+    if (run) {
+      s.plate.hCoolant = 7000;
+      s.markPlateInputChanged();
+      s.setPlateProgress(run->token, 0.5, "obsolete progress");
+      check(s.plate.progress.has_value() && s.plate.progress->note == "starting",
+            "an input-stale plate callback cannot publish progress");
+      auto obsolete = std::make_shared<PlateSimResult>();
+      obsolete->ok = true;
+      obsolete->Tmax = 999;
+      check(!s.finishRunPlate(run->token, obsolete),
+            "an input-stale plate completion reports no publication");
+      check(s.plate.result == previous && !s.plate.running && !s.plate.progress.has_value(),
+            "input-stale plate completion preserves the old result and cleans up atomically");
+      check(s.plate.resultPresentationProvenance.has_value() &&
+                s.plate.resultPresentationProvenance->loadSources[0].label ==
+                    std::optional<std::string>("previous solve") &&
+                s.plate.resultPresentationProvenance->channelsCorrelation ==
+                    previousProvenance.channelsCorrelation &&
+                s.plate.resultPresentationProvenance->channelCycleContext.has_value() &&
+                s.plate.resultPresentationProvenance->channelCycleContext->loopId ==
+                    "previous-loop",
+            "input-stale plate completion preserves the old result provenance");
+      check(!s.engineCoordinator.active.has_value(),
+            "input-stale plate completion releases its own claim");
+    }
   }
   // failRunPlate → error-shaped result with NaNs, running/progress cleared.
   {
     AppState s;
-    s.plate.running = true;
-    s.plate.progress = PlateProgress{0.3, "solving"};
-    s.failRunPlate("mesh exploded");
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+    s.plate.load.sources[0].label = "failed solve source";
+    PortSphere inlet;
+    inlet.center = {0, 0, 0};
+    inlet.radius = 0.01;
+    PortSphere outlet;
+    outlet.center = {0.03, 0, 0};
+    outlet.radius = 0.01;
+    s.plate.channels.enabled = true;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inlet = PortRegion{inlet};
+    s.plate.channels.outlet = PortRegion{outlet};
+    s.engineReady({});
+    const auto run = s.beginRunPlate();
+    check(run.has_value() && run->input.channels.has_value(),
+          "failRunPlate fixture admits a real default-correlation channels request");
+    if (!run) return;
+    s.failRunPlate(run->token, "mesh exploded");
     check(s.plate.result && !s.plate.result->ok &&
               s.plate.result->error == std::optional<std::string>("mesh exploded"),
           "failRunPlate produced an error-shaped result");
@@ -808,6 +1114,13 @@ void runPlatePhases() {
           "failRunPlate wrote NaNs where the TS writes NaN");
     check(s.plate.result->totalPower == 0 && s.plate.result->wettedArea == 0,
           "failRunPlate zeros totalPower/wettedArea");
+    check(s.plate.resultPresentationProvenance.has_value() &&
+              s.plate.resultPresentationProvenance->loadSources[0].label ==
+                  std::optional<std::string>("failed solve source") &&
+              s.plate.resultPresentationProvenance->channelsCorrelation ==
+                  std::optional<BoilingCorrelation>(BoilingCorrelation::GungorWinterton) &&
+              !s.plate.resultPresentationProvenance->channelCycleContext.has_value(),
+          "failRunPlate pairs the error result with its default-correlation presentation inputs");
     check(!s.plate.running && !s.plate.progress.has_value(),
           "failRunPlate clears running + progress");
   }
@@ -821,7 +1134,7 @@ struct FixtureExpect {
   bool hasAmbient;      // file carried an ambient block
   double ambientT;      // expected resulting ambient.T (default 298.15 kept when absent)
   double ambientRH;
-  bool v4;              // file at the current writer version (round-trip byte gate applies)
+  bool v4;              // historical name: true for current v5 fixtures (byte gate applies)
 };
 
 void loadDesignFixtures(const fs::path& designsDir) {
@@ -1274,10 +1587,14 @@ void meshImportDerivation() {
               fresh.plate.meshImport.hiddenBodies == std::vector<int>({1}),
           "importPlateMesh: matching expectedMeshName keeps the saved meshImport");
 
+    fresh.plate.result = std::make_shared<const PlateSimResult>();
+    fresh.plate.resultPresentationProvenance = solvedProvenance("pre-import result");
     fresh.importPlateMesh(raw, "other.stl");
     check(fresh.plate.meshImport.loadFace == LoadFace::NegZ && !fresh.plate.meshImport.center &&
               fresh.plate.meshImport.hiddenBodies.empty(),
           "importPlateMesh: a non-matching name resets meshImport to identity defaults");
+    check(!fresh.plate.result && !fresh.plate.resultPresentationProvenance.has_value(),
+          "importPlateMesh: resets the prior result/provenance pair");
   }
 
   // 7. setPlateMesh (non-import geometry, e.g. the procedural sample plate) clears the import
@@ -1287,6 +1604,8 @@ void meshImportDerivation() {
     auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
     s.importPlateMesh(raw, "part.stl");
     check(s.plate.bodies.size() == 2, "precondition: import pipeline populated");
+    s.plate.result = std::make_shared<const PlateSimResult>();
+    s.plate.resultPresentationProvenance = solvedProvenance("pre-replacement result");
 
     auto sample = std::make_shared<TriangleMesh>();
     sample->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
@@ -1296,6 +1615,8 @@ void meshImportDerivation() {
     check(s.plate.meshImport.loadFace == LoadFace::NegZ && !s.plate.meshImport.center &&
               s.plate.meshImport.hiddenBodies.empty(),
           "setPlateMesh: resets meshImport to identity defaults");
+    check(!s.plate.result && !s.plate.resultPresentationProvenance.has_value(),
+          "setPlateMesh: resets the prior result/provenance pair");
   }
 
   // 8. Out-of-range hiddenBodies entries (no matching component on a 2-body mesh) are ignored
@@ -1314,16 +1635,38 @@ void meshImportDerivation() {
   }
 
   // 9. Re-derivation resets a prior result — the merged solve mesh changed, so a stale sim
-  //    must not survive a visibility/face/center edit (web appStore.ts setMeshImport parity).
+  //    must not survive a visibility/face/center edit (web plateMeshState.ts parity).
   {
     AppState s;
     auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
     s.importPlateMesh(raw, "part.stl");
     s.plate.result = std::make_shared<const PlateSimResult>();
+    s.plate.resultPresentationProvenance = solvedProvenance("pre-rederive result");
     MeshImportSettings next = s.plate.meshImport;
     next.hiddenBodies = {1};
     s.setMeshImport(next);
     check(s.plate.result == nullptr, "setMeshImport(re-derive): prior result reset");
+    check(!s.plate.resultPresentationProvenance.has_value(),
+          "setMeshImport(re-derive): prior result provenance reset");
+  }
+
+  // 9a. Without a live raw import, mesh-import settings affect only the next import and must
+  //     preserve the still-valid result/provenance pair.
+  {
+    AppState s;
+    auto sample = std::make_shared<TriangleMesh>();
+    sample->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(sample, std::string("sample"));
+    auto result = std::make_shared<const PlateSimResult>();
+    s.plate.result = result;
+    s.plate.resultPresentationProvenance = solvedProvenance("preserved result");
+    MeshImportSettings next = s.plate.meshImport;
+    next.center = true;
+    s.setMeshImport(next);
+    check(s.plate.result == result && s.plate.resultPresentationProvenance.has_value() &&
+              s.plate.resultPresentationProvenance->loadSources[0].label ==
+                  std::optional<std::string>("preserved result"),
+          "setMeshImport(no raw import): preserves the result/provenance pair");
   }
 
   // 10. loadDesign with a LIVE import re-derives with the adopted settings — the pipeline
@@ -1338,6 +1681,8 @@ void meshImportDerivation() {
     auto raw = std::make_shared<TriangleMesh>(twoBodyMesh());
     s.importPlateMesh(raw, "part.stl");
     check(s.plate.meshTriangles == 24, "loadDesign(live import) precondition: both visible");
+    s.plate.result = std::make_shared<const PlateSimResult>();
+    s.plate.resultPresentationProvenance = solvedProvenance("pre-load result");
     AppState::LoadResult lr = s.loadDesign(json);
     check(lr.ok, "loadDesign(live import): loads", lr.error);
     check(s.plate.meshImport.hiddenBodies == std::vector<int>({1}),
@@ -1348,6 +1693,8 @@ void meshImportDerivation() {
     check(s.plate.bodies.size() == 2, "loadDesign(live import): ghost bodies intact");
     check(!s.plate.expectedMeshName.has_value(),
           "loadDesign(live import): matching name leaves no re-import hint");
+    check(!s.plate.result && !s.plate.resultPresentationProvenance.has_value(),
+          "loadDesign(live import): resets the prior result/provenance pair");
   }
 
   // 10a. A file WITHOUT a meshImport key leaves the live derivation untouched (presence-based
@@ -1456,7 +1803,7 @@ void beginRunPlateFloodedAssembly() {
       check(effective->refrigerant == "R290", "effectiveFloodedSpec manual: refrigerantManual used");
       check(effective->pressure == 3e5, "effectiveFloodedSpec manual: inletPressureManual used");
     }
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in.has_value(), "flooded manual: beginRunPlate returns an input");
     check(in && in->flooded.has_value(), "flooded manual: flooded spec assembled");
     if (in && in->flooded) {
@@ -1486,7 +1833,7 @@ void beginRunPlateFloodedAssembly() {
           "flooded: effectiveChannelSpec null even with enabled+ports+manual (web parity)");
     check(s.effectiveFloodedSpec().has_value(),
           "flooded: effectiveFloodedSpec ignores enabled and port state");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && !in->channels.has_value() && in->flooded.has_value(),
           "flooded: enabled channels config rides along as POOL spec only, never channels");
   }
@@ -1501,7 +1848,7 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.inletPressureManual = std::numeric_limits<double>::infinity();
     check(!s.effectiveFloodedSpec().has_value(),
           "effectiveFloodedSpec manual: +inf pressure ⇒ nullopt");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && !in->flooded.has_value(), "flooded manual: +inf pressure ⇒ no pool spec");
   }
   // Other wetted modes never carry a pool spec, whatever the channels keys say.
@@ -1514,7 +1861,7 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.inletPressureManual = 3e5;
     check(!s.effectiveFloodedSpec().has_value(),
           "effectiveFloodedSpec: non-floodedPool mode ⇒ nullopt");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && !in->flooded.has_value(), "flooded: non-floodedPool mode ⇒ no pool spec");
   }
   // manual WITHOUT refrigerantManual falls back to the first compressor's refrigerant.
@@ -1531,7 +1878,7 @@ void beginRunPlateFloodedAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective.has_value() && effective->refrigerant == "R507A" && effective->pressure == 2e5,
           "effectiveFloodedSpec manual: compressor-refrigerant fallback");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value(), "flooded manual: compressor-refrigerant fallback");
     if (in && in->flooded) {
       check(in->flooded->refrigerant == "R507A",
@@ -1548,7 +1895,7 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.refrigerantManual = std::nullopt;
     check(!s.effectiveFloodedSpec().has_value(),
           "effectiveFloodedSpec manual: no refrigerant ⇒ nullopt");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && !in->flooded.has_value(),
           "flooded manual: no compressor + no manual refrigerant ⇒ nullopt");
   }
@@ -1562,7 +1909,7 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.inletPressureManual = 0;
     check(!s.effectiveFloodedSpec().has_value(),
           "effectiveFloodedSpec manual: pressure 0 ⇒ nullopt");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && !in->flooded.has_value(), "flooded manual: pressure 0 ⇒ nullopt");
   }
   // fromCycle with a solved cycle → loops[0] refrigerant + Pe.
@@ -1581,7 +1928,7 @@ void beginRunPlateFloodedAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective.has_value() && effective->refrigerant == "R290" && effective->pressure == 2.8e5,
           "effectiveFloodedSpec fromCycle: loop refrigerant + Pe");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value(), "flooded fromCycle: spec assembled");
     if (in && in->flooded) {
       check(in->flooded->refrigerant == "R290", "flooded fromCycle: loop refrigerant");
@@ -1596,7 +1943,7 @@ void beginRunPlateFloodedAssembly() {
     s.plate.channels.source = ChannelsSource::FromCycle;
     check(!s.effectiveFloodedSpec().has_value(),
           "effectiveFloodedSpec fromCycle: no solved cycle ⇒ nullopt");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && !in->flooded.has_value(), "flooded fromCycle: no solved cycle ⇒ nullopt");
   }
 }
@@ -1669,7 +2016,7 @@ void beginRunPlateChargeInverseAssembly() {
       check(ci.mdotTotal == 0.0042,
             "effectiveFloodedSpec chargeInverse: mdotTotal = loop massFlow");
     }
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value(), "chargeInverse: pool spec assembled");
     check(in && in->flooded && in->flooded->chargeInverse.has_value(),
           "chargeInverse: attached (fromCycle + charge + inventory)");
@@ -1697,7 +2044,7 @@ void beginRunPlateChargeInverseAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective && !effective->chargeInverse.has_value(),
           "effectiveFloodedSpec chargeInverse: manual source never attaches it");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value(), "chargeInverse manual: pool spec assembled");
     check(in && in->flooded && !in->flooded->chargeInverse.has_value(),
           "chargeInverse manual: never attached on the manual source");
@@ -1713,7 +2060,7 @@ void beginRunPlateChargeInverseAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective && !effective->chargeInverse.has_value(),
           "effectiveFloodedSpec chargeInverse: no node charge ⇒ absent");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: no node charge ⇒ absent");
   }
@@ -1728,7 +2075,7 @@ void beginRunPlateChargeInverseAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective && !effective->chargeInverse.has_value(),
           "effectiveFloodedSpec chargeInverse: zero node charge ⇒ absent");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: zero node charge ⇒ absent");
   }
@@ -1743,7 +2090,7 @@ void beginRunPlateChargeInverseAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective && !effective->chargeInverse.has_value(),
           "effectiveFloodedSpec chargeInverse: no loop charge inventory ⇒ absent");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: no loop charge inventory ⇒ absent");
   }
@@ -1762,7 +2109,7 @@ void beginRunPlateChargeInverseAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective && !effective->chargeInverse.has_value(),
           "effectiveFloodedSpec chargeInverse: charged sibling never arms loops[0]");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: charged sibling-circuit compressor never arms loops[0]");
     // … while a charge on the loops[0] compressor arms even with the sibling first.
@@ -1772,7 +2119,7 @@ void beginRunPlateChargeInverseAssembly() {
     check(effective2 && effective2->chargeInverse.has_value() &&
               effective2->chargeInverse->commandedKg == 0.3,
           "effectiveFloodedSpec chargeInverse: loops[0] compressor arms despite sibling order");
-    auto in2 = s.beginRunPlate();
+    auto in2 = s.plateInput();
     check(in2 && in2->flooded && in2->flooded->chargeInverse.has_value() &&
               in2->flooded->chargeInverse->commandedKg == 0.3,
           "chargeInverse: loops[0]-compressor charge arms despite a sibling first in order");
@@ -1787,7 +2134,7 @@ void beginRunPlateChargeInverseAssembly() {
     auto effective = s.effectiveFloodedSpec();
     check(effective && !effective->chargeInverse.has_value(),
           "effectiveFloodedSpec chargeInverse: no compressor node ⇒ absent");
-    auto in = s.beginRunPlate();
+    auto in = s.plateInput();
     check(in && in->flooded.has_value() && !in->flooded->chargeInverse.has_value(),
           "chargeInverse: no compressor node ⇒ absent");
   }
@@ -1872,6 +2219,7 @@ void run() {
   effectiveTcoolantAndLoad();
   effectiveChannelSpecBranches();
   runCyclePhases();
+  engineCoordinatorAdmission();
   runPlatePhases();
   beginRunPlateFloodedAssembly();
   beginRunPlateChargeInverseAssembly();

@@ -1,0 +1,215 @@
+// ============================================================================================
+// Native Plate Lab Geometry card -- the MeshPanel.tsx renderer and its STL actions.
+// ============================================================================================
+#include "plate_panels.hpp"
+
+#include "plate_panel_model.hpp"
+#include "plate_panel_widgets.hpp"
+
+#include "../ui_scale.hpp"
+
+#include <imgui.h>
+
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "cryo/app/plate_geometry.hpp"
+#include "cryo/app/units.hpp"
+#include "cryo/plate/design_lower.hpp"  // kSampleMeshName
+#include "cryo/plate/sample.hpp"        // generateSamplePlate
+#include "cryo/plate/stl.hpp"           // parseSTL, scaleMesh
+#include "cryo/types.hpp"
+
+namespace cryostudio::ui {
+
+using namespace plate_panel_detail;
+
+namespace {
+
+// The path's filename component (the web uses File.name; a native open-dialog gives a full
+// path). Handles both path separators.
+std::string filenameOf(const std::string& path) {
+  const std::size_t pos = path.find_last_of("/\\");
+  return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+
+void importStlFile(cryo::app::AppState& st, PlateLabUiState& ui, const std::string& path) {
+  const std::string fileName = filenameOf(path);
+  ui.geoError = std::nullopt;
+  try {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot open file");
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)),
+                                      std::istreambuf_iterator<char>());
+    cryo::TriangleMesh mesh = cryo::plate::parseSTL(bytes);
+    if (mesh.positions.empty()) throw std::runtime_error("the file contains no triangles");
+    const double factor = meshUnitFactor(ui.stlUnit);
+    if (factor != 1.0) mesh = cryo::plate::scaleMesh(mesh, factor);
+    // E4/P1: route through the import pipeline (rotate/split/hide/center) instead of the raw
+    // setPlateMesh -- importPlateMesh keeps a matching saved meshImport (expectedMeshName /
+    // current meshName) and derives rawImport/bodies for the Geometry card's body list.
+    st.importPlateMesh(std::make_shared<const cryo::TriangleMesh>(std::move(mesh)), fileName);
+  } catch (const std::exception& e) {
+    ui.geoError = "Couldn't read \"" + fileName + "\" as STL — " + e.what();
+  }
+}
+
+void useSamplePlate(cryo::app::AppState& st, PlateLabUiState& ui) {
+  ui.geoError = std::nullopt;
+  try {
+    cryo::TriangleMesh mesh = cryo::plate::generateSamplePlate();
+    st.setPlateMesh(std::make_shared<const cryo::TriangleMesh>(std::move(mesh)),
+                     std::string(cryo::plate::kSampleMeshName));
+  } catch (const std::exception& e) {
+    ui.geoError = std::string("Sample plate unavailable — ") + e.what();
+  }
+}
+
+}  // namespace
+
+void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
+                       const PlateLabActions& actions, bool& persistCamera) {
+  beginCardGroup();
+  mutedText("Geometry");
+
+  mutedText("STL units");
+  ImGui::PushID("stl-unit");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##c", meshUnitLabel(ui.stlUnit))) {
+    if (ImGui::Selectable("mm (typical CAD export)", ui.stlUnit == MeshUnit::Mm)) {
+      ui.stlUnit = MeshUnit::Mm;
+    }
+    if (ImGui::Selectable("inch", ui.stlUnit == MeshUnit::Inch)) ui.stlUnit = MeshUnit::Inch;
+    if (ImGui::Selectable("m", ui.stlUnit == MeshUnit::M)) ui.stlUnit = MeshUnit::M;
+    ImGui::EndCombo();
+  }
+  ImGui::PopID();
+
+  const float btnW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+  // Deviation (4): the native dialog + parseSTL are synchronous -- no "Reading..." busy state.
+  if (ImGui::Button("Import STL…", ImVec2(btnW, 0.0f))) {
+    if (const std::optional<std::string> path = actions.openStlDialog()) {
+      importStlFile(st, ui, *path);
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Use sample plate", ImVec2(btnW, 0.0f))) {
+    useSamplePlate(st, ui);
+  }
+
+  if (ui.geoError.has_value()) errorText(*ui.geoError);
+
+  // E4/P1: load-face / center / body-visibility controls (MeshPanel.tsx additions). Disabled
+  // (but visible -- feature discoverable) when there's nothing to transform yet: no import has
+  // landed in this session AND the saved settings are still identity defaults.
+  {
+    const bool geoDisabled =
+        meshImportControlsDisabled(st.plate.rawImport != nullptr, st.plate.meshImport);
+    std::optional<MeshImportIntent> pendingImport;
+    if (geoDisabled) ImGui::BeginDisabled();
+
+    mutedText("Load face");
+    ImGui::PushID("load-face");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::BeginCombo("##c", loadFaceLabel(st.plate.meshImport.loadFace))) {
+      for (cryo::app::LoadFace f : {cryo::app::LoadFace::NegZ, cryo::app::LoadFace::PosZ,
+                                    cryo::app::LoadFace::NegX, cryo::app::LoadFace::PosX,
+                                    cryo::app::LoadFace::NegY, cryo::app::LoadFace::PosY}) {
+        if (ImGui::Selectable(loadFaceLabel(f), st.plate.meshImport.loadFace == f))
+          pendingImport = MeshImportIntent{f, std::nullopt, std::nullopt};
+      }
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Which face of the part carries the heat load — the import is rotated so that face "
+          "becomes the base (z-min).");
+    }
+    ImGui::PopID();
+
+    bool center = st.plate.meshImport.center;
+    checkboxLine("center-on-origin", "Center on origin", center,
+                 "Translate so the visible bounding box is centered in x/y with its base at "
+                 "z = 0.");
+    if (center != st.plate.meshImport.center)
+      pendingImport = MeshImportIntent{std::nullopt, center, std::nullopt};
+
+    const std::vector<PlateBodyPresentationRow>& bodyRows = presentPlateBodyRowsCached(
+        ui.bodyPresentation, st.plate.rawImport, st.plate.bodies, st.plate.meshImport);
+    if (bodyRows.size() > 1) {
+      ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+      // Applied AFTER the table: setMeshImport re-derives and REPLACES st.plate.bodies and
+      // meshImport, so mutating mid-loop would dangle `body`/`hidden` (and the tri/bounds
+      // readouts below them) on the click frame.
+      if (ImGui::BeginTable("##bodies", 2, ImGuiTableFlags_SizingStretchProp)) {
+        for (const PlateBodyPresentationRow& body : bodyRows) {
+          ImGui::TableNextRow();
+          ImGui::TableNextColumn();
+          ImGui::PushID(static_cast<int>(body.index));
+          bool visible = body.visible;
+          if (ImGui::Checkbox("##vis", &visible)) {
+            pendingImport = MeshImportIntent{
+                std::nullopt, std::nullopt, BodyVisibilityIntent{body.index, visible}};
+          }
+          ImGui::SameLine();
+          ImGui::TextUnformatted(body.label.c_str());
+          ImGui::PopID();
+
+          ImGui::TableNextColumn();
+          ImGui::TextUnformatted(body.detail.c_str());
+        }
+        ImGui::EndTable();
+      }
+    }
+
+    if (geoDisabled) ImGui::EndDisabled();
+    if (pendingImport.has_value()) {
+      const MeshImportTransition transition =
+          reduceMeshImportIntent(st.plate.meshImport, *pendingImport);
+      if (transition.changed) st.setMeshImport(transition.next);
+    }
+  }
+
+  if (const std::optional<std::string> hint =
+          savedMeshImportHint(st.plate.rawImport != nullptr, st.plate.meshImport)) {
+    hintText(*hint);
+  }
+
+  if (st.plate.meshName.has_value() && st.plate.meshBounds.has_value()) {
+    const auto& b = *st.plate.meshBounds;
+    const double dx = b[1][0] - b[0][0];
+    const double dy = b[1][1] - b[0][1];
+    const double dz = b[1][2] - b[0][2];
+    if (ImGui::BeginTable("##meshinfo", 2, ImGuiTableFlags_SizingStretchProp)) {
+      resRow("File", *st.plate.meshName, kText, st.plate.meshName->c_str(), true);
+      resRow("Triangles", cryo::app::fmt(static_cast<double>(st.plate.meshTriangles), 0));
+      resRow("Bounding box", cryo::app::fmtMm(dx) + " × " + cryo::app::fmtMm(dy) + " × " +
+                                 cryo::app::fmtMm(dz));
+      ImGui::EndTable();
+    }
+  } else {
+    hintText("No mesh loaded. Import an STL (base at z-min carries the heat load).");
+  }
+
+  if (st.plate.expectedMeshName.has_value()) {
+    hintText("Design was saved with mesh: “" + *st.plate.expectedMeshName +
+             "” — re-import it to match the saved setup.");
+  }
+
+  ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
+  checkboxLine("persist-camera", "Remember camera view", persistCamera,
+               "Keep the 3D camera angle when switching tabs, in both the plate lab and the "
+               "workshop, instead of re-framing to the default view.");
+
+  endCardGroup();
+  ImGui::Dummy(ImVec2(0.0f, 10.0f * cryostudio::ui::uiScale()));
+}
+
+}  // namespace cryostudio::ui

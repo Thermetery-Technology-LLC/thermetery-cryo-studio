@@ -1,7 +1,7 @@
 // ============================================================================================
 // design_file.cpp — design JSON open/sanitize/save, document-preserving (N1.1; v5 since E4/P1).
-// Semantics ported from src/store/appStore.ts (serializeDesign / loadDesign / cleanLineSpec /
-// cleanLineSegments / sanitizePortRegion / sanitizeChannelsUI / sanitizeNode).
+// Semantics ported from src/store/designFile.ts (parse/serialize, line/port/channel/node
+// sanitization) plus src/store/designValidation.ts plate-field rules.
 // ============================================================================================
 #include "design_file.hpp"
 
@@ -40,7 +40,7 @@ bool isFiniteNonNeg(const Json& j) {
 }
 
 // Recursively revive the string "Infinity" to +inf under the mediumFlowCapacity key ONLY
-// (key-scoped, appStore.ts finding 4). Applied to the whole document on open().
+// (key-scoped, designFile.ts contract). Applied to the whole document on open().
 void reviveInfinity(ojson& j) {
   if (j.is_object()) {
     for (auto& [key, val] : j.items()) {
@@ -287,7 +287,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
 
   // Plate view + channels UI sanitization (design v3+).
   PlateView plate;
-  ChannelsUIView chUI;  // defaults per defaultChannelsUI in appStore.ts
+  ChannelsUIView chUI;  // defaults per defaultPlateChannelsUI in plateInput.ts
   if (data.contains("plate") && data["plate"].is_object()) {
     const auto& p = data["plate"];
     plate.present = true;

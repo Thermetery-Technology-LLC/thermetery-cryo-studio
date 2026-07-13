@@ -1,0 +1,428 @@
+/**
+ * Pure load-map editor model. This is the TypeScript source counterpart of
+ * native/libs/app/loadmap: selection, pointer gestures, CRUD and preset policy
+ * live here; LoadMapEditor.tsx only binds DOM events and renders the result.
+ *
+ * Coordinates passed to pointer transitions are SVG millimetres. Source
+ * geometry and plate dimensions remain SI metres.
+ */
+import type { HeatSourceRect } from '../../engine/types';
+import { loadPresets } from '../../engine/plate';
+import { canonicalHeatSource, canonicalHeatSources } from '../../domain/plate/loadMap';
+import { fmtMm, fromMm, toMm } from '../units';
+import {
+  centerPresetSources,
+  clamp,
+  groupMoveDelta,
+  marqueeHits,
+  type RectXYWD,
+  SNAP_M,
+  snapM,
+} from './geometry';
+
+/** Movement threshold (SVG mm) below which a pointer gesture is a click. */
+export const CLICK_EPS_MM = 0.5;
+
+export type LoadMapDragMode = 'move' | 'resize';
+
+export interface LoadMapDragMember {
+  idx: number;
+  orig: HeatSourceRect;
+}
+
+export interface LoadMapDrag {
+  idx: number;
+  mode: LoadMapDragMode;
+  startX: number;
+  startY: number;
+  orig: HeatSourceRect;
+  members: LoadMapDragMember[];
+  moved: boolean;
+  collapseTo: number | null;
+}
+
+/** Marquee state also carries the current endpoint needed for rendering. */
+export interface LoadMapMarquee {
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  additive: boolean;
+  moved: boolean;
+}
+
+export interface LoadMapUiState {
+  drag: LoadMapDrag | null;
+  marquee: LoadMapMarquee | null;
+  selected: Set<number>;
+  presetId: string;
+  presetPower: number;
+  presetWarn: string | null;
+}
+
+export interface PlateFootprint {
+  W: number;
+  D: number;
+}
+
+export interface PresetApplication {
+  sources: HeatSourceRect[];
+  warn: string | null;
+}
+
+export interface DragSourcesTransition {
+  state: LoadMapUiState;
+  sources: HeatSourceRect[] | null;
+}
+
+export function initialLoadMapUiState(): LoadMapUiState {
+  return {
+    drag: null,
+    marquee: null,
+    selected: new Set(),
+    presetId: '',
+    presetPower: 400,
+    presetWarn: null,
+  };
+}
+
+/** Mesh x/y extents, or the editor's 60 × 60 mm fallback footprint. */
+export function plateFootprint(
+  bounds: [[number, number, number], [number, number, number]] | null,
+): PlateFootprint {
+  if (!bounds) return { W: 0.06, D: 0.06 };
+  return { W: bounds[1][0] - bounds[0][0], D: bounds[1][1] - bounds[0][1] };
+}
+
+export function toggleSelected(selected: ReadonlySet<number>, idx: number): Set<number> {
+  const next = new Set(selected);
+  if (next.has(idx)) next.delete(idx);
+  else next.add(idx);
+  return next;
+}
+
+export function selectSource(
+  selected: ReadonlySet<number>,
+  idx: number,
+  additive: boolean,
+): Set<number> {
+  return additive ? toggleSelected(selected, idx) : new Set([idx]);
+}
+
+/** Drop the removed index and shift every surviving higher index down one. */
+export function reindexAfterRemove(selected: ReadonlySet<number>, idx: number): Set<number> {
+  return new Set(
+    [...selected].filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i)),
+  );
+}
+
+export function beginDrag(
+  state: LoadMapUiState,
+  sources: readonly HeatSourceRect[],
+  idx: number,
+  mode: LoadMapDragMode,
+  additive: boolean,
+  pointerXmm: number,
+  pointerYmm: number,
+): LoadMapUiState {
+  const grabbed = sources[idx];
+  if (!grabbed) return state;
+
+  if (mode === 'resize') {
+    const orig = canonicalHeatSource(grabbed);
+    return {
+      ...state,
+      drag: {
+        idx,
+        mode,
+        startX: pointerXmm,
+        startY: pointerYmm,
+        orig,
+        members: [{ idx, orig: canonicalHeatSource(orig) }],
+        moved: false,
+        collapseTo: null,
+      },
+    };
+  }
+
+  // Ctrl/meta-click changes selection; it deliberately does not begin a drag.
+  if (additive) return { ...state, selected: toggleSelected(state.selected, idx) };
+
+  const inGroup = state.selected.has(idx) && state.selected.size > 1;
+  if (inGroup) {
+    const members = [...state.selected]
+      .filter((i) => i >= 0 && i < sources.length)
+      .map((i) => ({ idx: i, orig: canonicalHeatSource(sources[i]) }));
+    return {
+      ...state,
+      drag: {
+        idx,
+        mode,
+        startX: pointerXmm,
+        startY: pointerYmm,
+        orig: canonicalHeatSource(grabbed),
+        members,
+        moved: false,
+        collapseTo: idx,
+      },
+    };
+  }
+
+  const orig = canonicalHeatSource(grabbed);
+  return {
+    ...state,
+    selected: new Set([idx]),
+    drag: {
+      idx,
+      mode,
+      startX: pointerXmm,
+      startY: pointerYmm,
+      orig,
+      members: [{ idx, orig: canonicalHeatSource(orig) }],
+      moved: false,
+      collapseTo: null,
+    },
+  };
+}
+
+export function dragSources(
+  state: LoadMapUiState,
+  sources: readonly HeatSourceRect[],
+  pointerXmm: number,
+  pointerYmm: number,
+  plateW: number,
+  plateD: number,
+): DragSourcesTransition {
+  const d = state.drag;
+  if (!d || d.idx < 0 || d.idx >= sources.length) return { state, sources: null };
+
+  const dxMm = pointerXmm - d.startX;
+  const dyMm = pointerYmm - d.startY;
+  const moved = d.moved || Math.hypot(dxMm, dyMm) >= CLICK_EPS_MM;
+  const nextState = moved === d.moved ? state : { ...state, drag: { ...d, moved } };
+  const dxM = fromMm(dxMm);
+  const dyM = -fromMm(dyMm); // SVG y is down; plate y is up.
+  const next = canonicalHeatSources(sources);
+
+  if (d.mode === 'resize') {
+    const o = d.orig;
+    next[d.idx] = canonicalHeatSource({
+      ...next[d.idx],
+      x: o.x,
+      y: o.y,
+      w: clamp(snapM(o.w + dxM), SNAP_M, Math.max(SNAP_M, plateW - o.x)),
+      d: clamp(snapM(o.d + dyM), SNAP_M, Math.max(SNAP_M, plateD - o.y)),
+    });
+  } else {
+    const { dx, dy } = groupMoveDelta(
+      d.orig,
+      d.members.map((member) => member.orig),
+      dxM,
+      dyM,
+      plateW,
+      plateD,
+    );
+    for (const member of d.members) {
+      if (member.idx < 0 || member.idx >= next.length) continue;
+      next[member.idx] = canonicalHeatSource({
+        ...next[member.idx],
+        x: member.orig.x + dx,
+        y: member.orig.y + dy,
+        w: member.orig.w,
+        d: member.orig.d,
+      });
+    }
+  }
+  return { state: nextState, sources: next };
+}
+
+export function endDrag(state: LoadMapUiState): LoadMapUiState {
+  const d = state.drag;
+  if (!d) return state;
+  const selected =
+    d.mode === 'move' && !d.moved && d.collapseTo !== null
+      ? new Set([d.collapseTo])
+      : state.selected;
+  return { ...state, drag: null, selected };
+}
+
+export function beginMarquee(
+  state: LoadMapUiState,
+  additive: boolean,
+  pointerXmm: number,
+  pointerYmm: number,
+): LoadMapUiState {
+  return {
+    ...state,
+    marquee: {
+      startX: pointerXmm,
+      startY: pointerYmm,
+      curX: pointerXmm,
+      curY: pointerYmm,
+      additive,
+      moved: false,
+    },
+  };
+}
+
+export function moveMarquee(
+  state: LoadMapUiState,
+  pointerXmm: number,
+  pointerYmm: number,
+): LoadMapUiState {
+  const m = state.marquee;
+  if (!m) return state;
+  return {
+    ...state,
+    marquee: {
+      ...m,
+      curX: pointerXmm,
+      curY: pointerYmm,
+      moved:
+        m.moved || Math.hypot(pointerXmm - m.startX, pointerYmm - m.startY) >= CLICK_EPS_MM,
+    },
+  };
+}
+
+export function marqueeBand(marquee: LoadMapMarquee): RectXYWD {
+  return {
+    x: Math.min(marquee.startX, marquee.curX),
+    y: Math.min(marquee.startY, marquee.curY),
+    w: Math.abs(marquee.curX - marquee.startX),
+    d: Math.abs(marquee.curY - marquee.startY),
+  };
+}
+
+export function endMarquee(
+  state: LoadMapUiState,
+  sources: readonly HeatSourceRect[],
+  Dmm: number,
+  pointerXmm: number,
+  pointerYmm: number,
+): LoadMapUiState {
+  const m = state.marquee;
+  if (!m) return state;
+  if (!m.moved) {
+    return {
+      ...state,
+      marquee: null,
+      selected: m.additive ? state.selected : new Set(),
+    };
+  }
+
+  const band = marqueeBand({ ...m, curX: pointerXmm, curY: pointerYmm });
+  const hits = marqueeHits(band, sources as HeatSourceRect[], Dmm);
+  return {
+    ...state,
+    marquee: null,
+    selected: m.additive ? new Set([...state.selected, ...hits]) : hits,
+  };
+}
+
+export type LoadMapGeomField = 'x' | 'y' | 'w' | 'd';
+
+export function withTypedGeom(
+  sources: readonly HeatSourceRect[],
+  idx: number,
+  field: LoadMapGeomField,
+  valueMm: number,
+  plateW: number,
+  plateD: number,
+): HeatSourceRect[] | null {
+  if (idx < 0 || idx >= sources.length) return null;
+  const next = canonicalHeatSources(sources);
+  const source = canonicalHeatSource(next[idx]);
+  const value = snapM(fromMm(valueMm));
+  if (field === 'x') source.x = clamp(value, 0, Math.max(0, plateW - source.w));
+  else if (field === 'y') source.y = clamp(value, 0, Math.max(0, plateD - source.d));
+  else if (field === 'w') source.w = clamp(value, SNAP_M, Math.max(SNAP_M, plateW - source.x));
+  else source.d = clamp(value, SNAP_M, Math.max(SNAP_M, plateD - source.y));
+  next[idx] = source;
+  return next;
+}
+
+export function withPatchedSource(
+  sources: readonly HeatSourceRect[],
+  idx: number,
+  patch: Partial<HeatSourceRect>,
+): HeatSourceRect[] | null {
+  if (idx < 0 || idx >= sources.length) return null;
+  return sources.map((source, i) =>
+    canonicalHeatSource(i === idx ? { ...source, ...patch } : source),
+  );
+}
+
+export function withAddedSource(
+  sources: readonly HeatSourceRect[],
+  plateW: number,
+  plateD: number,
+): HeatSourceRect[] {
+  const w = Math.min(0.01, plateW);
+  const d = Math.min(0.01, plateD);
+  return [
+    ...canonicalHeatSources(sources),
+    {
+      x: Math.max(0, snapM((plateW - w) / 2)),
+      y: Math.max(0, snapM((plateD - d) / 2)),
+      w,
+      d,
+      power: 100,
+      label: `src ${sources.length + 1}`,
+    },
+  ];
+}
+
+export function withDuplicatedSource(
+  sources: readonly HeatSourceRect[],
+  idx: number,
+  plateW: number,
+  plateD: number,
+): HeatSourceRect[] {
+  const source = sources[idx];
+  if (!source) return canonicalHeatSources(sources);
+  const copy: HeatSourceRect = {
+    ...canonicalHeatSource(source),
+    x: clamp(snapM(source.x + 0.002), 0, Math.max(0, plateW - source.w)),
+    y: clamp(snapM(source.y + 0.002), 0, Math.max(0, plateD - source.d)),
+  };
+  if (source.label) copy.label = `${source.label} copy`;
+  else delete copy.label;
+  return [...canonicalHeatSources(sources), canonicalHeatSource(copy)];
+}
+
+export function withoutSource(sources: readonly HeatSourceRect[], idx: number): HeatSourceRect[] {
+  return canonicalHeatSources(sources.filter((_, i) => i !== idx));
+}
+
+export function applyLoadPreset(
+  presetId: string,
+  presetPower: number,
+  plateW: number,
+  plateD: number,
+): PresetApplication | null {
+  const preset = loadPresets.find((candidate) => candidate.id === presetId);
+  if (!preset) return null;
+  const centered = centerPresetSources(
+    preset.build(presetPower),
+    preset.footprintW,
+    preset.footprintD,
+    plateW,
+    plateD,
+  );
+  return {
+    sources: canonicalHeatSources(centered.sources),
+    warn: centered.fits
+      ? null
+      : `Preset footprint ${fmtMm(preset.footprintW, 0)} × ${fmtMm(preset.footprintD, 0)} exceeds the plate (${fmtMm(plateW, 0)} × ${fmtMm(plateD, 0)}) — sources overhang the base.`,
+  };
+}
+
+/** Rendered source rectangle in SVG millimetres (including the visual floor). */
+export function sourceSvgRect(source: HeatSourceRect, Dmm: number): RectXYWD {
+  return {
+    x: toMm(source.x),
+    y: Dmm - toMm(source.y + source.d),
+    w: Math.max(0.1, toMm(source.w)),
+    d: Math.max(0.1, toMm(source.d)),
+  };
+}

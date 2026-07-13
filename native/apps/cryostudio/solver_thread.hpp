@@ -2,11 +2,14 @@
 // solver_thread.hpp — N3.3: run the CHT solve OFF the UI thread; N5.1: run the CYCLE solve
 // off it too ("the worker owns props").
 //
-// A single dedicated worker thread services two INDEPENDENT coalescing mailboxes:
+// A single dedicated worker thread services independent coalescing mailbox families. The
+// interactive AppState admits one top-level cycle-or-plate job at a time and sends its
+// generation token through this transport; legacy headless gates may submit without a token.
 //
 //   PLATE (N3.3): pulls the latest submitted PlateSimInput (newest job wins — rapid param
 //   edits don't pile up N solves), runs simulatePlate, and publishes the result as
-//   shared_ptr<const PlateSimResult>. Progress (pct + note) is published atomically.
+//   shared_ptr<const PlateSimResult>. Progress (pct + note + source token) is published
+//   atomically so a stale generation cannot be mistaken for the current owner.
 //
 //   CYCLE (N5.1): pulls the latest submitted SystemSpec (+ the refrigerants whose saturation
 //   domes the caller wants for P-h diagrams), lazily creates the CoolProp props backend ONCE
@@ -14,7 +17,7 @@
 //   fetches any not-yet-cached domes (per-dome failure is non-fatal, mirroring the web
 //   runCycle), and publishes a CycleDone. A boot job publishes props->fluids() (N5.2 chrome).
 //
-// The two kinds have SEPARATE pending/done slots and coalesce independently: a plate and a
+// The job kinds have SEPARATE pending/done slots and coalesce independently: a plate and a
 // cycle job may be pending at once. The single worker processes ONE job at a time; when both
 // are pending it drains cycle first then plate (order does not matter — each is idempotent).
 // The UI thread polls takeResult()/takeCycleResult()/takeFluids() once per frame; it NEVER
@@ -27,8 +30,8 @@
 // invariant (D-N5) and the GPU engine is byte-deterministic per device, so a fixed preference
 // byte-matches the synchronous solve made with the SAME preference (the --plate-async gate).
 // Mid-solve cancellation is not offered — coalescing keeps each queue bounded to one pending
-// job. The plate members and code path are otherwise UNTOUCHED by N5.1 (the cycle path is
-// added strictly beside them).
+// job. N5.1 added the cycle solve strictly beside the plate solve; later ownership work added
+// token metadata and atomic progress attribution without changing either solver's arithmetic.
 //
 // COOLPROP: the cycle/boot paths need the props backend, guarded on CRYO_HAVE_COOLPROP. Built
 // WITHOUT CoolProp, submitCycle still publishes an error-shaped SystemResult ("rebuild with
@@ -48,6 +51,7 @@
 #include <thread>
 #include <vector>
 
+#include "cryo/app/engine_coordinator.hpp"
 #include "cryo/conduction.hpp"  // ConductionBackend + BackendPreference (D-N6 factory)
 #include "cryo/plate/simulate.hpp"
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
@@ -85,14 +89,15 @@ class SolverThread {
   SolverThread(const SolverThread&) = delete;
   SolverThread& operator=(const SolverThread&) = delete;
 
-  // -- plate mailbox (N3.3) — UNCHANGED ------------------------------------------------------
+  // -- legacy explicit-sat-table plate mailbox (N3.3) -----------------------------------------
   // Submit a plate job (UI thread). Coalescing: replaces any not-yet-started pending plate job.
-  // `table` is the E1 saturation table (nullopt ⇒ E0). `label` is a status prefix echoed back.
-  void submit(cryo::PlateSimInput input, std::optional<cryo::SatTable> table, std::string label);
+  // `table` is the E1 saturation table (nullopt ⇒ E0).
+  void submit(cryo::PlateSimInput input, std::optional<cryo::SatTable> table,
+              std::optional<cryo::app::EngineJobToken> token = std::nullopt);
 
   struct Done {
     std::shared_ptr<const cryo::PlateSimResult> result;
-    std::string label;
+    std::optional<cryo::app::EngineJobToken> token;
   };
   // Poll (UI thread): the most recently finished plate solve since the last call, or nullopt.
   // Clears the ready flag so each finished solve is returned exactly once.
@@ -105,24 +110,25 @@ class SolverThread {
   // appended AFTER the solve's own — result.warnings.push(...prep.warnings)). Channels absent ⇒
   // a plain E0 solve (no props needed). COOLPROP-off + channels present ⇒ an error-shaped result
   // (rebuild-with-CoolProp message). Coalescing: replaces any not-yet-started auto job. The
-  // legacy submit()/takeResult() mailbox above is UNTOUCHED (the --solve-async byte gate is the
-  // tripwire). `label` is echoed back with the result.
-  void submitPlateAuto(cryo::PlateSimInput input, std::string label);
+  // legacy submit()/takeResult() solve path above is byte-preserved (the --solve-async gate is
+  // the tripwire); optional source-token metadata is additive.
+  void submitPlateAuto(cryo::PlateSimInput input,
+                       std::optional<cryo::app::EngineJobToken> token = std::nullopt);
   // Poll (UI thread): the most recently finished plate-auto solve since the last call. Reuses
-  // the Done shape (result + label).
+  // the Done shape (result + ownership token).
   std::optional<Done> takePlateAutoResult();
 
   // -- cycle mailbox (N5.1) — added BESIDE the plate mailbox ----------------------------------
   // Submit a cycle job (UI thread). Coalescing: replaces any not-yet-started pending cycle job.
   // `domesWanted` = refrigerants whose saturation dome the caller wants for P-h diagrams (the
-  // worker fetches each not already cached this run; per-dome failure is skipped). `label` is a
-  // status prefix echoed back with the result.
-  void submitCycle(cryo::SystemSpec spec, std::vector<std::string> domesWanted, std::string label);
+  // worker fetches each not already cached this run; per-dome failure is skipped).
+  void submitCycle(cryo::SystemSpec spec, std::vector<std::string> domesWanted,
+                   std::optional<cryo::app::EngineJobToken> token = std::nullopt);
 
   struct CycleDone {
     std::shared_ptr<const cryo::SystemResult> result;
     std::map<std::string, cryo::SaturationDome> domes;
-    std::string label;
+    std::optional<cryo::app::EngineJobToken> token;
   };
   // Poll (UI thread): the most recently finished cycle solve since the last call, or nullopt.
   std::optional<CycleDone> takeCycleResult();
@@ -141,10 +147,15 @@ class SolverThread {
   // Poll (UI thread): the fluid list published by a boot job since the last call, or nullopt.
   std::optional<BootDone> takeFluids();
 
-  bool busy() const { return busy_.load(std::memory_order_relaxed); }
-  // Last reported progress fraction in [0,1], or -1 when unknown/indeterminate.
-  double progress() const { return progress_.load(std::memory_order_relaxed); }
-  std::string note() const;  // last progress note (copied under lock)
+  /// True from the moment submit returns until the active batch and queued mailboxes drain.
+  bool busy() const { return busy_.load(std::memory_order_acquire); }
+  struct ProgressSnapshot {
+    std::optional<double> pct;  ///< nullopt = unknown/indeterminate.
+    std::string note;
+    std::optional<cryo::app::EngineJobToken> token;
+  };
+  /// One coherent copy of the last callback and the job generation that emitted it.
+  ProgressSnapshot progressSnapshot() const;
 
   // Choose the conduction engine for plate solves. Call BEFORE the first plate submit — the
   // backend is created lazily on the worker at the first plate job and reused for the session.
@@ -164,50 +175,48 @@ class SolverThread {
   void setInjectedBackend(cryo::conduction::ConductionBackend* b) {
     injectedBackend_.store(b, std::memory_order_release);
   }
-  // "gpu" or "cpu — <fallback reason>" once the first plate solve has created the backend;
-  // empty before that. Copied under lock (worker writes once, UI polls).
-  std::string engineDesc() const;
-
  private:
   void run();
   // Lazily create the worker-confined conduction backend per backendPref_. Called ONLY from
   // run(); logs the engine + any degradation reason to stderr once.
   cryo::conduction::ConductionBackend* conductionBackend();
-  // Lazily create the thread-confined props backend on the worker thread (mirrors buildE1Table
-  // in main.cpp). Returns nullptr when built without CoolProp. Called ONLY from run().
+  // Lazily create the thread-confined props backend on the worker thread. Returns nullptr when
+  // built without CoolProp. Called ONLY from run().
   cryo::PropsAPI* props();
+  void publishProgress(std::optional<double> pct, std::string note,
+                       std::optional<cryo::app::EngineJobToken> token);
 
   std::thread worker_;
   mutable std::mutex m_;  // guards BOTH mailboxes + BOTH done slots + the boot flags
   std::condition_variable cv_;
   bool stop_{false};
 
-  // plate mailbox (N3.3) — untouched
+  // Legacy explicit-sat-table mailbox; optional token fields tag ownership without changing solve data.
   bool hasJob_{false};
   cryo::PlateSimInput pendingInput_;
   std::optional<cryo::SatTable> pendingTable_;
-  std::string pendingLabel_;
+  std::optional<cryo::app::EngineJobToken> pendingToken_;
   bool hasResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneResult_;
-  std::string doneLabel_;
+  std::optional<cryo::app::EngineJobToken> doneToken_;
 
   // plate-auto mailbox (N7) — sat table built on the worker; added beside the plate mailbox
   bool hasAutoJob_{false};
   cryo::PlateSimInput pendingAutoInput_;
-  std::string pendingAutoLabel_;
+  std::optional<cryo::app::EngineJobToken> pendingAutoToken_;
   bool hasAutoResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneAutoResult_;
-  std::string doneAutoLabel_;
+  std::optional<cryo::app::EngineJobToken> doneAutoToken_;
 
   // cycle mailbox (N5.1)
   bool hasCycleJob_{false};
   cryo::SystemSpec pendingSpec_;
   std::vector<std::string> pendingDomes_;
-  std::string pendingCycleLabel_;
+  std::optional<cryo::app::EngineJobToken> pendingCycleToken_;
   bool hasCycleResult_{false};
   std::shared_ptr<const cryo::SystemResult> doneCycleResult_;
   std::map<std::string, cryo::SaturationDome> doneCycleDomes_;
-  std::string doneCycleLabel_;
+  std::optional<cryo::app::EngineJobToken> doneCycleToken_;
 
   // boot / fluids (N5.1)
   bool hasBootJob_{false};
@@ -229,12 +238,10 @@ class SolverThread {
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
   std::unique_ptr<cryo::conduction::ConductionBackend> backend_;
   bool backendTried_{false};
-  std::string engineDesc_;  // guarded by noteM_ (worker writes once, UI reads)
 
   std::atomic<bool> busy_{false};
-  std::atomic<double> progress_{-1.0};
-  mutable std::mutex noteM_;  // guards note_ (updated from the worker, read from UI)
-  std::string note_;
+  mutable std::mutex progressM_;
+  ProgressSnapshot progress_;  // pct/note/token are always read and written as one unit
 };
 
 }  // namespace cryostudio

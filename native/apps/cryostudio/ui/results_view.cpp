@@ -14,14 +14,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <limits>
-#include <map>
-#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "cryo/app/result_presentation.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/cycle/resultAnalysis.hpp"
 #include "cryo/types.hpp"
 #include "ph_diagram.hpp"
 #include "ui_scale.hpp"
@@ -44,6 +43,22 @@ constexpr ImU32 kBorder = IM_COL32(0x24, 0x34, 0x4a, 255);                  // -
 ImU32 withAlpha(ImVec4 col, float alpha) {
   col.w *= alpha;
   return ImGui::ColorConvertFloat4ToU32(col);
+}
+
+ImVec4 toneColor(cryo::app::ResultTone tone) {
+  switch (tone) {
+    case cryo::app::ResultTone::Muted: return kMuted;
+    case cryo::app::ResultTone::Ok: return kOk;
+    case cryo::app::ResultTone::Warning: return kWarn;
+    case cryo::app::ResultTone::Critical: return kDanger;
+    case cryo::app::ResultTone::Default: return kText;
+  }
+  return kText;
+}
+
+std::optional<ImVec4> optionalToneColor(cryo::app::ResultTone tone) {
+  if (tone == cryo::app::ResultTone::Default) return std::nullopt;
+  return toneColor(tone);
 }
 
 // rv-card: a bordered group. ImGui child auto-sizing needs a fixed height up front, which we
@@ -84,62 +99,9 @@ void sectionTitle(const char* text) {
 }
 
 // ---------------------------------------------------------------------------
-// helpers (ResultsView.tsx)
+// Pure result selection lives in cryo/app/result_presentation.hpp; only map
+// semantic roles onto ImGui colors here.
 // ---------------------------------------------------------------------------
-
-std::vector<std::string> stageLabels(const cryo::SystemResult& result) {
-  std::vector<std::string> labels;
-  if (result.loops.size() == 2) {
-    labels = {"Low stage", "High stage"};
-    return labels;
-  }
-  for (std::size_t i = 0; i < result.loops.size(); ++i) {
-    if (result.loops.size() > 1) {
-      labels.push_back("Loop " + std::to_string(i + 1));
-    } else {
-      labels.push_back("Loop");
-    }
-  }
-  return labels;
-}
-
-struct TaggedWarning {
-  cryo::SimWarning warning;
-  std::string source;
-};
-
-std::vector<TaggedWarning> collectWarnings(const cryo::SystemResult& result) {
-  const std::vector<std::string> labels = stageLabels(result);
-  std::vector<TaggedWarning> tagged;
-  for (const cryo::SimWarning& w : result.warnings) {
-    tagged.push_back(TaggedWarning{w, "System"});
-  }
-  for (std::size_t i = 0; i < result.loops.size(); ++i) {
-    const cryo::LoopResult& loop = result.loops[i];
-    const std::string label = i < labels.size() ? labels[i] : loop.loopId;
-    for (const cryo::SimWarning& w : loop.warnings) {
-      tagged.push_back(TaggedWarning{w, label + " (" + loop.refrigerant + ")"});
-    }
-  }
-  return tagged;
-}
-
-// dischargeClass: '' | 'rv-warn-t' | 'rv-danger-t' as an optional color (nullopt = default text).
-std::optional<ImVec4> dischargeClass(double dischargeT) {
-  const double tC = cryo::app::toC(dischargeT);
-  if (!std::isfinite(tC)) return std::nullopt;
-  if (tC > 135.0) return kDanger;
-  if (tC > 110.0) return kWarn;
-  return std::nullopt;
-}
-
-double totalCompressorPower(const cryo::SystemResult& result) {
-  double acc = 0.0;
-  for (const cryo::LoopResult& l : result.loops) {
-    if (std::isfinite(l.Wcomp)) acc += l.Wcomp;
-  }
-  return acc;
-}
 
 // ---------------------------------------------------------------------------
 // small presentational pieces
@@ -192,7 +154,8 @@ void loopCard(const cryo::LoopResult& loop, const std::string& title) {
     statRow("Pe / Pc", cryo::app::fmtP(loop.Pe) + " / " + cryo::app::fmtP(loop.Pc));
     statRow("Mass flow", cryo::app::fmtMdot(loop.massFlow));
     statRow("Pressure ratio", cryo::app::fmt(loop.pressureRatio, 2));
-    statRow("Discharge temp", cryo::app::fmtT(loop.dischargeT), dischargeClass(loop.dischargeT));
+    statRow("Discharge temp", cryo::app::fmtT(loop.dischargeT),
+            optionalToneColor(cryo::app::dischargeTone(loop)));
     statRow("Superheat / Subcool",
             cryo::app::fmt(loop.suctionSuperheat, 1) + " K / " + cryo::app::fmt(loop.subcooling, 1) + " K");
     statRow("Loop COP", cryo::app::fmtCOP(loop.COP));
@@ -270,26 +233,6 @@ void statePointTable(const std::vector<cryo::StatePoint>& points) {
 // EnergyBalanceCard.tsx
 // ---------------------------------------------------------------------------
 
-double gasWork(const cryo::LoopResult& loop) {
-  std::optional<double> h1;
-  std::optional<double> h2;
-  for (const cryo::StatePoint& p : loop.statePoints) {
-    if (p.id == "1") h1 = p.h;
-    if (p.id == "2") h2 = p.h;
-  }
-  if (h1.has_value() && h2.has_value() && std::isfinite(*h1) && std::isfinite(*h2)) {
-    return loop.massFlow * (*h2 - *h1);
-  }
-  return loop.Qcond - loop.Qevap;
-}
-
-ImVec4 closureClass(double pctAbs) {
-  if (!std::isfinite(pctAbs)) return kMuted;
-  if (pctAbs <= 0.5) return kOk;
-  if (pctAbs <= 2.0) return kWarn;
-  return kDanger;
-}
-
 std::string fmtResidual(double r) {
   if (!std::isfinite(r)) return "\xE2\x80\x94";
   char buf[32];
@@ -313,12 +256,14 @@ void energyBalanceCard(const cryo::SystemResult& result, const std::vector<std::
 
   const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                  ImGuiTableFlags_SizingStretchProp;
-  if (ImGui::BeginTable("##energybalance", 7, flags)) {
+  if (ImGui::BeginTable("##energybalance", 8, flags)) {
     ImGui::TableSetupColumn("Loop", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("Q\xCC\x87 evap", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("\xE1\xBA\x86 shaft", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("\xE1\xBA\x86 gas", ImGuiTableColumnFlags_WidthFixed);
-    ImGui::TableSetupColumn("Q\xCC\x87 evap + \xE1\xBA\x86 gas", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("Q\xCC\x87 suction", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("Q\xCC\x87 evap + \xE1\xBA\x86 gas + Q\xCC\x87 suction",
+                            ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("Q\xCC\x87 cond", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("Closure", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableHeadersRow();
@@ -326,12 +271,7 @@ void energyBalanceCard(const cryo::SystemResult& result, const std::vector<std::
     for (std::size_t i = 0; i < result.loops.size(); ++i) {
       const cryo::LoopResult& loop = result.loops[i];
       const std::string label = i < labels.size() ? labels[i] : loop.loopId;
-      const double Wgas = gasWork(loop);
-      const double lhs = loop.Qevap + Wgas;
-      double closurePct = std::numeric_limits<double>::quiet_NaN();
-      if (loop.Qcond != 0.0 && std::isfinite(loop.Qcond)) {
-        closurePct = ((lhs - loop.Qcond) / std::abs(loop.Qcond)) * 100.0;
-      }
+      const cryo::cycle::LoopEnergyAnalysis energy = cryo::cycle::analyzeLoopEnergy(loop);
 
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
@@ -343,15 +283,19 @@ void energyBalanceCard(const cryo::SystemResult& result, const std::vector<std::
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(cryo::app::fmtQ(loop.Wcomp).c_str());
       ImGui::TableNextColumn();
-      ImGui::TextUnformatted(cryo::app::fmtQ(Wgas).c_str());
+      ImGui::TextUnformatted(cryo::app::fmtQ(energy.gasWork).c_str());
       ImGui::TableNextColumn();
-      ImGui::TextUnformatted(cryo::app::fmtQ(lhs).c_str());
+      ImGui::TextUnformatted(cryo::app::fmtQ(energy.suctionHeatGain).c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(cryo::app::fmtQ(energy.accountedInput).c_str());
       ImGui::TableNextColumn();
       ImGui::TextUnformatted(cryo::app::fmtQ(loop.Qcond).c_str());
       ImGui::TableNextColumn();
       const std::string closureText =
-          std::isfinite(closurePct) ? cryo::app::fmt(closurePct, 2) + " %" : "\xE2\x80\x94";
-      ImGui::PushStyleColor(ImGuiCol_Text, closureClass(std::abs(closurePct)));
+          std::isfinite(energy.closurePct) ? cryo::app::fmt(energy.closurePct, 2) + " %"
+                                           : "\xE2\x80\x94";
+      ImGui::PushStyleColor(ImGuiCol_Text,
+                            toneColor(cryo::app::closureTone(energy.closurePct)));
       ImGui::TextUnformatted(closureText.c_str());
       ImGui::PopStyleColor();
     }
@@ -422,7 +366,7 @@ void severityIcon(cryo::WarningSeverity s) {
   ImGui::Dummy(ImVec2(d, d));
 }
 
-void warningsPanel(const std::vector<TaggedWarning>& warnings) {
+void warningsPanel(const std::vector<cryo::app::TaggedWarning>& warnings) {
   beginCardGroup();
   cardTitle("Warnings");
 
@@ -437,8 +381,8 @@ void warningsPanel(const std::vector<TaggedWarning>& warnings) {
     static constexpr cryo::WarningSeverity kOrder[] = {
         cryo::WarningSeverity::Critical, cryo::WarningSeverity::Warning, cryo::WarningSeverity::Info};
     for (cryo::WarningSeverity sev : kOrder) {
-      std::vector<const TaggedWarning*> group;
-      for (const TaggedWarning& w : warnings) {
+      std::vector<const cryo::app::TaggedWarning*> group;
+      for (const cryo::app::TaggedWarning& w : warnings) {
         if (w.warning.severity == sev) group.push_back(&w);
       }
       if (group.empty()) continue;
@@ -447,7 +391,7 @@ void warningsPanel(const std::vector<TaggedWarning>& warnings) {
       ImGui::Text("%s (%zu)", severityTitle(sev), group.size());
       ImGui::PopStyleColor();
 
-      for (const TaggedWarning* w : group) {
+      for (const cryo::app::TaggedWarning* w : group) {
         severityIcon(sev);
         ImGui::SameLine();
         ImGui::BeginGroup();
@@ -537,11 +481,11 @@ void drawErrorState(cryo::app::AppState& app, const cryo::SystemResult& result) 
   ImGui::PopStyleColor();
   endCardGroup();
 
-  warningsPanel(collectWarnings(result));
+  warningsPanel(cryo::app::collectDisplayWarnings(result));
 }
 
 void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result) {
-  const std::vector<std::string> labels = stageLabels(result);
+  const std::vector<std::string> labels = cryo::app::stageLabels(result);
   const bool isCascade = result.loops.size() == 2;
 
   if (app.cycleStale) staleBanner();
@@ -560,7 +504,7 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
   ImGui::SameLine();
   kpi("System COP", cryo::app::fmtCOP(result.systemCOP), "Q\xCC\x87 / \xCE\xA3\xE1\xBA\x86" "shaft");
   ImGui::SameLine();
-  kpi("Compressor power", cryo::app::fmtQ(totalCompressorPower(result)),
+  kpi("Compressor power", cryo::app::fmtQ(cryo::app::totalCompressorPower(result)),
       isCascade ? "both stages, shaft" : "shaft");
   if (result.cascadeQ.has_value()) {
     ImGui::SameLine();
@@ -631,7 +575,7 @@ void drawFullResults(cryo::app::AppState& app, const cryo::SystemResult& result)
 
   // ---- energy balance + warnings ----
   energyBalanceCard(result, labels);
-  warningsPanel(collectWarnings(result));
+  warningsPanel(cryo::app::collectDisplayWarnings(result));
 }
 
 }  // namespace

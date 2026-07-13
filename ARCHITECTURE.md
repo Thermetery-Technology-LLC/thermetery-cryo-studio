@@ -34,10 +34,11 @@ final report instead of editing it. **Never run `npm install`** — all dependen
 | `src/engine/cycle/lineLoss.ts` + `charge.ts` | cycle agent | Pure line-loss correlations (Churchill/Zivi) + refrigerant-charge inventory (v2; no CoolProp imports in `lineLoss.ts`) |
 | `src/engine/plate/` | plate agent | STL parse, voxelizer, FDM conduction solver, load-map presets |
 | `src/engine/worker/` | shell agent | Web Worker entry + client wrapper (protocol in `protocol.ts`) |
-| `src/store/` | contracts + shell agent | zustand store (`appStore.ts` is contract; shell may add files) |
-| `src/store/workshopStore.ts` | contracts | Workshop 3D sub-store: part transforms, tube routes, selection, `syncToGraph` (v2 contract) |
+| `src/store/` | contracts + shell agent | Zustand composition root, typed slices, and pure store transitions |
+| `src/store/workshopState.ts` + `workshopStore.ts` | contracts | Pure Workshop persistence contracts/sanitizer + live 3D sub-store actions and `syncToGraph` |
+| `src/domain/graph/compile.ts` | contracts | Graph-to-`SystemSpec` compiler and classified edge-role trace |
 | `src/ui/layout/` + `src/App.tsx` + `src/index.css` | shell agent | App chrome, tabs, toolbar, run button |
-| `src/ui/builder/` | builder agent | React Flow canvas, part palette, node components, inspector, graph→SystemSpec compiler |
+| `src/ui/builder/` | builder agent | React Flow canvas, part palette, node components, and inspector |
 | `src/ui/results/` | results agent | P-h diagram (SVG), KPI cards, state-point table, warnings |
 | `src/ui/platelab/` | plate-lab agent | three.js viewer, STL import, load-map editor, plate sim controls/readouts |
 | `src/ui/workshop/` | workshop agent | 3D workshop view: R3F scene, procedural part meshes, tube router, gizmos, live-physics HUD (v2) |
@@ -112,7 +113,7 @@ One-way in v1 (h_coolant entered manually or estimated; no boiling-curve feedbac
 The builder canvas is a React Flow graph. Node kinds: `compressor`, `condenser`, `evaporator`, `coldplate`,
 `txv`, `captube`, `cascadehx`. The refrigerant is a property of the **compressor** (one compressor per loop).
 `cascadehx` has two port pairs: hot side (low-stage condenser) and cold side (high-stage evaporator).
-`compileGraph(nodes, edges)` (in `src/ui/builder/compile.ts`, builder agent) walks connections and returns
+`compileGraph(nodes, edges)` (in `src/domain/graph/compile.ts`, contracts tier) walks connections and returns
 `{ spec: SystemSpec | null, errors: string[] }`. A valid loop is
 compressor → (condenser | cascadehx.hot) → (txv | captube) → (evaporator | coldplate | cascadehx.cold) → compressor.
 Cascade = two loops sharing one cascadehx. The store's `runCycle()` action calls this compiler.

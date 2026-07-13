@@ -1,0 +1,286 @@
+// ============================================================================================
+// window_staging_test.cpp — direct window startup source/modifier policy tests.
+// ============================================================================================
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "cli_options.hpp"
+#include "window_staging.hpp"
+
+#include "cryo/app/app_state.hpp"
+#include "cryo/app/demos.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+
+int failures = 0;
+
+void check(bool condition, const char* message) {
+  if (condition) return;
+  std::fprintf(stderr, "FAIL: %s\n", message);
+  ++failures;
+}
+
+bool contains(const std::string& value, const std::string& part) {
+  return value.find(part) != std::string::npos;
+}
+
+struct TemporaryFiles {
+  fs::path design = fs::temp_directory_path() / "cryostudio_window_staging_test.design.json";
+  fs::path mesh = fs::temp_directory_path() / "cryostudio_window_staging_test.stl";
+
+  TemporaryFiles() {
+    std::error_code ignored;
+    fs::remove(design, ignored);
+    fs::remove(mesh, ignored);
+  }
+
+  ~TemporaryFiles() {
+    std::error_code ignored;
+    fs::remove(design, ignored);
+    fs::remove(mesh, ignored);
+  }
+};
+
+bool writeText(const fs::path& path, const std::string& text) {
+  std::ofstream out(path, std::ios::binary);
+  out << text;
+  return out.good();
+}
+
+}  // namespace
+
+int main() {
+  TemporaryFiles files;
+
+  cryo::app::AppState seed;
+  const cryo::app::DemoDesign* seedDemo = cryo::app::findDemo("r290-chiller-1kw");
+  check(seedDemo != nullptr, "test fixture demo exists");
+  if (seedDemo != nullptr) seed.setGraph(seedDemo->nodes, seedDemo->edges);
+  check(writeText(files.design, seed.serializeDesign()), "temporary design fixture writes");
+  check(writeText(files.mesh,
+                  "solid triangle\n"
+                  "  facet normal 0 0 1\n"
+                  "    outer loop\n"
+                  "      vertex 0 0 0\n"
+                  "      vertex 10 0 0\n"
+                  "      vertex 0 10 0\n"
+                  "    endloop\n"
+                  "  endfacet\n"
+                  "endsolid triangle\n"),
+        "temporary STL fixture writes");
+
+  {
+    cryo::app::AppState app;
+    app.setView(cryo::app::AppView::Results);
+    cryostudio::Options opts;
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && staged.error.empty(), "no source is a valid startup no-op");
+    check(app.view == cryo::app::AppView::Results && app.nodes.empty(),
+          "no-source startup preserves AppState");
+    check(staged.startupRun == cryostudio::WindowStartupRun::None && staged.notices.empty(),
+          "no-source startup leaves Run intent and notices empty");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.demoRun = "r290-chiller-1kw";
+    opts.loadDemo = "cascade-minus45-400w";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && contains(staged.error, "choose at most one"),
+          "conflicting startup sources are rejected");
+    check(staged.startupRun == cryostudio::WindowStartupRun::None,
+          "rejected source combinations cannot encode a startup Run");
+    check(app.nodes.empty() && app.view == cryo::app::AppView::Builder,
+          "source conflict is rejected before mutation");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.loadDemo = "r290-chiller-1kw";
+    opts.selectNode = "demo1-comp";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && !app.nodes.empty() && app.view == cryo::app::AppView::Builder,
+          "load-demo stages its graph on Builder");
+    check(app.selectedNodeId == std::optional<std::string>{"demo1-comp"},
+          "select applies after the selected source");
+    check(staged.startupRun == cryostudio::WindowStartupRun::None,
+          "load-demo does not select a startup Run");
+    check(staged.notices.size() == 2 &&
+              staged.notices[0] ==
+                  "load-demo: staged 'r290-chiller-1kw' on the Builder view" &&
+              staged.notices[1] == "load-demo: selected 'demo1-comp'",
+          "load-demo preserves stdout marker text");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.demoRun = "cascade-minus45-400w";
+    opts.ws.wsDemo = true;
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && staged.startupRun == cryostudio::WindowStartupRun::DemoCycle,
+          "demo-run stages the cycle Run intent");
+    check(!app.nodes.empty() && app.view == cryo::app::AppView::Workshop,
+          "ws-demo overrides the demo-run landing view");
+    check(staged.notices.size() == 2 &&
+              staged.notices.back() == "ws-demo: staged the Workshop view",
+          "view override is reported after source staging");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.ws.wsDemo = true;
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.view == cryo::app::AppView::Workshop,
+          "ws-demo remains valid without a startup source");
+  }
+
+  {
+    cryo::app::AppState app;
+    app.setView(cryo::app::AppView::Results);
+    cryostudio::Options opts;
+    opts.openPath = files.design.string();
+    opts.meshPath = files.mesh.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && app.nodes.size() == 4 && app.view == cryo::app::AppView::Builder,
+          "open loads a serialized design and lands Builder");
+    check(app.plate.rawImport != nullptr && app.plate.meshTriangles == 1 &&
+              app.plate.meshName == files.mesh.filename().string(),
+          "open --mesh uses the transform-aware STL import pipeline");
+    check(staged.notices.size() == 2 && contains(staged.notices[1], "imported mesh"),
+          "open mesh import emits its own notice");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.plateDemo = files.design.string();
+    opts.importStl = files.mesh.string();
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(staged.ok && staged.startupRun == cryostudio::WindowStartupRun::DemoPlate,
+          "plate-demo stages the plate Run intent");
+    check(app.view == cryo::app::AppView::Platelab && app.plate.rawImport != nullptr,
+          "plate-demo accepts --import-stl and lands Plate Lab");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.demoRun = "not-a-demo";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && staged.error == "demo-run: unknown demo id 'not-a-demo'",
+          "invalid demo id reports its source");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = "__missing_window_staging_design__.json";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && contains(staged.error, "cannot open design file"),
+          "invalid open path is reported without printing");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.plateDemo = "__missing_window_staging_plate_design__.json";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && staged.error ==
+                            "plate-demo: cannot open "
+                            "__missing_window_staging_plate_design__.json",
+          "plate-demo missing-path marker remains byte-compatible");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.openPath = files.design.string();
+    opts.meshPath = "__missing_window_staging_mesh__.stl";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && contains(staged.error, "open: mesh: cannot open stl"),
+          "invalid open mesh path is attributed to the mesh modifier");
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.plateDemo = files.design.string();
+    opts.importStl = "__missing_window_staging_import__.stl";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && contains(staged.error, "plate-demo: import-stl: cannot open stl"),
+          "invalid plate-demo import path is attributed to import-stl");
+  }
+
+  {
+    struct RejectedModifier {
+      cryostudio::Options opts;
+      const char* expected;
+      const char* message;
+    };
+
+    RejectedModifier cases[6];
+    cases[0].opts.meshPath = "unused.stl";
+    cases[0].expected = "--mesh requires --open";
+    cases[0].message = "mesh without a source is rejected";
+    cases[1].opts.importStl = "unused.stl";
+    cases[1].expected = "--import-stl requires --plate-demo";
+    cases[1].message = "import-stl without a source is rejected";
+    cases[2].opts.demoRun = "r290-chiller-1kw";
+    cases[2].opts.meshPath = "unused.stl";
+    cases[2].expected = "--mesh requires --open";
+    cases[2].message = "mesh with demo-run is rejected";
+    cases[3].opts.loadDemo = "r290-chiller-1kw";
+    cases[3].opts.importStl = "unused.stl";
+    cases[3].expected = "--import-stl requires --plate-demo";
+    cases[3].message = "import-stl with load-demo is rejected";
+    cases[4].opts.plateDemo = files.design.string();
+    cases[4].opts.meshPath = "unused.stl";
+    cases[4].expected = "--mesh requires --open";
+    cases[4].message = "plate-demo rejects the open-only mesh modifier";
+    cases[5].opts.openPath = files.design.string();
+    cases[5].opts.importStl = "unused.stl";
+    cases[5].expected = "--import-stl requires --plate-demo";
+    cases[5].message = "open rejects the plate-demo-only import modifier";
+
+    for (const RejectedModifier& item : cases) {
+      cryo::app::AppState app;
+      const cryostudio::WindowStagingResult staged =
+          cryostudio::stageWindowStartup(app, item.opts);
+      check(!staged.ok && contains(staged.error, item.expected), item.message);
+      check(app.nodes.empty() && app.plate.rawImport == nullptr,
+            "incompatible geometry modifier is rejected before mutation");
+    }
+  }
+
+  {
+    cryo::app::AppState app;
+    cryostudio::Options opts;
+    opts.selectNode = "demo1-comp";
+    const cryostudio::WindowStagingResult staged =
+        cryostudio::stageWindowStartup(app, opts);
+    check(!staged.ok && contains(staged.error, "--select requires"),
+          "select without a populated source is rejected");
+  }
+
+  return failures == 0 ? 0 : 1;
+}

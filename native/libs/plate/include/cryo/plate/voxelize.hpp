@@ -12,6 +12,7 @@
 // ============================================================================================
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -22,6 +23,16 @@ namespace cryo::plate {
 
 inline constexpr int64_t MAX_TOTAL_CELLS = 2'500'000;
 inline constexpr int64_t MAX_SOLID_CELLS = 600'000;
+
+struct VoxelGridEstimate {
+  int64_t nx{0};
+  int64_t ny{0};
+  int64_t nz{0};
+  int64_t total{0};
+};
+
+/// Exact grid shape used by voxelize, exposed so presentation never duplicates its epsilon rule.
+VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double voxelSize);
 
 /// VoxelGrid extends VoxelGridInfo (nx,ny,nz,dx,origin) with the occupancy mask.
 struct VoxelGrid : cryo::VoxelGridInfo {

@@ -3,7 +3,7 @@
 // The shell owns the value: 1.0 (100%) unless View ▸ "Scale UI with Windows display" is on
 // (the default), in which case it is the GLFW window content scale — the Windows resolution
 // scaler, e.g. 1.5 at 150%. Fonts and ImGuiStyle metrics are scaled by the shell itself
-// (style.FontScaleDpi + ScaleAllSizes, applyUiScale in main.cpp); THIS accessor exists only
+// (style.FontScaleDpi + ScaleAllSizes, applyUiScale in window_app.cpp); THIS accessor exists only
 // for widgets sized in ABSOLUTE pixels (fixed field widths, the plate-viewport legend, combo
 // reserves) that ImGui cannot scale for us. `px * uiScale()` is the native analogue of CSS px
 // under the browser's devicePixelRatio — which the web mirror gets for free — so multiplying

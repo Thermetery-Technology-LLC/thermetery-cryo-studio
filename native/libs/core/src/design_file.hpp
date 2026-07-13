@@ -10,7 +10,7 @@
 // plate section incl. PlateChannelsUI-shaped fields, and per-edge LineSpec extraction); the
 // full builder-graph/workshop reification is app-layer work (cryo_app graph_io).
 //
-// Semantics ported from src/store/appStore.ts serializeDesign/loadDesign:
+// Semantics ported from src/store/designFile.ts parseDesignFile/serializeDesignFile:
 //   - versions 1..5 accepted; writer stamps version 5 (E4/P1).
 //   - app must be "cryo-studio" or "cryobench"; nodes/edges must be arrays.
 //   - unknown node `kind` REJECTS the whole file (error names the offending node).
@@ -21,7 +21,7 @@
 //   - plate.channels sanitized to PlateChannelsUI defaults field-by-field.
 //   - plate.load port regions sanitized (sanitizePortRegion) via channels.inlet/outlet.
 //   - mediumFlowCapacity serializes as the STRING "Infinity" when +inf, revives from it —
-//     key-scoped to exactly that member name (appStore.ts finding 4).
+//     key-scoped to exactly that member name (designFile.ts contract).
 //
 // The Infinity string transform is applied on PARSE (revive "Infinity"->+inf) and on SAVE
 // (encode +inf->"Infinity"), so the in-memory document holds a real +inf double under that
@@ -127,7 +127,7 @@ class DesignFile {
   std::vector<EdgeLine> edgeLines_;
 };
 
-// ---- sanitizer primitives (exposed for unit testing; mirror appStore.ts) -------------------
+// ---- sanitizer primitives (exposed for unit testing; mirror designFile.ts) -----------------
 // Templated on the nlohmann json type so they accept both the document's ordered_json subtrees
 // (from open()) and plain nlohmann::json (from unit tests) without a copy.
 

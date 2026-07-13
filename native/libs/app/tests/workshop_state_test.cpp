@@ -1,5 +1,6 @@
 // ============================================================================================
-// workshop_state_test.cpp (labels cpu;app) — the workshopStore.ts port contract (N8/W1):
+// workshop_state_test.cpp (labels cpu;app) — the split workshopState.ts persistence and
+// workshopStore.ts live-action port contract (N8/W1):
 //   - OrderedRecord upsert semantics (JS `{...old, [k]: v}` key-order rules);
 //   - the sanitizeWorkshop drop-rule table (one case per silent-drop rule, the autoRouted
 //     default, non-finite injections, v1-missing/non-object sections, and the JS
@@ -91,7 +92,7 @@ void orderedRecordSemantics() {
 // ---- (b) sanitizeWorkshop rule table ---------------------------------------------------------
 
 // 9 txv nodes t1..t9, 10 edges e1..e10, and a workshop section exercising one entry per
-// silent-drop rule (workshopStore.ts:198-241). Valid survivors: transforms t9 (first) and t1
+// silent-drop rule (workshopState.ts sanitizeWorkshop). Valid survivors: transforms t9 (first) and t1
 // (last); routes e1, e6, e7, e8 — all in DOCUMENT order.
 std::string sanitizeFixture() {
   ojson doc = ojson::object();

@@ -1,0 +1,231 @@
+// ============================================================================================
+// ResultsPanel.tsx native adapter. All formatting/threshold/provenance policy lives in
+// results_panel_model; this TU owns ImGui layout and component-local Apply feedback only.
+// ============================================================================================
+#include "plate_panels.hpp"
+
+#include "plate_panel_widgets.hpp"
+#include "results_panel_model.hpp"
+
+#include "../ui_scale.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace cryostudio::ui {
+
+namespace {
+
+namespace panel = plate_panel_detail;
+
+void chipBadge(const char* text, ImVec4 color) {
+  const float us = cryostudio::ui::uiScale();
+  const ImVec2 pad(8.0f * us, 2.0f * us);
+  const ImVec2 textSize = ImGui::CalcTextSize(text);
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  const ImVec2 size(textSize.x + pad.x * 2.0f, textSize.y + pad.y * 2.0f);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const ImU32 col = ImGui::ColorConvertFloat4ToU32(color);
+  dl->AddRect(p0, ImVec2(p0.x + size.x, p0.y + size.y), col, size.y * 0.5f);
+  dl->AddText(ImVec2(p0.x + pad.x, p0.y + pad.y), col, text);
+  ImGui::Dummy(size);
+}
+
+ImVec4 resultToneColor(PlateResultTone tone) {
+  switch (tone) {
+    case PlateResultTone::Hot: return panel::kHot;
+    case PlateResultTone::Ok: return panel::kOk;
+    case PlateResultTone::Warning: return panel::kWarn;
+    case PlateResultTone::Critical: return panel::kDanger;
+    case PlateResultTone::Default: return panel::kText;
+  }
+  return panel::kText;
+}
+
+void drawResultRows(const std::vector<PlateResultRow>& rows) {
+  for (const PlateResultRow& row : rows) {
+    if (!row.chip) {
+      panel::resRow(row.label, row.value, resultToneColor(row.tone),
+                    row.tooltip.has_value() ? row.tooltip->c_str() : nullptr,
+                    row.tooltipOnValue);
+      continue;
+    }
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::PushStyleColor(ImGuiCol_Text, panel::kMuted);
+    ImGui::TextUnformatted(row.label.c_str());
+    ImGui::PopStyleColor();
+    ImGui::TableNextColumn();
+    chipBadge(row.value.c_str(), resultToneColor(row.tone));
+  }
+}
+
+void warnList(const std::vector<cryo::SimWarning>& warnings) {
+  for (const cryo::SimWarning& warning : warnings) {
+    ImVec4 color(0.70f, 0.70f, 0.72f, 1.0f);
+    if (warning.severity == cryo::WarningSeverity::Warning)
+      color = ImVec4(1.0f, 0.80f, 0.20f, 1.0f);
+    else if (warning.severity == cryo::WarningSeverity::Critical)
+      color = ImVec4(1.0f, 0.35f, 0.30f, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, color);
+    ImGui::TextWrapped("▸ %s", warning.message.c_str());
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", warning.code.c_str());
+  }
+}
+
+void drawChannelsResults(cryo::app::AppState& state, PlateLabUiState& ui,
+                         const PlateChannelsView& channels) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+  panel::mutedText("Refrigerant channels");
+
+  if (ImGui::BeginTable("##res-ch-main", 2, ImGuiTableFlags_SizingStretchProp)) {
+    drawResultRows(channels.rows);
+    ImGui::EndTable();
+  }
+
+  if (channels.txvLine.has_value()) {
+    panel::hintText(channels.txvLine->text);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", channels.txvLine->tooltip.value_or("").c_str());
+    }
+  }
+
+  if (ImGui::BeginTable("##res-ch-table", 7,
+                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                            ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("id", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("ṁ (g/s)", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("ΔP (kPa)", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("exit", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("dryout", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("h̄", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("charge (g)", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableHeadersRow();
+
+    for (const PlateChannelTableRow& channel : channels.table) {
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(channel.id.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(channel.mdotGs.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(channel.deltaPKpa.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(channel.exit.c_str());
+      ImGui::TableNextColumn();
+      if (channel.dryoutChip)
+        chipBadge(channel.dryout.c_str(), resultToneColor(channel.dryoutTone));
+      else
+        ImGui::TextUnformatted(channel.dryout.c_str());
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", channel.dryoutTooltip.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(channel.hMean.c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextUnformatted(channel.chargeG.c_str());
+    }
+    ImGui::EndTable();
+  }
+
+  if (channels.accuracy.chip)
+    chipBadge(channels.accuracy.text.c_str(), panel::kMuted);
+  else
+    panel::hintText(channels.accuracy.text);
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("%s", channels.accuracy.tooltip.value_or("").c_str());
+  }
+
+  ImGui::Dummy(ImVec2(0.0f, 6.0f * cryostudio::ui::uiScale()));
+  if (ImGui::Button("Apply duty + ΔP to loop",
+                    ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
+    ui.applyStatus = state.applyPlateToLoop();
+  }
+  if (const auto status = presentPlateApplyStatus(ui.applyStatus); status.has_value()) {
+    panel::styledWrapped(status->text, resultToneColor(status->tone));
+  }
+}
+
+void drawFloodedResults(const PlateResultsReadyView& results) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+  panel::mutedText("Flooded level (from charge)");
+  if (ImGui::BeginTable("##res-flooded", 2, ImGuiTableFlags_SizingStretchProp)) {
+    drawResultRows(results.flooded->rows);
+    ImGui::EndTable();
+  }
+  if (results.flooded->hint.has_value()) panel::hintText(*results.flooded->hint);
+}
+
+}  // namespace
+
+void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
+  panel::beginCardGroup();
+  panel::mutedText("Results");
+
+  const std::shared_ptr<const cryo::PlateSimResult> result = state.plate.result;
+  const cryo::app::PlateResultPresentationProvenance* provenance =
+      state.plate.resultPresentationProvenance.has_value()
+          ? &*state.plate.resultPresentationProvenance
+          : nullptr;
+  const PlateResultsView& presentation = presentPlateResultsCached(
+      ui.resultsPresentation, result, state.plate.running, provenance);
+  const auto* ready = std::get_if<PlateResultsReadyView>(&presentation);
+  setPlateChannelsResultsMounted(ui, ready != nullptr && ready->channels.has_value());
+
+  if (const auto* empty = std::get_if<PlateResultsEmptyView>(&presentation)) {
+    panel::hintText(empty->message);
+    panel::endCardGroup();
+    return;
+  }
+
+  if (const auto* failed = std::get_if<PlateResultsFailedView>(&presentation)) {
+    panel::beginCardGroup();
+    panel::styledWrapped("Plate solve failed", panel::kDanger);
+    panel::styledWrapped(failed->error, panel::kText);
+    panel::endCardGroup(ImGui::ColorConvertFloat4ToU32(panel::kDanger));
+    if (!failed->warnings.empty()) warnList(failed->warnings);
+    panel::endCardGroup();
+    return;
+  }
+
+  if (ready == nullptr) {
+    panel::endCardGroup();
+    return;
+  }
+
+  if (ImGui::BeginTable("##res-main", 2, ImGuiTableFlags_SizingStretchProp)) {
+    drawResultRows(ready->main);
+    ImGui::EndTable();
+  }
+
+  if (!ready->junctions.empty()) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+    panel::mutedText("Junction estimate");
+    if (ImGui::BeginTable("##res-junc", 2, ImGuiTableFlags_SizingStretchProp)) {
+      drawResultRows(ready->junctions);
+      ImGui::EndTable();
+    }
+  }
+
+  if (ready->contacts.has_value()) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+    panel::mutedText("Contact stack (junction)");
+    if (ImGui::BeginTable("##res-contact", 2, ImGuiTableFlags_SizingStretchProp)) {
+      drawResultRows(*ready->contacts);
+      ImGui::EndTable();
+    }
+  }
+
+  if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels);
+  if (ready->flooded.has_value()) drawFloodedResults(*ready);
+  if (!ready->warnings.empty()) warnList(ready->warnings);
+
+  panel::endCardGroup();
+}
+
+}  // namespace cryostudio::ui

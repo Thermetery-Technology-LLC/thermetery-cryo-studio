@@ -169,7 +169,7 @@ struct CondenserParams {
   double mediumInletT{0};  ///< K.
   /// W/K; +Infinity encodes a fixed-temperature reservoir. NOTE: serialized as the STRING
   /// "Infinity" in design JSON — the (de)serializer transform is key-scoped to exactly this
-  /// field (appStore.ts finding 4).
+  /// field (designFile.ts contract).
   double mediumFlowCapacity{0};
   double subcooling{0};    ///< K, ≥ 0.
 };

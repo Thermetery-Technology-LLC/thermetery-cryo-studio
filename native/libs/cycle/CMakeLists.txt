@@ -27,6 +27,7 @@ add_library(cryo_cycle STATIC
   src/lineSegments.cpp
   src/charge.cpp
   src/report.cpp
+  src/resultAnalysis.cpp
   src/warnings.cpp
   src/env.cpp
   src/singleStage.cpp
@@ -66,6 +67,7 @@ set(_cycle_guard_sources
   src/lineSegments.cpp
   src/charge.cpp
   src/report.cpp
+  src/resultAnalysis.cpp
   src/warnings.cpp
   src/env.cpp
   src/singleStage.cpp
@@ -81,6 +83,7 @@ set(_cycle_guard_sources
   include/cryo/cycle/lineSegments.hpp
   include/cryo/cycle/charge.hpp
   include/cryo/cycle/report.hpp
+  include/cryo/cycle/resultAnalysis.hpp
   include/cryo/cycle/warnings.hpp
   include/cryo/cycle/env.hpp
   include/cryo/cycle/singleStage.hpp
@@ -116,7 +119,7 @@ endforeach()
 # --------------------------------------------------------------------------------------------
 if(CRYO_BUILD_TESTS)
   # ---- Pure-module suites (label cpu; no CoolProp needed) ----
-  foreach(_t cycle_solver_utils cycle_lineloss cycle_components)
+  foreach(_t cycle_solver_utils cycle_lineloss cycle_components cycle_result_analysis)
     add_executable(${_t}_test tests/${_t}_test.cpp)
     target_link_libraries(${_t}_test PRIVATE cryo_cycle cryo_core_headers)
     target_include_directories(${_t}_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")

@@ -1,0 +1,122 @@
+// ============================================================================================
+// plate_lab_view_model.cpp - pure Plate Lab component-lifetime transitions.
+// ============================================================================================
+#include "ui/platelab/plate_lab_view_model.hpp"
+
+#include <cassert>
+#include <utility>
+
+namespace cryostudio::ui {
+
+namespace {
+
+std::size_t domainIndex(PlateDraftDomain domain) {
+  return static_cast<std::size_t>(domain);
+}
+
+}  // namespace
+
+PlateFieldDraft& plateFieldDraft(PlateLabUiState& state, std::uint32_t fieldId) {
+  PlateLabAdapterState& adapter = state.adapter;
+  const PlateDraftDomain domain =
+      adapter.activeDraftDomain.value_or(PlateDraftDomain::Controls);
+  const std::uint64_t generation = adapter.draftGenerations[domainIndex(domain)];
+  PlateFieldDraft& draft = adapter.numberFields[fieldId];
+  if (draft.domain != domain || draft.generation != generation) {
+    draft = PlateFieldDraft{};
+    draft.domain = domain;
+    draft.generation = generation;
+  }
+  draft.lastSeenPass = adapter.activeDraftPass;
+  return draft;
+}
+
+void beginPlateDraftDomain(PlateLabUiState& state, PlateDraftDomain domain) {
+  PlateLabAdapterState& adapter = state.adapter;
+  assert(!adapter.activeDraftDomain.has_value());
+  adapter.activeDraftDomain = domain;
+  adapter.activeDraftPass = adapter.nextDraftPass++;
+}
+
+void endPlateDraftDomain(PlateLabUiState& state, PlateDraftDomain domain) {
+  PlateLabAdapterState& adapter = state.adapter;
+  assert(adapter.activeDraftDomain == std::optional<PlateDraftDomain>(domain));
+  const std::uint64_t pass = adapter.activeDraftPass;
+  for (auto it = adapter.numberFields.begin(); it != adapter.numberFields.end();) {
+    if (it->second.domain == domain && it->second.lastSeenPass != pass)
+      it = adapter.numberFields.erase(it);
+    else
+      ++it;
+  }
+  adapter.activeDraftDomain.reset();
+  adapter.activeDraftPass = 0;
+}
+
+void invalidatePlateDraftDomain(PlateLabUiState& state, PlateDraftDomain domain) {
+  PlateLabAdapterState& adapter = state.adapter;
+  ++adapter.draftGenerations[domainIndex(domain)];
+  for (auto it = adapter.numberFields.begin(); it != adapter.numberFields.end();) {
+    if (it->second.domain == domain)
+      it = adapter.numberFields.erase(it);
+    else
+      ++it;
+  }
+}
+
+std::uint64_t plateDraftGeneration(const PlateLabUiState& state, PlateDraftDomain domain) {
+  return state.adapter.draftGenerations[domainIndex(domain)];
+}
+
+LoadMapStructuralResult applyLoadMapStructuralIntent(
+    const std::vector<cryo::HeatSourceRect>& sources, const std::set<int>& selected,
+    const LoadMapStructuralIntent& intent, double plateW, double plateD) {
+  LoadMapStructuralResult result{false, sources, selected};
+  switch (intent.kind) {
+    case LoadMapStructuralKind::Replace:
+      result.sources = intent.replacement;
+      result.selected.clear();
+      result.applied = true;
+      break;
+    case LoadMapStructuralKind::Duplicate:
+      if (intent.index < sources.size()) {
+        result.sources = cryo::app::withDuplicatedSource(
+            sources, static_cast<int>(intent.index), plateW, plateD);
+        result.selected = {static_cast<int>(sources.size())};
+        result.applied = true;
+      }
+      break;
+    case LoadMapStructuralKind::Remove:
+      if (intent.index < sources.size()) {
+        result.sources.clear();
+        result.sources.reserve(sources.size() - 1);
+        for (std::size_t i = 0; i < sources.size(); ++i)
+          if (i != intent.index) result.sources.push_back(sources[i]);
+        result.selected =
+            cryo::app::reindexAfterRemove(selected, static_cast<int>(intent.index));
+        result.applied = true;
+      }
+      break;
+    case LoadMapStructuralKind::Add:
+      result.sources = cryo::app::withAddedSource(sources, plateW, plateD);
+      result.selected = {static_cast<int>(sources.size())};
+      result.applied = true;
+      break;
+  }
+  return result;
+}
+
+void requestPlateRun(PlateLabFrameCommands& commands) { commands.runRequested = true; }
+
+bool takePlateRunRequest(PlateLabFrameCommands& commands) {
+  const bool requested = commands.runRequested;
+  commands.runRequested = false;
+  return requested;
+}
+
+void plateLabViewUnmounted(PlateLabUiState& state) { state = PlateLabUiState{}; }
+
+void setPlateChannelsResultsMounted(PlateLabUiState& state, bool mounted) {
+  if (!mounted) state.applyStatus.reset();
+}
+
+}  // namespace cryostudio::ui

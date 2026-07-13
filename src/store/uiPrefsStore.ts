@@ -27,6 +27,14 @@ export interface CameraPose {
   target: [number, number, number];
 }
 
+/** Geometry transition identity for Plate Lab view defaults. Visibility-only
+ * hidden-body changes are deliberately excluded. */
+export interface PlateMeshViewIdentity {
+  geometry: unknown;
+  loadFace: string | null;
+  centered: boolean | null;
+}
+
 export interface UiPrefsStore {
   // --- workshop HUD (pure preference; no lifecycle reset) ---
   hudCollapsed: boolean;
@@ -54,10 +62,10 @@ export interface UiPrefsStore {
 
   /** Identity of the mesh/result the plate toggles were last (re)initialised
    *  for — used to distinguish a genuinely new sim from a bare remount. */
-  plateMeshRef: unknown;
+  plateMeshRef: PlateMeshViewIdentity | null;
   plateResultRef: unknown;
   /** New mesh ⇒ reveal the CAD surface so the imported geometry is visible. */
-  notePlateMesh: (mesh: unknown) => void;
+  notePlateMesh: (identity: PlateMeshViewIdentity) => void;
   /** New result ⇒ full view, temperature overlay, CAD hidden to peek at the
    *  field. No-op when the result is the same object (a remount). */
   notePlateResult: (result: unknown) => void;
@@ -83,9 +91,17 @@ export const useUiPrefs = create<UiPrefsStore>((set, get) => ({
 
   plateMeshRef: null,
   plateResultRef: null,
-  notePlateMesh: (mesh) => {
-    if (get().plateMeshRef === mesh) return;
-    set({ plateMeshRef: mesh, plateShowCad: true });
+  notePlateMesh: (identity) => {
+    const previous = get().plateMeshRef;
+    if (
+      previous !== null &&
+      previous.geometry === identity.geometry &&
+      previous.loadFace === identity.loadFace &&
+      previous.centered === identity.centered
+    ) {
+      return;
+    }
+    set({ plateMeshRef: identity, plateShowCad: true });
   },
   notePlateResult: (result) => {
     if (get().plateResultRef === result) return;

@@ -1,0 +1,269 @@
+// ============================================================================================
+// Direct contract tests for the pure native Plate Results presenter and weak-owner cache.
+// ============================================================================================
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+
+#include "ui/platelab/results_panel_model.hpp"
+
+namespace {
+
+int failures = 0;
+
+const std::string kDegree = "\xC2\xB0";
+const std::string kDelta = "\xCE\x94";
+const std::string kEnDash = "\xE2\x80\x93";
+const std::string kEmDash = "\xE2\x80\x94";
+const std::string kEllipsis = "\xE2\x80\xA6";
+const std::string kPlusMinus = "\xC2\xB1";
+const std::string kMiddleDot = "\xC2\xB7";
+const std::string kSuperscriptTwo = "\xC2\xB2";
+const std::string kDoublePrime = "\xE2\x80\xB3";
+const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
+
+void check(bool condition, const char* message) {
+  if (condition) return;
+  std::fprintf(stderr, "FAIL: %s\n", message);
+  ++failures;
+}
+
+cryo::PlateSimResult readyResult() {
+  cryo::PlateSimResult result;
+  result.ok = true;
+  result.grid = cryo::VoxelGridInfo{2, 1, 1, 1.0, {10.0, 20.0, 30.0}};
+  result.solid = {1, 1};
+  result.T = {280.0f, 300.0f};
+  result.Tmax = 300.0;
+  result.TbaseAvg = 290.0;
+  result.Rjc = 0.25;
+  result.totalPower = 40.0;
+  result.wettedArea = 0.01234;
+  result.energyBalance = {40.0, 39.6, 0.00999};
+  result.iterations = 12;
+  return result;
+}
+
+cryo::PlateChannelsResult channelsResult() {
+  cryo::ChannelResult channel;
+  channel.id = 3;
+  channel.mdot = 0.00125;
+  channel.dP = 12345.0;
+  channel.exitQuality = 0.0;
+  channel.exitSuperheat = 8.0;
+  channel.dryout = true;
+  channel.dryoutMarginK = -1.25;
+  channel.hMean = 2345.0;
+  channel.charge = 0.004321;
+
+  cryo::PlateChannelsResult channels;
+  channels.channels = {channel};
+  channels.totalDP = 12345.0;
+  channels.mixedExitSuperheat = 7.0;
+  channels.duty = 105.0;
+  channels.converged = true;
+  return channels;
+}
+
+}  // namespace
+
+int main() {
+  using cryostudio::ui::PlateResultTone;
+  using cryostudio::ui::PlateResultsEmptyView;
+  using cryostudio::ui::PlateResultsFailedView;
+  using cryostudio::ui::PlateResultsPresentationCache;
+  using cryostudio::ui::PlateResultsReadyView;
+
+  const auto idle = cryostudio::ui::presentPlateResults(nullptr, false, nullptr);
+  const auto solving = cryostudio::ui::presentPlateResults(nullptr, true, nullptr);
+  check(std::get<PlateResultsEmptyView>(idle).message ==
+            "No plate result yet. Load a mesh and run the plate sim." &&
+            std::get<PlateResultsEmptyView>(solving).message == "Solving" + kEllipsis,
+        "empty states use exact idle/running messages");
+
+  cryo::PlateSimResult failed;
+  failed.ok = false;
+  failed.warnings.push_back({"BROKEN", cryo::WarningSeverity::Critical, "bad input"});
+  auto failedView = cryostudio::ui::presentPlateResults(&failed, false, nullptr);
+  check(std::get<PlateResultsFailedView>(failedView).error == "Unknown error" &&
+            std::get<PlateResultsFailedView>(failedView).warnings.size() == 1,
+        "failed state supplies fallback error and preserves warnings");
+  failed.error = "worker failed";
+  failedView = cryostudio::ui::presentPlateResults(&failed, false, nullptr);
+  check(std::get<PlateResultsFailedView>(failedView).error == "worker failed",
+        "failed state preserves explicit error");
+
+  cryo::app::PlateResultPresentationProvenance provenance;
+  cryo::HeatSourceRect source;
+  source.x = 0.0;
+  source.y = 0.0;
+  source.w = 1.0;
+  source.d = 1.0;
+  source.power = 40.0;
+  source.label = "die";
+  provenance.loadSources = {source};
+  provenance.channelsCorrelation = cryo::BoilingCorrelation::Kandlikar;
+  provenance.channelCycleContext =
+      cryo::app::PlateChannelCycleContext{"loop-low", 100.0, 5.0};
+
+  cryo::PlateSimResult result = readyResult();
+  auto readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  const auto& ready = std::get<PlateResultsReadyView>(readyVariant);
+  check(ready.main.size() == 8 && ready.main[0].label == "T max" &&
+            ready.main[0].tone == PlateResultTone::Hot &&
+            ready.main[3].value == "10 K" && ready.main[6].value == "1 %" &&
+            ready.main[6].tone == PlateResultTone::Ok,
+        "ready main rows own arithmetic, formatting, and strict balance tone");
+  check(ready.junctions.size() == 1 && ready.junctions[0].label == "die" &&
+            ready.junctions[0].value == "6.9 " + kDegree + "C" &&
+            ready.junctions[0].tooltip ==
+                std::optional<std::string>("mean of 1 loaded voxel columns"),
+        "junction projection uses result origin plus solve-time local sources");
+
+  result.energyBalance.relError = 0.01;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).main[6].tone ==
+            PlateResultTone::Warning,
+        "exactly one-percent energy imbalance warns");
+  result.energyBalance.relError = std::numeric_limits<double>::quiet_NaN();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).main[6].value == kEmDash &&
+            std::get<PlateResultsReadyView>(readyVariant).main[6].tone ==
+                PlateResultTone::Warning,
+        "non-finite energy balance never renders NaN");
+
+  result = readyResult();
+  source.x = 50.0;
+  provenance.loadSources = {source};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).junctions.size() == 1 &&
+            std::get<PlateResultsReadyView>(readyVariant).junctions[0].value == kEmDash,
+        "valid but off-grid sources retain an em-dash junction row");
+  result.T.clear();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).junctions.empty(),
+        "mismatched result arrays suppress the junction scan");
+
+  result = readyResult();
+  cryo::ContactSourceResult contact;
+  contact.label = "";
+  contact.TbaseAvg = 300.0;
+  contact.appliedPower = 25.0;
+  contact.contactResistance = 12.5;
+  contact.junctionTemp = 303.0;
+  result.contactSources = std::vector<cryo::ContactSourceResult>{contact};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).contacts.has_value() &&
+            (*std::get<PlateResultsReadyView>(readyVariant).contacts)[0].label == "source 1" &&
+            (*std::get<PlateResultsReadyView>(readyVariant).contacts)[0].value ==
+                "29.9 " + kDegree + "C (+3 K)" &&
+            (*std::get<PlateResultsReadyView>(readyVariant).contacts)[0].tooltip ==
+                std::optional<std::string>("R" + kDoublePrime + " 12.5 K" + kMiddleDot +
+                                           "mm" + kSuperscriptTwo + "/W over 25 W"),
+        "contact rows own fallback labels, delta, and tooltip");
+  result.contactSources = std::vector<cryo::ContactSourceResult>{};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).contacts.has_value() &&
+            std::get<PlateResultsReadyView>(readyVariant).contacts->empty(),
+        "present-empty contact field remains distinct from absence");
+  result.contactSources.reset();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(!std::get<PlateResultsReadyView>(readyVariant).contacts.has_value(),
+        "absent contact field remains absent");
+
+  result.channels = channelsResult();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  const auto& channels = *std::get<PlateResultsReadyView>(readyVariant).channels;
+  check(channels.rows.size() == 5 && channels.rows[1].tone == PlateResultTone::Default &&
+            channels.rows[2].chip && channels.rows[2].tone == PlateResultTone::Ok,
+        "five-percent duty boundary stays unflagged and convergence is a chip");
+  check(channels.txvLine.has_value() &&
+            channels.txvLine->text ==
+                "exit SH vs TXV setpoint: 7 K vs 5 K (2 K off)",
+        "TXV line uses captured matching-loop setpoint");
+  check(channels.table.size() == 1 && channels.table[0].mdotGs == "1.25" &&
+            channels.table[0].deltaPKpa == "12.3" && channels.table[0].exit == "x 0" &&
+            channels.table[0].dryout == "dryout" && channels.table[0].dryoutChip &&
+            channels.table[0].dryoutTone == PlateResultTone::Warning &&
+            channels.table[0].dryoutTooltip == "dryout margin -1.3 K" &&
+            channels.table[0].chargeG == "4.321",
+        "channel table owns union selection and SI-to-display conversions");
+  check(channels.accuracy.text == "boiling h: Kandlikar " + kAccuracyRange + " class" &&
+            channels.accuracy.chip,
+        "accuracy badge names the solve-time Kandlikar correlation");
+  provenance.channelsCorrelation = cryo::BoilingCorrelation::GungorWinterton;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).channels->accuracy.text ==
+            "boiling h: Gungor-Winterton " + kAccuracyRange + " class",
+        "accuracy badge names the solve-time Gungor-Winterton correlation");
+  provenance.channelsCorrelation = cryo::BoilingCorrelation::Kandlikar;
+
+  result.channels->duty = 105.1;
+  provenance.channelCycleContext->txvSuperheat.reset();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).channels->rows[1].tone ==
+            PlateResultTone::Warning &&
+            !std::get<PlateResultsReadyView>(readyVariant).channels->txvLine.has_value(),
+        "greater-than-five-percent warns while capillary context has no TXV line");
+  provenance.channelCycleContext.reset();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(std::get<PlateResultsReadyView>(readyVariant).channels->rows.size() == 4,
+        "manual-source provenance omits loop comparison and TXV line");
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  check(std::get<PlateResultsReadyView>(readyVariant).channels->accuracy.text ==
+            "boiling h: " + kAccuracyRange + " correlation class",
+        "missing provenance uses a generic correlation badge");
+
+  result.flooded = cryo::FloodedChargeResult{0.375, 0.0, 0.125, 0.0234, 0.0, 0.81, 3, false};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& floodedReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(floodedReady.flooded.has_value() && floodedReady.flooded->rows.size() == 4 &&
+            floodedReady.flooded->rows[0].value == "37.5 %" &&
+            floodedReady.flooded->rows[2].value == "23.4 g" &&
+            floodedReady.flooded->hint ==
+                std::optional<std::string>("level did not converge"),
+        "flooded view owns percentages, mass conversion, and convergence state");
+
+  check(!cryostudio::ui::presentPlateApplyStatus(std::nullopt).has_value(),
+        "absent apply status has no presentation");
+  const auto applied = cryostudio::ui::presentPlateApplyStatus(
+      cryo::app::AppState::ApplyResult{true, {}});
+  const auto refused = cryostudio::ui::presentPlateApplyStatus(
+      cryo::app::AppState::ApplyResult{false, {}});
+  check(applied->tone == PlateResultTone::Ok && refused->tone == PlateResultTone::Critical &&
+            applied->text ==
+                "Applied duty + " + kDelta + "P to the cold-plate node " + kEmDash +
+                    " re-run the cycle to see the effect." &&
+            refused->text == "Could not apply to the loop.",
+        "apply status owns exact success and fallback failure strings");
+
+  PlateResultsPresentationCache cache;
+  auto owned = std::make_shared<const cryo::PlateSimResult>(readyResult());
+  const auto& cachedFirst = cryostudio::ui::presentPlateResultsCached(
+      cache, owned, false, &provenance);
+  const auto* firstReady = std::get_if<PlateResultsReadyView>(&cachedFirst);
+  check(firstReady != nullptr && firstReady->main[0].value == "26.9 " + kDegree + "C",
+        "cache builds the first small presentation");
+  std::weak_ptr<const cryo::PlateSimResult> lifetime = owned;
+  owned.reset();
+  check(lifetime.expired() && cache.owner.expired(),
+        "presentation cache does not retain the voxel result");
+  const std::shared_ptr<const cryo::PlateSimResult> replacement =
+      std::make_shared<const cryo::PlateSimResult>(result);
+  const auto& cachedReplacement = cryostudio::ui::presentPlateResultsCached(
+      cache, replacement, false, nullptr);
+  check(std::get_if<PlateResultsReadyView>(&cachedReplacement) != nullptr,
+        "new shared-owner identity rebuilds after an expired owner");
+  const std::shared_ptr<const cryo::PlateSimResult> none;
+  const auto& cachedEmpty =
+      cryostudio::ui::presentPlateResultsCached(cache, none, true, nullptr);
+  check(std::get<PlateResultsEmptyView>(cachedEmpty).message == "Solving" + kEllipsis &&
+            cache.owner.expired(),
+        "clearing the result clears the cache key and tracks running empty state");
+
+  return failures == 0 ? 0 : 1;
+}

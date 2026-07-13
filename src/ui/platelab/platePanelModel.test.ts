@@ -1,0 +1,284 @@
+import { describe, expect, it } from 'vitest';
+import type { PortRegion, TriangleMesh } from '../../engine/types';
+import { defaultPlateChannelsUI } from '../../store/plateInput';
+import type { MeshImportSettings } from '../../store/plateMeshState';
+import {
+  LOAD_FACE_OPTIONS,
+  MESH_UNIT_OPTIONS,
+  WETTED_HELP,
+  channelsCardPresentation,
+  estimateGridCells,
+  formatGridCells,
+  gridCellCapNote,
+  isDefaultMeshImport,
+  meshImportControlsDisabled,
+  meshUnitFactor,
+  portReadout,
+  presentPlateBodyRows,
+  reduceMeshImportIntent,
+  reducePlateChannelsPatch,
+  reducePlateControlIntent,
+  savedMeshImportHint,
+  type PlateControlState,
+} from './platePanelModel';
+
+function meshImport(
+  patch: Partial<MeshImportSettings> = {},
+): MeshImportSettings {
+  return { loadFace: '-z', center: false, hiddenBodies: [], ...patch };
+}
+
+function controlState(
+  patch: Partial<Omit<PlateControlState, 'channels'>> & {
+    channels?: Partial<PlateControlState['channels']>;
+  } = {},
+): PlateControlState {
+  return {
+    material: patch.material ?? { name: 'Copper', k: 390 },
+    TcoolantMode: patch.TcoolantMode ?? 'fromCycle',
+    wettedMode: patch.wettedMode ?? 'internalChannels',
+    channels: { ...defaultPlateChannelsUI(), ...patch.channels },
+  };
+}
+
+describe('Plate Geometry presentation and reducers', () => {
+  it('pins unit/load-face order, labels, and unit factors', () => {
+    expect(MESH_UNIT_OPTIONS.map(({ value, label }) => [value, label])).toEqual([
+      ['mm', 'mm (typical CAD export)'],
+      ['inch', 'inch'],
+      ['m', 'm'],
+    ]);
+    expect(meshUnitFactor('mm')).toBe(0.001);
+    expect(meshUnitFactor('inch')).toBe(0.0254);
+    expect(meshUnitFactor('m')).toBe(1);
+    expect(LOAD_FACE_OPTIONS).toEqual([
+      ['-z', '-z — bottom, as authored'],
+      ['+z', '+z — top'],
+      ['-x', '-x'],
+      ['+x', '+x'],
+      ['-y', '-y'],
+      ['+y', '+y'],
+    ]);
+  });
+
+  it('derives disabled and saved-settings states byte-exactly', () => {
+    const defaults = meshImport();
+    expect(isDefaultMeshImport(defaults)).toBe(true);
+    expect(meshImportControlsDisabled(defaults, false)).toBe(true);
+    expect(savedMeshImportHint(defaults, false)).toBeNull();
+
+    const saved = meshImport({ loadFace: '+y', center: true, hiddenBodies: [1, 4] });
+    expect(isDefaultMeshImport(saved)).toBe(false);
+    expect(meshImportControlsDisabled(saved, false)).toBe(false);
+    expect(savedMeshImportHint(saved, false)).toBe(
+      'Saved import settings (face +y, centered, 2 hidden bodies) will apply when you re-import the STL.',
+    );
+    expect(savedMeshImportHint(saved, true)).toBeNull();
+  });
+
+  it('preformats imported-body rows for identity-memoized renderers', () => {
+    const body = (x: number): TriangleMesh => ({
+      positions: new Float32Array([x, 0, 0, x + 0.001, 0, 0, x, 0.002, 0.003]),
+    });
+    expect(presentPlateBodyRows(null, [])).toEqual([]);
+    expect(presentPlateBodyRows([body(0), body(0.01)], [1, 1])).toEqual([
+      { index: 0, label: 'Body 1', visible: true, detail: '1 tris · 1 mm × 2 mm × 3 mm' },
+      { index: 1, label: 'Body 2', visible: false, detail: '1 tris · 1 mm × 2 mm × 3 mm' },
+    ]);
+  });
+
+  it('returns null for same choices and minimal patches for real changes', () => {
+    const settings = meshImport({ hiddenBodies: [1, 4] });
+    expect(reduceMeshImportIntent(settings, { kind: 'loadFace', value: '-z' })).toBeNull();
+    expect(reduceMeshImportIntent(settings, { kind: 'center', value: false })).toBeNull();
+    expect(
+      reduceMeshImportIntent(settings, { kind: 'bodyVisible', index: 1, visible: false }),
+    ).toBeNull();
+    expect(
+      reduceMeshImportIntent(settings, { kind: 'bodyVisible', index: 2, visible: true }),
+    ).toBeNull();
+
+    expect(reduceMeshImportIntent(settings, { kind: 'loadFace', value: '+z' })).toEqual({
+      loadFace: '+z',
+    });
+    expect(reduceMeshImportIntent(settings, { kind: 'center', value: true })).toEqual({
+      center: true,
+    });
+    expect(
+      reduceMeshImportIntent(settings, { kind: 'bodyVisible', index: 2, visible: false }),
+    ).toEqual({ hiddenBodies: [1, 4, 2] });
+    expect(
+      reduceMeshImportIntent(settings, { kind: 'bodyVisible', index: 1, visible: true }),
+    ).toEqual({ hiddenBodies: [4] });
+    expect(
+      reduceMeshImportIntent(meshImport({ hiddenBodies: [1, 1, 4] }), {
+        kind: 'bodyVisible',
+        index: 1,
+        visible: true,
+      }),
+    ).toEqual({ hiddenBodies: [4] });
+    expect(
+      reduceMeshImportIntent(settings, { kind: 'bodyVisible', index: -1, visible: false }),
+    ).toBeNull();
+    expect(settings.hiddenBodies).toEqual([1, 4]);
+  });
+});
+
+describe('Plate Controls and Channels reducers', () => {
+  it('coalesces an empty/all-same structural intent to null', () => {
+    const current = controlState();
+    expect(reducePlateControlIntent(current, {})).toBeNull();
+    expect(
+      reducePlateControlIntent(current, {
+        materialKind: 'copper',
+        tcoolantMode: 'fromCycle',
+        wettedMode: 'internalChannels',
+        channelsEnabled: false,
+        channelsSource: 'fromCycle',
+        channelsCorrelation: 'gungorWinterton',
+      }),
+    ).toBeNull();
+  });
+
+  it('reduces combined choices over current post-blur channel values without mutation', () => {
+    const current = controlState({
+      material: { name: 'Custom', k: 222.5 },
+      channels: {
+        enabled: true,
+        source: 'manual',
+        mdotManual: 0.123,
+        inletPressureManual: 456_000,
+        inletQualityManual: 0.77,
+        refrigerantManual: 'R290',
+      },
+    });
+    const next = reducePlateControlIntent(current, {
+      materialKind: 'aluminum',
+      tcoolantMode: 'manual',
+      wettedMode: 'floodedPool',
+      channelsEnabled: false,
+      channelsSource: 'fromCycle',
+      channelsCorrelation: 'kandlikar',
+    });
+
+    expect(next).toMatchObject({
+      material: { name: 'Aluminum 6061', k: 167 },
+      TcoolantMode: 'manual',
+      wettedMode: 'floodedPool',
+      channels: {
+        enabled: false,
+        source: 'fromCycle',
+        correlation: 'kandlikar',
+        mdotManual: 0.123,
+        inletPressureManual: 456_000,
+        inletQualityManual: 0.77,
+        refrigerantManual: 'R290',
+      },
+    });
+    expect(current.material).toEqual({ name: 'Custom', k: 222.5 });
+    expect(current.channels).toMatchObject({ enabled: true, source: 'manual', mdotManual: 0.123 });
+  });
+
+  it('preserves conductivity when entering Custom and treats an existing custom choice as a no-op', () => {
+    expect(
+      reducePlateControlIntent(controlState(), { materialKind: 'custom' }),
+    ).toEqual({ material: { name: 'Custom', k: 390 } });
+    expect(
+      reducePlateControlIntent(
+        controlState({ material: { name: 'User alloy', k: 91.2 } }),
+        { materialKind: 'custom' },
+      ),
+    ).toBeNull();
+  });
+
+  it('suppresses primitive and structurally-equal port patches', () => {
+    const inlet: PortRegion = {
+      shape: 'box',
+      min: [0, 0, 0],
+      max: [0.01, 0.02, 0.003],
+    };
+    const channels = { ...defaultPlateChannelsUI(), inlet, refrigerantManual: 'R134a' };
+    expect(reducePlateChannelsPatch(channels, { mdotManual: channels.mdotManual })).toBeNull();
+    expect(
+      reducePlateChannelsPatch(channels, {
+        refrigerantManual: 'R134a',
+        inletPressureManual: channels.inletPressureManual,
+        inletQualityManual: channels.inletQualityManual,
+      }),
+    ).toBeNull();
+    expect(
+      reducePlateChannelsPatch(channels, {
+        inlet: { shape: 'box', min: [0, 0, 0], max: [0.01, 0.02, 0.003] },
+      }),
+    ).toBeNull();
+
+    const changed = reducePlateChannelsPatch(channels, { mdotManual: 0.25 });
+    expect(changed).toMatchObject({ mdotManual: 0.25, inlet });
+    expect(changed).not.toBe(channels);
+    expect(channels.mdotManual).toBe(0.005);
+  });
+});
+
+describe('Plate Controls and Channels presentation', () => {
+  it('pins wetted help text and grid-estimate thresholds', () => {
+    expect(WETTED_HELP).toEqual({
+      internalChannels:
+        'Sealed internal voids (not connected to the outside) act as coolant channels.',
+      allExceptBase:
+        'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
+      floodedPool:
+        'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
+    });
+    expect(estimateGridCells(null, 0.001)).toBeNull();
+    expect(estimateGridCells([[0, 0, 0], [1, 1, 1]], 0)).toBeNull();
+    expect(estimateGridCells([[0, 0, 0], [0.06, 0.04, 0.01]], 0.001)).toBe(24_000);
+    expect(formatGridCells(999)).toBe('999');
+    expect(formatGridCells(1_000)).toBe('1 k');
+    expect(formatGridCells(1_234_567)).toBe('1.23 M');
+    expect(gridCellCapNote(600_000)).toBeNull();
+    expect(gridCellCapNote(600_001)).toBe(' — may exceed the solid-cell solver cap');
+    expect(gridCellCapNote(2_500_001)).toBe(' — exceeds the total-grid solver cap');
+  });
+
+  it('formats box/sphere ports byte-exactly', () => {
+    expect(portReadout(null)).toBe('not set');
+    expect(
+      portReadout({ shape: 'box', min: [0, 0.001, 0.002], max: [0.003, 0.004, 0.005] }),
+    ).toBe('box (0 mm, 1 mm, 2 mm) → (3 mm, 4 mm, 5 mm)');
+    expect(portReadout({ shape: 'sphere', center: [0.001, 0.002, 0.003], radius: 0.004 })).toBe(
+      'sphere r 4 mm @ (1 mm, 2 mm, 3 mm)',
+    );
+  });
+
+  it('derives disabled, enabled, and flooded card branches without solver policy', () => {
+    const disabled = defaultPlateChannelsUI();
+    expect(channelsCardPresentation('internalChannels', disabled, false, false)).toEqual({
+      isFlooded: false,
+      showMissingMeshHint: true,
+      showSourceMissingHint: false,
+      showChannelMarchFields: false,
+      canAutoPropose: false,
+      canClearPorts: false,
+      showPortsIncompleteWarning: false,
+    });
+
+    const enabled = { ...disabled, enabled: true };
+    expect(channelsCardPresentation('internalChannels', enabled, true, false)).toMatchObject({
+      isFlooded: false,
+      showMissingMeshHint: false,
+      showSourceMissingHint: true,
+      showChannelMarchFields: true,
+      canAutoPropose: true,
+      canClearPorts: false,
+      showPortsIncompleteWarning: true,
+    });
+
+    expect(channelsCardPresentation('floodedPool', disabled, false, false)).toMatchObject({
+      isFlooded: true,
+      showMissingMeshHint: false,
+      showSourceMissingHint: true,
+      showChannelMarchFields: false,
+      showPortsIncompleteWarning: false,
+    });
+  });
+});

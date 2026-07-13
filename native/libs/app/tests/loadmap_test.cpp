@@ -1,6 +1,7 @@
 // ============================================================================================
 // loadmap_test.cpp (labels cpu;app) — the load-map editor pure module (cryo/app/loadmap.hpp),
-// transliterated behaviour of src/ui/platelab/LoadMapEditor.tsx's non-rendering half:
+// transliterated behaviour of src/ui/platelab/loadMapModel.ts (the non-rendering half of
+// LoadMapEditor.tsx):
 //   - layoutLoadMap centering (xMidYMid meet) + plateFootprint default/from-bounds;
 //   - dragSources single-member Move (snap→clamp, incl. a negative-delta case + the plateW−w<0
 //     degenerate that clamps hi to 0, the off-grid snap-before-clamp order pin) and Resize
@@ -19,6 +20,7 @@
 // ============================================================================================
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
@@ -66,7 +68,7 @@ double coldPlateQ(const AppState& st, const std::string& id) {
 
 int main() {
   // ============================================================================
-  // layoutLoadMap — xMidYMid meet centering (tsx:185-191)
+  // layoutLoadMap — native-only xMidYMid meet centering
   // ============================================================================
   {
     // vbW=vbH=60; s=min(120/60, 100/60)=100/60; centered: originX split, originY zero.
@@ -82,7 +84,7 @@ int main() {
   }
 
   // ============================================================================
-  // plateFootprint (tsx:44-48)
+  // plateFootprint
   // ============================================================================
   {
     check(plateFootprint(std::nullopt).W == 0.06 && plateFootprint(std::nullopt).D == 0.06,
@@ -96,7 +98,7 @@ int main() {
   }
 
   // ============================================================================
-  // dragSources — single-member Move (tsx:172-206). The contract guarantees a single-member
+  // dragSources — single-member Move. The contract guarantees a single-member
   // group drag reproduces the old dragRect Move math exactly; each case starts the drag via
   // beginDrag (which captures orig = sources[idx], members = the grabbed rect alone).
   // ============================================================================
@@ -157,7 +159,7 @@ int main() {
   }
 
   // ============================================================================
-  // dragSources — Resize (tsx:182-188): edits only the grabbed rect's w/d, ignores selection.
+  // dragSources — Resize: edits only the grabbed rect's w/d, ignores selection.
   // ============================================================================
   {
     // Shrink below the floor: o.w=0.01, dxM large-negative -> snapM(neg) clamps up to kSnapM.
@@ -185,7 +187,60 @@ int main() {
     check(r && closeTo(r->at(0).d, clamp(snapM(0.02), kSnapM, 0.05), 9), "resize: d snap+clamp hi");
   }
   {
-    // Dead-drag guard: drag.idx >= sources.size() -> nullopt (tsx:174 `d.idx >= sources.length`).
+    // A row editor may commit metadata after pointer-down. Pointer movement remains absolute to
+    // the captured geometry, while the current power/label/contact fields must survive.
+    LoadMapUiState moveState;
+    moveState.selected = {0, 1};
+    std::vector<HeatSourceRect> originals{
+        rect(0.0073, 0.0041, 0.01, 0.01, 100, std::string("a")),
+        rect(0.02, 0.02, 0.01, 0.01, 200, std::string("b"))};
+    originals[0].contactResistance = 10;
+    originals[1].contactResistance = 20;
+    beginDrag(moveState, originals, 0, DragMode::Move, false, 0, 0);
+
+    std::vector<HeatSourceRect> current = originals;
+    current[0].x = 0.03;
+    current[0].y = 0.03;
+    current[0].w = 0.02;
+    current[0].d = 0.02;
+    current[0].power = 111;
+    current[0].label = "edited a";
+    current[0].contactResistance = 11;
+    current[1].x = 0.04;
+    current[1].y = 0.04;
+    current[1].w = 0.015;
+    current[1].d = 0.015;
+    current[1].power = 222;
+    current[1].label = "edited b";
+    current[1].contactResistance = 22;
+
+    auto moved = dragSources(moveState, current, 1.1, -1.1, 0.06, 0.06);
+    check(moved && closeTo(moved->at(0).x, 0.0085, 12) &&
+              closeTo(moved->at(0).y, 0.005, 12) && moved->at(0).w == originals[0].w &&
+              moved->at(0).d == originals[0].d,
+          "move snapshot: pointer-down geometry wins over later geometry edits");
+    check(moved && moved->at(0).power == 111 && moved->at(0).label == "edited a" &&
+              moved->at(0).contactResistance == std::optional<double>{11} &&
+              moved->at(1).power == 222 && moved->at(1).label == "edited b" &&
+              moved->at(1).contactResistance == std::optional<double>{22},
+          "move snapshot: current metadata survives for every member");
+    check(moved && closeTo(moved->at(1).x, 0.0212, 12) &&
+              closeTo(moved->at(1).y, 0.0209, 12) && moved->at(1).w == originals[1].w &&
+              moved->at(1).d == originals[1].d,
+          "group snapshot: every member keeps its pointer-down geometry");
+
+    LoadMapUiState resizeState;
+    beginDrag(resizeState, originals, 0, DragMode::Resize, false, 0, 0);
+    auto resized = dragSources(resizeState, current, 10, -10, 0.06, 0.06);
+    check(resized && resized->at(0).x == originals[0].x && resized->at(0).y == originals[0].y &&
+              closeTo(resized->at(0).w, 0.02, 12) && closeTo(resized->at(0).d, 0.02, 12),
+          "resize snapshot: pointer-down geometry remains authoritative");
+    check(resized && resized->at(0).power == 111 && resized->at(0).label == "edited a" &&
+              resized->at(0).contactResistance == std::optional<double>{11},
+          "resize snapshot: current metadata survives");
+  }
+  {
+    // Dead-drag guard: drag.idx >= sources.size() -> nullopt.
     // Constructed directly (beginDrag would never capture an out-of-range idx).
     LoadMapUiState st;
     LoadMapDrag d;
@@ -206,10 +261,10 @@ int main() {
   }
 
   // ============================================================================
-  // Multi-select: ctrl-click toggle, group drag, no-move collapse (tsx startDrag/endDrag).
+  // Multi-select: ctrl-click toggle, group drag, no-move collapse.
   // ============================================================================
   {
-    // ctrl-click toggles membership and starts NO drag (tsx:133-137).
+    // ctrl-click toggles membership and starts NO drag.
     LoadMapUiState st;
     std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 100, std::nullopt),
                                         rect(0.02, 0.02, 0.01, 0.01, 100, std::nullopt)};
@@ -247,7 +302,7 @@ int main() {
           "group drag: power/label ride along per member");
   }
   {
-    // No-move click of a group member collapses the selection to that member (tsx:208-214).
+    // No-move click of a group member collapses the selection to that member.
     LoadMapUiState st;
     st.selected = {0, 1, 2};
     std::vector<HeatSourceRect> sources{rect(0.01, 0.01, 0.01, 0.01, 1, std::nullopt),
@@ -259,6 +314,23 @@ int main() {
     check(!st.drag.has_value(), "collapse: drag cleared");
     check(st.selected.size() == 1 && st.selected.count(1) == 1,
           "collapse: no-move click single-selects the grabbed member");
+  }
+  {
+    // A sub-threshold pointer move still applies absolute geometry (and therefore still routes
+    // through applyLoadSources in the painter), but remains click-classified for release.
+    LoadMapUiState st;
+    st.selected = {0, 1};
+    std::vector<HeatSourceRect> sources{rect(0.0073, 0.0041, 0.01, 0.01, 100, std::nullopt),
+                                        rect(0.02, 0.02, 0.01, 0.01, 200, std::nullopt)};
+    beginDrag(st, sources, 0, DragMode::Move, false, 0, 0);
+    auto r = dragSources(st, sources, 0.1, 0, 0.06, 0.06);
+    check(r.has_value() && closeTo(r->at(0).x, 0.0075, 12),
+          "sub-threshold move: replacement geometry is still produced");
+    check(st.drag.has_value() && !st.drag->moved,
+          "sub-threshold move: moved remains false for click classification");
+    endDrag(st);
+    check((st.selected == std::set<int>{0}),
+          "sub-threshold group move: release still collapses to grabbed member");
   }
   {
     // A MOVED group drag does NOT collapse on release (moved guard).
@@ -273,7 +345,7 @@ int main() {
   }
 
   // ============================================================================
-  // Marquee: replace vs additive union, bare vs ctrl background click (tsx:217-260).
+  // Marquee: replace vs additive union, bare vs ctrl background click.
   // Source 0 svg AABB {10,40,10,10}; source 1 svg AABB {40,5,10,10}; Dmm=60.
   // ============================================================================
   {
@@ -314,7 +386,7 @@ int main() {
   }
 
   // ============================================================================
-  // withTypedGeom (tsx commitX/Y/W/D:285-300) — snap+clamp exactly like the drag path.
+  // withTypedGeom — snap+clamp exactly like the drag path.
   // ============================================================================
   {
     const std::vector<HeatSourceRect> src{rect(0.01, 0.01, 0.01, 0.01, 100, std::string("s"))};
@@ -347,9 +419,27 @@ int main() {
     check(!withTypedGeom(src, -1, GeomField::X, 20, 0.06, 0.06).has_value(),
           "typed: negative idx -> nullopt");
   }
+  {
+    HeatSourceRect contacted = rect(0.01, 0.01, 0.01, 0.01, 100, std::string("die"));
+    contacted.contactResistance = 25;
+    const std::vector<HeatSourceRect> src{contacted};
+    LoadMapUiState moveState;
+    beginDrag(moveState, src, 0, DragMode::Move, false, 0, 0);
+    auto moved = dragSources(moveState, src, 1, -1, 0.06, 0.06);
+    check(moved && moved->at(0).contactResistance == std::optional<double>{25},
+          "move: contactResistance metadata rides along");
+    LoadMapUiState resizeState;
+    beginDrag(resizeState, src, 0, DragMode::Resize, false, 0, 0);
+    auto resized = dragSources(resizeState, src, 1, -1, 0.06, 0.06);
+    check(resized && resized->at(0).contactResistance == std::optional<double>{25},
+          "resize: contactResistance metadata rides along");
+    auto typed = withTypedGeom(src, 0, GeomField::X, 20, 0.06, 0.06);
+    check(typed && typed->at(0).contactResistance == std::optional<double>{25},
+          "typed geometry: contactResistance metadata rides along");
+  }
 
   // ============================================================================
-  // reindexAfterRemove (tsx removeSource:314-321).
+  // reindexAfterRemove.
   // ============================================================================
   {
     // Remove an UNselected row below a selected one: indices above shift down, no stale idx.
@@ -367,7 +457,7 @@ int main() {
   }
 
   // ============================================================================
-  // withAddedSource (tsx:116-131)
+  // withAddedSource
   // ============================================================================
   {
     std::vector<HeatSourceRect> src{rect(0, 0, 0.01, 0.01, 400, std::string("a"))};
@@ -390,17 +480,20 @@ int main() {
   }
 
   // ============================================================================
-  // withDuplicatedSource (tsx:133-143)
+  // withDuplicatedSource
   // ============================================================================
   {
     // Present, non-empty label -> "{label} copy"; +2mm offset snap-clamped.
     std::vector<HeatSourceRect> src{rect(0.01, 0.01, 0.01, 0.01, 200, std::string("CCD1"))};
+    src[0].contactResistance = 25;
     auto out = withDuplicatedSource(src, 0, 0.06, 0.06);
     check(out.size() == 2, "dup: appends copy");
     const HeatSourceRect& c = out.back();
     check(closeTo(c.x, clamp(snapM(0.01 + 0.002), 0, 0.05), 9), "dup: x +2mm snap+clamp");
     check(closeTo(c.y, clamp(snapM(0.01 + 0.002), 0, 0.05), 9), "dup: y +2mm snap+clamp");
     check(c.label == std::string("CCD1 copy"), "dup: label '{label} copy'");
+    check(c.contactResistance == std::optional<double>{25},
+          "dup: contactResistance metadata rides along");
   }
   {
     // No label (nullopt) -> copy has no label (verbatim undefined, not "src N copy").
@@ -417,7 +510,7 @@ int main() {
   }
 
   // ============================================================================
-  // applyPreset (tsx:150-168) — all three presets + unknown + byte-exact warn
+  // applyPreset — all three presets + unknown + byte-exact warn
   // ============================================================================
   {
     // Unknown / empty id -> nullopt.
@@ -454,7 +547,7 @@ int main() {
   }
 
   // ============================================================================
-  // applyLoadSources (tsx:57-60) — the store rule
+  // applyLoadSources — the store rule
   // ============================================================================
   {
     // Linked coldplate: default addPart data is {Q:400, linkedToPlateLab:true}. Applying a load
@@ -462,11 +555,14 @@ int main() {
     AppState st;
     std::string id = st.addPart(cryo::app::PartKind::Coldplate, Vec2{0, 0});
     st.cycleStale = false;
+    const std::uint64_t revision = st.plateInputRevision;
     std::vector<HeatSourceRect> next{rect(0.01, 0.01, 0.02, 0.02, 400, std::string("die"))};
     applyLoadSources(st, next);
     check(st.plate.load.sources.size() == 1, "applyLoadSources linked: sources set");
     check(coldPlateQ(st, id) == 400, "applyLoadSources linked: Q mirrors total (400)");
     check(st.cycleStale, "applyLoadSources linked: re-stales even at unchanged total");
+    check(st.plateInputRevision == revision + 2,
+          "applyLoadSources linked: plate edit + graph write advance revision twice");
   }
   {
     // Linked, changed total: Q follows the new total.
@@ -491,19 +587,25 @@ int main() {
     std::string id = st.addPart(cryo::app::PartKind::Coldplate, Vec2{0, 0});
     st.updateNodeData(id, cryo::app::PartData{cryo::app::ColdPlateData{400, false, 0}});
     st.cycleStale = false;
+    const std::uint64_t revision = st.plateInputRevision;
     applyLoadSources(st, {rect(0, 0, 0.01, 0.01, 999, std::nullopt)});
     check(st.plate.load.sources.size() == 1, "applyLoadSources unlinked: sources set");
     check(coldPlateQ(st, id) == 400, "applyLoadSources unlinked: Q untouched");
     check(!st.cycleStale, "applyLoadSources unlinked: never re-stales");
+    check(st.plateInputRevision == revision + 1,
+          "applyLoadSources unlinked: plate edit advances revision once");
   }
   {
     // No coldplate at all: no node write, cycleStale untouched.
     AppState st;
     st.addPart(cryo::app::PartKind::Compressor, Vec2{0, 0});
     st.cycleStale = false;
+    const std::uint64_t revision = st.plateInputRevision;
     applyLoadSources(st, {rect(0, 0, 0.01, 0.01, 500, std::nullopt)});
     check(!st.cycleStale, "applyLoadSources no-coldplate: never re-stales");
     check(st.plate.load.sources.size() == 1, "applyLoadSources no-coldplate: sources set");
+    check(st.plateInputRevision == revision + 1,
+          "applyLoadSources no-coldplate: plate edit advances revision once");
   }
 
   return exitCode();

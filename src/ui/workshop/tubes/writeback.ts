@@ -15,8 +15,8 @@
  * Strict SI: meters, radians.
  */
 import type { LineSegment, LineSpec } from '../../../engine/types';
-import type { TubeGauge } from './gauges';
-import { innerDiameter } from './gauges';
+import type { TubeGauge } from '../../../domain/workshop/gauges';
+import { innerDiameter } from '../../../domain/workshop/gauges';
 import type { RouteGeometry } from './routeMath';
 
 /** The setEdgeLine action shape from appStore (line undefined clears the spec). */

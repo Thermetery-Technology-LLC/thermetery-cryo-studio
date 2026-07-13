@@ -150,13 +150,14 @@ SolverThread::~SolverThread() {
 
 // -- plate mailbox (N3.3) — UNCHANGED --------------------------------------------------------
 void SolverThread::submit(cryo::PlateSimInput input, std::optional<cryo::SatTable> table,
-                          std::string label) {
+                           std::optional<cryo::app::EngineJobToken> token) {
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingInput_ = std::move(input);
     pendingTable_ = std::move(table);
-    pendingLabel_ = std::move(label);
+    pendingToken_ = token;
     hasJob_ = true;  // coalesce: overwrite any prior not-yet-started job
+    busy_.store(true, std::memory_order_release);
   }
   cv_.notify_one();
 }
@@ -165,29 +166,28 @@ std::optional<SolverThread::Done> SolverThread::takeResult() {
   std::lock_guard<std::mutex> lk(m_);
   if (!hasResult_) return std::nullopt;
   hasResult_ = false;
-  Done d{std::move(doneResult_), std::move(doneLabel_)};
+  Done d{std::move(doneResult_), doneToken_};
   doneResult_.reset();
+  doneToken_ = std::nullopt;
   return d;
 }
 
 // -- plate-auto mailbox (N7) — sat table built on the worker ---------------------------------
-void SolverThread::submitPlateAuto(cryo::PlateSimInput input, std::string label) {
+void SolverThread::submitPlateAuto(cryo::PlateSimInput input,
+                                    std::optional<cryo::app::EngineJobToken> token) {
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingAutoInput_ = std::move(input);
-    pendingAutoLabel_ = std::move(label);
+    pendingAutoToken_ = token;
     hasAutoJob_ = true;  // coalesce: overwrite any prior not-yet-started auto job
+    busy_.store(true, std::memory_order_release);
+    publishProgress(std::nullopt, {}, token);
   }
   // Clear the previous run's terminal progress NOW (N7 review): the frame poll forwards
-  // progress()/note() while plate.running, and between this submit and the worker's own reset
+  // progressSnapshot() while plate.running, and between this submit and the worker's own reset
   // it would otherwise read the prior solve's final 100%/"done" and flash a completed bar on a
   // freshly queued run. AUTO-path-only reset — the legacy submit()/submitCycle() slices stay
   // untouched (the --solve-async tripwire discipline).
-  progress_.store(-1.0, std::memory_order_relaxed);
-  {
-    std::lock_guard<std::mutex> nlk(noteM_);
-    note_.clear();
-  }
   cv_.notify_one();
 }
 
@@ -195,20 +195,22 @@ std::optional<SolverThread::Done> SolverThread::takePlateAutoResult() {
   std::lock_guard<std::mutex> lk(m_);
   if (!hasAutoResult_) return std::nullopt;
   hasAutoResult_ = false;
-  Done d{std::move(doneAutoResult_), std::move(doneAutoLabel_)};
+  Done d{std::move(doneAutoResult_), doneAutoToken_};
   doneAutoResult_.reset();
+  doneAutoToken_ = std::nullopt;
   return d;
 }
 
 // -- cycle mailbox (N5.1) --------------------------------------------------------------------
 void SolverThread::submitCycle(cryo::SystemSpec spec, std::vector<std::string> domesWanted,
-                               std::string label) {
+                                std::optional<cryo::app::EngineJobToken> token) {
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingSpec_ = std::move(spec);
     pendingDomes_ = std::move(domesWanted);
-    pendingCycleLabel_ = std::move(label);
+    pendingCycleToken_ = token;
     hasCycleJob_ = true;  // coalesce: overwrite any prior not-yet-started cycle job
+    busy_.store(true, std::memory_order_release);
   }
   cv_.notify_one();
 }
@@ -217,9 +219,10 @@ std::optional<SolverThread::CycleDone> SolverThread::takeCycleResult() {
   std::lock_guard<std::mutex> lk(m_);
   if (!hasCycleResult_) return std::nullopt;
   hasCycleResult_ = false;
-  CycleDone d{std::move(doneCycleResult_), std::move(doneCycleDomes_), std::move(doneCycleLabel_)};
+  CycleDone d{std::move(doneCycleResult_), std::move(doneCycleDomes_), doneCycleToken_};
   doneCycleResult_.reset();
   doneCycleDomes_.clear();
+  doneCycleToken_ = std::nullopt;
   return d;
 }
 
@@ -228,6 +231,7 @@ void SolverThread::submitBoot() {
   {
     std::lock_guard<std::mutex> lk(m_);
     hasBootJob_ = true;
+    busy_.store(true, std::memory_order_release);
   }
   cv_.notify_one();
 }
@@ -241,14 +245,16 @@ std::optional<SolverThread::BootDone> SolverThread::takeFluids() {
   return d;
 }
 
-std::string SolverThread::note() const {
-  std::lock_guard<std::mutex> lk(noteM_);
-  return note_;
+SolverThread::ProgressSnapshot SolverThread::progressSnapshot() const {
+  std::lock_guard<std::mutex> lk(progressM_);
+  return progress_;
 }
 
-std::string SolverThread::engineDesc() const {
-  std::lock_guard<std::mutex> lk(noteM_);
-  return engineDesc_;
+void SolverThread::publishProgress(
+    std::optional<double> pct, std::string note,
+    std::optional<cryo::app::EngineJobToken> token) {
+  std::lock_guard<std::mutex> lk(progressM_);
+  progress_ = ProgressSnapshot{pct, std::move(note), token};
 }
 
 // Lazily create the worker-confined conduction backend per backendPref_ (worker thread only).
@@ -268,15 +274,13 @@ cryo::conduction::ConductionBackend* SolverThread::conductionBackend() {
     std::string desc = be->kind();
     if (!be->fallbackReason().empty()) desc += " — " + be->fallbackReason();
     std::fprintf(stderr, "[solver] plate conduction engine: %s\n", desc.c_str());
-    std::lock_guard<std::mutex> lk(noteM_);
-    engineDesc_ = std::move(desc);
   }
   cryo::conduction::ConductionBackend* injected = injectedBackend_.load(std::memory_order_acquire);
   return injected != nullptr ? injected : backend_.get();
 }
 
 // Lazily create the thread-confined props backend (worker thread only). One attempt: a throw is
-// recorded and never retried (matches buildE1Table's once-per-process backend). Returns nullptr
+// recorded and never retried (matches the legacy CLI saturation-table builder). Returns nullptr
 // when built without CoolProp or if creation threw.
 cryo::PropsAPI* SolverThread::props() {
 #ifdef CRYO_HAVE_COOLPROP
@@ -307,14 +311,14 @@ void SolverThread::run() {
 
     cryo::PlateSimInput plateJob;
     std::optional<cryo::SatTable> plateTable;
-    std::string plateLabel;
+    std::optional<cryo::app::EngineJobToken> plateToken;
 
     cryo::PlateSimInput autoJob;
-    std::string autoLabel;
+    std::optional<cryo::app::EngineJobToken> autoToken;
 
     cryo::SystemSpec cycleSpec;
     std::vector<std::string> cycleDomes;
-    std::string cycleLabel;
+    std::optional<cryo::app::EngineJobToken> cycleToken;
     {
       std::unique_lock<std::mutex> lk(m_);
       cv_.wait(lk,
@@ -328,20 +332,23 @@ void SolverThread::run() {
         doCycle = true;
         cycleSpec = std::move(pendingSpec_);
         cycleDomes = std::move(pendingDomes_);
-        cycleLabel = std::move(pendingCycleLabel_);
+        cycleToken = pendingCycleToken_;
+        pendingCycleToken_ = std::nullopt;
         hasCycleJob_ = false;
       }
       if (hasJob_) {
         doPlate = true;
         plateJob = std::move(pendingInput_);
         plateTable = std::move(pendingTable_);
-        plateLabel = std::move(pendingLabel_);
+        plateToken = pendingToken_;
+        pendingToken_ = std::nullopt;
         hasJob_ = false;
       }
       if (hasAutoJob_) {
         doAuto = true;
         autoJob = std::move(pendingAutoInput_);
-        autoLabel = std::move(pendingAutoLabel_);
+        autoToken = pendingAutoToken_;
+        pendingAutoToken_ = std::nullopt;
         hasAutoJob_ = false;
       }
     }
@@ -376,11 +383,7 @@ void SolverThread::run() {
 #ifdef CRYO_HAVE_COOLPROP
       cryo::PropsAPI* p = props();
       if (p != nullptr) {
-        progress_.store(-1.0, std::memory_order_relaxed);
-        {
-          std::lock_guard<std::mutex> lk(noteM_);
-          note_ = "solving cycle...";
-        }
+        publishProgress(std::nullopt, "solving cycle...", cycleToken);
         *result = cryo::cycle::solveSystem(cycleSpec, *p);
         // Fetch the wanted domes not already cached this session (mirrors web runCycle: cached,
         // per-dome failure non-fatal — skip it, the Results view handles absence).
@@ -413,17 +416,15 @@ void SolverThread::run() {
       std::lock_guard<std::mutex> lk(m_);
       doneCycleResult_ = std::move(result);
       doneCycleDomes_ = std::move(outDomes);
-      doneCycleLabel_ = std::move(cycleLabel);
+      doneCycleToken_ = cycleToken;
       hasCycleResult_ = true;
     }
 
     // ---- plate: simulatePlate (N3.3 path — UNCHANGED) --------------------------------------
     if (doPlate) {
-      progress_.store(-1.0, std::memory_order_relaxed);
-      auto onProgress = [this](std::optional<double> pct, const std::string& msg) {
-        progress_.store(pct.value_or(-1.0), std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lk(noteM_);
-        note_ = msg;
+      publishProgress(std::nullopt, {}, plateToken);
+      auto onProgress = [this, plateToken](std::optional<double> pct, const std::string& msg) {
+        publishProgress(pct, msg, plateToken);
       };
 
       auto result = std::make_shared<cryo::PlateSimResult>(
@@ -431,17 +432,15 @@ void SolverThread::run() {
 
       std::lock_guard<std::mutex> lk(m_);
       doneResult_ = std::move(result);
-      doneLabel_ = std::move(plateLabel);
+      doneToken_ = plateToken;
       hasResult_ = true;
     }
 
     // ---- plate-auto: sat table built on the worker (channelsPrep), then simulatePlate ---------
     if (doAuto) {
-      progress_.store(-1.0, std::memory_order_relaxed);
-      auto onProgress = [this](std::optional<double> pct, const std::string& msg) {
-        progress_.store(pct.value_or(-1.0), std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lk(noteM_);
-        note_ = msg;
+      publishProgress(std::nullopt, {}, autoToken);
+      auto onProgress = [this, autoToken](std::optional<double> pct, const std::string& msg) {
+        publishProgress(pct, msg, autoToken);
       };
 
       // A prep (and thus props) is needed when channels are present OR a flooded pool spec
@@ -494,11 +493,17 @@ void SolverThread::run() {
 
       std::lock_guard<std::mutex> lk(m_);
       doneAutoResult_ = std::move(result);
-      doneAutoLabel_ = std::move(autoLabel);
+      doneAutoToken_ = autoToken;
       hasAutoResult_ = true;
     }
 
-    busy_.store(false, std::memory_order_relaxed);
+    // Submission sets busy before returning. Keep it true across batch boundaries whenever
+    // another mailbox was filled while this batch ran; only clear under the mailbox lock.
+    {
+      std::lock_guard<std::mutex> lk(m_);
+      const bool pending = hasJob_ || hasAutoJob_ || hasCycleJob_ || hasBootJob_;
+      busy_.store(pending, std::memory_order_release);
+    }
   }
 }
 

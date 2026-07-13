@@ -1,0 +1,356 @@
+// ============================================================================================
+// plate_panel_model.cpp - pure mirror of src/ui/platelab/platePanelModel.ts.
+// ============================================================================================
+#include "ui/platelab/plate_panel_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+#include "cryo/app/units.hpp"
+#include "cryo/plate/stl.hpp"
+#include "cryo/plate/voxelize.hpp"
+
+namespace cryostudio::ui {
+
+namespace {
+bool sameJsNumber(double a, double b) {
+  if (std::isnan(a) && std::isnan(b)) return true;
+  if (a == 0.0 && b == 0.0) return std::signbit(a) == std::signbit(b);
+  return a == b;
+}
+
+bool samePoint(const std::array<double, 3>& a, const std::array<double, 3>& b) {
+  return sameJsNumber(a[0], b[0]) && sameJsNumber(a[1], b[1]) &&
+         sameJsNumber(a[2], b[2]);
+}
+
+bool sameMeshImport(const cryo::app::MeshImportSettings& a,
+                    const cryo::app::MeshImportSettings& b) {
+  return a.loadFace == b.loadFace && a.center == b.center &&
+         a.hiddenBodies == b.hiddenBodies;
+}
+
+bool sameOwner(const std::weak_ptr<const cryo::TriangleMesh>& left,
+               const std::shared_ptr<const cryo::TriangleMesh>& right) {
+  const std::weak_ptr<const cryo::TriangleMesh> weakRight(right);
+  return !left.owner_before(weakRight) && !weakRight.owner_before(left);
+}
+
+const std::string kBodySeparator = " \xC2\xB7 ";
+const std::string kDimensionSeparator = " \xC3\x97 ";
+}  // namespace
+
+const char* meshUnitLabel(MeshUnit unit) {
+  switch (unit) {
+    case MeshUnit::Mm: return "mm (typical CAD export)";
+    case MeshUnit::Inch: return "inch";
+    case MeshUnit::M: return "m";
+  }
+  return "mm (typical CAD export)";
+}
+
+double meshUnitFactor(MeshUnit unit) {
+  switch (unit) {
+    case MeshUnit::Mm: return 0.001;
+    case MeshUnit::Inch: return 0.0254;
+    case MeshUnit::M: return 1.0;
+  }
+  return 1.0;
+}
+
+const char* loadFaceLabel(cryo::app::LoadFace face) {
+  switch (face) {
+    case cryo::app::LoadFace::NegZ: return "-z — bottom, as authored";
+    case cryo::app::LoadFace::PosZ: return "+z — top";
+    case cryo::app::LoadFace::NegX: return "-x";
+    case cryo::app::LoadFace::PosX: return "+x";
+    case cryo::app::LoadFace::NegY: return "-y";
+    case cryo::app::LoadFace::PosY: return "+y";
+  }
+  return "-z — bottom, as authored";
+}
+
+const char* wettedHelp(cryo::WettedMode mode) {
+  switch (mode) {
+    case cryo::WettedMode::InternalChannels:
+      return "Sealed internal voids (not connected to the outside) act as coolant channels.";
+    case cryo::WettedMode::AllExceptBase:
+      return "Every exterior face except the bottom is wetted — plate flooded in a sealed housing.";
+    case cryo::WettedMode::FloodedPool:
+      return "Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.";
+  }
+  return "";
+}
+
+std::optional<double> estimateGridCells(
+    const std::optional<std::array<std::array<double, 3>, 2>>& bounds,
+    double voxelSize) {
+  if (!bounds.has_value() || !(voxelSize > 0.0)) return std::nullopt;
+  const auto& b = *bounds;
+  return static_cast<double>(
+      cryo::plate::voxelGridEstimate(
+          {b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]},
+          voxelSize)
+          .total);
+}
+
+std::string formatGridCells(double count) {
+  if (count >= 1e6) return cryo::app::fmt(count / 1e6, 2) + " M";
+  if (count >= 1e3) return cryo::app::fmt(count / 1e3, 0) + " k";
+  return cryo::app::fmt(count, 0);
+}
+
+std::optional<std::string> gridCellCapNote(double count) {
+  if (count > static_cast<double>(cryo::plate::MAX_TOTAL_CELLS))
+    return " — exceeds the total-grid solver cap";
+  if (count > static_cast<double>(cryo::plate::MAX_SOLID_CELLS))
+    return " — may exceed the solid-cell solver cap";
+  return std::nullopt;
+}
+
+double fromGs(double gramsPerSecond) { return gramsPerSecond / 1e3; }
+
+std::string portReadout(const std::optional<cryo::PortRegion>& region) {
+  if (!region.has_value()) return "not set";
+  if (std::holds_alternative<cryo::PortBox>(*region)) {
+    const auto& box = std::get<cryo::PortBox>(*region);
+    return "box (" + cryo::app::fmtMm(box.min[0], 1) + ", " +
+           cryo::app::fmtMm(box.min[1], 1) + ", " + cryo::app::fmtMm(box.min[2], 1) +
+           ") → (" + cryo::app::fmtMm(box.max[0], 1) + ", " +
+           cryo::app::fmtMm(box.max[1], 1) + ", " + cryo::app::fmtMm(box.max[2], 1) + ")";
+  }
+  const auto& sphere = std::get<cryo::PortSphere>(*region);
+  return "sphere r " + cryo::app::fmtMm(sphere.radius, 1) + " @ (" +
+         cryo::app::fmtMm(sphere.center[0], 1) + ", " +
+         cryo::app::fmtMm(sphere.center[1], 1) + ", " +
+         cryo::app::fmtMm(sphere.center[2], 1) + ")";
+}
+
+bool isDefaultMeshImport(const cryo::app::MeshImportSettings& settings) {
+  return settings.loadFace == cryo::app::LoadFace::NegZ && !settings.center &&
+         settings.hiddenBodies.empty();
+}
+
+bool meshImportControlsDisabled(bool hasRawImport,
+                                const cryo::app::MeshImportSettings& settings) {
+  return !hasRawImport && isDefaultMeshImport(settings);
+}
+
+std::optional<std::string> savedMeshImportHint(
+    bool hasRawImport, const cryo::app::MeshImportSettings& settings) {
+  if (hasRawImport || isDefaultMeshImport(settings)) return std::nullopt;
+  std::string text = "Saved import settings (face ";
+  text += cryo::app::toString(settings.loadFace);
+  if (settings.center) text += ", centered";
+  if (!settings.hiddenBodies.empty()) {
+    text += ", " + std::to_string(settings.hiddenBodies.size()) + " hidden bodies";
+  }
+  text += ") will apply when you re-import the STL.";
+  return text;
+}
+
+const std::vector<PlateBodyPresentationRow>& presentPlateBodyRowsCached(
+    PlateBodyPresentationCache& cache,
+    const std::shared_ptr<const cryo::TriangleMesh>& rawImport,
+    const std::vector<cryo::TriangleMesh>& bodies,
+    const cryo::app::MeshImportSettings& settings) {
+  if (!rawImport) {
+    if (cache.keyed || !cache.rows.empty()) ++cache.generation;
+    cache.rawOwner.reset();
+    cache.keyed = false;
+    cache.rows.clear();
+    return cache.rows;
+  }
+  if (cache.keyed && sameOwner(cache.rawOwner, rawImport) &&
+      sameMeshImport(cache.settings, settings)) {
+    return cache.rows;
+  }
+
+  cache.rawOwner = rawImport;
+  cache.settings = settings;
+  cache.keyed = true;
+  ++cache.generation;
+  cache.rows.clear();
+  cache.rows.reserve(bodies.size());
+  for (std::size_t index = 0; index < bodies.size(); ++index) {
+    const cryo::TriangleMesh& body = bodies[index];
+    const cryo::plate::MeshBounds bounds = cryo::plate::meshBounds(body);
+    const bool hidden = std::find(settings.hiddenBodies.begin(), settings.hiddenBodies.end(),
+                                  static_cast<int>(index)) != settings.hiddenBodies.end();
+    cache.rows.push_back(PlateBodyPresentationRow{
+        index, "Body " + std::to_string(index + 1), !hidden,
+        cryo::app::fmt(static_cast<double>(body.positions.size() / 9), 0) + " tris" +
+            kBodySeparator + cryo::app::fmtMm(bounds.max[0] - bounds.min[0]) +
+            kDimensionSeparator + cryo::app::fmtMm(bounds.max[1] - bounds.min[1]) +
+            kDimensionSeparator + cryo::app::fmtMm(bounds.max[2] - bounds.min[2])});
+  }
+  return cache.rows;
+}
+
+MeshImportTransition reduceMeshImportIntent(const cryo::app::MeshImportSettings& current,
+                                            const MeshImportIntent& intent) {
+  MeshImportTransition transition{current, false};
+  if (intent.loadFace.has_value() && transition.next.loadFace != *intent.loadFace) {
+    transition.next.loadFace = *intent.loadFace;
+    transition.changed = true;
+  }
+  if (intent.center.has_value() && transition.next.center != *intent.center) {
+    transition.next.center = *intent.center;
+    transition.changed = true;
+  }
+  if (intent.bodyVisibility.has_value()) {
+    if (intent.bodyVisibility->index >
+        static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+      return transition;
+    }
+    const int index = static_cast<int>(intent.bodyVisibility->index);
+    const auto found = std::find(transition.next.hiddenBodies.begin(),
+                                 transition.next.hiddenBodies.end(), index);
+    const bool currentlyVisible = found == transition.next.hiddenBodies.end();
+    if (currentlyVisible != intent.bodyVisibility->visible) {
+      if (intent.bodyVisibility->visible) {
+        transition.next.hiddenBodies.erase(
+            std::remove(transition.next.hiddenBodies.begin(),
+                        transition.next.hiddenBodies.end(), index),
+            transition.next.hiddenBodies.end());
+      } else {
+        transition.next.hiddenBodies.push_back(index);
+      }
+      transition.changed = true;
+    }
+  }
+  return transition;
+}
+
+PlateChannelsValueTransition reducePlateChannelsValuePatch(
+    const cryo::app::PlateChannelsUI& current, const PlateChannelsValuePatch& patch) {
+  PlateChannelsValueTransition transition{current, false};
+  if (patch.refrigerantManual.has_value() &&
+      transition.next.refrigerantManual != *patch.refrigerantManual) {
+    transition.next.refrigerantManual = *patch.refrigerantManual;
+    transition.changed = true;
+  }
+  if (patch.mdotManual.has_value() &&
+      !sameJsNumber(transition.next.mdotManual, *patch.mdotManual)) {
+    transition.next.mdotManual = *patch.mdotManual;
+    transition.changed = true;
+  }
+  if (patch.inletPressureManual.has_value() &&
+      !sameJsNumber(transition.next.inletPressureManual, *patch.inletPressureManual)) {
+    transition.next.inletPressureManual = *patch.inletPressureManual;
+    transition.changed = true;
+  }
+  if (patch.inletQualityManual.has_value() &&
+      !sameJsNumber(transition.next.inletQualityManual, *patch.inletQualityManual)) {
+    transition.next.inletQualityManual = *patch.inletQualityManual;
+    transition.changed = true;
+  }
+  return transition;
+}
+
+bool samePortRegion(const std::optional<cryo::PortRegion>& a,
+                    const std::optional<cryo::PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a.has_value()) return true;
+  if (a->index() != b->index()) return false;
+  if (std::holds_alternative<cryo::PortBox>(*a)) {
+    const auto& left = std::get<cryo::PortBox>(*a);
+    const auto& right = std::get<cryo::PortBox>(*b);
+    return samePoint(left.min, right.min) && samePoint(left.max, right.max);
+  }
+  const auto& left = std::get<cryo::PortSphere>(*a);
+  const auto& right = std::get<cryo::PortSphere>(*b);
+  return samePoint(left.center, right.center) && sameJsNumber(left.radius, right.radius);
+}
+
+PlateControlSnapshot plateControlSnapshot(const cryo::app::PlateLabState& plate) {
+  return {
+      plate.material,
+      plate.tcoolantMode,
+      plate.wettedMode,
+      plate.channels.enabled,
+      plate.channels.source,
+      plate.channels.correlation,
+      {plate.channels.inlet, plate.channels.outlet},
+  };
+}
+
+PlateControlTransition reducePlateControlIntent(const PlateControlSnapshot& current,
+                                                const PlateControlIntent& intent) {
+  PlateControlTransition transition{current, false, false};
+  if (intent.materialKind.has_value() &&
+      cryo::app::plateMaterialKind(transition.next.material) != *intent.materialKind) {
+    transition.next.material = cryo::app::plateMaterialForKind(
+        *intent.materialKind, transition.next.material.k);
+    transition.changed = true;
+    transition.structureChanged = true;
+  }
+  if (intent.tcoolantMode.has_value() &&
+      transition.next.tcoolantMode != *intent.tcoolantMode) {
+    transition.next.tcoolantMode = *intent.tcoolantMode;
+    transition.changed = true;
+  }
+  if (intent.wettedMode.has_value() && transition.next.wettedMode != *intent.wettedMode) {
+    transition.next.wettedMode = *intent.wettedMode;
+    transition.changed = true;
+    transition.structureChanged = true;
+  }
+  if (intent.channelsEnabled.has_value() &&
+      transition.next.channelsEnabled != *intent.channelsEnabled) {
+    transition.next.channelsEnabled = *intent.channelsEnabled;
+    transition.changed = true;
+    transition.structureChanged = true;
+  }
+  if (intent.channelsSource.has_value() &&
+      transition.next.channelsSource != *intent.channelsSource) {
+    transition.next.channelsSource = *intent.channelsSource;
+    transition.changed = true;
+    transition.structureChanged = true;
+  }
+  if (intent.channelsCorrelation.has_value() &&
+      transition.next.correlation != *intent.channelsCorrelation) {
+    transition.next.correlation = *intent.channelsCorrelation;
+    transition.changed = true;
+  }
+  if (intent.ports.has_value() &&
+      (!samePortRegion(transition.next.ports.inlet, intent.ports->inlet) ||
+       !samePortRegion(transition.next.ports.outlet, intent.ports->outlet))) {
+    transition.next.ports = *intent.ports;
+    transition.changed = true;
+  }
+  return transition;
+}
+
+void applyPlateControlSnapshot(cryo::app::PlateLabState& plate,
+                               const PlateControlSnapshot& snapshot) {
+  plate.material = snapshot.material;
+  plate.tcoolantMode = snapshot.tcoolantMode;
+  plate.wettedMode = snapshot.wettedMode;
+  plate.channels.enabled = snapshot.channelsEnabled;
+  plate.channels.source = snapshot.channelsSource;
+  plate.channels.correlation = snapshot.correlation;
+  plate.channels.inlet = snapshot.ports.inlet;
+  plate.channels.outlet = snapshot.ports.outlet;
+}
+
+ChannelsCardPresentation channelsCardPresentation(
+    cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
+    bool hasMesh, bool hasCycle) {
+  const bool isFlooded = wettedMode == cryo::WettedMode::FloodedPool;
+  const bool sourceFieldsMounted = isFlooded || channels.enabled;
+  return {
+      isFlooded,
+      !isFlooded && !hasMesh,
+      sourceFieldsMounted && channels.source == cryo::app::ChannelsSource::FromCycle &&
+          !hasCycle,
+      !isFlooded && channels.enabled,
+      hasMesh,
+      channels.inlet.has_value() || channels.outlet.has_value(),
+      !isFlooded && channels.enabled && hasMesh &&
+          (!channels.inlet.has_value() || !channels.outlet.has_value()),
+  };
+}
+
+}  // namespace cryostudio::ui
