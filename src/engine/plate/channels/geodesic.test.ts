@@ -491,6 +491,65 @@ describe('channelGeodesic — dead pocket & branched (anchor 4)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Test 6 — wide full-inlet-face slab: heap must grow past its seed capacity
+// ---------------------------------------------------------------------------
+
+describe('channelGeodesic — wide full-inlet-face slab (heap growth regression)', () => {
+  const dx = 1e-3;
+
+  it('a thin wide cavity fed by a full inlet face does not lose pushes and yields exact distances', () => {
+    // Flow along x through only THICK planes, with a FULL inlet face (the entire
+    // x-min plane, WIDE×WIDE cells, all seeded at s = 0). This push-on-improve
+    // (no decrease-key) Dijkstra accumulates far more simultaneous live+stale heap
+    // entries than the old fixed capacity nCells + inletCells.length (measured peak
+    // 12300 vs capacity 10000 for THICK=3, WIDE=50). A non-growable heap silently
+    // dropped pushes here (native wrote out of bounds), corrupting distances. With
+    // every inlet cell at distance 0, each cell's geodesic distance is EXACTLY its
+    // x-plane offset (i - 1)·dx — a dropped push would leave a cell at +∞ or a
+    // too-long path, so exact distances prove no push was lost.
+    const THICK = 3;
+    const WIDE = 50;
+    const g = new GridPaint(THICK + 2, WIDE + 2, WIDE + 2, dx);
+    g.carveBox(1, THICK, 1, WIDE, 1, WIDE);
+
+    const inlet: number[] = [];
+    const outlet: number[] = [];
+    for (let k = 1; k <= WIDE; k++) {
+      for (let j = 1; j <= WIDE; j++) {
+        inlet.push(g.lin(1, j, k)); // full x-min face
+        outlet.push(g.lin(THICK, j, k)); // full x-max face
+      }
+    }
+    const cells = g.voidCells();
+    const input: ChannelGeodesicInput = {
+      nx: g.nx,
+      ny: g.ny,
+      nz: g.nz,
+      dx,
+      cells,
+      inletCells: Int32Array.from(inlet),
+      outletCells: Int32Array.from(outlet),
+      ...g.wettedFaces(),
+    };
+
+    let res: ReturnType<typeof channelGeodesic> | undefined;
+    expect(() => {
+      res = channelGeodesic(input);
+    }).not.toThrow();
+    const r = res!;
+
+    // Every cell's geodesic distance is exactly its x-offset from the inlet plane.
+    for (let p = 0; p < cells.length; p++) {
+      const i = cells[p] % g.nx;
+      expect(Number.isFinite(r.sOfCell[p])).toBe(true);
+      expect(r.sOfCell[p]).toBeCloseTo((i - 1) * dx, 12);
+    }
+    // L spans the full THICK-1 steps across the cavity.
+    expect(r.L).toBeCloseTo((THICK - 1) * dx, 12);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Test 5 — unreachable outlet: no throw, branched=true, finite L
 // ---------------------------------------------------------------------------
 

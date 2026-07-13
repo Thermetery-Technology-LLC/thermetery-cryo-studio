@@ -101,6 +101,7 @@ class DistHeap {
   }
 
   push(distance: number, lin: number): void {
+    if (this.size === this.dist.length) this.grow();
     let c = this.size++;
     this.dist[c] = distance;
     this.lin[c] = lin;
@@ -153,6 +154,25 @@ class DistHeap {
     const tl = this.lin[a];
     this.lin[a] = this.lin[b];
     this.lin[b] = tl;
+  }
+
+  /**
+   * Grow the backing arrays when full. This is a push-on-improve (no
+   * decrease-key) Dijkstra, so the number of simultaneous live + stale entries
+   * can exceed the seed-based initial capacity (a wide full inlet face feeding a
+   * thin cavity is the pathological case: peak entries outrun nCells). Doubling
+   * copies every element into the same slot, so the (distance, linearIndex) pop
+   * order — and therefore all output — is unchanged; only formerly-dropped
+   * pushes are now retained.
+   */
+  private grow(): void {
+    const nextCap = this.dist.length > 0 ? this.dist.length * 2 : 1;
+    const nd = new Float64Array(nextCap);
+    nd.set(this.dist);
+    this.dist = nd;
+    const nl = new Int32Array(nextCap);
+    nl.set(this.lin);
+    this.lin = nl;
   }
 }
 
