@@ -44,6 +44,7 @@
 #include "cryo/app/workshop/scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -55,6 +56,8 @@
 #include "cryo/app/tubes/resolveRoute.hpp"
 #include "cryo/app/workshop/parts.hpp"
 #include "cryo/app/workshop/temp_scale.hpp"
+
+#include "euler_xyz.hpp"  // quatFromEulerXYZ (shared with pick.cpp)
 
 namespace cryo::app::workshop {
 
@@ -117,19 +120,6 @@ void applySelectionBrighten(std::array<double, 4>& rgba) {
   rgba[2] += kSelectionBrighten * (1.0 - rgba[2]);
 }
 
-/// three.js Quaternion.setFromEuler order 'XYZ' (Quaternion.js) — primitive local rotations
-/// are JSX rotation=[x, y, z] Euler XYZ. Local: vec_math ([F]) only ships YXZ.
-Quat quatFromEulerXYZ(double ex, double ey, double ez) {
-  const double c1 = std::cos(ex / 2), c2 = std::cos(ey / 2), c3 = std::cos(ez / 2);
-  const double s1 = std::sin(ex / 2), s2 = std::sin(ey / 2), s3 = std::sin(ez / 2);
-  Quat q;
-  q.x = s1 * c2 * c3 + c1 * s2 * s3;
-  q.y = c1 * s2 * c3 - s1 * c2 * s3;
-  q.z = c1 * c2 * s3 + s1 * s2 * c3;
-  q.w = c1 * c2 * c3 - s1 * s2 * s3;
-  return q;
-}
-
 /// three.js Matrix4.makeRotationAxis (Rodrigues) — verbatim element formulas, column-major.
 Mat4 makeRotationAxis(const Vec3& axis, double angle) {
   const double c = std::cos(angle);
@@ -165,6 +155,24 @@ Mat4 translationMatrix(const Vec3& p) {
   Mat4 m;
   m.setPosition(p);
   return m;
+}
+
+/// Per-kind tessellated part-primitive meshes, computed ONCE (pick.cpp partYExtent pattern).
+/// buildSceneList re-tessellated these per part INSTANCE; the geometry is a pure function of
+/// the kind's PrimitiveSpec table, so it is cached here (the --dump-workshop byte-golden pins
+/// this parity — a divergence trips the mesh-buffer hashes). Indexed by PartKind == PART_KINDS
+/// order == enum order (graph_types.hpp contract).
+const std::vector<MeshBuffers>& partPrimitiveMeshes(PartKind kind) {
+  static const std::array<std::vector<MeshBuffers>, PART_KINDS.size()> kTable = [] {
+    std::array<std::vector<MeshBuffers>, PART_KINDS.size()> table;
+    for (std::size_t k = 0; k < PART_KINDS.size(); k++) {
+      const std::vector<PrimitiveSpec>& prims = partPrimitives(PART_KINDS[k]);
+      table[k].reserve(prims.size());
+      for (const PrimitiveSpec& spec : prims) table[k].push_back(tessellate(spec));
+    }
+    return table;
+  }();
+  return kTable[static_cast<std::size_t>(kind)];
 }
 
 /// Parallel-transport tube sweep over centerline samples (see the file-header deviation):
@@ -288,11 +296,22 @@ std::vector<const tubes::ArcCurve3*> violationArcs(const tubes::RouteGeometry& g
 
 }  // namespace
 
+// The three scene sections (internal linkage; defined below), appended in the contract order.
+static void appendParts(const SceneInputs& in, DisplayList& out);
+static void appendTubes(const SceneInputs& in, DisplayList& out);
+static void appendPortNubs(const SceneInputs& in, DisplayList& out);
+
 DisplayList buildSceneList(const SceneInputs& in) {
   DisplayList out;
   if (in.nodes == nullptr || in.edges == nullptr || in.workshop == nullptr) return out;
+  appendParts(in, out);
+  appendTubes(in, out);
+  appendPortNubs(in, out);
+  return out;
+}
 
-  // ---- 1. parts: nodes order × partPrimitives child order -----------------------------------
+// ---- 1. parts: nodes order × partPrimitives child order -------------------------------------
+static void appendParts(const SceneInputs& in, DisplayList& out) {
   for (const PartNode& node : *in.nodes) {
     const PartTransform* t = in.workshop->transforms.find(node.id);
     if (t == nullptr) continue;  // un-seeded: PartsLayer renders null until syncToGraph seeds
@@ -303,13 +322,14 @@ DisplayList buildSceneList(const SceneInputs& in) {
     const bool selected = !in.selectedNodeId.empty() && node.id == in.selectedNodeId;
     const PartTintInfo* tint = in.partTints != nullptr ? in.partTints->find(node.id) : nullptr;
     const std::vector<PrimitiveSpec>& prims = partPrimitives(kind);
+    const std::vector<MeshBuffers>& meshes = partPrimitiveMeshes(kind);
     for (std::size_t p = 0; p < prims.size(); p++) {
       const PrimitiveSpec& spec = prims[p];
       DrawItem item;
       item.kind = DrawItem::Kind::PartPrimitive;
       item.id = node.id;
       item.sub = static_cast<int>(p);
-      item.mesh = tessellate(spec);
+      item.mesh = meshes[p];
       Mat4 local;
       local.compose(spec.position,
                     quatFromEulerXYZ(spec.rotationXYZ.x, spec.rotationXYZ.y, spec.rotationXYZ.z),
@@ -329,8 +349,10 @@ DisplayList buildSceneList(const SceneInputs& in) {
       out.items.push_back(std::move(item));
     }
   }
+}
 
-  // ---- 2. tubes: edges order — sweep, violation arcs, selected tube's handles ---------------
+// ---- 2. tubes: edges order — sweep, violation arcs, selected tube's handles -----------------
+static void appendTubes(const SceneInputs& in, DisplayList& out) {
   for (const PartEdge& edge : *in.edges) {
     const TubeRoute* route = in.workshop->routes.find(edge.id);
     if (route == nullptr) continue;
@@ -428,8 +450,10 @@ DisplayList buildSceneList(const SceneInputs& in) {
       }
     }
   }
+}
 
-  // ---- 3. port nubs: nodes order × portAnchors order ----------------------------------------
+// ---- 3. port nubs: nodes order × portAnchors order ------------------------------------------
+static void appendPortNubs(const SceneInputs& in, DisplayList& out) {
   // Pending-connect coloring is U1b's (SceneInputs carries no latch — recorded gap): out/in
   // colors only. Sphere [0.012, 14, 10] (TubesLayer PortNubs).
   static const MeshBuffers kNubMesh = tessellate(sphereSpec(0.012, 14, 10));
@@ -459,8 +483,6 @@ DisplayList buildSceneList(const SceneInputs& in) {
       out.items.push_back(std::move(item));
     }
   }
-
-  return out;
 }
 
 }  // namespace cryo::app::workshop

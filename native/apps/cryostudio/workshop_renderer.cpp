@@ -195,6 +195,8 @@ class WorkshopRendererImpl final : public WorkshopRenderer {
 
   bool initSurfacelessDevice(std::string& err);
   bool initCommon(std::string& err);  // cmd pool, sampler, render pass, layouts, pipeline
+  bool createRenderPass(std::string& err);
+  bool createPipeline(std::string& err);  // descriptors, pipeline layout, graphics pipeline, UBO
   void destroyTargets();
   bool submitAndWait(VkCommandBuffer cb, std::string& err);
 
@@ -216,6 +218,7 @@ class WorkshopRendererImpl final : public WorkshopRenderer {
   VkDescriptorSet descSet_{VK_NULL_HANDLE};
   VkPipelineLayout pipelineLayout_{VK_NULL_HANDLE};
   VkPipeline pipeline_{VK_NULL_HANDLE};
+  VkFence fence_{VK_NULL_HANDLE};  // long-lived submit fence (reset per submit; see submitAndWait)
 
   // ---- offscreen targets (recreated by resize) -----------------------------------------------
   int w_{0};
@@ -245,6 +248,7 @@ WorkshopRendererImpl::~WorkshopRendererImpl() {
     instanceBuf_.destroy(device_);
     indexBuf_.destroy(device_);
     uboBuf_.destroy(device_);
+    if (fence_ != VK_NULL_HANDLE) vkDestroyFence(device_, fence_, nullptr);
     if (pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(device_, pipeline_, nullptr);
     if (pipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
     if (descPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descPool_, nullptr);
@@ -410,7 +414,11 @@ bool WorkshopRendererImpl::initCommon(std::string& err) {
     return false;
   }
 
-  // ---- classic render pass: RGBA8 color (clear→store) + D32 depth (clear→don't-care) --------
+  return createRenderPass(err) && createPipeline(err);
+}
+
+// ---- classic render pass: RGBA8 color (clear→store) + D32 depth (clear→don't-care) ----------
+bool WorkshopRendererImpl::createRenderPass(std::string& err) {
   VkAttachmentDescription atts[2]{};
   atts[0].format = kColorFormat;
   atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
@@ -469,7 +477,11 @@ bool WorkshopRendererImpl::initCommon(std::string& err) {
     err = "vkCreateRenderPass failed";
     return false;
   }
+  return true;
+}
 
+// ---- descriptors, pipeline layout, graphics pipeline, UBO + descriptor write, submit fence ---
+bool WorkshopRendererImpl::createPipeline(std::string& err) {
   // ---- descriptor set: one UBO, vertex+fragment ----------------------------------------------
   VkDescriptorSetLayoutBinding binding{};
   binding.binding = 0;
@@ -662,6 +674,15 @@ bool WorkshopRendererImpl::initCommon(std::string& err) {
   write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   write.pBufferInfo = &dbi;
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+
+  // Long-lived submit fence: created once, reset + reused every submit (render/readback are
+  // submit-and-wait, so a single fence is hazard-free — was created/destroyed per submit).
+  VkFenceCreateInfo fenceCi{};
+  fenceCi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+  if (vkCreateFence(device_, &fenceCi, nullptr, &fence_) != VK_SUCCESS) {
+    err = "vkCreateFence failed";
+    return false;
+  }
   return true;
 }
 
@@ -773,20 +794,13 @@ bool WorkshopRendererImpl::resize(int width, int height, std::string& err) {
 // ---- render ------------------------------------------------------------------------------------
 
 bool WorkshopRendererImpl::submitAndWait(VkCommandBuffer cb, std::string& err) {
-  VkFenceCreateInfo fci{};
-  fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-  VkFence fence = VK_NULL_HANDLE;
-  if (vkCreateFence(device_, &fci, nullptr, &fence) != VK_SUCCESS) {
-    err = "vkCreateFence failed";
-    return false;
-  }
+  vkResetFences(device_, 1, &fence_);  // reuse the long-lived fence (unsignaled after the wait)
   VkSubmitInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cb;
-  VkResult vr = vkQueueSubmit(queue_, 1, &si, fence);
-  if (vr == VK_SUCCESS) vr = vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX);
-  vkDestroyFence(device_, fence, nullptr);
+  VkResult vr = vkQueueSubmit(queue_, 1, &si, fence_);
+  if (vr == VK_SUCCESS) vr = vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
   if (vr != VK_SUCCESS) {
     err = "queue submit/fence wait failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
     return false;
@@ -847,32 +861,46 @@ const cryo::app::workshop::DisplayList& benchChrome() {
   return kChrome;
 }
 
-}  // namespace
+// One item's sub-draw into the concatenated vertex/index/instance buffers.
+struct SubDraw {
+  uint32_t indexCount{0};
+  uint32_t firstIndex{0};
+  int32_t vertexOffset{0};
+};
 
-bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera& camera,
-                                  std::string& err) {
-  if (w_ <= 0 || h_ <= 0 || framebuffer_ == VK_NULL_HANDLE) {
-    err = "render: no offscreen target (call resize first)";
-    return false;
-  }
-
-  // ---- CPU-side geometry build: concatenate per item (recorded batching choice) --------------
-  struct SubDraw {
-    uint32_t indexCount{0};
-    uint32_t firstIndex{0};
-    int32_t vertexOffset{0};
-  };
+// Flattened, upload-ready geometry for a DisplayList (or a cached prefix of one).
+struct FlatGeometry {
   std::vector<float> vertices;
   std::vector<uint32_t> indices;
   std::vector<float> instances;
   std::vector<SubDraw> draws;
-  draws.reserve(list.items.size());
-  instances.reserve(list.items.size() * kInstanceFloats);
+};
 
-  const cryo::app::workshop::DisplayList& chrome = benchChrome();
-  const cryo::app::workshop::DisplayList* lists[2] = {&chrome, &list};
-  for (const auto* lp : lists) {
-  for (const auto& item : lp->items) {
+// Append one DisplayList's items to the concatenated geometry arrays, preserving the exact
+// push order/values of the original per-item build (offsets are relative to the current array
+// sizes, so this composes: cached chrome prefix + the per-frame list). A single up-front
+// reserve per array replaces the old per-item reserve (which reallocated O(n^2)).
+void appendList(const cryo::app::workshop::DisplayList& src, std::vector<float>& vertices,
+                std::vector<uint32_t>& indices, std::vector<float>& instances,
+                std::vector<SubDraw>& draws) {
+  std::size_t addVerts = 0;
+  std::size_t addIndices = 0;
+  std::size_t addItems = 0;
+  for (const auto& item : src.items) {
+    const auto& mesh = item.mesh;
+    const std::size_t nVerts = mesh.positions.size() / 3;
+    if (nVerts == 0 || mesh.indices.empty() || mesh.normals.size() != mesh.positions.size())
+      continue;
+    addVerts += nVerts;
+    addIndices += mesh.indices.size();
+    ++addItems;
+  }
+  vertices.reserve(vertices.size() + addVerts * kVertexFloats);
+  indices.reserve(indices.size() + addIndices);
+  instances.reserve(instances.size() + addItems * kInstanceFloats);
+  draws.reserve(draws.size() + addItems);
+
+  for (const auto& item : src.items) {
     const auto& mesh = item.mesh;
     const std::size_t nVerts = mesh.positions.size() / 3;
     if (nVerts == 0 || mesh.indices.empty() || mesh.normals.size() != mesh.positions.size())
@@ -884,7 +912,6 @@ bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera&
     // firstInstance for this item's sub-draw = draws.size() (one instance record per item).
     draws.push_back(d);
 
-    vertices.reserve(vertices.size() + nVerts * kVertexFloats);
     for (std::size_t v = 0; v < nVerts; ++v) {
       vertices.push_back(mesh.positions[v * 3 + 0]);
       vertices.push_back(mesh.positions[v * 3 + 1]);
@@ -909,9 +936,40 @@ bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera&
     // f32 boundary: doubles → floats HERE and nowhere upstream (vec_math doctrine).
     const std::array<float, 16> m = cryo::app::toFloat(item.transform);
     instances.insert(instances.end(), m.begin(), m.end());
-    for (int c = 0; c < 4; ++c) instances.push_back(static_cast<float>(item.rgba[static_cast<std::size_t>(c)]));
+    for (int c = 0; c < 4; ++c)
+      instances.push_back(static_cast<float>(item.rgba[static_cast<std::size_t>(c)]));
   }
+}
+
+// The bench plane/grid chrome flattened ONCE (was re-flattened + re-uploaded every frame).
+// Function-local static ⇒ deterministic, built on first render (the double-run byte gate holds).
+const FlatGeometry& chromeGeometry() {
+  static const FlatGeometry kChrome = [] {
+    FlatGeometry g;
+    appendList(benchChrome(), g.vertices, g.indices, g.instances, g.draws);
+    return g;
+  }();
+  return kChrome;
+}
+
+}  // namespace
+
+bool WorkshopRendererImpl::render(const DisplayList& list, const WorkshopCamera& camera,
+                                  std::string& err) {
+  if (w_ <= 0 || h_ <= 0 || framebuffer_ == VK_NULL_HANDLE) {
+    err = "render: no offscreen target (call resize first)";
+    return false;
   }
+
+  // ---- CPU-side geometry build: cached static chrome prefix + the per-frame list -------------
+  // Draw order (the determinism seam) is unchanged: bench chrome first, then the DisplayList.
+  // Chrome geometry is flattened once (chromeGeometry) instead of re-tessellated every frame.
+  const FlatGeometry& chrome = chromeGeometry();
+  std::vector<float> vertices = chrome.vertices;
+  std::vector<uint32_t> indices = chrome.indices;
+  std::vector<float> instances = chrome.instances;
+  std::vector<SubDraw> draws = chrome.draws;
+  appendList(list, vertices, indices, instances, draws);
 
   // ---- UBO: viewProj (depth-fixup × three.js proj × view), light, ambient --------------------
   const Mat4 view = cryo::app::cameraViewMatrix(camera.position, camera.target);
