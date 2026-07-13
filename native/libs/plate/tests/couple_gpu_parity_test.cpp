@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -130,12 +131,25 @@ double maxAbsDT(const std::vector<double>& a, const std::vector<double>& b) {
   double m = 0;
   const std::size_t n = std::min(a.size(), b.size());
   for (std::size_t i = 0; i < n; ++i) {
+    // Shared void (NaN on both) agrees and is skipped. A cell finite on one
+    // backend and NaN on the other is a real divergence: fail closed rather than
+    // let std::max(m, NaN) silently drop it (NaN breaks the compare). Mirrors the
+    // TS absErr discipline in src/engine/validation/parity.ts.
     if (std::isnan(a[i]) && std::isnan(b[i])) continue;
+    if (std::isnan(a[i]) || std::isnan(b[i])) return std::numeric_limits<double>::infinity();
     m = std::max(m, std::abs(a[i] - b[i]));
   }
   return m;
 }
-double relErr(double a, double e) { return std::abs(a - e) / std::max(1e-30, std::abs(e)); }
+// Fail-closed relative error: an asymmetric NaN (finite vs NaN) returns Infinity
+// so the gate trips (|a-e|/... would be NaN and get masked by std::max); both-NaN
+// agrees (0). Mirrors TS relErr in src/engine/validation/parity.ts.
+double relErr(double a, double e) {
+  const bool an = std::isnan(a), en = std::isnan(e);
+  if (an != en) return std::numeric_limits<double>::infinity();
+  if (an) return 0.0;
+  return std::abs(a - e) / std::max(1e-30, std::abs(e));
+}
 
 }  // namespace
 
