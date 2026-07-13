@@ -66,8 +66,8 @@ Determinism rules that gate merges:
 - **Canonical JSON**: web `src/engine/validation/goldens.ts` (sorted keys, undefined dropped,
   NaN→null); native `writeOpt`/`readOpt` in `libs/core/src/json_adapters.cpp` (absent key ⇔
   nullopt, never null for absent). The whole-result canonical dump lives in
-  `apps/cryostudio/main.cpp` (`canonicalPlateResultJson`) — do NOT add PlateSimResult adapters
-  to cryo_core (lane rule documented there).
+  `apps/cryostudio/plate_cli_json.{hpp,cpp}` (`canonicalPlateResultJson`) — do NOT add
+  PlateSimResult adapters to cryo_core (lane rule documented there).
 - **Warning parity** compares code multisets only; messages are never gated, but codes must
   match across engines and be registered in `native/libs/core/src/warnings_registry.cpp`.
 - **Grep-guarded determinism**: no `Date.now`/`Math.random` under `src/engine/{cycle,plate,worker,validation}`
@@ -80,7 +80,7 @@ Determinism rules that gate merges:
   tolerance-compared vs CPU (`NATIVE_GATES`, `src/engine/validation/parity.ts`). The
   conduction Vulkan context loads process-GLOBAL volk dispatch tables — **never create it
   while the app's GpuWindow is alive** (see `workshop_renderer.hpp` and the ShellState note in
-  `apps/cryostudio/main.cpp`); that is why in-app interactive solves stay CPU.
+  `apps/cryostudio/window_app.cpp`); that is why in-app interactive solves stay CPU.
 
 ## Validation / goldens
 

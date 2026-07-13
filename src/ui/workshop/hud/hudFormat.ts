@@ -3,14 +3,10 @@
  * Kept dependency-free of React so they can be unit-tested directly
  * (vitest only picks up `src/**\/*.test.ts` — no jsdom/RTL in this repo).
  */
-import type { LineDrops, SystemResult } from '../../../engine/types';
+import type { LineDrops } from '../../../engine/types';
 import { fmtDeltaP } from '../../units';
 
-/** Same convention as ResultsView.stageLabels: cascade loops get named stages. */
-export function stageLabels(result: SystemResult): string[] {
-  if (result.loops.length === 2) return ['Low stage', 'High stage'];
-  return result.loops.map((_, i) => (result.loops.length > 1 ? `Loop ${i + 1}` : 'Loop'));
-}
+export { stageLabels } from '../../resultPresentation';
 
 /** The four ΔP roles of LineDrops (excludes the M11 `profiles` decoration). */
 export type LineDropKey = 'suction' | 'discharge' | 'liquid' | 'twoPhase';

@@ -1,0 +1,51 @@
+// ============================================================================================
+// headless_runner.cpp — exhaustive native headless-command execution.
+// ============================================================================================
+#include "headless_runner.hpp"
+
+#include <cstdio>
+
+#include "builder_layout_cli.hpp"
+#include "credits.hpp"
+#include "cycle_cli.hpp"
+#include "headless_dispatch.hpp"
+#include "legacy_plate_cli.hpp"
+#include "plate_e2e_cli.hpp"
+#include "save_roundtrip_cli.hpp"
+#include "workshop_command.hpp"
+#include "workshop_renderer.hpp"
+
+namespace cryostudio {
+
+std::optional<int> runHeadlessCommand(const Options& opts) {
+  const std::optional<HeadlessCommand> command = selectHeadlessCommand(opts);
+  if (!command.has_value()) return std::nullopt;
+
+  switch (*command) {
+    case HeadlessCommand::WorkshopSmoke:
+      return smokeWorkshopRenderer();
+    case HeadlessCommand::FieldDump:
+      return runFieldDumpCommand(opts);
+    case HeadlessCommand::Surface3dDump:
+      return runSurface3dDumpCommand(opts);
+    case HeadlessCommand::LegacyPlateAsync:
+      return runLegacyPlateAsyncCommand(opts);
+    case HeadlessCommand::SaveRoundTrip:
+      return runSaveRoundTrip(opts.saveRtIn, opts.saveRtOut);
+    case HeadlessCommand::PlateE2e:
+      return runPlateE2eCommand(opts);
+    case HeadlessCommand::BuilderLayout:
+      return runBuilderLayoutCommand(opts);
+    case HeadlessCommand::Workshop:
+      return runWorkshopCommand(opts);
+    case HeadlessCommand::Cycle:
+      return runCycleCommand(opts);
+    case HeadlessCommand::Credits:
+      return runCreditsCli();
+  }
+
+  std::fprintf(stderr, "internal error: selected headless command has no runner\n");
+  return 2;
+}
+
+}  // namespace cryostudio

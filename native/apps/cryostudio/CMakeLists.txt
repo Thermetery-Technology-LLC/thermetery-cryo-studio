@@ -1,7 +1,5 @@
-# N3.0 — Cryo Studio native application shell: GLFW + Vulkan + Dear ImGui (docking).
-#
-# Opens a window with a dockspace + placeholder panels and runs a FIFO-vsync frame loop.
-# `--frames N` renders N frames headless then exits 0 (CI / executor verification path).
+# Cryo Studio native application: headless validation commands plus the GLFW/Vulkan/ImGui UI.
+# `--frames N` renders N frames then exits 0 (window-lifecycle verification path).
 #
 # GPU-only (needs Vulkan present); the parent guards add_subdirectory on CRYO_BUILD_GPU.
 # Console kept (NOT WIN32) so printf diagnostics are visible.
@@ -30,25 +28,58 @@ configure_file(
 
 add_executable(cryostudio
   main.cpp
+  builder_layout_cli.cpp
   cli_options.cpp
+  credits.cpp
+  cycle_cli.cpp
+  headless_app_source.cpp
+  headless_dispatch.cpp
+  headless_runner.cpp
+  legacy_plate_cli.cpp
+  plate_import.cpp
+  plate_cli_json.cpp
+  plate_e2e_cli.cpp
+  plate_visualization.cpp
   gpu_window.cpp
   field_texture.cpp
   solver_thread.cpp
   render3d.cpp
+  save_roundtrip_cli.cpp
   win32_dialog.cpp
   ui/top_bar.cpp
   ui/status_bar.cpp
   ui/results_view.cpp
   ui/ph_diagram.cpp
   ui/builder/part_icons.cpp
+  ui/builder/builder_view_model.cpp
   ui/builder/builder_canvas.cpp
   ui/builder/builder_palette.cpp
   ui/builder/inspector.cpp
-  ui/platelab/plate_panels.cpp
+  ui/platelab/number_field_model.cpp
+  ui/platelab/plate_panel_model.cpp
+  ui/platelab/results_panel_model.cpp
+  ui/platelab/plate_lab_view_model.cpp
+  ui/platelab/plate_panel_widgets.cpp
+  ui/platelab/geometry_panel.cpp
+  ui/platelab/controls_panel.cpp
+  ui/platelab/results_panel.cpp
   ui/platelab/loadmap_editor.cpp
-  ui/workshop/workshop_view.cpp   # N8 U1b (stub until the lane lands)
-  workshop_renderer.cpp           # N8 V1 (stub until the lane lands)
-  workshop_cli.cpp                # N8 gate infra (stub until the lane lands)
+  ui/platelab/plate_viewport_model.cpp
+  ui/platelab/plate_viewport.cpp
+  ui/ui_font.cpp
+  ui/view_registry.cpp
+  ui/workshop/tube_inspector_model.cpp
+  ui/workshop/workshop_panel_widgets.cpp
+  ui/workshop/tube_inspector.cpp
+  ui/workshop/workshop_view.cpp
+  workshop_renderer.cpp
+  workshop_cli.cpp
+  workshop_command.cpp
+  window_async_controller.cpp
+  window_frame_renderer.cpp
+  window_staging.cpp
+  window_view_transition.cpp
+  window_app.cpp
   "${CMAKE_CURRENT_BINARY_DIR}/generated/font_data.cpp")
 
 # Win32 native file dialogs (IFileOpenDialog / IFileSaveDialog) need the COM + shell libraries.
@@ -109,7 +140,7 @@ target_compile_definitions(cryostudio PRIVATE
 # Vulkan init, so it runs on headless CI too.
 if(CRYO_BUILD_TESTS)
   # The argv contract is independent of the Vulkan shell. Keep every composable validation flag
-  # directly testable so adding another headless mode does not grow unverified parsing in main().
+  # directly testable so adding another headless mode does not grow an unverified shell contract.
   add_executable(cryostudio_cli_options_test
     tests/cli_options_test.cpp
     cli_options.cpp)
@@ -119,8 +150,238 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::cli_options" COMMAND cryostudio_cli_options_test)
   set_tests_properties("cryostudio::cli_options" PROPERTIES LABELS "cpu;app")
 
+  add_executable(cryostudio_headless_dispatch_test
+    tests/headless_dispatch_test.cpp
+    headless_dispatch.cpp)
+  target_include_directories(cryostudio_headless_dispatch_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_headless_dispatch_test)
+  cryo_fp_strict(cryostudio_headless_dispatch_test)
+  add_test(NAME "cryostudio::headless_dispatch" COMMAND cryostudio_headless_dispatch_test)
+  set_tests_properties("cryostudio::headless_dispatch" PROPERTIES LABELS "cpu;app")
+
+  add_test(NAME "cryostudio::headless_dispatch_e2e"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DINVALID_DESIGN=${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
+                   "-DUNUSED_OUT=${CMAKE_CURRENT_BINARY_DIR}/dispatch_unused.json"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/headless_dispatch_e2e.cmake")
+  set_tests_properties("cryostudio::headless_dispatch_e2e" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_headless_app_source_test
+    tests/headless_app_source_test.cpp
+    headless_app_source.cpp)
+  target_include_directories(cryostudio_headless_app_source_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_headless_app_source_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_headless_app_source_test)
+  cryo_fp_strict(cryostudio_headless_app_source_test)
+  add_test(NAME "cryostudio::headless_app_source" COMMAND cryostudio_headless_app_source_test)
+  set_tests_properties("cryostudio::headless_app_source" PROPERTIES LABELS "cpu;app")
+
+  add_test(NAME "cryostudio::legacy_plate_cli"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                   "-DTRANSFORMED_DESIGN=${CRYO_VALIDATION_DIR}/designs/cpu-evap-import.design.json"
+                   "-DTRANSFORMED_MESH=${CRYO_VALIDATION_DIR}/meshes/cpu-evap.stl"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/legacy_plate_cli_e2e.cmake")
+  set_tests_properties("cryostudio::legacy_plate_cli" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_visualization_test
+    tests/plate_visualization_test.cpp
+    plate_visualization.cpp)
+  target_include_directories(cryostudio_plate_visualization_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_visualization_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_plate_visualization_test)
+  cryo_fp_strict(cryostudio_plate_visualization_test)
+  add_test(NAME "cryostudio::plate_visualization" COMMAND cryostudio_plate_visualization_test)
+  set_tests_properties("cryostudio::plate_visualization" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_viewport_model_test
+    tests/plate_viewport_model_test.cpp
+    ui/platelab/plate_viewport_model.cpp)
+  target_include_directories(cryostudio_plate_viewport_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_plate_viewport_model_test)
+  cryo_fp_strict(cryostudio_plate_viewport_model_test)
+  add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
+  set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_number_field_model_test
+    tests/number_field_model_test.cpp
+    ui/platelab/number_field_model.cpp)
+  target_include_directories(cryostudio_number_field_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_number_field_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_number_field_model_test)
+  cryo_fp_strict(cryostudio_number_field_model_test)
+  add_test(NAME "cryostudio::number_field_model" COMMAND cryostudio_number_field_model_test)
+  set_tests_properties("cryostudio::number_field_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_panel_model_test
+    tests/plate_panel_model_test.cpp
+    ui/platelab/plate_panel_model.cpp)
+  target_include_directories(cryostudio_plate_panel_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_panel_model_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_plate_panel_model_test)
+  cryo_fp_strict(cryostudio_plate_panel_model_test)
+  add_test(NAME "cryostudio::plate_panel_model" COMMAND cryostudio_plate_panel_model_test)
+  set_tests_properties("cryostudio::plate_panel_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_results_panel_model_test
+    tests/results_panel_model_test.cpp
+    ui/platelab/results_panel_model.cpp)
+  target_include_directories(cryostudio_results_panel_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_results_panel_model_test)
+  cryo_fp_strict(cryostudio_results_panel_model_test)
+  add_test(NAME "cryostudio::results_panel_model" COMMAND cryostudio_results_panel_model_test)
+  set_tests_properties("cryostudio::results_panel_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_lab_view_model_test
+    tests/plate_lab_view_model_test.cpp
+    ui/platelab/plate_lab_view_model.cpp)
+  target_include_directories(cryostudio_plate_lab_view_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_plate_lab_view_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_plate_lab_view_model_test)
+  cryo_fp_strict(cryostudio_plate_lab_view_model_test)
+  add_test(NAME "cryostudio::plate_lab_view_model" COMMAND cryostudio_plate_lab_view_model_test)
+  set_tests_properties("cryostudio::plate_lab_view_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_builder_view_model_test
+    tests/builder_view_model_test.cpp
+    ui/builder/builder_view_model.cpp)
+  target_include_directories(cryostudio_builder_view_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_builder_view_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_builder_view_model_test)
+  cryo_fp_strict(cryostudio_builder_view_model_test)
+  add_test(NAME "cryostudio::builder_view_model" COMMAND cryostudio_builder_view_model_test)
+  set_tests_properties("cryostudio::builder_view_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_workshop_view_state_test
+    tests/workshop_view_state_test.cpp)
+  target_include_directories(cryostudio_workshop_view_state_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_workshop_view_state_test)
+  cryo_fp_strict(cryostudio_workshop_view_state_test)
+  add_test(NAME "cryostudio::workshop_view_state" COMMAND cryostudio_workshop_view_state_test)
+  set_tests_properties("cryostudio::workshop_view_state" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_tube_inspector_model_test
+    tests/tube_inspector_model_test.cpp
+    ui/workshop/tube_inspector_model.cpp)
+  target_include_directories(cryostudio_tube_inspector_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_tube_inspector_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_tube_inspector_model_test)
+  cryo_fp_strict(cryostudio_tube_inspector_model_test)
+  add_test(NAME "cryostudio::tube_inspector_model" COMMAND cryostudio_tube_inspector_model_test)
+  set_tests_properties("cryostudio::tube_inspector_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_window_run_policy_test
+    tests/window_run_policy_test.cpp)
+  target_include_directories(cryostudio_window_run_policy_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_window_run_policy_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_window_run_policy_test)
+  cryo_fp_strict(cryostudio_window_run_policy_test)
+  add_test(NAME "cryostudio::window_run_policy" COMMAND cryostudio_window_run_policy_test)
+  set_tests_properties("cryostudio::window_run_policy" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_window_async_controller_test
+    tests/window_async_controller_test.cpp
+    window_async_controller.cpp)
+  target_include_directories(cryostudio_window_async_controller_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_window_async_controller_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_window_async_controller_test)
+  cryo_fp_strict(cryostudio_window_async_controller_test)
+  add_test(NAME "cryostudio::window_async_controller"
+           COMMAND cryostudio_window_async_controller_test)
+  set_tests_properties("cryostudio::window_async_controller" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_window_view_transition_test
+    tests/window_view_transition_test.cpp
+    ui/view_registry.cpp
+    window_view_transition.cpp)
+  target_include_directories(cryostudio_window_view_transition_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_window_view_transition_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_window_view_transition_test)
+  cryo_fp_strict(cryostudio_window_view_transition_test)
+  add_test(NAME "cryostudio::window_view_transition"
+           COMMAND cryostudio_window_view_transition_test)
+  set_tests_properties("cryostudio::window_view_transition" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_window_frame_renderer_test
+    tests/window_frame_renderer_test.cpp)
+  target_include_directories(cryostudio_window_frame_renderer_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  cryo_target_warnings(cryostudio_window_frame_renderer_test)
+  cryo_fp_strict(cryostudio_window_frame_renderer_test)
+  add_test(NAME "cryostudio::window_frame_renderer"
+           COMMAND cryostudio_window_frame_renderer_test)
+  set_tests_properties("cryostudio::window_frame_renderer" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_window_staging_test
+    tests/window_staging_test.cpp
+    window_staging.cpp
+    plate_import.cpp)
+  target_include_directories(cryostudio_window_staging_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_window_staging_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_window_staging_test)
+  cryo_fp_strict(cryostudio_window_staging_test)
+  add_test(NAME "cryostudio::window_staging" COMMAND cryostudio_window_staging_test)
+  set_tests_properties("cryostudio::window_staging" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_plate_cli_json_test
+    tests/plate_cli_json_test.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_plate_cli_json_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_plate_cli_json_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_plate_cli_json_test)
+  cryo_fp_strict(cryostudio_plate_cli_json_test)
+  add_test(NAME "cryostudio::plate_cli_json" COMMAND cryostudio_plate_cli_json_test)
+  set_tests_properties("cryostudio::plate_cli_json" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_solver_thread_test
+    tests/solver_thread_test.cpp
+    solver_thread.cpp)
+  target_include_directories(cryostudio_solver_thread_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
+  if(CRYO_BUILD_COOLPROP)
+    target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_props)
+    target_compile_definitions(cryostudio_solver_thread_test PRIVATE CRYO_HAVE_COOLPROP)
+  endif()
+  cryo_target_warnings(cryostudio_solver_thread_test)
+  cryo_fp_strict(cryostudio_solver_thread_test)
+  add_test(NAME "cryostudio::solver_thread" COMMAND cryostudio_solver_thread_test)
+  set_tests_properties("cryostudio::solver_thread" PROPERTIES LABELS "cpu;app")
+
   add_test(NAME "cryostudio::credits" COMMAND cryostudio --credits)
   set_tests_properties("cryostudio::credits" PROPERTIES LABELS "app")
+
+  # Real window/device lifetime gate: basic loop, Workshop mount/unmount, interactive GPU-request
+  # rejection (the live window must stay CPU), active-worker close, and post-init failure cleanup.
+  add_test(NAME "gpu::window_lifecycle"
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DEXE=$<TARGET_FILE:cryostudio>"
+                   "-DOPEN_DESIGN=${CRYO_VALIDATION_DIR}/designs/cpu-evap-import.design.json"
+                   "-DOPEN_MESH=${CRYO_VALIDATION_DIR}/meshes/cpu-evap.stl"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/window_lifecycle_e2e.cmake")
+  set_tests_properties("gpu::window_lifecycle" PROPERTIES
+    LABELS "app;gpu"
+    TIMEOUT 90)
 
   # N8 V1 renderer smoke (the first graphics-pipeline gate): surfaceless device → offscreen
   # instanced-Lambert render of a hardcoded one-box DisplayList, TWICE into fresh targets,
@@ -232,6 +493,12 @@ if(CRYO_BUILD_TESTS)
   # embedded `input` spec, field-for-field (--check-spec, the compile-parity clause). Both need
   # CoolProp AND tests (guarded above); env-exported CRYO_VALIDATION_DIR like the other suites.
   if(CRYO_BUILD_COOLPROP)
+    add_test(NAME "cryostudio::legacy_plate_cli_e1"
+             COMMAND cryostudio --solve-async
+                     --open "${CRYO_VALIDATION_DIR}/designs/plate-e1-sample-r134a.design.json")
+    set_tests_properties("cryostudio::legacy_plate_cli_e1" PROPERTIES
+      LABELS "app;coolprop")
+
     add_test(NAME "cryostudio::cycle_demo1"
              COMMAND cryostudio --load-demo r290-chiller-1kw --run-cycle
                      --dump-results-json "${CMAKE_CURRENT_BINARY_DIR}/cycle_demo1_out.json"
@@ -276,6 +543,17 @@ if(CRYO_BUILD_TESTS)
                      "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_ui_2.json"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_ui.cmake")
     set_tests_properties("cryostudio::plate_e2e_ui" PROPERTIES
+      LABELS "app;coolprop"
+      ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    add_test(NAME "cryostudio::plate_e2e_flooded"
+             COMMAND "${CMAKE_COMMAND}"
+                     "-DEXE=$<TARGET_FILE:cryostudio>"
+                     "-DFIXTURE=${CRYO_VALIDATION_DIR}/designs/plate-flooded.design.json"
+                     "-DOUT1=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_flooded_1.json"
+                     "-DOUT2=${CMAKE_CURRENT_BINARY_DIR}/plate_e2e_flooded_2.json"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/plate_e2e_ui.cmake")
+    set_tests_properties("cryostudio::plate_e2e_flooded" PROPERTIES
       LABELS "app;coolprop"
       ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 

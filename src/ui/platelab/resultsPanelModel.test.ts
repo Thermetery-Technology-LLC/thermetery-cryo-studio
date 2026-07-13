@@ -1,0 +1,429 @@
+import { describe, expect, it } from 'vitest';
+import type {
+  ChannelResult,
+  PlateChannelsResult,
+  PlateSimResult,
+  SimWarning,
+} from '../../engine/types';
+import type { PlateResultPresentationProvenance } from '../../store/plateMeshState';
+import {
+  presentPlateApplyStatus,
+  presentPlateResults,
+  type PlateResultRow,
+  type PlateResultsReadyPresentation,
+} from './resultsPanelModel';
+
+function result(patch: Partial<PlateSimResult> = {}): PlateSimResult {
+  return {
+    ok: true,
+    grid: { nx: 1, ny: 1, nz: 1, dx: 1, origin: [0, 0, 0] },
+    solid: new Uint8Array([1]),
+    T: new Float32Array([300]),
+    Tmax: 300,
+    TmaxLocation: [0.5, 0.5, 0.5],
+    TbaseAvg: 295,
+    Rjc: 0.1,
+    totalPower: 100,
+    wettedArea: 0.01,
+    energyBalance: { Qin: 100, Qout: 100, relError: 0 },
+    iterations: 12,
+    residual: 1e-8,
+    warnings: [],
+    ...patch,
+  };
+}
+
+function provenance(
+  patch: Partial<PlateResultPresentationProvenance> = {},
+): PlateResultPresentationProvenance {
+  return {
+    loadSources: [],
+    channelsCorrelation: null,
+    channelCycleContext: null,
+    ...patch,
+  };
+}
+
+function ready(
+  solved: PlateSimResult,
+  paired: PlateResultPresentationProvenance | null = provenance(),
+): PlateResultsReadyPresentation {
+  const view = presentPlateResults(solved, false, paired);
+  if (view.kind !== 'ready') throw new Error(`expected ready, got ${view.kind}`);
+  return view;
+}
+
+function namedRow(rows: PlateResultRow[], label: string): PlateResultRow {
+  const row = rows.find((candidate) => candidate.label === label);
+  if (!row) throw new Error(`missing row ${label}`);
+  return row;
+}
+
+function channel(patch: Partial<ChannelResult> = {}): ChannelResult {
+  return {
+    id: 0,
+    cellCount: 4,
+    length: 0.1,
+    volume: 1e-6,
+    avgHydraulicDiameter: 2e-3,
+    mdot: 0.01234,
+    dP: 12_345,
+    exitQuality: 0,
+    exitSuperheat: 0,
+    dryout: false,
+    dryoutS: null,
+    dryoutMarginK: 7.5,
+    hMean: 4321.4,
+    charge: 0.001234,
+    s: new Float64Array([0, 0.1]),
+    h: new Float64Array([1000, 2000]),
+    x: new Float64Array([0, 0]),
+    P: new Float64Array([300_000, 287_655]),
+    Tf: new Float64Array([270, 271]),
+    qpp: new Float64Array([1000, 1000]),
+    ...patch,
+  };
+}
+
+function channels(patch: Partial<PlateChannelsResult> = {}): PlateChannelsResult {
+  return {
+    channels: [channel()],
+    nBins: 2,
+    totalDP: 12_345,
+    mixedExitEnthalpy: 200_000,
+    mixedExitSuperheat: 7,
+    duty: 105,
+    outerIterations: 8,
+    converged: true,
+    channelId: new Int32Array([0]),
+    sBin: new Int16Array([0]),
+    ...patch,
+  };
+}
+
+describe('presentPlateResults state variants', () => {
+  it('pins idle and running empty-state copy', () => {
+    expect(presentPlateResults(null, false, null)).toEqual({
+      kind: 'empty',
+      message: 'No plate result yet. Load a mesh and run the plate sim.',
+    });
+    expect(presentPlateResults(null, true, null)).toEqual({
+      kind: 'empty',
+      message: 'Solving…',
+    });
+  });
+
+  it('presents explicit and fallback failures without deriving success fields', () => {
+    const warning: SimWarning = { code: 'BROKEN', severity: 'critical', message: 'broken' };
+    expect(
+      presentPlateResults(result({ ok: false, error: 'mesh exploded', warnings: [warning] }), true, null),
+    ).toEqual({ kind: 'failed', error: 'mesh exploded', warnings: [warning] });
+    expect(presentPlateResults(result({ ok: false }), false, null)).toEqual({
+      kind: 'failed',
+      error: 'Unknown error',
+      warnings: [],
+    });
+  });
+});
+
+describe('presentPlateResults main metrics', () => {
+  it('owns derived temperature rise, display conversions, and the strict balance threshold', () => {
+    const below = ready(
+      result({
+        Rjc: 0.25,
+        totalPower: 4,
+        wettedArea: 0.01234,
+        energyBalance: { Qin: 4, Qout: 3.96004, relError: 0.00999 },
+        iterations: 7,
+      }),
+    );
+    expect(namedRow(below.main, 'ΔT to coolant').value).toBe('1 K');
+    expect(namedRow(below.main, 'Wetted area').value).toBe('123.4 cm²');
+    expect(namedRow(below.main, 'Iterations').value).toBe('7');
+    expect(namedRow(below.main, 'Energy balance')).toMatchObject({
+      value: '1 %',
+      tone: 'ok',
+    });
+
+    const at = ready(result({ energyBalance: { Qin: 100, Qout: 99, relError: 0.01 } }));
+    expect(namedRow(at.main, 'Energy balance')).toMatchObject({ value: '1 %', tone: 'warning' });
+
+    const nonFinite = ready(
+      result({ energyBalance: { Qin: 100, Qout: Number.NaN, relError: Number.NaN } }),
+    );
+    expect(namedRow(nonFinite.main, 'Energy balance')).toMatchObject({
+      value: '—',
+      tone: 'warning',
+    });
+  });
+});
+
+describe('junction provenance', () => {
+  const solved = result({
+    grid: { nx: 2, ny: 2, nz: 2, dx: 1, origin: [10, 20, 30] },
+    solid: new Uint8Array(8).fill(1),
+    T: new Float32Array([300, 302, 304, 306, 400, 402, 404, 406]),
+  });
+
+  it('uses solve-time sources plus grid.origin, not live load or mesh bounds', () => {
+    const paired = provenance({
+      loadSources: [{ x: 0, y: 0, w: 2, d: 2, power: 100, label: 'solved die' }],
+    });
+    const before = ready(solved, paired).junctions;
+    expect(before).toEqual([
+      {
+        label: 'solved die',
+        value: '29.9 °C',
+        tone: 'default',
+        tooltip: 'mean of 4 loaded voxel columns',
+      },
+    ]);
+
+    // These represent later store edits. They are intentionally not presenter inputs.
+    const currentSources = paired.loadSources.map((source) => ({ ...source }));
+    currentSources[0].x = 500;
+    const currentBounds = [[-500, -500, -500], [-499, -499, -499]];
+    expect(currentSources[0].x).toBe(500);
+    expect(currentBounds[0][0]).toBe(-500);
+    expect(ready(solved, paired).junctions).toEqual(before);
+  });
+
+  it('preserves an off-grid source as an em-dash row and guards unusable result buffers', () => {
+    const offGrid = provenance({
+      loadSources: [{ x: 100, y: 100, w: 1, d: 1, power: 10 }],
+    });
+    expect(ready(solved, offGrid).junctions).toEqual([
+      {
+        label: 'source 1',
+        value: '—',
+        tone: 'default',
+        tooltip: 'mean of 0 loaded voxel columns',
+      },
+    ]);
+    expect(
+      ready(result({ solid: new Uint8Array(0), T: new Float32Array(0) }), offGrid).junctions,
+    ).toEqual([]);
+    expect(ready(result({ T: new Float32Array(0) }), offGrid).junctions).toEqual([]);
+    expect(ready(solved, null).junctions).toEqual([]);
+  });
+});
+
+describe('contact-stack presentation', () => {
+  it('pins fallback labels, temperature deltas, tooltips, and optional-field presence', () => {
+    const view = ready(
+      result({
+        contactSources: [
+          {
+            TbaseAvg: 273.15,
+            appliedPower: 100,
+            contactResistance: 5,
+            junctionTemp: 283.15,
+          },
+          {
+            label: '',
+            TbaseAvg: 273.15,
+            appliedPower: 50,
+            contactResistance: 2,
+            junctionTemp: 278.15,
+          },
+        ],
+      }),
+    );
+    expect(view.contacts?.[0]).toEqual({
+      label: 'source 1',
+      value: '10 °C (+10 K)',
+      tone: 'hot',
+      tooltip: 'R″ 5 K·mm²/W over 100 W',
+    });
+    expect(view.contacts?.[1].label).toBe('source 2');
+    expect(ready(result({ contactSources: [] })).contacts).toEqual([]);
+    expect(ready(result()).contacts).toBeNull();
+  });
+});
+
+describe('channel presentation', () => {
+  const fromCycle = (txvSuperheat: number | null, loopQevap = 100) =>
+    provenance({
+      channelsCorrelation: 'gungorWinterton',
+      channelCycleContext: { loopId: 'compressor-low', loopQevap, txvSuperheat },
+    });
+
+  it('shows cycle/TXV comparisons only from the paired from-cycle context', () => {
+    const manual = ready(
+      result({ channels: channels() }),
+      provenance({ channelsCorrelation: 'gungorWinterton', channelCycleContext: null }),
+    ).channels!;
+    expect(manual.metrics.some((row) => row.label === 'vs loop Q_evap')).toBe(false);
+    expect(manual.txvLine).toBeNull();
+
+    const capillary = ready(result({ channels: channels() }), fromCycle(null)).channels!;
+    expect(namedRow(capillary.metrics, 'vs loop Q_evap').value).toBe(
+      'plate 105 W vs loop 100 W',
+    );
+    expect(capillary.txvLine).toBeNull();
+
+    const txv = ready(result({ channels: channels() }), fromCycle(5)).channels!;
+    expect(txv.txvLine).toEqual({
+      text: 'exit SH vs TXV setpoint: 7 K vs 5 K (2 K off)',
+      tooltip:
+        'Discrepancy against the TXV setpoint — a readout only; never written back to the valve.',
+    });
+  });
+
+  it('pins the strict 5% duty threshold and its nonpositive-loop guard', () => {
+    const exact = ready(result({ channels: channels({ duty: 105 }) }), fromCycle(null)).channels!;
+    expect(namedRow(exact.metrics, 'vs loop Q_evap').tone).toBe('default');
+
+    const over = ready(
+      result({ channels: channels({ duty: 105.01 }) }),
+      fromCycle(null),
+    ).channels!;
+    expect(namedRow(over.metrics, 'vs loop Q_evap').tone).toBe('warning');
+
+    const nonpositive = ready(
+      result({ channels: channels({ duty: 500 }) }),
+      fromCycle(null, 0),
+    ).channels!;
+    expect(namedRow(nonpositive.metrics, 'vs loop Q_evap').tone).toBe('default');
+  });
+
+  it('owns channel exit branches, display conversions, dryout, and convergence policy', () => {
+    const solvedChannels = channels({
+      converged: false,
+      channels: [
+        channel(),
+        channel({
+          id: 1,
+          exitQuality: null,
+          exitSuperheat: 6.25,
+          dryout: true,
+          dryoutMarginK: -2.1,
+        }),
+      ],
+    });
+    const view = ready(result({ channels: solvedChannels }), fromCycle(5)).channels!;
+    expect(namedRow(view.metrics, 'Convergence')).toMatchObject({
+      value: 'not converged',
+      tone: 'warning',
+      chip: true,
+    });
+    expect(view.table[0]).toEqual({
+      id: '0',
+      mdotGs: '12.34',
+      deltaPKpa: '12.3',
+      exit: 'x 0',
+      dryout: '—',
+      dryoutTone: 'default',
+      dryoutTooltip: 'dryout margin 7.5 K',
+      dryoutChip: false,
+      hMean: '4,321',
+      chargeG: '1.234',
+    });
+    expect(view.table[1]).toMatchObject({
+      id: '1',
+      exit: 'SH 6.3 K',
+      dryout: 'dryout',
+      dryoutTone: 'warning',
+      dryoutTooltip: 'dryout margin -2.1 K',
+      dryoutChip: true,
+    });
+  });
+
+  it('labels the solve-time correlation and fails closed when provenance is missing', () => {
+    const solvedResult = result({ channels: channels() });
+    expect(ready(solvedResult, fromCycle(5)).channels?.accuracy).toEqual({
+      text: 'boiling h: Gungor-Winterton ±20–25% class',
+      tooltip: 'Gungor–Winterton boiling-h correlation accuracy class',
+      chip: true,
+    });
+    expect(
+      ready(
+        solvedResult,
+        provenance({ channelsCorrelation: 'kandlikar', channelCycleContext: null }),
+      ).channels?.accuracy,
+    ).toEqual({
+      text: 'boiling h: Kandlikar ±20–25% class',
+      tooltip: 'Kandlikar boiling-h correlation accuracy class',
+      chip: true,
+    });
+    expect(ready(solvedResult, null).channels?.accuracy).toEqual({
+      text: 'boiling h: ±20–25% correlation class',
+      tooltip: 'Flow-boiling correlation accuracy class',
+      chip: true,
+    });
+  });
+
+  it('copies only small presentation fields, never result grids or channel profiles', () => {
+    const solvedResult = result({ channels: channels() });
+    const view = ready(solvedResult, fromCycle(5));
+    const firstRow = view.channels!.table[0];
+    solvedResult.T[0] = 999;
+    solvedResult.channels!.channels[0].mdot = 99;
+    expect(firstRow.mdotGs).toBe('12.34');
+    expect('solid' in view).toBe(false);
+    expect('T' in view).toBe(false);
+    expect(JSON.stringify(view)).not.toContain('"qpp"');
+  });
+});
+
+describe('flooded and apply-status presentation', () => {
+  it('owns flooded percent/mass conversion and the convergence hint', () => {
+    const view = ready(
+      result({
+        flooded: {
+          levelFraction: 0.451,
+          levelHeightM: 0.01,
+          swellFraction: 0.125,
+          liquidMassKg: 0.0123,
+          vaporMassKg: 0.001,
+          chfRatio: 0.789,
+          outerIterations: 6,
+          converged: false,
+        },
+      }),
+    ).flooded!;
+    expect(view.rows.map(({ label, value }) => [label, value])).toEqual([
+      ['Liquid level', '45.1 %'],
+      ['Swell', '12.5 %'],
+      ['Liquid mass', '12.3 g'],
+      ['CHF ratio', '78.9 %'],
+    ]);
+    expect(view.hint).toBe('level did not converge');
+    expect(
+      ready(
+        result({
+          flooded: {
+            levelFraction: 0,
+            levelHeightM: 0,
+            swellFraction: 0,
+            liquidMassKg: 0,
+            vaporMassKg: 0,
+            chfRatio: 0,
+            outerIterations: 1,
+            converged: true,
+          },
+        }),
+      ).flooded?.hint,
+    ).toBeNull();
+  });
+
+  it('pins apply success, explicit failure, and empty-reason fallback copy', () => {
+    expect(presentPlateApplyStatus(null)).toBeNull();
+    expect(presentPlateApplyStatus({ ok: true })).toEqual({
+      text: 'Applied duty + ΔP to the cold-plate node — re-run the cycle to see the effect.',
+      tone: 'ok',
+    });
+    expect(presentPlateApplyStatus({ ok: false, reason: 'Multiple plates' })).toEqual({
+      text: 'Multiple plates',
+      tone: 'critical',
+    });
+    expect(presentPlateApplyStatus({ ok: false, reason: '' })).toEqual({
+      text: 'Could not apply to the loop.',
+      tone: 'critical',
+    });
+    expect(presentPlateApplyStatus({ ok: false })).toEqual({
+      text: 'Could not apply to the loop.',
+      tone: 'critical',
+    });
+  });
+});

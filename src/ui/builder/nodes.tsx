@@ -6,7 +6,7 @@
  * 'cold-out' left-bottom (hot = --hot, cold = --accent).
  */
 import { memo, type ReactNode } from 'react';
-import { Handle, Position, type NodeProps, type NodeTypes } from '@xyflow/react';
+import { Handle, Position, type NodeProps } from '@xyflow/react';
 import type {
   CapTubeData,
   CascadeHxData,
@@ -59,7 +59,7 @@ function InOut() {
   );
 }
 
-const CompressorNode = memo(function CompressorNode({ id, data, selected }: NodeProps) {
+export const CompressorNode = memo(function CompressorNode({ id, data, selected }: NodeProps) {
   const d = data as CompressorData;
   return (
     <Shell kind="compressor" id={id} selected={selected}>
@@ -70,7 +70,7 @@ const CompressorNode = memo(function CompressorNode({ id, data, selected }: Node
   );
 });
 
-const CondenserNode = memo(function CondenserNode({ id, data, selected }: NodeProps) {
+export const CondenserNode = memo(function CondenserNode({ id, data, selected }: NodeProps) {
   const d = data as CondenserData;
   return (
     <Shell kind="condenser" id={id} selected={selected}>
@@ -80,7 +80,7 @@ const CondenserNode = memo(function CondenserNode({ id, data, selected }: NodePr
   );
 });
 
-const EvaporatorNode = memo(function EvaporatorNode({ id, data, selected }: NodeProps) {
+export const EvaporatorNode = memo(function EvaporatorNode({ id, data, selected }: NodeProps) {
   const d = data as EvaporatorData;
   return (
     <Shell kind="evaporator" id={id} selected={selected}>
@@ -90,7 +90,7 @@ const EvaporatorNode = memo(function EvaporatorNode({ id, data, selected }: Node
   );
 });
 
-const ColdPlateNode = memo(function ColdPlateNode({ id, data, selected }: NodeProps) {
+export const ColdPlateNode = memo(function ColdPlateNode({ id, data, selected }: NodeProps) {
   const d = data as ColdPlateData;
   return (
     <Shell kind="coldplate" id={id} selected={selected}>
@@ -105,7 +105,7 @@ const ColdPlateNode = memo(function ColdPlateNode({ id, data, selected }: NodePr
   );
 });
 
-const TxvNode = memo(function TxvNode({ id, data, selected }: NodeProps) {
+export const TxvNode = memo(function TxvNode({ id, data, selected }: NodeProps) {
   const d = data as TxvData;
   return (
     <Shell kind="txv" id={id} selected={selected}>
@@ -115,7 +115,7 @@ const TxvNode = memo(function TxvNode({ id, data, selected }: NodeProps) {
   );
 });
 
-const CapTubeNode = memo(function CapTubeNode({ id, data, selected }: NodeProps) {
+export const CapTubeNode = memo(function CapTubeNode({ id, data, selected }: NodeProps) {
   const d = data as CapTubeData;
   return (
     <Shell kind="captube" id={id} selected={selected}>
@@ -127,7 +127,7 @@ const CapTubeNode = memo(function CapTubeNode({ id, data, selected }: NodeProps)
   );
 });
 
-const CascadeHxNode = memo(function CascadeHxNode({ id, data, selected }: NodeProps) {
+export const CascadeHxNode = memo(function CascadeHxNode({ id, data, selected }: NodeProps) {
   const d = data as CascadeHxData;
   return (
     <div
@@ -159,13 +159,3 @@ const CascadeHxNode = memo(function CascadeHxNode({ id, data, selected }: NodePr
     </div>
   );
 });
-
-export const nodeTypes: NodeTypes = {
-  compressor: CompressorNode,
-  condenser: CondenserNode,
-  evaporator: EvaporatorNode,
-  coldplate: ColdPlateNode,
-  txv: TxvNode,
-  captube: CapTubeNode,
-  cascadehx: CascadeHxNode,
-};

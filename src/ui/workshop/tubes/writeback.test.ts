@@ -13,7 +13,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Vector3 } from 'three';
 import { buildRoute, type PortPose, type RouteInput } from './routeMath';
-import { gaugeById, innerDiameter, type TubeGauge } from './gauges';
+import { gaugeById, innerDiameter, type TubeGauge } from '../../../domain/workshop/gauges';
 import {
   createRouteWriteback,
   deriveLineSpec,

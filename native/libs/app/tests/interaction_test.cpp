@@ -278,7 +278,7 @@ int main() {
     check(!s.pending.has_value(), "Escape cancels the pending latch");
   }
 
-  // ---- J: Delete with a tube selected deletes the edge (inline deleteTubeEdge mirror) ---------
+  // ---- J: Delete with a tube selected delegates to the shared deleteTubeEdge workflow ---------
   {
     select(app.workshop, WorkshopSelection{WorkshopSelection::Kind::Tube, e1, std::nullopt});
     KeyEvent del;

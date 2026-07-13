@@ -1,12 +1,13 @@
 // ============================================================================================
-// workshop_state.cpp — the Workshop 3D sub-store actions (N8/W1): a 1:1 port of
-// src/store/workshopStore.ts (241 lines @ aadc8e5) onto the WorkshopState value type. The
+// workshop_state.cpp — the Workshop 3D sub-store actions (N8/W1): a 1:1 port of the live
+// actions in src/store/workshopStore.ts onto the WorkshopState value type. The persisted
+// contracts/sanitizer live separately in web workshopState.ts. The
 // contract (OrderedRecord JS-object key semantics, the bench-grid constants, the pinned
 // syncToGraph order) lives in cryo/app/workshop_state.hpp; the json-facing halves
 // (sanitizeWorkshop/patchWorkshop) live in graph_io.cpp, mirroring readGraph.
 //
 // DOUBLE precision throughout, statement order and float fold order verbatim from the web
-// source (line refs below). Strict SI: meters, radians.
+// source. Strict SI: meters, radians.
 // ============================================================================================
 #include "cryo/app/workshop_state.hpp"
 
@@ -21,12 +22,12 @@ namespace cryo::app {
 
 namespace {
 
-// ---- bench-grid auto-placement (workshopStore.ts:59-91; module-private on the web) ----------
+// ---- bench-grid auto-placement (workshopStore.ts; module-private on the web) -----------------
 
-/// Cells per bench row before wrapping to the next row (deeper on the bench; :66).
+/// Cells per bench row before wrapping to the next row (deeper on the bench).
 constexpr int kBenchGridCols = 5;
 
-// Center of bench-grid cell `index` (row-major scan, centered on x; :69-73). col/row are
+// Center of bench-grid cell `index` (row-major scan, centered on x). col/row are
 // exact small integers on both sides (JS `%` / Math.floor on non-negative ints == C++ int
 // arithmetic), so the double folds below match the web bit-for-bit.
 std::array<double, 3> benchCell(int index) {
@@ -36,14 +37,14 @@ std::array<double, 3> benchCell(int index) {
           row * kBenchGridSpacing};
 }
 
-// occupies (:75-79): hypot over the bench plane, strict `<` SPACING/2.
+// occupies: hypot over the bench plane, strict `<` SPACING/2.
 bool occupies(const PartTransform& t, const std::array<double, 3>& cell) {
   const double dx = t.position[0] - cell[0];
   const double dz = t.position[2] - cell[2];
   return std::hypot(dx, dz) < kBenchGridSpacing / 2;
 }
 
-// First free bench-grid cell given the transforms already placed (:82-87).
+// First free bench-grid cell given the transforms already placed.
 std::array<double, 3> nextFreeCell(const std::vector<PartTransform>& placed) {
   for (int i = 0;; i++) {
     const std::array<double, 3> cell = benchCell(i);
@@ -53,13 +54,13 @@ std::array<double, 3> nextFreeCell(const std::vector<PartTransform>& placed) {
   }
 }
 
-// defaultRouteSeed (:89-91).
+// defaultRouteSeed.
 TubeRoute defaultRouteSeed() { return TubeRoute{{}, tubes::kDefaultGaugeId, true}; }
 
 }  // namespace
 
 // --------------------------------------------------------------------------------------------
-// Collision-list structural equality (workshopStore.ts:97-107)
+// Collision-list structural equality (workshopStore.ts collisionsEqual)
 // --------------------------------------------------------------------------------------------
 
 std::string collisionKey(const TubeCollision& c) {
@@ -82,10 +83,10 @@ bool collisionsEqual(const std::vector<TubeCollision>& a, const std::vector<Tube
 }
 
 // --------------------------------------------------------------------------------------------
-// Actions (workshopStore.ts:115-171)
+// Actions (workshopStore.ts)
 // --------------------------------------------------------------------------------------------
 
-// setTransform / setRoute: plain upsert (:115-116) — JS `{...old, [k]: v}` keeps an existing
+// setTransform / setRoute: plain upsert — JS `{...old, [k]: v}` keeps an existing
 // key's position and appends a new one, exactly OrderedRecord::upsert.
 void setTransform(WorkshopState& s, const std::string& nodeId, const PartTransform& t) {
   s.transforms.upsert(nodeId, t);
@@ -95,12 +96,12 @@ void setRoute(WorkshopState& s, const std::string& edgeId, const TubeRoute& r) {
   s.routes.upsert(edgeId, r);
 }
 
-// select: assign (:117).
+// select: assign.
 void select(WorkshopState& s, std::optional<WorkshopSelection> sel) {
   s.selected = std::move(sel);
 }
 
-// Structural no-op guard (:121-123): routeSync calls this after every pass; an unchanged list
+// Structural no-op guard: routeSync calls this after every pass; an unchanged list
 // must not create new state (it would re-trigger effects that depend on the store and loop).
 // The returned flag is that guard's observable effect.
 bool setCollisions(WorkshopState& s, std::vector<TubeCollision> next) {

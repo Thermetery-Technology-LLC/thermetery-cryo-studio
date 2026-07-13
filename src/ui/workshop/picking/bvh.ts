@@ -61,3 +61,19 @@ export function disposeGeometryWithTree(geometry: BufferGeometry | null | undefi
   if (geometry.boundsTree) geometry.disposeBoundsTree();
   geometry.dispose();
 }
+
+/**
+ * Install a newly built geometry into its mesh/ref owner and release the old
+ * geometry with the tree-aware lifecycle above. Whether `next` has a tree is
+ * irrelevant: the previous geometry may own one from an earlier rebuild.
+ */
+export function replaceGeometryWithTree<T extends BufferGeometry>(
+  mesh: { geometry: BufferGeometry },
+  owned: { current: T | null },
+  next: T,
+): void {
+  const previous = owned.current;
+  mesh.geometry = next;
+  owned.current = next;
+  if (previous && previous !== next) disposeGeometryWithTree(previous);
+}

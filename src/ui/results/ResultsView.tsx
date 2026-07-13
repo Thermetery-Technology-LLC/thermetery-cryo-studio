@@ -10,43 +10,31 @@
 import { useAppStore } from '../../store/appStore';
 import type { LoopResult, SystemResult } from '../../engine/types';
 import type { SaturationDome } from '../../engine/props/api';
-import { fmt, fmtCOP, fmtMdot, fmtP, fmtQ, fmtT, toC } from '../units';
+import {
+  collectDisplayWarnings,
+  dischargeTone,
+  stageLabels,
+  totalCompressorPower,
+  type ResultTone,
+} from '../resultPresentation';
+import { fmt, fmtCOP, fmtMdot, fmtP, fmtQ, fmtT } from '../units';
 import PhDiagram, { type OtherLoopBand } from './PhDiagram';
 import StatePointTable from './StatePointTable';
 import EnergyBalanceCard from './EnergyBalanceCard';
-import WarningsPanel, { type TaggedWarning } from './WarningsPanel';
+import WarningsPanel from './WarningsPanel';
 import './results.css';
 
 // ---------------------------------------------------------------------------
-// helpers
+// renderer mapping
 // ---------------------------------------------------------------------------
 
-function stageLabels(result: SystemResult): string[] {
-  if (result.loops.length === 2) return ['Low stage', 'High stage'];
-  return result.loops.map((_, i) => (result.loops.length > 1 ? `Loop ${i + 1}` : 'Loop'));
-}
-
-function collectWarnings(result: SystemResult): TaggedWarning[] {
-  const labels = stageLabels(result);
-  const tagged: TaggedWarning[] = result.warnings.map((w) => ({ ...w, source: 'System' }));
-  result.loops.forEach((loop, i) => {
-    for (const w of loop.warnings) {
-      tagged.push({ ...w, source: `${labels[i] ?? loop.loopId} (${loop.refrigerant})` });
-    }
-  });
-  return tagged;
-}
-
-function dischargeClass(dischargeT: number): string {
-  const tC = toC(dischargeT);
-  if (!Number.isFinite(tC)) return '';
-  if (tC > 135) return 'rv-danger-t';
-  if (tC > 110) return 'rv-warn-t';
+function toneClass(tone: ResultTone): string {
+  if (tone === 'critical') return 'rv-danger-t';
+  if (tone === 'warning') return 'rv-warn-t';
+  if (tone === 'ok') return 'rv-ok-t';
+  if (tone === 'muted') return 'rv-muted-t';
   return '';
 }
-
-const totalCompressorPower = (result: SystemResult): number =>
-  result.loops.reduce((acc, l) => acc + (Number.isFinite(l.Wcomp) ? l.Wcomp : 0), 0);
 
 // ---------------------------------------------------------------------------
 // small presentational pieces
@@ -101,7 +89,7 @@ function LoopCard({ loop, title }: { loop: LoopResult; title: string }) {
         <StatRow
           label="Discharge temp"
           value={fmtT(loop.dischargeT)}
-          valueClass={dischargeClass(loop.dischargeT)}
+          valueClass={toneClass(dischargeTone(loop))}
         />
         <StatRow
           label="Superheat / Subcool"
@@ -183,7 +171,7 @@ function ErrorState({ result, stale }: { result: SystemResult; stale: boolean })
           </span>
         </p>
       </div>
-      <WarningsPanel warnings={collectWarnings(result)} />
+      <WarningsPanel warnings={collectDisplayWarnings(result)} />
     </div>
   );
 }
@@ -274,7 +262,7 @@ function FullResults({
       {/* energy balance + warnings */}
       <div className="rv-bottom">
         <EnergyBalanceCard result={result} stageLabels={labels} />
-        <WarningsPanel warnings={collectWarnings(result)} />
+        <WarningsPanel warnings={collectDisplayWarnings(result)} />
       </div>
     </div>
   );

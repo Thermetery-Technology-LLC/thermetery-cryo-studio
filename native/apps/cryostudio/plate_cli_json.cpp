@@ -1,0 +1,103 @@
+// ============================================================================================
+// plate_cli_json.cpp — deterministic app-owned Plate CLI dump schema.
+// ============================================================================================
+#include "plate_cli_json.hpp"
+
+#include <string>
+#include <utility>
+
+#include "cryo/plate/simulate.hpp"
+#include "json_adapters.hpp"
+
+namespace cryostudio {
+
+nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
+  nlohmann::json json;
+  json["mesh"] = {{"positions", input.mesh.positions}};
+  json["voxelSize"] = input.voxelSize;
+  json["material"] = input.material;
+  json["hCoolant"] = input.hCoolant;
+  json["Tcoolant"] = input.Tcoolant;
+  json["wettedMode"] = std::string(cryo::toString(input.wettedMode));
+  json["floodLevel"] =
+      input.floodLevel.has_value() ? nlohmann::json(*input.floodLevel) : nlohmann::json(nullptr);
+  json["floodVaporH"] = input.floodVaporH.has_value()
+                            ? nlohmann::json(*input.floodVaporH)
+                            : nlohmann::json(nullptr);
+  if (input.flooded.has_value()) {
+    nlohmann::json flooded{{"refrigerant", input.flooded->refrigerant},
+                           {"pressure", input.flooded->pressure}};
+    if (input.flooded->chargeInverse.has_value()) {
+      const cryo::FloodedChargeInverse& inverse = *input.flooded->chargeInverse;
+      flooded["chargeInverse"] = {{"commandedKg", inverse.commandedKg},
+                                   {"externalInventoryKg", inverse.externalInventoryKg},
+                                   {"mdotTotal", inverse.mdotTotal}};
+    }
+    json["flooded"] = std::move(flooded);
+  } else {
+    json["flooded"] = nullptr;
+  }
+  json["load"] = input.load;
+  json["hAmbient"] =
+      input.hAmbient.has_value() ? nlohmann::json(*input.hAmbient) : nlohmann::json(nullptr);
+  json["Tambient"] =
+      input.Tambient.has_value() ? nlohmann::json(*input.Tambient) : nlohmann::json(nullptr);
+  json["maxIterations"] = input.maxIterations.has_value()
+                              ? nlohmann::json(*input.maxIterations)
+                              : nlohmann::json(nullptr);
+  json["tolerance"] =
+      input.tolerance.has_value() ? nlohmann::json(*input.tolerance) : nlohmann::json(nullptr);
+  json["channels"] =
+      input.channels.has_value() ? nlohmann::json(*input.channels) : nlohmann::json(nullptr);
+  return json;
+}
+
+nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
+  nlohmann::json json;
+  json["ok"] = result.ok;
+  json["grid"] = result.grid;
+  json["solid"] = result.solid;
+  json["T"] = result.T;
+  json["Tmax"] = result.Tmax;
+  json["TmaxLocation"] = result.TmaxLocation;
+  json["TbaseAvg"] = result.TbaseAvg;
+  json["Rjc"] = result.Rjc;
+  json["totalPower"] = result.totalPower;
+  json["wettedArea"] = result.wettedArea;
+  json["energyBalance"] = {{"Qin", result.energyBalance.Qin},
+                            {"Qout", result.energyBalance.Qout},
+                            {"relError", result.energyBalance.relError}};
+  json["iterations"] = result.iterations;
+  json["residual"] = result.residual;
+  json["warnings"] = result.warnings;
+  json["error"] =
+      result.error.has_value() ? nlohmann::json(*result.error) : nlohmann::json(nullptr);
+  json["channels"] =
+      result.channels.has_value() ? nlohmann::json(*result.channels) : nlohmann::json(nullptr);
+  if (result.flooded.has_value()) {
+    const cryo::FloodedChargeResult& flooded = *result.flooded;
+    json["flooded"] = {{"levelFraction", flooded.levelFraction},
+                        {"levelHeightM", flooded.levelHeightM},
+                        {"swellFraction", flooded.swellFraction},
+                        {"liquidMassKg", flooded.liquidMassKg},
+                        {"vaporMassKg", flooded.vaporMassKg},
+                        {"chfRatio", flooded.chfRatio},
+                        {"outerIterations", flooded.outerIterations},
+                        {"converged", flooded.converged}};
+  }
+  if (result.contactSources.has_value()) {
+    nlohmann::json contacts = nlohmann::json::array();
+    for (const cryo::ContactSourceResult& contact : *result.contactSources) {
+      nlohmann::json entry{{"TbaseAvg", contact.TbaseAvg},
+                           {"appliedPower", contact.appliedPower},
+                           {"contactResistance", contact.contactResistance},
+                           {"junctionTemp", contact.junctionTemp}};
+      if (contact.label.has_value()) entry["label"] = *contact.label;
+      contacts.push_back(std::move(entry));
+    }
+    json["contactSources"] = std::move(contacts);
+  }
+  return json;
+}
+
+}  // namespace cryostudio

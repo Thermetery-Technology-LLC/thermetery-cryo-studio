@@ -1,5 +1,5 @@
 // ============================================================================================
-// compile_test.cpp (labels cpu;app) — transliteration of src/ui/builder/compile.test.ts.
+// compile_test.cpp (labels cpu;app) — transliteration of src/domain/graph/compile.test.ts.
 //
 // Every case ported; expected error substrings are byte-identical to the TS regex/`.toContain`
 // checks, and expected spec fields are compared field-for-field against the same values the TS
@@ -702,10 +702,39 @@ void test_commanded_charge() {
   }
 }
 
+void test_compile_trace() {
+  Graph g = singleStageFixture();
+  const CompileGraphTraceResult traced = compileGraphWithTrace(g.nodes, g.edges);
+  check(traced.output.spec.has_value(), "trace: valid graph compiles");
+  check(traced.trace.edgeSegments.size() == 4, "trace: exactly four edge roles emitted");
+  if (traced.trace.edgeSegments.size() == 4) {
+    const auto& bindings = traced.trace.edgeSegments;
+    check(bindings[0].first == g.edges[0].id &&
+              bindings[0].second.loopId == "compressor-1" &&
+              bindings[0].second.segment == GraphSegmentRole::Discharge,
+          "trace: compressor-to-rejecter is discharge");
+    check(bindings[1].first == g.edges[1].id &&
+              bindings[1].second.segment == GraphSegmentRole::Liquid,
+          "trace: rejecter-to-expansion is liquid");
+    check(bindings[2].first == g.edges[2].id &&
+              bindings[2].second.segment == GraphSegmentRole::TwoPhase,
+          "trace: expansion-to-absorber is twoPhase");
+    check(bindings[3].first == g.edges[3].id &&
+              bindings[3].second.segment == GraphSegmentRole::Suction,
+          "trace: absorber-to-compressor is suction");
+  }
+
+  g.edges.pop_back();
+  const CompileGraphTraceResult failed = compileGraphWithTrace(g.nodes, g.edges);
+  check(!failed.output.spec.has_value(), "trace: broken graph fails compilation");
+  check(failed.trace.edgeSegments.empty(), "trace: failed compilation emits no partial trace");
+}
+
 int main() {
   try {
     // valid single stage
     test_singleStage_basic();
+    test_compile_trace();
     test_commanded_charge();
     test_evaporator_and_captube();
     test_orphan_warning();

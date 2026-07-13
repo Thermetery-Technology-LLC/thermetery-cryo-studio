@@ -1,5 +1,5 @@
 // ============================================================================================
-// cryo/app/tubes/gauges.hpp — 1:1 mirror of src/ui/workshop/tubes/gauges.ts (63 lines).
+// cryo/app/tubes/gauges.hpp — 1:1 mirror of src/domain/workshop/gauges.ts.
 // N8.0 [F] contract + IMPLEMENTATION (header-only; the table is contract-grade data that
 // sanitizeWorkshop (W1) needs on day one — function-local static per the partPorts precedent).
 //

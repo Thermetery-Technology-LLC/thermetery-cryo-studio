@@ -1,8 +1,9 @@
 // ============================================================================================
 // design_lower.hpp — lower a parsed Cryo Studio design (DesignFile) into a PlateSimInput.
 //
-// 1:1 port of the web store→worker lowering: src/store/appStore.ts effectiveTcoolant +
-// effectiveChannelSpec, plus the src/engine/worker channelsPrep inlet-quality→enthalpy rule.
+// 1:1 port of the web store→worker lowering: src/store/plateInput.ts
+// selectEffectiveTcoolant + selectEffectiveChannelSpec, plus the src/engine/worker
+// channelsPrep inlet-quality→enthalpy rule.
 //
 // The native standalone app has NO cycle solve, so — exactly as the web store degrades when
 // `cycleResult` is absent — this lowering:
@@ -12,7 +13,7 @@
 //     inletEnthalpy = 0 and inletQuality set; the CALLER resolves the enthalpy from a saturation
 //     table (prepareChannelsRun/buildSatTable — CoolProp-gated, hence `needsSatTable`).
 //
-// Mesh geometry is NOT stored in a design file (only meshName; appStore.ts:753). ONLY the sample
+// Mesh geometry is NOT stored in a design file (only meshName; designFile.ts). ONLY the sample
 // plate's sentinel name ("Sample cold plate (procedural)") is rebuilt via generateSamplePlate();
 // a named STL — or a blank name — is an error (the geometry must be re-imported). The sample is
 // never auto-substituted: the web keeps the in-session mesh and only hints a differing file

@@ -1,0 +1,314 @@
+/**
+ * Pure presentation and intent reduction for the editable Plate Lab cards.
+ *
+ * React components are adapters: they read the current Zustand snapshot when an
+ * event fires, reduce the intent here, and publish only a semantic change. This
+ * keeps conditional-control policy independent of React event timing and mirrors
+ * the native immediate-mode transaction boundary.
+ */
+import type { BoilingCorrelation, PortRegion, TriangleMesh, WettedMode } from '../../engine/types';
+import { meshBounds } from '../../engine/plate/stl';
+import {
+  MAX_SOLID_CELLS,
+  MAX_TOTAL_CELLS,
+  voxelGridEstimate,
+} from '../../engine/plate/voxelize';
+import {
+  plateMaterialForKind,
+  plateMaterialKind,
+  type PlateMaterialKind,
+} from '../../domain/plate/materialPresets';
+import type { PlateChannelsUI, PlateInputState } from '../../store/plateInput';
+import type { LoadFace, MeshImportSettings } from '../../store/plateMeshState';
+import { fmt, fmtMm } from '../units';
+
+export type MeshUnit = 'mm' | 'inch' | 'm';
+
+export const MESH_UNIT_OPTIONS = [
+  { value: 'mm', label: 'mm (typical CAD export)', factor: 0.001 },
+  { value: 'inch', label: 'inch', factor: 0.0254 },
+  { value: 'm', label: 'm', factor: 1 },
+] as const satisfies readonly { value: MeshUnit; label: string; factor: number }[];
+
+/** Load-face options; labels are pinned as part of the mirrored UI contract. */
+export const LOAD_FACE_OPTIONS = [
+  ['-z', '-z — bottom, as authored'],
+  ['+z', '+z — top'],
+  ['-x', '-x'],
+  ['+x', '+x'],
+  ['-y', '-y'],
+  ['+y', '+y'],
+] as const satisfies readonly (readonly [LoadFace, string])[];
+
+export function meshUnitFactor(unit: MeshUnit): number {
+  return MESH_UNIT_OPTIONS.find((option) => option.value === unit)?.factor ?? 1;
+}
+
+export function isDefaultMeshImport(settings: MeshImportSettings): boolean {
+  return (
+    settings.loadFace === '-z' && !settings.center && settings.hiddenBodies.length === 0
+  );
+}
+
+/** Nothing is transformable until an import exists or saved non-default settings were adopted. */
+export function meshImportControlsDisabled(
+  settings: MeshImportSettings,
+  hasRawImport: boolean,
+): boolean {
+  return !hasRawImport && isDefaultMeshImport(settings);
+}
+
+export function savedMeshImportHint(
+  settings: MeshImportSettings,
+  hasRawImport: boolean,
+): string | null {
+  if (hasRawImport || isDefaultMeshImport(settings)) return null;
+  return (
+    `Saved import settings (face ${settings.loadFace}` +
+    `${settings.center ? ', centered' : ''}` +
+    `${settings.hiddenBodies.length > 0 ? `, ${settings.hiddenBodies.length} hidden bodies` : ''}` +
+    `) will apply when you re-import the STL.`
+  );
+}
+
+export interface PlateBodyPresentationRow {
+  index: number;
+  label: string;
+  visible: boolean;
+  detail: string;
+}
+
+/** Preformat imported-body metadata; callers memoize by body/hidden-list identity. */
+export function presentPlateBodyRows(
+  bodies: readonly TriangleMesh[] | null,
+  hiddenBodies: readonly number[],
+): PlateBodyPresentationRow[] {
+  if (!bodies) return [];
+  const hidden = new Set(hiddenBodies);
+  return bodies.map((body, index) => {
+    const bounds = meshBounds(body);
+    return {
+      index,
+      label: `Body ${index + 1}`,
+      visible: !hidden.has(index),
+      detail:
+        `${fmt(body.positions.length / 9, 0)} tris · ` +
+        `${fmtMm(bounds.max[0] - bounds.min[0])} × ` +
+        `${fmtMm(bounds.max[1] - bounds.min[1])} × ${fmtMm(bounds.max[2] - bounds.min[2])}`,
+    };
+  });
+}
+
+export type MeshImportIntent =
+  | { kind: 'loadFace'; value: LoadFace }
+  | { kind: 'center'; value: boolean }
+  | { kind: 'bodyVisible'; index: number; visible: boolean };
+
+/** Return the smallest store patch, or null when the requested choice is already effective. */
+export function reduceMeshImportIntent(
+  settings: MeshImportSettings,
+  intent: MeshImportIntent,
+): Partial<MeshImportSettings> | null {
+  switch (intent.kind) {
+    case 'loadFace':
+      return intent.value === settings.loadFace ? null : { loadFace: intent.value };
+    case 'center':
+      return intent.value === settings.center ? null : { center: intent.value };
+    case 'bodyVisible': {
+      if (!Number.isInteger(intent.index) || intent.index < 0) return null;
+      const hidden = settings.hiddenBodies.includes(intent.index);
+      if (intent.visible === !hidden) return null;
+      return {
+        hiddenBodies: intent.visible
+          ? settings.hiddenBodies.filter((index) => index !== intent.index)
+          : [...settings.hiddenBodies, intent.index],
+      };
+    }
+  }
+}
+
+export const WETTED_HELP: Record<WettedMode, string> = {
+  internalChannels:
+    'Sealed internal voids (not connected to the outside) act as coolant channels.',
+  allExceptBase:
+    'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
+  floodedPool:
+    'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
+};
+
+export interface PlateControlIntent {
+  materialKind?: PlateMaterialKind;
+  tcoolantMode?: PlateInputState['TcoolantMode'];
+  wettedMode?: WettedMode;
+  channelsEnabled?: boolean;
+  channelsSource?: PlateChannelsUI['source'];
+  channelsCorrelation?: BoilingCorrelation;
+}
+
+export type PlateControlState = Pick<
+  PlateInputState,
+  'material' | 'TcoolantMode' | 'wettedMode' | 'channels'
+>;
+
+export type PlateControlPatch = Partial<PlateControlState>;
+
+function samePortRegion(a: PortRegion | null, b: PortRegion | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.shape !== b.shape) return false;
+  if (a.shape === 'box' && b.shape === 'box') {
+    return a.min.every((value, axis) => Object.is(value, b.min[axis])) &&
+      a.max.every((value, axis) => Object.is(value, b.max[axis]));
+  }
+  if (a.shape === 'sphere' && b.shape === 'sphere') {
+    return Object.is(a.radius, b.radius) &&
+      a.center.every((value, axis) => Object.is(value, b.center[axis]));
+  }
+  return false;
+}
+
+function sameChannels(a: PlateChannelsUI, b: PlateChannelsUI): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.source === b.source &&
+    a.refrigerantManual === b.refrigerantManual &&
+    Object.is(a.mdotManual, b.mdotManual) &&
+    Object.is(a.inletPressureManual, b.inletPressureManual) &&
+    Object.is(a.inletQualityManual, b.inletQualityManual) &&
+    samePortRegion(a.inlet, b.inlet) &&
+    samePortRegion(a.outlet, b.outlet) &&
+    a.correlation === b.correlation
+  );
+}
+
+/**
+ * Merge a channel edit over the current post-blur value. Structural equality for
+ * ports prevents repeated Auto-propose from invalidating an otherwise unchanged run.
+ */
+export function reducePlateChannelsPatch(
+  channels: PlateChannelsUI,
+  patch: Partial<PlateChannelsUI>,
+): PlateChannelsUI | null {
+  const next = { ...channels, ...patch };
+  return sameChannels(channels, next) ? null : next;
+}
+
+/**
+ * Apply conditional control choices to the current post-blur state. The returned
+ * patch is null for an empty/same-choice intent and preserves every unmentioned
+ * channel field from the current snapshot.
+ */
+export function reducePlateControlIntent(
+  state: PlateControlState,
+  intent: PlateControlIntent,
+): PlateControlPatch | null {
+  const patch: PlateControlPatch = {};
+  let changed = false;
+
+  if (
+    intent.materialKind !== undefined &&
+    intent.materialKind !== plateMaterialKind(state.material)
+  ) {
+    patch.material = plateMaterialForKind(intent.materialKind, state.material.k);
+    changed = true;
+  }
+  if (intent.tcoolantMode !== undefined && intent.tcoolantMode !== state.TcoolantMode) {
+    patch.TcoolantMode = intent.tcoolantMode;
+    changed = true;
+  }
+  if (intent.wettedMode !== undefined && intent.wettedMode !== state.wettedMode) {
+    patch.wettedMode = intent.wettedMode;
+    changed = true;
+  }
+
+  const channelPatch: Partial<PlateChannelsUI> = {};
+  if (intent.channelsEnabled !== undefined) channelPatch.enabled = intent.channelsEnabled;
+  if (intent.channelsSource !== undefined) channelPatch.source = intent.channelsSource;
+  if (intent.channelsCorrelation !== undefined) {
+    channelPatch.correlation = intent.channelsCorrelation;
+  }
+  const channels = reducePlateChannelsPatch(state.channels, channelPatch);
+  if (channels) {
+    patch.channels = channels;
+    changed = true;
+  }
+
+  return changed ? patch : null;
+}
+
+type PlateBounds = readonly [
+  readonly [number, number, number],
+  readonly [number, number, number],
+];
+
+export function estimateGridCells(bounds: PlateBounds | null, voxelSize: number): number | null {
+  if (!bounds || !(voxelSize > 0)) return null;
+  return voxelGridEstimate(
+    [
+      bounds[1][0] - bounds[0][0],
+      bounds[1][1] - bounds[0][1],
+      bounds[1][2] - bounds[0][2],
+    ],
+    voxelSize,
+  ).total;
+}
+
+export function formatGridCells(count: number): string {
+  if (count >= 1e6) return `${fmt(count / 1e6, 2)} M`;
+  if (count >= 1e3) return `${fmt(count / 1e3, 0)} k`;
+  return fmt(count, 0);
+}
+
+export function gridCellCapNote(count: number): string | null {
+  if (count > MAX_TOTAL_CELLS) return ' — exceeds the total-grid solver cap';
+  if (count > MAX_SOLID_CELLS) return ' — may exceed the solid-cell solver cap';
+  return null;
+}
+
+/** g/s → kg/s (units.ts intentionally exposes only the SI→display direction). */
+export const fromGs = (gramsPerSecond: number): number => gramsPerSecond / 1e3;
+
+/** One-line millimetre readout of a port region in plate-local coordinates. */
+export function portReadout(region: PortRegion | null): string {
+  if (!region) return 'not set';
+  if (region.shape === 'box') {
+    const [x0, y0, z0] = region.min;
+    const [x1, y1, z1] = region.max;
+    return `box (${fmtMm(x0, 1)}, ${fmtMm(y0, 1)}, ${fmtMm(z0, 1)}) → (${fmtMm(x1, 1)}, ${fmtMm(y1, 1)}, ${fmtMm(z1, 1)})`;
+  }
+  const [cx, cy, cz] = region.center;
+  return `sphere r ${fmtMm(region.radius, 1)} @ (${fmtMm(cx, 1)}, ${fmtMm(cy, 1)}, ${fmtMm(cz, 1)})`;
+}
+
+export interface ChannelsCardPresentation {
+  isFlooded: boolean;
+  showMissingMeshHint: boolean;
+  showSourceMissingHint: boolean;
+  showChannelMarchFields: boolean;
+  canAutoPropose: boolean;
+  canClearPorts: boolean;
+  showPortsIncompleteWarning: boolean;
+}
+
+export function channelsCardPresentation(
+  wettedMode: WettedMode,
+  channels: PlateChannelsUI,
+  hasMesh: boolean,
+  hasCycle: boolean,
+): ChannelsCardPresentation {
+  const isFlooded = wettedMode === 'floodedPool';
+  const sourceFieldsMounted = isFlooded || channels.enabled;
+  return {
+    isFlooded,
+    showMissingMeshHint: !isFlooded && !hasMesh,
+    showSourceMissingHint:
+      sourceFieldsMounted && channels.source === 'fromCycle' && !hasCycle,
+    showChannelMarchFields: !isFlooded && channels.enabled,
+    canAutoPropose: hasMesh,
+    canClearPorts: channels.inlet !== null || channels.outlet !== null,
+    showPortsIncompleteWarning:
+      !isFlooded &&
+      channels.enabled &&
+      hasMesh &&
+      (channels.inlet === null || channels.outlet === null),
+  };
+}

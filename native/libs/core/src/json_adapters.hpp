@@ -18,7 +18,7 @@
 //     encoding NaN as null on write and null as NaN on read for those members.
 //   - Key-scoped Infinity rule: CondenserParams.mediumFlowCapacity and
 //     EvaporatorThermal.mediumFlowCapacity serialize as the STRING "Infinity" when +inf and
-//     revive from it (exactly those keys; mirrors appStore.ts serializeDesign/loadDesign).
+//     revive from it (exactly those keys; mirrors designFile.ts parse/serialize behavior).
 //
 // These adapters are intra-namespace free functions (found by ADL) rather than
 // nlohmann::adl_serializer specializations, because several types are std::variant /

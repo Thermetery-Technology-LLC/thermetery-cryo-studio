@@ -1,0 +1,514 @@
+import { describe, expect, it } from 'vitest';
+
+import type {
+  LoopResult,
+  PortRegion,
+  StatePoint,
+  SystemResult,
+  TriangleMesh,
+} from '../engine/types';
+import { defaultPartData, type PartNode } from './graphTypes';
+import {
+  derivePlateInput,
+  selectTotalLoad,
+  type PlateChannelsUI,
+  type PlateInputState,
+  type PlateSelectorState,
+} from './plateInput';
+
+const MESH: TriangleMesh = {
+  positions: new Float32Array([0, 0, 0, 0.01, 0, 0, 0, 0.01, 0]),
+};
+const MATERIAL = { name: 'Test copper', k: 321 };
+const LOAD = {
+  sources: [
+    { x: 0, y: 0, w: 0.01, d: 0.01, power: 100, label: 'plain' },
+    {
+      x: 0.01,
+      y: 0,
+      w: 0.01,
+      d: 0.01,
+      power: 50,
+      label: 'zero-contact',
+      contactResistance: 0,
+    },
+  ],
+};
+const PORT_A: PortRegion = {
+  shape: 'box',
+  min: [0, 0, 0],
+  max: [0.01, 0.01, 0.01],
+};
+const PORT_B: PortRegion = {
+  shape: 'box',
+  min: [0.02, 0, 0],
+  max: [0.03, 0.01, 0.01],
+};
+
+const DEFAULT_CHANNELS: PlateChannelsUI = {
+  enabled: false,
+  source: 'fromCycle',
+  refrigerantManual: null,
+  mdotManual: 0.005,
+  inletPressureManual: 2e5,
+  inletQualityManual: 0.2,
+  inlet: null,
+  outlet: null,
+  correlation: 'gungorWinterton',
+};
+
+interface StateOptions {
+  plate?: Partial<PlateInputState>;
+  channels?: Partial<PlateChannelsUI>;
+  nodes?: readonly PartNode[];
+  cycleResult?: SystemResult | null;
+}
+
+function makeState(options: StateOptions = {}): PlateSelectorState {
+  const basePlate: PlateInputState = {
+    mesh: MESH,
+    material: MATERIAL,
+    hCoolant: 4321,
+    TcoolantMode: 'manual',
+    TcoolantManual: 261.5,
+    wettedMode: 'internalChannels',
+    voxelSize: 0.0015,
+    load: LOAD,
+    channels: DEFAULT_CHANNELS,
+    floodLevel: 0.65,
+    floodVaporH: 37,
+  };
+  return {
+    nodes: options.nodes ?? [],
+    cycleResult: options.cycleResult ?? null,
+    plate: {
+      ...basePlate,
+      ...options.plate,
+      channels: { ...DEFAULT_CHANNELS, ...options.channels },
+    },
+  };
+}
+
+function point(id: string, overrides: Partial<StatePoint> = {}): StatePoint {
+  return {
+    id,
+    label: `point ${id}`,
+    P: 3e5,
+    T: 250,
+    h: 240_000,
+    s: 1000,
+    rho: 20,
+    quality: null,
+    ...overrides,
+  };
+}
+
+function loop(overrides: Partial<LoopResult> = {}): LoopResult {
+  return {
+    loopId: 'compressor-low',
+    refrigerant: 'R404A',
+    Pe: 2.8e5,
+    Pc: 12e5,
+    Te: 249,
+    Tc: 310,
+    massFlow: 0.012,
+    Qevap: 500,
+    Qcond: 600,
+    Wcomp: 100,
+    COP: 5,
+    pressureRatio: 4.3,
+    dischargeT: 350,
+    suctionSuperheat: 5,
+    subcooling: 3,
+    statePoints: [point('4')],
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function cycle(loops: LoopResult[], ok = true): SystemResult {
+  return {
+    ok,
+    loops,
+    netCapacity: 500,
+    systemCOP: 5,
+    iterations: 3,
+    residual: 1e-9,
+    warnings: [],
+  };
+}
+
+function compressor(id: string, refrigerant = 'R507A', refrigerantCharge?: number): PartNode {
+  return {
+    id,
+    type: 'compressor',
+    position: { x: 0, y: 0 },
+    data: {
+      ...defaultPartData('compressor'),
+      refrigerant,
+      ...(refrigerantCharge === undefined ? {} : { refrigerantCharge }),
+    },
+  } as PartNode;
+}
+
+function manualChannels(overrides: Partial<PlateChannelsUI> = {}): PlateChannelsUI {
+  return {
+    ...DEFAULT_CHANNELS,
+    enabled: true,
+    source: 'manual',
+    refrigerantManual: 'R290',
+    mdotManual: 0.004,
+    inletPressureManual: 2.5e5,
+    inletQualityManual: 0.3,
+    inlet: PORT_A,
+    outlet: PORT_B,
+    correlation: 'kandlikar',
+    ...overrides,
+  };
+}
+
+function fromCycleChannels(overrides: Partial<PlateChannelsUI> = {}): PlateChannelsUI {
+  return {
+    ...DEFAULT_CHANNELS,
+    enabled: true,
+    source: 'fromCycle',
+    inlet: PORT_A,
+    outlet: PORT_B,
+    correlation: 'kandlikar',
+    ...overrides,
+  };
+}
+
+function requireInput(state: PlateSelectorState) {
+  const input = derivePlateInput(state);
+  expect(input).not.toBeNull();
+  return input!;
+}
+
+describe('derivePlateInput — readiness and base contract', () => {
+  it('returns null when the solve mesh is absent', () => {
+    expect(derivePlateInput(makeState({ plate: { mesh: null } }))).toBeNull();
+  });
+
+  it('preserves base-field identity and exact optional-key presence', () => {
+    const input = requireInput(makeState());
+
+    expect(input.mesh).toBe(MESH);
+    expect(input.material).toBe(MATERIAL);
+    expect(input.load).toBe(LOAD);
+    expect(input).toMatchObject({
+      voxelSize: 0.0015,
+      hCoolant: 4321,
+      Tcoolant: 261.5,
+      wettedMode: 'internalChannels',
+      floodLevel: 0.65,
+      floodVaporH: 37,
+    });
+    expect('floodLevel' in input).toBe(true);
+    expect('floodVaporH' in input).toBe(true);
+    expect('channels' in input).toBe(false);
+    expect('flooded' in input).toBe(false);
+
+    expect('contactResistance' in input.load.sources[0]).toBe(false);
+    expect('contactResistance' in input.load.sources[1]).toBe(true);
+    expect(input.load.sources[1].contactResistance).toBe(0);
+  });
+
+  it('passes an empty load map through unchanged', () => {
+    const load = { sources: [] };
+    const state = makeState({ plate: { load } });
+    const input = requireInput(state);
+    expect(input.load).toBe(load);
+    expect(selectTotalLoad(state)).toBe(0);
+  });
+
+  it('sums the load-map powers without rewriting its sources', () => {
+    const state = makeState();
+    expect(selectTotalLoad(state)).toBe(150);
+    expect(state.plate.load).toBe(LOAD);
+  });
+});
+
+describe('derivePlateInput — coolant selection', () => {
+  it.each([
+    ['manual mode ignores a solved loop', 'manual', cycle([loop({ Te: 245 })]), 261.5],
+    ['from-cycle falls back without a result', 'fromCycle', null, 261.5],
+    ['from-cycle falls back after a failed solve', 'fromCycle', cycle([], false), 261.5],
+    ['from-cycle falls back when loops are empty', 'fromCycle', cycle([]), 261.5],
+    ['from-cycle uses loop zero Te', 'fromCycle', cycle([loop({ Te: 247.25 })]), 247.25],
+  ] as const)('%s', (_name, mode, cycleResult, expected) => {
+    const input = requireInput(
+      makeState({ plate: { TcoolantMode: mode }, cycleResult }),
+    );
+    expect(input.Tcoolant).toBe(expected);
+  });
+});
+
+describe('derivePlateInput — channel eligibility', () => {
+  const absentCases: Array<[string, () => PlateSelectorState]> = [
+    [
+      'disabled',
+      () => makeState({ channels: manualChannels({ enabled: false }) }),
+    ],
+    [
+      'missing inlet',
+      () => makeState({ channels: manualChannels({ inlet: null }) }),
+    ],
+    [
+      'missing outlet',
+      () => makeState({ channels: manualChannels({ outlet: null }) }),
+    ],
+    [
+      'from-cycle without a result',
+      () => makeState({ channels: fromCycleChannels() }),
+    ],
+    [
+      'from-cycle without state point 4',
+      () =>
+        makeState({
+          channels: fromCycleChannels(),
+          cycleResult: cycle([loop({ statePoints: [point('3')] })]),
+        }),
+    ],
+    [
+      'manual without an explicit or fallback refrigerant',
+      () => makeState({ channels: manualChannels({ refrigerantManual: null }) }),
+    ],
+    [
+      'manual with non-positive mass flow',
+      () => makeState({ channels: manualChannels({ mdotManual: 0 }) }),
+    ],
+    [
+      'manual with non-positive pressure',
+      () => makeState({ channels: manualChannels({ inletPressureManual: 0 }) }),
+    ],
+  ];
+
+  it.each(absentCases)('keeps channels absent when %s', (_name, buildState) => {
+    const input = requireInput(buildState());
+    expect('channels' in input).toBe(false);
+  });
+
+  it.each([
+    [-0.3, 0],
+    [0.35, 0.35],
+    [1.5, 1],
+  ])('builds a manual spec and clamps quality %s to %s', (quality, expected) => {
+    const input = requireInput(
+      makeState({ channels: manualChannels({ inletQualityManual: quality }) }),
+    );
+    expect(input.channels).toEqual({
+      refrigerant: 'R290',
+      mdotTotal: 0.004,
+      inletPressure: 2.5e5,
+      inletEnthalpy: 0,
+      inletQuality: expected,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      correlation: 'kandlikar',
+    });
+    expect('flooded' in input).toBe(false);
+  });
+
+  it('falls back to the first graph compressor refrigerant in manual mode', () => {
+    const input = requireInput(
+      makeState({
+        nodes: [compressor('compressor-1', 'R507A')],
+        channels: manualChannels({ refrigerantManual: null }),
+      }),
+    );
+    expect(input.channels?.refrigerant).toBe('R507A');
+  });
+
+  it('builds the from-cycle spec from loop zero and state point 4', () => {
+    const p4 = point('4', { P: 3.1e5, h: 241_234 });
+    const input = requireInput(
+      makeState({
+        channels: fromCycleChannels(),
+        cycleResult: cycle([
+          loop({
+            refrigerant: 'R744',
+            massFlow: 0.009,
+            statePoints: [point('3', { P: 12e5 }), p4],
+          }),
+        ]),
+      }),
+    );
+    expect(input.channels).toEqual({
+      refrigerant: 'R744',
+      mdotTotal: 0.009,
+      inletPressure: 3.1e5,
+      inletEnthalpy: 241_234,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      correlation: 'kandlikar',
+    });
+    expect('inletQuality' in input.channels!).toBe(false);
+  });
+});
+
+describe('derivePlateInput — flooded eligibility and channel exclusion', () => {
+  it('emits a valid manual pool spec and suppresses an otherwise-valid channel spec', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        channels: manualChannels({
+          refrigerantManual: 'R290',
+          inletPressureManual: 3.2e5,
+        }),
+      }),
+    );
+    expect(input.flooded).toEqual({ refrigerant: 'R290', pressure: 3.2e5 });
+    expect('channels' in input).toBe(false);
+    expect('chargeInverse' in input.flooded!).toBe(false);
+  });
+
+  it('manual pool source ignores enabled and port state and can fall back to a compressor', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        nodes: [compressor('compressor-1', 'R507A')],
+        channels: {
+          ...manualChannels(),
+          enabled: false,
+          refrigerantManual: null,
+          inletPressureManual: 3e5,
+          inlet: null,
+          outlet: null,
+        },
+      }),
+    );
+    expect(input.flooded).toEqual({ refrigerant: 'R507A', pressure: 3e5 });
+  });
+
+  it.each([
+    ['no refrigerant', null, 3e5, []],
+    ['empty refrigerant', '', 3e5, []],
+    ['zero pressure', 'R290', 0, []],
+    ['negative pressure', 'R290', -1, []],
+    ['infinite pressure', 'R290', Number.POSITIVE_INFINITY, []],
+    ['NaN pressure', 'R290', Number.NaN, []],
+  ] as const)('keeps flooded absent for invalid manual source: %s', (
+    _name,
+    refrigerantManual,
+    inletPressureManual,
+    nodes,
+  ) => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        nodes,
+        channels: manualChannels({ refrigerantManual, inletPressureManual }),
+      }),
+    );
+    expect('flooded' in input).toBe(false);
+    expect('channels' in input).toBe(false);
+  });
+
+  it('keeps a pool spec absent outside flooded mode', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'allExceptBase' },
+        channels: manualChannels(),
+      }),
+    );
+    expect('flooded' in input).toBe(false);
+    expect('channels' in input).toBe(true);
+  });
+
+  it('keeps flooded absent when a from-cycle pool source is unavailable', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        channels: fromCycleChannels(),
+      }),
+    );
+    expect('flooded' in input).toBe(false);
+    expect('channels' in input).toBe(false);
+  });
+
+  it('uses loop zero refrigerant and Pe without requiring channel state point 4', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        channels: fromCycleChannels(),
+        cycleResult: cycle([
+          loop({ refrigerant: 'R23', Pe: 2.4e5, statePoints: [] }),
+        ]),
+      }),
+    );
+    expect(input.flooded).toEqual({ refrigerant: 'R23', pressure: 2.4e5 });
+    expect('channels' in input).toBe(false);
+  });
+});
+
+describe('derivePlateInput — from-cycle flooded charge ownership', () => {
+  const chargeInventory: LoopResult['charge'] = {
+    total: 0.5,
+    items: [
+      { segment: 'evaporator', volume: 1e-4, meanDensity: 900, mass: 0.3 },
+      { segment: 'suctionLine', volume: 1e-5, meanDensity: 5, mass: 0.05 },
+      { segment: 'liquidLine', volume: 2e-5, meanDensity: 1000, mass: 0.15 },
+    ],
+  };
+
+  function chargedState(
+    nodes: readonly PartNode[],
+    loopOverrides: Partial<LoopResult> = {},
+  ): PlateSelectorState {
+    return makeState({
+      plate: { wettedMode: 'floodedPool' },
+      channels: fromCycleChannels(),
+      nodes,
+      cycleResult: cycle([
+        loop({ loopId: 'compressor-low', charge: chargeInventory, ...loopOverrides }),
+      ]),
+    });
+  }
+
+  it('attaches chargeInverse from the compressor that owns loop zero', () => {
+    const input = requireInput(
+      chargedState([compressor('compressor-low', 'R404A', 250)]),
+    );
+    expect(input.flooded?.chargeInverse).toEqual({
+      commandedKg: 0.25,
+      externalInventoryKg: 0.2,
+      mdotTotal: 0.012,
+    });
+  });
+
+  it('never borrows charge from a sibling compressor', () => {
+    const input = requireInput(
+      chargedState([
+        compressor('compressor-high', 'R23', 800),
+        compressor('compressor-low', 'R404A'),
+      ]),
+    );
+    expect(input.flooded).toBeDefined();
+    expect('chargeInverse' in input.flooded!).toBe(false);
+  });
+
+  it('keeps chargeInverse absent without the owning loop inventory', () => {
+    const input = requireInput(
+      chargedState(
+        [compressor('compressor-low', 'R404A', 250)],
+        { charge: undefined },
+      ),
+    );
+    expect(input.flooded).toBeDefined();
+    expect('chargeInverse' in input.flooded!).toBe(false);
+  });
+
+  it('never attaches chargeInverse to a manual pool source', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'floodedPool' },
+        channels: manualChannels({ refrigerantManual: 'R290', inletPressureManual: 3e5 }),
+        nodes: [compressor('compressor-low', 'R404A', 250)],
+        cycleResult: cycle([loop({ charge: chargeInventory })]),
+      }),
+    );
+    expect(input.flooded).toBeDefined();
+    expect('chargeInverse' in input.flooded!).toBe(false);
+  });
+});

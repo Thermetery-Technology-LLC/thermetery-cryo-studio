@@ -1,5 +1,5 @@
 // ============================================================================================
-// cryo/app/compile.hpp — 1:1 port of src/ui/builder/compile.ts (E3/N5.0, tier [O]).
+// cryo/app/compile.hpp — 1:1 port of src/domain/graph/compile.ts (E3/N5.0, tier [O]).
 //
 // Graph → SystemSpec compiler. Walks forward from each compressor's 'out' handle following
 // edges until the walk returns to the same compressor, classifies the collected part sequence
@@ -15,7 +15,9 @@
 // ============================================================================================
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cryo/app/graph_types.hpp"  // PartNode, PartEdge, CompileOutput
@@ -26,7 +28,26 @@ namespace cryo::app {
 /// (Exported: the test contract's error strings are built via this exact formatting.)
 std::string partName(const PartNode& node);
 
+enum class GraphSegmentRole : uint8_t { Suction, Discharge, Liquid, TwoPhase };
+
+struct GraphEdgeSegment {
+  std::string loopId;
+  GraphSegmentRole segment{GraphSegmentRole::Suction};
+};
+
+struct GraphCompileTrace {
+  std::vector<std::pair<std::string, GraphEdgeSegment>> edgeSegments;
+};
+
+struct CompileGraphTraceResult {
+  CompileOutput output;
+  GraphCompileTrace trace;
+};
+
 /// Entry point — mirror of compile.ts compileGraph(nodes, edges).
 CompileOutput compileGraph(const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges);
+
+CompileGraphTraceResult compileGraphWithTrace(const std::vector<PartNode>& nodes,
+                                              const std::vector<PartEdge>& edges);
 
 }  // namespace cryo::app

@@ -31,7 +31,7 @@ cryostudio::Options parse(std::initializer_list<std::string> args) {
 int main() {
   {
     const cryostudio::Options o = parse({"cryostudio"});
-    check(!o.headless && o.frames == 0, "default frame mode");
+    check(!o.frameLimited && o.frames == 0, "default frame mode");
     check(o.camAz == 35.0 && o.camEl == 33.0, "default camera");
     check(o.plateBackend.empty() && o.view3d == 0, "default plate options");
     check(o.ws.wsCamera == "default" && !o.ws.anyHeadless(), "default workshop options");
@@ -46,7 +46,7 @@ int main() {
          "result.json", "--check-golden", "expected.json", "--check-spec", "case.json",
          "--demo-run", "window-demo", "--dump-graph-layout", "layout.json",
          "--check-layout", "layout-golden.json", "--select", "compressor-1"});
-    check(o.headless && o.frames == 12, "frames parsed");
+    check(o.frameLimited && o.frames == 12, "frames parsed");
     check(o.dumpFieldPath == "slice.bmp" && o.dump3dPath == "surface.bmp", "image paths parsed");
     check(o.openPath == "design.json" && o.meshPath == "plate.stl", "design inputs parsed");
     check(o.solveAsync && o.printCredits, "legacy headless switches parsed");
@@ -91,7 +91,7 @@ int main() {
 
   {
     const cryostudio::Options negative = parse({"cryostudio", "--frames", "-4"});
-    check(negative.headless && negative.frames == 0, "negative frames clamp to zero");
+    check(negative.frameLimited && negative.frames == 0, "negative frames clamp to zero");
     const cryostudio::Options layers = parse({"cryostudio", "--view3d", "7"});
     check(layers.view3d == 7, "positive view3d layer count preserved");
     const cryostudio::Options ignored =

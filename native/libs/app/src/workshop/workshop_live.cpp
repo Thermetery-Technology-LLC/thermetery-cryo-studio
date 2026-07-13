@@ -2,8 +2,7 @@
 // workshop/workshop_live.cpp — 1:1 port of src/ui/workshop/bindings/segments.ts (140 lines)
 // + liveValues.ts (268 lines) + the useLiveBinding node→loop join (77 lines), lane R2.
 //
-// classifyEdges REPLAYS compile's closed loop walk (compileGraph is the authority; here we
-// only re-attach the four-hop segment role to each traversed edge id). liveEdgeValues joins
+// classifyEdges adapts the authoritative compiler's edge-role trace. liveEdgeValues joins
 // a SystemResult onto the classified edges; partTint picks the single body temperature;
 // resolvePartTints flattens the useLiveBinding tintFor/rangeFor join to data (contract
 // amendment a0e3f3c) so buildSceneList consumes structs only.
@@ -27,103 +26,24 @@ namespace {
 
 const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-/// Expansion-device kinds — the liquid/twoPhase hinge (segments.ts:47, mirrors compile.ts).
-bool isExpansionKind(PartKind k) { return k == PartKind::Txv || k == PartKind::Captube; }
-
-/// The out-handle refrigerant leaves a node through, given the handle it entered
-/// (segments.ts:50-53).
-std::string outHandleFor(const PartNode& node, const std::string& inHandle) {
-  if (kindOf(node.data) == PartKind::Cascadehx) {
-    return inHandle == "hot-in" ? "hot-out" : "cold-out";
-  }
-  return "out";
-}
-
-/// First node with this id (the web Map lookup; node ids are unique by store invariant —
-/// the portPose.cpp scan precedent).
-const PartNode* findNode(const std::vector<PartNode>& nodes, const std::string& id) {
-  for (const PartNode& n : nodes) {
-    if (n.id == id) return &n;
-  }
-  return nullptr;
-}
-
-// segments.ts:101-140 — replay one loop's closed walk (compressor → … → compressor) and tag
-// its edges. Defensive against malformed input (missing nodes / open walk): stops and leaves
-// already-tagged edges in place rather than throwing.
-void walkLoop(const LoopSpec& loop, const std::vector<PartNode>& nodes, std::size_t nodeCount,
-              const std::unordered_map<std::string, const PartEdge*>& outEdges,
-              OrderedRecord<EdgeSegment>& out) {
-  const PartNode* comp = findNode(nodes, loop.id);
-  if (comp == nullptr || kindOf(comp->data) != PartKind::Compressor) return;
-
-  const PartNode* cur = comp;
-  std::string outHandle = "out";
-  // Guard iterations to the node count; a compiled loop closes well within it (web :113).
-  for (std::size_t guard = 0; guard <= nodeCount + 1; guard++) {
-    const auto edgeIt = outEdges.find(cur->id + "::" + outHandle);
-    if (edgeIt == outEdges.end()) return;  // open walk (shouldn't happen for a compiled spec)
-    const PartEdge* edge = edgeIt->second;
-    const PartNode* next = findNode(nodes, edge->target);
-    if (next == nullptr) return;
-
-    const bool srcIsComp = kindOf(cur->data) == PartKind::Compressor;
-    const bool tgtIsComp = kindOf(next->data) == PartKind::Compressor;
-    const bool srcIsExpansion = isExpansionKind(kindOf(cur->data));
-    const bool tgtIsExpansion = isExpansionKind(kindOf(next->data));
-
-    // Four-hop rule (compile.ts authority; web :126-131). The compressor and the expansion
-    // device are the only role anchors needed to name every hop of a valid loop.
-    SegmentRole segment = SegmentRole::Suction;
-    if (srcIsComp) {
-      segment = SegmentRole::Discharge;  // comp → rejecter
-    } else if (tgtIsComp) {
-      segment = SegmentRole::Suction;  // absorber → comp
-    } else if (tgtIsExpansion) {
-      segment = SegmentRole::Liquid;  // rejecter → expansion
-    } else if (srcIsExpansion) {
-      segment = SegmentRole::TwoPhase;  // expansion → absorber
-    } else {
-      return;  // a valid loop has no other hop kind — bail defensively
-    }
-
-    out.upsert(edge->id, EdgeSegment{loop.id, segment});
-
-    if (tgtIsComp) return;  // closed back into the compressor
-    const std::string inHandle = edge->targetHandle.value_or("in");
-    outHandle = outHandleFor(*next, inHandle);
-    cur = next;
-  }
-}
-
 }  // namespace
 
 // segments.ts:69-91.
 OrderedRecord<EdgeSegment> classifyEdges(const std::vector<PartNode>& nodes,
                                          const std::vector<PartEdge>& edges) {
   OrderedRecord<EdgeSegment> result;
-  const CompileOutput compiled = compileGraph(nodes, edges);
-  if (!compiled.spec.has_value()) return result;
+  const CompileGraphTraceResult compiled = compileGraphWithTrace(nodes, edges);
 
-  std::unordered_set<std::string> nodeIds;  // the web nodeById key set
-  nodeIds.reserve(nodes.size());
-  for (const PartNode& n : nodes) nodeIds.insert(n.id);
-
-  // One out-edge per (source handle) — matches compile.ts's outEdges index and the store
-  // invariant (onConnect replaces any existing edge on a handle). FIRST edge per key wins;
-  // the source handle must be a registered output (web :75-84). Lookup only — order-free.
-  std::unordered_map<std::string, const PartEdge*> outEdges;
-  for (const PartEdge& e : edges) {
-    if (nodeIds.count(e.source) == 0 || nodeIds.count(e.target) == 0) continue;
-    const std::string sh = e.sourceHandle.value_or("out");
-    const PartNode* src = findNode(nodes, e.source);
-    const std::vector<std::string>& outputs = partPorts(kindOf(src->data)).outputs;
-    if (std::find(outputs.begin(), outputs.end(), sh) == outputs.end()) continue;
-    outEdges.emplace(e.source + "::" + sh, &e);  // emplace = first wins
-  }
-
-  for (const LoopSpec& loop : compiled.spec->loops) {
-    walkLoop(loop, nodes, nodeIds.size(), outEdges, result);
+  // The compiler owns traversal and validation; this layer only maps the neutral role enum.
+  for (const auto& [edgeId, binding] : compiled.trace.edgeSegments) {
+    SegmentRole role = SegmentRole::Suction;
+    switch (binding.segment) {
+      case GraphSegmentRole::Suction: role = SegmentRole::Suction; break;
+      case GraphSegmentRole::Discharge: role = SegmentRole::Discharge; break;
+      case GraphSegmentRole::Liquid: role = SegmentRole::Liquid; break;
+      case GraphSegmentRole::TwoPhase: role = SegmentRole::TwoPhase; break;
+    }
+    result.upsert(edgeId, EdgeSegment{binding.loopId, role});
   }
   return result;
 }

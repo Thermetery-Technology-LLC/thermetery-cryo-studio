@@ -3,31 +3,24 @@
  * source, wetted-surface mode, voxel size, and the run button + progress bar.
  * Store state is SI; inputs edit in display units (°C, mm) via units.ts.
  */
-import { useAppStore } from '../../store/appStore';
+import { selectWorkerStatus, useAppStore } from '../../store/appStore';
 import { fmt, fmtT, fromC, fromMm, toC, toMm } from '../units';
+import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
 import ChannelsCard from './ChannelsCard';
 import NumberField from './NumberField';
+import {
+  WETTED_HELP,
+  estimateGridCells,
+  formatGridCells,
+  gridCellCapNote,
+  reducePlateControlIntent,
+  type PlateControlIntent,
+} from './platePanelModel';
 
-type MatKind = 'copper' | 'aluminum' | 'custom';
-
-const MATERIALS: Record<Exclude<MatKind, 'custom'>, { name: string; k: number }> = {
-  copper: { name: 'Copper', k: 390 },
-  aluminum: { name: 'Aluminum 6061', k: 167 },
-};
-
-const WETTED_HELP: Record<'internalChannels' | 'allExceptBase' | 'floodedPool', string> = {
-  internalChannels:
-    'Sealed internal voids (not connected to the outside) act as coolant channels.',
-  allExceptBase:
-    'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
-  floodedPool:
-    'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
-};
-
-function fmtCells(n: number): string {
-  if (n >= 1e6) return `${fmt(n / 1e6, 2)} M`;
-  if (n >= 1e3) return `${fmt(n / 1e3, 0)} k`;
-  return fmt(n, 0);
+function dispatchPlateControlIntent(intent: PlateControlIntent): void {
+  const state = useAppStore.getState();
+  const patch = reducePlateControlIntent(state.plate, intent);
+  if (patch) state.setPlate(patch);
 }
 
 export default function ControlsPanel() {
@@ -38,28 +31,17 @@ export default function ControlsPanel() {
   const cycleStale = useAppStore((s) => s.cycleStale);
   const effectiveTcoolant = useAppStore((s) => s.effectiveTcoolant);
   const effectiveFloodedSpec = useAppStore((s) => s.effectiveFloodedSpec);
+  const workerStatus = useAppStore(selectWorkerStatus);
 
-  const matKind: MatKind =
-    plate.material.name === MATERIALS.copper.name && plate.material.k === MATERIALS.copper.k
-      ? 'copper'
-      : plate.material.name === MATERIALS.aluminum.name && plate.material.k === MATERIALS.aluminum.k
-        ? 'aluminum'
-        : 'custom';
+  const matKind = plateMaterialKind(plate.material);
 
   const hasCycleTe = Boolean(cycleResult?.ok && cycleResult.loops.length > 0);
   const effT = effectiveTcoolant();
 
   const voxelMm = toMm(plate.voxelSize);
-  const bounds = plate.meshBounds;
-  let cellEstimate: number | null = null;
-  if (bounds && plate.voxelSize > 0) {
-    cellEstimate =
-      Math.max(1, Math.ceil((bounds[1][0] - bounds[0][0]) / plate.voxelSize)) *
-      Math.max(1, Math.ceil((bounds[1][1] - bounds[0][1]) / plate.voxelSize)) *
-      Math.max(1, Math.ceil((bounds[1][2] - bounds[0][2]) / plate.voxelSize));
-  }
+  const cellEstimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
 
-  const canRun = plate.mesh !== null && !plate.running;
+  const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running;
   const progressPct = plate.progress?.pct ?? null;
   // E4/P3 M2: a commanded compressor charge (fromCycle source, solved cycle) drives the
   // level via the level-from-charge inverse — the manual level field is then read-only.
@@ -78,9 +60,8 @@ export default function ControlsPanel() {
           id="pl-material"
           value={matKind}
           onChange={(e) => {
-            const v = e.currentTarget.value as MatKind;
-            if (v === 'custom') setPlate({ material: { name: 'Custom', k: plate.material.k } });
-            else setPlate({ material: { ...MATERIALS[v] } });
+            const kind = e.currentTarget.value as PlateMaterialKind;
+            dispatchPlateControlIntent({ materialKind: kind });
           }}
         >
           <option value="copper">Copper — k = 390 W/(m·K)</option>
@@ -129,7 +110,7 @@ export default function ControlsPanel() {
               type="radio"
               name="pl-tcool-mode"
               checked={plate.TcoolantMode === 'fromCycle'}
-              onChange={() => setPlate({ TcoolantMode: 'fromCycle' })}
+              onChange={() => dispatchPlateControlIntent({ tcoolantMode: 'fromCycle' })}
             />
             <span>
               from cycle result{' '}
@@ -155,7 +136,7 @@ export default function ControlsPanel() {
               type="radio"
               name="pl-tcool-mode"
               checked={plate.TcoolantMode === 'manual'}
-              onChange={() => setPlate({ TcoolantMode: 'manual' })}
+              onChange={() => dispatchPlateControlIntent({ tcoolantMode: 'manual' })}
             />
             <span>manual</span>
           </label>
@@ -184,7 +165,7 @@ export default function ControlsPanel() {
           id="pl-wetted"
           value={plate.wettedMode}
           onChange={(e) =>
-            setPlate({
+            dispatchPlateControlIntent({
               wettedMode: e.currentTarget.value as 'internalChannels' | 'allExceptBase' | 'floodedPool',
             })
           }
@@ -263,8 +244,8 @@ export default function ControlsPanel() {
         ) : null}
         {cellEstimate !== null ? (
           <p className="hint">
-            grid ≈ <span className="mono">{fmtCells(cellEstimate)}</span> cells
-            {cellEstimate > 500000 ? ' — may exceed the solver cap' : ''}
+            grid ≈ <span className="mono">{formatGridCells(cellEstimate)}</span> cells
+            {gridCellCapNote(cellEstimate)}
           </p>
         ) : null}
       </div>

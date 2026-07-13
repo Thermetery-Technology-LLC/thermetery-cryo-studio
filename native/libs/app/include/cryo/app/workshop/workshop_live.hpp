@@ -3,13 +3,8 @@
 // (140 lines) + liveValues.ts (268 lines) + the useLiveBinding join (77 lines). N8.0 [F]
 // contract; lane R2 implements src/workshop/workshop_live.cpp.
 //
-// classifyEdges (segments.ts): REPLAYS compile's closed loop walk — compileGraph(nodes,
-// edges) must produce a spec (else empty map); per loop (loop id = compressor node id),
-// follow out→in edges from the compressor (outEdges keyed "source::handle", handle default
-// "out", FIRST edge per key wins, source handle must be a registered output); four-hop rule:
-// src compressor → discharge; tgt compressor → suction; tgt expansion (txv/captube) →
-// liquid; src expansion → twoPhase; anything else bails defensively. cascadehx out-handle
-// for an in-handle: "hot-in" → "hot-out" else "cold-out". Iteration guard nodeCount + 1.
+// classifyEdges (segments.ts): adapts compileGraphWithTrace's authoritative edge-role output;
+// failed compilation produces an empty map. Workshop code never replays graph topology.
 //
 // liveEdgeValues (liveValues.ts): per classified edge whose loop solved — gradient
 // {discharge: (T2, T2), liquid: (T3, T3), twoPhase: (T4, T4), suction: (TevapOut, T1)};

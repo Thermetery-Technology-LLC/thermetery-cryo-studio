@@ -21,7 +21,7 @@ import type { PartEdge, PartNode } from '../../../store/graphTypes';
 import type { PartTransform, TubeRoute } from '../../../store/workshopStore';
 import { deriveLineSpec, lineSpecEquals, type RouteWriteback } from './writeback';
 import type { RouteGeometry } from './routeMath';
-import type { TubeGauge } from './gauges';
+import type { TubeGauge } from '../../../domain/workshop/gauges';
 import { syncRoutesToEngine } from './routeSync';
 
 function node(id: string, kind: PartNode['data']['kind']): PartNode {

@@ -1,0 +1,558 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  parseDesignFile,
+  serializeDesignFile,
+  type DesignSaveSnapshot,
+  type ParsedDesign,
+} from './designFile';
+import { defaultPartData, type PartEdge, type PartNode } from './graphTypes';
+import { defaultPlateChannelsUI } from './plateInput';
+import { defaultMeshImportSettings } from './plateMeshState';
+
+function designJson(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    version: 5,
+    app: 'cryo-studio',
+    nodes: [],
+    edges: [],
+    ...overrides,
+  });
+}
+
+function rawNode(
+  kind: PartNode['data']['kind'],
+  id: string,
+  data: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    id,
+    type: kind,
+    position: { x: 10, y: 20 },
+    data: { ...defaultPartData(kind), ...data },
+  };
+}
+
+function parsed(json: string): ParsedDesign {
+  const result = parseDesignFile(json);
+  expect(result.ok, result.ok ? undefined : result.error).toBe(true);
+  if (!result.ok) throw new Error(result.error);
+  return result.design;
+}
+
+function saveSnapshot(overrides: Partial<DesignSaveSnapshot> = {}): DesignSaveSnapshot {
+  return {
+    nodes: [],
+    edges: [],
+    ambient: { T: 298.15, relHumidity: 0.45 },
+    workshop: { transforms: {}, routes: {} },
+    plate: {
+      material: { name: 'Copper', k: 390 },
+      hCoolant: 6000,
+      TcoolantMode: 'fromCycle',
+      TcoolantManual: 253.15,
+      wettedMode: 'internalChannels',
+      floodLevel: 0.5,
+      floodVaporH: 0,
+      voxelSize: 0.001,
+      load: {
+        sources: [
+          { x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 400, label: 'die' },
+        ],
+      },
+      meshName: null,
+      meshImport: defaultMeshImportSettings(),
+      channels: defaultPlateChannelsUI(),
+    },
+    ...overrides,
+  };
+}
+
+describe('parseDesignFile envelope and graph sanitization', () => {
+  it('rejects malformed JSON, non-design envelopes, and unsupported versions', () => {
+    const malformed = parseDesignFile('{not json');
+    expect(malformed.ok).toBe(false);
+    if (!malformed.ok) expect(malformed.error.length).toBeGreaterThan(0);
+
+    for (const value of [
+      null,
+      [],
+      { app: 'other', nodes: [], edges: [] },
+      { app: 'cryo-studio', nodes: {}, edges: [] },
+      { app: 'cryo-studio', nodes: [], edges: {} },
+    ]) {
+      expect(parseDesignFile(JSON.stringify(value))).toEqual({
+        ok: false,
+        error: 'Not a Cryo Studio design file',
+      });
+    }
+
+    for (const version of [0, 6, 999, -1, 4294967297]) {
+      const result = parseDesignFile(designJson({ version }));
+      expect(result).toEqual({
+        ok: false,
+        error: `Unsupported design file version ${version} (this build accepts 1-5)`,
+      });
+    }
+  });
+
+  it('defaults missing/non-numeric versions to v1 and truncates numeric tokens', () => {
+    for (const version of [undefined, null, '5']) {
+      const document: Record<string, unknown> = {
+        app: 'cryobench',
+        nodes: [],
+        edges: [],
+      };
+      if (version !== undefined) document.version = version;
+      expect(parsed(JSON.stringify(document)).version).toBe(1);
+    }
+    expect(parsed(designJson({ version: 5.9 })).version).toBe(5);
+  });
+
+  it('rejects malformed/unknown nodes with exact errors and normalizes modeled data', () => {
+    expect(
+      parseDesignFile(designJson({ nodes: [{ data: { kind: 'compressor' } }] })),
+    ).toEqual({
+      ok: false,
+      error: 'Design file node #1 is malformed (missing string id)',
+    });
+    expect(
+      parseDesignFile(
+        designJson({ nodes: [{ id: 'reactor-7', data: { kind: 'reactor' } }] }),
+      ),
+    ).toEqual({
+      ok: false,
+      error: "Design file node 'reactor-7' has an unknown part kind ('reactor')",
+    });
+
+    const design = parsed(
+      designJson({
+        nodes: [
+          {
+            id: 'compressor-1',
+            type: 'wrong-type-is-ignored',
+            position: { x: 7, y: 'bad' },
+            futureNode: 'discarded',
+            data: {
+              kind: 'compressor',
+              refrigerant: 'R507A',
+              speed: 'fast',
+              displacement: null,
+              refrigerantCharge: 250,
+              futureNodeData: 'discarded',
+            },
+          },
+          rawNode('coldplate', 'coldplate-2', { flooded: true }),
+          rawNode('condenser', 'condenser-3', {
+            mediumFlowCapacity: 'Infinity',
+          }),
+        ],
+      }),
+    );
+
+    const compressor = design.nodes[0];
+    const defaults = defaultPartData('compressor');
+    expect(compressor.type).toBe('compressor');
+    expect(compressor.position).toEqual({ x: 7, y: 0 });
+    expect(compressor.data).toMatchObject({
+      ...defaults,
+      refrigerant: 'R507A',
+      refrigerantCharge: 250,
+    });
+    expect(compressor.data.speed).toBe(defaults.speed);
+    expect(compressor.data.displacement).toBe(defaults.displacement);
+    expect('futureNode' in compressor).toBe(false);
+    expect('futureNodeData' in compressor.data).toBe(false);
+    expect((design.nodes[1].data as Record<string, unknown>).flooded).toBe(true);
+    expect((design.nodes[2].data as Record<string, unknown>).mediumFlowCapacity).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it.each(['heavy', 0, -50, Number.NaN, undefined])(
+    'drops a non-positive/non-finite commanded charge (%s) through parse and re-save',
+    (refrigerantCharge) => {
+      const design = parsed(
+        designJson({
+          nodes: [rawNode('compressor', 'compressor-1', { refrigerantCharge })],
+        }),
+      );
+      expect('refrigerantCharge' in design.nodes[0].data).toBe(false);
+
+      const saved = JSON.parse(
+        serializeDesignFile(saveSnapshot({ nodes: design.nodes })),
+      ) as { nodes: Array<{ data: Record<string, unknown> }> };
+      expect('refrigerantCharge' in saved.nodes[0].data).toBe(false);
+    },
+  );
+
+  it('drops malformed/dangling edges and accepts primitive edge.data as no modeled data', () => {
+    const nodes = [rawNode('compressor', 'a'), rawNode('condenser', 'b')];
+    const design = parsed(
+      designJson({
+        nodes,
+        edges: [
+          { id: 'null', source: 'a', target: 'b', data: null },
+          { id: 'string', source: 'a', target: 'b', data: 'junk' },
+          { id: 'array', source: 'a', target: 'b', data: [] },
+          { id: 'dangling', source: 'a', target: 'ghost' },
+          { id: 7, source: 'a', target: 'b' },
+        ],
+      }),
+    );
+
+    expect(design.edges.map((edge) => edge.id)).toEqual(['null', 'string', 'array']);
+    for (const edge of design.edges) expect('data' in edge).toBe(false);
+  });
+
+  it('keeps edge/data siblings while sanitizing line and segment policy', () => {
+    const validSegments = [
+      { length: 1, innerDiameter: 0.008, bendCount: 1, totalBendAngle: 1 },
+      { length: 2, innerDiameter: 0.008, bendCount: 1, totalBendAngle: 2 },
+    ];
+    const line = {
+      length: 3,
+      innerDiameter: 0.008,
+      bendCount: 2,
+      totalBendAngle: 3,
+      segments: validSegments,
+      futureLineKey: 'discarded',
+    };
+    const design = parsed(
+      designJson({
+        nodes: [rawNode('compressor', 'a'), rawNode('condenser', 'b')],
+        edges: [
+          {
+            id: 'good',
+            source: 'a',
+            target: 'b',
+            futureEdgeKey: 'preserved',
+            data: { futureDataKey: 'preserved', line },
+          },
+          {
+            id: 'bad-segments',
+            source: 'a',
+            target: 'b',
+            data: { line: { ...line, segments: [{ ...validSegments[0], length: 3 }] } },
+          },
+          {
+            id: 'bad-line',
+            source: 'a',
+            target: 'b',
+            data: { futureDataKey: 9, line: { length: -1 } },
+          },
+        ],
+      }),
+    );
+
+    const good = design.edges[0] as PartEdge & { futureEdgeKey?: string };
+    expect(good.futureEdgeKey).toBe('preserved');
+    expect((good.data as Record<string, unknown>).futureDataKey).toBe('preserved');
+    expect(good.data?.line?.segments).toEqual(validSegments);
+    expect(Object.hasOwn(good.data?.line ?? {}, 'futureLineKey')).toBe(false);
+    expect(design.edges[1].data?.line?.segments).toBeUndefined();
+    expect(design.edges[1].data?.line).toMatchObject({
+      length: 3,
+      innerDiameter: 0.008,
+      bendCount: 2,
+    });
+    expect(design.edges[2].data).toEqual({ futureDataKey: 9 });
+  });
+});
+
+describe('parseDesignFile persisted-section presence', () => {
+  it('distinguishes absent channels/meshImport from present malformed values', () => {
+    const absent = parsed(designJson({ plate: {} })).plate;
+    expect(absent.channels).toEqual({ present: false });
+    expect(absent.meshImport).toEqual({ present: false });
+    // Canonical absence is a real persisted value for this one field.
+    expect(absent.values).toHaveProperty('floodVaporH', 0);
+
+    const present = parsed(
+      designJson({ plate: { channels: null, meshImport: null } }),
+    ).plate;
+    expect(present.channels).toEqual({
+      present: true,
+      value: defaultPlateChannelsUI(),
+    });
+    expect(present.meshImport).toEqual({
+      present: true,
+      value: defaultMeshImportSettings(),
+    });
+  });
+
+  it('sanitizes plate/channel/import values and preserves only contracted extensions', () => {
+    const design = parsed(
+      designJson({
+        futureTopLevel: 'discarded',
+        plate: {
+          futurePlateKey: 'discarded',
+          hCoolant: 'bad',
+          TcoolantMode: 'future-mode',
+          floodVaporH: -5,
+          load: {
+            futureLoadPolicy: 'preserved',
+            sources: [
+              {
+                x: 1,
+                y: 2,
+                w: 3,
+                d: 4,
+                power: 5,
+                futureSourceKey: 'preserved',
+              },
+            ],
+          },
+          channels: {
+            enabled: true,
+            source: 'manual',
+            refrigerantManual: 'R290',
+            mdotManual: -1,
+            inletPressureManual: 3e5,
+            inletQualityManual: 2,
+            inlet: { shape: 'box', min: [0, 0, 0], max: [1, 1, 1] },
+            outlet: { shape: 'sphere', center: [2, 2, 2], radius: 0.1 },
+            correlation: 'kandlikar',
+          },
+          meshImport: {
+            loadFace: '+x',
+            center: true,
+            hiddenBodies: [0, -1, 2.5, 'x', 3],
+          },
+        },
+      }),
+    );
+
+    expect(design.plate.values.hCoolant).toBeUndefined();
+    expect(design.plate.values.TcoolantMode).toBe('fromCycle');
+    expect(design.plate.values.floodVaporH).toBe(0);
+    expect(design.plate.values.load).toEqual({
+      futureLoadPolicy: 'preserved',
+      sources: [
+        {
+          x: 1,
+          y: 2,
+          w: 3,
+          d: 4,
+          power: 5,
+          futureSourceKey: 'preserved',
+        },
+      ],
+    });
+    expect('futurePlateKey' in design.plate.values).toBe(false);
+    expect(design.plate.channels).toMatchObject({
+      present: true,
+      value: {
+        enabled: true,
+        source: 'manual',
+        refrigerantManual: 'R290',
+        mdotManual: 0.005,
+        inletPressureManual: 3e5,
+        inletQualityManual: 0.2,
+        correlation: 'kandlikar',
+      },
+    });
+    expect(design.plate.meshImport).toEqual({
+      present: true,
+      value: { loadFace: '+x', center: true, hiddenBodies: [0, 3] },
+    });
+  });
+
+  it('returns only independently plausible ambient fields', () => {
+    expect(
+      parsed(designJson({ ambient: { T: 310, relHumidity: 2 } })).ambientPatch,
+    ).toEqual({ T: 310 });
+    expect(
+      parsed(designJson({ ambient: { T: 200, relHumidity: 0.6 } })).ambientPatch,
+    ).toEqual({ relHumidity: 0.6 });
+    expect(
+      parsed(designJson({ ambient: { T: 350, relHumidity: -0.1 } })).ambientPatch,
+    ).toEqual({});
+  });
+
+  it('sanitizes workshop state against the final surviving graph without seeding defaults', () => {
+    const design = parsed(
+      designJson({
+        nodes: [rawNode('compressor', 'a'), rawNode('condenser', 'b')],
+        edges: [{ id: 'e1', source: 'a', target: 'b' }],
+        workshop: {
+          transforms: {
+            a: { position: [1, 2, 3], rotationY: 0.25, future: true },
+            b: { position: [1, 2, 'bad'], rotationY: 0 },
+            ghost: { position: [0, 0, 0], rotationY: 0 },
+          },
+          routes: {
+            e1: { waypoints: [[0, 0, 0]], gaugeId: '1/4' },
+            ghost: { waypoints: [], gaugeId: '1/4', autoRouted: true },
+          },
+        },
+      }),
+    );
+
+    expect(design.workshop).toEqual({
+      transforms: { a: { position: [1, 2, 3], rotationY: 0.25 } },
+      routes: {
+        e1: { waypoints: [[0, 0, 0]], gaugeId: '1/4', autoRouted: false },
+      },
+    });
+    expect(design.workshop.transforms.b).toBeUndefined();
+  });
+});
+
+describe('serializeDesignFile canonical bytes', () => {
+  it('emits the exact canonical wrapper and persisted plate key order', () => {
+    const snapshot = saveSnapshot();
+    const expected = JSON.stringify(
+      {
+        version: 5,
+        app: 'cryo-studio',
+        nodes: [],
+        edges: [],
+        ambient: { T: 298.15, relHumidity: 0.45 },
+        workshop: { transforms: {}, routes: {} },
+        plate: {
+          material: { name: 'Copper', k: 390 },
+          hCoolant: 6000,
+          TcoolantMode: 'fromCycle',
+          TcoolantManual: 253.15,
+          wettedMode: 'internalChannels',
+          floodLevel: 0.5,
+          voxelSize: 0.001,
+          load: {
+            sources: [
+              { x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 400, label: 'die' },
+            ],
+          },
+          meshName: null,
+          meshImport: { loadFace: '-z', center: false, hiddenBodies: [] },
+          channels: {
+            enabled: false,
+            source: 'fromCycle',
+            refrigerantManual: null,
+            mdotManual: 0.005,
+            inletPressureManual: 200000,
+            inletQualityManual: 0.2,
+            inlet: null,
+            outlet: null,
+            correlation: 'gungorWinterton',
+          },
+        },
+      },
+      null,
+      2,
+    );
+    const actual = serializeDesignFile(snapshot);
+
+    expect(actual).toBe(expected);
+    expect(actual.endsWith('\n')).toBe(false);
+    const document = JSON.parse(actual) as Record<string, unknown> & {
+      plate: Record<string, unknown>;
+    };
+    expect(Object.keys(document)).toEqual([
+      'version',
+      'app',
+      'nodes',
+      'edges',
+      'ambient',
+      'workshop',
+      'plate',
+    ]);
+    expect(Object.keys(document.plate)).toEqual([
+      'material',
+      'hCoolant',
+      'TcoolantMode',
+      'TcoolantManual',
+      'wettedMode',
+      'floodLevel',
+      'voxelSize',
+      'load',
+      'meshName',
+      'meshImport',
+      'channels',
+    ]);
+  });
+
+  it('emits floodVaporH iff positive in its pinned location', () => {
+    const withValue = JSON.parse(
+      serializeDesignFile(
+        saveSnapshot({ plate: { ...saveSnapshot().plate, floodVaporH: 40 } }),
+      ),
+    ) as { plate: Record<string, unknown> };
+    const keys = Object.keys(withValue.plate);
+    expect(withValue.plate.floodVaporH).toBe(40);
+    expect(keys.indexOf('floodVaporH')).toBe(keys.indexOf('floodLevel') + 1);
+    expect(keys.indexOf('voxelSize')).toBe(keys.indexOf('floodVaporH') + 1);
+
+    for (const value of [0, -1, Number.NaN]) {
+      const without = JSON.parse(
+        serializeDesignFile(
+          saveSnapshot({ plate: { ...saveSnapshot().plate, floodVaporH: value } }),
+        ),
+      ) as { plate: Record<string, unknown> };
+      expect('floodVaporH' in without.plate).toBe(false);
+    }
+  });
+
+  it('scopes Infinity encoding to mediumFlowCapacity and is byte-idempotent', () => {
+    const condenser = rawNode('condenser', 'condenser-1', {
+      mediumFlowCapacity: Number.POSITIVE_INFINITY,
+    }) as unknown as PartNode;
+    const snapshot = saveSnapshot({
+      nodes: [condenser],
+      plate: {
+        ...saveSnapshot().plate,
+        load: {
+          sources: [
+            {
+              x: 0,
+              y: 0,
+              w: 1,
+              d: 1,
+              power: 1,
+              label: 'Infinity',
+            },
+          ],
+        },
+      },
+    });
+    const first = serializeDesignFile(snapshot);
+    const raw = JSON.parse(first) as {
+      nodes: Array<{ data: Record<string, unknown> }>;
+      plate: { load: { sources: Array<{ label: string }> } };
+    };
+    expect(raw.nodes[0].data.mediumFlowCapacity).toBe('Infinity');
+    expect(raw.plate.load.sources[0].label).toBe('Infinity');
+
+    const opened = parsed(first);
+    expect(opened.plate.channels.present).toBe(true);
+    expect(opened.plate.meshImport.present).toBe(true);
+    const second = serializeDesignFile({
+      nodes: opened.nodes,
+      edges: opened.edges,
+      ambient: {
+        T: opened.ambientPatch.T!,
+        relHumidity: opened.ambientPatch.relHumidity!,
+      },
+      workshop: opened.workshop,
+      plate: {
+        material: opened.plate.values.material!,
+        hCoolant: opened.plate.values.hCoolant!,
+        TcoolantMode: opened.plate.values.TcoolantMode!,
+        TcoolantManual: opened.plate.values.TcoolantManual!,
+        wettedMode: opened.plate.values.wettedMode!,
+        floodLevel: opened.plate.values.floodLevel!,
+        floodVaporH: opened.plate.values.floodVaporH!,
+        voxelSize: opened.plate.values.voxelSize!,
+        load: opened.plate.values.load!,
+        meshName: opened.plate.meshName,
+        meshImport: opened.plate.meshImport.present
+          ? opened.plate.meshImport.value
+          : defaultMeshImportSettings(),
+        channels: opened.plate.channels.present
+          ? opened.plate.channels.value
+          : defaultPlateChannelsUI(),
+      },
+    });
+    expect(second).toBe(first);
+  });
+});

@@ -1,0 +1,233 @@
+// ============================================================================================
+// results_panel_model.cpp - pure Plate Results formatting/presentation policy.
+// ============================================================================================
+#include "ui/platelab/results_panel_model.hpp"
+
+#include <cmath>
+#include <utility>
+
+#include "cryo/app/plate_geometry.hpp"
+#include "cryo/app/units.hpp"
+
+namespace cryostudio::ui {
+
+namespace {
+
+using cryo::app::fmt;
+using cryo::app::fmtDeltaP;
+using cryo::app::fmtK;
+using cryo::app::fmtQ;
+using cryo::app::fmtRes;
+using cryo::app::fmtT;
+
+// Keep non-ASCII UI bytes explicit so the native literals are independent of the host source
+// encoding. These are the byte-verbatim UTF-8 strings used by ResultsPanel.tsx.
+const std::string kDelta = "\xCE\x94";
+const std::string kEnDash = "\xE2\x80\x93";
+const std::string kEmDash = "\xE2\x80\x94";
+const std::string kEllipsis = "\xE2\x80\xA6";
+const std::string kPlusMinus = "\xC2\xB1";
+const std::string kMiddleDot = "\xC2\xB7";
+const std::string kSuperscriptTwo = "\xC2\xB2";
+const std::string kDoublePrime = "\xE2\x80\xB3";
+const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
+const std::string kSolving = "Solving" + kEllipsis;
+
+PlateResultRow row(std::string label, std::string value,
+                   PlateResultTone tone = PlateResultTone::Default,
+                   std::optional<std::string> tooltip = std::nullopt, bool chip = false,
+                   bool tooltipOnValue = false) {
+  return PlateResultRow{std::move(label), std::move(value), tone, std::move(tooltip), chip,
+                        tooltipOnValue};
+}
+
+PlateChannelsView presentChannels(
+    const cryo::PlateChannelsResult& channels,
+    const cryo::app::PlateResultPresentationProvenance* provenance) {
+  PlateChannelsView view;
+  view.rows.push_back(row("Plate duty", fmtQ(channels.duty)));
+
+  const std::optional<cryo::app::PlateChannelCycleContext> context =
+      provenance != nullptr ? provenance->channelCycleContext : std::nullopt;
+  if (context.has_value()) {
+    const double qLoop = context->loopQevap;
+    const bool warn =
+        qLoop > 0.0 && std::abs(channels.duty - qLoop) / qLoop > 0.05;
+    view.rows.push_back(row(
+        "vs loop Q_evap", "plate " + fmtQ(channels.duty) + " vs loop " + fmtQ(qLoop),
+        warn ? PlateResultTone::Warning : PlateResultTone::Default,
+        "Plate-computed refrigerant duty vs the cycle's evaporator load", false, true));
+  }
+
+  view.rows.push_back(row("Convergence", channels.converged ? "converged" : "not converged",
+                          channels.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
+                          std::nullopt, true));
+  view.rows.push_back(row("Total " + kDelta + "P", fmtDeltaP(channels.totalDP)));
+  view.rows.push_back(row("Mixed exit SH", fmtK(channels.mixedExitSuperheat)));
+
+  if (context.has_value() && context->txvSuperheat.has_value()) {
+    const double setpoint = *context->txvSuperheat;
+    view.txvLine = PlateResultHint{
+        "exit SH vs TXV setpoint: " + fmtK(channels.mixedExitSuperheat) + " vs " +
+            fmtK(setpoint) + " (" + fmtK(channels.mixedExitSuperheat - setpoint) + " off)",
+        "Discrepancy against the TXV setpoint " + kEmDash +
+            " a readout only; never written back to the valve.", false};
+  }
+
+  view.table.reserve(channels.channels.size());
+  for (const cryo::ChannelResult& channel : channels.channels) {
+    view.table.push_back(PlateChannelTableRow{
+        std::to_string(channel.id), fmt(cryo::app::toGs(channel.mdot), 2),
+        fmt(channel.dP / 1e3, 1),
+        channel.exitQuality.has_value()
+            ? "x " + fmt(*channel.exitQuality, 2)
+            : "SH " + fmt(channel.exitSuperheat, 1) + " K",
+        channel.dryout ? "dryout" : kEmDash,
+        channel.dryout ? PlateResultTone::Warning : PlateResultTone::Default,
+        "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K", channel.dryout,
+        fmt(channel.hMean, 0), fmt(channel.charge * 1e3, 3)});
+  }
+
+  if (provenance == nullptr || !provenance->channelsCorrelation.has_value()) {
+    view.accuracy = PlateResultHint{
+        "boiling h: " + kAccuracyRange + " correlation class",
+        "Flow-boiling correlation accuracy class", true};
+  } else if (*provenance->channelsCorrelation == cryo::BoilingCorrelation::Kandlikar) {
+    view.accuracy = PlateResultHint{"boiling h: Kandlikar " + kAccuracyRange + " class",
+                                    "Kandlikar boiling-h correlation accuracy class", true};
+  } else {
+    view.accuracy = PlateResultHint{
+        "boiling h: Gungor-Winterton " + kAccuracyRange + " class",
+        "Gungor" + kEnDash + "Winterton boiling-h correlation accuracy class", true};
+  }
+
+  return view;
+}
+
+bool sameOwner(const std::weak_ptr<const cryo::PlateSimResult>& left,
+               const std::shared_ptr<const cryo::PlateSimResult>& right) {
+  const std::weak_ptr<const cryo::PlateSimResult> weakRight(right);
+  return !left.owner_before(weakRight) && !weakRight.owner_before(left);
+}
+
+}  // namespace
+
+PlateResultsView presentPlateResults(
+    const cryo::PlateSimResult* result, bool running,
+    const cryo::app::PlateResultPresentationProvenance* provenance) {
+  if (result == nullptr) {
+    return PlateResultsEmptyView{
+        running ? kSolving : "No plate result yet. Load a mesh and run the plate sim."};
+  }
+  if (!result->ok) {
+    return PlateResultsFailedView{result->error.value_or("Unknown error"), result->warnings};
+  }
+
+  PlateResultsReadyView view;
+  const double balancePct = result->energyBalance.relError * 100.0;
+  const bool balanceOk = std::isfinite(balancePct) && std::abs(balancePct) < 1.0;
+  view.main = {
+      row("T max", fmtT(result->Tmax), PlateResultTone::Hot),
+      row("T base avg", fmtT(result->TbaseAvg)),
+      row("R j" + kEnDash + "c", fmtRes(result->Rjc)),
+      row(kDelta + "T to coolant", fmtK(result->Rjc * result->totalPower)),
+      row("Total power", fmt(result->totalPower, 0) + " W"),
+      row("Wetted area", fmt(result->wettedArea * 1e4, 1) + " cm" + kSuperscriptTwo),
+      row("Energy balance", std::isfinite(balancePct) ? fmt(balancePct, 2) + " %" : kEmDash,
+          balanceOk ? PlateResultTone::Ok : PlateResultTone::Warning),
+      row("Iterations", fmt(static_cast<double>(result->iterations), 0)),
+  };
+
+  if (provenance != nullptr && !result->solid.empty() &&
+      result->T.size() == result->solid.size()) {
+    const std::vector<cryo::app::JunctionEstimate> junctions =
+        cryo::app::junctionEstimates(result->grid, result->solid, result->T,
+                                     result->grid.origin, provenance->loadSources);
+    view.junctions.reserve(junctions.size());
+    for (const cryo::app::JunctionEstimate& junction : junctions) {
+      view.junctions.push_back(row(
+          junction.label, junction.columns > 0 ? fmtT(junction.meanT) : kEmDash,
+          PlateResultTone::Default,
+          "mean of " + std::to_string(junction.columns) + " loaded voxel columns"));
+    }
+  }
+
+  if (result->contactSources.has_value()) {
+    view.contacts.emplace();
+    view.contacts->reserve(result->contactSources->size());
+    for (std::size_t index = 0; index < result->contactSources->size(); ++index) {
+      const cryo::ContactSourceResult& contact = (*result->contactSources)[index];
+      const std::string label = contact.label.has_value() && !contact.label->empty()
+                                    ? *contact.label
+                                    : "source " + std::to_string(index + 1);
+      view.contacts->push_back(row(
+          label,
+          fmtT(contact.junctionTemp) + " (+" +
+              fmt(contact.junctionTemp - contact.TbaseAvg, 1) + " K)",
+          PlateResultTone::Hot,
+          "R" + kDoublePrime + " " + fmt(contact.contactResistance, 1) + " K" +
+              kMiddleDot + "mm" + kSuperscriptTwo + "/W over " +
+              fmt(contact.appliedPower, 1) + " W"));
+    }
+  }
+
+  if (result->channels.has_value()) {
+    view.channels = presentChannels(*result->channels, provenance);
+  }
+
+  if (result->flooded.has_value()) {
+    const cryo::FloodedChargeResult& flooded = *result->flooded;
+    view.flooded = PlateFloodedView{
+        {
+            row("Liquid level", fmt(flooded.levelFraction * 100.0, 1) + " %"),
+            row("Swell", fmt(flooded.swellFraction * 100.0, 1) + " %"),
+            row("Liquid mass", fmt(flooded.liquidMassKg * 1e3, 1) + " g"),
+            row("CHF ratio", fmt(flooded.chfRatio * 100.0, 1) + " %"),
+        },
+        flooded.converged ? std::nullopt
+                          : std::optional<std::string>("level did not converge")};
+  }
+
+  view.warnings = result->warnings;
+  return view;
+}
+
+std::optional<PlateApplyStatusPresentation> presentPlateApplyStatus(
+    const std::optional<cryo::app::AppState::ApplyResult>& status) {
+  if (!status.has_value()) return std::nullopt;
+  if (status->ok) {
+    return PlateApplyStatusPresentation{
+        "Applied duty + " + kDelta + "P to the cold-plate node " + kEmDash +
+            " re-run the cycle to see the effect.",
+        PlateResultTone::Ok};
+  }
+  return PlateApplyStatusPresentation{
+      status->reason.empty() ? "Could not apply to the loop." : status->reason,
+      PlateResultTone::Critical};
+}
+
+const PlateResultsView& presentPlateResultsCached(
+    PlateResultsPresentationCache& cache,
+    const std::shared_ptr<const cryo::PlateSimResult>& result, bool running,
+    const cryo::app::PlateResultPresentationProvenance* provenance) {
+  if (!result) {
+    cache.owner.reset();
+    const std::string wanted =
+        running ? kSolving : "No plate result yet. Load a mesh and run the plate sim.";
+    const auto* empty = cache.view.has_value()
+                            ? std::get_if<PlateResultsEmptyView>(&*cache.view)
+                            : nullptr;
+    if (empty == nullptr || empty->message != wanted) {
+      cache.view = presentPlateResults(nullptr, running, nullptr);
+    }
+    return *cache.view;
+  }
+
+  if (!cache.view.has_value() || !sameOwner(cache.owner, result)) {
+    cache.owner = result;
+    cache.view = presentPlateResults(result.get(), running, provenance);
+  }
+  return *cache.view;
+}
+
+}  // namespace cryostudio::ui

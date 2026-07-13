@@ -1,21 +1,23 @@
 // ============================================================================================
 // cryo/app/loadmap.hpp — load-map editor: pure layout + interaction state machine.
 //
-// [F]-OWNED CONTRACT (E3/N7.0). 1:1 behavioral port of src/ui/platelab/LoadMapEditor.tsx —
-// the NON-RENDERING half, split per D-E3-1 (the N6 canvas precedent): everything here is
+// [F]-OWNED CONTRACT (E3/N7.0). 1:1 behavioral port of
+// src/ui/platelab/loadMapModel.ts — the NON-RENDERING half of LoadMapEditor.tsx, split per
+// D-E3-1 (the N6 canvas precedent): everything here is
 // ctest-able without a window; apps/cryostudio/ui/platelab/loadmap_editor.cpp paints it with
 // ImDrawList and feeds pointer events in.
 //
 // COORDINATES. The web editor works in SVG millimeters: viewBox = (-3, -3, Wmm+6, Dmm+6)
 // where Wmm/Dmm = plate footprint (mesh bbox extents; 60×60 mm DEFAULT when no mesh —
-// LoadMapEditor.tsx:45-46). SVG y runs DOWN while plate y runs UP: a source rect (plate-local
+// loadMapModel.plateFootprint). SVG y runs DOWN while plate y runs UP: a source rect (plate-local
 // x,y,w,d meters) renders at sx=toMm(x), sy=Dmm−toMm(y+d), sw=max(0.1,toMm(w)),
 // sd=max(0.1,toMm(d)); the resize grip is a 2×2 mm square at (sx+sw−1, sy−1) — the source's
 // plate-local (x+w, y+d) corner = SVG top-right. All interaction math below stays in these
 // SVG-mm coordinates; the painter maps px↔mm via LoadMapLayout and never does editor math.
 //
-// STORE RULE (applySources — LoadMapEditor.tsx:57-60, binding): EVERY sources mutation goes
-// setPlate({load:{sources}}) AND, when a coldplate node with linkedToPlateLab==true exists
+// STORE RULE (the web PlateSlice.applyLoadSources binding): EVERY sources mutation replaces
+// plate.load.sources, including plateInputRevision invalidation, AND when a coldplate
+// node with linkedToPlateLab==true exists
 // (FIRST match in node order), updateNodeData(linked.id, {Q: totalPower(next)}). Note the web
 // consequence, preserved verbatim: updateNodeData marks the cycle stale even when the total
 // (hence Q) is unchanged — dragging a source on a linked plate re-flags a fresh solve.
@@ -51,7 +53,7 @@ struct LoadMapLayout {
 LoadMapLayout layoutLoadMap(double availWpx, double availHpx, double Wmm, double Dmm);
 
 /// Plate footprint in meters from the (optional) mesh bounds — bbox x/y extents, or the
-/// 0.06×0.06 default when absent. (LoadMapEditor.tsx:44-48.)
+/// 0.06×0.06 default when absent (loadMapModel.plateFootprint).
 struct PlateFootprint {
   double W{0.06};
   double D{0.06};
@@ -64,7 +66,7 @@ PlateFootprint plateFootprint(
 // --------------------------------------------------------------------------------------------
 
 /// Movement threshold (svg mm) below which a pointer gesture counts as a click
-/// (LoadMapEditor.tsx CLICK_EPS_MM).
+/// (loadMapModel.CLICK_EPS_MM).
 inline constexpr double kClickEpsMm = 0.5;
 
 enum class DragMode : uint8_t { Move, Resize };
@@ -119,14 +121,15 @@ struct LoadMapUiState {
   std::optional<std::string> presetWarn;
 };
 
-/// Ctrl/meta-click membership toggle (tsx toggleSelected).
+/// Ctrl/meta-click membership toggle (loadMapModel.toggleSelected).
 void toggleSelected(std::set<int>& selected, int idx);
 
-/// Selection reindex after removing source `idx` (tsx removeSource): drop idx, indices above
+/// Selection reindex after removing source `idx` (loadMapModel.reindexAfterRemove): drop idx,
+/// indices above
 /// it shift down one — the rest of a multi-selection stays selected, no stale indices.
 std::set<int> reindexAfterRemove(const std::set<int>& selected, int idx);
 
-/// Pointer-down on a rect body or its resize grip (tsx startDrag). Resize: members = the
+/// Pointer-down on a rect body or its resize grip (loadMapModel.beginDrag). Resize: members = the
 /// rect alone, selection UNTOUCHED. Move with ctrl: toggleSelected only — no drag starts.
 /// Move on a member of a >1 selection: group drag — members = every selected index <
 /// sources.size() with pointer-down copies, collapseTo = idx. Any other Move: selection ←
@@ -134,7 +137,7 @@ std::set<int> reindexAfterRemove(const std::set<int>& selected, int idx);
 void beginDrag(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, int idx,
                DragMode mode, bool ctrl, double pointerXmm, double pointerYmm);
 
-/// Pointer-move while dragging (tsx moveDrag): the full replacement sources array for the
+/// Pointer-move while dragging (loadMapModel.dragSources): the full replacement sources array for the
 /// current pointer, updating drag.moved. nullopt when there is no drag or drag.idx >=
 /// sources.size() (the web dead-drag guard). dxM = fromMm(px − startX), dyM = −fromMm(py −
 /// startY) (svg y down, plate y up). Resize (drag.idx only): w = clamp(snapM(orig.w + dxM),
@@ -145,26 +148,26 @@ std::optional<std::vector<cryo::HeatSourceRect>> dragSources(
     LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources, double pointerXmm,
     double pointerYmm, double plateW, double plateD);
 
-/// Pointer-up/cancel (tsx endDrag): clears drag; a no-move Move click of a group member
+/// Pointer-up/cancel (loadMapModel.endDrag): clears drag; a no-move Move click of a group member
 /// collapses the selection to {collapseTo}.
 void endDrag(LoadMapUiState& st);
 
-/// Background pointer-down (tsx startMarquee): begins a marquee at the pointer with
+/// Background pointer-down (loadMapModel.beginMarquee): begins a marquee at the pointer with
 /// additive = ctrl.
 void beginMarquee(LoadMapUiState& st, bool ctrl, double pointerXmm, double pointerYmm);
 
-/// Background pointer-move (tsx moveMarquee): updates cur and the moved flip (kClickEpsMm
+/// Background pointer-move (loadMapModel.moveMarquee): updates cur and the moved flip (kClickEpsMm
 /// from start, Euclidean). No-op without a marquee.
 void moveMarquee(LoadMapUiState& st, double pointerXmm, double pointerYmm);
 
-/// Background pointer-up (tsx endMarquee): clears the marquee. No-move: a bare click clears
+/// Background pointer-up (loadMapModel.endMarquee): clears the marquee. No-move: a bare click clears
 /// the selection, an additive click preserves it. Moved: band = the AABB of start..the final
 /// pointer, hits = marqueeHits(band, sources, Dmm); additive ⇒ selection ∪ hits, else
 /// selection ← hits.
 void endMarquee(LoadMapUiState& st, const std::vector<cryo::HeatSourceRect>& sources,
                 double Dmm, double pointerXmm, double pointerYmm);
 
-/// Typed-geometry commit (tsx commitX/Y/W/D): `valueMm` in mm, snapped + clamped EXACTLY
+/// Typed-geometry commit (loadMapModel.withTypedGeom): `valueMm` in mm, snapped + clamped EXACTLY
 /// like the drag path — X: x = clamp(snapM(fromMm(mm)), 0, max(0, plateW − w)); Y alike with
 /// plateD/d; W: w = clamp(snapM(fromMm(mm)), kSnapM, max(kSnapM, plateW − x)); D alike with
 /// plateD/y. Returns the replacement array; idx out of range ⇒ nullopt.
@@ -177,19 +180,19 @@ std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
 // List operations (pure builders — the caller routes results through applyLoadSources)
 // --------------------------------------------------------------------------------------------
 
-/// addSource (tsx:116-131): w=min(0.01, plateW), d=min(0.01, plateD), centered+snapped
+/// loadMapModel.withAddedSource: w=min(0.01, plateW), d=min(0.01, plateD), centered+snapped
 /// (max(0, snapM((plateW−w)/2)) — note NO upper clamp, verbatim), power 100,
 /// label "src {n+1}". Caller selects the new last index.
 std::vector<cryo::HeatSourceRect> withAddedSource(std::vector<cryo::HeatSourceRect> sources,
                                                   double plateW, double plateD);
 
-/// duplicateSource (tsx:133-143): copy of sources[idx] offset +2 mm on both axes
+/// loadMapModel.withDuplicatedSource: copy of sources[idx] offset +2 mm on both axes
 /// (snap+clamp like Move), label "{label} copy" — or NO label when the original has none
 /// (verbatim: undefined, not "src N copy"). Caller selects the new last index.
 std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSourceRect> sources,
                                                        int idx, double plateW, double plateD);
 
-/// applyPreset (tsx:150-168): loadPresets()[presetId].build(presetPower) →
+/// loadMapModel.applyLoadPreset: loadPresets()[presetId].build(presetPower) →
 /// centerPresetSources(...). Returns nullopt when presetId is unknown/empty. On !fits the
 /// warn string is EXACTLY: "Preset footprint {fW} × {fD} exceeds the plate ({pW} × {pD}) —
 /// sources overhang the base." with every dimension through fmtMm(v, 0); on fits the warn is
@@ -202,7 +205,7 @@ struct PresetApplication {
 std::optional<PresetApplication> applyPreset(const std::string& presetId, double presetPower,
                                              double plateW, double plateD);
 
-/// applySources (tsx:57-60) — the STORE half; see the header comment. Sets
+/// PlateSlice.applyLoadSources — the STORE half; see the header comment. Sets
 /// st.plate.load.sources = next, then mirrors totalPower(next) into the FIRST
 /// coldplate node whose data.linkedToPlateLab is true via updateNodeData (which marks the
 /// cycle stale; no linked node ⇒ no node write, no stale flag).

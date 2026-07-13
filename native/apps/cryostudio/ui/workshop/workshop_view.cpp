@@ -1,14 +1,14 @@
 // ============================================================================================
-// ui/workshop/workshop_view.cpp — N8 U1b: the composite Workshop view per the
-// workshop_view.hpp contract. Port of src/ui/workshop/WorkshopView.tsx (+ hud/HudPanel.tsx,
-// hud/LiveReadouts.tsx, hud/PhHud.tsx, tubes/TubeInspector.tsx).
+// ui/workshop/workshop_view.cpp — composite Workshop viewport/HUD and dock coordinator per
+// workshop_view.hpp. The Tube Inspector presenter and ImGui adapter live in their focused
+// tube_inspector_model / tube_inspector translation units.
 //
 // Layout (WorkshopView.tsx / workshop.css): full-bleed 3D viewport child (WorkshopRenderer
 // offscreen target via ImGui::Image, FieldTexture precedent) + right dock column 264 px (the
 // builder-inspector precedent pinned by the contract header; the web dock is 300 px —
 // recorded). The dock switches Inspector vs TubeInspector on the workshop selection kind
-// (tube/waypoint ⇒ TubeInspector, WorkshopView.tsx:87-90 — a WAYPOINT selection shows the
-// TubeInspector EMPTY state exactly like the web, whose `edgeId` narrows on kind === 'tube').
+// (tube/waypoint ⇒ TubeInspector, WorkshopView.tsx:87-90; both selection kinds resolve the
+// selected edge so waypoint editing keeps the owning tube inspector visible).
 //
 // Per-frame while mounted (the mount rule): syncToGraph fixpoint sync; writeback created
 // lazily on the first mounted frame (bound to app.setEdgeLine); syncRoutesToEngine runs EVERY
@@ -28,16 +28,14 @@
 // machine.
 //
 // RECORDED DEVIATIONS (native adapter state + shell constraints):
-//   - View-local adapter state (last framebuffer size, mouse latches, HUD collapse) lives in
-//     a file-local static: the WorkshopViewState contract header is frozen and the shell has
-//     exactly one workshop view. HUD collapse thereby survives tab switches like the web's
-//     uiPrefsStore.hudCollapsed (session-scoped, not persisted — same class as the recorded
-//     persistCamera deviation).
-//   - HUD Run uses the chrome onRun (contract pin); the shell's finishRunCycle navigates to
-//     Results (stay=false), unlike the web HUD's runCycle({stay:true}). The writeback IS
+//   - View-local adapter state is instance-owned by WorkshopViewState. Gesture captures die on
+//     unmount; renderer sizing and HUD collapse survive tab switches. HUD collapse therefore
+//     remains session-scoped like the web's uiPrefsStore.hudCollapsed (not design-persisted).
+//   - HUD Run uses the shell action carrying stay=true, matching the web HUD's
+//     runCycle({stay:true}). The writeback IS
 //     flushed before the run (web RunButton parity) so the compile sees the drawn geometry.
 //   - '⚠' (U+26A0, the LiveReadouts condensation chip) is not in the embedded font atlas
-//     (main.cpp addEmbeddedUiFont is outside U1b's allowed edits); the byte-verbatim string
+//     (`ui/ui_font.cpp` owns the shared initializer); the byte-verbatim string
 //     is emitted and renders as the atlas fallback glyph.
 //   - The HUD caret uses '▶' when collapsed ('▾' rotated -90° on the web; '▸' is not in the
 //     atlas).
@@ -49,6 +47,8 @@
 #include "ui/workshop/workshop_view.hpp"
 
 #include "ui/ui_scale.hpp"
+#include "ui/workshop/tube_inspector.hpp"
+#include "ui/workshop/workshop_panel_widgets.hpp"
 
 #include <imgui.h>
 
@@ -59,11 +59,7 @@
 #include <string>
 #include <vector>
 
-#include "cryo/app/compile.hpp"                  // partName
-#include "cryo/app/tubes/deleteTube.hpp"         // deleteTubeEdge
-#include "cryo/app/tubes/gauges.hpp"             // tubeGauges, gaugeById, innerDiameter
 #include "cryo/app/tubes/portPose.hpp"          // portWorldPose (pending-nub overlay)
-#include "cryo/app/tubes/resolveRoute.hpp"       // resolveRoute
 #include "cryo/app/tubes/routeSync.hpp"          // syncRoutesToEngine
 #include "cryo/app/units.hpp"                    // fmt, fmtT, fmtP, fmtQ, fmtCOP, fmtMdot, fmtMm
 #include "cryo/app/workshop/gizmo_transform.hpp" // transformFromMatrix (transient paint)
@@ -79,57 +75,13 @@ namespace {
 
 namespace ca = cryo::app;
 namespace ws = cryo::app::workshop;
-
-// --- src/index.css :root palette (hex-verbatim — same source as inspector.cpp/ph_diagram.cpp).
-constexpr ImVec4 kText{0xd8 / 255.0f, 0xe4 / 255.0f, 0xef / 255.0f, 1.0f};    // --text
-constexpr ImVec4 kMuted{0x7e / 255.0f, 0x93 / 255.0f, 0xa9 / 255.0f, 1.0f};   // --muted
-constexpr ImVec4 kAccent{0x53 / 255.0f, 0xd7 / 255.0f, 0xf0 / 255.0f, 1.0f};  // --accent
-constexpr ImVec4 kDanger{0xff / 255.0f, 0x5c / 255.0f, 0x5c / 255.0f, 1.0f};  // --danger
-constexpr ImU32 kBg = IM_COL32(0x0b, 0x0f, 0x14, 0xff);       // --bg (canvas backdrop)
-constexpr ImU32 kPanel = IM_COL32(0x11, 0x18, 0x23, 0xff);    // --panel (dock background)
-constexpr ImU32 kPanel2 = IM_COL32(0x18, 0x22, 0x30, 0xff);   // --panel-2 (chip background)
-constexpr ImU32 kBorder = IM_COL32(0x24, 0x34, 0x4a, 0xff);   // --border
-constexpr ImU32 kTextU32 = IM_COL32(0xd8, 0xe4, 0xef, 0xff);
-constexpr ImU32 kMutedU32 = IM_COL32(0x7e, 0x93, 0xa9, 0xff);
-constexpr ImU32 kAccentU32 = IM_COL32(0x53, 0xd7, 0xf0, 0xff);
-constexpr ImU32 kWarnU32 = IM_COL32(0xf0, 0xb4, 0x29, 0xff);
-// hud.css .ws-hud background: color-mix(--panel 88%, transparent).
-constexpr ImU32 kHudBg = IM_COL32(0x11, 0x18, 0x23, 0xe0);
-// workshop.css .ws-tube-violations background: color-mix(--danger 12%, transparent).
-constexpr ImU32 kDangerBg12 = IM_COL32(0xff, 0x5c, 0x5c, 0x1f);
-// workshop.css .ws-tube-live background: color-mix(--accent 6%, transparent).
-constexpr ImU32 kAccentBg6 = IM_COL32(0x53, 0xd7, 0xf0, 0x0f);
+using namespace workshop_panel_detail;
 
 constexpr double kPi = 3.14159265358979323846;
 
 // LiveReadouts.tsx:16 — container title while stale.
 constexpr const char* kStaleTitle =
     "Design changed since this solve — these readouts are stale; hit Run";
-
-// TubeInspector.tsx SEGMENT_LABEL — verbatim (hud_format.hpp header block).
-const char* segmentLabel(ws::SegmentRole r) {
-  switch (r) {
-    case ws::SegmentRole::Suction: return "Suction line";
-    case ws::SegmentRole::Discharge: return "Discharge line";
-    case ws::SegmentRole::Liquid: return "Liquid line";
-    case ws::SegmentRole::TwoPhase: return "Two-phase line";
-  }
-  return "Suction line";
-}
-
-// View-local adapter state (see the RECORDED DEVIATIONS block in the file header).
-struct ViewLocal {
-  int lastW{-1}, lastH{-1};   ///< offscreen target size (resize-on-change)
-  bool resizeFailed{false};
-  bool lmbDown{false};        ///< LMB captured on the viewport (release may land outside)
-  bool pendingDouble{false};  ///< double-click latched at press, dispatched AFTER the Up click
-  bool panDown{false};        ///< RMB/MMB pan capture
-  bool hudCollapsed{false};   ///< web uiPrefsStore.hudCollapsed (session-scoped)
-};
-ViewLocal& local() {
-  static ViewLocal v;
-  return v;
-}
 
 // cb-spin stand-in — same 4-phase glyph spinner as ui/top_bar.cpp (display-only).
 const char* spinnerGlyph(double t) {
@@ -139,85 +91,6 @@ const char* spinnerGlyph(double t) {
   if (phase > 3) phase = 3;
   return kFrames[phase];
 }
-
-const ca::PartNode* findNode(const ca::AppState& app, const std::string& id) {
-  for (const ca::PartNode& n : app.nodes) {
-    if (n.id == id) return &n;
-  }
-  return nullptr;
-}
-
-const ca::PartEdge* findEdge(const ca::AppState& app, const std::string& id) {
-  for (const ca::PartEdge& e : app.edges) {
-    if (e.id == id) return &e;
-  }
-  return nullptr;
-}
-
-// --------------------------------------------------------------------------------------------
-// small draw helpers
-// --------------------------------------------------------------------------------------------
-
-void mutedText(const char* s) {
-  ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-  ImGui::TextUnformatted(s);
-  ImGui::PopStyleColor();
-}
-
-void mutedTextWrapped(const char* s) {
-  ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-  ImGui::TextWrapped("%s", s);
-  ImGui::PopStyleColor();
-}
-
-/// One pill chip (.ws-hud-chip / .rv-chip): rounded rect, muted label + value. Emits an item
-/// (Dummy) so tooltips/hover work. Pass an empty label for a value-only chip.
-void pillChip(const char* label, const char* value, ImU32 borderCol, ImU32 bgCol,
-              ImU32 labelCol, ImU32 valueCol) {
-  const float padX = 8.0f * uiScale(), padY = 3.0f * uiScale(), gap = 5.0f * uiScale();
-  const bool hasLabel = label != nullptr && label[0] != '\0';
-  const bool hasValue = value != nullptr && value[0] != '\0';
-  const ImVec2 lsz = hasLabel ? ImGui::CalcTextSize(label) : ImVec2(0, 0);
-  const ImVec2 vsz = hasValue ? ImGui::CalcTextSize(value) : ImVec2(0, 0);
-  const float innerW = lsz.x + ((hasLabel && hasValue) ? gap : 0.0f) + vsz.x;
-  const ImVec2 size(padX * 2.0f + innerW, padY * 2.0f + std::max(lsz.y, vsz.y));
-  const ImVec2 pos = ImGui::GetCursorScreenPos();
-  ImGui::Dummy(size);
-  ImDrawList* dl = ImGui::GetWindowDrawList();
-  const float rounding = size.y * 0.5f;  // border-radius: 999px
-  dl->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), bgCol, rounding);
-  dl->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), borderCol, rounding);
-  float x = pos.x + padX;
-  if (hasLabel) {
-    dl->AddText(ImVec2(x, pos.y + padY), labelCol, label);
-    x += lsz.x + gap;
-  }
-  if (hasValue) dl->AddText(ImVec2(x, pos.y + padY), valueCol, value);
-}
-
-float pillChipWidth(const char* label, const char* value) {
-  const bool hasLabel = label != nullptr && label[0] != '\0';
-  const bool hasValue = value != nullptr && value[0] != '\0';
-  float w = 16.0f * uiScale();  // 2 * padX
-  if (hasLabel) w += ImGui::CalcTextSize(label).x;
-  if (hasLabel && hasValue) w += 5.0f * uiScale();
-  if (hasValue) w += ImGui::CalcTextSize(value).x;
-  return w;
-}
-
-/// SameLine with flex-wrap: break the row when the next chip won't fit (gap 6px).
-void chipSameLineWrap(float nextW) {
-  ImGui::SameLine(0.0f, 6.0f * uiScale());
-  if (ImGui::GetContentRegionAvail().x < nextW) ImGui::NewLine();
-}
-
-/// The refrigerant tag (.rv-chip): accent text in a bordered pill.
-void fluidChip(const std::string& refrigerant) {
-  pillChip(nullptr, refrigerant.c_str(), kBorder, kPanel2, kMutedU32, kAccentU32);
-}
-
-/// LiveReadouts/TubeInspector "stale" badge (warn-colored pill).
-void staleBadge() { pillChip(nullptr, "stale", kWarnU32, kPanel2, kWarnU32, kWarnU32); }
 
 // --------------------------------------------------------------------------------------------
 // HUD — HudPanel.tsx + LiveReadouts.tsx + PhHud.tsx
@@ -345,11 +218,11 @@ void drawPhHud(const ca::AppState& app, const cryo::SystemResult& result) {
 // the parent's viewport InvisibleButton, so HUD input never leaks into the 3D gesture layer.
 void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps& deps,
              const ImVec2& viewMin, const ImVec2& viewSize) {
-  ViewLocal& L = local();
+  WorkshopAdapterState& adapter = state.adapter;
   const ImGuiStyle& style = ImGui::GetStyle();
 
   // Run-button width (top_bar precedent) + collapsed header width (hud.css width:max-content).
-  const float runLabelW = app.cycleRunning
+  const float runLabelW = app.cycleRunning()
                               ? ImGui::CalcTextSize("Solving").x + ImGui::CalcTextSize("X ").x
                               : ImGui::CalcTextSize("▶ Run").x;
   const float runW = std::max(104.0f * uiScale(), runLabelW + style.FramePadding.x * 2.0f);
@@ -359,7 +232,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
 
   const float maxW = std::max(60.0f * uiScale(), viewSize.x - 24.0f * uiScale());
   const float maxH = std::max(60.0f * uiScale(), viewSize.y - 24.0f * uiScale());
-  const float hudW = std::min(L.hudCollapsed ? headerW : maxW, maxW);
+  const float hudW = std::min(adapter.hudCollapsed ? headerW : maxW, maxW);
 
   ImGui::SetCursorScreenPos(ImVec2(viewMin.x + 12.0f * uiScale(), viewMin.y + 12.0f * uiScale()));
   ImGui::SetNextWindowSizeConstraints(ImVec2(hudW, 0.0f), ImVec2(hudW, maxH));
@@ -374,21 +247,21 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
     // ---- header: caret + "Live physics" toggle, Run right-aligned -------------------------
     const float rowAvail = ImGui::GetContentRegionAvail().x;
     ImGui::BeginGroup();
-    mutedText(L.hudCollapsed ? "▶" : "▾");
+    mutedText(adapter.hudCollapsed ? "▶" : "▾");
     ImGui::SameLine(0.0f, 6.0f * uiScale());
     ImGui::PushStyleColor(ImGuiCol_Text, kText);
     ImGui::TextUnformatted("Live physics");
     ImGui::PopStyleColor();
     ImGui::EndGroup();
-    if (ImGui::IsItemClicked()) L.hudCollapsed = !L.hudCollapsed;
+    if (ImGui::IsItemClicked()) adapter.hudCollapsed = !adapter.hudCollapsed;
     if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("%s", L.hudCollapsed ? "Expand HUD" : "Collapse HUD");
+      ImGui::SetTooltip("%s", adapter.hudCollapsed ? "Expand HUD" : "Collapse HUD");
     }
     const float toggleW = ImGui::GetItemRectSize().x;
 
     // Run (RunButton, HudPanel.tsx:24-53): disabled mirrors TopBar's runDisabled (worker not
     // ready / already solving); deps.solverBusy adds the shell's solver-thread busy signal.
-    const bool runDisabled = app.workerStatus != ca::WorkerStatus::Ready || app.cycleRunning ||
+    const bool runDisabled = app.workerStatus() != ca::WorkerStatus::Ready || app.cycleRunning() ||
                              deps.solverBusy;
     ImGui::SameLine(0.0f, std::max(10.0f * uiScale(), rowAvail - toggleW - runW));
     ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
@@ -397,7 +270,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.02f, 0.05f, 0.07f, 1.0f));
     if (runDisabled) ImGui::BeginDisabled();
     char runLabel[64];
-    if (app.cycleRunning) {
+    if (app.cycleRunning()) {
       std::snprintf(runLabel, sizeof(runLabel), "%s Solving", spinnerGlyph(ImGui::GetTime()));
     } else {
       std::snprintf(runLabel, sizeof(runLabel), "▶ Run");
@@ -409,7 +282,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
       if (deps.onRun) deps.onRun();
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s", app.workerStatus != ca::WorkerStatus::Ready
+      ImGui::SetTooltip("%s", app.workerStatus() != ca::WorkerStatus::Ready
                                   ? "Engine is not ready"
                                   : "Compile the graph and solve the cycle");
     }
@@ -417,7 +290,7 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
     ImGui::PopStyleColor(4);
 
     // ---- body (HudPanel.tsx:88-105): hint / solver error / readouts + P-h ------------------
-    if (!L.hudCollapsed) {
+    if (!adapter.hudCollapsed) {
       const cryo::SystemResult* result = app.cycleResult.get();
       if (result == nullptr) {
         mutedTextWrapped(!app.compileErrors.empty()
@@ -440,210 +313,6 @@ void drawHud(ca::AppState& app, WorkshopViewState& state, const WorkshopViewDeps
   ImGui::EndChild();
   ImGui::PopStyleVar(2);
   ImGui::PopStyleColor(2);
-}
-
-// --------------------------------------------------------------------------------------------
-// TubeInspector — tubes/TubeInspector.tsx (strings byte-verbatim per hud_format.hpp)
-// --------------------------------------------------------------------------------------------
-
-/// .ws-tube-readout row: muted dt left, value dd right-aligned.
-void readoutRow(const char* dt, const std::string& dd) {
-  const float startX = ImGui::GetCursorPosX();
-  const float rowW = ImGui::GetContentRegionAvail().x;
-  mutedText(dt);
-  const float ddW = ImGui::CalcTextSize(dd.c_str()).x;
-  ImGui::SameLine(std::max(startX, startX + rowW - ddW));
-  ImGui::TextUnformatted(dd.c_str());
-}
-
-void drawTubeInspector(ca::AppState& app, WorkshopViewState& state,
-                       const WorkshopViewDeps& deps, const ws::LiveBinding& binding) {
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * uiScale(), 6.0f * uiScale()));
-
-  // <h3>Tube</h3>
-  mutedText("Tube");
-
-  // Web: edgeId narrows on kind === 'tube' only — a waypoint selection shows the empty state.
-  const auto& sel = app.workshop.selected;
-  const std::string edgeId =
-      (sel.has_value() && sel->kind == ca::WorkshopSelection::Kind::Tube) ? sel->id : "";
-  const ca::PartEdge* edge = edgeId.empty() ? nullptr : findEdge(app, edgeId);
-  const ca::TubeRoute* routePtr = edgeId.empty() ? nullptr : app.workshop.routes.find(edgeId);
-  if (edge == nullptr || routePtr == nullptr) {
-    mutedTextWrapped("Select a tube to inspect it.");
-    ImGui::PopStyleVar();
-    return;
-  }
-  const ca::TubeRoute route = *routePtr;  // copy: the gauge combo may setRoute mid-frame
-
-  // .ws-tube-run: "{sourceName} → {targetName}" (partName fallback: the raw id).
-  const ca::PartNode* src = findNode(app, edge->source);
-  const ca::PartNode* tgt = findNode(app, edge->target);
-  const std::string run = (src != nullptr ? ca::partName(*src) : edge->source) +
-                          " \xE2\x86\x92 " +
-                          (tgt != nullptr ? ca::partName(*tgt) : edge->target);
-  ImGui::PushStyleColor(ImGuiCol_Text, kText);
-  ImGui::TextWrapped("%s", run.c_str());
-  ImGui::PopStyleColor();
-
-  // ---- gauge picker (TubeInspector.tsx:95-108 + onGauge) --------------------------------
-  const ca::tubes::TubeGauge* gaugePtr = ca::tubes::gaugeById(route.gaugeId);
-  const ca::tubes::TubeGauge& gauge =
-      gaugePtr != nullptr ? *gaugePtr : ca::tubes::tubeGauges().front();
-  {
-    const float startX = ImGui::GetCursorPosX();
-    const float rowW = ImGui::GetContentRegionAvail().x;
-    mutedText("Gauge");
-    const float comboW = 110.0f * uiScale();
-    ImGui::SameLine(std::max(startX, startX + rowW - comboW));
-    ImGui::SetNextItemWidth(comboW);
-    const char* preview = gaugePtr != nullptr ? gaugePtr->label.c_str() : route.gaugeId.c_str();
-    if (ImGui::BeginCombo("##ws-tube-gauge", preview)) {
-      for (const ca::tubes::TubeGauge& g : ca::tubes::tubeGauges()) {
-        const bool selected = g.id == route.gaugeId;
-        if (ImGui::Selectable(g.label.c_str(), selected) && !selected) {
-          // onGauge: setRoute({...route, gaugeId}) then re-resolve against the NEW gauge and
-          // schedule the debounced writeback so the engine sees the new inner diameter.
-          ca::TubeRoute next = route;
-          next.gaugeId = g.id;
-          ca::setRoute(app.workshop, edgeId, next);
-          const auto resolved =
-              ca::tubes::resolveRoute(*edge, next, app.nodes, app.workshop.transforms);
-          if (resolved.has_value() && state.writeback) {
-            state.writeback->schedule(edgeId, resolved->geometry, resolved->gauge, deps.nowMs);
-          }
-        }
-        if (selected) ImGui::SetItemDefaultFocus();
-      }
-      ImGui::EndCombo();
-    }
-  }
-
-  // ---- computed readouts (TubeInspector.tsx:110-135) -------------------------------------
-  const auto resolved = ca::tubes::resolveRoute(*edge, route, app.nodes, app.workshop.transforms);
-  const ca::tubes::RouteGeometry* geom = resolved.has_value() ? &resolved->geometry : nullptr;
-
-  readoutRow("Inner ⌀", ca::fmtMm(ca::tubes::innerDiameter(gauge)));
-  readoutRow("Min bend R", ca::fmtMm(gauge.minBendRadius));
-  readoutRow("Developed length",
-             geom != nullptr ? ca::fmtMm(geom->developedLength) : std::string("\xE2\x80\x94"));
-  readoutRow("Bends", geom != nullptr
-                          ? std::to_string(geom->bendCount) + " (" +
-                                ca::fmt(geom->totalBendAngle * 180.0 / kPi, 0) + "\xC2\xB0)"
-                          : std::string("\xE2\x80\x94"));
-  readoutRow("Waypoints", std::to_string(route.waypoints.size()));
-  readoutRow("Routing", route.autoRouted ? "auto" : "manual");
-
-  // ---- live physics (TubeInspector.tsx:137-171) -------------------------------------------
-  if (const ws::SegmentLive* live = binding.segments.find(edgeId)) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kAccentBg6);
-    ImGui::PushStyleColor(ImGuiCol_Border, kBorder);
-    if (ImGui::BeginChild("ws-tube-live", ImVec2(0.0f, 0.0f),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
-                              ImGuiChildFlags_AlwaysUseWindowPadding)) {
-      mutedText(segmentLabel(live->segment));
-      if (binding.stale) {
-        ImGui::SameLine(0.0f, 8.0f * uiScale());
-        staleBadge();
-      }
-      readoutRow("Temperature", live->tStart == live->tEnd
-                                    ? ca::fmtT(live->tPoint)
-                                    : ca::fmtT(live->tStart) + " \xE2\x86\x92 " +
-                                          ca::fmtT(live->tEnd));
-      readoutRow("Pressure", ca::fmtP(live->pressure));
-      if (live->pressureDrop.has_value()) {
-        readoutRow("Line ΔP", ca::fmt(*live->pressureDrop / 1000.0, 2) + " kPa");
-      }
-      readoutRow("Mass flow", ca::fmtMdot(live->massFlow));
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleColor(2);
-    if (binding.stale) {
-      mutedTextWrapped(
-          "Design changed since the last solve \xE2\x80\x94 values are stale; re-run.");
-    }
-  }
-
-  // ---- min-bend violations (TubeInspector.tsx:173-197) ------------------------------------
-  const std::vector<ca::tubes::RouteViolation> violations =
-      geom != nullptr ? geom->violations : std::vector<ca::tubes::RouteViolation>{};
-  if (!violations.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kDangerBg12);
-    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertFloat4ToU32(kDanger));
-    if (ImGui::BeginChild("ws-tube-violations", ImVec2(0.0f, 0.0f),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
-                              ImGuiChildFlags_AlwaysUseWindowPadding)) {
-      ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-      ImGui::TextUnformatted("Min-bend violations");
-      ImGui::PopStyleColor();
-      for (const ca::tubes::RouteViolation& v : violations) {
-        const std::string label =
-            v.waypointIndex < 0
-                ? std::string("Start lead-out")
-                : (v.waypointIndex >= static_cast<int>(route.waypoints.size())
-                       ? std::string("End lead-out")
-                       : "Waypoint " + std::to_string(v.waypointIndex + 1));
-        const std::string line = "• " + label + ": radius " + ca::fmtMm(v.achievedRadius) +
-                                 " < required " + ca::fmtMm(v.requiredRadius);
-        ImGui::TextWrapped("%s", line.c_str());
-      }
-      mutedTextWrapped(
-          "Bends tighter than the gauge minimum are painted red. They don't block simulation "
-          "but aren't physically bendable at this radius.");
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleColor(2);
-  } else if (geom != nullptr) {
-    mutedTextWrapped("No min-bend violations.");
-  } else {
-    mutedTextWrapped("Tube endpoints are not placed yet.");
-  }
-
-  // ---- collisions (TubeInspector.tsx:201-217) ---------------------------------------------
-  std::vector<const ca::TubeCollision*> mine;
-  for (const ca::TubeCollision& c : app.workshop.collisions) {
-    if (c.edgeId == edgeId) mine.push_back(&c);
-  }
-  if (!mine.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kDangerBg12);
-    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertFloat4ToU32(kDanger));
-    if (ImGui::BeginChild("ws-tube-collisions", ImVec2(0.0f, 0.0f),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
-                              ImGuiChildFlags_AlwaysUseWindowPadding)) {
-      ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-      ImGui::TextUnformatted("Collisions");
-      ImGui::PopStyleColor();
-      for (const ca::TubeCollision* c : mine) {
-        std::string line;
-        if (c->kind == ca::TubeCollision::Kind::Part) {
-          const ca::PartNode* other = findNode(app, c->otherId);
-          line = "• Passes through " + (other != nullptr ? ca::partName(*other) : c->otherId) +
-                 " \xE2\x80\x94 move the part or reroute";
-        } else {
-          line = "• Crosses another tube \xE2\x80\x94 offset a waypoint or change decks";
-        }
-        ImGui::TextWrapped("%s", line.c_str());
-      }
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleColor(2);
-  }
-
-  // ---- delete (TubeInspector.tsx:221-228): same action as Delete with the tube selected. ---
-  ImGui::PushStyleColor(ImGuiCol_Button, kPanel2);
-  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(0x2f, 0x28, 0x34, 0xff));
-  ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(0x2f, 0x28, 0x34, 0xff));
-  ImGui::PushStyleColor(ImGuiCol_Text, kDanger);
-  const bool doDelete = ImGui::Button("Delete tube");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Remove this tube (deletes the graph edge)");
-  }
-  ImGui::PopStyleColor(4);
-  if (doDelete) {
-    ca::tubes::deleteTubeEdge(app, app.workshop, edgeId, state.writeback.get());
-  }
-
-  ImGui::PopStyleVar();
 }
 
 // --------------------------------------------------------------------------------------------
@@ -680,7 +349,7 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
                   const ws::LiveBinding& binding,
                   const ca::OrderedRecord<ws::PartTintInfo>& partTints, const ImVec2& viewMin,
                   const ImVec2& viewSize) {
-  ViewLocal& L = local();
+  WorkshopAdapterState& adapter = state.adapter;
   const int w = static_cast<int>(viewSize.x);
   const int h = static_cast<int>(viewSize.y);
 
@@ -694,19 +363,19 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
     ImGui::PopStyleVar();
   } else if (w > 0 && h > 0) {
     // (Re)create the offscreen targets when the viewport size changed.
-    if (w != L.lastW || h != L.lastH) {
+    if (w != adapter.renderWidth || h != adapter.renderHeight) {
       std::string err;
       if (state.renderer->resize(w, h, err)) {
-        L.lastW = w;
-        L.lastH = h;
-        L.resizeFailed = false;
+        adapter.renderWidth = w;
+        adapter.renderHeight = h;
+        adapter.resizeFailed = false;
       } else {
-        L.lastW = L.lastH = -1;
-        L.resizeFailed = true;
+        adapter.renderWidth = adapter.renderHeight = -1;
+        adapter.resizeFailed = true;
         std::fprintf(stderr, "workshop: renderer resize failed: %s\n", err.c_str());
       }
     }
-    if (!L.resizeFailed && L.lastW == w && L.lastH == h) {
+    if (!adapter.resizeFailed && adapter.renderWidth == w && adapter.renderHeight == h) {
       // ---- scene build: stores (+ mid-gesture transient patch — only the renderer sees it).
       const ca::WorkshopState* wsForScene = &app.workshop;
       ca::WorkshopState patched;
@@ -810,8 +479,8 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
     // LATCHED here and dispatched AFTER the Up click, mirroring the DOM order (click fires
     // before dblclick — the web selects the tube, then the dblclick inserts the waypoint).
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-      L.lmbDown = true;
-      L.pendingDouble = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+      adapter.leftCaptured = true;
+      adapter.doubleClickPending = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       ws::PointerEvent ev;
       ev.type = ws::PointerEvent::Type::Down;
       ndcOf(io.MousePos, ev.ndcX, ev.ndcY);
@@ -821,7 +490,7 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
 
     // Pointer moves while captured: feed the machine (transient drag poses); Orbit-mode drags
     // move the camera here (the machine only tracks the gesture — interaction.cpp pin).
-    if (L.lmbDown && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
+    if (adapter.leftCaptured && (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)) {
       ws::PointerEvent ev;
       ev.type = ws::PointerEvent::Type::Move;
       ndcOf(io.MousePos, ev.ndcX, ev.ndcY);
@@ -844,29 +513,29 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
     }
 
     // LMB release: Up (click-vs-drag resolution + commits), then the latched DoubleClick.
-    if (L.lmbDown && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+    if (adapter.leftCaptured && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
       ws::PointerEvent ev;
       ev.type = ws::PointerEvent::Type::Up;
       ndcOf(io.MousePos, ev.ndcX, ev.ndcY);
       ev.textFieldActive = textActive;
       ws::handlePointer(state.interaction, ctx, ev);
-      if (L.pendingDouble) {
+      if (adapter.doubleClickPending) {
         ws::PointerEvent dbl;
         dbl.type = ws::PointerEvent::Type::DoubleClick;
         ndcOf(io.MousePos, dbl.ndcX, dbl.ndcY);
         dbl.textFieldActive = textActive;
         ws::handlePointer(state.interaction, ctx, dbl);
       }
-      L.lmbDown = false;
-      L.pendingDouble = false;
+      adapter.leftCaptured = false;
+      adapter.doubleClickPending = false;
     }
 
     // RMB/MMB drag: view-plane pan (drei OrbitControls buttons).
     if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
                     ImGui::IsMouseClicked(ImGuiMouseButton_Middle))) {
-      L.panDown = true;
+      adapter.panCaptured = true;
     }
-    if (L.panDown) {
+    if (adapter.panCaptured) {
       if (ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
           ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
         if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f) {
@@ -874,7 +543,7 @@ void drawViewport(ca::AppState& app, WorkshopViewState& state, const WorkshopVie
                         static_cast<double>(io.MouseDelta.y), static_cast<double>(h));
         }
       } else {
-        L.panDown = false;
+        adapter.panCaptured = false;
       }
     }
 
@@ -913,8 +582,6 @@ void drawWorkshopView(cryo::app::AppState& app, WorkshopViewState& state,
           app.setEdgeLine(edgeId, line);
         });
   }
-  state.mountedLastFrame = true;
-
   // The web's routeSync effect mirror — run EVERY FRAME (recorded choice, file header): the
   // anti-loop guard (lineSpecEquals ⇒ cancel) makes an unchanged pass a fixpoint no-op.
   {
@@ -972,9 +639,12 @@ void drawWorkshopView(cryo::app::AppState& app, WorkshopViewState& state,
                           (sel->kind == ca::WorkshopSelection::Kind::Tube ||
                            sel->kind == ca::WorkshopSelection::Kind::Waypoint);
     if (showTube) {
-      drawTubeInspector(app, state, deps, binding);
+      // WorkshopView.tsx conditionally removes <Inspector/> in this same render. Drop its local
+      // drafts now so returning to the same part cannot resurrect an abandoned edit.
+      inspectorUnmounted(state.inspector);
+      drawTubeInspector(app, state.writeback.get(), deps.nowMs, binding);
     } else {
-      drawInspector(app);
+      drawInspector(app, state.inspector);
     }
   }
   ImGui::EndChild();
@@ -986,9 +656,10 @@ void drawWorkshopView(cryo::app::AppState& app, WorkshopViewState& state,
   //      Delete/Backspace deletes by selection precedence — NEVER while a text field is
   //      active (textFieldActive = ImGui WantTextInput, the isEditingTarget mirror). ---------
   {
-    ViewLocal& L = local();
-    const double aspect = (L.lastW > 0 && L.lastH > 0)
-                              ? static_cast<double>(L.lastW) / static_cast<double>(L.lastH)
+    const WorkshopAdapterState& adapter = state.adapter;
+    const double aspect = (adapter.renderWidth > 0 && adapter.renderHeight > 0)
+                              ? static_cast<double>(adapter.renderWidth) /
+                                    static_cast<double>(adapter.renderHeight)
                               : 1.0;
     const ws::InteractionContext ctx = makeCtx(app, state, deps, aspect);
     const bool textActive = ImGui::GetIO().WantTextInput;
@@ -1001,8 +672,7 @@ void drawWorkshopView(cryo::app::AppState& app, WorkshopViewState& state,
   }
 }
 
-void workshopViewUnmounted(cryo::app::AppState& app, WorkshopViewState& state) {
-  (void)app;
+void workshopViewUnmounted(WorkshopViewState& state) {
   // Contract (WorkshopView.tsx:73-85): FLUSH (never drop) pending debounced writes — a route
   // commit inside the 300 ms window must still reach edge.line — then dispose.
   if (state.writeback) {
@@ -1013,10 +683,8 @@ void workshopViewUnmounted(cryo::app::AppState& app, WorkshopViewState& state) {
   // Component state dies on unmount (web): reset the gesture machine + adapter latches so a
   // remount starts Idle with no stale transients.
   state.interaction = cryo::app::workshop::InteractionState{};
-  local().lmbDown = false;
-  local().pendingDouble = false;
-  local().panDown = false;
-  state.mountedLastFrame = false;
+  state.adapter.resetGestureCapture();
+  inspectorUnmounted(state.inspector);
 }
 
 }  // namespace cryostudio::ui

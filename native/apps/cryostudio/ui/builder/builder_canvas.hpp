@@ -33,16 +33,9 @@
 #pragma once
 
 #include "cryo/app/app_state.hpp"
-#include "cryo/app/builder_interaction.hpp"
+#include "ui/builder/builder_view_model.hpp"
 
 namespace cryostudio::ui {
-
-/// Canvas state that outlives the frame, owned by the shell (ShellState). canvasSizeScreen is
-/// written by drawBuilderCanvas each frame and read by the palette's add-at-center math.
-struct BuilderUiState {
-  cryo::app::CanvasState canvas;
-  cryo::app::Vec2 canvasSizeScreen{0, 0};
-};
 
 /// Draw the canvas pane into the CURRENT child region (caller wraps in a child window).
 void drawBuilderCanvas(cryo::app::AppState& app, BuilderUiState& ui);

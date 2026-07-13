@@ -1,0 +1,502 @@
+// ============================================================================================
+// controls_panel.cpp - ControlsPanel.tsx + ChannelsCard.tsx native render adapters.
+//
+// Pure presentation/intent policy lives in plate_panel_model. This translation unit keeps the
+// immediate-mode widget ordering and the shared deferred transaction boundary byte-for-byte with
+// the former plate_panels.cpp implementation.
+// ============================================================================================
+#include "plate_panels.hpp"
+
+#include "plate_panel_model.hpp"
+#include "plate_panel_widgets.hpp"
+
+#include "../ui_scale.hpp"
+
+#include <imgui.h>
+
+#include <cctype>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "cryo/app/plate_geometry.hpp"
+#include "cryo/app/plate_material.hpp"
+#include "cryo/app/units.hpp"
+#include "cryo/types.hpp"
+
+namespace cryostudio::ui {
+
+using namespace plate_panel_detail;
+
+namespace {
+
+std::string trimAscii(const std::string& s) {
+  std::size_t b = 0;
+  std::size_t e = s.size();
+  while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+  return s.substr(b, e - b);
+}
+
+// ChannelsCard's refrigerant input is controlled by the store on the web. Rebuild the adapter
+// buffer from that value each frame too, instead of retaining a process-static editing latch that
+// can survive a view unmount and later overwrite a newly loaded design.
+void drawManualRefrigerantField(const cryo::app::PlateChannelsUI& channels,
+                                PlateChannelsValuePatch& patch) {
+  mutedText("Refrigerant");
+  char buf[64]{};
+  std::snprintf(buf, sizeof(buf), "%s", channels.refrigerantManual.value_or("").c_str());
+  ImGui::PushID("ch-refrig");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  const bool changed = ImGui::InputTextWithHint("##t", "from graph", buf, sizeof(buf));
+  ImGui::PopID();
+  if (!changed) return;
+  const std::string trimmed = trimAscii(std::string(buf));
+  if (trimmed.empty()) patch.refrigerantManual.emplace(std::nullopt);
+  else patch.refrigerantManual.emplace(trimmed);
+}
+
+// E4/P3 M2: will beginRunPlate actually attach the level-from-charge inverse? TRUE iff the
+// solved loops[0] carries its M10 charge inventory AND the compressor OF THAT LOOP (node
+// id == loop id — compile pins loop.id = comp.id) carries a commanded charge > 0. Mirrors
+// the web gate `effectiveFloodedSpec()?.chargeInverse` EXACTLY — both Gate-P3 adversarial
+// findings live here: the old first-node rule cross-wired cascade circuits, and omitting
+// the loop.charge condition greyed the field out while the solve ignored the charge.
+bool chargeInverseArmed(const cryo::app::AppState& st) {
+  const std::optional<cryo::FloodedPoolSpec> flooded = st.effectiveFloodedSpec();
+  return flooded.has_value() && flooded->chargeInverse.has_value();
+}
+
+// ChannelsCard.tsx — drawn as the "Refrigerant channels" sibling card of drawPlateSimPanel.
+bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
+                      PlateControlIntent& intent) {
+  using cryo::app::ChannelsSource;
+  using cryo::BoilingCorrelation;
+  using cryo::WettedMode;
+  cryo::app::PlateChannelsUI& channels = st.plate.channels;
+  const bool hasMesh = st.plate.meshBounds.has_value();
+  const bool hasCycle = st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty();
+  // floodedPool bypasses the E1 per-channel march entirely (effectiveChannelSpec/
+  // beginRunPlate never populate in.channels there); only the pool source
+  // (refrigerant/pressure) still matters, and beginRunPlate's flooded branch reads it
+  // regardless of channels.enabled — so the card shows just that, always visible,
+  // instead of the enable-gated march UI. Mirrors ChannelsCard.tsx.
+  const ChannelsCardPresentation presentation =
+      channelsCardPresentation(st.plate.wettedMode, channels, hasMesh, hasCycle);
+  const bool isFlooded = presentation.isFlooded;
+  const bool enabledAtFrameStart = channels.enabled;
+  const ChannelsSource sourceAtFrameStart = channels.source;
+  PlateChannelsValuePatch valuePatch;
+
+  beginCardGroup();
+  mutedText("Refrigerant channels");
+  if (!isFlooded) {
+    ImGui::SameLine();
+    bool enabledChoice = enabledAtFrameStart;
+    if (checkboxLine("ch-enable", "enable", enabledChoice,
+                     "Run a per-channel two-phase march instead of the uniform coolant BC")) {
+      intent.channelsEnabled = enabledChoice;
+    }
+  }
+
+  if (presentation.showMissingMeshHint) {
+    hintText("Load a mesh to designate ports and run the per-channel march.");
+  }
+
+  if (isFlooded) {
+    // ---- Pool source ----
+    mutedText("Pool source");
+    ImGui::PushID("ch-source");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::BeginCombo("##c", sourceAtFrameStart == ChannelsSource::FromCycle ? "From cycle"
+                                                                                    : "Manual")) {
+      if (ImGui::Selectable("From cycle", sourceAtFrameStart == ChannelsSource::FromCycle)) {
+        if (sourceAtFrameStart != ChannelsSource::FromCycle)
+          intent.channelsSource = ChannelsSource::FromCycle;
+      }
+      if (ImGui::Selectable("Manual", sourceAtFrameStart == ChannelsSource::Manual)) {
+        if (sourceAtFrameStart != ChannelsSource::Manual)
+          intent.channelsSource = ChannelsSource::Manual;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    if (presentation.showSourceMissingHint) {
+      hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+    }
+
+    if (sourceAtFrameStart == ChannelsSource::Manual) {
+      // ---- Refrigerant (free text) ----
+      drawManualRefrigerantField(channels, valuePatch);
+
+      // ---- Inlet pressure ----
+      mutedText("Inlet pressure");
+      if (auto v = plateNumberField(ui, "Manual inlet pressure",
+                                    cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
+                                    2000.0, "bar")) {
+        valuePatch.inletPressureManual = cryo::app::fromBar(*v);
+      }
+    }
+
+    hintText("Sets the pool state for the flooded solve — the per-channel march never runs in "
+             "flooded pool mode.");
+  } else if (presentation.showChannelMarchFields) {
+    // ---- Inlet state source ----
+    mutedText("Inlet state source");
+    ImGui::PushID("ch-source");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::BeginCombo("##c", sourceAtFrameStart == ChannelsSource::FromCycle ? "From cycle"
+                                                                                    : "Manual")) {
+      if (ImGui::Selectable("From cycle", sourceAtFrameStart == ChannelsSource::FromCycle)) {
+        if (sourceAtFrameStart != ChannelsSource::FromCycle)
+          intent.channelsSource = ChannelsSource::FromCycle;
+      }
+      if (ImGui::Selectable("Manual", sourceAtFrameStart == ChannelsSource::Manual)) {
+        if (sourceAtFrameStart != ChannelsSource::Manual)
+          intent.channelsSource = ChannelsSource::Manual;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    if (presentation.showSourceMissingHint) {
+      hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+    }
+
+    if (sourceAtFrameStart == ChannelsSource::Manual) {
+      // ---- Refrigerant (free text) ----
+      drawManualRefrigerantField(channels, valuePatch);
+
+      // ---- Mass flow ṁ ----
+      mutedText("Mass flow ṁ");
+      if (auto v = plateNumberField(ui, "Manual refrigerant mass flow",
+                                    cryo::app::toGs(channels.mdotManual), 2, 0.01, 100000.0,
+                                    "g/s")) {
+        valuePatch.mdotManual = fromGs(*v);
+      }
+
+      // ---- Inlet pressure ----
+      mutedText("Inlet pressure");
+      if (auto v = plateNumberField(ui, "Manual inlet pressure",
+                                    cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
+                                    2000.0, "bar")) {
+        valuePatch.inletPressureManual = cryo::app::fromBar(*v);
+      }
+
+      // ---- Inlet quality ----
+      mutedText("Inlet quality");
+      if (auto v = plateNumberField(ui, "Manual inlet vapor quality",
+                                    channels.inletQualityManual, 2, 0.0, 1.0, nullptr)) {
+        valuePatch.inletQualityManual = *v;
+      }
+      hintText("0 = saturated liquid, 1 = saturated vapor.");
+    }
+
+    // ---- Boiling correlation ----
+    mutedText("Boiling correlation");
+    ImGui::PushID("ch-corr");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::BeginCombo("##c", channels.correlation == BoilingCorrelation::GungorWinterton
+                                      ? "Gungor–Winterton (default)"
+                                      : "Kandlikar (cross-check)")) {
+      if (ImGui::Selectable("Gungor–Winterton (default)",
+                            channels.correlation == BoilingCorrelation::GungorWinterton)) {
+        intent.channelsCorrelation = BoilingCorrelation::GungorWinterton;
+      }
+      if (ImGui::Selectable("Kandlikar (cross-check)",
+                            channels.correlation == BoilingCorrelation::Kandlikar)) {
+        intent.channelsCorrelation = BoilingCorrelation::Kandlikar;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::PopID();
+
+    // ---- Port regions ----
+    mutedText("Port regions");
+    mutedText("inlet");
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", portReadout(channels.inlet).c_str());
+    mutedText("outlet");
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", portReadout(channels.outlet).c_str());
+
+    const float btnW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    if (!presentation.canAutoPropose) ImGui::BeginDisabled();
+    if (ImGui::Button("Auto-propose ports", ImVec2(btnW, 0.0f))) {
+      if (st.plate.meshBounds.has_value()) {
+        if (auto ports = cryo::app::proposePorts((*st.plate.meshBounds)[0],
+                                                  (*st.plate.meshBounds)[1])) {
+          intent.ports = PlatePortSelection{ports->inlet, ports->outlet};
+        }
+      }
+    }
+    // AllowWhenDisabled: the web keeps the title tooltip while disabled (N5.2 precedent).
+    if (!presentation.canAutoPropose &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("Load a mesh first");
+    }
+    if (!presentation.canAutoPropose) ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool clearDisabled = !presentation.canClearPorts;
+    if (clearDisabled) ImGui::BeginDisabled();
+    if (ImGui::Button("Clear", ImVec2(btnW, 0.0f))) {
+      intent.ports = PlatePortSelection{};
+    }
+    if (clearDisabled) ImGui::EndDisabled();
+
+    hintText("Auto-propose bands the two ends of the plate's longest horizontal axis.");
+    if (presentation.showPortsIncompleteWarning) {
+      warnText("Both ports must be set before the per-channel march runs.");
+    }
+  }
+
+  endCardGroup();
+  PlateChannelsValueTransition transition =
+      reducePlateChannelsValuePatch(channels, valuePatch);
+  if (transition.changed) channels = std::move(transition.next);
+  return transition.changed;
+}
+
+}  // namespace
+
+void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
+                       const PlateLabActions& actions) {
+  using cryo::app::PlateMaterialKind;
+  using cryo::app::TcoolantMode;
+  using cryo::WettedMode;
+  cryo::app::PlateLabState& plate = st.plate;
+  beginPlateDraftDomain(ui, PlateDraftDomain::Controls);
+  PlateControlIntent controlIntent;
+  bool runRequested = false;
+  bool inputChanged = false;
+
+  beginCardGroup();
+  mutedText("Plate sim");
+
+  // ---- Material ----
+  const PlateMaterialKind matKind = cryo::app::plateMaterialKind(plate.material);
+  {
+    mutedText("Material");
+    ImGui::PushID("material");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    const char* preview =
+        matKind == PlateMaterialKind::Copper
+            ? "Copper — k = 390 W/(m·K)"
+            : matKind == PlateMaterialKind::Aluminum ? "Aluminum 6061 — k = 167 W/(m·K)"
+                                                      : "Custom…";
+    if (ImGui::BeginCombo("##c", preview)) {
+      if (ImGui::Selectable("Copper — k = 390 W/(m·K)",
+                            matKind == PlateMaterialKind::Copper)) {
+        if (matKind != PlateMaterialKind::Copper)
+          controlIntent.materialKind = PlateMaterialKind::Copper;
+      }
+      if (ImGui::Selectable("Aluminum 6061 — k = 167 W/(m·K)",
+                            matKind == PlateMaterialKind::Aluminum)) {
+        if (matKind != PlateMaterialKind::Aluminum)
+          controlIntent.materialKind = PlateMaterialKind::Aluminum;
+      }
+      if (ImGui::Selectable("Custom…", matKind == PlateMaterialKind::Custom)) {
+        if (matKind != PlateMaterialKind::Custom)
+          controlIntent.materialKind = PlateMaterialKind::Custom;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    if (matKind == PlateMaterialKind::Custom) {
+      if (auto v = plateNumberField(ui, "Custom thermal conductivity", plate.material.k, 1,
+                                    0.1, 3000.0, "W/(m·K)")) {
+        plate.material = cryo::app::plateMaterialForKind(PlateMaterialKind::Custom, *v);
+        inputChanged = true;
+      }
+    }
+  }
+
+  // ---- Coolant HTC h ----
+  mutedText("Coolant HTC h");
+  {
+    const bool coolantHDisabled = plate.wettedMode == WettedMode::FloodedPool;
+    if (auto v = plateNumberField(ui, "Coolant HTC h", plate.hCoolant, 0, 10.0, 200000.0,
+                                  "W/(m²·K)", coolantHDisabled, -1.0f,
+                                  coolantHDisabled
+                                      ? "unused in flooded pool — the pool boils at Tsat of the pool pressure"
+                                      : nullptr)) {
+      plate.hCoolant = *v;
+      inputChanged = true;
+    }
+  }
+  hintText("two-phase evap: 2000–15000");
+
+  // ---- Coolant temperature ----
+  mutedText("Coolant temperature");
+  const bool hasCycleTe = st.cycleResult && st.cycleResult->ok && !st.cycleResult->loops.empty();
+  const double effT = st.effectiveTcoolant();
+  ImGui::PushID("tcool-fromcycle");
+  if (ImGui::RadioButton("##r", plate.tcoolantMode == TcoolantMode::FromCycle)) {
+    controlIntent.tcoolantMode = TcoolantMode::FromCycle;
+  }
+  ImGui::SameLine();
+  ImGui::TextUnformatted("from cycle result");
+  if (plate.tcoolantMode == TcoolantMode::FromCycle) {
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
+    ImGui::TextUnformatted(cryo::app::fmtT(effT).c_str());
+    ImGui::PopStyleColor();
+  }
+  ImGui::PopID();
+  if (plate.tcoolantMode == TcoolantMode::FromCycle && !hasCycleTe) {
+    hintText(
+        "No cycle result yet — run the cycle in Builder, or the manual value below is used as "
+        "fallback.");
+  }
+  if (plate.tcoolantMode == TcoolantMode::FromCycle && hasCycleTe && st.cycleStale) {
+    hintText(
+        "Design changed since the last cycle solve — this temperature is stale; re-run the "
+        "cycle in Builder.");
+  }
+  ImGui::PushID("tcool-manual");
+  if (ImGui::RadioButton("##r", plate.tcoolantMode == TcoolantMode::Manual)) {
+    controlIntent.tcoolantMode = TcoolantMode::Manual;
+  }
+  ImGui::SameLine();
+  ImGui::TextUnformatted("manual");
+  ImGui::PopID();
+  {
+    const bool tFloodedDisabled = plate.wettedMode == WettedMode::FloodedPool;
+    const bool tDisabled = plate.tcoolantMode != TcoolantMode::Manual || tFloodedDisabled;
+    if (auto v = plateNumberField(ui, "Manual coolant temperature",
+                                  cryo::app::toC(plate.tcoolantManual), 1, -150.0, 150.0, "°C",
+                                  tDisabled, -1.0f,
+                                  tFloodedDisabled
+                                      ? "unused in flooded pool — the pool boils at Tsat of the pool pressure"
+                                      : nullptr)) {
+      plate.tcoolantManual = cryo::app::fromC(*v);
+      inputChanged = true;
+    }
+  }
+
+  // ---- Wetted surfaces ----
+  {
+    mutedText("Wetted surfaces");
+    ImGui::PushID("wetted");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    const char* preview = "Internal channels";
+    switch (plate.wettedMode) {
+      case WettedMode::InternalChannels: preview = "Internal channels"; break;
+      case WettedMode::AllExceptBase: preview = "All except base"; break;
+      case WettedMode::FloodedPool: preview = "Flooded pool"; break;
+    }
+    if (ImGui::BeginCombo("##c", preview)) {
+      if (ImGui::Selectable("Internal channels", plate.wettedMode == WettedMode::InternalChannels)) {
+        if (plate.wettedMode != WettedMode::InternalChannels)
+          controlIntent.wettedMode = WettedMode::InternalChannels;
+      }
+      if (ImGui::Selectable("All except base", plate.wettedMode == WettedMode::AllExceptBase)) {
+        if (plate.wettedMode != WettedMode::AllExceptBase)
+          controlIntent.wettedMode = WettedMode::AllExceptBase;
+      }
+      if (ImGui::Selectable("Flooded pool", plate.wettedMode == WettedMode::FloodedPool)) {
+        if (plate.wettedMode != WettedMode::FloodedPool)
+          controlIntent.wettedMode = WettedMode::FloodedPool;
+      }
+      ImGui::EndCombo();
+    }
+    ImGui::PopID();
+    hintText(wettedHelp(plate.wettedMode));
+
+    if (plate.wettedMode == WettedMode::FloodedPool) {
+      mutedText("Liquid level");
+      // E4/P3 M2: level from charge — a commanded compressor charge (fromCycle source, solved
+      // cycle) drives the level via the level-from-charge inverse; the manual field is
+      // read-only then (same disabled idiom as Coolant HTC h / manual coolant T above).
+      const bool levelFromCharge =
+          plate.channels.source == cryo::app::ChannelsSource::FromCycle &&
+          chargeInverseArmed(st);
+      // While the inverse is armed the disabled field shows the SOLVED level (the number
+      // that actually governs), not the ignored manual value — Gate-P3 UI-truthfulness
+      // finding; ControlsPanel.tsx mirror. Falls back to the manual value pre-solve.
+      const double shownLevel =
+          levelFromCharge && plate.result && plate.result->flooded.has_value()
+              ? plate.result->flooded->levelFraction
+              : plate.floodLevel;
+      if (auto v = plateNumberField(ui, "Liquid level", shownLevel * 100.0, 0, 0.0, 100.0,
+                                    "%", levelFromCharge, -1.0f,
+                                    levelFromCharge
+                                        ? "level from charge — commanded charge on the compressor sets the level"
+                                        : nullptr)) {
+        plate.floodLevel = *v / 100.0;
+        inputChanged = true;
+      }
+
+      mutedText("Vapor-space h");
+      if (auto v = plateNumberField(ui, "Vapor-space h", plate.floodVaporH, 0, 0.0,
+                                    std::nullopt, "W/(m²·K)", false, -1.0f,
+                                    "0 = adiabatic vapor space")) {
+        plate.floodVaporH = *v;
+        inputChanged = true;
+      }
+
+      hintText("Pool refrigerant + pressure come from the Channels source fields (manual or "
+               "from cycle).");
+    }
+  }
+
+  // ---- Voxel size ----
+  {
+    mutedText("Voxel size");
+    const double voxelMm = cryo::app::toMm(plate.voxelSize);
+    if (auto v = plateNumberField(ui, "Voxel size", voxelMm, 2, 0.25, 3.0, "mm")) {
+      plate.voxelSize = cryo::app::fromMm(*v);
+      inputChanged = true;
+    }
+    if (voxelMm < 0.5) warnText("Voxels under 0.5 mm can make the solve very slow.");
+    if (const std::optional<double> cellEstimate =
+            estimateGridCells(plate.meshBounds, plate.voxelSize)) {
+      std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
+      if (const std::optional<std::string> cap = gridCellCapNote(*cellEstimate)) note += *cap;
+      hintText(note);
+    }
+  }
+
+  // ---- Run button + progress ----
+  {
+    const bool canRun = plate.mesh != nullptr &&
+                        st.workerStatus() == cryo::app::WorkerStatus::Ready && !plate.running;
+    if (!canRun) ImGui::BeginDisabled();
+    if (ImGui::Button(plate.running ? "Solving…" : "Run plate sim",
+                      ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
+      runRequested = true;
+    }
+    if (!plate.mesh && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("Load a mesh first");
+    }
+    if (!canRun) ImGui::EndDisabled();
+
+    if (plate.running) {
+      const std::optional<double> pct =
+          plate.progress.has_value() ? plate.progress->pct : std::nullopt;
+      const float frac = pct.has_value() ? static_cast<float>(*pct / 100.0)
+                                         : static_cast<float>(-1.0 * ImGui::GetTime());
+      ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), "");
+      std::string line = plate.progress.has_value() ? plate.progress->note : std::string("working");
+      if (pct.has_value()) line += " — " + cryo::app::fmt(*pct, 0) + "%";
+      hintText(line);
+    }
+  }
+
+  endCardGroup();
+  ImGui::Dummy(ImVec2(0.0f, 10.0f * cryostudio::ui::uiScale()));
+
+  inputChanged = drawChannelsCard(st, ui, controlIntent) || inputChanged;
+  endPlateDraftDomain(ui, PlateDraftDomain::Controls);
+
+  // Reduce against the post-blur state, then publish one semantic transaction for both cards.
+  const PlateControlTransition transition =
+      reducePlateControlIntent(plateControlSnapshot(plate), controlIntent);
+  if (transition.changed) applyPlateControlSnapshot(plate, transition.next);
+  if (inputChanged || transition.changed) st.markPlateInputChanged();
+  if (transition.structureChanged)
+    invalidatePlateDraftDomain(ui, PlateDraftDomain::Controls);
+  if (runRequested) actions.runPlate();
+}
+
+}  // namespace cryostudio::ui

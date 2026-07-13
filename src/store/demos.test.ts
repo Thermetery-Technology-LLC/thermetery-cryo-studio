@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { demos } from './demos';
 import { useAppStore } from './appStore';
-import { compileGraph } from '../ui/builder/compile';
+import { compileGraph } from '../domain/graph/compile';
 import { solveSystem } from '../engine/cycle';
 import { getProps } from '../engine/props';
 import type { PropsAPI } from '../engine/props/api';

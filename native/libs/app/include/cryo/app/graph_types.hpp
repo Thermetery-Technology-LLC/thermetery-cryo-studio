@@ -7,7 +7,7 @@
 // to/from-string, JSON field names = member names verbatim).
 //
 // Node params intentionally mirror the src/engine/types.ts component params so the graph→spec
-// compiler (cryo/app/compile.hpp, port of src/ui/builder/compile.ts) is a projection.
+// compiler (cryo/app/compile.hpp, port of src/domain/graph/compile.ts) is a projection.
 //
 // Web-side shape notes binding for graph_io (the DesignFile document reifier):
 //   - The web PartNode is a React Flow Node: { id, type: kind, position: {x, y}, data: {...} }
@@ -46,8 +46,8 @@ enum class PartKind : uint8_t {
   Cascadehx,
 };
 
-/// Iteration order = the web's Object.keys(PART_LABELS) order (appStore.ts PART_KINDS) — the
-/// palette and the isPartKind sanitizer both follow it.
+/// Iteration order = the web's Object.keys(PART_LABELS) order (designFile.ts PART_KINDS) — the
+/// palette and the design-file kind sanitizer both follow it.
 inline constexpr std::array<PartKind, 7> PART_KINDS = {
     PartKind::Compressor, PartKind::Condenser, PartKind::Evaporator, PartKind::Coldplate,
     PartKind::Txv,        PartKind::Captube,   PartKind::Cascadehx,
@@ -66,7 +66,7 @@ inline constexpr const char* toString(PartKind k) {
   return "compressor";
 }
 
-/// Mirror of appStore.ts isPartKind: nullopt for anything not a known kind string.
+/// Mirror of designFile.ts isPartKind: nullopt for anything not a known kind string.
 std::optional<PartKind> partKindFromString(const std::string& s);
 
 // --------------------------------------------------------------------------------------------

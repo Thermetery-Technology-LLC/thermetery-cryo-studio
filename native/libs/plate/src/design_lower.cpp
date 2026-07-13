@@ -13,7 +13,7 @@ namespace cryo::plate {
 
 namespace {
 
-// Web defaults from src/store/appStore.ts defaultPlate — applied when a design omits a key, so
+// Web defaults from src/store/plateSlice.ts defaultPlateLabState — applied when a design omits a key, so
 // lowering matches "open this file in a fresh session" (loadDesign patches file keys over the
 // session's plate state, which starts at these defaults).
 constexpr double kDefaultHCoolant = 6000.0;      // W/(m²·K)
@@ -60,7 +60,7 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   input.material = plate.material.value_or(PlateMaterial{"Copper", 390.0});
   input.hCoolant = plate.hCoolant.value_or(kDefaultHCoolant);
   input.wettedMode = plate.wettedMode.value_or(WettedMode::InternalChannels);
-  // v5 (E4): file value, else the web store default (defaultPlate.floodLevel = 0.5) — the
+  // v5 (E4): file value, else the web default (defaultPlateLabState().floodLevel = 0.5) — the
   // same value_or idiom as the scalars above, so beginRunPlate ≡ lowerDesign field-for-field
   // (the plate_e2e_ui --check-input-vs-lower clause). Solve guarded until P2.
   input.floodLevel = plate.floodLevel.value_or(0.5);
@@ -70,8 +70,8 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   input.voxelSize = plate.voxelSize.value_or(kDefaultVoxelSize);
   input.load = plate.load.value_or(LoadMap{});
 
-  // Tcoolant: the native standalone has no cycle solve, so effectiveTcoolant() always falls back
-  // to TcoolantManual — regardless of TcoolantMode ("fromCycle" degrades to it). appStore.ts:669.
+  // Tcoolant: the native standalone has no cycle solve, so selectEffectiveTcoolant always falls
+  // back to TcoolantManual — regardless of TcoolantMode ("fromCycle" degrades to it).
   input.Tcoolant = plate.tcoolantManual.value_or(kDefaultTcoolantK);
 
   if (!(input.voxelSize > 0) || !std::isfinite(input.voxelSize)) {
@@ -79,8 +79,8 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
     return out;
   }
 
-  // --- channels (E1): mirror appStore.ts effectiveChannelSpec for a no-cycle context ----------
-  // E4/P2 (web parity): flooded replaces the E1 march — effectiveChannelSpec returns null in
+  // --- channels (E1): mirror plateInput.ts selectEffectiveChannelSpec (no-cycle context) -------
+  // E4/P2 (web parity): flooded replaces the E1 march — the selector returns null in
   // floodedPool mode, so a flooded design with a stale enabled channels config must lower with
   // channels ABSENT (and must not hard-error on unresolvable channel fields the web ignores).
   const auto& ui = design.channelsUI();
@@ -119,7 +119,7 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
     // source == "fromCycle": no low loop natively ⇒ effectiveChannelSpec returns null ⇒ E0.
   }
 
-  // --- flooded pool (E4/P2): mirror the web effectiveFloodedSpec for a no-cycle context -------
+  // --- flooded pool (E4/P2): mirror plateInput.ts selectEffectiveFloodedSpec (no cycle) --------
   // The pool spec reuses the channels source keys (source/refrigerantManual/
   // inletPressureManual); it does NOT depend on channels.enabled or the port regions —
   // floodedPool has no hydraulics. Unlike channels, floodedPool NEVER falls back to another

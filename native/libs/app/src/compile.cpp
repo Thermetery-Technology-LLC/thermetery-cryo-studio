@@ -1,5 +1,5 @@
 // ============================================================================================
-// compile.cpp — 1:1 transliteration of src/ui/builder/compile.ts (E3/N5.0, tier [O]).
+// compile.cpp — 1:1 transliteration of src/domain/graph/compile.ts (E3/N5.0, tier [O]).
 //
 // Line-locked against compile.ts (this is the module the F reviewer diffs). Function
 // decomposition, names, traversal/iteration order and ERROR STRINGS are transliterated
@@ -158,6 +158,7 @@ struct LoopInfo {
   std::optional<LoopSpec> loop;
   std::optional<LoopRole> role;
   const PartNode* hx{nullptr};            ///< The cascade HX node this loop passes through.
+  std::vector<std::pair<const PartEdge*, GraphSegmentRole>> trace;
 };
 
 // Handle defaults at use time (compile.ts `?? 'out'` / `?? 'in'`).
@@ -395,6 +396,12 @@ void classifyLoop(LoopInfo& info, std::vector<std::string>& fatal) {
   info.loop = loop;
   info.role = role;
   info.hx = hx;
+  info.trace = {
+      {rej->edge, GraphSegmentRole::Discharge},
+      {exp->edge, GraphSegmentRole::Liquid},
+      {abs->edge, GraphSegmentRole::TwoPhase},
+      {info.closingEdge, GraphSegmentRole::Suction},
+  };
 }
 
 }  // namespace
@@ -415,7 +422,10 @@ std::string partName(const PartNode& node) {
 }
 
 // compile.ts:87-327 — compileGraph.
-CompileOutput compileGraph(const std::vector<PartNode>& nodes, const std::vector<PartEdge>& edges) {
+static CompileOutput compileGraphImpl(const std::vector<PartNode>& nodes,
+                                      const std::vector<PartEdge>& edges,
+                                      GraphCompileTrace* traceOut) {
+  if (traceOut != nullptr) traceOut->edgeSegments.clear();
   std::vector<std::string> fatal;
   std::vector<std::string> warnings;
 
@@ -708,10 +718,32 @@ CompileOutput compileGraph(const std::vector<PartNode>& nodes, const std::vector
     for (const auto& w : warnings) out.errors.push_back(w);
     return out;
   }
+  if (traceOut != nullptr) {
+    for (const LoopInfo& info : infos) {
+      for (const auto& [edge, segment] : info.trace) {
+        if (edge != nullptr) {
+          traceOut->edgeSegments.emplace_back(
+              edge->id, GraphEdgeSegment{info.comp->id, segment});
+        }
+      }
+    }
+  }
   CompileOutput out;
   out.spec = spec;
   out.errors = warnings;
   return out;
+}
+
+CompileOutput compileGraph(const std::vector<PartNode>& nodes,
+                           const std::vector<PartEdge>& edges) {
+  return compileGraphImpl(nodes, edges, nullptr);
+}
+
+CompileGraphTraceResult compileGraphWithTrace(const std::vector<PartNode>& nodes,
+                                              const std::vector<PartEdge>& edges) {
+  CompileGraphTraceResult result;
+  result.output = compileGraphImpl(nodes, edges, &result.trace);
+  return result;
 }
 
 }  // namespace cryo::app

@@ -82,16 +82,43 @@ interface LoopInfo {
   role?: LoopRole;
   /** The cascade HX node this loop passes through, if any. */
   hx?: PartNode;
+  trace?: [edgeId: string, segment: GraphSegmentRole][];
+}
+
+export type GraphSegmentRole = 'suction' | 'discharge' | 'liquid' | 'twoPhase';
+
+export interface GraphEdgeSegment {
+  loopId: string;
+  segment: GraphSegmentRole;
+}
+
+export interface GraphCompileTrace {
+  edgeSegments: Record<string, GraphEdgeSegment>;
+}
+
+export interface CompileGraphTraceResult {
+  output: CompileOutput;
+  trace: GraphCompileTrace;
 }
 
 export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutput {
+  return compileGraphWithTrace(nodes, edges).output;
+}
+
+export function compileGraphWithTrace(
+  nodes: PartNode[],
+  edges: PartEdge[],
+): CompileGraphTraceResult {
   const fatal: string[] = [];
   const warnings: string[] = [];
 
   if (nodes.length === 0) {
     return {
-      spec: null,
-      errors: ['The canvas is empty — add parts from the palette to build a system.'],
+      output: {
+        spec: null,
+        errors: ['The canvas is empty — add parts from the palette to build a system.'],
+      },
+      trace: { edgeSegments: {} },
     };
   }
 
@@ -129,10 +156,13 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
   const compressors = nodes.filter((n) => n.data.kind === 'compressor');
   if (compressors.length === 0) {
     return {
-      spec: null,
-      errors: [
-        `No compressor on the canvas — every refrigeration loop needs exactly one. Parts present: ${countParts(nodes)}.`,
-      ],
+      output: {
+        spec: null,
+        errors: [
+          `No compressor on the canvas — every refrigeration loop needs exactly one. Parts present: ${countParts(nodes)}.`,
+        ],
+      },
+      trace: { edgeSegments: {} },
     };
   }
 
@@ -142,7 +172,7 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
   const wired = compressors.filter(isWired);
   if (wired.length === 0) {
     for (const c of compressors) fatal.push(`${partName(c)} discharge line is not connected.`);
-    return { spec: null, errors: fatal };
+    return { output: { spec: null, errors: fatal }, trace: { edgeSegments: {} } };
   }
 
   // --- forward walk from each wired compressor ---------------------------------
@@ -322,8 +352,19 @@ export function compileGraph(nodes: PartNode[], edges: PartEdge[]): CompileOutpu
     }
   }
 
-  if (fatal.length > 0) return { spec: null, errors: [...fatal, ...warnings] };
-  return { spec, errors: warnings };
+  if (fatal.length > 0) {
+    return {
+      output: { spec: null, errors: [...fatal, ...warnings] },
+      trace: { edgeSegments: {} },
+    };
+  }
+  const edgeSegments: Record<string, GraphEdgeSegment> = {};
+  for (const info of infos) {
+    for (const [edgeId, segment] of info.trace ?? []) {
+      edgeSegments[edgeId] = { loopId: info.comp.id, segment };
+    }
+  }
+  return { output: { spec, errors: warnings }, trace: { edgeSegments } };
 }
 
 // ---------------------------------------------------------------------------
@@ -524,4 +565,10 @@ function classifyLoop(info: LoopInfo, fatal: string[]): void {
   info.loop = loop;
   info.role = role;
   info.hx = hx;
+  info.trace = [
+    [rej.edge.id, 'discharge'],
+    [exp.edge.id, 'liquid'],
+    [abs.edge.id, 'twoPhase'],
+    [info.closingEdge!.id, 'suction'],
+  ];
 }

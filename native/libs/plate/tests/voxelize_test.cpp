@@ -178,6 +178,14 @@ void runInvalidVoxelSizeGuardAssert() {
         "error='" + out.error + "'");
 }
 
+void runGridEstimateAssert() {
+  const cryo::plate::VoxelGridEstimate estimate =
+      cryo::plate::voxelGridEstimate({0.06000000238418579, 0.04, 0.01}, 0.001);
+  check(estimate.nx == 60 && estimate.ny == 40 && estimate.nz == 10 &&
+            estimate.total == 24'000,
+        "native: presentation grid estimate shares voxelizer epsilon rule");
+}
+
 }  // namespace
 
 int main() {
@@ -188,6 +196,7 @@ int main() {
 
     // Native (non-golden) assertion pinning the invalid-voxelSize guard.
     runInvalidVoxelSizeGuardAssert();
+    runGridEstimateAssert();
   } catch (const std::exception& ex) {
     fail("plate::voxelize threw", ex.what());
   }

@@ -39,8 +39,9 @@
  *     math); pass 2 over the (possibly once-migrated) state must write zero —
  *     the anti-loop fixpoint routeSync.ts's own header documents.
  *
- * Read alongside: src/store/workshopStore.ts (sanitizeWorkshop, syncToGraph),
- * src/store/appStore.ts (loadDesign/serializeDesign/setEdgeLine),
+ * Read alongside: src/store/workshopState.ts (sanitizeWorkshop) and
+ * src/store/workshopStore.ts (syncToGraph),
+ * src/store/designFile.ts + persistenceSlice.ts + graphActions.ts,
  * src/ui/workshop/tubes/routeSync.ts + writeback.ts, scripts/generate-goldens.mjs
  * (bootstrapWorkshopRoutedCases — the headless-pass precedent this test's
  * assertion 6 mirrors).
@@ -51,7 +52,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useAppStore } from './appStore';
 import { sanitizeWorkshop, useWorkshopStore } from './workshopStore';
-import { compileGraph } from '../ui/builder/compile';
+import { compileGraph } from '../domain/graph/compile';
 import { createRouteWriteback } from '../ui/workshop/tubes/writeback';
 import { syncRoutesToEngine } from '../ui/workshop/tubes/routeSync';
 import type { LineSpec } from '../engine/types';

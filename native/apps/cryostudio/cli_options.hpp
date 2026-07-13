@@ -1,9 +1,9 @@
 // ============================================================================================
 // cli_options.hpp — command-line contract for the native Cryo Studio shell.
 //
-// Keep parsing independent of main.cpp's Vulkan/ImGui bootstrap so every headless validation
-// flag can be exercised without linking or starting a window. Dispatch precedence remains in
-// main.cpp: this module only translates argv into data.
+// Keep parsing independent of window_app.cpp's Vulkan/ImGui bootstrap so every headless validation
+// flag can be exercised without linking or starting a window. `headless_dispatch.cpp` owns
+// first-match command precedence; this module only translates argv into data.
 // ============================================================================================
 #pragma once
 
@@ -14,7 +14,7 @@
 namespace cryostudio {
 
 struct Options {
-  bool headless{false};       ///< --frames was supplied (windowed render-loop verification).
+  bool frameLimited{false};   ///< --frames was supplied (windowed render-loop verification).
   int frames{0};              ///< --frames N, clamped to non-negative.
   std::string dumpFieldPath;  ///< --dump-field <bmp>
   std::string dump3dPath;     ///< --dump-3d <bmp>

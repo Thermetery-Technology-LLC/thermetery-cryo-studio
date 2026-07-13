@@ -5,6 +5,8 @@
  */
 import { useEffect, useState } from 'react';
 
+import { formatNumberFieldValue, resolveNumberFieldBlur } from './numberFieldModel';
+
 export interface NumberFieldProps {
   /** Current value in display units. */
   value: number;
@@ -21,11 +23,6 @@ export interface NumberFieldProps {
   ariaLabel?: string;
 }
 
-function fmtNum(v: number, digits: number): string {
-  if (!Number.isFinite(v)) return '';
-  return String(Number(v.toFixed(digits)));
-}
-
 export default function NumberField({
   value,
   onCommit,
@@ -38,19 +35,16 @@ export default function NumberField({
   title,
   ariaLabel,
 }: NumberFieldProps) {
-  const [text, setText] = useState(() => fmtNum(value, digits));
+  const [text, setText] = useState(() => formatNumberFieldValue(value, digits));
   const [focused, setFocused] = useState(false);
 
   useEffect(() => {
-    if (!focused) setText(fmtNum(value, digits));
+    if (!focused) setText(formatNumberFieldValue(value, digits));
   }, [value, digits, focused]);
 
   const commit = (raw: string) => {
-    let v = Number.parseFloat(raw);
-    if (!Number.isFinite(v)) return;
-    if (min !== undefined) v = Math.max(min, v);
-    if (max !== undefined) v = Math.min(max, v);
-    onCommit(v);
+    const result = resolveNumberFieldBlur(raw, value, { digits, min, max });
+    if (result.kind === 'commit') onCommit(result.value);
   };
 
   return (
@@ -71,12 +65,12 @@ export default function NumberField({
           // clamps partial input like "0.7" at "0" before the user finishes.
           // Untouched focus+blur doesn't re-commit; the !focused effect above
           // re-syncs the text afterwards.
-          if (e.currentTarget.value !== fmtNum(value, digits)) commit(e.currentTarget.value);
+          commit(e.currentTarget.value);
         }}
         onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur();
-          else if (e.key === 'Escape') setText(fmtNum(value, digits)); // revert draft
+          else if (e.key === 'Escape') setText(formatNumberFieldValue(value, digits)); // revert draft
         }}
       />
       {suffix ? <span className="nf-suffix">{suffix}</span> : null}

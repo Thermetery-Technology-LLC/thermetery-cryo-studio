@@ -15,7 +15,14 @@ import type {
 } from '../../store/graphTypes';
 import { PART_LABELS } from '../../store/graphTypes';
 import { fmtQ, fmtT, fromC, fromCm3, fromMm, fromRpm, toC, toCm3, toMm, toRpm } from '../units';
-import { partName } from './compile';
+import { partName } from '../../domain/graph/compile';
+import {
+  condenserCoolingMode,
+  withFixedTemperature,
+  withManualCapacity,
+  withMedium,
+  withVolumetricFlow,
+} from '../../domain/graph/condenserThermal';
 import { PartIcon } from './icons';
 
 // ---------------------------------------------------------------------------
@@ -211,29 +218,11 @@ function CompressorEditor({ d, patch }: { d: CompressorData; patch: Patch }) {
   );
 }
 
-/**
- * Volumetric heat capacity ρ·cp of the condenser cooling medium, J/(m³·K) —
- * the display-boundary conversion between the fan/pump flow knob (m³/h) and
- * the engine's mediumFlowCapacity (W/K): C = ρ·cp · V̇/3600.
- * Air at ~25 °C: 1.184 kg/m³ × 1006 J/(kg·K); water: 997 × 4180.
- */
-const MEDIUM_RHO_CP: Record<'air' | 'water', number> = {
-  air: 1191,
-  water: 4.167e6,
-};
-
-function condenserMedium(d: CondenserData): 'air' | 'water' {
-  return d.medium === 'water' ? 'water' : 'air';
-}
-
-function capacityFromFlow(medium: 'air' | 'water', flowM3h: number): number {
-  return (MEDIUM_RHO_CP[medium] * flowM3h) / 3600;
-}
-
 function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
-  const fixedT = !Number.isFinite(d.mediumFlowCapacity);
-  const medium = condenserMedium(d);
-  const fanDriven = d.airflow > 0 && !fixedT;
+  const mode = condenserCoolingMode(d);
+  const fixedT = mode === 'fixed-temperature';
+  const medium = d.medium;
+  const fanDriven = mode === 'flow-driven';
   return (
     <>
       <NumRow
@@ -260,13 +249,7 @@ function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
         <input
           type="checkbox"
           checked={fixedT}
-          onChange={(e) =>
-            patch(
-              e.target.checked
-                ? { mediumFlowCapacity: Number.POSITIVE_INFINITY, airflow: 0 }
-                : { mediumFlowCapacity: 500 },
-            )
-          }
+          onChange={(e) => patch(withFixedTemperature(d, e.target.checked))}
         />
       </label>
       {!fixedT && (
@@ -278,12 +261,7 @@ function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
                 value={medium}
                 onChange={(e) => {
                   const m = e.target.value === 'water' ? 'water' : 'air';
-                  // keep the derived capacity in sync when the fan is driving it
-                  patch(
-                    d.airflow > 0
-                      ? { medium: m, mediumFlowCapacity: capacityFromFlow(m, d.airflow) }
-                      : { medium: m },
-                  );
+                  patch(withMedium(d, m));
                 }}
               >
                 <option value="air">Air</option>
@@ -299,7 +277,7 @@ function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
             digits={0}
             step={medium === 'air' ? 50 : 0.2}
             min={0}
-            onCommit={(v) => patch({ airflow: v, mediumFlowCapacity: capacityFromFlow(medium, v) })}
+            onCommit={(v) => patch(withVolumetricFlow(d, v))}
           />
           <NumRow
             label="Medium ṁ·cp"
@@ -309,9 +287,7 @@ function CondenserEditor({ d, patch }: { d: CondenserData; patch: Patch }) {
             step={50}
             min={1}
             title={fanDriven ? 'Derived from the fan/pump flow above; editing decouples it' : undefined}
-            // A hand-entered capacity takes over: zero the fan knob so the two
-            // never silently disagree.
-            onCommit={(v) => patch({ mediumFlowCapacity: v, airflow: 0 })}
+            onCommit={(v) => patch(withManualCapacity(d, v))}
           />
           {fanDriven && (
             <p className="insp-note">

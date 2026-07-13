@@ -57,6 +57,24 @@ function gridDim(extent: number, dx: number): number {
   return Math.max(1, Math.ceil(ratio - Math.max(1e-9, 1e-6 * ratio)));
 }
 
+export interface VoxelGridEstimate {
+  nx: number;
+  ny: number;
+  nz: number;
+  total: number;
+}
+
+/** Exact grid shape used by voxelize, exposed so presentation never duplicates its epsilon rule. */
+export function voxelGridEstimate(
+  extents: readonly [number, number, number],
+  voxelSize: number,
+): VoxelGridEstimate {
+  const nx = gridDim(extents[0], voxelSize);
+  const ny = gridDim(extents[1], voxelSize);
+  const nz = gridDim(extents[2], voxelSize);
+  return { nx, ny, nz, total: nx * ny * nz };
+}
+
 /** Jitter multipliers (× dx) tried in order until the crossing parity is even. */
 const JITTERS = [0, 1e-7, -3e-7, 1e-5, -3e-5, 1e-3];
 /** Incommensurate y-jitter factor so diagonal edges are escaped too. */
@@ -77,10 +95,10 @@ export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome
     }
   }
   const dx = voxelSize;
-  const nx = gridDim(max[0] - min[0], dx);
-  const ny = gridDim(max[1] - min[1], dx);
-  const nz = gridDim(max[2] - min[2], dx);
-  const total = nx * ny * nz;
+  const { nx, ny, nz, total } = voxelGridEstimate(
+    [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
+    dx,
+  );
   if (total > MAX_TOTAL_CELLS) {
     const suggested = voxelSize * Math.cbrt(total / MAX_TOTAL_CELLS);
     warnings.push({

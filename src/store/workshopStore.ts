@@ -7,27 +7,27 @@
  * installs a `useAppStore.subscribe` on mount and calls `syncToGraph` so that
  * deleted parts/edges are pruned and new ones get deterministic defaults.
  * Persistence rides in the design file as `workshop: { transforms, routes }`
- * (design-file version 2, handled by appStore.serializeDesign/loadDesign).
+ * (introduced in v2; current v5 parsing/commit is owned by the pure design modules and
+ * app-store persistence slice).
  */
 import { create } from 'zustand';
 import type { PartEdge, PartNode } from './graphTypes';
-import { DEFAULT_GAUGE_ID, gaugeById } from '../ui/workshop/tubes/gauges';
+import { DEFAULT_GAUGE_ID } from '../domain/workshop/gauges';
+import type {
+  PartTransform,
+  PendingPort,
+  TubeRoute,
+  WorkshopSelection,
+} from './workshopState';
 
-export interface PartTransform {
-  /** Bench-space position of the part origin, m. */
-  position: [number, number, number];
-  /** Rotation about the vertical (Y) axis, rad. */
-  rotationY: number;
-}
-
-export interface TubeRoute {
-  /** INTERIOR waypoints, m; endpoints always derive from the port poses. */
-  waypoints: [number, number, number][];
-  /** Tube gauge id — must be a known id from src/ui/workshop/tubes/gauges.ts. */
-  gaugeId: string;
-  /** True while the route is auto-generated (regenerated on part move). */
-  autoRouted: boolean;
-}
+export type {
+  PartTransform,
+  PendingPort,
+  TubeRoute,
+  WorkshopFileSection,
+  WorkshopSelection,
+} from './workshopState';
+export { sanitizeWorkshop } from './workshopState';
 
 /**
  * One detected tube collision (v2.1 — tubes/collision.ts). `kind: 'part'` ⇒
@@ -44,12 +44,15 @@ export interface TubeCollision {
 export interface WorkshopStore {
   transforms: Record<string, PartTransform>;
   routes: Record<string, TubeRoute>;
-  selected: { kind: 'part' | 'tube' | 'waypoint'; id: string; waypointIndex?: number } | null;
+  selected: WorkshopSelection | null;
+  /** Transient output-first port connection latch. */
+  pendingPort: PendingPort | null;
   /** Current tube collisions (recomputed by routeSync after every re-route pass). */
   collisions: TubeCollision[];
   setTransform(nodeId: string, t: PartTransform): void;
   setRoute(edgeId: string, r: TubeRoute): void;
   select(sel: WorkshopStore['selected']): void;
+  setPendingPort(pending: PendingPort | null): void;
   /** Replace the collision list; no-ops (no store churn) when structurally unchanged. */
   setCollisions(next: TubeCollision[]): void;
   /** Seed defaults for new node/edge ids (bench-grid auto-placement), prune orphans. */
@@ -110,11 +113,13 @@ export const useWorkshopStore = create<WorkshopStore>((set, get) => ({
   transforms: {},
   routes: {},
   selected: null,
+  pendingPort: null,
   collisions: [],
 
   setTransform: (nodeId, t) => set({ transforms: { ...get().transforms, [nodeId]: t } }),
   setRoute: (edgeId, r) => set({ routes: { ...get().routes, [edgeId]: r } }),
   select: (sel) => set({ selected: sel }),
+  setPendingPort: (pendingPort) => set({ pendingPort }),
   // Structural no-op guard: routeSync calls this after every pass; an
   // unchanged list must not create new state (it would re-trigger effects
   // that depend on the store and loop).
@@ -167,75 +172,14 @@ export const useWorkshopStore = create<WorkshopStore>((set, get) => ({
       }
     }
 
-    if (changed) set({ transforms, routes, selected });
+    // A pending port belongs to one exact graph identity. Cancel it on every graph sync so a
+    // design replacement (including one that reuses node ids) can never complete a stale latch.
+    let pendingPort = s.pendingPort;
+    if (pendingPort !== null) {
+      pendingPort = null;
+      changed = true;
+    }
+
+    if (changed) set({ transforms, routes, selected, pendingPort });
   },
 }));
-
-// ---------------------------------------------------------------------------
-// Design-file (de)serialization helpers — used by appStore (contract)
-// ---------------------------------------------------------------------------
-
-/** Shape of the `workshop` section of a version-2 design file. */
-export interface WorkshopFileSection {
-  transforms: Record<string, PartTransform>;
-  routes: Record<string, TubeRoute>;
-}
-
-function isVec3(v: unknown): v is [number, number, number] {
-  return (
-    Array.isArray(v) &&
-    v.length === 3 &&
-    v.every((c) => typeof c === 'number' && Number.isFinite(c))
-  );
-}
-
-/**
- * Validate + normalize the `workshop` section of a design file. Anything
- * malformed is dropped (it regenerates through syncToGraph): non-finite
- * vectors, unknown gauge ids, transforms for missing nodes, orphan routes.
- * v1 files (no workshop section) yield the empty section.
- */
-export function sanitizeWorkshop(
-  raw: unknown,
-  nodeIds: ReadonlySet<string>,
-  edgeIds: ReadonlySet<string>,
-): WorkshopFileSection {
-  const out: WorkshopFileSection = { transforms: {}, routes: {} };
-  if (typeof raw !== 'object' || raw === null) return out;
-  const w = raw as { transforms?: unknown; routes?: unknown };
-
-  if (typeof w.transforms === 'object' && w.transforms !== null) {
-    for (const [id, rawT] of Object.entries(w.transforms as Record<string, unknown>)) {
-      if (!nodeIds.has(id)) continue; // orphan transform
-      const t = rawT as { position?: unknown; rotationY?: unknown } | null;
-      if (typeof t !== 'object' || t === null) continue;
-      if (!isVec3(t.position)) continue;
-      if (typeof t.rotationY !== 'number' || !Number.isFinite(t.rotationY)) continue;
-      out.transforms[id] = {
-        position: [t.position[0], t.position[1], t.position[2]],
-        rotationY: t.rotationY,
-      };
-    }
-  }
-
-  if (typeof w.routes === 'object' && w.routes !== null) {
-    for (const [id, rawR] of Object.entries(w.routes as Record<string, unknown>)) {
-      if (!edgeIds.has(id)) continue; // orphan route
-      const r = rawR as { waypoints?: unknown; gaugeId?: unknown; autoRouted?: unknown } | null;
-      if (typeof r !== 'object' || r === null) continue;
-      if (typeof r.gaugeId !== 'string' || gaugeById(r.gaugeId) === undefined) continue;
-      if (!Array.isArray(r.waypoints) || !r.waypoints.every(isVec3)) continue;
-      const waypoints = (r.waypoints as [number, number, number][]).map(
-        (p): [number, number, number] => [p[0], p[1], p[2]],
-      );
-      out.routes[id] = {
-        waypoints,
-        gaugeId: r.gaugeId,
-        // missing/invalid flag: treat hand-authored waypoints as manual routes
-        autoRouted: typeof r.autoRouted === 'boolean' ? r.autoRouted : waypoints.length === 0,
-      };
-    }
-  }
-
-  return out;
-}

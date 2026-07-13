@@ -42,8 +42,8 @@ import type { RouteGeometry } from './routeMath';
 import { cssColor } from '../parts/procedural/materials';
 import {
   makeFlowPaint,
+  makeTubeAlertMaterials,
   makeTubeMaterial,
-  makeViolationMaterial,
   type FlowPaint,
 } from '../materials';
 import type { LoopTempRange, SegmentLive } from '../bindings/liveValues';
@@ -51,6 +51,7 @@ import {
   disposeGeometryWithTree,
   installAcceleratedRaycast,
   refreshBoundsTree,
+  replaceGeometryWithTree,
 } from '../picking/bvh';
 
 /** Radial segments around the tube cross-section (§3.2). */
@@ -172,15 +173,18 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
   const baseGeomRef = useRef<TubeGeometry | null>(null);
   const violGeomRef = useRef<TubeGeometry | null>(null);
 
-  // Materials are stable across rebuilds; only their emissive tracks selection.
-  // Both come from the material factory (materials/index.ts — the TSL/WebGPU
-  // seam), never `new`'d here: the copper base is a plain tube surface, the red
-  // overlay is the shared min-bend-violation material (§3.4).
+  // Materials are stable across rebuilds and all come from the material factory
+  // (materials/index.ts — the TSL/WebGPU seam), never `new`'d here. Collision
+  // paint and the min-bend overlay are deliberately distinct instances: only
+  // the whole-tube role participates in active-material selection policy.
   const baseMat = useMemo(
     () => makeTubeMaterial({ color: cssColor('--accent-2', '#b08d57'), metalness: 0.7, roughness: 0.3 }),
     [],
   );
-  const violationMat = useMemo(() => makeViolationMaterial(), []);
+  const { collision: collisionMat, violationOverlay: violationMat } = useMemo(
+    () => makeTubeAlertMaterials(),
+    [],
+  );
 
   // Live temperature/flow paint (PLAN-v2 §2.6) — a FlowPaint owns a gradient
   // texture scrolled per frame (below) and re-pointed when live values change.
@@ -230,28 +234,30 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
     if (step > 0) flow.advance(step);
   });
 
-  // The material actually shown: collision danger paint trumps everything
-  // (per-instance violation material, so the emissive tweak below stays
-  // local), else flow paint when live, else copper base. Derived in render so
+  // The material actually shown: collision danger paint trumps everything,
+  // else flow paint when live, else copper base. Derived in render so
   // R3F's per-render `material=` reconciliation stays consistent.
   const activeMat = collided
-    ? violationMat
+    ? collisionMat
     : live && flowRef.current
       ? flowRef.current.material
       : baseMat;
-  // Keep the ACTIVE material's emissive in sync with selection each render.
-  activeMat.emissive = selected ? cssColor('--accent', '#53d7f0') : cssColor('--bg', '#000000');
-  activeMat.emissiveIntensity = selected ? SELECTED_EMISSIVE_INTENSITY : 0;
+  // Collision paint retains the factory's authored danger emissive. For the
+  // ordinary base/flow roles, selection owns emissive exactly as before.
+  if (!collided) {
+    activeMat.emissive = selected ? cssColor('--accent', '#53d7f0') : cssColor('--bg', '#000000');
+    activeMat.emissiveIntensity = selected ? SELECTED_EMISSIVE_INTENSITY : 0;
+  }
 
   // Wall-clock time (ms) of the last boundsTree recompute, so drag-frame
   // rebuilds can throttle it (see file header). `null` forces the next call to
   // recompute unconditionally (first mount / any non-drag rebuild resets it).
   const lastBvhAt = useRef<number | null>(null);
 
-  // Imperative sweep swap: dispose the old geometry (buffers, and the tree if
-  // recomputed this call), build the new one. Used both by prop-driven effects
-  // and by the parent's per-frame drag rebuild. Held in a ref whose closure is
-  // kept fresh (so `od` stays current) without changing the imperative handle.
+  // Imperative sweep swap: build the new geometry, then dispose the old
+  // geometry and any tree it already owns. Used both by prop-driven effects and
+  // by the parent's per-frame drag rebuild. Held in a ref whose closure is kept
+  // fresh (so `od` stays current) without changing the imperative handle.
   //
   // The visible sweep always swaps every call — smooth drag feedback never
   // regresses. Only the boundsTree recompute (expensive; picking-only) is
@@ -272,16 +278,10 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
     if (dueForBvh) {
       refreshBoundsTree(next);
       lastBvhAt.current = now;
-    } else if (!throttling) {
-      lastBvhAt.current = now;
     }
-    const prev = baseGeomRef.current;
-    mesh.geometry = next;
-    baseGeomRef.current = next;
-    if (prev && prev !== next) {
-      if (dueForBvh) disposeGeometryWithTree(prev);
-      else prev.dispose(); // BVH recompute skipped this frame: no tree to dispose on `next` or `prev`.
-    }
+    // `dueForBvh` describes only the new geometry. The previous geometry may
+    // own a tree from an earlier due frame, so replacement is always tree-aware.
+    replaceGeometryWithTree(mesh, baseGeomRef, next);
 
     const vMesh = violationMeshRef.current;
     if (vMesh) {
@@ -314,6 +314,7 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
   // so the cleanup is stable.
   useEffect(() => {
     const base = baseMat;
+    const collision = collisionMat;
     const viol = violationMat;
     const baseGeom = baseGeomRef;
     const violGeom = violGeomRef;
@@ -322,13 +323,14 @@ export const TubeMesh = forwardRef<TubeMeshHandle, TubeMeshProps>(function TubeM
       disposeGeometryWithTree(baseGeom.current);
       if (violGeom.current) violGeom.current.dispose();
       base.dispose();
+      collision.dispose();
       viol.dispose();
       if (flow.current) {
         flow.current.dispose();
         flow.current = null;
       }
     };
-  }, [baseMat, violationMat]);
+  }, [baseMat, collisionMat, violationMat]);
 
   return (
     <group>

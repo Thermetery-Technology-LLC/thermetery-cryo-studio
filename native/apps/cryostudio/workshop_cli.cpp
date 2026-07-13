@@ -217,10 +217,9 @@ bool writeBinaryFile(const std::string& path, const std::string& bytes) {
   return static_cast<bool>(out);
 }
 
-// 24-bit uncompressed BMP (BGR, bottom-up, 4-byte row padding) — local twin of main.cpp's
-// writeBmp (that one is a TU-local static; duplicated rather than exported to keep main.cpp
-// untouched while lane U1b owns it — the format is 20 lines and pinned by the double-run
-// byte-compare, so drift is self-detecting).
+// 24-bit uncompressed BMP (BGR, bottom-up, 4-byte row padding). This GPU artifact writer stays
+// local because its metadata intentionally differs from legacy_plate_cli's CPU artifact writer;
+// the double-run byte compare pins this format against accidental drift.
 bool writeBmpLocal(const std::string& path, int w, int h,
                    const std::vector<std::array<uint8_t, 4>>& rgba) {
   if (w <= 0 || h <= 0 ||

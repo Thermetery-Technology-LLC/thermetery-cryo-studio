@@ -2,77 +2,55 @@
  * Top-down 2D load-map editor (SVG, mm coordinates). Heat-source rects are
  * draggable (0.5 mm snap) and resizable via a corner grip; a side list edits
  * label + power. Presets from the plate engine are centered onto the plate
- * footprint. Every change is pushed to the store AND, when a coldplate node is
- * linked to the plate lab, mirrored into that node's Q so the load drives the cycle.
+ * footprint. Interaction and edit policy live in loadMapModel; this component
+ * only binds SVG/DOM events, renders, and dispatches committed source arrays.
  */
-import { useRef, useState } from 'react';
+import { useRef, useState, type PointerEvent } from 'react';
 import type { HeatSourceRect } from '../../engine/types';
 import { loadPresets } from '../../engine/plate';
 import { useAppStore } from '../../store/appStore';
-import { fmt, fmtMm, fmtQ, fromMm, toMm } from '../units';
+import { fmt, fmtMm, fmtQ, toMm } from '../units';
+import { fluxWcm2, totalPower } from './geometry';
 import {
-  centerPresetSources,
-  clamp,
-  fluxWcm2,
-  groupMoveDelta,
-  marqueeHits,
-  SNAP_M,
-  snapM,
-  totalPower,
-} from './geometry';
+  applyLoadPreset,
+  beginDrag,
+  beginMarquee,
+  dragSources,
+  endDrag,
+  endMarquee,
+  initialLoadMapUiState,
+  marqueeBand,
+  moveMarquee,
+  plateFootprint,
+  reindexAfterRemove,
+  selectSource,
+  sourceSvgRect,
+  withAddedSource,
+  withDuplicatedSource,
+  withoutSource,
+  withPatchedSource,
+  withTypedGeom,
+  type LoadMapDragMode,
+  type LoadMapUiState,
+} from './loadMapModel';
 import NumberField from './NumberField';
-
-/** Movement threshold (svg mm) below which a pointer gesture counts as a click. */
-const CLICK_EPS_MM = 0.5;
-
-interface DragMember {
-  idx: number;
-  orig: HeatSourceRect;
-}
-
-interface DragState {
-  idx: number; // grabbed rect (resize target / move anchor)
-  mode: 'move' | 'resize';
-  startX: number; // svg mm
-  startY: number; // svg mm
-  orig: HeatSourceRect; // grabbed rect's original geometry (resize uses this)
-  members: DragMember[]; // rects translated by a move (single or whole selection)
-  moved: boolean; // exceeded CLICK_EPS_MM at least once
-  collapseTo: number | null; // on a no-move click of a group member, single-select this
-}
-
-interface MarqueeState {
-  x0: number; // svg mm
-  y0: number;
-  x1: number;
-  y1: number;
-}
-
-interface MarqueeDrag {
-  startX: number; // svg mm
-  startY: number;
-  additive: boolean; // ctrl/meta held at start → union with existing selection
-  moved: boolean;
-}
 
 export default function LoadMapEditor() {
   const plate = useAppStore((s) => s.plate);
   const nodes = useAppStore((s) => s.nodes);
-  const setPlate = useAppStore((s) => s.setPlate);
-  const updateNodeData = useAppStore((s) => s.updateNodeData);
+  const applySources = useAppStore((s) => s.applyLoadSources);
 
   const svgRef = useRef<SVGSVGElement>(null);
-  const dragRef = useRef<DragState | null>(null);
-  const marqueeRef = useRef<MarqueeDrag | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(() => new Set());
-  const [marquee, setMarquee] = useState<MarqueeState | null>(null);
-  const [presetId, setPresetId] = useState<string>('');
-  const [presetPower, setPresetPower] = useState(400);
-  const [presetWarn, setPresetWarn] = useState<string | null>(null);
+  const [ui, setUi] = useState(initialLoadMapUiState);
+  const uiRef = useRef<LoadMapUiState>(ui);
+
+  const commitUi = (next: LoadMapUiState) => {
+    uiRef.current = next;
+    setUi(next);
+  };
 
   const bounds = plate.meshBounds;
-  const plateW = bounds ? bounds[1][0] - bounds[0][0] : 0.06;
-  const plateD = bounds ? bounds[1][1] - bounds[0][1] : 0.06;
+  const { W: plateW, D: plateD } = plateFootprint(bounds);
   const Wmm = toMm(plateW);
   const Dmm = toMm(plateD);
 
@@ -83,11 +61,6 @@ export default function LoadMapEditor() {
     (n) => n.data.kind === 'coldplate' && n.data.linkedToPlateLab === true,
   );
 
-  const applySources = (next: HeatSourceRect[]) => {
-    setPlate({ load: { sources: next } });
-    if (linkedNode) updateNodeData(linkedNode.id, { Q: totalPower(next) });
-  };
-
   // --- svg pointer plumbing ---------------------------------------------------
   const svgPoint = (clientX: number, clientY: number): { x: number; y: number } => {
     const svg = svgRef.current;
@@ -97,247 +70,83 @@ export default function LoadMapEditor() {
     return { x: p.x, y: p.y };
   };
 
-  const toggleSelected = (idx: number) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(idx)) next.delete(idx);
-      else next.add(idx);
-      return next;
-    });
-  };
-
   const startDrag = (
-    e: React.PointerEvent<SVGGraphicsElement>,
+    e: PointerEvent<SVGGraphicsElement>,
     idx: number,
-    mode: 'move' | 'resize',
+    mode: LoadMapDragMode,
   ) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const p = svgPoint(e.clientX, e.clientY);
-
-    // Resize grips affect only their own rect and never touch the selection.
-    if (mode === 'resize') {
-      dragRef.current = {
-        idx,
-        mode,
-        startX: p.x,
-        startY: p.y,
-        orig: { ...sources[idx] },
-        members: [{ idx, orig: { ...sources[idx] } }],
-        moved: false,
-        collapseTo: null,
-      };
-      return;
-    }
-
-    // Ctrl/meta-click toggles membership; it is a selection edit, not a drag.
-    if (e.ctrlKey || e.metaKey) {
-      toggleSelected(idx);
-      return;
-    }
-
-    const inGroup = selected.has(idx) && selected.size > 1;
-    if (inGroup) {
-      // Group move: translate every selected rect. A no-move click collapses to
-      // single-select (today's plain-click behavior on a group member).
-      const members: DragMember[] = [...selected]
-        .filter((i) => i < sources.length)
-        .map((i) => ({ idx: i, orig: { ...sources[i] } }));
-      dragRef.current = {
-        idx,
-        mode,
-        startX: p.x,
-        startY: p.y,
-        orig: { ...sources[idx] },
-        members,
-        moved: false,
-        collapseTo: idx,
-      };
-    } else {
-      // Plain click / single move: select just this rect and move it alone.
-      setSelected(new Set([idx]));
-      dragRef.current = {
-        idx,
-        mode,
-        startX: p.x,
-        startY: p.y,
-        orig: { ...sources[idx] },
-        members: [{ idx, orig: { ...sources[idx] } }],
-        moved: false,
-        collapseTo: null,
-      };
-    }
+    commitUi(
+      beginDrag(uiRef.current, sources, idx, mode, e.ctrlKey || e.metaKey, p.x, p.y),
+    );
   };
 
-  const moveDrag = (e: React.PointerEvent<SVGGraphicsElement>) => {
-    const d = dragRef.current;
-    if (!d || d.idx >= sources.length) return;
+  const moveDrag = (e: PointerEvent<SVGGraphicsElement>) => {
     const p = svgPoint(e.clientX, e.clientY);
-    const dxMm = p.x - d.startX;
-    const dyMm = p.y - d.startY;
-    if (!d.moved && Math.hypot(dxMm, dyMm) >= CLICK_EPS_MM) d.moved = true;
-    const dxM = fromMm(dxMm);
-    const dyM = -fromMm(dyMm); // svg y is down, plate y is up
-    const next = sources.slice();
-    if (d.mode === 'resize') {
-      const o = d.orig;
-      next[d.idx] = {
-        ...o,
-        w: clamp(snapM(o.w + dxM), SNAP_M, Math.max(SNAP_M, plateW - o.x)),
-        d: clamp(snapM(o.d + dyM), SNAP_M, Math.max(SNAP_M, plateD - o.y)),
-      };
-    } else {
-      // Rigid group translation: snap anchored to the grabbed rect (its landing
-      // position matches the single-rect path exactly), clamped to the group.
-      const { dx, dy } = groupMoveDelta(
-        d.orig,
-        d.members.map((m) => m.orig),
-        dxM,
-        dyM,
-        plateW,
-        plateD,
-      );
-      for (const m of d.members) {
-        if (m.idx >= next.length) continue;
-        next[m.idx] = { ...m.orig, x: m.orig.x + dx, y: m.orig.y + dy };
-      }
-    }
-    applySources(next);
+    const transition = dragSources(uiRef.current, sources, p.x, p.y, plateW, plateD);
+    commitUi(transition.state);
+    if (transition.sources) applySources(transition.sources);
   };
 
-  const endDrag = () => {
-    const d = dragRef.current;
-    dragRef.current = null;
-    if (d && d.mode === 'move' && !d.moved && d.collapseTo !== null) {
-      setSelected(new Set([d.collapseTo]));
-    }
+  const finishDrag = () => {
+    commitUi(endDrag(uiRef.current));
   };
 
   // --- svg background: marquee select / click-to-clear --------------------------
-  const startMarquee = (e: React.PointerEvent<SVGSVGElement>) => {
+  const startMarquee = (e: PointerEvent<SVGSVGElement>) => {
     const p = svgPoint(e.clientX, e.clientY);
     e.currentTarget.setPointerCapture(e.pointerId);
-    marqueeRef.current = {
-      startX: p.x,
-      startY: p.y,
-      additive: e.ctrlKey || e.metaKey,
-      moved: false,
-    };
-    setMarquee({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+    commitUi(beginMarquee(uiRef.current, e.ctrlKey || e.metaKey, p.x, p.y));
   };
 
-  const moveMarquee = (e: React.PointerEvent<SVGSVGElement>) => {
-    const m = marqueeRef.current;
-    if (!m) return;
+  const moveMarqueeEvent = (e: PointerEvent<SVGSVGElement>) => {
     const p = svgPoint(e.clientX, e.clientY);
-    if (!m.moved && Math.hypot(p.x - m.startX, p.y - m.startY) >= CLICK_EPS_MM) m.moved = true;
-    setMarquee({ x0: m.startX, y0: m.startY, x1: p.x, y1: p.y });
+    commitUi(moveMarquee(uiRef.current, p.x, p.y));
   };
 
-  const endMarquee = (e: React.PointerEvent<SVGSVGElement>) => {
-    const m = marqueeRef.current;
-    marqueeRef.current = null;
-    setMarquee(null);
-    if (!m) return;
-    if (!m.moved) {
-      // Bare background click clears the selection (today's behavior); a
-      // ctrl-held click preserves it.
-      if (!m.additive) setSelected(new Set());
-      return;
-    }
+  const finishMarquee = (e: PointerEvent<SVGSVGElement>) => {
     const p = svgPoint(e.clientX, e.clientY);
-    // Intersection runs in svg-mm space; the y-flip + min-visual-size AABB
-    // construction lives in the unit-tested marqueeHits helper.
-    const band = {
-      x: Math.min(m.startX, p.x),
-      y: Math.min(m.startY, p.y),
-      w: Math.abs(p.x - m.startX),
-      d: Math.abs(p.y - m.startY),
-    };
-    const hits = marqueeHits(band, sources, Dmm);
-    if (m.additive) setSelected((prev) => new Set([...prev, ...hits]));
-    else setSelected(hits);
+    commitUi(endMarquee(uiRef.current, sources, Dmm, p.x, p.y));
   };
 
   // --- list operations ----------------------------------------------------------
   const patchSource = (idx: number, patch: Partial<HeatSourceRect>) => {
-    applySources(sources.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+    const next = withPatchedSource(sources, idx, patch);
+    if (next) applySources(next);
   };
 
   const addSource = () => {
-    const w = Math.min(0.01, plateW);
-    const d = Math.min(0.01, plateD);
-    applySources([
-      ...sources,
-      {
-        x: Math.max(0, snapM((plateW - w) / 2)),
-        y: Math.max(0, snapM((plateD - d) / 2)),
-        w,
-        d,
-        power: 100,
-        label: `src ${sources.length + 1}`,
-      },
-    ]);
-    setSelected(new Set([sources.length]));
+    applySources(withAddedSource(sources, plateW, plateD));
+    commitUi({ ...uiRef.current, selected: new Set([sources.length]) });
   };
 
-  // Commit a typed geometry field, snapping + clamping exactly like the drag path.
-  const commitX = (idx: number, mm: number) => {
-    const s = sources[idx];
-    patchSource(idx, { x: clamp(snapM(fromMm(mm)), 0, Math.max(0, plateW - s.w)) });
-  };
-  const commitY = (idx: number, mm: number) => {
-    const s = sources[idx];
-    patchSource(idx, { y: clamp(snapM(fromMm(mm)), 0, Math.max(0, plateD - s.d)) });
-  };
-  const commitW = (idx: number, mm: number) => {
-    const s = sources[idx];
-    patchSource(idx, { w: clamp(snapM(fromMm(mm)), SNAP_M, Math.max(SNAP_M, plateW - s.x)) });
-  };
-  const commitD = (idx: number, mm: number) => {
-    const s = sources[idx];
-    patchSource(idx, { d: clamp(snapM(fromMm(mm)), SNAP_M, Math.max(SNAP_M, plateD - s.y)) });
+  const commitGeometry = (idx: number, field: 'x' | 'y' | 'w' | 'd', mm: number) => {
+    const next = withTypedGeom(sources, idx, field, mm, plateW, plateD);
+    if (next) applySources(next);
   };
 
   const duplicateSource = (idx: number) => {
-    const s = sources[idx];
-    const copy: HeatSourceRect = {
-      ...s,
-      x: clamp(snapM(s.x + 0.002), 0, Math.max(0, plateW - s.w)),
-      y: clamp(snapM(s.y + 0.002), 0, Math.max(0, plateD - s.d)),
-      label: s.label ? `${s.label} copy` : undefined,
-    };
-    applySources([...sources, copy]);
-    setSelected(new Set([sources.length]));
+    applySources(withDuplicatedSource(sources, idx, plateW, plateD));
+    commitUi({ ...uiRef.current, selected: new Set([sources.length]) });
   };
 
   const removeSource = (idx: number) => {
-    applySources(sources.filter((_, i) => i !== idx));
-    // Reindex the surviving selection past the removed row (keeps the rest of a
-    // multi-selection selected; no stale indices).
-    setSelected(
-      (prev) => new Set([...prev].filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i))),
-    );
+    applySources(withoutSource(sources, idx));
+    commitUi({ ...uiRef.current, selected: reindexAfterRemove(uiRef.current.selected, idx) });
   };
 
   const applyPreset = () => {
-    const preset = loadPresets.find((p) => p.id === presetId);
-    if (!preset) return;
-    const built = preset.build(presetPower);
-    const { sources: centered, fits } = centerPresetSources(
-      built,
-      preset.footprintW,
-      preset.footprintD,
+    const application = applyLoadPreset(
+      uiRef.current.presetId,
+      uiRef.current.presetPower,
       plateW,
       plateD,
     );
-    setPresetWarn(
-      fits
-        ? null
-        : `Preset footprint ${fmtMm(preset.footprintW, 0)} × ${fmtMm(preset.footprintD, 0)} exceeds the plate (${fmtMm(plateW, 0)} × ${fmtMm(plateD, 0)}) — sources overhang the base.`,
-    );
-    applySources(centered);
-    setSelected(new Set());
+    if (!application) return;
+    applySources(application.sources);
+    commitUi({ ...uiRef.current, selected: new Set(), presetWarn: application.warn });
   };
 
   return (
@@ -361,18 +170,15 @@ export default function LoadMapEditor() {
         viewBox={`${-3} ${-3} ${Wmm + 6} ${Dmm + 6}`}
         preserveAspectRatio="xMidYMid meet"
         onPointerDown={startMarquee}
-        onPointerMove={moveMarquee}
-        onPointerUp={endMarquee}
-        onPointerCancel={endMarquee}
+        onPointerMove={moveMarqueeEvent}
+        onPointerUp={finishMarquee}
+        onPointerCancel={finishMarquee}
       >
         {/* plate footprint, top-down; svg y runs opposite to plate y */}
         <rect className="lm-outline" x={0} y={0} width={Wmm} height={Dmm} rx={1} />
         {sources.map((s, i) => {
-          const sx = toMm(s.x);
-          const sy = Dmm - toMm(s.y + s.d);
-          const sw = Math.max(0.1, toMm(s.w));
-          const sd = Math.max(0.1, toMm(s.d));
-          const isSel = selected.has(i);
+          const { x: sx, y: sy, w: sw, d: sd } = sourceSvgRect(s, Dmm);
+          const isSel = ui.selected.has(i);
           return (
             <g key={i}>
               <rect
@@ -383,8 +189,8 @@ export default function LoadMapEditor() {
                 height={sd}
                 onPointerDown={(e) => startDrag(e, i, 'move')}
                 onPointerMove={moveDrag}
-                onPointerUp={endDrag}
-                onPointerCancel={endDrag}
+                onPointerUp={finishDrag}
+                onPointerCancel={finishDrag}
               />
               <text className="lm-label" x={sx + sw / 2} y={sy + sd / 2}>
                 {s.label ?? `src ${i + 1}`}
@@ -398,28 +204,33 @@ export default function LoadMapEditor() {
                 height={2}
                 onPointerDown={(e) => startDrag(e, i, 'resize')}
                 onPointerMove={moveDrag}
-                onPointerUp={endDrag}
-                onPointerCancel={endDrag}
+                onPointerUp={finishDrag}
+                onPointerCancel={finishDrag}
               />
             </g>
           );
         })}
-        {marquee ? (
-          <rect
-            className="lm-marquee"
-            x={Math.min(marquee.x0, marquee.x1)}
-            y={Math.min(marquee.y0, marquee.y1)}
-            width={Math.abs(marquee.x1 - marquee.x0)}
-            height={Math.abs(marquee.y1 - marquee.y0)}
-          />
-        ) : null}
+        {ui.marquee
+          ? (() => {
+              const band = marqueeBand(ui.marquee);
+              return (
+                <rect
+                  className="lm-marquee"
+                  x={band.x}
+                  y={band.y}
+                  width={band.w}
+                  height={band.d}
+                />
+              );
+            })()
+          : null}
       </svg>
 
       <div className="lm-preset-row">
         <select
-          value={presetId}
+          value={ui.presetId}
           aria-label="Load preset"
-          onChange={(e) => setPresetId(e.currentTarget.value)}
+          onChange={(e) => commitUi({ ...uiRef.current, presetId: e.currentTarget.value })}
         >
           <option value="">Preset…</option>
           {loadPresets.map((p) => (
@@ -429,32 +240,39 @@ export default function LoadMapEditor() {
           ))}
         </select>
         <NumberField
-          value={presetPower}
+          value={ui.presetPower}
           digits={0}
           min={1}
           max={100000}
           step={50}
           suffix="W"
           ariaLabel="Preset total power"
-          onCommit={setPresetPower}
+          onCommit={(presetPower) => commitUi({ ...uiRef.current, presetPower })}
         />
-        <button type="button" className="pl-btn" disabled={presetId === ''} onClick={applyPreset}>
+        <button
+          type="button"
+          className="pl-btn"
+          disabled={ui.presetId === ''}
+          onClick={applyPreset}
+        >
           Apply
         </button>
       </div>
       {loadPresets.length === 0 ? (
         <p className="hint">No presets available (plate engine not loaded).</p>
       ) : null}
-      {presetWarn ? <p className="warn-text">{presetWarn}</p> : null}
+      {ui.presetWarn ? <p className="warn-text">{ui.presetWarn}</p> : null}
 
       <div className="src-list">
         {sources.map((s, i) => (
           <div
             key={i}
-            className={`src-row${selected.has(i) ? ' selected' : ''}`}
+            className={`src-row${ui.selected.has(i) ? ' selected' : ''}`}
             onClick={(e) => {
-              if (e.ctrlKey || e.metaKey) toggleSelected(i);
-              else setSelected(new Set([i]));
+              commitUi({
+                ...uiRef.current,
+                selected: selectSource(uiRef.current.selected, i, e.ctrlKey || e.metaKey),
+              });
             }}
           >
             <input
@@ -512,7 +330,7 @@ export default function LoadMapEditor() {
                   step={0.5}
                   suffix="mm"
                   ariaLabel={`Source ${i + 1} x`}
-                  onCommit={(mm) => commitX(i, mm)}
+                  onCommit={(mm) => commitGeometry(i, 'x', mm)}
                 />
               </label>
               <label className="src-geom-cell">
@@ -524,7 +342,7 @@ export default function LoadMapEditor() {
                   step={0.5}
                   suffix="mm"
                   ariaLabel={`Source ${i + 1} y`}
-                  onCommit={(mm) => commitY(i, mm)}
+                  onCommit={(mm) => commitGeometry(i, 'y', mm)}
                 />
               </label>
               <label className="src-geom-cell">
@@ -536,7 +354,7 @@ export default function LoadMapEditor() {
                   step={0.5}
                   suffix="mm"
                   ariaLabel={`Source ${i + 1} width`}
-                  onCommit={(mm) => commitW(i, mm)}
+                  onCommit={(mm) => commitGeometry(i, 'w', mm)}
                 />
               </label>
               <label className="src-geom-cell">
@@ -548,7 +366,7 @@ export default function LoadMapEditor() {
                   step={0.5}
                   suffix="mm"
                   ariaLabel={`Source ${i + 1} depth`}
-                  onCommit={(mm) => commitD(i, mm)}
+                  onCommit={(mm) => commitGeometry(i, 'd', mm)}
                 />
               </label>
               {/* E5/α: R″ contact resistance in vendor-datasheet units. Display `?? 0`,

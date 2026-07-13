@@ -260,7 +260,7 @@ const FACE_ROTATIONS: Record<'-z' | '+z' | '-x' | '+x' | '-y' | '+y', { axis: Ro
  * outward normal to −z, i.e. moves that face onto the solver's base (the
  * solver's base = z-min contract itself is untouched; this only picks the
  * rotation that lands a given face there).
- * This face union intentionally mirrors `LoadFace` in appStore.ts, but is
+ * This face union intentionally mirrors `LoadFace` in store/plateMeshState.ts, but is
  * redeclared here — the engine layer must not import from the store.
  */
 export function loadFaceRotation(face: '-z' | '+z' | '-x' | '+x' | '-y' | '+y'): { axis: RotAxis; turns: number } {

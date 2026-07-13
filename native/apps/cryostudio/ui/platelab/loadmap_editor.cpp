@@ -14,10 +14,12 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -26,7 +28,7 @@
 #include "cryo/app/plate_geometry.hpp"  // plateFootprint, totalPower, fluxWcm2
 #include "cryo/app/units.hpp"           // toMm, fmt, fmtMm, fmtQ
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
-#include "plate_panels.hpp"             // plateNumberField
+#include "plate_panel_widgets.hpp"      // plateNumberField
 
 namespace cryostudio::ui {
 
@@ -71,11 +73,17 @@ void textColored(const ImVec4& col, const char* s) {
 }  // namespace
 
 void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
+  enum class StructuralActionKind : std::uint8_t { ApplyPreset, Duplicate, Remove, Add };
+  struct StructuralAction {
+    StructuralActionKind kind;
+    std::size_t index{0};
+  };
+
   ca::LoadMapUiState& lm = ui.loadmap;
   ImGuiIO& io = ImGui::GetIO();
   const bool ctrl = io.KeyCtrl || io.KeySuper;  // web: e.ctrlKey || e.metaKey
 
-  // Footprint (tsx:44-48) via the pure helper; Wmm/Dmm are the SVG viewBox extents.
+  // Footprint via the mirrored pure helper; Wmm/Dmm are the SVG viewBox extents.
   const bool hasMesh = st.plate.meshBounds.has_value();
   const ca::PlateFootprint fp = ca::plateFootprint(st.plate.meshBounds);
   const double plateW = fp.W;
@@ -85,8 +93,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
 
   std::vector<HeatSourceRect> sources = st.plate.load.sources;  // frame snapshot
   const double total = ca::totalPower(sources);
+  std::optional<StructuralAction> pendingStructuralAction;
 
-  // ---- panel head (tsx:171-179) ----
+  // ---- panel head (LoadMapEditor) ----
   textColored(kText, "Heat load map");
   if (firstLinkedColdplate(st) != nullptr) {
     const std::string chip = "→ drives Cold plate node (" + ca::fmtQ(total) + ")";
@@ -99,13 +108,13 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     ImGui::PopStyleColor(2);
   }
 
-  // ---- no-mesh hint (tsx:181-183) ----
+  // ---- no-mesh hint ----
   if (!hasMesh) {
     textColored(kMuted, "No mesh loaded — editing on a default 60 × 60 mm footprint.");
   }
 
   // ============================================================================
-  // SVG canvas (tsx:185-231). LoadMapLayout maps the mm viewBox into the card width;
+  // SVG canvas mirror. LoadMapLayout maps the mm viewBox into the card width;
   // height = width·(Dmm+6)/(Wmm+6) (the web intrinsic-aspect sizing).
   // ============================================================================
   const double vbW = Wmm + 6;
@@ -167,7 +176,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const bool gripActive = ImGui::IsItemActive();
     const bool gripDeact = ImGui::IsItemDeactivated();
 
-    // start drag on activation (tsx startDrag): beginDrag dispatches resize / ctrl-toggle /
+    // Start drag on activation: beginDrag dispatches resize / ctrl-toggle /
     // group-move / single-move and updates the selection; it never applies geometry (the N7
     // apply-on-activation-frame guard) — a ctrl-toggle even starts no drag at all.
     if (rectAct || gripAct) {
@@ -202,7 +211,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     ImGui::PopID();
   }
 
-  // Marquee lifecycle on the background (tsx startMarquee/moveMarquee/endMarquee). A no-move
+  // Marquee lifecycle on the background (mirrors loadMapModel transitions). A no-move
   // endMarquee clears the selection (bare) or preserves it (ctrl-additive); a moved band
   // replaces / unions via marqueeHits.
   if (bgAct && !itemActivated) {
@@ -247,7 +256,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     dl->AddRectFilled(a, b, sel ? kRectFillSel : kRectFill);
     dl->AddRect(a, b, kHot, 0.0f, 0, (sel ? 2.0f : 1.0f) * uiScale());  // .selected -> heavier accent stroke
 
-    // centered label (tsx:213-215) — s.label ?? `src {i+1}`: NULLISH coalescing, so an
+    // Centered label — s.label ?? `src {i+1}`: NULLISH coalescing, so an
     // empty-string label renders BLANK (web behavior; the truthy test is only for
     // duplicate/junction). N7 review MINOR fix.
     const std::string label =
@@ -261,7 +270,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const ImVec2 g1 = toScreen(sx + sw + 1.0, sy + 1.0);
     dl->AddRectFilled(g0, g1, kAccent32);
   }
-  // marquee band (tsx:407-415), painted last like the web svg child: derived from start..cur.
+  // Marquee band, painted last like the web svg child: derived from start..cur.
   if (lm.marquee.has_value()) {
     const ca::LoadMapMarquee& mq = *lm.marquee;
     const ImVec2 a = toScreen(std::min(mq.startX, mq.curX), std::min(mq.startY, mq.curY));
@@ -273,9 +282,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   ImGui::SetCursorScreenPos(ImVec2(canvasOrigin.x, canvasOrigin.y + availH + 8.0f * uiScale()));
 
   // ============================================================================
-  // Preset row (tsx:233-263)
+  // Preset row
   // ============================================================================
   const std::vector<cryo::plate::LoadPreset>& presets = cryo::plate::loadPresets();
+  beginPlateDraftDomain(ui, PlateDraftDomain::LoadMapPreset);
   {
     const char* preview = "Preset…";
     for (const cryo::plate::LoadPreset& p : presets) {
@@ -297,24 +307,18 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // Preset total power (NumberField.tsx: digits 0, min 1, max 100000, suffix "W"). Fixed
     // input width so Apply keeps fitting on the row (N7 gate fix — the fill-width default
     // pushed it past the column edge).
-    std::optional<double> committed = plateNumberField("##lm_preset_pw", lm.presetPower, 0, 1.0,
-                                                       100000.0, "W", false, 110.0f);
+    std::optional<double> committed = plateNumberField(
+        ui, "##lm_preset_pw", lm.presetPower, 0, 1.0, 100000.0, "W", false, 110.0f);
     if (committed.has_value()) lm.presetPower = *committed;
     ImGui::SameLine();
     const bool canApply = !lm.presetId.empty();
     ImGui::BeginDisabled(!canApply);
     if (ImGui::Button("Apply")) {
-      std::optional<ca::PresetApplication> res =
-          ca::applyPreset(lm.presetId, lm.presetPower, plateW, plateD);
-      if (res.has_value()) {
-        ca::applyLoadSources(st, res->sources);
-        lm.presetWarn = res->warn;  // clears (nullopt) when the preset fits — tsx:161-165
-        lm.selected.clear();        // preset apply CLEARS the selection (tsx:340)
-        sources = st.plate.load.sources;
-      }
+      pendingStructuralAction = StructuralAction{StructuralActionKind::ApplyPreset};
     }
     ImGui::EndDisabled();
   }
+  endPlateDraftDomain(ui, PlateDraftDomain::LoadMapPreset);
   if (presets.empty()) textColored(kMuted, "No presets available (plate engine not loaded).");
   if (lm.presetWarn.has_value()) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
@@ -323,15 +327,18 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   }
 
   // ============================================================================
-  // Source list (tsx:265-320)
+  // Source list
   // ============================================================================
+  beginPlateDraftDomain(ui, PlateDraftDomain::LoadMapSources);
+  ImGui::PushID("loadmap-source-generation");
+  ImGui::PushID(static_cast<int>(
+      plateDraftGeneration(ui, PlateDraftDomain::LoadMapSources)));
   for (std::size_t i = 0; i < sources.size(); ++i) {
-    const HeatSourceRect& s = sources[i];
     ImGui::PushID(static_cast<int>(i));
 
     // label input (controlled: value = s.label ?? '', placeholder `src {i+1}`).
     char buf[128];
-    const std::string cur = s.label.value_or("");
+    const std::string cur = sources[i].label.value_or("");
     std::snprintf(buf, sizeof(buf), "%s", cur.c_str());
     const std::string hint = "src " + std::to_string(i + 1);
     ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 210.0f * uiScale()));
@@ -341,7 +348,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ca::applyLoadSources(st, next);
       sources = st.plate.load.sources;
     }
-    // Row click (tsx row onClick): plain ⇒ single-select, ctrl ⇒ toggle. Bound to the label
+    // Row click: plain ⇒ single-select, ctrl ⇒ toggle. Bound to the label
     // field's activation (the row's primary affordance in the ImGui port).
     if (ImGui::IsItemActivated()) {
       if (ctrl)
@@ -353,8 +360,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // power NumberField (digits 1, min 0, max 100000, suffix "W"). Fixed input width so
     // dup/× keep fitting on the row (N7 gate fix).
     ImGui::SameLine();
-    std::optional<double> pw =
-        plateNumberField("##lm_power", s.power, 1, 0.0, 100000.0, "W", false, 108.0f);
+    std::optional<double> pw = plateNumberField(
+        ui, "##lm_power", sources[i].power, 1, 0.0, 100000.0, "W", false, 108.0f);
     if (pw.has_value()) {
       std::vector<HeatSourceRect> next = sources;
       next[i].power = *pw;
@@ -362,39 +369,31 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       sources = st.plate.load.sources;
     }
 
-    // dup / remove (tsx:289-312).
+    // duplicate / remove
     ImGui::SameLine();
     if (ImGui::SmallButton("dup")) {
-      const std::size_t newIdx = sources.size();  // duplicate appends -> select the new last
-      ca::applyLoadSources(st, ca::withDuplicatedSource(sources, static_cast<int>(i), plateW,
-                                                        plateD));
-      lm.selected = {static_cast<int>(newIdx)};
-      sources = st.plate.load.sources;
-      ImGui::PopID();
-      continue;  // indices shifted intent: reflect on next frame (matches web re-render)
+      pendingStructuralAction = StructuralAction{StructuralActionKind::Duplicate, i};
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("×")) {
-      std::vector<HeatSourceRect> next;
-      next.reserve(sources.size() - 1);
-      for (std::size_t j = 0; j < sources.size(); ++j)
-        if (j != i) next.push_back(sources[j]);
-      ca::applyLoadSources(st, next);
-      lm.selected = ca::reindexAfterRemove(lm.selected, static_cast<int>(i));  // no stale indices
-      sources = st.plate.load.sources;
-      ImGui::PopID();
-      continue;
+      pendingStructuralAction = StructuralAction{StructuralActionKind::Remove, i};
     }
 
+    // Label/power commits replace the local vector snapshot. Reacquire the row by value before
+    // using it below; never retain a vector element reference across applyLoadSources.
+    const HeatSourceRect rowSnapshot = sources[i];
+
     // meta line: "{w} × {d} @ ({x}, {y}) — {flux} W/cm²".
-    const std::string meta = ca::fmtMm(s.w, 1) + " × " + ca::fmtMm(s.d, 1) + " @ (" +
-                             ca::fmtMm(s.x, 1) + ", " + ca::fmtMm(s.y, 1) + ") — " +
-                             ca::fmt(ca::fluxWcm2(s), 1) + " W/cm²";
+    const std::string meta = ca::fmtMm(rowSnapshot.w, 1) + " × " +
+                             ca::fmtMm(rowSnapshot.d, 1) + " @ (" +
+                             ca::fmtMm(rowSnapshot.x, 1) + ", " +
+                             ca::fmtMm(rowSnapshot.y, 1) + ") — " +
+                             ca::fmt(ca::fluxWcm2(rowSnapshot), 1) + " W/cm²";
     textColored(kMuted, meta.c_str());
 
-    // typed x/y/w/d quartet (tsx .src-geom): NumberField digits 1, min 0, suffix "mm", fixed
+    // Typed x/y/w/d quartet: NumberField digits 1, min 0, suffix "mm", fixed
     // input width — commits snap+clamp through withTypedGeom exactly like the drag path.
-    const HeatSourceRect gs = sources[i];  // snapshot the mm values before any cell commits
+    const HeatSourceRect gs = rowSnapshot;  // snapshot the mm values before any cell commits
     const struct {
       const char* lbl;
       ca::GeomField field;
@@ -410,8 +409,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       ImGui::PushID(c);
       textColored(kMuted, cells[c].lbl);
       ImGui::SameLine();
-      std::optional<double> v = plateNumberField("##lm_geom", cells[c].mm, 1, 0.0, std::nullopt,
-                                                 "mm", false, 64.0f);
+      std::optional<double> v = plateNumberField(
+          ui, "##lm_geom", cells[c].mm, 1, 0.0, std::nullopt, "mm", false, 64.0f);
       ImGui::PopID();
       if (v.has_value()) {
         std::optional<std::vector<HeatSourceRect>> nr =
@@ -423,7 +422,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       }
     }
 
-    // E5/α R″ contact cell (tsx .src-geom 5th cell): display `contactResistance ?? 0`,
+    // E5/α R″ contact cell (web .src-geom 5th cell): display `contactResistance ?? 0`,
     // commit >0 else clear — the refrigerantCharge canonical-absent pattern (0 = direct
     // contact ⇒ absent key ⇒ pre-E5-identical results). Units K·mm²/W (vendor datasheet).
     ImGui::SameLine();
@@ -431,8 +430,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = direct contact (no IHS/TIM stack)");
     ImGui::SameLine();
     std::optional<double> rv = plateNumberField(
-        "##lm_rcontact", sources[i].contactResistance.value_or(0.0), 1, 0.0, std::nullopt,
-        "K·mm²/W", false, 64.0f);
+        ui, "##lm_rcontact", sources[i].contactResistance.value_or(0.0), 1, 0.0,
+        std::nullopt, "K·mm²/W", false, 64.0f);
     if (rv.has_value()) {
       std::vector<HeatSourceRect> next = sources;
       next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
@@ -441,20 +440,67 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     }
     ImGui::PopID();
   }
+  ImGui::PopID();
+  ImGui::PopID();
+  endPlateDraftDomain(ui, PlateDraftDomain::LoadMapSources);
   if (sources.empty()) textColored(kMuted, "No heat sources — add one below.");
 
   // ============================================================================
-  // Footer (tsx:322-327)
+  // Footer
   // ============================================================================
   if (ImGui::Button("+ Add source")) {
-    const std::size_t newIdx = sources.size();  // append -> select the new last index
-    ca::applyLoadSources(st, ca::withAddedSource(sources, plateW, plateD));
-    lm.selected = {static_cast<int>(newIdx)};
-    sources = st.plate.load.sources;
+    pendingStructuralAction = StructuralAction{StructuralActionKind::Add};
   }
   ImGui::SameLine();
   const std::string totalStr = "Total: " + ca::fmtQ(ca::totalPower(sources));
   textColored(kText, totalStr.c_str());
+
+  // DOM order is blur/commit, then click. All old rows have now been submitted, so structural
+  // operations consume the latest committed sources and win last. A new generation prevents
+  // ImGui's positional row ids (including its internal InputText state) from rebinding to a
+  // different source on the next frame.
+  bool structureChanged = false;
+  std::optional<LoadMapStructuralIntent> structuralIntent;
+  if (pendingStructuralAction.has_value()) {
+    switch (pendingStructuralAction->kind) {
+      case StructuralActionKind::ApplyPreset: {
+        std::optional<ca::PresetApplication> res =
+            ca::applyPreset(lm.presetId, lm.presetPower, plateW, plateD);
+        if (res.has_value()) {
+          lm.presetWarn = res->warn;
+          structuralIntent = LoadMapStructuralIntent{
+              LoadMapStructuralKind::Replace, 0, std::move(res->sources)};
+        }
+        break;
+      }
+      case StructuralActionKind::Duplicate: {
+        structuralIntent = LoadMapStructuralIntent{
+            LoadMapStructuralKind::Duplicate, pendingStructuralAction->index, {}};
+        break;
+      }
+      case StructuralActionKind::Remove: {
+        structuralIntent = LoadMapStructuralIntent{
+            LoadMapStructuralKind::Remove, pendingStructuralAction->index, {}};
+        break;
+      }
+      case StructuralActionKind::Add: {
+        structuralIntent =
+            LoadMapStructuralIntent{LoadMapStructuralKind::Add, 0, {}};
+        break;
+      }
+    }
+  }
+  if (structuralIntent.has_value()) {
+    LoadMapStructuralResult transition = applyLoadMapStructuralIntent(
+        sources, lm.selected, *structuralIntent, plateW, plateD);
+    if (transition.applied) {
+      ca::applyLoadSources(st, transition.sources);
+      lm.selected = std::move(transition.selected);
+      structureChanged = true;
+    }
+  }
+  if (structureChanged)
+    invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapSources);
 }
 
 }  // namespace cryostudio::ui

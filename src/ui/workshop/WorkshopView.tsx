@@ -81,6 +81,7 @@ export default function WorkshopView() {
       // pure timer hygiene — flush already drained the queue.
       writeback.flush();
       writeback.dispose();
+      useWorkshopStore.getState().setPendingPort(null);
     };
   }, [writeback]);
 
@@ -118,7 +119,9 @@ export default function WorkshopView() {
       if (isEditingTarget(e.target)) return;
       if (e.key === 'Escape') {
         useAppStore.getState().setSelectedNode(null);
-        useWorkshopStore.getState().select(null);
+        const workshop = useWorkshopStore.getState();
+        workshop.select(null);
+        workshop.setPendingPort(null);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         const id = useAppStore.getState().selectedNodeId;
         if (id !== null) {

@@ -1,0 +1,107 @@
+// ============================================================================================
+// Pure, display-ready Plate Results presentation. Renderers own layout only; this model owns
+// formatting, thresholds, solve-time provenance, and the one expensive junction-grid scan.
+// Mirrors src/ui/platelab/resultsPanelModel.ts.
+// ============================================================================================
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "cryo/app/app_state.hpp"
+
+namespace cryostudio::ui {
+
+enum class PlateResultTone { Default, Hot, Ok, Warning, Critical };
+
+struct PlateResultRow {
+  std::string label;
+  std::string value;
+  PlateResultTone tone{PlateResultTone::Default};
+  std::optional<std::string> tooltip;
+  bool chip{false};
+  bool tooltipOnValue{false};
+};
+
+struct PlateChannelTableRow {
+  std::string id;
+  std::string mdotGs;
+  std::string deltaPKpa;
+  std::string exit;
+  std::string dryout;
+  PlateResultTone dryoutTone{PlateResultTone::Default};
+  std::string dryoutTooltip;
+  bool dryoutChip{false};
+  std::string hMean;
+  std::string chargeG;
+};
+
+struct PlateResultHint {
+  std::string text;
+  std::optional<std::string> tooltip;
+  bool chip{false};
+};
+
+struct PlateChannelsView {
+  std::vector<PlateResultRow> rows;
+  std::optional<PlateResultHint> txvLine;
+  std::vector<PlateChannelTableRow> table;
+  PlateResultHint accuracy;
+};
+
+struct PlateFloodedView {
+  std::vector<PlateResultRow> rows;
+  std::optional<std::string> hint;
+};
+
+struct PlateResultsEmptyView {
+  std::string message;
+};
+
+struct PlateResultsFailedView {
+  std::string error;
+  std::vector<cryo::SimWarning> warnings;
+};
+
+struct PlateResultsReadyView {
+  std::vector<PlateResultRow> main;
+  std::vector<PlateResultRow> junctions;
+  /// nullopt means the optional engine result field was absent; an empty vector preserves a
+  /// present-but-empty field, matching JavaScript array truthiness in ResultsPanel.tsx.
+  std::optional<std::vector<PlateResultRow>> contacts;
+  std::optional<PlateChannelsView> channels;
+  std::optional<PlateFloodedView> flooded;
+  std::vector<cryo::SimWarning> warnings;
+};
+
+using PlateResultsView =
+    std::variant<PlateResultsEmptyView, PlateResultsFailedView, PlateResultsReadyView>;
+
+PlateResultsView presentPlateResults(
+    const cryo::PlateSimResult* result, bool running,
+    const cryo::app::PlateResultPresentationProvenance* provenance);
+
+struct PlateApplyStatusPresentation {
+  std::string text;
+  PlateResultTone tone{PlateResultTone::Default};
+};
+
+std::optional<PlateApplyStatusPresentation> presentPlateApplyStatus(
+    const std::optional<cryo::app::AppState::ApplyResult>& status);
+
+/// Small-view cache keyed by shared ownership identity. The weak key deliberately cannot retain
+/// a result's voxel arrays after AppState releases them.
+struct PlateResultsPresentationCache {
+  std::weak_ptr<const cryo::PlateSimResult> owner;
+  std::optional<PlateResultsView> view;
+};
+
+const PlateResultsView& presentPlateResultsCached(
+    PlateResultsPresentationCache& cache,
+    const std::shared_ptr<const cryo::PlateSimResult>& result, bool running,
+    const cryo::app::PlateResultPresentationProvenance* provenance);
+
+}  // namespace cryostudio::ui

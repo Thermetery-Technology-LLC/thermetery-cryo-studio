@@ -19,18 +19,6 @@
 
 namespace cryo::app::workshop {
 
-// hudFormat.ts:10-13 — same convention as ResultsView.stageLabels: cascade loops get named
-// stages.
-std::vector<std::string> stageLabels(const SystemResult& result) {
-  if (result.loops.size() == 2) return {"Low stage", "High stage"};
-  std::vector<std::string> out;
-  out.reserve(result.loops.size());
-  for (std::size_t i = 0; i < result.loops.size(); i++) {
-    out.push_back(result.loops.size() > 1 ? "Loop " + std::to_string(i + 1) : "Loop");
-  }
-  return out;
-}
-
 // hudFormat.ts:24-29 — role order + labels verbatim.
 namespace {
 struct LineDropOrderEntry {

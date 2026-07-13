@@ -25,10 +25,11 @@
 //     per-kind editors (Compressor: refrigerant combo from app.fluids — current value
 //     injected when missing, label shown = FluidInfo.label; Displacement cm³/rev; Speed rpm;
 //     η volumetric; η-vol slope /PR; η isentropic; Heat loss frac. Condenser: UA; Medium
-//     inlet °C; Fixed-T reservoir checkbox (on: capacity=+inf, airflow=0; off: capacity=500);
+//     inlet °C; Fixed-T reservoir checkbox (on: capacity=+inf, airflow=0; off: capacity=500,
+//     airflow=0);
 //     non-fixedT: Medium air/water select (fan-driven keeps capacity derived), Fan / pump
-//     flow m³/h (commit also derives capacity = MEDIUM_RHO_CP[medium]*flow/3600, rho-cp air
-//     1191 / water 4.167e6), Medium ṁ·cp W/K (manual entry zeroes airflow), fan-driven note
+//     flow m³/h (positive flow derives capacity; zero enters manual mode without creating an
+//     invalid zero capacity), Medium ṁ·cp W/K (manual entry zeroes airflow), fan-driven note
 //     "ṁ·cp = <medium> × <flow toFixed(0)> m³/h"; Subcooling K. Evaporator: UA, Medium inlet,
 //     Medium ṁ·cp. ColdPlate: Link to Plate Lab checkbox (link sets Q=totalLoad()), Imposed
 //     load W (disabled when linked, tooltip), linked note "Q follows the Plate Lab load map
@@ -37,10 +38,11 @@
 #pragma once
 
 #include "cryo/app/app_state.hpp"
+#include "ui/builder/builder_view_model.hpp"
 
 namespace cryostudio::ui {
 
 /// Draw the inspector into the CURRENT child region (caller wraps in a child window).
-void drawInspector(cryo::app::AppState& app);
+void drawInspector(cryo::app::AppState& app, InspectorUiState& ui);
 
 }  // namespace cryostudio::ui

@@ -37,7 +37,7 @@
 #pragma once
 
 #include "cryo/app/app_state.hpp"
-#include "plate_panels.hpp"  // PlateLabUiState (owns LoadMapUiState)
+#include "plate_lab_view_model.hpp"
 
 namespace cryostudio::ui {
 

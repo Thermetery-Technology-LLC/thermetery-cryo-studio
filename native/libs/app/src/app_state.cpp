@@ -1,8 +1,12 @@
 // ============================================================================================
-// app_state.cpp — the appStore.ts action rules as pure, synchronous transitions (E3/N5.0,
-// tier [O]). 1:1 port of src/store/appStore.ts: each web action becomes a method with the
-// SAME rule (staleness matrix, onConnect replacement filter, addPart/advanceNodeCounter,
-// begin/finish/fail phases, effective* readouts, applyPlateToLoop, serialize/loadDesign).
+// app_state.cpp — the web store action rules as pure, synchronous transitions (E3/N5.0,
+// tier [O]). The public web composition root is src/store/appStore.ts; policy is mirrored from
+// graphActions.ts, cycleSlice.ts, plateMeshState.ts, plateInput.ts, plateSlice.ts,
+// designFile.ts, and designAdoption.ts. Web actions become methods (or, for native panel field
+// edits, a typed mutation plus markPlateInputChanged); pure web selectors map to the
+// effective*/plateInput methods with the SAME rule (staleness matrix,
+// onConnect replacement filter, addPart/node-id allocation, begin/finish/fail phases,
+// effective* readouts, applyPlateToLoop, serialize/loadDesign).
 //
 // The web async members (initEngine/runCycle/runPlate) are split into begin/finish/fail
 // transitions per the app_state.hpp async-split contract; the shell wires the solver-thread
@@ -11,8 +15,8 @@
 // the plate section patched here in serializeDesign's key order, untouched sections
 // byte-preserved.
 //
-// Error strings (applyPlateToLoop reasons, loadDesign errors) are VERBATIM from appStore.ts —
-// they are the test contract. SI units throughout.
+// Error strings (plateSlice.ts applyPlateToLoop reasons and design-file load errors) are
+// VERBATIM — they are the test contract. SI units throughout.
 // ============================================================================================
 #include "cryo/app/app_state.hpp"
 
@@ -84,7 +88,7 @@ ojson loadMapToOjson(const LoadMap& load) {
   return j;
 }
 
-// PlateChannelsUI -> ordered_json in defaultChannelsUI key order.
+// PlateChannelsUI -> ordered_json in defaultPlateChannelsUI key order (plateInput.ts).
 ojson channelsToOjson(const PlateChannelsUI& ch) {
   ojson j = ojson::object();
   j["enabled"] = ch.enabled;
@@ -139,7 +143,7 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   return j;
 }
 
-// Deep-equal guard for setEdgeLine: mirror of appStore.ts sameSegments (exact element-wise;
+// Deep-equal guard for setEdgeLine: mirror of graphActions.ts sameSegments (exact element-wise;
 // undefined-vs-array unequal).
 bool sameSegments(const std::optional<std::vector<LineSegment>>& a,
                   const std::optional<std::vector<LineSegment>>& b) {
@@ -157,7 +161,7 @@ bool sameSegments(const std::optional<std::vector<LineSegment>>& a,
   return true;
 }
 
-// mesh bounding box (mirror of appStore.ts meshBoundsOf) — [min, max] over positions.
+// mesh bounding box (mirror of plateMeshState.ts meshBoundsOf) — [min, max] over positions.
 std::array<std::array<double, 3>, 2> meshBoundsOf(const TriangleMesh& mesh) {
   std::array<double, 3> mn{kInf, kInf, kInf};
   std::array<double, 3> mx{-kInf, -kInf, -kInf};
@@ -185,7 +189,7 @@ std::optional<std::string> firstCompressorRefrigerant(const std::vector<PartNode
 
 }  // namespace
 
-// loadFaceRotation (appStore.ts FACE_ROTATIONS table, mirrored in stl.ts loadFaceRotation):
+// loadFaceRotation (web engine/plate/stl.ts table consumed by plateMeshState.ts):
 // pinned face -> (axis, turns) mapping. See app_state.hpp FaceRotation doc comment for the
 // full table; also pinned by the marker-lands-at-min-z sweep in plate_stl_test.cpp.
 FaceRotation loadFaceRotation(LoadFace face) {
@@ -200,7 +204,7 @@ FaceRotation loadFaceRotation(LoadFace face) {
   return {plate::RotAxis::X, 0};
 }
 
-// deriveImportedMesh (web appStore.ts deriveImportedMesh, P1.2 contract): rotate -> split ->
+// deriveImportedMesh (web plateMeshState.ts deriveImportedMesh, P1.2 contract): rotate -> split ->
 // visible = components not in hiddenBodies (out-of-range indices simply don't match any
 // component index — they are neither applied nor rejected here, the caller's settings object
 // keeps them verbatim) -> center offset from the VISIBLE merged bbox, applied to ALL
@@ -242,7 +246,7 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
   }
 
   DerivedImport out;
-  // Zero offset: reuse the components directly — web parity (appStore.ts skips the copy).
+  // Zero offset: reuse the components directly — web parity (plateMeshState.ts skips the copy).
   // translateMesh(0) is NOT a bit-identical no-op: float(double(-0.0f) + 0.0) flushes
   // -0.0f to +0.0f, so translating would bit-diverge from the web for meshes carrying -0.
   if (offset[0] == 0.0 && offset[1] == 0.0 && offset[2] == 0.0) {
@@ -270,7 +274,8 @@ DerivedImport deriveImportedMesh(const TriangleMesh& raw, const MeshImportSettin
 }
 
 // --------------------------------------------------------------------------------------------
-// Ctor / dtor — defaults verbatim from defaultPlate / defaultChannelsUI (app_state.hpp already
+// Ctor / dtor — defaults verbatim from plateSlice.ts defaultPlateLabState and
+// plateInput.ts defaultPlateChannelsUI (app_state.hpp already
 // carries the scalar defaults as member initializers; here we set the composite ones the header
 // left for the .cpp: material, wettedMode, load). doc_ starts as an empty new-design document
 // whose top-level shape mirrors serializeDesign so serializeDesign works before any load.
@@ -310,10 +315,11 @@ AppState::AppState() {
 AppState::~AppState() = default;
 
 // --------------------------------------------------------------------------------------------
-// Builder graph transitions (appStore.ts:453-537 — the staleness matrix)
+// Builder graph transitions (graphActions.ts/graphSlice.ts): the staleness matrix plus
+// graph-input revision invalidation. Position/selection-only changes do neither.
 // --------------------------------------------------------------------------------------------
 
-// onNodesChange(position) analogue — never marks stale (appStore.ts:453-458 position branch).
+// onNodesChange(position) analogue — never marks stale (graphActions.ts non-structural branch).
 void AppState::moveNode(const std::string& id, Vec2 position) {
   for (PartNode& n : nodes) {
     if (n.id == id) {
@@ -323,7 +329,7 @@ void AppState::moveNode(const std::string& id, Vec2 position) {
   }
 }
 
-// onEdgesChange(remove) analogue — marks stale (appStore.ts:459-463 remove branch).
+// onEdgesChange(remove) analogue — marks stale (graphActions.ts structural branch).
 void AppState::deleteEdge(const std::string& id) {
   // Detach from caller storage: `id` may alias the very edge this erase shifts/destroys (the
   // remove_if predicate keeps reading it while elements move), e.g. a caller passing edge.id.
@@ -332,9 +338,10 @@ void AppState::deleteEdge(const std::string& id) {
                              [&](const PartEdge& e) { return e.id == edgeId; }),
               edges.end());
   cycleStale = true;
+  invalidateGraphInputs();
 }
 
-// onConnect (appStore.ts:464-479): id template + one-edge-per-(source,handle)-AND-per-
+// onConnect (graphActions.ts connectGraph): id template + one-edge-per-(source,handle)-AND-per-
 // (target,handle) replacement filter, defaults 'out'/'in' in the comparison. Marks stale.
 void AppState::onConnect(const Connection& connection) {
   const std::string sh = connection.sourceHandle.value_or("out");
@@ -361,9 +368,10 @@ void AppState::onConnect(const Connection& connection) {
   kept.push_back(std::move(edge));
   edges = std::move(kept);
   cycleStale = true;
+  invalidateGraphInputs();
 }
 
-// addPart (appStore.ts:480-489): id `{kind}-{counter++}` with defaultPartData, selects it,
+// addPart (graphActions.ts addGraphPart): id `{kind}-{counter++}` with defaultPartData, selects it,
 // marks stale. Returns the new id.
 std::string AppState::addPart(PartKind kind, Vec2 position) {
   std::string id = std::string(toString(kind)) + "-" + std::to_string(nodeCounter_++);
@@ -374,10 +382,11 @@ std::string AppState::addPart(PartKind kind, Vec2 position) {
   nodes.push_back(std::move(node));
   selectedNodeId = id;
   cycleStale = true;
+  invalidateGraphInputs();
   return id;
 }
 
-// setEdgeLine (appStore.ts:490-516): deep-equal no-op guard (missing edge or unchanged spec ⇒
+// setEdgeLine (graphActions.ts setGraphEdgeLine): deep-equal no-op guard (missing edge or unchanged spec ⇒
 // no stale re-flag, no edges churn). Marks stale on real change.
 void AppState::setEdgeLine(const std::string& edgeId, const std::optional<LineSpec>& line) {
   auto it = std::find_if(edges.begin(), edges.end(),
@@ -400,9 +409,10 @@ void AppState::setEdgeLine(const std::string& edgeId, const std::optional<LineSp
 
   it->line = line;  // set or clear
   cycleStale = true;
+  invalidateGraphInputs();
 }
 
-// updateNodeData (appStore.ts:517-523): replace the node's data (kind unchanged by contract).
+// updateNodeData (graphActions.ts updateGraphNodeData): replace the node's data (kind unchanged by contract).
 // Marks stale.
 void AppState::updateNodeData(const std::string& id, const PartData& data) {
   for (PartNode& n : nodes) {
@@ -412,9 +422,10 @@ void AppState::updateNodeData(const std::string& id, const PartData& data) {
     }
   }
   cycleStale = true;
+  invalidateGraphInputs();
 }
 
-// deleteNode (appStore.ts:525-531): remove the node + its edges; clear selection if it pointed
+// deleteNode (graphActions.ts deleteGraphNode): remove the node + its edges; clear selection if it pointed
 // here. Marks stale.
 void AppState::deleteNode(const std::string& id) {
   // Detach from caller storage: `id` may alias the erased node's own id string (the Inspector's
@@ -430,18 +441,21 @@ void AppState::deleteNode(const std::string& id) {
       edges.end());
   if (selectedNodeId.has_value() && *selectedNodeId == nodeId) selectedNodeId = std::nullopt;
   cycleStale = true;
+  invalidateGraphInputs();
 }
 
-// clearGraph (appStore.ts:532-533): empty graph; reset result/stale/compileErrors.
+// clearGraph (graphActions.ts clearGraphState): empty graph; reset result/stale/compileErrors.
 void AppState::clearGraph() {
   nodes.clear();
   edges.clear();
   cycleResult.reset();
   cycleStale = false;
   compileErrors.clear();
+  invalidateGraphInputs();
 }
 
-// setGraph (appStore.ts:534-537): bulk load; advance the node counter past supplied ids; reset
+// setGraph (graphActions.ts replaceGraphState + allocator.observe): bulk load; advance the node
+// counter past supplied ids; reset
 // result/stale/compileErrors.
 void AppState::setGraph(std::vector<PartNode> newNodes, std::vector<PartEdge> newEdges) {
   nodes = std::move(newNodes);
@@ -450,65 +464,81 @@ void AppState::setGraph(std::vector<PartNode> newNodes, std::vector<PartEdge> ne
   cycleResult.reset();
   cycleStale = false;
   compileErrors.clear();
+  invalidateGraphInputs();
 }
 
 // --------------------------------------------------------------------------------------------
 // Engine / cycle transitions
 // --------------------------------------------------------------------------------------------
 
-// web initEngine resolve (appStore.ts:542-548 success branch).
+// web initEngine resolve (cycleSlice.ts success branch).
 void AppState::engineReady(std::vector<FluidInfo> list) {
-  workerStatus = WorkerStatus::Ready;
+  engineCoordinator = setEngineAvailability(engineCoordinator, EngineAvailability::Ready);
+  workerError = std::nullopt;
   fluids = std::move(list);
 }
 
-// web initEngine reject (appStore.ts:546-547 catch branch).
+// web initEngine reject (cycleSlice.ts catch branch).
 void AppState::engineFailed(const std::string& message) {
-  workerStatus = WorkerStatus::Error;
+  engineCoordinator = setEngineAvailability(engineCoordinator, EngineAvailability::Error);
   workerError = message;
 }
 
-// setAmbient (appStore.ts:556-557): patch T/relHumidity; stale IFF a cycleResult exists.
+// setAmbient (cycleSlice.ts): patch T/relHumidity; stale IFF a cycleResult exists.
 void AppState::setAmbient(std::optional<double> T, std::optional<double> relHumidity) {
   if (T.has_value()) ambient.T = *T;
   if (relHumidity.has_value()) ambient.relHumidity = *relHumidity;
   cycleStale = (cycleResult != nullptr);
+  ++cycleInputRevision;
 }
 
-// beginRunCycle (appStore.ts:558-564): compileGraph → compileErrors always set; nullopt on no
-// spec (early return, cycleRunning untouched). On success attach ambient, cycleRunning=true,
-// workerStatus=Busy, return the spec for the solver thread.
-std::optional<SystemSpec> AppState::beginRunCycle() {
+// beginRunCycle (cycleSlice.ts runCycle admission): compileGraph → compileErrors always set; nullopt on no
+// spec. A valid spec still returns nullopt when availability is not ready or another job owns
+// the serial worker. Success returns the spec with its generation claim.
+std::optional<CycleRunRequest> AppState::beginRunCycle() {
   CompileOutput out = compileGraph(nodes, edges);
   compileErrors = out.errors;
   if (!out.spec.has_value()) return std::nullopt;
 
   SystemSpec spec = std::move(*out.spec);
   spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
-  cycleRunning = true;
-  workerStatus = WorkerStatus::Busy;
-  return spec;
+  const auto started = startEngineJob(engineCoordinator, EngineJobKind::Cycle);
+  if (!started.has_value()) return std::nullopt;
+  engineCoordinator = started->coordinator;
+  activeCycleInputRevision_ = cycleInputRevision;
+  return CycleRunRequest{std::move(spec), started->token};
 }
 
-// finishRunCycle (appStore.ts:578-601 success + finally): merge newDomes (defensively — never
-// clobber existing keys), cycleStale=false, view→Results unless stay, cycleRunning=false,
-// workerStatus=Ready.
-void AppState::finishRunCycle(std::shared_ptr<const SystemResult> result,
+// finishRunCycle (cycleSlice.ts success completion): only the owning token with the captured
+// cycleInputRevision may publish result/domes/navigation. A changed input revision releases
+// that same claim without publishing; another generation is never released.
+void AppState::finishRunCycle(const EngineJobToken& token,
+                              std::shared_ptr<const SystemResult> result,
                               std::map<std::string, SaturationDome> newDomes, bool stay) {
+  if (!ownsEngineJob(engineCoordinator, token)) return;
+  if (cycleInputRevision != activeCycleInputRevision_) {
+    engineCoordinator = finishEngineJob(engineCoordinator, token);
+    return;
+  }
   cycleResult = std::move(result);
   for (auto& [k, v] : newDomes) {
     domes.emplace(k, std::move(v));  // emplace: existing keys win (web only fetched missing)
   }
   cycleStale = false;
+  ++plateInputRevision;
   if (!stay) view = AppView::Results;
-  cycleRunning = false;
-  workerStatus = WorkerStatus::Ready;
+  engineCoordinator = finishEngineJob(engineCoordinator, token);
 }
 
-// failRunCycle (appStore.ts:584-601 catch + finally): error-shaped SystemResult (ok=false,
-// message into `error`, empty loops, zeros); NOT stale (produced from the current graph);
-// cycleRunning=false, workerStatus=Ready.
-void AppState::failRunCycle(const std::string& message) {
+// failRunCycle (cycleSlice.ts failure completion): the owning token publishes an error-shaped
+// SystemResult only while its captured cycleInputRevision is current. Otherwise it releases
+// without publishing. Result acceptance and claim release are one synchronous transition.
+void AppState::failRunCycle(const EngineJobToken& token, const std::string& message) {
+  if (!ownsEngineJob(engineCoordinator, token)) return;
+  if (cycleInputRevision != activeCycleInputRevision_) {
+    engineCoordinator = finishEngineJob(engineCoordinator, token);
+    return;
+  }
   auto r = std::make_shared<SystemResult>();
   r->ok = false;
   r->loops = {};
@@ -520,15 +550,15 @@ void AppState::failRunCycle(const std::string& message) {
   r->error = message;
   cycleResult = std::move(r);
   cycleStale = false;
-  cycleRunning = false;
-  workerStatus = WorkerStatus::Ready;
+  ++plateInputRevision;
+  engineCoordinator = finishEngineJob(engineCoordinator, token);
 }
 
 // --------------------------------------------------------------------------------------------
 // Plate lab transitions
 // --------------------------------------------------------------------------------------------
 
-// setPlateMesh (appStore.ts:606-621): triangles = positions/9, bounds via meshBoundsOf, result
+// setPlateMesh (plateMeshState.ts replacePlateMesh): triangles = positions/9, bounds via meshBoundsOf, result
 // reset; expectedMeshName resolves when the imported name matches the pending hint. E4/P1:
 // non-import geometry (sample plate / legacy caller) also clears the import pipeline —
 // rawImport/bodies null, meshImport back to identity defaults (old transforms are meaningless
@@ -545,6 +575,7 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
     plate.meshBounds = std::nullopt;
   }
   plate.result.reset();
+  plate.resultPresentationProvenance.reset();
   // importing the mesh the design file expected resolves the mismatch hint.
   if (name.has_value() && plate.expectedMeshName.has_value() &&
       *name == *plate.expectedMeshName) {
@@ -554,9 +585,10 @@ void AppState::setPlateMesh(std::shared_ptr<const TriangleMesh> mesh,
   plate.rawImport.reset();
   plate.bodies.clear();
   plate.meshImport = MeshImportSettings{};
+  ++plateInputRevision;
 }
 
-// importPlateMesh (web appStore.ts importPlateMesh, E4/P1): keep the current meshImport when
+// importPlateMesh (web plateMeshState.ts importPlateMeshState, E4/P1): keep the current meshImport when
 // `name` matches expectedMeshName or the current meshName (re-importing a saved design's
 // named STL re-applies its transforms); otherwise reset to identity defaults first. Derives
 // via deriveImportedMesh, stashes rawImport + the full per-body split, and routes the merged
@@ -578,12 +610,14 @@ void AppState::importPlateMesh(std::shared_ptr<const TriangleMesh> mesh, const s
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
   plate.result.reset();
+  plate.resultPresentationProvenance.reset();
   if (plate.expectedMeshName.has_value() && *plate.expectedMeshName == name) {
     plate.expectedMeshName = std::nullopt;
   }
+  ++plateInputRevision;
 }
 
-// setMeshImport (web appStore.ts setMeshImport, E4/P1): `next` is the caller's ALREADY-merged
+// setMeshImport (web plateMeshState.ts updatePlateMeshImport, E4/P1): `next` is the caller's ALREADY-merged
 // patch (the native signature takes the full settings rather than a Partial<> — the caller
 // copies plate.meshImport and edits the changed field); sanitizeMeshImport's hiddenBodies
 // filter rule (integers in [0, 10000)) is re-applied here since hostile/odd values can still
@@ -607,6 +641,7 @@ static void rederivePlateImport(PlateLabState& plate) {
   plate.meshTriangles = hasMerged ? static_cast<int>(derived.merged.positions.size() / 9) : 0;
   plate.meshBounds = hasMerged ? std::optional(meshBoundsOf(derived.merged)) : std::nullopt;
   plate.result.reset();
+  plate.resultPresentationProvenance.reset();
 }
 
 void AppState::setMeshImport(const MeshImportSettings& next) {
@@ -618,15 +653,13 @@ void AppState::setMeshImport(const MeshImportSettings& next) {
   }
   plate.meshImport = std::move(sanitized);
   rederivePlateImport(plate);
+  ++plateInputRevision;
 }
 
-// beginRunPlate (appStore.ts:622-626 + input assembly at 628-638): nullopt when no mesh (early
-// return). Sets running + indeterminate progress ("starting"); assembles PlateSimInput from
-// state (Tcoolant = effectiveTcoolant, channels = effectiveChannelSpec or absent).
-std::optional<PlateSimInput> AppState::beginRunPlate() {
+// plateInput (web plateInput.ts derivePlateInput): nullopt when no mesh; otherwise assembles
+// PlateSimInput from state (Tcoolant = effectiveTcoolant, optional branches post-assigned).
+std::optional<PlateSimInput> AppState::plateInput() const {
   if (!plate.mesh) return std::nullopt;
-  plate.running = true;
-  plate.progress = PlateProgress{std::nullopt, "starting"};
 
   PlateSimInput in;
   in.mesh = *plate.mesh;
@@ -645,21 +678,64 @@ std::optional<PlateSimInput> AppState::beginRunPlate() {
   return in;
 }
 
-// setPlateProgress (appStore.ts:639 progress callback).
-void AppState::setPlateProgress(std::optional<double> pct, const std::string& note) {
+std::optional<PlateRunRequest> AppState::beginRunPlate() {
+  std::optional<PlateSimInput> input = plateInput();
+  if (!input.has_value()) return std::nullopt;
+  const auto started = startEngineJob(engineCoordinator, EngineJobKind::Plate);
+  if (!started.has_value()) return std::nullopt;
+  engineCoordinator = started->coordinator;
+  plate.running = true;
+  plate.progress = PlateProgress{std::nullopt, "starting"};
+  activePlateInputRevision_ = plateInputRevision;
+  PlateResultPresentationProvenance provenance;
+  provenance.loadSources = input->load.sources;
+  if (input->channels.has_value()) {
+    provenance.channelsCorrelation = input->channels->correlation.value_or(
+        BoilingCorrelation::GungorWinterton);
+    if (plate.channels.source == ChannelsSource::FromCycle) {
+      provenance.channelCycleContext =
+          selectPlateChannelCycleContext(nodes, edges, cycleResult.get());
+    }
+  }
+  activePlatePresentationProvenance_ = std::move(provenance);
+  return PlateRunRequest{std::move(*input), started->token};
+}
+
+// setPlateProgress (plateSlice.ts progress callback): both source token and captured
+// plateInputRevision must still match, so neither an old generation nor obsolete inputs can
+// overwrite current progress.
+void AppState::setPlateProgress(const EngineJobToken& token, std::optional<double> pct,
+                                const std::string& note) {
+  if (!ownsEngineJob(engineCoordinator, token) ||
+      plateInputRevision != activePlateInputRevision_) {
+    return;
+  }
   plate.progress = PlateProgress{pct, note};
 }
 
-// finishRunPlate (appStore.ts:641): result set, running=false, progress cleared.
-void AppState::finishRunPlate(std::shared_ptr<const PlateSimResult> result) {
-  plate.result = std::move(result);
+// finishRunPlate (plateSlice.ts success completion): the owner always clears running/progress
+// and releases atomically, but publishes the result only for the captured plateInputRevision.
+// The acceptance flag lets shell-only viewport state follow the same revision guard.
+bool AppState::finishRunPlate(const EngineJobToken& token,
+                              std::shared_ptr<const PlateSimResult> result) {
+  if (!ownsEngineJob(engineCoordinator, token)) return false;
+  const bool currentInput = plateInputRevision == activePlateInputRevision_;
+  if (currentInput) {
+    plate.result = std::move(result);
+    plate.resultPresentationProvenance = activePlatePresentationProvenance_;
+  }
   plate.running = false;
   plate.progress = std::nullopt;
+  engineCoordinator = finishEngineJob(engineCoordinator, token);
+  activePlatePresentationProvenance_.reset();
+  return currentInput;
 }
 
-// failRunPlate (appStore.ts:642-666 catch): error-shaped PlateSimResult (ok=false, message,
-// NaNs where the TS writes NaN), running=false, progress cleared.
-void AppState::failRunPlate(const std::string& message) {
+// failRunPlate (plateSlice.ts failure completion): builds the web-shaped error result, publishes
+// it only for the captured plateInputRevision, then clears running/progress and releases atomically.
+void AppState::failRunPlate(const EngineJobToken& token, const std::string& message) {
+  if (!ownsEngineJob(engineCoordinator, token)) return;
+  const bool currentInput = plateInputRevision == activePlateInputRevision_;
   constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
   auto r = std::make_shared<PlateSimResult>();
   r->ok = false;
@@ -677,17 +753,21 @@ void AppState::failRunPlate(const std::string& message) {
   r->residual = kNaN;
   r->warnings = {};
   r->error = message;
-  plate.result = std::move(r);
+  if (currentInput) {
+    plate.result = std::move(r);
+    plate.resultPresentationProvenance = activePlatePresentationProvenance_;
+  }
   plate.running = false;
   plate.progress = std::nullopt;
+  engineCoordinator = finishEngineJob(engineCoordinator, token);
+  activePlatePresentationProvenance_.reset();
 }
 
 // --------------------------------------------------------------------------------------------
-// Effective readouts (appStore.ts:669-712)
+// Pure plate selectors (web src/store/plateInput.ts)
 // --------------------------------------------------------------------------------------------
 
-// effectiveTcoolant (appStore.ts:669-676): fromCycle low-stage Te when a solved cycle exists,
-// else manual.
+// selectEffectiveTcoolant: fromCycle low-stage Te when a solved cycle exists, else manual.
 double AppState::effectiveTcoolant() const {
   if (plate.tcoolantMode == TcoolantMode::FromCycle) {
     if (cycleResult && cycleResult->ok && !cycleResult->loops.empty()) {
@@ -697,17 +777,17 @@ double AppState::effectiveTcoolant() const {
   return plate.tcoolantManual;
 }
 
-// totalLoad (appStore.ts:677): sum of source powers, W.
+// selectTotalLoad: sum of source powers, W.
 double AppState::totalLoad() const {
   double acc = 0;
   for (const HeatSourceRect& r : plate.load.sources) acc += r.power;
   return acc;
 }
 
-// effectiveChannelSpec (appStore.ts:679-712): assemble the solver-facing ChannelFlowSpec.
+// selectEffectiveChannelSpec: assemble the solver-facing ChannelFlowSpec.
 // nullopt when disabled, ports unset, or the source is unavailable.
 std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
-  // E4/P2 (web parity, appStore.ts): flooded replaces the E1 march — never both at once. The
+  // E4/P2 (web parity, plateInput.ts): flooded replaces the E1 march — never both at once. The
   // worker dispatch is channels-first, so without this gate a stale enabled channels config
   // would route a flooded run through prepareChannelsRun (Gate-P2 adversarial finding).
   if (plate.wettedMode == WettedMode::FloodedPool) return std::nullopt;
@@ -754,7 +834,7 @@ std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
   return spec;
 }
 
-// effectiveFloodedSpec (appStore.ts:947-987): assemble the solver-facing FloodedPoolSpec.
+// selectEffectiveFloodedSpec: assemble the solver-facing FloodedPoolSpec.
 // nullopt outside floodedPool mode or when the selected source is unavailable.
 std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
   // E4/P2: pool source assembly — mirror of the web effectiveFloodedSpec (pinned rules). Only
@@ -788,7 +868,7 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
   // the M10 charge inventory. The node id IS the loop id (compile pins
   // loop.id = comp.id), so a cascade's charge is inverted against ITS OWN circuit's
   // inventory/ṁ, never a sibling's (Gate-P3 finding: the old first-node rule
-  // cross-wired hermetic circuits; web appStore.ts matches loop.loopId identically):
+  // cross-wired hermetic circuits; web plateInput.ts matches loop.loopId identically):
   //   commandedKg         = node grams / 1000
   //   externalInventoryKg = Σ ChargeItem.mass over segments ≠ evaporator
   //   mdotTotal           = loop massFlow (feeds the Zivi characteristic quality)
@@ -809,7 +889,7 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
   return spec;
 }
 
-// applyPlateToLoop (appStore.ts:714-732): duty Q + evapDP ONLY into the single cold-plate node
+// applyPlateToLoop (plateSlice.ts): duty Q + evapDP ONLY into the single cold-plate node
 // (unlink it); mark stale. Reason strings VERBATIM.
 AppState::ApplyResult AppState::applyPlateToLoop() {
   if (!(plate.result && plate.result->channels.has_value())) {
@@ -842,7 +922,8 @@ AppState::ApplyResult AppState::applyPlateToLoop() {
 // Persistence
 // --------------------------------------------------------------------------------------------
 
-// serializeDesign (appStore.ts:734-763): patch graph/ambient (graph_io) + the plate section
+// serializeDesign (designFile.ts serializer; native document-preserving variant): patch graph/ambient
+// (graph_io) + the plate section
 // (here, in serializeDesign's key order) + the workshop section (graph_io::patchWorkshop,
 // N8) into the backing document, then save(). Untouched sections (unknown node/top-level
 // keys, a workshop subtree whose sanitized reification still equals the state) are
@@ -868,7 +949,8 @@ std::string AppState::serializeDesign() const {
   return doc_->save();
 }
 
-// advanceNodeCounter (appStore.ts:170-175): regex /-(\d+)$/ on ids; counter = max(counter,n+1).
+// advanceNodeCounter (graphActions.ts allocator.observe): regex /-(\d+)$/ on ids;
+// counter = max(counter,n+1) for suffixes <= 1,000,000,000; larger/overflow runs are ignored.
 void AppState::advanceNodeCounter() {
   for (const PartNode& n : nodes) {
     const std::string& id = n.id;
@@ -878,14 +960,16 @@ void AppState::advanceNodeCounter() {
     if (i == id.size()) continue;              // no trailing digit run
     if (i == 0 || id[i - 1] != '-') continue;  // digits not immediately after a '-'
     // Parse the digit run (guard against overflow — ids are small, but stay safe).
+    constexpr long kMaxNodeSuffix = 1000000000L;
     long value = 0;
     bool overflow = false;
     for (std::size_t k = i; k < id.size(); ++k) {
-      value = value * 10 + (id[k] - '0');
-      if (value > 1000000000L) {  // far beyond any real node count; clamp the advance
+      const long digit = id[k] - '0';
+      if (value > (kMaxNodeSuffix - digit) / 10) {
         overflow = true;
         break;
       }
+      value = value * 10 + digit;
     }
     if (overflow) continue;
     const int next = static_cast<int>(value) + 1;
@@ -893,8 +977,9 @@ void AppState::advanceNodeCounter() {
   }
 }
 
-// loadDesign (appStore.ts:764-862): DesignFile::open (error pass-through) + graph reification
-// (graph_io) + the load rules (ambient plausibility, plate patch per PLATE_FILE_KEYS presence +
+// loadDesign (designFile.ts + designAdoption.ts; native document-preserving variant):
+// DesignFile::open (error pass-through) + graph reification
+// (graph_io) + the load rules (ambient plausibility, sanitized persisted plate-field presence +
 // sanitized channels, expectedMeshName hint, counter advance, result/stale/compileErrors/
 // selection reset). The opened document becomes the new backing document.
 AppState::LoadResult AppState::loadDesign(const std::string& json) {
@@ -917,8 +1002,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     if (rh >= 0 && rh <= 1) newRH = rh;
   }
 
-  // Plate patch per PLATE_FILE_KEYS presence (material/hCoolant/TcoolantMode/TcoolantManual/
-  // wettedMode/voxelSize/load), sanitized channels, and the meshName hint. The DesignFile
+  // Plate patch per designFile.ts ParsedPlateSection.values presence
+  // (material/hCoolant/TcoolantMode/TcoolantManual/wettedMode/voxelSize/load), sanitized
+  // channels, and the meshName hint. The DesignFile
   // PlateView carries exactly the keys present in the file (optionals absent ⇒ key was absent),
   // so a present optional means "the file had this key" (mirrors `key in plateIn`).
   const DesignFile::PlateView& pv = df->plate();
@@ -999,13 +1085,13 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // meshName hint: surface the file's meshName when it differs from the current session mesh.
   const std::optional<std::string> fileMeshName = pv.meshName;
 
-  // Workshop section (N8): reify via sanitizeWorkshop (appStore.ts:1080-1084 — orphans and
+  // Workshop section (N8): reify via sanitizeWorkshop (workshopState.ts — orphans and
   // malformed entries drop silently; v1 files yield the empty section). syncToGraph
   // deliberately does NOT run here — mount-only rule (workshop_state.hpp): defaults seed when
   // the Workshop view next mounts, exactly like the web's subscription.
   WorkshopFileSection ws = graph_io::sanitizeWorkshop(*df, g.nodes, g.edges);
 
-  // Commit graph + ambient + resets (appStore.ts set(...) block).
+  // Commit graph + ambient + resets (designAdoption.ts app patch).
   nodes = std::move(g.nodes);
   edges = std::move(g.edges);
   ambient.T = newT;
@@ -1014,8 +1100,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   cycleStale = false;
   compileErrors.clear();
   selectedNodeId = std::nullopt;
+  invalidateGraphInputs();
 
-  // Workshop mirror (appStore.ts:1182-1186): adopt the sanitized section, reset the
+  // Workshop mirror (designAdoption.ts workshop patch): adopt the sanitized section, reset the
   // selection. The web leaves the stale collision list for the next routeSync pass to
   // replace; natively it is cleared here so stale cross-design collisions never paint tubes
   // (recorded deviation, pinned by the workshop_state.hpp coupling contract).
@@ -1030,6 +1117,7 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // Mesh stays session state (geometry not serialized): keep current mesh/name/tris/bounds;
   // surface the file's meshName as a hint when it differs.
   plate.result.reset();
+  plate.resultPresentationProvenance.reset();
   if (fileMeshName.has_value() && fileMeshName != plate.meshName) {
     plate.expectedMeshName = fileMeshName;
   } else {

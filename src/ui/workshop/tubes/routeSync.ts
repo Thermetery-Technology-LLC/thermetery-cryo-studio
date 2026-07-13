@@ -33,7 +33,7 @@ import { defaultRouteWaypoints } from './defaultRoute';
 import { assignDeckHeights } from './deckHeights';
 import { detectCollisions, partObstacles, type TubeSample } from './collision';
 import { buildRoute } from './routeMath';
-import { gaugeById } from './gauges';
+import { gaugeById } from '../../../domain/workshop/gauges';
 import { leadOutFor } from './tubeParams';
 import { deriveLineSpec, lineSpecEquals, type RouteWriteback } from './writeback';
 

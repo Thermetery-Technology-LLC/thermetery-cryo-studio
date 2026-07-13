@@ -1,0 +1,264 @@
+#include "ui/platelab/plate_panel_model.hpp"
+
+#include <iostream>
+#include <memory>
+#include <string>
+
+namespace {
+int failures = 0;
+void check(bool condition, const std::string& message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+  }
+}
+}  // namespace
+
+int main() {
+  using namespace cryostudio::ui;
+  using cryo::app::ChannelsSource;
+  using cryo::app::LoadFace;
+  using cryo::app::PlateMaterialKind;
+  using cryo::app::TcoolantMode;
+
+  check(std::string(meshUnitLabel(MeshUnit::Mm)) == "mm (typical CAD export)" &&
+            meshUnitFactor(MeshUnit::Mm) == 0.001 && meshUnitFactor(MeshUnit::Inch) == 0.0254 &&
+            meshUnitFactor(MeshUnit::M) == 1.0,
+        "mesh-unit labels and factors are pinned");
+  check(std::string(wettedHelp(cryo::WettedMode::FloodedPool)) ==
+            "Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.",
+        "wetted help is pinned");
+  const std::array<std::array<double, 3>, 2> bounds{{{0.0, 0.0, 0.0},
+                                                     {0.010, 0.020, 0.030}}};
+  check(estimateGridCells(bounds, 0.001) == std::optional<double>(6000.0) &&
+            formatGridCells(6000.0) == "6 k" && fromGs(5.0) == 0.005,
+        "grid and display-unit helpers are pinned");
+  check(!gridCellCapNote(600'000).has_value() &&
+            gridCellCapNote(600'001) ==
+                std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
+            gridCellCapNote(2'500'001) ==
+                std::optional<std::string>(" — exceeds the total-grid solver cap"),
+        "grid cap notes use the solver's real limits");
+
+  cryo::app::MeshImportSettings settings;
+  check(meshImportControlsDisabled(false, settings), "default settings without import disable");
+  check(!savedMeshImportHint(false, settings).has_value(), "default settings have no saved hint");
+  MeshImportIntent sameFace;
+  sameFace.loadFace = LoadFace::NegZ;
+  check(!reduceMeshImportIntent(settings, sameFace).changed, "same load face is a no-op");
+  MeshImportIntent face;
+  face.loadFace = LoadFace::NegY;
+  auto geometry = reduceMeshImportIntent(settings, face);
+  check(geometry.changed && geometry.next.loadFace == LoadFace::NegY,
+        "load-face change is reduced once");
+  MeshImportIntent sameCenter;
+  sameCenter.center = false;
+  check(!reduceMeshImportIntent(settings, sameCenter).changed, "same center is a no-op");
+  MeshImportIntent hide;
+  hide.bodyVisibility = BodyVisibilityIntent{2, false};
+  geometry = reduceMeshImportIntent(settings, hide);
+  check(geometry.changed && geometry.next.hiddenBodies == std::vector<int>{2},
+        "hide body appends its stable index");
+  check(!reduceMeshImportIntent(geometry.next, hide).changed, "hiding hidden body is a no-op");
+  MeshImportIntent show;
+  show.bodyVisibility = BodyVisibilityIntent{2, true};
+  check(reduceMeshImportIntent(geometry.next, show).next.hiddenBodies.empty(),
+        "show body removes its index");
+  settings.hiddenBodies = {1, 1, 4};
+  show.bodyVisibility = BodyVisibilityIntent{1, true};
+  geometry = reduceMeshImportIntent(settings, show);
+  check(geometry.changed && geometry.next.hiddenBodies == std::vector<int>{4},
+        "show body removes every duplicate hidden index");
+  settings.loadFace = LoadFace::NegY;
+  settings.center = true;
+  settings.hiddenBodies = {1, 3};
+  check(savedMeshImportHint(false, settings) ==
+            std::optional<std::string>("Saved import settings (face -y, centered, 2 hidden bodies) will apply when you re-import the STL."),
+        "saved-settings hint is byte-pinned");
+
+  cryo::TriangleMesh body;
+  body.positions = {0.0f, 0.0f, 0.0f, 0.001f, 0.0f, 0.0f,
+                    0.0f, 0.002f, 0.003f};
+  const std::vector<cryo::TriangleMesh> bodies{body, body};
+  std::shared_ptr<const cryo::TriangleMesh> raw =
+      std::make_shared<const cryo::TriangleMesh>(body);
+  PlateBodyPresentationCache bodyCache;
+  cryo::app::MeshImportSettings bodySettings;
+  const auto& firstBodyRows =
+      presentPlateBodyRowsCached(bodyCache, raw, bodies, bodySettings);
+  const std::string bodyDetail = "1 tris \xC2\xB7 1 mm \xC3\x97 2 mm \xC3\x97 3 mm";
+  check(firstBodyRows.size() == 2 && firstBodyRows[0].label == "Body 1" &&
+            firstBodyRows[0].visible && firstBodyRows[0].detail == bodyDetail &&
+            bodyCache.generation == 1,
+        "body metadata cache formats triangle count and bounds once");
+  (void)presentPlateBodyRowsCached(bodyCache, raw, bodies, bodySettings);
+  check(bodyCache.generation == 1, "unchanged body owner/settings reuse cached metadata");
+  raw = std::make_shared<const cryo::TriangleMesh>(body);
+  (void)presentPlateBodyRowsCached(bodyCache, raw, bodies, bodySettings);
+  check(bodyCache.generation == 2,
+        "new raw-import ownership rebuilds metadata even with identical settings");
+  bodySettings.hiddenBodies = {1};
+  const auto& hiddenBodyRows =
+      presentPlateBodyRowsCached(bodyCache, raw, bodies, bodySettings);
+  check(bodyCache.generation == 3 && !hiddenBodyRows[1].visible,
+        "visibility settings rebuild the cached body presentation");
+  std::weak_ptr<const cryo::TriangleMesh> rawLifetime = raw;
+  raw.reset();
+  check(rawLifetime.expired() && bodyCache.rawOwner.expired(),
+        "body metadata cache does not retain imported geometry");
+  const std::shared_ptr<const cryo::TriangleMesh> noRaw;
+  check(presentPlateBodyRowsCached(bodyCache, noRaw, bodies, bodySettings).empty() &&
+            !bodyCache.keyed,
+        "clearing an import clears body presentation rows");
+
+  cryo::app::PlateLabState plate;
+  plate.material = {"Copper", 390};
+  auto current = plateControlSnapshot(plate);
+  PlateControlIntent same;
+  same.materialKind = PlateMaterialKind::Copper;
+  same.tcoolantMode = TcoolantMode::FromCycle;
+  same.wettedMode = cryo::WettedMode::InternalChannels;
+  same.channelsEnabled = false;
+  same.channelsSource = ChannelsSource::FromCycle;
+  same.channelsCorrelation = cryo::BoilingCorrelation::GungorWinterton;
+  same.ports = current.ports;
+  auto controls = reducePlateControlIntent(current, same);
+  check(!controls.changed && !controls.structureChanged,
+        "selecting every current control value is a semantic no-op");
+
+  PlateControlIntent structural;
+  structural.materialKind = PlateMaterialKind::Custom;
+  structural.tcoolantMode = TcoolantMode::Manual;
+  structural.wettedMode = cryo::WettedMode::FloodedPool;
+  structural.channelsEnabled = true;
+  structural.channelsSource = ChannelsSource::Manual;
+  controls = reducePlateControlIntent(current, structural);
+  check(controls.changed && controls.structureChanged &&
+            controls.next.material.name == "Custom" && controls.next.material.k == 390 &&
+            controls.next.tcoolantMode == TcoolantMode::Manual &&
+            controls.next.wettedMode == cryo::WettedMode::FloodedPool &&
+            controls.next.channelsEnabled && controls.next.channelsSource == ChannelsSource::Manual,
+        "one structural transaction reduces all requested values");
+  applyPlateControlSnapshot(plate, controls.next);
+  check(plate.material.name == "Custom" && plate.tcoolantMode == TcoolantMode::Manual &&
+            plate.wettedMode == cryo::WettedMode::FloodedPool && plate.channels.enabled,
+        "control snapshot applies without store-side policy");
+
+  current = plateControlSnapshot(plate);
+  PlateControlIntent correlation;
+  correlation.channelsCorrelation = cryo::BoilingCorrelation::Kandlikar;
+  controls = reducePlateControlIntent(current, correlation);
+  check(controls.changed && !controls.structureChanged &&
+            controls.next.correlation == cryo::BoilingCorrelation::Kandlikar,
+        "correlation changes value without remounting fields");
+
+  cryo::PortBox box;
+  box.min = {0.0, 1.0, 2.0};
+  box.max = {3.0, 4.0, 5.0};
+  const std::string boxReadout = portReadout(cryo::PortRegion(box));
+  check(boxReadout ==
+            "box (0 mm, 1,000 mm, 2,000 mm) → (3,000 mm, 4,000 mm, 5,000 mm)",
+        "port readout is pinned: " + boxReadout);
+  PlateControlIntent ports;
+  ports.ports = PlatePortSelection{cryo::PortRegion(box), std::nullopt};
+  controls = reducePlateControlIntent(current, ports);
+  check(controls.changed && !controls.structureChanged, "port selection is a value transition");
+  check(!reducePlateControlIntent(controls.next, ports).changed,
+        "repeated auto-proposed ports are a no-op");
+
+  cryo::app::PlateChannelsUI channelValues;
+  channelValues.refrigerantManual = "R134a";
+  PlateChannelsValuePatch sameValues;
+  sameValues.refrigerantManual.emplace("R134a");
+  sameValues.mdotManual = channelValues.mdotManual;
+  sameValues.inletPressureManual = channelValues.inletPressureManual;
+  sameValues.inletQualityManual = channelValues.inletQualityManual;
+  auto valueTransition = reducePlateChannelsValuePatch(channelValues, sameValues);
+  check(!valueTransition.changed,
+        "equal parsed and normalized channel leaf values are a semantic no-op");
+
+  PlateChannelsValuePatch changedValues;
+  changedValues.refrigerantManual.emplace("R290");
+  changedValues.mdotManual = 0.123;
+  valueTransition = reducePlateChannelsValuePatch(channelValues, changedValues);
+  check(valueTransition.changed && valueTransition.next.refrigerantManual == "R290" &&
+            valueTransition.next.mdotManual == 0.123 &&
+            channelValues.refrigerantManual == "R134a" && channelValues.mdotManual != 0.123,
+        "channel leaf reducer publishes a changed copy without mutating its input");
+
+  cryo::app::PlateChannelsUI channelState;
+  auto channelView = channelsCardPresentation(cryo::WettedMode::InternalChannels, channelState,
+                                              false, false);
+  check(!channelView.isFlooded && channelView.showMissingMeshHint &&
+            !channelView.showChannelMarchFields && !channelView.canAutoPropose,
+        "disabled channel card presentation is pure");
+  channelState.enabled = true;
+  channelView = channelsCardPresentation(cryo::WettedMode::InternalChannels, channelState,
+                                         true, false);
+  check(channelView.showChannelMarchFields && channelView.showSourceMissingHint &&
+            channelView.canAutoPropose && !channelView.canClearPorts &&
+            channelView.showPortsIncompleteWarning,
+        "enabled incomplete channel presentation is pure");
+  channelView = channelsCardPresentation(cryo::WettedMode::FloodedPool, channelState,
+                                         false, true);
+  check(channelView.isFlooded && !channelView.showMissingMeshHint &&
+            !channelView.showChannelMarchFields,
+        "flooded presentation bypasses the channel march");
+
+  // The renderer/store adapter calls setMeshImport only for `changed`; prove the no-op path
+  // preserves a solved result and input revision rather than re-deriving the import.
+  cryo::app::AppState state;
+  state.plate.meshImport = {};
+  state.plate.result = std::make_shared<cryo::PlateSimResult>();
+  const auto resultOwner = state.plate.result;
+  const std::uint64_t revision = state.plateInputRevision;
+  const auto noOp = reduceMeshImportIntent(state.plate.meshImport, sameFace);
+  if (noOp.changed) state.setMeshImport(noOp.next);
+  check(state.plate.result == resultOwner && state.plateInputRevision == revision,
+        "same load-face adapter path preserves result and revision");
+
+  state.plate.channels.correlation = cryo::BoilingCorrelation::GungorWinterton;
+  PlateControlIntent sameCorrelation;
+  sameCorrelation.channelsCorrelation = cryo::BoilingCorrelation::GungorWinterton;
+  auto controlNoOp =
+      reducePlateControlIntent(plateControlSnapshot(state.plate), sameCorrelation);
+  if (controlNoOp.changed) {
+    applyPlateControlSnapshot(state.plate, controlNoOp.next);
+    state.markPlateInputChanged();
+  }
+  check(state.plate.result == resultOwner && state.plateInputRevision == revision,
+        "same correlation adapter path preserves result and revision");
+
+  state.plate.channels.refrigerantManual = "R134a";
+  PlateChannelsValuePatch sameChannelValues;
+  sameChannelValues.refrigerantManual.emplace("R134a");
+  sameChannelValues.mdotManual = state.plate.channels.mdotManual;
+  auto channelNoOp =
+      reducePlateChannelsValuePatch(state.plate.channels, sameChannelValues);
+  if (channelNoOp.changed) {
+    state.plate.channels = std::move(channelNoOp.next);
+    state.markPlateInputChanged();
+  }
+  check(state.plate.result == resultOwner && state.plateInputRevision == revision,
+        "same parsed/trimmed channel adapter path preserves result and revision");
+
+  PlateControlIntent oneTransaction;
+  oneTransaction.tcoolantMode = TcoolantMode::Manual;
+  oneTransaction.channelsEnabled = true;
+  const auto controlChange =
+      reducePlateControlIntent(plateControlSnapshot(state.plate), oneTransaction);
+  if (controlChange.changed) {
+    applyPlateControlSnapshot(state.plate, controlChange.next);
+    state.markPlateInputChanged();
+  }
+  check(state.plateInputRevision == revision + 1 &&
+            state.plate.tcoolantMode == TcoolantMode::Manual && state.plate.channels.enabled,
+        "multiple controls publish as one input revision");
+
+  if (failures != 0) {
+    std::cerr << failures << " failure(s)\n";
+    return 1;
+  }
+  std::cout << "plate_panel_model_test: ok\n";
+  return 0;
+}

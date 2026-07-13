@@ -1,0 +1,120 @@
+// ============================================================================================
+// plate_lab_view_model.hpp - pure, instance-owned state for the native Plate Lab view.
+//
+// React destroys PlateLabView and all of its component-local state whenever another tab is
+// selected. Native rendering is immediate-mode, so that lifetime is represented explicitly.
+// Design state remains in AppState, while viewport preferences remain in PlateViewportState.
+// ============================================================================================
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "cryo/app/app_state.hpp"
+#include "cryo/app/loadmap.hpp"
+#include "ui/platelab/plate_panel_model.hpp"
+#include "ui/platelab/results_panel_model.hpp"
+
+namespace cryostudio::ui {
+
+/// React destroys conditional NumberField subtrees independently. Keep those lifetimes separate
+/// in the immediate-mode adapter so a hidden field cannot retain an editing buffer and later bind
+/// it to a different semantic owner (notably an index-reused load-map source).
+enum class PlateDraftDomain : std::uint8_t {
+  Controls,
+  LoadMapPreset,
+  LoadMapSources,
+  Count,
+};
+
+struct PlateFieldDraft {
+  std::array<char, 64> buf{};
+  bool editing{false};
+  PlateDraftDomain domain{PlateDraftDomain::Controls};
+  std::uint64_t generation{0};
+  std::uint64_t lastSeenPass{0};
+};
+
+/// ImGui-only buffers for one mounted PlateLabView instance. IDs are stored as their underlying
+/// integer so this pure model does not depend on ImGui headers.
+struct PlateLabAdapterState {
+  std::unordered_map<std::uint32_t, PlateFieldDraft> numberFields;
+  std::array<std::uint64_t, static_cast<std::size_t>(PlateDraftDomain::Count)>
+      draftGenerations{};
+  std::optional<PlateDraftDomain> activeDraftDomain;
+  std::uint64_t activeDraftPass{0};
+  std::uint64_t nextDraftPass{1};
+};
+
+/// Component-local Plate Lab state. AppState inputs/results and PlateViewportState preferences
+/// deliberately live elsewhere and therefore cannot be reset by the unmount transition.
+struct PlateLabUiState {
+  MeshUnit stlUnit{MeshUnit::Mm};
+  /// Geometry-panel error line (STL import / sample failures).
+  std::optional<std::string> geoError;
+  cryo::app::LoadMapUiState loadmap;
+  /// Results-panel "Apply duty + delta-P to loop" inline status. nullopt until first pressed.
+  std::optional<cryo::app::AppState::ApplyResult> applyStatus;
+  /// Display-only, weak-owner cache for the expensive junction-grid projection.
+  PlateResultsPresentationCache resultsPresentation;
+  /// Display-only, weak-owner cache for imported-body triangle/bounds rows.
+  PlateBodyPresentationCache bodyPresentation;
+  PlateLabAdapterState adapter;
+};
+
+PlateFieldDraft& plateFieldDraft(PlateLabUiState& state, std::uint32_t fieldId);
+
+/// Begin/end one conditional component domain. Every submitted field is marked seen; end removes
+/// drafts for fields omitted by the current branch, mirroring React child unmount.
+void beginPlateDraftDomain(PlateLabUiState& state, PlateDraftDomain domain);
+void endPlateDraftDomain(PlateLabUiState& state, PlateDraftDomain domain);
+
+/// Structural replacement changes semantic ownership even when an ImGui/index id is reused.
+/// Advancing the generation both discards adapter buffers and gives callers a fresh PushID seed.
+void invalidatePlateDraftDomain(PlateLabUiState& state, PlateDraftDomain domain);
+std::uint64_t plateDraftGeneration(const PlateLabUiState& state, PlateDraftDomain domain);
+
+enum class LoadMapStructuralKind : std::uint8_t { Replace, Duplicate, Remove, Add };
+
+struct LoadMapStructuralIntent {
+  LoadMapStructuralKind kind{LoadMapStructuralKind::Add};
+  std::size_t index{0};
+  std::vector<cryo::HeatSourceRect> replacement;
+};
+
+struct LoadMapStructuralResult {
+  bool applied{false};
+  std::vector<cryo::HeatSourceRect> sources;
+  std::set<int> selected;
+};
+
+/// Pure structural transition. `sources` must be the post-blur snapshot, so Duplicate observes the
+/// just-committed row and Replace deterministically wins over it.
+LoadMapStructuralResult applyLoadMapStructuralIntent(
+    const std::vector<cryo::HeatSourceRect>& sources, const std::set<int>& selected,
+    const LoadMapStructuralIntent& intent, double plateW, double plateD);
+
+/// Commands emitted by one Plate Lab render pass. The shell drains them only after every column
+/// has submitted its fields, matching the browser's blur-before-click ordering across siblings.
+struct PlateLabFrameCommands {
+  bool runRequested{false};
+};
+
+void requestPlateRun(PlateLabFrameCommands& commands);
+bool takePlateRunRequest(PlateLabFrameCommands& commands);
+
+/// Mirror PlateLabView unmount: discard every component-local panel/editor/draft value. Store
+/// state and viewport state are deliberately not arguments and remain untouched.
+void plateLabViewUnmounted(PlateLabUiState& state);
+
+/// ChannelsResults owns applyStatus on the web. When that conditional child disappears its local
+/// status disappears too; retaining the child across one channel result to another retains it.
+void setPlateChannelsResultsMounted(PlateLabUiState& state, bool mounted);
+
+}  // namespace cryostudio::ui
