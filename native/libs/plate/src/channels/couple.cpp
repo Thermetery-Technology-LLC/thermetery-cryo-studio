@@ -450,7 +450,7 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
   double prevFNorm = INF;
 
   while (evals < maxOuter) {
-    progress(30 + static_cast<double>((55 * evals) / maxOuter),
+    progress(30 + std::round((55.0 * evals) / maxOuter),
              "outer evaluation " + std::to_string(evals + 1) + "/" + std::to_string(maxOuter));
     Evaluation ev = evalG(&w);
     if (args.onOuterEvaluation)

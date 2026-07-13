@@ -3,7 +3,7 @@
  * source (From cycle / Manual), manual inlet-state fields, boiling correlation,
  * and the port-region controls (auto-propose / clear + readouts). Display/input
  * only: no correlation or property math lives here — the auto-propose geometry
- * is a pure helper in geometry.ts, and the solver-facing spec is assembled by
+ * is a pure helper in src/domain/plate/proposePorts.ts, and the solver-facing spec is assembled by
  * the store's effectiveChannelSpec(). Edits reduce over the live store snapshot
  * before setPlate so blur commits and structural changes cannot overwrite each other.
  */
@@ -11,7 +11,7 @@ import { useAppStore } from '../../store/appStore';
 import type { PlateChannelsUI } from '../../store/appStore';
 import type { BoilingCorrelation } from '../../engine/types';
 import { fromBar, toBar, toGs } from '../units';
-import { proposePorts } from './geometry';
+import { proposePorts } from '../../domain/plate/proposePorts';
 import NumberField from './NumberField';
 import {
   channelsCardPresentation,

@@ -480,15 +480,18 @@ export function runCoupledChannels(args: CoupleArgs): CoupleOutcome {
     else growthStreak = 0;
     prevFNorm = ev.fNorm;
 
-    // Fixed-ω damped Picard on the wall field. The dominant unstable mode is
-    // the GLOBAL superheat: Cooper-dominated h ∝ ΔT² makes its Picard gain
-    // ≈ −2 (walls hot → h huge → walls crash — the observed period-2). At
-    // ω = 0.4 that mode contracts at |1 − ω + ω·(−2)| = 0.2; steeper local
-    // modes are shielded by conduction (h·A ≪ k·dx per face). Anderson
-    // acceleration was tried and REJECTED for the TS solver: the duty state
-    // mutating under the map makes G too noisy for secant extrapolation
-    // (fNorm 4→18 the moment AA engaged); the native N4.3 solve re-attempts
-    // AA against its cleaner fixed-G evaluation, with this loop as fallback.
+    // Picard step on the wall field. Shipped policy: full steps (ω = 1) — the
+    // map is self-contractive on the benign modes (measured gain ≈ 0.58), so
+    // undamped steps converge fastest. The one unstable mode is the GLOBAL
+    // superheat: Cooper-dominated h ∝ ΔT² makes its Picard gain ≈ −2 (walls hot
+    // → h huge → walls crash — the observed period-2); at ω = 1 that mode would
+    // diverge, so the growth safeguard above drops to ω = 0.25 after two
+    // consecutive residual growths, where it contracts at |1 − ω + ω·(−2)| =
+    // 0.25. Anderson acceleration was tried and REJECTED for the TS solver: the
+    // duty state mutating under the map makes G too noisy for secant
+    // extrapolation (fNorm 4→18 the moment AA engaged); the native N4.3 solve
+    // re-attempts AA against its cleaner fixed-G evaluation, with this loop as
+    // fallback.
     w = axpy(w, f, growthStreak >= 2 ? SAFEGUARD_OMEGA : PICARD_OMEGA);
     if (growthStreak >= 2) growthStreak = 0;
   }

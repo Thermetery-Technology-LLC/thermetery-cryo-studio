@@ -44,6 +44,13 @@ export interface SolveOutcome {
   /** max |r_i| at x (Infinity when never evaluated). */
   norm: number;
   iterations: number;
+  /**
+   * `norm < tol` at the returned point. NOT the authoritative convergence gate:
+   * the reported result is decided downstream in `report.ts` from `norm` alone
+   * (NO_CONVERGENCE at `norm >= OK_RESIDUAL`, LOOSE_CONVERGENCE at
+   * `norm >= SOLVE_TOL`), so this flag is stricter than the shipped acceptance
+   * band. Kept as a defensive convenience signal (used by solverUtils tests).
+   */
   converged: boolean;
   /** Total residual-vector evaluations spent. */
   evals: number;

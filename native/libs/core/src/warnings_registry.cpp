@@ -34,6 +34,12 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"LOOSE_CONVERGENCE", {kWarn}, "cycle/report.ts"},     // report.ts:329
       {"CASCADE_DT_INVERTED", {kWarn}, "cycle/cascade.ts"},  // cascade.ts:232
 
+      // ---- cycle top-level failure results: cycle/index.ts → report.ts errorResult() ----
+      // errorResult() emits a single critical warning carrying the failure code.
+      {"INVALID_SPEC", {kCrit}, "cycle/index.ts"},     // index.ts:27 (spec validation failure)
+      {"PROPS_ERROR", {kCrit}, "cycle/index.ts"},      // index.ts:38 (PropsError → ok=false)
+      {"INTERNAL_ERROR", {kCrit}, "cycle/index.ts"},   // index.ts:38 (unexpected throw → ok=false)
+
       // ---- cycle env: cycle/env.ts (frost vs condensation, both warning) ----
       {"FROST_RISK", {kWarn}, "cycle/env.ts"},         // env.ts:57 (frost branch)
       {"CONDENSATION_RISK", {kWarn}, "cycle/env.ts"},  // env.ts:57 (condensation branch)

@@ -415,8 +415,9 @@ export function resolvePorts(
     const outArr = outletByComp.get(c);
     if (inArr && outArr) {
       fedChannelIds.push(c);
-      inArr.sort((a, b) => a - b);
-      outArr.sort((a, b) => a - b);
+      // assignRegion pushes mouth cells in ascending linear-index order (single
+      // idx=0..total scan), and the sphere-snap path sets a one-element array,
+      // so both arrays are already ascending — no re-sort needed.
       inletCells.push(Int32Array.from(inArr));
       outletCells.push(Int32Array.from(outArr));
     }

@@ -126,7 +126,16 @@ double SatInterp::evalColumn(std::size_t col, std::size_t seg, double xq) const 
 }
 
 SatSample SatInterp::at(double P) {
-  double xq = (std::isfinite(P) && P > 0) ? std::log(P) : xLo_;
+  double xq;
+  if (std::isfinite(P) && P > 0) {
+    xq = std::log(P);
+  } else {
+    // Invalid query (NaN or non-positive P): coerce to the low endpoint AND
+    // flag the clamp so the caller emits PROPS_TABLE_CLAMP — an invalid input
+    // is an out-of-range input, not a silent "exactly at row 0".
+    xq = xLo_;
+    clampedLow_ = true;
+  }
   if (xq <= xLo_) {
     if (xq < xLo_) clampedLow_ = true;
     xq = xLo_;  // at or below the low endpoint ⇒ clamp to row 0 (segment 0, t=0).

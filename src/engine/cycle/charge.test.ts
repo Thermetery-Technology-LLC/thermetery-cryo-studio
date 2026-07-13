@@ -113,7 +113,6 @@ function buildState(cp: PropsAPI): ChargeStateInputs {
     h3,
     h4,
     dpLiquid: 0,
-    dpTwoPhase: 0,
   };
 }
 
