@@ -231,7 +231,11 @@ export class PlateViewportRuntime {
 
     const voxelsChanged = !previous || previous.voxels !== next.voxels;
     if (voxelsChanged) this.replaceVoxels(next.voxels, next.overlay);
-    else if (previous.overlay !== next.overlay) this.applyOverlay(next.overlay);
+    else if (previous.overlay !== next.overlay)
+      // Clearing the overlay to null with unchanged voxels must fall back to the
+      // base temperature colors; without the fallback applyOverlay finds no
+      // colors and strands the previous overlay's colors on the mesh.
+      this.applyOverlay(next.overlay, next.voxels?.temperatureColors);
 
     if (voxelsChanged || !previous || previous.slice !== next.slice) this.applySlice(next.slice);
     if (!previous || previous.ports !== next.ports) this.replacePorts(next.ports);

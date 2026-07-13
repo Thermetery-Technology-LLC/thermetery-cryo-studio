@@ -25,6 +25,10 @@ double normInf(const std::vector<double>& r) {
   double m = 0;
   for (const double v : r) {
     const double a = std::fabs(v);
+    // A NaN residual must fail closed (like norm2, whose NaN propagates through
+    // the sqrt): `NaN > m` is false, so without this a NaN would leave m at 0
+    // and masquerade as converged. Return Infinity so `norm < tol` is false.
+    if (std::isnan(a)) return std::numeric_limits<double>::infinity();
     if (a > m) m = a;
   }
   return m;

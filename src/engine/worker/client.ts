@@ -47,6 +47,16 @@ class WorkerEngineClient implements EngineClient {
       for (const p of this.pending.values()) p.reject(err);
       this.pending.clear();
     };
+    this.worker.onmessageerror = () => {
+      // A message failed structured-clone deserialization: its payload is lost,
+      // so the matching request can never resolve and would strand the UI as
+      // "running" forever. The undecodable message carries no recoverable id, so
+      // reject every in-flight request rather than let one hang. The worker
+      // process itself is still usable, so we do not mark it dead.
+      const err = new Error('Engine worker sent an undeserializable message');
+      for (const p of this.pending.values()) p.reject(err);
+      this.pending.clear();
+    };
   }
 
   /** True once the worker crashed; getEngine() then replaces this client. */

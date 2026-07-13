@@ -418,4 +418,23 @@ describe('PlateViewportRuntime', () => {
     hiddenLayer.forEach((value, index) => expect(value).toBeCloseTo(wanted[index], 6));
     harness.runtime.dispose();
   });
+
+  it('reverts to base temperature colors when an overlay is cleared without a voxel change', () => {
+    const harness = createRuntime();
+    const scene = plans();
+    harness.runtime.apply(scene.temperature);
+    const mesh = internals(harness.runtime).voxelMesh!;
+
+    // Paint a quality overlay (same voxels), then clear it back to null. Voxels
+    // are unchanged, so the mesh is not rebuilt; the runtime must repaint the
+    // base temperature colors rather than strand the previous overlay's colors.
+    harness.runtime.apply(scene.quality);
+    harness.runtime.apply({ ...scene.quality, overlay: null });
+
+    const wanted = Array.from(scene.temperature.voxels!.temperatureColors.slice(3, 6));
+    instanceRgb(mesh, 1).forEach((value, index) =>
+      expect(value).toBeCloseTo(wanted[index], 6),
+    );
+    harness.runtime.dispose();
+  });
 });

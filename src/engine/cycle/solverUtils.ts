@@ -53,6 +53,10 @@ function normInf(r: number[]): number {
   let m = 0;
   for (const v of r) {
     const a = Math.abs(v);
+    // A NaN residual must fail closed (like norm2, whose NaN propagates through
+    // the sqrt): `NaN > m` is false, so without this a NaN would leave m at 0
+    // and masquerade as converged. Return Infinity so `norm < tol` is false.
+    if (Number.isNaN(a)) return Infinity;
     if (a > m) m = a;
   }
   return m;

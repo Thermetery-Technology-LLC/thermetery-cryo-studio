@@ -469,7 +469,10 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       if (core.hardFailed) {
         // Conduction hard failure: propagate the P2 behavior (the caller posts
         // NO_CONVERGENCE on !sol.ok). No charge readouts — the inverse never
-        // reached a usable iterate.
+        // reached a usable iterate. Still surface the edge that drove the level
+        // (as the error branch above does), so an insufficient/overcharged
+        // level is not silently dropped when the solve also hard-fails.
+        pushEdge(cur.edge);
         warnings.push(...core.warnings);
         return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings };
       }
