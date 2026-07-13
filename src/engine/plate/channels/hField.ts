@@ -38,6 +38,7 @@ import {
   kandlikarFfl,
   singlePhaseNu,
 } from './correlations';
+import type { GWFactors } from './correlations';
 import type { ChannelBins } from './geodesic';
 import type { MarchResult } from './march';
 import type { SatInterp, SatSample } from './satTable';
@@ -153,7 +154,8 @@ export function evaluateHField(packs: ChannelFieldPack[], opts: HFieldOptions): 
     P: number,
     dT: number,
     qppLag: number,
-  ): { h: number; chf: boolean } => {
+    cachedFactors: GWFactors | null,
+  ): { h: number; chf: boolean; factors: GWFactors | null } => {
     const pr = P / opts.Pcrit;
     if (!kandMode) {
       const r = solveWallFlux({
@@ -176,8 +178,11 @@ export function evaluateHField(packs: ChannelFieldPack[], opts: HFieldOptions): 
         },
         laggedQpp: qppLag,
         sigma: s.sigma,
+        // Per-bin E/S/hL bundle: the GW factors depend only on the (per-bin)
+        // state, so the caller freezes them once per bin (null on first face).
+        factors: cachedFactors ?? undefined,
       });
-      return { h: r.h, chf: r.chf };
+      return { h: r.h, chf: r.chf, factors: r.factors };
     }
     const ReL = Math.max((G * (1 - xq) * Dh) / s.muF, 50);
     const PrF = (s.cpF * s.muF) / s.kF;
@@ -194,6 +199,7 @@ export function evaluateHField(packs: ChannelFieldPack[], opts: HFieldOptions): 
         horizontal: true,
       }).h,
       chf: false,
+      factors: null,
     };
   };
 
@@ -206,6 +212,16 @@ export function evaluateHField(packs: ChannelFieldPack[], opts: HFieldOptions): 
     const hBinCount = new Float64Array(bins.nBins);
     let chf = false;
 
+    // Per-bin memo of the per-face-loop hoists. `interp.at` is per-bin (P is)
+    // AND mutates the interpolator's sticky clamp flags, so the sample is cached
+    // LAZILY — one at() call per bin a face actually touches, matching the exact
+    // set of clamped pressures the per-face code produced (idempotent flags ⇒
+    // byte-identical). `factorsByBin` freezes the ΔT-independent GW E/S/hL bundle
+    // per bin (GW mode only); all faces of a bin call boil() with the same
+    // regime-clamped xq, so one solveWallFlux computes it and the rest reuse it.
+    const sByBin: (SatSample | null)[] = new Array(bins.nBins).fill(null);
+    const factorsByBin: (GWFactors | null)[] = kandMode ? [] : new Array(bins.nBins).fill(null);
+
     for (let f = 0; f < nf; f++) {
       const j0 = binOfFace[f];
       const j = j0 < 0 ? bins.nBins - 1 : j0;
@@ -213,7 +229,7 @@ export function evaluateHField(packs: ChannelFieldPack[], opts: HFieldOptions): 
       const P = march.P[j];
       const G = march.G[j];
       const Dh = bins.Dh[j];
-      const s = interp.at(P);
+      const s = sByBin[j] ?? (sByBin[j] = interp.at(P));
       const TfBin = march.Tf[j];
       const Tw = TwFace ? TwFace[f] : Twall ? Twall[faceSolidCell[f]] : Number.NaN;
       const dT = Tw - TfBin;
@@ -221,7 +237,9 @@ export function evaluateHField(packs: ChannelFieldPack[], opts: HFieldOptions): 
       /** Boiling h at clamped quality xq, honoring wall availability. */
       const boil = (xq: number): number => {
         if (G < GW_G_MIN || G > GW_G_MAX || Dh < GW_DH_MIN) correlationRangeHit = true;
-        const b = boilH(xq, G, Dh, s, P, dT, qppBin[j]);
+        const cached = kandMode ? null : factorsByBin[j];
+        const b = boilH(xq, G, Dh, s, P, dT, qppBin[j], cached);
+        if (!kandMode && cached === null) factorsByBin[j] = b.factors;
         if (b.chf) chf = true;
         return b.h;
       };
