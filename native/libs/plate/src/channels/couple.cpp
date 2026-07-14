@@ -1,6 +1,6 @@
 // ============================================================================================
 // couple.cpp — E1 outer coupling orchestrator (N4.3, [F]). 1:1 port of
-// src/engine/plate/channels/couple.ts (e1-0.1.0). See couple.hpp for the scheme statement.
+// src/engine/plate/channels/couple.ts (e1-0.2.0). See couple.hpp for the scheme statement.
 //
 // The outer problem is the fixed point G: T_w → T_w′ on the wall-temperature field at the fed
 // wetted faces. Scheme (as shipped): damped Picard on the wall field with the GW E/S factors
@@ -450,7 +450,7 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
   double prevFNorm = INF;
 
   while (evals < maxOuter) {
-    progress(30 + static_cast<double>((55 * evals) / maxOuter),
+    progress(30 + std::round((55.0 * evals) / maxOuter),
              "outer evaluation " + std::to_string(evals + 1) + "/" + std::to_string(maxOuter));
     Evaluation ev = evalG(&w);
     if (args.onOuterEvaluation)

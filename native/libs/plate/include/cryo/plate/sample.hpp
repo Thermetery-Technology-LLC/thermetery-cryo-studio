@@ -22,4 +22,9 @@ cryo::TriangleMesh generateSamplePlate();
 /// Axis-aligned box [min,max] as a closed triangle soup (12 triangles), meters.
 cryo::TriangleMesh makeBoxMesh(const V3& min, const V3& max);
 
+/// The sample plate plus a fully detached solid island (a standalone box past the plate's x end).
+/// In internalChannels mode the island has no wetted face, so its component is excluded from the
+/// solve — the topology that exercises ISOLATED_SOLID / POWER_DROPPED (case plate-e1-detached-solid).
+cryo::TriangleMesh generateSamplePlateDetached();
+
 }  // namespace cryo::plate

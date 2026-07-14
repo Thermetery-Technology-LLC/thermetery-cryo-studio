@@ -667,7 +667,10 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
       if (core.hardFailed) {
         // Conduction hard failure: propagate the P2 behavior (the caller posts
         // NO_CONVERGENCE on !sol.ok). No charge readouts — the inverse never reached a
-        // usable iterate.
+        // usable iterate. Still surface the edge that drove the level (as the error
+        // branch above does), so an insufficient/overcharged level is not silently
+        // dropped when the solve also hard-fails.
+        pushEdge(cur.edge);
         for (const SimWarning& w : core.warnings) warnings.push_back(w);
         FloodedOutcome out;
         out.ok = true;

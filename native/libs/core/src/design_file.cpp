@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <unordered_set>
 
 #include "json_adapters.hpp"
 
@@ -228,7 +229,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
   }
 
   // Validate node kinds; an unknown kind rejects the whole file, naming the node.
-  std::vector<std::string> nodeIds;
+  std::unordered_set<std::string> nodeIds;
   for (size_t i = 0; i < data["nodes"].size(); ++i) {
     const auto& n = data["nodes"][i];
     if (!n.is_object() || !n.contains("id") || !n["id"].is_string() ||
@@ -246,17 +247,13 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       const std::string kindStr = kind.empty() ? "missing" : ("'" + kind + "'");
       return {false, "Design file node '" + id + "' has an unknown part kind (" + kindStr + ")"};
     }
-    nodeIds.push_back(id);
+    nodeIds.insert(id);
   }
 
   // Drop dangling edges silently; sanitize each surviving edge's data.line and extract it.
   std::vector<EdgeLine> edgeLines;
   ojson keptEdges = ojson::array();
-  auto idKnown = [&](const std::string& s) {
-    for (const auto& id : nodeIds)
-      if (id == s) return true;
-    return false;
-  };
+  auto idKnown = [&](const std::string& s) { return nodeIds.count(s) != 0; };
   for (const auto& e : data["edges"]) {
     if (!e.is_object() || !e.contains("id") || !e["id"].is_string() || !e.contains("source") ||
         !e["source"].is_string() || !e.contains("target") || !e["target"].is_string()) {

@@ -37,6 +37,8 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <vector>
 
 #include "cryo/plate/channels/correlations.hpp"
 #include "cryo/plate/channels/wallFlux.hpp"
@@ -62,6 +64,7 @@ double vaporH(double G, double Dh, const SatSample& s) {
 struct BoilH {
   double h{0};
   bool chf{false};
+  std::optional<GWFactors> factors;  ///< GW bundle (GW mode); nullopt in Kandlikar mode.
 };
 
 }  // namespace
@@ -84,7 +87,7 @@ HFieldResult evaluateHField(const std::vector<ChannelFieldPack>& packs, const HF
    * direct evaluation, no closure.
    */
   const auto boilH = [&](double xq, double G, double Dh, const SatSample& s, double P, double dT,
-                         double qppLag) -> BoilH {
+                         double qppLag, const std::optional<GWFactors>& cachedFactors) -> BoilH {
     const double pr = P / opts.Pcrit;
     if (!kandMode) {
       WallFluxInput in;
@@ -105,8 +108,11 @@ HFieldResult evaluateHField(const std::vector<ChannelFieldPack>& packs, const HF
       in.state.horizontal = true;
       in.laggedQpp = qppLag;
       in.sigma = s.sigma;
+      // Per-bin E/S/hL bundle: the GW factors depend only on the (per-bin)
+      // state, so the caller freezes them once per bin (nullopt on first face).
+      in.factors = cachedFactors;
       const WallFluxResult r = solveWallFlux(in);
-      return {r.h, r.chf};
+      return {r.h, r.chf, r.factors};
     }
     const double ReL = std::max((G * (1 - xq) * Dh) / s.muF, 50.0);
     const double PrF = (s.cpF * s.muF) / s.kF;
@@ -120,7 +126,7 @@ HFieldResult evaluateHField(const std::vector<ChannelFieldPack>& packs, const HF
     kin.hL = hL;
     kin.ffl = ffl.ffl;
     kin.horizontal = true;
-    return {kandlikar(kin).h, false};
+    return {kandlikar(kin).h, false, std::nullopt};
   };
 
   HFieldResult result;
@@ -139,6 +145,17 @@ HFieldResult evaluateHField(const std::vector<ChannelFieldPack>& packs, const HF
     std::vector<double> hBinCount(static_cast<std::size_t>(bins.nBins), 0.0);
     bool chf = false;
 
+    // Per-bin memo of the per-face-loop hoists (mirror of hField.ts). interp->at
+    // is per-bin (P is) AND mutates the interpolator's sticky clamp flags, so the
+    // sample is cached LAZILY — one at() call per bin a face touches, matching the
+    // exact set of clamped pressures the per-face code produced (idempotent flags
+    // ⇒ byte-identical). factorsByBin freezes the ΔT-independent GW E/S/hL bundle
+    // per bin (GW mode only); all faces of a bin call boil() with the same
+    // regime-clamped xq, so one solveWallFlux computes it and the rest reuse it.
+    std::vector<std::optional<SatSample>> sByBin(static_cast<std::size_t>(bins.nBins));
+    std::vector<std::optional<GWFactors>> factorsByBin(
+        kandMode ? 0 : static_cast<std::size_t>(bins.nBins));
+
     for (std::size_t f = 0; f < nf; f++) {
       const int16_t j0 = binOfFace[f];
       const int64_t j = j0 < 0 ? bins.nBins - 1 : j0;
@@ -146,7 +163,9 @@ HFieldResult evaluateHField(const std::vector<ChannelFieldPack>& packs, const HF
       const double P = march.P[static_cast<std::size_t>(j)];
       const double G = march.G[static_cast<std::size_t>(j)];
       const double Dh = bins.Dh[static_cast<std::size_t>(j)];
-      const SatSample s = interp->at(P);
+      std::optional<SatSample>& sSlot = sByBin[static_cast<std::size_t>(j)];
+      if (!sSlot.has_value()) sSlot = interp->at(P);
+      const SatSample& s = *sSlot;
       const double TfBin = march.Tf[static_cast<std::size_t>(j)];
       const double Tw = TwFace ? TwFace[f]
                         : Twall ? Twall[static_cast<std::size_t>(faceSolidCell[f])]
@@ -156,7 +175,10 @@ HFieldResult evaluateHField(const std::vector<ChannelFieldPack>& packs, const HF
       /** Boiling h at clamped quality xq, honoring wall availability. */
       const auto boil = [&](double xq) -> double {
         if (G < GW_G_MIN || G > GW_G_MAX || Dh < GW_DH_MIN) correlationRangeHit = true;
-        const BoilH b = boilH(xq, G, Dh, s, P, dT, qppBin[static_cast<std::size_t>(j)]);
+        const std::optional<GWFactors> cached =
+            kandMode ? std::optional<GWFactors>{} : factorsByBin[static_cast<std::size_t>(j)];
+        const BoilH b = boilH(xq, G, Dh, s, P, dT, qppBin[static_cast<std::size_t>(j)], cached);
+        if (!kandMode && !cached.has_value()) factorsByBin[static_cast<std::size_t>(j)] = b.factors;
         if (b.chf) chf = true;
         return b.h;
       };

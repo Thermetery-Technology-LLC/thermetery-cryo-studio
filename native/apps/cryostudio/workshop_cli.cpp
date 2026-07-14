@@ -408,6 +408,11 @@ int runE2e(AppState& app, const std::string& outPath) {
     const Vec3 target(wp[0] + 0.08, wp[1], wp[2] + 0.05);
     d.drag(d.ndc(wpPos), d.ndc(target));
     const cryo::app::TubeRoute* after = app.workshop.routes.find(tubeAId);
+    if (!e2eCheck(after != nullptr &&
+                      wpIndex < static_cast<int>(after->waypoints.size()),
+                  "step3: route present after drag")) {
+      return 1;
+    }
     const auto moved = after->waypoints[static_cast<std::size_t>(wpIndex)];
     if (!e2eCheck(moved[0] != wp[0] || moved[2] != wp[2], "step3: waypoint drag committed")) {
       return 1;

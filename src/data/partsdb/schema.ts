@@ -252,7 +252,7 @@ function requireNumber(
   value: unknown,
   path: string,
   errors: ValidationError[],
-  opts: { positive?: boolean; nonNegative?: boolean; allowInfinity?: boolean } = {},
+  opts: { positive?: boolean; nonNegative?: boolean; allowInfinity?: boolean; atMost?: number } = {},
 ): void {
   if (value === undefined || value === null) {
     errors.push({ path, code: 'MISSING', message: `${path} is required` });
@@ -273,6 +273,9 @@ function requireNumber(
   if (opts.nonNegative && (value as number) < 0) {
     errors.push({ path, code: 'OUT_OF_RANGE', message: `${path} must be >= 0` });
   }
+  if (opts.atMost !== undefined && (value as number) > opts.atMost) {
+    errors.push({ path, code: 'OUT_OF_RANGE', message: `${path} must be <= ${opts.atMost}` });
+  }
 }
 
 /** Validate an optional number if present (skip if undefined). */
@@ -281,7 +284,7 @@ function optionalNumber(
   key: string,
   path: string,
   errors: ValidationError[],
-  opts: { positive?: boolean; nonNegative?: boolean; allowInfinity?: boolean } = {},
+  opts: { positive?: boolean; nonNegative?: boolean; allowInfinity?: boolean; atMost?: number } = {},
 ): void {
   if (obj[key] === undefined) return;
   requireNumber(obj[key], path, errors, opts);
@@ -332,8 +335,8 @@ function validateParams(
     case 'compressor':
       requireNumber(p['displacement'], 'params.displacement', errors, { positive: true });
       requireNumber(p['speed'], 'params.speed', errors, { positive: true });
-      requireNumber(p['etaVolumetric'], 'params.etaVolumetric', errors, { positive: true });
-      requireNumber(p['etaIsentropic'], 'params.etaIsentropic', errors, { positive: true });
+      requireNumber(p['etaVolumetric'], 'params.etaVolumetric', errors, { positive: true, atMost: 1 });
+      requireNumber(p['etaIsentropic'], 'params.etaIsentropic', errors, { positive: true, atMost: 1 });
       requireNumber(p['heatLossFraction'], 'params.heatLossFraction', errors, { nonNegative: true });
       optionalNumber(p, 'etaVolSlope', 'params.etaVolSlope', errors);
       optionalNumber(p, 'internalVolume', 'params.internalVolume', errors, { positive: true });

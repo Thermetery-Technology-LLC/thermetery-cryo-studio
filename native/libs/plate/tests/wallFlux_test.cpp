@@ -201,6 +201,53 @@ void runQHardCapAssert() {
         std::string("got chf=") + (r.chf ? "true" : "false"));
 }
 
+// -------------------------------------------------------------------------------------------
+// WP5 hoist parity (mirror of wallFlux.test.ts): the E1 per-face hot loop hoists the per-bin GW
+// E/S/hL bundle and hands it to solveWallFlux via WallFluxInput.factors. That MUST be a pure
+// no-op — bit-identical to letting the solver recompute gwFactors itself — across the bisection
+// (ΔT>0) and the ΔT≤0 short-circuit paths.
+void runFactorsHoistAssert() {
+  GungorWintertonInput state;  // GW1_STATE-style property block, all finite/positive.
+  state.G = 300.0;
+  state.x = 0.2;
+  state.Dh = 0.005;
+  state.rhoF = 1295.0;
+  state.rhoG = 14.4;
+  state.muF = 2.67e-4;
+  state.muG = 1.07e-5;
+  state.kF = 0.092;
+  state.PrF = 3.8;
+  state.hfg = 1.986e5;
+  state.horizontal = true;
+  state.pr = 0.072;
+  state.mGramsPerMol = 102.0;
+
+  const double laggedQpp = 20000.0;
+  const double sigma = 0.0106;
+  const double twTfPairs[3][2] = {{255.7, 251.3}, {250.0, 250.0}, {245.0, 250.0}};
+  for (const auto& twTf : twTfPairs) {
+    WallFluxInput base;
+    base.Tw = twTf[0];
+    base.Tf = twTf[1];
+    base.state = state;
+    base.laggedQpp = laggedQpp;
+    base.sigma = sigma;
+
+    // Same inputs solveWallFlux uses internally: lag = max(0, laggedQpp).
+    GungorWintertonInput lagState = state;
+    lagState.qpp = std::max(0.0, laggedQpp);
+    WallFluxInput hoisted = base;
+    hoisted.factors = cryo::plate::gwFactors(lagState);
+
+    const WallFluxResult a = solveWallFlux(base);
+    const WallFluxResult b = solveWallFlux(hoisted);
+    check(sameBits(a.qpp, b.qpp) && sameBits(a.h, b.h) && a.chf == b.chf &&
+              sameBits(a.factors.E, b.factors.E) && sameBits(a.factors.S, b.factors.S) &&
+              sameBits(a.factors.hL, b.factors.hL),
+          "WP5: caller-frozen factors == internal recompute, bit-for-bit");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -213,6 +260,9 @@ int main() {
 
     // Native (non-golden) assertion pinning the 1e7 hard cap as the binding runaway clamp.
     runQHardCapAssert();
+
+    // WP5: caller-frozen per-bin GW factors == internal recompute (pure hoist).
+    runFactorsHoistAssert();
 
     std::printf("[wallFlux] ran %zu module case(s)\n", ids.size());
     std::printf("[wallFlux] worst rel error (gates: qpp/h 1e-9, factors 2e-13):\n");

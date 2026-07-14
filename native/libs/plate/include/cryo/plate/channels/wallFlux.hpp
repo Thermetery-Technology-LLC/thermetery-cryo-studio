@@ -11,6 +11,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 
 #include "cryo/plate/channels/correlations.hpp"  // GungorWintertonInput, GWFactors
 
@@ -27,6 +28,11 @@ struct WallFluxInput {
   GungorWintertonInput state;
   double laggedQpp{0};  ///< Lagged bin heat flux for the E/S factors, W/m².
   double sigma{0};      ///< Surface tension for the Zuber CHF bracket cap, N/m (≤ 0 disables).
+  /// Pre-frozen per-BIN E/S/hL bundle. The GW factors are a pure function of `state` (at the
+  /// lagged flux) and never depend on ΔT, so a caller evaluating many faces of one bin may
+  /// compute the bundle ONCE and pass it here; the solver then skips its own gwFactors call.
+  /// Absent ⇒ computed internally (identical value). Pure hoist — output stays byte-identical.
+  std::optional<GWFactors> factors;
 };
 
 struct WallFluxResult {

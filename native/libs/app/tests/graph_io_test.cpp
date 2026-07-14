@@ -322,6 +322,109 @@ void realEditWritesGate() {
   check(reparsed["nodes"].is_array() && reparsed["nodes"].empty(), "nodes array emptied");
 }
 
+// ---- WP3: appending many nodes/edges must not dangle the in-place patch pointers ------------
+// patchGraph indexes the existing document nodes/edges by raw ojson* into doc["nodes"]/["edges"],
+// then appends new elements. If a stored pointer is dereferenced AFTER an append reallocates the
+// backing array, the patch writes into freed memory and is silently lost (or crashes). This gate
+// orders the patch vectors so a MODIFIED existing element trails a large block of NEW elements,
+// forcing several reallocations before the existing element is patched: on the buggy code the
+// edit lands in the stale buffer and the live document keeps the OLD value; the fix patches the
+// live element first, so the new value survives to save().
+void reallocUseAfterFreeGate() {
+  constexpr int kNew = 128;  // enough appends to force multiple std::vector reallocations
+
+  // ---- nodes ----
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[)"
+        R"({"id":"keepA","position":{"x":0,"y":0},"data":{"kind":"compressor"}},)"
+        R"({"id":"keepB","position":{"x":1,"y":0},"data":{"kind":"txv","superheat":7}}],)"
+        R"("edges":[]})";
+    DesignFile df;
+    check(df.open(src).ok, "realloc(nodes): fixture opens");
+    auto g = graph_io::readGraph(df);
+    check(g.nodes.size() == 2, "realloc(nodes): two existing nodes reified");
+
+    // Build a patch vector: many NEW coldplate nodes first, then the two EXISTING nodes at the
+    // tail — keepB with a CHANGED superheat so a lost patch is observable. The existing nodes are
+    // patched only after every append has already reallocated the array.
+    std::vector<PartNode> patch;
+    patch.reserve(kNew + 2);
+    for (int i = 0; i < kNew; ++i) {
+      PartNode np;
+      np.id = "new-node-" + std::to_string(i);
+      np.position = Vec2{static_cast<double>(i), 0.0};
+      np.data = defaultPartData(PartKind::Coldplate);
+      patch.push_back(np);
+    }
+    PartNode keepA = *std::find_if(g.nodes.begin(), g.nodes.end(),
+                                   [](const PartNode& n) { return n.id == "keepA"; });
+    PartNode keepB = *std::find_if(g.nodes.begin(), g.nodes.end(),
+                                   [](const PartNode& n) { return n.id == "keepB"; });
+    std::get<TxvData>(keepB.data).superheat = 42.0;  // the edit that must survive
+    patch.push_back(keepA);
+    patch.push_back(keepB);
+
+    graph_io::patchGraph(df, patch, {});
+    const auto saved = nlohmann::json::parse(df.save());
+    check(saved["nodes"].size() == static_cast<size_t>(kNew + 2),
+          "realloc(nodes): all appended nodes present");
+
+    auto findNode = [&](const std::string& id) -> const nlohmann::json* {
+      for (const auto& n : saved["nodes"])
+        if (n.contains("id") && n["id"] == id) return &n;
+      return nullptr;
+    };
+    const nlohmann::json* kb = findNode("keepB");
+    check(kb != nullptr, "realloc(nodes): existing node keepB survives");
+    // The load-bearing assertion: the trailing existing node's edit landed in the LIVE document
+    // (buggy code deref'd a dangling pointer and lost it, leaving superheat == 7).
+    check(kb != nullptr && (*kb)["data"]["superheat"] == 42.0,
+          "realloc(nodes): trailing existing-node patch survived array reallocation (no UAF)",
+          kb ? (*kb)["data"].dump() : std::string("keepB missing"));
+    check(findNode("keepA") != nullptr, "realloc(nodes): existing node keepA survives");
+  }
+
+  // ---- edges ----
+  {
+    const std::string src =
+        R"({"version":4,"app":"cryo-studio","nodes":[)"
+        R"({"id":"a","position":{"x":0,"y":0},"data":{"kind":"compressor"}},)"
+        R"({"id":"b","position":{"x":1,"y":0},"data":{"kind":"condenser"}}],)"
+        R"("edges":[{"id":"eKeep","source":"a","target":"b","sourceHandle":"out",)"
+        R"("targetHandle":"in"}]})";
+    DesignFile df;
+    check(df.open(src).ok, "realloc(edges): fixture opens");
+    auto g = graph_io::readGraph(df);
+    check(g.edges.size() == 1, "realloc(edges): one existing edge reified");
+
+    std::vector<PartEdge> patch;
+    patch.reserve(kNew + 1);
+    for (int i = 0; i < kNew; ++i) {
+      PartEdge ne;
+      ne.id = "new-edge-" + std::to_string(i);
+      ne.source = "a";
+      ne.target = "b";
+      patch.push_back(ne);
+    }
+    PartEdge keep = g.edges.front();          // "eKeep"
+    keep.targetHandle = std::string("inX");   // the edit that must survive
+    patch.push_back(keep);
+
+    graph_io::patchGraph(df, g.nodes, patch);
+    const auto saved = nlohmann::json::parse(df.save());
+    check(saved["edges"].size() == static_cast<size_t>(kNew + 1),
+          "realloc(edges): all appended edges present");
+    const nlohmann::json* ek = nullptr;
+    for (const auto& e : saved["edges"])
+      if (e.contains("id") && e["id"] == "eKeep") ek = &e;
+    check(ek != nullptr, "realloc(edges): existing edge eKeep survives");
+    check(ek != nullptr && (*ek)["targetHandle"] == "inX",
+          "realloc(edges): trailing existing-edge patch survived array reallocation (no UAF)",
+          ek ? ek->dump() : std::string("eKeep missing"));
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -331,6 +434,7 @@ void run() {
   primitiveEdgeDataGate();
   ambientRawGate();
   realEditWritesGate();
+  reallocUseAfterFreeGate();
 }
 
 }  // namespace

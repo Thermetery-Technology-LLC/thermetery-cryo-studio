@@ -71,12 +71,10 @@ export interface ChargeStateInputs {
   h4: number;
 
   /**
-   * Per-line pressure drops, Pa. Individual fields default to 0 when the
-   * corresponding line is absent. Used to place the liquid- and two-phase-line
-   * mean-property evaluation points.
+   * Liquid-line pressure drop, Pa. Defaults to 0 when the liquid line is
+   * absent. Used to place the liquid-line mean-property evaluation point.
    */
   dpLiquid: number;
-  dpTwoPhase: number;
 }
 
 export interface ChargeResult {

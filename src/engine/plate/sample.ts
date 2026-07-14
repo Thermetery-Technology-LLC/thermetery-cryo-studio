@@ -107,3 +107,23 @@ export function makeBoxMesh(min: V3, max: V3): TriangleMesh {
   quad(t, [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]); // +x
   return { positions: new Float32Array(t) };
 }
+
+/**
+ * The sample plate PLUS a fully detached solid island — the sample plate's
+ * triangle soup concatenated with a standalone 10 × 10 × 8 mm box at
+ * x ∈ [65, 75] mm (a 5 mm void gap past the plate's x = 60 mm end face). The
+ * island shares no solid voxel face with the plate and, in `internalChannels`
+ * mode, has no wetted face of its own, so its connected component carries no
+ * Robin coupling and is excluded from the conduction solve (fdm.ts) — any heat
+ * load landing on it is reported back as `excludedPower`. This is the reachable-
+ * from-CAD topology that exercises the ISOLATED_SOLID / POWER_DROPPED path on
+ * the E1 coupled-channels branch (validation case plate-e1-detached-solid).
+ */
+export function generateSamplePlateDetached(): TriangleMesh {
+  const plate = generateSamplePlate();
+  const island = makeBoxMesh([0.065, 0.025, 0], [0.075, 0.035, 0.008]);
+  const positions = new Float32Array(plate.positions.length + island.positions.length);
+  positions.set(plate.positions, 0);
+  positions.set(island.positions, plate.positions.length);
+  return { positions };
+}

@@ -39,6 +39,7 @@ class DistHeap {
   int32_t length() const { return size; }
 
   void push(double distance, int32_t linIdx) {
+    if (static_cast<size_t>(size) == dist.size()) grow();
     int32_t c = size++;
     dist[static_cast<size_t>(c)] = distance;
     lin[static_cast<size_t>(c)] = linIdx;
@@ -106,6 +107,18 @@ class DistHeap {
     const int32_t tl = lin[static_cast<size_t>(a)];
     lin[static_cast<size_t>(a)] = lin[static_cast<size_t>(b)];
     lin[static_cast<size_t>(b)] = tl;
+  }
+
+  // Grow the backing arrays when full. This is a push-on-improve (no decrease-key) Dijkstra, so
+  // the number of simultaneous live + stale entries can exceed the seed-based initial capacity (a
+  // wide full inlet face feeding a thin cavity is the pathological case: peak entries outrun
+  // nCells). Doubling preserves every element in its slot, so the (distance, linearIndex) pop
+  // order — and therefore all output — is unchanged; only formerly-out-of-bounds pushes are now
+  // retained. Mirrors DistHeap.grow() in geodesic.ts.
+  void grow() {
+    const size_t nextCap = dist.empty() ? 1 : dist.size() * 2;
+    dist.resize(nextCap);
+    lin.resize(nextCap);
   }
 };
 

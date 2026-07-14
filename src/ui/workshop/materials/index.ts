@@ -55,6 +55,18 @@ export function selectionEmissive(): Color {
   return cssColor('--accent', '#53d7f0');
 }
 
+/**
+ * Cached accent-emissive color for {@link applySelection}. `applySelection` runs
+ * once per part mesh per React render, so resolving the `--accent` custom
+ * property through `getComputedStyle` there would force a style recalc on the
+ * render hot path. The theme is fixed after load (no runtime theme switch), so
+ * the accent is resolved lazily once and reused — matching the existing
+ * `useMemo(() => cssColor(...), [])` convention the meshes use for their base
+ * colors. Read-only: callers `.copy()` its value into their own material, never
+ * mutate this instance.
+ */
+let cachedAccentEmissive: Color | null = null;
+
 /** Emissive intensity used for the selected-state highlight. */
 export const SELECTED_EMISSIVE_INTENSITY = 0.6;
 
@@ -63,9 +75,17 @@ export const SELECTED_EMISSIVE_INTENSITY = 0.6;
  * minted by this factory. Meshes call this each render with their current
  * selection flag — it is the one place the highlight look is defined, so a
  * future TSL emissive node lands here too. Mutates and returns `mat`.
+ *
+ * Recolors the material's own emissive Color in place (no per-render allocation
+ * and no `getComputedStyle` on the hot path — see {@link cachedAccentEmissive}).
  */
 export function applySelection<T extends MeshStandardMaterial>(mat: T, selected: boolean | undefined): T {
-  mat.emissive = selected ? selectionEmissive() : new Color(0x000000);
+  if (selected) {
+    if (cachedAccentEmissive === null) cachedAccentEmissive = selectionEmissive();
+    mat.emissive.copy(cachedAccentEmissive);
+  } else {
+    mat.emissive.setHex(0x000000);
+  }
   mat.emissiveIntensity = SELECTED_EMISSIVE_INTENSITY;
   return mat;
 }

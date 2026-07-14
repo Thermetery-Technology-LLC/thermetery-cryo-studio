@@ -65,6 +65,15 @@ export interface WallFluxInput {
    * hard 10 MW/m² cap alone bounds the bracket.
    */
   sigma: number;
+  /**
+   * Pre-frozen E/S/hL bundle for this face's BIN. The GW factors are a pure
+   * function of `state` (at the lagged flux) and never depend on ΔT, so a
+   * caller that evaluates many faces of the same bin may compute the bundle
+   * ONCE and pass it here — the solver then skips its own gwFactors call. When
+   * absent the solver computes it internally (identical value); presence is a
+   * pure hoist and MUST leave every output byte-identical.
+   */
+  factors?: GWFactors;
 }
 
 export interface WallFluxResult {
@@ -111,9 +120,10 @@ export function solveFluxBisection(
 export function solveWallFlux(inp: WallFluxInput): WallFluxResult {
   const dT = inp.Tw - inp.Tf;
 
-  // E/S/hL frozen at the lagged bin flux (see header).
+  // E/S/hL frozen at the lagged bin flux (see header). A caller may hand us the
+  // per-bin bundle to skip the recompute (pure hoist — identical value).
   const lag = Math.max(0, inp.laggedQpp);
-  const factors = gwFactors({ ...inp.state, qpp: lag });
+  const factors = inp.factors ?? gwFactors({ ...inp.state, qpp: lag });
   const { E, S, hL } = factors;
   const poolOf = (q: number): number => cooperPoolH(inp.state.pr, inp.state.mGramsPerMol, q);
 

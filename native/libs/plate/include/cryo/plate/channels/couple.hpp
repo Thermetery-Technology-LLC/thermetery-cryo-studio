@@ -1,7 +1,7 @@
 // ============================================================================================
 // cryo/plate/channels/couple.hpp — E1 outer coupling orchestrator (N4.3, [F]).
 //
-// 1:1 port of src/engine/plate/channels/couple.ts (e1-0.1.0). The outer problem is the fixed
+// 1:1 port of src/engine/plate/channels/couple.ts (e1-0.2.0). The outer problem is the fixed
 // point G: T_w → T_w′ on the wall-temperature field at the fed wetted faces. Scheme (frozen,
 // binding): damped Picard on the wall field with the GW E/S factors frozen at the LAGGED bin
 // flux, full ω = 1 steps (map self-contractive, gain 0.6–0.83), growth safeguard (2 consecutive
@@ -29,7 +29,7 @@
 namespace cryo::plate {
 
 /// E1 (plate per-channel) engine semver — also read by the golden ledger (algorithm identity).
-inline constexpr const char* E1_ENGINE_VERSION = "e1-0.1.0";
+inline constexpr const char* E1_ENGINE_VERSION = "e1-0.2.0";
 
 /// One per-outer-evaluation observation (the golden-gated trajectory triple).
 struct OuterEvaluationStep {

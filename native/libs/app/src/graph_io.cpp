@@ -474,14 +474,19 @@ void patchGraph(cryo::DesignFile& df, const std::vector<PartNode>& nodes,
   wantNodeIds.reserve(nodes.size());
   for (const auto& n : nodes) wantNodeIds.insert(n.id);
 
-  // Patch existing / append new.
+  // Patch existing, THEN append new — in two separate passes. The pointers in docNodeById alias
+  // the elements of doc["nodes"]; appending to that array can reallocate its backing storage and
+  // dangle every stored pointer (WP3 use-after-free). Patching every existing node first (no
+  // push_back yet) keeps those pointers valid for the whole pass; the append pass touches no
+  // stored pointer (docNodeById.find only reads keys). The observable result is identical to the
+  // single interleaved loop — existing objects stay at their document positions, new ones append
+  // at the tail in vector order (matching addPart's tail push).
   for (const auto& n : nodes) {
     auto it = docNodeById.find(n.id);
-    if (it != docNodeById.end()) {
-      patchNodeObject(*it->second, n);
-    } else {
-      doc["nodes"].push_back(buildNodeObject(n));
-    }
+    if (it != docNodeById.end()) patchNodeObject(*it->second, n);
+  }
+  for (const auto& n : nodes) {
+    if (docNodeById.find(n.id) == docNodeById.end()) doc["nodes"].push_back(buildNodeObject(n));
   }
   // Erase document nodes whose id is no longer wanted (preserve the order of the survivors).
   {
@@ -506,13 +511,14 @@ void patchGraph(cryo::DesignFile& df, const std::vector<PartNode>& nodes,
   wantEdgeIds.reserve(edges.size());
   for (const auto& e : edges) wantEdgeIds.insert(e.id);
 
+  // Same two-pass discipline as nodes: patch existing edges (pointers into doc["edges"] stay
+  // valid) before any append reallocates the array and dangles them (WP3 use-after-free).
   for (const auto& e : edges) {
     auto it = docEdgeById.find(e.id);
-    if (it != docEdgeById.end()) {
-      patchEdgeObject(*it->second, e);
-    } else {
-      doc["edges"].push_back(buildEdgeObject(e));
-    }
+    if (it != docEdgeById.end()) patchEdgeObject(*it->second, e);
+  }
+  for (const auto& e : edges) {
+    if (docEdgeById.find(e.id) == docEdgeById.end()) doc["edges"].push_back(buildEdgeObject(e));
   }
   {
     ojson kept = ojson::array();

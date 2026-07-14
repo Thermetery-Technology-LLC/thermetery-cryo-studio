@@ -130,10 +130,35 @@ export function normalizeWarningCodes(w: SimWarning[]): string[] {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Fail-closed relative error. When exactly one of `a`/`b` is non-finite (finite
+ * on one backend, NaN/Inf on the other) the value is a real cross-backend
+ * divergence and this returns `Infinity` so the gate trips — never silently
+ * masked by `NaN > worst` being false (or by `Inf/Inf → NaN`). When BOTH are
+ * non-finite it returns 0 (agreement: both engines emit NaN for the same
+ * void/excluded quantity). Otherwise `|a-b| / max(|a|,|b|)`.
+ */
 function relErr(a: number, b: number): number {
+  const fa = Number.isFinite(a);
+  const fb = Number.isFinite(b);
+  if (fa !== fb) return Infinity;
+  if (!fa) return 0; // both non-finite ⇒ agreement
   const denom = Math.max(Math.abs(a), Math.abs(b));
   if (denom === 0) return 0;
   return Math.abs(a - b) / denom;
+}
+
+/**
+ * Fail-closed absolute error with the same non-finite discipline as
+ * {@link relErr}: `Infinity` on an asymmetric non-finite, 0 when both are
+ * non-finite, else `|a-b|`.
+ */
+function absErr(a: number, b: number): number {
+  const fa = Number.isFinite(a);
+  const fb = Number.isFinite(b);
+  if (fa !== fb) return Infinity;
+  if (!fa) return 0; // both non-finite ⇒ agreement
+  return Math.abs(a - b);
 }
 
 function setsEqual(a: string[], b: string[]): boolean {
@@ -166,8 +191,11 @@ export function checkPlateParity(
     for (let i = 0; i < n; i++) {
       const ta = a.T[i];
       const tb = b.T[i];
-      if (!Number.isFinite(ta) || !Number.isFinite(tb)) continue; // void
-      const d = Math.abs(ta - tb);
+      // Skip only a SHARED void (NaN on both backends). A cell finite on one and
+      // NaN on the other is a real divergence, not a void: absErr returns
+      // Infinity ⇒ the gate trips (the old `||` skip masked it).
+      if (!Number.isFinite(ta) && !Number.isFinite(tb)) continue;
+      const d = absErr(ta, tb);
       if (d > worst) {
         worst = d;
         where = `cell ${i}`;
@@ -189,21 +217,33 @@ export function checkPlateParity(
     const byIdB = new Map<number, PlateChannelsResult['channels'][number]>();
     for (const c of chB.channels) byIdB.set(c.id, c);
 
+    // Channel-id set identity, BOTH directions + count. A channel present on only
+    // one backend (or a count mismatch) is always a structural failure — a
+    // one-directional scan over A alone would never see a channel that exists
+    // only on B. Gated unconditionally (not behind flagsMustMatch).
+    const idsA = chA.channels.map((c) => c.id).sort((x, y) => x - y);
+    const idsB = chB.channels.map((c) => c.id).sort((x, y) => x - y);
+    const setMatch = idsA.length === idsB.length && idsA.every((v, i) => v === idsB[i]);
+    gates.push({
+      gate: 'channelSet',
+      worst: setMatch ? 0 : 1,
+      threshold: 0,
+      where: setMatch ? '(match)' : `channel ids [${idsA.join(',')}] vs [${idsB.join(',')}]`,
+      pass: setMatch,
+    });
+
     let worstMdot = 0;
     let whereMdot = '(none)';
     let worstX = 0;
     let whereX = '(none)';
+    let worstMargin = 0;
+    let whereMargin = '(none)';
     let flagsPass = true;
     let whereFlag = '(none)';
 
     for (const ca of chA.channels) {
       const cb = byIdB.get(ca.id);
-      if (!cb) {
-        // A channel present on one side only is an unconditional flag failure.
-        flagsPass = false;
-        whereFlag = `channel ${ca.id} (missing on b)`;
-        continue;
-      }
+      if (!cb) continue; // missing on b — already failed by the channelSet gate.
 
       const em = relErr(ca.mdot, cb.mdot);
       if (em > worstMdot) {
@@ -211,21 +251,31 @@ export function checkPlateParity(
         whereMdot = `channel ${ca.id}`;
       }
 
-      // Exit quality: null (superheated) treated as 0 for the absolute check;
-      // a null-vs-number mismatch is caught by the dryout/regime flag instead.
-      const xa = ca.exitQuality ?? 0;
-      const xb = cb.exitQuality ?? 0;
-      const ex = Math.abs(xa - xb);
+      // Exit quality: null (superheated) maps to NaN so a null-vs-number mismatch
+      // fails closed (absErr ⇒ Infinity, superheated ≠ saturated-0); both-null
+      // agrees (⇒ 0); number-vs-number is the ordinary absolute check.
+      const ex = absErr(ca.exitQuality ?? NaN, cb.exitQuality ?? NaN);
       if (ex > worstX) {
         worstX = ex;
         whereX = `channel ${ca.id}`;
       }
 
-      // Dryout flag with the margin escape: a mismatch is excused only when the
-      // side that flagged sits within marginEscapeK of the threshold.
+      // Continuous dryout margin as a gated QUANTITY (not merely the boolean's
+      // escape hatch): the backends' margins must agree within marginEscapeK.
+      // Also fails closed on an asymmetric NaN margin.
+      const emg = absErr(ca.dryoutMarginK, cb.dryoutMarginK);
+      if (emg > worstMargin) {
+        worstMargin = emg;
+        whereMargin = `channel ${ca.id}`;
+      }
+
+      // Dryout flag with the margin escape: a mismatch is excused only when BOTH
+      // sides sit within marginEscapeK of the threshold (near the boundary the
+      // boolean is fragile but the continuous margins agree). If EITHER side is
+      // clear of the band the disagreement is real — hence AND, not OR.
       if (ca.dryout !== cb.dryout) {
         const nearBoundary =
-          Math.abs(ca.dryoutMarginK) < g.marginEscapeK || Math.abs(cb.dryoutMarginK) < g.marginEscapeK;
+          Math.abs(ca.dryoutMarginK) < g.marginEscapeK && Math.abs(cb.dryoutMarginK) < g.marginEscapeK;
         if (!nearBoundary) {
           flagsPass = false;
           whereFlag = `channel ${ca.id} (dryout ${ca.dryout} vs ${cb.dryout})`;
@@ -246,6 +296,13 @@ export function checkPlateParity(
       threshold: g.xOutAbsTol,
       where: whereX,
       pass: worstX <= g.xOutAbsTol,
+    });
+    gates.push({
+      gate: 'dryoutMargin',
+      worst: worstMargin,
+      threshold: g.marginEscapeK,
+      where: whereMargin,
+      pass: worstMargin <= g.marginEscapeK,
     });
     if (g.flagsMustMatch) {
       gates.push({ gate: 'flags', worst: flagsPass ? 0 : 1, threshold: 0, where: whereFlag, pass: flagsPass });
@@ -361,7 +418,7 @@ export function checkCycleParity(
       ['dischargeT', la.dischargeT, lb.dischargeT],
     ];
     for (const [name, va, vb] of tFields) {
-      const e = Math.abs(va - vb);
+      const e = absErr(va, vb);
       if (e > worstT) {
         worstT = e;
         whereT = `loop ${i} ${name}`;

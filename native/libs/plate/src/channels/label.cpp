@@ -421,8 +421,9 @@ ResolvePortsResult resolvePorts(const VoxelGrid& grid, const std::vector<uint8_t
       fedChannelIds.push_back(c);
       std::vector<int64_t>& inArr = inIt->second;
       std::vector<int64_t>& outArr = outIt->second;
-      std::sort(inArr.begin(), inArr.end(), [](int64_t a, int64_t b) { return a < b; });
-      std::sort(outArr.begin(), outArr.end(), [](int64_t a, int64_t b) { return a < b; });
+      // assignRegion pushes mouth cells in ascending linear-index order (single
+      // idx=0..total scan), and the sphere-snap path sets a one-element array,
+      // so both arrays are already ascending — no re-sort needed.
       // Explicit int64→int32 narrowing at the result boundary (MSVC /WX rejects the implicit
       // vector<int32_t>(int64_t range) constructor with C4244; GCC allows it silently).
       std::vector<int32_t> inNarrow;

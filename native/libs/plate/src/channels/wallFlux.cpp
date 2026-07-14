@@ -82,11 +82,17 @@ FluxBisectionResult solveFluxBisection(const std::function<double(double)>& hOfQ
 WallFluxResult solveWallFlux(const WallFluxInput& inp) {
   const double dT = inp.Tw - inp.Tf;
 
-  // E/S/hL frozen at the lagged bin flux (see header).
+  // E/S/hL frozen at the lagged bin flux (see header). A caller may hand us the
+  // per-bin bundle to skip the recompute (pure hoist — identical value).
   const double lag = std::max(0.0, inp.laggedQpp);
-  GungorWintertonInput lagState = inp.state;
-  lagState.qpp = lag;
-  const GWFactors factors = gwFactors(lagState);
+  GWFactors factors;
+  if (inp.factors.has_value()) {
+    factors = *inp.factors;
+  } else {
+    GungorWintertonInput lagState = inp.state;
+    lagState.qpp = lag;
+    factors = gwFactors(lagState);
+  }
   const double E = factors.E;
   const double S = factors.S;
   const double hL = factors.hL;

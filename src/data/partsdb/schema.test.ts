@@ -216,3 +216,33 @@ describe('validatePartRecord — NaN / non-finite params fail', () => {
     expect(res.errors.some((e) => e.path === 'params.speed' && e.code === 'WRONG_TYPE')).toBe(true);
   });
 });
+
+describe('validatePartRecord — efficiency bounds (0..1]', () => {
+  it('rejects etaIsentropic > 1 (was previously accepted)', () => {
+    const rec = {
+      ...validCompressor,
+      params: { ...validCompressor.params, etaIsentropic: 2.0 },
+    };
+    const res = validatePartRecord(rec);
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.path === 'params.etaIsentropic' && e.code === 'OUT_OF_RANGE')).toBe(true);
+  });
+
+  it('rejects etaVolumetric > 1', () => {
+    const rec = {
+      ...validCompressor,
+      params: { ...validCompressor.params, etaVolumetric: 1.5 },
+    };
+    const res = validatePartRecord(rec);
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.path === 'params.etaVolumetric' && e.code === 'OUT_OF_RANGE')).toBe(true);
+  });
+
+  it('accepts efficiencies exactly at 1 (upper bound is inclusive)', () => {
+    const rec = {
+      ...validCompressor,
+      params: { ...validCompressor.params, etaVolumetric: 1, etaIsentropic: 1 },
+    };
+    expect(validatePartRecord(rec).ok).toBe(true);
+  });
+});

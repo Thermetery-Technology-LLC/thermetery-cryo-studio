@@ -496,7 +496,16 @@ export function makeSatInterp(table: SatTable): SatInterp {
   };
 
   const at = (Pq: number): SatSample => {
-    let xq = Number.isFinite(Pq) && Pq > 0 ? Math.log(Pq) : xLo;
+    let xq: number;
+    if (Number.isFinite(Pq) && Pq > 0) {
+      xq = Math.log(Pq);
+    } else {
+      // Invalid query (NaN or non-positive P): coerce to the low endpoint AND
+      // flag the clamp so the caller emits PROPS_TABLE_CLAMP — an invalid input
+      // is an out-of-range input, not a silent "exactly at row 0".
+      xq = xLo;
+      state.clampedLow = true;
+    }
     if (xq <= xLo) {
       if (xq < xLo) state.clampedLow = true;
       // At or below the low endpoint ⇒ clamp to row 0's sample (segment 0, t=0).

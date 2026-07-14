@@ -116,4 +116,26 @@ describe('solveWallFlux', () => {
     expect(Object.is(a.h, b.h)).toBe(true);
     expect(a.factors).toEqual(b.factors);
   });
+
+  it('caller-frozen factors input == internal recompute, bit-for-bit (WP5 hoist parity)', () => {
+    // The E1 per-face hot loop hoists the per-bin GW E/S/hL bundle and passes it
+    // in via `factors`. That MUST be a pure no-op — identical bits vs letting
+    // solveWallFlux recompute gwFactors itself — across the bisection (ΔT>0) and
+    // the ΔT≤0 short-circuit paths.
+    for (const [Tw, Tf] of [
+      [255.7, 251.3],
+      [250, 250],
+      [245, 250],
+    ] as const) {
+      const base = input(Tw, Tf);
+      // Same inputs solveWallFlux uses internally: lag = max(0, laggedQpp).
+      const frozen = gwFactors({ ...GW1_STATE, qpp: Math.max(0, base.laggedQpp) });
+      const a = solveWallFlux(base);
+      const b = solveWallFlux({ ...base, factors: frozen });
+      expect(Object.is(a.qpp, b.qpp)).toBe(true);
+      expect(Object.is(a.h, b.h)).toBe(true);
+      expect(a.chf).toBe(b.chf);
+      expect(a.factors).toEqual(b.factors);
+    }
+  });
 });

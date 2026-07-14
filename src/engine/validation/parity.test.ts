@@ -218,23 +218,141 @@ describe('checkPlateParity gate thresholds', () => {
   });
 
   it('dryout-flag mismatch fails when both sides are clear of the margin', () => {
-    const flipped = clonePlate(base);
-    // Flip the flag AND move the margin well away from the escape band so the
-    // mismatch is real, not a near-boundary flake.
-    flipped.channels!.channels[0].dryout = true;
-    flipped.channels!.channels[0].dryoutMarginK = 5; // >> marginEscapeK
-    base.channels!.channels[0].dryoutMarginK = 5;
-    const r = checkPlateParity(base, flipped, NATIVE_GATES);
+    // Self-contained (does not mutate the shared `base`): flip the flag with BOTH
+    // margins well away from the escape band, so the mismatch is real. The margins
+    // agree (5==5) so the separate dryoutMargin gate stays green.
+    const a = makePlate();
+    a.channels!.channels[0].dryout = false;
+    a.channels!.channels[0].dryoutMarginK = 5; // >> marginEscapeK
+    const b = clonePlate(a);
+    b.channels!.channels[0].dryout = true;
+    b.channels!.channels[0].dryoutMarginK = 5;
+    const r = checkPlateParity(a, b, NATIVE_GATES);
     expect(gate(r, 'flags').pass).toBe(false);
+    expect(gate(r, 'dryoutMargin').pass).toBe(true);
   });
 
-  it('dryout-flag mismatch is EXCUSED inside the margin escape', () => {
-    const near = clonePlate(base);
-    near.channels!.channels[0].dryout = true;
-    near.channels!.channels[0].dryoutMarginK = 0.1; // < marginEscapeK (0.5)
-    const r = checkPlateParity(base, near, NATIVE_GATES);
+  it('dryout-flag mismatch is EXCUSED only when BOTH sides are inside the escape', () => {
+    const a = makePlate();
+    a.channels!.channels[0].dryout = false;
+    a.channels!.channels[0].dryoutMarginK = 0.3; // < marginEscapeK (0.5)
+    const b = clonePlate(a);
+    b.channels!.channels[0].dryout = true;
+    b.channels!.channels[0].dryoutMarginK = 0.1; // < marginEscapeK; |0.3-0.1| < escape
+    const r = checkPlateParity(a, b, NATIVE_GATES);
     expect(gate(r, 'flags').pass).toBe(true);
     expect(r.pass).toBe(true);
+  });
+
+  it('dryout-flag mismatch is NOT excused when only ONE side is inside the escape', () => {
+    // The old `||` bug excused this (one side near the boundary was enough); the
+    // corrected `&&` requires BOTH sides near-boundary, so a real divergence trips.
+    const a = makePlate();
+    a.channels!.channels[0].dryout = false;
+    a.channels!.channels[0].dryoutMarginK = 2; // clear of the band
+    const b = clonePlate(a);
+    b.channels!.channels[0].dryout = true;
+    b.channels!.channels[0].dryoutMarginK = 0.1; // inside the band
+    expect(gate(checkPlateParity(a, b, NATIVE_GATES), 'flags').pass).toBe(false);
+  });
+
+  it('continuous dryout-margin divergence trips the dryoutMargin gate (even with flags agreeing)', () => {
+    // Flags agree (both false) but the continuous margins disagree far beyond the
+    // escape band — a physics divergence the boolean hides. The quantity gate
+    // catches it; the old harness never gated the margin at all.
+    const a = makePlate();
+    a.channels!.channels[0].dryoutMarginK = 5;
+    const b = clonePlate(a);
+    b.channels!.channels[0].dryoutMarginK = 0.1; // |5 - 0.1| >> marginEscapeK
+    const r = checkPlateParity(a, b, NATIVE_GATES);
+    expect(gate(r, 'dryoutMargin').pass).toBe(false);
+    expect(gate(r, 'flags').pass).toBe(true); // flags still agree
+    expect(r.pass).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Plate fail-closed on non-finite / structural divergence (WP1 hardening)
+// ---------------------------------------------------------------------------
+
+describe('checkPlateParity — fail-closed on non-finite divergence', () => {
+  const base = makePlate();
+
+  it('a solid cell NaN on one backend only trips dTmaxK (Infinity, not masked)', () => {
+    const over = clonePlate(base);
+    over.T[0] = NaN; // 300 on base, NaN on over — a real divergence, not a void
+    const r = checkPlateParity(base, over, NATIVE_GATES);
+    expect(gate(r, 'dTmaxK').pass).toBe(false);
+    expect(gate(r, 'dTmaxK').worst).toBe(Infinity);
+    expect(r.pass).toBe(false);
+  });
+
+  it('a shared void (NaN on both) is still skipped', () => {
+    // index 1 is NaN on both sides — must not contribute to dTmaxK.
+    expect(gate(checkPlateParity(base, clonePlate(base), NATIVE_GATES), 'dTmaxK').pass).toBe(true);
+  });
+
+  it('NaN Rjc on one backend trips the rjc gate', () => {
+    const over = clonePlate(base);
+    over.Rjc = NaN;
+    expect(gate(checkPlateParity(base, over, NATIVE_GATES), 'rjc').pass).toBe(false);
+  });
+
+  it('NaN per-channel mdot on one backend trips the mdot gate', () => {
+    const over = clonePlate(base);
+    over.channels!.channels[0].mdot = NaN;
+    expect(gate(checkPlateParity(base, over, NATIVE_GATES), 'mdot').pass).toBe(false);
+  });
+
+  it('Infinity vs finite trips too (asymmetric non-finite is never masked)', () => {
+    const over = clonePlate(base);
+    over.channels!.channels[0].mdot = Infinity;
+    expect(gate(checkPlateParity(base, over, NATIVE_GATES), 'mdot').pass).toBe(false);
+  });
+});
+
+describe('checkPlateParity — channel-set identity (both directions)', () => {
+  const base = makePlate(); // channel ids {0, 1}
+
+  it('a channel present only on backend A fails channelSet', () => {
+    const b = clonePlate(base);
+    b.channels!.channels = b.channels!.channels.filter((c) => c.id !== 1);
+    const r = checkPlateParity(base, b, NATIVE_GATES);
+    expect(gate(r, 'channelSet').pass).toBe(false);
+    expect(r.pass).toBe(false);
+  });
+
+  it('a channel present only on backend B fails channelSet (the one-directional gap)', () => {
+    // The pre-fix scan iterated A only, so an extra channel on B was invisible.
+    const a = clonePlate(base);
+    a.channels!.channels = a.channels!.channels.filter((c) => c.id !== 1);
+    const r = checkPlateParity(a, base, NATIVE_GATES);
+    expect(gate(r, 'channelSet').pass).toBe(false);
+    expect(r.pass).toBe(false);
+  });
+
+  it('identical id sets pass channelSet', () => {
+    expect(gate(checkPlateParity(base, clonePlate(base), NATIVE_GATES), 'channelSet').pass).toBe(true);
+  });
+});
+
+describe('checkPlateParity — exitQuality null discipline', () => {
+  const base = makePlate();
+
+  it('null (superheated) vs a number fails closed — not conflated with saturated-0', () => {
+    const over = clonePlate(base);
+    over.channels!.channels[0].exitQuality = null; // superheated on one backend only
+    const r = checkPlateParity(base, over, NATIVE_GATES);
+    expect(gate(r, 'xOut').pass).toBe(false);
+    expect(gate(r, 'xOut').worst).toBe(Infinity);
+  });
+
+  it('null on both backends agrees', () => {
+    const a = clonePlate(base);
+    const b = clonePlate(base);
+    a.channels!.channels[0].exitQuality = null;
+    b.channels!.channels[0].exitQuality = null;
+    expect(gate(checkPlateParity(a, b, NATIVE_GATES), 'xOut').pass).toBe(true);
   });
 });
 
@@ -362,5 +480,29 @@ describe('checkCycleParity gate thresholds', () => {
       ],
     });
     expect(gate(checkCycleParity(a, b, CYCLE_NATIVE_GATES), 'warnings').pass).toBe(true);
+  });
+});
+
+describe('checkCycleParity — fail-closed on non-finite divergence (WP1 hardening)', () => {
+  const base = makeSystem();
+
+  it('NaN pressure on one backend trips pRel (never masked)', () => {
+    const over = makeSystem({ loops: [makeLoop({ Pc: NaN })] });
+    expect(gate(checkCycleParity(base, over, CYCLE_NATIVE_GATES), 'pRel').pass).toBe(false);
+  });
+
+  it('NaN discharge temperature trips TAbs', () => {
+    const over = makeSystem({ loops: [makeLoop({ dischargeT: NaN })] });
+    expect(gate(checkCycleParity(base, over, CYCLE_NATIVE_GATES), 'TAbs').pass).toBe(false);
+  });
+
+  it('NaN duty trips qRel', () => {
+    const over = makeSystem({ loops: [makeLoop({ Wcomp: NaN })] });
+    expect(gate(checkCycleParity(base, over, CYCLE_NATIVE_GATES), 'qRel').pass).toBe(false);
+  });
+
+  it('NaN mass flow trips mdot', () => {
+    const over = makeSystem({ loops: [makeLoop({ massFlow: NaN })] });
+    expect(gate(checkCycleParity(base, over, CYCLE_NATIVE_GATES), 'mdot').pass).toBe(false);
   });
 });

@@ -37,9 +37,8 @@ struct ChargeStateInputs {
   double T3{0};
   double h3{0};
   double h4{0};
-  /** Per-line pressure drops, Pa. 0 when the corresponding line is absent. */
+  /** Liquid-line pressure drop, Pa. 0 when the liquid line is absent. */
   double dpLiquid{0};
-  double dpTwoPhase{0};
 };
 
 struct ChargeResult {

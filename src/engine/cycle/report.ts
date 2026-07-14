@@ -298,7 +298,6 @@ export function buildLoopResult(
         h3: core.h3,
         h4: core.h4,
         dpLiquid: core.lineDrops?.liquid ?? 0,
-        dpTwoPhase: core.lineDrops?.twoPhase ?? 0,
       },
       segmentMarches,
     );

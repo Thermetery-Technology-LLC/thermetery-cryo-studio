@@ -44,6 +44,8 @@
 #include "cryo/app/workshop/parts.hpp"
 #include "cryo/app/workshop/primitives.hpp"
 
+#include "euler_xyz.hpp"  // quatFromEulerXYZ (shared with scene.cpp)
+
 namespace cryo::app::workshop {
 
 namespace {
@@ -68,20 +70,6 @@ Vec3 rotateY(const Vec3& v, double rotationY) {
 }
 
 // ---- part OBB proxy --------------------------------------------------------------------------
-
-/// three.js Quaternion.setFromEuler order 'XYZ' (Quaternion.js) — the primitive tables carry
-/// JSX rotation=[x, y, z] Euler XYZ placements (coil/ring/bulb rotations). Local because
-/// vec_math ([F]) only ships the workshop's YXZ order.
-Quat quatFromEulerXYZ(double ex, double ey, double ez) {
-  const double c1 = std::cos(ex / 2), c2 = std::cos(ey / 2), c3 = std::cos(ez / 2);
-  const double s1 = std::sin(ex / 2), s2 = std::sin(ey / 2), s3 = std::sin(ez / 2);
-  Quat q;
-  q.x = s1 * c2 * c3 + c1 * s2 * s3;
-  q.y = c1 * s2 * c3 - s1 * c2 * s3;
-  q.z = c1 * c2 * s3 + s1 * s2 * c3;
-  q.w = c1 * c2 * c3 - s1 * s2 * s3;
-  return q;
-}
 
 struct YExtent {
   double yMin{0};

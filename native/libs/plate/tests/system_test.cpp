@@ -62,7 +62,12 @@ cryo::SatTable parseSatTable(const json& t) {
 
 cryo::PlateSimInput buildInput(const json& in) {
   cryo::PlateSimInput input;
-  input.mesh = cp::generateSamplePlate();  // all cases use generator:"samplePlate"
+  // Mesh is a generator reference (triangle soup never embedded, mirrors caseRunner.ts):
+  // samplePlate is the 5-bore reference; samplePlateDetached adds a fully detached solid island
+  // (no wetted face) that exercises ISOLATED_SOLID / POWER_DROPPED on the E1 branch.
+  input.mesh = in.value("generator", std::string("samplePlate")) == "samplePlateDetached"
+                   ? cp::generateSamplePlateDetached()
+                   : cp::generateSamplePlate();
   input.voxelSize = in.at("voxelSize").get<double>();
   input.material.k = in.at("material").at("k").get<double>();
   input.material.name = in.at("material").value("name", std::string());
@@ -195,6 +200,49 @@ void runCase(const std::string& caseId) {
   ct::check(same, caseId + ": rerun T byte-identical");
 }
 
+bool hasWarning(const cryo::PlateSimResult& r, const char* code) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code) return true;
+  return false;
+}
+
+// Focused regression for the E1 (coupled-channels) isolated-solid reconciliation (mirror of the
+// web plate.test.ts block). The plate-e1-detached-solid case carries a detached solid island
+// (no wetted face). The converged run asserts ISOLATED_SOLID/POWER_DROPPED + totalPower reduced
+// by the excluded island load; a machine-unreachable tolerance with a mid-window iteration budget
+// drives ONLY the final polish solve non-converged (bootstrap/outer stay on the 1e-5 ladder), so
+// the E1 branch surfaces NO_CONVERGENCE — the path the converging golden case cannot exercise.
+void runDetachedFocused() {
+  const std::string caseId = "plate-e1-detached-solid";
+  const json in = ct::loadSystemCase(caseId).at("input");
+  const cryo::PlateSimInput base = buildInput(in);
+  std::optional<cryo::SatTable> table;
+  if (in.contains("satTable")) table = parseSatTable(in.at("satTable"));
+
+  // Converged path: the 50 W island load is excluded, the 200 W plate load is applied.
+  const cryo::PlateSimResult r = cp::simulatePlate(base, table);
+  ct::check(r.ok, caseId + " focused: ok");
+  ct::check(r.channels.has_value(), caseId + " focused: E1 ran (channels present)");
+  ct::check(hasWarning(r, "ISOLATED_SOLID"), caseId + " focused: ISOLATED_SOLID emitted");
+  ct::check(hasWarning(r, "POWER_DROPPED"), caseId + " focused: POWER_DROPPED emitted");
+  ct::check(std::abs(r.totalPower - 200.0) <= 1e-9,
+            caseId + " focused: totalPower==200 (island 50 W excluded)",
+            "totalPower=" + std::to_string(r.totalPower));
+  ct::check(std::abs(r.energyBalance.Qin - 200.0) <= 1e-9, caseId + " focused: Qin==200");
+
+  // Non-converged final inner solve → NO_CONVERGENCE from the E1 branch (350 sits mid-window:
+  // above the bootstrap's need to reach 1e-5, below what the final needs to reach 1e-20).
+  cryo::PlateSimInput nc = base;
+  nc.tolerance = 1e-20;
+  nc.maxIterations = 350;
+  const cryo::PlateSimResult rnc = cp::simulatePlate(nc, table);
+  ct::check(rnc.channels.has_value(), caseId + " focused: E1 ran under tight tol (no E0 fallback)");
+  ct::check(hasWarning(rnc, "NO_CONVERGENCE"), caseId + " focused: NO_CONVERGENCE from E1 branch");
+  ct::check(!rnc.ok, caseId + " focused: ok==false when the inner solve fails");
+  ct::check(hasWarning(rnc, "ISOLATED_SOLID"),
+            caseId + " focused: ISOLATED_SOLID alongside NO_CONVERGENCE");
+}
+
 }  // namespace
 
 int main() {
@@ -202,5 +250,8 @@ int main() {
   const std::vector<std::string> cases = ct::systemCaseIdsForGate("plate::system");
   ct::check(!cases.empty(), "native ownership assigns plate::system at least one case");
   for (const std::string& caseId : cases) runCase(caseId);
+  // Focused E1 isolated-solid reconciliation regression (incl. the NO_CONVERGENCE branch the
+  // converging golden case cannot reach).
+  runDetachedFocused();
   return ct::exitCode();
 }

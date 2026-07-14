@@ -116,4 +116,18 @@ cryo::TriangleMesh makeBoxMesh(const V3& min, const V3& max) {
   return {std::move(t)};
 }
 
+// 1:1 port of src/engine/plate/sample.ts generateSamplePlateDetached(): the sample plate's
+// triangle soup concatenated with a standalone 10 x 10 x 8 mm box at x in [65, 75] mm (a 5 mm
+// void gap past the plate's x = 60 mm end). The island shares no solid voxel face with the plate
+// and, in internalChannels mode, has no wetted face — its component carries no Robin coupling and
+// is excluded from the solve, so any load on it is reported as excludedPower. Concatenation ORDER
+// (plate floats then island floats) is load-bearing for voxel/byte parity with the TS generator.
+cryo::TriangleMesh generateSamplePlateDetached() {
+  cryo::TriangleMesh plate = generateSamplePlate();
+  cryo::TriangleMesh island = makeBoxMesh({0.065, 0.025, 0}, {0.075, 0.035, 0.008});
+  std::vector<float> t = std::move(plate.positions);
+  t.insert(t.end(), island.positions.begin(), island.positions.end());
+  return {std::move(t)};
+}
+
 }  // namespace cryo::plate

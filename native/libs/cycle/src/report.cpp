@@ -249,7 +249,6 @@ cryo::LoopResult buildLoopResult(cryo::PropsAPI& props, const cryo::LoopSpec& sp
     cs.h3 = core.h3;
     cs.h4 = core.h4;
     cs.dpLiquid = core.lineDrops.has_value() ? core.lineDrops->liquid : 0;
-    cs.dpTwoPhase = core.lineDrops.has_value() ? core.lineDrops->twoPhase : 0;
     const ChargeResult charge = computeCharge(props, spec.refrigerant, spec, cs, segmentMarches);
     cryo::LoopResult::Charge c;
     c.total = charge.total;

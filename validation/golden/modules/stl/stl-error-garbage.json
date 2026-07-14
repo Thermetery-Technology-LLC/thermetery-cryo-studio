@@ -1,1 +1,1 @@
-{"caseId":"stl-error-garbage","engine":{"e1":"e1-0.1.0"},"expected":{"ok":false,"threw":true},"inputs":{"bytes":[110,111,116,32,97,110,32,115,116,108,32,97,116,32,97,108,108],"format":"error"},"module":"stl","platform":"win32","schema":"cryobench-module-golden-v1"}
+{"caseId":"stl-error-garbage","engine":{"e1":"e1-0.2.0"},"expected":{"ok":false,"threw":true},"inputs":{"bytes":[110,111,116,32,97,110,32,115,116,108,32,97,116,32,97,108,108],"format":"error"},"module":"stl","platform":"win32","schema":"cryobench-module-golden-v1"}
