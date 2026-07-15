@@ -1,15 +1,19 @@
 # Cryo Studio — E7 Kickoff: Non-Cycle Cooling Modes in the Plate Lab (α–δ)
 
-Status: DRAFT — proposed 2026-07-15, pending user sign-off. Engine-first, Plate-Lab-only epic:
+Status: DRAFT (rev. 2026-07-15 post-review) — proposed 2026-07-15, revised the same day after the
+pre-α-gate adversarial review (physics / contracts / process lenses; 36 findings, full disposition
+in the "Review disposition" appendix). Engine-first, Plate-Lab-only epic:
 depends on the E4 flooded-pool machinery (`src/engine/plate/flooded/`), the E1 channel hydraulics
 (`src/engine/plate/channels/`), and the E5 per-source decoration pattern (`HeatSourceRect`), NOT on
 the cycle solver or on E6 (independent — E6 is inverse HVAC identification, this is forward
 non-cycle plate cooling). Phase tags are Greek per the E5 naming note (α–δ; ASCII `e7/alpha` … in
 branch/commit names). Companion status record to be created at adoption
-(`docs/design/e7-noncycle-status.md`, per the E4 pattern). The user-approved scope (bath family,
+(`docs/design/e7-noncycle-status.md`, per the E4 pattern). The user-approved *scope* (bath family,
 single-phase channels, TEC stage, Plate-Lab UI + presets) is **settled** — the decisions below
-record it; the "Open questions for sign-off" section lists only what genuinely remains for the
-user to settle.
+record it. The review corrected two BLOCKER-level *mechanism* errors inside that scope (the pot
+wetted set / fill volume, D-E7-18; the golden version-stamp path, D-E7-15 rev.) without changing
+what the user gets. The "Open questions for sign-off" section lists only what genuinely remains for
+the user to settle.
 
 ## What E7 is
 
@@ -22,7 +26,11 @@ target domain — extreme-overclocking and thermal validation — are **not cycl
 1. **LN2 overclocking pot** — a copper pot bolted to the die, liquid nitrogen poured in, boiling
    off to the open room. "The atmosphere is the suction line." No compressor, no condenser.
 2. **Dry-ice / IPA bath** — a slurry of crushed dry ice in isopropanol held at ≈ −78.5 °C,
-   the plate submerged in it, heat carried away by natural convection. No refrigerant loop.
+   poured into a copper pot bolted to the die (the same vessel framing as the LN2 pot — the die
+   sits on the exterior base, the slurry fills the interior cavity), heat carried away by natural
+   convection. No refrigerant loop. (The alternative "plate fully submerged in an open tub" geometry
+   is a different boundary problem — see Q-E7-6; v1 ships the pot framing consistent with the LN2
+   machinery.)
 3. **Direct waterblock (single-phase watercooling)** — a coolant loop that never boils; water
    is pumped through internal channels and carries heat away as sensible temperature rise. The
    loop's chiller *is* a cycle, but the plate sees only a fixed inlet temperature and mass flow.
@@ -47,22 +55,32 @@ around the (linear-in-loads) plate solve.
 
 ### Bath family (LN2 pot + dry-ice bath)
 
-- **D-E7-1 One new `wettedMode: 'bath'`, discriminated by a runtime-only `bath?: BathSpec` — NOT a
-  new wetted mode per fluid, NOT folded into `floodedPool`.** The LN2 pot and dry-ice bath are the
-  "bath family": they share fill-from-poured-amount, submerged-face classification, and the outer
-  damped-Picard structure, but differ in the per-face closure (nucleate pool boiling vs natural
-  convection). Representing them as ONE new `WettedMode` value (`'bath'`) carrying a discriminated
-  `BathSpec { family: 'nucleatePool' | 'naturalConvection'; … }` keeps the enum from proliferating
-  and matches the task's "bath family beside flooded" framing. `floodedPool` (E4) is left
-  **byte-frozen** — its two goldens (`plate-flooded-r134a`, `plate-flooded-charge`) must not move.
-  The discriminant is the PHYSICS closure, not the fluid, so LN2-pot ≡ `nucleatePool` + Nitrogen +
-  open-atmosphere and dry-ice-bath ≡ `naturalConvection` + IPA + fixed bath-T are *configurations*
-  of the family, documented as the two shipped presets. Native: `cryo::WettedMode` gains `Bath`;
-  the exhaustive switch in `simulate.cpp:224-235` gains a `case Bath: mode = AllExceptBase` (the
-  wetted SET is identical to flooded — every exterior-reachable face except the base; the
-  liquid-level cutoff is bath policy applied at the Robin build, exactly as flooded does, verified
-  fact #8). Absent `bath` on any existing case ⇒ byte-identical (the new enum value is never
-  selected by the 15 goldens).
+- **D-E7-1 (rev. 2026-07-15 post-review) One new `wettedMode: 'bath'`, discriminated by a
+  runtime-only `bath?: BathSpec` — NOT a new wetted mode per fluid, NOT folded into `floodedPool`.**
+  The LN2 pot and dry-ice bath are the "bath family": they share fill-from-poured-amount,
+  submerged-face classification, and the outer damped-Picard structure, but differ in the per-face
+  closure (nucleate pool boiling vs natural convection). Representing them as ONE new `WettedMode`
+  value (`'bath'`) carrying a discriminated `BathSpec { family: 'nucleatePool' | 'naturalConvection';
+  … }` keeps the enum from proliferating and matches the task's "bath family beside flooded" framing.
+  `floodedPool` (E4) is left **byte-frozen** — its two goldens (`plate-flooded-r134a`,
+  `plate-flooded-charge`) must not move. The discriminant is the PHYSICS closure, not the fluid, so
+  LN2-pot ≡ `nucleatePool` + Nitrogen + open-atmosphere and dry-ice-bath ≡ `naturalConvection` + IPA
+  + fixed bath-T are *configurations* of the family, documented as the two shipped presets.
+  **Wetted-set correction (BLOCKER, review physics#1 / process F1):** a pot is NOT `allExceptBase`.
+  E4 flooded wets *every* exterior-reachable face (`voxelize.ts:442-446`: `isExterior = !inGrid ||
+  cls[nIdx] === VOID_OUTSIDE`) because an E4 plate is *immersed in* a pool — all its outer faces
+  touch liquid. A *pot* holds liquid only *inside*; its outer walls face the room. Since an
+  open-top pot's interior floods to `VOID_OUTSIDE` (same class as the room — `classifyVoids`,
+  `voxelize.ts:327-365) and `classifySubmerged` keys only on cell-center z with no interior/exterior
+  test (`robin.ts:63-79`), `allExceptBase` would wet the OUTER walls too — inflating submerged area
+  ~2×, depressing the wall-superheat field, under-predicting die temperature and CHF. The bath
+  wetted set + fill volume are therefore keyed to the **enclosed interior void**, per D-E7-18.
+  Native: `cryo::WettedMode` gains `Bath`; the exhaustive switch in `simulate.cpp:225-235` gains a
+  `case Bath: mode = InternalChannels` (interior-cavity face collection, NOT `AllExceptBase`) — see
+  D-E7-18 and the corrected verified fact #8. Absent `bath` on any existing case ⇒ byte-identical
+  (the new enum value is never selected by the 15 goldens). The five other native `== FloodedPool`
+  predicates and the six web `=== 'floodedPool'` predicates that are NOT the switch must each learn
+  `Bath` explicitly — enumerated in α.0 (see the corrected risk row and F5).
 
 - **D-E7-2 The bath outer loop is a controlled duplicate of the flooded loop, closure-pluggable —
   the E4 flooded solver is NOT refactored.** A new `src/engine/plate/bath/` module owns the family,
@@ -80,21 +98,42 @@ around the (linear-in-loads) plate solve.
   exactly as the E1 wall loop (`couple.ts:80-82`). Fixed evaluation cap, best-iterate fallback +
   `BATH_OUTER_NOT_CONVERGED`, final polish solve at 1e-6 — all mirrored from flooded. Determinism
   rulebook §8 "outer CHT" row applies verbatim (nothing finite-differences through it; tol-exit is
-  data-deterministic).
+  data-deterministic). **Shared-file containment (rev., review contracts#12):** the bath module
+  reuses `flooded/level.ts`, `flooded/robin.ts` and `channels/correlations.ts` READ-ONLY except for
+  additive exports (the new closures, D-E7-6). All bath Robin/level/fill logic lives in the new
+  `bath/` module — `flooded/robin.ts` is never edited (if bath ever needs a different Robin build it
+  goes in `bath/`). Because those are already-mirrored files, an α-milestone grep/CI guard pins the
+  `correlations.ts` export set and `flooded/*.ts` as unchanged-except-additive across α–γ, beyond the
+  golden byte-freeze (which catches web numerics but not native-mirror signature drift).
 
-- **D-E7-3 Fill level from the poured amount reuses the pure E4 level machinery.** The user
-  specifies the amount of coolant poured as **volume (m³) OR mass (kg)** (`BathSpec.poured:
-  { volumeM3?: number; massKg?: number }` — exactly one). The engine reuses
-  `buildFreeVolumeProfile(grid, kminSolid, kmaxSolid)` (`level.ts:52-72`, the bbox-minus-solid
-  vessel profile) and finds the level L with `freeVolumeBelow(profile, L) = V_pour`
-  (`level.ts:123-132`), by the same monotone bisection `solveLevelFromCharge` uses. Mass → volume
-  via the bath liquid density (`V_pour = massKg / ρ_liq`). This is SIMPLER than the E4
-  `chargeInverse` (no external inventory, no vapor-inventory constraint — the pot is OPEN, vapor
-  escapes) so no cycle result is consumed. Boiling void-swell of the below-level column is **not**
-  modeled at fill (quasi-static liquid-displacement level; a bath is not a swelled evaporator
-  column) — recorded as a fidelity limitation, out of scope (below). Over-pour (V_pour > total
-  free volume) pins L = 1 with `BATH_OVERFILLED` and continues; a zero/negative pour pins L = 0
-  with `BATH_EMPTY` (critical — nothing to solve).
+- **D-E7-3 (rev. 2026-07-15 post-review) Fill level from the poured amount reuses the E4 level
+  numerics but on the INTERIOR-cavity free-volume profile.** The user specifies the amount of
+  coolant poured, modeled as a discriminated choice `BathSpec.poured: { volumeM3: number } |
+  { massKg: number }` (D-E7-3a below pins the input contract). The engine finds the level L with
+  `freeVolumeBelow(profile, L) = V_pour` (`level.ts:123-132`) by the same monotone bisection
+  `solveLevelFromCharge` uses. **Correction (BLOCKER, verified against `level.ts:52-72`):**
+  `buildFreeVolumeProfile` counts *all* bbox-minus-solid void per layer
+  (`(nxny − solidCount)·cellVolume`, `level.ts:67`). For an *immersed E4 plate* that IS the pool
+  free volume, but for a *pot* it also counts the room around the vessel, so the poured liquid would
+  be spread across the room and the level under-solved. The bath therefore builds a
+  **cavity-restricted** profile that counts only the enclosed interior void (`VOID_INTERNAL`) cells
+  per layer — the same interior component D-E7-18 wets — living in `bath/fill.ts` (NOT an edit to
+  `flooded/level.ts`). `V_pour` for a mass input is `V_pour = massKg / ρ_liq` at the bath liquid
+  density; the volume→mass conversion `m_poured = V_pour·ρ_liq` (used by the boil-off outputs,
+  D-E7-7) is pinned here so both input forms resolve to a mass and a volume before the solve. This
+  is SIMPLER than the E4 `chargeInverse` (no external inventory, no vapor-inventory constraint — the
+  pot is OPEN, vapor escapes) so no cycle result is consumed. Boiling void-swell of the below-level
+  column is **not** modeled at fill (quasi-static liquid-displacement level; a bath is not a swelled
+  evaporator column) — recorded as a fidelity limitation, out of scope (below). Over-pour
+  (V_pour > interior free volume) pins L = 1 with `BATH_OVERFILLED` and continues; a zero/negative
+  pour pins L = 0 with `BATH_EMPTY` (critical — nothing to solve).
+
+- **D-E7-3a `BathSpec.poured` is a discriminated choice, not two optionals (rev., review
+  contracts#9).** `{ volumeM3?: number; massKg?: number }` admits both/neither and has no
+  deterministic tie-break. Model it as `{ volumeM3: number } | { massKg: number }`. If the
+  native mirror keeps two optionals for brace-init simplicity, pin the rule: `volumeM3` wins when
+  both are present (with a `BATH_POURED_AMBIGUOUS` info warning); neither present ⇒ `BATH_EMPTY`.
+  Frozen at α.0.
 
 - **D-E7-4 LN2 pot props = CoolProp Nitrogen (R728), same worker table path as flooded; open to
   atmosphere.** Nitrogen IS in CoolProp; at the default 101325 Pa, Tsat ≈ 77.4 K, reduced pressure
@@ -107,55 +146,86 @@ around the (linear-in-loads) plate solve.
   pressure is fixed at the user's ambient value (no cycle back-pressure), and boil-off leaves the
   system. `BATH_OPEN_ATMOSPHERE` (info) pins the caveat on every LN2 result.
 
-- **D-E7-5 Dry-ice bath props = a hardcoded, provenance-cited IPA (isopropanol) liquid-property
-  table — CoolProp has NO isopropanol.** The bath is a *fixed-temperature single-phase liquid*
-  (default 194.7 K, user-adjustable), so there is no saturation dome and no `SatTable`: what the
-  natural-convection closure needs is subcooled-liquid ρ, μ, k, cp, and the volumetric thermal-
-  expansion coefficient β at the bath temperature. Ship a small `bath/ipaProps.ts` table (a
-  handful of temperature points bracketing 190–200 K) with a mandatory `provenance` field per the
-  E5 materials-table discipline (D-E5-3): each value cites its source (NIST WebBook /
-  Yaws' Handbook of Thermophysical Properties / DIPPR — the plan does NOT ship fabricated numbers;
-  the [F]/[O] agent populates from cited literature at α). `BATH_IPA_PROPS_RANGE` (info) fires when
-  queried outside the tabulated range; `BATH_SLURRY_UNCERTAINTY` (info) pins the slurry caveat (the
-  194.7 K figure is the CO₂ sublimation temperature at 1 atm; a real crushed-dry-ice/IPA slurry
-  sits slightly warmer and is spatially non-uniform — the tabulated properties carry that
-  uncertainty). Note the freezing check: IPA freezes ≈ 184 K, so 194.7 K is a valid liquid bath;
-  a user bath-T below the tabulated floor warns rather than extrapolating into the solid.
+- **D-E7-5 (rev. 2026-07-15 post-review) Dry-ice bath props = a hardcoded, provenance-cited IPA
+  (isopropanol) liquid-property table keyed on FILM temperature — CoolProp has NO isopropanol.** The
+  bath is a *fixed-temperature single-phase liquid* (default 194.7 K, user-adjustable), so there is
+  no saturation dome and no `SatTable`: what the natural-convection closure needs is subcooled-liquid
+  ρ, μ, k, cp, and the volumetric thermal-expansion coefficient β. **Property reference temperature
+  (rev., review physics#4):** external natural convection evaluates these at the **film temperature**
+  `T_f = (T_w + T_bath)/2`, NOT at the bath temperature — the buoyant layer spans wall→bulk, and the
+  μ error (Ra ∝ 1/ν²) grows with ΔT exactly when convection matters. A die-heated submerged wall
+  running 40 K above a 194.7 K bath already needs `T_f ≈ 215 K`, so a 190–200 K table is too narrow.
+  Ship a `bath/ipaProps.ts` table spanning **[~184 K (the IPA freezing floor) up to ~300 K]** (a
+  handful of points across that band, denser near the operating range) with a mandatory `provenance`
+  field per the E5 materials-table discipline (D-E5-3): each value cites its source — **NIST
+  Chemistry WebBook** (density, cp), **Yaws' Handbook of Thermophysical Properties** (μ, k, β), and
+  **DIPPR 801** where those disagree (the plan does NOT ship fabricated numbers; the [F]/[O] agent
+  populates from cited literature at α, and the exact range/point-count is [F]-reviewed against the
+  sources). `BATH_IPA_PROPS_RANGE` (info) fires when the **film** temperature (not the bath
+  temperature) falls outside the tabulated band; `BATH_SLURRY_UNCERTAINTY` (info) pins the slurry
+  caveat (the 194.7 K figure is the CO₂ sublimation temperature at 1 atm; a real crushed-dry-ice/IPA
+  slurry sits slightly warmer and is spatially non-uniform — the tabulated properties carry that
+  uncertainty). Note the freezing check: IPA freezes ≈ 184 K, so 194.7 K is a valid liquid bath; a
+  user bath-T below the tabulated floor warns rather than extrapolating into the solid.
 
-- **D-E7-6 Natural-convection closure = Churchill-Chu by submerged-face orientation, with a shared
-  characteristic length.** The plate wall is *warmer* than the bath (the die heats it; the bath is
-  the cold sink), so each submerged face rejects heat by natural convection with h = Nu·k_liq/L_c,
-  `Ra = g·β·(T_w − T_bath)·L_c³·Pr / ν²`, orientation-dependent Nu:
+- **D-E7-6 (rev. 2026-07-15 post-review) Natural-convection closure = Churchill-Chu / McAdams by
+  submerged-face orientation, with ORIENTATION-SPECIFIC characteristic lengths.** The plate wall is
+  *warmer* than the bath (the die heats it; the bath is the cold sink), so each submerged face
+  rejects heat by natural convection with h = Nu·k_liq/L_c, `Ra = g·β·(T_w − T_bath)·L_c³·Pr / ν²`,
+  properties evaluated at the film temperature `T_f` (D-E7-5), orientation-dependent Nu:
   - **Vertical faces** (±x, ±y normals): Churchill-Chu 1975 vertical plate,
     `Nu = {0.825 + 0.387·Ra^{1/6} / [1 + (0.492/Pr)^{9/16}]^{8/27}}²` (all-Ra form).
+    Characteristic length `L_c = submerged solid z-extent (zLevel − zBottom)`.
   - **Horizontal hot-face-up** (+z normal, facing up into the liquid — e.g. the pot interior
     floor): `Nu = 0.54·Ra^{1/4}` (10⁴ < Ra < 10⁷), `0.15·Ra^{1/3}` (10⁷ < Ra < 10¹¹)
-    (McAdams / Lloyd-Moran).
-  - **Horizontal hot-face-down** (−z normal): `Nu = 0.27·Ra^{1/4}` (10⁵ < Ra < 10¹⁰).
+    (McAdams / Lloyd-Moran). Characteristic length `L_c = A_s/P` (submerged-footprint area ÷
+    perimeter), NOT the z-height.
+  - **Horizontal hot-face-down** (−z normal): `Nu = 0.27·Ra^{1/4}` (10⁵ < Ra < 10¹⁰). Same
+    `L_c = A_s/P`.
 
-  Face orientation is DERIVED from the existing wetted-face data — the void-cell minus solid-cell
-  linear-index delta gives the normal direction (`couple.ts:218` already carries
-  `faces.wettedVoid[f]` alongside `faces.wetted[f]`), so no voxelizer change is needed. **Shared
-  characteristic length** `L_c` = the submerged solid z-extent (`(zLevel − zBottom)`), NOT the
-  per-voxel-face `dx`: a single dx² face is not a physical plate, so a per-face L_c is unphysical
-  (a Rayleigh number at dx ≈ 1 mm collapses to the conduction limit). Using the submerged height as
-  the plate-scale L_c for every face is the defensible lumped choice at this fidelity — recorded as
-  a modeling decision with a documented ±class caveat (`AccuracyClass 'correlation30'`), and flagged
-  as the lower-confidence decision in this milestone (Open questions do NOT reopen it — it is an
-  engineering call, not user scope). The correlation constants live in `channels/correlations.ts`
-  (the pure `[O]-with-[F]-review` module that already holds `singlePhaseNu`/`cooperPoolH`/`zuberCHF`),
-  `churchillChuVerticalNu` / `horizontalPlateNu` added beside them.
+  **Characteristic-length correction (MAJOR, review physics#3):** the earlier draft used one shared
+  `L_c = submerged z-height` for every face. That is correct for the *vertical* correlation (whose
+  L IS the vertical height) but a dimensional category error for the *horizontal* correlations, whose
+  McAdams/Lloyd-Moran definition uses `A_s/P` of the horizontal footprint — substituting a z-height
+  scales Ra by `(z_height/(A/P))³`, arbitrarily large for a wide-shallow "dry-ice pot" whose interior
+  floor (hot-face-up) is the *dominant* convecting surface. So the closure uses a **typed
+  per-orientation** `L_c`: the submerged height for vertical faces, the submerged-footprint `A/P` for
+  horizontal faces (both computable from the wetted-face set at plate scale, not per-voxel `dx` — a
+  single dx² face is not a physical plate). Still a lumped plate-scale choice with a documented
+  ±class caveat (`AccuracyClass 'correlation30'`) and still the lower-confidence decision in this
+  milestone (see the α abort/descope criterion), but no longer dimensionally wrong.
 
-- **D-E7-7 New bath outputs + `bath?: BathResult` result contract (present IFF `wettedMode ===
-  'bath'`, the channels/flooded presence rule) + new warnings.** After the accepted bath solve,
-  decorate:
-  - **boil-off rate** (LN2 only): `ṁ_boil = Q_liq / hfg` (kg/s), where `Q_liq` is the submerged
-    pool duty the flooded solver already computes (`Q` in `flooded/index.ts:337-340`) and
+  **Face orientation (rev., review physics#11 / process F2 — "no voxelizer change" was FALSE):** the
+  orientation cannot be recovered from `faces.wettedVoid[f] − faces.wetted[f]`, because
+  `wettedVoid[f] = −1` for any face on the domain boundary (`voxelize.ts:449`), making the delta
+  undefined — and the E1 code already special-cases `vc < 0` (`couple.ts:217-224`). The face normal
+  IS known: the `dir` index 0–5 is computed inside `collectBoundaryFaces` (`voxelize.ts:412-440`) but
+  **not stored** in `BoundaryFaces`. D-E7-19 adds a per-face `dir` array to `BoundaryFaces` (web +
+  native, its own byte-parity) and orientation derives from it directly (dir 0–3 ⇒ vertical, dir 4 ⇒
+  hot-face-down, dir 5 ⇒ hot-face-up), resolving the `−1` case too. The correlation constants live in
+  `channels/correlations.ts` (the pure `[O]-with-[F]-review` module that already holds
+  `singlePhaseNu`/`cooperPoolH`/`zuberCHF`), `churchillChuVerticalNu` / `horizontalPlateNu` added
+  beside them (additive export only — D-E7-2 containment).
+
+- **D-E7-7 (rev. 2026-07-15 post-review) New bath outputs + `bath?: BathResult` result contract
+  (present IFF a bath solve produced a result, post-assigned — the channels/flooded presence rule) +
+  new warnings.** After the accepted bath solve, decorate:
+  - **boil-off rate** (LN2 only): `ṁ_boil = Q_liq / hfg` (kg/s), where `Q_liq` is the **polished**
+    pool duty `QFinal` recomputed from the converged field with `accepted.h`
+    (`flooded/index.ts:404-421`), NOT the intermediate lagged-h `Q` at `:337-340` (rev., review
+    physics#10). Since the bath module is a controlled duplicate (D-E7-2), its M1 outcome must expose
+    its own `poolDuty` field (`runFloodedPool`'s user-set-level return surfaces no `Q`, `:531`).
     `hfg = hG − hF` at pot pressure; volumetric `L/h = (ṁ_boil / ρ_liq)·1000·3600`.
-  - **quasi-static time-to-dry** (LN2 only): `t_dry = m_poured / ṁ_boil` (s) — the user-specified
-    poured mass divided by the *initial-fill* boil-off rate. This is a snapshot, not a transient:
-    as the level drops, submerged area and duty fall, so the true dry-out is LONGER; the caveat is
-    documented and the number is badged quasi-static (no transient physics — F2/out-of-scope).
+  - **quasi-static time-to-dry** (LN2 only): `t_dry = m_poured / ṁ_boil` (s) = `m_poured·hfg/Q_liq`,
+    where `m_poured` is the poured mass (or `V_pour·ρ_liq` for a volume input, D-E7-3). **Caveat
+    corrected (MAJOR, review physics#5):** with the adiabatic open-pot model D-E7-4 mandates
+    (`floodVaporH = 0`, no exterior ambient Robin path — `robin.ts:82-99`), steady-state conduction
+    forces `Q_liq = Q_die` at *every* level, so `ṁ_boil = Q_die/hfg` is level-**independent** and
+    `t_dry` is near-**exact**, not a lower bound. The earlier "dry-out is LONGER because duty falls
+    with level" rationale was the fluid-inventory-transient story the same adiabatic model rules out;
+    it was backwards. The residual error is only the end-of-life regime where the shrinking pool can
+    no longer reject `Q_die` (which *shortens* usable time). Still badged quasi-static (no stepped
+    depletion — out-of-scope), but the physics justification is now correct.
   - **CHF margin** (LN2): reuse `zuberCHF` (`correlations.ts:380`); `BATH_CHF_MARGIN` at ratio ≥ 0.7
     (warning) / ≥ 1.0 (critical) — the flooded threshold model (D-E4 `FLOODED_CHF_MARGIN`) with a
     bath-namespaced code so the message is honest ("LN2 pot", not "flooded pool").
@@ -164,15 +234,74 @@ around the (linear-in-loads) plate solve.
     out of validity there and E7 explicitly does NOT model film/transition boiling (no
     Bromley/transition; the plan warns and reports the best nucleate estimate, matching the task
     scope). The threshold value is pinned at the α.0 contract from the LN2 boiling curve
-    (order ~10 K superheat; exact value [F]-reviewed against literature).
-  - `BathResult` fields (pinned serialization order): `family`, `levelFraction`, `levelHeightM`,
-    `submergedArea`, `poolDuty`, `boiloffKgS?`, `boiloffLh?`, `timeToDryS?`, `chfRatio?`, `Tbath?`
-    (dry-ice), `peakWallSuperheat?` (LN2). LN2-only and dry-ice-only fields are post-assigned by
-    family so absence is real. New codes: `BATH_CHF_MARGIN`, `BATH_FILM_BOILING_RISK`,
+    (order ~10 K superheat; exact value [F]-reviewed against literature). Note the realistic-XOC
+    consequence (review physics#7): a real LN2 pot wall runs 100+ K above the 77 K bath, past this
+    threshold, so `BATH_FILM_BOILING_RISK` and a critical `BATH_CHF_MARGIN` will fire *together* on
+    the primary use case and the reported Cooper `h` is then a large over-extrapolation — which is
+    exactly what the two warnings exist to tell the user. This shapes the α goldens (see Gate α).
+  - **Non-finite guard (MAJOR, review contracts#3 — see D-E7-21):** `chfRatio` and `timeToDryS` can
+    go non-finite on valid degenerate inputs (zero die load ⇒ `Q_liq → 0 ⇒ timeToDryS → ∞`;
+    degenerate submerged/peak-flux ⇒ `chfRatio` NaN), and `canonicalize` **throws** on any non-finite
+    scalar (`goldens.ts:62-64`). Both are therefore optional and post-assigned only when finite
+    (omit-when-undefined), per D-E7-21.
+  - `BathResult` fields (declared field order — for readability + the native mirror only; the golden
+    canonicalizer sorts keys alphabetically, `goldens.ts:88`, so struct order does not affect golden
+    bytes, rev. review contracts#11): `family`, `levelFraction`, `levelHeightM`, `submergedArea`,
+    `poolDuty`, `boiloffKgS?`, `boiloffLh?`, `timeToDryS?`, `chfRatio?`, `Tbath?` (dry-ice),
+    `peakWallSuperheat?` (LN2). LN2-only, dry-ice-only, and non-finite-guarded fields are
+    post-assigned so absence is real. New codes: `BATH_CHF_MARGIN`, `BATH_FILM_BOILING_RISK`,
     `BATH_OPEN_ATMOSPHERE`, `BATH_SLURRY_UNCERTAINTY`, `BATH_IPA_PROPS_RANGE`, `BATH_OVERFILLED`,
-    `BATH_EMPTY`, `BATH_NO_SUBMERGED`, `BATH_OUTER_NOT_CONVERGED`, `BATH_TABLE_MISSING`,
-    `BATH_SOURCE_MISSING` — all registered in `warnings_registry.cpp` (D-E7-15). The final code list
-    is frozen at α.0.
+    `BATH_EMPTY`, `BATH_NO_SUBMERGED`, `BATH_NO_INTERIOR_VOID` (D-E7-18), `BATH_POURED_AMBIGUOUS`
+    (D-E7-3a), `BATH_OUTER_NOT_CONVERGED`, `BATH_TABLE_MISSING`, `BATH_SOURCE_MISSING` — all
+    registered in `warnings_registry.cpp` (D-E7-15). The final code list is frozen at α.0.
+
+- **D-E7-18 (new, 2026-07-15 post-review — resolves the pot-exterior-wetting BLOCKER) The bath
+  wetted set AND fill-volume profile are keyed to the enclosed interior void (`VOID_INTERNAL`), NOT
+  `allExceptBase` / NOT bbox-minus-solid.** Verified against code: `classifyVoids` floods void cells
+  6-connected to the domain boundary as `VOID_OUTSIDE` and labels only *enclosed cavities*
+  `VOID_INTERNAL` (`voxelize.ts:319-365`). An open-top pot's interior is boundary-reachable through
+  the open top, so **it classifies `VOID_OUTSIDE` — the same class as the room** — which is exactly
+  why `allExceptBase` (which wets every `VOID_OUTSIDE`/boundary face except the base,
+  `voxelize.ts:442-446`) cannot separate the interior pool from the outer walls, and why
+  `classifySubmerged` (z-only, `robin.ts:63-79`) can't either. The fix makes the pot interior an
+  *enclosed* cavity so it classifies `VOID_INTERNAL`:
+  - **Wetting:** `case Bath` collects faces `internalChannels`-style (faces adjacent to
+    `VOID_INTERNAL`), so it wets the interior floor + interior walls and automatically excludes the
+    outer walls (adjacent to `VOID_OUTSIDE`) and the exterior base / die face (adjacent to the
+    `VOID_OUTSIDE` room). `classifySubmerged` then applies the poured-level cutoff within that
+    interior set — the frozen "poured amount → fill level → submerged faces" pipeline, now on the
+    correct faces.
+  - **Fill volume:** `bath/fill.ts` builds a cavity-restricted free-volume profile counting only
+    `VOID_INTERNAL` cells per layer (D-E7-3), not `flooded/level.ts`'s bbox-minus-solid.
+  - **How the interior becomes enclosed:** the bath carries a logical top-seal `BathSpec.seal:
+    PortRegion` (box over the pot's open rim). `PortRegion` already "doubles as a flood-fill seal:
+    void cells inside a port region are never traversed by the outside flood fill"
+    (`types.ts:608-616`) — the exact mechanism channels use, so no new voxelizer primitive. The seal
+    is a classification device, not a physical lid: open-atmosphere vapor semantics (D-E7-4,
+    `floodVaporH = 0`, no Robin above the level) are unchanged.
+  - **No-interior-void rule:** if `classifyVoids` finds no `VOID_INTERNAL` cavity for a bath geometry
+    (missing/ineffective seal, or a genuinely open wide vessel), emit `BATH_NO_INTERIOR_VOID`
+    (critical) and return the bare grid result — **no bath solve, no silent immersion fallback** (a
+    fallback to `allExceptBase` would reintroduce the exterior-wetting bug quietly). The plate-in-tub
+    fully-immersed variant (which legitimately wants all-exterior wetting) is a separate opt-in
+    deferred to Q-E7-6.
+  - **Exterior is adiabatic** in the model (no ambient Robin path — consistent with `robin.ts`
+    emitting no exterior ambient faces); ambient/frost heat loss from the pot's outside is
+    out-of-scope. Native: `case Bath → InternalChannels` in the exhaustive switch (`simulate.cpp:225`)
+    and the same cavity-restricted fill in `bath.cpp`.
+
+- **D-E7-19 (new, 2026-07-15 post-review) `BoundaryFaces` gains a per-face `dir` (0–5 normal) array,
+  web + native — the natural-convection orientation cannot be derived from the wetted-face data
+  otherwise.** D-E7-6 needs each submerged face's normal to pick vertical vs horizontal-up vs
+  horizontal-down Nu. The `dir` index is computed inside `collectBoundaryFaces` (`voxelize.ts:412-440`)
+  but discarded; and `faces.wettedVoid[f] − faces.wetted[f]` cannot recover it because
+  `wettedVoid[f] = −1` for any domain-boundary face (`voxelize.ts:449`, already special-cased in E1 at
+  `couple.ts:217-224`). So "no voxelizer change is needed" (earlier draft) was FALSE. Add a `dir:
+  number[]` parallel to `wetted`/`wettedVoid` in `BoundaryFaces` (both engines, its own byte-parity),
+  populated at push time; orientation reads it directly (dir 0–3 ⇒ vertical, 4 ⇒ hot-face-down, 5 ⇒
+  hot-face-up), robust to the `−1` case. This is additive to the struct (absent consumers ignore it),
+  but it IS an already-mirrored voxelizer edit → same-commit native twin (D-E7-17). Add a bath golden
+  whose pot has boundary-adjacent submerged faces so the gate exercises the path.
 
 ### Single-phase channel mode (watercooling / waterblock)
 
@@ -188,11 +317,24 @@ around the (linear-in-loads) plate solve.
   (`channels/singlePhase/hField.ts`) that sets `h = singlePhaseNu(Re, Pr)·k_liq/Dh`
   (`correlations.ts:100` — already shipped) at the local liquid state. `gungorWinterton`,
   `kandlikar`, `cooperPoolH`, `zuberCHF`, `wallFlux.ts` are NEVER reached. Fluid is R718 (Water),
-  fixed inlet temperature + mass flow; `ChannelFlowSpec.inletTemperature?: number` (K) replaces the
-  `inletEnthalpy`/`inletQuality` inputs on the single-phase path (the worker resolves it to props;
-  see D-E7-9). A parallel orchestrator `channels/singlePhase/couple.ts` (or a `phase` branch inside
-  `runCoupledChannels`) drives the reuse — [F] decides the exact seam at β.0; the constraint is
-  that already-mirrored two-phase files are not edited without a same-commit native twin.
+  fixed inlet temperature + mass flow; `ChannelFlowSpec.inletTemperature?: number` (K) is the
+  single-phase drive input, but **`inletEnthalpy` stays REQUIRED** (`types.ts:632`) — single-phase
+  goldens author `inletEnthalpy: 0` alongside `inletTemperature`, the worker resolving T→props (the
+  `inletQuality` precedent, `types.ts:634-639`). Do NOT loosen `inletEnthalpy` to optional (that
+  would let malformed two-phase specs typecheck) — rev., review contracts#10, pinned at β.0.
+  **Authoritative local-T rule (rev., review physics#8):** the march must resolve the local fluid
+  temperature from ENTHALPY via the `LiquidPropTable` (`T = T(h_local)`) and evaluate props there —
+  `h_out = h_in + Q_bin/ṁ` is the state update, and `dT = q/(ṁ·cp)` is a diagnostic that diverges
+  from it when cp varies with T; pinning T off enthalpy removes that determinism ambiguity.
+  **Entrance-region fidelity (rev., review physics#8 — recorded, NOT changed):** `singlePhaseNu`
+  returns the fully-developed laminar `Nu = 4.36` (`correlations.ts:100`), which under-predicts h in
+  short (mm-scale) waterblock channels where the thermal entrance length is a large fraction — a
+  conservative (die-temp-over-predicting) but real limitation. Recorded as a named single-phase
+  fidelity limitation (out-of-scope). An entrance-length (Hausen) Nu is NOT added: the user-frozen
+  scope pins the waterblock closure to the shipped `singlePhaseNu`; changing the correlation is
+  out of scope for v1. A parallel orchestrator `channels/singlePhase/couple.ts` (or a `phase` branch
+  inside `runCoupledChannels`) drives the reuse — [F] decides the exact seam at β.0; the constraint
+  is that already-mirrored two-phase files are not edited without a same-commit native twin.
 
 - **D-E7-9 Single-phase liquid props = a dedicated subcooled liquid-property table keyed on
   TEMPERATURE, built worker-side; the `SatTable` liquid side is explicitly REJECTED.** The
@@ -219,20 +361,32 @@ around the (linear-in-loads) plate solve.
   version (D-E7-15). A key honesty gate: `SP_BOILING_ONSET` (warning) when any local
   `T_w > Tsat(P)` — the water is actually boiling and the single-phase model under-predicts h; the
   waterblock is being run past its regime. New codes: `SP_PROPS_RANGE`, `SP_BOILING_ONSET`,
-  `SP_HIGH_EXIT_DT` (info) — registered at β.0; the E1 split warnings (`LEDINEGG_RISK`,
-  `FLOW_MALDISTRIBUTION`, `CHANNEL_SPLIT_NOT_CONVERGED`, `CHANNEL_OUTER_NOT_CONVERGED`) are reused
-  as-is.
+  `SP_HIGH_EXIT_DT` (info) — registered at β.0. The E1 split warnings `FLOW_MALDISTRIBUTION`,
+  `CHANNEL_SPLIT_NOT_CONVERGED`, `CHANNEL_OUTER_NOT_CONVERGED` are reused as-is (they remain
+  meaningful for parallel single-phase channels), **but `LEDINEGG_RISK` is DROPPED from the
+  single-phase path (rev., review physics#9):** the Ledinegg flow-excursion instability requires a
+  non-monotone internal ΔP-vs-ṁ characteristic, which only two-phase boiling produces; single-phase
+  ΔP(ṁ) is monotone, so the warning is either dead or a spurious fire — the single-phase orchestrator
+  never emits it.
 
 ### TEC (thermoelectric / Peltier) stage
 
-- **D-E7-11 TEC input lives per-`HeatSourceRect` as `tec?: TecStageSpec`, mirroring E5's per-rect
-  `contactResistance`.** A TEC is a stage on a specific heat source (a plate can carry TEC-staged
-  and direct sources side by side; users compare configurations on one plate — the D-E5-4
-  rationale). `TecStageSpec = { qMax, dtMax, iMax, vMax, thRef, current, modules? }` (datasheet
-  maxima at the reference hot-side temperature `thRef`, plus the user-set drive `current` and
-  optional series/parallel `modules` count, default 1). Absent ⇒ byte-identical (the E5 fast-path
-  discipline). Declared AFTER `contactResistance` on both sides so native brace-init literals stay
-  arity-stable (the E5 field-order rule, `types.ts:424`).
+- **D-E7-11 (rev. 2026-07-15 post-review) TEC input lives per-`HeatSourceRect` as
+  `tec?: TecStageSpec`, mirroring E5's per-rect `contactResistance`; it therefore PERSISTS by
+  placement.** A TEC is a stage on a specific heat source (a plate can carry TEC-staged and direct
+  sources side by side; users compare configurations on one plate — the D-E5-4 rationale).
+  `TecStageSpec = { qMax, dtMax, iMax, vMax, thRef, current, modules? }` (datasheet maxima at the
+  reference hot-side temperature `thRef`, plus the user-set drive `current` and optional
+  series/parallel `modules` count, default 1). Absent ⇒ byte-identical (the E5 fast-path discipline).
+  Declared AFTER `contactResistance` on both sides so native brace-init literals stay arity-stable
+  (the E5 field-order rule, `types.ts:426`). **Persistence is SETTLED, not open (rev., review
+  process F4 / contracts#6):** because `tec` sits on `HeatSourceRect`, it rides the persisted `load`
+  section — on web the `load` key rides raw (round-trips without store changes, CLAUDE.md Store), and
+  natively `loadMapToOjson` (`app_state.cpp:73-89`) serializes each rect field explicitly, so `tec`
+  needs a full nested sub-object writer there AND an ADL reader in `design_file.cpp` (the E5
+  `contactResistance` precedent, but a nested struct — materially more than "one optional key"). This
+  is the opposite track from bath/single-phase, which are runtime-only (D-E7-16, δ.0). Q-E7-5 is
+  narrowed accordingly (it no longer relitigates TEC persistence).
 
 - **D-E7-12 Datasheet → (α, R, K) by the standard maximum-parameter derivation; the governing
   equations are pinned.** From `Qmax, ΔTmax, Imax, Vmax` at hot-side ref `Th_ref` (per module):
@@ -244,46 +398,136 @@ around the (linear-in-loads) plate solve.
   `Qc = α·I·Tc − ½·I²·R − K·(Th − Tc)`, `Qh = α·I·Th + ½·I²·R − K·(Th − Tc)`,
   `V = α·(Th − Tc) + I·R`, `P_elec = V·I = Qh − Qc`, `COP = Qc / P_elec`. The derivation and
   constants live in the engine (`plate/tec.ts`), NEVER in UI (the solver-knowledge rule).
+  **`qMax` is used as a datasheet-consistency cross-check, not dropped (rev., review process F11):**
+  the derivation above uses only `ΔTmax, Imax, Vmax, Th_ref`, leaving `qMax` unused. Rather than
+  drop the field, use it: the ideal model predicts a max cooling `Qc,max(ΔT=0) = α·Imax·Th_ref −
+  ½·Imax²·R` from the derived (α, R); if that disagrees with the datasheet `qMax` beyond a pinned
+  tolerance, emit `TEC_DATASHEET_INCONSISTENT` (info) — a cheap guard that catches mistyped maxima.
 
-- **D-E7-13 TEC couples to the plate as an affine fixed point on the TEC-rect base temperatures;
-  it composes with any cooling mode.** The die dissipates `Q_die` at the TEC cold face; the cold
-  load `Qc = Q_die` is fixed. With the plate-side base temperature `Th` known under a rect, `Tc`
-  falls out linearly: `Tc = (Q_die + ½·I²·R + K·Th) / (α·I + K)`, and the heat delivered INTO the
-  plate is `Qh = Q_die + α·I·(Th − Tc) + I²·R` (die power + electrical power). The plate solve then
-  applies `Qh` (not `Q_die`) as the Neumann load at that rect and returns a new `Th`. Because the
-  plate solve is LINEAR in loads (E5 verified fact #5) and `Qh` is affine in `Th`, the fixed point
-  on the vector of TEC-rect base temps converges in a few damped-Picard steps — near closed-form on
-  the uniform-h path, a small outer loop on the E1/bath paths (fixed cap, best-iterate fallback +
-  `TEC_NOT_CONVERGED`, determinism §8). It **composes with any plate cooling mode** because it only
-  changes the applied load and reads back the base temp — E0, E1, E4 flooded, and E7 bath /
-  single-phase all present the same `TbaseAvg`-under-rect interface. Composition with E5
-  `contactResistance` on the same rect: the TEC gives the cold-face temperature `Tc`; a present
-  `contactResistance` then applies ABOVE `Tc` (`T_junction = Tc + (Q_die/(w·d))·R″·1e-6`), i.e. the
-  die → TIM → TEC-cold-face stack. (The TIM between TEC hot face and plate is folded into the
-  plate-side base reading for v1; a separate TIM2 is out of scope — see Open questions.)
+- **D-E7-13 (rev. 2026-07-15 post-review) TEC couples to the plate by a DIRECT affine solve on the
+  TEC-rect base temperatures (see D-E7-20), with a thermal-runaway detector; it composes with any
+  cooling mode.** The die dissipates `Q_die` at the TEC cold face; the cold load `Qc = Q_die` is
+  fixed. With the plate-side base temperature `Th` known under a rect, `Tc` falls out linearly:
+  `Tc = (Q_die + ½·I²·R + K·Th) / (α·I + K)`, and the heat delivered INTO the plate is
+  `Qh = Q_die + α·I·(Th − Tc) + I²·R` (die power + electrical power). The plate solve then applies
+  `Qh` (not `Q_die`) as the Neumann load at that rect and returns a new `Th`. **Convergence claim
+  corrected (MAJOR, review physics#2 / process F9):** the earlier draft asserted "affine ⇒ converges
+  in a few damped-Picard steps." That is a non-sequitur. The composed map `Th = A·Qh + b` (plate,
+  A > 0 K/W) with `Qh = C·Th + d` (TEC, `C = dQh/dTh = (αI)²/(αI + K) > 0`) is **positive feedback**
+  (hotter base → TEC dumps more Qh → hotter base); its Picard gain is `1 − ω(1 − A·C)`, which exceeds
+  1 for *every* ω ∈ (0,1] when `A·C > 1` — damping only rescues oscillatory (negative-gain) maps like
+  the Cooper ΔT² pool loop, not a divergent positive-gain one. Affine-ness gives no contraction.
+  D-E7-20 therefore **solves it directly** (`Th = (A·d + b)/(1 − A·C)` scalar, or the small
+  n_rect×n_rect linear system) and treats `1 − A·C ≤ 0` as a *physical* thermal-runaway state
+  (`TEC_THERMAL_RUNAWAY`), not an iteration cap. It **composes with any plate cooling mode** because
+  it only changes the applied load and reads back the base temp — E0, E1, E4 flooded, and E7 bath /
+  single-phase all present the same `TbaseAvg`-under-rect interface. On the **linear E0** path the A
+  coefficient is exact (E5 verified fact #5: superposition holds, `Tj(P)` affine), so the direct
+  solve is closed-form. On the **nonlinear** base modes (E1/flooded/bath, where h is evaluated at the
+  wall temperature) the affine coefficient is the frozen-Robin slope *of the current outer iterate*;
+  the TEC load update therefore **folds into the base-mode outer Picard at its cadence (one loop, not
+  a nested loop)** — each base-mode iterate re-solves the affine `Tc`/`Qh` from the latest `Th`, and
+  convergence is guarded by the base mode's existing outer loop (best-iterate fallback +
+  `TEC_NOT_CONVERGED` only if the base loop caps out; determinism §8). The γ estimate is flagged as
+  dependent on this folded composition being well-behaved (F9).
+  **Composition with E5 `contactResistance` on the same rect — the decoration must be made TEC-aware
+  (MAJOR, review contracts#5):** the die → TIM → TEC-cold-face stack means `contactResistance`
+  applies ABOVE `Tc`: `T_junction = Tc + (Q_die/(w·d))·R″·1e-6`. But the shipped E5 `contactSources`
+  decoration computes `junctionTemp = TbaseSrc + (rect.power/(w·d))·R″·1e-6` where `TbaseSrc` is the
+  mean solved plate-base temp under the rect (≈ `Th`, the HOT side, since the cells carry `Qh`) and
+  `appliedPower` echoes `rect.power = Q_die` (`index.ts:204-228`, line 219) — so with a TEC present it
+  would add the contact rise above the wrong (hot) node and mix `Q_die` against the `Qh` Neumann load.
+  γ therefore modifies the (otherwise byte-frozen E5) `contactSources` decoration to anchor on `Tc`
+  and `Q_die` when the same rect carries `tec`, and defines the presence interaction: a rect with
+  both emits both a `tecStages` entry and a `contactSources` entry, the latter reading `Tc`. Gate γ
+  pins `T_junction` for a rect carrying BOTH. (The TIM between TEC hot face and plate is folded into
+  the plate-side base reading for v1; a separate TIM2 is out of scope — see Open questions.)
 
-- **D-E7-14 TEC outputs = `tecStages?: TecStageResult[]` (present IFF any rect carries `tec`) +
-  warnings.** Per stage (pinned order): `label?`, `current`, `alpha`, `R`, `K`, `Tc`, `Th`, `Qc`,
-  `Qh`, `powerElec`, `COP`. New codes: `TEC_OVERCURRENT` (I > Imax, warning), `TEC_DELTA_T_EXCEEDED`
-  (Th − Tc ≥ ΔTmax → no net pumping, warning/critical by margin), `TEC_NO_COOLING` (Qc ≤ 0: the
-  stage heats the die at this current/ΔT — the classic over-driven Peltier failure, warning),
-  `TEC_NOT_CONVERGED` (outer cap hit, warning). Registered at γ.0.
+- **D-E7-14 (rev. 2026-07-15 post-review) TEC outputs = `tecStages?: TecStageResult[]` (present IFF
+  any rect carries `tec`) + warnings.** Per stage (declared field order — canonicalizer sorts, so
+  order is mirror/readability only, rev. review contracts#11): `label?`, `current`, `alpha`, `R`,
+  `K`, `Tc`, `Th`, `Qc`, `Qh`, `powerElec`, `COP?`. **`COP` is optional + finite-guarded (MAJOR,
+  review contracts#3 — D-E7-21):** `COP = Qc/P_elec` goes non-finite at `I = 0` (`P_elec = 0`), a
+  valid "compare on/off" configuration, and `canonicalize` throws on non-finite; so `COP` is
+  post-assigned only when `P_elec > 0` (omit-when-undefined), never a sentinel 0. New codes:
+  `TEC_OVERCURRENT` (I > Imax, warning), `TEC_DELTA_T_EXCEEDED` (Th − Tc ≥ ΔTmax → no net pumping,
+  warning/critical by margin), `TEC_NO_COOLING` (Qc ≤ 0: the stage heats the die at this current/ΔT —
+  the classic over-driven Peltier failure, warning), `TEC_THERMAL_RUNAWAY` (`1 − A·C ≤ 0`, the
+  physical divergence of D-E7-13/D-E7-20 — the stage cannot reach steady state, critical),
+  `TEC_DATASHEET_INCONSISTENT` (D-E7-12, info), `TEC_NOT_CONVERGED` (base-mode outer cap hit on a
+  folded composition, warning). Registered at γ.0.
+
+- **D-E7-20 (new, 2026-07-15 post-review — replaces the Picard fixed point of the original D-E7-13)
+  TEC coupling is a DIRECT affine solve with an explicit divergence guard.** The composed map is
+  provably affine (`Th = A·Qh + b`, `Qh = C·Th + d`; A, C > 0 — see D-E7-13), so it is solved in
+  closed form, not iterated:
+  - **Single TEC rect:** `Th = (A·d + b) / (1 − A·C)`, then back-substitute `Qh`, `Tc`, `Qc`, `COP`.
+  - **Multiple TEC rects:** the small `n_rect × n_rect` linear system `(I − A·diag(C))·Th = A·d + b`
+    (A the rect-to-rect thermal-response matrix), solved directly.
+  - **Divergence guard:** `1 − A·C ≤ 0` (scalar) or `ρ(A·diag(C)) ≥ 1` (matrix) is a *physical*
+    thermal-runaway state — the TEC genuinely cannot reach steady state — reported as
+    `TEC_THERMAL_RUNAWAY` (critical), NOT mislabeled `TEC_NOT_CONVERGED`. Typical TEC1-12706 on
+    copper has `A·C ≪ 1`; `modules > 1` (α,R,K scale up ⇒ C up), a low-h bath sink, or a thin/poor
+    plate can push it toward 1, so the guard is load-bearing.
+  - **Coefficient extraction:** on E0 the A coefficient is exact (superposition, E5 fact #5) — one
+    linearized plate solve gives it. On E1/flooded/bath the affine slope is the frozen-Robin response
+    of the current base-mode outer iterate, and the direct solve runs once per base-mode iterate
+    (folded, D-E7-13), so the composition adds no nested loop. Gate γ includes an `A·C ≥ 1` runaway
+    case (not only the ΔTmax knee) to exercise the guard.
 
 ### Cross-cutting
 
-- **D-E7-15 Engine versioning: bump NOTHING that already exists; every new path stamps its own
-  semver.** No E7 change touches a numeric output on an existing path (all four features are
-  opt-in, absent ⇒ byte-identical), so `CYCLE_ENGINE_VERSION` and `E1_ENGINE_VERSION` are NOT
-  bumped (the convention: bump only when numeric outputs change on existing paths, CLAUDE.md
-  Validation). Each new solver path stamps a NEW `ResultProvenance.engineVersion`:
+- **D-E7-15 (rev. 2026-07-15 post-review) Engine versioning: bump NOTHING that already exists; every
+  new path stamps its own semver IN `result.provenance` ONLY — never in the shared golden `engine`
+  block.** No E7 change touches a numeric output on an existing path (all four features are opt-in,
+  absent ⇒ byte-identical), so `CYCLE_ENGINE_VERSION` and `E1_ENGINE_VERSION` are NOT bumped (the
+  convention: bump only when numeric outputs change on existing paths, CLAUDE.md Validation). Each
+  new solver path stamps a NEW `ResultProvenance.engineVersion`:
   `E7_BATH_ENGINE_VERSION = 'e7-bath-0.1.0'`, `E7_SP_ENGINE_VERSION = 'e7-sp-0.1.0'`,
-  `E7_TEC_ENGINE_VERSION = 'e7-tec-0.1.0'` (TEC composes, so it stamps into the composed result's
-  provenance alongside the base mode's version, or as a `tecEngineVersion` on the TEC block — [F]
-  decides at γ.0). The golden `engine` block in `caseRunner`/`goldens.test.ts:129` learns the new
-  keys so a bath/sp/tec version bump-without-regenerate is caught exactly like `cycle`/`e1` today.
+  `E7_TEC_ENGINE_VERSION = 'e7-tec-0.1.0'`, **post-assigned onto `result.provenance` only when that
+  path is active** (the mirror of the presence rule — bath result carries it IFF bath solved, sp IFF
+  single-phase, tec IFF any rect carries `tec`).
+  **BLOCKER (review contracts#1): the golden `engine` block must NOT learn these keys.** The earlier
+  draft said the `engine` block "learns the new keys" — but that block is GLOBAL, not per-case:
+  `currentEngineBlock()` returns a fixed `{cycle, e1}` (`caseRunner.ts:51-54, 154-156`) and
+  `buildExpected` stamps it into *every* expected file (`caseRunner.ts:292`); all 15 fixtures already
+  carry `"engine":{"cycle":…,"e1":…}` and the byte-gate compares the whole text. Adding
+  `bath/sp/tec` there and regenerating rewrites the top-level `engine` object bytes in ALL 15 files
+  (the two flooded fixtures included) — violating the byte-freeze the moment an executor follows it.
+  So the `engine` block / `EngineBlock` interface / `currentEngineBlock()` are **frozen at
+  `{cycle, e1}`**; drift/bump detection for E7 routes off `result.provenance.engineVersion` instead.
+  Because the 15 existing goldens are on paths that stamp no E7 provenance, they keep no E7 key and
+  stay byte-identical.
+  **BLOCKER-adjacent (review contracts#2): teach the goldens:gen refuse-gate the new field — a
+  scheduled [F] work item at α.0/β.0/γ.0.** The load-bearing refuse-to-overwrite gate reads ONLY
+  `cycle`/`e1` today (`scripts/generate-goldens.mjs:432-436` `--write`, `:412-413` `--check`; plus
+  the vitest reason-classifier `goldens.test.ts:129`). So after bumping `E7_BATH_ENGINE_VERSION`
+  0.1.0→0.1.1, `versionDiffers` is FALSE and the existing bath fixture is *refused* regeneration,
+  forcing `--force` (which the message itself documents as "NOT for numeric changes", destroying the
+  audit trail). Both the `--write` gate and the `--check`/vitest classifiers must additionally detect
+  a change on the per-case `result.provenance.engineVersion` (bath/sp/tec). This is invisible until
+  the first mid-milestone numeric fix — it is added explicitly to each engine milestone's `[F]`
+  contract item, not left to discovery.
+  **TEC provenance for E0/flooded base modes (review contracts#7):** `provenance` is stamped today
+  only on the E1 branch (`index.ts:515`); E0/flooded carry none (`types.ts:600`). A TEC-composed
+  result therefore CREATES a `provenance` block (present-IFF-tec) carrying
+  `engineVersion = E7_TEC_ENGINE_VERSION`; when an E1 provenance already exists, the TEC version rides
+  a separate `tecEngineVersion` field rather than overwriting `engineVersion`. `plate-tec-e0` is thus
+  the first E0-path result to carry a `provenance` block — acceptable, gated present-IFF-tec. Decided
+  here (not "[F] decides") at γ.0.
   New warning codes are registered in `native/libs/core/src/warnings_registry.cpp` (each anchored
   to its TS emission site, the existing pattern) — a native ctest already asserts every emitted
   code is registered.
+
+- **D-E7-21 Non-finite derived scalars are optional + post-assigned only when finite
+  (omit-when-undefined) — the golden canonicalizer THROWS on non-finite.** `canonicalize` rejects a
+  non-finite scalar with a throw, not a `null` (`goldens.ts:60-66`), so any golden case that drives a
+  derived output non-finite makes generation and the double-solve byte-gate throw and the app result
+  un-serializable. The new derived scalars that can go non-finite on *valid* inputs — TEC `COP`
+  (I = 0 ⇒ P_elec = 0), bath `timeToDryS` (zero die load ⇒ ṁ_boil → 0), bath `chfRatio` (degenerate
+  submerged/peak-flux) — are therefore all OPTIONAL and post-assigned only when `Number.isFinite`,
+  never as a sentinel. This is the presence rule applied to derived scalars, pinned in the D-E7-7 /
+  D-E7-14 contracts (not left to `[O]`).
 
 - **D-E7-16 New `PlateDesignPreset` mechanism; geometry is PARAMETRIC/procedural, not a bundled
   binary STL.** There is no plate-*design* preset today (verified fact #12): `demos.ts` is
@@ -296,48 +540,91 @@ around the (linear-in-loads) plate solve.
   generator producing a watertight `TriangleMesh`, like `generateSamplePlate`), NOT a shipped
   binary STL: deterministic, adjustable, watertight-by-construction (voxelizer-friendly), and free
   of binary-asset provenance/licensing overhead — matching PLAN-v2's "generic + CC0 only,
-  procedural" asset posture. Three presets ship in δ: an **LN2 pot** (base slab + walls, open top;
-  interior flood-fills as boundary-reachable void ⇒ allExceptBase wets the interior, base = die
-  face — verified fact #8), a **dry-ice pot** (same family, wider/shallower), and a **waterblock**
-  (a slab with an internal channel + inlet/outlet `PortRegion`s for `internalChannels` + the
-  single-phase spec — the highest-effort generator, since it must produce an enclosed cavity with
-  two ports). If a realistic imported STL is ever wanted it goes under `assets/` with an
-  `assets/CREDITS.md` provenance entry (CC0/self-modeled), but v1 is parametric.
+  procedural" asset posture. Three presets ship in δ, each with a PINNED void-classification
+  invariant the δ.3 gate asserts *before* it solves (rev., review process F10 — the presets ride
+  opposite void contracts and a generator error otherwise fails silently as a wrong wetted set that
+  still "solves"):
+  - an **LN2 pot** (base slab + walls, die on the exterior base) and a **dry-ice pot** (same family,
+    wider/shallower): each generator emits a logical top-seal `PortRegion` over the open rim so the
+    interior classifies `VOID_INTERNAL` (D-E7-18). Invariant: exactly one enclosed interior cavity;
+    outer walls stay `VOID_OUTSIDE`; base excluded. (Under the D-E7-18 fix a pot is sealed-internal —
+    the earlier "interior flood-fills as boundary-reachable void ⇒ allExceptBase wets the interior"
+    framing was the wetting bug; corrected verified fact #8.)
+  - a **waterblock** (a slab with an internal channel + inlet/outlet `PortRegion`s for
+    `internalChannels` + the single-phase spec — the highest-effort generator, since it must produce
+    an enclosed cavity with two ports). Invariant: the ported channel classifies `VOID_INTERNAL`; the
+    pot generators must NOT emit a channel port and the waterblock MUST.
 
-- **D-E7-17 Per-milestone web+native ENGINE twins and goldens; UI panels batched into δ.
-  Delegation tiers as D-E5-5/D-E6-8.** Physics lands web-first with tests/goldens, then transliterated
-  1:1 into `native/libs/plate/` in the SAME milestone (NOT the E6 deferred-δ deviation — E7 keeps
-  the E4/E5 per-milestone native-parity discipline for the *engine*, which is the risky, drift-prone
-  part). What IS batched into δ is the *presentation* surface: the three features share one Plate Lab
-  UI (`src/ui/platelab/` ↔ `native/apps/cryostudio/ui/platelab/`, byte-verbatim strings), the store
-  selectors that assemble the runtime specs (`plateInput.ts` + `PlateInputState` — a `[F]` contracts
-  file), design-file persistence of the new UI controls (`designFile.ts` +
-  native `design_file.cpp`/`loadMapToOjson`), and units-boundary formatters (`units.ts`, append-only)
-  — porting one shared UI once at δ beats porting it three times. Compensating control (the D-E6-7
-  discipline): no web edits to already-mirrored engine files during α–γ without a same-commit native
-  mirror. New golden prefixes `plate-bath-*`, `plate-sp-*`, `plate-tec-*` are added additively
-  (`validation/` additive-only within the epic), each wired through `validation/golden/
-  native-ownership.json` as **delegated** to a new specialized ctest owner (`bath_golden_test`,
-  `singlephase_golden_test`, `tec_golden_test`) — the cryoparity aggregate runner executes only
-  `run-cycle`/`run-plate-e0` and records everything else as delegated (verified fact #9), so no new
-  aggregate-runner code is needed, only ownership entries + the ctest owners. Each new case bumps the
-  `goldens.test.ts` count guard (`.toBe(15)` → 16, 17, …, verified fact #11) and extends the native
-  `system_test.cpp` `buildInput` field parser (CLAUDE.md Validation). [S]/[O]/[F] tiers, stuck-report
-  rule, and adversarial review before every [F] gate as D-E3-6/D-E4-6/D-E5-5.
+  If a realistic imported STL is ever wanted it goes under `assets/` with an `assets/CREDITS.md`
+  provenance entry (CC0/self-modeled), but v1 is parametric.
+
+- **D-E7-17 (rev. 2026-07-15 post-review) Per-milestone web+native ENGINE twins and goldens; UI
+  panels batched into δ. Delegation tiers as D-E5-5/D-E6-8.** Physics lands web-first with
+  tests/goldens, then transliterated 1:1 into `native/libs/plate/` in the SAME milestone (NOT the E6
+  deferred-δ deviation — E7 keeps the E4/E5 per-milestone native-parity discipline for the *engine*,
+  which is the risky, drift-prone part). What IS batched into δ is the *presentation* surface: the
+  three features share one Plate Lab UI (`src/ui/platelab/` ↔ `native/apps/cryostudio/ui/platelab/`,
+  byte-verbatim strings), the store selectors that assemble the runtime specs (`plateInput.ts` +
+  `PlateInputState` — a `[F]` contracts file), design-file persistence of the new UI controls
+  (`designFile.ts` + native `design_file.cpp`/`loadMapToOjson`), and units-boundary formatters
+  (`units.ts`, append-only) — porting one shared UI once at δ beats porting it three times.
+  **Same-commit twin — defined for NEW file pairs (rev., review process F6):** CLAUDE.md's rule binds
+  *already-mirrored* files; a brand-new module (`bath/couple.ts`) is not "mirrored" until its native
+  twin (`bath.cpp`) exists. Rule of record: **a new module's native twin lands in the SAME milestone
+  as the web original; once it lands, both are subject to the same-commit rule; until it lands, no
+  second lane may edit the web original.** Consequently the α outputs/decoration lane (α.2) is
+  SERIALIZED before the α native port (α.3) — or α.3's scope explicitly includes the α.2 decoration's
+  native twin — so α.3 never transliterates a target α.2 is still mutating (the exact gap that
+  produced E6's deferred-parity debt). Same for β/γ.
+  **Dispatch-site guard corrected (rev., review process F5):** the "exhaustive switch fails to compile
+  on a mis-mapped enum" safety net covers ONE native site (`simulate.cpp:225`) and ZERO web sites.
+  The `Bath` value must be handled explicitly at the five other native `== FloodedPool` predicates
+  (`simulate.cpp:195, 247, 252, 261, 322` — e.g. `:261` builds the E0 uniform-h Robin for
+  `!= FloodedPool`, so `Bath` falls through unless changed to `&& != Bath`) and the six web
+  `=== 'floodedPool'` predicates (`index.ts:250, 288, 298, 303, 310, 396` — a string union with no
+  `never`-exhaustiveness). α.0 carries an explicit checklist of all twelve, and adds a web
+  `assertNever` helper so TS flags an unhandled mode thereafter.
+  New golden prefixes `plate-bath-*`, `plate-sp-*`, `plate-tec-*` are added additively (`validation/`
+  additive-only within the epic), each wired through `validation/golden/native-ownership.json` as
+  **delegated** to a new specialized ctest owner, using the ledger's namespaced form
+  `plate::bath_golden_test`, `plate::singlephase_golden_test`, `plate::tec_golden_test` (NOT the bare
+  names — every existing `nativeGate` is `namespace::name`, `native-ownership.json:7-77`). The
+  cryoparity aggregate runner executes only `run-cycle`/`run-plate-e0` and records everything else as
+  delegated (verified fact #9), so no aggregate-runner code change is needed — but **a new gate must
+  verify each `delegated` `nativeGate` string resolves to a CMake-registered ctest (rev., review
+  contracts#4):** cryoparity today records `delegated → skip` *without* checking the named owner
+  exists (`main.cpp:619-627`), so an ownership entry with a forgotten/misnamed ctest ships
+  parity-green and never natively verified. Add a ctest (or fail cryoparity) asserting every
+  `delegated` owner is a registered test; the corrected verified fact #9 records this.
+  **Native golden verification is field-by-field, not byte-compare (rev., review process F8):**
+  `system_test.cpp` checks results with explicit per-field `ct::check` blocks (channels `:134-155`,
+  contactSources `:156-178`), so each new RESULT block (`bath`, `tecStages`, single-phase
+  `phase`/`mixedExitTemperature`) needs its own result-check code, and the embedded IPA table +
+  single-phase `LiquidPropTable` need new parsers (native can't call CoolProp for IPA — fact #3).
+  α.4/β.4/γ.3 scope includes "extend the result-check half of `system_test.cpp` + author embedded
+  prop-table parsers," beyond the input-side `buildInput` extension. Each new case bumps the
+  `goldens.test.ts` count guard (`.toBe(15)` → 16, 17, …, verified fact #11). [S]/[O]/[F] tiers,
+  stuck-report rule, and adversarial review before every [F] gate as D-E3-6/D-E4-6/D-E5-5.
 
 ## Corrections of record / verified facts (executor briefs must not re-derive these wrong)
 
-1. **The E4 flooded solver already IS an LN2 pool-boiling solver at a fixed level.** `runFloodedPool`'s
-   M1 user-set-level path (`flooded/index.ts:517-531`) does exactly: classify submerged faces
-   (`classifySubmerged`), evaluate the exact Cooper closure at the lagged wall field
-   (`evalG`, `:304-351`), damped-Picard on the wall field (ω = 0.4, growth safeguard), final polish
-   solve at 1e-6, and Zuber-CHF diagnostic (`:403-419`). Swap the fluid to Nitrogen and drive the
-   level from a poured amount and it is an LN2 pot — the bath module reuses this structure (D-E7-2),
-   it does not reinvent boiling physics.
-2. **The level machinery is PURE and directly reusable for bath fill.** `buildFreeVolumeProfile`,
-   `freeVolumeBelow`, `solveLevelFromCharge`, `classifySubmerged`, `floodedZLevel` (`level.ts`,
-   `robin.ts`) take plain numbers, no props/solver calls. Bath fill = `freeVolumeBelow(profile, L) =
-   V_pour` by the same monotone bisection (D-E7-3); no new numerics.
+1. **The E4 flooded solver already IS an LN2 pool-boiling solver at a fixed level — for the IMMERSED
+   geometry.** `runFloodedPool`'s M1 user-set-level path (`flooded/index.ts:517-531`) does exactly:
+   classify submerged faces (`classifySubmerged`), evaluate the exact Cooper closure at the lagged
+   wall field (`evalG`, `:304-351`), damped-Picard on the wall field (ω = 0.4, growth safeguard),
+   final polish solve at 1e-6, and Zuber-CHF diagnostic (`:403-419`). The bath reuses this
+   outer-loop + closure structure (D-E7-2) and does not reinvent boiling physics. **But E4 models a
+   plate IMMERSED IN a pool (all exterior faces wetted); an LN2 pot holds liquid INSIDE a vessel —
+   the geometric inverse.** So the bath reuses the *numerics and closures* but NOT E4's wetted-set /
+   fill-volume collection, which are re-keyed to the interior cavity (D-E7-18 / D-E7-3, corrected
+   fact #8).
+2. **The level NUMERICS are PURE and reusable; the free-volume PROFILE is NOT reusable as-is for a
+   pot.** `freeVolumeBelow`, `solveLevelFromCharge`, `classifySubmerged`, `floodedZLevel` (`level.ts`,
+   `robin.ts`) take plain numbers, no props/solver calls, and bath fill uses the same monotone
+   bisection `freeVolumeBelow(profile, L) = V_pour` (D-E7-3). **However `buildFreeVolumeProfile`
+   counts bbox-minus-solid void per layer (`level.ts:67`), which for a pot includes the room around
+   the vessel** — so the bath builds a cavity-restricted profile (interior `VOID_INTERNAL` cells only)
+   in `bath/fill.ts` rather than reusing `flooded/level.ts`'s profile (D-E7-3, corrected).
 3. **Nitrogen is in CoolProp and sits INSIDE the Cooper envelope; IPA is NOT in CoolProp.** N₂ at
    101325 Pa: Tsat ≈ 77.4 K, pr ≈ 0.03 ∈ [0.001, 0.9], M = 28 g/mol ∈ [2, 200] — no extrapolation,
    the `COOPER_RANGE` guard never fires for the LN2 preset. Isopropanol has no CoolProp fluid, which
@@ -353,27 +640,43 @@ around the (linear-in-loads) plate solve.
    of the closure; the outer damped-Picard wall loop (`couple.ts:458-497`) is closure-agnostic;
    `singlePhaseNu`/`dittusBoelterNu`/`gnielinskiNu` already exist (`correlations.ts:61-107`). Single-
    phase reuses all of these and never touches `gungorWinterton`/`kandlikar`/`wallFlux`.
-6. **The plate solve is linear in loads (affine `Tj(P)`), so the TEC fixed point is cheap.** E5
-   verified fact #5: on the uniform-h path superposition holds and `Tj(P)` is affine; the E1/bath
-   paths are a frozen-Robin linear solve per outer iterate. TEC's `Qh` is affine in `Th` at fixed I
-   (D-E7-13), so the coupled fixed point converges in a few Picard steps — no new solver
-   architecture.
+6. **The plate solve is linear in loads (affine `Tj(P)`), so the TEC coupling has a DIRECT solve —
+   but affine-ness does NOT imply Picard convergence.** E5 verified fact #5: on the uniform-h path
+   superposition holds and `Tj(P)` is affine; the E1/bath paths are a frozen-Robin linear solve per
+   outer iterate. TEC's `Qh` is affine in `Th` at fixed I (D-E7-13), so the composed map is affine —
+   which means it is **solved directly** (D-E7-20), not by a damped-Picard fixed point. The earlier
+   "converges in a few Picard steps" claim was wrong: the composed gain `A·C > 0` is positive
+   feedback and diverges for `A·C > 1` at every ω (review physics#2). Direct solve + a
+   `1 − A·C ≤ 0` runaway guard replace it.
 7. **Presence-rule discipline is load-bearing and already mirrored.** Optional result fields
    (`channels`, `flooded`, `contactSources`) are POST-ASSIGNED, never in the result literal, so an
    absent input yields an absent key (not `undefined`) and byte-identical output (`index.ts:204-228`,
    `simulate.cpp:148-174`; canonical JSON `writeOpt`/`readOpt`). `bath`, `tecStages`, the single-phase
-   `phase` marker follow it exactly.
-8. **`wettedMode` is 3-value (web) mirrored by a 2-value `cc::WettedMode` + an EXHAUSTIVE switch that
-   must fail to compile on a mis-mapped new value** (`simulate.cpp:218-235`). `collectBoundaryFaces`
-   lands `floodedPool` in the `allExceptBase` branch because the wetted SET is identical; a new
-   `'bath'` value maps the same way. A pot's OPEN top means its interior is boundary-reachable void
-   (flood-fill from the domain boundary reaches it), so `allExceptBase` wets the interior walls +
-   interior floor and excludes only the z-min base (the die face) — exactly the bath geometry.
-9. **cryoparity dispatches by the ownership ledger, not by hard-coded prefixes.** `main.cpp:600-635`
-   iterates `validation/golden/native-ownership.json`; `ledgerMode ∈ {run-cycle, run-plate-e0,
-   delegated}`. `plate-e1-*`/`plate-flooded-*` are `delegated` to specialized ctest owners; the
-   aggregate runner only executes cycle + E0. New `plate-bath-*`/`plate-sp-*`/`plate-tec-*` need
-   ownership entries (delegated) + new ctest owners — no aggregate-runner code change (D-E7-17).
+   `phase` marker follow it exactly — including the "present IFF a solve produced a result" form for
+   `bath` (early-error bath paths return a bare grid result, so the rule is not "IFF wettedMode ===
+   'bath'", D-E7-7, review contracts#8), and the non-finite-guarded optional scalars (D-E7-21).
+8. **(CORRECTED post-review) `wettedMode` is 3-value (web) mirrored by a 2-value `cc::WettedMode` +
+   an EXHAUSTIVE switch that must fail to compile on a mis-mapped new value** (`simulate.cpp:225-235`).
+   `collectBoundaryFaces` lands `floodedPool` in the `allExceptBase` branch because a submerged plate
+   wets all exterior faces. **A `'bath'` pot does NOT map the same way.** An open-top pot's interior is
+   `VOID_OUTSIDE` — the domain-boundary flood-fill reaches it through the open top (`classifyVoids`,
+   `voxelize.ts:327-365`), the SAME class as the room — so `allExceptBase` would wet the OUTER walls
+   too (`isExterior`, `voxelize.ts:442-446`), and `classifySubmerged` (z-only, `robin.ts:63-79`) has no
+   interior/exterior test. The bath instead seals the interior to `VOID_INTERNAL` and collects it
+   `internalChannels`-style (D-E7-18), so `case Bath → InternalChannels`; the wetted set is the
+   interior floor + interior walls, and the exterior base (die face) + outer walls are excluded
+   because they border `VOID_OUTSIDE`. (This corrects the earlier fact #8, which claimed
+   `allExceptBase` wets "the interior … exactly the bath geometry" — it does not.)
+9. **(CORRECTED post-review) cryoparity dispatches by the ownership ledger, but does NOT verify a
+   `delegated` case's ctest owner exists.** `main.cpp:600-635` iterates
+   `validation/golden/native-ownership.json`; `ledgerMode ∈ {run-cycle, run-plate-e0, delegated}`, and
+   the loader is fail-closed on an *unowned* case (id mismatch ⇒ throw, `:596-599`). But for a
+   `delegated` case it records `skip` **without checking the named `nativeGate` resolves to a
+   registered ctest** (`:619-627`) — so an ownership entry with a forgotten/misnamed owner ships
+   parity-green and is never natively verified (review contracts#4). New
+   `plate-bath-*`/`plate-sp-*`/`plate-tec-*` need ownership entries (delegated, namespaced owner
+   names) + new ctest owners + a gate asserting every delegated owner is a registered ctest (D-E7-17);
+   no aggregate-runner code change.
 10. **The warning registry anchors every code to a TS emission site with a multi-severity list**
     (`warnings_registry.cpp`; e.g. `FLOODED_CHF_MARGIN {kWarn, kCrit}`). Every new E7 code is added
     there with its severities; a native test asserts every emitted code is registered, and warning
@@ -388,100 +691,179 @@ around the (linear-in-loads) plate solve.
 
 ## Milestones
 
-Estimate honesty: ~23–27 agent-days — α is the largest (two closures + fill + outputs + native), γ
-is novel coupled-stage work, δ is a broad UI + three parametric geometry generators.
+Estimate honesty (rev. 2026-07-15 post-review — up from ~23–27; the review re-baselined δ against
+the E6-δ actual and added the interior-void/`BoundaryFaces.dir`/direct-TEC-solve work): **~27–34
+agent-days** (α 9–11 + β 4–5 + γ 6–7 + δ 8–11), which now correctly EXCEEDS E6 (25–30) given E7 does
+per-milestone native parity across three engine milestones — the risky part E6 deferred (review
+process F3). α is a large closure +
+fill + geometry-classification milestone, γ is novel coupled-stage work, δ is the largest (a broad
+UI × 2 sides + three parametric generators × 2 sides + the preset mechanism + persistence).
+Per-milestone abort/descope criteria for the two low-confidence dependencies are recorded under each
+milestone (review process F12).
 
-### E7α — Bath family: LN2 pot + dry-ice bath (~8–9 agent-days)
+### E7α — Bath family: LN2 pot + dry-ice bath (~9–11 agent-days)
 
-Shared fill/level + submerged classification + the closure-pluggable outer loop, web + native +
-goldens. α.0→α.1 serial (the schema + closure seam gate the family); α.2 (outputs/warnings) and the
-α.3 native lane can run as parallel worktree lanes off α.1.
+Interior-cavity fill/level + submerged classification + the closure-pluggable outer loop +
+`BoundaryFaces.dir`, web + native + goldens. α.0→α.1 serial (the schema + closure seam + wetted-set
+gate the family); **α.2 (outputs/warnings) is SERIALIZED BEFORE α.3 (native port)** so the native
+twin never transliterates a still-mutating web module (D-E7-17 same-commit-twin rule / review F6) —
+the earlier "α.2 and α.3 as parallel lanes" is withdrawn.
+
+**Abort/descope criterion (review F12):** if the natural-convection lumped-`L_c` closure cannot be
+bounded to its `correlation30` class against a reference (analytic or literature) at α.1, ship
+dry-ice as a fixed-`h` manual-override mode only and defer the Churchill-Chu/McAdams closure to a
+follow-up; α still ships LN2. If IPA provenance (ρ/μ/k/cp/β over the film-temperature band, D-E7-5)
+cannot be sourced, dry-ice slips to a follow-up and α ships LN2-only.
 
 - **α.0 [F] contracts — FIRST**: `WettedMode` gains `'bath'`; `BathSpec` (`family:
   'nucleatePool' | 'naturalConvection'`; `fluid`; `pressure?` (nucleatePool) | `bathTemp?`
-  (naturalConvection); `poured: { volumeM3?; massKg? }`); `BathResult` (D-E7-7 field order pinned);
-  the full new warning-code set (D-E7-7); `E7_BATH_ENGINE_VERSION`. Runtime-only `bath` key
+  (naturalConvection); `poured: { volumeM3: number } | { massKg: number }` discriminated, D-E7-3a;
+  `seal: PortRegion` interior top-seal, D-E7-18); `BathResult` (D-E7-7); the full new warning-code
+  set incl. `BATH_NO_INTERIOR_VOID`/`BATH_POURED_AMBIGUOUS` (D-E7-7); `E7_BATH_ENGINE_VERSION`
+  (stamped into `result.provenance` only, D-E7-15). `BoundaryFaces.dir` per-face array (D-E7-19),
+  web + native struct + voxelizer same-commit. **Dispatch checklist:** handle `Bath` at all twelve
+  `FloodedPool` predicate sites (native `simulate.cpp:195,225,247,252,261,322`; web
+  `index.ts:250,288,298,303,310,396`) + add a web `assertNever` (D-E7-17 / review F5). **goldens:gen
+  provenance-gate work item:** teach the `--write`/`--check`/vitest classifiers to detect a change on
+  `result.provenance.engineVersion` (D-E7-15 / review contracts#2). Runtime-only `bath` key
   (assembled by the store at δ; goldens author it directly). Absent ⇒ byte-identical everything.
-  Native `cryo::WettedMode::Bath` + the exhaustive-switch case; `warnings_registry.cpp` entries.
-- **α.1 [F] engine**: `src/engine/plate/bath/` — `fill.ts` (poured → level, reusing `level.ts`),
-  `couple.ts` (closure-pluggable damped-Picard outer loop, ω per family, D-E7-2), the two closures
-  (`nucleatePool` reusing `cooperPoolH`; `naturalConvection` via new `churchillChuVerticalNu`/
-  `horizontalPlateNu` in `correlations.ts` + face-orientation classification from
-  `faces.wettedVoid − faces.wetted`). Dispatch in `plate/index.ts` (a `wettedMode === 'bath'` branch
-  beside the flooded branch, `finalizeResult` with `TfluidRef = Tbath`).
-- **α.2 [O] outputs + warnings**: boil-off (kg/s, L/h), quasi-static time-to-dry, CHF margin (reuse
-  `zuberCHF`), film-boiling caution, open-atmosphere + slurry caveats; `BathResult` decoration
-  (present IFF bath). `bath/warnings.ts` message factories (byte-pinned for the native mirror, the
-  `flooded/warnings.ts` pattern).
+  Native `cryo::WettedMode::Bath` + `case Bath → InternalChannels`; `warnings_registry.cpp` entries.
+- **α.1 [F] engine**: `src/engine/plate/bath/` — `fill.ts` (poured → level on the **cavity-restricted**
+  free-volume profile counting only interior `VOID_INTERNAL` cells, D-E7-3/D-E7-18; NOT
+  `flooded/level.ts`'s bbox-minus-solid), `couple.ts` (closure-pluggable damped-Picard outer loop, ω
+  per family, D-E7-2), the two closures (`nucleatePool` reusing `cooperPoolH`; `naturalConvection` via
+  new `churchillChuVerticalNu`/`horizontalPlateNu` in `correlations.ts`, orientation from the new
+  `faces.dir` array with the typed per-orientation `L_c`, D-E7-6/D-E7-19; properties at film-T,
+  D-E7-5). Interior-cavity wetting via `internalChannels`-style face collection on the sealed cavity;
+  `BATH_NO_INTERIOR_VOID` (critical, bare grid) when no `VOID_INTERNAL` cavity is found (D-E7-18).
+  Dispatch in `plate/index.ts` (a `wettedMode === 'bath'` branch beside the flooded branch,
+  `finalizeResult` with `TfluidRef = Tbath`).
+- **α.2 [O] outputs + warnings**: boil-off (kg/s, L/h) anchored to the polished `poolDuty`/`QFinal`
+  (D-E7-7/review physics#10), near-exact quasi-static time-to-dry (corrected caveat, D-E7-7), CHF
+  margin (reuse `zuberCHF`), film-boiling caution, open-atmosphere + slurry caveats;
+  finite-guarded/post-assigned `BathResult` decoration (present IFF a bath solve produced a result,
+  D-E7-7/D-E7-21). `bath/warnings.ts` message factories (byte-pinned for the native mirror, the
+  `flooded/warnings.ts` pattern). **Serialized before α.3.**
 - **α.3 [O] props prep + native port**: `prepareBathRun` (Nitrogen `SatTable` twin of
-  `prepareFloodedRun`; IPA `ipaProps.ts` provenance-cited liquid table + `LiquidPropTable`-style
-  interp); 1:1 transliteration into `native/libs/plate/src/bath.cpp` (+ `correlations.cpp`,
-  `warnings.cpp`); every new source appended to the plate determinism guard
+  `prepareFloodedRun`; IPA `ipaProps.ts` provenance-cited film-T-band liquid table +
+  `LiquidPropTable`-style interp); 1:1 transliteration into `native/libs/plate/src/bath.cpp` (+
+  `correlations.cpp`, `warnings.cpp`, the `BoundaryFaces.dir` voxelizer change, AND the α.2
+  decoration's native twin — D-E7-17 F6); every new source appended to the plate determinism guard
   (`DeterminismGuard.cmake` — no `chrono`/`rand`).
-- **α.4 [S] goldens**: TWO bath cases — `plate-bath-ln2-pot` (Nitrogen, poured mass, a CHF-margin
-  case) and `plate-bath-dryice` (IPA, natural convection) — authored `PlateSimInput`, byte-gated on
-  win32/node24, tolerance-gated off-platform; ownership-ledger entries (delegated to
-  `bath_golden_test`); count-guard bump; `system_test.cpp` `buildInput` extension.
+- **α.4 [S] goldens**: THREE bath cases — `plate-bath-ln2-pot` (Nitrogen, poured mass, authored at a
+  nucleate-VALID superheat ΔT ≲ 10 K so the byte-pinned Cooper h is physically defensible, review
+  physics#7), `plate-bath-ln2-overdriven` (a past-CHF case whose sole purpose is to assert
+  `BATH_FILM_BOILING_RISK` + critical `BATH_CHF_MARGIN` both fire — documented as such), and
+  `plate-bath-dryice` (IPA, natural convection, with boundary-adjacent submerged faces to exercise
+  the `dir`/`−1` path, review F2). Authored `PlateSimInput`, byte-gated on win32/node24,
+  tolerance-gated off-platform; ownership-ledger entries (delegated to `plate::bath_golden_test`);
+  count-guard bump (15→18); `system_test.cpp` **`buildInput` extension AND a `bath` result-check
+  block + an embedded IPA-table parser** (review F8).
 - **Gate α**: full web battery (vitest, `tsc -b`, lint, `goldens:check`, `goldens:modules:check`) +
   native battery (ninja, `ctest -E gpu`); ALL 15 pre-existing goldens byte-untouched (absent `bath`
   ⇒ old behavior exactly); the two flooded goldens specifically byte-frozen (D-E7-1); a determinism
-  double-solve on each bath case; the LN2 CHF case emits `BATH_CHF_MARGIN` and the dry-ice case
-  `BATH_SLURRY_UNCERTAINTY`; boil-off × hfg = pool duty checked by a hand computation; native-vs-web
-  parity within `NATIVE_GATES`; adversarial review before the gate closes.
+  double-solve on each bath case; the LN2-overdriven case emits both `BATH_FILM_BOILING_RISK` and
+  `BATH_CHF_MARGIN` and the dry-ice case `BATH_SLURRY_UNCERTAINTY`. **Non-tautological energy check
+  (review physics#6/F7):** assert (a) `poolDuty ≈ Σ die Neumann load` within tol (energy closure —
+  `ṁ_boil·hfg ≡ Q_liq` is circular by definition and is NOT the gate), and (b) an INDEPENDENT
+  submerged-**area** / peak-wall-superheat assertion against a hand-computed interior-only expectation
+  (so a wetted-set regression — the D-E7-18 blocker — is caught at α, not δ). Native-vs-web parity
+  within `NATIVE_GATES`; adversarial review before the gate closes.
 
 ### E7β — Single-phase channel mode (waterblock) (~4–5 agent-days)
 
 - **β.0 [F] contracts**: `ChannelFlowSpec.phase?: 'twoPhase' | 'singlePhase'` (absent ⇒ twoPhase),
-  `ChannelFlowSpec.inletTemperature?`; `PlateChannelsResult`/`ChannelResult` gain `phase?` +
-  `mixedExitTemperature?`; `E7_SP_ENGINE_VERSION`; new codes `SP_PROPS_RANGE`, `SP_BOILING_ONSET`,
-  `SP_HIGH_EXIT_DT`. Absent ⇒ the two E1 goldens byte-identical.
-- **β.1 [F] engine**: `channels/singlePhase/` — `march.ts` (sensible: `dT = q/(ṁ·cp)`, `h_out =
-  h_in + Q_bin/ṁ`, no quality), `hField.ts` (`h = singlePhaseNu(Re,Pr)·k_liq/Dh`); orchestrator
-  reusing `splitFlow` + `geodesic` + the outer wall loop, never calling the boiling closure
-  (D-E7-8). `SP_BOILING_ONSET` when any local `T_w > Tsat(P)`.
+  `ChannelFlowSpec.inletTemperature?` (with `inletEnthalpy` staying REQUIRED — single-phase authors
+  `inletEnthalpy: 0`, D-E7-8/review contracts#10); `PlateChannelsResult`/`ChannelResult` gain `phase?`
+  + `mixedExitTemperature?`; `E7_SP_ENGINE_VERSION` (into `result.provenance` only); new codes
+  `SP_PROPS_RANGE`, `SP_BOILING_ONSET`, `SP_HIGH_EXIT_DT`. goldens:gen provenance-gate work item
+  (D-E7-15). Absent ⇒ the two E1 goldens byte-identical.
+- **β.1 [F] engine**: `channels/singlePhase/` — `march.ts` (sensible: `h_out = h_in + Q_bin/ṁ` the
+  state update, local `T = T(h_local)` resolved from the `LiquidPropTable` so props/`h` are
+  unambiguous, `dT = q/(ṁ·cp)` a diagnostic only — D-E7-8/review physics#8; no quality), `hField.ts`
+  (`h = singlePhaseNu(Re,Pr)·k_liq/Dh`); orchestrator reusing `splitFlow` + `geodesic` + the outer
+  wall loop, never calling the boiling closure (D-E7-8). `SP_BOILING_ONSET` when any local
+  `T_w > Tsat(P)`. `LEDINEGG_RISK` is NOT emitted on this path (D-E7-10/review physics#9). Entrance-
+  region under-prediction recorded as a fidelity limitation, closure unchanged (D-E7-8).
 - **β.2 [O] props prep**: `prepareSinglePhaseRun` — `LiquidPropTable` over `[T_in, T_in + ΔT_max]`
   at operating P via CoolProp Water, Fritsch-Carlson interp in T (reuse `satTable.ts` interpolator);
   build failure ⇒ `SP_PROPS_RANGE` + uniform-h fallback. R718 default; fixed inlet T + ṁ.
 - **β.3 [O] native port**: 1:1 into `native/libs/plate/src/channels/singlePhase/*`; determinism
-  guard; `warnings_registry.cpp`.
+  guard; `warnings_registry.cpp`; `system_test.cpp` single-phase result-check block + `LiquidPropTable`
+  parser (review F8).
 - **β.4 [S] golden**: `plate-sp-waterblock` (Water, fixed inlet T + ṁ, an internal-channel mesh);
-  ownership entry (delegated to `singlephase_golden_test`); count-guard bump; `buildInput` extension.
+  ownership entry (delegated to `plate::singlephase_golden_test`); count-guard bump (18→19);
+  `buildInput` extension.
 - **Gate β**: full web + native batteries; ALL pre-existing goldens byte-untouched (absent `phase`
   ⇒ two-phase exactly); a `SP_BOILING_ONSET` case (hot block) asserts the warning fires and the
-  single-phase h is reported honestly; energy check `Σ Q_bin = ṁ·cp·ΔT_exit` within tolerance; the
-  boiling closure is never reached (a unit assertion / coverage note); native parity; adversarial
-  review.
+  single-phase h is reported honestly; **exit-T checked against an INDEPENDENT analytic single-channel
+  NTU result, NOT against the march's own `Σ Q_bin = ṁ·cp·ΔT` accumulation (which telescopes from the
+  march definition and catches only a summation bug — review F7)**; the boiling closure is never
+  reached (a unit assertion / coverage note); native parity; adversarial review.
 
-### E7γ — TEC (Peltier) stage (~5–6 agent-days)
+### E7γ — TEC (Peltier) stage (~6–7 agent-days)
 
-- **γ.0 [F] contracts**: `HeatSourceRect.tec?: TecStageSpec` (after `contactResistance`);
-  `PlateSimResult.tecStages?: TecStageResult[]` (present IFF any rect carries `tec`);
-  `E7_TEC_ENGINE_VERSION`; codes `TEC_OVERCURRENT`, `TEC_DELTA_T_EXCEEDED`, `TEC_NO_COOLING`,
-  `TEC_NOT_CONVERGED`. Absent ⇒ byte-identical.
-- **γ.1 [F] engine**: `plate/tec.ts` — datasheet → (α, R, K) derivation (D-E7-12), the affine
-  cold-side solve, and the coupled damped-Picard fixed point on TEC-rect base temps around the
-  existing plate conduction solve (D-E7-13); composes with E0/E1/E4/bath (only changes the applied
-  load + reads `TbaseAvg`-under-rect). Composition with `contactResistance` above `Tc`.
+Flagged dependent on the folded TEC×base-mode composition being well-behaved (D-E7-13/review F9).
+
+- **γ.0 [F] contracts**: `HeatSourceRect.tec?: TecStageSpec` (after `contactResistance`, persists via
+  placement — D-E7-11); `PlateSimResult.tecStages?: TecStageResult[]` (present IFF any rect carries
+  `tec`; `COP` optional/finite-guarded — D-E7-21); `E7_TEC_ENGINE_VERSION` (creates a
+  `result.provenance` block present-IFF-tec, or `tecEngineVersion` alongside an E1 provenance —
+  D-E7-15/review contracts#7); codes `TEC_OVERCURRENT`, `TEC_DELTA_T_EXCEEDED`, `TEC_NO_COOLING`,
+  `TEC_THERMAL_RUNAWAY`, `TEC_DATASHEET_INCONSISTENT`, `TEC_NOT_CONVERGED`. goldens:gen provenance-gate
+  work item. Absent ⇒ byte-identical.
+- **γ.1 [F] engine**: `plate/tec.ts` — datasheet → (α, R, K) derivation + `qMax` consistency check
+  (D-E7-12), the affine cold-side solve, and the **DIRECT** affine base-temp solve with the
+  `1 − A·C ≤ 0` thermal-runaway guard (D-E7-20 — NOT a damped-Picard fixed point); composes with
+  E0/E1/E4/bath, the load update FOLDED into the base-mode outer iterate for nonlinear modes
+  (D-E7-13/review F9). **TEC-aware `contactSources` decoration:** when a rect carries both `tec` and
+  `contactResistance`, anchor `T_junction` on `Tc` + `Q_die`, not `TbaseSrc`(≈`Th`) + `rect.power`
+  (D-E7-13/review contracts#5).
 - **γ.2 [O] outputs + warnings + native port**: `TecStageResult` decoration (present IFF any `tec`);
-  over-current/ΔTmax/no-cooling/non-convergence warnings; 1:1 into `native/libs/plate/src/tec.cpp`;
-  registry + determinism guard.
-- **γ.3 [S] goldens**: `plate-tec-e0` (TEC over a uniform-h plate — the near-closed-form path) and
-  `plate-tec-flooded` (TEC composed with an E4 or E7-bath cold sink — the coupled path); ownership
-  entries (delegated to `tec_golden_test`); count-guard bumps; `buildInput` extensions.
+  over-current/ΔTmax/no-cooling/runaway/datasheet-inconsistent/non-convergence warnings; 1:1 into
+  `native/libs/plate/src/tec.cpp` + the `contactSources` TEC-aware change; registry + determinism
+  guard; `system_test.cpp` `tecStages` result-check block (review F8).
+- **γ.3 [S] goldens**: `plate-tec-e0` (TEC over a uniform-h plate — the closed-form direct solve),
+  `plate-tec-flooded` (TEC composed with an E4 or E7-bath cold sink — the folded nonlinear path), and
+  `plate-tec-runaway` (an `A·C ≥ 1` case asserting `TEC_THERMAL_RUNAWAY`, review physics#2); plus a
+  rect carrying BOTH `tec` and `contactResistance` pinning `T_junction`. Ownership entries (delegated
+  to `plate::tec_golden_test`); count-guard bumps; `buildInput` extensions.
 - **Gate γ**: full web + native batteries; ALL pre-existing goldens byte-untouched (absent `tec` ⇒
   old behavior exactly); energy balance `Qh = Qc + I²·R` and `P_elec = Qh − Qc` checked by hand on
   the E0 case; a round-trip property (raise current → `Tc` drops then rises past the ΔTmax knee,
-  `TEC_NO_COOLING`/`TEC_DELTA_T_EXCEEDED` fire); the fixed point converges deterministically on the
-  coupled case; composition-with-`contactResistance` case pins `T_junction`; native parity;
-  adversarial review.
+  `TEC_NO_COOLING`/`TEC_DELTA_T_EXCEEDED` fire); the `A·C ≥ 1` case fires `TEC_THERMAL_RUNAWAY` (not
+  `TEC_NOT_CONVERGED`); the direct solve is deterministic on the coupled case; the
+  both-`tec`-and-`contactResistance` case pins `T_junction` off `Tc`; native parity; adversarial
+  review.
 
-### E7δ — Plate Lab UI (web + native) + preset designs + demos (~6–7 agent-days)
+### E7δ — Plate Lab UI (web + native) + preset designs + demos (~8–11 agent-days)
 
-- **δ.0 [F] store + persistence**: `PlateInputState`/`plateInput.ts` selectors assemble `bath`,
-  single-phase `channels`, and per-rect `tec` from persisted UI keys (post-assigned, absence real —
-  the `derivePlateInput` discipline); new plate UI controls persist in the design file
-  (`designFile.ts` + native `design_file.cpp`/`loadMapToOjson` learn the new optional keys, the
-  Store ownership rule); `units.ts` append-only formatters (boil-off L/h, K, COP, current A).
+Re-estimated up from ~6–7 against the E6-δ actual (review F3): three feature panels × 2 sides + three
+parametric generators × 2 sides + the `PlateDesignPreset` mechanism × 2 sides + persistence is
+strictly larger than E6-δ (native parity + one panel, 5–6 days). This is the epic's
+highest-variance milestone.
+
+- **δ.0 [F] store + persistence** (scope pinned per review process F4 / contracts#6 — persistence is
+  no longer "open"):
+  - **TEC** rides `HeatSourceRect` (D-E7-11), so it persists by placement: web `load` key rides raw
+    both directions (verify `sanitizePersistedPlate` does not reconstruct `sources` and drop it);
+    native needs a full nested `tec` sub-object writer in `loadMapToOjson` (`app_state.cpp:73-89`) +
+    an ADL reader in `design_file.cpp` (the `contactResistance` precedent, but a nested struct).
+  - **Bath** and **single-phase** follow the `FloodedPoolSpec` runtime-only pattern (`types.ts:447`):
+    the runtime specs are re-derived each session from persisted plate UI keys, NOT a persisted
+    `bath`/`channels` spec section. The persisted UI keys (bath: family/fluid/pressure-or-bathTemp/
+    poured/seal-params; single-phase: `phase`/`inletTemperature`) must be added to the web
+    allowlists (`sanitizeChannelsUI` `designFile.ts:254-289` reconstructs a FIXED field set and drops
+    unknown keys — new keys are lost unless added; and `sanitizePersistedPlate`) AND the native
+    writer/reader (`channelsToOjson` + the plate-UI reader). PLATE_FILE_KEYS (CLAUDE.md Store) adopts
+    the new plate-section keys.
+  - **Design-file version:** the new persisted keys are additive optionals with defaults, so they stay
+    within design **v5** (old files lack them → defaults; no `MIN_DESIGN_VERSION`/`CURRENT_DESIGN_VERSION`
+    bump, `designFile.ts:307-311`) unless the schema review at δ.0 decides a bump is warranted — the
+    decision is pinned here, not left open.
+  - `PlateInputState`/`plateInput.ts` selectors assemble the runtime specs (post-assigned, absence
+    real — the `derivePlateInput` discipline); `units.ts` append-only formatters (boil-off L/h, K,
+    COP, current A). A design-file round-trip gate for every new UI control (δ Gate).
 - **δ.1 [O] web UI** (`src/ui/platelab/`): bath-family cooling-mode selector beside flooded (LN2 pot
   / dry-ice bath, with poured-amount + fluid/pressure or bath-T fields and the boil-off/time-to-dry/
   CHF readouts); single-phase toggle as a channels variant (inlet T + ṁ + fluid); a TEC optional
@@ -490,15 +872,22 @@ goldens. α.0→α.1 serial (the schema + closure seam gate the family); α.2 (o
 - **δ.2 [O] native UI** (`native/apps/cryostudio/ui/platelab/`): byte-verbatim string + field-for-
   field mirror of δ.1.
 - **δ.3 [O] preset designs + assets**: `PlateDesignPreset` mechanism (D-E7-16) + `loadPlateDesignPreset`
-  store action + native mirror; three parametric generators — LN2 pot, dry-ice pot, waterblock
-  (internal channel + ports); wire a "Load design preset" affordance into the Plate Lab.
+  store action + native mirror; three parametric generators — LN2 pot + dry-ice pot (each emitting a
+  top-seal `PortRegion` so the interior classifies `VOID_INTERNAL`, D-E7-18) and waterblock (internal
+  channel + ports, straight through-channel for v1 per Q-E7-3); wire a "Load design preset" affordance
+  into the Plate Lab. **Per-preset void-classification invariant asserted before solve (review F10):**
+  a δ.3 gate assertion checks each preset's classified void set matches expectation (pots: exactly one
+  enclosed interior cavity, outer walls `VOID_OUTSIDE`; waterblock: ported channel `VOID_INTERNAL`) so
+  a generator that emits the wrong seal fails loudly rather than silently solving a wrong wetted set.
 - **δ.4 [S] demos + docs**: optional cycle+plate pairings surfaced (e.g. a chiller-fed waterblock);
   status doc `docs/design/e7-noncycle-status.md` with command-verified evidence rows.
 - **Gate δ**: full web + native batteries; UI strings byte-verbatim web↔native (the mirror rule);
-  each preset loads → solves → produces a sane result (LN2 pot boils off, waterblock carries
-  sensible ΔT, dry-ice bath convects); design-file round-trip of every new UI control (save →
-  load → byte-identical input); no solver constant in any UI file (grep gate); native panel renders
-  the web panel's field set; adversarial review before the epic closes.
+  each preset loads → solves → produces a sane result (LN2 pot boils off through its interior, the
+  outer walls carry NO boiling load — the D-E7-18 fix verified end-to-end; waterblock carries sensible
+  ΔT; dry-ice bath convects) AND passes the δ.3 void-classification assertion; design-file round-trip
+  of every new UI control incl. the nested `tec` (save → load → byte-identical input); no solver
+  constant in any UI file (grep gate); native panel renders the web panel's field set; adversarial
+  review before the epic closes.
 
 ## Out of scope (explicitly)
 
@@ -543,23 +932,152 @@ These are genuine user-facing scope choices the plan does NOT silently decide:
   (Qmax/ΔTmax/Imax/Vmax at Th_ref). Some users have measured (α, R, K) directly, or want to enter a
   specific module (e.g. TEC1-12706) from a shipped library. Ship maxima-only entry for v1, a
   direct-(α,R,K) alternative, and/or a small TEC module library (with provenance)?
-- **Q-E7-5 Bath UI persistence.** The bath/single-phase/TEC controls are proposed to persist in the
-  design file (δ.0) so preset designs round-trip. Confirm these belong in the persisted plate
-  section (vs runtime-only, re-derived each session) — it affects the design-file schema version
-  bump and the native `design_file.cpp` surface.
+- **Q-E7-5 (rev. 2026-07-15 post-review — narrowed) Bath/single-phase UI persistence granularity.**
+  Persistence *scope* is now decided, not open (review process F4): TEC persists via `HeatSourceRect`
+  by placement, and bath/single-phase follow the `FloodedPoolSpec` runtime-only pattern (the store
+  re-derives the spec from persisted plate UI keys) — see D-E7-11 and δ.0, which enumerate exactly
+  what each needs on the web allowlist + native writer/reader and pin the design stays at v5. The only
+  residual user-facing choice: should a chosen bath fluid / bath-T / poured amount be saved *per
+  design* (round-trips with a preset) or treated as a per-session runtime setting? δ.0 assumes
+  per-design (persisted UI keys); confirm that is what users want.
+- **Q-E7-6 (new, 2026-07-15 post-review) Dry-ice geometry — pot vs plate-in-tub.** v1 ships both LN2
+  and dry-ice as *pots* (liquid inside a vessel, interior-only wetting — D-E7-18), consistent with the
+  LN2 machinery. A real dry-ice/IPA workflow sometimes fully *submerges* a plate in an open tub (all
+  exterior faces wetted — the original E4-immersion geometry, which `allExceptBase` handles
+  correctly). This is a user-visible geometry choice the pot fix deliberately does NOT silently
+  decide. Ship pot-only for v1, or also offer a submerged-plate ("tub") bath variant (which would opt
+  into all-exterior wetting and skip the interior-void seal)?
 
 ## Risks (mitigations of record)
 
 | Risk | Mitigation |
 |---|---|
-| Refactoring the flooded solver to share the outer loop drifts the two byte-frozen flooded goldens | D-E7-2: the bath outer loop is a controlled DUPLICATE (new file pair), flooded files untouched; Gate α byte-freezes `plate-flooded-*` explicitly |
-| A new `wettedMode` value silently mis-maps in the native exhaustive switch | the switch (`simulate.cpp:224`) is exhaustive-by-design (fails to compile on an unhandled enum); `'bath'` → `AllExceptBase` for the wetted set, tested |
+| **Pot wets its exterior walls (the BLOCKER)** — `allExceptBase` + z-only `classifySubmerged` inflate submerged area ~2× and under-predict die-T/CHF | D-E7-18: bath wets the ENCLOSED interior void (`VOID_INTERNAL` via a top-seal `PortRegion`) `internalChannels`-style; fill volume cavity-restricted (D-E7-3); `BATH_NO_INTERIOR_VOID` refuses rather than falling back to immersion; Gate α asserts submerged AREA against an interior-only hand computation |
+| **A bath/sp/tec version stamp perturbs the 15 goldens (the golden BLOCKER)** — the global `engine` block is stamped into every fixture | D-E7-15: E7 versions stamp `result.provenance.engineVersion` ONLY (present-IFF-path-active), `engine`/`EngineBlock`/`currentEngineBlock()` frozen at `{cycle,e1}`; goldens:gen `--write`/`--check` learn the provenance field (scheduled α.0/β.0/γ.0) so a bump can regenerate without `--force` |
+| Refactoring the flooded solver to share the outer loop drifts the two byte-frozen flooded goldens | D-E7-2: the bath outer loop is a controlled DUPLICATE (new file pair), flooded files untouched (read-only + additive-only guard); Gate α byte-freezes `plate-flooded-*` explicitly |
+| A new `wettedMode` value silently takes the wrong path | the exhaustive switch (`simulate.cpp:225`) fails to compile on an unhandled enum — but it guards only ONE of ~6 native predicate sites and ZERO web sites (review F5); α.0 carries a 12-site `FloodedPool`-predicate checklist + a web `assertNever`; `Bath` → `InternalChannels` |
 | Sat-liquid props used for cold single-phase water → wrong Re/Pr/h | D-E7-9: dedicated T-keyed `LiquidPropTable` (CoolProp Water at local T); sat-liquid side explicitly rejected + rationale recorded |
-| Natural-convection characteristic length is unphysical at voxel-face `dx` | D-E7-6: shared plate-scale `L_c` = submerged height, not per-face `dx`; badged `correlation30`; flagged as the low-confidence engineering call (not user scope) |
+| Natural-convection characteristic length wrong (unphysical at voxel `dx`; dimensionally wrong if one height is shared across orientations) | D-E7-6: typed per-orientation plate-scale `L_c` (submerged height for vertical, `A/P` for horizontal — NOT per-face `dx`, NOT one shared height); properties at film-T; orientation from the new `BoundaryFaces.dir` array (D-E7-19); badged `correlation30`; α abort criterion if it can't be bounded to class |
+| TEC coupled solve diverges (positive-feedback affine map) but is reported as non-convergence | D-E7-20: DIRECT affine solve (not damped-Picard) with a `1 − A·C ≤ 0` physical `TEC_THERMAL_RUNAWAY` guard; Gate γ includes an `A·C ≥ 1` runaway case |
+| TEC × `contactResistance` adds the contact rise above the wrong (hot-side) node | D-E7-13: the E5 `contactSources` decoration is made TEC-aware (anchors `T_junction` on `Tc` + `Q_die`); Gate γ pins a both-`tec`-and-`contactResistance` case |
+| A required derived scalar (COP/timeToDry/chfRatio) goes non-finite on a valid input and `canonicalize` throws | D-E7-21: all three optional + post-assigned only when `Number.isFinite` (omit-when-undefined), never a sentinel |
 | An over-driven TEC reported as cooling when it heats the die | `TEC_NO_COOLING` (Qc ≤ 0) + `TEC_DELTA_T_EXCEEDED` warnings (D-E7-14); Gate γ round-trip forces the ΔTmax knee |
-| Boil-off/time-to-dry read as a real burn-time countdown | quasi-static snapshot badged (`AccuracyClass` + doc caveat); `BATH_OPEN_ATMOSPHERE` pinned; out-of-scope transient stated |
-| IPA property numbers treated as authoritative | mandatory `provenance` per value (D-E7-5, the E5 materials-table discipline); `BATH_SLURRY_UNCERTAINTY` + `BATH_IPA_PROPS_RANGE` pinned; no fabricated numbers in the plan |
+| Boil-off/time-to-dry read as a real burn-time countdown | quasi-static snapshot badged (`AccuracyClass` + doc caveat), with the CORRECTED near-exact justification (D-E7-7 — level-independent ṁ under the adiabatic model); `BATH_OPEN_ATMOSPHERE` pinned; out-of-scope transient stated |
+| IPA property numbers treated as authoritative / wrong reference temperature | mandatory `provenance` per value over the film-T band (D-E7-5, NIST/Yaws/DIPPR); `BATH_SLURRY_UNCERTAINTY` + `BATH_IPA_PROPS_RANGE` (fires on FILM-T); no fabricated numbers; α abort criterion if provenance can't be sourced |
 | A new opt-in field perturbs an existing golden | absent ⇒ byte-identical is gated on every milestone (all 15 goldens byte-untouched); optional fields post-assigned (presence rule, verified fact #7); new enum value/`phase` default never selected by existing cases |
-| Native parity debt accumulates (E6's deferred-δ failure mode) | D-E7-17 keeps ENGINE parity PER milestone (α/β/γ each ship the native twin + goldens); only the shared UI is batched to δ, with the no-edit-to-mirrored-files compensating control |
-| New golden prefixes not wired into the native parity ledger | D-E7-17: `native-ownership.json` entries (delegated) + new ctest owners; cryoparity is fail-closed on any unowned case (verified fact #9), so a missing owner fails the gate loudly |
+| Native parity debt accumulates (E6's deferred-δ failure mode); same-commit twin undefined for new file pairs | D-E7-17 keeps ENGINE parity PER milestone; the same-commit-twin rule is defined for NEW modules (twin lands same milestone; α.2 serialized before α.3); shared UI batched to δ with the no-edit-to-mirrored-files control |
+| A delegated golden ships parity-green with no native check (forgotten/misnamed ctest owner) | D-E7-17: cryoparity does NOT verify the owner exists (corrected fact #9) — add a gate asserting every `delegated` `nativeGate` resolves to a registered ctest; use namespaced owner names (`plate::bath_golden_test`, …) |
+| Two presets built on opposite void contracts silently mix up (sealed waterblock vs sealed pot) | D-E7-16/δ.3: per-preset void-classification invariant asserted before solve (pots: one interior cavity; waterblock: ported channel) |
 | The waterblock generator can't produce a watertight enclosed channel with ports | δ.3 flags it as the highest-effort asset; Q-E7-3 lets the user pick straight-channel (simplest valid geometry) for v1; voxelizer needs only a boundary-sealed cavity + `PortRegion`s |
+
+## Review disposition (2026-07-15 pre-α-gate adversarial review — all 36 findings)
+
+Three lenses (physics 12, contracts 12, process 12). Every anchor below was re-opened and verified
+against the tree before the fix was encoded. FOLDED = fixed in the doc (with location); REJECTED =
+declined (with reason); DEFERRED = moved to a milestone/open-question. The two BLOCKERs and the
+duplicate findings across lenses are cross-referenced (P1≡F1, P6≡F7, P11≈F2, C6≡F4).
+
+### Physics lens
+
+- **P1 BLOCKER pot-exterior wetting — FOLDED.** Verified `voxelize.ts:442-446` / `classifyVoids:327-365`
+  / `robin.ts:63-79`: an open-top pot's interior is `VOID_OUTSIDE`, so `allExceptBase` over-wets the
+  outer walls. Fixed in D-E7-1 (rev), new D-E7-18 (interior `VOID_INTERNAL` wetting via top-seal +
+  `BATH_NO_INTERIOR_VOID`), corrected verified facts #1/#2/#8, cavity-restricted fill in D-E7-3 (rev),
+  and Gate α's independent submerged-area assertion. (≡ process F1.)
+- **P2 MAJOR TEC positive-feedback map — FOLDED.** Verified the affine composition; damping can't
+  stabilize `A·C > 1`. D-E7-13 (rev) + new D-E7-20 (direct solve + `TEC_THERMAL_RUNAWAY`), corrected
+  fact #6, Gate γ runaway case.
+- **P3 MAJOR horizontal `L_c` = A/P — FOLDED.** D-E7-6 (rev): typed per-orientation `L_c` (height for
+  vertical, `A/P` for horizontal).
+- **P4 MAJOR IPA film-temperature + table range — FOLDED.** D-E7-5 (rev): properties at
+  `T_f = (T_w+T_bath)/2`, table `[~184 K, ~300 K]`, NIST/Yaws/DIPPR sources, `BATH_IPA_PROPS_RANGE`
+  fires on film-T. D-E7-6 Ra at film-T.
+- **P5 MAJOR time-to-dry caveat direction — FOLDED.** D-E7-7 (rev): under the adiabatic model
+  `ṁ_boil = Q_die/hfg` is level-independent, so `t_dry` is near-EXACT, not a lower bound; volume→mass
+  conversion stated.
+- **P6 MAJOR Gate-α tautology — FOLDED.** Gate α now checks energy closure `poolDuty ≈ Σ die load` +
+  an independent area/superheat assertion (not the circular `ṁ·hfg ≡ Q_liq`). (≡ process F7.)
+- **P7 NOTE LN2 nucleate out of validity — FOLDED.** D-E7-7 + Gate α: the `plate-bath-ln2-pot` golden
+  is authored at a nucleate-valid ΔT ≲ 10 K; a separate `plate-bath-ln2-overdriven` case only asserts
+  `BATH_FILM_BOILING_RISK` + `BATH_CHF_MARGIN` fire (consistent with the frozen nucleate-only scope).
+- **P8 MINOR single-phase entrance-region + T-update — FOLDED in part / REJECTED in part.** FOLDED:
+  D-E7-8 (rev) pins local `T = T(h_local)` from the `LiquidPropTable` (removes the `h_out` vs `dT`
+  ambiguity). REJECTED: adding a Hausen/entrance-length Nu — the user-frozen scope pins the waterblock
+  closure to the shipped `singlePhaseNu`; entrance-region under-prediction is recorded as a named
+  fidelity limitation instead of changing the correlation.
+- **P9 MINOR `LEDINEGG_RISK` inapplicable — FOLDED.** D-E7-10 (rev) / β.1: dropped from the
+  single-phase path (Ledinegg needs non-monotone two-phase ΔP(ṁ)); `FLOW_MALDISTRIBUTION` + split
+  codes kept.
+- **P10 MINOR boil-off cites the intermediate duty — FOLDED.** D-E7-7 (rev): anchor to the polished
+  `QFinal`/`poolDuty` (`flooded/index.ts:404-421`), and the bath outcome exposes its own `poolDuty`.
+- **P11 MINOR orientation undefined at `wettedVoid=-1` — FOLDED.** New D-E7-19: `BoundaryFaces.dir`
+  per-face normal array (web+native). (≈ process F2.)
+- **P12 NOTE dry-ice geometry contradiction — FOLDED + DEFERRED.** FOLDED: What-E7-is §2 + D-E7-16
+  pick the pot framing. DEFERRED: the plate-in-tub immersion variant → Q-E7-6. (≈ process F10.)
+
+### Contracts lens
+
+- **C1 BLOCKER golden `engine` block perturbs 15 fixtures — FOLDED.** Verified `caseRunner.ts:51-54,
+  154-156, 292` (global block) + `goldens.ts:62` (canonicalize throws). D-E7-15 (rev): E7 versions in
+  `result.provenance.engineVersion` only; `engine`/`EngineBlock`/`currentEngineBlock()` frozen.
+- **C2 MAJOR goldens:gen refuse-gate reads only cycle/e1 — FOLDED.** Verified
+  `generate-goldens.mjs:412-413, 432-436`. D-E7-15 (rev) schedules teaching the `--write`/`--check`/
+  vitest classifiers the provenance field as an explicit α.0/β.0/γ.0 work item.
+- **C3 MAJOR non-finite COP/timeToDry/chfRatio — FOLDED.** New D-E7-21 + D-E7-7/D-E7-14: optional +
+  finite-post-assigned (omit-when-undefined); `COP` omitted when `P_elec ≤ 0`.
+- **C4 MAJOR cryoparity doesn't verify delegated owner — FOLDED.** Verified `main.cpp:619-627` +
+  ownership naming `native-ownership.json:7-77`. D-E7-17 (rev) + corrected fact #9: add a gate that
+  every delegated `nativeGate` resolves to a registered ctest; namespaced owner names.
+- **C5 MAJOR TEC × `contactResistance` junctionTemp — FOLDED.** Verified `index.ts:219`
+  (`TbaseSrc`+`rect.power`). D-E7-13 (rev) + γ.1/Gate γ: TEC-aware `contactSources` anchored on
+  `Tc`+`Q_die`; both-fields golden.
+- **C6 MAJOR design-file persistence contradiction — FOLDED.** Verified `app_state.cpp:73-89`,
+  `designFile.ts:254-311`, `types.ts:447`. D-E7-11 (rev) + δ.0 (rev) + Q-E7-5 (rev). (≡ process F4.)
+- **C7 MINOR TEC provenance for E0/flooded base — FOLDED.** Verified `index.ts:515`, `types.ts:600`.
+  D-E7-15 (rev): TEC creates a provenance block present-IFF-tec, or `tecEngineVersion` alongside E1.
+- **C8 MINOR BathResult present-rule too strong — FOLDED.** D-E7-7 (rev) + fact #7: "present IFF a
+  bath solve produced a result" (post-assigned; early-error paths return a bare grid).
+- **C9 MINOR `poured` exactly-one unexpressible — FOLDED.** New D-E7-3a: discriminated union +
+  precedence/`BATH_POURED_AMBIGUOUS` fallback.
+- **C10 MINOR `inletEnthalpy` required — FOLDED.** Verified `types.ts:632`. D-E7-8 (rev)/β.0:
+  `inletEnthalpy` stays required, single-phase authors `0`; not loosened.
+- **C11 NOTE "pinned serialization order" misnomer — FOLDED.** Verified `goldens.ts:88` (sorts keys).
+  D-E7-7/D-E7-14 reworded to "declared field order (mirror/readability only)"; byte-order reserved for
+  the input `HeatSourceRect.tec` path.
+- **C12 NOTE flooded-freeze leaks through shared mirrored files — FOLDED.** D-E7-2 (rev) shared-file
+  containment: `flooded/*.ts` + `correlations.ts` additive-only grep/CI guard; all bath logic in
+  `bath/`; `flooded/robin.ts` never edited.
+
+### Process lens
+
+- **F1 BLOCKER pot-exterior wetting — FOLDED.** Same resolution as P1 (D-E7-18); adds the "logical
+  top-seal, not a physical lid" framing and the enclosed-cavity route.
+- **F2 MAJOR `BoundaryFaces` needs a face-normal; "no voxelizer change" false — FOLDED.** Verified
+  `voxelize.ts:412-440, 449` + `couple.ts:217-224`. New D-E7-19.
+- **F3 MAJOR δ under-scoped + epic total below E6 — FOLDED.** δ re-estimated to ~8–11 days; epic total
+  ~27–34 (now above E6's 25–30). The reviewer's descope-to-one-generator option was considered and not
+  taken (each preset demos one shipped feature); generators simplified instead (Q-E7-3 straight
+  channel).
+- **F4 MAJOR Q-E7-5 vs D-E7-11/δ.0 persistence — FOLDED.** Same as C6.
+- **F5 MAJOR exhaustive-switch guards one native / zero web sites — FOLDED.** Verified
+  `simulate.cpp:195,225,247,252,261,322` + `index.ts:250,288,298,303,310,396`. D-E7-1/D-E7-17 (rev) +
+  α.0 12-site checklist + web `assertNever`; risk row corrected.
+- **F6 MAJOR same-commit twin undefined for new file pairs — FOLDED.** D-E7-17 (rev): twin lands same
+  milestone; α.2 serialized before α.3 (parallel-lane structure withdrawn).
+- **F7 MINOR Gate α/β identity checks — FOLDED.** Gate α energy-closure/area; Gate β analytic NTU
+  exit-T (not the telescoping march sum). (≡ P6.)
+- **F8 MINOR native golden field-by-field result checks + table parsers — FOLDED.** Verified
+  `system_test.cpp:134-178`. D-E7-17 (rev) + α.4/β.3/γ.2: result-check blocks + embedded IPA/
+  `LiquidPropTable` parsers scheduled.
+- **F9 MINOR linearity holds only on E0; composed loop unspecified — FOLDED.** D-E7-13 (rev)/D-E7-20:
+  TEC update folds into the base-mode outer iterate (one loop); γ estimate flagged dependent.
+- **F10 MINOR δ.3 opposite void contracts — FOLDED.** D-E7-16 (rev)/δ.3: per-preset void-classification
+  invariant asserted before solve.
+- **F11 NOTE `TecStageSpec.qMax` collected-but-unused — FOLDED.** D-E7-12 (rev): `qMax` drives a
+  `TEC_DATASHEET_INCONSISTENT` cross-check (kept, not dropped).
+- **F12 NOTE no abort/rollback criteria — FOLDED.** Per-milestone abort/descope criteria added (α:
+  fixed-`h` dry-ice fallback / LN2-only if IPA provenance fails); milestones intro references them.
+
+**Tally:** FOLDED 36 (P8 folded in part); REJECTED 1 (P8 entrance-length/Hausen Nu — frozen scope
+pins `singlePhaseNu`); DEFERRED-to-open-question 1 (P12/F10 plate-in-tub variant → Q-E7-6). No BLOCKER
+or MAJOR rejected.
