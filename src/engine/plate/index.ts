@@ -19,6 +19,7 @@
  *    given it is ignored with an AMBIENT_BC_INCOMPLETE warning.
  */
 import type {
+  BathResult,
   ContactSourceResult,
   HeatSourceRect,
   PlateSimInput,
@@ -31,6 +32,7 @@ import { runCoupledChannels } from './channels/couple';
 import { classifyVoidsSealed } from './channels/label';
 import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
+import { runBath } from './bath/couple';
 import { bathNoInteriorVoid, bathSourceMissing } from './bath/warnings';
 import { solveConduction, type ConductionSolution, type NeumannSource, type RobinFace } from './fdm';
 import {
@@ -454,10 +456,75 @@ export function runPlateSim(
   // pluggable outer loop; the SOLVER (bath/couple.ts) + finalize (TfluidRef = Tbath) land in
   // E7α.1 — this branch intercepts 'bath' so it never falls through to the uniform-h path.
   if (input.wettedMode === 'bath' && bathSpec) {
-    // E7α.1 replaces this with runBath({ input, grid, cls, faces, table, neumann, appliedPower })
-    // + finalizeResult(TfluidRef = Tbath). Until then a bath input with a valid interior cavity
-    // returns a bare grid result rather than falling through to a wrong-BC uniform-h solve.
-    return gridResult(grid, warnings, 'bath solver not yet available (E7α.1)');
+    // The bath family owns its Robin sets + closure-pluggable outer loop (bath/couple.ts). Loads
+    // were built above exactly as for E0/flooded; the interior-cavity wetted set + BATH_NO_
+    // INTERIOR_VOID were handled above. nucleatePool consumes the Nitrogen SatTable (satTable);
+    // naturalConvection consumes the IPA liquid table (ipaProps.ts, wired in E7α.3 — until then
+    // its props are absent and runBath returns BATH_TABLE_MISSING). This mode never falls back.
+    const outcome = runBath({
+      input,
+      grid,
+      cls,
+      faces,
+      table: satTable ?? null,
+      naturalProps: null, // E7α.3: pass the IPA liquid table for naturalConvection.
+      neumann,
+      appliedPower,
+      onProgress,
+    });
+    warnings.push(...outcome.warnings);
+    if (!outcome.ok) return gridResult(grid, warnings, outcome.error);
+    if (outcome.sol.excludedSolidCells > 0) {
+      warnings.push({
+        code: 'ISOLATED_SOLID',
+        severity: 'warning',
+        message:
+          `${outcome.sol.excludedSolidCells} solid voxel(s) belong to island(s) with no wetted face and were ` +
+          `excluded from the solve` +
+          (outcome.sol.excludedPower > 0
+            ? ` (${outcome.sol.excludedPower.toFixed(1)} W of load dropped with them).`
+            : '.'),
+      });
+      appliedPower -= outcome.sol.excludedPower;
+      droppedPower += outcome.sol.excludedPower;
+    }
+    if (!outcome.sol.ok) {
+      warnings.push({
+        code: 'NO_CONVERGENCE',
+        severity: 'critical',
+        message: outcome.sol.error ?? 'Conduction solve did not converge.',
+      });
+    }
+    progress(99, 'post-processing');
+    const result = finalizeResult({
+      input,
+      grid,
+      sol: outcome.sol,
+      robin: outcome.robin,
+      loadedCellPower,
+      contactTracks,
+      appliedPower,
+      droppedPower,
+      wettedArea,
+      faceArea,
+      warnings,
+      TfluidRef: outcome.TfluidRef,
+    });
+    // E7α.1 base bath decoration — present IFF a bath solve produced a result (post-assigned, the
+    // channels/flooded presence rule). The DERIVED outputs (boil-off, time-to-dry, CHF margin,
+    // peak superheat) + honesty warnings are the E7α.2 decoration layered on top of this.
+    const r = outcome.readouts;
+    const bathResult: BathResult = {
+      family: r.family,
+      levelFraction: r.levelFraction,
+      levelHeightM: r.levelHeightM,
+      submergedArea: r.submergedArea,
+      poolDuty: r.poolDuty,
+    };
+    if (r.Tbath !== undefined) bathResult.Tbath = r.Tbath;
+    result.bath = bathResult;
+    progress(100, 'done');
+    return result;
   }
 
   // --- E4/P2 flooded-pool branch ------------------------------------------------------

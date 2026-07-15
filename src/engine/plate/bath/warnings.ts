@@ -53,3 +53,67 @@ export function bathSourceMissing(): SimWarning {
     message: 'bath source unresolved — set a bath family, fluid and poured amount',
   };
 }
+
+/** The bath property table (Nitrogen SatTable / IPA liquid table) could not be built. */
+export function bathTableMissing(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_TABLE_MISSING,
+    severity: 'critical',
+    message: 'bath needs a fluid property table — Nitrogen saturation / IPA liquid table unavailable',
+  };
+}
+
+/** Both a poured volume AND a poured mass were given: volumeM3 wins (D-E7-3a). */
+export function bathPouredAmbiguous(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_POURED_AMBIGUOUS,
+    severity: 'info',
+    message: 'bath poured amount gives both a volume and a mass — using the volume',
+  };
+}
+
+/** Zero/negative poured amount: level pins to 0 — nothing to solve (D-E7-3). */
+export function bathEmpty(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_EMPTY,
+    severity: 'critical',
+    message: 'bath poured amount is zero — no liquid in the pot (level 0)',
+  };
+}
+
+/** Poured amount exceeds the interior free volume: level pins to 1 (D-E7-3). */
+export function bathOverfilled(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_OVERFILLED,
+    severity: 'warning',
+    message: 'bath poured amount exceeds the interior cavity free volume — filled to the brim (level 1)',
+  };
+}
+
+/**
+ * The poured level leaves zero submerged wetted faces and the vapor space is adiabatic (open
+ * pot): the plate has no heat-rejection path, so there is nothing to solve.
+ */
+export function bathNoSubmerged(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_NO_SUBMERGED,
+    severity: 'critical',
+    message:
+      'bath: the poured amount leaves no submerged faces and the vapor space is adiabatic — nothing to solve',
+  };
+}
+
+/**
+ * The outer conjugate heat-transfer loop (plate conduction ↔ bath closure) did not converge
+ * within its cap; the reported result is the best-iterate fallback (wall-field residual in K).
+ */
+export function bathOuterNotConverged(fNormK: number, iterations: number): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_OUTER_NOT_CONVERGED,
+    severity: 'warning',
+    message:
+      `bath: outer CHT loop did not converge after ${iterations} iterations (wall-field residual ` +
+      `${fNormK.toExponential(2)} K) — reporting the best-iterate fallback rather than a ` +
+      `converged solution.`,
+  };
+}

@@ -381,3 +381,58 @@ export function zuberCHF(rhoF: number, rhoG: number, hfg: number, sigma: number)
   // 0.131: Zuber 1959 flat-plate CHF coefficient. Exponents 0.5 on ρG, 0.25 on group.
   return 0.131 * hfg * Math.sqrt(rhoG) * Math.pow(sigma * 9.81 * (rhoF - rhoG), 0.25);
 }
+
+// ---------------------------------------------------------------------------
+// Natural convection — Churchill–Chu (1975) / McAdams / Lloyd–Moran (E7α, D-E7-6)
+// ---------------------------------------------------------------------------
+
+/**
+ * Rayleigh number for external natural convection over a submerged wall warmer than the bath:
+ *   Ra = g·β·ΔT·L_c³·Pr / ν²                              [dimensionless]
+ *   β    volumetric thermal-expansion coefficient, 1/K
+ *   dT   wall−bath temperature difference, K (caller passes max(Tw−Tbath, 0))
+ *   Lc   characteristic length, m (ORIENTATION-SPECIFIC — D-E7-6)
+ *   Pr   liquid Prandtl number, dimensionless
+ *   nu   kinematic viscosity μ/ρ, m²/s
+ * g = 9.81 m/s². Properties are evaluated at the FILM temperature (D-E7-5). Guards: a
+ * non-positive dT, Lc or ν returns 0 (no buoyant drive ⇒ no free convection, finite, no NaN).
+ */
+export function rayleigh(beta: number, dT: number, Lc: number, Pr: number, nu: number): number {
+  if (!(dT > 0) || !(Lc > 0) || !(nu > 0)) return 0;
+  return (9.81 * beta * dT * Lc * Lc * Lc * Pr) / (nu * nu);
+}
+
+/**
+ * Churchill–Chu (1975) all-Ra vertical-plate Nusselt number:
+ *   Nu = {0.825 + 0.387·Ra^(1/6) / [1 + (0.492/Pr)^(9/16)]^(8/27)}²   [dimensionless]
+ * Valid across the whole Ra range for a vertical isothermal-ish plate. Characteristic length is
+ * the vertical (submerged-height) extent (D-E7-6). Guard: Ra ≤ 0 ⇒ the conduction floor
+ * Nu = 0.825² (dT ≤ 0 gives no convective enhancement), finite and ≥ 0.
+ */
+export function churchillChuVerticalNu(Ra: number, Pr: number): number {
+  // 0.825, 0.387, 0.492, 9/16, 8/27, 1/6: Churchill-Chu 1975 vertical-plate constants.
+  const denom = Math.pow(1 + Math.pow(0.492 / Pr, 9 / 16), 8 / 27);
+  const raTerm = Ra > 0 ? (0.387 * Math.pow(Ra, 1 / 6)) / denom : 0;
+  const root = 0.825 + raTerm;
+  return root * root;
+}
+
+/**
+ * Horizontal-plate natural-convection Nusselt number (McAdams / Lloyd–Moran), by whether the hot
+ * face points UP into the liquid (+z, e.g. a pot interior floor) or DOWN (−z):
+ *   hot-face-up:   Nu = 0.54·Ra^(1/4)   (10⁴ < Ra < 10⁷)
+ *                  Nu = 0.15·Ra^(1/3)   (10⁷ < Ra < 10¹¹)
+ *   hot-face-down: Nu = 0.27·Ra^(1/4)   (10⁵ < Ra < 10¹⁰)
+ * Characteristic length is A_s/P (submerged footprint area ÷ perimeter), NOT a z-height (D-E7-6).
+ * The Ra branch for the up-facing plate switches at 10⁷; outside the tabulated bands the nearest
+ * correlation is used (a documented correlation30-class extrapolation). Guard: Ra ≤ 0 ⇒ 0.
+ */
+export function horizontalPlateNu(Ra: number, faceUp: boolean): number {
+  if (!(Ra > 0)) return 0;
+  if (faceUp) {
+    // 0.54, 1/4 (Ra ≤ 1e7); 0.15, 1/3 (Ra > 1e7): McAdams/Lloyd-Moran hot-face-up.
+    return Ra <= 1e7 ? 0.54 * Math.pow(Ra, 1 / 4) : 0.15 * Math.pow(Ra, 1 / 3);
+  }
+  // 0.27, 1/4: McAdams hot-face-down (stable stratification, single branch).
+  return 0.27 * Math.pow(Ra, 1 / 4);
+}

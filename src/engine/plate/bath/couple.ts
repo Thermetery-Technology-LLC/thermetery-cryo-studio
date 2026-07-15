@@ -1,0 +1,469 @@
+/**
+ * E7α.1 — bath family outer loop (LN2 pot / dry-ice bath). A CONTROLLED DUPLICATE of the flooded
+ * wall-field solve (flooded/index.ts:255-421, D-E7-2) with the per-face closure INJECTED and the
+ * liquid level taken from the POURED amount (bath/fill.ts) instead of a user-set level or the E4
+ * charge inverse. The E4 flooded solver is NOT refactored — deliberate local duplication of a
+ * small, well-specified loop is cheaper and safer than a shared-outer-loop refactor that would
+ * risk drift on the two byte-frozen flooded goldens.
+ *
+ * Structure (mirrored from flooded, both engines):
+ *   fill level → classifySubmerged (interior wetted faces) → damped Picard on the wall field
+ *   (bootstrap uniform seed, per-family ω, the couple.ts growth safeguard) → best-iterate
+ *   fallback + BATH_OUTER_NOT_CONVERGED → final polish solve at 1e-6 → Zuber-CHF diagnostic.
+ * Per-family relaxation (D-E7-2): nucleatePool (Cooper h ∝ ΔT², Picard gain ≈ −2) uses ω = 0.4
+ * exactly as flooded; naturalConvection (h ∝ ΔT^{1/4}, self-contractive) uses ω = 1.0 exactly as
+ * the E1 wall loop. Both share the SAFEGUARD_OMEGA = 0.25 two-growth safeguard.
+ *
+ * Robin/level/submerged reuse flooded/robin.ts + flooded/level.ts READ-ONLY (D-E7-2): the vapor
+ * space is adiabatic (floodVaporH = 0 — the pot is open, D-E7-4), and the Robin Tf is TfluidRef
+ * (Tsat for nucleate, Tbath for natural). Determinism: fixed caps, no Date.now / Math.random,
+ * tolerance exits data-deterministic (rulebook §8 outer-CHT row).
+ */
+import type { BathFamily, PlateSimInput, SatTable, SimWarning } from '../../types';
+import type { ConductionSolution, NeumannSource, RobinFace } from '../fdm';
+import { solveConduction } from '../fdm';
+import type { BoundaryFaces, VoxelGrid } from '../voxelize';
+import { zuberCHF } from '../channels/correlations';
+import { makeSatInterp } from '../channels/satTable';
+import { buildFloodedRobin, classifySubmerged, floodedZLevel } from '../flooded/robin';
+import {
+  makeNaturalConvectionClosure,
+  makeNucleatePoolClosure,
+  type BathClosure,
+  type BathLiquidProps,
+} from './closures';
+import { buildCavityFreeVolumeProfile, resolvePouredVolume, solveBathLevel } from './fill';
+import {
+  bathEmpty,
+  bathNoSubmerged,
+  bathOuterNotConverged,
+  bathOverfilled,
+  bathPouredAmbiguous,
+  bathTableMissing,
+} from './warnings';
+
+const PICARD_OMEGA_NUCLEATE = 0.4;
+const PICARD_OMEGA_NATURAL = 1.0;
+const SAFEGUARD_OMEGA = 0.25;
+const W_TOL_K = 0.05;
+const Q_TOL_REL = 0.01;
+const LADDER_TOL = 1e-5;
+const FINAL_TOL = 1e-6;
+/** Outer-evaluation cap (bootstrap counts as evaluation 1), mirrored from flooded. */
+export const BATH_MAX_OUTER = 12;
+
+/** Default open-pot pressure (nucleatePool), Pa — open atmosphere (D-E7-4). */
+export const BATH_DEFAULT_PRESSURE = 101325;
+/** Default bath bulk temperature (naturalConvection), K — CO₂ sublimation at 1 atm (D-E7-5). */
+export const BATH_DEFAULT_TBATH = 194.7;
+
+/** Cooper (1984) fitted envelope (reused from flooded for the LN2 pool). */
+const COOPER_PR_LO = 0.001;
+const COOPER_PR_HI = 0.9;
+const COOPER_M_LO = 2;
+const COOPER_M_HI = 200;
+
+export interface BathArgs {
+  /** PlateSimInput with `bath` present (caller-checked). */
+  input: PlateSimInput;
+  grid: VoxelGrid;
+  /** Sealed classification (classifyVoidsSealed with the pot rim seal, D-E7-18). */
+  cls: Uint8Array;
+  /** Interior-cavity wetted faces (collectBoundaryFaces internalChannels-style + dir). */
+  faces: BoundaryFaces;
+  /** Nitrogen SatTable for nucleatePool (prepareBathRun, E7α.3). */
+  table: SatTable | null;
+  /** IPA liquid props for naturalConvection (ipaProps.ts, E7α.3). */
+  naturalProps: BathLiquidProps | null;
+  /** Neumann loads built by the caller exactly as in the E0 path. */
+  neumann: NeumannSource[];
+  /** Total applied load power, W (bootstrap flux guess). */
+  appliedPower: number;
+  onProgress?: (pct: number | null, note: string) => void;
+}
+
+/** Primary bath readouts the caller (α.1 finalize) + the α.2 decoration consume. */
+export interface BathSolveReadouts {
+  family: BathFamily;
+  levelFraction: number;
+  levelHeightM: number;
+  submergedArea: number;
+  /** Polished pool duty at the converged field, W (QFinal — the boil-off anchor, D-E7-7). */
+  poolDuty: number;
+  /** Poured mass, kg (boil-off / time-to-dry anchor, D-E7-3). */
+  mPoured: number;
+  /** Pool saturation temperature, K (nucleatePool). */
+  Tsat?: number;
+  /** Latent heat, J/kg (nucleatePool). */
+  hfg?: number;
+  /** Peak wall superheat max(Tw − Tsat), K (nucleatePool). */
+  peakWallSuperheat?: number;
+  /** Peak submerged pool flux, W/m² (nucleatePool). */
+  peakQpp?: number;
+  /** Zuber CHF, W/m² (nucleatePool; 0/absent when unavailable). */
+  qCHF?: number;
+  /** Bath bulk temperature, K (naturalConvection). */
+  Tbath?: number;
+}
+
+export type BathOutcome =
+  | {
+      ok: true;
+      sol: ConductionSolution;
+      robin: RobinFace[];
+      /** Fluid reference temperature for Rjc (Tsat or Tbath), K. */
+      TfluidRef: number;
+      readouts: BathSolveReadouts;
+      warnings: SimWarning[];
+    }
+  | { ok: false; error: string; warnings: SimWarning[] };
+
+/** One evaluation of the fixed-point map G at the fixed poured level. */
+interface Evaluation {
+  wNext: Float64Array;
+  sol: ConductionSolution;
+  robin: RobinFace[];
+  h: Float64Array;
+  Q: number;
+  qRes: number;
+  fNorm: number;
+}
+
+/**
+ * Horizontal characteristic length A_s/P (D-E7-6) from the submerged HORIZONTAL faces (dir 4/5):
+ * A_s = |footprint|·dx², P = (boundary-edge count)·dx, so L_c = A_s/P = (|footprint|/edges)·dx —
+ * plate-scale (independent of dx for a filled footprint), NOT a per-voxel dx² face. Returns 0
+ * when there is no horizontal submerged footprint.
+ */
+function horizontalCharacteristicLength(
+  nx: number,
+  ny: number,
+  dx: number,
+  wetted: number[],
+  dir: number[],
+  sub: Uint8Array,
+): number {
+  const nxny = nx * ny;
+  const footprint = new Set<number>();
+  for (let i = 0; i < wetted.length; i++) {
+    if (sub[i] !== 1) continue;
+    if (dir[i] !== 4 && dir[i] !== 5) continue;
+    const c = wetted[i];
+    const col = c % nxny; // i + nx*j (z-independent column index)
+    footprint.add(col);
+  }
+  if (footprint.size === 0) return 0;
+  let edges = 0;
+  for (const col of footprint) {
+    const ci = col % nx;
+    const cj = (col - ci) / nx;
+    // A footprint cell contributes a boundary edge for each 4-neighbor not in the footprint.
+    if (ci === 0 || !footprint.has(col - 1)) edges++;
+    if (ci === nx - 1 || !footprint.has(col + 1)) edges++;
+    if (cj === 0 || !footprint.has(col - nx)) edges++;
+    if (cj === ny - 1 || !footprint.has(col + nx)) edges++;
+  }
+  if (edges === 0) return 0;
+  return (footprint.size * dx * dx) / (edges * dx);
+}
+
+export function runBath(args: BathArgs): BathOutcome {
+  const { input, grid, cls, faces } = args;
+  const bath = input.bath;
+  const warnings: SimWarning[] = [];
+  const progress = (pct: number | null, note: string): void => {
+    if (args.onProgress) args.onProgress(pct, note);
+  };
+  if (!bath) return { ok: false, error: 'bath spec absent', warnings };
+
+  const { nx, ny, nz, dx, solid } = grid;
+  const nxny = nx * ny;
+  const faceArea = dx * dx;
+  const wetted = faces.wetted;
+  const nFaces = wetted.length;
+
+  // --- solid z-extent (mirrors flooded/index.ts) ------------------------------------------------
+  const layerHasSolid = (k: number): boolean => {
+    for (let c = k * nxny; c < (k + 1) * nxny; c++) if (solid[c] === 1) return true;
+    return false;
+  };
+  let kminSolid = 0;
+  for (let k = 0; k < nz; k++) {
+    if (layerHasSolid(k)) {
+      kminSolid = k;
+      break;
+    }
+  }
+  let kmaxSolid = nz - 1;
+  for (let k = nz - 1; k >= 0; k--) {
+    if (layerHasSolid(k)) {
+      kmaxSolid = k;
+      break;
+    }
+  }
+
+  // --- pool state + liquid density (family-specific) --------------------------------------------
+  const family = bath.family;
+  let TfluidRef: number;
+  let rhoLiq: number;
+  // nucleatePool raw data:
+  let Tsat = 0;
+  let hfg = 0;
+  let pr = 0;
+  let molarG = 0;
+  let satRhoF = 0;
+  let satRhoG = 0;
+  let satSigma = 0;
+  // naturalConvection:
+  let Tbath = 0;
+  let naturalProps: BathLiquidProps | null = null;
+
+  if (family === 'nucleatePool') {
+    if (!args.table) {
+      const w = bathTableMissing();
+      warnings.push(w);
+      return { ok: false, error: w.message, warnings };
+    }
+    const interp = makeSatInterp(args.table);
+    const P = bath.pressure ?? BATH_DEFAULT_PRESSURE;
+    const sat = interp.at(P);
+    Tsat = sat.Tdew;
+    hfg = sat.hfg;
+    pr = P / args.table.Pcrit;
+    molarG = args.table.molarMass * 1000; // SatTable stores kg/mol; Cooper needs g/mol.
+    satRhoF = sat.rhoF;
+    satRhoG = sat.rhoG;
+    satSigma = sat.sigma;
+    rhoLiq = sat.rhoF;
+    TfluidRef = Tsat;
+  } else {
+    if (!args.naturalProps) {
+      // The IPA liquid-property table lands in E7α.3; until then naturalConvection cannot solve.
+      const w = bathTableMissing();
+      warnings.push(w);
+      return { ok: false, error: w.message, warnings };
+    }
+    naturalProps = args.naturalProps;
+    Tbath = bath.bathTemp ?? BATH_DEFAULT_TBATH;
+    rhoLiq = naturalProps.at(Tbath).rho;
+    TfluidRef = Tbath;
+  }
+
+  // --- poured amount → fill level on the interior-cavity profile (D-E7-3) ------------------------
+  const poured = resolvePouredVolume(bath.poured, rhoLiq);
+  if (poured.ambiguous) warnings.push(bathPouredAmbiguous());
+  const profile = buildCavityFreeVolumeProfile({ nx, ny, dx }, cls, kminSolid, kmaxSolid);
+  const level = solveBathLevel(profile, poured.volumeM3);
+  if (level.edge === 'empty') warnings.push(bathEmpty());
+  else if (level.edge === 'overfilled') warnings.push(bathOverfilled());
+  const levelFraction = level.levelFraction;
+  const zLevel = floodedZLevel(kminSolid, kmaxSolid, dx, levelFraction);
+  const levelHeightM = zLevel;
+
+  // --- submerged interior faces -----------------------------------------------------------------
+  const sub = classifySubmerged(nx, ny, dx, wetted, zLevel);
+  let nSubmerged = 0;
+  for (let i = 0; i < nFaces; i++) if (sub[i] === 1) nSubmerged++;
+  const submergedArea = nSubmerged * faceArea;
+  const mPoured = poured.massKg;
+
+  if (nSubmerged === 0) {
+    // Adiabatic vapor space (D-E7-4) + no submerged face ⇒ no heat-rejection path (like flooded
+    // NO_WETTED). BATH_NO_SUBMERGED (critical) — nothing to solve.
+    const w = bathNoSubmerged();
+    warnings.push(w);
+    return { ok: false, error: w.message, warnings };
+  }
+
+  // --- Cooper-envelope advisory (nucleatePool only, reused code) ---------------------------------
+  if (family === 'nucleatePool' && (pr < COOPER_PR_LO || pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI)) {
+    warnings.push({
+      code: 'COOPER_RANGE',
+      severity: 'info',
+      message: 'pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated',
+    });
+  }
+
+  // --- closure (per-family, D-E7-2/D-E7-6) ------------------------------------------------------
+  let closure: BathClosure;
+  if (family === 'nucleatePool') {
+    closure = makeNucleatePoolClosure({
+      pr,
+      molarG,
+      Tsat,
+      sub,
+      nSubmerged,
+      faceArea,
+      appliedPower: args.appliedPower,
+    });
+  } else {
+    const zBottom = kminSolid * dx;
+    const Lvertical = zLevel - zBottom;
+    const Lhorizontal = horizontalCharacteristicLength(nx, ny, dx, wetted, faces.dir, sub);
+    closure = makeNaturalConvectionClosure({
+      Tbath,
+      props: naturalProps as BathLiquidProps,
+      sub,
+      dir: faces.dir,
+      Lvertical,
+      Lhorizontal,
+    });
+  }
+  const picardOmega = family === 'nucleatePool' ? PICARD_OMEGA_NUCLEATE : PICARD_OMEGA_NATURAL;
+
+  // --- conduction solve helper ------------------------------------------------------------------
+  const solve = (robin: RobinFace[], tolerance: number, initialT?: Float64Array): ConductionSolution =>
+    solveConduction({
+      nx,
+      ny,
+      nz,
+      dx,
+      solid,
+      k: input.material.k,
+      robin,
+      neumann: args.neumann,
+      tolerance,
+      maxIterations: input.maxIterations,
+      initialT,
+    });
+
+  const buildRobin = (hFace: Float64Array): RobinFace[] =>
+    buildFloodedRobin({
+      nx,
+      ny,
+      dx,
+      wetted,
+      kminSolid,
+      kmaxSolid,
+      floodLevel: levelFraction,
+      floodVaporH: 0, // open pot: vapor space adiabatic (D-E7-4)
+      Tsat: TfluidRef,
+      hFace,
+    });
+
+  // --- one evaluation of G (w = null ⇒ bootstrap) -----------------------------------------------
+  let prevT: Float64Array | undefined;
+  let prevQ: number | null = null;
+  const evalG = (w: Float64Array | null): Evaluation => {
+    const h = closure.h(w);
+    const robin = buildRobin(h);
+    const sol = solve(robin, LADDER_TOL, prevT);
+    prevT = sol.T;
+    const wNext = new Float64Array(nFaces);
+    for (let i = 0; i < nFaces; i++) {
+      if (sub[i] === 1) {
+        const v = sol.T[wetted[i]];
+        wNext[i] = Number.isFinite(v) ? v : TfluidRef;
+      } else {
+        wNext[i] = TfluidRef;
+      }
+    }
+    let Q = 0;
+    for (let i = 0; i < nFaces; i++) if (sub[i] === 1) Q += h[i] * faceArea * (wNext[i] - TfluidRef);
+    const qRes = prevQ === null ? Number.POSITIVE_INFINITY : Math.abs(Q - prevQ) / Math.max(Math.abs(Q), 1e-12);
+    prevQ = Q;
+    let fNorm = Number.POSITIVE_INFINITY;
+    if (w) {
+      fNorm = 0;
+      for (let i = 0; i < nFaces; i++) if (sub[i] === 1) fNorm = Math.max(fNorm, Math.abs(wNext[i] - w[i]));
+    }
+    return { wNext, sol, robin, h, Q, qRes, fNorm };
+  };
+
+  // --- bootstrap + damped Picard fixed point ----------------------------------------------------
+  progress(26, 'bath bootstrap conduction solve');
+  let evals = 0;
+  const boot = evalG(null);
+  evals++;
+  if (!boot.sol.ok && boot.sol.error) {
+    return {
+      ok: true,
+      sol: boot.sol,
+      robin: boot.robin,
+      TfluidRef,
+      readouts: baseReadouts(),
+      warnings,
+    };
+  }
+  let w = boot.wNext;
+  let accepted: Evaluation | null = null;
+  let best: Evaluation | null = null;
+  let growthStreak = 0;
+  let prevFNorm = Number.POSITIVE_INFINITY;
+
+  while (evals < BATH_MAX_OUTER) {
+    progress(30 + Math.round((55 * evals) / BATH_MAX_OUTER), `bath outer evaluation ${evals + 1}/${BATH_MAX_OUTER}`);
+    const ev = evalG(w);
+    evals++;
+    if (best === null || ev.fNorm < best.fNorm) best = ev;
+    if (ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL) {
+      accepted = ev;
+      break;
+    }
+    if (ev.fNorm > prevFNorm) growthStreak++;
+    else growthStreak = 0;
+    prevFNorm = ev.fNorm;
+    const omega = growthStreak >= 2 ? SAFEGUARD_OMEGA : picardOmega;
+    const wNew = new Float64Array(nFaces);
+    for (let i = 0; i < nFaces; i++) wNew[i] = w[i] + omega * (ev.wNext[i] - w[i]);
+    w = wNew;
+    if (growthStreak >= 2) growthStreak = 0;
+  }
+
+  if (!accepted) {
+    accepted = best as Evaluation;
+    warnings.push(bathOuterNotConverged(accepted.fNorm, evals));
+  }
+
+  // --- final polish solve at 1e-6 with the accepted robin set -----------------------------------
+  progress(90, 'bath final conduction solve');
+  const solF = solve(accepted.robin, Math.min(FINAL_TOL, input.tolerance ?? FINAL_TOL), accepted.sol.T);
+
+  // --- post-solve diagnostics: pool duty, peak flux/superheat, Zuber CHF ------------------------
+  let peakQpp = 0;
+  let QFinal = 0;
+  let peakSuperheat = 0;
+  for (let i = 0; i < nFaces; i++) {
+    if (sub[i] !== 1) continue;
+    const Tc = solF.T[wetted[i]];
+    if (!Number.isFinite(Tc)) continue;
+    const qpp = accepted.h[i] * (Tc - TfluidRef);
+    QFinal += qpp * faceArea;
+    if (qpp > peakQpp) peakQpp = qpp;
+    const superheat = Tc - TfluidRef;
+    if (superheat > peakSuperheat) peakSuperheat = superheat;
+  }
+
+  const readouts: BathSolveReadouts = {
+    family,
+    levelFraction,
+    levelHeightM,
+    submergedArea,
+    poolDuty: QFinal,
+    mPoured,
+  };
+  if (family === 'nucleatePool') {
+    readouts.Tsat = Tsat;
+    readouts.hfg = hfg;
+    readouts.peakWallSuperheat = peakSuperheat;
+    readouts.peakQpp = peakQpp;
+    const qCHF = zuberCHF(satRhoF, satRhoG, hfg, satSigma);
+    readouts.qCHF = Number.isFinite(qCHF) && qCHF > 0 ? qCHF : 0;
+  } else {
+    readouts.Tbath = Tbath;
+  }
+
+  return { ok: true, sol: solF, robin: accepted.robin, TfluidRef, readouts, warnings };
+
+  // Minimal readouts for a hard-failed bootstrap solve (no usable field to diagnose).
+  function baseReadouts(): BathSolveReadouts {
+    const r: BathSolveReadouts = { family, levelFraction, levelHeightM, submergedArea, poolDuty: 0, mPoured };
+    if (family === 'nucleatePool') {
+      r.Tsat = Tsat;
+      r.hfg = hfg;
+    } else {
+      r.Tbath = Tbath;
+    }
+    return r;
+  }
+}
