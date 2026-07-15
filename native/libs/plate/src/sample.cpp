@@ -130,4 +130,44 @@ cryo::TriangleMesh generateSamplePlateDetached() {
   return {std::move(t)};
 }
 
+// 1:1 port of src/engine/plate/sample.ts generateBathPot(). Only the horizontal faces drive the
+// z-column ray parity (outer bottom -z, top rim frame +z over the wall band only, inner cavity
+// floor +z); vertical walls project to zero XY area and are skipped but are emitted for a proper
+// watertight manifold. Vertex/triangle emission ORDER mirrors the TS verbatim.
+cryo::TriangleMesh generateBathPot() {
+  const double PX = 0.04;    // outer x/y, m
+  const double PY = 0.04;
+  const double PZ = 0.024;   // outer height, m
+  const double WALL = 0.006;  // wall thickness (x/y), m
+  const double FLOOR = 0.006;  // floor thickness = cavity floor top z, m
+  const double cx0 = WALL;
+  const double cx1 = PX - WALL;
+  const double cy0 = WALL;
+  const double cy1 = PY - WALL;
+  std::vector<float> t;
+
+  // --- horizontal faces (drive voxelization) -------------------------------------------------
+  // outer bottom z=0, -z
+  quad(t, {0, 0, 0}, {0, PY, 0}, {PX, PY, 0}, {PX, 0, 0});
+  // top rim FRAME at z=PZ (+z), outer rect minus the cavity, as four strips (never over cavity)
+  quad(t, {0, 0, PZ}, {PX, 0, PZ}, {PX, cy0, PZ}, {0, cy0, PZ});    // front (y < cy0)
+  quad(t, {0, cy1, PZ}, {PX, cy1, PZ}, {PX, PY, PZ}, {0, PY, PZ});  // back (y > cy1)
+  quad(t, {0, cy0, PZ}, {cx0, cy0, PZ}, {cx0, cy1, PZ}, {0, cy1, PZ});    // left (x < cx0)
+  quad(t, {cx1, cy0, PZ}, {PX, cy0, PZ}, {PX, cy1, PZ}, {cx1, cy1, PZ});  // right (x > cx1)
+  // inner cavity floor at z=FLOOR (+z, solid below → into the cavity)
+  quad(t, {cx0, cy0, FLOOR}, {cx1, cy0, FLOOR}, {cx1, cy1, FLOOR}, {cx0, cy1, FLOOR});
+
+  // --- vertical faces (skipped by the z-ray; emitted for a watertight manifold) --------------
+  quad(t, {0, 0, 0}, {PX, 0, 0}, {PX, 0, PZ}, {0, 0, PZ});    // y=0, -y
+  quad(t, {0, PY, 0}, {0, PY, PZ}, {PX, PY, PZ}, {PX, PY, 0});  // y=PY, +y
+  quad(t, {0, 0, 0}, {0, 0, PZ}, {0, PY, PZ}, {0, PY, 0});    // x=0, -x
+  quad(t, {PX, 0, 0}, {PX, PY, 0}, {PX, PY, PZ}, {PX, 0, PZ});  // x=PX, +x
+  quad(t, {cx0, cy0, FLOOR}, {cx0, cy0, PZ}, {cx0, cy1, PZ}, {cx0, cy1, FLOOR});  // x=cx0, +x
+  quad(t, {cx1, cy0, FLOOR}, {cx1, cy1, FLOOR}, {cx1, cy1, PZ}, {cx1, cy0, PZ});  // x=cx1, -x
+  quad(t, {cx0, cy0, FLOOR}, {cx1, cy0, FLOOR}, {cx1, cy0, PZ}, {cx0, cy0, PZ});  // y=cy0, +y
+  quad(t, {cx0, cy1, FLOOR}, {cx0, cy1, PZ}, {cx1, cy1, PZ}, {cx1, cy1, FLOOR});  // y=cy1, -y
+
+  return {std::move(t)};
+}
+
 }  // namespace cryo::plate

@@ -109,6 +109,60 @@ export function makeBoxMesh(min: V3, max: V3): TriangleMesh {
 }
 
 /**
+ * Procedural bath POT for the E7α bath-family goldens (LN2 pot / dry-ice bath).
+ *
+ * A copper pot: a 40 × 40 × 24 mm block with a 28 × 28 mm rectangular interior cavity carved
+ * from the top down to a 6 mm floor (6 mm walls all round). The die is bolted to the EXTERIOR
+ * base; the coolant is poured INSIDE the cavity, which is OPEN at the top — so the bath solve
+ * seals the rim (BathSpec.seal, D-E7-18) to make the interior classify VOID_INTERNAL. Voxelized
+ * at 2 mm this gives a 20 × 20 × 12 grid whose cavity is a 14 × 14 × 9 void (i,j ∈ [3,16], k ∈
+ * [3,11]); the k = 11 mouth layer is the seal target.
+ *
+ * Only the HORIZONTAL faces drive the z-column ray parity (vertical walls project to zero XY
+ * area and are skipped, voxelize.ts): outer bottom (−z), the top RIM FRAME (+z, over the wall
+ * band only — never over the cavity), and the inner cavity floor (+z). Every column then has
+ * exactly two balanced crossings (bottom enter, rim/floor exit). The vertical walls are still
+ * emitted so the mesh is a proper watertight manifold for any downstream use.
+ */
+export function generateBathPot(): TriangleMesh {
+  const PX = 0.04; // outer x/y, m
+  const PY = 0.04;
+  const PZ = 0.024; // outer height, m
+  const WALL = 0.006; // wall thickness (x/y), m
+  const FLOOR = 0.006; // floor thickness = cavity floor top z, m
+  const cx0 = WALL; // cavity x-range [cx0, cx1]
+  const cx1 = PX - WALL;
+  const cy0 = WALL; // cavity y-range [cy0, cy1]
+  const cy1 = PY - WALL;
+  const t: number[] = [];
+
+  // --- horizontal faces (drive voxelization) -------------------------------------------------
+  // outer bottom z=0, −z
+  quad(t, [0, 0, 0], [0, PY, 0], [PX, PY, 0], [PX, 0, 0]);
+  // top rim FRAME at z=PZ (+z), outer rect minus the cavity, as four strips (never over cavity)
+  quad(t, [0, 0, PZ], [PX, 0, PZ], [PX, cy0, PZ], [0, cy0, PZ]); // front (y < cy0)
+  quad(t, [0, cy1, PZ], [PX, cy1, PZ], [PX, PY, PZ], [0, PY, PZ]); // back (y > cy1)
+  quad(t, [0, cy0, PZ], [cx0, cy0, PZ], [cx0, cy1, PZ], [0, cy1, PZ]); // left (x < cx0)
+  quad(t, [cx1, cy0, PZ], [PX, cy0, PZ], [PX, cy1, PZ], [cx1, cy1, PZ]); // right (x > cx1)
+  // inner cavity floor at z=FLOOR (+z, solid below → into the cavity)
+  quad(t, [cx0, cy0, FLOOR], [cx1, cy0, FLOOR], [cx1, cy1, FLOOR], [cx0, cy1, FLOOR]);
+
+  // --- vertical faces (skipped by the z-ray; emitted for a watertight manifold) --------------
+  // outer side walls, full height
+  quad(t, [0, 0, 0], [PX, 0, 0], [PX, 0, PZ], [0, 0, PZ]); // y=0, −y
+  quad(t, [0, PY, 0], [0, PY, PZ], [PX, PY, PZ], [PX, PY, 0]); // y=PY, +y
+  quad(t, [0, 0, 0], [0, 0, PZ], [0, PY, PZ], [0, PY, 0]); // x=0, −x
+  quad(t, [PX, 0, 0], [PX, PY, 0], [PX, PY, PZ], [PX, 0, PZ]); // x=PX, +x
+  // inner cavity walls, from the floor up to the rim (normals point into the cavity)
+  quad(t, [cx0, cy0, FLOOR], [cx0, cy0, PZ], [cx0, cy1, PZ], [cx0, cy1, FLOOR]); // x=cx0, +x
+  quad(t, [cx1, cy0, FLOOR], [cx1, cy1, FLOOR], [cx1, cy1, PZ], [cx1, cy0, PZ]); // x=cx1, −x
+  quad(t, [cx0, cy0, FLOOR], [cx1, cy0, FLOOR], [cx1, cy0, PZ], [cx0, cy0, PZ]); // y=cy0, +y
+  quad(t, [cx0, cy1, FLOOR], [cx0, cy1, PZ], [cx1, cy1, PZ], [cx1, cy1, FLOOR]); // y=cy1, −y
+
+  return { positions: new Float32Array(t) };
+}
+
+/**
  * The sample plate PLUS a fully detached solid island — the sample plate's
  * triangle soup concatenated with a standalone 10 × 10 × 8 mm box at
  * x ∈ [65, 75] mm (a 5 mm void gap past the plate's x = 60 mm end face). The

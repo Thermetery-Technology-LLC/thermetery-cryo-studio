@@ -27,4 +27,10 @@ cryo::TriangleMesh makeBoxMesh(const V3& min, const V3& max);
 /// solve — the topology that exercises ISOLATED_SOLID / POWER_DROPPED (case plate-e1-detached-solid).
 cryo::TriangleMesh generateSamplePlateDetached();
 
+/// The E7α bath POT (1:1 port of sample.ts generateBathPot): a 40x40x24 mm copper block with a
+/// 28x28 mm interior cavity carved from the top to a 6 mm floor (6 mm walls). The die bolts to the
+/// exterior base; coolant fills the OPEN-top interior cavity (bath solves seal the rim so it
+/// classifies VOID_INTERNAL, D-E7-18). Vertex/triangle order is load-bearing for voxel parity.
+cryo::TriangleMesh generateBathPot();
+
 }  // namespace cryo::plate

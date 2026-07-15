@@ -22,10 +22,11 @@ import { CYCLE_ENGINE_VERSION } from '../cycle/constants';
 import { E1_ENGINE_VERSION } from '../plate/channels/couple';
 import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { buildSatTable } from '../plate/channels/satTable';
-import { generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
+import { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
 import { runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
 import type {
+  BathSpec,
   FloodedPoolSpec,
   PlateSimInput,
   PlateSimResult,
@@ -97,8 +98,10 @@ export interface PlateCaseInput {
    * `samplePlate` — the 5-bore reference plate. `samplePlateDetached` — the same
    * plate plus a fully detached solid island (no wetted face), the topology that
    * exercises the ISOLATED_SOLID / POWER_DROPPED reconciliation on every branch.
+   * `bathPot` — the E7α open-top copper pot (interior cavity + die on the exterior
+   * base) the bath-family goldens are built on (D-E7-18).
    */
-  generator: 'samplePlate' | 'samplePlateDetached';
+  generator: 'samplePlate' | 'samplePlateDetached' | 'bathPot';
   voxelSize: number;
   material: PlateSimInput['material'];
   hCoolant: number;
@@ -117,6 +120,8 @@ export interface PlateCaseInput {
   floodVaporH?: number;
   /** floodedPool only (E4/P2): pool fluid + pressure the Cooper closure evaluates at. */
   flooded?: FloodedPoolSpec;
+  /** bath only (E7α): the bath family/fluid/poured/seal (D-E7-1); runtime-only, authored here. */
+  bath?: BathSpec;
   /** Synthetic E1 case: the constant-property table embedded verbatim. */
   satTable?: SatTableJson;
   /** Real-fluid E1 case: rebuild the table from props with this explicit range. */
@@ -230,8 +235,14 @@ function materializePlate(
   input: PlateCaseInput,
   props: PropsAPI,
 ): { plateInput: PlateSimInput; table: SatTable | null } {
+  const mesh =
+    input.generator === 'bathPot'
+      ? generateBathPot()
+      : input.generator === 'samplePlateDetached'
+        ? generateSamplePlateDetached()
+        : generateSamplePlate();
   const plateInput: PlateSimInput = {
-    mesh: input.generator === 'samplePlateDetached' ? generateSamplePlateDetached() : generateSamplePlate(),
+    mesh,
     voxelSize: input.voxelSize,
     material: input.material,
     hCoolant: input.hCoolant,
@@ -246,7 +257,36 @@ function materializePlate(
     ...(input.floodLevel !== undefined ? { floodLevel: input.floodLevel } : {}),
     ...(input.floodVaporH !== undefined ? { floodVaporH: input.floodVaporH } : {}),
     ...(input.flooded !== undefined ? { flooded: input.flooded } : {}),
+    ...(input.bath !== undefined ? { bath: input.bath } : {}),
   };
+
+  // E7α bath case: nucleatePool consumes a CoolProp SatTable (built from satTableBuild, the same
+  // worker RANGE policy prepareBathRun uses); naturalConvection (dry-ice/IPA) uses the hardcoded
+  // IPA table inside runPlateSim and takes NO SatTable here.
+  if (input.bath) {
+    if (input.bath.family === 'nucleatePool') {
+      if (!input.satTableBuild) {
+        throw new Error('caseRunner: nucleatePool bath case needs satTableBuild (Nitrogen pool table)');
+      }
+      const { table: built, warnings } = buildSatTable(
+        props,
+        input.satTableBuild.fluid,
+        input.satTableBuild.pLo,
+        input.satTableBuild.pHi,
+      );
+      if (!built) {
+        throw new Error(
+          `caseRunner: buildSatTable('${input.satTableBuild.fluid}') returned no table (${warnings.map((w) => w.code).join(', ')})`,
+        );
+      }
+      return { plateInput, table: built };
+    }
+    // naturalConvection: no SatTable (IPA is internal).
+    if (input.satTable || input.satTableBuild) {
+      throw new Error('caseRunner: naturalConvection bath case must not carry a SatTable (IPA is internal)');
+    }
+    return { plateInput, table: null };
+  }
 
   // E0 conduction case: no channels and no flooded pool ⇒ no table.
   if (!input.channels && !input.flooded) {

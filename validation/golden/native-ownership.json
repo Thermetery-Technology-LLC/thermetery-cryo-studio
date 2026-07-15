@@ -75,6 +75,21 @@
       "kind": "plate-flooded",
       "ledgerMode": "delegated",
       "nativeGate": "plate::flooded_coolprop"
+    },
+    "plate-bath-ln2-pot": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-ln2-overdriven": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-dryice": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
     }
   }
 }

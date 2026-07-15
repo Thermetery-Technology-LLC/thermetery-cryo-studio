@@ -157,6 +157,24 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endif()
 
+  # E7α bath-family system parity (plate-bath-ln2-pot / -overdriven / -dryice): the nucleatePool
+  # cases build a CoolProp Nitrogen table (satTableBuild); the naturalConvection case uses the
+  # native IPA table twin (bath_ipa_props). Native bath closure vs the wasm-cpu oracle under
+  # NATIVE_GATES, plus an embedded IPA-table parity check (review F8). CoolProp-gated (Nitrogen).
+  if(CRYO_BUILD_COOLPROP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bath_golden_test.cpp")
+    add_executable(plate_bath_golden_test tests/bath_golden_test.cpp)
+    target_link_libraries(plate_bath_golden_test PRIVATE cryo_plate cryo_props cryo_test_support nlohmann_json)
+    target_include_directories(plate_bath_golden_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_bath_golden_test)
+    cryo_fp_strict(plate_bath_golden_test)
+    add_test(NAME "plate::bath_golden_test" COMMAND plate_bath_golden_test)
+    set_tests_properties("plate::bath_golden_test" PROPERTIES
+      LABELS "cpu;plate;coolprop"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.
   add_test(NAME "plate::determinism_guard"
            COMMAND "${CMAKE_COMMAND}"

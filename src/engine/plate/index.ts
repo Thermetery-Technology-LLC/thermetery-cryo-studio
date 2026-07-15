@@ -46,7 +46,7 @@ import {
 
 export { loadFaceRotation, parseSTL, rotateMesh90, scaleMesh, splitComponents, translateMesh } from './stl';
 export type { RotAxis } from './stl';
-export { generateSamplePlate, generateSamplePlateDetached } from './sample';
+export { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from './sample';
 export { loadPresets } from './presets';
 
 /**

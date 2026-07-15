@@ -1,0 +1,34 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-bath-dryice",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "comment": "Dry-ice / IPA bath (naturalConvection). Exercises the Churchill-Chu vertical (dir 0-3) and McAdams hot-face-up (dir 5) closures + the A_s/P horizontal characteristic length on the sealed interior cavity, and asserts BATH_SLURRY_UNCERTAINTY. Bath-T defaults to 194.7 K (CO2 sublimation). IPA properties are the provenance-cited bath/ipaProps table (correlation30 class).",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.2.0" },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 1e-3,
+      "rjcRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "xOutAbsTol": 1e-3,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "bathPot",
+    "voxelSize": 0.002,
+    "material": { "name": "copper", "k": 390 },
+    "hCoolant": 0,
+    "Tcoolant": 194.7,
+    "wettedMode": "bath",
+    "bath": {
+      "family": "naturalConvection",
+      "fluid": "IPA",
+      "bathTemp": 194.7,
+      "poured": { "volumeM3": 7e-6 },
+      "seal": { "shape": "box", "min": [0.006, 0.006, 0.0225], "max": [0.034, 0.034, 0.05] }
+    },
+    "load": { "sources": [{ "x": 0.014, "y": 0.014, "w": 0.012, "d": 0.012, "power": 4, "label": "die" }] }
+  }
+}

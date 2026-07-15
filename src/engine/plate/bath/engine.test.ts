@@ -22,8 +22,8 @@ import {
   rayleigh,
 } from '../channels/correlations';
 import { classifyVoidsSealed } from '../channels/label';
-import { generateSamplePlate, runPlateSim } from '../index';
-import { collectBoundaryFaces, findLoadedCells, voxelize, VOID_INTERNAL } from '../voxelize';
+import { generateBathPot, generateSamplePlate, runPlateSim } from '../index';
+import { collectBoundaryFaces, findLoadedCells, voxelize, VOID_INTERNAL, VOID_OUTSIDE } from '../voxelize';
 import {
   makeNaturalConvectionClosure,
   makeNucleatePoolClosure,
@@ -288,6 +288,62 @@ describe('E7α.1 runBath (couple.ts)', () => {
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.warnings.map((w) => w.code)).toContain('BATH_POURED_AMBIGUOUS');
+  });
+
+  it('D-E7-18 interior-only wetted set: the pot wets its cavity, NEVER the exterior (hand-count)', () => {
+    // Independent of the golden bytes (Gate α check b): a wetted-set regression that let the pot
+    // wet its OUTER walls (the D-E7-18 blocker) would inflate the submerged area ~2× and depress
+    // the wall superheat. Assert the sealed-cavity wetted set is EXACTLY the hand-counted interior
+    // faces and that every wetted face neighbours a VOID_INTERNAL cell — no exterior/boundary face.
+    // Seal over the pot's open top rim (mouth at k=11), NOT the sample-plate channel seal SEAL.
+    const POT_SEAL: BathSpec['seal'] = { shape: 'box', min: [0.006, 0.006, 0.0225], max: [0.034, 0.034, 0.05] };
+    const vox = voxelize(generateBathPot(), 2e-3);
+    expect(vox.ok).toBe(true);
+    if (!vox.ok) return;
+    const grid = vox.grid;
+    const cls = classifyVoidsSealed(grid, POT_SEAL, POT_SEAL);
+    const faces = collectBoundaryFaces(grid, cls, 'internalChannels');
+    // Hand count: cavity floor 14×14 = 196 (dir 5) + four walls 14×9 = 126 each (dir 0-3) = 700.
+    expect(faces.wetted.length).toBe(700);
+    const dirHist = [0, 0, 0, 0, 0, 0];
+    for (const d of faces.dir) dirHist[d]++;
+    expect(dirHist).toEqual([126, 126, 126, 126, 0, 196]);
+    // EVERY wetted face neighbours a VOID_INTERNAL cell (in-grid), never VOID_OUTSIDE / boundary.
+    for (let f = 0; f < faces.wetted.length; f++) {
+      const vc = faces.wettedVoid[f];
+      expect(vc >= 0 && cls[vc] === VOID_INTERNAL).toBe(true);
+      if (vc >= 0) expect(cls[vc]).not.toBe(VOID_OUTSIDE);
+    }
+    // Sanity: the WRONG collection mode (allExceptBase — the flooded/immersion set) would wet a
+    // different, exterior-heavy set, so the interior choice is not vacuous.
+    const wrong = collectBoundaryFaces(grid, cls, 'allExceptBase');
+    expect(wrong.wetted.length).not.toBe(faces.wetted.length);
+  });
+
+  it('D-E7-18/energy gate: overfilled LN2 pot submerges all 700 interior faces, poolDuty ≈ load', () => {
+    // Full fill (overfilled → level 1): all 700 interior faces submerged, submergedArea = 700·dx².
+    // The energy closure poolDuty ≈ Σ die Neumann load is the non-tautological check (NOT ṁ·hfg≡Q).
+    const POT_SEAL: BathSpec['seal'] = { shape: 'box', min: [0.006, 0.006, 0.0225], max: [0.034, 0.034, 0.05] };
+    const bath: BathSpec = { family: 'nucleatePool', fluid: 'Nitrogen', pressure: 101325, poured: { volumeM3: 1 }, seal: POT_SEAL };
+    const input: PlateSimInput = {
+      mesh: generateBathPot(),
+      voxelSize: 2e-3,
+      material: { name: 'Cu', k: 390 },
+      hCoolant: 0,
+      Tcoolant: 77.4,
+      wettedMode: 'bath',
+      bath,
+      load: { sources: [{ x: 0.014, y: 0.014, w: 0.012, d: 0.012, power: 60, label: 'die' }] },
+    };
+    const r = runPlateSim(input, undefined, nitrogenTable());
+    expect(r.ok).toBe(true);
+    expect(r.warnings.map((w) => w.code)).toContain('BATH_OVERFILLED');
+    const faceArea = 2e-3 * 2e-3;
+    expect(r.bath?.submergedArea).toBeCloseTo(700 * faceArea, 12);
+    expect(r.bath?.levelFraction).toBe(1);
+    // Energy closure: pool duty carries the full applied die load (adiabatic vapor, no ambient).
+    expect(r.bath?.poolDuty).toBeCloseTo(60, 1);
+    expect(r.energyBalance.relError).toBeLessThan(0.01);
   });
 
   it('end-to-end via runPlateSim: LN2 bath present-IFF result.bath, energy closes, Rjc finite', () => {
