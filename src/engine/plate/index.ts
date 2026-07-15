@@ -33,6 +33,7 @@ import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
 import { runBath } from './bath/couple';
 import { decorateBathResult } from './bath/outputs';
+import { IPA_LIQUID_PROPS } from './bath/ipaProps';
 import { bathNoInteriorVoid, bathSourceMissing } from './bath/warnings';
 import { solveConduction, type ConductionSolution, type NeumannSource, type RobinFace } from './fdm';
 import {
@@ -467,7 +468,10 @@ export function runPlateSim(
       cls,
       faces,
       table: satTable ?? null,
-      naturalProps: null, // E7α.3: pass the IPA liquid table for naturalConvection.
+      // E7α.3: naturalConvection consumes the hardcoded IPA liquid table (CoolProp has no
+      // isopropanol); nucleatePool ignores it (uses the Nitrogen SatTable). Present-IFF the
+      // family that reads it, so a nucleatePool run never drags the table in.
+      naturalProps: bathSpec.family === 'naturalConvection' ? IPA_LIQUID_PROPS : null,
       neumann,
       appliedPower,
       onProgress,

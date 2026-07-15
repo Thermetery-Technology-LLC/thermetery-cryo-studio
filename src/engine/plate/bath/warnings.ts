@@ -158,6 +158,20 @@ export function bathOpenAtmosphere(): SimWarning {
   };
 }
 
+/**
+ * The dry-ice/IPA bath film temperature `T_f = (T_w + T_bath)/2` left the tabulated IPA liquid
+ * band [~184, ~300] K on at least one submerged face — the natural-convection properties there
+ * are edge-clamped extrapolations (D-E7-5). Info: the solve still reports the best estimate.
+ */
+export function bathIpaPropsRange(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_IPA_PROPS_RANGE,
+    severity: 'info',
+    message:
+      'dry-ice/IPA bath: a film temperature left the tabulated IPA liquid band (~184-300 K) — the natural-convection properties there are edge-clamped extrapolations, not tabulated values.',
+  };
+}
+
 /** Slurry caveat pinned on every dry-ice bath result (D-E7-5). */
 export function bathSlurryUncertainty(): SimWarning {
   return {

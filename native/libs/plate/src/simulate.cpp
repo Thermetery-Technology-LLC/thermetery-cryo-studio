@@ -10,6 +10,8 @@
 #include <map>
 #include <memory>
 
+#include "bath.hpp"          // runBath, decorateBathResult (E7α bath family)
+#include "bath_ipa_props.hpp"  // ipaLiquidProps (naturalConvection IPA liquid table, E7α.3)
 #include "cryo/plate/channels/couple.hpp"  // runCoupledChannels
 #include "cryo/plate/channels/label.hpp"    // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
@@ -351,11 +353,51 @@ cryo::PlateSimResult simulatePlate(
   // The interior-cavity wetted set was collected above (Bath -> InternalChannels on the sealed
   // classification; BATH_NO_INTERIOR_VOID already refused the empty-cavity case). Heat loads
   // were built exactly as for E0/flooded. The bath family owns its Robin sets + closure-pluggable
-  // outer loop; the SOLVER (bath.cpp) + finalize (TfluidRef = Tbath) land in E7α — this branch
-  // intercepts Bath so it never falls through to the uniform-h path. The native port of the web
-  // bath engine is E7α.3.
+  // outer loop (bath.cpp); this branch intercepts Bath so it never falls through to the uniform-h
+  // path. nucleatePool consumes the Nitrogen SatTable (`table`); naturalConvection consumes the
+  // hardcoded IPA liquid table (bath_ipa_props). This mode never falls back (mirrors plate/index.ts).
   if (isBath) {
-    return gridResult(grid, std::move(warnings), "bath solver not yet available (E7α.3)");
+    BathArgs bargs;
+    bargs.input = input;
+    bargs.grid = grid;
+    bargs.cls = cls;
+    bargs.faces = faces;
+    if (table.has_value()) bargs.table = *table;
+    // naturalConvection: IPA liquid table (CoolProp has no isopropanol). nucleatePool ignores it.
+    if (input.bath->family == cryo::BathFamily::NaturalConvection)
+      bargs.naturalProps = ipaLiquidProps();
+    bargs.neumann = neumann;
+    bargs.appliedPower = appliedPower;
+    bargs.backend = be;
+    if (onProgress) bargs.onProgress = onProgress;
+    const BathOutcome outcome = runBath(bargs);
+    for (const auto& w : outcome.warnings) warnings.push_back(w);
+    if (!outcome.ok) return gridResult(grid, std::move(warnings), outcome.error);
+    if (outcome.sol.excludedSolidCells > 0) {
+      warnings.push_back(
+          W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
+      appliedPower -= outcome.sol.excludedPower;
+      droppedPower += outcome.sol.excludedPower;
+    }
+    if (!outcome.sol.ok)
+      warnings.push_back(W("NO_CONVERGENCE", WarningSeverity::Critical,
+                           outcome.sol.error.empty() ? "Conduction solve did not converge."
+                                                     : outcome.sol.error));
+    // E7α.2 bath decoration: finite-guarded BathResult + family caveat/honesty warnings. Pushed
+    // BEFORE finalizeResult so the bath caveats precede the energy-balance warnings.
+    const BathDecoration dec = decorateBathResult(outcome.readouts);
+    for (const auto& w : dec.warnings) warnings.push_back(w);
+    progress(99, "post-processing");
+    cryo::PlateSimResult result =
+        finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks,
+                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.TfluidRef);
+    // Present IFF a bath solve produced a result (post-assigned, the channels/flooded presence
+    // rule — early-error bath paths returned above and set nothing here).
+    result.bath = dec.result;
+    // D-E7-15: stamp the bath engine version onto result.provenance ONLY when the bath path ran.
+    result.provenance = outcome.provenance;
+    progress(100, "done");
+    return result;
   }
 
   // --- E4/P2 flooded-pool branch ---------------------------------------------------------------

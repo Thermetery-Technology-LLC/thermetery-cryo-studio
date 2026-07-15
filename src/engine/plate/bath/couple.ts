@@ -114,6 +114,12 @@ export interface BathSolveReadouts {
   qCHF?: number;
   /** Bath bulk temperature, K (naturalConvection). */
   Tbath?: number;
+  /**
+   * naturalConvection only: a submerged-face film temperature T_f = (Tw + Tbath)/2 left the
+   * tabulated IPA band (props.inBand false). Transient (NOT a BathResult field) — the α.2
+   * decoration turns it into BATH_IPA_PROPS_RANGE (D-E7-5).
+   */
+  ipaFilmTOutOfBand?: boolean;
 }
 
 export type BathOutcome =
@@ -454,6 +460,10 @@ export function runBath(args: BathArgs): BathOutcome {
   let peakQpp = 0;
   let QFinal = 0;
   let peakSuperheat = 0;
+  // naturalConvection: does any submerged-face film-T leave the IPA band? (D-E7-5). Checked on
+  // the converged field so the honesty warning reflects the reported solution.
+  let ipaFilmTOutOfBand = false;
+  const bandCheck = family === 'naturalConvection' && naturalProps?.inBand ? naturalProps.inBand.bind(naturalProps) : null;
   for (let i = 0; i < nFaces; i++) {
     if (sub[i] !== 1) continue;
     const Tc = solF.T[wetted[i]];
@@ -463,6 +473,10 @@ export function runBath(args: BathArgs): BathOutcome {
     if (qpp > peakQpp) peakQpp = qpp;
     const superheat = Tc - TfluidRef;
     if (superheat > peakSuperheat) peakSuperheat = superheat;
+    if (bandCheck) {
+      const filmT = 0.5 * (Tc + TfluidRef); // TfluidRef = Tbath for naturalConvection
+      if (!bandCheck(filmT)) ipaFilmTOutOfBand = true;
+    }
   }
 
   const readouts: BathSolveReadouts = {
@@ -483,6 +497,7 @@ export function runBath(args: BathArgs): BathOutcome {
     readouts.qCHF = Number.isFinite(qCHF) && qCHF > 0 ? qCHF : 0;
   } else {
     readouts.Tbath = Tbath;
+    if (ipaFilmTOutOfBand) readouts.ipaFilmTOutOfBand = true;
   }
 
   return {

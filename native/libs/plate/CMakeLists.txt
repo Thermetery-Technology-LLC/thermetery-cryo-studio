@@ -47,6 +47,9 @@ add_library(cryo_plate STATIC
   src/flooded.cpp
   # E4/P3 M2 level-from-charge inverse (src/engine/plate/flooded/level.ts)
   src/level.cpp
+  # E7α bath family closure + IPA liquid table (src/engine/plate/bath/*.ts)
+  src/bath.cpp
+  src/bath_ipa_props.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)

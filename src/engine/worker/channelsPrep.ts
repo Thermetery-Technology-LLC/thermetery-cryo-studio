@@ -125,3 +125,54 @@ export function prepareFloodedRun(props: PropsAPI, input: PlateSimInput): Channe
     };
   }
 }
+
+/** Default open-pot pressure (nucleatePool) used to center the SatTable when `bath.pressure`
+ *  is absent (D-E7-4, open atmosphere) — mirrors BATH_DEFAULT_PRESSURE in bath/couple.ts. */
+const BATH_DEFAULT_PRESSURE = 101325;
+
+/**
+ * Prepare a `runPlateSim` call for the E7α bath path (the `prepareFloodedRun` twin, D-E7-4).
+ *
+ *  - Not a `bath` input (or `bath` absent) ⇒ verbatim pass-through, no table, no warnings. (A
+ *    missing `bath` on a bath input is the engine's BATH_SOURCE_MISSING case — diagnosed in
+ *    plate/index.ts, not here.)
+ *  - `naturalConvection` bath (dry-ice/IPA): NO saturation table — the natural-convection
+ *    closure uses the hardcoded IPA liquid table (bath/ipaProps.ts), wired inside runPlateSim.
+ *    Pass-through, no table, no warnings.
+ *  - `nucleatePool` bath (LN2 pot): build the pool saturation table over the same relative
+ *    pressure range the flooded/channels prep uses, centered on the open-pot pressure (absent ⇒
+ *    101325 Pa). A build failure ⇒ `table: null` + the builder's own warnings; the engine
+ *    dispatch turns a null table into a critical BATH_TABLE_MISSING (runBath). Never mutates the
+ *    input (the pool spec is already SI).
+ */
+export function prepareBathRun(props: PropsAPI, input: PlateSimInput): ChannelsPrepResult {
+  const bath = input.bath;
+  if (input.wettedMode !== 'bath' || !bath) {
+    return { input, table: null, warnings: [] };
+  }
+  if (bath.family !== 'nucleatePool') {
+    // naturalConvection: IPA liquid table (not CoolProp) — no SatTable to build here.
+    return { input, table: null, warnings: [] };
+  }
+
+  const pressure = bath.pressure ?? BATH_DEFAULT_PRESSURE;
+  try {
+    const pLo = RANGE_LO_FACTOR * pressure;
+    const pHi = RANGE_HI_FACTOR * pressure;
+    const { table, warnings } = buildSatTable(props, bath.fluid, pLo, pHi);
+    return { input, table, warnings };
+  } catch (err) {
+    const message = err instanceof PropsError ? err.message : err instanceof Error ? err.message : String(err);
+    return {
+      input,
+      table: null,
+      warnings: [
+        {
+          code: CHANNEL_TABLE_MISSING,
+          severity: 'critical',
+          message: `prepareBathRun('${bath.fluid}'): ${message}`,
+        },
+      ],
+    };
+  }
+}

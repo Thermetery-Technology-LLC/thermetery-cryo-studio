@@ -7,7 +7,7 @@ import { solveSystem } from '../cycle';
 import { runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
 import type { WorkerRequest, WorkerResponse } from './protocol';
-import { prepareChannelsRun, prepareFloodedRun } from './channelsPrep';
+import { prepareBathRun, prepareChannelsRun, prepareFloodedRun } from './channelsPrep';
 
 let props: PropsAPI | null = null;
 
@@ -32,11 +32,14 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       }
       case 'runPlate': {
         if (!props) props = await getProps();
-        // Channels prep when channels are present; else flooded-pool prep when
-        // wettedMode is floodedPool (both pass through verbatim otherwise).
+        // Channels prep when channels are present; else bath prep when wettedMode is bath
+        // (nucleatePool Nitrogen SatTable; naturalConvection passes through); else flooded-pool
+        // prep when wettedMode is floodedPool (all pass through verbatim otherwise).
         const prep = req.input.channels
           ? prepareChannelsRun(props, req.input)
-          : prepareFloodedRun(props, req.input);
+          : req.input.wettedMode === 'bath'
+            ? prepareBathRun(props, req.input)
+            : prepareFloodedRun(props, req.input);
         const result = runPlateSim(
           prep.input,
           (pct, note) => post({ id: req.id, kind: 'progress', pct, note }),

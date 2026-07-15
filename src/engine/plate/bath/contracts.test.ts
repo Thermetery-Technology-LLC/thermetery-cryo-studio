@@ -61,11 +61,14 @@ describe('E7α.0 bath contract wiring', () => {
     expect(codes).not.toContain('PLATE_NOT_WETTED');
   });
 
-  it('a valid interior cavity is recognized and routed to the bath branch (α.1 stub)', () => {
+  it('a valid interior cavity routes to the bath branch and needs a table (no wrong-mode fallback)', () => {
+    // No SatTable is passed here, so the nucleatePool bath refuses with BATH_TABLE_MISSING — the
+    // point is that it is recognized as bath (not a uniform-h/allExceptBase fallback) and asks for
+    // its own table rather than silently solving the wrong problem.
     const r = runPlateSim(bathInput());
-    // α.0 stub: recognized as bath (not a uniform-h/allExceptBase fallback), returns a bare grid.
     expect(r.ok).toBe(false);
     const codes = r.warnings.map((w) => w.code);
+    expect(codes).toContain('BATH_TABLE_MISSING');
     expect(codes).not.toContain('BAD_COOLANT_BC');
     expect(codes).not.toContain('PLATE_NOT_WETTED');
     expect(codes).not.toContain('BATH_NO_INTERIOR_VOID');

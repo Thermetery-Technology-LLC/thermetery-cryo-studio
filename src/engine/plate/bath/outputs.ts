@@ -17,6 +17,7 @@ import type { BathSolveReadouts } from './couple';
 import {
   bathChfMargin,
   bathFilmBoilingRisk,
+  bathIpaPropsRange,
   bathOpenAtmosphere,
   bathSlurryUncertainty,
 } from './warnings';
@@ -49,6 +50,9 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
   if (r.family === 'naturalConvection') {
     // dry-ice/IPA bath: echo the bath temperature; pin the slurry caveat (D-E7-5).
     if (r.Tbath !== undefined && Number.isFinite(r.Tbath)) result.Tbath = r.Tbath;
+    // A film-T left the tabulated IPA band on some submerged face ⇒ properties there were
+    // edge-clamped extrapolations (D-E7-5). Pushed BEFORE the slurry caveat.
+    if (r.ipaFilmTOutOfBand) warnings.push(bathIpaPropsRange());
     warnings.push(bathSlurryUncertainty());
     return { result, warnings };
   }

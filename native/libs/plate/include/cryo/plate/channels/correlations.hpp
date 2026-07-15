@@ -93,4 +93,19 @@ KandlikarResult kandlikar(const KandlikarInput& inp);
 /// Zuber (1959) critical heat flux, W/m² (0.131 constant).
 double zuberCHF(double rhoF, double rhoG, double hfg, double sigma);
 
+// --- Natural convection — Churchill–Chu (1975) / McAdams / Lloyd–Moran (E7α, D-E7-6) -------
+// 1:1 port of src/engine/plate/channels/correlations.ts. Used by the dry-ice bath
+// natural-convection closure; properties are evaluated at the FILM temperature (D-E7-5).
+
+/// Rayleigh number Ra = g·β·ΔT·Lc³·Pr / ν² (g = 9.81). Non-positive dT/Lc/ν ⇒ 0.
+double rayleigh(double beta, double dT, double Lc, double Pr, double nu);
+
+/// Churchill–Chu (1975) all-Ra vertical-plate Nusselt number
+///   Nu = {0.825 + 0.387·Ra^(1/6) / [1 + (0.492/Pr)^(9/16)]^(8/27)}². Ra ≤ 0 ⇒ 0.825².
+double churchillChuVerticalNu(double Ra, double Pr);
+
+/// Horizontal-plate natural-convection Nu (McAdams / Lloyd–Moran): hot-face-up
+/// 0.54·Ra^(1/4) (Ra ≤ 1e7) / 0.15·Ra^(1/3) (Ra > 1e7); hot-face-down 0.27·Ra^(1/4). Ra ≤ 0 ⇒ 0.
+double horizontalPlateNu(double Ra, bool faceUp);
+
 }  // namespace cryo::plate

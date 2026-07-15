@@ -36,6 +36,12 @@ export interface BathLiquidState {
 /** Liquid-property source keyed on temperature (IPA table in E7α.3; fixtures in tests). */
 export interface BathLiquidProps {
   at(T: number): BathLiquidState;
+  /**
+   * True iff the temperature is inside the tabulated band (no extrapolation). Optional so
+   * hand-built test fixtures need not implement it (absent ⇒ never out of band); the IPA table
+   * provides it so the caller can emit BATH_IPA_PROPS_RANGE when a film-T leaves the band.
+   */
+  inBand?(T: number): boolean;
 }
 
 /** A closure-pluggable per-face h map (D-E7-2). */
