@@ -8,6 +8,9 @@ implementations ship from this repo: the web app (Vite + React 19 + TS, `src/`) 
 C++20/Vulkan/ImGui app (`native/`). Architecture docs: `ARCHITECTURE.md` (v1 engine),
 `docs/ARCHITECTURE-v2.md` (workshop/line-loss, cross-cutting rules).
 
+`CLAUDE.md` (for Claude Code) is a byte-identical twin of this file below the header line — any
+edit here must be applied there too.
+
 ## Commands
 
 Web (repo root; **never run `npm install`** — dependencies are preinstalled):
@@ -34,6 +37,13 @@ ninja -C build\dev-w64devkit-full
 ctest --test-dir build\dev-w64devkit-full --output-on-failure
 ctest --test-dir build\dev-w64devkit-full -R "plate::system"   # single test; labels: -L cpu|plate|app|coolprop|gpu
 ```
+
+**Running the apps.** Web: `npm run dev` (Vite, port 5173; launch config `cryobench-dev` in
+`.claude/launch.json` — prefer the preview harness over a bare shell so HMR + the console are
+visible). Native: run the built `native/build/<preset>/apps/cryostudio/cryostudio.exe` — it is
+self-contained (no PATH/DLL setup, double-clickable). Most verification never opens the window:
+the `--run-plate`/`--plate-async`/`--dump-plate-json`/`--check-*` headless flags (below) are the
+ctest surface.
 
 `gpu`-labeled ctests run locally only; `scripts/native/run-gpu-gates.ps1` is mandatory for PRs
 touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones need
