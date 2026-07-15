@@ -300,5 +300,8 @@ describe('E7α.1 runBath (couple.ts)', () => {
     // Rjc reference is Tsat (77.4 K), not the unused Tcoolant (NaN).
     expect(result.bath?.levelFraction).toBeGreaterThan(0);
     expect(result.energyBalance.relError).toBeLessThan(0.01);
+    // D-E7-15: the bath engine version rides result.provenance (present-IFF-bath-solved), NOT
+    // the shared golden engine block.
+    expect(result.provenance?.engineVersion).toBe('e7-bath-0.1.0');
   });
 });

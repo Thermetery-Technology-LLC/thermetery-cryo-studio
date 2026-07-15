@@ -1,0 +1,92 @@
+/**
+ * E7α.2 — bath outputs + honesty warnings (D-E7-7 / D-E7-21). Turns the runBath readouts into
+ * the finite-guarded BathResult decoration and the family caveat warnings. The optional derived
+ * scalars are POST-ASSIGNED only when `Number.isFinite` — the golden canonicalizer THROWS on a
+ * non-finite scalar, and zero die load (poolDuty → 0) or a degenerate CHF drives timeToDry/
+ * chfRatio non-finite on otherwise-valid inputs (D-E7-21). Never a sentinel.
+ *
+ * Anchoring (D-E7-7 / review physics#10): boil-off and time-to-dry are computed from the
+ * POLISHED pool duty (readouts.poolDuty = QFinal at the accepted h), NOT an intermediate lagged Q.
+ * Under the adiabatic open-pot model (D-E7-4) steady-state conduction forces Q_liq = Q_die at
+ * every level, so ṁ_boil is level-independent and t_dry is NEAR-EXACT (not a lower bound).
+ *
+ * The message factories are byte-pinned for the native mirror (bath/warnings.ts).
+ */
+import type { BathResult, SimWarning } from '../../types';
+import type { BathSolveReadouts } from './couple';
+import {
+  bathChfMargin,
+  bathFilmBoilingRisk,
+  bathOpenAtmosphere,
+  bathSlurryUncertainty,
+} from './warnings';
+
+/** CHF-margin warning threshold (peak pool flux / Zuber CHF) — warn ≥ 0.7, critical ≥ 1.0. */
+export const BATH_CHF_WARN_RATIO = 0.7;
+/**
+ * Nucleate-boiling validity threshold (LN2 pot), K. Above this peak wall superheat the Cooper
+ * correlation is out of validity (the boiling curve is past its nucleate peak toward CHF / film
+ * boiling); E7 does not model film/transition boiling, so it warns. Pinned at ~10 K from the LN2
+ * boiling curve; exact value [F]-reviewable against literature (D-E7-7).
+ */
+export const BATH_FILM_BOILING_SUPERHEAT_K = 10;
+
+/**
+ * Decorate a bath solve: the present-IFF-solve BathResult (base geometry/duty always, family-
+ * specific and non-finite-guarded scalars post-assigned when finite) + the family caveat/honesty
+ * warnings. The caller post-assigns `result` onto PlateSimResult.bath and appends `warnings`.
+ */
+export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; warnings: SimWarning[] } {
+  const warnings: SimWarning[] = [];
+  const result: BathResult = {
+    family: r.family,
+    levelFraction: r.levelFraction,
+    levelHeightM: r.levelHeightM,
+    submergedArea: r.submergedArea,
+    poolDuty: r.poolDuty,
+  };
+
+  if (r.family === 'naturalConvection') {
+    // dry-ice/IPA bath: echo the bath temperature; pin the slurry caveat (D-E7-5).
+    if (r.Tbath !== undefined && Number.isFinite(r.Tbath)) result.Tbath = r.Tbath;
+    warnings.push(bathSlurryUncertainty());
+    return { result, warnings };
+  }
+
+  // nucleatePool (LN2 pot): open-atmosphere caveat pinned on every result (D-E7-4).
+  warnings.push(bathOpenAtmosphere());
+
+  // Peak wall superheat + film-boiling caution (nucleate validity).
+  if (r.peakWallSuperheat !== undefined && Number.isFinite(r.peakWallSuperheat)) {
+    result.peakWallSuperheat = r.peakWallSuperheat;
+    if (r.peakWallSuperheat > BATH_FILM_BOILING_SUPERHEAT_K) {
+      warnings.push(bathFilmBoilingRisk(r.peakWallSuperheat, BATH_FILM_BOILING_SUPERHEAT_K));
+    }
+  }
+
+  // Boil-off (kg/s + L/h) anchored to the polished pool duty (D-E7-7).
+  if (r.hfg !== undefined && r.hfg > 0) {
+    const mdotBoil = r.poolDuty / r.hfg; // kg/s
+    if (Number.isFinite(mdotBoil)) {
+      result.boiloffKgS = mdotBoil;
+      if (r.rhoLiq > 0) {
+        const boiloffLh = (mdotBoil / r.rhoLiq) * 1000 * 3600; // kg/s → L/h
+        if (Number.isFinite(boiloffLh)) result.boiloffLh = boiloffLh;
+      }
+      // t_dry = m_poured / ṁ_boil = m_poured·hfg/Q_liq; non-finite when poolDuty → 0 (D-E7-21).
+      const timeToDryS = r.mPoured / mdotBoil;
+      if (Number.isFinite(timeToDryS)) result.timeToDryS = timeToDryS;
+    }
+  }
+
+  // CHF margin (peak pool flux / Zuber CHF); non-finite when CHF is unavailable (D-E7-21).
+  if (r.peakQpp !== undefined && r.qCHF !== undefined && r.qCHF > 0) {
+    const chfRatio = r.peakQpp / r.qCHF;
+    if (Number.isFinite(chfRatio)) {
+      result.chfRatio = chfRatio;
+      if (chfRatio >= BATH_CHF_WARN_RATIO) warnings.push(bathChfMargin(chfRatio));
+    }
+  }
+
+  return { result, warnings };
+}

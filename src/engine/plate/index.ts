@@ -19,7 +19,6 @@
  *    given it is ignored with an AMBIENT_BC_INCOMPLETE warning.
  */
 import type {
-  BathResult,
   ContactSourceResult,
   HeatSourceRect,
   PlateSimInput,
@@ -33,6 +32,7 @@ import { classifyVoidsSealed } from './channels/label';
 import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
 import { runBath } from './bath/couple';
+import { decorateBathResult } from './bath/outputs';
 import { bathNoInteriorVoid, bathSourceMissing } from './bath/warnings';
 import { solveConduction, type ConductionSolution, type NeumannSource, type RobinFace } from './fdm';
 import {
@@ -495,6 +495,11 @@ export function runPlateSim(
         message: outcome.sol.error ?? 'Conduction solve did not converge.',
       });
     }
+    // E7α.2 bath decoration: the finite-guarded BathResult + family caveat/honesty warnings
+    // (boil-off, time-to-dry, CHF margin, film-boiling / open-atmosphere / slurry). Pushed BEFORE
+    // finalizeResult so the bath caveats precede the energy-balance warnings in result.warnings.
+    const { result: bathResult, warnings: bathWarnings } = decorateBathResult(outcome.readouts);
+    warnings.push(...bathWarnings);
     progress(99, 'post-processing');
     const result = finalizeResult({
       input,
@@ -510,19 +515,12 @@ export function runPlateSim(
       warnings,
       TfluidRef: outcome.TfluidRef,
     });
-    // E7α.1 base bath decoration — present IFF a bath solve produced a result (post-assigned, the
-    // channels/flooded presence rule). The DERIVED outputs (boil-off, time-to-dry, CHF margin,
-    // peak superheat) + honesty warnings are the E7α.2 decoration layered on top of this.
-    const r = outcome.readouts;
-    const bathResult: BathResult = {
-      family: r.family,
-      levelFraction: r.levelFraction,
-      levelHeightM: r.levelHeightM,
-      submergedArea: r.submergedArea,
-      poolDuty: r.poolDuty,
-    };
-    if (r.Tbath !== undefined) bathResult.Tbath = r.Tbath;
+    // Present IFF a bath solve produced a result (post-assigned, the channels/flooded presence
+    // rule — early-error bath paths returned above and set nothing here).
     result.bath = bathResult;
+    // D-E7-15: stamp the bath engine version onto result.provenance ONLY when the bath path ran
+    // (present-IFF-bath-solved). The shared golden `engine` block stays frozen at {cycle, e1}.
+    result.provenance = outcome.provenance;
     progress(100, 'done');
     return result;
   }

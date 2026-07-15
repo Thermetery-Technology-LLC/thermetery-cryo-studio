@@ -117,3 +117,53 @@ export function bathOuterNotConverged(fNormK: number, iterations: number): SimWa
       `converged solution.`,
   };
 }
+
+/**
+ * Peak submerged-face pool flux vs Zuber (1959) CHF (LN2 pot). 'warning' at ratio ≥ 0.7,
+ * 'critical' at ratio ≥ 1.0 (the flooded threshold model with a bath-namespaced code so the
+ * message is honest — "LN2 pot", not "flooded pool"). Threshold check, not a dryout prediction.
+ */
+export function bathChfMargin(ratio: number): SimWarning {
+  const severity = ratio >= 1.0 ? 'critical' : 'warning';
+  return {
+    code: BATH_WARNING_CODES.BATH_CHF_MARGIN,
+    severity,
+    message: `LN2 pot: peak pool flux is ${(ratio * 100).toFixed(2)}% of Zuber CHF — film-boiling / dryout risk (threshold check, not a prediction)`,
+  };
+}
+
+/**
+ * The peak wall superheat exceeds the pinned nucleate-validity threshold (LN2 pot): the Cooper
+ * nucleate correlation is out of validity and E7 explicitly does NOT model film/transition
+ * boiling — the reported h is a large over-extrapolation, which this warning exists to say.
+ */
+export function bathFilmBoilingRisk(peakSuperheatK: number, thresholdK: number): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_FILM_BOILING_RISK,
+    severity: 'warning',
+    message:
+      `LN2 pot: peak wall superheat ${peakSuperheatK.toFixed(1)} K exceeds the nucleate-boiling ` +
+      `validity threshold (~${thresholdK.toFixed(0)} K) — the pool is likely in film/transition ` +
+      `boiling, which E7 does not model; the reported h is an over-extrapolation.`,
+  };
+}
+
+/** Open-atmosphere caveat pinned on every LN2 pot result (D-E7-4). */
+export function bathOpenAtmosphere(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_OPEN_ATMOSPHERE,
+    severity: 'info',
+    message:
+      'LN2 pot is open to atmosphere: the vapor space is adiabatic and boil-off leaves the system — time-to-dry is a quasi-static snapshot, not a burn-time countdown.',
+  };
+}
+
+/** Slurry caveat pinned on every dry-ice bath result (D-E7-5). */
+export function bathSlurryUncertainty(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_SLURRY_UNCERTAINTY,
+    severity: 'info',
+    message:
+      'dry-ice/IPA slurry: the bath temperature (default 194.7 K, the CO₂ sublimation point) is an idealization — a real crushed-dry-ice slurry sits slightly warmer and is spatially non-uniform; the tabulated properties carry that uncertainty.',
+  };
+}

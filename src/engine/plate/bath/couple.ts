@@ -19,13 +19,21 @@
  * (Tsat for nucleate, Tbath for natural). Determinism: fixed caps, no Date.now / Math.random,
  * tolerance exits data-deterministic (rulebook §8 outer-CHT row).
  */
-import type { BathFamily, PlateSimInput, SatTable, SimWarning } from '../../types';
+import type {
+  BathFamily,
+  PlateSimInput,
+  ResultProvenance,
+  SatTable,
+  SimWarning,
+  SolveAudit,
+} from '../../types';
 import type { ConductionSolution, NeumannSource, RobinFace } from '../fdm';
 import { solveConduction } from '../fdm';
 import type { BoundaryFaces, VoxelGrid } from '../voxelize';
 import { zuberCHF } from '../channels/correlations';
 import { makeSatInterp } from '../channels/satTable';
 import { buildFloodedRobin, classifySubmerged, floodedZLevel } from '../flooded/robin';
+import { E7_BATH_ENGINE_VERSION } from './version';
 import {
   makeNaturalConvectionClosure,
   makeNucleatePoolClosure,
@@ -92,6 +100,8 @@ export interface BathSolveReadouts {
   poolDuty: number;
   /** Poured mass, kg (boil-off / time-to-dry anchor, D-E7-3). */
   mPoured: number;
+  /** Liquid density, kg/m³ (boil-off L/h conversion). */
+  rhoLiq: number;
   /** Pool saturation temperature, K (nucleatePool). */
   Tsat?: number;
   /** Latent heat, J/kg (nucleatePool). */
@@ -114,9 +124,28 @@ export type BathOutcome =
       /** Fluid reference temperature for Rjc (Tsat or Tbath), K. */
       TfluidRef: number;
       readouts: BathSolveReadouts;
+      /** Stamped IFF the bath path ran (engineVersion = E7_BATH_ENGINE_VERSION, D-E7-15). */
+      provenance: ResultProvenance;
       warnings: SimWarning[];
     }
   | { ok: false; error: string; warnings: SimWarning[] };
+
+/**
+ * Bath provenance (D-E7-15): the E7 bath engine versions ITSELF here (result.provenance),
+ * NEVER in the shared golden `engine` block. The outer-CHT + cg audits mirror the flooded/E1
+ * provenance shape.
+ */
+function bathProvenance(evals: number, converged: boolean, accepted: Evaluation, sol: ConductionSolution, input: PlateSimInput): ResultProvenance {
+  // Residuals must be finite (they serialize into the golden — the canonicalizer throws on
+  // non-finite): a bootstrap-only iterate has fNorm = ∞, clamped to 0.
+  const outerRes = Number.isFinite(accepted.fNorm) ? accepted.fNorm : 0;
+  const cgRes = Number.isFinite(sol.residual) ? sol.residual : 0;
+  const audits: SolveAudit[] = [
+    { level: 'outerCHT', iterations: evals, cap: BATH_MAX_OUTER, residual: outerRes, converged },
+    { level: 'cg', iterations: sol.iterations, cap: input.maxIterations ?? 5000, residual: cgRes, converged: sol.ok },
+  ];
+  return { backend: 'wasm-cpu', precision: 'f64', deterministic: 'byte', engineVersion: E7_BATH_ENGINE_VERSION, audits };
+}
 
 /** One evaluation of the fixed-point map G at the fixed poured level. */
 interface Evaluation {
@@ -382,6 +411,7 @@ export function runBath(args: BathArgs): BathOutcome {
       robin: boot.robin,
       TfluidRef,
       readouts: baseReadouts(),
+      provenance: bathProvenance(evals, false, boot, boot.sol, input),
       warnings,
     };
   }
@@ -410,6 +440,7 @@ export function runBath(args: BathArgs): BathOutcome {
     if (growthStreak >= 2) growthStreak = 0;
   }
 
+  const converged = accepted !== null;
   if (!accepted) {
     accepted = best as Evaluation;
     warnings.push(bathOuterNotConverged(accepted.fNorm, evals));
@@ -441,6 +472,7 @@ export function runBath(args: BathArgs): BathOutcome {
     submergedArea,
     poolDuty: QFinal,
     mPoured,
+    rhoLiq,
   };
   if (family === 'nucleatePool') {
     readouts.Tsat = Tsat;
@@ -453,11 +485,19 @@ export function runBath(args: BathArgs): BathOutcome {
     readouts.Tbath = Tbath;
   }
 
-  return { ok: true, sol: solF, robin: accepted.robin, TfluidRef, readouts, warnings };
+  return {
+    ok: true,
+    sol: solF,
+    robin: accepted.robin,
+    TfluidRef,
+    readouts,
+    provenance: bathProvenance(evals, converged, accepted, solF, input),
+    warnings,
+  };
 
   // Minimal readouts for a hard-failed bootstrap solve (no usable field to diagnose).
   function baseReadouts(): BathSolveReadouts {
-    const r: BathSolveReadouts = { family, levelFraction, levelHeightM, submergedArea, poolDuty: 0, mPoured };
+    const r: BathSolveReadouts = { family, levelFraction, levelHeightM, submergedArea, poolDuty: 0, mPoured, rhoLiq };
     if (family === 'nucleatePool') {
       r.Tsat = Tsat;
       r.hfg = hfg;
