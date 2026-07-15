@@ -514,3 +514,11 @@ lanes (docs/research/gpu-strategy.md).
 
 Amendment 2026-07-05: E1/E2 execution plan adopted — see docs/PLAN-E1-native.md (E2 delivery pivoted
 from Electron+sidecar to a native C++/Vulkan/ImGui application).
+
+## Amendment 2026-07-15 — E7 kickoff DRAFTED: non-cycle Plate Lab cooling modes
+
+**E7 kickoff DRAFTED**: `docs/PLAN-E7-kickoff.md` — non-cycle Plate Lab cooling (LN2 pot +
+dry-ice/IPA bath as a new `wettedMode: 'bath'` reusing the E4 flooded machinery; single-phase
+waterblock channels; per-rect TEC/Peltier stage; Plate Lab UI + parametric preset designs),
+milestones α–δ, decisions D-E7-1..17, open questions Q-E7-1..5. Status: DRAFT, pending user
+sign-off (adversarial plan review in progress). Independent of E6.
