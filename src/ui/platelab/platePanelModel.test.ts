@@ -228,6 +228,8 @@ describe('Plate Controls and Channels presentation', () => {
         'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
       floodedPool:
         'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
+      bath:
+        'Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice natural convection).',
     });
     expect(estimateGridCells(null, 0.001)).toBeNull();
     expect(estimateGridCells([[0, 0, 0], [1, 1, 1]], 0)).toBeNull();

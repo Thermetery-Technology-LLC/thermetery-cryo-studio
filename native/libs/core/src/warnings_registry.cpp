@@ -108,6 +108,23 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"FLOODED_OVERCHARGED", {kWarn}, "plate/flooded/warnings.ts"},          // warnings.ts:142
       {"FLOODED_VOLUME_MISMATCH", {kInfo}, "plate/flooded/warnings.ts"},      // warnings.ts:158 (factory-only pin)
       {"FLOODED_LEVEL_NOT_CONVERGED", {kWarn}, "plate/flooded/warnings.ts"},  // warnings.ts:172
+
+      // ---- E7α bath family (LN2 pot / dry-ice bath): plate/bath/warnings.ts ----
+      // Code SET frozen at α.0 (D-E7-7). Severities pinned here; emission sites land across
+      // α.0 (dispatch), α.1 (solve), α.2 (outputs/decoration).
+      {"BATH_NO_INTERIOR_VOID", {kCrit}, "plate/bath/warnings.ts"},   // D-E7-18 no enclosed cavity
+      {"BATH_SOURCE_MISSING", {kCrit}, "plate/bath/warnings.ts"},     // input.bath unresolved
+      {"BATH_TABLE_MISSING", {kCrit}, "plate/bath/warnings.ts"},      // nucleatePool SatTable unavailable
+      {"BATH_EMPTY", {kCrit}, "plate/bath/warnings.ts"},             // zero/negative pour, level 0 (D-E7-3)
+      {"BATH_POURED_AMBIGUOUS", {kInfo}, "plate/bath/warnings.ts"},   // both volume+mass (D-E7-3a)
+      {"BATH_OVERFILLED", {kWarn}, "plate/bath/warnings.ts"},         // pour > interior free volume, level 1
+      {"BATH_NO_SUBMERGED", {kCrit}, "plate/bath/warnings.ts"},       // no submerged face, adiabatic vapor
+      {"BATH_OUTER_NOT_CONVERGED", {kWarn}, "plate/bath/warnings.ts"}, // outer CHT cap hit, best iterate
+      {"BATH_CHF_MARGIN", {kWarn, kCrit}, "plate/bath/warnings.ts"},  // >=0.7 warn / >=1.0 crit (LN2)
+      {"BATH_FILM_BOILING_RISK", {kWarn}, "plate/bath/warnings.ts"},  // peak superheat past nucleate validity
+      {"BATH_OPEN_ATMOSPHERE", {kInfo}, "plate/bath/warnings.ts"},    // LN2 open-atmosphere caveat
+      {"BATH_SLURRY_UNCERTAINTY", {kInfo}, "plate/bath/warnings.ts"}, // dry-ice slurry caveat
+      {"BATH_IPA_PROPS_RANGE", {kInfo}, "plate/bath/warnings.ts"},    // film-T outside IPA table band
   };
   return kRegistry;
 }

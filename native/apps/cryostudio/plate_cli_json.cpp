@@ -49,6 +49,21 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
       input.tolerance.has_value() ? nlohmann::json(*input.tolerance) : nlohmann::json(nullptr);
   json["channels"] =
       input.channels.has_value() ? nlohmann::json(*input.channels) : nlohmann::json(nullptr);
+  if (input.bath.has_value()) {
+    const cryo::BathSpec& bath = *input.bath;
+    nlohmann::json bathJson{{"family", std::string(cryo::toString(bath.family))},
+                            {"fluid", bath.fluid},
+                            {"seal", bath.seal}};
+    if (bath.pressure.has_value()) bathJson["pressure"] = *bath.pressure;
+    if (bath.bathTemp.has_value()) bathJson["bathTemp"] = *bath.bathTemp;
+    nlohmann::json poured = nlohmann::json::object();
+    if (bath.poured.volumeM3.has_value()) poured["volumeM3"] = *bath.poured.volumeM3;
+    if (bath.poured.massKg.has_value()) poured["massKg"] = *bath.poured.massKg;
+    bathJson["poured"] = std::move(poured);
+    json["bath"] = std::move(bathJson);
+  } else {
+    json["bath"] = nullptr;
+  }
   return json;
 }
 
@@ -96,6 +111,23 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
       contacts.push_back(std::move(entry));
     }
     json["contactSources"] = std::move(contacts);
+  }
+  // E7α bath readouts — present IFF a bath solve produced a result (post-assigned, the
+  // flooded/contactSources presence rule). Optional scalars added only when set (D-E7-21).
+  if (result.bath.has_value()) {
+    const cryo::BathResult& bath = *result.bath;
+    nlohmann::json entry{{"family", std::string(cryo::toString(bath.family))},
+                         {"levelFraction", bath.levelFraction},
+                         {"levelHeightM", bath.levelHeightM},
+                         {"submergedArea", bath.submergedArea},
+                         {"poolDuty", bath.poolDuty}};
+    if (bath.boiloffKgS.has_value()) entry["boiloffKgS"] = *bath.boiloffKgS;
+    if (bath.boiloffLh.has_value()) entry["boiloffLh"] = *bath.boiloffLh;
+    if (bath.timeToDryS.has_value()) entry["timeToDryS"] = *bath.timeToDryS;
+    if (bath.chfRatio.has_value()) entry["chfRatio"] = *bath.chfRatio;
+    if (bath.Tbath.has_value()) entry["Tbath"] = *bath.Tbath;
+    if (bath.peakWallSuperheat.has_value()) entry["peakWallSuperheat"] = *bath.peakWallSuperheat;
+    json["bath"] = std::move(entry);
   }
   return json;
 }

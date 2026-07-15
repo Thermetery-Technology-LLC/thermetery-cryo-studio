@@ -24,7 +24,13 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { getProps } from '../props';
 import type { PropsAPI } from '../props/api';
-import { buildExpected, currentEngineBlock, solveCase, type GoldenCase } from './caseRunner';
+import {
+  buildExpected,
+  currentEngineBlock,
+  provenanceVersionBumped,
+  solveCase,
+  type GoldenCase,
+} from './caseRunner';
 import { canonicalStringify, firstJsonDiff } from './goldens';
 import {
   checkCycleParity,
@@ -124,9 +130,15 @@ describe('validation ledger — golden byte-gate', () => {
         const actual = canonicalStringify(buildExpected(gcase, props, fx.nodeMajor, fxPlatform), 0);
 
         if (actual !== expectedText) {
-          const committedEngine = JSON.parse(expectedText).engine ?? {};
+          const committedParsed = JSON.parse(expectedText);
+          const committedEngine = committedParsed.engine ?? {};
           const cur = currentEngineBlock();
-          const bumped = committedEngine.cycle !== cur.cycle || committedEngine.e1 !== cur.e1;
+          // "bumped" = the shared engine block changed OR an E7 per-path result.provenance
+          // version is stale (D-E7-15 — the E7 engines version in provenance, not the block).
+          const bumped =
+            committedEngine.cycle !== cur.cycle ||
+            committedEngine.e1 !== cur.e1 ||
+            provenanceVersionBumped(committedParsed);
           const reason =
             (bumped
               ? "Engine version bumped without regenerating goldens — run 'npm run goldens:gen' and commit the reviewed fixture diff."

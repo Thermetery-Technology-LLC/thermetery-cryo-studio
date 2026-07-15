@@ -47,6 +47,10 @@ namespace cryo {
 /// reasoning about fixture provenance).
 inline constexpr const char* TS_CYCLE_ENGINE_VERSION = "cycle-2.2.0";
 inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
+/// E7α bath engine version (D-E7-15) — stamped onto ResultProvenance.engineVersion ONLY when
+/// the bath path runs (present-IFF-bath-solved); NEVER into the frozen golden `engine` block.
+/// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
+inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.1.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -450,7 +454,10 @@ struct PlateMaterial {
 
 /// FloodedPool (design v5, E4): flooded pool-boiling evaporator — schema-accepted since
 /// E4/P1; the SOLVER branch lands in E4/P2 (simulatePlate rejects it until then).
-enum class WettedMode : uint8_t { InternalChannels, AllExceptBase, FloodedPool };
+/// Bath (E7α, D-E7-1): the bath family (LN2 pot / dry-ice bath) — liquid poured INSIDE a sealed
+/// interior cavity (wetted set = the enclosed VOID_INTERNAL, collected internalChannels-style,
+/// NOT allExceptBase — D-E7-18). Pool state comes from a runtime-only BathSpec.
+enum class WettedMode : uint8_t { InternalChannels, AllExceptBase, FloodedPool, Bath };
 
 /// SWITCH, not a ternary (E4/P1): a ternary silently mis-serialized any third enum value as
 /// "allExceptBase" — round-trip corruption that parses cleanly. Pinned by the v5 round-trip
@@ -460,6 +467,7 @@ inline constexpr const char* toString(WettedMode m) {
     case WettedMode::InternalChannels: return "internalChannels";
     case WettedMode::AllExceptBase: return "allExceptBase";
     case WettedMode::FloodedPool: return "floodedPool";
+    case WettedMode::Bath: return "bath";
   }
   return "internalChannels";
 }
@@ -477,6 +485,61 @@ struct PortSphere {
   double radius{0};
 };
 using PortRegion = std::variant<PortBox, PortSphere>;
+
+// ---- E7α bath family (declared before PlateSimInput which carries it) ----
+
+/// Bath family discriminant (D-E7-1) — the PHYSICS closure, not the fluid. Mirror of the web
+/// BathFamily string union.
+enum class BathFamily : uint8_t { NucleatePool, NaturalConvection };
+
+inline constexpr const char* toString(BathFamily f) {
+  switch (f) {
+    case BathFamily::NucleatePool: return "nucleatePool";
+    case BathFamily::NaturalConvection: return "naturalConvection";
+  }
+  return "nucleatePool";
+}
+
+/// Poured coolant amount (D-E7-3a). The web is a DISCRIMINATED union { volumeM3 } | { massKg };
+/// the native mirror keeps two optionals for brace-init simplicity and PINS the rule at the
+/// solver: volumeM3 wins when both present (BATH_POURED_AMBIGUOUS info); neither ⇒ BATH_EMPTY.
+struct BathPoured {
+  std::optional<double> volumeM3;
+  std::optional<double> massKg;
+};
+
+/// Bath pool conditions (E7α, D-E7-1/D-E7-3a/D-E7-18). RUNTIME-ONLY — never a design-file
+/// section (mirror of the web BathSpec). `family` selects the per-face closure; `pressure` is
+/// meaningful for NucleatePool (open-pot pressure, absent ⇒ 101325) and `bathTemp` for
+/// NaturalConvection (fixed bath bulk temperature, absent ⇒ 194.7). `seal` is a logical
+/// top-seal over the pot rim so the interior classifies VOID_INTERNAL (a classification device,
+/// not a physical lid).
+struct BathSpec {
+  BathFamily family{BathFamily::NucleatePool};
+  std::string fluid;
+  std::optional<double> pressure;   ///< NucleatePool open-pot pressure, Pa. Absent ⇒ 101325.
+  std::optional<double> bathTemp;   ///< NaturalConvection bath temperature, K. Absent ⇒ 194.7.
+  BathPoured poured;
+  PortRegion seal{PortBox{}};
+};
+
+/// Bath solve readouts (E7α, D-E7-7). Present IFF a bath solve produced a result (post-assigned,
+/// the channels/flooded presence rule — early-error bath paths set nothing here). Declared field
+/// order is for the mirror + readability only (the golden canonicalizer sorts keys). LN2-only,
+/// dry-ice-only, and non-finite-guarded scalars are OPTIONAL and set only when finite (D-E7-21).
+struct BathResult {
+  BathFamily family{BathFamily::NucleatePool};
+  double levelFraction{0};   ///< Fraction of the interior-cavity z-extent, 0..1.
+  double levelHeightM{0};    ///< The same level as a height above the solid z-min, m.
+  double submergedArea{0};   ///< Submerged interior wetted area at the solved level, m².
+  double poolDuty{0};        ///< Polished pool duty at the converged field, W.
+  std::optional<double> boiloffKgS;        ///< LN2 boil-off, kg/s (nucleatePool only).
+  std::optional<double> boiloffLh;         ///< LN2 boil-off, L/h (nucleatePool only).
+  std::optional<double> timeToDryS;        ///< Quasi-static time-to-dry, s (finite-guarded).
+  std::optional<double> chfRatio;          ///< Peak pool flux / Zuber CHF (finite-guarded).
+  std::optional<double> Tbath;             ///< Bath bulk temperature, K (naturalConvection).
+  std::optional<double> peakWallSuperheat; ///< Peak wall superheat, K (nucleatePool).
+};
 
 enum class BoilingCorrelation : uint8_t { GungorWinterton, Kandlikar };
 
@@ -554,6 +617,10 @@ struct PlateSimInput {
   std::optional<double> tolerance;    ///< Relative residual; absent ⇒ 1e-6.
   /// E1: absent ⇒ E0 behavior byte-identical.
   std::optional<ChannelFlowSpec> channels;
+  /// E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode Bath interior-cavity
+  /// pool solve runs; hCoolant/Tcoolant are unused. RUNTIME-ONLY — never serialized. Absent ⇒
+  /// byte-identical.
+  std::optional<BathSpec> bath;
 };
 
 struct VoxelGridInfo {
@@ -650,6 +717,9 @@ struct PlateSimResult {
   /// contactResistance (the channels/flooded presence rule) — inputs without it keep
   /// results byte-identical to pre-E5.
   std::optional<std::vector<ContactSourceResult>> contactSources;
+  /// E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
+  /// channels/flooded presence rule). Absent on every non-bath path ⇒ byte-identical.
+  std::optional<BathResult> bath;
   std::optional<ResultProvenance> provenance;   ///< E1+ paths only.
 };
 

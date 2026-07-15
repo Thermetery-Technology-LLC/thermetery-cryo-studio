@@ -134,6 +134,8 @@ export const WETTED_HELP: Record<WettedMode, string> = {
     'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
   floodedPool:
     'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
+  bath:
+    'Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice natural convection).',
 };
 
 export interface PlateControlIntent {

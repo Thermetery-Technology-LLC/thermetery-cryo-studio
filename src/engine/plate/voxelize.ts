@@ -382,6 +382,16 @@ export interface BoundaryFaces {
    */
   wettedVoid: number[];
   /**
+   * Parallel to `wetted` (same length and order): the outward FACE-NORMAL index
+   * of that wetted face — dir 0:-x 1:+x 2:-y 3:+y 4:-z 5:+z (E7α, D-E7-19). The
+   * bath natural-convection closure keys orientation off this (0–3 ⇒ vertical,
+   * 4 ⇒ hot-face-down, 5 ⇒ hot-face-up); it cannot be recovered from
+   * wettedVoid − wetted because wettedVoid = −1 on domain-boundary faces. The
+   * `dir` value is computed by collectBoundaryFaces anyway (below) and merely
+   * retained here. Additive: consumers that ignore it are unaffected.
+   */
+  dir: number[];
+  /**
    * One entry per EXTERIOR face (adjacent to outside void or domain boundary)
    * that is neither wetted nor on the bottom plane — candidates for the
    * optional ambient Robin BC.
@@ -401,6 +411,7 @@ export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: Wet
   const nxny = nx * ny;
   const wetted: number[] = [];
   const wettedVoid: number[] = [];
+  const dirArr: number[] = [];
   const exteriorUnwetted: number[] = [];
 
   for (let k = 0; k < nz; k++) {
@@ -447,6 +458,7 @@ export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: Wet
           if (isWetted) {
             wetted.push(idx);
             wettedVoid.push(inGrid ? nIdx : -1);
+            dirArr.push(dir);
           } else if (isExterior && !isBottomPlane) {
             exteriorUnwetted.push(idx);
           }
@@ -454,7 +466,7 @@ export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: Wet
       }
     }
   }
-  return { wetted, wettedVoid, exteriorUnwetted };
+  return { wetted, wettedVoid, dir: dirArr, exteriorUnwetted };
 }
 
 // ---------------------------------------------------------------------------

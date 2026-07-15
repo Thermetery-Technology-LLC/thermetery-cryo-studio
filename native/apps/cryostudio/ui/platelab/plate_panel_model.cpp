@@ -80,6 +80,8 @@ const char* wettedHelp(cryo::WettedMode mode) {
       return "Every exterior face except the bottom is wetted — plate flooded in a sealed housing.";
     case cryo::WettedMode::FloodedPool:
       return "Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.";
+    case cryo::WettedMode::Bath:
+      return "Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice natural convection).";
   }
   return "";
 }

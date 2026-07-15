@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "cryo/plate/channels/couple.hpp"  // runCoupledChannels
+#include "cryo/plate/channels/label.hpp"    // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
 #include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, collectBoundaryFaces, findLoadedCells}
 #include "flooded.hpp"  // runFloodedPool, floodedSourceMissing, floodedTableMissing (E4/P2)
@@ -190,9 +191,11 @@ cryo::PlateSimResult simulatePlate(
     warnings.push_back(W("EMPTY_MESH", WarningSeverity::Critical, "The mesh has no triangles."));
     return emptyResult("Empty mesh", std::move(warnings));
   }
-  // hCoolant/Tcoolant are unused in floodedPool (the pool state comes from input.flooded);
-  // validate them only for the modes that consume them (mirrors plate/index.ts, E4/P2).
+  // hCoolant/Tcoolant are unused in floodedPool and bath (the pool state comes from
+  // input.flooded / input.bath); validate them only for the modes that consume them (mirrors
+  // plate/index.ts, E4/P2 + E7α).
   if (input.wettedMode != cryo::WettedMode::FloodedPool &&
+      input.wettedMode != cryo::WettedMode::Bath &&
       (!(input.hCoolant > 0) || !std::isfinite(input.Tcoolant))) {
     warnings.push_back(W("BAD_COOLANT_BC", WarningSeverity::Critical, "Invalid coolant BC."));
     return emptyResult("Invalid coolant boundary condition", std::move(warnings));
@@ -211,9 +214,23 @@ cryo::PlateSimResult simulatePlate(
 
   cc::GridView gv{grid.nx, grid.ny, grid.nz, grid.dx, &grid.solid};
 
+  // E7α bath source guard — like the floodedPool guards below, checked before the mode does any
+  // classification so it never falls back to another wetted mode. Placed early because the bath
+  // interior-cavity classification needs the seal from input.bath (mirrors plate/index.ts).
+  const bool isBath = input.wettedMode == cryo::WettedMode::Bath;
+  if (isBath && !input.bath.has_value()) {
+    const std::string msg = "bath source unresolved — set a bath family, fluid and poured amount";
+    warnings.push_back(W("BATH_SOURCE_MISSING", WarningSeverity::Critical, msg));
+    return gridResult(grid, std::move(warnings), msg);
+  }
+
   // --- classify voids + boundary faces -------------------------------------------------------
   progress(15, "classifying voids");
-  const std::vector<uint8_t> cls = cc::classifyVoids(gv);
+  // E7α bath (D-E7-18): seal the pot rim so the interior cavity classifies VOID_INTERNAL (the E1
+  // seal mechanism, classifyVoidsSealed). The single logical top-seal is passed for both port
+  // slots (the seal mask ORs them). Every other mode uses the plain boundary flood fill.
+  const std::vector<uint8_t> cls =
+      isBath ? classifyVoidsSealed(grid, input.bath->seal, input.bath->seal) : cc::classifyVoids(gv);
   progress(22, "detecting wetted surfaces");
   // PINNED DECISION (E4/P2): cc::WettedMode STAYS 2-value — FloodedPool maps to
   // cc::AllExceptBase because the WETTED SET is identical (every exterior face except the
@@ -232,10 +249,25 @@ cryo::PlateSimResult simulatePlate(
     case cryo::WettedMode::FloodedPool:
       mode = cc::WettedMode::AllExceptBase;
       break;
+    case cryo::WettedMode::Bath:
+      // D-E7-18: bath wets the ENCLOSED interior cavity (collected internalChannels-style on
+      // the sealed classification above), NOT allExceptBase.
+      mode = cc::WettedMode::InternalChannels;
+      break;
   }
   const cc::BoundaryFaces faces = cc::collectBoundaryFaces(gv, cls, mode);
   const double faceArea = grid.dx * grid.dx;
   const double wettedArea = static_cast<double>(faces.wetted.size()) * faceArea;
+  // E7α bath (D-E7-18): no enclosed interior cavity ⇒ BATH_NO_INTERIOR_VOID (critical) + a bare
+  // grid result — NO bath solve, NO silent immersion fallback. Checked before the generic
+  // PLATE_NOT_WETTED so bath gets its own honest message.
+  if (isBath && faces.wetted.empty()) {
+    const std::string msg =
+        "bath: no enclosed interior cavity found — add a top-seal over the pot rim so the "
+        "interior classifies as an internal void; the bath is not solved (no immersion fallback)";
+    warnings.push_back(W("BATH_NO_INTERIOR_VOID", WarningSeverity::Critical, msg));
+    return gridResult(grid, std::move(warnings), msg);
+  }
   if (faces.wetted.empty()) {
     warnings.push_back(W("PLATE_NOT_WETTED", WarningSeverity::Critical, "Plate is not wetted."));
     return gridResult(grid, std::move(warnings), "Plate is not wetted");
@@ -258,7 +290,7 @@ cryo::PlateSimResult simulatePlate(
   // --- E0 uniform-h Robin set (+ ambient) — skipped for floodedPool (flooded.cpp owns its
   //     Robin sets; the ambient BC is not part of that mode, mirroring plate/index.ts) -------
   std::vector<cc::RobinFace> robin;
-  if (input.wettedMode != cryo::WettedMode::FloodedPool) {
+  if (input.wettedMode != cryo::WettedMode::FloodedPool && !isBath) {
     robin.reserve(faces.wetted.size());
     for (int64_t cell : faces.wetted) robin.push_back({cell, input.hCoolant, input.Tcoolant});
     const bool hasAmbient = input.hAmbient.has_value() || input.Tambient.has_value();
@@ -313,6 +345,17 @@ cryo::PlateSimResult simulatePlate(
   if (be == nullptr) {
     owned = cc::makeConductionBackend(cc::BackendPreference::Cpu);
     be = owned.get();
+  }
+
+  // --- E7α bath branch (LN2 pot / dry-ice bath) ------------------------------------------------
+  // The interior-cavity wetted set was collected above (Bath -> InternalChannels on the sealed
+  // classification; BATH_NO_INTERIOR_VOID already refused the empty-cavity case). Heat loads
+  // were built exactly as for E0/flooded. The bath family owns its Robin sets + closure-pluggable
+  // outer loop; the SOLVER (bath.cpp) + finalize (TfluidRef = Tbath) land in E7α — this branch
+  // intercepts Bath so it never falls through to the uniform-h path. The native port of the web
+  // bath engine is E7α.3.
+  if (isBath) {
+    return gridResult(grid, std::move(warnings), "bath solver not yet available (E7α.3)");
   }
 
   // --- E4/P2 flooded-pool branch ---------------------------------------------------------------

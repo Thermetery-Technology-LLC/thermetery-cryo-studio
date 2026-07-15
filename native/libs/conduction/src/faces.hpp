@@ -43,6 +43,12 @@ struct LoadRect {
 struct BoundaryFaces {
   std::vector<int64_t> wetted;            ///< owning solid cell per wetted face.
   std::vector<int64_t> wettedVoid;        ///< void neighbor per wetted face (-1 = outside grid).
+  /// Parallel to `wetted`: the outward FACE-NORMAL index (dir 0:-x 1:+x 2:-y 3:+y 4:-z 5:+z) of
+  /// that wetted face (E7α, D-E7-19). The bath natural-convection closure keys orientation off
+  /// it (0–3 ⇒ vertical, 4 ⇒ hot-face-down, 5 ⇒ hot-face-up); it cannot be recovered from
+  /// wettedVoid − wetted because wettedVoid = −1 on domain-boundary faces. Additive: consumers
+  /// that ignore it are unaffected.
+  std::vector<int64_t> dir;
   std::vector<int64_t> exteriorUnwetted;  ///< ambient-candidate exterior faces.
 };
 

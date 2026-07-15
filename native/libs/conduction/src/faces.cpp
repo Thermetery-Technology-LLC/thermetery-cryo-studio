@@ -113,6 +113,7 @@ BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8
           if (isWetted) {
             out.wetted.push_back(idx);
             out.wettedVoid.push_back(inGrid ? nIdx : -1);
+            out.dir.push_back(dir);  // E7α, D-E7-19 — outward face-normal index, parallel to wetted.
           } else if (isExterior && !isBottomPlane) {
             out.exteriorUnwetted.push_back(idx);
           }

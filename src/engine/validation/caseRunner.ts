@@ -20,6 +20,7 @@
 import { solveSystem } from '../cycle';
 import { CYCLE_ENGINE_VERSION } from '../cycle/constants';
 import { E1_ENGINE_VERSION } from '../plate/channels/couple';
+import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { buildSatTable } from '../plate/channels/satTable';
 import { generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
 import { runPlateSim } from '../plate';
@@ -153,6 +154,40 @@ export interface GoldenExpected {
 /** Current engine-version block from the live consts. */
 export function currentEngineBlock(): EngineBlock {
   return { cycle: CYCLE_ENGINE_VERSION, e1: E1_ENGINE_VERSION };
+}
+
+/**
+ * E7 (D-E7-15) per-path solver versions that stamp `result.provenance.engineVersion` /
+ * `tecEngineVersion` — the E7 engines version themselves HERE, NOT in the frozen `engine`
+ * block (which stays `{cycle, e1}` so the 15 pre-E7 goldens never see a new key). E1 is
+ * included because the E1 branch also stamps provenance.engineVersion. Extend as sp/tec land.
+ */
+export function currentProvenanceVersions(): Set<string> {
+  return new Set<string>([E1_ENGINE_VERSION, E7_BATH_ENGINE_VERSION]);
+}
+
+/**
+ * Did a committed expected file's `result.provenance` carry a per-path engine version that is
+ * no longer live? That is the E7 analogue of the frozen `engine` block bumping: a bath/sp/tec
+ * numeric fix bumps E7_*_ENGINE_VERSION, so the committed fixture's stale version is how the
+ * goldens:gen refuse-gate (and the vitest classifier) tells "regenerate" from "silent drift"
+ * WITHOUT the version living in the global `engine` block (review contracts#2).
+ *
+ * `committedExpected` is the parsed expected JSON. A `null`/missing provenance ⇒ false (the
+ * 15 pre-E7 goldens on paths that stamp no E7 provenance keep no key and never trip this).
+ */
+export function provenanceVersionBumped(
+  committedExpected: unknown,
+  current: Set<string> = currentProvenanceVersions(),
+): boolean {
+  const result = (committedExpected as { result?: { provenance?: Record<string, unknown> } })?.result;
+  const prov = result?.provenance;
+  if (!prov) return false;
+  for (const key of ['engineVersion', 'tecEngineVersion']) {
+    const v = prov[key];
+    if (typeof v === 'string' && !current.has(v)) return true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------

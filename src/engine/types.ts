@@ -440,8 +440,87 @@ export interface PlateMaterial {
  * cells below the liquid level, low vapor-space h above. Schema-accepted since E4/P1; the
  * SOLVER branch lands in E4/P2 (runPlateSim rejects it until then — never a silent
  * allExceptBase fallback).
+ *
+ * 'bath' (E7α, D-E7-1): the bath family — LN2 pot (nucleate pool boiling) and dry-ice/IPA bath
+ * (natural convection). Unlike floodedPool (a plate IMMERSED in a pool, all exterior faces
+ * wetted), a bath holds liquid INSIDE a sealed interior cavity: the wetted set is the ENCLOSED
+ * interior void (VOID_INTERNAL) collected internalChannels-style, NOT allExceptBase (D-E7-18).
+ * The concrete pool state comes from a runtime-only `bath?: BathSpec` (never a design-file
+ * section — assembled by the store, like FloodedPoolSpec). Absent ⇒ byte-identical.
  */
-export type WettedMode = 'internalChannels' | 'allExceptBase' | 'floodedPool';
+export type WettedMode = 'internalChannels' | 'allExceptBase' | 'floodedPool' | 'bath';
+
+/**
+ * E7α bath family discriminant (D-E7-1). The PHYSICS closure, not the fluid: LN2-pot ≡
+ * 'nucleatePool' + Nitrogen + open atmosphere; dry-ice bath ≡ 'naturalConvection' + IPA +
+ * fixed bath temperature.
+ */
+export type BathFamily = 'nucleatePool' | 'naturalConvection';
+
+/**
+ * Poured-coolant amount (D-E7-3a). A DISCRIMINATED union so exactly one of volume/mass is
+ * expressible (two optionals would admit both/neither with no deterministic tie-break). The
+ * native mirror keeps two optionals for brace-init simplicity and pins the rule: volumeM3
+ * wins when both present (BATH_POURED_AMBIGUOUS info); neither ⇒ BATH_EMPTY.
+ */
+export type BathPoured = { volumeM3: number } | { massKg: number };
+
+/**
+ * Bath pool conditions (E7α, D-E7-1/D-E7-3a/D-E7-18). RUNTIME-ONLY — never a design-file
+ * section; the store assembles it from persisted plate UI keys (the FloodedPoolSpec pattern).
+ * `family` selects the per-face closure; `pressure` is meaningful for 'nucleatePool' (open-pot
+ * pressure, default 101325 Pa — Tsat/pr/props derive from it) and `bathTemp` for
+ * 'naturalConvection' (fixed bath bulk temperature, default 194.7 K). `seal` is a logical
+ * top-seal PortRegion over the pot's open rim so the interior classifies VOID_INTERNAL (a
+ * classification device, not a physical lid — open-atmosphere vapor semantics are unchanged).
+ */
+export interface BathSpec {
+  /** Per-face closure family (the discriminant). */
+  family: BathFamily;
+  /** CoolProp fluid name (nucleatePool) or liquid-table key (naturalConvection). */
+  fluid: string;
+  /** nucleatePool: open-pot pressure, Pa. Absent ⇒ 101325 (open atmosphere). */
+  pressure?: number;
+  /** naturalConvection: fixed bath bulk temperature, K. Absent ⇒ 194.7 (dry-ice/IPA). */
+  bathTemp?: number;
+  /** Poured coolant amount (volume or mass), resolved to a level on the interior cavity. */
+  poured: BathPoured;
+  /** Interior top-seal over the pot rim so the cavity classifies VOID_INTERNAL (D-E7-18). */
+  seal: PortRegion;
+}
+
+/**
+ * Bath solve readouts (E7α, D-E7-7). Present IFF a bath solve produced a result (post-assigned,
+ * the channels/flooded presence rule — early-error bath paths, e.g. BATH_NO_INTERIOR_VOID,
+ * return a bare grid result and set nothing here). Declared field order is for the native
+ * mirror + readability only (the golden canonicalizer sorts keys). LN2-only, dry-ice-only, and
+ * non-finite-guarded scalars are OPTIONAL and post-assigned only when finite (D-E7-21 — the
+ * golden canonicalizer THROWS on a non-finite scalar).
+ */
+export interface BathResult {
+  /** Echo of the solved family. */
+  family: BathFamily;
+  /** Solved liquid level as a fraction of the interior-cavity z-extent, 0..1. */
+  levelFraction: number;
+  /** The same level as a height above the solid z-min, m. */
+  levelHeightM: number;
+  /** Submerged interior wetted area at the solved level, m². */
+  submergedArea: number;
+  /** Polished pool duty at the converged field (QFinal with accepted h), W. */
+  poolDuty: number;
+  /** LN2 boil-off rate, kg/s (nucleatePool only). */
+  boiloffKgS?: number;
+  /** LN2 boil-off rate, L/h (nucleatePool only). */
+  boiloffLh?: number;
+  /** Quasi-static time-to-dry, s (nucleatePool only; omitted when non-finite, D-E7-21). */
+  timeToDryS?: number;
+  /** Peak pool flux / Zuber CHF (nucleatePool; omitted when non-finite, D-E7-21). */
+  chfRatio?: number;
+  /** Bath bulk temperature, K (naturalConvection only). */
+  Tbath?: number;
+  /** Peak wall superheat max(Tw − Tsat), K (nucleatePool only). */
+  peakWallSuperheat?: number;
+}
 
 /**
  * floodedPool pool conditions (E4/P2). Runtime-only — never a design-file section; the
@@ -507,6 +586,12 @@ export interface PlateSimInput {
    * BC on fed channels. Absent ⇒ E0 behavior byte-identical.
    */
   channels?: ChannelFlowSpec;
+  /**
+   * E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode 'bath' interior-cavity
+   * pool solve runs; hCoolant/Tcoolant are unused (the pool state comes from here). RUNTIME-ONLY
+   * — never serialized into the design file. Absent ⇒ byte-identical.
+   */
+  bath?: BathSpec;
 }
 
 /**
@@ -597,6 +682,12 @@ export interface PlateSimResult {
    * it keep results byte-identical to pre-E5.
    */
   contactSources?: ContactSourceResult[];
+  /**
+   * E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
+   * channels/flooded presence rule — early-error bath paths return a bare grid result and set
+   * nothing here). Absent on every non-bath path ⇒ results byte-identical.
+   */
+  bath?: BathResult;
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */
   provenance?: ResultProvenance;
 }

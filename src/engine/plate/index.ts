@@ -25,10 +25,13 @@ import type {
   PlateSimResult,
   SatTable,
   SimWarning,
+  WettedMode,
 } from '../types';
 import { runCoupledChannels } from './channels/couple';
+import { classifyVoidsSealed } from './channels/label';
 import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
+import { bathNoInteriorVoid, bathSourceMissing } from './bath/warnings';
 import { solveConduction, type ConductionSolution, type NeumannSource, type RobinFace } from './fdm';
 import {
   classifyVoids,
@@ -42,6 +45,38 @@ export { loadFaceRotation, parseSTL, rotateMesh90, scaleMesh, splitComponents, t
 export type { RotAxis } from './stl';
 export { generateSamplePlate, generateSamplePlateDetached } from './sample';
 export { loadPresets } from './presets';
+
+/**
+ * Compile-time exhaustiveness guard (E7α, review F5): a `WettedMode` string union has no
+ * `never`-exhaustiveness, so a new mode added without a matching branch here would silently
+ * take a default path. Routing the switch's default through `assertNever` makes TS flag the
+ * unhandled case at compile time (and throws at runtime as a last resort).
+ */
+export function assertNever(value: never, context = 'value'): never {
+  throw new Error(`assertNever: unexpected ${context}: ${String(value)}`);
+}
+
+/**
+ * Face-collection mode for `collectBoundaryFaces` per WettedMode — the web mirror of the
+ * native exhaustive switch (simulate.cpp). `floodedPool` wets every exterior face except the
+ * base (a plate IMMERSED in a pool), so it collects like `allExceptBase`; `bath` wets the
+ * ENCLOSED interior cavity (D-E7-18), so it collects like `internalChannels`. The switch is
+ * exhaustive so a future mode fails to compile until handled.
+ */
+function faceCollectionMode(mode: WettedMode): WettedMode {
+  switch (mode) {
+    case 'internalChannels':
+      return 'internalChannels';
+    case 'allExceptBase':
+      return 'allExceptBase';
+    case 'floodedPool':
+      return 'allExceptBase';
+    case 'bath':
+      return 'internalChannels';
+    default:
+      return assertNever(mode, 'wettedMode');
+  }
+}
 
 function emptyResult(error: string, warnings: SimWarning[]): PlateSimResult {
   return {
@@ -244,10 +279,11 @@ export function runPlateSim(
     warnings.push({ code: 'EMPTY_MESH', severity: 'critical', message: 'The mesh has no triangles.' });
     return emptyResult('Empty mesh', warnings);
   }
-  // hCoolant/Tcoolant are unused in floodedPool (the pool state comes from
-  // input.flooded); validate them only for the modes that consume them.
+  // hCoolant/Tcoolant are unused in floodedPool and bath (the pool state comes from
+  // input.flooded / input.bath); validate them only for the modes that consume them.
   if (
     input.wettedMode !== 'floodedPool' &&
+    input.wettedMode !== 'bath' &&
     (!(input.hCoolant > 0) || !Number.isFinite(input.Tcoolant))
   ) {
     warnings.push({
@@ -273,13 +309,35 @@ export function runPlateSim(
     return gridResult(grid, warnings, 'No solid voxels');
   }
 
+  // E7α bath source guard — like the floodedPool guards below, checked before the mode does
+  // any classification so it never falls back to another wetted mode. Placed early because the
+  // bath interior-cavity classification needs the seal from input.bath.
+  const bathSpec = input.wettedMode === 'bath' ? input.bath : undefined;
+  if (input.wettedMode === 'bath' && !bathSpec) {
+    const w = bathSourceMissing();
+    warnings.push(w);
+    return gridResult(grid, warnings, w.message);
+  }
+
   // --- classify voids & enumerate boundary faces -------------------------------
   progress(15, 'classifying voids');
-  const cls = classifyVoids(grid);
+  // E7α bath (D-E7-18): seal the pot rim so the interior cavity classifies VOID_INTERNAL (the
+  // E1 seal mechanism, classifyVoidsSealed). The single logical top-seal is passed for both
+  // port slots (the seal mask ORs them). Every other mode uses the plain boundary flood fill.
+  const cls = bathSpec ? classifyVoidsSealed(grid, bathSpec.seal, bathSpec.seal) : classifyVoids(grid);
   progress(22, 'detecting wetted surfaces');
-  const faces = collectBoundaryFaces(grid, cls, input.wettedMode);
+  const faces = collectBoundaryFaces(grid, cls, faceCollectionMode(input.wettedMode));
   const faceArea = grid.dx * grid.dx;
   const wettedArea = faces.wetted.length * faceArea;
+  // E7α bath (D-E7-18): no enclosed interior cavity ⇒ BATH_NO_INTERIOR_VOID (critical) and a
+  // bare grid result — NO bath solve, and NO silent immersion fallback (that would reintroduce
+  // the exterior-wetting bug). Checked before the generic PLATE_NOT_WETTED so bath gets its own
+  // honest message rather than the internalChannels hint.
+  if (input.wettedMode === 'bath' && faces.wetted.length === 0) {
+    const w = bathNoInteriorVoid();
+    warnings.push(w);
+    return gridResult(grid, warnings, w.message);
+  }
   if (faces.wetted.length === 0) {
     warnings.push({
       code: 'PLATE_NOT_WETTED',
@@ -307,7 +365,7 @@ export function runPlateSim(
   }
 
   const robin: RobinFace[] = [];
-  if (input.wettedMode !== 'floodedPool') {
+  if (input.wettedMode !== 'floodedPool' && input.wettedMode !== 'bath') {
     for (const cell of faces.wetted) robin.push({ cell, h: input.hCoolant, Tf: input.Tcoolant });
     const hasAmbient = input.hAmbient !== undefined || input.Tambient !== undefined;
     const ambientValid =
@@ -387,6 +445,19 @@ export function runPlateSim(
       severity: 'info',
       message: 'No heat load applied — the temperature field will be uniform at the fluid temperature.',
     });
+  }
+
+  // --- E7α bath branch (LN2 pot / dry-ice bath) --------------------------------------------
+  // The interior-cavity wetted set was collected above (faceCollectionMode maps 'bath' ->
+  // internalChannels; BATH_NO_INTERIOR_VOID already refused the empty-cavity case). Heat loads
+  // were built exactly as for E0/flooded. The bath family owns its Robin sets + closure-
+  // pluggable outer loop; the SOLVER (bath/couple.ts) + finalize (TfluidRef = Tbath) land in
+  // E7α.1 — this branch intercepts 'bath' so it never falls through to the uniform-h path.
+  if (input.wettedMode === 'bath' && bathSpec) {
+    // E7α.1 replaces this with runBath({ input, grid, cls, faces, table, neumann, appliedPower })
+    // + finalizeResult(TfluidRef = Tbath). Until then a bath input with a valid interior cavity
+    // returns a bare grid result rather than falling through to a wrong-BC uniform-h solve.
+    return gridResult(grid, warnings, 'bath solver not yet available (E7α.1)');
   }
 
   // --- E4/P2 flooded-pool branch ------------------------------------------------------

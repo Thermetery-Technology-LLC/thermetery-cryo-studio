@@ -384,6 +384,7 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       case WettedMode::InternalChannels: preview = "Internal channels"; break;
       case WettedMode::AllExceptBase: preview = "All except base"; break;
       case WettedMode::FloodedPool: preview = "Flooded pool"; break;
+      case WettedMode::Bath: preview = "Bath"; break;
     }
     if (ImGui::BeginCombo("##c", preview)) {
       if (ImGui::Selectable("Internal channels", plate.wettedMode == WettedMode::InternalChannels)) {
