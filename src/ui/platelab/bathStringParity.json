@@ -1,0 +1,40 @@
+{
+  "_comment": "E7δ bath UI string-parity contract (ui F2 / regress#8). The SINGLE source of truth for the mirrored bath Plate-Lab strings. Both engines verify their own UI sources against this list: bathStringParity.test.ts (web) and cryostudio::bath_string_parity (native). A one-sided edit to any listed string makes that side's source stop containing the manifest entry, so that side's gate fails until the manifest AND the other engine are updated too — a one-sided edit cannot ship CI-green. Each entry is matched after a normalization that collapses ASCII whitespace runs and removes JS/C++ adjacent-literal concatenation joins (' + ' / \" + \" / \" \"), so JSX line-wraps and C++ literal splits are format-agnostic. Special chars are raw UTF-8 on both sides (U+2248 approx, U+2212 minus, U+00B0 degree, U+2014 em-dash) and pass through untouched. Composed-with-constant readouts (e.g. \"cm\"+kSuperscriptTwo) are out of scope for this substring gate.",
+  "webSources": [
+    "src/ui/platelab/platePanelModel.ts",
+    "src/ui/platelab/resultsPanelModel.ts",
+    "src/ui/platelab/ControlsPanel.tsx",
+    "src/ui/platelab/ChannelsCard.tsx",
+    "src/ui/platelab/MeshPanel.tsx"
+  ],
+  "nativeSources": [
+    "plate_panel_model.cpp",
+    "results_panel_model.cpp",
+    "controls_panel.cpp",
+    "geometry_panel.cpp"
+  ],
+  "strings": [
+    "LN2 pot",
+    "Dry-ice bath",
+    "Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice natural convection).",
+    "Pool pressure",
+    "Bath pool pressure",
+    "Open-pot pressure; the pool boils at Tsat of this pressure.",
+    "Bath temperature",
+    "Bath bulk temperature",
+    "Fixed bath bulk temperature (dry-ice/IPA slurry ≈ −78.5 °C).",
+    "Poured amount",
+    "Poured volume",
+    "Poured mass",
+    "No interior cavity seal set — load a pot design preset so the bath solve can classify the enclosed cavity.",
+    "Bath cooling is configured in the Plate sim panel above — the per-channel march never runs in bath mode.",
+    "Liquid level",
+    "Submerged area",
+    "Pool duty",
+    "Boil-off",
+    "Time to dry",
+    "CHF margin",
+    "Peak wall superheat",
+    "Load design preset"
+  ]
+}

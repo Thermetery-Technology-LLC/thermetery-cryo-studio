@@ -303,11 +303,29 @@ function sanitizeChannelsUI(value: unknown): PlateChannelsUI {
   };
 }
 
+/** Deep-equal for a persisted seal PortRegion (null-aware; mirror of platePanelModel samePortRegion). */
+function samePortRegion(a: PortRegion | null, b: PortRegion | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.shape !== b.shape) return false;
+  if (a.shape === 'box' && b.shape === 'box') {
+    return (
+      a.min.every((value, axis) => Object.is(value, b.min[axis])) &&
+      a.max.every((value, axis) => Object.is(value, b.max[axis]))
+    );
+  }
+  if (a.shape === 'sphere' && b.shape === 'sphere') {
+    return Object.is(a.radius, b.radius) && a.center.every((value, axis) => Object.is(value, b.center[axis]));
+  }
+  return false;
+}
+
 /**
  * True when every bath UI key equals its default (defaultPlateChannelsUI). The serializer omits
  * the bath keys in that case so pre-E7δ v5 designs stay byte-identical (the floodVaporH
  * "canonical form of the default is an ABSENT key" pattern). A runnable bath always carries a
- * non-default seal, so its config is always persisted.
+ * non-default seal, so its config is always persisted. Every key — the seal included — compares
+ * to the single-source default (`defaultPlateChannelsUI`), so a future non-null default seal keeps
+ * the emit gate correct and parallel to the native `PlateChannelsUI{}` compare (persist#2 / regress#3).
  */
 function isDefaultBathConfig(channels: PlateChannelsUI): boolean {
   const d = defaultPlateChannelsUI();
@@ -318,7 +336,7 @@ function isDefaultBathConfig(channels: PlateChannelsUI): boolean {
     channels.bathTemp === d.bathTemp &&
     channels.bathPouredBasis === d.bathPouredBasis &&
     channels.bathPouredValue === d.bathPouredValue &&
-    channels.bathSeal === null
+    samePortRegion(channels.bathSeal, d.bathSeal)
   );
 }
 

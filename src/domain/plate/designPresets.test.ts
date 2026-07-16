@@ -50,6 +50,10 @@ describe('E7δ plate design presets — void-classification invariant (D-E7-18 /
   it.each(['ln2-pot', 'dry-ice-pot'])(
     '%s: exactly one enclosed interior cavity and no exterior void (both voxel sizes)',
     (id) => {
+      // Only the SUPPORTED voxel range (dx ≤ 2 mm; default 1 mm). dx ≳ 2.5 mm is a genuine
+      // discretization knife-edge where the seal classification leaks (both pots fail at
+      // {2.5, 2.9, 3.0} mm) — documented on bathPotSeal (ui F6); coarser voxels degrade loudly via
+      // BATH_NO_INTERIOR_VOID rather than being asserted here.
       for (const voxelSize of [0.001, 0.002]) {
         const { count, internal, outside } = voidClassification(id, voxelSize);
         // F10: a wrong seal would leave 0 cavities (cavity floods to VOID_OUTSIDE) or >1 —
@@ -156,6 +160,9 @@ describe('E7δ LN2 pot preset — fresh end-to-end nucleate-pool solve vs the α
     expect(b.peakWallSuperheat).toBe(expected.peakWallSuperheat);
     expect(b.chfRatio).toBe(expected.chfRatio);
     expect(b.poolDuty).toBe(expected.poolDuty);
+    // ui F4 / regress#4: exact interior-face-count (α style) for the LN2 preset too — the pot wets
+    // exactly 476 interior faces at dx = 2 mm (submergedArea = 476·dx² = 0.001904 m²).
+    expect(Math.round(b.submergedArea / (0.002 * 0.002))).toBe(476);
     expect(b.submergedArea).toBe(expected.submergedArea);
     expect(b.levelFraction).toBe(expected.levelFraction);
   });
@@ -190,12 +197,18 @@ describe('E7δ dry-ice pot preset — end-to-end natural-convection solve (no Co
     expect(b.Tbath).toBe(194.7);
     expect(b.boiloffLh).toBeUndefined(); // dry-ice does not boil off
     expect(Number.isFinite(b.poolDuty)).toBe(true);
-    expect(b.submergedArea).toBeGreaterThan(0);
-    // D-E7-18: interior-only wetting — the submerged area is the cavity's, far below the pot's
-    // full exterior surface; a regressed allExceptBase would inflate it and depress the die-T.
-    expect(b.submergedArea).toBeLessThan(0.01);
-    // Heat flows die → bath, so the die runs above the bath, and the pool duty closes on the load.
+    // ui F4 / regress#4: an EXACT interior-face-count assertion (the α face-count style), not the
+    // old `< 0.01` ceiling that carried ~3× headroom. The dry-ice pot wets exactly 864 interior
+    // faces at dx = 2 mm (submergedArea = 864·dx² = 0.003456 m²). A wetted-set regression — the
+    // D-E7-18 exterior-wetting blocker, ~2× area — changes this count and fails loudly here.
+    const dx = 0.002;
+    expect(Math.round(b.submergedArea / (dx * dx))).toBe(864);
+    expect(b.submergedArea).toBe(0.003456);
+    // Heat flows die → bath, so the die runs above the bath.
     expect(result.Tmax).toBeGreaterThan(194.7);
+    // SMOKE ONLY (not the wetting gate): poolDuty ≈ ΣQ_die is the steady-state energy-closure
+    // identity (Q_liq = die load for ANY wetted set — Gate α physics#6 flags it circular). The
+    // face-count assertion above is the wetted-set gate; this just checks the solve converged.
     expect(Math.abs(b.poolDuty - 30)).toBeLessThan(3);
   });
 });

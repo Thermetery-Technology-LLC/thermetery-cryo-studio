@@ -384,6 +384,22 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::design_lower_bath" COMMAND cryostudio_design_lower_bath_test)
   set_tests_properties("cryostudio::design_lower_bath" PROPERTIES LABELS "cpu;app")
 
+  # E7δ ui F2 / regress#8: in-tree bath UI string-parity gate — the NATIVE half verifies the
+  # shared manifest (src/ui/platelab/bathStringParity.json) against the .cpp twins; the web half is
+  # src/ui/platelab/bathStringParity.test.ts. A one-sided edit to any mirrored bath string fails
+  # one side's gate. Paths arrive via env (the CRYO_VALIDATION_DIR convention).
+  add_executable(cryostudio_bath_string_parity_test
+    tests/bath_string_parity_test.cpp)
+  target_include_directories(cryostudio_bath_string_parity_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_bath_string_parity_test PRIVATE nlohmann_json)
+  cryo_target_warnings(cryostudio_bath_string_parity_test)
+  cryo_fp_strict(cryostudio_bath_string_parity_test)
+  add_test(NAME "cryostudio::bath_string_parity" COMMAND cryostudio_bath_string_parity_test)
+  set_tests_properties("cryostudio::bath_string_parity" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_BATH_STRING_MANIFEST=${CMAKE_SOURCE_DIR}/../src/ui/platelab/bathStringParity.json;CRYO_NATIVE_UI_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab")
+
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
     solver_thread.cpp)

@@ -156,36 +156,73 @@ export type WettedSelection =
   | 'bathLn2'
   | 'bathDryice';
 
-/** Dropdown options in display order; labels are the byte-verbatim mirrored UI contract. */
-export const WETTED_SELECT_OPTIONS = [
+/** One dropdown row per shipped (family, fluid) bath configuration. */
+interface BathSelectionEntry {
+  readonly selection: WettedSelection;
+  readonly label: string;
+  readonly family: BathFamily;
+  readonly fluid: string;
+}
+
+/**
+ * The bath-selection registry — the SINGLE, engine-mirrored seam the E7ε lane extends when it adds
+ * immersion fluids (Novec / FC-72 / water). Adding a bath configuration is ONE new row here (both
+ * engines mirror this table); every selector below derives from it instead of a hardcoded binary
+ * (regress#5). v1 ships one fluid per family, so `wettedSelectionValue` can resolve a bare family
+ * to its row — but the lookup ALSO keys on `fluid` (pass `bathFluid`), so the moment ε lands a
+ * SECOND fluid in a family it resolves to its OWN row rather than falling through to the family's
+ * first entry (the exact bug this refactor forecloses). The `native controls_panel.cpp` kBathSelections
+ * table is the byte-twin.
+ */
+export const BATH_SELECTIONS: readonly BathSelectionEntry[] = [
+  { selection: 'bathLn2', label: 'LN2 pot', family: 'nucleatePool', fluid: 'Nitrogen' },
+  { selection: 'bathDryice', label: 'Dry-ice bath', family: 'naturalConvection', fluid: 'IPA' },
+];
+
+/** Non-bath wetted modes as dropdown rows; the bath rows are appended from BATH_SELECTIONS. */
+const NON_BATH_OPTIONS: readonly (readonly [WettedSelection, string])[] = [
   ['internalChannels', 'Internal channels'],
   ['allExceptBase', 'All except base'],
   ['floodedPool', 'Flooded pool'],
-  ['bathLn2', 'LN2 pot'],
-  ['bathDryice', 'Dry-ice bath'],
-] as const satisfies readonly (readonly [WettedSelection, string])[];
+];
 
-/** Current wetted mode + bath family → the dropdown selection value. */
+/** Dropdown options in display order; labels are the byte-verbatim mirrored UI contract. */
+export const WETTED_SELECT_OPTIONS: readonly (readonly [WettedSelection, string])[] = [
+  ...NON_BATH_OPTIONS,
+  ...BATH_SELECTIONS.map((entry) => [entry.selection, entry.label] as const),
+];
+
+/**
+ * Current wetted mode (+ bath family/fluid) → the dropdown selection value. Keys on the (family,
+ * fluid) pair against BATH_SELECTIONS; `bathFluid` is optional for the ε seam — omitted, it falls
+ * back to the family's first row, exact under v1's one-fluid-per-family invariant.
+ */
 export function wettedSelectionValue(
   wettedMode: WettedMode,
   bathFamily: BathFamily,
+  bathFluid?: string,
 ): WettedSelection {
   if (wettedMode !== 'bath') return wettedMode;
-  return bathFamily === 'naturalConvection' ? 'bathDryice' : 'bathLn2';
+  const exact =
+    bathFluid !== undefined
+      ? BATH_SELECTIONS.find((entry) => entry.family === bathFamily && entry.fluid === bathFluid)
+      : undefined;
+  const entry =
+    exact ?? BATH_SELECTIONS.find((entry) => entry.family === bathFamily) ?? BATH_SELECTIONS[0];
+  return entry.selection;
 }
 
 /**
  * A dropdown selection → the control intent. The bath entries carry the family AND its shipped
- * fluid (v1 pins one fluid per family — Nitrogen for the LN2 pot, IPA for the dry-ice bath).
+ * fluid from the registry (v1 pins one fluid per family — Nitrogen for the LN2 pot, IPA for the
+ * dry-ice bath); ε adds a row to BATH_SELECTIONS and this resolves it with no code change.
  */
 export function wettedSelectionIntent(selection: WettedSelection): PlateControlIntent {
-  if (selection === 'bathLn2') {
-    return { wettedMode: 'bath', bathFamily: 'nucleatePool', bathFluid: 'Nitrogen' };
-  }
-  if (selection === 'bathDryice') {
-    return { wettedMode: 'bath', bathFamily: 'naturalConvection', bathFluid: 'IPA' };
-  }
-  return { wettedMode: selection };
+  const bath = BATH_SELECTIONS.find((entry) => entry.selection === selection);
+  if (bath) return { wettedMode: 'bath', bathFamily: bath.family, bathFluid: bath.fluid };
+  // Not a bath selection ⇒ the remaining WettedSelection values ('internalChannels' /
+  // 'allExceptBase' / 'floodedPool') are exactly the non-bath WettedMode values.
+  return { wettedMode: selection as WettedMode };
 }
 
 export interface PlateControlIntent {

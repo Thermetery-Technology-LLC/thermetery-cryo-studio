@@ -54,6 +54,10 @@ void testRegistry() {
 // loudly here, before any solve. VOID_OUTSIDE=1, VOID_INTERNAL=2 (label.hpp).
 void testVoidInvariant() {
   for (const ca::PlateDesignPreset& p : ca::plateDesignPresets()) {
+    // Only the SUPPORTED voxel range (dx ≤ 2 mm; default 1 mm). dx ≳ 2.5 mm is a genuine
+    // discretization knife-edge where the seal classification leaks (both pots fail at
+    // {2.5, 2.9, 3.0} mm) — documented on bathPotSeal (ui F6); coarser voxels degrade loudly via
+    // BATH_NO_INTERIOR_VOID rather than being asserted here.
     for (double vs : {0.001, 0.002}) {
       const cryo::TriangleMesh mesh =
           cp::generateBathPotMesh(p.px, p.py, p.pz, p.wall, p.floor);
@@ -159,14 +163,22 @@ void testDryIceSolve() {
     ct::check(r.bath->family == cryo::BathFamily::NaturalConvection, "dry-ice naturalConvection");
     ct::check(r.bath->Tbath.has_value() && *r.bath->Tbath == 194.7, "dry-ice bath temperature");
     ct::check(!r.bath->boiloffLh.has_value(), "dry-ice does not boil off");
-    // D-E7-18: interior-only wetting — submerged area is the cavity's, far below the pot's full
-    // exterior; a regressed allExceptBase would inflate it and depress the die temperature.
-    ct::check(r.bath->submergedArea > 0 && r.bath->submergedArea < 0.01,
-              "dry-ice interior-only submerged area",
+    // ui F4 / regress#4: an EXACT interior-face-count assertion (the α face-count style), not the
+    // old `< 0.01` ceiling that carried ~3× headroom. The dry-ice pot wets exactly 864 interior
+    // faces at dx = 2 mm (submergedArea = 864·dx² = 0.003456 m²). A wetted-set regression — the
+    // D-E7-18 exterior-wetting blocker, ~2× area — changes this count and fails loudly here.
+    const double dx = 0.002;
+    const long faces = std::lround(r.bath->submergedArea / (dx * dx));
+    ct::check(faces == 864, "dry-ice exact interior-face-count (864 @ dx=2mm)",
+              "faces=" + std::to_string(faces) + " area=" + std::to_string(r.bath->submergedArea));
+    ct::check(r.bath->submergedArea == 0.003456, "dry-ice submerged area byte-exact",
               "area=" + std::to_string(r.bath->submergedArea));
-    ct::check(std::abs(r.bath->poolDuty - 30) < 3, "dry-ice pool duty closes on the die load",
-              "poolDuty=" + std::to_string(r.bath->poolDuty));
     ct::check(r.Tmax > 194.7, "dry-ice die runs above the bath");
+    // SMOKE ONLY (not the wetting gate): poolDuty ≈ ΣQ_die is the steady-state energy-closure
+    // identity (Q_liq = die load for ANY wetted set — Gate α physics#6 flags it circular). The
+    // face-count assertion above is the wetted-set gate; this just checks the solve converged.
+    ct::check(std::abs(r.bath->poolDuty - 30) < 3, "SMOKE: dry-ice pool duty energy closure",
+              "poolDuty=" + std::to_string(r.bath->poolDuty));
   }
 }
 

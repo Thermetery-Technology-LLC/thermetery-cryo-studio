@@ -89,14 +89,33 @@ ojson loadMapToOjson(const LoadMap& load) {
   return j;
 }
 
+// Deep-equal for a persisted seal PortRegion (nullopt-aware). PortBox/PortSphere carry no
+// operator==, so compare the variant alternatives explicitly — mirror of the web samePortRegion.
+bool samePortRegion(const std::optional<PortRegion>& a, const std::optional<PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a.has_value()) return true;
+  if (a->index() != b->index()) return false;
+  if (const auto* boxA = std::get_if<PortBox>(&*a)) {
+    const auto& boxB = std::get<PortBox>(*b);
+    return boxA->min == boxB.min && boxA->max == boxB.max;
+  }
+  const auto& sphA = std::get<PortSphere>(*a);
+  const auto& sphB = std::get<PortSphere>(*b);
+  return sphA.center == sphB.center && sphA.radius == sphB.radius;
+}
+
 // True when every bath UI key equals its default. The serializer omits the bath keys then so
 // pre-E7δ v5 designs stay byte-identical (the floodVaporH "default ⇒ absent key" pattern; a
 // runnable bath always carries a non-default seal, so its config is always persisted). Mirror of
-// designFile.ts isDefaultBathConfig — defaults per defaultPlateChannelsUI / PlateChannelsUI{}.
+// designFile.ts isDefaultBathConfig — the defaults are single-sourced from a default-constructed
+// PlateChannelsUI{} (the struct member-initializers), the seal included, so a future default
+// change can't desync the emit gate from the struct (persist#2 / regress#3).
 bool isDefaultBathConfig(const PlateChannelsUI& ch) {
-  return ch.bathFamily == BathFamily::NucleatePool && ch.bathFluid == "Nitrogen" &&
-         ch.bathPressure == 101325 && ch.bathTemp == 194.7 && ch.bathPouredBasis == "volume" &&
-         ch.bathPouredValue == 1e-5 && !ch.bathSeal.has_value();
+  const PlateChannelsUI d{};
+  return ch.bathFamily == d.bathFamily && ch.bathFluid == d.bathFluid &&
+         ch.bathPressure == d.bathPressure && ch.bathTemp == d.bathTemp &&
+         ch.bathPouredBasis == d.bathPouredBasis && ch.bathPouredValue == d.bathPouredValue &&
+         samePortRegion(ch.bathSeal, d.bathSeal);
 }
 
 // PlateChannelsUI -> ordered_json in defaultPlateChannelsUI key order (plateInput.ts).
@@ -581,6 +600,12 @@ void AppState::failRunCycle(const EngineJobToken& token, const std::string& mess
 // --------------------------------------------------------------------------------------------
 
 // E7δ parametric design presets (mirror of src/domain/plate/designPresets.ts).
+// Top-seal box over a pot's open rim (D-E7-18; mirror of designPresets.ts bathPotSeal). The z
+// offsets are EMPIRICALLY tuned to the shipped pots, not a general voxel-size derivation (regress#6
+// / ui F6): the `pz - 0.0015` floor caps the top interior cell column for dx ≤ 2 mm (default 1 mm),
+// but at dx ≳ 2.5 mm the discretization leaks the classification (both pots fail the one-cavity
+// invariant at dx ∈ {2.5, 2.9, 3.0} mm) — coarser voxels degrade LOUDLY via BATH_NO_INTERIOR_VOID,
+// so the supported range for the shipped pots is dx ≤ 2 mm. `pz + 0.026` clears the tallest rim.
 PortRegion bathPotSeal(double px, double py, double pz, double wall) {
   return PortBox{{wall, wall, pz - 0.0015}, {px - wall, py - wall, pz + 0.026}};
 }

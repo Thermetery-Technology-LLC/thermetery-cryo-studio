@@ -45,10 +45,24 @@ export interface PlateDesignPreset {
 }
 
 /**
- * Top-seal box over a pot's open rim, in plate-local meters. x/y span the interior cavity
- * footprint [wall, p−wall]; z spans from just under the rim (so the top cavity cell centres fall
- * inside the seal at any voxel size) up well above the pot (so no exterior cell above the rim
- * connects down into the cavity). The 40×40×24 mm LN2 pot reproduces the α golden seal exactly.
+ * Top-seal box over a pot's open rim, in plate-local meters (D-E7-18). x/y span the interior cavity
+ * footprint [wall, p−wall]; z runs from just under the rim (`pz − 0.0015`) up well above the pot
+ * (`pz + 0.026`). The seal makes the interior classify VOID_INTERNAL (never traversed by the outside
+ * flood fill), so the bath wets only the cavity, never the outer walls.
+ *
+ * The two z-offsets are EMPIRICALLY tuned to the shipped pots, not a general voxel-size derivation
+ * (regress#6 / ui F6):
+ *  - the `−0.0015` floor drops the seal just below the rim so the top interior cell column is capped
+ *    by a port cell. This holds for the shipped 24 mm / 16 mm pots at the default + fine voxel sizes
+ *    (dx ≤ 2 mm; the default is 1 mm, plateSlice.ts). At dx ≳ 2.5 mm the discretization no longer
+ *    lands a capping port cell and the classification leaks — VERIFIED: both pots fail the
+ *    one-enclosed-cavity invariant at dx ∈ {2.5, 2.9, 3.0} mm (a genuine FP/discretization
+ *    knife-edge, contradicting the "robust at any voxel size" reading). Coarser voxels degrade
+ *    LOUDLY — the bath solve refuses with BATH_NO_INTERIOR_VOID (critical, bare grid), never a
+ *    silent wrong wetted set — so the SUPPORTED voxel range for the shipped pots is dx ≤ 2 mm.
+ *  - the `+0.026` reach clears the tallest pot's rim so no exterior cell above the rim connects down
+ *    into the cavity.
+ * The 40×40×24 mm LN2 pot reproduces the α golden seal exactly.
  */
 export function bathPotSeal(px: number, py: number, pz: number, wall: number): PortRegion {
   return {

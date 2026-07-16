@@ -384,17 +384,42 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::PushID("wetted");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     using cryo::BathFamily;
-    // E7δ: the two bath families surface as distinct entries (both map to wettedMode Bath).
-    const bool isLn2Pot =
-        plate.wettedMode == WettedMode::Bath && plate.channels.bathFamily == BathFamily::NucleatePool;
-    const bool isDryIceBath = plate.wettedMode == WettedMode::Bath &&
-                              plate.channels.bathFamily == BathFamily::NaturalConvection;
+    // E7δ bath-selection registry (regress#5) — the byte-twin of platePanelModel.ts BATH_SELECTIONS.
+    // ONE row per shipped (family, fluid) bath configuration; the E7ε lane adds a fluid by adding a
+    // row HERE and in the web table (both engines mirror this), with no selector-logic edit. The
+    // preview/selected state keys on the (family, fluid) pair — exact match first, then the family's
+    // first row — so the moment ε lands a SECOND fluid in a family it resolves to its OWN entry.
+    struct BathSelection {
+      const char* label;
+      BathFamily family;
+      const char* fluid;
+    };
+    static constexpr BathSelection kBathSelections[] = {
+        {"LN2 pot", BathFamily::NucleatePool, "Nitrogen"},
+        {"Dry-ice bath", BathFamily::NaturalConvection, "IPA"},
+    };
+    // Resolve the active bath row (exact (family,fluid) ?? first-of-family ?? first) — mirror of
+    // wettedSelectionValue. Also gives each Selectable its selected highlight.
+    const BathSelection* activeBath = nullptr;
+    if (plate.wettedMode == WettedMode::Bath) {
+      const BathSelection* byFamily = nullptr;
+      for (const BathSelection& s : kBathSelections) {
+        if (s.family == plate.channels.bathFamily) {
+          if (byFamily == nullptr) byFamily = &s;
+          if (plate.channels.bathFluid == s.fluid) {
+            activeBath = &s;
+            break;
+          }
+        }
+      }
+      if (activeBath == nullptr) activeBath = byFamily != nullptr ? byFamily : &kBathSelections[0];
+    }
     const char* preview = "Internal channels";
     switch (plate.wettedMode) {
       case WettedMode::InternalChannels: preview = "Internal channels"; break;
       case WettedMode::AllExceptBase: preview = "All except base"; break;
       case WettedMode::FloodedPool: preview = "Flooded pool"; break;
-      case WettedMode::Bath: preview = isDryIceBath ? "Dry-ice bath" : "LN2 pot"; break;
+      case WettedMode::Bath: preview = activeBath->label; break;
     }
     if (ImGui::BeginCombo("##c", preview)) {
       if (ImGui::Selectable("Internal channels", plate.wettedMode == WettedMode::InternalChannels)) {
@@ -409,20 +434,13 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
         if (plate.wettedMode != WettedMode::FloodedPool)
           controlIntent.wettedMode = WettedMode::FloodedPool;
       }
-      // Each bath entry carries the family AND its shipped fluid (v1 pins one per family).
-      if (ImGui::Selectable("LN2 pot", isLn2Pot)) {
-        if (!isLn2Pot) {
+      // Each bath entry carries the family AND its shipped fluid from the registry (v1: one per family).
+      for (const BathSelection& s : kBathSelections) {
+        const bool selected = activeBath == &s;
+        if (ImGui::Selectable(s.label, selected) && !selected) {
           controlIntent.wettedMode = WettedMode::Bath;
-          plate.channels.bathFamily = BathFamily::NucleatePool;
-          plate.channels.bathFluid = "Nitrogen";
-          inputChanged = true;
-        }
-      }
-      if (ImGui::Selectable("Dry-ice bath", isDryIceBath)) {
-        if (!isDryIceBath) {
-          controlIntent.wettedMode = WettedMode::Bath;
-          plate.channels.bathFamily = BathFamily::NaturalConvection;
-          plate.channels.bathFluid = "IPA";
+          plate.channels.bathFamily = s.family;
+          plate.channels.bathFluid = s.fluid;
           inputChanged = true;
         }
       }

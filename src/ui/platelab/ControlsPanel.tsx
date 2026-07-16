@@ -177,7 +177,11 @@ export default function ControlsPanel() {
         <label htmlFor="pl-wetted">Wetted surfaces</label>
         <select
           id="pl-wetted"
-          value={wettedSelectionValue(plate.wettedMode, plate.channels.bathFamily)}
+          value={wettedSelectionValue(
+            plate.wettedMode,
+            plate.channels.bathFamily,
+            plate.channels.bathFluid,
+          )}
           onChange={(e) =>
             dispatchPlateControlIntent(
               wettedSelectionIntent(e.currentTarget.value as WettedSelection),
