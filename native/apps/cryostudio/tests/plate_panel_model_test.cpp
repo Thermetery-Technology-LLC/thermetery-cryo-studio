@@ -433,22 +433,41 @@ int main() {
           "solveForSourceLabels is empty for a load with no designatable sources");
   }
 
-  // E5γ solve-for header + enable toggle share ONE wrap-aware row (the chipSameLineWrap idiom):
-  // at the 340·uiScale narrow panel the "enable" checkbox stays beside the "Solve for power"
-  // header; at a hostile-narrow residual it wraps below rather than clipping past the panel edge
-  // (a form panel has no horizontal scrollbar). Representative widths at uiScale 1: header ≈ 96 px,
-  // the toggle cell (checkbox frame + inner spacing + "enable" text) ≈ 75 px, ItemSpacing.x = 10.
+  // E5γ solve-for header + "enable" toggle share ONE wrap-aware row (the chipSameLineWrap
+  // idiom). γ-UI review MINOR-1 fix: pin the ACTUAL row as a wrap PLAN (the E5β idiom above),
+  // not hardcoded-inequality tautologies. The toggle cell composes through the SHARED
+  // plateRowCellWidth — the exact expression controls_panel.cpp passes to plateRowWrapBefore
+  // ([checkbox square = frame height][SameLine gap]["enable" text] + ItemInnerSpacing.x
+  // headroom) — with representative DejaVu-13px widths at uiScale 1 (the β regime): header
+  // "Solve for power" ≈ 98, "enable" ≈ 44, frame height ≈ 20, ItemSpacing.x = 10, inner = 6.
+  // The wrap INDICES are exact for any text widths in the same regime.
   {
     const float spacing = 10.0f;
-    const float headerW = 96.0f;
-    const float toggleW = 75.0f;
-    // GetContentRegionAvail after the header + SameLine ≈ panelW - headerW - spacing. At 340·us
-    // that is 234 px, comfortably wider than the toggle ⇒ it stays on the header line.
-    check(!plateRowWrapBefore(340.0f - headerW - spacing, toggleW),
-          "solve-for header+toggle: enable stays beside the header at the 340us narrow panel");
-    // A residual narrower than the toggle wraps it to a fresh line instead of clipping.
-    check(plateRowWrapBefore(toggleW - 1.0f, toggleW),
-          "solve-for header+toggle: enable wraps below rather than clipping when it will not fit");
+    const float headerW = 98.0f;  // mutedText("Solve for power")
+    const float toggleCell = plateRowCellWidth(20.0f, spacing, 44.0f, 6.0f, 0.0f);
+    check(toggleCell == 80.0f,
+          "solve-for toggle cell composes through the shared plateRowCellWidth expression");
+
+    // The shipped layout: single-line extent 188 px fits BOTH panel widths, so the toggle stays
+    // beside the header at 400·us AND the 340·us narrow panel — the evidence for "tested at
+    // 340·us" is this plan, not an arithmetic identity.
+    const std::vector<float> row = {headerW, toggleCell};
+    check(headerW + spacing + toggleCell == 188.0f,
+          "solve-for header+toggle single-line extent is 188 px in the representative regime");
+    check(plateRowWrapPlan(340.0f, spacing, row) == std::vector<int>({0, 0}),
+          "340us panel: the enable toggle stays beside the header (no wrap)");
+    check(plateRowWrapPlan(400.0f, spacing, row) == std::vector<int>({0, 0}),
+          "400us panel: the enable toggle stays beside the header (no wrap)");
+    // Below the 188 px extent the toggle WRAPS to line 1 instead of clipping past the panel
+    // edge (a form panel has no horizontal scrollbar).
+    check(plateRowWrapPlan(180.0f, spacing, row) == std::vector<int>({0, 1}),
+          "sub-extent panel: the enable toggle wraps below the header rather than clipping");
+    // Reachability: each cell alone is far narrower than the 340·us minimum column, so a
+    // wrapped cell always fits its fresh line. The oversized-cell no-spin property cannot be
+    // hit by THIS two-cell row (cells and panel scale by the same uiScale) — it stays pinned
+    // generically by the E5β block above.
+    check(headerW < 340.0f && toggleCell < 340.0f,
+          "reachability: both solve-for row cells are narrower than the 340us minimum column");
   }
 
   if (failures != 0) {

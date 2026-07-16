@@ -672,8 +672,13 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     mutedText("Solve for power");
     {
       const ImGuiStyle& style = ImGui::GetStyle();
-      const float toggleW = style.ItemSpacing.x + ImGui::GetFrameHeight() +
-                            style.ItemInnerSpacing.x + ImGui::CalcTextSize("enable").x;
+      // One toggle cell = [checkbox square (frame height)][SameLine gap]["enable" text], with
+      // ItemInnerSpacing.x as conservative headroom — composed through the SHARED
+      // plateRowCellWidth so the plate_panel_model wrap-plan test drives the same expression
+      // with representative widths (γ-UI review MINOR-1; the kLoadMapFieldWidthPx precedent).
+      const float toggleW =
+          plateRowCellWidth(ImGui::GetFrameHeight(), style.ItemSpacing.x,
+                            ImGui::CalcTextSize("enable").x, style.ItemInnerSpacing.x, 0.0f);
       ImGui::SameLine();
       if (plateRowWrapBefore(ImGui::GetContentRegionAvail().x, toggleW)) ImGui::NewLine();
       bool en = sf.enabled;

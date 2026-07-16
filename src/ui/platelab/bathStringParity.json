@@ -144,6 +144,9 @@
     "bisection",
     "Solves",
     "Not converged: the allowable power is a lower bound.",
-    "Not converged: solved at the input powers."
+    "Not converged: solved at the input powers.",
+    "Convergence",
+    "converged",
+    "not converged"
   ]
 }
