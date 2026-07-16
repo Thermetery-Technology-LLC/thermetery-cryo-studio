@@ -6,8 +6,9 @@ import { getProps } from '../props';
 import { solveSystem } from '../cycle';
 import { runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
+import type { LiquidPropTable, SatTable, SimWarning } from '../types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
-import { prepareBathRun, prepareChannelsRun, prepareFloodedRun } from './channelsPrep';
+import { prepareBathRun, prepareChannelsRun, prepareFloodedRun, prepareSinglePhaseRun } from './channelsPrep';
 
 let props: PropsAPI | null = null;
 
@@ -32,20 +33,43 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       }
       case 'runPlate': {
         if (!props) props = await getProps();
-        // Channels prep when channels are present; else bath prep when wettedMode is bath
-        // (nucleatePool Nitrogen SatTable; naturalConvection passes through); else flooded-pool
-        // prep when wettedMode is floodedPool (all pass through verbatim otherwise).
-        const prep = req.input.channels
-          ? prepareChannelsRun(props, req.input)
-          : req.input.wettedMode === 'bath'
-            ? prepareBathRun(props, req.input)
-            : prepareFloodedRun(props, req.input);
+        // Prep the property source per path: E7β single-phase channels ⇒ a LiquidPropTable
+        // (Water, keyed on T); E1 two-phase channels ⇒ the SatTable; bath ⇒ the nucleatePool
+        // SatTable (naturalConvection passes through); floodedPool ⇒ the pool SatTable (all pass
+        // through verbatim otherwise). runPlateSim takes both slots (one is null per path).
+        const channels = req.input.channels;
+        let prepInput = req.input;
+        let satTable: SatTable | null = null;
+        let liquidTable: LiquidPropTable | null = null;
+        let prepWarnings: SimWarning[] = [];
+        if (channels?.phase === 'singlePhase') {
+          const prep = prepareSinglePhaseRun(props, req.input);
+          prepInput = prep.input;
+          liquidTable = prep.liquidTable;
+          prepWarnings = prep.warnings;
+        } else if (channels) {
+          const prep = prepareChannelsRun(props, req.input);
+          prepInput = prep.input;
+          satTable = prep.table;
+          prepWarnings = prep.warnings;
+        } else if (req.input.wettedMode === 'bath') {
+          const prep = prepareBathRun(props, req.input);
+          prepInput = prep.input;
+          satTable = prep.table;
+          prepWarnings = prep.warnings;
+        } else {
+          const prep = prepareFloodedRun(props, req.input);
+          prepInput = prep.input;
+          satTable = prep.table;
+          prepWarnings = prep.warnings;
+        }
         const result = runPlateSim(
-          prep.input,
+          prepInput,
           (pct, note) => post({ id: req.id, kind: 'progress', pct, note }),
-          prep.table,
+          satTable,
+          liquidTable,
         );
-        result.warnings.push(...prep.warnings);
+        result.warnings.push(...prepWarnings);
         const transfer: Transferable[] = [result.T.buffer, result.solid.buffer];
         if (result.channels) {
           transfer.push(result.channels.channelId.buffer, result.channels.sBin.buffer);

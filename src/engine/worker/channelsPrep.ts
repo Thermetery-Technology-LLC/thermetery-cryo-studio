@@ -9,9 +9,11 @@
  * given. All PropsAPI failures are caught here — this function never throws.
  */
 import { buildSatTable, makeSatInterp } from '../plate/channels/satTable';
+import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
+import { spPropsRange } from '../plate/channels/singlePhase/warnings';
 import { PropsError } from '../props/api';
 import type { PropsAPI } from '../props/api';
-import type { PlateSimInput, SatTable, SimWarning } from '../types';
+import type { LiquidPropTable, PlateSimInput, SatTable, SimWarning } from '../types';
 
 /** SimWarning code emitted when the saturation table cannot be built at all. */
 export const CHANNEL_TABLE_MISSING = 'CHANNEL_TABLE_MISSING';
@@ -174,5 +176,78 @@ export function prepareBathRun(props: PropsAPI, input: PlateSimInput): ChannelsP
         },
       ],
     };
+  }
+}
+
+/** Table span safety factor over the estimated adiabatic ΔT (headroom for cp variation). */
+const SP_RANGE_MARGIN = 1.5;
+/** Minimum table span, K — so a zero/low-load single-phase case still gets a usable table. */
+const SP_MIN_SPAN_K = 10;
+
+export interface SinglePhasePrepResult {
+  input: PlateSimInput;
+  liquidTable: LiquidPropTable | null;
+  warnings: SimWarning[];
+}
+
+/**
+ * Prepare a `runPlateSim` call for the E7β single-phase (waterblock) path (D-E7-8/D-E7-9), the
+ * `prepareChannelsRun` twin for subcooled liquid:
+ *
+ *  - `channels` absent OR `channels.phase !== 'singlePhase'` ⇒ verbatim pass-through (the E1 /
+ *    other paths own their own prep).
+ *  - Otherwise builds a `LiquidPropTable` over `[T_in, T_in + ΔT_max]` at the operating pressure
+ *    via CoolProp (R718 Water default). `ΔT_max` is `SP_RANGE_MARGIN × Σpower/(ṁ·cp(T_in))` (the
+ *    adiabatic max with headroom), floored at `SP_MIN_SPAN_K`; `buildLiquidPropTable` clamps the
+ *    top to just below `Tsat(P)` so every row is unambiguously subcooled liquid.
+ *  - Resolves `inletTemperature → inletEnthalpy` (the `inletQuality` precedent): the built table's
+ *    low knot `h[0] = h(T_in, P)` overwrites the authored `inletEnthalpy = 0`, so the march starts
+ *    exactly at the table's low knot (T(h_in) = T_in). Returns a COPY of `input` (never mutates).
+ *  - Build failure (or any PropsAPI throw) ⇒ `liquidTable: null` + a critical `SP_PROPS_RANGE`;
+ *    the engine dispatch then degrades to the uniform-h (E0) solve (the E1 table-missing
+ *    discipline, D-E7-9).
+ */
+export function prepareSinglePhaseRun(props: PropsAPI, input: PlateSimInput): SinglePhasePrepResult {
+  const channels = input.channels;
+  if (!channels || channels.phase !== 'singlePhase') {
+    return { input, liquidTable: null, warnings: [] };
+  }
+
+  const fluid = channels.refrigerant;
+  const Tin = channels.inletTemperature;
+  if (Tin === undefined || !Number.isFinite(Tin)) {
+    return {
+      input,
+      liquidTable: null,
+      warnings: [spPropsRange(fluid, `single-phase inletTemperature is missing or non-finite (${Tin})`)],
+    };
+  }
+
+  try {
+    const P = channels.inletPressure;
+    // Estimate the adiabatic ΔT for the table span; a cp read failure just uses the minimum span.
+    const totalPower = input.load.sources.reduce((s, r) => s + (r.power > 0 ? r.power : 0), 0);
+    let dTest = 0;
+    try {
+      const cpIn = props.props('C', 'T', Tin, 'P', P, fluid);
+      if (channels.mdotTotal > 0 && cpIn > 0) dTest = totalPower / (channels.mdotTotal * cpIn);
+    } catch (err) {
+      if (!(err instanceof PropsError)) throw err;
+    }
+    const tHi = Tin + Math.max(SP_MIN_SPAN_K, SP_RANGE_MARGIN * dTest);
+
+    const { table, warnings } = buildLiquidPropTable(props, fluid, Tin, tHi, P);
+    if (!table) {
+      return { input, liquidTable: null, warnings };
+    }
+    // Resolve inletTemperature → inletEnthalpy off the built table's low knot (T(h_in) = T_in).
+    const copiedInput: PlateSimInput = {
+      ...input,
+      channels: { ...channels, inletEnthalpy: table.h[0] },
+    };
+    return { input: copiedInput, liquidTable: table, warnings };
+  } catch (err) {
+    const message = err instanceof PropsError ? err.message : err instanceof Error ? err.message : String(err);
+    return { input, liquidTable: null, warnings: [spPropsRange(fluid, message)] };
   }
 }
