@@ -82,6 +82,26 @@ describe('E7ζ supercritical e2e (real CoolProp CO2)', () => {
     );
   });
 
+  // review contracts#2: the SC_LOW_RE push (couple.ts, `if (aHf.lowRe) warnings.push(scLowRe(...))`)
+  // had no test asserting the CODE is EMITTED — the golden/smoke turbulent cases (Re≈21k) cannot
+  // fire it, and hField.test.ts asserts only the `lowRe` FLAG. A very low mass flow drops the bulk
+  // Reynolds number below the 4000 turbulent threshold, so the h-field takes the laminar fallback
+  // (no property-ratio factors) and the couple emits SC_LOW_RE. This drives the real couple path.
+  it('emits SC_LOW_RE when the flow is laminar (Re_b < 4000)', { timeout: 120_000 }, async () => {
+    const props: PropsAPI = await getProps();
+    const input = scInput({ mdotTotal: 0.001 }); // ~50× below the turbulent smoke case ⇒ laminar
+    input.load = { sources: [{ x: 0.01, y: 0.01, w: 0.04, d: 0.04, power: 50, label: 'die' }] };
+
+    const prep = prepareSupercriticalRun(props, input);
+    expect(prep.scTable).not.toBeNull();
+    if (!prep.scTable) return;
+    const result = runPlateSim(prep.input, undefined, null, null, prep.scTable);
+    expect(result.ok).toBe(true);
+    const codes = result.warnings.map((w) => w.code);
+    expect(codes).toContain('SC_LOW_RE'); // the laminar fallback code, emitted through the couple
+    expect(codes).toContain('SC_EXPERIMENTAL');
+  });
+
   it('REFUSES a sub-critical pressure (P ≤ Pcrit): SC_SUBCRITICAL_PRESSURE, bare result, no badge', { timeout: 120_000 }, async () => {
     const props: PropsAPI = await getProps();
     // 6 MPa < Pcrit(CO2) = 7.377 MPa ⇒ the fluid is NOT supercritical.

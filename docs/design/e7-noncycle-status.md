@@ -280,6 +280,20 @@ SC_PROPS_RANGE(info clamp)** — all four honest and load-bearing. `provenance.e
 e7-sc-0.1.0`; the shared `engine` block stays frozen at `{cycle, e1}`. Table: 48 base + full-band
 refined nodes over [305, 410.37] K (the worker RANGE policy band), cp-capture ≥ 99%.
 
+### ζ in-band golden headline (`plate-sc-sco2-mild`, wasm-cpu — EXPERIMENTAL, review physics#1)
+
+The honest-regime companion to the deterioration-hot flagship: **300 W** / ṁ **0.06 kg/s** (1/3 the
+power, 4× the flow) on the same 5-bore sample plate at 8 MPa CO2. **Peak T_w (Tmax) 323.56 K** — well
+INSIDE the property band (top 405.89 K), so the Jackson closure runs UN-CLAMPED through the full
+conduction/flow-split solve. **Mixed exit 305.62 K** — the BULK stays below Tpc (307.82 K), but the
+WALL rises past it (305 → 323.6 K), so the property-ratio `(ρ_w/ρ_b)`, `(c̄p/cp_b)` is exercised
+across the pseudo-critical line on the wall side. Energy closes (duty 300.0 W). **ΔP 253.7 Pa.**
+Converged in 6 outer evals; 65 refined nodes. **Warnings: `SC_EXPERIMENTAL` ONLY** — NO
+`SC_PROPS_RANGE` (clamp-free), NO `SC_DETERIORATION_RISK` (below onset), NO `SC_PSEUDOCRITICAL_CROSSED`
+(bulk sub-Tpc). This is the golden that proves the coupled supercritical solve is sane at a physical
+operating point (the flagship pins the clamp arithmetic + honesty bookkeeping; this pins the
+correlation). Count guard 20 → 21; the flagship + all pre-ζ fixtures byte-frozen.
+
 ### Warning-code coverage (ζ — 6 codes, all EMITTED by a test)
 
 | Code | Web test | Native test |
@@ -330,22 +344,67 @@ refined nodes over [305, 410.37] K (the worker RANGE policy band), cp-capture �
   firing alongside `SC_PSEUDOCRITICAL_CROSSED` on crossing cases is the honest signal (the
   smoke pins it; the ζ.3 golden will carry it).
 
+### ζ gate-review disposition (2026-07-16)
+
+The pre-gate adversarial review (physics/numerics, transliteration/determinism, contracts/coverage)
+raised no BLOCKER. Every finding is FOLDED (fixed in code) or RECORDED (documented as intentional),
+across two commits. Commit 1 fixes were all byte-neutral on the committed goldens (no
+`E7_SC_ENGINE_VERSION` bump); commit 2 added the in-band golden `plate-sc-sco2-mild` (count 20→21)
+and coverage. All pre-ζ fixtures + the flagship `plate-sc-sco2` fixture stay byte-frozen.
+
+| Finding | Disposition |
+|---|---|
+| **physics#1 / parity F3** — no in-band system golden (whole surface is clamp/deterioration-hot) | FOLDED — added `plate-sc-sco2-mild` (300 W / 0.06 kg/s): Tmax 323.6 K well INSIDE the band (405.9 K), warnings `[SC_EXPERIMENTAL]` only (NO clamp, NO deterioration). The wall crosses Tpc while the bulk stays below, exercising the un-clamped Jackson property-ratio through a real coupled solve. Native gate + web byte-gate cover it; asserts pin clamp-free + deterioration-free. |
+| **physics#2 / contracts#6** — SBO i_pc reference-convention dependence | FOLDED — confirmed against Zhu 2019 that `SBO = q/(G·i_pc)` uses the ABSOLUTE `h(Tpc,P)` (not a difference); CoolProp HEOS R744 shares Zhu's Span–Wagner reference. Kept absolute i_pc; replaced the reference-fragile `ipc>0` guard with a finite-check; documented the derivation; PINNED the R744 reference state on both engines (fixed-T anchors, ±2 kJ/kg). No version bump (byte-neutral). |
+| **physics#3 / parity F2** — refinement node-set flip risk at the cross-engine tolerance gate | FOLDED — added a node-set PARITY PIN: both golden bands' deterministic refined node count (65) is pinned in each case JSON (`scTableBuild.expectedNodes`) and asserted on BOTH engines (native golden test + web propTable test), so a WASM-vs-native node-set divergence fails loudly. Predicate unchanged (no fixture regen). |
+| **physics#4** — PLOS datapoint not apples-to-apples | FOLDED — the cited PLOS One pone.0159602 (Yang) is a COOLING gas-cooler study (heated-wall n-branch N/A), tube D 0.7/1.4/2.16 mm (the test's 1 mm is representative in-range, not matched). Re-framed the h check as an ORDER-OF-MAGNITUDE sanity (2–8 kW/m²K), documented the mismatch, kept the exact-Nu arithmetic check as the load-bearing content. Both engines. |
+| **physics#5** — refinement stop metric (linear) ≠ query interpolant (FC cubic) | RECORDED — documented the linear proxy as an INTENTIONAL conservative bound on the cubic error near the cp peak (FC flattens at a local max), backstopped by the ≥90% cp-capture assertion + the dense full-band refinement. Both engines' `CP_REFINE_TOL` comment. |
+| **physics#6** — jacksonN branch-3 applied to cooled-wall iterates | FOLDED — guarded the branch-3 fall-through on `T_b < T_w` (cooled-wall iterate ⇒ reference n = 0.4). Byte-neutral on the golden (verified via goldens:check; the wall is heated at convergence, bootstrap has c̄p=cp_b). Both engines. |
+| **physics#7** — SC_WALL_ALLOWANCE (100 K) vs the 648 K excursion | RECORDED — the hot golden's clamp is deterministic policy (accepted). The new in-band mild golden (physics#1) is the answer: it DEMONSTRATES a physically-sensible un-clamped supercritical cold plate on the sample geometry, closing the "cannot demonstrate un-clamped" concern. |
+| **physics#8** — reported dPacc signed-sum vs pressure floor | FOLDED — dPacc accumulation stops once the pressure floors, staying consistent with the floored dP. Un-floored marches (the goldens) unchanged; dPacc is not serialized. Both engines. |
+| **parity F1** — native CHANNEL_SPEC_INVALID drops the `Tin=` field | FOLDED — appended the `Tin=… K` term (fatal() text is not byte-gated across engines, only the code). |
+| **contracts#1** — native APP layer ignores `phase` (silent E0 for supercritical) | FOLDED — added native-app `prepareSupercriticalRun` + `preparePlateRun` exhaustive dispatcher; both app seams route through it and pass `scTable` into `simulatePlate`. Test: app path solves supercritical byte-identically to the engine path (SC_EXPERIMENTAL + e7-sc provenance) and the sub-Pcrit refusal surfaces + bare-E0s via the app path. |
+| **contracts#2** — SC_LOW_RE never asserted EMITTED on the web | FOLDED — added a laminar (low-ṁ) real-CoolProp e2e test asserting the `SC_LOW_RE` code is emitted through the couple. |
+| **contracts#3** — TEC×supercritical seam absent on this branch | FLAGGED for the integrator (see below) — no on-branch defect; an integration-time reconciliation. |
+| **contracts#4** — stale phase-dispatch checklist | FOLDED — ticked the six delivered sites + added the native-worker prep row (see the list below). |
+| **contracts#5** — symmetric-bore golden leaves sc flowSplit asymmetric-split ungated | FOLDED — added a native sc `splitFlowSupercritical` unit fixture over unequal bores (ṁ ∝ √A discrimination + equalized common ΔP) + a symmetric control; recorded the note. |
+| **contracts#7** — native toString(ChannelPhase) defaulting ternary | FOLDED — converted to an exhaustive no-default `switch` (a future 4th phase fails to compile, not mislabels). |
+
+### Integrator flags (at-merge reconciliation — MUST address)
+
+1. **TEC × supercritical seam (contracts#3).** This branch (off `508b264`) predates the integration's
+   `TEC_UNSUPPORTED_MODE` seam (added for E1/sp/E4 composition under TEC). At merge with the E7γ TEC
+   lane, add `'supercritical'` to whichever composition guard rejects sp/E4 under TEC (BOTH engines) +
+   a test — otherwise a `tec` rect on a supercritical plate silently composes an undefined TEC stage
+   over the Jackson solve. Integration-time only; no on-branch fix possible (no TEC types here).
+2. **Native single-phase APP prep is deferred.** `preparePlateRun` routes `channels.phase ==
+   'singlePhase'` through the two-phase prep (no `buildLiquidPropTable` ported to the native app), so a
+   single-phase spec via the native app degrades to the uniform-h solve emitting `SP_PROPS_RANGE` — the
+   pre-existing accepted β app-wiring gap, NOT a silent E0. Wiring a real native-app `prepareSinglePhaseRun`
+   (build the LiquidPropTable app-side) is a later β slice; the supercritical path is fully wired.
+
 ## Phase-dispatch site list (for the γ/δ/ε/ζ integrator)
 
-`ChannelPhase` is a two-value discriminant (`twoPhase`/`singlePhase`) today. When ζ adds
-`'supercritical'`, EVERY site below must route it or fail closed. Commit 2 added an exhaustiveness
-guard at the three **solve/prep dispatch** sites (marked ✅ — a missing case there is now a compile
-error): a future value cannot silently run two-phase through them. The remaining sites are NOT yet
-guarded and are the ζ.0 checklist:
+`ChannelPhase` now has THREE values (`twoPhase`/`singlePhase`/`supercritical`). EVERY site below
+routes it or fails closed. ζ.0 delivered the remaining checklist and the ζ gate-remediation added the
+last uncovered seam (the native APP worker, review contracts#1); all boxes are now ✅. A missing case
+at the exhaustive-switch sites is a compile error, so a future 4th value cannot silently run
+two-phase through them:
 
 - ✅ **web solve dispatch** — `src/engine/plate/index.ts` (`phase ?? 'twoPhase'` + `assertNever`).
 - ✅ **native solve dispatch** — `native/libs/plate/src/simulate.cpp` (no-default `switch(phase)`).
 - ✅ **web prep dispatch** — `src/engine/worker/engine.worker.ts` (`assertNever`).
-- ☐ **web prep guard** — `src/engine/worker/channelsPrep.ts` (`phase !== 'singlePhase'` pass-through).
-- ☐ **golden materialize** — `src/engine/validation/caseRunner.ts` (`phase === 'singlePhase'`).
-- ☐ **discriminant** — `src/engine/types.ts` `ChannelPhase` + `native/.../types.hpp` `ChannelPhase`.
-- ☐ **native json adapters** — `parseChannelPhase`/`toString` in `json_adapters.cpp`.
-- ☐ **provenance versions** — `currentProvenanceVersions()` (`caseRunner.ts`) + a new
-  `E7_*_ENGINE_VERSION`.
-- ☐ **native gate lists** — `golden.cpp` `kKnownNativeGates`+`kDelegatedGatesByKind`,
+- ✅ **native APP prep dispatch** — `native/apps/cryostudio/solver_thread.cpp` `preparePlateRun`
+  (exhaustive no-default `switch(phase)`; supercritical → the native `prepareSupercriticalRun`).
+  Both app seams (`SolverThread::doAuto`, `plate_e2e_cli`) route through it. **Delivered in the ζ
+  gate remediation — review contracts#1** (this seam previously ignored `phase` and silently E0'd a
+  supercritical spec). NOTE: `singlePhase` here routes through the two-phase prep (no ported
+  `buildLiquidPropTable` in the app → SP_PROPS_RANGE + E0), a deferred β app-wiring slice.
+- ✅ **web prep guard** — `src/engine/worker/channelsPrep.ts` (`prepareSupercriticalRun`).
+- ✅ **golden materialize** — `src/engine/validation/caseRunner.ts` (`phase === 'supercritical'`).
+- ✅ **discriminant** — `src/engine/types.ts` `ChannelPhase` + `native/.../types.hpp` `ChannelPhase`
+  (native `toString` is now an exhaustive no-default `switch`, review contracts#7).
+- ✅ **native json adapters** — `parseChannelPhase`/`toString` in `json_adapters.cpp`.
+- ✅ **provenance versions** — `currentProvenanceVersions()` (`caseRunner.ts`) + `E7_SC_ENGINE_VERSION`.
+- ✅ **native gate lists** — `golden.cpp` `kKnownNativeGates`+`kDelegatedGatesByKind`,
   `native-ownership.json`, `warnings_registry.cpp`, `CMakeLists.txt` ctest.

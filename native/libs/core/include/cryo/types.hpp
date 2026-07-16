@@ -565,9 +565,18 @@ inline constexpr const char* toString(BoilingCorrelation c) {
 enum class ChannelPhase : uint8_t { TwoPhase, SinglePhase, Supercritical };
 
 inline constexpr const char* toString(ChannelPhase p) {
-  return p == ChannelPhase::TwoPhase       ? "twoPhase"
-         : p == ChannelPhase::SinglePhase  ? "singlePhase"
-                                           : "supercritical";
+  // EXHAUSTIVE switch, no default (review contracts#7): a future 4th ChannelPhase fails to compile
+  // here (-Werror=switch) instead of silently serializing as "supercritical" (the old catch-all
+  // ternary's final arm), matching the no-default dispatch guard in simulate.cpp.
+  switch (p) {
+    case ChannelPhase::TwoPhase:
+      return "twoPhase";
+    case ChannelPhase::SinglePhase:
+      return "singlePhase";
+    case ChannelPhase::Supercritical:
+      return "supercritical";
+  }
+  return "twoPhase";  // unreachable (switch is exhaustive); a ChannelPhase absent ⇒ TwoPhase anyway.
 }
 
 /// Present ⇒ the E1 per-channel march replaces the uniform coolant BC.

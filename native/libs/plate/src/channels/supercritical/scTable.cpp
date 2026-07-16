@@ -18,6 +18,10 @@ namespace cryo::plate {
 namespace {
 
 constexpr int TPC_SCAN_N = 4096;
+// The stop metric is the LINEAR midpoint error; runtime lookups use the FC cubic. The linear proxy
+// is an intentional, CONSERVATIVE bound on the cubic error near the cp peak (FC flattens at a local
+// max), backstopped by the ≥90% cp-capture assertion + the dense full-band refinement. Mirror of
+// propTable.ts CP_REFINE_TOL (review physics#5).
 constexpr double CP_REFINE_TOL = 0.02;
 // Insertion budget for the FULL-BAND accuracy refinement (mirror of MAX_BAND_REFINE_NODES).
 constexpr int MAX_BAND_REFINE_NODES = 192;

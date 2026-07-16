@@ -124,6 +124,12 @@ export interface SupercriticalTableBuild {
   tLo: number;
   tHi: number;
   pressure: number;
+  /** Node-set parity pin (review physics#3 / parity F2): the DETERMINISTIC refined node count both
+   * engines' `buildSupercriticalPropTable` must produce over this band. A WASM-vs-native CoolProp
+   * divergence that flipped a node near CP_REFINE_TOL would change this count on one engine only —
+   * asserted in the native golden test + a web propTable test so it fails loudly, not silently in a
+   * tolerance-absorbed result. Documentation-only for the materialize path (not read here). */
+  expectedNodes?: number;
 }
 
 /** Plate input with mesh replaced by a generator reference (triangle soup never embedded). */

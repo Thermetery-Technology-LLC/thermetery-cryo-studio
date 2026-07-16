@@ -168,6 +168,22 @@ describe('buildSupercriticalPropTable — REAL CoolProp CO2 at 8 MPa', () => {
     if (table) expect(Math.abs(table.ipc - 341400)).toBeLessThan(2000);
   });
 
+  // NODE-SET PARITY PIN (review physics#3 / parity F2) — the WEB half (the native half is in
+  // supercritical_golden_test.cpp). The refinement inserts a node iff the midpoint cp interpolation
+  // error exceeds CP_REFINE_TOL; a WASM-vs-native CoolProp last-digit difference near that threshold
+  // could flip a node, giving the engines a different node SET (absorbed by the result tolerance
+  // gates today, but structurally unguarded). Pinning the DETERMINISTIC refined node count over BOTH
+  // committed golden bands to the SAME literal the native gate pins makes any such divergence fail
+  // loudly on whichever engine drifted. The `expectedNodes` field in each case JSON carries 65.
+  it('refined node count over the committed golden bands is the pinned 65 (node-set parity)', () => {
+    const main = buildSupercriticalPropTable(api, 'R744', 305, 410.37317331150786, 8e6).table;
+    const mild = buildSupercriticalPropTable(api, 'R744', 305, 405.8945295861622, 8e6).table;
+    expect(main).not.toBeNull();
+    expect(mild).not.toBeNull();
+    expect(main?.T.length).toBe(65); // plate-sc-sco2 scTableBuild.expectedNodes
+    expect(mild?.T.length).toBe(65); // plate-sc-sco2-mild scTableBuild.expectedNodes
+  });
+
   it('build is byte-deterministic on real CoolProp', () => {
     const a = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6).table!;
     const b = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6).table!;

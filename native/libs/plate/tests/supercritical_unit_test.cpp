@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "cryo/plate/channels/geodesic.hpp"
+#include "cryo/plate/channels/supercritical/flowSplit.hpp"
 #include "cryo/plate/channels/supercritical/hField.hpp"
 #include "cryo/plate/channels/supercritical/jackson.hpp"
 #include "cryo/plate/channels/supercritical/march.hpp"
@@ -139,8 +140,11 @@ void testJacksonNBranches() {
 
 void testJacksonPublishedDatapoint() {
   // CoolProp (R744) literals at 8.0 MPa, T_b=306 K, T_w=312 K (straddling Tpc=307.8223 K),
-  // G=200 kg/m²s, D=1 mm — the PLOS One pone.0159602 condition (peak experimental h ≈ 3-4 kW/m²K).
-  // Mirrors jackson.test.ts exactly.
+  // G=200 kg/m²s, D=1 mm. The exact-Nu check below is the load-bearing content. The h magnitude is
+  // an ORDER-OF-MAGNITUDE sanity, NOT a validation (review physics#4): the cited PLOS One
+  // pone.0159602 (Yang) is a COOLING gas-cooler study whose heated-wall n-branch does not apply, and
+  // its tube diameters are 0.7/1.4/2.16 mm (D=1 mm here is a representative in-range value, not
+  // matched). Mirrors jackson.test.ts.
   cp::JacksonInput inp;
   inp.Re_b = (200.0 * 0.001) / 4.644923e-5;
   inp.mu_b = 4.644923e-5;
@@ -160,7 +164,9 @@ void testJacksonPublishedDatapoint() {
   ct::check(std::abs(r.Nu - 50.0145) < 0.01, "jackson: Nu vs hand computation");
   const double h = (r.Nu * inp.k_b) / 0.001;
   ct::check(std::abs(h / 1e3 - 3.898) < 0.01, "jackson: h = 3.898 kW/m2K");
-  ct::check(h > 3500 * 0.7 && h < 3500 * 1.3, "jackson: within the published band ±30%");
+  // Order-of-magnitude plausibility band for turbulent near-critical sCO2 (NOT a matched-datapoint
+  // tolerance — the cited PLOS work is an unmatched cooling condition). Mirrors jackson.test.ts.
+  ct::check(h > 2000 && h < 8000, "jackson: physically plausible O(few kW/m2K)");
 
   // c̄p derivative limit: wall == bulk collapses the property ratios to 1.
   cp::JacksonInput lim;
@@ -393,6 +399,42 @@ void testWarningsBytePinned() {
             "warnings: scPseudocriticalCrossed byte-pinned");
 }
 
+// review contracts#5: the sc golden uses the symmetric sample plate (5 equal bores), so its
+// mdotRelTol gate exercises no flow-split DISCRIMINATION — the SPECIALIZED native
+// splitFlowSupercritical copy's unequal-bore behavior rides on the shared-arithmetic argument
+// alone. This cheap fixture pins that discrimination directly on the sc copy: unequal bores must
+// receive unequal ṁ that equalizes the common ΔP, and equal bores ⇒ equal ṁ. Synthetic channel
+// model ΔP = ṁ²/A (monotone in ṁ; area-proportional init is NOT the solution, so the redistribution
+// loop actually runs): equal-ΔP ⇒ ṁ_i ∝ √A_i.
+void testFlowSplitAsymmetricDiscrimination() {
+  auto model = [](const std::vector<double>& A) {
+    return [A](int i, double m) {
+      cp::SupercriticalMarchResult r;
+      r.dP = (m * m) / A[static_cast<std::size_t>(i)];  // ΔP = ṁ²/A
+      r.pressureFloored = false;
+      return r;
+    };
+  };
+  // Asymmetric bores A = [1, 4], total ṁ = 3 ⇒ solution ṁ ∝ √A = [1, 2] (equalizes ΔP = 1).
+  const std::vector<double> A = {1.0, 4.0};
+  const cp::SupercriticalSplitResult s = cp::splitFlowSupercritical(3.0, A, model(A), {});
+  ct::check(s.converged, "flowSplit(asym sc): converges");
+  ct::check(s.mdot[1] > s.mdot[0], "flowSplit(asym sc): the larger bore draws MORE ṁ (discrimination)");
+  ct::check(std::abs(s.mdot[0] - 1.0) < 1e-2 && std::abs(s.mdot[1] - 2.0) < 1e-2,
+            "flowSplit(asym sc): ṁ ∝ √A per the ΔP=ṁ²/A model");
+  const double dp0 = (s.mdot[0] * s.mdot[0]) / A[0];
+  const double dp1 = (s.mdot[1] * s.mdot[1]) / A[1];
+  ct::check(std::abs(dp0 - dp1) / std::max(dp0, 1.0) < 2e-3,
+            "flowSplit(asym sc): the common ΔP is equalized across unequal bores");
+  ct::check(s.ratio > 1.5, "flowSplit(asym sc): ratio reflects the ~2× ṁ spread (not the symmetric 1)");
+  // Symmetric control (the golden's regime): equal bores ⇒ equal ṁ, ratio 1.
+  const std::vector<double> Asym = {2.0, 2.0, 2.0};
+  const cp::SupercriticalSplitResult ss = cp::splitFlowSupercritical(6.0, Asym, model(Asym), {});
+  ct::check(std::abs(ss.mdot[0] - 2.0) < 1e-9 && std::abs(ss.mdot[1] - 2.0) < 1e-9 &&
+                std::abs(ss.mdot[2] - 2.0) < 1e-9,
+            "flowSplit(sym sc): equal bores ⇒ equal ṁ (the golden's trivially-satisfied regime)");
+}
+
 }  // namespace
 
 int main() {
@@ -401,6 +443,7 @@ int main() {
   testJacksonPublishedDatapoint();
   testHFieldDispatchAndClampRegression();
   testMarch();
+  testFlowSplitAsymmetricDiscrimination();
   testCoupleDispatchAndBadges();
   testRefusalBareResult();
   testWarningsBytePinned();

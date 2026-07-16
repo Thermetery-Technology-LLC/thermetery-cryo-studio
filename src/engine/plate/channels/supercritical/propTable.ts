@@ -37,7 +37,18 @@ import { fcTangents, hermite } from '../satTable';
 const DEFAULT_N_BASE = 48;
 /** Fine scan resolution for locating Tpc (argmax cp) and the band cp maximum. (P, band)-only. */
 const TPC_SCAN_N = 4096;
-/** Midpoint cp interpolation tolerance for the refinement stop, relative. */
+/**
+ * Midpoint cp interpolation tolerance for the refinement stop, relative.
+ *
+ * The stop metric is the LINEAR midpoint error `|0.5·(cpA+cpB) − cp(Tm)|/cp(Tm)`, whereas every
+ * runtime cp lookup uses the Fritsch–Carlson monotone CUBIC (`makeMultiInterp` → `hermite`). The
+ * linear proxy is INTENTIONAL (review physics#5): it is a strictly CONSERVATIVE bound on the cubic
+ * error near the cp peak — FC flattens to zero tangents at a local max, so the cubic tracks the
+ * spike at least as well as the chord it refines against, i.e. the linear error over-estimates the
+ * cubic error there. The stop is additionally backstopped by (a) the ≥90% cp-capture assertion
+ * below (a direct guarantee on the cubic's peak) and (b) the dense full-band refinement (≈0.14 K
+ * gaps on the golden band ⇒ >99.9% capture), so the proxy↔query gap is immaterial in practice.
+ */
 const CP_REFINE_TOL = 0.02;
 /**
  * Insertion budget for the FULL-BAND accuracy refinement (below). The 8 MPa spike needs ~40-80

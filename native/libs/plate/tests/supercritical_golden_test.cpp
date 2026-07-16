@@ -179,6 +179,17 @@ void runScCase(const std::string& caseId) {
     ct::check(cpTab >= 0.9 * table.cpMax, caseId + ": cp-capture ≥ 90%",
               "tab=" + std::to_string(cpTab) + " true=" + std::to_string(table.cpMax));
   }
+  // NODE-SET PARITY PIN (review physics#3 / parity F2). The refinement is a discrete threshold on
+  // cross-engine CoolProp cp values; a WASM-vs-native last-digit difference near CP_REFINE_TOL could
+  // flip one node, giving the two engines a DIFFERENT node set (absorbed by the result tolerance
+  // gates, but structurally unguarded for the gated warning multiset). The case pins the
+  // DETERMINISTIC refined node count both engines must reproduce; a divergence fails HERE loudly on
+  // whichever engine drifted, instead of silently in a near-threshold future case.
+  if (stb.contains("expectedNodes")) {
+    const std::size_t expectedNodes = stb.at("expectedNodes").get<std::size_t>();
+    ct::check(table.T.size() == expectedNodes, caseId + ": refined node-set parity (count)",
+              "native=" + std::to_string(table.T.size()) + " pinned=" + std::to_string(expectedNodes));
+  }
 
   // Provenance guard (the sp parity#3 pattern): the case's authored band = the worker RANGE
   // policy (channelsPrep.ts prepareSupercriticalRun): tHi = max(Tin+60, T(h(Tin)+1.5·ΣP/ṁ)+100).
@@ -219,10 +230,32 @@ void runScCase(const std::string& caseId) {
     actW.emplace_back(w.code, std::string());
     if (w.code == "SC_EXPERIMENTAL") expPresent = true;
   }
-  for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
+  bool expClamp = false, expDeterioration = false, expCrossed = false;
+  for (const json& c : exWrap.at("warningCodes")) {
+    const std::string code = c.get<std::string>();
+    expW.emplace_back(code, std::string());
+    if (code == "SC_PROPS_RANGE") expClamp = true;
+    if (code == "SC_DETERIORATION_RISK") expDeterioration = true;
+    if (code == "SC_PSEUDOCRITICAL_CROSSED") expCrossed = true;
+  }
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());
   ct::check(expPresent, caseId + ": SC_EXPERIMENTAL present on the solved golden");
+
+  // Honest-regime witness (review physics#1): the in-band mild golden carries NEITHER the
+  // band-edge clamp (SC_PROPS_RANGE) NOR the deterioration warning — it exercises the un-clamped
+  // Jackson closure through a real solve. The flagship golden is the deterioration-hot artifact.
+  // Assert the NATIVE result's clamp/deterioration state matches the (web) expected multiset
+  // explicitly, so the mild case cannot silently regress into the clamped regime on the native
+  // engine (beyond the multiset gate, this pins the intent per case).
+  bool actClamp = false, actDeterioration = false;
+  for (const cryo::SimWarning& w : r.warnings) {
+    if (w.code == "SC_PROPS_RANGE") actClamp = true;
+    if (w.code == "SC_DETERIORATION_RISK") actDeterioration = true;
+  }
+  ct::check(actClamp == expClamp,
+            caseId + ": SC_PROPS_RANGE parity (the in-band witness stays clamp-free)");
+  ct::check(actDeterioration == expDeterioration, caseId + ": SC_DETERIORATION_RISK parity");
 
   // Supercritical channel-result parity.
   ct::check(r.channels.has_value(), caseId + ": channels present");
@@ -238,8 +271,15 @@ void runScCase(const std::string& caseId) {
       const double e = ec.at("mixedExitTemperature").get<double>();
       ct::check(std::abs(*ch.mixedExitTemperature - e) <= dTmaxK, caseId + ": mixedExitTemperature",
                 "native=" + std::to_string(*ch.mixedExitTemperature) + " web=" + std::to_string(e));
-      // The crossing itself: the mixed exit sits ABOVE Tpc while the 305 K inlet sits below.
-      ct::check(*ch.mixedExitTemperature > table.Tpc, caseId + ": bulk exit crossed Tpc");
+      // Crossing state keyed off the expected multiset: the flagship deterioration-hot golden
+      // crosses Tpc on the BULK (mixed exit above Tpc); the mild in-band witness does NOT (its bulk
+      // stays below Tpc while only the WALL rises past it — the property-ratio is still exercised
+      // across the spike on the wall side).
+      if (expCrossed)
+        ct::check(*ch.mixedExitTemperature > table.Tpc, caseId + ": bulk exit crossed Tpc");
+      else
+        ct::check(*ch.mixedExitTemperature < table.Tpc,
+                  caseId + ": in-band witness bulk stays below Tpc (only the wall crosses)");
     }
     ct::check(std::abs(ch.mixedExitSuperheat - ec.at("mixedExitSuperheat").get<double>()) <= 1e-9,
               caseId + ": mixedExitSuperheat == 0");

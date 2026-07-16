@@ -33,13 +33,25 @@ describe('jacksonN (three-branch exponent, D-E7-27)', () => {
   });
 });
 
-describe('jacksonNu vs a published sCO2 datapoint', () => {
+describe('jacksonNu — closure arithmetic + near-critical sCO2 order-of-magnitude sanity', () => {
   // CoolProp (R744) property LITERALS at 8.0 MPa, computed at T_b = 306 K and T_w = 312 K (a station
-  // straddling Tpc(8 MPa) = 307.82 K), G = 200 kg/m²·s, D = 1 mm. The condition and the experimental
-  // magnitude are from the PLOS One open-access study (Wang et al., PLoS ONE, doi 10.1371/journal.
-  // pone.0159602): near-pseudocritical sCO2 peak h ≈ 3-4 kW/m²·K at G ≈ 200 kg/m²·s, model error
-  // ~20%. The closure is Jackson (2002). This checks BOTH the closure arithmetic (exact Nu) AND that
-  // the predicted h lands in the published experimental band within the correlation's stated ±30%.
+  // straddling Tpc(8 MPa) = 307.82 K), G = 200 kg/m²·s, D = 1 mm. The closure is Jackson (2002).
+  //
+  // HONEST SCOPE (review physics#4). The FIRST test below is a real, exact check: it pins the
+  // closure ARITHMETIC (c̄p, Pr̄, n, Nu) against a hand evaluation — that is the load-bearing content.
+  // The SECOND is only an ORDER-OF-MAGNITUDE plausibility check, NOT an experimental validation, and
+  // is documented as such:
+  //   • The cited PLOS One study (Yang, "Numerical Study on the Heat Transfer of Carbon Dioxide in
+  //     Horizontal Straight Tubes under Supercritical Pressure," PLoS ONE 11(7):e0159602, doi
+  //     10.1371/journal.pone.0159602) is a COOLING (gas-cooler) condition; the Jackson HEATED-wall
+  //     n-branch does NOT apply to it, so its data cannot validate this branch like-for-like.
+  //   • Its tube diameters are 0.7 / 1.4 / 2.16 mm; the D = 1 mm here is a representative value INSIDE
+  //     that range, not a matched geometry (and h ∝ Dh^−0.18, so a diameter mismatch shifts the
+  //     prediction by ~10-20%). G, q″ and wall-flux history are likewise not matched.
+  // So the second test asserts only that the predicted h lands in the physically-expected O(few
+  // kW/m²K) band for turbulent near-pseudocritical sCO2 — a sanity floor/ceiling, deliberately NOT a
+  // tight ±% around a specific datapoint (which would misrepresent an unmatched comparison as a
+  // validation).
   const inp = {
     Re_b: (200 * 0.001) / 4.644923e-5, // G·D/μ_b = 4305.78 (turbulent, ≥ 4000)
     mu_b: 4.644923e-5,
@@ -54,7 +66,7 @@ describe('jacksonNu vs a published sCO2 datapoint', () => {
     Tpc: 307.8223,
   };
 
-  it('reproduces the hand-computed Nu (closure arithmetic)', () => {
+  it('reproduces the hand-computed Nu (closure arithmetic — the load-bearing check)', () => {
     const r = jacksonNu(inp);
     expect(r.cpbar).toBeCloseTo((396706.5905 - 303859.0405) / (312 - 306), 3); // 15474.59
     expect(r.Prbar).toBeCloseTo(9.2235, 3);
@@ -62,13 +74,15 @@ describe('jacksonNu vs a published sCO2 datapoint', () => {
     expect(r.Nu).toBeCloseTo(50.0145, 2);
   });
 
-  it('predicts h in the published experimental band (~3-4 kW/m²K) within the correlation ±30%', () => {
+  it('predicts a physically plausible O(few kW/m²K) h for near-critical sCO2 (order-of-magnitude sanity, NOT a validation)', () => {
     const r = jacksonNu(inp);
     const h = (r.Nu * inp.k_b) / 0.001; // W/m²K
-    expect(h / 1e3).toBeCloseTo(3.898, 2);
-    // Published peak experimental h ≈ 3.5 kW/m²K (PLOS One); Jackson's stated band is ±20-30%.
-    expect(h).toBeGreaterThan(3500 * 0.7);
-    expect(h).toBeLessThan(3500 * 1.3);
+    expect(h / 1e3).toBeCloseTo(3.898, 2); // pins the exact arithmetic output
+    // Order-of-magnitude band for turbulent near-pseudocritical sCO2 (roughly a factor of ~2 either
+    // way): the closure must not predict a wildly non-physical h. NOT a matched-datapoint tolerance
+    // — the cited PLOS work is an unmatched cooling condition (see the block comment).
+    expect(h).toBeGreaterThan(2000);
+    expect(h).toBeLessThan(8000);
   });
 });
 

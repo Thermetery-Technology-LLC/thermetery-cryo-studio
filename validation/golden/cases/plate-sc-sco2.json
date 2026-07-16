@@ -61,7 +61,8 @@
       "fluid": "R744",
       "tLo": 305,
       "tHi": 410.37317331150786,
-      "pressure": 8000000.0
+      "pressure": 8000000.0,
+      "expectedNodes": 65
     }
   }
 }

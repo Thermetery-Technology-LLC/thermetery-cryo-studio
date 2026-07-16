@@ -100,6 +100,11 @@
       "kind": "plate-sc",
       "ledgerMode": "delegated",
       "nativeGate": "plate::supercritical_golden_test"
+    },
+    "plate-sc-sco2-mild": {
+      "kind": "plate-sc",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::supercritical_golden_test"
     }
   }
 }
