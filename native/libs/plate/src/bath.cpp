@@ -23,6 +23,7 @@
 #include "cryo/plate/channels/satTable.hpp"      // SatInterp / SatSample
 #include "flooded.hpp"                           // buildFloodedRobin, classifySubmerged, floodedZLevel
 #include "level.hpp"                             // FreeVolumeProfile, freeVolumeBelow, LEVEL_BISECT_TOL
+#include "tec.hpp"                               // E7γ TecFold (folded-TEC seam)
 
 namespace cryo::plate {
 
@@ -571,6 +572,11 @@ BathOutcome runBath(const BathArgs& args) {
       family == cryo::BathFamily::NucleatePool ? PICARD_OMEGA_NUCLEATE : PICARD_OMEGA_NATURAL;
 
   // --- conduction solve helper ---------------------------------------------------------------
+  // E7γ folded TEC (D-E7-13): when args.tecFold is present the TEC rects' Neumann load is re-solved
+  // from the latest field each iterate (tecNeumann below), folded into THIS outer loop (no nested
+  // loop). Absent ⇒ tecNeumann == args.neumann and the solve is byte-identical.
+  std::vector<cc::NeumannSource> tecNeumann =
+      args.tecFold != nullptr ? args.tecFold->neumannFor(nullptr) : args.neumann;
   auto solve = [&](const std::vector<cc::RobinFace>& robin, double tolerance,
                    const std::vector<double>& initialT) -> cc::ConductionSolution {
     cc::ConductionProblem problem;
@@ -581,7 +587,7 @@ BathOutcome runBath(const BathArgs& args) {
     problem.solid = solid;
     problem.k = input.material.k;
     problem.robin = robin;
-    problem.neumann = args.neumann;
+    problem.neumann = tecNeumann;
     problem.tolerance = tolerance;
     problem.maxIterations = input.maxIterations.value_or(5000);
     problem.initialT = initialT;
@@ -608,6 +614,10 @@ BathOutcome runBath(const BathArgs& args) {
   double prevQ = 0;
   bool hasPrevQ = false;
   auto evalG = [&](const std::vector<double>* w) -> Evaluation {
+    // E7γ folded TEC: advance the relaxed Qh from the PREVIOUS field before this solve, so the wall
+    // fNorm reflects the combined wall + TEC-load convergence (one loop). Bootstrap (prevT empty)
+    // keeps the die-power Qh initialised above.
+    if (args.tecFold != nullptr && !prevT.empty()) tecNeumann = args.tecFold->neumannFor(&prevT);
     Evaluation ev;
     ev.h = closure.h(w);
     ev.robin = buildRobin(ev.h);

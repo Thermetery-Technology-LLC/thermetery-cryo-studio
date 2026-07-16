@@ -17,6 +17,7 @@
 #include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
 #include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, collectBoundaryFaces, findLoadedCells}
 #include "flooded.hpp"  // runFloodedPool, floodedSourceMissing, floodedTableMissing (E4/P2)
+#include "tec.hpp"  // E7γ TEC: runTecE0 (E0 direct solve) + TecFold (folded bath seam)
 
 namespace cryo::plate {
 
@@ -74,7 +75,8 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
                                     const std::vector<ContactTrack>& contactTracks,
                                     double appliedPower, double droppedPower, double wettedArea,
                                     double faceArea, std::vector<SimWarning>& warnings,
-                                    std::optional<double> TfluidRefOpt = std::nullopt) {
+                                    std::optional<double> TfluidRefOpt = std::nullopt,
+                                    const std::map<const cryo::HeatSourceRect*, double>* tecColdByRect = nullptr) {
   const double TfluidRef = TfluidRefOpt.value_or(input.Tcoolant);
   const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
                             static_cast<std::size_t>(grid.nz);
@@ -163,14 +165,21 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
       }
       const double TbaseSrc = n > 0 ? sum / static_cast<double>(n) : qnan();
       const double R = *t.rect->contactResistance;  // K·mm²/W, validated at load placement
+      // E7γ (D-E7-13): a rect carrying `tec` anchors the junction on the TEC COLD side Tc, not the
+      // plate-base TbaseSrc (the cells carry Qh ≈ the HOT side Th). Q_die = rect->power unchanged.
+      double anchor = TbaseSrc;
+      if (tecColdByRect != nullptr) {
+        const auto it = tecColdByRect->find(t.rect);
+        if (it != tecColdByRect->end()) anchor = it->second;
+      }
       cryo::ContactSourceResult e;
       e.label = t.rect->label;
-      e.TbaseAvg = TbaseSrc;
+      e.TbaseAvg = anchor;
       e.appliedPower = t.rect->power;
       e.contactResistance = R;
       // (power / (w·d))·R″·1e-6 — kept as the same arithmetic expression as the web
       // source for exact FP parity; 1e-6 converts R″ mm²→m².
-      e.junctionTemp = TbaseSrc + (t.rect->power / (t.rect->w * t.rect->d)) * R * 1e-6;
+      e.junctionTemp = anchor + (t.rect->power / (t.rect->w * t.rect->d)) * R * 1e-6;
       cs.push_back(std::move(e));
     }
     r.contactSources = std::move(cs);
@@ -310,6 +319,13 @@ cryo::PlateSimResult simulatePlate(
   std::vector<cc::NeumannSource> neumann;
   std::map<int64_t, double> loadedCellPower;
   std::vector<ContactTrack> contactTracks;  // E5/α — per-rect, beside the aggregate dedup
+  // E7γ: rects carrying a usable `tec` (driven by the solved Qh) + the NON-TEC loads only (the E0
+  // direct solve needs the non-TEC baseline field separately). `neumann` still carries every rect
+  // at its die power so the non-TEC modes + aggregate accounting are byte-unchanged. Composition is
+  // wired for E0 (runTecE0) and the BATH base (TecFold); E1/E4 folding is deferred (mirror of
+  // index.ts — a `tec` rect on those applies as a plain die load, no tecStages).
+  std::vector<TecTrack> tecTracks;
+  std::vector<cc::NeumannSource> nonTecNeumann;
   double appliedPower = 0;
   double droppedPower = 0;
   for (const cryo::HeatSourceRect& rect : input.load.sources) {
@@ -337,6 +353,12 @@ cryo::PlateSimResult simulatePlate(
                              "Invalid contact resistance ignored (must be finite and >= 0)."));
       }
     }
+    if (rect.tec.has_value() && tecSpecUsable(*rect.tec)) {
+      tecTracks.push_back({&rect, cells, rect.power, moduleFor(rect)});
+    } else {
+      if (rect.tec.has_value()) warnings.push_back(tecDatasheetUnusable(rect.label));
+      for (int64_t cell : cells) nonTecNeumann.push_back({cell, perCell});
+    }
   }
   if (appliedPower <= 0)
     warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));
@@ -357,6 +379,10 @@ cryo::PlateSimResult simulatePlate(
   // path. nucleatePool consumes the Nitrogen SatTable (`table`); naturalConvection consumes the
   // hardcoded IPA liquid table (bath_ipa_props). This mode never falls back (mirrors plate/index.ts).
   if (isBath) {
+    // E7γ (D-E7-13): TEC composes with the bath via the FOLDED nonlinear seam — the TEC rects' Qh
+    // load is re-solved from the latest base temps inside the bath outer Picard (one loop).
+    std::optional<TecFold> bathTecFold;
+    if (!tecTracks.empty()) bathTecFold.emplace(tecTracks, nonTecNeumann);
     BathArgs bargs;
     bargs.input = input;
     bargs.grid = grid;
@@ -369,10 +395,24 @@ cryo::PlateSimResult simulatePlate(
     bargs.neumann = neumann;
     bargs.appliedPower = appliedPower;
     bargs.backend = be;
+    if (bathTecFold.has_value()) bargs.tecFold = &*bathTecFold;
     if (onProgress) bargs.onProgress = onProgress;
     const BathOutcome outcome = runBath(bargs);
     for (const auto& w : outcome.warnings) warnings.push_back(w);
     if (!outcome.ok) return gridResult(grid, std::move(warnings), outcome.error);
+    // E7γ: fold decoration from the converged field (stages/coldByRect/honesty warnings + the
+    // Qh-based applied power the plate actually rejects).
+    bool haveTecStages = false;
+    std::vector<cryo::TecStageResult> bathTecStages;
+    std::map<const cryo::HeatSourceRect*, double> bathTecCold;
+    if (bathTecFold.has_value()) {
+      TecFold::FinalizeResult tf = bathTecFold->finalize(outcome.sol.T);
+      for (const auto& w : tf.warnings) warnings.push_back(w);
+      bathTecStages = std::move(tf.stages);
+      bathTecCold = std::move(tf.coldByRect);
+      appliedPower = tf.appliedPower;
+      haveTecStages = true;
+    }
     if (outcome.sol.excludedSolidCells > 0) {
       warnings.push_back(
           W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
@@ -390,12 +430,19 @@ cryo::PlateSimResult simulatePlate(
     progress(99, "post-processing");
     cryo::PlateSimResult result =
         finalizeResult(input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks,
-                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.TfluidRef);
+                       appliedPower, droppedPower, wettedArea, faceArea, warnings, outcome.TfluidRef,
+                       haveTecStages ? &bathTecCold : nullptr);
     // Present IFF a bath solve produced a result (post-assigned, the channels/flooded presence
     // rule — early-error bath paths returned above and set nothing here).
     result.bath = dec.result;
     // D-E7-15: stamp the bath engine version onto result.provenance ONLY when the bath path ran.
     result.provenance = outcome.provenance;
+    // E7γ: TEC composed over the bath base — the bath keeps its engineVersion, the TEC version
+    // rides tecEngineVersion (D-E7-15/contracts#7); tecStages present-IFF a TEC solve ran.
+    if (haveTecStages) {
+      result.tecStages = std::move(bathTecStages);
+      result.provenance->tecEngineVersion = cryo::E7_TEC_ENGINE_VERSION;
+    }
     progress(100, "done");
     return result;
   }
@@ -485,20 +532,49 @@ cryo::PlateSimResult simulatePlate(
     }
   }
 
-  // --- E0 uniform-h solve --------------------------------------------------------------------
-  progress(30, "solving conduction (CG)");
-  cc::ConductionProblem problem;
-  problem.nx = grid.nx;
-  problem.ny = grid.ny;
-  problem.nz = grid.nz;
-  problem.dx = grid.dx;
-  problem.solid = grid.solid;
-  problem.k = input.material.k;
-  problem.robin = robin;
-  problem.neumann = neumann;
-  problem.tolerance = input.tolerance.value_or(1e-6);
-  problem.maxIterations = input.maxIterations.value_or(5000);
-  const cc::ConductionSolution sol = be->solve(problem);
+  // --- E0 uniform-h solve (TEC composes here via the DIRECT affine solve, D-E7-20) -----------
+  cc::ConductionSolution sol;
+  bool haveTecStages = false;
+  std::vector<cryo::TecStageResult> tecStages;
+  std::map<const cryo::HeatSourceRect*, double> tecColdByRect;
+  std::optional<cryo::ResultProvenance> tecProvenanceBlock;
+  if (!tecTracks.empty()) {
+    progress(30, "solving conduction (TEC direct affine solve)");
+    TecE0Args targs;
+    targs.grid = grid;
+    targs.k = input.material.k;
+    targs.robin = robin;
+    targs.Tcoolant = input.Tcoolant;
+    targs.tolerance = input.tolerance;
+    targs.maxIterations = input.maxIterations;
+    targs.nonTecNeumann = nonTecNeumann;
+    targs.tecTracks = tecTracks;
+    targs.backend = be;
+    const TecOutcome outcome = runTecE0(targs);
+    sol = outcome.sol;
+    for (const auto& w : outcome.warnings) warnings.push_back(w);
+    haveTecStages = outcome.hasStages;
+    if (outcome.hasStages) tecStages = outcome.stages;
+    tecColdByRect = outcome.coldByRect;
+    tecProvenanceBlock = outcome.provenance;
+    // The plate rejects Qh (die power + electrical), not the die power — use the Qh-based applied
+    // power for the energy balance / Rjc / totalPower (the load loop accumulated Q_die).
+    appliedPower = outcome.appliedPower;
+  } else {
+    progress(30, "solving conduction (CG)");
+    cc::ConductionProblem problem;
+    problem.nx = grid.nx;
+    problem.ny = grid.ny;
+    problem.nz = grid.nz;
+    problem.dx = grid.dx;
+    problem.solid = grid.solid;
+    problem.k = input.material.k;
+    problem.robin = robin;
+    problem.neumann = neumann;
+    problem.tolerance = input.tolerance.value_or(1e-6);
+    problem.maxIterations = input.maxIterations.value_or(5000);
+    sol = be->solve(problem);
+  }
 
   if (sol.excludedSolidCells > 0) {
     warnings.push_back(W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
@@ -512,7 +588,12 @@ cryo::PlateSimResult simulatePlate(
   progress(99, "post-processing");
   cryo::PlateSimResult result =
       finalizeResult(input, grid, sol, robin, loadedCellPower, contactTracks, appliedPower,
-                     droppedPower, wettedArea, faceArea, warnings);
+                     droppedPower, wettedArea, faceArea, warnings, std::nullopt,
+                     tecTracks.empty() ? nullptr : &tecColdByRect);
+  // E7γ: present IFF a TEC solve produced valid stages (post-assigned; absent on runaway). TEC
+  // provenance is present-IFF-tec.
+  if (haveTecStages) result.tecStages = std::move(tecStages);
+  if (tecProvenanceBlock.has_value()) result.provenance = tecProvenanceBlock;
   progress(100, "done");
   return result;
 }

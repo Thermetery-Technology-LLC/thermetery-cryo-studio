@@ -50,6 +50,8 @@ add_library(cryo_plate STATIC
   # E7α bath family closure + IPA liquid table (src/engine/plate/bath/*.ts)
   src/bath.cpp
   src/bath_ipa_props.cpp
+  # E7γ TEC (Peltier) stage (src/engine/plate/tec/*.ts)
+  src/tec.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)
@@ -202,6 +204,23 @@ if(CRYO_BUILD_TESTS)
     cryo_fp_strict(plate_bath_unit_test)
     add_test(NAME "plate::bath_unit" COMMAND plate_bath_unit_test)
     set_tests_properties("plate::bath_unit" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E7γ TEC native model coverage + native↔web parity smoke (E0 direct solve + folded bath). The
+  # tec goldens land in γ.3; this pins the transliteration early. COOLPROP-FREE (E0 uniform-h +
+  # naturalConvection internal IPA table), so always registered.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/tec_unit_test.cpp")
+    add_executable(plate_tec_unit_test tests/tec_unit_test.cpp)
+    target_link_libraries(plate_tec_unit_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_tec_unit_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_tec_unit_test)
+    cryo_fp_strict(plate_tec_unit_test)
+    add_test(NAME "plate::tec_unit" COMMAND plate_tec_unit_test)
+    set_tests_properties("plate::tec_unit" PROPERTIES
       LABELS "cpu;plate"
       ENVIRONMENT "${_plate_test_env}")
   endif()
