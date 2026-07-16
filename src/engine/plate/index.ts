@@ -603,12 +603,18 @@ export function runPlateSim(
   // geometry/spec problem it returns ok:false and we fall through to E0 (E1 must
   // never produce a dead result); a missing table degrades with one warning.
   if (input.channels) {
-    // E7β single-phase (waterblock) branch (D-E7-8). Present `channels.phase === 'singlePhase'`
-    // + a usable LiquidPropTable ⇒ the sensible-enthalpy march replaces the two-phase march; the
-    // boiling closure is never reached. Absent/`'twoPhase'` phase falls to the E1 branch below
-    // (byte-identical — the two plate-e1-* goldens are frozen). On a fatal geometry/spec problem
-    // it returns ok:false and we fall through to E0; a missing table degrades with SP_PROPS_RANGE.
-    if (input.channels.phase === 'singlePhase') {
+    // Exhaustive phase dispatch (review contracts#2): a future ChannelPhase (ζ 'supercritical')
+    // fails CLOSED here — assertNever fails to type-check AND throws — instead of silently falling
+    // to the two-phase branch and running the boiling closure. The guard is BEFORE the dispatch so
+    // an unknown phase never reaches the satTable check.
+    const phase = input.channels.phase ?? 'twoPhase';
+    if (phase !== 'singlePhase' && phase !== 'twoPhase') assertNever(phase, 'channels.phase');
+    // E7β single-phase (waterblock) branch (D-E7-8). Present phase 'singlePhase' + a usable
+    // LiquidPropTable ⇒ the sensible-enthalpy march replaces the two-phase march; the boiling
+    // closure is never reached. Absent/'twoPhase' falls to the E1 branch below (byte-identical — the
+    // plate-e1-* goldens are frozen). On a fatal geometry/spec problem it returns ok:false and we
+    // fall through to E0; a missing table degrades with SP_PROPS_RANGE.
+    if (phase === 'singlePhase') {
       if (liquidTable) {
         const outcome = runSinglePhaseChannels({
           input,

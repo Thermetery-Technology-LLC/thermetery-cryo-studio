@@ -2,7 +2,7 @@
 
 Records the state of E7 (α: bath family — LN2 pot + dry-ice bath; β: single-phase
 waterblock; γ: TEC-composed stages; δ: store/UI/presets). Plan of record:
-[PLAN-E7-kickoff.md](../PLAN-E7-kickoff.md), adopted 2026-07-15. Branch: `e7/alpha`.
+[PLAN-E7-kickoff.md](../PLAN-E7-kickoff.md), adopted 2026-07-15. Branch: `e7/beta`.
 Local `ctest` on the vendored w64devkit toolchain plus the web vitest/goldens suites
 remain the gates of record.
 
@@ -105,7 +105,7 @@ sites are byte-mirrored factories (`bath.cpp`) exercised by-inspection.
 
 Branch `e7/beta` off `e7/alpha` @ `67c82c7`. Single-phase is a discriminant on `ChannelFlowSpec`
 (`phase: 'singlePhase'`), reusing the E1 hydraulics/geometry and NEVER calling the boiling closure
-(D-E7-8). Absent `phase` ⇒ two-phase exactly (the two `plate-e1-*` goldens byte-frozen).
+(D-E7-8). Absent `phase` ⇒ two-phase exactly (the three `plate-e1-*` goldens byte-frozen).
 
 | Item | State | Evidence |
 |---|---|---|
@@ -116,6 +116,7 @@ Branch `e7/beta` off `e7/alpha` @ `67c82c7`. Single-phase is a discriminant on `
 | β.4 [S] golden | **DONE** (`fcd9840`) | `plate-sp-waterblock` case (Water, `samplePlate`, fixed inlet T=300K + ṁ=0.02 kg/s, 200 W); `caseRunner` `liquidTableBuild` + `materializePlate` builds the LiquidPropTable + resolves inletEnthalpy; `goldens:gen` wrote **ONLY** `plate-sp-waterblock` (18 skipped); count guard 18→19; ownership entry (kind `plate-sp`, delegated `plate::singlephase_golden_test`) + `golden.cpp` gate lists (`kKnownNativeGates`+`kDelegatedGatesByKind`); native `singlephase_golden_test.cpp` (CoolProp Water build + result-check vs the web oracle). Gate: web 1277/1277, 19/19 (18 byte-untouched vs `67c82c7`); native **135/135** incl. `plate::singlephase_golden_test` parity + `cryoparity` ownership validation. |
 | **Gate β (final)** | **PASSED** (Gate β commit) | web vitest **1278/1278** (+1 NTU check), tsc clean, lint 0-new, module goldens 55/55; 19/19 goldens (`git diff 67c82c7 -- validation/golden/expected` = only the new sp fixture). Native ninja green, ctest `-E gpu` **135/135**. Independent analytic ε-NTU check (below). |
 | **β review — commit 1 (numeric fixes)** | **DONE** (commit 1, see `git log`) | One `E7_SP_ENGINE_VERSION` bump `e7-sp-0.1.0`→`0.2.0` (both engines: `version.ts`, `types.hpp`, `couple.hpp`). **physics#2**: `mixedExitTemperature = interp.TfromH(mixedExitEnthalpy)` — enthalpy-conserving stream mixing, not the flow-weighted exit-T mean; web `couple.ts` + native `couple.cpp`, identical shape, the `mt` accumulation dropped. **physics#1 + parity#4**: the sp orchestrator now reads `interp.clampedLow/High` and emits one `SP_PROPS_RANGE` (info, `spPropsRangeClamp`) when any march lookup clamps, mirroring the two-phase `PROPS_TABLE_CLAMP` line — web + native byte-pinned factory. **contracts#1**: the prep-failure double-emit deduped — `prepareSinglePhaseRun` no longer surfaces the terminal `SP_PROPS_RANGE`; the engine dispatch (`index.ts:668`) is the sole emitter (one code per cause). Fixture regenerated through the provenance gate (log line: `plate-sp-waterblock: wrote`; the 18 others `skipped`). `plate-sp-waterblock`: **mixedExitTemperature 302.39233680952776→302.3923367900877** (Δ≈1.9e-8 K, still 302.39 K — 5 identical channels ⇒ enthalpy mix ≡ flow-weighted T mean to ~ULP), `engineVersion e7-sp-0.1.0→0.2.0`; every other field byte-unchanged, `warnings:[]`. Gate: web vitest 1278/1278, tsc clean, lint 0-new, module goldens 55/55; `git diff d21d725 -- validation/golden/expected` = ONLY `plate-sp-waterblock.json`; native ninja green, ctest `-E gpu` **135/135**. |
+| **β review — commit 2 (gate holes)** | **DONE** (commit 2, see `git log`) | No numeric change (goldens 19/19 byte-unchanged from commit 1). **contracts#2**: exhaustive phase dispatch at the three solve/prep sites — web `index.ts` + `engine.worker.ts` normalize `phase ?? 'twoPhase'` and route an unknown phase to `assertNever` (compile + runtime fail-closed); native `simulate.cpp` guards with a no-default `switch(phase)` (the `-Werror=switch` wettedMode precedent at `:247`). A future ζ `'supercritical'` fails closed instead of silently running two-phase. Full ζ.0 site list recorded below. **parity#1/#2 + contracts#1/#3 + parity#5 coverage** (native `singlephase_unit_test.cpp`, CoolProp-free via a synthetic fixture + `simulatePlate`): a HOT couple case firing `SP_BOILING_ONSET`+`SP_HIGH_EXIT_DT` (parity#1); a distinct-Tcoolant (280≠inlet 300) Rjc case pinning `TfluidRef=inletTemperature` (parity#2, mirrored web `couple.test.ts`); an executing `SP_PROPS_RANGE` emission test (null table ⇒ one critical + E0, contracts#3) + a clamp-form emission test (one info); a `LiquidInterp` clamp/sticky-flag micro-check + `spPropsRangeClamp` byte-pinned message (parity#5). Web `couple.test.ts`: distinct-Tcoolant Rjc, prep-failure e2e (exactly one `SP_PROPS_RANGE` + `ok:true` E0), clamp emission. **parity#3**: native golden `buildLiquidTable` lossy mirror pinned with a comment + a `runSpCase` guard (case band = worker RANGE policy `Tin+max(10,1.5·ΔT)`, full 64-point band, no clamp trim) — recorded why it cannot diverge on this fixture. **contracts#5**: status doc header `e7/alpha`→`e7/beta`, "two `plate-e1-*`"→"three". Review-disposition block appended (16/16 FOLDED or RECORDED). Gate: web vitest **1281/1281** (+3), tsc clean, lint 0-new, module goldens 55/55, goldens 19/19 byte-unchanged; native ninja green, ctest `-E gpu` **135/135** (`plate::singlephase_unit` now 12 checks incl. the couple predicates). |
 
 ### Waterblock golden headline (`plate-sp-waterblock`, wasm-cpu)
 
@@ -172,7 +173,7 @@ cases; the single-phase orchestrator imports NONE of `gungorWinterton`/`kandlika
 
 - **Native single-phase `couple.cpp` re-expresses the geometry scaffolding** (classify/faces/label/
   ports/geoms) rather than sharing the two-phase `couple.cpp` — the two-phase file is byte-frozen
-  (the two `plate-e1-*` goldens gate it). Byte-freeze safety over DRY (same stance as the web
+  (the three `plate-e1-*` goldens gate it). Byte-freeze safety over DRY (same stance as the web
   orchestrator's duplication).
 
 - **Dedicated `singlephase_golden_test.cpp`** (the α `bath_golden_test` CoolProp-isolation precedent,
@@ -195,3 +196,63 @@ cases; the single-phase orchestrator imports NONE of `gungorWinterton`/`kandlika
   conservative (die-temp-over-predicting) but real limit; the user-frozen scope pins the closure to
   the shipped `singlePhaseNu` (no Hausen entrance-length Nu). Visible in the golden's `hMean≈628.5 =
   4.36·k/Dh` and the honestly-hot `Tmax=367.20 K`.
+
+- **`SP_BOILING_ONSET` fixed-P `Tsat` is directionally NON-conservative, magnitude negligible
+  (physics#4 — wording).** Onset fires when `peakWallT > table.Tsat` at the INLET pressure; the true
+  local `Tsat` falls as P drops downstream, so real onset is slightly EARLIER than the fixed-P test
+  flags it — the simplification under-warns, the opposite of "conservative." Magnitude ≈ 5 mK
+  (`dTsat/dP ≈ 1.6e-4 K/Pa × 29 Pa ΔP`), negligible for liquid ΔP and offset by the ONB criterion
+  carrying no nucleation-superheat allowance. Characterized here as "negligible," not "conservative."
+
+- **`ChannelResult.Tf[last]` is the last-bin START temperature (~0.14 K below the true channel exit),
+  so D-E7-10's "the exit T is `Tf[last]`" is imprecise (physics#5 — wording).** `Tf = m.T` is the
+  bin-start profile; the true exit is `exit.T` and the reported `mixedExitTemperature` is built from
+  it (now enthalpy-conserving, commit 1). Energy is conserved exactly (per-channel ΔH = 10000 J/kg,
+  duty 199.99999 W); only the plan phrasing was loose. The authoritative single-phase exit reading is
+  `mixedExitTemperature`; `Tf` is a bin-start profile. Mirrors the two-phase bin-start convention.
+
+## Review disposition — β (16 findings, all MINOR/NOTE; no BLOCKER/MAJOR)
+
+The pre-Gate-β adversarial review (parity/physics/contracts lenses) raised 16 findings. All are
+FOLDED (fixed in the two review commits) or RECORDED (accepted, with reason). No blockers/majors.
+
+| # | Finding | Disposition | Reason |
+|---|---|---|---|
+| physics#1 | SP orchestrator never reads the table clamp flags (silent out-of-band props) | **FOLDED** (c1) | Both engines now emit `SP_PROPS_RANGE` (info, `spPropsRangeClamp`) when `interp.clampedLow/High`; native+web tests. |
+| physics#2 | `mixedExitTemperature` is a flow-weighted T mean, not enthalpy-consistent | **FOLDED** (c1) | `= interp.TfromH(mixedExitEnthalpy)` both engines; fixture regenerated (302.39233680952776→302.3923367900877). |
+| physics#3 | The independent NTU/ε gate runs at constant cp | **RECORDED** | The ε-NTU check is genuinely independent of the telescoping identity; water cp varies <0.5% over the band; a cp(T)-curved reference check is deferred. |
+| physics#4 | `SP_BOILING_ONSET` fixed-P `Tsat` is directionally non-conservative | **RECORDED** | ≈5 mK, negligible; re-worded "negligible" not "conservative" (deviations §). |
+| physics#5 | `Tf[last]` is bin-start; D-E7-10 "exit T is `Tf[last]`" imprecise | **RECORDED** | Energy conserved; `mixedExitTemperature` is the exit reading; `Tf` a bin-start profile (deviations §). |
+| parity#1 | Native SP honesty-warning predicates never exercised end-to-end | **FOLDED** (c2) | Native `testCoupleHotBlock` fires `SP_BOILING_ONSET`+`SP_HIGH_EXIT_DT` via `simulatePlate`. |
+| parity#2 | Rjc `TfluidRef=inletTemperature` unexercised (golden coincides Tcoolant==Tin) | **FOLDED** (c2) | Distinct-Tcoolant (280≠300) Rjc test, web `couple.test.ts` + native `testRjcInletReference`. |
+| parity#3 | Native golden `buildLiquidTable` is a lossy mirror of `buildLiquidPropTable` | **FOLDED** (c2) | Comment + `runSpCase` guard pin the case band = worker RANGE policy, full 64-point band, no clamp trim; recorded why it cannot diverge on this fixture. |
+| parity#4 | Warning-multiset parity fragility (no tolerance band on props-derived predicates) | **RECORDED** | Matches the two-phase/bath dryout-onset precedent; the golden is far from both thresholds; forward-looking authoring guidance kept. The clamp flag (physics#1) emits identically on both engines. |
+| parity#5 | Native unit coverage a strict subset of the web SP suites | **FOLDED** (c2, partial) | Added native `LiquidInterp` clamp/sticky-flag micro-check + the couple/Rjc/props-range tests; the remaining per-module micro-covers (hField memo, dTdiag, pressure-floor) stay covered by the system golden parity gate (delegated-owner pattern). |
+| parity#6 | SP inherits the ISOLATED_SOLID / NO_CONVERGENCE message divergence | **RECORDED** | Codes gated, messages never; matches the E0/E1/bath native convention; pre-existing. |
+| contracts#1 | SP build-failure double-emits `SP_PROPS_RANGE`; fallback untested | **FOLDED** (c1+c2) | Prep drops the terminal code, dispatch is sole emitter; web prep-failure e2e asserts exactly one + `ok:true` E0. |
+| contracts#2 | Phase dispatch is defaulting-if/else, not exhaustive | **FOLDED** (c2) | Exhaustiveness guard at the 3 solve/prep sites (assertNever web, no-default switch native); ζ.0 site list below. |
+| contracts#3 | Native `SP_PROPS_RANGE` has no executing test (by-inspection only) | **FOLDED** (c2) | Native `testSpPropsRangeEmission` drives `simulatePlate`+null table ⇒ one critical + E0. |
+| contracts#4 | Full-plate exit-T only parity/telescoping-anchored (single-channel NTU only) | **RECORDED** | Gate β asks for a single-channel NTU result (met); the golden's duty closes to relErr 2.2e-8; a coarse independent full-plate energy cross-check deferred. |
+| contracts#5 | Status doc header + E1-golden phrasing stale | **FOLDED** (c2) | Header `e7/alpha`→`e7/beta`; "two `plate-e1-*`"→"three". |
+
+(c1 = β review commit 1 numeric fixes; c2 = β review commit 2 gate holes.)
+
+## Phase-dispatch site list (for the γ/δ/ε/ζ integrator)
+
+`ChannelPhase` is a two-value discriminant (`twoPhase`/`singlePhase`) today. When ζ adds
+`'supercritical'`, EVERY site below must route it or fail closed. Commit 2 added an exhaustiveness
+guard at the three **solve/prep dispatch** sites (marked ✅ — a missing case there is now a compile
+error): a future value cannot silently run two-phase through them. The remaining sites are NOT yet
+guarded and are the ζ.0 checklist:
+
+- ✅ **web solve dispatch** — `src/engine/plate/index.ts` (`phase ?? 'twoPhase'` + `assertNever`).
+- ✅ **native solve dispatch** — `native/libs/plate/src/simulate.cpp` (no-default `switch(phase)`).
+- ✅ **web prep dispatch** — `src/engine/worker/engine.worker.ts` (`assertNever`).
+- ☐ **web prep guard** — `src/engine/worker/channelsPrep.ts` (`phase !== 'singlePhase'` pass-through).
+- ☐ **golden materialize** — `src/engine/validation/caseRunner.ts` (`phase === 'singlePhase'`).
+- ☐ **discriminant** — `src/engine/types.ts` `ChannelPhase` + `native/.../types.hpp` `ChannelPhase`.
+- ☐ **native json adapters** — `parseChannelPhase`/`toString` in `json_adapters.cpp`.
+- ☐ **provenance versions** — `currentProvenanceVersions()` (`caseRunner.ts`) + a new
+  `E7_*_ENGINE_VERSION`.
+- ☐ **native gate lists** — `golden.cpp` `kKnownNativeGates`+`kDelegatedGatesByKind`,
+  `native-ownership.json`, `warnings_registry.cpp`, `CMakeLists.txt` ctest.

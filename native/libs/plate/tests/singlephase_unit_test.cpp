@@ -16,6 +16,8 @@
 #include "cryo/plate/channels/singlePhase/liquidTable.hpp"
 #include "cryo/plate/channels/singlePhase/march.hpp"
 #include "cryo/plate/channels/singlePhase/warnings.hpp"
+#include "cryo/plate/sample.hpp"     // generateSamplePlate (couple/dispatch coverage, CoolProp-free)
+#include "cryo/plate/simulate.hpp"   // simulatePlate (the full sp dispatch, synthetic fixture table)
 #include "cryo/types.hpp"
 #include "golden.hpp"
 
@@ -26,11 +28,11 @@ namespace {
 
 // Synthetic constant-cp table (mirror of the web fixtureTable): T 290..360, cp 4180,
 // h = 4180·(T−290), rho = 1000 − 0.5·(T−290), mu 1e-3, k 0.6, Tsat 372.76.
-cryo::LiquidPropTable fixtureTable() {
+cryo::LiquidPropTable fixtureTable(double Tsat = 372.76) {
   cryo::LiquidPropTable t;
   t.fluid = "Water";
   t.pressure = 1e5;
-  t.Tsat = 372.76;
+  t.Tsat = Tsat;
   const int n = 8;
   const double Tlo = 290, Thi = 360;
   for (int i = 0; i < n; ++i) {
@@ -102,6 +104,135 @@ void testMarch() {
   ct::check(same, "march: byte-deterministic repeat");
 }
 
+// Sample-plate single-phase input (mirror of the web couple.test / smoke.e2e setup): CoolProp-free
+// because the LiquidPropTable is the synthetic fixture and simulatePlate/couple never link CoolProp.
+// inletTemperature = 300 K; inletEnthalpy = the fixture's h(300 K) = 4180·10 = 41800 J/kg.
+cryo::PlateSimInput buildSpInput(double power, double mdot, double Tcoolant) {
+  cryo::PlateSimInput input;
+  input.mesh = cp::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material.k = 390;
+  input.material.name = "copper";
+  input.hCoolant = 5000;
+  input.Tcoolant = Tcoolant;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::ChannelFlowSpec spec;
+  spec.refrigerant = "Water";
+  spec.mdotTotal = mdot;
+  spec.inletPressure = 200000;
+  spec.inletEnthalpy = 4180.0 * (300.0 - 290.0);
+  spec.phase = cryo::ChannelPhase::SinglePhase;
+  spec.inletTemperature = 300.0;
+  cryo::PortBox inlet;
+  inlet.min = {0.0015, 0.0, 0.0};
+  inlet.max = {0.004, 0.06, 0.008};
+  cryo::PortBox outlet;
+  outlet.min = {0.056, 0.0, 0.0};
+  outlet.max = {0.0585, 0.06, 0.008};
+  spec.inlet = inlet;
+  spec.outlet = outlet;
+  input.channels = spec;
+  cryo::HeatSourceRect r;
+  r.x = 0.01;
+  r.y = 0.01;
+  r.w = 0.04;
+  r.d = 0.04;
+  r.power = power;
+  r.label = "die";
+  input.load.sources.push_back(r);
+  return input;
+}
+
+// parity#5: the ported sticky clamp flags actually FIRE on an out-of-band query (the web unit-tests
+// this; the native suite previously did not).
+void testLiquidInterpClamp() {
+  {
+    cp::LiquidInterp interp(fixtureTable());
+    const cp::LiquidState hi = interp.atT(400.0);  // above the 360 K top
+    ct::check(interp.clampedHigh(), "clamp: high flag set above the band");
+    ct::check(std::abs(hi.rho - (1000.0 - 0.5 * (360.0 - 290.0))) < 1e-9, "clamp: high value = top endpoint");
+  }
+  {
+    cp::LiquidInterp interp(fixtureTable());
+    interp.atT(200.0);  // below the 290 K bottom
+    ct::check(interp.clampedLow(), "clamp: low flag set below the band");
+  }
+  {
+    cp::LiquidInterp interp(fixtureTable());
+    interp.atT(305.0);  // in band
+    ct::check(!interp.clampedLow() && !interp.clampedHigh(), "clamp: in-band query sets no flag");
+  }
+}
+
+// parity#1: the SP_BOILING_ONSET / SP_HIGH_EXIT_DT couple predicates fire end-to-end natively (the
+// unit test previously only checked the message factories). Low fixture Tsat (305 K) so the wall
+// crosses it and the exit ΔT passes half the small subcooling; the boiling closure is never reached.
+void testCoupleHotBlock() {
+  const cryo::PlateSimInput input = buildSpInput(400.0, 0.004, 300.0);
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, nullptr, {}, fixtureTable(305.0));
+  ct::check(r.ok, "hot block: solve ok");
+  bool boil = false, hot = false;
+  for (const cryo::SimWarning& w : r.warnings) {
+    if (w.code == "SP_BOILING_ONSET") boil = true;
+    if (w.code == "SP_HIGH_EXIT_DT") hot = true;
+    ct::check(w.code != "DRYOUT_RISK" && w.code != "LEDINEGG_RISK", "hot block: no two-phase code");
+  }
+  ct::check(boil, "hot block: SP_BOILING_ONSET fired (couple predicate)");
+  ct::check(hot, "hot block: SP_HIGH_EXIT_DT fired (couple predicate)");
+  ct::check(r.channels.has_value() && r.channels->phase.has_value() &&
+                *r.channels->phase == cryo::ChannelPhase::SinglePhase,
+            "hot block: phase singlePhase");
+}
+
+// parity#2: Rjc references the coolant INLET T, not Tcoolant. Distinct Tcoolant (280) ≠ inlet (300)
+// so a regression (dropping the finalizeResult TfluidRef arg) is visible; the golden coincides
+// Tcoolant==Tin and cannot catch it. Rjc = (TbaseAvg − TfluidRef)/totalPower is inverted for TfluidRef.
+void testRjcInletReference() {
+  const cryo::PlateSimInput input = buildSpInput(200.0, 0.005, 280.0);
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, nullptr, {}, fixtureTable());
+  ct::check(r.ok, "Rjc-ref: solve ok");
+  const double impliedTfluidRef = r.TbaseAvg - r.Rjc * r.totalPower;
+  ct::check(std::abs(impliedTfluidRef - 300.0) < 1e-3, "Rjc-ref: references inlet T (300), not Tcoolant",
+            "impliedTfluidRef=" + std::to_string(impliedTfluidRef));
+  ct::check(std::abs(impliedTfluidRef - 280.0) > 10.0, "Rjc-ref: NOT Tcoolant (280)");
+}
+
+// contracts#3: an EXECUTING native SP_PROPS_RANGE test (was by-inspection). phase=singlePhase + no
+// LiquidPropTable ⇒ the dispatch emits exactly one critical SP_PROPS_RANGE and degrades to E0.
+void testSpPropsRangeEmission() {
+  const cryo::PlateSimInput input = buildSpInput(200.0, 0.005, 300.0);
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, nullptr, {}, std::nullopt);
+  ct::check(r.ok, "sp-props-range: E0 fallback ok");
+  int n = 0;
+  cryo::WarningSeverity sev = cryo::WarningSeverity::Info;
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == "SP_PROPS_RANGE") {
+      ++n;
+      sev = w.severity;
+    }
+  ct::check(n == 1, "sp-props-range: emitted exactly once");
+  ct::check(sev == cryo::WarningSeverity::Critical, "sp-props-range: critical (build-failure form)");
+  ct::check(!r.channels.has_value(), "sp-props-range: no single-phase channels result (E0)");
+}
+
+// physics#1 twin: a large duty pushes the bulk enthalpy past the fixture top ⇒ a march lookup clamps
+// and the orchestrator emits ONE SP_PROPS_RANGE (info, the clamp form — distinct from the critical
+// build-failure form above).
+void testCoupleClampEmission() {
+  const cryo::PlateSimInput input = buildSpInput(1500.0, 0.004, 300.0);
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, nullptr, {}, fixtureTable());
+  ct::check(r.ok, "clamp-emit: solve ok");
+  int n = 0;
+  cryo::WarningSeverity sev = cryo::WarningSeverity::Critical;
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == "SP_PROPS_RANGE") {
+      ++n;
+      sev = w.severity;
+    }
+  ct::check(n == 1, "clamp-emit: SP_PROPS_RANGE emitted once");
+  ct::check(sev == cryo::WarningSeverity::Info, "clamp-emit: info (clamp) form");
+}
+
 void testWarningsBytePinned() {
   const cryo::SimWarning boil = cp::spBoilingOnset(380.5, 372.76);
   ct::check(boil.code == "SP_BOILING_ONSET", "spBoilingOnset: code");
@@ -121,13 +252,27 @@ void testWarningsBytePinned() {
                 "of the available subcooling (72.76 K to Tsat) — property variation across the "
                 "channel is significant and the exit is approaching the boiling regime.",
             "spHighExitDt: byte-pinned message");
+
+  const cryo::SimWarning clamp = cp::spPropsRangeClamp("Water");
+  ct::check(clamp.code == "SP_PROPS_RANGE", "spPropsRangeClamp: code (shares SP_PROPS_RANGE)");
+  ct::check(clamp.severity == cryo::WarningSeverity::Info, "spPropsRangeClamp: severity (info)");
+  ct::check(clamp.message ==
+                "Single-phase waterblock: a liquid-property lookup for Water fell outside the "
+                "tabulated band and was clamped to the nearest endpoint — Re/Pr/h near the affected "
+                "bin(s) may be inaccurate.",
+            "spPropsRangeClamp: byte-pinned message");
 }
 
 }  // namespace
 
 int main() {
   testLiquidInterp();
+  testLiquidInterpClamp();
   testMarch();
+  testCoupleHotBlock();
+  testRjcInletReference();
+  testSpPropsRangeEmission();
+  testCoupleClampEmission();
   testWarningsBytePinned();
   return ct::exitCode();
 }

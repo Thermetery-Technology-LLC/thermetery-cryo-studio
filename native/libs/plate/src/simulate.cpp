@@ -446,10 +446,19 @@ cryo::PlateSimResult simulatePlate(
 
   // --- E7β single-phase (waterblock) branch + E1 coupled-channels branch ---------------------
   if (input.channels.has_value()) {
+    // Exhaustive phase dispatch guard (review contracts#2): a future ChannelPhase must be handled
+    // here, or this switch fails to compile (no default; -Werror=switch — the wettedMode precedent
+    // at :247), so ζ 'supercritical' fails CLOSED instead of silently taking the two-phase branch.
+    // Mirror of the web assertNever guard (plate/index.ts).
+    const cryo::ChannelPhase phase = input.channels->phase.value_or(cryo::ChannelPhase::TwoPhase);
+    switch (phase) {
+      case cryo::ChannelPhase::SinglePhase:
+      case cryo::ChannelPhase::TwoPhase:
+        break;
+    }
     // E7β: channels.phase == singlePhase + a LiquidPropTable ⇒ the sensible march (boiling closure
     // never reached). Absent/twoPhase falls to the E1 branch (byte-identical). Mirror of index.ts.
-    if (input.channels->phase.has_value() &&
-        *input.channels->phase == cryo::ChannelPhase::SinglePhase) {
+    if (phase == cryo::ChannelPhase::SinglePhase) {
       if (liquidTable.has_value()) {
         SinglePhaseCoupleArgs spargs;
         spargs.input = input;

@@ -4,7 +4,7 @@
  */
 import { getProps } from '../props';
 import { solveSystem } from '../cycle';
-import { runPlateSim } from '../plate';
+import { assertNever, runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
 import type { LiquidPropTable, SatTable, SimWarning } from '../types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
@@ -42,16 +42,24 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         let satTable: SatTable | null = null;
         let liquidTable: LiquidPropTable | null = null;
         let prepWarnings: SimWarning[] = [];
-        if (channels?.phase === 'singlePhase') {
-          const prep = prepareSinglePhaseRun(props, req.input);
-          prepInput = prep.input;
-          liquidTable = prep.liquidTable;
-          prepWarnings = prep.warnings;
-        } else if (channels) {
-          const prep = prepareChannelsRun(props, req.input);
-          prepInput = prep.input;
-          satTable = prep.table;
-          prepWarnings = prep.warnings;
+        if (channels) {
+          // Exhaustive phase dispatch (review contracts#2): singlePhase ⇒ the LiquidPropTable
+          // prep; twoPhase/absent ⇒ the SatTable prep. A future ChannelPhase (ζ 'supercritical')
+          // fails closed at assertNever instead of silently taking the two-phase prep.
+          const phase = channels.phase ?? 'twoPhase';
+          if (phase === 'singlePhase') {
+            const prep = prepareSinglePhaseRun(props, req.input);
+            prepInput = prep.input;
+            liquidTable = prep.liquidTable;
+            prepWarnings = prep.warnings;
+          } else if (phase === 'twoPhase') {
+            const prep = prepareChannelsRun(props, req.input);
+            prepInput = prep.input;
+            satTable = prep.table;
+            prepWarnings = prep.warnings;
+          } else {
+            assertNever(phase, 'channels.phase');
+          }
         } else if (req.input.wettedMode === 'bath') {
           const prep = prepareBathRun(props, req.input);
           prepInput = prep.input;

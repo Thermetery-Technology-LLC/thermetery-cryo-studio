@@ -76,8 +76,13 @@ cryo::PlateSimInput buildInput(const json& in) {
   return input;
 }
 
-// Faithful mirror of buildLiquidPropTable (liquidTable.ts): n=64 linear T grid over
-// [tLo, min(tHi, Tsat−0.5)], sampling H/D/V/L/C at (T, pressure) via CoolProp.
+// Mirror of buildLiquidPropTable (liquidTable.ts): n=64 linear T grid over [tLo, min(tHi, Tsat−0.5)],
+// sampling H/D/V/L/C at (T, pressure) via CoolProp. LOSSY vs the source (review parity#3, recorded):
+// it omits the lo>0 && hi>lo guard, the per-point PropsError row-drop, and the MIN_VALID_POINTS=4
+// floor, and it consumes the case's `tHi` directly instead of re-deriving the worker RANGE policy.
+// None of these can diverge on plate-sp-waterblock: Water over [300,310] at 2 bar has all 64 points
+// valid (no PropsError), Tsat−0.5 = 392.5 K > 310 K (no clamp trim), and the case tHi is pinned to
+// the worker policy by the guard in runSpCase — so this stays byte-equivalent on the shipped fixture.
 cryo::LiquidPropTable buildLiquidTable(cryo::PropsAPI& props, const json& ltb) {
   const std::string fluid = ltb.at("fluid").get<std::string>();
   const double tLo = ltb.at("tLo").get<double>();
@@ -121,6 +126,30 @@ void runSpCase(const std::string& caseId) {
   cryo::LiquidPropTable table = buildLiquidTable(*props, in.at("liquidTableBuild"));
   // Resolve inletTemperature → inletEnthalpy off the table's low knot (the worker prep behavior).
   input.channels->inletEnthalpy = table.h.front();
+
+  // parity#3 guard: pin that the case's liquidTableBuild band = the worker RANGE policy
+  // (channelsPrep.ts:237) tHi = Tin + max(SP_MIN_SPAN_K=10, SP_RANGE_MARGIN=1.5·ΔT_adiabatic), so the
+  // lossy re-derivation above cannot silently couple to a hand-tuned tHi. On this fixture the 10 K
+  // floor dominates (1.5·2.39 ≈ 3.6 < 10) and the full 64-point band computes with no clamp trim.
+  {
+    const json& ltb = in.at("liquidTableBuild");
+    const double tLo = ltb.at("tLo").get<double>();
+    const double tHiCase = ltb.at("tHi").get<double>();
+    const double pressure = ltb.at("pressure").get<double>();
+    const std::string fluid = ltb.at("fluid").get<std::string>();
+    double totalPower = 0;
+    for (const cryo::HeatSourceRect& s : input.load.sources)
+      if (s.power > 0) totalPower += s.power;
+    const double cpIn = props->props("C", "T", tLo, "P", pressure, fluid);
+    const double dTest =
+        (input.channels->mdotTotal > 0 && cpIn > 0) ? totalPower / (input.channels->mdotTotal * cpIn) : 0.0;
+    const double tHiPolicy = tLo + std::max(10.0, 1.5 * dTest);
+    ct::check(std::abs(tHiCase - tHiPolicy) < 1e-9,
+              caseId + ": liquidTableBuild band = worker RANGE policy",
+              "case tHi=" + std::to_string(tHiCase) + " policy=" + std::to_string(tHiPolicy));
+    ct::check(table.T.size() == 64 && std::abs(table.T.back() - std::min(tHiCase, table.Tsat - 0.5)) < 1e-9,
+              caseId + ": full 64-point band, no clamp trim");
+  }
 
   const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, nullptr, {}, table);
 

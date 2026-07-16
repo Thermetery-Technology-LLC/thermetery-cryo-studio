@@ -11,6 +11,7 @@ import type { NeumannSource } from '../../fdm';
 import { generateSamplePlate } from '../../sample';
 import { findLoadedCells, voxelize } from '../../voxelize';
 import { runSinglePhaseChannels } from './couple';
+import { runPlateSim } from '../../index';
 import { fixtureTable } from './liquidTable.test';
 
 /** Codes that only the two-phase boiling path can emit — must NEVER appear on the sp path. */
@@ -113,6 +114,19 @@ describe('runSinglePhaseChannels (sample plate, fixture LiquidPropTable)', () =>
     for (const ch of out.channels.channels) expect(ch.exitQuality).toBeNull();
   });
 
+  it('props-range clamp: SP_PROPS_RANGE (info) fires ONCE when a march lookup leaves the band (physics#1)', { timeout: 120_000 }, () => {
+    // A large duty drives the bulk enthalpy past the fixture's top knot (T 290..360): the local-T
+    // lookup clamps to the endpoint and sets the sticky LiquidInterp flags, so the orchestrator now
+    // emits SP_PROPS_RANGE (info) — the honesty flag the sp path previously omitted entirely.
+    const { input, grid, neumann } = setup(1500, 0.004); // exit ΔT ≈ 90 K ⇒ bulk exceeds the 360 K top
+    const out = runSinglePhaseChannels({ input, grid, table: fixtureTable(), neumann, appliedPower: 1500 });
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    const spr = out.warnings.filter((w) => w.code === 'SP_PROPS_RANGE');
+    expect(spr.length).toBe(1); // deduplicated — one emission per solve
+    expect(spr[0].severity).toBe('info'); // the clamp form is info, not the critical build-failure form
+  });
+
   it('byte-identical repeat solve', { timeout: 120_000 }, () => {
     const { input, grid, neumann } = setup();
     const table = fixtureTable();
@@ -138,5 +152,36 @@ describe('runSinglePhaseChannels (sample plate, fixture LiquidPropTable)', () =>
     expect(out.ok).toBe(false);
     if (out.ok) return;
     expect(out.warnings.some((w) => w.severity === 'critical')).toBe(true);
+  });
+});
+
+describe('runPlateSim single-phase dispatch (Rjc reference + prep-failure fallback)', () => {
+  it('Rjc references inletTemperature, NOT Tcoolant (parity#2 — distinct Tcoolant)', { timeout: 120_000 }, () => {
+    const { input } = setup();
+    // Tcoolant deliberately ≠ inletTemperature (300) so a regression to TfluidRef=Tcoolant — e.g.
+    // dropping the finalizeResult TfluidRef arg — is visible. The golden coincides Tcoolant==Tin, so
+    // it cannot catch this (parity#2). runPlateSim voxelizes the mesh and drives the sp dispatch.
+    const distinct: PlateSimInput = { ...input, Tcoolant: 280 };
+    const result = runPlateSim(distinct, undefined, null, fixtureTable());
+    expect(result.ok).toBe(true);
+    expect(result.channels?.phase).toBe('singlePhase');
+    // Rjc = (TbaseAvg − TfluidRef)/totalPower ⟹ TfluidRef = TbaseAvg − Rjc·totalPower (exact,
+    // independent of the T field / fallback faces). It must equal the inlet T, not Tcoolant.
+    const impliedTfluidRef = result.TbaseAvg - result.Rjc * result.totalPower;
+    expect(impliedTfluidRef).toBeCloseTo(300, 3); // inletTemperature
+    expect(Math.abs(impliedTfluidRef - 280)).toBeGreaterThan(10); // NOT Tcoolant
+  });
+
+  it('prep failure ⇒ exactly ONE SP_PROPS_RANGE + ok:true E0 fallback (dedup, contracts#1)', { timeout: 120_000 }, () => {
+    const { input } = setup();
+    // liquidTable=null models a table-build failure (prepareSinglePhaseRun now emits nothing). The
+    // engine dispatch is the SOLE SP_PROPS_RANGE emitter, so the code appears exactly once, and the
+    // solve degrades to the uniform-h (E0) path (no single-phase channels result).
+    const result = runPlateSim(input, undefined, null, null);
+    expect(result.ok).toBe(true);
+    const spRange = result.warnings.filter((w) => w.code === 'SP_PROPS_RANGE');
+    expect(spRange.length).toBe(1);
+    expect(spRange[0].severity).toBe('critical');
+    expect(result.channels).toBeUndefined();
   });
 });
