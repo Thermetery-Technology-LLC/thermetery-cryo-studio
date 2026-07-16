@@ -42,7 +42,22 @@ A fourth, orthogonal capability rides alongside all of them:
    so the die can sit below the plate temperature. It composes with any of the plate cooling modes
    above (or with the existing E0/E1/E4 modes).
 
-E7 adds all four to the Plate Lab, engine-first with goldens and native parity per milestone, then
+A 2026-07-16 scope extension (user-directed, mid-epic) adds two more non-cycle families:
+
+5. **Two-phase immersion baths (E7ε)** — dielectric pool boiling (Novec 649, FC-72) and two-phase
+   water, still latent-heat cooling but in a **closed loop**: a condenser above the pool returns
+   condensate, so nothing is consumed. With sub-ambient pressure allowed (resolving Q-E7-1), a
+   vacuum water bath boils at practical die temperatures (Tsat ≈ 33 °C at 5 kPa) and a pumped LN2
+   pot becomes expressible. Physics-wise this is the α bath family verbatim — same Cooper/Zuber
+   closures, same fill/level machinery — plus a loop discriminant, a wider fluid set, and a
+   pressure-semantics warning matrix (D-E7-22..24).
+6. **Supercritical channels (E7ζ, EXPERIMENTAL)** — sCO2 forced convection above the critical
+   point: no phase change, but violent property variation across the pseudo-critical line. Rides
+   the β enthalpy-state march (which is exactly the right state variable through a cp spike) with
+   a dense deterministic property table and a Jackson property-ratio Nusselt correction
+   (D-E7-25..29). Ships loudly EXPERIMENTAL-tagged.
+
+E7 adds all six to the Plate Lab, engine-first with goldens and native parity per milestone, then
 a shared UI pass with loadable preset designs. The unifying engineering observation is that the E4
 flooded-pool solver already contains most of the substrate: a **damped-Picard outer loop on the
 wall-temperature field over submerged faces**, a **pure fill-level-from-quantity inverse over the
@@ -483,6 +498,131 @@ around the (linear-in-loads) plate solve.
     (folded, D-E7-13), so the composition adds no nested loop. Gate γ includes an `A·C ≥ 1` runaway
     case (not only the ΔTmax knee) to exercise the guard.
 
+### Two-phase immersion baths (E7ε — added 2026-07-16)
+
+Dielectric immersion (Novec 649, FC-72) and two-phase water are the α bath family with different
+fluids: nucleate pool boiling at a fixed pressure on the submerged faces of an interior cavity.
+The pool solve itself (fill → classify → Cooper Picard → Zuber CHF) is REUSED UNCHANGED — ε is a
+fluid/loop/pressure-semantics extension, not new solver physics.
+
+- **D-E7-22 Loop discriminant + closed semantics.** `BathSpec.loop?: 'open' | 'closed'`; absent ⇒
+  `'open'` (all pre-ε bath goldens byte-frozen — they don't author the key). `'closed'` is valid
+  ONLY with `family: 'nucleatePool'` (`BATH_LOOP_INVALID`, critical, for closed natural-convection:
+  a slurry bath has no vapor loop to close). At steady state the pool solve is IDENTICAL — a closed
+  loop changes only interpretation and decoration: `timeToDry` is ABSENT (post-assign rule); the
+  boil-off-rate outputs are kept and REINTERPRETED as vapor-generation rate (same number, same
+  fields — the UI relabels); `BATH_OPEN_ATMOSPHERE` is suppressed and `BATH_CONDENSER_ASSUMED`
+  (info) is emitted: ideal condenser, condensate returns saturated at pool pressure, condenser duty
+  ≡ pool duty (definitional — NO redundant result field; the UI derives the readout).
+- **D-E7-23 (rev. 2026-07-16 post-amendment-review) Bath fluid registry + property sourcing.** The
+  nucleatePool fluid set widens from {Nitrogen} to {Nitrogen, Water, Novec649, FC72}. CoolProp-first
+  with a TWO-PART ε.0 audit: (a) **availability** in BOTH engines' CoolProp builds (the WASM package
+  and the vendored native submodule can differ by version), AND (b) **cross-engine value agreement**
+  per candidate fluid — saturation/transport properties sampled at ≥3 pressures over the operating
+  band must agree between the two builds within the bath native-parity tolerances (review
+  contracts#3: presence ≠ agreement; a fluid added in a newer CoolProp release is the highest-risk
+  case). A fluid failing EITHER part ships via an embedded provenance-cited `BathSatTable` (the α
+  `ipaProps` pattern lifted to saturation properties: Tsat(P), ρf, ρg, hfg, σ, cpf, kf, μf over the
+  band + molar mass for Cooper) — byte-identical in both engines, the embedded-IPA parity-test
+  precedent. Expected: Nitrogen/Water present in both; Novec 649 present (CoolProp lists it, Pcrit
+  1.869 MPa, M 316 — value-agreement still to verify); FC-72 ABSENT from CoolProp → table path.
+  **FC-72 is a perfluorohexane-isomer MIXTURE (3M Fluorinert), not pure n-C6F14** — the table cites
+  3M FC-72 product data, and the mixture-vs-pure caveat is recorded so a later reviewer doesn't
+  "correct" it toward a single-species EOS (review physics#7). **Descope rule (mirrors α's IPA
+  rule):** a fluid whose data cannot be provenance-cited (or whose CoolProp values disagree
+  cross-engine with no table fallback sourced) ships later, not with invented values — ε ships
+  whatever subset survives, minimum {Novec 649 or Water} + the loop/pressure machinery. Recorded
+  `correlation30`-class limitations for the dielectrics: (i) boiling-incipience hysteresis of
+  highly-wetting fluids is NOT modeled; (ii) **Cooper's molar-mass fit ceiling (~200 g/mol) is
+  exceeded ~1.6× by Novec 649 (316) / FC-72 (~338)** — standard practice in electronics-cooling
+  literature but an extrapolation, named as α named every other correlation limit (review
+  physics#4); ε.1 sanity-bands the dielectric Cooper h against a published Novec-649/FC-72
+  pool-boiling datapoint, not just the table properties.
+- **D-E7-24 (rev. 2026-07-16 post-amendment-review) Pressure semantics (RESOLVES Q-E7-1 as (a);
+  user, 2026-07-16).** `pressure` on nucleatePool is user-set above a **per-fluid registry floor**:
+  each fluid records its triple-point pressure (N2 12.52 kPa, Water 0.611 kPa; table fluids per
+  their cited band) — below the floor the solve REFUSES with `BATH_BELOW_FLUID_FLOOR` (critical;
+  the liquid would freeze / the data ends), and within a named margin above it emits
+  `BATH_NEAR_FLUID_FLOOR` (info) so a pumped LN2 pot approaching N2 solidification gets an honest
+  signal instead of a generic props error (review physics#6). Warning matrix (thresholds are named
+  constants; exact values [F]-reviewed at Gate ε): open + P ∈ [95, 110] kPa ⇒
+  `BATH_OPEN_ATMOSPHERE` (unchanged α behavior); open + P < 95 kPa ⇒ `BATH_SUBAMBIENT_PUMPED`
+  (info: sealed pumped pot; boil-off leaves via the vacuum pump; pump capacity NOT modeled — the
+  pressure is a quasi-static boundary); open + P > 110 kPa ⇒ `BATH_PRESSURIZED` (info); closed ⇒
+  `BATH_CONDENSER_ASSUMED` at any P. **Correlation envelope:** the nucleatePool path additionally
+  emits `BATH_LOWPR_COOPER` (warning) when reduced pressure sits below a named floor
+  (`COOPER_PR_FLOOR = 1e-3` — Cooper's fitted database bottoms out there), recorded as a
+  `correlation30` limitation beside the film-boiling caveat: the 5 kPa water bath (pr ≈ 2.3e-4,
+  Tsat ≈ 306 K) and deep-pumped pots stay EXPRESSIBLE but their boiling coefficient is an
+  extrapolation and says so (review physics#1 — the showcase must not present an uncaveated
+  out-of-envelope headline number).
+- **Versioning (rev. 2026-07-16 — review contracts#1/#4):** the DEFAULT is no
+  `E7_BATH_ENGINE_VERSION` bump: the loop discriminant and new fluids add paths, and the
+  warning-matrix restructuring of `bath/outputs.ts` preserves existing-path RESULTS (the two LN2
+  goldens are authored at 101325 Pa, inside the [95,110] kPa band ⇒ `BATH_OPEN_ATMOSPHERE`
+  unchanged — Gate ε asserts the authored pressures sit in that band so a later band-constant
+  change is caught, not shipped). The version is SHARED with α's three fixtures via
+  `currentProvenanceVersions()`, so: if ε needs a genuine shared-path numeric fix, the sanctioned
+  move is a bump + regeneration of ALL bath fixtures with documented deltas (the α-remediation
+  precedent, bb39841) — and Gate ε's "pre-ε goldens byte-frozen" then applies MODULO that single
+  documented, version-bumped regeneration. `--force` remains forbidden. Note ε's new fixtures are
+  provenance-indistinguishable from α's (same key by design); caseIds + the ownership ledger
+  distinguish them.
+
+### Supercritical channels (E7ζ — added 2026-07-16, EXPERIMENTAL)
+
+sCO2 forced convection above the critical point (Pcrit = 7.377 MPa, Tpc(8 MPa) ≈ 307.8 K): single
+phase thermodynamically, but ρ/μ/cp vary violently across the pseudo-critical line. The β
+enthalpy-state march is the RIGHT substrate: h(T) is strictly increasing at supercritical P, so
+`h_out = h_in + Q_bin/ṁ` with `T = T(h)` stays well-conditioned exactly where cp(T) spikes — the
+march structure is reused unchanged; only the property table and the wall closure differ.
+
+- **D-E7-25 Phase discriminant.** `ChannelFlowSpec.phase` widens to
+  `'twoPhase' | 'singlePhase' | 'supercritical'` (absent ⇒ twoPhase; the β sp golden and both E1
+  goldens byte-frozen). Requires operating P > Pcrit: `SC_SUBCRITICAL_PRESSURE` (critical, REFUSES
+  — two-phase CO2 belongs to the E1 path, not here).
+- **D-E7-26 SupercriticalPropTable.** T-keyed over [T_in − margin, T_max] at operating P via
+  CoolProp CO2, storing ρ, μ, k, cp, h(T) (+ T(h) inverse via the β Fritsch-Carlson pattern).
+  **Deterministic node placement (rev. 2026-07-16 — review physics#3):** a stated uniform base
+  grid + ACCURACY-BASED deterministic refinement: bisect the interval containing argmax(cp) until
+  its tabulated cp agrees with `PropsSI` cp at the interval midpoint within a named tolerance (or a
+  fixed max depth is hit — depth budget > 2), and a TABLE-BUILD ASSERTION that the tabulated cp
+  maximum captures ≥ 90% of the CoolProp cp maximum over the band (the 8 MPa spike is 8–15× and
+  only a few K wide — a midpoint-trigger 2-level rule can miss it, corrupting the local `cp_b`
+  denominator in the Jackson ratio). All refinement inputs are (P, band) only — never solver
+  state — so the table stays byte-deterministic. ρ_w at wall temperature is a table
+  lookup at the outer wall loop's current iterate (the wall field is already iterated — no new
+  loop).
+- **D-E7-27 Jackson closure + ΔP.** Turbulent (Re ≥ 4000):
+  `Nu = 0.0183·Re_b^0.82·Pr̄_b^0.5·(ρ_w/ρ_b)^0.3·(c̄p/cp_b)^n` with `c̄p = (h_w − h_b)/(T_w − T_b)`
+  (exact with the h-state) and the standard three-branch Jackson n-rule keyed on (T_b, T_w) vs
+  Tpc — constants cited (Jackson 2002; Krasnoshchekov–Protopopov). Re < 4000 falls back to the β
+  `singlePhaseNu` WITHOUT property-ratio factors + `SC_LOW_RE` (info). Pressure drop adds the
+  acceleration term `G²·Δ(1/ρ)` per bin (large for sCO2 — density can halve along the channel);
+  ζ.0 verifies whether the E1 two-phase march's acceleration form is reusable and pins the form
+  with its citation. Friction at local properties via the β friction path.
+- **D-E7-28 (rev. 2026-07-16 — review physics#5) EXPERIMENTAL tagging + deterioration.**
+  `SC_EXPERIMENTAL` (info) is ALWAYS emitted whenever a supercritical solve produces a result — no
+  schema flag; the UI badges off the warning code. `SC_DETERIORATION_RISK` (warning) fires on a
+  **CO2-specific, correctly-dimensioned onset criterion pinned at ζ.0 with its citation** — e.g.
+  the supercritical boiling number `SBO = q″_w/(G·i_pc)` with its published onset value, or a
+  CO2-fitted `q″_onset = m·G^n`. (The familiar "0.2" coefficient is the supercritical-WATER form
+  `q_onset[kW/m²] = 0.2·G^1.2` — linearizing it to `0.2·G` changes the units and is NOT a standard
+  sCO2 criterion; the amendment's earlier wording is superseded.) Heat-transfer deterioration is
+  WARNED, never modeled. `SC_PSEUDOCRITICAL_CROSSED` (info) when bulk T crosses Tpc along any
+  channel; `SC_PROPS_RANGE` on table exit.
+- **D-E7-29 (rev. 2026-07-16 — review contracts#5) Versioning + validation wiring.**
+  `E7_SC_ENGINE_VERSION = 'e7-sc-0.1.0'` in `result.provenance`, present **IFF a supercritical
+  solve produced a result** (the verified-fact-#7 discipline, matching bath — NOT
+  "IFF phase==='supercritical'"): the `SC_SUBCRITICAL_PRESSURE` refusal returns a bare result
+  carrying neither `e7-sc` provenance nor `SC_EXPERIMENTAL` (the `BATH_NO_INTERIOR_VOID`
+  precedent). ζ.0 must also add `E7_SC_ENGINE_VERSION` to `currentProvenanceVersions()`
+  (caseRunner.ts) or its own fixtures read perpetually "bumped". EngineBlock frozen. New golden
+  kind `plate-sc-*`
+  delegated to `plate::supercritical_golden_test` (registered ctest + `golden.cpp`
+  kKnownNativeGates/kDelegatedGatesByKind entries — the fail-closed cryoparity owner gate from the
+  α remediation applies).
+
 ### Cross-cutting
 
 - **D-E7-15 (rev. 2026-07-15 post-review) Engine versioning: bump NOTHING that already exists; every
@@ -706,6 +846,9 @@ per-milestone native parity across three engine milestones — the risky part E6
 process F3). α is a large closure +
 fill + geometry-classification milestone, γ is novel coupled-stage work, δ is the largest (a broad
 UI × 2 sides + three parametric generators × 2 sides + the preset mechanism + persistence).
+**2026-07-16 scope extension:** ε (~5–7) + ζ (~4–5) raise the epic total to **~36–46 agent-days**;
+both ride machinery α/β built, so their estimates are dominated by property sourcing (ε) and
+closure validation (ζ), not solver work.
 Per-milestone abort/descope criteria for the two low-confidence dependencies are recorded under each
 milestone (review process F12).
 
@@ -904,6 +1047,106 @@ highest-variance milestone.
   constant in any UI file (grep gate); native panel renders the web panel's field set; adversarial
   review before the epic closes.
 
+### E7ε — Two-phase immersion baths: dielectrics + water, closed loop, sub-ambient P (~5–7 agent-days)
+
+Added 2026-07-16 (user). Engine work (ε.0–ε.3) may start from the α-closed base. Cross-lane
+coupling (rev. post-amendment-review): ε MODIFIES two mirrored α files — `bath/outputs.ts`
+(unconditional open-atmosphere emission → the D-E7-24 matrix) and `prepareBathRun` (Nitrogen-only →
+multi-fluid) — each subject to the same-commit-native-twin rule (review contracts#8), plus the
+append-only seams (warning registry, ownership ledger). **Two single-line merge seams are
+reconciled at merge, not authored against this base: the golden count guard
+(`goldens.test.ts`) and `currentProvenanceVersions()` (caseRunner.ts) — β/γ/ε/ζ all touch them**
+(review contracts#7). **ε.4 (UI/persistence) REQUIRES the δ-bath lane merged first** (it extends
+the bath panel + persisted-key set δ.0-bath defines). The ~5–7 agent-day estimate assumes AT MOST
+ONE sourced-table fluid; keeping FC-72's full saturation-band table in scope pushes the upper
+bound or triggers the D-E7-23 descope (review contracts#9).
+
+- **ε.0 [F] scout + contracts**: the TWO-PART CoolProp audit for Novec649/FC72 (+ Water/Nitrogen
+  sanity) — (a) availability AND (b) cross-engine value agreement within bath parity tolerances at
+  ≥3 band pressures — in BOTH the WASM package and the vendored native submodule; record versions +
+  per-fluid verdict (CoolProp-first vs embedded-table vs descoped) in the status doc (D-E7-23 rev;
+  this is the milestone's descope pivot). Contracts: `BathSpec.loop` (D-E7-22), fluid-set widening
+  + per-fluid source tag + per-fluid triple-point floor (D-E7-24 rev), codes
+  `BATH_CONDENSER_ASSUMED` / `BATH_SUBAMBIENT_PUMPED` / `BATH_PRESSURIZED` / `BATH_LOOP_INVALID` /
+  `BATH_LOWPR_COOPER` / `BATH_BELOW_FLUID_FLOOR` / `BATH_NEAR_FLUID_FLOOR` web + native registry,
+  pressure-floor validation, NO version bump by default (record it; the sanctioned-bump rule per
+  D-E7-24 rev). Absent `loop` ⇒ byte-identical on all pre-ε goldens.
+- **ε.1 [F] engine**: loop semantics in `bath/outputs.ts` (timeToDry absent when closed; the
+  D-E7-24 rev warning matrix incl. the Cooper-envelope and fluid-floor emissions) and per-fluid
+  property plumbing — CoolProp fluids ride `prepareBathRun` parameterized by fluid; table fluids
+  ride a `BathSatTable` module (cited; descope rule). **Both files are mirrored α code — every
+  edit lands with its same-commit native twin** (review contracts#8). Unit tests: the FULL warning
+  matrix (open-atm / open-vac / pressurized / closed / closed+naturalConv refusal / below-floor
+  refusal / near-floor caveat / low-pr envelope), water-vac Tsat hand-checked against a published
+  steam-table point, dielectric table nodes sanity-banded against 3M product data AND the
+  dielectric Cooper h sanity-banded against a published Novec-649/FC-72 pool-boiling datapoint
+  (review physics#4).
+- **ε.2 [O] native port**: table twins + loop discriminant adapters + `plate_cli_json` blocks +
+  byte-pinned messages; determinism guard.
+- **ε.3 [S] goldens**: `plate-bath-novec-closed` (Novec 649, closed @ 101.325 kPa — exercises the
+  closed decoration + a dielectric fluid) and `plate-bath-water-vac` (Water, open @ 5 kPa —
+  exercises BATH_SUBAMBIENT_PUMPED + Tsat ≈ 306 K); `plate-bath-fc72` IFF its table survives
+  sourcing (descope rule — record either way). Same `plate-bath` kind → already-delegated
+  `plate::bath_golden_test`; count-guard bump; `bath_golden_test` buildInput/result-check
+  extension for `loop` + the new fluids.
+- **ε.4 [O] UI/persistence extension (AFTER δ-bath merges)**: `loop` is the ONLY new persisted key
+  (added to the δ.0-bath allowlists + native writer/reader); `fluid` is ALREADY persisted by
+  δ.0-bath as a free string — the ε.4 fluid work is widening the PICKER's offered values + the
+  pressure input bounds, NOT a new key or a value allowlist (which would drop δ-bath's persisted
+  Nitrogen/IPA — review contracts#6); vapor-generation/condenser-duty readout relabeling for
+  closed loops (condenser duty derived ≡ poolDuty in the UI, not the engine); byte-verbatim native
+  mirror.
+- **Gate ε**: full web + native batteries; ALL pre-ε goldens byte-frozen (modulo only a
+  D-E7-24-rev sanctioned version-bumped regeneration, if one occurred — documented, never
+  `--force`); the two LN2 goldens' authored `pressure` asserted ∈ [95, 110] kPa (review
+  contracts#4 — a band-constant change that would flip their warning is caught here);
+  non-tautological checks: water-vac Tsat vs the published value (independent of the engine),
+  table/CoolProp hfg at the case pressure vs the cited source datum (`ṁ_vap·hfg ≡ Q` is
+  definitional and is NOT the gate); the warning matrix asserted case-by-case incl.
+  `BATH_LOWPR_COOPER` on the water-vac golden; native parity; adversarial review (Opus, max
+  effort).
+
+### E7ζ — Supercritical channels: sCO2 + Jackson (EXPERIMENTAL) (~4–5 agent-days)
+
+Added 2026-07-16 (user). **REQUIRES the β lane merged** (rides the β march, LiquidPropTable
+pattern, and sp golden-test scaffolding).
+
+- **ζ.0 [F] scout + contracts**: verify the E1 march's acceleration-ΔP form for reuse and pin the
+  CO2-specific deterioration criterion + citation (D-E7-27/28 rev — SBO or a fitted q″=m·G^n, NOT
+  the linearized water form); **the phase-dispatch checklist (review contracts#2, the α.0/F5
+  discipline): enumerate EVERY web + native `phase` branch that must learn `'supercritical'`
+  against β's AS-MERGED seam (β's dispatch is [F]-decided in flight — this checklist is authored
+  at ζ.0 execution time, post-β-merge, never against the α base), add/extend a web
+  `assertNever(phase)`, and confirm the native dispatch is an exhaustive switch, not a defaulting
+  if/else** (a miss silently routes supercritical into the E1 boiling march); contracts:
+  `phase: 'supercritical'`, `SupercriticalPropTable` type + the deterministic accuracy-based
+  refinement rule (D-E7-26 rev), codes `SC_EXPERIMENTAL` / `SC_SUBCRITICAL_PRESSURE` /
+  `SC_DETERIORATION_RISK` / `SC_PSEUDOCRITICAL_CROSSED` / `SC_PROPS_RANGE` / `SC_LOW_RE` web +
+  native registry, `E7_SC_ENGINE_VERSION` provenance (present-IFF-solve-produced-result, D-E7-29
+  rev) + `currentProvenanceVersions()` entry + goldens:gen wiring. Absent ⇒ byte-identical (incl.
+  the β sp golden and both E1 goldens).
+- **ζ.1 [F] engine**: Jackson closure (three-branch n, c̄p from the h-state, ρ_w at the wall
+  iterate), the march branch with the acceleration ΔP term, pseudo-critical crossing detection,
+  the warning set. Unit tests: Jackson Nu against a published sCO2 datapoint (cited), the n-branch
+  selection table, table-refinement determinism (same input ⇒ identical nodes), crossing
+  detection, the Re < 4000 fallback.
+- **ζ.2 [O] props prep + native port**: `prepareSupercriticalRun` (CoolProp CO2 at P > Pcrit,
+  dense table per D-E7-26); 1:1 native port; determinism guard; byte-pinned messages.
+- **ζ.3 [S] golden**: `plate-sc-sco2` (8 MPa, T_in 305 K crossing Tpc ≈ 307.8 K, waterblock-style
+  channel mesh — exercises the cp spike, Jackson, and SC_PSEUDOCRITICAL_CROSSED) + a
+  deterioration-risk unit fixture asserting SC_DETERIORATION_RISK; ownership `plate-sc` →
+  `plate::supercritical_golden_test` (registered + golden.cpp lists); count-guard bump.
+- **Gate ζ (rev. 2026-07-16 — review physics#2)**: full web + native batteries; ALL pre-ζ goldens
+  byte-frozen; **closure-SENSITIVE independent check: the engine's local Jackson Nu at ≥2 stations
+  (one straddling Tpc) matches a hand-evaluation whose ρ_w, ρ_b, cp_b, c̄p come DIRECTLY from
+  CoolProp (not the engine's table) plus the n-branch rule — validating the closure arithmetic AND
+  the table lookups** (the exit mixed enthalpy is fixed by global energy conservation regardless
+  of the Nu closure, so an exit-state reference integration would validate only bookkeeping — the
+  sCO2 analogue of β's independent-NTU requirement); Tpc(8 MPa) cross-checked against CoolProp
+  directly; the D-E7-26 rev cp-capture assertion (≥90% of the CoolProp cp max); SC_EXPERIMENTAL
+  asserted present on every result a supercritical solve produced (and ABSENT on the
+  SC_SUBCRITICAL_PRESSURE refusal); native parity; adversarial review (Opus, max effort).
+
 ## Out of scope (explicitly)
 
 - **Film / transition boiling** (Bromley, the full LN2 boiling curve past CHF) — E7 warns
@@ -925,12 +1168,30 @@ highest-variance milestone.
 - **Sub-cooled-boiling forced convection in the waterblock** — the single-phase model warns
   (`SP_BOILING_ONSET`) when the wall would boil; modeling incipient subcooled boiling is the E1
   two-phase path, not the single-phase one.
+- **(ε) Condenser modeling** — the closed loop assumes an ideal condenser: condensate returns
+  saturated at pool pressure, condenser duty ≡ pool duty. Condenser sizing/limits (fouling, vapor
+  space, approach ΔT) are their own component, not v1.
+- **(ε) Pump / vacuum-system dynamics** — sub-ambient pressure is a quasi-static boundary
+  condition (`BATH_SUBAMBIENT_PUMPED` says so); pump capacity curves and pressure transients are
+  not modeled.
+- **(ε) Tank-scale immersion geometry** — whole-board immersion tanks; the pot/cavity framing
+  stands in for v1 (the Q-E7-6 plate-in-tub family).
+- **(ε) Boiling-incipience hysteresis of highly-wetting dielectrics** — documented
+  `correlation30`-class fidelity limitation of the Cooper closure (D-E7-23); no incipience model.
+- **(ζ) Deterioration-regime heat-transfer modeling** — `SC_DETERIORATION_RISK` WARNS at the
+  cited q″/G onset; no deteriorated-Nu correction, no buoyancy/mixed-convection terms.
+- **(ζ) Supercritical fluids beyond CO2** — R744 is the one with validation data; sH2O/others are
+  not v1.
 
 ## Open questions for sign-off
 
 These are genuine user-facing scope choices the plan does NOT silently decide:
 
-- **Q-E7-1 Sub-atmospheric LN2 (pumped pot).** The LN2 pot defaults to 101325 Pa but allows a
+- **Q-E7-1 — RESOLVED (a), 2026-07-16 (user, ε scope decision).** Sub-atmospheric pressure is
+  allowed; the open-atmosphere caveat is replaced below the ambient band by
+  `BATH_SUBAMBIENT_PUMPED` per the D-E7-24 warning matrix (pumped pot honesty via warning; pump
+  capacity not modeled). Original question kept for the record:
+  ~~Sub-atmospheric LN2 (pumped pot).~~ The LN2 pot defaults to 101325 Pa but allows a
   user-set pressure (D-E7-4); a pressure *below* ambient means a sealed, pumped pot (a real XOC
   technique to push LN2 below 77 K) — which contradicts the "open to atmosphere, boil-off escapes"
   model. Should E7 (a) allow sub-atmospheric pressure and drop the open-atmosphere caveat when
@@ -1096,3 +1357,18 @@ duplicate findings across lenses are cross-referenced (P1≡F1, P6≡F7, P11≈F
 **Tally:** FOLDED 36 (P8 folded in part); REJECTED 1 (P8 entrance-length/Hausen Nu — frozen scope
 pins `singlePhaseNu`); DEFERRED-to-open-question 1 (P12/F10 plate-in-tub variant → Q-E7-6). No BLOCKER
 or MAJOR rejected.
+
+### ε/ζ amendment review (2026-07-16, two Opus max-effort lenses — 16 findings)
+
+All 16 FOLDED, 0 rejected. Physics: #1 water-vac Cooper envelope → `BATH_LOWPR_COOPER` +
+`COOPER_PR_FLOOR` (D-E7-24 rev, Gate ε); #2 Gate ζ closure-insensitive → local-Nu-vs-CoolProp
+hand-check (Gate ζ rev); #3 refinement rule → accuracy-based + cp-capture assertion (D-E7-26 rev);
+#4 Cooper molar-mass extrapolation → named caveat + boiling-h sanity band (D-E7-23 rev, ε.1);
+#5 deterioration criterion mislabeled → CO2-specific cited form pinned at ζ.0 (D-E7-28 rev);
+#6 triple-point floors → per-fluid registry floors + BELOW/NEAR codes (D-E7-24 rev); #7 FC-72
+mixture provenance (D-E7-23 rev). Contracts: #1 shared-version coupling → sanctioned-bump rule
+(D-E7-24 rev versioning); #2 third `phase` value → ζ.0 dispatch checklist post-β-merge; #3
+value-agreement audit (D-E7-23 rev, ε.0); #4 LN2-freeze band dependency → Gate-ε pressure-band
+assertion; #5 provenance IFF-solve-produced-result (D-E7-29 rev); #6 ε.4 `loop`-only persisted key;
+#7 count-guard/`currentProvenanceVersions()` merge seams named (ε preamble, ζ.0); #8 mirrored-file
+modifications named (ε preamble, ε.1); #9 estimate caveat (ε preamble).
