@@ -16,8 +16,10 @@ import {
   contactLayerResistance,
   contactMaterialById,
   contactMaterials,
+  contactStackBreakdown,
   defaultIhs,
   type ContactMaterial,
+  type ContactStackInputs,
   type IhsSpec,
 } from './contactMaterials';
 
@@ -106,5 +108,50 @@ describe('contact stack composition — unit contract (K·mm²/W)', () => {
 
   it('empty stack composes to 0 (canonical-absent-at-0: the UI writes absent, not 0)', () => {
     expect(composeContactResistance([])).toBe(0);
+  });
+});
+
+describe('contactStackBreakdown — the stack-calculator model', () => {
+  const FULL: ContactStackInputs = {
+    tim1Id: 'indium-solder',
+    tim1BltMm: 0.1,
+    ihsOn: true,
+    ihsThicknessMm: 3,
+    ihsKWmK: 390,
+    tim2On: true,
+    tim2Id: 'tg-kryonaut',
+    tim2BltMm: 0.05,
+  };
+
+  it('rows carry byte-pinned labels and per-layer t/k·1e3 terms; total ≡ composeContactResistance', () => {
+    const b = contactStackBreakdown(FULL);
+    expect(b).not.toBeNull();
+    expect(b!.rows.map((r) => r.label)).toEqual([
+      'TIM1 — Indium solder-TIM (reference)',
+      'IHS slab',
+      'TIM2 — Thermal Grizzly Kryonaut (paste)',
+    ]);
+    expect(b!.rows.map((r) => r.rKmm2W)).toEqual([
+      (0.1 / 86) * 1e3,
+      (3 / 390) * 1e3,
+      (0.05 / 12.5) * 1e3,
+    ]);
+    expect(b!.totalKmm2W).toBe(
+      composeContactResistance([
+        { thicknessMm: 0.1, kWmK: 86 },
+        { thicknessMm: 3, kWmK: 390 },
+        { thicknessMm: 0.05, kWmK: 12.5 },
+      ]),
+    );
+  });
+
+  it('IHS/TIM2 off ⇒ single TIM1 row; unknown material ids ⇒ null (UI renders nothing)', () => {
+    const b = contactStackBreakdown({ ...FULL, ihsOn: false, tim2On: false });
+    expect(b!.rows).toHaveLength(1);
+    expect(b!.totalKmm2W).toBe(b!.rows[0].rKmm2W);
+    expect(contactStackBreakdown({ ...FULL, tim1Id: 'no-such-material' })).toBeNull();
+    expect(contactStackBreakdown({ ...FULL, tim2Id: 'no-such-material' })).toBeNull();
+    // A stale tim2Id is irrelevant while TIM2 is off.
+    expect(contactStackBreakdown({ ...FULL, tim2On: false, tim2Id: 'no-such-material' })).not.toBeNull();
   });
 });

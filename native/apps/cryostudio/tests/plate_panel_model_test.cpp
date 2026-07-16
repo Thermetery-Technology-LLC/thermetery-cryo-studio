@@ -4,6 +4,9 @@
 #include <memory>
 #include <string>
 
+#include "cryo/plate/contact_materials.hpp"
+#include "ui/platelab/plate_lab_view_model.hpp"
+
 namespace {
 int failures = 0;
 void check(bool condition, const std::string& message) {
@@ -48,6 +51,20 @@ int main() {
   check(plateRowWrapBefore(100.0f, 100.5f), "wrap when the next cell exceeds the room");
   check(!plateRowWrapBefore(100.0f, 100.0f), "an exactly-fitting cell stays on the line");
   check(!plateRowWrapBefore(150.0f, 149.0f), "no wrap when the next cell fits");
+
+  // E5β: the stack-calculator view-model defaults cross-pinned against the gated table —
+  // ContactStackCalcState spells defaultIhs() as literals to keep plate_lab_view_model.hpp
+  // cryo_plate-include-free; this pin makes a one-sided default drift fail here.
+  {
+    const ContactStackCalcState calcDefaults;
+    const cryo::plate::IhsSpec ihs = cryo::plate::defaultIhs();
+    check(calcDefaults.ihsThicknessMm == ihs.thicknessMm &&
+              calcDefaults.ihsKWmK == ihs.kWmK,
+          "stack-calc IHS defaults == cryo::plate::defaultIhs()");
+    check(cryo::plate::contactMaterialById(calcDefaults.tim1Id) != nullptr &&
+              cryo::plate::contactMaterialById(calcDefaults.tim2Id) != nullptr,
+          "stack-calc default TIM ids exist in the gated table");
+  }
 
   cryo::app::MeshImportSettings settings;
   check(meshImportControlsDisabled(false, settings), "default settings without import disable");

@@ -21,6 +21,7 @@
 // ============================================================================================
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,5 +74,37 @@ double contactLayerResistance(const ContactLayer& layer);
 /// Compose the single R″ (K·mm²/W) the calculator writes into contactResistance (D-E5-2):
 /// Σᵢ tᵢ/kᵢ·1e3 over the stack's layers, summed in layer order.
 double composeContactResistance(const std::vector<ContactLayer>& layers);
+
+// --- E5β stack-calculator model (1:1 of contactMaterials.ts; placement recorded there) -------
+
+/// Calculator inputs: TIM1 pick + bond line, optional IHS slab, optional TIM2 pick + bond line.
+struct ContactStackInputs {
+  std::string tim1Id;
+  double tim1BltMm{0};
+  bool ihsOn{false};
+  double ihsThicknessMm{0};
+  double ihsKWmK{0};
+  bool tim2On{false};
+  std::string tim2Id;
+  double tim2BltMm{0};
+};
+
+/// One breakdown row: the layer, its inputs, and its own t/k·1e3 term (K·mm²/W).
+struct ContactStackRow {
+  std::string label;
+  double thicknessMm{0};
+  double kWmK{0};
+  double rKmm2W{0};
+};
+
+struct ContactStackBreakdown {
+  std::vector<ContactStackRow> rows;
+  /// Σ of rows[].rKmm2W in order — identical to composeContactResistance over the layers.
+  double totalKmm2W{0};
+};
+
+/// Per-layer breakdown + total for the stack calculator (risks table: every figure carries
+/// its unit in the UIs). nullopt when a material id is unknown (the UI renders nothing).
+std::optional<ContactStackBreakdown> contactStackBreakdown(const ContactStackInputs& inputs);
 
 }  // namespace cryo::plate

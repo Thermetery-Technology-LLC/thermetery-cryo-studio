@@ -191,3 +191,57 @@ export function composeContactResistance(layers: readonly ContactLayer[]): numbe
   for (const layer of layers) total += contactLayerResistance(layer);
   return total;
 }
+
+// --- E5β stack-calculator model (UI convenience over the table; placement recorded) ----------
+// Lives HERE beside the table rather than in loadMapModel.ts/cryo::app::loadmap because it is
+// pure table+arithmetic presentation (no interaction transitions) and both UIs must compose
+// the SAME per-layer values the engine's composeContactResistance would (total ≡ Σ rows in
+// order). Native twin: contact_materials.{hpp,cpp} contactStackBreakdown.
+
+/** Calculator inputs: TIM1 pick + bond line, optional IHS slab, optional TIM2 pick + bond line. */
+export interface ContactStackInputs {
+  tim1Id: string;
+  tim1BltMm: number;
+  ihsOn: boolean;
+  ihsThicknessMm: number;
+  ihsKWmK: number;
+  tim2On: boolean;
+  tim2Id: string;
+  tim2BltMm: number;
+}
+
+/** One breakdown row: the layer, its inputs, and its own t/k·1e3 term (K·mm²/W). */
+export interface ContactStackRow {
+  label: string;
+  thicknessMm: number;
+  kWmK: number;
+  rKmm2W: number;
+}
+
+export interface ContactStackBreakdown {
+  rows: ContactStackRow[];
+  /** Σ of rows[].rKmm2W in order — identical to composeContactResistance over the layers. */
+  totalKmm2W: number;
+}
+
+/**
+ * Per-layer breakdown + total for the stack calculator (risks table: users conflate K·mm²/W
+ * with K/W — the UI shows every layer's own term, unit-labeled). Returns null when a material
+ * id is unknown (the UI simply renders nothing). k > 0 is the table's/field-min's invariant.
+ */
+export function contactStackBreakdown(inputs: ContactStackInputs): ContactStackBreakdown | null {
+  const tim1 = contactMaterialById(inputs.tim1Id);
+  if (!tim1) return null;
+  const tim2 = inputs.tim2On ? contactMaterialById(inputs.tim2Id) : undefined;
+  if (inputs.tim2On && tim2 === undefined) return null;
+  const rows: ContactStackRow[] = [];
+  const push = (label: string, thicknessMm: number, kWmK: number): void => {
+    rows.push({ label, thicknessMm, kWmK, rKmm2W: contactLayerResistance({ thicknessMm, kWmK }) });
+  };
+  push('TIM1 — ' + tim1.name, inputs.tim1BltMm, tim1.kWmK);
+  if (inputs.ihsOn) push('IHS slab', inputs.ihsThicknessMm, inputs.ihsKWmK);
+  if (tim2) push('TIM2 — ' + tim2.name, inputs.tim2BltMm, tim2.kWmK);
+  let total = 0;
+  for (const row of rows) total += row.rKmm2W;
+  return { rows, totalKmm2W: total };
+}

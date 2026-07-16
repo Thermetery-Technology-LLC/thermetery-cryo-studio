@@ -27,6 +27,7 @@
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/plate_geometry.hpp"  // plateFootprint, totalPower, fluxWcm2
 #include "cryo/app/units.hpp"           // toMm, fmt, fmtMm, fmtQ
+#include "cryo/plate/contact_materials.hpp"  // E5β stack calculator (table + breakdown)
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
 #include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
 #include "plate_panel_widgets.hpp"      // plateNumberField
@@ -471,6 +472,128 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       sources = st.plate.load.sources;
     }
 
+    // E5β stack calculator — stateless convenience (D-E5-2). Mirror of LoadMapEditor.tsx's
+    // .src-calc block: TIM1 pick + bond line, optional analytic IHS slab, optional TIM2, the
+    // unit-labeled per-layer breakdown, and the Apply-to-R″ write through the canonical-
+    // absent-at-0 path. Table + breakdown arithmetic live in cryo::plate contact_materials —
+    // never re-derived here. Inputs are UI-local (PlateLabUiState), NOT persisted.
+    {
+      ContactStackCalcState& calc = ui.stackCalc;
+      bool calcOpen = calc.openFor.has_value() && *calc.openFor == static_cast<int>(i);
+      if (ImGui::Checkbox("Stack calculator", &calcOpen)) {
+        calc.openFor = calcOpen ? std::optional<int>(static_cast<int>(i)) : std::nullopt;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s",
+                          "Compose R″ from a TIM/IHS stack and write the single R″ field "
+                          "(stateless convenience — inputs are not saved)");
+      if (calcOpen) {
+        const float comboW = 200.0f * uiScale();
+        // Material combo: names from the gated table; per-entry tooltip carries k + the
+        // datasheet title (composed-with-variable — exempt from the string gate, fmt-pinned).
+        const auto timCombo = [&](const char* id, std::string& target) {
+          const cryo::plate::ContactMaterial* cur = cryo::plate::contactMaterialById(target);
+          ImGui::SetNextItemWidth(comboW);
+          if (ImGui::BeginCombo(id, cur != nullptr ? cur->name.c_str() : target.c_str())) {
+            for (const cryo::plate::ContactMaterial& m : cryo::plate::contactMaterials()) {
+              const bool selected = m.id == target;
+              if (ImGui::Selectable(m.name.c_str(), selected)) target = m.id;
+              if (ImGui::IsItemHovered()) {
+                const std::string tip = "k = " + ca::fmt(m.kWmK, 2) + " W/(m·K) — " +
+                                        m.provenance.datasheetTitle;
+                ImGui::SetTooltip("%s", tip.c_str());
+              }
+            }
+            ImGui::EndCombo();
+          }
+        };
+
+        textColored(kMuted, "TIM1");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", "TIM between the die and the IHS (or the plate when no IHS)");
+        ImGui::SameLine();
+        timCombo("##calc_tim1", calc.tim1Id);
+        sameLineWrap(numberCellWidth("BLT1", "mm"));
+        textColored(kMuted, "BLT1");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Bond-line thickness of TIM1");
+        ImGui::SameLine();
+        std::optional<double> b1 = plateNumberField(ui, "##calc_blt1", calc.tim1BltMm, 3, 0.0,
+                                                    std::nullopt, "mm", false, 64.0f);
+        if (b1.has_value()) calc.tim1BltMm = *b1;
+
+        ImGui::Checkbox("IHS", &calc.ihsOn);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s",
+                            "Analytic IHS slab R″ = t/k — a 1-D term; lateral spreading in "
+                            "the IHS is not modeled");
+        if (calc.ihsOn) {
+          textColored(kMuted, "t IHS");
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "IHS slab thickness");
+          ImGui::SameLine();
+          std::optional<double> ti = plateNumberField(ui, "##calc_ihs_t", calc.ihsThicknessMm,
+                                                      2, 0.0, std::nullopt, "mm", false, 64.0f);
+          if (ti.has_value()) calc.ihsThicknessMm = *ti;
+          sameLineWrap(numberCellWidth("k IHS", "W/(m·K)"));
+          textColored(kMuted, "k IHS");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", "IHS thermal conductivity (390 = copper, the default)");
+          ImGui::SameLine();
+          std::optional<double> ki = plateNumberField(ui, "##calc_ihs_k", calc.ihsKWmK, 0, 1.0,
+                                                      std::nullopt, "W/(m·K)", false, 64.0f);
+          if (ki.has_value()) calc.ihsKWmK = *ki;
+        }
+
+        ImGui::Checkbox("TIM2", &calc.tim2On);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", "Second interface: IHS to cold plate");
+        if (calc.tim2On) {
+          textColored(kMuted, "TIM2 pick");
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "TIM between the IHS and the plate");
+          ImGui::SameLine();
+          timCombo("##calc_tim2", calc.tim2Id);
+          sameLineWrap(numberCellWidth("BLT2", "mm"));
+          textColored(kMuted, "BLT2");
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Bond-line thickness of TIM2");
+          ImGui::SameLine();
+          std::optional<double> b2 = plateNumberField(ui, "##calc_blt2", calc.tim2BltMm, 3, 0.0,
+                                                      std::nullopt, "mm", false, 64.0f);
+          if (b2.has_value()) calc.tim2BltMm = *b2;
+        }
+
+        const cryo::plate::ContactStackInputs inputs{
+            calc.tim1Id, calc.tim1BltMm, calc.ihsOn,  calc.ihsThicknessMm,
+            calc.ihsKWmK, calc.tim2On,  calc.tim2Id, calc.tim2BltMm};
+        const std::optional<cryo::plate::ContactStackBreakdown> bd =
+            cryo::plate::contactStackBreakdown(inputs);
+        if (bd.has_value()) {
+          ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+          for (const cryo::plate::ContactStackRow& row : bd->rows) {
+            // Byte-mirrors the web line: `{label}: {t} mm / {k} W/(m·K) = {r} K·mm²/W`
+            // (composed-with-variable, fmt digits pinned 3/2/2 on both sides).
+            const std::string line = row.label + ": " + ca::fmt(row.thicknessMm, 3) + " mm / " +
+                                     ca::fmt(row.kWmK, 2) + " W/(m·K) = " +
+                                     ca::fmt(row.rKmm2W, 2) + " K·mm²/W";
+            ImGui::TextWrapped("%s", line.c_str());
+          }
+          const std::string totalLine =
+              "Total R″ = " + ca::fmt(bd->totalKmm2W, 2) + " K·mm²/W";
+          ImGui::TextWrapped("%s", totalLine.c_str());
+          ImGui::PopStyleColor();
+          if (ImGui::Button("Apply to R″")) {
+            std::vector<HeatSourceRect> next = sources;
+            next[i].contactResistance = bd->totalKmm2W > 0.0
+                                            ? std::optional<double>(bd->totalKmm2W)
+                                            : std::nullopt;
+            ca::applyLoadSources(st, next);
+            sources = st.plate.load.sources;
+          }
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "%s", "Write the composed total into this source's R″ field (0 clears)");
+        }
+      }
+    }
+
     // E7γ TEC (Peltier) stage — datasheet maxima @ Th_ref + drive current + module count. Mirror
     // of LoadMapEditor.tsx. The (α,R,K) derivation and the coupled solve live in the engine.
     {
@@ -605,8 +728,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       structureChanged = true;
     }
   }
-  if (structureChanged)
+  if (structureChanged) {
     invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapSources);
+    ui.stackCalc.openFor.reset();  // E5β: structural change closes the stack calculator (web parity)
+  }
 }
 
 }  // namespace cryostudio::ui

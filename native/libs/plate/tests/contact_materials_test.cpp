@@ -127,5 +127,54 @@ int main() {
     ct::check(composeContactResistance({}) == 0, "empty stack composes to 0");
   }
 
+  // ---- contactStackBreakdown — the stack-calculator model (web twin assertions) ----
+  {
+    cryo::plate::ContactStackInputs full;
+    full.tim1Id = "indium-solder";
+    full.tim1BltMm = 0.1;
+    full.ihsOn = true;
+    full.ihsThicknessMm = 3;
+    full.ihsKWmK = 390;
+    full.tim2On = true;
+    full.tim2Id = "tg-kryonaut";
+    full.tim2BltMm = 0.05;
+
+    const auto b = cryo::plate::contactStackBreakdown(full);
+    ct::check(b.has_value(), "breakdown: full stack resolves");
+    if (b.has_value()) {
+      ct::check(b->rows.size() == 3, "breakdown: 3 rows for TIM1+IHS+TIM2");
+      ct::check(b->rows[0].label == "TIM1 — Indium solder-TIM (reference)",
+                "breakdown: TIM1 label byte-pinned");
+      ct::check(b->rows[1].label == "IHS slab", "breakdown: IHS label byte-pinned");
+      ct::check(b->rows[2].label == "TIM2 — Thermal Grizzly Kryonaut (paste)",
+                "breakdown: TIM2 label byte-pinned");
+      ct::check(b->rows[0].rKmm2W == (0.1 / 86) * 1e3, "breakdown: TIM1 term exact");
+      ct::check(b->rows[1].rKmm2W == (3.0 / 390) * 1e3, "breakdown: IHS term exact");
+      ct::check(b->rows[2].rKmm2W == (0.05 / 12.5) * 1e3, "breakdown: TIM2 term exact");
+      ct::check(b->totalKmm2W ==
+                    composeContactResistance({{0.1, 86}, {3, 390}, {0.05, 12.5}}),
+                "breakdown: total == composeContactResistance over the same layers");
+    }
+
+    cryo::plate::ContactStackInputs solo = full;
+    solo.ihsOn = false;
+    solo.tim2On = false;
+    const auto s = cryo::plate::contactStackBreakdown(solo);
+    ct::check(s.has_value() && s->rows.size() == 1 && s->totalKmm2W == s->rows[0].rKmm2W,
+              "breakdown: IHS/TIM2 off => single TIM1 row, total == its term");
+
+    cryo::plate::ContactStackInputs bad1 = full;
+    bad1.tim1Id = "no-such-material";
+    ct::check(!cryo::plate::contactStackBreakdown(bad1).has_value(),
+              "breakdown: unknown TIM1 id => nullopt");
+    cryo::plate::ContactStackInputs bad2 = full;
+    bad2.tim2Id = "no-such-material";
+    ct::check(!cryo::plate::contactStackBreakdown(bad2).has_value(),
+              "breakdown: unknown TIM2 id => nullopt");
+    bad2.tim2On = false;
+    ct::check(cryo::plate::contactStackBreakdown(bad2).has_value(),
+              "breakdown: stale tim2Id irrelevant while TIM2 is off");
+  }
+
   return ct::exitCode();
 }

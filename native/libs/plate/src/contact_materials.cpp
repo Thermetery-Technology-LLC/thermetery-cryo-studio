@@ -130,4 +130,23 @@ double composeContactResistance(const std::vector<ContactLayer>& layers) {
   return total;
 }
 
+std::optional<ContactStackBreakdown> contactStackBreakdown(const ContactStackInputs& inputs) {
+  const ContactMaterial* tim1 = contactMaterialById(inputs.tim1Id);
+  if (tim1 == nullptr) return std::nullopt;
+  const ContactMaterial* tim2 = inputs.tim2On ? contactMaterialById(inputs.tim2Id) : nullptr;
+  if (inputs.tim2On && tim2 == nullptr) return std::nullopt;
+  ContactStackBreakdown out;
+  const auto push = [&out](const std::string& label, double thicknessMm, double kWmK) {
+    out.rows.push_back(
+        {label, thicknessMm, kWmK, contactLayerResistance({thicknessMm, kWmK})});
+  };
+  push("TIM1 — " + tim1->name, inputs.tim1BltMm, tim1->kWmK);
+  if (inputs.ihsOn) push("IHS slab", inputs.ihsThicknessMm, inputs.ihsKWmK);
+  if (tim2 != nullptr) push("TIM2 — " + tim2->name, inputs.tim2BltMm, tim2->kWmK);
+  double total = 0;
+  for (const ContactStackRow& row : out.rows) total += row.rKmm2W;
+  out.totalKmm2W = total;
+  return out;
+}
+
 }  // namespace cryo::plate

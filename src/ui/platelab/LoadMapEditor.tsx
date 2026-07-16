@@ -8,6 +8,12 @@
 import { useRef, useState, type PointerEvent } from 'react';
 import type { HeatSourceRect, TecStageSpec } from '../../engine/types';
 import { loadPresets } from '../../engine/plate';
+import {
+  contactMaterials,
+  contactStackBreakdown,
+  defaultIhs,
+  type ContactStackInputs,
+} from '../../engine/plate/contactMaterials';
 import { useAppStore } from '../../store/appStore';
 import { fmt, fmtMm, fmtQ, toMm } from '../units';
 import { fluxWcm2, totalPower } from './geometry';
@@ -37,6 +43,25 @@ import {
 } from './loadMapModel';
 import NumberField from './NumberField';
 
+/** E5β stack-calculator UI state: ONE calculator instance, opened per source row. Stateless
+ * convenience (D-E5-2) — inputs are component-local, NOT persisted (recorded decision); they
+ * survive row switches, and any structural change (add/dup/remove/preset) closes the panel. */
+interface StackCalcUiState extends ContactStackInputs {
+  openFor: number | null;
+}
+
+const initialStackCalcState: StackCalcUiState = {
+  openFor: null,
+  tim1Id: 'arctic-mx4',
+  tim1BltMm: 0.05,
+  ihsOn: false,
+  ihsThicknessMm: defaultIhs.thicknessMm,
+  ihsKWmK: defaultIhs.kWmK,
+  tim2On: false,
+  tim2Id: 'arctic-mx4',
+  tim2BltMm: 0.05,
+};
+
 export default function LoadMapEditor() {
   const plate = useAppStore((s) => s.plate);
   const nodes = useAppStore((s) => s.nodes);
@@ -45,6 +70,9 @@ export default function LoadMapEditor() {
   const svgRef = useRef<SVGSVGElement>(null);
   const [ui, setUi] = useState(initialLoadMapUiState);
   const uiRef = useRef<LoadMapUiState>(ui);
+  const [calc, setCalc] = useState<StackCalcUiState>(initialStackCalcState);
+  // Table + arithmetic live in the engine (contactMaterials.ts) — never re-derived here.
+  const calcBreakdown = calc.openFor !== null ? contactStackBreakdown(calc) : null;
 
   const commitUi = (next: LoadMapUiState) => {
     uiRef.current = next;
@@ -133,6 +161,7 @@ export default function LoadMapEditor() {
   const addSource = () => {
     applySources(withAddedSource(sources, plateW, plateD));
     commitUi({ ...uiRef.current, selected: new Set([sources.length]) });
+    setCalc((c) => ({ ...c, openFor: null })); // structural change closes the stack calculator
   };
 
   const commitGeometry = (idx: number, field: 'x' | 'y' | 'w' | 'd', mm: number) => {
@@ -143,11 +172,13 @@ export default function LoadMapEditor() {
   const duplicateSource = (idx: number) => {
     applySources(withDuplicatedSource(sources, idx, plateW, plateD));
     commitUi({ ...uiRef.current, selected: new Set([sources.length]) });
+    setCalc((c) => ({ ...c, openFor: null })); // structural change closes the stack calculator
   };
 
   const removeSource = (idx: number) => {
     applySources(withoutSource(sources, idx));
     commitUi({ ...uiRef.current, selected: reindexAfterRemove(uiRef.current.selected, idx) });
+    setCalc((c) => ({ ...c, openFor: null })); // structural change closes the stack calculator
   };
 
   const applyPreset = () => {
@@ -160,6 +191,7 @@ export default function LoadMapEditor() {
     if (!application) return;
     applySources(application.sources);
     commitUi({ ...uiRef.current, selected: new Set(), presetWarn: application.warn });
+    setCalc((c) => ({ ...c, openFor: null })); // structural change closes the stack calculator
   };
 
   return (
@@ -397,6 +429,178 @@ export default function LoadMapEditor() {
                   onCommit={(v) => patchSource(i, { contactResistance: v > 0 ? v : undefined })}
                 />
               </label>
+            </div>
+            {/* E5β stack calculator — stateless convenience (D-E5-2): composes the single R″
+                from a TIM/IHS stack and writes it through the canonical-absent-at-0 path.
+                Inputs are UI-local and NOT persisted; per-layer terms render unit-labeled
+                (risks table: R″ K·mm²/W vs bare K/W confusion). */}
+            <div className="src-calc" onClick={(e) => e.stopPropagation()}>
+              <label
+                className="vp-check"
+                title="Compose R″ from a TIM/IHS stack and write the single R″ field (stateless convenience — inputs are not saved)"
+              >
+                <input
+                  type="checkbox"
+                  checked={calc.openFor === i}
+                  onChange={(e) =>
+                    setCalc({ ...calc, openFor: e.currentTarget.checked ? i : null })
+                  }
+                />
+                <span>Stack calculator</span>
+              </label>
+              {calc.openFor === i ? (
+                <>
+                  <div className="src-geom src-calc-grid">
+                    <label
+                      className="src-geom-cell src-rcell"
+                      title="TIM between the die and the IHS (or the plate when no IHS)"
+                    >
+                      <span>TIM1</span>
+                      <select
+                        value={calc.tim1Id}
+                        aria-label={`Source ${i + 1} TIM1 material`}
+                        onChange={(e) => setCalc({ ...calc, tim1Id: e.currentTarget.value })}
+                      >
+                        {contactMaterials.map((m) => (
+                          <option
+                            key={m.id}
+                            value={m.id}
+                            title={`k = ${fmt(m.kWmK, 2)} W/(m·K) — ${m.provenance.datasheetTitle}`}
+                          >
+                            {m.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="src-geom-cell" title="Bond-line thickness of TIM1">
+                      <span>BLT1</span>
+                      <NumberField
+                        value={calc.tim1BltMm}
+                        digits={3}
+                        min={0}
+                        step={0.01}
+                        suffix="mm"
+                        ariaLabel={`Source ${i + 1} TIM1 bond line`}
+                        onCommit={(v) => setCalc({ ...calc, tim1BltMm: v })}
+                      />
+                    </label>
+                  </div>
+                  <label
+                    className="vp-check"
+                    title="Analytic IHS slab R″ = t/k — a 1-D term; lateral spreading in the IHS is not modeled"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={calc.ihsOn}
+                      onChange={(e) => setCalc({ ...calc, ihsOn: e.currentTarget.checked })}
+                    />
+                    <span>IHS</span>
+                  </label>
+                  {calc.ihsOn ? (
+                    <div className="src-geom src-calc-grid">
+                      <label className="src-geom-cell" title="IHS slab thickness">
+                        <span>t IHS</span>
+                        <NumberField
+                          value={calc.ihsThicknessMm}
+                          digits={2}
+                          min={0}
+                          step={0.5}
+                          suffix="mm"
+                          ariaLabel={`Source ${i + 1} IHS thickness`}
+                          onCommit={(v) => setCalc({ ...calc, ihsThicknessMm: v })}
+                        />
+                      </label>
+                      <label
+                        className="src-geom-cell"
+                        title="IHS thermal conductivity (390 = copper, the default)"
+                      >
+                        <span>k IHS</span>
+                        <NumberField
+                          value={calc.ihsKWmK}
+                          digits={0}
+                          min={1}
+                          step={10}
+                          suffix="W/(m·K)"
+                          ariaLabel={`Source ${i + 1} IHS conductivity`}
+                          onCommit={(v) => setCalc({ ...calc, ihsKWmK: v })}
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+                  <label className="vp-check" title="Second interface: IHS to cold plate">
+                    <input
+                      type="checkbox"
+                      checked={calc.tim2On}
+                      onChange={(e) => setCalc({ ...calc, tim2On: e.currentTarget.checked })}
+                    />
+                    <span>TIM2</span>
+                  </label>
+                  {calc.tim2On ? (
+                    <div className="src-geom src-calc-grid">
+                      <label
+                        className="src-geom-cell src-rcell"
+                        title="TIM between the IHS and the plate"
+                      >
+                        <span>TIM2 pick</span>
+                        <select
+                          value={calc.tim2Id}
+                          aria-label={`Source ${i + 1} TIM2 material`}
+                          onChange={(e) => setCalc({ ...calc, tim2Id: e.currentTarget.value })}
+                        >
+                          {contactMaterials.map((m) => (
+                            <option
+                              key={m.id}
+                              value={m.id}
+                              title={`k = ${fmt(m.kWmK, 2)} W/(m·K) — ${m.provenance.datasheetTitle}`}
+                            >
+                              {m.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="src-geom-cell" title="Bond-line thickness of TIM2">
+                        <span>BLT2</span>
+                        <NumberField
+                          value={calc.tim2BltMm}
+                          digits={3}
+                          min={0}
+                          step={0.01}
+                          suffix="mm"
+                          ariaLabel={`Source ${i + 1} TIM2 bond line`}
+                          onCommit={(v) => setCalc({ ...calc, tim2BltMm: v })}
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+                  {calcBreakdown ? (
+                    <>
+                      {calcBreakdown.rows.map((row, ri) => (
+                        <span key={ri} className="src-meta src-calc-row">
+                          {row.label}: {fmt(row.thicknessMm, 3)} mm / {fmt(row.kWmK, 2)} W/(m·K) ={' '}
+                          {fmt(row.rKmm2W, 2)} K·mm²/W
+                        </span>
+                      ))}
+                      <span className="src-meta src-calc-row">
+                        Total R″ = {fmt(calcBreakdown.totalKmm2W, 2)} K·mm²/W
+                      </span>
+                      <button
+                        type="button"
+                        className="pl-btn"
+                        title="Write the composed total into this source's R″ field (0 clears)"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          patchSource(i, {
+                            contactResistance:
+                              calcBreakdown.totalKmm2W > 0 ? calcBreakdown.totalKmm2W : undefined,
+                          });
+                        }}
+                      >
+                        Apply to R″
+                      </button>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
             </div>
             {/* E7γ TEC (Peltier) stage — datasheet maxima @ Th_ref + drive current + module count.
                 The (α,R,K) derivation and the coupled solve live in the engine, never here. */}
