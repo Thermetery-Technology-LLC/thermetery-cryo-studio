@@ -10,7 +10,7 @@
  * No solver constants live here — the fluids/pressures/temperatures are the same user-facing
  * defaults the Plate Lab UI seeds; the closures/correlations live in the engine.
  */
-import { generateBathPotMesh } from '../../engine/plate/sample';
+import { generateBathPotMesh, generateWaterblockMesh } from '../../engine/plate/sample';
 import type {
   BathFamily,
   LoadMap,
@@ -31,6 +31,19 @@ export interface PlateDesignPresetBath {
   seal: PortRegion;
 }
 
+/**
+ * The persisted channels-UI single-phase keys a waterblock preset seeds (E7β; mirror of the
+ * PlateChannelsUI single-phase keys the store re-derives a ChannelFlowSpec from). The fluid is
+ * fixed Water (R718); the two ports feed the enclosed channel.
+ */
+export interface PlateDesignPresetChannels {
+  inletTemperature: number; // K
+  mdot: number; // kg/s
+  inletPressure: number; // Pa
+  inlet: PortRegion;
+  outlet: PortRegion;
+}
+
 export interface PlateDesignPreset {
   id: string;
   name: string;
@@ -41,7 +54,9 @@ export interface PlateDesignPreset {
   wettedMode: WettedMode;
   load: LoadMap;
   /** Present for the bath family (both pots). */
-  bath: PlateDesignPresetBath;
+  bath?: PlateDesignPresetBath;
+  /** Present for the single-phase waterblock (E7β). */
+  channels?: PlateDesignPresetChannels;
 }
 
 /**
@@ -88,6 +103,21 @@ const DRY_PZ = 0.016;
 const DRY_WALL = 0.006;
 const DRY_FLOOR = 0.006;
 
+// Waterblock: 60×20×8 mm copper slab with ONE 5×4 mm channel bored along x (inset 2 mm from each
+// end so it is fully enclosed), z ∈ [2, 6] mm; ports band the two channel ends. Same channel
+// cross-section as the sp golden's sample plate so a fresh single-phase solve tracks its physics.
+const WB_X = 0.06;
+const WB_Y = 0.02;
+const WB_Z = 0.008;
+const WB_CH_W = 0.005;
+const WB_CH_X0 = 0.002;
+const WB_CH_X1 = 0.058;
+const WB_CH_Z0 = 0.002;
+const WB_CH_Z1 = 0.006;
+/** Inlet/outlet PortRegions band the two enclosed-channel ends (full y/z, the sp-golden port style). */
+const WB_INLET: PortRegion = { shape: 'box', min: [0.0015, 0, 0], max: [0.004, WB_Y, WB_Z] };
+const WB_OUTLET: PortRegion = { shape: 'box', min: [0.056, 0, 0], max: [0.0585, WB_Y, WB_Z] };
+
 export const plateDesignPresets: PlateDesignPreset[] = [
   {
     id: 'ln2-pot',
@@ -129,6 +159,27 @@ export const plateDesignPresets: PlateDesignPreset[] = [
       pouredBasis: 'volume',
       pouredValue: 1.5e-5,
       seal: bathPotSeal(DRY_PX, DRY_PY, DRY_PZ, DRY_WALL),
+    },
+  },
+  {
+    id: 'waterblock',
+    name: 'Waterblock',
+    description:
+      'A 60 × 20 × 8 mm copper waterblock with a single straight through-channel: water is pumped ' +
+      'through the sealed internal channel and carries the die heat away as a sensible temperature ' +
+      'rise (single-phase — no boiling).',
+    meshName: 'Waterblock (procedural)',
+    buildMesh: () =>
+      generateWaterblockMesh(WB_X, WB_Y, WB_Z, WB_CH_W, WB_CH_X0, WB_CH_X1, WB_CH_Z0, WB_CH_Z1),
+    material: COPPER,
+    wettedMode: 'internalChannels',
+    load: { sources: [{ x: 0.024, y: 0.005, w: 0.012, d: 0.01, power: 200, label: 'die' }] },
+    channels: {
+      inletTemperature: 300,
+      mdot: 0.02,
+      inletPressure: 2e5,
+      inlet: WB_INLET,
+      outlet: WB_OUTLET,
     },
   },
 ];

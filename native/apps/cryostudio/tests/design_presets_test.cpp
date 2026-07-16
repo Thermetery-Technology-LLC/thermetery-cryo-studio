@@ -35,11 +35,14 @@ int countCells(const std::vector<uint8_t>& cls, uint8_t value) {
 
 void testRegistry() {
   const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
-  ct::check(presets.size() == 2, "two design presets ship");
-  if (presets.size() < 2) return;
+  ct::check(presets.size() == 3, "three design presets ship");
+  if (presets.size() < 3) return;
   ct::check(presets[0].id == "ln2-pot" && presets[0].name == "LN2 pot", "LN2 pot preset");
   ct::check(presets[1].id == "dry-ice-pot" && presets[1].name == "Dry-ice bath",
             "dry-ice pot preset");
+  ct::check(presets[2].id == "waterblock" && presets[2].name == "Waterblock" &&
+                presets[2].wettedMode == cryo::WettedMode::InternalChannels,
+            "waterblock preset (E7β)");
 
   // LN2 pot reproduces the α-golden rim seal exactly.
   const cryo::PortRegion seal = ca::bathPotSeal(0.04, 0.04, 0.024, 0.006);
@@ -54,6 +57,9 @@ void testRegistry() {
 // loudly here, before any solve. VOID_OUTSIDE=1, VOID_INTERNAL=2 (label.hpp).
 void testVoidInvariant() {
   for (const ca::PlateDesignPreset& p : ca::plateDesignPresets()) {
+    // Bath pots only — the waterblock (internalChannels) has its own F10 invariant
+    // (testWaterblockInvariant); it is an open slab, so it legitimately carries exterior void.
+    if (p.wettedMode != cryo::WettedMode::Bath) continue;
     // Only the SUPPORTED voxel range (dx ≤ 2 mm; default 1 mm). dx ≳ 2.5 mm is a genuine
     // discretization knife-edge where the seal classification leaks (both pots fail at
     // {2.5, 2.9, 3.0} mm) — documented on bathPotSeal (ui F6); coarser voxels degrade loudly via
@@ -182,6 +188,131 @@ void testDryIceSolve() {
   }
 }
 
+// E7β waterblock (Q-E7-3 v1): F10 ported-channel invariant — the two PortRegions seal the enclosed
+// channel so it classifies VOID_INTERNAL (exactly one cavity). A missing/broken port would flood the
+// channel to VOID_OUTSIDE (0 cavities), failing loudly before any solve.
+void testWaterblockInvariant() {
+  const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
+  if (presets.size() < 3) return;
+  const ca::PlateDesignPreset& wb = presets[2];
+  ct::check(wb.wettedMode == cryo::WettedMode::InternalChannels, "waterblock is internalChannels");
+  for (const double vs : {0.001, 0.002}) {
+    const cryo::TriangleMesh mesh = cp::generateWaterblockMesh(
+        wb.wbX, wb.wbY, wb.wbZ, wb.wbChW, wb.wbChX0, wb.wbChX1, wb.wbChZ0, wb.wbChZ1);
+    const cp::VoxelizeOutcome vox = cp::voxelize(mesh, vs);
+    ct::check(vox.ok, "waterblock voxelizes");
+    if (!vox.ok) continue;
+    const std::vector<uint8_t> cls = cp::classifyVoidsSealed(vox.grid, wb.chInlet, wb.chOutlet);
+    const cp::LabelComponentsResult lc = cp::labelComponents(vox.grid, cls);
+    ct::check(lc.count == 1, "waterblock exactly one ported channel cavity",
+              "count=" + std::to_string(lc.count));
+    ct::check(countCells(cls, 2) > 0, "waterblock channel interior cells present");
+  }
+}
+
+void testWaterblockSeeding() {
+  ca::AppState st;
+  const std::uint64_t before = st.plateInputRevision;
+  st.loadPlateDesignPreset("waterblock");
+  ct::check(st.plate.mesh != nullptr &&
+                st.plate.meshName == std::optional<std::string>("Waterblock (procedural)"),
+            "waterblock seeds its mesh");
+  ct::check(st.plate.wettedMode == cryo::WettedMode::InternalChannels, "waterblock wetted mode");
+  ct::check(st.plate.channels.enabled && st.plate.channels.phase == cryo::ChannelPhase::SinglePhase &&
+                st.plate.channels.inletTemperature == 300 && st.plate.channels.mdotManual == 0.02 &&
+                st.plate.channels.inlet.has_value() && st.plate.channels.outlet.has_value(),
+            "waterblock seeds the single-phase channel keys + ports");
+  ct::check(st.plateInputRevision == before + 1, "waterblock one revision bump");
+  // The store re-derives a fixed-Water single-phase ChannelFlowSpec.
+  const std::optional<cryo::ChannelFlowSpec> spec = st.effectiveChannelSpec();
+  ct::check(spec.has_value() && spec->refrigerant == "Water" && spec->phase.has_value() &&
+                *spec->phase == cryo::ChannelPhase::SinglePhase &&
+                spec->inletTemperature.has_value() && *spec->inletTemperature == 300,
+            "waterblock re-derives a single-phase Water channel spec");
+}
+
+void testWaterblockMeshPin() {
+  const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
+  if (presets.size() < 3) return;
+  const ca::PlateDesignPreset& wb = presets[2];
+  const cryo::TriangleMesh viaParams = cp::generateWaterblockMesh(0.06, 0.02, 0.008, 0.005, 0.002,
+                                                                  0.058, 0.002, 0.006);
+  const cryo::TriangleMesh shipped = cp::generateWaterblockMesh(
+      wb.wbX, wb.wbY, wb.wbZ, wb.wbChW, wb.wbChX0, wb.wbChX1, wb.wbChZ0, wb.wbChZ1);
+  ct::check(viaParams.positions == shipped.positions,
+            "shipped waterblock preset mesh == generateWaterblockMesh(its params)");
+}
+
+// A CoolProp-free synthetic constant-cp Water LiquidPropTable over [300, 312] K (the sp-golden
+// operating band shape), so the T↔h map is exact and the mixed exit T is analytically pinned.
+cryo::LiquidPropTable syntheticWaterTable() {
+  cryo::LiquidPropTable t;
+  t.fluid = "Water";
+  t.pressure = 2e5;
+  t.Tsat = 372.76;  // Tsat(2 bar) ≈ 393 K in reality; a high value keeps the block sub-boiling
+  const int n = 8;
+  const double Tlo = 300, Thi = 312;
+  for (int i = 0; i < n; ++i) {
+    const double Ti = Tlo + (Thi - Tlo) * i / (n - 1);
+    t.T.push_back(Ti);
+    t.h.push_back(4180.0 * (Ti - 300.0));  // h(inlet) = 0 at Tlo = 300
+    t.rho.push_back(1000.0);
+    t.mu.push_back(1e-3);
+    t.k.push_back(0.6);
+    t.cp.push_back(4180.0);
+  }
+  return t;
+}
+
+// E7β waterblock fresh single-phase solve (Q-E7-3): loads → sp solve → sensible sub-boiling ΔT.
+// mixed exit T = inlet + Q/(ṁ·cp) is geometry-independent, so it tracks the sp-golden physics.
+void testWaterblockSolve() {
+  const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
+  if (presets.size() < 3) return;
+  const ca::PlateDesignPreset& wb = presets[2];
+  const cryo::LiquidPropTable table = syntheticWaterTable();
+
+  cryo::PlateSimInput in;
+  in.mesh = cp::generateWaterblockMesh(wb.wbX, wb.wbY, wb.wbZ, wb.wbChW, wb.wbChX0, wb.wbChX1,
+                                       wb.wbChZ0, wb.wbChZ1);
+  in.voxelSize = 0.002;
+  in.material = wb.material;
+  in.hCoolant = 5000;  // exterior uniform-h BC; the channel carries the duty
+  in.Tcoolant = wb.chInletTemperature;
+  in.wettedMode = cryo::WettedMode::InternalChannels;
+  in.load = wb.load;
+  cryo::ChannelFlowSpec spec;
+  spec.refrigerant = "Water";
+  spec.mdotTotal = wb.chMdot;
+  spec.inletPressure = wb.chInletPressure;
+  spec.inletEnthalpy = table.h[0];  // = h(inletTemperature), the low knot
+  spec.phase = cryo::ChannelPhase::SinglePhase;
+  spec.inletTemperature = wb.chInletTemperature;
+  spec.inlet = wb.chInlet;
+  spec.outlet = wb.chOutlet;
+  in.channels = spec;
+
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt, nullptr, {}, table);
+  ct::check(r.ok, "waterblock preset solves single-phase", r.error.value_or(""));
+  ct::check(r.channels.has_value(), "waterblock channels result present");
+  if (r.channels.has_value()) {
+    ct::check(r.channels->phase.has_value() &&
+                  *r.channels->phase == cryo::ChannelPhase::SinglePhase,
+              "waterblock channels are single-phase");
+    // mixed exit T = 300 + 200/(0.02·4180) = 302.39 K (the sp-golden physics, geometry-independent).
+    const double analytic = 300.0 + wb.load.sources[0].power / (wb.chMdot * 4180.0);
+    ct::check(r.channels->mixedExitTemperature.has_value() &&
+                  std::abs(*r.channels->mixedExitTemperature - analytic) < 0.5,
+              "waterblock mixed exit T tracks inlet + Q/(mdot·cp)",
+              "mixedExitT=" + std::to_string(r.channels->mixedExitTemperature.value_or(0.0)));
+    ct::check(r.Tmax > 300.0, "waterblock die runs above the coolant inlet");
+  }
+  // No boiling: the synthetic Tsat is well above the block temperatures.
+  bool boiled = false;
+  for (const cryo::SimWarning& w : r.warnings) if (w.code == "SP_BOILING_ONSET") boiled = true;
+  ct::check(!boiled, "waterblock stays single-phase (no SP_BOILING_ONSET)");
+}
+
 }  // namespace
 
 int main() {
@@ -190,5 +321,9 @@ int main() {
   testMeshPin();
   testSeeding();
   testDryIceSolve();
+  testWaterblockInvariant();
+  testWaterblockSeeding();
+  testWaterblockMeshPin();
+  testWaterblockSolve();
   return ct::exitCode();
 }

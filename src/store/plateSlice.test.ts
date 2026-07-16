@@ -525,6 +525,22 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
     expect(bath?.poured).toEqual({ volumeM3: 1.5e-5 });
   });
 
+  it('seeds the waterblock with a single-phase channel config and re-derives a Water spec (E7β)', () => {
+    const harness = createHarness();
+    harness.get().loadPlateDesignPreset('waterblock');
+    const plate = harness.get().plate;
+    expect(plate.meshName).toBe('Waterblock (procedural)');
+    expect(plate.wettedMode).toBe('internalChannels');
+    expect(plate.channels.enabled).toBe(true);
+    expect(plate.channels.phase).toBe('singlePhase');
+    expect(plate.channels.inletTemperature).toBe(300);
+    expect(plate.channels.mdotManual).toBe(0.02);
+    expect(plate.channels.inlet).not.toBeNull();
+    expect(plate.channels.outlet).not.toBeNull();
+    const spec = harness.get().effectiveChannelSpec();
+    expect(spec).toMatchObject({ refrigerant: 'Water', phase: 'singlePhase', inletTemperature: 300 });
+  });
+
   it('ignores an unknown preset id', () => {
     const harness = createHarness();
     const before = harness.get().plateInputRevision;

@@ -105,26 +105,38 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       const preset = plateDesignPresets.find((p) => p.id === id);
       if (!preset) return;
       const state = get();
-      // Seed the mesh (clears the stale result like setPlateMesh), then the plate config +
-      // channels-UI bath keys the store re-derives the runtime BathSpec from (δ.0). Absent bath
-      // keys keep their current values; the preset sets every bath key so the design is runnable.
+      // Seed the mesh (clears the stale result like setPlateMesh), then the plate config + the
+      // channels-UI keys the store re-derives the runtime spec from (δ.0). A bath preset seeds the
+      // bath keys; a waterblock preset (E7β) seeds the single-phase channel keys + ports. Untouched
+      // keys keep their current values; the preset sets everything its mode needs to be runnable.
       const withMesh = replacePlateMesh(state.plate, preset.buildMesh(), preset.meshName);
+      const channels = { ...withMesh.channels };
+      if (preset.bath) {
+        channels.bathFamily = preset.bath.family;
+        channels.bathFluid = preset.bath.fluid;
+        channels.bathPressure = preset.bath.pressure;
+        channels.bathTemp = preset.bath.bathTemp;
+        channels.bathPouredBasis = preset.bath.pouredBasis;
+        channels.bathPouredValue = preset.bath.pouredValue;
+        channels.bathSeal = preset.bath.seal;
+      }
+      if (preset.channels) {
+        channels.enabled = true;
+        channels.source = 'manual';
+        channels.phase = 'singlePhase';
+        channels.inletTemperature = preset.channels.inletTemperature;
+        channels.mdotManual = preset.channels.mdot;
+        channels.inletPressureManual = preset.channels.inletPressure;
+        channels.inlet = preset.channels.inlet;
+        channels.outlet = preset.channels.outlet;
+      }
       set({
         plate: {
           ...withMesh,
           material: preset.material,
           wettedMode: preset.wettedMode,
           load: preset.load,
-          channels: {
-            ...withMesh.channels,
-            bathFamily: preset.bath.family,
-            bathFluid: preset.bath.fluid,
-            bathPressure: preset.bath.pressure,
-            bathTemp: preset.bath.bathTemp,
-            bathPouredBasis: preset.bath.pouredBasis,
-            bathPouredValue: preset.bath.pouredValue,
-            bathSeal: preset.bath.seal,
-          },
+          channels,
         },
         plateInputRevision: state.plateInputRevision + 1,
       });

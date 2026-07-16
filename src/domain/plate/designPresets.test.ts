@@ -5,7 +5,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { classifyVoidsSealed, labelComponents } from '../../engine/plate/channels/label';
 import { buildSatTable } from '../../engine/plate/channels/satTable';
 import { runPlateSim } from '../../engine/plate/index';
-import { generateBathPot, generateBathPotMesh } from '../../engine/plate/sample';
+import { generateBathPot, generateBathPotMesh, generateWaterblockMesh } from '../../engine/plate/sample';
+import { buildLiquidPropTable } from '../../engine/plate/channels/singlePhase/liquidTable';
 import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
 import { getProps } from '../../engine/props';
 import type { PropsAPI } from '../../engine/props/api';
@@ -35,7 +36,7 @@ function voidClassification(id: string, voxelSize: number) {
   const p = preset(id);
   const vox = voxelize(p.buildMesh(), voxelSize);
   if (!vox.ok) throw new Error(`voxelize failed for ${id}`);
-  const cls = classifyVoidsSealed(vox.grid, p.bath.seal, p.bath.seal);
+  const cls = classifyVoidsSealed(vox.grid, p.bath!.seal, p.bath!.seal);
   const { count } = labelComponents(vox.grid, cls);
   let internal = 0;
   let outside = 0;
@@ -72,14 +73,14 @@ describe('E7δ plate design presets — void-classification invariant (D-E7-18 /
       max: [0.034, 0.034, 0.05] as [number, number, number],
     };
     expect(bathPotSeal(0.04, 0.04, 0.024, 0.006)).toEqual(golden);
-    expect(preset('ln2-pot').bath.seal).toEqual(golden);
+    expect(preset('ln2-pot').bath!.seal).toEqual(golden);
   });
 
   it('both pots are the bath family with a top-seal and a die on the exterior base', () => {
     for (const id of ['ln2-pot', 'dry-ice-pot']) {
       const p = preset(id);
       expect(p.wettedMode).toBe('bath');
-      expect(p.bath.seal.shape).toBe('box');
+      expect(p.bath!.seal.shape).toBe('box');
       expect(p.load.sources).toHaveLength(1);
       expect(p.load.sources[0].power).toBeGreaterThan(0);
     }
@@ -134,10 +135,10 @@ describe('E7δ LN2 pot preset — fresh end-to-end nucleate-pool solve vs the α
     };
     const bath: BathSpec = {
       family: 'nucleatePool',
-      fluid: p.bath.fluid,
-      pressure: p.bath.pressure,
-      poured: { massKg: p.bath.pouredValue },
-      seal: p.bath.seal,
+      fluid: p.bath!.fluid,
+      pressure: p.bath!.pressure,
+      poured: { massKg: p.bath!.pouredValue },
+      seal: p.bath!.seal,
     };
     input.bath = bath;
 
@@ -176,16 +177,16 @@ describe('E7δ dry-ice pot preset — end-to-end natural-convection solve (no Co
       voxelSize: 0.002,
       material: p.material,
       hCoolant: 0,
-      Tcoolant: p.bath.bathTemp,
+      Tcoolant: p.bath!.bathTemp,
       wettedMode: 'bath',
       load: p.load,
     };
     const bath: BathSpec = {
       family: 'naturalConvection',
-      fluid: p.bath.fluid,
-      bathTemp: p.bath.bathTemp,
-      poured: { volumeM3: p.bath.pouredValue },
-      seal: p.bath.seal,
+      fluid: p.bath!.fluid,
+      bathTemp: p.bath!.bathTemp,
+      poured: { volumeM3: p.bath!.pouredValue },
+      seal: p.bath!.seal,
     };
     input.bath = bath;
 
@@ -210,5 +211,94 @@ describe('E7δ dry-ice pot preset — end-to-end natural-convection solve (no Co
     // identity (Q_liq = die load for ANY wetted set — Gate α physics#6 flags it circular). The
     // face-count assertion above is the wetted-set gate; this just checks the solve converged.
     expect(Math.abs(b.poolDuty - 30)).toBeLessThan(3);
+  });
+});
+
+describe('E7δ waterblock preset — F10 ported-channel invariant (Q-E7-3 v1)', () => {
+  it('classifies EXACTLY one enclosed VOID_INTERNAL channel with the two ports as seals', () => {
+    const p = preset('waterblock');
+    expect(p.wettedMode).toBe('internalChannels');
+    expect(p.channels).toBeDefined();
+    for (const voxelSize of [0.001, 0.002]) {
+      const vox = voxelize(p.buildMesh(), voxelSize);
+      expect(vox.ok, `voxelize waterblock @ ${voxelSize}`).toBe(true);
+      if (!vox.ok) continue;
+      // The ported channel: the two PortRegions seal it from the outside flood fill, so the
+      // enclosed channel classifies VOID_INTERNAL. A generator that broke the channel through an
+      // end face (or a missing port) would leave 0 internal cavities (channel floods to
+      // VOID_OUTSIDE) — this fails loudly before any solve (the F10 waterblock invariant).
+      const cls = classifyVoidsSealed(vox.grid, p.channels!.inlet, p.channels!.outlet);
+      const { count } = labelComponents(vox.grid, cls);
+      let internal = 0;
+      for (const c of cls) if (c === VOID_INTERNAL) internal += 1;
+      expect(count, `waterblock @ ${voxelSize} m: exactly one ported channel cavity`).toBe(1);
+      expect(internal, `waterblock @ ${voxelSize} m: channel interior cells present`).toBeGreaterThan(0);
+    }
+  });
+
+  it('the shipped waterblock mesh is byte-identical to generateWaterblockMesh(its params)', () => {
+    const wb = preset('waterblock');
+    expect(
+      meshEq(
+        wb.buildMesh(),
+        generateWaterblockMesh(0.06, 0.02, 0.008, 0.005, 0.002, 0.058, 0.002, 0.006),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('E7δ waterblock preset — fresh single-phase solve vs the sp-golden physics (Q-E7-3)', () => {
+  let props: PropsAPI;
+  beforeAll(async () => {
+    props = await getProps();
+  });
+
+  it('loads → single-phase solve → sensible sub-boiling ΔT (mixed exit T = inlet + Q/(ṁ·cp))', () => {
+    const p = preset('waterblock');
+    const c = p.channels!;
+    const inletT = c.inletTemperature; // 300 K
+    // The worker RANGE policy band [Tin, Tin + max(10, 1.5·ΣP/(ṁ·cp))]; for 200 W / 0.02 kg/s ⇒ 10 K.
+    const { table } = buildLiquidPropTable(props, 'Water', inletT, inletT + 10, c.inletPressure);
+    expect(table, 'Water LiquidPropTable built').not.toBeNull();
+    if (!table) return;
+
+    const input: PlateSimInput = {
+      mesh: p.buildMesh(),
+      voxelSize: 0.002,
+      material: p.material,
+      hCoolant: 5000, // exterior uniform-h BC (the sp-golden value); the channel carries the duty
+      Tcoolant: inletT,
+      wettedMode: 'internalChannels',
+      load: p.load,
+      channels: {
+        refrigerant: 'Water',
+        mdotTotal: c.mdot,
+        inletPressure: c.inletPressure,
+        inletEnthalpy: table.h[0], // = h(inletTemperature) — the table's low knot (prep behavior)
+        phase: 'singlePhase',
+        inletTemperature: inletT,
+        inlet: c.inlet,
+        outlet: c.outlet,
+      },
+    };
+
+    const result = runPlateSim(input, undefined, null, table);
+    expect(result.ok, result.error ?? 'solve failed').toBe(true);
+    const ch = result.channels!;
+    expect(ch, 'channels result present').toBeDefined();
+    expect(ch.phase).toBe('singlePhase');
+
+    // The single-phase output is the mixed exit TEMPERATURE. Energy conservation pins it to
+    // inlet + duty/(ṁ·cp) regardless of channel count, so a fresh single-channel solve tracks the
+    // 5-bore sp-golden physics (302.4 K at 200 W / 0.02 kg/s from 300 K). NOT a byte claim.
+    const cpWater = 4180; // ~J/(kg·K), for the sanity band only (not used in the solve)
+    const analyticExit = inletT + p.load.sources[0].power / (c.mdot * cpWater);
+    expect(ch.mixedExitTemperature).toBeDefined();
+    expect(Math.abs(ch.mixedExitTemperature! - analyticExit)).toBeLessThan(0.5);
+    expect(ch.mixedExitTemperature!).toBeGreaterThan(inletT); // sensible rise
+    // No boiling: the water stays below Tsat(2 bar) ≈ 393 K, so SP_BOILING_ONSET never fires.
+    expect(result.warnings.map((w) => w.code)).not.toContain('SP_BOILING_ONSET');
+    expect(result.Tmax).toBeGreaterThan(inletT); // the die runs above the coolant inlet
+    expect(result.Tmax).toBeLessThan(table.Tsat); // and below saturation (single-phase valid)
   });
 });

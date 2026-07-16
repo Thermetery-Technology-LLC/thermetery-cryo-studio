@@ -676,6 +676,27 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     dry.bathPouredBasis = "volume";
     dry.bathPouredValue = 1.5e-5;
     v.push_back(dry);
+
+    // E7β waterblock (Q-E7-3 v1): single straight-through-channel, single-phase Water.
+    PlateDesignPreset wb;
+    wb.id = "waterblock";
+    wb.name = "Waterblock";
+    wb.description =
+        "A 60 × 20 × 8 mm copper waterblock with a single straight through-channel: water is pumped "
+        "through the sealed internal channel and carries the die heat away as a sensible temperature "
+        "rise (single-phase — no boiling).";
+    wb.meshName = "Waterblock (procedural)";
+    wb.material = PlateMaterial{"Copper", 390};
+    wb.wettedMode = WettedMode::InternalChannels;
+    wb.load.sources = {HeatSourceRect{0.024, 0.005, 0.012, 0.01, 200, "die"}};
+    wb.wbX = 0.06; wb.wbY = 0.02; wb.wbZ = 0.008; wb.wbChW = 0.005;
+    wb.wbChX0 = 0.002; wb.wbChX1 = 0.058; wb.wbChZ0 = 0.002; wb.wbChZ1 = 0.006;
+    wb.chInletTemperature = 300;
+    wb.chMdot = 0.02;
+    wb.chInletPressure = 2e5;
+    wb.chInlet = PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
+    wb.chOutlet = PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    v.push_back(wb);
     return v;
   }();
   return presets;
@@ -691,19 +712,39 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
     if (p.id == id) { preset = &p; break; }
   }
   if (!preset) return;
-  setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateBathPotMesh(
-                   preset->px, preset->py, preset->pz, preset->wall, preset->floor)),
-               preset->meshName);
+  // A bath preset builds a pot + seeds the bath keys; a waterblock preset (E7β) builds the single-
+  // channel slab + seeds the single-phase channel keys + ports. Mirror of loadPlateDesignPreset.
+  if (preset->wettedMode == WettedMode::Bath) {
+    setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateBathPotMesh(
+                     preset->px, preset->py, preset->pz, preset->wall, preset->floor)),
+                 preset->meshName);
+  } else {
+    setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                     preset->wbX, preset->wbY, preset->wbZ, preset->wbChW, preset->wbChX0,
+                     preset->wbChX1, preset->wbChZ0, preset->wbChZ1)),
+                 preset->meshName);
+  }
   plate.material = preset->material;
   plate.wettedMode = preset->wettedMode;
   plate.load = preset->load;
-  plate.channels.bathFamily = preset->bathFamily;
-  plate.channels.bathFluid = preset->bathFluid;
-  plate.channels.bathPressure = preset->bathPressure;
-  plate.channels.bathTemp = preset->bathTemp;
-  plate.channels.bathPouredBasis = preset->bathPouredBasis;
-  plate.channels.bathPouredValue = preset->bathPouredValue;
-  plate.channels.bathSeal = bathPotSeal(preset->px, preset->py, preset->pz, preset->wall);
+  if (preset->wettedMode == WettedMode::Bath) {
+    plate.channels.bathFamily = preset->bathFamily;
+    plate.channels.bathFluid = preset->bathFluid;
+    plate.channels.bathPressure = preset->bathPressure;
+    plate.channels.bathTemp = preset->bathTemp;
+    plate.channels.bathPouredBasis = preset->bathPouredBasis;
+    plate.channels.bathPouredValue = preset->bathPouredValue;
+    plate.channels.bathSeal = bathPotSeal(preset->px, preset->py, preset->pz, preset->wall);
+  } else {
+    plate.channels.enabled = true;
+    plate.channels.source = ChannelsSource::Manual;
+    plate.channels.phase = ChannelPhase::SinglePhase;
+    plate.channels.inletTemperature = preset->chInletTemperature;
+    plate.channels.mdotManual = preset->chMdot;
+    plate.channels.inletPressureManual = preset->chInletPressure;
+    plate.channels.inlet = preset->chInlet;
+    plate.channels.outlet = preset->chOutlet;
+  }
 }
 
 // setPlateMesh (plateMeshState.ts replacePlateMesh): triangles = positions/9, bounds via meshBoundsOf, result

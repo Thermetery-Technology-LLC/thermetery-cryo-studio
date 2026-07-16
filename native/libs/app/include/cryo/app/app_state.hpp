@@ -268,6 +268,11 @@ struct PlateDesignPreset {
   double bathTemp{194.7};
   std::string bathPouredBasis{"volume"};
   double bathPouredValue{1e-5};
+  // E7β waterblock (Q-E7-3): populated when wettedMode == InternalChannels — the single straight-
+  // through-channel mesh params + the single-phase channel config the store seeds (fixed Water).
+  double wbX{0}, wbY{0}, wbZ{0}, wbChW{0}, wbChX0{0}, wbChX1{0}, wbChZ0{0}, wbChZ1{0};
+  double chInletTemperature{300}, chMdot{0}, chInletPressure{2e5};
+  PortRegion chInlet{PortBox{}}, chOutlet{PortBox{}};
 };
 
 /// The shipped design presets (LN2 pot + dry-ice pot). Registry order mirrors the web.
