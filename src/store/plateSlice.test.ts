@@ -548,4 +548,23 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
     expect(harness.get().plateInputRevision).toBe(before);
     expect(harness.get().plate.wettedMode).toBe('internalChannels');
   });
+
+  it('loads with a clear result at a supported voxel size (F10 invariant holds)', () => {
+    const harness = createHarness({ plate: { voxelSize: 0.001 } });
+    harness.get().loadPlateDesignPreset('waterblock');
+    expect(harness.get().plate.result).toBeNull();
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    expect(harness.get().plate.result).toBeNull();
+  });
+
+  it('refuses loudly when a preset does not classify one enclosed cavity at the current voxel size (F10 / regress#3)', () => {
+    // The pots leak the seal classification at dx ≳ 2.5 mm (a discretization knife-edge). Loading at
+    // an unsupported voxel size must fail LOUDLY with a failed result rather than silently seeding a
+    // wrong/empty wetted set the solve would then run on (the plan's fails-loudly requirement).
+    const harness = createHarness({ plate: { voxelSize: 0.003 } });
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    const plate = harness.get().plate;
+    expect(plate.result?.ok).toBe(false);
+    expect(plate.result?.error).toContain('does not classify exactly one enclosed cavity');
+  });
 });

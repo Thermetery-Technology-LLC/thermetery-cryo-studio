@@ -28,6 +28,7 @@
 #include "cryo/app/plate_geometry.hpp"  // plateFootprint, totalPower, fluxWcm2
 #include "cryo/app/units.hpp"           // toMm, fmt, fmtMm, fmtQ
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
+#include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
 #include "plate_panel_widgets.hpp"      // plateNumberField
 
 namespace cryostudio::ui {
@@ -68,20 +69,6 @@ void textColored(const ImVec4& col, const char* s) {
   ImGui::PushStyleColor(ImGuiCol_Text, col);
   ImGui::TextUnformatted(s);
   ImGui::PopStyleColor();
-}
-
-// E7γ default TEC seed: TEC1-12706 datasheet maxima @ Th_ref = 300 K, single module, 3 A drive —
-// the same user-facing datasheet numbers a user would type in (mirror of domain/plate/tecDefaults.ts;
-// NOT solver knowledge — the (α,R,K) derivation lives in the engine).
-cryo::TecStageSpec defaultTecStageSpec() {
-  cryo::TecStageSpec t;
-  t.qMax = 57;
-  t.dtMax = 66;
-  t.iMax = 6.4;
-  t.vMax = 14.4;
-  t.thRef = 300;
-  t.current = 3;
-  return t;
 }
 
 }  // namespace

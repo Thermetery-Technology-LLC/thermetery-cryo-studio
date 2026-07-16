@@ -10,7 +10,9 @@
  * No solver constants live here — the fluids/pressures/temperatures are the same user-facing
  * defaults the Plate Lab UI seeds; the closures/correlations live in the engine.
  */
+import { classifyVoidsSealed, labelComponents } from '../../engine/plate/channels/label';
 import { generateBathPotMesh, generateWaterblockMesh } from '../../engine/plate/sample';
+import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
 import type {
   BathFamily,
   LoadMap,
@@ -117,6 +119,52 @@ const WB_CH_Z1 = 0.006;
 /** Inlet/outlet PortRegions band the two enclosed-channel ends (full y/z, the sp-golden port style). */
 const WB_INLET: PortRegion = { shape: 'box', min: [0.0015, 0, 0], max: [0.004, WB_Y, WB_Z] };
 const WB_OUTLET: PortRegion = { shape: 'box', min: [0.056, 0, 0], max: [0.0585, WB_Y, WB_Z] };
+
+/**
+ * The (seal, seal) pair a preset presents to classifyVoidsSealed: a bath pot seals its rim with the
+ * single top-seal in both slots; a waterblock seals its enclosed channel with the two ports. null
+ * when a preset carries neither (not a sealed-cavity design).
+ */
+function presetSealPair(preset: PlateDesignPreset): [PortRegion, PortRegion] | null {
+  if (preset.bath) return [preset.bath.seal, preset.bath.seal];
+  if (preset.channels) return [preset.channels.inlet, preset.channels.outlet];
+  return null;
+}
+
+/**
+ * F10 void-classification invariant for a preset's mesh at a voxel size (regress#3 / D-E7-18),
+ * enforced in the LOAD path before any solve. Faithful, per-family replica of the invariant the
+ * designPresets.test.ts / native design_presets_test.cpp gates assert:
+ *  - a bath pot must classify EXACTLY one enclosed cavity (count === 1), with interior cells present
+ *    and NO reachable exterior void (a sealed pot) — the seal leaks exterior void in at dx ≳ 2.5 mm,
+ *    the documented discretization knife-edge (see bathPotSeal);
+ *  - a waterblock is an open slab, so it legitimately carries exterior void — only count === 1 with
+ *    interior cells is required.
+ * Every shipped preset satisfies this at dx ≤ 2 mm (the SUPPORTED range). false when the preset has
+ * no seal pair or voxelization fails. The store's loadPlateDesignPreset refuses loudly when this is
+ * false, so a wrong/empty wetted set never silently solves.
+ */
+export function presetVoidClassificationHolds(
+  preset: PlateDesignPreset,
+  mesh: TriangleMesh,
+  voxelSize: number,
+): boolean {
+  const pair = presetSealPair(preset);
+  if (!pair) return false;
+  const vox = voxelize(mesh, voxelSize);
+  if (!vox.ok) return false;
+  const cls = classifyVoidsSealed(vox.grid, pair[0], pair[1]);
+  let internal = 0;
+  let outside = 0;
+  for (const c of cls) {
+    if (c === VOID_INTERNAL) internal += 1;
+    else if (c === VOID_OUTSIDE) outside += 1;
+  }
+  const { count } = labelComponents(vox.grid, cls);
+  if (count !== 1 || internal === 0) return false;
+  // Bath pots must have NO reachable exterior void (sealed); the open-slab waterblock legitimately does.
+  return preset.bath ? outside === 0 : true;
+}
 
 export const plateDesignPresets: PlateDesignPreset[] = [
   {

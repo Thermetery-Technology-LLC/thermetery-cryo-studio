@@ -1443,6 +1443,70 @@ void bathUiKeysRoundTrip() {
   check(!re.effectiveBathSpec().has_value(), "E7δ: no seal ⇒ effectiveBathSpec nullopt");
 }
 
+// persist F3 + ui#2: the bath vapor-loop discriminant. F3 — the loop key is strictly default⇒absent
+// (Open = default = absent), so re-saving a pre-δ-final non-default-bath OPEN design does NOT insert
+// bathLoop:"open" (byte-identical to the ε base); a CLOSED loop persists. ui#2 — a naturalConvection
+// bath has no vapor loop to close, so a persisted Closed there coerces to Open on load (sanitizer)
+// and never derives a closed spec (effectiveBathSpec) — the design loads runnable.
+void bathLoopEmitAndCoercion() {
+  const PortRegion seal{PortBox{{0.006, 0.006, 0.0225}, {0.034, 0.034, 0.05}}};
+
+  // F3: an OPEN non-default (Novec649) nucleatePool bath omits the bathLoop key entirely.
+  {
+    AppState s;
+    s.plate.wettedMode = WettedMode::Bath;
+    s.plate.channels.bathFamily = BathFamily::NucleatePool;
+    s.plate.channels.bathFluid = "Novec649";  // non-default ⇒ the bath block is emitted
+    s.plate.channels.bathLoop = BathLoop::Open;  // the default ⇒ canonical-absent
+    s.plate.channels.bathSeal = seal;
+    const std::string json = s.serializeDesign();
+    check(json.find("bathFluid") != std::string::npos, "F3: non-default bath block IS emitted", json);
+    check(json.find("bathLoop") == std::string::npos,
+          "F3: an open loop inserts NO bathLoop key (pre-δ-final byte-identical)", json);
+  }
+
+  // F3: a CLOSED nucleatePool bath persists bathLoop:"closed".
+  {
+    AppState s;
+    s.plate.wettedMode = WettedMode::Bath;
+    s.plate.channels.bathFamily = BathFamily::NucleatePool;
+    s.plate.channels.bathFluid = "Water";
+    s.plate.channels.bathLoop = BathLoop::Closed;
+    s.plate.channels.bathSeal = seal;
+    const std::string json = s.serializeDesign();
+    check(json.find("\"bathLoop\": \"closed\"") != std::string::npos,
+          "F3: a closed loop persists bathLoop:\"closed\"", json);
+    // Round-trips as Closed for a nucleatePool bath.
+    AppState re;
+    check(re.loadDesign(json).ok, "F3: closed nucleatePool design reloads");
+    check(re.plate.channels.bathLoop == BathLoop::Closed, "F3: nucleatePool closed loop round-trips");
+    const auto spec = re.effectiveBathSpec();
+    check(spec.has_value() && spec->loop.has_value() && *spec->loop == BathLoop::Closed,
+          "F3: nucleatePool closed loop derives a closed spec");
+  }
+
+  // ui#2: a naturalConvection bath with a persisted Closed loop coerces to Open on load and never
+  // derives a closed spec (the design loads runnable; the engine refusal is the backstop only).
+  {
+    AppState src;
+    src.plate.wettedMode = WettedMode::Bath;
+    src.plate.channels.bathFamily = BathFamily::NaturalConvection;
+    src.plate.channels.bathFluid = "IPA";
+    src.plate.channels.bathLoop = BathLoop::Closed;  // invalid pairing persisted in the file
+    src.plate.channels.bathSeal = seal;
+    const std::string json = src.serializeDesign();
+    check(json.find("\"bathLoop\": \"closed\"") != std::string::npos,
+          "ui#2: the source file carries the (invalid) closed loop", json);
+    AppState re;
+    check(re.loadDesign(json).ok, "ui#2: naturalConvection+closed design reloads");
+    check(re.plate.channels.bathLoop == BathLoop::Open,
+          "ui#2: sanitizer coerces naturalConvection closed loop → open on load");
+    const auto spec = re.effectiveBathSpec();
+    check(spec.has_value() && !spec->loop.has_value(),
+          "ui#2: effectiveBathSpec derives no closed loop for a naturalConvection bath");
+  }
+}
+
 // E4/P3 M2: commanded compressor charge — canonical-absent node key. Valid (> 0) values
 // adopt + round-trip byte-idempotently; junk/0/negative stay unadopted and the patch ERASES
 // the doc key on save (web sanitizeNode-drops-on-open parity); a native clear erases too.
@@ -2287,6 +2351,7 @@ void run() {
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
   bathUiKeysRoundTrip();
+  bathLoopEmitAndCoercion();
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
 }

@@ -424,6 +424,7 @@ describe('flooded and apply-status presentation', () => {
           peakWallSuperheat: 8.5,
         },
       }),
+      provenance({ bathFluid: 'Nitrogen' }),
     ).bath!;
     expect(view.title).toBe('LN2 pot');
     expect(view.rows.map(({ label, value }) => [label, value])).toEqual([
@@ -618,5 +619,20 @@ describe('E7ε bath closed-loop relabeling + fluid title', () => {
     expect(labels).not.toContain('Vapor generation');
     expect(labels).not.toContain('Condenser duty');
     expect(view.bath!.title).toBe('LN2 pot');
+  });
+
+  it('falls back to a FAMILY-GENERIC title when the fluid is absent/unlisted — never mislabels as "LN2 pot" (ui#4)', () => {
+    // A nucleatePool bath whose provenance fluid is missing (or a fluid not in BATH_SELECTIONS, e.g.
+    // a hand-edited FC-72) must NOT title as the Nitrogen-specific "LN2 pot" — the fallback is the
+    // family-generic "Nucleate pool".
+    expect(ready(result({ bath }), provenance({ bathFluid: null })).bath!.title).toBe('Nucleate pool');
+    expect(ready(result({ bath }), provenance({ bathFluid: 'FC72' })).bath!.title).toBe(
+      'Nucleate pool',
+    );
+    // naturalConvection ships one fluid, so its family fallback ("Dry-ice bath") is already generic.
+    const dryice = { ...bath, family: 'naturalConvection' as const };
+    expect(ready(result({ bath: dryice }), provenance({ bathFluid: null })).bath!.title).toBe(
+      'Dry-ice bath',
+    );
   });
 });

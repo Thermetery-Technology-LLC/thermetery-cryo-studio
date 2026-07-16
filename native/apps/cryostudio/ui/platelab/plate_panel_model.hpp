@@ -187,4 +187,10 @@ std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid
 /// when comfortably above. Mirror of platePanelModel.ts bathPressureFloorNote.
 std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa);
 
+/// E7γ default TEC datasheet seed (TEC1-12706 maxima @ Th_ref = 300 K, single module, 3 A drive) —
+/// the values LoadMapEditor seeds when a TEC is first toggled on. Byte-pinned twin of the web
+/// src/domain/plate/tecDefaults.ts defaultTecStageSpec(); a cross-check test (plate_panel_model_test)
+/// pins the six values so a native-only edit fails loudly instead of desyncing from the web (ui#3).
+cryo::TecStageSpec defaultTecStageSpec();
+
 }  // namespace cryostudio::ui

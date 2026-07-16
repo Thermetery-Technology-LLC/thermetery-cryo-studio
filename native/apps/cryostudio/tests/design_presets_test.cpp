@@ -313,6 +313,31 @@ void testWaterblockSolve() {
   ct::check(!boiled, "waterblock stays single-phase (no SP_BOILING_ONSET)");
 }
 
+// regress#3: the F10 void-classification invariant is enforced in the LOAD path (before any solve).
+// At the default 1 mm voxel every shipped preset classifies exactly one enclosed cavity → clean load
+// (no result). At a coarse, unsupported voxel the pots leak the seal (exterior void reachable at
+// dx ≳ 2.5 mm) → loadPlateDesignPreset must refuse LOUDLY with a failed result rather than silently
+// seeding a wrong wetted set. Mirror of the web plateSlice regress#3 test.
+void testLoadPathVoidGuard() {
+  // Default (supported) voxel → clean load, no failed result.
+  ca::AppState ok;
+  ok.loadPlateDesignPreset("ln2-pot");
+  ct::check(ok.plate.mesh != nullptr, "guard: ln2-pot seeds a mesh at 1 mm");
+  ct::check(!ok.plate.result || ok.plate.result->ok,
+            "guard: supported voxel loads with no failed result (F10 holds)");
+
+  // Coarse, unsupported voxel → the pot seal leaks; the load must refuse loudly.
+  ca::AppState bad;
+  bad.plate.voxelSize = 0.003;  // documented failure band (bathPotSeal): the seal leaks here
+  bad.loadPlateDesignPreset("ln2-pot");
+  ct::check(bad.plate.result != nullptr && !bad.plate.result->ok,
+            "guard: unsupported voxel refuses loudly with a failed result (regress#3)");
+  ct::check(bad.plate.result &&
+                bad.plate.result->error.value_or("").find(
+                    "does not classify exactly one enclosed cavity") != std::string::npos,
+            "guard: the failed result carries the F10 load-path message");
+}
+
 }  // namespace
 
 int main() {
@@ -325,5 +350,6 @@ int main() {
   testWaterblockSeeding();
   testWaterblockMeshPin();
   testWaterblockSolve();
+  testLoadPathVoidGuard();
   return ct::exitCode();
 }

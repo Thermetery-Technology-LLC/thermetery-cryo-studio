@@ -370,6 +370,12 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
                            c["bathFamily"].get<std::string>() == "naturalConvection")
                               ? BathFamily::NaturalConvection
                               : BathFamily::NucleatePool;
+        // ui#2: a closed loop is meaningful only for a nucleatePool (boiling) bath; a
+        // naturalConvection (slurry) bath has no vapor loop to close (the selector is not rendered
+        // for it), so a persisted `closed` there is a refused dead-end (BATH_LOOP_INVALID). Coerce
+        // it to Open at the store boundary so the design loads runnable; the engine refusal stays as
+        // the backstop. Mirror of sanitizeChannelsUI (lockstep with effectiveBathSpec/design_lower).
+        if (chUI.bathFamily == BathFamily::NaturalConvection) chUI.bathLoop = BathLoop::Open;
         if (c.contains("bathFluid") && c["bathFluid"].is_string()) {
           const std::string f = c["bathFluid"].get<std::string>();
           if (!f.empty() && f.size() < 40) chUI.bathFluid = f;

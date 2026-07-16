@@ -263,9 +263,12 @@ export function selectEffectiveBathSpec(state: PlateSelectorState): BathSpec | n
     poured,
     seal: ui.bathSeal,
   };
-  // E7ε (D-E7-22): post-assign `loop` only when closed — absent ⇒ 'open', byte-identical to every
-  // pre-ε design. The engine validates closed + naturalConvection (critical BATH_LOOP_INVALID).
-  if (ui.bathLoop === 'closed') spec.loop = 'closed';
+  // E7ε (D-E7-22): post-assign `loop` only for a closed-loop NUCLEATEPOOL bath — absent ⇒ 'open',
+  // byte-identical to every pre-ε design. A naturalConvection bath has no vapor loop to close, so a
+  // stray `closed` there coerces to open here (ui#2) rather than deriving a spec the engine would
+  // refuse (BATH_LOOP_INVALID); the sanitizers normalize the stored key too, so this is the
+  // derivation-side twin of design_lower's guard (lockstep). Engine refusal stays as the backstop.
+  if (ui.bathLoop === 'closed' && ui.bathFamily === 'nucleatePool') spec.loop = 'closed';
   if (ui.bathFamily === 'nucleatePool') spec.pressure = ui.bathPressure;
   else spec.bathTemp = ui.bathTemp;
   return spec;

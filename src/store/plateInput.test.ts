@@ -553,6 +553,26 @@ describe('selectEffectiveBathSpec / derivePlateInput — bath eligibility', () =
     );
     expect(open && 'loop' in open).toBe(false);
   });
+
+  it('does not derive a closed loop for a naturalConvection bath — coerces to open (ui#2)', () => {
+    // A closed loop is meaningful only for a nucleatePool (boiling) bath; a naturalConvection slurry
+    // has no vapor loop to close. Even if a stale bathLoop:"closed" survives, the derivation drops it
+    // so the bath solves as an open natural-convection bath (runnable) instead of a spec the engine
+    // refuses (BATH_LOOP_INVALID) — the derivation-side twin of design_lower's guard.
+    const spec = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: {
+          bathFamily: 'naturalConvection',
+          bathFluid: 'IPA',
+          bathLoop: 'closed',
+          bathSeal: SEAL,
+        },
+      }),
+    );
+    expect(spec?.family).toBe('naturalConvection');
+    expect(spec && 'loop' in spec).toBe(false);
+  });
 });
 
 describe('selectEffectiveChannelSpec — E7β single-phase waterblock (D-E7-8)', () => {

@@ -730,6 +730,75 @@ describe('E7δ.0 single-phase + ε.4 loop channel-UI persistence (design v5, add
     expect(opened.plate.channels).toEqual({ present: true, value: channels });
   });
 
+  it('does NOT insert bathLoop:"open" — a pre-δ-final non-default-bath design re-saves byte-identically (persist F3)', () => {
+    // A pre-δ-final-shaped bath block: a non-default fluid (Novec649) makes the bath config
+    // non-default (so the block is emitted), but the loop is the DEFAULT (open). Pre-δ-final designs
+    // had no bathLoop key at all, so re-saving one must NOT insert bathLoop:"open" between
+    // bathPouredValue and bathSeal — the loop key is strictly default⇒absent (open = default = absent).
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      bathFamily: 'nucleatePool' as const,
+      bathFluid: 'Novec649',
+      bathSeal: {
+        shape: 'box' as const,
+        min: [0.006, 0.006, 0.0225] as [number, number, number],
+        max: [0.034, 0.034, 0.05] as [number, number, number],
+      },
+    };
+    expect(channels.bathLoop).toBe('open'); // the default (guards this test's premise)
+    const json = serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, wettedMode: 'bath', channels },
+    }));
+    // The open loop is canonical-absent: no bathLoop token anywhere in the serialized design.
+    expect(json).not.toContain('bathLoop');
+    // Byte-pin the exact bath block ordering — bathPouredValue is directly followed by bathSeal, the
+    // pre-δ-final (ε base) layout, with no bathLoop key inserted between them.
+    const channelsObj = (JSON.parse(json) as { plate: { channels: Record<string, unknown> } }).plate
+      .channels;
+    expect(Object.keys(channelsObj)).toEqual([
+      'enabled',
+      'source',
+      'refrigerantManual',
+      'mdotManual',
+      'inletPressureManual',
+      'inletQualityManual',
+      'inlet',
+      'outlet',
+      'correlation',
+      'bathFamily',
+      'bathFluid',
+      'bathPressure',
+      'bathTemp',
+      'bathPouredBasis',
+      'bathPouredValue',
+      'bathSeal',
+    ]);
+    // Lossless + idempotent: the open loop reloads as open, so a re-save is byte-identical.
+    const reopened = parsed(json);
+    expect(reopened.plate.channels).toEqual({ present: true, value: channels });
+  });
+
+  it('coerces a persisted naturalConvection + closed loop → open on load (ui#2 loads runnable)', () => {
+    // A naturalConvection (slurry) bath has no vapor loop to close and the loop selector is not even
+    // rendered for it, so a persisted bathLoop:"closed" there is a refused dead-end. The sanitizer
+    // coerces it to "open" at the store boundary so the design loads runnable (the engine refusal is
+    // the defensive backstop only).
+    const dryice = parsed(
+      designJson({
+        plate: { channels: { bathFamily: 'naturalConvection', bathFluid: 'IPA', bathLoop: 'closed' } },
+      }),
+    );
+    const dv = dryice.plate.channels.present ? dryice.plate.channels.value : null;
+    expect(dv?.bathFamily).toBe('naturalConvection');
+    expect(dv?.bathLoop).toBe('open');
+    // A nucleatePool bath keeps its persisted closed loop (the vapor loop is meaningful there).
+    const pool = parsed(
+      designJson({ plate: { channels: { bathFamily: 'nucleatePool', bathLoop: 'closed' } } }),
+    );
+    const pv = pool.plate.channels.present ? pool.plate.channels.value : null;
+    expect(pv?.bathLoop).toBe('closed');
+  });
+
   it('TEC rides the raw load section (D-E7-11) — HeatSourceRect.tec round-trips untouched', () => {
     const tec = { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 3, modules: 2 };
     const snapshot = saveSnapshot({

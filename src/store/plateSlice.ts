@@ -1,7 +1,7 @@
 import type { PlateSimResult } from '../engine/types';
 import { getEngine } from '../engine/worker/client';
 import { selectPlateChannelCycleContext } from '../domain/graph/plateChannelContext';
-import { plateDesignPresets } from '../domain/plate/designPresets';
+import { plateDesignPresets, presetVoidClassificationHolds } from '../domain/plate/designPresets';
 import { canonicalHeatSources } from '../domain/plate/loadMap';
 import type { AppStoreGet, AppStoreSet, PlateLabState, PlateSlice } from './appStoreTypes';
 import { finishEngineJob, ownsEngineJob, startEngineJob } from './engineCoordinator';
@@ -130,6 +130,20 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
         channels.inlet = preset.channels.inlet;
         channels.outlet = preset.channels.outlet;
       }
+      // F10 void-classification invariant, enforced in the LOAD path before any solve (regress#3):
+      // the shipped presets classify EXACTLY one enclosed cavity at the current voxel size (dx ≤ 2 mm
+      // is the supported range). If not — a coarser voxel, or a regressed generator/seal — refuse
+      // LOUDLY with a failed result rather than silently seeding a wrong/empty wetted set that the
+      // solve would then run on. The bath's own BATH_NO_INTERIOR_VOID is a solve-time backstop; this
+      // is the load-time guard the plan's "fails loudly rather than silently solving" wants.
+      const invariantResult =
+        presetVoidClassificationHolds(preset, withMesh.mesh!, withMesh.voxelSize)
+          ? null
+          : errorResult(
+              `Design preset "${preset.name}" does not classify exactly one enclosed cavity at ` +
+                `the current voxel size; the wetted set would be wrong. Adjust the voxel size ` +
+                `(supported <= 2 mm) before solving.`,
+            );
       set({
         plate: {
           ...withMesh,
@@ -137,6 +151,7 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           wettedMode: preset.wettedMode,
           load: preset.load,
           channels,
+          result: invariantResult,
         },
         plateInputRevision: state.plateInputRevision + 1,
       });

@@ -376,6 +376,20 @@ ChannelsCardPresentation channelsCardPresentation(
 
 double defaultPouredValue(bool massBasis) { return massBasis ? 0.006 : 1e-5; }
 
+// E7γ default TEC seed: TEC1-12706 datasheet maxima @ Th_ref = 300 K, single module, 3 A drive —
+// the same user-facing datasheet numbers a user would type in (byte-pinned twin of
+// domain/plate/tecDefaults.ts; NOT solver knowledge — the (α,R,K) derivation lives in the engine).
+cryo::TecStageSpec defaultTecStageSpec() {
+  cryo::TecStageSpec t;
+  t.qMax = 57;
+  t.dtMax = 66;
+  t.iMax = 6.4;
+  t.vMax = 14.4;
+  t.thRef = 300;
+  t.current = 3;
+  return t;
+}
+
 const std::vector<BathSelection>& bathSelections() {
   using cryo::BathFamily;
   // Byte-twin of platePanelModel.ts BATH_SELECTIONS. E7ε adds Water + Novec 649 dielectric/water
@@ -393,7 +407,11 @@ std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid
   for (const BathSelection& s : bathSelections()) {
     if (s.family == family && fluid == s.fluid) return s.label;
   }
-  return family == cryo::BathFamily::NaturalConvection ? "Dry-ice bath" : "LN2 pot";
+  // fluid absent/unlisted ⇒ FAMILY-GENERIC fallback, never a fluid-specific guess: "LN2 pot"
+  // (Nitrogen) would mislabel a Water/Novec nucleatePool bath, so nucleatePool falls back to the
+  // family-generic "Nucleate pool" (ui#4 / regress#2). naturalConvection ships one fluid, so its
+  // "Dry-ice bath" is already family-generic. Mirror of resultsPanelModel.ts bathTitle.
+  return family == cryo::BathFamily::NaturalConvection ? "Dry-ice bath" : "Nucleate pool";
 }
 
 std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa) {

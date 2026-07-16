@@ -28,8 +28,10 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
+#include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
 #include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
+#include "cryo/plate/voxelize.hpp"  // voxelize (F10 load-path void-classification guard)
 #include "design_file.hpp"          // cryo::DesignFile (private core header)
 #include "graph_io.hpp"             // readGraph/patchGraph/patchAmbient
 #include "json_adapters.hpp"        // to_json for PlateMaterial / LoadMap / PortRegion
@@ -165,7 +167,11 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
     j["bathTemp"] = ch.bathTemp;
     j["bathPouredBasis"] = ch.bathPouredBasis;
     j["bathPouredValue"] = ch.bathPouredValue;
-    j["bathLoop"] = std::string(toString(ch.bathLoop));  // E7ε vapor-loop discriminant
+    // E7ε vapor-loop discriminant: strictly default⇒absent (Open = default = absent), like the sp
+    // pair above — so re-saving a pre-δ-final non-default-bath design does NOT insert bathLoop:"open"
+    // between bathPouredValue and bathSeal (persist F3; mirror of serializeChannelsSection). A closed
+    // loop is non-default ⇒ persisted; isDefaultBathConfig still gates the block on bathLoop.
+    if (ch.bathLoop == BathLoop::Closed) j["bathLoop"] = std::string(toString(ch.bathLoop));
     j["bathSeal"] = portRegionToOjson(ch.bathSeal);
   }
   return j;
@@ -702,6 +708,43 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
   return presets;
 }
 
+namespace {
+
+// F10 void-classification invariant for a preset at a voxel size (regress#3 / D-E7-18), enforced in
+// the LOAD path before any solve. Faithful, per-family replica of the invariant
+// design_presets_test.cpp asserts: a bath pot seals its rim with the single top-seal (both slots) and
+// must classify EXACTLY one enclosed cavity with interior cells present and NO reachable exterior
+// void (a sealed pot — the seal leaks exterior void in at dx ≳ 2.5 mm, see bathPotSeal); a waterblock
+// seals its enclosed channel with the two ports and is an open slab, so only count == 1 with interior
+// cells is required. false when voxelization fails. Mirror of designPresets.ts
+// presetVoidClassificationHolds.
+bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
+                                   double voxelSize) {
+  PortRegion sealA;
+  PortRegion sealB;
+  const bool isBath = preset.wettedMode == WettedMode::Bath;
+  if (isBath) {
+    sealA = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
+    sealB = sealA;
+  } else {
+    sealA = preset.chInlet;
+    sealB = preset.chOutlet;
+  }
+  const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(mesh, voxelSize);
+  if (!vox.ok) return false;
+  const std::vector<std::uint8_t> cls = cryo::plate::classifyVoidsSealed(vox.grid, sealA, sealB);
+  int internal = 0;
+  int outside = 0;
+  for (std::uint8_t c : cls) {
+    if (c == 2) ++internal;       // VOID_INTERNAL=2 (channels/label.hpp)
+    else if (c == 1) ++outside;   // VOID_OUTSIDE=1
+  }
+  if (cryo::plate::labelComponents(vox.grid, cls).count != 1 || internal == 0) return false;
+  return isBath ? outside == 0 : true;  // sealed pot has no reachable exterior void; open slab does
+}
+
+}  // namespace
+
 // loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
 // resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
 // id ⇒ no-op (matches the web find-or-return).
@@ -744,6 +787,32 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
     plate.channels.inletPressureManual = preset->chInletPressure;
     plate.channels.inlet = preset->chInlet;
     plate.channels.outlet = preset->chOutlet;
+  }
+
+  // F10 void-classification invariant, enforced in the LOAD path before any solve (regress#3):
+  // the shipped presets classify EXACTLY one enclosed cavity at the current voxel size (dx ≤ 2 mm
+  // is the supported range). If not — a coarser voxel, or a regressed generator/seal — refuse
+  // LOUDLY with a failed result rather than silently seeding a wrong/empty wetted set the solve
+  // would then run on. The bath's own BATH_NO_INTERIOR_VOID is a solve-time backstop; this is the
+  // load-time guard. Mirror of the web loadPlateDesignPreset guard (verbatim error string).
+  if (plate.mesh && !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    auto r = std::make_shared<PlateSimResult>();
+    r->ok = false;
+    r->grid = VoxelGridInfo{0, 0, 0, 0, {0, 0, 0}};
+    r->Tmax = kNaN;
+    r->TmaxLocation = {0, 0, 0};
+    r->TbaseAvg = kNaN;
+    r->Rjc = kNaN;
+    r->totalPower = 0;
+    r->wettedArea = 0;
+    r->energyBalance = PlateSimResult::EnergyBalance{0, 0, kNaN};
+    r->iterations = 0;
+    r->residual = kNaN;
+    r->error = "Design preset \"" + preset->name +
+               "\" does not classify exactly one enclosed cavity at the current voxel size; the "
+               "wetted set would be wrong. Adjust the voxel size (supported <= 2 mm) before solving.";
+    plate.result = std::move(r);
   }
 }
 
@@ -1116,9 +1185,14 @@ std::optional<BathSpec> AppState::effectiveBathSpec() const {
     spec.poured.volumeM3 = ui.bathPouredValue;
   }
   spec.seal = *ui.bathSeal;
-  // E7ε (D-E7-22): post-assign loop only when closed — absent ⇒ Open, byte-identical to every
-  // pre-ε design. The engine validates closed + naturalConvection (critical BATH_LOOP_INVALID).
-  if (ui.bathLoop == BathLoop::Closed) spec.loop = BathLoop::Closed;
+  // E7ε (D-E7-22): post-assign loop only for a closed-loop NUCLEATEPOOL bath — absent ⇒ Open,
+  // byte-identical to every pre-ε design. A naturalConvection bath has no vapor loop to close, so a
+  // stray Closed there coerces to Open here (ui#2) rather than deriving a spec the engine refuses
+  // (BATH_LOOP_INVALID); the sanitizers normalize the stored key too. Lockstep with
+  // selectEffectiveBathSpec / design_lower. Engine refusal stays as the backstop.
+  if (ui.bathLoop == BathLoop::Closed && ui.bathFamily == BathFamily::NucleatePool) {
+    spec.loop = BathLoop::Closed;
+  }
   if (ui.bathFamily == BathFamily::NucleatePool) {
     spec.pressure = ui.bathPressure;
   } else {

@@ -242,7 +242,11 @@ int main() {
   ln2.chfRatio = 0.55;
   ln2.peakWallSuperheat = 8.5;
   result.bath = ln2;
-  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  // The shipping flow always captures provenance.bathFluid, so the (family, fluid) lookup resolves
+  // the title exactly ("Nitrogen" ⇒ "LN2 pot"); the family-generic fallback is exercised below.
+  cryo::app::PlateResultPresentationProvenance ln2Prov;
+  ln2Prov.bathFluid = "Nitrogen";
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &ln2Prov);
   const auto& ln2Ready = std::get<PlateResultsReadyView>(readyVariant);
   check(ln2Ready.bath.has_value() && ln2Ready.bath->title == "LN2 pot" &&
             ln2Ready.bath->rows.size() == 7 && ln2Ready.bath->rows[0].value == "45.1 %" &&
@@ -251,6 +255,12 @@ int main() {
             ln2Ready.bath->rows[4].value == "2 h" && ln2Ready.bath->rows[5].value == "0.55" &&
             ln2Ready.bath->rows[6].value == "8.5 K",
         "LN2 pot bath view owns boil-off / time-to-dry / CHF margin / superheat rows");
+  // ui#4: with no fluid provenance the title falls back to the FAMILY-GENERIC "Nucleate pool" —
+  // never the fluid-specific "LN2 pot" (which would mislabel a Water/Novec nucleatePool bath).
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  check(std::get<PlateResultsReadyView>(readyVariant).bath.has_value() &&
+            std::get<PlateResultsReadyView>(readyVariant).bath->title == "Nucleate pool",
+        "ui#4: nucleatePool bath with absent fluid provenance titles family-generic, not LN2 pot");
 
   // Dry-ice bath: bath temperature (no boil-off); a runaway CHF ratio bands critical.
   cryo::BathResult dry;

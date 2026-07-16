@@ -282,6 +282,20 @@ int main() {
             bathSelectionLabel(cryo::BathFamily::NucleatePool, "Nitrogen") == "LN2 pot" &&
             bathSelectionLabel(cryo::BathFamily::NaturalConvection, "IPA") == "Dry-ice bath",
         "bathSelectionLabel resolves the (family, fluid) title");
+  // ui#4 / regress#2: when the fluid is absent/unlisted the fallback is FAMILY-GENERIC, never a
+  // fluid-specific guess — a Water/Novec nucleatePool bath must NOT be titled "LN2 pot".
+  check(bathSelectionLabel(cryo::BathFamily::NucleatePool, "") == "Nucleate pool" &&
+            bathSelectionLabel(cryo::BathFamily::NucleatePool, "FC72") == "Nucleate pool" &&
+            bathSelectionLabel(cryo::BathFamily::NaturalConvection, "") == "Dry-ice bath",
+        "bathSelectionLabel fallback is family-generic (never mislabels non-LN2 as LN2 pot)");
+  // ui#3: the native TEC seed is pinned to the web tecDefaults.ts values {57,66,6.4,14.4,300,3};
+  // a native-only edit fails loudly here instead of silently desyncing from the web copy.
+  {
+    const cryo::TecStageSpec seed = defaultTecStageSpec();
+    check(seed.qMax == 57 && seed.dtMax == 66 && seed.iMax == 6.4 && seed.vMax == 14.4 &&
+              seed.thRef == 300 && seed.current == 3 && !seed.modules.has_value(),
+          "defaultTecStageSpec pinned to the web tecDefaults.ts seed (ui#3)");
+  }
 
   // Single-phase presentation: sp fields shown, two-phase source fields hidden; no cycle hint.
   cryo::app::PlateChannelsUI spState;

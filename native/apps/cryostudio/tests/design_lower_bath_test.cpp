@@ -26,6 +26,7 @@
 #include "cryo/plate/sample.hpp"
 #include "cryo/types.hpp"
 #include "design_file.hpp"  // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
+#include "json_adapters.hpp"  // ADL to_json(HeatSourceRect/TecStageSpec) (persist F2 cross-check)
 #include "plate_cli_json.hpp"
 
 namespace {
@@ -210,6 +211,60 @@ void assertTecRoundTrips() {
         appJson == lowJson ? "" : nlohmann::json::diff(lowJson, appJson).dump());
 }
 
+// persist F2 / regress NOTE 5: the design-file TEC writer (loadMapToOjson, insertion-order ojson)
+// and the ADL to_json(TecStageSpec) (sorted-key json) are two hand-rolled tec serializers. They
+// must agree on field NAMES, PRESENCE, and VALUES for a maximal TecStageSpec (all optionals set);
+// they differ ONLY in key ORDER by design (each matches its own web consumer). assertTecRoundTrips
+// above pins writer→reader; nothing pinned the two WRITERS against each other. This cross-check
+// does: (1) the two encodings are byte-identical after canonical (sorted) ordering — a name typo /
+// missing field / value drift in either writer fails loudly; (2) loadMapToOjson keeps the web
+// serializeDesignFile INSERTION order (not alphabetized to match the sorted ADL writer), so the
+// exact regression persist F2 warned about — a silent reorder diverging the native design file from
+// the web's — is caught.
+void assertTecWritersCrossCheck() {
+  cryo::app::AppState app;
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  cryo::HeatSourceRect die;
+  die.x = 0.02;
+  die.y = 0.015;
+  die.w = 0.03;
+  die.d = 0.03;
+  die.power = 20;
+  die.label = "die";
+  die.tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, 4};  // maximal: modules (the only optional) set
+  app.plate.load.sources = {die};
+
+  // (A) design-file bytes via loadMapToOjson (reached through serializeDesign; an ordered_json parse
+  //     preserves the serialized insertion order).
+  const std::string designBytes = app.serializeDesign();
+  const nlohmann::ordered_json doc = nlohmann::ordered_json::parse(designBytes);
+  const std::string appTec = doc["plate"]["load"]["sources"][0]["tec"].dump();
+
+  // (B) ADL bytes via to_json(HeatSourceRect) → nested tec (sorted-key json).
+  const nlohmann::json adl = die;
+  const std::string adlTec = adl["tec"].dump();
+
+  // (1) content cross-check: parse both into sorted-key json and compare bytes — order-insensitive,
+  //     so the intentional order divergence is tolerated; content drift is not.
+  check(nlohmann::json::parse(appTec).dump() == nlohmann::json::parse(adlTec).dump(),
+        "loadMapToOjson tec == ADL to_json(tec) content (byte-identical after canonical sort)",
+        appTec + " vs " + adlTec);
+
+  // (2) insertion-order pin: loadMapToOjson keeps the web serializeDesignFile field order and is NOT
+  //     alphabetized (which would collide with the sorted ADL writer and silently diverge the bytes).
+  const std::size_t pQ = appTec.find("qMax");
+  const std::size_t pD = appTec.find("dtMax");
+  const std::size_t pI = appTec.find("iMax");
+  const std::size_t pV = appTec.find("vMax");
+  const std::size_t pT = appTec.find("thRef");
+  const std::size_t pC = appTec.find("current");
+  const std::size_t pM = appTec.find("modules");
+  check(pQ < pD && pD < pI && pI < pV && pV < pT && pT < pC && pC < pM,
+        "loadMapToOjson tec keeps web insertion order (qMax<dtMax<iMax<vMax<thRef<current<modules)",
+        appTec);
+}
+
 }  // namespace
 
 int main() {
@@ -221,6 +276,7 @@ int main() {
   assertClosedLoopBathLowerMatchesApp();  // E7ε loop
   assertSinglePhaseLowerMatchesApp();     // E7β single-phase
   assertTecRoundTrips();                  // E7γ TEC raw-load round-trip
+  assertTecWritersCrossCheck();           // persist F2: loadMapToOjson vs ADL to_json cross-check
   if (failures == 0) std::printf("design_lower_bath: OK\n");
   return failures == 0 ? 0 : 1;
 }

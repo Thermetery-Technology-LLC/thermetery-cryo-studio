@@ -329,13 +329,19 @@ function floodedPresentation(flooded: FloodedChargeResult): PlateFloodedPresenta
   };
 }
 
-/** The bath section title for a (family, fluid): the BATH_SELECTIONS picker label, single-sourced. */
+/**
+ * The bath section title for a (family, fluid): the BATH_SELECTIONS picker label, single-sourced.
+ * When the fluid is absent/unlisted the fallback is FAMILY-GENERIC — never a fluid-specific guess:
+ * "LN2 pot" (Nitrogen) would mislabel a Water/Novec nucleatePool bath, so the nucleatePool fallback
+ * is the family-generic "Nucleate pool" (ui#4 / regress#2). naturalConvection ships one fluid
+ * (dry-ice/IPA), so its "Dry-ice bath" fallback is already family-generic.
+ */
 function bathTitle(bath: BathResult, fluid: string | null): string {
   const entry = fluid
     ? BATH_SELECTIONS.find((e) => e.family === bath.family && e.fluid === fluid)
     : undefined;
   if (entry) return entry.label;
-  return bath.family === 'naturalConvection' ? 'Dry-ice bath' : 'LN2 pot';
+  return bath.family === 'naturalConvection' ? 'Dry-ice bath' : 'Nucleate pool';
 }
 
 // E7δ/ε bath readouts (BathResult). Level/area/duty always; the LN2-only boil-off / time-to-dry /

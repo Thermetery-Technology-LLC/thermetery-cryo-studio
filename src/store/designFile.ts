@@ -291,7 +291,15 @@ function sanitizeChannelsUI(value: unknown): PlateChannelsUI {
     phase: channels.phase === 'singlePhase' ? 'singlePhase' : 'twoPhase',
     inletTemperature: number(channels.inletTemperature, defaults.inletTemperature, 0, 1000),
     // E7ε bath vapor-loop discriminant. Absent/malformed ⇒ 'open' (byte-identical to pre-ε).
-    bathLoop: channels.bathLoop === 'closed' ? 'closed' : 'open',
+    // A closed loop is meaningful only for a nucleatePool (boiling) bath; a naturalConvection
+    // (slurry) bath has no vapor loop to close, and the loop selector is not even rendered for it,
+    // so a persisted `closed` there is a dead-end the engine refuses (BATH_LOOP_INVALID). Coerce it
+    // to 'open' at the store boundary so the design loads runnable (ui#2); the engine refusal stays
+    // as the defensive backstop. Lockstep with design_file.cpp + selectEffectiveBathSpec/design_lower.
+    bathLoop:
+      channels.bathLoop === 'closed' && channels.bathFamily !== 'naturalConvection'
+        ? 'closed'
+        : 'open',
     // E7δ bath UI keys (runtime-only BathSpec re-derived from these; the FloodedPoolSpec
     // pattern). Additive optionals with defaults ⇒ the design file stays v5.
     bathFamily:
@@ -374,7 +382,12 @@ function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unk
   base.bathTemp = channels.bathTemp;
   base.bathPouredBasis = channels.bathPouredBasis;
   base.bathPouredValue = channels.bathPouredValue;
-  base.bathLoop = channels.bathLoop; // E7ε vapor-loop discriminant (rides the bath block)
+  // E7ε vapor-loop discriminant: strictly default⇒absent (open = default = absent), like the sp
+  // pair above — so re-saving a pre-δ-final non-default-bath design does NOT insert bathLoop:"open"
+  // between bathPouredValue and bathSeal (persist F3). A closed loop is non-default ⇒ persisted;
+  // isDefaultBathConfig still gates the whole block on bathLoop so a closed loop on an otherwise
+  // default bath persists too.
+  if (channels.bathLoop === 'closed') base.bathLoop = channels.bathLoop;
   base.bathSeal = channels.bathSeal;
   return base;
 }
