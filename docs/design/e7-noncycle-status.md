@@ -1164,3 +1164,69 @@ finding is dispositioned below.
      `channels ? prepareChannelsRun : prepareFloodedRun` becomes 3-way
      (`prepareSinglePhaseRun` now, `prepareSupercriticalRun` at ζ) with the `LiquidPropTable`/property-
      table plumbing built for the BLOCKER.
+
+## E7 epic close (`e7/integration`)
+
+All six milestones (α β γ δ ε ζ) and five integration merges are on `e7/integration`; every gate
+of record is green on the final tree. The native app binary is
+`native/build/dev-w64devkit-full/apps/cryostudio/cryostudio.exe` (self-contained; rebuilt at the
+close — not launched from the integration session).
+
+### Final gate battery (the close tree)
+
+| Gate | Result |
+|---|---|
+| web `npm test` | **1539/1539** (112 files) |
+| `npx tsc -b` | clean |
+| `npm run lint` | 0 first-party findings (only vendored CoolProp-submodule noise) |
+| `npm run goldens:check` | **26/26** byte-match |
+| `npm run goldens:modules:check` | **55/55** |
+| native `ninja` (dev-w64devkit-full) | green |
+| native `ctest -E gpu` | **142/142** |
+| string-parity gates (web + native) | green (73-string manifest) |
+| Presets/app-path sweep (named) | 9/9 — `cryostudio::{design_presets, design_lower_bath, solver_thread}` + `plate::{singlephase,supercritical}_unit` + the four family golden gates |
+
+Preset verification: LN2 pot / dry-ice pot / waterblock load → solve → sane through the
+F10-invariant-guarded load path (`cryostudio::design_presets` + the web designPresets/plateSlice
+suites); the waterblock also solves single-phase through the REAL native APP path
+(`checkSinglePhaseAppPath`, mixed exit T ≈ 302.4 K). Supercritical: manual sc config solved
+end-to-end in the WEB app UI (waterblock geometry, phase → supercritical, 32 °C / 80 bar: solve
+converged, Mixed exit T 33.1 °C, temperature exit column, EXPERIMENTAL Jackson badge + the three
+SC_* warnings rendered) and through the NATIVE app path (`checkSupercriticalAppPath`, app == engine
+byte-identical).
+
+### Milestone → commit map
+
+| Milestone | Lane head | Landed via |
+|---|---|---|
+| α (bath family) | `67c82c7` (post-review close) | base of every lane |
+| β (single-phase waterblock) | `ba71723` | trunk of `e7/integration` |
+| γ (TEC stage) | `210452f` | merge `acbd62f` + fix `93ca32f` (sp+tec seam) |
+| δ-bath (store/UI/presets slice) | `269b3f5` | merge `1f9c29f` |
+| ε (two-phase immersion baths) | `cc7681a` | merge `591912a` (bath 0.3.0; sanctioned provenance-only regen of `plate-tec-flooded`) |
+| ζ (supercritical channels, EXPERIMENTAL) | `d6c76d8` | merge `51ec74e` + fix `63a9933` (tec×sc seam) |
+| δ-final (sp UI + TEC panel + waterblock + ε.4) | `931e687` | merge `386c5af` |
+| Integration Part 2 (native sp app path — the δ-final BLOCKER) | — | `faa2356` |
+| Integration Part 3 (supercritical UI row) | — | `334e617` |
+
+### Residual recorded items surviving the epic (accepted, not regressions)
+
+- **FC-72 descoped** (ε, D-E7-23 rev.) — the dielectric registry ships Novec 649 (embedded cited
+  table) + Water; FC-72 (a Fluorinert mixture, not pure n-C6F14) needs a vetted table first.
+- **Q-E7-2/4/5 residuals** — per the plan's deferred-questions ledger (multi-fluid loop coupling,
+  bath transient dry-out dynamics, preset asset pipeline); Q-E7-3 shipped as v1 (single-channel
+  waterblock preset); Q-E7-6 shipped as pots-only (both bath geometries interior-cavity pots).
+- **String-manifest non-exhaustiveness** (δ-final NOTE) — the gate proves every LISTED string
+  byte-matches; an extract-and-diff exhaustiveness lint remains a candidate follow-up.
+- **Native design-file number-formatting byte parity ungated** (δ regress#7 NOTE) — functional
+  round-trip gated; byte-exact `JSON.stringify` vs nlohmann formatting out of scope.
+- **TEC deferred compositions** — `tec` on E1/sp/sc/E4 emits critical `TEC_UNSUPPORTED_MODE`
+  (composes fully on E0 + bath); the generic fold is a follow-up.
+- **ε.4 `BathSpec.loop` in `design_lower.cpp`/`app_state.cpp` writer** — the loop key persists via
+  the channels-UI block; design_lower's BathSpec re-derivation carries it… (see the δ+ε
+  integration row: it does NOT yet — absent ⇒ 'open', correct for every current design; must land
+  with the loop UI's design_lower twin when a bath-loop preset/design ships).
+- **ζ EXPERIMENTAL framing** — supercritical stays loudly badged (SC_EXPERIMENTAL + the UI label +
+  accuracy hint); Jackson deterioration is WARNED, not modeled.
+- ~~sp CLI/app two-phase-prep routing~~ — **struck**: resolved at integration Part 2 (native
+  `prepareSinglePhaseRun` wired; see the ζ-section strike-through).
