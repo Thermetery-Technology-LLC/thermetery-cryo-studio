@@ -673,6 +673,12 @@ struct FloodedPoolSpec {
   std::optional<FloodedChargeInverse> chargeInverse;  ///< E4/P3 M2; absent ⇒ M1.
 };
 
+/// E5γ (D-E5-6) solve-for-power designation. `label` must match exactly one HeatSourceRect.
+struct SolveForSpec {
+  std::string label;
+  double maxJunctionTemp{0};  ///< Junction-temperature limit, K.
+};
+
 struct PlateSimInput {
   TriangleMesh mesh;
   double voxelSize{0};  ///< Voxel edge length, m (uniform).
@@ -700,6 +706,12 @@ struct PlateSimInput {
   /// pool solve runs; hCoolant/Tcoolant are unused. RUNTIME-ONLY — never serialized. Absent ⇒
   /// byte-identical.
   std::optional<BathSpec> bath;
+  /// E5γ (D-E5-6): inverse solve-for-power under a junction-temperature limit. Present ⇒ the
+  /// returned result is the FORWARD SOLVE AT THE FOUND ALLOWABLE POWER of the designated
+  /// source; zero/multiple label matches ⇒ SOLVEFOR_BAD_SOURCE + forward at input powers.
+  /// Absent contactResistance on the designated source ⇒ R″ = 0 (a base-temperature limit).
+  /// RUNTIME-ONLY — never serialized. Absent ⇒ byte-identical.
+  std::optional<SolveForSpec> solveFor;
 };
 
 struct VoxelGridInfo {
@@ -772,6 +784,18 @@ struct ContactSourceResult {
   double junctionTemp{0};
 };
 
+/// E5γ (D-E5-6) solve-for-power readouts. allowablePower/achievedJunctionTemp are
+/// finite-guarded optionals (the D-E7-21 rule); both are present on every non-degenerate
+/// path. Field order mirrors src/engine/types.ts (the golden canonicalizer sorts keys).
+struct SolveForResult {
+  std::string label;    ///< Echo of the matched designated-source label.
+  std::string method;   ///< "affine" (pure-E0 closed form) | "bisection" (generic root-find).
+  int solves{0};        ///< Total forward solves consumed.
+  bool converged{false};
+  std::optional<double> allowablePower;        ///< W; absent when no finite estimate exists.
+  std::optional<double> achievedJunctionTemp;  ///< K at allowablePower; absent when non-finite.
+};
+
 /// E7γ (D-E7-14) per-stage TEC readouts. One entry per load rect carrying `tec` that landed on
 /// solid cells. Field order is the pinned serialization order (mirrors src/engine/types.ts).
 /// `COP` is optional + finite-guarded (post-assigned only when powerElec > 0, D-E7-21).
@@ -830,6 +854,10 @@ struct PlateSimResult {
   /// (D-E7-20), on an unusable datasheet (TEC_DATASHEET_INCONSISTENT), and on the deferred E1/E4
   /// base modes (TEC_UNSUPPORTED_MODE). Post-assigned; absent on every non-TEC path ⇒ byte-identical.
   std::optional<std::vector<TecStageResult>> tecStages;
+  /// E5γ (D-E5-6) solve-for-power readout. Present IFF the input carried `solveFor` AND its
+  /// label matched exactly one HeatSourceRect (the SOLVEFOR_BAD_SOURCE path emits nothing
+  /// here). The carrying result IS the forward solve at the found allowable power.
+  std::optional<SolveForResult> solveForResult;
   std::optional<ResultProvenance> provenance;   ///< E1+ / bath / TEC paths.
 };
 

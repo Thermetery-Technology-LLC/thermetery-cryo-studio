@@ -64,6 +64,11 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"CHANNEL_TABLE_MISSING", {kCrit}, "plate/index.ts"},   // index.ts:336 + worker/channelsPrep.ts:78
       {"ISOLATED_SOLID", {kWarn}, "plate/index.ts"},          // index.ts:363
 
+      // ---- E5γ solve-for-power (D-E5-6): plate/index.ts orchestrator ----
+      {"SOLVEFOR_BAD_SOURCE", {kCrit}, "plate/index.ts"},         // label matches != 1 rect / invalid limit
+      {"SOLVEFOR_LIMIT_UNREACHABLE", {kWarn}, "plate/index.ts"},  // Tj(0) > limit ⇒ allowable power 0
+      {"SOLVEFOR_NOT_CONVERGED", {kWarn}, "plate/index.ts"},      // non-finite probe / bracket or iteration cap
+
       // ---- E1 channel geometry / labeling: plate/channels/label.ts ----
       {"CHANNEL_PORT_LEAK", {kCrit}, "plate/channels/label.ts"},       // label.ts:292
       {"CHANNEL_PORT_SNAPPED", {kInfo}, "plate/channels/label.ts"},    // label.ts:382
