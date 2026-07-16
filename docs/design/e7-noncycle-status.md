@@ -100,3 +100,83 @@ sites are byte-mirrored factories (`bath.cpp`) exercised by-inspection.
 - Web (E7 kickoff @ `19a8abd`): vitest 1228 green; tsc clean; 18 goldens byte-match (15 pre-E7 + the
   3 bath cases landed across α.0-α.4).
 - Native (`dev-w64devkit-full`, CoolProp ON): full ctest 132/132 green (`-E gpu`).
+
+## Status — ε (two-phase immersion baths: dielectrics + water, closed loop, sub-ambient P)
+
+Branch `e7/epsilon`, from the α-closed base `5980d4a`. ε extends the α bath family with a loop
+discriminant, per-fluid property sourcing, and the D-E7-24-rev pressure-semantics warning matrix.
+The pool solve (fill → classify → Cooper Picard → Zuber CHF) is REUSED UNCHANGED. Engine portion
+(ε.0-ε.3 + Gate ε); ε.4 (UI/persistence) is a separate lane (waits on δ-bath).
+
+| Item | State | Evidence |
+|---|---|---|
+| ε.0 [F] scout + contracts | **DONE** (`0aabe33`) | Two-part CoolProp audit (below). `BathSpec.loop?: 'open'\|'closed'` (absent ⇒ open); native `BathLoop` enum + `std::optional<BathLoop>` (absent⇔nullopt); `plate_cli_json` echoes `loop` only when present. `bath/fluids.ts` registry (+ `bath_fluids` twin): per-fluid source + triple/band floor; `COOPER_PR_FLOOR=1e-3`, open-atm band [95,110] kPa, near-floor ratio 1.5; `bathPressureFloorVerdict`. `bath/bathSatTable.ts` (+ `bath_sat_table` twin): embedded Novec 649 SatTable (CoolProp 6.6.0 EOS, 101325 Pa an exact node). 7 ε codes + byte-pinned factories, registered in `warnings_registry.cpp`. NO `E7_BATH_ENGINE_VERSION` bump. Gate: web tsc clean, vitest 1240, lint 0 (src), goldens **18/18 byte-identical**; native ninja clean, ctest `-E gpu` **133/133**. |
+| ε.1 [F] engine (ε.2 folded) | **DONE** (`8b3cd71`) | `outputs.ts`/`bath.cpp` `decorateBathResult`: the D-E7-24-rev matrix REPLACES the unconditional open-atmosphere emission (one caveat in the α slot; closed ⇒ `BATH_CONDENSER_ASSUMED` + timeToDry ABSENT + boil-off kept as vapor-gen; open+[95,110]kPa ⇒ `BATH_OPEN_ATMOSPHERE`; <95 ⇒ `BATH_SUBAMBIENT_PUMPED`; >110 ⇒ `BATH_PRESSURIZED`; pr<`COOPER_PR_FLOOR` ⇒ `BATH_LOWPR_COOPER`). `couple.ts`/`bath.cpp` `runBath`: refuse `BATH_LOOP_INVALID` (closed+naturalConvection), `BATH_BELOW_FLUID_FLOOR`, `BATH_NEAR_FLUID_FLOOR` caveat; the generic COOPER_RANGE low-pr branch moved to `BATH_LOWPR_COOPER` (high-pr + molar-mass branches stay — the latter is the Novec M≈316 caveat). Per-fluid plumbing (`prepareBathRun`/`caseRunner`/`index.ts` + `simulate.cpp` twin): table-source fluid ⇒ embedded BathSatTable (CoolProp-free, IPA precedent); CoolProp fluid ⇒ live SatTable. **Same-commit native twins for both mirrored files; ε.2 FOLDED** (twins cover the matrix, refusals, readouts, wiring, byte-pinned messages; determinism guard green — no chrono/rand in new sources). Unit tests: `matrix.test.ts` (full matrix, low-pr, closed-loop shape, 3 refusals, Novec vs 3M data, dielectric Cooper h vs published band, water Tsat vs steam table); native `bath_unit` (matrix + byte-pinned parameterized messages + Novec-embedded refusals/condenser). Gate: web vitest 1252, goldens **18/18 byte-identical**; native ctest `-E gpu` **133/133**. |
+| ε.3 [S] goldens | **DONE** (`700f412`) | `plate-bath-water-vac` (Water, open @ 5 kPa) + `plate-bath-novec-closed` (Novec 649, closed @ 101325 Pa). `goldens:gen` wrote ONLY these two (log: `plate-bath-{novec-closed,water-vac}: wrote`; 18 others `skipped`, provenance gate refused overwrite, no `--force`). Count guard 18→**20**. Ownership: both → delegated `plate::bath_golden_test`. Native `bath_golden_test`: `buildBathSpec` parses `loop`; CoolProp-source (Water satTableBuild) vs embedded (Novec, no satTableBuild) split; present-IFF verifies the closed case's timeToDry absence; `checkNovecTableParity` pins the embedded arrays value-for-value. `plate-bath-fc72` DESCOPED. |
+| Gate ε (engine-portion) | **PASSED** (this commit) | Web: tsc clean, vitest **1259/1259**, lint 0 (src), goldens **20/20** byte-match, module goldens **55/55**. Native: ninja clean, ctest `-E gpu` **133/133** (`bath_golden_test` now gates 5 bath cases; `bath_unit` covers the ε matrix/refusals; cryoparity owner gate green for the 2 new delegated cases). `git diff 5980d4a -- validation/golden/expected` shows ONLY the 2 new fixtures (pre-ε goldens byte-frozen). LN2 goldens' authored pressure ∈ [95,110] kPa asserted (`gate-eps.test.ts` — band-constant freeze-guard). Water Tsat(5 kPa)=306 K + hfg≈2423 kJ/kg vs published steam-table (independent). Determinism double-solve per case (existing goldens.test framework). |
+
+### ε.0 two-part CoolProp audit (D-E7-23 rev — the descope pivot)
+
+BOTH engines pinned at **CoolProp 6.6.0** (`coolprop-wasm@6.6.0` WASM / native submodule tag
+`v6.6.0`, commit `ba21c74`) ⇒ cross-engine value agreement is STRUCTURAL (same HEOS, same code).
+Sampled Tsat/ρf/ρg/hfg/σ at ≥3 band pressures per fluid via a WASM probe; column availability
+scanned across the operating band.
+
+| Fluid | Availability (both builds) | Value agreement | Verdict |
+|---|---|---|---|
+| Nitrogen | full (EOS + transport + σ), all cols 8/8 | same 6.6.0 | **CoolProp-full** (sanity ✓, unchanged α). Floor = triple point 12.52 kPa (ptriple 12519.8 Pa). Tsat(101325)=77.355 K. |
+| Water | full, all cols 8/8 over [2,8] kPa incl. σ ⇒ Zuber CHF available | same 6.6.0 | **CoolProp-full**. Floor = triple point 0.611 kPa (ptriple 611.65 Pa). Tsat(5 kPa)=**306.02 K** (published ~306.0), hfg(5 kPa)=**2422.98 kJ/kg** (published ~2423). |
+| Novec649 | HEOS EOS present (Tsat/ρf/ρg/hfg/cp/Pcrit 1.869 MPa/M 316 g/mol); `V` (μ), `L` (k), `surface_tension` ALL non-finite ⇒ `buildSatTable` drops every row (0/8) | EOS same 6.6.0 | **Embedded BathSatTable** lifted from CoolProp 6.6.0 EOS (byte-identical, the ipaProps precedent). Cooper needs only pr+M (present) ⇒ boiling physics intact; σ absent ⇒ Zuber CHF omitted (chfRatio absent, D-E7-21). Floor = embedded band low 40.53 kPa. |
+| FC72 | ABSENT from CoolProp (perfluorohexane isomer MIXTURE, 3M Fluorinert) | n/a | **DESCOPED** (D-E7-23 rev): no CoolProp EOS; full 3M-cited saturation-band sourcing disproportionate. ε ships {Nitrogen, Water, Novec649} — minimum ship {Novec 649 or Water} met. |
+
+### ε golden headline numbers
+
+| Golden | Tsat/pool | poolDuty | boil-off (vapor-gen) | timeToDry | chfRatio | superheat | warnings |
+|---|---|---|---|---|---|---|---|
+| `plate-bath-water-vac` | Water, 5 kPa (Tsat≈306 K) | 40.00 W | 1.651e-5 kg/s (0.0597 L/h) | 424.0 s | 0.1254 | 14.00 K | SUBAMBIENT_PUMPED, LOWPR_COOPER, FILM_BOILING_RISK |
+| `plate-bath-novec-closed` | Novec 649, 101325 Pa, closed | 20.00 W | 2.274e-4 kg/s (0.536 L/h) | ABSENT (closed) | ABSENT (no σ) | 12.26 K | CONDENSER_ASSUMED, COOPER_RANGE, FILM_BOILING_RISK |
+
+### E7ε warning-code coverage (7 new codes, all emitted by a test)
+
+| Code | Web test | Native test |
+|---|---|---|
+| `BATH_CONDENSER_ASSUMED` | `matrix.test.ts` (closed) | `bath_unit` testMatrixDecoration + golden `plate-bath-novec-closed` |
+| `BATH_SUBAMBIENT_PUMPED` | `matrix.test.ts` (P<95 kPa) | `bath_unit` (byte-pinned msg) + golden `plate-bath-water-vac` |
+| `BATH_PRESSURIZED` | `matrix.test.ts` (P>110 kPa) | `bath_unit` testMatrixDecoration (byte-pinned msg) |
+| `BATH_LOOP_INVALID` | `matrix.test.ts` (closed+naturalConv refuse) | `bath_unit` testEpsilonRefusalsAndCondenser |
+| `BATH_LOWPR_COOPER` | `matrix.test.ts` (pr<floor) + golden `water-vac` | `bath_unit` (byte-pinned msg) + golden `water-vac` |
+| `BATH_BELOW_FLUID_FLOOR` | `matrix.test.ts` (Nitrogen<12.52 kPa) | `bath_unit` (Novec<40.53 kPa, byte-pinned msg) |
+| `BATH_NEAR_FLUID_FLOOR` | `matrix.test.ts` (Nitrogen 15 kPa) | (near-floor emission-site mirrored; web-unit-tested) |
+
+### Recorded, accepted (ε deviations)
+
+- **Novec 649 ships as an embedded BathSatTable sourced from CoolProp 6.6.0 EOS (not live CoolProp).**
+  The two-part audit found Novec's EOS present but its transport (k, μ) and surface tension absent in
+  this build, so `buildSatTable` drops every row. Rather than re-tabulating what CoolProp knows (worse)
+  or descoping the required closed-loop dielectric golden, the embedded table captures the CoolProp
+  6.6.0 EOS outputs (provenance-cited), byte-identical across engines (the ipaProps precedent) — no
+  runtime CoolProp for Novec, no cross-engine tolerance risk. σ absent ⇒ Zuber CHF omitted (honest;
+  chfRatio absent on the Novec golden). This is a cited source, NOT invented values; the D-E7-23-rev
+  descope rule is not triggered.
+
+- **`BATH_FILM_BOILING_SUPERHEAT_K = 10` (α-pinned, LN2-calibrated) fires on both ε goldens.** The
+  threshold is the LN2 nucleate-validity superheat (recorded α deviation). Water at 5 kPa (peak 14.0 K)
+  and Novec at 1 atm (12.26 K) exceed it. For water this is a CONSEQUENCE of the low-pr Cooper
+  extrapolation (LOWPR_COOPER): low pr ⇒ low h ⇒ high superheat — the two warnings tell a coherent,
+  fully-caveated story (chfRatio 0.125 confirms the pool is far from actual CHF). For Novec the low
+  dielectric boiling coefficient genuinely yields high superheat near its (small) nucleate limit.
+  Kept: FILM_BOILING_RISK is the designed honesty signal (out-of-scope: no new boiling-curve physics),
+  and re-calibrating the threshold per fluid is out of ε scope. Both goldens present the number ONLY
+  alongside its caveats (review physics#1 satisfied).
+
+- **Molar-mass extrapolation (review physics#4) rides the existing `COOPER_RANGE` info.** Novec 649
+  (M≈316 g/mol) exceeds Cooper's ~200 g/mol fit ceiling ~1.6×; the generic COOPER_RANGE advisory fires
+  (M-branch retained in `runBath`). The dielectric Cooper h is additionally sanity-banded against a
+  published Novec-649 pool-boiling datapoint (`matrix.test.ts`: h(100 kW/m²) ∈ [1,8] kW/m²K).
+
+- **Offline toolchain note (not a code change).** This worktree's CoolProp nested submodules
+  (`externals/{Eigen,fmtlib,msgpack-c,rapidjson,IF97,REFPROP-headers}`) were copied read-only from the
+  main checkout because `git submodule update --init --recursive` timed out (flaky network). oxlint then
+  scans the copied Eigen doc `*.js` (they lack the nested-submodule `.git` boundary the reference env
+  has) — vendored warnings, exit 0, ZERO findings from `src/`; these files are inside the CoolProp
+  submodule boundary and are NOT part of any ε commit.

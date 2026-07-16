@@ -185,4 +185,13 @@ describe('E7ε.1 water-vac Tsat vs a published steam-table point', () => {
     expect(Tsat).toBeGreaterThan(305.5);
     expect(Tsat).toBeLessThan(306.5);
   });
+
+  it('CoolProp hfg(5 kPa, Water) matches the published latent heat (~2423 kJ/kg)', async () => {
+    const props = await getProps();
+    const hfg = props.props('H', 'P', 5000, 'Q', 1, 'Water') - props.props('H', 'P', 5000, 'Q', 0, 'Water');
+    // Published steam tables: at 5 kPa (33 °C), hfg ≈ 2423 kJ/kg (independent of the engine, and
+    // NOT the tautological ṁ_vap·hfg ≡ Q balance the golden already encodes — a source-datum check).
+    expect(hfg).toBeGreaterThan(2.40e6);
+    expect(hfg).toBeLessThan(2.44e6);
+  });
 });
