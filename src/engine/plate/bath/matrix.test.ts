@@ -1,0 +1,188 @@
+/**
+ * E7ε.1 — the D-E7-24-rev loop + pressure-semantics WARNING MATRIX and the D-E7-23-rev per-fluid
+ * plumbing. Covers every matrix row (open-atm / sub-ambient / pressurized / closed), the two
+ * decoration envelope emissions (BATH_LOWPR_COOPER), the closed-loop decoration SHAPE (timeToDry
+ * absent, vapor-generation kept), the three refusals (closed+naturalConvection, below-floor,
+ * near-floor caveat), plus NON-TAUTOLOGICAL sanity bands: the Novec 649 embedded table vs 3M
+ * product data, the dielectric Cooper h vs a published pool-boiling datapoint, and the water-vac
+ * Tsat vs a published steam-table point (independent of the engine).
+ */
+import { describe, expect, it } from 'vitest';
+import type { BathSpec, PlateSimInput, PortRegion } from '../../types';
+import { generateSamplePlate, runPlateSim } from '../index';
+import { cooperPoolH } from '../channels/correlations';
+import { makeSatInterp } from '../channels/satTable';
+import { getProps } from '../../props';
+import type { BathSolveReadouts } from './couple';
+import { decorateBathResult } from './outputs';
+import { bathSatTableFor } from './bathSatTable';
+
+function nucleateReadouts(over: Partial<BathSolveReadouts> = {}): BathSolveReadouts {
+  return {
+    family: 'nucleatePool',
+    levelFraction: 0.5,
+    levelHeightM: 0.004,
+    submergedArea: 1e-4,
+    poolDuty: 80,
+    mPoured: 0.001,
+    rhoLiq: 807,
+    Tsat: 77.4,
+    hfg: 199_000,
+    peakWallSuperheat: 5,
+    peakQpp: 5e4,
+    qCHF: 1e5,
+    pressurePa: 101325,
+    pr: 0.03,
+    loopClosed: false,
+    ...over,
+  };
+}
+const codesOf = (r: ReturnType<typeof decorateBathResult>) => r.warnings.map((w) => w.code);
+
+describe('E7ε.1 pressure-semantics matrix (D-E7-24 rev)', () => {
+  it('open + P ∈ [95, 110] kPa ⇒ BATH_OPEN_ATMOSPHERE (unchanged α slot)', () => {
+    const c = codesOf(decorateBathResult(nucleateReadouts({ pressurePa: 101325 })));
+    expect(c).toContain('BATH_OPEN_ATMOSPHERE');
+    expect(c).not.toContain('BATH_SUBAMBIENT_PUMPED');
+    expect(c).not.toContain('BATH_PRESSURIZED');
+    expect(c).not.toContain('BATH_CONDENSER_ASSUMED');
+  });
+
+  it('open + P < 95 kPa ⇒ BATH_SUBAMBIENT_PUMPED (sealed pumped pot)', () => {
+    const c = codesOf(decorateBathResult(nucleateReadouts({ pressurePa: 5000 })));
+    expect(c).toContain('BATH_SUBAMBIENT_PUMPED');
+    expect(c).not.toContain('BATH_OPEN_ATMOSPHERE');
+  });
+
+  it('open + P > 110 kPa ⇒ BATH_PRESSURIZED', () => {
+    const c = codesOf(decorateBathResult(nucleateReadouts({ pressurePa: 200000 })));
+    expect(c).toContain('BATH_PRESSURIZED');
+    expect(c).not.toContain('BATH_OPEN_ATMOSPHERE');
+  });
+
+  it('closed ⇒ BATH_CONDENSER_ASSUMED at any P; open-atmosphere suppressed', () => {
+    const c = codesOf(decorateBathResult(nucleateReadouts({ loopClosed: true, pressurePa: 101325 })));
+    expect(c).toContain('BATH_CONDENSER_ASSUMED');
+    expect(c).not.toContain('BATH_OPEN_ATMOSPHERE');
+    expect(c).not.toContain('BATH_SUBAMBIENT_PUMPED');
+  });
+
+  it('pr < COOPER_PR_FLOOR ⇒ BATH_LOWPR_COOPER (envelope extrapolation)', () => {
+    const c = codesOf(decorateBathResult(nucleateReadouts({ pressurePa: 5000, pr: 2.3e-4 })));
+    expect(c).toContain('BATH_LOWPR_COOPER');
+    // Above the floor ⇒ no low-pr warning.
+    expect(codesOf(decorateBathResult(nucleateReadouts({ pr: 0.03 })))).not.toContain('BATH_LOWPR_COOPER');
+  });
+
+  it('closed loop decoration shape: timeToDry ABSENT, boil-off (vapor-gen) KEPT', () => {
+    const { result } = decorateBathResult(nucleateReadouts({ loopClosed: true }));
+    expect(result.timeToDryS).toBeUndefined(); // the loop does not deplete (D-E7-22)
+    expect(result.boiloffKgS).toBeCloseTo(80 / 199_000, 12); // same number — the UI relabels
+    expect(result.boiloffLh).toBeGreaterThan(0);
+    // Open loop keeps time-to-dry.
+    expect(decorateBathResult(nucleateReadouts({ loopClosed: false })).result.timeToDryS).toBeCloseTo(
+      (0.001 * 199_000) / 80,
+      8,
+    );
+  });
+});
+
+// --- refusals (couple.ts, exercised end-to-end) -----------------------------------------------
+
+function bathInput(bath: BathSpec, power = 40): PlateSimInput {
+  return {
+    mesh: generateSamplePlate(),
+    voxelSize: 2e-3,
+    material: { name: 'Cu', k: 400 },
+    hCoolant: 0,
+    Tcoolant: NaN,
+    wettedMode: 'bath',
+    bath,
+    load: { sources: [{ x: 0.01, y: 0.01, w: 0.02, d: 0.02, power }] },
+  };
+}
+const seal: PortRegion = { shape: 'box', min: [0.002, -1, -1], max: [0.003, 1, 1] };
+
+describe('E7ε.1 refusals + near-floor caveat (D-E7-22 / D-E7-24 rev)', () => {
+  it('closed + naturalConvection ⇒ BATH_LOOP_INVALID, refused (no bath result)', () => {
+    const bath: BathSpec = { family: 'naturalConvection', fluid: 'IPA', loop: 'closed', poured: { volumeM3: 3e-7 }, seal };
+    const r = runPlateSim(bathInput(bath), undefined, null);
+    expect(r.warnings.map((w) => w.code)).toContain('BATH_LOOP_INVALID');
+    expect(r.bath).toBeUndefined();
+  });
+
+  it('nucleatePool P below the fluid floor ⇒ BATH_BELOW_FLUID_FLOOR, refused', () => {
+    // Nitrogen floor 12520 Pa; 10 kPa is below the triple point.
+    const bath: BathSpec = { family: 'nucleatePool', fluid: 'Nitrogen', pressure: 10000, poured: { volumeM3: 3e-7 }, seal };
+    const r = runPlateSim(bathInput(bath), undefined, novecOrNitrogenTable());
+    expect(r.warnings.map((w) => w.code)).toContain('BATH_BELOW_FLUID_FLOOR');
+    expect(r.bath).toBeUndefined();
+  });
+
+  it('nucleatePool P just above the floor ⇒ BATH_NEAR_FLUID_FLOOR (info), still solves', () => {
+    // Nitrogen near band [12520, 18780) Pa.
+    const bath: BathSpec = { family: 'nucleatePool', fluid: 'Nitrogen', pressure: 15000, poured: { volumeM3: 3e-7 }, seal };
+    const r = runPlateSim(bathInput(bath), undefined, novecOrNitrogenTable());
+    expect(r.warnings.map((w) => w.code)).toContain('BATH_NEAR_FLUID_FLOOR');
+    expect(r.bath).toBeDefined();
+  });
+});
+
+// A minimal Nitrogen SatTable spanning a low band so the near-floor case still interpolates.
+function novecOrNitrogenTable() {
+  const n = 8;
+  const P = new Float64Array(n);
+  for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(1e4) + ((Math.log(2e5) - Math.log(1e4)) * i) / (n - 1));
+  const c = (v: number) => Float64Array.from({ length: n }, () => v);
+  return {
+    fluid: 'Nitrogen', Pcrit: 3.4e6, Tcrit: 126.2, molarMass: 0.028, P,
+    Tbubble: c(77.4), Tdew: c(77.4), hF: c(-122_000), hG: c(77_000),
+    rhoF: c(807), rhoG: c(4.6), muF: c(1.6e-4), muG: c(5.5e-6),
+    kF: c(0.145), kG: c(0.0073), cpF: c(2040), cpG: c(1120), sigma: c(0.0089),
+  };
+}
+
+// --- non-tautological sanity bands (D-E7-23 rev, review physics#4) ----------------------------
+
+describe('E7ε.1 dielectric sanity bands (Novec 649, review physics#4)', () => {
+  it('embedded table vs 3M Novec 649 product data at 1 atm', () => {
+    const table = bathSatTableFor('Novec649');
+    expect(table).not.toBeNull();
+    const s = makeSatInterp(table!).at(101325);
+    // 3M Novec 649 datasheet: boiling point 49 °C (322.15 K), latent heat of vaporization 88 kJ/kg,
+    // liquid density ~1600 kg/m³ at 25 °C (lower at the 49 °C boiling point). Bands, not equalities.
+    expect(s.Tdew).toBeGreaterThan(320);
+    expect(s.Tdew).toBeLessThan(324);
+    expect(s.hfg).toBeGreaterThan(80_000);
+    expect(s.hfg).toBeLessThan(95_000);
+    expect(s.rhoF).toBeGreaterThan(1400);
+    expect(s.rhoF).toBeLessThan(1650);
+  });
+
+  it('dielectric Cooper h is in the published pool-boiling band despite the M extrapolation', () => {
+    // Cooper prefactor for Novec 649 (pr = 101325/1.869e6 ≈ 0.0542, M ≈ 316 g/mol).
+    const pr = 101325 / 1869027.11;
+    const M = 316.0438;
+    // Published Novec 649 / FK-5-1-12 saturated pool boiling HTC on plain surfaces is ~1–3 kW/m²K
+    // over ~10–100 kW/m² (electronics-cooling literature). The Cooper fit — extrapolated ~1.6× past
+    // its 200 g/mol ceiling — must land in that order of magnitude, not off by decades.
+    const hAt100k = cooperPoolH(pr, M, 100_000);
+    expect(hAt100k).toBeGreaterThan(1000);
+    expect(hAt100k).toBeLessThan(8000);
+    const hAt10k = cooperPoolH(pr, M, 10_000);
+    expect(hAt10k).toBeGreaterThan(300);
+    expect(hAt10k).toBeLessThan(3000);
+  });
+});
+
+// --- independent Tsat check (water sub-ambient) -----------------------------------------------
+
+describe('E7ε.1 water-vac Tsat vs a published steam-table point', () => {
+  it('CoolProp Tsat(5 kPa, Water) matches the published saturation temperature (~306 K)', async () => {
+    const props = await getProps();
+    const Tsat = props.props('T', 'P', 5000, 'Q', 0, 'Water');
+    // Published steam tables: at 5 kPa, Tsat ≈ 32.9 °C = 306.0 K (independent of the engine).
+    expect(Tsat).toBeGreaterThan(305.5);
+    expect(Tsat).toBeLessThan(306.5);
+  });
+});

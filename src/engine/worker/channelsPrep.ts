@@ -8,6 +8,7 @@
  * input, a table (or null), and warnings. Never mutates the input it is
  * given. All PropsAPI failures are caught here — this function never throws.
  */
+import { bathFluidUsesTable } from '../plate/bath/fluids';
 import { buildSatTable, makeSatInterp } from '../plate/channels/satTable';
 import { PropsError } from '../props/api';
 import type { PropsAPI } from '../props/api';
@@ -152,6 +153,12 @@ export function prepareBathRun(props: PropsAPI, input: PlateSimInput): ChannelsP
   }
   if (bath.family !== 'nucleatePool') {
     // naturalConvection: IPA liquid table (not CoolProp) — no SatTable to build here.
+    return { input, table: null, warnings: [] };
+  }
+  if (bathFluidUsesTable(bath.fluid)) {
+    // E7ε: an embedded-table nucleatePool fluid (e.g. Novec 649) — the engine (plate/index.ts)
+    // supplies the embedded BathSatTable, exactly as it supplies the IPA table for
+    // naturalConvection. No CoolProp call here (its transport props are unavailable anyway).
     return { input, table: null, warnings: [] };
   }
 

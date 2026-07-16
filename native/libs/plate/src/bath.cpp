@@ -19,6 +19,7 @@
 #include <memory>
 #include <unordered_set>
 
+#include "bath_fluids.hpp"                       // E7ε registry: floors, verdict, envelope constants
 #include "cryo/plate/channels/correlations.hpp"  // cooperPoolH, zuberCHF, rayleigh, churchillChu…
 #include "cryo/plate/channels/satTable.hpp"      // SatInterp / SatSample
 #include "flooded.hpp"                           // buildFloodedRobin, classifySubmerged, floodedZLevel
@@ -41,8 +42,8 @@ constexpr double Q_TOL_REL = 0.01;
 constexpr double LADDER_TOL = 1e-5;
 constexpr double FINAL_TOL = 1e-6;
 
-// Cooper (1984) fitted envelope (reused from flooded for the LN2 pool).
-constexpr double COOPER_PR_LO = 0.001;
+// Cooper (1984) fitted envelope (reused from flooded for the LN2 pool). The LOW-pr bound moved to
+// COOPER_PR_FLOOR (bath_fluids.hpp) + BATH_LOWPR_COOPER at ε; HIGH-pr + molar-mass stay here.
 constexpr double COOPER_PR_HI = 0.9;
 constexpr double COOPER_M_LO = 2;
 constexpr double COOPER_M_HI = 200;
@@ -62,6 +63,14 @@ constexpr const char* BATH_OPEN_ATMOSPHERE = "BATH_OPEN_ATMOSPHERE";
 constexpr const char* BATH_SLURRY_UNCERTAINTY = "BATH_SLURRY_UNCERTAINTY";
 constexpr const char* BATH_IPA_PROPS_RANGE = "BATH_IPA_PROPS_RANGE";
 constexpr const char* COOPER_RANGE = "COOPER_RANGE";
+// E7ε loop discriminant + pressure semantics + fluid floors.
+constexpr const char* BATH_CONDENSER_ASSUMED = "BATH_CONDENSER_ASSUMED";
+constexpr const char* BATH_SUBAMBIENT_PUMPED = "BATH_SUBAMBIENT_PUMPED";
+constexpr const char* BATH_PRESSURIZED = "BATH_PRESSURIZED";
+constexpr const char* BATH_LOOP_INVALID = "BATH_LOOP_INVALID";
+constexpr const char* BATH_LOWPR_COOPER = "BATH_LOWPR_COOPER";
+constexpr const char* BATH_BELOW_FLUID_FLOOR = "BATH_BELOW_FLUID_FLOOR";
+constexpr const char* BATH_NEAR_FLUID_FLOOR = "BATH_NEAR_FLUID_FLOOR";
 
 // JS Number.prototype.toFixed / toExponential (byte-copied from flooded.cpp — see the long
 // note there on the half-away-from-zero tie handling and the minimum-width exponent).
@@ -163,6 +172,51 @@ SimWarning bathIpaPropsRange() {
           "dry-ice/IPA bath: a film temperature left the tabulated IPA liquid band (~184-300 K) — "
           "the natural-convection properties there are edge-clamped extrapolations, not tabulated "
           "values."};
+}
+
+// --- E7ε factories (byte-pinned twins of bath/warnings.ts) -----------------------------------
+
+SimWarning bathCondenserAssumed() {
+  return {BATH_CONDENSER_ASSUMED, WarningSeverity::Info,
+          "closed loop: an ideal condenser returns the vapor as saturated condensate at pool "
+          "pressure — condenser duty equals pool duty by definition; the boil-off rate is the "
+          "vapor-generation rate, and there is no time-to-dry (the loop does not deplete)."};
+}
+SimWarning bathSubambientPumped(double pressurePa) {
+  return {BATH_SUBAMBIENT_PUMPED, WarningSeverity::Info,
+          "sub-ambient pot (" + toFixed(pressurePa / 1000, 2) +
+              " kPa): a sealed, pump-evacuated pool — boil-off leaves through the vacuum pump. The "
+              "pressure is a quasi-static boundary; pump capacity is not modeled."};
+}
+SimWarning bathPressurized(double pressurePa) {
+  return {BATH_PRESSURIZED, WarningSeverity::Info,
+          "pressurized pot (" + toFixed(pressurePa / 1000, 2) +
+              " kPa): a sealed vessel above atmospheric pressure — the saturation state follows the "
+              "elevated pressure."};
+}
+SimWarning bathLoopInvalid() {
+  return {BATH_LOOP_INVALID, WarningSeverity::Critical,
+          "bath: a closed loop is only valid for a nucleate-pool (boiling) bath — a "
+          "natural-convection slurry bath has no vapor loop to close; the bath is not solved."};
+}
+SimWarning bathLowPrCooper(double pr, double floor) {
+  return {BATH_LOWPR_COOPER, WarningSeverity::Warning,
+          "nucleate pool: reduced pressure pr = " + toExponential(pr, 2) +
+              " is below the Cooper correlation floor (" + toExponential(floor, 2) +
+              ") — the boiling coefficient is an extrapolation below the fitted database and is "
+              "reported as such."};
+}
+SimWarning bathBelowFluidFloor(const std::string& fluid, double pressurePa, double floorPa) {
+  return {BATH_BELOW_FLUID_FLOOR, WarningSeverity::Critical,
+          "bath: pressure " + toFixed(pressurePa / 1000, 3) + " kPa is below the " + fluid +
+              " floor (" + toFixed(floorPa / 1000, 3) +
+              " kPa — freezing / end of tabulated data); the bath is not solved."};
+}
+SimWarning bathNearFluidFloor(const std::string& fluid, double pressurePa, double floorPa) {
+  return {BATH_NEAR_FLUID_FLOOR, WarningSeverity::Info,
+          "bath: pressure " + toFixed(pressurePa / 1000, 3) + " kPa is close to the " + fluid +
+              " floor (" + toFixed(floorPa / 1000, 3) +
+              " kPa) — the pool is near freezing / the edge of the tabulated data."};
 }
 
 // --- fill.ts ---------------------------------------------------------------------------------
@@ -343,6 +397,18 @@ BathOutcome runBath(const BathArgs& args) {
   }
   const cryo::BathSpec& bath = *input.bath;
 
+  // E7ε (D-E7-22): a closed vapor loop is valid ONLY for a nucleate-pool bath — refuse
+  // closed+naturalConvection (BATH_LOOP_INVALID, critical). Absent loop ⇒ Open ⇒ never trips.
+  const bool loopClosed = bath.loop.has_value() && *bath.loop == cryo::BathLoop::Closed;
+  if (loopClosed && bath.family != cryo::BathFamily::NucleatePool) {
+    const SimWarning w = bathLoopInvalid();
+    warnings.push_back(w);
+    out.ok = false;
+    out.error = w.message;
+    out.warnings = std::move(warnings);
+    return out;
+  }
+
   const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
   const double dx = grid.dx;
   const std::vector<uint8_t>& solid = grid.solid;
@@ -387,6 +453,7 @@ BathOutcome runBath(const BathArgs& args) {
   double rhoLiq = 0;
   // nucleatePool raw data:
   double Tsat = 0, hfg = 0, pr = 0, molarG = 0, satRhoF = 0, satRhoG = 0, satSigma = 0;
+  double poolPressurePa = 0;  // E7ε: pool pressure (decoration matrix input)
   // naturalConvection:
   double Tbath = 0;
   const BathLiquidProps* naturalProps = nullptr;
@@ -400,8 +467,24 @@ BathOutcome runBath(const BathArgs& args) {
       out.warnings = std::move(warnings);
       return out;
     }
-    SatInterp interp(*args.table);
     const double P = bath.pressure.value_or(BATH_DEFAULT_PRESSURE);
+    poolPressurePa = P;
+    // E7ε (D-E7-24 rev): per-fluid pressure floor. Below the triple-point / cited-band floor the
+    // liquid would freeze / the data ends — REFUSE (BATH_BELOW_FLUID_FLOOR, critical). Within a
+    // named margin above it, caveat (BATH_NEAR_FLUID_FLOOR, info).
+    const BathFloorVerdict floorVerdict = bathPressureFloorVerdict(bath.fluid, P);
+    if (floorVerdict == BathFloorVerdict::Below) {
+      const SimWarning w = bathBelowFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid));
+      warnings.push_back(w);
+      out.ok = false;
+      out.error = w.message;
+      out.warnings = std::move(warnings);
+      return out;
+    }
+    if (floorVerdict == BathFloorVerdict::Near) {
+      warnings.push_back(bathNearFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid)));
+    }
+    SatInterp interp(*args.table);
     const SatSample sat = interp.at(P);
     Tsat = sat.Tdew;
     hfg = sat.hfg;
@@ -477,8 +560,10 @@ BathOutcome runBath(const BathArgs& args) {
   }
 
   // --- Cooper-envelope advisory (nucleatePool only, reused code) ------------------------------
+  // E7ε (D-E7-24 rev): the LOW-pr branch moved to BATH_LOWPR_COOPER (in the decoration); the
+  // HIGH-pr + molar-mass branches stay here (the latter is the Novec 649 M ≈ 316 g/mol caveat).
   if (family == cryo::BathFamily::NucleatePool &&
-      (pr < COOPER_PR_LO || pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI)) {
+      (pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI)) {
     // Inlined (mirror bath/couple.ts) — same code + message as flooded's cooperRange(), duplicated
     // here so the bath module stays a self-contained controlled duplicate (D-E7-2).
     warnings.push_back({COOPER_RANGE, WarningSeverity::Info,
@@ -739,6 +824,10 @@ BathOutcome runBath(const BathArgs& args) {
     readouts.peakQpp = peakQpp;
     const double qCHF = zuberCHF(satRhoF, satRhoG, hfg, satSigma);
     readouts.qCHF = (std::isfinite(qCHF) && qCHF > 0) ? qCHF : 0;
+    // E7ε: pressure-semantics + loop decoration inputs (D-E7-22/24 rev).
+    readouts.pressurePa = poolPressurePa;
+    readouts.pr = pr;
+    readouts.loopClosed = loopClosed;
   } else {
     readouts.Tbath = Tbath;
     if (ipaFilmTOutOfBand) readouts.ipaFilmTOutOfBand = true;
@@ -774,8 +863,24 @@ BathDecoration decorateBathResult(const BathSolveReadouts& r) {
     return dec;
   }
 
-  // nucleatePool (LN2 pot): open-atmosphere caveat pinned on every result (D-E7-4).
-  dec.warnings.push_back(bathOpenAtmosphere());
+  // nucleatePool: the D-E7-24-rev loop + pressure-semantics matrix REPLACES the α unconditional
+  // open-atmosphere emission. Exactly ONE caveat in the α slot (position preserved so the pre-ε
+  // goldens, open @ 101325 Pa, stay byte-identical).
+  const bool closed = r.loopClosed;
+  const double P = r.pressurePa.value_or(BATH_DEFAULT_PRESSURE);
+  if (closed) {
+    dec.warnings.push_back(bathCondenserAssumed());
+  } else if (P >= BATH_OPEN_ATM_P_LO && P <= BATH_OPEN_ATM_P_HI) {
+    dec.warnings.push_back(bathOpenAtmosphere());
+  } else if (P < BATH_OPEN_ATM_P_LO) {
+    dec.warnings.push_back(bathSubambientPumped(P));
+  } else {
+    dec.warnings.push_back(bathPressurized(P));  // P > BATH_OPEN_ATM_P_HI
+  }
+  // Correlation-envelope floor (D-E7-24 rev): pr below the Cooper fitted database.
+  if (r.pr.has_value() && *r.pr < COOPER_PR_FLOOR) {
+    dec.warnings.push_back(bathLowPrCooper(*r.pr, COOPER_PR_FLOOR));
+  }
 
   if (r.peakWallSuperheat.has_value() && std::isfinite(*r.peakWallSuperheat)) {
     result.peakWallSuperheat = *r.peakWallSuperheat;
@@ -784,7 +889,8 @@ BathDecoration decorateBathResult(const BathSolveReadouts& r) {
     }
   }
 
-  // Boil-off (kg/s + L/h) anchored to the polished pool duty (D-E7-7).
+  // Boil-off (kg/s + L/h) anchored to the polished pool duty (D-E7-7). For a CLOSED loop these are
+  // kept but reinterpreted as the vapor-generation rate, and time-to-dry is ABSENT (D-E7-22).
   if (r.hfg.has_value() && *r.hfg > 0) {
     const double mdotBoil = r.poolDuty / *r.hfg;
     if (std::isfinite(mdotBoil)) {
@@ -793,8 +899,10 @@ BathDecoration decorateBathResult(const BathSolveReadouts& r) {
         const double boiloffLh = (mdotBoil / r.rhoLiq) * 1000 * 3600;
         if (std::isfinite(boiloffLh)) result.boiloffLh = boiloffLh;
       }
-      const double timeToDryS = r.mPoured / mdotBoil;
-      if (std::isfinite(timeToDryS)) result.timeToDryS = timeToDryS;
+      if (!closed) {
+        const double timeToDryS = r.mPoured / mdotBoil;
+        if (std::isfinite(timeToDryS)) result.timeToDryS = timeToDryS;
+      }
     }
   }
 

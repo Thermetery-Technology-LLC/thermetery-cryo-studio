@@ -13,13 +13,22 @@
  * The message factories are byte-pinned for the native mirror (bath/warnings.ts).
  */
 import type { BathResult, SimWarning } from '../../types';
-import type { BathSolveReadouts } from './couple';
+import { BATH_DEFAULT_PRESSURE, type BathSolveReadouts } from './couple';
+import {
+  BATH_OPEN_ATM_P_HI,
+  BATH_OPEN_ATM_P_LO,
+  COOPER_PR_FLOOR,
+} from './fluids';
 import {
   bathChfMargin,
+  bathCondenserAssumed,
   bathFilmBoilingRisk,
   bathIpaPropsRange,
+  bathLowPrCooper,
   bathOpenAtmosphere,
+  bathPressurized,
   bathSlurryUncertainty,
+  bathSubambientPumped,
 } from './warnings';
 
 /** CHF-margin warning threshold (peak pool flux / Zuber CHF) — warn ≥ 0.7, critical ≥ 1.0. */
@@ -57,8 +66,27 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
     return { result, warnings };
   }
 
-  // nucleatePool (LN2 pot): open-atmosphere caveat pinned on every result (D-E7-4).
-  warnings.push(bathOpenAtmosphere());
+  // nucleatePool (LN2 pot / dielectric / water): the D-E7-24-rev loop + pressure-semantics
+  // warning matrix REPLACES the α unconditional open-atmosphere emission. Exactly ONE caveat is
+  // pinned in the α open-atmosphere slot (position preserved so the pre-ε goldens, open @ 101325
+  // Pa, stay byte-identical). closed ⇒ ideal condenser; open ⇒ open-atm / sub-ambient / pressurized
+  // keyed on the pool pressure band.
+  const closed = r.loopClosed === true;
+  const P = r.pressurePa ?? BATH_DEFAULT_PRESSURE;
+  if (closed) {
+    warnings.push(bathCondenserAssumed());
+  } else if (P >= BATH_OPEN_ATM_P_LO && P <= BATH_OPEN_ATM_P_HI) {
+    warnings.push(bathOpenAtmosphere());
+  } else if (P < BATH_OPEN_ATM_P_LO) {
+    warnings.push(bathSubambientPumped(P));
+  } else {
+    warnings.push(bathPressurized(P)); // P > BATH_OPEN_ATM_P_HI
+  }
+  // Correlation-envelope floor (D-E7-24 rev): pr below the Cooper fitted database ⇒ the boiling
+  // coefficient is an extrapolation. Emitted right after the pressure-semantics caveat.
+  if (r.pr !== undefined && r.pr < COOPER_PR_FLOOR) {
+    warnings.push(bathLowPrCooper(r.pr, COOPER_PR_FLOOR));
+  }
 
   // Peak wall superheat + film-boiling caution (nucleate validity).
   if (r.peakWallSuperheat !== undefined && Number.isFinite(r.peakWallSuperheat)) {
@@ -68,7 +96,9 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
     }
   }
 
-  // Boil-off (kg/s + L/h) anchored to the polished pool duty (D-E7-7).
+  // Boil-off (kg/s + L/h) anchored to the polished pool duty (D-E7-7). For a CLOSED loop these are
+  // kept but REINTERPRETED as the vapor-generation rate (same numbers, same fields — the UI
+  // relabels), and time-to-dry is ABSENT (the loop does not deplete, D-E7-22 post-assign rule).
   if (r.hfg !== undefined && r.hfg > 0) {
     const mdotBoil = r.poolDuty / r.hfg; // kg/s
     if (Number.isFinite(mdotBoil)) {
@@ -78,8 +108,11 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
         if (Number.isFinite(boiloffLh)) result.boiloffLh = boiloffLh;
       }
       // t_dry = m_poured / ṁ_boil = m_poured·hfg/Q_liq; non-finite when poolDuty → 0 (D-E7-21).
-      const timeToDryS = r.mPoured / mdotBoil;
-      if (Number.isFinite(timeToDryS)) result.timeToDryS = timeToDryS;
+      // Suppressed for a closed loop (D-E7-22): closed ⇒ timeToDry ABSENT via the post-assign rule.
+      if (!closed) {
+        const timeToDryS = r.mPoured / mdotBoil;
+        if (Number.isFinite(timeToDryS)) result.timeToDryS = timeToDryS;
+      }
     }
   }
 

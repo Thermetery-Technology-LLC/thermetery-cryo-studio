@@ -12,6 +12,7 @@
 
 #include "bath.hpp"          // runBath, decorateBathResult (E7α bath family)
 #include "bath_ipa_props.hpp"  // ipaLiquidProps (naturalConvection IPA liquid table, E7α.3)
+#include "bath_sat_table.hpp"  // bathSatTableFor (E7ε embedded Novec 649 table)
 #include "cryo/plate/channels/couple.hpp"  // runCoupledChannels
 #include "cryo/plate/channels/label.hpp"    // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
@@ -362,7 +363,12 @@ cryo::PlateSimResult simulatePlate(
     bargs.grid = grid;
     bargs.cls = cls;
     bargs.faces = faces;
-    if (table.has_value()) bargs.table = *table;
+    // E7ε: a table-source nucleatePool fluid (e.g. Novec 649) rides an embedded BathSatTable
+    // (CoolProp-free, like IPA for naturalConvection); a CoolProp fluid rides the caller's table.
+    // Table source overrides so an embedded fluid never touches CoolProp (mirror plate/index.ts).
+    std::optional<cryo::SatTable> embedded = bathSatTableFor(input.bath->fluid);
+    if (embedded.has_value()) bargs.table = *embedded;
+    else if (table.has_value()) bargs.table = *table;
     // naturalConvection: IPA liquid table (CoolProp has no isopropanol). nucleatePool ignores it.
     if (input.bath->family == cryo::BathFamily::NaturalConvection)
       bargs.naturalProps = ipaLiquidProps();

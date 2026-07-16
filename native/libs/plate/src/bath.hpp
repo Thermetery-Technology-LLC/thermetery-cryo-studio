@@ -111,6 +111,9 @@ struct BathSolveReadouts {
   std::optional<double> peakWallSuperheat;  ///< nucleatePool
   std::optional<double> peakQpp;            ///< nucleatePool
   std::optional<double> qCHF;               ///< nucleatePool
+  std::optional<double> pressurePa;         ///< E7ε nucleatePool pool pressure (decoration matrix)
+  std::optional<double> pr;                 ///< E7ε nucleatePool reduced pressure (BATH_LOWPR_COOPER)
+  bool loopClosed{false};                   ///< E7ε loop === 'closed' (condenser + timeToDry rule)
   std::optional<double> Tbath;              ///< naturalConvection
   /// naturalConvection: a submerged-face film-T left the tabulated IPA band (transient — the
   /// decoration turns it into BATH_IPA_PROPS_RANGE, not a BathResult field).

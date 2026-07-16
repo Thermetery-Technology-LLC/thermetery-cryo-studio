@@ -42,8 +42,12 @@ import {
   type BathLiquidProps,
 } from './closures';
 import { buildCavityFreeVolumeProfile, resolvePouredVolume, solveBathLevel } from './fill';
+import { bathFluidFloorPa, bathPressureFloorVerdict } from './fluids';
 import {
+  bathBelowFluidFloor,
   bathEmpty,
+  bathLoopInvalid,
+  bathNearFluidFloor,
   bathNoSubmerged,
   bathOuterNotConverged,
   bathOverfilled,
@@ -66,8 +70,9 @@ export const BATH_DEFAULT_PRESSURE = 101325;
 /** Default bath bulk temperature (naturalConvection), K — CO₂ sublimation at 1 atm (D-E7-5). */
 export const BATH_DEFAULT_TBATH = 194.7;
 
-/** Cooper (1984) fitted envelope (reused from flooded for the LN2 pool). */
-const COOPER_PR_LO = 0.001;
+/** Cooper (1984) fitted envelope (reused from flooded for the LN2 pool). The LOW-pr bound moved
+ *  to COOPER_PR_FLOOR (bath/fluids.ts) + BATH_LOWPR_COOPER at ε; the HIGH-pr + molar-mass bounds
+ *  stay here as the generic COOPER_RANGE advisory (D-E7-24 rev). */
 const COOPER_PR_HI = 0.9;
 const COOPER_M_LO = 2;
 const COOPER_M_HI = 200;
@@ -107,6 +112,12 @@ export interface BathSolveReadouts {
   Tsat?: number;
   /** Latent heat, J/kg (nucleatePool). */
   hfg?: number;
+  /** E7ε: pool pressure, Pa (nucleatePool) — drives the D-E7-24-rev decoration matrix. */
+  pressurePa?: number;
+  /** E7ε: reduced pressure P/Pcrit (nucleatePool) — drives BATH_LOWPR_COOPER. */
+  pr?: number;
+  /** E7ε: loop === 'closed' (nucleatePool) — condenser decoration + timeToDry suppression (D-E7-22). */
+  loopClosed?: boolean;
   /** Peak wall superheat max(Tw − Tsat), K (nucleatePool). */
   peakWallSuperheat?: number;
   /** Peak submerged pool flux, W/m² (nucleatePool). */
@@ -212,6 +223,16 @@ export function runBath(args: BathArgs): BathOutcome {
   };
   if (!bath) return { ok: false, error: 'bath spec absent', warnings };
 
+  // E7ε (D-E7-22): a closed vapor loop is valid ONLY for a nucleate-pool (boiling) bath — a
+  // natural-convection slurry has no vapor loop to close. Refuse rather than silently ignoring
+  // the discriminant (BATH_LOOP_INVALID, critical). Absent loop ⇒ 'open' ⇒ never trips this.
+  const loop = bath.loop ?? 'open';
+  if (loop === 'closed' && bath.family !== 'nucleatePool') {
+    const w = bathLoopInvalid();
+    warnings.push(w);
+    return { ok: false, error: w.message, warnings };
+  }
+
   const { nx, ny, nz, dx, solid } = grid;
   const nxny = nx * ny;
   const faceArea = dx * dx;
@@ -250,6 +271,7 @@ export function runBath(args: BathArgs): BathOutcome {
   let satRhoF = 0;
   let satRhoG = 0;
   let satSigma = 0;
+  let poolPressurePa = 0; // E7ε: nucleatePool pool pressure (decoration matrix input)
   // naturalConvection:
   let Tbath = 0;
   let naturalProps: BathLiquidProps | null = null;
@@ -260,8 +282,21 @@ export function runBath(args: BathArgs): BathOutcome {
       warnings.push(w);
       return { ok: false, error: w.message, warnings };
     }
-    const interp = makeSatInterp(args.table);
     const P = bath.pressure ?? BATH_DEFAULT_PRESSURE;
+    poolPressurePa = P;
+    // E7ε (D-E7-24 rev): per-fluid pressure floor. Below the triple-point / cited-band floor the
+    // liquid would freeze / the data ends — REFUSE with BATH_BELOW_FLUID_FLOOR (critical) rather
+    // than emitting a generic props error. Within a named margin above it, caveat (info).
+    const floorVerdict = bathPressureFloorVerdict(bath.fluid, P);
+    if (floorVerdict === 'below') {
+      const w = bathBelowFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid));
+      warnings.push(w);
+      return { ok: false, error: w.message, warnings };
+    }
+    if (floorVerdict === 'near') {
+      warnings.push(bathNearFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid)));
+    }
+    const interp = makeSatInterp(args.table);
     const sat = interp.at(P);
     Tsat = sat.Tdew;
     hfg = sat.hfg;
@@ -312,7 +347,11 @@ export function runBath(args: BathArgs): BathOutcome {
   }
 
   // --- Cooper-envelope advisory (nucleatePool only, reused code) ---------------------------------
-  if (family === 'nucleatePool' && (pr < COOPER_PR_LO || pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI)) {
+  // E7ε (D-E7-24 rev): the LOW-pr branch is now owned by BATH_LOWPR_COOPER (warning, in the
+  // decoration) so a deep-pumped / sub-ambient pool gets a single bath-namespaced envelope signal.
+  // The generic COOPER_RANGE info retains the HIGH-pr and molar-mass branches — the latter is the
+  // dielectric molar-mass extrapolation caveat (Novec 649 M ≈ 316 g/mol > 200, review physics#4).
+  if (family === 'nucleatePool' && (pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI)) {
     warnings.push({
       code: 'COOPER_RANGE',
       severity: 'info',
@@ -515,6 +554,10 @@ export function runBath(args: BathArgs): BathOutcome {
     readouts.peakQpp = peakQpp;
     const qCHF = zuberCHF(satRhoF, satRhoG, hfg, satSigma);
     readouts.qCHF = Number.isFinite(qCHF) && qCHF > 0 ? qCHF : 0;
+    // E7ε: pressure-semantics + loop decoration inputs (D-E7-22/24 rev).
+    readouts.pressurePa = poolPressurePa;
+    readouts.pr = pr;
+    readouts.loopClosed = loop === 'closed';
   } else {
     readouts.Tbath = Tbath;
     if (ipaFilmTOutOfBand) readouts.ipaFilmTOutOfBand = true;

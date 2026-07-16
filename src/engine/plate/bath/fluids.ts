@@ -80,3 +80,8 @@ export function bathPressureFloorVerdict(fluid: string, pressurePa: number): Bat
 export function bathFluidUsesTable(fluid: string): boolean {
   return BATH_FLUIDS[fluid]?.source === 'table';
 }
+
+/** The refuse floor (Pa) for `fluid`, or 0 when unregistered (used only for the warning message). */
+export function bathFluidFloorPa(fluid: string): number {
+  return BATH_FLUIDS[fluid]?.floorPa ?? 0;
+}

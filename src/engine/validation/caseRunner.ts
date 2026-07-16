@@ -21,6 +21,7 @@ import { solveSystem } from '../cycle';
 import { CYCLE_ENGINE_VERSION } from '../cycle/constants';
 import { E1_ENGINE_VERSION } from '../plate/channels/couple';
 import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
+import { bathFluidUsesTable } from '../plate/bath/fluids';
 import { buildSatTable } from '../plate/channels/satTable';
 import { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
 import { runPlateSim } from '../plate';
@@ -265,8 +266,18 @@ function materializePlate(
   // IPA table inside runPlateSim and takes NO SatTable here.
   if (input.bath) {
     if (input.bath.family === 'nucleatePool') {
+      // E7ε: an embedded-table fluid (e.g. Novec 649) carries NO CoolProp table — runPlateSim
+      // supplies the embedded BathSatTable (plate/index.ts), the IPA/naturalConvection precedent.
+      if (bathFluidUsesTable(input.bath.fluid)) {
+        if (input.satTable || input.satTableBuild) {
+          throw new Error(
+            'caseRunner: an embedded-table nucleatePool bath case must not carry a SatTable (the table is internal)',
+          );
+        }
+        return { plateInput, table: null };
+      }
       if (!input.satTableBuild) {
-        throw new Error('caseRunner: nucleatePool bath case needs satTableBuild (Nitrogen pool table)');
+        throw new Error('caseRunner: nucleatePool bath case needs satTableBuild (CoolProp pool table)');
       }
       const { table: built, warnings } = buildSatTable(
         props,
