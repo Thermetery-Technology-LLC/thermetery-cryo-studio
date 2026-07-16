@@ -100,6 +100,19 @@ export function tecDatasheetInconsistent(
 }
 
 /**
+ * The datasheet maxima are unusable for the ideal derivation (non-physical: a non-positive
+ * maximum, or thRef ≤ ΔTmax which drives R/K negative). The rect is applied as a plain load and
+ * this info fires — same code as the qMax cross-check (both are "the datasheet numbers are off").
+ */
+export function tecDatasheetUnusable(label: string | undefined): SimWarning {
+  return {
+    code: TEC_WARNING_CODES.TEC_DATASHEET_INCONSISTENT,
+    severity: 'info',
+    message: `TEC "${tag(label)}": datasheet maxima are unusable (need positive Qmax/ΔTmax/Imax/Vmax and thRef > ΔTmax) — applied as a plain load.`,
+  };
+}
+
+/**
  * The base-mode outer loop (E1/flooded/bath) hit its evaluation cap while the folded TEC load
  * update was still moving (D-E7-14). Distinct from TEC_THERMAL_RUNAWAY: here the fixed point
  * exists but was not reached within the cap; the result is the best iterate.
