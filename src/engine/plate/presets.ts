@@ -9,6 +9,40 @@
  * plate's bottom face.
  */
 import type { HeatSourceRect, LoadPreset } from '../types';
+import { composeContactResistance, contactMaterialById, defaultIhs } from './contactMaterials';
+
+// --- E5β default contact stacks (K·mm²/W) -----------------------------------
+// APPROXIMATE and public-datasheet-derived, exactly like the geometry above: k values come
+// FROM the provenanced contactMaterials table (D-E5-3, cross-engine-gated); bond-line
+// thicknesses are engineering estimates typical of the class, NOT measured. Starting points,
+// not validation claims. The uniform preset deliberately carries NO stack (no real package).
+// Native twin: presets.cpp composes the SAME layer lists through the same helper.
+const kOf = (id: string): number => {
+  const m = contactMaterialById(id);
+  return m ? m.kWmK : NaN; // a bad id surfaces loudly in the preset tests' exact pins
+};
+
+/** Threadripper package: indium solder-TIM1 (0.1 mm) + Cu IHS (3 mm @ 390, defaultIhs) +
+ * high-k paste TIM2 (0.05 mm). One lid — the same stack for the IO die and every CCD. */
+const TR_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.1, kWmK: kOf('indium-solder') },
+  { thicknessMm: defaultIhs.thicknessMm, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]); // ≈ 12.86 K·mm²/W
+
+/** A100 lidded-module approximation: phase-change TIM1 (die 0.05 mm bond line; HBM 0.15 mm —
+ * the die/HBM height step is absorbed in the pad) + 2 mm Cu lid slab + high-k paste TIM2
+ * (0.05 mm). Different R″ per source class — the D-E5-4 per-source contract in action. */
+const A100_DIE_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.05, kWmK: kOf('honeywell-ptm7950') },
+  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]); // ≈ 15.01 K·mm²/W
+const A100_HBM_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.15, kWmK: kOf('honeywell-ptm7950') },
+  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]); // ≈ 26.78 K·mm²/W
 
 // --- Threadripper-style layout constants (m) --------------------------------
 const TR_W = 0.0754;
@@ -31,6 +65,7 @@ function buildThreadripper(totalPower: number): HeatSourceRect[] {
       d: TR_IO_D,
       power: TR_IO_FRACTION * totalPower,
       label: 'IO die',
+      contactResistance: TR_CONTACT_R,
     },
   ];
   const colCenters = [TR_W / 2 - TR_COL_OFFSET, TR_W / 2 + TR_COL_OFFSET];
@@ -47,6 +82,7 @@ function buildThreadripper(totalPower: number): HeatSourceRect[] {
         d: TR_CCD_D,
         power: TR_CCD_FRACTION * totalPower,
         label: `CCD${n}`,
+        contactResistance: TR_CONTACT_R,
       });
     }
   }
@@ -75,6 +111,7 @@ function buildA100(totalPower: number): HeatSourceRect[] {
       d: A100_DIE_D,
       power: A100_DIE_FRACTION * totalPower,
       label: 'GPU die',
+      contactResistance: A100_DIE_CONTACT_R,
     },
   ];
   const leftX = dieX - A100_GAP - A100_HBM_W;
@@ -92,6 +129,7 @@ function buildA100(totalPower: number): HeatSourceRect[] {
         d: A100_HBM_D,
         power: A100_HBM_FRACTION * totalPower,
         label: `HBM${n}`,
+        contactResistance: A100_HBM_CONTACT_R,
       });
     }
   }
