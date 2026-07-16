@@ -59,7 +59,7 @@ describe('E7β single-phase e2e (real CoolProp Water)', () => {
     expect(Number.isFinite(result.Rjc)).toBe(true);
     expect(result.warnings.map((w) => w.code)).not.toContain('SP_BOILING_ONSET');
     // Provenance stamped with the sp engine version (present-IFF-single-phase).
-    expect(result.provenance?.engineVersion).toBe('e7-sp-0.1.0');
+    expect(result.provenance?.engineVersion).toBe('e7-sp-0.2.0');
     // eslint-disable-next-line no-console
     console.log(
       `[sp-smoke] mixedExitT=${met.toFixed(3)}K Tmax=${result.Tmax.toFixed(3)}K Rjc=${result.Rjc.toFixed(4)} ` +

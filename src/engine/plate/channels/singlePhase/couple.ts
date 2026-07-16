@@ -46,7 +46,7 @@ import {
 import { makeLiquidInterp } from './liquidTable';
 import { marchSinglePhaseChannel, type SinglePhaseMarchResult } from './march';
 import { evaluateSinglePhaseHField, type SinglePhaseFieldPack, type SinglePhaseHFieldResult } from './hField';
-import { spBoilingOnset, spHighExitDt } from './warnings';
+import { spBoilingOnset, spHighExitDt, spPropsRangeClamp } from './warnings';
 import { E7_SP_ENGINE_VERSION } from './version';
 
 /** Under-relaxation of the duty state (cross-channel redistribution mode) — the couple.ts value. */
@@ -495,13 +495,14 @@ export function runSinglePhaseChannels(args: SinglePhaseCoupleArgs): SinglePhase
   });
 
   let mh = 0;
-  let mt = 0;
   for (let i = 0; i < nCh; i++) {
     mh += aSplit.mdot[i] * aSplit.results[i].exit.h;
-    mt += aSplit.mdot[i] * aSplit.results[i].exit.T;
   }
   const hMix = mh / spec.mdotTotal;
-  const mixedExitTemperature = mt / spec.mdotTotal;
+  // Enthalpy-conserving mixed exit temperature: stream mixing conserves ENTHALPY, so the mixed T
+  // is T(hMix) via the inverted h column — NOT a flow-weighted mean of per-channel exit T (which
+  // equals T(hMix) only at constant cp OR identical channel exits). Review physics#2 / D-E7-10.
+  const mixedExitTemperature = interp.TfromH(hMix);
 
   // --- honesty warnings: boiling onset + high exit ΔT ----------------------------------------
   let peakWallT = Number.NEGATIVE_INFINITY;
@@ -516,6 +517,12 @@ export function runSinglePhaseChannels(args: SinglePhaseCoupleArgs): SinglePhase
   const subcooling = table.Tsat - inletTemperature;
   const exitDt = mixedExitTemperature - inletTemperature;
   if (subcooling > 0 && exitDt >= HIGH_EXIT_DT_FRACTION * subcooling) warnings.push(spHighExitDt(exitDt, subcooling));
+
+  // Props-range honesty flag (review physics#1 / parity#4): if ANY liquid-property lookup left the
+  // tabulated band during the solve, the sticky LiquidInterp clamp flags are set. Mirror the
+  // two-phase PROPS_TABLE_CLAMP pattern (couple.ts:543) — one emission per solve, deduplicated with
+  // the build-failure SP_PROPS_RANGE (which only the dispatch emits, on a null table).
+  if (interp.clampedLow || interp.clampedHigh) warnings.push(spPropsRangeClamp(table.fluid));
 
   let maxNBins = 0;
   for (const g of geoms) maxNBins = Math.max(maxNBins, g.bins.nBins);

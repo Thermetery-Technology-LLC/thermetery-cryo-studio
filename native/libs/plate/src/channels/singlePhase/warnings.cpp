@@ -60,6 +60,13 @@ cryo::SimWarning spPropsRange(const std::string& fluid, const std::string& messa
                   ") — fell back to the uniform-h solve.");
 }
 
+cryo::SimWarning spPropsRangeClamp(const std::string& fluid) {
+  return make(SP_PROPS_RANGE, cryo::WarningSeverity::Info,
+              "Single-phase waterblock: a liquid-property lookup for " + fluid +
+                  " fell outside the tabulated band and was clamped to the nearest endpoint — "
+                  "Re/Pr/h near the affected bin(s) may be inaccurate.");
+}
+
 cryo::SimWarning spBoilingOnset(double peakWallT, double Tsat) {
   return make(SP_BOILING_ONSET, cryo::WarningSeverity::Warning,
               "Single-phase waterblock: peak wall temperature " + toFixed(peakWallT, 2) +

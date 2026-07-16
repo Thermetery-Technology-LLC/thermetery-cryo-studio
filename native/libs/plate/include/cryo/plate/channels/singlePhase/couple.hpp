@@ -1,7 +1,7 @@
 // ============================================================================================
 // cryo/plate/channels/singlePhase/couple.hpp — single-phase (waterblock) orchestrator (N/E7β, [F]).
 //
-// 1:1 port of src/engine/plate/channels/singlePhase/couple.ts (e7-sp-0.1.0). Reuses the sealed-
+// 1:1 port of src/engine/plate/channels/singlePhase/couple.ts (e7-sp-0.2.0). Reuses the sealed-
 // port classification, geodesic binning, the conduction solve and the damped-Picard outer loop;
 // SWAPS the sensible-enthalpy march + single-phase liquid h-field for the two-phase closure. The
 // boiling closure is NEVER reached. The single-phase h is wall-independent, so the outer loop's
@@ -27,7 +27,7 @@
 namespace cryo::plate {
 
 /// E7β single-phase engine semver (mirror of E7_SP_ENGINE_VERSION; stamped present-IFF-sp).
-inline constexpr const char* E7_SP_ENGINE_VERSION_NATIVE = "e7-sp-0.1.0";
+inline constexpr const char* E7_SP_ENGINE_VERSION_NATIVE = "e7-sp-0.2.0";
 
 struct SinglePhaseCoupleArgs {
   cryo::PlateSimInput input;

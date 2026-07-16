@@ -10,7 +10,6 @@
  */
 import { buildSatTable, makeSatInterp } from '../plate/channels/satTable';
 import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
-import { spPropsRange } from '../plate/channels/singlePhase/warnings';
 import { PropsError } from '../props/api';
 import type { PropsAPI } from '../props/api';
 import type { LiquidPropTable, PlateSimInput, SatTable, SimWarning } from '../types';
@@ -215,12 +214,13 @@ export function prepareSinglePhaseRun(props: PropsAPI, input: PlateSimInput): Si
 
   const fluid = channels.refrigerant;
   const Tin = channels.inletTemperature;
+  // Dedup (review contracts#1): the prep NEVER emits the terminal SP_PROPS_RANGE — a null table
+  // degrades to the uniform-h (E0) path and the engine dispatch (plate/index.ts) is the SOLE
+  // emitter of one critical SP_PROPS_RANGE. Emitting it here too would double the code in the
+  // result's warning multiset (codes are the gated surface). So every failure path returns a null
+  // table with no warning.
   if (Tin === undefined || !Number.isFinite(Tin)) {
-    return {
-      input,
-      liquidTable: null,
-      warnings: [spPropsRange(fluid, `single-phase inletTemperature is missing or non-finite (${Tin})`)],
-    };
+    return { input, liquidTable: null, warnings: [] };
   }
 
   try {
@@ -236,18 +236,21 @@ export function prepareSinglePhaseRun(props: PropsAPI, input: PlateSimInput): Si
     }
     const tHi = Tin + Math.max(SP_MIN_SPAN_K, SP_RANGE_MARGIN * dTest);
 
-    const { table, warnings } = buildLiquidPropTable(props, fluid, Tin, tHi, P);
+    const { table } = buildLiquidPropTable(props, fluid, Tin, tHi, P);
     if (!table) {
-      return { input, liquidTable: null, warnings };
+      // Build failed — drop buildLiquidPropTable's SP_PROPS_RANGE; the dispatch emits the single
+      // terminal one (dedup, review contracts#1).
+      return { input, liquidTable: null, warnings: [] };
     }
     // Resolve inletTemperature → inletEnthalpy off the built table's low knot (T(h_in) = T_in).
     const copiedInput: PlateSimInput = {
       ...input,
       channels: { ...channels, inletEnthalpy: table.h[0] },
     };
-    return { input: copiedInput, liquidTable: table, warnings };
-  } catch (err) {
-    const message = err instanceof PropsError ? err.message : err instanceof Error ? err.message : String(err);
-    return { input, liquidTable: null, warnings: [spPropsRange(fluid, message)] };
+    return { input: copiedInput, liquidTable: table, warnings: [] };
+  } catch {
+    // Any PropsAPI throw ⇒ no table; the dispatch emits the single terminal SP_PROPS_RANGE (dedup,
+    // review contracts#1). Resilient: the prep never throws out (the E1 table-missing discipline).
+    return { input, liquidTable: null, warnings: [] };
   }
 }

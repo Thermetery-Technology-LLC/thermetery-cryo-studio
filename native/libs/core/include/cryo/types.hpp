@@ -55,7 +55,7 @@ inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.2.0";
 /// ResultProvenance.engineVersion ONLY when the single-phase path runs (present-IFF-single-phase);
 /// NEVER into the frozen golden `engine` block. Mirror of
 /// src/engine/plate/channels/singlePhase/version.ts (E7_SP_ENGINE_VERSION).
-inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.1.0";
+inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.2.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 

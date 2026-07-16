@@ -92,7 +92,7 @@ describe('runSinglePhaseChannels (sample plate, fixture LiquidPropTable)', () =>
     expect(out.warnings.filter((w) => w.severity === 'critical')).toEqual([]);
 
     expect(out.sol.ok).toBe(true);
-    expect(out.provenance.engineVersion).toBe('e7-sp-0.1.0');
+    expect(out.provenance.engineVersion).toBe('e7-sp-0.2.0');
     expect(out.provenance.deterministic).toBe('byte');
   });
 

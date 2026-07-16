@@ -64,6 +64,24 @@ export function spBoilingOnset(peakWallT: number, Tsat: number): SimWarning {
 }
 
 /**
+ * A liquid-property lookup during the single-phase march fell outside the tabulated `[T_in, tHi]`
+ * band and was clamped to the nearest endpoint (the sticky LiquidInterp clamp flags) — every
+ * property near the affected bin(s) holds the endpoint value, so Re/Pr/h there may be inaccurate.
+ * Mirrors the two-phase `PROPS_TABLE_CLAMP` honesty flag; shares the `SP_PROPS_RANGE` code (props
+ * out of the single-phase liquid range) at INFO severity — the build-failure form is critical.
+ * Review physics#1 / parity#4.
+ */
+export function spPropsRangeClamp(fluid: string): SimWarning {
+  return {
+    code: SP_WARNING_CODES.SP_PROPS_RANGE,
+    severity: 'info',
+    message:
+      `Single-phase waterblock: a liquid-property lookup for ${fluid} fell outside the tabulated ` +
+      `band and was clamped to the nearest endpoint — Re/Pr/h near the affected bin(s) may be inaccurate.`,
+  };
+}
+
+/**
  * The coolant temperature rise across the plate is a large fraction of the available subcooling
  * (Tsat − T_inlet) — property variation across the channel is significant relative to the
  * fixed-pressure LiquidPropTable, and the exit is approaching the boiling regime (D-E7-10).

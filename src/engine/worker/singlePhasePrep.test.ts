@@ -95,15 +95,17 @@ describe('prepareSinglePhaseRun', () => {
     expect(T[T.length - 1]).toBeLessThan(out.liquidTable.Tsat);
   });
 
-  it('build failure ⇒ SP_PROPS_RANGE critical + no table (uniform-h fallback)', () => {
+  it('build failure ⇒ null table, no prep-level SP_PROPS_RANGE (dispatch is sole emitter)', () => {
     // Everything above 300.1 K throws ⇒ only the low knot survives (< 4 points) over [300, 314].
+    // Dedup (review contracts#1): the prep returns a null table with NO warning; the engine
+    // dispatch (plate/index.ts) emits the single terminal SP_PROPS_RANGE on the null table.
     const out = prepareSinglePhaseRun(waterStub(300.1), spInput());
     expect(out.liquidTable).toBeNull();
-    expect(out.warnings.some((w) => w.code === 'SP_PROPS_RANGE' && w.severity === 'critical')).toBe(true);
+    expect(out.warnings).toEqual([]);
     expect(out.input.channels?.inletEnthalpy).toBe(0); // unchanged pass-through
   });
 
-  it('missing inletTemperature ⇒ SP_PROPS_RANGE (no table)', () => {
+  it('missing inletTemperature ⇒ null table, no prep-level SP_PROPS_RANGE (dispatch owns it)', () => {
     const base = spInput();
     const bad: PlateSimInput = {
       ...base,
@@ -111,6 +113,6 @@ describe('prepareSinglePhaseRun', () => {
     };
     const out = prepareSinglePhaseRun(waterStub(), bad);
     expect(out.liquidTable).toBeNull();
-    expect(out.warnings.some((w) => w.code === 'SP_PROPS_RANGE')).toBe(true);
+    expect(out.warnings).toEqual([]);
   });
 });

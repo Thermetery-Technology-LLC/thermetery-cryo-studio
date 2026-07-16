@@ -1,6 +1,6 @@
 // ============================================================================================
 // couple.cpp (singlePhase) — single-phase waterblock orchestrator (E7β, [F]).
-// 1:1 transliteration of src/engine/plate/channels/singlePhase/couple.ts (e7-sp-0.1.0). See the
+// 1:1 transliteration of src/engine/plate/channels/singlePhase/couple.ts (e7-sp-0.2.0). See the
 // header for the scheme. The geometry scaffolding mirrors couple.cpp (the two-phase couple.cpp is
 // byte-frozen, so it is re-expressed here rather than shared — byte-freeze safety over DRY).
 // ============================================================================================
@@ -529,13 +529,15 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     channelResults.push_back(std::move(cr));
   }
 
-  double mh = 0, mt = 0;
+  double mh = 0;
   for (int i = 0; i < nCh; ++i) {
     mh += aSplit.mdot[static_cast<std::size_t>(i)] * aSplit.results[static_cast<std::size_t>(i)].exit.h;
-    mt += aSplit.mdot[static_cast<std::size_t>(i)] * aSplit.results[static_cast<std::size_t>(i)].exit.T;
   }
   const double hMix = mh / spec.mdotTotal;
-  const double mixedExitTemperature = mt / spec.mdotTotal;
+  // Enthalpy-conserving mixed exit temperature: stream mixing conserves ENTHALPY, so the mixed T is
+  // T(hMix) via the inverted h column — NOT a flow-weighted mean of per-channel exit T. Review
+  // physics#2 / D-E7-10.
+  const double mixedExitTemperature = interp.TfromH(hMix);
 
   // --- honesty warnings: boiling onset + high exit ΔT ----------------------------------------
   double peakWallT = -INF;
@@ -551,6 +553,12 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   const double exitDt = mixedExitTemperature - inletTemperature;
   if (subcooling > 0 && exitDt >= HIGH_EXIT_DT_FRACTION * subcooling)
     warnings.push_back(spHighExitDt(exitDt, subcooling));
+
+  // Props-range honesty flag (review physics#1 / parity#4): any liquid-property lookup that left
+  // the tabulated band during the solve set the sticky LiquidInterp clamp flags. Mirror the
+  // two-phase PROPS_TABLE_CLAMP pattern — one emission per solve.
+  if (interp.clampedLow() || interp.clampedHigh())
+    warnings.push_back(spPropsRangeClamp(table.fluid));
 
   int64_t maxNBins = 0;
   for (const auto& g : geoms) maxNBins = std::max(maxNBins, g.bins.nBins);
