@@ -304,6 +304,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       if (wm == "internalChannels") plate.wettedMode = WettedMode::InternalChannels;
       else if (wm == "allExceptBase") plate.wettedMode = WettedMode::AllExceptBase;
       else if (wm == "floodedPool") plate.wettedMode = WettedMode::FloodedPool;  // v5 (E4/P1)
+      else if (wm == "bath") plate.wettedMode = WettedMode::Bath;  // E7δ
     }
     if (p.contains("floodLevel") && isFinite(p["floodLevel"]))  // v5 (E4/P1)
       plate.floodLevel = p["floodLevel"].get<double>();
@@ -353,6 +354,24 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
                             c["correlation"].get<std::string>() == "kandlikar")
                                ? BoilingCorrelation::Kandlikar
                                : BoilingCorrelation::GungorWinterton;
+        // E7δ bath UI keys (mirror sanitizeChannelsUI: fixed field set, malformed ⇒ default).
+        chUI.bathFamily = (c.contains("bathFamily") && c["bathFamily"].is_string() &&
+                           c["bathFamily"].get<std::string>() == "naturalConvection")
+                              ? BathFamily::NaturalConvection
+                              : BathFamily::NucleatePool;
+        if (c.contains("bathFluid") && c["bathFluid"].is_string()) {
+          const std::string f = c["bathFluid"].get<std::string>();
+          if (!f.empty() && f.size() < 40) chUI.bathFluid = f;
+        }
+        chUI.bathPressure = numIn("bathPressure", 101325, 0, 2e8);
+        chUI.bathTemp = numIn("bathTemp", 194.7, 0, 1000);
+        chUI.bathPouredBasis = (c.contains("bathPouredBasis") &&
+                                c["bathPouredBasis"].is_string() &&
+                                c["bathPouredBasis"].get<std::string>() == "mass")
+                                   ? "mass"
+                                   : "volume";
+        chUI.bathPouredValue = numIn("bathPouredValue", 1e-5, 0, 1e6);
+        if (c.contains("bathSeal")) chUI.bathSeal = sanitizePortRegion(c["bathSeal"]);
       }
     }
   }

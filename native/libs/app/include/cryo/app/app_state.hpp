@@ -109,6 +109,18 @@ struct PlateChannelsUI {
   std::optional<PortRegion> inlet;
   std::optional<PortRegion> outlet;
   BoilingCorrelation correlation{BoilingCorrelation::GungorWinterton};
+  /// E7δ bath family (LN2 pot / dry-ice bath) UI keys. Mirror of the web PlateChannelsUI bath
+  /// keys; effectiveBathSpec() re-derives the runtime BathSpec (never a design-file section).
+  /// bathPressure ⇒ NucleatePool open-pot pressure; bathTemp ⇒ NaturalConvection bath temp;
+  /// bathPouredBasis "volume"|"mass" picks the BathPoured member; bathSeal is the top-seal
+  /// PortRegion (D-E7-18), nullopt ⇒ no runnable bath.
+  BathFamily bathFamily{BathFamily::NucleatePool};
+  std::string bathFluid{"Nitrogen"};
+  double bathPressure{101325};        ///< Pa (nucleatePool open-pot pressure)
+  double bathTemp{194.7};             ///< K (naturalConvection bath bulk temperature)
+  std::string bathPouredBasis{"volume"};  ///< "volume" | "mass"
+  double bathPouredValue{1e-5};       ///< m³ (basis "volume") or kg (basis "mass")
+  std::optional<PortRegion> bathSeal;
 };
 
 struct PlateProgress {
@@ -370,6 +382,9 @@ class AppState {
   /// chargeInverse is present only for a from-cycle source with both commanded compressor
   /// charge and a solved loop charge inventory.
   std::optional<FloodedPoolSpec> effectiveFloodedSpec() const;
+  /// E7δ: assemble the bath source (LN2 pot / dry-ice bath) from the channels UI bath keys.
+  /// nullopt outside bath mode or when no seal is set (mirror of selectEffectiveBathSpec).
+  std::optional<BathSpec> effectiveBathSpec() const;
   /// E1 "Apply to loop" (user decision 2026-07-05: duty Q + evapDP ONLY). Writes into the
   /// single cold-plate node (unlinks it); marks the cycle stale.
   struct ApplyResult {

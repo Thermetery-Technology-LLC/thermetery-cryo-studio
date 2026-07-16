@@ -178,7 +178,14 @@ function sameChannels(a: PlateChannelsUI, b: PlateChannelsUI): boolean {
     Object.is(a.inletQualityManual, b.inletQualityManual) &&
     samePortRegion(a.inlet, b.inlet) &&
     samePortRegion(a.outlet, b.outlet) &&
-    a.correlation === b.correlation
+    a.correlation === b.correlation &&
+    a.bathFamily === b.bathFamily &&
+    a.bathFluid === b.bathFluid &&
+    Object.is(a.bathPressure, b.bathPressure) &&
+    Object.is(a.bathTemp, b.bathTemp) &&
+    a.bathPouredBasis === b.bathPouredBasis &&
+    Object.is(a.bathPouredValue, b.bathPouredValue) &&
+    samePortRegion(a.bathSeal, b.bathSeal)
   );
 }
 

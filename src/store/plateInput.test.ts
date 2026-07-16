@@ -10,6 +10,7 @@ import type {
 import { defaultPartData, type PartNode } from './graphTypes';
 import {
   derivePlateInput,
+  selectEffectiveBathSpec,
   selectTotalLoad,
   type PlateChannelsUI,
   type PlateInputState,
@@ -55,6 +56,13 @@ const DEFAULT_CHANNELS: PlateChannelsUI = {
   inlet: null,
   outlet: null,
   correlation: 'gungorWinterton',
+  bathFamily: 'nucleatePool',
+  bathFluid: 'Nitrogen',
+  bathPressure: 101325,
+  bathTemp: 194.7,
+  bathPouredBasis: 'volume',
+  bathPouredValue: 1e-5,
+  bathSeal: null,
 };
 
 interface StateOptions {
@@ -439,6 +447,90 @@ describe('derivePlateInput — flooded eligibility and channel exclusion', () =>
     );
     expect(input.flooded).toEqual({ refrigerant: 'R23', pressure: 2.4e5 });
     expect('channels' in input).toBe(false);
+  });
+});
+
+describe('selectEffectiveBathSpec / derivePlateInput — bath eligibility', () => {
+  const SEAL = {
+    shape: 'box' as const,
+    min: [0.006, 0.006, 0.0225] as [number, number, number],
+    max: [0.034, 0.034, 0.05] as [number, number, number],
+  };
+
+  it('assembles a nucleatePool spec carrying pressure (not bathTemp)', () => {
+    const spec = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: {
+          bathFamily: 'nucleatePool',
+          bathFluid: 'Nitrogen',
+          bathPressure: 101325,
+          bathPouredBasis: 'mass',
+          bathPouredValue: 0.006,
+          bathSeal: SEAL,
+        },
+      }),
+    );
+    expect(spec).toEqual({
+      family: 'nucleatePool',
+      fluid: 'Nitrogen',
+      poured: { massKg: 0.006 },
+      seal: SEAL,
+      pressure: 101325,
+    });
+    expect(spec && 'bathTemp' in spec).toBe(false);
+  });
+
+  it('assembles a naturalConvection spec carrying bathTemp (not pressure) and volume poured', () => {
+    const spec = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: {
+          bathFamily: 'naturalConvection',
+          bathFluid: 'IPA',
+          bathTemp: 194.7,
+          bathPouredBasis: 'volume',
+          bathPouredValue: 7e-6,
+          bathSeal: SEAL,
+        },
+      }),
+    );
+    expect(spec).toEqual({
+      family: 'naturalConvection',
+      fluid: 'IPA',
+      poured: { volumeM3: 7e-6 },
+      seal: SEAL,
+      bathTemp: 194.7,
+    });
+    expect(spec && 'pressure' in spec).toBe(false);
+  });
+
+  it('post-assigns input.bath and excludes channels/flooded in bath mode', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: { ...manualChannels({ refrigerantManual: 'R290' }), bathSeal: SEAL },
+      }),
+    );
+    expect(input.bath).toBeDefined();
+    expect('channels' in input).toBe(false);
+    expect('flooded' in input).toBe(false);
+  });
+
+  it('keeps bath absent when no seal is set (BATH_SOURCE_MISSING at solve)', () => {
+    const input = requireInput(
+      makeState({ plate: { wettedMode: 'bath' }, channels: { bathSeal: null } }),
+    );
+    expect('bath' in input).toBe(false);
+    expect(selectEffectiveBathSpec(makeState({ plate: { wettedMode: 'bath' } }))).toBeNull();
+  });
+
+  it('keeps bath absent outside bath mode even when a seal is set', () => {
+    expect(
+      selectEffectiveBathSpec(
+        makeState({ plate: { wettedMode: 'floodedPool' }, channels: { bathSeal: SEAL } }),
+      ),
+    ).toBeNull();
   });
 });
 

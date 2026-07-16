@@ -38,3 +38,14 @@ export const fmtMm = (m: number, digits = 1): string => `${fmt(toMm(m), digits)}
 export const fmtRes = (KW: number, digits = 4): string => `${fmt(KW, digits)} K/W`;
 /** Pressure *drop* (e.g. line loss), Pa → kPa — distinct scale from fmtP's bar. */
 export const fmtDeltaP = (Pa: number, digits = 1): string => `${fmt(toKPa(Pa), digits)} kPa`;
+/** E7δ bath boil-off rate readout, already in L/h (BathResult.boiloffLh). */
+export const fmtBoiloff = (Lh: number, digits = 2): string => `${fmt(Lh, digits)} L/h`;
+/** E7δ quasi-static time-to-dry, s → h/min/s (the largest sensible unit; '∞' when non-finite). */
+export const fmtTimeToDry = (s: number): string => {
+  if (!Number.isFinite(s)) return '—';
+  if (s >= 3600) return `${fmt(s / 3600, 1)} h`;
+  if (s >= 60) return `${fmt(s / 60, 1)} min`;
+  return `${fmt(s, 0)} s`;
+};
+/** E7δ CHF margin: the dimensionless peak-flux / Zuber-CHF ratio (BathResult.chfRatio). */
+export const fmtChfRatio = (ratio: number, digits = 2): string => fmt(ratio, digits);

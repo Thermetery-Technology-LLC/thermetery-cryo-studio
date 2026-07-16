@@ -285,7 +285,65 @@ function sanitizeChannelsUI(value: unknown): PlateChannelsUI {
     outlet: sanitizePortRegion(channels.outlet),
     correlation:
       channels.correlation === 'kandlikar' ? 'kandlikar' : 'gungorWinterton',
+    // E7δ bath UI keys (runtime-only BathSpec re-derived from these; the FloodedPoolSpec
+    // pattern). Additive optionals with defaults ⇒ the design file stays v5.
+    bathFamily:
+      channels.bathFamily === 'naturalConvection' ? 'naturalConvection' : 'nucleatePool',
+    bathFluid:
+      typeof channels.bathFluid === 'string' &&
+      channels.bathFluid.length > 0 &&
+      channels.bathFluid.length < 40
+        ? channels.bathFluid
+        : defaults.bathFluid,
+    bathPressure: number(channels.bathPressure, defaults.bathPressure, 0, 2e8),
+    bathTemp: number(channels.bathTemp, defaults.bathTemp, 0, 1000),
+    bathPouredBasis: channels.bathPouredBasis === 'mass' ? 'mass' : 'volume',
+    bathPouredValue: number(channels.bathPouredValue, defaults.bathPouredValue, 0, 1e6),
+    bathSeal: sanitizePortRegion(channels.bathSeal),
   };
+}
+
+/**
+ * True when every bath UI key equals its default (defaultPlateChannelsUI). The serializer omits
+ * the bath keys in that case so pre-E7δ v5 designs stay byte-identical (the floodVaporH
+ * "canonical form of the default is an ABSENT key" pattern). A runnable bath always carries a
+ * non-default seal, so its config is always persisted.
+ */
+function isDefaultBathConfig(channels: PlateChannelsUI): boolean {
+  const d = defaultPlateChannelsUI();
+  return (
+    channels.bathFamily === d.bathFamily &&
+    channels.bathFluid === d.bathFluid &&
+    channels.bathPressure === d.bathPressure &&
+    channels.bathTemp === d.bathTemp &&
+    channels.bathPouredBasis === d.bathPouredBasis &&
+    channels.bathPouredValue === d.bathPouredValue &&
+    channels.bathSeal === null
+  );
+}
+
+/** The persisted channels object: the base E1 keys always, the E7δ bath keys iff non-default. */
+function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    enabled: channels.enabled,
+    source: channels.source,
+    refrigerantManual: channels.refrigerantManual,
+    mdotManual: channels.mdotManual,
+    inletPressureManual: channels.inletPressureManual,
+    inletQualityManual: channels.inletQualityManual,
+    inlet: channels.inlet,
+    outlet: channels.outlet,
+    correlation: channels.correlation,
+  };
+  if (isDefaultBathConfig(channels)) return base;
+  base.bathFamily = channels.bathFamily;
+  base.bathFluid = channels.bathFluid;
+  base.bathPressure = channels.bathPressure;
+  base.bathTemp = channels.bathTemp;
+  base.bathPouredBasis = channels.bathPouredBasis;
+  base.bathPouredValue = channels.bathPouredValue;
+  base.bathSeal = channels.bathSeal;
+  return base;
 }
 
 export function parseDesignFile(json: string): ParseDesignResult {
@@ -425,7 +483,7 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         load: snapshot.plate.load,
         meshName: snapshot.plate.meshName,
         meshImport: snapshot.plate.meshImport,
-        channels: snapshot.plate.channels,
+        channels: serializeChannelsSection(snapshot.plate.channels),
       },
     },
     (key, value: unknown) =>

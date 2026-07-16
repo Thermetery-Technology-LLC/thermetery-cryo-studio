@@ -2,6 +2,7 @@
 import type { Connection, EdgeChange, NodeChange } from '@xyflow/react';
 import type { StoreApi } from 'zustand';
 import type {
+  BathSpec,
   ChannelFlowSpec,
   FloodedPoolSpec,
   HeatSourceRect,
@@ -75,6 +76,7 @@ export interface PlateSlice {
   totalLoad(): number;
   effectiveChannelSpec(): ChannelFlowSpec | null;
   effectiveFloodedSpec(): FloodedPoolSpec | null;
+  effectiveBathSpec(): BathSpec | null;
   applyPlateToLoop(): { ok: boolean; reason?: string };
 }
 

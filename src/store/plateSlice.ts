@@ -7,6 +7,7 @@ import { finishEngineJob, ownsEngineJob, startEngineJob } from './engineCoordina
 import {
   defaultPlateChannelsUI,
   derivePlateInput,
+  selectEffectiveBathSpec,
   selectEffectiveChannelSpec,
   selectEffectiveFloodedSpec,
   selectEffectiveTcoolant,
@@ -188,6 +189,7 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
     totalLoad: () => selectTotalLoad(get()),
     effectiveChannelSpec: () => selectEffectiveChannelSpec(get()),
     effectiveFloodedSpec: () => selectEffectiveFloodedSpec(get()),
+    effectiveBathSpec: () => selectEffectiveBathSpec(get()),
     applyPlateToLoop: () => {
       const state = get();
       const channels = state.plate.result?.channels;

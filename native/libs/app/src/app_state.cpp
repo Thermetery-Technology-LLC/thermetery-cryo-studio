@@ -88,6 +88,16 @@ ojson loadMapToOjson(const LoadMap& load) {
   return j;
 }
 
+// True when every bath UI key equals its default. The serializer omits the bath keys then so
+// pre-E7δ v5 designs stay byte-identical (the floodVaporH "default ⇒ absent key" pattern; a
+// runnable bath always carries a non-default seal, so its config is always persisted). Mirror of
+// designFile.ts isDefaultBathConfig — defaults per defaultPlateChannelsUI / PlateChannelsUI{}.
+bool isDefaultBathConfig(const PlateChannelsUI& ch) {
+  return ch.bathFamily == BathFamily::NucleatePool && ch.bathFluid == "Nitrogen" &&
+         ch.bathPressure == 101325 && ch.bathTemp == 194.7 && ch.bathPouredBasis == "volume" &&
+         ch.bathPouredValue == 1e-5 && !ch.bathSeal.has_value();
+}
+
 // PlateChannelsUI -> ordered_json in defaultPlateChannelsUI key order (plateInput.ts).
 ojson channelsToOjson(const PlateChannelsUI& ch) {
   ojson j = ojson::object();
@@ -102,6 +112,17 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
   j["outlet"] = portRegionToOjson(ch.outlet);
   j["correlation"] =
       (ch.correlation == BoilingCorrelation::Kandlikar) ? "kandlikar" : "gungorWinterton";
+  // E7δ bath UI keys (runtime-only BathSpec re-derived from these). Emitted iff non-default; same
+  // order + encoding as the web serializer (JSON.stringify) — bathSeal null mirrors inlet/outlet.
+  if (!isDefaultBathConfig(ch)) {
+    j["bathFamily"] = std::string(toString(ch.bathFamily));
+    j["bathFluid"] = ch.bathFluid;
+    j["bathPressure"] = ch.bathPressure;
+    j["bathTemp"] = ch.bathTemp;
+    j["bathPouredBasis"] = ch.bathPouredBasis;
+    j["bathPouredValue"] = ch.bathPouredValue;
+    j["bathSeal"] = portRegionToOjson(ch.bathSeal);
+  }
   return j;
 }
 
@@ -675,6 +696,7 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   if (auto flooded = effectiveFloodedSpec(); flooded.has_value()) {
     in.flooded = std::move(flooded);
   }
+  if (auto bath = effectiveBathSpec(); bath.has_value()) in.bath = std::move(bath);
   return in;
 }
 
@@ -787,10 +809,11 @@ double AppState::totalLoad() const {
 // selectEffectiveChannelSpec: assemble the solver-facing ChannelFlowSpec.
 // nullopt when disabled, ports unset, or the source is unavailable.
 std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
-  // E4/P2 (web parity, plateInput.ts): flooded replaces the E1 march — never both at once. The
-  // worker dispatch is channels-first, so without this gate a stale enabled channels config
-  // would route a flooded run through prepareChannelsRun (Gate-P2 adversarial finding).
-  if (plate.wettedMode == WettedMode::FloodedPool) return std::nullopt;
+  // E4/P2 (web parity, plateInput.ts): flooded AND bath (E7δ) replace the E1 march — never both
+  // at once. The worker dispatch is channels-first, so without this gate a stale enabled channels
+  // config would route a flooded/bath run through prepareChannelsRun (Gate-P2 adversarial finding).
+  if (plate.wettedMode == WettedMode::FloodedPool || plate.wettedMode == WettedMode::Bath)
+    return std::nullopt;
   const PlateChannelsUI& ui = plate.channels;
   if (!ui.enabled || !ui.inlet.has_value() || !ui.outlet.has_value()) return std::nullopt;
 
@@ -885,6 +908,32 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
       if (item.segment != ChargeSegment::Evaporator) externalKg += item.mass;
     }
     spec.chargeInverse = FloodedChargeInverse{*chargeG / 1000.0, externalKg, loop.massFlow};
+  }
+  return spec;
+}
+
+// selectEffectiveBathSpec (plateInput.ts): assemble the bath source (LN2 pot / dry-ice bath)
+// from the channels UI bath keys. nullopt outside bath mode or when no seal is set (a bath
+// needs a top-seal to classify its interior cavity — VOID_INTERNAL, D-E7-18; unresolved ⇒ the
+// engine emits its own critical BATH_SOURCE_MISSING and never falls back). pressure is carried
+// for NucleatePool, bathTemp for NaturalConvection (the discriminated closure).
+std::optional<BathSpec> AppState::effectiveBathSpec() const {
+  if (plate.wettedMode != WettedMode::Bath) return std::nullopt;
+  const PlateChannelsUI& ui = plate.channels;
+  if (!ui.bathSeal.has_value()) return std::nullopt;
+  BathSpec spec;
+  spec.family = ui.bathFamily;
+  spec.fluid = ui.bathFluid;
+  if (ui.bathPouredBasis == "mass") {
+    spec.poured.massKg = ui.bathPouredValue;
+  } else {
+    spec.poured.volumeM3 = ui.bathPouredValue;
+  }
+  spec.seal = *ui.bathSeal;
+  if (ui.bathFamily == BathFamily::NucleatePool) {
+    spec.pressure = ui.bathPressure;
+  } else {
+    spec.bathTemp = ui.bathTemp;
   }
   return spec;
 }
@@ -1079,6 +1128,13 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.inlet = cv.inlet;
     ui.outlet = cv.outlet;
     ui.correlation = cv.correlation;
+    ui.bathFamily = cv.bathFamily;         // E7δ bath UI keys
+    ui.bathFluid = cv.bathFluid;
+    ui.bathPressure = cv.bathPressure;
+    ui.bathTemp = cv.bathTemp;
+    ui.bathPouredBasis = cv.bathPouredBasis;
+    ui.bathPouredValue = cv.bathPouredValue;
+    ui.bathSeal = cv.bathSeal;
     plate.channels = std::move(ui);
   }
 

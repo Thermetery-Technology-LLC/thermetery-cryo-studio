@@ -12,6 +12,7 @@ import {
   type PlateResultPresentationProvenance,
   type PlateMeshTransitionState,
 } from './plateMeshState';
+import { defaultPlateChannelsUI } from './plateInput';
 
 /** A compact welded box: 12 triangles over 8 repeated corner coordinates. */
 function box(
@@ -106,17 +107,7 @@ function state(overrides: Partial<TestPlateState> = {}): TestPlateState {
     wettedMode: 'internalChannels',
     voxelSize: 0.001,
     load: { sources: [] },
-    channels: {
-      enabled: false,
-      source: 'fromCycle',
-      refrigerantManual: null,
-      mdotManual: 0.005,
-      inletPressureManual: 2e5,
-      inletQualityManual: 0.2,
-      inlet: null,
-      outlet: null,
-      correlation: 'gungorWinterton',
-    },
+    channels: defaultPlateChannelsUI(),
     floodLevel: 0.5,
     floodVaporH: 0,
     meshName: null,
