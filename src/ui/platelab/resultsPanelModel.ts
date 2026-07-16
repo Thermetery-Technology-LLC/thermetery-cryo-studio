@@ -16,6 +16,7 @@ import type {
   PlateChannelsResult,
   PlateSimResult,
   SimWarning,
+  SolveForResult,
   TecStageResult,
 } from '../../engine/types';
 import type { PlateResultPresentationProvenance } from '../../store/plateMeshState';
@@ -102,12 +103,24 @@ export interface PlateTecPresentation {
   note: string | null;
 }
 
+export interface PlateSolveForPresentation {
+  rows: PlateResultRow[];
+  /**
+   * Honest caveat when the solve did not converge; null on a clean solve. Echoes the engine
+   * warning's wording ("a lower bound") without restating solver constants — the SOLVEFOR_*
+   * warning itself rides the standard warning list and is not duplicated here.
+   */
+  note: string | null;
+}
+
 export interface PlateResultsReadyPresentation {
   kind: 'ready';
   main: PlateResultRow[];
   junctions: PlateResultRow[];
   /** null means the optional result field was absent; [] preserves a present empty field. */
   contacts: PlateResultRow[] | null;
+  /** E5γ solve-for-power readout — present IFF the result carried `solveForResult`. */
+  solveFor: PlateSolveForPresentation | null;
   channels: PlateChannelsPresentation | null;
   flooded: PlateFloodedPresentation | null;
   bath: PlateBathPresentation | null;
@@ -202,6 +215,40 @@ function contactRow(entry: ContactSourceResult, index: number): PlateResultRow {
     'hot',
     tooltip,
   );
+}
+
+// E5γ (D-E5-6) solve-for-power readout. Present IFF the result carried `solveForResult` (the
+// engine's presence rule: solveFor input present AND its label matched exactly one rect — the
+// SOLVEFOR_BAD_SOURCE path emits none, so no section). `allowablePower`/`achievedJunctionTemp`
+// are finite-guarded optionals (absent on a degenerate path). The SOLVEFOR_* warnings ride the
+// standard warning list and are NOT duplicated here; the honest not-converged framing is a short
+// note echoing the warning's wording, never a restated solver constant.
+function solveForPresentation(sfr: SolveForResult): PlateSolveForPresentation {
+  const rows: PlateResultRow[] = [
+    plainRow(
+      'Allowable power',
+      sfr.allowablePower !== undefined ? `${fmt(sfr.allowablePower, 0)} W` : '—',
+      sfr.converged ? 'default' : 'warning',
+    ),
+    plainRow(
+      'Achieved junction',
+      sfr.achievedJunctionTemp !== undefined ? fmtT(sfr.achievedJunctionTemp) : '—',
+    ),
+    plainRow('Method', sfr.method === 'affine' ? 'affine (closed form)' : 'bisection'),
+    plainRow('Solves', fmt(sfr.solves, 0)),
+    {
+      label: 'Convergence',
+      value: sfr.converged ? 'converged' : 'not converged',
+      tone: sfr.converged ? 'ok' : 'warning',
+      chip: true,
+    },
+  ];
+  const note = sfr.converged
+    ? null
+    : sfr.allowablePower !== undefined
+      ? 'Not converged: the allowable power is a lower bound.'
+      : 'Not converged: solved at the input powers.';
+  return { rows, note };
 }
 
 function correlationAccuracy(correlation: BoilingCorrelation | null): PlateResultHint {
@@ -487,6 +534,7 @@ export function presentPlateResults(
     contacts: result.contactSources
       ? result.contactSources.map((entry, index) => contactRow(entry, index))
       : null,
+    solveFor: result.solveForResult ? solveForPresentation(result.solveForResult) : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
     flooded: result.flooded ? floodedPresentation(result.flooded) : null,
     bath: result.bath

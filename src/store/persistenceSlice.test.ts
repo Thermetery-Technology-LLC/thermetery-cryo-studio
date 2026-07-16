@@ -112,3 +112,22 @@ describe('persistenceSlice load exception boundary', () => {
     expect(useWorkshopStore.getState()).toBe(workshopBefore);
   });
 });
+
+describe('serializeDesign — E5γ solveFor is runtime-only (never persisted)', () => {
+  it('a saved design is byte-identical with the solve-for toggle on', () => {
+    const { store, slice } = createHarness();
+    const off = slice.serializeDesign();
+
+    store.setState({
+      plate: {
+        ...store.getState().plate,
+        solveFor: { enabled: true, label: 'die', maxJunctionTemp: 349.15 },
+      },
+    });
+    const on = slice.serializeDesign();
+
+    expect(on).toBe(off);
+    expect(on).not.toContain('solveFor');
+    expect(on).not.toContain('maxJunctionTemp');
+  });
+});

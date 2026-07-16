@@ -359,6 +359,111 @@ void checkBathAppPath() {
   check(!fb.bath.has_value(), "bath fallback: no bath readouts on the refused solve");
 }
 
+// The plate-e0-solvefor-a100 golden input (E0 uniform-h, the α A100 rects at 400 W total with
+// mixed R″: GPU die 20, HBM1 35, HBM2-6 absent). Exact literals from
+// validation/golden/cases/plate-e0-solvefor-a100.json so the app-path solve pins the golden's
+// allowablePower (247.4980021521391 W) bit-for-bit. solveFor is NOT set here — the app-path test
+// threads it through the SESSION state (AppState::plate.solveFor → plateInput).
+cryo::PlateSimInput a100SolveForBase() {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material = cryo::PlateMaterial{"copper", 390};
+  input.hCoolant = 5000;
+  input.Tcoolant = 250;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  input.load.sources = {
+      {0.0145, 0.005999999999999998, 0.026, 0.033, 340, std::string("GPU die"),
+       std::optional<double>(20)},
+      {0.005750000000000002, 0.0049999999999999975, 0.00775, 0.011, 10.000000000000002,
+       std::string("HBM1"), std::optional<double>(35)},
+      {0.005750000000000002, 0.016999999999999998, 0.00775, 0.011, 10.000000000000002,
+       std::string("HBM2")},
+      {0.005750000000000002, 0.028999999999999998, 0.00775, 0.011, 10.000000000000002,
+       std::string("HBM3")},
+      {0.0415, 0.0049999999999999975, 0.00775, 0.011, 10.000000000000002, std::string("HBM4")},
+      {0.0415, 0.016999999999999998, 0.00775, 0.011, 10.000000000000002, std::string("HBM5")},
+      {0.0415, 0.028999999999999998, 0.00775, 0.011, 10.000000000000002, std::string("HBM6")},
+  };
+  return input;
+}
+
+// E5γ (D-E5-6): the SESSION solve-for-power state must thread through the REAL app path
+// (AppState::plate.solveFor → plateInput → preparePlateRun → simulatePlate) and yield the same
+// solveForResult the direct engine path produces — pinning the plate-e0-solvefor-a100 golden's
+// affine allowablePower. The disabled toggle drops solveFor entirely (absent ⇒ byte-identical to
+// the plain forward solve at the input powers).
+void checkSolveForAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  const auto relOk = [](double a, double e, double tol) {
+    return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
+  };
+  const cryo::PlateSimInput base = a100SolveForBase();
+
+  cryo::app::AppState st;
+  st.plate.mesh = std::make_shared<const cryo::TriangleMesh>(base.mesh);
+  st.plate.voxelSize = base.voxelSize;
+  st.plate.material = base.material;
+  st.plate.hCoolant = base.hCoolant;
+  st.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;
+  st.plate.tcoolantManual = base.Tcoolant;  // effectiveTcoolant() ⇒ 250 K
+  st.plate.wettedMode = base.wettedMode;
+  st.plate.load = base.load;
+  st.plate.solveFor = cryo::app::SolveForUiState{true, "GPU die", 275.0};
+
+  // --- ENABLED: session solveFor threads into the assembled input, then the app path solves it ---
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "solveFor app path: the session assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->solveFor.has_value() && input->solveFor->label == "GPU die" &&
+            input->solveFor->maxJunctionTemp == 275.0,
+        "solveFor app path: session solveFor threads verbatim into plateInput");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  check(!prep.table.has_value() && !prep.liquidTable.has_value() && !prep.scTable.has_value(),
+        "solveFor app path: pure E0 prep is a table-free pass-through");
+  cryo::PlateSimResult rApp = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                         prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) rApp.warnings.push_back(w);
+  check(rApp.ok && rApp.solveForResult.has_value(),
+        "solveFor app path: the E0 solve carries a solveForResult");
+  if (rApp.solveForResult.has_value()) {
+    const cryo::SolveForResult& sfr = *rApp.solveForResult;
+    check(sfr.label == "GPU die" && sfr.method == "affine" && sfr.converged,
+          "solveFor app path: affine method, converged, matched label");
+    check(sfr.allowablePower.has_value() &&
+              relOk(*sfr.allowablePower, 247.4980021521391, 5e-4),
+          "solveFor app path: allowablePower pins the plate-e0-solvefor-a100 golden 247.498 W");
+    check(sfr.achievedJunctionTemp.has_value() &&
+              std::abs(*sfr.achievedJunctionTemp - 275.0) < 0.01,
+          "solveFor app path: achieved junction recovers the 275 K limit");
+  }
+
+  // --- the app-path result is bit-identical to the DIRECT engine path for the same input ---
+  cryo::PlateSimInput ref = base;
+  ref.solveFor = cryo::SolveForSpec{"GPU die", 275.0};
+  cryo::PlateSimResult rRef = cryo::plate::simulatePlate(ref, std::nullopt);
+  check(rRef.solveForResult.has_value() && rApp.solveForResult.has_value() &&
+            rApp.solveForResult->allowablePower == rRef.solveForResult->allowablePower &&
+            rApp.solveForResult->solves == rRef.solveForResult->solves,
+        "solveFor app path: allowablePower + solves are bit-identical to the direct engine path");
+
+  // --- DISABLED: the toggle off drops solveFor; the solve is byte-identical to the forward solve ---
+  st.plate.solveFor.enabled = false;
+  const std::optional<cryo::PlateSimInput> inputOff = st.plateInput();
+  check(inputOff.has_value() && !inputOff->solveFor.has_value(),
+        "solveFor app path: disabling the toggle drops solveFor from the assembled input");
+  cryostudio::PlatePrepResult prepOff = cryostudio::preparePlateRun(*props, *inputOff);
+  cryo::PlateSimResult rOff = cryo::plate::simulatePlate(prepOff.input, prepOff.table, nullptr, {},
+                                                         prepOff.liquidTable, prepOff.scTable);
+  check(!rOff.solveForResult.has_value(),
+        "solveFor app path: no solveForResult when the toggle is off");
+  cryo::PlateSimResult rFwd = cryo::plate::simulatePlate(base, std::nullopt);
+  check(rOff.Tmax == rFwd.Tmax && rOff.TbaseAvg == rFwd.TbaseAvg && rOff.Rjc == rFwd.Rjc &&
+            !rFwd.solveForResult.has_value(),
+        "solveFor app path: toggle-off is byte-identical to the forward solve (absent ⇒ identical)");
+}
+
 bool noCritical(const std::vector<cryo::SimWarning>& warnings) {
   for (const cryo::SimWarning& w : warnings)
     if (w.severity == cryo::WarningSeverity::Critical) return false;
@@ -483,6 +588,7 @@ int main() {
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
+  checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
   checkShowcasePresetAppPaths(); // this lane — the four E7 mode-showcase presets, app path
 #endif
   return failures == 0 ? 0 : 1;

@@ -661,6 +661,70 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
   }
 
+  // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----
+  {
+    cryo::app::SolveForUiState& sf = plate.solveFor;
+    const std::vector<std::string> labels = solveForSourceLabels(plate.load);
+
+    // Header + enable toggle on ONE wrap-aware row (the chipSameLineWrap idiom): the toggle drops
+    // to a fresh line if it would clip past the panel edge at the 340·uiScale narrow width, so no
+    // field is hidden behind an (absent) horizontal scrollbar.
+    mutedText("Solve for power");
+    {
+      const ImGuiStyle& style = ImGui::GetStyle();
+      const float toggleW = style.ItemSpacing.x + ImGui::GetFrameHeight() +
+                            style.ItemInnerSpacing.x + ImGui::CalcTextSize("enable").x;
+      ImGui::SameLine();
+      if (plateRowWrapBefore(ImGui::GetContentRegionAvail().x, toggleW)) ImGui::NewLine();
+      bool en = sf.enabled;
+      if (checkboxLine("solvefor-enable", "enable", en)) {
+        if (en) {
+          // Default the designated source to the first labeled source when none is chosen (or the
+          // chosen label no longer exists), so a one-click enable is immediately runnable.
+          bool present = false;
+          for (const std::string& l : labels)
+            if (l == sf.label) { present = true; break; }
+          if (!present) sf.label = labels.empty() ? std::string() : labels.front();
+        }
+        sf.enabled = en;
+        inputChanged = true;
+      }
+    }
+    hintText("Solve for the allowable power of a designated source under a "
+             "junction-temperature limit.");
+
+    if (sf.enabled) {
+      if (!labels.empty()) {
+        mutedText("Designated source");
+        ImGui::PushID("solvefor-src");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (ImGui::BeginCombo("##c", sf.label.c_str())) {
+          for (std::size_t i = 0; i < labels.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(labels[i].c_str(), labels[i] == sf.label) &&
+                labels[i] != sf.label) {
+              sf.label = labels[i];
+              inputChanged = true;
+            }
+            ImGui::PopID();
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::PopID();
+
+        mutedText("Max junction temperature");
+        if (auto v = plateNumberField(ui, "Max junction temperature",
+                                      cryo::app::toC(sf.maxJunctionTemp), 1, -150.0, 500.0,
+                                      "°C")) {
+          sf.maxJunctionTemp = cryo::app::fromC(*v);
+          inputChanged = true;
+        }
+      } else {
+        warnText("Label a heat source to designate it as the solve-for source.");
+      }
+    }
+  }
+
   // ---- Run button + progress ----
   {
     const bool canRun = plate.mesh != nullptr &&

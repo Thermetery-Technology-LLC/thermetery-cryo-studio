@@ -416,6 +416,41 @@ int main() {
             !bathPressureFloorNote("Nonesuch", 1.0).has_value(),
         "bathPressureFloorNote flags below/near, silent above / unregistered (E7ε)");
 
+  // ---- E5γ solve-for-power picker labels (mirror plateInput.test.ts solveForSourceLabels) ----
+  {
+    cryo::LoadMap load;
+    cryo::HeatSourceRect die;
+    die.label = "die";
+    cryo::HeatSourceRect noLabel;  // unlabeled ⇒ cannot be designated, omitted
+    cryo::HeatSourceRect emptyLabel;
+    emptyLabel.label = "";  // empty label ⇒ omitted
+    cryo::HeatSourceRect dupe;
+    dupe.label = "die";  // duplicate label is legal input, still listed (engine warns)
+    load.sources = {die, noLabel, emptyLabel, dupe};
+    check(solveForSourceLabels(load) == std::vector<std::string>{"die", "die"},
+          "solveForSourceLabels lists labeled sources in order, omits unlabeled/empty, keeps dupes");
+    check(solveForSourceLabels(cryo::LoadMap{}).empty(),
+          "solveForSourceLabels is empty for a load with no designatable sources");
+  }
+
+  // E5γ solve-for header + enable toggle share ONE wrap-aware row (the chipSameLineWrap idiom):
+  // at the 340·uiScale narrow panel the "enable" checkbox stays beside the "Solve for power"
+  // header; at a hostile-narrow residual it wraps below rather than clipping past the panel edge
+  // (a form panel has no horizontal scrollbar). Representative widths at uiScale 1: header ≈ 96 px,
+  // the toggle cell (checkbox frame + inner spacing + "enable" text) ≈ 75 px, ItemSpacing.x = 10.
+  {
+    const float spacing = 10.0f;
+    const float headerW = 96.0f;
+    const float toggleW = 75.0f;
+    // GetContentRegionAvail after the header + SameLine ≈ panelW - headerW - spacing. At 340·us
+    // that is 234 px, comfortably wider than the toggle ⇒ it stays on the header line.
+    check(!plateRowWrapBefore(340.0f - headerW - spacing, toggleW),
+          "solve-for header+toggle: enable stays beside the header at the 340us narrow panel");
+    // A residual narrower than the toggle wraps it to a fresh line instead of clipping.
+    check(plateRowWrapBefore(toggleW - 1.0f, toggleW),
+          "solve-for header+toggle: enable wraps below rather than clipping when it will not fit");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

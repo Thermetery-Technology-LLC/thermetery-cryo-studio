@@ -136,6 +136,18 @@ struct PlateProgress {
   std::string note;
 };
 
+/// E5γ (D-E5-6) solve-for-power UI session state. RUNTIME-ONLY — like the runtime `solveFor` on
+/// PlateSimInput it derives, it is NEVER serialized into the design file (plateSectionToOjson
+/// lists its keys explicitly, so this field is absent by construction ⇒ a saved design is
+/// byte-identical whether the toggle is on or off). `label` is the designated HeatSourceRect
+/// label (empty ⇒ no source designated); `maxJunctionTemp` is stored SI (K), edited in °C at the
+/// units boundary. Mirror of src/store/plateInput.ts SolveForUiState / defaultSolveForUiState.
+struct SolveForUiState {
+  bool enabled{false};
+  std::string label;
+  double maxJunctionTemp{358.15};  ///< K (85 °C — a conservative silicon junction default)
+};
+
 /// Which mesh face carries the heat load (design v5, E4/P1): baked as a rotation at STL
 /// import so that face lands at z-min. NegZ = identity. Mirrors the web LoadFace union.
 enum class LoadFace : uint8_t { NegZ, PosZ, NegX, PosX, NegY, PosY };
@@ -233,6 +245,8 @@ struct PlateLabState {
   /// floodedPool vapor-side Robin h above the level, W/(m²·K); 0 = adiabatic (design v5
   /// amendment, E4/P2). Serialized iff > 0 — the canonical form of 0 is an ABSENT key.
   double floodVaporH{0.0};
+  /// E5γ solve-for-power UI session state (runtime-only; never serialized).
+  SolveForUiState solveFor;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,

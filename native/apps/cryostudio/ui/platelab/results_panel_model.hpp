@@ -77,6 +77,14 @@ struct PlateTecView {
   std::optional<std::string> note;
 };
 
+/// E5γ (D-E5-6) solve-for-power readout. `note` is the honest not-converged framing (nullopt on a
+/// clean solve). Present (nullopt on the ready view otherwise) IFF the result carried
+/// `solveForResult`. Mirror of resultsPanelModel.ts PlateSolveForPresentation.
+struct PlateSolveForView {
+  std::vector<PlateResultRow> rows;
+  std::optional<std::string> note;
+};
+
 struct PlateResultsEmptyView {
   std::string message;
 };
@@ -92,6 +100,8 @@ struct PlateResultsReadyView {
   /// nullopt means the optional engine result field was absent; an empty vector preserves a
   /// present-but-empty field, matching JavaScript array truthiness in ResultsPanel.tsx.
   std::optional<std::vector<PlateResultRow>> contacts;
+  /// E5γ solve-for-power readout — present IFF the result carried `solveForResult`.
+  std::optional<PlateSolveForView> solveFor;
   std::optional<PlateChannelsView> channels;
   std::optional<PlateFloodedView> flooded;
   std::optional<PlateBathView> bath;
