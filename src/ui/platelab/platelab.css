@@ -861,3 +861,66 @@
   margin-top: 6px;
   font-size: 12px;
 }
+
+/* ---- section-slice viewer (SliceView.tsx) ---- */
+.slice-panel {
+  flex: 0 0 auto;
+}
+
+.slice-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.slice-controls .vp-seg {
+  flex: 0 0 auto;
+}
+
+.slice-pos {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.slice-pos input[type='range'] {
+  flex: 1;
+  min-width: 60px;
+}
+
+.slice-canvas {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.5);
+  image-rendering: pixelated;
+  background: var(--panel-2);
+  cursor: crosshair;
+}
+
+.slice-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Swatch fill is set inline from tempColor (SliceView.buildLegendGradient) so it
+   cannot drift from the painter; only the frame lives here. */
+.slice-grad {
+  width: 72px;
+  height: 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.slice-readout {
+  margin-left: auto;
+}
