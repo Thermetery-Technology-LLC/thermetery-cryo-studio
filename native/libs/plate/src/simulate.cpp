@@ -325,7 +325,7 @@ cryo::PlateSimResult simulatePlate(
   // E7γ: rects carrying a usable `tec` (driven by the solved Qh) + the NON-TEC loads only (the E0
   // direct solve needs the non-TEC baseline field separately). `neumann` still carries every rect
   // at its die power so the non-TEC modes + aggregate accounting are byte-unchanged. Composition is
-  // wired for E0 (runTecE0) and the BATH base (TecFold); E1/E4 folding is deferred (mirror of
+  // wired for E0 (runTecE0) and the BATH base (TecFold); E1/sp/E4 folding is deferred (mirror of
   // index.ts — a `tec` rect on those applies as a plain die load, no tecStages).
   std::vector<TecTrack> tecTracks;
   std::vector<cc::NeumannSource> nonTecNeumann;
@@ -522,6 +522,13 @@ cryo::PlateSimResult simulatePlate(
         const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
         if (outcome.ok) {
           for (const auto& w : outcome.warnings) warnings.push_back(w);
+          // BLOCKER-1 analogue (integration β+γ): TEC does not compose with the E7β single-phase
+          // march yet — the third deferred composition beside E1/E4 (D-E7-14 rev.). Emit a critical
+          // TEC_UNSUPPORTED_MODE per rect (never silent); no tecStages; finalizeResult gets no
+          // tecColdByRect (plain-anchored contactSources). The fatal-sp fall-through to E0 below
+          // legitimately runs the full TEC solve. Mirror of index.ts.
+          for (const TecTrack& t : tecTracks)
+            warnings.push_back(tecUnsupportedMode(t.rect->label, "single-phase channels (E7β)"));
           if (outcome.sol.excludedSolidCells > 0) {
             warnings.push_back(
                 W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));

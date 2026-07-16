@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { runPlateSim } from '../index';
 import { generateBathPot, generateSamplePlate, makeBoxMesh } from '../sample';
-import type { BathSpec, PlateSimInput, SatTable, TecStageSpec } from '../../types';
+import type { BathSpec, LiquidPropTable, PlateSimInput, SatTable, TecStageSpec } from '../../types';
 import {
   deriveTecModule,
   directSolveBaseTemps,
@@ -423,6 +423,65 @@ describe('E7γ TEC on an unsupported base mode — TEC_UNSUPPORTED_MODE (D-E7-14
   it('E0 and the bath compose fully — no TEC_UNSUPPORTED_MODE there', () => {
     const e0 = runPlateSim(plateInput(TEC1_12706, 20));
     expect(e0.warnings.map((w) => w.code)).not.toContain('TEC_UNSUPPORTED_MODE');
+  });
+
+  // Constant-cp LiquidPropTable, inlined (NOT imported from liquidTable.test — importing a test
+  // file re-executes its describes in this suite): T 290..360, cp 4180, h = 4180·(T−290) exactly.
+  // Mirror of the native tec_unit_test.cpp testUnsupportedModeSinglePhase fixture.
+  function spFixtureTable(): LiquidPropTable {
+    const n = 8;
+    const T = new Float64Array(n);
+    const h = new Float64Array(n);
+    const rho = new Float64Array(n);
+    const mu = new Float64Array(n);
+    const k = new Float64Array(n);
+    const cp = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const Ti = 290 + ((360 - 290) * i) / (n - 1);
+      T[i] = Ti;
+      h[i] = 4180 * (Ti - 290);
+      rho[i] = 1000 - 0.5 * (Ti - 290);
+      mu[i] = 1e-3;
+      k[i] = 0.6;
+      cp[i] = 4180;
+    }
+    return { fluid: 'Water', pressure: 1e5, Tsat: 372.76, T, h, rho, mu, k, cp };
+  }
+
+  // Integration β+γ: the E7β single-phase channel mode is the THIRD deferred composition — the sp
+  // SUCCESS path must fire the same honesty signal as E1/E4 (the fatal-sp fall-through to E0
+  // legitimately runs the full TEC solve, so only the success path defers).
+  it('E7β single-phase channels: fires per rect, no tecStages, the sp solve still runs', () => {
+    const input: PlateSimInput = {
+      mesh: generateSamplePlate(),
+      voxelSize: 0.001,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 5000,
+      Tcoolant: 300,
+      wettedMode: 'internalChannels',
+      load: { sources: [{ x: 0.01, y: 0.01, w: 0.02, d: 0.02, power: 60, label: 'die', tec: { ...TEC1_12706, current: 3 } }] },
+      channels: {
+        refrigerant: 'Water',
+        mdotTotal: 0.02,
+        inletPressure: 2e5,
+        // The synthetic fixture's h(300 K) = 4180·(300 − 290).
+        inletEnthalpy: 41_800,
+        phase: 'singlePhase',
+        inletTemperature: 300,
+        inlet: { shape: 'box', min: [0.0015, 0, 0], max: [0.004, 0.06, 0.008] },
+        outlet: { shape: 'box', min: [0.056, 0, 0], max: [0.0585, 0.06, 0.008] },
+      },
+    };
+    const r = runPlateSim(input, undefined, null, spFixtureTable());
+    expect(r.ok).toBe(true);
+    expect(r.channels?.phase).toBe('singlePhase'); // the sp solve actually ran (not the E0 fall-through)
+    const codes = r.warnings.map((w) => w.code);
+    expect(codes).toContain('TEC_UNSUPPORTED_MODE');
+    const w = r.warnings.find((x) => x.code === 'TEC_UNSUPPORTED_MODE')!;
+    expect(w.severity).toBe('critical');
+    expect(w.message).toContain('single-phase channels (E7β)');
+    // Deferred composition ⇒ no tecStages (present-IFF a TEC solve ran).
+    expect(r.tecStages).toBeUndefined();
   });
 });
 

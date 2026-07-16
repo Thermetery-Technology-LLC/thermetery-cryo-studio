@@ -142,7 +142,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"TEC_THERMAL_RUNAWAY", {kCrit}, "plate/tec/warnings.ts"},         // 1 - A*C <= 0 (D-E7-20)
       {"TEC_DATASHEET_INCONSISTENT", {kInfo}, "plate/tec/warnings.ts"},  // qMax cross-check (D-E7-12)
       {"TEC_NOT_CONVERGED", {kWarn}, "plate/tec/warnings.ts"},           // folded base-loop cap hit
-      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},        // tec on E1/E4 (D-E7-14 rev.)
+      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},        // tec on E1/sp/E4 (D-E7-14 rev.; sp joined at the β+γ integration)
   };
   return kRegistry;
 }

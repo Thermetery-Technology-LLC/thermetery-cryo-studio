@@ -323,6 +323,55 @@ void testUnsupportedModeE1E4() {
             "E4+tec: TEC_UNSUPPORTED_MODE fires, no tecStages");
 }
 
+// Integration β+γ: the E7β single-phase channel mode is the THIRD deferred composition — the sp
+// SUCCESS path fires the same honesty signal as E1/E4 (the fatal-sp fall-through to E0 legitimately
+// runs the full TEC solve, so only the success path defers). Mirror of the web engine.test.ts case;
+// CoolProp-free via the constant-cp LiquidPropTable (the singlephase_unit_test fixture: T 290..360,
+// cp 4180, h = 4180·(T−290)).
+void testUnsupportedModeSinglePhase() {
+  cryo::LiquidPropTable lt;
+  lt.fluid = "Water";
+  lt.pressure = 1e5;
+  lt.Tsat = 372.76;
+  const int n = 8;
+  for (int i = 0; i < n; ++i) {
+    const double Ti = 290.0 + (360.0 - 290.0) * i / (n - 1);
+    lt.T.push_back(Ti);
+    lt.h.push_back(4180.0 * (Ti - 290.0));
+    lt.rho.push_back(1000.0 - 0.5 * (Ti - 290.0));
+    lt.mu.push_back(1e-3);
+    lt.k.push_back(0.6);
+    lt.cp.push_back(4180.0);
+  }
+  cryo::PlateSimInput sp;
+  sp.mesh = cp::generateSamplePlate();
+  sp.voxelSize = 0.001;
+  sp.material.k = 390;
+  sp.material.name = "copper";
+  sp.hCoolant = 5000;
+  sp.Tcoolant = 300;
+  sp.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect d;
+  d.x = 0.01; d.y = 0.01; d.w = 0.02; d.d = 0.02; d.power = 60; d.label = "die"; d.tec = tec1_12706(3);
+  sp.load.sources = {d};
+  cryo::ChannelFlowSpec ch;
+  ch.refrigerant = "Water";
+  ch.mdotTotal = 0.02;
+  ch.inletPressure = 200000;
+  ch.inletEnthalpy = 41800.0;  // the fixture's h(300 K) = 4180·(300 − 290)
+  ch.phase = cryo::ChannelPhase::SinglePhase;
+  ch.inletTemperature = 300.0;
+  cryo::PortBox inb; inb.min = {0.0015, 0, 0}; inb.max = {0.004, 0.06, 0.008}; ch.inlet = inb;
+  cryo::PortBox outb; outb.min = {0.056, 0, 0}; outb.max = {0.0585, 0.06, 0.008}; ch.outlet = outb;
+  sp.channels = ch;
+  const cryo::PlateSimResult r = cp::simulatePlate(sp, std::nullopt, nullptr, {}, lt);
+  ct::check(r.ok && r.channels.has_value() && r.channels->phase.has_value() &&
+                *r.channels->phase == cryo::ChannelPhase::SinglePhase,
+            "sp+tec: the single-phase solve actually ran (not the E0 fall-through)");
+  ct::check(hasCode(r.warnings, "TEC_UNSUPPORTED_MODE") && !r.tecStages.has_value(),
+            "sp+tec: TEC_UNSUPPORTED_MODE fires, no tecStages");
+}
+
 // contracts MINOR 3 (γ-review): TEC_NOT_CONVERGED fires when the folded bath outer loop CAPS. Driven
 // through runBath with a tiny fold ω (a deterministic slow case) so the qRes gate stays open past the
 // cap — the native mirror of the web bath/engine.test.ts cap case, proving the emission is not dead.
@@ -432,6 +481,7 @@ int main() {
   testF1Ambient();
   testTwoRectE0();
   testUnsupportedModeE1E4();
+  testUnsupportedModeSinglePhase();
   testFoldedCapEmitsNotConverged();
   testWarningEmission();
   testWarningFactories();

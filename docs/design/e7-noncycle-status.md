@@ -425,4 +425,46 @@ status doc previously lacked — contracts #3/NOTE 6).
 | `TEC_THERMAL_RUNAWAY` | golden `plate-tec-runaway` + `engine.test.ts` runaway | golden `plate-tec-runaway` + `tec_unit_test.cpp` (scalar+matrix) |
 | `TEC_DATASHEET_INCONSISTENT` | `engine.test.ts` (mistyped qMax) | `tec_unit_test.cpp` testWarningEmission |
 | `TEC_NOT_CONVERGED` | `bath/engine.test.ts` (small-ω folded cap) | `tec_unit_test.cpp` testFoldedCapEmitsNotConverged + factory pin |
-| `TEC_UNSUPPORTED_MODE` (new) | `engine.test.ts` (E1 + E4) | `tec_unit_test.cpp` testUnsupportedModeE1E4 + factory pin |
+| `TEC_UNSUPPORTED_MODE` (new) | `engine.test.ts` (E1 + E4 + sp — β+γ integration) | `tec_unit_test.cpp` testUnsupportedModeE1E4 + testUnsupportedModeSinglePhase + factory pin |
+
+## Status — Integration β+γ (`e7/integration`)
+
+Branch `e7/integration` off `e7/beta` @ `ba71723`; merged `e7/gamma` @ `210452f` (both lanes closed
+off `67c82c7`, E7α). UNION semantics everywhere — both features coexist; **no fixture regenerated,
+no numerics touched** (goldens byte-frozen through the merge: `git diff e7/beta -- validation/golden/expected`
+= only the 3 tec fixtures added; `git diff e7/gamma -- …` = only the 1 sp fixture added; all 18
+pre-E7β/γ fixtures byte-identical to BOTH parents).
+
+Seven conflicted seams, all resolved as unions: count guard 19/21→**22** (`goldens.test.ts`),
+`currentProvenanceVersions` = {E1, E7_BATH, E7_SP, E7_TEC} (`caseRunner.ts`), `E7_SP_ENGINE_VERSION`
++ `E7_TEC_ENGINE_VERSION` (`types.hpp`), SP_*(3) + TEC_*(7) registry blocks (`warnings_registry.cpp`),
+sp + tec gate lists (`golden.cpp` `kKnownNativeGates`/`kDelegatedGatesByKind`), sp + tec ownership
+entries (`native-ownership.json`), both status sections chronological (this doc). Auto-merged seams
+verified to carry both lanes: `plate/index.ts` + `simulate.cpp` (β phase dispatch + exhaustive-phase
+guards AND γ tecTracks/E0 intercept/bath fold), `types.ts` + `json_adapters.{cpp,hpp}`,
+`plate/CMakeLists.txt`, `plate_cli_json.cpp`, `PLAN-E7-kickoff.md` (γ's D-E7-14 rev preserved).
+
+**Integration decision (D-E7-14 rev. scope extension): sp-mode plates treat `tec` like E1/E4.**
+Cross-feature interaction check: a usable `tec` rect on a `phase:'singlePhase'` channel plate — a
+combination NEITHER lane could exercise (β predates tec; γ predates sp) — was applied as its plain
+die load **silently** on the sp-SUCCESS path (E1/E4 fire `TEC_UNSUPPORTED_MODE`; the sp branch,
+born in β, had no such seam). Landed the MINIMAL consistent extension: the sp success branch emits
+critical `TEC_UNSUPPORTED_MODE` per rect (mode string `single-phase channels (E7β)`), no
+`tecStages`, plain-anchored `contactSources` — the third deferred composition beside E1/E4; the
+fatal-sp fall-through to E0 still runs the full TEC solve. Web `index.ts` + native `simulate.cpp`
+(same seam position as E1), tests both engines (`tec/engine.test.ts` sp case;
+`tec_unit_test.cpp` `testUnsupportedModeSinglePhase`, CoolProp-free constant-cp LiquidPropTable).
+No golden exercises sp+tec ⇒ all 22 fixtures byte-unchanged by the fix.
+
+| Item | State | Evidence |
+|---|---|---|
+| Merge β+γ (union, no regeneration) | **DONE** (merge commit, 2 parents `ba71723`+`210452f`) | Byte-freeze verified vs BOTH parents (above). Gate (merged tree, pre-fix): web vitest **1325/1325**, tsc clean, lint 0 first-party, goldens **22/22**, modules 55/55; native ninja green, ctest `-E gpu` **137/137** (β's 135 + `plate::tec_unit` + `plate::tec_golden_test`). |
+| sp+tec interaction fix | **DONE** (fix commit) | Gate (fixed tree): web vitest **1326/1326** (+1 sp+tec case), tsc clean, lint 0 first-party, goldens **22/22** byte-unchanged, modules 55/55; native ninja green, ctest `-E gpu` **137/137** (new check inside `plate::tec_unit`). |
+
+**Integrator note — δ-bath / ε merges.** (1) The sp+tec seam added here sits in the sp-SUCCESS
+branch of `index.ts`/`simulate.cpp` — ε's supercritical phase (ζ per plan) or any new channel mode
+must decide its own tec composition explicitly (the exhaustive-phase guards force the decision at
+compile time). (2) γ's contracts NOTE 8 (above) still stands for ε: the TecFold seam lines in
+`bath/couple.ts:380,417,487` / `bath.cpp:578,620,706` are the physical overlap points. (3) The
+warning-registry TEC block comment now reads "tec on E1/sp/E4"; keep it in sync if δ/ε change the
+deferred set.
