@@ -146,13 +146,13 @@ export function tecNotConverged(label: string | undefined): SimWarning {
 
 /**
  * A usable `tec` rect on a base cooling mode the TEC solve does NOT compose with yet (E1 coupled
- * channels / E7β single-phase channels / E4 flooded pool). The rect is applied as its plain die
- * power (no active pumping, no electrical Qh load), so the reported die/junction temperature is
- * NOT TEC-aware — a critical honesty signal so a configured cooler cannot vanish silently
- * (BLOCKER 1, γ-review contracts#1 / math F3 / parity#3; D-E7-14 rev. post-γ-review — the 7th
- * code, BATH_OVERFILLED set-extension precedent; the single-phase mode joined the deferred set at
- * the β+γ integration). E0 and the E7 bath compose fully (no warning there); this fires only on
- * the deferred E1/sp/E4 compositions.
+ * channels / E7β single-phase channels / E7ζ supercritical channels / E4 flooded pool). The rect
+ * is applied as its plain die power (no active pumping, no electrical Qh load), so the reported
+ * die/junction temperature is NOT TEC-aware — a critical honesty signal so a configured cooler
+ * cannot vanish silently (BLOCKER 1, γ-review contracts#1 / math F3 / parity#3; D-E7-14 rev.
+ * post-γ-review — the 7th code, BATH_OVERFILLED set-extension precedent; single-phase joined the
+ * deferred set at the β+γ integration, supercritical at the ζ integration). E0 and the E7 bath
+ * compose fully (no warning there); this fires only on the deferred E1/sp/sc/E4 compositions.
  */
 export function tecUnsupportedMode(label: string | undefined, mode: string): SimWarning {
   return {

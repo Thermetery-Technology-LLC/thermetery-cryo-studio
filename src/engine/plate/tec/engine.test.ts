@@ -11,7 +11,14 @@
 import { describe, expect, it } from 'vitest';
 import { runPlateSim } from '../index';
 import { generateBathPot, generateSamplePlate, makeBoxMesh } from '../sample';
-import type { BathSpec, LiquidPropTable, PlateSimInput, SatTable, TecStageSpec } from '../../types';
+import type {
+  BathSpec,
+  LiquidPropTable,
+  PlateSimInput,
+  SatTable,
+  SupercriticalPropTable,
+  TecStageSpec,
+} from '../../types';
 import {
   deriveTecModule,
   directSolveBaseTemps,
@@ -480,6 +487,69 @@ describe('E7γ TEC on an unsupported base mode — TEC_UNSUPPORTED_MODE (D-E7-14
     const w = r.warnings.find((x) => x.code === 'TEC_UNSUPPORTED_MODE')!;
     expect(w.severity).toBe('critical');
     expect(w.message).toContain('single-phase channels (E7β)');
+    // Deferred composition ⇒ no tecStages (present-IFF a TEC solve ran).
+    expect(r.tecStages).toBeUndefined();
+  });
+
+  // Constant-props supercritical fixture, inlined (same rationale as spFixtureTable): T 300..360
+  // at 8 MPa (> R744 Pcrit 7.377 MPa), cp 4000 with a mild 4400 bump at 330 K so Tpc/cpMax/ipc are
+  // well-defined, h = exact trapezoid of cp, smooth sCO2-ish rho/mu/k. Mirror of the native
+  // tec_unit_test.cpp testUnsupportedModeSupercritical fixture.
+  function scFixtureTable(): SupercriticalPropTable {
+    const n = 8;
+    const T = new Float64Array(n);
+    const h = new Float64Array(n);
+    const rho = new Float64Array(n);
+    const mu = new Float64Array(n);
+    const k = new Float64Array(n);
+    const cp = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const Ti = 300 + ((360 - 300) * i) / (n - 1);
+      T[i] = Ti;
+      cp[i] = i === 4 ? 4400 : 4000; // mild peak at the 4th knot (T ≈ 334.29 K)
+      rho[i] = 700 - (Ti - 300);
+      mu[i] = 4e-5;
+      k[i] = 0.08;
+    }
+    h[0] = 0;
+    for (let i = 1; i < n; i++) h[i] = h[i - 1] + 0.5 * (cp[i] + cp[i - 1]) * (T[i] - T[i - 1]);
+    return { fluid: 'R744', pressure: 8e6, Pcrit: 7.3773e6, Tpc: T[4], cpMax: 4400, ipc: h[4], T, h, rho, mu, k, cp };
+  }
+
+  // Integration ζ: the E7ζ supercritical channel mode is the FOURTH deferred composition — the sc
+  // SUCCESS path must fire the same honesty signal as E1/sp/E4 (the fatal-sc fall-through to E0
+  // legitimately runs the full TEC solve, so only the success path defers).
+  it('E7ζ supercritical channels: fires per rect, no tecStages, the sc solve still runs', () => {
+    const t = scFixtureTable();
+    const input: PlateSimInput = {
+      mesh: generateSamplePlate(),
+      voxelSize: 0.001,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 5000,
+      Tcoolant: 305,
+      wettedMode: 'internalChannels',
+      load: { sources: [{ x: 0.01, y: 0.01, w: 0.02, d: 0.02, power: 60, label: 'die', tec: { ...TEC1_12706, current: 3 } }] },
+      channels: {
+        refrigerant: 'R744',
+        mdotTotal: 0.02,
+        inletPressure: 8e6,
+        // The fixture's h(305 K) = 4000·(305 − 300) (constant cp below the 330 K bump).
+        inletEnthalpy: 20_000,
+        phase: 'supercritical',
+        inletTemperature: 305,
+        inlet: { shape: 'box', min: [0.0015, 0, 0], max: [0.004, 0.06, 0.008] },
+        outlet: { shape: 'box', min: [0.056, 0, 0], max: [0.0585, 0.06, 0.008] },
+      },
+    };
+    const r = runPlateSim(input, undefined, null, null, t);
+    expect(r.ok).toBe(true);
+    expect(r.channels?.phase).toBe('supercritical'); // the sc solve actually ran (not the E0 fall-through)
+    const codes = r.warnings.map((w) => w.code);
+    expect(codes).toContain('SC_EXPERIMENTAL'); // the solved-path badge — proves the sc branch ran
+    expect(codes).toContain('TEC_UNSUPPORTED_MODE');
+    const w = r.warnings.find((x) => x.code === 'TEC_UNSUPPORTED_MODE')!;
+    expect(w.severity).toBe('critical');
+    expect(w.message).toContain('supercritical channels (E7ζ)');
     // Deferred composition ⇒ no tecStages (present-IFF a TEC solve ran).
     expect(r.tecStages).toBeUndefined();
   });

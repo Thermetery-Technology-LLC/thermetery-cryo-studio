@@ -372,6 +372,66 @@ void testUnsupportedModeSinglePhase() {
             "sp+tec: TEC_UNSUPPORTED_MODE fires, no tecStages");
 }
 
+// Integration ζ: the E7ζ supercritical channel mode is the FOURTH deferred composition — the sc
+// SUCCESS path fires the same honesty signal as E1/sp/E4 (the fatal-sc fall-through to E0
+// legitimately runs the full TEC solve, so only the success path defers). Mirror of the web
+// engine.test.ts case; CoolProp-free via an inlined constant-props SupercriticalPropTable
+// (T 300..360 at 8 MPa > R744 Pcrit, cp 4000 with a mild 4400 bump at the 4th knot, exact
+// trapezoid h, smooth sCO2-ish rho/mu/k — mirror of the web scFixtureTable).
+void testUnsupportedModeSupercritical() {
+  cryo::SupercriticalPropTable t;
+  t.fluid = "R744";
+  t.pressure = 8e6;
+  t.Pcrit = 7.3773e6;
+  const int n = 8;
+  for (int i = 0; i < n; ++i) {
+    const double Ti = 300.0 + (360.0 - 300.0) * i / (n - 1);
+    t.T.push_back(Ti);
+    t.cp.push_back(i == 4 ? 4400.0 : 4000.0);  // mild peak at the 4th knot (T ≈ 334.29 K)
+    t.rho.push_back(700.0 - (Ti - 300.0));
+    t.mu.push_back(4e-5);
+    t.k.push_back(0.08);
+  }
+  t.h.push_back(0.0);
+  for (int i = 1; i < n; ++i)
+    t.h.push_back(t.h[static_cast<std::size_t>(i - 1)] +
+                  0.5 * (t.cp[static_cast<std::size_t>(i)] + t.cp[static_cast<std::size_t>(i - 1)]) *
+                      (t.T[static_cast<std::size_t>(i)] - t.T[static_cast<std::size_t>(i - 1)]));
+  t.Tpc = t.T[4];
+  t.cpMax = 4400.0;
+  t.ipc = t.h[4];
+
+  cryo::PlateSimInput sc;
+  sc.mesh = cp::generateSamplePlate();
+  sc.voxelSize = 0.001;
+  sc.material.k = 390;
+  sc.material.name = "copper";
+  sc.hCoolant = 5000;
+  sc.Tcoolant = 305;
+  sc.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect d;
+  d.x = 0.01; d.y = 0.01; d.w = 0.02; d.d = 0.02; d.power = 60; d.label = "die"; d.tec = tec1_12706(3);
+  sc.load.sources = {d};
+  cryo::ChannelFlowSpec ch;
+  ch.refrigerant = "R744";
+  ch.mdotTotal = 0.02;
+  ch.inletPressure = 8e6;
+  ch.inletEnthalpy = 20000.0;  // the fixture's h(305 K) = 4000·(305 − 300)
+  ch.phase = cryo::ChannelPhase::Supercritical;
+  ch.inletTemperature = 305.0;
+  cryo::PortBox inb; inb.min = {0.0015, 0, 0}; inb.max = {0.004, 0.06, 0.008}; ch.inlet = inb;
+  cryo::PortBox outb; outb.min = {0.056, 0, 0}; outb.max = {0.0585, 0.06, 0.008}; ch.outlet = outb;
+  sc.channels = ch;
+  const cryo::PlateSimResult r = cp::simulatePlate(sc, std::nullopt, nullptr, {}, std::nullopt, t);
+  ct::check(r.ok && r.channels.has_value() && r.channels->phase.has_value() &&
+                *r.channels->phase == cryo::ChannelPhase::Supercritical,
+            "sc+tec: the supercritical solve actually ran (not the E0 fall-through)");
+  ct::check(hasCode(r.warnings, "SC_EXPERIMENTAL"),
+            "sc+tec: SC_EXPERIMENTAL badge proves the sc branch ran");
+  ct::check(hasCode(r.warnings, "TEC_UNSUPPORTED_MODE") && !r.tecStages.has_value(),
+            "sc+tec: TEC_UNSUPPORTED_MODE fires, no tecStages");
+}
+
 // contracts MINOR 3 (γ-review): TEC_NOT_CONVERGED fires when the folded bath outer loop CAPS. Driven
 // through runBath with a tiny fold ω (a deterministic slow case) so the qRes gate stays open past the
 // cap — the native mirror of the web bath/engine.test.ts cap case, proving the emission is not dead.
@@ -482,6 +542,7 @@ int main() {
   testTwoRectE0();
   testUnsupportedModeE1E4();
   testUnsupportedModeSinglePhase();
+  testUnsupportedModeSupercritical();
   testFoldedCapEmitsNotConverged();
   testWarningEmission();
   testWarningFactories();

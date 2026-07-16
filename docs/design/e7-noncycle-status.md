@@ -921,3 +921,40 @@ and coverage. All pre-ζ fixtures + the flagship `plate-sc-sco2` fixture stay by
    single-phase spec via the native app degrades to the uniform-h solve emitting `SP_PROPS_RANGE` — the
    pre-existing accepted β app-wiring gap, NOT a silent E0. Wiring a real native-app `prepareSinglePhaseRun`
    (build the LiquidPropTable app-side) is a later β slice; the supercritical path is fully wired.
+
+## Status — Integration ζ (`e7/integration`)
+
+Union merge of `e7/zeta` @ `d6c76d8` (off `508b264` = remediated β + the ε/ζ plan amendment) into
+`e7/integration` (post δ+ε). Merge commit `51ec74e` + one follow-up (the tec×sc seam, the `93ca32f`
+pattern). Seven conflicts, all unions: count guard 24/21 → **26**; `currentProvenanceVersions` =
+{E1, e7-bath-0.3.0, e7-sp-0.2.0, e7-tec-0.2.0, **e7-sc-0.1.0**}; types.hpp (E7_SC + tec constants);
+registry (6 SC codes beside the bath/sp/tec sets); golden.cpp gate lists + ownership (2 `plate-sc`
+delegated to `plate::supercritical_golden_test`); index.ts type-import union. One cross-lane
+mechanical reconciliation: ε's embedded-table materializer return in `caseRunner.ts` gained ζ's
+required `scTable: null` (tsc-caught — the mirrored twin of the ε-merge's `liquidTable` fix).
+β's exhaustive phase guards remain exhaustive WITH the third phase on both engines (web
+`assertNever` chain, native no-default `switch` — verified post-merge); the worker + channelsPrep +
+native-app `preparePlateRun` dispatch all three phases. ζ's sc fixtures embed `e7-sc-0.1.0` ONLY
+(verified pre-merge) — NO provenance regen was needed; goldens 26/26 byte-match directly.
+
+**Integration decision (D-E7-14 rev. scope extension #2): supercritical joins the TEC deferred
+set.** Same gap class as the β+γ integration: a usable `tec` rect on a `phase:'supercritical'`
+plate was silently applied as its plain die load on the sc-SUCCESS path (ζ predates the TEC lane).
+Landed the minimal extension: the sc success branch emits critical `TEC_UNSUPPORTED_MODE` per rect
+(mode string `supercritical channels (E7ζ)`), no `tecStages`, plain-anchored `contactSources`; the
+fatal-sc fall-through to E0 still runs the full TEC solve. Web `index.ts` + native `simulate.cpp`
+at the same seam position as E1/sp; emitting tests both engines (`tec/engine.test.ts` sc case with
+an inlined constant-props SupercriticalPropTable; `tec_unit_test.cpp`
+`testUnsupportedModeSupercritical`, CoolProp-free) — both also pin `SC_EXPERIMENTAL` on the same
+run, proving the sc branch (not the E0 fall-through) executed. The deferred set is now
+**E1/sp/sc/E4** (registry comment updated). No golden exercises sc+tec ⇒ all 26 fixtures
+byte-unchanged by the fix.
+
+**ζ's recorded-accepted β gap stands (not new):** the native APP `preparePlateRun` routes
+`singlePhase` through the two-phase prep (degrades to E0 + `SP_PROPS_RANGE`, never silent); the
+supercritical app path is fully wired.
+
+| Item | State | Evidence |
+|---|---|---|
+| Merge ζ (sc channels, count 26) | **DONE** (`51ec74e`, 2 parents `591912a`+`d6c76d8`) | Byte-freeze: vs `591912a` only the 2 sc cases + 2 sc fixtures added (A, no fixture M); vs `e7/zeta` M = only the 3 α-bath fixtures (ε's 0.3.0 provenance rewrites ζ predates); 0 unexpected diffs. Gate: web vitest **1443/1443** (112 files; one flaky timeout under CPU contention with the concurrent native battery, two sequential reruns clean), tsc clean, lint 0 first-party, goldens **26/26**, modules 55/55; native ninja green (334 targets), ctest `-E gpu` **142/142** (+`plate::supercritical_unit` #53, +`plate::supercritical_golden_test` #58). |
+| tec×sc seam (fix commit) | **DONE** (fix commit) | Gate (fixed tree): web vitest **1444/1444** (+1 sc+tec case), tsc clean, lint 0 first-party, goldens **26/26** byte-unchanged, modules 55/55; native ninja green, ctest `-E gpu` **142/142** (new check inside `plate::tec_unit`). |

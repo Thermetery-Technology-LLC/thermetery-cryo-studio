@@ -430,11 +430,11 @@ export function runPlateSim(
   //
   // TEC composition is wired for the LINEAR E0 path (the DIRECT affine solve, runTecE0) and the
   // dry-ice/LN2 BATH base (the folded seam, makeTecFold). Composition with E1 channels, E7β
-  // single-phase channels (integration β+γ), and E4 flooded is DEFERRED (recorded, accepted):
-  // E4-flooded is a plate IMMERSED in a pool, so a die on it would be submerged (geometrically
-  // degenerate); E1/sp folding is a clean analog of the bath seam left to a follow-up. On those
-  // modes a `tec` rect is applied as its plain die load and no tecStages are emitted (present-IFF
-  // a TEC solve ran) — the generic fold plugs in later.
+  // single-phase channels (integration β+γ), E7ζ supercritical channels (integration ζ), and E4
+  // flooded is DEFERRED (recorded, accepted): E4-flooded is a plate IMMERSED in a pool, so a die
+  // on it would be submerged (geometrically degenerate); E1/sp/sc folding is a clean analog of the
+  // bath seam left to a follow-up. On those modes a `tec` rect is applied as its plain die load and
+  // no tecStages are emitted (present-IFF a TEC solve ran) — the generic fold plugs in later.
   const tecTracks: TecTrack[] = [];
   const nonTecNeumann: NeumannSource[] = [];
   let appliedPower = 0;
@@ -777,6 +777,14 @@ export function runPlateSim(
         });
         if (outcome.ok) {
           warnings.push(...outcome.warnings);
+          // BLOCKER-1 analogue (integration ζ): TEC does not compose with the E7ζ supercritical
+          // march yet — the fourth deferred composition beside E1/sp/E4 (D-E7-14 rev.). The rects
+          // rode their plain die power (`neumann` carries every rect); emit a critical
+          // TEC_UNSUPPORTED_MODE per rect so the ignored cooler is never silent, no tecStages, and
+          // finalizeResult gets no tecColdByRect (the E5 contactSources decoration stays
+          // plain-anchored). The fatal-sc fall-through to E0 below legitimately runs the full TEC
+          // solve — only the sc-SUCCESS path defers, which is exactly where this fires.
+          for (const t of tecTracks) warnings.push(tecUnsupportedMode(t.rect.label, 'supercritical channels (E7ζ)'));
           if (outcome.sol.excludedSolidCells > 0) {
             warnings.push({
               code: 'ISOLATED_SOLID',
