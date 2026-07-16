@@ -52,6 +52,10 @@ std::string fmtMm(double m, int digits = 1);        ///< "<mm> mm"
 std::string fmtRes(double KW, int digits = 4);      ///< "<K/W> K/W"
 /// Pressure *drop* (e.g. line loss), Pa -> kPa — distinct scale from fmtP's bar.
 std::string fmtDeltaP(double Pa, int digits = 1);   ///< "<kPa> kPa"
+// E7δ bath readouts (mirror src/ui/units.ts fmtBoiloff / fmtTimeToDry / fmtChfRatio).
+std::string fmtBoiloff(double Lh, int digits = 2);      ///< "<L/h> L/h" (already L/h)
+std::string fmtTimeToDry(double s);                     ///< s -> h/min/s ("—" when non-finite)
+std::string fmtChfRatio(double ratio, int digits = 2);  ///< dimensionless CHF margin ratio
 
 // --------------------------------------------------------------------------------------------
 // Raw JS number semantics (N6 Inspector NumberField contract — Inspector.tsx renders inputs

@@ -140,6 +140,8 @@ bool samePortRegion(const std::optional<cryo::PortRegion>& a,
 
 struct ChannelsCardPresentation {
   bool isFlooded{false};
+  /// E7δ: bath mode also bypasses the E1 per-channel march (its controls live in the Plate sim panel).
+  bool isBath{false};
   bool showMissingMeshHint{false};
   bool showSourceMissingHint{false};
   bool showChannelMarchFields{false};
@@ -151,5 +153,10 @@ struct ChannelsCardPresentation {
 ChannelsCardPresentation channelsCardPresentation(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
     bool hasMesh, bool hasCycle);
+
+/// E7δ default poured amount (SI: m³ for "volume", kg for "mass") reseeded when the basis toggles
+/// (mass↔volume conversion needs the fluid density — solver knowledge, not a UI concern). Mirror
+/// of defaultPouredValue in platePanelModel.ts.
+double defaultPouredValue(bool massBasis);
 
 }  // namespace cryostudio::ui

@@ -14,11 +14,14 @@ namespace cryostudio::ui {
 namespace {
 
 using cryo::app::fmt;
+using cryo::app::fmtBoiloff;
+using cryo::app::fmtChfRatio;
 using cryo::app::fmtDeltaP;
 using cryo::app::fmtK;
 using cryo::app::fmtQ;
 using cryo::app::fmtRes;
 using cryo::app::fmtT;
+using cryo::app::fmtTimeToDry;
 
 // Keep non-ASCII UI bytes explicit so the native literals are independent of the host source
 // encoding. These are the byte-verbatim UTF-8 strings used by ResultsPanel.tsx.
@@ -186,6 +189,32 @@ PlateResultsView presentPlateResults(
         },
         flooded.converged ? std::nullopt
                           : std::optional<std::string>("level did not converge")};
+  }
+
+  // E7δ bath readouts (BathResult). Level/area/duty always; the LN2-only boil-off / time-to-dry /
+  // CHF-margin / peak-superheat and the dry-ice-only bath temperature are present iff the solve
+  // set them (the D-E7-7 present-IFF-family rule). Mirror of resultsPanelModel.ts bathPresentation.
+  if (result->bath.has_value()) {
+    const cryo::BathResult& bath = *result->bath;
+    std::vector<PlateResultRow> rows;
+    rows.push_back(row("Liquid level", fmt(bath.levelFraction * 100.0, 1) + " %"));
+    rows.push_back(row("Submerged area", fmt(bath.submergedArea * 1e4, 1) + " cm" + kSuperscriptTwo));
+    rows.push_back(row("Pool duty", fmtQ(bath.poolDuty)));
+    if (bath.boiloffLh.has_value()) rows.push_back(row("Boil-off", fmtBoiloff(*bath.boiloffLh)));
+    if (bath.timeToDryS.has_value())
+      rows.push_back(row("Time to dry", fmtTimeToDry(*bath.timeToDryS)));
+    if (bath.chfRatio.has_value()) {
+      const PlateResultTone tone = *bath.chfRatio >= 1.0   ? PlateResultTone::Critical
+                                   : *bath.chfRatio >= 0.7 ? PlateResultTone::Warning
+                                                           : PlateResultTone::Default;
+      rows.push_back(row("CHF margin", fmtChfRatio(*bath.chfRatio), tone));
+    }
+    if (bath.peakWallSuperheat.has_value())
+      rows.push_back(row("Peak wall superheat", fmtK(*bath.peakWallSuperheat)));
+    if (bath.Tbath.has_value()) rows.push_back(row("Bath temperature", fmtT(*bath.Tbath)));
+    view.bath = PlateBathView{
+        bath.family == cryo::BathFamily::NaturalConvection ? "Dry-ice bath" : "LN2 pot",
+        std::move(rows)};
   }
 
   view.warnings = result->warnings;
