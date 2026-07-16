@@ -37,3 +37,47 @@ suites remain the gates of record.
 
 - Web (main @ b1da26d): vitest 59 files / 893 tests green; tsc clean; 13 goldens byte-match.
 - Native (same): full ctest green on `dev-w64devkit-full` (24 plate tests, 232-target build).
+
+## E5 epic close (`e7/integration`)
+
+All four milestones are merged and every D-E5-5 gate passed. The close tree also carries the
+section-slice/streamlines addition (a user-supplied cowork patch, adapted + hardened — recorded in
+the PLAN-v2 ledger; its own review dispositions live in e7-noncycle-status.md).
+
+### Final gate battery (the close tree)
+
+| Gate | Result |
+|---|---|
+| web `npm test` | **1702/1702** (118 files; solo run — one prior run concurrent with the full native rebuild hit the known contention-flake class, solo rerun clean) |
+| `npx tsc -b` | clean |
+| `npm run lint` | 0 first-party (3 erasing-op findings from the section-slice merge fixed at `5bb1b30`) |
+| `npm run goldens:check` | **28/28** byte-match (validation/ diff vs the pre-round `6408bf6` EMPTY — both final lanes fixture-neutral) |
+| `npm run goldens:modules:check` | **55/55** |
+| string-parity gates (web + native) | green — **130-string manifest** (110 base + γ-UI's 16 + section-slice's 4; unions byte-verified against every parent) |
+| native `ninja` + `ctest -E gpu` | green, **148/148** (145 + `cryostudio::streamlines` + `cryostudio::slice_streamlines_parity` + `cryostudio::determinism_guard`) |
+
+### Milestone → commit map
+
+| Milestone | Lane commits | Landed via |
+|---|---|---|
+| α (decoration-only R″) | 2026-07-10 (pre-integration; rows above) | in the integration base |
+| β (materials table + stack calculator) | `677560e`..`e39898d` | merge `a712e7c` |
+| γ (solve-for-power engine) | `57e1df5`..`c93f5e5` | merge `6408bf6` |
+| γ-UI (solveFor UI + app-path threading) | `1d7df5c`..`a2432f4` | merge `8fa8d02` |
+
+### Residual recorded items surviving the epic (accepted, not regressions)
+
+- **Stale designated-label display gap** (γ-UI NOTE-1) — a renamed/deleted/unlabeled source after
+  enable rides into the run verbatim and raises the engine's critical `SOLVEFOR_BAD_SOURCE`
+  (by-contract, symmetric both engines); the degraded-state display differs (web blanks the
+  select, native shows the stale label). Candidate polish: prune/membership-gate the carry, both
+  engines together.
+- **Lidded-A100 add-back offer** (β.2) — the shipped A100 preset is bare-die (the physically
+  correct GA100); a lidded variant, if ever wanted, is a two-literal addition to the layer lists.
+- **Post-β precision spike** — the time-boxed contact-physics memo remains pending with the user;
+  it gates any reopening of first-principles contact modeling (PLAN-E5 risk table).
+- **`solves` is diagnostic metadata** (γ review MINOR-1) — cross-engine equality is empirical
+  per-case; the parity gate holds it to ±2, never exact (D-E5-6 records the semantics).
+- **`plate-e1-solvefor-synthetic` regen is NOT mechanical** (γ contract NOTE-1) — the case
+  intentionally pins a capped/non-converged channel-outer iterate as its warning-ride-through
+  witness; after any channel-closure change, re-verify the warning set + solves or re-author.

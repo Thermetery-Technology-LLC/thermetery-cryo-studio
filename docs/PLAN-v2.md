@@ -541,3 +541,13 @@ gate), and two Thermetery user-authored cycle demos + four E7 mode-showcase desi
 (`feat/demos-presets` — novec-immersion / water-vacuum-bath / tec-cold-plate / sco2-block, both
 engines, app-path solved). Evidence + recorded deviations: `docs/design/e7-noncycle-status.md`
 "Phase 2" section.
+
+## Amendment 2026-07-16 — E5 COMPLETE + section-slice/streamlines
+**E5 (contact resistance: IHS + TIM) is COMPLETE** — α (decoration-only R″, 2026-07-10) + β
+(provenanced materials table + per-source stack calculator, merged `a712e7c`) + γ (D-E5-6
+solve-for-power engine, merged `6408bf6`) + γ-UI (solveFor UI + app-path threading, merged
+`8fa8d02`); every D-E5-5 adversarial-review gate passed and dispositioned
+(docs/design/e5-contact-status.md, incl. the epic-close section). **Also landed this round:** the
+section-slice viewer + heat-flux streamline overlay (user-supplied cowork patch, adapted +
+hardened, both engines, cross-engine byte-parity gated; merged `2c9f811`) — dispositions in
+e7-noncycle-status.md.
