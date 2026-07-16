@@ -3,7 +3,6 @@
 // ============================================================================================
 #include "ui/platelab/plate_viewport.hpp"
 
-#include "plate_visualization.hpp"
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
 #include "ui/ui_scale.hpp"
@@ -123,6 +122,45 @@ bool cadPreviewBounds(const PlateViewportGeometry& geometry, const CadPlan& cad,
 // P2 viz review MAJOR-1: the key now folds in geometry.inputRevision so a Load-face /
 // Center-on-origin re-derive that reuses the bodies allocation still re-renders).
 
+// Lowercase axis tag for the hover readout, matching the web SliceView (slice.colAxis / rowAxis are
+// the raw 'x' | 'y' | 'z' values).
+const char* sliceAxisChar(SliceAxis axis) {
+  return axis == SliceAxis::X ? "x" : axis == SliceAxis::Y ? "y" : "z";
+}
+
+// Colorize an extracted section into an RGBA8 cols×rows image — 1:1 with the web SliceView canvas
+// paint: normalize to the WHOLE-result finite `range`, sample the shared tempColor ramp, flip rows
+// so row 0 (axis min) lands at the bottom (+z / +y up), and let voids recede at the neutral gray
+// with reduced alpha (the ImGui image pipeline alpha-blends it over the panel).
+PlateViewportPixels colorizeSliceData(const PlateSliceData& slice,
+                                      const std::optional<std::array<double, 2>>& range) {
+  PlateViewportPixels pixels(static_cast<std::size_t>(std::max(0, slice.cols)) *
+                             static_cast<std::size_t>(std::max(0, slice.rows)));
+  const double low = range ? (*range)[0] : 0.0;
+  const double high = range ? (*range)[1] : 1.0;
+  const double span = high > low ? high - low : 1.0;
+  const auto toByte = [](double v) { return static_cast<uint8_t>(std::lround(v * 255.0)); };
+  for (int r = 0; r < slice.rows; ++r) {
+    const int canvasRow = slice.rows - 1 - r;  // physical up (mirror web canvasRow = rows-1-r)
+    for (int c = 0; c < slice.cols; ++c) {
+      const float t = slice.values[static_cast<std::size_t>(r) *
+                                       static_cast<std::size_t>(slice.cols) +
+                                   static_cast<std::size_t>(c)];
+      const std::size_t dst = static_cast<std::size_t>(canvasRow) *
+                                  static_cast<std::size_t>(slice.cols) +
+                              static_cast<std::size_t>(c);
+      if (std::isfinite(t)) {
+        const auto color = cryo::plate::viz::tempColor((static_cast<double>(t) - low) / span);
+        pixels[dst] = {toByte(color[0]), toByte(color[1]), toByte(color[2]), 255};
+      } else {
+        const auto gray = cryo::plate::viz::tempColor(std::nan(""));  // neutral no-data gray
+        pixels[dst] = {toByte(gray[0]), toByte(gray[1]), toByte(gray[2]), 90};  // voids recede
+      }
+    }
+  }
+  return pixels;
+}
+
 }  // namespace
 
 void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
@@ -134,9 +172,12 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
   const bool haveCad = !cad.surfaces.empty();
   const int mode = viewportMode(haveResult, haveCad, state);
   switch (mode) {
-    case 1: {  // 2D temperature slice
-      const PlateViewportPixels pixels = colorizePlateSlice(*result, state.sliceK);
-      deps.upload(result->grid.nx, result->grid.ny, pixels);
+    case 1: {  // 2D temperature section (axis-aware — mirrors web SliceView)
+      const auto range = cryo::plate::viz::finiteTempRange(result->solid, result->T);
+      const PlateSliceData slice = extractPlateSlice(result->grid, result->solid, result->T,
+                                                     state.sliceAxis, state.sliceK);
+      const PlateViewportPixels pixels = colorizeSliceData(slice, range);
+      deps.upload(slice.cols, slice.rows, pixels);
       break;
     }
     case 2:
@@ -178,8 +219,29 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
   if (haveResult) {
     ImGui::Checkbox("3D surface view", &state.view3d);
     if (!state.view3d) {
+      // Section axis selector — labels byte-verbatim with the web SliceView segmented control
+      // (gated in bathStringParity.json; the separator is U+00B7 MIDDLE DOT). Selecting an axis
+      // recenters the scrub to that axis's middle slice (setPlateSliceAxis, mirrors web).
+      if (ImGui::RadioButton("X · side", state.sliceAxis == SliceAxis::X))
+        setPlateSliceAxis(state, SliceAxis::X, result->grid);
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Y · front", state.sliceAxis == SliceAxis::Y))
+        setPlateSliceAxis(state, SliceAxis::Y, result->grid);
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Z · plan", state.sliceAxis == SliceAxis::Z))
+        setPlateSliceAxis(state, SliceAxis::Z, result->grid);
+
+      const int count = plateSliceCount(result->grid, state.sliceAxis);
       int k = state.sliceK;
-      if (ImGui::SliderInt("z slice", &k, 0, std::max(0, result->grid.nz - 1))) state.sliceK = k;
+      if (ImGui::SliderInt("##slicepos", &k, 0, std::max(0, count - 1))) state.sliceK = k;
+      ImGui::SameLine();
+      // Position readout — same format as web: "<AXIS> = <mm> · <idx+1>/<count>".
+      const PlateSliceData readout =
+          extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
+      const char* axisUpper =
+          state.sliceAxis == SliceAxis::X ? "X" : state.sliceAxis == SliceAxis::Y ? "Y" : "Z";
+      ImGui::Text("%s = %s · %d/%d", axisUpper, cryo::app::fmtMm(readout.worldPos, 1).c_str(),
+                  readout.index + 1, count);
     } else {
       const int nz = std::max(1, result->grid.nz);
       int layers = effectivePlateViewportLayers(state, nz);
@@ -225,7 +287,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     } else if (state.view3d) {
       ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
     } else {
-      ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", state.sliceK);
+      ImGui::TextUnformatted("temperature section (blue=cool -> red=hot)");
     }
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
     ImGui::Image(texture.textureId, size);
@@ -241,19 +303,25 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     }
 
     if (haveResult && !state.view3d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {
+      // Axis-aware per-voxel hover readout — mirrors web SliceView: map the cursor into the slice
+      // cell (with the same row flip), then report the col/row world coordinates and temperature.
       const ImVec2 mouse = ImGui::GetMousePos();
-      const PlateProbeIndex index = plateViewportProbeIndex(
-          (mouse.x - imagePosition.x) / size.x, (mouse.y - imagePosition.y) / size.y,
-          result->grid.nx, result->grid.ny, state.sliceK);
-      const std::array<double, 3> point{
-          result->grid.origin[0] + (index.i + 0.5) * result->grid.dx,
-          result->grid.origin[1] + (index.j + 0.5) * result->grid.dx,
-          result->grid.origin[2] + (index.k + 0.5) * result->grid.dx};
-      const double temperature = cryo::plate::viz::probePoint(result->grid, result->T, point);
-      if (std::isfinite(temperature)) {
-        ImGui::Text("probe (%d,%d,%d): %.2f K", index.i, index.j, index.k, temperature);
-      } else {
-        ImGui::Text("probe (%d,%d,%d): void", index.i, index.j, index.k);
+      const PlateSliceData slice =
+          extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
+      const PlateSliceHover hover =
+          plateSliceHover((mouse.x - imagePosition.x) / size.x,
+                          (mouse.y - imagePosition.y) / size.y, slice.cols, slice.rows);
+      if (hover.inside) {
+        const float t = slice.values[static_cast<std::size_t>(hover.row) *
+                                         static_cast<std::size_t>(slice.cols) +
+                                     static_cast<std::size_t>(hover.col)];
+        if (std::isfinite(t)) {
+          const double cw = slice.colOrigin + hover.col * result->grid.dx;
+          const double rw = slice.rowOrigin + hover.row * result->grid.dx;
+          ImGui::Text("%s %s, %s %s → %s", sliceAxisChar(slice.colAxis),
+                      cryo::app::fmtMm(cw, 1).c_str(), sliceAxisChar(slice.rowAxis),
+                      cryo::app::fmtMm(rw, 1).c_str(), cryo::app::fmtT(t, 2).c_str());
+        }
       }
     }
   } else {

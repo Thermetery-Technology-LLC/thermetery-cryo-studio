@@ -9,7 +9,8 @@
     "src/ui/platelab/MeshPanel.tsx",
     "src/ui/platelab/ViewportHud.tsx",
     "src/domain/plate/designPresets.ts",
-    "src/engine/plate/contactMaterials.ts"
+    "src/engine/plate/contactMaterials.ts",
+    "src/ui/platelab/SliceView.tsx"
   ],
   "nativeSources": [
     "plate_panel_model.cpp",
@@ -131,6 +132,9 @@
     "Write the composed total into this source's R″ field (0 clears)",
     "TIM1 — ",
     "TIM2 — ",
-    "IHS slab"
+    "IHS slab",
+    "X · side",
+    "Y · front",
+    "Z · plan"
   ]
 }
