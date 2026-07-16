@@ -114,6 +114,10 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
   static const std::map<std::string, std::set<std::string>> kDelegatedGatesByKind = {
       {"cycle",
        {"cryostudio::cycle_demo1", "cryostudio::cycle_demo2", "cryostudio::workshop_route_cycle"}},
+      // E5γ: a plate-e0 case CAN be delegated (to the full-orchestrator plate::system gate) —
+      // the cryoparity run-plate-e0 inline runner re-solves at the authored powers and cannot
+      // represent a solveFor inverse solve (D-E5-6).
+      {"plate-e0", {"plate::system"}},
       {"plate-e1", {"plate::system", "plate::e1_coolprop"}},
       {"plate-flooded", {"plate::flooded_coolprop"}},
       {"plate-bath", {"plate::bath_golden_test"}},

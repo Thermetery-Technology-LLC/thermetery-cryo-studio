@@ -88,6 +88,12 @@ cryo::PlateSimInput buildInput(const json& in) {
   }
   if (in.contains("hAmbient")) input.hAmbient = in.at("hAmbient").get<double>();
   if (in.contains("Tambient")) input.Tambient = in.at("Tambient").get<double>();
+  if (in.contains("solveFor")) {  // E5γ (D-E5-6)
+    cryo::SolveForSpec spec;
+    spec.label = in.at("solveFor").at("label").get<std::string>();
+    spec.maxJunctionTemp = in.at("solveFor").at("maxJunctionTemp").get<double>();
+    input.solveFor = spec;
+  }
   if (in.contains("channels")) {
     const json& jc = in.at("channels");
     cryo::ChannelFlowSpec spec;
@@ -181,6 +187,41 @@ void runCase(const std::string& caseId) {
     }
   } else {
     ct::check(!r.contactSources.has_value(), caseId + ": contactSources absent (presence rule)");
+  }
+
+  // E5γ solveForResult gates: presence rule + identity (label/method/converged/solves) +
+  // allowablePower (rel, the Rjc class) + achievedJunctionTemp (abs, the dTmaxK class).
+  if (ex.contains("solveForResult")) {
+    ct::check(r.solveForResult.has_value(), caseId + ": solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& a = *r.solveForResult;
+      const json& e = ex.at("solveForResult");
+      ct::check(a.label == e.at("label").get<std::string>(), caseId + " sf label");
+      ct::check(a.method == e.at("method").get<std::string>(), caseId + " sf method");
+      ct::check(a.converged == e.at("converged").get<bool>(), caseId + " sf converged");
+      ct::check(a.solves == e.at("solves").get<int>(), caseId + " sf solves exact",
+                "native=" + std::to_string(a.solves));
+      if (e.contains("allowablePower"))
+        ct::check(a.allowablePower.has_value() &&
+                      relOk(*a.allowablePower, e.at("allowablePower").get<double>(), 5e-4),
+                  caseId + " sf allowablePower rel<=5e-4",
+                  a.allowablePower.has_value() ? "native=" + std::to_string(*a.allowablePower)
+                                               : "native=absent");
+      else
+        ct::check(!a.allowablePower.has_value(), caseId + " sf allowablePower absent");
+      if (e.contains("achievedJunctionTemp"))
+        ct::check(a.achievedJunctionTemp.has_value() &&
+                      std::abs(*a.achievedJunctionTemp -
+                               e.at("achievedJunctionTemp").get<double>()) <= 1e-3,
+                  caseId + " sf achievedJunctionTemp dTmaxK<=1e-3",
+                  a.achievedJunctionTemp.has_value()
+                      ? "native=" + std::to_string(*a.achievedJunctionTemp)
+                      : "native=absent");
+      else
+        ct::check(!a.achievedJunctionTemp.has_value(), caseId + " sf achievedJunctionTemp absent");
+    }
+  } else {
+    ct::check(!r.solveForResult.has_value(), caseId + ": solveForResult absent (presence rule)");
   }
 
   // Warning-code multiset.

@@ -191,9 +191,12 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
   return r;
 }
 
-}  // namespace
-
-cryo::PlateSimResult simulatePlate(
+// E5γ (D-E5-6): the FORWARD solve — the whole pre-γ dispatcher body, unchanged (1:1 mirror of
+// runPlateSimForward, index.ts). The public simulatePlate below delegates here directly when
+// `solveFor` is absent (byte-identical fast path) and orchestrates probe/verification calls
+// into it when present. This function never reads input.solveFor. Stays inside the anonymous
+// namespace opened above (TU-local, like the other helpers).
+cryo::PlateSimResult simulatePlateForward(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
     cc::ConductionBackend* backend,
     const std::function<void(std::optional<double>, const std::string&)>& onProgress,
@@ -720,6 +723,232 @@ cryo::PlateSimResult simulatePlate(
   if (tecProvenanceBlock.has_value()) result.provenance = tecProvenanceBlock;
   progress(100, "done");
   return result;
+}
+
+// --------------------------------------------------------------------------------------------
+// E5γ (D-E5-6): solve-for-power orchestrator — 1:1 mirror of the web wrapper (index.ts).
+// --------------------------------------------------------------------------------------------
+
+// Fixed root-find policy (D-E5-6) — never adaptive, no wall clock, no randomness.
+constexpr double kSolveForDefaultHiW = 100;
+constexpr double kSolveForPowerCapW = 1e6;
+constexpr double kSolveForIntervalRel = 1e-4;
+constexpr double kSolveForIntervalAbsW = 1e-4;
+constexpr int kSolveForMaxBisections = 40;
+
+// Measure the designated source's junction temperature from a FORWARD result. A rect carrying
+// contactResistance reads the α decoration's own label-matched contactSources.junctionTemp —
+// the FULL-PRECISION f64 objective, bit-equal to what the returned result reports, with the
+// D-E7-13 TEC cold-side anchoring already applied by the decoration. A rect WITHOUT
+// contactResistance has no decoration entry: R″ = 0 (D-E5-6, a base-temperature limit) and the
+// objective is the rect's mean base temperature recomputed from the PUBLISHED f32 field (the
+// ≤ 1e-5 K publish rounding is documented and identical in both engines), or the label-matched
+// tecStages Tc for a usable-`tec` rect. A failed/empty forward result yields NaN, which the
+// orchestrator maps to SOLVEFOR_NOT_CONVERGED. Mirror of measureJunction (index.ts).
+double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect& rect) {
+  if (rect.contactResistance.has_value() && r.contactSources.has_value()) {
+    for (const cryo::ContactSourceResult& e : *r.contactSources) {
+      if (e.label == rect.label) return e.junctionTemp;
+    }
+  }
+  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6).
+  if (rect.tec.has_value() && tecSpecUsable(*rect.tec) && r.tecStages.has_value()) {
+    for (const cryo::TecStageResult& s : *r.tecStages) {
+      if (s.label == rect.label) return s.Tc;
+    }
+  }
+  cc::GridView gv{r.grid.nx, r.grid.ny, r.grid.nz, r.grid.dx, &r.solid};
+  const std::vector<int64_t> cells =
+      cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
+  double sum = 0;
+  int64_t n = 0;
+  for (int64_t cell : cells) {
+    const double v = static_cast<double>(r.T[static_cast<std::size_t>(cell)]);
+    if (std::isfinite(v)) {
+      sum += v;
+      n++;
+    }
+  }
+  return n > 0 ? sum / static_cast<double>(n) : qnan();
+}
+
+}  // namespace
+
+cryo::PlateSimResult simulatePlate(
+    const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
+    cc::ConductionBackend* backend,
+    const std::function<void(std::optional<double>, const std::string&)>& onProgress,
+    const std::optional<cryo::LiquidPropTable>& liquidTable,
+    const std::optional<cryo::SupercriticalPropTable>& scTable) {
+  if (!input.solveFor.has_value())
+    return simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable);
+  const cryo::SolveForSpec& spec = *input.solveFor;
+
+  // --- designation validation: the label must match EXACTLY ONE source (mirror index.ts) ----
+  std::vector<std::size_t> matches;
+  for (std::size_t i = 0; i < input.load.sources.size(); ++i) {
+    const auto& label = input.load.sources[i].label;
+    if (label.has_value() && *label == spec.label) matches.push_back(i);
+  }
+  if (matches.size() != 1 || !std::isfinite(spec.maxJunctionTemp)) {
+    cryo::PlateSimResult result =
+        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable);
+    result.warnings.push_back(W(
+        "SOLVEFOR_BAD_SOURCE", WarningSeverity::Critical,
+        !std::isfinite(spec.maxJunctionTemp)
+            ? "solveFor is invalid: maxJunctionTemp must be finite — solved forward at the input powers."
+            : "solveFor label must match exactly one heat source — solved forward at the input powers."));
+    return result;
+  }
+  const std::size_t index = matches[0];
+  const cryo::HeatSourceRect& rect = input.load.sources[index];
+  const double Tlimit = spec.maxJunctionTemp;
+
+  // --- mode classification (STATIC, input-determined — D-E5-6; mirror index.ts) -------------
+  bool anyUsableTec = false;
+  for (const cryo::HeatSourceRect& r : input.load.sources)
+    anyUsableTec = anyUsableTec || (r.tec.has_value() && tecSpecUsable(*r.tec));
+  const bool pureE0 = (input.wettedMode == cryo::WettedMode::InternalChannels ||
+                       input.wettedMode == cryo::WettedMode::AllExceptBase) &&
+                      !input.channels.has_value() && !anyUsableTec;
+  const std::string method = pureE0 ? "affine" : "bisection";
+
+  // One working copy; probes mutate only the designated rect's power (the forward solve never
+  // mutates its input). Probe solves run with NO progress; only the final solve reports it.
+  cryo::PlateSimInput work = input;
+  int solves = 0;
+  const auto probe = [&](double power) -> double {
+    work.load.sources[index].power = power;
+    const cryo::PlateSimResult r =
+        simulatePlateForward(work, table, backend, {}, liquidTable, scTable);
+    solves++;
+    return measureJunction(r, work.load.sources[index]);
+  };
+
+  // Final verification forward solve at `power` — the RETURNED result (warnings ride through).
+  const auto finish = [&](double power, bool converged,
+                          const std::optional<SimWarning>& extra) -> cryo::PlateSimResult {
+    work.load.sources[index].power = power;
+    cryo::PlateSimResult r =
+        simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable);
+    solves++;
+    const double achieved = measureJunction(r, work.load.sources[index]);
+    if (extra.has_value()) r.warnings.push_back(*extra);
+    cryo::SolveForResult sfr;
+    sfr.label = spec.label;
+    sfr.method = method;
+    sfr.solves = solves;
+    sfr.converged = converged;
+    // Finite-guarded post-assigns (D-E7-21: the golden canonicalizer throws on non-finite).
+    if (std::isfinite(power)) sfr.allowablePower = power;
+    if (std::isfinite(achieved)) sfr.achievedJunctionTemp = achieved;
+    r.solveForResult = std::move(sfr);
+    return r;
+  };
+
+  // Degenerate designation (non-finite probe / slope): forward at the INPUT powers.
+  const auto notConverged = [&](const std::string& why) -> cryo::PlateSimResult {
+    cryo::PlateSimResult r =
+        simulatePlateForward(input, table, backend, onProgress, liquidTable, scTable);
+    solves++;
+    r.warnings.push_back(W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
+                           "solveFor could not determine an allowable power (" + why +
+                               ") — solved forward at the input powers instead."));
+    cryo::SolveForResult sfr;
+    sfr.label = spec.label;
+    sfr.method = method;
+    sfr.solves = solves;
+    sfr.converged = false;
+    r.solveForResult = std::move(sfr);
+    return r;
+  };
+
+  const auto unreachable = [&]() -> cryo::PlateSimResult {
+    return finish(0, true,
+                  W("SOLVEFOR_LIMIT_UNREACHABLE", WarningSeverity::Warning,
+                    "solveFor: the junction limit is below the zero-power junction temperature "
+                    "— no positive power satisfies it; the allowable power is 0 W."));
+  };
+
+  // --- shared leading probe at P = 0 (mirror index.ts) ---------------------------------------
+  // A NON-finite zero-probe does NOT fail the solve on the bisection path: a closure-driven
+  // mode whose h scales with q″ (the bath's nucleate pool) has no Robin anchor at exactly 0 W
+  // and legitimately cannot solve there — feasibility at 0 stays UNKNOWN and the bracketing
+  // below detects unreachability as "no probe was ever feasible" instead.
+  const double tj0 = probe(0);
+  const bool zeroKnown = std::isfinite(tj0);
+  if (zeroKnown && tj0 > Tlimit) return unreachable();
+
+  if (method == "affine") {
+    // The pure-E0 forward is well-posed at 0 W (the uniform-h Robin set always anchors), so a
+    // non-finite zero probe here is a genuine degeneracy (dropped/excluded designated rect).
+    if (!zeroKnown) return notConverged("the zero-power junction temperature is not finite");
+    // Two probes + superposition (fact #5): Tj(P) is affine on the pure-E0 path.
+    const double P1 = rect.power > 0 ? rect.power : kSolveForDefaultHiW;
+    const double tj1 = probe(P1);
+    if (!std::isfinite(tj1)) return notConverged("a probe junction temperature is not finite");
+    const double slope = (tj1 - tj0) / (P1 - 0);
+    if (!std::isfinite(slope) || slope <= 0)
+      return notConverged("the junction temperature does not increase with power");
+    const double pStar = (Tlimit - tj0) / slope;
+    if (!std::isfinite(pStar)) return notConverged("the closed-form power is not finite");
+    return finish(pStar, true, std::nullopt);
+  }
+
+  // --- generic deterministic bisection (every non-pure-E0 path; mirror index.ts) -------------
+  double lo = 0;                // invariant once loFeasible: Tj(lo) <= Tlimit (feasible side)
+  bool loFeasible = zeroKnown;  // zeroKnown ⇒ Tj(0) <= Tlimit (the unreachable check above)
+  double hi = rect.power > 0 ? rect.power : kSolveForDefaultHiW;
+  double th = probe(hi);
+  if (!std::isfinite(th)) return notConverged("a probe junction temperature is not finite");
+  while (th < Tlimit && hi < kSolveForPowerCapW) {
+    lo = hi;
+    loFeasible = true;
+    hi = std::min(hi * 2, kSolveForPowerCapW);
+    th = probe(hi);
+    if (!std::isfinite(th)) return notConverged("a probe junction temperature is not finite");
+  }
+  if (th < Tlimit) {
+    // Even the 1e6 W cap stays under the limit: report the cap as a LOWER BOUND, not converged.
+    return finish(hi, false,
+                  W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
+                    "solveFor: the junction limit is not reached even at the bracketing cap — "
+                    "the reported allowable power is a lower bound."));
+  }
+  // Bracketed: Tj(lo) <= Tlimit <= Tj(hi). Pure interval bisection; termination SOLELY on the
+  // interval width (count-stable across engines — no function-value early exit).
+  int iter = 0;
+  const auto width = [&]() { return std::max(kSolveForIntervalRel * hi, kSolveForIntervalAbsW); };
+  while (hi - lo > width() && iter < kSolveForMaxBisections) {
+    const double mid = 0.5 * (lo + hi);
+    const double tm = probe(mid);
+    if (!std::isfinite(tm)) return notConverged("a probe junction temperature is not finite");
+    if (tm <= Tlimit) {
+      lo = mid;
+      loFeasible = true;
+    } else {
+      hi = mid;
+    }
+    iter++;
+  }
+  if (!loFeasible) {
+    // lo never left 0 and Tj(0) was unknowable (the zero-flux closure refusal above): no probe
+    // above 0 W ever met the limit — the allowable power is 0, the definite infimum answer.
+    return finish(0, true,
+                  W("SOLVEFOR_LIMIT_UNREACHABLE", WarningSeverity::Warning,
+                    "solveFor: no probed power above 0 W keeps the junction under the limit — "
+                    "no positive power satisfies it; the allowable power is 0 W."));
+  }
+  if (hi - lo > width()) {
+    // Unreachable with the fixed policy (<= 34 halvings from the 1e6 W cap to the 1e-4 W
+    // floor) — kept as a hard determinism guard.
+    return finish(lo, false,
+                  W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
+                    "solveFor: the bisection iteration cap was reached; the reported allowable "
+                    "power is the best feasible iterate."));
+  }
+  // P* = lo, the FEASIBLE side: the returned solve satisfies the limit.
+  return finish(lo, true, std::nullopt);
 }
 
 }  // namespace cryo::plate
