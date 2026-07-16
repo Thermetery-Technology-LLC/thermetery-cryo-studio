@@ -77,7 +77,9 @@ add_library(cryo_plate STATIC
   # N4.4 CPU-side viz helpers (color ramps, surface voxels, LUT)
   src/viz.cpp
   # N7 load-map presets (src/engine/plate/presets.ts port)
-  src/presets.cpp)
+  src/presets.cpp
+  # E5β TIM/IHS contact-stack materials table (src/engine/plate/contactMaterials.ts port)
+  src/contact_materials.cpp)
 target_include_directories(cryo_plate
   PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -315,6 +317,27 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("plate::tec_golden_test" PROPERTIES
       LABELS "cpu;plate"
       ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E5β contact-materials data-parity gate: the NATIVE half verifies contact_materials.cpp
+  # field-for-field (ids/names/k/provenance + defaultIhs + the t/k·1e3 slab unit contract)
+  # against the SHARED manifest src/engine/plate/contactMaterials.parity.json — the same file
+  # the web contactMaterials.test.ts deep-equals — so a one-sided table edit cannot ship green
+  # (the bathStringParity dynamic-manifest pattern applied to DATA). The manifest path arrives
+  # via CRYO_CONTACT_MANIFEST (the env convention; reaches src/ exactly like the bath string
+  # gate's ${CMAKE_SOURCE_DIR}/../src path). COOLPROP-FREE, always registered.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/contact_materials_test.cpp")
+    add_executable(plate_contact_materials_test tests/contact_materials_test.cpp)
+    target_link_libraries(plate_contact_materials_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_contact_materials_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_contact_materials_test)
+    cryo_fp_strict(plate_contact_materials_test)
+    add_test(NAME "plate::contact_materials" COMMAND plate_contact_materials_test)
+    set_tests_properties("plate::contact_materials" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env};CRYO_CONTACT_MANIFEST=${CMAKE_SOURCE_DIR}/../src/engine/plate/contactMaterials.parity.json")
   endif()
 
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.

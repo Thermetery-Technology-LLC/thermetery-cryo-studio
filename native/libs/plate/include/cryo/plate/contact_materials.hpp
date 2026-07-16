@@ -1,0 +1,77 @@
+// ============================================================================================
+// contact_materials.hpp — E5β TIM/IHS contact-stack materials + analytic slab composition
+// (1:1 port of src/engine/plate/contactMaterials.ts; D-E5-2/D-E5-3).
+//
+// A SMALL provenanced table (~7 common TIM classes), NOT a general TIM database: every entry
+// carries mandatory provenance (the Parts-DB §M5 shape) and no number ships without a cited
+// public source. NOT a persisted contract — per D-E5-2 the single
+// HeatSourceRect::contactResistance (R″, K·mm²/W) stays the only persisted/solver-facing
+// field; this module feeds the β stack calculator and the preset default stacks (which is why
+// it lives in cryo_plate beside presets.cpp, deliberately NOT in cryo/types.hpp — no
+// cross-module contract is added).
+//
+// GATE: plate::contact_materials compares this compiled table field-for-field against the
+// SHARED manifest src/engine/plate/contactMaterials.parity.json (the same file the web
+// contactMaterials.test.ts deep-equals), so a one-sided edit cannot ship green — the
+// bathStringParity dynamic-manifest pattern applied to DATA.
+//
+// UNITS: thickness in mm, k in W/(m·K); a slab contributes R″ = t/k·1e3 K·mm²/W
+// (3 mm copper @ 390 ⇒ 7.69…). Same arithmetic expressions as the web source (FP parity):
+// the total is the Σ of per-layer t/k·1e3 values, NOT Σ(t/k)·1e3.
+// ============================================================================================
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cryo::plate {
+
+/// Mirror of the Parts-DB provenance shape (PLAN-v2 §M5). `confidence` is one of
+/// "datasheet" | "derived" | "estimated" (kept a string — it is gate-compared, never branched on).
+struct ContactProvenance {
+  std::string sourceUrl;
+  std::string datasheetTitle;
+  std::string retrievedAt;
+  std::string license;
+  std::string confidence;
+};
+
+/// One TIM table entry (D-E5-3: {name, kWmK, provenance}).
+struct ContactMaterial {
+  std::string id;    ///< Stable id (our own key).
+  std::string name;  ///< Display name — renders in both UIs byte-identical.
+  double kWmK{0};    ///< Through-stack thermal conductivity, W/(m·K).
+  ContactProvenance provenance;
+};
+
+/// Analytic IHS slab spec (β schema): contributes R″_IHS = thicknessMm/kWmK·1e3 K·mm²/W.
+struct IhsSpec {
+  double thicknessMm{0};
+  double kWmK{0};
+};
+
+/// One layer of a contact stack (a TIM bond line or the IHS slab).
+struct ContactLayer {
+  double thicknessMm{0};
+  double kWmK{0};
+};
+
+/// The provenanced TIM table, entry order VERBATIM from contactMaterials.ts (the parity gate
+/// compares index-matched). Function-local static (no global-init order hazards).
+const std::vector<ContactMaterial>& contactMaterials();
+
+/// Default analytic IHS slab: 3 mm copper at k = 390 (the repo's plate-material constant).
+IhsSpec defaultIhs();
+
+/// Table lookup by stable id; nullptr when absent (callers decide the fallback).
+const ContactMaterial* contactMaterialById(std::string_view id);
+
+/// One slab's areal resistance: t/k·1e3 (mm and W/(m·K) → K·mm²/W). Web-identical expression.
+double contactLayerResistance(const ContactLayer& layer);
+
+/// Compose the single R″ (K·mm²/W) the calculator writes into contactResistance (D-E5-2):
+/// Σᵢ tᵢ/kᵢ·1e3 over the stack's layers, summed in layer order.
+double composeContactResistance(const std::vector<ContactLayer>& layers);
+
+}  // namespace cryo::plate

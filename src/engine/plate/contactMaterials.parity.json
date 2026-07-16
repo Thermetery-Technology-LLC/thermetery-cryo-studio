@@ -1,0 +1,90 @@
+{
+  "_comment": "E5β contact-materials data-parity contract (D-E5-3). The SINGLE source of truth for the mirrored TIM table + default IHS slab: both engines verify their own compiled table against this manifest — contactMaterials.test.ts (web) deep-equals the exported module data, plate::contact_materials (native) compares contact_materials.cpp field-for-field via the CRYO_CONTACT_MANIFEST env path (the bathStringParity.json dynamic-manifest pattern applied to DATA, not strings — a mirrored data table with no machine gate was flagged as a defect-class in the demos-payload review). A one-sided edit to any id/name/k/provenance field fails that side's gate until the manifest AND the other engine move together. k values are exact decimal literals: JSON parse and the TS/C++ literals produce the SAME double, so both gates compare with exact equality (no tolerance). Every entry carries MANDATORY provenance (sourceUrl/datasheetTitle/retrievedAt/license/confidence — the Parts-DB §M5 shape); values are manufacturer-published datasheet claims hand-compiled per Feist, NOT bench-verified by this project, and the confidence tier is honest: 'datasheet' = transcribed manufacturer claim, 'derived' = published values vary and a documented choice was made, 'estimated' = conservative class value where no single authoritative number exists. defaultIhs is the analytic slab default (3 mm copper at k=390, the repo's plate-material constant): R2_IHS = thicknessMm/kWmK*1e3 K*mm2/W (3/390*1e3 = 7.692...).",
+  "defaultIhs": { "thicknessMm": 3, "kWmK": 390 },
+  "materials": [
+    {
+      "id": "dowsil-340",
+      "name": "DOWSIL 340 (silicone paste)",
+      "kWmK": 0.66,
+      "provenance": {
+        "sourceUrl": "https://www.dow.com/en-us/pdp.dowsil-340-heat-sink-compound.01013629h.html",
+        "datasheetTitle": "DOWSIL 340 Heat Sink Compound — Technical Data Sheet",
+        "retrievedAt": "2026-07-16",
+        "license": "freely published datasheet; fact hand-compiled per Feist (manufacturer claim, not bench-verified). Class representative for generic zinc-oxide silicone paste.",
+        "confidence": "datasheet"
+      }
+    },
+    {
+      "id": "arctic-mx4",
+      "name": "ARCTIC MX-4 (paste)",
+      "kWmK": 8.5,
+      "provenance": {
+        "sourceUrl": "https://www.arctic.de/en/MX-4/",
+        "datasheetTitle": "ARCTIC MX-4 — product specification",
+        "retrievedAt": "2026-07-16",
+        "license": "freely published datasheet; fact hand-compiled per Feist (manufacturer claim, not bench-verified; vendor-quoted bulk k for carbon-filled pastes is widely considered optimistic vs in-situ).",
+        "confidence": "datasheet"
+      }
+    },
+    {
+      "id": "tg-kryonaut",
+      "name": "Thermal Grizzly Kryonaut (paste)",
+      "kWmK": 12.5,
+      "provenance": {
+        "sourceUrl": "https://www.thermal-grizzly.com/en/products/kryonaut",
+        "datasheetTitle": "Thermal Grizzly Kryonaut — product specification",
+        "retrievedAt": "2026-07-16",
+        "license": "freely published datasheet; fact hand-compiled per Feist (manufacturer claim, not bench-verified; vendor-quoted bulk k for high-k pastes is widely considered optimistic vs in-situ).",
+        "confidence": "datasheet"
+      }
+    },
+    {
+      "id": "tg-conductonaut",
+      "name": "Thermal Grizzly Conductonaut (liquid metal)",
+      "kWmK": 73,
+      "provenance": {
+        "sourceUrl": "https://www.thermal-grizzly.com/en/products/conductonaut",
+        "datasheetTitle": "Thermal Grizzly Conductonaut — product specification",
+        "retrievedAt": "2026-07-16",
+        "license": "freely published datasheet; fact hand-compiled per Feist (manufacturer claim, not bench-verified). Ga-In-Sn eutectic class.",
+        "confidence": "datasheet"
+      }
+    },
+    {
+      "id": "honeywell-ptm7950",
+      "name": "Honeywell PTM7950 (phase-change)",
+      "kWmK": 8.5,
+      "provenance": {
+        "sourceUrl": "https://electronicmaterials.honeywell.com/ptm7950",
+        "datasheetTitle": "Honeywell PTM7950 — phase-change thermal interface material datasheet",
+        "retrievedAt": "2026-07-16",
+        "license": "freely published datasheet; fact hand-compiled per Feist (manufacturer claim, not bench-verified).",
+        "confidence": "datasheet"
+      }
+    },
+    {
+      "id": "indium-solder",
+      "name": "Indium solder-TIM (reference)",
+      "kWmK": 86,
+      "provenance": {
+        "sourceUrl": "https://www.indium.com/products/metals/indium/",
+        "datasheetTitle": "Indium Corporation — indium metal properties (bulk thermal conductivity)",
+        "retrievedAt": "2026-07-16",
+        "license": "bulk-metal physical property, freely published; published values range 81.8–86 W/m·K across references — the Indium Corporation figure (86) is used and the spread is recorded here rather than invented precision.",
+        "confidence": "derived"
+      }
+    },
+    {
+      "id": "graphite-pad",
+      "name": "Graphite pad (through-plane)",
+      "kWmK": 5,
+      "provenance": {
+        "sourceUrl": "https://www.neograf.com/",
+        "datasheetTitle": "Compressible graphite TIM (eGRAF HITHERM class) — through-plane conductivity",
+        "retrievedAt": "2026-07-16",
+        "license": "conservative class value: through-plane k of compressible graphite TIM pads is strongly pressure/thickness-dependent and vendor sheets quote ranges; 5 is a low-side midpoint chosen deliberately (confidence: low — no single authoritative number).",
+        "confidence": "estimated"
+      }
+    }
+  ]
+}
