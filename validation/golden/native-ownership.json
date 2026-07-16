@@ -46,6 +46,11 @@
       "ledgerMode": "run-plate-e0",
       "nativeGate": "plate::system"
     },
+    "plate-e0-solvefor-a100": {
+      "kind": "plate-e0",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
     "plate-e0-sample-200w": {
       "kind": "plate-e0",
       "ledgerMode": "run-plate-e0",
@@ -62,6 +67,11 @@
       "nativeGate": "plate::e1_coolprop"
     },
     "plate-e1-sample-synthetic": {
+      "kind": "plate-e1",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
+    "plate-e1-solvefor-synthetic": {
       "kind": "plate-e1",
       "ledgerMode": "delegated",
       "nativeGate": "plate::system"
