@@ -172,6 +172,163 @@ std::vector<PartEdge> cascadeEdges() {
   };
 }
 
+// ----------------------------------------------------------------------------------------
+// Demo 3 — Thermetery cascade R404A / R1150 (NEU2178 + NEU2183), 300 W plate.
+// User-authored, real measured-compressor characterization (Jiacheng, Thermetery). Values
+// verbatim from Thermetery-复叠-NEU2178+NEU2183-R1150.cryostudio.json (v5) — do not "improve".
+// ----------------------------------------------------------------------------------------
+
+std::vector<PartNode> thermeteryCascadeNodes() {
+  return {
+      // high stage — R404A (NEU2178), rejects to a 30 °C air condenser
+      PartNode{
+          "thm-comp-hi",
+          Vec2{140, 40},
+          CompressorData{
+              "R404A",
+              1.571e-5,
+              48.33,
+              0.958,
+              0.0225,
+              0.65,
+              0.1,
+              std::nullopt,
+          },
+      },
+      PartNode{
+          "thm-cond",
+          Vec2{740, 40},
+          CondenserData{
+              300,
+              303.15,
+              1200,
+              3,
+              CondenserMedium::Air,
+              0,
+          },
+      },
+      PartNode{
+          "thm-txv-hi",
+          Vec2{740, 330},
+          TxvData{5},
+      },
+      PartNode{
+          "thm-chx",
+          Vec2{430, 330},
+          CascadeHxData{19},
+      },
+      // low stage — R1150 ethylene (NEU2183)
+      PartNode{
+          "thm-comp-lo",
+          Vec2{140, 620},
+          CompressorData{
+              "R1150",
+              1.68e-5,
+              48.33,
+              0.234,
+              0.01,
+              0.55,
+              0.1,
+              std::nullopt,
+          },
+      },
+      PartNode{
+          "thm-txv-lo",
+          Vec2{740, 620},
+          TxvData{6},
+      },
+      PartNode{
+          "thm-plate",
+          Vec2{430, 860},
+          ColdPlateData{
+              300,
+              false,
+              0,
+          },
+      },
+  };
+}
+
+std::vector<PartEdge> thermeteryCascadeEdges() {
+  return {
+      PartEdge{"c1", "thm-comp-hi", "thm-cond", std::string("out"), std::string("in"),
+               std::nullopt},
+      PartEdge{"c2", "thm-cond", "thm-txv-hi", std::string("out"), std::string("in"), std::nullopt},
+      PartEdge{"c3", "thm-txv-hi", "thm-chx", std::string("out"), std::string("cold-in"),
+               std::nullopt},
+      PartEdge{"c4", "thm-chx", "thm-comp-hi", std::string("cold-out"), std::string("in"),
+               std::nullopt},
+      PartEdge{"c5", "thm-comp-lo", "thm-chx", std::string("out"), std::string("hot-in"),
+               std::nullopt},
+      PartEdge{"c6", "thm-chx", "thm-txv-lo", std::string("hot-out"), std::string("in"),
+               std::nullopt},
+      PartEdge{"c7", "thm-txv-lo", "thm-plate", std::string("out"), std::string("in"),
+               std::nullopt},
+      PartEdge{"c8", "thm-plate", "thm-comp-lo", std::string("out"), std::string("in"),
+               std::nullopt},
+  };
+}
+
+// ----------------------------------------------------------------------------------------
+// Demo 4 — Thermetery 2 HP single-stage R404A (NJX2219GK), 500 W plate.
+// User-authored, real measured-compressor characterization (Jiacheng, Thermetery). Values
+// verbatim from Thermetery-2匹单级-NJX2219GK.cryostudio.json (v5) — do not "improve".
+// ----------------------------------------------------------------------------------------
+
+std::vector<PartNode> thermeterySingleNodes() {
+  return {
+      PartNode{
+          "thm-comp",
+          Vec2{420, 40},
+          CompressorData{
+              "R404A",
+              3.788e-5,
+              48.33,
+              0.869,
+              0.02,
+              0.548,
+              0.1,
+              std::nullopt,
+          },
+      },
+      PartNode{
+          "thm-cond",
+          Vec2{780, 260},
+          CondenserData{
+              400,
+              303.15,
+              1500,
+              4,
+              CondenserMedium::Air,
+              0,
+          },
+      },
+      PartNode{
+          "thm-txv",
+          Vec2{420, 480},
+          TxvData{8},
+      },
+      PartNode{
+          "thm-plate",
+          Vec2{60, 260},
+          ColdPlateData{
+              500,
+              false,
+              0,
+          },
+      },
+  };
+}
+
+std::vector<PartEdge> thermeterySingleEdges() {
+  return {
+      PartEdge{"e1", "thm-comp", "thm-cond", std::string("out"), std::string("in"), std::nullopt},
+      PartEdge{"e2", "thm-cond", "thm-txv", std::string("out"), std::string("in"), std::nullopt},
+      PartEdge{"e3", "thm-txv", "thm-plate", std::string("out"), std::string("in"), std::nullopt},
+      PartEdge{"e4", "thm-plate", "thm-comp", std::string("out"), std::string("in"), std::nullopt},
+  };
+}
+
 std::vector<DemoDesign> buildDemos() {
   std::vector<DemoDesign> d;
   d.push_back(DemoDesign{
@@ -189,6 +346,23 @@ std::vector<DemoDesign> buildDemos() {
       "rejecting to ambient. 400 W plate load linked to the Plate Lab.",
       cascadeNodes(),
       cascadeEdges(),
+  });
+  d.push_back(DemoDesign{
+      "thermetery-cascade-neu2178-neu2183",
+      "Thermetery cascade — R404A/R1150 (NEU2178 + NEU2183)",
+      "Thermetery two-stage cascade from measured compressor data: R404A high stage (NEU2178) "
+      "rejecting to a UA 300 W/K air condenser at 30 °C, R1150 (ethylene) low stage (NEU2183) "
+      "through a UA 19 W/K cascade HX to a 300 W cold plate.",
+      thermeteryCascadeNodes(),
+      thermeteryCascadeEdges(),
+  });
+  d.push_back(DemoDesign{
+      "thermetery-single-njx2219gk",
+      "Thermetery 2 HP single-stage — R404A (NJX2219GK)",
+      "Thermetery single-stage R404A loop from measured compressor data: a 37.88 cc NJX2219GK "
+      "compressor, UA 400 W/K air condenser at 30 °C, TXV at 8 K superheat, 500 W cold plate.",
+      thermeterySingleNodes(),
+      thermeterySingleEdges(),
   });
   return d;
 }

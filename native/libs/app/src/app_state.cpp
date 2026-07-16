@@ -704,6 +704,101 @@ const std::vector<PlateDesignPreset>& plateDesignPresets() {
     wb.chInlet = PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
     wb.chOutlet = PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
     v.push_back(wb);
+
+    // ---------------------------------------------------------------------------------------
+    // E7 mode-showcase presets (mirror of designPresets.ts). Physics from the VALIDATED golden
+    // case inputs under validation/golden/cases/. The three bath presets reuse the 40×40×24 mm
+    // LN2-pot geometry (their golden seals ARE the LN2-pot seal).
+    // ---------------------------------------------------------------------------------------
+    // sources validation/golden/cases/plate-bath-novec-closed.json
+    PlateDesignPreset novec;
+    novec.id = "novec-immersion";
+    novec.name = "Novec immersion";
+    novec.description =
+        "The LN2-pot copper cavity filled with Novec 649 as a closed-loop nucleate-pool bath: an "
+        "ideal condenser returns the condensate, so the pool boil-off is reported as a vapor-"
+        "generation rate rather than consumed (nothing dries out).";
+    novec.meshName = "LN2 pot (procedural)";
+    novec.px = 0.04; novec.py = 0.04; novec.pz = 0.024; novec.wall = 0.006; novec.floor = 0.006;
+    novec.material = PlateMaterial{"Copper", 390};
+    novec.wettedMode = WettedMode::Bath;
+    novec.load.sources = {HeatSourceRect{0.014, 0.014, 0.012, 0.012, 20, "die"}};
+    novec.bathFamily = BathFamily::NucleatePool;
+    novec.bathFluid = "Novec649";
+    novec.bathPressure = 101325;
+    novec.bathTemp = 194.7;
+    novec.bathPouredBasis = "mass";
+    novec.bathPouredValue = 0.012;
+    novec.bathLoop = BathLoop::Closed;
+    v.push_back(novec);
+
+    // sources validation/golden/cases/plate-bath-water-vac.json
+    PlateDesignPreset watervac;
+    watervac.id = "water-vacuum-bath";
+    watervac.name = "Water vacuum bath";
+    watervac.description =
+        "The LN2-pot copper cavity holding water pumped down to ≈ 5 kPa: the pool boils sub-ambient "
+        "(Tsat ≈ 33 °C). The low-pressure Cooper correlation extrapolation is flagged "
+        "(BATH_LOWPR_COOPER) — an accepted caveat of the sub-atmospheric showcase.";
+    watervac.meshName = "LN2 pot (procedural)";
+    watervac.px = 0.04; watervac.py = 0.04; watervac.pz = 0.024; watervac.wall = 0.006;
+    watervac.floor = 0.006;
+    watervac.material = PlateMaterial{"Copper", 390};
+    watervac.wettedMode = WettedMode::Bath;
+    watervac.load.sources = {HeatSourceRect{0.014, 0.014, 0.012, 0.012, 40, "die"}};
+    watervac.bathFamily = BathFamily::NucleatePool;
+    watervac.bathFluid = "Water";
+    watervac.bathPressure = 5000;
+    watervac.bathTemp = 194.7;
+    watervac.bathPouredBasis = "mass";
+    watervac.bathPouredValue = 0.007;
+    v.push_back(watervac);
+
+    // sources validation/golden/cases/plate-tec-flooded.json (TEC composes with a bath — the E0
+    // alternative has no sealed cavity for the preset void-classification guard).
+    PlateDesignPreset tec;
+    tec.id = "tec-cold-plate";
+    tec.name = "TEC cold plate";
+    tec.description =
+        "A thermoelectric (Peltier) stage under the die, pumping its heat into the LN2-pot copper "
+        "plate cooled by a dry-ice/IPA natural-convection bath (≈ −78.5 °C). The die junction sits "
+        "below the plate base at the TEC cold-side temperature.";
+    tec.meshName = "LN2 pot (procedural)";
+    tec.px = 0.04; tec.py = 0.04; tec.pz = 0.024; tec.wall = 0.006; tec.floor = 0.006;
+    tec.material = PlateMaterial{"Copper", 390};
+    tec.wettedMode = WettedMode::Bath;
+    HeatSourceRect tecDie{0.014, 0.014, 0.012, 0.012, 4, "die"};
+    tecDie.tec = TecStageSpec{57, 66, 6.4, 14.4, 300, 2, std::nullopt};
+    tec.load.sources = {tecDie};
+    tec.bathFamily = BathFamily::NaturalConvection;
+    tec.bathFluid = "IPA";
+    tec.bathPressure = 101325;
+    tec.bathTemp = 194.7;
+    tec.bathPouredBasis = "volume";
+    tec.bathPouredValue = 7e-6;
+    v.push_back(tec);
+
+    // sources validation/golden/cases/plate-sc-sco2-mild.json (waterblock-style channel geometry).
+    PlateDesignPreset sco2;
+    sco2.id = "sco2-block";
+    sco2.name = "Supercritical CO₂ block (EXPERIMENTAL)";
+    sco2.description =
+        "The waterblock channel run with supercritical CO₂ (R744) above the critical point: ≈ 32 °C "
+        "inlet at 80 bar stays a single dense phase (no boiling, no dryout). Uses the EXPERIMENTAL "
+        "Jackson heat-transfer correlation.";
+    sco2.meshName = "Waterblock (procedural)";
+    sco2.material = PlateMaterial{"Copper", 390};
+    sco2.wettedMode = WettedMode::InternalChannels;
+    sco2.load.sources = {HeatSourceRect{0.024, 0.005, 0.012, 0.01, 200, "die"}};
+    sco2.wbX = 0.06; sco2.wbY = 0.02; sco2.wbZ = 0.008; sco2.wbChW = 0.005;
+    sco2.wbChX0 = 0.002; sco2.wbChX1 = 0.058; sco2.wbChZ0 = 0.002; sco2.wbChZ1 = 0.006;
+    sco2.chPhase = ChannelPhase::Supercritical;
+    sco2.chInletTemperature = 305;
+    sco2.chMdot = 0.06;  // the ζ golden's mdotTotal — cleanest solve on the waterblock channel
+    sco2.chInletPressure = 8e6;
+    sco2.chInlet = PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
+    sco2.chOutlet = PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    v.push_back(sco2);
     return v;
   }();
   return presets;
@@ -778,11 +873,17 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
     plate.channels.bathTemp = preset->bathTemp;
     plate.channels.bathPouredBasis = preset->bathPouredBasis;
     plate.channels.bathPouredValue = preset->bathPouredValue;
+    // E7ε: set unconditionally so a preset load is deterministic (a Closed preset seeds Closed;
+    // every other bath preset resets to Open — loading Novec-closed then Water-vac must not carry
+    // Closed over). Open == default ⇒ still absent on serialize (byte-identical). Mirror of
+    // plateSlice.ts; selectEffectiveBathSpec only honors Closed for a nucleatePool bath.
+    plate.channels.bathLoop = preset->bathLoop;
     plate.channels.bathSeal = bathPotSeal(preset->px, preset->py, preset->pz, preset->wall);
   } else {
     plate.channels.enabled = true;
     plate.channels.source = ChannelsSource::Manual;
-    plate.channels.phase = ChannelPhase::SinglePhase;
+    // E7β singlePhase (default) or E7ζ supercritical; the derive hardcodes the fluid per phase.
+    plate.channels.phase = preset->chPhase;
     plate.channels.inletTemperature = preset->chInletTemperature;
     plate.channels.mdotManual = preset->chMdot;
     plate.channels.inletPressureManual = preset->chInletPressure;

@@ -35,14 +35,35 @@ int countCells(const std::vector<uint8_t>& cls, uint8_t value) {
 
 void testRegistry() {
   const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
-  ct::check(presets.size() == 3, "three design presets ship");
-  if (presets.size() < 3) return;
+  ct::check(presets.size() == 7, "seven design presets ship");
+  if (presets.size() < 7) return;
   ct::check(presets[0].id == "ln2-pot" && presets[0].name == "LN2 pot", "LN2 pot preset");
   ct::check(presets[1].id == "dry-ice-pot" && presets[1].name == "Dry-ice bath",
             "dry-ice pot preset");
   ct::check(presets[2].id == "waterblock" && presets[2].name == "Waterblock" &&
                 presets[2].wettedMode == cryo::WettedMode::InternalChannels,
             "waterblock preset (E7β)");
+  // E7 mode-showcase presets (this lane). Names are byte-identical to designPresets.ts (the sCO₂
+  // name carries U+2082 subscript two); ids mirror the web registry.
+  ct::check(presets[3].id == "novec-immersion" && presets[3].name == "Novec immersion" &&
+                presets[3].wettedMode == cryo::WettedMode::Bath &&
+                presets[3].bathFluid == "Novec649" &&
+                presets[3].bathLoop == cryo::BathLoop::Closed,
+            "novec-immersion preset (closed-loop nucleatePool Novec 649)");
+  ct::check(presets[4].id == "water-vacuum-bath" && presets[4].name == "Water vacuum bath" &&
+                presets[4].bathFluid == "Water" && presets[4].bathPressure == 5000 &&
+                presets[4].bathLoop == cryo::BathLoop::Open,
+            "water-vacuum-bath preset (sub-atmospheric water pool)");
+  ct::check(presets[5].id == "tec-cold-plate" && presets[5].name == "TEC cold plate" &&
+                presets[5].bathFamily == cryo::BathFamily::NaturalConvection &&
+                presets[5].load.sources.size() == 1 && presets[5].load.sources[0].tec.has_value(),
+            "tec-cold-plate preset (TEC over an IPA natural-convection bath)");
+  ct::check(presets[6].id == "sco2-block" &&
+                presets[6].name == "Supercritical CO₂ block (EXPERIMENTAL)" &&
+                presets[6].wettedMode == cryo::WettedMode::InternalChannels &&
+                presets[6].chPhase == cryo::ChannelPhase::Supercritical &&
+                presets[6].chInletPressure == 8e6,
+            "sco2-block preset (supercritical R744 waterblock)");
 
   // LN2 pot reproduces the α-golden rim seal exactly.
   const cryo::PortRegion seal = ca::bathPotSeal(0.04, 0.04, 0.024, 0.006);
@@ -192,21 +213,23 @@ void testDryIceSolve() {
 // channel so it classifies VOID_INTERNAL (exactly one cavity). A missing/broken port would flood the
 // channel to VOID_OUTSIDE (0 cavities), failing loudly before any solve.
 void testWaterblockInvariant() {
-  const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
-  if (presets.size() < 3) return;
-  const ca::PlateDesignPreset& wb = presets[2];
-  ct::check(wb.wettedMode == cryo::WettedMode::InternalChannels, "waterblock is internalChannels");
-  for (const double vs : {0.001, 0.002}) {
-    const cryo::TriangleMesh mesh = cp::generateWaterblockMesh(
-        wb.wbX, wb.wbY, wb.wbZ, wb.wbChW, wb.wbChX0, wb.wbChX1, wb.wbChZ0, wb.wbChZ1);
-    const cp::VoxelizeOutcome vox = cp::voxelize(mesh, vs);
-    ct::check(vox.ok, "waterblock voxelizes");
-    if (!vox.ok) continue;
-    const std::vector<uint8_t> cls = cp::classifyVoidsSealed(vox.grid, wb.chInlet, wb.chOutlet);
-    const cp::LabelComponentsResult lc = cp::labelComponents(vox.grid, cls);
-    ct::check(lc.count == 1, "waterblock exactly one ported channel cavity",
-              "count=" + std::to_string(lc.count));
-    ct::check(countCells(cls, 2) > 0, "waterblock channel interior cells present");
+  // Covers every internalChannels preset (the E7β waterblock AND the E7ζ sco2-block, which shares
+  // the same ported-channel geometry) — each must classify EXACTLY one enclosed VOID_INTERNAL
+  // channel with the two ports as seals.
+  for (const ca::PlateDesignPreset& wb : ca::plateDesignPresets()) {
+    if (wb.wettedMode != cryo::WettedMode::InternalChannels) continue;
+    for (const double vs : {0.001, 0.002}) {
+      const cryo::TriangleMesh mesh = cp::generateWaterblockMesh(
+          wb.wbX, wb.wbY, wb.wbZ, wb.wbChW, wb.wbChX0, wb.wbChX1, wb.wbChZ0, wb.wbChZ1);
+      const cp::VoxelizeOutcome vox = cp::voxelize(mesh, vs);
+      ct::check(vox.ok, wb.id + " voxelizes");
+      if (!vox.ok) continue;
+      const std::vector<uint8_t> cls = cp::classifyVoidsSealed(vox.grid, wb.chInlet, wb.chOutlet);
+      const cp::LabelComponentsResult lc = cp::labelComponents(vox.grid, cls);
+      ct::check(lc.count == 1, wb.id + " exactly one ported channel cavity",
+                "count=" + std::to_string(lc.count));
+      ct::check(countCells(cls, 2) > 0, wb.id + " channel interior cells present");
+    }
   }
 }
 
@@ -338,6 +361,82 @@ void testLoadPathVoidGuard() {
             "guard: the failed result carries the F10 load-path message");
 }
 
+// E7 mode-showcase presets: the store re-derives the runtime specs from the seeded channels-UI
+// keys (mirror of designPresets.test.ts "registry + config"). CoolProp-free — spec assembly only.
+void testShowcasePresetSeeding() {
+  // novec-immersion: closed-loop nucleatePool Novec 649 → a closed-loop bath spec.
+  ca::AppState st;
+  st.loadPlateDesignPreset("novec-immersion");
+  ct::check(st.plate.channels.bathLoop == cryo::BathLoop::Closed, "novec seeds bathLoop=Closed");
+  const std::optional<cryo::BathSpec> nb = st.effectiveBathSpec();
+  ct::check(nb.has_value() && nb->fluid == "Novec649" && nb->loop.has_value() &&
+                *nb->loop == cryo::BathLoop::Closed && nb->pressure.has_value() &&
+                *nb->pressure == 101325 && nb->poured.massKg.has_value() &&
+                *nb->poured.massKg == 0.012,
+            "novec re-derives a closed-loop nucleatePool Novec 649 bath spec");
+
+  // Determinism guard (mirror of the web test): novec-closed → water-vac-open must reset bathLoop.
+  st.loadPlateDesignPreset("water-vacuum-bath");
+  ct::check(st.plate.channels.bathLoop == cryo::BathLoop::Open,
+            "loading an open-loop preset after a closed one resets bathLoop to Open");
+  const std::optional<cryo::BathSpec> wv = st.effectiveBathSpec();
+  ct::check(wv.has_value() && wv->fluid == "Water" && !wv->loop.has_value() &&
+                wv->pressure.has_value() && *wv->pressure == 5000,
+            "water-vac re-derives an open-loop nucleatePool Water bath spec at 5 kPa");
+
+  // tec-cold-plate: the TEC rides the die load; the bath is naturalConvection IPA.
+  ca::AppState tec;
+  tec.loadPlateDesignPreset("tec-cold-plate");
+  ct::check(tec.plate.load.sources.size() == 1 && tec.plate.load.sources[0].tec.has_value() &&
+                tec.plate.load.sources[0].tec->current == 2 &&
+                tec.plate.load.sources[0].tec->qMax == 57,
+            "tec-cold-plate seeds a TEC on the die load");
+  const std::optional<cryo::BathSpec> tb = tec.effectiveBathSpec();
+  ct::check(tb.has_value() && tb->family == cryo::BathFamily::NaturalConvection &&
+                tb->fluid == "IPA",
+            "tec-cold-plate re-derives a naturalConvection IPA bath spec");
+
+  // sco2-block: a supercritical channel spec (the derive hardcodes R744).
+  ca::AppState sco2;
+  sco2.loadPlateDesignPreset("sco2-block");
+  ct::check(sco2.plate.channels.phase == cryo::ChannelPhase::Supercritical,
+            "sco2 seeds phase=Supercritical");
+  const std::optional<cryo::ChannelFlowSpec> cs = sco2.effectiveChannelSpec();
+  ct::check(cs.has_value() && cs->refrigerant == "R744" && cs->phase.has_value() &&
+                *cs->phase == cryo::ChannelPhase::Supercritical && cs->inletPressure == 8e6,
+            "sco2 re-derives a supercritical R744 channel spec");
+}
+
+// tec-cold-plate end-to-end (CoolProp-free — naturalConvection/IPA, like testDryIceSolve): the TEC
+// stage composes with the bath and lands a stage, proving TEC+bath is a supported composition (no
+// TEC_UNSUPPORTED_MODE). The CoolProp-backed presets are proven in solver_thread_test (app path).
+void testTecBathSolve() {
+  ca::AppState st;
+  st.loadPlateDesignPreset("tec-cold-plate");
+  st.plate.voxelSize = 0.002;
+  const std::optional<cryo::PlateSimInput> in = st.plateInput();
+  ct::check(in.has_value(), "tec-cold-plate assembles a plate input");
+  if (!in.has_value()) return;
+  ct::check(in->bath.has_value() && in->bath->family == cryo::BathFamily::NaturalConvection &&
+                in->load.sources.size() == 1 && in->load.sources[0].tec.has_value(),
+            "tec-cold-plate input: naturalConvection bath + TEC on the die");
+  const cryo::PlateSimResult r = cp::simulatePlate(*in, std::nullopt);
+  ct::check(r.ok, "tec-cold-plate solves (TEC over a naturalConvection bath, CoolProp-free)",
+            r.error.value_or(""));
+  bool unsupported = false;
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == "TEC_UNSUPPORTED_MODE") unsupported = true;
+  ct::check(!unsupported, "tec-cold-plate: TEC composes with the bath (no TEC_UNSUPPORTED_MODE)");
+  ct::check(r.tecStages.has_value() && r.tecStages->size() == 1,
+            "tec-cold-plate: exactly one TEC stage lands");
+  if (r.tecStages.has_value() && !r.tecStages->empty()) {
+    const cryo::TecStageResult& s = (*r.tecStages)[0];
+    ct::check(std::abs(s.Qc - 4) < 1e-6, "tec-cold-plate: Qc = die load (4 W)");
+    ct::check(s.Tc < s.Th, "tec-cold-plate: the TEC lifts heat (Tc < Th)");
+    ct::check(s.Th > 194.7, "tec-cold-plate: hot side above the bath");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -351,5 +450,7 @@ int main() {
   testWaterblockMeshPin();
   testWaterblockSolve();
   testLoadPathVoidGuard();
+  testShowcasePresetSeeding();
+  testTecBathSolve();
   return ct::exitCode();
 }

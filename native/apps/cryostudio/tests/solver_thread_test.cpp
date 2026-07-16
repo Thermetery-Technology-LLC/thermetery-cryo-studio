@@ -358,6 +358,84 @@ void checkBathAppPath() {
         "bath fallback: exactly one critical BATH_TABLE_MISSING from the solve core");
   check(!fb.bath.has_value(), "bath fallback: no bath readouts on the refused solve");
 }
+
+bool noCritical(const std::vector<cryo::SimWarning>& warnings) {
+  for (const cryo::SimWarning& w : warnings)
+    if (w.severity == cryo::WarningSeverity::Critical) return false;
+  return true;
+}
+
+// This lane — the four E7 mode-showcase presets through the REAL native app path
+// (loadPlateDesignPreset → plateInput → preparePlateRun → simulatePlate), the seam the SolverThread
+// drives. Each must SOLVE with its expected caveat and NO critical warning. Physics are sourced
+// from the validated golden inputs (novec-closed / water-vac / tec-flooded / sc-sco2-mild); the web
+// twin is designPresets.test.ts "E7 mode-showcase presets — app-path solve".
+cryo::PlateSimResult runPresetAppPath(cryo::PropsAPI& props, const std::string& id, double voxel,
+                                      std::optional<cryo::PlateSimInput>& inputOut) {
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset(id);
+  st.plate.voxelSize = voxel;
+  inputOut = st.plateInput();
+  if (!inputOut.has_value()) {
+    check(false, "preset assembles a plate input");
+    return {};
+  }
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(props, *inputOut);
+  cryo::PlateSimResult r = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                      prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) r.warnings.push_back(w);
+  return r;
+}
+
+void checkShowcasePresetAppPaths() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::optional<cryo::PlateSimInput> in;
+
+  // novec-immersion — closed-loop nucleatePool Novec 649 (BATH_CONDENSER_ASSUMED).
+  cryo::PlateSimResult novec = runPresetAppPath(*props, "novec-immersion", 0.002, in);
+  check(in.has_value() && in->bath.has_value() && in->bath->fluid == "Novec649" &&
+            in->bath->loop.has_value() && *in->bath->loop == cryo::BathLoop::Closed,
+        "novec-immersion assembles a closed-loop Novec 649 nucleatePool bath");
+  check(novec.ok, "app-path novec-immersion solves");
+  check(hasCode(novec.warnings, "BATH_CONDENSER_ASSUMED"),
+        "app-path novec-immersion carries BATH_CONDENSER_ASSUMED (closed loop)");
+  check(novec.bath.has_value(), "app-path novec-immersion carries bath readouts");
+  check(noCritical(novec.warnings), "app-path novec-immersion: no critical warning");
+
+  // water-vacuum-bath — sub-atmospheric water pool (BATH_LOWPR_COOPER; open loop).
+  cryo::PlateSimResult wv = runPresetAppPath(*props, "water-vacuum-bath", 0.002, in);
+  check(in.has_value() && in->bath.has_value() && in->bath->fluid == "Water" &&
+            !in->bath->loop.has_value(),
+        "water-vacuum-bath assembles an open-loop Water nucleatePool bath");
+  check(wv.ok, "app-path water-vacuum-bath solves");
+  check(hasCode(wv.warnings, "BATH_LOWPR_COOPER"),
+        "app-path water-vacuum-bath carries the accepted BATH_LOWPR_COOPER caveat");
+  check(!hasCode(wv.warnings, "BATH_CONDENSER_ASSUMED"),
+        "app-path water-vacuum-bath is open loop (no BATH_CONDENSER_ASSUMED)");
+  check(noCritical(wv.warnings), "app-path water-vacuum-bath: no critical warning");
+
+  // tec-cold-plate — TEC over a naturalConvection IPA bath (no TEC_UNSUPPORTED_MODE).
+  cryo::PlateSimResult tec = runPresetAppPath(*props, "tec-cold-plate", 0.002, in);
+  check(tec.ok, "app-path tec-cold-plate solves");
+  check(!hasCode(tec.warnings, "TEC_UNSUPPORTED_MODE"),
+        "app-path tec-cold-plate: TEC composes with the bath");
+  check(tec.tecStages.has_value() && tec.tecStages->size() == 1,
+        "app-path tec-cold-plate lands one TEC stage");
+  check(noCritical(tec.warnings), "app-path tec-cold-plate: no critical warning");
+
+  // sco2-block — supercritical R744 through the waterblock channel (EXPERIMENTAL).
+  cryo::PlateSimResult sco2 = runPresetAppPath(*props, "sco2-block", 0.001, in);
+  check(in.has_value() && in->channels.has_value() && in->channels->phase.has_value() &&
+            *in->channels->phase == cryo::ChannelPhase::Supercritical &&
+            in->channels->refrigerant == "R744",
+        "sco2-block assembles a supercritical R744 channel spec");
+  check(sco2.ok, "app-path sco2-block solves");
+  check(sco2.channels.has_value() && sco2.channels->phase.has_value() &&
+            *sco2.channels->phase == cryo::ChannelPhase::Supercritical,
+        "app-path sco2-block result is supercritical");
+  check(hasCode(sco2.warnings, "SC_EXPERIMENTAL"), "app-path sco2-block is loudly EXPERIMENTAL");
+  check(noCritical(sco2.warnings), "app-path sco2-block: no critical warning");
+}
 #endif  // CRYO_HAVE_COOLPROP
 
 cryo::PlateSimInput sampleInput() {
@@ -405,6 +483,7 @@ int main() {
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
+  checkShowcasePresetAppPaths(); // this lane — the four E7 mode-showcase presets, app path
 #endif
   return failures == 0 ? 0 : 1;
 }

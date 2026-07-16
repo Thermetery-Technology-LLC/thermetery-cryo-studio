@@ -268,9 +268,15 @@ struct PlateDesignPreset {
   double bathTemp{194.7};
   std::string bathPouredBasis{"volume"};
   double bathPouredValue{1e-5};
+  // E7ε vapor-loop discriminant (nucleatePool bath only): Closed seeds channels.bathLoop = Closed
+  // (BATH_CONDENSER_ASSUMED). Default Open ⇒ byte-identical to every pre-ε bath preset.
+  BathLoop bathLoop{BathLoop::Open};
   // E7β waterblock (Q-E7-3): populated when wettedMode == InternalChannels — the single straight-
-  // through-channel mesh params + the single-phase channel config the store seeds (fixed Water).
+  // through-channel mesh params + the channel config the store seeds. `chPhase` selects the march:
+  // SinglePhase (default, fixed Water) or Supercritical (E7ζ, fixed R744 — the derive hardcodes the
+  // fluid per phase, so no fluid field is needed).
   double wbX{0}, wbY{0}, wbZ{0}, wbChW{0}, wbChX0{0}, wbChX1{0}, wbChZ0{0}, wbChZ1{0};
+  ChannelPhase chPhase{ChannelPhase::SinglePhase};
   double chInletTemperature{300}, chMdot{0}, chInletPressure{2e5};
   PortRegion chInlet{PortBox{}}, chOutlet{PortBox{}};
 };

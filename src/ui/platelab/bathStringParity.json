@@ -1,5 +1,5 @@
 {
-  "_comment": "E7δ Plate-Lab UI string-parity contract (ui F2 / regress#8; GENERALIZED at δ-final beyond the α bath strings to cover the E7β single-phase, E7γ TEC, and E7ε loop/fluid mirrored strings — the file name is kept to avoid churning the two gate imports; recorded in the δ-final status section). At δ-final review it was EXTENDED (ui MAJOR 1 / regress NOTE 4) to close the exhaustiveness gap flagged on the TEC panel: the 7 TEC datasheet-entry labels + the COP readout + the 8 per-field TEC datasheet tooltips (ui NOTE 6, now mirrored native-side) + the family-generic 'Nucleate pool' bath-title fallback (ui#4) + the 'TEC not applied in this cooling mode' unsupported-mode note (ui NOTE 5) are all now gated. The SINGLE source of truth for the mirrored Plate-Lab strings. Both engines verify their own UI sources against this list: bathStringParity.test.ts (web) and cryostudio::bath_string_parity (native). A one-sided edit to any listed string makes that side's source stop containing the manifest entry, so that side's gate fails until the manifest AND the other engine are updated too — a one-sided edit cannot ship CI-green. Each entry is matched after a normalization that collapses ASCII whitespace runs and removes JS/C++ adjacent-literal concatenation joins (' + ' / \" + \" / \" \"), so JSX line-wraps and C++ literal splits are format-agnostic. Special chars are raw UTF-8 on both sides (U+2248 approx, U+2212 minus, U+00B0 degree, U+2014 em-dash, U+0394 capital delta) and pass through untouched. Composed-with-VARIABLE readouts (e.g. \"cm\"+kSuperscriptTwo, or the runaway note built with kEmDash) are out of scope for this substring gate — only strings that are LITERALS on both sides are listed; exhaustiveness is still not machine-enforced (recorded residual limitation).",
+  "_comment": "E7δ Plate-Lab UI string-parity contract (ui F2 / regress#8; GENERALIZED at δ-final beyond the α bath strings to cover the E7β single-phase, E7γ TEC, and E7ε loop/fluid mirrored strings — the file name is kept to avoid churning the two gate imports; recorded in the δ-final status section). At δ-final review it was EXTENDED (ui MAJOR 1 / regress NOTE 4) to close the exhaustiveness gap flagged on the TEC panel: the 7 TEC datasheet-entry labels + the COP readout + the 8 per-field TEC datasheet tooltips (ui NOTE 6, now mirrored native-side) + the family-generic 'Nucleate pool' bath-title fallback (ui#4) + the 'TEC not applied in this cooling mode' unsupported-mode note (ui NOTE 5) are all now gated. The SINGLE source of truth for the mirrored Plate-Lab strings. Both engines verify their own UI sources against this list: bathStringParity.test.ts (web) and cryostudio::bath_string_parity (native). A one-sided edit to any listed string makes that side's source stop containing the manifest entry, so that side's gate fails until the manifest AND the other engine are updated too — a one-sided edit cannot ship CI-green. Each entry is matched after a normalization that collapses ASCII whitespace runs and removes JS/C++ adjacent-literal concatenation joins (' + ' / \" + \" / \" \"), so JSX line-wraps and C++ literal splits are format-agnostic. Special chars are raw UTF-8 on both sides (U+2248 approx, U+2212 minus, U+00B0 degree, U+2014 em-dash, U+0394 capital delta) and pass through untouched. Composed-with-VARIABLE readouts (e.g. \"cm\"+kSuperscriptTwo, or the runaway note built with kEmDash) are out of scope for this substring gate — only strings that are LITERALS on both sides are listed; exhaustiveness is still not machine-enforced (recorded residual limitation). The design-preset DROPDOWN LABELS (Load design preset combo) are rendered dynamically from the preset registries rather than as literals in the panel sources, so the registries are added to the source lists to gate those labels byte-identically: designPresets.ts (web, REPO_ROOT-relative) and libs/app/src/app_state.cpp (native, reached from CRYO_NATIVE_UI_DIR via a relative escape — the native gate joins uiDir + '/' + entry).",
   "webSources": [
     "src/ui/platelab/platePanelModel.ts",
     "src/ui/platelab/resultsPanelModel.ts",
@@ -7,7 +7,8 @@
     "src/ui/platelab/ChannelsCard.tsx",
     "src/ui/platelab/LoadMapEditor.tsx",
     "src/ui/platelab/MeshPanel.tsx",
-    "src/ui/platelab/ViewportHud.tsx"
+    "src/ui/platelab/ViewportHud.tsx",
+    "src/domain/plate/designPresets.ts"
   ],
   "nativeSources": [
     "plate_panel_model.cpp",
@@ -15,7 +16,8 @@
     "controls_panel.cpp",
     "loadmap_editor.cpp",
     "geometry_panel.cpp",
-    "plate_viewport.cpp"
+    "plate_viewport.cpp",
+    "../../../../libs/app/src/app_state.cpp"
   ],
   "strings": [
     "LN2 pot",
@@ -92,6 +94,10 @@
     "supercritical h: Jackson correlation (EXPERIMENTAL)",
     "supercritical — no dryout",
     "Mass flow ṁ",
-    "CAD surface"
+    "CAD surface",
+    "Novec immersion",
+    "Water vacuum bath",
+    "TEC cold plate",
+    "Supercritical CO₂ block (EXPERIMENTAL)"
   ]
 }

@@ -30,6 +30,12 @@ export interface PlateDesignPresetBath {
   bathTemp: number; // K (naturalConvection)
   pouredBasis: 'volume' | 'mass';
   pouredValue: number; // m³ (volume) or kg (mass)
+  /**
+   * E7ε vapor-loop discriminant (nucleatePool only). 'closed' seeds channels.bathLoop = 'closed'
+   * so the store re-derives BathSpec.loop = 'closed' (an ideal condenser returns the condensate —
+   * BATH_CONDENSER_ASSUMED). Absent ⇒ open (byte-identical to every pre-ε bath preset).
+   */
+  loop?: 'closed';
   seal: PortRegion;
 }
 
@@ -39,6 +45,13 @@ export interface PlateDesignPresetBath {
  * fixed Water (R718); the two ports feed the enclosed channel.
  */
 export interface PlateDesignPresetChannels {
+  /**
+   * E7β single-phase waterblock (default, fixed Water) or E7ζ supercritical sCO₂ march
+   * (EXPERIMENTAL, fixed R744 — the derive hardcodes the fluid per phase). Absent ⇒ singlePhase,
+   * byte-identical to the shipped waterblock. A supercritical preset carries an above-critical
+   * `inletPressure` (the derive/prep refuses a sub-Pcrit spec before the solve).
+   */
+  phase?: 'singlePhase' | 'supercritical';
   inletTemperature: number; // K
   mdot: number; // kg/s
   inletPressure: number; // Pa
@@ -226,6 +239,117 @@ export const plateDesignPresets: PlateDesignPreset[] = [
       inletTemperature: 300,
       mdot: 0.02,
       inletPressure: 2e5,
+      inlet: WB_INLET,
+      outlet: WB_OUTLET,
+    },
+  },
+  // -------------------------------------------------------------------------------------------
+  // E7 mode-showcase presets (this lane). Physics parameters are sourced from the VALIDATED
+  // golden case inputs under validation/golden/cases/ — reused, not invented. All three bath
+  // presets reuse the 40×40×24 mm LN2-pot geometry (their golden seals are the LN2-pot seal).
+  // -------------------------------------------------------------------------------------------
+  {
+    // sources validation/golden/cases/plate-bath-novec-closed.json
+    id: 'novec-immersion',
+    name: 'Novec immersion',
+    description:
+      'The LN2-pot copper cavity filled with Novec 649 as a closed-loop nucleate-pool bath: an ' +
+      'ideal condenser returns the condensate, so the pool boil-off is reported as a vapor-' +
+      'generation rate rather than consumed (nothing dries out).',
+    meshName: 'LN2 pot (procedural)',
+    buildMesh: () => generateBathPotMesh(LN2_PX, LN2_PY, LN2_PZ, LN2_WALL, LN2_FLOOR),
+    material: COPPER,
+    wettedMode: 'bath',
+    load: { sources: [{ x: 0.014, y: 0.014, w: 0.012, d: 0.012, power: 20, label: 'die' }] },
+    bath: {
+      family: 'nucleatePool',
+      fluid: 'Novec649',
+      pressure: 101325,
+      bathTemp: 194.7,
+      pouredBasis: 'mass',
+      pouredValue: 0.012,
+      loop: 'closed',
+      seal: bathPotSeal(LN2_PX, LN2_PY, LN2_PZ, LN2_WALL),
+    },
+  },
+  {
+    // sources validation/golden/cases/plate-bath-water-vac.json
+    id: 'water-vacuum-bath',
+    name: 'Water vacuum bath',
+    description:
+      'The LN2-pot copper cavity holding water pumped down to ≈ 5 kPa: the pool boils sub-ambient ' +
+      '(Tsat ≈ 33 °C). The low-pressure Cooper correlation extrapolation is flagged ' +
+      '(BATH_LOWPR_COOPER) — an accepted caveat of the sub-atmospheric showcase.',
+    meshName: 'LN2 pot (procedural)',
+    buildMesh: () => generateBathPotMesh(LN2_PX, LN2_PY, LN2_PZ, LN2_WALL, LN2_FLOOR),
+    material: COPPER,
+    wettedMode: 'bath',
+    load: { sources: [{ x: 0.014, y: 0.014, w: 0.012, d: 0.012, power: 40, label: 'die' }] },
+    bath: {
+      family: 'nucleatePool',
+      fluid: 'Water',
+      pressure: 5000,
+      bathTemp: 194.7,
+      pouredBasis: 'mass',
+      pouredValue: 0.007,
+      seal: bathPotSeal(LN2_PX, LN2_PY, LN2_PZ, LN2_WALL),
+    },
+  },
+  {
+    // sources validation/golden/cases/plate-tec-flooded.json (TEC composes with a bath — the E0
+    // alternative has no sealed cavity for the preset void-classification guard).
+    id: 'tec-cold-plate',
+    name: 'TEC cold plate',
+    description:
+      'A thermoelectric (Peltier) stage under the die, pumping its heat into the LN2-pot copper ' +
+      'plate cooled by a dry-ice/IPA natural-convection bath (≈ −78.5 °C). The die junction sits ' +
+      'below the plate base at the TEC cold-side temperature.',
+    meshName: 'LN2 pot (procedural)',
+    buildMesh: () => generateBathPotMesh(LN2_PX, LN2_PY, LN2_PZ, LN2_WALL, LN2_FLOOR),
+    material: COPPER,
+    wettedMode: 'bath',
+    load: {
+      sources: [
+        {
+          x: 0.014,
+          y: 0.014,
+          w: 0.012,
+          d: 0.012,
+          power: 4,
+          label: 'die',
+          tec: { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 2 },
+        },
+      ],
+    },
+    bath: {
+      family: 'naturalConvection',
+      fluid: 'IPA',
+      pressure: 101325,
+      bathTemp: 194.7,
+      pouredBasis: 'volume',
+      pouredValue: 7e-6,
+      seal: bathPotSeal(LN2_PX, LN2_PY, LN2_PZ, LN2_WALL),
+    },
+  },
+  {
+    // sources validation/golden/cases/plate-sc-sco2-mild.json (waterblock-style channel geometry).
+    id: 'sco2-block',
+    name: 'Supercritical CO₂ block (EXPERIMENTAL)',
+    description:
+      'The waterblock channel run with supercritical CO₂ (R744) above the critical point: ≈ 32 °C ' +
+      'inlet at 80 bar stays a single dense phase (no boiling, no dryout). Uses the EXPERIMENTAL ' +
+      'Jackson heat-transfer correlation.',
+    meshName: 'Waterblock (procedural)',
+    buildMesh: () =>
+      generateWaterblockMesh(WB_X, WB_Y, WB_Z, WB_CH_W, WB_CH_X0, WB_CH_X1, WB_CH_Z0, WB_CH_Z1),
+    material: COPPER,
+    wettedMode: 'internalChannels',
+    load: { sources: [{ x: 0.024, y: 0.005, w: 0.012, d: 0.01, power: 200, label: 'die' }] },
+    channels: {
+      phase: 'supercritical',
+      inletTemperature: 305,
+      mdot: 0.06, // the ζ golden's mdotTotal — cleanest solve on the waterblock channel
+      inletPressure: 8e6,
       inlet: WB_INLET,
       outlet: WB_OUTLET,
     },

@@ -10,7 +10,22 @@ import { buildLiquidPropTable } from '../../engine/plate/channels/singlePhase/li
 import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
 import { getProps } from '../../engine/props';
 import type { PropsAPI } from '../../engine/props/api';
-import type { BathSpec, PlateSimInput, TriangleMesh } from '../../engine/types';
+import type {
+  BathSpec,
+  LiquidPropTable,
+  PlateSimInput,
+  PlateSimResult,
+  SatTable,
+  SupercriticalPropTable,
+  TriangleMesh,
+} from '../../engine/types';
+import { useAppStore } from '../../store/appStore';
+import { derivePlateInput } from '../../store/plateInput';
+import {
+  prepareBathRun,
+  prepareSinglePhaseRun,
+  prepareSupercriticalRun,
+} from '../../engine/worker/channelsPrep';
 import { bathPotSeal, plateDesignPresets } from './designPresets';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +63,7 @@ function voidClassification(id: string, voxelSize: number) {
 }
 
 describe('E7δ plate design presets — void-classification invariant (D-E7-18 / F10)', () => {
-  it.each(['ln2-pot', 'dry-ice-pot'])(
+  it.each(['ln2-pot', 'dry-ice-pot', 'novec-immersion', 'water-vacuum-bath', 'tec-cold-plate'])(
     '%s: exactly one enclosed interior cavity and no exterior void (both voxel sizes)',
     (id) => {
       // Only the SUPPORTED voxel range (dx ≤ 2 mm; default 1 mm). dx ≳ 2.5 mm is a genuine
@@ -300,5 +315,188 @@ describe('E7δ waterblock preset — fresh single-phase solve vs the sp-golden p
     expect(result.warnings.map((w) => w.code)).not.toContain('SP_BOILING_ONSET');
     expect(result.Tmax).toBeGreaterThan(inletT); // the die runs above the coolant inlet
     expect(result.Tmax).toBeLessThan(table.Tsat); // and below saturation (single-phase valid)
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// E7 mode-showcase presets (this lane): four new presets exercising the E7 modes that shipped
+// without a preset. Physics parameters are sourced verbatim from the VALIDATED golden case inputs
+// (novec-closed / water-vac / tec-flooded / sc-sco2-mild). Each must SOLVE through the REAL app
+// path (store.loadPlateDesignPreset → derivePlateInput → the worker's per-phase prep dispatch →
+// runPlateSim), the same seam engine.worker.ts drives.
+// ---------------------------------------------------------------------------------------------
+
+/** Replica of engine.worker.ts's runPlate table-prep dispatch (bath / single-phase / supercritical). */
+function solveViaAppPath(props: PropsAPI, input: PlateSimInput): PlateSimResult {
+  let satTable: SatTable | null = null;
+  let liquidTable: LiquidPropTable | null = null;
+  let scTable: SupercriticalPropTable | null = null;
+  let prepWarnings: PlateSimResult['warnings'] = [];
+  let prepInput = input;
+  const channels = input.channels;
+  if (channels) {
+    const phase = channels.phase ?? 'twoPhase';
+    if (phase === 'singlePhase') {
+      const prep = prepareSinglePhaseRun(props, input);
+      prepInput = prep.input;
+      liquidTable = prep.liquidTable;
+      prepWarnings = prep.warnings;
+    } else if (phase === 'supercritical') {
+      const prep = prepareSupercriticalRun(props, input);
+      prepInput = prep.input;
+      scTable = prep.scTable;
+      prepWarnings = prep.warnings;
+    }
+  } else if (input.wettedMode === 'bath') {
+    const prep = prepareBathRun(props, input);
+    prepInput = prep.input;
+    satTable = prep.table;
+    prepWarnings = prep.warnings;
+  }
+  const result = runPlateSim(prepInput, undefined, satTable, liquidTable, scTable);
+  result.warnings.push(...prepWarnings);
+  return result;
+}
+
+/** Load a preset into the store, pin the voxel, and derive the runtime input (the real app seam). */
+function loadAndDerive(id: string, voxelSize: number): PlateSimInput {
+  useAppStore.getState().loadPlateDesignPreset(id);
+  useAppStore.getState().setPlate({ voxelSize });
+  const input = derivePlateInput(useAppStore.getState());
+  if (!input) throw new Error(`preset ${id} produced no runnable input`);
+  return input;
+}
+
+function criticalCodes(result: PlateSimResult): string[] {
+  return result.warnings.filter((w) => w.severity === 'critical').map((w) => w.code);
+}
+
+describe('E7 mode-showcase presets — registry + config (sourced from golden cases)', () => {
+  it('registers seven presets, the four new ones with the expected ids/labels/config', () => {
+    expect(plateDesignPresets).toHaveLength(7);
+    const byId = new Map(plateDesignPresets.map((p) => [p.id, p]));
+
+    expect(byId.get('novec-immersion')?.name).toBe('Novec immersion');
+    expect(byId.get('novec-immersion')?.bath).toMatchObject({
+      family: 'nucleatePool',
+      fluid: 'Novec649',
+      pressure: 101325,
+      pouredBasis: 'mass',
+      pouredValue: 0.012,
+      loop: 'closed',
+    });
+
+    expect(byId.get('water-vacuum-bath')?.name).toBe('Water vacuum bath');
+    expect(byId.get('water-vacuum-bath')?.bath).toMatchObject({
+      family: 'nucleatePool',
+      fluid: 'Water',
+      pressure: 5000,
+      pouredBasis: 'mass',
+      pouredValue: 0.007,
+    });
+    expect(byId.get('water-vacuum-bath')?.bath?.loop).toBeUndefined(); // open loop
+
+    expect(byId.get('tec-cold-plate')?.name).toBe('TEC cold plate');
+    expect(byId.get('tec-cold-plate')?.bath).toMatchObject({
+      family: 'naturalConvection',
+      fluid: 'IPA',
+      bathTemp: 194.7,
+      pouredBasis: 'volume',
+      pouredValue: 7e-6,
+    });
+    expect(byId.get('tec-cold-plate')?.load.sources[0].tec).toEqual({
+      qMax: 57,
+      dtMax: 66,
+      iMax: 6.4,
+      vMax: 14.4,
+      thRef: 300,
+      current: 2,
+    });
+
+    expect(byId.get('sco2-block')?.name).toBe('Supercritical CO₂ block (EXPERIMENTAL)');
+    expect(byId.get('sco2-block')?.wettedMode).toBe('internalChannels');
+    expect(byId.get('sco2-block')?.channels).toMatchObject({
+      phase: 'supercritical',
+      inletTemperature: 305,
+      mdot: 0.06,
+      inletPressure: 8e6,
+    });
+  });
+
+  it('loading a closed-loop preset then an open-loop preset does not carry the closed loop over', () => {
+    // The bathLoop determinism guard (plateSlice.loadPlateDesignPreset): every bath preset sets
+    // bathLoop unconditionally, so a stale 'closed' from a prior load never leaks.
+    useAppStore.getState().loadPlateDesignPreset('novec-immersion');
+    expect(useAppStore.getState().plate.channels.bathLoop).toBe('closed');
+    useAppStore.getState().loadPlateDesignPreset('water-vacuum-bath');
+    expect(useAppStore.getState().plate.channels.bathLoop).toBe('open');
+  });
+});
+
+describe('E7 mode-showcase presets — app-path solve (real CoolProp)', () => {
+  let props: PropsAPI;
+  beforeAll(async () => {
+    props = await getProps();
+  }, 60_000);
+
+  it('novec-immersion: closed-loop nucleate-pool Novec 649 solves (BATH_CONDENSER_ASSUMED, no critical)', () => {
+    const input = loadAndDerive('novec-immersion', 0.002);
+    expect(input.wettedMode).toBe('bath');
+    expect(input.bath?.fluid).toBe('Novec649');
+    expect(input.bath?.loop).toBe('closed'); // the closed-loop derive (nucleatePool only)
+    const r = solveViaAppPath(props, input);
+    expect(r.ok, r.error ?? 'solve failed').toBe(true);
+    expect(r.bath?.family).toBe('nucleatePool');
+    expect(r.bath?.poolDuty).toBeCloseTo(20, 0); // = die load (energy closure)
+    expect(r.warnings.map((w) => w.code)).toContain('BATH_CONDENSER_ASSUMED');
+    expect(criticalCodes(r), JSON.stringify(criticalCodes(r))).toEqual([]);
+    expect(r.Tmax).toBeGreaterThan(0);
+  });
+
+  it('water-vacuum-bath: ≈5 kPa water pool solves and surfaces the accepted BATH_LOWPR_COOPER caveat', () => {
+    const input = loadAndDerive('water-vacuum-bath', 0.002);
+    expect(input.bath?.fluid).toBe('Water');
+    expect(input.bath?.pressure).toBe(5000);
+    expect(input.bath?.loop).toBeUndefined(); // open loop
+    const r = solveViaAppPath(props, input);
+    expect(r.ok, r.error ?? 'solve failed').toBe(true);
+    expect(r.bath?.poolDuty).toBeCloseTo(40, 0);
+    // the expected + accepted sub-atmospheric Cooper-extrapolation caveat
+    expect(r.warnings.map((w) => w.code)).toContain('BATH_LOWPR_COOPER');
+    expect(r.warnings.map((w) => w.code)).not.toContain('BATH_CONDENSER_ASSUMED'); // open loop
+    expect(criticalCodes(r), JSON.stringify(criticalCodes(r))).toEqual([]);
+  });
+
+  it('tec-cold-plate: a TEC stage composes with a natural-convection bath (no TEC_UNSUPPORTED_MODE)', () => {
+    const input = loadAndDerive('tec-cold-plate', 0.002);
+    expect(input.wettedMode).toBe('bath');
+    expect(input.bath?.family).toBe('naturalConvection');
+    expect(input.load.sources[0].tec?.current).toBe(2);
+    const r = solveViaAppPath(props, input);
+    expect(r.ok, r.error ?? 'solve failed').toBe(true);
+    expect(r.warnings.map((w) => w.code)).not.toContain('TEC_UNSUPPORTED_MODE');
+    expect(r.tecStages, 'a TEC stage landed').toBeDefined();
+    expect(r.tecStages).toHaveLength(1);
+    const stage = r.tecStages![0];
+    expect(stage.Qc).toBeCloseTo(4, 5); // die power pumped from the cold side
+    expect(stage.Tc).toBeLessThan(stage.Th); // the TEC lifts heat: cold side below hot side
+    expect(stage.Th).toBeGreaterThan(194.7); // hot side above the bath
+    expect(criticalCodes(r), JSON.stringify(criticalCodes(r))).toEqual([]);
+  });
+
+  it('sco2-block: supercritical R744 through the waterblock channel solves (EXPERIMENTAL, no critical)', () => {
+    const input = loadAndDerive('sco2-block', 0.001);
+    expect(input.wettedMode).toBe('internalChannels');
+    expect(input.channels?.phase).toBe('supercritical');
+    expect(input.channels?.refrigerant).toBe('R744'); // fluid hardcoded by the derive
+    expect(input.channels?.inletPressure).toBe(8e6);
+    const r = solveViaAppPath(props, input);
+    expect(r.ok, r.error ?? 'solve failed').toBe(true);
+    expect(r.channels?.phase).toBe('supercritical');
+    // loudly EXPERIMENTAL (the intended framing), single dense phase — no boiling
+    expect(r.warnings.map((w) => w.code)).toContain('SC_EXPERIMENTAL');
+    expect(r.channels?.mixedExitTemperature).toBeGreaterThan(305);
+    expect(Number.isFinite(r.channels!.duty)).toBe(true);
+    expect(criticalCodes(r), JSON.stringify(criticalCodes(r))).toEqual([]);
   });
 });

@@ -22,8 +22,9 @@ struct DemoDesign {
   std::vector<PartEdge> edges;
 };
 
-/// Mirror of demos.ts `export const demos` — always exactly the two canned designs, in order:
-/// [0] r290-chiller-1kw, [1] cascade-minus45-400w.
+/// Mirror of demos.ts `export const demos` — the four canned designs, in order:
+/// [0] r290-chiller-1kw, [1] cascade-minus45-400w, [2] thermetery-cascade-neu2178-neu2183,
+/// [3] thermetery-single-njx2219gk (the last two are user-authored Thermetery designs).
 const std::vector<DemoDesign>& demos();
 
 /// Convenience lookup by id (not a TS export — demos.ts only exports the array — but useful

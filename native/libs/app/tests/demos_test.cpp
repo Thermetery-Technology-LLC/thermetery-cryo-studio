@@ -56,11 +56,11 @@ int main() {
     const std::vector<DemoDesign>& all = demos();
 
     // ---- structural validity (mirrors describe('demos: structural validity')) ----
-    check(all.size() == 2, "exactly two demos", "got " + std::to_string(all.size()));
+    check(all.size() == 4, "exactly four demos", "got " + std::to_string(all.size()));
     {
       std::set<std::string> ids;
       for (const auto& d : all) ids.insert(d.id);
-      check(ids.size() == 2, "demo ids are unique");
+      check(ids.size() == 4, "demo ids are unique");
       for (const auto& d : all) {
         check(!d.name.empty(), "demo '" + d.id + "' has non-empty name");
         check(!d.description.empty(), "demo '" + d.id + "' has non-empty description");
@@ -73,10 +73,20 @@ int main() {
     check(all[1].id == "cascade-minus45-400w", "demo[1] id verbatim", all[1].id);
     check(all[1].name == "Cascade \xe2\x88\x92""45 \xc2\xb0""C, 400 W", "demo[1] name verbatim",
           all[1].name);
+    // User-authored Thermetery demos (byte-identical to demos.ts names — the em-dash is U+2014).
+    check(all[2].id == "thermetery-cascade-neu2178-neu2183", "demo[2] id verbatim", all[2].id);
+    check(all[2].name == "Thermetery cascade \xe2\x80\x94 R404A/R1150 (NEU2178 + NEU2183)",
+          "demo[2] name verbatim", all[2].name);
+    check(all[3].id == "thermetery-single-njx2219gk", "demo[3] id verbatim", all[3].id);
+    check(all[3].name == "Thermetery 2 HP single-stage \xe2\x80\x94 R404A (NJX2219GK)",
+          "demo[3] name verbatim", all[3].name);
 
     // findDemo lookup.
     check(findDemo("r290-chiller-1kw") == &all[0], "findDemo locates demo[0] by id");
     check(findDemo("cascade-minus45-400w") == &all[1], "findDemo locates demo[1] by id");
+    check(findDemo("thermetery-cascade-neu2178-neu2183") == &all[2],
+          "findDemo locates demo[2] by id");
+    check(findDemo("thermetery-single-njx2219gk") == &all[3], "findDemo locates demo[3] by id");
     check(findDemo("nonexistent") == nullptr, "findDemo(unknown id) -> nullptr");
 
     for (const DemoDesign& demo : all) {
@@ -327,6 +337,78 @@ int main() {
           }
         }
       }
+    }
+
+    // ---- demo 3: Thermetery cascade R404A/R1150 (verbatim measured values) ----
+    {
+      const DemoDesign& demo = all[2];
+      auto byKind = [&](PartKind k) {
+        std::vector<const PartNode*> out;
+        for (const PartNode& n : demo.nodes)
+          if (kindOf(n.data) == k) out.push_back(&n);
+        return out;
+      };
+      check(demo.nodes.size() == 7, "demo3: 7 nodes", std::to_string(demo.nodes.size()));
+      check(demo.edges.size() == 8, "demo3: 8 edges", std::to_string(demo.edges.size()));
+      check(byKind(PartKind::Compressor).size() == 2, "demo3: two compressors");
+      check(byKind(PartKind::Cascadehx).size() == 1, "demo3: one cascadehx");
+
+      std::map<std::string, const PartNode*> nodeById;
+      for (const PartNode& n : demo.nodes) nodeById[n.id] = &n;
+
+      const auto& hi = std::get<CompressorData>(nodeById.at("thm-comp-hi")->data);
+      check(hi.refrigerant == "R404A", "demo3 high stage R404A", hi.refrigerant);
+      check(std::fabs(hi.displacement - 1.571e-5) < 1e-18, "demo3 high stage displacement 1.571e-5");
+      check(hi.etaVolumetric == 0.958, "demo3 high stage etaVolumetric 0.958");
+      check(hi.etaVolSlope == 0.0225, "demo3 high stage etaVolSlope 0.0225");
+      check(hi.etaIsentropic == 0.65, "demo3 high stage etaIsentropic 0.65");
+
+      const auto& lo = std::get<CompressorData>(nodeById.at("thm-comp-lo")->data);
+      check(lo.refrigerant == "R1150", "demo3 low stage R1150", lo.refrigerant);
+      check(std::fabs(lo.displacement - 1.68e-5) < 1e-18, "demo3 low stage displacement 1.68e-5");
+      check(lo.etaVolumetric == 0.234, "demo3 low stage etaVolumetric 0.234");
+      check(lo.etaVolSlope == 0.01, "demo3 low stage etaVolSlope 0.01");
+      check(lo.etaIsentropic == 0.55, "demo3 low stage etaIsentropic 0.55");
+
+      const auto& chx = std::get<CascadeHxData>(nodeById.at("thm-chx")->data);
+      check(chx.UA == 19, "demo3 cascadehx UA 19 W/K");
+      const auto& cond = std::get<CondenserData>(nodeById.at("thm-cond")->data);
+      check(cond.UA == 300, "demo3 condenser UA 300 W/K");
+      check(cond.mediumInletT == 303.15, "demo3 condenser mediumInletT 303.15 K");
+      check(cond.mediumFlowCapacity == 1200, "demo3 condenser mediumFlowCapacity 1200 W/K");
+      check(cond.subcooling == 3, "demo3 condenser subcooling 3 K");
+      const auto& plate = std::get<ColdPlateData>(nodeById.at("thm-plate")->data);
+      check(plate.Q == 300, "demo3 plate Q 300 W");
+      check(plate.linkedToPlateLab == false, "demo3 plate not linked");
+      check(std::get<TxvData>(nodeById.at("thm-txv-hi")->data).superheat == 5, "demo3 hi txv SH 5 K");
+      check(std::get<TxvData>(nodeById.at("thm-txv-lo")->data).superheat == 6, "demo3 lo txv SH 6 K");
+    }
+
+    // ---- demo 4: Thermetery 2 HP single-stage R404A (verbatim measured values) ----
+    {
+      const DemoDesign& demo = all[3];
+      check(demo.nodes.size() == 4, "demo4: 4 nodes", std::to_string(demo.nodes.size()));
+      check(demo.edges.size() == 4, "demo4: 4 edges", std::to_string(demo.edges.size()));
+      std::map<std::string, const PartNode*> nodeById;
+      for (const PartNode& n : demo.nodes) nodeById[n.id] = &n;
+
+      const auto& comp = std::get<CompressorData>(nodeById.at("thm-comp")->data);
+      check(comp.refrigerant == "R404A", "demo4 compressor R404A", comp.refrigerant);
+      check(std::fabs(comp.displacement - 3.788e-5) < 1e-18, "demo4 displacement 3.788e-5");
+      check(comp.etaVolumetric == 0.869, "demo4 etaVolumetric 0.869");
+      check(comp.etaVolSlope == 0.02, "demo4 etaVolSlope 0.02");
+      check(comp.etaIsentropic == 0.548, "demo4 etaIsentropic 0.548");
+      check(comp.heatLossFraction == 0.1, "demo4 heatLossFraction 0.1");
+
+      const auto& cond = std::get<CondenserData>(nodeById.at("thm-cond")->data);
+      check(cond.UA == 400, "demo4 condenser UA 400 W/K");
+      check(cond.mediumInletT == 303.15, "demo4 condenser mediumInletT 303.15 K");
+      check(cond.mediumFlowCapacity == 1500, "demo4 condenser mediumFlowCapacity 1500 W/K");
+      check(cond.subcooling == 4, "demo4 condenser subcooling 4 K");
+      check(std::get<TxvData>(nodeById.at("thm-txv")->data).superheat == 8, "demo4 txv SH 8 K");
+      const auto& plate = std::get<ColdPlateData>(nodeById.at("thm-plate")->data);
+      check(plate.Q == 500, "demo4 plate Q 500 W");
+      check(plate.linkedToPlateLab == false, "demo4 plate not linked");
     }
 
     std::printf("[demos] %zu demos checked\n", all.size());
