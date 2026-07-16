@@ -22,7 +22,9 @@ import { CYCLE_ENGINE_VERSION } from '../cycle/constants';
 import { E1_ENGINE_VERSION } from '../plate/channels/couple';
 import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { E7_SP_ENGINE_VERSION } from '../plate/channels/singlePhase/version';
+import { E7_SC_ENGINE_VERSION } from '../plate/channels/supercritical/version';
 import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
+import { buildSupercriticalPropTable } from '../plate/channels/supercritical/propTable';
 import { buildSatTable } from '../plate/channels/satTable';
 import { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
 import { runPlateSim } from '../plate';
@@ -34,6 +36,7 @@ import type {
   PlateSimInput,
   PlateSimResult,
   SatTable,
+  SupercriticalPropTable,
   SystemResult,
   SystemSpec,
 } from '../types';
@@ -109,6 +112,20 @@ export interface LiquidTableBuild {
   pressure: number;
 }
 
+/**
+ * E7ζ supercritical SupercriticalPropTable build inputs, written out explicitly (the LiquidTableBuild
+ * precedent). `tLo`/`tHi` are the band; `pressure` is the operating pressure (> Pcrit). The
+ * accuracy-based refinement + ≥90% cp-capture assertion run inside `buildSupercriticalPropTable`;
+ * the case authors `inletEnthalpy: 0` + `inletTemperature`, and materializePlate resolves
+ * `inletEnthalpy = table.h[0]` (the worker prep behavior).
+ */
+export interface SupercriticalTableBuild {
+  fluid: string;
+  tLo: number;
+  tHi: number;
+  pressure: number;
+}
+
 /** Plate input with mesh replaced by a generator reference (triangle soup never embedded). */
 export interface PlateCaseInput {
   /**
@@ -145,6 +162,8 @@ export interface PlateCaseInput {
   satTableBuild?: SatTableBuild;
   /** E7β single-phase case: rebuild the LiquidPropTable from props with this explicit band. */
   liquidTableBuild?: LiquidTableBuild;
+  /** E7ζ supercritical case: rebuild the SupercriticalPropTable from props with this explicit band. */
+  scTableBuild?: SupercriticalTableBuild;
 }
 
 export interface GoldenCase {
@@ -187,7 +206,7 @@ export function currentEngineBlock(): EngineBlock {
  * included because the E1 branch also stamps provenance.engineVersion. Extend as sp/tec land.
  */
 export function currentProvenanceVersions(): Set<string> {
-  return new Set<string>([E1_ENGINE_VERSION, E7_BATH_ENGINE_VERSION, E7_SP_ENGINE_VERSION]);
+  return new Set<string>([E1_ENGINE_VERSION, E7_BATH_ENGINE_VERSION, E7_SP_ENGINE_VERSION, E7_SC_ENGINE_VERSION]);
 }
 
 /**
@@ -253,7 +272,12 @@ function satTableFromJson(j: SatTableJson): SatTable {
 function materializePlate(
   input: PlateCaseInput,
   props: PropsAPI,
-): { plateInput: PlateSimInput; table: SatTable | null; liquidTable: LiquidPropTable | null } {
+): {
+  plateInput: PlateSimInput;
+  table: SatTable | null;
+  liquidTable: LiquidPropTable | null;
+  scTable: SupercriticalPropTable | null;
+} {
   const mesh =
     input.generator === 'bathPot'
       ? generateBathPot()
@@ -298,13 +322,13 @@ function materializePlate(
           `caseRunner: buildSatTable('${input.satTableBuild.fluid}') returned no table (${warnings.map((w) => w.code).join(', ')})`,
         );
       }
-      return { plateInput, table: built, liquidTable: null };
+      return { plateInput, table: built, liquidTable: null, scTable: null };
     }
     // naturalConvection: no SatTable (IPA is internal).
     if (input.satTable || input.satTableBuild) {
       throw new Error('caseRunner: naturalConvection bath case must not carry a SatTable (IPA is internal)');
     }
-    return { plateInput, table: null, liquidTable: null };
+    return { plateInput, table: null, liquidTable: null, scTable: null };
   }
 
   // E7β single-phase case: consumes a LiquidPropTable (Water, keyed on T), NOT a SatTable. Builds
@@ -328,7 +352,31 @@ function materializePlate(
       ...plateInput,
       channels: { ...input.channels, inletEnthalpy: built.h[0] },
     };
-    return { plateInput: spInput, table: null, liquidTable: built };
+    return { plateInput: spInput, table: null, liquidTable: built, scTable: null };
+  }
+
+  // E7ζ supercritical case: consumes a SupercriticalPropTable (CO2, keyed on T at P > Pcrit), NOT a
+  // SatTable. Builds it from scTableBuild (the worker RANGE policy written out) and resolves
+  // inletTemperature → inletEnthalpy off the table's low knot (prepareSupercriticalRun's behavior).
+  if (input.channels?.phase === 'supercritical') {
+    if (input.satTable || input.satTableBuild) {
+      throw new Error('caseRunner: supercritical case must not carry a SatTable (uses scTableBuild)');
+    }
+    if (!input.scTableBuild) {
+      throw new Error('caseRunner: supercritical case needs scTableBuild (CO2 SupercriticalPropTable)');
+    }
+    const b = input.scTableBuild;
+    const { table: built, warnings } = buildSupercriticalPropTable(props, b.fluid, b.tLo, b.tHi, b.pressure);
+    if (!built) {
+      throw new Error(
+        `caseRunner: buildSupercriticalPropTable('${b.fluid}') returned no table (${warnings.map((w) => w.code).join(', ')})`,
+      );
+    }
+    const scInput: PlateSimInput = {
+      ...plateInput,
+      channels: { ...input.channels, inletEnthalpy: built.h[0] },
+    };
+    return { plateInput: scInput, table: null, liquidTable: null, scTable: built };
   }
 
   // E0 conduction case: no channels and no flooded pool ⇒ no table.
@@ -336,7 +384,7 @@ function materializePlate(
     if (input.satTable || input.satTableBuild) {
       throw new Error('caseRunner: E0 plate case (no channels, no flooded) must not carry a SatTable');
     }
-    return { plateInput, table: null, liquidTable: null };
+    return { plateInput, table: null, liquidTable: null, scTable: null };
   }
 
   let table: SatTable;
@@ -362,7 +410,7 @@ function materializePlate(
     );
   }
 
-  return { plateInput, table, liquidTable: null };
+  return { plateInput, table, liquidTable: null, scTable: null };
 }
 
 /**
@@ -386,8 +434,8 @@ export function solveCase(
     const result = solveSystem(reviveCycleSpec(gcase.input as SystemSpec), props);
     return { result, warningCodes: normalizeWarningCodes(result.warnings) };
   }
-  const { plateInput, table, liquidTable } = materializePlate(gcase.input as PlateCaseInput, props);
-  const result = runPlateSim(plateInput, undefined, table, liquidTable);
+  const { plateInput, table, liquidTable, scTable } = materializePlate(gcase.input as PlateCaseInput, props);
+  const result = runPlateSim(plateInput, undefined, table, liquidTable, scTable);
   return { result, warningCodes: normalizeWarningCodes(result.warnings) };
 }
 

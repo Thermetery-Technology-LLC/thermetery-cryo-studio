@@ -26,11 +26,13 @@ import type {
   PlateSimResult,
   SatTable,
   SimWarning,
+  SupercriticalPropTable,
   WettedMode,
 } from '../types';
 import { runCoupledChannels } from './channels/couple';
 import { runSinglePhaseChannels } from './channels/singlePhase/couple';
 import { spPropsRange } from './channels/singlePhase/warnings';
+import { runSupercriticalChannels } from './channels/supercritical/couple';
 import { classifyVoidsSealed } from './channels/label';
 import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
@@ -276,6 +278,7 @@ export function runPlateSim(
   onProgress?: (pct: number | null, note: string) => void,
   satTable?: SatTable | null,
   liquidTable?: LiquidPropTable | null,
+  scTable?: SupercriticalPropTable | null,
 ): PlateSimResult {
   const progress = (pct: number | null, note: string): void => {
     if (onProgress) onProgress(pct, note);
@@ -608,7 +611,8 @@ export function runPlateSim(
     // to the two-phase branch and running the boiling closure. The guard is BEFORE the dispatch so
     // an unknown phase never reaches the satTable check.
     const phase = input.channels.phase ?? 'twoPhase';
-    if (phase !== 'singlePhase' && phase !== 'twoPhase') assertNever(phase, 'channels.phase');
+    if (phase !== 'singlePhase' && phase !== 'twoPhase' && phase !== 'supercritical')
+      assertNever(phase, 'channels.phase');
     // E7β single-phase (waterblock) branch (D-E7-8). Present phase 'singlePhase' + a usable
     // LiquidPropTable ⇒ the sensible-enthalpy march replaces the two-phase march; the boiling
     // closure is never reached. Absent/'twoPhase' falls to the E1 branch below (byte-identical — the
@@ -672,6 +676,68 @@ export function runPlateSim(
         warnings.push(...outcome.warnings);
       } else {
         warnings.push(spPropsRange(input.channels.refrigerant, 'liquid-property table unavailable'));
+      }
+    } else if (phase === 'supercritical') {
+      // E7ζ supercritical (sCO2) branch (D-E7-25/27 — EXPERIMENTAL). A present scTable means the
+      // props-holding prep validated P > Pcrit AND built the dense CO2 table ⇒ run the Jackson march.
+      // A null scTable means the prep already emitted the honest cause — SC_SUBCRITICAL_PRESSURE
+      // (P ≤ Pcrit refusal) or SC_PROPS_RANGE (build failure) — so we fall through to the bare E0
+      // result carrying NEITHER e7-sc provenance NOR SC_EXPERIMENTAL (the BATH_NO_INTERIOR_VOID
+      // precedent). The pressure check lives in the prep because the plate module is CoolProp-free.
+      if (scTable) {
+        const outcome = runSupercriticalChannels({
+          input,
+          grid,
+          table: scTable,
+          neumann,
+          appliedPower,
+          onProgress,
+        });
+        if (outcome.ok) {
+          warnings.push(...outcome.warnings);
+          if (outcome.sol.excludedSolidCells > 0) {
+            warnings.push({
+              code: 'ISOLATED_SOLID',
+              severity: 'warning',
+              message:
+                `${outcome.sol.excludedSolidCells} solid voxel(s) belong to island(s) with no wetted face and were ` +
+                `excluded from the solve` +
+                (outcome.sol.excludedPower > 0
+                  ? ` (${outcome.sol.excludedPower.toFixed(1)} W of load dropped with them).`
+                  : '.'),
+            });
+            appliedPower -= outcome.sol.excludedPower;
+            droppedPower += outcome.sol.excludedPower;
+          }
+          if (!outcome.sol.ok) {
+            warnings.push({
+              code: 'NO_CONVERGENCE',
+              severity: 'critical',
+              message: outcome.sol.error ?? 'Conduction solve did not converge.',
+            });
+          }
+          const result = finalizeResult({
+            input,
+            grid,
+            sol: outcome.sol,
+            robin: outcome.robin,
+            loadedCellPower,
+            contactTracks,
+            appliedPower,
+            droppedPower,
+            wettedArea: outcome.wettedArea,
+            faceArea,
+            warnings,
+            // Rjc against the coolant INLET temperature (the meaningful supercritical reference).
+            TfluidRef: input.channels.inletTemperature,
+          });
+          progress(100, 'done');
+          result.channels = outcome.channels;
+          result.provenance = outcome.provenance;
+          return result;
+        }
+        // Fatal supercritical problem: keep its warnings and fall through to the E0 solve.
+        warnings.push(...outcome.warnings);
       }
     } else if (satTable) {
       const outcome = runCoupledChannels({

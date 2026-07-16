@@ -6,9 +6,15 @@ import { getProps } from '../props';
 import { solveSystem } from '../cycle';
 import { assertNever, runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
-import type { LiquidPropTable, SatTable, SimWarning } from '../types';
+import type { LiquidPropTable, SatTable, SimWarning, SupercriticalPropTable } from '../types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
-import { prepareBathRun, prepareChannelsRun, prepareFloodedRun, prepareSinglePhaseRun } from './channelsPrep';
+import {
+  prepareBathRun,
+  prepareChannelsRun,
+  prepareFloodedRun,
+  prepareSinglePhaseRun,
+  prepareSupercriticalRun,
+} from './channelsPrep';
 
 let props: PropsAPI | null = null;
 
@@ -41,16 +47,22 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
         let prepInput = req.input;
         let satTable: SatTable | null = null;
         let liquidTable: LiquidPropTable | null = null;
+        let scTable: SupercriticalPropTable | null = null;
         let prepWarnings: SimWarning[] = [];
         if (channels) {
           // Exhaustive phase dispatch (review contracts#2): singlePhase ⇒ the LiquidPropTable
-          // prep; twoPhase/absent ⇒ the SatTable prep. A future ChannelPhase (ζ 'supercritical')
-          // fails closed at assertNever instead of silently taking the two-phase prep.
+          // prep; supercritical ⇒ the SupercriticalPropTable prep (E7ζ); twoPhase/absent ⇒ the
+          // SatTable prep. An unknown ChannelPhase fails closed at assertNever.
           const phase = channels.phase ?? 'twoPhase';
           if (phase === 'singlePhase') {
             const prep = prepareSinglePhaseRun(props, req.input);
             prepInput = prep.input;
             liquidTable = prep.liquidTable;
+            prepWarnings = prep.warnings;
+          } else if (phase === 'supercritical') {
+            const prep = prepareSupercriticalRun(props, req.input);
+            prepInput = prep.input;
+            scTable = prep.scTable;
             prepWarnings = prep.warnings;
           } else if (phase === 'twoPhase') {
             const prep = prepareChannelsRun(props, req.input);
@@ -76,6 +88,7 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
           (pct, note) => post({ id: req.id, kind: 'progress', pct, note }),
           satTable,
           liquidTable,
+          scTable,
         );
         result.warnings.push(...prepWarnings);
         const transfer: Transferable[] = [result.T.buffer, result.solid.buffer];

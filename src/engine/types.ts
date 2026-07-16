@@ -713,8 +713,12 @@ export type BoilingCorrelation = 'gungorWinterton' | 'kandlikar';
  * EXACTLY (the two `plate-e1-*` goldens stay byte-identical — the presence rule).
  * `'singlePhase'` swaps the two-phase march/h-field for the sensible-enthalpy march
  * and the single-phase liquid h-field; the boiling closure is NEVER reached.
+ * `'supercritical'` (E7ζ, D-E7-25 — EXPERIMENTAL) rides the same enthalpy-state march
+ * but with a dense CO2 property table and the Jackson property-ratio Nusselt closure;
+ * requires operating P > Pcrit (else `SC_SUBCRITICAL_PRESSURE` REFUSES). Absent ⇒
+ * `'twoPhase'` still, so the β sp golden and both E1 goldens stay byte-identical.
  */
-export type ChannelPhase = 'twoPhase' | 'singlePhase';
+export type ChannelPhase = 'twoPhase' | 'singlePhase' | 'supercritical';
 
 /**
  * Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
@@ -818,6 +822,45 @@ export interface LiquidPropTable {
   cp: Float64Array;
 }
 
+/**
+ * E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The
+ * LiquidPropTable's structural twin (T-keyed at one operating pressure P > Pcrit, C¹-interpolated
+ * in T; `h` ascending because cp > 0 at supercritical pressure, so its knot set inverts to
+ * `T = T(h_local)`), but the node placement is NOT uniform: a stated uniform base grid PLUS an
+ * accuracy-based DETERMINISTIC refinement that bisects the interval containing `Tpc` (argmax cp,
+ * located by a fixed fine scan — inputs are (P, band) ONLY, never solver state) until the midpoint
+ * cp interpolation error falls below `cpTol` or a fixed max depth is hit. `buildSupercriticalPropTable`
+ * ASSERTS the tabulated cp maximum captures ≥ 90 % of the CoolProp cp maximum over the band (the
+ * 8 MPa spike is ~9× and only a fraction of a K wide — a coarse grid corrupts the `cp_b` denominator
+ * in the Jackson ratio). `Tpc` and `cpMax`/`ipc` are carried for the pseudo-critical crossing
+ * detector and the SBO deterioration criterion. No `Tsat` (supercritical — no saturation dome).
+ */
+export interface SupercriticalPropTable {
+  fluid: string;
+  /** Operating pressure the table was sampled at, Pa (> Pcrit). */
+  pressure: number;
+  /** Critical pressure of the fluid, Pa — the P > Pcrit guard reference. */
+  Pcrit: number;
+  /** Pseudo-critical temperature at `pressure`, K (argmax cp over the band). */
+  Tpc: number;
+  /** CoolProp cp maximum over the band, J/(kg·K) — the ≥90%-capture assertion reference. */
+  cpMax: number;
+  /** Specific enthalpy at Tpc, J/kg — the SBO deterioration denominator `i_pc` (D-E7-28). */
+  ipc: number;
+  /** Temperature knots, K (ascending; non-uniform after refinement; band = [first, last]). */
+  T: Float64Array;
+  /** Specific enthalpy h(T, pressure), J/kg (ascending — the T↔h inverse key). */
+  h: Float64Array;
+  /** Density ρ(T, pressure), kg/m³. */
+  rho: Float64Array;
+  /** Dynamic viscosity μ(T, pressure), Pa·s. */
+  mu: Float64Array;
+  /** Thermal conductivity k(T, pressure), W/(m·K). */
+  k: Float64Array;
+  /** Specific heat cp(T, pressure), J/(kg·K). */
+  cp: Float64Array;
+}
+
 export interface ChannelResult {
   /** 0-based, deterministic (first-encounter order in the linear voxel scan). */
   id: number;
@@ -856,9 +899,11 @@ export interface ChannelResult {
    * E7β (D-E7-10). Present ⇒ this channel ran the single-phase sensible march
    * (`exitQuality = null`, `exitSuperheat = 0`, `dryout = false`; `Tf` carries the
    * sensible temperature rise, exit T = `Tf[last]`). Absent ⇒ two-phase (byte-identical).
+   * `'supercritical'` (E7ζ, D-E7-25) is the sCO2 Jackson march — same non-two-phase
+   * signal (`exitQuality = null`), `Tf` carries the supercritical temperature profile.
    * Post-assigned — never in the result literal (the presence rule).
    */
-  phase?: 'singlePhase';
+  phase?: 'singlePhase' | 'supercritical';
 }
 
 export interface PlateChannelsResult {
@@ -878,14 +923,15 @@ export interface PlateChannelsResult {
   /** Per-voxel s-bin index, -1 = n/a. Indexing = solid. Transferable. */
   sBin: Int16Array;
   /**
-   * E7β (D-E7-10). Present ⇒ the single-phase waterblock path ran. Absent ⇒
-   * two-phase (byte-identical). Post-assigned (the presence rule).
+   * E7β (D-E7-10). Present ⇒ the single-phase waterblock path ran. `'supercritical'`
+   * (E7ζ) ⇒ the sCO2 Jackson path ran. Absent ⇒ two-phase (byte-identical).
+   * Post-assigned (the presence rule).
    */
-  phase?: 'singlePhase';
+  phase?: 'singlePhase' | 'supercritical';
   /**
-   * E7β mixed exit TEMPERATURE, K (D-E7-10) — the meaningful single-phase output
-   * (the ṁ-weighted mix of the per-channel exit temperatures). Present IFF `phase`
-   * is `'singlePhase'`; post-assigned.
+   * E7β mixed exit TEMPERATURE, K (D-E7-10) — the meaningful single-phase / supercritical
+   * output (the enthalpy-conserving mix `T(mixedExitEnthalpy)` of the per-channel exits).
+   * Present IFF `phase` is `'singlePhase'` or `'supercritical'`; post-assigned.
    */
   mixedExitTemperature?: number;
 }

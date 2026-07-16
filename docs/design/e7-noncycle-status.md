@@ -237,6 +237,29 @@ FOLDED (fixed in the two review commits) or RECORDED (accepted, with reason). No
 
 (c1 = β review commit 1 numeric fixes; c2 = β review commit 2 gate holes.)
 
+## Status — ζ (supercritical sCO2 channels, EXPERIMENTAL)
+
+Branch `e7/zeta` off the ε/ζ-amended merge `508b264` (= remediated β head `ba71723` + the reviewed
+plan amendment). Supercritical is the third `ChannelFlowSpec.phase` value (D-E7-25), riding the β
+enthalpy-state march with a dense deterministic CO2 property table (D-E7-26 rev) and the Jackson
+property-ratio Nusselt closure (D-E7-27). Ships loudly EXPERIMENTAL (`SC_EXPERIMENTAL` on every
+result a supercritical solve produced — D-E7-28/29). Absent `phase` ⇒ two-phase exactly (the three
+`plate-e1-*` goldens + the β sp golden byte-frozen).
+
+### ζ.0 scout pins (plan-required rows)
+
+| Pin | Value | Source |
+|---|---|---|
+| Acceleration-ΔP form | `ΔP_acc = Δ(G²/ρ)` per bin — the E1 two-phase march's form (`channels/march.ts:153`, homogeneous ρ) **verified transferable**: the β sensible march already re-expresses it single-phase (`singlePhase/march.ts:119`, local ρ); the ζ march reuses it VERBATIM at the local supercritical ρ. For constant channel area this is `G²·Δ(1/ρ)`, the D-E7-27 form. | Standard variable-density momentum-integral term (Todreas & Kazimi, *Nuclear Systems I*, §11); form already shipped in both frozen marches. |
+| CO2 deterioration criterion | **Supercritical boiling number** `SBO = q″_w/(G·i_pc)`, onset `SBO_cr = 5.126e-4` for CO2 (`SC_DETERIORATION_RISK` when peak face SBO exceeds it). `i_pc = h(Tpc, P)` from CoolProp, carried on the table (`SupercriticalPropTable.ipc`; 341,327 J/kg at 8 MPa, command-verified). NOT the supercritical-water `0.2·G^1.2` form (D-E7-28 rev). | Zhu, Xu, Sun, Yang, Yan, "Supercritical 'boiling' number, a new parameter to distinguish two regimes of carbon dioxide heat transfer in tubes," *Int. J. Thermal Sciences* 136 (2019) 254-266 (`q_CHF = 5.126e-4·G·i_pc`); onset confirmed in the companion critical-SBO study (*Solar Energy*, 2019). |
+| Jackson closure | `Nu = 0.0183·Re_b^0.82·Pr̄_b^0.5·(ρ_w/ρ_b)^0.3·(c̄p/cp_b)^n`, `c̄p = (h_w−h_b)/(T_w−T_b)`, `Pr̄_b = c̄p·μ_b/k_b`, three-branch n keyed on (T_b, T_w) vs Tpc — transcribed verbatim, NOT tuned. | J.D. Jackson (2002), heated-wall supercritical form; property-ratio structure Krasnoshchekov–Protopopov (1966). |
+| Tpc / cp anchors (8 MPa) | `Tpc = 307.820 K`, `cp_max = 35,266 J/(kg·K)` (≈9× the 300 K far-field 3,932), `Pcrit = 7.3773 MPa`, `i_pc = 341,327 J/kg` — all command-verified against CoolProp R744 directly (fine 4096-point scan). | CoolProp v6.6 (R744), this repo's WASM + native builds. |
+
+| Item | State | Evidence |
+|---|---|---|
+| ζ.0 [F] scout + contracts (web) | see commit log | `ChannelPhase` gains `'supercritical'`; `SupercriticalPropTable` (T-keyed, non-uniform: uniform base + accuracy-based deterministic Tpc-interval bisection, ≥90% cp-capture assertion — D-E7-26 rev); the six SC codes (web factories); `E7_SC_ENGINE_VERSION='e7-sc-0.1.0'` + `currentProvenanceVersions()`; `SC_SUBCRITICAL_PRESSURE` refusal in `prepareSupercriticalRun` (P ≤ Pcrit ⇒ bare result, no e7-sc provenance, no SC_EXPERIMENTAL); dispatch routed at all three guarded sites + the unguarded β checklist (channelsPrep, caseRunner materialize + provenance, worker). |
+| ζ.1 [F] engine (web) | see commit log | `channels/supercritical/`: `propTable.ts` (build + refinement + capture assertion + C¹ interp), `jackson.ts` (pure closure + three-branch n), `march.ts` (enthalpy state, Δ(G²/ρ) acceleration, Tmin/Tmax + dPacc reporting), `hField.ts` (WALL-DEPENDENT Jackson field, Re<4000 laminar fallback), `couple.ts` (β-pattern damped-Picard orchestrator + the five SC honesty warnings), `version.ts`, `warnings.ts`. Unit tests: published-datapoint Jackson check, n-branch table, refinement determinism ×2, cp-capture, crossing, low-Re fallback, subcritical refusal, clamp-consistency regression. |
+
 ## Phase-dispatch site list (for the γ/δ/ε/ζ integrator)
 
 `ChannelPhase` is a two-value discriminant (`twoPhase`/`singlePhase`) today. When ζ adds

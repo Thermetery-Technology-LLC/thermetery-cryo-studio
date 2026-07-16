@@ -1,0 +1,146 @@
+/**
+ * E7ζ SupercriticalPropTable tests. Two tiers:
+ *  - PURE (a fake PropsAPI with a synthetic Gaussian cp spike) for the deterministic accuracy-based
+ *    refinement, the ≥90% cp-capture assertion, and interpolator round-trips — fast, no WASM.
+ *  - REAL CoolProp (R744 CO2 at 8 MPa) for the physical cp-capture, Tpc, and byte-determinism.
+ */
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { PropsAPI } from '../../../props/api';
+import { getProps } from '../../../props';
+import { buildSupercriticalPropTable, makeSupercriticalInterp } from './propTable';
+
+/**
+ * Fake PropsAPI with a sharp Gaussian cp spike at `Tpc0` (width `w`), an ascending h = ∫cp dT, and
+ * smooth ρ/μ/k. Reproduces the sCO2 pathology (a narrow ~9× cp peak) deterministically without WASM.
+ */
+function spikeProps(Tpc0 = 307.8, w = 0.4, cpBase = 4000, cpPeak = 36000): PropsAPI {
+  const cpAt = (T: number) => cpBase + (cpPeak - cpBase) * Math.exp(-((T - Tpc0) ** 2) / (2 * w * w));
+  // h(T) = ∫ cp dT from 300 K via a fine deterministic trapezoid (analytic-enough, monotone).
+  const hAt = (T: number) => {
+    const lo = 300;
+    const N = 2000;
+    let acc = 0;
+    let prev = cpAt(lo);
+    for (let i = 1; i <= N; i++) {
+      const t = lo + ((T - lo) * i) / N;
+      const c = cpAt(t);
+      acc += 0.5 * (c + prev) * ((T - lo) / N);
+      prev = c;
+    }
+    return acc;
+  };
+  const api = {
+    props(output: string, n1: string, v1: number, _n2: string, _v2: number, _fluid: string): number {
+      const T = n1 === 'T' ? v1 : 300;
+      switch (output) {
+        case 'C':
+          return cpAt(T);
+        case 'H':
+          return hAt(T);
+        case 'D':
+          return 600 - 8 * (T - 300);
+        case 'V':
+          return 4e-5;
+        case 'L':
+          return 0.07;
+        default:
+          return 0;
+      }
+    },
+    Pcrit(_fluid: string): number {
+      return 7.3773e6;
+    },
+  } as Partial<PropsAPI>;
+  return api as PropsAPI;
+}
+
+describe('buildSupercriticalPropTable — refinement + cp-capture (synthetic spike)', () => {
+  it('captures ≥ 90% of the cp maximum from a COARSE base grid via refinement', () => {
+    // 12 base points over [300, 330] (2.7 K spacing) would MISS a 0.4 K-wide spike; the refinement
+    // bisects the Tpc-containing interval until it lands on the peak.
+    const { table, warnings } = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 330, 8e6, 12);
+    expect(warnings).toEqual([]);
+    expect(table).not.toBeNull();
+    if (!table) return;
+    let cpMaxTab = -Infinity;
+    for (const c of table.cp) if (c > cpMaxTab) cpMaxTab = c;
+    expect(cpMaxTab).toBeGreaterThanOrEqual(0.9 * table.cpMax);
+    expect(table.T.length).toBeGreaterThan(12); // nodes were inserted
+    expect(table.Tpc).toBeCloseTo(307.8, 1);
+  });
+
+  it('is byte-deterministic: the same inputs produce identical nodes twice', () => {
+    const a = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 330, 8e6, 12).table!;
+    const b = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 330, 8e6, 12).table!;
+    expect(a.T.length).toBe(b.T.length);
+    for (let i = 0; i < a.T.length; i++) {
+      expect(a.T[i]).toBe(b.T[i]);
+      expect(a.cp[i]).toBe(b.cp[i]);
+      expect(a.h[i]).toBe(b.h[i]);
+    }
+  });
+
+  it('T ascending, h ascending (cp > 0), non-uniform after refinement', () => {
+    const { table } = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 330, 8e6, 16);
+    expect(table).not.toBeNull();
+    if (!table) return;
+    for (let i = 1; i < table.T.length; i++) {
+      expect(table.T[i]).toBeGreaterThan(table.T[i - 1]);
+      expect(table.h[i]).toBeGreaterThan(table.h[i - 1]);
+    }
+  });
+
+  it('returns null + critical SC_PROPS_RANGE on an empty band', () => {
+    const { table, warnings } = buildSupercriticalPropTable(spikeProps(), 'R744', 330, 300, 8e6);
+    expect(table).toBeNull();
+    expect(warnings.some((w) => w.code === 'SC_PROPS_RANGE' && w.severity === 'critical')).toBe(true);
+  });
+});
+
+describe('makeSupercriticalInterp round-trips (synthetic spike)', () => {
+  it('atH ∘ hAtT is the identity in T; clamps set the sticky flags', () => {
+    const { table } = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 330, 8e6, 24);
+    if (!table) throw new Error('no table');
+    const interp = makeSupercriticalInterp(table);
+    // Round-trip within ~0.05 K — the h(T) inverse has high curvature near the spike, so the C¹
+    // interpolation carries a small (sub-0.01 K) error between the refined nodes; that is fine.
+    for (const T of [303, 306, 307.8, 312, 325]) {
+      const h = interp.hAtT(T);
+      expect(interp.TfromH(h)).toBeCloseTo(T, 1);
+    }
+    interp.atT(1000);
+    expect(interp.clampedHigh).toBe(true);
+  });
+});
+
+describe('buildSupercriticalPropTable — REAL CoolProp CO2 at 8 MPa', () => {
+  let api: PropsAPI;
+  beforeAll(async () => {
+    api = await getProps();
+  }, 120_000);
+
+  it('Tpc ≈ 307.82 K, cp-capture ≥ 90%, carries Pcrit and i_pc', () => {
+    const { table, warnings } = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6);
+    expect(warnings).toEqual([]);
+    expect(table).not.toBeNull();
+    if (!table) return;
+    expect(table.Tpc).toBeGreaterThan(307.5);
+    expect(table.Tpc).toBeLessThan(308.2);
+    expect(table.Pcrit).toBeCloseTo(7.3773e6, -4); // ± ~2e4
+    expect(table.ipc).toBeGreaterThan(3.3e5); // ~341 kJ/kg
+    let cpMaxTab = -Infinity;
+    for (const c of table.cp) if (c > cpMaxTab) cpMaxTab = c;
+    expect(cpMaxTab).toBeGreaterThanOrEqual(0.9 * table.cpMax);
+    expect(table.cpMax).toBeGreaterThan(3e4); // the ~35 kJ/kgK spike is present
+  });
+
+  it('build is byte-deterministic on real CoolProp', () => {
+    const a = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6).table!;
+    const b = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6).table!;
+    expect(a.T.length).toBe(b.T.length);
+    for (let i = 0; i < a.T.length; i++) {
+      expect(a.T[i]).toBe(b.T[i]);
+      expect(a.cp[i]).toBe(b.cp[i]);
+    }
+  });
+});
