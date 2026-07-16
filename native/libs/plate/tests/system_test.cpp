@@ -199,7 +199,11 @@ void runCase(const std::string& caseId) {
       ct::check(a.label == e.at("label").get<std::string>(), caseId + " sf label");
       ct::check(a.method == e.at("method").get<std::string>(), caseId + " sf method");
       ct::check(a.converged == e.at("converged").get<bool>(), caseId + " sf converged");
-      ct::check(a.solves == e.at("solves").get<int>(), caseId + " sf solves exact",
+      // γ-review MINOR-1: `solves` is DIAGNOSTIC metadata whose bisection inputs are only
+      // tolerance-matched cross-engine (the f64 objective carries libm ulps) — a decision flip
+      // near the crossover legitimately changes the count by ~1 on a numerically-fine case, so
+      // the gate is abs <= 2, NOT exact (cross-engine equality is empirical per-case, D-E5-6).
+      ct::check(std::abs(a.solves - e.at("solves").get<int>()) <= 2, caseId + " sf solves abs<=2",
                 "native=" + std::to_string(a.solves));
       if (e.contains("allowablePower"))
         ct::check(a.allowablePower.has_value() &&

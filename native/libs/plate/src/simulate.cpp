@@ -892,13 +892,25 @@ cryo::PlateSimResult simulatePlate(
       return notConverged("the junction temperature does not increase with power");
     const double pStar = (Tlimit - tj0) / slope;
     if (!std::isfinite(pStar)) return notConverged("the closed-form power is not finite");
+    if (pStar > kSolveForPowerCapW) {
+      // Review NOTE-2 (γ adversarial review): the SAME over-range semantics as the bisection
+      // bracket cap — an over-range limit reports the cap as a LOWER BOUND, not converged,
+      // instead of a physically absurd "converged" closed-form power. Mirror of index.ts.
+      return finish(kSolveForPowerCapW, false,
+                    W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
+                      "solveFor: the closed-form allowable power exceeds the bracketing cap — "
+                      "the reported allowable power is a lower bound."));
+    }
     return finish(pStar, true, std::nullopt);
   }
 
   // --- generic deterministic bisection (every non-pure-E0 path; mirror index.ts) -------------
   double lo = 0;                // invariant once loFeasible: Tj(lo) <= Tlimit (feasible side)
   bool loFeasible = zeroKnown;  // zeroKnown ⇒ Tj(0) <= Tlimit (the unreachable check above)
-  double hi = rect.power > 0 ? rect.power : kSolveForDefaultHiW;
+  // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
+  // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
+  // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
+  double hi = std::min(rect.power > 0 ? rect.power : kSolveForDefaultHiW, kSolveForPowerCapW);
   double th = probe(hi);
   if (!std::isfinite(th)) return notConverged("a probe junction temperature is not finite");
   while (th < Tlimit && hi < kSolveForPowerCapW) {

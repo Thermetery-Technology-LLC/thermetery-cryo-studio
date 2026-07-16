@@ -318,6 +318,47 @@ void testBadSource() {
   }
 }
 
+// γ-review NOTE-2: an over-range limit on the affine path clamps to the 1e6 W cap as a lower
+// bound — the SAME semantics as the bisection bracket cap, never "converged, 1e7 W".
+void testAffineOverRange() {
+  const std::string tag = "affine-over-range";
+  cryo::PlateSimInput input = e0Input();
+  input.solveFor = cryo::SolveForSpec{"die", 1e6};
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt);
+  ct::check(hasWarning(r, "SOLVEFOR_NOT_CONVERGED"), tag + ": warns lower-bound");
+  ct::check(r.solveForResult.has_value(), tag + ": solveForResult present");
+  if (!r.solveForResult.has_value()) return;
+  ct::check(r.solveForResult->method == "affine", tag + ": method affine");
+  ct::check(!r.solveForResult->converged, tag + ": converged false");
+  ct::check(r.solveForResult->allowablePower.has_value() &&
+                *r.solveForResult->allowablePower == 1e6,
+            tag + ": allowablePower == the cap exactly");
+  ct::check(r.solveForResult->solves == 3, tag + ": solves == 3");
+  ct::check(r.totalPower == 1e6, tag + ": the returned solve ran at the cap");
+}
+
+// γ-review NOTE-3: an authored power above the cap starts the bracket AT the cap, so the
+// cap-reached NOT_CONVERGED branch reports the cap — never the authored 2e6 W.
+void testAuthoredAboveCap() {
+  const std::string tag = "authored-above-cap";
+  cryo::PlateSimInput input = e1Input();  // channels + no table => the same E0 solve, bisection
+  input.voxelSize = 0.002;
+  input.load = e0Input().load;
+  input.load.sources[0].power = 2e6;
+  input.solveFor = cryo::SolveForSpec{"die", 2e5};
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt);
+  ct::check(hasWarning(r, "CHANNEL_TABLE_MISSING"), tag + ": E0-fallback bisection route");
+  ct::check(hasWarning(r, "SOLVEFOR_NOT_CONVERGED"), tag + ": warns lower-bound");
+  ct::check(r.solveForResult.has_value(), tag + ": solveForResult present");
+  if (!r.solveForResult.has_value()) return;
+  ct::check(r.solveForResult->method == "bisection", tag + ": method bisection");
+  ct::check(!r.solveForResult->converged, tag + ": converged false");
+  ct::check(r.solveForResult->allowablePower.has_value() &&
+                *r.solveForResult->allowablePower == 1e6,
+            tag + ": allowablePower == the cap (invariant holds)");
+  ct::check(r.solveForResult->solves == 3, tag + ": solves == 3");
+}
+
 void testUnreachable() {
   const std::string tag = "unreachable";
   cryo::PlateSimInput input = e0Input();
@@ -431,6 +472,8 @@ int main() {
   testE0Affine();
   testAffineVsBisection();
   testBadSource();
+  testAffineOverRange();
+  testAuthoredAboveCap();
   testUnreachable();
   testRAbsentBaseTempLimit();
   testE1RoundTrip();

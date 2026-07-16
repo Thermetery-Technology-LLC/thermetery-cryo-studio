@@ -263,6 +263,37 @@ describe('E5γ solveFor — E0 affine path', () => {
     expect(sfr!.achievedJunctionTemp!).toBeCloseTo(r.TbaseAvg, 4);
   });
 
+  it('over-range limit on the affine path clamps to the 1e6 W cap as a lower bound (review NOTE-2)', { timeout: 120_000 }, () => {
+    // A limit of 1e6 K puts the closed-form power around 1e7 W — far past the cap. The affine
+    // path must report the SAME over-range semantics as the bisection bracket cap: the cap as
+    // a lower bound, converged false, SOLVEFOR_NOT_CONVERGED — never "converged, 1e7 W".
+    const r = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: 1e6 } }));
+    expect(codesOf(r)).toContain('SOLVEFOR_NOT_CONVERGED');
+    const sfr = r.solveForResult;
+    expect(sfr?.method).toBe('affine');
+    expect(sfr?.converged).toBe(false);
+    expect(sfr?.allowablePower).toBe(1e6); // the cap exactly, not the closed-form power
+    expect(sfr?.solves).toBe(3);
+    expect(r.totalPower).toBe(1e6); // the returned solve ran at the cap
+  });
+
+  it('authored power above the cap: the bracket starts AT the cap and reports it accurately (review NOTE-3)', { timeout: 120_000 }, () => {
+    // Bisection path (channels + no table ⇒ the same E0 solve) with a 2 MW authored power and
+    // a limit above Tj(1e6): the initial hi is clamped to the cap, so the cap-reached
+    // NOT_CONVERGED branch reports allowablePower = 1e6 W — never the authored 2e6 W.
+    const input = e1Input({ voxelSize: 0.002, load: e0Input().load });
+    input.load.sources[0].power = 2e6;
+    input.solveFor = { label: 'die', maxJunctionTemp: 2e5 };
+    const r = runPlateSim(input, undefined, null);
+    expect(codesOf(r)).toContain('CHANNEL_TABLE_MISSING'); // the E0-fallback bisection route
+    expect(codesOf(r)).toContain('SOLVEFOR_NOT_CONVERGED');
+    const sfr = r.solveForResult;
+    expect(sfr?.method).toBe('bisection');
+    expect(sfr?.converged).toBe(false);
+    expect(sfr?.allowablePower).toBe(1e6); // the cap invariant holds
+    expect(sfr?.solves).toBe(3); // zero probe + the clamped hi probe + verification
+  });
+
   it('SOLVEFOR_LIMIT_UNREACHABLE: a limit below the zero-power junction ⇒ allowable power 0', { timeout: 120_000 }, () => {
     // Tcoolant = 250 K; a 200 K limit is unreachable at any non-negative power.
     const r = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: 200 } }));

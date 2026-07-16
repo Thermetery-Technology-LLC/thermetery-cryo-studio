@@ -790,7 +790,10 @@ struct ContactSourceResult {
 struct SolveForResult {
   std::string label;    ///< Echo of the matched designated-source label.
   std::string method;   ///< "affine" (pure-E0 closed form) | "bisection" (generic root-find).
-  int solves{0};        ///< Total forward solves consumed.
+  int solves{0};        ///< Total forward solves consumed (diagnostic metadata, D-E5-6).
+  /// False ⇒ SOLVEFOR_NOT_CONVERGED was pushed (non-finite probe, unbracketable limit at the
+  /// 1e6 W cap, or the bisection iteration cap); the carrying result is then the forward solve
+  /// at the best-known power (the original input powers when no finite estimate exists).
   bool converged{false};
   std::optional<double> allowablePower;        ///< W; absent when no finite estimate exists.
   std::optional<double> achievedJunctionTemp;  ///< K at allowablePower; absent when non-finite.

@@ -153,8 +153,11 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   emulated by running per source (the plan's rationale). RUNTIME-ONLY, like `bath`/`flooded`
   — never a design-file section; the UI slice ships in a follow-up lane.
 - **Label matching**: `solveFor.label` must match EXACTLY ONE `HeatSourceRect.label`. Zero or
-  multiple matches ⇒ a registered critical warning `SOLVEFOR_BAD_SOURCE`, NO `solveForResult`
-  field, and the solve proceeds as a normal forward solve at the input powers.
+  multiple matches — or a non-finite `maxJunctionTemp` (γ-review NOTE-5: the clause is
+  tightened to match the code) — ⇒ a registered critical warning `SOLVEFOR_BAD_SOURCE`, NO
+  `solveForResult` field, and the solve proceeds as a normal forward solve at the input
+  powers. The presence rule is therefore: `solveForResult` exists IFF `solveFor` was present
+  AND its label matched exactly one rect AND `maxJunctionTemp` is finite.
 - **Contact resistance**: a designated source with absent `contactResistance` solves with
   R″ = 0 — the limit is then effectively a base-temperature limit. Documented, not warned.
 - **Junction objective** (both engines, same arithmetic): Tj(P) = anchor(P) +
@@ -165,9 +168,13 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
 - **Mode scope** (coordinator extension beyond the plan text): the PURE E0 uniform-h path —
   statically classified as: wettedMode `internalChannels`/`allExceptBase`, no `channels`, and
   no rect carrying a usable `tec` — uses the AFFINE CLOSED FORM (verified fact #5): probe
-  forward solves at P₀ = 0 and P₁ = max(authored power, 100 W), slope = (Tj₁ − Tj₀)/(P₁ − P₀),
-  P\* = (Tlimit − Tj₀)/slope, then ONE verification forward solve at P\* which IS the returned
-  result. ALL other paths (E1 coupled channels, E4 flooded, the E7 bath family, single-phase
+  forward solves at P₀ = 0 and P₁ = (the authored power when positive, else 100 W), slope =
+  (Tj₁ − Tj₀)/(P₁ − P₀), P\* = (Tlimit − Tj₀)/slope, then ONE verification forward solve at
+  P\* which IS the returned result. A closed-form P\* above the 1e6 W cap is CLAMPED to the
+  cap with the same lower-bound semantics as the bisection bracket cap
+  (`SOLVEFOR_NOT_CONVERGED`, converged false — γ-review NOTE-2 fix: cross-mode consistency,
+  never "converged" at a physically absurd power). ALL other paths (E1 coupled channels, E4
+  flooded, the E7 bath family, single-phase
   channels, supercritical, TEC-composed E0/bath, and any `channels`-present input regardless of
   its runtime fallback) use ONE generic deterministic scalar root-find over the designated
   source's power wrapped around the existing forward solve.
@@ -182,16 +189,25 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   allowable power 0, converged true; the returned 0 W solve may itself refuse — the
   finite-guarded achievedJunctionTemp is then absent). The AFFINE path still requires a finite
   zero probe (the pure-E0 Robin set always anchors; a non-finite probe there is a genuine
-  degeneracy ⇒ `SOLVEFOR_NOT_CONVERGED`). Otherwise bracket upward from hi = max(authored
-  power, 100 W), doubling while Tj(hi) < Tlimit up to the hard cap 1e6 W (cap reached without
-  a bracket ⇒ `SOLVEFOR_NOT_CONVERGED`, converged false, allowablePower = the cap as a lower
-  bound). Then pure interval bisection — lo/hi assignment by Tj(mid) ≤ Tlimit, termination
+  degeneracy ⇒ `SOLVEFOR_NOT_CONVERGED`). Otherwise bracket upward from hi = (the authored
+  power when positive, else 100 W) CLAMPED to the 1e6 W cap (γ-review NOTE-3 fix: the cap
+  invariant holds for a > 1 MW authored power and the cap-reached message reports the cap,
+  never the authored power), doubling while Tj(hi) < Tlimit up to the hard cap 1e6 W (cap
+  reached without a bracket ⇒ `SOLVEFOR_NOT_CONVERGED`, converged false, allowablePower = the
+  cap as a lower bound). Then pure interval bisection — lo/hi assignment by Tj(mid) ≤ Tlimit,
+  termination
   SOLELY on the interval width (hi − lo) ≤ max(1e-4·hi, 1e-4 W), hard cap 40 iterations — and
   P\* = lo (the FEASIBLE side, so the returned solve satisfies the limit). One final
   verification forward solve at P\* is the returned result. A non-finite probe Tj anywhere
   else (designated rect dropped by LOAD_OUTSIDE_PLATE, fully ISOLATED_SOLID-excluded, or a
   failed forward solve at a positive power) ⇒ `SOLVEFOR_NOT_CONVERGED`, converged false, and
-  the returned result is the forward solve at the ORIGINAL input powers. The junction
+  the returned result is the forward solve at the ORIGINAL input powers. Recorded, accepted
+  (γ-review NOTE-4): for a q″-driven bath whose limit sits below the coldest SOLVABLE
+  junction temperature, the downward walk eventually probes a power below the pool's minimum
+  solvable q″ and hits a non-finite probe — the caller sees `SOLVEFOR_NOT_CONVERGED`, not
+  `SOLVEFOR_LIMIT_UNREACHABLE` (which requires every probe to be finite-but-infeasible); the
+  two outcomes are not distinguishable for the genuinely-no-feasible-power bath case, and the
+  coarser NOT_CONVERGED is what ships (bounded, spec-compliant, no garbage). The junction
   objective reads the α decoration's own label-matched `contactSources.junctionTemp` (f64,
   bit-equal to the returned readout, D-E7-13 TEC anchoring included); an R″-absent designated
   source measures its mean base temperature from the PUBLISHED f32 field (≤ 1e-5 K rounding,
@@ -204,9 +220,15 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   `allowablePower`/`achievedJunctionTemp` are finite-guarded optionals (the D-E7-21 rule: the
   golden canonicalizer throws on non-finite scalars); both are present on every non-degenerate
   path. `solves` counts total forward solves consumed (probes + bracketing + bisection +
-  verification). Warnings from the final forward solve (CHF ratio, film-boiling risk, LOWPR,
-  etc.) ride through untouched — at the found power they are exactly what the user needs to
-  see; solveFor's own warnings are appended AFTER them.
+  verification). `solves` is DIAGNOSTIC METADATA (γ-review MINOR-1): its bisection inputs are
+  only tolerance-matched cross-engine (the f64 objective carries libm ulps), so a decision
+  flip near the crossover can legitimately change the count by ~1 on a numerically-fine case
+  — cross-engine equality of `solves` is an empirical per-case property, NOT a structural
+  guarantee, and the `plate::system` cross-engine gate holds it to abs ≤ 2 (label/method/
+  converged stay exact; the web byte-golden still pins the web count exactly). Warnings from
+  the final forward solve (CHF ratio, film-boiling risk, LOWPR, etc.) ride through untouched
+  — at the found power they are exactly what the user needs to see; solveFor's own warnings
+  are appended AFTER them.
 - **Absent ⇒ byte-identical**: `solveFor` absent takes the untouched forward path (the
   standard fast-path discipline); no engine-version bump — no existing numeric path changes.
 - **Seam** (post-E7 dispatcher reconciliation): when the plan was written the "existing solve"
@@ -231,7 +253,12 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   an inverse solve, so the e0 solveFor case extends the delegated kind→gate routing
   (`plate-e0` → `plate::system`) instead. If a specific mode proves ill-behaved (non-monotone
   Tj(P), closure divergence), THAT mode is descoped to a registered warning + recorded
-  rationale rather than shipping flaky convergence.
+  rationale rather than shipping flaky convergence. REGEN CAVEAT (γ-review contract NOTE-1):
+  `plate-e1-solvefor-synthetic` intentionally pins a capped/NON-converged channel-outer
+  iterate as its warning-ride-through witness (`CHANNEL_OUTER_NOT_CONVERGED` at P\*) —
+  regenerating it after a channel-closure change is NOT mechanical: re-verify the regenerated
+  fixture still witnesses `CHANNEL_OUTER_NOT_CONVERGED` at the new P\* (and re-validate the
+  warning set + `solves`), or re-author the input to one that does.
 
 ## Out of scope (explicitly, indefinitely)
 

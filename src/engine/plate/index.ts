@@ -1185,13 +1185,28 @@ export function runPlateSim(
       return notConverged(`the junction temperature does not increase with power (slope ${slope} K/W)`);
     const pStar = (Tlimit - t0.Tj) / slope;
     if (!Number.isFinite(pStar)) return notConverged('the closed-form power is not finite');
+    if (pStar > SOLVEFOR_POWER_CAP_W) {
+      // Review NOTE-2 (γ adversarial review): the SAME over-range semantics as the bisection
+      // bracket cap — an over-range limit reports the cap as a LOWER BOUND, not converged,
+      // instead of a physically absurd "converged" closed-form power.
+      return finish(SOLVEFOR_POWER_CAP_W, false, {
+        code: 'SOLVEFOR_NOT_CONVERGED',
+        severity: 'warning',
+        message:
+          `solveFor("${spec.label}"): the closed-form allowable power exceeds the ` +
+          `${SOLVEFOR_POWER_CAP_W.toExponential(0)} W cap — the reported allowable power is a lower bound.`,
+      });
+    }
     return finish(pStar, true);
   }
 
   // --- generic deterministic bisection (every non-pure-E0 path) --------------------------
   let lo = 0; // invariant once loFeasible: Tj(lo) <= Tlimit (feasible side)
   let loFeasible = zeroKnown; // zeroKnown ⇒ Tj(0) <= Tlimit (the unreachable check above)
-  let hi = rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W;
+  // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
+  // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
+  // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
+  let hi = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, SOLVEFOR_POWER_CAP_W);
   let th = probe(hi);
   if (!Number.isFinite(th.Tj)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
   while (th.Tj < Tlimit && hi < SOLVEFOR_POWER_CAP_W) {
