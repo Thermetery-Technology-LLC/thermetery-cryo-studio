@@ -118,12 +118,19 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
         channels.bathTemp = preset.bath.bathTemp;
         channels.bathPouredBasis = preset.bath.pouredBasis;
         channels.bathPouredValue = preset.bath.pouredValue;
+        // E7ε: a closed-loop preset seeds bathLoop = 'closed'; every other bath preset resets it to
+        // 'open' (the channels-UI default) — set unconditionally so a preset load is deterministic
+        // regardless of the prior bathLoop (loading Novec-closed then Water-vac must not carry the
+        // 'closed' over). 'open' == default ⇒ still absent on serialize (byte-identical).
+        // selectEffectiveBathSpec only honors 'closed' for a nucleatePool bath.
+        channels.bathLoop = preset.bath.loop ?? 'open';
         channels.bathSeal = preset.bath.seal;
       }
       if (preset.channels) {
         channels.enabled = true;
         channels.source = 'manual';
-        channels.phase = 'singlePhase';
+        // E7β singlePhase (default) or E7ζ supercritical; the derive hardcodes the fluid per phase.
+        channels.phase = preset.channels.phase ?? 'singlePhase';
         channels.inletTemperature = preset.channels.inletTemperature;
         channels.mdotManual = preset.channels.mdot;
         channels.inletPressureManual = preset.channels.inletPressure;
