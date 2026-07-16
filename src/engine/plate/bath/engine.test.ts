@@ -32,6 +32,9 @@ import {
 import { runBath, type BathArgs } from './couple';
 import { buildCavityFreeVolumeProfile, resolvePouredVolume, solveBathLevel } from './fill';
 import type { NeumannSource } from '../fdm';
+import { moduleFor, type TecTrack } from '../tec/couple';
+import { makeTecFold } from '../tec/fold';
+import type { TecStageSpec } from '../../types';
 
 // --- fixtures ----------------------------------------------------------------------------------
 
@@ -381,6 +384,102 @@ describe('E7α.1 runBath (couple.ts)', () => {
     // D-E7-15: the bath engine version rides result.provenance (present-IFF-bath-solved), NOT
     // the shared golden engine block.
     expect(result.provenance?.engineVersion).toBe('e7-bath-0.2.0');
+  });
+});
+
+// --- E7γ TEC folded into the bath outer loop (D-E7-13 / γ-review reconcile + contracts MINOR 3) --
+//
+// The γ-review folded-exit reconciliation (math#F5 vs contracts#2): the bath outer-loop exit
+// requires BOTH `fNorm < W_TOL_K` AND `qRes < Q_TOL_REL` (couple.ts). Because the pool duty
+// Q ≈ Σ applied Neumann (adiabatic exterior, energy conservation), qRes bounds the per-iterate Qh
+// step, so a CONVERGED exit is not Qh-lagged — math's lens is right, the exit is sound. The fix is
+// COVERAGE: the stiff nucleatePool (LN2 Cooper) + folded-TEC case the review says was ungoldened.
+// And contracts MINOR 3: TEC_NOT_CONVERGED fires only when the loop CAPS (best-iterate fallback).
+describe('E7γ TEC folded into the bath outer loop (D-E7-13, γ-review)', () => {
+  const POT_SEAL: BathSpec['seal'] = { shape: 'box', min: [0.006, 0.006, 0.0225], max: [0.034, 0.034, 0.05] };
+  const TEC1_12706: TecStageSpec = { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 1 };
+
+  /** A nucleatePool (LN2) pot with one TEC-staged die, driven straight into runBath with a folded
+   *  TEC helper at the given relaxation ω (default = production TEC_FOLD_OMEGA). */
+  function ln2Folded(current: number, omega?: number): { out: ReturnType<typeof runBath>; fold: ReturnType<typeof makeTecFold> } {
+    const bath: BathSpec = { family: 'nucleatePool', fluid: 'Nitrogen', pressure: 101325, poured: { volumeM3: 1 }, seal: POT_SEAL };
+    const input: PlateSimInput = {
+      mesh: generateBathPot(),
+      voxelSize: 2e-3,
+      material: { name: 'Cu', k: 390 },
+      hCoolant: 0,
+      Tcoolant: 77.4,
+      wettedMode: 'bath',
+      bath,
+      load: { sources: [{ x: 0.014, y: 0.014, w: 0.012, d: 0.012, power: 4, label: 'die', tec: { ...TEC1_12706, current } }] },
+    };
+    const vox = voxelize(input.mesh, input.voxelSize);
+    if (!vox.ok) throw new Error('voxelize failed');
+    const grid = vox.grid;
+    const seal = bath.seal;
+    const cls = classifyVoidsSealed(grid, seal, seal);
+    const faces = collectBoundaryFaces(grid, cls, 'internalChannels');
+    const neumann: NeumannSource[] = [];
+    const nonTecNeumann: NeumannSource[] = [];
+    const tracks: TecTrack[] = [];
+    let appliedPower = 0;
+    for (const rect of input.load.sources) {
+      const cells = findLoadedCells(grid, rect);
+      const per = rect.power / cells.length;
+      for (const cell of cells) neumann.push({ cell, Q: per });
+      appliedPower += rect.power;
+      if (rect.tec) tracks.push({ rect, cells, Qdie: rect.power, mod: moduleFor(rect) });
+      else for (const cell of cells) nonTecNeumann.push({ cell, Q: per });
+    }
+    const fold = makeTecFold(tracks, nonTecNeumann, omega);
+    const args: BathArgs = { input, grid, cls, faces, table: nitrogenTable(), naturalProps: null, neumann, appliedPower, tecFold: fold };
+    return { out: runBath(args), fold };
+  }
+
+  it('branch A (coverage): the stiff LN2 Cooper + folded TEC converges — no cap, first-law closes', () => {
+    const { out, fold } = ln2Folded(1);
+    if (!out.ok) throw new Error('bath solve failed');
+    const codes = out.warnings.map((w) => w.code);
+    // A converged exit (both gates met) ⇒ neither the bath nor the TEC cap warning fires.
+    expect(codes).not.toContain('BATH_OUTER_NOT_CONVERGED');
+    expect(codes).not.toContain('TEC_NOT_CONVERGED');
+    const fin = fold.finalize(out.sol.T);
+    const s = fin.stages[0];
+    expect(Number.isFinite(s.Tc) && Number.isFinite(s.Th)).toBe(true);
+    // NOTE: the room-temperature (300 K) datasheet module applied at the ~77 K LN2 base is an
+    // extrapolation (recorded fidelity limitation), so this case need not net-cool — the point is
+    // the folded composition's convergence + energy closure, not cryo-TEC accuracy.
+    expect(s.Qc).toBeCloseTo(4, 6); // pumps the die load
+    expect(s.Qh - s.Qc).toBeCloseTo(s.powerElec, 6); // first law
+    // Explicit Qh-lag delta at exit (γ-review folded-exit reconcile): the reported Qh (finalize,
+    // fresh from the converged Th) differs from the pool duty the field actually rejected by a small
+    // but NONZERO amount, bounded by the qRes exit gate (< Q_TOL_REL = 1% of duty). This is the
+    // honest folded-exit lag — it is real (contracts#2 is right that a lag exists) but BOUNDED by
+    // the qRes conjunct (math#F5 is right that the exit is sound), so it does not trip ENERGY_IMBALANCE.
+    const qhLag = Math.abs(out.readouts.poolDuty - fin.appliedPower) / fin.appliedPower;
+    expect(qhLag).toBeGreaterThan(0); // the lag is real, not hand-waved away
+    expect(qhLag).toBeLessThan(0.01); // but bounded by the qRes gate — a converged exit is sound
+  });
+
+  it('branch A: the folded LN2 solve is byte-deterministic across a double run', () => {
+    const a = ln2Folded(1);
+    const b = ln2Folded(1);
+    if (!a.out.ok || !b.out.ok) throw new Error('bath solve failed');
+    expect(Array.from(a.out.sol.T)).toEqual(Array.from(b.out.sol.T));
+    expect(a.fold.finalize(a.out.sol.T).stages[0]).toEqual(b.fold.finalize(b.out.sol.T).stages[0]);
+  });
+
+  it('contracts MINOR 3: when the folded loop CAPS, TEC_NOT_CONVERGED fires beside BATH_OUTER_NOT_CONVERGED', () => {
+    // A high drive current (large Joule Qh ⇒ a large target-vs-current Qh gap relative to duty) with
+    // a tiny fold relaxation (ω = 0.02) crawls Qh toward its target so slowly that the qRes gate
+    // stays open past the outer cap — a deterministic "slow case" that exercises the cap path.
+    const { out } = ln2Folded(6, 0.02);
+    if (!out.ok) throw new Error('bath solve failed');
+    const codes = out.warnings.map((w) => w.code);
+    expect(codes).toContain('BATH_OUTER_NOT_CONVERGED');
+    expect(codes).toContain('TEC_NOT_CONVERGED');
+    // TEC_NOT_CONVERGED is a warning (distinct from the critical E0 TEC_THERMAL_RUNAWAY).
+    expect(out.warnings.find((w) => w.code === 'TEC_NOT_CONVERGED')!.severity).toBe('warning');
   });
 });
 

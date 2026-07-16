@@ -129,6 +129,20 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
     if (bath.peakWallSuperheat.has_value()) entry["peakWallSuperheat"] = *bath.peakWallSuperheat;
     json["bath"] = std::move(entry);
   }
+  // E7γ TEC stage readouts — present IFF any rect carries `tec` (post-assigned, the
+  // flooded/contactSources presence rule). COP added only when set (finite-guarded, D-E7-21).
+  if (result.tecStages.has_value()) {
+    nlohmann::json stages = nlohmann::json::array();
+    for (const cryo::TecStageResult& s : *result.tecStages) {
+      nlohmann::json entry{{"current", s.current}, {"alpha", s.alpha}, {"R", s.R},
+                           {"K", s.K},             {"Tc", s.Tc},       {"Th", s.Th},
+                           {"Qc", s.Qc},           {"Qh", s.Qh},       {"powerElec", s.powerElec}};
+      if (s.label.has_value()) entry["label"] = *s.label;
+      if (s.COP.has_value()) entry["COP"] = *s.COP;
+      stages.push_back(std::move(entry));
+    }
+    json["tecStages"] = std::move(stages);
+  }
   return json;
 }
 

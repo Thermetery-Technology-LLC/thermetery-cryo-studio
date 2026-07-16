@@ -95,6 +95,21 @@
       "kind": "plate-sp",
       "ledgerMode": "delegated",
       "nativeGate": "plate::singlephase_golden_test"
+    },
+    "plate-tec-e0": {
+      "kind": "plate-tec",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::tec_golden_test"
+    },
+    "plate-tec-flooded": {
+      "kind": "plate-tec",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::tec_golden_test"
+    },
+    "plate-tec-runaway": {
+      "kind": "plate-tec",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::tec_golden_test"
     }
   }
 }

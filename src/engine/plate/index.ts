@@ -26,6 +26,7 @@ import type {
   PlateSimResult,
   SatTable,
   SimWarning,
+  TecStageResult,
   WettedMode,
 } from '../types';
 import { runCoupledChannels } from './channels/couple';
@@ -39,6 +40,11 @@ import { decorateBathResult } from './bath/outputs';
 import { IPA_LIQUID_PROPS } from './bath/ipaProps';
 import { bathNoInteriorVoid, bathSourceMissing } from './bath/warnings';
 import { solveConduction, type ConductionSolution, type NeumannSource, type RobinFace } from './fdm';
+import { moduleFor, runTecE0, type TecTrack } from './tec/couple';
+import { makeTecFold } from './tec/fold';
+import { tecSpecUsable } from './tec/model';
+import { tecDatasheetUnusable, tecUnsupportedMode } from './tec/warnings';
+import { E7_TEC_ENGINE_VERSION } from './tec/version';
 import {
   classifyVoids,
   collectBoundaryFaces,
@@ -134,6 +140,13 @@ function finalizeResult(args: {
    * no contactSources field on the result (the channels/flooded presence rule).
    */
   contactTracks: { rect: HeatSourceRect; cells: number[] }[];
+  /**
+   * E7γ (D-E7-13/contracts#5): rect → solved cold-side Tc for rects carrying `tec`. When a rect
+   * carries BOTH `tec` and `contactResistance`, the contact stack sits above the TEC COLD face, so
+   * the junction anchors on Tc (+ the Q_die flux rise), NOT the plate-base TbaseSrc (≈ Th, hot).
+   * Absent/empty ⇒ the E5 behavior is byte-identical.
+   */
+  tecColdByRect?: Map<HeatSourceRect, number>;
   appliedPower: number;
   droppedPower: number;
   wettedArea: number;
@@ -255,12 +268,17 @@ function finalizeResult(args: {
       }
       const TbaseSrc = n > 0 ? sum / n : NaN;
       const R = rect.contactResistance as number; // K·mm²/W, validated at load placement
+      // E7γ (D-E7-13): a rect carrying `tec` anchors the junction on the TEC COLD side Tc, not the
+      // plate-base TbaseSrc — the die → TIM → TEC-cold stack sits above Tc (the cells carry Qh, so
+      // TbaseSrc ≈ the HOT side Th). Q_die = rect.power is unchanged (Qc = Q_die).
+      const tecTc = args.tecColdByRect?.get(rect);
+      const anchor = tecTc !== undefined ? tecTc : TbaseSrc;
       // (power / rect area)·R″·1e-6 — flux over the physical interface footprint
       // w·d (not the voxelized cell area); 1e-6 converts R″ mm²→m².
-      const junctionTemp = TbaseSrc + (rect.power / (rect.w * rect.d)) * R * 1e-6;
+      const junctionTemp = anchor + (rect.power / (rect.w * rect.d)) * R * 1e-6;
       return {
         label: rect.label,
-        TbaseAvg: TbaseSrc,
+        TbaseAvg: anchor,
         appliedPower: rect.power,
         contactResistance: R,
         junctionTemp,
@@ -401,6 +419,19 @@ export function runPlateSim(
   // E5/α: per-rect cell lists for rects carrying contactResistance — tracked
   // ALONGSIDE the aggregate dedup map above, O(loaded cells) like it (D-E5-4).
   const contactTracks: { rect: HeatSourceRect; cells: number[] }[] = [];
+  // E7γ: rects carrying a usable `tec` (driven by the solved Qh, not their die power) and the
+  // Neumann loads from the NON-TEC rects only — the TEC E0 direct solve needs the non-TEC baseline
+  // field separately from the TEC rects. `neumann` (below) still carries every rect at its die
+  // power so the non-TEC modes and the aggregate accounting are byte-unchanged.
+  //
+  // TEC composition is wired for the LINEAR E0 path (the DIRECT affine solve, runTecE0) and the
+  // dry-ice/LN2 BATH base (the folded seam, makeTecFold). Composition with E1 channels and E4
+  // flooded is DEFERRED (recorded, accepted): E4-flooded is a plate IMMERSED in a pool, so a die
+  // on it would be submerged (geometrically degenerate); E1 folding is a clean analog of the bath
+  // seam left to a follow-up. On those modes a `tec` rect is applied as its plain die load and no
+  // tecStages are emitted (present-IFF a TEC solve ran) — the generic fold plugs in later.
+  const tecTracks: TecTrack[] = [];
+  const nonTecNeumann: NeumannSource[] = [];
   let appliedPower = 0;
   let droppedPower = 0;
   for (const rect of input.load.sources) {
@@ -430,6 +461,15 @@ export function runPlateSim(
       loadedCellPower.set(cell, (loadedCellPower.get(cell) ?? 0) + perCell);
     }
     appliedPower += rect.power;
+    // E7γ: a rect carrying a usable `tec` becomes a TEC track (the Qh it applies is solved, not
+    // its die power); an unusable spec is applied as a plain load with a TEC_DATASHEET_INCONSISTENT
+    // info. Non-TEC rects (and unusable-TEC rects) also populate nonTecNeumann for the direct solve.
+    if (rect.tec != null && tecSpecUsable(rect.tec)) {
+      tecTracks.push({ rect, cells, Qdie: rect.power, mod: moduleFor(rect) });
+    } else {
+      if (rect.tec != null) warnings.push(tecDatasheetUnusable(rect.label));
+      for (const cell of cells) nonTecNeumann.push({ cell, Q: perCell });
+    }
     // != null: a JSON-authored literal `null` means absent (the native readOpt rule
     // treats present-but-null keys as absent — same file, same silence on both sides).
     if (rect.contactResistance != null) {
@@ -466,6 +506,9 @@ export function runPlateSim(
     // INTERIOR_VOID were handled above. nucleatePool consumes the Nitrogen SatTable (satTable);
     // naturalConvection consumes the IPA liquid table (ipaProps.ts, wired in E7α.3 — until then
     // its props are absent and runBath returns BATH_TABLE_MISSING). This mode never falls back.
+    // E7γ (D-E7-13): TEC composes with the bath via the FOLDED nonlinear seam — the TEC rects'
+    // Qh load is re-solved from the latest base temps inside the bath outer Picard (one loop).
+    const bathTecFold = tecTracks.length > 0 ? makeTecFold(tecTracks, nonTecNeumann) : undefined;
     const outcome = runBath({
       input,
       grid,
@@ -478,10 +521,23 @@ export function runPlateSim(
       naturalProps: bathSpec.family === 'naturalConvection' ? IPA_LIQUID_PROPS : null,
       neumann,
       appliedPower,
+      tecFold: bathTecFold,
       onProgress,
     });
     warnings.push(...outcome.warnings);
     if (!outcome.ok) return gridResult(grid, warnings, outcome.error);
+    // E7γ: fold decoration from the converged field (stages/coldByRect/honesty warnings + the
+    // Qh-based applied power the plate actually rejects). TEC_NOT_CONVERGED rides the bath's own
+    // BATH_OUTER_NOT_CONVERGED (already pushed above) when the folded loop caps.
+    let bathTecStages: TecStageResult[] | null = null;
+    let bathTecCold: Map<HeatSourceRect, number> | undefined;
+    if (bathTecFold) {
+      const tf = bathTecFold.finalize(outcome.sol.T);
+      warnings.push(...tf.warnings);
+      bathTecStages = tf.stages;
+      bathTecCold = tf.coldByRect;
+      appliedPower = tf.appliedPower;
+    }
     if (outcome.sol.excludedSolidCells > 0) {
       warnings.push({
         code: 'ISOLATED_SOLID',
@@ -516,6 +572,7 @@ export function runPlateSim(
       robin: outcome.robin,
       loadedCellPower,
       contactTracks,
+      tecColdByRect: bathTecCold,
       appliedPower,
       droppedPower,
       wettedArea,
@@ -529,6 +586,12 @@ export function runPlateSim(
     // D-E7-15: stamp the bath engine version onto result.provenance ONLY when the bath path ran
     // (present-IFF-bath-solved). The shared golden `engine` block stays frozen at {cycle, e1}.
     result.provenance = outcome.provenance;
+    // E7γ: TEC composed over the bath base — the bath keeps its engineVersion, the TEC version
+    // rides tecEngineVersion (D-E7-15/contracts#7), and tecStages is present-IFF a TEC solve ran.
+    if (bathTecStages) {
+      result.tecStages = bathTecStages;
+      result.provenance = { ...outcome.provenance, tecEngineVersion: E7_TEC_ENGINE_VERSION };
+    }
     progress(100, 'done');
     return result;
   }
@@ -538,6 +601,12 @@ export function runPlateSim(
   // built above exactly as for E0. Guards (missing flooded spec / table) were
   // handled at the Robin-build site — this mode never falls back to E0.
   if (input.wettedMode === 'floodedPool' && input.flooded && satTable) {
+    // BLOCKER 1 (γ-review contracts#1 / math F3 / parity#3): TEC does not compose with E4 flooded
+    // yet — the rects ride their plain die power (collected into `neumann` above). Emit a critical
+    // TEC_UNSUPPORTED_MODE per rect so the ignored cooler is never silent, and DO NOT pass
+    // tecColdByRect to finalizeResult so the E5 contactSources decoration stays plain-anchored
+    // (junctionTemp off the plate base + Q_die, not the TEC cold side).
+    for (const t of tecTracks) warnings.push(tecUnsupportedMode(t.rect.label, 'flooded pool (E4)'));
     const outcome = runFloodedPool({
       input,
       grid,
@@ -684,6 +753,13 @@ export function runPlateSim(
       });
       if (outcome.ok) {
         warnings.push(...outcome.warnings);
+        // BLOCKER 1 (γ-review contracts#1 / math F3 / parity#3): TEC does not compose with E1
+        // coupled channels yet — the rects ride their plain die power. Emit a critical
+        // TEC_UNSUPPORTED_MODE per rect (the folded E1 seam is a follow-up); the E5 contactSources
+        // decoration below stays plain-anchored (finalizeResult gets no tecColdByRect). NOTE the
+        // degraded E1 fall-through (fatal E1 → E0 below) legitimately runs the full TEC solve —
+        // only the E1-SUCCESS path defers, which is exactly where this fires.
+        for (const t of tecTracks) warnings.push(tecUnsupportedMode(t.rect.label, 'coupled channels (E1)'));
         // Isolated-solid reconciliation, identical to the E0/flooded branches:
         // couple.ts owns its own conduction solves and returns outcome.sol with
         // the excluded-island accounting, but never adjusts the caller's applied
@@ -741,22 +817,49 @@ export function runPlateSim(
     }
   }
 
-  // --- solve (E0 uniform-h) -------------------------------------------------------
-  progress(30, 'solving conduction (CG)');
-  const sol = solveConduction({
-    nx: grid.nx,
-    ny: grid.ny,
-    nz: grid.nz,
-    dx: grid.dx,
-    solid: grid.solid,
-    k: input.material.k,
-    robin,
-    neumann,
-    tolerance: input.tolerance,
-    maxIterations: input.maxIterations,
-    onProgress: (p, it, res) =>
-      progress(30 + 69 * p, `CG iteration ${it}, residual ${res.toExponential(1)}`),
-  });
+  // --- solve (E0 uniform-h; TEC composes here via the DIRECT affine solve, D-E7-20) --------
+  let sol: ConductionSolution;
+  let tecStages: TecStageResult[] | null = null;
+  let tecColdByRect: Map<HeatSourceRect, number> | undefined;
+  let tecProvenanceBlock: PlateSimResult['provenance'];
+  if (tecTracks.length > 0) {
+    progress(30, 'solving conduction (TEC direct affine solve)');
+    const outcome = runTecE0({
+      grid,
+      k: input.material.k,
+      robin,
+      Tcoolant: input.Tcoolant,
+      tolerance: input.tolerance,
+      maxIterations: input.maxIterations,
+      nonTecNeumann,
+      tecTracks,
+      onProgress,
+    });
+    sol = outcome.sol;
+    warnings.push(...outcome.warnings);
+    tecStages = outcome.stages;
+    tecColdByRect = outcome.coldByRect;
+    tecProvenanceBlock = outcome.provenance;
+    // The plate rejects Qh (die power + electrical), not the die power — use the Qh-based applied
+    // power for the energy balance / Rjc / totalPower (the load loop accumulated Q_die).
+    appliedPower = outcome.appliedPower;
+  } else {
+    progress(30, 'solving conduction (CG)');
+    sol = solveConduction({
+      nx: grid.nx,
+      ny: grid.ny,
+      nz: grid.nz,
+      dx: grid.dx,
+      solid: grid.solid,
+      k: input.material.k,
+      robin,
+      neumann,
+      tolerance: input.tolerance,
+      maxIterations: input.maxIterations,
+      onProgress: (p, it, res) =>
+        progress(30 + 69 * p, `CG iteration ${it}, residual ${res.toExponential(1)}`),
+    });
+  }
 
   if (sol.excludedSolidCells > 0) {
     warnings.push({
@@ -787,12 +890,17 @@ export function runPlateSim(
     robin,
     loadedCellPower,
     contactTracks,
+    tecColdByRect,
     appliedPower,
     droppedPower,
     wettedArea,
     faceArea,
     warnings,
   });
+  // E7γ: present IFF a TEC solve produced valid stages (post-assigned; absent on runaway — no
+  // steady state, no valid stage — and on the non-TEC E0 path). TEC provenance is present-IFF-tec.
+  if (tecStages) result.tecStages = tecStages;
+  if (tecProvenanceBlock) result.provenance = tecProvenanceBlock;
   progress(100, 'done');
   return result;
 }

@@ -42,6 +42,7 @@ import {
   type BathLiquidProps,
 } from './closures';
 import { buildCavityFreeVolumeProfile, resolvePouredVolume, solveBathLevel } from './fill';
+import type { TecFold } from '../tec/fold';
 import {
   bathEmpty,
   bathNoSubmerged,
@@ -88,6 +89,12 @@ export interface BathArgs {
   neumann: NeumannSource[];
   /** Total applied load power, W (bootstrap flux guess). */
   appliedPower: number;
+  /**
+   * E7γ (D-E7-13): optional folded-TEC helper. When present, the TEC-carrying rects' Neumann load
+   * is re-solved from the latest base temperatures at each outer iterate (the fold seam) instead of
+   * the fixed `neumann`. Absent ⇒ `neumann` is used unchanged and the bath solve is byte-identical.
+   */
+  tecFold?: TecFold;
   onProgress?: (pct: number | null, note: string) => void;
 }
 
@@ -367,6 +374,10 @@ export function runBath(args: BathArgs): BathOutcome {
   const picardOmega = family === 'nucleatePool' ? PICARD_OMEGA_NUCLEATE : PICARD_OMEGA_NATURAL;
 
   // --- conduction solve helper ------------------------------------------------------------------
+  // E7γ folded TEC (D-E7-13): when args.tecFold is present the TEC rects' Neumann load is re-solved
+  // from the latest field each iterate (tecNeumann below), folded into THIS outer loop (no nested
+  // loop). Absent ⇒ tecNeumann === args.neumann and the solve is byte-identical.
+  let tecNeumann: NeumannSource[] = args.tecFold ? args.tecFold.neumannFor(null) : args.neumann;
   const solve = (robin: RobinFace[], tolerance: number, initialT?: Float64Array): ConductionSolution =>
     solveConduction({
       nx,
@@ -376,7 +387,7 @@ export function runBath(args: BathArgs): BathOutcome {
       solid,
       k: input.material.k,
       robin,
-      neumann: args.neumann,
+      neumann: tecNeumann,
       tolerance,
       maxIterations: input.maxIterations,
       initialT,
@@ -400,6 +411,10 @@ export function runBath(args: BathArgs): BathOutcome {
   let prevT: Float64Array | undefined;
   let prevQ: number | null = null;
   const evalG = (w: Float64Array | null): Evaluation => {
+    // E7γ folded TEC: advance the relaxed Qh from the PREVIOUS field before this solve, so the wall
+    // fNorm (below) reflects the combined wall + TEC-load convergence (one loop). Bootstrap
+    // (prevT undefined) keeps the die-power Qh initialised above.
+    if (args.tecFold && prevT) tecNeumann = args.tecFold.neumannFor(prevT);
     const h = closure.h(w);
     const robin = buildRobin(h);
     const sol = solve(robin, LADDER_TOL, prevT);
@@ -470,6 +485,13 @@ export function runBath(args: BathArgs): BathOutcome {
   if (!accepted) {
     accepted = best as Evaluation;
     warnings.push(bathOuterNotConverged(accepted.fNorm, evals));
+    // E7γ contracts MINOR 3 (γ-review): when the outer loop CAPS with the TEC load folded in, emit
+    // TEC_NOT_CONVERGED alongside BATH_OUTER_NOT_CONVERGED — the honest signal that the reported Qh
+    // (recomputed fresh from the capped field by finalize) may lag the load actually applied.
+    // Distinct from the E0 algebraic TEC_THERMAL_RUNAWAY. When the loop CONVERGES this never fires:
+    // the exit gate requires qRes < Q_TOL_REL, which (by pool-duty ≈ Σ applied Neumann) bounds the
+    // per-iterate Qh step, so a converged exit is not Qh-lagged (γ-review folded-exit reconcile).
+    if (args.tecFold) warnings.push(...args.tecFold.notConvergedWarnings());
   }
 
   // --- final polish solve at 1e-6 with the accepted robin set -----------------------------------

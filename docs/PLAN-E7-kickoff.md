@@ -451,19 +451,32 @@ around the (linear-in-loads) plate solve.
   pins `T_junction` for a rect carrying BOTH. (The TIM between TEC hot face and plate is folded into
   the plate-side base reading for v1; a separate TIM2 is out of scope — see Open questions.)
 
-- **D-E7-14 (rev. 2026-07-15 post-review) TEC outputs = `tecStages?: TecStageResult[]` (present IFF
-  any rect carries `tec`) + warnings.** Per stage (declared field order — canonicalizer sorts, so
-  order is mirror/readability only, rev. review contracts#11): `label?`, `current`, `alpha`, `R`,
-  `K`, `Tc`, `Th`, `Qc`, `Qh`, `powerElec`, `COP?`. **`COP` is optional + finite-guarded (MAJOR,
-  review contracts#3 — D-E7-21):** `COP = Qc/P_elec` goes non-finite at `I = 0` (`P_elec = 0`), a
-  valid "compare on/off" configuration, and `canonicalize` throws on non-finite; so `COP` is
-  post-assigned only when `P_elec > 0` (omit-when-undefined), never a sentinel 0. New codes:
-  `TEC_OVERCURRENT` (I > Imax, warning), `TEC_DELTA_T_EXCEEDED` (Th − Tc ≥ ΔTmax → no net pumping,
-  warning/critical by margin), `TEC_NO_COOLING` (Qc ≤ 0: the stage heats the die at this current/ΔT —
-  the classic over-driven Peltier failure, warning), `TEC_THERMAL_RUNAWAY` (`1 − A·C ≤ 0`, the
-  physical divergence of D-E7-13/D-E7-20 — the stage cannot reach steady state, critical),
-  `TEC_DATASHEET_INCONSISTENT` (D-E7-12, info), `TEC_NOT_CONVERGED` (base-mode outer cap hit on a
-  folded composition, warning). Registered at γ.0.
+- **D-E7-14 (rev. 2026-07-15 post-review; rev. 2026-07-16 post-γ-review) TEC outputs =
+  `tecStages?: TecStageResult[]` (present IFF a TEC solve produced valid stages) + warnings.** Per
+  stage (declared field order — canonicalizer sorts, so order is mirror/readability only, rev. review
+  contracts#11): `label?`, `current`, `alpha`, `R`, `K`, `Tc`, `Th`, `Qc`, `Qh`, `powerElec`, `COP?`.
+  **`COP` is optional + finite-guarded (MAJOR, review contracts#3 — D-E7-21):** `COP = Qc/P_elec` goes
+  non-finite at `I = 0` (`P_elec = 0`), a valid "compare on/off" configuration, and `canonicalize`
+  throws on non-finite; so `COP` is post-assigned only when `P_elec > 0` (omit-when-undefined), never
+  a sentinel 0. New codes: `TEC_OVERCURRENT` (I > Imax, warning), `TEC_DELTA_T_EXCEEDED`
+  (Th − Tc ≥ ΔTmax → no net pumping, warning/critical by margin), `TEC_NO_COOLING` (the cooling lift
+  Th − Tc ≤ 0: the stage heats the die at this current/ΔT — the classic over-driven Peltier failure,
+  warning; **the message reports the lift, not `Qc` = `Q_die` ≥ 0 — rev. post-γ-review math#F4**),
+  `TEC_THERMAL_RUNAWAY` (`1 − A·C ≤ 0` scalar or a non-positive Gaussian pivot ⇔ ρ(A·diag C) ≥ 1 for
+  n ≥ 2 — the physical divergence of D-E7-13/D-E7-20 — the stage cannot reach steady state, critical;
+  **the n ≥ 2 message reports the failing pivot + rect index, not the max diagonal gain — rev.
+  post-γ-review math#F2/parity#5/contracts#4**), `TEC_DATASHEET_INCONSISTENT` (D-E7-12, info),
+  `TEC_NOT_CONVERGED` (base-mode outer cap hit on a folded composition, warning). Registered at γ.0.
+  **(rev. 2026-07-16 post-γ-review — BLOCKER 1, review contracts#1 / math#F3 / parity#3)** The frozen
+  set gains a **7th** code, **`TEC_UNSUPPORTED_MODE` (critical)**: a usable `tec` rect on a base mode
+  the TEC solve does not yet compose with (E1 coupled channels / E4 flooded pool) is applied as its
+  plain die load and emits this critical honesty warning **naming the mode** (no `tecStages` — the
+  present-IFF-a-solve-ran rule; the E5 contactSources decoration for that rect is NOT tec-anchored, so
+  its `junctionTemp` uses the plain-load anchor, and the warning tells the user the TEC was ignored),
+  so a configured cooler cannot vanish silently. Set-extension-with-recorded-acceptance follows the
+  `BATH_OVERFILLED` precedent; registered web + native, emitting tests on both engines (E1 and E4).
+  E0 and the E7 bath compose fully and emit no such warning. `tecStages` is thus "present IFF a TEC
+  solve produced valid stages" (absent on runaway, on an unusable datasheet, and on E1/E4).
 
 - **D-E7-20 (new, 2026-07-15 post-review — replaces the Picard fixed point of the original D-E7-13)
   TEC coupling is a DIRECT affine solve with an explicit divergence guard.** The composed map is

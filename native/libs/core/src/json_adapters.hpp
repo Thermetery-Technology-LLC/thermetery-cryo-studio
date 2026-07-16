@@ -113,6 +113,8 @@ void to_json(nlohmann::json& j, const SystemResult& v);
 void from_json(const nlohmann::json& j, SystemResult& v);
 
 // ---- plate / channels: inputs --------------------------------------------------------------
+void to_json(nlohmann::json& j, const TecStageSpec& v);  // E7γ (nested in HeatSourceRect.tec)
+void from_json(const nlohmann::json& j, TecStageSpec& v);
 void to_json(nlohmann::json& j, const HeatSourceRect& v);
 void from_json(const nlohmann::json& j, HeatSourceRect& v);
 void to_json(nlohmann::json& j, const LoadMap& v);

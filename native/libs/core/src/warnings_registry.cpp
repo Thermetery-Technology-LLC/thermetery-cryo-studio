@@ -132,6 +132,17 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SP_PROPS_RANGE", {kCrit}, "plate/channels/singlePhase/warnings.ts"},    // LiquidPropTable build fail → uniform-h fallback
       {"SP_BOILING_ONSET", {kWarn}, "plate/channels/singlePhase/warnings.ts"},  // local T_w > Tsat(P): coolant boiling
       {"SP_HIGH_EXIT_DT", {kInfo}, "plate/channels/singlePhase/warnings.ts"},   // exit ΔT a large fraction of subcooling
+
+      // ---- E7γ TEC (Peltier) stage: plate/tec/warnings.ts ----
+      // Code SET frozen at γ.0 (D-E7-14), extended by one post-γ-review (D-E7-14 rev.):
+      // TEC_UNSUPPORTED_MODE (BLOCKER 1). Severities pinned here.
+      {"TEC_OVERCURRENT", {kWarn}, "plate/tec/warnings.ts"},              // I > Imax (D-E7-14)
+      {"TEC_DELTA_T_EXCEEDED", {kWarn, kCrit}, "plate/tec/warnings.ts"},  // near/at ΔTmax by margin
+      {"TEC_NO_COOLING", {kWarn}, "plate/tec/warnings.ts"},              // lift Th-Tc <= 0, over-driven
+      {"TEC_THERMAL_RUNAWAY", {kCrit}, "plate/tec/warnings.ts"},         // 1 - A*C <= 0 (D-E7-20)
+      {"TEC_DATASHEET_INCONSISTENT", {kInfo}, "plate/tec/warnings.ts"},  // qMax cross-check (D-E7-12)
+      {"TEC_NOT_CONVERGED", {kWarn}, "plate/tec/warnings.ts"},           // folded base-loop cap hit
+      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},        // tec on E1/E4 (D-E7-14 rev.)
   };
   return kRegistry;
 }

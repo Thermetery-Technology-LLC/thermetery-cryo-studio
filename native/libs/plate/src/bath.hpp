@@ -36,6 +36,8 @@
 
 namespace cryo::plate {
 
+class TecFold;  // E7γ folded-TEC helper (tec.hpp) — BathArgs holds a pointer (absent ⇒ unchanged).
+
 // --------------------------------------------------------------------------------------------
 // closures.ts — subcooled-liquid property source (naturalConvection)
 // --------------------------------------------------------------------------------------------
@@ -87,6 +89,10 @@ struct BathArgs {
   std::vector<cryo::conduction::NeumannSource> neumann;
   /// Total applied load power, W (bootstrap flux guess).
   double appliedPower{0};
+  /// E7γ (D-E7-13): optional folded-TEC helper. When present, the TEC rects' Neumann load is
+  /// re-solved from the latest base temps each outer iterate (the fold seam) instead of the fixed
+  /// `neumann`. Absent ⇒ `neumann` is used unchanged and the bath solve is byte-identical.
+  TecFold* tecFold{nullptr};
   /// Conduction parallel-for width (D-N5); 0 ⇒ the backend default. Result byte-independent of it.
   int threadCount{0};
   /// Conduction engine; null ⇒ a fresh CPU-f64 backend.

@@ -23,6 +23,7 @@ import { E1_ENGINE_VERSION } from '../plate/channels/couple';
 import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { E7_SP_ENGINE_VERSION } from '../plate/channels/singlePhase/version';
 import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
+import { E7_TEC_ENGINE_VERSION } from '../plate/tec/version';
 import { buildSatTable } from '../plate/channels/satTable';
 import { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
 import { runPlateSim } from '../plate';
@@ -187,7 +188,12 @@ export function currentEngineBlock(): EngineBlock {
  * included because the E1 branch also stamps provenance.engineVersion. Extend as sp/tec land.
  */
 export function currentProvenanceVersions(): Set<string> {
-  return new Set<string>([E1_ENGINE_VERSION, E7_BATH_ENGINE_VERSION, E7_SP_ENGINE_VERSION]);
+  return new Set<string>([
+    E1_ENGINE_VERSION,
+    E7_BATH_ENGINE_VERSION,
+    E7_SP_ENGINE_VERSION,
+    E7_TEC_ENGINE_VERSION,
+  ]);
 }
 
 /**
