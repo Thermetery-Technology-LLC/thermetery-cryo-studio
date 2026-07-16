@@ -268,6 +268,9 @@ function sameChannels(a: PlateChannelsUI, b: PlateChannelsUI): boolean {
     samePortRegion(a.inlet, b.inlet) &&
     samePortRegion(a.outlet, b.outlet) &&
     a.correlation === b.correlation &&
+    a.phase === b.phase &&
+    Object.is(a.inletTemperature, b.inletTemperature) &&
+    a.bathLoop === b.bathLoop &&
     a.bathFamily === b.bathFamily &&
     a.bathFluid === b.bathFluid &&
     Object.is(a.bathPressure, b.bathPressure) &&

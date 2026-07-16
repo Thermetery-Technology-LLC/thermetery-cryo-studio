@@ -109,6 +109,14 @@ struct PlateChannelsUI {
   std::optional<PortRegion> inlet;
   std::optional<PortRegion> outlet;
   BoilingCorrelation correlation{BoilingCorrelation::GungorWinterton};
+  /// E7β single-phase waterblock (D-E7-8): TwoPhase (default) ⇒ the E1 boiling march (persisted
+  /// keys absent, byte-identical); SinglePhase ⇒ the sensible march on fixed Water with
+  /// inletTemperature. Mirror of the web PlateChannelsUI phase/inletTemperature keys.
+  ChannelPhase phase{ChannelPhase::TwoPhase};
+  double inletTemperature{300.0};  ///< K (single-phase subcooled inlet)
+  /// E7ε bath vapor-loop discriminant (D-E7-22). Open (default) ⇒ boil-off leaves the system
+  /// (persisted key absent, byte-identical); Closed ⇒ effectiveBathSpec post-assigns loop=Closed.
+  BathLoop bathLoop{BathLoop::Open};
   /// E7δ bath family (LN2 pot / dry-ice bath) UI keys. Mirror of the web PlateChannelsUI bath
   /// keys; effectiveBathSpec() re-derives the runtime BathSpec (never a design-file section).
   /// bathPressure ⇒ NucleatePool open-pot pressure; bathTemp ⇒ NaturalConvection bath temp;

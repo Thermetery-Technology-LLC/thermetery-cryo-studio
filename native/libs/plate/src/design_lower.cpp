@@ -88,7 +88,25 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   const auto& ui = design.channelsUI();
   if (input.wettedMode != WettedMode::FloodedPool && input.wettedMode != WettedMode::Bath &&
       ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
-    if (ui.source == "manual") {
+    if (ui.phase == ChannelPhase::SinglePhase) {
+      // E7β single-phase waterblock (D-E7-8): fixed Water, inletTemperature + mass flow — it never
+      // reads the cycle/manual source. Mirror of selectEffectiveChannelSpec / effectiveChannelSpec.
+      // The caller resolves inletTemperature → inletEnthalpy off a LiquidPropTable (not a SatTable),
+      // so needsSatTable stays false; a bare mdot/pressure guard mirrors the web selector's null.
+      if (ui.mdotManual > 0 && ui.inletPressureManual > 0) {
+        ChannelFlowSpec spec;
+        spec.refrigerant = "Water";
+        spec.mdotTotal = ui.mdotManual;
+        spec.inletPressure = ui.inletPressureManual;
+        spec.inletEnthalpy = 0.0;
+        spec.inlet = *ui.inlet;
+        spec.outlet = *ui.outlet;
+        spec.phase = ChannelPhase::SinglePhase;
+        spec.inletTemperature = ui.inletTemperature;
+        input.channels = std::move(spec);
+      }
+      // else: mdot/pressure non-positive ⇒ effectiveChannelSpec returns null ⇒ E0 (web parity).
+    } else if (ui.source == "manual") {
       // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
       // DesignFile does not reify the builder graph, so when refrigerantManual is unset we cannot
       // tell whether the web would have resolved a refrigerant from the compressor (⇒ E1 march) or
@@ -177,6 +195,9 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
       spec.poured.volumeM3 = ui.bathPouredValue;
     }
     spec.seal = *ui.bathSeal;
+    // E7ε (D-E7-22): post-assign loop only when closed — absent ⇒ Open, byte-identical (mirror of
+    // selectEffectiveBathSpec / effectiveBathSpec, so a saved closed-loop bath lowers identically).
+    if (ui.bathLoop == BathLoop::Closed) spec.loop = BathLoop::Closed;
     if (ui.bathFamily == BathFamily::NucleatePool) {
       spec.pressure = ui.bathPressure;
       out.needsSatTable = true;  // Nitrogen pool table (like flooded); IPA is internal.

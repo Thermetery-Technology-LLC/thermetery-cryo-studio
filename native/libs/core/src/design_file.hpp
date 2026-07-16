@@ -102,6 +102,11 @@ class DesignFile {
     std::optional<PortRegion> inlet;                 // nullopt when unset
     std::optional<PortRegion> outlet;
     BoilingCorrelation correlation{BoilingCorrelation::GungorWinterton};
+    // E7β single-phase waterblock keys (mirror sanitizeChannelsUI; absent phase ⇒ TwoPhase).
+    ChannelPhase phase{ChannelPhase::TwoPhase};
+    double inletTemperature{300.0};                  // K (single-phase subcooled inlet)
+    // E7ε bath vapor-loop discriminant (mirror sanitizeChannelsUI; absent ⇒ Open).
+    BathLoop bathLoop{BathLoop::Open};
     // E7δ bath UI keys (mirror sanitizeChannelsUI; defaults per defaultPlateChannelsUI).
     BathFamily bathFamily{BathFamily::NucleatePool};
     std::string bathFluid{"Nitrogen"};

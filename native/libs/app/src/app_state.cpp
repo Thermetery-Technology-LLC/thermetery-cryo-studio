@@ -69,8 +69,9 @@ ojson portRegionToOjson(const std::optional<PortRegion>& region) {
   return j;
 }
 
-// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?,contactResistance?} ] } in the
-// HeatSourceRect field order (optional keys emitted only when present).
+// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?,contactResistance?,tec?} ] } in the
+// HeatSourceRect field order (optional keys emitted only when present). Mirrors the web
+// serializeDesignFile, which stringifies the raw HeatSourceRect (tec rides on the load subtree).
 ojson loadMapToOjson(const LoadMap& load) {
   ojson sources = ojson::array();
   for (const auto& s : load.sources) {
@@ -82,6 +83,22 @@ ojson loadMapToOjson(const LoadMap& load) {
     sj["power"] = s.power;
     if (s.label.has_value()) sj["label"] = *s.label;
     if (s.contactResistance.has_value()) sj["contactResistance"] = *s.contactResistance;  // E5/α
+    // E7γ (D-E7-11): the nested TEC sub-object. Persists by placement — this hand-rolled writer
+    // must emit it explicitly (the ADL to_json(HeatSourceRect) covers the CLI/golden dump, not
+    // AppState::serializeDesign). TecStageSpec field order (json_adapters to_json); `modules`
+    // optional (absent ⇒ default 1). Absent tec ⇒ key absent, byte-identical to pre-E7γ.
+    if (s.tec.has_value()) {
+      const TecStageSpec& t = *s.tec;
+      ojson tj = ojson::object();
+      tj["qMax"] = t.qMax;
+      tj["dtMax"] = t.dtMax;
+      tj["iMax"] = t.iMax;
+      tj["vMax"] = t.vMax;
+      tj["thRef"] = t.thRef;
+      tj["current"] = t.current;
+      if (t.modules.has_value()) tj["modules"] = *t.modules;
+      sj["tec"] = std::move(tj);
+    }
     sources.push_back(std::move(sj));
   }
   ojson j = ojson::object();
@@ -115,6 +132,7 @@ bool isDefaultBathConfig(const PlateChannelsUI& ch) {
   return ch.bathFamily == d.bathFamily && ch.bathFluid == d.bathFluid &&
          ch.bathPressure == d.bathPressure && ch.bathTemp == d.bathTemp &&
          ch.bathPouredBasis == d.bathPouredBasis && ch.bathPouredValue == d.bathPouredValue &&
+         ch.bathLoop == d.bathLoop &&  // E7ε: a non-default loop persists the bath block
          samePortRegion(ch.bathSeal, d.bathSeal);
 }
 
@@ -132,6 +150,12 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
   j["outlet"] = portRegionToOjson(ch.outlet);
   j["correlation"] =
       (ch.correlation == BoilingCorrelation::Kandlikar) ? "kandlikar" : "gungorWinterton";
+  // E7β single-phase pair: rides iff phase is non-default (SinglePhase), so every pre-δ two-phase
+  // design stays byte-identical (mirror of serializeChannelsSection). Same key order as the web.
+  if (ch.phase == ChannelPhase::SinglePhase) {
+    j["phase"] = std::string(toString(ch.phase));
+    j["inletTemperature"] = ch.inletTemperature;
+  }
   // E7δ bath UI keys (runtime-only BathSpec re-derived from these). Emitted iff non-default; same
   // order + encoding as the web serializer (JSON.stringify) — bathSeal null mirrors inlet/outlet.
   if (!isDefaultBathConfig(ch)) {
@@ -141,6 +165,7 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
     j["bathTemp"] = ch.bathTemp;
     j["bathPouredBasis"] = ch.bathPouredBasis;
     j["bathPouredValue"] = ch.bathPouredValue;
+    j["bathLoop"] = std::string(toString(ch.bathLoop));  // E7ε vapor-loop discriminant
     j["bathSeal"] = portRegionToOjson(ch.bathSeal);
   }
   return j;
@@ -919,6 +944,23 @@ std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
   const PlateChannelsUI& ui = plate.channels;
   if (!ui.enabled || !ui.inlet.has_value() || !ui.outlet.has_value()) return std::nullopt;
 
+  // E7β single-phase waterblock (D-E7-8): a fixed-Water sensible march driven by the inlet
+  // temperature + mass flow — it never reads the cycle/manual source. phase + inletTemperature are
+  // post-assigned so a two-phase spec stays byte-identical. Mirror of selectEffectiveChannelSpec.
+  if (ui.phase == ChannelPhase::SinglePhase) {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return std::nullopt;
+    ChannelFlowSpec spec;
+    spec.refrigerant = "Water";
+    spec.mdotTotal = ui.mdotManual;
+    spec.inletPressure = ui.inletPressureManual;
+    spec.inletEnthalpy = 0;  // worker resolves from inletTemperature via the LiquidPropTable
+    spec.inlet = *ui.inlet;
+    spec.outlet = *ui.outlet;
+    spec.phase = ChannelPhase::SinglePhase;
+    spec.inletTemperature = ui.inletTemperature;
+    return spec;
+  }
+
   if (ui.source == ChannelsSource::FromCycle) {
     if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) return std::nullopt;
     const LoopResult& loop = cycleResult->loops[0];
@@ -1032,6 +1074,9 @@ std::optional<BathSpec> AppState::effectiveBathSpec() const {
     spec.poured.volumeM3 = ui.bathPouredValue;
   }
   spec.seal = *ui.bathSeal;
+  // E7ε (D-E7-22): post-assign loop only when closed — absent ⇒ Open, byte-identical to every
+  // pre-ε design. The engine validates closed + naturalConvection (critical BATH_LOOP_INVALID).
+  if (ui.bathLoop == BathLoop::Closed) spec.loop = BathLoop::Closed;
   if (ui.bathFamily == BathFamily::NucleatePool) {
     spec.pressure = ui.bathPressure;
   } else {
@@ -1230,6 +1275,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.inlet = cv.inlet;
     ui.outlet = cv.outlet;
     ui.correlation = cv.correlation;
+    ui.phase = cv.phase;                    // E7β single-phase waterblock keys
+    ui.inletTemperature = cv.inletTemperature;
+    ui.bathLoop = cv.bathLoop;             // E7ε bath vapor-loop discriminant
     ui.bathFamily = cv.bathFamily;         // E7δ bath UI keys
     ui.bathFluid = cv.bathFluid;
     ui.bathPressure = cv.bathPressure;

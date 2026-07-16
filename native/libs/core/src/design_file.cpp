@@ -354,6 +354,17 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
                             c["correlation"].get<std::string>() == "kandlikar")
                                ? BoilingCorrelation::Kandlikar
                                : BoilingCorrelation::GungorWinterton;
+        // E7β single-phase waterblock keys (mirror sanitizeChannelsUI: absent phase ⇒ TwoPhase).
+        chUI.phase = (c.contains("phase") && c["phase"].is_string() &&
+                      c["phase"].get<std::string>() == "singlePhase")
+                         ? ChannelPhase::SinglePhase
+                         : ChannelPhase::TwoPhase;
+        chUI.inletTemperature = numIn("inletTemperature", 300.0, 0, 1000);
+        // E7ε bath vapor-loop discriminant (mirror sanitizeChannelsUI: absent/malformed ⇒ Open).
+        chUI.bathLoop = (c.contains("bathLoop") && c["bathLoop"].is_string() &&
+                         c["bathLoop"].get<std::string>() == "closed")
+                            ? BathLoop::Closed
+                            : BathLoop::Open;
         // E7δ bath UI keys (mirror sanitizeChannelsUI: fixed field set, malformed ⇒ default).
         chUI.bathFamily = (c.contains("bathFamily") && c["bathFamily"].is_string() &&
                            c["bathFamily"].get<std::string>() == "naturalConvection")

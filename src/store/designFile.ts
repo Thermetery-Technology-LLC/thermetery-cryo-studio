@@ -285,6 +285,13 @@ function sanitizeChannelsUI(value: unknown): PlateChannelsUI {
     outlet: sanitizePortRegion(channels.outlet),
     correlation:
       channels.correlation === 'kandlikar' ? 'kandlikar' : 'gungorWinterton',
+    // E7β single-phase waterblock keys. Additive optionals with defaults ⇒ design stays v5; absent
+    // phase ⇒ 'twoPhase' EXACTLY (byte-identical two-phase path). inletTemperature is bounded like
+    // the other scalars (open interval, so a persisted 300 survives).
+    phase: channels.phase === 'singlePhase' ? 'singlePhase' : 'twoPhase',
+    inletTemperature: number(channels.inletTemperature, defaults.inletTemperature, 0, 1000),
+    // E7ε bath vapor-loop discriminant. Absent/malformed ⇒ 'open' (byte-identical to pre-ε).
+    bathLoop: channels.bathLoop === 'closed' ? 'closed' : 'open',
     // E7δ bath UI keys (runtime-only BathSpec re-derived from these; the FloodedPoolSpec
     // pattern). Additive optionals with defaults ⇒ the design file stays v5.
     bathFamily:
@@ -336,6 +343,7 @@ function isDefaultBathConfig(channels: PlateChannelsUI): boolean {
     channels.bathTemp === d.bathTemp &&
     channels.bathPouredBasis === d.bathPouredBasis &&
     channels.bathPouredValue === d.bathPouredValue &&
+    channels.bathLoop === d.bathLoop && // E7ε: a non-default loop persists the bath block
     samePortRegion(channels.bathSeal, d.bathSeal)
   );
 }
@@ -353,6 +361,12 @@ function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unk
     outlet: channels.outlet,
     correlation: channels.correlation,
   };
+  // E7β: the single-phase pair rides iff phase is non-default ('singlePhase'), so every pre-δ
+  // two-phase design stays byte-identical (absent phase ⇒ 'twoPhase' on load).
+  if (channels.phase === 'singlePhase') {
+    base.phase = channels.phase;
+    base.inletTemperature = channels.inletTemperature;
+  }
   if (isDefaultBathConfig(channels)) return base;
   base.bathFamily = channels.bathFamily;
   base.bathFluid = channels.bathFluid;
@@ -360,6 +374,7 @@ function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unk
   base.bathTemp = channels.bathTemp;
   base.bathPouredBasis = channels.bathPouredBasis;
   base.bathPouredValue = channels.bathPouredValue;
+  base.bathLoop = channels.bathLoop; // E7ε vapor-loop discriminant (rides the bath block)
   base.bathSeal = channels.bathSeal;
   return base;
 }
