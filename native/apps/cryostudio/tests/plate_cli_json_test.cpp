@@ -71,6 +71,30 @@ int main() {
     check(!json.at("contactSources").at(0).contains("label") &&
               json.at("contactSources").at(1).at("label") == "CPU",
           "contact label is elided or emitted per-entry");
+    check(!json.contains("solveForResult"),
+          "solveForResult is absent when unavailable (E5-gamma presence rule)");
+
+    // E5γ: present iff set; allowablePower/achievedJunctionTemp elided when nullopt (the
+    // finite-guard rule — the engine only assigns them finite).
+    cryo::SolveForResult degenerate;
+    degenerate.label = "die";
+    degenerate.method = "bisection";
+    degenerate.solves = 3;
+    degenerate.converged = false;
+    result.solveForResult = degenerate;
+    json = cryostudio::canonicalPlateResultJson(result);
+    check(json.at("solveForResult").at("label") == "die" &&
+              json.at("solveForResult").at("converged") == false &&
+              json.at("solveForResult").at("solves") == 3 &&
+              !json.at("solveForResult").contains("allowablePower") &&
+              !json.at("solveForResult").contains("achievedJunctionTemp"),
+          "solveForResult emits identity fields and elides absent finite-guarded optionals");
+    result.solveForResult->allowablePower = 123.5;
+    result.solveForResult->achievedJunctionTemp = 301.25;
+    json = cryostudio::canonicalPlateResultJson(result);
+    check(json.at("solveForResult").at("allowablePower") == 123.5 &&
+              json.at("solveForResult").at("achievedJunctionTemp") == 301.25,
+          "solveForResult emits allowablePower/achievedJunctionTemp when present");
   }
 
   return failures == 0 ? 0 : 1;

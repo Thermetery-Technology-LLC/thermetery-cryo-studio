@@ -164,6 +164,8 @@ export interface PlateCaseInput {
   flooded?: FloodedPoolSpec;
   /** bath only (E7α): the bath family/fluid/poured/seal (D-E7-1); runtime-only, authored here. */
   bath?: BathSpec;
+  /** E5γ (D-E5-6): solve-for-power designation; runtime-only, authored here. */
+  solveFor?: PlateSimInput['solveFor'];
   /** Synthetic E1 case: the constant-property table embedded verbatim. */
   satTable?: SatTableJson;
   /** Real-fluid E1 case: rebuild the table from props with this explicit range. */
@@ -315,6 +317,7 @@ function materializePlate(
     ...(input.floodVaporH !== undefined ? { floodVaporH: input.floodVaporH } : {}),
     ...(input.flooded !== undefined ? { flooded: input.flooded } : {}),
     ...(input.bath !== undefined ? { bath: input.bath } : {}),
+    ...(input.solveFor !== undefined ? { solveFor: input.solveFor } : {}),
   };
 
   // E7α bath case: nucleatePool consumes a CoolProp SatTable (built from satTableBuild, the same

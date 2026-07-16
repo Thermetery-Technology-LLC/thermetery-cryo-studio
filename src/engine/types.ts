@@ -645,6 +645,24 @@ export interface PlateSimInput {
    * — never serialized into the design file. Absent ⇒ byte-identical.
    */
   bath?: BathSpec;
+  /**
+   * E5γ (D-E5-6): inverse solve-for-power under a junction-temperature limit. Present ⇒ the
+   * returned result is the FORWARD SOLVE AT THE FOUND ALLOWABLE POWER of the designated source
+   * (all other sources held fixed), plus a `solveForResult` readout. `label` must match exactly
+   * one HeatSourceRect (zero/multiple ⇒ SOLVEFOR_BAD_SOURCE, forward solve at input powers).
+   * A designated source with absent `contactResistance` solves with R″ = 0 (the limit is then
+   * effectively a base-temperature limit). RUNTIME-ONLY — never serialized into the design
+   * file. Absent ⇒ byte-identical.
+   */
+  solveFor?: SolveForSpec;
+}
+
+/** E5γ (D-E5-6) solve-for-power designation. */
+export interface SolveForSpec {
+  /** Label of the designated HeatSourceRect — must match exactly one source. */
+  label: string;
+  /** Junction-temperature limit the designated source must not exceed, K. */
+  maxJunctionTemp: number;
 }
 
 /**
@@ -783,8 +801,44 @@ export interface PlateSimResult {
    * Absent on every non-TEC path ⇒ results byte-identical.
    */
   tecStages?: TecStageResult[];
+  /**
+   * E5γ (D-E5-6) solve-for-power readout. Present IFF the input carried `solveFor` AND its
+   * label matched exactly one HeatSourceRect (post-assigned, the channels/flooded presence
+   * rule; the SOLVEFOR_BAD_SOURCE path emits nothing here). The carrying result IS the forward
+   * solve at the found allowable power — its warnings (CHF, film-boiling, LOWPR, …) are the
+   * honest readouts at that power; solveFor's own warnings are appended after them.
+   */
+  solveForResult?: SolveForResult;
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */
   provenance?: ResultProvenance;
+}
+
+/**
+ * E5γ (D-E5-6) solve-for-power readouts. `allowablePower`/`achievedJunctionTemp` are
+ * finite-guarded optionals (the D-E7-21 rule — the golden canonicalizer throws on a
+ * non-finite scalar); both are present on every non-degenerate path. Field order is the
+ * pinned serialization order (parity/golden discipline; the canonicalizer sorts keys).
+ */
+export interface SolveForResult {
+  /** Echo of the matched designated-source label. */
+  label: string;
+  /**
+   * 'affine' — the pure-E0 closed form (two probe solves + superposition, fact #5);
+   * 'bisection' — the generic deterministic scalar root-find every other path uses.
+   */
+  method: 'affine' | 'bisection';
+  /** Total forward solves consumed (probes + bracketing + bisection + verification). */
+  solves: number;
+  /**
+   * False ⇒ SOLVEFOR_NOT_CONVERGED was pushed: a non-finite probe objective, an unbracketable
+   * limit at the 1e6 W cap, or the bisection iteration cap. The result is the forward solve at
+   * the best-known power (the original input powers when no finite estimate exists).
+   */
+  converged: boolean;
+  /** Found allowable power for the designated source, W. Absent when no finite estimate exists. */
+  allowablePower?: number;
+  /** Junction temperature achieved at `allowablePower` in the returned solve, K. Absent when non-finite. */
+  achievedJunctionTemp?: number;
 }
 
 // ---------------------------------------------------------------------------

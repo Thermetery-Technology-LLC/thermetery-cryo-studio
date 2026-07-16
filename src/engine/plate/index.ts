@@ -26,6 +26,7 @@ import type {
   PlateSimResult,
   SatTable,
   SimWarning,
+  SolveForResult,
   SupercriticalPropTable,
   TecStageResult,
   WettedMode,
@@ -292,7 +293,13 @@ function finalizeResult(args: {
   return result;
 }
 
-export function runPlateSim(
+/**
+ * E5γ (D-E5-6): the FORWARD solve — the whole pre-γ dispatcher body, unchanged. `runPlateSim`
+ * below delegates here directly when `solveFor` is absent (byte-identical fast path) and
+ * orchestrates probe/verification calls into it when present. This function never reads
+ * `input.solveFor`.
+ */
+function runPlateSimForward(
   input: PlateSimInput,
   onProgress?: (pct: number | null, note: string) => void,
   satTable?: SatTable | null,
@@ -990,4 +997,274 @@ export function runPlateSim(
   if (tecProvenanceBlock) result.provenance = tecProvenanceBlock;
   progress(100, 'done');
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// E5γ (D-E5-6): solve-for-power orchestrator — a thin wrapper ABOVE the whole
+// post-E7 dispatcher. Absent `solveFor` delegates to the forward solve directly
+// (byte-identical fast path); present orchestrates probe forward solves that
+// differ from the input only in the designated rect's power, then returns the
+// forward solve AT the found allowable power (+ a post-assigned solveForResult).
+// ---------------------------------------------------------------------------
+
+/** Fixed root-find policy (D-E5-6) — never adaptive, no wall clock, no randomness. */
+const SOLVEFOR_DEFAULT_HI_W = 100;
+const SOLVEFOR_POWER_CAP_W = 1e6;
+const SOLVEFOR_INTERVAL_REL = 1e-4;
+const SOLVEFOR_INTERVAL_ABS_W = 1e-4;
+const SOLVEFOR_MAX_BISECTIONS = 40;
+
+/** Clone the input with the designated rect's power replaced (all other rects shared). */
+function withDesignatedPower(input: PlateSimInput, index: number, power: number): PlateSimInput {
+  return {
+    ...input,
+    load: { sources: input.load.sources.map((r, i) => (i === index ? { ...r, power } : r)) },
+  };
+}
+
+/**
+ * Measure the designated source's junction temperature from a FORWARD result at probe power
+ * `power`. A rect carrying `contactResistance` reads the α decoration's own label-matched
+ * `contactSources.junctionTemp` — the FULL-PRECISION f64 objective, bit-equal to what the
+ * returned result reports, with the D-E7-13 TEC cold-side anchoring already applied by the
+ * decoration. A rect WITHOUT `contactResistance` has no decoration entry: R″ = 0 (D-E5-6, a
+ * base-temperature limit) and the objective is the rect's mean base temperature over its
+ * loaded cells recomputed from the PUBLISHED f32 field (`result.T` rounds on publish by
+ * contract — the ≤ 1e-5 K rounding is documented and identical in both engines; the tecStages
+ * Tc anchor mirrors the decoration for a usable-`tec` rect). A failed/empty forward result
+ * yields NaN, which the orchestrator maps to SOLVEFOR_NOT_CONVERGED.
+ */
+function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
+  if (rect.contactResistance != null && result.contactSources) {
+    for (const e of result.contactSources) {
+      if (e.label === rect.label) return e.junctionTemp;
+    }
+  }
+  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6).
+  if (rect.tec != null && tecSpecUsable(rect.tec) && result.tecStages) {
+    for (const s of result.tecStages) {
+      if (s.label === rect.label) return s.Tc;
+    }
+  }
+  const grid = { ...result.grid, solid: result.solid };
+  const cells = findLoadedCells(grid, rect);
+  let sum = 0;
+  let n = 0;
+  for (const cell of cells) {
+    const v = result.T[cell];
+    if (Number.isFinite(v)) {
+      sum += v;
+      n++;
+    }
+  }
+  return n > 0 ? sum / n : NaN;
+}
+
+/**
+ * E5γ (D-E5-6): the public plate-solve entry. `solveFor` absent ⇒ the untouched forward
+ * dispatcher (byte-identical). Present ⇒ solve for the designated source's allowable power
+ * under `maxJunctionTemp`, returning the forward solve at that power. Probe solves run with
+ * NO progress callback; only the final (returned) forward solve reports progress.
+ */
+export function runPlateSim(
+  input: PlateSimInput,
+  onProgress?: (pct: number | null, note: string) => void,
+  satTable?: SatTable | null,
+  liquidTable?: LiquidPropTable | null,
+  scTable?: SupercriticalPropTable | null,
+): PlateSimResult {
+  const spec = input.solveFor;
+  if (!spec) return runPlateSimForward(input, onProgress, satTable, liquidTable, scTable);
+
+  // --- designation validation: the label must match EXACTLY ONE source ------------------
+  const matches: number[] = [];
+  input.load.sources.forEach((r, i) => {
+    if (r.label === spec.label) matches.push(i);
+  });
+  if (matches.length !== 1 || !Number.isFinite(spec.maxJunctionTemp)) {
+    const result = runPlateSimForward(input, onProgress, satTable, liquidTable, scTable);
+    result.warnings.push({
+      code: 'SOLVEFOR_BAD_SOURCE',
+      severity: 'critical',
+      message: !Number.isFinite(spec.maxJunctionTemp)
+        ? `solveFor is invalid: maxJunctionTemp (${spec.maxJunctionTemp} K) must be finite — solved forward at the input powers instead.`
+        : `solveFor label "${spec.label}" matches ${matches.length} heat sources (must match exactly one) — solved forward at the input powers instead.`,
+    });
+    return result;
+  }
+  const index = matches[0];
+  const rect = input.load.sources[index];
+  const Tlimit = spec.maxJunctionTemp;
+
+  // --- mode classification (STATIC, input-determined — D-E5-6) --------------------------
+  // The affine closed form applies only when the forward solve is guaranteed to be the pure
+  // linear E0 CG (fact #5): a uniform-h wetted mode, no channels (a channels-present input
+  // uses bisection even if it degrades to E0 at runtime — the fallback is data-dependent),
+  // and no usable TEC (a TEC load is solved nonlinearly from the field, D-E7-20).
+  const pureE0 =
+    (input.wettedMode === 'internalChannels' || input.wettedMode === 'allExceptBase') &&
+    input.channels === undefined &&
+    !input.load.sources.some((r) => r.tec != null && tecSpecUsable(r.tec));
+  const method: SolveForResult['method'] = pureE0 ? 'affine' : 'bisection';
+
+  let solves = 0;
+  const probe = (power: number): { Tj: number; result: PlateSimResult } => {
+    const result = runPlateSimForward(
+      withDesignatedPower(input, index, power),
+      undefined,
+      satTable,
+      liquidTable,
+      scTable,
+    );
+    solves++;
+    return { Tj: measureJunction(result, rect), result };
+  };
+
+  /** Final verification forward solve at `power` — the RETURNED result (warnings ride through). */
+  const finish = (power: number, converged: boolean, extra?: SimWarning): PlateSimResult => {
+    const result = runPlateSimForward(
+      withDesignatedPower(input, index, power),
+      onProgress,
+      satTable,
+      liquidTable,
+      scTable,
+    );
+    solves++;
+    const achieved = measureJunction(result, rect);
+    if (extra) result.warnings.push(extra);
+    const sfr: SolveForResult = { label: spec.label, method, solves, converged };
+    // Finite-guarded post-assigns (D-E7-21: the golden canonicalizer throws on non-finite).
+    if (Number.isFinite(power)) sfr.allowablePower = power;
+    if (Number.isFinite(achieved)) sfr.achievedJunctionTemp = achieved;
+    result.solveForResult = sfr;
+    return result;
+  };
+
+  /** Degenerate designation (non-finite probe / slope): forward at the INPUT powers. */
+  const notConverged = (why: string): PlateSimResult => {
+    const result = runPlateSimForward(input, onProgress, satTable, liquidTable, scTable);
+    solves++;
+    result.warnings.push({
+      code: 'SOLVEFOR_NOT_CONVERGED',
+      severity: 'warning',
+      message: `solveFor("${spec.label}") could not determine an allowable power (${why}) — solved forward at the input powers instead.`,
+    });
+    result.solveForResult = { label: spec.label, method, solves, converged: false };
+    return result;
+  };
+
+  const unreachable = (Tj0: number): PlateSimResult =>
+    finish(0, true, {
+      code: 'SOLVEFOR_LIMIT_UNREACHABLE',
+      severity: 'warning',
+      message:
+        `solveFor("${spec.label}"): the junction limit ${Tlimit.toFixed(2)} K is below the ` +
+        `zero-power junction temperature ${Tj0.toFixed(2)} K — no positive power satisfies it; ` +
+        `the allowable power is 0 W.`,
+    });
+
+  // --- shared leading probe at P = 0 -----------------------------------------------------
+  // A NON-finite zero-probe does NOT fail the solve on the bisection path: a closure-driven
+  // mode whose h scales with q″ (the bath's nucleate pool) has no Robin anchor at exactly
+  // 0 W and legitimately cannot solve there — feasibility at 0 stays UNKNOWN and the
+  // bracketing below detects unreachability as "no probe was ever feasible" instead.
+  const t0 = probe(0);
+  const zeroKnown = Number.isFinite(t0.Tj);
+  if (zeroKnown && t0.Tj > Tlimit) return unreachable(t0.Tj);
+
+  if (method === 'affine') {
+    // The pure-E0 forward is well-posed at 0 W (the uniform-h Robin set always anchors), so a
+    // non-finite zero probe here is a genuine degeneracy (dropped/excluded designated rect).
+    if (!zeroKnown) return notConverged('the zero-power junction temperature is not finite');
+    // Two probes + superposition (fact #5): Tj(P) is affine on the pure-E0 path.
+    const P1 = rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W;
+    const t1 = probe(P1);
+    if (!Number.isFinite(t1.Tj)) return notConverged(`the probe at ${P1.toFixed(1)} W is not finite`);
+    const slope = (t1.Tj - t0.Tj) / (P1 - 0);
+    if (!Number.isFinite(slope) || slope <= 0)
+      return notConverged(`the junction temperature does not increase with power (slope ${slope} K/W)`);
+    const pStar = (Tlimit - t0.Tj) / slope;
+    if (!Number.isFinite(pStar)) return notConverged('the closed-form power is not finite');
+    if (pStar > SOLVEFOR_POWER_CAP_W) {
+      // Review NOTE-2 (γ adversarial review): the SAME over-range semantics as the bisection
+      // bracket cap — an over-range limit reports the cap as a LOWER BOUND, not converged,
+      // instead of a physically absurd "converged" closed-form power.
+      return finish(SOLVEFOR_POWER_CAP_W, false, {
+        code: 'SOLVEFOR_NOT_CONVERGED',
+        severity: 'warning',
+        message:
+          `solveFor("${spec.label}"): the closed-form allowable power exceeds the ` +
+          `${SOLVEFOR_POWER_CAP_W.toExponential(0)} W cap — the reported allowable power is a lower bound.`,
+      });
+    }
+    return finish(pStar, true);
+  }
+
+  // --- generic deterministic bisection (every non-pure-E0 path) --------------------------
+  let lo = 0; // invariant once loFeasible: Tj(lo) <= Tlimit (feasible side)
+  let loFeasible = zeroKnown; // zeroKnown ⇒ Tj(0) <= Tlimit (the unreachable check above)
+  // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
+  // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
+  // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
+  let hi = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, SOLVEFOR_POWER_CAP_W);
+  let th = probe(hi);
+  if (!Number.isFinite(th.Tj)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
+  while (th.Tj < Tlimit && hi < SOLVEFOR_POWER_CAP_W) {
+    lo = hi;
+    loFeasible = true;
+    hi = Math.min(hi * 2, SOLVEFOR_POWER_CAP_W);
+    th = probe(hi);
+    if (!Number.isFinite(th.Tj)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
+  }
+  if (th.Tj < Tlimit) {
+    // Even the 1e6 W cap stays under the limit: report the cap as a LOWER BOUND, not converged.
+    return finish(hi, false, {
+      code: 'SOLVEFOR_NOT_CONVERGED',
+      severity: 'warning',
+      message:
+        `solveFor("${spec.label}"): the junction limit is not reached even at the ` +
+        `${SOLVEFOR_POWER_CAP_W.toExponential(0)} W bracketing cap — the reported allowable ` +
+        `power is a lower bound.`,
+    });
+  }
+  // Bracketed: Tj(lo) <= Tlimit <= Tj(hi). Pure interval bisection; termination SOLELY on the
+  // interval width (count-stable across engines — no function-value early exit).
+  let iter = 0;
+  const width = (): number => Math.max(SOLVEFOR_INTERVAL_REL * hi, SOLVEFOR_INTERVAL_ABS_W);
+  while (hi - lo > width() && iter < SOLVEFOR_MAX_BISECTIONS) {
+    const mid = 0.5 * (lo + hi);
+    const tm = probe(mid);
+    if (!Number.isFinite(tm.Tj)) return notConverged(`the probe at ${mid.toFixed(3)} W is not finite`);
+    if (tm.Tj <= Tlimit) {
+      lo = mid;
+      loFeasible = true;
+    } else {
+      hi = mid;
+    }
+    iter++;
+  }
+  if (!loFeasible) {
+    // lo never left 0 and Tj(0) was unknowable (the zero-flux closure refusal above): no probe
+    // above 0 W ever met the limit — the allowable power is 0, the definite infimum answer.
+    // The returned solve at 0 W may itself refuse (the same zero-flux degeneracy); the
+    // finite-guarded achievedJunctionTemp is then absent.
+    return finish(0, true, {
+      code: 'SOLVEFOR_LIMIT_UNREACHABLE',
+      severity: 'warning',
+      message:
+        `solveFor("${spec.label}"): no probed power above 0 W keeps the junction under ` +
+        `${Tlimit.toFixed(2)} K — no positive power satisfies it; the allowable power is 0 W.`,
+    });
+  }
+  if (hi - lo > width()) {
+    // Unreachable with the fixed policy (<= 34 halvings from the 1e6 W cap to the 1e-4 W
+    // floor) — kept as a hard determinism guard.
+    return finish(lo, false, {
+      code: 'SOLVEFOR_NOT_CONVERGED',
+      severity: 'warning',
+      message: `solveFor("${spec.label}"): the bisection iteration cap was reached; the reported allowable power is the best feasible iterate.`,
+    });
+  }
+  // P* = lo, the FEASIBLE side: the returned solve satisfies the limit.
+  return finish(lo, true);
 }

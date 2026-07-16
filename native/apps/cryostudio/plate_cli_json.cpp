@@ -131,6 +131,19 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
     if (bath.peakWallSuperheat.has_value()) entry["peakWallSuperheat"] = *bath.peakWallSuperheat;
     json["bath"] = std::move(entry);
   }
+  // E5γ solve-for-power readout — present IFF the input carried solveFor with a uniquely
+  // matched label (the flooded/contactSources presence rule). allowablePower /
+  // achievedJunctionTemp added only when set (finite-guarded, D-E7-21).
+  if (result.solveForResult.has_value()) {
+    const cryo::SolveForResult& s = *result.solveForResult;
+    nlohmann::json entry{{"label", s.label},
+                         {"method", s.method},
+                         {"solves", s.solves},
+                         {"converged", s.converged}};
+    if (s.allowablePower.has_value()) entry["allowablePower"] = *s.allowablePower;
+    if (s.achievedJunctionTemp.has_value()) entry["achievedJunctionTemp"] = *s.achievedJunctionTemp;
+    json["solveForResult"] = std::move(entry);
+  }
   // E7γ TEC stage readouts — present IFF any rect carries `tec` (post-assigned, the
   // flooded/contactSources presence rule). COP added only when set (finite-guarded, D-E7-21).
   if (result.tecStages.has_value()) {

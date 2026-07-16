@@ -68,14 +68,15 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 26 committed cases are all present', () => {
+  it('the 28 committed cases are all present', () => {
     // Guards against a case file silently disappearing (which would make the
     // per-case loop vacuously pass). 15 pre-E7 + 3 E7α bath + 1 E7β single-phase
     // waterblock + 3 E7γ TEC cases + 2 E7ε bath cases (plate-bath-water-vac,
     // plate-bath-novec-closed; FC-72 descoped, D-E7-23 rev) + 2 E7ζ supercritical
     // sCO2 (the deterioration-hot flagship + the in-band clamp-free mild witness,
-    // review physics#1).
-    expect(caseFiles.length).toBe(26);
+    // review physics#1) + 2 E5γ solve-for-power (plate-e0-solvefor-a100 affine,
+    // plate-e1-solvefor-synthetic bisection — D-E5-6).
+    expect(caseFiles.length).toBe(28);
   });
 
   for (const file of caseFiles) {
