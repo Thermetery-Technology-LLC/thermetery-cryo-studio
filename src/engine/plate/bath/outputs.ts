@@ -124,6 +124,8 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
   }
 
   // CHF margin (peak pool flux / Zuber CHF); non-finite when CHF is unavailable (D-E7-21).
+  // qCHF = 0 for Novec 649 (CoolProp 6.6.0 has no σ for it ⇒ Zuber CHF unavailable) ⇒ chfRatio
+  // is ABSENT on a Novec result while present on Water/Nitrogen — deliberate, not an omission bug.
   if (r.peakQpp !== undefined && r.qCHF !== undefined && r.qCHF > 0) {
     const chfRatio = r.peakQpp / r.qCHF;
     if (Number.isFinite(chfRatio)) {

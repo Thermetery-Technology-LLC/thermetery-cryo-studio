@@ -9,6 +9,8 @@
 
 #include <vector>
 
+#include "bath_fluids.hpp"  // bathFluidUsesTable — the registry-source gate (mirror bathSatTable.ts)
+
 namespace cryo::plate {
 
 namespace {
@@ -66,6 +68,10 @@ cryo::SatTable novec649SatTable() {
 }  // namespace
 
 std::optional<cryo::SatTable> bathSatTableFor(const std::string& fluid) {
+  // 1:1 with the web bathSatTable.ts: gate on the registry source FIRST (review parity#2). Without
+  // this, a future edit flipping Novec649.source to 'coolprop' in only one place would silently
+  // split the engines — web falls through to CoolProp, native keeps returning the embedded table.
+  if (!bathFluidUsesTable(fluid)) return std::nullopt;
   if (fluid == "Novec649") return novec649SatTable();
   return std::nullopt;
 }

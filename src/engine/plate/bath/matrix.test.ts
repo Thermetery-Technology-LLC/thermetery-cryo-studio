@@ -206,6 +206,8 @@ describe('E7ε.1 dielectric sanity bands (Novec 649, review physics#4)', () => {
     const s = makeSatInterp(table!).at(101325);
     // 3M Novec 649 datasheet: boiling point 49 °C (322.15 K), latent heat of vaporization 88 kJ/kg,
     // liquid density ~1600 kg/m³ at 25 °C (lower at the 49 °C boiling point). Bands, not equalities.
+    // Independently corroborated by Forrest et al. 2009 (ECI Boiling Heat Transfer) Table 1 — same
+    // bp 49 °C / hfg 88 kJ/kg / ρ 1610 kg/m³ @25 °C — and their measured ρ(21 °C) = 1607±2 kg/m³.
     expect(s.Tdew).toBeGreaterThan(320);
     expect(s.Tdew).toBeLessThan(324);
     expect(s.hfg).toBeGreaterThan(80_000);
@@ -214,16 +216,30 @@ describe('E7ε.1 dielectric sanity bands (Novec 649, review physics#4)', () => {
     expect(s.rhoF).toBeLessThan(1650);
   });
 
-  it('dielectric Cooper h is in the published pool-boiling band despite the M extrapolation', () => {
+  it('dielectric Cooper h is sanity-banded against a SPECIFIC published Novec-649 datapoint', () => {
     // Cooper prefactor for Novec 649 (pr = 101325/1.869e6 ≈ 0.0542, M ≈ 316 g/mol).
     const pr = 101325 / 1869027.11;
     const M = 316.0438;
-    // Published Novec 649 / FK-5-1-12 saturated pool boiling HTC on plain surfaces is ~1–3 kW/m²K
-    // over ~10–100 kW/m² (electronics-cooling literature). The Cooper fit — extrapolated ~1.6× past
-    // its 200 g/mol ceiling — must land in that order of magnitude, not off by decades.
-    const hAt100k = cooperPoolH(pr, M, 100_000);
+    // CITED SOURCE (D-E7-23 rev / ε-review contracts#3): Forrest E., Hu L.-W., Buongiorno J.,
+    // McKrell T., "Pool Boiling Performance of Novec 649 Engineered Fluid", ECI Int. Conf. on
+    // Boiling Heat Transfer, Florianópolis, Brazil, May 2009 (journal version: Heat Transfer
+    // Engineering 34(15):1262-1277, 2013). Saturated Novec 649 at 1 atm on a 0.01-in nickel wire:
+    // measured average CHF = 200 kW/m² (3 tests, σ 0.52%; Kutateladze-Zuber predicts ~208), and
+    // effective HTC (their Fig. 7) ≈ 12 kW/m²K at 100 kW/m² rising to ≈ 15-17 kW/m²K near CHF.
+    // A thin wire reads HIGH vs the plain submerged faces this engine models (electronics-cooling
+    // plain-surface literature sits at ~1-4 kW/m²K over 10-100 kW/m²), so the wire h_eff is a hard
+    // CEILING for a plain-surface estimate at the same flux, and the plain-surface band low is the
+    // floor. The M-extrapolated Cooper h must sit between them, at both fluxes:
+    //   at 100 kW/m²: floor 1 kW/m²K (plain-surface band low), ceiling 6 kW/m²K (= half the cited
+    //   wire h_eff at that flux — a plain estimate above half the wire value is out of family).
+    const hAt100k = cooperPoolH(pr, M, 100_000); // ≈ 4.28 kW/m²K
     expect(hAt100k).toBeGreaterThan(1000);
-    expect(hAt100k).toBeLessThan(8000);
+    expect(hAt100k).toBeLessThan(6000); // tightened 8000 → 6000 (ε-review contracts#3)
+    //   at the cited CHF flux 200 kW/m²: within 5× below the measured wire h_eff low read (15
+    //   kW/m²K) — same physics, same order — and never ABOVE it (plain < wire).
+    const hAtChfFlux = cooperPoolH(pr, M, 200_000); // ≈ 6.8 kW/m²K
+    expect(hAtChfFlux).toBeGreaterThan(3000);
+    expect(hAtChfFlux).toBeLessThan(15_000);
     const hAt10k = cooperPoolH(pr, M, 10_000);
     expect(hAt10k).toBeGreaterThan(300);
     expect(hAt10k).toBeLessThan(3000);

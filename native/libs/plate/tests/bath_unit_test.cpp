@@ -261,6 +261,18 @@ void testEpsilonRefusalsAndCondenser() {
                 "end of tabulated data); the bath is not solved.",
             "below-floor: byte-pinned message", messageOf(rBelow.warnings, "BATH_BELOW_FLUID_FLOOR"));
 
+  // Novec near-floor: 50 kPa is in the near band [40530, 60795) ⇒ BATH_NEAR_FLUID_FLOOR (info),
+  // still solves — the one matrix row the native engine did not exercise (review contracts#2). Also
+  // pins the TABLE-fluid "low end of the tabulated band" wording (not "freezing", review physics#3).
+  const cryo::PlateSimResult rNear = cp::simulatePlate(novecInput(50000, std::nullopt), std::nullopt);
+  ct::check(hasCode(rNear.warnings, "BATH_NEAR_FLUID_FLOOR") && rNear.bath.has_value(),
+            "near-floor: Novec @ 50 kPa caveated + still solves");
+  ct::check(messageOf(rNear.warnings, "BATH_NEAR_FLUID_FLOOR") ==
+                "bath: pressure 50.000 kPa is close to the Novec649 floor (40.530 kPa) — the pool "
+                "is near the low end of the tabulated band.",
+            "near-floor: byte-pinned table-fluid wording (review physics#3)",
+            messageOf(rNear.warnings, "BATH_NEAR_FLUID_FLOOR"));
+
   // Novec closed @ 101325 Pa ⇒ solves; BATH_CONDENSER_ASSUMED; timeToDry ABSENT; chfRatio ABSENT
   // (σ unavailable ⇒ Zuber CHF omitted). The ε closed-loop dielectric golden shape, natively.
   const cryo::PlateSimResult rClosed =
