@@ -30,6 +30,7 @@ import type {
 import type { ConductionSolution, NeumannSource, RobinFace } from '../fdm';
 import { solveConduction } from '../fdm';
 import type { BoundaryFaces, VoxelGrid } from '../voxelize';
+import { VOID_INTERNAL } from '../voxelize';
 import { zuberCHF } from '../channels/correlations';
 import { makeSatInterp } from '../channels/satTable';
 import { buildFloodedRobin, classifySubmerged, floodedZLevel } from '../flooded/robin';
@@ -332,7 +333,26 @@ export function runBath(args: BathArgs): BathOutcome {
       appliedPower: args.appliedPower,
     });
   } else {
-    const zBottom = kminSolid * dx;
+    // Vertical Churchill-Chu L_c origins at the CAVITY FLOOR — the interior void's lowest wetted z
+    // — NOT the pot's exterior base (kminSolid·dx). The solid below the cavity floor is not a
+    // wetted vertical plate, so seating L there overstates the vertical L_c and biases Rjc high
+    // (rev. 2026-07-16 post-α-review, physics#1 / D-E7-6). kFloorCavity = the lowest layer holding
+    // an interior VOID_INTERNAL cell (same interior-cavity scan as bath/fill.ts).
+    let kFloorCavity = kmaxSolid;
+    for (let k = kminSolid; k <= kmaxSolid; k++) {
+      let hasInternal = false;
+      for (let c = k * nxny; c < (k + 1) * nxny; c++) {
+        if (cls[c] === VOID_INTERNAL) {
+          hasInternal = true;
+          break;
+        }
+      }
+      if (hasInternal) {
+        kFloorCavity = k;
+        break;
+      }
+    }
+    const zBottom = kFloorCavity * dx;
     const Lvertical = zLevel - zBottom;
     const Lhorizontal = horizontalCharacteristicLength(nx, ny, dx, wetted, faces.dir, sub);
     closure = makeNaturalConvectionClosure({

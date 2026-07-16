@@ -176,6 +176,14 @@ around the (linear-in-loads) plate solve.
   - **Vertical faces** (±x, ±y normals): Churchill-Chu 1975 vertical plate,
     `Nu = {0.825 + 0.387·Ra^{1/6} / [1 + (0.492/Pr)^{9/16}]^{8/27}}²` (all-Ra form).
     Characteristic length `L_c = submerged solid z-extent (zLevel − zBottom)`.
+    **(rev. 2026-07-16 post-α-review, physics#1) `zBottom` origins at the CAVITY FLOOR — the
+    interior void's lowest wetted z (`kFloorCavity·dx`, the lowest layer holding a `VOID_INTERNAL`
+    cell), NOT the pot's exterior base (`kminSolid·dx`).** The earlier `zBottom = kminSolid·dx` was
+    correct for a flooded *immersed* plate (whose bottom IS `kminSolid`) but wrong for the inverted
+    pot, where solid sits below the cavity floor and that solid is not a wetted vertical plate;
+    seating L there overstated `L_vertical` (~67% on `plate-bath-dryice`) and biased `Rjc` high.
+    The horizontal `L_c = A_s/P` is unaffected. Fixed both engines in the `E7_BATH_ENGINE_VERSION`
+    0.1.0→0.2.0 bump; `plate-bath-dryice` regenerated.
   - **Horizontal hot-face-up** (+z normal, facing up into the liquid — e.g. the pot interior
     floor): `Nu = 0.54·Ra^{1/4}` (10⁴ < Ra < 10⁷), `0.15·Ra^{1/3}` (10⁷ < Ra < 10¹¹)
     (McAdams / Lloyd-Moran). Characteristic length `L_c = A_s/P` (submerged-footprint area ÷

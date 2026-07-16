@@ -512,7 +512,26 @@ BathOutcome runBath(const BathArgs& args) {
       return h;
     };
   } else {
-    const double zBottom = static_cast<double>(kminSolid) * dx;
+    // Vertical Churchill-Chu L_c origins at the CAVITY FLOOR — the interior void's lowest wetted z
+    // — NOT the pot's exterior base (kminSolid·dx). The solid below the cavity floor is not a
+    // wetted vertical plate, so seating L there overstates the vertical L_c and biases Rjc high
+    // (rev. 2026-07-16 post-α-review, physics#1 / D-E7-6). kFloorCavity = the lowest layer holding
+    // an interior VOID_INTERNAL cell (same interior-cavity scan as buildCavityFreeVolumeProfile).
+    int64_t kFloorCavity = kmaxSolid;
+    for (int64_t k = kminSolid; k <= kmaxSolid; ++k) {
+      bool hasInternal = false;
+      for (int64_t c = k * nxny; c < (k + 1) * nxny; ++c) {
+        if (cls[static_cast<std::size_t>(c)] == cc::VOID_INTERNAL) {
+          hasInternal = true;
+          break;
+        }
+      }
+      if (hasInternal) {
+        kFloorCavity = k;
+        break;
+      }
+    }
+    const double zBottom = static_cast<double>(kFloorCavity) * dx;
     const double Lvertical = zLevel - zBottom;
     const double Lhorizontal = horizontalCharacteristicLength(nx, ny, dx, wetted, faces.dir, sub);
     const std::vector<int64_t>& dirArr = faces.dir;

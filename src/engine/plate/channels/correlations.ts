@@ -426,13 +426,22 @@ export function churchillChuVerticalNu(Ra: number, Pr: number): number {
  * Characteristic length is A_s/P (submerged footprint area ÷ perimeter), NOT a z-height (D-E7-6).
  * The Ra branch for the up-facing plate switches at 10⁷; outside the tabulated bands the nearest
  * correlation is used (a documented correlation30-class extrapolation). Guard: Ra ≤ 0 ⇒ 0.
+ *
+ * Conduction floor (rev. 2026-07-16 post-α-review, physics#2 / D-E7-6): McAdams is exercised
+ * BELOW its Ra validity band (10⁴..10⁷) for a low-drive face, where the bare correlation drives
+ * Nu → 0 — i.e. h below the pure-conduction limit, non-physical. Floor Nu at the conduction limit
+ * 1 (mirroring the vertical Churchill-Chu 0.825² floor). dT ≤ 0 (Ra ≤ 0 ⇒ no buoyant drive) still
+ * returns 0 — the floor applies only to a positive-Ra convecting face.
  */
 export function horizontalPlateNu(Ra: number, faceUp: boolean): number {
   if (!(Ra > 0)) return 0;
+  let Nu: number;
   if (faceUp) {
     // 0.54, 1/4 (Ra ≤ 1e7); 0.15, 1/3 (Ra > 1e7): McAdams/Lloyd-Moran hot-face-up.
-    return Ra <= 1e7 ? 0.54 * Math.pow(Ra, 1 / 4) : 0.15 * Math.pow(Ra, 1 / 3);
+    Nu = Ra <= 1e7 ? 0.54 * Math.pow(Ra, 1 / 4) : 0.15 * Math.pow(Ra, 1 / 3);
+  } else {
+    // 0.27, 1/4: McAdams hot-face-down (stable stratification, single branch).
+    Nu = 0.27 * Math.pow(Ra, 1 / 4);
   }
-  // 0.27, 1/4: McAdams hot-face-down (stable stratification, single branch).
-  return 0.27 * Math.pow(Ra, 1 / 4);
+  return Math.max(Nu, 1);
 }

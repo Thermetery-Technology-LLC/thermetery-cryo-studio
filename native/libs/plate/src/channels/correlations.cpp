@@ -339,13 +339,20 @@ double churchillChuVerticalNu(double Ra, double Pr) {
 }
 
 double horizontalPlateNu(double Ra, bool faceUp) {
+  // Conduction floor (rev. 2026-07-16 post-α-review, physics#2 / D-E7-6): floor Nu at the
+  // conduction limit 1 so a low-drive face (McAdams below its 10⁴..10⁷ band) still transfers
+  // ~conduction, mirroring the vertical Churchill-Chu 0.825² floor. Ra ≤ 0 (no buoyant drive)
+  // still returns 0.
   if (!(Ra > 0)) return 0;
+  double Nu;
   if (faceUp) {
     // 0.54, 1/4 (Ra ≤ 1e7); 0.15, 1/3 (Ra > 1e7): McAdams/Lloyd-Moran hot-face-up.
-    return Ra <= 1e7 ? 0.54 * std::pow(Ra, 1.0 / 4.0) : 0.15 * std::pow(Ra, 1.0 / 3.0);
+    Nu = Ra <= 1e7 ? 0.54 * std::pow(Ra, 1.0 / 4.0) : 0.15 * std::pow(Ra, 1.0 / 3.0);
+  } else {
+    // 0.27, 1/4: McAdams hot-face-down (stable stratification, single branch).
+    Nu = 0.27 * std::pow(Ra, 1.0 / 4.0);
   }
-  // 0.27, 1/4: McAdams hot-face-down (stable stratification, single branch).
-  return 0.27 * std::pow(Ra, 1.0 / 4.0);
+  return std::max(Nu, 1.0);
 }
 
 }  // namespace cryo::plate
