@@ -1,0 +1,453 @@
+/**
+ * E5γ (D-E5-6) — solve-for-power under a junction-temperature limit.
+ *
+ * Pins the orchestrator contract on every mandated path:
+ *  - round-trip property (solve for power → the returned result IS the forward solve at that
+ *    power → Tj within tolerance of the limit) on E0 (affine closed form), E1 coupled channels
+ *    (bisection), and an LN2-pot nucleate-pool bath (bisection) — plus flooded/single-phase/TEC
+ *    spot checks;
+ *  - absent-`solveFor` byte-identity (the standard fast-path discipline) and the stronger
+ *    equivalence: the solveFor result minus `solveForResult` is byte-identical to a plain
+ *    forward solve at the found power;
+ *  - label-ambiguity SOLVEFOR_BAD_SOURCE paths (zero and multiple matches, invalid limit);
+ *  - affine-path exactness: the E0 closed form cross-checked against the generic bisection
+ *    (forced by a channels-present input that falls back to the SAME E0 solve);
+ *  - absent contactResistance ⇒ R″ = 0 (a base-temperature limit) with NO contactSources
+ *    leakage (solveFor alone must not create the α decoration);
+ *  - SOLVEFOR_LIMIT_UNREACHABLE (allowable power 0, converged).
+ *
+ * All tables are synthetic constant-property fixtures (the flooded/E1/bath test pattern) —
+ * no WASM. Determinism rulebook: no Date.now / Math.random (grep-guard covered).
+ */
+import { describe, expect, it } from 'vitest';
+import type { PlateSimInput, PlateSimResult, SatTable } from '../types';
+import { generateSamplePlate, runPlateSim } from './index';
+import { makeBoxMesh } from './sample';
+import { canonicalStringify } from '../validation/goldens';
+import { fixtureTable } from './channels/singlePhase/liquidTable.test';
+
+// ---------------------------------------------------------------------------
+// fixtures
+// ---------------------------------------------------------------------------
+
+/** Constant-property TESTFLUID SatTable (the flooded/E1 synthetic-test pattern). */
+function syntheticTable(): SatTable {
+  const n = 16;
+  const P = new Float64Array(n);
+  const pLo = 5e4;
+  const pHi = 5e5;
+  for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(pLo) + ((Math.log(pHi) - Math.log(pLo)) * i) / (n - 1));
+  const c = (v: number) => {
+    const a = new Float64Array(n);
+    a.fill(v);
+    return a;
+  };
+  return {
+    fluid: 'TESTFLUID',
+    Pcrit: 4e6,
+    Tcrit: 374,
+    molarMass: 0.102,
+    P,
+    Tbubble: c(250),
+    Tdew: c(250),
+    hF: c(200_000),
+    hG: c(400_000),
+    rhoF: c(1200),
+    rhoG: c(10),
+    muF: c(2e-4),
+    muG: c(1e-5),
+    kF: c(0.09),
+    kG: c(0.012),
+    cpF: c(1400),
+    cpG: c(900),
+    sigma: c(0.01),
+  };
+}
+
+/** Nitrogen-like constant-property SatTable (the bath engine-test fixture; Cooper-envelope pr). */
+function nitrogenTable(): SatTable {
+  const n = 8;
+  const P = new Float64Array(n);
+  for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(5e4) + ((Math.log(3e5) - Math.log(5e4)) * i) / (n - 1));
+  const c = (v: number) => Float64Array.from({ length: n }, () => v);
+  return {
+    fluid: 'Nitrogen',
+    Pcrit: 3.4e6,
+    Tcrit: 126.2,
+    molarMass: 0.028,
+    P,
+    Tbubble: c(77.4),
+    Tdew: c(77.4),
+    hF: c(-122_000),
+    hG: c(77_000),
+    rhoF: c(807),
+    rhoG: c(4.6),
+    muF: c(1.6e-4),
+    muG: c(5.5e-6),
+    kF: c(0.145),
+    kG: c(0.0073),
+    cpF: c(2040),
+    cpG: c(1120),
+    sigma: c(0.0089),
+  };
+}
+
+/** Single-source E0 input on the sample plate (Tj(0) = Tcoolant exactly — no other loads). */
+function e0Input(overrides: Partial<PlateSimInput> = {}): PlateSimInput {
+  return {
+    mesh: generateSamplePlate(),
+    voxelSize: 0.002,
+    material: { name: 'copper', k: 390 },
+    hCoolant: 5000,
+    Tcoolant: 250,
+    wettedMode: 'internalChannels',
+    load: {
+      sources: [{ x: 0.015, y: 0.01, w: 0.026, d: 0.033, power: 340, label: 'die', contactResistance: 20 }],
+    },
+    ...overrides,
+  };
+}
+
+/** E1 coupled-channels input (the plate-e1-sample-synthetic golden shape, coarsened). */
+function e1Input(overrides: Partial<PlateSimInput> = {}): PlateSimInput {
+  return {
+    mesh: generateSamplePlate(),
+    voxelSize: 0.001,
+    material: { name: 'copper', k: 390 },
+    hCoolant: 5000,
+    Tcoolant: 250,
+    wettedMode: 'internalChannels',
+    load: {
+      sources: [{ x: 0.01, y: 0.01, w: 0.04, d: 0.04, power: 200, label: 'die', contactResistance: 25 }],
+    },
+    channels: {
+      refrigerant: 'TESTFLUID',
+      mdotTotal: 0.005,
+      inletPressure: 3e5,
+      inletEnthalpy: 220_000,
+      inlet: { shape: 'box', min: [0.0015, 0, 0], max: [0.004, 0.06, 0.008] },
+      outlet: { shape: 'box', min: [0.056, 0, 0], max: [0.0585, 0.06, 0.008] },
+    },
+    ...overrides,
+  };
+}
+
+/** LN2-pot bath input (the bath engine-test pattern: sample plate, sealed bores as the pot). */
+function bathInput(): PlateSimInput {
+  return {
+    mesh: generateSamplePlate(),
+    voxelSize: 2e-3,
+    material: { name: 'Cu', k: 400 },
+    hCoolant: 0, // unused by bath (deliberately invalid to prove it is not read)
+    Tcoolant: NaN,
+    wettedMode: 'bath',
+    bath: {
+      family: 'nucleatePool',
+      fluid: 'Nitrogen',
+      pressure: 101325,
+      poured: { volumeM3: 1e-6 },
+      seal: { shape: 'box', min: [0.002, -1, -1], max: [0.003, 1, 1] },
+    },
+    load: { sources: [{ x: 0.01, y: 0.01, w: 0.02, d: 0.02, power: 80, label: 'die', contactResistance: 30 }] },
+  };
+}
+
+const codesOf = (r: PlateSimResult): string[] => r.warnings.map((w) => w.code);
+
+/** The designated source's junction temp read from the α decoration (label-matched). */
+function junctionOf(r: PlateSimResult, label: string): number {
+  const e = r.contactSources?.find((c) => c.label === label);
+  if (!e) throw new Error(`no contactSources entry for "${label}"`);
+  return e.junctionTemp;
+}
+
+// ---------------------------------------------------------------------------
+// E0 — affine closed form
+// ---------------------------------------------------------------------------
+
+describe('E5γ solveFor — E0 affine path', () => {
+  it('round trip: the result IS the forward solve at the found power; Tj hits the limit', { timeout: 120_000 }, () => {
+    // Self-calibrated limit: strictly between Tj(0) = 250 (single source) and Tj(340 W).
+    const fwd = runPlateSim(e0Input());
+    const TjAuth = junctionOf(fwd, 'die');
+    expect(TjAuth).toBeGreaterThan(253); // sanity: the rise leaves room for the -3 K limit
+    const limit = TjAuth - 3;
+
+    const r = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: limit } }));
+    expect(r.ok).toBe(true);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    if (!sfr) return;
+    expect(sfr.label).toBe('die');
+    expect(sfr.method).toBe('affine');
+    expect(sfr.converged).toBe(true);
+    expect(sfr.solves).toBe(3); // two probes + one verification (D-E5-6)
+    expect(sfr.allowablePower).toBeDefined();
+    expect(sfr.achievedJunctionTemp).toBeDefined();
+    expect(sfr.allowablePower!).toBeGreaterThan(0);
+    expect(sfr.allowablePower!).toBeLessThan(340);
+
+    // Round-trip gate: the achieved junction temperature meets the limit.
+    expect(Math.abs(sfr.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.05);
+
+    // The achieved value is BIT-equal to the α decoration on the returned solve (same
+    // expression, same accumulation order — the D-E5-6 measurement rule).
+    expect(sfr.achievedJunctionTemp!).toBe(junctionOf(r, 'die'));
+
+    // STRONG equivalence: minus solveForResult, the result is byte-identical to a plain
+    // forward solve at the found power (warnings ride through untouched).
+    const at = e0Input();
+    at.load.sources[0].power = sfr.allowablePower!;
+    const fwdAt = runPlateSim(at);
+    const stripped: Record<string, unknown> = { ...r };
+    delete stripped.solveForResult;
+    expect(canonicalStringify(stripped, 0)).toBe(canonicalStringify(fwdAt, 0));
+  });
+
+  it('absent solveFor ⇒ no solveForResult key (presence rule) and byte-identical reruns', { timeout: 120_000 }, () => {
+    const a = runPlateSim(e0Input());
+    expect('solveForResult' in a).toBe(false);
+    const b = runPlateSim(e0Input());
+    expect(canonicalStringify(a, 0)).toBe(canonicalStringify(b, 0));
+  });
+
+  it('affine exactness: closed form matches the generic bisection forced onto the same E0 solve', { timeout: 120_000 }, () => {
+    const fwd = runPlateSim(e0Input());
+    const limit = junctionOf(fwd, 'die') - 3;
+
+    const affine = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: limit } }));
+    // A channels-present input classifies as bisection; with NO SatTable it degrades to the
+    // SAME uniform-h E0 solve (CHANNEL_TABLE_MISSING), so the two methods share one Tj(P).
+    const bisect = runPlateSim(
+      e1Input({
+        voxelSize: 0.002,
+        load: e0Input().load,
+        solveFor: { label: 'die', maxJunctionTemp: limit },
+      }),
+      undefined,
+      null,
+    );
+    expect(codesOf(bisect)).toContain('CHANNEL_TABLE_MISSING');
+    expect(affine.solveForResult?.method).toBe('affine');
+    expect(bisect.solveForResult?.method).toBe('bisection');
+    expect(affine.solveForResult?.converged).toBe(true);
+    expect(bisect.solveForResult?.converged).toBe(true);
+
+    const pA = affine.solveForResult!.allowablePower!;
+    const pB = bisect.solveForResult!.allowablePower!;
+    // Bisection stops at interval width ≤ max(1e-4·hi, 1e-4 W) and reports the feasible side,
+    // so it may sit up to one interval below the exact affine answer.
+    expect(Math.abs(pA - pB)).toBeLessThanOrEqual(2e-4 * pA + 2e-4);
+  });
+
+  it('R″-absent designated source: a base-temperature limit; solveFor creates NO contactSources', { timeout: 120_000 }, () => {
+    const base = e0Input();
+    delete base.load.sources[0].contactResistance;
+    const fwd = runPlateSim(base);
+    expect(fwd.contactSources).toBeUndefined();
+    // Tj ≡ TbaseAvg when R″ = 0: self-calibrate off the aggregate (single source ⇒ equal).
+    const limit = fwd.TbaseAvg - 2;
+    expect(limit).toBeGreaterThan(250);
+
+    const withSolve = structuredClone(base);
+    withSolve.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(withSolve);
+    const sfr = r.solveForResult;
+    expect(sfr?.converged).toBe(true);
+    expect(sfr?.method).toBe('affine');
+    // The α presence rule is untouched: no rect carries R″ ⇒ no contactSources, even under solveFor.
+    expect(r.contactSources).toBeUndefined();
+    // Round trip against the aggregate TbaseAvg (single source ⇒ identical cells; the R″-absent
+    // objective is measured from the PUBLISHED f32 field, so ≤ f32-rounding from the f64 mean).
+    expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.05);
+    expect(sfr!.achievedJunctionTemp!).toBeCloseTo(r.TbaseAvg, 4);
+  });
+
+  it('SOLVEFOR_LIMIT_UNREACHABLE: a limit below the zero-power junction ⇒ allowable power 0', { timeout: 120_000 }, () => {
+    // Tcoolant = 250 K; a 200 K limit is unreachable at any non-negative power.
+    const r = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: 200 } }));
+    expect(codesOf(r)).toContain('SOLVEFOR_LIMIT_UNREACHABLE');
+    const sfr = r.solveForResult;
+    expect(sfr?.converged).toBe(true);
+    expect(sfr?.allowablePower).toBe(0);
+    expect(sfr?.solves).toBe(2); // zero probe + verification
+    expect(r.totalPower).toBe(0); // the returned solve ran at 0 W
+  });
+});
+
+// ---------------------------------------------------------------------------
+// label designation
+// ---------------------------------------------------------------------------
+
+describe('E5γ solveFor — designation validation', () => {
+  it('zero matches ⇒ SOLVEFOR_BAD_SOURCE (critical), no solveForResult, forward at input powers', { timeout: 120_000 }, () => {
+    const r = runPlateSim(e0Input({ solveFor: { label: 'nope', maxJunctionTemp: 260 } }));
+    const w = r.warnings.find((x) => x.code === 'SOLVEFOR_BAD_SOURCE');
+    expect(w?.severity).toBe('critical');
+    expect('solveForResult' in r).toBe(false);
+    expect(r.totalPower).toBe(340); // solved at the authored power
+    // Minus the appended warning, byte-identical to the plain forward solve.
+    const fwd = runPlateSim(e0Input());
+    const strippedWarnings = r.warnings.filter((x) => x.code !== 'SOLVEFOR_BAD_SOURCE');
+    expect(canonicalStringify({ ...r, warnings: strippedWarnings }, 0)).toBe(canonicalStringify(fwd, 0));
+  });
+
+  it('multiple matches ⇒ SOLVEFOR_BAD_SOURCE', { timeout: 120_000 }, () => {
+    const input = e0Input();
+    input.load.sources.push({ x: 0.005, y: 0.005, w: 0.008, d: 0.011, power: 10, label: 'die' });
+    input.solveFor = { label: 'die', maxJunctionTemp: 260 };
+    const r = runPlateSim(input);
+    expect(codesOf(r)).toContain('SOLVEFOR_BAD_SOURCE');
+    expect('solveForResult' in r).toBe(false);
+    expect(r.totalPower).toBe(350);
+  });
+
+  it('non-finite maxJunctionTemp ⇒ SOLVEFOR_BAD_SOURCE', { timeout: 120_000 }, () => {
+    const r = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: NaN } }));
+    expect(codesOf(r)).toContain('SOLVEFOR_BAD_SOURCE');
+    expect('solveForResult' in r).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E1 coupled channels — bisection (mandatory round trip)
+// ---------------------------------------------------------------------------
+
+describe('E5γ solveFor — E1 coupled channels (bisection)', () => {
+  it('round trip on the synthetic-table E1 path', { timeout: 240_000 }, () => {
+    const fwd = runPlateSim(e1Input(), undefined, syntheticTable());
+    expect(fwd.channels).toBeDefined();
+    const TjAuth = junctionOf(fwd, 'die');
+    const limit = TjAuth - 1.5;
+
+    const r = runPlateSim(
+      e1Input({ solveFor: { label: 'die', maxJunctionTemp: limit } }),
+      undefined,
+      syntheticTable(),
+    );
+    expect(r.ok).toBe(true);
+    expect(r.channels).toBeDefined(); // the returned solve is a REAL E1 solve at the found power
+    const sfr = r.solveForResult;
+    expect(sfr?.method).toBe('bisection');
+    expect(sfr?.converged).toBe(true);
+    expect(sfr!.allowablePower!).toBeGreaterThan(0);
+    expect(sfr!.allowablePower!).toBeLessThan(200);
+    // Round-trip gate (bisection returns the feasible side: achieved ≤ limit).
+    expect(sfr!.achievedJunctionTemp!).toBeLessThanOrEqual(limit + 1e-9);
+    expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.05);
+    // Bit-equal to the α decoration on the returned solve.
+    expect(sfr!.achievedJunctionTemp!).toBe(junctionOf(r, 'die'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// LN2-pot bath — bisection (mandatory round trip)
+// ---------------------------------------------------------------------------
+
+describe('E5γ solveFor — LN2-pot bath (bisection)', () => {
+  it('round trip on the nucleate-pool bath path', { timeout: 240_000 }, () => {
+    const fwd = runPlateSim(bathInput(), undefined, nitrogenTable());
+    expect(fwd.bath).toBeDefined();
+    const TjAuth = junctionOf(fwd, 'die');
+    expect(TjAuth).toBeGreaterThan(77.4);
+    const limit = TjAuth - 0.5;
+
+    const input = bathInput();
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input, undefined, nitrogenTable());
+    expect(r.ok).toBe(true);
+    expect(r.bath).toBeDefined(); // the returned solve is a REAL bath solve at the found power
+    const sfr = r.solveForResult;
+    expect(sfr?.method).toBe('bisection');
+    expect(sfr?.converged).toBe(true);
+    expect(sfr!.allowablePower!).toBeGreaterThan(0);
+    expect(sfr!.allowablePower!).toBeLessThan(80);
+    expect(sfr!.achievedJunctionTemp!).toBeLessThanOrEqual(limit + 1e-9);
+    expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.05);
+    expect(sfr!.achievedJunctionTemp!).toBe(junctionOf(r, 'die'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// spot checks — flooded (E4), single-phase (E7β), TEC-on-E0 (E7γ)
+// ---------------------------------------------------------------------------
+
+describe('E5γ solveFor — mode spot checks', () => {
+  it('flooded pool (E4): bisection round-trips', { timeout: 240_000 }, () => {
+    const base: PlateSimInput = {
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      floodVaporH: 40,
+      flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100, label: 'die', contactResistance: 20 }] },
+    };
+    const fwd = runPlateSim(base, undefined, syntheticTable());
+    const limit = junctionOf(fwd, 'die') - 1;
+    const input = structuredClone(base);
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input, undefined, syntheticTable());
+    const sfr = r.solveForResult;
+    expect(sfr?.method).toBe('bisection');
+    expect(sfr?.converged).toBe(true);
+    expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);
+  });
+
+  it('single-phase channels (E7β): bisection round-trips', { timeout: 240_000 }, () => {
+    const base = e1Input({ voxelSize: 0.002, Tcoolant: 300 });
+    base.channels = {
+      ...base.channels!,
+      refrigerant: 'Water',
+      inletPressure: 1e5,
+      inletEnthalpy: 4180 * (300 - 290),
+      phase: 'singlePhase',
+      inletTemperature: 300,
+    };
+    const fwd = runPlateSim(base, undefined, null, fixtureTable());
+    expect(fwd.channels?.phase).toBe('singlePhase');
+    const limit = junctionOf(fwd, 'die') - 1;
+    const input = structuredClone(base);
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input, undefined, null, fixtureTable());
+    const sfr = r.solveForResult;
+    expect(sfr?.method).toBe('bisection');
+    expect(sfr?.converged).toBe(true);
+    expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);
+  });
+
+  it('TEC on E0 (D-E7-13): the junction anchors on the cold side Tc and round-trips', { timeout: 240_000 }, () => {
+    const base = e0Input({ Tcoolant: 300 });
+    base.load.sources = [
+      {
+        x: 0.02,
+        y: 0.02,
+        w: 0.02,
+        d: 0.02,
+        power: 20,
+        label: 'die',
+        contactResistance: 15,
+        tec: { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 3 },
+      },
+    ];
+    const fwd = runPlateSim(base);
+    expect(fwd.tecStages).toBeDefined();
+    const TjAuth = junctionOf(fwd, 'die');
+    // The TEC cold side sits BELOW the plate base at moderate current — the anchor is Tc.
+    expect(TjAuth).toBeLessThan(fwd.tecStages![0].Th + 20);
+    const limit = TjAuth + 2; // allow MORE die power than authored (Tj rises with P)
+    const input = structuredClone(base);
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input);
+    const sfr = r.solveForResult;
+    expect(sfr?.method).toBe('bisection'); // a usable TEC is never the affine path
+    expect(sfr?.converged).toBe(true);
+    expect(sfr!.allowablePower!).toBeGreaterThan(20);
+    expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);
+    // Bit-agreement with the Tc-anchored α decoration on the returned solve.
+    expect(sfr!.achievedJunctionTemp!).toBeCloseTo(junctionOf(r, 'die'), 9);
+  });
+});
