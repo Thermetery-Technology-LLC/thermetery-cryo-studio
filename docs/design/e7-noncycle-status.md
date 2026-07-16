@@ -1258,3 +1258,42 @@ Gates after both capstone commits: web vitest full battery green, tsc clean, lin
 goldens **26/26** (`validation/` untouched), module goldens 55/55; native ninja green (exe
 rebuilt), ctest `-E gpu` **142/142** (the bath + column-pin checks ride inside
 `cryostudio::solver_thread`).
+
+## Phase 2 (post-epic): native viz parity + demos/presets (`e7/integration`)
+
+Two lane merges into `e7/integration` (post-capstone `92e8085`): `fix/native-platelab-viz`
+(@ `f16bb61`, merge `1345373`) and `feat/demos-presets` (@ `ce62225` = `70f52a6` + `ce62225`,
+merge `62c3e2e`). One conflict across both merges — `bathStringParity.json`, resolved as the
+ordered UNION (**79 strings** = 74 base + lane 1's "CAD surface" + lane 2's four preset labels
+with the sCO₂ U+2082 byte-preserved; webSources 8 = base ∪ {ViewportHud.tsx, designPresets.ts};
+nativeSources 7 = base ∪ {plate_viewport.cpp, the `CRYO_NATIVE_UI_DIR`-relative `app_state.cpp`
+escape}; lane 2's clarified `_comment` kept — the manifest-path clarification of record). Every
+entry of both lanes verified byte-present; both parity gates green post-merge. Watch-items held:
+the native CMakeLists carries lane 1's `cad_plan.cpp` + `cryostudio::render3d` registration
+untouched by lane 2; `solver_thread_test.cpp` carries lane 2's `checkShowcasePresetAppPaths`
+untouched by lane 1. `validation/` untouched by the whole phase.
+
+**Lane 1 — native Plate Lab CAD preview + below-plate orbit.** The imported/procedural CAD surface
+now renders in the native viewport (new `cad_plan.{cpp,hpp}`, `render3d` extensions,
+`plate_viewport*` + `window_app` wiring) and the orbit is no longer clamped above the plate.
+Recorded deviations (accepted): hidden bodies render GHOSTED, mirroring the web treatment;
+orbit elevation clamps at ±88/89° vs the web's ~±90° (gimbal guard); the native-only pre-solve
+viewport caption is UNGATED by the string-parity manifest (no web twin exists to mirror).
+
+**Lane 2 — Thermetery demos + four mode-showcase presets.** Two user-authored cycle demos
+registered both engines (`src/store/demos.ts` ↔ `native/libs/app/src/demos.cpp`, numbers
+byte-preserved) and four design presets exercising every E7 mode family end-to-end
+(`novec-immersion`, `water-vacuum-bath`, `tec-cold-plate`, `sco2-block`) in
+`designPresets.ts` ↔ `app_state.cpp`, F10-guarded load paths, app-path solve tests
+(`checkShowcasePresetAppPaths`) + preset/store tests both sides. Recorded deviations (accepted):
+the single-stage demo carries a `HIGH_PRESSURE_RATIO` caveat (a faithful reproduction of the
+user-authored operating point, not a solver defect); the TEC preset mirrors the
+`plate-tec-flooded` composition, NOT `plate-tec-e0` (the e0 golden's bare box fails the
+one-cavity void guard the preset load path enforces); the sCO₂ preset ships `mdot = 0.06 kg/s`
+(picked by sweep so the flagship deterioration-warned regime stays demonstrable without tripping
+`NO_CONVERGENCE`); lane 2 also fixed a `bathLoop` unconditional-set leak in `plateSlice.ts`
+(the loop key previously re-seeded on every preset load rather than bath-family loads only).
+
+| Item | State | Evidence |
+|---|---|---|
+| Merge lane 1 (`1345373`) + lane 2 (`62c3e2e`) | **DONE** | Full battery on the merged tree: web vitest **1566/1566** (lane-2's measured 1565 + the merged 79th manifest string's dynamic parity test), tsc clean, lint 0 first-party, goldens **26/26**, module goldens **55/55**, `git diff 92e8085..HEAD -- validation/` EMPTY; native ninja green (running exe killed per convention, rebuilt — not launched), ctest `-E gpu` **143/143** (142 + `cryostudio::render3d`). |

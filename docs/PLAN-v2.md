@@ -533,3 +533,11 @@ supercritical channels riding the β enthalpy-state march: dense deterministic p
 Jackson property-ratio closure + deterioration/pseudo-critical warning set, always
 EXPERIMENTAL-tagged. Decisions D-E7-22..29; epic estimate 27–34 → ~36–46 agent-days. ε engine
 may start off the α base; ε.4 (UI) requires the δ-bath lane merged; ζ requires β merged.
+
+## Amendment 2026-07-16 — Phase 2 (post-E7): native viz parity + demos/presets
+**Landed on `e7/integration`** (two lane merges): native Plate Lab CAD-surface preview + below-plate
+orbit (`fix/native-platelab-viz` — closes the native viz-parity gap, new `cryostudio::render3d`
+gate), and two Thermetery user-authored cycle demos + four E7 mode-showcase design presets
+(`feat/demos-presets` — novec-immersion / water-vacuum-bath / tec-cold-plate / sco2-block, both
+engines, app-path solved). Evidence + recorded deviations: `docs/design/e7-noncycle-status.md`
+"Phase 2" section.
