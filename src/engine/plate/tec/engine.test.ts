@@ -167,6 +167,21 @@ describe('E7γ.1 TEC × E0 composition (runPlateSim)', () => {
     for (let i = minIdx + 1; i < tcs.length; i++) expect(tcs[i]).toBeGreaterThan(tcs[i - 1]);
   });
 
+  it('round-trip warnings fire across a current sweep (TEC_NO_COOLING + TEC_DELTA_T_EXCEEDED)', () => {
+    // A near-zero die load lets the lift approach ΔTmax as current rises (Gate γ round-trip
+    // property): at I=0 the stage does nothing (Tc ≥ Th ⇒ TEC_NO_COOLING); near/past the knee the
+    // lift meets 0.9·ΔTmax then ΔTmax ⇒ TEC_DELTA_T_EXCEEDED (warn then crit).
+    const codesAt = (current: number): string[] =>
+      runPlateSim(plateInput({ ...TEC1_12706, current }, 0.5)).warnings.map((w) => w.code);
+    expect(codesAt(0)).toContain('TEC_NO_COOLING');
+    expect(codesAt(0)).not.toContain('TEC_DELTA_T_EXCEEDED');
+    expect(codesAt(4)).toContain('TEC_DELTA_T_EXCEEDED'); // lift ≈ 61 K ≥ 0.9·66 (warn)
+    expect(codesAt(6)).toContain('TEC_DELTA_T_EXCEEDED'); // lift ≈ 73 K ≥ 66 (crit)
+    // The mid-sweep healthy point fires neither.
+    expect(codesAt(2)).not.toContain('TEC_NO_COOLING');
+    expect(codesAt(2)).not.toContain('TEC_DELTA_T_EXCEEDED');
+  });
+
   it('is deterministic across a double solve (byte-stable field + stages)', () => {
     const inp = plateInput(TEC1_12706, 20);
     const a = runPlateSim(inp);
