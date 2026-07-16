@@ -90,6 +90,16 @@
       "kind": "plate-bath",
       "ledgerMode": "delegated",
       "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-water-vac": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-novec-closed": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
     }
   }
 }

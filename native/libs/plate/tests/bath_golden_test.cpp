@@ -15,7 +15,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "bath_ipa_props.hpp"  // ipaLiquidStateAt, ipaInBand (plate src include path)
+#include "bath_ipa_props.hpp"   // ipaLiquidStateAt, ipaInBand (plate src include path)
+#include "bath_sat_table.hpp"   // bathSatTableFor (E7ε embedded Novec 649 table)
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #ifdef CRYO_BUILD_COOLPROP
@@ -57,6 +58,8 @@ cryo::BathSpec buildBathSpec(const json& jb) {
   b.family = fam == "naturalConvection" ? cryo::BathFamily::NaturalConvection
                                         : cryo::BathFamily::NucleatePool;
   b.fluid = jb.at("fluid").get<std::string>();
+  if (jb.contains("loop"))  // E7ε (D-E7-22): absent ⇒ open (byte-identical to the pre-ε goldens).
+    b.loop = jb.at("loop").get<std::string>() == "closed" ? cryo::BathLoop::Closed : cryo::BathLoop::Open;
   if (jb.contains("pressure")) b.pressure = jb.at("pressure").get<double>();
   if (jb.contains("bathTemp")) b.bathTemp = jb.at("bathTemp").get<double>();
   const json& jp = jb.at("poured");
@@ -119,13 +122,14 @@ void runBathCase(const std::string& caseId) {
 
   const cryo::PlateSimInput input = buildInput(in);
 
-  // nucleatePool builds a CoolProp Nitrogen table over the case satTableBuild range; the
-  // naturalConvection (dry-ice) case takes no table (native IPA twin is internal to bath.cpp).
-  // Split gating (review contracts#7): in a CoolProp-off build the Nitrogen table cannot be built,
-  // so the nucleatePool cases are skipped — the dry-ice case + checkIpaTableParity still gate the
-  // no-CoolProp path.
+  // A CoolProp-source nucleatePool case (satTableBuild present: Nitrogen / Water) builds a CoolProp
+  // table over the case range; an embedded-table case (E7ε Novec 649 — no satTableBuild) takes no
+  // table (simulatePlate wires the embedded BathSatTable, CoolProp-free); the naturalConvection
+  // (dry-ice) case takes no table (native IPA twin is internal to bath.cpp).
+  // Split gating (review contracts#7): in a CoolProp-off build a CoolProp-source case is skipped —
+  // the dry-ice case, the E7ε Novec-embedded case, and checkIpaTableParity still gate that path.
   std::optional<cryo::SatTable> table;
-  if (input.bath->family == cryo::BathFamily::NucleatePool) {
+  if (input.bath->family == cryo::BathFamily::NucleatePool && in.contains("satTableBuild")) {
 #ifdef CRYO_BUILD_COOLPROP
     const json& stb = in.at("satTableBuild");
     std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
@@ -134,8 +138,8 @@ void runBathCase(const std::string& caseId) {
                                 stb.at("pLo").get<double>(), stb.at("pHi").get<double>(), 128,
                                 tblWarnings);
 #else
-    std::printf("  plate::bath_golden_test: skipping %s (nucleatePool needs a CoolProp Nitrogen "
-                "table; CoolProp-off build)\n",
+    std::printf("  plate::bath_golden_test: skipping %s (nucleatePool CoolProp fluid needs a "
+                "saturation table; CoolProp-off build)\n",
                 caseId.c_str());
     return;
 #endif
@@ -221,6 +225,26 @@ void checkIpaTableParity() {
   ct::check(cp::ipaLiquidStateAt(350).rho == rho.back(), "ipa clamps above band to last node");
 }
 
+// E7ε — embedded Novec 649 BathSatTable parity (the checkIpaTableParity precedent): the native
+// bath_sat_table.cpp node arrays equal the web bath/bathSatTable.ts values (same literal doubles,
+// CoolProp 6.6.0 HEOS EOS). 101325 Pa is node index 3; σ/transport are 0 (unavailable in build).
+void checkNovecTableParity() {
+  const std::optional<cryo::SatTable> t = cp::bathSatTableFor("Novec649");
+  ct::check(t.has_value(), "novec embedded table present");
+  ct::check(!cp::bathSatTableFor("Water").has_value(), "water is not an embedded-table fluid");
+  if (!t.has_value()) return;
+  ct::check(t->molarMass == 0.3160438, "novec table molarMass");
+  ct::check(t->Pcrit == 1869027.1118194854, "novec table Pcrit");
+  // Node index 3 = 101325 Pa (the closed golden's exact node).
+  ct::check(t->P[3] == 101325, "novec table P[3]");
+  ct::check(t->Tdew[3] == 322.2016497282918, "novec table Tsat@101325");
+  ct::check(t->rhoF[3] == 1526.968063011764, "novec table rhoF@101325");
+  ct::check(t->rhoG[3] == 12.777965762320946, "novec table rhoG@101325");
+  ct::check(t->hG[3] - t->hF[3] == 342097.68991456064 - 254150.15538383342, "novec table hfg@101325");
+  ct::check(t->sigma[3] == 0 && t->muF[3] == 0 && t->kF[3] == 0,
+            "novec table transport + surface tension are 0 (unavailable in this build)");
+}
+
 }  // namespace
 
 int main() {
@@ -228,5 +252,6 @@ int main() {
   ct::check(!cases.empty(), "native ownership assigns plate::bath_golden_test at least one case");
   for (const std::string& caseId : cases) runBathCase(caseId);
   checkIpaTableParity();
+  checkNovecTableParity();
   return ct::exitCode();
 }
