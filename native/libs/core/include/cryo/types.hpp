@@ -500,6 +500,18 @@ inline constexpr const char* toString(BathFamily f) {
   return "nucleatePool";
 }
 
+/// E7ε (D-E7-22) vapor-loop discriminant. Absent (std::nullopt) ⇒ Open — byte-identical to the
+/// pre-ε bath goldens, which never author the key. Closed is valid only with NucleatePool.
+enum class BathLoop : uint8_t { Open, Closed };
+
+inline constexpr const char* toString(BathLoop l) {
+  switch (l) {
+    case BathLoop::Open: return "open";
+    case BathLoop::Closed: return "closed";
+  }
+  return "open";
+}
+
 /// Poured coolant amount (D-E7-3a). The web is a DISCRIMINATED union { volumeM3 } | { massKg };
 /// the native mirror keeps two optionals for brace-init simplicity and PINS the rule at the
 /// solver: volumeM3 wins when both present (BATH_POURED_AMBIGUOUS info); neither ⇒ BATH_EMPTY.
@@ -517,6 +529,7 @@ struct BathPoured {
 struct BathSpec {
   BathFamily family{BathFamily::NucleatePool};
   std::string fluid;
+  std::optional<BathLoop> loop;     ///< E7ε vapor loop (D-E7-22). Absent ⇒ Open (byte-identical).
   std::optional<double> pressure;   ///< NucleatePool open-pot pressure, Pa. Absent ⇒ 101325.
   std::optional<double> bathTemp;   ///< NaturalConvection bath temperature, K. Absent ⇒ 194.7.
   BathPoured poured;

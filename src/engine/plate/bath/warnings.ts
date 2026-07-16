@@ -28,6 +28,14 @@ export const BATH_WARNING_CODES = {
   BATH_IPA_PROPS_RANGE: 'BATH_IPA_PROPS_RANGE',
   BATH_TABLE_MISSING: 'BATH_TABLE_MISSING',
   BATH_SOURCE_MISSING: 'BATH_SOURCE_MISSING',
+  // --- E7ε (D-E7-22/23/24 rev): loop discriminant + pressure semantics + fluid floors ---
+  BATH_CONDENSER_ASSUMED: 'BATH_CONDENSER_ASSUMED',
+  BATH_SUBAMBIENT_PUMPED: 'BATH_SUBAMBIENT_PUMPED',
+  BATH_PRESSURIZED: 'BATH_PRESSURIZED',
+  BATH_LOOP_INVALID: 'BATH_LOOP_INVALID',
+  BATH_LOWPR_COOPER: 'BATH_LOWPR_COOPER',
+  BATH_BELOW_FLUID_FLOOR: 'BATH_BELOW_FLUID_FLOOR',
+  BATH_NEAR_FLUID_FLOOR: 'BATH_NEAR_FLUID_FLOOR',
 } as const;
 
 /**
@@ -179,5 +187,107 @@ export function bathSlurryUncertainty(): SimWarning {
     severity: 'info',
     message:
       'dry-ice/IPA slurry: the bath temperature (default 194.7 K, the CO₂ sublimation point) is an idealization — a real crushed-dry-ice slurry sits slightly warmer and is spatially non-uniform; the tabulated properties carry that uncertainty.',
+  };
+}
+
+// --- E7ε (D-E7-22/23/24 rev) — loop discriminant + pressure-semantics matrix + fluid floors -----
+// All messages byte-pinned for the native mirror (bath.cpp / warnings.cpp). Do not reword.
+
+/**
+ * Closed-loop caveat (D-E7-22): the vapor loop is closed by an IDEAL condenser — condensate
+ * returns saturated at pool pressure and the condenser duty equals the pool duty by definition
+ * (no separate result field; the UI derives the readout). Replaces the open-atmosphere caveat and
+ * suppresses time-to-dry; the boil-off numbers are reinterpreted as vapor-generation rate.
+ */
+export function bathCondenserAssumed(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_CONDENSER_ASSUMED,
+    severity: 'info',
+    message:
+      'closed loop: an ideal condenser returns the vapor as saturated condensate at pool pressure — condenser duty equals pool duty by definition; the boil-off rate is the vapor-generation rate, and there is no time-to-dry (the loop does not deplete).',
+  };
+}
+
+/**
+ * Sub-ambient open pot (D-E7-24 rev): P below the open-atmosphere band ⇒ a SEALED pumped pot,
+ * boil-off leaving via the vacuum pump. The pressure is a quasi-static boundary — pump capacity
+ * is NOT modeled.
+ */
+export function bathSubambientPumped(pressurePa: number): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_SUBAMBIENT_PUMPED,
+    severity: 'info',
+    message:
+      `sub-ambient pot (${(pressurePa / 1000).toFixed(2)} kPa): a sealed, pump-evacuated pool — ` +
+      `boil-off leaves through the vacuum pump. The pressure is a quasi-static boundary; pump ` +
+      `capacity is not modeled.`,
+  };
+}
+
+/** Pressurized pot (D-E7-24 rev): P above the open-atmosphere band (a sealed/blanketed vessel). */
+export function bathPressurized(pressurePa: number): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_PRESSURIZED,
+    severity: 'info',
+    message:
+      `pressurized pot (${(pressurePa / 1000).toFixed(2)} kPa): a sealed vessel above atmospheric ` +
+      `pressure — the saturation state follows the elevated pressure.`,
+  };
+}
+
+/**
+ * Closed loop requested on a naturalConvection (slurry) bath (D-E7-22): a slurry bath has no
+ * vapor loop to close. Critical — the run refuses rather than silently ignoring the discriminant.
+ */
+export function bathLoopInvalid(): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_LOOP_INVALID,
+    severity: 'critical',
+    message:
+      'bath: a closed loop is only valid for a nucleate-pool (boiling) bath — a natural-convection slurry bath has no vapor loop to close; the bath is not solved.',
+  };
+}
+
+/**
+ * Reduced pressure below the Cooper (1984) fitted floor (D-E7-24 rev): the boiling coefficient is
+ * an extrapolation below the correlation's database. The state stays EXPRESSIBLE (a deep-pumped
+ * pot / a sub-ambient water bath) but the headline boiling number is caveated, not silently shown.
+ */
+export function bathLowPrCooper(pr: number, floor: number): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_LOWPR_COOPER,
+    severity: 'warning',
+    message:
+      `nucleate pool: reduced pressure pr = ${pr.toExponential(2)} is below the Cooper correlation ` +
+      `floor (${floor.toExponential(2)}) — the boiling coefficient is an extrapolation below the ` +
+      `fitted database and is reported as such.`,
+  };
+}
+
+/**
+ * Pressure below the per-fluid floor (D-E7-24 rev): the liquid would freeze / the tabulated data
+ * ends. Critical — the pool solve refuses rather than emitting a generic props error.
+ */
+export function bathBelowFluidFloor(fluid: string, pressurePa: number, floorPa: number): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_BELOW_FLUID_FLOOR,
+    severity: 'critical',
+    message:
+      `bath: pressure ${(pressurePa / 1000).toFixed(3)} kPa is below the ${fluid} floor ` +
+      `(${(floorPa / 1000).toFixed(3)} kPa — freezing / end of tabulated data); the bath is not solved.`,
+  };
+}
+
+/**
+ * Pressure within a narrow margin above the per-fluid floor (D-E7-24 rev): an honest signal that
+ * a pumped pot is approaching solidification / the data edge. Info — the solve still runs.
+ */
+export function bathNearFluidFloor(fluid: string, pressurePa: number, floorPa: number): SimWarning {
+  return {
+    code: BATH_WARNING_CODES.BATH_NEAR_FLUID_FLOOR,
+    severity: 'info',
+    message:
+      `bath: pressure ${(pressurePa / 1000).toFixed(3)} kPa is close to the ${fluid} floor ` +
+      `(${(floorPa / 1000).toFixed(3)} kPa) — the pool is near freezing / the edge of the tabulated data.`,
   };
 }

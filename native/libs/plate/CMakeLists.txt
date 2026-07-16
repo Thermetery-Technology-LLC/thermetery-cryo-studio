@@ -50,6 +50,9 @@ add_library(cryo_plate STATIC
   # E7α bath family closure + IPA liquid table (src/engine/plate/bath/*.ts)
   src/bath.cpp
   src/bath_ipa_props.cpp
+  # E7ε fluid registry + embedded saturation tables (src/engine/plate/bath/{fluids,bathSatTable}.ts)
+  src/bath_fluids.cpp
+  src/bath_sat_table.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)
