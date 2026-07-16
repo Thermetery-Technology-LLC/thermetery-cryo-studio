@@ -769,3 +769,75 @@ pre-ε design). When ε.4 lands the bath-loop UI + persistence, `design_lower.cp
 |---|---|---|
 | Merge δ-bath (no goldens/codes) | **DONE** (`1f9c29f`) | Byte-freeze: vs pre-merge integration `git diff -- validation/` EMPTY; vs `e7/delta-bath` only the 4 sp/tec additions (A, no M). Gate: web vitest **1376/1376** (+50), tsc clean, lint 0 first-party, goldens **22/22**, modules 55/55; native ninja green, ctest `-E gpu` **140/140** (+`cryostudio::{design_presets,design_lower_bath,bath_string_parity}`). |
 | Merge ε (bath 0.3.0, count 24) | **DONE** (merge commit, 2 parents `1f9c29f`+`cc7681a`) | Byte-freeze: vs `1f9c29f` M = ONLY the 4 provenance-only fixtures above + ownership, A = ε's 2 cases; vs `e7/delta-bath` M = only the 3 α-bath (0.3.0); vs `e7/epsilon` NO M at all (only the 4 sp/tec additions); the 15 non-bath pre-E7 fixtures byte-identical to ALL THREE parents. Gate: web vitest **1408/1408** (+32 from ε), tsc clean, lint 0 first-party, goldens **24/24**, modules 55/55; native ninja green, ctest `-E gpu` **140/140** (ε's 2 cases ride inside `plate::bath_golden_test` via the ownership ledger; no new registrations). |
+
+## Status — δ-final (`e7/delta-final`): δ-remainder (sp UI + TEC panel + waterblock) + ε.4 UI/persistence
+
+Branch `e7/delta-final` off the `e7/integration` head `591912a`. The δ-remainder + ε.4 lane: the
+single-phase-waterblock UI, the per-source TEC stage panel, the waterblock preset, and the ε.4 bath
+loop/fluid UI + persistence. **NO goldens added, NO engine-numeric change — 24/24 byte-identical
+throughout; the four commits are UI/store/preset/test only.** Five items, four commits (δ.4 demos
+skipped — the optional [S] pairing; recorded below).
+
+| Item | State | Evidence |
+|---|---|---|
+| δ.0-remainder + ε.4 persistence (`1c88d37`) | **DONE** | Single-phase `phase`+`inletTemperature` and ε.4 `bathLoop` ride `PlateChannelsUI` (web + native struct + `ChannelsUIView`); all three store-selector mirrors re-derive them (`selectEffectiveChannelSpec`/`effectiveChannelSpec`/`lowerDesign` build a fixed-Water sp spec; `selectEffectiveBathSpec`/`effectiveBathSpec`/`lowerDesign` post-assign `loop=closed`). Emit-gated so pre-δ two-phase/open designs stay byte-identical (`serializeChannelsSection`/`channelsToOjson`). TEC persistence (D-E7-11): the **native `loadMapToOjson` nested `tec` writer** was the only real gap — the ADL read path (`json_adapters` `from_json(HeatSourceRect)` via `design_file`'s `get<LoadMap>`) was already complete at γ.0; the web `load` key rides `tec` raw. **STOP-condition check: TEC via the raw `load` key is NOT lossy** — full round-trip verified both engines. Tests: web `designFile`/`plateInput` round-trips + native `design_lower_bath_test` extended (closed-loop, single-phase, TEC raw-load — app-path == lowerDesign byte-identical). Gate: web **1417/1417**, goldens 24/24, native ctest `-E gpu` **140/140**. |
+| δ.1-remainder + ε.4 web UI (`79ee950`) | **DONE** | ChannelsCard Coolant-phase selector + single-phase fields (Water R718 / inlet T / ṁ / P; two-phase source/correlation/quality hidden); ResultsPanel sp channels (mixed exit T, temperature exit column, sp accuracy). Per-source TEC block (LoadMapEditor) seeded from a TEC1-12706 domain default (`tecDefaults.ts`); results TEC section (Tc/Th/lift/Qc/Qh/COP) with the "TEC removed — no steady state" runaway framing. ε.4: `BATH_SELECTIONS` Water+Novec rows (dropdown auto-widens), Vapor-loop selector, per-fluid pressure-floor advisory (`bathPressureFloorNote`, engine registry), closed-loop relabel (Vapor generation + Condenser duty ≡ poolDuty). Provenance gains `bathFluid` for the honest bath title. Verified live in-browser (7 fluid rows, sp fields, loop selector, no console errors). Gate: web **1434/1434**, tsc/lint clean, goldens 24/24. |
+| δ.2-remainder native UI mirror (`0d4fbcf`) | **DONE** | Byte-verbatim ImGui mirror of δ.1; shared `bathSelections()`/`bathSelectionLabel()` seam; `bath_fluids.hpp` floor helpers reached via a new `libs/plate/src` PRIVATE include (the `libs/core/src` idiom — no solver code edited). String manifest GENERALIZED (below). Native panel-model tests extended. Gate: native ctest `-E gpu` **140/140**; web **1460/1460** (+26 manifest strings), goldens 24/24. |
+| δ.3-remainder waterblock preset (`8848d74`) | **DONE** | `generateWaterblockMesh` (web+native byte-identical) — single straight-through-channel, Q-E7-3 v1; `waterblock` preset both engines; F10 ported-channel invariant + mesh-pin + store-seeding + fresh sp-solve tests both engines; Load-preset dropdown auto-surfaces it. Verified live (dropdown → seeds single-phase). Gate: web **1464/1464**, native **140/140**, goldens 24/24. |
+| δ.4 demos | **SKIPPED (recorded)** | The optional [S] chiller-fed-waterblock demo pairing was skipped per the plan's "skip if it drags" — the waterblock preset + fresh sp-solve already exercise the end-to-end sp path; a cross-cycle demo adds no coverage the gate needs. |
+| **Gate δ (final)** | **PASSED** (`8848d74`) | Full web **1464/1464**, tsc clean, oxlint src rc=0, goldens **24/24 byte-identical** (`git diff 591912a -- validation/` EMPTY), module goldens 55/55; native ninja green, ctest `-E gpu` **140/140**. String-parity gates green both engines (47 strings). No-solver-constant-in-UI grep clean (only a qualitative accuracy tooltip — no numbers/formulas; the engine constants BATH_CHF_*/floors/labels/Nu are IMPORTED, not inlined). Design-file round-trip of every new control (phase/inletTemperature/bathLoop/tec) both engines. All three presets load → solve → sane (LN2 pot the α golden; dry-ice natural-convection; waterblock fresh sp-solve, mixed exit T ≈ 302.4 K). |
+
+### Recorded, accepted (δ-final deviations / decisions)
+
+- **String-parity manifest GENERALIZED, not renamed (δ.2 decision — the task's "your call, record it").**
+  `bathStringParity.json` now covers the β single-phase, γ TEC, and ε loop/fluid mirrored strings
+  (47 total), and its source lists gained `LoadMapEditor.tsx` + `loadmap_editor.cpp`. The FILE name
+  is kept (renaming it would churn the two gate imports — `bathStringParity.test.ts` and the
+  `cryostudio::bath_string_parity` ctest env wiring) so ONE mechanism covers all Plate-Lab mirrored
+  strings; the `_comment` records the generalized scope. Only strings that are LITERALS on both
+  sides are listed (composed-with-variable readouts — e.g. the runaway note built with `kEmDash`, or
+  `"cm"+kSuperscriptTwo` — stay out of the substring gate, as before).
+
+- **TEC persistence rides the raw `load` key with NO lossiness (the D-E7-11 STOP-condition, cleared).**
+  Web `sanitizeLoadMap`'s `{...source}` spread preserves the nested `tec`; native `loadMapToOjson`
+  gained the explicit nested writer (the only gap — the ADL reader was γ.0's). Round-trip verified
+  byte-identical both engines; no design conflict, no escalation needed.
+
+- **The `bath_fluids.hpp` floor helpers reach the native UI via a `libs/plate/src` PRIVATE include
+  on the app + panel-model tests**, the same idiom the app already uses for `libs/core/src`
+  (`design_file.hpp`). No solver code is edited — the pressure-floor advisory is single-sourced from
+  the engine `BATH_FLUIDS` registry rather than duplicating floor constants into the UI.
+
+- **The waterblock preset is a SINGLE straight-through-channel (Q-E7-3 v1), a new `generateWaterblockMesh`
+  generator** (the `sample.*` generators are in scope), not a reuse of the 5-bore `generateSamplePlate`.
+  Its fresh sp-solve tracks the `plate-sp-waterblock` golden's physics (mixed exit T = inlet + Q/(ṁ·cp),
+  geometry-independent) without being a byte claim — the golden uses the 5-bore plate; the preset is
+  1-bore. `PlateDesignPreset.bath` became optional + a `channels` (single-phase) config was added.
+
+- **δ.4 demo pairing skipped** (optional [S], plan's "skip if it drags") — recorded above.
+
+### For the FINAL epic adversarial review to scrutinize
+
+1. **The nested-`tec` native writer vs. the ADL writer** (`loadMapToOjson` in `app_state.cpp` vs
+   `to_json(HeatSourceRect)` in `json_adapters.cpp`) — two hand-rolled tec serializers that must
+   agree on field order/encoding; `design_lower_bath_test`'s TEC case pins app-path == lowerDesign,
+   but a cross-check that both writers emit byte-identical `tec` JSON would be stronger.
+2. **The single-phase native CLI SOLVE path** (`plate_e2e_cli.cpp`) still routes
+   `input->channels.has_value()` to `prepareChannelsRun` (two-phase SatTable prep) — the sp *input
+   parity* (`--check-input-vs-lower`) is correct, but a single-phase design solved through the CLI
+   would build the wrong table. The sp SOLVE is covered by the golden test + the native preset test
+   (synthetic table); wiring a `prepareSinglePhaseRun` into the CLI is deferred (out of δ scope, no
+   gate depends on it) — flag if the epic wants CLI sp-solve.
+3. **The bath result title now depends on `provenance.bathFluid`** (a new provenance field) — a bath
+   solved via a path that forgets to populate it falls back to the family title ("LN2 pot" for any
+   nucleatePool), which is wrong for Water/Novec. The interactive + CLI paths both set it; verify no
+   third path solves a bath without provenance.
+4. **`bathPressureFloorNote` / the closed-loop relabel are keyed on runtime signals** (the engine
+   floor verdict; the `BATH_CONDENSER_ASSUMED` warning code) — confirm the warning code is the
+   canonical closed-loop signal and cannot be suppressed while the loop is still closed.
+5. **The waterblock voxelization** at the shipped dims (60×20×8 mm, dx ≤ 2 mm) classifies exactly one
+   ported channel — like the pots, coarser voxels are a discretization knife-edge; the invariant test
+   pins dx ∈ {1,2} mm only. Confirm the supported-range framing is adequate for a shipped preset.
+6. **The generalized string manifest** — 47 strings, but exhaustiveness is NOT enforced (the gate
+   checks listed strings appear, not that every mirrored string is listed). A newly-added mirrored
+   string that a lane forgets to list ships un-gated. Consider an exhaustiveness pass at the epic gate.
