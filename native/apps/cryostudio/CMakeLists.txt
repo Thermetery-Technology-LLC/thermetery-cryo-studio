@@ -92,6 +92,10 @@ target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # json_adapters.hpp / design_file.hpp live in cryo_core's PRIVATE src dir (symbols compiled into
 # libcryo_core.a; reached via this include path, exactly how the app/cycle tests reach them).
 target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")
+# E7ε: bath_fluids.hpp (bathPressureFloorVerdict/label/floor — the pressure-floor advisory single
+# source) lives in cryo_plate's PRIVATE src dir; symbols are compiled into libcryo_plate.a and
+# reached via this include path (the same idiom as cryo_core/src above; no solver code is edited).
+target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/libs/plate/src")
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the
 # IMGUI_IMPL_VULKAN_USE_VOLK + VK_NO_PROTOTYPES compile defs. Linking it transitively brings
@@ -224,7 +228,7 @@ if(CRYO_BUILD_TESTS)
     tests/plate_panel_model_test.cpp
     ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_plate_panel_model_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
   target_link_libraries(cryostudio_plate_panel_model_test PRIVATE cryo_app cryo_plate)
   cryo_target_warnings(cryostudio_plate_panel_model_test)
   cryo_fp_strict(cryostudio_plate_panel_model_test)
@@ -233,9 +237,12 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_results_panel_model_test
     tests/results_panel_model_test.cpp
-    ui/platelab/results_panel_model.cpp)
+    ui/platelab/results_panel_model.cpp
+    # E7ε: the bath result title single-sources from bathSelectionLabel (plate_panel_model), which
+    # also pulls the bath_fluids.hpp floor helpers — hence the plate/src include below.
+    ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_results_panel_model_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
   # cryo_plate for the public cryo/plate/bath_outputs.hpp CHF tone constants (ui F1). Header-only,
   # but the include dir arrives with the link (cryo_app PRIVATE-links cryo_plate, so it does not
   # propagate the include path to this consumer).

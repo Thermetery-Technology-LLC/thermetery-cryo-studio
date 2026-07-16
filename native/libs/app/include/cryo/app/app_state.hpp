@@ -109,6 +109,14 @@ struct PlateChannelsUI {
   std::optional<PortRegion> inlet;
   std::optional<PortRegion> outlet;
   BoilingCorrelation correlation{BoilingCorrelation::GungorWinterton};
+  /// E7β single-phase waterblock (D-E7-8): TwoPhase (default) ⇒ the E1 boiling march (persisted
+  /// keys absent, byte-identical); SinglePhase ⇒ the sensible march on fixed Water with
+  /// inletTemperature. Mirror of the web PlateChannelsUI phase/inletTemperature keys.
+  ChannelPhase phase{ChannelPhase::TwoPhase};
+  double inletTemperature{300.0};  ///< K (single-phase subcooled inlet)
+  /// E7ε bath vapor-loop discriminant (D-E7-22). Open (default) ⇒ boil-off leaves the system
+  /// (persisted key absent, byte-identical); Closed ⇒ effectiveBathSpec post-assigns loop=Closed.
+  BathLoop bathLoop{BathLoop::Open};
   /// E7δ bath family (LN2 pot / dry-ice bath) UI keys. Mirror of the web PlateChannelsUI bath
   /// keys; effectiveBathSpec() re-derives the runtime BathSpec (never a design-file section).
   /// bathPressure ⇒ NucleatePool open-pot pressure; bathTemp ⇒ NaturalConvection bath temp;
@@ -192,6 +200,8 @@ struct PlateResultPresentationProvenance {
   std::optional<BoilingCorrelation> channelsCorrelation;
   /// From-cycle loop/TXV context captured by the accepted Plate solve.
   std::optional<PlateChannelCycleContext> channelCycleContext;
+  /// E7ε: the bath fluid this solve ran, so the result titles honestly (empty ⇒ not a bath solve).
+  std::string bathFluid;
 };
 
 struct PlateLabState {
@@ -258,6 +268,11 @@ struct PlateDesignPreset {
   double bathTemp{194.7};
   std::string bathPouredBasis{"volume"};
   double bathPouredValue{1e-5};
+  // E7β waterblock (Q-E7-3): populated when wettedMode == InternalChannels — the single straight-
+  // through-channel mesh params + the single-phase channel config the store seeds (fixed Water).
+  double wbX{0}, wbY{0}, wbZ{0}, wbChW{0}, wbChX0{0}, wbChX1{0}, wbChZ0{0}, wbChZ1{0};
+  double chInletTemperature{300}, chMdot{0}, chInletPressure{2e5};
+  PortRegion chInlet{PortBox{}}, chOutlet{PortBox{}};
 };
 
 /// The shipped design presets (LN2 pot + dry-ice pot). Registry order mirrors the web.

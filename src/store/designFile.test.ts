@@ -675,3 +675,143 @@ describe('E7δ bath UI-key persistence (design v5, additive optionals)', () => {
     expect(second).toBe(first);
   });
 });
+
+describe('E7δ.0 single-phase + ε.4 loop channel-UI persistence (design v5, additive optionals)', () => {
+  it('round-trips phase + inletTemperature when single-phase (save → parse → identical)', () => {
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      phase: 'singlePhase' as const,
+      inletTemperature: 293.15,
+    };
+    const opened = parsed(serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, channels },
+    })));
+    expect(opened.plate.channels).toEqual({ present: true, value: channels });
+  });
+
+  it('omits phase + inletTemperature bytes when two-phase (pre-δ designs byte-identical)', () => {
+    const withDefault = serializeDesignFile(saveSnapshot());
+    expect(withDefault).not.toContain('"phase"');
+    expect(withDefault).not.toContain('"inletTemperature"');
+    // A single-phase design DOES carry them.
+    const sp = serializeDesignFile(saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        channels: { ...defaultPlateChannelsUI(), phase: 'singlePhase' },
+      },
+    }));
+    expect(sp).toContain('"phase": "singlePhase"');
+    expect(sp).toContain('"inletTemperature"');
+  });
+
+  it('defaults phase to twoPhase for old v5 channels sections that omit it', () => {
+    const opened = parsed(designJson({ plate: { channels: { enabled: false, source: 'fromCycle' } } }));
+    const value = opened.plate.channels.present ? opened.plate.channels.value : null;
+    expect(value).toMatchObject({ phase: 'twoPhase', inletTemperature: 300, bathLoop: 'open' });
+  });
+
+  it('round-trips bathLoop "closed" as part of the non-default bath block', () => {
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      bathFamily: 'nucleatePool' as const,
+      bathFluid: 'Water',
+      bathLoop: 'closed' as const,
+      bathSeal: {
+        shape: 'box' as const,
+        min: [0.006, 0.006, 0.0225] as [number, number, number],
+        max: [0.034, 0.034, 0.05] as [number, number, number],
+      },
+    };
+    const json = serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, wettedMode: 'bath', channels },
+    }));
+    expect(json).toContain('"bathLoop": "closed"');
+    const opened = parsed(json);
+    expect(opened.plate.channels).toEqual({ present: true, value: channels });
+  });
+
+  it('does NOT insert bathLoop:"open" — a pre-δ-final non-default-bath design re-saves byte-identically (persist F3)', () => {
+    // A pre-δ-final-shaped bath block: a non-default fluid (Novec649) makes the bath config
+    // non-default (so the block is emitted), but the loop is the DEFAULT (open). Pre-δ-final designs
+    // had no bathLoop key at all, so re-saving one must NOT insert bathLoop:"open" between
+    // bathPouredValue and bathSeal — the loop key is strictly default⇒absent (open = default = absent).
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      bathFamily: 'nucleatePool' as const,
+      bathFluid: 'Novec649',
+      bathSeal: {
+        shape: 'box' as const,
+        min: [0.006, 0.006, 0.0225] as [number, number, number],
+        max: [0.034, 0.034, 0.05] as [number, number, number],
+      },
+    };
+    expect(channels.bathLoop).toBe('open'); // the default (guards this test's premise)
+    const json = serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, wettedMode: 'bath', channels },
+    }));
+    // The open loop is canonical-absent: no bathLoop token anywhere in the serialized design.
+    expect(json).not.toContain('bathLoop');
+    // Byte-pin the exact bath block ordering — bathPouredValue is directly followed by bathSeal, the
+    // pre-δ-final (ε base) layout, with no bathLoop key inserted between them.
+    const channelsObj = (JSON.parse(json) as { plate: { channels: Record<string, unknown> } }).plate
+      .channels;
+    expect(Object.keys(channelsObj)).toEqual([
+      'enabled',
+      'source',
+      'refrigerantManual',
+      'mdotManual',
+      'inletPressureManual',
+      'inletQualityManual',
+      'inlet',
+      'outlet',
+      'correlation',
+      'bathFamily',
+      'bathFluid',
+      'bathPressure',
+      'bathTemp',
+      'bathPouredBasis',
+      'bathPouredValue',
+      'bathSeal',
+    ]);
+    // Lossless + idempotent: the open loop reloads as open, so a re-save is byte-identical.
+    const reopened = parsed(json);
+    expect(reopened.plate.channels).toEqual({ present: true, value: channels });
+  });
+
+  it('coerces a persisted naturalConvection + closed loop → open on load (ui#2 loads runnable)', () => {
+    // A naturalConvection (slurry) bath has no vapor loop to close and the loop selector is not even
+    // rendered for it, so a persisted bathLoop:"closed" there is a refused dead-end. The sanitizer
+    // coerces it to "open" at the store boundary so the design loads runnable (the engine refusal is
+    // the defensive backstop only).
+    const dryice = parsed(
+      designJson({
+        plate: { channels: { bathFamily: 'naturalConvection', bathFluid: 'IPA', bathLoop: 'closed' } },
+      }),
+    );
+    const dv = dryice.plate.channels.present ? dryice.plate.channels.value : null;
+    expect(dv?.bathFamily).toBe('naturalConvection');
+    expect(dv?.bathLoop).toBe('open');
+    // A nucleatePool bath keeps its persisted closed loop (the vapor loop is meaningful there).
+    const pool = parsed(
+      designJson({ plate: { channels: { bathFamily: 'nucleatePool', bathLoop: 'closed' } } }),
+    );
+    const pv = pool.plate.channels.present ? pool.plate.channels.value : null;
+    expect(pv?.bathLoop).toBe('closed');
+  });
+
+  it('TEC rides the raw load section (D-E7-11) — HeatSourceRect.tec round-trips untouched', () => {
+    const tec = { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 3, modules: 2 };
+    const snapshot = saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        load: { sources: [{ x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 20, label: 'die', tec }] },
+      },
+    });
+    const json = serializeDesignFile(snapshot);
+    expect(json).toContain('"tec"');
+    const opened = parsed(json);
+    // sanitizePersistedPlate must NOT reconstruct/drop the nested tec sub-object.
+    const source = (opened.plate.values.load!.sources[0]) as unknown as { tec?: typeof tec };
+    expect(source.tec).toEqual(tec);
+  });
+});

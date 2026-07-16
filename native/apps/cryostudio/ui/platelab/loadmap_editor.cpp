@@ -28,6 +28,7 @@
 #include "cryo/app/plate_geometry.hpp"  // plateFootprint, totalPower, fluxWcm2
 #include "cryo/app/units.hpp"           // toMm, fmt, fmtMm, fmtQ
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
+#include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
 #include "plate_panel_widgets.hpp"      // plateNumberField
 
 namespace cryostudio::ui {
@@ -437,6 +438,77 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
       ca::applyLoadSources(st, next);
       sources = st.plate.load.sources;
+    }
+
+    // E7γ TEC (Peltier) stage — datasheet maxima @ Th_ref + drive current + module count. Mirror
+    // of LoadMapEditor.tsx. The (α,R,K) derivation and the coupled solve live in the engine.
+    {
+      bool tecOn = sources[i].tec.has_value();
+      if (ImGui::Checkbox("TEC stage", &tecOn)) {
+        std::vector<HeatSourceRect> next = sources;
+        next[i].tec = tecOn ? std::optional<cryo::TecStageSpec>(
+                                  next[i].tec.value_or(defaultTecStageSpec()))
+                            : std::nullopt;
+        ca::applyLoadSources(st, next);
+        sources = st.plate.load.sources;
+      }
+      // ui NOTE 6: the per-field datasheet tooltips, byte-verbatim from LoadMapEditor.tsx (title=).
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", "Insert a thermoelectric cooler stage between the die and the plate");
+      if (sources[i].tec.has_value()) {
+        const cryo::TecStageSpec ts = *sources[i].tec;
+        // Each committed field patches the tec sub-object; modules ≤ 1 clears (canonical-absent).
+        auto commitTec = [&](const cryo::TecStageSpec& t) {
+          std::vector<HeatSourceRect> next = sources;
+          cryo::TecStageSpec u = t;
+          if (u.modules.has_value() && !(*u.modules > 1)) u.modules.reset();
+          next[i].tec = u;
+          ca::applyLoadSources(st, next);
+          sources = st.plate.load.sources;
+        };
+        struct TecField {
+          const char* lbl;
+          double value;
+          int digits;
+          double min;
+          const char* suffix;
+          int which;  // 0=qMax 1=dtMax 2=iMax 3=vMax 4=thRef 5=current 6=modules
+          const char* tip;  // ui NOTE 6: per-field datasheet tooltip, byte-verbatim from the web
+        };
+        const TecField fields[] = {
+            {"Qmax", ts.qMax, 1, 0.0, "W", 0, "Datasheet max cooling Qmax @ ΔT=0, per module"},
+            {"ΔTmax", ts.dtMax, 1, 0.0, "K", 1, "Datasheet max lift ΔTmax @ Qc=0, per module"},
+            {"Imax", ts.iMax, 2, 0.0, "A", 2, "Datasheet max drive current Imax"},
+            {"Vmax", ts.vMax, 2, 0.0, "V", 3, "Datasheet max voltage Vmax, per module"},
+            {"Th_ref", ts.thRef, 1, 1.0, "K", 4, "Hot-side reference temperature the maxima are quoted at"},
+            {"I drive", ts.current, 2, 0.0, "A", 5, "User-set drive current — the independent knob"},
+            {"modules", ts.modules.value_or(1), 0, 1.0, nullptr, 6, "Series/parallel module count (blank = 1)"},
+        };
+        for (int f = 0; f < 7; ++f) {
+          if (f % 4 != 0) ImGui::SameLine();
+          ImGui::PushID(100 + f);
+          textColored(kMuted, fields[f].lbl);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", fields[f].tip);
+          ImGui::SameLine();
+          std::optional<double> v = plateNumberField(ui, "##lm_tec", fields[f].value,
+                                                      fields[f].digits, fields[f].min,
+                                                      std::nullopt, fields[f].suffix, false, 64.0f);
+          ImGui::PopID();
+          if (v.has_value()) {
+            cryo::TecStageSpec t = ts;
+            switch (fields[f].which) {
+              case 0: t.qMax = *v; break;
+              case 1: t.dtMax = *v; break;
+              case 2: t.iMax = *v; break;
+              case 3: t.vMax = *v; break;
+              case 4: t.thRef = *v; break;
+              case 5: t.current = *v; break;
+              case 6: t.modules = *v; break;
+            }
+            commitTec(t);
+          }
+        }
+      }
     }
     ImGui::PopID();
   }

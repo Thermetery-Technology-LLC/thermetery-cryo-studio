@@ -39,4 +39,12 @@ cryo::TriangleMesh generateBathPot();
 /// the α goldens. Vertex/triangle order is load-bearing for voxel parity.
 cryo::TriangleMesh generateBathPotMesh(double px, double py, double pz, double wall, double floor);
 
+/// Parametric single straight-through-channel WATERBLOCK (E7δ preset generator, D-E7-16; Q-E7-3
+/// v1; 1:1 port of sample.ts generateWaterblockMesh). An x×y×z copper slab with ONE channel bored
+/// along x (width chW, centered in y, z ∈ [chZ0, chZ1]), inset from both x-ends (x ∈ [chX0, chX1])
+/// so the channel is a fully ENCLOSED VOID_INTERNAL cavity fed through two ports. Vertex/triangle
+/// order is load-bearing for voxel parity.
+cryo::TriangleMesh generateWaterblockMesh(double x, double y, double z, double chW, double chX0,
+                                          double chX1, double chZ0, double chZ1);
+
 }  // namespace cryo::plate

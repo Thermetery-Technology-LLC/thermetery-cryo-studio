@@ -216,6 +216,50 @@ export function generateBathPotMesh(
   return { positions: new Float32Array(t) };
 }
 
+/**
+ * Parametric single straight-through-channel WATERBLOCK (E7δ preset generator, D-E7-16; Q-E7-3 v1
+ * — the simplest valid `internalChannels` cavity). An `x`×`y`×`z` copper slab with ONE rectangular
+ * channel bored along x, centered in y (width `chW`, z ∈ [chZ0, chZ1]), inset from both x-ends
+ * (x ∈ [chX0, chX1], with chX0 > 0 and chX1 < x) so the channel is a fully ENCLOSED void — it
+ * classifies VOID_INTERNAL and is fed through two inlet/outlet PortRegions the caller places at its
+ * ends (the F10 waterblock invariant: ported channel VOID_INTERNAL). Same proven quad topology as
+ * generateSamplePlate (one channel instead of five); the die bolts to the exterior base.
+ */
+export function generateWaterblockMesh(
+  x: number,
+  y: number,
+  z: number,
+  chW: number,
+  chX0: number,
+  chX1: number,
+  chZ0: number,
+  chZ1: number,
+): TriangleMesh {
+  const t: number[] = [];
+  const cy0 = (y - chW) / 2; // channel centered in y
+  const cy1 = cy0 + chW;
+
+  // --- outer profile walls (full length in x) --------------------------------
+  quad(t, [0, 0, 0], [0, y, 0], [x, y, 0], [x, 0, 0]); // bottom, -z
+  quad(t, [0, 0, z], [x, 0, z], [x, y, z], [0, y, z]); // top, +z
+  quad(t, [0, 0, 0], [x, 0, 0], [x, 0, z], [0, 0, z]); // y=0, -y
+  quad(t, [0, y, 0], [0, y, z], [x, y, z], [x, y, 0]); // y=y, +y
+
+  // --- side caps at x = 0 and x = X (solid — the channel is inset) -----------
+  quad(t, [0, 0, 0], [0, 0, z], [0, y, z], [0, y, 0]); // x=0, -x
+  quad(t, [x, 0, 0], [x, y, 0], [x, y, z], [x, 0, z]); // x=X, +x
+
+  // --- the single enclosed channel (walls from hole edges + end caps) --------
+  quad(t, [chX0, cy0, chZ0], [chX1, cy0, chZ0], [chX1, cy1, chZ0], [chX0, cy1, chZ0]); // floor, +z
+  quad(t, [chX0, cy0, chZ1], [chX0, cy1, chZ1], [chX1, cy1, chZ1], [chX1, cy0, chZ1]); // roof, -z
+  quad(t, [chX0, cy0, chZ0], [chX0, cy0, chZ1], [chX1, cy0, chZ1], [chX1, cy0, chZ0]); // y=cy0, +y
+  quad(t, [chX0, cy1, chZ0], [chX1, cy1, chZ0], [chX1, cy1, chZ1], [chX0, cy1, chZ1]); // y=cy1, -y
+  quad(t, [chX0, cy0, chZ0], [chX0, cy1, chZ0], [chX0, cy1, chZ1], [chX0, cy0, chZ1]); // x=chX0, +x
+  quad(t, [chX1, cy0, chZ0], [chX1, cy0, chZ1], [chX1, cy1, chZ1], [chX1, cy1, chZ0]); // x=chX1, -x
+
+  return { positions: new Float32Array(t) };
+}
+
 export function generateSamplePlateDetached(): TriangleMesh {
   const plate = generateSamplePlate();
   const island = makeBoxMesh([0.065, 0.025, 0], [0.075, 0.035, 0.008]);

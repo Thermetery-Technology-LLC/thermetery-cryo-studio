@@ -199,4 +199,30 @@ cryo::TriangleMesh generateBathPotMesh(double px, double py, double pz, double w
   return {std::move(t)};
 }
 
+// 1:1 port of src/engine/plate/sample.ts generateWaterblockMesh() — the parametric E7δ single
+// straight-through-channel waterblock preset (D-E7-16, Q-E7-3 v1). See the TS doc-comment.
+cryo::TriangleMesh generateWaterblockMesh(double x, double y, double z, double chW, double chX0,
+                                          double chX1, double chZ0, double chZ1) {
+  std::vector<float> t;
+  const double cy0 = (y - chW) / 2;
+  const double cy1 = cy0 + chW;
+
+  quad(t, {0, 0, 0}, {0, y, 0}, {x, y, 0}, {x, 0, 0});
+  quad(t, {0, 0, z}, {x, 0, z}, {x, y, z}, {0, y, z});
+  quad(t, {0, 0, 0}, {x, 0, 0}, {x, 0, z}, {0, 0, z});
+  quad(t, {0, y, 0}, {0, y, z}, {x, y, z}, {x, y, 0});
+
+  quad(t, {0, 0, 0}, {0, 0, z}, {0, y, z}, {0, y, 0});
+  quad(t, {x, 0, 0}, {x, y, 0}, {x, y, z}, {x, 0, z});
+
+  quad(t, {chX0, cy0, chZ0}, {chX1, cy0, chZ0}, {chX1, cy1, chZ0}, {chX0, cy1, chZ0});
+  quad(t, {chX0, cy0, chZ1}, {chX0, cy1, chZ1}, {chX1, cy1, chZ1}, {chX1, cy0, chZ1});
+  quad(t, {chX0, cy0, chZ0}, {chX0, cy0, chZ1}, {chX1, cy0, chZ1}, {chX1, cy0, chZ0});
+  quad(t, {chX0, cy1, chZ0}, {chX1, cy1, chZ0}, {chX1, cy1, chZ1}, {chX0, cy1, chZ1});
+  quad(t, {chX0, cy0, chZ0}, {chX0, cy1, chZ0}, {chX0, cy1, chZ1}, {chX0, cy0, chZ1});
+  quad(t, {chX1, cy0, chZ0}, {chX1, cy0, chZ1}, {chX1, cy1, chZ1}, {chX1, cy1, chZ0});
+
+  return {std::move(t)};
+}
+
 }  // namespace cryo::plate

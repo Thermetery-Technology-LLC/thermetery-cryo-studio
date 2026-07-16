@@ -6,7 +6,7 @@
  * only binds SVG/DOM events, renders, and dispatches committed source arrays.
  */
 import { useRef, useState, type PointerEvent } from 'react';
-import type { HeatSourceRect } from '../../engine/types';
+import type { HeatSourceRect, TecStageSpec } from '../../engine/types';
 import { loadPresets } from '../../engine/plate';
 import { useAppStore } from '../../store/appStore';
 import { fmt, fmtMm, fmtQ, toMm } from '../units';
@@ -29,6 +29,8 @@ import {
   withDuplicatedSource,
   withoutSource,
   withPatchedSource,
+  withPatchedTec,
+  withToggledTec,
   withTypedGeom,
   type LoadMapDragMode,
   type LoadMapUiState,
@@ -114,6 +116,17 @@ export default function LoadMapEditor() {
   // --- list operations ----------------------------------------------------------
   const patchSource = (idx: number, patch: Partial<HeatSourceRect>) => {
     const next = withPatchedSource(sources, idx, patch);
+    if (next) applySources(next);
+  };
+
+  // E7γ TEC stage (D-E7-11): toggle a Peltier stage on a source, or patch its datasheet maxima.
+  const toggleTec = (idx: number, enabled: boolean) => {
+    const next = withToggledTec(sources, idx, enabled);
+    if (next) applySources(next);
+  };
+
+  const patchTec = (idx: number, patch: Partial<TecStageSpec>) => {
+    const next = withPatchedTec(sources, idx, patch);
     if (next) applySources(next);
   };
 
@@ -384,6 +397,105 @@ export default function LoadMapEditor() {
                   onCommit={(v) => patchSource(i, { contactResistance: v > 0 ? v : undefined })}
                 />
               </label>
+            </div>
+            {/* E7γ TEC (Peltier) stage — datasheet maxima @ Th_ref + drive current + module count.
+                The (α,R,K) derivation and the coupled solve live in the engine, never here. */}
+            <div className="src-tec" onClick={(e) => e.stopPropagation()}>
+              <label className="vp-check" title="Insert a thermoelectric cooler stage between the die and the plate">
+                <input
+                  type="checkbox"
+                  checked={s.tec !== undefined}
+                  onChange={(e) => toggleTec(i, e.currentTarget.checked)}
+                />
+                <span>TEC stage</span>
+              </label>
+              {s.tec ? (
+                <div className="src-geom src-tec-grid">
+                  <label className="src-geom-cell" title="Datasheet max cooling Qmax @ ΔT=0, per module">
+                    <span>Qmax</span>
+                    <NumberField
+                      value={s.tec.qMax}
+                      digits={1}
+                      min={0}
+                      step={1}
+                      suffix="W"
+                      ariaLabel={`Source ${i + 1} TEC Qmax`}
+                      onCommit={(v) => patchTec(i, { qMax: v })}
+                    />
+                  </label>
+                  <label className="src-geom-cell" title="Datasheet max lift ΔTmax @ Qc=0, per module">
+                    <span>ΔTmax</span>
+                    <NumberField
+                      value={s.tec.dtMax}
+                      digits={1}
+                      min={0}
+                      step={1}
+                      suffix="K"
+                      ariaLabel={`Source ${i + 1} TEC dtMax`}
+                      onCommit={(v) => patchTec(i, { dtMax: v })}
+                    />
+                  </label>
+                  <label className="src-geom-cell" title="Datasheet max drive current Imax">
+                    <span>Imax</span>
+                    <NumberField
+                      value={s.tec.iMax}
+                      digits={2}
+                      min={0}
+                      step={0.1}
+                      suffix="A"
+                      ariaLabel={`Source ${i + 1} TEC Imax`}
+                      onCommit={(v) => patchTec(i, { iMax: v })}
+                    />
+                  </label>
+                  <label className="src-geom-cell" title="Datasheet max voltage Vmax, per module">
+                    <span>Vmax</span>
+                    <NumberField
+                      value={s.tec.vMax}
+                      digits={2}
+                      min={0}
+                      step={0.1}
+                      suffix="V"
+                      ariaLabel={`Source ${i + 1} TEC Vmax`}
+                      onCommit={(v) => patchTec(i, { vMax: v })}
+                    />
+                  </label>
+                  <label className="src-geom-cell" title="Hot-side reference temperature the maxima are quoted at">
+                    <span>Th_ref</span>
+                    <NumberField
+                      value={s.tec.thRef}
+                      digits={1}
+                      min={1}
+                      step={1}
+                      suffix="K"
+                      ariaLabel={`Source ${i + 1} TEC Th_ref`}
+                      onCommit={(v) => patchTec(i, { thRef: v })}
+                    />
+                  </label>
+                  <label className="src-geom-cell" title="User-set drive current — the independent knob">
+                    <span>I drive</span>
+                    <NumberField
+                      value={s.tec.current}
+                      digits={2}
+                      min={0}
+                      step={0.1}
+                      suffix="A"
+                      ariaLabel={`Source ${i + 1} TEC drive current`}
+                      onCommit={(v) => patchTec(i, { current: v })}
+                    />
+                  </label>
+                  <label className="src-geom-cell" title="Series/parallel module count (blank = 1)">
+                    <span>modules</span>
+                    <NumberField
+                      value={s.tec.modules ?? 1}
+                      digits={0}
+                      min={1}
+                      step={1}
+                      ariaLabel={`Source ${i + 1} TEC module count`}
+                      onCommit={(v) => patchTec(i, { modules: v })}
+                    />
+                  </label>
+                </div>
+              ) : null}
             </div>
           </div>
         ))}

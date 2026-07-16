@@ -26,6 +26,7 @@
 #include "cryo/plate/sample.hpp"
 #include "cryo/types.hpp"
 #include "design_file.hpp"  // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
+#include "json_adapters.hpp"  // ADL to_json(HeatSourceRect/TecStageSpec) (persist F2 cross-check)
 #include "plate_cli_json.hpp"
 
 namespace {
@@ -89,6 +90,181 @@ void assertBathLowerMatchesApp(const char* label, cryo::BathFamily family,
                                  nlohmann::json::diff(lowJson, appJson).dump());
 }
 
+// E7ε (D-E7-22): a closed-loop nucleatePool bath lowers with BathSpec.loop = Closed, matching the
+// interactive path. Absent loop (open) is covered by the four assertBathLowerMatchesApp cases above.
+void assertClosedLoopBathLowerMatchesApp() {
+  cryo::app::AppState app;
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  app.plate.wettedMode = cryo::WettedMode::Bath;
+  app.plate.channels.bathFamily = cryo::BathFamily::NucleatePool;
+  app.plate.channels.bathFluid = "Water";
+  app.plate.channels.bathPressure = 5000;  // sub-ambient water pool
+  app.plate.channels.bathLoop = cryo::BathLoop::Closed;
+  app.plate.channels.bathPouredBasis = "volume";
+  app.plate.channels.bathPouredValue = 1.5e-5;
+  app.plate.channels.bathSeal =
+      cryo::PortRegion{cryo::PortBox{{0.006, 0.006, 0.0225}, {0.034, 0.034, 0.05}}};
+
+  const std::optional<cryo::PlateSimInput> appInput = app.plateInput();
+  check(appInput.has_value() && appInput->bath.has_value(), "closed-loop app path carries a bath");
+  if (!appInput.has_value()) return;
+  check(appInput->bath->loop.has_value() && *appInput->bath->loop == cryo::BathLoop::Closed,
+        "app path carries loop=Closed");
+
+  const std::string designBytes = app.serializeDesign();
+  cryo::DesignFile design;
+  check(design.open(designBytes).ok, "closed-loop bath design re-opens");
+  const cryo::plate::DesignLowerResult lowered = cryo::plate::lowerDesign(design);
+  check(lowered.ok && lowered.input.bath.has_value(), "closed-loop bath design lowers", lowered.error);
+  if (!lowered.ok) return;
+  check(lowered.input.bath->loop.has_value() && *lowered.input.bath->loop == cryo::BathLoop::Closed,
+        "lowered input carries loop=Closed (re-derived)");
+  const nlohmann::json appJson = cryostudio::canonicalPlateInputJson(*appInput);
+  const nlohmann::json lowJson = cryostudio::canonicalPlateInputJson(lowered.input);
+  check(appJson == lowJson, "closed-loop bath: app-path input == lowerDesign input",
+        appJson == lowJson ? "" : nlohmann::json::diff(lowJson, appJson).dump());
+}
+
+// E7β (D-E7-8): a single-phase waterblock design lowers to the SAME fixed-Water ChannelFlowSpec
+// (phase=SinglePhase + inletTemperature) the interactive path assembles — no cycle/manual source.
+void assertSinglePhaseLowerMatchesApp() {
+  cryo::app::AppState app;
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  app.plate.wettedMode = cryo::WettedMode::InternalChannels;
+  app.plate.channels.enabled = true;
+  app.plate.channels.phase = cryo::ChannelPhase::SinglePhase;
+  app.plate.channels.inletTemperature = 293.15;
+  app.plate.channels.mdotManual = 0.02;
+  app.plate.channels.inletPressureManual = 2e5;
+  app.plate.channels.inlet = cryo::PortRegion{cryo::PortBox{{0.0015, 0, 0}, {0.004, 0.06, 0.008}}};
+  app.plate.channels.outlet = cryo::PortRegion{cryo::PortBox{{0.056, 0, 0}, {0.0585, 0.06, 0.008}}};
+
+  const std::optional<cryo::PlateSimInput> appInput = app.plateInput();
+  check(appInput.has_value() && appInput->channels.has_value(),
+        "single-phase app path carries a channel spec");
+  if (!appInput.has_value() || !appInput->channels.has_value()) return;
+  check(appInput->channels->phase.has_value() &&
+            *appInput->channels->phase == cryo::ChannelPhase::SinglePhase,
+        "app path channel spec is single-phase");
+  check(appInput->channels->refrigerant == "Water", "single-phase fluid is fixed Water");
+
+  const std::string designBytes = app.serializeDesign();
+  cryo::DesignFile design;
+  check(design.open(designBytes).ok, "single-phase design re-opens");
+  const cryo::plate::DesignLowerResult lowered = cryo::plate::lowerDesign(design);
+  check(lowered.ok && lowered.input.channels.has_value(),
+        "single-phase design lowers with a channel spec", lowered.error);
+  if (!lowered.ok || !lowered.input.channels.has_value()) return;
+  check(lowered.input.channels->phase.has_value() &&
+            *lowered.input.channels->phase == cryo::ChannelPhase::SinglePhase,
+        "lowered channel spec is single-phase (re-derived)");
+  // Single-phase resolves off a LiquidPropTable, not a SatTable.
+  check(!lowered.needsSatTable, "single-phase lowering does not request a SatTable");
+  const nlohmann::json appJson = cryostudio::canonicalPlateInputJson(*appInput);
+  const nlohmann::json lowJson = cryostudio::canonicalPlateInputJson(lowered.input);
+  check(appJson == lowJson, "single-phase: app-path input == lowerDesign input",
+        appJson == lowJson ? "" : nlohmann::json::diff(lowJson, appJson).dump());
+}
+
+// E7γ (D-E7-11): a TEC-staged heat source rides the raw load section — loadMapToOjson must write the
+// nested tec sub-object and the DesignFile load reader (get<LoadMap> ADL) must read it back, so a
+// saved TEC design round-trips through AppState::serializeDesign → DesignFile → lowerDesign untouched.
+void assertTecRoundTrips() {
+  cryo::app::AppState app;
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  app.plate.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect die;
+  die.x = 0.015;
+  die.y = 0.015;
+  die.w = 0.03;
+  die.d = 0.03;
+  die.power = 20;
+  die.label = "die";
+  die.tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, 2};  // TEC1-12706 ×2 @ 3 A
+  app.plate.load.sources = {die};
+
+  const std::optional<cryo::PlateSimInput> appInput = app.plateInput();
+  check(appInput.has_value(), "TEC app path produces an input");
+  if (!appInput.has_value()) return;
+
+  const std::string designBytes = app.serializeDesign();
+  check(designBytes.find("\"tec\"") != std::string::npos,
+        "serializeDesign emits the nested tec sub-object (loadMapToOjson writer)");
+  cryo::DesignFile design;
+  check(design.open(designBytes).ok, "TEC design re-opens");
+  const cryo::plate::DesignLowerResult lowered = cryo::plate::lowerDesign(design);
+  check(lowered.ok, "TEC design lowers", lowered.error);
+  if (!lowered.ok) return;
+  check(!lowered.input.load.sources.empty() && lowered.input.load.sources[0].tec.has_value(),
+        "lowered load source carries the tec sub-object (read back)");
+  if (lowered.input.load.sources.empty() || !lowered.input.load.sources[0].tec.has_value()) return;
+  const cryo::TecStageSpec& t = *lowered.input.load.sources[0].tec;
+  check(t.qMax == 57 && t.dtMax == 66 && t.iMax == 6.4 && t.vMax == 14.4 && t.thRef == 300 &&
+            t.current == 3 && t.modules.has_value() && *t.modules == 2,
+        "tec fields round-trip byte-for-byte (incl. modules)");
+  const nlohmann::json appJson = cryostudio::canonicalPlateInputJson(*appInput);
+  const nlohmann::json lowJson = cryostudio::canonicalPlateInputJson(lowered.input);
+  check(appJson == lowJson, "TEC: app-path input == lowerDesign input (tec byte-identical)",
+        appJson == lowJson ? "" : nlohmann::json::diff(lowJson, appJson).dump());
+}
+
+// persist F2 / regress NOTE 5: the design-file TEC writer (loadMapToOjson, insertion-order ojson)
+// and the ADL to_json(TecStageSpec) (sorted-key json) are two hand-rolled tec serializers. They
+// must agree on field NAMES, PRESENCE, and VALUES for a maximal TecStageSpec (all optionals set);
+// they differ ONLY in key ORDER by design (each matches its own web consumer). assertTecRoundTrips
+// above pins writer→reader; nothing pinned the two WRITERS against each other. This cross-check
+// does: (1) the two encodings are byte-identical after canonical (sorted) ordering — a name typo /
+// missing field / value drift in either writer fails loudly; (2) loadMapToOjson keeps the web
+// serializeDesignFile INSERTION order (not alphabetized to match the sorted ADL writer), so the
+// exact regression persist F2 warned about — a silent reorder diverging the native design file from
+// the web's — is caught.
+void assertTecWritersCrossCheck() {
+  cryo::app::AppState app;
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  cryo::HeatSourceRect die;
+  die.x = 0.02;
+  die.y = 0.015;
+  die.w = 0.03;
+  die.d = 0.03;
+  die.power = 20;
+  die.label = "die";
+  die.tec = cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, 4};  // maximal: modules (the only optional) set
+  app.plate.load.sources = {die};
+
+  // (A) design-file bytes via loadMapToOjson (reached through serializeDesign; an ordered_json parse
+  //     preserves the serialized insertion order).
+  const std::string designBytes = app.serializeDesign();
+  const nlohmann::ordered_json doc = nlohmann::ordered_json::parse(designBytes);
+  const std::string appTec = doc["plate"]["load"]["sources"][0]["tec"].dump();
+
+  // (B) ADL bytes via to_json(HeatSourceRect) → nested tec (sorted-key json).
+  const nlohmann::json adl = die;
+  const std::string adlTec = adl["tec"].dump();
+
+  // (1) content cross-check: parse both into sorted-key json and compare bytes — order-insensitive,
+  //     so the intentional order divergence is tolerated; content drift is not.
+  check(nlohmann::json::parse(appTec).dump() == nlohmann::json::parse(adlTec).dump(),
+        "loadMapToOjson tec == ADL to_json(tec) content (byte-identical after canonical sort)",
+        appTec + " vs " + adlTec);
+
+  // (2) insertion-order pin: loadMapToOjson keeps the web serializeDesignFile field order and is NOT
+  //     alphabetized (which would collide with the sorted ADL writer and silently diverge the bytes).
+  const std::size_t pQ = appTec.find("qMax");
+  const std::size_t pD = appTec.find("dtMax");
+  const std::size_t pI = appTec.find("iMax");
+  const std::size_t pV = appTec.find("vMax");
+  const std::size_t pT = appTec.find("thRef");
+  const std::size_t pC = appTec.find("current");
+  const std::size_t pM = appTec.find("modules");
+  check(pQ < pD && pD < pI && pI < pV && pV < pT && pT < pC && pC < pM,
+        "loadMapToOjson tec keeps web insertion order (qMax<dtMax<iMax<vMax<thRef<current<modules)",
+        appTec);
+}
+
 }  // namespace
 
 int main() {
@@ -97,6 +273,10 @@ int main() {
   assertBathLowerMatchesApp("naturalConvection/volume", cryo::BathFamily::NaturalConvection,
                             "volume");
   assertBathLowerMatchesApp("naturalConvection/mass", cryo::BathFamily::NaturalConvection, "mass");
+  assertClosedLoopBathLowerMatchesApp();  // E7ε loop
+  assertSinglePhaseLowerMatchesApp();     // E7β single-phase
+  assertTecRoundTrips();                  // E7γ TEC raw-load round-trip
+  assertTecWritersCrossCheck();           // persist F2: loadMapToOjson vs ADL to_json cross-check
   if (failures == 0) std::printf("design_lower_bath: OK\n");
   return failures == 0 ? 0 : 1;
 }

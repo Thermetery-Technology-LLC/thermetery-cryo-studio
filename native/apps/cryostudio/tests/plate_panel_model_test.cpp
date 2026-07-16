@@ -269,6 +269,61 @@ int main() {
             state.plate.tcoolantMode == TcoolantMode::Manual && state.plate.channels.enabled,
         "multiple controls publish as one input revision");
 
+  // ---- E7β/ε Plate-Lab control additions (mirror platePanelModel.test.ts) ----
+  // BATH_SELECTIONS carries the ε dielectric + water rows; the (family, fluid) lookup resolves
+  // each fluid to its OWN label (the regress#5 seam).
+  check(bathSelections().size() == 4 &&
+            std::string(bathSelections()[2].fluid) == "Water" &&
+            std::string(bathSelections()[2].label) == "Water bath" &&
+            std::string(bathSelections()[3].fluid) == "Novec649" &&
+            std::string(bathSelections()[3].label) == "Novec 649 bath",
+        "bathSelections carries the ε Water + Novec rows");
+  check(bathSelectionLabel(cryo::BathFamily::NucleatePool, "Novec649") == "Novec 649 bath" &&
+            bathSelectionLabel(cryo::BathFamily::NucleatePool, "Nitrogen") == "LN2 pot" &&
+            bathSelectionLabel(cryo::BathFamily::NaturalConvection, "IPA") == "Dry-ice bath",
+        "bathSelectionLabel resolves the (family, fluid) title");
+  // ui#4 / regress#2: when the fluid is absent/unlisted the fallback is FAMILY-GENERIC, never a
+  // fluid-specific guess — a Water/Novec nucleatePool bath must NOT be titled "LN2 pot".
+  check(bathSelectionLabel(cryo::BathFamily::NucleatePool, "") == "Nucleate pool" &&
+            bathSelectionLabel(cryo::BathFamily::NucleatePool, "FC72") == "Nucleate pool" &&
+            bathSelectionLabel(cryo::BathFamily::NaturalConvection, "") == "Dry-ice bath",
+        "bathSelectionLabel fallback is family-generic (never mislabels non-LN2 as LN2 pot)");
+  // ui#3: the native TEC seed is pinned to the web tecDefaults.ts values {57,66,6.4,14.4,300,3};
+  // a native-only edit fails loudly here instead of silently desyncing from the web copy.
+  {
+    const cryo::TecStageSpec seed = defaultTecStageSpec();
+    check(seed.qMax == 57 && seed.dtMax == 66 && seed.iMax == 6.4 && seed.vMax == 14.4 &&
+              seed.thRef == 300 && seed.current == 3 && !seed.modules.has_value(),
+          "defaultTecStageSpec pinned to the web tecDefaults.ts seed (ui#3)");
+  }
+
+  // Single-phase presentation: sp fields shown, two-phase source fields hidden; no cycle hint.
+  cryo::app::PlateChannelsUI spState;
+  spState.enabled = true;
+  spState.phase = cryo::ChannelPhase::SinglePhase;
+  spState.source = cryo::app::ChannelsSource::FromCycle;
+  auto spView = channelsCardPresentation(cryo::WettedMode::InternalChannels, spState, true, false);
+  check(spView.isSinglePhase && spView.showChannelMarchFields && !spView.showTwoPhaseSourceFields &&
+            !spView.showSourceMissingHint,
+        "single-phase presentation shows sp fields, hides two-phase source (E7β)");
+
+  // reducePlateChannelsValuePatch applies phase + inletTemperature.
+  cryo::app::PlateChannelsUI phaseState;
+  PlateChannelsValuePatch phasePatch;
+  phasePatch.phase = cryo::ChannelPhase::SinglePhase;
+  phasePatch.inletTemperature = 293.15;
+  auto phaseT = reducePlateChannelsValuePatch(phaseState, phasePatch);
+  check(phaseT.changed && phaseT.next.phase == cryo::ChannelPhase::SinglePhase &&
+            phaseT.next.inletTemperature == 293.15,
+        "value patch applies phase + inletTemperature (E7β)");
+
+  // bathPressureFloorNote flags below/near-floor pressures from the engine registry.
+  check(bathPressureFloorNote("Water", 500.0).has_value() &&
+            bathPressureFloorNote("Water", 800.0).has_value() &&
+            !bathPressureFloorNote("Water", 5000.0).has_value() &&
+            !bathPressureFloorNote("Nonesuch", 1.0).has_value(),
+        "bathPressureFloorNote flags below/near, silent above / unregistered (E7ε)");
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

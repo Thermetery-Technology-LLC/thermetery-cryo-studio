@@ -79,6 +79,7 @@ const previousProvenance: PlateResultPresentationProvenance = {
   loadSources: [{ x: 0, y: 0, w: 0.01, d: 0.01, power: 77, label: 'previous solve' }],
   channelsCorrelation: 'kandlikar',
   channelCycleContext: { loopId: 'previous-loop', loopQevap: 77, txvSuperheat: 4 },
+  bathFluid: null,
 };
 
 function solvedCycle(loopId: string, Qevap: number): SystemResult {
@@ -221,6 +222,7 @@ describe('plateSlice run lifecycle', () => {
       loadSources: harness.get().plate.load.sources,
       channelsCorrelation: null,
       channelCycleContext: null,
+      bathFluid: null,
     });
     const solvedSources = harness.get().plate.resultPresentationProvenance?.loadSources;
     harness.get().setPlate({ load: { sources: [] } });
@@ -261,6 +263,7 @@ describe('plateSlice run lifecycle', () => {
       loadSources: harness.get().plate.load.sources,
       channelsCorrelation: 'gungorWinterton',
       channelCycleContext: null,
+      bathFluid: null,
     });
     expect(harness.get().plate.running).toBe(false);
     expect(harness.get().plate.progress).toBeNull();
@@ -384,6 +387,7 @@ describe('plateSlice run lifecycle', () => {
         loopQevap: 875,
         txvSuperheat: 6,
       },
+      bathFluid: null,
     });
 
     harness.get().setPlate({
@@ -521,11 +525,46 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
     expect(bath?.poured).toEqual({ volumeM3: 1.5e-5 });
   });
 
+  it('seeds the waterblock with a single-phase channel config and re-derives a Water spec (E7β)', () => {
+    const harness = createHarness();
+    harness.get().loadPlateDesignPreset('waterblock');
+    const plate = harness.get().plate;
+    expect(plate.meshName).toBe('Waterblock (procedural)');
+    expect(plate.wettedMode).toBe('internalChannels');
+    expect(plate.channels.enabled).toBe(true);
+    expect(plate.channels.phase).toBe('singlePhase');
+    expect(plate.channels.inletTemperature).toBe(300);
+    expect(plate.channels.mdotManual).toBe(0.02);
+    expect(plate.channels.inlet).not.toBeNull();
+    expect(plate.channels.outlet).not.toBeNull();
+    const spec = harness.get().effectiveChannelSpec();
+    expect(spec).toMatchObject({ refrigerant: 'Water', phase: 'singlePhase', inletTemperature: 300 });
+  });
+
   it('ignores an unknown preset id', () => {
     const harness = createHarness();
     const before = harness.get().plateInputRevision;
     harness.get().loadPlateDesignPreset('nope');
     expect(harness.get().plateInputRevision).toBe(before);
     expect(harness.get().plate.wettedMode).toBe('internalChannels');
+  });
+
+  it('loads with a clear result at a supported voxel size (F10 invariant holds)', () => {
+    const harness = createHarness({ plate: { voxelSize: 0.001 } });
+    harness.get().loadPlateDesignPreset('waterblock');
+    expect(harness.get().plate.result).toBeNull();
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    expect(harness.get().plate.result).toBeNull();
+  });
+
+  it('refuses loudly when a preset does not classify one enclosed cavity at the current voxel size (F10 / regress#3)', () => {
+    // The pots leak the seal classification at dx ≳ 2.5 mm (a discretization knife-edge). Loading at
+    // an unsupported voxel size must fail LOUDLY with a failed result rather than silently seeding a
+    // wrong/empty wetted set the solve would then run on (the plan's fails-loudly requirement).
+    const harness = createHarness({ plate: { voxelSize: 0.003 } });
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    const plate = harness.get().plate;
+    expect(plate.result?.ok).toBe(false);
+    expect(plate.result?.error).toContain('does not classify exactly one enclosed cavity');
   });
 });

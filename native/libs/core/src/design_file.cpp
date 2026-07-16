@@ -354,11 +354,28 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
                             c["correlation"].get<std::string>() == "kandlikar")
                                ? BoilingCorrelation::Kandlikar
                                : BoilingCorrelation::GungorWinterton;
+        // E7β single-phase waterblock keys (mirror sanitizeChannelsUI: absent phase ⇒ TwoPhase).
+        chUI.phase = (c.contains("phase") && c["phase"].is_string() &&
+                      c["phase"].get<std::string>() == "singlePhase")
+                         ? ChannelPhase::SinglePhase
+                         : ChannelPhase::TwoPhase;
+        chUI.inletTemperature = numIn("inletTemperature", 300.0, 0, 1000);
+        // E7ε bath vapor-loop discriminant (mirror sanitizeChannelsUI: absent/malformed ⇒ Open).
+        chUI.bathLoop = (c.contains("bathLoop") && c["bathLoop"].is_string() &&
+                         c["bathLoop"].get<std::string>() == "closed")
+                            ? BathLoop::Closed
+                            : BathLoop::Open;
         // E7δ bath UI keys (mirror sanitizeChannelsUI: fixed field set, malformed ⇒ default).
         chUI.bathFamily = (c.contains("bathFamily") && c["bathFamily"].is_string() &&
                            c["bathFamily"].get<std::string>() == "naturalConvection")
                               ? BathFamily::NaturalConvection
                               : BathFamily::NucleatePool;
+        // ui#2: a closed loop is meaningful only for a nucleatePool (boiling) bath; a
+        // naturalConvection (slurry) bath has no vapor loop to close (the selector is not rendered
+        // for it), so a persisted `closed` there is a refused dead-end (BATH_LOOP_INVALID). Coerce
+        // it to Open at the store boundary so the design loads runnable; the engine refusal stays as
+        // the backstop. Mirror of sanitizeChannelsUI (lockstep with effectiveBathSpec/design_lower).
+        if (chUI.bathFamily == BathFamily::NaturalConvection) chUI.bathLoop = BathLoop::Open;
         if (c.contains("bathFluid") && c["bathFluid"].is_string()) {
           const std::string f = c["bathFluid"].get<std::string>();
           if (!f.empty() && f.size() < 40) chUI.bathFluid = f;

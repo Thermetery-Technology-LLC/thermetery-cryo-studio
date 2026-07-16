@@ -16,6 +16,7 @@ import type {
   PlateChannelsResult,
   PlateSimResult,
   SimWarning,
+  TecStageResult,
 } from '../../engine/types';
 import type { PlateResultPresentationProvenance } from '../../store/plateMeshState';
 import {
@@ -31,7 +32,10 @@ import {
   toGs,
 } from '../units';
 import { BATH_CHF_CRIT_RATIO, BATH_CHF_WARN_RATIO } from '../../engine/plate/bath/outputs';
+import { BATH_WARNING_CODES } from '../../engine/plate/bath/warnings';
+import { TEC_WARNING_CODES } from '../../engine/plate/tec/warnings';
 import { junctionEstimates } from './geometry';
+import { BATH_SELECTIONS } from './platePanelModel';
 
 export type PlateResultTone = 'default' | 'hot' | 'ok' | 'warning' | 'critical';
 
@@ -82,6 +86,22 @@ export interface PlateBathPresentation {
   rows: PlateResultRow[];
 }
 
+export interface PlateTecStagePresentation {
+  title: string;
+  rows: PlateResultRow[];
+}
+
+export interface PlateTecPresentation {
+  /** Per-stage readouts (Tc/Th/Qh/COP …). Empty on a degraded (no-steady-state) result. */
+  stages: PlateTecStagePresentation[];
+  /**
+   * A degraded-state framing when a TEC was configured but no valid stage was produced:
+   * thermal runaway renders "TEC removed — no steady state" (the γ-recorded wording), so the
+   * finite degraded field above is not read as a normal operating point.
+   */
+  note: string | null;
+}
+
 export interface PlateResultsReadyPresentation {
   kind: 'ready';
   main: PlateResultRow[];
@@ -91,6 +111,8 @@ export interface PlateResultsReadyPresentation {
   channels: PlateChannelsPresentation | null;
   flooded: PlateFloodedPresentation | null;
   bath: PlateBathPresentation | null;
+  /** E7γ TEC stage readouts (or the degraded runaway framing). null ⇒ no TEC on this result. */
+  tec: PlateTecPresentation | null;
   warnings: SimWarning[];
 }
 
@@ -206,18 +228,25 @@ function correlationAccuracy(correlation: BoilingCorrelation | null): PlateResul
 }
 
 function channelTableRow(channel: ChannelResult): PlateChannelTableRow {
+  // E7β single-phase: no quality/dryout — the exit column carries the sensible exit temperature
+  // (Tf[last], the last-bin fluid temperature) and the dryout column is inert.
+  const isSinglePhase = channel.phase === 'singlePhase';
+  const exit = isSinglePhase
+    ? `${fmt(channel.Tf.length > 0 ? channel.Tf[channel.Tf.length - 1] : Number.NaN, 1)} K`
+    : channel.exitQuality !== null
+      ? `x ${fmt(channel.exitQuality, 2)}`
+      : `SH ${fmt(channel.exitSuperheat, 1)} K`;
   return {
     id: String(channel.id),
     mdotGs: fmt(toGs(channel.mdot), 2),
     deltaPKpa: fmt(channel.dP / 1e3, 1),
-    exit:
-      channel.exitQuality !== null
-        ? `x ${fmt(channel.exitQuality, 2)}`
-        : `SH ${fmt(channel.exitSuperheat, 1)} K`,
-    dryout: channel.dryout ? 'dryout' : '—',
+    exit,
+    dryout: isSinglePhase ? '—' : channel.dryout ? 'dryout' : '—',
     dryoutTone: channel.dryout ? 'warning' : 'default',
-    dryoutTooltip: `dryout margin ${fmt(channel.dryoutMarginK, 1)} K`,
-    dryoutChip: channel.dryout,
+    dryoutTooltip: isSinglePhase
+      ? 'single-phase — no dryout'
+      : `dryout margin ${fmt(channel.dryoutMarginK, 1)} K`,
+    dryoutChip: !isSinglePhase && channel.dryout,
     hMean: fmt(channel.hMean, 0),
     chargeG: fmt(channel.charge * 1e3, 3),
   };
@@ -227,6 +256,7 @@ function channelsPresentation(
   channels: PlateChannelsResult,
   provenance: PlateResultPresentationProvenance | null,
 ): PlateChannelsPresentation {
+  const isSinglePhase = channels.phase === 'singlePhase';
   const metrics: PlateResultRow[] = [plainRow('Plate duty', fmtQ(channels.duty))];
   const cycle = provenance?.channelCycleContext ?? null;
   if (cycle) {
@@ -249,13 +279,18 @@ function channelsPresentation(
     tone: channels.converged ? 'ok' : 'warning',
     chip: true,
   });
-  metrics.push(
-    plainRow('Total ΔP', fmtDeltaP(channels.totalDP)),
-    plainRow('Mixed exit SH', fmtK(channels.mixedExitSuperheat)),
-  );
+  metrics.push(plainRow('Total ΔP', fmtDeltaP(channels.totalDP)));
+  // E7β single-phase: the meaningful output is the mixed exit TEMPERATURE (no superheat/quality).
+  if (isSinglePhase) {
+    if (channels.mixedExitTemperature !== undefined) {
+      metrics.push(plainRow('Mixed exit T', fmtT(channels.mixedExitTemperature)));
+    }
+  } else {
+    metrics.push(plainRow('Mixed exit SH', fmtK(channels.mixedExitSuperheat)));
+  }
 
   const txvLine =
-    cycle?.txvSuperheat === null || cycle?.txvSuperheat === undefined
+    isSinglePhase || cycle?.txvSuperheat === null || cycle?.txvSuperheat === undefined
       ? null
       : {
           text:
@@ -270,7 +305,17 @@ function channelsPresentation(
     metrics,
     txvLine,
     table: channels.channels.map(channelTableRow),
-    accuracy: correlationAccuracy(provenance?.channelsCorrelation ?? null),
+    accuracy: isSinglePhase ? singlePhaseAccuracy() : correlationAccuracy(provenance?.channelsCorrelation ?? null),
+  };
+}
+
+/** Single-phase waterblock accuracy class hint (no boiling correlation; no solver constants). */
+function singlePhaseAccuracy(): PlateResultHint {
+  return {
+    text: 'single-phase h: fully-developed laminar (conservative)',
+    tooltip:
+      'Single-phase waterblock h uses the fully-developed laminar Nusselt number — it under-predicts h in short entrance-dominated channels, so the die temperature is over-predicted (conservative).',
+    chip: true,
   };
 }
 
@@ -286,16 +331,49 @@ function floodedPresentation(flooded: FloodedChargeResult): PlateFloodedPresenta
   };
 }
 
-// E7δ bath readouts (BathResult). Level/area/duty always; the LN2-only boil-off / time-to-dry /
+/**
+ * The bath section title for a (family, fluid): the BATH_SELECTIONS picker label, single-sourced.
+ * When the fluid is absent/unlisted the fallback is FAMILY-GENERIC — never a fluid-specific guess:
+ * "LN2 pot" (Nitrogen) would mislabel a Water/Novec nucleatePool bath, so the nucleatePool fallback
+ * is the family-generic "Nucleate pool" (ui#4 / regress#2). naturalConvection ships one fluid
+ * (dry-ice/IPA), so its "Dry-ice bath" fallback is already family-generic.
+ */
+function bathTitle(bath: BathResult, fluid: string | null): string {
+  const entry = fluid
+    ? BATH_SELECTIONS.find((e) => e.family === bath.family && e.fluid === fluid)
+    : undefined;
+  if (entry) return entry.label;
+  return bath.family === 'naturalConvection' ? 'Dry-ice bath' : 'Nucleate pool';
+}
+
+// E7δ/ε bath readouts (BathResult). Level/area/duty always; the LN2-only boil-off / time-to-dry /
 // CHF-margin / peak-superheat and the dry-ice-only bath temperature are present iff the solve set
-// them (the D-E7-7 present-IFF-family rule — a non-finite guarded scalar is simply absent).
-function bathPresentation(bath: BathResult): PlateBathPresentation {
+// them (the D-E7-7 present-IFF-family rule — a non-finite guarded scalar is simply absent). E7ε:
+// on a CLOSED loop (BATH_CONDENSER_ASSUMED) the boil-off is reinterpreted as a vapor-generation
+// rate and the condenser duty is surfaced (derived ≡ poolDuty, in the UI — never a new engine
+// field); time-to-dry is naturally absent (the pool is not consumed).
+function bathPresentation(
+  bath: BathResult,
+  warnings: readonly SimWarning[],
+  fluid: string | null,
+): PlateBathPresentation {
+  // Key on the registry code constant, not a bare string literal, so a code rename is caught at
+  // compile/test time rather than silently breaking the relabel (ui NOTE 7).
+  const closed = warnings.some((w) => w.code === BATH_WARNING_CODES.BATH_CONDENSER_ASSUMED);
   const rows: PlateResultRow[] = [
     plainRow('Liquid level', `${fmt(bath.levelFraction * 100, 1)} %`),
     plainRow('Submerged area', `${fmt(bath.submergedArea * 1e4, 1)} cm²`),
     plainRow('Pool duty', fmtQ(bath.poolDuty)),
   ];
-  if (bath.boiloffLh !== undefined) rows.push(plainRow('Boil-off', fmtBoiloff(bath.boiloffLh)));
+  if (closed) {
+    // Condenser duty ≡ pool duty (definitional for an ideal condenser — derived here, not stored).
+    rows.push(
+      plainRow('Condenser duty', fmtQ(bath.poolDuty), 'default', 'Ideal condenser: duty ≡ pool duty'),
+    );
+  }
+  if (bath.boiloffLh !== undefined) {
+    rows.push(plainRow(closed ? 'Vapor generation' : 'Boil-off', fmtBoiloff(bath.boiloffLh)));
+  }
   if (bath.timeToDryS !== undefined) {
     rows.push(plainRow('Time to dry', fmtTimeToDry(bath.timeToDryS)));
   }
@@ -312,10 +390,52 @@ function bathPresentation(bath: BathResult): PlateBathPresentation {
     rows.push(plainRow('Peak wall superheat', fmtK(bath.peakWallSuperheat)));
   }
   if (bath.Tbath !== undefined) rows.push(plainRow('Bath temperature', fmtT(bath.Tbath)));
-  return {
-    title: bath.family === 'naturalConvection' ? 'Dry-ice bath' : 'LN2 pot',
-    rows,
-  };
+  return { title: bathTitle(bath, fluid), rows };
+}
+
+// E7γ TEC stage readouts (TecStageResult). Per stage: current, Tc, Th, Qc, Qh, COP (COP present
+// iff P_elec > 0). Present IFF a TEC solve produced valid stages; on THERMAL RUNAWAY the stages are
+// absent and the finite degraded field is NOT a steady state — render the γ-recorded framing.
+function tecStageRows(stage: TecStageResult): PlateResultRow[] {
+  const rows: PlateResultRow[] = [
+    plainRow('Drive current', `${fmt(stage.current, 2)} A`),
+    plainRow('T cold (die)', fmtT(stage.Tc)),
+    plainRow('T hot (plate)', fmtT(stage.Th)),
+    plainRow('Cooling lift', fmtK(stage.Th - stage.Tc), stage.Th - stage.Tc > 0 ? 'ok' : 'warning'),
+    plainRow('Qc pumped', fmtQ(stage.Qc)),
+    plainRow('Qh rejected', fmtQ(stage.Qh)),
+    plainRow('Electrical power', fmtQ(stage.powerElec)),
+  ];
+  if (stage.COP !== undefined) rows.push(plainRow('COP', fmt(stage.COP, 2)));
+  return rows;
+}
+
+function tecPresentation(
+  result: PlateSimResult,
+): PlateTecPresentation | null {
+  const stages = result.tecStages;
+  if (stages && stages.length > 0) {
+    return {
+      stages: stages.map((stage, index) => ({
+        title: stage.label && stage.label.length > 0 ? stage.label : `TEC stage ${index + 1}`,
+        rows: tecStageRows(stage),
+      })),
+      note: null,
+    };
+  }
+  // No valid stages, but a TEC was configured: frame WHY it produced no stages so the configured
+  // TEC never silently vanishes (only the warning list would otherwise signal it). Both notes key on
+  // the registry code constants, not bare strings, so a code rename is caught at build/test (NOTE 7).
+  //  - THERMAL_RUNAWAY: no steady state exists (the finite degraded field is not an operating point).
+  //  - UNSUPPORTED_MODE: the plate ran in a channels/single-phase/bath mode where the TEC is not
+  //    applied (commit 93ca32f emits TEC_UNSUPPORTED_MODE and no tecStages) — ui NOTE 5.
+  if (result.warnings.some((w) => w.code === TEC_WARNING_CODES.TEC_THERMAL_RUNAWAY)) {
+    return { stages: [], note: 'TEC removed — no steady state' };
+  }
+  if (result.warnings.some((w) => w.code === TEC_WARNING_CODES.TEC_UNSUPPORTED_MODE)) {
+    return { stages: [], note: 'TEC not applied in this cooling mode' };
+  }
+  return null;
 }
 
 export function presentPlateResults(
@@ -345,7 +465,10 @@ export function presentPlateResults(
       : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
     flooded: result.flooded ? floodedPresentation(result.flooded) : null,
-    bath: result.bath ? bathPresentation(result.bath) : null,
+    bath: result.bath
+      ? bathPresentation(result.bath, result.warnings, provenance?.bathFluid ?? null)
+      : null,
+    tec: tecPresentation(result),
     warnings: [...result.warnings],
   };
 }

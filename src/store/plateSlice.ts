@@ -1,7 +1,7 @@
 import type { PlateSimResult } from '../engine/types';
 import { getEngine } from '../engine/worker/client';
 import { selectPlateChannelCycleContext } from '../domain/graph/plateChannelContext';
-import { plateDesignPresets } from '../domain/plate/designPresets';
+import { plateDesignPresets, presetVoidClassificationHolds } from '../domain/plate/designPresets';
 import { canonicalHeatSources } from '../domain/plate/loadMap';
 import type { AppStoreGet, AppStoreSet, PlateLabState, PlateSlice } from './appStoreTypes';
 import { finishEngineJob, ownsEngineJob, startEngineJob } from './engineCoordinator';
@@ -105,26 +105,53 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       const preset = plateDesignPresets.find((p) => p.id === id);
       if (!preset) return;
       const state = get();
-      // Seed the mesh (clears the stale result like setPlateMesh), then the plate config +
-      // channels-UI bath keys the store re-derives the runtime BathSpec from (δ.0). Absent bath
-      // keys keep their current values; the preset sets every bath key so the design is runnable.
+      // Seed the mesh (clears the stale result like setPlateMesh), then the plate config + the
+      // channels-UI keys the store re-derives the runtime spec from (δ.0). A bath preset seeds the
+      // bath keys; a waterblock preset (E7β) seeds the single-phase channel keys + ports. Untouched
+      // keys keep their current values; the preset sets everything its mode needs to be runnable.
       const withMesh = replacePlateMesh(state.plate, preset.buildMesh(), preset.meshName);
+      const channels = { ...withMesh.channels };
+      if (preset.bath) {
+        channels.bathFamily = preset.bath.family;
+        channels.bathFluid = preset.bath.fluid;
+        channels.bathPressure = preset.bath.pressure;
+        channels.bathTemp = preset.bath.bathTemp;
+        channels.bathPouredBasis = preset.bath.pouredBasis;
+        channels.bathPouredValue = preset.bath.pouredValue;
+        channels.bathSeal = preset.bath.seal;
+      }
+      if (preset.channels) {
+        channels.enabled = true;
+        channels.source = 'manual';
+        channels.phase = 'singlePhase';
+        channels.inletTemperature = preset.channels.inletTemperature;
+        channels.mdotManual = preset.channels.mdot;
+        channels.inletPressureManual = preset.channels.inletPressure;
+        channels.inlet = preset.channels.inlet;
+        channels.outlet = preset.channels.outlet;
+      }
+      // F10 void-classification invariant, enforced in the LOAD path before any solve (regress#3):
+      // the shipped presets classify EXACTLY one enclosed cavity at the current voxel size (dx ≤ 2 mm
+      // is the supported range). If not — a coarser voxel, or a regressed generator/seal — refuse
+      // LOUDLY with a failed result rather than silently seeding a wrong/empty wetted set that the
+      // solve would then run on. The bath's own BATH_NO_INTERIOR_VOID is a solve-time backstop; this
+      // is the load-time guard the plan's "fails loudly rather than silently solving" wants.
+      const invariantResult =
+        presetVoidClassificationHolds(preset, withMesh.mesh!, withMesh.voxelSize)
+          ? null
+          : errorResult(
+              `Design preset "${preset.name}" does not classify exactly one enclosed cavity at ` +
+                `the current voxel size; the wetted set would be wrong. Adjust the voxel size ` +
+                `(supported <= 2 mm) before solving.`,
+            );
       set({
         plate: {
           ...withMesh,
           material: preset.material,
           wettedMode: preset.wettedMode,
           load: preset.load,
-          channels: {
-            ...withMesh.channels,
-            bathFamily: preset.bath.family,
-            bathFluid: preset.bath.fluid,
-            bathPressure: preset.bath.pressure,
-            bathTemp: preset.bath.bathTemp,
-            bathPouredBasis: preset.bath.pouredBasis,
-            bathPouredValue: preset.bath.pouredValue,
-            bathSeal: preset.bath.seal,
-          },
+          channels,
+          result: invariantResult,
         },
         plateInputRevision: state.plateInputRevision + 1,
       });
@@ -155,6 +182,7 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           input.channels && state.plate.channels.source === 'fromCycle'
             ? selectPlateChannelCycleContext(state.nodes, state.edges, state.cycleResult)
             : null,
+        bathFluid: input.bath?.fluid ?? null,
       } as const;
       const started = startEngineJob(state.engineCoordinator, 'plate');
       if (!started) return;

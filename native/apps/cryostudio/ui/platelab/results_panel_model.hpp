@@ -57,10 +57,24 @@ struct PlateFloodedView {
   std::optional<std::string> hint;
 };
 
-/// E7δ bath readouts (BathResult). Title is the family label ("LN2 pot" / "Dry-ice bath").
+/// E7δ/ε bath readouts (BathResult). Title is the (family, fluid) picker label ("LN2 pot" /
+/// "Dry-ice bath" / "Water bath" / "Novec 649 bath"). Closed loops relabel boil-off → vapor gen.
 struct PlateBathView {
   std::string title;
   std::vector<PlateResultRow> rows;
+};
+
+/// E7γ per-stage TEC readouts.
+struct PlateTecStageView {
+  std::string title;
+  std::vector<PlateResultRow> rows;
+};
+
+/// E7γ TEC section. `stages` empty + `note` set ⇒ the degraded thermal-runaway framing
+/// ("TEC removed — no steady state"). Absent (nullopt on the ready view) ⇒ no TEC on this result.
+struct PlateTecView {
+  std::vector<PlateTecStageView> stages;
+  std::optional<std::string> note;
 };
 
 struct PlateResultsEmptyView {
@@ -81,6 +95,8 @@ struct PlateResultsReadyView {
   std::optional<PlateChannelsView> channels;
   std::optional<PlateFloodedView> flooded;
   std::optional<PlateBathView> bath;
+  /// E7γ TEC stage readouts (or the degraded runaway framing). nullopt ⇒ no TEC on this result.
+  std::optional<PlateTecView> tec;
   std::vector<cryo::SimWarning> warnings;
 };
 

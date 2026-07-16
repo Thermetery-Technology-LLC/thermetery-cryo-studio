@@ -19,6 +19,8 @@ import {
   withDuplicatedSource,
   withoutSource,
   withPatchedSource,
+  withPatchedTec,
+  withToggledTec,
   withTypedGeom,
 } from './loadMapModel';
 
@@ -353,5 +355,36 @@ describe('load-map list and geometry policy', () => {
       expect('label' in output).toBe(false);
       expect('contactResistance' in output).toBe(false);
     }
+  });
+});
+
+describe('E7γ per-source TEC stage helpers (D-E7-11)', () => {
+  const sources = [rect(0, 0), rect(0.02, 0.02)];
+
+  it('toggles a TEC on with a seeded default module, and off (canonical-absent)', () => {
+    const on = withToggledTec(sources, 1, true);
+    expect(on![1].tec).toEqual({ qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 3 });
+    expect(on![0].tec).toBeUndefined();
+    const off = withToggledTec(on!, 1, false);
+    expect('tec' in off![1]).toBe(false);
+  });
+
+  it('preserves an existing TEC when re-toggled on (no reseed)', () => {
+    const on = withToggledTec(sources, 0, true)!;
+    const edited = withPatchedTec(on, 0, { current: 5 })!;
+    const reOn = withToggledTec(edited, 0, true)!;
+    expect(reOn[0].tec!.current).toBe(5);
+  });
+
+  it('patches TEC fields and drops modules≤1 (canonical form of the default is absent)', () => {
+    const on = withToggledTec(sources, 0, true)!;
+    const withModules = withPatchedTec(on, 0, { modules: 3 })!;
+    expect(withModules[0].tec!.modules).toBe(3);
+    const backToOne = withPatchedTec(withModules, 0, { modules: 1 })!;
+    expect('modules' in backToOne[0].tec!).toBe(false);
+  });
+
+  it('is a no-op patch when the source carries no TEC', () => {
+    expect(withPatchedTec(sources, 0, { current: 4 })).toBeNull();
   });
 });

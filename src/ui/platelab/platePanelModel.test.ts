@@ -3,10 +3,12 @@ import type { PortRegion, TriangleMesh } from '../../engine/types';
 import { defaultPlateChannelsUI } from '../../store/plateInput';
 import type { MeshImportSettings } from '../../store/plateMeshState';
 import {
+  BATH_SELECTIONS,
   LOAD_FACE_OPTIONS,
   MESH_UNIT_OPTIONS,
   WETTED_HELP,
   WETTED_SELECT_OPTIONS,
+  bathPressureFloorNote,
   channelsCardPresentation,
   defaultPouredValue,
   estimateGridCells,
@@ -261,9 +263,11 @@ describe('Plate Controls and Channels presentation', () => {
     expect(channelsCardPresentation('internalChannels', disabled, false, false)).toEqual({
       isFlooded: false,
       isBath: false,
+      isSinglePhase: false,
       showMissingMeshHint: true,
       showSourceMissingHint: false,
       showChannelMarchFields: false,
+      showTwoPhaseSourceFields: false,
       canAutoPropose: false,
       canClearPorts: false,
       showPortsIncompleteWarning: false,
@@ -310,6 +314,8 @@ describe('E7δ bath wetted-mode selection and controls', () => {
       ['floodedPool', 'Flooded pool'],
       ['bathLn2', 'LN2 pot'],
       ['bathDryice', 'Dry-ice bath'],
+      ['bathWater', 'Water bath'],
+      ['bathNovec', 'Novec 649 bath'],
     ]);
   });
 
@@ -353,5 +359,69 @@ describe('E7δ bath wetted-mode selection and controls', () => {
   it('reseeds a sensible poured default per basis (density conversion is solver-only)', () => {
     expect(defaultPouredValue('volume')).toBe(1e-5);
     expect(defaultPouredValue('mass')).toBe(0.006);
+  });
+});
+
+describe('E7β/ε Plate-Lab control additions', () => {
+  const base = (): PlateControlState => ({
+    material: { name: 'Copper', k: 390 },
+    TcoolantMode: 'manual',
+    wettedMode: 'internalChannels',
+    channels: { ...defaultPlateChannelsUI(), enabled: true },
+  });
+
+  it('BATH_SELECTIONS carries the ε dielectric + water rows (one per fluid)', () => {
+    expect(BATH_SELECTIONS.map((e) => [e.fluid, e.label])).toEqual([
+      ['Nitrogen', 'LN2 pot'],
+      ['IPA', 'Dry-ice bath'],
+      ['Water', 'Water bath'],
+      ['Novec649', 'Novec 649 bath'],
+    ]);
+    // The (family, fluid) lookup resolves each fluid to its OWN row (the regress#5 seam).
+    expect(wettedSelectionValue('bath', 'nucleatePool', 'Novec649')).toBe('bathNovec');
+    expect(wettedSelectionValue('bath', 'nucleatePool', 'Water')).toBe('bathWater');
+    expect(wettedSelectionIntent('bathNovec')).toEqual({
+      wettedMode: 'bath',
+      bathFamily: 'nucleatePool',
+      bathFluid: 'Novec649',
+    });
+  });
+
+  it('single-phase presentation shows the sp fields and hides two-phase source fields', () => {
+    const sp = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'singlePhase', source: 'manual' },
+      true,
+      false,
+    );
+    expect(sp.isSinglePhase).toBe(true);
+    expect(sp.showChannelMarchFields).toBe(true);
+    expect(sp.showTwoPhaseSourceFields).toBe(false);
+    // A single-phase march never surfaces the from-cycle "no result" hint.
+    const spFromCycle = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'singlePhase', source: 'fromCycle' },
+      true,
+      false,
+    );
+    expect(spFromCycle.showSourceMissingHint).toBe(false);
+  });
+
+  it('reduces the phase and bath-loop control intents onto the channels patch', () => {
+    const phase = reducePlateControlIntent(base(), { channelsPhase: 'singlePhase' });
+    expect(phase?.channels?.phase).toBe('singlePhase');
+    const loop = reducePlateControlIntent(base(), { bathLoop: 'closed' });
+    expect(loop?.channels?.bathLoop).toBe('closed');
+    // A no-op intent (already the current value) returns null.
+    expect(reducePlateControlIntent(base(), { channelsPhase: 'twoPhase' })).toBeNull();
+  });
+
+  it('bathPressureFloorNote flags below/near-floor pressures from the engine registry', () => {
+    // Water triple point ≈ 611.657 Pa. Below ⇒ refuse copy; within 1.5× ⇒ near copy; well above ⇒ null.
+    expect(bathPressureFloorNote('Water', 500)).toMatch(/cannot exist|refused/);
+    expect(bathPressureFloorNote('Water', 800)).toMatch(/Near/);
+    expect(bathPressureFloorNote('Water', 5000)).toBeNull();
+    // An unregistered fluid has no floor recorded ⇒ no advisory.
+    expect(bathPressureFloorNote('Nonesuch', 1)).toBeNull();
   });
 });

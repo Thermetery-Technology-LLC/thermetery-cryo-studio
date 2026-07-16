@@ -9,11 +9,17 @@
 import type {
   BathFamily,
   BoilingCorrelation,
+  ChannelPhase,
   PortRegion,
   TriangleMesh,
   WettedMode,
 } from '../../engine/types';
 import { meshBounds } from '../../engine/plate/stl';
+import {
+  BATH_NEAR_FLOOR_RATIO,
+  bathFluidFloorPa,
+  bathPressureFloorVerdict,
+} from '../../engine/plate/bath/fluids';
 import {
   MAX_SOLID_CELLS,
   MAX_TOTAL_CELLS,
@@ -154,7 +160,9 @@ export type WettedSelection =
   | 'allExceptBase'
   | 'floodedPool'
   | 'bathLn2'
-  | 'bathDryice';
+  | 'bathDryice'
+  | 'bathWater'
+  | 'bathNovec';
 
 /** One dropdown row per shipped (family, fluid) bath configuration. */
 interface BathSelectionEntry {
@@ -177,6 +185,10 @@ interface BathSelectionEntry {
 export const BATH_SELECTIONS: readonly BathSelectionEntry[] = [
   { selection: 'bathLn2', label: 'LN2 pot', family: 'nucleatePool', fluid: 'Nitrogen' },
   { selection: 'bathDryice', label: 'Dry-ice bath', family: 'naturalConvection', fluid: 'IPA' },
+  // E7ε (D-E7-22/23): two-phase immersion dielectric + water pools (nucleatePool). One row per
+  // (family, fluid) — `fluid` keys the engine BATH_FLUIDS registry (label / floor / film-boiling).
+  { selection: 'bathWater', label: 'Water bath', family: 'nucleatePool', fluid: 'Water' },
+  { selection: 'bathNovec', label: 'Novec 649 bath', family: 'nucleatePool', fluid: 'Novec649' },
 ];
 
 /** Non-bath wetted modes as dropdown rows; the bath rows are appended from BATH_SELECTIONS. */
@@ -232,8 +244,12 @@ export interface PlateControlIntent {
   channelsEnabled?: boolean;
   channelsSource?: PlateChannelsUI['source'];
   channelsCorrelation?: BoilingCorrelation;
+  /** E7β: two-phase ↔ single-phase waterblock discriminant. */
+  channelsPhase?: ChannelPhase;
   bathFamily?: BathFamily;
   bathFluid?: string;
+  /** E7ε: bath vapor-loop open ↔ closed. */
+  bathLoop?: 'open' | 'closed';
 }
 
 export type PlateControlState = Pick<
@@ -268,6 +284,9 @@ function sameChannels(a: PlateChannelsUI, b: PlateChannelsUI): boolean {
     samePortRegion(a.inlet, b.inlet) &&
     samePortRegion(a.outlet, b.outlet) &&
     a.correlation === b.correlation &&
+    a.phase === b.phase &&
+    Object.is(a.inletTemperature, b.inletTemperature) &&
+    a.bathLoop === b.bathLoop &&
     a.bathFamily === b.bathFamily &&
     a.bathFluid === b.bathFluid &&
     Object.is(a.bathPressure, b.bathPressure) &&
@@ -324,8 +343,10 @@ export function reducePlateControlIntent(
   if (intent.channelsCorrelation !== undefined) {
     channelPatch.correlation = intent.channelsCorrelation;
   }
+  if (intent.channelsPhase !== undefined) channelPatch.phase = intent.channelsPhase;
   if (intent.bathFamily !== undefined) channelPatch.bathFamily = intent.bathFamily;
   if (intent.bathFluid !== undefined) channelPatch.bathFluid = intent.bathFluid;
+  if (intent.bathLoop !== undefined) channelPatch.bathLoop = intent.bathLoop;
   const channels = reducePlateChannelsPatch(state.channels, channelPatch);
   if (channels) {
     patch.channels = channels;
@@ -383,9 +404,13 @@ export interface ChannelsCardPresentation {
   isFlooded: boolean;
   /** E7δ: bath mode also bypasses the E1 per-channel march (its controls live in the Plate sim panel). */
   isBath: boolean;
+  /** E7β: the enabled channels ran the single-phase (fixed-Water) waterblock march, not two-phase. */
+  isSinglePhase: boolean;
   showMissingMeshHint: boolean;
   showSourceMissingHint: boolean;
   showChannelMarchFields: boolean;
+  /** Two-phase manual source fields (refrigerant/ṁ/pressure/quality) — hidden in single-phase. */
+  showTwoPhaseSourceFields: boolean;
   canAutoPropose: boolean;
   canClearPorts: boolean;
   showPortsIncompleteWarning: boolean;
@@ -399,16 +424,22 @@ export function channelsCardPresentation(
 ): ChannelsCardPresentation {
   const isFlooded = wettedMode === 'floodedPool';
   const isBath = wettedMode === 'bath';
+  const isSinglePhase = channels.phase === 'singlePhase';
   // Bath, like flooded, replaces the per-channel march — the card mounts none of its march UI.
   const marchBypassed = isFlooded || isBath;
   const sourceFieldsMounted = isFlooded || channels.enabled;
   return {
     isFlooded,
     isBath,
+    isSinglePhase,
     showMissingMeshHint: !marchBypassed && !hasMesh,
+    // Single-phase drives off fixed Water + inlet temperature (no cycle source), so the cycle
+    // "no result" hint only applies to the two-phase from-cycle path.
     showSourceMissingHint:
-      sourceFieldsMounted && channels.source === 'fromCycle' && !hasCycle,
+      sourceFieldsMounted && !isSinglePhase && channels.source === 'fromCycle' && !hasCycle,
     showChannelMarchFields: !marchBypassed && channels.enabled,
+    showTwoPhaseSourceFields:
+      !marchBypassed && channels.enabled && !isSinglePhase && channels.source === 'manual',
     canAutoPropose: hasMesh,
     canClearPorts: channels.inlet !== null || channels.outlet !== null,
     showPortsIncompleteWarning:
@@ -417,6 +448,23 @@ export function channelsCardPresentation(
       hasMesh &&
       (channels.inlet === null || channels.outlet === null),
   };
+}
+
+/**
+ * E7ε per-fluid pressure-floor advisory for the bath pressure field (nucleatePool). Uses the engine
+ * BATH_FLUIDS registry (imported constants — no solver knowledge here): below the triple/band floor
+ * the pool cannot exist and the engine refuses (BATH_BELOW_FLUID_FLOOR); within a margin of it the
+ * result is near-floor (BATH_NEAR_FLUID_FLOOR). Returns null when the pressure is comfortably above.
+ */
+export function bathPressureFloorNote(fluid: string, pressurePa: number): string | null {
+  const verdict = bathPressureFloorVerdict(fluid, pressurePa);
+  if (verdict === 'ok') return null;
+  const floorKpa = fmt(bathFluidFloorPa(fluid) / 1000, 2);
+  if (verdict === 'below') {
+    return `Below the ${floorKpa} kPa floor for this fluid — the pool cannot exist and the solve is refused.`;
+  }
+  const nearKpa = fmt((bathFluidFloorPa(fluid) * BATH_NEAR_FLOOR_RATIO) / 1000, 2);
+  return `Near the ${floorKpa} kPa floor (within ${nearKpa} kPa) — properties are least reliable here.`;
 }
 
 /**

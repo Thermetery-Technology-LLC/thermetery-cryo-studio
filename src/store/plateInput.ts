@@ -9,6 +9,7 @@ import type {
   BathSpec,
   BoilingCorrelation,
   ChannelFlowSpec,
+  ChannelPhase,
   FloodedPoolSpec,
   LoadMap,
   PlateMaterial,
@@ -34,6 +35,24 @@ export interface PlateChannelsUI {
   inlet: PortRegion | null;
   outlet: PortRegion | null;
   correlation: BoilingCorrelation;
+  /**
+   * E7β single-phase waterblock (D-E7-8) UI keys. 'twoPhase' (default) ⇒ the E1 boiling march
+   * (byte-identical — the persisted keys below are absent). 'singlePhase' ⇒ the sensible-enthalpy
+   * waterblock march on fixed Water (R718): the store re-derives a ChannelFlowSpec with
+   * `phase: 'singlePhase'` + `inletTemperature`, and the worker resolves T → inlet enthalpy off the
+   * built LiquidPropTable. `inletTemperature` is the subcooled inlet, K; mass flow reuses
+   * `mdotManual` and pressure reuses `inletPressureManual` (the fixed-fluid march ignores `source`).
+   */
+  phase: ChannelPhase;
+  inletTemperature: number; // K (single-phase subcooled inlet)
+  /**
+   * E7ε bath vapor-loop discriminant (D-E7-22). 'open' (default) ⇒ boil-off leaves the system
+   * (byte-identical — the persisted key is absent). 'closed' ⇒ an ideal condenser returns
+   * condensate; the store post-assigns BathSpec.loop = 'closed' and the engine reinterprets the
+   * boil-off as a vapor-generation rate (BATH_CONDENSER_ASSUMED). Meaningful only for
+   * 'nucleatePool' baths (closed + naturalConvection ⇒ the engine's critical BATH_LOOP_INVALID).
+   */
+  bathLoop: 'open' | 'closed';
   /**
    * E7δ bath family (LN2 pot / dry-ice bath) UI keys. RUNTIME-ONLY BathSpec (types.ts) is
    * never a design-file section — the store re-derives it each session from these persisted
@@ -63,6 +82,9 @@ export function defaultPlateChannelsUI(): PlateChannelsUI {
     inlet: null,
     outlet: null,
     correlation: 'gungorWinterton',
+    phase: 'twoPhase',
+    inletTemperature: 300,
+    bathLoop: 'open',
     bathFamily: 'nucleatePool',
     bathFluid: 'Nitrogen',
     bathPressure: 101325,
@@ -128,6 +150,24 @@ export function selectEffectiveChannelSpec(
   if (plate.wettedMode === 'floodedPool' || plate.wettedMode === 'bath') return null;
   const ui = plate.channels;
   if (!ui.enabled || !ui.inlet || !ui.outlet) return null;
+
+  // E7β single-phase waterblock (D-E7-8): a fixed-Water sensible march driven by the inlet
+  // temperature + mass flow — it never reads the cycle/manual refrigerant source. `phase` and
+  // `inletTemperature` are post-assigned so a two-phase spec stays byte-identical (absent ⇒
+  // twoPhase exactly). The worker resolves inletTemperature → inletEnthalpy off the LiquidPropTable.
+  if (ui.phase === 'singlePhase') {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return null;
+    return {
+      refrigerant: 'Water',
+      mdotTotal: ui.mdotManual,
+      inletPressure: ui.inletPressureManual,
+      inletEnthalpy: 0,
+      inlet: ui.inlet,
+      outlet: ui.outlet,
+      phase: 'singlePhase',
+      inletTemperature: ui.inletTemperature,
+    };
+  }
 
   if (ui.source === 'fromCycle') {
     const loop = state.cycleResult?.ok ? state.cycleResult.loops[0] : undefined;
@@ -223,6 +263,12 @@ export function selectEffectiveBathSpec(state: PlateSelectorState): BathSpec | n
     poured,
     seal: ui.bathSeal,
   };
+  // E7ε (D-E7-22): post-assign `loop` only for a closed-loop NUCLEATEPOOL bath — absent ⇒ 'open',
+  // byte-identical to every pre-ε design. A naturalConvection bath has no vapor loop to close, so a
+  // stray `closed` there coerces to open here (ui#2) rather than deriving a spec the engine would
+  // refuse (BATH_LOOP_INVALID); the sanitizers normalize the stored key too, so this is the
+  // derivation-side twin of design_lower's guard (lockstep). Engine refusal stays as the backstop.
+  if (ui.bathLoop === 'closed' && ui.bathFamily === 'nucleatePool') spec.loop = 'closed';
   if (ui.bathFamily === 'nucleatePool') spec.pressure = ui.bathPressure;
   else spec.bathTemp = ui.bathTemp;
   return spec;

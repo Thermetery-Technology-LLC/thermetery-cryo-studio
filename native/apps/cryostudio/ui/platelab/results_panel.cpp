@@ -170,6 +170,23 @@ void drawBathResults(const PlateResultsReadyView& results) {
   }
 }
 
+// E7γ TEC stage results. On thermal runaway `stages` is empty and `note` frames the degraded field
+// as "TEC removed — no steady state" (the critical warning also surfaces in the warning list).
+void drawTecResults(const PlateResultsReadyView& results) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+  panel::mutedText("TEC stage");
+  if (results.tec->note.has_value()) panel::styledWrapped(*results.tec->note, panel::kDanger);
+  for (std::size_t s = 0; s < results.tec->stages.size(); ++s) {
+    const PlateTecStageView& stage = results.tec->stages[s];
+    if (results.tec->stages.size() > 1) panel::hintText(stage.title);
+    if (ImGui::BeginTable(("##res-tec" + std::to_string(s)).c_str(), 2,
+                          ImGuiTableFlags_SizingStretchProp)) {
+      drawResultRows(stage.rows);
+      ImGui::EndTable();
+    }
+  }
+}
+
 }  // namespace
 
 void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
@@ -233,6 +250,7 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
   if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels);
   if (ready->flooded.has_value()) drawFloodedResults(*ready);
   if (ready->bath.has_value()) drawBathResults(*ready);
+  if (ready->tec.has_value()) drawTecResults(*ready);
   if (!ready->warnings.empty()) warnList(ready->warnings);
 
   panel::endCardGroup();

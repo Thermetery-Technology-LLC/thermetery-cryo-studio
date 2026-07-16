@@ -12,6 +12,7 @@ import NumberField from './NumberField';
 import {
   WETTED_HELP,
   WETTED_SELECT_OPTIONS,
+  bathPressureFloorNote,
   defaultPouredValue,
   estimateGridCells,
   formatGridCells,
@@ -255,12 +256,13 @@ export default function ControlsPanel() {
           </div>
 
           {plate.channels.bathFamily === 'nucleatePool' ? (
+            <>
             <div className="pl-field">
               <label htmlFor="pl-bath-p">Pool pressure</label>
               <NumberField
                 value={toBar(plate.channels.bathPressure)}
                 digits={2}
-                min={0.1}
+                min={0.01}
                 max={2000}
                 step={0.1}
                 suffix="bar"
@@ -268,7 +270,34 @@ export default function ControlsPanel() {
                 onCommit={(bar) => patchCurrentChannels({ bathPressure: fromBar(bar) })}
               />
               <p className="hint">Open-pot pressure; the pool boils at Tsat of this pressure.</p>
+              {bathPressureFloorNote(plate.channels.bathFluid, plate.channels.bathPressure) ? (
+                <p className="warn-text">
+                  {bathPressureFloorNote(plate.channels.bathFluid, plate.channels.bathPressure)}
+                </p>
+              ) : null}
             </div>
+
+            <div className="pl-field">
+              <label htmlFor="pl-bath-loop">Vapor loop</label>
+              <select
+                id="pl-bath-loop"
+                value={plate.channels.bathLoop}
+                onChange={(e) =>
+                  dispatchPlateControlIntent({
+                    bathLoop: e.currentTarget.value as 'open' | 'closed',
+                  })
+                }
+              >
+                <option value="open">Open — boil-off vents</option>
+                <option value="closed">Closed — condenser returns condensate</option>
+              </select>
+              <p className="hint">
+                {plate.channels.bathLoop === 'closed'
+                  ? 'Closed loop: nothing is consumed — the boil-off is the vapor-generation rate.'
+                  : 'Open pot: boil-off leaves the system (time-to-dry applies).'}
+              </p>
+            </div>
+            </>
           ) : (
             <div className="pl-field">
               <label htmlFor="pl-bath-t">Bath temperature</label>

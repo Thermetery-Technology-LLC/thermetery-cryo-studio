@@ -11,6 +11,7 @@ import { defaultPartData, type PartNode } from './graphTypes';
 import {
   derivePlateInput,
   selectEffectiveBathSpec,
+  selectEffectiveChannelSpec,
   selectTotalLoad,
   type PlateChannelsUI,
   type PlateInputState,
@@ -56,6 +57,9 @@ const DEFAULT_CHANNELS: PlateChannelsUI = {
   inlet: null,
   outlet: null,
   correlation: 'gungorWinterton',
+  phase: 'twoPhase',
+  inletTemperature: 300,
+  bathLoop: 'open',
   bathFamily: 'nucleatePool',
   bathFluid: 'Nitrogen',
   bathPressure: 101325,
@@ -529,6 +533,86 @@ describe('selectEffectiveBathSpec / derivePlateInput — bath eligibility', () =
     expect(
       selectEffectiveBathSpec(
         makeState({ plate: { wettedMode: 'floodedPool' }, channels: { bathSeal: SEAL } }),
+      ),
+    ).toBeNull();
+  });
+
+  it('post-assigns loop "closed" for a closed-loop bath (absent ⇒ open, byte-identical)', () => {
+    const closed = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: { bathFamily: 'nucleatePool', bathFluid: 'Water', bathLoop: 'closed', bathSeal: SEAL },
+      }),
+    );
+    expect(closed?.loop).toBe('closed');
+    const open = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: { bathFamily: 'nucleatePool', bathFluid: 'Water', bathLoop: 'open', bathSeal: SEAL },
+      }),
+    );
+    expect(open && 'loop' in open).toBe(false);
+  });
+
+  it('does not derive a closed loop for a naturalConvection bath — coerces to open (ui#2)', () => {
+    // A closed loop is meaningful only for a nucleatePool (boiling) bath; a naturalConvection slurry
+    // has no vapor loop to close. Even if a stale bathLoop:"closed" survives, the derivation drops it
+    // so the bath solves as an open natural-convection bath (runnable) instead of a spec the engine
+    // refuses (BATH_LOOP_INVALID) — the derivation-side twin of design_lower's guard.
+    const spec = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: {
+          bathFamily: 'naturalConvection',
+          bathFluid: 'IPA',
+          bathLoop: 'closed',
+          bathSeal: SEAL,
+        },
+      }),
+    );
+    expect(spec?.family).toBe('naturalConvection');
+    expect(spec && 'loop' in spec).toBe(false);
+  });
+});
+
+describe('selectEffectiveChannelSpec — E7β single-phase waterblock (D-E7-8)', () => {
+  it('assembles a fixed-Water single-phase spec from inletTemperature + mdot, ignoring source', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'internalChannels' },
+        channels: fromCycleChannels({ phase: 'singlePhase', inletTemperature: 293.15, mdotManual: 0.02 }),
+      }),
+    );
+    // Fixed Water, T-driven, no correlation/quality; source (fromCycle) is not consulted.
+    expect(input.channels).toEqual({
+      refrigerant: 'Water',
+      mdotTotal: 0.02,
+      inletPressure: DEFAULT_CHANNELS.inletPressureManual,
+      inletEnthalpy: 0,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      phase: 'singlePhase',
+      inletTemperature: 293.15,
+    });
+    expect('inletQuality' in input.channels!).toBe(false);
+    expect('correlation' in input.channels!).toBe(false);
+  });
+
+  it('a two-phase spec omits phase/inletTemperature (absent ⇒ twoPhase exactly)', () => {
+    const input = requireInput(
+      makeState({ plate: { wettedMode: 'internalChannels' }, channels: manualChannels() }),
+    );
+    expect('phase' in input.channels!).toBe(false);
+    expect('inletTemperature' in input.channels!).toBe(false);
+  });
+
+  it('returns null when single-phase mdot/pressure are non-positive', () => {
+    expect(
+      selectEffectiveChannelSpec(
+        makeState({
+          plate: { wettedMode: 'internalChannels' },
+          channels: manualChannels({ phase: 'singlePhase', mdotManual: 0 }),
+        }),
       ),
     ).toBeNull();
   });
