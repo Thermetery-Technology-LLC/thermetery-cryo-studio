@@ -1036,6 +1036,12 @@ std::optional<PlateSimInput> AppState::plateInput() const {
     in.flooded = std::move(flooded);
   }
   if (auto bath = effectiveBathSpec(); bath.has_value()) in.bath = std::move(bath);
+  // E5γ (D-E5-6): carry the solve-for-power spec onto the run request only when the toggle is ON
+  // AND a source label is set (mirror of selectEffectiveSolveFor). The label is passed through
+  // verbatim; the engine owns the exactly-one-match validation (SOLVEFOR_BAD_SOURCE).
+  if (plate.solveFor.enabled && !plate.solveFor.label.empty()) {
+    in.solveFor = SolveForSpec{plate.solveFor.label, plate.solveFor.maxJunctionTemp};
+  }
   return in;
 }
 

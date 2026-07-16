@@ -7,6 +7,7 @@ import type { AppStoreGet, AppStoreSet, PlateLabState, PlateSlice } from './appS
 import { finishEngineJob, ownsEngineJob, startEngineJob } from './engineCoordinator';
 import {
   defaultPlateChannelsUI,
+  defaultSolveForUiState,
   derivePlateInput,
   selectEffectiveBathSpec,
   selectEffectiveChannelSpec,
@@ -42,6 +43,7 @@ export function defaultPlateLabState(): PlateLabState {
     load: {
       sources: [{ x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 400, label: 'die' }],
     },
+    solveFor: defaultSolveForUiState(),
     result: null,
     resultPresentationProvenance: null,
     running: false,

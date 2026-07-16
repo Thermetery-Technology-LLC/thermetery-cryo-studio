@@ -242,6 +242,67 @@ describe('contact-stack presentation', () => {
   });
 });
 
+describe('E5γ solve-for-power presentation', () => {
+  it('is absent unless the result carried solveForResult (the BAD_SOURCE path shows no section)', () => {
+    expect(ready(result()).solveFor).toBeNull();
+  });
+
+  it('presents a converged affine solve: allowable power, achieved junction, method, solves', () => {
+    const view = ready(
+      result({
+        solveForResult: {
+          label: 'GPU die',
+          method: 'affine',
+          solves: 3,
+          converged: true,
+          allowablePower: 247.498,
+          achievedJunctionTemp: 275,
+        },
+      }),
+    ).solveFor;
+    expect(view).not.toBeNull();
+    expect(namedRow(view!.rows, 'Allowable power')).toMatchObject({ value: '247 W', tone: 'default' });
+    expect(namedRow(view!.rows, 'Achieved junction').value).toBe('1.9 °C');
+    expect(namedRow(view!.rows, 'Method').value).toBe('affine (closed form)');
+    expect(namedRow(view!.rows, 'Solves').value).toBe('3');
+    expect(namedRow(view!.rows, 'Convergence')).toMatchObject({
+      value: 'converged',
+      tone: 'ok',
+      chip: true,
+    });
+    expect(view!.note).toBeNull();
+  });
+
+  it('frames a not-converged lower-bound (cap) honestly — warning tone + lower-bound note', () => {
+    const view = ready(
+      result({
+        solveForResult: {
+          label: 'die',
+          method: 'bisection',
+          solves: 3,
+          converged: false,
+          allowablePower: 1e6,
+        },
+      }),
+    ).solveFor;
+    expect(namedRow(view!.rows, 'Allowable power')).toMatchObject({ value: '1,000,000 W', tone: 'warning' });
+    expect(namedRow(view!.rows, 'Achieved junction').value).toBe('—');
+    expect(namedRow(view!.rows, 'Method').value).toBe('bisection');
+    expect(namedRow(view!.rows, 'Convergence').tone).toBe('warning');
+    expect(view!.note).toBe('Not converged: the allowable power is a lower bound.');
+  });
+
+  it('frames a degenerate not-converged (no allowable power) as solved at the input powers', () => {
+    const view = ready(
+      result({
+        solveForResult: { label: 'die', method: 'bisection', solves: 4, converged: false },
+      }),
+    ).solveFor;
+    expect(namedRow(view!.rows, 'Allowable power').value).toBe('—');
+    expect(view!.note).toBe('Not converged: solved at the input powers.');
+  });
+});
+
 describe('channel presentation', () => {
   const fromCycle = (txvSuperheat: number | null, loopQevap = 100) =>
     provenance({

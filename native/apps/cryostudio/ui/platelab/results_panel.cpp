@@ -229,6 +229,16 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
     ImGui::EndTable();
   }
 
+  if (ready->solveFor.has_value()) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+    panel::mutedText("Solve for power");
+    if (ImGui::BeginTable("##res-solvefor", 2, ImGuiTableFlags_SizingStretchProp)) {
+      drawResultRows(ready->solveFor->rows);
+      ImGui::EndTable();
+    }
+    if (ready->solveFor->note.has_value()) panel::styledWrapped(*ready->solveFor->note, panel::kWarn);
+  }
+
   if (!ready->junctions.empty()) {
     ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
     panel::mutedText("Junction estimate");

@@ -5,6 +5,7 @@
  */
 import { selectWorkerStatus, useAppStore } from '../../store/appStore';
 import type { PlateChannelsUI } from '../../store/appStore';
+import { solveForSourceLabels } from '../../store/plateInput';
 import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
 import ChannelsCard from './ChannelsCard';
@@ -38,6 +39,21 @@ function patchCurrentChannels(patch: Partial<PlateChannelsUI>): void {
   if (channels) state.setPlate({ channels });
 }
 
+// E5γ: toggling the solve-for block ON defaults the designated source to the first labeled
+// heat source when none is chosen (or the chosen label no longer exists), so a one-click enable
+// is immediately runnable; toggling OFF leaves the designation intact for a later re-enable.
+function toggleSolveFor(enabled: boolean): void {
+  const state = useAppStore.getState();
+  const solveFor = state.plate.solveFor;
+  if (!enabled) {
+    state.setPlate({ solveFor: { ...solveFor, enabled: false } });
+    return;
+  }
+  const labels = solveForSourceLabels(state.plate.load);
+  const label = labels.includes(solveFor.label) ? solveFor.label : labels[0] ?? '';
+  state.setPlate({ solveFor: { ...solveFor, enabled: true, label } });
+}
+
 export default function ControlsPanel() {
   const plate = useAppStore((s) => s.plate);
   const setPlate = useAppStore((s) => s.setPlate);
@@ -58,6 +74,7 @@ export default function ControlsPanel() {
 
   const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running;
   const progressPct = plate.progress?.pct ?? null;
+  const solveForLabels = solveForSourceLabels(plate.load);
   // E4/P3 M2: a commanded compressor charge (fromCycle source, solved cycle) drives the
   // level via the level-from-charge inverse — the manual level field is then read-only.
   const levelFromCharge = Boolean(
@@ -385,6 +402,57 @@ export default function ControlsPanel() {
             grid ≈ <span className="mono">{formatGridCells(cellEstimate)}</span> cells
             {gridCellCapNote(cellEstimate)}
           </p>
+        ) : null}
+      </div>
+
+      <div className="pl-field">
+        <label className="pl-check">
+          <input
+            type="checkbox"
+            checked={plate.solveFor.enabled}
+            onChange={(e) => toggleSolveFor(e.currentTarget.checked)}
+          />
+          <span>Solve for power</span>
+        </label>
+        <p className="hint">
+          Solve for the allowable power of a designated source under a junction-temperature limit.
+        </p>
+        {plate.solveFor.enabled ? (
+          solveForLabels.length > 0 ? (
+            <>
+              <label htmlFor="pl-solvefor-src">Designated source</label>
+              <select
+                id="pl-solvefor-src"
+                value={plate.solveFor.label}
+                onChange={(e) =>
+                  setPlate({ solveFor: { ...plate.solveFor, label: e.currentTarget.value } })
+                }
+              >
+                {solveForLabels.map((label, index) => (
+                  <option key={`${label}-${index}`} value={label}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <label htmlFor="pl-solvefor-tj">Max junction temperature</label>
+              <NumberField
+                value={toC(plate.solveFor.maxJunctionTemp)}
+                digits={1}
+                min={-150}
+                max={500}
+                step={1}
+                suffix="°C"
+                ariaLabel="Max junction temperature"
+                onCommit={(c) =>
+                  setPlate({ solveFor: { ...plate.solveFor, maxJunctionTemp: fromC(c) } })
+                }
+              />
+            </>
+          ) : (
+            <p className="warn-text">
+              Label a heat source to designate it as the solve-for source.
+            </p>
+          )
         ) : null}
       </div>
 

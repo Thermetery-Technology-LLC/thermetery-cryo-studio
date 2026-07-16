@@ -164,6 +164,14 @@ std::string portReadout(const std::optional<cryo::PortRegion>& region) {
          cryo::app::fmtMm(sphere.center[2], 1) + ")";
 }
 
+std::vector<std::string> solveForSourceLabels(const cryo::LoadMap& load) {
+  std::vector<std::string> labels;
+  for (const cryo::HeatSourceRect& source : load.sources) {
+    if (source.label.has_value() && !source.label->empty()) labels.push_back(*source.label);
+  }
+  return labels;
+}
+
 bool isDefaultMeshImport(const cryo::app::MeshImportSettings& settings) {
   return settings.loadFace == cryo::app::LoadFace::NegZ && !settings.center &&
          settings.hiddenBodies.empty();

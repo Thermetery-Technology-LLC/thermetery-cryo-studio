@@ -214,6 +214,36 @@ PlateResultsView presentPlateResults(
     }
   }
 
+  // E5γ (D-E5-6) solve-for-power readout. Present IFF the result carried `solveForResult` (the
+  // engine's presence rule — the SOLVEFOR_BAD_SOURCE path emits none, so no section).
+  // `allowablePower`/`achievedJunctionTemp` are finite-guarded optionals (absent on a degenerate
+  // path). The SOLVEFOR_* warnings ride the standard warning list and are NOT duplicated here; the
+  // honest not-converged framing is a short note echoing the warning's wording, never a restated
+  // solver constant. Mirror of resultsPanelModel.ts solveForPresentation.
+  if (result->solveForResult.has_value()) {
+    const cryo::SolveForResult& sfr = *result->solveForResult;
+    PlateSolveForView sv;
+    sv.rows.push_back(row(
+        "Allowable power",
+        sfr.allowablePower.has_value() ? fmt(*sfr.allowablePower, 0) + " W" : kEmDash,
+        sfr.converged ? PlateResultTone::Default : PlateResultTone::Warning));
+    sv.rows.push_back(row(
+        "Achieved junction",
+        sfr.achievedJunctionTemp.has_value() ? fmtT(*sfr.achievedJunctionTemp) : kEmDash));
+    sv.rows.push_back(row(
+        "Method", sfr.method == "affine" ? "affine (closed form)" : "bisection"));
+    sv.rows.push_back(row("Solves", fmt(static_cast<double>(sfr.solves), 0)));
+    sv.rows.push_back(row("Convergence", sfr.converged ? "converged" : "not converged",
+                          sfr.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
+                          std::nullopt, true));
+    if (!sfr.converged) {
+      sv.note = sfr.allowablePower.has_value()
+                    ? std::string("Not converged: the allowable power is a lower bound.")
+                    : std::string("Not converged: solved at the input powers.");
+    }
+    view.solveFor = std::move(sv);
+  }
+
   if (result->channels.has_value()) {
     view.channels = presentChannels(*result->channels, provenance);
   }

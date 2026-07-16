@@ -9,10 +9,13 @@ import type {
 } from '../engine/types';
 import { defaultPartData, type PartNode } from './graphTypes';
 import {
+  defaultSolveForUiState,
   derivePlateInput,
   selectEffectiveBathSpec,
   selectEffectiveChannelSpec,
+  selectEffectiveSolveFor,
   selectTotalLoad,
+  solveForSourceLabels,
   type PlateChannelsUI,
   type PlateInputState,
   type PlateSelectorState,
@@ -89,6 +92,7 @@ function makeState(options: StateOptions = {}): PlateSelectorState {
     channels: DEFAULT_CHANNELS,
     floodLevel: 0.65,
     floodVaporH: 37,
+    solveFor: defaultSolveForUiState(),
   };
   return {
     nodes: options.nodes ?? [],
@@ -727,5 +731,56 @@ describe('derivePlateInput — from-cycle flooded charge ownership', () => {
     );
     expect(input.flooded).toBeDefined();
     expect('chargeInverse' in input.flooded!).toBe(false);
+  });
+});
+
+describe('E5γ solve-for-power — picker labels + run-request threading', () => {
+  it('solveForSourceLabels lists labeled sources in load order and omits unlabeled/empty', () => {
+    expect(solveForSourceLabels(LOAD)).toEqual(['plain', 'zero-contact']);
+    expect(
+      solveForSourceLabels({
+        sources: [
+          { x: 0, y: 0, w: 1, d: 1, power: 1, label: 'die' },
+          { x: 0, y: 0, w: 1, d: 1, power: 1 }, // no label — cannot be designated
+          { x: 0, y: 0, w: 1, d: 1, power: 1, label: '' }, // empty label — omitted
+          { x: 0, y: 0, w: 1, d: 1, power: 1, label: 'die' }, // duplicate is legal, still listed
+        ],
+      }),
+    ).toEqual(['die', 'die']);
+  });
+
+  it('carries solveFor onto the run request when enabled with a designated label (verbatim)', () => {
+    const state = makeState({
+      plate: { solveFor: { enabled: true, label: 'plain', maxJunctionTemp: 349.15 } },
+    });
+    expect(selectEffectiveSolveFor(state)).toEqual({ label: 'plain', maxJunctionTemp: 349.15 });
+    const input = requireInput(state);
+    expect(input.solveFor).toEqual({ label: 'plain', maxJunctionTemp: 349.15 });
+  });
+
+  it('omits solveFor when the toggle is off (absent ⇒ byte-identical forward solve)', () => {
+    const state = makeState({
+      plate: { solveFor: { enabled: false, label: 'plain', maxJunctionTemp: 349.15 } },
+    });
+    expect(selectEffectiveSolveFor(state)).toBeNull();
+    const input = requireInput(state);
+    expect('solveFor' in input).toBe(false);
+  });
+
+  it('omits solveFor when enabled but no source is designated (empty label)', () => {
+    const state = makeState({
+      plate: { solveFor: { enabled: true, label: '', maxJunctionTemp: 349.15 } },
+    });
+    expect(selectEffectiveSolveFor(state)).toBeNull();
+    expect('solveFor' in requireInput(state)).toBe(false);
+  });
+
+  it('passes an unmatched designated label through verbatim (engine owns SOLVEFOR_BAD_SOURCE)', () => {
+    const input = requireInput(
+      makeState({
+        plate: { solveFor: { enabled: true, label: 'gone', maxJunctionTemp: 300 } },
+      }),
+    );
+    expect(input.solveFor).toEqual({ label: 'gone', maxJunctionTemp: 300 });
   });
 });

@@ -15,6 +15,7 @@ import type {
   PlateMaterial,
   PlateSimInput,
   PortRegion,
+  SolveForSpec,
   SystemResult,
   TriangleMesh,
   WettedMode,
@@ -95,6 +96,26 @@ export function defaultPlateChannelsUI(): PlateChannelsUI {
   };
 }
 
+/**
+ * E5γ (D-E5-6) solve-for-power UI session state. RUNTIME-ONLY — like the runtime `solveFor` on
+ * PlateSimInput it derives, it is NEVER serialized into the design file (the design serializer
+ * lists its keys explicitly, so this field is absent by construction ⇒ a saved design is
+ * byte-identical whether the toggle is on or off). `label` is the designated HeatSourceRect
+ * label (empty ⇒ no source designated); `maxJunctionTemp` is stored SI (K), edited in °C at the
+ * units boundary. The derived spec is carried onto the run request only when the toggle is on
+ * AND a label is set (selectEffectiveSolveFor).
+ */
+export interface SolveForUiState {
+  enabled: boolean;
+  label: string;
+  maxJunctionTemp: number; // K
+}
+
+export function defaultSolveForUiState(): SolveForUiState {
+  // 85 °C — a conservative silicon junction limit; a sensible default the user re-targets.
+  return { enabled: false, label: '', maxJunctionTemp: 358.15 };
+}
+
 /** The plate fields that participate in a solve; session/UI-only fields are excluded. */
 export interface PlateInputState {
   /** Solve mesh in meters; null means the plate is not runnable. */
@@ -112,6 +133,8 @@ export interface PlateInputState {
   floodLevel: number;
   /** Flooded-pool vapor-side Robin h, W/(m²·K); 0 means adiabatic. */
   floodVaporH: number;
+  /** E5γ solve-for-power UI session state (runtime-only; never serialized). */
+  solveFor: SolveForUiState;
 }
 
 /** Minimal root-state shape consumed by every selector in this module. */
@@ -295,6 +318,34 @@ export function selectEffectiveBathSpec(state: PlateSelectorState): BathSpec | n
 }
 
 /**
+ * The designatable heat-source labels for the solve-for picker: the load-map sources that carry
+ * a non-empty label, in load order. Sources without a label cannot be designated (the engine
+ * matches on `label === spec.label`), so they are omitted here (recorded decision; duplicate
+ * labels ARE listed — legal input, the engine warns SOLVEFOR_BAD_SOURCE on the multiple match,
+ * the UI need not prevent it). Native mirror: solveForSourceLabels(const LoadMap&).
+ */
+export function solveForSourceLabels(load: LoadMap): string[] {
+  const labels: string[] = [];
+  for (const source of load.sources) {
+    if (source.label !== undefined && source.label.length > 0) labels.push(source.label);
+  }
+  return labels;
+}
+
+/**
+ * Assemble the optional E5γ solve-for-power runtime spec from the UI session state. Carried onto
+ * the run request only when the toggle is ON and a source label is set — an incompletely
+ * configured block (enabled with no designated source, e.g. no labeled sources exist) sends no
+ * `solveFor` and the run is a normal forward solve. The designated label is passed through
+ * verbatim; the engine owns the exactly-one-match validation (SOLVEFOR_BAD_SOURCE).
+ */
+export function selectEffectiveSolveFor(state: PlateSelectorState): SolveForSpec | null {
+  const ui = state.plate.solveFor;
+  if (!ui.enabled || ui.label.length === 0) return null;
+  return { label: ui.label, maxJunctionTemp: ui.maxJunctionTemp };
+}
+
+/**
  * Build the complete worker input, or null when no solve mesh exists. Optional
  * branch inputs are post-assigned so absence is real (`key in input` is false),
  * matching the native std::optional contract.
@@ -320,5 +371,7 @@ export function derivePlateInput(state: PlateSelectorState): PlateSimInput | nul
   if (flooded) input.flooded = flooded;
   const bath = selectEffectiveBathSpec(state);
   if (bath) input.bath = bath;
+  const solveFor = selectEffectiveSolveFor(state);
+  if (solveFor) input.solveFor = solveFor;
   return input;
 }

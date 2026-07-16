@@ -51,6 +51,18 @@ export default function ResultsPanel() {
         <ResultRows rows={presentation.main} />
       </dl>
 
+      {presentation.solveFor !== null ? (
+        <>
+          <h4 className="res-sub">Solve for power</h4>
+          <dl className="res-grid">
+            <ResultRows rows={presentation.solveFor.rows} />
+          </dl>
+          {presentation.solveFor.note ? (
+            <p className="warn-text">{presentation.solveFor.note}</p>
+          ) : null}
+        </>
+      ) : null}
+
       {presentation.junctions.length > 0 ? (
         <>
           <h4 className="res-sub">Junction estimate</h4>

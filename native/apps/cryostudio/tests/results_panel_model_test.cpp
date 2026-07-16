@@ -79,6 +79,7 @@ int main() {
   using cryostudio::ui::PlateResultsFailedView;
   using cryostudio::ui::PlateResultsPresentationCache;
   using cryostudio::ui::PlateResultsReadyView;
+  using cryostudio::ui::PlateSolveForView;
 
   const auto idle = cryostudio::ui::presentPlateResults(nullptr, false, nullptr);
   const auto solving = cryostudio::ui::presentPlateResults(nullptr, true, nullptr);
@@ -176,6 +177,65 @@ int main() {
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   check(!std::get<PlateResultsReadyView>(readyVariant).contacts.has_value(),
         "absent contact field remains absent");
+
+  // E5γ solve-for-power presentation (mirror of resultsPanelModel.test.ts).
+  result = readyResult();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(!std::get<PlateResultsReadyView>(readyVariant).solveFor.has_value(),
+        "solve-for section is absent unless the result carried solveForResult");
+  {
+    cryo::SolveForResult sfr;
+    sfr.label = "GPU die";
+    sfr.method = "affine";
+    sfr.solves = 3;
+    sfr.converged = true;
+    sfr.allowablePower = 247.498;
+    sfr.achievedJunctionTemp = 275.0;
+    result.solveForResult = sfr;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(view.rows.size() == 5 && view.rows[0].label == "Allowable power" &&
+              view.rows[0].value == "247 W" && view.rows[0].tone == PlateResultTone::Default &&
+              view.rows[1].label == "Achieved junction" &&
+              view.rows[1].value == "1.9 " + kDegree + "C" &&
+              view.rows[2].label == "Method" && view.rows[2].value == "affine (closed form)" &&
+              view.rows[3].label == "Solves" && view.rows[3].value == "3" &&
+              view.rows[4].label == "Convergence" && view.rows[4].value == "converged" &&
+              view.rows[4].chip && view.rows[4].tone == PlateResultTone::Ok &&
+              !view.note.has_value(),
+          "converged affine solve rows: allowable power, achieved junction, method, solves, chip");
+  }
+  {
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 3;
+    sfr.converged = false;
+    sfr.allowablePower = 1e6;
+    result.solveForResult = sfr;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(view.rows[0].value == "1,000,000 W" && view.rows[0].tone == PlateResultTone::Warning &&
+              view.rows[1].value == kEmDash && view.rows[2].value == "bisection" &&
+              view.rows[4].tone == PlateResultTone::Warning &&
+              view.note == std::optional<std::string>(
+                               "Not converged: the allowable power is a lower bound."),
+          "not-converged lower-bound: warning tone + honest lower-bound note");
+  }
+  {
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 4;
+    sfr.converged = false;
+    result.solveForResult = sfr;  // allowablePower + achievedJunctionTemp absent (degenerate)
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(view.rows[0].value == kEmDash &&
+              view.note == std::optional<std::string>("Not converged: solved at the input powers."),
+          "degenerate not-converged: no allowable power, solved-at-input-powers note");
+  }
+  result.solveForResult.reset();
 
   result.channels = channelsResult();
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);

@@ -131,6 +131,22 @@
     "Write the composed total into this source's R″ field (0 clears)",
     "TIM1 — ",
     "TIM2 — ",
-    "IHS slab"
+    "IHS slab",
+    "Solve for power",
+    "Solve for the allowable power of a designated source under a junction-temperature limit.",
+    "Designated source",
+    "Max junction temperature",
+    "Label a heat source to designate it as the solve-for source.",
+    "Allowable power",
+    "Achieved junction",
+    "Method",
+    "affine (closed form)",
+    "bisection",
+    "Solves",
+    "Not converged: the allowable power is a lower bound.",
+    "Not converged: solved at the input powers.",
+    "Convergence",
+    "converged",
+    "not converged"
   ]
 }

@@ -30,6 +30,12 @@ std::optional<std::string> gridCellCapNote(double count);
 double fromGs(double gramsPerSecond);
 std::string portReadout(const std::optional<cryo::PortRegion>& region);
 
+/// E5γ (D-E5-6): the designatable heat-source labels for the solve-for picker — the load-map
+/// sources that carry a non-empty label, in load order (unlabeled sources cannot be designated
+/// and are omitted; duplicate labels are legal input and stay listed, the engine warns). Mirror
+/// of src/store/plateInput.ts solveForSourceLabels.
+std::vector<std::string> solveForSourceLabels(const cryo::LoadMap& load);
+
 /// E5β responsive row packing (pure halves of the loadmap editor's wrap-aware rows).
 /// ImGui::SameLine never wraps and the platelab-right child has no horizontal scrollbar, so a
 /// row wider than the panel silently clips — the E5α R″-cell bug: the x/y/w/d + R″ quartet
