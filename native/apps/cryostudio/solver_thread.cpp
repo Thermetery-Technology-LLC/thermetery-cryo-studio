@@ -10,6 +10,11 @@
 #include <limits>
 #include <utility>
 
+// bath_fluids.hpp is CoolProp-FREE (cryo_plate registry; libs/plate/src, reached via CMake — the
+// plate_panel_model precedent). Included UNCONDITIONALLY: the doAuto needsPrep predicate consults
+// bathFluidUsesTable on every build so a CoolProp-off dry-ice/Novec pot keeps its props-less solve.
+#include "bath_fluids.hpp"
+
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>  // std::isfinite, std::nan
 #include "cryo/cycle/cycle.hpp"               // solveSystem (pulls cryo_cycle/cryo_props — CoolProp lane only)
@@ -112,6 +117,49 @@ ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSim
     out.warnings.push_back({kChannelTableMissing, cryo::WarningSeverity::Critical,
                             std::string("prepareFloodedRun('") + flooded.refrigerant +
                                 "'): " + err.what()});
+    return out;
+  }
+}
+
+namespace {
+// channelsPrep.ts BATH_DEFAULT_PRESSURE (D-E7-4, open atmosphere) — centers the pool SatTable
+// when bath.pressure is absent; mirrors BATH_DEFAULT_PRESSURE in bath/couple.ts.
+constexpr double kBathDefaultPressure = 101325;
+}  // namespace
+
+// 1:1 port of channelsPrep.ts prepareBathRun (see solver_thread.hpp). NEVER throws.
+ChannelsPrepResult prepareBathRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input) {
+  ChannelsPrepResult out;
+  out.input = input;  // every branch passes the input through verbatim (never mutated)
+  if (input.wettedMode != cryo::WettedMode::Bath || !input.bath.has_value()) {
+    return out;  // TS: not a bath input ⇒ pass-through (BATH_SOURCE_MISSING is the engine's case)
+  }
+  const cryo::BathSpec& bath = *input.bath;
+  if (bath.family != cryo::BathFamily::NucleatePool) {
+    // naturalConvection: IPA liquid table (not CoolProp) — no SatTable to build here.
+    return out;
+  }
+  if (cryo::plate::bathFluidUsesTable(bath.fluid)) {
+    // E7ε: an embedded-table nucleatePool fluid (e.g. Novec 649) — the engine (simulate.cpp)
+    // supplies the embedded BathSatTable, exactly as it supplies the IPA table for
+    // naturalConvection. No CoolProp call here (its transport props are unavailable anyway).
+    return out;
+  }
+
+  const double pressure = bath.pressure.value_or(kBathDefaultPressure);
+  try {
+    const double pLo = kRangeLoFactor * pressure;
+    const double pHi = kRangeHiFactor * pressure;
+    std::vector<cryo::SimWarning> warnings;
+    // buildSatTable returns an EMPTY table (P empty) + a critical warning on a property failure,
+    // mirroring the TS `{ table: null }` + the builder's own warnings riding through.
+    cryo::SatTable table = cryo::buildSatTable(props, bath.fluid, pLo, pHi, kSatTableKnots, warnings);
+    if (!table.P.empty()) out.table = std::move(table);
+    out.warnings = std::move(warnings);
+    return out;
+  } catch (const std::exception& err) {  // TS catch: critical CHANNEL_TABLE_MISSING
+    out.warnings.push_back({kChannelTableMissing, cryo::WarningSeverity::Critical,
+                            std::string("prepareBathRun('") + bath.fluid + "'): " + err.what()});
     return out;
   }
 }
@@ -363,6 +411,17 @@ PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput
       }
     }
     return out;  // unreachable (switch is exhaustive over ChannelPhase)
+  }
+  if (input.wettedMode == cryo::WettedMode::Bath) {
+    // Mirror of engine.worker.ts:75-79 — bath ⇒ the nucleatePool pool SatTable (naturalConvection
+    // and embedded-table fluids pass through inside prepareBathRun). Cap-review MAJOR 1: this
+    // branch was missing, so a Nitrogen/Water pot fell to prepareFloodedRun's pass-through and
+    // runBath refused with BATH_TABLE_MISSING on every app/CLI seam.
+    ChannelsPrepResult ba = prepareBathRun(props, input);
+    out.input = std::move(ba.input);
+    out.table = std::move(ba.table);
+    out.warnings = std::move(ba.warnings);
+    return out;
   }
   ChannelsPrepResult fl = prepareFloodedRun(props, input);
   out.input = std::move(fl.input);
@@ -701,13 +760,21 @@ void SolverThread::run() {
         publishProgress(pct, msg, autoToken);
       };
 
-      // A prep (and thus props) is needed when channels are present OR a flooded pool spec
-      // must resolve a saturation table (E4/P2). floodedPool WITHOUT a flooded spec skips the
-      // prep — simulatePlate's own FLOODED_SOURCE_MISSING guard owns that case (mirrors the
-      // web prepareFloodedRun pass-through).
+      // A prep (and thus props) is needed when channels are present, OR a flooded pool spec
+      // must resolve a saturation table (E4/P2), OR a nucleatePool bath needs its pool SatTable
+      // from CoolProp (cap-review MAJOR 1 — E7α; naturalConvection and embedded-table fluids
+      // stay props-LESS so a CoolProp-off build keeps solving dry-ice/Novec pots via the plain
+      // branch, exactly as before). floodedPool WITHOUT a flooded spec / bath WITHOUT a bath spec
+      // skip the prep — simulatePlate's own FLOODED_SOURCE_MISSING / BATH_SOURCE_MISSING guards
+      // own those cases (mirrors the web prepare*Run pass-throughs).
+      const bool needsBathPrep =
+          autoJob.wettedMode == cryo::WettedMode::Bath && autoJob.bath.has_value() &&
+          autoJob.bath->family == cryo::BathFamily::NucleatePool &&
+          !cryo::plate::bathFluidUsesTable(autoJob.bath->fluid);
       const bool needsPrep =
           autoJob.channels.has_value() ||
-          (autoJob.wettedMode == cryo::WettedMode::FloodedPool && autoJob.flooded.has_value());
+          (autoJob.wettedMode == cryo::WettedMode::FloodedPool && autoJob.flooded.has_value()) ||
+          needsBathPrep;
       std::shared_ptr<const cryo::PlateSimResult> result;
       if (needsPrep) {
 #ifdef CRYO_HAVE_COOLPROP
@@ -729,6 +796,8 @@ void SolverThread::run() {
               autoJob.channels.has_value()
                   ? "plate channels engine unavailable — the CoolProp backend failed to "
                     "initialize."
+              : needsBathPrep
+                  ? "plate bath engine unavailable — the CoolProp backend failed to initialize."
                   : "plate flooded-pool engine unavailable — the CoolProp backend failed to "
                     "initialize."));
         }
@@ -738,6 +807,10 @@ void SolverThread::run() {
                 ? "plate channels (E1) unavailable — this shell was built without CoolProp. "
                   "Rebuild with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels "
                   "for an E0 solve."
+            : needsBathPrep
+                ? "plate bath (E7) unavailable for this fluid — this shell was built without "
+                  "CoolProp. Rebuild with CRYO_BUILD_COOLPROP=ON to build the pool saturation "
+                  "table, or pick a table/naturalConvection bath fluid."
                 : "plate flooded pool (E4) unavailable — this shell was built without CoolProp. "
                   "Rebuild with CRYO_BUILD_COOLPROP=ON to build the pool saturation table, or "
                   "switch the wetted mode."));

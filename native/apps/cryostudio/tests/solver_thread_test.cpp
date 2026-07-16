@@ -214,6 +214,149 @@ void checkSinglePhaseAppPath() {
   check(spPropsRangeCount == 1,
         "the failed-table solve degrades to E0 with exactly one critical SP_PROPS_RANGE");
   check(!fb.channels.has_value(), "the degraded solve carries no channels result (E0)");
+
+  // --- (3) COLUMN-WISE PIN (cap-review MINOR 2): the plate-sp-waterblock golden INPUT through
+  // the app prep + solve, pinned field-by-field against the committed expected fixture within the
+  // case's own toleranceGates (dTmaxK 0.001, rjcRelTol/mdotRelTol 5e-4). A transport-column
+  // corruption in buildAppLiquidPropTable (a μ/k off-by-one) leaves the energy-balance exit T
+  // untouched but wrecks hMean/dP/Rjc — these pins close that hole. Values from
+  // validation/golden/expected/wasm-cpu/plate-sp-waterblock.json (the web oracle).
+  {
+    cryo::PlateSimInput gin;
+    gin.mesh = cryo::plate::generateSamplePlate();
+    gin.voxelSize = 0.001;
+    gin.material = cryo::PlateMaterial{"copper", 390};
+    gin.hCoolant = 5000;
+    gin.Tcoolant = 300;
+    gin.wettedMode = cryo::WettedMode::InternalChannels;
+    gin.load.sources.push_back(cryo::HeatSourceRect{0.01, 0.01, 0.04, 0.04, 200, std::nullopt});
+    cryo::ChannelFlowSpec spec;
+    spec.refrigerant = "Water";
+    spec.mdotTotal = 0.02;
+    spec.inletPressure = 200000.0;
+    spec.inletEnthalpy = 0;
+    spec.phase = cryo::ChannelPhase::SinglePhase;
+    spec.inletTemperature = 300;
+    cryo::PortBox gInlet;
+    gInlet.min = {0.0015, 0, 0};
+    gInlet.max = {0.004, 0.06, 0.008};
+    cryo::PortBox gOutlet;
+    gOutlet.min = {0.056, 0, 0};
+    gOutlet.max = {0.0585, 0.06, 0.008};
+    spec.inlet = gInlet;
+    spec.outlet = gOutlet;
+    spec.maxOuterIterations = 30;
+    gin.channels = spec;
+
+    cryostudio::PlatePrepResult gp = cryostudio::preparePlateRun(*props, gin);
+    check(gp.liquidTable.has_value(), "sp golden pin: app prep builds the table");
+    cryo::PlateSimResult gr = cryo::plate::simulatePlate(gp.input, gp.table, nullptr, {},
+                                                         gp.liquidTable, gp.scTable);
+    check(gr.ok && gr.channels.has_value(), "sp golden pin: app-path solve ok with channels");
+    if (gr.ok && gr.channels.has_value()) {
+      const auto relOk = [](double a, double e, double tol) {
+        return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
+      };
+      // Case gates: dTmaxK 0.001, rjcRelTol 0.0005, mdotRelTol 0.0005.
+      check(std::abs(gr.Tmax - 367.2005589477206) <= 0.001, "sp golden pin: Tmax");
+      check(std::abs(gr.TbaseAvg - 364.8034981538483) <= 0.001, "sp golden pin: TbaseAvg");
+      check(relOk(gr.Rjc, 0.32401749076924147, 0.0005), "sp golden pin: Rjc");
+      check(gr.channels->mixedExitTemperature.has_value() &&
+                std::abs(*gr.channels->mixedExitTemperature - 302.3923367900877) <= 0.001,
+            "sp golden pin: mixedExitTemperature");
+      check(relOk(gr.channels->totalDP, 29.11057797533087, 0.0005), "sp golden pin: totalDP");
+      check(gr.channels->channels.size() == 5, "sp golden pin: 5 channels");
+      if (gr.channels->channels.size() == 5) {
+        const double expDP[5] = {29.11601997044636, 29.10639218246797, 29.10313291210332,
+                                 29.10827618034091, 29.1190685396723};
+        const double expH[5] = {628.5425784998703, 628.5762157325089, 628.5876036480203,
+                                628.5696421344641, 628.5319518145499};
+        for (int i = 0; i < 5; ++i) {
+          const cryo::ChannelResult& ch = gr.channels->channels[static_cast<std::size_t>(i)];
+          check(relOk(ch.mdot, 0.004, 0.0005), "sp golden pin: per-channel mdot");
+          check(relOk(ch.dP, expDP[i], 0.0005), "sp golden pin: per-channel dP");
+          // hMean is THE transport-column-sensitive value (h = Nu·k/Dh via μ through Re).
+          check(relOk(ch.hMean, expH[i], 0.0005), "sp golden pin: per-channel hMean");
+        }
+      }
+    }
+  }
+}
+
+// Cap-review MAJOR 1 (pre-existing, adjacent to the faa2356 sp fix): the native APP path never
+// built the nucleatePool bath SatTable — web routes wettedMode==='bath' → prepareBathRun
+// (engine.worker.ts:75-79), but the native preparePlateRun had NO bath branch, so the shipped
+// "LN2 pot" preset (Nitrogen, CoolProp-sourced) hit runBath's critical BATH_TABLE_MISSING and
+// returned a bare grid via every app/CLI seam, while the web app solves it fine. Dry-ice
+// (naturalConvection/IPA) and Novec 649 (embedded table) were unaffected. This drives the REAL
+// assembly (loadPlateDesignPreset("ln2-pot") → plateInput → preparePlateRun → simulatePlate) and
+// pins the headline + bath readouts column-wise against the α plate-bath-ln2-pot golden expected
+// (the web oracle) within the case's own gates.
+void checkBathAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("ln2-pot");
+  st.plate.voxelSize = 0.002;  // the golden case's voxel (the preset seeds mesh/config, not voxel)
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "the loaded LN2 pot preset assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->wettedMode == cryo::WettedMode::Bath && input->bath.has_value() &&
+            input->bath->family == cryo::BathFamily::NucleatePool &&
+            input->bath->fluid == "Nitrogen",
+        "the assembled LN2 pot input carries a Nitrogen nucleatePool bath spec");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  check(prep.table.has_value(),
+        "app prep builds the Nitrogen pool SatTable (not a silent BATH_TABLE_MISSING)");
+  check(!prep.liquidTable.has_value() && !prep.scTable.has_value(),
+        "app prep leaves the liquid/supercritical slots empty for bath");
+  cryo::PlateSimResult r = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                      prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) r.warnings.push_back(w);
+  check(r.ok, "app-path LN2 pot bath solve succeeds");
+  check(!hasCode(r.warnings, "BATH_TABLE_MISSING"),
+        "app-path LN2 pot carries no BATH_TABLE_MISSING (the table was built)");
+  check(hasCode(r.warnings, "BATH_OPEN_ATMOSPHERE"),
+        "app-path LN2 pot carries the golden's BATH_OPEN_ATMOSPHERE caveat");
+  check(r.bath.has_value(), "app-path LN2 pot carries bath readouts (the bath solve ran)");
+
+  // Column-wise pin vs validation/golden/expected/wasm-cpu/plate-bath-ln2-pot.json within the
+  // case gates (dTmaxK 0.001, rjcRelTol 5e-4) + the bath_golden_test readout tolerances.
+  const auto relOk = [](double a, double e, double tol) {
+    return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
+  };
+  check(std::abs(r.Tmax - 85.66786175251585) <= 0.001, "bath golden pin: Tmax");
+  check(std::abs(r.TbaseAvg - 85.03317605536036) <= 0.001, "bath golden pin: TbaseAvg");
+  check(relOk(r.Rjc, 0.19195455363549813, 0.0005), "bath golden pin: Rjc");
+  if (r.bath.has_value()) {
+    check(relOk(r.bath->poolDuty, 40.00001373589148, 1e-3), "bath golden pin: poolDuty");
+    check(relOk(r.bath->levelFraction, 0.6455883979797363, 1e-3), "bath golden pin: levelFraction");
+    check(r.bath->boiloffLh.has_value() &&
+              relOk(*r.bath->boiloffLh, 0.8969018725107866, 5e-3),
+          "bath golden pin: boiloffLh");
+    check(r.bath->chfRatio.has_value() && relOk(*r.bath->chfRatio, 0.34173615272921853, 5e-3),
+          "bath golden pin: chfRatio");
+    check(r.bath->timeToDryS.has_value() && relOk(*r.bath->timeToDryS, 29.87639765485573, 5e-3),
+          "bath golden pin: timeToDryS");
+  }
+
+  // FAILURE LEG: an unreadable nucleatePool fluid ⇒ no table from the prep (its warnings are the
+  // builder's own, web-mirrored) and the solve surfaces EXACTLY one critical BATH_TABLE_MISSING
+  // with no bath readouts (runBath owns the terminal code — mirror of the web discipline).
+  cryo::PlateSimInput bad = *input;
+  bad.bath->fluid = "NOTAFLUID";
+  cryostudio::PlatePrepResult badPrep = cryostudio::preparePlateRun(*props, bad);
+  check(!badPrep.table.has_value(), "bath fallback: no table for an unreadable fluid");
+  cryo::PlateSimResult fb = cryo::plate::simulatePlate(badPrep.input, badPrep.table, nullptr, {},
+                                                       badPrep.liquidTable, badPrep.scTable);
+  for (const cryo::SimWarning& w : badPrep.warnings) fb.warnings.push_back(w);
+  int bathTableMissing = 0;
+  for (const cryo::SimWarning& w : fb.warnings)
+    if (w.code == "BATH_TABLE_MISSING") ++bathTableMissing;
+  check(bathTableMissing == 1,
+        "bath fallback: exactly one critical BATH_TABLE_MISSING from the solve core");
+  check(!fb.bath.has_value(), "bath fallback: no bath readouts on the refused solve");
 }
 #endif  // CRYO_HAVE_COOLPROP
 
@@ -261,6 +404,7 @@ int main() {
 #ifdef CRYO_HAVE_COOLPROP
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
+  checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
 #endif
   return failures == 0 ? 0 : 1;
 }

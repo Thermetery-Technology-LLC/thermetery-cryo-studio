@@ -16,6 +16,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "bath_fluids.hpp"  // cryo::plate::bathFluidUsesTable (libs/plate/src, reached via CMake)
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
 #include "cryo/conduction.hpp"
@@ -153,6 +154,13 @@ int runPlateE2eCommand(const Options& opts) {
   cryo::PlateSimInput solvedInput = *input;
   const bool needsFloodedPrep =
       input->wettedMode == cryo::WettedMode::FloodedPool && input->flooded.has_value();
+  // Cap-review MAJOR 1 (E7α app wiring): a nucleatePool bath on a CoolProp-sourced fluid needs its
+  // pool SatTable built by the prep; naturalConvection / embedded-table fluids stay props-less
+  // (the plain branch), mirroring the doAuto worker predicate.
+  const bool needsBathPrep = input->wettedMode == cryo::WettedMode::Bath &&
+                             input->bath.has_value() &&
+                             input->bath->family == cryo::BathFamily::NucleatePool &&
+                             !cryo::plate::bathFluidUsesTable(input->bath->fluid);
 
   // This owner must outlive the nested SolverThread below. The worker receives only a non-owning
   // pointer so sync/async use one Vulkan context and one process-global volk dispatch table.
@@ -166,12 +174,13 @@ int runPlateE2eCommand(const Options& opts) {
     }
   }
 
-  if (input->channels.has_value() || needsFloodedPrep) {
+  if (input->channels.has_value() || needsFloodedPrep || needsBathPrep) {
 #ifdef CRYO_HAVE_COOLPROP
     std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
     // preparePlateRun mirrors the web engine.worker runPlate dispatch (channels-by-phase incl. E7ζ
-    // supercritical | flooded): a supercritical spec builds its dense CO2 table (or emits the
-    // SC_SUBCRITICAL_PRESSURE refusal) instead of silently degrading to E0 (review contracts#1).
+    // supercritical | bath | flooded): a supercritical spec builds its dense CO2 table (or emits
+    // the SC_SUBCRITICAL_PRESSURE refusal) and a nucleatePool bath builds its pool SatTable
+    // instead of silently degrading (review contracts#1; cap-review MAJOR 1).
     PlatePrepResult prepared = preparePlateRun(*props, *input);
     solvedInput = prepared.input;
     cryo::PlateSimResult result = cryo::plate::simulatePlate(
@@ -187,6 +196,10 @@ int runPlateE2eCommand(const Options& opts) {
         input->channels.has_value()
             ? "plate channels (E1) unavailable — this shell was built without CoolProp. Rebuild "
               "with CRYO_BUILD_COOLPROP=ON to solve channels, or disable channels for an E0 solve."
+        : needsBathPrep
+            ? "plate bath unavailable for this fluid — this shell was built without CoolProp. "
+              "Rebuild with CRYO_BUILD_COOLPROP=ON to build the pool saturation table, or pick a "
+              "table/naturalConvection bath fluid."
             : "flooded pool unavailable — this shell was built without CoolProp. Rebuild with "
               "CRYO_BUILD_COOLPROP=ON to build the pool saturation table.");
 #endif

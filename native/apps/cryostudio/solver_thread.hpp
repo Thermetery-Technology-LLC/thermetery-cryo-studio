@@ -81,6 +81,19 @@ ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSi
 // designs unable to run --run-plate/--plate-async/--check-input-vs-lower).
 ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
 
+// E7α bath app wiring (cap-review MAJOR 1, resolved at integration): worker-side bath prep — 1:1
+// port of channelsPrep.ts prepareBathRun (the prepareFloodedRun twin, D-E7-4). Not a bath input
+// (or `bath` absent) ⇒ verbatim pass-through (the engine's BATH_SOURCE_MISSING case);
+// naturalConvection (dry-ice/IPA) ⇒ pass-through (the IPA liquid table is hardcoded inside
+// simulatePlate); an embedded-table nucleatePool fluid (E7ε, e.g. Novec 649) ⇒ pass-through (the
+// engine supplies the embedded BathSatTable). Otherwise builds the nucleatePool pool SatTable
+// over the same [0.4·P, 1.6·P]/128-knot policy as flooded/channels, centered on the open-pot
+// pressure (absent ⇒ 101325 Pa). A build failure returns table = nullopt + the BUILDER's own
+// warnings; a thrown failure yields a critical CHANNEL_TABLE_MISSING ("prepareBathRun('{fluid}'):
+// {message}"). The ENGINE (runBath) owns the terminal BATH_TABLE_MISSING when the table is
+// absent — this prep never emits it (mirror of the web discipline). NEVER throws.
+ChannelsPrepResult prepareBathRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+
 // E7ζ: worker-side supercritical (sCO2) prep — 1:1 port of channelsPrep.ts
 // prepareSupercriticalRun (D-E7-25/26, review contracts#1). Reads Pcrit(fluid); when the operating
 // pressure is at/below it, emits a CRITICAL SC_SUBCRITICAL_PRESSURE and returns no table (the

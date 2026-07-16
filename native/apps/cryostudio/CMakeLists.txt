@@ -411,7 +411,7 @@ if(CRYO_BUILD_TESTS)
     tests/solver_thread_test.cpp
     solver_thread.cpp)
   target_include_directories(cryostudio_solver_thread_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
   if(CRYO_BUILD_COOLPROP)
     target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_props)
