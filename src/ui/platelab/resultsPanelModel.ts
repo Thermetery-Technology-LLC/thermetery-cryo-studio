@@ -8,6 +8,7 @@
  * reference and is therefore safe to memoize without retaining a large grid.
  */
 import type {
+  BathResult,
   BoilingCorrelation,
   ChannelResult,
   ContactSourceResult,
@@ -17,7 +18,18 @@ import type {
   SimWarning,
 } from '../../engine/types';
 import type { PlateResultPresentationProvenance } from '../../store/plateMeshState';
-import { fmt, fmtDeltaP, fmtK, fmtQ, fmtRes, fmtT, toGs } from '../units';
+import {
+  fmt,
+  fmtBoiloff,
+  fmtChfRatio,
+  fmtDeltaP,
+  fmtK,
+  fmtQ,
+  fmtRes,
+  fmtT,
+  fmtTimeToDry,
+  toGs,
+} from '../units';
 import { junctionEstimates } from './geometry';
 
 export type PlateResultTone = 'default' | 'hot' | 'ok' | 'warning' | 'critical';
@@ -64,6 +76,11 @@ export interface PlateFloodedPresentation {
   hint: string | null;
 }
 
+export interface PlateBathPresentation {
+  title: string;
+  rows: PlateResultRow[];
+}
+
 export interface PlateResultsReadyPresentation {
   kind: 'ready';
   main: PlateResultRow[];
@@ -72,6 +89,7 @@ export interface PlateResultsReadyPresentation {
   contacts: PlateResultRow[] | null;
   channels: PlateChannelsPresentation | null;
   flooded: PlateFloodedPresentation | null;
+  bath: PlateBathPresentation | null;
   warnings: SimWarning[];
 }
 
@@ -267,6 +285,34 @@ function floodedPresentation(flooded: FloodedChargeResult): PlateFloodedPresenta
   };
 }
 
+// E7δ bath readouts (BathResult). Level/area/duty always; the LN2-only boil-off / time-to-dry /
+// CHF-margin / peak-superheat and the dry-ice-only bath temperature are present iff the solve set
+// them (the D-E7-7 present-IFF-family rule — a non-finite guarded scalar is simply absent).
+function bathPresentation(bath: BathResult): PlateBathPresentation {
+  const rows: PlateResultRow[] = [
+    plainRow('Liquid level', `${fmt(bath.levelFraction * 100, 1)} %`),
+    plainRow('Submerged area', `${fmt(bath.submergedArea * 1e4, 1)} cm²`),
+    plainRow('Pool duty', fmtQ(bath.poolDuty)),
+  ];
+  if (bath.boiloffLh !== undefined) rows.push(plainRow('Boil-off', fmtBoiloff(bath.boiloffLh)));
+  if (bath.timeToDryS !== undefined) {
+    rows.push(plainRow('Time to dry', fmtTimeToDry(bath.timeToDryS)));
+  }
+  if (bath.chfRatio !== undefined) {
+    const tone: PlateResultTone =
+      bath.chfRatio >= 1 ? 'critical' : bath.chfRatio >= 0.7 ? 'warning' : 'default';
+    rows.push(plainRow('CHF margin', fmtChfRatio(bath.chfRatio), tone));
+  }
+  if (bath.peakWallSuperheat !== undefined) {
+    rows.push(plainRow('Peak wall superheat', fmtK(bath.peakWallSuperheat)));
+  }
+  if (bath.Tbath !== undefined) rows.push(plainRow('Bath temperature', fmtT(bath.Tbath)));
+  return {
+    title: bath.family === 'naturalConvection' ? 'Dry-ice bath' : 'LN2 pot',
+    rows,
+  };
+}
+
 export function presentPlateResults(
   result: PlateSimResult | null,
   running: boolean,
@@ -294,6 +340,7 @@ export function presentPlateResults(
       : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
     flooded: result.flooded ? floodedPresentation(result.flooded) : null,
+    bath: result.bath ? bathPresentation(result.bath) : null,
     warnings: [...result.warnings],
   };
 }

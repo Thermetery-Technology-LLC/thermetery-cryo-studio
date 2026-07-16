@@ -4,23 +4,37 @@
  * Store state is SI; inputs edit in display units (°C, mm) via units.ts.
  */
 import { selectWorkerStatus, useAppStore } from '../../store/appStore';
-import { fmt, fmtT, fromC, fromMm, toC, toMm } from '../units';
+import type { PlateChannelsUI } from '../../store/appStore';
+import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
 import ChannelsCard from './ChannelsCard';
 import NumberField from './NumberField';
 import {
   WETTED_HELP,
+  WETTED_SELECT_OPTIONS,
+  defaultPouredValue,
   estimateGridCells,
   formatGridCells,
+  fromGs,
   gridCellCapNote,
+  reducePlateChannelsPatch,
   reducePlateControlIntent,
+  wettedSelectionIntent,
+  wettedSelectionValue,
   type PlateControlIntent,
+  type WettedSelection,
 } from './platePanelModel';
 
 function dispatchPlateControlIntent(intent: PlateControlIntent): void {
   const state = useAppStore.getState();
   const patch = reducePlateControlIntent(state.plate, intent);
   if (patch) state.setPlate(patch);
+}
+
+function patchCurrentChannels(patch: Partial<PlateChannelsUI>): void {
+  const state = useAppStore.getState();
+  const channels = reducePlateChannelsPatch(state.plate.channels, patch);
+  if (channels) state.setPlate({ channels });
 }
 
 export default function ControlsPanel() {
@@ -163,16 +177,18 @@ export default function ControlsPanel() {
         <label htmlFor="pl-wetted">Wetted surfaces</label>
         <select
           id="pl-wetted"
-          value={plate.wettedMode}
+          value={wettedSelectionValue(plate.wettedMode, plate.channels.bathFamily)}
           onChange={(e) =>
-            dispatchPlateControlIntent({
-              wettedMode: e.currentTarget.value as 'internalChannels' | 'allExceptBase' | 'floodedPool',
-            })
+            dispatchPlateControlIntent(
+              wettedSelectionIntent(e.currentTarget.value as WettedSelection),
+            )
           }
         >
-          <option value="internalChannels">Internal channels</option>
-          <option value="allExceptBase">All except base</option>
-          <option value="floodedPool">Flooded pool</option>
+          {WETTED_SELECT_OPTIONS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
         <p className="hint">{WETTED_HELP[plate.wettedMode]}</p>
       </div>
@@ -224,6 +240,95 @@ export default function ControlsPanel() {
             Pool refrigerant + pressure come from the Channels source fields (manual or from
             cycle).
           </p>
+        </>
+      ) : null}
+
+      {plate.wettedMode === 'bath' ? (
+        <>
+          <div className="pl-field">
+            <label>Bath fluid</label>
+            <p className="hint mono">{plate.channels.bathFluid}</p>
+          </div>
+
+          {plate.channels.bathFamily === 'nucleatePool' ? (
+            <div className="pl-field">
+              <label htmlFor="pl-bath-p">Pool pressure</label>
+              <NumberField
+                value={toBar(plate.channels.bathPressure)}
+                digits={2}
+                min={0.1}
+                max={2000}
+                step={0.1}
+                suffix="bar"
+                ariaLabel="Bath pool pressure"
+                onCommit={(bar) => patchCurrentChannels({ bathPressure: fromBar(bar) })}
+              />
+              <p className="hint">Open-pot pressure; the pool boils at Tsat of this pressure.</p>
+            </div>
+          ) : (
+            <div className="pl-field">
+              <label htmlFor="pl-bath-t">Bath temperature</label>
+              <NumberField
+                value={toC(plate.channels.bathTemp)}
+                digits={1}
+                min={-120}
+                max={40}
+                step={1}
+                suffix="°C"
+                ariaLabel="Bath bulk temperature"
+                onCommit={(c) => patchCurrentChannels({ bathTemp: fromC(c) })}
+              />
+              <p className="hint">Fixed bath bulk temperature (dry-ice/IPA slurry ≈ −78.5 °C).</p>
+            </div>
+          )}
+
+          <div className="pl-field">
+            <label htmlFor="pl-bath-basis">Poured amount</label>
+            <select
+              id="pl-bath-basis"
+              value={plate.channels.bathPouredBasis}
+              onChange={(e) => {
+                const basis = e.currentTarget.value as 'volume' | 'mass';
+                patchCurrentChannels({
+                  bathPouredBasis: basis,
+                  bathPouredValue: defaultPouredValue(basis),
+                });
+              }}
+            >
+              <option value="volume">by volume</option>
+              <option value="mass">by mass</option>
+            </select>
+            {plate.channels.bathPouredBasis === 'volume' ? (
+              <NumberField
+                value={toCm3(plate.channels.bathPouredValue)}
+                digits={1}
+                min={0.1}
+                max={1000000}
+                step={1}
+                suffix="mL"
+                ariaLabel="Poured volume"
+                onCommit={(mL) => patchCurrentChannels({ bathPouredValue: fromCm3(mL) })}
+              />
+            ) : (
+              <NumberField
+                value={toGs(plate.channels.bathPouredValue)}
+                digits={1}
+                min={0.1}
+                max={1000000}
+                step={1}
+                suffix="g"
+                ariaLabel="Poured mass"
+                onCommit={(g) => patchCurrentChannels({ bathPouredValue: fromGs(g) })}
+              />
+            )}
+          </div>
+
+          {plate.channels.bathSeal === null ? (
+            <p className="warn-text">
+              No interior cavity seal set — load a pot design preset so the bath solve can classify
+              the enclosed cavity.
+            </p>
+          ) : null}
         </>
       ) : null}
 
