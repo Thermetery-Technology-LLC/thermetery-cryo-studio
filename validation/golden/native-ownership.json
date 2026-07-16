@@ -106,6 +106,16 @@
       "ledgerMode": "delegated",
       "nativeGate": "plate::singlephase_golden_test"
     },
+    "plate-sc-sco2": {
+      "kind": "plate-sc",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::supercritical_golden_test"
+    },
+    "plate-sc-sco2-mild": {
+      "kind": "plate-sc",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::supercritical_golden_test"
+    },
     "plate-tec-e0": {
       "kind": "plate-tec",
       "ledgerMode": "delegated",

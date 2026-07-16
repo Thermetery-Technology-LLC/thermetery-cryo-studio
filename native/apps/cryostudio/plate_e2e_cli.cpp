@@ -169,12 +169,13 @@ int runPlateE2eCommand(const Options& opts) {
   if (input->channels.has_value() || needsFloodedPrep) {
 #ifdef CRYO_HAVE_COOLPROP
     std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
-    ChannelsPrepResult prepared = input->channels.has_value()
-                                      ? prepareChannelsRun(*props, *input)
-                                      : prepareFloodedRun(*props, *input);
+    // preparePlateRun mirrors the web engine.worker runPlate dispatch (channels-by-phase incl. E7ζ
+    // supercritical | flooded): a supercritical spec builds its dense CO2 table (or emits the
+    // SC_SUBCRITICAL_PRESSURE refusal) instead of silently degrading to E0 (review contracts#1).
+    PlatePrepResult prepared = preparePlateRun(*props, *input);
     solvedInput = prepared.input;
-    cryo::PlateSimResult result =
-        cryo::plate::simulatePlate(prepared.input, prepared.table, syncBackend.get());
+    cryo::PlateSimResult result = cryo::plate::simulatePlate(
+        prepared.input, prepared.table, syncBackend.get(), {}, std::nullopt, prepared.scTable);
     for (cryo::SimWarning& warning : prepared.warnings) {
       result.warnings.push_back(std::move(warning));
     }

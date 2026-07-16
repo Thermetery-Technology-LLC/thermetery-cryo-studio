@@ -80,6 +80,44 @@ ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSi
 // (Gate-P2 review fix — the sync path previously prepped channels only, leaving flooded
 // designs unable to run --run-plate/--plate-async/--check-input-vs-lower).
 ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+
+// E7ζ: worker-side supercritical (sCO2) prep — 1:1 port of channelsPrep.ts
+// prepareSupercriticalRun (D-E7-25/26, review contracts#1). Reads Pcrit(fluid); when the operating
+// pressure is at/below it, emits a CRITICAL SC_SUBCRITICAL_PRESSURE and returns no table (the
+// refusal — the engine dispatch then falls through to the bare E0 result carrying NEITHER e7-sc
+// provenance NOR SC_EXPERIMENTAL, exactly as the web). Otherwise builds the dense deterministic
+// SupercriticalPropTable over the worker RANGE band [Tin, max(Tin+60, T(h_in+1.5·ΣP/ṁ)+100)] via
+// CoolProp wrapped as an ScPropsSource (PropsError → NaN, the web row-drop equivalent), resolves
+// inletEnthalpy off the low knot on a COPY of the input, and returns the table. This prep is the
+// SOLE emitter of the SC no-table warnings (the recorded deviation from the dispatch-is-sole-emitter
+// rule — it needs Pcrit, which the CoolProp-free plate module cannot read). NEVER throws.
+struct SupercriticalPrepResult {
+  cryo::PlateSimInput input;
+  std::optional<cryo::SupercriticalPropTable> scTable;  ///< nullopt ⇒ E0 (refusal or failed build).
+  std::vector<cryo::SimWarning> warnings;
+};
+SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
+                                                const cryo::PlateSimInput& input);
+
+// Unified channels/flooded prep dispatcher — the native mirror of engine.worker.ts runPlate's
+// phase dispatch (review contracts#1). Both native app seams (the doAuto worker path and the
+// headless plate_e2e_cli sync path) call this so neither can silently E0 a supercritical spec:
+//   * channels present ⇒ EXHAUSTIVE switch on channels.phase (no default — a future ChannelPhase
+//     fails to compile): Supercritical ⇒ prepareSupercriticalRun (the sc table + refusal);
+//     SinglePhase / TwoPhase ⇒ prepareChannelsRun (the two-phase SatTable). singlePhase's dedicated
+//     liquid-table build is not ported to the native app (buildLiquidPropTable stays worker/golden-
+//     side); it degrades to the uniform-h solve emitting SP_PROPS_RANGE via simulatePlate, the
+//     pre-existing accepted β app-wiring gap — a later slice, NOT a silent supercritical E0.
+//   * otherwise ⇒ prepareFloodedRun (the pool SatTable; pass-through when not a resolved pool).
+// The result carries WHICHEVER table the phase produced; the caller passes both slots into
+// simulatePlate (one is always nullopt). NEVER throws.
+struct PlatePrepResult {
+  cryo::PlateSimInput input;
+  std::optional<cryo::SatTable> table;                  ///< two-phase / flooded / (unused) sp path.
+  std::optional<cryo::SupercriticalPropTable> scTable;  ///< E7ζ supercritical path.
+  std::vector<cryo::SimWarning> warnings;
+};
+PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
 #endif  // CRYO_HAVE_COOLPROP
 
 class SolverThread {

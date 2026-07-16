@@ -11,9 +11,11 @@
 import { bathFluidUsesTable } from '../plate/bath/fluids';
 import { buildSatTable, makeSatInterp } from '../plate/channels/satTable';
 import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
+import { buildSupercriticalPropTable } from '../plate/channels/supercritical/propTable';
+import { scPropsRange, scSubcriticalPressure } from '../plate/channels/supercritical/warnings';
 import { PropsError } from '../props/api';
 import type { PropsAPI } from '../props/api';
-import type { LiquidPropTable, PlateSimInput, SatTable, SimWarning } from '../types';
+import type { LiquidPropTable, PlateSimInput, SatTable, SimWarning, SupercriticalPropTable } from '../types';
 
 /** SimWarning code emitted when the saturation table cannot be built at all. */
 export const CHANNEL_TABLE_MISSING = 'CHANNEL_TABLE_MISSING';
@@ -259,5 +261,103 @@ export function prepareSinglePhaseRun(props: PropsAPI, input: PlateSimInput): Si
     // Any PropsAPI throw ⇒ no table; the dispatch emits the single terminal SP_PROPS_RANGE (dedup,
     // review contracts#1). Resilient: the prep never throws out (the E1 table-missing discipline).
     return { input, liquidTable: null, warnings: [] };
+  }
+}
+
+/** Safety factor on the adiabatic exit-enthalpy rise for the supercritical band top. */
+const SC_RANGE_MARGIN = 1.5;
+/**
+ * Wall allowance ABOVE the adiabatic bulk exit temperature, K. The Jackson closure looks props up
+ * at the WALL temperature (ρ_w, h_w), which runs above the bulk — near/past the deterioration
+ * onset by hundreds of K — so the band must extend beyond the bulk exit. Beyond the band the
+ * clamp-consistent closure (hField.ts) pins the wall state at the band edge (finite, deterministic)
+ * and flags SC_PROPS_RANGE (info); the allowance keeps ordinary well-cooled cases un-clamped.
+ */
+const SC_WALL_ALLOWANCE_K = 100;
+/** Minimum supercritical table span, K — a zero/low-load case still straddles Tpc with headroom. */
+const SC_MIN_SPAN_K = 60;
+
+export interface SupercriticalPrepResult {
+  input: PlateSimInput;
+  scTable: SupercriticalPropTable | null;
+  warnings: SimWarning[];
+}
+
+/**
+ * Prepare a `runPlateSim` call for the E7ζ supercritical (sCO2) path (D-E7-25/26 — EXPERIMENTAL),
+ * the `prepareSinglePhaseRun` twin for a supercritical fluid:
+ *
+ *  - `channels` absent OR `channels.phase !== 'supercritical'` ⇒ verbatim pass-through.
+ *  - **P > Pcrit validation (the refusal, D-E7-25):** reads `Pcrit(fluid)` from CoolProp; if the
+ *    operating pressure is at or below it, emits a CRITICAL `SC_SUBCRITICAL_PRESSURE` and returns a
+ *    null table — the engine dispatch then falls through to the bare E0 result (no e7-sc provenance,
+ *    no SC_EXPERIMENTAL). This lives HERE (not in the CoolProp-free plate module) because it needs
+ *    `Pcrit`; consequently this prep — not the dispatch — is the SOLE emitter of the SC no-table
+ *    warnings (the recorded deviation from the β dispatch-is-sole-emitter rule).
+ *  - Otherwise builds the dense deterministic `SupercriticalPropTable` over `[T_in, T_in + ΔT_max]`
+ *    at the operating pressure via CoolProp (R744 CO2). `ΔT_max = SC_RANGE_MARGIN × Σpower/(ṁ·cp(T_in))`
+ *    floored at `SC_MIN_SPAN_K` (wide so the band straddles Tpc and the hot wall); the accuracy-based
+ *    refinement + the ≥90% cp-capture assertion live inside `buildSupercriticalPropTable`.
+ *  - Resolves `inletTemperature → inletEnthalpy` off the built table's low knot `h[0] = h(T_in, P)`.
+ *  - Build failure ⇒ a CRITICAL `SC_PROPS_RANGE` + null table (uniform-h fallback). This prep IS the
+ *    emitter (see above), so — unlike the β prep — it does NOT drop the terminal code.
+ */
+export function prepareSupercriticalRun(props: PropsAPI, input: PlateSimInput): SupercriticalPrepResult {
+  const channels = input.channels;
+  if (!channels || channels.phase !== 'supercritical') {
+    return { input, scTable: null, warnings: [] };
+  }
+
+  const fluid = channels.refrigerant;
+  const Tin = channels.inletTemperature;
+  if (Tin === undefined || !Number.isFinite(Tin)) {
+    return { input, scTable: null, warnings: [scPropsRange(fluid, 'inlet temperature missing')] };
+  }
+  const P = channels.inletPressure;
+
+  // --- P > Pcrit refusal (D-E7-25) --------------------------------------------------------------
+  try {
+    const Pcrit = props.Pcrit(fluid);
+    if (!(P > Pcrit)) {
+      return { input, scTable: null, warnings: [scSubcriticalPressure(P, Pcrit)] };
+    }
+  } catch (err) {
+    if (!(err instanceof PropsError)) throw err;
+    return { input, scTable: null, warnings: [scPropsRange(fluid, `could not read Pcrit — ${err.message}`)] };
+  }
+
+  try {
+    const totalPower = input.load.sources.reduce((s, r) => s + (r.power > 0 ? r.power : 0), 0);
+    // Band top from the ADIABATIC EXIT ENTHALPY, not cp(T_in): near the pseudo-critical line the
+    // inlet cp is spike-inflated (~7 kJ/kgK at 305 K/8 MPa vs ~2 kJ/kgK past the spike), so a
+    // Q/(ṁ·cp_in) temperature estimate collapses across the very region the march must traverse.
+    // T(h_in + margin·Q/ṁ) via CoolProp's H,P inverse is exact through the spike; the wall
+    // allowance then covers the Jackson wall lookups (see SC_WALL_ALLOWANCE_K).
+    let tExit = Tin;
+    try {
+      const hIn = props.props('H', 'T', Tin, 'P', P, fluid);
+      if (channels.mdotTotal > 0 && totalPower > 0) {
+        const hAdb = hIn + (SC_RANGE_MARGIN * totalPower) / channels.mdotTotal;
+        tExit = props.props('T', 'H', hAdb, 'P', P, fluid);
+      }
+    } catch (err) {
+      if (!(err instanceof PropsError)) throw err;
+    }
+    const tHi = Math.max(Tin + SC_MIN_SPAN_K, tExit + SC_WALL_ALLOWANCE_K);
+
+    const { table, warnings } = buildSupercriticalPropTable(props, fluid, Tin, tHi, P);
+    if (!table) {
+      // Build failed (or cp-capture below floor) — this prep is the sole emitter, so surface the
+      // critical SC_PROPS_RANGE (the build returns its own message; keep it).
+      return { input, scTable: null, warnings: warnings.length > 0 ? warnings : [scPropsRange(fluid, 'table build failed')] };
+    }
+    const copiedInput: PlateSimInput = {
+      ...input,
+      channels: { ...channels, inletEnthalpy: table.h[0] },
+    };
+    return { input: copiedInput, scTable: table, warnings: [] };
+  } catch (err) {
+    if (!(err instanceof PropsError)) throw err;
+    return { input, scTable: null, warnings: [scPropsRange(fluid, `table build threw — ${err.message}`)] };
   }
 }
