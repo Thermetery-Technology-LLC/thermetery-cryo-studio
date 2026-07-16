@@ -99,6 +99,7 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       "plate::e1_coolprop",
       "plate::flooded_coolprop",
       "plate::bath_golden_test",
+      "plate::tec_golden_test",
       "cryostudio::cycle_demo1",
       "cryostudio::cycle_demo2",
       "cryostudio::workshop_route_cycle",
@@ -114,6 +115,7 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       {"plate-e1", {"plate::system", "plate::e1_coolprop"}},
       {"plate-flooded", {"plate::flooded_coolprop"}},
       {"plate-bath", {"plate::bath_golden_test"}},
+      {"plate-tec", {"plate::tec_golden_test"}},
   };
   const fs::path root = validationRoot();
   const nlohmann::json doc = loadJsonFile(root / "golden" / "native-ownership.json");

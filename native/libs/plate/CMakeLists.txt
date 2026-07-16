@@ -225,6 +225,23 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endif()
 
+  # E7γ TEC system parity gate (delegated owner plate::tec_golden_test): the three tec goldens vs
+  # the web oracle. COOLPROP-FREE (E0 uniform-h + naturalConvection internal IPA table), always
+  # registered — the E0/runaway cases + the folded dry-ice bath need no CoolProp table.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/tec_golden_test.cpp")
+    add_executable(plate_tec_golden_test tests/tec_golden_test.cpp)
+    target_link_libraries(plate_tec_golden_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_tec_golden_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_tec_golden_test)
+    cryo_fp_strict(plate_tec_golden_test)
+    add_test(NAME "plate::tec_golden_test" COMMAND plate_tec_golden_test)
+    set_tests_properties("plate::tec_golden_test" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.
   add_test(NAME "plate::determinism_guard"
            COMMAND "${CMAKE_COMMAND}"
