@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { singlePhaseDP } from '../../../cycle/lineLoss';
+import { singlePhaseNu } from '../correlations';
 import type { ChannelBins } from '../geodesic';
 import { makeLiquidInterp } from './liquidTable';
 import { marchSinglePhaseChannel, type SinglePhaseMarchInput } from './march';
@@ -126,5 +127,49 @@ describe('marchSinglePhaseChannel', () => {
     expect(Array.from(a.h)).toEqual(Array.from(b.h));
     expect(Array.from(a.T)).toEqual(Array.from(b.T));
     expect(Object.is(a.dP, b.dP)).toBe(true);
+  });
+
+  // INDEPENDENT analytic gate (review F7): the exit temperature is checked against the closed-form
+  // single-channel ε-NTU effectiveness ε = 1 − exp(−NTU), NTU = h·A_wet/(ṁ·cp) — computed OUTSIDE
+  // the march. This is NOT the march's own Σ Q_bin = ṁ·cp·ΔT identity (which telescopes from the
+  // enthalpy update and catches only a summation bug). Here the per-bin duties come from Newton's
+  // cooling law Q_j = h·A_bin·(Tw − T_j) at a CONSTANT imposed wall temperature Tw; the march
+  // integrates them via enthalpy, and the converged exit-T must reproduce the effectiveness form.
+  it('independent NTU/effectiveness check: constant-Tw march reproduces ε = 1 − exp(−NTU)', () => {
+    const interp = makeLiquidInterp(fixtureTable()); // constant cp 4180, mu 1e-3, k 0.6
+    const N = 200;
+    const ds = 0.0005;
+    const A = 4e-6; // 2×2 mm
+    const Dh = 0.002;
+    const bins = uniformBins(N, ds, A, Dh);
+    const mdot = 1e-4;
+    const Tin = 300;
+    const Tw = 340; // constant imposed wall temperature (stays inside the table band)
+    const inletH = interp.hAtT(Tin);
+
+    // Constant properties in the fixture ⇒ h is constant along the channel.
+    const st = interp.atT(Tin);
+    const G = mdot / A;
+    const Re = (G * Dh) / st.mu;
+    const Pr = (st.cp * st.mu) / st.k;
+    const h = (singlePhaseNu(Re, Pr) * st.k) / Dh;
+    const cp = 4180;
+    const Pw = (4 * A) / Dh; // wetted perimeter (uniformBins convention)
+    const aBin = Pw * ds; // wetted area per bin
+    const Awet = Pw * (N * ds);
+    const NTU = (h * Awet) / (mdot * cp);
+    const TexitAnalytic = Tin + (Tw - Tin) * (1 - Math.exp(-NTU));
+
+    // Iterate the march to the constant-Tw fixed point: Q_j = h·A_bin·(Tw − T_j).
+    let r = marchSinglePhaseChannel({ mdot, bins, inletP: 1e5, inletH, Q: new Float64Array(N), interp, pFloor: 5e4 });
+    for (let iter = 0; iter < 100; iter++) {
+      const Q = new Float64Array(N);
+      for (let j = 0; j < N; j++) Q[j] = h * aBin * (Tw - r.T[j]);
+      r = marchSinglePhaseChannel({ mdot, bins, inletP: 1e5, inletH, Q, interp, pFloor: 5e4 });
+    }
+    // NTU here is ~2.5 (a meaningful effectiveness ~0.92); the exit-T matches the exp-based
+    // closed form within the explicit-Euler discretization (N = 200 ⇒ well under 1% of the span).
+    expect(NTU).toBeGreaterThan(1);
+    expect(Math.abs(r.exit.T - TexitAnalytic) / (Tw - Tin)).toBeLessThan(0.01);
   });
 });

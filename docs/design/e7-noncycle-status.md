@@ -100,3 +100,96 @@ sites are byte-mirrored factories (`bath.cpp`) exercised by-inspection.
 - Web (E7 kickoff @ `19a8abd`): vitest 1228 green; tsc clean; 18 goldens byte-match (15 pre-E7 + the
   3 bath cases landed across α.0-α.4).
 - Native (`dev-w64devkit-full`, CoolProp ON): full ctest 132/132 green (`-E gpu`).
+
+## Status — β (single-phase waterblock)
+
+Branch `e7/beta` off `e7/alpha` @ `67c82c7`. Single-phase is a discriminant on `ChannelFlowSpec`
+(`phase: 'singlePhase'`), reusing the E1 hydraulics/geometry and NEVER calling the boiling closure
+(D-E7-8). Absent `phase` ⇒ two-phase exactly (the two `plate-e1-*` goldens byte-frozen).
+
+| Item | State | Evidence |
+|---|---|---|
+| β.0 [F] contracts (both sides) | **DONE** (`2d83c17`) | `ChannelFlowSpec.phase?`/`inletTemperature?` (inletEnthalpy STAYS required — review contracts#10); `ChannelResult.phase?`; `PlateChannelsResult.phase?`+`mixedExitTemperature?` (post-assigned); new `LiquidPropTable` (SatTable-shaped twin, keyed on T — D-E7-9); `E7_SP_ENGINE_VERSION='e7-sp-0.1.0'` into `result.provenance` only, wired into `currentProvenanceVersions` (goldens:gen provenance gate); codes `SP_PROPS_RANGE`/`SP_BOILING_ONSET`/`SP_HIGH_EXIT_DT` (web factories + native `warnings_registry.cpp`); native twins (`ChannelPhase` enum, struct fields, `json_adapters`). Absent ⇒ byte-identical. Gate: web 1234/1234 (1232 + 2 determinism-guard tests for new sp sources), 18/18 goldens byte-identical, native 133/133. |
+| β.1 [F] engine (web) | **DONE** (`c3b7ac3`) | `channels/singlePhase/`: `liquidTable.ts` (`buildLiquidPropTable` + C¹ Fritsch–Carlson interp reused from `satTable.ts` — `atT`/`TfromH`/`atH`; SatTable liquid side REJECTED), `march.ts` (sensible: `h_out=h_in+Q/ṁ` the state, local `T=T(h)` off the inverted h column, `dT=q/(ṁ·cp)` a DIAGNOSTIC — review physics#8; no quality), `hField.ts` (`h=singlePhaseNu(Re,Pr)·k/Dh`, wall-independent), `couple.ts` (orchestrator reusing `splitFlow`+`geodesic`+`label`+the damped-Picard outer loop; boiling closure never reached; `SP_BOILING_ONSET` when peak `T_w>Tsat`; `SP_HIGH_EXIT_DT`; `LEDINEGG_RISK` NOT emitted — review physics#9). `flowSplit.ts` generalized type-only (byte-neutral, `MarchResult` default). Dispatch seam in `plate/index.ts` (phase branch). 33 web unit tests. Gate: web 1270/1270, 18/18 byte-identical. |
+| β.2 [O] props prep (worker) | **DONE** (`567e1b9`) | `prepareSinglePhaseRun` (`channelsPrep.ts`): builds the LiquidPropTable over `[T_in, T_in+ΔT_max]` at operating P via CoolProp Water (ΔT_max = 1.5·Σpower/(ṁ·cp) floored at 10 K; `buildLiquidPropTable` clamps the top below `Tsat`), resolves `inletTemperature→inletEnthalpy` off the low knot (copy, never mutates), build failure ⇒ `SP_PROPS_RANGE` + uniform-h fallback (D-E7-9). Worker dispatch routes `phase==='singlePhase'` to the sp prep + `runPlateSim`'s liquidTable slot. 4 prep tests + 1 real-CoolProp e2e smoke (Water: mixedExitT 302.4K, Tmax 367.2K, Rjc 0.324, dP 29.1Pa, duty 200W — energy closes). Gate: web 1275/1275, 18/18. |
+| β.3 [O] native port (1:1) | **DONE** (`8806bf8`) | `native/libs/plate/src/channels/singlePhase/*`: liquidTable (LiquidInterp reusing `fcTangents`/`hermite`), march, hField, flowSplit (specialized — deviation below), warnings (byte-pinned `toFixed(2)`), couple. `simulate.{hpp,cpp}` liquidTable param + phase dispatch. `plate::singlephase_unit` (interp round-trip, march enthalpy invariant + T-from-h + determinism, byte-pinned SP messages). Determinism guard (GLOB_RECURSE) covers the new sources. Gate: native ctest `-E gpu` **134/134** (133 + singlephase_unit), two-phase goldens byte-identical; web untouched. |
+| β.4 [S] golden | **DONE** (`fcd9840`) | `plate-sp-waterblock` case (Water, `samplePlate`, fixed inlet T=300K + ṁ=0.02 kg/s, 200 W); `caseRunner` `liquidTableBuild` + `materializePlate` builds the LiquidPropTable + resolves inletEnthalpy; `goldens:gen` wrote **ONLY** `plate-sp-waterblock` (18 skipped); count guard 18→19; ownership entry (kind `plate-sp`, delegated `plate::singlephase_golden_test`) + `golden.cpp` gate lists (`kKnownNativeGates`+`kDelegatedGatesByKind`); native `singlephase_golden_test.cpp` (CoolProp Water build + result-check vs the web oracle). Gate: web 1277/1277, 19/19 (18 byte-untouched vs `67c82c7`); native **135/135** incl. `plate::singlephase_golden_test` parity + `cryoparity` ownership validation. |
+| **Gate β (final)** | **PASSED** (Gate β commit) | web vitest **1278/1278** (+1 NTU check), tsc clean, lint 0-new, module goldens 55/55; 19/19 goldens (`git diff 67c82c7 -- validation/golden/expected` = only the new sp fixture). Native ninja green, ctest `-E gpu` **135/135**. Independent analytic ε-NTU check (below). |
+
+### Waterblock golden headline (`plate-sp-waterblock`, wasm-cpu)
+
+Inlet **300 K** / ṁ **0.02 kg/s** / 200 W over the 5-bore sample plate at 2 bar. **Mixed exit T
+302.39 K** (= 300 + 200/(ṁ·cp), energy closes to `relErr 2.2e-8`), **ΔP 29.11 Pa**, **peak T_w
+(Tmax) 367.20 K** (26 K below `Tsat(2 bar)≈393 K` — no boiling), per-channel **hMean ≈ 628.5
+W/(m²·K)** (= the fully-developed laminar `Nu=4.36` — the recorded conservative fidelity limit),
+duty 200 W, symmetric split (all ṁ=0.004, Σ exact), converged in 2 outer evals. **Warnings: none.**
+`provenance.engineVersion=e7-sp-0.1.0`; the shared `engine` block stays frozen at `{cycle, e1}`.
+
+### Independent analytic ε-NTU check (review F7)
+
+`march.test.ts` drives the sensible march to a CONSTANT imposed wall-temperature fixed point with
+per-bin duties from Newton's cooling law `Q_j = h·A_bin·(Tw − T_j)`, then checks the exit T against
+the closed-form single-channel effectiveness `ε = 1 − exp(−NTU)`, `NTU = h·A_wet/(ṁ·cp)` computed
+OUTSIDE the march — NOT the march's own `Σ Q_bin = ṁ·cp·ΔT` identity (which telescopes and catches
+only a summation bug). At NTU=2.503 (ε=0.918): analytic exit 336.73 K vs march 336.78 K — margin
+**0.051 K = 0.13% of the 40 K span** (the explicit-Euler discretization, N=200 bins; gate < 1%).
+
+### Boiling-closure-never-reached coverage
+
+`couple.test.ts` asserts NO two-phase code (`DRYOUT_RISK`/`LEDINEGG_RISK`/`CORRELATION_RANGE`/
+`KANDLIKAR_FFL_FALLBACK`) ever appears on the single-phase path, on both the nominal and hot-block
+cases; the single-phase orchestrator imports NONE of `gungorWinterton`/`kandlikar`/`cooperPoolH`/
+`zuberCHF`/`wallFlux`. The hot-block case (low fixture `Tsat`) fires `SP_BOILING_ONSET` AND
+`SP_HIGH_EXIT_DT` while `exitQuality` stays `null` and `phase='singlePhase'` — h reported honestly.
+
+### Warning-code coverage (β — 3 codes, all EMITTED by a test)
+
+| Code | Web test | Native test |
+|---|---|---|
+| `SP_PROPS_RANGE` | `singlePhasePrep.test.ts` (build fail / missing inlet-T) + `liquidTable.test.ts` | emission site `simulate.cpp` + `spPropsRange` factory (by-inspection) |
+| `SP_BOILING_ONSET` | `couple.test.ts` (hot block) | `singlephase_unit_test.cpp` (byte-pinned message) |
+| `SP_HIGH_EXIT_DT` | `couple.test.ts` (hot block) | `singlephase_unit_test.cpp` (byte-pinned message) |
+
+## Recorded, accepted (deviations — β)
+
+- **`LiquidPropTable` is a NEW SatTable-shaped twin, NOT a reuse of `ipaProps.ts`'s `BathLiquidProps`
+  accessor.** D-E7-9 mandates a `SatTable`-shaped `Float64Array` twin keyed on TEMPERATURE, C¹
+  Fritsch–Carlson interpolated (reusing `satTable.ts`). `ipaProps.ts` is a hardcoded static IPA table
+  with a `.at(T)` accessor and LINEAR interpolation — a different shape. Following the spec, the
+  single-phase table is the SatTable-shaped twin (`types.ts` `LiquidPropTable` + `makeLiquidInterp`),
+  not a generalization of the ipaProps accessor. This is the spec's design (not a conflict); recorded
+  per the α.0 STOP-condition on the ipaProps generalization.
+
+- **`flowSplit` reuse differs by engine.** The web generalizes `splitFlow` type-only (`<M extends
+  {dP}>`, `MarchResult` default — byte-neutral, two-phase callers untouched, goldens byte-identical).
+  The native mirror uses a SPECIALIZED `splitFlowSinglePhase`/`SinglePhaseSplitResult` copy because
+  C++ template deduction over the frozen lambda call site in the two-phase `couple.cpp` would force
+  editing that byte-frozen file; the algorithm and arithmetic are byte-for-byte identical (same
+  damping/FD/clamp/floor/cap/negative-slope surrogate), so the single-phase golden's native-vs-web
+  parity holds. Byte-freeze safety over DRY.
+
+- **Native single-phase `couple.cpp` re-expresses the geometry scaffolding** (classify/faces/label/
+  ports/geoms) rather than sharing the two-phase `couple.cpp` — the two-phase file is byte-frozen
+  (the two `plate-e1-*` goldens gate it). Byte-freeze safety over DRY (same stance as the web
+  orchestrator's duplication).
+
+- **Dedicated `singlephase_golden_test.cpp`** (the α `bath_golden_test` CoolProp-isolation precedent,
+  α.4 deviation) rather than extending the CoolProp-free `system_test.cpp`: single-phase needs a
+  CoolProp Water `LiquidPropTable`. The whole test is `CRYO_BUILD_COOLPROP`-gated (the simple case)
+  but the ctest is registered UNCONDITIONALLY so the cryoparity delegated-owner→registered-ctest gate
+  is satisfied; a CoolProp-off build skips the body.
+
+- **`ChannelResult.x` (quality) is filled with zeros on the single-phase path.** Quality is
+  meaningless without saturation props; `exitQuality=null` + `phase='singlePhase'` are the contract
+  signals (D-E7-10). The `x` profile is a vestigial zero array (deterministic, byte-stable).
+
+- **`SP_BOILING_ONSET` Tsat reference is the operating (build) pressure's `Tsat`,** not the local
+  marched pressure's. The LiquidPropTable is built at one operating pressure (liquid props are
+  ~P-independent; a waterblock ΔP is bar-scale-small vs the ~bar absolute), so `table.Tsat` is the
+  fixed reference. Documented simplification; consistent with the fixed-P table (D-E7-9).
+
+- **Entrance-region under-prediction** (`singlePhaseNu` returns the fully-developed laminar `Nu=4.36`)
+  is the recorded, ACCEPTED single-phase fidelity limitation (D-E7-8, review physics#8) — a
+  conservative (die-temp-over-predicting) but real limit; the user-frozen scope pins the closure to
+  the shipped `singlePhaseNu` (no Hausen entrance-length Nu). Visible in the golden's `hMean≈628.5 =
+  4.36·k/Dh` and the honestly-hot `Tmax=367.20 K`.

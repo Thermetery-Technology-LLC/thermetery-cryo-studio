@@ -104,6 +104,9 @@ describe('runSinglePhaseChannels (sample plate, fixture LiquidPropTable)', () =>
     if (!out.ok) return;
     const codes = out.warnings.map((w) => w.code);
     expect(codes).toContain('SP_BOILING_ONSET');
+    // The low-Tsat block also drives the exit ΔT past half the (small) subcooling ⇒ SP_HIGH_EXIT_DT
+    // (this is the code's emitting test — warning-code coverage completeness for β).
+    expect(codes).toContain('SP_HIGH_EXIT_DT');
     // h stays single-phase: the boiling closure never ran (no two-phase codes), phase discriminant set.
     for (const c of BOILING_CODES) expect(codes).not.toContain(c);
     expect(out.channels.phase).toBe('singlePhase');
