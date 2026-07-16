@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { SliceData } from './slice';
-import { computeStreamlines, streamlineSeedSpacing } from './streamlines';
+import { computeStreamlines, STREAM_MIN_SPREAD_K, streamlineSeedSpacing } from './streamlines';
 
 /** Minimal SliceData for the pure module (only cols/rows/values are read). */
 function makeSlice(cols: number, rows: number, fn: (c: number, r: number) => number): SliceData {
@@ -117,5 +117,40 @@ describe('determinism and seed coverage', () => {
     const field = computeStreamlines(makeSlice(10, 10, () => 300), DX, K);
     expect(field.lines).toHaveLength(0);
     expect(field.magRange).toEqual([0, 0]);
+  });
+});
+
+describe('absolute noise floor (STREAM_MIN_SPREAD_K) — review math MINOR-1', () => {
+  it('the floor is 1 mK', () => {
+    expect(STREAM_MIN_SPREAD_K).toBe(1e-3);
+  });
+
+  it('a section isothermal at the f32 quantization scale renders NO streamlines', () => {
+    // The reviewer's measured failure: 300 K ± 1 f32 ULP (ULP@300 K ≈ 3.05e-5 K) in a
+    // deterministic pattern — spread ≈ 61 µK end-to-end. The relative 1e-6·peak floor
+    // let ~60 noise-derived lines through; the absolute spread floor suppresses all.
+    const noise = makeSlice(64, 64, (c, r) => 300 + (((c * 7 + r * 13) % 3) - 1) * 3.05e-5);
+    const spread = (() => {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const t of noise.values) {
+        if (t < lo) lo = t;
+        if (t > hi) hi = t;
+      }
+      return hi - lo;
+    })();
+    expect(spread).toBeGreaterThan(0); // the noise is real at f32 storage…
+    expect(spread).toBeLessThan(1e-4); // …but micro-Kelvin scale (~61 µK)
+    const field = computeStreamlines(noise, DX, K);
+    expect(field.lines).toHaveLength(0);
+    // The flux is still measured (nonzero quantization gradients) — only drawing is suppressed.
+    expect(field.magRange).not.toBeNull();
+    expect(field.magRange![1]).toBeGreaterThan(0);
+  });
+
+  it('a legitimately small but real gradient (10 mK end-to-end) still renders', () => {
+    const slice = makeSlice(16, 12, (c) => 300 + (c * 0.01) / 15);
+    const field = computeStreamlines(slice, DX, K);
+    expect(field.lines.length).toBeGreaterThan(0);
   });
 });

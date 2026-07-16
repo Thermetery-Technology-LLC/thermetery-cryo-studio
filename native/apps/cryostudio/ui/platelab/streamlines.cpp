@@ -145,6 +145,22 @@ StreamlineField computeStreamlines(const PlateSliceData& slice, double dx, doubl
   const FluxField field = buildFluxField(slice.values, cols, rows, dx, k);
   if (!field.magRange) return out;
   out.magRange = field.magRange;
+
+  // Absolute noise floor: below kStreamMinSpreadK of finite temperature spread the section is
+  // isothermal at the f32-quantization scale — draw nothing (mirrors web computeStreamlines).
+  double tLo = std::numeric_limits<double>::infinity();
+  double tHi = -std::numeric_limits<double>::infinity();
+  for (std::size_t i = 0; i < slice.values.size(); ++i) {
+    const double t = slice.values[i];
+    if (std::isfinite(t)) {
+      if (t < tLo) tLo = t;
+      if (t > tHi) tHi = t;
+    }
+  }
+  if (!(tHi - tLo >= kStreamMinSpreadK)) {
+    return out;
+  }
+
   const double low = kStreamMinMagFrac * (*field.magRange)[1];
   const int maxSteps = 4 * (cols + rows);
   const int offset = out.seedSpacing / 2;

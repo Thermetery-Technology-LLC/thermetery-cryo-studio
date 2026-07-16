@@ -152,6 +152,38 @@ int main() {
           "a flat (no-flux) section yields no lines and a [0,0] range");
   }
 
+  // ---- absolute noise floor (kStreamMinSpreadK) — review math MINOR-1 --------------------------
+  check(cryostudio::ui::kStreamMinSpreadK == 1e-3, "the absolute spread floor is 1 mK");
+  {
+    // The reviewer's measured failure: 300 K ± 1 f32 ULP (ULP@300 K ≈ 3.05e-5 K) in a
+    // deterministic pattern — spread ≈ 61 µK end-to-end. The relative 1e-6·peak floor let
+    // ~60 noise-derived lines through; the absolute spread floor suppresses all.
+    const auto noise = makeSlice(64, 64, [](int c, int r) {
+      return static_cast<float>(300.0 + (((c * 7 + r * 13) % 3) - 1) * 3.05e-5);
+    });
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+    for (float v : noise.values) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    const double spread = hi - lo;
+    check(spread > 0.0 && spread < 1e-4,
+          "the noise field is real at f32 storage but micro-Kelvin scale (~61 uK)");
+    const StreamlineField f = computeStreamlines(noise, dx, k);
+    check(f.lines.empty(), "a section isothermal at the f32 quantization scale renders NO lines");
+    check(f.magRange.has_value() && (*f.magRange)[1] > 0.0,
+          "the quantization flux is still measured (magRange populated) — only drawing suppressed");
+  }
+  {
+    // A legitimately small but real gradient (10 mK end-to-end) still renders.
+    const auto tiny = makeSlice(16, 12, [](int c, int) {
+      return static_cast<float>(300.0 + (c * 0.01) / 15.0);
+    });
+    check(!computeStreamlines(tiny, dx, k).lines.empty(),
+          "a 10 mK end-to-end gradient clears the 1 mK floor and renders");
+  }
+
   if (failures == 0) std::printf("streamlines: OK\n");
   return failures == 0 ? 0 : 1;
 }

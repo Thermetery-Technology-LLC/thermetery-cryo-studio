@@ -9,11 +9,20 @@
  * coordinates (col, row) — the same space SliceView paints — together with the
  * flux-magnitude range so the renderer can map line intensity.
  *
+ * Role of k (review math MINOR-2 — decision: keep + document honestly): k is
+ * GEOMETRICALLY INERT. Streamline direction is q/|q| = -∇T/|∇T| (k > 0 cancels)
+ * and every seed/termination threshold is relative to the field's own peak, so
+ * the line picture is identical for any k. k linearly scales only the reported
+ * magnitudes (seedMag, magRange), which are kept in true W/m² so a future
+ * magnitude readout/legend can surface them; the current renderers consume only
+ * the normalized intensity (seedMag − lo)/(hi − lo), in which k cancels again.
+ * Do not expect changing k to change the picture.
+ *
  * Determinism: no Date/Math.random; the seed lattice and step schedule are
  * pure functions of the slice size. The arithmetic here is written to be
- * expression-identical to the native twin (native model streamlines) so the two
- * engines can be byte-gated later; k and dx are passed in at the call boundary
- * (no solver constants live here).
+ * expression-identical to the native twin (native model streamlines) and is
+ * byte-gated cross-engine via sliceStreamlines.parity.json; k and dx are passed
+ * in at the call boundary (no solver constants live here).
  */
 import type { SliceData } from './slice';
 
@@ -34,8 +43,30 @@ export interface StreamlineField {
 
 /** RK2 step length, in cell units. */
 export const STREAM_STEP = 0.5;
-/** A streamline seeds/continues only where |q| exceeds this fraction of the field's peak |q|. */
+/**
+ * A streamline seeds/continues only where |q| exceeds this fraction of the field's peak |q|.
+ * NOTE this is RELATIVE to the field's own peak, so on its own it only excludes exactly-zero
+ * gradients — the absolute noise floor below is what keeps quantization noise off the screen.
+ */
 export const STREAM_MIN_MAG_FRAC = 1e-6;
+/**
+ * Absolute noise floor (review math MINOR-1): a section whose finite temperature
+ * spread (max − min over finite cells, K) is below this renders NO streamlines.
+ *
+ * Rationale: T is stored f32, and central differencing amplifies storage
+ * quantization; on a near-isothermal section the peak |q| is itself
+ * quantization noise, so the relative STREAM_MIN_MAG_FRAC floor lets all of it
+ * through and the overlay paints a confident lattice of noise-derived lines
+ * (measured: a 64×64 section isothermal to ~61 µK produced 60 streamlines).
+ * 1 mK is ≈ 33× the f32 ULP at 300 K (≈ 3.05e-5 K; proportionally smaller at
+ * cryogenic temperatures), so a few-ULP noise pattern can never clear it —
+ * yet it is below the resolution of any real thermal measurement this tool
+ * compares against, so a section flatter than 1 mK is thermally uniform for
+ * every practical purpose and honestly renders nothing. The flux magnitudes
+ * are still measured (magRange stays populated); only line generation is
+ * suppressed. Mirrored in the native twin (kStreamMinSpreadK).
+ */
+export const STREAM_MIN_SPREAD_K = 1e-3;
 
 /** Deterministic seed spacing: about eight seeds across the smaller slice dimension, min 2 cells. */
 export function streamlineSeedSpacing(cols: number, rows: number): number {
@@ -157,6 +188,22 @@ export function computeStreamlines(slice: SliceData, dx: number, k: number): Str
 
   const field = buildFluxField(values, cols, rows, dx, k);
   if (!field.magRange) return { lines: [], magRange: null, seedSpacing };
+
+  // Absolute noise floor: below STREAM_MIN_SPREAD_K of finite temperature spread
+  // the section is isothermal at the f32-quantization scale — draw nothing.
+  let tLo = Infinity;
+  let tHi = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const t = values[i];
+    if (Number.isFinite(t)) {
+      if (t < tLo) tLo = t;
+      if (t > tHi) tHi = t;
+    }
+  }
+  if (!(tHi - tLo >= STREAM_MIN_SPREAD_K)) {
+    return { lines: [], magRange: field.magRange, seedSpacing };
+  }
+
   const low = STREAM_MIN_MAG_FRAC * field.magRange[1];
   const maxSteps = 4 * (cols + rows);
   const offset = Math.floor(seedSpacing / 2);
