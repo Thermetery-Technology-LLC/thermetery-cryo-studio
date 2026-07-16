@@ -85,5 +85,97 @@ int main() {
   check(edge.i == 20 && edge.j == 12,
         "probe mapping preserves the historical unclamped right/bottom edge");
 
+  // ---- makePlateRenderKey regression pin (P2 viz review MAJOR-1) --------------------------------
+  // The re-render gate compares consecutive keys; every observable frame identity must move the
+  // key, and the stale-preview defect class (a re-derive that reuses the bodies allocation) is
+  // pinned via inputRevision.
+  {
+    using cryostudio::ui::PlateViewportGeometry;
+    using cryostudio::ui::makePlateRenderKey;
+
+    std::vector<cryo::TriangleMesh> bodies(1);
+    bodies[0].positions = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+    const std::vector<int> noHidden;
+    PlateViewportGeometry geo;
+    geo.bodies = &bodies;
+    geo.hiddenBodies = &noHidden;
+    geo.inputRevision = 7;
+
+    PlateViewportState keyState;  // defaults: showCad on, camAz 35, camEl 33, sliceK 0, cutoff -1
+    const auto base = makePlateRenderKey(nullptr, geo, 1, keyState, 4);
+
+    // Identity: identical inputs produce an EQUAL key (the cache actually skips re-renders).
+    check(makePlateRenderKey(nullptr, geo, 1, keyState, 4) == base,
+          "render key: identical frame inputs compare equal");
+
+    // MAJOR-1: the re-derive path — SAME bodies object (same .data()), same surface count, same
+    // mode/camera/hidden, pre-solve (null result) — must change the key when the revision bumps
+    // (a Load-face / Center-on-origin edit copy-assigns new vertices into the reused buffer).
+    bodies[0].positions[0] = 9.f;  // content changed, allocation identical
+    geo.inputRevision = 8;         // markPlateInputChanged
+    const auto rederived = makePlateRenderKey(nullptr, geo, 1, keyState, 4);
+    check(!(rederived == base),
+          "render key: a re-derive with a reused bodies buffer changes the key (inputRevision)");
+    geo.inputRevision = 7;
+
+    // Orbit moves the key (both axes).
+    PlateViewportState orbit = keyState;
+    cryostudio::ui::orbitPlateViewport(orbit, 10.0, 0.0);
+    check(!(makePlateRenderKey(nullptr, geo, 1, orbit, 4) == base),
+          "render key: an azimuth orbit changes the key");
+    orbit = keyState;
+    cryostudio::ui::orbitPlateViewport(orbit, 0.0, 10.0);
+    check(!(makePlateRenderKey(nullptr, geo, 1, orbit, 4) == base),
+          "render key: an elevation orbit changes the key");
+
+    // Mode flip (e.g. pre-solve preview 4 -> post-solve 3D) changes the key.
+    check(!(makePlateRenderKey(nullptr, geo, 1, keyState, 3) == base),
+          "render key: a viewport mode change changes the key");
+
+    // Overlay toggle (showCad) changes the key.
+    PlateViewportState overlay = keyState;
+    overlay.showCad = false;
+    check(!(makePlateRenderKey(nullptr, geo, 1, overlay, 4) == base),
+          "render key: the CAD-overlay toggle changes the key");
+
+    // Result arrival (a new field) changes the key.
+    const auto resultSentinel = reinterpret_cast<const cryo::PlateSimResult*>(&bodies);
+    check(!(makePlateRenderKey(resultSentinel, geo, 1, keyState, 4) == base),
+          "render key: result arrival changes the key");
+
+    // Slice / cutoff edits change the key.
+    PlateViewportState slice = keyState;
+    slice.sliceK = 2;
+    check(!(makePlateRenderKey(nullptr, geo, 1, slice, 4) == base),
+          "render key: a slice change changes the key");
+    PlateViewportState cutoff = keyState;
+    cutoff.cutoff3d = 5;
+    check(!(makePlateRenderKey(nullptr, geo, 1, cutoff, 4) == base),
+          "render key: a cutoff change changes the key");
+
+    // Hidden-body set changes the key.
+    const std::vector<int> oneHidden{0};
+    PlateViewportGeometry hiddenGeo = geo;
+    hiddenGeo.hiddenBodies = &oneHidden;
+    check(!(makePlateRenderKey(nullptr, hiddenGeo, 1, keyState, 4) == base),
+          "render key: the hidden-body set changes the key");
+
+    // CAD plan shape (surface count) changes the key.
+    check(!(makePlateRenderKey(nullptr, geo, 2, keyState, 4) == base),
+          "render key: the CAD surface count changes the key");
+
+    // Bodies-empty fallback keys on the merged mesh pointer.
+    const std::vector<cryo::TriangleMesh> emptyBodies;
+    cryo::TriangleMesh merged;
+    PlateViewportGeometry mergedGeo;
+    mergedGeo.bodies = &emptyBodies;
+    mergedGeo.mesh = &merged;
+    mergedGeo.hiddenBodies = &noHidden;
+    mergedGeo.inputRevision = 7;
+    const auto mergedKey = makePlateRenderKey(nullptr, mergedGeo, 1, keyState, 4);
+    check(mergedKey.meshIdentity == static_cast<const void*>(&merged),
+          "render key: empty bodies fall back to the merged-mesh identity");
+  }
+
   return failures == 0 ? 0 : 1;
 }

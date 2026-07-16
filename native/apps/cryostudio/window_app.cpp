@@ -430,6 +430,10 @@ cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) 
   geometry.bodies = &st.app.plate.bodies;
   geometry.hiddenBodies = &st.app.plate.meshImport.hiddenBodies;
   geometry.bounds = st.app.plate.meshBounds;
+  // P2 viz MAJOR-1: the render key needs mesh CONTENT identity, not just allocation identity —
+  // a Load-face / Center-on-origin re-derive copy-assigns into the same bodies buffer. Every
+  // mesh mutation bumps plateInputRevision (markPlateInputChanged), so it is the truthful signal.
+  geometry.inputRevision = st.app.plateInputRevision;
   return geometry;
 }
 

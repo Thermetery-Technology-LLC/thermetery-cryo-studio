@@ -30,32 +30,9 @@ struct PlateViewportTextureView {
   int height{0};
 };
 
-/// Borrowed derived plate geometry the viewport draws pre-solve (translucent CAD preview) and
-/// overlays post-solve. Mirrors the web Viewport3D selectors: plate.mesh (merged solve mesh),
-/// plate.bodies (ALL split bodies, hidden included), meshImport.hiddenBodies, and meshBounds. All
-/// pointers are borrowed from AppState and must outlive the call.
-struct PlateViewportGeometry {
-  const cryo::TriangleMesh* mesh{nullptr};
-  const std::vector<cryo::TriangleMesh>* bodies{nullptr};
-  const std::vector<int>* hiddenBodies{nullptr};
-  std::optional<std::array<std::array<double, 3>, 2>> bounds;
-};
-
-/// Compact identity of what a frame would upload; a change re-renders exactly once (the pre-solve
-/// preview's initial paint, a mesh/hidden/camera edit, a mode/overlay toggle, a new field).
-struct PlateViewportRenderKey {
-  const void* result{nullptr};
-  const void* meshIdentity{nullptr};
-  std::size_t surfaceCount{0};
-  int mode{0};
-  bool showCad{false};
-  int sliceK{0};
-  int cutoff3d{-1};
-  double camAz{0.0};
-  double camEl{0.0};
-  std::vector<int> hidden;
-  bool operator==(const PlateViewportRenderKey&) const = default;
-};
+// PlateViewportGeometry + PlateViewportRenderKey + makePlateRenderKey live in
+// plate_viewport_model.hpp (ImGui-free, regression-pinned by plate_viewport_model_test —
+// P2 viz review MAJOR-1); re-exported here via the model include above.
 
 /// Device-neutral adapter supplied by the window shell. Re-querying `currentTexture` after an
 /// upload is load-bearing because a size change may recreate the descriptor.

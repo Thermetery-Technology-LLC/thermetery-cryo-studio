@@ -63,4 +63,30 @@ PlateProbeIndex plateViewportProbeIndex(float u, float v, int nx, int ny, int sl
                          static_cast<int>(v * static_cast<float>(ny)), sliceK};
 }
 
+// Frame render-key identity (moved out of plate_viewport.cpp's anonymous namespace so it is
+// testable — P2 viz review MAJOR-1). Pointer members carry allocation identity; inputRevision
+// carries CONTENT identity (a Load-face / Center-on-origin re-derive copy-assigns new vertices
+// into the same bodies buffer, so bodies->data() alone is a stale key).
+PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
+                                          const PlateViewportGeometry& geometry,
+                                          std::size_t cadSurfaceCount,
+                                          const PlateViewportState& state, int mode) {
+  static const std::vector<int> kNoHidden{};
+  PlateViewportRenderKey key;
+  key.result = result;
+  key.meshIdentity = geometry.bodies && !geometry.bodies->empty()
+                         ? static_cast<const void*>(geometry.bodies->data())
+                         : static_cast<const void*>(geometry.mesh);
+  key.inputRevision = geometry.inputRevision;
+  key.surfaceCount = cadSurfaceCount;
+  key.mode = mode;
+  key.showCad = state.showCad;
+  key.sliceK = state.sliceK;
+  key.cutoff3d = state.cutoff3d;
+  key.camAz = state.camAz;
+  key.camEl = state.camEl;
+  key.hidden = geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden;
+  return key;
+}
+
 }  // namespace cryostudio::ui

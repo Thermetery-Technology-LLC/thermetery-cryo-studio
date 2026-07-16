@@ -209,6 +209,8 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/plate_viewport_model.cpp)
   target_include_directories(cryostudio_plate_viewport_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
+  # cryo/types.hpp (TriangleMesh) — the render key moved into the model layer (P2 viz MAJOR-1).
+  target_link_libraries(cryostudio_plate_viewport_model_test PRIVATE cryo_core)
   cryo_target_warnings(cryostudio_plate_viewport_model_test)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)

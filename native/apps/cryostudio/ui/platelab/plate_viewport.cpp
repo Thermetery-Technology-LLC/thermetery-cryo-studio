@@ -119,24 +119,9 @@ bool cadPreviewBounds(const PlateViewportGeometry& geometry, const CadPlan& cad,
   return any;
 }
 
-PlateViewportRenderKey makeRenderKey(const std::shared_ptr<const cryo::PlateSimResult>& result,
-                                     const PlateViewportGeometry& geometry, const CadPlan& cad,
-                                     const PlateViewportState& state, int mode) {
-  PlateViewportRenderKey key;
-  key.result = result.get();
-  key.meshIdentity = geometry.bodies && !geometry.bodies->empty()
-                         ? static_cast<const void*>(geometry.bodies->data())
-                         : static_cast<const void*>(geometry.mesh);
-  key.surfaceCount = cad.surfaces.size();
-  key.mode = mode;
-  key.showCad = state.showCad;
-  key.sliceK = state.sliceK;
-  key.cutoff3d = state.cutoff3d;
-  key.camAz = state.camAz;
-  key.camEl = state.camEl;
-  key.hidden = geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden;
-  return key;
-}
+// makeRenderKey moved to plate_viewport_model.cpp as makePlateRenderKey (ImGui-free, testable —
+// P2 viz review MAJOR-1: the key now folds in geometry.inputRevision so a Load-face /
+// Center-on-origin re-derive that reuses the bodies allocation still re-renders).
 
 }  // namespace
 
@@ -215,7 +200,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
   const bool textureMissing = beforeTexture.textureId == ImTextureID{} ||
                               beforeTexture.width <= 0 || beforeTexture.height <= 0;
   if (mode != 0) {
-    const PlateViewportRenderKey key = makeRenderKey(result, geometry, cad, state, mode);
+    const PlateViewportRenderKey key =
+        makePlateRenderKey(result.get(), geometry, cad.surfaces.size(), state, mode);
     if (!cache.lastRenderKey.has_value() || !(*cache.lastRenderKey == key) || textureMissing) {
       refreshPlateViewport(result, geometry, state, deps);
       cache.lastRenderKey = key;
