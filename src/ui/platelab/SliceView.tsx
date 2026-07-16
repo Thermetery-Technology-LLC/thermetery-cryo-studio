@@ -30,8 +30,14 @@ const AXIS_LABEL: Record<SliceAxis, string> = {
   z: 'Z · plan',
 };
 
-/** Number of tempColor samples that build the legend gradient (kept dense so it tracks the ramp). */
-const SLICE_GRAD_STOPS = 16;
+/**
+ * Number of tempColor samples that build the legend gradient. A MULTIPLE OF 3 so the sample
+ * lattice s/N lands EXACTLY on the ramp's piecewise-linear knots at t = 1/3 (pure cyan) and
+ * t = 2/3 (pure yellow) — with a non-multiple the CSS gradient interpolates straight across
+ * those corners and muddies the apex colors by ≈0.04 (review math NOTE-2). Between knots
+ * tempColor is linear, so with the knots on stops the legend reproduces the ramp exactly.
+ */
+const SLICE_GRAD_STOPS = 24;
 
 /** Internal overlay resolution: device px per voxel for the (anti-aliased) streamline strokes. */
 const STREAM_OVERLAY_SCALE = 8;

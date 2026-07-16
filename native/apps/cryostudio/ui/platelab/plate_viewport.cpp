@@ -3,6 +3,7 @@
 // ============================================================================================
 #include "ui/platelab/plate_viewport.hpp"
 
+#include "plate_visualization.hpp"  // colorizeSliceData (the byte-pinned web-paint twin)
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
 #include "ui/platelab/streamlines.hpp"
@@ -129,38 +130,9 @@ const char* sliceAxisChar(SliceAxis axis) {
   return axis == SliceAxis::X ? "x" : axis == SliceAxis::Y ? "y" : "z";
 }
 
-// Colorize an extracted section into an RGBA8 cols×rows image — 1:1 with the web SliceView canvas
-// paint: normalize to the WHOLE-result finite `range`, sample the shared tempColor ramp, flip rows
-// so row 0 (axis min) lands at the bottom (+z / +y up), and let voids recede at the neutral gray
-// with reduced alpha (the ImGui image pipeline alpha-blends it over the panel).
-PlateViewportPixels colorizeSliceData(const PlateSliceData& slice,
-                                      const std::optional<std::array<double, 2>>& range) {
-  PlateViewportPixels pixels(static_cast<std::size_t>(std::max(0, slice.cols)) *
-                             static_cast<std::size_t>(std::max(0, slice.rows)));
-  const double low = range ? (*range)[0] : 0.0;
-  const double high = range ? (*range)[1] : 1.0;
-  const double span = high > low ? high - low : 1.0;
-  const auto toByte = [](double v) { return static_cast<uint8_t>(std::lround(v * 255.0)); };
-  for (int r = 0; r < slice.rows; ++r) {
-    const int canvasRow = slice.rows - 1 - r;  // physical up (mirror web canvasRow = rows-1-r)
-    for (int c = 0; c < slice.cols; ++c) {
-      const float t = slice.values[static_cast<std::size_t>(r) *
-                                       static_cast<std::size_t>(slice.cols) +
-                                   static_cast<std::size_t>(c)];
-      const std::size_t dst = static_cast<std::size_t>(canvasRow) *
-                                  static_cast<std::size_t>(slice.cols) +
-                              static_cast<std::size_t>(c);
-      if (std::isfinite(t)) {
-        const auto color = cryo::plate::viz::tempColor((static_cast<double>(t) - low) / span);
-        pixels[dst] = {toByte(color[0]), toByte(color[1]), toByte(color[2]), 255};
-      } else {
-        const auto gray = cryo::plate::viz::tempColor(std::nan(""));  // neutral no-data gray
-        pixels[dst] = {toByte(gray[0]), toByte(gray[1]), toByte(gray[2]), 90};  // voids recede
-      }
-    }
-  }
-  return pixels;
-}
+// colorizeSliceData (the web SliceView paint twin) moved to plate_visualization.cpp so it is
+// byte-pinned by plate_visualization_test next to the deliberately-different CLI renderer
+// (section-slice review ui MINOR-1; divergence recorded in plate_visualization.hpp).
 
 }  // namespace
 

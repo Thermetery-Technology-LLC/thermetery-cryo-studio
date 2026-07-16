@@ -68,7 +68,9 @@ struct PlateSliceData {
 
 /// Number of slices available along an axis (nx / ny / nz).
 int plateSliceCount(const cryo::VoxelGridInfo& grid, SliceAxis axis);
-/// Clamp+round an index into the valid slice range for the axis.
+/// Clamp an index into the valid slice range for the axis. (The web twin clampSliceIndex also
+/// rounds fractional input; the native int parameter cannot carry a fraction, so no rounding
+/// happens or is needed here — review math NOTE-1.)
 int clampPlateSliceIndex(const cryo::VoxelGridInfo& grid, SliceAxis axis, int index);
 /// Extract the axis section at `index` (clamped) from the solved field.
 PlateSliceData extractPlateSlice(const cryo::VoxelGridInfo& grid, const std::vector<uint8_t>& solid,
