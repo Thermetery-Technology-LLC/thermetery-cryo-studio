@@ -125,6 +125,15 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"BATH_OPEN_ATMOSPHERE", {kInfo}, "plate/bath/warnings.ts"},    // LN2 open-atmosphere caveat
       {"BATH_SLURRY_UNCERTAINTY", {kInfo}, "plate/bath/warnings.ts"}, // dry-ice slurry caveat
       {"BATH_IPA_PROPS_RANGE", {kInfo}, "plate/bath/warnings.ts"},    // film-T outside IPA table band
+
+      // ---- E7γ TEC (Peltier) stage: plate/tec/warnings.ts ----
+      // Code SET frozen at γ.0 (D-E7-14). Severities pinned here; emission sites land in γ.1/γ.2.
+      {"TEC_OVERCURRENT", {kWarn}, "plate/tec/warnings.ts"},              // I > Imax (D-E7-14)
+      {"TEC_DELTA_T_EXCEEDED", {kWarn, kCrit}, "plate/tec/warnings.ts"},  // near/at ΔTmax by margin
+      {"TEC_NO_COOLING", {kWarn}, "plate/tec/warnings.ts"},              // Qc <= 0, over-driven
+      {"TEC_THERMAL_RUNAWAY", {kCrit}, "plate/tec/warnings.ts"},         // 1 - A*C <= 0 (D-E7-20)
+      {"TEC_DATASHEET_INCONSISTENT", {kInfo}, "plate/tec/warnings.ts"},  // qMax cross-check (D-E7-12)
+      {"TEC_NOT_CONVERGED", {kWarn}, "plate/tec/warnings.ts"},           // folded base-loop cap hit
   };
   return kRegistry;
 }

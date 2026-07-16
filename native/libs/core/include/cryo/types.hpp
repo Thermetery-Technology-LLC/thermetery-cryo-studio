@@ -51,6 +51,11 @@ inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
 /// the bath path runs (present-IFF-bath-solved); NEVER into the frozen golden `engine` block.
 /// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
 inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.2.0";
+/// E7γ TEC engine version (D-E7-15) — stamped onto ResultProvenance ONLY when the TEC path runs
+/// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
+/// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the
+/// frozen golden `engine` block. Mirror of src/engine/plate/tec/version.ts (E7_TEC_ENGINE_VERSION).
+inline constexpr const char* E7_TEC_ENGINE_VERSION = "e7-tec-0.1.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -139,6 +144,10 @@ struct ResultProvenance {
   bool precisionF64{true};       ///< TS 'precision': "f64" | "f32".
   bool deterministicByte{true};  ///< TS 'deterministic': "byte" | "device-stable".
   std::string engineVersion{NATIVE_ENGINE_VERSION};  ///< Solver semver — never a build stamp.
+  /// E7γ (D-E7-15): TEC engine version, present IFF any rect carries `tec` AND the base already
+  /// stamps `engineVersion` (E1/bath). On an E0/flooded base TEC instead writes `engineVersion`
+  /// directly and leaves this absent. Absent ⇒ key absent (writeOpt) — byte-identical.
+  std::optional<std::string> tecEngineVersion;
   std::vector<SolveAudit> audits;
 };
 
@@ -428,6 +437,20 @@ struct TriangleMesh {
 };
 
 /// Rectangle heat source on the plate's bottom face (z = min), meters, plate-local coords.
+/// E7γ (D-E7-11/D-E7-12): single-stage thermoelectric (Peltier) cooler on one heat source.
+/// Datasheet MAXIMA at the reference hot-side temperature `thRef` + the user drive `current` +
+/// an optional module count; the engine (tec.cpp) inverts the maxima to (α, R, K). Mirror of
+/// src/engine/types.ts TecStageSpec. `modules` is optional (default 1). Single-stage only for v1.
+struct TecStageSpec {
+  double qMax{0};    ///< Datasheet max cooling at ΔT = 0, W (per module). Cross-check only.
+  double dtMax{0};   ///< Datasheet max temperature lift ΔTmax at Qc = 0, K (per module).
+  double iMax{0};    ///< Datasheet max drive current Imax, A.
+  double vMax{0};    ///< Datasheet max voltage Vmax, V (per module).
+  double thRef{0};   ///< Reference hot-side temperature the maxima are quoted at, K.
+  double current{0}; ///< User-set drive current, A.
+  std::optional<double> modules;  ///< Series/parallel count scaling (α, R, K); absent ⇒ 1.
+};
+
 struct HeatSourceRect {
   double x{0};      ///< min-corner x from mesh bbox min, m.
   double y{0};      ///< min-corner y, m.
@@ -437,10 +460,14 @@ struct HeatSourceRect {
   std::optional<std::string> label;
   /// E5/α: effective die→plate contact resistance R″ above this source (lumped TIM(s)+IHS
   /// stack), K·mm²/W (D-E5-2). Decoration-only — never feeds back into the solve (D-E5-1).
-  /// Absent ⇒ no contactSources entry; results stay byte-identical. Declared last WITH a
+  /// Absent ⇒ no contactSources entry; results stay byte-identical. Declared WITH a
   /// default member initializer so the positional brace-init literals (presets.cpp etc.)
   /// stay valid under -Wmissing-field-initializers.
   std::optional<double> contactResistance{};
+  /// E7γ (D-E7-11): optional single-stage TEC on this source. Unlike contactResistance, a TEC
+  /// CHANGES the solve (applies Qh instead of power, die junction at Tc below the base). Absent
+  /// ⇒ direct load, byte-identical. Declared AFTER contactResistance — brace-init arity-stable.
+  std::optional<TecStageSpec> tec{};
 };
 
 struct LoadMap {
@@ -684,6 +711,23 @@ struct ContactSourceResult {
   double junctionTemp{0};
 };
 
+/// E7γ (D-E7-14) per-stage TEC readouts. One entry per load rect carrying `tec` that landed on
+/// solid cells. Field order is the pinned serialization order (mirrors src/engine/types.ts).
+/// `COP` is optional + finite-guarded (post-assigned only when powerElec > 0, D-E7-21).
+struct TecStageResult {
+  std::optional<std::string> label;  ///< Echo of HeatSourceRect.label.
+  double current{0};   ///< Drive current used, A.
+  double alpha{0};     ///< Derived Seebeck coefficient α (scaled by modules), V/K.
+  double R{0};         ///< Derived electrical resistance R (scaled by modules), Ω.
+  double K{0};         ///< Derived thermal conductance K (scaled by modules), W/K.
+  double Tc{0};        ///< Solved cold-side (die-junction) temperature, K.
+  double Th{0};        ///< Solved hot-side (plate-base) temperature, K.
+  double Qc{0};        ///< Cold-side heat pumped (= die load Q_die), W.
+  double Qh{0};        ///< Hot-side heat rejected into the plate (= Qc + P_elec), W.
+  double powerElec{0}; ///< Electrical power drawn, W (= V·I = Qh − Qc).
+  std::optional<double> COP;  ///< Qc/P_elec; absent when powerElec ≤ 0 (D-E7-21).
+};
+
 struct PlateSimResult {
   bool ok{false};
   VoxelGridInfo grid;
@@ -720,7 +764,10 @@ struct PlateSimResult {
   /// E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
   /// channels/flooded presence rule). Absent on every non-bath path ⇒ byte-identical.
   std::optional<BathResult> bath;
-  std::optional<ResultProvenance> provenance;   ///< E1+ paths only.
+  /// E7γ per-stage TEC readouts (D-E7-14). Present IFF any load rect carries `tec` (post-assigned,
+  /// the channels/flooded presence rule). Absent on every non-TEC path ⇒ byte-identical.
+  std::optional<std::vector<TecStageResult>> tecStages;
+  std::optional<ResultProvenance> provenance;   ///< E1+ / bath / TEC paths.
 };
 
 // --------------------------------------------------------------------------------------------

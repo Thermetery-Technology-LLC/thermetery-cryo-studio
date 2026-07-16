@@ -54,6 +54,14 @@ export interface ResultProvenance {
   deterministic: 'byte' | 'device-stable';
   /** Solver semver — never a build timestamp. */
   engineVersion: string;
+  /**
+   * E7γ (D-E7-15): the TEC engine version, present IFF any rect carries `tec`. On an E0/flooded
+   * base (which stamps no provenance of its own) TEC CREATES the provenance block with
+   * `engineVersion = E7_TEC_ENGINE_VERSION` and no `tecEngineVersion`; on a base that already
+   * stamps `engineVersion` (E1 / bath), the TEC version rides HERE so the base version is not
+   * overwritten. The goldens:gen provenance gate detects a stale value on either key.
+   */
+  tecEngineVersion?: string;
   audits: SolveAudit[];
 }
 
@@ -408,6 +416,32 @@ export interface TriangleMesh {
   positions: Float32Array;
 }
 
+/**
+ * E7γ (D-E7-11/D-E7-12): a single-stage thermoelectric (Peltier) cooler inserted between the die
+ * and the plate on ONE heat source. Datasheet MAXIMA at the reference hot-side temperature
+ * `thRef` (the figures a TEC vendor publishes) plus the user-set drive `current` and an optional
+ * series/parallel `modules` count. The engine (`plate/tec.ts`) inverts the maxima to the ideal
+ * single-stage module constants (α, R, K) — the derivation NEVER lives in UI (the
+ * solver-knowledge rule). Absent ⇒ this source is a direct load and results stay byte-identical
+ * (the E5 fast-path discipline). Single-stage only for v1 (cascaded/stacked TECs are out of scope).
+ */
+export interface TecStageSpec {
+  /** Datasheet max cooling power at ΔT = 0, W (per single module). Cross-check only (D-E7-12). */
+  qMax: number;
+  /** Datasheet max temperature lift ΔTmax at Qc = 0, K (per module). */
+  dtMax: number;
+  /** Datasheet max drive current Imax, A. */
+  iMax: number;
+  /** Datasheet max voltage Vmax, V (per module). */
+  vMax: number;
+  /** Reference hot-side temperature the maxima are quoted at, K (e.g. 300 or 323.15). */
+  thRef: number;
+  /** User-set drive current, A. The independent knob; Qc/Tc/COP all follow from it. */
+  current: number;
+  /** Series/parallel module count scaling (α, R, K), default 1. */
+  modules?: number;
+}
+
 /** Rectangle heat source on the plate's bottom face (z = min), meters, plate-local coords. */
 export interface HeatSourceRect {
   x: number; // min-corner x, m (from mesh bounding-box min)
@@ -424,6 +458,16 @@ export interface HeatSourceRect {
    * Declared AFTER label on both sides — native brace-init literals stay arity-stable.
    */
   contactResistance?: number;
+  /**
+   * E7γ (D-E7-11): optional single-stage TEC (Peltier) stage on this source. Unlike
+   * `contactResistance` (decoration-only), a TEC CHANGES the solve — it applies `Qh` (die power +
+   * electrical power) as the Neumann load at this rect instead of `power`, and the die junction
+   * sits at the cold-side `Tc` below the plate base. Composes with any cooling mode (E0/E1/E4/
+   * bath). Declared AFTER `contactResistance` — native brace-init literals stay arity-stable.
+   * Absent ⇒ direct load, byte-identical (D-E7-11). Persists by placement (rides the `load`
+   * section) — no runtime-spec assembly, unlike bath/single-phase.
+   */
+  tec?: TecStageSpec;
 }
 
 export interface LoadMap {
@@ -639,6 +683,39 @@ export interface ContactSourceResult {
   junctionTemp: number;
 }
 
+/**
+ * E7γ (D-E7-14) per-stage TEC readouts. One entry per load rect that carries `tec` AND landed on
+ * solid cells. Declared field order is for the native mirror + readability only (the golden
+ * canonicalizer sorts keys alphabetically, so struct order does not affect golden bytes). `COP`
+ * is OPTIONAL and post-assigned only when `P_elec > 0` (D-E7-21): at I = 0 the stage is off,
+ * `P_elec = 0`, and `COP = Qc/P_elec` is non-finite — the golden canonicalizer THROWS on a
+ * non-finite scalar, so it is omitted (never a sentinel 0).
+ */
+export interface TecStageResult {
+  /** Echo of HeatSourceRect.label; omitted when the rect carries none. */
+  label?: string;
+  /** Drive current used, A (echo of the input). */
+  current: number;
+  /** Derived Seebeck coefficient α (scaled by modules), V/K. */
+  alpha: number;
+  /** Derived electrical resistance R (scaled by modules), Ω. */
+  R: number;
+  /** Derived thermal conductance K (scaled by modules), W/K. */
+  K: number;
+  /** Solved cold-side (die-junction) temperature, K. */
+  Tc: number;
+  /** Solved hot-side (plate-base) temperature, K. */
+  Th: number;
+  /** Cold-side heat pumped (= die load Q_die), W. */
+  Qc: number;
+  /** Hot-side heat rejected into the plate (= Qc + P_elec), W. */
+  Qh: number;
+  /** Electrical power drawn, W (= V·I = Qh − Qc). */
+  powerElec: number;
+  /** Coefficient of performance Qc/P_elec; omitted when P_elec ≤ 0 (D-E7-21). */
+  COP?: number;
+}
+
 export interface VoxelGridInfo {
   nx: number;
   ny: number;
@@ -688,6 +765,11 @@ export interface PlateSimResult {
    * nothing here). Absent on every non-bath path ⇒ results byte-identical.
    */
   bath?: BathResult;
+  /**
+   * E7γ per-stage TEC readouts (D-E7-14). Present IFF any load rect carries `tec` (post-assigned,
+   * the channels/flooded presence rule). Absent on every non-TEC path ⇒ results byte-identical.
+   */
+  tecStages?: TecStageResult[];
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */
   provenance?: ResultProvenance;
 }

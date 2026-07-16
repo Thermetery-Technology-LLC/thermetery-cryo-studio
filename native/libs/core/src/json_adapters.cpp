@@ -168,12 +168,14 @@ void to_json(json& j, const ResultProvenance& v) {
            {"deterministic", v.deterministicByte ? "byte" : "device-stable"},
            {"engineVersion", v.engineVersion},
            {"audits", v.audits}};
+  writeOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ — absent ⇒ key absent
 }
 void from_json(const json& j, ResultProvenance& v) {
   v.backend = parseBackend(j.at("backend").get<std::string>());
   v.precisionF64 = j.value("precision", std::string{"f64"}) == "f64";
   v.deterministicByte = j.value("deterministic", std::string{"byte"}) == "byte";
   v.engineVersion = j.value("engineVersion", std::string{});
+  readOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ
   v.audits = j.value("audits", std::vector<SolveAudit>{});
 }
 
@@ -558,10 +560,27 @@ void from_json(const json& j, SystemResult& v) {
 // ============================================================================================
 // plate / channels: inputs
 // ============================================================================================
+// E7γ (D-E7-11): TEC datasheet maxima + drive. Nested inside HeatSourceRect.tec; `modules` is the
+// only optional field (absent ⇒ key absent ⇒ default 1 in the engine). Mirror of the TS shape.
+void to_json(json& j, const TecStageSpec& v) {
+  j = json{{"qMax", v.qMax}, {"dtMax", v.dtMax}, {"iMax", v.iMax},
+           {"vMax", v.vMax}, {"thRef", v.thRef}, {"current", v.current}};
+  writeOpt(j, "modules", v.modules);
+}
+void from_json(const json& j, TecStageSpec& v) {
+  v.qMax = j.value("qMax", 0.0);
+  v.dtMax = j.value("dtMax", 0.0);
+  v.iMax = j.value("iMax", 0.0);
+  v.vMax = j.value("vMax", 0.0);
+  v.thRef = j.value("thRef", 0.0);
+  v.current = j.value("current", 0.0);
+  readOpt(j, "modules", v.modules);
+}
 void to_json(json& j, const HeatSourceRect& v) {
   j = json{{"x", v.x}, {"y", v.y}, {"w", v.w}, {"d", v.d}, {"power", v.power}};
   writeOpt(j, "label", v.label);
   writeOpt(j, "contactResistance", v.contactResistance);  // E5/α — absent ⇒ key absent
+  writeOpt(j, "tec", v.tec);  // E7γ — nested TecStageSpec, absent ⇒ key absent
 }
 void from_json(const json& j, HeatSourceRect& v) {
   v.x = j.value("x", 0.0);
@@ -571,6 +590,7 @@ void from_json(const json& j, HeatSourceRect& v) {
   v.power = j.value("power", 0.0);
   readOpt(j, "label", v.label);
   readOpt(j, "contactResistance", v.contactResistance);  // E5/α
+  readOpt(j, "tec", v.tec);  // E7γ
 }
 void to_json(json& j, const LoadMap& v) { j = json{{"sources", v.sources}}; }
 void from_json(const json& j, LoadMap& v) {
