@@ -69,6 +69,20 @@ describe('buildSupercriticalPropTable — refinement + cp-capture (synthetic spi
     expect(table.Tpc).toBeCloseTo(307.8, 1);
   });
 
+  it('does NOT false-stop on a coincidental midpoint match ([300,400]/32 — the native-found miss)', () => {
+    // At this band/base-count the FIRST bisection midpoint's spike value coincidentally matches the
+    // linear average within ~1% while the peak between the nodes is still at 82% capture — a
+    // midpoint-error stop rule alone quits there (the review-physics#3 miss). The capture-driven
+    // stop (CP_REFINE_CAPTURE) must keep bisecting until the peak is resolved.
+    const { table, warnings } = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 400, 8e6, 32);
+    expect(warnings).toEqual([]);
+    expect(table).not.toBeNull();
+    if (!table) return;
+    let cpMaxTab = -Infinity;
+    for (const c of table.cp) if (c > cpMaxTab) cpMaxTab = c;
+    expect(cpMaxTab).toBeGreaterThanOrEqual(0.9 * table.cpMax);
+  });
+
   it('is byte-deterministic: the same inputs produce identical nodes twice', () => {
     const a = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 330, 8e6, 12).table!;
     const b = buildSupercriticalPropTable(spikeProps(), 'R744', 300, 330, 8e6, 12).table!;

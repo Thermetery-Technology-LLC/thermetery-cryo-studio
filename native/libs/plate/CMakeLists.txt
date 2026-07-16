@@ -50,6 +50,14 @@ add_library(cryo_plate STATIC
   src/channels/singlePhase/flowSplit.cpp
   src/channels/singlePhase/warnings.cpp
   src/channels/singlePhase/couple.cpp
+  # E7ζ supercritical sCO2 channel mode (src/engine/plate/channels/supercritical/*.ts — EXPERIMENTAL)
+  src/channels/supercritical/scTable.cpp
+  src/channels/supercritical/jackson.cpp
+  src/channels/supercritical/march.cpp
+  src/channels/supercritical/hField.cpp
+  src/channels/supercritical/flowSplit.cpp
+  src/channels/supercritical/warnings.cpp
+  src/channels/supercritical/couple.cpp
   # E4/P2 flooded pool-boiling closure (src/engine/plate/flooded/{robin,index,warnings}.ts)
   src/flooded.cpp
   # E4/P3 M2 level-from-charge inverse (src/engine/plate/flooded/level.ts)
@@ -97,7 +105,7 @@ if(CRYO_BUILD_TESTS)
       satTable correlations wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
       robin flooded flooded_golden level
-      singlephase_unit)
+      singlephase_unit supercritical_unit)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

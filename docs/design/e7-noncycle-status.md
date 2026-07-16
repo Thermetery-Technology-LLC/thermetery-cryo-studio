@@ -259,6 +259,46 @@ result a supercritical solve produced — D-E7-28/29). Absent `phase` ⇒ two-ph
 |---|---|---|
 | ζ.0 [F] scout + contracts (web) | see commit log | `ChannelPhase` gains `'supercritical'`; `SupercriticalPropTable` (T-keyed, non-uniform: uniform base + accuracy-based deterministic Tpc-interval bisection, ≥90% cp-capture assertion — D-E7-26 rev); the six SC codes (web factories); `E7_SC_ENGINE_VERSION='e7-sc-0.1.0'` + `currentProvenanceVersions()`; `SC_SUBCRITICAL_PRESSURE` refusal in `prepareSupercriticalRun` (P ≤ Pcrit ⇒ bare result, no e7-sc provenance, no SC_EXPERIMENTAL); dispatch routed at all three guarded sites + the unguarded β checklist (channelsPrep, caseRunner materialize + provenance, worker). |
 | ζ.1 [F] engine (web) | see commit log | `channels/supercritical/`: `propTable.ts` (build + refinement + capture assertion + C¹ interp), `jackson.ts` (pure closure + three-branch n), `march.ts` (enthalpy state, Δ(G²/ρ) acceleration, Tmin/Tmax + dPacc reporting), `hField.ts` (WALL-DEPENDENT Jackson field, Re<4000 laminar fallback), `couple.ts` (β-pattern damped-Picard orchestrator + the five SC honesty warnings), `version.ts`, `warnings.ts`. Unit tests: published-datapoint Jackson check, n-branch table, refinement determinism ×2, cp-capture, crossing, low-Re fallback, subcritical refusal, clamp-consistency regression. |
+| ζ.2 [O] native port (1:1) + native contracts | see commit log | `native/libs/plate/{include/cryo/plate,src}/channels/supercritical/*`: scTable (EXACT build mirror with injected `ScPropsSource` — NOT a lossy test-side re-expression, the β parity#3 lesson — + `SupercriticalInterp`), jackson, march, hField (clamp-consistent wall state), flowSplit (specialized copy, the sp recorded deviation), warnings (byte-pinned toFixed/toExponential), couple. Contracts: `ChannelPhase::Supercritical` + toString/parse, `SupercriticalPropTable` struct, `E7_SC_ENGINE_VERSION`, the six codes in `warnings_registry.cpp`, `simulatePlate` scTable param + no-default-switch dispatch case. `plate::supercritical_unit` (CoolProp-free synthetic-spike fixture): build refinement/determinism/orderings, Jackson datapoint literals + n-branches + c̄p limit, hField dispatch + CLAMP-CONSISTENCY regression, march invariants, couple badges + refusal-bare-result, byte-pinned messages. Gate: native ctest `-E gpu` **136/136**; web battery **1308/1308**, tsc clean, goldens **19/19** byte-identical. |
+
+### Recorded, accepted (deviations — ζ, running list)
+
+- **The refinement stop rule is midpoint-error AND capture-driven (`CP_REFINE_CAPTURE = 0.95`),
+  not the plan's literal midpoint-error-only wording (D-E7-26 rev).** The native port's test band
+  ([300, 400] K, 32 base nodes, synthetic spike) exposed a false-stop: the FIRST bisection
+  midpoint's spike value coincidentally matches the linear average within ~1% while the peak
+  between the nodes sits at 82% capture — the exact review-physics#3 miss the ≥90% assertion
+  exists to catch. Rather than letting valid inputs FAIL the assertion, the loop now also
+  requires the tabulated peak to reach 95% of the scanned maximum before stopping (deterministic,
+  (P, band)-only, bounded by the same depth budget). Regression-tested on BOTH engines
+  (`propTable.test.ts` "[300,400]/32" case; `supercritical_unit_test.cpp` `buildFixture(300,400,32)`).
+  Plan-consistent in spirit: it guarantees the plan's own assertion by construction.
+
+- **Clamp-consistent Jackson wall state (found at ζ.1, regression-tested).** The wall lookups
+  clamp to the tabulated band, so the `T_w` fed to the Jackson c̄p denominator must be the CLAMPED
+  temperature: feeding the raw `T_w` with a band-clamped `h_w` collapses `c̄p = (h_w − h_b)/(T_w −
+  T_b) → 0` as the wall overshoots the band — Jackson h → 0, the wall runs hotter, and the outer
+  loop CONVERGES to a spurious ~5000 K fixed point. With the clamp-consistent closure the band
+  edge acts as a finite deterministic backstop and the sticky `SC_PROPS_RANGE` (info) flags that
+  the band was left. Web `hField.ts` + native `hField.cpp`, identical; `hField.test.ts` +
+  `supercritical_unit_test.cpp` reproduce the collapse arithmetic.
+
+- **The SC no-table warnings are emitted by the PREP, not the engine dispatch (vs the β
+  dispatch-is-sole-emitter rule).** The P > Pcrit refusal needs `Pcrit` from CoolProp and the
+  plate module is CoolProp-free, so `prepareSupercriticalRun` owns BOTH `SC_SUBCRITICAL_PRESSURE`
+  (refusal) and the critical `SC_PROPS_RANGE` (build failure); the dispatch falls through to the
+  bare E0 result silently on a null table. One emitter per cause either way (no double-emit).
+  Native mirror: the caller/test attaches the refusal warning (the worker-equivalent layer).
+
+- **Native contract twins landed with the ζ.2 port commit, not the ζ.0 commit** (coordinator
+  budget directive; between the two commits `parseChannelPhase` threw on "supercritical" — the
+  fail-closed posture — and no sc golden existed, so no gate hole was open).
+
+- **The deterioration-hot golden regime is intrinsic, not a tuning accident.** Crossing Tpc from
+  305 K within a 60 mm plate requires `q″/G ≈ Δh_crossing·Dh/(4L) ≈ 4-6×` the Zhu onset — a real
+  6 cm sCO2 waterblock crossing the pseudo-critical line WOULD deteriorate. `SC_DETERIORATION_RISK`
+  firing alongside `SC_PSEUDOCRITICAL_CROSSED` on crossing cases is the honest signal (the
+  smoke pins it; the ζ.3 golden will carry it).
 
 ## Phase-dispatch site list (for the γ/δ/ε/ζ integrator)
 

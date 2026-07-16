@@ -39,6 +39,15 @@ const DEFAULT_N_BASE = 48;
 const TPC_SCAN_N = 4096;
 /** Midpoint cp interpolation tolerance for the refinement stop, relative. */
 const CP_REFINE_TOL = 0.05;
+/**
+ * The refinement ALSO keeps bisecting until the tabulated cp peak captures this fraction of the
+ * scanned cp maximum (above the 0.9 assertion floor). A midpoint-error test ALONE can stop early:
+ * at some node phases the spike's value at the interval midpoint coincidentally matches the linear
+ * average (~1% error) while the PEAK between the nodes is still unresolved (~82% capture) — the
+ * exact review-physics#3 miss the assertion exists to catch. Found by the native port's different
+ * test band ([300, 400] K, 32 base nodes); regression-tested on both engines.
+ */
+const CP_REFINE_CAPTURE = 0.95;
 /** Max refinement insertions (depth budget > 2, D-E7-26 rev). */
 const MAX_REFINE_DEPTH = 24;
 /** The table's cp peak must capture at least this fraction of the CoolProp cp maximum. */
@@ -228,7 +237,11 @@ export function buildSupercriticalPropTable(
     const r = sampleRow(props, fluid, Tm, pressure);
     if (!r) break; // CoolProp rejected the midpoint — stop refining (rare in the SC region).
     const cpInterp = cp[j] + ((cp[j + 1] - cp[j]) * (Tm - T[j])) / (T[j + 1] - T[j]);
-    if (Math.abs(cpInterp - r.cp) / r.cp <= CP_REFINE_TOL) break;
+    // Stop only when the midpoint interpolates well AND the tabulated peak has converged onto the
+    // scanned maximum (CP_REFINE_CAPTURE) — either alone can false-stop (see the constant's note).
+    let cpTabMax = -Infinity;
+    for (let i = 0; i < cp.length; i++) if (cp[i] > cpTabMax) cpTabMax = cp[i];
+    if (Math.abs(cpInterp - r.cp) / r.cp <= CP_REFINE_TOL && cpTabMax >= CP_REFINE_CAPTURE * cpMaxTrue) break;
     insertAt(Tm, r);
   }
 

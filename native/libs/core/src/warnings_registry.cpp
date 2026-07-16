@@ -132,6 +132,16 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SP_PROPS_RANGE", {kCrit}, "plate/channels/singlePhase/warnings.ts"},    // LiquidPropTable build fail → uniform-h fallback
       {"SP_BOILING_ONSET", {kWarn}, "plate/channels/singlePhase/warnings.ts"},  // local T_w > Tsat(P): coolant boiling
       {"SP_HIGH_EXIT_DT", {kInfo}, "plate/channels/singlePhase/warnings.ts"},   // exit ΔT a large fraction of subcooling
+
+      // ---- E7ζ supercritical sCO2 channels: plate/channels/supercritical/warnings.ts ----
+      // Code SET frozen at ζ.0 (D-E7-28/29). SC_EXPERIMENTAL is ALWAYS on a supercritical-solved
+      // result and NEVER on the SC_SUBCRITICAL_PRESSURE refusal (present-IFF-solve-produced-result).
+      {"SC_EXPERIMENTAL", {kInfo}, "plate/channels/supercritical/warnings.ts"},          // the EXPERIMENTAL badge
+      {"SC_SUBCRITICAL_PRESSURE", {kCrit}, "plate/channels/supercritical/warnings.ts"},  // P <= Pcrit refusal
+      {"SC_DETERIORATION_RISK", {kWarn}, "plate/channels/supercritical/warnings.ts"},    // SBO > 5.126e-4 (Zhu 2019)
+      {"SC_PSEUDOCRITICAL_CROSSED", {kInfo}, "plate/channels/supercritical/warnings.ts"}, // bulk T crossed Tpc
+      {"SC_PROPS_RANGE", {kCrit, kInfo}, "plate/channels/supercritical/warnings.ts"},    // build fail (crit) / clamp (info)
+      {"SC_LOW_RE", {kInfo}, "plate/channels/supercritical/warnings.ts"},                // Re_b < 4000 laminar fallback
   };
   return kRegistry;
 }

@@ -56,6 +56,12 @@ inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.2.0";
 /// NEVER into the frozen golden `engine` block. Mirror of
 /// src/engine/plate/channels/singlePhase/version.ts (E7_SP_ENGINE_VERSION).
 inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.2.0";
+/// E7ζ supercritical (sCO2) engine version (D-E7-29 — EXPERIMENTAL) — stamped onto
+/// ResultProvenance.engineVersion ONLY when a supercritical solve produced a result
+/// (present-IFF-solve-produced-result; the SC_SUBCRITICAL_PRESSURE refusal carries neither this
+/// nor SC_EXPERIMENTAL); NEVER into the frozen golden `engine` block. Mirror of
+/// src/engine/plate/channels/supercritical/version.ts (E7_SC_ENGINE_VERSION).
+inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.1.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -553,11 +559,15 @@ inline constexpr const char* toString(BoilingCorrelation c) {
 }
 
 /// E7β single-phase discriminant on ChannelFlowSpec (D-E7-8). Absent ⇒ TwoPhase EXACTLY (the two
-/// plate-e1-* goldens stay byte-identical). Mirror of the web `ChannelPhase`.
-enum class ChannelPhase : uint8_t { TwoPhase, SinglePhase };
+/// plate-e1-* goldens stay byte-identical). Supercritical (E7ζ, D-E7-25 — EXPERIMENTAL) is the
+/// sCO2 Jackson march; requires operating P > Pcrit (else SC_SUBCRITICAL_PRESSURE REFUSES).
+/// Mirror of the web `ChannelPhase`.
+enum class ChannelPhase : uint8_t { TwoPhase, SinglePhase, Supercritical };
 
 inline constexpr const char* toString(ChannelPhase p) {
-  return p == ChannelPhase::TwoPhase ? "twoPhase" : "singlePhase";
+  return p == ChannelPhase::TwoPhase       ? "twoPhase"
+         : p == ChannelPhase::SinglePhase  ? "singlePhase"
+                                           : "supercritical";
 }
 
 /// Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
@@ -793,6 +803,27 @@ struct LiquidPropTable {
   double Tsat{0};      ///< Saturation temperature at `pressure`, K (the SP_BOILING_ONSET reference).
   std::vector<double> T;    ///< Temperature knots, K (ascending).
   std::vector<double> h;    ///< Specific enthalpy h(T, pressure), J/kg (ascending — the T↔h key).
+  std::vector<double> rho;  ///< Density ρ(T, pressure), kg/m³.
+  std::vector<double> mu;   ///< Dynamic viscosity μ(T, pressure), Pa·s.
+  std::vector<double> k;    ///< Thermal conductivity k(T, pressure), W/(m·K).
+  std::vector<double> cp;   ///< Specific heat cp(T, pressure), J/(kg·K).
+};
+
+/// E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The
+/// LiquidPropTable's structural twin (T-keyed at one operating pressure P > Pcrit; h ascending —
+/// the T↔h inverse key), but the node placement is NON-UNIFORM: a uniform base grid plus the
+/// accuracy-based deterministic refinement (bisect the Tpc-containing interval) with a ≥90%
+/// cp-capture build assertion. No Tsat (supercritical — no saturation dome); Tpc replaces it.
+/// Mirror of the web SupercriticalPropTable.
+struct SupercriticalPropTable {
+  std::string fluid;
+  double pressure{0};  ///< Operating pressure the table was sampled at, Pa (> Pcrit).
+  double Pcrit{0};     ///< Critical pressure of the fluid, Pa.
+  double Tpc{0};       ///< Pseudo-critical temperature at `pressure`, K (argmax cp over the band).
+  double cpMax{0};     ///< CoolProp cp maximum over the band, J/(kg·K) (capture reference).
+  double ipc{0};       ///< Enthalpy at Tpc, J/kg — the SBO deterioration denominator (D-E7-28).
+  std::vector<double> T;    ///< Temperature knots, K (ascending; non-uniform after refinement).
+  std::vector<double> h;    ///< Specific enthalpy h(T, pressure), J/kg (ascending).
   std::vector<double> rho;  ///< Density ρ(T, pressure), kg/m³.
   std::vector<double> mu;   ///< Dynamic viscosity μ(T, pressure), Pa·s.
   std::vector<double> k;    ///< Thermal conductivity k(T, pressure), W/(m·K).

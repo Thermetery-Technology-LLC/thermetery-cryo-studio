@@ -137,6 +137,7 @@ BoilingCorrelation parseBoilingCorrelation(const std::string& s) {
 ChannelPhase parseChannelPhase(const std::string& s) {
   if (s == "twoPhase") return ChannelPhase::TwoPhase;
   if (s == "singlePhase") return ChannelPhase::SinglePhase;
+  if (s == "supercritical") return ChannelPhase::Supercritical;  // E7ζ (D-E7-25)
   throw std::runtime_error("unknown ChannelPhase: " + s);
 }
 
