@@ -72,7 +72,10 @@ SupercriticalMarchResult marchSupercriticalChannel(const SupercriticalMarchInput
     const double GNext = mdot / aNext;
     const SupercriticalState stNext = interp->atH(hNext);
     const double dPacc = (GNext * GNext) / stNext.rho - (Gj * Gj) / st.rho;
-    dPaccTotal += dPacc;
+    // Only bins whose ΔP is actually REALIZED (before the pressure floors) contribute to the
+    // reported acceleration share (review physics#8) — keeps dPacc consistent with the floored dP.
+    // Un-floored marches (the goldens) are byte-unchanged. Mirror of march.ts.
+    if (!pressureFloored) dPaccTotal += dPacc;
 
     double PNext = Pj - dPfric - dPacc;
     if (PNext < pFloor) {

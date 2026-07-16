@@ -76,8 +76,14 @@ export interface JacksonResult {
 export function jacksonN(T_b: number, T_w: number, Tpc: number): number {
   if (T_w <= Tpc || T_b >= 1.2 * Tpc) return 0.4;
   if (T_b <= Tpc && Tpc <= T_w) return 0.4 + 0.2 * (T_w / Tpc - 1);
-  // Tpc < T_b < 1.2·Tpc and T_b < T_w
-  return 0.4 + 0.2 * (T_w / Tpc - 1) * (1 - 5 * (T_b / Tpc - 1));
+  // Branch 3 (Tpc < T_b < 1.2·Tpc) is DERIVED for the HEATED wall only (T_b < T_w). Guard the
+  // fall-through on that precondition (review physics#6): a cooled-wall iterate
+  // (Tpc < T_w < T_b < 1.2·Tpc, self-flag 7) is outside Jackson's derivation, so it takes the
+  // reference-condition n = 0.4 rather than the branch-3 factor evaluated out of regime. The plate
+  // wall is heated at physical convergence (T_w > T_b), so this only affects transient cooled-wall
+  // iterates; verified byte-neutral on the committed goldens.
+  if (T_b < T_w) return 0.4 + 0.2 * (T_w / Tpc - 1) * (1 - 5 * (T_b / Tpc - 1));
+  return 0.4;
 }
 
 /** Evaluate the Jackson turbulent supercritical Nusselt number. */

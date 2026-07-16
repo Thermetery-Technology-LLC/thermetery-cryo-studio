@@ -99,6 +99,25 @@ void runScCase(const std::string& caseId) {
   cryo::PlateSimInput input = buildInput(in);
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
 
+  // R744 REFERENCE-STATE PIN (review physics#2 / contracts#6) — the NATIVE half of the cross-engine
+  // pin (the web half is propTable.test.ts). The SBO deterioration criterion divides by the ABSOLUTE
+  // enthalpy i_pc = h(Tpc,P), gated against Zhu 2019's 5.126e-4 constant (Span–Wagner R744 reference,
+  // shared by CoolProp HEOS). Assert the absolute enthalpy at fixed spike-free anchors matches the
+  // SAME nominals the web pins, so a future CoolProp bump that shifted R744's reference (100s of
+  // kJ/kg) fails HERE loudly rather than silently mis-scaling the threshold. Tolerance 2 kJ/kg.
+  {
+    const std::string refFluid = in.at("scTableBuild").at("fluid").get<std::string>();
+    const double refP = in.at("scTableBuild").at("pressure").get<double>();
+    if (refFluid == "R744" && std::abs(refP - 8e6) < 1e3) {
+      const double h305 = props->props("H", "T", 305.0, "P", refP, refFluid);
+      const double h320 = props->props("H", "T", 320.0, "P", refP, refFluid);
+      ct::check(std::abs(h305 - 295306.0) < 2000.0, caseId + ": R744 h(305 K,8 MPa) reference anchor",
+                "h305=" + std::to_string(h305));
+      ct::check(std::abs(h320 - 427926.0) < 2000.0, caseId + ": R744 h(320 K,8 MPa) reference anchor",
+                "h320=" + std::to_string(h320));
+    }
+  }
+
   // The EXACT build mirror over the case's authored band: wrap CoolProp as the ScPropsSource
   // (PropsError → NaN mirrors the web row-drop) and run the ported buildSupercriticalPropTable
   // (uniform base + accuracy/capture-driven refinement + the ≥90% assertion).

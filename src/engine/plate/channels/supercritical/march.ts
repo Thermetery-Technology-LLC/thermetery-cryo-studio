@@ -65,7 +65,8 @@ export interface SupercriticalMarchResult {
   /** Minimum / maximum bulk temperature over the marched bins + exit, K (crossing detection). */
   Tmin: number;
   Tmax: number;
-  /** ACCELERATION share of the total ΔP, Pa (Σ ΔP_acc over bins) — the sCO2-large term, reported. */
+  /** ACCELERATION share of the total ΔP, Pa (Σ ΔP_acc over the REALIZED bins — accumulation stops
+   * once the pressure floors, so it stays consistent with the floored `dP`; review physics#8). */
   dPacc: number;
   /** True when the pressure floor clamped the march (caller warns critical). */
   pressureFloored: boolean;
@@ -120,7 +121,13 @@ export function marchSupercriticalChannel(inp: SupercriticalMarchInput): Supercr
     const GNext = mdot / aNext;
     const stNext = interp.atH(hNext);
     const dPacc = (GNext * GNext) / stNext.rho - (Gj * Gj) / st.rho;
-    dPaccTotal += dPacc;
+    // Only bins whose ΔP is actually REALIZED (before the pressure floors) contribute to the
+    // reported acceleration share (review physics#8): once the march floors, `dP` is clamped to
+    // `inletP − pFloor` but the per-bin momentum-flux differences keep accumulating, so a raw
+    // signed sum would make the "acceleration share of dP" meaningless on a floored march. Gating
+    // the accumulation on `!pressureFloored` keeps `dPacc ≤ dP`-consistent. Un-floored marches
+    // (the goldens) are byte-unchanged — every bin still counts.
+    if (!pressureFloored) dPaccTotal += dPacc;
 
     let PNext = Pj - dPfric - dPacc;
     if (PNext < pFloor) {

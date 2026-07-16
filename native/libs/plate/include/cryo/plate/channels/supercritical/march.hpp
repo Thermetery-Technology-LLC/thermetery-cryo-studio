@@ -45,7 +45,8 @@ struct SupercriticalMarchResult {
   double charge{0};            ///< Fluid mass in the channel, kg.
   double Tmin{0};              ///< Min bulk T over bins + exit, K (crossing detection).
   double Tmax{0};              ///< Max bulk T over bins + exit, K.
-  double dPacc{0};             ///< Acceleration share of the total ΔP, Pa (Σ Δ(G²/ρ)).
+  double dPacc{0};             ///< Acceleration share of ΔP, Pa (Σ Δ(G²/ρ) over REALIZED bins —
+                               ///< accumulation stops once the pressure floors; review physics#8).
   bool pressureFloored{false};
 };
 

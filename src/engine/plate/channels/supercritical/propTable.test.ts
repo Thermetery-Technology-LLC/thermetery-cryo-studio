@@ -148,6 +148,26 @@ describe('buildSupercriticalPropTable — REAL CoolProp CO2 at 8 MPa', () => {
     expect(table.cpMax).toBeGreaterThan(3e4); // the ~35 kJ/kgK spike is present
   });
 
+  // R744 REFERENCE-STATE PIN (review physics#2 / contracts#6). The SBO deterioration criterion
+  // divides by the ABSOLUTE enthalpy i_pc = h(Tpc, P) — reference-offset-dependent — and is gated
+  // against Zhu 2019's 5.126e-4 constant, which assumes the Span–Wagner R744 reference. CoolProp
+  // HEOS R744 shares that reference; this pin asserts the absolute enthalpy at fixed, spike-free
+  // anchors, so a future CoolProp bump that shifted R744's reference (a change of 100s of kJ/kg)
+  // fails HERE loudly instead of silently mis-scaling the deterioration threshold. The native twin
+  // pins the SAME nominals (supercritical_golden_test.cpp). Tolerance 2 kJ/kg: tight enough to catch
+  // a reference shift, loose enough for WASM-vs-native last-digit + patch-version differences.
+  it('R744 absolute-enthalpy reference state matches Zhu 2019 (SBO i_pc anchor)', () => {
+    // Fixed T past/below the cp spike ⇒ h insensitive to sub-0.01 K differences (cp ≈ 7.3/2.6 kJ/kgK).
+    const h305 = api.props('H', 'T', 305, 'P', 8e6, 'R744');
+    const h320 = api.props('H', 'T', 320, 'P', 8e6, 'R744');
+    expect(Math.abs(h305 - 295306)).toBeLessThan(2000); // inlet enthalpy anchor (table.h[0])
+    expect(Math.abs(h320 - 427926)).toBeLessThan(2000); // past-spike anchor
+    // i_pc itself (absolute h at the discretized Tpc) — the SBO denominator.
+    const { table } = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6);
+    expect(table).not.toBeNull();
+    if (table) expect(Math.abs(table.ipc - 341400)).toBeLessThan(2000);
+  });
+
   it('build is byte-deterministic on real CoolProp', () => {
     const a = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6).table!;
     const b = buildSupercriticalPropTable(api, 'R744', 305, 345, 8e6).table!;

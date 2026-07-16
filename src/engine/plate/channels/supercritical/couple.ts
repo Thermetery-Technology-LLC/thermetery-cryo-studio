@@ -78,8 +78,23 @@ const P_FLOOR_FRACTION = 0.5;
  * SBO = q″_w/(G·i_pc); SBO_cr = 5.126e-4 for CO2 (Zhu, Xu, Sun, Yang, Yan, "Supercritical 'boiling'
  * number, a new parameter to distinguish two regimes of carbon dioxide heat transfer in tubes,"
  * Int. J. Thermal Sciences 136 (2019) 254-266; onset value confirmed in the companion critical-SBO
- * study, Solar Energy 2019). NOT the supercritical-WATER 0.2·G^1.2 form (D-E7-28 rev). i_pc is the
- * CO2 enthalpy at Tpc, carried on the table.
+ * study, Solar Energy 2019). NOT the supercritical-WATER 0.2·G^1.2 form (D-E7-28 rev).
+ *
+ * i_pc DEFINITION (review physics#2 / contracts#6 resolution): Zhu defines `SBO = q_w/(G·i_pc)` with
+ * `i_pc` the CO2 *absolute* specific enthalpy AT Tpc (`q_CHF = 5.126e-4·G·i_pc`) — an absolute h,
+ * NOT a pseudo-latent DIFFERENCE (verified against the paper's own definition; the subcritical
+ * `Bo = q/(G·h_fg)` analogy tempts a difference, but Zhu's i_pc is the enthalpy at the pseudo-
+ * critical point). We therefore keep the absolute `table.ipc = h(Tpc, P)` rather than re-deriving a
+ * reference-independent form (which would no longer be gated by the published 5.126e-4 constant).
+ *
+ * REFERENCE-STATE ASSUMPTION: an absolute enthalpy carries the fluid model's reference offset. Zhu's
+ * CO2 work uses the Span–Wagner (1996) R744 EOS; CoolProp's HEOS R744 is the SAME Span–Wagner EOS on
+ * the SAME reference state, so `table.ipc` matches Zhu's i_pc and the 5.126e-4 constant applies as
+ * published (the physics review's magnitude sanity-check corroborates: onset ≈25 kW/m² at G≈145).
+ * This assumption is PINNED by a reference-state test (propTable.test.ts / supercritical_golden_test)
+ * that asserts h(Tpc, P) ≈ its expected value to a parity tolerance on BOTH engines — so a future
+ * CoolProp bump that changed R744's reference (a shift of 100s of kJ/kg) fails loudly rather than
+ * silently mis-scaling the deterioration threshold.
  */
 const SBO_CRIT_CO2 = 5.126e-4;
 
@@ -559,9 +574,13 @@ export function runSupercriticalChannels(args: SupercriticalCoupleArgs): Supercr
   if (crossed) warnings.push(scPseudocriticalCrossed(Tpc));
 
   // (3) SC_DETERIORATION_RISK — peak SBO = q″_w/(G·i_pc) over faces vs the CO2 onset (final field).
+  // Gate on a FINITE i_pc, not `ipc > 0` (review physics#2): i_pc is an absolute enthalpy, so keying
+  // the deterioration check on its SIGN is reference-fragile (at another reference i_pc could be ≤ 0
+  // and silently disable the check). CoolProp R744 gives i_pc ≈ 341.7 kJ/kg here; only a NaN (build
+  // failure, already caught upstream) should skip the check.
   let peakSbo = 0;
   const ipc = table.ipc;
-  if (ipc > 0) {
+  if (Number.isFinite(ipc)) {
     for (let i = 0; i < nCh; i++) {
       const g = geoms[i];
       const c = aHf.channels[i];

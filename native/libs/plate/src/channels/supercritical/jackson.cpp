@@ -17,8 +17,11 @@ constexpr double DT_FLOOR_K = 1e-6;
 double jacksonN(double T_b, double T_w, double Tpc) {
   if (T_w <= Tpc || T_b >= 1.2 * Tpc) return 0.4;
   if (T_b <= Tpc && Tpc <= T_w) return 0.4 + 0.2 * (T_w / Tpc - 1);
-  // Tpc < T_b < 1.2·Tpc and T_b < T_w
-  return 0.4 + 0.2 * (T_w / Tpc - 1) * (1 - 5 * (T_b / Tpc - 1));
+  // Branch 3 (Tpc < T_b < 1.2·Tpc) is DERIVED for the HEATED wall only (T_b < T_w). Guard the
+  // fall-through on that precondition (review physics#6): a cooled-wall iterate
+  // (Tpc < T_w < T_b < 1.2·Tpc) is outside Jackson's derivation, so it takes the reference n = 0.4.
+  if (T_b < T_w) return 0.4 + 0.2 * (T_w / Tpc - 1) * (1 - 5 * (T_b / Tpc - 1));
+  return 0.4;
 }
 
 JacksonResult jacksonNu(const JacksonInput& inp) {

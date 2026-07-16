@@ -38,7 +38,10 @@ constexpr double LADDER_TOL = 1e-5;
 constexpr double FINAL_TOL = 1e-6;
 constexpr double P_FLOOR_FRACTION = 0.5;
 /// Published CO2 deterioration onset: critical supercritical boiling number SBO = q″_w/(G·i_pc)
-/// (Zhu, Xu, Sun, Yang, Yan, Int. J. Thermal Sciences 136 (2019) 254-266). Mirror of couple.ts.
+/// (Zhu, Xu, Sun, Yang, Yan, Int. J. Thermal Sciences 136 (2019) 254-266). i_pc is Zhu's ABSOLUTE
+/// enthalpy at Tpc (not a pseudo-latent difference); CoolProp HEOS R744 shares Zhu's Span–Wagner
+/// reference state, so table.ipc matches Zhu's i_pc (pinned by the reference-state test). Mirror of
+/// couple.ts — see its SBO_CRIT_CO2 comment for the full definition + reference-state derivation.
 constexpr double SBO_CRIT_CO2 = 5.126e-4;
 constexpr double INF = std::numeric_limits<double>::infinity();
 
@@ -98,11 +101,15 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
   const bool tinOk = spec.inletTemperature.has_value() && std::isfinite(*spec.inletTemperature);
   if (!(spec.mdotTotal > 0) || !std::isfinite(spec.inletPressure) ||
       !std::isfinite(spec.inletEnthalpy) || !tinOk) {
+    // Message mirrors couple.ts including the Tin= term (review parity F1); fatal() text is not
+    // byte-gated across engines (std::to_string vs template literals), only the code is.
+    const std::string tinStr =
+        spec.inletTemperature.has_value() ? std::to_string(*spec.inletTemperature) : "none";
     return {false, {}, {}, 0, {}, {},
             {fatal("CHANNEL_SPEC_INVALID",
                    "Invalid supercritical channel-flow spec (mdot=" + std::to_string(spec.mdotTotal) +
-                       " kg/s, P=" + std::to_string(spec.inletPressure) +
-                       " Pa) — fell back to the uniform-h solve.")}};
+                       " kg/s, P=" + std::to_string(spec.inletPressure) + " Pa, Tin=" + tinStr +
+                       " K) — fell back to the uniform-h solve.")}};
   }
 
   std::unique_ptr<cc::ConductionBackend> ownedBackend;
@@ -586,9 +593,11 @@ SupercriticalCoupleOutcome runSupercriticalChannels(const SupercriticalCoupleArg
   if (crossed) warnings.push_back(scPseudocriticalCrossed(Tpc));
 
   // (3) SC_DETERIORATION_RISK — peak SBO = q″_w/(G·i_pc) over faces vs the CO2 onset (final field).
+  // Gate on a FINITE i_pc, not `ipc > 0` (review physics#2): i_pc is an absolute enthalpy, so keying
+  // the check on its SIGN is reference-fragile. Mirror of couple.ts.
   double peakSbo = 0;
   const double ipc = table.ipc;
-  if (ipc > 0) {
+  if (std::isfinite(ipc)) {
     for (int i = 0; i < nCh; ++i) {
       const auto& g = geoms[static_cast<std::size_t>(i)];
       const auto& c = aHf.channels[static_cast<std::size_t>(i)];
