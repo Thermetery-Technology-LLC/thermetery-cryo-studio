@@ -37,6 +37,10 @@ struct PlateViewportState {
   /// preset mesh shows immediately pre-solve; reset off when a fresh result arrives so the field
   /// is visible first (web notePlateResult). The pre-solve preview always shows the mesh.
   bool showCad{true};
+  /// "Heat flux streamlines" overlay toggle for the 2D section (web SliceView). Session-local,
+  /// default off. Drawn each frame via the draw list (not part of the uploaded texture), so it is
+  /// deliberately absent from the render key.
+  bool showStreamlines{false};
 };
 
 // --------------------------------------------------------------------------------------------

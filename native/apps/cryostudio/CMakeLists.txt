@@ -66,6 +66,7 @@ add_executable(cryostudio
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
@@ -215,6 +216,18 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_streamlines_test
+    tests/streamlines_test.cpp
+    ui/platelab/streamlines.cpp)
+  target_include_directories(cryostudio_streamlines_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  # cryo/types.hpp via plate_viewport_model.hpp (PlateSliceData) — pure module, no cryo symbols used.
+  target_link_libraries(cryostudio_streamlines_test PRIVATE cryo_core)
+  cryo_target_warnings(cryostudio_streamlines_test)
+  cryo_fp_strict(cryostudio_streamlines_test)
+  add_test(NAME "cryostudio::streamlines" COMMAND cryostudio_streamlines_test)
+  set_tests_properties("cryostudio::streamlines" PROPERTIES LABELS "cpu;app")
 
   # E7ζ Plate-Lab CAD viz: buildCadPlan selection parity + the shared orbit camera (below-plate
   # view) + the translucent CAD raster (pre-solve preview / post-solve overlay). Links cryo_plate

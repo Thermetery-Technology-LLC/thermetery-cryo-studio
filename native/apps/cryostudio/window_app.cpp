@@ -512,7 +512,8 @@ void drawPlateLabView(ShellState& st) {
     if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0))) {
       const cryostudio::ui::PlateViewportDeps viewportDeps = makePlateViewportDeps(st);
       cryostudio::ui::drawPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
-                                        st.plateViewport, st.plateViewportCache, viewportDeps);
+                                        st.plateViewport, st.plateViewportCache, viewportDeps,
+                                        st.app.plate.material.k);
     }
     ImGui::EndChild();
 

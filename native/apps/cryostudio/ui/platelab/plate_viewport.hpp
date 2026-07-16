@@ -56,10 +56,12 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
                           const PlateViewportGeometry& geometry, const PlateViewportState& state,
                           const PlateViewportDeps& deps);
 
-/// Draw controls, field image, legend, orbit interaction, and the 2D point probe. Renders the
-/// derived CAD surface pre-solve and offers the "CAD surface" overlay toggle post-solve.
+/// Draw controls, field image, legend, orbit interaction, the 2D per-voxel hover probe, and the
+/// optional heat-flux streamline overlay (`materialK` = plate material conductivity, W/(m·K),
+/// passed at the call boundary for q = -k·∇T). Renders the derived CAD surface pre-solve and offers
+/// the "CAD surface" overlay toggle post-solve.
 void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
                        const PlateViewportGeometry& geometry, PlateViewportState& state,
-                       PlateViewportCache& cache, const PlateViewportDeps& deps);
+                       PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK);
 
 }  // namespace cryostudio::ui

@@ -5,6 +5,7 @@
 
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
+#include "ui/platelab/streamlines.hpp"
 #include "ui/ui_scale.hpp"
 
 #include <imgui.h>
@@ -205,7 +206,7 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
 
 void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
                        const PlateViewportGeometry& geometry, PlateViewportState& state,
-                       PlateViewportCache& cache, const PlateViewportDeps& deps) {
+                       PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK) {
   const bool haveResult = result && result->ok;
   const CadPlan cad = buildViewportCadPlan(geometry);
   const bool haveCad = !cad.surfaces.empty();
@@ -242,6 +243,8 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           state.sliceAxis == SliceAxis::X ? "X" : state.sliceAxis == SliceAxis::Y ? "Y" : "Z";
       ImGui::Text("%s = %s · %d/%d", axisUpper, cryo::app::fmtMm(readout.worldPos, 1).c_str(),
                   readout.index + 1, count);
+      // Heat-flux streamline overlay toggle (string byte-verbatim with web SliceView; gated).
+      ImGui::Checkbox("Heat flux streamlines", &state.showStreamlines);
     } else {
       const int nz = std::max(1, result->grid.nz);
       int layers = effectivePlateViewportLayers(state, nz);
@@ -293,6 +296,36 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     ImGui::Image(texture.textureId, size);
     if (haveResult && cache.legendRange.has_value())
       drawPlateLegend(imagePosition, size, *cache.legendRange);
+
+    // Heat-flux streamline overlay: drawn over the section quad each frame (draw list, not part of
+    // the uploaded texture). Cell (c,r) maps to the same flipped screen position as the painter.
+    if (haveResult && !state.view3d && state.showStreamlines && size.x > 0 && size.y > 0) {
+      const PlateSliceData slice =
+          extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
+      const StreamlineField field = computeStreamlines(slice, result->grid.dx, materialK);
+      const double mlo = field.magRange ? (*field.magRange)[0] : 0.0;
+      const double mhi = field.magRange ? (*field.magRange)[1] : 1.0;
+      const double mspan = mhi > mlo ? mhi - mlo : 1.0;
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      const float thickness = std::max(1.0f, 1.3f * uiScale());
+      std::vector<ImVec2> pts;
+      for (const Streamline& line : field.lines) {
+        if (line.points.size() < 2) continue;
+        const double norm = std::min(1.0, std::max(0.0, (line.seedMag - mlo) / mspan));
+        const int alpha = static_cast<int>((0.35 + 0.5 * norm) * 255.0 + 0.5);
+        const ImU32 col = IM_COL32(245, 245, 250, alpha);
+        pts.clear();
+        pts.reserve(line.points.size());
+        for (const auto& p : line.points) {
+          const float sx =
+              imagePosition.x + static_cast<float>((p[0] + 0.5) / slice.cols) * size.x;
+          const float sy = imagePosition.y +
+                           static_cast<float>((slice.rows - 1 - p[1] + 0.5) / slice.rows) * size.y;
+          pts.push_back(ImVec2(sx, sy));
+        }
+        dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, ImDrawFlags_None, thickness);
+      }
+    }
 
     const bool orbitable = (haveResult && state.view3d) || cadPreview;
     if (orbitable && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {

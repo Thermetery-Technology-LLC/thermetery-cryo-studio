@@ -135,6 +135,7 @@
     "IHS slab",
     "X · side",
     "Y · front",
-    "Z · plan"
+    "Z · plan",
+    "Heat flux streamlines"
   ]
 }
