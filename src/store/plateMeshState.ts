@@ -29,6 +29,8 @@ export interface PlateResultPresentationProvenance {
   channelsCorrelation: BoilingCorrelation | null;
   /** From-cycle loop/TXV context captured by the accepted Plate solve. */
   channelCycleContext: PlateChannelCycleContext | null;
+  /** E7ε: the bath fluid this solve ran, so the result titles honestly (null ⇒ not a bath solve). */
+  bathFluid: string | null;
 }
 
 /** Session/derivation fields layered around the solve-facing PlateInputState. */

@@ -79,6 +79,7 @@ const previousProvenance: PlateResultPresentationProvenance = {
   loadSources: [{ x: 0, y: 0, w: 0.01, d: 0.01, power: 77, label: 'previous solve' }],
   channelsCorrelation: 'kandlikar',
   channelCycleContext: { loopId: 'previous-loop', loopQevap: 77, txvSuperheat: 4 },
+  bathFluid: null,
 };
 
 function solvedCycle(loopId: string, Qevap: number): SystemResult {
@@ -221,6 +222,7 @@ describe('plateSlice run lifecycle', () => {
       loadSources: harness.get().plate.load.sources,
       channelsCorrelation: null,
       channelCycleContext: null,
+      bathFluid: null,
     });
     const solvedSources = harness.get().plate.resultPresentationProvenance?.loadSources;
     harness.get().setPlate({ load: { sources: [] } });
@@ -261,6 +263,7 @@ describe('plateSlice run lifecycle', () => {
       loadSources: harness.get().plate.load.sources,
       channelsCorrelation: 'gungorWinterton',
       channelCycleContext: null,
+      bathFluid: null,
     });
     expect(harness.get().plate.running).toBe(false);
     expect(harness.get().plate.progress).toBeNull();
@@ -384,6 +387,7 @@ describe('plateSlice run lifecycle', () => {
         loopQevap: 875,
         txvSuperheat: 6,
       },
+      bathFluid: null,
     });
 
     harness.get().setPlate({

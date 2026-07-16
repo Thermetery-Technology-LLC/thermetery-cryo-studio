@@ -40,6 +40,7 @@ function provenance(
     loadSources: [],
     channelsCorrelation: null,
     channelCycleContext: null,
+    bathFluid: null,
     ...patch,
   };
 }
@@ -490,5 +491,132 @@ describe('flooded and apply-status presentation', () => {
       text: 'Could not apply to the loop.',
       tone: 'critical',
     });
+  });
+});
+
+describe('E7β single-phase channel presentation (D-E7-10)', () => {
+  const spChannel = channel({ phase: 'singlePhase', exitQuality: null, Tf: new Float64Array([300, 302.4]) });
+  const spChannels = channels({
+    phase: 'singlePhase',
+    channels: [spChannel],
+    mixedExitTemperature: 302.4,
+  });
+
+  it('shows mixed exit TEMPERATURE (not superheat) and a single-phase accuracy note', () => {
+    const view = ready(result({ channels: spChannels }));
+    const metricLabels = view.channels!.metrics.map((r) => r.label);
+    expect(metricLabels).toContain('Mixed exit T');
+    expect(metricLabels).not.toContain('Mixed exit SH');
+    expect(view.channels!.accuracy.text).toBe('single-phase h: fully-developed laminar (conservative)');
+    expect(view.channels!.txvLine).toBeNull();
+  });
+
+  it('renders the per-channel exit column as a temperature and an inert dryout cell', () => {
+    const view = ready(result({ channels: spChannels }));
+    const row = view.channels!.table[0];
+    expect(row.exit).toBe('302.4 K');
+    expect(row.dryout).toBe('—');
+    expect(row.dryoutChip).toBe(false);
+  });
+});
+
+describe('E7γ TEC stage presentation (D-E7-14)', () => {
+  const stage = {
+    label: 'die TEC',
+    current: 3,
+    alpha: 0.048,
+    R: 1.755,
+    K: 0.5445,
+    Tc: 280.6,
+    Th: 303.6,
+    Qc: 20,
+    Qh: 39.1,
+    powerElec: 19.1,
+    COP: 1.047,
+  };
+
+  it('renders Tc/Th/lift/Qc/Qh/COP rows for a valid stage', () => {
+    const view = ready(result({ tecStages: [stage] }));
+    expect(view.tec).not.toBeNull();
+    expect(view.tec!.note).toBeNull();
+    const labels = view.tec!.stages[0].rows.map((r) => r.label);
+    expect(labels).toEqual([
+      'Drive current',
+      'T cold (die)',
+      'T hot (plate)',
+      'Cooling lift',
+      'Qc pumped',
+      'Qh rejected',
+      'Electrical power',
+      'COP',
+    ]);
+    expect(view.tec!.stages[0].title).toBe('die TEC');
+  });
+
+  it('omits COP when P_elec is 0 (I=0 compare-off case)', () => {
+    const off = { ...stage, current: 0, powerElec: 0, COP: undefined as number | undefined };
+    delete (off as { COP?: number }).COP;
+    const view = ready(result({ tecStages: [off] }));
+    expect(view.tec!.stages[0].rows.map((r) => r.label)).not.toContain('COP');
+  });
+
+  it('renders "TEC removed — no steady state" on thermal runaway (no stages)', () => {
+    const runaway: SimWarning = {
+      code: 'TEC_THERMAL_RUNAWAY',
+      severity: 'critical',
+      message: 'TEC thermal runaway',
+    };
+    const view = ready(result({ warnings: [runaway] }));
+    expect(view.tec).toEqual({ stages: [], note: 'TEC removed — no steady state' });
+  });
+
+  it('is null when no TEC was configured', () => {
+    expect(ready(result()).tec).toBeNull();
+  });
+});
+
+describe('E7ε bath closed-loop relabeling + fluid title', () => {
+  const bath = {
+    family: 'nucleatePool' as const,
+    levelFraction: 0.5,
+    levelHeightM: 0.02,
+    submergedArea: 0.004,
+    poolDuty: 20,
+    boiloffKgS: 2.27e-4,
+    boiloffLh: 0.536,
+  };
+  const condenserWarn: SimWarning = {
+    code: 'BATH_CONDENSER_ASSUMED',
+    severity: 'info',
+    message: 'ideal condenser',
+  };
+
+  it('titles the section from the bath fluid (Novec → "Novec 649 bath")', () => {
+    const view = ready(
+      result({ bath, warnings: [condenserWarn] }),
+      provenance({ bathFluid: 'Novec649' }),
+    );
+    expect(view.bath!.title).toBe('Novec 649 bath');
+  });
+
+  it('relabels boil-off as vapor generation and surfaces condenser duty on a closed loop', () => {
+    const view = ready(
+      result({ bath, warnings: [condenserWarn] }),
+      provenance({ bathFluid: 'Water' }),
+    );
+    const labels = view.bath!.rows.map((r) => r.label);
+    expect(labels).toContain('Vapor generation');
+    expect(labels).not.toContain('Boil-off');
+    expect(labels).toContain('Condenser duty');
+    expect(view.bath!.title).toBe('Water bath');
+  });
+
+  it('keeps the open-loop labels (Boil-off, no condenser duty)', () => {
+    const view = ready(result({ bath }), provenance({ bathFluid: 'Nitrogen' }));
+    const labels = view.bath!.rows.map((r) => r.label);
+    expect(labels).toContain('Boil-off');
+    expect(labels).not.toContain('Vapor generation');
+    expect(labels).not.toContain('Condenser duty');
+    expect(view.bath!.title).toBe('LN2 pot');
   });
 });

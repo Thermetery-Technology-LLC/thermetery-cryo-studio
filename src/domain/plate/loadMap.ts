@@ -6,6 +6,7 @@ export function canonicalHeatSource(source: HeatSourceRect): HeatSourceRect {
   const canonical = { ...source };
   if (canonical.label === undefined) delete canonical.label;
   if (canonical.contactResistance === undefined) delete canonical.contactResistance;
+  if (canonical.tec === undefined) delete canonical.tec; // E7γ: canonical-absent optional (presence rule)
   return canonical;
 }
 

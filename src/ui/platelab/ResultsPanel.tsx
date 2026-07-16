@@ -92,6 +92,27 @@ export default function ResultsPanel() {
         </>
       ) : null}
 
+      {presentation.tec ? (
+        <>
+          <h4 className="res-sub">TEC stage</h4>
+          {presentation.tec.note ? (
+            <p className="warn-text" title="Thermal runaway — the degraded field below is not a steady state">
+              {presentation.tec.note}
+            </p>
+          ) : null}
+          {presentation.tec.stages.map((stage, index) => (
+            <Fragment key={`${stage.title}-${index}`}>
+              {presentation.tec!.stages.length > 1 ? (
+                <p className="hint mono">{stage.title}</p>
+              ) : null}
+              <dl className="res-grid">
+                <ResultRows rows={stage.rows} />
+              </dl>
+            </Fragment>
+          ))}
+        </>
+      ) : null}
+
       {presentation.warnings.length > 0 ? (
         <WarningList warnings={presentation.warnings} />
       ) : null}

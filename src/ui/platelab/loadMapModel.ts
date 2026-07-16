@@ -6,9 +6,10 @@
  * Coordinates passed to pointer transitions are SVG millimetres. Source
  * geometry and plate dimensions remain SI metres.
  */
-import type { HeatSourceRect } from '../../engine/types';
+import type { HeatSourceRect, TecStageSpec } from '../../engine/types';
 import { loadPresets } from '../../engine/plate';
 import { canonicalHeatSource, canonicalHeatSources } from '../../domain/plate/loadMap';
+import { defaultTecStageSpec } from '../../domain/plate/tecDefaults';
 import { fmtMm, fromMm, toMm } from '../units';
 import {
   centerPresetSources,
@@ -425,4 +426,36 @@ export function sourceSvgRect(source: HeatSourceRect, Dmm: number): RectXYWD {
     w: Math.max(0.1, toMm(source.w)),
     d: Math.max(0.1, toMm(source.d)),
   };
+}
+
+// --- E7γ TEC stage (per heat source, D-E7-11) ------------------------------------------------
+// A TEC rides HeatSourceRect.tec (persists by placement — the load section). Toggling it on seeds a
+// default datasheet module; toggling off clears the key (canonical-absent, byte-identical). No
+// solver knowledge here: the (α,R,K) derivation and the coupled solve live entirely in the engine.
+
+/** Toggle a TEC stage on (seeded default module) or off (cleared) for one source. */
+export function withToggledTec(
+  sources: readonly HeatSourceRect[],
+  idx: number,
+  enabled: boolean,
+): HeatSourceRect[] | null {
+  if (idx < 0 || idx >= sources.length) return null;
+  return withPatchedSource(sources, idx, {
+    tec: enabled ? (sources[idx].tec ?? defaultTecStageSpec()) : undefined,
+  });
+}
+
+/** Merge a partial edit into a source's TEC spec (no-op when the source carries none). */
+export function withPatchedTec(
+  sources: readonly HeatSourceRect[],
+  idx: number,
+  patch: Partial<TecStageSpec>,
+): HeatSourceRect[] | null {
+  if (idx < 0 || idx >= sources.length) return null;
+  const current = sources[idx].tec;
+  if (!current) return null;
+  // `modules` set to 1 (the default) is dropped so the canonical form of the default is absent.
+  const merged: TecStageSpec = { ...current, ...patch };
+  if (merged.modules !== undefined && !(merged.modules > 1)) delete merged.modules;
+  return withPatchedSource(sources, idx, { tec: merged });
 }

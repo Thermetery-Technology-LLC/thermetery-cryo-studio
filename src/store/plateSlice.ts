@@ -155,6 +155,7 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           input.channels && state.plate.channels.source === 'fromCycle'
             ? selectPlateChannelCycleContext(state.nodes, state.edges, state.cycleResult)
             : null,
+        bathFluid: input.bath?.fluid ?? null,
       } as const;
       const started = startEngineJob(state.engineCoordinator, 'plate');
       if (!started) return;

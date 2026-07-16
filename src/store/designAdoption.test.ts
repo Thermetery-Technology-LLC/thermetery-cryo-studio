@@ -48,6 +48,7 @@ function plate(overrides: Partial<TestPlate> = {}): TestPlate {
       loadSources: [{ x: 0, y: 0, w: 1, d: 1, power: 100 }],
       channelsCorrelation: null,
       channelCycleContext: null,
+      bathFluid: null,
     },
     expectedMeshName: 'old-hint.stl',
     meshImport: defaultMeshImportSettings(),
