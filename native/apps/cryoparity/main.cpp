@@ -11,7 +11,10 @@
 //                    with Gpu preference — degrades to CPU with a reason if no device), gate
 //                    |ΔT|∞ ≤ 1e-3 K + Rjc ±0.05% (grid+solid consumed FROM the expected fixture,
 //                    exactly like conduction_golden_test).
-//   * delegated    → record the specialized nativeGate; never treat it as unknown coverage.
+//   * delegated    → record the specialized nativeGate AND verify it resolves to a ctest actually
+//                    registered in this build (the generated CTestTestfile.cmake tree). An
+//                    unregistered owner FAILS the case (review contracts#4 / D-E7-17) — a delegated
+//                    entry naming a non-existent gate must not ship parity-green and unverified.
 //
 // GATE LOGIC PROVENANCE: ownership/discovery is shared through cryo_test_support. Numeric gate
 // orchestration remains a deliberate local duplicate of cycle_golden_test and
@@ -30,10 +33,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -54,10 +59,59 @@
 #ifndef CRYO_VALIDATION_DIR_DEFAULT
 #define CRYO_VALIDATION_DIR_DEFAULT ""
 #endif
+// The CMake build root (CMAKE_BINARY_DIR) whose generated CTestTestfile.cmake tree is the ground
+// truth for which ctests are registered in THIS build — the delegated-owner gate reads it.
+#ifndef CRYO_CTEST_MANIFEST_DIR_DEFAULT
+#define CRYO_CTEST_MANIFEST_DIR_DEFAULT ""
+#endif
 
 namespace {
 
+namespace fs = std::filesystem;
+
 using nlohmann::json;
+
+// Root of the generated CTest manifest tree. $CRYO_CTEST_MANIFEST_DIR wins (ctest exports it),
+// else the compile-time default baked to CMAKE_BINARY_DIR — the same dual mechanism validationRoot
+// uses for the goldens.
+std::string ctestManifestRoot() {
+  if (const char* env = std::getenv("CRYO_CTEST_MANIFEST_DIR"); env != nullptr && env[0] != '\0') {
+    return env;
+  }
+  return CRYO_CTEST_MANIFEST_DIR_DEFAULT;
+}
+
+// Collect every ctest NAME registered in this build by scanning the generated CTestTestfile.cmake
+// tree for `add_test([=[NAME]=] ...)` — the ground-truth registry for the current build
+// configuration (delegated-owner gate, review contracts#4 / D-E7-17). Returns a sorted set
+// (deterministic — the ledger's --check-determinism byte-identity depends on it). An empty result
+// (manifest dir unavailable, e.g. a relocated binary run outside ctest) signals "cannot verify" to
+// the caller, which then preserves the prior label-only behavior rather than failing spuriously.
+std::set<std::string> registeredCtestGates() {
+  std::set<std::string> gates;
+  const std::string root = ctestManifestRoot();
+  std::error_code ec;
+  if (root.empty() || !fs::exists(root, ec)) return gates;
+  const std::string key = "add_test([=[";
+  for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
+       it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    if (ec) break;
+    const fs::directory_entry& entry = *it;
+    if (!entry.is_regular_file(ec)) continue;
+    if (entry.path().filename() != "CTestTestfile.cmake") continue;
+    std::ifstream in(entry.path(), std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) {
+      const std::size_t a = line.find(key);
+      if (a == std::string::npos) continue;
+      const std::size_t s = a + key.size();
+      const std::size_t e = line.find("]=]", s);
+      if (e == std::string::npos) continue;
+      gates.insert(line.substr(s, e - s));
+    }
+  }
+  return gates;
+}
 // ordered_json: preserves insertion order so the ledger byte-layout is stable and readable.
 using ojson = nlohmann::ordered_json;
 
@@ -597,6 +651,10 @@ ojson buildLedger(bool useGpu, const std::string& sha, std::string& backendKindO
   // unowned case throws before a ledger can report success.
   const std::vector<cryo::testing::SystemCaseOwnership> ownership =
       cryo::testing::loadSystemCaseOwnership();
+  // Ground-truth ctest registry for this build (delegated-owner gate, review contracts#4): a
+  // delegated entry whose named nativeGate is not registered here must FAIL loudly, not silently
+  // skip. Empty ⇒ manifest unavailable (bare run outside ctest) ⇒ the check no-ops (see below).
+  const std::set<std::string> registeredGates = registeredCtestGates();
   for (const cryo::testing::SystemCaseOwnership& owned : ownership) {
     const std::string& caseId = owned.caseId;
     ojson entry = ojson::object();
@@ -618,9 +676,21 @@ ojson buildLedger(bool useGpu, const std::string& sha, std::string& backendKindO
       }
     } else if (owned.ledgerMode == "delegated") {
       entry["coverage"] = "delegated";
-      status = "skip";
-      entry["reason"] = "delegated to registered native gate " + owned.nativeGate;
-      ++nDelegated;
+      // Fail-closed: verify the named ctest owner actually exists in this build's registry. The
+      // ownership loader already pins nativeGate to the known-gate allow-list, but that is a name
+      // list — this checks the gate was really add_test()'d (catches a CMake if()-guard drop or a
+      // registration removed without updating the ledger). registeredGates empty ⇒ cannot verify
+      // (bare run) ⇒ keep the label-only skip so a manual invocation still works.
+      if (!registeredGates.empty() && registeredGates.count(owned.nativeGate) == 0) {
+        status = "fail";
+        entry["reason"] = "delegated owner '" + owned.nativeGate +
+                          "' is not a registered ctest in this build — native-ownership.json names "
+                          "a gate that no add_test() defines";
+      } else {
+        status = "skip";
+        entry["reason"] = "delegated to registered native gate " + owned.nativeGate;
+        ++nDelegated;
+      }
     } else {
       throw std::runtime_error("unsupported ledgerMode after ownership validation: " +
                                owned.ledgerMode);
@@ -678,8 +748,9 @@ void printHelp() {
       "  --help               This message.\n"
       "\n"
       "Exit codes:\n"
-      "  0  all executed cases pass and every delegated case has a registered owner\n"
-      "  1  at least one case failed (or a determinism mismatch)\n"
+      "  0  all executed cases pass and every delegated owner resolves to a registered ctest\n"
+      "  1  at least one case failed, a delegated owner is not a registered ctest, or a\n"
+      "     determinism mismatch\n"
       "  2  usage or environment error\n");
 }
 

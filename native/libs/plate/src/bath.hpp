@@ -156,4 +156,10 @@ struct BathDecoration {
 /// `warnings`.
 BathDecoration decorateBathResult(const BathSolveReadouts& r);
 
+/// BATH_OUTER_NOT_CONVERGED factory (byte-pinned message; the custom toExponential(fNormK,2) mirror
+/// of JS Number.toExponential). Exposed so the parity message test can pin it byte-for-byte against
+/// the web bath/warnings.ts twin (the flooded floodedOuterNotConverged precedent, review parity#2 /
+/// contracts#3). The couple.ts outer loop emits this on a non-converging best-iterate fallback.
+cryo::SimWarning bathOuterNotConverged(double fNormK, int iterations);
+
 }  // namespace cryo::plate

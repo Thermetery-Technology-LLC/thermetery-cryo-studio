@@ -133,12 +133,6 @@ SimWarning bathNoSubmerged() {
           "bath: the poured amount leaves no submerged faces and the vapor space is adiabatic — "
           "nothing to solve"};
 }
-SimWarning bathOuterNotConverged(double fNormK, int iterations) {
-  return {BATH_OUTER_NOT_CONVERGED, WarningSeverity::Warning,
-          "bath: outer CHT loop did not converge after " + std::to_string(iterations) +
-              " iterations (wall-field residual " + toExponential(fNormK, 2) +
-              " K) — reporting the best-iterate fallback rather than a converged solution."};
-}
 SimWarning bathChfMargin(double ratio) {
   const WarningSeverity severity =
       ratio >= 1.0 ? WarningSeverity::Critical : WarningSeverity::Warning;
@@ -314,6 +308,16 @@ cryo::ResultProvenance bathProvenance(int evals, bool converged, const Evaluatio
 }
 
 }  // namespace
+
+// Exposed (bath.hpp) for the parity message test — see the anon-namespace factories above for the
+// rest. Defined here in cryo::plate so it has external linkage; it still reaches the anon-namespace
+// toExponential/BATH_OUTER_NOT_CONVERGED of this TU by ordinary lookup.
+cryo::SimWarning bathOuterNotConverged(double fNormK, int iterations) {
+  return {BATH_OUTER_NOT_CONVERGED, cryo::WarningSeverity::Warning,
+          "bath: outer CHT loop did not converge after " + std::to_string(iterations) +
+              " iterations (wall-field residual " + toExponential(fNormK, 2) +
+              " K) — reporting the best-iterate fallback rather than a converged solution."};
+}
 
 // --------------------------------------------------------------------------------------------
 // couple.ts — runBath

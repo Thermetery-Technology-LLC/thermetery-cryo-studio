@@ -85,6 +85,24 @@ describe('E7α.2 bath outputs (D-E7-7 / D-E7-21)', () => {
     expect(result.peakWallSuperheat).toBeUndefined();
     expect(warnings.map((w) => w.code)).toEqual(['BATH_SLURRY_UNCERTAINTY']);
   });
+
+  it('naturalConvection: an out-of-band film-T pushes BATH_IPA_PROPS_RANGE before the slurry caveat', () => {
+    // The ipaFilmTOutOfBand transient (set by couple.ts when a submerged-face film-T left the IPA
+    // band, D-E7-5) turns into BATH_IPA_PROPS_RANGE here — pushed BEFORE the always-on slurry
+    // caveat. A dropped push or inverted band check would silently defeat the honesty contract.
+    const { warnings } = decorateBathResult({
+      family: 'naturalConvection',
+      levelFraction: 0.5,
+      levelHeightM: 0.004,
+      submergedArea: 1e-4,
+      poolDuty: 60,
+      mPoured: 0.001,
+      rhoLiq: 800,
+      Tbath: 194.7,
+      ipaFilmTOutOfBand: true,
+    });
+    expect(warnings.map((w) => w.code)).toEqual(['BATH_IPA_PROPS_RANGE', 'BATH_SLURRY_UNCERTAINTY']);
+  });
 });
 
 // --- end-to-end -------------------------------------------------------------------------------

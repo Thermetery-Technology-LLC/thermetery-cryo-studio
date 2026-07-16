@@ -9,6 +9,7 @@
 // web bath/ipaProps.ts node arrays value-for-value. Authored by [S] independently of the port lane.
 // ============================================================================================
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -17,7 +18,9 @@
 #include "bath_ipa_props.hpp"  // ipaLiquidStateAt, ipaInBand (plate src include path)
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
-#include "cryo/props.hpp"  // makeCoolPropBackend, buildSatTable
+#ifdef CRYO_BUILD_COOLPROP
+#include "cryo/props.hpp"  // makeCoolPropBackend, buildSatTable (only the nucleatePool Nitrogen path)
+#endif
 #include "golden.hpp"
 
 using nlohmann::json;
@@ -118,14 +121,24 @@ void runBathCase(const std::string& caseId) {
 
   // nucleatePool builds a CoolProp Nitrogen table over the case satTableBuild range; the
   // naturalConvection (dry-ice) case takes no table (native IPA twin is internal to bath.cpp).
+  // Split gating (review contracts#7): in a CoolProp-off build the Nitrogen table cannot be built,
+  // so the nucleatePool cases are skipped — the dry-ice case + checkIpaTableParity still gate the
+  // no-CoolProp path.
   std::optional<cryo::SatTable> table;
   if (input.bath->family == cryo::BathFamily::NucleatePool) {
+#ifdef CRYO_BUILD_COOLPROP
     const json& stb = in.at("satTableBuild");
     std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
     std::vector<cryo::SimWarning> tblWarnings;
     table = cryo::buildSatTable(*props, stb.at("fluid").get<std::string>(),
                                 stb.at("pLo").get<double>(), stb.at("pHi").get<double>(), 128,
                                 tblWarnings);
+#else
+    std::printf("  plate::bath_golden_test: skipping %s (nucleatePool needs a CoolProp Nitrogen "
+                "table; CoolProp-off build)\n",
+                caseId.c_str());
+    return;
+#endif
   }
 
   const cryo::PlateSimResult r = cp::simulatePlate(input, table);

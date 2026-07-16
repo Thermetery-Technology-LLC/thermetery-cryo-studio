@@ -763,7 +763,14 @@ cannot be sourced, dry-ice slips to a follow-up and α ships LN2-only.
   physics#7), `plate-bath-ln2-overdriven` (a past-CHF case whose sole purpose is to assert
   `BATH_FILM_BOILING_RISK` + critical `BATH_CHF_MARGIN` both fire — documented as such), and
   `plate-bath-dryice` (IPA, natural convection, with boundary-adjacent submerged faces to exercise
-  the `dir`/`−1` path, review F2). Authored `PlateSimInput`, byte-gated on win32/node24,
+  the `dir`/`−1` path, review F2). **(reconciled 2026-07-16 post-α-review, contracts#6) The
+  `dir`/`−1` requirement is STRUCTURALLY UNSATISFIABLE for a bath: `internalChannels`-style
+  collection wets a face only when its neighbour is an in-grid `VOID_INTERNAL` cell, so a
+  bath-wetted face's `wettedVoid` is never `−1` (`voxelize.ts:455-460`). D-E7-19's `dir` array is
+  still justified (orientation cannot be derived otherwise), but the `−1` motivation is moot for
+  bath; the dryice golden exercises dir 0-3 + dir 5, and dir-4 (hot-face-down) is covered by the
+  correlation unit tests (both engines, `correlations_test.cpp` / `engine.test.ts`). Recorded in
+  `docs/design/e7-noncycle-status.md`.** Authored `PlateSimInput`, byte-gated on win32/node24,
   tolerance-gated off-platform; ownership-ledger entries (delegated to `plate::bath_golden_test`);
   count-guard bump (15→18); `system_test.cpp` **`buildInput` extension AND a `bath` result-check
   block + an embedded IPA-table parser** (review F8).

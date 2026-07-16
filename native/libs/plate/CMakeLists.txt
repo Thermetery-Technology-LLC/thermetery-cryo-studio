@@ -157,21 +157,52 @@ if(CRYO_BUILD_TESTS)
       ENVIRONMENT "${_plate_test_env}")
   endif()
 
-  # E7α bath-family system parity (plate-bath-ln2-pot / -overdriven / -dryice): the nucleatePool
-  # cases build a CoolProp Nitrogen table (satTableBuild); the naturalConvection case uses the
-  # native IPA table twin (bath_ipa_props). Native bath closure vs the wasm-cpu oracle under
-  # NATIVE_GATES, plus an embedded IPA-table parity check (review F8). CoolProp-gated (Nitrogen).
-  if(CRYO_BUILD_COOLPROP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bath_golden_test.cpp")
+  # E7α bath-family system parity (plate-bath-ln2-pot / -overdriven / -dryice) + embedded IPA-table
+  # parity (review F8). Split gating (review contracts#7): the naturalConvection (dry-ice) case uses
+  # the native IPA table twin (bath_ipa_props, no CoolProp) and checkIpaTableParity is pure, so the
+  # test is registered UNCONDITIONALLY and always gates those. ONLY the two nucleatePool cases need a
+  # CoolProp Nitrogen table (satTableBuild); CRYO_BUILD_COOLPROP gates that path alone — it links
+  # cryo_props and defines CRYO_BUILD_COOLPROP so the test builds/runs the Nitrogen cases, and skips
+  # them (running dry-ice + IPA parity only) in a CoolProp-off preset.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bath_golden_test.cpp")
     add_executable(plate_bath_golden_test tests/bath_golden_test.cpp)
-    target_link_libraries(plate_bath_golden_test PRIVATE cryo_plate cryo_props cryo_test_support nlohmann_json)
+    target_link_libraries(plate_bath_golden_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
     target_include_directories(plate_bath_golden_test PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src"
       "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    if(CRYO_BUILD_COOLPROP)
+      target_link_libraries(plate_bath_golden_test PRIVATE cryo_props)
+      target_compile_definitions(plate_bath_golden_test PRIVATE CRYO_BUILD_COOLPROP)
+    endif()
     cryo_target_warnings(plate_bath_golden_test)
     cryo_fp_strict(plate_bath_golden_test)
     add_test(NAME "plate::bath_golden_test" COMMAND plate_bath_golden_test)
-    set_tests_properties("plate::bath_golden_test" PROPERTIES
-      LABELS "cpu;plate;coolprop"
+    if(CRYO_BUILD_COOLPROP)
+      set_tests_properties("plate::bath_golden_test" PROPERTIES
+        LABELS "cpu;plate;coolprop"
+        ENVIRONMENT "${_plate_test_env}")
+    else()
+      set_tests_properties("plate::bath_golden_test" PROPERTIES
+        LABELS "cpu;plate"
+        ENVIRONMENT "${_plate_test_env}")
+    endif()
+  endif()
+
+  # E7α bath off-nominal / honesty-warning unit coverage (review contracts#2/#3/#4, parity#2): the
+  # native emission of BATH_POURED_AMBIGUOUS (two-optionals), the BATH_IPA_PROPS_RANGE decorate push,
+  # and the BATH_OUTER_NOT_CONVERGED byte-pinned message. COOLPROP-FREE (naturalConvection internal
+  # IPA table + pure decorate/factory paths), so always registered.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bath_unit_test.cpp")
+    add_executable(plate_bath_unit_test tests/bath_unit_test.cpp)
+    target_link_libraries(plate_bath_unit_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_bath_unit_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_bath_unit_test)
+    cryo_fp_strict(plate_bath_unit_test)
+    add_test(NAME "plate::bath_unit" COMMAND plate_bath_unit_test)
+    set_tests_properties("plate::bath_unit" PROPERTIES
+      LABELS "cpu;plate"
       ENVIRONMENT "${_plate_test_env}")
   endif()
 

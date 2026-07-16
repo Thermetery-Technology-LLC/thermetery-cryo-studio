@@ -46,7 +46,10 @@ target_include_directories(cryoparity PRIVATE
 # read as a secondary fallback so a binary built with a stale/unknown define still keys itself.
 target_compile_definitions(cryoparity PRIVATE
   "CRYO_GIT_SHA=\"${CRYO_GIT_SHA}\""
-  "CRYO_VALIDATION_DIR_DEFAULT=\"${CRYO_VALIDATION_DIR}\"")
+  "CRYO_VALIDATION_DIR_DEFAULT=\"${CRYO_VALIDATION_DIR}\""
+  # The build root whose generated CTestTestfile.cmake tree lists every registered ctest — the
+  # delegated-owner gate (review contracts#4) reads it to fail-closed on an unregistered owner.
+  "CRYO_CTEST_MANIFEST_DIR_DEFAULT=\"${CMAKE_BINARY_DIR}\"")
 
 cryo_target_warnings(cryoparity)
 cryo_fp_strict(cryoparity)
@@ -62,7 +65,8 @@ add_test(NAME "cryoparity::smoke"
     "-DCRYOPARITY_EXE=$<TARGET_FILE:cryoparity>"
     "-DCRYOPARITY_OUT=${CMAKE_CURRENT_BINARY_DIR}/parity-smoke.json"
     "-DCRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}"
+    "-DCRYO_CTEST_MANIFEST_DIR=${CMAKE_BINARY_DIR}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/smoke.cmake")
 set_tests_properties("cryoparity::smoke" PROPERTIES
   LABELS "cpu;coolprop;golden"
-  ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+  ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR};CRYO_CTEST_MANIFEST_DIR=${CMAKE_BINARY_DIR}")

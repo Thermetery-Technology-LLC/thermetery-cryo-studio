@@ -18,6 +18,11 @@ endif()
 
 # Export the validation root so the CLI finds the goldens (mirrors the other golden ctests).
 set(ENV{CRYO_VALIDATION_DIR} "${CRYO_VALIDATION_DIR}")
+# Export the CTest manifest root so the delegated-owner gate can verify each delegated nativeGate
+# resolves to a registered ctest in this build (review contracts#4).
+if(DEFINED CRYO_CTEST_MANIFEST_DIR)
+  set(ENV{CRYO_CTEST_MANIFEST_DIR} "${CRYO_CTEST_MANIFEST_DIR}")
+endif()
 
 # ---- run the CLI on the CPU backend, deterministic-checked ----------------------------------
 execute_process(

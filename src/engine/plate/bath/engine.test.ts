@@ -119,6 +119,14 @@ describe('E7α.1 natural-convection correlations (D-E7-6)', () => {
   it('McAdams horizontal hot-face-down uses the single 0.27·Ra^¼ branch', () => {
     expect(horizontalPlateNu(1e6, false)).toBeCloseTo(0.27 * Math.pow(1e6, 0.25), 8); // 8.538…
   });
+  it('McAdams horizontal floors Nu at the conduction limit 1 below its Ra band (physics#2)', () => {
+    // rev. 2026-07-16 post-α-review: a low-drive face would drive Nu→0 (below pure conduction)
+    // without the floor; Nu = max(McAdams, 1), mirroring the vertical 0.825² floor.
+    expect(horizontalPlateNu(1, true)).toBe(1); // 0.54·1^¼ = 0.54 → floored to 1
+    expect(horizontalPlateNu(1, false)).toBe(1); // 0.27·1^¼ = 0.27 → floored to 1
+    expect(horizontalPlateNu(1e6, true)).toBeGreaterThan(1); // floor does not bind above the limit
+    expect(horizontalPlateNu(0, true)).toBe(0); // Ra ≤ 0 (no buoyant drive) still returns 0
+  });
   it('Rayleigh = g·β·ΔT·Lc³·Pr/ν²', () => {
     // 9.81·1e-3·20·(0.05)³·10 / (1e-6)² = 2.4525e8
     expect(rayleigh(1e-3, 20, 0.05, 10, 1e-6)).toBeCloseTo(2.4525e8, 0);
@@ -290,6 +298,20 @@ describe('E7α.1 runBath (couple.ts)', () => {
     expect(out.warnings.map((w) => w.code)).toContain('BATH_POURED_AMBIGUOUS');
   });
 
+  it('naturalConvection: an out-of-band film-T sets ipaFilmTOutOfBand (BATH_IPA_PROPS_RANGE detect)', () => {
+    // An IPA fixture whose inBand always reports out-of-band forces the couple.ts film-T band check
+    // to flag the transient — which the α.2 decoration turns into BATH_IPA_PROPS_RANGE (D-E7-5).
+    // The IPA_FIXTURE above has no inBand (⇒ never out of band), so the golden dryice stays silent.
+    const oobProps: BathLiquidProps = {
+      at: () => ({ rho: 800, mu: 3e-3, k: 0.14, cp: 2500, beta: 1e-3 }),
+      inBand: () => false,
+    };
+    const out = runBath(bathArgs(bathInput(NATURAL), null, oobProps));
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.readouts.ipaFilmTOutOfBand).toBe(true);
+  });
+
   it('D-E7-18 interior-only wetted set: the pot wets its cavity, NEVER the exterior (hand-count)', () => {
     // Independent of the golden bytes (Gate α check b): a wetted-set regression that let the pot
     // wet its OUTER walls (the D-E7-18 blocker) would inflate the submerged area ~2× and depress
@@ -359,5 +381,23 @@ describe('E7α.1 runBath (couple.ts)', () => {
     // D-E7-15: the bath engine version rides result.provenance (present-IFF-bath-solved), NOT
     // the shared golden engine block.
     expect(result.provenance?.engineVersion).toBe('e7-bath-0.2.0');
+  });
+});
+
+// --- warning factories (byte-pinned for the native mirror) ------------------------------------
+
+describe('E7α bath warning factories', () => {
+  it('BATH_OUTER_NOT_CONVERGED reports the wall-field residual in kelvin (toExponential mirror)', async () => {
+    // The flooded floodedOuterNotConverged precedent (flooded.test.ts): pin the byte-identical
+    // message + the toExponential(2) formatting the native custom mirror must reproduce. The
+    // couple.ts best-iterate fallback emits this on a non-converging outer loop.
+    const { bathOuterNotConverged } = await import('./warnings');
+    const w = bathOuterNotConverged(0.23, 12);
+    expect(w.code).toBe('BATH_OUTER_NOT_CONVERGED');
+    expect(w.severity).toBe('warning');
+    expect(w.message).toBe(
+      'bath: outer CHT loop did not converge after 12 iterations (wall-field residual 2.30e-1 K) ' +
+        '— reporting the best-iterate fallback rather than a converged solution.',
+    );
   });
 });
