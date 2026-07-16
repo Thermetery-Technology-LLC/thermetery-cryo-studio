@@ -1,0 +1,179 @@
+/**
+ * Heat-flux streamlines over a temperature section (pure, tested, deterministic).
+ *
+ * Given an extracted SliceData (slice.ts) plus the voxel spacing dx (m) and the
+ * material conductivity k (W/(m·K)), this builds the in-plane conductive flux
+ * field q = -k·∇T (central differences; one-sided at solid boundaries; void
+ * cells masked) and integrates streamlines with fixed-step RK2 from a FIXED,
+ * deterministic uniform seed lattice. Lines are returned in slice CELL
+ * coordinates (col, row) — the same space SliceView paints — together with the
+ * flux-magnitude range so the renderer can map line intensity.
+ *
+ * Determinism: no Date/Math.random; the seed lattice and step schedule are
+ * pure functions of the slice size. The arithmetic here is written to be
+ * expression-identical to the native twin (native model streamlines) so the two
+ * engines can be byte-gated later; k and dx are passed in at the call boundary
+ * (no solver constants live here).
+ */
+import type { SliceData } from './slice';
+
+export interface Streamline {
+  /** Polyline vertices in slice cell coordinates (col, row); cell centers at integer coords. */
+  points: Array<[number, number]>;
+  /** |q| at the seed cell, W/m² — for optional line-intensity mapping against magRange. */
+  seedMag: number;
+}
+
+export interface StreamlineField {
+  lines: Streamline[];
+  /** [min, max] of |q| over the finite field, W/m². null when the section carries no flux. */
+  magRange: [number, number] | null;
+  /** Seed lattice spacing actually used (cells) — surfaced for coverage tests. */
+  seedSpacing: number;
+}
+
+/** RK2 step length, in cell units. */
+export const STREAM_STEP = 0.5;
+/** A streamline seeds/continues only where |q| exceeds this fraction of the field's peak |q|. */
+export const STREAM_MIN_MAG_FRAC = 1e-6;
+
+/** Deterministic seed spacing: about eight seeds across the smaller slice dimension, min 2 cells. */
+export function streamlineSeedSpacing(cols: number, rows: number): number {
+  return Math.max(2, Math.round(Math.min(cols, rows) / 8));
+}
+
+interface FluxField {
+  qx: Float64Array;
+  qy: Float64Array;
+  mag: Float64Array;
+  mask: Uint8Array;
+  magRange: [number, number] | null;
+}
+
+/** Build q = -k·∇T per cell (central diff; one-sided when a neighbor is void/border; void masked). */
+function buildFluxField(values: Float32Array, cols: number, rows: number, dx: number, k: number): FluxField {
+  const n = cols * rows;
+  const qx = new Float64Array(n);
+  const qy = new Float64Array(n);
+  const mag = new Float64Array(n);
+  const mask = new Uint8Array(n);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const t = values[idx];
+      if (!Number.isFinite(t)) continue; // void center → masked
+      const left = c > 0 ? values[idx - 1] : NaN;
+      const right = c < cols - 1 ? values[idx + 1] : NaN;
+      const lf = Number.isFinite(left);
+      const rf = Number.isFinite(right);
+      let gc: number;
+      if (lf && rf) gc = (right - left) / (2 * dx);
+      else if (rf) gc = (right - t) / dx;
+      else if (lf) gc = (t - left) / dx;
+      else gc = 0;
+      const down = r > 0 ? values[idx - cols] : NaN;
+      const up = r < rows - 1 ? values[idx + cols] : NaN;
+      const df = Number.isFinite(down);
+      const uf = Number.isFinite(up);
+      let gr: number;
+      if (df && uf) gr = (up - down) / (2 * dx);
+      else if (uf) gr = (up - t) / dx;
+      else if (df) gr = (t - down) / dx;
+      else gr = 0;
+      const qxv = -k * gc;
+      const qyv = -k * gr;
+      const m = Math.sqrt(qxv * qxv + qyv * qyv);
+      qx[idx] = qxv;
+      qy[idx] = qyv;
+      mag[idx] = m;
+      mask[idx] = 1;
+      if (m < lo) lo = m;
+      if (m > hi) hi = m;
+    }
+  }
+  return { qx, qy, mag, mask, magRange: hi >= lo ? [lo, hi] : null };
+}
+
+interface Sample {
+  qx: number;
+  qy: number;
+  mag: number;
+}
+
+/** Nearest-cell sample of the flux field at continuous cell-coord (x, y); null off-field or on void. */
+function sampleField(field: FluxField, cols: number, rows: number, x: number, y: number): Sample | null {
+  const ci = Math.floor(x + 0.5);
+  const ri = Math.floor(y + 0.5);
+  if (ci < 0 || ci >= cols || ri < 0 || ri >= rows) return null;
+  const idx = ri * cols + ci;
+  if (!field.mask[idx]) return null;
+  return { qx: field.qx[idx], qy: field.qy[idx], mag: field.mag[idx] };
+}
+
+/** Integrate one direction (sign +1 forward / -1 backward) from a seed; returns points after the seed. */
+function integrate(
+  field: FluxField,
+  cols: number,
+  rows: number,
+  seedX: number,
+  seedY: number,
+  sign: number,
+  maxSteps: number,
+  low: number,
+): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  let x = seedX;
+  let y = seedY;
+  for (let s = 0; s < maxSteps; s++) {
+    const s1 = sampleField(field, cols, rows, x, y);
+    if (!s1 || s1.mag <= low) break;
+    const inv1 = sign / s1.mag;
+    const k1x = s1.qx * inv1;
+    const k1y = s1.qy * inv1;
+    const mx = x + 0.5 * STREAM_STEP * k1x;
+    const my = y + 0.5 * STREAM_STEP * k1y;
+    const s2 = sampleField(field, cols, rows, mx, my);
+    if (!s2 || s2.mag <= low) break;
+    const inv2 = sign / s2.mag;
+    const k2x = s2.qx * inv2;
+    const k2y = s2.qy * inv2;
+    const nx = x + STREAM_STEP * k2x;
+    const ny = y + STREAM_STEP * k2y;
+    const s3 = sampleField(field, cols, rows, nx, ny);
+    if (!s3 || s3.mag <= low) break;
+    x = nx;
+    y = ny;
+    pts.push([x, y]);
+  }
+  return pts;
+}
+
+export function computeStreamlines(slice: SliceData, dx: number, k: number): StreamlineField {
+  const { cols, rows, values } = slice;
+  const seedSpacing = streamlineSeedSpacing(cols, rows);
+  if (cols <= 0 || rows <= 0 || !(dx > 0)) return { lines: [], magRange: null, seedSpacing };
+
+  const field = buildFluxField(values, cols, rows, dx, k);
+  if (!field.magRange) return { lines: [], magRange: null, seedSpacing };
+  const low = STREAM_MIN_MAG_FRAC * field.magRange[1];
+  const maxSteps = 4 * (cols + rows);
+  const offset = Math.floor(seedSpacing / 2);
+
+  const lines: Streamline[] = [];
+  for (let r0 = offset; r0 < rows; r0 += seedSpacing) {
+    for (let c0 = offset; c0 < cols; c0 += seedSpacing) {
+      const idx = r0 * cols + c0;
+      if (!field.mask[idx] || field.mag[idx] <= low) continue;
+      const fwd = integrate(field, cols, rows, c0, r0, 1, maxSteps, low);
+      const bwd = integrate(field, cols, rows, c0, r0, -1, maxSteps, low);
+      const points: Array<[number, number]> = [];
+      for (let i = bwd.length - 1; i >= 0; i--) points.push(bwd[i]);
+      points.push([c0, r0]);
+      for (const p of fwd) points.push(p);
+      if (points.length >= 2) lines.push({ points, seedMag: field.mag[idx] });
+    }
+  }
+  return { lines, magRange: field.magRange, seedSpacing };
+}

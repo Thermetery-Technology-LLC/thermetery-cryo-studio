@@ -21,6 +21,7 @@ import { useAppStore } from '../../store/appStore';
 import { fmtMm, fmtT } from '../units';
 import { finiteTempRange, tempColor } from './geometry';
 import { clampSliceIndex, extractSlice, sliceCount, type SliceAxis } from './slice';
+import { computeStreamlines } from './streamlines';
 
 const AXES: SliceAxis[] = ['x', 'y', 'z'];
 const AXIS_LABEL: Record<SliceAxis, string> = {
@@ -31,6 +32,9 @@ const AXIS_LABEL: Record<SliceAxis, string> = {
 
 /** Number of tempColor samples that build the legend gradient (kept dense so it tracks the ramp). */
 const SLICE_GRAD_STOPS = 16;
+
+/** Internal overlay resolution: device px per voxel for the (anti-aliased) streamline strokes. */
+const STREAM_OVERLAY_SCALE = 8;
 
 /** CSS linear-gradient sampled from tempColor so the legend cannot drift from the painter. */
 function buildLegendGradient(): string {
@@ -46,11 +50,14 @@ function buildLegendGradient(): string {
 
 export default function SliceView() {
   const result = useAppStore((s) => s.plate.result);
+  const materialK = useAppStore((s) => s.plate.material.k);
   const [axis, setAxis] = useState<SliceAxis>('y');
   /** null = follow the grid middle until the user scrubs. */
   const [index, setIndex] = useState<number | null>(null);
   const [hover, setHover] = useState<{ c: number; r: number; t: number } | null>(null);
+  const [showStreamlines, setShowStreamlines] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const streamRef = useRef<HTMLCanvasElement>(null);
 
   // tempColor is pure, so the legend gradient is a one-time derivation.
   const legendGradient = useMemo(buildLegendGradient, []);
@@ -99,6 +106,38 @@ export default function SliceView() {
     }
     ctx.putImageData(img, 0, 0);
   }, [slice, globalRange]);
+
+  // Heat-flux streamline overlay on a stacked, higher-resolution canvas (kept separate so the base
+  // field stays pixel-crisp and hover still targets it). Deterministic; recomputed only when on.
+  useEffect(() => {
+    const canvas = streamRef.current;
+    if (!canvas || !slice || !grid) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const scale = STREAM_OVERLAY_SCALE;
+    canvas.width = slice.cols * scale;
+    canvas.height = slice.rows * scale;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!showStreamlines) return;
+    const field = computeStreamlines(slice, grid.dx, materialK);
+    const [mlo, mhi] = field.magRange ?? [0, 1];
+    const mspan = mhi > mlo ? mhi - mlo : 1;
+    ctx.lineWidth = Math.max(1, scale * 0.16);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const line of field.lines) {
+      const norm = Math.min(1, Math.max(0, (line.seedMag - mlo) / mspan));
+      ctx.strokeStyle = `rgba(245, 245, 250, ${(0.35 + 0.5 * norm).toFixed(3)})`;
+      ctx.beginPath();
+      line.points.forEach(([c, r], i) => {
+        const x = (c + 0.5) * scale;
+        const y = (slice.rows - 1 - r + 0.5) * scale; // flip to match the base canvas
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+  }, [slice, grid, showStreamlines, materialK]);
 
   if (!valid || !slice || !grid) {
     return (
@@ -159,13 +198,23 @@ export default function SliceView() {
           </span>
         </label>
       </div>
-      <canvas
-        ref={canvasRef}
-        className="slice-canvas"
-        style={{ aspectRatio: `${slice.cols} / ${slice.rows}` }}
-        onMouseMove={onMove}
-        onMouseLeave={() => setHover(null)}
-      />
+      <label className="slice-stream-toggle">
+        <input
+          type="checkbox"
+          checked={showStreamlines}
+          onChange={(e) => setShowStreamlines(e.target.checked)}
+        />
+        Heat flux streamlines
+      </label>
+      <div className="slice-canvas-wrap" style={{ aspectRatio: `${slice.cols} / ${slice.rows}` }}>
+        <canvas
+          ref={canvasRef}
+          className="slice-canvas"
+          onMouseMove={onMove}
+          onMouseLeave={() => setHover(null)}
+        />
+        <canvas ref={streamRef} className="slice-streamlines" aria-hidden="true" />
+      </div>
       <div className="slice-foot">
         <span className="slice-grad" aria-hidden="true" style={{ background: legendGradient }} />
         <span className="mono slice-range">

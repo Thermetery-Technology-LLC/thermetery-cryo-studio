@@ -893,14 +893,40 @@
   min-width: 60px;
 }
 
-.slice-canvas {
-  display: block;
+.slice-stream-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.slice-canvas-wrap {
+  position: relative;
   width: 100%;
-  border: 1px solid var(--border);
+}
+
+.slice-canvas,
+.slice-streamlines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   border-radius: calc(var(--radius) * 0.5);
+}
+
+.slice-canvas {
+  border: 1px solid var(--border);
   image-rendering: pixelated;
   background: var(--panel-2);
   cursor: crosshair;
+}
+
+/* Overlay strokes sit above the field; hover must still reach the base canvas. */
+.slice-streamlines {
+  pointer-events: none;
 }
 
 .slice-foot {
