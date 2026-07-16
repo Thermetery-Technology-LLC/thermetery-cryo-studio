@@ -42,13 +42,16 @@ describe('sliceCount / clampSliceIndex', () => {
 });
 
 describe('extractSlice orientation', () => {
+  // Row-major cell index (row · cols + col) — a named helper so the row-0 cases don't read as
+  // erasing `0 * cols` literals (oxlint erasing-op; findings arrived with the section-slice merge).
+  const at = (cols: number, row: number, col: number): number => row * cols + col;
   it('z-slice is a plan view: cols=x, rows=y', () => {
     const s = extractSlice(grid, solid, T, 'z', 0);
     expect([s.cols, s.rows]).toEqual([3, 2]);
     expect([s.colAxis, s.rowAxis]).toEqual(['x', 'y']);
     // T(i, j, 0) = 10j + i
-    expect(s.values[0 * 3 + 2]).toBe(2); // (i=2, j=0)
-    expect(s.values[1 * 3 + 0]).toBe(10); // (i=0, j=1)
+    expect(s.values[at(3, 0, 2)]).toBe(2); // (i=2, j=0)
+    expect(s.values[at(3, 1, 0)]).toBe(10); // (i=0, j=1)
     expect(s.range).toEqual([0, 12]);
   });
   it('y-slice is a front section: cols=x, rows=z, row 0 = z min', () => {
@@ -56,16 +59,16 @@ describe('extractSlice orientation', () => {
     expect([s.cols, s.rows]).toEqual([3, 2]);
     expect([s.colAxis, s.rowAxis]).toEqual(['x', 'z']);
     // T(i, 1, k) = 100k + 10 + i
-    expect(s.values[0 * 3 + 0]).toBe(10); // k=0
-    expect(s.values[1 * 3 + 2]).toBe(112); // k=1
+    expect(s.values[at(3, 0, 0)]).toBe(10); // k=0
+    expect(s.values[at(3, 1, 2)]).toBe(112); // k=1
   });
   it('x-slice is a side section: cols=y, rows=z', () => {
     const s = extractSlice(grid, solid, T, 'x', 2);
     expect([s.cols, s.rows]).toEqual([2, 2]);
     expect([s.colAxis, s.rowAxis]).toEqual(['y', 'z']);
     // T(2, j, k) = 100k + 10j + 2
-    expect(s.values[0 * 2 + 1]).toBe(12); // (j=1, k=0)
-    expect(s.values[1 * 2 + 0]).toBe(102); // (j=0, k=1)
+    expect(s.values[at(2, 0, 1)]).toBe(12); // (j=1, k=0)
+    expect(s.values[at(2, 1, 0)]).toBe(102); // (j=0, k=1)
   });
 });
 
