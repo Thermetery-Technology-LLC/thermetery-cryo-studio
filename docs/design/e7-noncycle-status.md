@@ -916,11 +916,13 @@ and coverage. All pre-ζ fixtures + the flagship `plate-sc-sco2` fixture stay by
    lane, add `'supercritical'` to whichever composition guard rejects sp/E4 under TEC (BOTH engines) +
    a test — otherwise a `tec` rect on a supercritical plate silently composes an undefined TEC stage
    over the Jackson solve. Integration-time only; no on-branch fix possible (no TEC types here).
-2. **Native single-phase APP prep is deferred.** `preparePlateRun` routes `channels.phase ==
-   'singlePhase'` through the two-phase prep (no `buildLiquidPropTable` ported to the native app), so a
-   single-phase spec via the native app degrades to the uniform-h solve emitting `SP_PROPS_RANGE` — the
-   pre-existing accepted β app-wiring gap, NOT a silent E0. Wiring a real native-app `prepareSinglePhaseRun`
-   (build the LiquidPropTable app-side) is a later β slice; the supercritical path is fully wired.
+2. ~~**Native single-phase APP prep is deferred.**~~ **RESOLVED at integration Part 2** (the
+   δ-final BLOCKER wiring — see the strike-through note in the δ-final section): `preparePlateRun`
+   now routes `channels.phase == 'singlePhase'` through the ported native `prepareSinglePhaseRun`
+   (app-side LiquidPropTable build) and a native app-path sp spec genuinely solves the sensible
+   march. Historical record: on this branch it routed through the two-phase prep and degraded to
+   the uniform-h solve emitting `SP_PROPS_RANGE` — the then-accepted β app-wiring gap, NOT a
+   silent E0; the supercritical path was fully wired from the start.
 
 ## Status — Integration ζ (`e7/integration`)
 

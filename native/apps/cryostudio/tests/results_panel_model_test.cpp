@@ -418,6 +418,33 @@ int main() {
   }
   result.channels.reset();
 
+  // ---- E7ζ supercritical channel presentation (integration Part 3; mirror of the web case) ----
+  cryo::PlateChannelsResult scChannels = channelsResult();
+  scChannels.phase = cryo::ChannelPhase::Supercritical;
+  scChannels.mixedExitTemperature = 344.6;
+  scChannels.channels[0].phase = cryo::ChannelPhase::Supercritical;
+  scChannels.channels[0].exitQuality.reset();
+  scChannels.channels[0].dryout = false;
+  scChannels.channels[0].Tf = {305.0, 344.6};
+  result.channels = scChannels;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& scReady = std::get<PlateResultsReadyView>(readyVariant);
+  {
+    bool hasMixedT = false, hasMixedSH = false;
+    for (const auto& r : scReady.channels->rows) {
+      if (r.label == "Mixed exit T") hasMixedT = true;
+      if (r.label == "Mixed exit SH") hasMixedSH = true;
+    }
+    check(hasMixedT && !hasMixedSH && !scReady.channels->txvLine.has_value() &&
+              scReady.channels->accuracy.text ==
+                  "supercritical h: Jackson correlation (EXPERIMENTAL)" &&
+              scReady.channels->table[0].exit == "344.6 K" &&
+              scReady.channels->table[0].dryout == kEmDash &&
+              scReady.channels->table[0].dryoutTooltip == "supercritical — no dryout",
+          "supercritical channels: mixed exit T, temperature exit column, EXPERIMENTAL badge (E7ζ)");
+  }
+  result.channels.reset();
+
   check(!cryostudio::ui::presentPlateApplyStatus(std::nullopt).has_value(),
         "absent apply status has no presentation");
   const auto applied = cryostudio::ui::presentPlateApplyStatus(

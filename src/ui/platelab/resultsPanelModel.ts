@@ -228,10 +228,12 @@ function correlationAccuracy(correlation: BoilingCorrelation | null): PlateResul
 }
 
 function channelTableRow(channel: ChannelResult): PlateChannelTableRow {
-  // E7β single-phase: no quality/dryout — the exit column carries the sensible exit temperature
-  // (Tf[last], the last-bin fluid temperature) and the dryout column is inert.
+  // E7β single-phase / E7ζ supercritical: no quality/dryout — the exit column carries the sensible
+  // exit temperature (Tf[last], the last-bin fluid temperature) and the dryout column is inert.
   const isSinglePhase = channel.phase === 'singlePhase';
-  const exit = isSinglePhase
+  const isSupercritical = channel.phase === 'supercritical';
+  const isSensible = isSinglePhase || isSupercritical;
+  const exit = isSensible
     ? `${fmt(channel.Tf.length > 0 ? channel.Tf[channel.Tf.length - 1] : Number.NaN, 1)} K`
     : channel.exitQuality !== null
       ? `x ${fmt(channel.exitQuality, 2)}`
@@ -241,12 +243,14 @@ function channelTableRow(channel: ChannelResult): PlateChannelTableRow {
     mdotGs: fmt(toGs(channel.mdot), 2),
     deltaPKpa: fmt(channel.dP / 1e3, 1),
     exit,
-    dryout: isSinglePhase ? '—' : channel.dryout ? 'dryout' : '—',
+    dryout: isSensible ? '—' : channel.dryout ? 'dryout' : '—',
     dryoutTone: channel.dryout ? 'warning' : 'default',
-    dryoutTooltip: isSinglePhase
-      ? 'single-phase — no dryout'
-      : `dryout margin ${fmt(channel.dryoutMarginK, 1)} K`,
-    dryoutChip: !isSinglePhase && channel.dryout,
+    dryoutTooltip: isSupercritical
+      ? 'supercritical — no dryout'
+      : isSinglePhase
+        ? 'single-phase — no dryout'
+        : `dryout margin ${fmt(channel.dryoutMarginK, 1)} K`,
+    dryoutChip: !isSensible && channel.dryout,
     hMean: fmt(channel.hMean, 0),
     chargeG: fmt(channel.charge * 1e3, 3),
   };
@@ -257,6 +261,9 @@ function channelsPresentation(
   provenance: PlateResultPresentationProvenance | null,
 ): PlateChannelsPresentation {
   const isSinglePhase = channels.phase === 'singlePhase';
+  // E7ζ: the supercritical march is sensible too (exit TEMPERATURE, no superheat/quality).
+  const isSupercritical = channels.phase === 'supercritical';
+  const isSensible = isSinglePhase || isSupercritical;
   const metrics: PlateResultRow[] = [plainRow('Plate duty', fmtQ(channels.duty))];
   const cycle = provenance?.channelCycleContext ?? null;
   if (cycle) {
@@ -280,8 +287,9 @@ function channelsPresentation(
     chip: true,
   });
   metrics.push(plainRow('Total ΔP', fmtDeltaP(channels.totalDP)));
-  // E7β single-phase: the meaningful output is the mixed exit TEMPERATURE (no superheat/quality).
-  if (isSinglePhase) {
+  // E7β single-phase / E7ζ supercritical: the meaningful output is the mixed exit TEMPERATURE
+  // (no superheat/quality).
+  if (isSensible) {
     if (channels.mixedExitTemperature !== undefined) {
       metrics.push(plainRow('Mixed exit T', fmtT(channels.mixedExitTemperature)));
     }
@@ -290,7 +298,7 @@ function channelsPresentation(
   }
 
   const txvLine =
-    isSinglePhase || cycle?.txvSuperheat === null || cycle?.txvSuperheat === undefined
+    isSensible || cycle?.txvSuperheat === null || cycle?.txvSuperheat === undefined
       ? null
       : {
           text:
@@ -305,7 +313,11 @@ function channelsPresentation(
     metrics,
     txvLine,
     table: channels.channels.map(channelTableRow),
-    accuracy: isSinglePhase ? singlePhaseAccuracy() : correlationAccuracy(provenance?.channelsCorrelation ?? null),
+    accuracy: isSupercritical
+      ? supercriticalAccuracy()
+      : isSinglePhase
+        ? singlePhaseAccuracy()
+        : correlationAccuracy(provenance?.channelsCorrelation ?? null),
   };
 }
 
@@ -315,6 +327,16 @@ function singlePhaseAccuracy(): PlateResultHint {
     text: 'single-phase h: fully-developed laminar (conservative)',
     tooltip:
       'Single-phase waterblock h uses the fully-developed laminar Nusselt number — it under-predicts h in short entrance-dominated channels, so the die temperature is over-predicted (conservative).',
+    chip: true,
+  };
+}
+
+/** E7ζ supercritical accuracy class hint — the EXPERIMENTAL badge (no solver constants). */
+function supercriticalAccuracy(): PlateResultHint {
+  return {
+    text: 'supercritical h: Jackson correlation (EXPERIMENTAL)',
+    tooltip:
+      'Supercritical sCO₂ h uses the Jackson property-ratio correlation — EXPERIMENTAL: near the pseudo-critical point and past the deterioration onset the uncertainty grows well beyond the two-phase correlation classes; treat the SC_* warnings as part of the answer.',
     chip: true,
   };
 }

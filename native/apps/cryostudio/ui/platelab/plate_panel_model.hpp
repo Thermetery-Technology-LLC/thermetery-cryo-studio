@@ -147,6 +147,8 @@ struct ChannelsCardPresentation {
   bool isBath{false};
   /// E7β: the enabled channels ran the single-phase (fixed-Water) waterblock march, not two-phase.
   bool isSinglePhase{false};
+  /// E7ζ: the enabled channels ran the supercritical (fixed-CO₂, EXPERIMENTAL) Jackson march.
+  bool isSupercritical{false};
   bool showMissingMeshHint{false};
   bool showSourceMissingHint{false};
   bool showChannelMarchFields{false};

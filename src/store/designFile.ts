@@ -285,10 +285,13 @@ function sanitizeChannelsUI(value: unknown): PlateChannelsUI {
     outlet: sanitizePortRegion(channels.outlet),
     correlation:
       channels.correlation === 'kandlikar' ? 'kandlikar' : 'gungorWinterton',
-    // E7β single-phase waterblock keys. Additive optionals with defaults ⇒ design stays v5; absent
-    // phase ⇒ 'twoPhase' EXACTLY (byte-identical two-phase path). inletTemperature is bounded like
-    // the other scalars (open interval, so a persisted 300 survives).
-    phase: channels.phase === 'singlePhase' ? 'singlePhase' : 'twoPhase',
+    // E7β single-phase / E7ζ supercritical keys. Additive optionals with defaults ⇒ design stays
+    // v5; absent phase ⇒ 'twoPhase' EXACTLY (byte-identical two-phase path). inletTemperature is
+    // bounded like the other scalars (open interval, so a persisted 300 survives).
+    phase:
+      channels.phase === 'singlePhase' || channels.phase === 'supercritical'
+        ? channels.phase
+        : 'twoPhase',
     inletTemperature: number(channels.inletTemperature, defaults.inletTemperature, 0, 1000),
     // E7ε bath vapor-loop discriminant. Absent/malformed ⇒ 'open' (byte-identical to pre-ε).
     // A closed loop is meaningful only for a nucleatePool (boiling) bath; a naturalConvection
@@ -369,9 +372,9 @@ function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unk
     outlet: channels.outlet,
     correlation: channels.correlation,
   };
-  // E7β: the single-phase pair rides iff phase is non-default ('singlePhase'), so every pre-δ
-  // two-phase design stays byte-identical (absent phase ⇒ 'twoPhase' on load).
-  if (channels.phase === 'singlePhase') {
+  // E7β/E7ζ: the phase pair rides iff phase is non-default ('singlePhase' or 'supercritical'),
+  // so every pre-δ two-phase design stays byte-identical (absent phase ⇒ 'twoPhase' on load).
+  if (channels.phase === 'singlePhase' || channels.phase === 'supercritical') {
     base.phase = channels.phase;
     base.inletTemperature = channels.inletTemperature;
   }

@@ -264,6 +264,7 @@ describe('Plate Controls and Channels presentation', () => {
       isFlooded: false,
       isBath: false,
       isSinglePhase: false,
+      isSupercritical: false,
       showMissingMeshHint: true,
       showSourceMissingHint: false,
       showChannelMarchFields: false,
@@ -405,6 +406,31 @@ describe('E7β/ε Plate-Lab control additions', () => {
       false,
     );
     expect(spFromCycle.showSourceMissingHint).toBe(false);
+  });
+
+  // Integration Part 3 (E7ζ): the third phase — sc fields shown, two-phase source fields hidden.
+  it('supercritical presentation shows the sc fields and hides two-phase source fields', () => {
+    const sc = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'supercritical', source: 'manual' },
+      true,
+      false,
+    );
+    expect(sc.isSupercritical).toBe(true);
+    expect(sc.isSinglePhase).toBe(false);
+    expect(sc.showChannelMarchFields).toBe(true);
+    expect(sc.showTwoPhaseSourceFields).toBe(false);
+    // A supercritical march never surfaces the from-cycle "no result" hint.
+    const scFromCycle = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'supercritical', source: 'fromCycle' },
+      true,
+      false,
+    );
+    expect(scFromCycle.showSourceMissingHint).toBe(false);
+    // The supercritical intent reduces onto the channels patch like the others.
+    const intent = reducePlateControlIntent(base(), { channelsPhase: 'supercritical' });
+    expect(intent?.channels?.phase).toBe('supercritical');
   });
 
   it('reduces the phase and bath-loop control intents onto the channels patch', () => {

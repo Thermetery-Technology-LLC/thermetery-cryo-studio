@@ -169,6 +169,26 @@ export function selectEffectiveChannelSpec(
     };
   }
 
+  // E7ζ supercritical (D-E7-25 — EXPERIMENTAL, integration Part 3): a fixed-CO₂ Jackson march
+  // driven by the inlet temperature + mass flow + OPERATING pressure — like single-phase it never
+  // reads the cycle/manual refrigerant source. The worker prep validates P > Pcrit (the
+  // SC_SUBCRITICAL_PRESSURE refusal) and resolves inletTemperature → inletEnthalpy off the built
+  // SupercriticalPropTable's low knot. Mirror: app_state.cpp effectiveChannelSpec +
+  // design_lower.cpp (the store 3-mirror rule).
+  if (ui.phase === 'supercritical') {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return null;
+    return {
+      refrigerant: 'R744',
+      mdotTotal: ui.mdotManual,
+      inletPressure: ui.inletPressureManual,
+      inletEnthalpy: 0,
+      inlet: ui.inlet,
+      outlet: ui.outlet,
+      phase: 'supercritical',
+      inletTemperature: ui.inletTemperature,
+    };
+  }
+
   if (ui.source === 'fromCycle') {
     const loop = state.cycleResult?.ok ? state.cycleResult.loops[0] : undefined;
     if (!loop) return null;

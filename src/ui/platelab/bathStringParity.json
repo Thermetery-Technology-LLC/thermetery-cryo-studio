@@ -81,6 +81,13 @@
     "Datasheet max voltage Vmax, per module",
     "Hot-side reference temperature the maxima are quoted at",
     "User-set drive current — the independent knob",
-    "Series/parallel module count (blank = 1)"
+    "Series/parallel module count (blank = 1)",
+    "Supercritical (experimental, sCO₂)",
+    "CO₂ (R744)",
+    "Operating pressure",
+    "Bulk inlet above the critical point stays a single dense phase.",
+    "Must exceed the CO₂ critical pressure — a sub-critical operating pressure is refused before the solve.",
+    "supercritical h: Jackson correlation (EXPERIMENTAL)",
+    "supercritical — no dryout"
   ]
 }

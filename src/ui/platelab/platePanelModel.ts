@@ -406,10 +406,12 @@ export interface ChannelsCardPresentation {
   isBath: boolean;
   /** E7β: the enabled channels ran the single-phase (fixed-Water) waterblock march, not two-phase. */
   isSinglePhase: boolean;
+  /** E7ζ: the enabled channels ran the supercritical (fixed-CO₂, EXPERIMENTAL) Jackson march. */
+  isSupercritical: boolean;
   showMissingMeshHint: boolean;
   showSourceMissingHint: boolean;
   showChannelMarchFields: boolean;
-  /** Two-phase manual source fields (refrigerant/ṁ/pressure/quality) — hidden in single-phase. */
+  /** Two-phase manual source fields (refrigerant/ṁ/pressure/quality) — hidden in single-phase and supercritical. */
   showTwoPhaseSourceFields: boolean;
   canAutoPropose: boolean;
   canClearPorts: boolean;
@@ -425,6 +427,8 @@ export function channelsCardPresentation(
   const isFlooded = wettedMode === 'floodedPool';
   const isBath = wettedMode === 'bath';
   const isSinglePhase = channels.phase === 'singlePhase';
+  // E7ζ (integration Part 3): the third phase — fixed CO₂ + inlet T/ṁ/operating P, EXPERIMENTAL.
+  const isSupercritical = channels.phase === 'supercritical';
   // Bath, like flooded, replaces the per-channel march — the card mounts none of its march UI.
   const marchBypassed = isFlooded || isBath;
   const sourceFieldsMounted = isFlooded || channels.enabled;
@@ -432,14 +436,23 @@ export function channelsCardPresentation(
     isFlooded,
     isBath,
     isSinglePhase,
+    isSupercritical,
     showMissingMeshHint: !marchBypassed && !hasMesh,
-    // Single-phase drives off fixed Water + inlet temperature (no cycle source), so the cycle
-    // "no result" hint only applies to the two-phase from-cycle path.
+    // Single-phase/supercritical drive off a fixed fluid + inlet temperature (no cycle source), so
+    // the cycle "no result" hint only applies to the two-phase from-cycle path.
     showSourceMissingHint:
-      sourceFieldsMounted && !isSinglePhase && channels.source === 'fromCycle' && !hasCycle,
+      sourceFieldsMounted &&
+      !isSinglePhase &&
+      !isSupercritical &&
+      channels.source === 'fromCycle' &&
+      !hasCycle,
     showChannelMarchFields: !marchBypassed && channels.enabled,
     showTwoPhaseSourceFields:
-      !marchBypassed && channels.enabled && !isSinglePhase && channels.source === 'manual',
+      !marchBypassed &&
+      channels.enabled &&
+      !isSinglePhase &&
+      !isSupercritical &&
+      channels.source === 'manual',
     canAutoPropose: hasMesh,
     canClearPorts: channels.inlet !== null || channels.outlet !== null,
     showPortsIncompleteWarning:

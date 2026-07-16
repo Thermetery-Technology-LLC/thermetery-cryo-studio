@@ -703,6 +703,34 @@ void effectiveChannelSpecBranches() {
     check(spec && spec->inletQuality == std::optional<double>(0.0),
           "manual inletQuality clamps to 0");
   }
+  // E7ζ supercritical (integration Part 3): a fixed-R744 spec from inlet T + ṁ + operating P,
+  // ignoring the cycle/manual source; null when ṁ/P are non-positive. Mirror of the web
+  // selectEffectiveChannelSpec sc tests.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.phase = ChannelPhase::Supercritical;
+    s.plate.channels.source = ChannelsSource::FromCycle;  // not consulted for supercritical
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.inletTemperature = 305.0;
+    s.plate.channels.mdotManual = 0.015;
+    s.plate.channels.inletPressureManual = 8e6;
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "supercritical → a spec (source not consulted)");
+    if (spec) {
+      check(spec->refrigerant == "R744", "supercritical fixed R744");
+      check(spec->mdotTotal == 0.015 && spec->inletPressure == 8e6 && spec->inletEnthalpy == 0,
+            "supercritical ṁ/operating P/enthalpy-0 (worker resolves)");
+      check(spec->phase == std::optional<ChannelPhase>(ChannelPhase::Supercritical) &&
+                spec->inletTemperature == std::optional<double>(305.0),
+            "supercritical phase + inletTemperature ride the spec");
+      check(!spec->inletQuality.has_value() && !spec->correlation.has_value(),
+            "supercritical spec carries no quality/correlation");
+    }
+    s.plate.channels.mdotManual = 0;
+    check(!s.effectiveChannelSpec().has_value(), "supercritical non-positive ṁ → nullopt");
+  }
   // manual WITHOUT refrigerantManual falls back to the first compressor's refrigerant.
   {
     AppState s;
@@ -1448,6 +1476,36 @@ void bathUiKeysRoundTrip() {
 // bathLoop:"open" (byte-identical to the ε base); a CLOSED loop persists. ui#2 — a naturalConvection
 // bath has no vapor loop to close, so a persisted Closed there coerces to Open on load (sanitizer)
 // and never derives a closed spec (effectiveBathSpec) — the design loads runnable.
+// E7ζ (integration Part 3): the supercritical phase rides the same emit-gated phase key as
+// singlePhase — persists as "supercritical", round-trips, and an unknown persisted phase coerces
+// to TwoPhase (the 3-way whitelist). Mirror of the web designFile.test.ts sc cases.
+void supercriticalPhaseRoundTrips() {
+  AppState src;
+  src.plate.channels.enabled = true;
+  src.plate.channels.phase = ChannelPhase::Supercritical;
+  src.plate.channels.inletTemperature = 305.0;
+  const std::string json = src.serializeDesign();
+  check(json.find("\"phase\": \"supercritical\"") != std::string::npos,
+        "sc: a supercritical phase persists phase:\"supercritical\"", json);
+  check(json.find("\"inletTemperature\"") != std::string::npos,
+        "sc: the phase pair carries inletTemperature", json);
+
+  AppState re;
+  check(re.loadDesign(json).ok, "sc: a supercritical design reloads");
+  check(re.plate.channels.phase == ChannelPhase::Supercritical &&
+            re.plate.channels.inletTemperature == 305.0,
+        "sc: phase + inletTemperature round-trip");
+
+  // Unknown persisted phase ⇒ TwoPhase (the whitelist; mirrors the web sanitizer).
+  std::string doctored = json;
+  const std::string needle = "\"supercritical\"";
+  doctored.replace(doctored.find(needle), needle.size(), "\"plasma\"");
+  AppState re2;
+  check(re2.loadDesign(doctored).ok, "sc: an unknown-phase design still reloads");
+  check(re2.plate.channels.phase == ChannelPhase::TwoPhase,
+        "sc: an unknown persisted phase coerces to twoPhase");
+}
+
 void bathLoopEmitAndCoercion() {
   const PortRegion seal{PortBox{{0.006, 0.006, 0.0225}, {0.034, 0.034, 0.05}}};
 
@@ -2352,6 +2410,7 @@ void run() {
   commandedChargeRoundTrips();
   bathUiKeysRoundTrip();
   bathLoopEmitAndCoercion();
+  supercriticalPhaseRoundTrips();
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
 }

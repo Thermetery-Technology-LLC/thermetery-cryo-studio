@@ -161,10 +161,67 @@ export default function ChannelsCard() {
             >
               <option value="twoPhase">Two-phase (boiling refrigerant)</option>
               <option value="singlePhase">Single-phase (waterblock)</option>
+              <option value="supercritical">Supercritical (experimental, sCO₂)</option>
             </select>
           </div>
 
-          {presentation.isSinglePhase ? (
+          {presentation.isSupercritical ? (
+            <>
+              <div className="pl-field">
+                <label>Coolant fluid</label>
+                <p className="hint mono">CO₂ (R744)</p>
+              </div>
+
+              <div className="pl-field">
+                <label htmlFor="pl-ch-tin">Inlet temperature</label>
+                <NumberField
+                  value={toC(channels.inletTemperature)}
+                  digits={1}
+                  min={-20}
+                  max={300}
+                  step={1}
+                  suffix="°C"
+                  ariaLabel="Supercritical inlet temperature"
+                  onCommit={(c) => patchCurrentChannels({ inletTemperature: fromC(c) })}
+                />
+                <p className="hint">Bulk inlet above the critical point stays a single dense phase.</p>
+              </div>
+
+              <div className="pl-field">
+                <label htmlFor="pl-ch-mdot">Mass flow ṁ</label>
+                <NumberField
+                  value={toGs(channels.mdotManual)}
+                  digits={2}
+                  min={0.01}
+                  max={100000}
+                  step={0.1}
+                  suffix="g/s"
+                  ariaLabel="Supercritical mass flow"
+                  onCommit={(gs) => patchCurrentChannels({ mdotManual: fromGs(gs) })}
+                />
+              </div>
+
+              <div className="pl-field">
+                <label htmlFor="pl-ch-pin">Operating pressure</label>
+                <NumberField
+                  value={toBar(channels.inletPressureManual)}
+                  digits={2}
+                  min={0.1}
+                  max={2000}
+                  step={0.5}
+                  suffix="bar"
+                  ariaLabel="Supercritical operating pressure"
+                  onCommit={(bar) =>
+                    patchCurrentChannels({ inletPressureManual: fromBar(bar) })
+                  }
+                />
+                <p className="hint">
+                  Must exceed the CO₂ critical pressure — a sub-critical operating pressure is
+                  refused before the solve.
+                </p>
+              </div>
+            </>
+          ) : presentation.isSinglePhase ? (
             <>
               <div className="pl-field">
                 <label>Coolant fluid</label>

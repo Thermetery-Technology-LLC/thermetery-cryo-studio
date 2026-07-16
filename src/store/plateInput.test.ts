@@ -618,6 +618,47 @@ describe('selectEffectiveChannelSpec — E7β single-phase waterblock (D-E7-8)',
   });
 });
 
+// Integration Part 3 (E7ζ): the third store mirror — a fixed-CO₂ supercritical spec.
+describe('selectEffectiveChannelSpec — E7ζ supercritical (D-E7-25)', () => {
+  it('assembles a fixed-R744 supercritical spec from inletTemperature + mdot, ignoring source', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'internalChannels' },
+        channels: fromCycleChannels({
+          phase: 'supercritical',
+          inletTemperature: 305,
+          mdotManual: 0.015,
+          inletPressureManual: 8e6,
+        }),
+      }),
+    );
+    // Fixed CO₂, T-driven, no correlation/quality; source (fromCycle) is not consulted.
+    expect(input.channels).toEqual({
+      refrigerant: 'R744',
+      mdotTotal: 0.015,
+      inletPressure: 8e6,
+      inletEnthalpy: 0,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      phase: 'supercritical',
+      inletTemperature: 305,
+    });
+    expect('inletQuality' in input.channels!).toBe(false);
+    expect('correlation' in input.channels!).toBe(false);
+  });
+
+  it('returns null when supercritical mdot/pressure are non-positive', () => {
+    expect(
+      selectEffectiveChannelSpec(
+        makeState({
+          plate: { wettedMode: 'internalChannels' },
+          channels: manualChannels({ phase: 'supercritical', mdotManual: 0 }),
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
 describe('derivePlateInput — from-cycle flooded charge ownership', () => {
   const chargeInventory: LoopResult['charge'] = {
     total: 0.5,

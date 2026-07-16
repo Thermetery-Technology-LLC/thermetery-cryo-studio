@@ -521,6 +521,35 @@ describe('E7β single-phase channel presentation (D-E7-10)', () => {
   });
 });
 
+// Integration Part 3 (E7ζ): the supercritical presentation mirrors the sensible single-phase
+// shape (exit TEMPERATURE, inert dryout) with its own EXPERIMENTAL accuracy badge.
+describe('E7ζ supercritical channel presentation (D-E7-27)', () => {
+  const scChannel = channel({ phase: 'supercritical', exitQuality: null, Tf: new Float64Array([305, 344.6]) });
+  const scChannels = channels({
+    phase: 'supercritical',
+    channels: [scChannel],
+    mixedExitTemperature: 344.6,
+  });
+
+  it('shows mixed exit TEMPERATURE and the EXPERIMENTAL Jackson accuracy badge', () => {
+    const view = ready(result({ channels: scChannels }));
+    const metricLabels = view.channels!.metrics.map((r) => r.label);
+    expect(metricLabels).toContain('Mixed exit T');
+    expect(metricLabels).not.toContain('Mixed exit SH');
+    expect(view.channels!.accuracy.text).toBe('supercritical h: Jackson correlation (EXPERIMENTAL)');
+    expect(view.channels!.txvLine).toBeNull();
+  });
+
+  it('renders the per-channel exit column as a temperature and an inert dryout cell', () => {
+    const view = ready(result({ channels: scChannels }));
+    const row = view.channels!.table[0];
+    expect(row.exit).toBe('344.6 K');
+    expect(row.dryout).toBe('—');
+    expect(row.dryoutChip).toBe(false);
+    expect(row.dryoutTooltip).toBe('supercritical — no dryout');
+  });
+});
+
 describe('E7γ TEC stage presentation (D-E7-14)', () => {
   const stage = {
     label: 'die TEC',

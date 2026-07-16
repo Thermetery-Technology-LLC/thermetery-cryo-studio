@@ -152,9 +152,10 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
   j["outlet"] = portRegionToOjson(ch.outlet);
   j["correlation"] =
       (ch.correlation == BoilingCorrelation::Kandlikar) ? "kandlikar" : "gungorWinterton";
-  // E7β single-phase pair: rides iff phase is non-default (SinglePhase), so every pre-δ two-phase
-  // design stays byte-identical (mirror of serializeChannelsSection). Same key order as the web.
-  if (ch.phase == ChannelPhase::SinglePhase) {
+  // E7β/E7ζ phase pair: rides iff phase is non-default (SinglePhase or Supercritical), so every
+  // pre-δ two-phase design stays byte-identical (mirror of serializeChannelsSection). Same key
+  // order as the web.
+  if (ch.phase == ChannelPhase::SinglePhase || ch.phase == ChannelPhase::Supercritical) {
     j["phase"] = std::string(toString(ch.phase));
     j["inletTemperature"] = ch.inletTemperature;
   }
@@ -1068,6 +1069,25 @@ std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
     spec.inlet = *ui.inlet;
     spec.outlet = *ui.outlet;
     spec.phase = ChannelPhase::SinglePhase;
+    spec.inletTemperature = ui.inletTemperature;
+    return spec;
+  }
+
+  // E7ζ supercritical (D-E7-25 — EXPERIMENTAL, integration Part 3): a fixed-CO₂ Jackson march
+  // driven by the inlet temperature + mass flow + OPERATING pressure — like single-phase it never
+  // reads the cycle/manual source. The worker prep validates P > Pcrit (SC_SUBCRITICAL_PRESSURE
+  // refusal) and resolves inletTemperature → inletEnthalpy off the built table's low knot.
+  // Mirror of selectEffectiveChannelSpec (plateInput.ts) + design_lower.cpp.
+  if (ui.phase == ChannelPhase::Supercritical) {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return std::nullopt;
+    ChannelFlowSpec spec;
+    spec.refrigerant = "R744";
+    spec.mdotTotal = ui.mdotManual;
+    spec.inletPressure = ui.inletPressureManual;
+    spec.inletEnthalpy = 0;  // worker resolves from inletTemperature via the SupercriticalPropTable
+    spec.inlet = *ui.inlet;
+    spec.outlet = *ui.outlet;
+    spec.phase = ChannelPhase::Supercritical;
     spec.inletTemperature = ui.inletTemperature;
     return spec;
   }

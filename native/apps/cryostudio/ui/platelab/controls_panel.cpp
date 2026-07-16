@@ -146,24 +146,58 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     hintText("Sets the pool state for the flooded solve — the per-channel march never runs in "
              "flooded pool mode.");
   } else if (presentation.showChannelMarchFields) {
-    // ---- Coolant phase (E7β) ----
+    // ---- Coolant phase (E7β + E7ζ) ----
     mutedText("Coolant phase");
     ImGui::PushID("ch-phase");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     const bool spNow = channels.phase == cryo::ChannelPhase::SinglePhase;
-    if (ImGui::BeginCombo("##c", spNow ? "Single-phase (waterblock)"
-                                       : "Two-phase (boiling refrigerant)")) {
-      if (ImGui::Selectable("Two-phase (boiling refrigerant)", !spNow) && spNow) {
+    const bool scNow = channels.phase == cryo::ChannelPhase::Supercritical;
+    if (ImGui::BeginCombo("##c", scNow   ? "Supercritical (experimental, sCO₂)"
+                                 : spNow ? "Single-phase (waterblock)"
+                                         : "Two-phase (boiling refrigerant)")) {
+      if (ImGui::Selectable("Two-phase (boiling refrigerant)", !spNow && !scNow) &&
+          (spNow || scNow)) {
         valuePatch.phase = cryo::ChannelPhase::TwoPhase;
       }
       if (ImGui::Selectable("Single-phase (waterblock)", spNow) && !spNow) {
         valuePatch.phase = cryo::ChannelPhase::SinglePhase;
       }
+      if (ImGui::Selectable("Supercritical (experimental, sCO₂)", scNow) && !scNow) {
+        valuePatch.phase = cryo::ChannelPhase::Supercritical;
+      }
       ImGui::EndCombo();
     }
     ImGui::PopID();
 
-    if (presentation.isSinglePhase) {
+    if (presentation.isSupercritical) {
+      // ---- E7ζ supercritical fields (fixed CO₂, inlet T + mass flow + operating P) ----
+      mutedText("Coolant fluid");
+      hintText("CO₂ (R744)");
+
+      mutedText("Inlet temperature");
+      if (auto v = plateNumberField(ui, "Supercritical inlet temperature",
+                                    cryo::app::toC(channels.inletTemperature), 1, -20.0, 300.0,
+                                    "°C")) {
+        valuePatch.inletTemperature = cryo::app::fromC(*v);
+      }
+      hintText("Bulk inlet above the critical point stays a single dense phase.");
+
+      mutedText("Mass flow ṁ");
+      if (auto v = plateNumberField(ui, "Supercritical mass flow",
+                                    cryo::app::toGs(channels.mdotManual), 2, 0.01, 100000.0,
+                                    "g/s")) {
+        valuePatch.mdotManual = fromGs(*v);
+      }
+
+      mutedText("Operating pressure");
+      if (auto v = plateNumberField(ui, "Supercritical operating pressure",
+                                    cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
+                                    2000.0, "bar")) {
+        valuePatch.inletPressureManual = cryo::app::fromBar(*v);
+      }
+      hintText("Must exceed the CO₂ critical pressure — a sub-critical operating pressure is "
+               "refused before the solve.");
+    } else if (presentation.isSinglePhase) {
       // ---- Single-phase waterblock fields (fixed Water, inlet T + mass flow) ----
       mutedText("Coolant fluid");
       hintText("Water (R718)");

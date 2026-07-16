@@ -353,6 +353,8 @@ ChannelsCardPresentation channelsCardPresentation(
   const bool isFlooded = wettedMode == cryo::WettedMode::FloodedPool;
   const bool isBath = wettedMode == cryo::WettedMode::Bath;
   const bool isSinglePhase = channels.phase == cryo::ChannelPhase::SinglePhase;
+  // E7ζ (integration Part 3): the third phase — fixed CO₂ + inlet T/ṁ/operating P, EXPERIMENTAL.
+  const bool isSupercritical = channels.phase == cryo::ChannelPhase::Supercritical;
   // Bath, like flooded, replaces the per-channel march — the card mounts none of its march UI.
   const bool marchBypassed = isFlooded || isBath;
   const bool sourceFieldsMounted = isFlooded || channels.enabled;
@@ -360,12 +362,13 @@ ChannelsCardPresentation channelsCardPresentation(
       isFlooded,
       isBath,
       isSinglePhase,
+      isSupercritical,
       !marchBypassed && !hasMesh,
-      // Single-phase drives off fixed Water + inlet temperature (no cycle source).
-      sourceFieldsMounted && !isSinglePhase &&
+      // Single-phase/supercritical drive off a fixed fluid + inlet temperature (no cycle source).
+      sourceFieldsMounted && !isSinglePhase && !isSupercritical &&
           channels.source == cryo::app::ChannelsSource::FromCycle && !hasCycle,
       !marchBypassed && channels.enabled,
-      !marchBypassed && channels.enabled && !isSinglePhase &&
+      !marchBypassed && channels.enabled && !isSinglePhase && !isSupercritical &&
           channels.source == cryo::app::ChannelsSource::Manual,
       hasMesh,
       channels.inlet.has_value() || channels.outlet.has_value(),

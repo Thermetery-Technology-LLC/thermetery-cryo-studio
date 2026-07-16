@@ -307,6 +307,25 @@ int main() {
             !spView.showSourceMissingHint,
         "single-phase presentation shows sp fields, hides two-phase source (E7β)");
 
+  // Supercritical presentation (integration Part 3): sc fields shown, two-phase source fields
+  // hidden; no cycle hint. Mirror of the web platePanelModel.test.ts sc case.
+  cryo::app::PlateChannelsUI scState;
+  scState.enabled = true;
+  scState.phase = cryo::ChannelPhase::Supercritical;
+  scState.source = cryo::app::ChannelsSource::FromCycle;
+  auto scView = channelsCardPresentation(cryo::WettedMode::InternalChannels, scState, true, false);
+  check(scView.isSupercritical && !scView.isSinglePhase && scView.showChannelMarchFields &&
+            !scView.showTwoPhaseSourceFields && !scView.showSourceMissingHint,
+        "supercritical presentation shows sc fields, hides two-phase source (E7ζ)");
+
+  // reducePlateChannelsValuePatch applies the supercritical phase too.
+  cryo::app::PlateChannelsUI scPhaseState;
+  PlateChannelsValuePatch scPhasePatch;
+  scPhasePatch.phase = cryo::ChannelPhase::Supercritical;
+  auto scPhaseT = reducePlateChannelsValuePatch(scPhaseState, scPhasePatch);
+  check(scPhaseT.changed && scPhaseT.next.phase == cryo::ChannelPhase::Supercritical,
+        "value patch applies the supercritical phase (E7ζ)");
+
   // reducePlateChannelsValuePatch applies phase + inletTemperature.
   cryo::app::PlateChannelsUI phaseState;
   PlateChannelsValuePatch phasePatch;

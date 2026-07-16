@@ -710,6 +710,31 @@ describe('E7δ.0 single-phase + ε.4 loop channel-UI persistence (design v5, add
     expect(value).toMatchObject({ phase: 'twoPhase', inletTemperature: 300, bathLoop: 'open' });
   });
 
+  // Integration Part 3 (E7ζ): 'supercritical' rides the same emit-gated phase key.
+  it('round-trips phase + inletTemperature when supercritical (save → parse → identical)', () => {
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      phase: 'supercritical' as const,
+      inletTemperature: 305,
+    };
+    const opened = parsed(serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, channels },
+    })));
+    expect(opened.plate.channels).toEqual({ present: true, value: channels });
+    const sc = serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, channels },
+    }));
+    expect(sc).toContain('"phase": "supercritical"');
+  });
+
+  it('coerces an unknown persisted phase to twoPhase (the 3-way whitelist)', () => {
+    const opened = parsed(designJson({
+      plate: { channels: { enabled: false, source: 'fromCycle', phase: 'plasma' } },
+    }));
+    const value = opened.plate.channels.present ? opened.plate.channels.value : null;
+    expect(value).toMatchObject({ phase: 'twoPhase' });
+  });
+
   it('round-trips bathLoop "closed" as part of the non-default bath block', () => {
     const channels = {
       ...defaultPlateChannelsUI(),

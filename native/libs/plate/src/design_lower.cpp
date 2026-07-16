@@ -106,6 +106,25 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
         input.channels = std::move(spec);
       }
       // else: mdot/pressure non-positive ⇒ effectiveChannelSpec returns null ⇒ E0 (web parity).
+    } else if (ui.phase == ChannelPhase::Supercritical) {
+      // E7ζ supercritical (D-E7-25 — EXPERIMENTAL, integration Part 3): fixed CO₂, inletTemperature
+      // + mass flow + operating pressure — never reads the cycle/manual source. The prep validates
+      // P > Pcrit and resolves inletTemperature → inletEnthalpy off a SupercriticalPropTable (not a
+      // SatTable), so needsSatTable stays false. Third mirror of selectEffectiveChannelSpec /
+      // effectiveChannelSpec (the δ design_lower mirror rule).
+      if (ui.mdotManual > 0 && ui.inletPressureManual > 0) {
+        ChannelFlowSpec spec;
+        spec.refrigerant = "R744";
+        spec.mdotTotal = ui.mdotManual;
+        spec.inletPressure = ui.inletPressureManual;
+        spec.inletEnthalpy = 0.0;
+        spec.inlet = *ui.inlet;
+        spec.outlet = *ui.outlet;
+        spec.phase = ChannelPhase::Supercritical;
+        spec.inletTemperature = ui.inletTemperature;
+        input.channels = std::move(spec);
+      }
+      // else: mdot/pressure non-positive ⇒ effectiveChannelSpec returns null ⇒ E0 (web parity).
     } else if (ui.source == "manual") {
       // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
       // DesignFile does not reify the builder graph, so when refrigerantManual is unset we cannot

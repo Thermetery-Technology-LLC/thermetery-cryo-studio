@@ -53,6 +53,10 @@ PlateChannelsView presentChannels(
   PlateChannelsView view;
   const bool isSinglePhase =
       channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::SinglePhase;
+  // E7ζ: the supercritical march is sensible too (exit TEMPERATURE, no superheat/quality).
+  const bool isSupercritical =
+      channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::Supercritical;
+  const bool isSensible = isSinglePhase || isSupercritical;
   view.rows.push_back(row("Plate duty", fmtQ(channels.duty)));
 
   const std::optional<cryo::app::PlateChannelCycleContext> context =
@@ -71,15 +75,16 @@ PlateChannelsView presentChannels(
                           channels.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
                           std::nullopt, true));
   view.rows.push_back(row("Total " + kDelta + "P", fmtDeltaP(channels.totalDP)));
-  // E7β single-phase: the meaningful output is the mixed exit TEMPERATURE (no superheat/quality).
-  if (isSinglePhase) {
+  // E7β single-phase / E7ζ supercritical: the meaningful output is the mixed exit TEMPERATURE
+  // (no superheat/quality).
+  if (isSensible) {
     if (channels.mixedExitTemperature.has_value())
       view.rows.push_back(row("Mixed exit T", fmtT(*channels.mixedExitTemperature)));
   } else {
     view.rows.push_back(row("Mixed exit SH", fmtK(channels.mixedExitSuperheat)));
   }
 
-  if (!isSinglePhase && context.has_value() && context->txvSuperheat.has_value()) {
+  if (!isSensible && context.has_value() && context->txvSuperheat.has_value()) {
     const double setpoint = *context->txvSuperheat;
     view.txvLine = PlateResultHint{
         "exit SH vs TXV setpoint: " + fmtK(channels.mixedExitSuperheat) + " vs " +
@@ -90,25 +95,36 @@ PlateChannelsView presentChannels(
 
   view.table.reserve(channels.channels.size());
   for (const cryo::ChannelResult& channel : channels.channels) {
-    // E7β single-phase: exit column is the sensible exit temperature (Tf.back()); dryout is inert.
+    // E7β single-phase / E7ζ supercritical: exit column is the sensible exit temperature
+    // (Tf.back()); dryout is inert.
     const std::string exit =
-        isSinglePhase
+        isSensible
             ? fmt(channel.Tf.empty() ? std::nan("") : channel.Tf.back(), 1) + " K"
         : channel.exitQuality.has_value()
             ? "x " + fmt(*channel.exitQuality, 2)
             : "SH " + fmt(channel.exitSuperheat, 1) + " K";
-    const bool dryoutChip = !isSinglePhase && channel.dryout;
+    const bool dryoutChip = !isSensible && channel.dryout;
     view.table.push_back(PlateChannelTableRow{
         std::to_string(channel.id), fmt(cryo::app::toGs(channel.mdot), 2),
         fmt(channel.dP / 1e3, 1), exit,
         dryoutChip ? "dryout" : kEmDash,
         channel.dryout ? PlateResultTone::Warning : PlateResultTone::Default,
-        isSinglePhase ? "single-phase — no dryout"
-                      : "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K",
+        isSupercritical ? "supercritical — no dryout"
+        : isSinglePhase ? "single-phase — no dryout"
+                        : "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K",
         dryoutChip, fmt(channel.hMean, 0), fmt(channel.charge * 1e3, 3)});
   }
 
-  if (isSinglePhase) {
+  if (isSupercritical) {
+    // E7ζ — the EXPERIMENTAL badge (no solver constants).
+    view.accuracy = PlateResultHint{
+        "supercritical h: Jackson correlation (EXPERIMENTAL)",
+        "Supercritical sCO₂ h uses the Jackson property-ratio correlation " + kEmDash +
+            " EXPERIMENTAL: near the pseudo-critical point and past the deterioration onset the "
+            "uncertainty grows well beyond the two-phase correlation classes; treat the SC_* "
+            "warnings as part of the answer.",
+        true};
+  } else if (isSinglePhase) {
     view.accuracy = PlateResultHint{
         "single-phase h: fully-developed laminar (conservative)",
         "Single-phase waterblock h uses the fully-developed laminar Nusselt number " + kEmDash +

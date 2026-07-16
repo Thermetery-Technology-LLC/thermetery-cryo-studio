@@ -354,11 +354,14 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
                             c["correlation"].get<std::string>() == "kandlikar")
                                ? BoilingCorrelation::Kandlikar
                                : BoilingCorrelation::GungorWinterton;
-        // E7β single-phase waterblock keys (mirror sanitizeChannelsUI: absent phase ⇒ TwoPhase).
-        chUI.phase = (c.contains("phase") && c["phase"].is_string() &&
-                      c["phase"].get<std::string>() == "singlePhase")
-                         ? ChannelPhase::SinglePhase
-                         : ChannelPhase::TwoPhase;
+        // E7β/E7ζ phase keys (mirror sanitizeChannelsUI: absent/unknown phase ⇒ TwoPhase; the
+        // 3-way whitelist mirrors the web sanitizer — 'supercritical' added at integration Part 3).
+        chUI.phase = ChannelPhase::TwoPhase;
+        if (c.contains("phase") && c["phase"].is_string()) {
+          const std::string phase = c["phase"].get<std::string>();
+          if (phase == "singlePhase") chUI.phase = ChannelPhase::SinglePhase;
+          else if (phase == "supercritical") chUI.phase = ChannelPhase::Supercritical;
+        }
         chUI.inletTemperature = numIn("inletTemperature", 300.0, 0, 1000);
         // E7ε bath vapor-loop discriminant (mirror sanitizeChannelsUI: absent/malformed ⇒ Open).
         chUI.bathLoop = (c.contains("bathLoop") && c["bathLoop"].is_string() &&
