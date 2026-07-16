@@ -86,13 +86,14 @@ void sameLineWrap(float nextCellW) {
 }
 
 // Width of one `label  [input] suffix` cell of the loadmap rows: measured label + item
-// spacing + the fixed 64-px field (plateNumberField uiScale-multiplies internally, so scale
-// here too) + suffix gap/text (plate_panel_widgets.cpp: 6-px gap before a non-empty suffix).
+// spacing + the fixed kLoadMapFieldWidthPx field (plateNumberField uiScale-multiplies
+// internally, so scale here too; the SAME constant every field call site passes — Gate-β
+// review ui NOTE-1) + suffix gap/text (plate_panel_widgets.cpp: 6-px gap before a suffix).
 float numberCellWidth(const char* lbl, const char* suffix) {
   const float us = uiScale();
   const bool haveSuffix = suffix != nullptr && suffix[0] != '\0';
   return plateRowCellWidth(ImGui::CalcTextSize(lbl).x, ImGui::GetStyle().ItemSpacing.x,
-                           64.0f * us, haveSuffix ? 6.0f * us : 0.0f,
+                           kLoadMapFieldWidthPx * us, haveSuffix ? 6.0f * us : 0.0f,
                            haveSuffix ? ImGui::CalcTextSize(suffix).x : 0.0f);
 }
 
@@ -441,7 +442,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       textColored(kMuted, cells[c].lbl);
       ImGui::SameLine();
       std::optional<double> v = plateNumberField(
-          ui, "##lm_geom", cells[c].mm, 1, 0.0, std::nullopt, "mm", false, 64.0f);
+          ui, "##lm_geom", cells[c].mm, 1, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
       ImGui::PopID();
       if (v.has_value()) {
         std::optional<std::vector<HeatSourceRect>> nr =
@@ -464,7 +465,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     ImGui::SameLine();
     std::optional<double> rv = plateNumberField(
         ui, "##lm_rcontact", sources[i].contactResistance.value_or(0.0), 1, 0.0,
-        std::nullopt, "K·mm²/W", false, 64.0f);
+        std::nullopt, "K·mm²/W", false, kLoadMapFieldWidthPx);
     if (rv.has_value()) {
       std::vector<HeatSourceRect> next = sources;
       next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
@@ -518,7 +519,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Bond-line thickness of TIM1");
         ImGui::SameLine();
         std::optional<double> b1 = plateNumberField(ui, "##calc_blt1", calc.tim1BltMm, 3, 0.0,
-                                                    std::nullopt, "mm", false, 64.0f);
+                                                    std::nullopt, "mm", false, kLoadMapFieldWidthPx);
         if (b1.has_value()) calc.tim1BltMm = *b1;
 
         ImGui::Checkbox("IHS", &calc.ihsOn);
@@ -531,7 +532,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "IHS slab thickness");
           ImGui::SameLine();
           std::optional<double> ti = plateNumberField(ui, "##calc_ihs_t", calc.ihsThicknessMm,
-                                                      2, 0.0, std::nullopt, "mm", false, 64.0f);
+                                                      2, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
           if (ti.has_value()) calc.ihsThicknessMm = *ti;
           sameLineWrap(numberCellWidth("k IHS", "W/(m·K)"));
           textColored(kMuted, "k IHS");
@@ -539,7 +540,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             ImGui::SetTooltip("%s", "IHS thermal conductivity (390 = copper, the default)");
           ImGui::SameLine();
           std::optional<double> ki = plateNumberField(ui, "##calc_ihs_k", calc.ihsKWmK, 0, 1.0,
-                                                      std::nullopt, "W/(m·K)", false, 64.0f);
+                                                      std::nullopt, "W/(m·K)", false, kLoadMapFieldWidthPx);
           if (ki.has_value()) calc.ihsKWmK = *ki;
         }
 
@@ -556,7 +557,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Bond-line thickness of TIM2");
           ImGui::SameLine();
           std::optional<double> b2 = plateNumberField(ui, "##calc_blt2", calc.tim2BltMm, 3, 0.0,
-                                                      std::nullopt, "mm", false, 64.0f);
+                                                      std::nullopt, "mm", false, kLoadMapFieldWidthPx);
           if (b2.has_value()) calc.tim2BltMm = *b2;
         }
 
@@ -649,7 +650,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           ImGui::SameLine();
           std::optional<double> v = plateNumberField(ui, "##lm_tec", fields[f].value,
                                                       fields[f].digits, fields[f].min,
-                                                      std::nullopt, fields[f].suffix, false, 64.0f);
+                                                      std::nullopt, fields[f].suffix, false, kLoadMapFieldWidthPx);
           ImGui::PopID();
           if (v.has_value()) {
             cryo::TecStageSpec t = ts;
