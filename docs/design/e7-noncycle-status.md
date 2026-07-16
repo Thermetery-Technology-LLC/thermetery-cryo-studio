@@ -1291,8 +1291,12 @@ user-authored operating point, not a solver defect); the TEC preset mirrors the
 `plate-tec-flooded` composition, NOT `plate-tec-e0` (the e0 golden's bare box fails the
 one-cavity void guard the preset load path enforces); the sCO₂ preset ships `mdot = 0.06 kg/s`
 (picked by sweep so the flagship deterioration-warned regime stays demonstrable without tripping
-`NO_CONVERGENCE`); lane 2 also fixed a `bathLoop` unconditional-set leak in `plateSlice.ts`
-(the loop key previously re-seeded on every preset load rather than bath-family loads only).
+`NO_CONVERGENCE`); lane 2 also fixed a `bathLoop` stale-carry leak in `plateSlice.ts`: the loop
+key was previously NOT seeded at all by `loadPlateDesignPreset`, so a stale `'closed'` from a
+previously-loaded bath design/preset carried over into the next bath preset — the fix ADDS an
+unconditional `bathLoop` seed inside the bath branch of the preset load (both engines, lockstep;
+sentence corrected at the demos-lens review, NOTE 4 — the earlier changelog wording described a
+non-existent "re-seeded on every load" prior state).
 
 | Item | State | Evidence |
 |---|---|---|
@@ -1307,3 +1311,25 @@ one-cavity void guard the preset load path enforces); the sCO₂ preset ships `m
 | The `--dump-3d` gate is determinism + BMP-contract only (no golden pixels) — it cannot catch splat-math reorders, and its `--cam 42 -10` silently changed effective elevation (+2 → −10) when the clamp widened, staying green | NOTE | **RECORDED + smallest honest change**: the gate's camera is now pinned to the explicitly in-range `--cam 42 33` so its rendering no longer depends on clamp semantics; the splat math itself was verified faithful by inspection (reviewer). A checked-in golden BMP/pixel-hash remains a candidate if the splat is ever meant to be byte-GATED rather than inspected. |
 | DoubleSide inclusive edge rule double-blends shared triangle edges (faint deterministic seams vs three.js's fill rule) | NOTE | **RECORDED, accepted** — over-coverage only (no holes/z-fighting), deterministic; the UI is not byte-gated. |
 | Overlay occlusion depth is screen-space affine (not perspective-correct), safe only at the fixed dolly | NOTE | **RECORDED, accepted** — absorbed by the depth bias at the fixed orbit distance; if dolly/zoom ever lands, both the near-plane skip and the affine depth need reworking in the same change. |
+
+### Phase-2 demos/presets review — disposition (CLEAN: 0 BLOCKER/MAJOR/MINOR, 5 NOTEs)
+
+The lens byte/value-verified both Thermetery demo payloads against the user's source JSONs on both
+engines (0 mismatches, em-dash and field order included), confirmed the bathLoop fix correct and
+lockstep-mirrored, reconstructed the manifest union against both merge parents (exact ordered
+union, 79 strings, U+2082 byte-identical everywhere), and confirmed fixture neutrality. All five
+NOTEs recorded-accepted:
+
+| Finding | Sev | Disposition |
+|---|---|---|
+| `demos.ts` ↔ `demos.cpp` payload parity is convention-only, not machine-gated (a one-sided numeric edit inside the web test's tolerance windows would ship green) | NOTE | **RECORDED, accepted** — verified byte-identical today (field-by-field, 0 mismatches). Candidate follow-up: a cross-engine payload-parity gate or a shared fixture the native test reads. |
+| Native `demos_test` pins a DUPLICATED copy of the numbers rather than referencing a shared source (a consistent-but-wrong transcription in both would pass) | NOTE | **RECORDED, accepted** — every literal verified correct against the user's source JSONs; inherent to the native half of the mirror absent a shared fixture (same candidate as above). |
+| The two Thermetery cycle demos are SOLVE-gated web-side only; the `HIGH_PRESSURE_RATIO` caveat on the single-stage demo is web-asserted only (the native test validates payload, never solves) | NOTE | **RECORDED, accepted** — consistent with the pre-existing demos-1/2 pattern; the four PRESETS are solved on both engines (`checkShowcasePresetAppPaths`), so the incremental exposure is small. Candidate: a native cycle-solve smoke for the two demos asserting the same caveat. |
+| The Phase-2 changelog mischaracterized the bathLoop fix ("re-seeded on every load" — a non-existent prior state; the actual prior behavior was NO seeding, with a stale `'closed'` carrying over) | NOTE | **FIXED in this docs commit** — the Lane-2 deviation sentence above now states the prior behavior accurately. |
+| A bath→channels preset sequence (novec-immersion → sco2-block) serializes a stale bath block incl. `bathLoop:"closed"` into an `internalChannels` design | NOTE | **RECORDED, accepted** — benign (the effective-spec assembly gates bath keys on wettedMode+family, so the stale block is ignored on reload), symmetric across engines (no parity break), and the underlying "a channels preset doesn't reset bath keys" is pre-existing (the waterblock preset already leaves bathFamily/bathSeal set); lane 2 only adds one more ignored key. Optional follow-up: reset the other mode's keys on preset loads so a saved design carries only its own mode's block. |
+
+### Phase-2 review verdicts — summary
+
+Viz lens: **1 MAJOR** (stale-preview render key — **fixed** at `089964d`) + 4 NOTEs (dispositions
+above). Demos/presets lens: **CLEAN** (0 BLOCKER/MAJOR/MINOR) + 5 NOTEs (dispositions above; one
+was this doc's own changelog wording, corrected in this commit).
