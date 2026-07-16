@@ -522,3 +522,14 @@ dry-ice/IPA bath as a new `wettedMode: 'bath'` reusing the E4 flooded machinery;
 waterblock channels; per-rect TEC/Peltier stage; Plate Lab UI + parametric preset designs),
 milestones α–δ, decisions D-E7-1..17, open questions Q-E7-1..5. Status: DRAFT, pending user
 sign-off (adversarial plan review in progress). Independent of E6.
+
+## Amendment 2026-07-16 — E7 scope extension: ε (two-phase immersion baths) + ζ (supercritical channels)
+
+**E7ε/ζ ADDED** (user-directed, mid-epic): ε — two-phase immersion baths (Novec 649 / FC-72
+dielectrics + two-phase water) as bath-family extensions: `loop: open|closed` discriminant,
+CoolProp-first fluid registry with cited-table fallback, sub-ambient pressure semantics
+(**resolves Q-E7-1 as (a)** — pumped pots + 5 kPa vacuum water baths expressible). ζ — sCO2
+supercritical channels riding the β enthalpy-state march: dense deterministic property table +
+Jackson property-ratio closure + deterioration/pseudo-critical warning set, always
+EXPERIMENTAL-tagged. Decisions D-E7-22..29; epic estimate 27–34 → ~36–46 agent-days. ε engine
+may start off the α base; ε.4 (UI) requires the δ-bath lane merged; ζ requires β merged.
