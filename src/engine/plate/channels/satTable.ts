@@ -378,7 +378,7 @@ function backfillSigma(sigma: number[], missing: boolean[]): void {
  * satisfied by the harmonic-mean form) the cubic Hermite is monotone on every
  * interval where the data is monotone, and never overshoots the knot values.
  */
-function fcTangents(x: readonly number[], y: readonly number[]): Float64Array {
+export function fcTangents(x: readonly number[], y: readonly number[]): Float64Array {
   const n = x.length;
   const m = new Float64Array(n);
   if (n === 1) {
@@ -411,7 +411,7 @@ function fcTangents(x: readonly number[], y: readonly number[]): Float64Array {
  * Evaluate a cubic Hermite segment on [x0, x1] with endpoint values y0,y1 and
  * endpoint tangents m0,m1, at query xq (assumed within [x0, x1]).
  */
-function hermite(
+export function hermite(
   x0: number,
   x1: number,
   y0: number,

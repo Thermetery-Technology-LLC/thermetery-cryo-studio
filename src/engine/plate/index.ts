@@ -21,6 +21,7 @@
 import type {
   ContactSourceResult,
   HeatSourceRect,
+  LiquidPropTable,
   PlateSimInput,
   PlateSimResult,
   SatTable,
@@ -28,6 +29,8 @@ import type {
   WettedMode,
 } from '../types';
 import { runCoupledChannels } from './channels/couple';
+import { runSinglePhaseChannels } from './channels/singlePhase/couple';
+import { spPropsRange } from './channels/singlePhase/warnings';
 import { classifyVoidsSealed } from './channels/label';
 import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
@@ -272,6 +275,7 @@ export function runPlateSim(
   input: PlateSimInput,
   onProgress?: (pct: number | null, note: string) => void,
   satTable?: SatTable | null,
+  liquidTable?: LiquidPropTable | null,
 ): PlateSimResult {
   const progress = (pct: number | null, note: string): void => {
     if (onProgress) onProgress(pct, note);
@@ -599,7 +603,71 @@ export function runPlateSim(
   // geometry/spec problem it returns ok:false and we fall through to E0 (E1 must
   // never produce a dead result); a missing table degrades with one warning.
   if (input.channels) {
-    if (satTable) {
+    // E7β single-phase (waterblock) branch (D-E7-8). Present `channels.phase === 'singlePhase'`
+    // + a usable LiquidPropTable ⇒ the sensible-enthalpy march replaces the two-phase march; the
+    // boiling closure is never reached. Absent/`'twoPhase'` phase falls to the E1 branch below
+    // (byte-identical — the two plate-e1-* goldens are frozen). On a fatal geometry/spec problem
+    // it returns ok:false and we fall through to E0; a missing table degrades with SP_PROPS_RANGE.
+    if (input.channels.phase === 'singlePhase') {
+      if (liquidTable) {
+        const outcome = runSinglePhaseChannels({
+          input,
+          grid,
+          table: liquidTable,
+          neumann,
+          appliedPower,
+          onProgress,
+        });
+        if (outcome.ok) {
+          warnings.push(...outcome.warnings);
+          if (outcome.sol.excludedSolidCells > 0) {
+            warnings.push({
+              code: 'ISOLATED_SOLID',
+              severity: 'warning',
+              message:
+                `${outcome.sol.excludedSolidCells} solid voxel(s) belong to island(s) with no wetted face and were ` +
+                `excluded from the solve` +
+                (outcome.sol.excludedPower > 0
+                  ? ` (${outcome.sol.excludedPower.toFixed(1)} W of load dropped with them).`
+                  : '.'),
+            });
+            appliedPower -= outcome.sol.excludedPower;
+            droppedPower += outcome.sol.excludedPower;
+          }
+          if (!outcome.sol.ok) {
+            warnings.push({
+              code: 'NO_CONVERGENCE',
+              severity: 'critical',
+              message: outcome.sol.error ?? 'Conduction solve did not converge.',
+            });
+          }
+          const result = finalizeResult({
+            input,
+            grid,
+            sol: outcome.sol,
+            robin: outcome.robin,
+            loadedCellPower,
+            contactTracks,
+            appliedPower,
+            droppedPower,
+            wettedArea: outcome.wettedArea,
+            faceArea,
+            warnings,
+            // Rjc against the coolant INLET temperature (the meaningful single-phase reference —
+            // hCoolant/Tcoolant are the fallback-face uniform BC, not the channel drive).
+            TfluidRef: input.channels.inletTemperature,
+          });
+          progress(100, 'done');
+          result.channels = outcome.channels;
+          result.provenance = outcome.provenance;
+          return result;
+        }
+        // Fatal single-phase problem: keep its warnings and fall through to the E0 solve.
+        warnings.push(...outcome.warnings);
+      } else {
+        warnings.push(spPropsRange(input.channels.refrigerant, 'liquid-property table unavailable'));
+      }
+    } else if (satTable) {
       const outcome = runCoupledChannels({
         input,
         grid,
