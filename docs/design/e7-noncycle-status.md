@@ -157,7 +157,10 @@ descope path (ship E0 + runaway + both-fields only) was available but unneeded.
   `plate-tec-flooded`, recorded in the commit). E1 folding is a clean analog of the (generic)
   `TecFold` seam left to a follow-up. On E1/E4 a `tec` rect is applied as its plain die load and
   emits no `tecStages` (contract-consistent: present-IFF a TEC solve ran); documented at the
-  `tecTracks` collection site in `index.ts` / `simulate.cpp`.
+  `tecTracks` collection site in `index.ts` / `simulate.cpp`. **(rev. 2026-07-16 post-γ-review —
+  BLOCKER 1):** the *deferral* stands, but the *silence* did not: E1/E4 + `tec` now emits a critical
+  `TEC_UNSUPPORTED_MODE` naming the mode (the 7th D-E7-14 code) so the ignored cooler is signalled,
+  and the E5 contactSources decoration for that rect stays plain-anchored. See the γ disposition below.
 
 - **The Gate-γ energy-balance formula `Qh = Qc + I^2*R` (plan text) omits the Peltier work term.**
   The complete first law is `Qh = Qc + P_elec` with `P_elec = V*I = alpha*I*(Th-Tc) + I^2*R`; the
@@ -173,7 +176,9 @@ descope path (ship E0 + runaway + both-fields only) was available but unneeded.
   physically-meaningful "the stage heats the die" state is `Tc >= Th` (die not below the plate),
   which captures BOTH the under-driven (I to 0 gives `Tc = Th + Q_die/K`) and over-driven
   (Joule-dominated) regimes. `TEC_DELTA_T_EXCEEDED` fires at >=0.9*dTmax (warn) / >=dTmax (crit,
-  "meets or exceeds").
+  "meets or exceeds"). **(rev. 2026-07-16 post-γ-review — math F4):** the firing condition is
+  unchanged, but the MESSAGE now reports the lift `Th - Tc` (≤ 0), not `Qc` — the earlier text
+  interpolated `Qc = Q_die ≥ 0` yet claimed "≤ 0", a self-contradictory diagnostic.
 
 - **The ideal single-stage model uses constant `(alpha,R,K)` derived at `thRef=300 K`, applied at the
   operating temperature (down to ~216 K in the dry-ice case).** A real TEC's Seebeck/resistance/
@@ -185,3 +190,83 @@ descope path (ship E0 + runaway + both-fields only) was available but unneeded.
   parity-gated.** Consistent with the alpha bath / E1 precedent: `tec_golden_test` gates physics
   readouts + warning codes; `canonicalPlateResultJson` does not serialize provenance. `engineVersion`
   names the algorithm (same string both engines); `backend` names the implementation.
+
+### γ adversarial-review disposition (2026-07-16 — post-Gate-γ)
+
+Three-lens review (TEC mathematics/physics · transliteration/determinism parity · contracts/spec).
+All findings FOLDED (fixed) or RECORDED. Two commits off `ee1c28a`: **Commit 1** (`ce976a4`,
+correctness) and **Commit 2** (gate/test hygiene, no numerics). Gate after both: web vitest
+**1273→**+ (all green), goldens **21/21**, modules 55/55, tsc/lint clean; native ninja + ctest
+`-E gpu` **135/135**.
+
+| Finding (lens) | Severity | Disposition |
+|---|---|---|
+| math F1 — E0 A-extraction subtracts `Tcoolant`, not the zero-load field | MAJOR | **FIXED** (C1): A is now a difference of two solves (baseline vs baseline+probe), exact under any Robin set incl. ambient. Web+native; regression units (ambient self-consistency + plain-load superposition). |
+| contracts BLOCKER 1 / math F3 / parity #3 — `tec` on E1/E4 silently applied as plain load | BLOCKER | **FIXED** (C1): new critical `TEC_UNSUPPORTED_MODE` (7th code, D-E7-14 rev.) naming the mode; no `tecStages`; contactSources plain-anchored. Registered web+native; emitting tests both engines. |
+| math F2 / parity #1 / contracts #4 — n≥2 direct-solve path + M-matrix guard untested; runaway message misreports gain | MAJOR | **FIXED** (C1): 2-rect assembly hand-check + off-diagonal runaway on both engines; the n≥2 runaway message now reports the failing Gaussian pivot + rect index, not the max diagonal gain. |
+| contracts MAJOR 2 vs math NOTE 5 — folded-bath exit soundness | MAJOR/NOTE | **RECONCILED → COVERAGE** (C1). See verdict below. Added a stiff LN2-Cooper+folded-TEC converging fixture + an explicit bounded-Qh-lag assertion at exit. |
+| contracts MINOR 3 — `TEC_NOT_CONVERGED` registered but unemittable dead code | MINOR | **FIXED** (C1): `runBath` emits it (per folded rect) when the outer loop caps with a `tecFold` present, beside `BATH_OUTER_NOT_CONVERGED`. Emitting tests (small-ω fold caps deterministically) both engines. |
+| math F4 — `TEC_NO_COOLING` message says "Qc … ≤ 0" but reports Qc = Q_die ≥ 0 | MINOR | **FIXED** (C1): message reports the cooling lift `Th − Tc ≤ 0`. Byte-pinned web+native. |
+| parity #2 — `tec_unit` 1e-9 gate over-tight on solve-derived / transcendental values | MINOR | **FIXED** (C2): solve-derived E0 + folded-bath checks relaxed to the golden (NATIVE_GATES) tolerance (Tc/Th abs 1e-3, Qh/P_elec rel 5e-4/abs 1e-4); closed-form algebra stays byte-strict. |
+| contracts NOTE 6 — `TEC_OVERCURRENT` / `TEC_DATASHEET_INCONSISTENT` never positively asserted | NOTE | **FIXED** (C2): emitting tests through `runPlateSim`/`simulatePlate` both engines; γ warning-code audit table added (below). |
+| parity NOTE 7 / contracts NOTE 7 — runaway stamps provenance while `tecStages` absent | NOTE | **PINNED** (C2): `tec_golden_test` runaway branch now asserts provenance present (engineVersion=E7_TEC); web unit test pins the same divergence. |
+| contracts MINOR 5 — `tecStages` "present IFF rect carries tec" comment inaccurate | MINOR | **FIXED** (C2): `types.ts` + native comment corrected to "present IFF a TEC solve produced valid stages" (absent on runaway / unusable datasheet / E1-E4). |
+| parity #4 — `plate-tec-flooded` is a bath, not flooded (misleading name) | NOTE | **RECORDED**, not renamed: the case name predates γ and a rename is a validation-ledger churn deferred to δ; the case IS the folded **bath** sink (dry-ice/IPA naturalConvection) — documented here and in the golden headline above. |
+| math F5 self-flag 1 (1 W probe f64-safe), plausibility checks | — | **VERIFIED clean** by the reviewer; no action. |
+| contracts NOTE 7 — degraded runaway field looks like a valid steady state | NOTE | **RECORDED** (see degraded-field note below); δ UI to render it as "TEC removed — no steady state". |
+| contracts NOTE 8 — TecFold seam edits the bath outer-loop closure (ε merge overlap) | NOTE | **RECORDED for the integrator** (see integrator note below). |
+
+**Folded-exit reconciliation verdict — math's lens is right, the exit is SOUND (branch A = coverage).**
+The contracts-lens claim ("the exit criterion is the wall `fNorm` only") is factually incomplete: the
+`runBath` outer-loop exit gate is `ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL` (`bath/couple.ts:470`,
+`bath.cpp:687`) — BOTH conjuncts. The `qRes` conjunct is exactly the load-convergence guard math#F5
+identifies: because the pot exterior is adiabatic, at field steady-state the pool duty
+`Q = Σ h·A·(w−Tf)` equals the applied Neumann `nonTec + ΣQh` (energy conservation), so `qRes` bounds
+the per-iterate Qh step — a converged exit therefore cannot be Qh-lagged beyond `≈ Q_TOL_REL` of the
+duty. The observed reported-vs-applied Qh gap on the new LN2 fixture is **0.92 %** of duty (nonzero,
+so contracts#2's "a lag exists" is honest, but bounded, so math#F5's "the exit is sound" is decisive);
+it does not trip `ENERGY_IMBALANCE`. Fix taken = **coverage** (a stiff nucleatePool+folded-TEC
+converging fixture with an explicit `|poolDuty − appliedPower|/appliedPower < Q_TOL_REL` assertion),
+NOT a change to the exit criterion. `TEC_NOT_CONVERGED` (MINOR 3) fires only on the *capped* path,
+which the `qRes` gate never admits as converged.
+
+**Engine-version bump (Commit 1).** `E7_TEC_ENGINE_VERSION 0.1.0 → 0.2.0`: F1 changes
+`plate-tec-e0` bytes (the now-honest subtraction of the baseline field `b[r]` vs the exact `Tcoolant`
+constant — pure solver-residual, ~5.6e-15 on `Rjc`; `Tc/Th` shift ~1e-9 K). Regen headline (old→new):
+`plate-tec-e0` `Tc 280.62579636619546→280.6257963660526`, `Th 303.6023524299063→303.6023524297257`,
+`Rjc 0.09212329762904667→0.09212329762905223` (+ `engineVersion`). `plate-tec-flooded` and
+`plate-tec-runaway`: **numerics byte-identical**, only the version key moved (`tecEngineVersion` /
+`engineVersion` → 0.2.0). The provenance-gate regenerated ONLY these 3 tec fixtures and **refused all
+18 pre-γ fixtures** (byte-freeze intact: `git diff ee1c28a -- validation/golden/expected` = 3 files).
+
+**Degraded runaway-field representation (RECORDED, contracts NOTE 7 / self-flag #4).** On thermal
+runaway `runTecE0` returns the plate solved at raw `Q_die` (TEC bypassed) with critical
+`TEC_THERMAL_RUNAWAY` and no `tecStages`, but a finite field (e.g. `TbaseAvg=431.47 K` on
+`plate-tec-runaway`). This is the honest "no steady state" fallback, discriminated by the critical
+warning + the absent `tecStages` (now pinned by a gate assertion); a consumer that ignores warnings
+reads a finite answer for a state that has none. Kept as-is; the δ UI must render the runaway field
+explicitly as "TEC removed — no steady state", not as a normal operating point.
+
+**Integrator note — ε (two-phase immersion) merge overlap (contracts NOTE 8).** The γ TecFold seam
+edits `bath/couple.ts` at the outer-loop core: the `solve` closure's load is swapped
+`neumann → tecNeumann` (`couple.ts:380`, `bath.cpp:578`) and `evalG` gained a fold-advance line
+(`couple.ts:417`, `bath.cpp:620`); the cap now also emits `TEC_NOT_CONVERGED` (`couple.ts:487` /
+`bath.cpp:706`). These are additive and byte-safe in isolation (absent `tecFold` ⇒ `tecNeumann ===
+args.neumann`, bath goldens byte-frozen). **E7ε also edits `bath/couple.ts`; if it touches the same
+outer Picard / `solve` closure it will conflict on exactly these lines** — the `tecNeumann` swap, the
+`evalG` fold-advance, and the cap-emission block are the physical overlap points.
+
+### γ warning-code coverage audit (mirrors the α table)
+
+Every registered TEC code has ≥1 positively-asserting test on each engine (the α discipline the γ
+status doc previously lacked — contracts #3/NOTE 6).
+
+| Code | Web test | Native test |
+|---|---|---|
+| `TEC_OVERCURRENT` | `engine.test.ts` (I=8 > iMax) | `tec_unit_test.cpp` testWarningEmission |
+| `TEC_DELTA_T_EXCEEDED` | `engine.test.ts` round-trip (warn@4A / crit@6A) | golden path + factory 1:1 (by-inspection) |
+| `TEC_NO_COOLING` | `engine.test.ts` round-trip (I=0) | `tec_unit_test.cpp` testWarningFactories (F4 message byte-pin) |
+| `TEC_THERMAL_RUNAWAY` | golden `plate-tec-runaway` + `engine.test.ts` runaway | golden `plate-tec-runaway` + `tec_unit_test.cpp` (scalar+matrix) |
+| `TEC_DATASHEET_INCONSISTENT` | `engine.test.ts` (mistyped qMax) | `tec_unit_test.cpp` testWarningEmission |
+| `TEC_NOT_CONVERGED` | `bath/engine.test.ts` (small-ω folded cap) | `tec_unit_test.cpp` testFoldedCapEmitsNotConverged + factory pin |
+| `TEC_UNSUPPORTED_MODE` (new) | `engine.test.ts` (E1 + E4) | `tec_unit_test.cpp` testUnsupportedModeE1E4 + factory pin |

@@ -136,6 +136,18 @@ cryo::PlateSimInput dryiceTecInput(double current) {
 constexpr double REL = 1e-9;  // native↔web parity tolerance (fp-strict f64)
 bool close(double a, double b) { return std::abs(a - b) <= REL * std::max(std::abs(b), 1.0); }
 
+// parity #2 (γ-review): SOLVE-DERIVED values are gated at the golden (NATIVE_GATES) tolerance, not
+// the fp-strict 1e-9 `close`. Native GCC libm ≠ web V8 libm through the conduction solve (E0) and
+// especially through the transcendental folded-bath closure (pow/exp/log — rayleigh/Churchill-Chu/
+// IPA props); the 1e-9 pin passed only by same-box libm coincidence and a benign toolchain drift
+// well within the golden gate would spuriously red it. These mirror tec_golden_test.cpp: Tc/Th abs
+// 1e-3, Qh/P_elec rel 5e-4 OR abs 1e-4, COP rel 5e-4. Closed-form algebra (the datasheet derivation
+// and the cold-side solve at a GIVEN Th) stays byte-strict (`close`) — those ARE identical +−×÷.
+bool closeAbs(double a, double b, double abs) { return std::abs(a - b) <= abs; }
+bool closeRelAbs(double a, double b, double rel, double abs) {
+  return std::abs(a - b) <= abs || std::abs(a - b) <= rel * std::max(std::abs(b), 1.0);
+}
+
 void testDerivation() {
   const cp::TecModule m = cp::deriveTecModule(tec1_12706(3));
   ct::check(close(m.alpha, 0.048), "derive: alpha = Vmax/Th");
@@ -171,12 +183,13 @@ void testE0Parity() {
   const cryo::PlateSimResult r = cp::simulatePlate(e0Input(tec1_12706(3), 20), std::nullopt);
   ct::check(r.ok && r.tecStages.has_value() && r.tecStages->size() == 1, "E0: tecStages present");
   const cryo::TecStageResult& s = (*r.tecStages)[0];
-  // Native == web (src/engine/plate/tec/engine.test.ts captured values).
-  ct::check(close(s.Tc, 286.40081749788163), "E0 parity: Tc");
-  ct::check(close(s.Th, 310.9044224185287), "E0 parity: Th");
-  ct::check(close(s.Qh, 39.32351910857318), "E0 parity: Qh");
-  ct::check(close(s.powerElec, 19.32351910857318), "E0 parity: P_elec");
-  ct::check(s.COP.has_value() && close(*s.COP, 1.0350081622103031), "E0 parity: COP");
+  // Native ≈ web (src/engine/plate/tec/engine.test.ts captured values) at the golden tolerance —
+  // these are solve-derived (the conduction CG solve), not closed-form (parity #2).
+  ct::check(closeAbs(s.Tc, 286.40081749788163, 1e-3), "E0 parity: Tc (golden abs tol)");
+  ct::check(closeAbs(s.Th, 310.9044224185287, 1e-3), "E0 parity: Th (golden abs tol)");
+  ct::check(closeRelAbs(s.Qh, 39.32351910857318, 5e-4, 1e-4), "E0 parity: Qh");
+  ct::check(closeRelAbs(s.powerElec, 19.32351910857318, 5e-4, 1e-4), "E0 parity: P_elec");
+  ct::check(s.COP.has_value() && closeRelAbs(*s.COP, 1.0350081622103031, 5e-4, 0.0), "E0 parity: COP");
   ct::check(r.provenance.has_value() && r.provenance->engineVersion == cryo::E7_TEC_ENGINE_VERSION,
             "E0: TEC provenance (engineVersion=E7_TEC)");
   ct::check(!hasCode(r.warnings, "TEC_THERMAL_RUNAWAY") && !hasCode(r.warnings, "TEC_NO_COOLING"),
@@ -190,9 +203,11 @@ void testFoldedBathParity() {
             "folded bath: outer loop converged");
   const cryo::TecStageResult& s = (*r.tecStages)[0];
   ct::check(s.Tc < s.Th && s.Qc == 4, "folded bath: cooling, pumps die");
-  ct::check(close(s.Tc, 216.35805583898747), "folded bath parity: Tc");
-  ct::check(close(s.Th, 240.70769976359531), "folded bath parity: Th");
-  ct::check(close(s.Qh, 13.357565816762353), "folded bath parity: Qh");
+  // Solve-derived through the transcendental folded-bath closure — golden tolerance, NOT 1e-9
+  // (parity #2): native GCC libm ≠ web V8 libm through pow/exp/log.
+  ct::check(closeAbs(s.Tc, 216.35805583898747, 1e-3), "folded bath parity: Tc (golden abs tol)");
+  ct::check(closeAbs(s.Th, 240.70769976359531, 1e-3), "folded bath parity: Th (golden abs tol)");
+  ct::check(closeRelAbs(s.Qh, 13.357565816762353, 5e-4, 1e-4), "folded bath parity: Qh");
   ct::check(r.provenance.has_value() && r.provenance->engineVersion == cryo::E7_BATH_ENGINE_VERSION &&
                 r.provenance->tecEngineVersion.has_value() &&
                 *r.provenance->tecEngineVersion == cryo::E7_TEC_ENGINE_VERSION,
@@ -365,6 +380,18 @@ void testFoldedCapEmitsNotConverged() {
             "folded cap: TEC_NOT_CONVERGED emitted beside BATH_OUTER_NOT_CONVERGED");
 }
 
+// contracts NOTE 6 (γ-review): positively assert TEC_OVERCURRENT + TEC_DATASHEET_INCONSISTENT emit
+// through simulatePlate (mirror of the web engine.test.ts coverage block).
+void testWarningEmission() {
+  const cryo::PlateSimResult over = cp::simulatePlate(e0Input(tec1_12706(8), 20), std::nullopt);
+  ct::check(hasCode(over.warnings, "TEC_OVERCURRENT"), "emit: TEC_OVERCURRENT (I=8 > iMax 6.4)");
+  cryo::TecStageSpec mistyped = tec1_12706(3);
+  mistyped.qMax = 30;  // vs ~56 W implied (> 15%); spec still usable ⇒ solve runs + info fires
+  const cryo::PlateSimResult bad = cp::simulatePlate(e0Input(mistyped, 20), std::nullopt);
+  ct::check(bad.tecStages.has_value() && hasCode(bad.warnings, "TEC_DATASHEET_INCONSISTENT"),
+            "emit: TEC_DATASHEET_INCONSISTENT (mistyped qMax, usable spec)");
+}
+
 // Byte-pinned message factories added/changed at γ-review (F4 message fix + the two new codes).
 void testWarningFactories() {
   const cryo::SimWarning nocool = cp::tecNoCooling("die", -1.5);
@@ -406,6 +433,7 @@ int main() {
   testTwoRectE0();
   testUnsupportedModeE1E4();
   testFoldedCapEmitsNotConverged();
+  testWarningEmission();
   testWarningFactories();
   return ct::exitCode();
 }

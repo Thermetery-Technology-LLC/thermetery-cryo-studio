@@ -766,8 +766,12 @@ export interface PlateSimResult {
    */
   bath?: BathResult;
   /**
-   * E7γ per-stage TEC readouts (D-E7-14). Present IFF any load rect carries `tec` (post-assigned,
-   * the channels/flooded presence rule). Absent on every non-TEC path ⇒ results byte-identical.
+   * E7γ per-stage TEC readouts (D-E7-14, rev. post-γ-review contracts#5). Present IFF a TEC solve
+   * produced VALID stages (post-assigned, the channels/flooded presence rule) — NOT merely "IFF a
+   * rect carries `tec`": it is ABSENT on thermal runaway (no steady state, D-E7-20), on an unusable
+   * datasheet (flagged TEC_DATASHEET_INCONSISTENT), and on the deferred E1/E4 base modes (flagged
+   * TEC_UNSUPPORTED_MODE). So a consumer must NOT rely on "rect has `tec` ⇒ tecStages exists".
+   * Absent on every non-TEC path ⇒ results byte-identical.
    */
   tecStages?: TecStageResult[];
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */

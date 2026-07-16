@@ -764,8 +764,10 @@ struct PlateSimResult {
   /// E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
   /// channels/flooded presence rule). Absent on every non-bath path ⇒ byte-identical.
   std::optional<BathResult> bath;
-  /// E7γ per-stage TEC readouts (D-E7-14). Present IFF any load rect carries `tec` (post-assigned,
-  /// the channels/flooded presence rule). Absent on every non-TEC path ⇒ byte-identical.
+  /// E7γ per-stage TEC readouts (D-E7-14, rev. post-γ-review contracts#5). Present IFF a TEC solve
+  /// produced VALID stages — NOT merely "IFF a rect carries `tec`": ABSENT on thermal runaway
+  /// (D-E7-20), on an unusable datasheet (TEC_DATASHEET_INCONSISTENT), and on the deferred E1/E4
+  /// base modes (TEC_UNSUPPORTED_MODE). Post-assigned; absent on every non-TEC path ⇒ byte-identical.
   std::optional<std::vector<TecStageResult>> tecStages;
   std::optional<ResultProvenance> provenance;   ///< E1+ / bath / TEC paths.
 };

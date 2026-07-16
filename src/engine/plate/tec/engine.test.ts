@@ -426,6 +426,42 @@ describe('E7γ TEC on an unsupported base mode — TEC_UNSUPPORTED_MODE (D-E7-14
   });
 });
 
+// contracts NOTE 6 (γ-review): positively assert the two codes that were only fired incidentally —
+// TEC_OVERCURRENT (was buried in the monotonicity sweep) and TEC_DATASHEET_INCONSISTENT (only its
+// predicate was unit-tested, not its emission through runPlateSim).
+describe('E7γ warning-code coverage — positive emission through runPlateSim (contracts NOTE 6)', () => {
+  it('TEC_OVERCURRENT: a drive current above Imax fires the over-driven warning', () => {
+    const codes = runPlateSim(plateInput({ ...TEC1_12706, current: 8 }, 20)).warnings.map((w) => w.code);
+    expect(codes).toContain('TEC_OVERCURRENT'); // 8 A > iMax 6.4 A
+  });
+
+  it('TEC_DATASHEET_INCONSISTENT: a mistyped qMax (still-usable spec) fires the info cross-check', () => {
+    // qMax 30 disagrees with the ~56 W implied by ΔTmax/Imax/Vmax (> 15%); the spec stays physically
+    // usable (positive maxima, thRef > ΔTmax), so the TEC solve runs and emits the info.
+    const r = runPlateSim(plateInput({ ...TEC1_12706, qMax: 30, current: 3 }, 20));
+    expect(r.tecStages).toBeDefined();
+    const w = r.warnings.find((x) => x.code === 'TEC_DATASHEET_INCONSISTENT');
+    expect(w).toBeDefined();
+    expect(w!.severity).toBe('info');
+  });
+});
+
+// parity NOTE 7 / contracts NOTE 7 (γ-review): pin the runaway convention — the two present-IFF
+// predicates DIVERGE on the runaway row. Provenance is present-IFF-tec (survives runaway), while
+// tecStages is present-IFF-a-solve-produced-valid-stages (absent on runaway — no steady state).
+describe('E7γ runaway provenance/tecStages convention (D-E7-20)', () => {
+  it('E0 runaway: provenance present (engineVersion = TEC) but tecStages ABSENT', () => {
+    // TEC1-12706 ×3 modules @ 6 A on a weak (h=30) plate ⇒ A·C ≥ 1 (the plate-tec-runaway config).
+    const r = runPlateSim(plateInput({ ...TEC1_12706, modules: 3, current: 6 }, 20, { hCoolant: 30 }));
+    expect(r.warnings.map((w) => w.code)).toContain('TEC_THERMAL_RUNAWAY');
+    // tecStages absent (no valid stage), provenance still stamped present-IFF-tec.
+    expect(r.tecStages).toBeUndefined();
+    expect(r.provenance).toBeDefined();
+    expect(r.provenance?.engineVersion).toBe('e7-tec-0.2.0');
+    expect(r.provenance?.tecEngineVersion).toBeUndefined(); // E0 base ⇒ the version rides engineVersion
+  });
+});
+
 describe('E7γ.1 TEC folded into a NONLINEAR base (dry-ice bath, D-E7-13)', () => {
   const SEAL: BathSpec['seal'] = { shape: 'box', min: [0.006, 0.006, 0.0225], max: [0.034, 0.034, 0.05] };
   const DRYICE: BathSpec = {

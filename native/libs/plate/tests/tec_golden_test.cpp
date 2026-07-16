@@ -167,6 +167,12 @@ void runTecCase(const std::string& caseId) {
     for (const cryo::SimWarning& w : r.warnings)
       if (w.code == "TEC_THERMAL_RUNAWAY") hasRunaway = true;
     ct::check(hasRunaway, caseId + ": runaway asserts TEC_THERMAL_RUNAWAY");
+    // parity NOTE 7 / contracts NOTE 7 (γ-review): the two present-IFF predicates DIVERGE on the
+    // runaway row — provenance is present-IFF-tec (survives runaway, engineVersion = E7_TEC on the
+    // E0 base) while tecStages is present-IFF-a-solve-produced-valid-stages (absent here). Pin it so
+    // a refactor cannot silently drop provenance on runaway.
+    ct::check(r.provenance.has_value() && r.provenance->engineVersion == cryo::E7_TEC_ENGINE_VERSION,
+              caseId + ": runaway still stamps TEC provenance (present-IFF-tec)");
   }
 
   // TEC-aware contactSources (D-E7-13/contracts#5): when a rect carries BOTH tec and
