@@ -704,6 +704,14 @@ BathOutcome runBath(const BathArgs& args) {
     accepted = best;
     haveAccepted = true;
     warnings.push_back(bathOuterNotConverged(accepted.fNorm, evals));
+    // E7γ contracts MINOR 3: outer loop CAPPED with the TEC load folded in — emit TEC_NOT_CONVERGED
+    // alongside BATH_OUTER_NOT_CONVERGED (the honest "reported Qh may lag the applied load" signal).
+    // Distinct from the E0 algebraic TEC_THERMAL_RUNAWAY; never fires on a converged exit (the qRes
+    // gate bounds the Qh step). Mirror of bath/couple.ts.
+    if (args.tecFold != nullptr) {
+      const auto tecW = args.tecFold->notConvergedWarnings();
+      warnings.insert(warnings.end(), tecW.begin(), tecW.end());
+    }
   }
 
   // --- final polish solve at 1e-6 with the accepted robin set --------------------------------

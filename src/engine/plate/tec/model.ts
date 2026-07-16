@@ -158,8 +158,18 @@ export interface DirectSolveResult {
   Th: number[];
   /** True ⇒ ρ(A·diag(C)) ≥ 1 (a pivot went non-positive): thermal runaway, no steady state. */
   runaway: boolean;
-  /** The largest feedback gain seen (scalar A·C for n = 1; the max diagonal G[r][r] otherwise) — for the warning message. */
+  /** The scalar feedback gain A·C (n = 1 only) — the honest runaway quantity for the single-rect
+   * message. NaN for n ≥ 2, where the criterion is a non-positive Gaussian pivot, not a diagonal
+   * gain (F2/parity#5/contracts#4: the max diagonal A[r][r]·C[r] can be < 1 while ρ ≥ 1). */
   feedbackGain: number;
+  /**
+   * Matrix-case runaway signal (n ≥ 2 only, F2): the non-positive Gaussian pivot that tripped the
+   * guard (the Schur-complement diagonal ≤ 0 ⇔ ρ(A·diag C) ≥ 1) and the rect index where it went
+   * non-positive. Post-assigned only on a matrix runaway; the message reports these instead of a
+   * diagonal gain masquerading as "A·C ≥ 1".
+   */
+  runawayPivot?: number;
+  runawayIndex?: number;
 }
 export function directSolveBaseTemps(A: number[][], b: number[], C: number[], d: number[]): DirectSolveResult {
   const n = b.length;
@@ -173,7 +183,6 @@ export function directSolveBaseTemps(A: number[][], b: number[], C: number[], d:
   // General n×n: M = I − A·diag(C), rhs = A·d + b; no-pivot Gaussian elimination.
   const M: number[][] = [];
   const rhs: number[] = [];
-  let maxGain = 0;
   for (let r = 0; r < n; r++) {
     const row = new Array<number>(n);
     for (let s = 0; s < n; s++) row[s] = (r === s ? 1 : 0) - A[r][s] * C[s];
@@ -181,12 +190,13 @@ export function directSolveBaseTemps(A: number[][], b: number[], C: number[], d:
     for (let s = 0; s < n; s++) adSum += A[r][s] * d[s];
     M.push(row);
     rhs.push(adSum + b[r]);
-    if (A[r][r] * C[r] > maxGain) maxGain = A[r][r] * C[r];
   }
   // Forward elimination (no pivoting — stable for the M-matrix; a non-positive pivot ⇒ runaway).
+  // The failing pivot IS the spectral-radius-relevant quantity (Z-matrix: pivot ≤ 0 ⇔ ρ ≥ 1), so
+  // it — not the max diagonal gain — is what the runaway message reports (F2/parity#5/contracts#4).
   for (let p = 0; p < n; p++) {
     const pivot = M[p][p];
-    if (pivot <= 0) return { Th: [], runaway: true, feedbackGain: maxGain };
+    if (pivot <= 0) return { Th: [], runaway: true, feedbackGain: NaN, runawayPivot: pivot, runawayIndex: p };
     for (let r = p + 1; r < n; r++) {
       const factor = M[r][p] / pivot;
       for (let s = p; s < n; s++) M[r][s] -= factor * M[p][s];
@@ -200,5 +210,5 @@ export function directSolveBaseTemps(A: number[][], b: number[], C: number[], d:
     for (let s = r + 1; s < n; s++) acc -= M[r][s] * Th[s];
     Th[r] = acc / M[r][r];
   }
-  return { Th, runaway: false, feedbackGain: maxGain };
+  return { Th, runaway: false, feedbackGain: NaN };
 }

@@ -20,6 +20,8 @@ export const TEC_WARNING_CODES = {
   TEC_THERMAL_RUNAWAY: 'TEC_THERMAL_RUNAWAY',
   TEC_DATASHEET_INCONSISTENT: 'TEC_DATASHEET_INCONSISTENT',
   TEC_NOT_CONVERGED: 'TEC_NOT_CONVERGED',
+  // 7th code, added post-γ-review (D-E7-14 rev.): the BLOCKER-1 fix. See tecUnsupportedMode.
+  TEC_UNSUPPORTED_MODE: 'TEC_UNSUPPORTED_MODE',
 } as const;
 
 function tag(label: string | undefined): string {
@@ -56,15 +58,17 @@ export function tecDeltaTExceeded(
 }
 
 /**
- * The stage moves no heat off the die (Qc ≤ 0): at this current and lift the Peltier term no
- * longer overcomes Joule self-heating + conduction, so the "cooler" heats the die — the classic
- * over-driven Peltier failure (D-E7-14).
+ * The stage moves no heat off the die: the hot-to-cold lift Th − Tc ≤ 0, so the die sits at or
+ * above the plate base (D-E7-14, realized as the cooling-lift sign — D-E7-13 fixes Qc = Q_die ≥ 0,
+ * so the physical "not cooling" state is Tc ≥ Th, not a literal Qc ≤ 0). F4 (γ-review math): report
+ * the LIFT, not Qc — the earlier message interpolated Qc (= Q_die ≥ 0) yet claimed "≤ 0", a
+ * self-contradictory diagnostic.
  */
-export function tecNoCooling(label: string | undefined, Qc: number): SimWarning {
+export function tecNoCooling(label: string | undefined, lift: number): SimWarning {
   return {
     code: TEC_WARNING_CODES.TEC_NO_COOLING,
     severity: 'warning',
-    message: `TEC "${tag(label)}": cold-side heat Qc ${Qc.toFixed(2)} W ≤ 0 — the stage is not cooling the die at this current/lift.`,
+    message: `TEC "${tag(label)}": no net cooling — the hot-to-cold lift ${lift.toFixed(2)} K ≤ 0, so the die sits at or above the plate base at this current.`,
   };
 }
 
@@ -79,6 +83,21 @@ export function tecThermalRunaway(label: string | undefined, ac: number): SimWar
     code: TEC_WARNING_CODES.TEC_THERMAL_RUNAWAY,
     severity: 'critical',
     message: `TEC "${tag(label)}": thermal runaway — the plate/TEC feedback gain A·C ${ac.toFixed(3)} ≥ 1, so no steady state exists (raise plate cooling, lower current, or reduce modules).`,
+  };
+}
+
+/**
+ * Multi-rect (n ≥ 2) thermal runaway (F2/parity#5/contracts#4): the composed feedback matrix
+ * M = I − A·diag(C) has a non-positive Gaussian pivot (⇔ ρ(A·diag C) ≥ 1). Unlike the scalar case
+ * there is no single "A·C" — an off-diagonal-driven runaway can trip with EVERY diagonal gain < 1,
+ * so the message reports the failing pivot and the rect index where it went non-positive (the
+ * spectral-radius-relevant quantity), NOT a max-diagonal gain that would read "< 1 ≥ 1".
+ */
+export function tecThermalRunawayMatrix(label: string | undefined, pivot: number, index: number): SimWarning {
+  return {
+    code: TEC_WARNING_CODES.TEC_THERMAL_RUNAWAY,
+    severity: 'critical',
+    message: `TEC "${tag(label)}": thermal runaway — the composed plate/TEC feedback is unstable (Gaussian pivot ${pivot.toFixed(3)} ≤ 0 at rect ${index}, so ρ(A·diag C) ≥ 1), no steady state exists (raise plate cooling, lower current, or reduce modules).`,
   };
 }
 
@@ -122,5 +141,22 @@ export function tecNotConverged(label: string | undefined): SimWarning {
     code: TEC_WARNING_CODES.TEC_NOT_CONVERGED,
     severity: 'warning',
     message: `TEC "${tag(label)}": the base-mode outer loop did not converge with the TEC load folded in — the result is the best iterate.`,
+  };
+}
+
+/**
+ * A usable `tec` rect on a base cooling mode the TEC solve does NOT compose with yet (E1 coupled
+ * channels / E4 flooded pool). The rect is applied as its plain die power (no active pumping, no
+ * electrical Qh load), so the reported die/junction temperature is NOT TEC-aware — a critical
+ * honesty signal so a configured cooler cannot vanish silently (BLOCKER 1, γ-review contracts#1 /
+ * math F3 / parity#3; D-E7-14 rev. post-γ-review — the 7th code, BATH_OVERFILLED set-extension
+ * precedent). E0 and the E7 bath compose fully (no warning there); this fires only on the deferred
+ * E1/E4 compositions.
+ */
+export function tecUnsupportedMode(label: string | undefined, mode: string): SimWarning {
+  return {
+    code: TEC_WARNING_CODES.TEC_UNSUPPORTED_MODE,
+    severity: 'critical',
+    message: `TEC "${tag(label)}": thermoelectric staging is not supported on the ${mode} cooling mode — the stage was ignored and the rect applied as a plain die load, so the reported die temperature is NOT TEC-aware (no active cooling, no electrical load).`,
   };
 }

@@ -10,8 +10,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { runPlateSim } from '../index';
-import { generateBathPot, makeBoxMesh } from '../sample';
-import type { BathSpec, PlateSimInput, TecStageSpec } from '../../types';
+import { generateBathPot, generateSamplePlate, makeBoxMesh } from '../sample';
+import type { BathSpec, PlateSimInput, SatTable, TecStageSpec } from '../../types';
 import {
   deriveTecModule,
   directSolveBaseTemps,
@@ -116,6 +116,59 @@ describe('E7γ.1 direct affine solve + runaway guard (D-E7-20)', () => {
     const r = directSolveBaseTemps([[A]], [b], [C], [d]);
     expect(r.Th[0]).toBeCloseTo((A * d + b) / (1 - A * C), 12);
   });
+
+  // F2 (γ-review math#F2 / parity#5 / contracts#4): the n ≥ 2 direct-solve path — (I − A·diag(C))
+  // assembly, off-diagonal cross-coupling, forward-elim + back-sub — was shipped with ZERO coverage.
+  it('2-rect: assembles (I − A·diag(C))·Th = A·d + b and back-solves both Th (hand-checked)', () => {
+    // A = [[2,1],[1,2]] (real cross-coupling), C = [0.1,0.1], d = [12,8], b = [305,300].
+    // M = I − A·diagC = [[0.8,−0.1],[−0.1,0.8]]; rhs = A·d + b = [2·12+1·8+305, 1·12+2·8+300] =
+    // [337, 328]; det = 0.63 ⇒ Th = [302.4/0.63, 296.1/0.63] = [480, 470] exactly.
+    const r = directSolveBaseTemps(
+      [
+        [2, 1],
+        [1, 2],
+      ],
+      [305, 300],
+      [0.1, 0.1],
+      [12, 8],
+    );
+    expect(r.runaway).toBe(false);
+    expect(r.Th[0]).toBeCloseTo(480, 9);
+    expect(r.Th[1]).toBeCloseTo(470, 9);
+    // The off-diagonals are load-bearing: dropping the cross-coupling changes both Th.
+    const noCoupling = directSolveBaseTemps(
+      [
+        [2, 0],
+        [0, 2],
+      ],
+      [305, 300],
+      [0.1, 0.1],
+      [12, 8],
+    );
+    expect(noCoupling.Th[0]).not.toBeCloseTo(480, 3);
+    expect(noCoupling.Th[1]).not.toBeCloseTo(470, 3);
+  });
+
+  it('2-rect: an OFF-DIAGONAL-driven runaway trips with EVERY diagonal gain < 1 (F2 message fix)', () => {
+    // A = [[0.5,0.7],[0.7,0.5]], C = [1,1]: diagonal gains A[r][r]·C[r] = 0.5 < 1 each, but the
+    // Schur pivot at rect 1 = (1−0.5) − (0.7·0.7)/(1−0.5) = 0.5 − 0.98 = −0.48 ≤ 0 ⇒ ρ(A·diagC) ≥ 1.
+    // The pre-fix message would print the max diagonal gain "0.500 ≥ 1"; the fix reports the pivot.
+    const r = directSolveBaseTemps(
+      [
+        [0.5, 0.7],
+        [0.7, 0.5],
+      ],
+      [300, 300],
+      [1, 1],
+      [10, 10],
+    );
+    expect(r.runaway).toBe(true);
+    expect(r.Th.length).toBe(0);
+    expect(r.runawayIndex).toBe(1);
+    expect(r.runawayPivot).toBeCloseTo(-0.48, 9);
+    // feedbackGain is NaN for the matrix case (no scalar A·C exists) — the criterion is the pivot.
+    expect(Number.isNaN(r.feedbackGain)).toBe(true);
+  });
 });
 
 describe('E7γ.1 TEC × E0 composition (runPlateSim)', () => {
@@ -133,7 +186,7 @@ describe('E7γ.1 TEC × E0 composition (runPlateSim)', () => {
     expect(s.Qh - s.Qc).toBeCloseTo(s.powerElec, 6);
     expect(s.COP).toBeCloseTo(s.Qc / s.powerElec, 9);
     // TEC provenance stamped on the (otherwise provenance-free) E0 path, engineVersion = TEC.
-    expect(r.provenance?.engineVersion).toBe('e7-tec-0.1.0');
+    expect(r.provenance?.engineVersion).toBe('e7-tec-0.2.0');
     // No honesty warnings on a healthy point.
     const codes = r.warnings.map((w) => w.code);
     expect(codes).not.toContain('TEC_NO_COOLING');
@@ -191,6 +244,188 @@ describe('E7γ.1 TEC × E0 composition (runPlateSim)', () => {
   });
 });
 
+// F1 (γ-review math#F1 MAJOR): the E0 A-extraction subtracted `Tcoolant`, so an ambient/heat-loss
+// Robin face (Tambient ≠ Tcoolant) that pulls the zero-load field T0 off Tcoolant baked a spurious
+// (T0 − Tcoolant) offset into every A column, silently corrupting Th/Tc/Qh. The fix makes A a
+// DIFFERENCE OF TWO SOLVES (baseline b vs baseline + probe), exact for any Robin set.
+describe('E7γ.1 F1 — exact A-extraction under ambient heat loss (T0 ≠ Tcoolant)', () => {
+  function ambientInput(extra: Partial<PlateSimInput> = {}): PlateSimInput {
+    // allExceptBase wets the top/sides at Tcoolant=300; the unwetted base takes ambient at 250, so
+    // the zero-load field is pulled well below 300 under the die (T0 ≠ Tcoolant).
+    return plateInput({ ...TEC1_12706, current: 3 }, 20, { hAmbient: 1500, Tambient: 250, ...extra });
+  }
+
+  it('the direct-solved Th is self-consistent with the final field it produced (fails pre-F1)', () => {
+    const r = runPlateSim(ambientInput());
+    expect(r.ok).toBe(true);
+    const s = r.tecStages![0];
+    expect(Number.isFinite(s.Tc)).toBe(true);
+    expect(s.Tc).toBeLessThan(s.Th);
+    // Single loaded rect ⇒ r.TbaseAvg is the base temp under it. Exact A ⇒ the direct Th matches
+    // the field it produced; the pre-F1 Tcoolant-subtraction is off by the ambient offset × ΣQh.
+    expect(s.Th).toBeCloseTo(r.TbaseAvg, 3);
+    // First law still closes on the reported stage.
+    expect(s.Qh - s.Qc).toBeCloseTo(s.powerElec, 6);
+  });
+
+  it('superposition: re-solving with the resolved Qh as a PLAIN load reproduces Th (hand-check)', () => {
+    const inp = ambientInput();
+    const s = runPlateSim(inp).tecStages![0];
+    // Th = b + A·Qh (affine). Applying Qh as a plain die load (no tec) under the same Robin set must
+    // give the same base temp — only true when A is the exact response, not the Tcoolant-offset one.
+    const plain = runPlateSim({
+      ...inp,
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: s.Qh, label: 'die' }] },
+    });
+    expect(plain.TbaseAvg).toBeCloseTo(s.Th, 3);
+  });
+
+  it('non-TEC rect present in the probe solve: the incremental A stays exact', () => {
+    // A second, NON-TEC heater makes nonTecNeumann non-empty (the other facet F1 names). The
+    // difference-of-two-solves cancels its baseline contribution; the tec stage stays first-law sound.
+    const r = runPlateSim(
+      ambientInput({
+        load: {
+          sources: [
+            { x: 0.005, y: 0.005, w: 0.008, d: 0.008, power: 20, label: 'die', tec: { ...TEC1_12706, current: 3 } },
+            { x: 0.015, y: 0.015, w: 0.006, d: 0.006, power: 15, label: 'heater' },
+          ],
+        },
+      }),
+    );
+    expect(r.ok).toBe(true);
+    const s = r.tecStages![0];
+    expect(Number.isFinite(s.Tc) && s.Tc < s.Th).toBe(true);
+    expect(s.Qc).toBeCloseTo(20, 6);
+    expect(s.Qh - s.Qc).toBeCloseTo(s.powerElec, 6);
+  });
+});
+
+// F2 / contracts#4 (γ-review): the multi-TEC-rect path exercised end-to-end (two dies with real
+// thermal cross-talk on one E0 plate — the A off-diagonals, the (I − A·diagC) assembly, both Th).
+describe('E7γ.1 F2 — two TEC rects on one E0 plate (runPlateSim)', () => {
+  function twoDieInput(current = 2): PlateSimInput {
+    const tec = { ...TEC1_12706, current };
+    return {
+      mesh: makeBoxMesh([0, 0, 0], [0.04, 0.02, 0.006]),
+      voxelSize: 2e-3,
+      material: { name: 'Cu', k: 400 },
+      hCoolant: 4000,
+      Tcoolant: 300,
+      wettedMode: 'allExceptBase',
+      load: {
+        // `x`/`y` are the min corner. Symmetric about the box centre x = 0.02: A spans [0.008,0.016]
+        // (cell centres 0.009…0.015), B spans [0.024,0.032] (0.025…0.031) — exact voxel mirrors.
+        sources: [
+          { x: 0.008, y: 0.01, w: 0.008, d: 0.008, power: 12, label: 'A', tec },
+          { x: 0.024, y: 0.01, w: 0.008, d: 0.008, power: 12, label: 'B', tec },
+        ],
+      },
+    };
+  }
+
+  it('both rects report finite cooling stages and (by symmetry) equal Th', () => {
+    const r = runPlateSim(twoDieInput());
+    expect(r.ok).toBe(true);
+    expect(r.tecStages).toHaveLength(2);
+    const [a, b] = r.tecStages!;
+    expect(a.Tc).toBeLessThan(a.Th);
+    expect(b.Tc).toBeLessThan(b.Th);
+    expect(a.Qc).toBeCloseTo(12, 6);
+    expect(b.Qc).toBeCloseTo(12, 6);
+    // The two dies are geometrically symmetric on the box ⇒ identical Th (the composed solve + the
+    // symmetric cross-coupling A off-diagonals must agree). A per-rect bug would break the symmetry.
+    expect(a.Th).toBeCloseTo(b.Th, 6);
+    expect(a.Tc).toBeCloseTo(b.Tc, 6);
+    // Each stage closes the first law.
+    expect(a.Qh - a.Qc).toBeCloseTo(a.powerElec, 6);
+  });
+
+  it('is byte-deterministic across a double solve', () => {
+    const inp = twoDieInput();
+    const a = runPlateSim(inp);
+    const b = runPlateSim(inp);
+    expect(a.tecStages).toEqual(b.tecStages);
+    expect(Array.from(a.T)).toEqual(Array.from(b.T));
+  });
+});
+
+// BLOCKER 1 (γ-review contracts#1 / math#F3 / parity#3): a usable `tec` rect on E1 / E4-flooded is
+// applied as a plain die load, but must NOT be silent — TEC_UNSUPPORTED_MODE (critical) fires and
+// no tecStages are produced (the deferred compositions).
+describe('E7γ TEC on an unsupported base mode — TEC_UNSUPPORTED_MODE (D-E7-14 rev.)', () => {
+  function syntheticTable(): SatTable {
+    const n = 16;
+    const P = new Float64Array(n);
+    for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(5e4) + ((Math.log(5e5) - Math.log(5e4)) * i) / (n - 1));
+    const c = (v: number): Float64Array => {
+      const a = new Float64Array(n);
+      a.fill(v);
+      return a;
+    };
+    return {
+      fluid: 'TESTFLUID', Pcrit: 4e6, Tcrit: 374, molarMass: 0.102, P,
+      Tbubble: c(250), Tdew: c(250), hF: c(200_000), hG: c(400_000), rhoF: c(1200), rhoG: c(10),
+      muF: c(2e-4), muG: c(1e-5), kF: c(0.09), kG: c(0.012), cpF: c(1400), cpG: c(900), sigma: c(0.01),
+    };
+  }
+
+  it('E1 coupled channels: fires per rect, no tecStages, rect rides its plain die load', () => {
+    const input: PlateSimInput = {
+      mesh: generateSamplePlate(),
+      voxelSize: 0.001,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 5000,
+      Tcoolant: 250,
+      wettedMode: 'internalChannels',
+      load: { sources: [{ x: 0.01, y: 0.01, w: 0.02, d: 0.02, power: 60, label: 'die', tec: { ...TEC1_12706, current: 3 } }] },
+      channels: {
+        refrigerant: 'TESTFLUID',
+        mdotTotal: 0.005,
+        inletPressure: 3e5,
+        inletEnthalpy: 220_000,
+        inlet: { shape: 'box', min: [0.0015, 0, 0], max: [0.004, 0.06, 0.008] },
+        outlet: { shape: 'box', min: [0.056, 0, 0], max: [0.0585, 0.06, 0.008] },
+      },
+    };
+    const r = runPlateSim(input, undefined, syntheticTable());
+    expect(r.ok).toBe(true);
+    expect(r.channels).toBeDefined(); // the E1 solve actually ran (not the E0 fall-through)
+    const codes = r.warnings.map((w) => w.code);
+    expect(codes).toContain('TEC_UNSUPPORTED_MODE');
+    const w = r.warnings.find((x) => x.code === 'TEC_UNSUPPORTED_MODE')!;
+    expect(w.severity).toBe('critical');
+    expect(w.message).toContain('coupled channels (E1)');
+    // Deferred composition ⇒ no tecStages (present-IFF a TEC solve ran).
+    expect(r.tecStages).toBeUndefined();
+  });
+
+  it('E4 flooded pool: fires per rect, no tecStages', () => {
+    const input: PlateSimInput = {
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: Number.NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      floodVaporH: 40,
+      flooded: { refrigerant: 'TESTFLUID', pressure: 2e5 },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100, label: 'die', tec: { ...TEC1_12706, current: 3 } }] },
+    };
+    const r = runPlateSim(input, undefined, syntheticTable());
+    const codes = r.warnings.map((w) => w.code);
+    expect(codes).toContain('TEC_UNSUPPORTED_MODE');
+    expect(r.warnings.find((x) => x.code === 'TEC_UNSUPPORTED_MODE')!.message).toContain('flooded pool (E4)');
+    expect(r.tecStages).toBeUndefined();
+  });
+
+  it('E0 and the bath compose fully — no TEC_UNSUPPORTED_MODE there', () => {
+    const e0 = runPlateSim(plateInput(TEC1_12706, 20));
+    expect(e0.warnings.map((w) => w.code)).not.toContain('TEC_UNSUPPORTED_MODE');
+  });
+});
+
 describe('E7γ.1 TEC folded into a NONLINEAR base (dry-ice bath, D-E7-13)', () => {
   const SEAL: BathSpec['seal'] = { shape: 'box', min: [0.006, 0.006, 0.0225], max: [0.034, 0.034, 0.05] };
   const DRYICE: BathSpec = {
@@ -232,7 +467,7 @@ describe('E7γ.1 TEC folded into a NONLINEAR base (dry-ice bath, D-E7-13)', () =
     expect(s.Tc).toBeLessThan(s.Th);
     expect(s.Qc).toBeCloseTo(4, 6);
     expect(r.provenance?.engineVersion).toBe('e7-bath-0.2.0');
-    expect(r.provenance?.tecEngineVersion).toBe('e7-tec-0.1.0');
+    expect(r.provenance?.tecEngineVersion).toBe('e7-tec-0.2.0');
     // The bath solve still reports its bath readouts.
     expect(r.bath).toBeDefined();
   });

@@ -55,7 +55,7 @@ inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.2.0";
 /// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
 /// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the
 /// frozen golden `engine` block. Mirror of src/engine/plate/tec/version.ts (E7_TEC_ENGINE_VERSION).
-inline constexpr const char* E7_TEC_ENGINE_VERSION = "e7-tec-0.1.0";
+inline constexpr const char* E7_TEC_ENGINE_VERSION = "e7-tec-0.2.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 

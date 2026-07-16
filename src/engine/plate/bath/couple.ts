@@ -485,6 +485,13 @@ export function runBath(args: BathArgs): BathOutcome {
   if (!accepted) {
     accepted = best as Evaluation;
     warnings.push(bathOuterNotConverged(accepted.fNorm, evals));
+    // E7γ contracts MINOR 3 (γ-review): when the outer loop CAPS with the TEC load folded in, emit
+    // TEC_NOT_CONVERGED alongside BATH_OUTER_NOT_CONVERGED — the honest signal that the reported Qh
+    // (recomputed fresh from the capped field by finalize) may lag the load actually applied.
+    // Distinct from the E0 algebraic TEC_THERMAL_RUNAWAY. When the loop CONVERGES this never fires:
+    // the exit gate requires qRes < Q_TOL_REL, which (by pool-duty ≈ Σ applied Neumann) bounds the
+    // per-iterate Qh step, so a converged exit is not Qh-lagged (γ-review folded-exit reconcile).
+    if (args.tecFold) warnings.push(...args.tecFold.notConvergedWarnings());
   }
 
   // --- final polish solve at 1e-6 with the accepted robin set -----------------------------------

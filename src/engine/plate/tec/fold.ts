@@ -20,6 +20,7 @@ import {
   tecDatasheetInconsistent as warnDatasheetInconsistent,
   tecDeltaTExceeded,
   tecNoCooling,
+  tecNotConverged,
   tecOvercurrent,
 } from './warnings';
 import { tecDatasheetInconsistent } from './model';
@@ -53,6 +54,14 @@ export interface TecFold {
   /** Advance the relaxed Qh from a field (or return the bootstrap state when T is null) and build
    * the full Neumann set = non-TEC loads + TEC rects at the current relaxed Qh. */
   neumannFor: (T: Float64Array | null) => NeumannSource[];
+  /**
+   * The TEC_NOT_CONVERGED honesty warnings (one per folded rect) — emitted by the base-mode solver
+   * when its outer loop CAPS with the TEC load still folded in (D-E7-14; contracts MINOR 3 wired
+   * this dead-but-registered code). Distinct from TEC_THERMAL_RUNAWAY (a physical E0 divergence):
+   * here the fixed point exists but was not reached within the cap, so the reported Qh (recomputed
+   * fresh from the capped field by `finalize`) may lag the load the field was solved with.
+   */
+  notConvergedWarnings: () => SimWarning[];
   /** Per-stage readouts + rect→Tc + honesty warnings + the Qh-based applied power from the
    * CONVERGED field (called once). `appliedPower` = Σ non-TEC loads + Σ Qh (the plate rejects Qh). */
   finalize: (T: Float64Array) => {
@@ -85,6 +94,9 @@ export function makeTecFold(
   };
 
   return {
+    notConvergedWarnings(): SimWarning[] {
+      return tracks.map((t) => tecNotConverged(t.rect.label));
+    },
     neumannFor(T: Float64Array | null): NeumannSource[] {
       if (T !== null) {
         for (let i = 0; i < tracks.length; i++) {
@@ -111,7 +123,7 @@ export function makeTecFold(
         }
         if (spec.current > spec.iMax) warnings.push(tecOvercurrent(t.rect.label, spec.current, spec.iMax));
         const lift = Th - cold.Tc;
-        if (lift <= 0) warnings.push(tecNoCooling(t.rect.label, cold.Qc));
+        if (lift <= 0) warnings.push(tecNoCooling(t.rect.label, lift));
         else if (lift >= t.mod.dtMax) warnings.push(tecDeltaTExceeded(t.rect.label, lift, t.mod.dtMax, true));
         else if (lift >= TEC_DELTA_T_WARN_FRACTION * t.mod.dtMax)
           warnings.push(tecDeltaTExceeded(t.rect.label, lift, t.mod.dtMax, false));

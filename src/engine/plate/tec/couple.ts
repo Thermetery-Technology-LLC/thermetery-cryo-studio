@@ -30,6 +30,7 @@ import {
   tecNoCooling,
   tecOvercurrent,
   tecThermalRunaway,
+  tecThermalRunawayMatrix,
 } from './warnings';
 
 /** Unit probe load (W) for the isolated A-column solves. The map is exactly linear, so the
@@ -143,16 +144,25 @@ export function runTecE0(args: TecE0Args): TecOutcome {
   }
 
   // --- extract the affine plate response A (K/W) and baseline base temps b (K) -----------------
+  // F1 (γ-review math): A is a DIFFERENCE OF TWO SOLVES — the non-TEC baseline (b) vs the baseline
+  // WITH one unit probe added — so it is exact for ANY Robin set. Subtracting the fluid temperature
+  // `Tcoolant` (the earlier form) was correct only when the zero-load field equilibrates uniformly
+  // to Tcoolant; with an ambient/heat-loss Robin face (Tambient ≠ Tcoolant) the zero-load field
+  // T0 ≠ Tcoolant, and the isolated-probe form baked the spurious offset (T0 − Tcoolant) into every
+  // A column, corrupting Th/Tc/Qh and the runaway flag. The incremental probe (nonTecNeumann + the
+  // 1 W probe, minus the baseline base temp b[r]) cancels T0 by superposition. Byte-identical where
+  // nonTecNeumann is empty and T0 = Tcoolant (the current goldens): the probe set and the subtracted
+  // baseline both reduce to the earlier expression exactly.
   progress(32, 'TEC: baseline conduction solve');
   const baseSol = solveWith(args, args.nonTecNeumann);
   const b: number[] = tecTracks.map((t) => meanCellTemp(baseSol.T, t.cells));
-  // A[r][c] = base-temp rise at rect r per unit load at rect c (isolated probe, superposition).
+  // A[r][c] = base-temp rise at rect r per unit load at rect c (incremental probe, superposition).
   const A: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
   for (let c = 0; c < n; c++) {
     progress(34 + Math.round((20 * c) / Math.max(n, 1)), `TEC: response probe ${c + 1}/${n}`);
-    const probeSol = solveWith(args, spread(tecTracks[c].cells, TEC_PROBE_W), baseSol.T);
+    const probeSol = solveWith(args, [...args.nonTecNeumann, ...spread(tecTracks[c].cells, TEC_PROBE_W)], baseSol.T);
     for (let r = 0; r < n; r++) {
-      A[r][c] = (meanCellTemp(probeSol.T, tecTracks[r].cells) - args.Tcoolant) / TEC_PROBE_W;
+      A[r][c] = (meanCellTemp(probeSol.T, tecTracks[r].cells) - b[r]) / TEC_PROBE_W;
     }
   }
 
@@ -166,7 +176,16 @@ export function runTecE0(args: TecE0Args): TecOutcome {
     // rect applies its raw die power — the "TEC bypassed" degraded field) with the critical
     // warning, and emit NO tecStages (a diverged stage has no valid Tc/Qh — canonicalize would
     // also throw on any non-finite). tec provenance is still stamped (present-IFF-tec).
-    warnings.push(tecThermalRunaway(tecTracks[0].rect.label, direct.feedbackGain));
+    // F2: the scalar (n = 1) message reports the honest A·C; the matrix case reports the failing
+    // Gaussian pivot + rect index (a max-diagonal gain would misreport "< 1 ≥ 1"), naming the rect
+    // where the pivot went non-positive.
+    if (direct.runawayPivot !== undefined && direct.runawayIndex !== undefined) {
+      warnings.push(
+        tecThermalRunawayMatrix(tecTracks[direct.runawayIndex].rect.label, direct.runawayPivot, direct.runawayIndex),
+      );
+    } else {
+      warnings.push(tecThermalRunaway(tecTracks[0].rect.label, direct.feedbackGain));
+    }
     progress(96, 'TEC: runaway — degraded solve');
     const degraded: NeumannSource[] = [...args.nonTecNeumann];
     for (const t of tecTracks) degraded.push(...spread(t.cells, t.Qdie));
@@ -197,7 +216,7 @@ export function runTecE0(args: TecE0Args): TecOutcome {
     if (spec.current > spec.iMax) warnings.push(tecOvercurrent(t.rect.label, spec.current, spec.iMax));
     const lift = direct.Th[r] - cold.Tc;
     if (lift <= 0) {
-      warnings.push(tecNoCooling(t.rect.label, cold.Qc));
+      warnings.push(tecNoCooling(t.rect.label, lift));
     } else if (lift >= t.mod.dtMax) {
       warnings.push(tecDeltaTExceeded(t.rect.label, lift, t.mod.dtMax, true));
     } else if (lift >= TEC_DELTA_T_WARN_FRACTION * t.mod.dtMax) {

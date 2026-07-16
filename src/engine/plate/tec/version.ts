@@ -11,4 +11,4 @@
  * reference it before the engine (γ.1) exists, and so importing the version never drags in the
  * whole TEC solver (mirrors E1_ENGINE_VERSION / E7_BATH_ENGINE_VERSION living beside their solvers).
  */
-export const E7_TEC_ENGINE_VERSION = 'e7-tec-0.1.0';
+export const E7_TEC_ENGINE_VERSION = 'e7-tec-0.2.0';

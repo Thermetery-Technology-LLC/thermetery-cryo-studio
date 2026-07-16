@@ -453,6 +453,10 @@ cryo::PlateSimResult simulatePlate(
   // site — this mode never falls back to E0.
   if (input.wettedMode == cryo::WettedMode::FloodedPool && input.flooded.has_value() &&
       table.has_value()) {
+    // BLOCKER 1 (γ-review): TEC does not compose with E4 flooded yet — rects ride their plain die
+    // power. Emit a critical TEC_UNSUPPORTED_MODE per rect (never silent); finalizeResult gets no
+    // tecColdByRect so the E5 contactSources decoration stays plain-anchored. Mirror of index.ts.
+    for (const TecTrack& t : tecTracks) warnings.push_back(tecUnsupportedMode(t.rect->label, "flooded pool (E4)"));
     FloodedArgs fargs;
     fargs.input = input;
     fargs.grid = grid;
@@ -502,6 +506,11 @@ cryo::PlateSimResult simulatePlate(
       const CoupleOutcome outcome = runCoupledChannels(cargs);
       if (outcome.ok) {
         for (const auto& w : outcome.warnings) warnings.push_back(w);
+        // BLOCKER 1 (γ-review): TEC does not compose with E1 coupled channels yet — rects ride
+        // their plain die power. Emit a critical TEC_UNSUPPORTED_MODE per rect (the E1-SUCCESS path
+        // defers; the fatal-E1 fall-through to E0 below legitimately runs the full TEC solve).
+        // Mirror of index.ts; finalizeResult gets no tecColdByRect (plain-anchored contactSources).
+        for (const TecTrack& t : tecTracks) warnings.push_back(tecUnsupportedMode(t.rect->label, "coupled channels (E1)"));
         // Isolated-solid reconciliation, identical to the E0/flooded branches:
         // couple.cpp owns its own conduction solves and returns outcome.sol with
         // the excluded-island accounting but never adjusts the caller's applied

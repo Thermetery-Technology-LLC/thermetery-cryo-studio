@@ -82,7 +82,12 @@ TecCoeff tecCoefficients(const TecModule& m, double current, double Qdie);
 struct DirectSolveResult {
   std::vector<double> Th;
   bool runaway{false};
+  /// Scalar feedback gain A·C (n = 1 only); NaN for n ≥ 2 (the criterion is a non-positive pivot).
   double feedbackGain{0};
+  /// Matrix-case runaway signal (n ≥ 2, F2): the non-positive Gaussian pivot and the rect index
+  /// where it tripped. has_value() only on a matrix runaway (the message reports these).
+  std::optional<double> runawayPivot;
+  std::optional<std::size_t> runawayIndex;
 };
 DirectSolveResult directSolveBaseTemps(const std::vector<std::vector<double>>& A,
                                        const std::vector<double>& b, const std::vector<double>& C,
@@ -147,6 +152,10 @@ class TecFold {
   TecFold(std::vector<TecTrack> tracks, std::vector<cryo::conduction::NeumannSource> nonTecNeumann,
           double omega = TEC_FOLD_OMEGA);
   std::vector<cryo::conduction::NeumannSource> neumannFor(const std::vector<double>* T);
+  /// TEC_NOT_CONVERGED honesty warnings (one per folded rect), emitted by the base-mode solver when
+  /// its outer loop CAPS with the TEC load folded in (D-E7-14; contracts MINOR 3). Mirror of
+  /// tec/fold.ts notConvergedWarnings.
+  std::vector<cryo::SimWarning> notConvergedWarnings() const;
 
   struct FinalizeResult {
     std::vector<cryo::TecStageResult> stages;
@@ -170,10 +179,12 @@ class TecFold {
 
 cryo::SimWarning tecOvercurrent(const std::optional<std::string>& label, double current, double iMax);
 cryo::SimWarning tecDeltaTExceeded(const std::optional<std::string>& label, double deltaT, double dtMax, bool exceeded);
-cryo::SimWarning tecNoCooling(const std::optional<std::string>& label, double Qc);
+cryo::SimWarning tecNoCooling(const std::optional<std::string>& label, double lift);
 cryo::SimWarning tecThermalRunaway(const std::optional<std::string>& label, double ac);
+cryo::SimWarning tecThermalRunawayMatrix(const std::optional<std::string>& label, double pivot, std::size_t index);
 cryo::SimWarning tecDatasheetInconsistentWarn(const std::optional<std::string>& label, double qMaxDatasheet, double qMaxImplied);
 cryo::SimWarning tecDatasheetUnusable(const std::optional<std::string>& label);
 cryo::SimWarning tecNotConverged(const std::optional<std::string>& label);
+cryo::SimWarning tecUnsupportedMode(const std::optional<std::string>& label, const std::string& mode);
 
 }  // namespace cryo::plate

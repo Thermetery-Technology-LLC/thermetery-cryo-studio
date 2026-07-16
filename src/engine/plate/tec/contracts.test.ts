@@ -64,7 +64,9 @@ describe('E7γ.0 TEC contract wiring', () => {
     ).toBe(true);
   });
 
-  it('the frozen TEC warning-code set (D-E7-14) is present', () => {
+  it('the TEC warning-code set (D-E7-14, rev. post-γ-review) is present', () => {
+    // The γ.0 set was 6; the γ-review added TEC_UNSUPPORTED_MODE (BLOCKER 1) as the 7th
+    // (D-E7-14 rev., the BATH_OVERFILLED set-extension-with-recorded-acceptance precedent).
     expect(Object.keys(TEC_WARNING_CODES).sort()).toEqual(
       [
         'TEC_DATASHEET_INCONSISTENT',
@@ -73,6 +75,7 @@ describe('E7γ.0 TEC contract wiring', () => {
         'TEC_NO_COOLING',
         'TEC_OVERCURRENT',
         'TEC_THERMAL_RUNAWAY',
+        'TEC_UNSUPPORTED_MODE',
       ].sort(),
     );
   });

@@ -40,7 +40,7 @@ import { solveConduction, type ConductionSolution, type NeumannSource, type Robi
 import { moduleFor, runTecE0, type TecTrack } from './tec/couple';
 import { makeTecFold } from './tec/fold';
 import { tecSpecUsable } from './tec/model';
-import { tecDatasheetUnusable } from './tec/warnings';
+import { tecDatasheetUnusable, tecUnsupportedMode } from './tec/warnings';
 import { E7_TEC_ENGINE_VERSION } from './tec/version';
 import {
   classifyVoids,
@@ -597,6 +597,12 @@ export function runPlateSim(
   // built above exactly as for E0. Guards (missing flooded spec / table) were
   // handled at the Robin-build site — this mode never falls back to E0.
   if (input.wettedMode === 'floodedPool' && input.flooded && satTable) {
+    // BLOCKER 1 (γ-review contracts#1 / math F3 / parity#3): TEC does not compose with E4 flooded
+    // yet — the rects ride their plain die power (collected into `neumann` above). Emit a critical
+    // TEC_UNSUPPORTED_MODE per rect so the ignored cooler is never silent, and DO NOT pass
+    // tecColdByRect to finalizeResult so the E5 contactSources decoration stays plain-anchored
+    // (junctionTemp off the plate base + Q_die, not the TEC cold side).
+    for (const t of tecTracks) warnings.push(tecUnsupportedMode(t.rect.label, 'flooded pool (E4)'));
     const outcome = runFloodedPool({
       input,
       grid,
@@ -673,6 +679,13 @@ export function runPlateSim(
       });
       if (outcome.ok) {
         warnings.push(...outcome.warnings);
+        // BLOCKER 1 (γ-review contracts#1 / math F3 / parity#3): TEC does not compose with E1
+        // coupled channels yet — the rects ride their plain die power. Emit a critical
+        // TEC_UNSUPPORTED_MODE per rect (the folded E1 seam is a follow-up); the E5 contactSources
+        // decoration below stays plain-anchored (finalizeResult gets no tecColdByRect). NOTE the
+        // degraded E1 fall-through (fatal E1 → E0 below) legitimately runs the full TEC solve —
+        // only the E1-SUCCESS path defers, which is exactly where this fires.
+        for (const t of tecTracks) warnings.push(tecUnsupportedMode(t.rect.label, 'coupled channels (E1)'));
         // Isolated-solid reconciliation, identical to the E0/flooded branches:
         // couple.ts owns its own conduction solves and returns outcome.sol with
         // the excluded-island accounting, but never adjusts the caller's applied

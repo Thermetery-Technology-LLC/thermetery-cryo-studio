@@ -160,19 +160,21 @@ DirectSolveResult directSolveBaseTemps(const std::vector<std::vector<double>>& A
   }
   std::vector<std::vector<double>> M(n, std::vector<double>(n));
   std::vector<double> rhs(n);
-  double maxGain = 0;
   for (std::size_t r = 0; r < n; ++r) {
     for (std::size_t s = 0; s < n; ++s) M[r][s] = (r == s ? 1.0 : 0.0) - A[r][s] * C[s];
     double adSum = 0;
     for (std::size_t s = 0; s < n; ++s) adSum += A[r][s] * d[s];
     rhs[r] = adSum + b[r];
-    if (A[r][r] * C[r] > maxGain) maxGain = A[r][r] * C[r];
   }
+  // Forward elimination: the failing pivot is the spectral-radius-relevant quantity (pivot <= 0 <=>
+  // rho(A*diagC) >= 1) — reported by the matrix runaway message, NOT a max diagonal gain (F2).
+  res.feedbackGain = std::numeric_limits<double>::quiet_NaN();
   for (std::size_t p = 0; p < n; ++p) {
     const double pivot = M[p][p];
     if (pivot <= 0) {
       res.runaway = true;
-      res.feedbackGain = maxGain;
+      res.runawayPivot = pivot;
+      res.runawayIndex = p;
       return res;
     }
     for (std::size_t r = p + 1; r < n; ++r) {
@@ -189,7 +191,6 @@ DirectSolveResult directSolveBaseTemps(const std::vector<std::vector<double>>& A
     Th[r] = acc / M[r][r];
   }
   res.Th = std::move(Th);
-  res.feedbackGain = maxGain;
   return res;
 }
 
@@ -210,10 +211,10 @@ cryo::SimWarning tecDeltaTExceeded(const std::optional<std::string>& label, doub
               (exceeded ? "meets or exceeds" : "is near") + " the datasheet ΔTmax " +
               toFixed(dtMax, 2) + " K — net cooling collapses at ΔTmax."};
 }
-cryo::SimWarning tecNoCooling(const std::optional<std::string>& label, double Qc) {
+cryo::SimWarning tecNoCooling(const std::optional<std::string>& label, double lift) {
   return {"TEC_NO_COOLING", WarningSeverity::Warning,
-          "TEC \"" + tag(label) + "\": cold-side heat Qc " + toFixed(Qc, 2) +
-              " W ≤ 0 — the stage is not cooling the die at this current/lift."};
+          "TEC \"" + tag(label) + "\": no net cooling — the hot-to-cold lift " + toFixed(lift, 2) +
+              " K ≤ 0, so the die sits at or above the plate base at this current."};
 }
 cryo::SimWarning tecThermalRunaway(const std::optional<std::string>& label, double ac) {
   return {"TEC_THERMAL_RUNAWAY", WarningSeverity::Critical,
@@ -221,6 +222,14 @@ cryo::SimWarning tecThermalRunaway(const std::optional<std::string>& label, doub
               toFixed(ac, 3) +
               " ≥ 1, so no steady state exists (raise plate cooling, lower current, or reduce "
               "modules)."};
+}
+cryo::SimWarning tecThermalRunawayMatrix(const std::optional<std::string>& label, double pivot, std::size_t index) {
+  return {"TEC_THERMAL_RUNAWAY", WarningSeverity::Critical,
+          "TEC \"" + tag(label) +
+              "\": thermal runaway — the composed plate/TEC feedback is unstable (Gaussian pivot " +
+              toFixed(pivot, 3) + " ≤ 0 at rect " + std::to_string(index) +
+              ", so ρ(A·diag C) ≥ 1), no steady state exists (raise plate cooling, lower current, "
+              "or reduce modules)."};
 }
 cryo::SimWarning tecDatasheetInconsistentWarn(const std::optional<std::string>& label, double qMaxDatasheet, double qMaxImplied) {
   return {"TEC_DATASHEET_INCONSISTENT", WarningSeverity::Info,
@@ -239,6 +248,13 @@ cryo::SimWarning tecNotConverged(const std::optional<std::string>& label) {
           "TEC \"" + tag(label) +
               "\": the base-mode outer loop did not converge with the TEC load folded in — the "
               "result is the best iterate."};
+}
+cryo::SimWarning tecUnsupportedMode(const std::optional<std::string>& label, const std::string& mode) {
+  return {"TEC_UNSUPPORTED_MODE", WarningSeverity::Critical,
+          "TEC \"" + tag(label) + "\": thermoelectric staging is not supported on the " + mode +
+              " cooling mode — the stage was ignored and the rect applied as a plain die load, so "
+              "the reported die temperature is NOT TEC-aware (no active cooling, no electrical "
+              "load)."};
 }
 
 // --------------------------------------------------------------------------------------------
@@ -287,15 +303,22 @@ TecOutcome runTecE0(const TecE0Args& args) {
       out.warnings.push_back(tecDatasheetInconsistentWarn(t.rect->label, t.mod.qMaxDatasheet, t.mod.qMaxImplied));
   }
 
-  // Extract A (K/W) and baseline base temps b (K).
+  // Extract A (K/W) and baseline base temps b (K). F1 (γ-review math): A is a DIFFERENCE OF TWO
+  // SOLVES (non-TEC baseline vs baseline + one unit probe) so it is exact for any Robin set —
+  // subtracting Tcoolant was correct only when the zero-load field is uniformly Tcoolant, which an
+  // ambient/heat-loss Robin face (Tambient != Tcoolant) breaks. Byte-identical where nonTecNeumann
+  // is empty and T0 = Tcoolant (mirror of tec/couple.ts).
   const cc::ConductionSolution baseSol = solveWith(args, args.nonTecNeumann, {});
   std::vector<double> b(n);
   for (std::size_t r = 0; r < n; ++r) b[r] = meanCellTemp(baseSol.T, args.tecTracks[r].cells);
   std::vector<std::vector<double>> A(n, std::vector<double>(n, 0.0));
   for (std::size_t c = 0; c < n; ++c) {
-    const cc::ConductionSolution probeSol = solveWith(args, spread(args.tecTracks[c].cells, TEC_PROBE_W), baseSol.T);
+    std::vector<cc::NeumannSource> probe = args.nonTecNeumann;
+    const auto ps = spread(args.tecTracks[c].cells, TEC_PROBE_W);
+    probe.insert(probe.end(), ps.begin(), ps.end());
+    const cc::ConductionSolution probeSol = solveWith(args, probe, baseSol.T);
     for (std::size_t r = 0; r < n; ++r)
-      A[r][c] = (meanCellTemp(probeSol.T, args.tecTracks[r].cells) - args.Tcoolant) / TEC_PROBE_W;
+      A[r][c] = (meanCellTemp(probeSol.T, args.tecTracks[r].cells) - b[r]) / TEC_PROBE_W;
   }
 
   std::vector<double> C(n), d(n);
@@ -308,7 +331,14 @@ TecOutcome runTecE0(const TecE0Args& args) {
   const DirectSolveResult direct = directSolveBaseTemps(A, b, C, d);
 
   if (direct.runaway) {
-    out.warnings.push_back(tecThermalRunaway(args.tecTracks[0].rect->label, direct.feedbackGain));
+    // F2: scalar (n = 1) reports A·C; the matrix case reports the failing Gaussian pivot + rect
+    // index (a max-diagonal gain would misreport "< 1 ≥ 1"), naming the rect where it tripped.
+    if (direct.runawayPivot.has_value() && direct.runawayIndex.has_value()) {
+      out.warnings.push_back(tecThermalRunawayMatrix(args.tecTracks[*direct.runawayIndex].rect->label,
+                                                     *direct.runawayPivot, *direct.runawayIndex));
+    } else {
+      out.warnings.push_back(tecThermalRunaway(args.tecTracks[0].rect->label, direct.feedbackGain));
+    }
     std::vector<cc::NeumannSource> degraded = args.nonTecNeumann;
     for (const TecTrack& t : args.tecTracks) {
       const auto s = spread(t.cells, t.Qdie);
@@ -335,7 +365,7 @@ TecOutcome runTecE0(const TecE0Args& args) {
     if (spec.current > spec.iMax) out.warnings.push_back(tecOvercurrent(t.rect->label, spec.current, spec.iMax));
     const double lift = direct.Th[r] - cold.Tc;
     if (lift <= 0) {
-      out.warnings.push_back(tecNoCooling(t.rect->label, cold.Qc));
+      out.warnings.push_back(tecNoCooling(t.rect->label, lift));
     } else if (lift >= t.mod.dtMax) {
       out.warnings.push_back(tecDeltaTExceeded(t.rect->label, lift, t.mod.dtMax, true));
     } else if (lift >= TEC_DELTA_T_WARN_FRACTION * t.mod.dtMax) {
@@ -377,6 +407,13 @@ TecFold::TecFold(std::vector<TecTrack> tracks, std::vector<cc::NeumannSource> no
   for (const auto& s : nonTec_) nonTecTotal_ += s.Q;
 }
 
+std::vector<cryo::SimWarning> TecFold::notConvergedWarnings() const {
+  std::vector<cryo::SimWarning> ws;
+  ws.reserve(tracks_.size());
+  for (const TecTrack& t : tracks_) ws.push_back(tecNotConverged(t.rect->label));
+  return ws;
+}
+
 std::vector<cc::NeumannSource> TecFold::neumannFor(const std::vector<double>* T) {
   if (T != nullptr) {
     for (std::size_t i = 0; i < tracks_.size(); ++i) {
@@ -407,7 +444,7 @@ TecFold::FinalizeResult TecFold::finalize(const std::vector<double>& T) {
     if (spec.current > spec.iMax) fr.warnings.push_back(tecOvercurrent(t.rect->label, spec.current, spec.iMax));
     const double lift = Th - cold.Tc;
     if (lift <= 0)
-      fr.warnings.push_back(tecNoCooling(t.rect->label, cold.Qc));
+      fr.warnings.push_back(tecNoCooling(t.rect->label, lift));
     else if (lift >= t.mod.dtMax)
       fr.warnings.push_back(tecDeltaTExceeded(t.rect->label, lift, t.mod.dtMax, true));
     else if (lift >= TEC_DELTA_T_WARN_FRACTION * t.mod.dtMax)
