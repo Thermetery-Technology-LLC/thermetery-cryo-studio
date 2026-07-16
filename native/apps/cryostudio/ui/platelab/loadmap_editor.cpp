@@ -71,6 +71,30 @@ void textColored(const ImVec4& col, const char* s) {
   ImGui::PopStyleColor();
 }
 
+// E5β responsive row wrap — the workshop chipSameLineWrap idiom (workshop_panel_widgets.cpp)
+// adopted here: SameLine, then drop to a new line when the next cell would clip past the
+// panel edge. ImGui::SameLine never wraps and the platelab-right child has no horizontal
+// scrollbar, so overflow was silently unreachable (the E5α R″-cell bug: the x/y/w/d + R″ row
+// measured ≈ 565+ px in the 400·uiScale column, 340·uiScale in narrow mode). The wrap
+// decision + cell width live in plate_panel_model (pure, unit-tested); a horizontal
+// scrollbar was considered and REJECTED — a form panel must never hide fields behind a
+// scroll, and the web twin wraps via CSS grid rows instead.
+void sameLineWrap(float nextCellW) {
+  ImGui::SameLine();
+  if (plateRowWrapBefore(ImGui::GetContentRegionAvail().x, nextCellW)) ImGui::NewLine();
+}
+
+// Width of one `label  [input] suffix` cell of the loadmap rows: measured label + item
+// spacing + the fixed 64-px field (plateNumberField uiScale-multiplies internally, so scale
+// here too) + suffix gap/text (plate_panel_widgets.cpp: 6-px gap before a non-empty suffix).
+float numberCellWidth(const char* lbl, const char* suffix) {
+  const float us = uiScale();
+  const bool haveSuffix = suffix != nullptr && suffix[0] != '\0';
+  return plateRowCellWidth(ImGui::CalcTextSize(lbl).x, ImGui::GetStyle().ItemSpacing.x,
+                           64.0f * us, haveSuffix ? 6.0f * us : 0.0f,
+                           haveSuffix ? ImGui::CalcTextSize(suffix).x : 0.0f);
+}
+
 }  // namespace
 
 void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
@@ -100,7 +124,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   textColored(kText, "Heat load map");
   if (firstLinkedColdplate(st) != nullptr) {
     const std::string chip = "→ drives Cold plate node (" + ca::fmtQ(total) + ")";
-    ImGui::SameLine();
+    // E5β: wrap-aware — the chip drops below the heading instead of clipping when narrow
+    // (SmallButton width = text + 2·FramePadding.x).
+    sameLineWrap(ImGui::CalcTextSize(chip.c_str()).x +
+                 ImGui::GetStyle().FramePadding.x * 2.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
     ImGui::PushStyleColor(ImGuiCol_Border, kAccent);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 999.0f);
@@ -406,7 +433,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         {"d", ca::GeomField::D, ca::toMm(gs.d)},
     };
     for (int c = 0; c < 4; ++c) {
-      if (c > 0) ImGui::SameLine();
+      // E5β: wrap-aware packing — never lets a cell clip past the panel edge (was a plain
+      // SameLine: "d" clipped and the R″ cell after it was off-screen at both panel widths).
+      if (c > 0) sameLineWrap(numberCellWidth(cells[c].lbl, "mm"));
       ImGui::PushID(c);
       textColored(kMuted, cells[c].lbl);
       ImGui::SameLine();
@@ -426,7 +455,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // E5/α R″ contact cell (web .src-geom 5th cell): display `contactResistance ?? 0`,
     // commit >0 else clear — the refrigerantCharge canonical-absent pattern (0 = direct
     // contact ⇒ absent key ⇒ pre-E5-identical results). Units K·mm²/W (vendor datasheet).
-    ImGui::SameLine();
+    // E5β: wrap-aware (web parity semantic: the E5α web review moved R″ to a second grid
+    // row — wrapping to a new line at current panel widths is the expected visual outcome).
+    sameLineWrap(numberCellWidth("R″", "K·mm²/W"));
     textColored(kMuted, "R″");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = direct contact (no IHS/TIM stack)");
     ImGui::SameLine();
@@ -485,7 +516,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             {"modules", ts.modules.value_or(1), 0, 1.0, nullptr, 6, "Series/parallel module count (blank = 1)"},
         };
         for (int f = 0; f < 7; ++f) {
-          if (f % 4 != 0) ImGui::SameLine();
+          // E5β: wrap-aware packing (was a fixed 4-per-row grid, ≈ 500+ px — clipped at both
+          // 400·us and 340·us panel widths; the web's 4-column CSS grid was never a pixel
+          // contract, per the recorded E5α deviation).
+          if (f > 0) sameLineWrap(numberCellWidth(fields[f].lbl, fields[f].suffix));
           ImGui::PushID(100 + f);
           textColored(kMuted, fields[f].lbl);
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", fields[f].tip);

@@ -30,6 +30,21 @@ std::optional<std::string> gridCellCapNote(double count);
 double fromGs(double gramsPerSecond);
 std::string portReadout(const std::optional<cryo::PortRegion>& region);
 
+/// E5β responsive row packing (pure halves of the loadmap editor's wrap-aware rows).
+/// ImGui::SameLine never wraps and the platelab-right child has no horizontal scrollbar, so a
+/// row wider than the panel silently clips — the E5α R″-cell bug: the x/y/w/d + R″ quartet
+/// measured ≈ 565+ px in the 400·uiScale right column (340·uiScale in narrow mode), leaving
+/// "d" cut off and the R″ contact cell entirely off-screen. Editors now measure each upcoming
+/// label+field+suffix cell and wrap BEFORE it when it will not fit — the workshop
+/// chipSameLineWrap idiom (workshop_panel_widgets.cpp). A horizontal scrollbar was considered
+/// and REJECTED: a form panel must never hide fields behind a scroll; the web twin wraps via
+/// CSS grid rows instead. Width of one cell: label + item spacing + input + suffix gap +
+/// suffix (pass 0 for the suffix terms of a suffix-less field).
+float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
+                        float suffixW);
+/// Wrap decision: strict — an exactly-fitting cell stays on the line.
+bool plateRowWrapBefore(float availW, float nextCellW);
+
 bool isDefaultMeshImport(const cryo::app::MeshImportSettings& settings);
 bool meshImportControlsDisabled(bool hasRawImport,
                                 const cryo::app::MeshImportSettings& settings);

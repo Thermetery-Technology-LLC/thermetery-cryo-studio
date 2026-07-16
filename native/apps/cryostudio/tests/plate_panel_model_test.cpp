@@ -40,6 +40,15 @@ int main() {
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
         "grid cap notes use the solver's real limits");
 
+  // E5β responsive row packing (the loadmap editor's wrap-aware rows — the R″-cell clipping fix).
+  check(plateRowCellWidth(14.0f, 10.0f, 64.0f, 6.0f, 55.0f) == 149.0f,
+        "row cell width is the plain sum label+spacing+input+gap+suffix");
+  check(plateRowCellWidth(30.0f, 10.0f, 64.0f, 0.0f, 0.0f) == 104.0f,
+        "suffix-less cell drops the suffix terms");
+  check(plateRowWrapBefore(100.0f, 100.5f), "wrap when the next cell exceeds the room");
+  check(!plateRowWrapBefore(100.0f, 100.0f), "an exactly-fitting cell stays on the line");
+  check(!plateRowWrapBefore(150.0f, 149.0f), "no wrap when the next cell fits");
+
   cryo::app::MeshImportSettings settings;
   check(meshImportControlsDisabled(false, settings), "default settings without import disable");
   check(!savedMeshImportHint(false, settings).has_value(), "default settings have no saved hint");

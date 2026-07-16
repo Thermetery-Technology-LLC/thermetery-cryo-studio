@@ -115,6 +115,14 @@ std::optional<std::string> gridCellCapNote(double count) {
 
 double fromGs(double gramsPerSecond) { return gramsPerSecond / 1e3; }
 
+// E5β responsive row packing — see plate_panel_model.hpp for the clipping rationale.
+float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
+                        float suffixW) {
+  return labelW + itemSpacingW + inputW + suffixGapW + suffixW;
+}
+
+bool plateRowWrapBefore(float availW, float nextCellW) { return availW < nextCellW; }
+
 std::string portReadout(const std::optional<cryo::PortRegion>& region) {
   if (!region.has_value()) return "not set";
   if (std::holds_alternative<cryo::PortBox>(*region)) {
