@@ -37,6 +37,20 @@ namespace {
 
 bool nonBlank(const std::string& s) { return !s.empty() && s.find_first_not_of(" \t") != std::string::npos; }
 
+// Mirror of the web gate's /^\d{4}-\d{2}-\d{2}$/ (Gate-β review data NOTE-2: the previous
+// length-only check let a malformed 10-char date pass native while only the web caught it).
+bool isIsoDate(const std::string& s) {
+  if (s.size() != 10) return false;
+  for (std::size_t i = 0; i < 10; ++i) {
+    if (i == 4 || i == 7) {
+      if (s[i] != '-') return false;
+    } else if (s[i] < '0' || s[i] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -95,7 +109,7 @@ int main() {
     ct::check(m.kWmK > 0, m.id + ": kWmK > 0");
     ct::check(m.provenance.sourceUrl.rfind("https://", 0) == 0, m.id + ": sourceUrl is https");
     ct::check(nonBlank(m.provenance.datasheetTitle), m.id + ": datasheetTitle non-blank");
-    ct::check(m.provenance.retrievedAt.size() == 10, m.id + ": retrievedAt ISO date");
+    ct::check(isIsoDate(m.provenance.retrievedAt), m.id + ": retrievedAt ISO date (regex-equivalent)");
     ct::check(nonBlank(m.provenance.license), m.id + ": license non-blank");
     ct::check(m.provenance.confidence == "datasheet" || m.provenance.confidence == "derived" ||
                   m.provenance.confidence == "estimated",

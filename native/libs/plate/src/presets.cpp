@@ -29,18 +29,17 @@ double trContactR() {
                                    {0.05, kOf("tg-kryonaut")}});  // ≈ 12.86 K·mm²/W
 }
 
-/// A100 lidded-module approximation: phase-change TIM1 (die 0.05 mm; HBM 0.15 mm — the
-/// die/HBM height step is absorbed in the pad) + 2 mm Cu lid slab + high-k paste TIM2
-/// (0.05 mm). Different R″ per source class — the D-E5-4 per-source contract in action.
+/// A100 BARE-DIE stack (Gate-β review data MINOR-1, corrected 2026-07-16): the real GA100
+/// package (SXM4 and PCIe) has NO lid — the cold plate contacts the exposed die and HBM stacks
+/// directly through TIM. Phase-change pad only: die 0.05 mm bond line; HBM 0.15 mm (the die is
+/// taller than the HBM stacks, so the pad fills a larger gap there — hence HBM's higher R″,
+/// the D-E5-4 per-source contract in action). A lidded variant, if ever wanted, is a
+/// two-literal addition to these layer lists.
 double a100DieContactR() {
-  return composeContactResistance({{0.05, kOf("honeywell-ptm7950")},
-                                   {2, defaultIhs().kWmK},
-                                   {0.05, kOf("tg-kryonaut")}});  // ≈ 15.01 K·mm²/W
+  return composeContactResistance({{0.05, kOf("honeywell-ptm7950")}});  // ≈ 5.88 K·mm²/W
 }
 double a100HbmContactR() {
-  return composeContactResistance({{0.15, kOf("honeywell-ptm7950")},
-                                   {2, defaultIhs().kWmK},
-                                   {0.05, kOf("tg-kryonaut")}});  // ≈ 26.78 K·mm²/W
+  return composeContactResistance({{0.15, kOf("honeywell-ptm7950")}});  // ≈ 17.65 K·mm²/W
 }
 
 // --- Threadripper-style layout constants (m) --------------------------------
@@ -132,7 +131,8 @@ const std::vector<LoadPreset>& loadPresets() {
           "threadripper",
           "AMD Threadripper-style (8 CCD + IO die)",
           "Approximate sTRX4-class layout: central 24.8 × 16 mm IO die (15% of power) flanked by two "
-          "columns of four 8 × 10.5 mm CCDs (10.625% each). Geometry is approximate.",
+          "columns of four 8 × 10.5 mm CCDs (10.625% each). Geometry is approximate; seeds R″ for a "
+          "soldered-IHS package (solder-TIM + Cu IHS + paste), approximate.",
           TR_W,
           TR_D,
           &buildThreadripper,
@@ -141,7 +141,8 @@ const std::vector<LoadPreset>& loadPresets() {
           "a100",
           "NVIDIA A100-style (die + 6 HBM)",
           "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with three 7.75 × 11 mm "
-          "HBM stacks per side (2.5% each). Geometry is approximate.",
+          "HBM stacks per side (2.5% each). Geometry is approximate; seeds R″ for bare-die TIM contact "
+          "(phase-change pad, no lid), approximate.",
           A100_W,
           A100_D,
           &buildA100,

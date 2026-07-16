@@ -16,7 +16,7 @@ const std::vector<ContactMaterial>& contactMaterials() {
           "DOWSIL 340 (silicone paste)",
           0.66,
           {
-              "https://www.dow.com/en-us/pdp.dowsil-340-heat-sink-compound.01013629h.html",
+              "https://www.dow.com/en-us/pdp.dowsil-340-heat-sink-compound.01015443z.html",
               "DOWSIL 340 Heat Sink Compound — Technical Data Sheet",
               "2026-07-16",
               "freely published datasheet; fact hand-compiled per Feist (manufacturer claim, "

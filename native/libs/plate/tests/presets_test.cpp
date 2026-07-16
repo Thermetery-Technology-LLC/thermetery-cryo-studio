@@ -118,12 +118,14 @@ int main() {
   ct::check(presets[1].description ==
                 "Approximate sTRX4-class layout: central 24.8 × 16 mm IO die (15% of power) "
                 "flanked by two columns of four 8 × 10.5 mm CCDs (10.625% each). Geometry is "
-                "approximate.",
+                "approximate; seeds R″ for a soldered-IHS package (solder-TIM + Cu IHS + "
+                "paste), approximate.",
              "threadripper: description byte-verbatim");
   ct::check(presets[2].name == "NVIDIA A100-style (die + 6 HBM)", "a100: name byte-verbatim");
   ct::check(presets[2].description ==
                 "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with "
-                "three 7.75 × 11 mm HBM stacks per side (2.5% each). Geometry is approximate.",
+                "three 7.75 × 11 mm HBM stacks per side (2.5% each). Geometry is approximate; "
+                "seeds R″ for bare-die TIM contact (phase-change pad, no lid), approximate.",
              "a100: description byte-verbatim");
 
   {
@@ -171,14 +173,9 @@ int main() {
         composeContactResistance({{0.1, kOf("indium-solder")},
                                   {defaultIhs().thicknessMm, defaultIhs().kWmK},
                                   {0.05, kOf("tg-kryonaut")}});
-    const double dieExpected =
-        composeContactResistance({{0.05, kOf("honeywell-ptm7950")},
-                                  {2, defaultIhs().kWmK},
-                                  {0.05, kOf("tg-kryonaut")}});
-    const double hbmExpected =
-        composeContactResistance({{0.15, kOf("honeywell-ptm7950")},
-                                  {2, defaultIhs().kWmK},
-                                  {0.05, kOf("tg-kryonaut")}});
+    // A100 is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
+    const double dieExpected = composeContactResistance({{0.05, kOf("honeywell-ptm7950")}});
+    const double hbmExpected = composeContactResistance({{0.15, kOf("honeywell-ptm7950")}});
 
     if (tr != nullptr) {
       const auto rects = tr->build(280);
@@ -200,9 +197,9 @@ int main() {
                       *rects[i].contactResistance == hbmExpected,
                   "a100 contact: HBM" + std::to_string(i) + " carries the exact HBM compose");
       }
-      ct::check(std::abs(dieExpected - 15.0106) < 1e-3, "a100 contact: die ~15.0106 K*mm2/W",
+      ct::check(std::abs(dieExpected - 5.8824) < 1e-3, "a100 contact: die ~5.8824 K*mm2/W",
                 "got " + std::to_string(dieExpected));
-      ct::check(std::abs(hbmExpected - 26.7753) < 1e-3, "a100 contact: HBM ~26.7753 K*mm2/W",
+      ct::check(std::abs(hbmExpected - 17.6471) < 1e-3, "a100 contact: HBM ~17.6471 K*mm2/W",
                 "got " + std::to_string(hbmExpected));
       ct::check(dieExpected != hbmExpected,
                 "a100 contact: die and HBM stacks differ (D-E5-4 per-source)");

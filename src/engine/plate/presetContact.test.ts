@@ -29,15 +29,12 @@ const TR_EXPECTED = composeContactResistance([
   { thicknessMm: defaultIhs.thicknessMm, kWmK: defaultIhs.kWmK },
   { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
 ]);
+// A100 is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
 const A100_DIE_EXPECTED = composeContactResistance([
   { thicknessMm: 0.05, kWmK: kOf('honeywell-ptm7950') },
-  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
-  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
 ]);
 const A100_HBM_EXPECTED = composeContactResistance([
   { thicknessMm: 0.15, kWmK: kOf('honeywell-ptm7950') },
-  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
-  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
 ]);
 
 const trPreset = loadPresets.find((p) => p.id === 'threadripper')!;
@@ -53,15 +50,18 @@ describe('preset default contact stacks (E5β [S])', () => {
     expect(TR_EXPECTED).toBeCloseTo(12.8551, 3);
   });
 
-  it('a100: die and HBM carry DIFFERENT stacks (D-E5-4), exact compose identity', () => {
+  it('a100: bare-die TIM stacks — die and HBM DIFFER (D-E5-4), exact compose identity', () => {
     const rects = a100Preset.build(400);
     expect(rects).toHaveLength(7);
     expect(rects[0].label).toBe('GPU die');
     expect(rects[0].contactResistance).toBe(A100_DIE_EXPECTED);
     for (const r of rects.slice(1)) expect(r.contactResistance).toBe(A100_HBM_EXPECTED);
-    expect(A100_DIE_EXPECTED).toBeCloseTo(15.0106, 3);
-    expect(A100_HBM_EXPECTED).toBeCloseTo(26.7753, 3);
+    expect(A100_DIE_EXPECTED).toBeCloseTo(5.8824, 3);
+    expect(A100_HBM_EXPECTED).toBeCloseTo(17.6471, 3);
     expect(A100_DIE_EXPECTED).not.toBe(A100_HBM_EXPECTED);
+    // The user-facing description discloses the stack (review MINOR-1 honesty gap #2).
+    expect(a100Preset.description).toContain('bare-die TIM contact');
+    expect(trPreset.description).toContain('soldered-IHS package');
   });
 
   it('uniform: deliberately NO contact stack (no real package to derive one from)', () => {

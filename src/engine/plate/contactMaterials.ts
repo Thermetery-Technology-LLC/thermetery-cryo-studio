@@ -72,7 +72,7 @@ export const contactMaterials: readonly ContactMaterial[] = [
     name: 'DOWSIL 340 (silicone paste)',
     kWmK: 0.66,
     provenance: {
-      sourceUrl: 'https://www.dow.com/en-us/pdp.dowsil-340-heat-sink-compound.01013629h.html',
+      sourceUrl: 'https://www.dow.com/en-us/pdp.dowsil-340-heat-sink-compound.01015443z.html',
       datasheetTitle: 'DOWSIL 340 Heat Sink Compound — Technical Data Sheet',
       retrievedAt: '2026-07-16',
       license:
