@@ -449,8 +449,10 @@ function tecPresentation(
   // TEC never silently vanishes (only the warning list would otherwise signal it). Both notes key on
   // the registry code constants, not bare strings, so a code rename is caught at build/test (NOTE 7).
   //  - THERMAL_RUNAWAY: no steady state exists (the finite degraded field is not an operating point).
-  //  - UNSUPPORTED_MODE: the plate ran in a channels/single-phase/bath mode where the TEC is not
-  //    applied (commit 93ca32f emits TEC_UNSUPPORTED_MODE and no tecStages) — ui NOTE 5.
+  //  - UNSUPPORTED_MODE: the plate ran on a deferred composition — E1 coupled / single-phase /
+  //    supercritical channels or the E4 flooded pool — where the TEC is not applied (bath composes
+  //    fully via TecFold and never emits it; 93ca32f/63a9933 emit TEC_UNSUPPORTED_MODE and no
+  //    tecStages) — ui NOTE 5.
   if (result.warnings.some((w) => w.code === TEC_WARNING_CODES.TEC_THERMAL_RUNAWAY)) {
     return { stages: [], note: 'TEC removed — no steady state' };
   }

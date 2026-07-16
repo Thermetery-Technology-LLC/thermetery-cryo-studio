@@ -295,8 +295,10 @@ PlateResultsView presentPlateResults(
     // No valid stages, but a TEC may be configured: frame WHY it produced none so the configured
     // TEC never silently vanishes (ui NOTE 5). Both notes key on the registry code constants (NOTE 7).
     //  - THERMAL_RUNAWAY: no steady state (composed with kEmDash, so out of the string-parity gate).
-    //  - UNSUPPORTED_MODE: the plate ran in a channels/single-phase/bath mode where the TEC is not
-    //    applied — a plain literal, gated in bathStringParity.json.
+    //  - UNSUPPORTED_MODE: the plate ran on a deferred composition — E1 coupled / single-phase /
+    //    supercritical channels or the E4 flooded pool — where the TEC is not applied (bath
+    //    composes fully via TecFold and never emits it) — a plain literal, gated in
+    //    bathStringParity.json.
     bool runaway = false;
     bool unsupported = false;
     for (const cryo::SimWarning& w : result->warnings) {

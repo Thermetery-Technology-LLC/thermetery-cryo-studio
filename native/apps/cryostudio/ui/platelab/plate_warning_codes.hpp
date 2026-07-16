@@ -21,7 +21,9 @@ namespace cryostudio::ui {
 inline constexpr std::string_view kBathCondenserAssumed = "BATH_CONDENSER_ASSUMED";
 /// A configured TEC hit thermal runaway: no steady state (the degraded field is not an operating point).
 inline constexpr std::string_view kTecThermalRunaway = "TEC_THERMAL_RUNAWAY";
-/// A configured TEC ran in a channels/single-phase/bath mode where it is not applied (no tecStages).
+/// A configured TEC ran on a deferred composition — E1 coupled / single-phase / supercritical
+/// channels or the E4 flooded pool — where it is not applied (no tecStages). Bath is the one
+/// fully-composed non-E0 mode (TecFold) and never emits this.
 inline constexpr std::string_view kTecUnsupportedMode = "TEC_UNSUPPORTED_MODE";
 
 }  // namespace cryostudio::ui

@@ -975,7 +975,7 @@ skipped — the optional [S] pairing; recorded below).
 | δ.2-remainder native UI mirror (`0d4fbcf`) | **DONE** | Byte-verbatim ImGui mirror of δ.1; shared `bathSelections()`/`bathSelectionLabel()` seam; `bath_fluids.hpp` floor helpers reached via a new `libs/plate/src` PRIVATE include (the `libs/core/src` idiom — no solver code edited). String manifest GENERALIZED (below). Native panel-model tests extended. Gate: native ctest `-E gpu` **140/140**; web **1460/1460** (+26 manifest strings), goldens 24/24. |
 | δ.3-remainder waterblock preset (`8848d74`) | **DONE** | `generateWaterblockMesh` (web+native byte-identical) — single straight-through-channel, Q-E7-3 v1; `waterblock` preset both engines; F10 ported-channel invariant + mesh-pin + store-seeding + fresh sp-solve tests both engines; Load-preset dropdown auto-surfaces it. Verified live (dropdown → seeds single-phase). Gate: web **1464/1464**, native **140/140**, goldens 24/24. |
 | δ.4 demos | **SKIPPED (recorded)** | The optional [S] chiller-fed-waterblock demo pairing was skipped per the plan's "skip if it drags" — the waterblock preset + fresh sp-solve already exercise the end-to-end sp path; a cross-cycle demo adds no coverage the gate needs. |
-| **Gate δ (final)** | **PASSED** (`8848d74`) | Full web **1464/1464**, tsc clean, oxlint src rc=0, goldens **24/24 byte-identical** (`git diff 591912a -- validation/` EMPTY), module goldens 55/55; native ninja green, ctest `-E gpu` **140/140**. String-parity gates green both engines (47 strings). No-solver-constant-in-UI grep clean (only a qualitative accuracy tooltip — no numbers/formulas; the engine constants BATH_CHF_*/floors/labels/Nu are IMPORTED, not inlined). Design-file round-trip of every new control (phase/inletTemperature/bathLoop/tec) both engines. All three presets load → solve → sane (LN2 pot the α golden; dry-ice natural-convection; waterblock fresh sp-solve, mixed exit T ≈ 302.4 K). **Row caveat resolved at integration:** on this branch the waterblock's "solves" was ENGINE-path only (the deferred BLOCKER below); the native APP path was wired at integration (see the strike-through note in the DEFERRED block + the Integration δ-final/close rows) — the preset now genuinely sp-solves through `AppState::plateInput → preparePlateRun → simulatePlate` on both engines. |
+| **Gate δ (final)** | **PASSED** (`8848d74`) | Full web **1464/1464**, tsc clean, oxlint src rc=0, goldens **24/24 byte-identical** (`git diff 591912a -- validation/` EMPTY), module goldens 55/55; native ninja green, ctest `-E gpu` **140/140**. String-parity gates green both engines (47 strings). No-solver-constant-in-UI grep clean (only a qualitative accuracy tooltip — no numbers/formulas; the engine constants BATH_CHF_*/floors/labels/Nu are IMPORTED, not inlined). Design-file round-trip of every new control (phase/inletTemperature/bathLoop/tec) both engines. All three presets load → solve → sane (LN2 pot the α golden; dry-ice natural-convection; waterblock fresh sp-solve, mixed exit T ≈ 302.4 K). **Row caveat resolved at integration:** on this branch the waterblock's "solves" was ENGINE-path only (the deferred BLOCKER below); the native APP path was wired at integration (see the strike-through note in the DEFERRED block + the Integration δ-final/close rows) — the preset now genuinely sp-solves through `AppState::plateInput → preparePlateRun → simulatePlate` on both engines. **Second row caveat (capstone review, MAJOR 1):** the LN2 pot's "solves" was likewise ENGINE/golden-path only on the native side — the native app path built no nucleatePool SatTable (every app/CLI seam hit `BATH_TABLE_MISSING`); fixed at the capstone remediation (native `prepareBathRun` + dispatcher/gates + the golden-pinned `checkBathAppPath`), see the Capstone review section. |
 
 ### Recorded, accepted (δ-final deviations / decisions)
 
@@ -1222,11 +1222,39 @@ byte-identical).
   round-trip gated; byte-exact `JSON.stringify` vs nlohmann formatting out of scope.
 - **TEC deferred compositions** — `tec` on E1/sp/sc/E4 emits critical `TEC_UNSUPPORTED_MODE`
   (composes fully on E0 + bath); the generic fold is a follow-up.
-- **ε.4 `BathSpec.loop` in `design_lower.cpp`/`app_state.cpp` writer** — the loop key persists via
-  the channels-UI block; design_lower's BathSpec re-derivation carries it… (see the δ+ε
-  integration row: it does NOT yet — absent ⇒ 'open', correct for every current design; must land
-  with the loop UI's design_lower twin when a bath-loop preset/design ships).
+- **ε.4 `BathSpec.loop` UI reachability** *(corrected at the capstone review — the previous ledger
+  entry was STALE: it claimed design_lower/app_state "does NOT yet" carry the loop key, but δ-final
+  commit `1c88d37` already landed `spec.loop = Closed` in all three mirrors
+  (`plateInput.ts`/`app_state.cpp`/`design_lower.cpp`), unit-tested incl. the design_lower
+  closed-loop case — this doc's own δ-final row says so)*. The genuine remaining gap is UI-surface
+  only: no shipping preset (and no controls-panel default) SETS a closed loop, so the implemented,
+  tested carry-through is reachable only from a hand-edited design or the loop selector.
 - **ζ EXPERIMENTAL framing** — supercritical stays loudly badged (SC_EXPERIMENTAL + the UI label +
   accuracy hint); Jackson deterioration is WARNED, not modeled.
 - ~~sp CLI/app two-phase-prep routing~~ — **struck**: resolved at integration Part 2 (native
   `prepareSinglePhaseRun` wired; see the ζ-section strike-through).
+
+## Capstone review (integration-authored code) — disposition
+
+Three max-effort adversarial lenses over the integration-authored commits (`93ca32f`, `63a9933`,
+`386c5af`, `faa2356`, `334e617`, `607518b`): the native-sp-port lens, the cross-feature-seams +
+final-merge lens, and the supercritical-UI/store lens. **Zero findings against the merge/seam work
+and the sp transliteration itself** (every refutation attempt failed — see the review records).
+Findings and dispositions:
+
+| Finding | Sev | Disposition |
+|---|---|---|
+| Native app path never builds the nucleatePool bath SatTable — the LN2 pot preset (and any CoolProp-fluid pot) hit critical `BATH_TABLE_MISSING` on every native app/CLI seam while web solves it (PRE-EXISTING, adjacent to the `faa2356` dispatcher) | **MAJOR** | **FIXED** (capstone commit 1): native `prepareBathRun` 1:1 port + `preparePlateRun` bath branch + `needsBathPrep` at both seams (deliberately narrow — naturalConvection/embedded fluids stay props-less so CoolProp-off dry-ice/Novec pots keep solving); repro-first (`checkBathAppPath` run against the unfixed dispatcher: 8 FAILs incl. "app prep builds the Nitrogen pool SatTable"); the fix pins the LN2 app solve COLUMN-WISE against the α golden (Tmax/TbaseAvg ±0.001 K, Rjc rel 5e-4, poolDuty/levelFraction rel 1e-3, boiloffLh/chfRatio/timeToDryS rel 5e-3) + the failure leg (exactly one `BATH_TABLE_MISSING`, no bath readouts). The Gate-δ row's "LN2 pot solves" claim is annotated (it was engine/golden-path only). |
+| `buildAppLiquidPropTable` had no per-column oracle (only the exit-T headline was asserted — a μ/k column corruption would pass every gate) | MINOR | **FIXED** (capstone commit 1): `checkSinglePhaseAppPath` now drives the `plate-sp-waterblock` golden INPUT through the app prep + solve and pins Tmax/TbaseAvg (±0.001 K), Rjc/totalDP (rel 5e-4), mixedExitT (±0.001 K), and per-channel mdot/dP/**hMean** (rel 5e-4, all 5 channels) against the committed expected. Passed pre-fix (the builder is column-faithful). The bath app-path test shipped with the same discipline from the start. |
+| sc accuracy tooltip + "Mass flow ṁ" label mirrored but unlisted in the string manifest | MINOR | **FIXED** (capstone commit 2): "Mass flow ṁ" added (74 strings). The sc accuracy tooltip stays OUT **as designed** — natively it is composed with `kEmDash`, and composed-with-constant strings are scoped out of the substring gate (the manifest's own header rule). |
+| Epic-close residual ledger claimed design_lower/app_state "does NOT yet" carry `BathSpec.loop` — stale (δ-final `1c88d37` landed it in all three mirrors, unit-tested) | NOTE | **FIXED** (capstone commit 2): ledger entry corrected — the genuine residual is UI-surface reachability only (no shipping preset/panel default sets a closed loop). |
+| Mirrored comment said `TEC_UNSUPPORTED_MODE` fires on "bath" (bath is the ONE fully-composed non-E0 mode, via TecFold) and omitted sc/E4 | NOTE | **FIXED** (capstone commit 2): all three mirrored comment sites corrected to the authoritative deferred set (E1 / single-phase / supercritical channels / E4 flooded pool) — `plate_warning_codes.hpp`, `results_panel_model.cpp`, `resultsPanelModel.ts`, same commit. |
+| CLAUDE.md warning-parity bullet reads as "messages never gated" — but web golden fixtures byte-serialize message text (a message reword byte-breaks `goldens:check`); the ambiguity misled agents during the epic | NOTE | **FIXED** (capstone commit 2): the bullet now distinguishes the cross-engine parity gate (code multisets) from the web byte-goldens (full warning objects); CLAUDE.md + AGENTS.md twins, bodies verified byte-identical below the header. |
+| Native prep catches `std::exception` where web distinguishes `PropsError` | NOTE | **RECORDED, accepted** — the native CoolProp backend converts every failure to `cryo::PropsError` and throws nothing else, so the divergence is unreachable; flagged for mirror-faithfulness only. |
+| Native results presentation keys off the AGGREGATE `channels.phase`; web keys per-channel rows off each `channel.phase` | NOTE | **RECORDED, accepted** — benign under the uniform-phase invariant (a solve's channels all share the phase); no mixed-phase result is constructible. |
+| Unknown `phase` string: design-file path coerces to twoPhase, but the PlateSimInput ADL path throws | NOTE | **RECORDED, accepted** — the ADL path is unreachable from a design load (the sanitizer coerces first); it guards hand-authored case JSON where fail-loud is correct. |
+
+Gates after both capstone commits: web vitest full battery green, tsc clean, lint 0 first-party,
+goldens **26/26** (`validation/` untouched), module goldens 55/55; native ninja green (exe
+rebuilt), ctest `-E gpu` **142/142** (the bath + column-pin checks ride inside
+`cryostudio::solver_thread`).

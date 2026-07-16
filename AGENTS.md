@@ -78,8 +78,12 @@ Determinism rules that gate merges:
   nullopt, never null for absent). The whole-result canonical dump lives in
   `apps/cryostudio/plate_cli_json.{hpp,cpp}` (`canonicalPlateResultJson`) — do NOT add
   PlateSimResult adapters to cryo_core (lane rule documented there).
-- **Warning parity** compares code multisets only; messages are never gated, but codes must
-  match across engines and be registered in `native/libs/core/src/warnings_registry.cpp`.
+- **Warning parity** (the CROSS-ENGINE gate) compares code multisets only; messages are never
+  parity-gated, but codes must match across engines and be registered in
+  `native/libs/core/src/warnings_registry.cpp`. HOWEVER: the web golden fixtures byte-serialize
+  the full warning objects (message text included), so rewording a message on a goldened web
+  path byte-breaks `goldens:check` — treat message edits like numeric changes (engine-version
+  bump + regeneration), even though no cross-engine gate reads them.
 - **Grep-guarded determinism**: no `Date.now`/`Math.random` under `src/engine/{cycle,plate,worker,validation}`
   (determinismGuard.test.ts); no `chrono`/`rand` in `native/libs/conduction`; no
   `hardware_concurrency`/`chrono` in `native/libs/plate` sources. FP contraction is OFF

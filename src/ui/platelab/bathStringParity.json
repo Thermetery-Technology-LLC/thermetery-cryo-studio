@@ -88,6 +88,7 @@
     "Bulk inlet above the critical point stays a single dense phase.",
     "Must exceed the CO₂ critical pressure — a sub-critical operating pressure is refused before the solve.",
     "supercritical h: Jackson correlation (EXPERIMENTAL)",
-    "supercritical — no dryout"
+    "supercritical — no dryout",
+    "Mass flow ṁ"
   ]
 }
