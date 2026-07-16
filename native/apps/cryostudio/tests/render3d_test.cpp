@@ -1,0 +1,228 @@
+// ============================================================================================
+// render3d_test.cpp — E7ζ Plate-Lab CAD viz: buildCadPlan selection parity, the shared orbit
+// camera (below-plate view is reachable — BUG 2), point projection, and the translucent CAD
+// raster (pre-solve preview / post-solve overlay). Pure host-side; no ImGui/window.
+// ============================================================================================
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#include "cryo/types.hpp"
+#include "render3d.hpp"
+#include "ui/platelab/cad_plan.hpp"
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char* message) {
+  if (condition) return;
+  std::fprintf(stderr, "FAIL: %s\n", message);
+  ++failures;
+}
+
+// A single triangle's 9 floats.
+cryo::TriangleMesh tri(std::array<float, 9> p) {
+  cryo::TriangleMesh m;
+  m.positions.assign(p.begin(), p.end());
+  return m;
+}
+
+// A quad (two triangles) in a z-plane spanning [x0,x1] x [y0,y1] at height z.
+cryo::TriangleMesh quad(double x0, double y0, double x1, double y1, double z) {
+  const float fx0 = static_cast<float>(x0), fy0 = static_cast<float>(y0);
+  const float fx1 = static_cast<float>(x1), fy1 = static_cast<float>(y1);
+  const float fz = static_cast<float>(z);
+  cryo::TriangleMesh m;
+  m.positions = {fx0, fy0, fz, fx1, fy0, fz, fx1, fy1, fz,
+                 fx0, fy0, fz, fx1, fy1, fz, fx0, fy1, fz};
+  return m;
+}
+
+// Solid nx*ny*nz block with a vertical temperature gradient; every voxel solid.
+cryo::PlateSimResult solidBlock(int nx, int ny, int nz, double dx) {
+  cryo::PlateSimResult r;
+  r.ok = true;
+  r.grid = cryo::VoxelGridInfo{nx, ny, nz, dx, {0.0, 0.0, 0.0}};
+  const std::size_t n = static_cast<std::size_t>(nx) * ny * nz;
+  r.solid.assign(n, 1);
+  r.T.resize(n);
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i)
+        r.T[static_cast<std::size_t>(i) + nx * (j + static_cast<std::size_t>(ny) * k)] =
+            static_cast<float>(250.0 + 3.0 * k);
+  return r;
+}
+
+constexpr std::array<std::uint8_t, 4> kBg{28, 28, 34, 255};
+bool isBg(const std::array<std::uint8_t, 4>& p) { return p == kBg; }
+int chanDist(const std::array<std::uint8_t, 4>& a, const std::array<std::uint8_t, 4>& b) {
+  int d = 0;
+  for (int c = 0; c < 3; ++c) d += std::abs(static_cast<int>(a[c]) - static_cast<int>(b[c]));
+  return d;
+}
+
+void testBuildCadPlan() {
+  using cryostudio::ui::buildCadPlan;
+  using cryostudio::ui::CadSource;
+  const std::vector<int> none;
+
+  // No mesh, no bodies → none.
+  {
+    const auto plan = buildCadPlan(nullptr, {}, none);
+    check(plan.source == CadSource::None && plan.surfaces.empty(), "buildCadPlan: no geometry");
+  }
+  // Merged mesh only.
+  {
+    const cryo::TriangleMesh mesh = tri({0, 0, 0, 1, 0, 0, 0, 1, 0});
+    const auto plan = buildCadPlan(&mesh, {}, none);
+    check(plan.source == CadSource::Merged && plan.surfaces.size() == 1 &&
+              plan.surfaces[0].positions == &mesh.positions && !plan.surfaces[0].ghost,
+          "buildCadPlan: merged mesh, single non-ghost surface");
+  }
+  // Empty merged mesh → none.
+  {
+    const cryo::TriangleMesh empty;
+    const auto plan = buildCadPlan(&empty, {}, none);
+    check(plan.source == CadSource::None && plan.surfaces.empty(),
+          "buildCadPlan: empty merged mesh yields none");
+  }
+  // Bodies precedence + ghost from hiddenBodies.
+  {
+    std::vector<cryo::TriangleMesh> bodies;
+    bodies.push_back(tri({0, 0, 0, 1, 0, 0, 0, 1, 0}));
+    bodies.push_back(tri({0, 0, 1, 1, 0, 1, 0, 1, 1}));
+    const cryo::TriangleMesh merged = tri({9, 9, 9, 9, 9, 9, 9, 9, 9});
+    const auto plan = buildCadPlan(&merged, bodies, std::vector<int>{1});
+    check(plan.source == CadSource::Bodies && plan.surfaces.size() == 2 &&
+              !plan.surfaces[0].ghost && plan.surfaces[1].ghost,
+          "buildCadPlan: bodies win over merged; hidden body flagged ghost");
+  }
+  // Empty bodies are skipped, but a non-empty bodies array never falls back to merged.
+  {
+    std::vector<cryo::TriangleMesh> bodies;
+    bodies.emplace_back();                                  // empty → skipped
+    bodies.push_back(tri({0, 0, 0, 1, 0, 0, 0, 1, 0}));      // kept
+    const auto plan = buildCadPlan(nullptr, bodies, none);
+    check(plan.source == CadSource::Bodies && plan.surfaces.size() == 1,
+          "buildCadPlan: empty bodies skipped, index-1 kept");
+  }
+  {
+    std::vector<cryo::TriangleMesh> allEmpty(2);
+    const cryo::TriangleMesh merged = tri({9, 9, 9, 9, 9, 9, 9, 9, 9});
+    const auto plan = buildCadPlan(&merged, allEmpty, none);
+    check(plan.source == CadSource::Bodies && plan.surfaces.empty(),
+          "buildCadPlan: all-empty bodies never fall back to the merged mesh");
+  }
+}
+
+void testOrbitCameraBelow() {
+  using cryostudio::makeOrbitCamera;
+  const std::array<double, 3> center{0, 0, 0};
+
+  const auto above = makeOrbitCamera(center, 1.0, 640, 480, 0.0, 45.0);
+  const auto below = makeOrbitCamera(center, 1.0, 640, 480, 0.0, -45.0);
+  check(above.eye[2] > 0.0, "positive elevation places the camera above the plate");
+  // BUG 2: negative elevation must place the camera UNDER the plate (base/CPU-contact face).
+  check(below.eye[2] < 0.0, "negative elevation places the camera below the plate");
+
+  // Elevation clamp is symmetric near the pole (render3d ±89°): a huge negative request saturates.
+  const auto clampLow = makeOrbitCamera(center, 1.0, 640, 480, 0.0, -400.0);
+  const auto at89 = makeOrbitCamera(center, 1.0, 640, 480, 0.0, -89.0);
+  check(clampLow.eye[0] == at89.eye[0] && clampLow.eye[1] == at89.eye[1] &&
+            clampLow.eye[2] == at89.eye[2],
+        "elevation clamps at the -89 pole guard");
+  check(clampLow.eye[2] < 0.0, "clamped below-view eye stays under the plate");
+}
+
+void testProjection() {
+  using cryostudio::makeOrbitCamera;
+  using cryostudio::projectToScreen;
+  const std::array<double, 3> center{0.002, 0.002, 0.002};
+  const auto cam = makeOrbitCamera(center, 0.004, 640, 480, 35.0, 33.0);
+  int px = -1, py = -1;
+  double depth = 0.0;
+  const bool ok = projectToScreen(cam, center, 640, 480, px, py, depth);
+  check(ok, "look-at target projects in front of the camera");
+  check(px >= 318 && px <= 322 && py >= 238 && py <= 242,
+        "look-at target lands at the image center");
+  check(depth > 0.0, "reported depth is positive in front of the camera");
+}
+
+void testCadPreview() {
+  using cryostudio::CadSurfaceRef;
+  using cryostudio::renderCadPreview3D;
+  const cryo::TriangleMesh q = quad(-0.5, -0.5, 0.5, 0.5, 0.0);
+  const std::array<double, 3> mn{-0.5, -0.5, -0.5};
+  const std::array<double, 3> mx{0.5, 0.5, 0.5};
+
+  std::vector<CadSurfaceRef> solid{CadSurfaceRef{&q.positions, false}};
+  std::vector<CadSurfaceRef> ghost{CadSurfaceRef{&q.positions, true}};
+  const int w = 160, h = 120;
+  const auto solidImg = renderCadPreview3D(solid, mn, mx, w, h, 35.0, 45.0);
+  const auto ghostImg = renderCadPreview3D(ghost, mn, mx, w, h, 35.0, 45.0);
+  const auto emptyImg = renderCadPreview3D({}, mn, mx, w, h, 35.0, 45.0);
+
+  int covered = -1;
+  int coveredCount = 0;
+  for (std::size_t i = 0; i < solidImg.size(); ++i) {
+    if (!isBg(solidImg[i])) {
+      ++coveredCount;
+      if (covered < 0) covered = static_cast<int>(i);
+    }
+  }
+  check(coveredCount > 0, "CAD preview rasterizes the surface (non-background pixels present)");
+  check(std::all_of(emptyImg.begin(), emptyImg.end(), isBg),
+        "empty CAD preview is a cleared background");
+  // The hidden ghost (opacity 0.12) blends far less than the visible surface (0.55): at a covered
+  // pixel the ghost sits closer to the background color.
+  if (covered >= 0) {
+    const std::size_t c = static_cast<std::size_t>(covered);
+    check(chanDist(ghostImg[c], kBg) < chanDist(solidImg[c], kBg),
+          "hidden-body ghost blends fainter than the visible surface");
+    check(!isBg(ghostImg[c]), "ghost surface still tints the pixel");
+  }
+}
+
+void testSurfaceOverlayAndUnderside() {
+  using cryostudio::CadSurfaceRef;
+  using cryostudio::renderSurface3D;
+  const cryo::PlateSimResult block = solidBlock(4, 4, 4, 0.001);
+  const int w = 200, h = 160;
+
+  // A large translucent quad through the block extends beyond its footprint, so the overlay must
+  // add blended pixels the voxel-only render lacks.
+  const cryo::TriangleMesh q = quad(-0.01, -0.01, 0.014, 0.014, 0.002);
+  std::vector<CadSurfaceRef> overlay{CadSurfaceRef{&q.positions, false}};
+
+  const auto plain = renderSurface3D(block, w, h, 35.0, 33.0, -1, nullptr);
+  const auto withCad = renderSurface3D(block, w, h, 35.0, 33.0, -1, &overlay);
+  int diff = 0;
+  for (std::size_t i = 0; i < plain.size(); ++i)
+    if (plain[i] != withCad[i]) ++diff;
+  check(diff > 0, "CAD overlay composites over the voxel field (pixels change)");
+
+  // BUG 2 / candidate (b): from BELOW the plate the base voxels render (not a hollow shell). The
+  // base layer (k==0) is emitted by extractSurfaceVoxels and splats are not back-face culled.
+  const auto below = renderSurface3D(block, w, h, 35.0, -70.0, -1, nullptr);
+  int lit = 0;
+  for (const auto& p : below)
+    if (!isBg(p)) ++lit;
+  check(lit > 0, "the underside renders solid from a below-plate camera (base face visible)");
+}
+
+}  // namespace
+
+int main() {
+  testBuildCadPlan();
+  testOrbitCameraBelow();
+  testProjection();
+  testCadPreview();
+  testSurfaceOverlayAndUnderside();
+  if (failures == 0) std::printf("render3d_test: OK\n");
+  return failures == 0 ? 0 : 1;
+}

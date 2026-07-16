@@ -1,11 +1,13 @@
 // ============================================================================================
-// render3d.cpp — see render3d.hpp. CPU painter's-algorithm splat of the surface voxels.
+// render3d.cpp — see render3d.hpp. CPU painter's-algorithm splat of the surface voxels, plus the
+// translucent CAD-surface raster that shares the same orbit camera (E7ζ).
 // ============================================================================================
 #include "render3d.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include "cryo/plate/viz.hpp"  // extractSurfaceVoxels, finiteTempRange, tempColor
 
@@ -59,15 +61,176 @@ Mat4 perspective(double fovyRad, double aspect, double zn, double zf) {
           0,          0, -1, 0};
 }
 
+constexpr double kPi = 3.14159265358979323846;
+// Elevation guard: the web OrbitControls permit the full polar range 0..pi (elevation -90..+90),
+// stopping a hair short of each pole (its makeSafe EPS). We mirror that "full vertical orbit" with
+// a one-degree pole guard: at exactly ±90° the z-up lookAt basis (cross(f, up)) collapses.
+constexpr double kMaxElevationDeg = 89.0;
+
+// Project a world point through `cam` to floating-point screen coordinates + view-space distance
+// (-view.z, > 0 in front). ok=false when behind the camera / degenerate. The splat path inlines
+// the same math (kept there verbatim for --dump-3d byte stability); this drives the CAD raster.
+struct ScreenPoint {
+  double sx, sy;   // pixel coordinates (top-left origin)
+  double dist;     // -view.z, > 0 in front
+  bool ok;
+};
+ScreenPoint projectScreenD(const OrbitCamera& cam, const Vec3& world, int w, int h) {
+  const auto vpos = mulVec(cam.view, world, 1.0);
+  const double depth = vpos[2];
+  if (depth >= -1e-6) return {0, 0, 0, false};  // behind the camera
+  const auto clip = mulVec(cam.vp, world, 1.0);
+  if (clip[3] <= 0) return {0, 0, 0, false};
+  const double ndcx = clip[0] / clip[3];
+  const double ndcy = clip[1] / clip[3];
+  const double sx = (ndcx * 0.5 + 0.5) * w;
+  const double sy = (1.0 - (ndcy * 0.5 + 0.5)) * h;
+  return {sx, sy, -depth, true};
+}
+
+// The web CAD surface color (viewportRuntime MeshStandardMaterial color 0x64809c) and its two
+// opacities (visible 0.55 / hidden ghost 0.12).
+constexpr Vec3 kCadColor{100.0 / 255.0, 128.0 / 255.0, 156.0 / 255.0};
+constexpr double kCadOpacity = 0.55;
+constexpr double kCadGhostOpacity = 0.12;
+
+std::uint8_t toByte(double v) {
+  return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0));
+}
+
+// Alpha-"over" blend src (premultiplied by shade already applied to rgb) onto dst.
+void blendOver(std::array<std::uint8_t, 4>& dst, const Vec3& srcRgb, double alpha) {
+  const double a = std::clamp(alpha, 0.0, 1.0);
+  const double inv = 1.0 - a;
+  dst[0] = toByte(srcRgb[0] * a + dst[0] / 255.0 * inv);
+  dst[1] = toByte(srcRgb[1] * a + dst[1] / 255.0 * inv);
+  dst[2] = toByte(srcRgb[2] * a + dst[2] / 255.0 * inv);
+  dst[3] = 255;
+}
+
+// One projected, shaded, sortable CAD triangle.
+struct RasterTri {
+  double x0, y0, x1, y1, x2, y2;  // screen
+  double d0, d1, d2;             // per-vertex view distances (for depth interpolation)
+  double centroidDist;          // for painter's sort (far → near)
+  Vec3 rgb;                     // base color * shade
+  double alpha;
+};
+
+// Rasterize the CAD `surfaces` through `cam` into `img`. When `occluderDepth` is non-null (the
+// voxel field's per-pixel nearest distance) a fragment more than `depthBias` behind the occluder
+// is skipped, so the far side of the translucent shell stays hidden behind the plate. Triangles
+// are painter-sorted (far first) so the alpha-over blend composites the translucent surface
+// correctly. DoubleSide: faces are lit by |n·light|, drawn regardless of winding.
+void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, int h,
+                          const OrbitCamera& cam, const std::vector<CadSurfaceRef>& surfaces,
+                          const std::vector<double>* occluderDepth, double depthBias) {
+  if (w <= 0 || h <= 0) return;
+  std::vector<RasterTri> tris;
+  for (const CadSurfaceRef& s : surfaces) {
+    if (!s.positions) continue;
+    const std::vector<float>& p = *s.positions;
+    const std::size_t triCount = p.size() / 9;
+    tris.reserve(tris.size() + triCount);
+    const double alpha = s.ghost ? kCadGhostOpacity : kCadOpacity;
+    for (std::size_t t = 0; t < triCount; ++t) {
+      const std::size_t o = t * 9;
+      const Vec3 v0{p[o + 0], p[o + 1], p[o + 2]};
+      const Vec3 v1{p[o + 3], p[o + 4], p[o + 5]};
+      const Vec3 v2{p[o + 6], p[o + 7], p[o + 8]};
+      const ScreenPoint a = projectScreenD(cam, v0, w, h);
+      const ScreenPoint b = projectScreenD(cam, v1, w, h);
+      const ScreenPoint c = projectScreenD(cam, v2, w, h);
+      if (!a.ok || !b.ok || !c.ok) continue;  // no near-plane clipping; skip straddling tris
+      const Vec3 n = normalize(cross(sub(v1, v0), sub(v2, v0)));
+      const double shade = 0.35 + 0.65 * std::fabs(dot(n, cam.light));
+      tris.push_back(RasterTri{a.sx, a.sy, b.sx, b.sy, c.sx, c.sy, a.dist, b.dist, c.dist,
+                               (a.dist + b.dist + c.dist) / 3.0,
+                               Vec3{kCadColor[0] * shade, kCadColor[1] * shade, kCadColor[2] * shade},
+                               alpha});
+    }
+  }
+  // Painter's algorithm: far (largest distance) first, so nearer faces blend on top.
+  std::stable_sort(tris.begin(), tris.end(),
+                   [](const RasterTri& p, const RasterTri& q) { return p.centroidDist > q.centroidDist; });
+
+  for (const RasterTri& t : tris) {
+    const double area = (t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0);
+    if (std::fabs(area) < 1e-9) continue;  // degenerate on screen
+    int minx = static_cast<int>(std::floor(std::min({t.x0, t.x1, t.x2})));
+    int maxx = static_cast<int>(std::ceil(std::max({t.x0, t.x1, t.x2})));
+    int miny = static_cast<int>(std::floor(std::min({t.y0, t.y1, t.y2})));
+    int maxy = static_cast<int>(std::ceil(std::max({t.y0, t.y1, t.y2})));
+    minx = std::max(minx, 0);
+    miny = std::max(miny, 0);
+    maxx = std::min(maxx, w - 1);
+    maxy = std::min(maxy, h - 1);
+    for (int py = miny; py <= maxy; ++py) {
+      for (int px = minx; px <= maxx; ++px) {
+        const double cx = px + 0.5, cy = py + 0.5;
+        // Edge functions; sum == 2*signed area. DoubleSide ⇒ inside when all share the sign.
+        const double e0 = (t.x2 - t.x1) * (cy - t.y1) - (t.y2 - t.y1) * (cx - t.x1);
+        const double e1 = (t.x0 - t.x2) * (cy - t.y2) - (t.y0 - t.y2) * (cx - t.x2);
+        const double e2 = (t.x1 - t.x0) * (cy - t.y0) - (t.y1 - t.y0) * (cx - t.x0);
+        const bool inside = (e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0);
+        if (!inside) continue;
+        const std::size_t idx = static_cast<std::size_t>(py) * static_cast<std::size_t>(w) +
+                                static_cast<std::size_t>(px);
+        if (occluderDepth) {
+          const double denom = e0 + e1 + e2;
+          if (denom != 0) {
+            const double dist = (e0 * t.d0 + e1 * t.d1 + e2 * t.d2) / denom;
+            if (dist > (*occluderDepth)[idx] + depthBias) continue;  // behind the opaque field
+          }
+        }
+        blendOver(img[idx], t.rgb, t.alpha);
+      }
+    }
+  }
+}
+
 }  // namespace
 
-std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h,
-                                                    double azimuthDeg, double elevationDeg,
-                                                    int maxLayers) {
-  const std::array<uint8_t, 4> bg{28, 28, 34, 255};
-  std::vector<std::array<uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
-                                              static_cast<std::size_t>(std::max(0, h)),
-                                          bg);
+OrbitCamera makeOrbitCamera(const Vec3& center, double maxExtent, int w, int h, double azimuthDeg,
+                            double elevationDeg) {
+  const int hh = std::max(1, h);
+  const double aspect = static_cast<double>(std::max(1, w)) / static_cast<double>(hh);
+  const double maxExt = maxExtent > 0 ? maxExtent : 1.0;
+  const double kDeg = kPi / 180.0;
+  const double az = azimuthDeg * kDeg;
+  // az=0 looks from -y (the front); elevation is above the xy-plane, now free to go negative so
+  // the camera can orbit UNDER the plate to inspect the base/CPU-contact face (BUG 2).
+  const double el = std::clamp(elevationDeg, -kMaxElevationDeg, kMaxElevationDeg) * kDeg;
+  const Vec3 dir = normalize({std::sin(az) * std::cos(el), -std::cos(az) * std::cos(el), std::sin(el)});
+  const double dist = 2.3 * maxExt;
+  const Vec3 eye{center[0] + dir[0] * dist, center[1] + dir[1] * dist, center[2] + dir[2] * dist};
+  const double fovy = 42.0 * kPi / 180.0;
+  const Mat4 view = lookAt(eye, center, {0, 0, 1});
+  const Mat4 proj = perspective(fovy, aspect, 1e-4, 10.0 * dist);
+  const Mat4 vp = mul(proj, view);
+  const double focalPx = 0.5 * hh / std::tan(fovy * 0.5);
+  const Vec3 light = normalize({0.4, -0.5, 0.85});
+  return OrbitCamera{view, vp, eye, focalPx, light};
+}
+
+bool projectToScreen(const OrbitCamera& cam, const Vec3& world, int w, int h, int& px, int& py,
+                     double& depth) {
+  const ScreenPoint sp = projectScreenD(cam, world, w, h);
+  if (!sp.ok) return false;
+  px = static_cast<int>(sp.sx);
+  py = static_cast<int>(sp.sy);
+  depth = sp.dist;
+  return true;
+}
+
+std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w,
+                                                         int h, double azimuthDeg,
+                                                         double elevationDeg, int maxLayers,
+                                                         const std::vector<CadSurfaceRef>* cadOverlay) {
+  const std::array<std::uint8_t, 4> bg{28, 28, 34, 255};
+  std::vector<std::array<std::uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
+                                                   static_cast<std::size_t>(std::max(0, h)),
+                                               bg);
   const int nx = r.grid.nx, ny = r.grid.ny, nz = r.grid.nz;
   if (w <= 0 || h <= 0 || nx <= 0 || ny <= 0 || nz <= 0) return img;
 
@@ -90,29 +253,21 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
   const Vec3 ext{nx * dx, ny * dx, nz * dx};
   const Vec3 center{org[0] + 0.5 * ext[0], org[1] + 0.5 * ext[1], org[2] + 0.5 * ext[2]};
   const double maxExt = std::max({ext[0], ext[1], ext[2]});
-  // Orbit camera: azimuth around +z (az=0 looks from -y, the front), elevation above the xy-plane.
-  const double kDeg = 3.14159265358979323846 / 180.0;
-  const double az = azimuthDeg * kDeg;
-  const double el = std::clamp(elevationDeg, 2.0, 88.0) * kDeg;
-  const Vec3 dir = normalize({std::sin(az) * std::cos(el), -std::cos(az) * std::cos(el), std::sin(el)});
-  const double dist = 2.3 * maxExt;
-  const Vec3 eye{center[0] + dir[0] * dist, center[1] + dir[1] * dist, center[2] + dir[2] * dist};
-  const double fovy = 42.0 * 3.14159265358979323846 / 180.0;
-  const Mat4 view = lookAt(eye, center, {0, 0, 1});
-  const Mat4 proj = perspective(fovy, static_cast<double>(w) / static_cast<double>(h), 1e-4, 10.0 * dist);
-  const Mat4 vp = mul(proj, view);
-  const double focalPx = 0.5 * h / std::tan(fovy * 0.5);
-  const Vec3 light = normalize({0.4, -0.5, 0.85});
+  const OrbitCamera cam = makeOrbitCamera(center, maxExt, w, h, azimuthDeg, elevationDeg);
+  const Mat4 view = cam.view;
+  const Mat4 vp = cam.vp;
+  const double focalPx = cam.focalPx;
+  const Vec3 light = cam.light;
 
   struct Splat {
     double depth;  // view-space z (negative in front); sort ascending = far → near
     int cx, cy, half;
-    std::array<uint8_t, 4> color;
+    std::array<std::uint8_t, 4> color;
   };
   std::vector<Splat> splats;
   splats.reserve(sv.indices.size());
 
-  for (const int32_t idx : sv.indices) {
+  for (const std::int32_t idx : sv.indices) {
     const int i = idx % nx;
     const int j = (idx / nx) % ny;
     const int k = idx / (nx * ny);
@@ -152,10 +307,10 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
     const double shade = 0.32 + 0.68 * std::max(0.0, dot(n, light));
     const double tN = (static_cast<double>(r.T.size() > static_cast<std::size_t>(idx) ? r.T[static_cast<std::size_t>(idx)] : std::nanf("")) - lo) / span;
     const cryo::plate::viz::Color3 c = cryo::plate::viz::tempColor(tN);
-    const std::array<uint8_t, 4> col{
-        static_cast<uint8_t>(std::lround(std::clamp(c[0] * shade, 0.0, 1.0) * 255)),
-        static_cast<uint8_t>(std::lround(std::clamp(c[1] * shade, 0.0, 1.0) * 255)),
-        static_cast<uint8_t>(std::lround(std::clamp(c[2] * shade, 0.0, 1.0) * 255)), 255};
+    const std::array<std::uint8_t, 4> col{
+        static_cast<std::uint8_t>(std::lround(std::clamp(c[0] * shade, 0.0, 1.0) * 255)),
+        static_cast<std::uint8_t>(std::lround(std::clamp(c[1] * shade, 0.0, 1.0) * 255)),
+        static_cast<std::uint8_t>(std::lround(std::clamp(c[2] * shade, 0.0, 1.0) * 255)), 255};
     splats.push_back({depth, cx, cy, half, col});
   }
 
@@ -163,15 +318,45 @@ std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& 
   std::stable_sort(splats.begin(), splats.end(),
                    [](const Splat& a, const Splat& b) { return a.depth < b.depth; });
 
+  // Per-pixel nearest opaque distance (-view.z, > 0), for the optional CAD overlay depth test.
+  // Only allocated when an overlay is requested — --dump-3d keeps its exact prior work.
+  std::vector<double> zbuf;
+  const bool wantDepth = cadOverlay != nullptr && !cadOverlay->empty();
+  if (wantDepth)
+    zbuf.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h),
+                std::numeric_limits<double>::infinity());
+
   for (const Splat& s : splats) {
     for (int py = s.cy - s.half; py <= s.cy + s.half; ++py) {
       if (py < 0 || py >= h) continue;
       for (int px = s.cx - s.half; px <= s.cx + s.half; ++px) {
         if (px < 0 || px >= w) continue;
-        img[static_cast<std::size_t>(py) * static_cast<std::size_t>(w) + static_cast<std::size_t>(px)] = s.color;
+        const std::size_t idx =
+            static_cast<std::size_t>(py) * static_cast<std::size_t>(w) + static_cast<std::size_t>(px);
+        img[idx] = s.color;
+        if (wantDepth) zbuf[idx] = -s.depth;  // near overwrites far ⇒ final = nearest distance
       }
     }
   }
+
+  if (wantDepth) rasterizeCadSurfaces(img, w, h, cam, *cadOverlay, &zbuf, dx);
+  return img;
+}
+
+std::vector<std::array<std::uint8_t, 4>> renderCadPreview3D(
+    const std::vector<CadSurfaceRef>& surfaces, const Vec3& boundsMin, const Vec3& boundsMax,
+    int w, int h, double azimuthDeg, double elevationDeg) {
+  const std::array<std::uint8_t, 4> bg{28, 28, 34, 255};
+  std::vector<std::array<std::uint8_t, 4>> img(static_cast<std::size_t>(std::max(0, w)) *
+                                                   static_cast<std::size_t>(std::max(0, h)),
+                                               bg);
+  if (w <= 0 || h <= 0 || surfaces.empty()) return img;
+  const Vec3 center{0.5 * (boundsMin[0] + boundsMax[0]), 0.5 * (boundsMin[1] + boundsMax[1]),
+                    0.5 * (boundsMin[2] + boundsMax[2])};
+  const double maxExt = std::max({boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1],
+                                  boundsMax[2] - boundsMin[2], 1e-4});
+  const OrbitCamera cam = makeOrbitCamera(center, maxExt, w, h, azimuthDeg, elevationDeg);
+  rasterizeCadSurfaces(img, w, h, cam, surfaces, nullptr, 0.0);
   return img;
 }
 

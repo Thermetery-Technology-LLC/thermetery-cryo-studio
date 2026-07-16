@@ -22,8 +22,8 @@ int main() {
 
   PlateViewportState state;
   check(state.sliceK == 0 && !state.view3d && state.camAz == 35.0 && state.camEl == 33.0 &&
-            state.cutoff3d == -1,
-        "defaults preserve the native viewport framing and full-solid sentinel");
+            state.cutoff3d == -1 && state.showCad,
+        "defaults preserve the native viewport framing, full-solid sentinel, and CAD-on default");
 
   cryostudio::ui::setPlateViewportCamera(state, -12.5, 61.25);
   check(state.camAz == -12.5 && state.camEl == 61.25,
@@ -32,9 +32,16 @@ int main() {
   check(state.camAz == 35.0 && state.camEl == 33.0, "camera reset restores the native defaults");
 
   cryostudio::ui::orbitPlateViewport(state, 10.0, -200.0);
-  check(state.camAz == 39.0 && state.camEl == 87.0, "orbit applies 0.4 degrees and clamps high");
+  check(state.camAz == 39.0 && state.camEl == 88.0, "orbit applies 0.4 degrees and clamps high");
   cryostudio::ui::orbitPlateViewport(state, 0.0, 1000.0);
-  check(state.camEl == 5.0, "orbit clamps elevation low");
+  check(state.camEl == -88.0, "orbit clamps elevation low (below the plate, mirrors web full orbit)");
+
+  // BUG 2: the drag-orbit must reach a below-plate elevation so the base/CPU-contact face is
+  // inspectable (previously clamped to +5° and never negative).
+  cryostudio::ui::resetPlateViewportCamera(state);
+  cryostudio::ui::orbitPlateViewport(state, 0.0, 200.0);
+  check(state.camAz == 35.0 && state.camEl == -47.0,
+        "orbit reaches a below-plate elevation to inspect the base face");
 
   cryostudio::ui::stagePlateViewport3d(state, 0);
   check(!state.view3d && state.cutoff3d == -1, "zero --view3d leaves mode untouched");
@@ -50,6 +57,7 @@ int main() {
   check(state.view3d && state.camAz == arrivedAz && state.camEl == arrivedEl &&
             state.cutoff3d == -1,
         "new result preserves mode, camera, and cutoff");
+  check(!state.showCad, "new result hides the CAD overlay to reveal the temperature field");
 
   check(cryostudio::ui::effectivePlateViewportLayers(state, 9) == 9,
         "full-solid sentinel maps to every result layer");

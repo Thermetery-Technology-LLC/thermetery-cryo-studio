@@ -1,12 +1,19 @@
 // ============================================================================================
-// render3d.hpp — CPU software 3D render of the solved plate's SURFACE VOXELS.
+// render3d.hpp — CPU software 3D render of the solved plate's SURFACE VOXELS (and, E7ζ, the
+// translucent CAD surface preview/overlay that mirrors the web Plate Lab viewport).
 //
-// A painter's-algorithm splat from a fixed isometric camera, each surface voxel shaded by its
+// A painter's-algorithm splat from an orbiting camera, each surface voxel shaded by its
 // exposed-face normal and colored by temperature (viz::tempColor over the finite range). Pure,
-// deterministic, host-side — no Vulkan. This is the offscreen artifact behind `--dump-3d` and a
-// verifiable stand-in for the interactive GPU-instanced viewport (which needs a live window to
-// review, blocked in this environment). Reuses viz::extractSurfaceVoxels + the same color ramp
-// the GPU path would sample, so the 3D structure (top surface + channel openings) is faithful.
+// deterministic, host-side — no Vulkan. This is the offscreen artifact behind `--dump-3d` and the
+// interactive viewport texture. Reuses viz::extractSurfaceVoxels + the same color ramp the GPU
+// path would sample, so the 3D structure (top surface + channel openings + the base/CPU-contact
+// face) is faithful.
+//
+// The CAD surface (imported/derived TriangleMesh soup) is rasterized through the SAME orbit
+// camera so the pre-solve preview, the post-solve translucent overlay, and the voxel field all
+// share one projection — no second renderer, no Vulkan context (see the GpuWindow/volk rule in
+// CLAUDE.md). This mirrors src/ui/platelab/viewportRuntime.ts (translucent CAD meshes) +
+// viewportModel.ts buildCadPlan.
 // ============================================================================================
 #pragma once
 
@@ -14,9 +21,41 @@
 #include <cstdint>
 #include <vector>
 
-#include "cryo/types.hpp"  // PlateSimResult
+#include "cryo/types.hpp"  // PlateSimResult, TriangleMesh
 
 namespace cryostudio {
+
+// One CAD surface to draw: a reference to a TriangleMesh's `positions` soup (9 floats/triangle)
+// plus the web ghost flag (a hidden imported body → faint translucent ghost, else the normal
+// translucent surface). Positions are borrowed (never copied); the caller owns the meshes.
+struct CadSurfaceRef {
+  const std::vector<float>* positions;
+  bool ghost;
+};
+
+// Orbit camera shared by the voxel splat and the CAD raster so a CAD overlay aligns with the
+// field and the pre-solve/post-solve views orbit identically. Elevation is clamped to [-89, 89]
+// degrees — the native mirror of the web OrbitControls full vertical range (polar 0..pi), guarded
+// a degree off each pole where the z-up lookAt basis degenerates (view dir parallel to +z).
+struct OrbitCamera {
+  std::array<double, 16> view;  // row-major, world -> view (camera looks down -z)
+  std::array<double, 16> vp;    // proj * view
+  std::array<double, 3> eye;    // world-space camera position
+  double focalPx;               // pixel focal length, 0.5*h / tan(fovy/2)
+  std::array<double, 3> light;  // world-space light direction (normalized)
+};
+
+// Build the orbit camera for a bounding sphere of the given world-space `center` and `maxExtent`
+// (the largest bbox side), an image of w*h, and the (azimuthDeg around +z, elevationDeg above the
+// xy-plane) orbit. Elevation is clamped to [-89, 89]. Pure; the splat and CAD raster consume it.
+OrbitCamera makeOrbitCamera(const std::array<double, 3>& center, double maxExtent, int w, int h,
+                            double azimuthDeg, double elevationDeg);
+
+// Project a world point to an integer screen pixel + view-space distance (-view.z, > 0 in front).
+// Returns false when the point is behind the camera or the projection is degenerate. Mirrors the
+// splat path's projection math (truncating pixel conversion). Exposed for unit tests.
+bool projectToScreen(const OrbitCamera& cam, const std::array<double, 3>& world, int w, int h,
+                     int& px, int& py, double& depth);
 
 // Render the surface voxels of `r` into a w*h row-major RGBA8 image from a camera orbiting the
 // plate at (azimuthDeg around +z, elevationDeg above the xy-plane). Empty result / no solid ⇒ a
@@ -27,9 +66,24 @@ namespace cryostudio {
 // the surface voxels of z-layers BELOW maxLayers, cutting the solid open to expose the interior
 // field. < 0 (the default, and the --dump-3d path — byte outputs unchanged) ⇒ all layers;
 // otherwise clamped to [1, nz].
+//
+// `cadOverlay` (default null — --dump-3d byte outputs unchanged) is the web "CAD surface" overlay:
+// the translucent CAD surfaces are rasterized over the voxel field, depth-tested against it so the
+// far side of the shell stays hidden behind the plate.
 std::vector<std::array<uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w, int h,
                                                     double azimuthDeg = 35.0,
-                                                    double elevationDeg = 33.0,
-                                                    int maxLayers = -1);
+                                                    double elevationDeg = 33.0, int maxLayers = -1,
+                                                    const std::vector<CadSurfaceRef>* cadOverlay =
+                                                        nullptr);
+
+// Pre-solve CAD preview: the translucent `surfaces` over a cleared dark background, framed by the
+// world-space bbox [boundsMin, boundsMax], from the (az, el) orbit. The native mirror of the web
+// showing the imported/preset mesh immediately on import (viewportRuntime.replaceCad). Empty
+// surfaces / degenerate bounds ⇒ a cleared image. Deterministic, host-side, no Vulkan.
+std::vector<std::array<uint8_t, 4>> renderCadPreview3D(const std::vector<CadSurfaceRef>& surfaces,
+                                                       const std::array<double, 3>& boundsMin,
+                                                       const std::array<double, 3>& boundsMax,
+                                                       int w, int h, double azimuthDeg = 35.0,
+                                                       double elevationDeg = 33.0);
 
 }  // namespace cryostudio

@@ -66,6 +66,7 @@ add_executable(cryostudio
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/cad_plan.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
   ui/workshop/tube_inspector_model.cpp
@@ -212,6 +213,20 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
+
+  # E7ζ Plate-Lab CAD viz: buildCadPlan selection parity + the shared orbit camera (below-plate
+  # view) + the translucent CAD raster (pre-solve preview / post-solve overlay). Links cryo_plate
+  # for viz::extractSurfaceVoxels + PlateSimResult; no ImGui/window.
+  add_executable(cryostudio_render3d_test
+    tests/render3d_test.cpp
+    render3d.cpp
+    ui/platelab/cad_plan.cpp)
+  target_include_directories(cryostudio_render3d_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_render3d_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_render3d_test)
+  cryo_fp_strict(cryostudio_render3d_test)
+  add_test(NAME "cryostudio::render3d" COMMAND cryostudio_render3d_test)
+  set_tests_properties("cryostudio::render3d" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_number_field_model_test
     tests/number_field_model_test.cpp

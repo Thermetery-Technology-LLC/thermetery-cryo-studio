@@ -14,6 +14,10 @@ struct PlateViewportState {
   double camAz{35.0};
   double camEl{33.0};
   int cutoff3d{-1};  // -1 means the full solid
+  /// "CAD surface" overlay toggle (web uiPrefsStore.plateShowCad). Default on so the imported/
+  /// preset mesh shows immediately pre-solve; reset off when a fresh result arrives so the field
+  /// is visible first (web notePlateResult). The pre-solve preview always shows the mesh.
+  bool showCad{true};
 };
 
 struct PlateProbeIndex {

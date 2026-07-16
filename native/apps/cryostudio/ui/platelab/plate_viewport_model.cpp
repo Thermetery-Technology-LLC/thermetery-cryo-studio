@@ -11,8 +11,13 @@ namespace {
 constexpr double kDefaultAzimuthDeg = 35.0;
 constexpr double kDefaultElevationDeg = 33.0;
 constexpr double kOrbitDegreesPerPixel = 0.4;
-constexpr double kMinElevationDeg = 5.0;
-constexpr double kMaxElevationDeg = 87.0;
+// Full vertical orbit, matching the web OrbitControls (polar 0..pi ⇒ elevation -90..+90). Negative
+// elevation orbits the camera UNDER the plate so the base/CPU-contact face is inspectable (BUG 2).
+// The one-degree pole guard mirrors render3d's makeOrbitCamera limit (the z-up lookAt basis
+// degenerates at exactly ±90°); render3d re-clamps a hair wider (±89°) so it never further
+// restricts a value this model already produced.
+constexpr double kMinElevationDeg = -88.0;
+constexpr double kMaxElevationDeg = 88.0;
 }  // namespace
 
 void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double elevationDeg) {
@@ -36,7 +41,11 @@ void stagePlateViewport3d(PlateViewportState& state, int requestedLayers) {
   state.cutoff3d = requestedLayers < 0 ? -1 : requestedLayers;
 }
 
-void plateViewportResultArrived(PlateViewportState& state, int nz) { state.sliceK = nz / 2; }
+void plateViewportResultArrived(PlateViewportState& state, int nz) {
+  state.sliceK = nz / 2;
+  // Web notePlateResult: a fresh field hides the CAD overlay so the temperature is visible first.
+  state.showCad = false;
+}
 
 int effectivePlateViewportLayers(const PlateViewportState& state, int nz) {
   const int layerCount = std::max(1, nz);
