@@ -134,6 +134,11 @@ BoilingCorrelation parseBoilingCorrelation(const std::string& s) {
   if (s == "kandlikar") return BoilingCorrelation::Kandlikar;
   throw std::runtime_error("unknown BoilingCorrelation: " + s);
 }
+ChannelPhase parseChannelPhase(const std::string& s) {
+  if (s == "twoPhase") return ChannelPhase::TwoPhase;
+  if (s == "singlePhase") return ChannelPhase::SinglePhase;
+  throw std::runtime_error("unknown ChannelPhase: " + s);
+}
 
 // ============================================================================================
 // warnings / provenance
@@ -617,6 +622,8 @@ void to_json(json& j, const ChannelFlowSpec& v) {
   writeOpt(j, "inletQuality", v.inletQuality);
   if (v.correlation.has_value()) j["correlation"] = toString(*v.correlation);
   writeOpt(j, "maxOuterIterations", v.maxOuterIterations);
+  if (v.phase.has_value()) j["phase"] = toString(*v.phase);
+  writeOpt(j, "inletTemperature", v.inletTemperature);
 }
 void from_json(const json& j, ChannelFlowSpec& v) {
   v.refrigerant = j.value("refrigerant", std::string{});
@@ -630,6 +637,10 @@ void from_json(const json& j, ChannelFlowSpec& v) {
   if (it != j.end() && !it->is_null()) v.correlation = parseBoilingCorrelation(it->get<std::string>());
   else v.correlation.reset();
   readOpt(j, "maxOuterIterations", v.maxOuterIterations);
+  auto pit = j.find("phase");
+  if (pit != j.end() && !pit->is_null()) v.phase = parseChannelPhase(pit->get<std::string>());
+  else v.phase.reset();
+  readOpt(j, "inletTemperature", v.inletTemperature);
 }
 
 // ============================================================================================
@@ -667,6 +678,7 @@ void to_json(json& j, const ChannelResult& v) {
            {"qpp", writeF64ArrayNaN(v.qpp)}};
   writeNullableD(j, "exitQuality", v.exitQuality);
   writeNullableD(j, "dryoutS", v.dryoutS);
+  if (v.phase.has_value()) j["phase"] = toString(*v.phase);
 }
 void from_json(const json& j, ChannelResult& v) {
   v.id = j.value("id", 0);
@@ -689,6 +701,9 @@ void from_json(const json& j, ChannelResult& v) {
   readF64ArrayNaN(j, "P", v.P);
   readF64ArrayNaN(j, "Tf", v.Tf);
   readF64ArrayNaN(j, "qpp", v.qpp);
+  auto pit = j.find("phase");
+  if (pit != j.end() && !pit->is_null()) v.phase = parseChannelPhase(pit->get<std::string>());
+  else v.phase.reset();
 }
 
 void to_json(json& j, const PlateChannelsResult& v) {
@@ -702,6 +717,8 @@ void to_json(json& j, const PlateChannelsResult& v) {
            {"converged", v.converged},
            {"channelId", v.channelId},
            {"sBin", v.sBin}};
+  if (v.phase.has_value()) j["phase"] = toString(*v.phase);
+  writeOpt(j, "mixedExitTemperature", v.mixedExitTemperature);
 }
 void from_json(const json& j, PlateChannelsResult& v) {
   v.channels = j.value("channels", std::vector<ChannelResult>{});
@@ -714,6 +731,10 @@ void from_json(const json& j, PlateChannelsResult& v) {
   v.converged = j.value("converged", false);
   v.channelId = j.value("channelId", std::vector<int32_t>{});
   v.sBin = j.value("sBin", std::vector<int16_t>{});
+  auto pit = j.find("phase");
+  if (pit != j.end() && !pit->is_null()) v.phase = parseChannelPhase(pit->get<std::string>());
+  else v.phase.reset();
+  readOpt(j, "mixedExitTemperature", v.mixedExitTemperature);
 }
 
 // ============================================================================================

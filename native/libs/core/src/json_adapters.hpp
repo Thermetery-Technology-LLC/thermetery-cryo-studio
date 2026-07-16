@@ -42,6 +42,7 @@ ChargeSegment parseChargeSegment(const std::string& s);
 SystemKind parseSystemKind(const std::string& s);
 WettedMode parseWettedMode(const std::string& s);
 BoilingCorrelation parseBoilingCorrelation(const std::string& s);
+ChannelPhase parseChannelPhase(const std::string& s);
 
 // ---- warnings / provenance -----------------------------------------------------------------
 void to_json(nlohmann::json& j, const SimWarning& v);

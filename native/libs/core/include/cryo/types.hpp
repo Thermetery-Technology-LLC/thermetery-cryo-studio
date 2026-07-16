@@ -51,6 +51,11 @@ inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
 /// the bath path runs (present-IFF-bath-solved); NEVER into the frozen golden `engine` block.
 /// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
 inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.2.0";
+/// E7β single-phase (waterblock) engine version (D-E7-15) — stamped onto
+/// ResultProvenance.engineVersion ONLY when the single-phase path runs (present-IFF-single-phase);
+/// NEVER into the frozen golden `engine` block. Mirror of
+/// src/engine/plate/channels/singlePhase/version.ts (E7_SP_ENGINE_VERSION).
+inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.1.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -547,6 +552,14 @@ inline constexpr const char* toString(BoilingCorrelation c) {
   return c == BoilingCorrelation::GungorWinterton ? "gungorWinterton" : "kandlikar";
 }
 
+/// E7β single-phase discriminant on ChannelFlowSpec (D-E7-8). Absent ⇒ TwoPhase EXACTLY (the two
+/// plate-e1-* goldens stay byte-identical). Mirror of the web `ChannelPhase`.
+enum class ChannelPhase : uint8_t { TwoPhase, SinglePhase };
+
+inline constexpr const char* toString(ChannelPhase p) {
+  return p == ChannelPhase::TwoPhase ? "twoPhase" : "singlePhase";
+}
+
 /// Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
 struct ChannelFlowSpec {
   std::string refrigerant;   ///< CoolProp name.
@@ -561,6 +574,13 @@ struct ChannelFlowSpec {
   PortRegion outlet{PortBox{}};
   std::optional<BoilingCorrelation> correlation;   ///< Absent ⇒ gungorWinterton.
   std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12; clamped to [2, 30].
+  /// E7β (D-E7-8). Absent ⇒ TwoPhase EXACTLY (byte-identical two-phase path); SinglePhase selects
+  /// the sensible-enthalpy waterblock march.
+  std::optional<ChannelPhase> phase;
+  /// E7β single-phase drive input, K (D-E7-8) — the subcooled inlet temperature. inletEnthalpy
+  /// STAYS carried (single-phase callers author inletEnthalpy = 0 and the worker-equivalent layer
+  /// resolves it to h(inletTemperature, inletPressure) off the built LiquidPropTable).
+  std::optional<double> inletTemperature;
 };
 
 /// Level-from-charge inverse inputs (E4/P3 M2). Present iff the compressor carries a
@@ -657,6 +677,9 @@ struct ChannelResult {
   std::vector<double> P;    ///< Pa.
   std::vector<double> Tf;   ///< K, local fluid temperature.
   std::vector<double> qpp;  ///< W/m², wall heat flux.
+  /// E7β (D-E7-10). Present (SinglePhase) ⇒ this channel ran the sensible march. Absent ⇒
+  /// two-phase (byte-identical). Post-assigned (the presence rule).
+  std::optional<ChannelPhase> phase;
 };
 
 struct PlateChannelsResult {
@@ -670,6 +693,12 @@ struct PlateChannelsResult {
   bool converged{false};
   std::vector<int32_t> channelId;  ///< Per-voxel channel id, −1 = not fed. Indexing = solid.
   std::vector<int16_t> sBin;       ///< Per-voxel s-bin index, −1 = n/a.
+  /// E7β (D-E7-10). Present (SinglePhase) ⇒ the single-phase waterblock path ran. Absent ⇒
+  /// two-phase (byte-identical). Post-assigned (the presence rule).
+  std::optional<ChannelPhase> phase;
+  /// E7β mixed exit TEMPERATURE, K (D-E7-10) — the meaningful single-phase output (ṁ-weighted
+  /// mix of per-channel exit temperatures). Present IFF `phase` is SinglePhase; post-assigned.
+  std::optional<double> mixedExitTemperature;
 };
 
 /// E5/α per-source contact-resistance readouts. One entry per load rect that carries
@@ -750,6 +779,24 @@ struct SatTable {
   std::vector<double> cpF;
   std::vector<double> cpG;
   std::vector<double> sigma;  ///< N/m.
+};
+
+/// E7β subcooled-liquid property table for the single-phase waterblock march (D-E7-9). A
+/// SatTable-shaped twin, keyed on TEMPERATURE at one operating pressure (the SatTable liquid side
+/// is REJECTED — it samples saturated-liquid props at Tsat(P), ~2× wrong for a cold subcooled
+/// block). Built worker-side from PropsSI('H'/'D'/'V'/'L'/'C', 'T', T, 'P', pressure, fluid) over
+/// [T_in, T_in + ΔT_max]; C¹-interpolated in T (Fritsch–Carlson). h is ascending (cp > 0) — its
+/// own knot set is inverted to resolve the local T = T(h_local). Mirror of the web LiquidPropTable.
+struct LiquidPropTable {
+  std::string fluid;
+  double pressure{0};  ///< Operating pressure the table was sampled at, Pa.
+  double Tsat{0};      ///< Saturation temperature at `pressure`, K (the SP_BOILING_ONSET reference).
+  std::vector<double> T;    ///< Temperature knots, K (ascending).
+  std::vector<double> h;    ///< Specific enthalpy h(T, pressure), J/kg (ascending — the T↔h key).
+  std::vector<double> rho;  ///< Density ρ(T, pressure), kg/m³.
+  std::vector<double> mu;   ///< Dynamic viscosity μ(T, pressure), Pa·s.
+  std::vector<double> k;    ///< Thermal conductivity k(T, pressure), W/(m·K).
+  std::vector<double> cp;   ///< Specific heat cp(T, pressure), J/(kg·K).
 };
 
 }  // namespace cryo

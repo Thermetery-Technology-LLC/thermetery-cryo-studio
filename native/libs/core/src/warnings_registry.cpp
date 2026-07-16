@@ -125,6 +125,13 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"BATH_OPEN_ATMOSPHERE", {kInfo}, "plate/bath/warnings.ts"},    // LN2 open-atmosphere caveat
       {"BATH_SLURRY_UNCERTAINTY", {kInfo}, "plate/bath/warnings.ts"}, // dry-ice slurry caveat
       {"BATH_IPA_PROPS_RANGE", {kInfo}, "plate/bath/warnings.ts"},    // film-T outside IPA table band
+
+      // ---- E7β single-phase waterblock: plate/channels/singlePhase/warnings.ts ----
+      // Code SET frozen at β.0 (D-E7-10). LEDINEGG_RISK is DROPPED on this path (review physics#9);
+      // FLOW_MALDISTRIBUTION / CHANNEL_SPLIT_NOT_CONVERGED / CHANNEL_OUTER_NOT_CONVERGED are reused.
+      {"SP_PROPS_RANGE", {kCrit}, "plate/channels/singlePhase/warnings.ts"},    // LiquidPropTable build fail → uniform-h fallback
+      {"SP_BOILING_ONSET", {kWarn}, "plate/channels/singlePhase/warnings.ts"},  // local T_w > Tsat(P): coolant boiling
+      {"SP_HIGH_EXIT_DT", {kInfo}, "plate/channels/singlePhase/warnings.ts"},   // exit ΔT a large fraction of subcooling
   };
   return kRegistry;
 }

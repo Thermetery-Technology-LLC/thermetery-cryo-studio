@@ -709,6 +709,14 @@ export type PortRegion =
 export type BoilingCorrelation = 'gungorWinterton' | 'kandlikar';
 
 /**
+ * E7β single-phase discriminant on ChannelFlowSpec (D-E7-8). Absent ⇒ `'twoPhase'`
+ * EXACTLY (the two `plate-e1-*` goldens stay byte-identical — the presence rule).
+ * `'singlePhase'` swaps the two-phase march/h-field for the sensible-enthalpy march
+ * and the single-phase liquid h-field; the boiling closure is NEVER reached.
+ */
+export type ChannelPhase = 'twoPhase' | 'singlePhase';
+
+/**
  * Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
  * Absent ⇒ E0 behavior byte-identical (no new work, no new result fields).
  */
@@ -734,6 +742,20 @@ export interface ChannelFlowSpec {
   correlation?: BoilingCorrelation;
   /** Outer CHT iteration cap. Default 12, clamped to [2, 30]. */
   maxOuterIterations?: number;
+  /**
+   * E7β (D-E7-8). Absent ⇒ `'twoPhase'` EXACTLY (byte-identical two-phase path).
+   * `'singlePhase'` selects the sensible-enthalpy waterblock march.
+   */
+  phase?: ChannelPhase;
+  /**
+   * E7β single-phase drive input, K (D-E7-8). The subcooled inlet temperature.
+   * `inletEnthalpy` STAYS REQUIRED (do NOT loosen it — that would let malformed
+   * two-phase specs typecheck, review contracts#10): single-phase callers author
+   * `inletEnthalpy: 0` alongside `inletTemperature`, and the WORKER resolves it to
+   * the real inlet enthalpy `h(inletTemperature, inletPressure)` off the built
+   * LiquidPropTable (the `inletQuality` precedent).
+   */
+  inletTemperature?: number;
 }
 
 /**
@@ -763,6 +785,37 @@ export interface SatTable {
   cpG: Float64Array;
   /** Surface tension, N/m (future correlations; range-guarded like the rest). */
   sigma: Float64Array;
+}
+
+/**
+ * E7β subcooled-liquid property table for the single-phase waterblock march (D-E7-9).
+ * A SatTable-shaped twin, but keyed on TEMPERATURE at a single operating pressure (the
+ * `SatTable` liquid side is explicitly REJECTED — it samples saturated-liquid props at
+ * `Tsat(P)`, ~2× wrong for a cold subcooled block). Built worker-side from
+ * `PropsSI('H'/'D'/'V'/'L'/'C', 'T', T, 'P', pressure, fluid)` over `[T_in, T_in + ΔT_max]`,
+ * C¹-interpolated in T (Fritsch–Carlson, reusing satTable.ts). All arrays share one length,
+ * T ascending; `h` is therefore ascending too (cp > 0) — its own monotone knot set is what the
+ * march inverts to resolve the local `T = T(h_local)` (review physics#8). The plate module
+ * stays CoolProp-free — it only ever receives the finished table.
+ */
+export interface LiquidPropTable {
+  fluid: string;
+  /** Operating pressure the table was sampled at, Pa. */
+  pressure: number;
+  /** Saturation temperature at `pressure`, K — the `SP_BOILING_ONSET` reference (`T_w > Tsat`). */
+  Tsat: number;
+  /** Temperature knots, K (ascending; band = [first, last]). */
+  T: Float64Array;
+  /** Specific enthalpy h(T, pressure), J/kg (ascending — the T↔h inverse key). */
+  h: Float64Array;
+  /** Density ρ(T, pressure), kg/m³. */
+  rho: Float64Array;
+  /** Dynamic viscosity μ(T, pressure), Pa·s. */
+  mu: Float64Array;
+  /** Thermal conductivity k(T, pressure), W/(m·K). */
+  k: Float64Array;
+  /** Specific heat cp(T, pressure), J/(kg·K). */
+  cp: Float64Array;
 }
 
 export interface ChannelResult {
@@ -799,6 +852,13 @@ export interface ChannelResult {
   P: Float64Array; // Pa
   Tf: Float64Array; // K, local fluid temperature
   qpp: Float64Array; // W/m², wall heat flux
+  /**
+   * E7β (D-E7-10). Present ⇒ this channel ran the single-phase sensible march
+   * (`exitQuality = null`, `exitSuperheat = 0`, `dryout = false`; `Tf` carries the
+   * sensible temperature rise, exit T = `Tf[last]`). Absent ⇒ two-phase (byte-identical).
+   * Post-assigned — never in the result literal (the presence rule).
+   */
+  phase?: 'singlePhase';
 }
 
 export interface PlateChannelsResult {
@@ -817,6 +877,17 @@ export interface PlateChannelsResult {
   channelId: Int32Array;
   /** Per-voxel s-bin index, -1 = n/a. Indexing = solid. Transferable. */
   sBin: Int16Array;
+  /**
+   * E7β (D-E7-10). Present ⇒ the single-phase waterblock path ran. Absent ⇒
+   * two-phase (byte-identical). Post-assigned (the presence rule).
+   */
+  phase?: 'singlePhase';
+  /**
+   * E7β mixed exit TEMPERATURE, K (D-E7-10) — the meaningful single-phase output
+   * (the ṁ-weighted mix of the per-channel exit temperatures). Present IFF `phase`
+   * is `'singlePhase'`; post-assigned.
+   */
+  mixedExitTemperature?: number;
 }
 
 // ---------------------------------------------------------------------------
