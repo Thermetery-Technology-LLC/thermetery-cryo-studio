@@ -13,13 +13,24 @@
  * The message factories are byte-pinned for the native mirror (bath/warnings.ts).
  */
 import type { BathResult, SimWarning } from '../../types';
-import type { BathSolveReadouts } from './couple';
+import { BATH_DEFAULT_PRESSURE, type BathSolveReadouts } from './couple';
+import {
+  BATH_OPEN_ATM_P_HI,
+  BATH_OPEN_ATM_P_LO,
+  COOPER_PR_FLOOR,
+  bathFilmBoilingSuperheatK,
+  bathFluidLabel,
+} from './fluids';
 import {
   bathChfMargin,
+  bathCondenserAssumed,
   bathFilmBoilingRisk,
   bathIpaPropsRange,
+  bathLowPrCooper,
   bathOpenAtmosphere,
+  bathPressurized,
   bathSlurryUncertainty,
+  bathSubambientPumped,
 } from './warnings';
 
 /** CHF-margin warning threshold (peak pool flux / Zuber CHF) — warn ≥ 0.7, critical ≥ 1.0. */
@@ -31,10 +42,11 @@ export const BATH_CHF_WARN_RATIO = 0.7;
  */
 export const BATH_CHF_CRIT_RATIO = 1.0;
 /**
- * Nucleate-boiling validity threshold (LN2 pot), K. Above this peak wall superheat the Cooper
- * correlation is out of validity (the boiling curve is past its nucleate peak toward CHF / film
- * boiling); E7 does not model film/transition boiling, so it warns. Pinned at ~10 K from the LN2
- * boiling curve; exact value [F]-reviewable against literature (D-E7-7).
+ * DEFAULT nucleate-boiling validity threshold, K, for an unregistered / fluid-less nucleatePool
+ * readout. LN2-calibrated (~10 K, ≈ ΔT_CHF on the LN2 boiling curve). A REGISTERED fluid overrides
+ * it with its own literature ceiling via BATH_FLUIDS[fluid].filmBoilingSuperheatK (Water ~30, Novec
+ * ~25) — the single 10 K constant false-fired on sub-atmospheric water + wetting dielectrics
+ * (review physics#2, the [F]-review of D-E7-7's deferred scope-widening).
  */
 export const BATH_FILM_BOILING_SUPERHEAT_K = 10;
 
@@ -63,18 +75,43 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
     return { result, warnings };
   }
 
-  // nucleatePool (LN2 pot): open-atmosphere caveat pinned on every result (D-E7-4).
-  warnings.push(bathOpenAtmosphere());
+  // nucleatePool (LN2 pot / dielectric / water): the D-E7-24-rev loop + pressure-semantics
+  // warning matrix REPLACES the α unconditional open-atmosphere emission. Exactly ONE caveat is
+  // pinned in the α open-atmosphere slot (position preserved so the pre-ε goldens, open @ 101325
+  // Pa, stay byte-identical). closed ⇒ ideal condenser; open ⇒ open-atm / sub-ambient / pressurized
+  // keyed on the pool pressure band.
+  const closed = r.loopClosed === true;
+  const P = r.pressurePa ?? BATH_DEFAULT_PRESSURE;
+  // Per-fluid vessel label so the family caveats name the actual fluid, not "LN2 pot" (review
+  // physics#1). Nitrogen ⇒ "LN2 pot" (byte-preserves the pre-ε goldens); fluid-less ⇒ "nucleate pool".
+  const label = bathFluidLabel(r.fluid);
+  if (closed) {
+    warnings.push(bathCondenserAssumed());
+  } else if (P >= BATH_OPEN_ATM_P_LO && P <= BATH_OPEN_ATM_P_HI) {
+    warnings.push(bathOpenAtmosphere(label));
+  } else if (P < BATH_OPEN_ATM_P_LO) {
+    warnings.push(bathSubambientPumped(P));
+  } else {
+    warnings.push(bathPressurized(P)); // P > BATH_OPEN_ATM_P_HI
+  }
+  // Correlation-envelope floor (D-E7-24 rev): pr below the Cooper fitted database ⇒ the boiling
+  // coefficient is an extrapolation. Emitted right after the pressure-semantics caveat.
+  if (r.pr !== undefined && r.pr < COOPER_PR_FLOOR) {
+    warnings.push(bathLowPrCooper(r.pr, COOPER_PR_FLOOR));
+  }
 
-  // Peak wall superheat + film-boiling caution (nucleate validity).
+  // Peak wall superheat + film-boiling caution (per-fluid nucleate validity, review physics#2).
   if (r.peakWallSuperheat !== undefined && Number.isFinite(r.peakWallSuperheat)) {
     result.peakWallSuperheat = r.peakWallSuperheat;
-    if (r.peakWallSuperheat > BATH_FILM_BOILING_SUPERHEAT_K) {
-      warnings.push(bathFilmBoilingRisk(r.peakWallSuperheat, BATH_FILM_BOILING_SUPERHEAT_K));
+    const filmThresholdK = bathFilmBoilingSuperheatK(r.fluid, BATH_FILM_BOILING_SUPERHEAT_K);
+    if (r.peakWallSuperheat > filmThresholdK) {
+      warnings.push(bathFilmBoilingRisk(label, r.peakWallSuperheat, filmThresholdK));
     }
   }
 
-  // Boil-off (kg/s + L/h) anchored to the polished pool duty (D-E7-7).
+  // Boil-off (kg/s + L/h) anchored to the polished pool duty (D-E7-7). For a CLOSED loop these are
+  // kept but REINTERPRETED as the vapor-generation rate (same numbers, same fields — the UI
+  // relabels), and time-to-dry is ABSENT (the loop does not deplete, D-E7-22 post-assign rule).
   if (r.hfg !== undefined && r.hfg > 0) {
     const mdotBoil = r.poolDuty / r.hfg; // kg/s
     if (Number.isFinite(mdotBoil)) {
@@ -84,17 +121,22 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
         if (Number.isFinite(boiloffLh)) result.boiloffLh = boiloffLh;
       }
       // t_dry = m_poured / ṁ_boil = m_poured·hfg/Q_liq; non-finite when poolDuty → 0 (D-E7-21).
-      const timeToDryS = r.mPoured / mdotBoil;
-      if (Number.isFinite(timeToDryS)) result.timeToDryS = timeToDryS;
+      // Suppressed for a closed loop (D-E7-22): closed ⇒ timeToDry ABSENT via the post-assign rule.
+      if (!closed) {
+        const timeToDryS = r.mPoured / mdotBoil;
+        if (Number.isFinite(timeToDryS)) result.timeToDryS = timeToDryS;
+      }
     }
   }
 
   // CHF margin (peak pool flux / Zuber CHF); non-finite when CHF is unavailable (D-E7-21).
+  // qCHF = 0 for Novec 649 (CoolProp 6.6.0 has no σ for it ⇒ Zuber CHF unavailable) ⇒ chfRatio
+  // is ABSENT on a Novec result while present on Water/Nitrogen — deliberate, not an omission bug.
   if (r.peakQpp !== undefined && r.qCHF !== undefined && r.qCHF > 0) {
     const chfRatio = r.peakQpp / r.qCHF;
     if (Number.isFinite(chfRatio)) {
       result.chfRatio = chfRatio;
-      if (chfRatio >= BATH_CHF_WARN_RATIO) warnings.push(bathChfMargin(chfRatio));
+      if (chfRatio >= BATH_CHF_WARN_RATIO) warnings.push(bathChfMargin(label, chfRatio));
     }
   }
 

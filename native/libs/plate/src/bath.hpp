@@ -113,11 +113,16 @@ struct BathSolveReadouts {
   double mPoured{0};
   /// Liquid density, kg/m³ (boil-off L/h conversion).
   double rhoLiq{0};
+  /// BathSpec.fluid — per-fluid family-caveat label + film-boiling threshold (E7ε).
+  std::string fluid;
   std::optional<double> Tsat;               ///< nucleatePool
   std::optional<double> hfg;                ///< nucleatePool
   std::optional<double> peakWallSuperheat;  ///< nucleatePool
   std::optional<double> peakQpp;            ///< nucleatePool
   std::optional<double> qCHF;               ///< nucleatePool
+  std::optional<double> pressurePa;         ///< E7ε nucleatePool pool pressure (decoration matrix)
+  std::optional<double> pr;                 ///< E7ε nucleatePool reduced pressure (BATH_LOWPR_COOPER)
+  bool loopClosed{false};                   ///< E7ε loop === 'closed' (condenser + timeToDry rule)
   std::optional<double> Tbath;              ///< naturalConvection
   /// naturalConvection: a submerged-face film-T left the tabulated IPA band (transient — the
   /// decoration turns it into BATH_IPA_PROPS_RANGE, not a BathResult field).
@@ -148,9 +153,11 @@ BathOutcome runBath(const BathArgs& args);
 // --------------------------------------------------------------------------------------------
 
 // CHF-margin tone thresholds (BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO) are single-sourced in the
-// public cryo/plate/bath_outputs.hpp so the presentation model references the SAME definition (ui F1).
-/// Nucleate-boiling validity threshold (LN2 pot), K. Above this peak wall superheat the Cooper
-/// correlation is out of validity (D-E7-7); pinned at ~10 K from the LN2 boiling curve.
+// public cryo/plate/bath_outputs.hpp so the presentation model references the SAME definition (ui F1)
+// — NOT re-declared here (bath.hpp includes bath_outputs.hpp; a twin definition would collide).
+/// DEFAULT nucleate-boiling validity threshold, K, for an unregistered / fluid-less readout.
+/// LN2-calibrated (~10 K); a REGISTERED fluid overrides it via bathFluidEntry's per-fluid superheat
+/// (Water ~30, Novec ~25) — the single 10 K constant false-fired on non-LN2 fluids (review physics#2).
 inline constexpr double BATH_FILM_BOILING_SUPERHEAT_K = 10;
 
 struct BathDecoration {

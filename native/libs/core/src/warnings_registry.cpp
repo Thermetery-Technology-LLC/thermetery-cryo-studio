@@ -126,6 +126,17 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"BATH_SLURRY_UNCERTAINTY", {kInfo}, "plate/bath/warnings.ts"}, // dry-ice slurry caveat
       {"BATH_IPA_PROPS_RANGE", {kInfo}, "plate/bath/warnings.ts"},    // film-T outside IPA table band
 
+      // ---- E7ε loop discriminant + pressure semantics + fluid floors: plate/bath/warnings.ts ----
+      // Extends the α set (D-E7-22/23/24 rev). Emission sites land at ε.1 (matrix in outputs.ts +
+      // floor/loop refusals in couple.ts). Severities pinned here.
+      {"BATH_CONDENSER_ASSUMED", {kInfo}, "plate/bath/warnings.ts"},  // closed loop: ideal condenser (D-E7-22)
+      {"BATH_SUBAMBIENT_PUMPED", {kInfo}, "plate/bath/warnings.ts"},  // open + P < 95 kPa: sealed pumped pot
+      {"BATH_PRESSURIZED", {kInfo}, "plate/bath/warnings.ts"},        // open + P > 110 kPa: pressurized vessel
+      {"BATH_LOOP_INVALID", {kCrit}, "plate/bath/warnings.ts"},       // closed + naturalConvection: refuse
+      {"BATH_LOWPR_COOPER", {kWarn}, "plate/bath/warnings.ts"},       // pr < COOPER_PR_FLOOR: extrapolated
+      {"BATH_BELOW_FLUID_FLOOR", {kCrit}, "plate/bath/warnings.ts"},  // P < fluid triple/band floor: refuse
+      {"BATH_NEAR_FLUID_FLOOR", {kInfo}, "plate/bath/warnings.ts"},   // P within margin of the floor: caveat
+
       // ---- E7β single-phase waterblock: plate/channels/singlePhase/warnings.ts ----
       // Code SET frozen at β.0 (D-E7-10). LEDINEGG_RISK is DROPPED on this path (review physics#9);
       // FLOW_MALDISTRIBUTION / CHANNEL_SPLIT_NOT_CONVERGED / CHANNEL_OUTER_NOT_CONVERGED are reused.

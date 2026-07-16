@@ -561,7 +561,8 @@ describe('E7γ.1 TEC folded into a NONLINEAR base (dry-ice bath, D-E7-13)', () =
     expect(Number.isFinite(s.Th)).toBe(true);
     expect(s.Tc).toBeLessThan(s.Th);
     expect(s.Qc).toBeCloseTo(4, 6);
-    expect(r.provenance?.engineVersion).toBe('e7-bath-0.2.0');
+    // e7-bath bumped 0.2.0 → 0.3.0 by ε (D-E7-22..24); reconciled at the δ+ε integration merge.
+    expect(r.provenance?.engineVersion).toBe('e7-bath-0.3.0');
     expect(r.provenance?.tecEngineVersion).toBe('e7-tec-0.2.0');
     // The bath solve still reports its bath readouts.
     expect(r.bath).toBeDefined();

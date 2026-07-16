@@ -57,6 +57,9 @@ add_library(cryo_plate STATIC
   # E7α bath family closure + IPA liquid table (src/engine/plate/bath/*.ts)
   src/bath.cpp
   src/bath_ipa_props.cpp
+  # E7ε fluid registry + embedded saturation tables (src/engine/plate/bath/{fluids,bathSatTable}.ts)
+  src/bath_fluids.cpp
+  src/bath_sat_table.cpp
   # E7γ TEC (Peltier) stage (src/engine/plate/tec/*.ts)
   src/tec.cpp
   # N3.A full plate orchestrator (runPlateSim port)

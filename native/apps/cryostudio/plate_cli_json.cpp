@@ -54,6 +54,8 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
     nlohmann::json bathJson{{"family", std::string(cryo::toString(bath.family))},
                             {"fluid", bath.fluid},
                             {"seal", bath.seal}};
+    // E7ε: echo `loop` only when present (absent ⇔ nullopt ⇔ 'open', byte-identical).
+    if (bath.loop.has_value()) bathJson["loop"] = std::string(cryo::toString(*bath.loop));
     if (bath.pressure.has_value()) bathJson["pressure"] = *bath.pressure;
     if (bath.bathTemp.has_value()) bathJson["bathTemp"] = *bath.bathTemp;
     nlohmann::json poured = nlohmann::json::object();

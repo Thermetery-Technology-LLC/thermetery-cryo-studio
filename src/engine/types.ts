@@ -523,6 +523,15 @@ export interface BathSpec {
   family: BathFamily;
   /** CoolProp fluid name (nucleatePool) or liquid-table key (naturalConvection). */
   fluid: string;
+  /**
+   * E7ε (D-E7-22): vapor-loop discriminant. Absent ⇒ 'open' (all pre-ε bath goldens are
+   * byte-frozen — they never author the key). 'closed' is valid ONLY with family
+   * 'nucleatePool' (a slurry natural-convection bath has no vapor loop to close ⇒
+   * BATH_LOOP_INVALID, critical). At steady state the pool solve is IDENTICAL; 'closed' only
+   * changes interpretation/decoration (timeToDry ABSENT; boil-off REINTERPRETED as vapor-
+   * generation; BATH_OPEN_ATMOSPHERE suppressed, BATH_CONDENSER_ASSUMED emitted).
+   */
+  loop?: 'open' | 'closed';
   /** nucleatePool: open-pot pressure, Pa. Absent ⇒ 101325 (open atmosphere). */
   pressure?: number;
   /** naturalConvection: fixed bath bulk temperature, K. Absent ⇒ 194.7 (dry-ice/IPA). */

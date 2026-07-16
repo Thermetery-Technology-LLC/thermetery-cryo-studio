@@ -9,4 +9,4 @@
  * reference it before the engine (α.1) exists, and so importing the version never drags in the
  * whole bath solver (mirrors E1_ENGINE_VERSION living beside its solver).
  */
-export const E7_BATH_ENGINE_VERSION = 'e7-bath-0.2.0';
+export const E7_BATH_ENGINE_VERSION = 'e7-bath-0.3.0';
