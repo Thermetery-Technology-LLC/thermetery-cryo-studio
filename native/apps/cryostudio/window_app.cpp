@@ -422,11 +422,22 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
   return deps;
 }
 
+// Borrowed derived plate geometry for the viewport's pre-solve CAD preview + post-solve overlay
+// (web Viewport3D selectors). All references are into AppState, valid for the frame.
+cryostudio::ui::PlateViewportGeometry makePlateViewportGeometry(ShellState& st) {
+  cryostudio::ui::PlateViewportGeometry geometry;
+  geometry.mesh = st.app.plate.mesh.get();
+  geometry.bodies = &st.app.plate.bodies;
+  geometry.hiddenBodies = &st.app.plate.meshImport.hiddenBodies;
+  geometry.bounds = st.app.plate.meshBounds;
+  return geometry;
+}
+
 void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effects) {
   if (effects.plateResultAccepted && st.app.plate.result) {
     cryostudio::ui::plateViewportResultArrived(st.plateViewport, st.app.plate.result->grid.nz);
-    cryostudio::ui::refreshPlateViewport(st.app.plate.result, st.plateViewport,
-                                         makePlateViewportDeps(st));
+    cryostudio::ui::refreshPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
+                                         st.plateViewport, makePlateViewportDeps(st));
   }
   if (effects.cycleSubmission.has_value()) {
     cryostudio::WindowCycleSubmission& run = *effects.cycleSubmission;
@@ -496,8 +507,8 @@ void drawPlateLabView(ShellState& st) {
     const float centreW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kRightW - kGap);
     if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0))) {
       const cryostudio::ui::PlateViewportDeps viewportDeps = makePlateViewportDeps(st);
-      cryostudio::ui::drawPlateViewport(st.app.plate.result, st.plateViewport,
-                                        st.plateViewportCache, viewportDeps);
+      cryostudio::ui::drawPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
+                                        st.plateViewport, st.plateViewportCache, viewportDeps);
     }
     ImGui::EndChild();
 
@@ -647,8 +658,8 @@ void buildUi(ShellState& st) {
           cryostudio::ui::resetPlateViewportCamera(st.plateViewport);
           break;
         case cryostudio::WindowViewAction::RefreshPlateViewport:
-          cryostudio::ui::refreshPlateViewport(st.app.plate.result, st.plateViewport,
-                                               makePlateViewportDeps(st));
+          cryostudio::ui::refreshPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
+                                               st.plateViewport, makePlateViewportDeps(st));
           break;
         case cryostudio::WindowViewAction::ResetWorkshopCamera:
           st.workshopUi.camera = cryo::app::workshop::WorkshopCamera{};

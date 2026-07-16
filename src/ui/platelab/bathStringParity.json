@@ -6,14 +6,16 @@
     "src/ui/platelab/ControlsPanel.tsx",
     "src/ui/platelab/ChannelsCard.tsx",
     "src/ui/platelab/LoadMapEditor.tsx",
-    "src/ui/platelab/MeshPanel.tsx"
+    "src/ui/platelab/MeshPanel.tsx",
+    "src/ui/platelab/ViewportHud.tsx"
   ],
   "nativeSources": [
     "plate_panel_model.cpp",
     "results_panel_model.cpp",
     "controls_panel.cpp",
     "loadmap_editor.cpp",
-    "geometry_panel.cpp"
+    "geometry_panel.cpp",
+    "plate_viewport.cpp"
   ],
   "strings": [
     "LN2 pot",
@@ -89,6 +91,7 @@
     "Must exceed the CO₂ critical pressure — a sub-critical operating pressure is refused before the solve.",
     "supercritical h: Jackson correlation (EXPERIMENTAL)",
     "supercritical — no dryout",
-    "Mass flow ṁ"
+    "Mass flow ṁ",
+    "CAD surface"
   ]
 }
