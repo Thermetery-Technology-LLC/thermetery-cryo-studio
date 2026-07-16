@@ -242,6 +242,18 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::results_panel_model" COMMAND cryostudio_results_panel_model_test)
   set_tests_properties("cryostudio::results_panel_model" PROPERTIES LABELS "cpu;app")
 
+  # E7δ design presets: void-classification invariant + seeding + the dry-ice natural-convection
+  # solve. Links cryo_plate for voxelize/classifyVoidsSealed/simulatePlate (COOLPROP-free).
+  add_executable(cryostudio_design_presets_test
+    tests/design_presets_test.cpp)
+  target_include_directories(cryostudio_design_presets_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/support")
+  target_link_libraries(cryostudio_design_presets_test PRIVATE cryo_app cryo_plate cryo_test_support)
+  cryo_target_warnings(cryostudio_design_presets_test)
+  cryo_fp_strict(cryostudio_design_presets_test)
+  add_test(NAME "cryostudio::design_presets" COMMAND cryostudio_design_presets_test)
+  set_tests_properties("cryostudio::design_presets" PROPERTIES LABELS "cpu;app;plate")
+
   add_executable(cryostudio_plate_lab_view_model_test
     tests/plate_lab_view_model_test.cpp
     ui/platelab/plate_lab_view_model.cpp)

@@ -28,6 +28,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
+#include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
 #include "design_file.hpp"          // cryo::DesignFile (private core header)
 #include "graph_io.hpp"             // readGraph/patchGraph/patchAmbient
@@ -578,6 +579,82 @@ void AppState::failRunCycle(const EngineJobToken& token, const std::string& mess
 // --------------------------------------------------------------------------------------------
 // Plate lab transitions
 // --------------------------------------------------------------------------------------------
+
+// E7δ parametric design presets (mirror of src/domain/plate/designPresets.ts).
+PortRegion bathPotSeal(double px, double py, double pz, double wall) {
+  return PortBox{{wall, wall, pz - 0.0015}, {px - wall, py - wall, pz + 0.026}};
+}
+
+const std::vector<PlateDesignPreset>& plateDesignPresets() {
+  static const std::vector<PlateDesignPreset> presets = [] {
+    std::vector<PlateDesignPreset> v;
+    PlateDesignPreset ln2;
+    ln2.id = "ln2-pot";
+    ln2.name = "LN2 pot";
+    ln2.description =
+        "A 40 × 40 × 24 mm copper pot: liquid nitrogen poured into the interior cavity boils on "
+        "the inner walls (nucleate pool boiling) while the die is bolted to the exterior base.";
+    ln2.meshName = "LN2 pot (procedural)";
+    ln2.px = 0.04; ln2.py = 0.04; ln2.pz = 0.024; ln2.wall = 0.006; ln2.floor = 0.006;
+    ln2.material = PlateMaterial{"Copper", 390};
+    ln2.wettedMode = WettedMode::Bath;
+    ln2.load.sources = {HeatSourceRect{0.014, 0.014, 0.012, 0.012, 40, "die"}};
+    ln2.bathFamily = BathFamily::NucleatePool;
+    ln2.bathFluid = "Nitrogen";
+    ln2.bathPressure = 101325;
+    ln2.bathTemp = 194.7;
+    ln2.bathPouredBasis = "mass";
+    ln2.bathPouredValue = 0.006;
+    v.push_back(ln2);
+
+    PlateDesignPreset dry;
+    dry.id = "dry-ice-pot";
+    dry.name = "Dry-ice bath";
+    dry.description =
+        "A wider/shallower 60 × 60 × 16 mm copper pot: a dry-ice/IPA slurry poured into the "
+        "interior cavity cools the inner walls by natural convection while the die is bolted to "
+        "the base.";
+    dry.meshName = "Dry-ice pot (procedural)";
+    dry.px = 0.06; dry.py = 0.06; dry.pz = 0.016; dry.wall = 0.006; dry.floor = 0.006;
+    dry.material = PlateMaterial{"Copper", 390};
+    dry.wettedMode = WettedMode::Bath;
+    dry.load.sources = {HeatSourceRect{0.02, 0.02, 0.02, 0.02, 30, "die"}};
+    dry.bathFamily = BathFamily::NaturalConvection;
+    dry.bathFluid = "IPA";
+    dry.bathPressure = 101325;
+    dry.bathTemp = 194.7;
+    dry.bathPouredBasis = "volume";
+    dry.bathPouredValue = 1.5e-5;
+    v.push_back(dry);
+    return v;
+  }();
+  return presets;
+}
+
+// loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
+// resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
+// id ⇒ no-op (matches the web find-or-return).
+void AppState::loadPlateDesignPreset(const std::string& id) {
+  const std::vector<PlateDesignPreset>& presets = plateDesignPresets();
+  const PlateDesignPreset* preset = nullptr;
+  for (const PlateDesignPreset& p : presets) {
+    if (p.id == id) { preset = &p; break; }
+  }
+  if (!preset) return;
+  setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateBathPotMesh(
+                   preset->px, preset->py, preset->pz, preset->wall, preset->floor)),
+               preset->meshName);
+  plate.material = preset->material;
+  plate.wettedMode = preset->wettedMode;
+  plate.load = preset->load;
+  plate.channels.bathFamily = preset->bathFamily;
+  plate.channels.bathFluid = preset->bathFluid;
+  plate.channels.bathPressure = preset->bathPressure;
+  plate.channels.bathTemp = preset->bathTemp;
+  plate.channels.bathPouredBasis = preset->bathPouredBasis;
+  plate.channels.bathPouredValue = preset->bathPouredValue;
+  plate.channels.bathSeal = bathPotSeal(preset->px, preset->py, preset->pz, preset->wall);
+}
 
 // setPlateMesh (plateMeshState.ts replacePlateMesh): triangles = positions/9, bounds via meshBoundsOf, result
 // reset; expectedMeshName resolves when the imported name matches the pending hint. E4/P1:

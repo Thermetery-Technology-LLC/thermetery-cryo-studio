@@ -1,6 +1,7 @@
 import type { PlateSimResult } from '../engine/types';
 import { getEngine } from '../engine/worker/client';
 import { selectPlateChannelCycleContext } from '../domain/graph/plateChannelContext';
+import { plateDesignPresets } from '../domain/plate/designPresets';
 import { canonicalHeatSources } from '../domain/plate/loadMap';
 import type { AppStoreGet, AppStoreSet, PlateLabState, PlateSlice } from './appStoreTypes';
 import { finishEngineJob, ownsEngineJob, startEngineJob } from './engineCoordinator';
@@ -97,6 +98,34 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       const state = get();
       set({
         plate: replacePlateMesh(state.plate, mesh, name),
+        plateInputRevision: state.plateInputRevision + 1,
+      });
+    },
+    loadPlateDesignPreset: (id) => {
+      const preset = plateDesignPresets.find((p) => p.id === id);
+      if (!preset) return;
+      const state = get();
+      // Seed the mesh (clears the stale result like setPlateMesh), then the plate config +
+      // channels-UI bath keys the store re-derives the runtime BathSpec from (δ.0). Absent bath
+      // keys keep their current values; the preset sets every bath key so the design is runnable.
+      const withMesh = replacePlateMesh(state.plate, preset.buildMesh(), preset.meshName);
+      set({
+        plate: {
+          ...withMesh,
+          material: preset.material,
+          wettedMode: preset.wettedMode,
+          load: preset.load,
+          channels: {
+            ...withMesh.channels,
+            bathFamily: preset.bath.family,
+            bathFluid: preset.bath.fluid,
+            bathPressure: preset.bath.pressure,
+            bathTemp: preset.bath.bathTemp,
+            bathPouredBasis: preset.bath.pouredBasis,
+            bathPouredValue: preset.bath.pouredValue,
+            bathSeal: preset.bath.seal,
+          },
+        },
         plateInputRevision: state.plateInputRevision + 1,
       });
     },

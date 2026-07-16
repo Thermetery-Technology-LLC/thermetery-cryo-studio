@@ -173,6 +173,49 @@ export function generateBathPot(): TriangleMesh {
  * from-CAD topology that exercises the ISOLATED_SOLID / POWER_DROPPED path on
  * the E1 coupled-channels branch (validation case plate-e1-detached-solid).
  */
+/**
+ * Parametric bath POT (E7δ preset generator, D-E7-16). Same construction as generateBathPot
+ * (which stays byte-frozen for the α goldens) but with the outer box, wall, and floor as
+ * parameters: an outer PX × PY × PZ block with a rectangular interior cavity carved from the top
+ * down to a `floor`-thick base, `wall`-thick sides. The die is bolted to the EXTERIOR base; the
+ * coolant is poured INSIDE the cavity, which is OPEN at the top — the caller seals the rim
+ * (bathPotSeal) so the interior classifies VOID_INTERNAL (D-E7-18). Only the horizontal faces
+ * drive the z-column ray parity; the vertical walls are emitted for a watertight manifold.
+ */
+export function generateBathPotMesh(
+  px: number,
+  py: number,
+  pz: number,
+  wall: number,
+  floor: number,
+): TriangleMesh {
+  const cx0 = wall;
+  const cx1 = px - wall;
+  const cy0 = wall;
+  const cy1 = py - wall;
+  const t: number[] = [];
+
+  // --- horizontal faces (drive voxelization) -------------------------------------------------
+  quad(t, [0, 0, 0], [0, py, 0], [px, py, 0], [px, 0, 0]); // outer bottom, −z
+  quad(t, [0, 0, pz], [px, 0, pz], [px, cy0, pz], [0, cy0, pz]); // rim front (y < cy0)
+  quad(t, [0, cy1, pz], [px, cy1, pz], [px, py, pz], [0, py, pz]); // rim back (y > cy1)
+  quad(t, [0, cy0, pz], [cx0, cy0, pz], [cx0, cy1, pz], [0, cy1, pz]); // rim left (x < cx0)
+  quad(t, [cx1, cy0, pz], [px, cy0, pz], [px, cy1, pz], [cx1, cy1, pz]); // rim right (x > cx1)
+  quad(t, [cx0, cy0, floor], [cx1, cy0, floor], [cx1, cy1, floor], [cx0, cy1, floor]); // cavity floor
+
+  // --- vertical faces (skipped by the z-ray; emitted for a watertight manifold) --------------
+  quad(t, [0, 0, 0], [px, 0, 0], [px, 0, pz], [0, 0, pz]); // y=0, −y
+  quad(t, [0, py, 0], [0, py, pz], [px, py, pz], [px, py, 0]); // y=py, +y
+  quad(t, [0, 0, 0], [0, 0, pz], [0, py, pz], [0, py, 0]); // x=0, −x
+  quad(t, [px, 0, 0], [px, py, 0], [px, py, pz], [px, 0, pz]); // x=px, +x
+  quad(t, [cx0, cy0, floor], [cx0, cy0, pz], [cx0, cy1, pz], [cx0, cy1, floor]); // x=cx0, +x
+  quad(t, [cx1, cy0, floor], [cx1, cy1, floor], [cx1, cy1, pz], [cx1, cy0, pz]); // x=cx1, −x
+  quad(t, [cx0, cy0, floor], [cx1, cy0, floor], [cx1, cy0, pz], [cx0, cy0, pz]); // y=cy0, +y
+  quad(t, [cx0, cy1, floor], [cx0, cy1, pz], [cx1, cy1, pz], [cx1, cy1, floor]); // y=cy1, −y
+
+  return { positions: new Float32Array(t) };
+}
+
 export function generateSamplePlateDetached(): TriangleMesh {
   const plate = generateSamplePlate();
   const island = makeBoxMesh([0.065, 0.025, 0], [0.075, 0.035, 0.008]);

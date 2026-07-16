@@ -69,6 +69,8 @@ export interface PlateSlice {
   /** Replace the load map and mirror its total into the first linked cold-plate node. */
   applyLoadSources(sources: HeatSourceRect[]): void;
   setPlateMesh(mesh: TriangleMesh | null, name: string | null): void;
+  /** E7δ: seed the plate slice (mesh + config + bath keys) from a parametric design preset. */
+  loadPlateDesignPreset(id: string): void;
   importPlateMesh(mesh: TriangleMesh, name: string): void;
   setMeshImport(patch: Partial<MeshImportSettings>): void;
   runPlate(): Promise<void>;

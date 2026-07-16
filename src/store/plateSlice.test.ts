@@ -480,3 +480,52 @@ describe('plateSlice load-map bridge', () => {
     expect(harness.updateNodeData).toHaveBeenCalledWith('plate-1', { Q: 400 });
   });
 });
+
+describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
+  it('seeds mesh + bath config for the LN2 pot and rederives a runnable bath input', () => {
+    const harness = createHarness();
+    const before = harness.get().plateInputRevision;
+
+    harness.get().loadPlateDesignPreset('ln2-pot');
+
+    const plate = harness.get().plate;
+    expect(plate.mesh).not.toBeNull();
+    expect(plate.meshName).toBe('LN2 pot (procedural)');
+    expect(plate.wettedMode).toBe('bath');
+    expect(plate.material).toEqual({ name: 'Copper', k: 390 });
+    expect(plate.load.sources[0].label).toBe('die');
+    expect(plate.channels.bathFamily).toBe('nucleatePool');
+    expect(plate.channels.bathFluid).toBe('Nitrogen');
+    expect(plate.channels.bathPouredBasis).toBe('mass');
+    expect(plate.channels.bathSeal).toEqual({
+      shape: 'box',
+      min: [0.006, 0.006, 0.0225],
+      max: [0.034, 0.034, 0.05],
+    });
+    expect(harness.get().plateInputRevision).toBe(before + 1);
+    // The store re-derives a runnable BathSpec (nucleatePool carries pressure + the seal).
+    const bath = harness.get().effectiveBathSpec();
+    expect(bath).toMatchObject({ family: 'nucleatePool', fluid: 'Nitrogen', pressure: 101325 });
+    expect(bath?.poured).toEqual({ massKg: 0.006 });
+  });
+
+  it('seeds the dry-ice pot with a naturalConvection volume-poured bath', () => {
+    const harness = createHarness();
+    harness.get().loadPlateDesignPreset('dry-ice-pot');
+    const plate = harness.get().plate;
+    expect(plate.channels.bathFamily).toBe('naturalConvection');
+    expect(plate.channels.bathFluid).toBe('IPA');
+    expect(plate.channels.bathPouredBasis).toBe('volume');
+    const bath = harness.get().effectiveBathSpec();
+    expect(bath).toMatchObject({ family: 'naturalConvection', fluid: 'IPA', bathTemp: 194.7 });
+    expect(bath?.poured).toEqual({ volumeM3: 1.5e-5 });
+  });
+
+  it('ignores an unknown preset id', () => {
+    const harness = createHarness();
+    const before = harness.get().plateInputRevision;
+    harness.get().loadPlateDesignPreset('nope');
+    expect(harness.get().plateInputRevision).toBe(before);
+    expect(harness.get().plate.wettedMode).toBe('internalChannels');
+  });
+});

@@ -106,6 +106,24 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
   if (ui.geoError.has_value()) errorText(*ui.geoError);
 
+  // E7δ: parametric design presets (MeshPanel.tsx "Load design preset"). A one-shot combo that
+  // seeds the mesh + bath cooling mode + interior cavity seal.
+  mutedText("Load design preset");
+  ImGui::PushID("design-preset");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##c", "Choose a design…")) {
+    for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets()) {
+      if (ImGui::Selectable(preset.name.c_str(), false)) {
+        st.loadPlateDesignPreset(preset.id);
+        ui.geoError = std::nullopt;
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", preset.description.c_str());
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::PopID();
+  hintText("Procedural pot designs seed the mesh, bath cooling mode, and interior cavity seal.");
+
   // E4/P1: load-face / center / body-visibility controls (MeshPanel.tsx additions). Disabled
   // (but visible -- feature discoverable) when there's nothing to transform yet: no import has
   // landed in this session AND the saved settings are still identity defaults.

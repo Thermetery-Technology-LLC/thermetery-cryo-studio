@@ -170,4 +170,33 @@ cryo::TriangleMesh generateBathPot() {
   return {std::move(t)};
 }
 
+// 1:1 port of src/engine/plate/sample.ts generateBathPotMesh() — the parametric E7δ preset pot
+// (generateBathPot stays byte-frozen for the α goldens). Vertex/triangle emission ORDER mirrors
+// the TS verbatim.
+cryo::TriangleMesh generateBathPotMesh(double px, double py, double pz, double wall, double floor) {
+  const double cx0 = wall;
+  const double cx1 = px - wall;
+  const double cy0 = wall;
+  const double cy1 = py - wall;
+  std::vector<float> t;
+
+  quad(t, {0, 0, 0}, {0, py, 0}, {px, py, 0}, {px, 0, 0});
+  quad(t, {0, 0, pz}, {px, 0, pz}, {px, cy0, pz}, {0, cy0, pz});
+  quad(t, {0, cy1, pz}, {px, cy1, pz}, {px, py, pz}, {0, py, pz});
+  quad(t, {0, cy0, pz}, {cx0, cy0, pz}, {cx0, cy1, pz}, {0, cy1, pz});
+  quad(t, {cx1, cy0, pz}, {px, cy0, pz}, {px, cy1, pz}, {cx1, cy1, pz});
+  quad(t, {cx0, cy0, floor}, {cx1, cy0, floor}, {cx1, cy1, floor}, {cx0, cy1, floor});
+
+  quad(t, {0, 0, 0}, {px, 0, 0}, {px, 0, pz}, {0, 0, pz});
+  quad(t, {0, py, 0}, {0, py, pz}, {px, py, pz}, {px, py, 0});
+  quad(t, {0, 0, 0}, {0, 0, pz}, {0, py, pz}, {0, py, 0});
+  quad(t, {px, 0, 0}, {px, py, 0}, {px, py, pz}, {px, 0, pz});
+  quad(t, {cx0, cy0, floor}, {cx0, cy0, pz}, {cx0, cy1, pz}, {cx0, cy1, floor});
+  quad(t, {cx1, cy0, floor}, {cx1, cy1, floor}, {cx1, cy1, pz}, {cx1, cy0, pz});
+  quad(t, {cx0, cy0, floor}, {cx1, cy0, floor}, {cx1, cy0, pz}, {cx0, cy0, pz});
+  quad(t, {cx0, cy1, floor}, {cx0, cy1, pz}, {cx1, cy1, pz}, {cx1, cy1, floor});
+
+  return {std::move(t)};
+}
+
 }  // namespace cryo::plate

@@ -235,6 +235,35 @@ struct PlateLabState {
 };
 
 // --------------------------------------------------------------------------------------------
+// E7δ parametric plate DESIGN presets (D-E7-16; mirror of src/domain/plate/designPresets.ts).
+// --------------------------------------------------------------------------------------------
+
+/// Top-seal box over a pot's open rim (mirror of designPresets.ts bathPotSeal). The 40×40×24 mm
+/// LN2 pot reproduces the α-golden seal exactly.
+PortRegion bathPotSeal(double px, double py, double pz, double wall);
+
+/// A parametric design preset: a procedural pot mesh + the plate config + channels-UI bath keys.
+struct PlateDesignPreset {
+  std::string id;
+  std::string name;
+  std::string description;
+  std::string meshName;
+  double px{0}, py{0}, pz{0}, wall{0}, floor{0};  ///< generateBathPotMesh params
+  PlateMaterial material;
+  WettedMode wettedMode{WettedMode::Bath};
+  LoadMap load;
+  BathFamily bathFamily{BathFamily::NucleatePool};
+  std::string bathFluid;
+  double bathPressure{101325};
+  double bathTemp{194.7};
+  std::string bathPouredBasis{"volume"};
+  double bathPouredValue{1e-5};
+};
+
+/// The shipped design presets (LN2 pot + dry-ice pot). Registry order mirrors the web.
+const std::vector<PlateDesignPreset>& plateDesignPresets();
+
+// --------------------------------------------------------------------------------------------
 // AppState
 // --------------------------------------------------------------------------------------------
 
@@ -344,6 +373,9 @@ class AppState {
   /// Native panels edit typed plate fields directly; call once for each committed input edit.
   void markPlateInputChanged() { ++plateInputRevision; }
   void setPlateMesh(std::shared_ptr<const TriangleMesh> mesh, std::optional<std::string> name);
+  /// E7δ: seed the plate slice (mesh + config + channels-UI bath keys) from a parametric design
+  /// preset by id (mirror of the web loadPlateDesignPreset store action). Unknown id ⇒ no-op.
+  void loadPlateDesignPreset(const std::string& id);
   /// STL-import entry (web importPlateMesh): keeps the current meshImport when `name`
   /// matches expectedMeshName or the current meshName (a saved design's transforms re-apply
   /// on re-import of its named STL), else resets meshImport to defaults; derives via
