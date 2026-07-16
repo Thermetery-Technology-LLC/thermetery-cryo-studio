@@ -13,6 +13,8 @@
 #include "bath.hpp"          // runBath, decorateBathResult (E7α bath family)
 #include "bath_ipa_props.hpp"  // ipaLiquidProps (naturalConvection IPA liquid table, E7α.3)
 #include "cryo/plate/channels/couple.hpp"  // runCoupledChannels
+#include "cryo/plate/channels/singlePhase/couple.hpp"  // runSinglePhaseChannels (E7β)
+#include "cryo/plate/channels/singlePhase/warnings.hpp"  // spPropsRange (E7β)
 #include "cryo/plate/channels/label.hpp"    // classifyVoidsSealed (E7α bath interior cavity)
 #include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
 #include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, collectBoundaryFaces, findLoadedCells}
@@ -183,7 +185,8 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input, const std::optional<cryo::SatTable>& table,
     cc::ConductionBackend* backend,
-    const std::function<void(std::optional<double>, const std::string&)>& onProgress) {
+    const std::function<void(std::optional<double>, const std::string&)>& onProgress,
+    const std::optional<cryo::LiquidPropTable>& liquidTable) {
   const auto progress = [&](double pct, const std::string& note) {
     if (onProgress) onProgress(std::optional<double>(pct), note);
   };
@@ -441,9 +444,49 @@ cryo::PlateSimResult simulatePlate(
     return result;
   }
 
-  // --- E1 coupled-channels branch ------------------------------------------------------------
+  // --- E7β single-phase (waterblock) branch + E1 coupled-channels branch ---------------------
   if (input.channels.has_value()) {
-    if (table.has_value()) {
+    // E7β: channels.phase == singlePhase + a LiquidPropTable ⇒ the sensible march (boiling closure
+    // never reached). Absent/twoPhase falls to the E1 branch (byte-identical). Mirror of index.ts.
+    if (input.channels->phase.has_value() &&
+        *input.channels->phase == cryo::ChannelPhase::SinglePhase) {
+      if (liquidTable.has_value()) {
+        SinglePhaseCoupleArgs spargs;
+        spargs.input = input;
+        spargs.grid = grid;
+        spargs.table = *liquidTable;
+        spargs.neumann = neumann;
+        spargs.appliedPower = appliedPower;
+        spargs.backend = be;
+        if (onProgress) spargs.onProgress = onProgress;
+        const SinglePhaseCoupleOutcome outcome = runSinglePhaseChannels(spargs);
+        if (outcome.ok) {
+          for (const auto& w : outcome.warnings) warnings.push_back(w);
+          if (outcome.sol.excludedSolidCells > 0) {
+            warnings.push_back(
+                W("ISOLATED_SOLID", WarningSeverity::Warning, "Isolated solid island(s) excluded."));
+            appliedPower -= outcome.sol.excludedPower;
+            droppedPower += outcome.sol.excludedPower;
+          }
+          if (!outcome.sol.ok)
+            warnings.push_back(W("NO_CONVERGENCE", WarningSeverity::Critical,
+                                 outcome.sol.error.empty() ? "Conduction solve did not converge."
+                                                           : outcome.sol.error));
+          cryo::PlateSimResult result = finalizeResult(
+              input, grid, outcome.sol, outcome.robin, loadedCellPower, contactTracks, appliedPower,
+              droppedPower, outcome.wettedArea, faceArea, warnings,
+              // Rjc against the coolant inlet temperature (the meaningful single-phase reference).
+              input.channels->inletTemperature);
+          progress(100, "done");
+          result.channels = outcome.channels;
+          result.provenance = outcome.provenance;
+          return result;
+        }
+        for (const auto& w : outcome.warnings) warnings.push_back(w);  // fatal → fall through to E0
+      } else {
+        warnings.push_back(spPropsRange(input.channels->refrigerant, "liquid-property table unavailable"));
+      }
+    } else if (table.has_value()) {
       CoupleArgs cargs;
       cargs.input = input;
       cargs.grid = grid;

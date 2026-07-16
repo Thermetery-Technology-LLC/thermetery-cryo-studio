@@ -17,14 +17,17 @@
 #include <string>
 
 #include "cryo/conduction.hpp"  // ConductionBackend
-#include "cryo/types.hpp"       // PlateSimInput, PlateSimResult, SatTable
+#include "cryo/types.hpp"       // PlateSimInput, PlateSimResult, SatTable, LiquidPropTable
 
 namespace cryo::plate {
 
+/// `liquidTable` (E7β) is present-IFF the input carries `channels.phase == 'singlePhase'`; the
+/// single-phase branch consumes it (mirror of runPlateSim's 4th arg). Absent ⇒ the E1/E0 paths.
 cryo::PlateSimResult simulatePlate(
     const cryo::PlateSimInput& input,
     const std::optional<cryo::SatTable>& table,
     cryo::conduction::ConductionBackend* backend = nullptr,
-    const std::function<void(std::optional<double>, const std::string&)>& onProgress = {});
+    const std::function<void(std::optional<double>, const std::string&)>& onProgress = {},
+    const std::optional<cryo::LiquidPropTable>& liquidTable = std::nullopt);
 
 }  // namespace cryo::plate
