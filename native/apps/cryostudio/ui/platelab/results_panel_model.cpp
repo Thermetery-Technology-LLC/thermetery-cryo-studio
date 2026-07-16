@@ -10,6 +10,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
 #include "ui/platelab/plate_panel_model.hpp"  // bathSelectionLabel (the ε bath title, single-sourced)
+#include "ui/platelab/plate_warning_codes.hpp"  // warning-code constants (ui NOTE 7)
 
 namespace cryostudio::ui {
 
@@ -221,9 +222,10 @@ PlateResultsView presentPlateResults(
     const cryo::BathResult& bath = *result->bath;
     // E7ε: a CLOSED loop (BATH_CONDENSER_ASSUMED) reinterprets boil-off as a vapor-generation rate
     // and surfaces the condenser duty (derived ≡ poolDuty in the UI, never a new engine field).
+    // Key on the registry code constant, not a bare string literal (ui NOTE 7).
     bool closed = false;
     for (const cryo::SimWarning& w : result->warnings) {
-      if (w.code == "BATH_CONDENSER_ASSUMED") { closed = true; break; }
+      if (std::string_view(w.code) == kBathCondenserAssumed) { closed = true; break; }
     }
     std::vector<PlateResultRow> rows;
     rows.push_back(row("Liquid level", fmt(bath.levelFraction * 100.0, 1) + " %"));
@@ -274,11 +276,22 @@ PlateResultsView presentPlateResults(
     }
     view.tec = std::move(tecView);
   } else {
+    // No valid stages, but a TEC may be configured: frame WHY it produced none so the configured
+    // TEC never silently vanishes (ui NOTE 5). Both notes key on the registry code constants (NOTE 7).
+    //  - THERMAL_RUNAWAY: no steady state (composed with kEmDash, so out of the string-parity gate).
+    //  - UNSUPPORTED_MODE: the plate ran in a channels/single-phase/bath mode where the TEC is not
+    //    applied — a plain literal, gated in bathStringParity.json.
+    bool runaway = false;
+    bool unsupported = false;
     for (const cryo::SimWarning& w : result->warnings) {
-      if (w.code == "TEC_THERMAL_RUNAWAY") {
-        view.tec = PlateTecView{{}, std::string("TEC removed ") + kEmDash + " no steady state"};
-        break;
-      }
+      const std::string_view code(w.code);
+      if (code == kTecThermalRunaway) runaway = true;
+      else if (code == kTecUnsupportedMode) unsupported = true;
+    }
+    if (runaway) {
+      view.tec = PlateTecView{{}, std::string("TEC removed ") + kEmDash + " no steady state"};
+    } else if (unsupported) {
+      view.tec = PlateTecView{{}, "TEC not applied in this cooling mode"};
     }
   }
 

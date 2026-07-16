@@ -10,6 +10,8 @@
 #include <variant>
 
 #include "ui/platelab/results_panel_model.hpp"
+#include "ui/platelab/plate_warning_codes.hpp"  // UI warning-code constants (ui NOTE 7)
+#include "warnings_registry.hpp"                 // isRegisteredCode (core/src, public include path)
 
 namespace {
 
@@ -362,6 +364,28 @@ int main() {
             runawayReady.tec->note == "TEC removed " + kEmDash + " no steady state",
         "thermal runaway renders 'TEC removed — no steady state' (E7γ)");
   result.warnings.clear();
+
+  // ui NOTE 5: a TEC configured on a channels/single-phase/bath plate emits TEC_UNSUPPORTED_MODE and
+  // no stages — frame it so the configured TEC never silently vanishes.
+  cryo::SimWarning unsupported;
+  unsupported.code = "TEC_UNSUPPORTED_MODE";
+  unsupported.severity = cryo::WarningSeverity::Critical;
+  result.warnings = {unsupported};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& unsupportedReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(unsupportedReady.tec.has_value() && unsupportedReady.tec->stages.empty() &&
+            unsupportedReady.tec->note == "TEC not applied in this cooling mode",
+        "unsupported mode renders 'TEC not applied in this cooling mode' (ui NOTE 5)");
+  result.warnings.clear();
+
+  // ui NOTE 7: the result model keys the relabel/framing on these warning-code constants (not bare
+  // literals). Assert each is a REGISTERED engine code (warnings_registry), so a rename that updates
+  // the engine + registry but not plate_warning_codes.hpp fails loudly here rather than silently
+  // breaking the closed-loop relabel / degraded-TEC framing.
+  check(cryo::isRegisteredCode(std::string(cryostudio::ui::kBathCondenserAssumed)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kTecThermalRunaway)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kTecUnsupportedMode)),
+        "UI warning-code constants are registered engine codes (ui NOTE 7)");
   // No TEC configured ⇒ tec absent.
   check(!std::get<PlateResultsReadyView>(
              cryostudio::ui::presentPlateResults(&result, false, nullptr))

@@ -1,5 +1,5 @@
 {
-  "_comment": "E7δ Plate-Lab UI string-parity contract (ui F2 / regress#8; GENERALIZED at δ-final beyond the α bath strings to cover the E7β single-phase, E7γ TEC, and E7ε loop/fluid mirrored strings — the file name is kept to avoid churning the two gate imports; recorded in the δ-final status section). The SINGLE source of truth for the mirrored Plate-Lab strings. Both engines verify their own UI sources against this list: bathStringParity.test.ts (web) and cryostudio::bath_string_parity (native). A one-sided edit to any listed string makes that side's source stop containing the manifest entry, so that side's gate fails until the manifest AND the other engine are updated too — a one-sided edit cannot ship CI-green. Each entry is matched after a normalization that collapses ASCII whitespace runs and removes JS/C++ adjacent-literal concatenation joins (' + ' / \" + \" / \" \"), so JSX line-wraps and C++ literal splits are format-agnostic. Special chars are raw UTF-8 on both sides (U+2248 approx, U+2212 minus, U+00B0 degree, U+2014 em-dash) and pass through untouched. Composed-with-VARIABLE readouts (e.g. \"cm\"+kSuperscriptTwo, or the runaway note built with kEmDash) are out of scope for this substring gate — only strings that are LITERALS on both sides are listed.",
+  "_comment": "E7δ Plate-Lab UI string-parity contract (ui F2 / regress#8; GENERALIZED at δ-final beyond the α bath strings to cover the E7β single-phase, E7γ TEC, and E7ε loop/fluid mirrored strings — the file name is kept to avoid churning the two gate imports; recorded in the δ-final status section). At δ-final review it was EXTENDED (ui MAJOR 1 / regress NOTE 4) to close the exhaustiveness gap flagged on the TEC panel: the 7 TEC datasheet-entry labels + the COP readout + the 8 per-field TEC datasheet tooltips (ui NOTE 6, now mirrored native-side) + the family-generic 'Nucleate pool' bath-title fallback (ui#4) + the 'TEC not applied in this cooling mode' unsupported-mode note (ui NOTE 5) are all now gated. The SINGLE source of truth for the mirrored Plate-Lab strings. Both engines verify their own UI sources against this list: bathStringParity.test.ts (web) and cryostudio::bath_string_parity (native). A one-sided edit to any listed string makes that side's source stop containing the manifest entry, so that side's gate fails until the manifest AND the other engine are updated too — a one-sided edit cannot ship CI-green. Each entry is matched after a normalization that collapses ASCII whitespace runs and removes JS/C++ adjacent-literal concatenation joins (' + ' / \" + \" / \" \"), so JSX line-wraps and C++ literal splits are format-agnostic. Special chars are raw UTF-8 on both sides (U+2248 approx, U+2212 minus, U+00B0 degree, U+2014 em-dash, U+0394 capital delta) and pass through untouched. Composed-with-VARIABLE readouts (e.g. \"cm\"+kSuperscriptTwo, or the runaway note built with kEmDash) are out of scope for this substring gate — only strings that are LITERALS on both sides are listed; exhaustiveness is still not machine-enforced (recorded residual limitation).",
   "webSources": [
     "src/ui/platelab/platePanelModel.ts",
     "src/ui/platelab/resultsPanelModel.ts",
@@ -63,6 +63,24 @@
     "Qc pumped",
     "Qh rejected",
     "Electrical power",
-    "Load design preset"
+    "Load design preset",
+    "Qmax",
+    "ΔTmax",
+    "Imax",
+    "Vmax",
+    "Th_ref",
+    "I drive",
+    "modules",
+    "COP",
+    "Nucleate pool",
+    "TEC not applied in this cooling mode",
+    "Insert a thermoelectric cooler stage between the die and the plate",
+    "Datasheet max cooling Qmax @ ΔT=0, per module",
+    "Datasheet max lift ΔTmax @ Qc=0, per module",
+    "Datasheet max drive current Imax",
+    "Datasheet max voltage Vmax, per module",
+    "Hot-side reference temperature the maxima are quoted at",
+    "User-set drive current — the independent knob",
+    "Series/parallel module count (blank = 1)"
   ]
 }

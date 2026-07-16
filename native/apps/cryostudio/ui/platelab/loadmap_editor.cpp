@@ -452,6 +452,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         ca::applyLoadSources(st, next);
         sources = st.plate.load.sources;
       }
+      // ui NOTE 6: the per-field datasheet tooltips, byte-verbatim from LoadMapEditor.tsx (title=).
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", "Insert a thermoelectric cooler stage between the die and the plate");
       if (sources[i].tec.has_value()) {
         const cryo::TecStageSpec ts = *sources[i].tec;
         // Each committed field patches the tec sub-object; modules ≤ 1 clears (canonical-absent).
@@ -470,20 +473,22 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           double min;
           const char* suffix;
           int which;  // 0=qMax 1=dtMax 2=iMax 3=vMax 4=thRef 5=current 6=modules
+          const char* tip;  // ui NOTE 6: per-field datasheet tooltip, byte-verbatim from the web
         };
         const TecField fields[] = {
-            {"Qmax", ts.qMax, 1, 0.0, "W", 0},
-            {"ΔTmax", ts.dtMax, 1, 0.0, "K", 1},
-            {"Imax", ts.iMax, 2, 0.0, "A", 2},
-            {"Vmax", ts.vMax, 2, 0.0, "V", 3},
-            {"Th_ref", ts.thRef, 1, 1.0, "K", 4},
-            {"I drive", ts.current, 2, 0.0, "A", 5},
-            {"modules", ts.modules.value_or(1), 0, 1.0, nullptr, 6},
+            {"Qmax", ts.qMax, 1, 0.0, "W", 0, "Datasheet max cooling Qmax @ ΔT=0, per module"},
+            {"ΔTmax", ts.dtMax, 1, 0.0, "K", 1, "Datasheet max lift ΔTmax @ Qc=0, per module"},
+            {"Imax", ts.iMax, 2, 0.0, "A", 2, "Datasheet max drive current Imax"},
+            {"Vmax", ts.vMax, 2, 0.0, "V", 3, "Datasheet max voltage Vmax, per module"},
+            {"Th_ref", ts.thRef, 1, 1.0, "K", 4, "Hot-side reference temperature the maxima are quoted at"},
+            {"I drive", ts.current, 2, 0.0, "A", 5, "User-set drive current — the independent knob"},
+            {"modules", ts.modules.value_or(1), 0, 1.0, nullptr, 6, "Series/parallel module count (blank = 1)"},
         };
         for (int f = 0; f < 7; ++f) {
           if (f % 4 != 0) ImGui::SameLine();
           ImGui::PushID(100 + f);
           textColored(kMuted, fields[f].lbl);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", fields[f].tip);
           ImGui::SameLine();
           std::optional<double> v = plateNumberField(ui, "##lm_tec", fields[f].value,
                                                       fields[f].digits, fields[f].min,

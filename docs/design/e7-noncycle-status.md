@@ -841,3 +841,119 @@ skipped — the optional [S] pairing; recorded below).
 6. **The generalized string manifest** — 47 strings, but exhaustiveness is NOT enforced (the gate
    checks listed strings appear, not that every mirrored string is listed). A newly-added mirrored
    string that a lane forgets to list ships un-gated. Consider an exhaustiveness pass at the epic gate.
+
+### δ-final adversarial review — disposition (E7δ-final remediation)
+
+Three lens reviews ran against `591912a..e8de223` (persistence/round-trip/byte-stability; UI mirror +
+rendering semantics; regressions + spec compliance + epic-gate readiness). Remediation landed in two
+commits off `e8de223`: **commit 1 `f1c9ccd`** (persistence + correctness) and **commit 2** (this doc's
+commit: manifest + rendering hygiene). Engine solver sources were NOT touched; NO goldens/validation
+changes (`git diff e8de223 -- validation/` empty throughout); 24/24 goldens byte-identical. Every
+finding is dispositioned below.
+
+**FOLDED (fixed this milestone):**
+- **persist F3 / regress byte-stability — `bathLoop:"open"` inserted on re-save.** The loop key now
+  emits strictly default⇒absent (open = default = absent), both engines (`serializeChannelsSection` /
+  `channelsToOjson`); `isDefaultBathConfig` still gates the block on the loop so a closed loop persists.
+  Byte-stability regression added web (`designFile.test.ts`: pre-δ-final non-default-bath OPEN design
+  re-saves with no `bathLoop` key, exact bath-block key order pinned) + native (`app_state_test.cpp`).
+- **ui#2 — naturalConvection + persisted `bathLoop:'closed'` refused-solve dead-end.** Coerced
+  loop→open for naturalConvection at the store boundary: both sanitizers (`sanitizeChannelsUI` +
+  `design_file.cpp`) AND all three derivation sites (`selectEffectiveBathSpec` / `effectiveBathSpec` /
+  `design_lower`), lockstep, so the design loads runnable. Engine refusal (`BATH_LOOP_INVALID`) kept as
+  the defensive backstop. Tested both engines.
+- **ui#4 / regress#2 — bath title "LN2 pot" fallback mislabels Water/Novec.** The fallback is now
+  FAMILY-GENERIC ("Nucleate pool" for nucleatePool; "Dry-ice bath" for naturalConvection, already
+  generic), never a fluid-specific guess (`bathTitle` / `bathSelectionLabel`). New string "Nucleate
+  pool" added to the string-parity manifest. Tested both engines.
+- **persist F2 / regress NOTE 5 — the two native tec serializers not byte-cross-checked.**
+  `design_lower_bath_test.cpp` now cross-checks `loadMapToOjson`'s nested tec bytes against the ADL
+  `to_json` for a maximal `TecStageSpec`: byte-identical after canonical (sorted) ordering (a name/
+  presence/value drift fails), AND the app-path insertion order is pinned (an alphabetize-regression
+  that would diverge the design file from the web is caught). The two writers legitimately differ only
+  in key ORDER (insertion `ojson` vs sorted `json`), each matching its own web consumer.
+- **ui#3 — native `defaultTecStageSpec` hand-duplicated + un-pinned.** Moved out of the ImGui editor
+  into the pure `plate_panel_model` and pinned by `plate_panel_model_test.cpp` against the web
+  `tecDefaults.ts` seed `{57,66,6.4,14.4,300,3}` (a native-only edit fails loudly).
+- **regress#3 — the F10 void-classification invariant was gate-test-only.** Now enforced in the PRESET
+  LOAD path (`loadPlateDesignPreset`, both engines) via `presetVoidClassificationHolds` — a faithful
+  per-family replica of the test invariant (bath: exactly one enclosed cavity, interior cells present,
+  NO reachable exterior void; waterblock open slab: count 1 + interior cells). A preset that fails at
+  the current voxel size (the pots leak exterior void at dx ≳ 2.5 mm) refuses LOUDLY with a failed
+  result instead of silently seeding a wrong wetted set. Tested both engines (fails at 3 mm; clean at
+  the 1 mm default).
+- **ui MAJOR 1 / regress NOTE 4 — string-parity gate non-exhaustive (TEC grid + COP un-gated).** The
+  7 TEC datasheet labels (`Qmax` `ΔTmax` `Imax` `Vmax` `Th_ref` `I drive` `modules`) + the `COP`
+  readout added to `bathStringParity.json`. Both gate halves green. Exhaustiveness remains not
+  machine-enforced — recorded as a residual limitation (below).
+- **ui NOTE 5 — `TEC_UNSUPPORTED_MODE` had no results-panel framing.** A parallel note "TEC not
+  applied in this cooling mode" now renders (byte-verbatim both engines, in the manifest) so a
+  configured TEC on a channels/single-phase/bath plate does not silently vanish.
+- **ui NOTE 6 — native TEC panel omitted the web's 8 per-field datasheet tooltips.** All 8 added to
+  `loadmap_editor.cpp` byte-verbatim from `LoadMapEditor.tsx` and gated in the manifest (now mirrored
+  literals on both sides).
+- **ui NOTE 7 — UI keyed on hardcoded warning-code strings.** The closed-relabel / runaway /
+  unsupported keys now bind to code constants: web imports `BATH_WARNING_CODES` / `TEC_WARNING_CODES`
+  from the engine warnings modules; native uses `plate_warning_codes.hpp` (the engine's own code
+  constants are file-static in the solver sources, unreachable from the UI) with a `results_panel_model`
+  cross-check asserting each is a REGISTERED code — a rename that misses the UI fails loudly.
+
+**RECORDED (accepted, no code change):**
+- **persist NOTE F4 — native design files render integer-valued doubles as `N.0`; web writes `N`.**
+  Pre-existing (already true of `power:200`, geometry) and NON-gating: within-engine save is
+  idempotent, cross-engine SEMANTIC round-trip holds, and design files are not cross-engine byte-gated
+  (the goldens are RESULT dumps, which carry no integer-valued doubles). δ-final adds new integer
+  design-file fields (tec/sp) that inherit the asymmetry; accepted. If cross-engine design-file
+  byte-identity is ever wanted, route `DesignFile::save()` through a shared JS-number dumper.
+- **String-manifest exhaustiveness is still not machine-enforced.** The gate checks that each LISTED
+  string appears in both engines, not that every mirrored literal is listed. The known-new δ-final gap
+  (TEC grid + COP + tooltips + the two new notes) is now closed, but a future mirrored string a lane
+  forgets to list still ships un-gated. An extract-and-diff exhaustiveness lint remains a candidate for
+  the epic gate.
+
+**DEFERRED-TO-INTEGRATION (not this branch's to fix — the ζ-lane dependency):**
+- **BLOCKER (persist F1 / regress#1) — native single-phase (waterblock) SOLVE is unwired; every native
+  app/CLI path silently degrades to E0 with a critical `SP_PROPS_RANGE`.** `SolverThread::doAuto`
+  (`solver_thread.cpp:462`) and `plate_e2e_cli.cpp:173` dispatch on channels-present only, never on
+  phase, and build a two-phase `SatTable`; with `phase==SinglePhase` and `liquidTable` absent,
+  `simulatePlate` falls through to the E0 uniform-h solve. The web (`engine.worker.ts:46-51`) routes
+  `singlePhase` to `prepareSinglePhaseRun` + a `LiquidPropTable` and is correct. **Not fixable on
+  `e7/delta-final`:** the fix belongs in the native prep DISPATCHER (`preparePlateRun`), which exists
+  only on `e7/zeta`/`e7/integration`, not here. Engine physics is correct and parity-gated; only the
+  native app/CLI wiring is missing (a reviewer accepting web-only single-phase for this release could
+  downgrade to MAJOR — the plan's mirror LAW and the Gate-δ "waterblock loads→solves→sane" row do not).
+  **Resolution plan (integration-time):** port `prepareSinglePhaseRun` natively and wire it into ζ's
+  `preparePlateRun` dispatcher (`channels->phase == SinglePhase ? prepareSinglePhaseRun :
+  prepareChannelsRun`), building the Water `LiquidPropTable` and plumbing it through the mailbox/
+  `submit` to `simulatePlate`'s 5th arg (mirror of `engine.worker.ts`). **Test:** a native app-path
+  single-phase solve of the waterblock preset matches the engine-path golden physics (mixed exit
+  T ≈ 302.4 K) — the ζ supercritical precedent (drive the same solve through the app path, not a
+  hand-built `LiquidPropTable`). If the epic instead intends to defer native single-phase past the
+  gate, δ.1/δ.2 must HIDE the native single-phase phase-selector option + the waterblock preset and the
+  Gate-δ evidence row must be corrected — the gate cannot close with the row as written.
+
+### Integration-time checklist handed to the integrator (E7δ-final → ζ/integration)
+
+1. **BLOCKER wiring (above).** Port native `prepareSinglePhaseRun` into ζ's `preparePlateRun` 3-way
+   dispatch + `LiquidPropTable` plumbing through the mailbox/`submit`/`simulatePlate` 5th arg; add the
+   native app-path sp-solve test (waterblock preset ⇒ mixed exit T ≈ 302.4 K). Sites: `solver_thread.cpp`
+   (`doAuto` + `doPlate`, the 4-arg `simulatePlate` calls), `plate_e2e_cli.cpp:173` (`--run-plate`),
+   `solver_thread.hpp` mailbox (`std::optional<SatTable>` has no `LiquidPropTable` slot today).
+2. **regress NOTE 6 — ζ `ChannelPhase 'supercritical'` merge seams.** δ-final adds these UI/store/prep
+   registry-style sites the ζ supercritical value must be threaded through (none fail closed today —
+   `ChannelPhase` is treated as a 2-value string/enum with `else` branches, not exhaustive):
+   - **Phase-selector options (2→3):** `ChannelsCard.tsx` (`<select id="pl-ch-phase">`) + native
+     `controls_panel.cpp` (the `BeginCombo("##c")` phase combo).
+   - **Card field-visibility branching:** `channelsCardPresentation` `isSinglePhase`/
+     `showTwoPhaseSourceFields` in `platePanelModel.ts` + `plate_panel_model.{cpp,hpp}` — supercritical
+     needs its own field set (fluid = CO₂, inlet-T/P), not the two-phase `else`.
+   - **Results presentation:** `channelsPresentation`/`channelTableRow` `isSinglePhase` in
+     `resultsPanelModel.ts` + `results_panel_model.cpp` — supercritical exit readout.
+   - **Store spec assembly:** `selectEffectiveChannelSpec` (`plateInput.ts`), native
+     `effectiveChannelSpec` (`app_state.cpp`), and `lowerDesign` (`design_lower.cpp`) — all branch on
+     `phase==='singlePhase'`; add the supercritical branch.
+   - **String manifest:** `bathStringParity.json` (new supercritical strings).
+   - **NATIVE prep dispatch (same site as the BLOCKER):** the 2-way
+     `channels ? prepareChannelsRun : prepareFloodedRun` becomes 3-way
+     (`prepareSinglePhaseRun` now, `prepareSupercriticalRun` at ζ) with the `LiquidPropTable`/property-
+     table plumbing built for the BLOCKER.

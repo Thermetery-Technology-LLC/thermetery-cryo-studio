@@ -32,6 +32,8 @@ import {
   toGs,
 } from '../units';
 import { BATH_CHF_CRIT_RATIO, BATH_CHF_WARN_RATIO } from '../../engine/plate/bath/outputs';
+import { BATH_WARNING_CODES } from '../../engine/plate/bath/warnings';
+import { TEC_WARNING_CODES } from '../../engine/plate/tec/warnings';
 import { junctionEstimates } from './geometry';
 import { BATH_SELECTIONS } from './platePanelModel';
 
@@ -355,7 +357,9 @@ function bathPresentation(
   warnings: readonly SimWarning[],
   fluid: string | null,
 ): PlateBathPresentation {
-  const closed = warnings.some((w) => w.code === 'BATH_CONDENSER_ASSUMED');
+  // Key on the registry code constant, not a bare string literal, so a code rename is caught at
+  // compile/test time rather than silently breaking the relabel (ui NOTE 7).
+  const closed = warnings.some((w) => w.code === BATH_WARNING_CODES.BATH_CONDENSER_ASSUMED);
   const rows: PlateResultRow[] = [
     plainRow('Liquid level', `${fmt(bath.levelFraction * 100, 1)} %`),
     plainRow('Submerged area', `${fmt(bath.submergedArea * 1e4, 1)} cm²`),
@@ -419,11 +423,17 @@ function tecPresentation(
       note: null,
     };
   }
-  // No valid stages: a configured TEC that hit thermal runaway (no steady state). The critical
-  // TEC_THERMAL_RUNAWAY warning surfaces in the warning list; here the degraded field is framed
-  // explicitly so it is not read as a normal operating point (γ contracts NOTE 7).
-  if (result.warnings.some((w) => w.code === 'TEC_THERMAL_RUNAWAY')) {
+  // No valid stages, but a TEC was configured: frame WHY it produced no stages so the configured
+  // TEC never silently vanishes (only the warning list would otherwise signal it). Both notes key on
+  // the registry code constants, not bare strings, so a code rename is caught at build/test (NOTE 7).
+  //  - THERMAL_RUNAWAY: no steady state exists (the finite degraded field is not an operating point).
+  //  - UNSUPPORTED_MODE: the plate ran in a channels/single-phase/bath mode where the TEC is not
+  //    applied (commit 93ca32f emits TEC_UNSUPPORTED_MODE and no tecStages) — ui NOTE 5.
+  if (result.warnings.some((w) => w.code === TEC_WARNING_CODES.TEC_THERMAL_RUNAWAY)) {
     return { stages: [], note: 'TEC removed — no steady state' };
+  }
+  if (result.warnings.some((w) => w.code === TEC_WARNING_CODES.TEC_UNSUPPORTED_MODE)) {
+    return { stages: [], note: 'TEC not applied in this cooling mode' };
   }
   return null;
 }

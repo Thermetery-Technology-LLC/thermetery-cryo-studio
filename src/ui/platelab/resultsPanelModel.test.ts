@@ -571,6 +571,18 @@ describe('E7γ TEC stage presentation (D-E7-14)', () => {
     expect(view.tec).toEqual({ stages: [], note: 'TEC removed — no steady state' });
   });
 
+  it('frames "TEC not applied in this cooling mode" on TEC_UNSUPPORTED_MODE (no stages) — ui NOTE 5', () => {
+    // A TEC configured on a plate that ran in a channels/single-phase/bath mode emits
+    // TEC_UNSUPPORTED_MODE and no tecStages; the configured TEC must not silently vanish.
+    const unsupported: SimWarning = {
+      code: 'TEC_UNSUPPORTED_MODE',
+      severity: 'critical',
+      message: 'TEC not applied in this mode',
+    };
+    const view = ready(result({ warnings: [unsupported] }));
+    expect(view.tec).toEqual({ stages: [], note: 'TEC not applied in this cooling mode' });
+  });
+
   it('is null when no TEC was configured', () => {
     expect(ready(result()).tec).toBeNull();
   });
