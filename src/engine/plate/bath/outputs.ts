@@ -25,6 +25,12 @@ import {
 /** CHF-margin warning threshold (peak pool flux / Zuber CHF) — warn ≥ 0.7, critical ≥ 1.0. */
 export const BATH_CHF_WARN_RATIO = 0.7;
 /**
+ * CHF-margin critical threshold (peak pool flux / Zuber CHF). Single source for the `BATH_CHF_MARGIN`
+ * critical severity (bathChfMargin) AND the results-panel CHF-row tone, so the readout colour tracks
+ * the emitted-warning severity by construction (ui F1) rather than drifting from a re-hardcoded 1.0.
+ */
+export const BATH_CHF_CRIT_RATIO = 1.0;
+/**
  * Nucleate-boiling validity threshold (LN2 pot), K. Above this peak wall superheat the Cooper
  * correlation is out of validity (the boiling curve is past its nucleate peak toward CHF / film
  * boiling); E7 does not model film/transition boiling, so it warns. Pinned at ~10 K from the LN2

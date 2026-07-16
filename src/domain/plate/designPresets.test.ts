@@ -1,9 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { classifyVoidsSealed, labelComponents } from '../../engine/plate/channels/label';
+import { buildSatTable } from '../../engine/plate/channels/satTable';
 import { runPlateSim } from '../../engine/plate/index';
+import { generateBathPot, generateBathPotMesh } from '../../engine/plate/sample';
 import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
-import type { BathSpec, PlateSimInput } from '../../engine/types';
+import { getProps } from '../../engine/props';
+import type { PropsAPI } from '../../engine/props/api';
+import type { BathSpec, PlateSimInput, TriangleMesh } from '../../engine/types';
 import { bathPotSeal, plateDesignPresets } from './designPresets';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
+
+/** Exact positions-array equality — a TriangleMesh is only its positions (types.ts). */
+function meshEq(a: TriangleMesh, b: TriangleMesh): boolean {
+  if (a.positions.length !== b.positions.length) return false;
+  for (let i = 0; i < a.positions.length; i += 1) {
+    if (a.positions[i] !== b.positions[i]) return false;
+  }
+  return true;
+}
 
 function preset(id: string) {
   const p = plateDesignPresets.find((x) => x.id === id);
@@ -60,6 +79,85 @@ describe('E7δ plate design presets — void-classification invariant (D-E7-18 /
       expect(p.load.sources).toHaveLength(1);
       expect(p.load.sources[0].power).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('E7δ LN2 pot preset ↔ α golden mesh pin (regress#1 / ui F5)', () => {
+  // The LN2 preset builds its mesh with generateBathPotMesh(0.04, 0.04, 0.024, 0.006, 0.006); the
+  // `plate-bath-ln2-pot` golden builds ITS mesh with the byte-frozen generateBathPot(). The
+  // coverage argument ("the LN2 preset solve IS the golden") only holds while the two are
+  // byte-identical — nothing enforced that until now, so an ε/δ.4 edit to generateBathPotMesh
+  // could silently break the shipped preset with every gate still green. Pin it so drift is loud.
+  it('generateBathPotMesh(LN2 params) is byte-identical to the frozen generateBathPot()', () => {
+    expect(meshEq(generateBathPotMesh(0.04, 0.04, 0.024, 0.006, 0.006), generateBathPot())).toBe(
+      true,
+    );
+  });
+
+  it('the shipped LN2 preset mesh is byte-identical to the golden generator', () => {
+    const ln2 = plateDesignPresets.find((p) => p.id === 'ln2-pot')!;
+    expect(meshEq(ln2.buildMesh(), generateBathPot())).toBe(true);
+  });
+});
+
+describe('E7δ LN2 pot preset — fresh end-to-end nucleate-pool solve vs the α golden (regress#1 / ui F5)', () => {
+  let props: PropsAPI;
+  beforeAll(async () => {
+    props = await getProps();
+  });
+
+  it('solves the shipped preset and reproduces the golden boil-off / time-to-dry / peak-superheat', () => {
+    // The golden expected numbers ARE the reference (auto-syncs on any legitimate regen). The LN2
+    // preset is never solved elsewhere in δ — the LN2-only readout rows (boil-off / time-to-dry /
+    // peak wall superheat) had no test that drives them present (self-flag 5). This is a fresh
+    // delta solve of the SHIPPED preset (buildMesh + re-derived bath spec), not a transitive claim.
+    const expected = JSON.parse(
+      readFileSync(
+        path.join(REPO_ROOT, 'validation', 'golden', 'expected', 'wasm-cpu', 'plate-bath-ln2-pot.json'),
+        'utf8',
+      ),
+    ).result.bath as Record<string, number>;
+
+    const p = preset('ln2-pot');
+    const input: PlateSimInput = {
+      mesh: p.buildMesh(),
+      voxelSize: 0.002, // the golden case's voxel size (plate-bath-ln2-pot.json)
+      material: p.material,
+      hCoolant: 0,
+      Tcoolant: 77.4, // Nitrogen Tsat at 101325 Pa (the golden case's Tcoolant)
+      wettedMode: 'bath',
+      load: p.load,
+    };
+    const bath: BathSpec = {
+      family: 'nucleatePool',
+      fluid: p.bath.fluid,
+      pressure: p.bath.pressure,
+      poured: { massKg: p.bath.pouredValue },
+      seal: p.bath.seal,
+    };
+    input.bath = bath;
+
+    // The Nitrogen pool saturation table over the golden case's [pLo, pHi] band.
+    const { table } = buildSatTable(props, 'Nitrogen', 40530, 162120);
+    expect(table, 'Nitrogen sat table built').not.toBeNull();
+
+    const result = runPlateSim(input, undefined, table);
+    expect(result.ok, result.error ?? 'solve failed').toBe(true);
+    expect(result.warnings.map((w) => w.code)).toContain('BATH_OPEN_ATMOSPHERE');
+
+    const b = result.bath!;
+    expect(b, 'bath result present').toBeDefined();
+    expect(b.family).toBe('nucleatePool');
+    // The three LN2-only presentation rows must be present AND match the golden (same mesh —
+    // pinned above — same inputs ⇒ byte-identical solve on this platform).
+    expect(b.boiloffLh).toBe(expected.boiloffLh);
+    expect(b.boiloffKgS).toBe(expected.boiloffKgS);
+    expect(b.timeToDryS).toBe(expected.timeToDryS);
+    expect(b.peakWallSuperheat).toBe(expected.peakWallSuperheat);
+    expect(b.chfRatio).toBe(expected.chfRatio);
+    expect(b.poolDuty).toBe(expected.poolDuty);
+    expect(b.submergedArea).toBe(expected.submergedArea);
+    expect(b.levelFraction).toBe(expected.levelFraction);
   });
 });
 

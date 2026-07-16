@@ -8,6 +8,7 @@
 
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
 
 namespace cryostudio::ui {
 
@@ -204,9 +205,10 @@ PlateResultsView presentPlateResults(
     if (bath.timeToDryS.has_value())
       rows.push_back(row("Time to dry", fmtTimeToDry(*bath.timeToDryS)));
     if (bath.chfRatio.has_value()) {
-      const PlateResultTone tone = *bath.chfRatio >= 1.0   ? PlateResultTone::Critical
-                                   : *bath.chfRatio >= 0.7 ? PlateResultTone::Warning
-                                                           : PlateResultTone::Default;
+      const PlateResultTone tone =
+          *bath.chfRatio >= cryo::plate::BATH_CHF_CRIT_RATIO   ? PlateResultTone::Critical
+          : *bath.chfRatio >= cryo::plate::BATH_CHF_WARN_RATIO ? PlateResultTone::Warning
+                                                               : PlateResultTone::Default;
       rows.push_back(row("CHF margin", fmtChfRatio(*bath.chfRatio), tone));
     }
     if (bath.peakWallSuperheat.has_value())

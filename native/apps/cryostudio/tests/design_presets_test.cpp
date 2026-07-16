@@ -109,6 +109,29 @@ void testSeeding() {
             "unknown preset id is a no-op");
 }
 
+// regress#1 / ui F5: the LN2 preset builds its mesh with generateBathPotMesh(0.04,0.04,0.024,
+// 0.006,0.006); the `plate-bath-ln2-pot` golden builds ITS mesh with the byte-frozen
+// generateBathPot(). The "the LN2 preset solve IS the golden" coverage argument holds only while
+// the two are byte-identical — pin it so a future generateBathPotMesh edit that leaves
+// generateBathPot untouched breaks loudly (mirror of the web meshEq pin). A TriangleMesh is only
+// its positions (types.hpp), so vector equality is a full mesh hash.
+void testMeshPin() {
+  const cryo::TriangleMesh viaParams = cp::generateBathPotMesh(0.04, 0.04, 0.024, 0.006, 0.006);
+  const cryo::TriangleMesh frozen = cp::generateBathPot();
+  ct::check(viaParams.positions == frozen.positions,
+            "generateBathPotMesh(LN2 params) is byte-identical to the frozen generateBathPot()",
+            "params=" + std::to_string(viaParams.positions.size()) +
+                " frozen=" + std::to_string(frozen.positions.size()));
+
+  // …and the SHIPPED LN2 preset (its registered px/py/pz/wall/floor) rebuilds that same mesh.
+  const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
+  if (presets.empty()) return;
+  const ca::PlateDesignPreset& ln2 = presets[0];
+  ct::check(cp::generateBathPotMesh(ln2.px, ln2.py, ln2.pz, ln2.wall, ln2.floor).positions ==
+                frozen.positions,
+            "shipped LN2 preset mesh == golden generator");
+}
+
 void testDryIceSolve() {
   const std::vector<ca::PlateDesignPreset>& presets = ca::plateDesignPresets();
   if (presets.size() < 2) return;
@@ -152,6 +175,7 @@ void testDryIceSolve() {
 int main() {
   testRegistry();
   testVoidInvariant();
+  testMeshPin();
   testSeeding();
   testDryIceSolve();
   return ct::exitCode();

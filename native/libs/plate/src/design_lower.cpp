@@ -80,12 +80,14 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
 
   // --- channels (E1): mirror plateInput.ts selectEffectiveChannelSpec (no-cycle context) -------
-  // E4/P2 (web parity): flooded replaces the E1 march — the selector returns null in
-  // floodedPool mode, so a flooded design with a stale enabled channels config must lower with
-  // channels ABSENT (and must not hard-error on unresolvable channel fields the web ignores).
+  // E4/P2 + E7δ (web parity): flooded AND bath replace the E1 march — the selector returns null
+  // in floodedPool OR bath mode, so a flooded/bath design with a stale enabled channels config
+  // must lower with channels ABSENT (and must not hard-error on unresolvable channel fields the
+  // web ignores). Without the `!= Bath` guard a bath design would attach a stale ChannelFlowSpec
+  // and diverge from AppState::plateInput() (which excludes channels in bath mode).
   const auto& ui = design.channelsUI();
-  if (input.wettedMode != WettedMode::FloodedPool && ui.enabled && ui.inlet.has_value() &&
-      ui.outlet.has_value()) {
+  if (input.wettedMode != WettedMode::FloodedPool && input.wettedMode != WettedMode::Bath &&
+      ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
     if (ui.source == "manual") {
       // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
       // DesignFile does not reify the builder graph, so when refrigerantManual is unset we cannot
@@ -155,6 +157,33 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
                   "wetted mode.";
       return out;
     }
+  }
+
+  // --- bath (E7δ): mirror plateInput.ts selectEffectiveBathSpec / AppState::effectiveBathSpec ---
+  // The bath family (LN2 pot / dry-ice bath) re-derives its runtime-only BathSpec from the same
+  // persisted channels-UI bath keys the interactive path reads. A bath needs a top-seal to
+  // classify its interior cavity (VOID_INTERNAL, D-E7-18); without one the spec stays absent and
+  // the engine emits its own critical BATH_SOURCE_MISSING (never falls back to another mode) —
+  // byte-for-byte the interactive-path discrimination, so beginRunPlate ≡ lowerDesign
+  // field-for-field on a bath design (the plate_e2e_ui --check-input-vs-lower clause). `pressure`
+  // is carried for NucleatePool, `bathTemp` for NaturalConvection (the discriminated closure).
+  if (input.wettedMode == WettedMode::Bath && ui.bathSeal.has_value()) {
+    BathSpec spec;
+    spec.family = ui.bathFamily;
+    spec.fluid = ui.bathFluid;
+    if (ui.bathPouredBasis == "mass") {
+      spec.poured.massKg = ui.bathPouredValue;
+    } else {
+      spec.poured.volumeM3 = ui.bathPouredValue;
+    }
+    spec.seal = *ui.bathSeal;
+    if (ui.bathFamily == BathFamily::NucleatePool) {
+      spec.pressure = ui.bathPressure;
+      out.needsSatTable = true;  // Nitrogen pool table (like flooded); IPA is internal.
+    } else {
+      spec.bathTemp = ui.bathTemp;
+    }
+    input.bath = std::move(spec);
   }
 
   out.input = std::move(input);

@@ -30,6 +30,7 @@ import {
   fmtTimeToDry,
   toGs,
 } from '../units';
+import { BATH_CHF_CRIT_RATIO, BATH_CHF_WARN_RATIO } from '../../engine/plate/bath/outputs';
 import { junctionEstimates } from './geometry';
 
 export type PlateResultTone = 'default' | 'hot' | 'ok' | 'warning' | 'critical';
@@ -300,7 +301,11 @@ function bathPresentation(bath: BathResult): PlateBathPresentation {
   }
   if (bath.chfRatio !== undefined) {
     const tone: PlateResultTone =
-      bath.chfRatio >= 1 ? 'critical' : bath.chfRatio >= 0.7 ? 'warning' : 'default';
+      bath.chfRatio >= BATH_CHF_CRIT_RATIO
+        ? 'critical'
+        : bath.chfRatio >= BATH_CHF_WARN_RATIO
+          ? 'warning'
+          : 'default';
     rows.push(plainRow('CHF margin', fmtChfRatio(bath.chfRatio), tone));
   }
   if (bath.peakWallSuperheat !== undefined) {
