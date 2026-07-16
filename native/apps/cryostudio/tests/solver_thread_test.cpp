@@ -10,6 +10,7 @@
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>
 #include <string>
+#include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
 #include "cryo/plate/channels/supercritical/scTable.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/props.hpp"
@@ -144,6 +145,76 @@ void checkSupercriticalAppPath() {
   check(!hasCode(refusalResult.warnings, "SC_EXPERIMENTAL"),
         "the refusal carries no SC_EXPERIMENTAL (no supercritical solve produced a result)");
 }
+
+// The δ-final deferred BLOCKER (persist F1 / regress#1), resolved at integration: the native APP
+// path must genuinely solve a single-phase spec instead of silently degrading to E0 with
+// SP_PROPS_RANGE. (1) The WATERBLOCK PRESET, assembled through the REAL app path (AppState::
+// loadPlateDesignPreset → plateInput → preparePlateRun → simulatePlate with the prep's
+// LiquidPropTable), solves single-phase and matches the engine-path golden physics: mixed exit
+// T = 300 + 200/(ṁ·cp) ≈ 302.4 K (the plate-sp-waterblock headline — geometry-independent at
+// energy closure). (2) The refusal/fallback semantics are unchanged for absent tables: an
+// unreadable fluid returns a null table and the solve degrades to E0 with exactly one critical
+// SP_PROPS_RANGE (the β dedup discipline).
+void checkSinglePhaseAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+
+  // --- (1) APP PATH: the waterblock preset through the real assembly + prep + solve --------------
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "the loaded waterblock preset assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->channels.has_value() && input->channels->phase.has_value() &&
+            *input->channels->phase == cryo::ChannelPhase::SinglePhase,
+        "the assembled waterblock input carries a single-phase channel spec");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  check(prep.liquidTable.has_value(),
+        "app prep builds the Water LiquidPropTable (the BLOCKER wiring — not a silent E0)");
+  check(!prep.table.has_value() && !prep.scTable.has_value(),
+        "app prep leaves the two-phase/supercritical slots empty for single-phase");
+  cryo::PlateSimResult r = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                      prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) r.warnings.push_back(w);
+  check(r.ok, "app-path waterblock single-phase solve succeeds");
+  check(r.channels.has_value() && r.channels->phase.has_value() &&
+            *r.channels->phase == cryo::ChannelPhase::SinglePhase,
+        "app-path channels.phase == singlePhase (the sp march ran, not the E0 fall-through)");
+  check(!hasCode(r.warnings, "SP_PROPS_RANGE"),
+        "app-path waterblock solve carries no SP_PROPS_RANGE (the table was built)");
+  check(r.provenance.has_value() &&
+            r.provenance->engineVersion == std::string(cryo::E7_SP_ENGINE_VERSION),
+        "app-path single-phase result stamps the e7-sp provenance");
+  // Mixed exit T tracks the sp-golden physics: inlet + Q/(ṁ·cp(Tin)) with REAL Water cp — the
+  // analytic reference is self-consistent with the same props backend (≈ 302.4 K).
+  double totalPower = 0;
+  for (const cryo::HeatSourceRect& s : input->load.sources)
+    if (s.power > 0) totalPower += s.power;
+  const double cpIn = props->props("C", "T", *input->channels->inletTemperature, "P",
+                                   input->channels->inletPressure, "Water");
+  const double analytic =
+      *input->channels->inletTemperature + totalPower / (input->channels->mdotTotal * cpIn);
+  check(r.channels.has_value() && r.channels->mixedExitTemperature.has_value() &&
+            std::abs(*r.channels->mixedExitTemperature - analytic) < 0.1 &&
+            std::abs(*r.channels->mixedExitTemperature - 302.4) < 0.5,
+        "app-path waterblock mixed exit T matches the engine-path golden physics (~302.4 K)");
+
+  // --- (2) FALLBACK: an unreadable fluid still degrades to E0 with ONE critical SP_PROPS_RANGE ---
+  cryo::PlateSimInput bad = *input;
+  bad.channels->refrigerant = "NOTAFLUID";
+  cryostudio::PlatePrepResult badPrep = cryostudio::preparePlateRun(*props, bad);
+  check(!badPrep.liquidTable.has_value(), "app prep returns no table for an unreadable fluid");
+  check(badPrep.warnings.empty(),
+        "the prep emits NO warning itself (dedup — the dispatch is the sole SP_PROPS_RANGE emitter)");
+  cryo::PlateSimResult fb = cryo::plate::simulatePlate(badPrep.input, badPrep.table, nullptr, {},
+                                                       badPrep.liquidTable, badPrep.scTable);
+  int spPropsRangeCount = 0;
+  for (const cryo::SimWarning& w : fb.warnings)
+    if (w.code == "SP_PROPS_RANGE") ++spPropsRangeCount;
+  check(spPropsRangeCount == 1,
+        "the failed-table solve degrades to E0 with exactly one critical SP_PROPS_RANGE");
+  check(!fb.channels.has_value(), "the degraded solve carries no channels result (E0)");
+}
 #endif  // CRYO_HAVE_COOLPROP
 
 cryo::PlateSimInput sampleInput() {
@@ -189,6 +260,7 @@ int main() {
 
 #ifdef CRYO_HAVE_COOLPROP
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
+  checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
 #endif
   return failures == 0 ? 0 : 1;
 }

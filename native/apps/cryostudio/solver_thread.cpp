@@ -122,7 +122,112 @@ namespace {
 constexpr double kScRangeMargin = 1.5;
 constexpr double kScWallAllowanceK = 100.0;
 constexpr double kScMinSpanK = 60.0;
+
+// channelsPrep.ts prepareSinglePhaseRun RANGE policy constants (SP_RANGE_MARGIN / SP_MIN_SPAN_K):
+// tHi = Tin + max(10, 1.5·ΣP/(ṁ·cp(Tin))).
+constexpr double kSpRangeMargin = 1.5;
+constexpr double kSpMinSpanK = 10.0;
+// liquidTable.ts buildLiquidPropTable constants (DEFAULT_N / TSAT_MARGIN_K / MIN_VALID_POINTS).
+constexpr int kSpTableN = 64;
+constexpr double kSpTsatMarginK = 0.5;
+constexpr int kSpMinValidPoints = 4;
+
+// App-layer FAITHFUL port of liquidTable.ts buildLiquidPropTable (the engine module deliberately
+// has no builder — "buildLiquidPropTable stays worker/golden-side" — so the app worker owns this
+// build exactly as the web worker owns the TS one). Unlike the golden test's lossy mirror this
+// keeps ALL the source guards: the Tsat-read refusal, the lo>0 && hi>lo empty-range refusal, the
+// per-temperature props-failure ROW-DROP (all columns together, rows stay aligned), and the
+// ≥kSpMinValidPoints floor. Returns nullopt on any refusal; per the β-review contracts#1 dedup the
+// caller drops the reason (the engine dispatch emits the single terminal SP_PROPS_RANGE).
+std::optional<cryo::LiquidPropTable> buildAppLiquidPropTable(cryo::PropsAPI& props,
+                                                             const std::string& fluid, double tLo,
+                                                             double tHi, double pressure) {
+  double Tsat = 0;
+  try {
+    Tsat = props.props("T", "P", pressure, "Q", 0, fluid);
+  } catch (const std::exception&) {
+    return std::nullopt;  // TS: SP_PROPS_RANGE (dropped by the prep's dedup rule)
+  }
+  const double lo = tLo;
+  const double hi = std::min(tHi, Tsat - kSpTsatMarginK);
+  if (!(lo > 0) || !(hi > lo)) return std::nullopt;  // TS: empty liquid range after clamping
+
+  cryo::LiquidPropTable t;
+  t.fluid = fluid;
+  t.pressure = pressure;
+  t.Tsat = Tsat;
+  for (int i = 0; i < kSpTableN; ++i) {
+    const double Ti = lo + ((hi - lo) * i) / (kSpTableN - 1);
+    try {
+      const double hi_ = props.props("H", "T", Ti, "P", pressure, fluid);
+      const double rhoi = props.props("D", "T", Ti, "P", pressure, fluid);
+      const double mui = props.props("V", "T", Ti, "P", pressure, fluid);
+      const double ki = props.props("L", "T", Ti, "P", pressure, fluid);
+      const double cpi = props.props("C", "T", Ti, "P", pressure, fluid);
+      t.T.push_back(Ti);
+      t.h.push_back(hi_);
+      t.rho.push_back(rhoi);
+      t.mu.push_back(mui);
+      t.k.push_back(ki);
+      t.cp.push_back(cpi);
+    } catch (const std::exception&) {
+      // Drop this grid point (all columns together so rows stay aligned) — the TS PropsError path.
+    }
+  }
+  if (static_cast<int>(t.T.size()) < kSpMinValidPoints) return std::nullopt;
+  return t;
+}
 }  // namespace
+
+// 1:1 port of channelsPrep.ts prepareSinglePhaseRun (see solver_thread.hpp). NEVER throws.
+SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
+                                            const cryo::PlateSimInput& input) {
+  SinglePhasePrepResult out;
+  out.input = input;
+  // TS: channels absent OR phase !== 'singlePhase' ⇒ verbatim pass-through.
+  if (!input.channels.has_value() ||
+      input.channels->phase.value_or(cryo::ChannelPhase::TwoPhase) !=
+          cryo::ChannelPhase::SinglePhase) {
+    return out;
+  }
+  const cryo::ChannelFlowSpec& channels = *input.channels;
+  const std::string& fluid = channels.refrigerant;
+  // Dedup (β-review contracts#1): every failure path returns a null table with NO warning — the
+  // engine dispatch (simulate.cpp) is the sole emitter of the one critical SP_PROPS_RANGE.
+  if (!channels.inletTemperature.has_value() || !std::isfinite(*channels.inletTemperature)) {
+    return out;
+  }
+  const double Tin = *channels.inletTemperature;
+  try {
+    const double P = channels.inletPressure;
+    // Estimate the adiabatic ΔT for the table span; a cp read failure just uses the minimum span.
+    double totalPower = 0;
+    for (const cryo::HeatSourceRect& s : input.load.sources)
+      if (s.power > 0) totalPower += s.power;
+    double dTest = 0;
+    try {
+      const double cpIn = props.props("C", "T", Tin, "P", P, fluid);
+      if (channels.mdotTotal > 0 && cpIn > 0) dTest = totalPower / (channels.mdotTotal * cpIn);
+    } catch (const std::exception&) {
+      // Mirror of the web PropsError catch — the minimum span still applies.
+    }
+    const double tHi = Tin + std::max(kSpMinSpanK, kSpRangeMargin * dTest);
+
+    std::optional<cryo::LiquidPropTable> table = buildAppLiquidPropTable(props, fluid, Tin, tHi, P);
+    if (!table.has_value()) return out;  // build failed ⇒ null table, no warning (dedup)
+    // Resolve inletTemperature → inletEnthalpy off the built table's low knot (T(h_in) = T_in).
+    cryo::PlateSimInput copied = input;
+    copied.channels->inletEnthalpy = table->h.front();
+    out.input = std::move(copied);
+    out.liquidTable = std::move(table);
+    return out;
+  } catch (const std::exception&) {
+    // Any props throw ⇒ no table; the dispatch emits the single terminal SP_PROPS_RANGE (dedup).
+    out.input = input;
+    out.liquidTable.reset();
+    return out;
+  }
+}
 
 // 1:1 port of channelsPrep.ts prepareSupercriticalRun (see solver_thread.hpp). NEVER throws.
 SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
@@ -237,12 +342,19 @@ PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput
         out.warnings = std::move(sc.warnings);
         return out;
       }
-      case cryo::ChannelPhase::SinglePhase:
+      case cryo::ChannelPhase::SinglePhase: {
+        // E7β app wiring (the δ-final deferred BLOCKER, resolved at integration): the dedicated
+        // Water LiquidPropTable build now runs app-side (prepareSinglePhaseRun above), so the
+        // waterblock preset genuinely solves single-phase instead of degrading to E0 with
+        // SP_PROPS_RANGE. A failed build still returns a null table and simulatePlate degrades
+        // with the single terminal SP_PROPS_RANGE (the β-review contracts#1 dedup).
+        SinglePhasePrepResult sp = prepareSinglePhaseRun(props, input);
+        out.input = std::move(sp.input);
+        out.liquidTable = std::move(sp.liquidTable);
+        out.warnings = std::move(sp.warnings);
+        return out;
+      }
       case cryo::ChannelPhase::TwoPhase: {
-        // singlePhase's dedicated LiquidPropTable build is not ported to the native app
-        // (buildLiquidPropTable stays worker/golden-side); it routes through the two-phase prep and
-        // degrades to the uniform-h solve emitting SP_PROPS_RANGE via simulatePlate — the accepted
-        // β app-wiring slice, NOT a silent supercritical E0.
         ChannelsPrepResult ch = prepareChannelsRun(props, input);
         out.input = std::move(ch.input);
         out.table = std::move(ch.table);
@@ -607,8 +719,9 @@ void SolverThread::run() {
           // runPlate dispatch (channels-by-phase incl. E7ζ supercritical | flooded), so a
           // supercritical spec builds its sc table instead of silently E0-ing (review contracts#1).
           PlatePrepResult prep = preparePlateRun(*p, autoJob);
-          cryo::PlateSimResult res = cryo::plate::simulatePlate(
-              prep.input, prep.table, conductionBackend(), onProgress, std::nullopt, prep.scTable);
+          cryo::PlateSimResult res =
+              cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(), onProgress,
+                                         prep.liquidTable, prep.scTable);
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
           result = std::make_shared<cryo::PlateSimResult>(std::move(res));
         } else {

@@ -175,7 +175,8 @@ int runPlateE2eCommand(const Options& opts) {
     PlatePrepResult prepared = preparePlateRun(*props, *input);
     solvedInput = prepared.input;
     cryo::PlateSimResult result = cryo::plate::simulatePlate(
-        prepared.input, prepared.table, syncBackend.get(), {}, std::nullopt, prepared.scTable);
+        prepared.input, prepared.table, syncBackend.get(), {}, prepared.liquidTable,
+        prepared.scTable);
     for (cryo::SimWarning& warning : prepared.warnings) {
       result.warnings.push_back(std::move(warning));
     }

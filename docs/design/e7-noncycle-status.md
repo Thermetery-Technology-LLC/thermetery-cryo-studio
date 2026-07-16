@@ -973,7 +973,7 @@ skipped — the optional [S] pairing; recorded below).
 | δ.2-remainder native UI mirror (`0d4fbcf`) | **DONE** | Byte-verbatim ImGui mirror of δ.1; shared `bathSelections()`/`bathSelectionLabel()` seam; `bath_fluids.hpp` floor helpers reached via a new `libs/plate/src` PRIVATE include (the `libs/core/src` idiom — no solver code edited). String manifest GENERALIZED (below). Native panel-model tests extended. Gate: native ctest `-E gpu` **140/140**; web **1460/1460** (+26 manifest strings), goldens 24/24. |
 | δ.3-remainder waterblock preset (`8848d74`) | **DONE** | `generateWaterblockMesh` (web+native byte-identical) — single straight-through-channel, Q-E7-3 v1; `waterblock` preset both engines; F10 ported-channel invariant + mesh-pin + store-seeding + fresh sp-solve tests both engines; Load-preset dropdown auto-surfaces it. Verified live (dropdown → seeds single-phase). Gate: web **1464/1464**, native **140/140**, goldens 24/24. |
 | δ.4 demos | **SKIPPED (recorded)** | The optional [S] chiller-fed-waterblock demo pairing was skipped per the plan's "skip if it drags" — the waterblock preset + fresh sp-solve already exercise the end-to-end sp path; a cross-cycle demo adds no coverage the gate needs. |
-| **Gate δ (final)** | **PASSED** (`8848d74`) | Full web **1464/1464**, tsc clean, oxlint src rc=0, goldens **24/24 byte-identical** (`git diff 591912a -- validation/` EMPTY), module goldens 55/55; native ninja green, ctest `-E gpu` **140/140**. String-parity gates green both engines (47 strings). No-solver-constant-in-UI grep clean (only a qualitative accuracy tooltip — no numbers/formulas; the engine constants BATH_CHF_*/floors/labels/Nu are IMPORTED, not inlined). Design-file round-trip of every new control (phase/inletTemperature/bathLoop/tec) both engines. All three presets load → solve → sane (LN2 pot the α golden; dry-ice natural-convection; waterblock fresh sp-solve, mixed exit T ≈ 302.4 K). |
+| **Gate δ (final)** | **PASSED** (`8848d74`) | Full web **1464/1464**, tsc clean, oxlint src rc=0, goldens **24/24 byte-identical** (`git diff 591912a -- validation/` EMPTY), module goldens 55/55; native ninja green, ctest `-E gpu` **140/140**. String-parity gates green both engines (47 strings). No-solver-constant-in-UI grep clean (only a qualitative accuracy tooltip — no numbers/formulas; the engine constants BATH_CHF_*/floors/labels/Nu are IMPORTED, not inlined). Design-file round-trip of every new control (phase/inletTemperature/bathLoop/tec) both engines. All three presets load → solve → sane (LN2 pot the α golden; dry-ice natural-convection; waterblock fresh sp-solve, mixed exit T ≈ 302.4 K). **Row caveat resolved at integration:** on this branch the waterblock's "solves" was ENGINE-path only (the deferred BLOCKER below); the native APP path was wired at integration (see the strike-through note in the DEFERRED block + the Integration δ-final/close rows) — the preset now genuinely sp-solves through `AppState::plateInput → preparePlateRun → simulatePlate` on both engines. |
 
 ### Recorded, accepted (δ-final deviations / decisions)
 
@@ -1100,8 +1100,25 @@ finding is dispositioned below.
   the epic gate.
 
 **DEFERRED-TO-INTEGRATION (not this branch's to fix — the ζ-lane dependency):**
-- **BLOCKER (persist F1 / regress#1) — native single-phase (waterblock) SOLVE is unwired; every native
-  app/CLI path silently degrades to E0 with a critical `SP_PROPS_RANGE`.** `SolverThread::doAuto`
+
+> **✔ RESOLVED AT INTEGRATION (Part 2 of the close-out, commit after the δ-final merge).** Native
+> `prepareSinglePhaseRun` ported 1:1 (solver_thread.{hpp,cpp} — INCLUDING the builder guards the
+> golden-test mirror omits: range refusal, per-point row-drop, ≥4-valid floor; the contracts#1
+> dedup preserved: the prep never emits SP_PROPS_RANGE); wired into `preparePlateRun`'s exhaustive
+> switch (`SinglePhase → prepareSinglePhaseRun`); `PlatePrepResult` gained the `liquidTable` slot,
+> plumbed through `SolverThread::doAuto` and `plate_e2e_cli.cpp` into `simulatePlate`'s 5th arg
+> (the legacy explicit-SatTable `submit()` mailbox is untouched — its one caller,
+> `legacy_plate_cli`, is the byte-pinned pre-sp gate and never carries an sp spec). Test per the
+> plan (`solver_thread_test.cpp` `checkSinglePhaseAppPath`): the waterblock preset through the
+> REAL app assembly (`AppState::loadPlateDesignPreset → plateInput → preparePlateRun →
+> simulatePlate`) solves single-phase — phase singlePhase, e7-sp provenance, NO SP_PROPS_RANGE,
+> mixed exit T within 0.1 K of inlet + Q/(ṁ·cp(Tin)) and within 0.5 K of the 302.4 K golden
+> headline; the fallback is unchanged (unreadable fluid ⇒ null table, prep emits nothing, the
+> solve degrades to E0 with EXACTLY one critical SP_PROPS_RANGE, no channels result). The block
+> below is retained as the historical record.
+
+- ~~**BLOCKER (persist F1 / regress#1) — native single-phase (waterblock) SOLVE is unwired; every native
+  app/CLI path silently degrades to E0 with a critical `SP_PROPS_RANGE`.**~~ (resolved above) `SolverThread::doAuto`
   (`solver_thread.cpp:462`) and `plate_e2e_cli.cpp:173` dispatch on channels-present only, never on
   phase, and build a two-phase `SatTable`; with `phase==SinglePhase` and `liquidTable` absent,
   `simulatePlate` falls through to the E0 uniform-h solve. The web (`engine.worker.ts:46-51`) routes
