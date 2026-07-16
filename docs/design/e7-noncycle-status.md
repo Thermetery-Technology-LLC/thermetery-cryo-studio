@@ -261,6 +261,36 @@ result a supercritical solve produced — D-E7-28/29). Absent `phase` ⇒ two-ph
 | ζ.1 [F] engine (web) | see commit log | `channels/supercritical/`: `propTable.ts` (build + refinement + capture assertion + C¹ interp), `jackson.ts` (pure closure + three-branch n), `march.ts` (enthalpy state, Δ(G²/ρ) acceleration, Tmin/Tmax + dPacc reporting), `hField.ts` (WALL-DEPENDENT Jackson field, Re<4000 laminar fallback), `couple.ts` (β-pattern damped-Picard orchestrator + the five SC honesty warnings), `version.ts`, `warnings.ts`. Unit tests: published-datapoint Jackson check, n-branch table, refinement determinism ×2, cp-capture, crossing, low-Re fallback, subcritical refusal, clamp-consistency regression. |
 | ζ.2 [O] native port (1:1) + native contracts | see commit log | `native/libs/plate/{include/cryo/plate,src}/channels/supercritical/*`: scTable (EXACT build mirror with injected `ScPropsSource` — NOT a lossy test-side re-expression, the β parity#3 lesson — + `SupercriticalInterp`), jackson, march, hField (clamp-consistent wall state), flowSplit (specialized copy, the sp recorded deviation), warnings (byte-pinned toFixed/toExponential), couple. Contracts: `ChannelPhase::Supercritical` + toString/parse, `SupercriticalPropTable` struct, `E7_SC_ENGINE_VERSION`, the six codes in `warnings_registry.cpp`, `simulatePlate` scTable param + no-default-switch dispatch case. `plate::supercritical_unit` (CoolProp-free synthetic-spike fixture): build refinement/determinism/orderings, Jackson datapoint literals + n-branches + c̄p limit, hField dispatch + CLAMP-CONSISTENCY regression, march invariants, couple badges + refusal-bare-result, byte-pinned messages. Gate: native ctest `-E gpu` **136/136**; web battery **1308/1308**, tsc clean, goldens **19/19** byte-identical. |
 
+| ζ.3 [S] golden | see commit log | `plate-sc-sco2` (R744 @ 8 MPa, T_in 305 K, ṁ 0.015 kg/s, 900 W, samplePlate — every face turbulent Jackson, bulk crossing at s = 42.5 mm of 54 mm); goldens:gen log `plate-sc-sco2: wrote` with all 19 others `skipped`; count guard 19→20; ownership `plate-sc → plate::supercritical_golden_test` (+ `golden.cpp` kKnownNativeGates/kDelegatedGatesByKind); native `supercritical_golden_test.cpp` (EXACT table-build mirror via injected CoolProp ScPropsSource, band=worker-policy provenance guard, independent Tpc argmax cross-check, cp-capture, SC_EXPERIMENTAL-present, NATIVE_GATES result-check); deterioration-risk unit fixture both engines (web smoke asserts SC_DETERIORATION_RISK on real CoolProp; native `testCoupleDispatchAndBadges`). |
+| **Gate ζ (final)** | **PASSED** | Web vitest full battery + tsc clean + lint 0-new + goldens **20/20** byte (19 pre-ζ byte-frozen) + module goldens 55/55; `git diff 508b264 -- validation/golden/expected` = ONLY `plate-sc-sco2.json`; native ninja green + ctest `-E gpu` **137/137** (incl. `plate::supercritical_golden_test` parity + `cryoparity` fail-closed ownership). **Closure-SENSITIVE check** (`gate.test.ts`): engine local Jackson Nu through the REAL table vs a CoolProp-DIRECT hand evaluation at 2 stations — straddling (T_b 306 < Tpc < T_w 315): **0.101%**; below-Tpc flank (305.5/307): **0.007%** (gate < 1%). Tpc(8 MPa) pinned vs independent CoolProp argmax scans in BOTH engines' gate tests (307.82 K). cp-capture ≥ 90% asserted in-build + re-checked in the native golden test. SC_EXPERIMENTAL present on the golden, ABSENT on the SC_SUBCRITICAL_PRESSURE refusal (web smoke + native unit). Determinism double-solve = goldens:gen(write) + goldens:check(re-solve byte-compare) + the table-determinism ×2 unit tests. |
+
+### ζ golden headline (`plate-sc-sco2`, wasm-cpu — EXPERIMENTAL)
+
+8 MPa CO2 (P/Pcrit = 1.084), inlet **305 K** / ṁ **0.015 kg/s** / **900 W** on the 5-bore sample
+plate. **Mixed exit T 308.258 K** — the bulk CROSSES Tpc = 307.83 K at **s = 42.5 mm of 54 mm**
+(78.7% along each channel); energy closes (duty 900.00 W). **ΔP 29.46 Pa**, of which the
+acceleration term Δ(G²/ρ) contributes ≈ **17.5 Pa (~60%)** (G = 145 kg/m²·s, ρ 656.8 → ≈424 across
+the crossing — the sCO2-large term, estimated from the golden's exit state). **Peak T_w (Tmax)
+1058.9 K** — the case sits ≈ 4.6× ABOVE the Zhu SBO deterioration onset (intrinsic to crossing Tpc
+within 54 mm: q″/G = Δh_cross·Dh/4L), so the wall runs deterioration-hot with the Jackson h
+clamp-pinned at the band edge (the honest backstop); per-bin h spans **169–339 W/(m²·K)**
+(Nu ≈ 10–19 at Dh = 4.37 mm), 5 symmetric channels (ṁ = 0.003006 each), converged in 12 outer
+evals. **Warnings: SC_EXPERIMENTAL + SC_PSEUDOCRITICAL_CROSSED + SC_DETERIORATION_RISK +
+SC_PROPS_RANGE(info clamp)** — all four honest and load-bearing. `provenance.engineVersion =
+e7-sc-0.1.0`; the shared `engine` block stays frozen at `{cycle, e1}`. Table: 48 base + full-band
+refined nodes over [305, 410.37] K (the worker RANGE policy band), cp-capture ≥ 99%.
+
+### Warning-code coverage (ζ — 6 codes, all EMITTED by a test)
+
+| Code | Web test | Native test |
+|---|---|---|
+| `SC_EXPERIMENTAL` | `smoke.e2e.test.ts` (present) + refusal (absent) | `supercritical_unit_test.cpp` + golden multiset |
+| `SC_SUBCRITICAL_PRESSURE` | `smoke.e2e.test.ts` (P=6 MPa refusal, critical) | `supercritical_unit_test.cpp` (byte-pinned message; refusal bare-result path) |
+| `SC_DETERIORATION_RISK` | `smoke.e2e.test.ts` (asserted) | `supercritical_unit_test.cpp` `testCoupleDispatchAndBadges` + golden multiset |
+| `SC_PSEUDOCRITICAL_CROSSED` | `smoke.e2e.test.ts` + golden | `supercritical_unit_test.cpp` + golden multiset |
+| `SC_PROPS_RANGE` | `propTable.test.ts` (critical build-fail) + golden (info clamp) | `supercritical_unit_test.cpp` (build-fail) + golden multiset (clamp) |
+| `SC_LOW_RE` | `hField.test.ts` (lowRe/reMin) + `smoke.e2e.test.ts` | `supercritical_unit_test.cpp` (hField dispatch + byte-pinned message) |
+
 ### Recorded, accepted (deviations — ζ, running list)
 
 - **The refinement stop rule is midpoint-error AND capture-driven (`CP_REFINE_CAPTURE = 0.95`),

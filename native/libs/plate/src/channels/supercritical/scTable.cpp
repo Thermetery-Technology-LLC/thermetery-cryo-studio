@@ -18,7 +18,9 @@ namespace cryo::plate {
 namespace {
 
 constexpr int TPC_SCAN_N = 4096;
-constexpr double CP_REFINE_TOL = 0.05;
+constexpr double CP_REFINE_TOL = 0.02;
+// Insertion budget for the FULL-BAND accuracy refinement (mirror of MAX_BAND_REFINE_NODES).
+constexpr int MAX_BAND_REFINE_NODES = 192;
 // The refinement ALSO keeps bisecting until the tabulated cp peak captures this fraction of the
 // scanned cp maximum — a midpoint-error test alone can false-stop while the peak between the
 // nodes is unresolved (the review-physics#3 miss; found by this port's [300,400]/32 test band).
@@ -123,6 +125,31 @@ ScBuildResult buildSupercriticalPropTable(const ScPropsSource& props, const std:
     k.insert(k.begin() + static_cast<std::ptrdiff_t>(at), r.k);
     cp.insert(cp.begin() + static_cast<std::ptrdiff_t>(at), r.cp);
   };
+  // --- FULL-BAND accuracy refinement (deterministic FIFO interval queue; mirror of propTable.ts:
+  // the Gate-ζ closure check exposed 15-39% cp interpolation error on the spike FLANKS at the base
+  // spacing — every interval whose midpoint cp error exceeds CP_REFINE_TOL is subdivided). --------
+  {
+    struct Iv {
+      double a, b, cpA, cpB;
+    };
+    std::vector<Iv> queue;
+    for (std::size_t j = 0; j < T.size() - 1; j++) queue.push_back({T[j], T[j + 1], cp[j], cp[j + 1]});
+    std::size_t head = 0;
+    int insertedBand = 0;
+    while (head < queue.size() && insertedBand < MAX_BAND_REFINE_NODES) {
+      const Iv iv = queue[head++];
+      const double Tm = 0.5 * (iv.a + iv.b);
+      const Row r = sampleRow(props, Tm);
+      if (!r.ok) continue;  // source rejected the midpoint — leave this interval as-is.
+      const double cpInterp = 0.5 * (iv.cpA + iv.cpB);
+      if (std::abs(cpInterp - r.cp) / r.cp <= CP_REFINE_TOL) continue;
+      insertAt(Tm, r);
+      insertedBand++;
+      queue.push_back({iv.a, Tm, iv.cpA, r.cp});
+      queue.push_back({Tm, iv.b, r.cp, iv.cpB});
+    }
+  }
+  // --- Tpc-targeted capture refinement (the D-E7-26 rev peak guarantee) ------------------------
   for (int d = 0; d < MAX_REFINE_DEPTH; d++) {
     std::size_t j = 0;
     while (j < T.size() - 1 && !(T[j] <= Tpc && Tpc <= T[j + 1])) j++;

@@ -38,7 +38,13 @@ const DEFAULT_N_BASE = 48;
 /** Fine scan resolution for locating Tpc (argmax cp) and the band cp maximum. (P, band)-only. */
 const TPC_SCAN_N = 4096;
 /** Midpoint cp interpolation tolerance for the refinement stop, relative. */
-const CP_REFINE_TOL = 0.05;
+const CP_REFINE_TOL = 0.02;
+/**
+ * Insertion budget for the FULL-BAND accuracy refinement (below). The 8 MPa spike needs ~40-80
+ * inserted nodes at the 5% tolerance over a 100 K band; the budget bounds the build on any
+ * pathological EOS behavior. Deterministic — a pure function of (P, band, nBase).
+ */
+const MAX_BAND_REFINE_NODES = 192;
 /**
  * The refinement ALSO keeps bisecting until the tabulated cp peak captures this fraction of the
  * scanned cp maximum (above the 0.9 assertion floor). A midpoint-error test ALONE can stop early:
@@ -210,8 +216,16 @@ export function buildSupercriticalPropTable(
     return { table: null, warnings };
   }
 
-  // --- accuracy-based deterministic refinement: bisect the interval containing Tpc ----------------
-  // Insert a node at position keeping T ascending (deterministic binary search).
+  // --- FULL-BAND accuracy refinement (deterministic FIFO interval queue) --------------------------
+  // The Gate-ζ closure-sensitive check exposed that refining ONLY the Tpc interval leaves the
+  // spike's FLANKS at the base spacing (2.24 K on the golden band), where the FC-interpolated cp is
+  // 15-39% high and k/ρ are 2-4% off — exactly the stations the Jackson closure samples for bulk
+  // temperatures approaching Tpc (14.6% local-Nu error vs a CoolProp-direct hand evaluation).
+  // So: subdivide EVERY interval whose midpoint cp interpolation error exceeds CP_REFINE_TOL,
+  // FIFO over the initial intervals then the produced halves. The node SET is processing-order
+  // independent (each interval's test depends only on its own endpoints + midpoint sample), and
+  // all inputs are (P, band, nBase) — byte-deterministic. Budgeted by MAX_BAND_REFINE_NODES.
+  // The Tpc capture loop below stays as the peak guarantee (mostly a no-op after this).
   const insertAt = (Tm: number, r: Row): void => {
     let lo = 0;
     let hi = T.length - 1;
@@ -228,6 +242,26 @@ export function buildSupercriticalPropTable(
     k.splice(at, 0, r.k);
     cp.splice(at, 0, r.cp);
   };
+  {
+    // FIFO queue of [Tlo, Thi, cpLo, cpHi] intervals (endpoint cp carried so the test needs only
+    // the midpoint sample). Head-index queue — no shift() reallocation, deterministic order.
+    const queue: Array<[number, number, number, number]> = [];
+    for (let j = 0; j < T.length - 1; j++) queue.push([T[j], T[j + 1], cp[j], cp[j + 1]]);
+    let head = 0;
+    let insertedBand = 0;
+    while (head < queue.length && insertedBand < MAX_BAND_REFINE_NODES) {
+      const [a, b, cpA, cpB] = queue[head++];
+      const Tm = 0.5 * (a + b);
+      const r = sampleRow(props, fluid, Tm, pressure);
+      if (!r) continue; // CoolProp rejected the midpoint — leave this interval as-is.
+      const cpInterp = 0.5 * (cpA + cpB);
+      if (Math.abs(cpInterp - r.cp) / r.cp <= CP_REFINE_TOL) continue;
+      insertAt(Tm, r);
+      insertedBand++;
+      queue.push([a, Tm, cpA, r.cp], [Tm, b, r.cp, cpB]);
+    }
+  }
+  // --- Tpc-targeted capture refinement (the D-E7-26 rev peak guarantee) ---------------------------
   for (let d = 0; d < MAX_REFINE_DEPTH; d++) {
     // Locate the interval [T[j], T[j+1]] containing Tpc.
     let j = 0;

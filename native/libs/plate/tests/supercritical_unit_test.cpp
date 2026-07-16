@@ -326,14 +326,19 @@ void testCoupleDispatchAndBadges() {
   ct::check(r.channels.has_value() && r.channels->phase.has_value() &&
                 *r.channels->phase == cryo::ChannelPhase::Supercritical,
             "couple: phase supercritical");
-  bool exp = false, crossed = false;
+  bool exp = false, crossed = false, deterioration = false;
   for (const cryo::SimWarning& w : r.warnings) {
     if (w.code == "SC_EXPERIMENTAL") exp = true;
     if (w.code == "SC_PSEUDOCRITICAL_CROSSED") crossed = true;
+    if (w.code == "SC_DETERIORATION_RISK") deterioration = true;
     ct::check(w.code != "DRYOUT_RISK" && w.code != "LEDINEGG_RISK", "couple: no two-phase code");
   }
   ct::check(exp, "couple: SC_EXPERIMENTAL always on the solved path");
   ct::check(crossed, "couple: SC_PSEUDOCRITICAL_CROSSED fired (305 K inlet heats past 307.8)");
+  // The ζ.3 deterioration-risk unit fixture (native side): q″/G on this case sits far above the
+  // Zhu SBO onset (crossing a 60 mm plate is intrinsically deterioration-regime), so the honesty
+  // warning MUST fire. (The web side asserts the same on the real-CoolProp smoke.)
+  ct::check(deterioration, "couple: SC_DETERIORATION_RISK fired (the deterioration-risk fixture)");
   ct::check(r.provenance.has_value() && r.provenance->engineVersion == std::string(cryo::E7_SC_ENGINE_VERSION),
             "couple: e7-sc provenance present-IFF-solved");
   ct::check(r.channels->mixedExitTemperature.has_value() &&
