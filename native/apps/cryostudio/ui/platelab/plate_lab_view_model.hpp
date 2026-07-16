@@ -52,6 +52,25 @@ struct PlateLabAdapterState {
   std::uint64_t nextDraftPass{1};
 };
 
+/// E5β stack-calculator UI state (stateless convenience, D-E5-2): ONE calculator instance,
+/// opened per source row; inputs are component-local and NOT persisted (recorded decision) —
+/// they survive row switches, and any structural change closes the panel (web parity:
+/// LoadMapEditor.tsx initialStackCalcState). The IHS defaults are cryo::plate::defaultIhs()
+/// (3 mm Cu @ 390) spelled as literals so this header stays cryo_plate-include-free (the
+/// plate_lab_view_model test links cryo_app only); plate_panel_model_test cross-pins them
+/// against the gated defaultIhs().
+struct ContactStackCalcState {
+  std::optional<int> openFor;
+  std::string tim1Id{"arctic-mx4"};
+  double tim1BltMm{0.05};
+  bool ihsOn{false};
+  double ihsThicknessMm{3};
+  double ihsKWmK{390};
+  bool tim2On{false};
+  std::string tim2Id{"arctic-mx4"};
+  double tim2BltMm{0.05};
+};
+
 /// Component-local Plate Lab state. AppState inputs/results and PlateViewportState preferences
 /// deliberately live elsewhere and therefore cannot be reset by the unmount transition.
 struct PlateLabUiState {
@@ -59,6 +78,8 @@ struct PlateLabUiState {
   /// Geometry-panel error line (STL import / sample failures).
   std::optional<std::string> geoError;
   cryo::app::LoadMapUiState loadmap;
+  /// E5β stack calculator (per-row open flag + stack inputs; unmount resets with the struct).
+  ContactStackCalcState stackCalc;
   /// Results-panel "Apply duty + delta-P to loop" inline status. nullopt until first pressed.
   std::optional<cryo::app::AppState::ApplyResult> applyStatus;
   /// Display-only, weak-owner cache for the expensive junction-grid projection.

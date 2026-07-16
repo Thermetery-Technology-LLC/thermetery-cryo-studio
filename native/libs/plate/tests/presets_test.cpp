@@ -4,8 +4,10 @@
 // rect counts, footprints, every rect inside its footprint) per the N7.1a task spec.
 // ============================================================================================
 #include <cmath>
+#include <limits>
 #include <string>
 
+#include "cryo/plate/contact_materials.hpp"
 #include "cryo/plate/presets.hpp"
 #include "golden.hpp"
 
@@ -116,12 +118,14 @@ int main() {
   ct::check(presets[1].description ==
                 "Approximate sTRX4-class layout: central 24.8 × 16 mm IO die (15% of power) "
                 "flanked by two columns of four 8 × 10.5 mm CCDs (10.625% each). Geometry is "
-                "approximate.",
+                "approximate; seeds R″ for a soldered-IHS package (solder-TIM + Cu IHS + "
+                "paste), approximate.",
              "threadripper: description byte-verbatim");
   ct::check(presets[2].name == "NVIDIA A100-style (die + 6 HBM)", "a100: name byte-verbatim");
   ct::check(presets[2].description ==
                 "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with "
-                "three 7.75 × 11 mm HBM stacks per side (2.5% each). Geometry is approximate.",
+                "three 7.75 × 11 mm HBM stacks per side (2.5% each). Geometry is approximate; "
+                "seeds R″ for bare-die TIM contact (phase-change pad, no lid), approximate.",
              "a100: description byte-verbatim");
 
   {
@@ -149,6 +153,61 @@ int main() {
       ct::check(static_cast<size_t>(i) < rects.size() && rects[static_cast<size_t>(i)].label.has_value() &&
                      *rects[static_cast<size_t>(i)].label == want,
                  "a100: rects[" + std::to_string(i) + "].label == " + want);
+    }
+  }
+
+  // ============================================================================
+  // E5β default contact stacks — composed FROM the gated contactMaterials table with the
+  // SAME expressions as presets.ts (presetContact.test.ts is the web twin; cross-engine
+  // value identity rides the table gate + identical arithmetic). Uniform stays stack-free.
+  // ============================================================================
+  {
+    using cryo::plate::composeContactResistance;
+    using cryo::plate::contactMaterialById;
+    using cryo::plate::defaultIhs;
+    const auto kOf = [](const char* id) {
+      const cryo::plate::ContactMaterial* m = contactMaterialById(id);
+      return m != nullptr ? m->kWmK : std::numeric_limits<double>::quiet_NaN();
+    };
+    const double trExpected =
+        composeContactResistance({{0.1, kOf("indium-solder")},
+                                  {defaultIhs().thicknessMm, defaultIhs().kWmK},
+                                  {0.05, kOf("tg-kryonaut")}});
+    // A100 is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
+    const double dieExpected = composeContactResistance({{0.05, kOf("honeywell-ptm7950")}});
+    const double hbmExpected = composeContactResistance({{0.15, kOf("honeywell-ptm7950")}});
+
+    if (tr != nullptr) {
+      const auto rects = tr->build(280);
+      ct::check(rects.size() == 9, "tr contact: 9 rects at 280 W");
+      for (const auto& r : rects) {
+        ct::check(r.contactResistance.has_value() && *r.contactResistance == trExpected,
+                  "tr contact: rect carries the exact solder+IHS+paste compose");
+      }
+      ct::check(std::abs(trExpected - 12.8551) < 1e-3, "tr contact: ~12.8551 K*mm2/W",
+                "got " + std::to_string(trExpected));
+    }
+    if (a100 != nullptr) {
+      const auto rects = a100->build(400);
+      ct::check(rects.size() == 7 && rects[0].contactResistance.has_value() &&
+                    *rects[0].contactResistance == dieExpected,
+                "a100 contact: die carries the exact die compose");
+      for (size_t i = 1; i < rects.size(); ++i) {
+        ct::check(rects[i].contactResistance.has_value() &&
+                      *rects[i].contactResistance == hbmExpected,
+                  "a100 contact: HBM" + std::to_string(i) + " carries the exact HBM compose");
+      }
+      ct::check(std::abs(dieExpected - 5.8824) < 1e-3, "a100 contact: die ~5.8824 K*mm2/W",
+                "got " + std::to_string(dieExpected));
+      ct::check(std::abs(hbmExpected - 17.6471) < 1e-3, "a100 contact: HBM ~17.6471 K*mm2/W",
+                "got " + std::to_string(hbmExpected));
+      ct::check(dieExpected != hbmExpected,
+                "a100 contact: die and HBM stacks differ (D-E5-4 per-source)");
+    }
+    {
+      const auto rects = presets[0].build(400);
+      ct::check(rects.size() == 1 && !rects[0].contactResistance.has_value(),
+                "uniform: deliberately NO contact stack");
     }
   }
 

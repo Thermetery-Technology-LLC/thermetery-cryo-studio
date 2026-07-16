@@ -9,6 +9,39 @@
  * plate's bottom face.
  */
 import type { HeatSourceRect, LoadPreset } from '../types';
+import { composeContactResistance, contactMaterialById, defaultIhs } from './contactMaterials';
+
+// --- E5β default contact stacks (K·mm²/W) -----------------------------------
+// APPROXIMATE and public-datasheet-derived, exactly like the geometry above: k values come
+// FROM the provenanced contactMaterials table (D-E5-3, cross-engine-gated); bond-line
+// thicknesses are engineering estimates typical of the class, NOT measured. Starting points,
+// not validation claims. The uniform preset deliberately carries NO stack (no real package).
+// Native twin: presets.cpp composes the SAME layer lists through the same helper.
+const kOf = (id: string): number => {
+  const m = contactMaterialById(id);
+  return m ? m.kWmK : NaN; // a bad id surfaces loudly in the preset tests' exact pins
+};
+
+/** Threadripper package: indium solder-TIM1 (0.1 mm) + Cu IHS (3 mm @ 390, defaultIhs) +
+ * high-k paste TIM2 (0.05 mm). One lid — the same stack for the IO die and every CCD. */
+const TR_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.1, kWmK: kOf('indium-solder') },
+  { thicknessMm: defaultIhs.thicknessMm, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]); // ≈ 12.86 K·mm²/W
+
+/** A100 BARE-DIE stack (Gate-β review data MINOR-1, corrected 2026-07-16): the real GA100
+ * package (SXM4 and PCIe) has NO lid — the cold plate contacts the exposed die and HBM stacks
+ * directly through TIM. Phase-change pad only: die 0.05 mm bond line; HBM 0.15 mm (the die is
+ * taller than the HBM stacks, so the pad fills a larger gap there — hence HBM's higher R″,
+ * the D-E5-4 per-source contract in action). A lidded variant, if ever wanted, is a
+ * two-literal addition to these layer lists. */
+const A100_DIE_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.05, kWmK: kOf('honeywell-ptm7950') },
+]); // ≈ 5.88 K·mm²/W
+const A100_HBM_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.15, kWmK: kOf('honeywell-ptm7950') },
+]); // ≈ 17.65 K·mm²/W
 
 // --- Threadripper-style layout constants (m) --------------------------------
 const TR_W = 0.0754;
@@ -31,6 +64,7 @@ function buildThreadripper(totalPower: number): HeatSourceRect[] {
       d: TR_IO_D,
       power: TR_IO_FRACTION * totalPower,
       label: 'IO die',
+      contactResistance: TR_CONTACT_R,
     },
   ];
   const colCenters = [TR_W / 2 - TR_COL_OFFSET, TR_W / 2 + TR_COL_OFFSET];
@@ -47,6 +81,7 @@ function buildThreadripper(totalPower: number): HeatSourceRect[] {
         d: TR_CCD_D,
         power: TR_CCD_FRACTION * totalPower,
         label: `CCD${n}`,
+        contactResistance: TR_CONTACT_R,
       });
     }
   }
@@ -75,6 +110,7 @@ function buildA100(totalPower: number): HeatSourceRect[] {
       d: A100_DIE_D,
       power: A100_DIE_FRACTION * totalPower,
       label: 'GPU die',
+      contactResistance: A100_DIE_CONTACT_R,
     },
   ];
   const leftX = dieX - A100_GAP - A100_HBM_W;
@@ -92,6 +128,7 @@ function buildA100(totalPower: number): HeatSourceRect[] {
         d: A100_HBM_D,
         power: A100_HBM_FRACTION * totalPower,
         label: `HBM${n}`,
+        contactResistance: A100_HBM_CONTACT_R,
       });
     }
   }
@@ -112,7 +149,8 @@ export const loadPresets: LoadPreset[] = [
     name: 'AMD Threadripper-style (8 CCD + IO die)',
     description:
       'Approximate sTRX4-class layout: central 24.8 × 16 mm IO die (15% of power) flanked by two ' +
-      'columns of four 8 × 10.5 mm CCDs (10.625% each). Geometry is approximate.',
+      'columns of four 8 × 10.5 mm CCDs (10.625% each). Geometry is approximate; seeds R″ for a ' +
+      'soldered-IHS package (solder-TIM + Cu IHS + paste), approximate.',
     footprintW: TR_W,
     footprintD: TR_D,
     build: buildThreadripper,
@@ -122,7 +160,8 @@ export const loadPresets: LoadPreset[] = [
     name: 'NVIDIA A100-style (die + 6 HBM)',
     description:
       'Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with three 7.75 × 11 mm ' +
-      'HBM stacks per side (2.5% each). Geometry is approximate.',
+      'HBM stacks per side (2.5% each). Geometry is approximate; seeds R″ for bare-die TIM contact ' +
+      '(phase-change pad, no lid), approximate.',
     footprintW: A100_W,
     footprintD: A100_D,
     build: buildA100,

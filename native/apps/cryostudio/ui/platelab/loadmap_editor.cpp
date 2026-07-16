@@ -27,6 +27,7 @@
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/plate_geometry.hpp"  // plateFootprint, totalPower, fluxWcm2
 #include "cryo/app/units.hpp"           // toMm, fmt, fmtMm, fmtQ
+#include "cryo/plate/contact_materials.hpp"  // E5β stack calculator (table + breakdown)
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
 #include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
 #include "plate_panel_widgets.hpp"      // plateNumberField
@@ -71,6 +72,31 @@ void textColored(const ImVec4& col, const char* s) {
   ImGui::PopStyleColor();
 }
 
+// E5β responsive row wrap — the workshop chipSameLineWrap idiom (workshop_panel_widgets.cpp)
+// adopted here: SameLine, then drop to a new line when the next cell would clip past the
+// panel edge. ImGui::SameLine never wraps and the platelab-right child has no horizontal
+// scrollbar, so overflow was silently unreachable (the E5α R″-cell bug: the x/y/w/d + R″ row
+// measured ≈ 565+ px in the 400·uiScale column, 340·uiScale in narrow mode). The wrap
+// decision + cell width live in plate_panel_model (pure, unit-tested); a horizontal
+// scrollbar was considered and REJECTED — a form panel must never hide fields behind a
+// scroll, and the web twin wraps via CSS grid rows instead.
+void sameLineWrap(float nextCellW) {
+  ImGui::SameLine();
+  if (plateRowWrapBefore(ImGui::GetContentRegionAvail().x, nextCellW)) ImGui::NewLine();
+}
+
+// Width of one `label  [input] suffix` cell of the loadmap rows: measured label + item
+// spacing + the fixed kLoadMapFieldWidthPx field (plateNumberField uiScale-multiplies
+// internally, so scale here too; the SAME constant every field call site passes — Gate-β
+// review ui NOTE-1) + suffix gap/text (plate_panel_widgets.cpp: 6-px gap before a suffix).
+float numberCellWidth(const char* lbl, const char* suffix) {
+  const float us = uiScale();
+  const bool haveSuffix = suffix != nullptr && suffix[0] != '\0';
+  return plateRowCellWidth(ImGui::CalcTextSize(lbl).x, ImGui::GetStyle().ItemSpacing.x,
+                           kLoadMapFieldWidthPx * us, haveSuffix ? 6.0f * us : 0.0f,
+                           haveSuffix ? ImGui::CalcTextSize(suffix).x : 0.0f);
+}
+
 }  // namespace
 
 void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
@@ -100,7 +126,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   textColored(kText, "Heat load map");
   if (firstLinkedColdplate(st) != nullptr) {
     const std::string chip = "→ drives Cold plate node (" + ca::fmtQ(total) + ")";
-    ImGui::SameLine();
+    // E5β: wrap-aware — the chip drops below the heading instead of clipping when narrow
+    // (SmallButton width = text + 2·FramePadding.x).
+    sameLineWrap(ImGui::CalcTextSize(chip.c_str()).x +
+                 ImGui::GetStyle().FramePadding.x * 2.0f);
     ImGui::PushStyleColor(ImGuiCol_Text, kAccent);
     ImGui::PushStyleColor(ImGuiCol_Border, kAccent);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 999.0f);
@@ -406,12 +435,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         {"d", ca::GeomField::D, ca::toMm(gs.d)},
     };
     for (int c = 0; c < 4; ++c) {
-      if (c > 0) ImGui::SameLine();
+      // E5β: wrap-aware packing — never lets a cell clip past the panel edge (was a plain
+      // SameLine: "d" clipped and the R″ cell after it was off-screen at both panel widths).
+      if (c > 0) sameLineWrap(numberCellWidth(cells[c].lbl, "mm"));
       ImGui::PushID(c);
       textColored(kMuted, cells[c].lbl);
       ImGui::SameLine();
       std::optional<double> v = plateNumberField(
-          ui, "##lm_geom", cells[c].mm, 1, 0.0, std::nullopt, "mm", false, 64.0f);
+          ui, "##lm_geom", cells[c].mm, 1, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
       ImGui::PopID();
       if (v.has_value()) {
         std::optional<std::vector<HeatSourceRect>> nr =
@@ -426,18 +457,142 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // E5/α R″ contact cell (web .src-geom 5th cell): display `contactResistance ?? 0`,
     // commit >0 else clear — the refrigerantCharge canonical-absent pattern (0 = direct
     // contact ⇒ absent key ⇒ pre-E5-identical results). Units K·mm²/W (vendor datasheet).
-    ImGui::SameLine();
+    // E5β: wrap-aware (web parity semantic: the E5α web review moved R″ to a second grid
+    // row — wrapping to a new line at current panel widths is the expected visual outcome).
+    sameLineWrap(numberCellWidth("R″", "K·mm²/W"));
     textColored(kMuted, "R″");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = direct contact (no IHS/TIM stack)");
     ImGui::SameLine();
     std::optional<double> rv = plateNumberField(
         ui, "##lm_rcontact", sources[i].contactResistance.value_or(0.0), 1, 0.0,
-        std::nullopt, "K·mm²/W", false, 64.0f);
+        std::nullopt, "K·mm²/W", false, kLoadMapFieldWidthPx);
     if (rv.has_value()) {
       std::vector<HeatSourceRect> next = sources;
       next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
       ca::applyLoadSources(st, next);
       sources = st.plate.load.sources;
+    }
+
+    // E5β stack calculator — stateless convenience (D-E5-2). Mirror of LoadMapEditor.tsx's
+    // .src-calc block: TIM1 pick + bond line, optional analytic IHS slab, optional TIM2, the
+    // unit-labeled per-layer breakdown, and the Apply-to-R″ write through the canonical-
+    // absent-at-0 path. Table + breakdown arithmetic live in cryo::plate contact_materials —
+    // never re-derived here. Inputs are UI-local (PlateLabUiState), NOT persisted.
+    {
+      ContactStackCalcState& calc = ui.stackCalc;
+      bool calcOpen = calc.openFor.has_value() && *calc.openFor == static_cast<int>(i);
+      if (ImGui::Checkbox("Stack calculator", &calcOpen)) {
+        calc.openFor = calcOpen ? std::optional<int>(static_cast<int>(i)) : std::nullopt;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s",
+                          "Compose R″ from a TIM/IHS stack and write the single R″ field "
+                          "(stateless convenience — inputs are not saved)");
+      if (calcOpen) {
+        const float comboW = 200.0f * uiScale();
+        // Material combo: names from the gated table; per-entry tooltip carries k + the
+        // datasheet title (composed-with-variable — exempt from the string gate, fmt-pinned).
+        const auto timCombo = [&](const char* id, std::string& target) {
+          const cryo::plate::ContactMaterial* cur = cryo::plate::contactMaterialById(target);
+          ImGui::SetNextItemWidth(comboW);
+          if (ImGui::BeginCombo(id, cur != nullptr ? cur->name.c_str() : target.c_str())) {
+            for (const cryo::plate::ContactMaterial& m : cryo::plate::contactMaterials()) {
+              const bool selected = m.id == target;
+              if (ImGui::Selectable(m.name.c_str(), selected)) target = m.id;
+              if (ImGui::IsItemHovered()) {
+                const std::string tip = "k = " + ca::fmt(m.kWmK, 2) + " W/(m·K) — " +
+                                        m.provenance.datasheetTitle;
+                ImGui::SetTooltip("%s", tip.c_str());
+              }
+            }
+            ImGui::EndCombo();
+          }
+        };
+
+        textColored(kMuted, "TIM1");
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", "TIM between the die and the IHS (or the plate when no IHS)");
+        ImGui::SameLine();
+        timCombo("##calc_tim1", calc.tim1Id);
+        sameLineWrap(numberCellWidth("BLT1", "mm"));
+        textColored(kMuted, "BLT1");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Bond-line thickness of TIM1");
+        ImGui::SameLine();
+        std::optional<double> b1 = plateNumberField(ui, "##calc_blt1", calc.tim1BltMm, 3, 0.0,
+                                                    std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+        if (b1.has_value()) calc.tim1BltMm = *b1;
+
+        ImGui::Checkbox("IHS", &calc.ihsOn);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s",
+                            "Analytic IHS slab R″ = t/k — a 1-D term; lateral spreading in "
+                            "the IHS is not modeled");
+        if (calc.ihsOn) {
+          textColored(kMuted, "t IHS");
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "IHS slab thickness");
+          ImGui::SameLine();
+          std::optional<double> ti = plateNumberField(ui, "##calc_ihs_t", calc.ihsThicknessMm,
+                                                      2, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+          if (ti.has_value()) calc.ihsThicknessMm = *ti;
+          sameLineWrap(numberCellWidth("k IHS", "W/(m·K)"));
+          textColored(kMuted, "k IHS");
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", "IHS thermal conductivity (390 = copper, the default)");
+          ImGui::SameLine();
+          std::optional<double> ki = plateNumberField(ui, "##calc_ihs_k", calc.ihsKWmK, 0, 1.0,
+                                                      std::nullopt, "W/(m·K)", false, kLoadMapFieldWidthPx);
+          if (ki.has_value()) calc.ihsKWmK = *ki;
+        }
+
+        ImGui::Checkbox("TIM2", &calc.tim2On);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s", "Second interface: IHS to cold plate");
+        if (calc.tim2On) {
+          textColored(kMuted, "TIM2 pick");
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "TIM between the IHS and the plate");
+          ImGui::SameLine();
+          timCombo("##calc_tim2", calc.tim2Id);
+          sameLineWrap(numberCellWidth("BLT2", "mm"));
+          textColored(kMuted, "BLT2");
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "Bond-line thickness of TIM2");
+          ImGui::SameLine();
+          std::optional<double> b2 = plateNumberField(ui, "##calc_blt2", calc.tim2BltMm, 3, 0.0,
+                                                      std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+          if (b2.has_value()) calc.tim2BltMm = *b2;
+        }
+
+        const cryo::plate::ContactStackInputs inputs{
+            calc.tim1Id, calc.tim1BltMm, calc.ihsOn,  calc.ihsThicknessMm,
+            calc.ihsKWmK, calc.tim2On,  calc.tim2Id, calc.tim2BltMm};
+        const std::optional<cryo::plate::ContactStackBreakdown> bd =
+            cryo::plate::contactStackBreakdown(inputs);
+        if (bd.has_value()) {
+          ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+          for (const cryo::plate::ContactStackRow& row : bd->rows) {
+            // Byte-mirrors the web line: `{label}: {t} mm / {k} W/(m·K) = {r} K·mm²/W`
+            // (composed-with-variable, fmt digits pinned 3/2/2 on both sides).
+            const std::string line = row.label + ": " + ca::fmt(row.thicknessMm, 3) + " mm / " +
+                                     ca::fmt(row.kWmK, 2) + " W/(m·K) = " +
+                                     ca::fmt(row.rKmm2W, 2) + " K·mm²/W";
+            ImGui::TextWrapped("%s", line.c_str());
+          }
+          const std::string totalLine =
+              "Total R″ = " + ca::fmt(bd->totalKmm2W, 2) + " K·mm²/W";
+          ImGui::TextWrapped("%s", totalLine.c_str());
+          ImGui::PopStyleColor();
+          if (ImGui::Button("Apply to R″")) {
+            std::vector<HeatSourceRect> next = sources;
+            next[i].contactResistance = bd->totalKmm2W > 0.0
+                                            ? std::optional<double>(bd->totalKmm2W)
+                                            : std::nullopt;
+            ca::applyLoadSources(st, next);
+            sources = st.plate.load.sources;
+          }
+          if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "%s", "Write the composed total into this source's R″ field (0 clears)");
+        }
+      }
     }
 
     // E7γ TEC (Peltier) stage — datasheet maxima @ Th_ref + drive current + module count. Mirror
@@ -485,14 +640,17 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             {"modules", ts.modules.value_or(1), 0, 1.0, nullptr, 6, "Series/parallel module count (blank = 1)"},
         };
         for (int f = 0; f < 7; ++f) {
-          if (f % 4 != 0) ImGui::SameLine();
+          // E5β: wrap-aware packing (was a fixed 4-per-row grid, ≈ 500+ px — clipped at both
+          // 400·us and 340·us panel widths; the web's 4-column CSS grid was never a pixel
+          // contract, per the recorded E5α deviation).
+          if (f > 0) sameLineWrap(numberCellWidth(fields[f].lbl, fields[f].suffix));
           ImGui::PushID(100 + f);
           textColored(kMuted, fields[f].lbl);
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", fields[f].tip);
           ImGui::SameLine();
           std::optional<double> v = plateNumberField(ui, "##lm_tec", fields[f].value,
                                                       fields[f].digits, fields[f].min,
-                                                      std::nullopt, fields[f].suffix, false, 64.0f);
+                                                      std::nullopt, fields[f].suffix, false, kLoadMapFieldWidthPx);
           ImGui::PopID();
           if (v.has_value()) {
             cryo::TecStageSpec t = ts;
@@ -571,8 +729,10 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       structureChanged = true;
     }
   }
-  if (structureChanged)
+  if (structureChanged) {
     invalidatePlateDraftDomain(ui, PlateDraftDomain::LoadMapSources);
+    ui.stackCalc.openFor.reset();  // E5β: structural change closes the stack calculator (web parity)
+  }
 }
 
 }  // namespace cryostudio::ui

@@ -115,6 +115,39 @@ std::optional<std::string> gridCellCapNote(double count) {
 
 double fromGs(double gramsPerSecond) { return gramsPerSecond / 1e3; }
 
+// E5β responsive row packing — see plate_panel_model.hpp for the clipping rationale.
+float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
+                        float suffixW) {
+  return labelW + itemSpacingW + inputW + suffixGapW + suffixW;
+}
+
+bool plateRowWrapBefore(float availW, float nextCellW) { return availW < nextCellW; }
+
+std::vector<int> plateRowWrapPlan(float panelW, float itemSpacingW,
+                                  const std::vector<float>& cellWidths) {
+  std::vector<int> lines;
+  lines.reserve(cellWidths.size());
+  int line = 0;
+  float used = 0.0f;  // width consumed on the current line
+  for (std::size_t i = 0; i < cellWidths.size(); ++i) {
+    if (i == 0) {
+      used = cellWidths[0];
+      lines.push_back(0);
+      continue;
+    }
+    const float cursor = used + itemSpacingW;  // SameLine: after the previous item + spacing
+    const float avail = panelW - cursor;       // GetContentRegionAvail().x at that cursor
+    if (plateRowWrapBefore(avail, cellWidths[i])) {
+      ++line;  // NewLine — the cell starts fresh at the line origin
+      used = cellWidths[i];
+    } else {
+      used = cursor + cellWidths[i];
+    }
+    lines.push_back(line);
+  }
+  return lines;
+}
+
 std::string portReadout(const std::optional<cryo::PortRegion>& region) {
   if (!region.has_value()) return "not set";
   if (std::holds_alternative<cryo::PortBox>(*region)) {

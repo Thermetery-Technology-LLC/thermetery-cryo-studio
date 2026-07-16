@@ -551,6 +551,36 @@
   font-size: 10px;
 }
 
+/* E5β: the per-source stack-calculator block — a toggle plus, when open, the TIM/IHS stack
+   picks, the unit-labeled per-layer breakdown lines, and the Apply-to-R″ write. */
+.src-calc {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border, #444);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.src-calc-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.src-calc-grid select {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.src-calc-row {
+  display: block;
+}
+
+.src-calc .pl-btn {
+  align-self: flex-start;
+}
+
 /* E7γ: the per-source TEC (Peltier) stage block — a toggle plus, when on, a datasheet-maxima grid. */
 .src-tec {
   grid-column: 1 / -1;

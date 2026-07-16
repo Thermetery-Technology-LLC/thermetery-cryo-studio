@@ -27,8 +27,9 @@ quantity in every validation scenario this tool targets), but it changes what te
 actual die reaches for a given coldplate performance — exactly the number a real thermal
 validation cares about. The two existing realistic load presets, `buildThreadripper` and
 `buildA100` (`src/engine/plate/presets.ts`, native `native/libs/plate/src/presets.cpp`), both model real
-parts that ship with a real IHS+TIM stack, so this closes a genuine accuracy gap in the tool's
-own flagship scenarios, not a hypothetical one.
+parts with a real die→coldplate contact stack — a soldered IHS+TIM stack for Threadripper,
+bare-die TIM for the A100 (see correction #6) — so this closes a genuine accuracy gap in the
+tool's own flagship scenarios, not a hypothetical one.
 
 ## Decisions of record (adopted 2026-07-10)
 
@@ -86,6 +87,14 @@ own flagship scenarios, not a hypothetical one.
    heats the coolant downstream — `src/engine/plate/channels/couple.ts`, `march.ts`), and even
    there each outer Picard iteration is a linear solve at a frozen Robin set. This is what
    makes γ small (see below).
+6. (correction of record, 2026-07-16 — Gate-β adversarial review, data MINOR-1) The original
+   §"What E5 is" claimed both flagship presets model parts that "ship with a real IHS+TIM
+   stack". True for Threadripper (sTRX4/TR4 is a soldered-IHS package); **false for the A100**
+   — the real GA100 package (SXM4 and PCIe) is **bare-die**: the cold plate contacts the
+   exposed die and HBM stacks directly through TIM, with no lid. The sentence is corrected
+   above, and the β preset default for `buildA100` models bare-die TIM contact (a phase-change
+   pad; the die/HBM bond-line difference carries the D-E5-4 per-source distinction). A lidded
+   variant, should one ever be wanted, is a two-literal addition to the preset's layer lists.
 
 ## Milestones
 

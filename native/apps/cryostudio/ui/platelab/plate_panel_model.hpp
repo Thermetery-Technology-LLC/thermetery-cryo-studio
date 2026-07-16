@@ -30,6 +30,37 @@ std::optional<std::string> gridCellCapNote(double count);
 double fromGs(double gramsPerSecond);
 std::string portReadout(const std::optional<cryo::PortRegion>& region);
 
+/// E5β responsive row packing (pure halves of the loadmap editor's wrap-aware rows).
+/// ImGui::SameLine never wraps and the platelab-right child has no horizontal scrollbar, so a
+/// row wider than the panel silently clips — the E5α R″-cell bug: the x/y/w/d + R″ quartet
+/// measured ≈ 565+ px in the 400·uiScale right column (340·uiScale in narrow mode), leaving
+/// "d" cut off and the R″ contact cell entirely off-screen. Editors now measure each upcoming
+/// label+field+suffix cell and wrap BEFORE it when it will not fit — the workshop
+/// chipSameLineWrap idiom (workshop_panel_widgets.cpp). A horizontal scrollbar was considered
+/// and REJECTED: a form panel must never hide fields behind a scroll; the web twin wraps via
+/// CSS grid rows instead. Width of one cell: label + item spacing + input + suffix gap +
+/// suffix (pass 0 for the suffix terms of a suffix-less field).
+
+/// The loadmap editors' fixed NumberField width in CSS px (plateNumberField uiScale-multiplies
+/// internally). SINGLE source of truth (Gate-β review ui NOTE-1): numberCellWidth's prediction
+/// and every plateNumberField call site share THIS constant — a one-sided width change cannot
+/// silently mispredict a cell and reintroduce the clip.
+inline constexpr float kLoadMapFieldWidthPx = 64.0f;
+
+float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
+                        float suffixW);
+/// Wrap decision: strict — an exactly-fitting cell stays on the line.
+bool plateRowWrapBefore(float availW, float nextCellW);
+
+/// Pure twin of the editors' sameLineWrap fold (loadmap_editor.cpp): given the panel width,
+/// the SameLine item spacing and the cell widths in draw order, returns each cell's line index
+/// (first cell on line 0; each later cell wraps iff the room left after SameLine is smaller
+/// than the cell — the exact plateRowWrapBefore decision the editor makes). Single forward
+/// pass: an over-wide cell simply takes its own line once and the walk continues (loop-free —
+/// no zero-width spin), matching the straight-line ImGui call sequence.
+std::vector<int> plateRowWrapPlan(float panelW, float itemSpacingW,
+                                  const std::vector<float>& cellWidths);
+
 bool isDefaultMeshImport(const cryo::app::MeshImportSettings& settings);
 bool meshImportControlsDisabled(bool hasRawImport,
                                 const cryo::app::MeshImportSettings& settings);

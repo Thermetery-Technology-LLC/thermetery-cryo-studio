@@ -4,6 +4,9 @@
 #include <memory>
 #include <string>
 
+#include "cryo/plate/contact_materials.hpp"
+#include "ui/platelab/plate_lab_view_model.hpp"
+
 namespace {
 int failures = 0;
 void check(bool condition, const std::string& message) {
@@ -39,6 +42,76 @@ int main() {
             gridCellCapNote(2'500'001) ==
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
         "grid cap notes use the solver's real limits");
+
+  // ==========================================================================================
+  // E5β responsive row packing — pins of the ACTUAL defect scenario (Gate-β review ui NOTE-1
+  // upgrade: the user-reported R″-cell clip, not tautologies). Cell widths are built through
+  // plateRowCellWidth from kLoadMapFieldWidthPx (the constant every plateNumberField call
+  // site shares) + representative DejaVu-13px text widths at uiScale 1: labels x/y/w/d ≈ 8,
+  // R″ ≈ 16; suffixes mm ≈ 20, K·mm²/W ≈ 56; ItemSpacing.x = 10, suffix gap = 6. The wrap
+  // INDICES are exact for any text widths in the same regime (±10 px moves no break), and the
+  // reachability inequalities below are what make the R″ cell un-clippable.
+  // ==========================================================================================
+  {
+    const float spacing = 10.0f;
+    const float geomCell =
+        plateRowCellWidth(8.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // x/y/w/d + "mm"
+    const float rCell =
+        plateRowCellWidth(16.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 56.0f);  // R″ + "K·mm²/W"
+    check(geomCell == 108.0f && rCell == 152.0f,
+          "geometry-row cell widths compose from the shared kLoadMapFieldWidthPx constant");
+
+    // The defect: laid on ONE line (the pre-fix layout) the row needs 624 px — far beyond both
+    // panel widths, so "d" clipped and R″ was off-screen (the user-reported E5α bug).
+    const float singleLine = geomCell * 4.0f + rCell + spacing * 4.0f;
+    check(singleLine == 624.0f && singleLine > 400.0f && singleLine > 340.0f,
+          "defect magnitude: the unwrapped x/y/w/d+R2 row cannot fit either panel width");
+
+    // NARROW panel (340·us): wrap happens BEFORE the cell that would clip — w wraps to line 1,
+    // R2 to line 2 — and every line's extent stays inside the panel.
+    const std::vector<float> row = {geomCell, geomCell, geomCell, geomCell, rCell};
+    check(plateRowWrapPlan(340.0f, spacing, row) == std::vector<int>({0, 0, 1, 1, 2}),
+          "340us panel: x,y | w,d | R2 — wraps before the would-clip cells");
+    // WIDE panel (400·us): three cells fit per line; d and R2 wrap together to line 1.
+    check(plateRowWrapPlan(400.0f, spacing, row) == std::vector<int>({0, 0, 0, 1, 1}),
+          "400us panel: x,y,w | d,R2 — wraps before the would-clip cell");
+
+    // Reachability (the load-bearing inequality behind 'R2 cell reachable at all widths'):
+    // every real cell — geometry, R2, the widest TEC cell ("modules", suffix-less) and the
+    // widest calculator cell ("k IHS" + "W/(m·K)") — is narrower than the 340·us minimum
+    // column, so a wrapped cell ALWAYS fits on its fresh line.
+    const float tecWidest = plateRowCellWidth(52.0f, spacing, kLoadMapFieldWidthPx, 0.0f, 0.0f);
+    const float calcWidest =
+        plateRowCellWidth(34.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 52.0f);
+    check(geomCell < 340.0f && rCell < 340.0f && tecWidest < 340.0f && calcWidest < 340.0f,
+          "reachability: every loadmap cell is narrower than the 340us minimum column");
+
+    // Loop-free oversize property: a single cell wider than the panel takes its own line ONCE
+    // (one line index per cell, no spin/zero-width recursion) and the walk continues normally.
+    check(plateRowWrapPlan(340.0f, spacing, {500.0f}) == std::vector<int>({0}),
+          "oversized first cell: single line, no spin");
+    check(plateRowWrapPlan(340.0f, spacing, {geomCell, 500.0f, geomCell}) ==
+              std::vector<int>({0, 1, 2}),
+          "oversized middle cell: own line once, following cell starts fresh");
+
+    // Decision-primitive edges (kept from the original block: strict '<', exact fit stays).
+    check(plateRowWrapBefore(100.0f, 100.5f) && !plateRowWrapBefore(100.0f, 100.0f),
+          "wrap decision is strict: exact fit stays on the line");
+  }
+
+  // E5β: the stack-calculator view-model defaults cross-pinned against the gated table —
+  // ContactStackCalcState spells defaultIhs() as literals to keep plate_lab_view_model.hpp
+  // cryo_plate-include-free; this pin makes a one-sided default drift fail here.
+  {
+    const ContactStackCalcState calcDefaults;
+    const cryo::plate::IhsSpec ihs = cryo::plate::defaultIhs();
+    check(calcDefaults.ihsThicknessMm == ihs.thicknessMm &&
+              calcDefaults.ihsKWmK == ihs.kWmK,
+          "stack-calc IHS defaults == cryo::plate::defaultIhs()");
+    check(cryo::plate::contactMaterialById(calcDefaults.tim1Id) != nullptr &&
+              cryo::plate::contactMaterialById(calcDefaults.tim2Id) != nullptr,
+          "stack-calc default TIM ids exist in the gated table");
+  }
 
   cryo::app::MeshImportSettings settings;
   check(meshImportControlsDisabled(false, settings), "default settings without import disable");
