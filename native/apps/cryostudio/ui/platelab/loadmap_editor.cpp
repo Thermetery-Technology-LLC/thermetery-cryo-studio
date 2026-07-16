@@ -70,6 +70,20 @@ void textColored(const ImVec4& col, const char* s) {
   ImGui::PopStyleColor();
 }
 
+// E7γ default TEC seed: TEC1-12706 datasheet maxima @ Th_ref = 300 K, single module, 3 A drive —
+// the same user-facing datasheet numbers a user would type in (mirror of domain/plate/tecDefaults.ts;
+// NOT solver knowledge — the (α,R,K) derivation lives in the engine).
+cryo::TecStageSpec defaultTecStageSpec() {
+  cryo::TecStageSpec t;
+  t.qMax = 57;
+  t.dtMax = 66;
+  t.iMax = 6.4;
+  t.vMax = 14.4;
+  t.thRef = 300;
+  t.current = 3;
+  return t;
+}
+
 }  // namespace
 
 void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
@@ -437,6 +451,72 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
       ca::applyLoadSources(st, next);
       sources = st.plate.load.sources;
+    }
+
+    // E7γ TEC (Peltier) stage — datasheet maxima @ Th_ref + drive current + module count. Mirror
+    // of LoadMapEditor.tsx. The (α,R,K) derivation and the coupled solve live in the engine.
+    {
+      bool tecOn = sources[i].tec.has_value();
+      if (ImGui::Checkbox("TEC stage", &tecOn)) {
+        std::vector<HeatSourceRect> next = sources;
+        next[i].tec = tecOn ? std::optional<cryo::TecStageSpec>(
+                                  next[i].tec.value_or(defaultTecStageSpec()))
+                            : std::nullopt;
+        ca::applyLoadSources(st, next);
+        sources = st.plate.load.sources;
+      }
+      if (sources[i].tec.has_value()) {
+        const cryo::TecStageSpec ts = *sources[i].tec;
+        // Each committed field patches the tec sub-object; modules ≤ 1 clears (canonical-absent).
+        auto commitTec = [&](const cryo::TecStageSpec& t) {
+          std::vector<HeatSourceRect> next = sources;
+          cryo::TecStageSpec u = t;
+          if (u.modules.has_value() && !(*u.modules > 1)) u.modules.reset();
+          next[i].tec = u;
+          ca::applyLoadSources(st, next);
+          sources = st.plate.load.sources;
+        };
+        struct TecField {
+          const char* lbl;
+          double value;
+          int digits;
+          double min;
+          const char* suffix;
+          int which;  // 0=qMax 1=dtMax 2=iMax 3=vMax 4=thRef 5=current 6=modules
+        };
+        const TecField fields[] = {
+            {"Qmax", ts.qMax, 1, 0.0, "W", 0},
+            {"ΔTmax", ts.dtMax, 1, 0.0, "K", 1},
+            {"Imax", ts.iMax, 2, 0.0, "A", 2},
+            {"Vmax", ts.vMax, 2, 0.0, "V", 3},
+            {"Th_ref", ts.thRef, 1, 1.0, "K", 4},
+            {"I drive", ts.current, 2, 0.0, "A", 5},
+            {"modules", ts.modules.value_or(1), 0, 1.0, nullptr, 6},
+        };
+        for (int f = 0; f < 7; ++f) {
+          if (f % 4 != 0) ImGui::SameLine();
+          ImGui::PushID(100 + f);
+          textColored(kMuted, fields[f].lbl);
+          ImGui::SameLine();
+          std::optional<double> v = plateNumberField(ui, "##lm_tec", fields[f].value,
+                                                      fields[f].digits, fields[f].min,
+                                                      std::nullopt, fields[f].suffix, false, 64.0f);
+          ImGui::PopID();
+          if (v.has_value()) {
+            cryo::TecStageSpec t = ts;
+            switch (fields[f].which) {
+              case 0: t.qMax = *v; break;
+              case 1: t.dtMax = *v; break;
+              case 2: t.iMax = *v; break;
+              case 3: t.vMax = *v; break;
+              case 4: t.thRef = *v; break;
+              case 5: t.current = *v; break;
+              case 6: t.modules = *v; break;
+            }
+            commitTec(t);
+          }
+        }
+      }
     }
     ImGui::PopID();
   }

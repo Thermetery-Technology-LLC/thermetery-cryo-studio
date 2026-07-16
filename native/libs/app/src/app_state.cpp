@@ -846,6 +846,7 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
           selectPlateChannelCycleContext(nodes, edges, cycleResult.get());
     }
   }
+  if (input->bath.has_value()) provenance.bathFluid = input->bath->fluid;  // E7ε bath title
   activePlatePresentationProvenance_ = std::move(provenance);
   return PlateRunRequest{std::move(*input), started->token};
 }

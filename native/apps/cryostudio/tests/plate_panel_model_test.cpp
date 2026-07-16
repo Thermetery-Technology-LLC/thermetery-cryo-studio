@@ -269,6 +269,47 @@ int main() {
             state.plate.tcoolantMode == TcoolantMode::Manual && state.plate.channels.enabled,
         "multiple controls publish as one input revision");
 
+  // ---- E7β/ε Plate-Lab control additions (mirror platePanelModel.test.ts) ----
+  // BATH_SELECTIONS carries the ε dielectric + water rows; the (family, fluid) lookup resolves
+  // each fluid to its OWN label (the regress#5 seam).
+  check(bathSelections().size() == 4 &&
+            std::string(bathSelections()[2].fluid) == "Water" &&
+            std::string(bathSelections()[2].label) == "Water bath" &&
+            std::string(bathSelections()[3].fluid) == "Novec649" &&
+            std::string(bathSelections()[3].label) == "Novec 649 bath",
+        "bathSelections carries the ε Water + Novec rows");
+  check(bathSelectionLabel(cryo::BathFamily::NucleatePool, "Novec649") == "Novec 649 bath" &&
+            bathSelectionLabel(cryo::BathFamily::NucleatePool, "Nitrogen") == "LN2 pot" &&
+            bathSelectionLabel(cryo::BathFamily::NaturalConvection, "IPA") == "Dry-ice bath",
+        "bathSelectionLabel resolves the (family, fluid) title");
+
+  // Single-phase presentation: sp fields shown, two-phase source fields hidden; no cycle hint.
+  cryo::app::PlateChannelsUI spState;
+  spState.enabled = true;
+  spState.phase = cryo::ChannelPhase::SinglePhase;
+  spState.source = cryo::app::ChannelsSource::FromCycle;
+  auto spView = channelsCardPresentation(cryo::WettedMode::InternalChannels, spState, true, false);
+  check(spView.isSinglePhase && spView.showChannelMarchFields && !spView.showTwoPhaseSourceFields &&
+            !spView.showSourceMissingHint,
+        "single-phase presentation shows sp fields, hides two-phase source (E7β)");
+
+  // reducePlateChannelsValuePatch applies phase + inletTemperature.
+  cryo::app::PlateChannelsUI phaseState;
+  PlateChannelsValuePatch phasePatch;
+  phasePatch.phase = cryo::ChannelPhase::SinglePhase;
+  phasePatch.inletTemperature = 293.15;
+  auto phaseT = reducePlateChannelsValuePatch(phaseState, phasePatch);
+  check(phaseT.changed && phaseT.next.phase == cryo::ChannelPhase::SinglePhase &&
+            phaseT.next.inletTemperature == 293.15,
+        "value patch applies phase + inletTemperature (E7β)");
+
+  // bathPressureFloorNote flags below/near-floor pressures from the engine registry.
+  check(bathPressureFloorNote("Water", 500.0).has_value() &&
+            bathPressureFloorNote("Water", 800.0).has_value() &&
+            !bathPressureFloorNote("Water", 5000.0).has_value() &&
+            !bathPressureFloorNote("Nonesuch", 1.0).has_value(),
+        "bathPressureFloorNote flags below/near, silent above / unregistered (E7ε)");
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

@@ -85,6 +85,9 @@ struct PlateChannelsValuePatch {
   std::optional<double> mdotManual;
   std::optional<double> inletPressureManual;
   std::optional<double> inletQualityManual;
+  /// E7β single-phase waterblock: the coolant-phase toggle + the single-phase inlet temperature.
+  std::optional<cryo::ChannelPhase> phase;
+  std::optional<double> inletTemperature;
 };
 
 struct PlateChannelsValueTransition {
@@ -142,9 +145,13 @@ struct ChannelsCardPresentation {
   bool isFlooded{false};
   /// E7δ: bath mode also bypasses the E1 per-channel march (its controls live in the Plate sim panel).
   bool isBath{false};
+  /// E7β: the enabled channels ran the single-phase (fixed-Water) waterblock march, not two-phase.
+  bool isSinglePhase{false};
   bool showMissingMeshHint{false};
   bool showSourceMissingHint{false};
   bool showChannelMarchFields{false};
+  /// Two-phase manual source fields (refrigerant/ṁ/pressure/quality) — hidden in single-phase.
+  bool showTwoPhaseSourceFields{false};
   bool canAutoPropose{false};
   bool canClearPorts{false};
   bool showPortsIncompleteWarning{false};
@@ -158,5 +165,26 @@ ChannelsCardPresentation channelsCardPresentation(
 /// (mass↔volume conversion needs the fluid density — solver knowledge, not a UI concern). Mirror
 /// of defaultPouredValue in platePanelModel.ts.
 double defaultPouredValue(bool massBasis);
+
+/// E7δ/ε bath-selection registry — the byte-twin of platePanelModel.ts BATH_SELECTIONS. ONE row per
+/// shipped (family, fluid) bath configuration; the E7ε lane adds a fluid by adding a row here and in
+/// the web table. Both the wetted-mode combo (controls_panel) and the bath result title
+/// (results_panel_model) derive from this single seam.
+struct BathSelection {
+  const char* label;
+  cryo::BathFamily family;
+  const char* fluid;
+};
+const std::vector<BathSelection>& bathSelections();
+
+/// The bath section/result title for a (family, fluid): the BATH_SELECTIONS label, single-sourced;
+/// falls back to the family title when the fluid is unlisted. Mirror of resultsPanelModel bathTitle.
+std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid);
+
+/// E7ε per-fluid pressure-floor advisory for the bath pressure field (nucleatePool). Uses the engine
+/// BATH_FLUIDS registry (imported — no solver knowledge here): below the triple/band floor the pool
+/// cannot exist and the engine refuses; within a margin of it the result is near-floor. std::nullopt
+/// when comfortably above. Mirror of platePanelModel.ts bathPressureFloorNote.
+std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa);
 
 }  // namespace cryostudio::ui

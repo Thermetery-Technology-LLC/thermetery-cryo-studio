@@ -11,6 +11,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/plate/stl.hpp"
 #include "cryo/plate/voxelize.hpp"
+#include "bath_fluids.hpp"  // cryo::plate bath floor verdict/label (libs/plate/src, reached via CMake)
 
 namespace cryostudio::ui {
 
@@ -249,6 +250,15 @@ PlateChannelsValueTransition reducePlateChannelsValuePatch(
     transition.next.inletQualityManual = *patch.inletQualityManual;
     transition.changed = true;
   }
+  if (patch.phase.has_value() && transition.next.phase != *patch.phase) {
+    transition.next.phase = *patch.phase;
+    transition.changed = true;
+  }
+  if (patch.inletTemperature.has_value() &&
+      !sameJsNumber(transition.next.inletTemperature, *patch.inletTemperature)) {
+    transition.next.inletTemperature = *patch.inletTemperature;
+    transition.changed = true;
+  }
   return transition;
 }
 
@@ -342,16 +352,21 @@ ChannelsCardPresentation channelsCardPresentation(
     bool hasMesh, bool hasCycle) {
   const bool isFlooded = wettedMode == cryo::WettedMode::FloodedPool;
   const bool isBath = wettedMode == cryo::WettedMode::Bath;
+  const bool isSinglePhase = channels.phase == cryo::ChannelPhase::SinglePhase;
   // Bath, like flooded, replaces the per-channel march — the card mounts none of its march UI.
   const bool marchBypassed = isFlooded || isBath;
   const bool sourceFieldsMounted = isFlooded || channels.enabled;
   return {
       isFlooded,
       isBath,
+      isSinglePhase,
       !marchBypassed && !hasMesh,
-      sourceFieldsMounted && channels.source == cryo::app::ChannelsSource::FromCycle &&
-          !hasCycle,
+      // Single-phase drives off fixed Water + inlet temperature (no cycle source).
+      sourceFieldsMounted && !isSinglePhase &&
+          channels.source == cryo::app::ChannelsSource::FromCycle && !hasCycle,
       !marchBypassed && channels.enabled,
+      !marchBypassed && channels.enabled && !isSinglePhase &&
+          channels.source == cryo::app::ChannelsSource::Manual,
       hasMesh,
       channels.inlet.has_value() || channels.outlet.has_value(),
       !marchBypassed && channels.enabled && hasMesh &&
@@ -360,5 +375,40 @@ ChannelsCardPresentation channelsCardPresentation(
 }
 
 double defaultPouredValue(bool massBasis) { return massBasis ? 0.006 : 1e-5; }
+
+const std::vector<BathSelection>& bathSelections() {
+  using cryo::BathFamily;
+  // Byte-twin of platePanelModel.ts BATH_SELECTIONS. E7ε adds Water + Novec 649 dielectric/water
+  // pools (nucleatePool). `fluid` keys the engine BATH_FLUIDS registry (label / floor / film).
+  static const std::vector<BathSelection> kSelections = {
+      {"LN2 pot", BathFamily::NucleatePool, "Nitrogen"},
+      {"Dry-ice bath", BathFamily::NaturalConvection, "IPA"},
+      {"Water bath", BathFamily::NucleatePool, "Water"},
+      {"Novec 649 bath", BathFamily::NucleatePool, "Novec649"},
+  };
+  return kSelections;
+}
+
+std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid) {
+  for (const BathSelection& s : bathSelections()) {
+    if (s.family == family && fluid == s.fluid) return s.label;
+  }
+  return family == cryo::BathFamily::NaturalConvection ? "Dry-ice bath" : "LN2 pot";
+}
+
+std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa) {
+  const cryo::plate::BathFloorVerdict verdict =
+      cryo::plate::bathPressureFloorVerdict(fluid, pressurePa);
+  if (verdict == cryo::plate::BathFloorVerdict::Ok) return std::nullopt;
+  const std::string floorKpa = cryo::app::fmt(cryo::plate::bathFluidFloorPa(fluid) / 1000.0, 2);
+  if (verdict == cryo::plate::BathFloorVerdict::Below) {
+    return "Below the " + floorKpa +
+           " kPa floor for this fluid — the pool cannot exist and the solve is refused.";
+  }
+  const std::string nearKpa = cryo::app::fmt(
+      cryo::plate::bathFluidFloorPa(fluid) * cryo::plate::BATH_NEAR_FLOOR_RATIO / 1000.0, 2);
+  return "Near the " + floorKpa + " kPa floor (within " + nearKpa +
+         " kPa) — properties are least reliable here.";
+}
 
 }  // namespace cryostudio::ui

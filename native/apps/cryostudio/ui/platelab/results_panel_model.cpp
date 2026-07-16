@@ -9,6 +9,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
+#include "ui/platelab/plate_panel_model.hpp"  // bathSelectionLabel (the ε bath title, single-sourced)
 
 namespace cryostudio::ui {
 
@@ -49,6 +50,8 @@ PlateChannelsView presentChannels(
     const cryo::PlateChannelsResult& channels,
     const cryo::app::PlateResultPresentationProvenance* provenance) {
   PlateChannelsView view;
+  const bool isSinglePhase =
+      channels.phase.has_value() && *channels.phase == cryo::ChannelPhase::SinglePhase;
   view.rows.push_back(row("Plate duty", fmtQ(channels.duty)));
 
   const std::optional<cryo::app::PlateChannelCycleContext> context =
@@ -67,9 +70,15 @@ PlateChannelsView presentChannels(
                           channels.converged ? PlateResultTone::Ok : PlateResultTone::Warning,
                           std::nullopt, true));
   view.rows.push_back(row("Total " + kDelta + "P", fmtDeltaP(channels.totalDP)));
-  view.rows.push_back(row("Mixed exit SH", fmtK(channels.mixedExitSuperheat)));
+  // E7β single-phase: the meaningful output is the mixed exit TEMPERATURE (no superheat/quality).
+  if (isSinglePhase) {
+    if (channels.mixedExitTemperature.has_value())
+      view.rows.push_back(row("Mixed exit T", fmtT(*channels.mixedExitTemperature)));
+  } else {
+    view.rows.push_back(row("Mixed exit SH", fmtK(channels.mixedExitSuperheat)));
+  }
 
-  if (context.has_value() && context->txvSuperheat.has_value()) {
+  if (!isSinglePhase && context.has_value() && context->txvSuperheat.has_value()) {
     const double setpoint = *context->txvSuperheat;
     view.txvLine = PlateResultHint{
         "exit SH vs TXV setpoint: " + fmtK(channels.mixedExitSuperheat) + " vs " +
@@ -80,19 +89,32 @@ PlateChannelsView presentChannels(
 
   view.table.reserve(channels.channels.size());
   for (const cryo::ChannelResult& channel : channels.channels) {
+    // E7β single-phase: exit column is the sensible exit temperature (Tf.back()); dryout is inert.
+    const std::string exit =
+        isSinglePhase
+            ? fmt(channel.Tf.empty() ? std::nan("") : channel.Tf.back(), 1) + " K"
+        : channel.exitQuality.has_value()
+            ? "x " + fmt(*channel.exitQuality, 2)
+            : "SH " + fmt(channel.exitSuperheat, 1) + " K";
+    const bool dryoutChip = !isSinglePhase && channel.dryout;
     view.table.push_back(PlateChannelTableRow{
         std::to_string(channel.id), fmt(cryo::app::toGs(channel.mdot), 2),
-        fmt(channel.dP / 1e3, 1),
-        channel.exitQuality.has_value()
-            ? "x " + fmt(*channel.exitQuality, 2)
-            : "SH " + fmt(channel.exitSuperheat, 1) + " K",
-        channel.dryout ? "dryout" : kEmDash,
+        fmt(channel.dP / 1e3, 1), exit,
+        dryoutChip ? "dryout" : kEmDash,
         channel.dryout ? PlateResultTone::Warning : PlateResultTone::Default,
-        "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K", channel.dryout,
-        fmt(channel.hMean, 0), fmt(channel.charge * 1e3, 3)});
+        isSinglePhase ? "single-phase — no dryout"
+                      : "dryout margin " + fmt(channel.dryoutMarginK, 1) + " K",
+        dryoutChip, fmt(channel.hMean, 0), fmt(channel.charge * 1e3, 3)});
   }
 
-  if (provenance == nullptr || !provenance->channelsCorrelation.has_value()) {
+  if (isSinglePhase) {
+    view.accuracy = PlateResultHint{
+        "single-phase h: fully-developed laminar (conservative)",
+        "Single-phase waterblock h uses the fully-developed laminar Nusselt number " + kEmDash +
+            " it under-predicts h in short entrance-dominated channels, so the die temperature is "
+            "over-predicted (conservative).",
+        true};
+  } else if (provenance == nullptr || !provenance->channelsCorrelation.has_value()) {
     view.accuracy = PlateResultHint{
         "boiling h: " + kAccuracyRange + " correlation class",
         "Flow-boiling correlation accuracy class", true};
@@ -197,11 +219,21 @@ PlateResultsView presentPlateResults(
   // set them (the D-E7-7 present-IFF-family rule). Mirror of resultsPanelModel.ts bathPresentation.
   if (result->bath.has_value()) {
     const cryo::BathResult& bath = *result->bath;
+    // E7ε: a CLOSED loop (BATH_CONDENSER_ASSUMED) reinterprets boil-off as a vapor-generation rate
+    // and surfaces the condenser duty (derived ≡ poolDuty in the UI, never a new engine field).
+    bool closed = false;
+    for (const cryo::SimWarning& w : result->warnings) {
+      if (w.code == "BATH_CONDENSER_ASSUMED") { closed = true; break; }
+    }
     std::vector<PlateResultRow> rows;
     rows.push_back(row("Liquid level", fmt(bath.levelFraction * 100.0, 1) + " %"));
     rows.push_back(row("Submerged area", fmt(bath.submergedArea * 1e4, 1) + " cm" + kSuperscriptTwo));
     rows.push_back(row("Pool duty", fmtQ(bath.poolDuty)));
-    if (bath.boiloffLh.has_value()) rows.push_back(row("Boil-off", fmtBoiloff(*bath.boiloffLh)));
+    if (closed)
+      rows.push_back(row("Condenser duty", fmtQ(bath.poolDuty), PlateResultTone::Default,
+                         "Ideal condenser: duty " + std::string("\xE2\x89\xA1") + " pool duty"));
+    if (bath.boiloffLh.has_value())
+      rows.push_back(row(closed ? "Vapor generation" : "Boil-off", fmtBoiloff(*bath.boiloffLh)));
     if (bath.timeToDryS.has_value())
       rows.push_back(row("Time to dry", fmtTimeToDry(*bath.timeToDryS)));
     if (bath.chfRatio.has_value()) {
@@ -214,9 +246,40 @@ PlateResultsView presentPlateResults(
     if (bath.peakWallSuperheat.has_value())
       rows.push_back(row("Peak wall superheat", fmtK(*bath.peakWallSuperheat)));
     if (bath.Tbath.has_value()) rows.push_back(row("Bath temperature", fmtT(*bath.Tbath)));
-    view.bath = PlateBathView{
-        bath.family == cryo::BathFamily::NaturalConvection ? "Dry-ice bath" : "LN2 pot",
-        std::move(rows)};
+    const std::string fluid = provenance != nullptr ? provenance->bathFluid : std::string();
+    view.bath = PlateBathView{bathSelectionLabel(bath.family, fluid), std::move(rows)};
+  }
+
+  // E7γ TEC stage readouts (TecStageResult). Present IFF a TEC solve produced valid stages; on
+  // THERMAL RUNAWAY the stages are absent and the finite degraded field is framed explicitly.
+  if (result->tecStages.has_value() && !result->tecStages->empty()) {
+    PlateTecView tecView;
+    for (std::size_t s = 0; s < result->tecStages->size(); ++s) {
+      const cryo::TecStageResult& stage = (*result->tecStages)[s];
+      std::vector<PlateResultRow> rows = {
+          row("Drive current", fmt(stage.current, 2) + " A"),
+          row("T cold (die)", fmtT(stage.Tc)),
+          row("T hot (plate)", fmtT(stage.Th)),
+          row("Cooling lift", fmtK(stage.Th - stage.Tc),
+              stage.Th - stage.Tc > 0.0 ? PlateResultTone::Ok : PlateResultTone::Warning),
+          row("Qc pumped", fmtQ(stage.Qc)),
+          row("Qh rejected", fmtQ(stage.Qh)),
+          row("Electrical power", fmtQ(stage.powerElec)),
+      };
+      if (stage.COP.has_value()) rows.push_back(row("COP", fmt(*stage.COP, 2)));
+      const std::string title = stage.label.has_value() && !stage.label->empty()
+                                    ? *stage.label
+                                    : "TEC stage " + std::to_string(s + 1);
+      tecView.stages.push_back(PlateTecStageView{title, std::move(rows)});
+    }
+    view.tec = std::move(tecView);
+  } else {
+    for (const cryo::SimWarning& w : result->warnings) {
+      if (w.code == "TEC_THERMAL_RUNAWAY") {
+        view.tec = PlateTecView{{}, std::string("TEC removed ") + kEmDash + " no steady state"};
+        break;
+      }
+    }
   }
 
   view.warnings = result->warnings;

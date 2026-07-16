@@ -200,6 +200,8 @@ struct PlateResultPresentationProvenance {
   std::optional<BoilingCorrelation> channelsCorrelation;
   /// From-cycle loop/TXV context captured by the accepted Plate solve.
   std::optional<PlateChannelCycleContext> channelCycleContext;
+  /// E7ε: the bath fluid this solve ran, so the result titles honestly (empty ⇒ not a bath solve).
+  std::string bathFluid;
 };
 
 struct PlateLabState {

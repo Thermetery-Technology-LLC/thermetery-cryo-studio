@@ -146,74 +146,119 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     hintText("Sets the pool state for the flooded solve — the per-channel march never runs in "
              "flooded pool mode.");
   } else if (presentation.showChannelMarchFields) {
-    // ---- Inlet state source ----
-    mutedText("Inlet state source");
-    ImGui::PushID("ch-source");
+    // ---- Coolant phase (E7β) ----
+    mutedText("Coolant phase");
+    ImGui::PushID("ch-phase");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    if (ImGui::BeginCombo("##c", sourceAtFrameStart == ChannelsSource::FromCycle ? "From cycle"
-                                                                                    : "Manual")) {
-      if (ImGui::Selectable("From cycle", sourceAtFrameStart == ChannelsSource::FromCycle)) {
-        if (sourceAtFrameStart != ChannelsSource::FromCycle)
-          intent.channelsSource = ChannelsSource::FromCycle;
+    const bool spNow = channels.phase == cryo::ChannelPhase::SinglePhase;
+    if (ImGui::BeginCombo("##c", spNow ? "Single-phase (waterblock)"
+                                       : "Two-phase (boiling refrigerant)")) {
+      if (ImGui::Selectable("Two-phase (boiling refrigerant)", !spNow) && spNow) {
+        valuePatch.phase = cryo::ChannelPhase::TwoPhase;
       }
-      if (ImGui::Selectable("Manual", sourceAtFrameStart == ChannelsSource::Manual)) {
-        if (sourceAtFrameStart != ChannelsSource::Manual)
-          intent.channelsSource = ChannelsSource::Manual;
+      if (ImGui::Selectable("Single-phase (waterblock)", spNow) && !spNow) {
+        valuePatch.phase = cryo::ChannelPhase::SinglePhase;
       }
       ImGui::EndCombo();
     }
     ImGui::PopID();
-    if (presentation.showSourceMissingHint) {
-      hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
-    }
 
-    if (sourceAtFrameStart == ChannelsSource::Manual) {
-      // ---- Refrigerant (free text) ----
-      drawManualRefrigerantField(channels, valuePatch);
+    if (presentation.isSinglePhase) {
+      // ---- Single-phase waterblock fields (fixed Water, inlet T + mass flow) ----
+      mutedText("Coolant fluid");
+      hintText("Water (R718)");
 
-      // ---- Mass flow ṁ ----
+      mutedText("Inlet temperature");
+      if (auto v = plateNumberField(ui, "Single-phase inlet temperature",
+                                    cryo::app::toC(channels.inletTemperature), 1, 0.0, 95.0,
+                                    "°C")) {
+        valuePatch.inletTemperature = cryo::app::fromC(*v);
+      }
+      hintText("Subcooled water inlet; the die temperature rises above it.");
+
       mutedText("Mass flow ṁ");
-      if (auto v = plateNumberField(ui, "Manual refrigerant mass flow",
+      if (auto v = plateNumberField(ui, "Single-phase mass flow",
                                     cryo::app::toGs(channels.mdotManual), 2, 0.01, 100000.0,
                                     "g/s")) {
         valuePatch.mdotManual = fromGs(*v);
       }
 
-      // ---- Inlet pressure ----
       mutedText("Inlet pressure");
-      if (auto v = plateNumberField(ui, "Manual inlet pressure",
+      if (auto v = plateNumberField(ui, "Single-phase inlet pressure",
                                     cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
                                     2000.0, "bar")) {
         valuePatch.inletPressureManual = cryo::app::fromBar(*v);
       }
+    } else {
+      // ---- Inlet state source ----
+      mutedText("Inlet state source");
+      ImGui::PushID("ch-source");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::BeginCombo("##c", sourceAtFrameStart == ChannelsSource::FromCycle ? "From cycle"
+                                                                                      : "Manual")) {
+        if (ImGui::Selectable("From cycle", sourceAtFrameStart == ChannelsSource::FromCycle)) {
+          if (sourceAtFrameStart != ChannelsSource::FromCycle)
+            intent.channelsSource = ChannelsSource::FromCycle;
+        }
+        if (ImGui::Selectable("Manual", sourceAtFrameStart == ChannelsSource::Manual)) {
+          if (sourceAtFrameStart != ChannelsSource::Manual)
+            intent.channelsSource = ChannelsSource::Manual;
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
+      if (presentation.showSourceMissingHint) {
+        hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+      }
 
-      // ---- Inlet quality ----
-      mutedText("Inlet quality");
-      if (auto v = plateNumberField(ui, "Manual inlet vapor quality",
-                                    channels.inletQualityManual, 2, 0.0, 1.0, nullptr)) {
-        valuePatch.inletQualityManual = *v;
-      }
-      hintText("0 = saturated liquid, 1 = saturated vapor.");
-    }
+      if (presentation.showTwoPhaseSourceFields) {
+        // ---- Refrigerant (free text) ----
+        drawManualRefrigerantField(channels, valuePatch);
 
-    // ---- Boiling correlation ----
-    mutedText("Boiling correlation");
-    ImGui::PushID("ch-corr");
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    if (ImGui::BeginCombo("##c", channels.correlation == BoilingCorrelation::GungorWinterton
-                                      ? "Gungor–Winterton (default)"
-                                      : "Kandlikar (cross-check)")) {
-      if (ImGui::Selectable("Gungor–Winterton (default)",
-                            channels.correlation == BoilingCorrelation::GungorWinterton)) {
-        intent.channelsCorrelation = BoilingCorrelation::GungorWinterton;
+        // ---- Mass flow ṁ ----
+        mutedText("Mass flow ṁ");
+        if (auto v = plateNumberField(ui, "Manual refrigerant mass flow",
+                                      cryo::app::toGs(channels.mdotManual), 2, 0.01, 100000.0,
+                                      "g/s")) {
+          valuePatch.mdotManual = fromGs(*v);
+        }
+
+        // ---- Inlet pressure ----
+        mutedText("Inlet pressure");
+        if (auto v = plateNumberField(ui, "Manual inlet pressure",
+                                      cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
+                                      2000.0, "bar")) {
+          valuePatch.inletPressureManual = cryo::app::fromBar(*v);
+        }
+
+        // ---- Inlet quality ----
+        mutedText("Inlet quality");
+        if (auto v = plateNumberField(ui, "Manual inlet vapor quality",
+                                      channels.inletQualityManual, 2, 0.0, 1.0, nullptr)) {
+          valuePatch.inletQualityManual = *v;
+        }
+        hintText("0 = saturated liquid, 1 = saturated vapor.");
       }
-      if (ImGui::Selectable("Kandlikar (cross-check)",
-                            channels.correlation == BoilingCorrelation::Kandlikar)) {
-        intent.channelsCorrelation = BoilingCorrelation::Kandlikar;
+
+      // ---- Boiling correlation ----
+      mutedText("Boiling correlation");
+      ImGui::PushID("ch-corr");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::BeginCombo("##c", channels.correlation == BoilingCorrelation::GungorWinterton
+                                        ? "Gungor–Winterton (default)"
+                                        : "Kandlikar (cross-check)")) {
+        if (ImGui::Selectable("Gungor–Winterton (default)",
+                              channels.correlation == BoilingCorrelation::GungorWinterton)) {
+          intent.channelsCorrelation = BoilingCorrelation::GungorWinterton;
+        }
+        if (ImGui::Selectable("Kandlikar (cross-check)",
+                              channels.correlation == BoilingCorrelation::Kandlikar)) {
+          intent.channelsCorrelation = BoilingCorrelation::Kandlikar;
+        }
+        ImGui::EndCombo();
       }
-      ImGui::EndCombo();
+      ImGui::PopID();
     }
-    ImGui::PopID();
 
     // ---- Port regions ----
     mutedText("Port regions");
@@ -384,20 +429,12 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     ImGui::PushID("wetted");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     using cryo::BathFamily;
-    // E7δ bath-selection registry (regress#5) — the byte-twin of platePanelModel.ts BATH_SELECTIONS.
-    // ONE row per shipped (family, fluid) bath configuration; the E7ε lane adds a fluid by adding a
-    // row HERE and in the web table (both engines mirror this), with no selector-logic edit. The
-    // preview/selected state keys on the (family, fluid) pair — exact match first, then the family's
-    // first row — so the moment ε lands a SECOND fluid in a family it resolves to its OWN entry.
-    struct BathSelection {
-      const char* label;
-      BathFamily family;
-      const char* fluid;
-    };
-    static constexpr BathSelection kBathSelections[] = {
-        {"LN2 pot", BathFamily::NucleatePool, "Nitrogen"},
-        {"Dry-ice bath", BathFamily::NaturalConvection, "IPA"},
-    };
+    // E7δ/ε bath-selection registry (regress#5) — the shared byte-twin of platePanelModel.ts
+    // BATH_SELECTIONS (bathSelections() in plate_panel_model, also used by the result title). ONE
+    // row per shipped (family, fluid) bath configuration; ε adds a fluid by adding a row THERE and
+    // in the web table, with no selector-logic edit. The preview/selected state keys on the
+    // (family, fluid) pair — exact match first, then the family's first row.
+    const std::vector<BathSelection>& kBathSelections = bathSelections();
     // Resolve the active bath row (exact (family,fluid) ?? first-of-family ?? first) — mirror of
     // wettedSelectionValue. Also gives each Selectable its selected highlight.
     const BathSelection* activeBath = nullptr;
@@ -495,11 +532,35 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       if (ch.bathFamily == cryo::BathFamily::NucleatePool) {
         mutedText("Pool pressure");
         if (auto v = plateNumberField(ui, "Bath pool pressure", cryo::app::toBar(ch.bathPressure), 2,
-                                      0.1, 2000.0, "bar")) {
+                                      0.01, 2000.0, "bar")) {
           ch.bathPressure = cryo::app::fromBar(*v);
           inputChanged = true;
         }
         hintText("Open-pot pressure; the pool boils at Tsat of this pressure.");
+        if (auto note = bathPressureFloorNote(ch.bathFluid, ch.bathPressure)) warnText(*note);
+
+        // E7ε vapor loop (D-E7-22): open (boil-off vents) vs closed (ideal condenser). nucleatePool
+        // only — closed + naturalConvection is refused by the engine (BATH_LOOP_INVALID).
+        mutedText("Vapor loop");
+        ImGui::PushID("bath-loop");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        const bool closed = ch.bathLoop == cryo::BathLoop::Closed;
+        if (ImGui::BeginCombo("##c", closed ? "Closed — condenser returns condensate"
+                                            : "Open — boil-off vents")) {
+          if (ImGui::Selectable("Open — boil-off vents", !closed) && closed) {
+            ch.bathLoop = cryo::BathLoop::Open;
+            inputChanged = true;
+          }
+          if (ImGui::Selectable("Closed — condenser returns condensate", closed) && !closed) {
+            ch.bathLoop = cryo::BathLoop::Closed;
+            inputChanged = true;
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        hintText(closed
+                     ? "Closed loop: nothing is consumed — the boil-off is the vapor-generation rate."
+                     : "Open pot: boil-off leaves the system (time-to-dry applies).");
       } else {
         mutedText("Bath temperature");
         if (auto v = plateNumberField(ui, "Bath bulk temperature", cryo::app::toC(ch.bathTemp), 1,

@@ -281,6 +281,109 @@ int main() {
         "bath CHF margin bands critical at ratio >= 1");
   result.bath.reset();
 
+  // ---- E7ε bath closed-loop relabel + fluid title (mirror resultsPanelModel.test.ts) ----
+  cryo::BathResult novec;
+  novec.family = cryo::BathFamily::NucleatePool;
+  novec.levelFraction = 0.5;
+  novec.submergedArea = 0.004;
+  novec.poolDuty = 20.0;
+  novec.boiloffLh = 0.536;
+  result.bath = novec;
+  cryo::SimWarning condenserWarn;
+  condenserWarn.code = "BATH_CONDENSER_ASSUMED";
+  condenserWarn.severity = cryo::WarningSeverity::Info;
+  result.warnings = {condenserWarn};
+  cryo::app::PlateResultPresentationProvenance novecProv;
+  novecProv.bathFluid = "Novec649";
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &novecProv);
+  const auto& novecReady = std::get<PlateResultsReadyView>(readyVariant);
+  {
+    bool hasVaporGen = false, hasCondenser = false, hasBoiloff = false;
+    for (const auto& r : novecReady.bath->rows) {
+      if (r.label == "Vapor generation") hasVaporGen = true;
+      if (r.label == "Condenser duty") hasCondenser = true;
+      if (r.label == "Boil-off") hasBoiloff = true;
+    }
+    check(novecReady.bath->title == "Novec 649 bath" && hasVaporGen && hasCondenser && !hasBoiloff,
+          "closed-loop Novec bath: fluid title, vapor-generation + condenser-duty relabel (E7ε)");
+  }
+  result.bath.reset();
+  result.warnings.clear();
+
+  // ---- E7γ TEC stage presentation (mirror resultsPanelModel.test.ts) ----
+  cryo::TecStageResult stage;
+  stage.label = "die TEC";
+  stage.current = 3.0;
+  stage.Tc = 280.6;
+  stage.Th = 303.6;
+  stage.Qc = 20.0;
+  stage.Qh = 39.1;
+  stage.powerElec = 19.1;
+  stage.COP = 1.047;
+  result.tecStages = std::vector<cryo::TecStageResult>{stage};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& tecReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(tecReady.tec.has_value() && !tecReady.tec->note.has_value() &&
+            tecReady.tec->stages.size() == 1 && tecReady.tec->stages[0].title == "die TEC" &&
+            tecReady.tec->stages[0].rows.size() == 8 &&
+            tecReady.tec->stages[0].rows[0].label == "Drive current" &&
+            tecReady.tec->stages[0].rows[3].label == "Cooling lift" &&
+            tecReady.tec->stages[0].rows.back().label == "COP",
+        "TEC stage view renders current/Tc/Th/lift/Qc/Qh/power/COP (E7γ)");
+  // COP omitted when P_elec = 0 (I = 0 compare-off).
+  cryo::TecStageResult off = stage;
+  off.current = 0.0;
+  off.powerElec = 0.0;
+  off.COP.reset();
+  result.tecStages = std::vector<cryo::TecStageResult>{off};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  check(std::get<PlateResultsReadyView>(readyVariant).tec->stages[0].rows.size() == 7,
+        "TEC COP omitted when P_elec = 0 (E7γ)");
+  result.tecStages.reset();
+
+  // Thermal runaway: no stages + the degraded framing.
+  cryo::SimWarning runaway;
+  runaway.code = "TEC_THERMAL_RUNAWAY";
+  runaway.severity = cryo::WarningSeverity::Critical;
+  result.warnings = {runaway};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& runawayReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(runawayReady.tec.has_value() && runawayReady.tec->stages.empty() &&
+            runawayReady.tec->note == "TEC removed " + kEmDash + " no steady state",
+        "thermal runaway renders 'TEC removed — no steady state' (E7γ)");
+  result.warnings.clear();
+  // No TEC configured ⇒ tec absent.
+  check(!std::get<PlateResultsReadyView>(
+             cryostudio::ui::presentPlateResults(&result, false, nullptr))
+             .tec.has_value(),
+        "no TEC on the result ⇒ tec view absent (E7γ)");
+
+  // ---- E7β single-phase channel presentation (mirror resultsPanelModel.test.ts) ----
+  cryo::PlateChannelsResult spChannels = channelsResult();
+  spChannels.phase = cryo::ChannelPhase::SinglePhase;
+  spChannels.mixedExitTemperature = 302.4;
+  spChannels.channels[0].phase = cryo::ChannelPhase::SinglePhase;
+  spChannels.channels[0].exitQuality.reset();
+  spChannels.channels[0].dryout = false;
+  spChannels.channels[0].Tf = {300.0, 302.4};
+  result.channels = spChannels;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& spReady = std::get<PlateResultsReadyView>(readyVariant);
+  {
+    bool hasMixedT = false, hasMixedSH = false;
+    for (const auto& r : spReady.channels->rows) {
+      if (r.label == "Mixed exit T") hasMixedT = true;
+      if (r.label == "Mixed exit SH") hasMixedSH = true;
+    }
+    check(hasMixedT && !hasMixedSH && !spReady.channels->txvLine.has_value() &&
+              spReady.channels->accuracy.text ==
+                  "single-phase h: fully-developed laminar (conservative)" &&
+              spReady.channels->table[0].exit == "302.4 K" &&
+              spReady.channels->table[0].dryout == kEmDash,
+          "single-phase channels: mixed exit T, temperature exit column, sp accuracy (E7β)");
+  }
+  result.channels.reset();
+
   check(!cryostudio::ui::presentPlateApplyStatus(std::nullopt).has_value(),
         "absent apply status has no presentation");
   const auto applied = cryostudio::ui::presentPlateApplyStatus(
