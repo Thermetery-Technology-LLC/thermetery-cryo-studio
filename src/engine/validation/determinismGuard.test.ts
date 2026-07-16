@@ -25,6 +25,18 @@ const GUARDED_DIRS = ['cycle', 'plate', 'worker', 'validation'].map((d) =>
   path.join(ENGINE_ROOT, d),
 );
 
+/**
+ * Mirrored presentation-math modules OUTSIDE src/engine (section-slice review
+ * math MINOR-3): these are pure, deterministic, and byte-gated against their
+ * native twins (sliceStreamlines.parity.json), so a stray Date.now/Math.random
+ * would poison the cross-engine gate exactly like a solver source. Listed
+ * file-by-file — NOT the whole src/ui/platelab directory — because the .tsx
+ * components there legitimately touch browser APIs.
+ */
+const GUARDED_FILES = ['slice.ts', 'streamlines.ts'].map((f) =>
+  path.resolve(ENGINE_ROOT, '..', 'ui', 'platelab', f),
+);
+
 /** Forbidden runtime non-determinism sources. */
 const FORBIDDEN = [/\bMath\.random\b/, /\bDate\.now\b/, /\bnavigator\.hardwareConcurrency\b/];
 
@@ -56,11 +68,15 @@ function stripComments(src: string): string {
 }
 
 describe('determinism guard', () => {
-  const files = GUARDED_DIRS.flatMap((d) => listSourceFiles(d));
+  const files = [...GUARDED_DIRS.flatMap((d) => listSourceFiles(d)), ...GUARDED_FILES];
 
   it('scans a non-trivial set of engine source files', () => {
     // If globbing silently found nothing the per-file loop would be vacuous.
     expect(files.length).toBeGreaterThan(20);
+  });
+
+  it('the explicitly guarded platelab pure modules exist (a rename must update this guard)', () => {
+    for (const f of GUARDED_FILES) expect(statSync(f).isFile()).toBe(true);
   });
 
   for (const file of files) {

@@ -1333,3 +1333,55 @@ NOTEs recorded-accepted:
 Viz lens: **1 MAJOR** (stale-preview render key — **fixed** at `089964d`) + 4 NOTEs (dispositions
 above). Demos/presets lens: **CLEAN** (0 BLOCKER/MAJOR/MINOR) + 5 NOTEs (dispositions above; one
 was this doc's own changelog wording, corrected in this commit).
+
+## Phase 3 (post-E5β): section-slice viewer + heat-flux streamlines (`feat/section-slice`)
+
+Lane base `a712e7c` (e7/integration after the E5β merge; predates the γ merge — goldens gate at
+26/26 on this base). Four feature commits: `a18bcd5` (web section-slice port of the user-supplied
+cowork patch — `slice.ts`/`slice.test.ts` landed as-is after verifying main's
+`i + nx*(j + ny*k)` contract unchanged; `SliceView.tsx` adapted; the patch's hardcoded
+`.slice-grad` CSS gradient replaced with a tempColor-derived legend; the patch's `shot_slice.mjs`
+verification scratch deliberately NOT landed), `01f8303` (native parity: axis selector
+X · side / Y · front / Z · plan byte-verbatim + gated, pure extraction twins in
+`plate_viewport_model`, same position-readout format, per-voxel hover, voids-recede; the native
+slice already normalized to the whole-result range — verified, no fix needed), `61204e5` + `966c929`
+(heat-flux streamline overlay both engines: pure deterministic module, q = −k·∇T central/one-sided
+differences, RK2 step 0.5 cell from a fixed seed lattice ≈ min(cols,rows)/8 ≥ 2, toggle
+"Heat flux streamlines" default OFF, gated). String-parity manifest 110 → 114 entries.
+
+Recorded deviations (accepted): native panel PLACEMENT is a viewport mode, not a separate panel
+(the E3 GUI-parity precedent); native default section axis is Z (plan — preserves the historical
+native slice) vs web Y (front) — session-local on both sides, axis selection itself is full
+parity; the old native `(i,j,k)`/`probePoint` hover readout and its deliberately-unclamped
+`plateViewportProbeIndex` helper were REPLACED by the bounds-checked web-mirroring per-voxel
+readout (review confirmed the removed helper had no other consumer and no data is lost); web-only
+panel chrome (`Section slice` heading, pre-solve hint, range footer) and the native-only
+`temperature section (blue=cool -> red=hot)` caption are ungated (no twin exists — the
+viewport-mode divergence); the native overlay recomputes per frame vs the web's memoization
+(efficiency only, stale-free confirmed).
+
+### Section-slice review — disposition (0 BLOCKER, 0 MAJOR, 6 MINOR, 4 NOTE across two lenses)
+
+| Finding | Sev | Disposition |
+|---|---|---|
+| math MINOR-1 — the relative `1e-6·peak` magnitude floor cannot suppress f32 storage quantization: on a near-isothermal section the peak &#124;q&#124; is itself quantization noise, so a 64×64 section isothermal to ~61 µK rendered 60 confident noise-derived streamlines | MINOR | **FIXED** (`bc24193`): absolute noise floor `STREAM_MIN_SPREAD_K` / `kStreamMinSpreadK` = **1 mK** — a section whose finite temperature spread is below it renders no streamlines at all (magRange stays measured; drawing suppressed). Rationale in both module docstrings: 1 mK ≈ 33× the f32 ULP at 300 K (3.05e-5 K), unreachable by a few-ULP noise pattern, yet below any real thermal-measurement resolution. Twin tests both engines: the reviewer's exact µK-noise scenario → 0 lines (spread asserted 0 < s < 1e-4), and a legitimately-small-but-real 10 mK gradient still renders. |
+| math MINOR-2 — `materialK` is geometrically inert (direction = −∇T/&#124;∇T&#124;, k cancels; thresholds peak-relative; rendered intensity normalizes k away) while the docs presented it as load-bearing | MINOR | **FIXED** (`bc24193`) — decision of record: **KEEP the parameter, document honestly**. seedMag/magRange stay in true W/m² so a future magnitude readout can surface them; both docstrings now state k is geometrically inert and why. Dropping the parameter was rejected (would churn both call boundaries only to lose the honest SI magnitudes). |
+| math MINOR-3 — the new pure presentation-math modules sat outside BOTH determinism grep-guard trees | MINOR | **FIXED** (`67f7cda`): web `determinismGuard.test.ts` now scans `slice.ts` + `streamlines.ts` (file-scoped — .tsx components legitimately touch browser APIs) with an existence check so a rename cannot silently drop coverage; native gains `cryostudio::determinism_guard` (reuses `DeterminismGuard.cmake` over the whole `apps/cryostudio/ui/platelab` — currently token-clean, adapters included; split to a file list if an adapter ever legitimately needs a time primitive). |
+| ui MINOR-2 (+ the math lens's same gap) — no cross-engine byte gate for the hand-mirrored twins; "byte-gated later" was deferred | MINOR | **FIXED** (`67f7cda`) — later is now: shared fixture `src/ui/platelab/sliceStreamlines.parity.json` (generated from the WEB modules, the source of truth: 10×8×5 radial-hot-spot grid with f32-exact T + void wall, expected `extractSlice` output for one case per axis, expected streamline field on the y@2 section at k=390). Both engines exact-compare every number — `sliceStreamlines.parity.test.ts` (web) and `cryostudio::slice_streamlines_parity` (native, `CRYO_SLICE_PARITY_FIXTURE` env, the contactMaterials convention). Verified non-vacuous: native passes against the web-generated fixture as-is, fails on a missing fixture, and fails loudly on a 1e-13 perturbation of a single vertex. |
+| ui MINOR-1 — the viewport section colorizer forked off the golden-pinned CLI `colorizePlateSlice` (different image by design: flip + void alpha) and was itself unpinned — a dropped row-flip would have shipped green | MINOR | **FIXED** (this commit): `colorizeSliceData` moved out of `plate_viewport.cpp`'s anonymous namespace into `plate_visualization.{hpp,cpp}` beside the CLI renderer and byte-pinned in `plate_visualization_test` (row flip, exact ramp bytes, void gray {89,89,102} @ alpha 90, absent-range fallback, empty-section case). The CLI divergence is recorded in the header: `colorizePlateSlice` = legacy CLI/artifact path ONLY (no flip, opaque voids), no longer representative of the viewport; NOT unified (its test pins its bytes; no golden regenerated). |
+| ui MINOR-3 — the mirrored position/hover readout FORMATS (`"X = 12.5 mm · 7/20"`, `"x …, z … → …"`) are assembled from formatters + separators and structurally cannot ride the substring manifest | MINOR | **RECORDED, accepted** (this commit): the composed-readout exemption in the `bathStringParity.json` `_comment` now names these two readouts explicitly — the candidate fragments (`" = "`, `" · "`, `", "`, `" → "`) would match arbitrary code and gate nothing. Verified byte-in-parity today (od, both engines). |
+| math NOTE-1 — native `clampPlateSliceIndex` comment said "Clamp+round"; the int parameter never rounds | NOTE | **FIXED** (this commit) — comment corrected, with the web-vs-native rounding difference explained (web rounds fractional input; the native type cannot carry one). |
+| math NOTE-2 — the 16-stop legend gradient aliased the tempColor knots at t = 1/3, 2/3 (apex cyan/yellow muddied ≈ 0.04 on the legend bar only) | NOTE | **FIXED** (this commit) — `SLICE_GRAD_STOPS` = 24 (multiple of 3 ⇒ knots land exactly on stops; tempColor is linear between knots, so the legend now reproduces the ramp exactly). The native mode-1 slice legend remains the pre-existing `drawPlateLegend` (different implementation, knot-sampled; legends are presentation, not parity-gated — recorded). |
+| ui NOTE-1 — `viz::probePoint` orphaned (last production caller was the replaced probe path); still unit-tested | NOTE | **RECORDED** — out of this lane's scope to remove; flagged for a follow-up cleanup. |
+| ui NOTE-2 — native recomputes `extractPlateSlice` (≤3×/frame) + `computeStreamlines` per frame while the toggle is on; web memoizes | NOTE | **RECORDED, accepted** — efficiency only; the reviewer confirmed correct + stale-free (live result each frame, overlay cleared on toggle/result change). Candidate: cache keyed on (result, axis, index, k) if profiling ever cares. |
+
+### Section-slice review verdicts — summary
+
+Math/determinism lens: **0 BLOCKER / 0 MAJOR / 3 MINOR / 2 NOTE** — arithmetic mirror verified
+expression-identical (slice walk, RK2 ladder, `floor(x+0.5)` parity choice incl. negatives,
+`Math.round`≡`lround` on the non-negative seed-spacing domain, f32→double promotion, fp-contract
+OFF both gated targets). UI-parity lens: **0 BLOCKER / 0 MAJOR / 3 MINOR / 2 NOTE** — all shared
+literals od-verified byte-identical, provenance/hygiene clean, removed probe helper confirmed
+consumer-free. All six MINORs fixed except ui MINOR-3, which is a structural manifest limitation
+recorded per the review's own recommendation; remediation commits `bc24193`, `67f7cda`, plus the
+FIX-4/smalls/docs commit carrying this table.

@@ -66,6 +66,7 @@ add_executable(cryostudio
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
@@ -215,6 +216,39 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_streamlines_test
+    tests/streamlines_test.cpp
+    ui/platelab/streamlines.cpp)
+  target_include_directories(cryostudio_streamlines_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  # cryo/types.hpp via plate_viewport_model.hpp (PlateSliceData) — pure module, no cryo symbols used.
+  target_link_libraries(cryostudio_streamlines_test PRIVATE cryo_core)
+  cryo_target_warnings(cryostudio_streamlines_test)
+  cryo_fp_strict(cryostudio_streamlines_test)
+  add_test(NAME "cryostudio::streamlines" COMMAND cryostudio_streamlines_test)
+  set_tests_properties("cryostudio::streamlines" PROPERTIES LABELS "cpu;app")
+
+  # Section-slice + streamlines CROSS-ENGINE byte-parity gate, NATIVE half (section-slice review
+  # math MINOR-3 / ui MINOR-2): rebuilds the shared fixture generated from the web modules
+  # (src/ui/platelab/sliceStreamlines.parity.json — the same file
+  # sliceStreamlines.parity.test.ts verifies) and exact-compares every extracted slice value,
+  # world coordinate, range, and streamline vertex. The contactMaterials.parity.json pattern
+  # applied to the mirrored platelab presentation math.
+  add_executable(cryostudio_slice_streamlines_parity_test
+    tests/slice_streamlines_parity_test.cpp
+    ui/platelab/plate_viewport_model.cpp
+    ui/platelab/streamlines.cpp)
+  target_include_directories(cryostudio_slice_streamlines_parity_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_slice_streamlines_parity_test PRIVATE cryo_core nlohmann_json)
+  cryo_target_warnings(cryostudio_slice_streamlines_parity_test)
+  cryo_fp_strict(cryostudio_slice_streamlines_parity_test)
+  add_test(NAME "cryostudio::slice_streamlines_parity"
+           COMMAND cryostudio_slice_streamlines_parity_test)
+  set_tests_properties("cryostudio::slice_streamlines_parity" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_SLICE_PARITY_FIXTURE=${CMAKE_SOURCE_DIR}/../src/ui/platelab/sliceStreamlines.parity.json")
 
   # E7ζ Plate-Lab CAD viz: buildCadPlan selection parity + the shared orbit camera (below-plate
   # view) + the translucent CAD raster (pre-solve preview / post-solve overlay). Links cryo_plate
@@ -423,6 +457,19 @@ if(CRYO_BUILD_TESTS)
   set_tests_properties("cryostudio::bath_string_parity" PROPERTIES
     LABELS "cpu;app"
     ENVIRONMENT "CRYO_BATH_STRING_MANIFEST=${CMAKE_SOURCE_DIR}/../src/ui/platelab/bathStringParity.json;CRYO_NATIVE_UI_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab")
+
+  # Determinism grep-guard over the platelab UI sources (section-slice review math MINOR-3):
+  # the pure model twins here (plate_viewport_model, streamlines) are byte-gated against the web
+  # modules via sliceStreamlines.parity.json, so a stray chrono/rand/hardware_concurrency would
+  # poison that gate exactly like a solver source. Reuses libs/plate/cmake/DeterminismGuard.cmake
+  # (a directory scan); the whole ui/platelab dir — ImGui adapters included — is currently clean
+  # of every forbidden token, so all of it is guarded. If an adapter ever legitimately needs a
+  # time primitive, split this into a pure-module file list instead of weakening the token set.
+  add_test(NAME "cryostudio::determinism_guard"
+           COMMAND "${CMAKE_COMMAND}"
+                   -DPLATE_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab
+                   -P "${CMAKE_SOURCE_DIR}/libs/plate/cmake/DeterminismGuard.cmake")
+  set_tests_properties("cryostudio::determinism_guard" PROPERTIES LABELS "determinism;app")
 
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
