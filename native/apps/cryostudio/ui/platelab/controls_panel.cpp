@@ -85,13 +85,14 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   const ChannelsCardPresentation presentation =
       channelsCardPresentation(st.plate.wettedMode, channels, hasMesh, hasCycle);
   const bool isFlooded = presentation.isFlooded;
+  const bool isBath = presentation.isBath;
   const bool enabledAtFrameStart = channels.enabled;
   const ChannelsSource sourceAtFrameStart = channels.source;
   PlateChannelsValuePatch valuePatch;
 
   beginCardGroup();
   mutedText("Refrigerant channels");
-  if (!isFlooded) {
+  if (!isFlooded && !isBath) {
     ImGui::SameLine();
     bool enabledChoice = enabledAtFrameStart;
     if (checkboxLine("ch-enable", "enable", enabledChoice,
@@ -104,7 +105,10 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     hintText("Load a mesh to designate ports and run the per-channel march.");
   }
 
-  if (isFlooded) {
+  if (isBath) {
+    hintText("Bath cooling is configured in the Plate sim panel above — the per-channel march "
+             "never runs in bath mode.");
+  } else if (isFlooded) {
     // ---- Pool source ----
     mutedText("Pool source");
     ImGui::PushID("ch-source");
@@ -379,12 +383,43 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     mutedText("Wetted surfaces");
     ImGui::PushID("wetted");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    using cryo::BathFamily;
+    // E7δ bath-selection registry (regress#5) — the byte-twin of platePanelModel.ts BATH_SELECTIONS.
+    // ONE row per shipped (family, fluid) bath configuration; the E7ε lane adds a fluid by adding a
+    // row HERE and in the web table (both engines mirror this), with no selector-logic edit. The
+    // preview/selected state keys on the (family, fluid) pair — exact match first, then the family's
+    // first row — so the moment ε lands a SECOND fluid in a family it resolves to its OWN entry.
+    struct BathSelection {
+      const char* label;
+      BathFamily family;
+      const char* fluid;
+    };
+    static constexpr BathSelection kBathSelections[] = {
+        {"LN2 pot", BathFamily::NucleatePool, "Nitrogen"},
+        {"Dry-ice bath", BathFamily::NaturalConvection, "IPA"},
+    };
+    // Resolve the active bath row (exact (family,fluid) ?? first-of-family ?? first) — mirror of
+    // wettedSelectionValue. Also gives each Selectable its selected highlight.
+    const BathSelection* activeBath = nullptr;
+    if (plate.wettedMode == WettedMode::Bath) {
+      const BathSelection* byFamily = nullptr;
+      for (const BathSelection& s : kBathSelections) {
+        if (s.family == plate.channels.bathFamily) {
+          if (byFamily == nullptr) byFamily = &s;
+          if (plate.channels.bathFluid == s.fluid) {
+            activeBath = &s;
+            break;
+          }
+        }
+      }
+      if (activeBath == nullptr) activeBath = byFamily != nullptr ? byFamily : &kBathSelections[0];
+    }
     const char* preview = "Internal channels";
     switch (plate.wettedMode) {
       case WettedMode::InternalChannels: preview = "Internal channels"; break;
       case WettedMode::AllExceptBase: preview = "All except base"; break;
       case WettedMode::FloodedPool: preview = "Flooded pool"; break;
-      case WettedMode::Bath: preview = "Bath"; break;
+      case WettedMode::Bath: preview = activeBath->label; break;
     }
     if (ImGui::BeginCombo("##c", preview)) {
       if (ImGui::Selectable("Internal channels", plate.wettedMode == WettedMode::InternalChannels)) {
@@ -398,6 +433,16 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       if (ImGui::Selectable("Flooded pool", plate.wettedMode == WettedMode::FloodedPool)) {
         if (plate.wettedMode != WettedMode::FloodedPool)
           controlIntent.wettedMode = WettedMode::FloodedPool;
+      }
+      // Each bath entry carries the family AND its shipped fluid from the registry (v1: one per family).
+      for (const BathSelection& s : kBathSelections) {
+        const bool selected = activeBath == &s;
+        if (ImGui::Selectable(s.label, selected) && !selected) {
+          controlIntent.wettedMode = WettedMode::Bath;
+          plate.channels.bathFamily = s.family;
+          plate.channels.bathFluid = s.fluid;
+          inputChanged = true;
+        }
       }
       ImGui::EndCombo();
     }
@@ -438,6 +483,69 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
       hintText("Pool refrigerant + pressure come from the Channels source fields (manual or "
                "from cycle).");
+    }
+
+    // ---- E7δ bath controls (mirror of ControlsPanel.tsx bath block) ----
+    if (plate.wettedMode == WettedMode::Bath) {
+      cryo::app::PlateChannelsUI& ch = plate.channels;
+
+      mutedText("Bath fluid");
+      hintText(ch.bathFluid);
+
+      if (ch.bathFamily == cryo::BathFamily::NucleatePool) {
+        mutedText("Pool pressure");
+        if (auto v = plateNumberField(ui, "Bath pool pressure", cryo::app::toBar(ch.bathPressure), 2,
+                                      0.1, 2000.0, "bar")) {
+          ch.bathPressure = cryo::app::fromBar(*v);
+          inputChanged = true;
+        }
+        hintText("Open-pot pressure; the pool boils at Tsat of this pressure.");
+      } else {
+        mutedText("Bath temperature");
+        if (auto v = plateNumberField(ui, "Bath bulk temperature", cryo::app::toC(ch.bathTemp), 1,
+                                      -120.0, 40.0, "°C")) {
+          ch.bathTemp = cryo::app::fromC(*v);
+          inputChanged = true;
+        }
+        hintText("Fixed bath bulk temperature (dry-ice/IPA slurry ≈ −78.5 °C).");
+      }
+
+      mutedText("Poured amount");
+      ImGui::PushID("bath-basis");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      const bool massBasis = ch.bathPouredBasis == "mass";
+      if (ImGui::BeginCombo("##c", massBasis ? "by mass" : "by volume")) {
+        if (ImGui::Selectable("by volume", !massBasis) && massBasis) {
+          ch.bathPouredBasis = "volume";
+          ch.bathPouredValue = defaultPouredValue(false);
+          inputChanged = true;
+        }
+        if (ImGui::Selectable("by mass", massBasis) && !massBasis) {
+          ch.bathPouredBasis = "mass";
+          ch.bathPouredValue = defaultPouredValue(true);
+          inputChanged = true;
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
+      if (massBasis) {
+        if (auto v = plateNumberField(ui, "Poured mass", cryo::app::toGs(ch.bathPouredValue), 1, 0.1,
+                                      1000000.0, "g")) {
+          ch.bathPouredValue = fromGs(*v);
+          inputChanged = true;
+        }
+      } else {
+        if (auto v = plateNumberField(ui, "Poured volume", cryo::app::toCm3(ch.bathPouredValue), 1,
+                                      0.1, 1000000.0, "mL")) {
+          ch.bathPouredValue = cryo::app::fromCm3(*v);
+          inputChanged = true;
+        }
+      }
+
+      if (!ch.bathSeal.has_value()) {
+        warnText("No interior cavity seal set — load a pot design preset so the bath solve can "
+                 "classify the enclosed cavity.");
+      }
     }
   }
 

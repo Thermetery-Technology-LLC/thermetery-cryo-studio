@@ -94,7 +94,8 @@ export function sanitizePersistedPlate(
   if (
     plate.wettedMode === 'internalChannels' ||
     plate.wettedMode === 'allExceptBase' ||
-    plate.wettedMode === 'floodedPool'
+    plate.wettedMode === 'floodedPool' ||
+    plate.wettedMode === 'bath' // E7δ: bath persists as a wettedMode value (config on channels UI)
   ) {
     patch.wettedMode = plate.wettedMode;
   }

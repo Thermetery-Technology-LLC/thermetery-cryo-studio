@@ -179,6 +179,18 @@ std::string fmtRes(double KW, int digits) { return fmt(KW, digits) + " K/W"; }
 // units.ts:40
 std::string fmtDeltaP(double Pa, int digits) { return fmt(toKPa(Pa), digits) + " kPa"; }
 
+// E7δ bath readouts (mirror src/ui/units.ts).
+std::string fmtBoiloff(double Lh, int digits) { return fmt(Lh, digits) + " L/h"; }
+
+std::string fmtTimeToDry(double s) {
+  if (!std::isfinite(s)) return "—";
+  if (s >= 3600) return fmt(s / 3600.0, 1) + " h";
+  if (s >= 60) return fmt(s / 60.0, 1) + " min";
+  return fmt(s, 0) + " s";
+}
+
+std::string fmtChfRatio(double ratio, int digits) { return fmt(ratio, digits); }
+
 // Inspector.tsx:26-29 (roundTo). JS Math.round is ⌊x+½⌋ on the exact value — computing
 // floor(x + 0.5) in doubles would round 0.49999999999999994 UP (x+0.5 == 1.0 exactly in FP),
 // where V8 returns 0; comparing the fractional part against 0.5 avoids that FP carry.

@@ -20,7 +20,7 @@ remain the gates of record.
 | **α review — commit 2 (gate holes)** | **DONE** (commit 2, see `git log`) | No numeric change (goldens 18/18 byte-unchanged from `bb39841`). **contracts#1**: cryoparity now fail-closes each `delegated` owner against the generated CTest registry (`CTestTestfile.cmake` tree via `CRYO_CTEST_MANIFEST_DIR`) — an unregistered owner is `fail`, not silent `skip` (verified: a manifest omitting `plate::bath_golden_test` → 3 bath cases `fail`, exit 1). **contracts#7**: `bath_golden_test` split — registered UNCONDITIONALLY; `CRYO_BUILD_COOLPROP` gates only the two Nitrogen cases; verified on the CoolProp-off `refactor-coolprop-off` preset (dryice + `checkIpaTableParity` run, the two nucleatePool cases skip, exit 0). **parity F1 / contracts#2/#3/#4**: native nat-conv branch anchors (`correlations_test.cpp`: 0.27 dir-4, 0.15 Ra>1e7, churchill-chu floor, conduction floor, rayleigh); new `plate::bath_unit` (native `BATH_POURED_AMBIGUOUS` two-optionals→volume-wins, `BATH_IPA_PROPS_RANGE` decorate push, `BATH_OUTER_NOT_CONVERGED` byte-pinned message + `toExponential(2)` mirror); web `BATH_IPA_PROPS_RANGE` push+detect, `BATH_OUTER_NOT_CONVERGED` message, physics#2 floor assertions. Gate: web vitest 1232/1232, tsc clean, lint 0 new, goldens 18/18, module goldens 55/55; native ctest `-E gpu` **133/133** (CoolProp-on), CoolProp-off bath tests 2/2. |
 | β — single-phase waterblock | NOT STARTED | — |
 | γ — TEC stages | **DONE** | see [Status — γ](#status--γ-tec--peltier-stage) below |
-| δ — store / UI / presets | NOT STARTED | — |
+| δ — store / UI / presets | **BATH SLICE DONE** | δ.0–δ.3 for the bath family — see the δ (bath slice) section below (placed after Integration β+γ, chronological). Single-phase UI / TEC panel / waterblock preset / demos (δ.4) wait on β/γ. |
 
 ## Warning-code coverage audit (D-E7-7 — 13 codes, all EMITTED by a test)
 
@@ -468,3 +468,126 @@ compile time). (2) γ's contracts NOTE 8 (above) still stands for ε: the TecFol
 `bath/couple.ts:380,417,487` / `bath.cpp:578,620,706` are the physical overlap points. (3) The
 warning-registry TEC block comment now reads "tec on E1/sp/E4"; keep it in sync if δ/ε change the
 deferred set.
+
+## Status — δ (bath slice: store / UI / presets for the bath family)
+
+The parts of δ that depend only on the closed α milestone. Single-phase UI, the TEC panel, the
+waterblock preset, and the demos (δ.4) are OUT of this slice (they wait on β/γ).
+
+| Item | State | Evidence |
+|---|---|---|
+| δ.0-bath [F] store + persistence (both sides) | **DONE** (`ae81d87`) | Persisted `PlateChannelsUI` bath keys (`bathFamily`/`bathFluid`/`bathPressure`/`bathTemp`/`bathPouredBasis`/`bathPouredValue`/`bathSeal`) the store re-derives the runtime-only `BathSpec` from (`selectEffectiveBathSpec` post-assigned, absence real). Web: `sanitizeChannelsUI` reconstructs the keys; `sanitizePersistedPlate` accepts `wettedMode 'bath'`; `effectiveBathSpec` store selector; `units.ts` append-only `fmtBoiloff`/`fmtTimeToDry`/`fmtChfRatio`; channels selector excludes bath (like flooded). Native twin: `PlateChannelsUI` struct + `effectiveBathSpec` + `channelsToOjson` writer (`app_state.cpp`) + `ChannelsUIView` + `wettedMode 'bath'` reader + bath-key reader (`design_file`). **Design version stays v5** (pinned below). Round-trip tests both sides. Gate: web vitest 1241/1241, tsc/lint clean, goldens 18/18, modules 55/55; native ctest 133/133 (`-E gpu`). |
+| δ.1-bath [O] web UI | **DONE** (`d87634e`) | Wetted-mode selector gains "LN2 pot" / "Dry-ice bath" (`WETTED_SELECT_OPTIONS` + `wettedSelectionValue`/`Intent`); bath controls block (fluid, Pool pressure / Bath temperature, poured amount + volume/mass basis, no-seal warning); `ChannelsCard` bypasses the march in bath mode (`isBath`); `ResultsPanel` bath readouts (`bathPresentation`: boil-off / time-to-dry / CHF margin tone-banded / superheat / bath-T). No solver constants in UI. Component-model tests. Verified in-app (5-entry dropdown, LN2→Nitrogen+Pool-pressure, dry-ice→IPA+Bath-temperature). Gate: web vitest 1248/1248, tsc/lint clean. |
+| δ.2-bath [O] native UI | **DONE** (`3c327b9`) | Byte-verbatim ImGui mirror (`controls_panel.cpp` combo + bath block, `plate_panel_model` `isBath`/`defaultPouredValue`, `results_panel` `drawBathResults`, native `fmtBoiloff`/`fmtTimeToDry`/`fmtChfRatio`). Panel-model tests extended both sides. String parity: 26 bath UI strings + 6 non-ASCII chars byte-match web↔native (cross-check script, see deviations). Gate: native ctest 133/133. |
+| δ.3-bath [O] preset mechanism + pot presets | **DONE** (`bec42e2`) | `PlateDesignPreset` (D-E7-16, `src/domain/plate/designPresets.ts`) + `bathPotSeal` + LN2 pot (40×40×24 mm, nucleatePool/Nitrogen) + dry-ice pot (60×60×16 mm, naturalConvection/IPA); parametric `generateBathPotMesh` (sample.ts/cpp extension; `generateBathPot` byte-frozen — the LN2 preset mesh is byte-identical to it); `loadPlateDesignPreset` store action + `AppState::loadPlateDesignPreset` twin; "Load design preset" affordance both sides. **Void-classification invariant (F10)** asserted before solve: exactly one enclosed `VOID_INTERNAL` cavity, no reachable exterior void — web `designPresets.test` + native `cryostudio::design_presets`, both voxel sizes. End-to-end: dry-ice pot solves interior-only (COOLPROP-free), pool duty closes on the 30 W die; LN2 pot IS the α `plate-bath-ln2-pot` golden. Gate: web vitest 1256/1256, goldens 18/18 (byte-untouched), modules 55/55, tsc/lint clean; native ctest 134/134 (`-E gpu`). |
+| Gate δ (bath slice) | **PASSED** (`bec42e2`) | web vitest 1256/1256, tsc clean, oxlint src rc=0, goldens 18/18, modules 55/55; native ctest **134/134** (`-E gpu`); string byte-parity OK; no-solver-constant-in-UI grep clean; `validation/` and the 18 goldens byte-untouched. |
+
+### Pinned: design-file version stays v5 (δ.0 schema review)
+
+The bath UI keys are **additive optionals with defaults**, so `MIN_DESIGN_VERSION`/
+`CURRENT_DESIGN_VERSION` stay at **5** (no bump). To keep every pre-δ v5 design byte-identical
+(so the native `serializeDesign == DesignFile::save` round-trip gate holds without touching
+`validation/designs`), the bath keys are emitted **iff the bath config is non-default** — the
+`floodVaporH` "canonical form of the default is an ABSENT key" pattern (`isDefaultBathConfig`,
+both engines). A runnable bath always carries a non-default seal, so its config always persists;
+a default (non-bath) channels object emits none of the seven bath keys. Old v5 files without the
+keys load with defaults; new files with them degrade gracefully on a pre-δ build (the fixed
+`sanitizeChannelsUI` field set drops unknown keys). Round-trip tests pin both directions.
+
+### Recorded, accepted (δ deviations)
+
+- **String byte-parity — RESOLVED to an in-tree gate (ui F2 / regress#8, δ-slice review remediation).**
+  Originally checked only by a scratchpad Python cross-check. The remediation landed a permanent
+  in-tree gate: a shared manifest (`src/ui/platelab/bathStringParity.json`) of the mirrored bath
+  strings, verified byte-identically against the web UI sources by `bathStringParity.test.ts`
+  (vitest) and against the `.cpp` twins by `cryostudio::bath_string_parity` (ctest). Both sides
+  normalize identically (whitespace-collapse + adjacent-literal concat-join removal), so JSX wraps
+  and C++ literal splits are format-agnostic and special chars (U+2248/U+2212/U+00B0/U+2014) pass
+  through raw. A one-sided edit to any listed string fails that side's gate — a one-sided edit can
+  no longer ship CI-green. (Composed-with-constant readouts like `"cm"`+`kSuperscriptTwo` stay
+  out of the substring gate's scope.)
+- **`PlateDesignPreset` registry lives in `src/domain/plate/` (web) and `libs/app` (native), not
+  `src/engine/plate/designPresets.ts` / `libs/plate/presets.cpp` as D-E7-16 sketches.** The bath
+  slice treats `src/engine/plate/**` and `native/libs/plate/**` as read-only except the
+  `sample.ts`/`sample.cpp` generator extensions; the preset registry is asset/store glue (no solver
+  physics), so it sits in the domain/app layers that already hold the load-map/material presets. The
+  generators (`generateBathPotMesh`) are the allowed `sample` extension.
+- **The dry-ice pot ships as a `pot` (interior-only wetting), not a submerged plate-in-tub.** Per
+  Q-E7-6 (deferred), v1 ships both families as pots. The wider/shallower 60×60×16 mm dry-ice
+  geometry is distinct from the LN2 pot but the same interior-cavity contract (D-E7-18).
+
+## E7δ-bath slice gate — adversarial review remediation
+
+Three adversarial reviews (persistence/round-trip; UI mirror parity + presets + void invariant;
+regressions/spec-compliance/integration seams) preceded the δ-bath [F] gate. Every finding is
+FOLDED (fixed) or RECORDED (accepted/documented) below; the two VERIFIED-CLEAR items are recorded
+with no action. Landed as two commits on `e7/delta-bath` over the frozen gate baseline (18 goldens
++ `validation/` byte-untouched):
+
+- **Commit 1 (the three MAJORs).** persist#1/regress#2 — `native/libs/plate/src/design_lower.cpp`
+  now re-derives the `BathSpec` from the persisted channels-UI bath keys (1:1 with
+  `AppState::effectiveBathSpec`) and excludes the E1 channel march in bath mode, so a saved bath
+  design lowers to the same `PlateSimInput` the interactive app path assembles; new
+  `cryostudio::design_lower_bath` ctest byte-compares the two paths' `canonicalPlateInputJson`
+  (the production `--check-input-vs-lower` comparison), CoolProp-free, over both closures + poured
+  bases. ui F1 — CHF tone thresholds single-sourced from the engine layer (web
+  `bath/outputs.ts` `BATH_CHF_WARN_RATIO`/`BATH_CHF_CRIT_RATIO`; native public
+  `cryo/plate/bath_outputs.hpp`, included by `bath.hpp`), referenced by both results panels.
+  regress#1/ui F5 — `generateBathPotMesh(LN2 params)` pinned byte-identical to the frozen
+  `generateBathPot()` (web `meshEq` + native `positions ==`) and a fresh LN2-preset solve vs the
+  `plate-bath-ln2-pot` golden readouts.
+- **Commit 2 (MINOR/NOTE sweep).** ui F2/regress#8 (string-parity gate), persist#2/regress#3
+  (`isDefaultBathConfig`), ui F3 (geometry field order), ui F4/regress#4 (exact interior-face-count),
+  regress#5 (`wettedSelectionValue` registry), plus the regress#6/#7 + persist#3 + ui F6 notes.
+
+### Review disposition
+
+| Finding | Lens · sev | Disposition |
+|---|---|---|
+| design_lower never re-derives the bath spec (CLI/lower ≠ app) | persist#1 · MAJOR / regress#2 · MINOR | **FOLDED** — bath re-derivation + `!= Bath` channel gate in `design_lower.cpp`; `cryostudio::design_lower_bath` input-parity ctest. |
+| CHF-margin tone thresholds re-hardcoded in both UI panels | ui F1 · MAJOR | **FOLDED** — single-sourced `BATH_CHF_WARN_RATIO`/`BATH_CHF_CRIT_RATIO` (web `outputs.ts`, native public `bath_outputs.hpp`); both panels reference them. |
+| LN2 preset golden coverage is an unenforced byte-identity claim; preset never solved | regress#1 · MAJOR / ui F5 · MINOR | **FOLDED** — mesh-pin `generateBathPotMesh(LN2)==generateBathPot()` (both engines) + fresh LN2-preset solve vs the α golden readouts. |
+| No in-tree string-parity gate for the mirrored bath UI strings | ui F2 · MINOR / regress#8 | **FOLDED** — shared `bathStringParity.json` manifest + `bathStringParity.test.ts` (web) + `cryostudio::bath_string_parity` (ctest); one-sided edits fail one side. |
+| `isDefaultBathConfig` seal `=== null` / native inline literals | persist#2 · MINOR / regress#3 · MINOR | **FOLDED** — seal compares to the single-source default (`samePortRegion(seal, d.bathSeal)` web; default-constructed `PlateChannelsUI{}` + native `samePortRegion` native). |
+| Geometry-panel field order (STL error above vs below preset combo) + error-clear mismatch | ui F3 · MINOR | **FOLDED** — native `geoError` renders AFTER the preset combo and no longer clears on preset-load, matching MeshPanel.tsx (web = source of truth). |
+| Preset exterior-wetting guard loose (`<0.01`) / tautological `poolDuty≈30` | ui F4 · MINOR / regress#4 · MINOR | **FOLDED** — exact interior-face-count (864 dry-ice / 476 LN2 @ dx=2 mm) both engines; `poolDuty≈30` demoted to a labeled SMOKE (energy-closure) check. |
+| `wettedSelectionValue` family→selection hardcoded binary (breaks on ε's 2nd fluid) | regress#5 · MINOR | **FOLDED** — extensible `BATH_SELECTIONS` registry (web) + `kBathSelections` twin (native); lookup keys on (family, fluid) so ε adds a row in one place per engine. |
+| `bathPotSeal` magic z-constants tuned to the shipped pots / tested voxel sizes | regress#6 · NOTE / ui F6 · NOTE | **RECORDED + FOLDED** — z-offsets documented as empirically tuned (both engines). dx=3 mm is a genuine FP knife-edge: **VERIFIED** both pots fail the one-cavity invariant at dx ∈ {2.5, 2.9, 3.0} mm, so the case is NOT added; instead the **supported voxel range dx ≤ 2 mm** (loud `BATH_NO_INTERIOR_VOID` beyond) is documented on `bathPotSeal` + the invariant tests (ui F6 option b). |
+| `fmtTimeToDry` JSDoc says "'∞'" but the code returns "'—'" | persist#3 · NOTE / regress#7 (unit smell) | **FOLDED** — JSDoc corrected to "'—'" (`src/ui/units.ts`). |
+| web↔native design-file byte parity for bath number formatting is ungated | regress#7 · NOTE | **RECORDED (out of scope)** — functional round-trip holds on both engines; `validation/designs` (the only cross-checked design gate) carries no bath keys, and byte-exact number formatting across `JSON.stringify` vs nlohmann is explicitly OUT OF SCOPE for design files this slice (no cross-engine bath design fixture added). |
+| emit-gate exact-default collision cannot drop runnable state | persist#4 · NOTE (VERIFIED CLEAR) | **RECORDED — no action.** Verified clear on both engines; the `isDefaultBathConfig` refactor above additionally removes the latent `=== null` trap the finding flagged. |
+| web↔native byte-parity, pre-δ idempotency, units append-only, no bypass path | persist#5 · NOTE (VERIFIED CLEAR) | **RECORDED — no action.** Verified clear and unchanged by this remediation (the `units.ts` edit is a JSDoc-only correction; the CHF export is additive). |
+| `fromGs`/`toGs` split + naming smell | regress#8 (unit smell) | **RECORDED** — mirrored faithfully (web `fromGs` in platePanelModel, `toGs` in units; native symmetric), parity holds; the split is left as-is (a broader units refactor is out of the slice's scope). |
+
+### Integrator conflict surface (β/γ/ε merges)
+
+Shared/mirrored files this δ-bath slice touches that later lanes will also edit — expect merge
+conflicts here (regress#8; **`design_lower.cpp` and the new `bath_outputs.hpp` were NOT on any prior
+list — added**):
+
+- `src/store/plateInput.ts` + native `app_state.cpp` — `PlateChannelsUI` + effective* selectors.
+- `src/store/designFile.ts` + native `design_file.cpp` — serialize/sanitize + reader (+ the new
+  `samePortRegion` / `isDefaultBathConfig` single-sourcing both sides).
+- `src/ui/platelab/platePanelModel.ts` + native `plate_panel_model.cpp` + `controls_panel.cpp` —
+  the wetted selector; **now the `BATH_SELECTIONS` / `kBathSelections` registry is the ε seam** (add
+  a fluid row in one place per engine).
+- `src/ui/platelab/{ControlsPanel,ChannelsCard,ResultsPanel,MeshPanel}.tsx` + `resultsPanelModel.ts`
+  + native `controls_panel.cpp`/`results_panel_model.cpp`/`geometry_panel.cpp` — readouts + controls.
+- `src/ui/units.ts` (append-only) + native `units.cpp` — formatters.
+- `src/engine/plate/sample.ts` + native `sample.cpp` — mesh generators (now mesh-pinned to the goldens).
+- `src/domain/plate/designPresets.ts` + native `app_state.cpp` preset registry + `bathPotSeal`.
+- `src/engine/plate/bath/outputs.ts` + native `cryo/plate/bath_outputs.hpp` (+ `bath.hpp` include) —
+  the CHF tone constants (new shared surface).
+- `src/ui/platelab/bathStringParity.json` — the mirrored-string manifest **ε extends when it adds
+  bath strings** (both the manifest and the two source sides must move together).
+- `native/libs/plate/src/design_lower.cpp` — the standalone lowering mirror of the store selectors
+  (**the shared mirror the original executor did not flag**; β/γ/ε changes to `effective*Spec` must
+  land their `design_lower` twin).
+- `appStoreTypes.ts` (PlateSlice).
+
+### Gate (both commits)
+
+- Commit 1: web vitest 1259/1259, tsc `-b` clean, lint rc=0, goldens 18/18, module goldens 55/55;
+  native ninja green, ctest `-E gpu` 135/135; `git diff 5ebd8e3 -- validation/` empty.
+- Commit 2: web + native batteries green (see the commit's gate line); `validation/` + 18 goldens
+  byte-untouched.

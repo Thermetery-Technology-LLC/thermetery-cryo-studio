@@ -236,11 +236,26 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/results_panel_model.cpp)
   target_include_directories(cryostudio_results_panel_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app)
+  # cryo_plate for the public cryo/plate/bath_outputs.hpp CHF tone constants (ui F1). Header-only,
+  # but the include dir arrives with the link (cryo_app PRIVATE-links cryo_plate, so it does not
+  # propagate the include path to this consumer).
+  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app cryo_plate)
   cryo_target_warnings(cryostudio_results_panel_model_test)
   cryo_fp_strict(cryostudio_results_panel_model_test)
   add_test(NAME "cryostudio::results_panel_model" COMMAND cryostudio_results_panel_model_test)
   set_tests_properties("cryostudio::results_panel_model" PROPERTIES LABELS "cpu;app")
+
+  # E7δ design presets: void-classification invariant + seeding + the dry-ice natural-convection
+  # solve. Links cryo_plate for voxelize/classifyVoidsSealed/simulatePlate (COOLPROP-free).
+  add_executable(cryostudio_design_presets_test
+    tests/design_presets_test.cpp)
+  target_include_directories(cryostudio_design_presets_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/support")
+  target_link_libraries(cryostudio_design_presets_test PRIVATE cryo_app cryo_plate cryo_test_support)
+  cryo_target_warnings(cryostudio_design_presets_test)
+  cryo_fp_strict(cryostudio_design_presets_test)
+  add_test(NAME "cryostudio::design_presets" COMMAND cryostudio_design_presets_test)
+  set_tests_properties("cryostudio::design_presets" PROPERTIES LABELS "cpu;app;plate")
 
   add_executable(cryostudio_plate_lab_view_model_test
     tests/plate_lab_view_model_test.cpp
@@ -352,6 +367,38 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_cli_json_test)
   add_test(NAME "cryostudio::plate_cli_json" COMMAND cryostudio_plate_cli_json_test)
   set_tests_properties("cryostudio::plate_cli_json" PROPERTIES LABELS "cpu;app")
+
+  # E7δ persist#1 / regress#2: the bath spec re-derives identically on the interactive app path
+  # and the standalone design-lowering path (input-only --check-input-vs-lower parity; CoolProp-
+  # free, no solve). cryo_app supplies AppState; cryo_plate supplies lowerDesign; plate_cli_json.cpp
+  # supplies the canonical input serializer both paths are compared through.
+  add_executable(cryostudio_design_lower_bath_test
+    tests/design_lower_bath_test.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_design_lower_bath_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_design_lower_bath_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_design_lower_bath_test)
+  cryo_fp_strict(cryostudio_design_lower_bath_test)
+  add_test(NAME "cryostudio::design_lower_bath" COMMAND cryostudio_design_lower_bath_test)
+  set_tests_properties("cryostudio::design_lower_bath" PROPERTIES LABELS "cpu;app")
+
+  # E7δ ui F2 / regress#8: in-tree bath UI string-parity gate — the NATIVE half verifies the
+  # shared manifest (src/ui/platelab/bathStringParity.json) against the .cpp twins; the web half is
+  # src/ui/platelab/bathStringParity.test.ts. A one-sided edit to any mirrored bath string fails
+  # one side's gate. Paths arrive via env (the CRYO_VALIDATION_DIR convention).
+  add_executable(cryostudio_bath_string_parity_test
+    tests/bath_string_parity_test.cpp)
+  target_include_directories(cryostudio_bath_string_parity_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_bath_string_parity_test PRIVATE nlohmann_json)
+  cryo_target_warnings(cryostudio_bath_string_parity_test)
+  cryo_fp_strict(cryostudio_bath_string_parity_test)
+  add_test(NAME "cryostudio::bath_string_parity" COMMAND cryostudio_bath_string_parity_test)
+  set_tests_properties("cryostudio::bath_string_parity" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_BATH_STRING_MANIFEST=${CMAKE_SOURCE_DIR}/../src/ui/platelab/bathStringParity.json;CRYO_NATIVE_UI_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab")
 
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp

@@ -33,4 +33,10 @@ cryo::TriangleMesh generateSamplePlateDetached();
 /// classifies VOID_INTERNAL, D-E7-18). Vertex/triangle order is load-bearing for voxel parity.
 cryo::TriangleMesh generateBathPot();
 
+/// Parametric bath POT (E7δ preset generator, D-E7-16; 1:1 port of sample.ts generateBathPotMesh).
+/// Outer px x py x pz block, wall-thick sides, floor-thick base, cavity carved from the top. The
+/// caller seals the rim so the interior classifies VOID_INTERNAL. generateBathPot stays frozen for
+/// the α goldens. Vertex/triangle order is load-bearing for voxel parity.
+cryo::TriangleMesh generateBathPotMesh(double px, double py, double pz, double wall, double floor);
+
 }  // namespace cryo::plate

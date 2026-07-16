@@ -47,7 +47,7 @@ export default function ChannelsCard() {
   // effectiveFloodedSpec reads it regardless of channels.enabled — so the card
   // shows just that, always visible, instead of the enable-gated march UI.
   const presentation = channelsCardPresentation(wettedMode, channels, hasMesh, hasCycle);
-  const { isFlooded } = presentation;
+  const { isFlooded, isBath } = presentation;
 
   const autoPropose = () => {
     if (!bounds) return;
@@ -62,7 +62,7 @@ export default function ChannelsCard() {
     <section className="pl-panel">
       <div className="pl-panel-head">
         <h3>Refrigerant channels</h3>
-        {!isFlooded ? (
+        {!isFlooded && !isBath ? (
           <label className="vp-check" title="Run a per-channel two-phase march instead of the uniform coolant BC">
             <input
               type="checkbox"
@@ -80,7 +80,12 @@ export default function ChannelsCard() {
         <p className="hint">Load a mesh to designate ports and run the per-channel march.</p>
       ) : null}
 
-      {isFlooded ? (
+      {isBath ? (
+        <p className="hint">
+          Bath cooling is configured in the Plate sim panel above — the per-channel march never runs
+          in bath mode.
+        </p>
+      ) : isFlooded ? (
         <>
           <div className="pl-field">
             <label htmlFor="pl-ch-source">Pool source</label>

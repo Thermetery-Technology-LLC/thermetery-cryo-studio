@@ -6,7 +6,9 @@ import {
   LOAD_FACE_OPTIONS,
   MESH_UNIT_OPTIONS,
   WETTED_HELP,
+  WETTED_SELECT_OPTIONS,
   channelsCardPresentation,
+  defaultPouredValue,
   estimateGridCells,
   formatGridCells,
   gridCellCapNote,
@@ -19,6 +21,8 @@ import {
   reducePlateChannelsPatch,
   reducePlateControlIntent,
   savedMeshImportHint,
+  wettedSelectionIntent,
+  wettedSelectionValue,
   type PlateControlState,
 } from './platePanelModel';
 
@@ -256,6 +260,7 @@ describe('Plate Controls and Channels presentation', () => {
     const disabled = defaultPlateChannelsUI();
     expect(channelsCardPresentation('internalChannels', disabled, false, false)).toEqual({
       isFlooded: false,
+      isBath: false,
       showMissingMeshHint: true,
       showSourceMissingHint: false,
       showChannelMarchFields: false,
@@ -277,10 +282,76 @@ describe('Plate Controls and Channels presentation', () => {
 
     expect(channelsCardPresentation('floodedPool', disabled, false, false)).toMatchObject({
       isFlooded: true,
+      isBath: false,
       showMissingMeshHint: false,
       showSourceMissingHint: true,
       showChannelMarchFields: false,
       showPortsIncompleteWarning: false,
     });
+
+    // Bath, like flooded, bypasses the per-channel march UI (its controls live in the Plate sim
+    // panel) even with channels.enabled — no march fields, no missing-mesh/ports prompts.
+    const enabledBath = { ...disabled, enabled: true };
+    expect(channelsCardPresentation('bath', enabledBath, false, false)).toMatchObject({
+      isFlooded: false,
+      isBath: true,
+      showMissingMeshHint: false,
+      showChannelMarchFields: false,
+      showPortsIncompleteWarning: false,
+    });
+  });
+});
+
+describe('E7δ bath wetted-mode selection and controls', () => {
+  it('pins the wetted-mode dropdown options and labels (byte-verbatim mirror contract)', () => {
+    expect(WETTED_SELECT_OPTIONS.map(([value, label]) => [value, label])).toEqual([
+      ['internalChannels', 'Internal channels'],
+      ['allExceptBase', 'All except base'],
+      ['floodedPool', 'Flooded pool'],
+      ['bathLn2', 'LN2 pot'],
+      ['bathDryice', 'Dry-ice bath'],
+    ]);
+  });
+
+  it('maps wetted mode + bath family to the dropdown selection value', () => {
+    expect(wettedSelectionValue('internalChannels', 'nucleatePool')).toBe('internalChannels');
+    expect(wettedSelectionValue('floodedPool', 'naturalConvection')).toBe('floodedPool');
+    expect(wettedSelectionValue('bath', 'nucleatePool')).toBe('bathLn2');
+    expect(wettedSelectionValue('bath', 'naturalConvection')).toBe('bathDryice');
+  });
+
+  it('maps a dropdown selection to an intent carrying the family and its shipped fluid', () => {
+    expect(wettedSelectionIntent('internalChannels')).toEqual({ wettedMode: 'internalChannels' });
+    expect(wettedSelectionIntent('floodedPool')).toEqual({ wettedMode: 'floodedPool' });
+    expect(wettedSelectionIntent('bathLn2')).toEqual({
+      wettedMode: 'bath',
+      bathFamily: 'nucleatePool',
+      bathFluid: 'Nitrogen',
+    });
+    expect(wettedSelectionIntent('bathDryice')).toEqual({
+      wettedMode: 'bath',
+      bathFamily: 'naturalConvection',
+      bathFluid: 'IPA',
+    });
+  });
+
+  it('reduces a bath-family intent onto the channels UI and coalesces a no-op', () => {
+    const current = controlState({ wettedMode: 'floodedPool' });
+    const next = reducePlateControlIntent(current, wettedSelectionIntent('bathDryice'));
+    expect(next).toMatchObject({
+      wettedMode: 'bath',
+      channels: { bathFamily: 'naturalConvection', bathFluid: 'IPA' },
+    });
+
+    const already = controlState({
+      wettedMode: 'bath',
+      channels: { bathFamily: 'naturalConvection', bathFluid: 'IPA' },
+    });
+    expect(reducePlateControlIntent(already, wettedSelectionIntent('bathDryice'))).toBeNull();
+  });
+
+  it('reseeds a sensible poured default per basis (density conversion is solver-only)', () => {
+    expect(defaultPouredValue('volume')).toBe(1e-5);
+    expect(defaultPouredValue('mass')).toBe(0.006);
   });
 });

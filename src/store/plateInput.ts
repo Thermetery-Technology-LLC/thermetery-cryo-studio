@@ -4,6 +4,9 @@
  * It deliberately knows nothing about Zustand, workers, or progress state.
  */
 import type {
+  BathFamily,
+  BathPoured,
+  BathSpec,
   BoilingCorrelation,
   ChannelFlowSpec,
   FloodedPoolSpec,
@@ -31,6 +34,22 @@ export interface PlateChannelsUI {
   inlet: PortRegion | null;
   outlet: PortRegion | null;
   correlation: BoilingCorrelation;
+  /**
+   * E7δ bath family (LN2 pot / dry-ice bath) UI keys. RUNTIME-ONLY BathSpec (types.ts) is
+   * never a design-file section — the store re-derives it each session from these persisted
+   * keys (the FloodedPoolSpec pattern), assembled by selectEffectiveBathSpec below. The
+   * discriminant is `bathFamily`; `bathPressure` is meaningful for 'nucleatePool' (open-pot
+   * pressure) and `bathTemp` for 'naturalConvection' (fixed bath bulk temperature). `bathSeal`
+   * is the top-seal PortRegion over the pot rim so the interior classifies VOID_INTERNAL
+   * (D-E7-18); null ⇒ no runnable bath (BATH_SOURCE_MISSING at solve).
+   */
+  bathFamily: BathFamily;
+  bathFluid: string;
+  bathPressure: number; // Pa (nucleatePool open-pot pressure)
+  bathTemp: number; // K (naturalConvection bath bulk temperature)
+  bathPouredBasis: 'volume' | 'mass';
+  bathPouredValue: number; // m³ when basis 'volume', kg when basis 'mass'
+  bathSeal: PortRegion | null;
 }
 
 export function defaultPlateChannelsUI(): PlateChannelsUI {
@@ -44,6 +63,13 @@ export function defaultPlateChannelsUI(): PlateChannelsUI {
     inlet: null,
     outlet: null,
     correlation: 'gungorWinterton',
+    bathFamily: 'nucleatePool',
+    bathFluid: 'Nitrogen',
+    bathPressure: 101325,
+    bathTemp: 194.7,
+    bathPouredBasis: 'volume',
+    bathPouredValue: 1e-5,
+    bathSeal: null,
   };
 }
 
@@ -97,8 +123,9 @@ export function selectEffectiveChannelSpec(
   state: PlateSelectorState,
 ): ChannelFlowSpec | null {
   const { plate } = state;
-  // Flooded pool replaces the per-channel march; the worker dispatch is channels-first.
-  if (plate.wettedMode === 'floodedPool') return null;
+  // Flooded pool AND bath replace the per-channel march; the worker dispatch is channels-first,
+  // so a stale enabled channels config must not route a flooded/bath run through the E1 march.
+  if (plate.wettedMode === 'floodedPool' || plate.wettedMode === 'bath') return null;
   const ui = plate.channels;
   if (!ui.enabled || !ui.inlet || !ui.outlet) return null;
 
@@ -174,6 +201,34 @@ export function selectEffectiveFloodedSpec(
 }
 
 /**
+ * Assemble the optional E7δ bath runtime input (LN2 pot / dry-ice bath). Runtime-only — the
+ * store re-derives it from the persisted PlateChannelsUI bath keys (the FloodedPoolSpec
+ * pattern). null outside 'bath' mode, or when no seal is set (a bath needs a top-seal to
+ * classify its interior cavity — VOID_INTERNAL, D-E7-18; unresolved ⇒ the engine emits its own
+ * critical BATH_SOURCE_MISSING and never falls back to another wetted mode). `pressure` is
+ * carried for 'nucleatePool', `bathTemp` for 'naturalConvection' (the discriminated closure).
+ */
+export function selectEffectiveBathSpec(state: PlateSelectorState): BathSpec | null {
+  const { plate } = state;
+  if (plate.wettedMode !== 'bath') return null;
+  const ui = plate.channels;
+  if (!ui.bathSeal) return null;
+  const poured: BathPoured =
+    ui.bathPouredBasis === 'mass'
+      ? { massKg: ui.bathPouredValue }
+      : { volumeM3: ui.bathPouredValue };
+  const spec: BathSpec = {
+    family: ui.bathFamily,
+    fluid: ui.bathFluid,
+    poured,
+    seal: ui.bathSeal,
+  };
+  if (ui.bathFamily === 'nucleatePool') spec.pressure = ui.bathPressure;
+  else spec.bathTemp = ui.bathTemp;
+  return spec;
+}
+
+/**
  * Build the complete worker input, or null when no solve mesh exists. Optional
  * branch inputs are post-assigned so absence is real (`key in input` is false),
  * matching the native std::optional contract.
@@ -197,5 +252,7 @@ export function derivePlateInput(state: PlateSelectorState): PlateSimInput | nul
   if (channels) input.channels = channels;
   const flooded = selectEffectiveFloodedSpec(state);
   if (flooded) input.flooded = flooded;
+  const bath = selectEffectiveBathSpec(state);
+  if (bath) input.bath = bath;
   return input;
 }

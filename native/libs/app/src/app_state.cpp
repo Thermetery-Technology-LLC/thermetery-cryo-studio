@@ -28,6 +28,7 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
+#include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
 #include "design_file.hpp"          // cryo::DesignFile (private core header)
 #include "graph_io.hpp"             // readGraph/patchGraph/patchAmbient
@@ -88,6 +89,35 @@ ojson loadMapToOjson(const LoadMap& load) {
   return j;
 }
 
+// Deep-equal for a persisted seal PortRegion (nullopt-aware). PortBox/PortSphere carry no
+// operator==, so compare the variant alternatives explicitly — mirror of the web samePortRegion.
+bool samePortRegion(const std::optional<PortRegion>& a, const std::optional<PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a.has_value()) return true;
+  if (a->index() != b->index()) return false;
+  if (const auto* boxA = std::get_if<PortBox>(&*a)) {
+    const auto& boxB = std::get<PortBox>(*b);
+    return boxA->min == boxB.min && boxA->max == boxB.max;
+  }
+  const auto& sphA = std::get<PortSphere>(*a);
+  const auto& sphB = std::get<PortSphere>(*b);
+  return sphA.center == sphB.center && sphA.radius == sphB.radius;
+}
+
+// True when every bath UI key equals its default. The serializer omits the bath keys then so
+// pre-E7δ v5 designs stay byte-identical (the floodVaporH "default ⇒ absent key" pattern; a
+// runnable bath always carries a non-default seal, so its config is always persisted). Mirror of
+// designFile.ts isDefaultBathConfig — the defaults are single-sourced from a default-constructed
+// PlateChannelsUI{} (the struct member-initializers), the seal included, so a future default
+// change can't desync the emit gate from the struct (persist#2 / regress#3).
+bool isDefaultBathConfig(const PlateChannelsUI& ch) {
+  const PlateChannelsUI d{};
+  return ch.bathFamily == d.bathFamily && ch.bathFluid == d.bathFluid &&
+         ch.bathPressure == d.bathPressure && ch.bathTemp == d.bathTemp &&
+         ch.bathPouredBasis == d.bathPouredBasis && ch.bathPouredValue == d.bathPouredValue &&
+         samePortRegion(ch.bathSeal, d.bathSeal);
+}
+
 // PlateChannelsUI -> ordered_json in defaultPlateChannelsUI key order (plateInput.ts).
 ojson channelsToOjson(const PlateChannelsUI& ch) {
   ojson j = ojson::object();
@@ -102,6 +132,17 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
   j["outlet"] = portRegionToOjson(ch.outlet);
   j["correlation"] =
       (ch.correlation == BoilingCorrelation::Kandlikar) ? "kandlikar" : "gungorWinterton";
+  // E7δ bath UI keys (runtime-only BathSpec re-derived from these). Emitted iff non-default; same
+  // order + encoding as the web serializer (JSON.stringify) — bathSeal null mirrors inlet/outlet.
+  if (!isDefaultBathConfig(ch)) {
+    j["bathFamily"] = std::string(toString(ch.bathFamily));
+    j["bathFluid"] = ch.bathFluid;
+    j["bathPressure"] = ch.bathPressure;
+    j["bathTemp"] = ch.bathTemp;
+    j["bathPouredBasis"] = ch.bathPouredBasis;
+    j["bathPouredValue"] = ch.bathPouredValue;
+    j["bathSeal"] = portRegionToOjson(ch.bathSeal);
+  }
   return j;
 }
 
@@ -558,6 +599,88 @@ void AppState::failRunCycle(const EngineJobToken& token, const std::string& mess
 // Plate lab transitions
 // --------------------------------------------------------------------------------------------
 
+// E7δ parametric design presets (mirror of src/domain/plate/designPresets.ts).
+// Top-seal box over a pot's open rim (D-E7-18; mirror of designPresets.ts bathPotSeal). The z
+// offsets are EMPIRICALLY tuned to the shipped pots, not a general voxel-size derivation (regress#6
+// / ui F6): the `pz - 0.0015` floor caps the top interior cell column for dx ≤ 2 mm (default 1 mm),
+// but at dx ≳ 2.5 mm the discretization leaks the classification (both pots fail the one-cavity
+// invariant at dx ∈ {2.5, 2.9, 3.0} mm) — coarser voxels degrade LOUDLY via BATH_NO_INTERIOR_VOID,
+// so the supported range for the shipped pots is dx ≤ 2 mm. `pz + 0.026` clears the tallest rim.
+PortRegion bathPotSeal(double px, double py, double pz, double wall) {
+  return PortBox{{wall, wall, pz - 0.0015}, {px - wall, py - wall, pz + 0.026}};
+}
+
+const std::vector<PlateDesignPreset>& plateDesignPresets() {
+  static const std::vector<PlateDesignPreset> presets = [] {
+    std::vector<PlateDesignPreset> v;
+    PlateDesignPreset ln2;
+    ln2.id = "ln2-pot";
+    ln2.name = "LN2 pot";
+    ln2.description =
+        "A 40 × 40 × 24 mm copper pot: liquid nitrogen poured into the interior cavity boils on "
+        "the inner walls (nucleate pool boiling) while the die is bolted to the exterior base.";
+    ln2.meshName = "LN2 pot (procedural)";
+    ln2.px = 0.04; ln2.py = 0.04; ln2.pz = 0.024; ln2.wall = 0.006; ln2.floor = 0.006;
+    ln2.material = PlateMaterial{"Copper", 390};
+    ln2.wettedMode = WettedMode::Bath;
+    ln2.load.sources = {HeatSourceRect{0.014, 0.014, 0.012, 0.012, 40, "die"}};
+    ln2.bathFamily = BathFamily::NucleatePool;
+    ln2.bathFluid = "Nitrogen";
+    ln2.bathPressure = 101325;
+    ln2.bathTemp = 194.7;
+    ln2.bathPouredBasis = "mass";
+    ln2.bathPouredValue = 0.006;
+    v.push_back(ln2);
+
+    PlateDesignPreset dry;
+    dry.id = "dry-ice-pot";
+    dry.name = "Dry-ice bath";
+    dry.description =
+        "A wider/shallower 60 × 60 × 16 mm copper pot: a dry-ice/IPA slurry poured into the "
+        "interior cavity cools the inner walls by natural convection while the die is bolted to "
+        "the base.";
+    dry.meshName = "Dry-ice pot (procedural)";
+    dry.px = 0.06; dry.py = 0.06; dry.pz = 0.016; dry.wall = 0.006; dry.floor = 0.006;
+    dry.material = PlateMaterial{"Copper", 390};
+    dry.wettedMode = WettedMode::Bath;
+    dry.load.sources = {HeatSourceRect{0.02, 0.02, 0.02, 0.02, 30, "die"}};
+    dry.bathFamily = BathFamily::NaturalConvection;
+    dry.bathFluid = "IPA";
+    dry.bathPressure = 101325;
+    dry.bathTemp = 194.7;
+    dry.bathPouredBasis = "volume";
+    dry.bathPouredValue = 1.5e-5;
+    v.push_back(dry);
+    return v;
+  }();
+  return presets;
+}
+
+// loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
+// resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
+// id ⇒ no-op (matches the web find-or-return).
+void AppState::loadPlateDesignPreset(const std::string& id) {
+  const std::vector<PlateDesignPreset>& presets = plateDesignPresets();
+  const PlateDesignPreset* preset = nullptr;
+  for (const PlateDesignPreset& p : presets) {
+    if (p.id == id) { preset = &p; break; }
+  }
+  if (!preset) return;
+  setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateBathPotMesh(
+                   preset->px, preset->py, preset->pz, preset->wall, preset->floor)),
+               preset->meshName);
+  plate.material = preset->material;
+  plate.wettedMode = preset->wettedMode;
+  plate.load = preset->load;
+  plate.channels.bathFamily = preset->bathFamily;
+  plate.channels.bathFluid = preset->bathFluid;
+  plate.channels.bathPressure = preset->bathPressure;
+  plate.channels.bathTemp = preset->bathTemp;
+  plate.channels.bathPouredBasis = preset->bathPouredBasis;
+  plate.channels.bathPouredValue = preset->bathPouredValue;
+  plate.channels.bathSeal = bathPotSeal(preset->px, preset->py, preset->pz, preset->wall);
+}
+
 // setPlateMesh (plateMeshState.ts replacePlateMesh): triangles = positions/9, bounds via meshBoundsOf, result
 // reset; expectedMeshName resolves when the imported name matches the pending hint. E4/P1:
 // non-import geometry (sample plate / legacy caller) also clears the import pipeline —
@@ -675,6 +798,7 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   if (auto flooded = effectiveFloodedSpec(); flooded.has_value()) {
     in.flooded = std::move(flooded);
   }
+  if (auto bath = effectiveBathSpec(); bath.has_value()) in.bath = std::move(bath);
   return in;
 }
 
@@ -787,10 +911,11 @@ double AppState::totalLoad() const {
 // selectEffectiveChannelSpec: assemble the solver-facing ChannelFlowSpec.
 // nullopt when disabled, ports unset, or the source is unavailable.
 std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
-  // E4/P2 (web parity, plateInput.ts): flooded replaces the E1 march — never both at once. The
-  // worker dispatch is channels-first, so without this gate a stale enabled channels config
-  // would route a flooded run through prepareChannelsRun (Gate-P2 adversarial finding).
-  if (plate.wettedMode == WettedMode::FloodedPool) return std::nullopt;
+  // E4/P2 (web parity, plateInput.ts): flooded AND bath (E7δ) replace the E1 march — never both
+  // at once. The worker dispatch is channels-first, so without this gate a stale enabled channels
+  // config would route a flooded/bath run through prepareChannelsRun (Gate-P2 adversarial finding).
+  if (plate.wettedMode == WettedMode::FloodedPool || plate.wettedMode == WettedMode::Bath)
+    return std::nullopt;
   const PlateChannelsUI& ui = plate.channels;
   if (!ui.enabled || !ui.inlet.has_value() || !ui.outlet.has_value()) return std::nullopt;
 
@@ -885,6 +1010,32 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
       if (item.segment != ChargeSegment::Evaporator) externalKg += item.mass;
     }
     spec.chargeInverse = FloodedChargeInverse{*chargeG / 1000.0, externalKg, loop.massFlow};
+  }
+  return spec;
+}
+
+// selectEffectiveBathSpec (plateInput.ts): assemble the bath source (LN2 pot / dry-ice bath)
+// from the channels UI bath keys. nullopt outside bath mode or when no seal is set (a bath
+// needs a top-seal to classify its interior cavity — VOID_INTERNAL, D-E7-18; unresolved ⇒ the
+// engine emits its own critical BATH_SOURCE_MISSING and never falls back). pressure is carried
+// for NucleatePool, bathTemp for NaturalConvection (the discriminated closure).
+std::optional<BathSpec> AppState::effectiveBathSpec() const {
+  if (plate.wettedMode != WettedMode::Bath) return std::nullopt;
+  const PlateChannelsUI& ui = plate.channels;
+  if (!ui.bathSeal.has_value()) return std::nullopt;
+  BathSpec spec;
+  spec.family = ui.bathFamily;
+  spec.fluid = ui.bathFluid;
+  if (ui.bathPouredBasis == "mass") {
+    spec.poured.massKg = ui.bathPouredValue;
+  } else {
+    spec.poured.volumeM3 = ui.bathPouredValue;
+  }
+  spec.seal = *ui.bathSeal;
+  if (ui.bathFamily == BathFamily::NucleatePool) {
+    spec.pressure = ui.bathPressure;
+  } else {
+    spec.bathTemp = ui.bathTemp;
   }
   return spec;
 }
@@ -1079,6 +1230,13 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.inlet = cv.inlet;
     ui.outlet = cv.outlet;
     ui.correlation = cv.correlation;
+    ui.bathFamily = cv.bathFamily;         // E7δ bath UI keys
+    ui.bathFluid = cv.bathFluid;
+    ui.bathPressure = cv.bathPressure;
+    ui.bathTemp = cv.bathTemp;
+    ui.bathPouredBasis = cv.bathPouredBasis;
+    ui.bathPouredValue = cv.bathPouredValue;
+    ui.bathSeal = cv.bathSeal;
     plate.channels = std::move(ui);
   }
 

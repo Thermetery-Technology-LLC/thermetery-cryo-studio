@@ -1386,6 +1386,63 @@ void v5SchemaRoundTrips() {
         "v5.1: negative floodVaporH adopts as 0");
 }
 
+// E7δ: bath UI keys on the channels section (runtime-only BathSpec re-derived from them). Default
+// bath config is canonical-absent (the whole block omitted — keeps pre-δ v5 fixtures byte-
+// identical); a non-default (runnable) bath serializes all 7 keys, round-trips byte-idempotently,
+// and reassembles the runtime BathSpec via effectiveBathSpec().
+void bathUiKeysRoundTrip() {
+  // Default bath ⇒ the block is absent from a save (canonical-absent, the floodVaporH pattern).
+  AppState def;
+  const std::string defJson = def.serializeDesign();
+  check(defJson.find("bathFamily") == std::string::npos &&
+            defJson.find("bathSeal") == std::string::npos,
+        "E7δ: default bath config emits no bath keys (canonical-absent)", defJson);
+
+  // A runnable dry-ice pot: wettedMode bath + non-default bath config incl. a seal.
+  AppState s;
+  s.plate.wettedMode = WettedMode::Bath;
+  s.plate.channels.bathFamily = BathFamily::NaturalConvection;
+  s.plate.channels.bathFluid = "IPA";
+  s.plate.channels.bathTemp = 210.0;
+  s.plate.channels.bathPouredBasis = "mass";
+  s.plate.channels.bathPouredValue = 0.006;
+  s.plate.channels.bathSeal = PortRegion{PortBox{{0.006, 0.006, 0.0225}, {0.034, 0.034, 0.05}}};
+
+  const std::string json = s.serializeDesign();
+  check(json.find("\"wettedMode\": \"bath\"") != std::string::npos, "E7δ: wettedMode bath", json);
+  check(json.find("\"bathFamily\": \"naturalConvection\"") != std::string::npos,
+        "E7δ: bathFamily serialized", json);
+  check(json.find("\"bathPouredBasis\": \"mass\"") != std::string::npos,
+        "E7δ: bathPouredBasis serialized", json);
+  check(json.find("\"bathSeal\"") != std::string::npos, "E7δ: bathSeal serialized", json);
+
+  AppState re;
+  AppState::LoadResult lr = re.loadDesign(json);
+  check(lr.ok, "E7δ: bath design reloads", lr.error);
+  check(re.plate.wettedMode == WettedMode::Bath, "E7δ: wettedMode round-trips");
+  check(re.plate.channels.bathFamily == BathFamily::NaturalConvection &&
+            re.plate.channels.bathFluid == "IPA" && re.plate.channels.bathTemp == 210.0 &&
+            re.plate.channels.bathPouredBasis == "mass" &&
+            re.plate.channels.bathPouredValue == 0.006 && re.plate.channels.bathSeal.has_value(),
+        "E7δ: every bath UI key round-trips");
+  check(re.serializeDesign() == json, "E7δ: bath serialize is byte-idempotent through a reload");
+
+  // effectiveBathSpec reassembles the runtime BathSpec (naturalConvection ⇒ bathTemp, volume/mass
+  // discriminant honored; no seal ⇒ nullopt so the engine emits BATH_SOURCE_MISSING).
+  auto spec = re.effectiveBathSpec();
+  check(spec.has_value(), "E7δ: effectiveBathSpec resolves a runnable bath");
+  if (spec.has_value()) {
+    check(spec->family == BathFamily::NaturalConvection && spec->fluid == "IPA" &&
+              spec->bathTemp.has_value() && *spec->bathTemp == 210.0 && !spec->pressure.has_value(),
+          "E7δ: naturalConvection spec carries bathTemp, not pressure");
+    check(spec->poured.massKg.has_value() && *spec->poured.massKg == 0.006 &&
+              !spec->poured.volumeM3.has_value(),
+          "E7δ: mass poured basis honored");
+  }
+  re.plate.channels.bathSeal.reset();
+  check(!re.effectiveBathSpec().has_value(), "E7δ: no seal ⇒ effectiveBathSpec nullopt");
+}
+
 // E4/P3 M2: commanded compressor charge — canonical-absent node key. Valid (> 0) values
 // adopt + round-trip byte-idempotently; junk/0/negative stay unadopted and the patch ERASES
 // the doc key on save (web sanitizeNode-drops-on-open parity); a native clear erases too.
@@ -2229,6 +2286,7 @@ void run() {
   serializeNewDesignRoundTrips();
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
+  bathUiKeysRoundTrip();
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
 }

@@ -102,6 +102,14 @@ class DesignFile {
     std::optional<PortRegion> inlet;                 // nullopt when unset
     std::optional<PortRegion> outlet;
     BoilingCorrelation correlation{BoilingCorrelation::GungorWinterton};
+    // E7δ bath UI keys (mirror sanitizeChannelsUI; defaults per defaultPlateChannelsUI).
+    BathFamily bathFamily{BathFamily::NucleatePool};
+    std::string bathFluid{"Nitrogen"};
+    double bathPressure{101325};
+    double bathTemp{194.7};
+    std::string bathPouredBasis{"volume"};           // "volume" | "mass"
+    double bathPouredValue{1e-5};
+    std::optional<PortRegion> bathSeal;              // nullopt when unset
   };
   const ChannelsUIView& channelsUI() const { return channelsUI_; }
 

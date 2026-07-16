@@ -556,3 +556,122 @@ describe('serializeDesignFile canonical bytes', () => {
     expect(second).toBe(first);
   });
 });
+
+describe('E7δ bath UI-key persistence (design v5, additive optionals)', () => {
+  const bathChannels = () => ({
+    ...defaultPlateChannelsUI(),
+    bathFamily: 'naturalConvection' as const,
+    bathFluid: 'IPA',
+    bathPressure: 90000,
+    bathTemp: 210,
+    bathPouredBasis: 'mass' as const,
+    bathPouredValue: 0.006,
+    bathSeal: {
+      shape: 'box' as const,
+      min: [0.006, 0.006, 0.0225] as [number, number, number],
+      max: [0.034, 0.034, 0.05] as [number, number, number],
+    },
+  });
+
+  it('round-trips every bath UI key and wettedMode "bath" (save → parse → identical)', () => {
+    const snapshot = saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        wettedMode: 'bath',
+        channels: bathChannels(),
+      },
+    });
+    const opened = parsed(serializeDesignFile(snapshot));
+    expect(opened.plate.values.wettedMode).toBe('bath');
+    expect(opened.plate.channels).toEqual({ present: true, value: bathChannels() });
+  });
+
+  it('defaults bath keys for old v5 channels sections that omit them', () => {
+    const legacyChannels = {
+      enabled: true,
+      source: 'manual',
+      refrigerantManual: 'R290',
+      mdotManual: 0.005,
+      inletPressureManual: 3e5,
+      inletQualityManual: 0.2,
+      inlet: null,
+      outlet: null,
+      correlation: 'gungorWinterton',
+    };
+    const opened = parsed(designJson({ plate: { channels: legacyChannels } }));
+    expect(opened.plate.channels.present).toBe(true);
+    const value = opened.plate.channels.present ? opened.plate.channels.value : null;
+    const defaults = defaultPlateChannelsUI();
+    expect(value).toMatchObject({
+      bathFamily: defaults.bathFamily,
+      bathFluid: defaults.bathFluid,
+      bathPressure: defaults.bathPressure,
+      bathTemp: defaults.bathTemp,
+      bathPouredBasis: defaults.bathPouredBasis,
+      bathPouredValue: defaults.bathPouredValue,
+      bathSeal: defaults.bathSeal,
+    });
+  });
+
+  it('sanitizes malformed bath keys to defaults (fixed field set)', () => {
+    const opened = parsed(
+      designJson({
+        plate: {
+          channels: {
+            ...defaultPlateChannelsUI(),
+            bathFamily: 'bogus',
+            bathFluid: '',
+            bathPressure: 'x',
+            bathTemp: Number.NaN,
+            bathPouredBasis: 'liters',
+            bathPouredValue: -1,
+            bathSeal: { shape: 'box', min: [0, 0, 0] },
+          },
+        },
+      }),
+    );
+    const defaults = defaultPlateChannelsUI();
+    expect(opened.plate.channels.present ? opened.plate.channels.value : null).toMatchObject({
+      bathFamily: 'nucleatePool',
+      bathFluid: defaults.bathFluid,
+      bathPressure: defaults.bathPressure,
+      bathTemp: defaults.bathTemp,
+      bathPouredBasis: 'volume',
+      bathPouredValue: defaults.bathPouredValue,
+      bathSeal: null,
+    });
+  });
+
+  it('is byte-idempotent through a bath save → parse → save', () => {
+    const snapshot = saveSnapshot({
+      plate: { ...saveSnapshot().plate, wettedMode: 'bath', channels: bathChannels() },
+    });
+    const first = serializeDesignFile(snapshot);
+    const opened = parsed(first);
+    const second = serializeDesignFile({
+      nodes: opened.nodes,
+      edges: opened.edges,
+      ambient: { T: opened.ambientPatch.T!, relHumidity: opened.ambientPatch.relHumidity! },
+      workshop: opened.workshop,
+      plate: {
+        material: opened.plate.values.material!,
+        hCoolant: opened.plate.values.hCoolant!,
+        TcoolantMode: opened.plate.values.TcoolantMode!,
+        TcoolantManual: opened.plate.values.TcoolantManual!,
+        wettedMode: opened.plate.values.wettedMode!,
+        floodLevel: opened.plate.values.floodLevel!,
+        floodVaporH: opened.plate.values.floodVaporH!,
+        voxelSize: opened.plate.values.voxelSize!,
+        load: opened.plate.values.load!,
+        meshName: opened.plate.meshName,
+        meshImport: opened.plate.meshImport.present
+          ? opened.plate.meshImport.value
+          : defaultMeshImportSettings(),
+        channels: opened.plate.channels.present
+          ? opened.plate.channels.value
+          : defaultPlateChannelsUI(),
+      },
+    });
+    expect(second).toBe(first);
+  });
+});

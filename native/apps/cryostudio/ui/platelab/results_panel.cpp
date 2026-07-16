@@ -161,6 +161,15 @@ void drawFloodedResults(const PlateResultsReadyView& results) {
   if (results.flooded->hint.has_value()) panel::hintText(*results.flooded->hint);
 }
 
+void drawBathResults(const PlateResultsReadyView& results) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+  panel::mutedText(results.bath->title.c_str());
+  if (ImGui::BeginTable("##res-bath", 2, ImGuiTableFlags_SizingStretchProp)) {
+    drawResultRows(results.bath->rows);
+    ImGui::EndTable();
+  }
+}
+
 }  // namespace
 
 void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
@@ -223,6 +232,7 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
 
   if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels);
   if (ready->flooded.has_value()) drawFloodedResults(*ready);
+  if (ready->bath.has_value()) drawBathResults(*ready);
   if (!ready->warnings.empty()) warnList(ready->warnings);
 
   panel::endCardGroup();

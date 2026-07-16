@@ -57,6 +57,12 @@ struct PlateFloodedView {
   std::optional<std::string> hint;
 };
 
+/// E7δ bath readouts (BathResult). Title is the family label ("LN2 pot" / "Dry-ice bath").
+struct PlateBathView {
+  std::string title;
+  std::vector<PlateResultRow> rows;
+};
+
 struct PlateResultsEmptyView {
   std::string message;
 };
@@ -74,6 +80,7 @@ struct PlateResultsReadyView {
   std::optional<std::vector<PlateResultRow>> contacts;
   std::optional<PlateChannelsView> channels;
   std::optional<PlateFloodedView> flooded;
+  std::optional<PlateBathView> bath;
   std::vector<cryo::SimWarning> warnings;
 };
 

@@ -407,6 +407,71 @@ describe('flooded and apply-status presentation', () => {
     ).toBeNull();
   });
 
+  it('presents LN2-pot bath readouts (boil-off / time-to-dry / CHF margin / superheat)', () => {
+    const view = ready(
+      result({
+        bath: {
+          family: 'nucleatePool',
+          levelFraction: 0.451,
+          levelHeightM: 0.01,
+          submergedArea: 0.00123,
+          poolDuty: 40,
+          boiloffKgS: 1e-5,
+          boiloffLh: 2.5,
+          timeToDryS: 7200,
+          chfRatio: 0.55,
+          peakWallSuperheat: 8.5,
+        },
+      }),
+    ).bath!;
+    expect(view.title).toBe('LN2 pot');
+    expect(view.rows.map(({ label, value }) => [label, value])).toEqual([
+      ['Liquid level', '45.1 %'],
+      ['Submerged area', '12.3 cm²'],
+      ['Pool duty', '40 W'],
+      ['Boil-off', '2.5 L/h'],
+      ['Time to dry', '2 h'],
+      ['CHF margin', '0.55'],
+      ['Peak wall superheat', '8.5 K'],
+    ]);
+  });
+
+  it('presents dry-ice bath readouts (bath temperature; no boil-off) and CHF tone banding', () => {
+    const view = ready(
+      result({
+        bath: {
+          family: 'naturalConvection',
+          levelFraction: 0.6,
+          levelHeightM: 0.012,
+          submergedArea: 0.002,
+          poolDuty: 25,
+          Tbath: 195.15,
+        },
+      }),
+    ).bath!;
+    expect(view.title).toBe('Dry-ice bath');
+    expect(view.rows.map(({ label, value }) => [label, value])).toEqual([
+      ['Liquid level', '60 %'],
+      ['Submerged area', '20 cm²'],
+      ['Pool duty', '25 W'],
+      ['Bath temperature', '-78 °C'],
+    ]);
+
+    const critical = ready(
+      result({
+        bath: {
+          family: 'nucleatePool',
+          levelFraction: 0.5,
+          levelHeightM: 0.01,
+          submergedArea: 0.001,
+          poolDuty: 100,
+          chfRatio: 1.1,
+        },
+      }),
+    ).bath!;
+    expect(namedRow(critical.rows, 'CHF margin').tone).toBe('critical');
+  });
+
   it('pins apply success, explicit failure, and empty-reason fallback copy', () => {
     expect(presentPlateApplyStatus(null)).toBeNull();
     expect(presentPlateApplyStatus({ ok: true })).toEqual({

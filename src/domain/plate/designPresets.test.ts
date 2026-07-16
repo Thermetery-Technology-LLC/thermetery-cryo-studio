@@ -1,0 +1,214 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { classifyVoidsSealed, labelComponents } from '../../engine/plate/channels/label';
+import { buildSatTable } from '../../engine/plate/channels/satTable';
+import { runPlateSim } from '../../engine/plate/index';
+import { generateBathPot, generateBathPotMesh } from '../../engine/plate/sample';
+import { VOID_INTERNAL, VOID_OUTSIDE, voxelize } from '../../engine/plate/voxelize';
+import { getProps } from '../../engine/props';
+import type { PropsAPI } from '../../engine/props/api';
+import type { BathSpec, PlateSimInput, TriangleMesh } from '../../engine/types';
+import { bathPotSeal, plateDesignPresets } from './designPresets';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
+
+/** Exact positions-array equality — a TriangleMesh is only its positions (types.ts). */
+function meshEq(a: TriangleMesh, b: TriangleMesh): boolean {
+  if (a.positions.length !== b.positions.length) return false;
+  for (let i = 0; i < a.positions.length; i += 1) {
+    if (a.positions[i] !== b.positions[i]) return false;
+  }
+  return true;
+}
+
+function preset(id: string) {
+  const p = plateDesignPresets.find((x) => x.id === id);
+  if (!p) throw new Error(`no preset ${id}`);
+  return p;
+}
+
+/** Voxelize + seal-classify a preset, then count cavities / interior / exterior void cells. */
+function voidClassification(id: string, voxelSize: number) {
+  const p = preset(id);
+  const vox = voxelize(p.buildMesh(), voxelSize);
+  if (!vox.ok) throw new Error(`voxelize failed for ${id}`);
+  const cls = classifyVoidsSealed(vox.grid, p.bath.seal, p.bath.seal);
+  const { count } = labelComponents(vox.grid, cls);
+  let internal = 0;
+  let outside = 0;
+  for (const c of cls) {
+    if (c === VOID_INTERNAL) internal += 1;
+    else if (c === VOID_OUTSIDE) outside += 1;
+  }
+  return { count, internal, outside };
+}
+
+describe('E7δ plate design presets — void-classification invariant (D-E7-18 / F10)', () => {
+  it.each(['ln2-pot', 'dry-ice-pot'])(
+    '%s: exactly one enclosed interior cavity and no exterior void (both voxel sizes)',
+    (id) => {
+      // Only the SUPPORTED voxel range (dx ≤ 2 mm; default 1 mm). dx ≳ 2.5 mm is a genuine
+      // discretization knife-edge where the seal classification leaks (both pots fail at
+      // {2.5, 2.9, 3.0} mm) — documented on bathPotSeal (ui F6); coarser voxels degrade loudly via
+      // BATH_NO_INTERIOR_VOID rather than being asserted here.
+      for (const voxelSize of [0.001, 0.002]) {
+        const { count, internal, outside } = voidClassification(id, voxelSize);
+        // F10: a wrong seal would leave 0 cavities (cavity floods to VOID_OUTSIDE) or >1 —
+        // either fails loudly here, before any solve.
+        expect(count, `${id} @ ${voxelSize} m: exactly one enclosed cavity`).toBe(1);
+        expect(internal, `${id} @ ${voxelSize} m: interior cells present`).toBeGreaterThan(0);
+        expect(outside, `${id} @ ${voxelSize} m: sealed pot has no reachable exterior void`).toBe(0);
+      }
+    },
+  );
+
+  it('the LN2 pot preset reproduces the α-golden rim seal exactly', () => {
+    const golden = {
+      shape: 'box' as const,
+      min: [0.006, 0.006, 0.0225] as [number, number, number],
+      max: [0.034, 0.034, 0.05] as [number, number, number],
+    };
+    expect(bathPotSeal(0.04, 0.04, 0.024, 0.006)).toEqual(golden);
+    expect(preset('ln2-pot').bath.seal).toEqual(golden);
+  });
+
+  it('both pots are the bath family with a top-seal and a die on the exterior base', () => {
+    for (const id of ['ln2-pot', 'dry-ice-pot']) {
+      const p = preset(id);
+      expect(p.wettedMode).toBe('bath');
+      expect(p.bath.seal.shape).toBe('box');
+      expect(p.load.sources).toHaveLength(1);
+      expect(p.load.sources[0].power).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('E7δ LN2 pot preset ↔ α golden mesh pin (regress#1 / ui F5)', () => {
+  // The LN2 preset builds its mesh with generateBathPotMesh(0.04, 0.04, 0.024, 0.006, 0.006); the
+  // `plate-bath-ln2-pot` golden builds ITS mesh with the byte-frozen generateBathPot(). The
+  // coverage argument ("the LN2 preset solve IS the golden") only holds while the two are
+  // byte-identical — nothing enforced that until now, so an ε/δ.4 edit to generateBathPotMesh
+  // could silently break the shipped preset with every gate still green. Pin it so drift is loud.
+  it('generateBathPotMesh(LN2 params) is byte-identical to the frozen generateBathPot()', () => {
+    expect(meshEq(generateBathPotMesh(0.04, 0.04, 0.024, 0.006, 0.006), generateBathPot())).toBe(
+      true,
+    );
+  });
+
+  it('the shipped LN2 preset mesh is byte-identical to the golden generator', () => {
+    const ln2 = plateDesignPresets.find((p) => p.id === 'ln2-pot')!;
+    expect(meshEq(ln2.buildMesh(), generateBathPot())).toBe(true);
+  });
+});
+
+describe('E7δ LN2 pot preset — fresh end-to-end nucleate-pool solve vs the α golden (regress#1 / ui F5)', () => {
+  let props: PropsAPI;
+  beforeAll(async () => {
+    props = await getProps();
+  });
+
+  it('solves the shipped preset and reproduces the golden boil-off / time-to-dry / peak-superheat', () => {
+    // The golden expected numbers ARE the reference (auto-syncs on any legitimate regen). The LN2
+    // preset is never solved elsewhere in δ — the LN2-only readout rows (boil-off / time-to-dry /
+    // peak wall superheat) had no test that drives them present (self-flag 5). This is a fresh
+    // delta solve of the SHIPPED preset (buildMesh + re-derived bath spec), not a transitive claim.
+    const expected = JSON.parse(
+      readFileSync(
+        path.join(REPO_ROOT, 'validation', 'golden', 'expected', 'wasm-cpu', 'plate-bath-ln2-pot.json'),
+        'utf8',
+      ),
+    ).result.bath as Record<string, number>;
+
+    const p = preset('ln2-pot');
+    const input: PlateSimInput = {
+      mesh: p.buildMesh(),
+      voxelSize: 0.002, // the golden case's voxel size (plate-bath-ln2-pot.json)
+      material: p.material,
+      hCoolant: 0,
+      Tcoolant: 77.4, // Nitrogen Tsat at 101325 Pa (the golden case's Tcoolant)
+      wettedMode: 'bath',
+      load: p.load,
+    };
+    const bath: BathSpec = {
+      family: 'nucleatePool',
+      fluid: p.bath.fluid,
+      pressure: p.bath.pressure,
+      poured: { massKg: p.bath.pouredValue },
+      seal: p.bath.seal,
+    };
+    input.bath = bath;
+
+    // The Nitrogen pool saturation table over the golden case's [pLo, pHi] band.
+    const { table } = buildSatTable(props, 'Nitrogen', 40530, 162120);
+    expect(table, 'Nitrogen sat table built').not.toBeNull();
+
+    const result = runPlateSim(input, undefined, table);
+    expect(result.ok, result.error ?? 'solve failed').toBe(true);
+    expect(result.warnings.map((w) => w.code)).toContain('BATH_OPEN_ATMOSPHERE');
+
+    const b = result.bath!;
+    expect(b, 'bath result present').toBeDefined();
+    expect(b.family).toBe('nucleatePool');
+    // The three LN2-only presentation rows must be present AND match the golden (same mesh —
+    // pinned above — same inputs ⇒ byte-identical solve on this platform).
+    expect(b.boiloffLh).toBe(expected.boiloffLh);
+    expect(b.boiloffKgS).toBe(expected.boiloffKgS);
+    expect(b.timeToDryS).toBe(expected.timeToDryS);
+    expect(b.peakWallSuperheat).toBe(expected.peakWallSuperheat);
+    expect(b.chfRatio).toBe(expected.chfRatio);
+    expect(b.poolDuty).toBe(expected.poolDuty);
+    // ui F4 / regress#4: exact interior-face-count (α style) for the LN2 preset too — the pot wets
+    // exactly 476 interior faces at dx = 2 mm (submergedArea = 476·dx² = 0.001904 m²).
+    expect(Math.round(b.submergedArea / (0.002 * 0.002))).toBe(476);
+    expect(b.submergedArea).toBe(expected.submergedArea);
+    expect(b.levelFraction).toBe(expected.levelFraction);
+  });
+});
+
+describe('E7δ dry-ice pot preset — end-to-end natural-convection solve (no CoolProp)', () => {
+  it('solves interior-only and convects to a sane die temperature above the bath', () => {
+    const p = preset('dry-ice-pot');
+    const input: PlateSimInput = {
+      mesh: p.buildMesh(),
+      voxelSize: 0.002,
+      material: p.material,
+      hCoolant: 0,
+      Tcoolant: p.bath.bathTemp,
+      wettedMode: 'bath',
+      load: p.load,
+    };
+    const bath: BathSpec = {
+      family: 'naturalConvection',
+      fluid: p.bath.fluid,
+      bathTemp: p.bath.bathTemp,
+      poured: { volumeM3: p.bath.pouredValue },
+      seal: p.bath.seal,
+    };
+    input.bath = bath;
+
+    const result = runPlateSim(input);
+    expect(result.ok, result.error ?? 'solve failed').toBe(true);
+    expect(result.bath).toBeDefined();
+    const b = result.bath!;
+    expect(b.family).toBe('naturalConvection');
+    expect(b.Tbath).toBe(194.7);
+    expect(b.boiloffLh).toBeUndefined(); // dry-ice does not boil off
+    expect(Number.isFinite(b.poolDuty)).toBe(true);
+    // ui F4 / regress#4: an EXACT interior-face-count assertion (the α face-count style), not the
+    // old `< 0.01` ceiling that carried ~3× headroom. The dry-ice pot wets exactly 864 interior
+    // faces at dx = 2 mm (submergedArea = 864·dx² = 0.003456 m²). A wetted-set regression — the
+    // D-E7-18 exterior-wetting blocker, ~2× area — changes this count and fails loudly here.
+    const dx = 0.002;
+    expect(Math.round(b.submergedArea / (dx * dx))).toBe(864);
+    expect(b.submergedArea).toBe(0.003456);
+    // Heat flows die → bath, so the die runs above the bath.
+    expect(result.Tmax).toBeGreaterThan(194.7);
+    // SMOKE ONLY (not the wetting gate): poolDuty ≈ ΣQ_die is the steady-state energy-closure
+    // identity (Q_liq = die load for ANY wetted set — Gate α physics#6 flags it circular). The
+    // face-count assertion above is the wetted-set gate; this just checks the solve converged.
+    expect(Math.abs(b.poolDuty - 30)).toBeLessThan(3);
+  });
+});

@@ -83,6 +83,15 @@ export default function ResultsPanel() {
         </>
       ) : null}
 
+      {presentation.bath ? (
+        <>
+          <h4 className="res-sub">{presentation.bath.title}</h4>
+          <dl className="res-grid">
+            <ResultRows rows={presentation.bath.rows} />
+          </dl>
+        </>
+      ) : null}
+
       {presentation.warnings.length > 0 ? (
         <WarningList warnings={presentation.warnings} />
       ) : null}

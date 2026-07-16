@@ -29,10 +29,11 @@
 #include <string>
 #include <vector>
 
-#include "cryo/conduction.hpp"      // ConductionSolution, RobinFace, NeumannSource, ConductionBackend
-#include "cryo/plate/voxelize.hpp"  // VoxelGrid
-#include "cryo/types.hpp"           // PlateSimInput, SatTable, SimWarning, BathResult, BathFamily
-#include "faces.hpp"                // cryo::conduction::BoundaryFaces
+#include "cryo/conduction.hpp"       // ConductionSolution, RobinFace, NeumannSource, ConductionBackend
+#include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (shared w/ UI)
+#include "cryo/plate/voxelize.hpp"   // VoxelGrid
+#include "cryo/types.hpp"            // PlateSimInput, SatTable, SimWarning, BathResult, BathFamily
+#include "faces.hpp"                 // cryo::conduction::BoundaryFaces
 
 namespace cryo::plate {
 
@@ -146,8 +147,8 @@ BathOutcome runBath(const BathArgs& args);
 // outputs.ts — decorateBathResult
 // --------------------------------------------------------------------------------------------
 
-/// CHF-margin warning threshold (peak pool flux / Zuber CHF) — warn ≥ 0.7, critical ≥ 1.0.
-inline constexpr double BATH_CHF_WARN_RATIO = 0.7;
+// CHF-margin tone thresholds (BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO) are single-sourced in the
+// public cryo/plate/bath_outputs.hpp so the presentation model references the SAME definition (ui F1).
 /// Nucleate-boiling validity threshold (LN2 pot), K. Above this peak wall superheat the Cooper
 /// correlation is out of validity (D-E7-7); pinned at ~10 K from the LN2 boiling curve.
 inline constexpr double BATH_FILM_BOILING_SUPERHEAT_K = 10;

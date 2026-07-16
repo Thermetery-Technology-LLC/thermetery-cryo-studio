@@ -341,18 +341,24 @@ ChannelsCardPresentation channelsCardPresentation(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
     bool hasMesh, bool hasCycle) {
   const bool isFlooded = wettedMode == cryo::WettedMode::FloodedPool;
+  const bool isBath = wettedMode == cryo::WettedMode::Bath;
+  // Bath, like flooded, replaces the per-channel march — the card mounts none of its march UI.
+  const bool marchBypassed = isFlooded || isBath;
   const bool sourceFieldsMounted = isFlooded || channels.enabled;
   return {
       isFlooded,
-      !isFlooded && !hasMesh,
+      isBath,
+      !marchBypassed && !hasMesh,
       sourceFieldsMounted && channels.source == cryo::app::ChannelsSource::FromCycle &&
           !hasCycle,
-      !isFlooded && channels.enabled,
+      !marchBypassed && channels.enabled,
       hasMesh,
       channels.inlet.has_value() || channels.outlet.has_value(),
-      !isFlooded && channels.enabled && hasMesh &&
+      !marchBypassed && channels.enabled && hasMesh &&
           (!channels.inlet.has_value() || !channels.outlet.has_value()),
   };
 }
+
+double defaultPouredValue(bool massBasis) { return massBasis ? 0.006 : 1e-5; }
 
 }  // namespace cryostudio::ui

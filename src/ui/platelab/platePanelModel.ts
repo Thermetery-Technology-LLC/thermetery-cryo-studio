@@ -6,7 +6,13 @@
  * keeps conditional-control policy independent of React event timing and mirrors
  * the native immediate-mode transaction boundary.
  */
-import type { BoilingCorrelation, PortRegion, TriangleMesh, WettedMode } from '../../engine/types';
+import type {
+  BathFamily,
+  BoilingCorrelation,
+  PortRegion,
+  TriangleMesh,
+  WettedMode,
+} from '../../engine/types';
 import { meshBounds } from '../../engine/plate/stl';
 import {
   MAX_SOLID_CELLS,
@@ -138,6 +144,87 @@ export const WETTED_HELP: Record<WettedMode, string> = {
     'Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice natural convection).',
 };
 
+/**
+ * The wetted-surfaces selector value. The two bath families (E7δ) surface as distinct dropdown
+ * entries even though both map to wettedMode 'bath' — 'bathLn2' ⇒ nucleatePool (Nitrogen) and
+ * 'bathDryice' ⇒ naturalConvection (IPA). Non-bath entries pass through the WettedMode value.
+ */
+export type WettedSelection =
+  | 'internalChannels'
+  | 'allExceptBase'
+  | 'floodedPool'
+  | 'bathLn2'
+  | 'bathDryice';
+
+/** One dropdown row per shipped (family, fluid) bath configuration. */
+interface BathSelectionEntry {
+  readonly selection: WettedSelection;
+  readonly label: string;
+  readonly family: BathFamily;
+  readonly fluid: string;
+}
+
+/**
+ * The bath-selection registry — the SINGLE, engine-mirrored seam the E7ε lane extends when it adds
+ * immersion fluids (Novec / FC-72 / water). Adding a bath configuration is ONE new row here (both
+ * engines mirror this table); every selector below derives from it instead of a hardcoded binary
+ * (regress#5). v1 ships one fluid per family, so `wettedSelectionValue` can resolve a bare family
+ * to its row — but the lookup ALSO keys on `fluid` (pass `bathFluid`), so the moment ε lands a
+ * SECOND fluid in a family it resolves to its OWN row rather than falling through to the family's
+ * first entry (the exact bug this refactor forecloses). The `native controls_panel.cpp` kBathSelections
+ * table is the byte-twin.
+ */
+export const BATH_SELECTIONS: readonly BathSelectionEntry[] = [
+  { selection: 'bathLn2', label: 'LN2 pot', family: 'nucleatePool', fluid: 'Nitrogen' },
+  { selection: 'bathDryice', label: 'Dry-ice bath', family: 'naturalConvection', fluid: 'IPA' },
+];
+
+/** Non-bath wetted modes as dropdown rows; the bath rows are appended from BATH_SELECTIONS. */
+const NON_BATH_OPTIONS: readonly (readonly [WettedSelection, string])[] = [
+  ['internalChannels', 'Internal channels'],
+  ['allExceptBase', 'All except base'],
+  ['floodedPool', 'Flooded pool'],
+];
+
+/** Dropdown options in display order; labels are the byte-verbatim mirrored UI contract. */
+export const WETTED_SELECT_OPTIONS: readonly (readonly [WettedSelection, string])[] = [
+  ...NON_BATH_OPTIONS,
+  ...BATH_SELECTIONS.map((entry) => [entry.selection, entry.label] as const),
+];
+
+/**
+ * Current wetted mode (+ bath family/fluid) → the dropdown selection value. Keys on the (family,
+ * fluid) pair against BATH_SELECTIONS; `bathFluid` is optional for the ε seam — omitted, it falls
+ * back to the family's first row, exact under v1's one-fluid-per-family invariant.
+ */
+export function wettedSelectionValue(
+  wettedMode: WettedMode,
+  bathFamily: BathFamily,
+  bathFluid?: string,
+): WettedSelection {
+  if (wettedMode !== 'bath') return wettedMode;
+  const exact =
+    bathFluid !== undefined
+      ? BATH_SELECTIONS.find((entry) => entry.family === bathFamily && entry.fluid === bathFluid)
+      : undefined;
+  const entry =
+    exact ?? BATH_SELECTIONS.find((entry) => entry.family === bathFamily) ?? BATH_SELECTIONS[0];
+  return entry.selection;
+}
+
+/**
+ * A dropdown selection → the control intent. The bath entries carry the family AND its shipped
+ * fluid from the registry (v1 pins one fluid per family — Nitrogen for the LN2 pot, IPA for the
+ * dry-ice bath); ε adds a row to BATH_SELECTIONS and this resolves it with no code change.
+ */
+export function wettedSelectionIntent(selection: WettedSelection): PlateControlIntent {
+  const bath = BATH_SELECTIONS.find((entry) => entry.selection === selection);
+  if (bath) return { wettedMode: 'bath', bathFamily: bath.family, bathFluid: bath.fluid };
+  // Not a bath selection ⇒ the remaining WettedSelection values ('internalChannels' /
+  // 'allExceptBase' / 'floodedPool') are exactly the non-bath WettedMode values.
+  return { wettedMode: selection as WettedMode };
+}
+
 export interface PlateControlIntent {
   materialKind?: PlateMaterialKind;
   tcoolantMode?: PlateInputState['TcoolantMode'];
@@ -145,6 +232,8 @@ export interface PlateControlIntent {
   channelsEnabled?: boolean;
   channelsSource?: PlateChannelsUI['source'];
   channelsCorrelation?: BoilingCorrelation;
+  bathFamily?: BathFamily;
+  bathFluid?: string;
 }
 
 export type PlateControlState = Pick<
@@ -178,7 +267,14 @@ function sameChannels(a: PlateChannelsUI, b: PlateChannelsUI): boolean {
     Object.is(a.inletQualityManual, b.inletQualityManual) &&
     samePortRegion(a.inlet, b.inlet) &&
     samePortRegion(a.outlet, b.outlet) &&
-    a.correlation === b.correlation
+    a.correlation === b.correlation &&
+    a.bathFamily === b.bathFamily &&
+    a.bathFluid === b.bathFluid &&
+    Object.is(a.bathPressure, b.bathPressure) &&
+    Object.is(a.bathTemp, b.bathTemp) &&
+    a.bathPouredBasis === b.bathPouredBasis &&
+    Object.is(a.bathPouredValue, b.bathPouredValue) &&
+    samePortRegion(a.bathSeal, b.bathSeal)
   );
 }
 
@@ -228,6 +324,8 @@ export function reducePlateControlIntent(
   if (intent.channelsCorrelation !== undefined) {
     channelPatch.correlation = intent.channelsCorrelation;
   }
+  if (intent.bathFamily !== undefined) channelPatch.bathFamily = intent.bathFamily;
+  if (intent.bathFluid !== undefined) channelPatch.bathFluid = intent.bathFluid;
   const channels = reducePlateChannelsPatch(state.channels, channelPatch);
   if (channels) {
     patch.channels = channels;
@@ -283,6 +381,8 @@ export function portReadout(region: PortRegion | null): string {
 
 export interface ChannelsCardPresentation {
   isFlooded: boolean;
+  /** E7δ: bath mode also bypasses the E1 per-channel march (its controls live in the Plate sim panel). */
+  isBath: boolean;
   showMissingMeshHint: boolean;
   showSourceMissingHint: boolean;
   showChannelMarchFields: boolean;
@@ -298,19 +398,32 @@ export function channelsCardPresentation(
   hasCycle: boolean,
 ): ChannelsCardPresentation {
   const isFlooded = wettedMode === 'floodedPool';
+  const isBath = wettedMode === 'bath';
+  // Bath, like flooded, replaces the per-channel march — the card mounts none of its march UI.
+  const marchBypassed = isFlooded || isBath;
   const sourceFieldsMounted = isFlooded || channels.enabled;
   return {
     isFlooded,
-    showMissingMeshHint: !isFlooded && !hasMesh,
+    isBath,
+    showMissingMeshHint: !marchBypassed && !hasMesh,
     showSourceMissingHint:
       sourceFieldsMounted && channels.source === 'fromCycle' && !hasCycle,
-    showChannelMarchFields: !isFlooded && channels.enabled,
+    showChannelMarchFields: !marchBypassed && channels.enabled,
     canAutoPropose: hasMesh,
     canClearPorts: channels.inlet !== null || channels.outlet !== null,
     showPortsIncompleteWarning:
-      !isFlooded &&
+      !marchBypassed &&
       channels.enabled &&
       hasMesh &&
       (channels.inlet === null || channels.outlet === null),
   };
+}
+
+/**
+ * The default poured amount (SI: m³ for 'volume', kg for 'mass') seeded when the basis toggles —
+ * converting between mass and volume needs the fluid density (solver knowledge, not a UI concern),
+ * so a basis switch reseeds a sensible default rather than silently mis-scaling the value.
+ */
+export function defaultPouredValue(basis: 'volume' | 'mass'): number {
+  return basis === 'mass' ? 0.006 : 1e-5;
 }

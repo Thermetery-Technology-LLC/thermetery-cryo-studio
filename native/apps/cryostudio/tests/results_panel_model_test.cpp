@@ -228,6 +228,59 @@ int main() {
                 std::optional<std::string>("level did not converge"),
         "flooded view owns percentages, mass conversion, and convergence state");
 
+  // E7δ bath readouts. LN2 pot: level/area/duty + boil-off / time-to-dry / CHF margin / superheat.
+  result.flooded.reset();
+  const std::string kSuperscriptTwo = "\xC2\xB2";
+  cryo::BathResult ln2;
+  ln2.family = cryo::BathFamily::NucleatePool;
+  ln2.levelFraction = 0.451;
+  ln2.levelHeightM = 0.01;
+  ln2.submergedArea = 0.00123;
+  ln2.poolDuty = 40.0;
+  ln2.boiloffLh = 2.5;
+  ln2.timeToDryS = 7200.0;
+  ln2.chfRatio = 0.55;
+  ln2.peakWallSuperheat = 8.5;
+  result.bath = ln2;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& ln2Ready = std::get<PlateResultsReadyView>(readyVariant);
+  check(ln2Ready.bath.has_value() && ln2Ready.bath->title == "LN2 pot" &&
+            ln2Ready.bath->rows.size() == 7 && ln2Ready.bath->rows[0].value == "45.1 %" &&
+            ln2Ready.bath->rows[1].value == "12.3 cm" + kSuperscriptTwo &&
+            ln2Ready.bath->rows[2].value == "40 W" && ln2Ready.bath->rows[3].value == "2.5 L/h" &&
+            ln2Ready.bath->rows[4].value == "2 h" && ln2Ready.bath->rows[5].value == "0.55" &&
+            ln2Ready.bath->rows[6].value == "8.5 K",
+        "LN2 pot bath view owns boil-off / time-to-dry / CHF margin / superheat rows");
+
+  // Dry-ice bath: bath temperature (no boil-off); a runaway CHF ratio bands critical.
+  cryo::BathResult dry;
+  dry.family = cryo::BathFamily::NaturalConvection;
+  dry.levelFraction = 0.6;
+  dry.levelHeightM = 0.012;
+  dry.submergedArea = 0.002;
+  dry.poolDuty = 25.0;
+  dry.Tbath = 195.15;
+  result.bath = dry;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& dryReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(dryReady.bath.has_value() && dryReady.bath->title == "Dry-ice bath" &&
+            dryReady.bath->rows.size() == 4 && dryReady.bath->rows[3].label == "Bath temperature" &&
+            dryReady.bath->rows[3].value == "-78 " + kDegree + "C",
+        "dry-ice bath view owns the bath temperature row (no boil-off)");
+
+  cryo::BathResult crit;
+  crit.family = cryo::BathFamily::NucleatePool;
+  crit.submergedArea = 0.001;
+  crit.poolDuty = 100.0;
+  crit.chfRatio = 1.1;
+  result.bath = crit;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& critReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(critReady.bath.has_value() && critReady.bath->rows.back().label == "CHF margin" &&
+            critReady.bath->rows.back().tone == PlateResultTone::Critical,
+        "bath CHF margin bands critical at ratio >= 1");
+  result.bath.reset();
+
   check(!cryostudio::ui::presentPlateApplyStatus(std::nullopt).has_value(),
         "absent apply status has no presentation");
   const auto applied = cryostudio::ui::presentPlateApplyStatus(

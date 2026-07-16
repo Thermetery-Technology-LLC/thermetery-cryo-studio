@@ -205,6 +205,20 @@ int main() {
             !channelView.showChannelMarchFields,
         "flooded presentation bypasses the channel march");
 
+  // E7δ: bath, like flooded, bypasses the per-channel march UI even with channels.enabled.
+  cryo::app::PlateChannelsUI bathState;
+  bathState.enabled = true;
+  auto bathView = channelsCardPresentation(cryo::WettedMode::Bath, bathState, false, false);
+  check(bathView.isBath && !bathView.isFlooded && !bathView.showChannelMarchFields &&
+            !bathView.showMissingMeshHint && !bathView.showPortsIncompleteWarning,
+        "bath presentation bypasses the channel march (E7δ)");
+  check(std::string(wettedHelp(cryo::WettedMode::Bath)) ==
+            "Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice "
+            "natural convection).",
+        "bath wetted help is pinned (E7δ)");
+  check(defaultPouredValue(false) == 1e-5 && defaultPouredValue(true) == 0.006,
+        "bath poured defaults per basis (E7δ)");
+
   // The renderer/store adapter calls setMeshImport only for `changed`; prove the no-op path
   // preserves a solved result and input revision rather than re-deriving the import.
   cryo::app::AppState state;

@@ -8,6 +8,7 @@ import { useMemo, useRef, useState } from 'react';
 import { generateSamplePlate, parseSTL, scaleMesh } from '../../engine/plate';
 import { useAppStore, type LoadFace } from '../../store/appStore';
 import { useUiPrefs } from '../../store/uiPrefsStore';
+import { plateDesignPresets } from '../../domain/plate/designPresets';
 import { fmt, fmtMm } from '../units';
 import {
   LOAD_FACE_OPTIONS,
@@ -37,6 +38,7 @@ export default function MeshPanel() {
   const bodies = useAppStore((s) => s.plate.bodies);
   const setPlateMesh = useAppStore((s) => s.setPlateMesh);
   const importPlateMesh = useAppStore((s) => s.importPlateMesh);
+  const loadPlateDesignPreset = useAppStore((s) => s.loadPlateDesignPreset);
   const persistCamera = useUiPrefs((s) => s.persistCamera);
   const setPersistCamera = useUiPrefs((s) => s.setPersistCamera);
 
@@ -126,6 +128,29 @@ export default function MeshPanel() {
         <button type="button" className="pl-btn ghost" disabled={busy} onClick={useSample}>
           Use sample plate
         </button>
+      </div>
+      <div className="pl-field">
+        <label htmlFor="pl-design-preset">Load design preset</label>
+        <select
+          id="pl-design-preset"
+          value=""
+          disabled={busy}
+          onChange={(e) => {
+            const id = e.currentTarget.value;
+            if (id) loadPlateDesignPreset(id);
+            e.currentTarget.value = '';
+          }}
+        >
+          <option value="">Choose a design…</option>
+          {plateDesignPresets.map((preset) => (
+            <option key={preset.id} value={preset.id} title={preset.description}>
+              {preset.name}
+            </option>
+          ))}
+        </select>
+        <p className="hint">
+          Procedural pot designs seed the mesh, bath cooling mode, and interior cavity seal.
+        </p>
       </div>
       <input
         ref={fileRef}
