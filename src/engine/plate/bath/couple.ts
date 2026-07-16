@@ -42,7 +42,7 @@ import {
   type BathLiquidProps,
 } from './closures';
 import { buildCavityFreeVolumeProfile, resolvePouredVolume, solveBathLevel } from './fill';
-import { bathFluidFloorPa, bathPressureFloorVerdict } from './fluids';
+import { bathFluidFloorPa, bathFluidUsesTable, bathPressureFloorVerdict } from './fluids';
 import {
   bathBelowFluidFloor,
   bathEmpty,
@@ -108,6 +108,8 @@ export interface BathSolveReadouts {
   mPoured: number;
   /** Liquid density, kg/m³ (boil-off L/h conversion). */
   rhoLiq: number;
+  /** BathSpec.fluid — drives the per-fluid family-caveat label + film-boiling threshold (E7ε). */
+  fluid?: string;
   /** Pool saturation temperature, K (nucleatePool). */
   Tsat?: number;
   /** Latent heat, J/kg (nucleatePool). */
@@ -278,7 +280,7 @@ export function runBath(args: BathArgs): BathOutcome {
 
   if (family === 'nucleatePool') {
     if (!args.table) {
-      const w = bathTableMissing();
+      const w = bathTableMissing(bath.fluid);
       warnings.push(w);
       return { ok: false, error: w.message, warnings };
     }
@@ -294,7 +296,9 @@ export function runBath(args: BathArgs): BathOutcome {
       return { ok: false, error: w.message, warnings };
     }
     if (floorVerdict === 'near') {
-      warnings.push(bathNearFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid)));
+      warnings.push(
+        bathNearFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid), bathFluidUsesTable(bath.fluid)),
+      );
     }
     const interp = makeSatInterp(args.table);
     const sat = interp.at(P);
@@ -310,7 +314,7 @@ export function runBath(args: BathArgs): BathOutcome {
   } else {
     if (!args.naturalProps) {
       // The IPA liquid-property table lands in E7α.3; until then naturalConvection cannot solve.
-      const w = bathTableMissing();
+      const w = bathTableMissing(bath.fluid);
       warnings.push(w);
       return { ok: false, error: w.message, warnings };
     }
@@ -319,6 +323,9 @@ export function runBath(args: BathArgs): BathOutcome {
     rhoLiq = naturalProps.at(Tbath).rho;
     TfluidRef = Tbath;
   }
+  // BathSpec.fluid drives the per-fluid family-caveat label + film-boiling threshold in the
+  // decoration (E7ε review physics#1/#2). Family-independent — set once here.
+  const fluid = bath.fluid;
 
   // --- poured amount → fill level on the interior-cavity profile (D-E7-3) ------------------------
   const poured = resolvePouredVolume(bath.poured, rhoLiq);
@@ -354,8 +361,12 @@ export function runBath(args: BathArgs): BathOutcome {
   if (family === 'nucleatePool' && (pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI)) {
     warnings.push({
       code: 'COOPER_RANGE',
+      // ε dropped the pr < 0.001 branch (now BATH_LOWPR_COOPER), so this advisory no longer owns a
+      // low-pr floor — the message must not advertise the removed "0.001-" bound (review parity#3).
       severity: 'info',
-      message: 'pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated',
+      message:
+        'pool state outside the Cooper envelope (pr up to 0.9, M 2-200 g/mol — a low-pr pool is ' +
+        'flagged separately as BATH_LOWPR_COOPER) — extrapolated',
     });
   }
 
@@ -546,6 +557,7 @@ export function runBath(args: BathArgs): BathOutcome {
     poolDuty: QFinal,
     mPoured,
     rhoLiq,
+    fluid,
   };
   if (family === 'nucleatePool') {
     readouts.Tsat = Tsat;
@@ -575,7 +587,7 @@ export function runBath(args: BathArgs): BathOutcome {
 
   // Minimal readouts for a hard-failed bootstrap solve (no usable field to diagnose).
   function baseReadouts(): BathSolveReadouts {
-    const r: BathSolveReadouts = { family, levelFraction, levelHeightM, submergedArea, poolDuty: 0, mPoured, rhoLiq };
+    const r: BathSolveReadouts = { family, levelFraction, levelHeightM, submergedArea, poolDuty: 0, mPoured, rhoLiq, fluid };
     if (family === 'nucleatePool') {
       r.Tsat = Tsat;
       r.hfg = hfg;

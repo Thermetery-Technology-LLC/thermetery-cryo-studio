@@ -11,8 +11,9 @@
  *   - Nitrogen : CoolProp-full (EOS + transport + σ). Floor = triple point 12.52 kPa (ptriple
  *                12519.8 Pa). Sanity ✓ (unchanged α).
  *   - Water    : CoolProp-full (all columns incl. σ over [2,8] kPa → Zuber CHF available).
- *                Tsat(5 kPa) = 306.02 K (published steam-table point). Floor = triple point
- *                0.611 kPa (ptriple 611.65 Pa).
+ *                Tsat(5 kPa) = 306.02 K (published steam-table point). Floor = triple-point
+ *                pressure 611.657 Pa (0.611657 kPa — the liquid freezes below it; full precision,
+ *                like the N2 ptriple entry, so no sub-triple sliver solves — review parity#4).
  *   - Novec649 : CoolProp has the HEOS EOS (Tsat/ρf/ρg/hfg/cp/Pcrit 1.869 MPa/M 316 g/mol) but
  *                `V` (μ), `L` (k) and `surface_tension` ALL return non-finite in this build, so
  *                `buildSatTable` drops EVERY saturation row. Cooper needs only pr + M (both
@@ -40,6 +41,28 @@ export interface BathFluidEntry {
    * (critical, refuse); `pressure < floorPa·BATH_NEAR_FLOOR_RATIO` ⇒ BATH_NEAR_FLUID_FLOOR (info).
    */
   floorPa: number;
+  /**
+   * Human vessel/fluid label the family caveat messages name themselves after (review physics#1 /
+   * parity#1 / contracts#1). The α factories hardcoded "LN2 pot" — correct for Nitrogen (it IS an
+   * LN2 pot), FALSE once ε widened nucleatePool to Water/Novec. Per-fluid so a Novec bath calls
+   * itself a "Novec 649 bath", not an "LN2 pot"; Nitrogen keeps "LN2 pot" so the pre-ε goldens'
+   * warning text stays byte-identical.
+   */
+  label: string;
+  /**
+   * Per-fluid nucleate-boiling validity superheat, K — the peak-wall-superheat above which the
+   * Cooper correlation is out of validity and BATH_FILM_BOILING_RISK fires (D-E7-7). LN2-calibrated
+   * ~10 K is NOT a cross-fluid limit: sub-atmospheric water and highly-wetting dielectrics stay in
+   * valid nucleate boiling to far higher superheat, so a single 10 K constant false-fires on them
+   * (review physics#2, the [F]-review of D-E7-7's deferred scope-widening). Literature ceilings:
+   * LN2 ~10 (α-[F]-reviewed, ≈ ΔT_CHF on the LN2 boiling curve); Water ~30 (saturated pool boiling
+   * at 1 atm reaches CHF near ΔT_e ≈ 30 K — the Nukiyama curve, Incropera Fundamentals of Heat and
+   * Mass Transfer §10.3; sub-atmospheric nucleation needs even more superheat, so 30 K is
+   * conservative for the 5 kPa water bath); Novec 649 ~25 (highly-wetting dielectric; nucleate
+   * boiling / CHF at ΔT ≈ 20-30 K on plain surfaces — review physics#2 recommended 20-25).
+   * `correlation30`-class: a screen, not a solver cutoff — ±few K only shifts when the caution fires.
+   */
+  filmBoilingSuperheatK: number;
 }
 
 /**
@@ -49,9 +72,9 @@ export interface BathFluidEntry {
  * yields no embedded table (BATH_TABLE_MISSING). Kept in exact sync with the native bath_fluids twin.
  */
 export const BATH_FLUIDS: Readonly<Record<string, BathFluidEntry>> = {
-  Nitrogen: { source: 'coolprop', floorPa: 12520 },
-  Water: { source: 'coolprop', floorPa: 611 },
-  Novec649: { source: 'table', floorPa: 40530 },
+  Nitrogen: { source: 'coolprop', floorPa: 12520, label: 'LN2 pot', filmBoilingSuperheatK: 10 },
+  Water: { source: 'coolprop', floorPa: 611.657, label: 'water bath', filmBoilingSuperheatK: 30 },
+  Novec649: { source: 'table', floorPa: 40530, label: 'Novec 649 bath', filmBoilingSuperheatK: 25 },
 };
 
 /** Reduced-pressure floor for the Cooper (1984) fitted database (D-E7-24 rev). Below pr this the
@@ -84,4 +107,20 @@ export function bathFluidUsesTable(fluid: string): boolean {
 /** The refuse floor (Pa) for `fluid`, or 0 when unregistered (used only for the warning message). */
 export function bathFluidFloorPa(fluid: string): number {
   return BATH_FLUIDS[fluid]?.floorPa ?? 0;
+}
+
+/**
+ * The family-caveat vessel label for `fluid` (review physics#1). Unregistered / absent ⇒ the
+ * fluid-neutral "nucleate pool" so a message is never mislabeled after a fluid-set widening.
+ */
+export function bathFluidLabel(fluid: string | undefined): string {
+  return (fluid !== undefined ? BATH_FLUIDS[fluid]?.label : undefined) ?? 'nucleate pool';
+}
+
+/**
+ * The per-fluid nucleate-boiling validity superheat (K) for `fluid`; `fallbackK` (the LN2-calibrated
+ * default) for an unregistered / absent fluid. Drives BATH_FILM_BOILING_RISK (review physics#2).
+ */
+export function bathFilmBoilingSuperheatK(fluid: string | undefined, fallbackK: number): number {
+  return (fluid !== undefined ? BATH_FLUIDS[fluid]?.filmBoilingSuperheatK : undefined) ?? fallbackK;
 }

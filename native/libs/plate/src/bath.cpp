@@ -121,9 +121,10 @@ std::string toExponential(double v, int digits) {
 
 // --- warnings.ts factories (byte-pinned) -----------------------------------------------------
 
-SimWarning bathTableMissing() {
+SimWarning bathTableMissing(const std::string& fluid) {
   return {BATH_TABLE_MISSING, WarningSeverity::Critical,
-          "bath needs a fluid property table — Nitrogen saturation / IPA liquid table unavailable"};
+          "bath needs a fluid property table — the " + fluid +
+              " saturation/liquid table is unavailable"};
 }
 SimWarning bathPouredAmbiguous() {
   return {BATH_POURED_AMBIGUOUS, WarningSeverity::Info,
@@ -142,24 +143,25 @@ SimWarning bathNoSubmerged() {
           "bath: the poured amount leaves no submerged faces and the vapor space is adiabatic — "
           "nothing to solve"};
 }
-SimWarning bathChfMargin(double ratio) {
+SimWarning bathChfMargin(const std::string& label, double ratio) {
   const WarningSeverity severity =
       ratio >= 1.0 ? WarningSeverity::Critical : WarningSeverity::Warning;
   return {BATH_CHF_MARGIN, severity,
-          "LN2 pot: peak pool flux is " + toFixed(ratio * 100, 2) +
+          label + ": peak pool flux is " + toFixed(ratio * 100, 2) +
               "% of Zuber CHF — film-boiling / dryout risk (threshold check, not a prediction)"};
 }
-SimWarning bathFilmBoilingRisk(double peakSuperheatK, double thresholdK) {
+SimWarning bathFilmBoilingRisk(const std::string& label, double peakSuperheatK, double thresholdK) {
   return {BATH_FILM_BOILING_RISK, WarningSeverity::Warning,
-          "LN2 pot: peak wall superheat " + toFixed(peakSuperheatK, 1) +
+          label + ": peak wall superheat " + toFixed(peakSuperheatK, 1) +
               " K exceeds the nucleate-boiling validity threshold (~" + toFixed(thresholdK, 0) +
               " K) — the pool is likely in film/transition boiling, which E7 does not model; the "
               "reported h is an over-extrapolation."};
 }
-SimWarning bathOpenAtmosphere() {
+SimWarning bathOpenAtmosphere(const std::string& label) {
   return {BATH_OPEN_ATMOSPHERE, WarningSeverity::Info,
-          "LN2 pot is open to atmosphere: the vapor space is adiabatic and boil-off leaves the "
-          "system — time-to-dry is a quasi-static snapshot, not a burn-time countdown."};
+          label +
+              " is open to atmosphere: the vapor space is adiabatic and boil-off leaves the "
+              "system — time-to-dry is a quasi-static snapshot, not a burn-time countdown."};
 }
 SimWarning bathSlurryUncertainty() {
   return {BATH_SLURRY_UNCERTAINTY, WarningSeverity::Info,
@@ -212,11 +214,15 @@ SimWarning bathBelowFluidFloor(const std::string& fluid, double pressurePa, doub
               " floor (" + toFixed(floorPa / 1000, 3) +
               " kPa — freezing / end of tabulated data); the bath is not solved."};
 }
-SimWarning bathNearFluidFloor(const std::string& fluid, double pressurePa, double floorPa) {
+SimWarning bathNearFluidFloor(const std::string& fluid, double pressurePa, double floorPa,
+                              bool usesTable) {
+  // A table fluid's floor is the cited-band low, not a triple point (Novec 649 freezes ~165 K, far
+  // below any in-band state), so "near freezing" is physically wrong for it (review physics#3).
+  const std::string edge =
+      usesTable ? "the low end of the tabulated band" : "freezing / the edge of the tabulated data";
   return {BATH_NEAR_FLUID_FLOOR, WarningSeverity::Info,
           "bath: pressure " + toFixed(pressurePa / 1000, 3) + " kPa is close to the " + fluid +
-              " floor (" + toFixed(floorPa / 1000, 3) +
-              " kPa) — the pool is near freezing / the edge of the tabulated data."};
+              " floor (" + toFixed(floorPa / 1000, 3) + " kPa) — the pool is near " + edge + "."};
 }
 
 // --- fill.ts ---------------------------------------------------------------------------------
@@ -460,7 +466,7 @@ BathOutcome runBath(const BathArgs& args) {
 
   if (family == cryo::BathFamily::NucleatePool) {
     if (!args.table.has_value()) {
-      const SimWarning w = bathTableMissing();
+      const SimWarning w = bathTableMissing(bath.fluid);
       warnings.push_back(w);
       out.ok = false;
       out.error = w.message;
@@ -482,7 +488,8 @@ BathOutcome runBath(const BathArgs& args) {
       return out;
     }
     if (floorVerdict == BathFloorVerdict::Near) {
-      warnings.push_back(bathNearFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid)));
+      warnings.push_back(bathNearFluidFloor(bath.fluid, P, bathFluidFloorPa(bath.fluid),
+                                            bathFluidUsesTable(bath.fluid)));
     }
     SatInterp interp(*args.table);
     const SatSample sat = interp.at(P);
@@ -497,7 +504,7 @@ BathOutcome runBath(const BathArgs& args) {
     TfluidRef = Tsat;
   } else {
     if (!args.naturalProps.has_value()) {
-      const SimWarning w = bathTableMissing();
+      const SimWarning w = bathTableMissing(bath.fluid);
       warnings.push_back(w);
       out.ok = false;
       out.error = w.message;
@@ -541,6 +548,7 @@ BathOutcome runBath(const BathArgs& args) {
     r.poolDuty = 0;
     r.mPoured = mPoured;
     r.rhoLiq = rhoLiq;
+    r.fluid = bath.fluid;
     if (family == cryo::BathFamily::NucleatePool) {
       r.Tsat = Tsat;
       r.hfg = hfg;
@@ -566,9 +574,11 @@ BathOutcome runBath(const BathArgs& args) {
       (pr > COOPER_PR_HI || molarG < COOPER_M_LO || molarG > COOPER_M_HI)) {
     // Inlined (mirror bath/couple.ts) — same code + message as flooded's cooperRange(), duplicated
     // here so the bath module stays a self-contained controlled duplicate (D-E7-2).
+    // ε dropped the pr < 0.001 branch (now BATH_LOWPR_COOPER); the message must not advertise the
+    // removed "0.001-" low bound (review parity#3).
     warnings.push_back({COOPER_RANGE, WarningSeverity::Info,
-                        "pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — "
-                        "extrapolated"});
+                        "pool state outside the Cooper envelope (pr up to 0.9, M 2-200 g/mol — a "
+                        "low-pr pool is flagged separately as BATH_LOWPR_COOPER) — extrapolated"});
   }
 
   // --- closure (per-family, D-E7-2/D-E7-6) ---------------------------------------------------
@@ -817,6 +827,7 @@ BathOutcome runBath(const BathArgs& args) {
   readouts.poolDuty = QFinal;
   readouts.mPoured = mPoured;
   readouts.rhoLiq = rhoLiq;
+  readouts.fluid = bath.fluid;
   if (family == cryo::BathFamily::NucleatePool) {
     readouts.Tsat = Tsat;
     readouts.hfg = hfg;
@@ -868,10 +879,13 @@ BathDecoration decorateBathResult(const BathSolveReadouts& r) {
   // goldens, open @ 101325 Pa, stay byte-identical).
   const bool closed = r.loopClosed;
   const double P = r.pressurePa.value_or(BATH_DEFAULT_PRESSURE);
+  // Per-fluid vessel label so the caveats name the actual fluid (review physics#1). Nitrogen ⇒
+  // "LN2 pot" (byte-preserves the pre-ε goldens); fluid-less ⇒ "nucleate pool".
+  const std::string label = bathFluidLabel(r.fluid);
   if (closed) {
     dec.warnings.push_back(bathCondenserAssumed());
   } else if (P >= BATH_OPEN_ATM_P_LO && P <= BATH_OPEN_ATM_P_HI) {
-    dec.warnings.push_back(bathOpenAtmosphere());
+    dec.warnings.push_back(bathOpenAtmosphere(label));
   } else if (P < BATH_OPEN_ATM_P_LO) {
     dec.warnings.push_back(bathSubambientPumped(P));
   } else {
@@ -884,8 +898,9 @@ BathDecoration decorateBathResult(const BathSolveReadouts& r) {
 
   if (r.peakWallSuperheat.has_value() && std::isfinite(*r.peakWallSuperheat)) {
     result.peakWallSuperheat = *r.peakWallSuperheat;
-    if (*r.peakWallSuperheat > BATH_FILM_BOILING_SUPERHEAT_K) {
-      dec.warnings.push_back(bathFilmBoilingRisk(*r.peakWallSuperheat, BATH_FILM_BOILING_SUPERHEAT_K));
+    const double filmThresholdK = bathFilmBoilingSuperheatK(r.fluid, BATH_FILM_BOILING_SUPERHEAT_K);
+    if (*r.peakWallSuperheat > filmThresholdK) {
+      dec.warnings.push_back(bathFilmBoilingRisk(label, *r.peakWallSuperheat, filmThresholdK));
     }
   }
 
@@ -911,7 +926,7 @@ BathDecoration decorateBathResult(const BathSolveReadouts& r) {
     const double chfRatio = *r.peakQpp / *r.qCHF;
     if (std::isfinite(chfRatio)) {
       result.chfRatio = chfRatio;
-      if (chfRatio >= BATH_CHF_WARN_RATIO) dec.warnings.push_back(bathChfMargin(chfRatio));
+      if (chfRatio >= BATH_CHF_WARN_RATIO) dec.warnings.push_back(bathChfMargin(label, chfRatio));
     }
   }
 

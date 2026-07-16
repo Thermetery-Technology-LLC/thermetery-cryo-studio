@@ -10,6 +10,8 @@ import {
   BATH_OPEN_ATM_P_HI,
   BATH_OPEN_ATM_P_LO,
   COOPER_PR_FLOOR,
+  bathFilmBoilingSuperheatK,
+  bathFluidLabel,
   bathFluidUsesTable,
   bathPressureFloorVerdict,
 } from './fluids';
@@ -17,12 +19,44 @@ import { bathSatTableFor } from './bathSatTable';
 import { makeSatInterp } from '../channels/satTable';
 
 describe('E7ε bath fluid registry (D-E7-23 rev)', () => {
-  it('records the audit verdict sources + triple/band floors', () => {
-    expect(BATH_FLUIDS.Nitrogen).toEqual({ source: 'coolprop', floorPa: 12520 });
-    expect(BATH_FLUIDS.Water).toEqual({ source: 'coolprop', floorPa: 611 });
-    expect(BATH_FLUIDS.Novec649).toEqual({ source: 'table', floorPa: 40530 });
+  it('records the audit verdict sources + triple/band floors + per-fluid label & film-boiling ceiling', () => {
+    expect(BATH_FLUIDS.Nitrogen).toEqual({
+      source: 'coolprop',
+      floorPa: 12520,
+      label: 'LN2 pot',
+      filmBoilingSuperheatK: 10,
+    });
+    // Water floor is the full-precision triple-point pressure (no sub-triple sliver, review parity#4).
+    expect(BATH_FLUIDS.Water).toEqual({
+      source: 'coolprop',
+      floorPa: 611.657,
+      label: 'water bath',
+      filmBoilingSuperheatK: 30,
+    });
+    expect(BATH_FLUIDS.Novec649).toEqual({
+      source: 'table',
+      floorPa: 40530,
+      label: 'Novec 649 bath',
+      filmBoilingSuperheatK: 25,
+    });
     // FC-72 is descoped (no CoolProp EOS) — deliberately absent.
     expect(BATH_FLUIDS.FC72).toBeUndefined();
+  });
+
+  it('per-fluid vessel label + film-boiling ceiling accessors (review physics#1/#2)', () => {
+    // Nitrogen keeps "LN2 pot" (pre-ε golden text byte-frozen); Water/Novec name themselves honestly.
+    expect(bathFluidLabel('Nitrogen')).toBe('LN2 pot');
+    expect(bathFluidLabel('Water')).toBe('water bath');
+    expect(bathFluidLabel('Novec649')).toBe('Novec 649 bath');
+    // Unregistered / absent ⇒ fluid-neutral, never mislabeled.
+    expect(bathFluidLabel('FC72')).toBe('nucleate pool');
+    expect(bathFluidLabel(undefined)).toBe('nucleate pool');
+    // Per-fluid nucleate-validity superheat; unregistered ⇒ the caller's LN2-calibrated fallback.
+    expect(bathFilmBoilingSuperheatK('Nitrogen', 10)).toBe(10);
+    expect(bathFilmBoilingSuperheatK('Water', 10)).toBe(30);
+    expect(bathFilmBoilingSuperheatK('Novec649', 10)).toBe(25);
+    expect(bathFilmBoilingSuperheatK('FC72', 10)).toBe(10);
+    expect(bathFilmBoilingSuperheatK(undefined, 10)).toBe(10);
   });
 
   it('routes only table-source fluids to the embedded table', () => {

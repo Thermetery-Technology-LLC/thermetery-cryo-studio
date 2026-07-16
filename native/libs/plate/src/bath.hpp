@@ -106,6 +106,8 @@ struct BathSolveReadouts {
   double mPoured{0};
   /// Liquid density, kg/m³ (boil-off L/h conversion).
   double rhoLiq{0};
+  /// BathSpec.fluid — per-fluid family-caveat label + film-boiling threshold (E7ε).
+  std::string fluid;
   std::optional<double> Tsat;               ///< nucleatePool
   std::optional<double> hfg;                ///< nucleatePool
   std::optional<double> peakWallSuperheat;  ///< nucleatePool
@@ -145,8 +147,9 @@ BathOutcome runBath(const BathArgs& args);
 
 /// CHF-margin warning threshold (peak pool flux / Zuber CHF) — warn ≥ 0.7, critical ≥ 1.0.
 inline constexpr double BATH_CHF_WARN_RATIO = 0.7;
-/// Nucleate-boiling validity threshold (LN2 pot), K. Above this peak wall superheat the Cooper
-/// correlation is out of validity (D-E7-7); pinned at ~10 K from the LN2 boiling curve.
+/// DEFAULT nucleate-boiling validity threshold, K, for an unregistered / fluid-less readout.
+/// LN2-calibrated (~10 K); a REGISTERED fluid overrides it via bathFluidEntry's per-fluid superheat
+/// (Water ~30, Novec ~25) — the single 10 K constant false-fired on non-LN2 fluids (review physics#2).
 inline constexpr double BATH_FILM_BOILING_SUPERHEAT_K = 10;
 
 struct BathDecoration {

@@ -18,6 +18,8 @@ import {
   BATH_OPEN_ATM_P_HI,
   BATH_OPEN_ATM_P_LO,
   COOPER_PR_FLOOR,
+  bathFilmBoilingSuperheatK,
+  bathFluidLabel,
 } from './fluids';
 import {
   bathChfMargin,
@@ -34,10 +36,11 @@ import {
 /** CHF-margin warning threshold (peak pool flux / Zuber CHF) — warn ≥ 0.7, critical ≥ 1.0. */
 export const BATH_CHF_WARN_RATIO = 0.7;
 /**
- * Nucleate-boiling validity threshold (LN2 pot), K. Above this peak wall superheat the Cooper
- * correlation is out of validity (the boiling curve is past its nucleate peak toward CHF / film
- * boiling); E7 does not model film/transition boiling, so it warns. Pinned at ~10 K from the LN2
- * boiling curve; exact value [F]-reviewable against literature (D-E7-7).
+ * DEFAULT nucleate-boiling validity threshold, K, for an unregistered / fluid-less nucleatePool
+ * readout. LN2-calibrated (~10 K, ≈ ΔT_CHF on the LN2 boiling curve). A REGISTERED fluid overrides
+ * it with its own literature ceiling via BATH_FLUIDS[fluid].filmBoilingSuperheatK (Water ~30, Novec
+ * ~25) — the single 10 K constant false-fired on sub-atmospheric water + wetting dielectrics
+ * (review physics#2, the [F]-review of D-E7-7's deferred scope-widening).
  */
 export const BATH_FILM_BOILING_SUPERHEAT_K = 10;
 
@@ -73,10 +76,13 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
   // keyed on the pool pressure band.
   const closed = r.loopClosed === true;
   const P = r.pressurePa ?? BATH_DEFAULT_PRESSURE;
+  // Per-fluid vessel label so the family caveats name the actual fluid, not "LN2 pot" (review
+  // physics#1). Nitrogen ⇒ "LN2 pot" (byte-preserves the pre-ε goldens); fluid-less ⇒ "nucleate pool".
+  const label = bathFluidLabel(r.fluid);
   if (closed) {
     warnings.push(bathCondenserAssumed());
   } else if (P >= BATH_OPEN_ATM_P_LO && P <= BATH_OPEN_ATM_P_HI) {
-    warnings.push(bathOpenAtmosphere());
+    warnings.push(bathOpenAtmosphere(label));
   } else if (P < BATH_OPEN_ATM_P_LO) {
     warnings.push(bathSubambientPumped(P));
   } else {
@@ -88,11 +94,12 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
     warnings.push(bathLowPrCooper(r.pr, COOPER_PR_FLOOR));
   }
 
-  // Peak wall superheat + film-boiling caution (nucleate validity).
+  // Peak wall superheat + film-boiling caution (per-fluid nucleate validity, review physics#2).
   if (r.peakWallSuperheat !== undefined && Number.isFinite(r.peakWallSuperheat)) {
     result.peakWallSuperheat = r.peakWallSuperheat;
-    if (r.peakWallSuperheat > BATH_FILM_BOILING_SUPERHEAT_K) {
-      warnings.push(bathFilmBoilingRisk(r.peakWallSuperheat, BATH_FILM_BOILING_SUPERHEAT_K));
+    const filmThresholdK = bathFilmBoilingSuperheatK(r.fluid, BATH_FILM_BOILING_SUPERHEAT_K);
+    if (r.peakWallSuperheat > filmThresholdK) {
+      warnings.push(bathFilmBoilingRisk(label, r.peakWallSuperheat, filmThresholdK));
     }
   }
 
@@ -121,7 +128,7 @@ export function decorateBathResult(r: BathSolveReadouts): { result: BathResult; 
     const chfRatio = r.peakQpp / r.qCHF;
     if (Number.isFinite(chfRatio)) {
       result.chfRatio = chfRatio;
-      if (chfRatio >= BATH_CHF_WARN_RATIO) warnings.push(bathChfMargin(chfRatio));
+      if (chfRatio >= BATH_CHF_WARN_RATIO) warnings.push(bathChfMargin(label, chfRatio));
     }
   }
 

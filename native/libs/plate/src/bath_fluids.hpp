@@ -41,4 +41,12 @@ BathFloorVerdict bathPressureFloorVerdict(const std::string& fluid, double press
 /// The refuse floor (Pa) for `fluid`, or 0 when unregistered (used only for the warning message).
 double bathFluidFloorPa(const std::string& fluid);
 
+/// The family-caveat vessel label for `fluid` (mirror of web bathFluidLabel); unregistered / empty
+/// ⇒ the fluid-neutral "nucleate pool" (review physics#1).
+std::string bathFluidLabel(const std::string& fluid);
+
+/// The per-fluid nucleate-boiling validity superheat (K) for `fluid`; `fallbackK` (the LN2-calibrated
+/// default) for an unregistered fluid (mirror of web bathFilmBoilingSuperheatK, review physics#2).
+double bathFilmBoilingSuperheatK(const std::string& fluid, double fallbackK);
+
 }  // namespace cryo::plate

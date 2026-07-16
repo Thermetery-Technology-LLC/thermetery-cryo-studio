@@ -62,12 +62,12 @@ export function bathSourceMissing(): SimWarning {
   };
 }
 
-/** The bath property table (Nitrogen SatTable / IPA liquid table) could not be built. */
-export function bathTableMissing(): SimWarning {
+/** The bath property table (the fluid's saturation / liquid table) could not be built. */
+export function bathTableMissing(fluid: string): SimWarning {
   return {
     code: BATH_WARNING_CODES.BATH_TABLE_MISSING,
     severity: 'critical',
-    message: 'bath needs a fluid property table — Nitrogen saturation / IPA liquid table unavailable',
+    message: `bath needs a fluid property table — the ${fluid} saturation/liquid table is unavailable`,
   };
 }
 
@@ -127,42 +127,46 @@ export function bathOuterNotConverged(fNormK: number, iterations: number): SimWa
 }
 
 /**
- * Peak submerged-face pool flux vs Zuber (1959) CHF (LN2 pot). 'warning' at ratio ≥ 0.7,
- * 'critical' at ratio ≥ 1.0 (the flooded threshold model with a bath-namespaced code so the
- * message is honest — "LN2 pot", not "flooded pool"). Threshold check, not a dryout prediction.
+ * Peak submerged-face pool flux vs Zuber (1959) CHF. 'warning' at ratio ≥ 0.7, 'critical' at
+ * ratio ≥ 1.0 (the flooded threshold model with a bath-namespaced code so the message is honest).
+ * `label` is the per-fluid vessel name (bath/fluids.ts: "LN2 pot" for Nitrogen, "Novec 649 bath"
+ * for Novec, …) so a non-LN2 pool is not mislabeled (review physics#1). Threshold check, not a
+ * dryout prediction.
  */
-export function bathChfMargin(ratio: number): SimWarning {
+export function bathChfMargin(label: string, ratio: number): SimWarning {
   const severity = ratio >= 1.0 ? 'critical' : 'warning';
   return {
     code: BATH_WARNING_CODES.BATH_CHF_MARGIN,
     severity,
-    message: `LN2 pot: peak pool flux is ${(ratio * 100).toFixed(2)}% of Zuber CHF — film-boiling / dryout risk (threshold check, not a prediction)`,
+    message: `${label}: peak pool flux is ${(ratio * 100).toFixed(2)}% of Zuber CHF — film-boiling / dryout risk (threshold check, not a prediction)`,
   };
 }
 
 /**
- * The peak wall superheat exceeds the pinned nucleate-validity threshold (LN2 pot): the Cooper
- * nucleate correlation is out of validity and E7 explicitly does NOT model film/transition
- * boiling — the reported h is a large over-extrapolation, which this warning exists to say.
+ * The peak wall superheat exceeds the per-fluid nucleate-validity threshold: the Cooper nucleate
+ * correlation is out of validity and E7 explicitly does NOT model film/transition boiling — the
+ * reported h is a large over-extrapolation, which this warning exists to say. `label` is the
+ * per-fluid vessel name and `thresholdK` the per-fluid superheat ceiling (review physics#1/#2).
  */
-export function bathFilmBoilingRisk(peakSuperheatK: number, thresholdK: number): SimWarning {
+export function bathFilmBoilingRisk(label: string, peakSuperheatK: number, thresholdK: number): SimWarning {
   return {
     code: BATH_WARNING_CODES.BATH_FILM_BOILING_RISK,
     severity: 'warning',
     message:
-      `LN2 pot: peak wall superheat ${peakSuperheatK.toFixed(1)} K exceeds the nucleate-boiling ` +
+      `${label}: peak wall superheat ${peakSuperheatK.toFixed(1)} K exceeds the nucleate-boiling ` +
       `validity threshold (~${thresholdK.toFixed(0)} K) — the pool is likely in film/transition ` +
       `boiling, which E7 does not model; the reported h is an over-extrapolation.`,
   };
 }
 
-/** Open-atmosphere caveat pinned on every LN2 pot result (D-E7-4). */
-export function bathOpenAtmosphere(): SimWarning {
+/** Open-atmosphere caveat pinned on an open nucleatePool result (D-E7-4). `label` is the per-fluid
+ *  vessel name so a non-LN2 open pot is not mislabeled (review physics#1). */
+export function bathOpenAtmosphere(label: string): SimWarning {
   return {
     code: BATH_WARNING_CODES.BATH_OPEN_ATMOSPHERE,
     severity: 'info',
     message:
-      'LN2 pot is open to atmosphere: the vapor space is adiabatic and boil-off leaves the system — time-to-dry is a quasi-static snapshot, not a burn-time countdown.',
+      `${label} is open to atmosphere: the vapor space is adiabatic and boil-off leaves the system — time-to-dry is a quasi-static snapshot, not a burn-time countdown.`,
   };
 }
 
@@ -281,13 +285,24 @@ export function bathBelowFluidFloor(fluid: string, pressurePa: number, floorPa: 
 /**
  * Pressure within a narrow margin above the per-fluid floor (D-E7-24 rev): an honest signal that
  * a pumped pot is approaching solidification / the data edge. Info — the solve still runs.
+ * `usesTable` branches the clause (review physics#3): a CoolProp fluid's floor IS its triple point
+ * (freezing is right); a TABLE fluid's floor is the cited-band low (Novec 649 freezes ~165 K, far
+ * below any in-band state), so "near freezing" is physically wrong — only the data-edge clause holds.
  */
-export function bathNearFluidFloor(fluid: string, pressurePa: number, floorPa: number): SimWarning {
+export function bathNearFluidFloor(
+  fluid: string,
+  pressurePa: number,
+  floorPa: number,
+  usesTable: boolean,
+): SimWarning {
+  const edge = usesTable
+    ? 'the low end of the tabulated band'
+    : 'freezing / the edge of the tabulated data';
   return {
     code: BATH_WARNING_CODES.BATH_NEAR_FLUID_FLOOR,
     severity: 'info',
     message:
       `bath: pressure ${(pressurePa / 1000).toFixed(3)} kPa is close to the ${fluid} floor ` +
-      `(${(floorPa / 1000).toFixed(3)} kPa) — the pool is near freezing / the edge of the tabulated data.`,
+      `(${(floorPa / 1000).toFixed(3)} kPa) — the pool is near ${edge}.`,
   };
 }

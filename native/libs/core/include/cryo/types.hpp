@@ -50,7 +50,7 @@ inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
 /// E7α bath engine version (D-E7-15) — stamped onto ResultProvenance.engineVersion ONLY when
 /// the bath path runs (present-IFF-bath-solved); NEVER into the frozen golden `engine` block.
 /// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
-inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.2.0";
+inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.3.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 

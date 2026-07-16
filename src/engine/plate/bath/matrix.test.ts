@@ -38,6 +38,8 @@ function nucleateReadouts(over: Partial<BathSolveReadouts> = {}): BathSolveReado
   };
 }
 const codesOf = (r: ReturnType<typeof decorateBathResult>) => r.warnings.map((w) => w.code);
+const msgOf = (r: ReturnType<typeof decorateBathResult>, code: string) =>
+  r.warnings.find((w) => w.code === code)?.message ?? '';
 
 describe('E7ε.1 pressure-semantics matrix (D-E7-24 rev)', () => {
   it('open + P ∈ [95, 110] kPa ⇒ BATH_OPEN_ATMOSPHERE (unchanged α slot)', () => {
@@ -84,6 +86,59 @@ describe('E7ε.1 pressure-semantics matrix (D-E7-24 rev)', () => {
       (0.001 * 199_000) / 80,
       8,
     );
+  });
+});
+
+// --- fluid-aware caveat labels + per-fluid film-boiling ceiling (review physics#1/#2) ---------
+
+describe('E7ε fluid-honest caveat labels (review physics#1)', () => {
+  it('a non-LN2 pool names its own fluid, never "LN2 pot"', () => {
+    // Novec bath, open at 1 atm, superheat past its 25 K ceiling ⇒ open-atmosphere + film-boiling +
+    // (chfRatio ≥ 0.7) chf-margin all naming "Novec 649 bath".
+    const novec = decorateBathResult(
+      nucleateReadouts({ fluid: 'Novec649', peakWallSuperheat: 30, peakQpp: 9e4, qCHF: 1e5, pressurePa: 101325 }),
+    );
+    expect(msgOf(novec, 'BATH_OPEN_ATMOSPHERE')).toContain('Novec 649 bath is open to atmosphere');
+    expect(msgOf(novec, 'BATH_FILM_BOILING_RISK')).toMatch(/^Novec 649 bath: peak wall superheat/);
+    expect(msgOf(novec, 'BATH_CHF_MARGIN')).toMatch(/^Novec 649 bath: peak pool flux/);
+    for (const code of ['BATH_OPEN_ATMOSPHERE', 'BATH_FILM_BOILING_RISK', 'BATH_CHF_MARGIN']) {
+      expect(msgOf(novec, code)).not.toContain('LN2 pot');
+    }
+    // Water bath keeps its own label too.
+    const water = decorateBathResult(nucleateReadouts({ fluid: 'Water', pressurePa: 101325 }));
+    expect(msgOf(water, 'BATH_OPEN_ATMOSPHERE')).toContain('water bath is open to atmosphere');
+  });
+
+  it('Nitrogen keeps "LN2 pot" (pre-ε golden text byte-frozen)', () => {
+    const n2 = decorateBathResult(
+      nucleateReadouts({ fluid: 'Nitrogen', peakWallSuperheat: 22, peakQpp: 1.3e5, qCHF: 1e4, pressurePa: 101325 }),
+    );
+    expect(msgOf(n2, 'BATH_OPEN_ATMOSPHERE')).toBe(
+      'LN2 pot is open to atmosphere: the vapor space is adiabatic and boil-off leaves the system — time-to-dry is a quasi-static snapshot, not a burn-time countdown.',
+    );
+    expect(msgOf(n2, 'BATH_FILM_BOILING_RISK')).toMatch(/^LN2 pot: peak wall superheat 22\.0 K/);
+    expect(msgOf(n2, 'BATH_CHF_MARGIN')).toMatch(/^LN2 pot: peak pool flux/);
+  });
+});
+
+describe('E7ε per-fluid film-boiling ceiling (review physics#2 — F2)', () => {
+  it('the LN2-calibrated 10 K constant no longer false-fires on water / Novec', () => {
+    // The two ε golden superheats: water-vac 14.0 K (< Water 30) and novec-closed 12.26 K (< Novec 25)
+    // ⇒ NO film-boiling warning (the physics#2 false-positive the [F]-review removed).
+    expect(codesOf(decorateBathResult(nucleateReadouts({ fluid: 'Water', peakWallSuperheat: 14.0, pressurePa: 5000, pr: 2.27e-4 })))).not.toContain(
+      'BATH_FILM_BOILING_RISK',
+    );
+    expect(codesOf(decorateBathResult(nucleateReadouts({ fluid: 'Novec649', peakWallSuperheat: 12.26, loopClosed: true })))).not.toContain(
+      'BATH_FILM_BOILING_RISK',
+    );
+    // But each fluid still fires above ITS own literature ceiling…
+    expect(codesOf(decorateBathResult(nucleateReadouts({ fluid: 'Water', peakWallSuperheat: 31 })))).toContain('BATH_FILM_BOILING_RISK');
+    expect(codesOf(decorateBathResult(nucleateReadouts({ fluid: 'Novec649', peakWallSuperheat: 26 })))).toContain('BATH_FILM_BOILING_RISK');
+    // …and Nitrogen still fires above 10 K (the ln2-overdriven golden's purpose is preserved).
+    expect(codesOf(decorateBathResult(nucleateReadouts({ fluid: 'Nitrogen', peakWallSuperheat: 11 })))).toContain('BATH_FILM_BOILING_RISK');
+    expect(codesOf(decorateBathResult(nucleateReadouts({ fluid: 'Nitrogen', peakWallSuperheat: 9 })))).not.toContain('BATH_FILM_BOILING_RISK');
+    // The message quotes the per-fluid threshold (~30 K for water, not ~10 K).
+    expect(msgOf(decorateBathResult(nucleateReadouts({ fluid: 'Water', peakWallSuperheat: 31 })), 'BATH_FILM_BOILING_RISK')).toContain('(~30 K)');
   });
 });
 
