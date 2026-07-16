@@ -90,6 +90,11 @@
       "kind": "plate-bath",
       "ledgerMode": "delegated",
       "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-sp-waterblock": {
+      "kind": "plate-sp",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::singlephase_golden_test"
     }
   }
 }

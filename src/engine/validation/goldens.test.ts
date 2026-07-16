@@ -68,10 +68,10 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 18 committed cases are all present', () => {
+  it('the 19 committed cases are all present', () => {
     // Guards against a case file silently disappearing (which would make the
-    // per-case loop vacuously pass). 15 pre-E7 + 3 E7α bath cases.
-    expect(caseFiles.length).toBe(18);
+    // per-case loop vacuously pass). 15 pre-E7 + 3 E7α bath + 1 E7β single-phase waterblock.
+    expect(caseFiles.length).toBe(19);
   });
 
   for (const file of caseFiles) {

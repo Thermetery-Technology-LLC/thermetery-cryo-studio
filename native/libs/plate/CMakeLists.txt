@@ -196,6 +196,35 @@ if(CRYO_BUILD_TESTS)
     endif()
   endif()
 
+  # E7β single-phase (waterblock) system parity gate (plate-sp-waterblock). Single-phase uses
+  # CoolProp Water, so the whole test is CRYO_BUILD_COOLPROP-gated (the simple case). Registered
+  # UNCONDITIONALLY so the cryoparity delegated-owner→registered-ctest gate is satisfied; a
+  # CoolProp-off build skips the body (returns 0). Links cryo_props + defines CRYO_BUILD_COOLPROP
+  # when available (the flooded_coolprop precedent, but the whole test rather than a split path).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/singlephase_golden_test.cpp")
+    add_executable(plate_singlephase_golden_test tests/singlephase_golden_test.cpp)
+    target_link_libraries(plate_singlephase_golden_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_singlephase_golden_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    if(CRYO_BUILD_COOLPROP)
+      target_link_libraries(plate_singlephase_golden_test PRIVATE cryo_props)
+      target_compile_definitions(plate_singlephase_golden_test PRIVATE CRYO_BUILD_COOLPROP)
+    endif()
+    cryo_target_warnings(plate_singlephase_golden_test)
+    cryo_fp_strict(plate_singlephase_golden_test)
+    add_test(NAME "plate::singlephase_golden_test" COMMAND plate_singlephase_golden_test)
+    if(CRYO_BUILD_COOLPROP)
+      set_tests_properties("plate::singlephase_golden_test" PROPERTIES
+        LABELS "cpu;plate;coolprop"
+        ENVIRONMENT "${_plate_test_env}")
+    else()
+      set_tests_properties("plate::singlephase_golden_test" PROPERTIES
+        LABELS "cpu;plate"
+        ENVIRONMENT "${_plate_test_env}")
+    endif()
+  endif()
+
   # E7α bath off-nominal / honesty-warning unit coverage (review contracts#2/#3/#4, parity#2): the
   # native emission of BATH_POURED_AMBIGUOUS (two-optionals), the BATH_IPA_PROPS_RANGE decorate push,
   # and the BATH_OUTER_NOT_CONVERGED byte-pinned message. COOLPROP-FREE (naturalConvection internal

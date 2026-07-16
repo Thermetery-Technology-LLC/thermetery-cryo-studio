@@ -22,6 +22,7 @@ import { CYCLE_ENGINE_VERSION } from '../cycle/constants';
 import { E1_ENGINE_VERSION } from '../plate/channels/couple';
 import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { E7_SP_ENGINE_VERSION } from '../plate/channels/singlePhase/version';
+import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
 import { buildSatTable } from '../plate/channels/satTable';
 import { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
 import { runPlateSim } from '../plate';
@@ -29,6 +30,7 @@ import type { PropsAPI } from '../props/api';
 import type {
   BathSpec,
   FloodedPoolSpec,
+  LiquidPropTable,
   PlateSimInput,
   PlateSimResult,
   SatTable,
@@ -93,6 +95,20 @@ export interface SatTableBuild {
   pHi: number;
 }
 
+/**
+ * E7β single-phase LiquidPropTable build inputs, written out explicitly (the SatTableBuild
+ * precedent) so native reproduces the same CoolProp Water samples. `tLo`/`tHi` are the
+ * temperature band (buildLiquidPropTable clamps `tHi` below `Tsat(pressure)`); `pressure` is the
+ * operating pressure. The single-phase case authors `inletEnthalpy: 0` + `inletTemperature`, and
+ * materializePlate resolves `inletEnthalpy = table.h[0]` (the worker prep behavior).
+ */
+export interface LiquidTableBuild {
+  fluid: string;
+  tLo: number;
+  tHi: number;
+  pressure: number;
+}
+
 /** Plate input with mesh replaced by a generator reference (triangle soup never embedded). */
 export interface PlateCaseInput {
   /**
@@ -127,6 +143,8 @@ export interface PlateCaseInput {
   satTable?: SatTableJson;
   /** Real-fluid E1 case: rebuild the table from props with this explicit range. */
   satTableBuild?: SatTableBuild;
+  /** E7β single-phase case: rebuild the LiquidPropTable from props with this explicit band. */
+  liquidTableBuild?: LiquidTableBuild;
 }
 
 export interface GoldenCase {
@@ -235,7 +253,7 @@ function satTableFromJson(j: SatTableJson): SatTable {
 function materializePlate(
   input: PlateCaseInput,
   props: PropsAPI,
-): { plateInput: PlateSimInput; table: SatTable | null } {
+): { plateInput: PlateSimInput; table: SatTable | null; liquidTable: LiquidPropTable | null } {
   const mesh =
     input.generator === 'bathPot'
       ? generateBathPot()
@@ -280,13 +298,37 @@ function materializePlate(
           `caseRunner: buildSatTable('${input.satTableBuild.fluid}') returned no table (${warnings.map((w) => w.code).join(', ')})`,
         );
       }
-      return { plateInput, table: built };
+      return { plateInput, table: built, liquidTable: null };
     }
     // naturalConvection: no SatTable (IPA is internal).
     if (input.satTable || input.satTableBuild) {
       throw new Error('caseRunner: naturalConvection bath case must not carry a SatTable (IPA is internal)');
     }
-    return { plateInput, table: null };
+    return { plateInput, table: null, liquidTable: null };
+  }
+
+  // E7β single-phase case: consumes a LiquidPropTable (Water, keyed on T), NOT a SatTable. Builds
+  // it from liquidTableBuild (the worker RANGE policy written out) and resolves inletTemperature →
+  // inletEnthalpy off the table's low knot (prepareSinglePhaseRun's behavior).
+  if (input.channels?.phase === 'singlePhase') {
+    if (input.satTable || input.satTableBuild) {
+      throw new Error('caseRunner: single-phase case must not carry a SatTable (uses liquidTableBuild)');
+    }
+    if (!input.liquidTableBuild) {
+      throw new Error('caseRunner: single-phase case needs liquidTableBuild (Water LiquidPropTable)');
+    }
+    const b = input.liquidTableBuild;
+    const { table: built, warnings } = buildLiquidPropTable(props, b.fluid, b.tLo, b.tHi, b.pressure);
+    if (!built) {
+      throw new Error(
+        `caseRunner: buildLiquidPropTable('${b.fluid}') returned no table (${warnings.map((w) => w.code).join(', ')})`,
+      );
+    }
+    const spInput: PlateSimInput = {
+      ...plateInput,
+      channels: { ...input.channels, inletEnthalpy: built.h[0] },
+    };
+    return { plateInput: spInput, table: null, liquidTable: built };
   }
 
   // E0 conduction case: no channels and no flooded pool ⇒ no table.
@@ -294,7 +336,7 @@ function materializePlate(
     if (input.satTable || input.satTableBuild) {
       throw new Error('caseRunner: E0 plate case (no channels, no flooded) must not carry a SatTable');
     }
-    return { plateInput, table: null };
+    return { plateInput, table: null, liquidTable: null };
   }
 
   let table: SatTable;
@@ -320,7 +362,7 @@ function materializePlate(
     );
   }
 
-  return { plateInput, table };
+  return { plateInput, table, liquidTable: null };
 }
 
 /**
@@ -344,8 +386,8 @@ export function solveCase(
     const result = solveSystem(reviveCycleSpec(gcase.input as SystemSpec), props);
     return { result, warningCodes: normalizeWarningCodes(result.warnings) };
   }
-  const { plateInput, table } = materializePlate(gcase.input as PlateCaseInput, props);
-  const result = runPlateSim(plateInput, undefined, table);
+  const { plateInput, table, liquidTable } = materializePlate(gcase.input as PlateCaseInput, props);
+  const result = runPlateSim(plateInput, undefined, table, liquidTable);
   return { result, warningCodes: normalizeWarningCodes(result.warnings) };
 }
 
