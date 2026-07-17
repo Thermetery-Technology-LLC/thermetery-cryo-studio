@@ -1,12 +1,13 @@
 # Cryo Studio — E8 Kickoff: Meshed IHS (spreading-resolved contact stacks)
 
-Status: ACTIVE — proposed and adopted 2026-07-17 (decisions below are of record). Reopens the
-spatially-resolved-IHS question that PLAN-E5-kickoff.md explicitly kept out of scope, on the
-strength of the precision memo that plan itself scheduled: `docs/research/e5-contact-precision-memo.md`
-(branch `research/e5-precision-memo`, adversarially verified 2026-07-17 — every headline number
-independently reproduced; see the memo's Verification section). E5's lumped-R″ machinery is NOT
-replaced — it remains the contract for arbitrary stacks; E8 adds the meshed representation where
-it matters and was proven cheap.
+Status: ACTIVE — proposed and adopted 2026-07-17; **Revision 1 same day** after the 2-lens
+adversarial plan review (4 BLOCKER + 8 MAJOR findings folded — disposition appendix at the end).
+Reopens the spatially-resolved-IHS question that PLAN-E5-kickoff.md explicitly kept out of scope,
+on the strength of the precision memo that plan itself scheduled:
+`docs/research/e5-contact-precision-memo.md` (adversarially verified 2026-07-17 — every headline
+number independently reproduced; see the memo's §12). E5's lumped-R″ machinery is NOT replaced —
+it remains the contract for arbitrary stacks; E8 adds the meshed representation where it matters
+and was proven cheap.
 
 ## Why (the memo's verdict, condensed)
 
@@ -14,115 +15,175 @@ The shipped lumped decoration charges the full stack R″ at die-footprint flux 
 the user's real operating point (150 W per 8-core CCD, user-provided 2026-07-17), that overstates a
 Threadripper CCD's junction temperature by **+17 to +24 K** (h 30 000 → 2 000): the 1-D IHS slab
 charge (13.7 K) is largely fictitious once lateral spreading is resolved, the plate-side
-constriction relief from the spread footprint goes uncredited (~2 K net), and TIM2 is over-charged
-by being applied at die flux instead of post-spread (~4.6 K). The A100 lidded die is +1.7–3.4 K;
-low-flux HBMs are within ±0.7 K (including one honest −0.1 K anti-conservative cell via lid
-coupling). The copper-on-copper reference (IHS fused to the plate, voxelized by the EXISTING
-pipeline, single material) is exact for the dominant Cu-on-Cu case and costs zero solver changes —
-the memo's Option (A), adopted here.
+constriction relief goes uncredited (~2 K, net of lid coupling), and TIM2 is over-charged by being
+applied at die flux instead of post-spread (~4.6 K). The A100 lidded die is +1.7–3.4 K; low-flux
+HBMs are within ±0.7 K (one honest −0.1 K anti-conservative cell via lid coupling). The
+copper-on-copper reference (IHS fused to the plate, voxelized by the EXISTING pipeline, single
+material) is exact for the dominant Cu-on-Cu case and costs zero solver changes — the memo's
+Option (A), adopted here.
 
-## Decisions of record (adopted 2026-07-17)
+## Decisions of record (adopted 2026-07-17, revised same day)
 
 - **D-E8-1 Geometry: one procedural slab, voxel-level augmentation, plate material.**
-  New optional input `PlateSimInput.ihsBlock?: { x, y, w, d, thicknessMm }` (plate-surface mm
-  coordinates like `HeatSourceRect`). Exactly ONE slab in v1 (the memo's interface-plane and
-  spread-ratio definitions are unambiguous only for a single fused slab). The augmentation happens
-  AFTER voxelization of the imported/procedural mesh: the grid extends downward by
-  `ceil(thickness/dx)` layers and slab voxels are marked solid under the footprint — no STL
-  mutation, no watertight-union edge cases (the memo's risk #1 avoided by construction). The slab
-  inherits `PlateMaterial` k (Cu-on-Cu exact; a different-k IHS requires multi-material FDM and
-  stays OUT of scope — recorded limitation, surfaced in the UI copy). Absent ⇒ byte-identical
-  everywhere (the standard fast-path discipline).
-- **D-E8-2 Load landing and coverage.** With `ihsBlock` present, every heat-source rect must lie
-  fully inside the slab footprint or fully outside it. Fully-inside rects apply their flux to the
-  slab's underside (the new z-min); fully-outside rects land on the plate base as today. A
-  partially-overlapping rect is a critical `IHS_PARTIAL_OVERLAP` (solve refuses — clipping would
-  silently misstate flux). Guard: `thickness/dx ≥ 2` voxel layers else warning `IHS_THIN_GRID`
-  (the memo validated 3 layers; 1 layer cannot represent spreading).
+  New optional input `PlateSimInput.ihsBlock?: { x, y, w, d, thicknessMm }` — footprint in the
+  SAME units and coordinate convention as `HeatSourceRect` (**meters**, SI engine invariant;
+  `thicknessMm` is the one mm-suffixed field, converted once at the boundary:
+  `t = thicknessMm * 1e-3`). Exactly ONE slab in v1 (interface-plane and spread-ratio definitions
+  are unambiguous only for a single fused slab). The augmentation happens AFTER voxelization: the
+  grid extends downward by `ceil(t/dx)` layers (origin.z shifts accordingly — every consumer reads
+  grid/origin dynamically, verified for the slice viewer and viz surface extraction; any consumer
+  found assuming `origin.z` = plate base is a defect to fix in-lane) and slab voxels are marked
+  solid under the footprint — no STL mutation. The slab inherits `PlateMaterial` k (Cu-on-Cu
+  exact; different-k IHS requires multi-material FDM — OUT of scope, surfaced in UI copy).
+  Absent ⇒ byte-identical everywhere.
+- **D-E8-2 Mode compatibility, load landing, coverage (REVISED — plan-review B3).**
+  v1 allows `ihsBlock` ONLY with wetted modes that do not wet the plate's exterior base region:
+  `internalChannels` and the interior-cavity bath modes. Any other mode (allExceptBase,
+  floodedPool, exterior-wetting E0 configurations) ⇒ critical **`IHS_WETTED_MODE_UNSUPPORTED`**
+  (once per solve) and the solve refuses — because the downward grid extension re-homes the
+  bottom plane and would otherwise WET the slab flanks and exposed plate underside, which is
+  neither physical nor memo-validated. Extension path (recorded, not v1): explicitly marking
+  slab-flank/underside faces adiabatic in face classification would lift the restriction but
+  touches the Robin assembly — a solver change, deliberately excluded.
+  With `ihsBlock` present, every heat-source rect must lie fully inside the slab footprint or
+  fully outside it, enforced by a DEDICATED geometric pre-placement check (not `findLoadedCells`
+  — plan-review NOTE): fully-inside rects apply flux to the slab underside (the new z-min);
+  fully-outside rects land on the plate base as today; a partial overlap ⇒ critical
+  **`IHS_PARTIAL_OVERLAP`** (once per offending source; solve refuses). Guard `t/dx ≥ 2` voxel
+  layers else warning **`IHS_THIN_GRID`** (once per solve).
 - **D-E8-3 The split-TIM contract.** In meshed mode the single lumped `contactResistance` is
-  wrong by construction (its IHS term is now geometry). New optional per-source fields
-  `HeatSourceRect.tim1R?` / `tim2R?` (K·mm²/W, same canonical-absent-at-0 discipline). Semantics:
-  meaningful ONLY for sources on the slab; setting them without `ihsBlock` (or on an off-slab
-  source) ⇒ warning `IHS_TIM_SPLIT_IGNORED` + ignored — no silent lumped fallback, no implicit
-  magic. `contactResistance` on an ON-slab source is likewise ignored with the same warning
-  (the two representations never mix on one source). The stack calculator (E5β) gains a
-  "meshed IHS" mode: its IHS layer writes `ihsBlock.thicknessMm`, its TIM layers write
-  `tim1R`/`tim2R` — the calculator is the migration path, not a new persisted contract (D-E5-2
-  spirit preserved).
-- **D-E8-4 Decoration formula (the memo's, geometric-cone v1).** For on-slab sources:
-  `Tj = TbaseAvg(source cells on the slab underside) + q″·tim1R·1e-6 + (q″/spreadRatio)·tim2R·1e-6`
-  with `spreadRatio = ((w + 2t)(d + 2t)) / (w·d)`, t = slab thickness (mm, all in mm² — unit-safe
-  by ratio). Verified properties carried from the memo: exact in the bare-die limit; conservative
-  vs the measured `A_eff=(Σq)²/Σq²` ratio (1.322 vs 1.552 on the reference CCD). The measured-A_eff
-  variant is RECORDED as a candidate upgrade — it requires a flux-summation pass over the
-  interface plane with D-N5-style fixed-shape reductions to hold cross-engine FP parity; do not
-  build it in v1. `ContactSourceResult` gains post-assigned presence-gated fields
-  `{ onIhs: true, spreadRatio, tim1R, tim2R }` (absent for lumped/off-slab sources — the
-  channels/flooded presence rule). Provenance: `e8-ihs-0.1.0` present-IFF-ihsBlock-active
-  (the D-E7-15 pattern); no version bump on any existing path.
+  wrong by construction. New optional per-source fields `HeatSourceRect.tim1R?` / `tim2R?`
+  (K·mm²/W, canonical-absent-at-0). Semantics: meaningful ONLY for on-slab sources; setting them
+  without `ihsBlock` (or on an off-slab source) ⇒ **`IHS_TIM_SPLIT_IGNORED`** (once per offending
+  source — the multiset is the cross-engine gate) + ignored. `contactResistance` on an ON-slab
+  source is likewise ignored with the same per-source warning (the two representations never mix
+  on one source). The stack calculator (E5β) gains a "meshed IHS" mode: its IHS layer writes
+  `ihsBlock.thicknessMm`, its TIM layers write `tim1R`/`tim2R`.
+  Native struct placement (plan-review MINOR): the new `HeatSourceRect` fields are declared AFTER
+  `tec` with `{}` default member initializers — the E5α arity-stability rule for positional
+  brace-init literals.
+- **D-E8-4 Decoration formula (REVISED — units pinned, cone clamped).** For on-slab sources:
+  `Tj = TbaseAvg(source cells on slab underside) + q″·tim1R·1e-6 + (q″/spreadRatio)·tim2R·1e-6`
+  with q″ = power/(w·d) in W/m² exactly as E5α. `spreadRatio = area(spreadRect)/(w·d)` where
+  `spreadRect` is the 45°-cone rectangle **clamped per-side to the slab footprint**:
+  each side of the source rect grows by `min(t, distance to that slab edge)` — all in METERS
+  (t = thicknessMm·1e-3). This handles edge-adjacent dies and cone-exceeds-lid honestly (the
+  memo's conservatism claim held only for a centered die; unclamped growth is anti-conservative
+  — plan-review M3). Verified properties carried from the memo: exact in the bare-die limit
+  (spreadRatio never applies — no slab); conservative vs measured `A_eff` (geometric 1.322 vs
+  1.552 on the centered reference CCD). The measured-A_eff variant stays a RECORDED upgrade
+  (needs a D-N5-style fixed-shape flux reduction for FP parity — not v1).
+  `ContactSourceResult` gains post-assigned presence-gated `{ onIhs: true, spreadRatio, tim1R,
+  tim2R }`. Provenance: `e8-ihs-0.1.0` present-IFF-ihsBlock-active AND registered as the SIXTH
+  entry in `caseRunner.ts currentProvenanceVersions()` in the same commit (plan-review M3-repo:
+  omitting it makes `goldens:gen`'s refuse-gate fight α's own fixtures).
 - **D-E8-5 Non-monotonicity is physics, not a bug.** Tj(thickness) is not monotone (underside
   temperature rises with t while the TIM2 term falls; an optimum lid thickness exists). No
-  monotonicity invariant may be asserted in tests; instead a thickness-sweep unit test pins the
-  measured curve on the reference case and the docs state the optimum-thickness phenomenon.
-  (Verifier NOTE-1 of the memo audit.)
-- **D-E8-6 Preset migration + the 150 W/CCD correction.** `threadripper` and `a100-lidded`
-  presets migrate their stacks to the meshed representation (ihsBlock + split TIMs composed from
-  the same materials table): Threadripper 3 mm IHS at the sTR5 lid footprint, A100-lidded 2 mm.
-  `a100` (bare-die) is untouched. The lumped stack calculator path remains fully supported for
-  arbitrary user stacks. Threadripper's default preset power becomes **1400 W** (8×150 W/CCD +
-  IO at its 15% fraction — user-provided operating reality, 2026-07-17; the old 280 W spec-TDP
-  figure moves to the description as the conservative baseline). Sanity-Tj gates re-anchored to
-  the memo's verified numbers at the new default.
-- **D-E8-7 Composition.** solve-for-power (E5γ) reads `contactSources[].junctionTemp` — the
-  meshed decoration feeds it transparently; one round-trip test on a meshed case is required.
-  The section-slice viewer needs NO changes (the slab is ordinary solid; Y/X sections through it
-  show the spreading directly — the memo's pictures for free). Bath/TEC/channel modes compose
-  unchanged (the slab only changes geometry + decoration; wetted-set byte-identity on
-  internalChannels was verified in the memo §2.1).
-- **D-E8-8 Delegation**: as D-E5-5 ([S]/[O]/[F], stuck-report, adversarial review before every
-  gate closes; lanes in worktrees, local commits only).
+  monotonicity invariant in tests; a thickness-sweep unit test pins the computed curve on the
+  Gate-α rig case and the docs state the optimum-thickness phenomenon.
+- **D-E8-6 Preset migration + the operating-point correction (REVISED — anchor decoupled from
+  default).** `threadripper` and `a100-lidded` presets migrate to the meshed representation
+  (ihsBlock + split TIMs from the materials table): Threadripper 3 mm IHS at the sTR5 lid
+  footprint, A100-lidded 2 mm. `a100` (bare-die) untouched. Data-model carrier (plan-review
+  M4-repo): `PlateDesignPreset`/the load-preset shape gains an optional `ihsBlock` +
+  per-rect tim splits — the preset-apply path seeds plate state, not just rects. The lumped
+  stack-calculator path remains fully supported for arbitrary stacks. Budgeted explicitly: the
+  lumped-value pins that shipped with the lidded variant (`presetContact.test.ts` :57/:79/:196,
+  native `presets_test.cpp` name/contact blocks) are REWRITTEN to the meshed representation in
+  the same β commit. Threadripper's default preset power becomes **1400 W** (a rounded UI
+  convenience ≈ 148.75 W/CCD; description discloses both it and the 280 W spec-TDP baseline).
+  THE GOLDEN ANCHOR IS DECOUPLED: Gate-α golden cases restate the memo rig EXACTLY (1411.76 W
+  total = 8×150 W CCD + 15% IO — the verified numbers), independent of the preset default.
+  Sanity-Tj gates re-anchor to computed-at-1400 values.
+- **D-E8-7 Composition (REVISED — solveFor predicate budgeted).** solve-for-power's
+  `measureJunction` (index.ts:1037 and native twin) currently reads `junctionTemp` only when
+  `contactResistance != null` — a meshed source (tim splits only) would SILENTLY revert to the
+  base-temp objective (plan-review B2). α therefore includes the E5γ predicate extension
+  (junction-bearing ⇔ lumped R″ present OR on-slab) + a D-E5-6 addendum note + a meshed solveFor
+  round-trip test. spreadRatio is power-independent, so E0 affinity is preserved. The
+  section-slice viewer needs NO changes (dynamic grid/origin reads verified). Bath/TEC compose
+  per D-E8-2's allowed-mode list only.
+- **D-E8-8 Persistence seams (REWRITTEN — plan-review BLOCKER-1; the three-mirror checklist).**
+  `ihsBlock` does NOT ride any raw-adoption path. Web (all new): `PersistedPlatePatch` + a
+  validating branch in `sanitizePersistedPlate` (designValidation.ts); `DesignSavePlate` + the
+  plate object in `serializeDesignFile` (designFile.ts); a `plateSlice` state slot + types; the
+  worker-input assembly mapping plate state → `PlateSimInput`; the preset-apply path. Native:
+  `IhsBlockSpec` + `PlateSimInput` field (types.hpp); ADL `to_json`/`from_json`
+  (json_adapters.cpp); `plateSectionToOjson` (writer — NOT `loadMapToOjson`) + the design_file
+  plate reader + `PlateLabState`. `tim1R`/`tim2R` DO ride raw web-side (they live inside `load`)
+  but get finite-number validation mirroring `contactResistance` (designValidation.ts:54) so a
+  malformed persisted split cannot reach the engine unguarded; native: json_adapters +
+  `loadMapToOjson` + `buildInput`. Round-trip tests both engines (save→load→save byte-identical
+  with and without the slab).
+- **D-E8-9 Delegation**: as D-E5-5 ([S]/[O]/[F], stuck-report, adversarial review before every
+  gate closes; lanes in worktrees, local commits only). **α and β are strictly SEQUENTIAL** —
+  β edits the same LoadMapEditor/ControlsPanel/manifest surface recent epics reshaped and must
+  rebase over α's merged contracts (plan-review MINOR).
 
 ## Milestones
 
-### α — engine + contracts, both engines (~3–4 agent-days)
+### α — engine + contracts + persistence, both engines (~4–5 agent-days)
 
-- **[F] contracts**: `IhsBlockSpec`, `tim1R`/`tim2R`, `ContactSourceResult` extras, warnings
-  (`IHS_PARTIAL_OVERLAP` crit, `IHS_THIN_GRID`, `IHS_TIM_SPLIT_IGNORED`) registered both engines;
-  `e8-ihs-0.1.0`.
-- **[O] web engine**: voxel augmentation (grid extension + slab fill + load-landing remap),
-  decoration per D-E8-4, guards per D-E8-2/3. Tests: absent⇒byte-identical (all 28 goldens
-  untouched), bare-die-limit exactness, the D-E8-5 thickness sweep, partial-overlap refusal,
-  split-TIM ignore paths, spreadRatio arithmetic.
-- **[O] native port**: 1:1, same expressions; design-file: `ihsBlock` + tim splits ride
-  PLATE_FILE_KEYS raw-adoption web-side; native reader adapter + `loadMapToOjson` writer learn the
-  new optional keys explicitly (the CLAUDE.md store rule).
-- **Gate α (the validation anchor)**: TWO new goldens (meshed Threadripper CCD case, meshed
-  A100-lidded case) whose fixtures must agree with the MEMO's independently-verified reference
-  numbers within discretization tolerance (state it; dx=1 mm) — the feature is accepted only if it
-  reproduces the research. Plus cross-engine parity, count guard 28→30, full battery, adversarial
-  review per D-E8-8.
+- **[F] contracts**: `IhsBlockSpec`, `tim1R`/`tim2R` (brace-init placement per D-E8-3), the
+  `ContactSourceResult` extras, four warnings registered both engines with the D-E8-2/3
+  cardinalities, `e8-ihs-0.1.0` + the `currentProvenanceVersions()` sixth entry.
+- **[O] web engine**: voxel augmentation (grid extension + origin shift + slab fill +
+  load-landing remap), the D-E8-2 mode/coverage guards (dedicated pre-placement check),
+  decoration per D-E8-4, the D-E8-7 solveFor predicate extension. Tests: absent⇒byte-identical
+  (all 28 goldens untouched), bare-die-limit exactness, the D-E8-5 thickness sweep,
+  partial-overlap and mode refusals, split-TIM ignore paths (per-source multiset), clamped-cone
+  spreadRatio arithmetic (centered, edge-adjacent, cone>lid), meshed solveFor round-trip.
+- **[O] persistence**: the full D-E8-8 seam checklist, both engines, round-trip tests.
+- **[O] native port**: 1:1, same expressions; `system_test.cpp buildInput` learns `ihsBlock` +
+  tim splits.
+- **Gate α (the validation anchor — rig pinned)**: TWO new goldens restating the memo §2.3 rig
+  EXACTLY (meshed Threadripper at 1411.76 W and meshed A100-lidded at 400 W; same plate mesh,
+  slab footprints, dx=1 mm, h=10 000, Tc; comparison: engine ΔTj_pre values agree with the
+  memo's verified table within **≤0.05 K** — dx-noise 0.01 K plus margin). Both cases
+  `ledgerMode: delegated → plate::system` (cryoparity's inline `run-plate-e0` runner reads
+  grid+solid from the fixture and would false-green without ever executing the augmentation —
+  plan-review M2-repo), with e8-field assertions (`onIhs`/`spreadRatio`/tim splits/
+  `junctionTemp`) in the `plate::system` gate and two `native-ownership.json` entries. Count
+  guard 28→30. Full battery + adversarial review per D-E8-9.
 
-### β — UI + presets + calculator mode, both engines (~2–3 agent-days)
+### β — UI + presets + calculator mode, both engines (~2–3 agent-days, AFTER α merges)
 
-- **[S] Plate Lab controls**: IHS block enable + footprint + thickness (wrap-aware rows; the
-  single-material limitation stated in the copy), per-source TIM split fields surfaced when
-  on-slab (the R″ cell relabels), results panel shows the meshed extras (spreadRatio, on-IHS
-  badge).
-- **[O] stack-calculator meshed mode** per D-E8-3; preset migration + 1400 W default per D-E8-6;
-  app-path tests both engines (preset → load → solve → meshed decoration present; solveFor
-  round-trip per D-E8-7); string manifest additions.
+- **[S] Plate Lab controls**: IHS block enable + footprint + thickness (wrap-aware rows;
+  single-material limitation in the copy; D-E8-2 mode restriction surfaced, not just warned
+  post-hoc), per-source TIM split fields when on-slab (the R″ cell relabels), results panel
+  shows the meshed extras.
+- **[O] stack-calculator meshed mode** per D-E8-3; preset migration + carrier + 1400 W default
+  per D-E8-6 (including the budgeted test rewrites); app-path tests both engines; string
+  manifest additions.
 - **Gate β**: full battery, string parity, adversarial review, live check in both apps.
 
 ## Out of scope (explicitly)
 
 Multi-material FDM (different-k IHS, meshed TIM layers); multiple slabs; the measured-A_eff
-spread ratio (recorded upgrade path, D-E8-4); vapor-chamber/heat-pipe lids (anisotropic k).
+spread ratio (recorded upgrade, D-E8-4); vapor-chamber/heat-pipe lids (anisotropic k);
+adiabatic-flank face marking to lift the D-E8-2 mode restriction (recorded extension).
 
 ## Risks (mitigations of record)
 
 | Risk | Mitigation |
 |---|---|
-| Grid growth (slab layers × footprint) blows the solid-cell cap on fine meshes | growth is additive layers under one footprint (memo: +9 408 cells at dx=1); the existing cap warning covers it; D-E8-2's ≥2-layer guard sets the floor, not the cap |
-| Users set a lumped R″ AND a slab expecting them to add | D-E8-3: the representations never mix per source; `IHS_TIM_SPLIT_IGNORED` fires loudly |
-| spreadRatio contract drift web↔native | one shared arithmetic expression, pinned by cross-engine tests; geometric form needs no reductions |
-| Preset migration changes user-visible defaults | recorded in D-E8-6 with the user's directive quoted; descriptions disclose both operating points |
+| Grid growth blows the solid-cell cap on fine meshes | additive layers under one footprint (memo: +9 408 cells at dx=1); existing cap warning covers it; D-E8-2's ≥2-layer guard is the floor |
+| Users set lumped R″ AND a slab expecting addition | D-E8-3: representations never mix per source; per-source `IHS_TIM_SPLIT_IGNORED` fires loudly |
+| spreadRatio drift web↔native | one shared arithmetic expression (clamped-cone, meters), pinned by cross-engine tests; no reductions needed |
+| Preset migration changes user-visible defaults | D-E8-6 records the user directive; descriptions disclose both operating points; golden anchor decoupled from the default |
+| A consumer assumes origin.z = plate base | D-E8-1 makes any such assumption a defect to find and fix in-lane; slice/viz verified dynamic already |
+
+## Appendix — plan-review disposition (2026-07-17, 2-lens Opus adversarial review)
+
+Physics/contract lens: 3 BLOCKER, 5 MAJOR, 4 MINOR, 2 NOTE. Repo-integration lens: 1 BLOCKER,
+3 MAJOR, 2 MINOR, 1 NOTE. All folded in Revision 1: B1 units → D-E8-4 (meters, one boundary
+conversion); B2 solveFor predicate → D-E8-7 (budgeted α item); B3 exterior-wetting → D-E8-2
+(mode restriction + refusal warning + recorded extension); B4/BLOCKER-1 persistence → D-E8-8
+(full seam checklist, writer re-pointed to `plateSectionToOjson`); M1 gate rig → Gate α (pinned
+inputs + ≤0.05 K); M2 1400 W contradiction → D-E8-6 (anchor decoupled from default); M3 cone
+clamp → D-E8-4; M4 warning cardinality → D-E8-2/3; M2-repo goldens routing → Gate α (delegated +
+buildInput + ownership entries); M3-repo provenance → D-E8-4; M4-repo preset carrier + test
+rewrites → D-E8-6; MINORs (brace-init, sequencing, pre-placement guard) → D-E8-3/9, D-E8-2.
+Verified-sound clauses retained as written (voxel-inject ≡ composite for axis-aligned slabs;
+both preset footprints clear `IHS_PARTIAL_OVERLAP` with margin; absent⇒byte-identical; 1400 W
+default is golden-safe; slice viewer untouched; zero-solver-changes promise holds).
