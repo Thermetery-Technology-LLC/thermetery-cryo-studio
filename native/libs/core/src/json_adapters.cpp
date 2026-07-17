@@ -175,6 +175,7 @@ void to_json(json& j, const ResultProvenance& v) {
            {"engineVersion", v.engineVersion},
            {"audits", v.audits}};
   writeOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ — absent ⇒ key absent
+  writeOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α — absent ⇒ key absent
 }
 void from_json(const json& j, ResultProvenance& v) {
   v.backend = parseBackend(j.at("backend").get<std::string>());
@@ -182,6 +183,7 @@ void from_json(const json& j, ResultProvenance& v) {
   v.deterministicByte = j.value("deterministic", std::string{"byte"}) == "byte";
   v.engineVersion = j.value("engineVersion", std::string{});
   readOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ
+  readOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α
   v.audits = j.value("audits", std::vector<SolveAudit>{});
 }
 

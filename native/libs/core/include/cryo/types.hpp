@@ -164,6 +164,11 @@ struct ResultProvenance {
   /// stamps `engineVersion` (E1/bath). On an E0/flooded base TEC instead writes `engineVersion`
   /// directly and leaves this absent. Absent ⇒ key absent (writeOpt) — byte-identical.
   std::optional<std::string> tecEngineVersion;
+  /// E8/α (D-E8-4, review engine MAJOR-1): meshed-IHS engine version, present IFF an ihsBlock is
+  /// active AND another block owns the top level (bath/E1/sp/sc bases, or TEC-on-E0 — the
+  /// tecEngineVersion precedent). Plain E0 + IHS instead CREATES the block with
+  /// engineVersion = E8_IHS_ENGINE_VERSION and leaves this absent (the α-golden standalone shape).
+  std::optional<std::string> ihsEngineVersion;
   std::vector<SolveAudit> audits;
 };
 

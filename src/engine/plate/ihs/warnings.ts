@@ -3,9 +3,12 @@
  * pattern as ../bath/warnings.ts and ../tec/warnings.ts: the engine calls these instead of building
  * SimWarning literals inline).
  *
- * The message strings are PINNED: the native transliteration lane (simulate.cpp) byte-copies them
- * 1:1 and warning-parity gates compare the code MULTISET (messages are never gated, but keeping
- * them verbatim keeps the two engines honest). Do not reword.
+ * Parity contract (corrected — review engine MINOR-2): the cross-engine gates compare the code
+ * MULTISET only; messages are NEVER parity-gated. The native emission sites (simulate.cpp) use
+ * their own shorter diagnostics carrying the same label context — NOT byte copies of these
+ * strings. These web messages ARE byte-frozen wherever a golden fixture serializes them (none in
+ * α — the E8 goldens are warning-free), so rewording one on a goldened path needs an
+ * engine-version bump like any numeric change (CLAUDE.md).
  *
  * Cardinalities (D-E8-2/3), the cross-engine multiset the gate reads:
  *   IHS_WETTED_MODE_UNSUPPORTED  critical  once per solve      (mode refusal)
@@ -53,6 +56,24 @@ export function ihsPartialOverlap(label: string | undefined): SimWarning {
     message:
       `Heat source "${label ?? 'unnamed'}" partially overlaps the IHS slab footprint — every source ` +
       `must lie fully inside or fully outside it; the solve is refused.`,
+  };
+}
+
+/**
+ * D-E8-2 voxel-resolution refinement (review engine MINOR-1): the source is fully inside the slab
+ * in continuous geometry, but at THIS voxel size its eps-inclusive load landing includes a column
+ * the eps-exclusive slab fill leaves empty (an edge-flush source whose shared edge sits on a
+ * column center) — part of the flux would land on the lifted plate base, not the slab underside.
+ * Same code and cardinality as the continuous check (once per offending source; solve refuses).
+ */
+export function ihsPartialOverlapVoxel(label: string | undefined): SimWarning {
+  return {
+    code: IHS_WARNING_CODES.IHS_PARTIAL_OVERLAP,
+    severity: 'critical',
+    message:
+      `Heat source "${label ?? 'unnamed'}" is edge-flush with the IHS slab footprint at this voxel ` +
+      `size — a boundary voxel column would load the plate base instead of the slab underside; ` +
+      `nudge the source or the slab by half a voxel. The solve is refused.`,
   };
 }
 

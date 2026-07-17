@@ -342,6 +342,31 @@ double ihsSpreadRatio(double rx, double ry, double rw, double rd, const cryo::Ih
   return (spreadW * spreadD) / (rw * rd);
 }
 
+bool ihsLandingContained(int64_t nx, int64_t ny, double dx, double rx, double ry, double rw,
+                         double rd, const cryo::IhsBlockSpec& ihs) {
+  const double eps = 1e-9 * dx;
+  // Source landing columns — the same eps-INCLUSIVE expressions findLoadedCells uses.
+  int64_t i0 = static_cast<int64_t>(std::ceil((rx - eps) / dx - 0.5));
+  int64_t i1 = static_cast<int64_t>(std::floor((rx + rw + eps) / dx - 0.5));
+  int64_t j0 = static_cast<int64_t>(std::ceil((ry - eps) / dx - 0.5));
+  int64_t j1 = static_cast<int64_t>(std::floor((ry + rd + eps) / dx - 0.5));
+  if (i0 < 0) i0 = 0;
+  if (j0 < 0) j0 = 0;
+  if (i1 > nx - 1) i1 = nx - 1;
+  if (j1 > ny - 1) j1 = ny - 1;
+  if (i0 > i1 || j0 > j1) return true;  // no loaded columns — LOAD_OUTSIDE_PLATE owns this case
+  // Slab fill columns — the same strict eps-EXCLUSIVE expressions augmentGridForIhs uses.
+  int64_t si0 = static_cast<int64_t>(std::ceil((ihs.x + eps) / dx - 0.5));
+  int64_t si1 = static_cast<int64_t>(std::floor((ihs.x + ihs.w - eps) / dx - 0.5));
+  int64_t sj0 = static_cast<int64_t>(std::ceil((ihs.y + eps) / dx - 0.5));
+  int64_t sj1 = static_cast<int64_t>(std::floor((ihs.y + ihs.d - eps) / dx - 0.5));
+  if (si0 < 0) si0 = 0;
+  if (sj0 < 0) sj0 = 0;
+  if (si1 > nx - 1) si1 = nx - 1;
+  if (sj1 > ny - 1) sj1 = ny - 1;
+  return i0 >= si0 && i1 <= si1 && j0 >= sj0 && j1 <= sj1;
+}
+
 AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs) {
   const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
   const double dx = grid.dx;

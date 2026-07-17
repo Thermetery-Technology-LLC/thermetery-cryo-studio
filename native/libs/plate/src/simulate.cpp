@@ -271,13 +271,26 @@ cryo::PlateSimResult simulatePlateForward(
     }
     // D-E8-2 coverage guard (dedicated pre-placement check): every source fully inside or fully
     // outside the slab footprint; a partial overlap emits IHS_PARTIAL_OVERLAP per offending source
-    // then refuses.
+    // then refuses. VOXEL resolution (review engine MINOR-1): a continuously-'inside' source must
+    // ALSO land every eps-inclusive loaded column on an eps-exclusive slab-fill column — an
+    // edge-flush source would otherwise load the lifted plate base (z-level mixing). Column
+    // geometry (nx/ny/dx) is identical before and after augmentation. Mirror of index.ts.
     bool anyPartial = false;
     for (const cryo::HeatSourceRect& rect : input.load.sources) {
       if (!(rect.w > 0) || !(rect.d > 0)) continue;
-      if (rectSlabCoverage(rect.x, rect.y, rect.w, rect.d, ib) == SlabCoverage::Partial) {
+      const std::string label = rect.label.value_or("unnamed");
+      const SlabCoverage coverage = rectSlabCoverage(rect.x, rect.y, rect.w, rect.d, ib);
+      if (coverage == SlabCoverage::Partial) {
         warnings.push_back(W("IHS_PARTIAL_OVERLAP", WarningSeverity::Critical,
-                             "Heat source partially overlaps the IHS slab footprint; solve refused."));
+                             "Heat source \"" + label +
+                                 "\" partially overlaps the IHS slab footprint; solve refused."));
+        anyPartial = true;
+      } else if (coverage == SlabCoverage::Inside &&
+                 !ihsLandingContained(vox.grid.nx, vox.grid.ny, vox.grid.dx, rect.x, rect.y,
+                                      rect.w, rect.d, ib)) {
+        warnings.push_back(W("IHS_PARTIAL_OVERLAP", WarningSeverity::Critical,
+                             "Heat source \"" + label +
+                                 "\" is edge-flush with the IHS slab at this voxel size; solve refused."));
         anyPartial = true;
       }
     }
@@ -295,6 +308,15 @@ cryo::PlateSimResult simulatePlateForward(
                            "IHS slab is under 2 voxel layers thick; through-thickness under-resolved."));
   }
   const VoxelGrid& grid = *gridPtr;
+  // E8/α (D-E8-4, review engine MAJOR-1): stamp e8-ihs present-IFF-ihsBlock-active on EVERY
+  // solved path. When another block owns the top level (bath/E1/sp/sc, or TEC-on-E0), the IHS
+  // version rides the ihsEngineVersion sub-field (the D-E7-15 tecEngineVersion precedent); the
+  // plain-E0 standalone creation below stays byte-identical. Mirror of index.ts stampIhsProvenance.
+  const auto stampIhsProvenance = [ihsActive](cryo::PlateSimResult& result) {
+    if (ihsActive && result.provenance.has_value()) {
+      result.provenance->ihsEngineVersion = cryo::E8_IHS_ENGINE_VERSION;
+    }
+  };
 
   cc::GridView gv{grid.nx, grid.ny, grid.nz, grid.dx, &grid.solid};
 
@@ -427,7 +449,8 @@ cryo::PlateSimResult simulatePlateForward(
     if (onSlab) {
       if (rect.contactResistance.has_value())
         warnings.push_back(W("IHS_TIM_SPLIT_IGNORED", WarningSeverity::Warning,
-                             "Lumped contact resistance ignored on an on-slab source (split TIMs used)."));
+                             "Heat source \"" + rect.label.value_or("unnamed") +
+                                 "\": lumped contact resistance ignored on an on-slab source (split TIMs used)."));
       const double tim1 =
           (rect.tim1R.has_value() && std::isfinite(*rect.tim1R) && *rect.tim1R >= 0) ? *rect.tim1R : 0.0;
       const double tim2 =
@@ -437,7 +460,8 @@ cryo::PlateSimResult simulatePlateForward(
     } else {
       if (hasSplit)
         warnings.push_back(W("IHS_TIM_SPLIT_IGNORED", WarningSeverity::Warning,
-                             "Split TIMs apply only to an on-slab source; ignored."));
+                             "Heat source \"" + rect.label.value_or("unnamed") +
+                                 "\": split TIMs apply only to an on-slab source; ignored."));
       if (rect.contactResistance.has_value()) {
         if (std::isfinite(*rect.contactResistance) && *rect.contactResistance >= 0) {
           contactTracks.push_back({&rect, cells, std::nullopt});
@@ -542,6 +566,8 @@ cryo::PlateSimResult simulatePlateForward(
       result.tecStages = std::move(bathTecStages);
       result.provenance->tecEngineVersion = cryo::E7_TEC_ENGINE_VERSION;
     }
+    // E8/α: an active slab on the bath base rides ihsEngineVersion (review engine MAJOR-1).
+    stampIhsProvenance(result);
     progress(100, "done");
     return result;
   }
@@ -644,6 +670,7 @@ cryo::PlateSimResult simulatePlateForward(
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
+          stampIhsProvenance(result);  // E8/α: slab on a coupled base rides ihsEngineVersion
           return result;
         }
         for (const auto& w : outcome.warnings) warnings.push_back(w);  // fatal → fall through to E0
@@ -693,6 +720,7 @@ cryo::PlateSimResult simulatePlateForward(
           progress(100, "done");
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
+          stampIhsProvenance(result);  // E8/α: slab on a coupled base rides ihsEngineVersion
           return result;
         }
         for (const auto& w : outcome.warnings) warnings.push_back(w);  // fatal → fall through to E0
@@ -735,6 +763,7 @@ cryo::PlateSimResult simulatePlateForward(
         progress(100, "done");
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
+        stampIhsProvenance(result);  // E8/α: slab on the E1 coupled base rides ihsEngineVersion
         return result;
       }
       for (const auto& w : outcome.warnings) warnings.push_back(w);  // fatal E1 → fall through to E0
@@ -806,9 +835,10 @@ cryo::PlateSimResult simulatePlateForward(
   // provenance is present-IFF-tec.
   if (haveTecStages) result.tecStages = std::move(tecStages);
   if (tecProvenanceBlock.has_value()) result.provenance = tecProvenanceBlock;
-  // E8/α (D-E8-4): an active IHS slab CREATES the provenance block on the E0 base (present-IFF-
-  // ihsBlock-active, the TEC-on-E0 precedent). Only on the E0 base — a TEC block already set wins,
-  // and non-E0 bases return from their own branches. Mirror of index.ts.
+  // E8/α (D-E8-4, rev. review engine MAJOR-1): on the plain E0 base an active IHS slab CREATES
+  // the provenance block with engineVersion = E8_IHS_ENGINE_VERSION and NO ihsEngineVersion (the
+  // α-golden standalone shape). When TEC-on-E0 already owns the block (above), the IHS version
+  // rides the ihsEngineVersion sub-field instead. Mirror of index.ts.
   if (ihsActive && !result.provenance.has_value()) {
     cryo::ResultProvenance prov;
     prov.backend = cryo::Backend::Native;
@@ -819,6 +849,8 @@ cryo::PlateSimResult simulatePlateForward(
                     static_cast<int>(input.maxIterations.value_or(5000)),
                     std::isfinite(sol.residual) ? sol.residual : 0.0, sol.ok}};
     result.provenance = prov;
+  } else {
+    stampIhsProvenance(result);  // TEC-on-E0: the TEC block keeps engineVersion, IHS rides the sub-field
   }
   progress(100, "done");
   return result;

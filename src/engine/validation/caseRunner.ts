@@ -246,7 +246,9 @@ export function provenanceVersionBumped(
   const result = (committedExpected as { result?: { provenance?: Record<string, unknown> } })?.result;
   const prov = result?.provenance;
   if (!prov) return false;
-  for (const key of ['engineVersion', 'tecEngineVersion']) {
+  // ihsEngineVersion: the E8α composed-path sub-field (review engine MAJOR-1) — a composed IHS
+  // fixture (bath/E1/TEC base + slab) must regen-gate on an E8_IHS_ENGINE_VERSION bump too.
+  for (const key of ['engineVersion', 'tecEngineVersion', 'ihsEngineVersion']) {
     const v = prov[key];
     if (typeof v === 'string' && !current.has(v)) return true;
   }

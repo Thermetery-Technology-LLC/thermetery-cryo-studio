@@ -83,6 +83,29 @@ describe('D-E8-2 guards: mode / coverage / thin-grid', () => {
     expect(partials[0].severity).toBe('critical');
   });
 
+  it('an edge-flush "inside" source whose shared edge sits on a column center ⇒ voxel-resolution IHS_PARTIAL_OVERLAP and refuses (review engine MINOR-1)', () => {
+    // Slab right edge at x = 0.0575 m = the center of column 57 (dx = 1 mm): the eps-exclusive
+    // slab fill drops column 57 while the eps-inclusive load landing includes it — that column
+    // would load the lifted plate base, not the slab underside. Continuous coverage says 'inside';
+    // the voxel-resolution check must refuse.
+    const flushSlab: IhsBlockSpec = { x: 0.01, y: 0.01, w: 0.0475, d: 0.04, thicknessMm: 3 };
+    const flushDie = { x: 0.0475, y: 0.025, w: 0.01, d: 0.01, power: 100, label: 'flush' };
+    expect(rectSlabCoverage(flushDie, flushSlab)).toBe('inside'); // the continuous check alone passes
+    const r = runPlateSim(plateInput([flushDie], flushSlab));
+    expect(r.ok).toBe(false);
+    const partials = r.warnings.filter((w) => w.code === 'IHS_PARTIAL_OVERLAP');
+    expect(partials).toHaveLength(1);
+    expect(partials[0].severity).toBe('critical');
+    expect('contactSources' in r).toBe(false);
+    // Nudged half a voxel inboard, the same die solves cleanly on the same slab.
+    const nudged = runPlateSim(
+      plateInput([{ ...flushDie, x: flushDie.x - 0.0005 }], flushSlab),
+    );
+    expect(nudged.ok).toBe(true);
+    expect(nudged.warnings.some((w) => w.code === 'IHS_PARTIAL_OVERLAP')).toBe(false);
+    expect(nudged.contactSources![0].onIhs).toBe(true);
+  });
+
   it('a slab under 2 voxel layers ⇒ IHS_THIN_GRID (warning) but the solve runs', () => {
     const thin: IhsBlockSpec = { ...SLAB, thicknessMm: 1 }; // ceil(1/1) = 1 layer
     const r = runPlateSim(plateInput([{ ...DIE }], thin));
@@ -189,6 +212,31 @@ describe('D-E8-5 thickness sweep: Tj(thickness) is non-monotone (an optimum lid 
     // Falls toward the optimum lid thickness, then rises again — an interior minimum.
     expect(tj[2]).toBeLessThan(tj[0]);
     expect(tj[3]).toBeGreaterThan(tj[2]);
+  });
+});
+
+describe('D-E8-4 provenance: present-IFF-ihsBlock-active on every solved path (review engine MAJOR-1)', () => {
+  const TEC1_12706 = { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 3 };
+
+  it('standalone E0+IHS: engineVersion = e8-ihs-0.1.0 and NO ihsEngineVersion (the α-golden shape)', () => {
+    const r = runPlateSim(plateInput([{ ...DIE }], SLAB));
+    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.1.0');
+    expect('ihsEngineVersion' in (r.provenance as object)).toBe(false);
+  });
+
+  it('TEC+IHS on E0: the TEC block keeps engineVersion, e8-ihs rides ihsEngineVersion', () => {
+    const r = runPlateSim(plateInput([{ ...DIE, tec: TEC1_12706 }], SLAB));
+    expect(r.ok).toBe(true);
+    expect(r.tecStages).toBeDefined();
+    expect(r.contactSources![0].onIhs).toBe(true); // the slab is genuinely active on this path
+    expect(r.provenance?.engineVersion).toBe('e7-tec-0.2.0');
+    expect(r.provenance?.ihsEngineVersion).toBe('e8-ihs-0.1.0');
+  });
+
+  it('TEC without a slab: no ihsEngineVersion (the IFF holds in the absent direction)', () => {
+    const r = runPlateSim(plateInput([{ ...DIE, tec: TEC1_12706 }]));
+    expect(r.provenance?.engineVersion).toBe('e7-tec-0.2.0');
+    expect('ihsEngineVersion' in (r.provenance as object)).toBe(false);
   });
 });
 

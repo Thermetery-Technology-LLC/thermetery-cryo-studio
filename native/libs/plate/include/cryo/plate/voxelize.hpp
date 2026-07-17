@@ -69,6 +69,14 @@ SlabCoverage rectSlabCoverage(double rx, double ry, double rw, double rd, const 
 /// edge by min(t, distance to that slab edge); t = ihs.thicknessMm * 1e-3. Same expression as web.
 double ihsSpreadRatio(double rx, double ry, double rw, double rd, const cryo::IhsBlockSpec& ihs, double t);
 
+/// D-E8-2 voxel-resolution pre-placement check (review engine MINOR-1): does every eps-INCLUSIVE
+/// loaded column of a continuously-'inside' source fall on an eps-EXCLUSIVE slab-fill column?
+/// Pure column arithmetic (the same expressions findLoadedCells / augmentGridForIhs use);
+/// false ⇒ the source is edge-flush at this voxel size and must be refused (IHS_PARTIAL_OVERLAP).
+/// 1:1 with the web ihsLandingContained.
+bool ihsLandingContained(int64_t nx, int64_t ny, double dx, double rx, double ry, double rw,
+                         double rd, const cryo::IhsBlockSpec& ihs);
+
 struct AugmentedGrid {
   VoxelGrid grid;
   int64_t addedLayers{0};

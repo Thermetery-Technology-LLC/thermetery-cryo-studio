@@ -62,6 +62,14 @@ export interface ResultProvenance {
    * overwritten. The goldens:gen provenance gate detects a stale value on either key.
    */
   tecEngineVersion?: string;
+  /**
+   * E8/α (D-E8-4, review engine MAJOR-1): the meshed-IHS engine version, present IFF an `ihsBlock`
+   * is active AND another block owns the top level (bath/E1/sp/sc bases, or TEC-on-E0 — the
+   * `tecEngineVersion` sub-field precedent). On the plain E0 base the IHS CREATES the block with
+   * `engineVersion = E8_IHS_ENGINE_VERSION` and no `ihsEngineVersion` (the standalone shape the α
+   * goldens byte-pin). The goldens:gen provenance gate detects a stale value on this key too.
+   */
+  ihsEngineVersion?: string;
   audits: SolveAudit[];
 }
 

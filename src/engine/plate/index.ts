@@ -54,6 +54,7 @@ import {
   classifyVoids,
   collectBoundaryFaces,
   findLoadedCells,
+  ihsLandingContained,
   ihsSpreadRatio,
   rectSlabCoverage,
   voxelize,
@@ -61,6 +62,7 @@ import {
 } from './voxelize';
 import {
   ihsPartialOverlap,
+  ihsPartialOverlapVoxel,
   ihsThinGrid,
   ihsTimSplitIgnored,
   ihsWettedModeUnsupported,
@@ -404,11 +406,20 @@ function runPlateSimForward(
     // D-E8-2 coverage guard — a DEDICATED geometric pre-placement check (NOT findLoadedCells):
     // every heat source must lie fully inside or fully outside the slab footprint. A partial
     // overlap emits IHS_PARTIAL_OVERLAP once per offending source, then the solve refuses.
+    // VOXEL resolution (review engine MINOR-1): a continuously-'inside' source must ALSO land
+    // every eps-inclusive loaded column on an eps-exclusive slab-fill column — an edge-flush
+    // source whose shared edge sits on a column center would otherwise load the lifted plate base
+    // (z-level mixing, anti-conservative). Column geometry (nx/ny/dx) is identical before and
+    // after augmentation, so the check runs here with the pre-augmentation grid.
     let anyPartial = false;
     for (const rect of input.load.sources) {
       if (!(rect.w > 0) || !(rect.d > 0)) continue; // invalid geometry handled in the load loop
-      if (rectSlabCoverage(rect, ihs) === 'partial') {
+      const coverage = rectSlabCoverage(rect, ihs);
+      if (coverage === 'partial') {
         warnings.push(ihsPartialOverlap(rect.label));
+        anyPartial = true;
+      } else if (coverage === 'inside' && !ihsLandingContained(grid, rect, ihs)) {
+        warnings.push(ihsPartialOverlapVoxel(rect.label));
         anyPartial = true;
       }
     }
@@ -420,6 +431,18 @@ function runPlateSimForward(
     // D-E8-2 thin-grid guard (once per solve, non-refusing): the slab must be ≥ 2 voxel layers.
     if (aug.addedLayers < 2) warnings.push(ihsThinGrid(aug.addedLayers));
   }
+  /**
+   * E8/α (D-E8-4, review engine MAJOR-1): stamp `e8-ihs-0.1.0` present-IFF-ihsBlock-active on
+   * EVERY solved path. When another block owns the top level (bath / E1 / sp / sc bases, or
+   * TEC-on-E0), the IHS version rides the `ihsEngineVersion` sub-field — the D-E7-15
+   * `tecEngineVersion` precedent. The plain-E0 standalone creation (below, the α-golden shape)
+   * stays byte-identical. Called at each composed branch's return; a no-slab solve is a no-op.
+   */
+  const stampIhsProvenance = (result: PlateSimResult): void => {
+    if (ihsActive && result.provenance) {
+      result.provenance = { ...result.provenance, ihsEngineVersion: E8_IHS_ENGINE_VERSION };
+    }
+  };
 
   // E7α bath source guard — like the floodedPool guards below, checked before the mode does
   // any classification so it never falls back to another wetted mode. Placed early because the
@@ -701,6 +724,8 @@ function runPlateSimForward(
       result.tecStages = bathTecStages;
       result.provenance = { ...outcome.provenance, tecEngineVersion: E7_TEC_ENGINE_VERSION };
     }
+    // E8/α: an active slab on the bath base rides ihsEngineVersion (review engine MAJOR-1).
+    stampIhsProvenance(result);
     progress(100, 'done');
     return result;
   }
@@ -853,6 +878,7 @@ function runPlateSimForward(
           progress(100, 'done');
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
+          stampIhsProvenance(result); // E8/α: slab on a coupled base rides ihsEngineVersion
           return result;
         }
         // Fatal single-phase problem: keep its warnings and fall through to the E0 solve.
@@ -925,6 +951,7 @@ function runPlateSimForward(
           progress(100, 'done');
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
+          stampIhsProvenance(result); // E8/α: slab on a coupled base rides ihsEngineVersion
           return result;
         }
         // Fatal supercritical problem: keep its warnings and fall through to the E0 solve.
@@ -991,6 +1018,7 @@ function runPlateSimForward(
         progress(100, 'done');
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
+        stampIhsProvenance(result); // E8/α: slab on the E1 coupled base rides ihsEngineVersion
         return result;
       }
       // Fatal E1 problem: keep its warnings and fall through to the E0 solve.
@@ -1089,10 +1117,11 @@ function runPlateSimForward(
   // steady state, no valid stage — and on the non-TEC E0 path). TEC provenance is present-IFF-tec.
   if (tecStages) result.tecStages = tecStages;
   if (tecProvenanceBlock) result.provenance = tecProvenanceBlock;
-  // E8/α (D-E8-4): an active IHS slab CREATES the provenance block on the E0 base (which stamps
-  // none of its own), carrying engineVersion = E8_IHS_ENGINE_VERSION — the TEC-on-E0 precedent
-  // (present-IFF-ihsBlock-active). Only on the E0 base: a TEC provenance already set (above) wins,
-  // and non-E0 bases (E1/bath) return from their own branches. Absent ⇒ E0 stamps nothing.
+  // E8/α (D-E8-4, rev. review engine MAJOR-1): on the plain E0 base an active IHS slab CREATES
+  // the provenance block with engineVersion = E8_IHS_ENGINE_VERSION and NO ihsEngineVersion (the
+  // standalone shape the α goldens byte-pin). When TEC-on-E0 already owns the block (above), the
+  // IHS version rides the ihsEngineVersion sub-field instead (stampIhsProvenance — the
+  // tecEngineVersion precedent), so present-IFF-ihsBlock-active holds on EVERY solved path.
   if (ihsActive && !result.provenance) {
     result.provenance = {
       backend: 'wasm-cpu',
@@ -1109,6 +1138,8 @@ function runPlateSimForward(
         },
       ],
     };
+  } else {
+    stampIhsProvenance(result); // TEC-on-E0: the TEC block keeps engineVersion, IHS rides the sub-field
   }
   progress(100, 'done');
   return result;

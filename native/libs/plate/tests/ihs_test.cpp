@@ -1,0 +1,237 @@
+// ============================================================================================
+// ihs_test — E8/α meshed-IHS native unit battery (the α-review remediation gate: engine MAJOR-1
+// provenance composition, engine MINOR-1 voxel-resolution edge-flush refusal, persistence
+// MINOR-1 guard/refuse/ignore warning paths). CoolProp-free; every solve runs on a small
+// single-channel waterblock (20×20×6 mm, enclosed channel ⇒ internalChannels E0) so the whole
+// battery is sub-second. Mirrors the web ihs.test.ts assertions the goldens do not cover
+// (the two plate-e8-* goldens are happy-path and warning-free).
+//
+// Warning-cardinality witnesses (D-E8-2/3 — "once per solve" vs "once per offending source"):
+//   IHS_WETTED_MODE_UNSUPPORTED  ×1 per solve (mode refusal)
+//   IHS_PARTIAL_OVERLAP          ×1 per offending source (2 straddling sources ⇒ exactly 2)
+//   IHS_TIM_SPLIT_IGNORED        ×1 per offending source (both ignore directions)
+//   IHS_THIN_GRID                ×1 per solve (non-refusing)
+// ============================================================================================
+#include <cmath>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
+#include "cryo/plate/voxelize.hpp"
+#include "golden.hpp"
+
+namespace ct = cryo::testing;
+namespace cp = cryo::plate;
+
+namespace {
+
+// Small enclosed-channel waterblock: 20×20×6 mm, one 4 mm channel, x ∈ [2,18] mm, z ∈ [2,4] mm.
+cryo::TriangleMesh smallBlock() {
+  return cp::generateWaterblockMesh(0.02, 0.02, 0.006, 0.004, 0.002, 0.018, 0.002, 0.004);
+}
+
+// 12×12 mm slab centered-ish on the block, 3 mm (3 layers at dx = 1 mm — no thin warning).
+cryo::IhsBlockSpec slab12() { return cryo::IhsBlockSpec{0.004, 0.004, 0.012, 0.012, 3.0}; }
+
+// On-slab 6×6 mm die, ≥ 1 mm inside every slab edge.
+cryo::HeatSourceRect die6(double power = 50.0) {
+  cryo::HeatSourceRect r{0.007, 0.007, 0.006, 0.006, power, std::string("die")};
+  return r;
+}
+
+cryo::PlateSimInput baseInput(cryo::WettedMode mode = cryo::WettedMode::InternalChannels) {
+  cryo::PlateSimInput in;
+  in.mesh = smallBlock();
+  in.voxelSize = 1e-3;
+  in.material = cryo::PlateMaterial{"Copper", 390.0};
+  in.hCoolant = 10000.0;
+  in.Tcoolant = 300.0;
+  in.wettedMode = mode;
+  return in;
+}
+
+int countCode(const cryo::PlateSimResult& r, const std::string& code) {
+  int n = 0;
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code) n++;
+  return n;
+}
+
+// The web engine.test.ts TEC1_12706 datasheet (usable at 3 A).
+cryo::TecStageSpec tec12706() { return cryo::TecStageSpec{57, 66, 6.4, 14.4, 300, 3, {}}; }
+
+// ---- engine MAJOR-1: provenance present-IFF-ihsBlock-active on every solved path -------------
+
+void provenanceComposition() {
+  {
+    // Standalone E0 + IHS: the block is CREATED with engineVersion = e8-ihs-0.1.0 and NO
+    // ihsEngineVersion — the α-golden shape (byte-stability witness).
+    cryo::PlateSimInput in = baseInput();
+    in.ihsBlock = slab12();
+    in.load.sources.push_back(die6());
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(r.ok, "prov standalone: solve ok");
+    ct::check(r.provenance.has_value() &&
+                  r.provenance->engineVersion == std::string(cryo::E8_IHS_ENGINE_VERSION),
+              "prov standalone: engineVersion = e8-ihs-0.1.0");
+    ct::check(r.provenance.has_value() && !r.provenance->ihsEngineVersion.has_value(),
+              "prov standalone: NO ihsEngineVersion (the α-golden shape)");
+  }
+  {
+    // TEC + IHS on E0: the TEC block keeps engineVersion; e8-ihs rides ihsEngineVersion
+    // (the tecEngineVersion sub-field precedent, review engine MAJOR-1).
+    cryo::PlateSimInput in = baseInput();
+    in.ihsBlock = slab12();
+    cryo::HeatSourceRect r0 = die6();
+    r0.tec = tec12706();
+    in.load.sources.push_back(r0);
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(r.ok, "prov tec+ihs: solve ok");
+    ct::check(r.tecStages.has_value(), "prov tec+ihs: tecStages present");
+    ct::check(r.contactSources.has_value() && (*r.contactSources)[0].onIhs.value_or(false),
+              "prov tec+ihs: the slab is genuinely active (onIhs)");
+    ct::check(r.provenance.has_value() &&
+                  r.provenance->engineVersion == std::string(cryo::E7_TEC_ENGINE_VERSION),
+              "prov tec+ihs: TEC keeps engineVersion");
+    ct::check(r.provenance.has_value() && r.provenance->ihsEngineVersion.has_value() &&
+                  *r.provenance->ihsEngineVersion == std::string(cryo::E8_IHS_ENGINE_VERSION),
+              "prov tec+ihs: e8-ihs rides ihsEngineVersion");
+  }
+  {
+    // TEC WITHOUT a slab: no ihsEngineVersion (the IFF holds in the absent direction).
+    cryo::PlateSimInput in = baseInput();
+    cryo::HeatSourceRect r0 = die6();
+    r0.tec = tec12706();
+    in.load.sources.push_back(r0);
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(r.provenance.has_value() &&
+                  r.provenance->engineVersion == std::string(cryo::E7_TEC_ENGINE_VERSION),
+              "prov tec-only: TEC engineVersion");
+    ct::check(r.provenance.has_value() && !r.provenance->ihsEngineVersion.has_value(),
+              "prov tec-only: no ihsEngineVersion without a slab");
+  }
+}
+
+// ---- engine MINOR-1: voxel-resolution edge-flush refusal -------------------------------------
+
+void edgeFlushRefusal() {
+  // Slab right edge at x = 0.0155 m = the center of column 15 (dx = 1 mm): the eps-exclusive
+  // slab fill drops column 15 while the eps-inclusive landing includes it. Continuous coverage
+  // says Inside; the voxel-resolution check must refuse with IHS_PARTIAL_OVERLAP.
+  const cryo::IhsBlockSpec flushSlab{0.004, 0.004, 0.0115, 0.012, 3.0};
+  cryo::HeatSourceRect flushDie{0.0095, 0.007, 0.006, 0.006, 50.0, std::string("flush")};
+  ct::check(cp::rectSlabCoverage(flushDie.x, flushDie.y, flushDie.w, flushDie.d, flushSlab) ==
+                cp::SlabCoverage::Inside,
+            "edge-flush: the continuous check alone says Inside");
+  ct::check(!cp::ihsLandingContained(20, 20, 1e-3, flushDie.x, flushDie.y, flushDie.w, flushDie.d,
+                                     flushSlab),
+            "edge-flush: the voxel-resolution check catches the boundary column");
+  cryo::PlateSimInput in = baseInput();
+  in.ihsBlock = flushSlab;
+  in.load.sources.push_back(flushDie);
+  const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+  ct::check(!r.ok, "edge-flush: solve refused");
+  ct::check(countCode(r, "IHS_PARTIAL_OVERLAP") == 1, "edge-flush: IHS_PARTIAL_OVERLAP ×1");
+  ct::check(!r.contactSources.has_value(), "edge-flush: no contactSources on a refusal");
+
+  // Nudged half a voxel inboard, the same die solves cleanly on the same slab.
+  cryo::PlateSimInput ok = baseInput();
+  ok.ihsBlock = flushSlab;
+  cryo::HeatSourceRect nudged = flushDie;
+  nudged.x -= 0.0005;
+  ok.load.sources.push_back(nudged);
+  const cryo::PlateSimResult r2 = cp::simulatePlate(ok, std::nullopt);
+  ct::check(r2.ok, "edge-flush: nudged half a voxel solves");
+  ct::check(countCode(r2, "IHS_PARTIAL_OVERLAP") == 0, "edge-flush: nudged emits no overlap");
+  ct::check(r2.contactSources.has_value() && (*r2.contactSources)[0].onIhs.value_or(false),
+            "edge-flush: nudged die is on-slab");
+}
+
+// ---- persistence MINOR-1: guard/refuse/ignore warning paths + cardinalities ------------------
+
+void warningPaths() {
+  {
+    // Mode refusal (once per solve): allExceptBase wets the exterior base.
+    cryo::PlateSimInput in = baseInput(cryo::WettedMode::AllExceptBase);
+    in.ihsBlock = slab12();
+    in.load.sources.push_back(die6());
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(!r.ok, "mode guard: solve refused");
+    ct::check(countCode(r, "IHS_WETTED_MODE_UNSUPPORTED") == 1,
+              "mode guard: IHS_WETTED_MODE_UNSUPPORTED ×1 per solve");
+    for (const cryo::SimWarning& w : r.warnings)
+      if (w.code == "IHS_WETTED_MODE_UNSUPPORTED")
+        ct::check(w.severity == cryo::WarningSeverity::Critical, "mode guard: critical severity");
+  }
+  {
+    // Partial overlap (once per OFFENDING source): two straddling sources ⇒ exactly 2.
+    cryo::PlateSimInput in = baseInput();
+    in.ihsBlock = slab12();  // footprint x ∈ [4, 16] mm
+    in.load.sources.push_back(cryo::HeatSourceRect{0.002, 0.007, 0.004, 0.004, 20.0, std::string("straddleL")});
+    in.load.sources.push_back(cryo::HeatSourceRect{0.014, 0.007, 0.004, 0.004, 20.0, std::string("straddleR")});
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(!r.ok, "partial ×2: solve refused");
+    ct::check(countCode(r, "IHS_PARTIAL_OVERLAP") == 2,
+              "partial ×2: IHS_PARTIAL_OVERLAP once per offending source");
+  }
+  {
+    // Thin grid (once per solve, non-refusing): 1 mm slab ⇒ 1 layer at dx = 1 mm.
+    cryo::PlateSimInput in = baseInput();
+    cryo::IhsBlockSpec thin = slab12();
+    thin.thicknessMm = 1.0;
+    in.ihsBlock = thin;
+    in.load.sources.push_back(die6());
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(r.ok, "thin grid: solve still runs");
+    ct::check(countCode(r, "IHS_THIN_GRID") == 1, "thin grid: IHS_THIN_GRID ×1 per solve");
+  }
+  {
+    // TIM-split ignore, direction 1 (once per offending source): splits WITHOUT a slab ⇒ ×2 for
+    // two offending sources; the lumped decoration is unaffected.
+    cryo::PlateSimInput in = baseInput();
+    cryo::HeatSourceRect a{0.005, 0.005, 0.004, 0.004, 20.0, std::string("a")};
+    a.contactResistance = 10.0;
+    a.tim1R = 5.0;
+    cryo::HeatSourceRect b{0.011, 0.011, 0.004, 0.004, 20.0, std::string("b")};
+    b.tim2R = 3.0;
+    in.load.sources.push_back(a);
+    in.load.sources.push_back(b);
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(r.ok, "split ignore (no slab): solve ok");
+    ct::check(countCode(r, "IHS_TIM_SPLIT_IGNORED") == 2,
+              "split ignore (no slab): once per offending source (×2)");
+    ct::check(r.contactSources.has_value() && r.contactSources->size() == 1 &&
+                  (*r.contactSources)[0].contactResistance == 10.0 &&
+                  !(*r.contactSources)[0].onIhs.has_value(),
+              "split ignore (no slab): the lumped E5α path is untouched");
+  }
+  {
+    // TIM-split ignore, direction 2: lumped R″ on an ON-slab source ⇒ ignored (echo 0) + ×1.
+    cryo::PlateSimInput in = baseInput();
+    in.ihsBlock = slab12();
+    cryo::HeatSourceRect d = die6();
+    d.contactResistance = 99.0;
+    d.tim1R = 4.0;
+    d.tim2R = 2.0;
+    in.load.sources.push_back(d);
+    const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
+    ct::check(r.ok, "split ignore (on-slab R\"): solve ok");
+    ct::check(countCode(r, "IHS_TIM_SPLIT_IGNORED") == 1, "split ignore (on-slab R\"): ×1");
+    ct::check(r.contactSources.has_value() && (*r.contactSources)[0].contactResistance == 0.0 &&
+                  (*r.contactSources)[0].onIhs.value_or(false) &&
+                  (*r.contactSources)[0].tim1R.value_or(-1) == 4.0 &&
+                  (*r.contactSources)[0].tim2R.value_or(-1) == 2.0,
+              "split ignore (on-slab R\"): meshed decoration with the splits, R\" echo 0");
+  }
+}
+
+}  // namespace
+
+int main() {
+  provenanceComposition();
+  edgeFlushRefusal();
+  warningPaths();
+  return ct::exitCode();
+}
