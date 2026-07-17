@@ -642,6 +642,10 @@ void checkIhsAppPath() {
         if (c.label.has_value() && *c.label == "IO die") io = &c;
       check(io != nullptr && io->onIhs.has_value() && *io->onIhs,
             "ihs app path: the designated IO die solved on-slab");
+      // UNCONDITIONAL presence (β review presets NOTE-4): a future change leaving the field
+      // absent must fail here, never silently no-op the D-E8-7 regression check.
+      check(sfr.achievedJunctionTemp.has_value(),
+            "ihs app path: the meshed solveFor carries achievedJunctionTemp");
       if (sfr.achievedJunctionTemp.has_value() && io != nullptr) {
         check(std::abs(io->junctionTemp - *sfr.achievedJunctionTemp) < 1e-6,
               "ihs app path: solveFor objective read the meshed junction (D-E8-7)");

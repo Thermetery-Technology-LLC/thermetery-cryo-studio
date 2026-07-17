@@ -36,8 +36,7 @@ const std::string kPlusMinus = "\xC2\xB1";
 const std::string kMiddleDot = "\xC2\xB7";
 const std::string kSuperscriptTwo = "\xC2\xB2";
 const std::string kDoublePrime = "\xE2\x80\xB3";
-const std::string kMultiply = "\xC3\x97";       // U+00D7 × (E8β meshed spread readout)
-const std::string kRightArrow = "\xE2\x86\x92";  // U+2192 → (E8β die→IHS / IHS→plate)
+const std::string kMultiply = "\xC3\x97";  // U+00D7 × (E8β meshed spread readout)
 const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
 const std::string kSolving = "Solving" + kEllipsis;
 

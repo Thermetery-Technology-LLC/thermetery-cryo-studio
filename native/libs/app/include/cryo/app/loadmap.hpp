@@ -181,12 +181,18 @@ std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
 // Mirror of src/ui/platelab/loadMapModel.ts.
 // --------------------------------------------------------------------------------------------
 
-/// Where a source lands relative to the active slab footprint (the D-E8-2 coverage classes,
-/// geometric — the engine's authoritative check is at voxel resolution). None = no active slab;
+/// Where a source lands relative to the active slab footprint. None = no active slab;
 /// Inside ⇒ the R″ cell relabels to the split TIM pair; Partial ⇒ the solve would refuse.
-enum class RectSlabClass : uint8_t { None, Inside, Outside, Partial };
+/// EdgeFlush (β review ui MINOR-1): continuously inside BUT voxel-uncontained at the CURRENT
+/// voxel size — the engine's authoritative ihsLandingContained (eps-INCLUSIVE landing vs strict
+/// eps-EXCLUSIVE slab fill) would refuse with IHS_PARTIAL_OVERLAP because a shared edge sits on
+/// a column center. The editor mirrors the SAME column expressions (without the engine's [0,nx)
+/// domain clamps — editor geometry is already plate-clamped; the hint is advisory). Mirror of
+/// loadMapModel.ts classifyRectSlab.
+enum class RectSlabClass : uint8_t { None, Inside, Outside, Partial, EdgeFlush };
 RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
-                               const std::optional<cryo::IhsBlockSpec>& ihsBlock);
+                               const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+                               double voxelSize);
 
 /// Wetted modes the meshed slab is allowed with (D-E8-2): internalChannels / bath (those that do
 /// NOT wet the plate's exterior base). Any other mode ⇒ the solve refuses.

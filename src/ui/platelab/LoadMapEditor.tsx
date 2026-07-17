@@ -432,7 +432,12 @@ export default function LoadMapEditor() {
       </div>
 
       <div className="src-list">
-        {sources.map((s, i) => (
+        {sources.map((s, i) => {
+          // E8β (review ui MINOR-1): classified ONCE per row at the CURRENT voxel size — the
+          // voxel-resolution 'edgeFlush' class mirrors the engine's ihsLandingContained refusal.
+          const slabClass = classifyRectSlab(s, ihsBlock, plate.voxelSize);
+          const onSlab = slabClass === 'inside' || slabClass === 'edgeFlush';
+          return (
           <div
             key={i}
             className={`src-row${ui.selected.has(i) ? ' selected' : ''}`}
@@ -541,8 +546,9 @@ export default function LoadMapEditor() {
                   commit >0 else clear — the refrigerantCharge canonical-absent pattern
                   (0 = direct contact ⇒ absent key ⇒ pre-E5-identical results). E8β (D-E8-3): a
                   source fully INSIDE the active slab relabels R″ to the split TIM1/TIM2 pair (the
-                  lumped R″ is wrong by construction — the two representations never mix). */}
-              {classifyRectSlab(s, ihsBlock) === 'inside' ? (
+                  lumped R″ is wrong by construction — the two representations never mix). An
+                  edge-flush source keeps the relabel (on-slab intent) plus the voxel hint below. */}
+              {onSlab ? (
                 <>
                   <label
                     className="src-geom-cell src-rcell"
@@ -594,10 +600,16 @@ export default function LoadMapEditor() {
                 </label>
               )}
             </div>
-            {classifyRectSlab(s, ihsBlock) === 'partial' ? (
+            {slabClass === 'partial' ? (
               <p className="warn-text">
                 This source straddles the IHS slab edge — the solve refuses (a source must lie fully
                 inside or fully outside the slab). Move it or resize the slab.
+              </p>
+            ) : null}
+            {slabClass === 'edgeFlush' ? (
+              <p className="warn-text">
+                This source is edge-flush with the IHS slab and may refuse at this voxel size —
+                nudge it ≥ dx/2 inboard or grow the slab.
               </p>
             ) : null}
             {/* E5β stack calculator — stateless convenience (D-E5-2): composes the single R″
@@ -826,9 +838,18 @@ export default function LoadMapEditor() {
                       <span className="src-meta src-calc-row">
                         TIM2 (IHS→plate) = {fmt(calcMeshed.tim2R, 2)} K·mm²/W
                       </span>
+                      {/* β review ui MINOR-2: the apply is gated EXACTLY like the primary enable —
+                          disabled on an unsupported mode (the mode copy renders above), and
+                          disabled for a source outside/straddling a pre-existing slab (writing
+                          engine-ignored splits would look like it worked). The no-slab case stays
+                          enabled: it creates a covering slab (defaultIhsBlock over all sources). */}
                       <button
                         type="button"
                         className="pl-btn"
+                        disabled={
+                          !ihsSupported ||
+                          (ihsActive && (slabClass === 'outside' || slabClass === 'partial'))
+                        }
                         title="Seed the mesh slab thickness and write this source's split tim1R/tim2R (0 clears)"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -837,6 +858,11 @@ export default function LoadMapEditor() {
                       >
                         Apply to split TIMs
                       </button>
+                      {ihsSupported &&
+                      ihsActive &&
+                      (slabClass === 'outside' || slabClass === 'partial') ? (
+                        <p className="hint">source outside the IHS footprint</p>
+                      ) : null}
                     </>
                   ) : null}
                 </>
@@ -942,7 +968,8 @@ export default function LoadMapEditor() {
               ) : null}
             </div>
           </div>
-        ))}
+          );
+        })}
         {sources.length === 0 ? <p className="hint">No heat sources — add one below.</p> : null}
       </div>
 

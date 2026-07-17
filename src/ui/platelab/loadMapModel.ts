@@ -418,13 +418,20 @@ export function applyLoadPreset(
   );
   // E8/β (D-E8-6): center the meshed slab with the identical offset centerPresetSources applies to
   // the rects (ox/oy = (plate − footprint)/2), so on-slab sources keep their inside-the-slab margin.
-  const ihsBlock: IhsBlockSpec | undefined = preset.ihsBlock
-    ? {
-        ...preset.ihsBlock,
-        x: preset.ihsBlock.x + (plateW - preset.footprintW) / 2,
-        y: preset.ihsBlock.y + (plateD - preset.footprintD) / 2,
-      }
-    : undefined;
+  // β review presets MINOR-1: then CLAMP to plate bounds exactly like defaultIhsBlock — on an
+  // undersized plate the mesh fill silently trims an overhanging slab, but ihsSpreadRatio grows
+  // the cone against the SPEC footprint, so an unclamped fictional footprint would over-credit
+  // copper that is not in the mesh (anti-conservative junction).
+  let ihsBlock: IhsBlockSpec | undefined;
+  if (preset.ihsBlock) {
+    const cx = preset.ihsBlock.x + (plateW - preset.footprintW) / 2;
+    const cy = preset.ihsBlock.y + (plateD - preset.footprintD) / 2;
+    const bx0 = Math.max(0, cx);
+    const by0 = Math.max(0, cy);
+    const bx1 = Math.min(plateW, cx + preset.ihsBlock.w);
+    const by1 = Math.min(plateD, cy + preset.ihsBlock.d);
+    ihsBlock = { x: bx0, y: by0, w: bx1 - bx0, d: by1 - by0, thicknessMm: preset.ihsBlock.thicknessMm };
+  }
   return {
     sources: canonicalHeatSources(centered.sources),
     ihsBlock,
@@ -436,14 +443,20 @@ export function applyLoadPreset(
 
 // --- E8β meshed-IHS block (D-E8-1/2/3) — pure model consumed by the loadmap editor twins -------
 
-/** Where a heat source lands relative to the active slab footprint (the D-E8-2 coverage classes,
- * geometric — the engine's authoritative check is at voxel resolution). 'none' = no active slab.
- * 'inside' ⇒ the R″ cell relabels to the split TIM pair; 'partial' ⇒ the solve would refuse. */
-export type RectSlabClass = 'none' | 'inside' | 'outside' | 'partial';
+/** Where a heat source lands relative to the active slab footprint. 'none' = no active slab.
+ * 'inside' ⇒ the R″ cell relabels to the split TIM pair; 'partial' ⇒ the solve would refuse.
+ * 'edgeFlush' (β review ui MINOR-1): continuously inside BUT voxel-uncontained at the CURRENT
+ * voxel size — the engine's authoritative `ihsLandingContained` check (eps-INCLUSIVE landing vs
+ * strict eps-EXCLUSIVE slab fill) would refuse with IHS_PARTIAL_OVERLAP because a shared edge
+ * sits on a column center. The editor mirrors the SAME column expressions (without the engine's
+ * [0,nx) domain clamps — editor geometry is already clamped to the plate, and the hint is
+ * advisory: "may refuse at this voxel size"). */
+export type RectSlabClass = 'none' | 'inside' | 'outside' | 'partial' | 'edgeFlush';
 
 export function classifyRectSlab(
   s: Pick<HeatSourceRect, 'x' | 'y' | 'w' | 'd'>,
   ihsBlock: IhsBlockSpec | undefined,
+  voxelSize: number,
 ): RectSlabClass {
   if (!ihsBlock) return 'none';
   const eps = 1e-9;
@@ -456,9 +469,27 @@ export function classifyRectSlab(
   const by0 = ihsBlock.y;
   const by1 = ihsBlock.y + ihsBlock.d;
   const inside = sx0 >= bx0 - eps && sx1 <= bx1 + eps && sy0 >= by0 - eps && sy1 <= by1 + eps;
-  if (inside) return 'inside';
-  const disjoint = sx1 <= bx0 + eps || sx0 >= bx1 - eps || sy1 <= by0 + eps || sy0 >= by1 - eps;
-  return disjoint ? 'outside' : 'partial';
+  if (!inside) {
+    const disjoint = sx1 <= bx0 + eps || sx0 >= bx1 - eps || sy1 <= by0 + eps || sy0 >= by1 - eps;
+    return disjoint ? 'outside' : 'partial';
+  }
+  // Voxel-resolution containment at the current dx — the SAME expressions ihsLandingContained
+  // (voxelize.ts) compares: source landing columns eps-INCLUSIVE (findLoadedCells) vs slab fill
+  // columns strict eps-EXCLUSIVE (augmentGridForIhs).
+  const dx = voxelSize;
+  if (!(dx > 0)) return 'inside';
+  const veps = 1e-9 * dx;
+  const i0 = Math.ceil((s.x - veps) / dx - 0.5);
+  const i1 = Math.floor((s.x + s.w + veps) / dx - 0.5);
+  const j0 = Math.ceil((s.y - veps) / dx - 0.5);
+  const j1 = Math.floor((s.y + s.d + veps) / dx - 0.5);
+  if (i0 > i1 || j0 > j1) return 'inside'; // no loaded columns — LOAD_OUTSIDE_PLATE owns this case
+  const si0 = Math.ceil((ihsBlock.x + veps) / dx - 0.5);
+  const si1 = Math.floor((ihsBlock.x + ihsBlock.w - veps) / dx - 0.5);
+  const sj0 = Math.ceil((ihsBlock.y + veps) / dx - 0.5);
+  const sj1 = Math.floor((ihsBlock.y + ihsBlock.d - veps) / dx - 0.5);
+  const contained = i0 >= si0 && i1 <= si1 && j0 >= sj0 && j1 <= sj1;
+  return contained ? 'inside' : 'edgeFlush';
 }
 
 /** Wetted modes the meshed slab is allowed with (D-E8-2): those that do NOT wet the plate's

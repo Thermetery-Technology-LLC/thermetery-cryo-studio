@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HeatSourceRect, IhsBlockSpec } from '../../engine/types';
+import { ihsSpreadRatio } from '../../engine/plate/voxelize';
 import {
   applyLoadPreset,
   beginDrag,
@@ -399,15 +400,37 @@ describe('E8β meshed-IHS block helpers (D-E8-1/2/3)', () => {
   const slab: IhsBlockSpec = { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 };
 
   it('classifyRectSlab: none when no slab, inside / outside / partial otherwise', () => {
+    const dx = 1e-3;
     const inside = { x: 0.02, y: 0.02, w: 0.01, d: 0.01 }; // fully within [10,50]×[10,50]
     const outside = { x: 0.0, y: 0.0, w: 0.005, d: 0.005 }; // disjoint (below-left of the slab)
     const partial = { x: 0.008, y: 0.02, w: 0.01, d: 0.01 }; // straddles the left edge (x=10 mm)
-    expect(classifyRectSlab(inside, undefined)).toBe('none');
-    expect(classifyRectSlab(inside, slab)).toBe('inside');
-    expect(classifyRectSlab(outside, slab)).toBe('outside');
-    expect(classifyRectSlab(partial, slab)).toBe('partial');
-    // Edge-flush (rect shares the slab boundary exactly) counts as inside (eps-inclusive).
-    expect(classifyRectSlab({ x: 0.01, y: 0.01, w: 0.04, d: 0.04 }, slab)).toBe('inside');
+    expect(classifyRectSlab(inside, undefined, dx)).toBe('none');
+    expect(classifyRectSlab(inside, slab, dx)).toBe('inside');
+    expect(classifyRectSlab(outside, slab, dx)).toBe('outside');
+    expect(classifyRectSlab(partial, slab, dx)).toBe('partial');
+  });
+
+  it('classifyRectSlab edge-flush (β review ui MINOR-1): voxel-uncontained at the current dx', () => {
+    const dx = 1e-3;
+    // Column-BOUNDARY-aligned flush: the slab edges (10/50 mm) sit exactly on column boundaries at
+    // dx = 1 mm, so the eps-inclusive landing and the strict fill agree — voxel-contained, a clean
+    // 'inside' (the engine solves this; no false-positive hint).
+    expect(classifyRectSlab({ x: 0.01, y: 0.01, w: 0.04, d: 0.04 }, slab, dx)).toBe('inside');
+    // Column-CENTER-aligned flush (the α review MINOR-1 refusal class): a slab whose edge sits on
+    // a column center (10.5 mm) excludes that center from the strict fill while the eps-inclusive
+    // landing of a flush source still claims it — the engine refuses with IHS_PARTIAL_OVERLAP, so
+    // the editor now classifies 'edgeFlush' (was pinned 'inside' pre-remediation — the mismatch
+    // this fix removes).
+    const centerSlab = { x: 0.0105, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 };
+    const flushSource = { x: 0.0105, y: 0.02, w: 0.01, d: 0.01 }; // shares the 10.5 mm edge
+    expect(classifyRectSlab(flushSource, centerSlab, dx)).toBe('edgeFlush');
+    // The SAME geometry at a dx where the shared edge is a column boundary is voxel-contained —
+    // the class is resolution-dependent exactly like the engine's refusal.
+    expect(classifyRectSlab(flushSource, centerSlab, 0.5e-3)).toBe('inside');
+    // Nudged dx/2 inboard (the hint's remedy) ⇒ clean inside again at dx = 1 mm.
+    expect(
+      classifyRectSlab({ ...flushSource, x: flushSource.x + dx / 2 }, centerSlab, dx),
+    ).toBe('inside');
   });
 
   it('ihsBlockSupported: only internalChannels and bath (D-E8-2)', () => {
@@ -429,8 +452,8 @@ describe('E8β meshed-IHS block helpers (D-E8-1/2/3)', () => {
     expect(blk.x + blk.w).toBeCloseTo(0.047, 9);
     expect(blk.y + blk.d).toBeCloseTo(0.037, 9);
     expect(blk.thicknessMm).toBe(3);
-    // Every source lands fully inside the seeded slab.
-    for (const s of srcs) expect(classifyRectSlab(s, blk)).toBe('inside');
+    // Every source lands fully inside the seeded slab (voxel-contained at the default dx too).
+    for (const s of srcs) expect(classifyRectSlab(s, blk, 1e-3)).toBe('inside');
     // Empty ⇒ a centered default; clamped to the plate.
     const empty = defaultIhsBlock([], 0.06, 0.06);
     expect(empty.w).toBe(0.04);
@@ -456,9 +479,35 @@ describe('E8β meshed-IHS block helpers (D-E8-1/2/3)', () => {
     // Centered: the slab origin is offset by (plate − footprint)/2 from the preset-local origin (0,0).
     expect(tr.ihsBlock!.x).toBeCloseTo((0.088 - 0.0754) / 2, 9);
     expect(tr.ihsBlock!.thicknessMm).toBe(3);
-    // Every centered source lands inside the centered slab.
-    for (const s of tr.sources) expect(classifyRectSlab(s, tr.ihsBlock)).toBe('inside');
+    // Every centered source lands inside the centered slab (voxel-contained at the default dx).
+    for (const s of tr.sources) expect(classifyRectSlab(s, tr.ihsBlock, 1e-3)).toBe('inside');
     const uni = applyLoadPreset('uniform', 400, 0.06, 0.06)!;
     expect(uni.ihsBlock).toBeUndefined();
+  });
+
+  it('applyLoadPreset clamps the slab to an undersized plate; the clamped footprint feeds the ratio (β review presets MINOR-1)', () => {
+    // Threadripper footprint 75.4×58.5 mm on a 60×60 plate: the centered slab would span
+    // x ∈ [−7.7, 67.7] mm — a fictional footprint the mesh fill silently trims but ihsSpreadRatio
+    // would still credit (anti-conservative). The apply path now clamps to plate bounds exactly
+    // like defaultIhsBlock.
+    const tr = applyLoadPreset('threadripper', 1400, 0.06, 0.06)!;
+    const slab = tr.ihsBlock!;
+    expect(slab.x).toBe(0);
+    expect(slab.w).toBeCloseTo(0.06, 12); // clamped to the plate, not 75.4 mm
+    expect(slab.y).toBeCloseTo((0.06 - 0.0585) / 2, 12);
+    expect(slab.d).toBeCloseTo(0.0585, 12); // fits — untouched
+    expect(slab.x + slab.w).toBeLessThanOrEqual(0.06 + 1e-12);
+    expect(slab.thicknessMm).toBe(3);
+    // The ratio is computed against the CLAMPED footprint: a probe die 1 mm from the plate edge
+    // gets its left cone growth clamped to 1 mm; the unclamped fictional slab would credit the
+    // full t = 3 mm of copper that is not in the mesh (the anti-conservative case this fix closes).
+    const t = slab.thicknessMm * 1e-3;
+    const probe = { x: 0.001, y: 0.02, w: 0.01, d: 0.01 };
+    const unclamped = { ...slab, x: (0.06 - 0.0754) / 2, w: 0.0754 };
+    expect(ihsSpreadRatio(probe, slab, t)).toBeLessThan(ihsSpreadRatio(probe, unclamped, t));
+    expect(ihsSpreadRatio(probe, slab, t)).toBeCloseTo(
+      ((0.01 + 0.001 + 0.003) * (0.01 + 0.003 + 0.003)) / (0.01 * 0.01),
+      12,
+    );
   });
 });

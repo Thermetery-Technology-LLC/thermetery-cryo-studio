@@ -118,4 +118,10 @@ if(CRYO_BUILD_TESTS)
       LABELS "cpu;app"
       ENVIRONMENT "${_app_test_env}")
   endforeach()
+
+  # E8β (review presets MINOR-1): the loadmap test pins the preset-slab clamp AGAINST the engine's
+  # ihsSpreadRatio, so it needs cryo_plate's headers (a PRIVATE dep of cryo_app — not inherited).
+  if(TARGET app_loadmap_test)
+    target_link_libraries(app_loadmap_test PRIVATE cryo_plate)
+  endif()
 endif()

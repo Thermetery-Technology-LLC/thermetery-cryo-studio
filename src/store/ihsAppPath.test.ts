@@ -83,12 +83,13 @@ describe('E8β app path: meshed preset → derivePlateInput → solve', () => {
     const sfr = result.solveForResult!;
     expect(sfr.label).toBe('IO die');
     // The returned solve is AT the found allowable power: the IO die's meshed junction sits at the
-    // limit (the objective read the split-TIM junctionTemp, not the base temp — D-E8-7).
+    // limit (the objective read the split-TIM junctionTemp, not the base temp — D-E8-7). The
+    // presence assertion is UNCONDITIONAL (β review presets NOTE-4): a future change leaving the
+    // field absent must fail here, never silently no-op the regression check.
+    expect(sfr.achievedJunctionTemp).toBeDefined();
     const io = result.contactSources!.find((s) => s.label === 'IO die')!;
     expect(io.onIhs).toBe(true);
-    if (sfr.achievedJunctionTemp !== undefined) {
-      expect(io.junctionTemp).toBeCloseTo(sfr.achievedJunctionTemp, 6);
-      expect(sfr.achievedJunctionTemp).toBeCloseTo(360, 1); // reached the limit
-    }
+    expect(io.junctionTemp).toBeCloseTo(sfr.achievedJunctionTemp!, 6);
+    expect(sfr.achievedJunctionTemp!).toBeCloseTo(360, 1); // reached the limit
   });
 });

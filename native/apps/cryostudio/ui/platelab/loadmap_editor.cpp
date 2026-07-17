@@ -539,9 +539,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // E5β: wrap-aware (web parity semantic: the E5α web review moved R″ to a second grid
     // row — wrapping to a new line at current panel widths is the expected visual outcome).
     // E8β (D-E8-3): a source fully INSIDE the active slab relabels R″ to the split TIM1/TIM2
-    // pair (the lumped R″ is wrong by construction — the two never mix). Mirror of LoadMapEditor.tsx.
-    const ca::RectSlabClass slabClass = ca::classifyRectSlab(sources[i], st.plate.ihsBlock);
-    if (slabClass == ca::RectSlabClass::Inside) {
+    // pair (the lumped R″ is wrong by construction — the two never mix). An edge-flush source
+    // (β review ui MINOR-1: continuously inside but voxel-uncontained at the CURRENT voxel size)
+    // keeps the relabel (on-slab intent) plus the hint below. Mirror of LoadMapEditor.tsx.
+    const ca::RectSlabClass slabClass =
+        ca::classifyRectSlab(sources[i], st.plate.ihsBlock, st.plate.voxelSize);
+    const bool onSlab =
+        slabClass == ca::RectSlabClass::Inside || slabClass == ca::RectSlabClass::EdgeFlush;
+    if (onSlab) {
       sameLineWrap(numberCellWidth("TIM1", "K·mm²/W"));
       textColored(kMuted, "TIM1");
       if (ImGui::IsItemHovered())
@@ -597,6 +602,13 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                          "This source straddles the IHS slab edge — the solve refuses (a source "
                          "must lie fully inside or fully outside the slab). Move it or resize the "
                          "slab.");
+      ImGui::PopStyleColor();
+    }
+    if (slabClass == ca::RectSlabClass::EdgeFlush) {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
+      ImGui::TextWrapped("%s",
+                         "This source is edge-flush with the IHS slab and may refuse at this "
+                         "voxel size — nudge it ≥ dx/2 inboard or grow the slab.");
       ImGui::PopStyleColor();
     }
 
@@ -771,6 +783,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             ImGui::TextWrapped("%s",
                                ("TIM2 (IHS→plate) = " + ca::fmt(md->tim2R, 2) + " K·mm²/W").c_str());
             ImGui::PopStyleColor();
+            // β review ui MINOR-2: the apply is gated EXACTLY like the primary enable — disabled
+            // on an unsupported mode (the mode copy renders above), and disabled for a source
+            // outside/straddling a pre-existing slab (writing engine-ignored splits would look
+            // like it worked). The no-slab case stays enabled: it creates a covering slab.
+            const bool applyOffSlab =
+                st.plate.ihsBlock.has_value() && (slabClass == ca::RectSlabClass::Outside ||
+                                                  slabClass == ca::RectSlabClass::Partial);
+            ImGui::BeginDisabled(!calcIhsSupported || applyOffSlab);
             if (ImGui::Button("Apply to split TIMs")) {
               cryo::IhsBlockSpec nextIhs =
                   st.plate.ihsBlock.has_value()
@@ -785,11 +805,14 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
               ca::applyLoadSources(st, next);
               sources = st.plate.load.sources;
             }
+            ImGui::EndDisabled();
             if (ImGui::IsItemHovered())
               ImGui::SetTooltip(
                   "%s",
                   "Seed the mesh slab thickness and write this source's split tim1R/tim2R "
                   "(0 clears)");
+            if (calcIhsSupported && applyOffSlab)
+              textColored(kMuted, "source outside the IHS footprint");
           }
         }
       }

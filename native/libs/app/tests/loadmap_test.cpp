@@ -31,6 +31,7 @@
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/loadmap.hpp"
 #include "cryo/app/plate_geometry.hpp"
+#include "cryo/plate/voxelize.hpp"  // ihsSpreadRatio (E8β preset-slab clamp pin)
 #include "cryo/types.hpp"
 #include "golden.hpp"
 
@@ -544,6 +545,65 @@ int main() {
         "sources overhang the base.";
     check(p && p->warn.has_value() && *p->warn == expected,
           "preset a100: warn string byte-exact");
+  }
+
+  // ============================================================================
+  // E8β preset slab clamp (β review presets MINOR-1) + edge-flush classification
+  // (β review ui MINOR-1) — mirrors of the loadMapModel.test.ts pins
+  // ============================================================================
+  {
+    // Threadripper footprint 75.4×58.5 mm on a 60×60 plate: the centered slab would span
+    // x ∈ [−7.7, 67.7] mm — the apply path clamps to plate bounds exactly like defaultIhsBlock,
+    // so ihsSpreadRatio never grows a cone against a fictional off-plate footprint.
+    auto p = applyPreset("threadripper", 1400, 0.06, 0.06);
+    check(p.has_value() && p->ihsBlock.has_value(), "preset clamp: threadripper carries a slab");
+    if (p.has_value() && p->ihsBlock.has_value()) {
+      const cryo::IhsBlockSpec& slab = *p->ihsBlock;
+      check(slab.x == 0.0 && closeTo(slab.w, 0.06, 12), "preset clamp: slab clamped to plate x");
+      check(closeTo(slab.y, (0.06 - 0.0585) / 2, 12) && closeTo(slab.d, 0.0585, 12),
+            "preset clamp: y/d fit untouched");
+      check(slab.x + slab.w <= 0.06 + 1e-12 && slab.thicknessMm == 3,
+            "preset clamp: slab within the plate, thickness preserved");
+      // The CLAMPED footprint feeds the ratio: a probe die 1 mm from the plate edge gets its
+      // left cone growth clamped to 1 mm; the unclamped fictional slab would credit the full
+      // t = 3 mm of copper that is not in the mesh (the anti-conservative case this closes).
+      const double t = slab.thicknessMm * 1e-3;
+      cryo::IhsBlockSpec unclamped = slab;
+      unclamped.x = (0.06 - 0.0754) / 2;
+      unclamped.w = 0.0754;
+      const double clampedRatio = cryo::plate::ihsSpreadRatio(0.001, 0.02, 0.01, 0.01, slab, t);
+      const double fictionalRatio =
+          cryo::plate::ihsSpreadRatio(0.001, 0.02, 0.01, 0.01, unclamped, t);
+      check(clampedRatio < fictionalRatio,
+            "preset clamp: the clamped footprint feeds the ratio (no fictional credit)");
+      check(closeTo(clampedRatio,
+                    ((0.01 + 0.001 + 0.003) * (0.01 + 0.003 + 0.003)) / (0.01 * 0.01), 12),
+            "preset clamp: probe ratio matches the clamped-cone arithmetic");
+    }
+  }
+  {
+    // classifyRectSlab voxel-resolution edge-flush (mirror of the web pins): a slab edge on a
+    // column CENTER (10.5 mm at dx = 1 mm) with a flush source ⇒ EdgeFlush (the engine's
+    // ihsLandingContained refusal class); the same geometry at dx = 0.5 mm (edge on a column
+    // boundary) ⇒ Inside; nudged dx/2 inboard ⇒ Inside.
+    const double dx = 1e-3;
+    const cryo::IhsBlockSpec slab{0.01, 0.01, 0.04, 0.04, 3};
+    check(classifyRectSlab(rect(0.02, 0.02, 0.01, 0.01, 1, std::nullopt), slab, dx) ==
+              RectSlabClass::Inside,
+          "classifyRectSlab: interior source -> Inside");
+    check(classifyRectSlab(rect(0.01, 0.01, 0.04, 0.04, 1, std::nullopt), slab, dx) ==
+              RectSlabClass::Inside,
+          "classifyRectSlab: boundary-aligned flush is voxel-contained -> Inside");
+    const cryo::IhsBlockSpec centerSlab{0.0105, 0.01, 0.04, 0.04, 3};
+    check(classifyRectSlab(rect(0.0105, 0.02, 0.01, 0.01, 1, std::nullopt), centerSlab, dx) ==
+              RectSlabClass::EdgeFlush,
+          "classifyRectSlab: center-aligned flush is voxel-uncontained -> EdgeFlush");
+    check(classifyRectSlab(rect(0.0105, 0.02, 0.01, 0.01, 1, std::nullopt), centerSlab, 0.5e-3) ==
+              RectSlabClass::Inside,
+          "classifyRectSlab: the same geometry at dx=0.5mm is contained -> Inside");
+    check(classifyRectSlab(rect(0.0105 + dx / 2, 0.02, 0.01, 0.01, 1, std::nullopt), centerSlab,
+                           dx) == RectSlabClass::Inside,
+          "classifyRectSlab: nudged dx/2 inboard -> Inside (the hint's remedy)");
   }
 
   // ============================================================================
