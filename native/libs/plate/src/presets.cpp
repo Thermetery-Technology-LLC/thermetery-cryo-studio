@@ -42,6 +42,23 @@ double a100HbmContactR() {
   return composeContactResistance({{0.15, kOf("honeywell-ptm7950")}});  // ≈ 17.65 K·mm²/W
 }
 
+/// A100 LIDDED variant: the bare-die pad stack with a 2 mm Cu lid added over it — the lidded/
+/// retrofit contact path (die/HBM pad bond lines unchanged: 0.05 / 0.15 mm), then a 2 mm Cu lid
+/// (defaultIhs kWmK = 390, the analytic-slab copper constant, thickness a literal — NOT the 3 mm
+/// defaultIhs slab) and a Kryonaut paste (0.05 mm) second interface. Public-datasheet-derived and
+/// APPROXIMATE exactly like the bare-die default, NOT a validated stack; models lidded/retrofit
+/// modules and lets the two contact stacks be compared. 1:1 of presets.ts.
+double a100LiddedDieContactR() {
+  return composeContactResistance({{0.05, kOf("honeywell-ptm7950")},
+                                   {2, defaultIhs().kWmK},
+                                   {0.05, kOf("tg-kryonaut")}});  // ≈ 15.01 K·mm²/W
+}
+double a100LiddedHbmContactR() {
+  return composeContactResistance({{0.15, kOf("honeywell-ptm7950")},
+                                   {2, defaultIhs().kWmK},
+                                   {0.05, kOf("tg-kryonaut")}});  // ≈ 26.78 K·mm²/W
+}
+
 // --- Threadripper-style layout constants (m) --------------------------------
 constexpr double TR_W = 0.0754;
 constexpr double TR_D = 0.0585;
@@ -86,11 +103,13 @@ constexpr double A100_GAP = 0.001;
 constexpr double A100_DIE_FRACTION = 0.85;
 constexpr double A100_HBM_FRACTION = (1 - A100_DIE_FRACTION) / 6;  // 0.025 each
 
-std::vector<cryo::HeatSourceRect> buildA100(double totalPower) {
+// Shared A100 geometry (die + 6 HBM); the two variants differ ONLY in the seeded contact stacks,
+// so the layout literals live here once and both builders pass their own die/HBM R″. 1:1 of
+// presets.ts buildA100Variant.
+std::vector<cryo::HeatSourceRect> buildA100Variant(double totalPower, double dieContactR,
+                                                   double hbmContactR) {
   const double dieX = (A100_W - A100_DIE_W) / 2;
   const double dieY = (A100_D - A100_DIE_D) / 2;
-  const double dieContactR = a100DieContactR();
-  const double hbmContactR = a100HbmContactR();
   std::vector<cryo::HeatSourceRect> rects = {
       {dieX, dieY, A100_DIE_W, A100_DIE_D, A100_DIE_FRACTION * totalPower,
        std::string("GPU die"), dieContactR},
@@ -109,6 +128,13 @@ std::vector<cryo::HeatSourceRect> buildA100(double totalPower) {
     }
   }
   return rects;
+}
+
+std::vector<cryo::HeatSourceRect> buildA100(double totalPower) {
+  return buildA100Variant(totalPower, a100DieContactR(), a100HbmContactR());
+}
+std::vector<cryo::HeatSourceRect> buildA100Lidded(double totalPower) {
+  return buildA100Variant(totalPower, a100LiddedDieContactR(), a100LiddedHbmContactR());
 }
 
 std::vector<cryo::HeatSourceRect> buildUniform(double totalPower) {
@@ -139,13 +165,24 @@ const std::vector<LoadPreset>& loadPresets() {
       },
       {
           "a100",
-          "NVIDIA A100-style (die + 6 HBM)",
+          "NVIDIA A100-style (die + 6 HBM, bare die)",
           "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with three 7.75 × 11 mm "
           "HBM stacks per side (2.5% each). Geometry is approximate; seeds R″ for bare-die TIM contact "
-          "(phase-change pad, no lid), approximate.",
+          "(phase-change pad, no lid) — the real SXM4 package, approximate.",
           A100_W,
           A100_D,
           &buildA100,
+      },
+      {
+          "a100-lidded",
+          "NVIDIA A100-style (die + 6 HBM, lidded)",
+          "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with three 7.75 × 11 mm "
+          "HBM stacks per side (2.5% each). Geometry is approximate; seeds R″ for a lidded contact stack "
+          "(phase-change pad + 2 mm Cu lid + paste) approximating lidded/retrofit modules, "
+          "public-datasheet-derived, approximate.",
+          A100_W,
+          A100_D,
+          &buildA100Lidded,
       },
   };
   return presets;

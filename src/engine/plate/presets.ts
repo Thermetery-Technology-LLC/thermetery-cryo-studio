@@ -43,6 +43,24 @@ const A100_HBM_CONTACT_R = composeContactResistance([
   { thicknessMm: 0.15, kWmK: kOf('honeywell-ptm7950') },
 ]); // ≈ 17.65 K·mm²/W
 
+/** A100 LIDDED variant: the bare-die pad stack with a 2 mm Cu lid added over it — the lidded/
+ * retrofit contact path (die/HBM pad bond lines unchanged: 0.05 / 0.15 mm), then a 2 mm Cu lid
+ * (defaultIhs.kWmK = 390, the analytic-slab copper constant, thickness a literal — this is NOT
+ * the 3 mm defaultIhs slab) and a Kryonaut paste (0.05 mm) second interface. Public-datasheet-
+ * derived and APPROXIMATE exactly like the bare-die default, NOT a validated stack; models
+ * lidded/retrofit modules and lets the two contact stacks be compared. The real GA100 SXM4/PCIe
+ * package is bare-die (the default preset) — this is the opt-in alternative. */
+const A100_LIDDED_DIE_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.05, kWmK: kOf('honeywell-ptm7950') },
+  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]); // ≈ 15.01 K·mm²/W
+const A100_LIDDED_HBM_CONTACT_R = composeContactResistance([
+  { thicknessMm: 0.15, kWmK: kOf('honeywell-ptm7950') },
+  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]); // ≈ 26.78 K·mm²/W
+
 // --- Threadripper-style layout constants (m) --------------------------------
 const TR_W = 0.0754;
 const TR_D = 0.0585;
@@ -99,7 +117,13 @@ const A100_GAP = 0.001;
 const A100_DIE_FRACTION = 0.85;
 const A100_HBM_FRACTION = (1 - A100_DIE_FRACTION) / 6; // 0.025 each
 
-function buildA100(totalPower: number): HeatSourceRect[] {
+// Shared A100 geometry (die + 6 HBM); the two variants differ ONLY in the seeded contact stacks,
+// so the layout literals live here once and both builders pass their own die/HBM R″.
+function buildA100Variant(
+  totalPower: number,
+  dieContactR: number,
+  hbmContactR: number,
+): HeatSourceRect[] {
   const dieX = (A100_W - A100_DIE_W) / 2;
   const dieY = (A100_D - A100_DIE_D) / 2;
   const rects: HeatSourceRect[] = [
@@ -110,7 +134,7 @@ function buildA100(totalPower: number): HeatSourceRect[] {
       d: A100_DIE_D,
       power: A100_DIE_FRACTION * totalPower,
       label: 'GPU die',
-      contactResistance: A100_DIE_CONTACT_R,
+      contactResistance: dieContactR,
     },
   ];
   const leftX = dieX - A100_GAP - A100_HBM_W;
@@ -128,12 +152,17 @@ function buildA100(totalPower: number): HeatSourceRect[] {
         d: A100_HBM_D,
         power: A100_HBM_FRACTION * totalPower,
         label: `HBM${n}`,
-        contactResistance: A100_HBM_CONTACT_R,
+        contactResistance: hbmContactR,
       });
     }
   }
   return rects;
 }
+
+const buildA100 = (totalPower: number): HeatSourceRect[] =>
+  buildA100Variant(totalPower, A100_DIE_CONTACT_R, A100_HBM_CONTACT_R);
+const buildA100Lidded = (totalPower: number): HeatSourceRect[] =>
+  buildA100Variant(totalPower, A100_LIDDED_DIE_CONTACT_R, A100_LIDDED_HBM_CONTACT_R);
 
 export const loadPresets: LoadPreset[] = [
   {
@@ -157,13 +186,25 @@ export const loadPresets: LoadPreset[] = [
   },
   {
     id: 'a100',
-    name: 'NVIDIA A100-style (die + 6 HBM)',
+    name: 'NVIDIA A100-style (die + 6 HBM, bare die)',
     description:
       'Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with three 7.75 × 11 mm ' +
       'HBM stacks per side (2.5% each). Geometry is approximate; seeds R″ for bare-die TIM contact ' +
-      '(phase-change pad, no lid), approximate.',
+      '(phase-change pad, no lid) — the real SXM4 package, approximate.',
     footprintW: A100_W,
     footprintD: A100_D,
     build: buildA100,
+  },
+  {
+    id: 'a100-lidded',
+    name: 'NVIDIA A100-style (die + 6 HBM, lidded)',
+    description:
+      'Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with three 7.75 × 11 mm ' +
+      'HBM stacks per side (2.5% each). Geometry is approximate; seeds R″ for a lidded contact stack ' +
+      '(phase-change pad + 2 mm Cu lid + paste) approximating lidded/retrofit modules, ' +
+      'public-datasheet-derived, approximate.',
+    footprintW: A100_W,
+    footprintD: A100_D,
+    build: buildA100Lidded,
   },
 ];
