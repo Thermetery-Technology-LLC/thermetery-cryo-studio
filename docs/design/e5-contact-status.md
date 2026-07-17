@@ -81,3 +81,8 @@ the PLAN-v2 ledger; its own review dispositions live in e7-noncycle-status.md).
 - **`plate-e1-solvefor-synthetic` regen is NOT mechanical** (γ contract NOTE-1) — the case
   intentionally pins a capped/non-converged channel-outer iterate as its warning-ride-through
   witness; after any channel-closure change, re-verify the warning set + solves or re-author.
+
+**Post-close addition (user request):** a second A100 load-preset variant `a100-lidded` (pad +
+2 mm Cu lid + paste; die ≈ 15.01 / HBM ≈ 26.78 K·mm²/W, table-derived, compose-identity +
+sanity-ΔT pinned both engines; the bare-die default renamed "…, bare die", its stacks
+byte-unchanged) — merged at `a494903`.
