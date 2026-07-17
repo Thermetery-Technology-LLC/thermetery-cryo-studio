@@ -319,6 +319,25 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       } catch (...) {
       }
     }
+    // E8/α (D-E8-8): the meshed-IHS slab is a MODELED plate-section field. Adopt a present,
+    // well-typed object whose x/y/w/d/thicknessMm are absent (⇒ 0) or finite; anything malformed
+    // stays absent (byte-identical to no slab). Mirrors sanitizePersistedPlate's ihsBlock branch.
+    if (p.contains("ihsBlock") && p["ihsBlock"].is_object()) {
+      const auto& ib = p["ihsBlock"];
+      auto fld = [&](const char* key, bool& ok) -> double {
+        if (!ib.contains(key)) return 0.0;
+        if (!isFinite(ib[key])) { ok = false; return 0.0; }
+        return ib[key].get<double>();
+      };
+      bool ok = true;
+      IhsBlockSpec spec;
+      spec.x = fld("x", ok);
+      spec.y = fld("y", ok);
+      spec.w = fld("w", ok);
+      spec.d = fld("d", ok);
+      spec.thicknessMm = fld("thicknessMm", ok);
+      if (ok) plate.ihsBlock = spec;
+    }
     if (p.contains("meshName") && p["meshName"].is_string())
       plate.meshName = p["meshName"].get<std::string>();
 

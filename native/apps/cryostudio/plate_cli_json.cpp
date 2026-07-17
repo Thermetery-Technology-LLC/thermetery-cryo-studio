@@ -38,6 +38,17 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
     json["flooded"] = nullptr;
   }
   json["load"] = input.load;
+  // E8/α (D-E8-8, review persistence MAJOR-3): the canonical INPUT dump must see the slab, or the
+  // --check-input-vs-lower guard is blind to exactly the lowering-drift class MAJOR-2 was (both
+  // sides omitted it ⇒ false MATCH). Present-IFF-set, the plateSectionToOjson field order —
+  // absent emits NO key, so every slab-less legacy dump stays byte-identical.
+  if (input.ihsBlock.has_value()) {
+    json["ihsBlock"] = {{"x", input.ihsBlock->x},
+                        {"y", input.ihsBlock->y},
+                        {"w", input.ihsBlock->w},
+                        {"d", input.ihsBlock->d},
+                        {"thicknessMm", input.ihsBlock->thicknessMm}};
+  }
   json["hAmbient"] =
       input.hAmbient.has_value() ? nlohmann::json(*input.hAmbient) : nlohmann::json(nullptr);
   json["Tambient"] =
@@ -110,6 +121,12 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
                            {"contactResistance", contact.contactResistance},
                            {"junctionTemp", contact.junctionTemp}};
       if (contact.label.has_value()) entry["label"] = *contact.label;
+      // E8/α (D-E8-4): meshed-IHS extras, present IFF this source is on-slab (post-assigned, the
+      // presence rule — absent on every lumped/off-slab source so pre-E8 results stay byte-identical).
+      if (contact.onIhs.has_value()) entry["onIhs"] = *contact.onIhs;
+      if (contact.spreadRatio.has_value()) entry["spreadRatio"] = *contact.spreadRatio;
+      if (contact.tim1R.has_value()) entry["tim1R"] = *contact.tim1R;
+      if (contact.tim2R.has_value()) entry["tim2R"] = *contact.tim2R;
       contacts.push_back(std::move(entry));
     }
     json["contactSources"] = std::move(contacts);

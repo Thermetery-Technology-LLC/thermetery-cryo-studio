@@ -160,6 +160,11 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           wettedMode: preset.wettedMode,
           load: preset.load,
           channels,
+          // E8/α (D-E8-8, review persistence MAJOR-1): the preset is authoritative for the slab —
+          // seed it UNCONDITIONALLY (no α preset carries one ⇒ clears; the β carrier plugs in
+          // here). Without this, a loaded slab-bearing design leaks a phantom IHS lid into every
+          // subsequently applied preset (the bathLoop unconditional-seed discipline).
+          ihsBlock: undefined,
           result: invariantResult,
         },
         plateInputRevision: state.plateInputRevision + 1,

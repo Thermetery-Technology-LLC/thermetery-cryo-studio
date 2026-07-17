@@ -19,6 +19,7 @@ import type {
   AppStoreSet,
   PlateLabState,
 } from './appStoreTypes';
+import { serializeDesignFile } from './designFile';
 import { createEngineCoordinator, type EngineCoordinator } from './engineCoordinator';
 import { defaultPartData, type PartEdge, type PartNode } from './graphTypes';
 import { defaultPlateChannelsUI } from './plateInput';
@@ -555,6 +556,32 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
     expect(harness.get().plate.result).toBeNull();
     harness.get().loadPlateDesignPreset('ln2-pot');
     expect(harness.get().plate.result).toBeNull();
+  });
+
+  it('E8/α: preset apply is authoritative for the slab — a stale ihsBlock never leaks into a preset (review persistence MAJOR-1)', () => {
+    // Sequence: a loaded slab-bearing design seeds state.plate.ihsBlock (planDesignAdoption);
+    // applying ANY preset must clear it — otherwise the "bare" preset silently solves a phantom
+    // copper lid (or spuriously refuses via IHS_WETTED_MODE_UNSUPPORTED on a base-wetting mode).
+    const harness = createHarness({
+      plate: { ihsBlock: { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 }, voxelSize: 0.001 },
+    });
+    expect(harness.get().plate.ihsBlock).toBeDefined();
+    harness.get().loadPlateDesignPreset('waterblock');
+    // No phantom: the slab is gone from state, so the derived input carries none (no refusal,
+    // no augmented grid) and a save serializes clean (undefined ⇒ the key is dropped).
+    expect(harness.get().plate.ihsBlock).toBeUndefined();
+    expect(serializeDesignFile({
+      nodes: [],
+      edges: [],
+      ambient: { T: 298.15, relHumidity: 0.45 },
+      workshop: { transforms: {}, routes: {} },
+      plate: harness.get().plate,
+    })).not.toContain('ihsBlock');
+    // The same clear discipline holds for a bath preset (the mode that would spuriously refuse
+    // is allExceptBase — bath is IHS-legal — but the preset must still not inherit the lid).
+    harness.get().setPlate({ ihsBlock: { x: 0, y: 0, w: 0.01, d: 0.01, thicknessMm: 2 } });
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    expect(harness.get().plate.ihsBlock).toBeUndefined();
   });
 
   it('refuses loudly when a preset does not classify one enclosed cavity at the current voxel size (F10 / regress#3)', () => {

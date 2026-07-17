@@ -99,6 +99,41 @@ cryo::TriangleMesh generateSamplePlate() {
   return {std::move(t)};
 }
 
+cryo::TriangleMesh generateThreadripperPlate() {
+  // Memo §2.3 Threadripper plate: 88×72×8 mm, six 5×4 mm channels, 2 mm floor, 12 mm pitch, 2 mm
+  // x-inset. Same emission order as generateSamplePlate — only the outer extent and the sixth
+  // channel differ. 1:1 with sample.ts generateThreadripperPlate.
+  const double TX = 0.088, TY = 0.072, TZ = 0.008;
+  const double TCH_X0 = 0.002, TCH_X1 = 0.086, TCH_Z0 = 0.002, TCH_Z1 = 0.006, TCH_W = 0.005;
+  const double TCH_Y0[6] = {0.004, 0.016, 0.028, 0.04, 0.052, 0.064};
+  std::vector<float> t;
+
+  quad(t, {0, 0, 0}, {0, TY, 0}, {TX, TY, 0}, {TX, 0, 0});
+  quad(t, {0, 0, TZ}, {TX, 0, TZ}, {TX, TY, TZ}, {0, TY, TZ});
+  quad(t, {0, 0, 0}, {TX, 0, 0}, {TX, 0, TZ}, {0, 0, TZ});
+  quad(t, {0, TY, 0}, {0, TY, TZ}, {TX, TY, TZ}, {TX, TY, 0});
+
+  const V3 capStrips[3] = {{0, TCH_Z0, 0}, {TCH_Z0, TCH_Z1, 0}, {TCH_Z1, TZ, 0}};
+  for (const auto& strip : capStrips) {
+    const double z0 = strip[0];
+    const double z1 = strip[1];
+    quad(t, {0, 0, z0}, {0, 0, z1}, {0, TY, z1}, {0, TY, z0});
+    quad(t, {TX, 0, z0}, {TX, TY, z0}, {TX, TY, z1}, {TX, 0, z1});
+  }
+
+  for (const double y0 : TCH_Y0) {
+    const double y1 = y0 + TCH_W;
+    quad(t, {TCH_X0, y0, TCH_Z0}, {TCH_X1, y0, TCH_Z0}, {TCH_X1, y1, TCH_Z0}, {TCH_X0, y1, TCH_Z0});
+    quad(t, {TCH_X0, y0, TCH_Z1}, {TCH_X0, y1, TCH_Z1}, {TCH_X1, y1, TCH_Z1}, {TCH_X1, y0, TCH_Z1});
+    quad(t, {TCH_X0, y0, TCH_Z0}, {TCH_X0, y0, TCH_Z1}, {TCH_X1, y0, TCH_Z1}, {TCH_X1, y0, TCH_Z0});
+    quad(t, {TCH_X0, y1, TCH_Z0}, {TCH_X1, y1, TCH_Z0}, {TCH_X1, y1, TCH_Z1}, {TCH_X0, y1, TCH_Z1});
+    quad(t, {TCH_X0, y0, TCH_Z0}, {TCH_X0, y1, TCH_Z0}, {TCH_X0, y1, TCH_Z1}, {TCH_X0, y0, TCH_Z1});
+    quad(t, {TCH_X1, y0, TCH_Z0}, {TCH_X1, y0, TCH_Z1}, {TCH_X1, y1, TCH_Z1}, {TCH_X1, y1, TCH_Z0});
+  }
+
+  return {std::move(t)};
+}
+
 cryo::TriangleMesh makeBoxMesh(const V3& min, const V3& max) {
   const double x0 = min[0];
   const double y0 = min[1];

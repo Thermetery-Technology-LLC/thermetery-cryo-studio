@@ -53,4 +53,38 @@ struct VoxelizeOutcome {
 /// (over-cap ⇒ ok=false with the same error text the TS emits).
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize);
 
+// ---------------------------------------------------------------------------
+// E8/α — meshed IHS-slab augmentation (D-E8-1) + coverage geometry (D-E8-2/4).
+// 1:1 port of the src/engine/plate/voxelize.ts helpers (same arithmetic expressions).
+// ---------------------------------------------------------------------------
+
+enum class SlabCoverage { Inside, Outside, Partial };
+
+/// D-E8-2 dedicated geometric PRE-PLACEMENT check: classify a source rect footprint against the
+/// IHS slab footprint as fully Inside, fully Outside, or Partial. 1e-9 m tolerance; edge-flush ⇒
+/// Inside. Same expression as the web.
+SlabCoverage rectSlabCoverage(double rx, double ry, double rw, double rd, const cryo::IhsBlockSpec& ihs);
+
+/// D-E8-4 clamped 45°-cone spread ratio (all lengths in METERS). Each side grows toward the slab
+/// edge by min(t, distance to that slab edge); t = ihs.thicknessMm * 1e-3. Same expression as web.
+double ihsSpreadRatio(double rx, double ry, double rw, double rd, const cryo::IhsBlockSpec& ihs, double t);
+
+/// D-E8-2 voxel-resolution pre-placement check (review engine MINOR-1): does every eps-INCLUSIVE
+/// loaded column of a continuously-'inside' source fall on an eps-EXCLUSIVE slab-fill column?
+/// Pure column arithmetic (the same expressions findLoadedCells / augmentGridForIhs use);
+/// false ⇒ the source is edge-flush at this voxel size and must be refused (IHS_PARTIAL_OVERLAP).
+/// 1:1 with the web ihsLandingContained.
+bool ihsLandingContained(int64_t nx, int64_t ny, double dx, double rx, double ry, double rw,
+                         double rd, const cryo::IhsBlockSpec& ihs);
+
+struct AugmentedGrid {
+  VoxelGrid grid;
+  int64_t addedLayers{0};
+};
+
+/// D-E8-1 voxel-level IHS augmentation: extend the grid DOWNWARD by ceil(t/dx) layers (origin.z
+/// shifts), lift the existing solid mask up, and fill the new bottom layers solid under the slab
+/// footprint (center STRICTLY inside — reproduces the fused-slab ray-cast). Same rule as the web.
+AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs);
+
 }  // namespace cryo::plate

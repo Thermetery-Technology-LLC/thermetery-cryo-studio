@@ -1,5 +1,5 @@
 /** Pure design-file validation helpers. No Zustand, worker, UI, or geometry dependencies. */
-import type { LoadMap, PlateMaterial, WettedMode } from '../engine/types';
+import type { IhsBlockSpec, LoadMap, PlateMaterial, WettedMode } from '../engine/types';
 
 export const MIN_DESIGN_VERSION = 1;
 export const CURRENT_DESIGN_VERSION = 5;
@@ -14,6 +14,8 @@ export interface PersistedPlatePatch {
   floodVaporH: number;
   voxelSize: number;
   load: LoadMap;
+  /** E8/α (D-E8-8): meshed-IHS slab — a modeled plate-section field (NOT raw-adoption). */
+  ihsBlock: IhsBlockSpec;
 }
 
 /** Match native DesignFile: missing/non-numeric is legacy v1; numeric tokens truncate. */
@@ -52,11 +54,17 @@ function sanitizeLoadMap(value: unknown): LoadMap | null {
     if (x === null || y === null || w === null || d === null || power === null) return null;
     if (source.label != null && typeof source.label !== 'string') return null;
     if (source.contactResistance != null && !finiteNumber(source.contactResistance)) return null;
+    // E8/α (D-E8-8): tim1R/tim2R ride the raw `load` subtree but get finite-number validation
+    // mirroring contactResistance so a malformed persisted split cannot reach the engine unguarded.
+    if (source.tim1R != null && !finiteNumber(source.tim1R)) return null;
+    if (source.tim2R != null && !finiteNumber(source.tim2R)) return null;
 
     const clean: Record<string, unknown> = { ...source, x, y, w, d, power };
     // JSON null is the native readOpt spelling of absent for modeled optional fields.
     if (clean.label == null) delete clean.label;
     if (clean.contactResistance == null) delete clean.contactResistance;
+    if (clean.tim1R == null) delete clean.tim1R;
+    if (clean.tim2R == null) delete clean.tim2R;
     sources.push(clean as unknown as LoadMap['sources'][number]);
   }
 
@@ -106,6 +114,23 @@ export function sanitizePersistedPlate(
   if ('load' in plate) {
     const load = sanitizeLoadMap(plate.load);
     if (load !== null) patch.load = load;
+  }
+  // E8/α (D-E8-8): the meshed-IHS slab is a MODELED plate-section field (does not ride raw). A
+  // present, well-typed object with finite x/y/w/d/thicknessMm is adopted; anything malformed
+  // stays absent from the patch (byte-identical to no slab). Mirrors native IhsBlockSpec from_json.
+  const ihs = plate.ihsBlock;
+  if (ihs !== null && typeof ihs === 'object' && !Array.isArray(ihs)) {
+    const c = ihs as Record<string, unknown>;
+    const num = (key: 'x' | 'y' | 'w' | 'd' | 'thicknessMm'): number | null =>
+      !(key in c) ? 0 : finiteNumber(c[key]) ? (c[key] as number) : null;
+    const x = num('x');
+    const y = num('y');
+    const w = num('w');
+    const d = num('d');
+    const thicknessMm = num('thicknessMm');
+    if (x !== null && y !== null && w !== null && d !== null && thicknessMm !== null) {
+      patch.ihsBlock = { x, y, w, d, thicknessMm };
+    }
   }
 
   return patch;

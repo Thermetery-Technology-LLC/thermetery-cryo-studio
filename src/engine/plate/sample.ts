@@ -92,6 +92,56 @@ export function generateSamplePlate(): TriangleMesh {
 }
 
 /**
+ * E8/α Gate-α rig plate: the memo §2.3 Threadripper cold plate — 88 × 72 × 8 mm copper with SIX
+ * internal coolant channels (same 5 mm × 4 mm section, 2 mm floor, 12 mm pitch, 2 mm x-inset),
+ * sized to fit the 75.4 × 58.5 mm Threadripper package. Same watertight extrusion topology and
+ * emission order as generateSamplePlate — only the outer extent and the sixth channel differ; it
+ * reproduces the memo's `generateChanneledPlate(0.088, 0.072, …)` rig byte-for-byte.
+ */
+export function generateThreadripperPlate(): TriangleMesh {
+  const TX = 0.088;
+  const TY = 0.072;
+  const TZ = 0.008;
+  const TCH_X0 = 0.002;
+  const TCH_X1 = 0.086; // TX - 0.002
+  const TCH_Z0 = 0.002;
+  const TCH_Z1 = 0.006;
+  const TCH_W = 0.005;
+  const TCH_Y0 = [0.004, 0.016, 0.028, 0.04, 0.052, 0.064];
+  const t: number[] = [];
+
+  // outer profile walls (full length in x)
+  quad(t, [0, 0, 0], [0, TY, 0], [TX, TY, 0], [TX, 0, 0]);
+  quad(t, [0, 0, TZ], [TX, 0, TZ], [TX, TY, TZ], [0, TY, TZ]);
+  quad(t, [0, 0, 0], [TX, 0, 0], [TX, 0, TZ], [0, 0, TZ]);
+  quad(t, [0, TY, 0], [0, TY, TZ], [TX, TY, TZ], [TX, TY, 0]);
+
+  // side caps at x = 0 and x = TX (solid sections; strip decomposition)
+  const capStrips: Array<[number, number]> = [
+    [0, TCH_Z0],
+    [TCH_Z0, TCH_Z1],
+    [TCH_Z1, TZ],
+  ];
+  for (const [z0, z1] of capStrips) {
+    quad(t, [0, 0, z0], [0, 0, z1], [0, TY, z1], [0, TY, z0]);
+    quad(t, [TX, 0, z0], [TX, TY, z0], [TX, TY, z1], [TX, 0, z1]);
+  }
+
+  // per-channel surfaces (walls from hole edges + end caps)
+  for (const y0 of TCH_Y0) {
+    const y1 = y0 + TCH_W;
+    quad(t, [TCH_X0, y0, TCH_Z0], [TCH_X1, y0, TCH_Z0], [TCH_X1, y1, TCH_Z0], [TCH_X0, y1, TCH_Z0]);
+    quad(t, [TCH_X0, y0, TCH_Z1], [TCH_X0, y1, TCH_Z1], [TCH_X1, y1, TCH_Z1], [TCH_X1, y0, TCH_Z1]);
+    quad(t, [TCH_X0, y0, TCH_Z0], [TCH_X0, y0, TCH_Z1], [TCH_X1, y0, TCH_Z1], [TCH_X1, y0, TCH_Z0]);
+    quad(t, [TCH_X0, y1, TCH_Z0], [TCH_X1, y1, TCH_Z0], [TCH_X1, y1, TCH_Z1], [TCH_X0, y1, TCH_Z1]);
+    quad(t, [TCH_X0, y0, TCH_Z0], [TCH_X0, y1, TCH_Z0], [TCH_X0, y1, TCH_Z1], [TCH_X0, y0, TCH_Z1]);
+    quad(t, [TCH_X1, y0, TCH_Z0], [TCH_X1, y0, TCH_Z1], [TCH_X1, y1, TCH_Z1], [TCH_X1, y1, TCH_Z0]);
+  }
+
+  return { positions: new Float32Array(t) };
+}
+
+/**
  * Axis-aligned box mesh (12 triangles, outward winding). Handy for tests and
  * simple synthetic plates.
  */

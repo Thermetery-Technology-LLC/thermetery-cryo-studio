@@ -175,6 +175,7 @@ void to_json(json& j, const ResultProvenance& v) {
            {"engineVersion", v.engineVersion},
            {"audits", v.audits}};
   writeOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ — absent ⇒ key absent
+  writeOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α — absent ⇒ key absent
 }
 void from_json(const json& j, ResultProvenance& v) {
   v.backend = parseBackend(j.at("backend").get<std::string>());
@@ -182,6 +183,7 @@ void from_json(const json& j, ResultProvenance& v) {
   v.deterministicByte = j.value("deterministic", std::string{"byte"}) == "byte";
   v.engineVersion = j.value("engineVersion", std::string{});
   readOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ
+  readOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α
   v.audits = j.value("audits", std::vector<SolveAudit>{});
 }
 
@@ -587,6 +589,8 @@ void to_json(json& j, const HeatSourceRect& v) {
   writeOpt(j, "label", v.label);
   writeOpt(j, "contactResistance", v.contactResistance);  // E5/α — absent ⇒ key absent
   writeOpt(j, "tec", v.tec);  // E7γ — nested TecStageSpec, absent ⇒ key absent
+  writeOpt(j, "tim1R", v.tim1R);  // E8/α — split TIMs, absent ⇒ key absent
+  writeOpt(j, "tim2R", v.tim2R);  // E8/α
 }
 void from_json(const json& j, HeatSourceRect& v) {
   v.x = j.value("x", 0.0);
@@ -597,6 +601,18 @@ void from_json(const json& j, HeatSourceRect& v) {
   readOpt(j, "label", v.label);
   readOpt(j, "contactResistance", v.contactResistance);  // E5/α
   readOpt(j, "tec", v.tec);  // E7γ
+  readOpt(j, "tim1R", v.tim1R);  // E8/α
+  readOpt(j, "tim2R", v.tim2R);  // E8/α
+}
+void to_json(json& j, const IhsBlockSpec& v) {  // E8/α (D-E8-1)
+  j = json{{"x", v.x}, {"y", v.y}, {"w", v.w}, {"d", v.d}, {"thicknessMm", v.thicknessMm}};
+}
+void from_json(const json& j, IhsBlockSpec& v) {
+  v.x = j.value("x", 0.0);
+  v.y = j.value("y", 0.0);
+  v.w = j.value("w", 0.0);
+  v.d = j.value("d", 0.0);
+  v.thicknessMm = j.value("thicknessMm", 0.0);
 }
 void to_json(json& j, const LoadMap& v) { j = json{{"sources", v.sources}}; }
 void from_json(const json& j, LoadMap& v) {

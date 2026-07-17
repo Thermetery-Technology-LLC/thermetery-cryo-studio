@@ -50,16 +50,28 @@ import { tecSpecUsable } from './tec/model';
 import { tecDatasheetUnusable, tecUnsupportedMode } from './tec/warnings';
 import { E7_TEC_ENGINE_VERSION } from './tec/version';
 import {
+  augmentGridForIhs,
   classifyVoids,
   collectBoundaryFaces,
   findLoadedCells,
+  ihsLandingContained,
+  ihsSpreadRatio,
+  rectSlabCoverage,
   voxelize,
   type VoxelGrid,
 } from './voxelize';
+import {
+  ihsPartialOverlap,
+  ihsPartialOverlapVoxel,
+  ihsThinGrid,
+  ihsTimSplitIgnored,
+  ihsWettedModeUnsupported,
+} from './ihs/warnings';
+import { E8_IHS_ENGINE_VERSION } from './ihs/version';
 
 export { loadFaceRotation, parseSTL, rotateMesh90, scaleMesh, splitComponents, translateMesh } from './stl';
 export type { RotAxis } from './stl';
-export { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from './sample';
+export { generateBathPot, generateSamplePlate, generateSamplePlateDetached, generateThreadripperPlate } from './sample';
 export { loadPresets } from './presets';
 
 /**
@@ -133,6 +145,17 @@ function gridResult(grid: VoxelGrid, warnings: SimWarning[], error: string): Pla
  * layer `channels`/`provenance` on top for E1 — the E0 literal itself is left
  * byte-identical (same fields, same order).
  */
+/**
+ * E5α lumped / E8α meshed contact track. `meshed` present ⇒ the source is fully inside an active
+ * IHS slab: finalizeResult uses the D-E8-4 split-TIM decoration (anchor = slab-underside T, q″
+ * spread through spreadRatio). Absent ⇒ the E5α lumped R″ decoration.
+ */
+type ContactTrack = {
+  rect: HeatSourceRect;
+  cells: number[];
+  meshed?: { spreadRatio: number; tim1R: number; tim2R: number };
+};
+
 function finalizeResult(args: {
   input: PlateSimInput;
   grid: VoxelGrid;
@@ -140,10 +163,12 @@ function finalizeResult(args: {
   robin: RobinFace[];
   loadedCellPower: Map<number, number>;
   /**
-   * E5/α: rects that carry contactResistance, with their loaded cells. Empty ⇒
-   * no contactSources field on the result (the channels/flooded presence rule).
+   * E5/α: rects that carry contactResistance (lumped), with their loaded cells. Empty ⇒ no
+   * contactSources field on the result (the channels/flooded presence rule). E8/α: an ON-SLAB
+   * source instead carries `meshed` (spreadRatio + split TIMs); finalizeResult decorates it with
+   * the D-E8-4 split-TIM formula and the presence-gated onIhs/spreadRatio/tim extras.
    */
-  contactTracks: { rect: HeatSourceRect; cells: number[] }[];
+  contactTracks: ContactTrack[];
   /**
    * E7γ (D-E7-13/contracts#5): rect → solved cold-side Tc for rects carrying `tec`. When a rect
    * carries BOTH `tec` and `contactResistance`, the contact stack sits above the TEC COLD face, so
@@ -260,7 +285,7 @@ function finalizeResult(args: {
   // a partially-clipped rect keeps the nominal w·d flux area (the physical TIM
   // footprint) even though the solve crams full power into the surviving columns.
   if (args.contactTracks.length > 0) {
-    result.contactSources = args.contactTracks.map(({ rect, cells }): ContactSourceResult => {
+    result.contactSources = args.contactTracks.map(({ rect, cells, meshed }): ContactSourceResult => {
       let sum = 0;
       let n = 0;
       for (const cell of cells) {
@@ -271,12 +296,32 @@ function finalizeResult(args: {
         }
       }
       const TbaseSrc = n > 0 ? sum / n : NaN;
-      const R = rect.contactResistance as number; // K·mm²/W, validated at load placement
       // E7γ (D-E7-13): a rect carrying `tec` anchors the junction on the TEC COLD side Tc, not the
       // plate-base TbaseSrc — the die → TIM → TEC-cold stack sits above Tc (the cells carry Qh, so
       // TbaseSrc ≈ the HOT side Th). Q_die = rect.power is unchanged (Qc = Q_die).
       const tecTc = args.tecColdByRect?.get(rect);
       const anchor = tecTc !== undefined ? tecTc : TbaseSrc;
+      // E8/α (D-E8-4): meshed-IHS split-TIM decoration for an ON-SLAB source. The IHS through-
+      // thickness resistance now lives in the mesh (anchor = slab-underside T); the die stack
+      // splits into TIM1 at die flux and TIM2 at the post-spread flux. q″ = power/(w·d) in W/m²
+      // exactly as E5α; 1e-6 converts each K·mm²/W split mm²→m². Same arithmetic both engines.
+      if (meshed) {
+        const qFlux = rect.power / (rect.w * rect.d);
+        const junctionTemp =
+          anchor + qFlux * meshed.tim1R * 1e-6 + (qFlux / meshed.spreadRatio) * meshed.tim2R * 1e-6;
+        return {
+          label: rect.label,
+          TbaseAvg: anchor,
+          appliedPower: rect.power,
+          contactResistance: 0, // the lumped R″ is ignored on-slab — the split TIMs replace it (D-E8-3)
+          junctionTemp,
+          onIhs: true,
+          spreadRatio: meshed.spreadRatio,
+          tim1R: meshed.tim1R,
+          tim2R: meshed.tim2R,
+        };
+      }
+      const R = rect.contactResistance as number; // K·mm²/W, validated at load placement
       // (power / rect area)·R″·1e-6 — flux over the physical interface footprint
       // w·d (not the voxelized cell area); 1e-6 converts R″ mm²→m².
       const junctionTemp = anchor + (rect.power / (rect.w * rect.d)) * R * 1e-6;
@@ -335,7 +380,7 @@ function runPlateSimForward(
   const vox = voxelize(input.mesh, input.voxelSize);
   warnings.push(...vox.warnings);
   if (!vox.ok) return emptyResult(vox.error, warnings);
-  const grid = vox.grid;
+  let grid = vox.grid;
   if (vox.solidCount === 0) {
     warnings.push({
       code: 'NO_SOLID_VOXELS',
@@ -344,6 +389,60 @@ function runPlateSimForward(
     });
     return gridResult(grid, warnings, 'No solid voxels');
   }
+
+  // E8/α (D-E8-1/2): meshed-IHS pre-placement check + voxel augmentation, AFTER voxelization and
+  // BEFORE void classification (the slab is fused onto the loaded face and re-homes the z-min).
+  // Absent ⇒ none of this runs and the grid is byte-identical.
+  const ihs = input.ihsBlock;
+  const ihsActive = ihs !== undefined;
+  let ihsT = 0;
+  if (ihs) {
+    // D-E8-2 mode guard (once per solve): only modes that do NOT wet the exterior base — else the
+    // downward extension would wet the slab flanks + exposed underside. Refuse, do not fall back.
+    if (input.wettedMode !== 'internalChannels' && input.wettedMode !== 'bath') {
+      warnings.push(ihsWettedModeUnsupported(input.wettedMode));
+      return gridResult(grid, warnings, 'IHS block unsupported in this wetted mode');
+    }
+    // D-E8-2 coverage guard — a DEDICATED geometric pre-placement check (NOT findLoadedCells):
+    // every heat source must lie fully inside or fully outside the slab footprint. A partial
+    // overlap emits IHS_PARTIAL_OVERLAP once per offending source, then the solve refuses.
+    // VOXEL resolution (review engine MINOR-1): a continuously-'inside' source must ALSO land
+    // every eps-inclusive loaded column on an eps-exclusive slab-fill column — an edge-flush
+    // source whose shared edge sits on a column center would otherwise load the lifted plate base
+    // (z-level mixing, anti-conservative). Column geometry (nx/ny/dx) is identical before and
+    // after augmentation, so the check runs here with the pre-augmentation grid.
+    let anyPartial = false;
+    for (const rect of input.load.sources) {
+      if (!(rect.w > 0) || !(rect.d > 0)) continue; // invalid geometry handled in the load loop
+      const coverage = rectSlabCoverage(rect, ihs);
+      if (coverage === 'partial') {
+        warnings.push(ihsPartialOverlap(rect.label));
+        anyPartial = true;
+      } else if (coverage === 'inside' && !ihsLandingContained(grid, rect, ihs)) {
+        warnings.push(ihsPartialOverlapVoxel(rect.label));
+        anyPartial = true;
+      }
+    }
+    if (anyPartial) return gridResult(grid, warnings, 'Heat source partially overlaps the IHS slab');
+    // Augment: extend the grid downward, shift origin.z, fill the slab under the footprint.
+    ihsT = ihs.thicknessMm * 1e-3;
+    const aug = augmentGridForIhs(grid, ihs);
+    grid = aug.grid;
+    // D-E8-2 thin-grid guard (once per solve, non-refusing): the slab must be ≥ 2 voxel layers.
+    if (aug.addedLayers < 2) warnings.push(ihsThinGrid(aug.addedLayers));
+  }
+  /**
+   * E8/α (D-E8-4, review engine MAJOR-1): stamp `e8-ihs-0.1.0` present-IFF-ihsBlock-active on
+   * EVERY solved path. When another block owns the top level (bath / E1 / sp / sc bases, or
+   * TEC-on-E0), the IHS version rides the `ihsEngineVersion` sub-field — the D-E7-15
+   * `tecEngineVersion` precedent. The plain-E0 standalone creation (below, the α-golden shape)
+   * stays byte-identical. Called at each composed branch's return; a no-slab solve is a no-op.
+   */
+  const stampIhsProvenance = (result: PlateSimResult): void => {
+    if (ihsActive && result.provenance) {
+      result.provenance = { ...result.provenance, ihsEngineVersion: E8_IHS_ENGINE_VERSION };
+    }
+  };
 
   // E7α bath source guard — like the floodedPool guards below, checked before the mode does
   // any classification so it never falls back to another wetted mode. Placed early because the
@@ -429,7 +528,7 @@ function runPlateSimForward(
   const loadedCellPower = new Map<number, number>(); // cell → W (dedup for TbaseAvg)
   // E5/α: per-rect cell lists for rects carrying contactResistance — tracked
   // ALONGSIDE the aggregate dedup map above, O(loaded cells) like it (D-E5-4).
-  const contactTracks: { rect: HeatSourceRect; cells: number[] }[] = [];
+  const contactTracks: ContactTrack[] = [];
   // E7γ: rects carrying a usable `tec` (driven by the solved Qh, not their die power) and the
   // Neumann loads from the NON-TEC rects only — the TEC E0 direct solve needs the non-TEC baseline
   // field separately from the TEC rects. `neumann` (below) still carries every rect at its die
@@ -482,19 +581,37 @@ function runPlateSimForward(
       if (rect.tec != null) warnings.push(tecDatasheetUnusable(rect.label));
       for (const cell of cells) nonTecNeumann.push({ cell, Q: perCell });
     }
-    // != null: a JSON-authored literal `null` means absent (the native readOpt rule
-    // treats present-but-null keys as absent — same file, same silence on both sides).
-    if (rect.contactResistance != null) {
-      if (Number.isFinite(rect.contactResistance) && rect.contactResistance >= 0) {
-        contactTracks.push({ rect, cells });
-      } else {
-        warnings.push({
-          code: 'BAD_CONTACT_RESISTANCE',
-          severity: 'warning',
-          message:
-            `Heat source "${rect.label ?? 'unnamed'}" has an invalid contact resistance ` +
-            `(${rect.contactResistance} K·mm²/W, must be a finite number ≥ 0) — ignored.`,
-        });
+    // E8/α (D-E8-3): meshed split-TIM (on-slab) vs E5α lumped R″ (off-slab / no slab). The two
+    // representations never mix on one source. `onSlab` is the dedicated coverage classification
+    // (partial overlaps were already refused above, so a rect is inside-or-outside here).
+    // != null: a JSON-authored literal `null` means absent (the native readOpt rule treats
+    // present-but-null keys as absent — same file, same silence on both sides).
+    const onSlab = ihsActive && rectSlabCoverage(rect, ihs!) === 'inside';
+    const hasSplit = rect.tim1R != null || rect.tim2R != null;
+    if (onSlab) {
+      // On-slab: the split TIMs replace the lumped R″. A lumped R″ here is ignored + warned once.
+      if (rect.contactResistance != null) warnings.push(ihsTimSplitIgnored(rect.label));
+      const tim1 =
+        rect.tim1R != null && Number.isFinite(rect.tim1R) && rect.tim1R >= 0 ? rect.tim1R : 0;
+      const tim2 =
+        rect.tim2R != null && Number.isFinite(rect.tim2R) && rect.tim2R >= 0 ? rect.tim2R : 0;
+      const spreadRatio = ihsSpreadRatio(rect, ihs!, ihsT);
+      contactTracks.push({ rect, cells, meshed: { spreadRatio, tim1R: tim1, tim2R: tim2 } });
+    } else {
+      // Off-slab or no active slab: split TIMs are meaningless — ignore + warn once per source.
+      if (hasSplit) warnings.push(ihsTimSplitIgnored(rect.label));
+      if (rect.contactResistance != null) {
+        if (Number.isFinite(rect.contactResistance) && rect.contactResistance >= 0) {
+          contactTracks.push({ rect, cells });
+        } else {
+          warnings.push({
+            code: 'BAD_CONTACT_RESISTANCE',
+            severity: 'warning',
+            message:
+              `Heat source "${rect.label ?? 'unnamed'}" has an invalid contact resistance ` +
+              `(${rect.contactResistance} K·mm²/W, must be a finite number ≥ 0) — ignored.`,
+          });
+        }
       }
     }
   }
@@ -607,6 +724,8 @@ function runPlateSimForward(
       result.tecStages = bathTecStages;
       result.provenance = { ...outcome.provenance, tecEngineVersion: E7_TEC_ENGINE_VERSION };
     }
+    // E8/α: an active slab on the bath base rides ihsEngineVersion (review engine MAJOR-1).
+    stampIhsProvenance(result);
     progress(100, 'done');
     return result;
   }
@@ -759,6 +878,7 @@ function runPlateSimForward(
           progress(100, 'done');
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
+          stampIhsProvenance(result); // E8/α: slab on a coupled base rides ihsEngineVersion
           return result;
         }
         // Fatal single-phase problem: keep its warnings and fall through to the E0 solve.
@@ -831,6 +951,7 @@ function runPlateSimForward(
           progress(100, 'done');
           result.channels = outcome.channels;
           result.provenance = outcome.provenance;
+          stampIhsProvenance(result); // E8/α: slab on a coupled base rides ihsEngineVersion
           return result;
         }
         // Fatal supercritical problem: keep its warnings and fall through to the E0 solve.
@@ -897,6 +1018,7 @@ function runPlateSimForward(
         progress(100, 'done');
         result.channels = outcome.channels;
         result.provenance = outcome.provenance;
+        stampIhsProvenance(result); // E8/α: slab on the E1 coupled base rides ihsEngineVersion
         return result;
       }
       // Fatal E1 problem: keep its warnings and fall through to the E0 solve.
@@ -995,6 +1117,30 @@ function runPlateSimForward(
   // steady state, no valid stage — and on the non-TEC E0 path). TEC provenance is present-IFF-tec.
   if (tecStages) result.tecStages = tecStages;
   if (tecProvenanceBlock) result.provenance = tecProvenanceBlock;
+  // E8/α (D-E8-4, rev. review engine MAJOR-1): on the plain E0 base an active IHS slab CREATES
+  // the provenance block with engineVersion = E8_IHS_ENGINE_VERSION and NO ihsEngineVersion (the
+  // standalone shape the α goldens byte-pin). When TEC-on-E0 already owns the block (above), the
+  // IHS version rides the ihsEngineVersion sub-field instead (stampIhsProvenance — the
+  // tecEngineVersion precedent), so present-IFF-ihsBlock-active holds on EVERY solved path.
+  if (ihsActive && !result.provenance) {
+    result.provenance = {
+      backend: 'wasm-cpu',
+      precision: 'f64',
+      deterministic: 'byte',
+      engineVersion: E8_IHS_ENGINE_VERSION,
+      audits: [
+        {
+          level: 'cg',
+          iterations: sol.iterations,
+          cap: input.maxIterations ?? 5000,
+          residual: Number.isFinite(sol.residual) ? sol.residual : 0,
+          converged: sol.ok,
+        },
+      ],
+    };
+  } else {
+    stampIhsProvenance(result); // TEC-on-E0: the TEC block keeps engineVersion, IHS rides the sub-field
+  }
   progress(100, 'done');
   return result;
 }
@@ -1035,7 +1181,14 @@ function withDesignatedPower(input: PlateSimInput, index: number, power: number)
  * yields NaN, which the orchestrator maps to SOLVEFOR_NOT_CONVERGED.
  */
 function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
-  if (rect.contactResistance != null && result.contactSources) {
+  // E8/α (D-E8-7 / D-E5-6 addendum): the source is JUNCTION-BEARING ⇔ it carries a lumped R″
+  // (E5α) OR it is on-slab (E8α meshed) — BOTH cases produce a label-matched contactSources entry
+  // whose junctionTemp is the full-precision f64 objective (with TEC cold-side anchoring already
+  // applied). A meshed source (tim splits only, contactResistance absent) would formerly have
+  // fallen through to the base-temperature objective (plan-review B2), silently reverting the
+  // solve to the wrong limit; matching by the entry — not by `contactResistance != null` — fixes
+  // it. An R″-absent off-slab source has no entry and correctly falls through to the base limit.
+  if (result.contactSources) {
     for (const e of result.contactSources) {
       if (e.label === rect.label) return e.junctionTemp;
     }

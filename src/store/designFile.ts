@@ -497,6 +497,8 @@ export interface DesignSavePlate {
   floodVaporH: number;
   voxelSize: number;
   load: PlateInputState['load'];
+  /** E8/α (D-E8-8): meshed-IHS slab; present-IFF-set (absent ⇒ byte-identical, no slab). */
+  ihsBlock?: PlateInputState['ihsBlock'];
   meshName: string | null;
   meshImport: MeshImportSettings;
   channels: PlateChannelsUI;
@@ -530,6 +532,8 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
           snapshot.plate.floodVaporH > 0 ? snapshot.plate.floodVaporH : undefined,
         voxelSize: snapshot.plate.voxelSize,
         load: snapshot.plate.load,
+        // E8/α (D-E8-8): present-IFF a slab is set — absent keeps pre-E8 designs byte-identical.
+        ihsBlock: snapshot.plate.ihsBlock,
         meshName: snapshot.plate.meshName,
         meshImport: snapshot.plate.meshImport,
         channels: serializeChannelsSection(snapshot.plate.channels),

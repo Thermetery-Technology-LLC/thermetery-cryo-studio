@@ -19,6 +19,11 @@ using V3 = std::array<double, 3>;
 /// The reference sample plate (meters). Deterministic, argument-free.
 cryo::TriangleMesh generateSamplePlate();
 
+/// E8/α Gate-α rig: the memo §2.3 Threadripper cold plate — 88×72×8 mm with SIX channels (same
+/// section/topology/emission order as generateSamplePlate). Reproduces the memo's
+/// generateChanneledPlate(0.088, 0.072, …) byte-for-byte. 1:1 port of sample.ts.
+cryo::TriangleMesh generateThreadripperPlate();
+
 /// Axis-aligned box [min,max] as a closed triangle soup (12 triangles), meters.
 cryo::TriangleMesh makeBoxMesh(const V3& min, const V3& max);
 

@@ -101,6 +101,10 @@ ojson loadMapToOjson(const LoadMap& load) {
       if (t.modules.has_value()) tj["modules"] = *t.modules;
       sj["tec"] = std::move(tj);
     }
+    // E8/α (D-E8-3): split TIMs ride the raw load subtree (after tec, the struct order); emitted
+    // only when present so absent ⇒ byte-identical to pre-E8. Mirrors the web raw serialization.
+    if (s.tim1R.has_value()) sj["tim1R"] = *s.tim1R;
+    if (s.tim2R.has_value()) sj["tim2R"] = *s.tim2R;
     sources.push_back(std::move(sj));
   }
   ojson j = ojson::object();
@@ -210,6 +214,18 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   if (p.floodVaporH > 0) j["floodVaporH"] = p.floodVaporH;  // v5 amendment (E4/P2)
   j["voxelSize"] = p.voxelSize;
   j["load"] = loadMapToOjson(p.load);
+  // E8/α (D-E8-8): the meshed-IHS slab — emitted after `load`, before `meshName` (the web
+  // serializeDesignFile order), present-IFF-set (absent ⇒ byte-identical to pre-E8 designs).
+  if (p.ihsBlock.has_value()) {
+    const IhsBlockSpec& ib = *p.ihsBlock;
+    ojson ihs = ojson::object();
+    ihs["x"] = ib.x;
+    ihs["y"] = ib.y;
+    ihs["w"] = ib.w;
+    ihs["d"] = ib.d;
+    ihs["thicknessMm"] = ib.thicknessMm;
+    j["ihsBlock"] = std::move(ihs);
+  }
   j["meshName"] = p.meshName.has_value() ? ojson(*p.meshName) : ojson(nullptr);
   j["meshImport"] = meshImportToOjson(p.meshImport);
   j["channels"] = channelsToOjson(p.channels);
@@ -866,6 +882,11 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   plate.material = preset->material;
   plate.wettedMode = preset->wettedMode;
   plate.load = preset->load;
+  // E8/α (D-E8-8, review persistence MAJOR-1): the preset is authoritative for the slab — seed it
+  // UNCONDITIONALLY (no α preset carries one ⇒ clears; the β carrier plugs in here). Without this,
+  // a loaded slab-bearing design leaks a phantom IHS lid into every subsequently applied preset
+  // (the bathLoop unconditional-seed discipline). Mirror of plateSlice.ts.
+  plate.ihsBlock = std::nullopt;
   if (preset->wettedMode == WettedMode::Bath) {
     plate.channels.bathFamily = preset->bathFamily;
     plate.channels.bathFluid = preset->bathFluid;
@@ -1042,6 +1063,8 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   if (plate.solveFor.enabled && !plate.solveFor.label.empty()) {
     in.solveFor = SolveForSpec{plate.solveFor.label, plate.solveFor.maxJunctionTemp};
   }
+  // E8/α (D-E8-1): post-assign the meshed-IHS slab iff present (absent ⇒ byte-identical input).
+  if (plate.ihsBlock.has_value()) in.ihsBlock = plate.ihsBlock;
   return in;
 }
 
@@ -1462,6 +1485,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.floodVaporH = pv.floodVaporH.value_or(0.0);
   if (pv.voxelSize.has_value()) plate.voxelSize = *pv.voxelSize;
   if (pv.load.has_value()) plate.load = *pv.load;
+  // E8/α (D-E8-8): ihsBlock is a MODELED optional — the load is authoritative both ways (a
+  // design without a slab CLEARS a stale one, mirror of the web designAdoption explicit assign).
+  plate.ihsBlock = pv.ihsBlock;
 
   // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport
   // (unknown/malformed values fall back to identity defaults; only adopt when the key is

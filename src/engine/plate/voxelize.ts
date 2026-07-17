@@ -34,7 +34,7 @@
  *    attempt stays unbalanced (genuinely non-watertight mesh) the unmatched
  *    crossings are dropped and a MESH_PARITY warning is emitted once.
  */
-import type { HeatSourceRect, SimWarning, TriangleMesh, VoxelGridInfo, WettedMode } from '../types';
+import type { HeatSourceRect, IhsBlockSpec, SimWarning, TriangleMesh, VoxelGridInfo, WettedMode } from '../types';
 import { meshBounds } from './stl';
 
 /** Hard cap on total grid cells (memory / runtime guard). */
@@ -505,4 +505,136 @@ export function findLoadedCells(grid: VoxelGrid, rect: HeatSourceRect): number[]
     }
   }
   return cells;
+}
+
+// ---------------------------------------------------------------------------
+// E8/α — meshed IHS-slab augmentation (D-E8-1) + coverage geometry (D-E8-2/4)
+// ---------------------------------------------------------------------------
+
+export type SlabCoverage = 'inside' | 'outside' | 'partial';
+
+/** A HeatSourceRect footprint that a coverage / spread computation reads (x,y,w,d in m). */
+type RectFootprint = { x: number; y: number; w: number; d: number };
+
+/**
+ * D-E8-2 dedicated geometric PRE-PLACEMENT check (NOT findLoadedCells): classify a source rect's
+ * footprint against the IHS slab footprint as fully 'inside', fully 'outside', or 'partial'. A
+ * partial overlap refuses the solve (IHS_PARTIAL_OVERLAP). The 1e-9 m tolerance absorbs authored-
+ * coordinate float noise; the same expression is used in both engines. Edge-flush (rect edge on a
+ * slab edge) counts as inside.
+ */
+export function rectSlabCoverage(rect: RectFootprint, ihs: IhsBlockSpec): SlabCoverage {
+  const eps = 1e-9;
+  const rx0 = rect.x;
+  const rx1 = rect.x + rect.w;
+  const ry0 = rect.y;
+  const ry1 = rect.y + rect.d;
+  const sx0 = ihs.x;
+  const sx1 = ihs.x + ihs.w;
+  const sy0 = ihs.y;
+  const sy1 = ihs.y + ihs.d;
+  const inside = rx0 >= sx0 - eps && rx1 <= sx1 + eps && ry0 >= sy0 - eps && ry1 <= sy1 + eps;
+  if (inside) return 'inside';
+  const disjoint = rx1 <= sx0 + eps || rx0 >= sx1 - eps || ry1 <= sy0 + eps || ry0 >= sy1 - eps;
+  if (disjoint) return 'outside';
+  return 'partial';
+}
+
+/**
+ * D-E8-4 clamped 45°-cone spread ratio (all lengths in METERS). Each side of the source rect
+ * grows toward the slab edge by min(t, distance to that slab edge) — so an edge-adjacent die or a
+ * cone that would exceed the lid is clamped honestly (unclamped growth is anti-conservative). Only
+ * meaningful for an ON-slab rect (each growth term is then ≥ 0). `t = ihs.thicknessMm * 1e-3`.
+ */
+export function ihsSpreadRatio(rect: RectFootprint, ihs: IhsBlockSpec, t: number): number {
+  const growL = Math.min(t, rect.x - ihs.x);
+  const growR = Math.min(t, ihs.x + ihs.w - (rect.x + rect.w));
+  const growB = Math.min(t, rect.y - ihs.y);
+  const growT = Math.min(t, ihs.y + ihs.d - (rect.y + rect.d));
+  const spreadW = rect.w + growL + growR;
+  const spreadD = rect.d + growB + growT;
+  return (spreadW * spreadD) / (rect.w * rect.d);
+}
+
+/**
+ * D-E8-1 voxel-level IHS augmentation: extend the grid DOWNWARD by ceil(t/dx) layers (origin.z
+ * shifts down by that many · dx), lift the existing solid mask up by those layers, and fill the
+ * new bottom layers solid under the slab footprint. The fill is eps-EXCLUSIVE (center STRICTLY
+ * inside — the OPPOSITE of findLoadedCells' eps-inclusive landing): a center exactly on the slab
+ * edge is a grazing ray the voxelizer does not fill, so the strict rule keeps the augmented grid
+ * equivalent to a fused-slab composite (D-E8-1). The landing/fill mismatch on edge-flush sources
+ * is refused by `ihsLandingContained` (review engine MINOR-1). No STL mutation.
+ * `t = ihs.thicknessMm * 1e-3`. Returns the new grid and the layer count (for the ≥2-layer guard).
+ */
+/**
+ * D-E8-2 voxel-resolution pre-placement check (review engine MINOR-1): does every loaded column
+ * of an on-slab source fall on a slab-FILLED column? `findLoadedCells` lands eps-INCLUSIVE while
+ * the slab fill is eps-EXCLUSIVE, so an edge-flush "inside" source whose shared edge sits on a
+ * column center would land boundary columns on the lifted plate base (k = addedLayers), not the
+ * slab underside (k = 0) — mixing z-levels in the meshed anchor (anti-conservative). Pure column
+ * arithmetic (the SAME expressions both functions use; solidity never enters), deterministic and
+ * conservative: a violating source is refused with IHS_PARTIAL_OVERLAP — nudge the source or the
+ * slab by half a voxel. Only meaningful for a rect whose continuous coverage is 'inside'.
+ */
+export function ihsLandingContained(
+  grid: Pick<VoxelGrid, 'nx' | 'ny' | 'dx'>,
+  rect: RectFootprint,
+  ihs: IhsBlockSpec,
+): boolean {
+  const { nx, ny, dx } = grid;
+  const eps = 1e-9 * dx;
+  // Source landing columns — the same eps-INCLUSIVE expressions findLoadedCells uses.
+  let i0 = Math.ceil((rect.x - eps) / dx - 0.5);
+  let i1 = Math.floor((rect.x + rect.w + eps) / dx - 0.5);
+  let j0 = Math.ceil((rect.y - eps) / dx - 0.5);
+  let j1 = Math.floor((rect.y + rect.d + eps) / dx - 0.5);
+  if (i0 < 0) i0 = 0;
+  if (j0 < 0) j0 = 0;
+  if (i1 > nx - 1) i1 = nx - 1;
+  if (j1 > ny - 1) j1 = ny - 1;
+  if (i0 > i1 || j0 > j1) return true; // no loaded columns — LOAD_OUTSIDE_PLATE owns this case
+  // Slab fill columns — the same strict eps-EXCLUSIVE expressions augmentGridForIhs uses.
+  let si0 = Math.ceil((ihs.x + eps) / dx - 0.5);
+  let si1 = Math.floor((ihs.x + ihs.w - eps) / dx - 0.5);
+  let sj0 = Math.ceil((ihs.y + eps) / dx - 0.5);
+  let sj1 = Math.floor((ihs.y + ihs.d - eps) / dx - 0.5);
+  if (si0 < 0) si0 = 0;
+  if (sj0 < 0) sj0 = 0;
+  if (si1 > nx - 1) si1 = nx - 1;
+  if (sj1 > ny - 1) sj1 = ny - 1;
+  return i0 >= si0 && i1 <= si1 && j0 >= sj0 && j1 <= sj1;
+}
+
+export function augmentGridForIhs(grid: VoxelGrid, ihs: IhsBlockSpec): { grid: VoxelGrid; addedLayers: number } {
+  const { nx, ny, nz, dx, origin, solid } = grid;
+  const t = ihs.thicknessMm * 1e-3;
+  const addedLayers = Math.max(1, Math.ceil(t / dx));
+  const nz2 = nz + addedLayers;
+  const nxny = nx * ny;
+  const solid2 = new Uint8Array(nxny * nz2);
+  // Lift the existing solid mask up by addedLayers (k -> k + addedLayers).
+  solid2.set(solid, nxny * addedLayers);
+  // Fill the slab under the footprint columns: a column is under the slab iff its center is
+  // STRICTLY inside the footprint rectangle. The strict rule (edge-flush centers excluded)
+  // reproduces the ray-cast voxelization of a fused slab box for edge-aligned footprints — a
+  // center exactly on the slab edge is a grazing ray the voxelizer does not fill, so matching it
+  // keeps the augmented grid equivalent to the memo's composite (D-E8-1: voxel-inject ≡ composite).
+  const eps = 1e-9 * dx;
+  let i0 = Math.ceil((ihs.x + eps) / dx - 0.5);
+  let i1 = Math.floor((ihs.x + ihs.w - eps) / dx - 0.5);
+  let j0 = Math.ceil((ihs.y + eps) / dx - 0.5);
+  let j1 = Math.floor((ihs.y + ihs.d - eps) / dx - 0.5);
+  if (i0 < 0) i0 = 0;
+  if (j0 < 0) j0 = 0;
+  if (i1 > nx - 1) i1 = nx - 1;
+  if (j1 > ny - 1) j1 = ny - 1;
+  for (let k = 0; k < addedLayers; k++) {
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        solid2[i + nx * j + nxny * k] = 1;
+      }
+    }
+  }
+  const origin2: [number, number, number] = [origin[0], origin[1], origin[2] - addedLayers * dx];
+  return { grid: { nx, ny, nz: nz2, dx, origin: origin2, solid: solid2 }, addedLayers };
 }

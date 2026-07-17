@@ -118,6 +118,10 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       // the cryoparity run-plate-e0 inline runner re-solves at the authored powers and cannot
       // represent a solveFor inverse solve (D-E5-6).
       {"plate-e0", {"plate::system"}},
+      // E8α: meshed-IHS goldens are delegated to plate::system so the AUGMENTATION executes (the
+      // cryoparity run-plate-e0 inline runner reads grid+solid from the fixture and would
+      // false-green without ever building the augmented grid — Gate α M2-repo).
+      {"plate-e8", {"plate::system"}},
       {"plate-e1", {"plate::system", "plate::e1_coolprop"}},
       {"plate-flooded", {"plate::flooded_coolprop"}},
       {"plate-bath", {"plate::bath_golden_test"}},
