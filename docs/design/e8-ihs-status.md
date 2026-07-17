@@ -57,3 +57,52 @@ Branch `e8/beta` (off `29c92fd` = e7/integration HEAD with α merged). Commits: 
   base creates the `e8-ihs-0.1.0` block — the TEC-on-E0 precedent). α goldens are E0 internalChannels.
 - **Preset carrier / migration is β** (D-E8-6): no α preset carries an `ihsBlock`, so the preset-apply
   path seeds none yet; the persistence plumbing (state slot + serialize + adopt) is in place for β.
+
+## E8 epic close
+
+E8 (meshed IHS — spreading-resolved contact stacks) is **COMPLETE**. Both milestones are merged to
+`e7/integration`: α (engine + contracts + persistence) at `29c92fd`, β (UI + presets + calculator) at
+`2147c64`. The full gate battery below was re-run on the merged β tree (`2147c64`) — it never ran
+post-merge (β landed just before a provider-side incident ended the previous session); every gate is
+green.
+
+### Final gate battery (merged tree `2147c64`, 2026-07-17)
+
+| Gate | Result |
+|---|---|
+| `npx tsc -b` | clean |
+| `npm test` | **1759/1759** passed (120 files) — incl. both string-parity gates |
+| `npm run lint` | 0 first-party (vendored CoolProp/Eigen warnings only — pre-existing baseline) |
+| `npm run goldens:check` | **30/30** match |
+| `validation/` byte-freeze | `git diff 29c92fd..HEAD -- validation/` **EMPTY** (β was UI/preset only; the 2 E8 goldens landed in α, before `29c92fd`) |
+| `npm run goldens:modules:check` | **55/55** match |
+| string-parity manifest | `src/ui/platelab/bathStringParity.json` **146** strings; web + native gates green |
+| Native `ninja` (`dev-w64devkit-full`) | clean rebuild |
+| Native `ctest -E gpu` | **149/149** passed |
+
+### Milestone → commit chain
+
+- **Plan**: kickoff `506e199` + Revision 1 `b47ebca` (folded a 2-lens adversarial plan review —
+  4 BLOCKER + 8 MAJOR: units, solveFor predicate, wetting-mode restriction, persistence seams, gate-rig
+  pinning, cone clamp, provenance sixth entry, preset carrier).
+- **Precision reference**: E5 contact-precision memo `07b3c6f` + verification pass `e0bcc31`, merged
+  `5c8a90d` (Option A adopted as E8).
+- **α — engine + contracts + persistence** (`5a2e7a2`..`35519cf`, merged `29c92fd`): Gate-α
+  memo-agreement worst \|Δ\| **0.0417 K ≤ 0.05 K**; the Threadripper augmented grid is BYTE-IDENTICAL
+  to the memo's STL composite (ΔTj_pre exact). D-E8-9 α adversarial review disposed (0 BLOCKER; all
+  4 MAJOR + 3 MINOR fixed).
+- **β — UI + presets + calculator** (`7ef6e80`..`cd4dff0`, merged `2147c64`): the meshed junction temps
+  sit **20.05 K** (worst CCD) / **4.94 K** (IO die) below the lumped-era values, matching the memo's
+  ΔTj_post within 0.1 K. D-E8-9 β adversarial review disposed (0 BLOCKER / 0 MAJOR; all 6 MINOR + 2 NOTE
+  fixed).
+
+### Residuals (carried forward / out of scope)
+
+- **Measured-A_eff spread ratio** — deferred: needs D-N5-style fixed-shape reductions for FP parity
+  before a measured-area effective-spread model can be gated byte-identical across engines.
+- **Adiabatic-flank face marking** to lift the D-E8-2 wetted-mode restriction — deferred solver change
+  (base-wetting modes still refuse a meshed slab).
+- **Multi-material FDM** — out of scope (the mesh slab is single-material copper; TIMs stay
+  decoration-time).
+- **Load-map SVG slab overlay** + the calculator candidate polishes noted in the β review (ui NOTE-2:
+  clear-on-relabel / an inline ignored-splits hint) — candidate follow-ups, not gating.

@@ -564,3 +564,17 @@ EXISTING pipeline (zero solver changes), split-TIM decoration with the geometric
 ratio, presets migrated to the meshed representation with the Threadripper default corrected
 to 1400 W (user directive). Gate α anchors the feature to the memo's independently-reproduced
 reference numbers.
+
+## Amendment 2026-07-17 — E8 COMPLETE: meshed IHS
+
+**E8 (meshed IHS — spreading-resolved contact stacks) is COMPLETE.** The E5 precision memo
+(adversarially verified) found the shipped lumped-R″ contact model overstates a Threadripper CCD
+junction by +17–24 K at the user's real 150 W-per-CCD operating point because lateral IHS spreading is
+unresolved; E8 adopts the memo's Option A — a single procedural copper IHS slab fused at voxelization
+(zero solver changes), split-TIM decoration with a clamped geometric-cone spread ratio, and presets
+migrated to the meshed representation with the Threadripper default corrected to 1400 W (user
+directive). α (engine + contracts + persistence, merged `29c92fd`) and β (UI + presets + calculator,
+merged `2147c64`) both passed their D-E8-9 adversarial-review gates, and the full post-merge battery is
+green (web `npm test` 1759/1759, `goldens:check` 30/30 with `validation/` byte-frozen, native
+`ctest -E gpu` 149/149). Epic-close evidence + the milestone→commit chain: `docs/design/e8-ihs-status.md`
+"E8 epic close" section.
