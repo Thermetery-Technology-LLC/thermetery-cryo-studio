@@ -578,3 +578,19 @@ merged `2147c64`) both passed their D-E8-9 adversarial-review gates, and the ful
 green (web `npm test` 1759/1759, `goldens:check` 30/30 with `validation/` byte-frozen, native
 `ctest -E gpu` 149/149). Epic-close evidence + the milestone→commit chain: `docs/design/e8-ihs-status.md`
 "E8 epic close" section.
+
+## Amendment 2026-07-17 — E8γ: wetted-mode restriction lifted + EOS-only sat tables
+
+**E8 reopened same day for a γ phase, now COMPLETE** (merged `57551b4`). A user rig — the
+R404A/R1150 cascade design's CPU pot, pool state from the cycle result, meshed Threadripper IHS —
+refused on the D-E8-2 mode guard AND on `buildSatTable('R1150')` (CoolProp 6.6.0 has no
+ethylene transport correlations; every row dropped). γ lifts D-E8-2 for ALL wetted modes via the
+load-face-region exclusion (`collectBoundaryFaces baseLayers` — slab faces + the original base
+plane are never wetted, never ambient; the wetted set is provably the no-slab set index-shifted),
+pins the flooded level datum + charge free-volume to the plate (not the slab), retires
+`IHS_WETTED_MODE_UNSUPPORTED`, and adds `buildSatTable` column modes (`'eos'` softens
+transport columns like sigma; flooded prep only — channels/bath stay `'full'`), generalizing the
+E7ε Novec 649 finding. Decisions D-E8γ-1..5 in `docs/PLAN-E8-kickoff.md`; 2-lens adversarial
+review PASS (0 BLOCKER/0 MAJOR; 2 MINOR + 3 NOTE fixed `7e0fd15`, 2 residuals recorded).
+Battery: web 1771/1771, `goldens:check` 32/32 (30 prior byte-untouched), modules 55/55, string
+manifest 145 both engines, native `ctest -E gpu` 149/149.
