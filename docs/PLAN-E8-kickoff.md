@@ -120,6 +120,79 @@ Option (A), adopted here.
   β edits the same LoadMapEditor/ControlsPanel/manifest surface recent epics reshaped and must
   rebase over α's merged contracts (plan-review MINOR).
 
+## Decisions of record — γ (adopted 2026-07-17, after the β epic-close)
+
+γ lifts the D-E8-2 v1 mode restriction (the recorded "adiabatic-flank marking" extension) and
+unblocks the flooded-pool sat table for EOS-only fluids. Trigger: a user rig — the R404A/R1150
+cascade design's CPU pot, pool state from the cycle result (R1150 at 5.216e5 Pa, Tsat −69.8 °C),
+meshed Threadripper IHS — refused on BOTH counts (`IHS_WETTED_MODE_UNSUPPORTED`, then
+`buildSatTable('R1150') 0/128`). The user's framing adopted here: the solver already owns a
+load-face concept (the mesh-import "Load face" rotates the chosen face onto z-min, and every
+exterior-wetting mode excludes the z-min bottom plane from wetting); the IHS is by construction
+fused to that load face, so the exclusion generalizes to the whole load-face REGION rather than
+gating the mode.
+
+- **D-E8γ-1 Load-face-region exclusion (lifts D-E8-2's mode guard).**
+  `collectBoundaryFaces` gains a `baseLayers` parameter (default 0). A boundary face is
+  LOAD-FACE-EXCLUDED — never wetted, never an ambient candidate, in EVERY collection mode — iff:
+  (a) its owning cell lies in a slab layer (`k < baseLayers`, all six directions: flanks, slab
+  underside, any exposed slab top), or (b) it is a `-z` face at `k === baseLayers` (the ORIGINAL
+  bottom plane, restored to its pre-augmentation treatment). With `baseLayers = 0` clause (a) is
+  empty and clause (b) is byte-identically today's `isBottomPlane` rule — absent ⇒ identical.
+  `simulatePlate` passes `addedLayers` when `ihsBlock` is active. Physical reading: the slab and
+  the plate's mounting annulus face the package/socket, not the coolant — adiabatic, exactly the
+  memo composite's treatment. INVARIANT (the γ gate's centerpiece): for any geometry, the wetted
+  face multiset with an active slab equals the no-slab wetted multiset with every linear index
+  shifted by `nx·ny·baseLayers` — augmentation adds NO wetted face and removes none.
+  Refinement note: under α, `internalChannels`+slab flanks were AMBIENT candidates; γ's uniform
+  rule makes them adiabatic. No golden exercises ihs+ambient (verify byte-identical goldens; any
+  drift ⇒ engine-version bump per CLAUDE.md).
+- **D-E8γ-2 Flooded level datum pinned to the plate.** `runFloodedPool`'s `kminSolid` scan (level
+  datum, `floodedZLevel`/`buildFloodedRobin`) and the charge-inverse `buildFreeVolumeProfile`
+  start at `k = baseLayers`, NOT 0 — the pool floods the PLATE; the slab must not lower the level
+  datum by the IHS thickness nor donate the socket gap to the free-volume inventory. With
+  `baseLayers = 0` byte-identical.
+- **D-E8γ-3 Guard retirement + UI copy.** The D-E8-2 mode guard is DELETED (all four WettedModes
+  now support `ihsBlock`); `IHS_WETTED_MODE_UNSUPPORTED` becomes unreachable — delete the factory,
+  its web/native tests, and the registry row (it never reached a golden; the α goldens are
+  warning-free), and update the D-E8-2 text pointers (`types.ts`, `types.hpp`, `loadMapModel.ts`,
+  this doc's D-E8-2 stands as the historical record). UI: remove the β calculator
+  disable-with-reason and the preset-apply restriction copy in BOTH engines; recount the string
+  manifest. All other E8 guards (partial-overlap incl. voxel edge-flush, thin-grid, TIM-split
+  ignore) stand unchanged.
+- **D-E8γ-4 EOS-only sat tables (unblocks R1150 flooded).** Command-verified probe (this
+  session, coolprop-wasm 6.6.0 — the native submodule is the same pinned CoolProp): R1150 ≡
+  Ethylene has full EOS columns (Tsat(5.216e5 Pa) = 203.366 K ✓), cp, AND surface tension; ONLY
+  `V`/`L` (μ, k — both phases) return non-finite. The flooded closure consumes NO transport
+  column (Cooper: pr + M; Zuber CHF: ρf/ρg/hfg/σ; charge inverse: ρf/ρg/hfg) — the Novec 649
+  finding, now generalized instead of re-worked around. `buildSatTable` gains a `columns`
+  parameter: `'full'` (default — byte-identical behavior everywhere) | `'eos'`, in which
+  `muF/muG/kF/kG` are evaluated SOFTLY like sigma (a transport-only failure keeps the row;
+  back-fill from the nearest valid neighbor; a column with ZERO valid rows is zero-filled and
+  flags the table `transportValid: false` + ONE warning-severity `CHANNEL_PROPS_RANGE` naming
+  the columns). Tbubble/Tdew/h/ρ/cp remain row-gating in both modes. ONLY the floodedPool prep
+  (web `channelsPrep.ts` flooded site + the native `channelsPrep` twin) opts into `'eos'`;
+  channels (E1 needs μ/k for its correlations) and bath preps stay `'full'`. The E1/E4 engine
+  versions are untouched unless a golden byte-changes (predicted none — 'full' is the default).
+- **D-E8γ-5 Goldens (additive).** Two new system cases: `plate-e8-aeb-ihs` (allExceptBase +
+  slab, props-free, pins D-E8γ-1 numerically) and `plate-e8-flooded-ihs-r1150` (the user rig:
+  R1150 satTableBuild at the cascade pool state + meshed slab — pins D-E8γ-1/2/4 together).
+  Count guard 30→32, `system_test.cpp` + `native-ownership.json` rows, ledgerMode delegated.
+
+### Milestone γ — one lane, both engines (~2 agent-days)
+
+- **[O] web engine**: D-E8γ-1/2/3/4 with tests — the shift-equality invariant (slab vs no-slab
+  wetted multiset), flooded datum pinning (level + charge), guard-retirement test rework,
+  'eos'-mode satTable unit tests (row-keep on transport failure, back-fill, zero-valid flag,
+  'full' unchanged), R1150 flooded solve end-to-end.
+- **[O] native port**: 1:1 twins (`voxelize.cpp` face collection, `simulate.cpp` guard removal,
+  flooded datum, satTable + channelsPrep, warning registry, UI panels/strings).
+- **[S] UI**: restriction copy removal per D-E8γ-3, manifest recount, results unchanged.
+- **Gate γ [F]**: full battery both engines (tsc/vitest/lint/goldens 32/32/modules/manifest/
+  ninja/ctest), 2-lens adversarial review (physics+determinism lens; parity+contracts lens),
+  live repro of the user rig in BOTH apps (cascade design → flooded from cycle → IHS on →
+  solve succeeds, meshed Tj present, section slice through the slab sane).
+
 ## Milestones
 
 ### α — engine + contracts + persistence, both engines (~4–5 agent-days)
@@ -160,8 +233,9 @@ Option (A), adopted here.
 ## Out of scope (explicitly)
 
 Multi-material FDM (different-k IHS, meshed TIM layers); multiple slabs; the measured-A_eff
-spread ratio (recorded upgrade, D-E8-4); vapor-chamber/heat-pipe lids (anisotropic k);
-adiabatic-flank face marking to lift the D-E8-2 mode restriction (recorded extension).
+spread ratio (recorded upgrade, D-E8-4); vapor-chamber/heat-pipe lids (anisotropic k).
+(The adiabatic-flank extension, originally out of scope here, was ADOPTED as the γ phase —
+see "Decisions of record — γ" above.)
 
 ## Risks (mitigations of record)
 
