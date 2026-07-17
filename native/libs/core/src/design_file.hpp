@@ -86,6 +86,8 @@ class DesignFile {
     std::optional<double> floodVaporH;
     std::optional<double> voxelSize;
     std::optional<LoadMap> load;
+    /// E8/α (D-E8-8): meshed-IHS slab — a MODELED plate-section field (absent ⇒ no slab).
+    std::optional<IhsBlockSpec> ihsBlock;
     std::optional<std::string> meshName;
   };
   const PlateView& plate() const { return plate_; }

@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IhsBlockSpec, PlateSimInput } from '../types';
 import { runPlateSim } from './index';
-import { generateSamplePlate, makeBoxMesh } from './sample';
+import { generateSamplePlate } from './sample';
 import { ihsSpreadRatio, rectSlabCoverage } from './voxelize';
 
 const COPPER = { name: 'Copper', k: 390 };

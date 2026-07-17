@@ -247,6 +247,9 @@ struct PlateLabState {
   double floodVaporH{0.0};
   /// E5γ solve-for-power UI session state (runtime-only; never serialized).
   SolveForUiState solveFor;
+  /// E8/α (D-E8-1/8) meshed-IHS slab. A PERSISTED plate-section field (unlike the runtime-only
+  /// solveFor/bath) — round-trips through the design file. Absent ⇒ byte-identical.
+  std::optional<IhsBlockSpec> ihsBlock;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,

@@ -2386,6 +2386,43 @@ void workshopSectionCoupling(const fs::path& designsDir) {
   }
 }
 
+// E8/α (D-E8-8): the meshed-IHS slab + split TIMs round-trip through serializeDesign / loadDesign
+// byte-identically (with AND without the slab), mirror of the web designFile.test round-trip.
+void ihsBlockRoundTrips() {
+  {
+    AppState s;
+    s.plate.ihsBlock = IhsBlockSpec{0.01, 0.01, 0.04, 0.04, 3.0};
+    s.plate.load.sources.clear();
+    HeatSourceRect r{0.025, 0.025, 0.01, 0.01, 200.0, std::string("die")};
+    r.tim1R = 5.0;
+    r.tim2R = 3.0;
+    s.plate.load.sources.push_back(r);
+    const std::string saved = s.serializeDesign();
+    check(saved.find("\"ihsBlock\"") != std::string::npos, "ihs: ihsBlock serialized", saved);
+    check(saved.find("\"tim1R\": 5") != std::string::npos, "ihs: tim1R rides the raw load", saved);
+    check(saved.find("\"thicknessMm\": 3") != std::string::npos, "ihs: thicknessMm serialized");
+    AppState re;
+    check(re.loadDesign(saved).ok, "ihs: reload ok");
+    check(re.plate.ihsBlock.has_value() && re.plate.ihsBlock->thicknessMm == 3.0,
+          "ihs: slab adopted on load");
+    check(!re.plate.load.sources.empty() && re.plate.load.sources[0].tim1R.has_value() &&
+              *re.plate.load.sources[0].tim1R == 5.0,
+          "ihs: tim1R adopted on load");
+    check(re.serializeDesign() == saved, "ihs: serialize byte-idempotent through a reload");
+  }
+  {
+    // Absent slab ⇒ no key emitted (pre-E8 designs stay byte-identical); loading a no-slab design
+    // over a with-slab state CLEARS the stale slab (load authoritative).
+    AppState s;
+    check(s.serializeDesign().find("ihsBlock") == std::string::npos,
+          "ihs: absent ⇒ no ihsBlock key");
+    s.plate.ihsBlock = IhsBlockSpec{0, 0, 0.01, 0.01, 2.0};
+    const std::string noSlab = AppState{}.serializeDesign();
+    check(s.loadDesign(noSlab).ok, "ihs: load a no-slab design over a with-slab state");
+    check(!s.plate.ihsBlock.has_value(), "ihs: loading a no-slab design clears the stale slab");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -2408,6 +2445,7 @@ void run() {
   serializeNewDesignRoundTrips();
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
+  ihsBlockRoundTrips();
   bathUiKeysRoundTrip();
   bathLoopEmitAndCoercion();
   supercriticalPhaseRoundTrips();

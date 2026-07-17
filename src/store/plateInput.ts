@@ -11,6 +11,7 @@ import type {
   ChannelFlowSpec,
   ChannelPhase,
   FloodedPoolSpec,
+  IhsBlockSpec,
   LoadMap,
   PlateMaterial,
   PlateSimInput,
@@ -135,6 +136,11 @@ export interface PlateInputState {
   floodVaporH: number;
   /** E5γ solve-for-power UI session state (runtime-only; never serialized). */
   solveFor: SolveForUiState;
+  /**
+   * E8/α (D-E8-1/8): optional meshed-IHS slab. A PERSISTED plate-section field (unlike the
+   * runtime-only solveFor/bath) — round-trips through the design file. Absent ⇒ byte-identical.
+   */
+  ihsBlock?: IhsBlockSpec;
 }
 
 /** Minimal root-state shape consumed by every selector in this module. */
@@ -373,5 +379,7 @@ export function derivePlateInput(state: PlateSelectorState): PlateSimInput | nul
   if (bath) input.bath = bath;
   const solveFor = selectEffectiveSolveFor(state);
   if (solveFor) input.solveFor = solveFor;
+  // E8/α (D-E8-1): post-assign the meshed-IHS slab iff present (absent ⇒ byte-identical input).
+  if (plate.ihsBlock) input.ihsBlock = plate.ihsBlock;
   return input;
 }

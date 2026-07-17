@@ -358,6 +358,39 @@ describe('parseDesignFile persisted-section presence', () => {
     });
   });
 
+  it('E8/α: ihsBlock round-trips as a modeled field; tim splits ride raw with finite validation', () => {
+    const slab = { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 };
+    const snap = saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        ihsBlock: slab,
+        load: { sources: [{ x: 0.025, y: 0.025, w: 0.01, d: 0.01, power: 200, label: 'die', tim1R: 5, tim2R: 3 }] },
+      },
+    });
+    const json = serializeDesignFile(snap);
+    const design = parsed(json);
+    // Modeled ihsBlock is adopted; tim splits survive on the raw load subtree.
+    expect(design.plate.values.ihsBlock).toEqual(slab);
+    expect(design.plate.values.load!.sources[0]).toMatchObject({ tim1R: 5, tim2R: 3 });
+    // save → load → save is byte-identical (adoption spreads values back).
+    const rebuilt = { ...snap, plate: { ...snap.plate, ...design.plate.values } };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+    // A malformed split is rejected (the whole load-map field is ignored), and a malformed slab
+    // stays absent — never reaching the engine unguarded.
+    const badSplit = parsed(
+      designJson({ plate: { load: { sources: [{ x: 0, y: 0, w: 1, d: 1, power: 1, tim1R: 'bad' }] } } }),
+    );
+    expect('load' in badSplit.plate.values).toBe(false);
+    const badSlab = parsed(designJson({ plate: { ihsBlock: { x: 0, y: 0, w: 1, d: 1, thicknessMm: 'bad' } } }));
+    expect('ihsBlock' in badSlab.plate.values).toBe(false);
+  });
+
+  it('E8/α: absent ihsBlock ⇒ no key emitted (pre-E8 designs stay byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('ihsBlock')).toBe(false);
+    expect('ihsBlock' in parsed(json).plate.values).toBe(false);
+  });
+
   it('returns only independently plausible ambient fields', () => {
     expect(
       parsed(designJson({ ambient: { T: 310, relHumidity: 2 } })).ambientPatch,
