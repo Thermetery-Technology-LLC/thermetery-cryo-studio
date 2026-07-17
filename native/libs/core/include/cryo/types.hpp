@@ -936,6 +936,11 @@ struct SatTable {
   std::vector<double> cpF;
   std::vector<double> cpG;
   std::vector<double> sigma;  ///< N/m.
+  /// E8/γ (D-E8γ-4): present (and false) IFF the table was built in the 'eos' column mode AND at
+  /// least one transport column (muF/muG/kF/kG) had zero valid rows and was zero-filled — the
+  /// transport-dependent closures are unavailable, the EOS/cp/sigma columns usable. nullopt ⇒
+  /// transport valid (the 'full' default + every eos build whose transport resolved).
+  std::optional<bool> transportValid;
 };
 
 /// E7β subcooled-liquid property table for the single-phase waterblock march (D-E7-9). A

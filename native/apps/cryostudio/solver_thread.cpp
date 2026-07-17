@@ -106,8 +106,11 @@ ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSim
     std::vector<cryo::SimWarning> warnings;
     // buildSatTable returns an EMPTY table (P empty) + a critical warning on a property
     // failure, mirroring the TS `{ table: null }`. table.P.empty() ≡ TS `!table`.
-    cryo::SatTable table =
-        cryo::buildSatTable(props, flooded.refrigerant, pLo, pHi, kSatTableKnots, warnings);
+    // D-E8γ-4: the flooded closure consumes NO transport column, so build in the 'eos' mode —
+    // an EOS-only fluid (e.g. R1150) is unblocked; R134a etc. come out byte-identical. Mirror of
+    // channelsPrep.ts prepareFloodedRun (channels/bath preps stay Full).
+    cryo::SatTable table = cryo::buildSatTable(props, flooded.refrigerant, pLo, pHi, kSatTableKnots,
+                                               warnings, cryo::SatTableColumns::Eos);
     out.input = input;
     if (!table.P.empty()) out.table = std::move(table);
     out.warnings = std::move(warnings);

@@ -93,14 +93,16 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
   const json exWrap = ct::loadSystemExpected(caseId);
   const json& ex = exWrap.at("result");
 
-  // R134a saturation table from CoolProp over the case's satTableBuild range (the worker RANGE
-  // policy 0.4·P..1.6·P), n=128 — identical to the e1_coolprop clause.
+  // Saturation table from CoolProp over the case's satTableBuild range (the worker RANGE policy
+  // 0.4·P..1.6·P), n=128. D-E8γ-4: the floodedPool prep builds in the 'eos' column mode (transport
+  // soft) — mirrors channelsPrep.ts prepareFloodedRun. R134a is byte-identical to 'full'; R1150
+  // (EOS-only) needs it (μ/k non-finite both phases).
   const json& stb = in.at("satTableBuild");
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
   std::vector<cryo::SimWarning> tblWarnings;
-  const cryo::SatTable table = cryo::buildSatTable(*props, stb.at("fluid").get<std::string>(),
-                                                   stb.at("pLo").get<double>(),
-                                                   stb.at("pHi").get<double>(), 128, tblWarnings);
+  const cryo::SatTable table = cryo::buildSatTable(
+      *props, stb.at("fluid").get<std::string>(), stb.at("pLo").get<double>(),
+      stb.at("pHi").get<double>(), 128, tblWarnings, cryo::SatTableColumns::Eos);
 
   const cryo::PlateSimInput input = buildInput(in);
   const cryo::PlateSimResult r = cp::simulatePlate(input, table);

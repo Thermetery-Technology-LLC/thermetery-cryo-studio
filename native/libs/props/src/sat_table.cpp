@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,11 +60,11 @@ std::string toExp3(double v) {
   return std::string(buf);
 }
 
-// Back-fill sigma placeholders (rows where missing[i]) from the nearest valid neighbor. Ties
-// resolve to the LEFT neighbor for determinism. If every row is missing, fill 0. Verbatim from
-// satTable.ts backfillSigma.
-void backfillSigma(std::vector<double>& sigma, const std::vector<bool>& missing) {
-  const std::size_t nRows = sigma.size();
+// Back-fill placeholders (rows where missing[i]) from the nearest valid neighbor. Ties resolve to
+// the LEFT neighbor for determinism. If every row is missing, fill 0 and return false. Returns
+// whether the column had at least one valid row. Verbatim from satTable.ts backfillColumn.
+bool backfillColumn(std::vector<double>& col, const std::vector<bool>& missing) {
+  const std::size_t nRows = col.size();
   bool anyValid = false;
   for (std::size_t i = 0; i < nRows; ++i) {
     if (!missing[i]) {
@@ -72,8 +73,8 @@ void backfillSigma(std::vector<double>& sigma, const std::vector<bool>& missing)
     }
   }
   if (!anyValid) {
-    for (std::size_t i = 0; i < nRows; ++i) sigma[i] = 0;
-    return;
+    for (std::size_t i = 0; i < nRows; ++i) col[i] = 0;
+    return false;
   }
   for (std::size_t i = 0; i < nRows; ++i) {
     if (!missing[i]) continue;
@@ -81,20 +82,21 @@ void backfillSigma(std::vector<double>& sigma, const std::vector<bool>& missing)
     for (std::size_t d = 1; d < nRows; ++d) {
       // left neighbor
       if (i >= d && !missing[i - d]) {
-        sigma[i] = sigma[i - d];
+        col[i] = col[i - d];
         filled = true;
         break;
       }
       // right neighbor
       const std::size_t right = i + d;
       if (right < nRows && !missing[right]) {
-        sigma[i] = sigma[right];
+        col[i] = col[right];
         filled = true;
         break;
       }
     }
-    if (!filled) sigma[i] = 0;  // unreachable given anyValid, but keeps it finite
+    if (!filled) col[i] = 0;  // unreachable given anyValid, but keeps it finite
   }
+  return true;
 }
 
 }  // namespace
@@ -103,8 +105,11 @@ void backfillSigma(std::vector<double>& sigma, const std::vector<bool>& missing)
 // buildSatTable (declared in cryo/props.hpp)
 // --------------------------------------------------------------------------------------------
 SatTable buildSatTable(PropsAPI& props, const std::string& fluid, double pLo, double pHi, int n,
-                       std::vector<SimWarning>& warnings) {
+                       std::vector<SimWarning>& warnings, SatTableColumns columns) {
   const int count = std::max(2, n);
+  // D-E8γ-4: in 'eos' the transport columns (muF/muG/kF/kG) are evaluated softly (like sigma),
+  // not row-gating. 'full' (the default) is byte-identical to the pre-γ builder.
+  const bool softTransport = columns == SatTableColumns::Eos;
 
   SatTable empty;  // returned (with fluid tag) on a fatal build failure.
   empty.fluid = fluid;
@@ -150,13 +155,26 @@ SatTable buildSatTable(PropsAPI& props, const std::string& fluid, double pLo, do
   std::vector<double> P;
   std::vector<double> cols[kNumCols];
   std::vector<bool> sigmaMissing;
+  // D-E8γ-4: per-transport-column missing trackers (all false in 'full', where transport is
+  // row-gating so a kept row always has valid transport). Parallel to the kept rows.
+  std::vector<bool> transportMissing[4];  // muF, muG, kF, kG (in kMuF..kKG order)
+
+  // Evaluate one soft property; a PropsError marks it missing (returns nullopt).
+  const auto softProp = [&](const char* out, double q, double Pi) -> std::optional<double> {
+    try {
+      return props.props(out, "P", Pi, "Q", q, fluid);
+    } catch (const PropsError&) {
+      return std::nullopt;
+    }
+  };
 
   for (int i = 0; i < count; ++i) {
     const double lnP = lnLo + ((lnHi - lnLo) * i) / (count - 1);
     const double Pi = std::exp(lnP);
 
-    // Evaluate every non-sigma column first. If ANY throws, drop the whole grid point (rows
-    // stay aligned). sigma is evaluated last and separately.
+    // Evaluate every row-gating column first. If ANY throws, drop the whole grid point (rows stay
+    // aligned). In 'full' the transport columns are row-gating too (evaluated here); in 'eos' they
+    // carry a 0 placeholder here and are evaluated softly below.
     double row[kSigma];  // 12 non-sigma columns
     bool ok = true;
     try {
@@ -166,10 +184,10 @@ SatTable buildSatTable(PropsAPI& props, const std::string& fluid, double pLo, do
       row[kHG] = props.props("H", "P", Pi, "Q", 1, fluid);
       row[kRhoF] = props.props("D", "P", Pi, "Q", 0, fluid);
       row[kRhoG] = props.props("D", "P", Pi, "Q", 1, fluid);
-      row[kMuF] = props.props("V", "P", Pi, "Q", 0, fluid);
-      row[kMuG] = props.props("V", "P", Pi, "Q", 1, fluid);
-      row[kKF] = props.props("L", "P", Pi, "Q", 0, fluid);
-      row[kKG] = props.props("L", "P", Pi, "Q", 1, fluid);
+      row[kMuF] = softTransport ? 0 : props.props("V", "P", Pi, "Q", 0, fluid);
+      row[kMuG] = softTransport ? 0 : props.props("V", "P", Pi, "Q", 1, fluid);
+      row[kKF] = softTransport ? 0 : props.props("L", "P", Pi, "Q", 0, fluid);
+      row[kKG] = softTransport ? 0 : props.props("L", "P", Pi, "Q", 1, fluid);
       row[kCpF] = props.props("C", "P", Pi, "Q", 0, fluid);
       row[kCpG] = props.props("C", "P", Pi, "Q", 1, fluid);
     } catch (const PropsError&) {
@@ -178,19 +196,36 @@ SatTable buildSatTable(PropsAPI& props, const std::string& fluid, double pLo, do
     if (!ok) continue;
 
     // sigma is quality-independent; evaluate at Q=0. Failure keeps the row.
-    bool sigMissing = false;
-    double sigmaVal = 0;
-    try {
-      sigmaVal = props.props("I", "P", Pi, "Q", 0, fluid);
-    } catch (const PropsError&) {
-      sigMissing = true;
-      sigmaVal = 0;  // placeholder; filled below
+    const std::optional<double> sigmaOpt = softProp("I", 0, Pi);
+    const bool sigMissing = !sigmaOpt.has_value();
+    const double sigmaVal = sigmaOpt.value_or(0);  // placeholder; filled below
+
+    // D-E8γ-4: transport columns — soft ONLY in 'eos'. In 'full' the row values above are
+    // authoritative and every tracker stays false (no back-fill, no flag).
+    bool mfMiss = false, mgMiss = false, kfMiss = false, kgMiss = false;
+    if (softTransport) {
+      const std::optional<double> mf = softProp("V", 0, Pi);
+      const std::optional<double> mg = softProp("V", 1, Pi);
+      const std::optional<double> kf = softProp("L", 0, Pi);
+      const std::optional<double> kg = softProp("L", 1, Pi);
+      if (!mf.has_value()) mfMiss = true;
+      else row[kMuF] = *mf;
+      if (!mg.has_value()) mgMiss = true;
+      else row[kMuG] = *mg;
+      if (!kf.has_value()) kfMiss = true;
+      else row[kKF] = *kf;
+      if (!kg.has_value()) kgMiss = true;
+      else row[kKG] = *kg;
     }
 
     P.push_back(Pi);
     for (int c = 0; c < kSigma; ++c) cols[c].push_back(row[c]);
     cols[kSigma].push_back(sigmaVal);
     sigmaMissing.push_back(sigMissing);
+    transportMissing[0].push_back(mfMiss);
+    transportMissing[1].push_back(mgMiss);
+    transportMissing[2].push_back(kfMiss);
+    transportMissing[3].push_back(kgMiss);
   }
 
   const int valid = static_cast<int>(P.size());
@@ -214,8 +249,31 @@ SatTable buildSatTable(PropsAPI& props, const std::string& fluid, double pLo, do
              toExp3(lo) + ", " + toExp3(hi) + "] Pa; interpolation range narrowed."});
   }
 
-  // --- Back-fill sigma at any kept row where sigma failed. ---
-  backfillSigma(cols[kSigma], sigmaMissing);
+  // --- Back-fill sigma at any kept row where sigma failed (sigma all-missing ⇒ 0-fill, no
+  // warning: unlike transport, sigma is not gated). ---
+  backfillColumn(cols[kSigma], sigmaMissing);
+
+  // D-E8γ-4: back-fill each soft transport column ('eos' only — every tracker is false in 'full',
+  // so this is a no-op there). A transport column with ZERO valid rows is zero-filled and named for
+  // ONE aggregate warning; the table is then flagged transportValid = false.
+  const int transportCol[4] = {kMuF, kMuG, kKF, kKG};
+  const char* transportName[4] = {"muF", "muG", "kF", "kG"};
+  std::string zeroValidTransport;
+  for (int t = 0; t < 4; ++t) {
+    const bool anyValid = backfillColumn(cols[transportCol[t]], transportMissing[t]);
+    if (!anyValid) {
+      if (!zeroValidTransport.empty()) zeroValidTransport += ", ";
+      zeroValidTransport += transportName[t];
+    }
+  }
+  if (!zeroValidTransport.empty()) {
+    warnings.push_back({kChannelPropsRange, WarningSeverity::Warning,
+                        "buildSatTable('" + fluid + "'): transport column(s) [" + zeroValidTransport +
+                            "] have no valid saturation points over [" + toExp3(lo) + ", " +
+                            toExp3(hi) +
+                            "] Pa and were zero-filled — transport-dependent closures are "
+                            "unavailable; the EOS/cp/sigma columns are usable."});
+  }
 
   SatTable table;
   table.fluid = fluid;
@@ -236,6 +294,9 @@ SatTable buildSatTable(PropsAPI& props, const std::string& fluid, double pLo, do
   table.cpF = std::move(cols[kCpF]);
   table.cpG = std::move(cols[kCpG]);
   table.sigma = std::move(cols[kSigma]);
+  // Post-assign the flag ONLY when a transport column was zero-filled — present-IFF-false keeps
+  // every other table (all 'full' builds, every eos build with valid transport) byte-identical.
+  if (!zeroValidTransport.empty()) table.transportValid = false;
   return table;
 }
 

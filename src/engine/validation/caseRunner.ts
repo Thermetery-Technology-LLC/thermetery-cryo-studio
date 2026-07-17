@@ -427,11 +427,16 @@ function materializePlate(
   if (input.satTable) {
     table = satTableFromJson(input.satTable);
   } else if (input.satTableBuild) {
+    // D-E8γ-4: mirror the worker — the floodedPool prep opts into the 'eos' column mode (transport
+    // soft), E1 channels stay 'full'. R134a etc. come out byte-identical in 'eos' (valid transport).
+    const cols = input.wettedMode === 'floodedPool' ? 'eos' : 'full';
     const { table: built, warnings } = buildSatTable(
       props,
       input.satTableBuild.fluid,
       input.satTableBuild.pLo,
       input.satTableBuild.pHi,
+      undefined,
+      cols,
     );
     if (!built) {
       const codes = warnings.map((w) => w.code).join(', ');

@@ -474,3 +474,116 @@ describe('buildSatTable — degradation', () => {
     expect(warnings.some((w) => w.code === CHANNEL_PROPS_RANGE && w.severity === 'critical')).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Group D: D-E8γ-4 'eos' column mode (transport soft like sigma; R1150 unblock)
+// ---------------------------------------------------------------------------
+
+/**
+ * Stub whose transport props ('V' viscosity, 'L' conductivity) FAIL per a predicate on pressure,
+ * while every EOS / cp / sigma prop stays finite — the shape of R1150/Ethylene (μ, k non-finite
+ * in both phases; T/ρ/h/cp/σ all valid). Transport values vary with P so back-fill is meaningful.
+ */
+function makeTransportStub(transportFails: (P: number) => boolean): PropsAPI {
+  const props = (o: string, n1: string, v1: number, n2: string, v2: number, fluid: string): number => {
+    const P = n1 === 'P' ? v1 : n2 === 'P' ? v2 : NaN;
+    if ((o === 'V' || o === 'L') && Number.isFinite(P) && transportFails(P)) {
+      throw new PropsError(`stub: no ${o} at ${P} Pa`, `PropsSI('${o}',…,'${fluid}')`);
+    }
+    if (o === 'M') return 0.028; // ~ethylene molar mass, kg/mol
+    if (o === 'V') return 1e-5 + 1e-11 * P; // viscosity, varies with P
+    if (o === 'L') return 0.01 + 1e-9 * P; // conductivity, varies with P
+    if (o === 'I') return 0.02 - 1e-8 * P; // sigma, finite
+    return 100 + Math.log(P) * (o === 'D' ? 5 : o === 'C' ? 3 : 1); // T/h/rho/cp, finite & distinct
+  };
+  return {
+    props,
+    TdewAtP: (f, P) => props('T', 'P', P, 'Q', 1, f),
+    TbubbleAtP: (f, P) => props('T', 'P', P, 'Q', 0, f),
+    PdewAtT: () => 1e5,
+    PbubbleAtT: () => 1e5,
+    Tcrit: () => 282,
+    Pcrit: () => 5e6,
+    Tmin: () => 110,
+    Pmin: () => 1e4,
+    saturationDome: () => {
+      throw new Error('not used');
+    },
+    fluids: () => [],
+  };
+}
+
+describe("buildSatTable — 'eos' column mode (D-E8γ-4)", () => {
+  const ALL_KEYS = [
+    'P',
+    'Tbubble',
+    'Tdew',
+    'hF',
+    'hG',
+    'rhoF',
+    'rhoG',
+    'muF',
+    'muG',
+    'kF',
+    'kG',
+    'cpF',
+    'cpG',
+    'sigma',
+  ] as const;
+
+  it("eos == full byte-for-byte when transport is fully valid ('full' behavior unchanged)", () => {
+    const stub = makeTransportStub(() => false); // transport always valid
+    const n = 24;
+    const full = buildSatTable(stub, 'R1150', 1e5, 1e6, n, 'full');
+    const eos = buildSatTable(stub, 'R1150', 1e5, 1e6, n, 'eos');
+    expect(eos.warnings).toEqual(full.warnings);
+    expect('transportValid' in (eos.table as object)).toBe(false);
+    for (const key of ALL_KEYS) {
+      expect(Array.from(eos.table![key])).toEqual(Array.from(full.table![key]));
+    }
+  });
+
+  it('eos: a transport-only failure KEEPS the row (full row-gates it away) and back-fills', () => {
+    const stub = makeTransportStub((P) => P > 5e5);
+    const n = 40;
+    const full = buildSatTable(stub, 'R1150', 1e5, 1e6, n, 'full');
+    const eos = buildSatTable(stub, 'R1150', 1e5, 1e6, n, 'eos');
+    // full DROPS every row above 5e5 (transport row-gates); eos keeps them all.
+    expect(full.table!.P.length).toBeLessThan(n);
+    expect(eos.table!.P.length).toBe(n);
+    // Some rows still have valid transport ⇒ no zero-fill, no flag, no transport warning.
+    expect('transportValid' in (eos.table as object)).toBe(false);
+    for (let i = 0; i < eos.table!.muF.length; i++) {
+      expect(Number.isFinite(eos.table!.muF[i])).toBe(true);
+      expect(Number.isFinite(eos.table!.kG[i])).toBe(true);
+    }
+    // The first back-filled row carries the nearest (left) valid neighbor's value exactly.
+    const idxFail = Array.from(eos.table!.P).findIndex((p) => p > 5e5);
+    expect(idxFail).toBeGreaterThan(0);
+    expect(eos.table!.muF[idxFail]).toBe(eos.table!.muF[idxFail - 1]);
+    expect(eos.table!.kF[idxFail]).toBe(eos.table!.kF[idxFail - 1]);
+  });
+
+  it('eos: a ZERO-valid transport column ⇒ zero-fill + transportValid:false + ONE warning naming the columns', () => {
+    const stub = makeTransportStub(() => true); // μ/k fail at EVERY pressure, both phases (R1150)
+    const n = 32;
+    const { table, warnings } = buildSatTable(stub, 'R1150', 1e5, 1e6, n, 'eos');
+    expect(table).not.toBeNull();
+    // Every row kept — the EOS/cp/sigma columns gate, and they are all valid.
+    expect(table!.P.length).toBe(n);
+    // Transport zero-filled.
+    for (const col of [table!.muF, table!.muG, table!.kF, table!.kG]) {
+      for (let i = 0; i < col.length; i++) expect(col[i]).toBe(0);
+    }
+    // The table flag + EXACTLY ONE warning naming all four columns.
+    expect(table!.transportValid).toBe(false);
+    const range = warnings.filter((w) => w.code === CHANNEL_PROPS_RANGE);
+    expect(range).toHaveLength(1);
+    expect(range[0].severity).toBe('warning');
+    for (const c of ['muF', 'muG', 'kF', 'kG']) expect(range[0].message).toContain(c);
+    // The EOS / cp / sigma columns remain usable (the flooded closure consumes only these).
+    for (const col of [table!.Tbubble, table!.Tdew, table!.hF, table!.rhoF, table!.cpF, table!.sigma]) {
+      for (let i = 0; i < col.length; i++) expect(Number.isFinite(col[i])).toBe(true);
+    }
+  });
+});

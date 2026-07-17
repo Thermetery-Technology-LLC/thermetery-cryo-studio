@@ -1003,6 +1003,14 @@ export interface SatTable {
   cpG: Float64Array;
   /** Surface tension, N/m (future correlations; range-guarded like the rest). */
   sigma: Float64Array;
+  /**
+   * E8/γ (D-E8γ-4): present (and false) IFF the table was built in the 'eos' column mode AND at
+   * least one transport column (muF/muG/kF/kG) had zero valid saturation points and was zero-filled
+   * — the transport-dependent closures are unavailable, but the EOS/cp/sigma columns are usable
+   * (the flooded pool closure consumes no transport column). Absent ⇒ transport is valid (the 'full'
+   * default and every eos build whose transport resolved). Post-assigned, never in the literal.
+   */
+  transportValid?: boolean;
 }
 
 /**
