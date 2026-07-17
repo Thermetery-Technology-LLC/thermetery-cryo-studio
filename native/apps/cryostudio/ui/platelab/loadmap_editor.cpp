@@ -368,30 +368,19 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   // LoadMapEditor.tsx (the src-calc IHS block). Mirror of LoadMapEditor.tsx.
   // ============================================================================
   {
-    const ImVec4 kWarn{0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f};
+    // D-E8γ-3: the slab is supported in EVERY wetted mode (the base-wetting restriction is retired).
     const bool ihsActive = st.plate.ihsBlock.has_value();
-    const bool ihsSupported = ca::ihsBlockSupported(st.plate.wettedMode);
     bool enabled = ihsActive;
-    ImGui::BeginDisabled(!ihsSupported && !ihsActive);
     if (ImGui::Checkbox("Meshed IHS block", &enabled)) {
       st.plate.ihsBlock = enabled
                               ? std::optional<cryo::IhsBlockSpec>(
                                     ca::defaultIhsBlock(sources, plateW, plateD))
                               : std::nullopt;
     }
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("%s",
                         "Enable a fused copper IHS/lid slab under the sources — solved in the "
                         "mesh (spreading-resolved), not a lumped R″.");
-    if (!ihsSupported) {
-      ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
-      ImGui::TextWrapped("%s",
-                         "Meshed IHS needs internal-channels or bath cooling — any base-wetting "
-                         "mode would flood the slab flanks and exposed underside, so the solve "
-                         "refuses.");
-      ImGui::PopStyleColor();
-    }
     if (st.plate.ihsBlock.has_value()) {
       const cryo::IhsBlockSpec blk = *st.plate.ihsBlock;
       const struct {
@@ -650,22 +639,13 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
 
         // E8β (D-E8-3): mode toggle. Meshed ⇒ the IHS layer feeds the mesh slab thickness and the
         // TIMs write this source's split tim1R/tim2R; lumped ⇒ one R″. Mirror of LoadMapEditor.tsx.
-        const bool calcIhsSupported = ca::ihsBlockSupported(st.plate.wettedMode);
+        // D-E8γ-3: the wetted-mode restriction is retired — the slab is supported in every mode.
         ImGui::Checkbox("Meshed IHS mode", &calc.meshed);
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("%s",
                             "Meshed: the IHS is solved in the mesh (spreading-resolved) and the "
                             "two TIMs write split tim1R/tim2R. Lumped: compose one R″ (arbitrary "
                             "stacks, no slab).");
-        if (calc.meshed && !calcIhsSupported) {
-          ImGui::PushStyleColor(ImGuiCol_Text,
-                                ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
-          ImGui::TextWrapped("%s",
-                             "Meshed IHS needs internal-channels or bath cooling — any base-wetting "
-                             "mode would flood the slab flanks and exposed underside, so the solve "
-                             "refuses.");
-          ImGui::PopStyleColor();
-        }
 
         textColored(kMuted, "TIM1");
         if (ImGui::IsItemHovered())
@@ -783,14 +763,13 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             ImGui::TextWrapped("%s",
                                ("TIM2 (IHS→plate) = " + ca::fmt(md->tim2R, 2) + " K·mm²/W").c_str());
             ImGui::PopStyleColor();
-            // β review ui MINOR-2: the apply is gated EXACTLY like the primary enable — disabled
-            // on an unsupported mode (the mode copy renders above), and disabled for a source
-            // outside/straddling a pre-existing slab (writing engine-ignored splits would look
-            // like it worked). The no-slab case stays enabled: it creates a covering slab.
+            // β review ui MINOR-2: the apply is disabled for a source outside/straddling a
+            // pre-existing slab (writing engine-ignored splits would look like it worked). The
+            // no-slab case stays enabled: it creates a covering slab. D-E8γ-3 dropped the mode gate.
             const bool applyOffSlab =
                 st.plate.ihsBlock.has_value() && (slabClass == ca::RectSlabClass::Outside ||
                                                   slabClass == ca::RectSlabClass::Partial);
-            ImGui::BeginDisabled(!calcIhsSupported || applyOffSlab);
+            ImGui::BeginDisabled(applyOffSlab);
             if (ImGui::Button("Apply to split TIMs")) {
               cryo::IhsBlockSpec nextIhs =
                   st.plate.ihsBlock.has_value()
@@ -811,7 +790,7 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                   "%s",
                   "Seed the mesh slab thickness and write this source's split tim1R/tim2R "
                   "(0 clears)");
-            if (calcIhsSupported && applyOffSlab)
+            if (applyOffSlab)
               textColored(kMuted, "source outside the IHS footprint");
           }
         }
