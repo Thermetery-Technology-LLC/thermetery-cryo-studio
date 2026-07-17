@@ -61,6 +61,9 @@ struct PlateLabAdapterState {
 /// against the gated defaultIhs().
 struct ContactStackCalcState {
   std::optional<int> openFor;
+  /// E8β (D-E8-3): meshed mode — the IHS layer writes ihsBlock.thicknessMm, the TIMs write the
+  /// per-source split tim1R/tim2R. Off ⇒ the lumped mode (composes one R″, arbitrary stacks).
+  bool meshed{false};
   std::string tim1Id{"arctic-mx4"};
   double tim1BltMm{0.05};
   bool ihsOn{false};

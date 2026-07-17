@@ -11,6 +11,7 @@ import { loadPresets } from '../../engine/plate';
 import {
   contactMaterials,
   contactStackBreakdown,
+  contactStackMeshed,
   defaultIhs,
   type ContactStackInputs,
 } from '../../engine/plate/contactMaterials';
@@ -21,9 +22,12 @@ import {
   applyLoadPreset,
   beginDrag,
   beginMarquee,
+  classifyRectSlab,
+  defaultIhsBlock,
   dragSources,
   endDrag,
   endMarquee,
+  ihsBlockSupported,
   initialLoadMapUiState,
   marqueeBand,
   moveMarquee,
@@ -33,11 +37,14 @@ import {
   sourceSvgRect,
   withAddedSource,
   withDuplicatedSource,
+  withIhsBlockGeom,
+  withIhsBlockThickness,
   withoutSource,
   withPatchedSource,
   withPatchedTec,
   withToggledTec,
   withTypedGeom,
+  type IhsGeomField,
   type LoadMapDragMode,
   type LoadMapUiState,
 } from './loadMapModel';
@@ -48,10 +55,14 @@ import NumberField from './NumberField';
  * survive row switches, and any structural change (add/dup/remove/preset) closes the panel. */
 interface StackCalcUiState extends ContactStackInputs {
   openFor: number | null;
+  /** E8β (D-E8-3): meshed mode — the IHS layer writes ihsBlock.thicknessMm, the TIMs write the
+   * per-source split tim1R/tim2R. Off ⇒ the lumped mode (composes one R″, arbitrary stacks). */
+  meshed: boolean;
 }
 
 const initialStackCalcState: StackCalcUiState = {
   openFor: null,
+  meshed: false,
   tim1Id: 'arctic-mx4',
   tim1BltMm: 0.05,
   ihsOn: false,
@@ -73,7 +84,8 @@ export default function LoadMapEditor() {
   const uiRef = useRef<LoadMapUiState>(ui);
   const [calc, setCalc] = useState<StackCalcUiState>(initialStackCalcState);
   // Table + arithmetic live in the engine (contactMaterials.ts) — never re-derived here.
-  const calcBreakdown = calc.openFor !== null ? contactStackBreakdown(calc) : null;
+  const calcBreakdown = calc.openFor !== null && !calc.meshed ? contactStackBreakdown(calc) : null;
+  const calcMeshed = calc.openFor !== null && calc.meshed ? contactStackMeshed(calc) : null;
 
   const commitUi = (next: LoadMapUiState) => {
     uiRef.current = next;
@@ -87,6 +99,11 @@ export default function LoadMapEditor() {
 
   const sources = plate.load.sources;
   const total = totalPower(sources);
+
+  // E8β meshed-IHS block (D-E8-1/2): one slab per plate, edited here alongside the load map.
+  const ihsBlock = plate.ihsBlock;
+  const ihsActive = ihsBlock !== undefined;
+  const ihsSupported = ihsBlockSupported(plate.wettedMode);
 
   const linkedNode = nodes.find(
     (n) => n.data.kind === 'coldplate' && n.data.linkedToPlateLab === true,
@@ -209,6 +226,37 @@ export default function LoadMapEditor() {
     });
   };
 
+  // E8β meshed-IHS block handlers (D-E8-1/2). Toggle seeds a default footprint over the sources /
+  // clears; footprint + thickness commit snap+clamp through the pure model.
+  const toggleIhs = (enabled: boolean) => {
+    setPlate({ ihsBlock: enabled ? defaultIhsBlock(sources, plateW, plateD) : undefined });
+  };
+  const commitIhsGeom = (field: IhsGeomField, mm: number) => {
+    if (!ihsBlock) return;
+    setPlate({ ihsBlock: withIhsBlockGeom(ihsBlock, field, mm, plateW, plateD) });
+  };
+  const commitIhsThickness = (mm: number) => {
+    if (!ihsBlock) return;
+    setPlate({ ihsBlock: withIhsBlockThickness(ihsBlock, mm) });
+  };
+
+  // E8β (D-E8-3) meshed calculator apply: the IHS layer writes the mesh slab thickness (seeding a
+  // default footprint over the sources when none exists yet); the TIM layers write this source's
+  // split tim1R/tim2R (clearing any lumped R″ — the two representations never mix on one source).
+  const applyMeshedStack = (idx: number) => {
+    const meshed = contactStackMeshed(calc);
+    if (!meshed) return;
+    const nextIhs = ihsBlock
+      ? { ...ihsBlock, thicknessMm: meshed.thicknessMm }
+      : { ...defaultIhsBlock(sources, plateW, plateD), thicknessMm: meshed.thicknessMm };
+    setPlate({ ihsBlock: nextIhs });
+    patchSource(idx, {
+      tim1R: meshed.tim1R > 0 ? meshed.tim1R : undefined,
+      tim2R: meshed.tim2R > 0 ? meshed.tim2R : undefined,
+      contactResistance: undefined,
+    });
+  };
+
   return (
     <section className="pl-panel">
       <div className="pl-panel-head">
@@ -323,6 +371,66 @@ export default function LoadMapEditor() {
       ) : null}
       {ui.presetWarn ? <p className="warn-text">{ui.presetWarn}</p> : null}
 
+      {/* E8β meshed-IHS block (D-E8-1/2): one fused-copper slab under the sources, solved in the
+          mesh (spreading-resolved) rather than a lumped R″. The D-E8-2 mode restriction is
+          surfaced HERE (the enable disables + explains) — not just a post-solve warning. */}
+      <div className="src-calc" onClick={(e) => e.stopPropagation()}>
+        <label
+          className="vp-check"
+          title="Enable a fused copper IHS/lid slab under the sources — solved in the mesh (spreading-resolved), not a lumped R″."
+        >
+          <input
+            type="checkbox"
+            checked={ihsActive}
+            disabled={!ihsSupported && !ihsActive}
+            onChange={(e) => toggleIhs(e.currentTarget.checked)}
+          />
+          <span>Meshed IHS block</span>
+        </label>
+        {!ihsSupported ? (
+          <p className="warn-text">
+            Meshed IHS needs internal-channels or bath cooling — any base-wetting mode would flood
+            the slab flanks and exposed underside, so the solve refuses.
+          </p>
+        ) : null}
+        {ihsActive ? (
+          <>
+            <div className="src-geom src-calc-grid">
+              {(['x', 'y', 'w', 'd'] as const).map((field) => (
+                <label key={field} className="src-geom-cell">
+                  <span>{field}</span>
+                  <NumberField
+                    value={toMm(ihsBlock[field])}
+                    digits={1}
+                    min={0}
+                    step={0.5}
+                    suffix="mm"
+                    ariaLabel={`IHS block ${field}`}
+                    onCommit={(mm) => commitIhsGeom(field, mm)}
+                  />
+                </label>
+              ))}
+              <label className="src-geom-cell" title="IHS slab thickness (the mesh grows down by ceil(t/dx) layers)">
+                <span>t IHS</span>
+                <NumberField
+                  value={ihsBlock.thicknessMm}
+                  digits={2}
+                  min={0.1}
+                  step={0.5}
+                  suffix="mm"
+                  ariaLabel="IHS block thickness"
+                  onCommit={commitIhsThickness}
+                />
+              </label>
+            </div>
+            <p className="hint">
+              The IHS inherits the plate material (single-material — a different-k IHS is out of
+              scope). Sources fully inside the slab use split TIM1/TIM2 instead of a lumped R″.
+            </p>
+          </>
+        ) : null}
+      </div>
+
       <div className="src-list">
         {sources.map((s, i) => (
           <div
@@ -431,20 +539,67 @@ export default function LoadMapEditor() {
               </label>
               {/* E5/α: R″ contact resistance in vendor-datasheet units. Display `?? 0`,
                   commit >0 else clear — the refrigerantCharge canonical-absent pattern
-                  (0 = direct contact ⇒ absent key ⇒ pre-E5-identical results). */}
-              <label className="src-geom-cell src-rcell" title="0 = direct contact (no IHS/TIM stack)">
-                <span>R″</span>
-                <NumberField
-                  value={s.contactResistance ?? 0}
-                  digits={1}
-                  min={0}
-                  step={5}
-                  suffix="K·mm²/W"
-                  ariaLabel={`Source ${i + 1} contact resistance`}
-                  onCommit={(v) => patchSource(i, { contactResistance: v > 0 ? v : undefined })}
-                />
-              </label>
+                  (0 = direct contact ⇒ absent key ⇒ pre-E5-identical results). E8β (D-E8-3): a
+                  source fully INSIDE the active slab relabels R″ to the split TIM1/TIM2 pair (the
+                  lumped R″ is wrong by construction — the two representations never mix). */}
+              {classifyRectSlab(s, ihsBlock) === 'inside' ? (
+                <>
+                  <label
+                    className="src-geom-cell src-rcell"
+                    title="Die→IHS interface R″, charged at die flux (the meshed slab replaces the lumped R″)"
+                  >
+                    <span>TIM1</span>
+                    <NumberField
+                      value={s.tim1R ?? 0}
+                      digits={2}
+                      min={0}
+                      step={1}
+                      suffix="K·mm²/W"
+                      ariaLabel={`Source ${i + 1} TIM1 split`}
+                      onCommit={(v) =>
+                        patchSource(i, { tim1R: v > 0 ? v : undefined, contactResistance: undefined })
+                      }
+                    />
+                  </label>
+                  <label
+                    className="src-geom-cell src-rcell"
+                    title="IHS→plate interface R″, charged post-spread (the meshed slab replaces the lumped R″)"
+                  >
+                    <span>TIM2</span>
+                    <NumberField
+                      value={s.tim2R ?? 0}
+                      digits={2}
+                      min={0}
+                      step={1}
+                      suffix="K·mm²/W"
+                      ariaLabel={`Source ${i + 1} TIM2 split`}
+                      onCommit={(v) =>
+                        patchSource(i, { tim2R: v > 0 ? v : undefined, contactResistance: undefined })
+                      }
+                    />
+                  </label>
+                </>
+              ) : (
+                <label className="src-geom-cell src-rcell" title="0 = direct contact (no IHS/TIM stack)">
+                  <span>R″</span>
+                  <NumberField
+                    value={s.contactResistance ?? 0}
+                    digits={1}
+                    min={0}
+                    step={5}
+                    suffix="K·mm²/W"
+                    ariaLabel={`Source ${i + 1} contact resistance`}
+                    onCommit={(v) => patchSource(i, { contactResistance: v > 0 ? v : undefined })}
+                  />
+                </label>
+              )}
             </div>
+            {classifyRectSlab(s, ihsBlock) === 'partial' ? (
+              <p className="warn-text">
+                This source straddles the IHS slab edge — the solve refuses (a source must lie fully
+                inside or fully outside the slab). Move it or resize the slab.
+              </p>
+            ) : null}
             {/* E5β stack calculator — stateless convenience (D-E5-2): composes the single R″
                 from a TIM/IHS stack and writes it through the canonical-absent-at-0 path.
                 Inputs are UI-local and NOT persisted; per-layer terms render unit-labeled
@@ -465,6 +620,25 @@ export default function LoadMapEditor() {
               </label>
               {calc.openFor === i ? (
                 <>
+                  {/* E8β (D-E8-3): mode toggle. Meshed ⇒ the IHS layer feeds the mesh slab
+                      thickness and the TIMs write this source's split tim1R/tim2R; lumped ⇒ one R″. */}
+                  <label
+                    className="vp-check"
+                    title="Meshed: the IHS is solved in the mesh (spreading-resolved) and the two TIMs write split tim1R/tim2R. Lumped: compose one R″ (arbitrary stacks, no slab)."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={calc.meshed}
+                      onChange={(e) => setCalc({ ...calc, meshed: e.currentTarget.checked })}
+                    />
+                    <span>Meshed IHS mode</span>
+                  </label>
+                  {calc.meshed && !ihsSupported ? (
+                    <p className="warn-text">
+                      Meshed IHS needs internal-channels or bath cooling — any base-wetting mode
+                      would flood the slab flanks and exposed underside, so the solve refuses.
+                    </p>
+                  ) : null}
                   <div className="src-geom src-calc-grid">
                     <label
                       className="src-geom-cell src-rcell"
@@ -500,48 +674,75 @@ export default function LoadMapEditor() {
                       />
                     </label>
                   </div>
-                  <label
-                    className="vp-check"
-                    title="Analytic IHS slab R″ = t/k — a 1-D term; lateral spreading in the IHS is not modeled"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={calc.ihsOn}
-                      onChange={(e) => setCalc({ ...calc, ihsOn: e.currentTarget.checked })}
-                    />
-                    <span>IHS</span>
-                  </label>
-                  {calc.ihsOn ? (
-                    <div className="src-geom src-calc-grid">
-                      <label className="src-geom-cell" title="IHS slab thickness">
-                        <span>t IHS</span>
-                        <NumberField
-                          value={calc.ihsThicknessMm}
-                          digits={2}
-                          min={0}
-                          step={0.5}
-                          suffix="mm"
-                          ariaLabel={`Source ${i + 1} IHS thickness`}
-                          onCommit={(v) => setCalc({ ...calc, ihsThicknessMm: v })}
-                        />
-                      </label>
+                  {calc.meshed ? (
+                    // Meshed: the slab is always present and single-material (plate k); only its
+                    // thickness is a calculator input (it feeds ihsBlock.thicknessMm on apply).
+                    <>
+                      <div className="src-geom src-calc-grid">
+                        <label className="src-geom-cell" title="IHS slab thickness">
+                          <span>t IHS</span>
+                          <NumberField
+                            value={calc.ihsThicknessMm}
+                            digits={2}
+                            min={0.1}
+                            step={0.5}
+                            suffix="mm"
+                            ariaLabel={`Source ${i + 1} IHS thickness`}
+                            onCommit={(v) => setCalc({ ...calc, ihsThicknessMm: v })}
+                          />
+                        </label>
+                      </div>
+                      <p className="hint">
+                        The meshed IHS is solved in the grid at the plate material k (single-material
+                        — a different-k IHS is out of scope).
+                      </p>
+                    </>
+                  ) : (
+                    <>
                       <label
-                        className="src-geom-cell"
-                        title="IHS thermal conductivity (390 = copper, the default)"
+                        className="vp-check"
+                        title="Analytic IHS slab R″ = t/k — a 1-D term; lateral spreading in the IHS is not modeled"
                       >
-                        <span>k IHS</span>
-                        <NumberField
-                          value={calc.ihsKWmK}
-                          digits={0}
-                          min={1}
-                          step={10}
-                          suffix="W/(m·K)"
-                          ariaLabel={`Source ${i + 1} IHS conductivity`}
-                          onCommit={(v) => setCalc({ ...calc, ihsKWmK: v })}
+                        <input
+                          type="checkbox"
+                          checked={calc.ihsOn}
+                          onChange={(e) => setCalc({ ...calc, ihsOn: e.currentTarget.checked })}
                         />
+                        <span>IHS</span>
                       </label>
-                    </div>
-                  ) : null}
+                      {calc.ihsOn ? (
+                        <div className="src-geom src-calc-grid">
+                          <label className="src-geom-cell" title="IHS slab thickness">
+                            <span>t IHS</span>
+                            <NumberField
+                              value={calc.ihsThicknessMm}
+                              digits={2}
+                              min={0}
+                              step={0.5}
+                              suffix="mm"
+                              ariaLabel={`Source ${i + 1} IHS thickness`}
+                              onCommit={(v) => setCalc({ ...calc, ihsThicknessMm: v })}
+                            />
+                          </label>
+                          <label
+                            className="src-geom-cell"
+                            title="IHS thermal conductivity (390 = copper, the default)"
+                          >
+                            <span>k IHS</span>
+                            <NumberField
+                              value={calc.ihsKWmK}
+                              digits={0}
+                              min={1}
+                              step={10}
+                              suffix="W/(m·K)"
+                              ariaLabel={`Source ${i + 1} IHS conductivity`}
+                              onCommit={(v) => setCalc({ ...calc, ihsKWmK: v })}
+                            />
+                          </label>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                   <label className="vp-check" title="Second interface: IHS to cold plate">
                     <input
                       type="checkbox"
@@ -611,6 +812,30 @@ export default function LoadMapEditor() {
                         }}
                       >
                         Apply to R″
+                      </button>
+                    </>
+                  ) : null}
+                  {calcMeshed ? (
+                    <>
+                      <span className="src-meta src-calc-row">
+                        TIM1 (die→IHS) = {fmt(calcMeshed.tim1R, 2)} K·mm²/W
+                      </span>
+                      <span className="src-meta src-calc-row">
+                        IHS slab = {fmt(calcMeshed.thicknessMm, 2)} mm (meshed, solved)
+                      </span>
+                      <span className="src-meta src-calc-row">
+                        TIM2 (IHS→plate) = {fmt(calcMeshed.tim2R, 2)} K·mm²/W
+                      </span>
+                      <button
+                        type="button"
+                        className="pl-btn"
+                        title="Seed the mesh slab thickness and write this source's split tim1R/tim2R (0 clears)"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          applyMeshedStack(i);
+                        }}
+                      >
+                        Apply to split TIMs
                       </button>
                     </>
                   ) : null}

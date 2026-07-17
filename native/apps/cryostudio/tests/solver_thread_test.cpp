@@ -9,10 +9,13 @@
 
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>
+#include <memory>
 #include <string>
 #include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
+#include "cryo/app/loadmap.hpp"    // applyPreset / PresetApplication (E8β meshed-preset app path)
 #include "cryo/plate/channels/supercritical/scTable.hpp"
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/stl.hpp"      // meshBounds (E8β plate footprint)
 #include "cryo/props.hpp"
 #endif
 
@@ -541,6 +544,113 @@ void checkShowcasePresetAppPaths() {
   check(hasCode(sco2.warnings, "SC_EXPERIMENTAL"), "app-path sco2-block is loudly EXPERIMENTAL");
   check(noCritical(sco2.warnings), "app-path sco2-block: no critical warning");
 }
+
+// E8β — the meshed Threadripper LOAD preset through the REAL native app path (applyPreset →
+// plate state (sources + ihsBlock) → plateInput → preparePlateRun → simulatePlate), the seam the
+// loadmap editor drives. The slab must reach the engine input, decorate the solve with the meshed
+// extras (onIhs / spreadRatio / split TIMs / e8-ihs provenance), and be BIT-IDENTICAL to a direct
+// engine call (no self-generated constants — the checkSolveForAppPath idiom); a solveFor
+// designation on a meshed source round-trips (D-E8-7). Web twin: src/store/ihsAppPath.test.ts.
+void checkIhsAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  const cryo::TriangleMesh mesh = cryo::plate::generateThreadripperPlate();
+  const cryo::plate::MeshBounds mb = cryo::plate::meshBounds(mesh);
+  const double plateW = mb.max[0] - mb.min[0];
+  const double plateD = mb.max[1] - mb.min[1];
+
+  const std::optional<cryo::app::PresetApplication> app =
+      cryo::app::applyPreset("threadripper", 1400.0, plateW, plateD);
+  check(app.has_value() && app->ihsBlock.has_value(),
+        "ihs app path: the meshed Threadripper preset centers a slab onto the plate");
+  if (!app.has_value() || !app->ihsBlock.has_value()) return;
+
+  cryo::app::AppState st;
+  st.plate.mesh = std::make_shared<const cryo::TriangleMesh>(mesh);
+  st.plate.voxelSize = 0.001;
+  st.plate.material = cryo::PlateMaterial{"Copper", 390};
+  st.plate.hCoolant = 10000;
+  st.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;
+  st.plate.tcoolantManual = 300;
+  st.plate.wettedMode = cryo::WettedMode::InternalChannels;  // a D-E8-2 supported mode
+  st.plate.load.sources = app->sources;
+  st.plate.ihsBlock = app->ihsBlock;
+
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "ihs app path: the session assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->ihsBlock.has_value() &&
+            input->ihsBlock->thicknessMm == app->ihsBlock->thicknessMm &&
+            input->ihsBlock->w == app->ihsBlock->w && input->ihsBlock->x == app->ihsBlock->x,
+        "ihs app path: the slab threads verbatim into plateInput");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  cryo::PlateSimResult rApp = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                         prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) rApp.warnings.push_back(w);
+  check(rApp.ok, "ihs app path: the meshed E0 solve succeeds");
+  check(rApp.provenance.has_value() &&
+            rApp.provenance->engineVersion == std::string(cryo::E8_IHS_ENGINE_VERSION),
+        "ihs app path: the solve stamps e8-ihs provenance (slab active)");
+  check(rApp.contactSources.has_value() && rApp.contactSources->size() == 9,
+        "ihs app path: nine on-slab contact sources");
+  if (rApp.contactSources.has_value()) {
+    for (const cryo::ContactSourceResult& c : *rApp.contactSources) {
+      check(c.onIhs.has_value() && *c.onIhs && c.spreadRatio.has_value() && *c.spreadRatio > 1.0 &&
+                c.tim1R.has_value() && *c.tim1R > 0.0 && c.tim2R.has_value() && *c.tim2R > 0.0 &&
+                c.contactResistance == 0.0,
+            "ihs app path: every source carries the meshed split-TIM decoration");
+    }
+  }
+
+  // Bit-identical to a DIRECT engine call on the same input (no self-generated constant — the
+  // app-path threading is proven by equality with the engine, per the checkSolveForAppPath idiom).
+  cryo::PlateSimResult rDirect = cryo::plate::simulatePlate(*input, std::nullopt);
+  check(rDirect.contactSources.has_value() && rApp.contactSources.has_value() &&
+            rDirect.contactSources->size() == rApp.contactSources->size(),
+        "ihs app path: direct engine call agrees on the contact-source count");
+  if (rDirect.contactSources.has_value() && rApp.contactSources.has_value() &&
+      rDirect.contactSources->size() == rApp.contactSources->size()) {
+    bool identical = true;
+    for (size_t i = 0; i < rApp.contactSources->size(); ++i) {
+      const cryo::ContactSourceResult& a = (*rApp.contactSources)[i];
+      const cryo::ContactSourceResult& d = (*rDirect.contactSources)[i];
+      identical = identical && a.junctionTemp == d.junctionTemp && a.spreadRatio == d.spreadRatio &&
+                  a.tim1R == d.tim1R && a.tim2R == d.tim2R && a.onIhs == d.onIhs;
+    }
+    check(identical,
+          "ihs app path: app-path decoration is bit-identical to the direct engine call");
+  }
+
+  // solveFor on a meshed on-slab source round-trips: the objective reads the split-TIM junction
+  // (D-E8-7), so the found power puts the IO die's meshed junction at the limit.
+  st.plate.solveFor = cryo::app::SolveForUiState{true, "IO die", 360.0};
+  const std::optional<cryo::PlateSimInput> sfInput = st.plateInput();
+  check(sfInput.has_value() && sfInput->solveFor.has_value() &&
+            sfInput->solveFor->label == "IO die",
+        "ihs app path: session solveFor threads into the meshed plateInput");
+  if (sfInput.has_value()) {
+    cryostudio::PlatePrepResult sfPrep = cryostudio::preparePlateRun(*props, *sfInput);
+    cryo::PlateSimResult rSf = cryo::plate::simulatePlate(sfPrep.input, sfPrep.table, nullptr, {},
+                                                          sfPrep.liquidTable, sfPrep.scTable);
+    check(rSf.ok && rSf.solveForResult.has_value(),
+          "ihs app path: the meshed solveFor produces a result");
+    if (rSf.solveForResult.has_value() && rSf.contactSources.has_value()) {
+      const cryo::SolveForResult& sfr = *rSf.solveForResult;
+      check(sfr.label == "IO die", "ihs app path: solveFor matched the designated meshed source");
+      const cryo::ContactSourceResult* io = nullptr;
+      for (const cryo::ContactSourceResult& c : *rSf.contactSources)
+        if (c.label.has_value() && *c.label == "IO die") io = &c;
+      check(io != nullptr && io->onIhs.has_value() && *io->onIhs,
+            "ihs app path: the designated IO die solved on-slab");
+      if (sfr.achievedJunctionTemp.has_value() && io != nullptr) {
+        check(std::abs(io->junctionTemp - *sfr.achievedJunctionTemp) < 1e-6,
+              "ihs app path: solveFor objective read the meshed junction (D-E8-7)");
+        check(std::abs(*sfr.achievedJunctionTemp - 360.0) < 0.1,
+              "ihs app path: the found power puts the meshed junction at the 360 K limit");
+      }
+    }
+  }
+}
 #endif  // CRYO_HAVE_COOLPROP
 
 cryo::PlateSimInput sampleInput() {
@@ -589,7 +699,8 @@ int main() {
   checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
   checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
   checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
-  checkShowcasePresetAppPaths(); // this lane — the four E7 mode-showcase presets, app path
+  checkShowcasePresetAppPaths(); // E7 — the four mode-showcase presets, app path
+  checkIhsAppPath();            // E8β — the meshed Threadripper preset through the app path
 #endif
   return failures == 0 ? 0 : 1;
 }

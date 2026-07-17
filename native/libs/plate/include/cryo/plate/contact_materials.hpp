@@ -107,4 +107,16 @@ struct ContactStackBreakdown {
 /// its unit in the UIs). nullopt when a material id is unknown (the UI renders nothing).
 std::optional<ContactStackBreakdown> contactStackBreakdown(const ContactStackInputs& inputs);
 
+/// E8β (D-E8-3) MESHED-mode output of the same calculator inputs: the two TIM bond lines become
+/// the per-source split resistances tim1R/tim2R (K·mm²/W) and the IHS thickness feeds the mesh
+/// slab ihsBlock.thicknessMm (the IHS is SOLVED in the mesh, single-material plate k — not a
+/// lumped term). tim2R is 0 when TIM2 is off (canonical-absent-at-0 on apply). nullopt on an
+/// unknown material id. Mirror of contactStackMeshed in contactMaterials.ts.
+struct ContactStackMeshed {
+  double tim1R{0};
+  double tim2R{0};
+  double thicknessMm{0};
+};
+std::optional<ContactStackMeshed> contactStackMeshed(const ContactStackInputs& inputs);
+
 }  // namespace cryo::plate

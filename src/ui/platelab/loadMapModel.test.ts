@@ -1,18 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { HeatSourceRect } from '../../engine/types';
+import type { HeatSourceRect, IhsBlockSpec } from '../../engine/types';
 import {
   applyLoadPreset,
   beginDrag,
   beginMarquee,
+  classifyRectSlab,
+  defaultIhsBlock,
   dragSources,
   endDrag,
   endMarquee,
+  ihsBlockSupported,
   initialLoadMapUiState,
   marqueeBand,
   moveMarquee,
   plateFootprint,
   reindexAfterRemove,
   selectSource,
+  withIhsBlockGeom,
+  withIhsBlockThickness,
   sourceSvgRect,
   toggleSelected,
   withAddedSource,
@@ -386,5 +391,74 @@ describe('E7γ per-source TEC stage helpers (D-E7-11)', () => {
 
   it('is a no-op patch when the source carries no TEC', () => {
     expect(withPatchedTec(sources, 0, { current: 4 })).toBeNull();
+  });
+});
+
+describe('E8β meshed-IHS block helpers (D-E8-1/2/3)', () => {
+  // A 40×40 slab at (10,10) mm on a 60×60 mm plate (SI meters).
+  const slab: IhsBlockSpec = { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 };
+
+  it('classifyRectSlab: none when no slab, inside / outside / partial otherwise', () => {
+    const inside = { x: 0.02, y: 0.02, w: 0.01, d: 0.01 }; // fully within [10,50]×[10,50]
+    const outside = { x: 0.0, y: 0.0, w: 0.005, d: 0.005 }; // disjoint (below-left of the slab)
+    const partial = { x: 0.008, y: 0.02, w: 0.01, d: 0.01 }; // straddles the left edge (x=10 mm)
+    expect(classifyRectSlab(inside, undefined)).toBe('none');
+    expect(classifyRectSlab(inside, slab)).toBe('inside');
+    expect(classifyRectSlab(outside, slab)).toBe('outside');
+    expect(classifyRectSlab(partial, slab)).toBe('partial');
+    // Edge-flush (rect shares the slab boundary exactly) counts as inside (eps-inclusive).
+    expect(classifyRectSlab({ x: 0.01, y: 0.01, w: 0.04, d: 0.04 }, slab)).toBe('inside');
+  });
+
+  it('ihsBlockSupported: only internalChannels and bath (D-E8-2)', () => {
+    expect(ihsBlockSupported('internalChannels')).toBe(true);
+    expect(ihsBlockSupported('bath')).toBe(true);
+    expect(ihsBlockSupported('allExceptBase')).toBe(false);
+    expect(ihsBlockSupported('floodedPool')).toBe(false);
+  });
+
+  it('defaultIhsBlock: bounding box of the sources + 2 mm margin, clamped; centered when empty', () => {
+    const srcs: HeatSourceRect[] = [
+      { x: 0.02, y: 0.02, w: 0.01, d: 0.01, power: 100 },
+      { x: 0.04, y: 0.03, w: 0.005, d: 0.005, power: 50 },
+    ];
+    const blk = defaultIhsBlock(srcs, 0.06, 0.06);
+    // bbox = [20,45]×[20,35] mm → +2 mm margin → [18,47]×[18,37] mm.
+    expect(blk.x).toBeCloseTo(0.018, 9);
+    expect(blk.y).toBeCloseTo(0.018, 9);
+    expect(blk.x + blk.w).toBeCloseTo(0.047, 9);
+    expect(blk.y + blk.d).toBeCloseTo(0.037, 9);
+    expect(blk.thicknessMm).toBe(3);
+    // Every source lands fully inside the seeded slab.
+    for (const s of srcs) expect(classifyRectSlab(s, blk)).toBe('inside');
+    // Empty ⇒ a centered default; clamped to the plate.
+    const empty = defaultIhsBlock([], 0.06, 0.06);
+    expect(empty.w).toBe(0.04);
+    expect(empty.x).toBeCloseTo(0.01, 9);
+  });
+
+  it('withIhsBlockGeom / withIhsBlockThickness: snap+clamp to the plate; thickness floor', () => {
+    // Moving x keeps the slab inside the plate (clamped to plateW − w).
+    const movedX = withIhsBlockGeom(slab, 'x', 100, 0.06, 0.06); // 100 mm way off-plate
+    expect(movedX.x).toBeCloseTo(0.06 - 0.04, 9); // clamped to plateW − w
+    // Widening clamps to plateW − x.
+    const widened = withIhsBlockGeom(slab, 'w', 100, 0.06, 0.06);
+    expect(widened.w).toBeCloseTo(0.06 - 0.01, 9);
+    // Thickness floors at 0.1 mm.
+    expect(withIhsBlockThickness(slab, 0).thicknessMm).toBe(0.1);
+    expect(withIhsBlockThickness(slab, 2.5).thicknessMm).toBe(2.5);
+  });
+
+  it('applyLoadPreset carries a centered slab for a meshed preset, none for a lumped one', () => {
+    // Threadripper is meshed (carries an ihsBlock); uniform is lumped (none).
+    const tr = applyLoadPreset('threadripper', 1400, 0.088, 0.072)!;
+    expect(tr.ihsBlock).toBeDefined();
+    // Centered: the slab origin is offset by (plate − footprint)/2 from the preset-local origin (0,0).
+    expect(tr.ihsBlock!.x).toBeCloseTo((0.088 - 0.0754) / 2, 9);
+    expect(tr.ihsBlock!.thicknessMm).toBe(3);
+    // Every centered source lands inside the centered slab.
+    for (const s of tr.sources) expect(classifyRectSlab(s, tr.ihsBlock)).toBe('inside');
+    const uni = applyLoadPreset('uniform', 400, 0.06, 0.06)!;
+    expect(uni.ihsBlock).toBeUndefined();
   });
 });

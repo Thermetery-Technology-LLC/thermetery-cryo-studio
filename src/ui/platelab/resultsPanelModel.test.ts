@@ -240,6 +240,40 @@ describe('contact-stack presentation', () => {
     expect(ready(result({ contactSources: [] })).contacts).toEqual([]);
     expect(ready(result()).contacts).toBeNull();
   });
+
+  it('E8β: a meshed on-slab source emits the junction row + an "on IHS" detail row', () => {
+    const view = ready(
+      result({
+        contactSources: [
+          {
+            label: 'die',
+            TbaseAvg: 315.15,
+            appliedPower: 200,
+            contactResistance: 0, // ignored on-slab
+            junctionTemp: 320.15,
+            onIhs: true,
+            spreadRatio: 1.5,
+            tim1R: 2,
+            tim2R: 4,
+          },
+        ],
+      }),
+    );
+    const tooltip = 'meshed IHS · TIM1 2 / TIM2 4 K·mm²/W · spread ×1.5 over 200 W';
+    expect(view.contacts).toHaveLength(2); // one contact source ⇒ two presentation rows
+    expect(view.contacts?.[0]).toEqual({
+      label: 'die',
+      value: '47 °C (+5 K)',
+      tone: 'hot',
+      tooltip,
+    });
+    expect(view.contacts?.[1]).toEqual({
+      label: 'on IHS',
+      value: '×1.5 spread · TIM1 2 / TIM2 4 K·mm²/W',
+      tone: 'default',
+      tooltip,
+    });
+  });
 });
 
 describe('E5γ solve-for-power presentation', () => {

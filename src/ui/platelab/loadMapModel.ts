@@ -6,7 +6,7 @@
  * Coordinates passed to pointer transitions are SVG millimetres. Source
  * geometry and plate dimensions remain SI metres.
  */
-import type { HeatSourceRect, IhsBlockSpec, TecStageSpec } from '../../engine/types';
+import type { HeatSourceRect, IhsBlockSpec, TecStageSpec, WettedMode } from '../../engine/types';
 import { loadPresets } from '../../engine/plate';
 import { canonicalHeatSource, canonicalHeatSources } from '../../domain/plate/loadMap';
 import { defaultTecStageSpec } from '../../domain/plate/tecDefaults';
@@ -432,6 +432,96 @@ export function applyLoadPreset(
       ? null
       : `Preset footprint ${fmtMm(preset.footprintW, 0)} × ${fmtMm(preset.footprintD, 0)} exceeds the plate (${fmtMm(plateW, 0)} × ${fmtMm(plateD, 0)}) — sources overhang the base.`,
   };
+}
+
+// --- E8β meshed-IHS block (D-E8-1/2/3) — pure model consumed by the loadmap editor twins -------
+
+/** Where a heat source lands relative to the active slab footprint (the D-E8-2 coverage classes,
+ * geometric — the engine's authoritative check is at voxel resolution). 'none' = no active slab.
+ * 'inside' ⇒ the R″ cell relabels to the split TIM pair; 'partial' ⇒ the solve would refuse. */
+export type RectSlabClass = 'none' | 'inside' | 'outside' | 'partial';
+
+export function classifyRectSlab(
+  s: Pick<HeatSourceRect, 'x' | 'y' | 'w' | 'd'>,
+  ihsBlock: IhsBlockSpec | undefined,
+): RectSlabClass {
+  if (!ihsBlock) return 'none';
+  const eps = 1e-9;
+  const sx0 = s.x;
+  const sx1 = s.x + s.w;
+  const sy0 = s.y;
+  const sy1 = s.y + s.d;
+  const bx0 = ihsBlock.x;
+  const bx1 = ihsBlock.x + ihsBlock.w;
+  const by0 = ihsBlock.y;
+  const by1 = ihsBlock.y + ihsBlock.d;
+  const inside = sx0 >= bx0 - eps && sx1 <= bx1 + eps && sy0 >= by0 - eps && sy1 <= by1 + eps;
+  if (inside) return 'inside';
+  const disjoint = sx1 <= bx0 + eps || sx0 >= bx1 - eps || sy1 <= by0 + eps || sy0 >= by1 - eps;
+  return disjoint ? 'outside' : 'partial';
+}
+
+/** Wetted modes the meshed slab is allowed with (D-E8-2): those that do NOT wet the plate's
+ * exterior base. Any other mode ⇒ the solve refuses (IHS_WETTED_MODE_UNSUPPORTED); the UI surfaces
+ * this by disabling/explaining the control rather than only warning post-solve. */
+export const IHS_SUPPORTED_MODES: readonly WettedMode[] = ['internalChannels', 'bath'];
+export function ihsBlockSupported(wettedMode: WettedMode): boolean {
+  return IHS_SUPPORTED_MODES.includes(wettedMode);
+}
+
+/** The footprint the IHS-block enable (or the meshed calculator) seeds: the bounding box of the
+ * current sources + a 2 mm margin, clamped to the plate (so every source starts on-slab); a
+ * centered default when there are no sources. Thickness defaults to 3 mm. */
+export function defaultIhsBlock(
+  sources: readonly HeatSourceRect[],
+  plateW: number,
+  plateD: number,
+): IhsBlockSpec {
+  const margin = 0.002;
+  if (sources.length === 0) {
+    const w = Math.min(0.04, plateW);
+    const d = Math.min(0.04, plateD);
+    return { x: (plateW - w) / 2, y: (plateD - d) / 2, w, d, thicknessMm: 3 };
+  }
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const s of sources) {
+    x0 = Math.min(x0, s.x);
+    y0 = Math.min(y0, s.y);
+    x1 = Math.max(x1, s.x + s.w);
+    y1 = Math.max(y1, s.y + s.d);
+  }
+  const bx0 = Math.max(0, x0 - margin);
+  const by0 = Math.max(0, y0 - margin);
+  const bx1 = Math.min(plateW, x1 + margin);
+  const by1 = Math.min(plateD, y1 + margin);
+  return { x: bx0, y: by0, w: bx1 - bx0, d: by1 - by0, thicknessMm: 3 };
+}
+
+export type IhsGeomField = 'x' | 'y' | 'w' | 'd';
+
+/** Commit a typed footprint edit (mm) to the slab, snap+clamp to the plate like withTypedGeom. */
+export function withIhsBlockGeom(
+  ihsBlock: IhsBlockSpec,
+  field: IhsGeomField,
+  valueMm: number,
+  plateW: number,
+  plateD: number,
+): IhsBlockSpec {
+  const next = { ...ihsBlock };
+  const value = snapM(fromMm(valueMm));
+  if (field === 'x') next.x = clamp(value, 0, Math.max(0, plateW - next.w));
+  else if (field === 'y') next.y = clamp(value, 0, Math.max(0, plateD - next.d));
+  else if (field === 'w') next.w = clamp(value, SNAP_M, Math.max(SNAP_M, plateW - next.x));
+  else next.d = clamp(value, SNAP_M, Math.max(SNAP_M, plateD - next.y));
+  return next;
+}
+
+/** Commit a slab-thickness edit (mm, min one voxel-ish floor 0.1 mm). */
+export function withIhsBlockThickness(ihsBlock: IhsBlockSpec, thicknessMm: number): IhsBlockSpec {
+  return { ...ihsBlock, thicknessMm: Math.max(0.1, thicknessMm) };
 }
 
 /** Rendered source rectangle in SVG millimetres (including the visual floor). */

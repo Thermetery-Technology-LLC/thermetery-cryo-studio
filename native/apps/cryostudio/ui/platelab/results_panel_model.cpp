@@ -36,6 +36,8 @@ const std::string kPlusMinus = "\xC2\xB1";
 const std::string kMiddleDot = "\xC2\xB7";
 const std::string kSuperscriptTwo = "\xC2\xB2";
 const std::string kDoublePrime = "\xE2\x80\xB3";
+const std::string kMultiply = "\xC3\x97";       // U+00D7 × (E8β meshed spread readout)
+const std::string kRightArrow = "\xE2\x86\x92";  // U+2192 → (E8β die→IHS / IHS→plate)
 const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
 const std::string kSolving = "Solving" + kEllipsis;
 
@@ -203,14 +205,33 @@ PlateResultsView presentPlateResults(
       const std::string label = contact.label.has_value() && !contact.label->empty()
                                     ? *contact.label
                                     : "source " + std::to_string(index + 1);
-      view.contacts->push_back(row(
-          label,
-          fmtT(contact.junctionTemp) + " (+" +
-              fmt(contact.junctionTemp - contact.TbaseAvg, 1) + " K)",
-          PlateResultTone::Hot,
-          "R" + kDoublePrime + " " + fmt(contact.contactResistance, 1) + " K" +
-              kMiddleDot + "mm" + kSuperscriptTwo + "/W over " +
-              fmt(contact.appliedPower, 1) + " W"));
+      const std::string dT = fmt(contact.junctionTemp - contact.TbaseAvg, 1);
+      const std::string km2w = "K" + kMiddleDot + "mm" + kSuperscriptTwo + "/W";
+      // E8β (D-E8-4): a meshed on-slab source shows its split TIMs + spread ratio (presence-gated
+      // on onIhs) instead of a lumped R″; a second muted "on IHS" row surfaces the meshed extras.
+      // The composed detail/tooltip strings ride the composed-with-variable string-gate exemption.
+      if (contact.onIhs.has_value() && *contact.onIhs) {
+        const std::string t1 = fmt(contact.tim1R.value_or(0.0), 1);
+        const std::string t2 = fmt(contact.tim2R.value_or(0.0), 1);
+        const std::string spread = fmt(contact.spreadRatio.value_or(1.0), 2);
+        const std::string tooltip = "meshed IHS " + kMiddleDot + " TIM1 " + t1 + " / TIM2 " + t2 +
+                                     " " + km2w + " " + kMiddleDot + " spread " + kMultiply +
+                                     spread + " over " + fmt(contact.appliedPower, 1) + " W";
+        view.contacts->push_back(row(label,
+                                     fmtT(contact.junctionTemp) + " (+" + dT + " K)",
+                                     PlateResultTone::Hot, tooltip));
+        view.contacts->push_back(row("on IHS",
+                                     kMultiply + spread + " spread " + kMiddleDot + " TIM1 " + t1 +
+                                         " / TIM2 " + t2 + " " + km2w,
+                                     PlateResultTone::Default, tooltip));
+      } else {
+        view.contacts->push_back(row(
+            label,
+            fmtT(contact.junctionTemp) + " (+" + dT + " K)",
+            PlateResultTone::Hot,
+            "R" + kDoublePrime + " " + fmt(contact.contactResistance, 1) + " " + km2w + " over " +
+                fmt(contact.appliedPower, 1) + " W"));
+      }
     }
   }
 

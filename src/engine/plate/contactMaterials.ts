@@ -245,3 +245,28 @@ export function contactStackBreakdown(inputs: ContactStackInputs): ContactStackB
   for (const row of rows) total += row.rKmm2W;
   return { rows, totalKmm2W: total };
 }
+
+/**
+ * E8β (D-E8-3) MESHED-mode output of the same calculator inputs: the two TIM bond lines become the
+ * per-source split resistances `tim1R`/`tim2R` (K·mm²/W) and the IHS thickness feeds the mesh slab
+ * `ihsBlock.thicknessMm` — the IHS is SOLVED in the mesh (single-material, plate k), not a lumped
+ * term. `tim2R` is 0 when TIM2 is off (canonical-absent-at-0 on apply). Returns null on an unknown
+ * material id (the UI renders nothing). Native twin: contactStackMeshed in contact_materials.cpp.
+ */
+export interface ContactStackMeshed {
+  tim1R: number;
+  tim2R: number;
+  thicknessMm: number;
+}
+
+export function contactStackMeshed(inputs: ContactStackInputs): ContactStackMeshed | null {
+  const tim1 = contactMaterialById(inputs.tim1Id);
+  if (!tim1) return null;
+  const tim2 = inputs.tim2On ? contactMaterialById(inputs.tim2Id) : undefined;
+  if (inputs.tim2On && tim2 === undefined) return null;
+  return {
+    tim1R: contactLayerResistance({ thicknessMm: inputs.tim1BltMm, kWmK: tim1.kWmK }),
+    tim2R: tim2 ? contactLayerResistance({ thicknessMm: inputs.tim2BltMm, kWmK: tim2.kWmK }) : 0,
+    thicknessMm: inputs.ihsThicknessMm,
+  };
+}

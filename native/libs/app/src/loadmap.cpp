@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <variant>
@@ -252,6 +254,81 @@ std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
       break;
   }
   return next;
+}
+
+// --- E8β meshed-IHS block (D-E8-1/2/3) — mirror of loadMapModel.ts ---------------------------
+
+RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
+                               const std::optional<cryo::IhsBlockSpec>& ihsBlock) {
+  if (!ihsBlock.has_value()) return RectSlabClass::None;
+  const double eps = 1e-9;
+  const double sx0 = s.x;
+  const double sx1 = s.x + s.w;
+  const double sy0 = s.y;
+  const double sy1 = s.y + s.d;
+  const double bx0 = ihsBlock->x;
+  const double bx1 = ihsBlock->x + ihsBlock->w;
+  const double by0 = ihsBlock->y;
+  const double by1 = ihsBlock->y + ihsBlock->d;
+  const bool inside = sx0 >= bx0 - eps && sx1 <= bx1 + eps && sy0 >= by0 - eps && sy1 <= by1 + eps;
+  if (inside) return RectSlabClass::Inside;
+  const bool disjoint =
+      sx1 <= bx0 + eps || sx0 >= bx1 - eps || sy1 <= by0 + eps || sy0 >= by1 - eps;
+  return disjoint ? RectSlabClass::Outside : RectSlabClass::Partial;
+}
+
+bool ihsBlockSupported(cryo::WettedMode wettedMode) {
+  return wettedMode == cryo::WettedMode::InternalChannels || wettedMode == cryo::WettedMode::Bath;
+}
+
+cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sources, double plateW,
+                                   double plateD) {
+  const double margin = 0.002;
+  if (sources.empty()) {
+    const double w = std::min(0.04, plateW);
+    const double d = std::min(0.04, plateD);
+    return {(plateW - w) / 2, (plateD - d) / 2, w, d, 3};
+  }
+  double x0 = std::numeric_limits<double>::infinity();
+  double y0 = std::numeric_limits<double>::infinity();
+  double x1 = -std::numeric_limits<double>::infinity();
+  double y1 = -std::numeric_limits<double>::infinity();
+  for (const cryo::HeatSourceRect& s : sources) {
+    x0 = std::min(x0, s.x);
+    y0 = std::min(y0, s.y);
+    x1 = std::max(x1, s.x + s.w);
+    y1 = std::max(y1, s.y + s.d);
+  }
+  const double bx0 = std::max(0.0, x0 - margin);
+  const double by0 = std::max(0.0, y0 - margin);
+  const double bx1 = std::min(plateW, x1 + margin);
+  const double by1 = std::min(plateD, y1 + margin);
+  return {bx0, by0, bx1 - bx0, by1 - by0, 3};
+}
+
+cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, double valueMm,
+                                    double plateW, double plateD) {
+  const double v = snapM(fromMm(valueMm));
+  switch (f) {
+    case GeomField::X:
+      block.x = clamp(v, 0, std::max(0.0, plateW - block.w));
+      break;
+    case GeomField::Y:
+      block.y = clamp(v, 0, std::max(0.0, plateD - block.d));
+      break;
+    case GeomField::W:
+      block.w = clamp(v, kSnapM, std::max(kSnapM, plateW - block.x));
+      break;
+    case GeomField::D:
+      block.d = clamp(v, kSnapM, std::max(kSnapM, plateD - block.y));
+      break;
+  }
+  return block;
+}
+
+cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm) {
+  block.thicknessMm = std::max(0.1, thicknessMm);
+  return block;
 }
 
 // --------------------------------------------------------------------------------------------

@@ -177,6 +177,34 @@ std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
     double plateW, double plateD);
 
 // --------------------------------------------------------------------------------------------
+// E8β meshed-IHS block (D-E8-1/2/3) — pure model consumed by the loadmap editor twin.
+// Mirror of src/ui/platelab/loadMapModel.ts.
+// --------------------------------------------------------------------------------------------
+
+/// Where a source lands relative to the active slab footprint (the D-E8-2 coverage classes,
+/// geometric — the engine's authoritative check is at voxel resolution). None = no active slab;
+/// Inside ⇒ the R″ cell relabels to the split TIM pair; Partial ⇒ the solve would refuse.
+enum class RectSlabClass : uint8_t { None, Inside, Outside, Partial };
+RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
+                               const std::optional<cryo::IhsBlockSpec>& ihsBlock);
+
+/// Wetted modes the meshed slab is allowed with (D-E8-2): internalChannels / bath (those that do
+/// NOT wet the plate's exterior base). Any other mode ⇒ the solve refuses.
+bool ihsBlockSupported(cryo::WettedMode wettedMode);
+
+/// The footprint the IHS-block enable (or meshed calculator) seeds: the bounding box of the
+/// current sources + a 2 mm margin, clamped to the plate (centered default when there are none).
+/// Thickness defaults to 3 mm. Mirror of defaultIhsBlock.
+cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sources, double plateW,
+                                   double plateD);
+
+/// Typed footprint edit (mm) to the slab, snap+clamp to the plate like withTypedGeom.
+cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, double valueMm,
+                                    double plateW, double plateD);
+/// Slab-thickness edit (mm, min 0.1 mm floor).
+cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm);
+
+// --------------------------------------------------------------------------------------------
 // List operations (pure builders — the caller routes results through applyLoadSources)
 // --------------------------------------------------------------------------------------------
 

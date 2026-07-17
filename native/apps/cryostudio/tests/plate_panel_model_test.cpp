@@ -99,6 +99,51 @@ int main() {
           "wrap decision is strict: exact fit stays on the line");
   }
 
+  // ==========================================================================================
+  // E8β meshed-IHS wrap-aware rows — pins the ACTUAL new rows the loadmap editor draws (NOT
+  // tautologies): (a) the IHS-block footprint row x/y/w/d + "t IHS", and (b) the per-source
+  // relabel row x/y/w/d + TIM1 + TIM2 (a source fully inside the slab). Cell widths compose
+  // from the shared kLoadMapFieldWidthPx constant + representative DejaVu-13px labels at uiScale
+  // 1 (x/y/w/d ≈ 8, "t IHS"/"TIM1"/"TIM2" ≈ 34/30; suffix "mm" ≈ 20, "K·mm²/W" ≈ 56; spacing 10,
+  // suffix gap 6). Wrap INDICES are exact for any text width in this regime (±10 px moves no
+  // break); the reachability inequalities are what keep every new cell un-clippable.
+  // ==========================================================================================
+  {
+    const float spacing = 10.0f;
+    const float geomCell =
+        plateRowCellWidth(8.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // x/y/w/d + "mm"
+    const float tIhsCell =
+        plateRowCellWidth(34.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // "t IHS" + "mm"
+    const float timCell =
+        plateRowCellWidth(30.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 56.0f);  // "TIM1" + "K·mm²/W"
+    check(geomCell == 108.0f && tIhsCell == 134.0f && timCell == 166.0f,
+          "E8β: IHS/TIM cell widths compose from the shared kLoadMapFieldWidthPx constant");
+
+    // (a) IHS-block footprint row: x, y, w, d, t IHS. Unwrapped it needs 606 px — past both
+    // panels, so it MUST wrap. The wrap plan matches the established geom-row idiom.
+    const std::vector<float> ihsRow = {geomCell, geomCell, geomCell, geomCell, tIhsCell};
+    const float ihsSingleLine = geomCell * 4.0f + tIhsCell + spacing * 4.0f;
+    check(ihsSingleLine == 606.0f && ihsSingleLine > 400.0f && ihsSingleLine > 340.0f,
+          "E8β: the unwrapped IHS footprint row cannot fit either panel width");
+    check(plateRowWrapPlan(340.0f, spacing, ihsRow) == std::vector<int>({0, 0, 1, 1, 2}),
+          "340us panel: IHS footprint x,y | w,d | t — wraps before the would-clip cells");
+    check(plateRowWrapPlan(400.0f, spacing, ihsRow) == std::vector<int>({0, 0, 0, 1, 1}),
+          "400us panel: IHS footprint x,y,w | d,t — wraps before the would-clip cell");
+
+    // (b) On-slab relabel row: x, y, w, d, TIM1, TIM2 (6 cells). The two wide split-TIM cells
+    // wrap onto their own lines rather than clipping past the panel edge.
+    const std::vector<float> timRow = {geomCell, geomCell, geomCell, geomCell, timCell, timCell};
+    check(plateRowWrapPlan(340.0f, spacing, timRow) == std::vector<int>({0, 0, 1, 1, 2, 3}),
+          "340us panel: relabel x,y | w,d | TIM1 | TIM2 — each wide TIM cell takes its own line");
+    check(plateRowWrapPlan(400.0f, spacing, timRow) == std::vector<int>({0, 0, 0, 1, 1, 2}),
+          "400us panel: relabel x,y,w | d,TIM1 | TIM2 — wraps before the would-clip cells");
+
+    // Reachability: every new cell is narrower than the 340·us minimum column, so a wrapped cell
+    // ALWAYS fits on its fresh line (no cell is ever clipped, at either panel width).
+    check(tIhsCell < 340.0f && timCell < 340.0f,
+          "E8β reachability: IHS thickness + split-TIM cells fit the 340us minimum column");
+  }
+
   // E5β: the stack-calculator view-model defaults cross-pinned against the gated table —
   // ContactStackCalcState spells defaultIhs() as literals to keep plate_lab_view_model.hpp
   // cryo_plate-include-free; this pin makes a one-sided default drift fail here.

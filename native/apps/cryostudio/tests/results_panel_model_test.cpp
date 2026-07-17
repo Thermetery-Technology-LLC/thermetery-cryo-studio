@@ -26,6 +26,7 @@ const std::string kPlusMinus = "\xC2\xB1";
 const std::string kMiddleDot = "\xC2\xB7";
 const std::string kSuperscriptTwo = "\xC2\xB2";
 const std::string kDoublePrime = "\xE2\x80\xB3";
+const std::string kMultiply = "\xC3\x97";  // U+00D7 × (E8β meshed spread readout)
 const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
 
 void check(bool condition, const char* message) {
@@ -177,6 +178,38 @@ int main() {
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   check(!std::get<PlateResultsReadyView>(readyVariant).contacts.has_value(),
         "absent contact field remains absent");
+
+  // E8β: a meshed on-slab source emits the junction row + an "on IHS" detail row (mirror of
+  // resultsPanelModel.test.ts). The composed detail/tooltip ride the composed-with-variable gate
+  // exemption; the "on IHS" literal is manifest-gated.
+  {
+    result = readyResult();
+    cryo::ContactSourceResult meshed;
+    meshed.label = "die";
+    meshed.TbaseAvg = 315.15;
+    meshed.appliedPower = 200.0;
+    meshed.contactResistance = 0.0;  // ignored on-slab
+    meshed.junctionTemp = 320.15;
+    meshed.onIhs = true;
+    meshed.spreadRatio = 1.5;
+    meshed.tim1R = 2.0;
+    meshed.tim2R = 4.0;
+    result.contactSources = std::vector<cryo::ContactSourceResult>{meshed};
+    const auto meshedVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const auto& rows = *std::get<PlateResultsReadyView>(meshedVariant).contacts;
+    const std::string km2w = "K" + kMiddleDot + "mm" + kSuperscriptTwo + "/W";
+    const std::string tooltip = "meshed IHS " + kMiddleDot + " TIM1 2 / TIM2 4 " + km2w + " " +
+                                kMiddleDot + " spread " + kMultiply + "1.5 over 200 W";
+    check(rows.size() == 2, "E8β: one meshed source ⇒ two presentation rows");
+    check(rows.size() == 2 && rows[0].label == "die" &&
+              rows[0].value == "47 " + kDegree + "C (+5 K)" &&
+              rows[0].tooltip == std::optional<std::string>(tooltip),
+          "E8β: the junction row carries Tj + the meshed tooltip");
+    check(rows.size() == 2 && rows[1].label == "on IHS" &&
+              rows[1].value == kMultiply + "1.5 spread " + kMiddleDot + " TIM1 2 / TIM2 4 " + km2w &&
+              rows[1].tooltip == std::optional<std::string>(tooltip),
+          "E8β: the 'on IHS' detail row surfaces spread + split TIMs");
+  }
 
   // E5γ solve-for-power presentation (mirror of resultsPanelModel.test.ts).
   result = readyResult();
