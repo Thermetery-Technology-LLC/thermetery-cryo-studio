@@ -69,6 +69,12 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   input.floodVaporH = plate.floodVaporH.value_or(0.0);
   input.voxelSize = plate.voxelSize.value_or(kDefaultVoxelSize);
   input.load = plate.load.value_or(LoadMap{});
+  // E8/α (D-E8-8, review persistence MAJOR-2): the meshed-IHS slab is PERSISTED (not runtime-only
+  // like solveFor), so lowering must carry it — the web twin derivePlateInput and the interactive
+  // AppState::plateInput() both post-assign it; dropping it here lowered slab designs to FLAT
+  // plates (silently wrong physics on the legacy CLI). The PlateView optional is already the
+  // sanitized value; absent stays absent (byte-identical legacy lowering).
+  input.ihsBlock = plate.ihsBlock;
 
   // Tcoolant: the native standalone has no cycle solve, so selectEffectiveTcoolant always falls
   // back to TcoolantManual — regardless of TcoolantMode ("fromCycle" degrades to it).

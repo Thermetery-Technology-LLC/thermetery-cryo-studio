@@ -38,6 +38,17 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
     json["flooded"] = nullptr;
   }
   json["load"] = input.load;
+  // E8/α (D-E8-8, review persistence MAJOR-3): the canonical INPUT dump must see the slab, or the
+  // --check-input-vs-lower guard is blind to exactly the lowering-drift class MAJOR-2 was (both
+  // sides omitted it ⇒ false MATCH). Present-IFF-set, the plateSectionToOjson field order —
+  // absent emits NO key, so every slab-less legacy dump stays byte-identical.
+  if (input.ihsBlock.has_value()) {
+    json["ihsBlock"] = {{"x", input.ihsBlock->x},
+                        {"y", input.ihsBlock->y},
+                        {"w", input.ihsBlock->w},
+                        {"d", input.ihsBlock->d},
+                        {"thicknessMm", input.ihsBlock->thicknessMm}};
+  }
   json["hAmbient"] =
       input.hAmbient.has_value() ? nlohmann::json(*input.hAmbient) : nlohmann::json(nullptr);
   json["Tambient"] =

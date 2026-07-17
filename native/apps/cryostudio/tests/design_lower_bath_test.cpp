@@ -24,6 +24,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
+#include "cryo/plate/simulate.hpp"
 #include "cryo/types.hpp"
 #include "design_file.hpp"  // cryo::DesignFile (core/src on cryo_core's PUBLIC include path)
 #include "json_adapters.hpp"  // ADL to_json(HeatSourceRect/TecStageSpec) (persist F2 cross-check)
@@ -265,6 +266,77 @@ void assertTecWritersCrossCheck() {
         appTec);
 }
 
+// E8/α (D-E8-8, review persistence MAJOR-2+3): a saved meshed-IHS design lowers to the SAME
+// PlateSimInput the interactive app path assembles — lowerDesign must carry ihsBlock (it is
+// PERSISTED, unlike the runtime-only solveFor), and canonicalPlateInputJson must EMIT it so the
+// --check-input-vs-lower guard can actually see this drift class (before the fix, both paths
+// omitted the slab and the guard false-MATCHed a genuinely diverged pair). Also pins the legacy
+// direction: a slab-less input's canonical dump carries NO ihsBlock key (byte-identical dumps).
+void assertIhsLowerMatchesApp() {
+  cryo::app::AppState app;
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  app.plate.wettedMode = cryo::WettedMode::InternalChannels;
+  app.plate.ihsBlock = cryo::IhsBlockSpec{0.01, 0.01, 0.04, 0.04, 3.0};
+  cryo::HeatSourceRect die;
+  die.x = 0.025;
+  die.y = 0.025;
+  die.w = 0.01;
+  die.d = 0.01;
+  die.power = 200;
+  die.label = "die";
+  die.tim1R = 5.0;
+  die.tim2R = 3.0;
+  app.plate.load.sources = {die};
+
+  const std::optional<cryo::PlateSimInput> appInput = app.plateInput();
+  check(appInput.has_value() && appInput->ihsBlock.has_value(),
+        "IHS app path carries the slab");
+  if (!appInput.has_value()) return;
+
+  const std::string designBytes = app.serializeDesign();
+  cryo::DesignFile design;
+  check(design.open(designBytes).ok, "IHS design re-opens");
+  const cryo::plate::DesignLowerResult lowered = cryo::plate::lowerDesign(design);
+  check(lowered.ok, "IHS design lowers", lowered.error);
+  if (!lowered.ok) return;
+  check(lowered.input.ihsBlock.has_value(), "lowered input carries the slab (MAJOR-2)");
+  if (lowered.input.ihsBlock.has_value()) {
+    const cryo::IhsBlockSpec& ib = *lowered.input.ihsBlock;
+    check(ib.x == 0.01 && ib.y == 0.01 && ib.w == 0.04 && ib.d == 0.04 && ib.thicknessMm == 3.0,
+          "lowered slab fields round-trip byte-for-byte");
+  }
+  check(!lowered.input.load.sources.empty() &&
+            lowered.input.load.sources[0].tim1R.value_or(-1) == 5.0 &&
+            lowered.input.load.sources[0].tim2R.value_or(-1) == 3.0,
+        "lowered load source carries the tim splits (raw load subtree)");
+
+  const nlohmann::json appJson = cryostudio::canonicalPlateInputJson(*appInput);
+  const nlohmann::json lowJson = cryostudio::canonicalPlateInputJson(lowered.input);
+  check(appJson.contains("ihsBlock"), "canonical input dump EMITS the slab (MAJOR-3)");
+  check(appJson == lowJson, "IHS: app-path input == lowerDesign input (slab byte-identical)",
+        appJson == lowJson ? "" : nlohmann::json::diff(lowJson, appJson).dump());
+
+  // Legacy direction: a slab-less input dumps with NO ihsBlock key (absent stays absent — every
+  // pre-E8 input-vs-lower byte pin is untouched; the four bath cases above re-verify it live).
+  cryo::PlateSimInput bare = *appInput;
+  bare.ihsBlock.reset();
+  check(!cryostudio::canonicalPlateInputJson(bare).contains("ihsBlock"),
+        "slab-less canonical dump has no ihsBlock key (legacy byte-identical)");
+
+  // The MAJOR-2 failure class made observable: the LOWERED input genuinely solves the slab
+  // (augmented grid + meshed decoration + e8 provenance) — before the fix it solved a FLAT plate.
+  const cryo::PlateSimResult r = cryo::plate::simulatePlate(lowered.input, std::nullopt);
+  check(r.ok, "lowered slab design solves");
+  check(r.grid.nz == 11 && r.grid.origin[2] < -0.0029,
+        "lowered solve ran the AUGMENTED grid (nz 8+3, origin.z shifted)");
+  check(r.contactSources.has_value() && (*r.contactSources)[0].onIhs.value_or(false),
+        "lowered solve carries the meshed decoration (onIhs)");
+  check(r.provenance.has_value() &&
+            r.provenance->engineVersion == std::string(cryo::E8_IHS_ENGINE_VERSION),
+        "lowered solve stamps e8-ihs provenance");
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +349,7 @@ int main() {
   assertSinglePhaseLowerMatchesApp();     // E7β single-phase
   assertTecRoundTrips();                  // E7γ TEC raw-load round-trip
   assertTecWritersCrossCheck();           // persist F2: loadMapToOjson vs ADL to_json cross-check
+  assertIhsLowerMatchesApp();             // E8α: slab lowering + canonical-dump visibility (MAJOR-2+3)
   if (failures == 0) std::printf("design_lower_bath: OK\n");
   return failures == 0 ? 0 : 1;
 }
