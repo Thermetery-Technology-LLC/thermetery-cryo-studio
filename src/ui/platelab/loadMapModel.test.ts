@@ -10,7 +10,6 @@ import {
   dragSources,
   endDrag,
   endMarquee,
-  ihsBlockSupported,
   initialLoadMapUiState,
   marqueeBand,
   moveMarquee,
@@ -431,13 +430,6 @@ describe('E8β meshed-IHS block helpers (D-E8-1/2/3)', () => {
     expect(
       classifyRectSlab({ ...flushSource, x: flushSource.x + dx / 2 }, centerSlab, dx),
     ).toBe('inside');
-  });
-
-  it('ihsBlockSupported: only internalChannels and bath (D-E8-2)', () => {
-    expect(ihsBlockSupported('internalChannels')).toBe(true);
-    expect(ihsBlockSupported('bath')).toBe(true);
-    expect(ihsBlockSupported('allExceptBase')).toBe(false);
-    expect(ihsBlockSupported('floodedPool')).toBe(false);
   });
 
   it('defaultIhsBlock: bounding box of the sources + 2 mm margin, clamped; centered when empty', () => {

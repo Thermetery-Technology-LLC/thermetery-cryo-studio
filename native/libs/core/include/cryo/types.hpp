@@ -745,9 +745,10 @@ struct PlateSimInput {
   std::optional<SolveForSpec> solveFor;
   /// E8/α (D-E8-1): optional meshed-IHS slab. Present ⇒ the grid is augmented downward by a fused
   /// copper slab under the footprint (origin.z shifts), on-slab sources land on the slab underside
-  /// and get the split-TIM decoration (D-E8-4). Allowed ONLY with internalChannels/bath (D-E8-2);
-  /// any other mode ⇒ IHS_WETTED_MODE_UNSUPPORTED and the solve refuses. A design-file plate-section
-  /// field (D-E8-8), not raw-adoption. Absent ⇒ byte-identical.
+  /// and get the split-TIM decoration (D-E8-4). Supported in EVERY wetted mode (D-E8γ-3 lifted the
+  /// D-E8-2 base-wetting restriction): the slab and mounting annulus are adiabatic load-face-region
+  /// faces (collectBoundaryFaces baseLayers, D-E8γ-1). A design-file plate-section field (D-E8-8),
+  /// not raw-adoption. Absent ⇒ byte-identical.
   std::optional<IhsBlockSpec> ihsBlock;
 };
 
@@ -935,6 +936,11 @@ struct SatTable {
   std::vector<double> cpF;
   std::vector<double> cpG;
   std::vector<double> sigma;  ///< N/m.
+  /// E8/γ (D-E8γ-4): present (and false) IFF the table was built in the 'eos' column mode AND at
+  /// least one transport column (muF/muG/kF/kG) had zero valid rows and was zero-filled — the
+  /// transport-dependent closures are unavailable, the EOS/cp/sigma columns usable. nullopt ⇒
+  /// transport valid (the 'full' default + every eos build whose transport resolved).
+  std::optional<bool> transportValid;
 };
 
 /// E7β subcooled-liquid property table for the single-phase waterblock march (D-E7-9). A

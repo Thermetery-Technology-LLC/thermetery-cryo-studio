@@ -100,6 +100,21 @@ const COLUMN_KEYS = [
 
 type ColumnKey = (typeof COLUMN_KEYS)[number];
 
+/**
+ * D-E8γ-4 column-softness mode.
+ *  - 'full' (default): every non-sigma column is ROW-GATING (a failure drops the whole grid point);
+ *    only sigma is soft. Byte-identical to the pre-γ builder.
+ *  - 'eos': the four TRANSPORT columns (muF/muG/kF/kG) become soft LIKE sigma — a transport-only
+ *    failure keeps the row, back-filled from the nearest valid neighbor; a transport column with
+ *    ZERO valid rows is zero-filled and flags the table `transportValid: false` (+ ONE warning). The
+ *    row-gating columns (Tbubble/Tdew/hF/hG/rhoF/rhoG/cpF/cpG) still drop the row on failure. Used
+ *    ONLY by the floodedPool prep, whose closures consume no transport column (the R1150 unblock).
+ */
+export type SatTableColumns = 'full' | 'eos';
+
+/** The transport columns that are ROW-GATING in 'full' but SOFT (sigma-like) in 'eos'. */
+const TRANSPORT_KEYS = ['muF', 'muG', 'kF', 'kG'] as const;
+
 // ---------------------------------------------------------------------------
 // buildSatTable
 // ---------------------------------------------------------------------------
@@ -118,11 +133,15 @@ type ColumnKey = (typeof COLUMN_KEYS)[number];
  * Per-pressure failures (PropsError) drop that grid point entirely — all
  * columns for the row are dropped together so the remaining rows stay aligned.
  * A point where ONLY sigma fails is kept (sigma back-filled from the nearest
- * valid neighbor; sigma is future-facing and must not gate the whole row).
+ * valid neighbor; sigma is future-facing and must not gate the whole row). In
+ * the 'eos' column mode (D-E8γ-4) the four transport columns join sigma in the
+ * soft set (transport-only failure keeps the row).
  *
  *  - >10% of points dropped ⇒ a `warning`-severity CHANNEL_PROPS_RANGE.
  *  - fewer than 8 valid points ⇒ `{ table: null }` + a `critical`
  *    CHANNEL_PROPS_RANGE (caller falls back to the uniform-BC E0 path).
+ *  - 'eos' only: a transport column with ZERO valid rows ⇒ zero-fill +
+ *    `transportValid: false` + ONE `warning`-severity CHANNEL_PROPS_RANGE.
  */
 export function buildSatTable(
   props: PropsAPI,
@@ -130,10 +149,13 @@ export function buildSatTable(
   pLo: number,
   pHi: number,
   n: number = DEFAULT_N,
+  columns: SatTableColumns = 'full',
 ): { table: SatTable | null; warnings: SimWarning[] } {
   const warnings: SimWarning[] = [];
 
   const count = Math.max(2, Math.floor(n));
+  // D-E8γ-4: in 'eos' the transport columns are evaluated softly (like sigma), not row-gating.
+  const softTransport = columns === 'eos';
 
   // --- Scalars via the PropsAPI helpers. A failure here is fatal for the table.
   let Pcrit: number;
@@ -202,14 +224,32 @@ export function buildSatTable(
   };
   const P: number[] = [];
   const sigmaMissing: boolean[] = [];
+  // D-E8γ-4: per-transport-column missing trackers (all false in 'full', where transport is
+  // row-gating so a kept row always has valid transport). Parallel to the kept rows.
+  const transportMissing: Record<(typeof TRANSPORT_KEYS)[number], boolean[]> = {
+    muF: [],
+    muG: [],
+    kF: [],
+    kG: [],
+  };
+
+  // Evaluate one soft property; a PropsError marks it missing (null). Non-PropsError rethrows.
+  const softProp = (output: string, q: number, Pi: number): number | null => {
+    try {
+      return props.props(output, 'P', Pi, 'Q', q, fluid);
+    } catch (err) {
+      if (!(err instanceof PropsError)) throw err;
+      return null;
+    }
+  };
 
   for (let i = 0; i < count; i++) {
     const lnP = lnLo + ((lnHi - lnLo) * i) / (count - 1);
     const Pi = Math.exp(lnP);
 
-    // Evaluate every non-sigma column first. If ANY of these throws, the whole
-    // grid point is dropped (rows stay aligned). sigma is evaluated last and
-    // separately so a sigma-only failure does not lose the row.
+    // Evaluate every row-gating column first. If ANY of these throws, the whole grid point is
+    // dropped (rows stay aligned). In 'full' the transport columns are row-gating too (evaluated
+    // here); in 'eos' they carry a 0 placeholder here and are evaluated softly below.
     let row: Omit<Record<ColumnKey, number>, 'sigma'> | null = null;
     try {
       row = {
@@ -219,10 +259,10 @@ export function buildSatTable(
         hG: props.props('H', 'P', Pi, 'Q', 1, fluid),
         rhoF: props.props('D', 'P', Pi, 'Q', 0, fluid),
         rhoG: props.props('D', 'P', Pi, 'Q', 1, fluid),
-        muF: props.props('V', 'P', Pi, 'Q', 0, fluid),
-        muG: props.props('V', 'P', Pi, 'Q', 1, fluid),
-        kF: props.props('L', 'P', Pi, 'Q', 0, fluid),
-        kG: props.props('L', 'P', Pi, 'Q', 1, fluid),
+        muF: softTransport ? 0 : props.props('V', 'P', Pi, 'Q', 0, fluid),
+        muG: softTransport ? 0 : props.props('V', 'P', Pi, 'Q', 1, fluid),
+        kF: softTransport ? 0 : props.props('L', 'P', Pi, 'Q', 0, fluid),
+        kG: softTransport ? 0 : props.props('L', 'P', Pi, 'Q', 1, fluid),
         cpF: props.props('C', 'P', Pi, 'Q', 0, fluid),
         cpG: props.props('C', 'P', Pi, 'Q', 1, fluid),
       };
@@ -233,12 +273,27 @@ export function buildSatTable(
     if (row === null) continue;
 
     // sigma is quality-independent; evaluate at Q=0. Failure keeps the row.
-    let sigmaVal: number | null = null;
-    try {
-      sigmaVal = props.props('I', 'P', Pi, 'Q', 0, fluid);
-    } catch (err) {
-      if (!(err instanceof PropsError)) throw err;
-      sigmaVal = null;
+    const sigmaVal = softProp('I', 0, Pi);
+
+    // D-E8γ-4: transport columns — soft ONLY in 'eos'. In 'full' the row values above are
+    // authoritative and every tracker stays false (no back-fill, no flag).
+    let mfMiss = false;
+    let mgMiss = false;
+    let kfMiss = false;
+    let kgMiss = false;
+    if (softTransport) {
+      const mf = softProp('V', 0, Pi);
+      const mg = softProp('V', 1, Pi);
+      const kf = softProp('L', 0, Pi);
+      const kg = softProp('L', 1, Pi);
+      if (mf === null) mfMiss = true;
+      else row.muF = mf;
+      if (mg === null) mgMiss = true;
+      else row.muG = mg;
+      if (kf === null) kfMiss = true;
+      else row.kF = kf;
+      if (kg === null) kgMiss = true;
+      else row.kG = kg;
     }
 
     P.push(Pi);
@@ -248,7 +303,7 @@ export function buildSatTable(
     cols.hG.push(row.hG);
     cols.rhoF.push(row.rhoF);
     cols.rhoG.push(row.rhoG);
-    cols.muF.push(row.muF);
+    cols.muF.push(row.muF); // 0 placeholder if missing; back-filled below
     cols.muG.push(row.muG);
     cols.kF.push(row.kF);
     cols.kG.push(row.kG);
@@ -256,6 +311,10 @@ export function buildSatTable(
     cols.cpG.push(row.cpG);
     cols.sigma.push(sigmaVal ?? 0); // placeholder; filled below
     sigmaMissing.push(sigmaVal === null);
+    transportMissing.muF.push(mfMiss);
+    transportMissing.muG.push(mgMiss);
+    transportMissing.kF.push(kfMiss);
+    transportMissing.kG.push(kgMiss);
   }
 
   const valid = P.length;
@@ -287,8 +346,28 @@ export function buildSatTable(
   // --- Back-fill sigma at any kept row where sigma failed, using the nearest
   // valid neighbor by grid index (ascending scan for the left neighbor, then a
   // descending fallback for the right). Deterministic; documented as
-  // future-facing (sigma has no consumer yet).
-  backfillSigma(cols.sigma, sigmaMissing);
+  // future-facing (sigma has no consumer yet). Sigma all-missing ⇒ 0-fill, no
+  // warning (unlike transport, sigma is not gated).
+  backfillColumn(cols.sigma, sigmaMissing);
+
+  // D-E8γ-4: back-fill each soft transport column ('eos' only — every tracker is false in 'full',
+  // so this is a no-op there). A transport column with ZERO valid rows is zero-filled and named for
+  // ONE aggregate warning; the table is then flagged transportValid: false (post-assigned below).
+  const zeroValidTransport: string[] = [];
+  for (const key of TRANSPORT_KEYS) {
+    const anyValid = backfillColumn(cols[key], transportMissing[key]);
+    if (!anyValid) zeroValidTransport.push(key);
+  }
+  if (zeroValidTransport.length > 0) {
+    warnings.push({
+      code: CHANNEL_PROPS_RANGE,
+      severity: 'warning',
+      message:
+        `buildSatTable('${fluid}'): transport column(s) [${zeroValidTransport.join(', ')}] have no ` +
+        `valid saturation points over [${lo.toExponential(3)}, ${hi.toExponential(3)}] Pa and were ` +
+        `zero-filled — transport-dependent closures are unavailable; the EOS/cp/sigma columns are usable.`,
+    });
+  }
 
   const table: SatTable = {
     fluid,
@@ -310,17 +389,21 @@ export function buildSatTable(
     cpG: Float64Array.from(cols.cpG),
     sigma: Float64Array.from(cols.sigma),
   };
+  // Post-assign the flag ONLY when a transport column was zero-filled — present-IFF-false keeps
+  // every other table (all 'full' builds, and every eos build with valid transport) byte-identical.
+  if (zeroValidTransport.length > 0) table.transportValid = false;
 
   return { table, warnings };
 }
 
 /**
- * Fill sigma placeholders (rows where `missing[i]` is true) from the nearest
- * valid neighbor. If every row is missing sigma, fill with 0 (harmless: sigma
- * has no numeric consumer yet). Deterministic.
+ * Fill placeholders (rows where `missing[i]` is true) from the nearest valid
+ * neighbor. If every row is missing, fill with 0 and return `false` (no valid
+ * row). Ties (equal distance) resolve to the left neighbor for determinism.
+ * Returns whether the column had at least one valid row.
  */
-function backfillSigma(sigma: number[], missing: boolean[]): void {
-  const nRows = sigma.length;
+function backfillColumn(col: number[], missing: boolean[]): boolean {
+  const nRows = col.length;
   let anyValid = false;
   for (let i = 0; i < nRows; i++) {
     if (!missing[i]) {
@@ -329,8 +412,8 @@ function backfillSigma(sigma: number[], missing: boolean[]): void {
     }
   }
   if (!anyValid) {
-    for (let i = 0; i < nRows; i++) sigma[i] = 0;
-    return;
+    for (let i = 0; i < nRows; i++) col[i] = 0;
+    return false;
   }
   for (let i = 0; i < nRows; i++) {
     if (!missing[i]) continue;
@@ -340,19 +423,20 @@ function backfillSigma(sigma: number[], missing: boolean[]): void {
     for (let d = 1; d < nRows; d++) {
       const left = i - d;
       if (left >= 0 && !missing[left]) {
-        sigma[i] = sigma[left];
+        col[i] = col[left];
         filled = true;
         break;
       }
       const right = i + d;
       if (right < nRows && !missing[right]) {
-        sigma[i] = sigma[right];
+        col[i] = col[right];
         filled = true;
         break;
       }
     }
-    if (!filled) sigma[i] = 0; // unreachable given anyValid, but keeps it finite
+    if (!filled) col[i] = 0; // unreachable given anyValid, but keeps it finite
   }
+  return true;
 }
 
 // ---------------------------------------------------------------------------

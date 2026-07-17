@@ -112,7 +112,11 @@ export function prepareFloodedRun(props: PropsAPI, input: PlateSimInput): Channe
   try {
     const pLo = RANGE_LO_FACTOR * flooded.pressure;
     const pHi = RANGE_HI_FACTOR * flooded.pressure;
-    const { table, warnings } = buildSatTable(props, flooded.refrigerant, pLo, pHi);
+    // D-E8γ-4: the flooded pool closure consumes NO transport column (Cooper: pr + M; Zuber CHF:
+    // ρf/ρg/hfg/σ; charge inverse: ρf/ρg/hfg), so build in the 'eos' column mode — an EOS-only
+    // fluid (e.g. R1150/Ethylene, whose μ/k return non-finite both phases) is unblocked while
+    // R134a etc. (valid transport) come out byte-identical. Channels/bath preps stay 'full'.
+    const { table, warnings } = buildSatTable(props, flooded.refrigerant, pLo, pHi, undefined, 'eos');
     return { input, table, warnings };
   } catch (err) {
     const message = err instanceof PropsError ? err.message : err instanceof Error ? err.message : String(err);

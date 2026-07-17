@@ -102,11 +102,21 @@ class PropsAPI {
 /// thread owns props, mirroring "the worker owns props"; see the N3.3 threading design).
 std::unique_ptr<PropsAPI> makeCoolPropBackend();
 
+/// E8/γ (D-E8γ-4) column-softness mode (mirrors satTable.ts SatTableColumns):
+///  - Full (default): every non-sigma column is row-gating; only sigma is soft. Byte-identical to
+///    the pre-γ builder.
+///  - Eos: the four transport columns (muF/muG/kF/kG) become soft LIKE sigma — a transport-only
+///    failure keeps the row (nearest-neighbor back-fill); a transport column with ZERO valid rows
+///    is zero-filled and flags SatTable.transportValid = false (+ ONE warning). Used ONLY by the
+///    floodedPool prep (whose closures consume no transport column — the R1150 unblock).
+enum class SatTableColumns { Full, Eos };
+
 /// N2.1: saturation-table builder — port of satTable.ts buildSatTable (log-spaced knots over
 /// [pLo, pHi] clamped to [Pmin, 0.95·Pcrit]; per-pressure row-drop with sigma back-fill;
 /// >10% dropped ⇒ warning, <8 valid ⇒ critical/E0-fallback semantics surfaced to the caller
 /// via `warnings`). Default n = 128 mirrors the TS march table knot-for-knot (Amendment 2).
 SatTable buildSatTable(PropsAPI& props, const std::string& fluid, double pLo, double pHi,
-                       int n, std::vector<SimWarning>& warnings);
+                       int n, std::vector<SimWarning>& warnings,
+                       SatTableColumns columns = SatTableColumns::Full);
 
 }  // namespace cryo

@@ -700,9 +700,11 @@ export interface PlateSimInput {
   /**
    * E8/α (D-E8-1): optional meshed-IHS slab. Present ⇒ the grid is augmented downward by a fused
    * copper slab under `ihsBlock`'s footprint (origin.z shifts), on-slab sources land on the slab
-   * underside and get the split-TIM decoration (D-E8-4). Allowed ONLY with internalChannels/bath
-   * (D-E8-2); any other mode ⇒ IHS_WETTED_MODE_UNSUPPORTED and the solve refuses. Absent ⇒
-   * byte-identical. Persists (D-E8-8) — a design-file plate-section field, not raw-adoption.
+   * underside and get the split-TIM decoration (D-E8-4). Supported in EVERY wetted mode (D-E8γ-3
+   * lifted the D-E8-2 base-wetting restriction): the slab and mounting annulus are adiabatic
+   * load-face-region faces (collectBoundaryFaces baseLayers, D-E8γ-1), so exterior-wetting modes no
+   * longer wet the flanks. Absent ⇒ byte-identical. Persists (D-E8-8) — a design-file plate-section
+   * field, not raw-adoption.
    */
   ihsBlock?: IhsBlockSpec;
 }
@@ -1001,6 +1003,14 @@ export interface SatTable {
   cpG: Float64Array;
   /** Surface tension, N/m (future correlations; range-guarded like the rest). */
   sigma: Float64Array;
+  /**
+   * E8/γ (D-E8γ-4): present (and false) IFF the table was built in the 'eos' column mode AND at
+   * least one transport column (muF/muG/kF/kG) had zero valid saturation points and was zero-filled
+   * — the transport-dependent closures are unavailable, but the EOS/cp/sigma columns are usable
+   * (the flooded pool closure consumes no transport column). Absent ⇒ transport is valid (the 'full'
+   * default and every eos build whose transport resolved). Post-assigned, never in the literal.
+   */
+  transportValid?: boolean;
 }
 
 /**

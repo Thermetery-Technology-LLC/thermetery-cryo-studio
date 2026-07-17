@@ -39,6 +39,7 @@ import type {
   PlateSimInput,
   PlateSimResult,
   SatTable,
+  SimWarning,
   SupercriticalPropTable,
   SystemResult,
   SystemSpec,
@@ -290,6 +291,12 @@ function satTableFromJson(j: SatTableJson): SatTable {
  * Materialize the plate input from a case, resolving the SatTable when the case
  * runs the E1 per-channel path. `table` is null for an E0 conduction case
  * (no `channels`), which `runPlateSim` runs without a table.
+ *
+ * γ-review MINOR-1 (D-E8γ-4): `prepWarnings` carries the FLOODED site's buildSatTable warnings
+ * so the golden pins the app's prep→result wiring (engine.worker.ts pushes prep.warnings onto
+ * result.warnings AFTER the solve — solveCase reproduces that ordering exactly). Scope: the
+ * flooded site ONLY — the E1 channels prep has the same structural gap, RECORDED out of γ scope
+ * (see the status doc's γ review disposition); every other site keeps dropping them.
  */
 function materializePlate(
   input: PlateCaseInput,
@@ -299,6 +306,7 @@ function materializePlate(
   table: SatTable | null;
   liquidTable: LiquidPropTable | null;
   scTable: SupercriticalPropTable | null;
+  prepWarnings: SimWarning[];
 } {
   const mesh =
     input.generator === 'bathPot'
@@ -342,7 +350,7 @@ function materializePlate(
             'caseRunner: an embedded-table nucleatePool bath case must not carry a SatTable (the table is internal)',
           );
         }
-        return { plateInput, table: null, liquidTable: null, scTable: null };
+        return { plateInput, table: null, liquidTable: null, scTable: null, prepWarnings: [] };
       }
       if (!input.satTableBuild) {
         throw new Error('caseRunner: nucleatePool bath case needs satTableBuild (CoolProp pool table)');
@@ -358,13 +366,13 @@ function materializePlate(
           `caseRunner: buildSatTable('${input.satTableBuild.fluid}') returned no table (${warnings.map((w) => w.code).join(', ')})`,
         );
       }
-      return { plateInput, table: built, liquidTable: null, scTable: null };
+      return { plateInput, table: built, liquidTable: null, scTable: null, prepWarnings: [] };
     }
     // naturalConvection: no SatTable (IPA is internal).
     if (input.satTable || input.satTableBuild) {
       throw new Error('caseRunner: naturalConvection bath case must not carry a SatTable (IPA is internal)');
     }
-    return { plateInput, table: null, liquidTable: null, scTable: null };
+    return { plateInput, table: null, liquidTable: null, scTable: null, prepWarnings: [] };
   }
 
   // E7β single-phase case: consumes a LiquidPropTable (Water, keyed on T), NOT a SatTable. Builds
@@ -388,7 +396,7 @@ function materializePlate(
       ...plateInput,
       channels: { ...input.channels, inletEnthalpy: built.h[0] },
     };
-    return { plateInput: spInput, table: null, liquidTable: built, scTable: null };
+    return { plateInput: spInput, table: null, liquidTable: built, scTable: null, prepWarnings: [] };
   }
 
   // E7ζ supercritical case: consumes a SupercriticalPropTable (CO2, keyed on T at P > Pcrit), NOT a
@@ -412,7 +420,7 @@ function materializePlate(
       ...plateInput,
       channels: { ...input.channels, inletEnthalpy: built.h[0] },
     };
-    return { plateInput: scInput, table: null, liquidTable: null, scTable: built };
+    return { plateInput: scInput, table: null, liquidTable: null, scTable: built, prepWarnings: [] };
   }
 
   // E0 conduction case: no channels and no flooded pool ⇒ no table.
@@ -420,18 +428,24 @@ function materializePlate(
     if (input.satTable || input.satTableBuild) {
       throw new Error('caseRunner: E0 plate case (no channels, no flooded) must not carry a SatTable');
     }
-    return { plateInput, table: null, liquidTable: null, scTable: null };
+    return { plateInput, table: null, liquidTable: null, scTable: null, prepWarnings: [] };
   }
 
   let table: SatTable;
+  let floodedPrepWarnings: SimWarning[] = [];
   if (input.satTable) {
     table = satTableFromJson(input.satTable);
   } else if (input.satTableBuild) {
+    // D-E8γ-4: mirror the worker — the floodedPool prep opts into the 'eos' column mode (transport
+    // soft), E1 channels stay 'full'. R134a etc. come out byte-identical in 'eos' (valid transport).
+    const cols = input.wettedMode === 'floodedPool' ? 'eos' : 'full';
     const { table: built, warnings } = buildSatTable(
       props,
       input.satTableBuild.fluid,
       input.satTableBuild.pLo,
       input.satTableBuild.pHi,
+      undefined,
+      cols,
     );
     if (!built) {
       const codes = warnings.map((w) => w.code).join(', ');
@@ -440,13 +454,16 @@ function materializePlate(
       );
     }
     table = built;
+    // γ-review MINOR-1: the FLOODED site's build warnings ride into the result (the worker's
+    // prepareFloodedRun wiring). The E1 channels site keeps dropping them (recorded gap).
+    if (input.wettedMode === 'floodedPool') floodedPrepWarnings = warnings;
   } else {
     throw new Error(
       'caseRunner: E1/flooded plate case (with channels or flooded) needs satTable or satTableBuild',
     );
   }
 
-  return { plateInput, table, liquidTable: null, scTable: null };
+  return { plateInput, table, liquidTable: null, scTable: null, prepWarnings: floodedPrepWarnings };
 }
 
 /**
@@ -470,8 +487,16 @@ export function solveCase(
     const result = solveSystem(reviveCycleSpec(gcase.input as SystemSpec), props);
     return { result, warningCodes: normalizeWarningCodes(result.warnings) };
   }
-  const { plateInput, table, liquidTable, scTable } = materializePlate(gcase.input as PlateCaseInput, props);
+  const { plateInput, table, liquidTable, scTable, prepWarnings } = materializePlate(
+    gcase.input as PlateCaseInput,
+    props,
+  );
   const result = runPlateSim(plateInput, undefined, table, liquidTable, scTable);
+  // γ-review MINOR-1: mirror the app's prep→result warning wiring EXACTLY — engine.worker.ts
+  // pushes prep.warnings onto result.warnings AFTER the solve (result.warnings.push(...prepWarnings)),
+  // so the golden byte-pins the same order the app produces. Empty everywhere except the flooded
+  // satTableBuild site (see materializePlate).
+  result.warnings.push(...prepWarnings);
   return { result, warningCodes: normalizeWarningCodes(result.warnings) };
 }
 

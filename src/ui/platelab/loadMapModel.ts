@@ -6,7 +6,7 @@
  * Coordinates passed to pointer transitions are SVG millimetres. Source
  * geometry and plate dimensions remain SI metres.
  */
-import type { HeatSourceRect, IhsBlockSpec, TecStageSpec, WettedMode } from '../../engine/types';
+import type { HeatSourceRect, IhsBlockSpec, TecStageSpec } from '../../engine/types';
 import { loadPresets } from '../../engine/plate';
 import { canonicalHeatSource, canonicalHeatSources } from '../../domain/plate/loadMap';
 import { defaultTecStageSpec } from '../../domain/plate/tecDefaults';
@@ -492,13 +492,9 @@ export function classifyRectSlab(
   return contained ? 'inside' : 'edgeFlush';
 }
 
-/** Wetted modes the meshed slab is allowed with (D-E8-2): those that do NOT wet the plate's
- * exterior base. Any other mode ⇒ the solve refuses (IHS_WETTED_MODE_UNSUPPORTED); the UI surfaces
- * this by disabling/explaining the control rather than only warning post-solve. */
-export const IHS_SUPPORTED_MODES: readonly WettedMode[] = ['internalChannels', 'bath'];
-export function ihsBlockSupported(wettedMode: WettedMode): boolean {
-  return IHS_SUPPORTED_MODES.includes(wettedMode);
-}
+// D-E8γ-3: the D-E8-2 wetted-mode restriction is RETIRED — the meshed slab is supported in every
+// wetted mode (its load-face region is adiabatic, collectBoundaryFaces baseLayers). The former
+// IHS_SUPPORTED_MODES / ihsBlockSupported predicate and the UI disable-with-reason it drove are gone.
 
 /** The footprint the IHS-block enable (or the meshed calculator) seeds: the bounding box of the
  * current sources + a 2 mm margin, clamped to the plate (so every source starts on-slab); a

@@ -66,6 +66,16 @@
       "ledgerMode": "delegated",
       "nativeGate": "plate::system"
     },
+    "plate-e8-aeb-ihs": {
+      "kind": "plate-e8",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
+    "plate-e8-flooded-ihs-r1150": {
+      "kind": "plate-flooded",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::flooded_coolprop"
+    },
     "plate-e1-detached-solid": {
       "kind": "plate-e1",
       "ledgerMode": "delegated",

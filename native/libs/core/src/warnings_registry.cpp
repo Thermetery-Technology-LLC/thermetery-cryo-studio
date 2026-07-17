@@ -70,9 +70,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOLVEFOR_NOT_CONVERGED", {kWarn}, "plate/index.ts"},      // non-finite probe / bracket or iteration cap
 
       // ---- E8α meshed IHS (D-E8-1..4): plate/ihs/warnings.ts ----
-      // Cardinalities: WETTED_MODE_UNSUPPORTED once/solve; PARTIAL_OVERLAP once/offending source
-      // (refuses); TIM_SPLIT_IGNORED once/offending source; THIN_GRID once/solve (non-refusing).
-      {"IHS_WETTED_MODE_UNSUPPORTED", {kCrit}, "plate/ihs/warnings.ts"},  // ihsBlock + non-internalChannels/bath mode
+      // Cardinalities: PARTIAL_OVERLAP once/offending source (refuses); TIM_SPLIT_IGNORED
+      // once/offending source; THIN_GRID once/solve (non-refusing). D-E8γ-3: the D-E8-2
+      // IHS_WETTED_MODE_UNSUPPORTED row is RETIRED (all four wetted modes now support a slab).
       {"IHS_PARTIAL_OVERLAP", {kCrit}, "plate/ihs/warnings.ts"},          // source straddles slab edge; refuse
       {"IHS_TIM_SPLIT_IGNORED", {kWarn}, "plate/ihs/warnings.ts"},        // split TIMs / lumped R″ mismatch placement
       {"IHS_THIN_GRID", {kWarn}, "plate/ihs/warnings.ts"},               // slab < 2 voxel layers

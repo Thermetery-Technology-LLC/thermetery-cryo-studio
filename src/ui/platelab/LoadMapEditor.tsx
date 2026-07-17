@@ -27,7 +27,6 @@ import {
   dragSources,
   endDrag,
   endMarquee,
-  ihsBlockSupported,
   initialLoadMapUiState,
   marqueeBand,
   moveMarquee,
@@ -101,9 +100,9 @@ export default function LoadMapEditor() {
   const total = totalPower(sources);
 
   // E8β meshed-IHS block (D-E8-1/2): one slab per plate, edited here alongside the load map.
+  // D-E8γ-3: the slab is supported in EVERY wetted mode (the base-wetting restriction is retired).
   const ihsBlock = plate.ihsBlock;
   const ihsActive = ihsBlock !== undefined;
-  const ihsSupported = ihsBlockSupported(plate.wettedMode);
 
   const linkedNode = nodes.find(
     (n) => n.data.kind === 'coldplate' && n.data.linkedToPlateLab === true,
@@ -372,8 +371,8 @@ export default function LoadMapEditor() {
       {ui.presetWarn ? <p className="warn-text">{ui.presetWarn}</p> : null}
 
       {/* E8β meshed-IHS block (D-E8-1/2): one fused-copper slab under the sources, solved in the
-          mesh (spreading-resolved) rather than a lumped R″. The D-E8-2 mode restriction is
-          surfaced HERE (the enable disables + explains) — not just a post-solve warning. */}
+          mesh (spreading-resolved) rather than a lumped R″. D-E8γ-3 retired the D-E8-2 mode
+          restriction — the slab is adiabatic on its load-face region in every wetted mode. */}
       <div className="src-calc" onClick={(e) => e.stopPropagation()}>
         <label
           className="vp-check"
@@ -382,17 +381,10 @@ export default function LoadMapEditor() {
           <input
             type="checkbox"
             checked={ihsActive}
-            disabled={!ihsSupported && !ihsActive}
             onChange={(e) => toggleIhs(e.currentTarget.checked)}
           />
           <span>Meshed IHS block</span>
         </label>
-        {!ihsSupported ? (
-          <p className="warn-text">
-            Meshed IHS needs internal-channels or bath cooling — any base-wetting mode would flood
-            the slab flanks and exposed underside, so the solve refuses.
-          </p>
-        ) : null}
         {ihsActive ? (
           <>
             <div className="src-geom src-calc-grid">
@@ -645,12 +637,6 @@ export default function LoadMapEditor() {
                     />
                     <span>Meshed IHS mode</span>
                   </label>
-                  {calc.meshed && !ihsSupported ? (
-                    <p className="warn-text">
-                      Meshed IHS needs internal-channels or bath cooling — any base-wetting mode
-                      would flood the slab flanks and exposed underside, so the solve refuses.
-                    </p>
-                  ) : null}
                   <div className="src-geom src-calc-grid">
                     <label
                       className="src-geom-cell src-rcell"
@@ -838,18 +824,14 @@ export default function LoadMapEditor() {
                       <span className="src-meta src-calc-row">
                         TIM2 (IHS→plate) = {fmt(calcMeshed.tim2R, 2)} K·mm²/W
                       </span>
-                      {/* β review ui MINOR-2: the apply is gated EXACTLY like the primary enable —
-                          disabled on an unsupported mode (the mode copy renders above), and
-                          disabled for a source outside/straddling a pre-existing slab (writing
-                          engine-ignored splits would look like it worked). The no-slab case stays
-                          enabled: it creates a covering slab (defaultIhsBlock over all sources). */}
+                      {/* β review ui MINOR-2: the apply is disabled for a source outside/straddling
+                          a pre-existing slab (writing engine-ignored splits would look like it
+                          worked). The no-slab case stays enabled: it creates a covering slab
+                          (defaultIhsBlock over all sources). D-E8γ-3 dropped the wetted-mode gate. */}
                       <button
                         type="button"
                         className="pl-btn"
-                        disabled={
-                          !ihsSupported ||
-                          (ihsActive && (slabClass === 'outside' || slabClass === 'partial'))
-                        }
+                        disabled={ihsActive && (slabClass === 'outside' || slabClass === 'partial')}
                         title="Seed the mesh slab thickness and write this source's split tim1R/tim2R (0 clears)"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -858,9 +840,7 @@ export default function LoadMapEditor() {
                       >
                         Apply to split TIMs
                       </button>
-                      {ihsSupported &&
-                      ihsActive &&
-                      (slabClass === 'outside' || slabClass === 'partial') ? (
+                      {ihsActive && (slabClass === 'outside' || slabClass === 'partial') ? (
                         <p className="hint">source outside the IHS footprint</p>
                       ) : null}
                     </>

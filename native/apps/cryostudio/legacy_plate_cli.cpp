@@ -120,8 +120,12 @@ cryo::SatTable buildSaturationTable(cryo::PlateSimInput& input) {
   std::vector<cryo::SimWarning> warnings;
   if (!input.channels.has_value() && input.flooded.has_value()) {
     const cryo::FloodedPoolSpec& flooded = *input.flooded;
+    // D-E8γ-4 (γ-review lens2 MINOR): the flooded prep builds in the 'eos' column mode exactly as
+    // solver_thread.cpp does — an EOS-only fluid (R1150) must also solve on this legacy headless
+    // path. The channels branch below stays Full (E1 needs transport).
     return cryo::buildSatTable(*props, flooded.refrigerant, 0.4 * flooded.pressure,
-                               1.6 * flooded.pressure, 128, warnings);
+                               1.6 * flooded.pressure, 128, warnings,
+                               cryo::SatTableColumns::Eos);
   }
   cryo::ChannelFlowSpec& channels = *input.channels;
   cryo::SatTable table = cryo::buildSatTable(*props, channels.refrigerant,

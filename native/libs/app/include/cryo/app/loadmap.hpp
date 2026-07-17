@@ -194,9 +194,9 @@ RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
                                const std::optional<cryo::IhsBlockSpec>& ihsBlock,
                                double voxelSize);
 
-/// Wetted modes the meshed slab is allowed with (D-E8-2): internalChannels / bath (those that do
-/// NOT wet the plate's exterior base). Any other mode ⇒ the solve refuses.
-bool ihsBlockSupported(cryo::WettedMode wettedMode);
+// D-E8γ-3: the D-E8-2 wetted-mode restriction is RETIRED — the meshed slab is supported in every
+// wetted mode (its load-face region is adiabatic). The former ihsBlockSupported predicate and the
+// UI disable-with-reason it drove are gone.
 
 /// The footprint the IHS-block enable (or meshed calculator) seeds: the bounding box of the
 /// current sources + a 2 mm margin, clamped to the plate (centered default when there are none).

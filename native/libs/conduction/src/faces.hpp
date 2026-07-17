@@ -57,9 +57,12 @@ struct BoundaryFaces {
 std::vector<uint8_t> classifyVoids(const GridView& grid);
 
 /// collectBoundaryFaces: enumerate solid boundary faces per WettedMode (dir order 0:-x 1:+x
-/// 2:-y 3:+y 4:-z 5:+z).
+/// 2:-y 3:+y 4:-z 5:+z). E8/γ (D-E8γ-1): `baseLayers` (default 0) marks the meshed-IHS
+/// load-face REGION — a face is LOAD-FACE-EXCLUDED (never wetted, never ambient, every mode)
+/// iff (a) k < baseLayers (a slab layer, all six dirs) or (b) it is a −z face at k == baseLayers
+/// (the original bottom plane). baseLayers = 0 ⇒ byte-identically the old isBottomPlane rule.
 BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8_t>& cls,
-                                   WettedMode mode);
+                                   WettedMode mode, int64_t baseLayers = 0);
 
 /// findLoadedCells: for each (i,j) column whose center lies inside the rect, the LOWEST solid
 /// voxel of that column.

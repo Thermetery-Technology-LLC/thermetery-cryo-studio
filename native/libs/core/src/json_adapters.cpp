@@ -796,6 +796,9 @@ void to_json(json& j, const SatTable& v) {
            {"cpF", v.cpF},
            {"cpG", v.cpG},
            {"sigma", v.sigma}};
+  // E8γ (D-E8γ-4, γ-review lens2 NOTE-2): present-IFF-false, matching types.hpp/types.ts —
+  // every embedded/serialized table today is Full (flag absent), so this emits no key for them.
+  writeOpt(j, "transportValid", v.transportValid);
 }
 void from_json(const json& j, SatTable& v) {
   v.fluid = j.value("fluid", std::string{});
@@ -816,6 +819,7 @@ void from_json(const json& j, SatTable& v) {
   v.cpF = j.value("cpF", std::vector<double>{});
   v.cpG = j.value("cpG", std::vector<double>{});
   v.sigma = j.value("sigma", std::vector<double>{});
+  readOpt(j, "transportValid", v.transportValid);  // E8γ (D-E8γ-4) — absent ⇔ nullopt
 }
 
 }  // namespace cryo

@@ -561,7 +561,8 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
   it('E8/α: preset apply is authoritative for the slab — a stale ihsBlock never leaks into a preset (review persistence MAJOR-1)', () => {
     // Sequence: a loaded slab-bearing design seeds state.plate.ihsBlock (planDesignAdoption);
     // applying ANY preset must clear it — otherwise the "bare" preset silently solves a phantom
-    // copper lid (or spuriously refuses via IHS_WETTED_MODE_UNSUPPORTED on a base-wetting mode).
+    // copper lid (the slab now supports every wetted mode after D-E8γ-3, so the hazard is the
+    // phantom lid, no longer a spurious refusal).
     const harness = createHarness({
       plate: { ihsBlock: { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 }, voxelSize: 0.001 },
     });
@@ -577,8 +578,7 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
       workshop: { transforms: {}, routes: {} },
       plate: harness.get().plate,
     })).not.toContain('ihsBlock');
-    // The same clear discipline holds for a bath preset (the mode that would spuriously refuse
-    // is allExceptBase — bath is IHS-legal — but the preset must still not inherit the lid).
+    // The same clear discipline holds for a bath preset — the preset must still not inherit the lid.
     harness.get().setPlate({ ihsBlock: { x: 0, y: 0, w: 0.01, d: 0.01, thicknessMm: 2 } });
     harness.get().loadPlateDesignPreset('ln2-pot');
     expect(harness.get().plate.ihsBlock).toBeUndefined();

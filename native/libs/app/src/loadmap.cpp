@@ -295,9 +295,7 @@ RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
   return contained ? RectSlabClass::Inside : RectSlabClass::EdgeFlush;
 }
 
-bool ihsBlockSupported(cryo::WettedMode wettedMode) {
-  return wettedMode == cryo::WettedMode::InternalChannels || wettedMode == cryo::WettedMode::Bath;
-}
+// D-E8γ-3: ihsBlockSupported is retired — the meshed slab is supported in every wetted mode.
 
 cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sources, double plateW,
                                    double plateD) {
