@@ -468,6 +468,20 @@ export interface HeatSourceRect {
    * section) — no runtime-spec assembly, unlike bath/single-phase.
    */
   tec?: TecStageSpec;
+  /**
+   * E8/α (D-E8-3): split-TIM contact for a MESHED-IHS source. When `PlateSimInput.ihsBlock` is
+   * present and this source lands fully INSIDE the slab footprint, the lumped `contactResistance`
+   * is wrong by construction (the IHS is now in the mesh); the die→plate stack splits into
+   * `tim1R` (die-flux, above the die) and `tim2R` (post-spread, below the IHS), both K·mm²/W,
+   * canonical-absent-at-0. Meaningful ONLY for on-slab sources: setting either without an active
+   * `ihsBlock`, or on an off-slab source, ⇒ IHS_TIM_SPLIT_IGNORED (once per offending source) and
+   * both are ignored. `contactResistance` on an on-slab source is likewise ignored with the same
+   * per-source warning (the two representations never mix on one source). Declared AFTER `tec`
+   * with (native) `{}` default member initializers — the E5α arity-stability rule for positional
+   * brace-init literals. Absent ⇒ byte-identical.
+   */
+  tim1R?: number;
+  tim2R?: number;
 }
 
 export interface LoadMap {
@@ -600,6 +614,26 @@ export interface FloodedPoolSpec {
   };
 }
 
+/**
+ * E8/α (D-E8-1): procedural integrated-heat-spreader (IHS/lid) slab, voxel-level augmentation.
+ * Footprint `{x, y, w, d}` is in the SAME units and coordinate convention as HeatSourceRect
+ * (METERS, plate-local from the mesh bbox min — the SI engine invariant). `thicknessMm` is the
+ * ONE mm-suffixed field, converted once at the boundary (`t = thicknessMm * 1e-3`). Exactly ONE
+ * slab in v1. After voxelization the grid extends DOWNWARD by `ceil(t/dx)` layers (origin.z
+ * shifts down by that many · dx) and slab voxels are marked solid under the footprint — no STL
+ * mutation. The slab inherits `PlateMaterial` k (Cu-on-Cu exact; different-k IHS is out of
+ * scope). Allowed ONLY with wetted modes that do not wet the plate's exterior base
+ * (internalChannels / bath — D-E8-2). Absent ⇒ byte-identical everywhere.
+ */
+export interface IhsBlockSpec {
+  x: number; // footprint min-corner x, m (plate-local, mesh-bbox-min origin)
+  y: number; // footprint min-corner y, m
+  w: number; // footprint width (x extent), m
+  d: number; // footprint depth (y extent), m
+  /** Slab thickness, MILLIMETERS — the one mm-suffixed field; `t = thicknessMm * 1e-3` at the boundary. */
+  thicknessMm: number;
+}
+
 export interface PlateSimInput {
   mesh: TriangleMesh;
   /** Voxel edge length, m (uniform). */
@@ -655,6 +689,14 @@ export interface PlateSimInput {
    * file. Absent ⇒ byte-identical.
    */
   solveFor?: SolveForSpec;
+  /**
+   * E8/α (D-E8-1): optional meshed-IHS slab. Present ⇒ the grid is augmented downward by a fused
+   * copper slab under `ihsBlock`'s footprint (origin.z shifts), on-slab sources land on the slab
+   * underside and get the split-TIM decoration (D-E8-4). Allowed ONLY with internalChannels/bath
+   * (D-E8-2); any other mode ⇒ IHS_WETTED_MODE_UNSUPPORTED and the solve refuses. Absent ⇒
+   * byte-identical. Persists (D-E8-8) — a design-file plate-section field, not raw-adoption.
+   */
+  ihsBlock?: IhsBlockSpec;
 }
 
 /** E5γ (D-E5-6) solve-for-power designation. */
@@ -704,10 +746,23 @@ export interface ContactSourceResult {
   /** Echo of the input R″, K·mm²/W. */
   contactResistance: number;
   /**
-   * Implied die/junction-side temperature above the TIM/IHS stack, K:
-   * TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 (the 1e-6 is mm²→m²).
+   * Implied die/junction-side temperature above the TIM/IHS stack, K.
+   * Lumped (E5α): TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 (the 1e-6 is mm²→m²).
+   * Meshed on-slab (E8α, D-E8-4): TbaseAvg(slab underside) + q″·tim1R·1e-6 +
+   * (q″/spreadRatio)·tim2R·1e-6, with q″ = appliedPower/(w·d).
    */
   junctionTemp: number;
+  /**
+   * E8/α (D-E8-4): meshed-IHS extras. Present IFF this source is ON-SLAB (an active `ihsBlock`
+   * whose footprint fully contains this rect). Post-assigned, never in the literal — absent on
+   * every lumped/off-slab source so pre-E8 results stay byte-identical. `contactResistance` on an
+   * on-slab source is 0 (its lumped R″ is ignored — the split TIMs replace it); `tim1R`/`tim2R`
+   * echo the (canonical-absent-at-0) inputs. `spreadRatio = area(clamped 45° cone)/(w·d) ≥ 1`.
+   */
+  onIhs?: boolean;
+  spreadRatio?: number;
+  tim1R?: number;
+  tim2R?: number;
 }
 
 /**

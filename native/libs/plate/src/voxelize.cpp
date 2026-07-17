@@ -317,4 +317,67 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// E8/α — meshed IHS-slab augmentation + coverage geometry (1:1 with voxelize.ts).
+// ---------------------------------------------------------------------------
+
+SlabCoverage rectSlabCoverage(double rx, double ry, double rw, double rd, const cryo::IhsBlockSpec& ihs) {
+  const double eps = 1e-9;
+  const double rx0 = rx, rx1 = rx + rw, ry0 = ry, ry1 = ry + rd;
+  const double sx0 = ihs.x, sx1 = ihs.x + ihs.w, sy0 = ihs.y, sy1 = ihs.y + ihs.d;
+  const bool inside = rx0 >= sx0 - eps && rx1 <= sx1 + eps && ry0 >= sy0 - eps && ry1 <= sy1 + eps;
+  if (inside) return SlabCoverage::Inside;
+  const bool disjoint = rx1 <= sx0 + eps || rx0 >= sx1 - eps || ry1 <= sy0 + eps || ry0 >= sy1 - eps;
+  if (disjoint) return SlabCoverage::Outside;
+  return SlabCoverage::Partial;
+}
+
+double ihsSpreadRatio(double rx, double ry, double rw, double rd, const cryo::IhsBlockSpec& ihs, double t) {
+  const double growL = std::min(t, rx - ihs.x);
+  const double growR = std::min(t, ihs.x + ihs.w - (rx + rw));
+  const double growB = std::min(t, ry - ihs.y);
+  const double growT = std::min(t, ihs.y + ihs.d - (ry + rd));
+  const double spreadW = rw + growL + growR;
+  const double spreadD = rd + growB + growT;
+  return (spreadW * spreadD) / (rw * rd);
+}
+
+AugmentedGrid augmentGridForIhs(const VoxelGrid& grid, const cryo::IhsBlockSpec& ihs) {
+  const int64_t nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const double dx = grid.dx;
+  const double t = ihs.thicknessMm * 1e-3;
+  const int64_t addedLayers = std::max<int64_t>(1, static_cast<int64_t>(std::ceil(t / dx)));
+  const int64_t nz2 = nz + addedLayers;
+  const int64_t nxny = nx * ny;
+  std::vector<uint8_t> solid2(static_cast<std::size_t>(nxny) * static_cast<std::size_t>(nz2), 0);
+  // Lift the existing solid mask up by addedLayers (k -> k + addedLayers).
+  std::copy(grid.solid.begin(), grid.solid.end(),
+            solid2.begin() + static_cast<std::ptrdiff_t>(nxny) * static_cast<std::ptrdiff_t>(addedLayers));
+  // Fill the slab under the footprint columns: center STRICTLY inside (edge-flush excluded), the
+  // same rule as the web augmentGridForIhs (reproduces the fused-slab ray-cast, D-E8-1).
+  const double eps = 1e-9 * dx;
+  int64_t i0 = static_cast<int64_t>(std::ceil((ihs.x + eps) / dx - 0.5));
+  int64_t i1 = static_cast<int64_t>(std::floor((ihs.x + ihs.w - eps) / dx - 0.5));
+  int64_t j0 = static_cast<int64_t>(std::ceil((ihs.y + eps) / dx - 0.5));
+  int64_t j1 = static_cast<int64_t>(std::floor((ihs.y + ihs.d - eps) / dx - 0.5));
+  if (i0 < 0) i0 = 0;
+  if (j0 < 0) j0 = 0;
+  if (i1 > nx - 1) i1 = nx - 1;
+  if (j1 > ny - 1) j1 = ny - 1;
+  for (int64_t k = 0; k < addedLayers; ++k)
+    for (int64_t j = j0; j <= j1; ++j)
+      for (int64_t i = i0; i <= i1; ++i)
+        solid2[static_cast<std::size_t>(i + nx * j + nxny * k)] = 1;
+
+  AugmentedGrid out;
+  out.grid.nx = static_cast<int>(nx);
+  out.grid.ny = static_cast<int>(ny);
+  out.grid.nz = static_cast<int>(nz2);
+  out.grid.dx = dx;
+  out.grid.origin = {grid.origin[0], grid.origin[1], grid.origin[2] - static_cast<double>(addedLayers) * dx};
+  out.grid.solid = std::move(solid2);
+  out.addedLayers = addedLayers;
+  return out;
+}
+
 }  // namespace cryo::plate

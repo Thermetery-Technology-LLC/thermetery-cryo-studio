@@ -117,6 +117,8 @@ void to_json(nlohmann::json& j, const TecStageSpec& v);  // E7γ (nested in Heat
 void from_json(const nlohmann::json& j, TecStageSpec& v);
 void to_json(nlohmann::json& j, const HeatSourceRect& v);
 void from_json(const nlohmann::json& j, HeatSourceRect& v);
+void to_json(nlohmann::json& j, const IhsBlockSpec& v);  // E8/α (D-E8-1)
+void from_json(const nlohmann::json& j, IhsBlockSpec& v);
 void to_json(nlohmann::json& j, const LoadMap& v);
 void from_json(const nlohmann::json& j, LoadMap& v);
 void to_json(nlohmann::json& j, const PlateMaterial& v);

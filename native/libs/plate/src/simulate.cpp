@@ -61,11 +61,18 @@ cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWarning> w
   return r;
 }
 
-// E5/α: rects that carry contactResistance, with their loaded cells — tracked per-rect
-// ALONGSIDE the aggregate loadedCellPower dedup (D-E5-4; mirrors index.ts contactTracks).
+// E5/α: rects that carry contactResistance (lumped), with their loaded cells — tracked per-rect
+// ALONGSIDE the aggregate loadedCellPower dedup (D-E5-4; mirrors index.ts contactTracks). E8/α: an
+// ON-SLAB source instead carries `meshed` (spreadRatio + split TIMs) and gets the D-E8-4 decoration.
+struct MeshedContact {
+  double spreadRatio;
+  double tim1R;
+  double tim2R;
+};
 struct ContactTrack {
   const cryo::HeatSourceRect* rect;
   std::vector<int64_t> cells;
+  std::optional<MeshedContact> meshed;  // E8/α — present ⇒ on-slab meshed decoration
 };
 
 // Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
@@ -168,7 +175,6 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
         }
       }
       const double TbaseSrc = n > 0 ? sum / static_cast<double>(n) : qnan();
-      const double R = *t.rect->contactResistance;  // K·mm²/W, validated at load placement
       // E7γ (D-E7-13): a rect carrying `tec` anchors the junction on the TEC COLD side Tc, not the
       // plate-base TbaseSrc (the cells carry Qh ≈ the HOT side Th). Q_die = rect->power unchanged.
       double anchor = TbaseSrc;
@@ -180,6 +186,22 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
       e.label = t.rect->label;
       e.TbaseAvg = anchor;
       e.appliedPower = t.rect->power;
+      // E8/α (D-E8-4): meshed-IHS split-TIM decoration for an ON-SLAB source. The IHS through-
+      // thickness resistance now lives in the mesh (anchor = slab-underside T); the die stack
+      // splits into TIM1 at die flux and TIM2 at the post-spread flux. Same arithmetic as the web.
+      if (t.meshed.has_value()) {
+        const double qFlux = t.rect->power / (t.rect->w * t.rect->d);
+        e.contactResistance = 0;  // the lumped R″ is ignored on-slab — the split TIMs replace it
+        e.junctionTemp =
+            anchor + qFlux * t.meshed->tim1R * 1e-6 + (qFlux / t.meshed->spreadRatio) * t.meshed->tim2R * 1e-6;
+        e.onIhs = true;
+        e.spreadRatio = t.meshed->spreadRatio;
+        e.tim1R = t.meshed->tim1R;
+        e.tim2R = t.meshed->tim2R;
+        cs.push_back(std::move(e));
+        continue;
+      }
+      const double R = *t.rect->contactResistance;  // K·mm²/W, validated at load placement
       e.contactResistance = R;
       // (power / (w·d))·R″·1e-6 — kept as the same arithmetic expression as the web
       // source for exact FP parity; 1e-6 converts R″ mm²→m².
@@ -226,11 +248,53 @@ cryo::PlateSimResult simulatePlateForward(
   const VoxelizeOutcome vox = voxelize(input.mesh, input.voxelSize);
   for (const auto& w : vox.warnings) warnings.push_back(w);
   if (!vox.ok) return emptyResult(vox.error, std::move(warnings));
-  const VoxelGrid& grid = vox.grid;
   if (vox.solidCount == 0) {
     warnings.push_back(W("NO_SOLID_VOXELS", WarningSeverity::Critical, "No solid voxels."));
-    return gridResult(grid, std::move(warnings), "No solid voxels");
+    return gridResult(vox.grid, std::move(warnings), "No solid voxels");
   }
+
+  // E8/α (D-E8-1/2): meshed-IHS pre-placement check + voxel augmentation, AFTER voxelization and
+  // BEFORE void classification. The non-IHS path keeps a zero-copy reference to vox.grid; only an
+  // active slab pays for the augmented copy. Absent ⇒ byte-identical. Mirror of plate/index.ts.
+  VoxelGrid gridStorage;
+  const VoxelGrid* gridPtr = &vox.grid;
+  bool ihsActive = false;
+  double ihsT = 0;
+  if (input.ihsBlock.has_value()) {
+    const cryo::IhsBlockSpec& ib = *input.ihsBlock;
+    // D-E8-2 mode guard (once per solve): only modes that do NOT wet the exterior base.
+    if (input.wettedMode != cryo::WettedMode::InternalChannels &&
+        input.wettedMode != cryo::WettedMode::Bath) {
+      warnings.push_back(W("IHS_WETTED_MODE_UNSUPPORTED", WarningSeverity::Critical,
+                           "IHS block requires internalChannels or bath wetted mode; solve refused."));
+      return gridResult(vox.grid, std::move(warnings), "IHS block unsupported in this wetted mode");
+    }
+    // D-E8-2 coverage guard (dedicated pre-placement check): every source fully inside or fully
+    // outside the slab footprint; a partial overlap emits IHS_PARTIAL_OVERLAP per offending source
+    // then refuses.
+    bool anyPartial = false;
+    for (const cryo::HeatSourceRect& rect : input.load.sources) {
+      if (!(rect.w > 0) || !(rect.d > 0)) continue;
+      if (rectSlabCoverage(rect.x, rect.y, rect.w, rect.d, ib) == SlabCoverage::Partial) {
+        warnings.push_back(W("IHS_PARTIAL_OVERLAP", WarningSeverity::Critical,
+                             "Heat source partially overlaps the IHS slab footprint; solve refused."));
+        anyPartial = true;
+      }
+    }
+    if (anyPartial)
+      return gridResult(vox.grid, std::move(warnings), "Heat source partially overlaps the IHS slab");
+    // Augment: extend the grid downward, shift origin.z, fill the slab under the footprint.
+    ihsT = ib.thicknessMm * 1e-3;
+    AugmentedGrid aug = augmentGridForIhs(vox.grid, ib);
+    gridStorage = std::move(aug.grid);
+    gridPtr = &gridStorage;
+    ihsActive = true;
+    // D-E8-2 thin-grid guard (once per solve, non-refusing): the slab must be ≥ 2 voxel layers.
+    if (aug.addedLayers < 2)
+      warnings.push_back(W("IHS_THIN_GRID", WarningSeverity::Warning,
+                           "IHS slab is under 2 voxel layers thick; through-thickness under-resolved."));
+  }
+  const VoxelGrid& grid = *gridPtr;
 
   cc::GridView gv{grid.nx, grid.ny, grid.nz, grid.dx, &grid.solid};
 
@@ -354,12 +418,33 @@ cryo::PlateSimResult simulatePlateForward(
       loadedCellPower[cell] += perCell;
     }
     appliedPower += rect.power;
-    if (rect.contactResistance.has_value()) {
-      if (std::isfinite(*rect.contactResistance) && *rect.contactResistance >= 0) {
-        contactTracks.push_back({&rect, cells});
-      } else {
-        warnings.push_back(W("BAD_CONTACT_RESISTANCE", WarningSeverity::Warning,
-                             "Invalid contact resistance ignored (must be finite and >= 0)."));
+    // E8/α (D-E8-3): meshed split-TIM (on-slab) vs E5α lumped R″ (off-slab / no slab). The two
+    // representations never mix on one source. Partial overlaps were already refused, so a rect is
+    // inside-or-outside here. Mirror of plate/index.ts.
+    const bool onSlab = ihsActive && input.ihsBlock.has_value() &&
+                        rectSlabCoverage(rect.x, rect.y, rect.w, rect.d, *input.ihsBlock) == SlabCoverage::Inside;
+    const bool hasSplit = rect.tim1R.has_value() || rect.tim2R.has_value();
+    if (onSlab) {
+      if (rect.contactResistance.has_value())
+        warnings.push_back(W("IHS_TIM_SPLIT_IGNORED", WarningSeverity::Warning,
+                             "Lumped contact resistance ignored on an on-slab source (split TIMs used)."));
+      const double tim1 =
+          (rect.tim1R.has_value() && std::isfinite(*rect.tim1R) && *rect.tim1R >= 0) ? *rect.tim1R : 0.0;
+      const double tim2 =
+          (rect.tim2R.has_value() && std::isfinite(*rect.tim2R) && *rect.tim2R >= 0) ? *rect.tim2R : 0.0;
+      const double spreadRatio = ihsSpreadRatio(rect.x, rect.y, rect.w, rect.d, *input.ihsBlock, ihsT);
+      contactTracks.push_back({&rect, cells, MeshedContact{spreadRatio, tim1, tim2}});
+    } else {
+      if (hasSplit)
+        warnings.push_back(W("IHS_TIM_SPLIT_IGNORED", WarningSeverity::Warning,
+                             "Split TIMs apply only to an on-slab source; ignored."));
+      if (rect.contactResistance.has_value()) {
+        if (std::isfinite(*rect.contactResistance) && *rect.contactResistance >= 0) {
+          contactTracks.push_back({&rect, cells, std::nullopt});
+        } else {
+          warnings.push_back(W("BAD_CONTACT_RESISTANCE", WarningSeverity::Warning,
+                               "Invalid contact resistance ignored (must be finite and >= 0)."));
+        }
       }
     }
     if (rect.tec.has_value() && tecSpecUsable(*rect.tec)) {
@@ -721,6 +806,20 @@ cryo::PlateSimResult simulatePlateForward(
   // provenance is present-IFF-tec.
   if (haveTecStages) result.tecStages = std::move(tecStages);
   if (tecProvenanceBlock.has_value()) result.provenance = tecProvenanceBlock;
+  // E8/α (D-E8-4): an active IHS slab CREATES the provenance block on the E0 base (present-IFF-
+  // ihsBlock-active, the TEC-on-E0 precedent). Only on the E0 base — a TEC block already set wins,
+  // and non-E0 bases return from their own branches. Mirror of index.ts.
+  if (ihsActive && !result.provenance.has_value()) {
+    cryo::ResultProvenance prov;
+    prov.backend = cryo::Backend::Native;
+    prov.precisionF64 = true;
+    prov.deterministicByte = true;
+    prov.engineVersion = cryo::E8_IHS_ENGINE_VERSION;
+    prov.audits = {{cryo::AuditLevel::Cg, static_cast<int>(sol.iterations),
+                    static_cast<int>(input.maxIterations.value_or(5000)),
+                    std::isfinite(sol.residual) ? sol.residual : 0.0, sol.ok}};
+    result.provenance = prov;
+  }
   progress(100, "done");
   return result;
 }
@@ -746,7 +845,11 @@ constexpr int kSolveForMaxBisections = 40;
 // tecStages Tc for a usable-`tec` rect. A failed/empty forward result yields NaN, which the
 // orchestrator maps to SOLVEFOR_NOT_CONVERGED. Mirror of measureJunction (index.ts).
 double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect& rect) {
-  if (rect.contactResistance.has_value() && r.contactSources.has_value()) {
+  // E8/α (D-E8-7 / D-E5-6 addendum): junction-bearing ⇔ lumped R″ present OR on-slab (meshed) —
+  // both produce a label-matched contactSources entry whose junctionTemp is the full-precision f64
+  // objective. Matching by the ENTRY (not by contactResistance) keeps a meshed source (tim splits
+  // only) from silently reverting to the base-temperature limit (plan-review B2). Mirror of index.ts.
+  if (r.contactSources.has_value()) {
     for (const cryo::ContactSourceResult& e : *r.contactSources) {
       if (e.label == rect.label) return e.junctionTemp;
     }

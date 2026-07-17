@@ -67,6 +67,11 @@ inline constexpr const char* E7_TEC_ENGINE_VERSION = "e7-tec-0.2.0";
 /// nor SC_EXPERIMENTAL); NEVER into the frozen golden `engine` block. Mirror of
 /// src/engine/plate/channels/supercritical/version.ts (E7_SC_ENGINE_VERSION).
 inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.1.0";
+/// E8/α meshed-IHS engine version (D-E8-4) — stamped onto ResultProvenance.engineVersion ONLY
+/// when an ihsBlock is active (present-IFF-ihsBlock-active); an active slab CREATES the block on
+/// the E0 base (the TEC-on-E0 precedent). NEVER into the frozen golden `engine` block. Mirror of
+/// src/engine/plate/ihs/version.ts (E8_IHS_ENGINE_VERSION).
+inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.1.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -479,6 +484,14 @@ struct HeatSourceRect {
   /// CHANGES the solve (applies Qh instead of power, die junction at Tc below the base). Absent
   /// ⇒ direct load, byte-identical. Declared AFTER contactResistance — brace-init arity-stable.
   std::optional<TecStageSpec> tec{};
+  /// E8/α (D-E8-3): split-TIM contact for a MESHED-IHS source, K·mm²/W (canonical-absent-at-0).
+  /// Meaningful ONLY for a source fully inside an active ihsBlock: tim1R is charged at die flux,
+  /// tim2R at the post-spread flux (D-E8-4). Setting either without an active slab or on an
+  /// off-slab source ⇒ IHS_TIM_SPLIT_IGNORED and both ignored; contactResistance on an on-slab
+  /// source is likewise ignored (the two representations never mix). Declared AFTER tec with `{}`
+  /// default member initializers — the E5α arity-stability rule for positional brace-init literals.
+  std::optional<double> tim1R{};
+  std::optional<double> tim2R{};
 };
 
 struct LoadMap {
@@ -679,6 +692,19 @@ struct SolveForSpec {
   double maxJunctionTemp{0};  ///< Junction-temperature limit, K.
 };
 
+/// E8/α (D-E8-1) procedural IHS/lid slab. Footprint {x,y,w,d} in METERS, plate-local (mesh-bbox-min
+/// origin) — the SAME convention as HeatSourceRect. thicknessMm is the ONE mm-suffixed field,
+/// converted once at the boundary (t = thicknessMm * 1e-3). After voxelization the grid extends
+/// DOWNWARD by ceil(t/dx) layers (origin.z shifts) and slab voxels are marked solid under the
+/// footprint. Allowed ONLY with internalChannels / bath (D-E8-2). Absent ⇒ byte-identical.
+struct IhsBlockSpec {
+  double x{0};            ///< footprint min-corner x, m (plate-local).
+  double y{0};            ///< footprint min-corner y, m.
+  double w{0};            ///< footprint width (x extent), m.
+  double d{0};            ///< footprint depth (y extent), m.
+  double thicknessMm{0};  ///< slab thickness, MILLIMETERS (t = thicknessMm * 1e-3 at the boundary).
+};
+
 struct PlateSimInput {
   TriangleMesh mesh;
   double voxelSize{0};  ///< Voxel edge length, m (uniform).
@@ -712,6 +738,12 @@ struct PlateSimInput {
   /// Absent contactResistance on the designated source ⇒ R″ = 0 (a base-temperature limit).
   /// RUNTIME-ONLY — never serialized. Absent ⇒ byte-identical.
   std::optional<SolveForSpec> solveFor;
+  /// E8/α (D-E8-1): optional meshed-IHS slab. Present ⇒ the grid is augmented downward by a fused
+  /// copper slab under the footprint (origin.z shifts), on-slab sources land on the slab underside
+  /// and get the split-TIM decoration (D-E8-4). Allowed ONLY with internalChannels/bath (D-E8-2);
+  /// any other mode ⇒ IHS_WETTED_MODE_UNSUPPORTED and the solve refuses. A design-file plate-section
+  /// field (D-E8-8), not raw-adoption. Absent ⇒ byte-identical.
+  std::optional<IhsBlockSpec> ihsBlock;
 };
 
 struct VoxelGridInfo {
@@ -779,9 +811,16 @@ struct ContactSourceResult {
   std::optional<std::string> label;  ///< Echo of HeatSourceRect.label.
   double TbaseAvg{0};          ///< Mean base T over THIS rect's loaded cells (finite only), K.
   double appliedPower{0};      ///< W this rect applied to the solve.
-  double contactResistance{0}; ///< Echo of the input R″, K·mm²/W.
-  /// TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 — implied junction/case T, K.
+  double contactResistance{0}; ///< Echo of the input R″, K·mm²/W (0 on-slab — the lumped R″ is ignored).
+  /// Lumped: TbaseAvg + (appliedPower/(w·d))·R″·1e-6. Meshed on-slab (E8α, D-E8-4):
+  /// TbaseAvg(underside) + q″·tim1R·1e-6 + (q″/spreadRatio)·tim2R·1e-6, q″ = appliedPower/(w·d).
   double junctionTemp{0};
+  /// E8/α (D-E8-4): meshed-IHS extras, present IFF this source is ON-SLAB (post-assigned, the
+  /// presence rule — absent on every lumped/off-slab source so pre-E8 results stay byte-identical).
+  std::optional<bool> onIhs;
+  std::optional<double> spreadRatio;
+  std::optional<double> tim1R;
+  std::optional<double> tim2R;
 };
 
 /// E5γ (D-E5-6) solve-for-power readouts. allowablePower/achievedJunctionTemp are

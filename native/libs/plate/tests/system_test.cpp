@@ -65,9 +65,12 @@ cryo::PlateSimInput buildInput(const json& in) {
   // Mesh is a generator reference (triangle soup never embedded, mirrors caseRunner.ts):
   // samplePlate is the 5-bore reference; samplePlateDetached adds a fully detached solid island
   // (no wetted face) that exercises ISOLATED_SOLID / POWER_DROPPED on the E1 branch.
-  input.mesh = in.value("generator", std::string("samplePlate")) == "samplePlateDetached"
-                   ? cp::generateSamplePlateDetached()
-                   : cp::generateSamplePlate();
+  {
+    const std::string gen = in.value("generator", std::string("samplePlate"));
+    if (gen == "samplePlateDetached") input.mesh = cp::generateSamplePlateDetached();
+    else if (gen == "threadripperPlate") input.mesh = cp::generateThreadripperPlate();  // E8/α Gate-α rig
+    else input.mesh = cp::generateSamplePlate();
+  }
   input.voxelSize = in.at("voxelSize").get<double>();
   input.material.k = in.at("material").at("k").get<double>();
   input.material.name = in.at("material").value("name", std::string());
@@ -84,7 +87,18 @@ cryo::PlateSimInput buildInput(const json& in) {
     if (src.contains("label")) r.label = src.at("label").get<std::string>();
     if (src.contains("contactResistance"))  // E5/α
       r.contactResistance = src.at("contactResistance").get<double>();
+    if (src.contains("tim1R")) r.tim1R = src.at("tim1R").get<double>();  // E8/α (D-E8-3)
+    if (src.contains("tim2R")) r.tim2R = src.at("tim2R").get<double>();
     input.load.sources.push_back(r);
+  }
+  if (in.contains("ihsBlock")) {  // E8/α (D-E8-1)
+    cryo::IhsBlockSpec ib;
+    ib.x = in.at("ihsBlock").at("x").get<double>();
+    ib.y = in.at("ihsBlock").at("y").get<double>();
+    ib.w = in.at("ihsBlock").at("w").get<double>();
+    ib.d = in.at("ihsBlock").at("d").get<double>();
+    ib.thicknessMm = in.at("ihsBlock").at("thicknessMm").get<double>();
+    input.ihsBlock = ib;
   }
   if (in.contains("hAmbient")) input.hAmbient = in.at("hAmbient").get<double>();
   if (in.contains("Tambient")) input.Tambient = in.at("Tambient").get<double>();
@@ -184,6 +198,20 @@ void runCase(const std::string& caseId) {
       ct::check(std::abs(a.junctionTemp - e.at("junctionTemp").get<double>()) <= 1e-3,
                 caseId + " cs junctionTemp dTmaxK<=1e-3" + at,
                 "native=" + std::to_string(a.junctionTemp));
+      // E8/α (D-E8-4) meshed-IHS extras: presence rule (onIhs/spreadRatio/tim1R/tim2R present IFF
+      // on-slab) + identity. spreadRatio is a pure geometric ratio (exact cross-engine); tim splits
+      // echo the inputs; onIhs is the boolean flag.
+      if (e.contains("onIhs")) {
+        ct::check(a.onIhs.has_value() && *a.onIhs == e.at("onIhs").get<bool>(), caseId + " cs onIhs" + at);
+        ct::check(a.spreadRatio.has_value() && relOk(*a.spreadRatio, e.at("spreadRatio").get<double>(), 1e-9),
+                  caseId + " cs spreadRatio" + at);
+        ct::check(a.tim1R.has_value() && relOk(*a.tim1R, e.at("tim1R").get<double>(), 1e-9),
+                  caseId + " cs tim1R" + at);
+        ct::check(a.tim2R.has_value() && relOk(*a.tim2R, e.at("tim2R").get<double>(), 1e-9),
+                  caseId + " cs tim2R" + at);
+      } else {
+        ct::check(!a.onIhs.has_value(), caseId + " cs onIhs absent (presence rule)" + at);
+      }
     }
   } else {
     ct::check(!r.contactSources.has_value(), caseId + ": contactSources absent (presence rule)");

@@ -110,6 +110,12 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
                            {"contactResistance", contact.contactResistance},
                            {"junctionTemp", contact.junctionTemp}};
       if (contact.label.has_value()) entry["label"] = *contact.label;
+      // E8/α (D-E8-4): meshed-IHS extras, present IFF this source is on-slab (post-assigned, the
+      // presence rule — absent on every lumped/off-slab source so pre-E8 results stay byte-identical).
+      if (contact.onIhs.has_value()) entry["onIhs"] = *contact.onIhs;
+      if (contact.spreadRatio.has_value()) entry["spreadRatio"] = *contact.spreadRatio;
+      if (contact.tim1R.has_value()) entry["tim1R"] = *contact.tim1R;
+      if (contact.tim2R.has_value()) entry["tim2R"] = *contact.tim2R;
       contacts.push_back(std::move(entry));
     }
     json["contactSources"] = std::move(contacts);

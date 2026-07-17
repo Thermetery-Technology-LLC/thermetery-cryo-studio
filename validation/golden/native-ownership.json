@@ -56,6 +56,16 @@
       "ledgerMode": "run-plate-e0",
       "nativeGate": "plate::system"
     },
+    "plate-e8-threadripper-ihs": {
+      "kind": "plate-e8",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
+    "plate-e8-a100-lidded-ihs": {
+      "kind": "plate-e8",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
     "plate-e1-detached-solid": {
       "kind": "plate-e1",
       "ledgerMode": "delegated",

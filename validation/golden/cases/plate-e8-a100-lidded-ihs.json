@@ -1,0 +1,112 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-e8-a100-lidded-ihs",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K); tim1R/tim2R K*mm2/W; ihsBlock.thicknessMm mm",
+  "engine": {
+    "cycle": "cycle-2.2.0",
+    "e1": "e1-0.1.0"
+  },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 0.001,
+      "rjcRelTol": 0.0005,
+      "mdotRelTol": 0.0005,
+      "xOutAbsTol": 0.001,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "samplePlate",
+    "voxelSize": 0.001,
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 10000,
+    "Tcoolant": 300,
+    "wettedMode": "internalChannels",
+    "ihsBlock": {
+      "x": 0.0024999999999999988,
+      "y": 0.0075,
+      "w": 0.055,
+      "d": 0.045,
+      "thicknessMm": 2
+    },
+    "load": {
+      "sources": [
+        {
+          "x": 0.017,
+          "y": 0.013499999999999998,
+          "w": 0.026,
+          "d": 0.033,
+          "power": 340,
+          "label": "GPU die",
+          "tim1R": 5.88235294117647,
+          "tim2R": 4
+        },
+        {
+          "x": 0.00825,
+          "y": 0.012499999999999997,
+          "w": 0.00775,
+          "d": 0.011,
+          "power": 10.000000000000002,
+          "label": "HBM1",
+          "tim1R": 17.647058823529413,
+          "tim2R": 4
+        },
+        {
+          "x": 0.00825,
+          "y": 0.024499999999999997,
+          "w": 0.00775,
+          "d": 0.011,
+          "power": 10.000000000000002,
+          "label": "HBM2",
+          "tim1R": 17.647058823529413,
+          "tim2R": 4
+        },
+        {
+          "x": 0.00825,
+          "y": 0.0365,
+          "w": 0.00775,
+          "d": 0.011,
+          "power": 10.000000000000002,
+          "label": "HBM3",
+          "tim1R": 17.647058823529413,
+          "tim2R": 4
+        },
+        {
+          "x": 0.044,
+          "y": 0.012499999999999997,
+          "w": 0.00775,
+          "d": 0.011,
+          "power": 10.000000000000002,
+          "label": "HBM4",
+          "tim1R": 17.647058823529413,
+          "tim2R": 4
+        },
+        {
+          "x": 0.044,
+          "y": 0.024499999999999997,
+          "w": 0.00775,
+          "d": 0.011,
+          "power": 10.000000000000002,
+          "label": "HBM5",
+          "tim1R": 17.647058823529413,
+          "tim2R": 4
+        },
+        {
+          "x": 0.044,
+          "y": 0.0365,
+          "w": 0.00775,
+          "d": 0.011,
+          "power": 10.000000000000002,
+          "label": "HBM6",
+          "tim1R": 17.647058823529413,
+          "tim2R": 4
+        }
+      ]
+    }
+  }
+}

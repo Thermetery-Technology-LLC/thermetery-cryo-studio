@@ -23,12 +23,13 @@ import { E1_ENGINE_VERSION } from '../plate/channels/couple';
 import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { E7_SP_ENGINE_VERSION } from '../plate/channels/singlePhase/version';
 import { E7_SC_ENGINE_VERSION } from '../plate/channels/supercritical/version';
+import { E8_IHS_ENGINE_VERSION } from '../plate/ihs/version';
 import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
 import { E7_TEC_ENGINE_VERSION } from '../plate/tec/version';
 import { bathFluidUsesTable } from '../plate/bath/fluids';
 import { buildSupercriticalPropTable } from '../plate/channels/supercritical/propTable';
 import { buildSatTable } from '../plate/channels/satTable';
-import { generateBathPot, generateSamplePlate, generateSamplePlateDetached } from '../plate/sample';
+import { generateBathPot, generateSamplePlate, generateSamplePlateDetached, generateThreadripperPlate } from '../plate/sample';
 import { runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
 import type {
@@ -143,7 +144,7 @@ export interface PlateCaseInput {
    * `bathPot` — the E7α open-top copper pot (interior cavity + die on the exterior
    * base) the bath-family goldens are built on (D-E7-18).
    */
-  generator: 'samplePlate' | 'samplePlateDetached' | 'bathPot';
+  generator: 'samplePlate' | 'samplePlateDetached' | 'bathPot' | 'threadripperPlate';
   voxelSize: number;
   material: PlateSimInput['material'];
   hCoolant: number;
@@ -166,6 +167,8 @@ export interface PlateCaseInput {
   bath?: BathSpec;
   /** E5γ (D-E5-6): solve-for-power designation; runtime-only, authored here. */
   solveFor?: PlateSimInput['solveFor'];
+  /** E8/α (D-E8-1): meshed-IHS slab; a design-file plate-section field, authored here for goldens. */
+  ihsBlock?: PlateSimInput['ihsBlock'];
   /** Synthetic E1 case: the constant-property table embedded verbatim. */
   satTable?: SatTableJson;
   /** Real-fluid E1 case: rebuild the table from props with this explicit range. */
@@ -222,6 +225,7 @@ export function currentProvenanceVersions(): Set<string> {
     E7_SP_ENGINE_VERSION,
     E7_TEC_ENGINE_VERSION,
     E7_SC_ENGINE_VERSION,
+    E8_IHS_ENGINE_VERSION, // sixth entry (D-E8-4) — stamped present-IFF an ihsBlock is active
   ]);
 }
 
@@ -299,7 +303,9 @@ function materializePlate(
       ? generateBathPot()
       : input.generator === 'samplePlateDetached'
         ? generateSamplePlateDetached()
-        : generateSamplePlate();
+        : input.generator === 'threadripperPlate'
+          ? generateThreadripperPlate()
+          : generateSamplePlate();
   const plateInput: PlateSimInput = {
     mesh,
     voxelSize: input.voxelSize,
@@ -318,6 +324,7 @@ function materializePlate(
     ...(input.flooded !== undefined ? { flooded: input.flooded } : {}),
     ...(input.bath !== undefined ? { bath: input.bath } : {}),
     ...(input.solveFor !== undefined ? { solveFor: input.solveFor } : {}),
+    ...(input.ihsBlock !== undefined ? { ihsBlock: input.ihsBlock } : {}),
   };
 
   // E7α bath case: nucleatePool consumes a CoolProp SatTable (built from satTableBuild, the same
