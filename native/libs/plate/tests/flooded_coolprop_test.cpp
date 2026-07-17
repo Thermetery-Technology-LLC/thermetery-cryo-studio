@@ -72,7 +72,20 @@ cryo::PlateSimInput buildInput(const json& in) {
     r.w = src.at("w").get<double>();
     r.d = src.at("d").get<double>();
     r.power = src.at("power").get<double>();
+    if (src.contains("label")) r.label = src.at("label").get<std::string>();
+    if (src.contains("contactResistance")) r.contactResistance = src.at("contactResistance").get<double>();
+    if (src.contains("tim1R")) r.tim1R = src.at("tim1R").get<double>();  // E8/α (D-E8-3)
+    if (src.contains("tim2R")) r.tim2R = src.at("tim2R").get<double>();
     input.load.sources.push_back(r);
+  }
+  if (in.contains("ihsBlock")) {  // E8/γ (D-E8γ-3): flooded now supports a meshed slab
+    cryo::IhsBlockSpec ib;
+    ib.x = in.at("ihsBlock").at("x").get<double>();
+    ib.y = in.at("ihsBlock").at("y").get<double>();
+    ib.w = in.at("ihsBlock").at("w").get<double>();
+    ib.d = in.at("ihsBlock").at("d").get<double>();
+    ib.thicknessMm = in.at("ihsBlock").at("thicknessMm").get<double>();
+    input.ihsBlock = ib;
   }
   return input;
 }
@@ -128,6 +141,28 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());
 
+  // E8/γ (D-E8γ-1/4): a flooded + meshed-IHS case carries the meshed contactSources decoration —
+  // the on-slab die's Tj through the slab. Verify present-IFF-onIhs vs the web oracle.
+  if (ex.contains("contactSources") && !ex.at("contactSources").is_null()) {
+    ct::check(r.contactSources.has_value(), caseId + ": contactSources present");
+    const json& ecs = ex.at("contactSources");
+    ct::check(r.contactSources->size() == ecs.size(), caseId + ": contactSources count");
+    for (std::size_t k = 0; k < std::min(r.contactSources->size(), ecs.size()); ++k) {
+      const cryo::ContactSourceResult& a = (*r.contactSources)[k];
+      const json& e = ecs[k];
+      if (e.contains("onIhs")) {
+        ct::check(a.onIhs.has_value() && *a.onIhs == e.at("onIhs").get<bool>(),
+                  caseId + " cs onIhs@" + std::to_string(k));
+        ct::check(a.spreadRatio.has_value() &&
+                      relOk(*a.spreadRatio, e.at("spreadRatio").get<double>(), rjcRelTol),
+                  caseId + " cs spreadRatio@" + std::to_string(k));
+        ct::check(std::abs(a.junctionTemp - e.at("junctionTemp").get<double>()) <= dTmaxK,
+                  caseId + " cs junctionTemp@" + std::to_string(k),
+                  "native=" + std::to_string(a.junctionTemp));
+      }
+    }
+  }
+
   // E4/P3 M2: FloodedChargeResult parity (present-iff-chargeInverse both sides). Level and
   // swell are absolute-gated at 1e-3 (the dTmax spirit: the inner CG/libm noise feeds the
   // bisection); masses/chfRatio at rjcRelTol; iteration count and convergence exact.
@@ -175,6 +210,7 @@ int main() {
   for (const std::string& caseId : cases) {
     if (caseId == "plate-flooded-r134a") runFloodedCase(caseId, false);
     else if (caseId == "plate-flooded-charge") runFloodedCase(caseId, true);
+    else if (caseId == "plate-e8-flooded-ihs-r1150") runFloodedCase(caseId, false);  // E8/γ (D-E8γ-5)
     else ct::check(false, "flooded owner does not recognize case " + caseId);
   }
 
