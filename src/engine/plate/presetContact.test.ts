@@ -29,16 +29,28 @@ const TR_EXPECTED = composeContactResistance([
   { thicknessMm: defaultIhs.thicknessMm, kWmK: defaultIhs.kWmK },
   { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
 ]);
-// A100 is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
+// A100 default is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
 const A100_DIE_EXPECTED = composeContactResistance([
   { thicknessMm: 0.05, kWmK: kOf('honeywell-ptm7950') },
 ]);
 const A100_HBM_EXPECTED = composeContactResistance([
   { thicknessMm: 0.15, kWmK: kOf('honeywell-ptm7950') },
 ]);
+// A100 LIDDED variant: the same pad bond lines + a 2 mm Cu lid (defaultIhs.kWmK) + Kryonaut paste.
+const A100_LIDDED_DIE_EXPECTED = composeContactResistance([
+  { thicknessMm: 0.05, kWmK: kOf('honeywell-ptm7950') },
+  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]);
+const A100_LIDDED_HBM_EXPECTED = composeContactResistance([
+  { thicknessMm: 0.15, kWmK: kOf('honeywell-ptm7950') },
+  { thicknessMm: 2, kWmK: defaultIhs.kWmK },
+  { thicknessMm: 0.05, kWmK: kOf('tg-kryonaut') },
+]);
 
 const trPreset = loadPresets.find((p) => p.id === 'threadripper')!;
 const a100Preset = loadPresets.find((p) => p.id === 'a100')!;
+const a100LiddedPreset = loadPresets.find((p) => p.id === 'a100-lidded')!;
 const uniformPreset = loadPresets.find((p) => p.id === 'uniform')!;
 
 describe('preset default contact stacks (E5β [S])', () => {
@@ -62,6 +74,29 @@ describe('preset default contact stacks (E5β [S])', () => {
     // The user-facing description discloses the stack (review MINOR-1 honesty gap #2).
     expect(a100Preset.description).toContain('bare-die TIM contact');
     expect(trPreset.description).toContain('soldered-IHS package');
+  });
+
+  it('a100-lidded: pad + 2 mm Cu lid + paste stacks — die and HBM DIFFER, exact compose identity', () => {
+    const rects = a100LiddedPreset.build(400);
+    expect(rects).toHaveLength(7);
+    expect(rects[0].label).toBe('GPU die');
+    expect(rects[0].contactResistance).toBe(A100_LIDDED_DIE_EXPECTED);
+    for (const r of rects.slice(1)) expect(r.contactResistance).toBe(A100_LIDDED_HBM_EXPECTED);
+    // Hand-verified during the β review: die 15.0106, HBM 26.7753 K·mm²/W.
+    expect(A100_LIDDED_DIE_EXPECTED).toBeCloseTo(15.0106, 3);
+    expect(A100_LIDDED_HBM_EXPECTED).toBeCloseTo(26.7753, 3);
+    expect(A100_LIDDED_DIE_EXPECTED).not.toBe(A100_LIDDED_HBM_EXPECTED);
+    // The lidded stack must sit ABOVE the bare-die default (a lid adds resistance).
+    expect(A100_LIDDED_DIE_EXPECTED).toBeGreaterThan(A100_DIE_EXPECTED);
+    expect(A100_LIDDED_HBM_EXPECTED).toBeGreaterThan(A100_HBM_EXPECTED);
+    // Same geometry as the bare-die default (reused builder): identical rects bar contactResistance.
+    const bare = a100Preset.build(400);
+    expect(rects.map((r) => [r.x, r.y, r.w, r.d, r.power, r.label])).toEqual(
+      bare.map((r) => [r.x, r.y, r.w, r.d, r.power, r.label]),
+    );
+    // Honest description: an approximation for lidded/retrofit modules, not the real SXM package.
+    expect(a100LiddedPreset.description).toContain('lidded/retrofit modules');
+    expect(a100LiddedPreset.name).toContain('lidded');
   });
 
   it('uniform: deliberately NO contact stack (no real package to derive one from)', () => {
@@ -156,5 +191,32 @@ describe('preset defaults — sanity Tj at nominal TDP (SANITY, NOT VALIDATION)'
       expect(dT).toBeGreaterThan(0.5);
       expect(dT).toBeLessThan(100);
     }
+  });
+
+  it('a100-lidded @ 400 W: 7 plausible Tj, and the die contact ΔT is the lid-inflated ≈ 5.95 K', () => {
+    const lidded = solveWithPreset(a100LiddedPreset, 400, 0.06, 0.05);
+    expect(lidded.ok).toBe(true);
+    expect(lidded.contactSources).toHaveLength(7);
+    for (const src of lidded.contactSources!) {
+      expect(Number.isFinite(src.junctionTemp)).toBe(true);
+      const dT = src.junctionTemp - 300;
+      expect(dT).toBeGreaterThan(0.5);
+      expect(dT).toBeLessThan(100);
+    }
+    // Contact ΔT = junctionTemp − TbaseAvg = q″·R″·1e-6 (R″ is decoration-only, so the conduction
+    // solve and TbaseAvg are identical to the bare-die variant — only R″ differs). At the SAME flux
+    // the lidded die runs ≈ 5.95 K over its base vs the bare-die ≈ 2.33 K (Gate-β sanity numbers).
+    const bare = solveWithPreset(a100Preset, 400, 0.06, 0.05);
+    const dieOf = (r: typeof lidded) =>
+      r.contactSources!.find((s) => s.label === 'GPU die')!;
+    const lidDie = dieOf(lidded);
+    const bareDie = dieOf(bare);
+    const lidContactDT = lidDie.junctionTemp - lidDie.TbaseAvg;
+    const bareContactDT = bareDie.junctionTemp - bareDie.TbaseAvg;
+    expect(lidContactDT).toBeCloseTo(5.9483, 2);
+    expect(bareContactDT).toBeCloseTo(2.331, 2);
+    expect(lidContactDT).toBeGreaterThan(bareContactDT);
+    // Same conduction solve ⇒ identical die base temperature (R″ never enters the solve).
+    expect(lidDie.TbaseAvg).toBe(bareDie.TbaseAvg);
   });
 });

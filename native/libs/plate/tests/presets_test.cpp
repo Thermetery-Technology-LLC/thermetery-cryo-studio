@@ -17,12 +17,14 @@ using cryo::plate::loadPresets;
 int main() {
   const auto& presets = loadPresets();
 
-  // ---- ids order VERBATIM: ["uniform", "threadripper", "a100"] (plate.test.ts:138) ----
-  ct::check(presets.size() == 3, "loadPresets: exactly 3 presets");
-  if (presets.size() == 3) {
+  // ---- ids order VERBATIM: ["uniform", "threadripper", "a100", "a100-lidded"]
+  //      (plate.test.ts:138) ----
+  ct::check(presets.size() == 4, "loadPresets: exactly 4 presets");
+  if (presets.size() == 4) {
     ct::check(presets[0].id == "uniform", "loadPresets: presets[0].id == uniform");
     ct::check(presets[1].id == "threadripper", "loadPresets: presets[1].id == threadripper");
     ct::check(presets[2].id == "a100", "loadPresets: presets[2].id == a100");
+    ct::check(presets[3].id == "a100-lidded", "loadPresets: presets[3].id == a100-lidded");
   }
 
   // ---- plate.test.ts: 'has the three required presets with fractions summing to 1' ----
@@ -78,6 +80,7 @@ int main() {
     ct::check(presets[0].build(1000).size() == 1, "uniform: rect count == 1");
     ct::check(presets[1].build(1000).size() == 9, "threadripper: rect count == 9");
     ct::check(presets[2].build(1000).size() == 7, "a100: rect count == 7");
+    ct::check(presets[3].build(1000).size() == 7, "a100-lidded: rect count == 7");
   }
   {
     // footprints (byte-verbatim constants from presets.ts)
@@ -87,6 +90,9 @@ int main() {
     ct::check(presets[1].footprintD == 0.0585, "threadripper: footprintD == TR_D");
     ct::check(presets[2].footprintW == 0.055, "a100: footprintW == A100_W");
     ct::check(presets[2].footprintD == 0.045, "a100: footprintD == A100_D");
+    // a100-lidded reuses the A100 geometry/footprint (same builder, different seeded R″).
+    ct::check(presets[3].footprintW == 0.055, "a100-lidded: footprintW == A100_W");
+    ct::check(presets[3].footprintD == 0.045, "a100-lidded: footprintD == A100_D");
   }
   {
     // per-preset fraction sums == totalPower within 1e-12*total, and every rect inside
@@ -121,12 +127,22 @@ int main() {
                 "approximate; seeds R″ for a soldered-IHS package (solder-TIM + Cu IHS + "
                 "paste), approximate.",
              "threadripper: description byte-verbatim");
-  ct::check(presets[2].name == "NVIDIA A100-style (die + 6 HBM)", "a100: name byte-verbatim");
+  ct::check(presets[2].name == "NVIDIA A100-style (die + 6 HBM, bare die)",
+             "a100: name byte-verbatim");
   ct::check(presets[2].description ==
                 "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with "
                 "three 7.75 × 11 mm HBM stacks per side (2.5% each). Geometry is approximate; "
-                "seeds R″ for bare-die TIM contact (phase-change pad, no lid), approximate.",
+                "seeds R″ for bare-die TIM contact (phase-change pad, no lid) — the real SXM4 "
+                "package, approximate.",
              "a100: description byte-verbatim");
+  ct::check(presets[3].name == "NVIDIA A100-style (die + 6 HBM, lidded)",
+             "a100-lidded: name byte-verbatim");
+  ct::check(presets[3].description ==
+                "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with "
+                "three 7.75 × 11 mm HBM stacks per side (2.5% each). Geometry is approximate; "
+                "seeds R″ for a lidded contact stack (phase-change pad + 2 mm Cu lid + paste) "
+                "approximating lidded/retrofit modules, public-datasheet-derived, approximate.",
+             "a100-lidded: description byte-verbatim");
 
   {
     const auto rects = presets[0].build(400);
@@ -173,9 +189,18 @@ int main() {
         composeContactResistance({{0.1, kOf("indium-solder")},
                                   {defaultIhs().thicknessMm, defaultIhs().kWmK},
                                   {0.05, kOf("tg-kryonaut")}});
-    // A100 is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
+    // A100 default is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
     const double dieExpected = composeContactResistance({{0.05, kOf("honeywell-ptm7950")}});
     const double hbmExpected = composeContactResistance({{0.15, kOf("honeywell-ptm7950")}});
+    // A100 LIDDED variant: pad + 2 mm Cu lid (defaultIhs kWmK) + Kryonaut paste.
+    const double liddedDieExpected =
+        composeContactResistance({{0.05, kOf("honeywell-ptm7950")},
+                                  {2, defaultIhs().kWmK},
+                                  {0.05, kOf("tg-kryonaut")}});
+    const double liddedHbmExpected =
+        composeContactResistance({{0.15, kOf("honeywell-ptm7950")},
+                                  {2, defaultIhs().kWmK},
+                                  {0.05, kOf("tg-kryonaut")}});
 
     if (tr != nullptr) {
       const auto rects = tr->build(280);
@@ -203,6 +228,28 @@ int main() {
                 "got " + std::to_string(hbmExpected));
       ct::check(dieExpected != hbmExpected,
                 "a100 contact: die and HBM stacks differ (D-E5-4 per-source)");
+    }
+    // a100-lidded (presets[3]): the pad + 2 mm Cu lid + paste stacks — die 15.0106, HBM 26.7753.
+    {
+      const auto rects = presets[3].build(400);
+      ct::check(rects.size() == 7 && rects[0].contactResistance.has_value() &&
+                    *rects[0].contactResistance == liddedDieExpected,
+                "a100-lidded contact: die carries the exact lidded die compose");
+      for (size_t i = 1; i < rects.size(); ++i) {
+        ct::check(rects[i].contactResistance.has_value() &&
+                      *rects[i].contactResistance == liddedHbmExpected,
+                  "a100-lidded contact: HBM" + std::to_string(i) + " carries the lidded compose");
+      }
+      ct::check(std::abs(liddedDieExpected - 15.0106) < 1e-3,
+                "a100-lidded contact: die ~15.0106 K*mm2/W",
+                "got " + std::to_string(liddedDieExpected));
+      ct::check(std::abs(liddedHbmExpected - 26.7753) < 1e-3,
+                "a100-lidded contact: HBM ~26.7753 K*mm2/W",
+                "got " + std::to_string(liddedHbmExpected));
+      ct::check(liddedDieExpected != liddedHbmExpected,
+                "a100-lidded contact: die and HBM stacks differ (D-E5-4 per-source)");
+      ct::check(liddedDieExpected > dieExpected && liddedHbmExpected > hbmExpected,
+                "a100-lidded contact: lidded stacks exceed the bare-die default (lid adds R)");
     }
     {
       const auto rects = presets[0].build(400);
