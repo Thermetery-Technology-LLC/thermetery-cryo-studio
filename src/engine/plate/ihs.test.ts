@@ -11,7 +11,14 @@ import { describe, expect, it } from 'vitest';
 import type { IhsBlockSpec, PlateSimInput } from '../types';
 import { runPlateSim } from './index';
 import { generateSamplePlate } from './sample';
-import { ihsSpreadRatio, rectSlabCoverage } from './voxelize';
+import {
+  augmentGridForIhs,
+  classifyVoids,
+  collectBoundaryFaces,
+  ihsSpreadRatio,
+  rectSlabCoverage,
+  voxelize,
+} from './voxelize';
 
 const COPPER = { name: 'Copper', k: 390 };
 
@@ -63,14 +70,17 @@ describe('D-E8-1 augmentation: grid extension + origin shift + on-slab landing',
   });
 });
 
-describe('D-E8-2 guards: mode / coverage / thin-grid', () => {
-  it('a wetted mode that wets the exterior base ⇒ IHS_WETTED_MODE_UNSUPPORTED (critical) and refuses', () => {
+describe('D-E8-2/γ guards: coverage / thin-grid (D-E8γ-3 retired the mode guard)', () => {
+  it('D-E8γ-3: a base-wetting mode + slab now SOLVES (no IHS_WETTED_MODE_UNSUPPORTED refusal)', () => {
     const r = runPlateSim(plateInput([{ ...DIE }], SLAB, { wettedMode: 'allExceptBase' }));
-    expect(r.ok).toBe(false);
-    expect(
-      r.warnings.some((w) => w.code === 'IHS_WETTED_MODE_UNSUPPORTED' && w.severity === 'critical'),
-    ).toBe(true);
-    expect('contactSources' in r).toBe(false);
+    expect(r.ok).toBe(true);
+    // The retired code must never surface again on any path.
+    expect(r.warnings.some((w) => w.code === 'IHS_WETTED_MODE_UNSUPPORTED')).toBe(false);
+    // The on-slab die still gets its meshed junction decoration.
+    const cs = r.contactSources![0];
+    expect(cs.onIhs).toBe(true);
+    expect(cs.spreadRatio).toBeGreaterThan(1);
+    expect(Number.isFinite(cs.junctionTemp as number)).toBe(true);
   });
 
   it('a source straddling the slab edge ⇒ IHS_PARTIAL_OVERLAP (critical, once per source) and refuses', () => {
@@ -237,6 +247,46 @@ describe('D-E8-4 provenance: present-IFF-ihsBlock-active on every solved path (r
     const r = runPlateSim(plateInput([{ ...DIE, tec: TEC1_12706 }]));
     expect(r.provenance?.engineVersion).toBe('e7-tec-0.2.0');
     expect('ihsEngineVersion' in (r.provenance as object)).toBe(false);
+  });
+});
+
+describe('D-E8γ-1 shift-equality invariant: augmentation adds/removes NO wetted face', () => {
+  // Representative geometry: the 60×60 sample plate (internal channels + a full exterior surface),
+  // a 40×40×3 mm centered slab. The wetted multiset with the slab must equal the no-slab multiset
+  // with every linear index shifted by nx·ny·addedLayers — in EVERY exterior-wetting collection.
+  const vox = voxelize(generateSamplePlate(), 1e-3);
+  if (!vox.ok) throw new Error('sample plate failed to voxelize');
+  const grid = vox.grid;
+  const { grid: aug, addedLayers } = augmentGridForIhs(grid, SLAB);
+  const nxny = grid.nx * grid.ny;
+  const clsBase = classifyVoids(grid);
+  const clsAug = classifyVoids(aug);
+
+  // floodedPool collects faces exactly like allExceptBase (the flooded level cutoff is applied
+  // later at the Robin build), so this one collection pins the invariant for BOTH modes.
+  it('allExceptBase / floodedPool: wetted multiset shifts by nx·ny·addedLayers, nothing added/dropped', () => {
+    expect(addedLayers).toBe(3);
+    const base = collectBoundaryFaces(grid, clsBase, 'allExceptBase', 0);
+    const withSlab = collectBoundaryFaces(aug, clsAug, 'allExceptBase', addedLayers);
+    expect(base.wetted.length).toBeGreaterThan(0);
+    expect(withSlab.wetted.length).toBe(base.wetted.length);
+    // Ordered equality: slab cells emit no face and the plate cells iterate in the same order.
+    expect(withSlab.wetted).toEqual(base.wetted.map((c) => c + nxny * addedLayers));
+    // No wetted face lives in a slab layer (k < addedLayers) — the flanks/underside are adiabatic.
+    expect(withSlab.wetted.every((c) => Math.floor(c / nxny) >= addedLayers)).toBe(true);
+  });
+
+  it('exteriorUnwetted (ambient candidates) likewise excludes the slab flanks', () => {
+    const base = collectBoundaryFaces(grid, clsBase, 'allExceptBase', 0);
+    const withSlab = collectBoundaryFaces(aug, clsAug, 'allExceptBase', addedLayers);
+    expect(withSlab.exteriorUnwetted).toEqual(base.exteriorUnwetted.map((c) => c + nxny * addedLayers));
+    expect(withSlab.exteriorUnwetted.every((c) => Math.floor(c / nxny) >= addedLayers)).toBe(true);
+  });
+
+  it('internalChannels is unaffected by the slab (the α-golden path stays byte-identical)', () => {
+    const base = collectBoundaryFaces(grid, clsBase, 'internalChannels', 0);
+    const withSlab = collectBoundaryFaces(aug, clsAug, 'internalChannels', addedLayers);
+    expect(withSlab.wetted).toEqual(base.wetted.map((c) => c + nxny * addedLayers));
   });
 });
 

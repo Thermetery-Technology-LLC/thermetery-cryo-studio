@@ -11,38 +11,24 @@
  * engine-version bump like any numeric change (CLAUDE.md).
  *
  * Cardinalities (D-E8-2/3), the cross-engine multiset the gate reads:
- *   IHS_WETTED_MODE_UNSUPPORTED  critical  once per solve      (mode refusal)
  *   IHS_PARTIAL_OVERLAP          critical  once per offending source (solve refuses)
  *   IHS_TIM_SPLIT_IGNORED        warning   once per offending source
  *   IHS_THIN_GRID                warning   once per solve
  *
  * Every code is registered with its severities in native/libs/core/src/warnings_registry.cpp.
+ *
+ * D-E8γ-3: IHS_WETTED_MODE_UNSUPPORTED (the D-E8-2 base-wetting refusal) is RETIRED — all four
+ * wetted modes now support a meshed slab (the load-face-region exclusion, D-E8γ-1), so the code
+ * is unreachable and was deleted here, from the native registry, and from every test.
  */
 import type { SimWarning } from '../../types';
 
 /** Every warning code the meshed-IHS path can emit — kept in exact sync with the native registry. */
 export const IHS_WARNING_CODES = {
-  IHS_WETTED_MODE_UNSUPPORTED: 'IHS_WETTED_MODE_UNSUPPORTED',
   IHS_PARTIAL_OVERLAP: 'IHS_PARTIAL_OVERLAP',
   IHS_TIM_SPLIT_IGNORED: 'IHS_TIM_SPLIT_IGNORED',
   IHS_THIN_GRID: 'IHS_THIN_GRID',
 } as const;
-
-/**
- * D-E8-2: an `ihsBlock` was set with a wetted mode that wets the plate's exterior base
- * (allExceptBase / floodedPool). The downward grid extension would wet the slab flanks and the
- * exposed plate underside — neither physical nor memo-validated — so the solve refuses. Only
- * internalChannels and the interior-cavity bath modes are supported in v1. Once per solve.
- */
-export function ihsWettedModeUnsupported(mode: string): SimWarning {
-  return {
-    code: IHS_WARNING_CODES.IHS_WETTED_MODE_UNSUPPORTED,
-    severity: 'critical',
-    message:
-      `IHS block is only supported with the internalChannels or bath wetted modes (they do not wet ` +
-      `the plate's exterior base) — mode "${mode}" would wet the slab flanks; the solve is refused.`,
-  };
-}
 
 /**
  * D-E8-2: a heat source straddles the IHS slab footprint edge (neither fully inside nor fully

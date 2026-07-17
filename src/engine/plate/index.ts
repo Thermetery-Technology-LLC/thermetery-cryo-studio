@@ -65,7 +65,6 @@ import {
   ihsPartialOverlapVoxel,
   ihsThinGrid,
   ihsTimSplitIgnored,
-  ihsWettedModeUnsupported,
 } from './ihs/warnings';
 import { E8_IHS_ENGINE_VERSION } from './ihs/version';
 
@@ -396,13 +395,13 @@ function runPlateSimForward(
   const ihs = input.ihsBlock;
   const ihsActive = ihs !== undefined;
   let ihsT = 0;
+  // D-E8γ-1/2: slab layers below the plate (0 when no slab). Drives the collectBoundaryFaces
+  // load-face-region exclusion and the flooded level datum. Hoisted so both consumers see it.
+  let addedLayers = 0;
   if (ihs) {
-    // D-E8-2 mode guard (once per solve): only modes that do NOT wet the exterior base — else the
-    // downward extension would wet the slab flanks + exposed underside. Refuse, do not fall back.
-    if (input.wettedMode !== 'internalChannels' && input.wettedMode !== 'bath') {
-      warnings.push(ihsWettedModeUnsupported(input.wettedMode));
-      return gridResult(grid, warnings, 'IHS block unsupported in this wetted mode');
-    }
+    // D-E8γ-3: the D-E8-2 wetted-mode guard is DELETED — all four wetted modes now support a
+    // meshed slab, the slab and mounting annulus being adiabatic load-face-region faces
+    // (collectBoundaryFaces baseLayers, D-E8γ-1). The coverage / thin-grid guards below stand.
     // D-E8-2 coverage guard — a DEDICATED geometric pre-placement check (NOT findLoadedCells):
     // every heat source must lie fully inside or fully outside the slab footprint. A partial
     // overlap emits IHS_PARTIAL_OVERLAP once per offending source, then the solve refuses.
@@ -428,6 +427,7 @@ function runPlateSimForward(
     ihsT = ihs.thicknessMm * 1e-3;
     const aug = augmentGridForIhs(grid, ihs);
     grid = aug.grid;
+    addedLayers = aug.addedLayers;
     // D-E8-2 thin-grid guard (once per solve, non-refusing): the slab must be ≥ 2 voxel layers.
     if (aug.addedLayers < 2) warnings.push(ihsThinGrid(aug.addedLayers));
   }
@@ -461,7 +461,7 @@ function runPlateSimForward(
   // port slots (the seal mask ORs them). Every other mode uses the plain boundary flood fill.
   const cls = bathSpec ? classifyVoidsSealed(grid, bathSpec.seal, bathSpec.seal) : classifyVoids(grid);
   progress(22, 'detecting wetted surfaces');
-  const faces = collectBoundaryFaces(grid, cls, faceCollectionMode(input.wettedMode));
+  const faces = collectBoundaryFaces(grid, cls, faceCollectionMode(input.wettedMode), addedLayers);
   const faceArea = grid.dx * grid.dx;
   const wettedArea = faces.wetted.length * faceArea;
   // E7α bath (D-E7-18): no enclosed interior cavity ⇒ BATH_NO_INTERIOR_VOID (critical) and a
@@ -749,6 +749,7 @@ function runPlateSimForward(
       table: satTable,
       neumann,
       appliedPower,
+      baseLayers: addedLayers,
       onProgress,
     });
     warnings.push(...outcome.warnings);
@@ -794,6 +795,26 @@ function runPlateSimForward(
     // M1 user-set-level path never sets outcome.charge, keeping P2 results
     // byte-identical).
     if (outcome.charge) result.flooded = outcome.charge;
+    // E8/γ (D-E8γ-3, review engine MAJOR-1): flooded now supports a meshed slab. Flooded carries
+    // no base provenance of its own, so an active slab CREATES the standalone e8-ihs block (the
+    // E0-base shape) — present-IFF-ihsBlock-active on this solved path too. Absent ⇒ byte-identical.
+    if (ihsActive && !result.provenance) {
+      result.provenance = {
+        backend: 'wasm-cpu',
+        precision: 'f64',
+        deterministic: 'byte',
+        engineVersion: E8_IHS_ENGINE_VERSION,
+        audits: [
+          {
+            level: 'cg',
+            iterations: outcome.sol.iterations,
+            cap: input.maxIterations ?? 5000,
+            residual: Number.isFinite(outcome.sol.residual) ? outcome.sol.residual : 0,
+            converged: outcome.sol.ok,
+          },
+        ],
+      };
+    }
     progress(100, 'done');
     return result;
   }

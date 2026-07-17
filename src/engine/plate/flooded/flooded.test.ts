@@ -10,9 +10,12 @@
  * run on a small solid box (makeBoxMesh) to keep the suite fast.
  */
 import { describe, expect, it } from 'vitest';
-import type { PlateSimInput, SatTable } from '../../types';
+import type { IhsBlockSpec, PlateSimInput, SatTable } from '../../types';
 import { generateSamplePlate, runPlateSim } from '../index';
 import { makeBoxMesh } from '../sample';
+import { augmentGridForIhs, voxelize, type VoxelGrid } from '../voxelize';
+import { buildFreeVolumeProfile } from './level';
+import { classifySubmerged, floodedZLevel } from './robin';
 
 const TSAT = 250;
 const POOL_P = 3e5;
@@ -205,6 +208,97 @@ describe('runFloodedPool via runPlateSim — box cases', () => {
     expect(hits[0].message).toBe(
       'pool state outside the Cooper envelope (pr 0.001-0.9, M 2-200 g/mol) — extrapolated',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// D-E8γ: flooded pool + meshed IHS slab (guard retired; level datum pinned to the plate)
+// ---------------------------------------------------------------------------
+
+/** Scan the solid z-extent of a grid, the way runFloodedPool does. */
+function solidZRange(g: VoxelGrid): [number, number] {
+  const nxny = g.nx * g.ny;
+  let kmin = -1;
+  let kmax = -1;
+  for (let k = 0; k < g.nz; k++) {
+    let has = false;
+    for (let c = k * nxny; c < (k + 1) * nxny; c++) {
+      if (g.solid[c] === 1) {
+        has = true;
+        break;
+      }
+    }
+    if (has) {
+      if (kmin < 0) kmin = k;
+      kmax = k;
+    }
+  }
+  return [kmin, kmax];
+}
+
+describe('D-E8γ-3/2 flooded pool + meshed IHS slab', () => {
+  // A 3 mm slab covering the die on the 20 mm box (die 0.005–0.015 fully inside slab 0.004–0.016).
+  const SLAB: IhsBlockSpec = { x: 0.004, y: 0.004, w: 0.012, d: 0.012, thicknessMm: 3 };
+
+  it('D-E8γ-3: floodedPool + ihsBlock SOLVES (no refusal) with meshed junction present', { timeout: 60_000 }, () => {
+    const r = runPlateSim(boxInput({ ihsBlock: SLAB }), () => {}, syntheticTable());
+    expect(r.ok).toBe(true);
+    // The retired base-wetting refusal must never fire.
+    expect(hasCode(r, 'IHS_WETTED_MODE_UNSUPPORTED')).toBe(false);
+    // The on-slab die carries the meshed decoration (Tj through the slab), presence-gated.
+    const cs = r.contactSources![0];
+    expect(cs.onIhs).toBe(true);
+    expect(cs.spreadRatio).toBeGreaterThan(1);
+    expect(Number.isFinite(cs.junctionTemp as number)).toBe(true);
+    // Flooded carries no base provenance, so the slab CREATES the standalone e8-ihs block
+    // (engineVersion = e8-ihs-0.1.0, no ihsEngineVersion sub-field) — the E0-base shape.
+    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.1.0');
+    expect('ihsEngineVersion' in (r.provenance as object)).toBe(false);
+  });
+
+  it('D-E8γ-1: the slab adds NO wetted plate face (wettedArea unchanged vs no slab)', { timeout: 60_000 }, () => {
+    // Off-slab die so both runs have an identical loaded footprint; only the slab differs.
+    const off = { x: 0.002, y: 0.002, w: 0.004, d: 0.004, power: 100, label: 'off' };
+    const cornerSlab: IhsBlockSpec = { x: 0.012, y: 0.012, w: 0.006, d: 0.006, thicknessMm: 3 };
+    const noSlab = runPlateSim(boxInput({ load: { sources: [off] } }), () => {}, syntheticTable());
+    const withSlab = runPlateSim(
+      boxInput({ load: { sources: [off] }, ihsBlock: cornerSlab }),
+      () => {},
+      syntheticTable(),
+    );
+    expect(noSlab.ok && withSlab.ok).toBe(true);
+    expect(withSlab.wettedArea).toBe(noSlab.wettedArea);
+  });
+
+  it('D-E8γ-2 level datum: floodedZLevel shifts by baseLayers·dx ⇒ classifySubmerged unmoved', () => {
+    const dx = 1e-3;
+    const L = 0.5;
+    const baseLayers = 3;
+    const zNo = floodedZLevel(0, 7, dx, L);
+    const zSlab = floodedZLevel(baseLayers, 7 + baseLayers, dx, L);
+    expect(zSlab).toBeCloseTo(zNo + baseLayers * dx, 15);
+    // The same plate faces (shifted by baseLayers layers) classify identically.
+    const wettedNo = Array.from({ length: 8 }, (_, k) => k * 16); // nxny = 16, one face per layer
+    const wettedSlab = Array.from({ length: 8 }, (_, k) => (k + baseLayers) * 16);
+    const subNo = classifySubmerged(4, 4, dx, wettedNo, zNo);
+    const subSlab = classifySubmerged(4, 4, dx, wettedSlab, zSlab);
+    expect(Array.from(subSlab)).toEqual(Array.from(subNo));
+  });
+
+  it('D-E8γ-2 charge datum: the free-volume profile from k = baseLayers excludes the slab socket gap', () => {
+    const boxVox = voxelize(makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]), 1e-3);
+    if (!boxVox.ok) throw new Error('box failed to voxelize');
+    const boxGrid = boxVox.grid;
+    const [kmin0, kmax0] = solidZRange(boxGrid);
+    const { grid: augGrid, addedLayers } = augmentGridForIhs(boxGrid, SLAB);
+    // Pinned to the plate: profile from k = kmin0 + addedLayers equals the no-slab profile exactly.
+    const pinned = buildFreeVolumeProfile(augGrid, kmin0 + addedLayers, kmax0 + addedLayers);
+    const noSlab = buildFreeVolumeProfile(boxGrid, kmin0, kmax0);
+    expect(pinned.totalFreeVolume).toBe(noSlab.totalFreeVolume);
+    expect(Array.from(pinned.layerFreeVolume)).toEqual(Array.from(noSlab.layerFreeVolume));
+    // A datum that scanned from k = 0 would wrongly donate the slab-layer socket gap to inventory.
+    const wrong = buildFreeVolumeProfile(augGrid, 0, kmax0 + addedLayers);
+    expect(wrong.totalFreeVolume).toBeGreaterThan(pinned.totalFreeVolume);
   });
 });
 

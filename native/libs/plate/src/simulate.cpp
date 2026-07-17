@@ -260,15 +260,14 @@ cryo::PlateSimResult simulatePlateForward(
   const VoxelGrid* gridPtr = &vox.grid;
   bool ihsActive = false;
   double ihsT = 0;
+  // D-E8γ-1/2: slab layers below the plate (0 when no slab). Drives the collectBoundaryFaces
+  // load-face-region exclusion and the flooded level datum. Hoisted so both consumers see it.
+  int64_t addedLayers = 0;
   if (input.ihsBlock.has_value()) {
     const cryo::IhsBlockSpec& ib = *input.ihsBlock;
-    // D-E8-2 mode guard (once per solve): only modes that do NOT wet the exterior base.
-    if (input.wettedMode != cryo::WettedMode::InternalChannels &&
-        input.wettedMode != cryo::WettedMode::Bath) {
-      warnings.push_back(W("IHS_WETTED_MODE_UNSUPPORTED", WarningSeverity::Critical,
-                           "IHS block requires internalChannels or bath wetted mode; solve refused."));
-      return gridResult(vox.grid, std::move(warnings), "IHS block unsupported in this wetted mode");
-    }
+    // D-E8γ-3: the D-E8-2 wetted-mode guard is DELETED — all four wetted modes now support a
+    // meshed slab, the slab and mounting annulus being adiabatic load-face-region faces
+    // (collectBoundaryFaces baseLayers, D-E8γ-1). The coverage / thin-grid guards below stand.
     // D-E8-2 coverage guard (dedicated pre-placement check): every source fully inside or fully
     // outside the slab footprint; a partial overlap emits IHS_PARTIAL_OVERLAP per offending source
     // then refuses. VOXEL resolution (review engine MINOR-1): a continuously-'inside' source must
@@ -299,6 +298,7 @@ cryo::PlateSimResult simulatePlateForward(
     // Augment: extend the grid downward, shift origin.z, fill the slab under the footprint.
     ihsT = ib.thicknessMm * 1e-3;
     AugmentedGrid aug = augmentGridForIhs(vox.grid, ib);
+    addedLayers = aug.addedLayers;
     gridStorage = std::move(aug.grid);
     gridPtr = &gridStorage;
     ihsActive = true;
@@ -361,7 +361,7 @@ cryo::PlateSimResult simulatePlateForward(
       mode = cc::WettedMode::InternalChannels;
       break;
   }
-  const cc::BoundaryFaces faces = cc::collectBoundaryFaces(gv, cls, mode);
+  const cc::BoundaryFaces faces = cc::collectBoundaryFaces(gv, cls, mode, addedLayers);
   const double faceArea = grid.dx * grid.dx;
   const double wettedArea = static_cast<double>(faces.wetted.size()) * faceArea;
   // E7α bath (D-E7-18): no enclosed interior cavity ⇒ BATH_NO_INTERIOR_VOID (critical) + a bare
@@ -590,6 +590,7 @@ cryo::PlateSimResult simulatePlateForward(
     fargs.table = *table;
     fargs.neumann = neumann;
     fargs.appliedPower = appliedPower;
+    fargs.baseLayers = addedLayers;
     fargs.backend = be;
     if (onProgress) fargs.onProgress = onProgress;
     const FloodedOutcome outcome = runFloodedPool(fargs);
@@ -613,6 +614,20 @@ cryo::PlateSimResult simulatePlateForward(
     // flooded.chargeInverse (mirrors the result.channels presence rule; the M1
     // user-set-level path never sets outcome.charge, keeping P2 results byte-identical).
     if (outcome.charge.has_value()) result.flooded = outcome.charge;
+    // E8/γ (D-E8γ-3, review engine MAJOR-1): flooded now supports a meshed slab. Flooded carries no
+    // base provenance of its own, so an active slab CREATES the standalone e8-ihs block (the E0-base
+    // shape) — present-IFF-ihsBlock-active on this path too. Absent ⇒ byte-identical. Mirror of index.ts.
+    if (ihsActive && !result.provenance.has_value()) {
+      cryo::ResultProvenance prov;
+      prov.backend = cryo::Backend::Native;
+      prov.precisionF64 = true;
+      prov.deterministicByte = true;
+      prov.engineVersion = cryo::E8_IHS_ENGINE_VERSION;
+      prov.audits = {{cryo::AuditLevel::Cg, static_cast<int>(outcome.sol.iterations),
+                      static_cast<int>(input.maxIterations.value_or(5000)),
+                      std::isfinite(outcome.sol.residual) ? outcome.sol.residual : 0.0, outcome.sol.ok}};
+      result.provenance = prov;
+    }
     progress(100, "done");
     return result;
   }

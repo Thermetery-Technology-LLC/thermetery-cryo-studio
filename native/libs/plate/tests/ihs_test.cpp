@@ -7,10 +7,11 @@
 // (the two plate-e8-* goldens are happy-path and warning-free).
 //
 // Warning-cardinality witnesses (D-E8-2/3 — "once per solve" vs "once per offending source"):
-//   IHS_WETTED_MODE_UNSUPPORTED  ×1 per solve (mode refusal)
 //   IHS_PARTIAL_OVERLAP          ×1 per offending source (2 straddling sources ⇒ exactly 2)
 //   IHS_TIM_SPLIT_IGNORED        ×1 per offending source (both ignore directions)
 //   IHS_THIN_GRID                ×1 per solve (non-refusing)
+// D-E8γ-3: the D-E8-2 IHS_WETTED_MODE_UNSUPPORTED refusal is RETIRED — a base-wetting mode + slab
+// now solves (the load-face-region exclusion makes the slab flanks/underside adiabatic).
 // ============================================================================================
 #include <cmath>
 #include <optional>
@@ -153,17 +154,19 @@ void edgeFlushRefusal() {
 
 void warningPaths() {
   {
-    // Mode refusal (once per solve): allExceptBase wets the exterior base.
+    // D-E8γ-3: a base-wetting mode + slab now SOLVES (the mode guard is retired). A solid box is
+    // used (allExceptBase needs an exterior wetted surface, not the enclosed-channel block). The
+    // retired code must never surface, and the on-slab die still gets its meshed decoration.
     cryo::PlateSimInput in = baseInput(cryo::WettedMode::AllExceptBase);
+    in.mesh = cp::makeBoxMesh({0.0, 0.0, 0.0}, {0.02, 0.02, 0.006});
     in.ihsBlock = slab12();
     in.load.sources.push_back(die6());
     const cryo::PlateSimResult r = cp::simulatePlate(in, std::nullopt);
-    ct::check(!r.ok, "mode guard: solve refused");
-    ct::check(countCode(r, "IHS_WETTED_MODE_UNSUPPORTED") == 1,
-              "mode guard: IHS_WETTED_MODE_UNSUPPORTED ×1 per solve");
-    for (const cryo::SimWarning& w : r.warnings)
-      if (w.code == "IHS_WETTED_MODE_UNSUPPORTED")
-        ct::check(w.severity == cryo::WarningSeverity::Critical, "mode guard: critical severity");
+    ct::check(r.ok, "D-E8γ-3: allExceptBase + slab solves (no refusal)");
+    ct::check(countCode(r, "IHS_WETTED_MODE_UNSUPPORTED") == 0,
+              "D-E8γ-3: the retired IHS_WETTED_MODE_UNSUPPORTED never fires");
+    ct::check(r.contactSources.has_value() && (*r.contactSources)[0].onIhs.value_or(false),
+              "D-E8γ-3: the on-slab die keeps its meshed decoration in allExceptBase");
   }
   {
     // Partial overlap (once per OFFENDING source): two straddling sources ⇒ exactly 2.

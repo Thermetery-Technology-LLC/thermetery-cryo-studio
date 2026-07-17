@@ -405,8 +405,25 @@ export interface BoundaryFaces {
  *  - 'allExceptBase':   wetted = faces adjacent to outside voids or the domain
  *    boundary, EXCEPT faces on the bottom plane (−z faces of k=0 cells).
  * In BOTH modes bottom-plane faces are never wetted and never ambient.
+ *
+ * E8/γ (D-E8γ-1): `baseLayers` (default 0) marks the meshed-IHS load-face REGION.
+ * A boundary face is LOAD-FACE-EXCLUDED — never wetted, never an ambient candidate,
+ * in EVERY collection mode — iff (a) its owning cell lies in a slab layer
+ * (`k < baseLayers`, all six directions: flanks, slab underside, any exposed slab
+ * top) or (b) it is a −z face at `k === baseLayers` (the ORIGINAL bottom plane,
+ * restored to its pre-augmentation treatment). With `baseLayers = 0` clause (a) is
+ * empty and clause (b) is byte-identically the old `isBottomPlane` rule — absent ⇒
+ * identical. The slab and the plate's mounting annulus face the package/socket, not
+ * the coolant (adiabatic), so augmentation adds NO wetted face and removes none: the
+ * wetted multiset with an active slab equals the no-slab wetted multiset with every
+ * linear index shifted by `nx·ny·baseLayers` (the γ shift-equality invariant).
  */
-export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: WettedMode): BoundaryFaces {
+export function collectBoundaryFaces(
+  grid: VoxelGrid,
+  cls: Uint8Array,
+  mode: WettedMode,
+  baseLayers = 0,
+): BoundaryFaces {
   const { nx, ny, nz, solid } = grid;
   const nxny = nx * ny;
   const wetted: number[] = [];
@@ -450,16 +467,20 @@ export function collectBoundaryFaces(grid: VoxelGrid, cls: Uint8Array, mode: Wet
               break;
           }
           if (inGrid && solid[nIdx] === 1) continue; // interior face
-          const isBottomPlane = dir === 4 && k === 0;
+          // D-E8γ-1: load-face-region exclusion (baseLayers=0 ⇒ the old isBottomPlane rule).
+          const loadFaceExcluded = k < baseLayers || (dir === 4 && k === baseLayers);
           const isExterior = !inGrid || cls[nIdx] === VOID_OUTSIDE;
           const isInternal = inGrid && cls[nIdx] === VOID_INTERNAL;
-          const isWetted =
-            mode === 'internalChannels' ? isInternal : isExterior && !isBottomPlane;
+          const isWetted = loadFaceExcluded
+            ? false
+            : mode === 'internalChannels'
+              ? isInternal
+              : isExterior;
           if (isWetted) {
             wetted.push(idx);
             wettedVoid.push(inGrid ? nIdx : -1);
             dirArr.push(dir);
-          } else if (isExterior && !isBottomPlane) {
+          } else if (isExterior && !loadFaceExcluded) {
             exteriorUnwetted.push(idx);
           }
         }

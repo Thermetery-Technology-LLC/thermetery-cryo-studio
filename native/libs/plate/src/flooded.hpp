@@ -116,6 +116,11 @@ struct FloodedArgs {
   std::vector<cryo::conduction::NeumannSource> neumann;
   /// Total applied load power, W (bootstrap flux guess).
   double appliedPower{0};
+  /// E8/γ (D-E8γ-2): meshed-IHS slab layers below the plate (0 when no slab). The pool floods
+  /// the PLATE, so the level datum (kminSolid scan) and the charge free-volume profile start at
+  /// k = baseLayers, NOT 0 — the slab must not lower the level datum nor donate the socket gap to
+  /// the free-volume inventory. baseLayers = 0 ⇒ byte-identical.
+  int64_t baseLayers{0};
   /// Conduction parallel-for width (D-N5); 0 ⇒ the backend's default width. The flooded
   /// result is byte-identical regardless of this value.
   int threadCount{0};
