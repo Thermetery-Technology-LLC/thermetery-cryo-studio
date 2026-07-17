@@ -551,3 +551,16 @@ solve-for-power engine, merged `6408bf6`) + γ-UI (solveFor UI + app-path thread
 section-slice viewer + heat-flux streamline overlay (user-supplied cowork patch, adapted +
 hardened, both engines, cross-engine byte-parity gated; merged `2c9f811`) — dispositions in
 e7-noncycle-status.md.
+
+## Amendment 2026-07-17 — E8 adopted: meshed IHS (spreading-resolved contact stacks)
+
+The E5 plan's scheduled precision spike ran and was adversarially verified
+(`docs/research/e5-contact-precision-memo.md`): at the user's real operating point (150 W per
+8-core CCD, user-provided) the lumped-R″ decoration overstates a Threadripper CCD junction by
++17–24 K — the 1-D IHS charge is largely fictitious once lateral spreading is resolved. Its
+Option (A) is adopted as **E8**: `docs/PLAN-E8-kickoff.md` (decisions D-E8-1..8, milestones
+α engine / β UI+presets) — a single procedural copper slab fused at voxelization through the
+EXISTING pipeline (zero solver changes), split-TIM decoration with the geometric-cone spread
+ratio, presets migrated to the meshed representation with the Threadripper default corrected
+to 1400 W (user directive). Gate α anchors the feature to the memo's independently-reproduced
+reference numbers.
