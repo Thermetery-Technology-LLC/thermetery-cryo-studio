@@ -141,9 +141,13 @@ gating the mode.
   empty and clause (b) is byte-identically today's `isBottomPlane` rule — absent ⇒ identical.
   `simulatePlate` passes `addedLayers` when `ihsBlock` is active. Physical reading: the slab and
   the plate's mounting annulus face the package/socket, not the coolant — adiabatic, exactly the
-  memo composite's treatment. INVARIANT (the γ gate's centerpiece): for any geometry, the wetted
-  face multiset with an active slab equals the no-slab wetted multiset with every linear index
-  shifted by `nx·ny·baseLayers` — augmentation adds NO wetted face and removes none.
+  memo composite's treatment. INVARIANT (the γ gate's centerpiece): for geometries whose base
+  plane is solid under the slab footprint — the real load-face case — the wetted face multiset
+  with an active slab equals the no-slab wetted multiset with every linear index shifted by
+  `nx·ny·baseLayers` — augmentation adds NO wetted face and removes none. (Scoped at the γ
+  review, lens1 NOTE-1: a re-entrant void reaching the base plane inside the footprint is
+  capped/sealed by the slab — classifyVoids reclassifies it on the augmented grid — a
+  physically-correct divergence from the shift equality.)
   Refinement note: under α, `internalChannels`+slab flanks were AMBIENT candidates; γ's uniform
   rule makes them adiabatic. No golden exercises ihs+ambient (verify byte-identical goldens; any
   drift ⇒ engine-version bump per CLAUDE.md).

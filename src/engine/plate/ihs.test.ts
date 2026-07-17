@@ -254,6 +254,11 @@ describe('D-E8γ-1 shift-equality invariant: augmentation adds/removes NO wetted
   // Representative geometry: the 60×60 sample plate (internal channels + a full exterior surface),
   // a 40×40×3 mm centered slab. The wetted multiset with the slab must equal the no-slab multiset
   // with every linear index shifted by nx·ny·addedLayers — in EVERY exterior-wetting collection.
+  // SCOPE (γ review, lens1 NOTE-1): the invariant holds for geometries whose base plane is SOLID
+  // under the slab footprint — the real load-face case, which this fixture represents. A
+  // re-entrant void reaching the base plane inside the footprint is capped/sealed by the slab
+  // (classifyVoids reclassifies it on the augmented grid), a physically-correct divergence from
+  // the shift equality — deliberately NOT asserted here.
   const vox = voxelize(generateSamplePlate(), 1e-3);
   if (!vox.ok) throw new Error('sample plate failed to voxelize');
   const grid = vox.grid;

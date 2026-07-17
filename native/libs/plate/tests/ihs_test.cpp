@@ -21,6 +21,7 @@
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
 #include "cryo/plate/voxelize.hpp"
+#include "faces.hpp"  // cryo::conduction::{GridView, classifyVoids, collectBoundaryFaces} (γ shift-equality)
 #include "golden.hpp"
 
 namespace ct = cryo::testing;
@@ -230,11 +231,72 @@ void warningPaths() {
   }
 }
 
+// ---- D-E8γ-1 shift-equality invariant (γ-review lens2 NOTE-4): native ordered witness ---------
+// Mirror of the web ihs.test.ts "D-E8γ-1 shift-equality invariant" describe block: on the sample
+// plate + a 40×40×3 mm centered slab, the wetted multiset with the slab equals the no-slab
+// multiset with every linear index shifted by nx·ny·addedLayers (ordered), exteriorUnwetted
+// likewise, and internalChannels is unaffected. SCOPE (lens1 NOTE-1): holds for geometries whose
+// base plane is SOLID under the slab footprint — the real load-face case, which this fixture
+// represents (a re-entrant base void would be capped/sealed by the slab, a physically-correct
+// divergence not asserted here).
+
+void shiftEqualityInvariant() {
+  namespace cc = cryo::conduction;
+  const cp::VoxelizeOutcome vox = cp::voxelize(cp::generateSamplePlate(), 1e-3);
+  ct::check(vox.ok, "shift-eq: sample plate voxelizes");
+  const cp::VoxelGrid& grid = vox.grid;
+  const cryo::IhsBlockSpec slab{0.01, 0.01, 0.04, 0.04, 3.0};
+  const cp::AugmentedGrid aug = cp::augmentGridForIhs(grid, slab);
+  ct::check(aug.addedLayers == 3, "shift-eq: 3 mm slab at dx=1 mm adds 3 layers");
+  const int64_t nxny = grid.nx * grid.ny;
+  const int64_t shift = nxny * aug.addedLayers;
+
+  const cc::GridView gvBase{grid.nx, grid.ny, grid.nz, grid.dx, &grid.solid};
+  const cc::GridView gvAug{aug.grid.nx, aug.grid.ny, aug.grid.nz, aug.grid.dx, &aug.grid.solid};
+  const std::vector<uint8_t> clsBase = cc::classifyVoids(gvBase);
+  const std::vector<uint8_t> clsAug = cc::classifyVoids(gvAug);
+
+  const auto shifted = [shift](const std::vector<int64_t>& v) {
+    std::vector<int64_t> out;
+    out.reserve(v.size());
+    for (int64_t c : v) out.push_back(c + shift);
+    return out;
+  };
+
+  // allExceptBase (floodedPool collects identically — the level cutoff is Robin-build policy).
+  {
+    const cc::BoundaryFaces base =
+        cc::collectBoundaryFaces(gvBase, clsBase, cc::WettedMode::AllExceptBase, 0);
+    const cc::BoundaryFaces withSlab =
+        cc::collectBoundaryFaces(gvAug, clsAug, cc::WettedMode::AllExceptBase, aug.addedLayers);
+    ct::check(!base.wetted.empty(), "shift-eq aeb: base wetted non-empty");
+    ct::check(withSlab.wetted == shifted(base.wetted),
+              "shift-eq aeb: wetted multiset shifts by nx*ny*addedLayers (ordered)");
+    ct::check(withSlab.exteriorUnwetted == shifted(base.exteriorUnwetted),
+              "shift-eq aeb: exteriorUnwetted shifts likewise (slab flanks excluded)");
+    bool noSlabLayerFace = true;
+    for (int64_t c : withSlab.wetted)
+      if (c / nxny < aug.addedLayers) noSlabLayerFace = false;
+    ct::check(noSlabLayerFace, "shift-eq aeb: no wetted face lives in a slab layer");
+  }
+  // internalChannels unaffected (the α-golden path).
+  {
+    const cc::BoundaryFaces base =
+        cc::collectBoundaryFaces(gvBase, clsBase, cc::WettedMode::InternalChannels, 0);
+    const cc::BoundaryFaces withSlab =
+        cc::collectBoundaryFaces(gvAug, clsAug, cc::WettedMode::InternalChannels, aug.addedLayers);
+    ct::check(!base.wetted.empty(), "shift-eq ic: base wetted non-empty");
+    ct::check(withSlab.wetted == shifted(base.wetted),
+              "shift-eq ic: internalChannels wetted multiset shifts (unaffected by the slab)");
+  }
+}
+
 }  // namespace
 
 int main() {
   provenanceComposition();
   edgeFlushRefusal();
   warningPaths();
+  shiftEqualityInvariant();
   return ct::exitCode();
 }

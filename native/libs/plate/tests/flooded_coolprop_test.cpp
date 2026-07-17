@@ -134,12 +134,40 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
                 " web=" + std::to_string(ex.at("Rjc").get<double>()));
 
   // Warning-code multiset vs the web oracle (order-normalized; message text excluded here —
-  // the byte-copied message templates are pinned by plate::flooded).
+  // the byte-copied message templates are pinned by plate::flooded). γ-review MINOR-1
+  // (D-E8γ-4): the table-build warnings are MERGED into the compared set — the app's
+  // prepareFloodedRun pushes prep warnings onto the result (solver_thread doAuto / web
+  // engine.worker.ts), and the web golden harness now mirrors that wiring, so the R1150
+  // golden's warningCodes carry the eos CHANNEL_PROPS_RANGE and this gate must see it too.
   std::vector<std::pair<std::string, std::string>> actW, expW;
   for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
+  for (const cryo::SimWarning& w : tblWarnings) actW.emplace_back(w.code, std::string());
   for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());
+
+  // γ-review MINOR-1 (lens2 NOTE-1): pin the D-E8γ-4 diagnostic signature on the EOS-only case —
+  // the R1150 build must flag transportValid=false and emit EXACTLY ONE warning-severity
+  // CHANNEL_PROPS_RANGE naming the zero-valid transport columns. Fluids with valid transport
+  // (R134a) must flag/emit NEITHER (eos == full byte-identically).
+  if (stb.at("fluid").get<std::string>() == "R1150") {
+    ct::check(table.transportValid.has_value() && *table.transportValid == false,
+              caseId + ": R1150 eos table flags transportValid=false");
+    int nRange = 0;
+    for (const cryo::SimWarning& w : tblWarnings) {
+      if (w.code == "CHANNEL_PROPS_RANGE") {
+        nRange++;
+        ct::check(w.severity == cryo::WarningSeverity::Warning,
+                  caseId + ": R1150 CHANNEL_PROPS_RANGE is warning-severity");
+      }
+    }
+    ct::check(nRange == 1, caseId + ": exactly one CHANNEL_PROPS_RANGE from the eos build",
+              "got " + std::to_string(nRange));
+  } else {
+    ct::check(!table.transportValid.has_value(),
+              caseId + ": valid-transport eos build carries no transportValid flag");
+    ct::check(tblWarnings.empty(), caseId + ": valid-transport eos build emits no warnings");
+  }
 
   // E8/γ (D-E8γ-1/4): a flooded + meshed-IHS case carries the meshed contactSources decoration —
   // the on-slab die's Tj through the slab. Verify present-IFF-onIhs vs the web oracle.
