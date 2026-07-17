@@ -79,7 +79,10 @@ Verified directly (`probe.mjs`): flat plate 60×60×8 mm ⇒ grid 60×60×8, 23 
 void; composite (+3 mm IHS, 0.5 mm overlap into the solid floor) ⇒ grid 60×60×11, 34 000 solid
 (= 23 200 + 10 800, exactly the IHS layer), **internal void still 5 600**, `wettedArea` **identical to
 1e-9** (0.005240 m² both), no `MESH_PARITY` warning (the union voxelises watertight via the signed-winding
-multi-body rule). The composite geometry builder (`geom.mjs::generateChanneledPlate`) reproduces the
+multi-body rule). *Geometry note:* these counts belong to the construction probe's **full-footprint
+60×60 mm** slab (3600 columns × 3 layers = 10 800); the §2.3 *control* IHS is 56×56 mm, which gives
+composite solid = 32 608 (Δ = 3136 × 3 = 9 408) — the wetted-set/void-count equalities hold identically
+for both. The composite geometry builder (`geom.mjs::generateChanneledPlate`) reproduces the
 repo `generateSamplePlate` **byte-for-byte** (positions identical), so the plate under test is the
 shipped one.
 
@@ -302,7 +305,12 @@ junction than reality. For a *pass/fail* validation that is the "safe" direction
 (die-flux × 1-D slab resistance) is **almost entirely fictitious** — the heat spreads sideways through the
 lid and barely traverses it at die flux. Charging a 150 W CCD 13.7 K for 3 mm of copper it mostly flows
 *around* is the single biggest error; the plate-constriction relief (~2 K) and TIM2-at-die-flux (~4.6 K)
-compound it.
+compound it. These three terms are the exact identity
+`ΔTj_post = q″·R″_IHS + (T_flat − T_underside) + TIM2_component = 13.74 + 1.97 + 4.54 = 20.25 K`
+(worst CCD, h = 10 000). *Do not subtract the §8 coupling from this sum:* the middle relief term
+(+1.97 K) is measured on the all-sources-on field, so it is already **net of** the +2.2 K IHS coupling
+(pure single-source relief is ~2.9–4.2 K depending on CCD position, of which coupling eats ~2.2 K) —
+re-subtracting coupling would double-count it and give 18.1 K, not the measured 20.3 K.
 
 **Regime map** (tolerance = 0.5 K):
 
@@ -392,3 +400,17 @@ All numbers were produced this session by the scratch harness (cwd = worktree ro
 
 Engine access is read-only via `scripts/lib/loadEngine.mjs` (Vite module runner, `ws:false`). No engine
 source, golden, or config was modified in this lane.
+
+---
+
+## 12. Verification
+
+Independently reproduced by an adversarial verification pass (rig at `scratchpad/e5-memo-verify/` —
+built fresh from this memo's *stated* §2.3 inputs with its own mesh builders and ΔTj driver, driving the
+shipped engine; NOT this lane's scratch harness). Every headline number and the full mechanism
+decomposition reproduced, most to the last digit: worst-CCD ΔTj_post 24.16 / 20.25 / 17.34 K
+(h = 2 000/10 000/30 000), A100 die 3.35 / 2.51 / 1.74 K exact, IHS coupling +2.206 K, A_eff 2 484.0 mm²
+(ratio 1.552), MCY cross-check ratios identical, dx table identical, bare-die formula limit bit-exact.
+**0 BLOCKER / 0 MAJOR**; two MINOR doc findings — the §2.1 probe-slab footprint attribution and the §9
+net-of-coupling framing — corrected in this revision. Verifier refinement: the §5 "5–9 %" MCY band
+reproduces as 4.5–8.2 % (h = 30 000 is tighter than stated; worst 8.2 %).
