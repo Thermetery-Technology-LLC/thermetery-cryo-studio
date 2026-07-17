@@ -2421,6 +2421,44 @@ void ihsBlockRoundTrips() {
     check(s.loadDesign(noSlab).ok, "ihs: load a no-slab design over a with-slab state");
     check(!s.plate.ihsBlock.has_value(), "ihs: loading a no-slab design clears the stale slab");
   }
+  {
+    // E8/α review persistence MAJOR-1: preset apply is AUTHORITATIVE for the slab — a stale
+    // ihsBlock (from a loaded slab-bearing design) must never leak a phantom lid into a preset.
+    // Sequence: slab in state → loadPlateDesignPreset → cleared, input carries none, save clean.
+    AppState s;
+    s.plate.ihsBlock = IhsBlockSpec{0.01, 0.01, 0.04, 0.04, 3.0};
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.ihsBlock.has_value(), "ihs preset: apply clears the stale slab");
+    const std::optional<PlateSimInput> in = s.plateInput();
+    check(in.has_value() && !in->ihsBlock.has_value(),
+          "ihs preset: the derived input carries no phantom slab");
+    check(s.serializeDesign().find("ihsBlock") == std::string::npos,
+          "ihs preset: serialization is clean after the preset");
+  }
+  {
+    // E8/α review persistence MINOR-1: malformed persisted values are REJECTED, mirroring the
+    // web sanitize paths — a malformed slab stays absent; a malformed tim split drops the whole
+    // load-map field (the get<LoadMap> catch), like sanitizeLoadMap returning null.
+    AppState s;
+    const auto load = [&](const char* plateBody) {
+      return s.loadDesign(std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [],
+        "edges": [], "plate": {)json") + plateBody + "}}");
+    };
+    check(load(R"("ihsBlock": {"x": 0, "y": 0, "w": 1, "d": 1, "thicknessMm": "bad"})").ok,
+          "ihs malformed: slab design still loads");
+    check(!s.plate.ihsBlock.has_value(), "ihs malformed: non-finite thicknessMm rejects the slab");
+    AppState s2;
+    const std::string defaultLoadJson = [] {
+      AppState fresh;
+      return nlohmann::json::parse(fresh.serializeDesign())["plate"]["load"].dump();
+    }();
+    check(s2.loadDesign(std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [],
+        "edges": [], "plate": {"load": {"sources": [{"x": 0, "y": 0, "w": 1, "d": 1,
+        "power": 1, "tim1R": "bad"}]}}})json")).ok,
+          "ihs malformed: tim-split design still loads");
+    check(nlohmann::json::parse(s2.serializeDesign())["plate"]["load"].dump() == defaultLoadJson,
+          "ihs malformed: a malformed tim split drops the whole load-map field (default kept)");
+  }
 }
 
 void run() {

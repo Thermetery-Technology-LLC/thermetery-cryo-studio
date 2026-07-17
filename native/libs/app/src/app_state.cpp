@@ -882,6 +882,11 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   plate.material = preset->material;
   plate.wettedMode = preset->wettedMode;
   plate.load = preset->load;
+  // E8/α (D-E8-8, review persistence MAJOR-1): the preset is authoritative for the slab — seed it
+  // UNCONDITIONALLY (no α preset carries one ⇒ clears; the β carrier plugs in here). Without this,
+  // a loaded slab-bearing design leaks a phantom IHS lid into every subsequently applied preset
+  // (the bathLoop unconditional-seed discipline). Mirror of plateSlice.ts.
+  plate.ihsBlock = std::nullopt;
   if (preset->wettedMode == WettedMode::Bath) {
     plate.channels.bathFamily = preset->bathFamily;
     plate.channels.bathFluid = preset->bathFluid;
