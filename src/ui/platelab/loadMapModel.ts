@@ -6,7 +6,7 @@
  * Coordinates passed to pointer transitions are SVG millimetres. Source
  * geometry and plate dimensions remain SI metres.
  */
-import type { HeatSourceRect, TecStageSpec } from '../../engine/types';
+import type { HeatSourceRect, IhsBlockSpec, TecStageSpec } from '../../engine/types';
 import { loadPresets } from '../../engine/plate';
 import { canonicalHeatSource, canonicalHeatSources } from '../../domain/plate/loadMap';
 import { defaultTecStageSpec } from '../../domain/plate/tecDefaults';
@@ -68,6 +68,12 @@ export interface PlateFootprint {
 
 export interface PresetApplication {
   sources: HeatSourceRect[];
+  /**
+   * E8/β (D-E8-6): the preset's meshed-IHS slab, centered onto the plate with the SAME offset
+   * applied to the sources (so every on-slab source stays inside it). undefined ⇒ a lumped preset;
+   * the apply path clears any prior slab regardless (the α-remediated unconditional-seed rule).
+   */
+  ihsBlock: IhsBlockSpec | undefined;
   warn: string | null;
 }
 
@@ -410,8 +416,18 @@ export function applyLoadPreset(
     plateW,
     plateD,
   );
+  // E8/β (D-E8-6): center the meshed slab with the identical offset centerPresetSources applies to
+  // the rects (ox/oy = (plate − footprint)/2), so on-slab sources keep their inside-the-slab margin.
+  const ihsBlock: IhsBlockSpec | undefined = preset.ihsBlock
+    ? {
+        ...preset.ihsBlock,
+        x: preset.ihsBlock.x + (plateW - preset.footprintW) / 2,
+        y: preset.ihsBlock.y + (plateD - preset.footprintD) / 2,
+      }
+    : undefined;
   return {
     sources: canonicalHeatSources(centered.sources),
+    ihsBlock,
     warn: centered.fits
       ? null
       : `Preset footprint ${fmtMm(preset.footprintW, 0)} × ${fmtMm(preset.footprintD, 0)} exceeds the plate (${fmtMm(plateW, 0)} × ${fmtMm(plateD, 0)}) — sources overhang the base.`,

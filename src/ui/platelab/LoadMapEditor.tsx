@@ -66,6 +66,7 @@ export default function LoadMapEditor() {
   const plate = useAppStore((s) => s.plate);
   const nodes = useAppStore((s) => s.nodes);
   const applySources = useAppStore((s) => s.applyLoadSources);
+  const setPlate = useAppStore((s) => s.setPlate);
 
   const svgRef = useRef<SVGSVGElement>(null);
   const [ui, setUi] = useState(initialLoadMapUiState);
@@ -190,8 +191,22 @@ export default function LoadMapEditor() {
     );
     if (!application) return;
     applySources(application.sources);
+    // E8/β (D-E8-6): seed the meshed slab UNCONDITIONALLY (mirror of native loadmap_editor.cpp) —
+    // a slab-bearing preset sets it, a lumped preset clears any prior slab (α-remediated discipline).
+    setPlate({ ihsBlock: application.ihsBlock });
     commitUi({ ...uiRef.current, selected: new Set(), presetWarn: application.warn });
     setCalc((c) => ({ ...c, openFor: null })); // structural change closes the stack calculator
+  };
+
+  // E8/β (D-E8-6): selecting a preset seeds its default total power into the preset-power field
+  // (Threadripper → 1400 W, the user operating point); presets without a default leave it as-is.
+  const selectPreset = (presetId: string) => {
+    const preset = loadPresets.find((p) => p.id === presetId);
+    commitUi({
+      ...uiRef.current,
+      presetId,
+      presetPower: preset?.defaultPower ?? uiRef.current.presetPower,
+    });
   };
 
   return (
@@ -275,7 +290,7 @@ export default function LoadMapEditor() {
         <select
           value={ui.presetId}
           aria-label="Load preset"
-          onChange={(e) => commitUi({ ...uiRef.current, presetId: e.currentTarget.value })}
+          onChange={(e) => selectPreset(e.currentTarget.value)}
         >
           <option value="">Preset…</option>
           {loadPresets.map((p) => (

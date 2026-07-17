@@ -327,7 +327,12 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       if (ImGui::Selectable("Preset…", lm.presetId.empty())) lm.presetId.clear();
       for (const cryo::plate::LoadPreset& p : presets) {
         const bool selected = (p.id == lm.presetId);
-        if (ImGui::Selectable(p.name.c_str(), selected)) lm.presetId = p.id;
+        if (ImGui::Selectable(p.name.c_str(), selected)) {
+          lm.presetId = p.id;
+          // E8/β (D-E8-6): selecting a preset seeds its default total power (Threadripper →
+          // 1400 W); presets without a default leave the field as-is. Mirror of selectPreset().
+          if (p.defaultPower.has_value()) lm.presetPower = *p.defaultPower;
+        }
         if (ImGui::IsItemHovered() && !p.description.empty())
           ImGui::SetTooltip("%s", p.description.c_str());
       }
@@ -698,6 +703,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             ca::applyPreset(lm.presetId, lm.presetPower, plateW, plateD);
         if (res.has_value()) {
           lm.presetWarn = res->warn;
+          // E8/β (D-E8-6): seed the meshed slab UNCONDITIONALLY (mirror of LoadMapEditor.tsx) — a
+          // slab-bearing preset sets it, a lumped preset clears any prior slab (α-remediated rule).
+          st.plate.ihsBlock = res->ihsBlock;
           structuralIntent = LoadMapStructuralIntent{
               LoadMapStructuralKind::Replace, 0, std::move(res->sources)};
         }

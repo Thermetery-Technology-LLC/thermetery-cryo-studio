@@ -313,6 +313,14 @@ std::optional<PresetApplication> applyPreset(const std::string& presetId, double
 
   PresetApplication out;
   out.sources = std::move(centered.sources);
+  // E8/β (D-E8-6): center the meshed slab with the identical offset centerPresetSources applies to
+  // the rects (ox/oy = (plate − footprint)/2), so on-slab sources keep their inside-the-slab margin.
+  if (preset->ihsBlock.has_value()) {
+    cryo::IhsBlockSpec slab = *preset->ihsBlock;
+    slab.x += (plateW - preset->footprintW) / 2;
+    slab.y += (plateD - preset->footprintD) / 2;
+    out.ihsBlock = slab;
+  }
   // Warn string byte-verbatim, every dimension through fmtMm(v, 0); fits ⇒ clear.
   if (centered.fits) {
     out.warn = std::nullopt;

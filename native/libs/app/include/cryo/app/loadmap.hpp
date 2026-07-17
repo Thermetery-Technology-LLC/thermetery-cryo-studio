@@ -200,6 +200,10 @@ std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSou
 /// selection.
 struct PresetApplication {
   std::vector<cryo::HeatSourceRect> sources;
+  /// E8/β (D-E8-6): the preset's meshed-IHS slab, centered onto the plate with the SAME offset
+  /// applied to the sources. nullopt ⇒ a lumped preset; the apply path clears any prior slab
+  /// regardless (the α-remediated unconditional-seed rule).
+  std::optional<cryo::IhsBlockSpec> ihsBlock;
   std::optional<std::string> warn;
 };
 std::optional<PresetApplication> applyPreset(const std::string& presetId, double presetPower,

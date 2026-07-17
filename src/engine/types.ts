@@ -1161,4 +1161,21 @@ export interface LoadPreset {
   footprintD: number;
   /** Sources with power expressed as FRACTION of total (sums to 1). */
   build: (totalPower: number) => HeatSourceRect[];
+  /**
+   * E8/β (D-E8-6): the preset total-power the UI seeds into the preset-power field when this
+   * preset is selected. Absent ⇒ the field keeps its current value (the pre-E8 behavior). The
+   * meshed Threadripper preset carries 1400 W (≈ 148.75 W/CCD — the user operating point of
+   * record; its description discloses that and the 280 W spec-TDP baseline).
+   */
+  defaultPower?: number;
+  /**
+   * E8/β (D-E8-6): optional meshed-IHS slab this preset seeds alongside its sources. Footprint is
+   * in the SAME preset-LOCAL coordinate convention as `build`'s rects (meters, relative to the
+   * preset footprint's min corner); the apply path centers it onto the plate with the identical
+   * offset it applies to the sources (centerPresetSources), so every on-slab source stays fully
+   * inside it. Present ⇒ the preset's sources carry `tim1R`/`tim2R` split TIMs instead of a lumped
+   * `contactResistance` (the meshed representation, D-E8-3). Absent ⇒ the preset is lumped and the
+   * apply path CLEARS any prior slab (the α-remediated unconditional-seed discipline).
+   */
+  ihsBlock?: IhsBlockSpec;
 }
