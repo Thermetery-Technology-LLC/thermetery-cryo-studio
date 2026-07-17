@@ -152,6 +152,22 @@
     "X · side",
     "Y · front",
     "Z · plan",
-    "Heat flux streamlines"
+    "Heat flux streamlines",
+    "Meshed IHS block",
+    "Enable a fused copper IHS/lid slab under the sources — solved in the mesh (spreading-resolved), not a lumped R″.",
+    "Meshed IHS needs internal-channels or bath cooling — any base-wetting mode would flood the slab flanks and exposed underside, so the solve refuses.",
+    "The IHS inherits the plate material (single-material — a different-k IHS is out of scope). Sources fully inside the slab use split TIM1/TIM2 instead of a lumped R″.",
+    "This source straddles the IHS slab edge — the solve refuses (a source must lie fully inside or fully outside the slab). Move it or resize the slab.",
+    "Die→IHS interface R″, charged at die flux (the meshed slab replaces the lumped R″)",
+    "IHS→plate interface R″, charged post-spread (the meshed slab replaces the lumped R″)",
+    "Meshed IHS mode",
+    "Meshed: the IHS is solved in the mesh (spreading-resolved) and the two TIMs write split tim1R/tim2R. Lumped: compose one R″ (arbitrary stacks, no slab).",
+    "The meshed IHS is solved in the grid at the plate material k (single-material — a different-k IHS is out of scope).",
+    "Seed the mesh slab thickness and write this source's split tim1R/tim2R (0 clears)",
+    "Apply to split TIMs",
+    "on IHS",
+    "IHS slab thickness (the mesh grows down by ceil(t/dx) layers)",
+    "This source is edge-flush with the IHS slab and may refuse at this voxel size — nudge it ≥ dx/2 inboard or grow the slab.",
+    "source outside the IHS footprint"
   ]
 }

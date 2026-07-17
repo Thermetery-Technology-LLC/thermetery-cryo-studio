@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <optional>
 #include <set>
 #include <string>
 #include <variant>
@@ -254,6 +256,99 @@ std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
   return next;
 }
 
+// --- E8β meshed-IHS block (D-E8-1/2/3) — mirror of loadMapModel.ts ---------------------------
+
+RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
+                               const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+                               double voxelSize) {
+  if (!ihsBlock.has_value()) return RectSlabClass::None;
+  const double eps = 1e-9;
+  const double sx0 = s.x;
+  const double sx1 = s.x + s.w;
+  const double sy0 = s.y;
+  const double sy1 = s.y + s.d;
+  const double bx0 = ihsBlock->x;
+  const double bx1 = ihsBlock->x + ihsBlock->w;
+  const double by0 = ihsBlock->y;
+  const double by1 = ihsBlock->y + ihsBlock->d;
+  const bool inside = sx0 >= bx0 - eps && sx1 <= bx1 + eps && sy0 >= by0 - eps && sy1 <= by1 + eps;
+  if (!inside) {
+    const bool disjoint =
+        sx1 <= bx0 + eps || sx0 >= bx1 - eps || sy1 <= by0 + eps || sy0 >= by1 - eps;
+    return disjoint ? RectSlabClass::Outside : RectSlabClass::Partial;
+  }
+  // Voxel-resolution containment at the current dx — the SAME expressions ihsLandingContained
+  // (voxelize.cpp) compares: landing columns eps-INCLUSIVE vs slab fill strict eps-EXCLUSIVE.
+  const double dx = voxelSize;
+  if (!(dx > 0)) return RectSlabClass::Inside;
+  const double veps = 1e-9 * dx;
+  const double i0 = std::ceil((s.x - veps) / dx - 0.5);
+  const double i1 = std::floor((s.x + s.w + veps) / dx - 0.5);
+  const double j0 = std::ceil((s.y - veps) / dx - 0.5);
+  const double j1 = std::floor((s.y + s.d + veps) / dx - 0.5);
+  if (i0 > i1 || j0 > j1) return RectSlabClass::Inside;  // no loaded columns — LOAD_OUTSIDE_PLATE
+  const double si0 = std::ceil((ihsBlock->x + veps) / dx - 0.5);
+  const double si1 = std::floor((ihsBlock->x + ihsBlock->w - veps) / dx - 0.5);
+  const double sj0 = std::ceil((ihsBlock->y + veps) / dx - 0.5);
+  const double sj1 = std::floor((ihsBlock->y + ihsBlock->d - veps) / dx - 0.5);
+  const bool contained = i0 >= si0 && i1 <= si1 && j0 >= sj0 && j1 <= sj1;
+  return contained ? RectSlabClass::Inside : RectSlabClass::EdgeFlush;
+}
+
+bool ihsBlockSupported(cryo::WettedMode wettedMode) {
+  return wettedMode == cryo::WettedMode::InternalChannels || wettedMode == cryo::WettedMode::Bath;
+}
+
+cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sources, double plateW,
+                                   double plateD) {
+  const double margin = 0.002;
+  if (sources.empty()) {
+    const double w = std::min(0.04, plateW);
+    const double d = std::min(0.04, plateD);
+    return {(plateW - w) / 2, (plateD - d) / 2, w, d, 3};
+  }
+  double x0 = std::numeric_limits<double>::infinity();
+  double y0 = std::numeric_limits<double>::infinity();
+  double x1 = -std::numeric_limits<double>::infinity();
+  double y1 = -std::numeric_limits<double>::infinity();
+  for (const cryo::HeatSourceRect& s : sources) {
+    x0 = std::min(x0, s.x);
+    y0 = std::min(y0, s.y);
+    x1 = std::max(x1, s.x + s.w);
+    y1 = std::max(y1, s.y + s.d);
+  }
+  const double bx0 = std::max(0.0, x0 - margin);
+  const double by0 = std::max(0.0, y0 - margin);
+  const double bx1 = std::min(plateW, x1 + margin);
+  const double by1 = std::min(plateD, y1 + margin);
+  return {bx0, by0, bx1 - bx0, by1 - by0, 3};
+}
+
+cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, double valueMm,
+                                    double plateW, double plateD) {
+  const double v = snapM(fromMm(valueMm));
+  switch (f) {
+    case GeomField::X:
+      block.x = clamp(v, 0, std::max(0.0, plateW - block.w));
+      break;
+    case GeomField::Y:
+      block.y = clamp(v, 0, std::max(0.0, plateD - block.d));
+      break;
+    case GeomField::W:
+      block.w = clamp(v, kSnapM, std::max(kSnapM, plateW - block.x));
+      break;
+    case GeomField::D:
+      block.d = clamp(v, kSnapM, std::max(kSnapM, plateD - block.y));
+      break;
+  }
+  return block;
+}
+
+cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm) {
+  block.thicknessMm = std::max(0.1, thicknessMm);
+  return block;
+}
+
 // --------------------------------------------------------------------------------------------
 // withAddedSource — NO upper clamp on x/y (verbatim).
 // --------------------------------------------------------------------------------------------
@@ -313,6 +408,21 @@ std::optional<PresetApplication> applyPreset(const std::string& presetId, double
 
   PresetApplication out;
   out.sources = std::move(centered.sources);
+  // E8/β (D-E8-6): center the meshed slab with the identical offset centerPresetSources applies to
+  // the rects (ox/oy = (plate − footprint)/2), so on-slab sources keep their inside-the-slab margin.
+  // β review presets MINOR-1: then CLAMP to plate bounds exactly like defaultIhsBlock — on an
+  // undersized plate the mesh fill silently trims an overhanging slab, but ihsSpreadRatio grows
+  // the cone against the SPEC footprint (anti-conservative). Mirror of applyLoadPreset.
+  if (preset->ihsBlock.has_value()) {
+    const double cx = preset->ihsBlock->x + (plateW - preset->footprintW) / 2;
+    const double cy = preset->ihsBlock->y + (plateD - preset->footprintD) / 2;
+    const double bx0 = std::max(0.0, cx);
+    const double by0 = std::max(0.0, cy);
+    const double bx1 = std::min(plateW, cx + preset->ihsBlock->w);
+    const double by1 = std::min(plateD, cy + preset->ihsBlock->d);
+    out.ihsBlock =
+        cryo::IhsBlockSpec{bx0, by0, bx1 - bx0, by1 - by0, preset->ihsBlock->thicknessMm};
+  }
   // Warn string byte-verbatim, every dimension through fmtMm(v, 0); fits ⇒ clear.
   if (centered.fits) {
     out.warn = std::nullopt;

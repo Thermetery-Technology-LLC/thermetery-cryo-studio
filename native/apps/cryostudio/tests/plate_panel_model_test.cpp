@@ -99,6 +99,67 @@ int main() {
           "wrap decision is strict: exact fit stays on the line");
   }
 
+  // ==========================================================================================
+  // E8β meshed-IHS wrap-aware rows — pins the ACTUAL new rows the loadmap editor draws (NOT
+  // tautologies): (a) the IHS-block footprint row x/y/w/d + "t IHS", and (b) the per-source
+  // relabel row x/y/w/d + TIM1 + TIM2 (a source fully inside the slab). Cell widths compose
+  // from the shared kLoadMapFieldWidthPx constant + REPRESENTATIVE ESTIMATES of the DejaVu-13px
+  // label/suffix widths at uiScale 1 (x/y/w/d ≈ 8, "t IHS" ≈ 34, "TIM1"/"TIM2" ≈ 30, "mm" ≈ 20,
+  // "K·mm²/W" ≈ 56; spacing 10, suffix gap 6) — this model test is ImGui-FREE, so the
+  // production CalcTextSize metrics are unavailable; the widths are authoring estimates, not
+  // measurements (β review ui MINOR-4 honesty). The wrap-decision boundary is KNIFE-EDGE for
+  // the 340·us 5-cell row: cell 2 wraps iff geomCell > 320/3 ≈ 106.67 px — only ~1.3 px below
+  // the pinned 108, so the real UI's break MAY sit on the other side of the flip; the flip
+  // itself is asserted explicitly below, and the reachability inequalities (every cell < the
+  // 340·us minimum column) are what keep every cell un-clippable WHEREVER the break lands.
+  // ==========================================================================================
+  {
+    const float spacing = 10.0f;
+    const float geomCell =
+        plateRowCellWidth(8.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // x/y/w/d + "mm"
+    const float tIhsCell =
+        plateRowCellWidth(34.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // "t IHS" + "mm"
+    const float timCell =
+        plateRowCellWidth(30.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 56.0f);  // "TIM1" + "K·mm²/W"
+    check(geomCell == 108.0f && tIhsCell == 134.0f && timCell == 166.0f,
+          "E8β: IHS/TIM cell widths compose from the shared kLoadMapFieldWidthPx constant");
+
+    // (a) IHS-block footprint row: x, y, w, d, t IHS. Unwrapped it needs 606 px — past both
+    // panels, so it MUST wrap. The wrap plan matches the established geom-row idiom.
+    const std::vector<float> ihsRow = {geomCell, geomCell, geomCell, geomCell, tIhsCell};
+    const float ihsSingleLine = geomCell * 4.0f + tIhsCell + spacing * 4.0f;
+    check(ihsSingleLine == 606.0f && ihsSingleLine > 400.0f && ihsSingleLine > 340.0f,
+          "E8β: the unwrapped IHS footprint row cannot fit either panel width");
+    check(plateRowWrapPlan(340.0f, spacing, ihsRow) == std::vector<int>({0, 0, 1, 1, 2}),
+          "340us panel: IHS footprint x,y | w,d | t — wraps before the would-clip cells");
+    check(plateRowWrapPlan(400.0f, spacing, ihsRow) == std::vector<int>({0, 0, 0, 1, 1}),
+          "400us panel: IHS footprint x,y,w | d,t — wraps before the would-clip cell");
+
+    // (b) On-slab relabel row: x, y, w, d, TIM1, TIM2 (6 cells). The two wide split-TIM cells
+    // wrap onto their own lines rather than clipping past the panel edge.
+    const std::vector<float> timRow = {geomCell, geomCell, geomCell, geomCell, timCell, timCell};
+    check(plateRowWrapPlan(340.0f, spacing, timRow) == std::vector<int>({0, 0, 1, 1, 2, 3}),
+          "340us panel: relabel x,y | w,d | TIM1 | TIM2 — each wide TIM cell takes its own line");
+    check(plateRowWrapPlan(400.0f, spacing, timRow) == std::vector<int>({0, 0, 0, 1, 1, 2}),
+          "400us panel: relabel x,y,w | d,TIM1 | TIM2 — wraps before the would-clip cells");
+
+    // Reachability: every new cell is narrower than the 340·us minimum column, so a wrapped cell
+    // ALWAYS fits on its fresh line (no cell is ever clipped, at either panel width).
+    check(tIhsCell < 340.0f && timCell < 340.0f,
+          "E8β reachability: IHS thickness + split-TIM cells fit the 340us minimum column");
+
+    // The explicit break-flip boundary (β review ui MINOR-4): for the 5-cell row at 340·us the
+    // cell-2 decision is avail = 340 − (2·g + 2·spacing) < g ⇔ g > 320/3 ≈ 106.67 px. The pinned
+    // geomCell = 108 sits ~1.3 px ABOVE the flip (wraps, {0,0,1,1,2}); one representative point
+    // BELOW it (g = 106) packs three-up ({0,0,0,1,1}) — both sides asserted so the knife-edge
+    // margin is visible in the test, not hidden behind a robustness claim.
+    check(320.0f / 3.0f < geomCell && geomCell - 320.0f / 3.0f < 2.0f,
+          "E8β boundary: the pinned geomCell sits ~1.3 px above the 340us cell-2 flip");
+    check(plateRowWrapPlan(340.0f, spacing, {106.0f, 106.0f, 106.0f, 106.0f, tIhsCell}) ==
+              std::vector<int>({0, 0, 0, 1, 1}),
+          "E8β boundary: below the 320/3 flip the same row packs three-up (the other side)");
+  }
+
   // E5β: the stack-calculator view-model defaults cross-pinned against the gated table —
   // ContactStackCalcState spells defaultIhs() as literals to keep plate_lab_view_model.hpp
   // cryo_plate-include-free; this pin makes a one-sided default drift fail here.

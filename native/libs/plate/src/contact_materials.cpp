@@ -149,4 +149,16 @@ std::optional<ContactStackBreakdown> contactStackBreakdown(const ContactStackInp
   return out;
 }
 
+std::optional<ContactStackMeshed> contactStackMeshed(const ContactStackInputs& inputs) {
+  const ContactMaterial* tim1 = contactMaterialById(inputs.tim1Id);
+  if (tim1 == nullptr) return std::nullopt;
+  const ContactMaterial* tim2 = inputs.tim2On ? contactMaterialById(inputs.tim2Id) : nullptr;
+  if (inputs.tim2On && tim2 == nullptr) return std::nullopt;
+  ContactStackMeshed out;
+  out.tim1R = contactLayerResistance({inputs.tim1BltMm, tim1->kWmK});
+  out.tim2R = tim2 != nullptr ? contactLayerResistance({inputs.tim2BltMm, tim2->kWmK}) : 0.0;
+  out.thicknessMm = inputs.ihsThicknessMm;
+  return out;
+}
+
 }  // namespace cryo::plate

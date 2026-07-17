@@ -327,7 +327,12 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
       if (ImGui::Selectable("Preset…", lm.presetId.empty())) lm.presetId.clear();
       for (const cryo::plate::LoadPreset& p : presets) {
         const bool selected = (p.id == lm.presetId);
-        if (ImGui::Selectable(p.name.c_str(), selected)) lm.presetId = p.id;
+        if (ImGui::Selectable(p.name.c_str(), selected)) {
+          lm.presetId = p.id;
+          // E8/β (D-E8-6): selecting a preset seeds its default total power (Threadripper →
+          // 1400 W); presets without a default leave the field as-is. Mirror of selectPreset().
+          if (p.defaultPower.has_value()) lm.presetPower = *p.defaultPower;
+        }
         if (ImGui::IsItemHovered() && !p.description.empty())
           ImGui::SetTooltip("%s", p.description.c_str());
       }
@@ -354,6 +359,80 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
     ImGui::TextWrapped("%s", lm.presetWarn->c_str());
     ImGui::PopStyleColor();
+  }
+
+  // ============================================================================
+  // E8β meshed-IHS block (D-E8-1/2): one fused-copper slab under the sources, solved in the
+  // mesh (spreading-resolved) rather than a lumped R″. The D-E8-2 mode restriction is surfaced
+  // HERE (the enable disables + explains) — not just a post-solve warning. Byte-verbatim from
+  // LoadMapEditor.tsx (the src-calc IHS block). Mirror of LoadMapEditor.tsx.
+  // ============================================================================
+  {
+    const ImVec4 kWarn{0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f};
+    const bool ihsActive = st.plate.ihsBlock.has_value();
+    const bool ihsSupported = ca::ihsBlockSupported(st.plate.wettedMode);
+    bool enabled = ihsActive;
+    ImGui::BeginDisabled(!ihsSupported && !ihsActive);
+    if (ImGui::Checkbox("Meshed IHS block", &enabled)) {
+      st.plate.ihsBlock = enabled
+                              ? std::optional<cryo::IhsBlockSpec>(
+                                    ca::defaultIhsBlock(sources, plateW, plateD))
+                              : std::nullopt;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s",
+                        "Enable a fused copper IHS/lid slab under the sources — solved in the "
+                        "mesh (spreading-resolved), not a lumped R″.");
+    if (!ihsSupported) {
+      ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
+      ImGui::TextWrapped("%s",
+                         "Meshed IHS needs internal-channels or bath cooling — any base-wetting "
+                         "mode would flood the slab flanks and exposed underside, so the solve "
+                         "refuses.");
+      ImGui::PopStyleColor();
+    }
+    if (st.plate.ihsBlock.has_value()) {
+      const cryo::IhsBlockSpec blk = *st.plate.ihsBlock;
+      const struct {
+        const char* lbl;
+        ca::GeomField f;
+        double mm;
+      } cells[4] = {
+          {"x", ca::GeomField::X, ca::toMm(blk.x)},
+          {"y", ca::GeomField::Y, ca::toMm(blk.y)},
+          {"w", ca::GeomField::W, ca::toMm(blk.w)},
+          {"d", ca::GeomField::D, ca::toMm(blk.d)},
+      };
+      for (int c = 0; c < 4; ++c) {
+        if (c > 0) sameLineWrap(numberCellWidth(cells[c].lbl, "mm"));
+        ImGui::PushID(200 + c);
+        textColored(kMuted, cells[c].lbl);
+        ImGui::SameLine();
+        std::optional<double> v = plateNumberField(ui, "##ihs_geom", cells[c].mm, 1, 0.0,
+                                                   std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+        ImGui::PopID();
+        if (v.has_value() && st.plate.ihsBlock.has_value())
+          st.plate.ihsBlock =
+              ca::withIhsBlockGeom(*st.plate.ihsBlock, cells[c].f, *v, plateW, plateD);
+      }
+      sameLineWrap(numberCellWidth("t IHS", "mm"));
+      textColored(kMuted, "t IHS");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", "IHS slab thickness (the mesh grows down by ceil(t/dx) layers)");
+      ImGui::SameLine();
+      std::optional<double> tv =
+          plateNumberField(ui, "##ihs_t", st.plate.ihsBlock->thicknessMm, 2, 0.1, std::nullopt,
+                           "mm", false, kLoadMapFieldWidthPx);
+      if (tv.has_value())
+        st.plate.ihsBlock = ca::withIhsBlockThickness(*st.plate.ihsBlock, *tv);
+      ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+      ImGui::TextWrapped("%s",
+                         "The IHS inherits the plate material (single-material — a different-k "
+                         "IHS is out of scope). Sources fully inside the slab use split "
+                         "TIM1/TIM2 instead of a lumped R″.");
+      ImGui::PopStyleColor();
+    }
   }
 
   // ============================================================================
@@ -459,18 +538,78 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // contact ⇒ absent key ⇒ pre-E5-identical results). Units K·mm²/W (vendor datasheet).
     // E5β: wrap-aware (web parity semantic: the E5α web review moved R″ to a second grid
     // row — wrapping to a new line at current panel widths is the expected visual outcome).
-    sameLineWrap(numberCellWidth("R″", "K·mm²/W"));
-    textColored(kMuted, "R″");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = direct contact (no IHS/TIM stack)");
-    ImGui::SameLine();
-    std::optional<double> rv = plateNumberField(
-        ui, "##lm_rcontact", sources[i].contactResistance.value_or(0.0), 1, 0.0,
-        std::nullopt, "K·mm²/W", false, kLoadMapFieldWidthPx);
-    if (rv.has_value()) {
-      std::vector<HeatSourceRect> next = sources;
-      next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
-      ca::applyLoadSources(st, next);
-      sources = st.plate.load.sources;
+    // E8β (D-E8-3): a source fully INSIDE the active slab relabels R″ to the split TIM1/TIM2
+    // pair (the lumped R″ is wrong by construction — the two never mix). An edge-flush source
+    // (β review ui MINOR-1: continuously inside but voxel-uncontained at the CURRENT voxel size)
+    // keeps the relabel (on-slab intent) plus the hint below. Mirror of LoadMapEditor.tsx.
+    const ca::RectSlabClass slabClass =
+        ca::classifyRectSlab(sources[i], st.plate.ihsBlock, st.plate.voxelSize);
+    const bool onSlab =
+        slabClass == ca::RectSlabClass::Inside || slabClass == ca::RectSlabClass::EdgeFlush;
+    if (onSlab) {
+      sameLineWrap(numberCellWidth("TIM1", "K·mm²/W"));
+      textColored(kMuted, "TIM1");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s",
+                          "Die→IHS interface R″, charged at die flux (the meshed slab replaces "
+                          "the lumped R″)");
+      ImGui::SameLine();
+      std::optional<double> t1 = plateNumberField(ui, "##lm_tim1", sources[i].tim1R.value_or(0.0),
+                                                  2, 0.0, std::nullopt, "K·mm²/W", false,
+                                                  kLoadMapFieldWidthPx);
+      if (t1.has_value()) {
+        std::vector<HeatSourceRect> next = sources;
+        next[i].tim1R = *t1 > 0.0 ? std::optional<double>(*t1) : std::nullopt;
+        next[i].contactResistance = std::nullopt;  // the two representations never mix on one source
+        ca::applyLoadSources(st, next);
+        sources = st.plate.load.sources;
+      }
+      sameLineWrap(numberCellWidth("TIM2", "K·mm²/W"));
+      textColored(kMuted, "TIM2");
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s",
+                          "IHS→plate interface R″, charged post-spread (the meshed slab replaces "
+                          "the lumped R″)");
+      ImGui::SameLine();
+      std::optional<double> t2 = plateNumberField(ui, "##lm_tim2", sources[i].tim2R.value_or(0.0),
+                                                  2, 0.0, std::nullopt, "K·mm²/W", false,
+                                                  kLoadMapFieldWidthPx);
+      if (t2.has_value()) {
+        std::vector<HeatSourceRect> next = sources;
+        next[i].tim2R = *t2 > 0.0 ? std::optional<double>(*t2) : std::nullopt;
+        next[i].contactResistance = std::nullopt;
+        ca::applyLoadSources(st, next);
+        sources = st.plate.load.sources;
+      }
+    } else {
+      sameLineWrap(numberCellWidth("R″", "K·mm²/W"));
+      textColored(kMuted, "R″");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = direct contact (no IHS/TIM stack)");
+      ImGui::SameLine();
+      std::optional<double> rv = plateNumberField(
+          ui, "##lm_rcontact", sources[i].contactResistance.value_or(0.0), 1, 0.0,
+          std::nullopt, "K·mm²/W", false, kLoadMapFieldWidthPx);
+      if (rv.has_value()) {
+        std::vector<HeatSourceRect> next = sources;
+        next[i].contactResistance = *rv > 0.0 ? std::optional<double>(*rv) : std::nullopt;
+        ca::applyLoadSources(st, next);
+        sources = st.plate.load.sources;
+      }
+    }
+    if (slabClass == ca::RectSlabClass::Partial) {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
+      ImGui::TextWrapped("%s",
+                         "This source straddles the IHS slab edge — the solve refuses (a source "
+                         "must lie fully inside or fully outside the slab). Move it or resize the "
+                         "slab.");
+      ImGui::PopStyleColor();
+    }
+    if (slabClass == ca::RectSlabClass::EdgeFlush) {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
+      ImGui::TextWrapped("%s",
+                         "This source is edge-flush with the IHS slab and may refuse at this "
+                         "voxel size — nudge it ≥ dx/2 inboard or grow the slab.");
+      ImGui::PopStyleColor();
     }
 
     // E5β stack calculator — stateless convenience (D-E5-2). Mirror of LoadMapEditor.tsx's
@@ -509,6 +648,25 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
           }
         };
 
+        // E8β (D-E8-3): mode toggle. Meshed ⇒ the IHS layer feeds the mesh slab thickness and the
+        // TIMs write this source's split tim1R/tim2R; lumped ⇒ one R″. Mirror of LoadMapEditor.tsx.
+        const bool calcIhsSupported = ca::ihsBlockSupported(st.plate.wettedMode);
+        ImGui::Checkbox("Meshed IHS mode", &calc.meshed);
+        if (ImGui::IsItemHovered())
+          ImGui::SetTooltip("%s",
+                            "Meshed: the IHS is solved in the mesh (spreading-resolved) and the "
+                            "two TIMs write split tim1R/tim2R. Lumped: compose one R″ (arbitrary "
+                            "stacks, no slab).");
+        if (calc.meshed && !calcIhsSupported) {
+          ImGui::PushStyleColor(ImGuiCol_Text,
+                                ImVec4(0xf0 / 255.0f, 0xb4 / 255.0f, 0x29 / 255.0f, 1.0f));
+          ImGui::TextWrapped("%s",
+                             "Meshed IHS needs internal-channels or bath cooling — any base-wetting "
+                             "mode would flood the slab flanks and exposed underside, so the solve "
+                             "refuses.");
+          ImGui::PopStyleColor();
+        }
+
         textColored(kMuted, "TIM1");
         if (ImGui::IsItemHovered())
           ImGui::SetTooltip("%s", "TIM between the die and the IHS (or the plate when no IHS)");
@@ -522,26 +680,42 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                                                     std::nullopt, "mm", false, kLoadMapFieldWidthPx);
         if (b1.has_value()) calc.tim1BltMm = *b1;
 
-        ImGui::Checkbox("IHS", &calc.ihsOn);
-        if (ImGui::IsItemHovered())
-          ImGui::SetTooltip("%s",
-                            "Analytic IHS slab R″ = t/k — a 1-D term; lateral spreading in "
-                            "the IHS is not modeled");
-        if (calc.ihsOn) {
+        if (calc.meshed) {
+          // Meshed: the slab is always present and single-material (plate k); only its thickness
+          // is a calculator input (it feeds ihsBlock.thicknessMm on apply).
           textColored(kMuted, "t IHS");
           if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "IHS slab thickness");
           ImGui::SameLine();
           std::optional<double> ti = plateNumberField(ui, "##calc_ihs_t", calc.ihsThicknessMm,
-                                                      2, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+                                                      2, 0.1, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
           if (ti.has_value()) calc.ihsThicknessMm = *ti;
-          sameLineWrap(numberCellWidth("k IHS", "W/(m·K)"));
-          textColored(kMuted, "k IHS");
+          ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+          ImGui::TextWrapped("%s",
+                             "The meshed IHS is solved in the grid at the plate material k "
+                             "(single-material — a different-k IHS is out of scope).");
+          ImGui::PopStyleColor();
+        } else {
+          ImGui::Checkbox("IHS", &calc.ihsOn);
           if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", "IHS thermal conductivity (390 = copper, the default)");
-          ImGui::SameLine();
-          std::optional<double> ki = plateNumberField(ui, "##calc_ihs_k", calc.ihsKWmK, 0, 1.0,
-                                                      std::nullopt, "W/(m·K)", false, kLoadMapFieldWidthPx);
-          if (ki.has_value()) calc.ihsKWmK = *ki;
+            ImGui::SetTooltip("%s",
+                              "Analytic IHS slab R″ = t/k — a 1-D term; lateral spreading in "
+                              "the IHS is not modeled");
+          if (calc.ihsOn) {
+            textColored(kMuted, "t IHS");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", "IHS slab thickness");
+            ImGui::SameLine();
+            std::optional<double> ti = plateNumberField(ui, "##calc_ihs_t", calc.ihsThicknessMm,
+                                                        2, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+            if (ti.has_value()) calc.ihsThicknessMm = *ti;
+            sameLineWrap(numberCellWidth("k IHS", "W/(m·K)"));
+            textColored(kMuted, "k IHS");
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip("%s", "IHS thermal conductivity (390 = copper, the default)");
+            ImGui::SameLine();
+            std::optional<double> ki = plateNumberField(ui, "##calc_ihs_k", calc.ihsKWmK, 0, 1.0,
+                                                        std::nullopt, "W/(m·K)", false, kLoadMapFieldWidthPx);
+            if (ki.has_value()) calc.ihsKWmK = *ki;
+          }
         }
 
         ImGui::Checkbox("TIM2", &calc.tim2On);
@@ -564,33 +738,82 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         const cryo::plate::ContactStackInputs inputs{
             calc.tim1Id, calc.tim1BltMm, calc.ihsOn,  calc.ihsThicknessMm,
             calc.ihsKWmK, calc.tim2On,  calc.tim2Id, calc.tim2BltMm};
-        const std::optional<cryo::plate::ContactStackBreakdown> bd =
-            cryo::plate::contactStackBreakdown(inputs);
-        if (bd.has_value()) {
-          ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
-          for (const cryo::plate::ContactStackRow& row : bd->rows) {
-            // Byte-mirrors the web line: `{label}: {t} mm / {k} W/(m·K) = {r} K·mm²/W`
-            // (composed-with-variable, fmt digits pinned 3/2/2 on both sides).
-            const std::string line = row.label + ": " + ca::fmt(row.thicknessMm, 3) + " mm / " +
-                                     ca::fmt(row.kWmK, 2) + " W/(m·K) = " +
-                                     ca::fmt(row.rKmm2W, 2) + " K·mm²/W";
-            ImGui::TextWrapped("%s", line.c_str());
+        if (!calc.meshed) {
+          const std::optional<cryo::plate::ContactStackBreakdown> bd =
+              cryo::plate::contactStackBreakdown(inputs);
+          if (bd.has_value()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            for (const cryo::plate::ContactStackRow& row : bd->rows) {
+              // Byte-mirrors the web line: `{label}: {t} mm / {k} W/(m·K) = {r} K·mm²/W`
+              // (composed-with-variable, fmt digits pinned 3/2/2 on both sides).
+              const std::string line = row.label + ": " + ca::fmt(row.thicknessMm, 3) + " mm / " +
+                                       ca::fmt(row.kWmK, 2) + " W/(m·K) = " +
+                                       ca::fmt(row.rKmm2W, 2) + " K·mm²/W";
+              ImGui::TextWrapped("%s", line.c_str());
+            }
+            const std::string totalLine =
+                "Total R″ = " + ca::fmt(bd->totalKmm2W, 2) + " K·mm²/W";
+            ImGui::TextWrapped("%s", totalLine.c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::Button("Apply to R″")) {
+              std::vector<HeatSourceRect> next = sources;
+              next[i].contactResistance = bd->totalKmm2W > 0.0
+                                              ? std::optional<double>(bd->totalKmm2W)
+                                              : std::nullopt;
+              ca::applyLoadSources(st, next);
+              sources = st.plate.load.sources;
+            }
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip(
+                  "%s", "Write the composed total into this source's R″ field (0 clears)");
           }
-          const std::string totalLine =
-              "Total R″ = " + ca::fmt(bd->totalKmm2W, 2) + " K·mm²/W";
-          ImGui::TextWrapped("%s", totalLine.c_str());
-          ImGui::PopStyleColor();
-          if (ImGui::Button("Apply to R″")) {
-            std::vector<HeatSourceRect> next = sources;
-            next[i].contactResistance = bd->totalKmm2W > 0.0
-                                            ? std::optional<double>(bd->totalKmm2W)
-                                            : std::nullopt;
-            ca::applyLoadSources(st, next);
-            sources = st.plate.load.sources;
+        } else {
+          // E8β (D-E8-3) meshed apply: the IHS layer writes the mesh slab thickness (seeding a
+          // default footprint over the sources when none exists yet); the TIMs write this source's
+          // split tim1R/tim2R (clearing any lumped R″ — the two never mix). Composed breakdown
+          // lines ride the composed-with-variable exemption (fmt digits pinned both sides).
+          const std::optional<cryo::plate::ContactStackMeshed> md =
+              cryo::plate::contactStackMeshed(inputs);
+          if (md.has_value()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+            ImGui::TextWrapped("%s",
+                               ("TIM1 (die→IHS) = " + ca::fmt(md->tim1R, 2) + " K·mm²/W").c_str());
+            ImGui::TextWrapped(
+                "%s", ("IHS slab = " + ca::fmt(md->thicknessMm, 2) + " mm (meshed, solved)").c_str());
+            ImGui::TextWrapped("%s",
+                               ("TIM2 (IHS→plate) = " + ca::fmt(md->tim2R, 2) + " K·mm²/W").c_str());
+            ImGui::PopStyleColor();
+            // β review ui MINOR-2: the apply is gated EXACTLY like the primary enable — disabled
+            // on an unsupported mode (the mode copy renders above), and disabled for a source
+            // outside/straddling a pre-existing slab (writing engine-ignored splits would look
+            // like it worked). The no-slab case stays enabled: it creates a covering slab.
+            const bool applyOffSlab =
+                st.plate.ihsBlock.has_value() && (slabClass == ca::RectSlabClass::Outside ||
+                                                  slabClass == ca::RectSlabClass::Partial);
+            ImGui::BeginDisabled(!calcIhsSupported || applyOffSlab);
+            if (ImGui::Button("Apply to split TIMs")) {
+              cryo::IhsBlockSpec nextIhs =
+                  st.plate.ihsBlock.has_value()
+                      ? *st.plate.ihsBlock
+                      : ca::defaultIhsBlock(sources, plateW, plateD);
+              nextIhs.thicknessMm = md->thicknessMm;
+              st.plate.ihsBlock = nextIhs;
+              std::vector<HeatSourceRect> next = sources;
+              next[i].tim1R = md->tim1R > 0.0 ? std::optional<double>(md->tim1R) : std::nullopt;
+              next[i].tim2R = md->tim2R > 0.0 ? std::optional<double>(md->tim2R) : std::nullopt;
+              next[i].contactResistance = std::nullopt;
+              ca::applyLoadSources(st, next);
+              sources = st.plate.load.sources;
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered())
+              ImGui::SetTooltip(
+                  "%s",
+                  "Seed the mesh slab thickness and write this source's split tim1R/tim2R "
+                  "(0 clears)");
+            if (calcIhsSupported && applyOffSlab)
+              textColored(kMuted, "source outside the IHS footprint");
           }
-          if (ImGui::IsItemHovered())
-            ImGui::SetTooltip(
-                "%s", "Write the composed total into this source's R″ field (0 clears)");
         }
       }
     }
@@ -698,6 +921,9 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
             ca::applyPreset(lm.presetId, lm.presetPower, plateW, plateD);
         if (res.has_value()) {
           lm.presetWarn = res->warn;
+          // E8/β (D-E8-6): seed the meshed slab UNCONDITIONALLY (mirror of LoadMapEditor.tsx) — a
+          // slab-bearing preset sets it, a lumped preset clears any prior slab (α-remediated rule).
+          st.plate.ihsBlock = res->ihsBlock;
           structuralIntent = LoadMapStructuralIntent{
               LoadMapStructuralKind::Replace, 0, std::move(res->sources)};
         }

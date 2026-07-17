@@ -122,10 +122,11 @@ int main() {
   ct::check(presets[1].name == "AMD Threadripper-style (8 CCD + IO die)",
              "threadripper: name byte-verbatim");
   ct::check(presets[1].description ==
-                "Approximate sTRX4-class layout: central 24.8 × 16 mm IO die (15% of power) "
+                "Approximate sTR5-class layout: central 24.8 × 16 mm IO die (15% of power) "
                 "flanked by two columns of four 8 × 10.5 mm CCDs (10.625% each). Geometry is "
-                "approximate; seeds R″ for a soldered-IHS package (solder-TIM + Cu IHS + "
-                "paste), approximate.",
+                "approximate; seeds a MESHED 3 mm Cu IHS lid (solved, not lumped) with split "
+                "solder-TIM1 / Kryonaut-TIM2 interfaces. Default power 1400 W (≈ 148.75 W/CCD, "
+                "the user operating point) vs the 280 W spec-TDP baseline, approximate.",
              "threadripper: description byte-verbatim");
   ct::check(presets[2].name == "NVIDIA A100-style (die + 6 HBM, bare die)",
              "a100: name byte-verbatim");
@@ -140,8 +141,9 @@ int main() {
   ct::check(presets[3].description ==
                 "Approximate SXM4-class layout: central 26 × 33 mm die (85% of power) with "
                 "three 7.75 × 11 mm HBM stacks per side (2.5% each). Geometry is approximate; "
-                "seeds R″ for a lidded contact stack (phase-change pad + 2 mm Cu lid + paste) "
-                "approximating lidded/retrofit modules, public-datasheet-derived, approximate.",
+                "seeds a MESHED 2 mm Cu lid (solved, not lumped) with a phase-change pad TIM1 / "
+                "Kryonaut TIM2 split, approximating lidded/retrofit modules, "
+                "public-datasheet-derived, approximate.",
              "a100-lidded: description byte-verbatim");
 
   {
@@ -173,55 +175,59 @@ int main() {
   }
 
   // ============================================================================
-  // E5β default contact stacks — composed FROM the gated contactMaterials table with the
-  // SAME expressions as presets.ts (presetContact.test.ts is the web twin; cross-engine
-  // value identity rides the table gate + identical arithmetic). Uniform stays stack-free.
+  // E5β/E8β default contact fields — composed FROM the gated contactMaterials table with the
+  // SAME expressions as presets.ts (presetContact.test.ts is the web twin; cross-engine value
+  // identity rides the table gate + identical arithmetic). E8β (D-E8-6) migrated the lidded
+  // packages to the MESHED representation: split TIMs (tim1R/tim2R) + a mesh ihsBlock instead of
+  // a lumped contactResistance. A100 BARE-DIE stays lumped; uniform stays stack-free.
   // ============================================================================
   {
     using cryo::plate::composeContactResistance;
     using cryo::plate::contactMaterialById;
-    using cryo::plate::defaultIhs;
     const auto kOf = [](const char* id) {
       const cryo::plate::ContactMaterial* m = contactMaterialById(id);
       return m != nullptr ? m->kWmK : std::numeric_limits<double>::quiet_NaN();
     };
-    const double trExpected =
-        composeContactResistance({{0.1, kOf("indium-solder")},
-                                  {defaultIhs().thicknessMm, defaultIhs().kWmK},
-                                  {0.05, kOf("tg-kryonaut")}});
-    // A100 default is BARE-DIE (Gate-β review data MINOR-1): phase-change pad only, no lid.
+    // Meshed split-TIM areal resistances (one bond line each).
+    const double trTim1 = composeContactResistance({{0.1, kOf("indium-solder")}});
+    const double trTim2 = composeContactResistance({{0.05, kOf("tg-kryonaut")}});
+    const double liddedDieTim1 = composeContactResistance({{0.05, kOf("honeywell-ptm7950")}});
+    const double liddedHbmTim1 = composeContactResistance({{0.15, kOf("honeywell-ptm7950")}});
+    const double liddedTim2 = composeContactResistance({{0.05, kOf("tg-kryonaut")}});
+    // A100 BARE-DIE (unchanged, LUMPED): phase-change pad only, no lid.
     const double dieExpected = composeContactResistance({{0.05, kOf("honeywell-ptm7950")}});
     const double hbmExpected = composeContactResistance({{0.15, kOf("honeywell-ptm7950")}});
-    // A100 LIDDED variant: pad + 2 mm Cu lid (defaultIhs kWmK) + Kryonaut paste.
-    const double liddedDieExpected =
-        composeContactResistance({{0.05, kOf("honeywell-ptm7950")},
-                                  {2, defaultIhs().kWmK},
-                                  {0.05, kOf("tg-kryonaut")}});
-    const double liddedHbmExpected =
-        composeContactResistance({{0.15, kOf("honeywell-ptm7950")},
-                                  {2, defaultIhs().kWmK},
-                                  {0.05, kOf("tg-kryonaut")}});
 
     if (tr != nullptr) {
-      const auto rects = tr->build(280);
-      ct::check(rects.size() == 9, "tr contact: 9 rects at 280 W");
+      const auto rects = tr->build(1400);
+      ct::check(rects.size() == 9, "tr contact: 9 rects at 1400 W");
       for (const auto& r : rects) {
-        ct::check(r.contactResistance.has_value() && *r.contactResistance == trExpected,
-                  "tr contact: rect carries the exact solder+IHS+paste compose");
+        ct::check(r.tim1R.has_value() && *r.tim1R == trTim1 && r.tim2R.has_value() &&
+                      *r.tim2R == trTim2 && !r.contactResistance.has_value(),
+                  "tr contact: rect carries split TIMs, no lumped R″");
       }
-      ct::check(std::abs(trExpected - 12.8551) < 1e-3, "tr contact: ~12.8551 K*mm2/W",
-                "got " + std::to_string(trExpected));
+      ct::check(std::abs(trTim1 - 1.1628) < 1e-3, "tr contact: TIM1 ~1.1628 K*mm2/W",
+                "got " + std::to_string(trTim1));
+      ct::check(std::abs(trTim2 - 4.0) < 1e-6, "tr contact: TIM2 == 4.0 K*mm2/W");
+      // 3 mm Cu IHS mesh slab over the full package footprint (preset-local origin).
+      ct::check(tr->ihsBlock.has_value() && tr->ihsBlock->x == 0 && tr->ihsBlock->y == 0 &&
+                    tr->ihsBlock->w == tr->footprintW && tr->ihsBlock->d == tr->footprintD &&
+                    tr->ihsBlock->thicknessMm == 3,
+                "tr contact: seeds a 3 mm meshed IHS over the footprint");
+      ct::check(tr->defaultPower.has_value() && *tr->defaultPower == 1400,
+                "tr contact: default power == 1400 W");
     }
     if (a100 != nullptr) {
       const auto rects = a100->build(400);
       ct::check(rects.size() == 7 && rects[0].contactResistance.has_value() &&
-                    *rects[0].contactResistance == dieExpected,
-                "a100 contact: die carries the exact die compose");
+                    *rects[0].contactResistance == dieExpected && !rects[0].tim1R.has_value(),
+                "a100 contact: die carries the exact LUMPED die compose (no split TIMs)");
       for (size_t i = 1; i < rects.size(); ++i) {
         ct::check(rects[i].contactResistance.has_value() &&
-                      *rects[i].contactResistance == hbmExpected,
+                      *rects[i].contactResistance == hbmExpected && !rects[i].tim1R.has_value(),
                   "a100 contact: HBM" + std::to_string(i) + " carries the exact HBM compose");
       }
+      ct::check(!a100->ihsBlock.has_value(), "a100 contact: bare-die, no meshed slab");
       ct::check(std::abs(dieExpected - 5.8824) < 1e-3, "a100 contact: die ~5.8824 K*mm2/W",
                 "got " + std::to_string(dieExpected));
       ct::check(std::abs(hbmExpected - 17.6471) < 1e-3, "a100 contact: HBM ~17.6471 K*mm2/W",
@@ -229,32 +235,39 @@ int main() {
       ct::check(dieExpected != hbmExpected,
                 "a100 contact: die and HBM stacks differ (D-E5-4 per-source)");
     }
-    // a100-lidded (presets[3]): the pad + 2 mm Cu lid + paste stacks — die 15.0106, HBM 26.7753.
+    // a100-lidded (presets[3]): MESHED — split TIMs (die/HBM differ in TIM1) + a 2 mm mesh lid.
     {
-      const auto rects = presets[3].build(400);
-      ct::check(rects.size() == 7 && rects[0].contactResistance.has_value() &&
-                    *rects[0].contactResistance == liddedDieExpected,
-                "a100-lidded contact: die carries the exact lidded die compose");
+      const auto& lidded = presets[3];
+      const auto rects = lidded.build(400);
+      ct::check(rects.size() == 7 && rects[0].tim1R.has_value() &&
+                    *rects[0].tim1R == liddedDieTim1 && rects[0].tim2R.has_value() &&
+                    *rects[0].tim2R == liddedTim2 && !rects[0].contactResistance.has_value(),
+                "a100-lidded contact: die carries the exact split TIMs, no lumped R″");
       for (size_t i = 1; i < rects.size(); ++i) {
-        ct::check(rects[i].contactResistance.has_value() &&
-                      *rects[i].contactResistance == liddedHbmExpected,
-                  "a100-lidded contact: HBM" + std::to_string(i) + " carries the lidded compose");
+        ct::check(rects[i].tim1R.has_value() && *rects[i].tim1R == liddedHbmTim1 &&
+                      rects[i].tim2R.has_value() && *rects[i].tim2R == liddedTim2 &&
+                      !rects[i].contactResistance.has_value(),
+                  "a100-lidded contact: HBM" + std::to_string(i) + " carries the split TIMs");
       }
-      ct::check(std::abs(liddedDieExpected - 15.0106) < 1e-3,
-                "a100-lidded contact: die ~15.0106 K*mm2/W",
-                "got " + std::to_string(liddedDieExpected));
-      ct::check(std::abs(liddedHbmExpected - 26.7753) < 1e-3,
-                "a100-lidded contact: HBM ~26.7753 K*mm2/W",
-                "got " + std::to_string(liddedHbmExpected));
-      ct::check(liddedDieExpected != liddedHbmExpected,
-                "a100-lidded contact: die and HBM stacks differ (D-E5-4 per-source)");
-      ct::check(liddedDieExpected > dieExpected && liddedHbmExpected > hbmExpected,
-                "a100-lidded contact: lidded stacks exceed the bare-die default (lid adds R)");
+      ct::check(std::abs(liddedDieTim1 - 5.8824) < 1e-3,
+                "a100-lidded contact: die TIM1 ~5.8824 K*mm2/W",
+                "got " + std::to_string(liddedDieTim1));
+      ct::check(std::abs(liddedHbmTim1 - 17.6471) < 1e-3,
+                "a100-lidded contact: HBM TIM1 ~17.6471 K*mm2/W",
+                "got " + std::to_string(liddedHbmTim1));
+      ct::check(liddedDieTim1 != liddedHbmTim1,
+                "a100-lidded contact: die and HBM TIM1 differ (D-E5-4 per-source)");
+      // 2 mm Cu lid mesh slab over the full A100 footprint.
+      ct::check(lidded.ihsBlock.has_value() && lidded.ihsBlock->x == 0 &&
+                    lidded.ihsBlock->y == 0 && lidded.ihsBlock->w == lidded.footprintW &&
+                    lidded.ihsBlock->d == lidded.footprintD && lidded.ihsBlock->thicknessMm == 2,
+                "a100-lidded contact: seeds a 2 mm meshed lid over the footprint");
     }
     {
       const auto rects = presets[0].build(400);
-      ct::check(rects.size() == 1 && !rects[0].contactResistance.has_value(),
-                "uniform: deliberately NO contact stack");
+      ct::check(rects.size() == 1 && !rects[0].contactResistance.has_value() &&
+                    !rects[0].tim1R.has_value() && !presets[0].ihsBlock.has_value(),
+                "uniform: deliberately NO contact stack, no slab");
     }
   }
 

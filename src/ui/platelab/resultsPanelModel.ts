@@ -204,17 +204,27 @@ function junctionRows(
   );
 }
 
-function contactRow(entry: ContactSourceResult, index: number): PlateResultRow {
+function contactRows(entry: ContactSourceResult, index: number): PlateResultRow[] {
   const label = entry.label && entry.label.length > 0 ? entry.label : `source ${index + 1}`;
-  const tooltip =
-    `R″ ${fmt(entry.contactResistance, 1)} K·mm²/W over ` +
-    `${fmt(entry.appliedPower, 1)} W`;
-  return plainRow(
-    label,
-    `${fmtT(entry.junctionTemp)} (+${fmt(entry.junctionTemp - entry.TbaseAvg, 1)} K)`,
-    'hot',
-    tooltip,
-  );
+  const dT = fmt(entry.junctionTemp - entry.TbaseAvg, 1);
+  // E8β (D-E8-4): a meshed on-slab source shows its split TIMs + spread ratio (presence-gated on
+  // `onIhs`) instead of a lumped R″; a second muted "on IHS" row surfaces the meshed extras.
+  if (entry.onIhs) {
+    const tooltip =
+      `meshed IHS · TIM1 ${fmt(entry.tim1R ?? 0, 1)} / TIM2 ${fmt(entry.tim2R ?? 0, 1)} K·mm²/W · ` +
+      `spread ×${fmt(entry.spreadRatio ?? 1, 2)} over ${fmt(entry.appliedPower, 1)} W`;
+    return [
+      plainRow(label, `${fmtT(entry.junctionTemp)} (+${dT} K)`, 'hot', tooltip),
+      plainRow(
+        'on IHS',
+        `×${fmt(entry.spreadRatio ?? 1, 2)} spread · TIM1 ${fmt(entry.tim1R ?? 0, 1)} / TIM2 ${fmt(entry.tim2R ?? 0, 1)} K·mm²/W`,
+        'default',
+        tooltip,
+      ),
+    ];
+  }
+  const tooltip = `R″ ${fmt(entry.contactResistance, 1)} K·mm²/W over ${fmt(entry.appliedPower, 1)} W`;
+  return [plainRow(label, `${fmtT(entry.junctionTemp)} (+${dT} K)`, 'hot', tooltip)];
 }
 
 // E5γ (D-E5-6) solve-for-power readout. Present IFF the result carried `solveForResult` (the
@@ -532,7 +542,7 @@ export function presentPlateResults(
     main: mainRows(result),
     junctions: junctionRows(result, provenance),
     contacts: result.contactSources
-      ? result.contactSources.map((entry, index) => contactRow(entry, index))
+      ? result.contactSources.flatMap((entry, index) => contactRows(entry, index))
       : null,
     solveFor: result.solveForResult ? solveForPresentation(result.solveForResult) : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
