@@ -19,6 +19,7 @@
  *    given it is ignored with an AMBIENT_BC_INCOMPLETE warning.
  */
 import type {
+  BindingConstraint,
   ContactSourceResult,
   HeatSourceRect,
   LiquidPropTable,
@@ -39,7 +40,8 @@ import { classifyVoidsSealed } from './channels/label';
 import { runFloodedPool } from './flooded';
 import { floodedSourceMissing, floodedTableMissing } from './flooded/warnings';
 import { runBath } from './bath/couple';
-import { decorateBathResult } from './bath/outputs';
+import { decorateBathResult, BATH_FILM_BOILING_SUPERHEAT_K } from './bath/outputs';
+import { bathFilmBoilingSuperheatK } from './bath/fluids';
 import { IPA_LIQUID_PROPS } from './bath/ipaProps';
 import { bathSatTableFor } from './bath/bathSatTable';
 import { bathNoInteriorVoid, bathSourceMissing } from './bath/warnings';
@@ -816,6 +818,9 @@ function runPlateSimForward(
     // M1 user-set-level path never sets outcome.charge, keeping P2 results
     // byte-identical).
     if (outcome.charge) result.flooded = outcome.charge;
+    // D-V4-8: stash the accepted solve's CHF feasibility for the solve-for orchestrator (NON-enumerable
+    // ⇒ never serialized; the M1 flooded goldens carry no `flooded` field and stay byte-frozen).
+    stashFloodedChf(result, { evaluable: outcome.chfEvaluable, ratio: outcome.chfRatio });
     // E8/γ (D-E8γ-3, review engine MAJOR-1): flooded now supports a meshed slab. Flooded carries
     // no base provenance of its own, so an active slab CREATES the standalone e8-ihs block (the
     // E0-base shape) — present-IFF-ihsBlock-active on this solved path too. Absent ⇒ byte-identical.
@@ -1268,6 +1273,75 @@ function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
   return n > 0 ? maxT : NaN;
 }
 
+// ---------------------------------------------------------------------------
+// D-V4-8: pool-boiling FEASIBILITY for solve-for-power. The Cooper/nucleate closures have
+// h ∝ q″^0.67 with no dryout physics, so solve-for's Tj-only bisection can climb far past the
+// closure's validity envelope (the reported 7,983 W absurdity, ~19× Zuber CHF). A candidate
+// power is now infeasible when the pool burns out even if the junction is under the limit:
+//  - floodedPool: chfRatio ≥ 1 (peak submerged-face flux ≥ Zuber CHF) — the SAME quantity the
+//    FLOODED_CHF_MARGIN 'critical' threshold uses; read from a non-serialized scratch (the M1
+//    flooded goldens are byte-frozen, so it cannot ride PlateSimResult).
+//  - nucleatePool bath: peakWallSuperheat > the per-fluid film-boiling ceiling — the EXACT
+//    predicate/registry BATH_FILM_BOILING_RISK fires on (bath/outputs.ts); read from result.bath.
+// Both terms are monotone in power, so combined feasible(P) = (Tj ≤ L) ∧ (below burnout) bisects
+// with the existing machinery. Pool modes never classify affine (they route to bisection).
+// ---------------------------------------------------------------------------
+
+/** D-V4-8 non-serialized flooded-CHF scratch (see the flooded-branch stash). */
+interface FloodedChfScratch {
+  /** qCHF finite & positive AND at least one submerged face ⇒ the burnout bound is enforceable. */
+  evaluable: boolean;
+  /** Peak submerged-face flux / Zuber CHF at the accepted solve (0 when not evaluable). */
+  ratio: number;
+}
+const SOLVEFOR_FLOODED_CHF_KEY = '__solveForFloodedChf';
+/** Attach the flooded CHF feasibility as a NON-ENUMERABLE property — invisible to
+ *  canonicalize()'s Object.keys walk, so it never touches golden bytes (native mirror: a plain
+ *  PlateSimResult field that canonicalPlateResultJson does not write). */
+function stashFloodedChf(result: PlateSimResult, scratch: FloodedChfScratch): void {
+  Object.defineProperty(result, SOLVEFOR_FLOODED_CHF_KEY, {
+    value: scratch,
+    enumerable: false,
+    writable: true,
+    configurable: true,
+  });
+}
+function readFloodedChf(result: PlateSimResult): FloodedChfScratch | undefined {
+  return (result as unknown as Record<string, unknown>)[SOLVEFOR_FLOODED_CHF_KEY] as
+    | FloodedChfScratch
+    | undefined;
+}
+
+/** The pool-boiling burnout kind for this input's wetted mode, or undefined for a non-pool mode
+ *  (no burnout constraint ⇒ solve-for stays Tj-only and no bindingConstraint is post-assigned).
+ *  STATIC / input-determined, identical both engines (like the affine classification). */
+function poolBurnoutKind(input: PlateSimInput): 'chf' | 'filmBoiling' | undefined {
+  if (input.wettedMode === 'floodedPool') return 'chf';
+  if (input.wettedMode === 'bath' && input.bath?.family === 'nucleatePool') return 'filmBoiling';
+  return undefined;
+}
+
+/** Read the burnout state of a forward result for a pool mode. `over` ⇒ infeasible (burnt out);
+ *  `evaluable` ⇒ the bound could be computed (false ⇒ solve-for warns SOLVEFOR_BURNOUT_UNBOUNDED
+ *  and stays Tj-only rather than silently enforcing a bogus bound). IDENTICAL expressions to the
+ *  native twin (simulate.cpp). */
+function measureBurnout(
+  result: PlateSimResult,
+  input: PlateSimInput,
+  kind: 'chf' | 'filmBoiling',
+): { over: boolean; evaluable: boolean } {
+  if (kind === 'chf') {
+    const chf = readFloodedChf(result);
+    if (chf === undefined || !chf.evaluable || !Number.isFinite(chf.ratio)) return { over: false, evaluable: false };
+    return { over: chf.ratio >= 1, evaluable: true };
+  }
+  // filmBoiling (nucleatePool bath): the same peakWallSuperheat > per-fluid ceiling BATH_FILM_BOILING_RISK uses.
+  const sh = result.bath?.peakWallSuperheat;
+  if (sh === undefined || !Number.isFinite(sh)) return { over: false, evaluable: false };
+  const ceilingK = bathFilmBoilingSuperheatK(input.bath?.fluid, BATH_FILM_BOILING_SUPERHEAT_K);
+  return { over: sh > ceilingK, evaluable: true };
+}
+
 /**
  * E5γ (D-E5-6): the public plate-solve entry. `solveFor` absent ⇒ the untouched forward
  * dispatcher (byte-identical). Present ⇒ solve for the designated source's allowable power
@@ -1332,8 +1406,14 @@ export function runPlateSim(
   const affineExact = pureE0 && !otherPoweredSource && !ambientGradient;
   const method: SolveForResult['method'] = affineExact ? 'affine' : 'bisection';
 
+  // D-V4-8: the pool-boiling burnout kind (undefined ⇒ non-pool ⇒ Tj-only, no bindingConstraint).
+  // STATIC / input-determined (identical both engines) — pool modes never take the affine path.
+  const poolKind = poolBurnoutKind(input);
+
   let solves = 0;
-  const probe = (power: number): { Tj: number; result: PlateSimResult } => {
+  /** A probe's junction objective + its pool-burnout state (`over` ⇒ burnt out; `evaluable` ⇒ the
+   *  burnout bound could be computed). Non-pool probes are `{ over: false, evaluable: true }`. */
+  const probe = (power: number): { Tj: number; over: boolean; evaluable: boolean; result: PlateSimResult } => {
     const result = runPlateSimForward(
       withDesignatedPower(input, index, power),
       undefined,
@@ -1342,11 +1422,24 @@ export function runPlateSim(
       scTable,
     );
     solves++;
-    return { Tj: measureJunction(result, rect), result };
+    const Tj = measureJunction(result, rect);
+    const b = poolKind === undefined ? { over: false, evaluable: true } : measureBurnout(result, input, poolKind);
+    return { Tj, over: b.over, evaluable: b.evaluable, result };
   };
+  // feasible(P) = (Tj ≤ L) ∧ (below burnout). Bracketing keeps the strict Tj<L / bisection the ≤L
+  // boundary the pre-V4.2 Tj-only paths used, AND-ing `!over`, so every non-pool (over===false) path
+  // is byte-identical. Two helpers keep the two boundaries explicit.
+  const bracketFeasible = (p: { Tj: number; over: boolean }): boolean => p.Tj < Tlimit && !p.over;
 
-  /** Final verification forward solve at `power` — the RETURNED result (warnings ride through). */
-  const finish = (power: number, converged: boolean, extra?: SimWarning): PlateSimResult => {
+  /** Final verification forward solve at `power` — the RETURNED result (warnings ride through). D-V4-8:
+   *  `bindingConstraint` is post-assigned (present-IFF a pool mode ran); an inevaluable pool burnout
+   *  bound (all-invalid σ) appends SOLVEFOR_BURNOUT_UNBOUNDED so the Tj-only fallback is never silent. */
+  const finish = (
+    power: number,
+    converged: boolean,
+    extra?: SimWarning,
+    bindingConstraint?: BindingConstraint,
+  ): PlateSimResult => {
     const result = runPlateSimForward(
       withDesignatedPower(input, index, power),
       onProgress,
@@ -1356,11 +1449,25 @@ export function runPlateSim(
     );
     solves++;
     const achieved = measureJunction(result, rect);
+    // The burnout bound was requested (pool mode) but could not be evaluated at the returned solve
+    // (qCHF non-finite / nothing submerged): the reported allowable is Tj-only — say so.
+    if (poolKind !== undefined && Number.isFinite(achieved) && !measureBurnout(result, input, poolKind).evaluable) {
+      result.warnings.push({
+        code: 'SOLVEFOR_BURNOUT_UNBOUNDED',
+        severity: 'warning',
+        message:
+          `solveFor("${spec.label}"): the pool-boiling burnout bound could not be evaluated ` +
+          `(critical heat flux unavailable at the pool state) — the allowable power is limited by the ` +
+          `junction temperature ONLY; verify it against the pool's dryout limit separately.`,
+      });
+    }
     if (extra) result.warnings.push(extra);
     const sfr: SolveForResult = { label: spec.label, method, solves, converged };
     // Finite-guarded post-assigns (D-E7-21: the golden canonicalizer throws on non-finite).
     if (Number.isFinite(power)) sfr.allowablePower = power;
     if (Number.isFinite(achieved)) sfr.achievedJunctionTemp = achieved;
+    // Present-IFF a pool mode ran solve-for (the presence rule — non-pool solve-for stays byte-frozen).
+    if (bindingConstraint !== undefined) sfr.bindingConstraint = bindingConstraint;
     result.solveForResult = sfr;
     return result;
   };
@@ -1379,14 +1486,20 @@ export function runPlateSim(
   };
 
   const unreachable = (Tj0: number): PlateSimResult =>
-    finish(0, true, {
-      code: 'SOLVEFOR_LIMIT_UNREACHABLE',
-      severity: 'warning',
-      message:
-        `solveFor("${spec.label}"): the junction limit ${Tlimit.toFixed(2)} K is below the ` +
-        `zero-power junction temperature ${Tj0.toFixed(2)} K — no positive power satisfies it; ` +
-        `the allowable power is 0 W.`,
-    });
+    finish(
+      0,
+      true,
+      {
+        code: 'SOLVEFOR_LIMIT_UNREACHABLE',
+        severity: 'warning',
+        message:
+          `solveFor("${spec.label}"): the junction limit ${Tlimit.toFixed(2)} K is below the ` +
+          `zero-power junction temperature ${Tj0.toFixed(2)} K — no positive power satisfies it; ` +
+          `the allowable power is 0 W.`,
+      },
+      // The junction limit itself is unreachable ⇒ the junction binds (pool modes only).
+      poolKind === undefined ? undefined : 'junction',
+    );
 
   // --- shared leading probe at P = 0 -----------------------------------------------------
   // A NON-finite zero-probe does NOT fail the solve on the bisection path: a closure-driven
@@ -1431,45 +1544,60 @@ export function runPlateSim(
   }
 
   // --- generic deterministic bisection (every non-pure-E0 path) --------------------------
-  let lo = 0; // invariant once loFeasible: Tj(lo) <= Tlimit (feasible side)
-  let loFeasible = zeroKnown; // zeroKnown ⇒ Tj(0) <= Tlimit (the unreachable check above)
+  // D-V4-8: feasibility is (Tj ≤ L) ∧ (below burnout). For a pool mode `bindingConstraint` is
+  // classified from the FINAL infeasible upper bracket `hiProbe`: junction over ⇒ 'junction',
+  // else the pool-burnout kind ('chf'/'filmBoiling'). junction-first tie-break is deterministic.
+  const classify = (hiP: { Tj: number; over: boolean }): BindingConstraint | undefined =>
+    poolKind === undefined ? undefined : hiP.Tj > Tlimit ? 'junction' : poolKind;
+
+  let lo = 0; // invariant once loFeasible: feasible(lo) (Tj ≤ Tlimit ∧ below burnout)
+  let loFeasible = zeroKnown; // zeroKnown ⇒ Tj(0) ≤ Tlimit ∧ (0 W never burns out) — feasible
   // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
   // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
   // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
   let hi = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, SOLVEFOR_POWER_CAP_W);
   let th = probe(hi);
   if (!Number.isFinite(th.Tj)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
-  while (th.Tj < Tlimit && hi < SOLVEFOR_POWER_CAP_W) {
+  while (bracketFeasible(th) && hi < SOLVEFOR_POWER_CAP_W) {
     lo = hi;
     loFeasible = true;
     hi = Math.min(hi * 2, SOLVEFOR_POWER_CAP_W);
     th = probe(hi);
     if (!Number.isFinite(th.Tj)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
   }
-  if (th.Tj < Tlimit) {
-    // Even the 1e6 W cap stays under the limit: report the cap as a LOWER BOUND, not converged.
-    return finish(hi, false, {
-      code: 'SOLVEFOR_NOT_CONVERGED',
-      severity: 'warning',
-      message:
-        `solveFor("${spec.label}"): the junction limit is not reached even at the ` +
-        `${SOLVEFOR_POWER_CAP_W.toExponential(0)} W bracketing cap — the reported allowable ` +
-        `power is a lower bound.`,
-    });
+  if (bracketFeasible(th)) {
+    // Even the 1e6 W cap stays feasible: report the cap as a LOWER BOUND, not converged.
+    return finish(
+      hi,
+      false,
+      {
+        code: 'SOLVEFOR_NOT_CONVERGED',
+        severity: 'warning',
+        message:
+          `solveFor("${spec.label}"): the junction limit is not reached even at the ` +
+          `${SOLVEFOR_POWER_CAP_W.toExponential(0)} W bracketing cap — the reported allowable ` +
+          `power is a lower bound.`,
+      },
+      // Feasible all the way to the cap ⇒ nothing bound within range; the junction was the target.
+      poolKind === undefined ? undefined : 'junction',
+    );
   }
-  // Bracketed: Tj(lo) <= Tlimit <= Tj(hi). Pure interval bisection; termination SOLELY on the
-  // interval width (count-stable across engines — no function-value early exit).
+  // Bracketed: feasible(lo) and infeasible(hi). Retain the infeasible upper probe for the
+  // bindingConstraint classification (no extra solve). Pure interval bisection; termination SOLELY
+  // on the interval width (count-stable across engines — no function-value early exit).
+  let hiProbe: { Tj: number; over: boolean } = th;
   let iter = 0;
   const width = (): number => Math.max(SOLVEFOR_INTERVAL_REL * hi, SOLVEFOR_INTERVAL_ABS_W);
   while (hi - lo > width() && iter < SOLVEFOR_MAX_BISECTIONS) {
     const mid = 0.5 * (lo + hi);
     const tm = probe(mid);
     if (!Number.isFinite(tm.Tj)) return notConverged(`the probe at ${mid.toFixed(3)} W is not finite`);
-    if (tm.Tj <= Tlimit) {
+    if (tm.Tj <= Tlimit && !tm.over) {
       lo = mid;
       loFeasible = true;
     } else {
       hi = mid;
+      hiProbe = tm;
     }
     iter++;
   }
@@ -1478,23 +1606,33 @@ export function runPlateSim(
     // above 0 W ever met the limit — the allowable power is 0, the definite infimum answer.
     // The returned solve at 0 W may itself refuse (the same zero-flux degeneracy); the
     // finite-guarded achievedJunctionTemp is then absent.
-    return finish(0, true, {
-      code: 'SOLVEFOR_LIMIT_UNREACHABLE',
-      severity: 'warning',
-      message:
-        `solveFor("${spec.label}"): no probed power above 0 W keeps the junction under ` +
-        `${Tlimit.toFixed(2)} K — no positive power satisfies it; the allowable power is 0 W.`,
-    });
+    return finish(
+      0,
+      true,
+      {
+        code: 'SOLVEFOR_LIMIT_UNREACHABLE',
+        severity: 'warning',
+        message:
+          `solveFor("${spec.label}"): no probed power above 0 W keeps the junction under ` +
+          `${Tlimit.toFixed(2)} K — no positive power satisfies it; the allowable power is 0 W.`,
+      },
+      classify(hiProbe),
+    );
   }
   if (hi - lo > width()) {
     // Unreachable with the fixed policy (<= 34 halvings from the 1e6 W cap to the 1e-4 W
     // floor) — kept as a hard determinism guard.
-    return finish(lo, false, {
-      code: 'SOLVEFOR_NOT_CONVERGED',
-      severity: 'warning',
-      message: `solveFor("${spec.label}"): the bisection iteration cap was reached; the reported allowable power is the best feasible iterate.`,
-    });
+    return finish(
+      lo,
+      false,
+      {
+        code: 'SOLVEFOR_NOT_CONVERGED',
+        severity: 'warning',
+        message: `solveFor("${spec.label}"): the bisection iteration cap was reached; the reported allowable power is the best feasible iterate.`,
+      },
+      classify(hiProbe),
+    );
   }
-  // P* = lo, the FEASIBLE side: the returned solve satisfies the limit.
-  return finish(lo, true);
+  // P* = lo, the FEASIBLE side: the returned solve satisfies BOTH the limit and the burnout bound.
+  return finish(lo, true, undefined, classify(hiProbe));
 }

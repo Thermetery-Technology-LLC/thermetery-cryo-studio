@@ -940,7 +940,20 @@ export interface SolveForResult {
   allowablePower?: number;
   /** Junction temperature achieved at `allowablePower` in the returned solve, K. Absent when non-finite. */
   achievedJunctionTemp?: number;
+  /**
+   * D-V4-8: which constraint bound the allowable power. Present-IFF a POOL-BOILING wetted mode
+   * (floodedPool, or a nucleatePool bath) ran the solve-for — the presence rule keeps every
+   * non-pool solve-for (E0/E1/single-phase/TEC) byte-identical (the two frozen E0/E1 solve-for
+   * goldens gain no key). 'junction' — the maxJunctionTemp limit bound first; 'chf' — the flooded
+   * Zuber-CHF burnout bound (chfRatio ≥ 1) bound below the junction limit, so `achievedJunctionTemp`
+   * honestly sits BELOW the limit; 'filmBoiling' — the bath's per-fluid nucleate-boiling superheat
+   * ceiling bound first. Post-assigned (never in the result literal).
+   */
+  bindingConstraint?: BindingConstraint;
 }
+
+/** D-V4-8 solve-for-power binding constraint (pool-boiling feasibility). */
+export type BindingConstraint = 'junction' | 'chf' | 'filmBoiling';
 
 // ---------------------------------------------------------------------------
 // E1: refrigerant-channel simulation (per-channel two-phase march)

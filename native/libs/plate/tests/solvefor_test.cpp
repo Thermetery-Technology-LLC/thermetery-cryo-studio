@@ -177,10 +177,44 @@ cryo::PlateSimInput bathInput() {
   return input;
 }
 
+// Flooded-pool box-mesh input (mirror of the web solveFor.test.ts flooded rigs). `power` sets the
+// authored/bracket-start power; the TESTFLUID synthetic table gives a finite Zuber CHF.
+cryo::PlateSimInput floodedInput(double power) {
+  cryo::PlateSimInput input;
+  input.mesh = cp::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.01});
+  input.voxelSize = 1e-3;
+  input.material = {"copper", 390};
+  input.hCoolant = 0;
+  input.Tcoolant = std::numeric_limits<double>::quiet_NaN();
+  input.wettedMode = cryo::WettedMode::FloodedPool;
+  input.floodLevel = 0.5;
+  input.floodVaporH = 40;
+  cryo::FloodedPoolSpec fl;
+  fl.refrigerant = "TESTFLUID";
+  fl.pressure = 3e5;
+  input.flooded = fl;
+  cryo::HeatSourceRect r;
+  r.x = 0.005;
+  r.y = 0.005;
+  r.w = 0.01;
+  r.d = 0.01;
+  r.power = power;
+  r.label = "die";
+  r.contactResistance = 20;
+  input.load.sources.push_back(r);
+  return input;
+}
+
 bool hasWarning(const cryo::PlateSimResult& r, const char* code) {
   for (const cryo::SimWarning& w : r.warnings)
     if (w.code == code) return true;
   return false;
+}
+
+std::string severityOf(const cryo::PlateSimResult& r, const char* code) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code) return cryo::toString(w.severity);
+  return "none";
 }
 
 // D-V4-1: the PEAK junction — measureJunction (and achievedJunctionTemp) constrains junctionTempPeak
@@ -496,13 +530,17 @@ void testE1RoundTrip() {
 void testBathRoundTrip() {
   const std::string tag = "bath-bisection";
   const std::optional<cryo::SatTable> table = nitrogenTable();
-  const cryo::PlateSimResult fwd = cp::simulatePlate(bathInput(), table);
+  // D-V4-8: keep the fixture in the NUCLEATE regime (40 W ⇒ peak superheat ~8 K < the 10 K Nitrogen
+  // film-boiling ceiling) so the junction stays the binding constraint and the round trip holds.
+  cryo::PlateSimInput base = bathInput();
+  base.load.sources[0].power = 40;
+  const cryo::PlateSimResult fwd = cp::simulatePlate(base, table);
   ct::check(fwd.bath.has_value(), tag + ": forward bath ran");
   const double TjAuth = junctionOf(fwd, "die");
   ct::check(TjAuth > 77.4, tag + ": authored junction above Tsat");
   const double limit = TjAuth - 0.5;
 
-  cryo::PlateSimInput input = bathInput();
+  cryo::PlateSimInput input = base;
   input.solveFor = cryo::SolveForSpec{"die", limit};
   const cryo::PlateSimResult r = cp::simulatePlate(input, table);
   ct::check(r.ok, tag + ": ok");
@@ -512,6 +550,8 @@ void testBathRoundTrip() {
   const cryo::SolveForResult& s = *r.solveForResult;
   ct::check(s.method == "bisection", tag + ": method bisection");
   ct::check(s.converged, tag + ": converged (the zero-flux refusal at 0 W must not fail it)");
+  ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "junction",
+            tag + ": bindingConstraint junction");
   ct::check(s.allowablePower.has_value() && *s.allowablePower > 0 && *s.allowablePower < 80,
             tag + ": allowablePower interior");
   ct::check(s.achievedJunctionTemp.has_value() &&
@@ -527,6 +567,119 @@ void testBathRoundTrip() {
             tag + ": achieved bit-equal to contactSources.junctionTemp");
 }
 
+// D-V4-8: flooded Tj-binding — a LOW junction limit binds before CHF ⇒ bindingConstraint 'junction'.
+void testFloodedTjBinding() {
+  const std::string tag = "flooded-tj-binding";
+  const std::optional<cryo::SatTable> table = syntheticTable();
+  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(30), table);  // 30 W: below CHF
+  const double limit = junctionOf(fwd, "die") - 1;
+  cryo::PlateSimInput input = floodedInput(30);
+  input.solveFor = cryo::SolveForSpec{"die", limit};
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  ct::check(r.solveForResult->bindingConstraint.has_value() &&
+                *r.solveForResult->bindingConstraint == "junction",
+            tag + ": bindingConstraint junction");
+  ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
+                std::abs(*r.solveForResult->achievedJunctionTemp - limit) <= 0.1,
+            tag + ": achieved ~ limit");
+  ct::check(severityOf(r, "FLOODED_CHF_MARGIN") != "critical", tag + ": CHF did not bind");
+}
+
+// D-V4-8: flooded CHF-binding — an absurdly high junction limit lets Zuber CHF (chfRatio ≥ 1) bind
+// first ⇒ bindingConstraint 'chf', a far smaller power, junction honestly below the limit.
+void testFloodedChfBinding() {
+  const std::string tag = "flooded-chf-binding";
+  const std::optional<cryo::SatTable> table = syntheticTable();
+  const double limit = 1250;  // Tsat = 250 K + 1000 K headroom: the junction cannot bind here
+  cryo::PlateSimInput input = floodedInput(100);
+  input.solveFor = cryo::SolveForSpec{"die", limit};
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  const cryo::SolveForResult& s = *r.solveForResult;
+  ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "chf",
+            tag + ": bindingConstraint chf");
+  ct::check(s.allowablePower.has_value() && *s.allowablePower > 0, tag + ": allowablePower positive");
+  ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp < limit &&
+                (limit - *s.achievedJunctionTemp) > 100,
+            tag + ": junction comfortably below the limit (not faked to L)");
+  // A higher power the junction alone would permit BURNS OUT (FLOODED_CHF_MARGIN critical).
+  cryo::PlateSimInput hotter = floodedInput(*s.allowablePower * 1.3);
+  const cryo::PlateSimResult hot = cp::simulatePlate(hotter, table);
+  ct::check(severityOf(hot, "FLOODED_CHF_MARGIN") == "critical", tag + ": hotter power burns out");
+  ct::check(junctionOf(hot, "die") < limit, tag + ": junction alone would still allow it");
+}
+
+// D-V4-8: σ unavailable ⇒ SOLVEFOR_BURNOUT_UNBOUNDED + a Tj-only 'junction' binding (not silent).
+void testFloodedSigmaUnavailable() {
+  const std::string tag = "flooded-sigma-unavailable";
+  cryo::SatTable noSigma = syntheticTable();
+  std::fill(noSigma.sigma.begin(), noSigma.sigma.end(),
+            std::numeric_limits<double>::quiet_NaN());  // Zuber CHF → non-finite
+  const std::optional<cryo::SatTable> table = noSigma;
+  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(100), table);
+  const double limit = junctionOf(fwd, "die") - 1;
+  cryo::PlateSimInput input = floodedInput(100);
+  input.solveFor = cryo::SolveForSpec{"die", limit};
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  ct::check(hasWarning(r, "SOLVEFOR_BURNOUT_UNBOUNDED"), tag + ": warns burnout unbounded");
+  ct::check(r.solveForResult->bindingConstraint.has_value() &&
+                *r.solveForResult->bindingConstraint == "junction",
+            tag + ": Tj-only fallback binding is junction");
+  ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
+                std::abs(*r.solveForResult->achievedJunctionTemp - limit) <= 0.1,
+            tag + ": achieved ~ limit (Tj-only)");
+}
+
+// D-V4-8: nucleatePool bath film boiling — a high junction limit lets the per-fluid superheat ceiling
+// (Nitrogen 10 K, BATH_FILM_BOILING_RISK) bind first ⇒ bindingConstraint 'filmBoiling'.
+void testBathFilmBoiling() {
+  const std::string tag = "bath-film-boiling";
+  const std::optional<cryo::SatTable> table = nitrogenTable();
+  cryo::PlateSimInput input = bathInput();  // 80 W authored (past the 10 K ceiling)
+  input.solveFor = cryo::SolveForSpec{"die", 400};  // Tsat 77.4 K + huge headroom
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  ct::check(r.solveForResult->bindingConstraint.has_value() &&
+                *r.solveForResult->bindingConstraint == "filmBoiling",
+            tag + ": bindingConstraint filmBoiling");
+  ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
+                *r.solveForResult->achievedJunctionTemp < 400,
+            tag + ": junction below the limit");
+  ct::check(r.bath.has_value() && r.bath->peakWallSuperheat.has_value() &&
+                *r.bath->peakWallSuperheat <= 10 + 1e-6,
+            tag + ": peak superheat at/just below the 10 K ceiling (feasible side)");
+  cryo::PlateSimInput hotter = bathInput();
+  hotter.load.sources[0].power = *r.solveForResult->allowablePower * 1.4;
+  const cryo::PlateSimResult hot = cp::simulatePlate(hotter, table);
+  ct::check(hasWarning(hot, "BATH_FILM_BOILING_RISK"), tag + ": hotter power crosses the ceiling");
+  ct::check(junctionOf(hot, "die") < 400, tag + ": junction alone would still allow it");
+}
+
+// D-V4-8: non-pool solve-for (E0 affine, E1 bisection) carries NO bindingConstraint (presence rule).
+void testNonPoolNoBinding() {
+  const std::string tag = "non-pool-no-binding";
+  const cryo::PlateSimResult e0fwd = cp::simulatePlate(e0Input(), std::nullopt);
+  cryo::PlateSimInput e0 = e0Input();
+  e0.solveFor = cryo::SolveForSpec{"die", junctionOf(e0fwd, "die") - 3};
+  const cryo::PlateSimResult r0 = cp::simulatePlate(e0, std::nullopt);
+  ct::check(r0.solveForResult.has_value() && !r0.solveForResult->bindingConstraint.has_value(),
+            tag + ": E0 affine carries no bindingConstraint");
+
+  const std::optional<cryo::SatTable> table = syntheticTable();
+  const cryo::PlateSimResult e1fwd = cp::simulatePlate(e1Input(), table);
+  cryo::PlateSimInput e1 = e1Input();
+  e1.solveFor = cryo::SolveForSpec{"die", junctionOf(e1fwd, "die") - 1.5};
+  const cryo::PlateSimResult r1 = cp::simulatePlate(e1, table);
+  ct::check(r1.solveForResult.has_value() && !r1.solveForResult->bindingConstraint.has_value(),
+            tag + ": E1 bisection carries no bindingConstraint");
+}
+
 }  // namespace
 
 int main() {
@@ -540,5 +693,11 @@ int main() {
   testBareDiePeakLimit();  // v0.4 gate review MAJOR-1
   testE1RoundTrip();
   testBathRoundTrip();
+  // D-V4-8 pool-boiling feasibility.
+  testFloodedTjBinding();
+  testFloodedChfBinding();
+  testFloodedSigmaUnavailable();
+  testBathFilmBoiling();
+  testNonPoolNoBinding();
   return ct::exitCode();
 }

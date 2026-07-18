@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "bath.hpp"          // runBath, decorateBathResult (E7α bath family)
+#include "bath_fluids.hpp"   // bathFilmBoilingSuperheatK (D-V4-8 film-boiling feasibility)
 #include "bath_ipa_props.hpp"  // ipaLiquidProps (naturalConvection IPA liquid table, E7α.3)
 #include "bath_sat_table.hpp"  // bathSatTableFor (E7ε embedded Novec 649 table)
 #include "cryo/plate/channels/couple.hpp"  // runCoupledChannels
@@ -634,6 +635,9 @@ cryo::PlateSimResult simulatePlateForward(
     // flooded.chargeInverse (mirrors the result.channels presence rule; the M1
     // user-set-level path never sets outcome.charge, keeping P2 results byte-identical).
     if (outcome.charge.has_value()) result.flooded = outcome.charge;
+    // D-V4-8: stash the accepted solve's CHF feasibility for the solve-for orchestrator (NOT
+    // serialized — the M1 flooded goldens stay byte-frozen; mirror of index.ts stashFloodedChf).
+    result.solveForFloodedChf = cryo::PlateSimResult::SolveForFloodedChf{outcome.chfEvaluable, outcome.chfRatio};
     // E8/γ (D-E8γ-3, review engine MAJOR-1): flooded now supports a meshed slab. Flooded carries no
     // base provenance of its own, so an active slab CREATES the standalone e8-ihs block (the E0-base
     // shape) — present-IFF-ihsBlock-active on this path too. Absent ⇒ byte-identical. Mirror of index.ts.
@@ -951,6 +955,42 @@ double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect
   return n > 0 ? maxT : qnan();
 }
 
+// D-V4-8: pool-boiling FEASIBILITY for solve-for-power (mirror of index.ts). A candidate power is
+// infeasible when the pool burns out even under the junction limit — floodedPool: chfRatio ≥ 1;
+// nucleatePool bath: peakWallSuperheat > the per-fluid film-boiling ceiling. Both monotone in power.
+enum class PoolBurnout { None, Chf, FilmBoiling };
+// The pool-boiling burnout kind for this input (None ⇒ non-pool ⇒ Tj-only, no bindingConstraint).
+// STATIC / input-determined — pool modes never take the affine path. Mirror of poolBurnoutKind (index.ts).
+PoolBurnout poolBurnoutKind(const cryo::PlateSimInput& input) {
+  if (input.wettedMode == cryo::WettedMode::FloodedPool) return PoolBurnout::Chf;
+  if (input.wettedMode == cryo::WettedMode::Bath && input.bath.has_value() &&
+      input.bath->family == cryo::BathFamily::NucleatePool)
+    return PoolBurnout::FilmBoiling;
+  return PoolBurnout::None;
+}
+// `over` ⇒ infeasible (burnt out); `evaluable` ⇒ the bound could be computed (false ⇒ solve-for warns
+// SOLVEFOR_BURNOUT_UNBOUNDED and stays Tj-only). IDENTICAL expressions to measureBurnout (index.ts).
+struct BurnoutState {
+  bool over{false};
+  bool evaluable{false};
+};
+BurnoutState measureBurnout(const cryo::PlateSimResult& r, const cryo::PlateSimInput& input,
+                            PoolBurnout kind) {
+  if (kind == PoolBurnout::Chf) {
+    if (!r.solveForFloodedChf.has_value() || !r.solveForFloodedChf->evaluable ||
+        !std::isfinite(r.solveForFloodedChf->ratio))
+      return {false, false};
+    return {r.solveForFloodedChf->ratio >= 1.0, true};
+  }
+  // FilmBoiling (nucleatePool bath): the same peakWallSuperheat > per-fluid ceiling BATH_FILM_BOILING_RISK uses.
+  if (!r.bath.has_value() || !r.bath->peakWallSuperheat.has_value() ||
+      !std::isfinite(*r.bath->peakWallSuperheat))
+    return {false, false};
+  const std::string fluid = input.bath.has_value() ? input.bath->fluid : std::string();
+  const double ceilingK = bathFilmBoilingSuperheatK(fluid, BATH_FILM_BOILING_SUPERHEAT_K);
+  return {*r.bath->peakWallSuperheat > ceilingK, true};
+}
+
 }  // namespace
 
 cryo::PlateSimResult simulatePlate(
@@ -1003,26 +1043,61 @@ cryo::PlateSimResult simulatePlate(
   const bool affineExact = pureE0 && !otherPoweredSource && !ambientGradient;
   const std::string method = affineExact ? "affine" : "bisection";
 
+  // D-V4-8: the pool-boiling burnout kind (None ⇒ non-pool ⇒ Tj-only, no bindingConstraint). STATIC
+  // / input-determined (identical both engines) — pool modes never take the affine path.
+  const PoolBurnout poolKind = poolBurnoutKind(input);
+
   // One working copy; probes mutate only the designated rect's power (the forward solve never
   // mutates its input). Probe solves run with NO progress; only the final solve reports it.
   cryo::PlateSimInput work = input;
   int solves = 0;
-  const auto probe = [&](double power) -> double {
+  // A probe's junction objective + pool-burnout state (`over` ⇒ burnt out; `evaluable` ⇒ the burnout
+  // bound could be computed). Non-pool probes are { over=false, evaluable=true }. Mirror of index.ts.
+  struct Probe {
+    double Tj{0};
+    bool over{false};
+    bool evaluable{true};
+  };
+  const auto probe = [&](double power) -> Probe {
     work.load.sources[index].power = power;
     const cryo::PlateSimResult r =
         simulatePlateForward(work, table, backend, {}, liquidTable, scTable);
     solves++;
-    return measureJunction(r, work.load.sources[index]);
+    const double Tj = measureJunction(r, work.load.sources[index]);
+    if (poolKind == PoolBurnout::None) return {Tj, false, true};
+    const BurnoutState b = measureBurnout(r, input, poolKind);
+    return {Tj, b.over, b.evaluable};
+  };
+  // feasible(P) = (Tj ≤ L) ∧ (below burnout). Bracketing keeps the strict Tj<L boundary the pre-V4.2
+  // Tj-only path used, AND-ing !over, so every non-pool (over===false) path is byte-identical.
+  const auto bracketFeasible = [&](const Probe& p) { return p.Tj < Tlimit && !p.over; };
+  // For a pool mode `bindingConstraint` is classified from the FINAL infeasible upper bracket:
+  // junction over ⇒ "junction", else the pool-burnout kind. junction-first tie-break (mirror index.ts).
+  const auto classify = [&](const Probe& hiP) -> std::optional<std::string> {
+    if (poolKind == PoolBurnout::None) return std::nullopt;
+    if (hiP.Tj > Tlimit) return std::string("junction");
+    return std::string(poolKind == PoolBurnout::Chf ? "chf" : "filmBoiling");
   };
 
-  // Final verification forward solve at `power` — the RETURNED result (warnings ride through).
-  const auto finish = [&](double power, bool converged,
-                          const std::optional<SimWarning>& extra) -> cryo::PlateSimResult {
+  // Final verification forward solve at `power` — the RETURNED result (warnings ride through). D-V4-8:
+  // `bindingConstraint` is post-assigned (present-IFF a pool mode ran); an inevaluable pool burnout
+  // bound (all-invalid σ) appends SOLVEFOR_BURNOUT_UNBOUNDED so the Tj-only fallback is never silent.
+  const auto finish = [&](double power, bool converged, const std::optional<SimWarning>& extra,
+                          const std::optional<std::string>& bindingConstraint) -> cryo::PlateSimResult {
     work.load.sources[index].power = power;
     cryo::PlateSimResult r =
         simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable);
     solves++;
     const double achieved = measureJunction(r, work.load.sources[index]);
+    // The burnout bound was requested (pool mode) but could not be evaluated at the returned solve
+    // (qCHF non-finite / nothing submerged): the reported allowable is Tj-only — say so.
+    if (poolKind != PoolBurnout::None && std::isfinite(achieved) &&
+        !measureBurnout(r, input, poolKind).evaluable) {
+      r.warnings.push_back(W("SOLVEFOR_BURNOUT_UNBOUNDED", WarningSeverity::Warning,
+                             "solveFor: the pool-boiling burnout bound could not be evaluated "
+                             "(critical heat flux unavailable at the pool state) — the allowable "
+                             "power is limited by the junction temperature ONLY."));
+    }
     if (extra.has_value()) r.warnings.push_back(*extra);
     cryo::SolveForResult sfr;
     sfr.label = spec.label;
@@ -1032,6 +1107,8 @@ cryo::PlateSimResult simulatePlate(
     // Finite-guarded post-assigns (D-E7-21: the golden canonicalizer throws on non-finite).
     if (std::isfinite(power)) sfr.allowablePower = power;
     if (std::isfinite(achieved)) sfr.achievedJunctionTemp = achieved;
+    // Present-IFF a pool mode ran solve-for (the presence rule — non-pool solve-for stays byte-frozen).
+    if (bindingConstraint.has_value()) sfr.bindingConstraint = *bindingConstraint;
     r.solveForResult = std::move(sfr);
     return r;
   };
@@ -1057,7 +1134,9 @@ cryo::PlateSimResult simulatePlate(
     return finish(0, true,
                   W("SOLVEFOR_LIMIT_UNREACHABLE", WarningSeverity::Warning,
                     "solveFor: the junction limit is below the zero-power junction temperature "
-                    "— no positive power satisfies it; the allowable power is 0 W."));
+                    "— no positive power satisfies it; the allowable power is 0 W."),
+                  // The junction limit itself is unreachable ⇒ the junction binds (pool modes only).
+                  poolKind == PoolBurnout::None ? std::optional<std::string>{} : std::optional<std::string>("junction"));
   };
 
   // --- shared leading probe at P = 0 (mirror index.ts) ---------------------------------------
@@ -1065,9 +1144,9 @@ cryo::PlateSimResult simulatePlate(
   // mode whose h scales with q″ (the bath's nucleate pool) has no Robin anchor at exactly 0 W
   // and legitimately cannot solve there — feasibility at 0 stays UNKNOWN and the bracketing
   // below detects unreachability as "no probe was ever feasible" instead.
-  const double tj0 = probe(0);
-  const bool zeroKnown = std::isfinite(tj0);
-  if (zeroKnown && tj0 > Tlimit) return unreachable();
+  const Probe t0 = probe(0);
+  const bool zeroKnown = std::isfinite(t0.Tj);
+  if (zeroKnown && t0.Tj > Tlimit) return unreachable();
 
   if (method == "affine") {
     // The pure-E0 forward is well-posed at 0 W (the uniform-h Robin set always anchors), so a
@@ -1075,12 +1154,12 @@ cryo::PlateSimResult simulatePlate(
     if (!zeroKnown) return notConverged("the zero-power junction temperature is not finite");
     // Two probes + superposition (fact #5): Tj(P) is affine on the pure-E0 path.
     const double P1 = rect.power > 0 ? rect.power : kSolveForDefaultHiW;
-    const double tj1 = probe(P1);
-    if (!std::isfinite(tj1)) return notConverged("a probe junction temperature is not finite");
-    const double slope = (tj1 - tj0) / (P1 - 0);
+    const Probe t1 = probe(P1);
+    if (!std::isfinite(t1.Tj)) return notConverged("a probe junction temperature is not finite");
+    const double slope = (t1.Tj - t0.Tj) / (P1 - 0);
     if (!std::isfinite(slope) || slope <= 0)
       return notConverged("the junction temperature does not increase with power");
-    const double pStar = (Tlimit - tj0) / slope;
+    const double pStar = (Tlimit - t0.Tj) / slope;
     if (!std::isfinite(pStar)) return notConverged("the closed-form power is not finite");
     if (pStar > kSolveForPowerCapW) {
       // Review NOTE-2 (γ adversarial review): the SAME over-range semantics as the bisection
@@ -1089,47 +1168,53 @@ cryo::PlateSimResult simulatePlate(
       return finish(kSolveForPowerCapW, false,
                     W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
                       "solveFor: the closed-form allowable power exceeds the bracketing cap — "
-                      "the reported allowable power is a lower bound."));
+                      "the reported allowable power is a lower bound."),
+                    std::nullopt);  // affine is pure-E0 (non-pool) — no bindingConstraint
     }
-    return finish(pStar, true, std::nullopt);
+    return finish(pStar, true, std::nullopt, std::nullopt);
   }
 
   // --- generic deterministic bisection (every non-pure-E0 path; mirror index.ts) -------------
-  double lo = 0;                // invariant once loFeasible: Tj(lo) <= Tlimit (feasible side)
-  bool loFeasible = zeroKnown;  // zeroKnown ⇒ Tj(0) <= Tlimit (the unreachable check above)
+  double lo = 0;                // invariant once loFeasible: feasible(lo) (Tj ≤ Tlimit ∧ below burnout)
+  bool loFeasible = zeroKnown;  // zeroKnown ⇒ Tj(0) ≤ Tlimit ∧ (0 W never burns out) — feasible
   // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
   // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
   // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
   double hi = std::min(rect.power > 0 ? rect.power : kSolveForDefaultHiW, kSolveForPowerCapW);
-  double th = probe(hi);
-  if (!std::isfinite(th)) return notConverged("a probe junction temperature is not finite");
-  while (th < Tlimit && hi < kSolveForPowerCapW) {
+  Probe th = probe(hi);
+  if (!std::isfinite(th.Tj)) return notConverged("a probe junction temperature is not finite");
+  while (bracketFeasible(th) && hi < kSolveForPowerCapW) {
     lo = hi;
     loFeasible = true;
     hi = std::min(hi * 2, kSolveForPowerCapW);
     th = probe(hi);
-    if (!std::isfinite(th)) return notConverged("a probe junction temperature is not finite");
+    if (!std::isfinite(th.Tj)) return notConverged("a probe junction temperature is not finite");
   }
-  if (th < Tlimit) {
-    // Even the 1e6 W cap stays under the limit: report the cap as a LOWER BOUND, not converged.
+  if (bracketFeasible(th)) {
+    // Even the 1e6 W cap stays feasible: report the cap as a LOWER BOUND, not converged.
     return finish(hi, false,
                   W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
                     "solveFor: the junction limit is not reached even at the bracketing cap — "
-                    "the reported allowable power is a lower bound."));
+                    "the reported allowable power is a lower bound."),
+                  // Feasible all the way to the cap ⇒ nothing bound within range; junction was the target.
+                  poolKind == PoolBurnout::None ? std::optional<std::string>{} : std::optional<std::string>("junction"));
   }
-  // Bracketed: Tj(lo) <= Tlimit <= Tj(hi). Pure interval bisection; termination SOLELY on the
-  // interval width (count-stable across engines — no function-value early exit).
+  // Bracketed: feasible(lo) and infeasible(hi). Retain the infeasible upper probe for the
+  // bindingConstraint classification (no extra solve). Pure interval bisection; termination SOLELY
+  // on the interval width (count-stable across engines — no function-value early exit).
+  Probe hiProbe = th;
   int iter = 0;
   const auto width = [&]() { return std::max(kSolveForIntervalRel * hi, kSolveForIntervalAbsW); };
   while (hi - lo > width() && iter < kSolveForMaxBisections) {
     const double mid = 0.5 * (lo + hi);
-    const double tm = probe(mid);
-    if (!std::isfinite(tm)) return notConverged("a probe junction temperature is not finite");
-    if (tm <= Tlimit) {
+    const Probe tm = probe(mid);
+    if (!std::isfinite(tm.Tj)) return notConverged("a probe junction temperature is not finite");
+    if (tm.Tj <= Tlimit && !tm.over) {
       lo = mid;
       loFeasible = true;
     } else {
       hi = mid;
+      hiProbe = tm;
     }
     iter++;
   }
@@ -1139,7 +1224,8 @@ cryo::PlateSimResult simulatePlate(
     return finish(0, true,
                   W("SOLVEFOR_LIMIT_UNREACHABLE", WarningSeverity::Warning,
                     "solveFor: no probed power above 0 W keeps the junction under the limit — "
-                    "no positive power satisfies it; the allowable power is 0 W."));
+                    "no positive power satisfies it; the allowable power is 0 W."),
+                  classify(hiProbe));
   }
   if (hi - lo > width()) {
     // Unreachable with the fixed policy (<= 34 halvings from the 1e6 W cap to the 1e-4 W
@@ -1147,10 +1233,11 @@ cryo::PlateSimResult simulatePlate(
     return finish(lo, false,
                   W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
                     "solveFor: the bisection iteration cap was reached; the reported allowable "
-                    "power is the best feasible iterate."));
+                    "power is the best feasible iterate."),
+                  classify(hiProbe));
   }
-  // P* = lo, the FEASIBLE side: the returned solve satisfies the limit.
-  return finish(lo, true, std::nullopt);
+  // P* = lo, the FEASIBLE side: the returned solve satisfies BOTH the limit and the burnout bound.
+  return finish(lo, true, std::nullopt, classify(hiProbe));
 }
 
 }  // namespace cryo::plate

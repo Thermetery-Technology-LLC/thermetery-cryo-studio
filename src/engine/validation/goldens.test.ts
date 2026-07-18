@@ -68,7 +68,7 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 32 committed cases are all present', () => {
+  it('the 33 committed cases are all present', () => {
     // Guards against a case file silently disappearing (which would make the
     // per-case loop vacuously pass). 15 pre-E7 + 3 E7α bath + 1 E7β single-phase
     // waterblock + 3 E7γ TEC cases + 2 E7ε bath cases (plate-bath-water-vac,
@@ -78,8 +78,10 @@ describe('validation ledger — golden byte-gate', () => {
     // plate-e1-solvefor-synthetic bisection — D-E5-6) + 2 E8α meshed-IHS goldens
     // (plate-e8-threadripper-ihs, plate-e8-a100-lidded-ihs — Gate α, D-E8-*) + 2
     // E8γ goldens (plate-e8-aeb-ihs = allExceptBase + slab pins D-E8γ-1;
-    // plate-e8-flooded-ihs-r1150 = flooded + slab + EOS-only R1150 pins D-E8γ-1/2/4).
-    expect(caseFiles.length).toBe(32);
+    // plate-e8-flooded-ihs-r1150 = flooded + slab + EOS-only R1150 pins D-E8γ-1/2/4) + 1
+    // D-V4-8 flooded solve-for CHF-binding golden (plate-flooded-solvefor-chf-r1150 —
+    // allowable power is Zuber-CHF-bound, bindingConstraint 'chf', junction below the limit).
+    expect(caseFiles.length).toBe(33);
   });
 
   for (const file of caseFiles) {

@@ -87,6 +87,12 @@ cryo::PlateSimInput buildInput(const json& in) {
     ib.thicknessMm = in.at("ihsBlock").at("thicknessMm").get<double>();
     input.ihsBlock = ib;
   }
+  if (in.contains("solveFor")) {  // E5γ (D-E5-6) / D-V4-8 CHF-binding flooded solve-for
+    cryo::SolveForSpec spec;
+    spec.label = in.at("solveFor").at("label").get<std::string>();
+    spec.maxJunctionTemp = in.at("solveFor").at("maxJunctionTemp").get<double>();
+    input.solveFor = spec;
+  }
   return input;
 }
 
@@ -195,6 +201,47 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
     }
   }
 
+  // D-V4-8: solve-for-power parity (present-iff-solveFor). Identity + allowablePower (rel) +
+  // achievedJunctionTemp (abs) + the pool-boiling bindingConstraint (present-iff a pool mode ran).
+  if (ex.contains("solveForResult") && !ex.at("solveForResult").is_null()) {
+    ct::check(r.solveForResult.has_value(), caseId + ": solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& a = *r.solveForResult;
+      const json& e = ex.at("solveForResult");
+      ct::check(a.label == e.at("label").get<std::string>(), caseId + " sf label");
+      ct::check(a.method == e.at("method").get<std::string>(), caseId + " sf method");
+      ct::check(a.converged == e.at("converged").get<bool>(), caseId + " sf converged");
+      ct::check(std::abs(a.solves - e.at("solves").get<int>()) <= 2, caseId + " sf solves abs<=2",
+                "native=" + std::to_string(a.solves));
+      if (e.contains("allowablePower"))
+        ct::check(a.allowablePower.has_value() &&
+                      relOk(*a.allowablePower, e.at("allowablePower").get<double>(), rjcRelTol),
+                  caseId + " sf allowablePower rel",
+                  a.allowablePower.has_value() ? "native=" + std::to_string(*a.allowablePower)
+                                               : "native=absent");
+      if (e.contains("achievedJunctionTemp"))
+        ct::check(a.achievedJunctionTemp.has_value() &&
+                      std::abs(*a.achievedJunctionTemp -
+                               e.at("achievedJunctionTemp").get<double>()) <= dTmaxK,
+                  caseId + " sf achievedJunctionTemp dTmaxK",
+                  a.achievedJunctionTemp.has_value()
+                      ? "native=" + std::to_string(*a.achievedJunctionTemp)
+                      : "native=absent");
+      // D-V4-8: pool-boiling binding constraint — present-IFF a pool mode ran solve-for.
+      if (e.contains("bindingConstraint"))
+        ct::check(a.bindingConstraint.has_value() &&
+                      *a.bindingConstraint == e.at("bindingConstraint").get<std::string>(),
+                  caseId + " sf bindingConstraint",
+                  a.bindingConstraint.has_value() ? "native=" + *a.bindingConstraint
+                                                  : "native=absent");
+      else
+        ct::check(!a.bindingConstraint.has_value(),
+                  caseId + " sf bindingConstraint absent (presence rule)");
+    }
+  } else {
+    ct::check(!r.solveForResult.has_value(), caseId + ": solveForResult absent (presence rule)");
+  }
+
   // E4/P3 M2: FloodedChargeResult parity (present-iff-chargeInverse both sides). Level and
   // swell are absolute-gated at 1e-3 (the dTmax spirit: the inner CG/libm noise feeds the
   // bisection); masses/chfRatio at rjcRelTol; iteration count and convergence exact.
@@ -243,6 +290,7 @@ int main() {
     if (caseId == "plate-flooded-r134a") runFloodedCase(caseId, false);
     else if (caseId == "plate-flooded-charge") runFloodedCase(caseId, true);
     else if (caseId == "plate-e8-flooded-ihs-r1150") runFloodedCase(caseId, false);  // E8/γ (D-E8γ-5)
+    else if (caseId == "plate-flooded-solvefor-chf-r1150") runFloodedCase(caseId, false);  // D-V4-8
     else ct::check(false, "flooded owner does not recognize case " + caseId);
   }
 

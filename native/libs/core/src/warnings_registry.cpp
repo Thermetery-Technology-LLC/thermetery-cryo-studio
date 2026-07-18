@@ -69,6 +69,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOLVEFOR_BAD_SOURCE", {kCrit}, "plate/index.ts"},         // label matches != 1 rect / invalid limit
       {"SOLVEFOR_LIMIT_UNREACHABLE", {kWarn}, "plate/index.ts"},  // Tj(0) > limit ⇒ allowable power 0
       {"SOLVEFOR_NOT_CONVERGED", {kWarn}, "plate/index.ts"},      // non-finite probe / bracket or iteration cap
+      {"SOLVEFOR_BURNOUT_UNBOUNDED", {kWarn}, "plate/index.ts"},  // D-V4-8: qCHF unavailable ⇒ Tj-only fallback
 
       // ---- E8α meshed IHS (D-E8-1..4): plate/ihs/warnings.ts ----
       // Cardinalities: PARTIAL_OVERLAP once/offending source (refuses); TIM_SPLIT_IGNORED

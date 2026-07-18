@@ -399,6 +399,10 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     double Q{0};
     /// Peak pool flux / Zuber CHF (0 when CHF is unavailable or nothing is submerged).
     double chfRatio{0};
+    /// D-V4-8: qCHF finite & positive AND a face submerged ⇒ the Zuber-CHF bound is enforceable
+    /// (solve-for feasibility). False ⇒ the all-invalid-σ / vapor-only case: solve-for must WARN
+    /// rather than enforce a bogus bound. Mirror of the web CoreOutcome.chfEvaluable (index.ts).
+    bool chfEvaluable{false};
     /// True ⇒ the bootstrap conduction solve hard-failed (sol.ok is false).
     bool hardFailed{false};
   };
@@ -592,7 +596,10 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     }
     const double qCHF = zuberCHF(sat.rhoF, sat.rhoG, sat.hfg, sat.sigma);
     double chfRatio = 0;
-    if (std::isfinite(qCHF) && qCHF > 0) {
+    // D-V4-8: qCHF finite & positive ⇒ the Zuber-CHF bound is enforceable; the all-invalid-σ case
+    // leaves it UNenforceable with chfRatio 0 (mirror of index.ts).
+    const bool chfEvaluable = std::isfinite(qCHF) && qCHF > 0;
+    if (chfEvaluable) {
       chfRatio = peakQpp / qCHF;
       if (chfRatio >= CHF_WARN_RATIO) core.warnings.push_back(floodedChfMargin(chfRatio));
     }
@@ -601,6 +608,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     core.robin = accepted.robin;
     core.Q = QFinal;
     core.chfRatio = chfRatio;
+    core.chfEvaluable = chfEvaluable;
     return core;
   };
 
@@ -681,6 +689,8 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
         out.robin = std::move(core.robin);
         out.Tsat = Tsat;
         out.warnings = std::move(warnings);
+        out.chfRatio = core.chfRatio;
+        out.chfEvaluable = core.chfEvaluable;
         return out;
       }
 
@@ -727,6 +737,8 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     out.Tsat = Tsat;
     out.warnings = std::move(warnings);
     out.charge = charge;
+    out.chfRatio = acc.core.chfRatio;
+    out.chfEvaluable = acc.core.chfEvaluable;
     return out;
   }
 
@@ -754,6 +766,8 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
   out.robin = std::move(core.robin);
   out.Tsat = Tsat;
   out.warnings = std::move(warnings);
+  out.chfRatio = core.chfRatio;
+  out.chfEvaluable = core.chfEvaluable;
   return out;
 }
 

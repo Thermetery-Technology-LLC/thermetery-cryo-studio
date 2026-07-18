@@ -160,6 +160,9 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
                          {"converged", s.converged}};
     if (s.allowablePower.has_value()) entry["allowablePower"] = *s.allowablePower;
     if (s.achievedJunctionTemp.has_value()) entry["achievedJunctionTemp"] = *s.achievedJunctionTemp;
+    // D-V4-8: pool-boiling binding constraint, present-IFF a pool mode ran solve-for (post-assigned,
+    // the presence rule — absent on every non-pool solve-for so the frozen E0/E1 goldens gain no key).
+    if (s.bindingConstraint.has_value()) entry["bindingConstraint"] = *s.bindingConstraint;
     json["solveForResult"] = std::move(entry);
   }
   // E7γ TEC stage readouts — present IFF any rect carries `tec` (post-assigned, the
