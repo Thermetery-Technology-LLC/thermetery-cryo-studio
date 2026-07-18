@@ -45,6 +45,16 @@ struct StreamlineField {
   int seedSpacing{0};
 };
 
+/// A direction cue placed on a streamline (D-V4-3). PRESENTATION ONLY — derived purely from an
+/// already-generated polyline's vertices; nothing here feeds the flux field or the parity fixture.
+/// Twin of web StreamArrow. Positions are in the same slice CELL coordinates the polyline uses.
+struct StreamArrow {
+  /// Anchor point on the polyline, slice cell coordinates (col, row).
+  std::array<double, 2> pos;
+  /// Unit tangent along INCREASING arc length (heat-flux direction q = -k·∇T), cell space.
+  std::array<double, 2> dir;
+};
+
 /// RK2 step length, in cell units.
 constexpr double kStreamStep = 0.5;
 /// A streamline seeds/continues only where |q| exceeds this fraction of the field's peak |q|.
@@ -62,10 +72,27 @@ constexpr double kStreamMinMagFrac = 1e-6;
 /// Twin of web STREAM_MIN_SPREAD_K.
 constexpr double kStreamMinSpreadK = 1e-3;
 
+/// Arrowhead placement/geometry constants (D-V4-3). PRESENTATION ONLY — mirrored BYTE-FOR-BYTE with
+/// the web twin (STREAM_ARROW_SPACING / STREAM_ARROW_SIZE). Both are in slice CELL units, so each
+/// renderer multiplies by its own view scale (px per cell): the cue scales WITH the picture and
+/// stays legible at any zoom.
+/// Arc-length gap between successive arrowheads on one streamline (cells).
+constexpr double kStreamArrowSpacing = 6.0;
+/// Arrowhead glyph length along the tangent, centered on its anchor (cells); base half-width = size/2.
+constexpr double kStreamArrowSize = 1.6;
+
 /// Deterministic seed spacing: ~eight seeds across the smaller slice dimension, min 2 cells.
 int streamlineSeedSpacing(int cols, int rows);
 
 /// Build q = -k·∇T and integrate the streamline set over the extracted section.
 StreamlineField computeStreamlines(const PlateSliceData& slice, double dx, double k);
+
+/// Deterministic arrowheads along one streamline polyline (D-V4-3), spaced by ARC LENGTH: count =
+/// floor(L / spacing) glyphs exactly `spacing` apart, centered on the line; a line shorter than one
+/// interval gets EXACTLY ONE at its arc-length midpoint. Degenerate inputs (< 2 vertices, or a
+/// zero-length polyline of coincident points) yield NONE and never produce NaN geometry. Pure;
+/// expression-for-expression twin of web streamlineArrowheads.
+std::vector<StreamArrow> streamlineArrowheads(const std::vector<std::array<double, 2>>& points,
+                                              double spacing);
 
 }  // namespace cryostudio::ui

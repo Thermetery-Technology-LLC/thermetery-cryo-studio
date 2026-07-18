@@ -28,6 +28,9 @@ struct PlateViewportTextureView {
   ImTextureID textureId{};
   int width{0};
   int height{0};
+  /// Smooth-shading (bilinear) view of the SAME texture (D-V4-4); empty ⇒ smoothing unavailable, so
+  /// the slice view keeps the nearest `textureId`. Only the 2D section consumes it (see draw).
+  ImTextureID smoothTextureId{};
 };
 
 // PlateViewportGeometry + PlateViewportRenderKey + makePlateRenderKey live in

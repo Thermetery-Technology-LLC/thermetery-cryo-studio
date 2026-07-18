@@ -379,8 +379,24 @@ export function formatGridCells(count: number): string {
   return fmt(count, 0);
 }
 
-export function gridCellCapNote(count: number): string | null {
-  if (count > MAX_TOTAL_CELLS) return ' — exceeds the total-grid solver cap';
+/**
+ * D-V4-2: the web Grid-cell-cap UI FIELD clamp (8,000,000). DELIBERATELY below the native clamp
+ * (which is the structural ceiling) — the single-threaded WASM32 browser worker's memory + latency
+ * budget is tighter than the native app's. This is the repo's first same-field-different-clamp
+ * divergence (recorded in docs/PLAN-v0.4-batch.md). The ENGINE honors any value identically; only
+ * this UI field limit diverges. A loaded design above it still runs (the panel shows a caution).
+ */
+export const WEB_MAX_TOTAL_CELLS_CLAMP = 8_000_000;
+
+/** D-V4-2: approximate solver working-set memory for `cells` at ~64 B/cell (decimal MB/GB). */
+export function formatCellMemory(cells: number): string {
+  const bytes = cells * 64;
+  return bytes >= 1e9 ? `${fmt(bytes / 1e9, 1)} GB` : `${fmt(bytes / 1e6, 0)} MB`;
+}
+
+/** D-V4-2: `cap` (default 2.5M) is the ACTIVE total-cell cap (maxTotalCells override or the default). */
+export function gridCellCapNote(count: number, cap: number = MAX_TOTAL_CELLS): string | null {
+  if (count > cap) return ' — exceeds the total-grid solver cap';
   if (count > MAX_SOLID_CELLS) return ' — may exceed the solid-cell solver cap';
   return null;
 }

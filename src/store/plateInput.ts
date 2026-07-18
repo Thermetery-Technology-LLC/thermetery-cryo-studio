@@ -141,6 +141,13 @@ export interface PlateInputState {
    * runtime-only solveFor/bath) — round-trips through the design file. Absent ⇒ byte-identical.
    */
   ihsBlock?: IhsBlockSpec;
+  /**
+   * D-V4-2: optional total grid-cell cap override. A PERSISTED plate-section field. Absent ⇒ the
+   * engine default (2.5M), byte-identical. Sanitized at the store boundary (finite positive
+   * integer, floored). Preserved as-authored on load even above the web UI field clamp (8M) — the
+   * engine honors it identically both engines; only the UI field clamp diverges (see the panel).
+   */
+  maxTotalCells?: number;
 }
 
 /** Minimal root-state shape consumed by every selector in this module. */
@@ -381,5 +388,7 @@ export function derivePlateInput(state: PlateSelectorState): PlateSimInput | nul
   if (solveFor) input.solveFor = solveFor;
   // E8/α (D-E8-1): post-assign the meshed-IHS slab iff present (absent ⇒ byte-identical input).
   if (plate.ihsBlock) input.ihsBlock = plate.ihsBlock;
+  // D-V4-2: post-assign the grid-cell cap override iff present (absent ⇒ byte-identical input).
+  if (plate.maxTotalCells !== undefined) input.maxTotalCells = plate.maxTotalCells;
   return input;
 }

@@ -367,6 +367,7 @@ describe('checkPlateParity — contactSources', () => {
     appliedPower: 340,
     contactResistance: 20,
     junctionTemp: 302.93,
+    junctionTempPeak: 305.11, // D-V4-1: peak ≥ mean junction
   });
   const withCs = () => makePlate({ contactSources: [entry()] });
 
@@ -388,6 +389,12 @@ describe('checkPlateParity — contactSources', () => {
     const r = checkPlateParity(withCs(), over, NATIVE_GATES);
     expect(gate(r, 'contactSources').pass).toBe(false);
     expect(r.pass).toBe(false);
+  });
+
+  it('junctionTempPeak drift trips at dTmaxK (D-V4-1)', () => {
+    const overPeak = withCs();
+    overPeak.contactSources![0].junctionTempPeak += NATIVE_GATES.dTmaxK * 1.5;
+    expect(gate(checkPlateParity(withCs(), overPeak, NATIVE_GATES), 'contactSources').pass).toBe(false);
   });
 
   it('TbaseAvg drift trips at dTmaxK', () => {

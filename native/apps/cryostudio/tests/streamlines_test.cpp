@@ -184,6 +184,77 @@ int main() {
           "a 10 mK end-to-end gradient clears the 1 mK floor and renders");
   }
 
+  // ---- arrowhead direction cues (D-V4-3) — twin of streamlines.test.ts -------------------------
+  using cryostudio::ui::kStreamArrowSize;
+  using cryostudio::ui::kStreamArrowSpacing;
+  using cryostudio::ui::StreamArrow;
+  using cryostudio::ui::streamlineArrowheads;
+
+  check(kStreamArrowSpacing == 6.0 && kStreamArrowSize == 1.6,
+        "arrowhead constants mirror the web twin (spacing 6, size 1.6)");
+
+  // A straight polyline of n unit-spaced points along +x (arc length = n-1).
+  const auto straightX = [](int n) {
+    std::vector<std::array<double, 2>> pts;
+    for (int i = 0; i < n; ++i) pts.push_back({static_cast<double>(i), 0.0});
+    return pts;
+  };
+
+  {
+    // length 24, spacing 6 → floor(24/6)=4 glyphs; centered start=(24-18)/2=3 → 3,9,15,21.
+    const std::vector<StreamArrow> a = streamlineArrowheads(straightX(25), kStreamArrowSpacing);
+    bool ok = a.size() == 4;
+    const double want[4] = {3.0, 9.0, 15.0, 21.0};
+    for (std::size_t i = 0; ok && i < a.size(); ++i)
+      ok = a[i].pos[0] == want[i] && a[i].pos[1] == 0.0 && a[i].dir[0] == 1.0 && a[i].dir[1] == 0.0;
+    for (std::size_t i = 1; ok && i < a.size(); ++i)
+      ok = (a[i].pos[0] - a[i - 1].pos[0]) == kStreamArrowSpacing;  // fixed arc-length spacing
+    check(ok, "arrowheads at fixed arc-length spacing, centered, oriented along the flow");
+  }
+  {
+    // 100 vertices packed into arc length 3 (< one spacing) → exactly ONE arrowhead at the midpoint.
+    std::vector<std::array<double, 2>> dense;
+    for (int i = 0; i < 100; ++i) dense.push_back({(i * 3.0) / 99.0, 0.0});
+    const std::vector<StreamArrow> a = streamlineArrowheads(dense, kStreamArrowSpacing);
+    check(a.size() == 1 && std::abs(a[0].pos[0] - 1.5) < 1e-12,
+          "spacing is by ARC LENGTH, not vertex count (dense fan-out does not over-populate)");
+  }
+  {
+    const std::vector<StreamArrow> a = streamlineArrowheads(straightX(3), kStreamArrowSpacing);
+    check(a.size() == 1 && a[0].pos[0] == 1.0 && a[0].pos[1] == 0.0 && a[0].dir[0] == 1.0,
+          "a line shorter than one spacing interval gets one arrowhead at its midpoint");
+  }
+  {
+    std::vector<std::array<double, 2>> diag;
+    for (int i = 0; i < 11; ++i) diag.push_back({static_cast<double>(i), static_cast<double>(i)});
+    const std::vector<StreamArrow> a = streamlineArrowheads(diag, kStreamArrowSpacing);
+    bool ok = !a.empty();
+    for (const auto& arrow : a)
+      ok = ok && std::abs(std::sqrt(arrow.dir[0] * arrow.dir[0] + arrow.dir[1] * arrow.dir[1]) - 1.0) <
+                     1e-12 &&
+           std::abs(arrow.dir[0] - arrow.dir[1]) < 1e-12;
+    check(ok, "the tangent is normalized to a unit vector on a diagonal line");
+  }
+  {
+    const bool single = streamlineArrowheads({{3.0, 3.0}}, kStreamArrowSpacing).empty();
+    const bool coincident =
+        streamlineArrowheads({{3.0, 3.0}, {3.0, 3.0}}, kStreamArrowSpacing).empty();
+    const bool empty = streamlineArrowheads({}, kStreamArrowSpacing).empty();
+    const bool badSpacing = streamlineArrowheads(straightX(4), 0.0).empty();
+    check(single && coincident && empty && badSpacing,
+          "degenerate polylines (single/coincident/empty) and non-positive spacing yield none");
+  }
+  {
+    // Coincident vertices interspersed; total length 2, spacing 6 → one arrowhead at the midpoint,
+    // tangent taken from a real (positive-length) segment — never 0/0.
+    const std::vector<std::array<double, 2>> dupes = {
+        {0.0, 0.0}, {0.0, 0.0}, {1.0, 0.0}, {1.0, 0.0}, {2.0, 0.0}};
+    const std::vector<StreamArrow> a = streamlineArrowheads(dupes, kStreamArrowSpacing);
+    check(a.size() == 1 && a[0].pos[0] == 1.0 && a[0].dir[0] == 1.0 && a[0].dir[1] == 0.0 &&
+              !std::isnan(a[0].dir[0]) && !std::isnan(a[0].dir[1]),
+          "zero-length segments are skipped when taking the tangent (no 0/0)");
+  }
+
   if (failures == 0) std::printf("streamlines: OK\n");
   return failures == 0 ? 0 : 1;
 }

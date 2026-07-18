@@ -217,6 +217,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
                   readout.index + 1, count);
       // Heat-flux streamline overlay toggle (string byte-verbatim with web SliceView; gated).
       ImGui::Checkbox("Heat flux streamlines", &state.showStreamlines);
+      // Smooth-shading toggle (D-V4-4; string byte-verbatim with web SliceView; gated). Selects the
+      // linear vs nearest slice sampler at draw time — no re-upload, colormap unchanged.
+      ImGui::Checkbox("Smooth shading", &state.showSmooth);
     } else {
       const int nz = std::max(1, result->grid.nz);
       int layers = effectivePlateViewportLayers(state, nz);
@@ -265,7 +268,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       ImGui::TextUnformatted("temperature section (blue=cool -> red=hot)");
     }
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
-    ImGui::Image(texture.textureId, size);
+    // Smooth shading (D-V4-4) applies to the 2D section only: draw it through the LINEAR-sampler
+    // view of the same texture when toggled on (falling back to nearest if unavailable). The 3D and
+    // CAD previews always use the nearest sampler.
+    const ImTextureID drawTextureId =
+        (!state.view3d && state.showSmooth && texture.smoothTextureId != ImTextureID{})
+            ? texture.smoothTextureId
+            : texture.textureId;
+    ImGui::Image(drawTextureId, size);
     if (haveResult && cache.legendRange.has_value())
       drawPlateLegend(imagePosition, size, *cache.legendRange);
 
@@ -296,6 +306,28 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           pts.push_back(ImVec2(sx, sy));
         }
         dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, ImDrawFlags_None, thickness);
+        // Direction cues (D-V4-3): filled arrowhead glyphs at fixed arc-length spacing, built in
+        // cell space (tip + two barbs, centered on the anchor) and mapped through the SAME flipped
+        // cell→screen transform as the polyline, so the flow direction reads correctly. Same color
+        // as the line. Pure/deterministic; mirrors web SliceView.
+        const double arrowHalf = kStreamArrowSize * 0.5;
+        for (const StreamArrow& a : streamlineArrowheads(line.points, kStreamArrowSpacing)) {
+          const double perpC = -a.dir[1];
+          const double perpR = a.dir[0];
+          const double tipC = a.pos[0] + a.dir[0] * arrowHalf;
+          const double tipR = a.pos[1] + a.dir[1] * arrowHalf;
+          const double baseC = a.pos[0] - a.dir[0] * arrowHalf;
+          const double baseR = a.pos[1] - a.dir[1] * arrowHalf;
+          auto toScreen = [&](double cc, double rr) {
+            return ImVec2(
+                imagePosition.x + static_cast<float>((cc + 0.5) / slice.cols) * size.x,
+                imagePosition.y +
+                    static_cast<float>((slice.rows - 1 - rr + 0.5) / slice.rows) * size.y);
+          };
+          dl->AddTriangleFilled(toScreen(tipC, tipR),
+                                toScreen(baseC + perpC * arrowHalf, baseR + perpR * arrowHalf),
+                                toScreen(baseC - perpC * arrowHalf, baseR - perpR * arrowHalf), col);
+        }
       }
     }
 
@@ -305,6 +337,42 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       orbitPlateViewport(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
       ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
       // No direct refresh: the render-key check re-renders next frame (same latency as before).
+    }
+
+    // 3D surface-voxel hover readout (D-V4-5) — the native twin of the web three.js raycast.
+    // Only when NOT dragging, so the tooltip never fights the orbit. Rebuild the SAME camera
+    // renderSurface3D used this frame (grid center/extent, kSurface dims, live az/el), map the
+    // cursor into the offscreen texture, DDA-pick the first solid voxel, and format byte-verbatim
+    // with the web tooltip. The CAD overlay (mode 3) carries no field — the pick ignores it.
+    if (haveResult && state.view3d && ImGui::IsItemHovered() &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
+      const cryo::VoxelGridInfo& g = result->grid;
+      const double dx3 = g.dx;
+      const std::array<double, 3> center3{g.origin[0] + 0.5 * g.nx * dx3,
+                                          g.origin[1] + 0.5 * g.ny * dx3,
+                                          g.origin[2] + 0.5 * g.nz * dx3};
+      const double maxExt3 = std::max({g.nx * dx3, g.ny * dx3, g.nz * dx3});
+      const cryostudio::OrbitCamera cam3 = cryostudio::makeOrbitCamera(
+          center3, maxExt3, kSurfaceWidth, kSurfaceHeight, state.camAz, state.camEl);
+      const ImVec2 mouse = ImGui::GetMousePos();
+      const double tx = static_cast<double>(mouse.x - imagePosition.x) / size.x * kSurfaceWidth;
+      const double ty = static_cast<double>(mouse.y - imagePosition.y) / size.y * kSurfaceHeight;
+      const std::int32_t idx = cryostudio::pickSurfaceVoxel(
+          cam3, g, result->solid, kSurfaceWidth, kSurfaceHeight, tx, ty, state.cutoff3d);
+      if (idx >= 0 && static_cast<std::size_t>(idx) < result->T.size()) {
+        const float t = result->T[static_cast<std::size_t>(idx)];
+        if (std::isfinite(t)) {
+          const int i = idx % g.nx;
+          const int j = (idx / g.nx) % g.ny;
+          const int k = idx / (g.nx * g.ny);
+          const double wx = g.origin[0] + (i + 0.5) * dx3;
+          const double wy = g.origin[1] + (j + 0.5) * dx3;
+          const double wz = g.origin[2] + (k + 0.5) * dx3;
+          ImGui::SetTooltip("x %s, y %s, z %s → %s", cryo::app::fmtMm(wx, 1).c_str(),
+                            cryo::app::fmtMm(wy, 1).c_str(), cryo::app::fmtMm(wz, 1).c_str(),
+                            cryo::app::fmtT(t, 2).c_str());
+        }
+      }
     }
 
     if (haveResult && !state.view3d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {

@@ -105,12 +105,21 @@ std::string formatGridCells(double count) {
   return cryo::app::fmt(count, 0);
 }
 
-std::optional<std::string> gridCellCapNote(double count) {
-  if (count > static_cast<double>(cryo::plate::MAX_TOTAL_CELLS))
-    return " — exceeds the total-grid solver cap";
+std::string formatCellMemory(double cells) {
+  const double bytes = cells * 64.0;
+  return bytes >= 1e9 ? cryo::app::fmt(bytes / 1e9, 1) + " GB" : cryo::app::fmt(bytes / 1e6, 0) + " MB";
+}
+
+std::optional<std::string> gridCellCapNote(double count, int64_t cap) {
+  if (count > static_cast<double>(cap)) return " — exceeds the total-grid solver cap";
   if (count > static_cast<double>(cryo::plate::MAX_SOLID_CELLS))
     return " — may exceed the solid-cell solver cap";
   return std::nullopt;
+}
+
+// D-V4-2: the default-cap overload resolves MAX_TOTAL_CELLS here (this TU includes voxelize.hpp).
+std::optional<std::string> gridCellCapNote(double count) {
+  return gridCellCapNote(count, cryo::plate::MAX_TOTAL_CELLS);
 }
 
 double fromGs(double gramsPerSecond) { return gramsPerSecond / 1e3; }

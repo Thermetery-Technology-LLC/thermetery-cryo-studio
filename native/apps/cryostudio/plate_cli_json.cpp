@@ -119,7 +119,8 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
       nlohmann::json entry{{"TbaseAvg", contact.TbaseAvg},
                            {"appliedPower", contact.appliedPower},
                            {"contactResistance", contact.contactResistance},
-                           {"junctionTemp", contact.junctionTemp}};
+                           {"junctionTemp", contact.junctionTemp},
+                           {"junctionTempPeak", contact.junctionTempPeak}};  // D-V4-1
       if (contact.label.has_value()) entry["label"] = *contact.label;
       // E8/α (D-E8-4): meshed-IHS extras, present IFF this source is on-slab (post-assigned, the
       // presence rule — absent on every lumped/off-slab source so pre-E8 results stay byte-identical).

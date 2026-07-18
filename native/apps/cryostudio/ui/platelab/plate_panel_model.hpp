@@ -26,7 +26,14 @@ std::optional<double> estimateGridCells(
     const std::optional<std::array<std::array<double, 3>, 2>>& bounds,
     double voxelSize);
 std::string formatGridCells(double count);
+/// D-V4-2: approximate solver working-set memory for `cells` at ~64 B/cell (decimal MB/GB).
+std::string formatCellMemory(double cells);
+/// D-V4-2: the note against the DEFAULT total-cell cap (2.5M) — the pre-V4 signature (overload).
 std::optional<std::string> gridCellCapNote(double count);
+/// D-V4-2: the note against an EXPLICIT active cap (maxTotalCells override). Kept as an overload so
+/// this header does not pull in cryo/plate/voxelize.hpp (cryo_app PRIVATE-links cryo_plate, so its
+/// include dir does not propagate to cryo_app-only translation units); the .cpp resolves the cap.
+std::optional<std::string> gridCellCapNote(double count, int64_t cap);
 double fromGs(double gramsPerSecond);
 std::string portReadout(const std::optional<cryo::PortRegion>& region);
 

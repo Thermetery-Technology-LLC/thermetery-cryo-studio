@@ -219,6 +219,7 @@ describe('contact-stack presentation', () => {
             appliedPower: 100,
             contactResistance: 5,
             junctionTemp: 283.15,
+            junctionTempPeak: 288.15, // D-V4-1: peak 15 °C vs mean 10 °C
           },
           {
             label: '',
@@ -226,15 +227,17 @@ describe('contact-stack presentation', () => {
             appliedPower: 50,
             contactResistance: 2,
             junctionTemp: 278.15,
+            junctionTempPeak: 283.15,
           },
         ],
       }),
     );
+    // D-V4-1: PEAK junction headline with the mean alongside; the mean-base rise rides the tooltip.
     expect(view.contacts?.[0]).toEqual({
       label: 'source 1',
-      value: '10 °C (+10 K)',
+      value: '15 °C peak · 10 °C avg',
       tone: 'hot',
-      tooltip: 'R″ 5 K·mm²/W over 100 W',
+      tooltip: 'R″ 5 K·mm²/W over 100 W · +10 K over mean base',
     });
     expect(view.contacts?.[1].label).toBe('source 2');
     expect(ready(result({ contactSources: [] })).contacts).toEqual([]);
@@ -251,6 +254,7 @@ describe('contact-stack presentation', () => {
             appliedPower: 200,
             contactResistance: 0, // ignored on-slab
             junctionTemp: 320.15,
+            junctionTempPeak: 323.15, // D-V4-1: peak 50 °C vs mean 47 °C
             onIhs: true,
             spreadRatio: 1.5,
             tim1R: 2,
@@ -259,11 +263,11 @@ describe('contact-stack presentation', () => {
         ],
       }),
     );
-    const tooltip = 'meshed IHS · TIM1 2 / TIM2 4 K·mm²/W · spread ×1.5 over 200 W';
+    const tooltip = 'meshed IHS · TIM1 2 / TIM2 4 K·mm²/W · spread ×1.5 over 200 W · +5 K over mean base';
     expect(view.contacts).toHaveLength(2); // one contact source ⇒ two presentation rows
     expect(view.contacts?.[0]).toEqual({
       label: 'die',
-      value: '47 °C (+5 K)',
+      value: '50 °C peak · 47 °C avg',
       tone: 'hot',
       tooltip,
     });

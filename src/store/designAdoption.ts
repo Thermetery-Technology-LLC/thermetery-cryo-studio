@@ -43,6 +43,9 @@ export function planDesignAdoption<TPlate extends PlateMeshTransitionState>(
   // slab from the prior state (the spread above only overwrites when the key is present). Assigning
   // the parsed value (present or undefined) makes load authoritative both ways.
   withPersistedValues.ihsBlock = design.plate.values.ihsBlock;
+  // D-V4-2: maxTotalCells is likewise a MODELED optional — a loaded design's absence must CLEAR a
+  // stale override (load is authoritative both ways, like ihsBlock above).
+  withPersistedValues.maxTotalCells = design.plate.values.maxTotalCells;
   if (design.plate.channels.present) {
     withPersistedValues.channels = design.plate.channels.value as PlateChannelsUI;
   }

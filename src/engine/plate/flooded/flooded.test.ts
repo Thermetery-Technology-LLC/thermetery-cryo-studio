@@ -251,8 +251,8 @@ describe('D-E8γ-3/2 flooded pool + meshed IHS slab', () => {
     expect(cs.spreadRatio).toBeGreaterThan(1);
     expect(Number.isFinite(cs.junctionTemp as number)).toBe(true);
     // Flooded carries no base provenance, so the slab CREATES the standalone e8-ihs block
-    // (engineVersion = e8-ihs-0.1.0, no ihsEngineVersion sub-field) — the E0-base shape.
-    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.1.0');
+    // (engineVersion = e8-ihs-0.2.0, no ihsEngineVersion sub-field) — the E0-base shape.
+    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.2.0');
     expect('ihsEngineVersion' in (r.provenance as object)).toBe(false);
   });
 

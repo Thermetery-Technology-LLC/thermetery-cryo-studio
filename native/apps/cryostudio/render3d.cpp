@@ -223,6 +223,110 @@ bool projectToScreen(const OrbitCamera& cam, const Vec3& world, int w, int h, in
   return true;
 }
 
+CursorRay cursorRay(const OrbitCamera& cam, int w, int h, double px, double py) {
+  const int ww = std::max(1, w);
+  const int hh = std::max(1, h);
+  // Camera basis, read straight back from the world→view rows (orthonormal): row 0 = right (s),
+  // row 1 = up (u), row 2 = -forward, so forward f = -row2. focalPx = 0.5*hh / tan(fovy/2) ⇒ recover
+  // tan(fovy/2) without re-hardcoding the fov.
+  const Vec3 s{cam.view[0], cam.view[1], cam.view[2]};
+  const Vec3 u{cam.view[4], cam.view[5], cam.view[6]};
+  const Vec3 f{-cam.view[8], -cam.view[9], -cam.view[10]};
+  const double tanHalf = cam.focalPx > 0 ? 0.5 * hh / cam.focalPx : 1.0;
+  const double aspect = static_cast<double>(ww) / static_cast<double>(hh);
+  const double ndcx = (px / ww) * 2.0 - 1.0;
+  const double ndcy = 1.0 - (py / hh) * 2.0;  // sy = (1 - (ndcy/2 + 0.5))*h inverted
+  const double vx = ndcx * aspect * tanHalf;
+  const double vy = ndcy * tanHalf;
+  // View-space ray (vx, vy, -1) → world: vx*s + vy*u + f (view -z maps to +forward).
+  const Vec3 dir = normalize({vx * s[0] + vy * u[0] + f[0], vx * s[1] + vy * u[1] + f[1],
+                              vx * s[2] + vy * u[2] + f[2]});
+  return CursorRay{cam.eye, dir};
+}
+
+std::int32_t pickVoxelRay(const Vec3& origin, const Vec3& dir, const cryo::VoxelGridInfo& grid,
+                          const std::vector<std::uint8_t>& solid, int maxLayers) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const double dx = grid.dx;
+  if (nx <= 0 || ny <= 0 || nz <= 0 || !(dx > 0)) return -1;
+  const Vec3 org{grid.origin[0], grid.origin[1], grid.origin[2]};
+  const Vec3 lo{org[0], org[1], org[2]};
+  const Vec3 hi{org[0] + nx * dx, org[1] + ny * dx, org[2] + nz * dx};
+
+  // Slab test: clip the ray to the grid AABB, entering at tEntry (>= 0, the ray starts at origin).
+  double tEntry = 0.0;
+  double tExit = std::numeric_limits<double>::infinity();
+  for (int a = 0; a < 3; ++a) {
+    if (std::fabs(dir[a]) < 1e-30) {
+      if (origin[a] < lo[a] || origin[a] > hi[a]) return -1;  // parallel and outside the slab
+    } else {
+      double t1 = (lo[a] - origin[a]) / dir[a];
+      double t2 = (hi[a] - origin[a]) / dir[a];
+      if (t1 > t2) std::swap(t1, t2);
+      tEntry = std::max(tEntry, t1);
+      tExit = std::min(tExit, t2);
+      if (tEntry > tExit) return -1;  // misses the box
+    }
+  }
+
+  const Vec3 p{origin[0] + dir[0] * tEntry, origin[1] + dir[1] * tEntry,
+               origin[2] + dir[2] * tEntry};
+  const auto cellOf = [&](double coord, double base, int n) {
+    const int c = static_cast<int>(std::floor((coord - base) / dx));
+    return std::clamp(c, 0, n - 1);
+  };
+  int i = cellOf(p[0], org[0], nx);
+  int j = cellOf(p[1], org[1], ny);
+  int k = cellOf(p[2], org[2], nz);
+
+  const int stepX = dir[0] > 0 ? 1 : (dir[0] < 0 ? -1 : 0);
+  const int stepY = dir[1] > 0 ? 1 : (dir[1] < 0 ? -1 : 0);
+  const int stepZ = dir[2] > 0 ? 1 : (dir[2] < 0 ? -1 : 0);
+  const double inf = std::numeric_limits<double>::infinity();
+  const auto firstCrossing = [&](int idx, int step, double o, double d, double base) {
+    if (step == 0) return inf;
+    const int boundary = step > 0 ? idx + 1 : idx;  // next cell face along the step
+    return (base + boundary * dx - o) / d;
+  };
+  double tMaxX = firstCrossing(i, stepX, origin[0], dir[0], org[0]);
+  double tMaxY = firstCrossing(j, stepY, origin[1], dir[1], org[1]);
+  double tMaxZ = firstCrossing(k, stepZ, origin[2], dir[2], org[2]);
+  const double tDeltaX = stepX != 0 ? dx / std::fabs(dir[0]) : inf;
+  const double tDeltaY = stepY != 0 ? dx / std::fabs(dir[1]) : inf;
+  const double tDeltaZ = stepZ != 0 ? dx / std::fabs(dir[2]) : inf;
+
+  const int layers = maxLayers < 0 ? nz : std::clamp(maxLayers, 1, nz);
+  const std::size_t unx = static_cast<std::size_t>(nx);
+  const std::size_t uny = static_cast<std::size_t>(ny);
+
+  for (;;) {
+    if (i < 0 || i >= nx || j < 0 || j >= ny || k < 0 || k >= nz) return -1;
+    if (k < layers) {  // cells at/above the cutoff are cut away — not pickable
+      const std::size_t idx = static_cast<std::size_t>(i) +
+                              unx * (static_cast<std::size_t>(j) +
+                                     uny * static_cast<std::size_t>(k));
+      if (idx < solid.size() && solid[idx] != 0) return static_cast<std::int32_t>(idx);
+    }
+    if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+      i += stepX;
+      tMaxX += tDeltaX;
+    } else if (tMaxY <= tMaxZ) {
+      j += stepY;
+      tMaxY += tDeltaY;
+    } else {
+      k += stepZ;
+      tMaxZ += tDeltaZ;
+    }
+  }
+}
+
+std::int32_t pickSurfaceVoxel(const OrbitCamera& cam, const cryo::VoxelGridInfo& grid,
+                              const std::vector<std::uint8_t>& solid, int w, int h, double px,
+                              double py, int maxLayers) {
+  const CursorRay ray = cursorRay(cam, w, h, px, py);
+  return pickVoxelRay(ray.origin, ray.dir, grid, solid, maxLayers);
+}
+
 std::vector<std::array<std::uint8_t, 4>> renderSurface3D(const cryo::PlateSimResult& r, int w,
                                                          int h, double azimuthDeg,
                                                          double elevationDeg, int maxLayers,

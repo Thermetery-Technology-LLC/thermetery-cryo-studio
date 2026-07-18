@@ -41,6 +41,21 @@ export interface StreamlineField {
   seedSpacing: number;
 }
 
+/**
+ * A direction cue placed on a streamline (D-V4-3). PRESENTATION ONLY — derived purely from an
+ * already-generated polyline's vertices; nothing here feeds the flux field, the parity fixture,
+ * or any goldened result. Positions are in the same slice CELL coordinates the polyline uses.
+ */
+export interface StreamArrow {
+  /** Anchor point on the polyline, slice cell coordinates (col, row). */
+  pos: [number, number];
+  /**
+   * Unit tangent along INCREASING arc length, cell space. The generator orders each polyline
+   * upstream→downstream, so this points along the heat flux q = -k·∇T (the cue the bug asked for).
+   */
+  dir: [number, number];
+}
+
 /** RK2 step length, in cell units. */
 export const STREAM_STEP = 0.5;
 /**
@@ -67,6 +82,17 @@ export const STREAM_MIN_MAG_FRAC = 1e-6;
  * suppressed. Mirrored in the native twin (kStreamMinSpreadK).
  */
 export const STREAM_MIN_SPREAD_K = 1e-3;
+
+/**
+ * Arrowhead placement/geometry constants (D-V4-3). PRESENTATION ONLY — mirrored BYTE-FOR-BYTE in
+ * the native twin (kStreamArrowSpacing / kStreamArrowSize) per the slice presentation-constant
+ * convention (cf. STREAM_STEP). Both are in slice CELL units, so each renderer multiplies by its
+ * own view scale (px per cell): the cue then scales WITH the picture and stays legible at any zoom.
+ */
+/** Arc-length gap between successive arrowheads on one streamline (cells). */
+export const STREAM_ARROW_SPACING = 6;
+/** Arrowhead glyph length along the tangent, centered on its anchor (cells); base half-width = size/2. */
+export const STREAM_ARROW_SIZE = 1.6;
 
 /** Deterministic seed spacing: about eight seeds across the smaller slice dimension, min 2 cells. */
 export function streamlineSeedSpacing(cols: number, rows: number): number {
@@ -223,4 +249,70 @@ export function computeStreamlines(slice: SliceData, dx: number, k: number): Str
     }
   }
   return { lines, magRange: field.magRange, seedSpacing };
+}
+
+/** Interpolate one arrowhead (position + unit tangent) at arc length `s` along the polyline. */
+function arrowAt(
+  points: Array<[number, number]>,
+  cumLen: Float64Array,
+  s: number,
+): StreamArrow {
+  const n = points.length;
+  // First positive-length segment whose far end reaches `s`. Zero-length segments (coincident
+  // vertices) are skipped so the tangent is always taken from a real segment — never 0/0.
+  let i = 0;
+  while (i < n - 1) {
+    if (cumLen[i + 1] - cumLen[i] > 0 && cumLen[i + 1] >= s) break;
+    i++;
+  }
+  if (i > n - 2) i = n - 2;
+  const segLen = cumLen[i + 1] - cumLen[i];
+  const t = segLen > 0 ? (s - cumLen[i]) / segLen : 0;
+  const ax = points[i][0];
+  const ay = points[i][1];
+  const bx = points[i + 1][0];
+  const by = points[i + 1][1];
+  const dxs = bx - ax;
+  const dys = by - ay;
+  const len = Math.sqrt(dxs * dxs + dys * dys);
+  return {
+    pos: [ax + dxs * t, ay + dys * t],
+    dir: len > 0 ? [dxs / len, dys / len] : [0, 0],
+  };
+}
+
+/**
+ * Deterministic arrowheads along one streamline polyline (D-V4-3), spaced by ARC LENGTH so dense
+ * fan-out regions (many vertices per unit length) do not over-populate and sparse ones do not
+ * starve. Placement: `count = floor(L / spacing)` arrowheads exactly `spacing` apart, centered on
+ * the line (symmetric end margins); a line shorter than one interval gets EXACTLY ONE arrowhead at
+ * its arc-length midpoint. Degenerate inputs (fewer than 2 vertices, or a zero-length polyline of
+ * coincident points) yield NO arrowheads and never produce NaN geometry. Pure; the native twin
+ * (streamlineArrowheads in streamlines.cpp) mirrors this expression-for-expression.
+ */
+export function streamlineArrowheads(
+  points: Array<[number, number]>,
+  spacing: number,
+): StreamArrow[] {
+  const arrows: StreamArrow[] = [];
+  const n = points.length;
+  if (n < 2 || !(spacing > 0)) return arrows;
+
+  const cumLen = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    const dx = points[i][0] - points[i - 1][0];
+    const dy = points[i][1] - points[i - 1][1];
+    cumLen[i] = cumLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
+  }
+  const total = cumLen[n - 1];
+  if (!(total > 0)) return arrows; // all-coincident polyline: no direction to show, skip cleanly
+
+  const count = Math.floor(total / spacing);
+  if (count <= 0) {
+    arrows.push(arrowAt(points, cumLen, total / 2));
+  } else {
+    const start = (total - (count - 1) * spacing) / 2;
+    for (let i = 0; i < count; i++) arrows.push(arrowAt(points, cumLen, start + i * spacing));
+  }
+  return arrows;
 }

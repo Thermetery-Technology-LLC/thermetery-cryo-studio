@@ -1,0 +1,162 @@
+# Cryo Studio — v0.4 batch: peak-junction honesty + viz/UX polish
+
+Status: ACTIVE — adopted 2026-07-18 from a five-item user report against release 0.3.0
+(two bugs, three features; screenshots on record). Not a physics epic — a correctness +
+polish batch — but D-V4-1 changes a goldened result shape, so it runs the full lane
+discipline: this plan → executor lanes → 2-lens adversarial review → gates → merge to
+`main` (direct push authorized 2026-07-18) → release 0.4.0 (publish authorized).
+
+## Decisions of record
+
+- **D-V4-1 Peak junction temperature (BUG: solve-for-power constrained the average).**
+  The E5 junction decoration is average-anchored (`TbaseAvg` over the source's anchor
+  cells + stack terms), and E5γ's `measureJunction` feeds exactly that to solve-for-power
+  — while the UI promises "Max junction temperature". Observed: die constrained to 85 °C
+  "achieved" with the true peak at 118.7 °C. Fix, both engines:
+  - `ContactSourceResult` gains **`junctionTempPeak`**: identical stack arithmetic with the
+    anchor replaced by the PEAK finite T over the same anchor cells (`TbasePeak`). TEC-anchored
+    rects (scalar cold-side anchor, no spatial field): `junctionTempPeak === junctionTemp`.
+    NaN rules mirror `TbaseAvg` (all-excluded ⇒ NaN). `junctionTemp` (average) is UNCHANGED —
+    it stays the memo-anchored quantity; the two ship side by side.
+  - `measureJunction` switches its objective to `junctionTempPeak`. The E0 closed-form affine
+    path REMAINS EXACT: in E0 every cell's T(P) is affine with the SAME P=0 intercept (the
+    coolant/fluid temperature), so the argmax cell is P-invariant and the max is affine —
+    verify with the existing 2-probe + verification structure; other modes stay bisection.
+    The ±2-solve cross-engine gate stands.
+  - Goldens: every fixture carrying `contactSources` byte-changes (new key) ⇒ bump the
+    owning engine-version constants (executor enumerates via `currentProvenanceVersions()`;
+    expect the contact/E8 entries) and REGENERATE affected fixtures in the same commit
+    (delete-then-gen, never --force). The memo-anchored ΔTj assertions read `junctionTemp`
+    — values unchanged; extend `plate::system` assertions to pin `junctionTempPeak`.
+  - UI both engines: Results/Junction-estimate rows show the PEAK as the headline "junction"
+    (it is what the limit means) with the average alongside (labels manifest-pinned);
+    solve-for-power copy unchanged — it becomes honest.
+- **D-V4-2 Grid-cell cap override (FEATURE: 2.5M cap).** Rationale of record: the cap
+  protects the WASM32 browser worker (whole-tab 2–4 GB address space; PCG working set
+  ~60–70 B/cell ⇒ ~170 MB at 2.5M cells before voxelization/UI copies) and bounds
+  interactive latency — it is NOT a solver limit and predates the native app. Fix:
+  `PlateSimInput.maxTotalCells?` (absent ⇒ `MAX_TOTAL_CELLS` = 2.5M, byte-identical
+  everywhere, message text byte-identical at the default); `voxelize` takes the cap as a
+  parameter. UI both engines: an advanced "Grid cell cap" field beside voxel size with a
+  live memory estimate and a browser-memory caution in the copy (strings manifest-pinned).
+  Persistence: additive optional plate-section key (web serializer/sanitizer + native
+  design_file reader + app_state writer), absent ⇒ default.
+- **D-V4-3 Streamline arrowheads (BUG: no direction cues).** No arrow code exists in either
+  engine's slice overlay. Add deterministic arrowheads at fixed arc-length spacing along
+  each streamline, geometry derived PURELY from the parity-pinned polyline data (no new
+  engine/parity data; same spacing/size constants both engines, mirrored as named
+  constants). Arrowheads must survive dense fan-out regions (spacing by arc length, not
+  vertex count) and short lines (≥1 arrowhead per line at the midpoint when shorter than
+  one spacing interval).
+- **D-V4-4 Smooth-shading toggle for the slice view.** Presentation-only bilinear smoothing
+  toggle ("Smooth shading", default OFF = current nearest-voxel look): web slice canvas
+  upscales through bilinear sampling; native switches the slice texture sampler
+  nearest→linear. Toggle label manifest-pinned; no goldens touched.
+- **D-V4-5 Hover temperature readout everywhere.** The per-axis slice viewer's hover
+  readout extends to every temperature-colored surface: the 3D surface-voxel view in BOTH
+  engines (web three.js raycast → cell → tooltip; native ray-grid DDA pick → ImGui
+  tooltip), sharing the slice tooltip's byte-pinned formatter. The CAD-surface preview
+  carries no temperature field — excluded. Slice view already compliant.
+- **D-V4-6 Ship.** Sequential lanes (A: D-V4-1/2 engine+persistence+goldens; B: D-V4-3/4/5
+  viz) to avoid manifest/panel collisions → one 2-lens adversarial review over the combined
+  diff → full gate battery both engines → merge to `main` + direct push → local release
+  lane `-Version 0.4.0` → publish (v0.3.0 release stays as history unless the user asks
+  for its removal).
+
+## Gates
+
+Battery unchanged (web tsc/vitest/lint/goldens/modules/manifest; native ninja + ctest -E
+gpu locally, full gpu battery in the release lane). D-V4-1's regen must leave every
+fixture WITHOUT contactSources byte-untouched, and the review verifies the peak/average
+pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every source).
+
+## Revision notes
+
+- **2026-07-18 — D-V4-2 amendment (user decision): the cap override's REACH is
+  native-gated; the ENGINE stays identical.** `PlateSimInput.maxTotalCells` behaves
+  identically in both engines (absent ⇒ 2.5M byte-identical, including the GRID_TOO_LARGE
+  refusal text; any explicit value honored the same). Both engines refuse a cap above the
+  STRUCTURAL ceiling identically — `MAX_STRUCTURAL_CELLS = 2^31 − 1` (the linear cell index
+  `i + nx·(j + ny·k)` must fit a signed 32-bit int: the web `fdm.ts` Int32Array workspaces
+  and the native int index paths) — with `GRID_CAP_UNSUPPORTED` (registered both engines),
+  pinned by a test in each engine (`voxelize.test.ts` / `voxelize_test.cpp`). The UI FIELD
+  CLAMPS DIVERGE — **recorded, accepted: the repo's first same-field-different-clamp
+  deviation** — web clamps user input at **8,000,000** cells (`WEB_MAX_TOTAL_CELLS_CLAMP`,
+  single-threaded WASM32 worker: ~64 B/cell working set, multi-minute solves + tab-memory
+  risk near the ceiling), native clamps only at the structural ceiling (helper shows the
+  live ~64 B/cell memory estimate + a GPU-backend note so the user self-governs). A design
+  file carrying `maxTotalCells` above the web clamp still LOADS and RUNS on web (the store
+  sanitizer preserves the value; no engine divergence), and the web panel shows a caution
+  line when the active cap exceeds the web ceiling. **String-parity:** the two shared
+  literals ("Grid cell cap", "Solver working set is about 64 B per cell.") are
+  manifest-pinned both engines; the divergent clamp values, the composed live memory
+  estimate, and the one-sided caution/GPU sentences ride the composed-with-variable /
+  one-sided exemption and are NOT in the shared pinned set.
+- **2026-07-18 — D-V4-1 affine-exactness finding + fix (recorded, accepted).** The plan's
+  argument that the E0 closed-form affine path stays exact under the peak objective holds
+  EXACTLY only when the designated source is the SOLE heat entering the plate at P = 0 (no
+  other powered source, no ambient gradient): then the P = 0 field is uniformly the coolant
+  temperature, the argmax cell is P-invariant, and `junctionTempPeak(P)` is affine. With
+  MULTIPLE powered sources (or an ambient gradient) the intercept field is non-uniform,
+  `TbasePeak(P) = max_c[a_c + s_c·P]` is convex piecewise-linear, the argmax can switch, and
+  the two-probe secant is inexact — conservative on interpolation but **UNSAFE on
+  extrapolation** (a converged solve reports the die at the limit while the true peak
+  overshoots). Empirically: the flagship multi-source `plate-e0-solvefor-a100` came out 0.50 K
+  conservative, and a multi-source **meshed** die (the `ihsAppPath` app-path test) overshot
+  its 360 K limit by **7.3 K** — a real correctness regression, since an over-limit
+  "converged" solve is exactly the D-V4-1 bug in miniature. The NOTE the brief asked for
+  ("what the verification tolerance would catch if the argument were wrong") is: the argument
+  is wrong for multi-source/ambient, and it is caught here. **Fix:** the STATIC `affine`
+  classification (`index.ts` / `simulate.cpp`) now additionally requires no other powered
+  source AND no ambient gradient; every other pure-E0 solve-for takes the EXACT bisection
+  (which converges the peak to the limit regardless of convexity). Static, input-determined,
+  identical both engines — no runtime tolerance boundary that could classify differently
+  across engines and break the ±2-solve gate; "Bisection modes unchanged" holds (bisection
+  itself is untouched; only which inputs route to it widened). `plate-e0-solvefor-a100`
+  regenerated as `method: "bisection"` and is now EXACT (peak 274.998 vs the 275 K limit,
+  −0.0015 K, at 216 W vs the affine 211 W). The single-source affine path (the solveFor unit
+  tests) is unchanged (`method: "affine"`, 3 solves).
+- **2026-07-18 — v0.4 gate adversarial review disposition (2-lens, range e174c21..66b4cbd).**
+  Lens 1 (physics + solve-for correctness + determinism): FAIL-WITH-FINDINGS —
+  BLOCKER 0 | MAJOR 1 | MINOR 0 | NOTE 1. Lens 2 (cross-engine parity + contracts +
+  integration): PASS — BLOCKER 0 | MAJOR 0 | MINOR 1 | NOTE 2, with an independent FIX-NOW
+  concurrence on the same residual. Findings and dispositions:
+  - **Lens-1 MAJOR-1 (+ lens-2 residual concurrence) — FIXED NOW.** The Lane-A "recorded
+    residual" (an R″-absent, non-meshed, non-TEC designated solve-for source constrained the
+    MEAN base temperature under the "Max junction temperature" label — the D-V4-1 bug class
+    surviving in the bare-base corner, fully UI-reachable) is closed: the measureJunction
+    fallback tail is PEAK-anchored in both engines (max-over-finite, −Infinity seed,
+    n === 0 ⇒ NaN — the finalizeResult TbasePeak seam), `src/engine/plate/index.ts` /
+    `native/libs/plate/src/simulate.cpp`. Zero golden impact — both lenses independently
+    PROVED both solve-for goldens designate contactResistance-bearing dies (GPU die R″=20 /
+    die R″=25), so neither exercises the fallback and no forward-only golden calls
+    measureJunction; verified post-fix: goldens:check 32/32 with `git status validation/`
+    EMPTY. Affine compatibility per lens 1: a bare SINGLE source keeps the uniform-P=0
+    shared-intercept proof (peak affine-exact, `method:"affine"` unchanged); multi-source
+    bare inputs already bisect via otherPoweredSource — no classifier change. Tests: the
+    R″-absent solveFor test flipped from mean to peak assertions (web + native twin) and a
+    bare-die peak-vs-mean witness added per engine (achieved peak == limit bit-equal to the
+    f32-field walk; mean strictly below).
+  - **Lens-2 MINOR-1 — FIXED.** `native/libs/core/src/design_file.cpp` maxTotalCells read:
+    the raw `static_cast<int64_t>` of a double above INT64_MAX was UB (x86-64: INT64_MIN ⇒ a
+    negative cap that skipped the structural gate and refused GRID_TOO_LARGE, diverging from
+    the web's GRID_CAP_UNSUPPORTED). Now SATURATES: any value above the structural ceiling
+    lands at ceiling + 1, refusing with GRID_CAP_UNSUPPORTED identically to web. The ceiling
+    constant is duplicated in cryo_core (layering forbids including cryo_plate); the
+    app_state_test 1e19 case pins the saturated value > cryo::plate::MAX_STRUCTURAL_CELLS as
+    the functional tie.
+  - **Lens-2 NOTE-1 — FIXED.** Native reader sanitizer bounds now pinned, mirroring the web
+    designFile.test.ts: 1234567.9 → 1234567 (floor); 0 / −5 / 0.5 / "x" → absent (and clear a
+    stale override); 1e19 → saturated (the MINOR-1 case). `app_state_test.cpp` D-V4-2 block;
+    `app_app_state_test` links cryo_plate for the constant pin (the app_loadmap_test
+    precedent).
+  - **Lens-1 NOTE-1 — FIXED.** The Grid-cell-cap helper copy now discloses that the separate
+    MAX_SOLID_CELLS = 600,000 solid-cell solve limit still applies (raising the cap enlarges
+    only the total/bounding-box budget; TOO_MANY_SOLID_CELLS still gates the solve). Shared
+    fact ⇒ SHARED manifest-pinned literal ("Raising the cap does not lift the separate
+    600,000 solid-cell solve limit.") byte-verbatim in ControlsPanel.tsx /
+    controls_panel.cpp + bathStringParity.json.
+  - **Lens-2 NOTE-2 — ACCEPTED BY-DESIGN (recorded).** The native 3D-hover DDA pick vs the
+    depth-sorted splat draw can disagree by one voxel at silhouette edges / the z-cut
+    opening; the web raycasts the same InstancedMesh it renders. This is the architectural
+    web/native split the plan chose; cosmetic, sub-pixel, no fix required.

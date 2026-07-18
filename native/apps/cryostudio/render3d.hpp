@@ -57,6 +57,39 @@ OrbitCamera makeOrbitCamera(const std::array<double, 3>& center, double maxExten
 bool projectToScreen(const OrbitCamera& cam, const std::array<double, 3>& world, int w, int h,
                      int& px, int& py, double& depth);
 
+// --------------------------------------------------------------------------------------------
+// Cursor pick (D-V4-5) — the native twin of the web three.js raycast against the surface-voxel
+// InstancedMesh. Unproject the mouse to a world ray, DDA the voxel grid to the first solid cell.
+// --------------------------------------------------------------------------------------------
+
+// World-space ray through pixel (px, py) of a w*h image (top-left pixel origin, matching the splat
+// path's sy = (1 - (ndcy/2 + 0.5))*h). origin = cam.eye; dir is normalized. INVERTS the projection
+// exactly: the camera basis is read back from cam.view and the fov from cam.focalPx, so no camera
+// constant is duplicated. Pure; unit-tested (render3d_test).
+struct CursorRay {
+  std::array<double, 3> origin;
+  std::array<double, 3> dir;  // normalized
+};
+CursorRay cursorRay(const OrbitCamera& cam, int w, int h, double px, double py);
+
+// Amanatides–Woo voxel DDA from `origin` along `dir`, returning the linear index
+// (i + nx*(j + ny*k)) of the FIRST solid cell the ray enters, or -1 on a miss. The first solid cell
+// a ray reaches from outside is by construction a SURFACE voxel (it has a void/exterior neighbour
+// toward the camera), so this is the "first solid surface cell" pick without a separate shell test.
+// `maxLayers` mirrors renderSurface3D's z-cutoff (< 0 = all layers; otherwise cells with
+// k >= clamp(maxLayers, 1, nz) are treated as cut away so the pick matches the cut-open field).
+// Pure; unit-tested (render3d_test).
+std::int32_t pickVoxelRay(const std::array<double, 3>& origin, const std::array<double, 3>& dir,
+                          const cryo::VoxelGridInfo& grid, const std::vector<std::uint8_t>& solid,
+                          int maxLayers);
+
+// Convenience compose (cursorRay → pickVoxelRay) for the interactive viewport: the surface voxel
+// under pixel (px, py), or -1 on a miss. `cam` MUST be the camera renderSurface3D built for the
+// frame (same center/extent/size/orbit) so the pick aligns with the drawn field.
+std::int32_t pickSurfaceVoxel(const OrbitCamera& cam, const cryo::VoxelGridInfo& grid,
+                              const std::vector<std::uint8_t>& solid, int w, int h, double px,
+                              double py, int maxLayers);
+
 // Render the surface voxels of `r` into a w*h row-major RGBA8 image from a camera orbiting the
 // plate at (azimuthDeg around +z, elevationDeg above the xy-plane). Empty result / no solid ⇒ a
 // cleared (dark) image. Deterministic. The interactive viewport drags az/el; --dump-3d uses the

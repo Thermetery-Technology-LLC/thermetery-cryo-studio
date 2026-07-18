@@ -64,7 +64,8 @@ VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double
   return {nx, ny, nz, nx * ny * nz};
 }
 
-VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize) {
+VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
+                         std::optional<int64_t> maxTotalCells) {
   std::vector<cryo::SimWarning> warnings;
   if (!std::isfinite(voxelSize) || voxelSize <= 0) {
     VoxelizeOutcome out;
@@ -77,6 +78,18 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize) {
     VoxelizeOutcome out;
     out.ok = false;
     out.error = "Mesh has no triangles";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  // D-V4-2: effective total-cell cap (nullopt ⇒ 2.5M default, byte-identical). Refuse a cap above
+  // the structural ceiling — index arithmetic would overflow (mirror of the TS voxelize).
+  const int64_t cap = maxTotalCells.value_or(MAX_TOTAL_CELLS);
+  if (cap > MAX_STRUCTURAL_CELLS) {
+    warnings.push_back(
+        {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Grid cell cap exceeds structural limit"});
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Grid cell cap exceeds structural limit";
     out.warnings = std::move(warnings);
     return out;
   }
@@ -99,7 +112,7 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize) {
   const int64_t ny = estimate.ny;
   const int64_t nz = estimate.nz;
   const int64_t total = estimate.total;
-  if (total > MAX_TOTAL_CELLS) {
+  if (total > cap) {
     warnings.push_back({"GRID_TOO_LARGE", cryo::WarningSeverity::Critical, "Voxel grid too large"});
     VoxelizeOutcome out;
     out.ok = false;

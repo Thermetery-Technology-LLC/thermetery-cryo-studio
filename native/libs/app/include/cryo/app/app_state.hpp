@@ -250,6 +250,11 @@ struct PlateLabState {
   /// E8/α (D-E8-1/8) meshed-IHS slab. A PERSISTED plate-section field (unlike the runtime-only
   /// solveFor/bath) — round-trips through the design file. Absent ⇒ byte-identical.
   std::optional<IhsBlockSpec> ihsBlock;
+  /// D-V4-2 grid-cell cap override. A PERSISTED plate-section field. Absent ⇒ engine default (2.5M),
+  /// byte-identical. Sanitized at the store boundary (finite positive integer, floored). Honored
+  /// identically to the web engine; only the UI field clamp diverges (native clamps at the
+  /// structural ceiling, web at 8M — see the controls panel).
+  std::optional<int64_t> maxTotalCells;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,

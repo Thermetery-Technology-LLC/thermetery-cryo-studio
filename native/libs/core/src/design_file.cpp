@@ -338,6 +338,27 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       spec.thicknessMm = fld("thicknessMm", ok);
       if (ok) plate.ihsBlock = spec;
     }
+    // D-V4-2: grid-cell cap override — sanitize at the load boundary (mirror of designValidation.ts
+    // sanitizePersistedPlate). A finite value >= 1 is FLOORED to an integer; NaN / non-finite / < 1
+    // stays absent (⇒ engine default 2.5M). Preserved as-authored even above the web UI field clamp
+    // — the engine honors it identically; only the UI field clamp diverges.
+    // v0.4 review lens-2 MINOR-1: SATURATE the int64 narrowing. A raw static_cast of a double
+    // above INT64_MAX is UB ([conv.fpint]; on x86-64 it lands INT64_MIN — a NEGATIVE cap that
+    // skips the structural gate and diverges the refusal code vs web). Any value above the
+    // structural ceiling saturates to ceiling + 1, which still refuses in voxelize with
+    // GRID_CAP_UNSUPPORTED exactly like the web (which keeps the JS double and hits the same
+    // gate). Over-ceiling values are unusable by contract, so collapsing them on load loses
+    // nothing. kMaxStructuralCells duplicates cryo::plate::MAX_STRUCTURAL_CELLS (2^31 − 1)
+    // because cryo_core cannot include cryo_plate headers (layering); the app_state_test D-V4-2
+    // block pins the saturated value > cryo::plate::MAX_STRUCTURAL_CELLS, tying the two.
+    if (p.contains("maxTotalCells") && isFinite(p["maxTotalCells"]) &&
+        p["maxTotalCells"].get<double>() >= 1.0) {
+      constexpr int64_t kMaxStructuralCells = 2'147'483'647;
+      const double v = std::floor(p["maxTotalCells"].get<double>());
+      plate.maxTotalCells = v > static_cast<double>(kMaxStructuralCells)
+                                ? kMaxStructuralCells + 1
+                                : static_cast<int64_t>(v);
+    }
     if (p.contains("meshName") && p["meshName"].is_string())
       plate.meshName = p["meshName"].get<std::string>();
 

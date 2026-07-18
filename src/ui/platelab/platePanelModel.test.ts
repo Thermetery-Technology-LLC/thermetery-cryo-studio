@@ -10,8 +10,10 @@ import {
   WETTED_SELECT_OPTIONS,
   bathPressureFloorNote,
   channelsCardPresentation,
+  WEB_MAX_TOTAL_CELLS_CLAMP,
   defaultPouredValue,
   estimateGridCells,
+  formatCellMemory,
   formatGridCells,
   gridCellCapNote,
   isDefaultMeshImport,
@@ -246,6 +248,14 @@ describe('Plate Controls and Channels presentation', () => {
     expect(gridCellCapNote(600_000)).toBeNull();
     expect(gridCellCapNote(600_001)).toBe(' — may exceed the solid-cell solver cap');
     expect(gridCellCapNote(2_500_001)).toBe(' — exceeds the total-grid solver cap');
+    // D-V4-2: a RAISED cap moves the total-grid threshold; the solid-cell note still fires below it.
+    expect(gridCellCapNote(2_500_001, 8_000_000)).toBe(' — may exceed the solid-cell solver cap');
+    expect(gridCellCapNote(8_000_001, 8_000_000)).toBe(' — exceeds the total-grid solver cap');
+    // D-V4-2: ~64 B/cell memory estimate (decimal MB/GB).
+    expect(formatCellMemory(2_500_000)).toBe('160 MB');
+    expect(formatCellMemory(8_000_000)).toBe('512 MB');
+    expect(formatCellMemory(40_000_000)).toBe('2.6 GB');
+    expect(WEB_MAX_TOTAL_CELLS_CLAMP).toBe(8_000_000);
   });
 
   it('formats box/sphere ports byte-exactly', () => {
