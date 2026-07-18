@@ -339,6 +339,42 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       // No direct refresh: the render-key check re-renders next frame (same latency as before).
     }
 
+    // 3D surface-voxel hover readout (D-V4-5) — the native twin of the web three.js raycast.
+    // Only when NOT dragging, so the tooltip never fights the orbit. Rebuild the SAME camera
+    // renderSurface3D used this frame (grid center/extent, kSurface dims, live az/el), map the
+    // cursor into the offscreen texture, DDA-pick the first solid voxel, and format byte-verbatim
+    // with the web tooltip. The CAD overlay (mode 3) carries no field — the pick ignores it.
+    if (haveResult && state.view3d && ImGui::IsItemHovered() &&
+        !ImGui::IsMouseDragging(ImGuiMouseButton_Left) && size.x > 0 && size.y > 0) {
+      const cryo::VoxelGridInfo& g = result->grid;
+      const double dx3 = g.dx;
+      const std::array<double, 3> center3{g.origin[0] + 0.5 * g.nx * dx3,
+                                          g.origin[1] + 0.5 * g.ny * dx3,
+                                          g.origin[2] + 0.5 * g.nz * dx3};
+      const double maxExt3 = std::max({g.nx * dx3, g.ny * dx3, g.nz * dx3});
+      const cryostudio::OrbitCamera cam3 = cryostudio::makeOrbitCamera(
+          center3, maxExt3, kSurfaceWidth, kSurfaceHeight, state.camAz, state.camEl);
+      const ImVec2 mouse = ImGui::GetMousePos();
+      const double tx = static_cast<double>(mouse.x - imagePosition.x) / size.x * kSurfaceWidth;
+      const double ty = static_cast<double>(mouse.y - imagePosition.y) / size.y * kSurfaceHeight;
+      const std::int32_t idx = cryostudio::pickSurfaceVoxel(
+          cam3, g, result->solid, kSurfaceWidth, kSurfaceHeight, tx, ty, state.cutoff3d);
+      if (idx >= 0 && static_cast<std::size_t>(idx) < result->T.size()) {
+        const float t = result->T[static_cast<std::size_t>(idx)];
+        if (std::isfinite(t)) {
+          const int i = idx % g.nx;
+          const int j = (idx / g.nx) % g.ny;
+          const int k = idx / (g.nx * g.ny);
+          const double wx = g.origin[0] + (i + 0.5) * dx3;
+          const double wy = g.origin[1] + (j + 0.5) * dx3;
+          const double wz = g.origin[2] + (k + 0.5) * dx3;
+          ImGui::SetTooltip("x %s, y %s, z %s → %s", cryo::app::fmtMm(wx, 1).c_str(),
+                            cryo::app::fmtMm(wy, 1).c_str(), cryo::app::fmtMm(wz, 1).c_str(),
+                            cryo::app::fmtT(t, 2).c_str());
+        }
+      }
+    }
+
     if (haveResult && !state.view3d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {
       // Axis-aware per-voxel hover readout — mirrors web SliceView: map the cursor into the slice
       // cell (with the same row flip), then report the col/row world coordinates and temperature.

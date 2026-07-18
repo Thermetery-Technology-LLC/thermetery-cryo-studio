@@ -108,6 +108,8 @@ export class PlateViewportRuntime {
   private readonly resizeObserver: ResizeObserverLike;
   private readonly grid: THREE.GridHelper;
   private readonly canvas: HTMLCanvasElement;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pickNdc = new THREE.Vector2();
   private raf = 0;
   private contextLost = false;
   private disposed = false;
@@ -283,6 +285,27 @@ export class PlateViewportRuntime {
     this.camera.position.set(...pose.position);
     this.controls.target.set(...pose.target);
     this.controls.update();
+  }
+
+  /**
+   * Raycast the cursor against the SURFACE-VOXEL mesh only and return the hit
+   * instance id (null on a miss). Deliberately targets `this.voxelMesh` alone,
+   * so the translucent CAD overlay, the Tmax marker, and the port gizmos never
+   * produce a temperature hit (D-V4-5: CAD carries no field). The InstancedMesh
+   * raycast honours `.count`, so a sliced-away z-region is not pickable either.
+   * `offsetX/offsetY` are pixels within the viewport container (canvas origin).
+   */
+  pickVoxelInstance(offsetX: number, offsetY: number): number | null {
+    if (this.disposed || !this.voxelMesh) return null;
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.pickNdc.set((offsetX / width) * 2 - 1, -(offsetY / height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pickNdc, this.camera);
+    const hits = this.raycaster.intersectObject(this.voxelMesh, false);
+    for (const hit of hits) {
+      if (hit.instanceId !== undefined && hit.instanceId !== null) return hit.instanceId;
+    }
+    return null;
   }
 
   private replaceCad(plan: CadPlan): void {

@@ -21,6 +21,7 @@ import {
   type Bounds3,
 } from './viewportModel';
 import { PlateViewportRuntime, type ViewportSceneSnapshot } from './viewportRuntime';
+import { voxelHoverReadout } from './viewportHover';
 
 interface CameraPolicyState {
   source: unknown;
@@ -60,6 +61,14 @@ export default function Viewport3D() {
   const runtimeRef = useRef<PlateViewportRuntime | null>(null);
   const cameraPolicyRef = useRef<CameraPolicyState | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+
+  // Hover temperature readout (D-V4-5). The pointer sample is coalesced to one
+  // animation frame so a raycast never runs per pointermove and orbit stays
+  // smooth; the pick itself lives in the runtime (WebGL), the map+format in the
+  // pure viewportHover module.
+  const [hoverTip, setHoverTip] = useState<{ label: string; x: number; y: number } | null>(null);
+  const pendingHoverRef = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
 
   const cadPlan = useMemo(
     () => buildCadPlan(mesh, bodies, hiddenBodies),
@@ -163,8 +172,65 @@ export default function Viewport3D() {
     cameraPolicyRef.current = current;
   });
 
+  // A field that goes away (view switch, cleared result) must drop a lingering
+  // readout even if the pointer never moves again.
+  useEffect(() => {
+    if (!voxelPlan) setHoverTip(null);
+  }, [voxelPlan]);
+
+  // Cancel any pending hover frame on unmount.
+  useEffect(
+    () => () => {
+      if (hoverRafRef.current !== null) cancelAnimationFrame(hoverRafRef.current);
+    },
+    [],
+  );
+
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    pendingHoverRef.current = {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+      dragging: event.buttons !== 0,
+    };
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const pending = pendingHoverRef.current;
+      const runtime = runtimeRef.current;
+      // No sample, no field, or an in-progress orbit ⇒ no tooltip.
+      if (!pending || !runtime || pending.dragging || !voxelPlan || !result) {
+        setHoverTip(null);
+        return;
+      }
+      const instanceId = runtime.pickVoxelInstance(pending.x, pending.y);
+      if (instanceId === null) {
+        setHoverTip(null);
+        return;
+      }
+      const readout = voxelHoverReadout(instanceId, voxelPlan, result.T);
+      setHoverTip(readout ? { label: readout.label, x: pending.x, y: pending.y } : null);
+    });
+  };
+
+  const onPointerLeave = () => {
+    pendingHoverRef.current = null;
+    if (hoverRafRef.current !== null) {
+      cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = null;
+    }
+    setHoverTip(null);
+  };
+
   return (
-    <div className="pl-viewport" ref={containerRef}>
+    <div
+      className="pl-viewport"
+      ref={containerRef}
+      onPointerMove={onPointerMove}
+      onPointerLeave={onPointerLeave}
+    >
       {webglError ? (
         <div className="vp-empty">
           <p>3D view unavailable</p>
@@ -190,6 +256,11 @@ export default function Viewport3D() {
           onSlicePct={setSlicePct}
           tempRange={presentation.tempRange}
         />
+      ) : null}
+      {!webglError && presentation.hasField && hoverTip ? (
+        <div className="vp-tooltip mono" style={{ left: hoverTip.x, top: hoverTip.y }}>
+          {hoverTip.label}
+        </div>
       ) : null}
     </div>
   );

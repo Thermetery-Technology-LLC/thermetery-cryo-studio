@@ -414,6 +414,26 @@
   margin: 0;
 }
 
+/* Cursor-following temperature readout over the 3D surface-voxel field (D-V4-5).
+   Mirror of the section-slice hover readout; pointer-events off so it never
+   steals orbit drags. Offset from the cursor and clipped inside the viewport. */
+.vp-tooltip {
+  z-index: 3;
+  position: absolute;
+  transform: translate(12px, 12px);
+  max-width: calc(100% - 16px);
+  background: rgba(8, 12, 18, 0.82);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 3px 7px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text);
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
 /* ---- load map editor ---- */
 
 .lm-svg {
