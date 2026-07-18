@@ -7,6 +7,7 @@
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
 #include "ui/platelab/streamlines.hpp"
+#include "ui/platelab/viewport_image_draw.hpp"  // drawImageWithSampler (D-V4-9 nearest wiring)
 #include "ui/ui_scale.hpp"
 
 #include <imgui.h>
@@ -270,18 +271,13 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
     // Smooth shading (D-V4-4) applies to the 2D section only; the 3D and CAD previews are always
     // point-sampled. D-V4-9: the ImGui Vulkan backend ignores per-texture samplers and binds a
-    // global LINEAR sampler, so LINEAR is the default and a NEAREST choice must bind the shell's
-    // nearest sampler descriptor (set 1) around the image, then reset to the backend default so the
-    // legend/streamlines/fonts stay linear. When the override is unavailable both engines keep the
-    // default linear sampler (harmless — the pre-fix behaviour).
-    const bool wantNearest =
-        viewportImageSampler(state.view3d, state.showSmooth, cadPreview) == ViewportSampler::Nearest;
-    ImDrawList* imageDrawList = ImGui::GetWindowDrawList();
-    const bool bindNearest =
-        wantNearest && texture.bindNearestSamplerCb != nullptr && texture.bindNearestSamplerData != nullptr;
-    if (bindNearest) imageDrawList->AddCallback(texture.bindNearestSamplerCb, texture.bindNearestSamplerData);
-    ImGui::Image(texture.textureId, size);
-    if (bindNearest) imageDrawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+    // global LINEAR sampler, so LINEAR is the default and a NEAREST choice emits the backend's
+    // SetSamplerNearest callback around the image, then resets to the backend default so the
+    // legend/streamlines/fonts stay linear (drawImageWithSampler — the guarded wiring).
+    drawImageWithSampler(ImGui::GetWindowDrawList(),
+                         viewportImageSampler(state.view3d, state.showSmooth, cadPreview),
+                         texture.setSamplerNearest,
+                         [&] { ImGui::Image(texture.textureId, size); });
     if (haveResult && cache.legendRange.has_value())
       drawPlateLegend(imagePosition, size, *cache.legendRange);
 

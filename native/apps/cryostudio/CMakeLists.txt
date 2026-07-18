@@ -66,6 +66,7 @@ add_executable(cryostudio
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/viewport_image_draw.cpp
   ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
   ui/ui_font.cpp
@@ -216,6 +217,21 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
+
+  # D-V4-9 mechanism guard (0.4.2 review MINOR-1): the nearest-sampler AddCallback pair probed on
+  # a real context-free ImDrawList — links imgui core (no device, no window, no backend init).
+  add_executable(cryostudio_viewport_image_draw_test
+    tests/viewport_image_draw_test.cpp
+    ui/platelab/viewport_image_draw.cpp)
+  target_include_directories(cryostudio_viewport_image_draw_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  # cryo_core for cryo/types.hpp via plate_viewport_model.hpp (ViewportSampler); imgui for
+  # ImDrawList/ImDrawListSharedData.
+  target_link_libraries(cryostudio_viewport_image_draw_test PRIVATE cryo_core imgui)
+  cryo_target_warnings(cryostudio_viewport_image_draw_test)
+  cryo_fp_strict(cryostudio_viewport_image_draw_test)
+  add_test(NAME "cryostudio::viewport_image_draw" COMMAND cryostudio_viewport_image_draw_test)
+  set_tests_properties("cryostudio::viewport_image_draw" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_streamlines_test
     tests/streamlines_test.cpp

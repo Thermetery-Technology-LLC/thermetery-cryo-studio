@@ -31,76 +31,15 @@ FieldTexture::FieldTexture(VkPhysicalDevice phys, VkDevice device, uint32_t queu
   pci.queueFamilyIndex = queueFamily_;
   vkCreateCommandPool(device_, &pci, nullptr, &cmdPool_);
 
-  VkSamplerCreateInfo sci{};
-  sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-  sci.magFilter = VK_FILTER_NEAREST;  // voxel-honest (no bilinear blur across cells)
-  sci.minFilter = VK_FILTER_NEAREST;
-  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-  sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.maxLod = 1.0f;
-  vkCreateSampler(device_, &sci, nullptr, &sampler_);
-
-  // D-V4-9: the "smooth shading" toggle switches the slice sampler nearest↔linear. The ImGui Vulkan
-  // backend now binds a global LINEAR sampler for every image and ignores AddTexture's sampler, so
-  // linear is the DEFAULT and we only need a NEAREST override descriptor (bound around the image by
-  // the viewport, then reset). Build it here (device-only; no ImGui backend dependency).
-  createNearestSamplerDescriptor();
-}
-
-// D-V4-9: a VK_DESCRIPTOR_TYPE_SAMPLER descriptor holding the NEAREST sampler, in a set layout
-// structurally identical to the ImGui backend's own sampler set (set = 1, binding = 0, one SAMPLER,
-// FRAGMENT stage, no immutable sampler — imgui_impl_vulkan.cpp ImGui_ImplVulkan_CreateSamplerDS), so
-// binding it to set 1 of the backend's pipeline layout is pipeline-compatible. Best-effort: on any
-// failure nearestSamplerSet_ stays VK_NULL_HANDLE and the viewport keeps the default linear sampler.
-void FieldTexture::createNearestSamplerDescriptor() {
-  VkDescriptorSetLayoutBinding binding{};
-  binding.binding = 0;
-  binding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-  binding.descriptorCount = 1;
-  binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-  VkDescriptorSetLayoutCreateInfo li{};
-  li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-  li.bindingCount = 1;
-  li.pBindings = &binding;
-  if (vkCreateDescriptorSetLayout(device_, &li, nullptr, &samplerSetLayout_) != VK_SUCCESS) return;
-
-  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_SAMPLER, 1};
-  VkDescriptorPoolCreateInfo pi{};
-  pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-  pi.maxSets = 1;
-  pi.poolSizeCount = 1;
-  pi.pPoolSizes = &poolSize;
-  if (vkCreateDescriptorPool(device_, &pi, nullptr, &samplerPool_) != VK_SUCCESS) return;
-
-  VkDescriptorSetAllocateInfo ai{};
-  ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-  ai.descriptorPool = samplerPool_;
-  ai.descriptorSetCount = 1;
-  ai.pSetLayouts = &samplerSetLayout_;
-  if (vkAllocateDescriptorSets(device_, &ai, &nearestSamplerSet_) != VK_SUCCESS) {
-    nearestSamplerSet_ = VK_NULL_HANDLE;
-    return;
-  }
-  VkDescriptorImageInfo di{};
-  di.sampler = sampler_;
-  VkWriteDescriptorSet w{};
-  w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  w.dstSet = nearestSamplerSet_;
-  w.dstBinding = 0;
-  w.descriptorCount = 1;
-  w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-  w.pImageInfo = &di;
-  vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
+  // D-V4-9 (0.4.2 review NOTE-1): NO sampler is created here. The ImGui Vulkan backend samples every
+  // image through its own set-1 sampler descriptors and exposes the nearest/linear switch as
+  // platform_io draw callbacks — the viewport binds ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest
+  // around the image for the point-sampled look. A per-texture sampler would be ignored (the
+  // original D-V4-9 no-op).
 }
 
 FieldTexture::~FieldTexture() {
   destroyImage();
-  // The set is freed with the pool; destroy the pool then the layout.
-  if (samplerPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, samplerPool_, nullptr);
-  if (samplerSetLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, samplerSetLayout_, nullptr);
-  if (sampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, sampler_, nullptr);
   if (cmdPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, cmdPool_, nullptr);
 }
 
@@ -154,10 +93,10 @@ bool FieldTexture::createImage(int w, int h) {
     destroyImage();
     return false;
   }
-  // D-V4-9: register the SAMPLED_IMAGE descriptor (set = 0). The backend ignores the sampler argument
-  // now; the filter is chosen at draw time by binding nearestSamplerSet_ (or the backend default) to
-  // set 1. The 3-arg overload is kept for source-compat but drops the sampler (imgui_impl_vulkan.h).
-  texId_ = ImGui_ImplVulkan_AddTexture(sampler_, view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  // D-V4-9: register the SAMPLED_IMAGE descriptor (set = 0). The filter is chosen at DRAW time by
+  // the backend's set-1 sampler descriptors (platform_io.DrawCallback_SetSamplerNearest around the
+  // image for the point-sampled look; the backend default is linear) — never per-texture.
+  texId_ = ImGui_ImplVulkan_AddTexture(view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   w_ = w;
   h_ = h;
   return texId_ != VK_NULL_HANDLE;

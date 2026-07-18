@@ -28,14 +28,14 @@ struct PlateViewportTextureView {
   ImTextureID textureId{};
   int width{0};
   int height{0};
-  /// D-V4-9: point-sampling override for the image. The ImGui Vulkan backend ignores per-texture
-  /// samplers and binds a global LINEAR sampler, so the "Smooth shading = off" (and 3D/CAD) images
-  /// must bind a NEAREST sampler descriptor around the ImGui::Image. `bindNearestSamplerCb` is an
-  /// ImDrawList callback that binds `bindNearestSamplerData` (the shell's nearest sampler set) to
-  /// set 1; the viewport follows it with ImDrawCallback_ResetRenderState. Both null ⇒ the nearest
-  /// override is unavailable and the default linear sampler is kept (the pre-fix behaviour).
-  ImDrawCallback bindNearestSamplerCb{nullptr};
-  void* bindNearestSamplerData{nullptr};
+  /// D-V4-9: the renderer backend's point-sampling draw callback — the shell passes
+  /// ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest (registered by the ImGui Vulkan backend
+  /// at init; 0.4.2 review NOTE-1 adopted the built-in over a hand-rolled descriptor). The backend
+  /// ignores per-texture samplers and draws through a global LINEAR sampler, so the
+  /// "Smooth shading = off" (and 3D/CAD) images emit this around the ImGui::Image, then
+  /// ImDrawCallback_ResetRenderState (see drawImageWithSampler). null ⇒ the nearest override is
+  /// unavailable and the default linear sampler is kept (the pre-fix behaviour).
+  ImDrawCallback setSamplerNearest{nullptr};
 };
 
 // PlateViewportGeometry + PlateViewportRenderKey + makePlateRenderKey live in
