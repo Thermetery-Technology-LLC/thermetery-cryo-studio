@@ -144,6 +144,13 @@ struct FloodedOutcome {
   /// onto PlateSimResult.flooded (never set on the M1 user-set-level path — the P2
   /// byte-stability rule).
   std::optional<cryo::FloodedChargeResult> charge;
+  /// D-V4-8: the accepted solve's peak-flux / Zuber-CHF ratio and whether that bound is ENFORCEABLE.
+  /// NOT serialized onto PlateSimResult (the M1 flooded goldens are byte-frozen and carry no
+  /// `flooded` field) — the caller (simulate.cpp) stashes it on PlateSimResult.solveForFloodedChf,
+  /// which canonicalPlateResultJson does NOT write, for the solve-for orchestrator's CHF feasibility
+  /// test. Valid iff ok (mirror of the web FloodedOutcome chfRatio/chfEvaluable, flooded/index.ts).
+  double chfRatio{0};
+  bool chfEvaluable{false};
   /// Set iff !ok — there is no solution to post-process (the caller returns an error result;
   /// floodedPool NEVER falls back to another wetted mode).
   std::string error;

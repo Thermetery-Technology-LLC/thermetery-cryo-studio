@@ -31,6 +31,16 @@ export interface PlateResultPresentationProvenance {
   channelCycleContext: PlateChannelCycleContext | null;
   /** E7ε: the bath fluid this solve ran, so the result titles honestly (null ⇒ not a bath solve). */
   bathFluid: string | null;
+  /**
+   * D-V4-8 (0.4.2 review MAJOR-1): true IFF this solve's POOL state came From cycle — a
+   * floodedPool run whose pool spec RESOLVED off the cycle loop (wettedMode 'floodedPool' +
+   * channels.source 'fromCycle' + input.flooded present, which on that source branch requires a
+   * solved loop). This is the signal the solve-for plate-local advisory keys on; the
+   * channels-only `channelCycleContext` is mutually exclusive with a pool run and must NOT be
+   * used for it. A bath's pool state (bathPressure/bathTemp UI keys) NEVER comes from the cycle
+   * — and channels.source defaults to 'fromCycle' — so a bath solve is always false here.
+   */
+  poolFromCycle: boolean;
 }
 
 /** Session/derivation fields layered around the solve-facing PlateInputState. */

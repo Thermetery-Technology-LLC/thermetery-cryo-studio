@@ -151,6 +151,14 @@ export type FloodedOutcome =
        * user-set-level path — the P2 byte-stability rule).
        */
       charge?: FloodedChargeResult;
+      /**
+       * D-V4-8: the accepted solve's peak-flux / Zuber-CHF ratio and whether that bound is
+       * ENFORCEABLE. NOT serialized onto PlateSimResult (the M1 flooded goldens are byte-frozen and
+       * carry no `flooded` field) — the caller stashes it on a non-enumerable scratch the solve-for
+       * orchestrator reads for its CHF feasibility test (index.ts). Present on every ok outcome.
+       */
+      chfRatio: number;
+      chfEvaluable: boolean;
     }
   | { ok: false; error: string; warnings: SimWarning[] };
 
@@ -182,6 +190,13 @@ type CoreOutcome =
       Q: number;
       /** Peak pool flux / Zuber CHF (0 when CHF is unavailable or nothing is submerged). */
       chfRatio: number;
+      /**
+       * D-V4-8: whether chfRatio is an ENFORCEABLE Zuber-CHF bound — Number.isFinite(qCHF) && qCHF>0
+       * AND at least one face submerged. False ⇒ the burnout bound could not be evaluated (all-invalid
+       * σ ⇒ qCHF non-finite, or a vapor-only solve): solve-for must WARN rather than silently enforce
+       * a bogus bound. Distinguishes "evaluable, ratio 0" from "unavailable" (both carry chfRatio 0).
+       */
+      chfEvaluable: boolean;
       /** True ⇒ the bootstrap conduction solve hard-failed (sol.ok is false). */
       hardFailed: boolean;
     };
@@ -297,6 +312,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         warnings: coreWarnings,
         Q: 0,
         chfRatio: 0,
+        chfEvaluable: false, // D-V4-8: nothing submerged ⇒ no pool-boiling CHF bound to enforce
         hardFailed: !sol.ok,
       };
     }
@@ -369,7 +385,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       // Hard solver failure (e.g. singular system): no wall field to iterate on.
       // Hand the failed solution to the caller's post-processing (ok stays false
       // there; floodedPool never falls back to another mode).
-      return { kind: 'ok', sol: boot.sol, robin: boot.robin, warnings: coreWarnings, Q: boot.Q, chfRatio: 0, hardFailed: true };
+      return { kind: 'ok', sol: boot.sol, robin: boot.robin, warnings: coreWarnings, Q: boot.Q, chfRatio: 0, chfEvaluable: false, hardFailed: true };
     }
     let w = boot.wNext;
 
@@ -423,12 +439,15 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     }
     const qCHF = zuberCHF(sat.rhoF, sat.rhoG, sat.hfg, sat.sigma);
     let chfRatio = 0;
-    if (Number.isFinite(qCHF) && qCHF > 0) {
+    // D-V4-8: qCHF finite & positive ⇒ the Zuber-CHF bound is enforceable (solve-for's feasibility
+    // test); the all-invalid-σ case (qCHF non-finite) leaves it UNenforceable and chfRatio at 0.
+    const chfEvaluable = Number.isFinite(qCHF) && qCHF > 0;
+    if (chfEvaluable) {
       chfRatio = peakQpp / qCHF;
       if (chfRatio >= CHF_WARN_RATIO) coreWarnings.push(floodedChfMargin(chfRatio));
     }
 
-    return { kind: 'ok', sol: solF, robin: accepted.robin, warnings: coreWarnings, Q: QFinal, chfRatio, hardFailed: false };
+    return { kind: 'ok', sol: solF, robin: accepted.robin, warnings: coreWarnings, Q: QFinal, chfRatio, chfEvaluable, hardFailed: false };
   };
 
   // --- E4/P3 M2: level-from-charge quasi-static outer loop --------------------------
@@ -484,7 +503,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         // level is not silently dropped when the solve also hard-fails.
         pushEdge(cur.edge);
         warnings.push(...core.warnings);
-        return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings };
+        return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings, chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable };
       }
 
       const alphaNext = alphaAt(core.Q);
@@ -504,6 +523,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     pushEdge(acc.next.edge);
     warnings.push(...acc.core.warnings);
     if (!converged) warnings.push(floodedLevelNotConverged(iter, acc.delta));
+    // (chfRatio/chfEvaluable ride the FloodedOutcome below — D-V4-8, from the accepted iterate.)
 
     // Readouts describe the accepted level-equation solve (charge balance closes
     // exactly at next.levelFraction with the accepted α); the temperature field
@@ -521,7 +541,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       outerIterations: iter,
       converged,
     };
-    return { ok: true, sol: acc.core.sol, robin: acc.core.robin, Tsat, warnings, charge };
+    return { ok: true, sol: acc.core.sol, robin: acc.core.robin, Tsat, warnings, charge, chfRatio: acc.core.chfRatio, chfEvaluable: acc.core.chfEvaluable };
   }
 
   // --- M1: user-set level (P2 behavior, byte-stable) ---------------------------------
@@ -538,5 +558,5 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   if (core.kind === 'error') {
     return { ok: false, error: core.error, warnings };
   }
-  return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings };
+  return { ok: true, sol: core.sol, robin: core.robin, Tsat, warnings, chfRatio: core.chfRatio, chfEvaluable: core.chfEvaluable };
 }

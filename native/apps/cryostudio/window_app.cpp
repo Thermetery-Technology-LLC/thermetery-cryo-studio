@@ -416,9 +416,16 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     if (!st.fieldTex || !st.fieldTex->valid()) {
       return cryostudio::ui::PlateViewportTextureView{};
     }
-    return cryostudio::ui::PlateViewportTextureView{
-        st.fieldTex->textureId(), st.fieldTex->width(), st.fieldTex->height(),
-        st.fieldTex->smoothTextureId()};
+    cryostudio::ui::PlateViewportTextureView view{};
+    view.textureId = st.fieldTex->textureId();
+    view.width = st.fieldTex->width();
+    view.height = st.fieldTex->height();
+    // D-V4-9 (0.4.2 review NOTE-1): the point-sampling switch is the ImGui Vulkan backend's OWN
+    // draw callback, registered into platform_io at backend init (imgui_impl_vulkan.cpp) — it
+    // binds the backend's set-1 NEAREST sampler descriptor. null before init ⇒ the viewport keeps
+    // the default linear sampler.
+    view.setSamplerNearest = ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest;
+    return view;
   };
   return deps;
 }

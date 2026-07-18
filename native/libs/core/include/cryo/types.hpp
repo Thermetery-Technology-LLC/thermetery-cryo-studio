@@ -858,6 +858,13 @@ struct SolveForResult {
   bool converged{false};
   std::optional<double> allowablePower;        ///< W; absent when no finite estimate exists.
   std::optional<double> achievedJunctionTemp;  ///< K at allowablePower; absent when non-finite.
+  /// D-V4-8: which constraint bound the allowable power. Present-IFF a POOL-BOILING wetted mode
+  /// (floodedPool, or a nucleatePool bath) ran the solve-for — the presence rule keeps every
+  /// non-pool solve-for byte-identical (the two frozen E0/E1 solve-for goldens gain no key).
+  /// "junction" — the maxJunctionTemp limit bound first; "chf" — the flooded Zuber-CHF burnout
+  /// bound (chfRatio ≥ 1) bound below the junction limit (achievedJunctionTemp then sits BELOW the
+  /// limit); "filmBoiling" — the bath's per-fluid nucleate-boiling superheat ceiling bound first.
+  std::optional<std::string> bindingConstraint;
 };
 
 /// E7γ (D-E7-14) per-stage TEC readouts. One entry per load rect carrying `tec` that landed on
@@ -923,6 +930,15 @@ struct PlateSimResult {
   /// here). The carrying result IS the forward solve at the found allowable power.
   std::optional<SolveForResult> solveForResult;
   std::optional<ResultProvenance> provenance;   ///< E1+ / bath / TEC paths.
+  /// D-V4-8 solve-for flooded-CHF scratch — the mirror of the web non-enumerable scratch. Attached
+  /// on flooded forward solves so the solve-for orchestrator can read the pool's CHF feasibility;
+  /// NEVER serialized (canonicalPlateResultJson does not write it) and never a design-file field, so
+  /// the frozen M1 flooded goldens stay byte-identical. Absent on non-flooded paths.
+  struct SolveForFloodedChf {
+    bool evaluable{false};  ///< qCHF finite & positive AND a face submerged ⇒ the CHF bound holds.
+    double ratio{0};        ///< Peak submerged-face flux / Zuber CHF (0 when not evaluable).
+  };
+  std::optional<SolveForFloodedChf> solveForFloodedChf;
 };
 
 // --------------------------------------------------------------------------------------------

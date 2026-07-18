@@ -256,5 +256,24 @@ int main() {
           "render key: empty bodies fall back to the merged-mesh identity");
   }
 
+  // D-V4-9: the smooth-shading toggle drives the viewport image sampler. Linear ONLY for the 2D
+  // section (not 3D, not CAD preview) with Smooth shading ON; everything else is point-sampled.
+  {
+    using cryostudio::ui::viewportImageSampler;
+    using cryostudio::ui::ViewportSampler;
+    // 2D section: the toggle flips the sampler (this is the D-V4-9 regression — the OFF case must
+    // NOT stay linear).
+    check(viewportImageSampler(/*view3d=*/false, /*showSmooth=*/true, /*cadPreview=*/false) ==
+              ViewportSampler::Linear,
+          "2D section + smooth ON ⇒ linear");
+    check(viewportImageSampler(false, false, false) == ViewportSampler::Nearest,
+          "2D section + smooth OFF ⇒ nearest (the blocky voxel look — the D-V4-9 fix)");
+    // 3D surface and CAD preview are always point-sampled, regardless of the toggle.
+    check(viewportImageSampler(/*view3d=*/true, true, false) == ViewportSampler::Nearest,
+          "3D surface ⇒ nearest even with smooth ON");
+    check(viewportImageSampler(false, true, /*cadPreview=*/true) == ViewportSampler::Nearest,
+          "CAD preview ⇒ nearest even with smooth ON");
+  }
+
   return failures == 0 ? 0 : 1;
 }

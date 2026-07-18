@@ -2,7 +2,8 @@
 // field_texture.hpp — a host-uploaded RGBA8 GPU texture exposed to Dear ImGui via
 // ImGui_ImplVulkan_AddTexture, for the Viewport's colorized field heatmap (N4.4 v0: a
 // CPU-colorized 2D slice; the 3D instanced/zero-copy path is a later refinement). Owns its own
-// image/memory/view/sampler + a transient upload command pool on the app's device/queue.
+// image/memory/view + a transient upload command pool on the app's device/queue (no sampler —
+// the ImGui backend owns sampling, D-V4-9).
 // ============================================================================================
 #pragma once
 
@@ -29,11 +30,15 @@ class FieldTexture {
   bool upload(int w, int h, const std::vector<std::array<uint8_t, 4>>& rgba);
 
   ImTextureID textureId() const { return reinterpret_cast<ImTextureID>(texId_); }
-  // Smooth-shading variant (D-V4-4): the SAME image viewed through a VK_FILTER_LINEAR sampler, so
-  // the slice view can bilinearly interpolate between texels without re-uploading. The pixels and
-  // the temperature↔color mapping are identical — only the sampler filter differs. VK_NULL_HANDLE
-  // (⇒ falls back to the nearest id) if the linear descriptor could not be created.
-  ImTextureID smoothTextureId() const { return reinterpret_cast<ImTextureID>(texIdLinear_); }
+  // D-V4-9: point-sampling for the slice image. The ImGui Vulkan backend (post-2026-04-22 redesign)
+  // uses SEPARATE image + sampler descriptor sets: AddTexture registers the IMAGE only, and every
+  // draw samples through the backend's GLOBAL LINEAR sampler — so the per-texture "nearest" sampler
+  // this class used to create was ignored (the D-V4-9 no-op). The backend exposes the point-sampling
+  // switch itself: ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest binds the backend's own
+  // NEAREST sampler descriptor (set 1); the viewport emits it around the image via an ImDrawList
+  // callback pair (see PlateViewportTextureView.setSamplerNearest + drawImageWithSampler). This
+  // class therefore owns NO sampler at all (0.4.2 review NOTE-1 — the hand-rolled set-1 descriptor
+  // duplicated the backend built-in and is deleted).
   bool valid() const { return texId_ != VK_NULL_HANDLE; }
   int width() const { return w_; }
   int height() const { return h_; }
@@ -53,10 +58,7 @@ class FieldTexture {
   VkImage image_{VK_NULL_HANDLE};
   VkDeviceMemory memory_{VK_NULL_HANDLE};
   VkImageView view_{VK_NULL_HANDLE};
-  VkSampler sampler_{VK_NULL_HANDLE};        // nearest (voxel-honest) — the default look
-  VkSampler linearSampler_{VK_NULL_HANDLE};  // bilinear — the smooth-shading toggle (D-V4-4)
-  VkDescriptorSet texId_{VK_NULL_HANDLE};        // ImGui texture id, nearest sampler (from AddTexture)
-  VkDescriptorSet texIdLinear_{VK_NULL_HANDLE};  // ImGui texture id, linear sampler (same view)
+  VkDescriptorSet texId_{VK_NULL_HANDLE};  // ImGui texture id (SAMPLED_IMAGE, set = 0) from AddTexture
 };
 
 }  // namespace cryostudio

@@ -88,6 +88,7 @@ const solvedProvenance: PlateResultPresentationProvenance = {
   channelsCorrelation: 'kandlikar',
   channelCycleContext: { loopId: 'loop-1', loopQevap: 10, txvSuperheat: 6 },
   bathFluid: null,
+  poolFromCycle: false,
 };
 
 interface TestPlateState extends PlateMeshTransitionState {

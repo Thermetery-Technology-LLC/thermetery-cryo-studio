@@ -1098,6 +1098,14 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
     }
   }
   if (input->bath.has_value()) provenance.bathFluid = input->bath->fluid;  // E7ε bath title
+  // D-V4-8 (0.4.2 review MAJOR-1): the POOL state came From cycle — a floodedPool run whose pool
+  // spec resolved (effectiveFloodedSpec's FromCycle branch requires a solved loop, so
+  // input->flooded present ⇔ the loop resolved). NOT keyed on channelCycleContext (channels-only,
+  // mutually exclusive with a pool run) and NEVER true for a bath (its pool state comes from the
+  // bath UI keys; channels.source defaults to FromCycle). Mirror of plateSlice.ts runPlate.
+  provenance.poolFromCycle = plate.wettedMode == WettedMode::FloodedPool &&
+                             input->flooded.has_value() &&
+                             plate.channels.source == ChannelsSource::FromCycle;
   activePlatePresentationProvenance_ = std::move(provenance);
   return PlateRunRequest{std::move(*input), started->token};
 }

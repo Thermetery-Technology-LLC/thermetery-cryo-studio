@@ -453,13 +453,18 @@ describe('E5γ solveFor — E1 coupled channels (bisection)', () => {
 
 describe('E5γ solveFor — LN2-pot bath (bisection)', () => {
   it('round trip on the nucleate-pool bath path', { timeout: 240_000 }, () => {
-    const fwd = runPlateSim(bathInput(), undefined, nitrogenTable());
+    // D-V4-8: keep the fixture in the NUCLEATE regime (40 W ⇒ peak superheat ~8 K < the 10 K Nitrogen
+    // film-boiling ceiling) so the junction stays the binding constraint and the round trip holds; the
+    // film-boiling-bound case is covered by its own dedicated test below.
+    const base = bathInput();
+    base.load.sources[0].power = 40;
+    const fwd = runPlateSim(base, undefined, nitrogenTable());
     expect(fwd.bath).toBeDefined();
     const TjAuth = junctionOf(fwd, 'die');
     expect(TjAuth).toBeGreaterThan(77.4);
     const limit = TjAuth - 0.5;
 
-    const input = bathInput();
+    const input = structuredClone(base);
     input.solveFor = { label: 'die', maxJunctionTemp: limit };
     const r = runPlateSim(input, undefined, nitrogenTable());
     expect(r.ok).toBe(true);
@@ -467,6 +472,7 @@ describe('E5γ solveFor — LN2-pot bath (bisection)', () => {
     const sfr = r.solveForResult;
     expect(sfr?.method).toBe('bisection');
     expect(sfr?.converged).toBe(true);
+    expect(sfr?.bindingConstraint).toBe('junction');
     expect(sfr!.allowablePower!).toBeGreaterThan(0);
     expect(sfr!.allowablePower!).toBeLessThan(80);
     expect(sfr!.achievedJunctionTemp!).toBeLessThanOrEqual(limit + 1e-9);
@@ -481,6 +487,8 @@ describe('E5γ solveFor — LN2-pot bath (bisection)', () => {
 
 describe('E5γ solveFor — mode spot checks', () => {
   it('flooded pool (E4): bisection round-trips', { timeout: 240_000 }, () => {
+    // D-V4-8: 30 W keeps the pool BELOW Zuber CHF (chfRatio < 1) so the junction remains the binding
+    // constraint and the round trip holds; the CHF-bound case has its own dedicated test.
     const base: PlateSimInput = {
       mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
       voxelSize: 1e-3,
@@ -491,7 +499,7 @@ describe('E5γ solveFor — mode spot checks', () => {
       floodLevel: 0.5,
       floodVaporH: 40,
       flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
-      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100, label: 'die', contactResistance: 20 }] },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 30, label: 'die', contactResistance: 20 }] },
     };
     const fwd = runPlateSim(base, undefined, syntheticTable());
     const limit = junctionOf(fwd, 'die') - 1;
@@ -501,6 +509,7 @@ describe('E5γ solveFor — mode spot checks', () => {
     const sfr = r.solveForResult;
     expect(sfr?.method).toBe('bisection');
     expect(sfr?.converged).toBe(true);
+    expect(sfr?.bindingConstraint).toBe('junction');
     expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);
   });
 
@@ -524,6 +533,149 @@ describe('E5γ solveFor — mode spot checks', () => {
     expect(sfr?.method).toBe('bisection');
     expect(sfr?.converged).toBe(true);
     expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);
+  });
+
+  it('flooded pool (E4): Tj-binding solve carries bindingConstraint "junction"', { timeout: 240_000 }, () => {
+    // D-V4-8: a LOW junction limit binds before CHF ⇒ the pool solve-for classifies 'junction'
+    // (achieved ≈ limit), the honest signal that the die temperature — not burnout — capped the power.
+    const base: PlateSimInput = {
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      floodVaporH: 40,
+      flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 20, label: 'die', contactResistance: 20 }] },
+    };
+    const fwd = runPlateSim(base, undefined, syntheticTable());
+    const limit = junctionOf(fwd, 'die') - 1; // binds at a low power, well below CHF
+    const input = structuredClone(base);
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input, undefined, syntheticTable());
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    expect(sfr.bindingConstraint).toBe('junction');
+    expect(Math.abs(sfr.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);
+    // No FLOODED_CHF_MARGIN critical at this low power — CHF did NOT bind.
+    expect(r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')?.severity).not.toBe('critical');
+  });
+
+  it('flooded pool (E4): CHF binds below the junction limit ⇒ bindingConstraint "chf", achieved < limit', { timeout: 240_000 }, () => {
+    // D-V4-8, the 7,983 W absurdity's fix: with an ABSURDLY HIGH junction limit the junction never
+    // binds, so the allowable power is set by the Zuber-CHF burnout bound (chfRatio ≥ 1) — a far
+    // smaller power than the junction alone would permit, and the die sits well below the limit.
+    const base: PlateSimInput = {
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      floodVaporH: 40,
+      flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100, label: 'die', contactResistance: 20 }] },
+    };
+    const limit = 1250; // Tsat = 250 K + 1000 K headroom: the junction cannot bind here
+    const input = structuredClone(base);
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input, undefined, syntheticTable());
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    expect(sfr.bindingConstraint).toBe('chf');
+    expect(sfr.allowablePower!).toBeGreaterThan(0);
+    // The die is honestly BELOW the limit — CHF, not junction temperature, capped the power.
+    expect(sfr.achievedJunctionTemp!).toBeLessThan(limit);
+    expect(limit - sfr.achievedJunctionTemp!).toBeGreaterThan(100); // comfortably below, not faked to L
+    // "allowable < Tj-only allowable": a higher power the junction alone would permit BURNS OUT
+    // (chfRatio ≥ 1 ⇒ FLOODED_CHF_MARGIN critical) while its junction is still under the limit.
+    const hotter = structuredClone(base);
+    hotter.load.sources[0].power = sfr.allowablePower! * 1.3;
+    const hot = runPlateSim(hotter, undefined, syntheticTable());
+    expect(hot.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')?.severity).toBe('critical');
+    expect(junctionOf(hot, 'die')).toBeLessThan(limit); // junction alone would still allow it
+  });
+
+  it('flooded pool (E4): σ unavailable ⇒ SOLVEFOR_BURNOUT_UNBOUNDED + Tj-only "junction" binding', { timeout: 240_000 }, () => {
+    // D-V4-8: when qCHF cannot be evaluated (all-invalid σ — the γ-review residual), the burnout
+    // bound is NOT silently dropped: solve-for warns and falls back to the junction limit only.
+    const noSigma = syntheticTable();
+    noSigma.sigma.fill(NaN); // Zuber CHF → non-finite ⇒ chfEvaluable false
+    const base: PlateSimInput = {
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.5,
+      floodVaporH: 40,
+      flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100, label: 'die', contactResistance: 20 }] },
+    };
+    const fwd = runPlateSim(base, undefined, noSigma);
+    const limit = junctionOf(fwd, 'die') - 1;
+    const input = structuredClone(base);
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input, undefined, noSigma);
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    expect(codesOf(r)).toContain('SOLVEFOR_BURNOUT_UNBOUNDED');
+    expect(sfr.bindingConstraint).toBe('junction'); // Tj-only fallback, honestly labelled
+    expect(Math.abs(sfr.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);
+  });
+
+  it('nucleatePool bath: film boiling binds below the junction limit ⇒ bindingConstraint "filmBoiling"', { timeout: 240_000 }, () => {
+    // D-V4-8: the bath analog — a high junction limit lets the per-fluid film-boiling superheat
+    // ceiling (Nitrogen 10 K, BATH_FILM_BOILING_RISK) bind first.
+    const input = bathInput();
+    input.solveFor = { label: 'die', maxJunctionTemp: 400 }; // Tsat = 77.4 K + huge headroom
+    const r = runPlateSim(input, undefined, nitrogenTable());
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    expect(sfr.bindingConstraint).toBe('filmBoiling');
+    expect(sfr.achievedJunctionTemp!).toBeLessThan(400);
+    // At the found power the peak wall superheat sits AT/just below the 10 K ceiling (feasible side).
+    expect(r.bath?.peakWallSuperheat).toBeLessThanOrEqual(10 + 1e-6);
+    // A higher power crosses the ceiling (BATH_FILM_BOILING_RISK) while the junction is still under 400.
+    const hotter = bathInput();
+    hotter.load.sources[0].power = sfr.allowablePower! * 1.4;
+    const hot = runPlateSim(hotter, undefined, nitrogenTable());
+    expect(codesOf(hot)).toContain('BATH_FILM_BOILING_RISK');
+    expect(junctionOf(hot, 'die')).toBeLessThan(400);
+  });
+
+  it('nucleatePool bath: a low junction limit binds first ⇒ bindingConstraint "junction"', { timeout: 240_000 }, () => {
+    const base = bathInput();
+    base.load.sources[0].power = 40; // nucleate regime (superheat < 10 K)
+    const fwd = runPlateSim(base, undefined, nitrogenTable());
+    const limit = junctionOf(fwd, 'die') - 0.5; // junction binds before film boiling
+    const input = structuredClone(base);
+    input.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(input, undefined, nitrogenTable());
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    expect(sfr.bindingConstraint).toBe('junction');
+    expect(codesOf(r)).not.toContain('BATH_FILM_BOILING_RISK');
+  });
+
+  it('E0 / E1 solve-for carry NO bindingConstraint key (presence rule)', { timeout: 240_000 }, () => {
+    // Non-pool modes never post-assign bindingConstraint ⇒ the two frozen E0/E1 solve-for goldens
+    // are byte-identical (they gain no key).
+    const e0 = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: junctionOf(runPlateSim(e0Input()), 'die') - 3 } }));
+    expect(e0.solveForResult).toBeDefined();
+    expect('bindingConstraint' in e0.solveForResult!).toBe(false);
+    const e1fwd = runPlateSim(e1Input(), undefined, syntheticTable());
+    const e1 = runPlateSim(
+      e1Input({ solveFor: { label: 'die', maxJunctionTemp: junctionOf(e1fwd, 'die') - 1.5 } }),
+      undefined,
+      syntheticTable(),
+    );
+    expect(e1.solveForResult).toBeDefined();
+    expect('bindingConstraint' in e1.solveForResult!).toBe(false);
   });
 
   it('TEC on E0 (D-E7-13): the junction anchors on the cold side Tc and round-trips', { timeout: 240_000 }, () => {

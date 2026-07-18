@@ -214,6 +214,15 @@ struct PlateResultPresentationProvenance {
   std::optional<PlateChannelCycleContext> channelCycleContext;
   /// E7ε: the bath fluid this solve ran, so the result titles honestly (empty ⇒ not a bath solve).
   std::string bathFluid;
+  /// D-V4-8 (0.4.2 review MAJOR-1): true IFF this solve's POOL state came From cycle — a
+  /// floodedPool run whose pool spec RESOLVED off the cycle loop (wettedMode FloodedPool +
+  /// channels.source FromCycle + input.flooded present, which on that source branch requires a
+  /// solved loop). The solve-for plate-local advisory keys on this; the channels-only
+  /// `channelCycleContext` is mutually exclusive with a pool run and must NOT be used for it.
+  /// A bath's pool state (bathPressure/bathTemp UI keys) NEVER comes from the cycle — and
+  /// channels.source defaults to FromCycle — so a bath solve is always false here. Mirror of
+  /// plateMeshState.ts poolFromCycle.
+  bool poolFromCycle{false};
 };
 
 struct PlateLabState {

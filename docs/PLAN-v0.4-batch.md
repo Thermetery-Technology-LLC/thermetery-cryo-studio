@@ -88,6 +88,46 @@ discipline: this plan → executor lanes → 2-lens adversarial review → gates
     adversarial review (physics/determinism + parity/contracts in a single Opus max
     pass) — the diff is narrow and pattern-follows a just-reviewed change.
 
+- **D-V4-8 Solve-for-power feasibility constraint for pool-boiling modes (BUG, MAJOR —
+  adopted 2026-07-18, ships as 0.4.2).** Observed: the 1hp/1hp R404A/R1150 cascade rig
+  reports 7,983 W "allowable" at Tj ≤ 85 °C — ~19× past Zuber CHF for R1150 at the pool
+  state (q_CHF ≈ 47 W/cm²; the forward solve at 2,163 W already warned 5,552% of CHF).
+  Root cause: the Cooper nucleate closure has h ∝ q″^0.67 with no dryout physics, CHF is
+  only a WARNING in the forward solve, and solve-for-power's bisection climbs straight
+  out of the closure's validity envelope. Fix, both engines:
+  - Solve-for in `floodedPool` gains a FEASIBILITY constraint: a candidate power whose
+    solve reports `chfRatio ≥ 1` is infeasible even when Tj ≤ limit; the bath nucleatePool
+    family gets the symmetric constraint from its per-fluid film-boiling superheat ceiling
+    (the BATH_FILM_BOILING_RISK threshold). Both predicates are monotone in power, so the
+    combined feasible(P) = (Tj ≤ L) ∧ (below burnout) bisects with the existing machinery
+    (pool modes are never affine — always bisection).
+  - `solveForResult` gains `bindingConstraint: 'junction' | 'chf' | 'filmBoiling'`,
+    present-IFF a pool-boiling mode ran the solve-for (the presence rule ⇒ the two
+    existing E0/E1 solve-for goldens stay byte-identical; no version bump). When CHF binds,
+    `achievedJunctionTemp` honestly sits BELOW the limit and the UI says why.
+  - When the CHF bound cannot be evaluated (all-invalid σ ⇒ qCHF unavailable — the γ-review
+    recorded residual), solve-for emits a warning that the burnout bound was NOT enforced
+    rather than silently reverting to Tj-only.
+  - UI both engines: results show the binding constraint; when pool source = From cycle, an
+    advisory line states the allowable is PLATE-LOCAL at the fixed pool state and the
+    attached cycle's capacity must be verified via Apply-to-loop + a cycle re-solve
+    (the cascade cannot absorb kilowatts at −69.8 °C; strings byte-mirrored, manifest per
+    convention). One additive golden: a flooded solve-for case where CHF binds.
+- **D-V4-9 Native smooth-shading toggle is a no-op (BUG — same batch).** Observed: both
+  toggle states render smooth; at 1 mm voxels the OFF state should be visibly blocky
+  (~17 px/texel). The samplers themselves are correct (field_texture.cpp: base NEAREST
+  :36, smooth LINEAR :48) and the 2D section uploads at voxel resolution
+  (plate_visualization.cpp:153), so the defect is between upload and draw. Ranked
+  hypotheses for the lane: (a) descriptor registration mix-up (texId_/smoothTexId_ both
+  effectively linear — check the actual vkCreateSampler targets and AddTexture args);
+  (b) the 2D section Image draw not consuming the selected drawTextureId;
+  (c) the checkbox state not reaching the draw-time selection (adapter copy / render-key
+  interaction — the user's "not refreshed" theory). Diagnose to root cause FIRST, fix
+  minimally, and add the strongest cheap regression guard available (a gpu-labeled ctest
+  pinning the two samplers' filter enums and descriptor wiring if testable, else a
+  model-level test that the selection propagates). Verify the WEB toggle actually works
+  too (CSS pixelated↔auto) and state the evidence.
+
 ## Gates
 
 Battery unchanged (web tsc/vitest/lint/goldens/modules/manifest; native ninja + ctest -E
@@ -96,6 +136,8 @@ fixture WITHOUT contactSources byte-untouched, and the review verifies the peak/
 pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every source).
 D-V4-7: additionally, a headless native proof on the triggering rig at a finer voxel
 (0.5 mm, caps raised) — the old 600k refusal must be reproduced-then-lifted.
+D-V4-8: the gate re-runs the triggering rig's solve-for headlessly — the allowable power
+must come out CHF-bounded (a small fraction of 7,983 W) with bindingConstraint 'chf'.
 
 ## Revision notes
 
@@ -216,3 +258,57 @@ D-V4-7: additionally, a headless native proof on the triggering rig at a finer v
     panel shows the over-ceiling caution (pinned by designFile.test.ts, 5,000,000 preserved).
     Sub-0.5 mm work on the triggering rig is native territory per the recorded clamp-split
     decision (single-threaded WASM32 worker latency); no engine divergence.
+- **2026-07-18 — 0.4.2 combined-lens adversarial review disposition (range 54b4b3e..bf1239f).**
+  Verdict: FAIL-WITH-FINDINGS — BLOCKER 0 | MAJOR 1 | MINOR 1 | NOTE 3. The D-V4-8
+  physics/determinism core and the D-V4-9 fix were cleared as sound and parity-clean; findings
+  and dispositions:
+  - **MAJOR-1 — FIXED IN REMEDIATION.** The D-V4-8 From-cycle plate-local advisory was DEAD CODE
+    in both engines: it gated on `provenance.channelCycleContext`, which is populated ONLY for an
+    E1 channels-from-cycle run, while `bindingConstraint` exists ONLY for pool modes — mutually
+    exclusive, so the advisory could never render, including on the flagship flooded-from-cycle
+    cascade rig. Fixed with a REAL pool-source signal:
+    `PlateResultPresentationProvenance.poolFromCycle`, set by the run path itself (web
+    plateSlice.ts runPlate / native app_state.cpp beginRunPlate) as
+    `wettedMode === floodedPool ∧ channels.source === fromCycle ∧ input.flooded present` (the
+    flooded spec's fromCycle branch resolves only off a solved loop, so flooded-present ⇔ the
+    loop resolved); the advisory now gates on `bindingConstraint present ∧ poolFromCycle`.
+    Recorded, accepted (deviation from the review's literal "floodedPool or bath" condition):
+    BATH is deliberately EXCLUDED — a bath's pool state (bathPressure/bathTemp UI keys) never
+    comes from the cycle, and channels.source DEFAULTS to fromCycle, so including bath would
+    false-fire the plate-local advisory on virtually every bath run; the exclusion is pinned by
+    a dedicated bath test each side. **The false-green-test lesson, called out explicitly: the
+    original unit tests HAND-INJECTED channelCycleContext together with bindingConstraint — a
+    combination the store/app-state can never emit — so they passed over a dead gate. Provenance
+    in presentation tests must be built the way the REAL run path builds it.** The replacement
+    tests do exactly that: plateSlice.test.ts drives runPlate for a flooded-from-cycle store
+    state and asserts the advisory string RENDERS through the store-built provenance (plus
+    manual-source and bath negatives); native mirrors with beginRunPlate→finishRunPlate
+    provenance pins (app_state_test.cpp) and an end-to-end
+    beginRunPlate→finishRunPlate→presentPlateResults advisory assertion
+    (results_panel_model_test.cpp), which also pins that a channels-only context does NOT
+    trigger the pool advisory.
+  - **MINOR-1 + NOTE-1 — FIXED TOGETHER IN REMEDIATION.** The D-V4-9 regression test guarded a
+    fresh selector (`viewportImageSampler`) that the original no-op never involved, leaving the
+    fix's actual mechanism (sampler descriptor + AddCallback/ResetRenderState wiring) uncovered;
+    AND the hand-rolled set-1 NEAREST descriptor (~50 lines of layout/pool/set/lifetime in
+    field_texture.cpp) duplicated a backend built-in. ADOPTED the built-in: the viewport now
+    emits `ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest` (registered by the vendored
+    backend at init, binding the backend's own SamplerNearestDS) around the point-sampled image
+    via the extracted `drawImageWithSampler` (viewport_image_draw.{hpp,cpp}); the custom
+    descriptor machinery, the custom bindNearestSamplerCallback, AND FieldTexture's now-dead
+    per-texture sampler are deleted (AddTexture ignores samplers — 2-arg form). Mechanism guard:
+    `cryostudio::viewport_image_draw` probes a REAL context-free ImDrawList and pins the
+    AddCallback(SetSamplerNearest, null-data) → image → AddCallback(ResetRenderState) pair,
+    its ordering, and the Linear / callback-unavailable no-callback paths. The pure
+    viewportImageSampler selector + its test are KEPT (useful, not sufficient). The review's
+    optional gpu-labeled pin of platform_io.DrawCallback_SetSamplerNearest after backend init is
+    SKIPPED — not cheap: no headless harness initializes the ImGui Vulkan backend (every app
+    ctest early-returns before the window exists); recorded here instead.
+  - **NOTE-2 — ACCEPTED (recorded).** classify()'s strict `Tj > Tlimit` tie-break vs the
+    bracketing's strict `Tj < Tlimit`: at the measure-zero FP point Tj == Tlimit ∧ !over the
+    binding labels as the pool kind rather than 'junction'. Harmless (achievedJunctionTemp is
+    honest either way), essentially unreachable, and the strict/non-strict asymmetry predates
+    D-V4-8.
+  - **NOTE-3 — ACCEPTED (recorded).** On the unreachable-limit path with σ unavailable, finish()
+    can push both SOLVEFOR_BURNOUT_UNBOUNDED and SOLVEFOR_LIMIT_UNREACHABLE (allowable 0 W).
+    Slightly noisy, not wrong; code multiset stays parity-matched; no golden hits it.

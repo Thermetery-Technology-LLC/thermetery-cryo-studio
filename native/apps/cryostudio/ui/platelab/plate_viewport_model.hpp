@@ -47,6 +47,15 @@ struct PlateViewportState {
   bool showSmooth{false};
 };
 
+/// D-V4-9: which filter the viewport image is sampled with. The 2D section honours "Smooth shading"
+/// (Linear ⇒ bilinear); the 3D surface and the CAD preview are ALWAYS point-sampled (voxel-honest).
+/// Pure so it is regression-pinnable without a device (plate_viewport_model_test); the draw code
+/// binds a NEAREST sampler for Nearest and keeps the ImGui backend's default LINEAR sampler for Linear.
+enum class ViewportSampler { Nearest, Linear };
+inline ViewportSampler viewportImageSampler(bool view3d, bool showSmooth, bool cadPreview) {
+  return (!view3d && showSmooth && !cadPreview) ? ViewportSampler::Linear : ViewportSampler::Nearest;
+}
+
 // --------------------------------------------------------------------------------------------
 // Section-slice extraction — pure 1:1 twin of src/ui/platelab/slice.ts (regression-pinned by
 // plate_viewport_model_test via the same synthetic-grid trick as slice.test.ts). Values are

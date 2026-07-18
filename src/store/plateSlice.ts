@@ -214,6 +214,15 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
             ? selectPlateChannelCycleContext(state.nodes, state.edges, state.cycleResult)
             : null,
         bathFluid: input.bath?.fluid ?? null,
+        // D-V4-8 (0.4.2 review MAJOR-1): the POOL state came From cycle — a floodedPool run whose
+        // pool spec resolved (selectEffectiveFloodedSpec's fromCycle branch requires a solved
+        // loop, so `input.flooded` present ⇔ the loop resolved). NOT keyed on channelCycleContext
+        // (channels-only, mutually exclusive with a pool run) and NEVER true for a bath (its pool
+        // state comes from the bath UI keys; channels.source defaults to 'fromCycle').
+        poolFromCycle:
+          input.wettedMode === 'floodedPool' &&
+          input.flooded !== undefined &&
+          state.plate.channels.source === 'fromCycle',
       } as const;
       const started = startEngineJob(state.engineCoordinator, 'plate');
       if (!started) return;

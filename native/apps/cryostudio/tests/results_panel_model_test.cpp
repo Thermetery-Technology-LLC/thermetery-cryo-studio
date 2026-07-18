@@ -272,6 +272,96 @@ int main() {
               view.note == std::optional<std::string>("Not converged: solved at the input powers."),
           "degenerate not-converged: no allowable power, solved-at-input-powers note");
   }
+  {
+    // D-V4-8: a CHF-binding pool solve-for — the binding-constraint row (warning tone) plus the
+    // plate-local advisory. 0.4.2 review MAJOR-1: the advisory keys on provenance.poolFromCycle
+    // (the app-state's REAL pool-source signal; a pool run never carries channelCycleContext —
+    // the old fabricated channelCycleContext+bindingConstraint combination here was false-green
+    // over a dead gate). The app-state-built-provenance path is pinned in app_state_test.cpp.
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 17;
+    sfr.converged = true;
+    sfr.allowablePower = 367.0;
+    sfr.achievedJunctionTemp = 275.0;
+    sfr.bindingConstraint = std::string("chf");
+    result.solveForResult = sfr;
+    // Realistic flooded-from-cycle provenance: poolFromCycle set, channels context ABSENT.
+    const std::optional<cryo::app::PlateChannelCycleContext> savedCtx = provenance.channelCycleContext;
+    provenance.channelCycleContext = std::nullopt;
+    provenance.poolFromCycle = true;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    // Row order: allowable, achieved, BINDING CONSTRAINT, method, solves, convergence.
+    check(view.rows.size() == 6 && view.rows[2].label == "Binding constraint" &&
+              view.rows[2].value == "critical heat flux" &&
+              view.rows[2].tone == PlateResultTone::Warning,
+          "CHF-binding: binding-constraint row present with warning tone");
+    check(view.advisory.has_value() &&
+              view.advisory->find("plate-local at the fixed pool state") != std::string::npos,
+          "From-cycle pool solve-for: plate-local advisory present");
+    // Manual pool source (poolFromCycle false): the advisory is suppressed, the row remains.
+    provenance.poolFromCycle = false;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view2 = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(!view2.advisory.has_value() && view2.rows.size() == 6,
+          "manual pool source: advisory suppressed, binding row kept");
+    // A channels-only context must NOT trigger the advisory (the dead-code gate the review
+    // caught — a channels context can never coexist with a pool bindingConstraint).
+    provenance.channelCycleContext = cryo::app::PlateChannelCycleContext{"loop-low", 100.0, 5.0};
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view3 = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(!view3.advisory.has_value(),
+          "channels-only cycle context does not trigger the pool advisory");
+    provenance.channelCycleContext = savedCtx;
+  }
+  {
+    // 0.4.2 review MAJOR-1 END-TO-END: provenance built by the REAL app-state run path
+    // (beginRunPlate → finishRunPlate) for a flooded-from-cycle solve renders the advisory —
+    // no hand-injected provenance anywhere in the chain (mirror of the plateSlice.test.ts
+    // store-level test).
+    cryo::app::AppState s;
+    auto mesh = std::make_shared<cryo::TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("pool.stl"));
+    s.plate.wettedMode = cryo::WettedMode::FloodedPool;
+    s.plate.channels.source = cryo::app::ChannelsSource::FromCycle;
+    auto cyc = std::make_shared<cryo::SystemResult>();
+    cyc->ok = true;
+    cryo::LoopResult loop;
+    loop.loopId = "cascade-low";
+    loop.refrigerant = "R1150";
+    loop.Pe = 521600;
+    loop.Te = 203.35;
+    cyc->loops.push_back(loop);
+    s.cycleResult = cyc;
+    s.engineReady({});
+    auto req = s.beginRunPlate();
+    check(req.has_value(), "e2e: flooded-from-cycle beginRunPlate assembles");
+    auto solved = std::make_shared<cryo::PlateSimResult>(readyResult());
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 17;
+    sfr.converged = true;
+    sfr.allowablePower = 367.0;
+    sfr.achievedJunctionTemp = 275.0;
+    sfr.bindingConstraint = std::string("chf");
+    solved->solveForResult = sfr;
+    check(req.has_value() && s.finishRunPlate(req->token, solved), "e2e: finishRunPlate accepts");
+    check(s.plate.resultPresentationProvenance.has_value() &&
+              s.plate.resultPresentationProvenance->poolFromCycle,
+          "e2e: the app-state-built provenance carries poolFromCycle");
+    const auto e2eVariant = cryostudio::ui::presentPlateResults(
+        s.plate.result.get(), false, &*s.plate.resultPresentationProvenance);
+    const PlateSolveForView& e2eView = *std::get<PlateResultsReadyView>(e2eVariant).solveFor;
+    check(e2eView.advisory ==
+              std::optional<std::string>(
+                  "Allowable is plate-local at the fixed pool state. Verify loop capacity with "
+                  "Apply to loop, then re-solve the cycle."),
+          "e2e: the plate-local advisory RENDERS through real-run-path provenance");
+  }
   result.solveForResult.reset();
 
   result.channels = channelsResult();

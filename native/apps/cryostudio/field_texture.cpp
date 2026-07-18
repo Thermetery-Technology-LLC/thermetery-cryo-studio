@@ -31,29 +31,15 @@ FieldTexture::FieldTexture(VkPhysicalDevice phys, VkDevice device, uint32_t queu
   pci.queueFamilyIndex = queueFamily_;
   vkCreateCommandPool(device_, &pci, nullptr, &cmdPool_);
 
-  VkSamplerCreateInfo sci{};
-  sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-  sci.magFilter = VK_FILTER_NEAREST;  // voxel-honest (no bilinear blur across cells)
-  sci.minFilter = VK_FILTER_NEAREST;
-  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-  sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.maxLod = 1.0f;
-  vkCreateSampler(device_, &sci, nullptr, &sampler_);
-
-  // Smooth-shading sampler (D-V4-4): identical config but LINEAR mag/min filter, so the slice view
-  // can bilinearly interpolate between texels. R8G8B8A8_UNORM linear filtering is a Vulkan-mandated
-  // format feature, so this is always available. Same clamp-to-edge addressing as the nearest one.
-  sci.magFilter = VK_FILTER_LINEAR;
-  sci.minFilter = VK_FILTER_LINEAR;
-  vkCreateSampler(device_, &sci, nullptr, &linearSampler_);
+  // D-V4-9 (0.4.2 review NOTE-1): NO sampler is created here. The ImGui Vulkan backend samples every
+  // image through its own set-1 sampler descriptors and exposes the nearest/linear switch as
+  // platform_io draw callbacks — the viewport binds ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest
+  // around the image for the point-sampled look. A per-texture sampler would be ignored (the
+  // original D-V4-9 no-op).
 }
 
 FieldTexture::~FieldTexture() {
   destroyImage();
-  if (sampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, sampler_, nullptr);
-  if (linearSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, linearSampler_, nullptr);
   if (cmdPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, cmdPool_, nullptr);
 }
 
@@ -61,10 +47,6 @@ void FieldTexture::destroyImage() {
   if (texId_ != VK_NULL_HANDLE) {
     ImGui_ImplVulkan_RemoveTexture(texId_);
     texId_ = VK_NULL_HANDLE;
-  }
-  if (texIdLinear_ != VK_NULL_HANDLE) {
-    ImGui_ImplVulkan_RemoveTexture(texIdLinear_);
-    texIdLinear_ = VK_NULL_HANDLE;
   }
   if (view_ != VK_NULL_HANDLE) { vkDestroyImageView(device_, view_, nullptr); view_ = VK_NULL_HANDLE; }
   if (image_ != VK_NULL_HANDLE) { vkDestroyImage(device_, image_, nullptr); image_ = VK_NULL_HANDLE; }
@@ -111,12 +93,10 @@ bool FieldTexture::createImage(int w, int h) {
     destroyImage();
     return false;
   }
-  texId_ = ImGui_ImplVulkan_AddTexture(sampler_, view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  // Smooth-shading descriptor over the SAME image view (D-V4-4). Best-effort: if it fails,
-  // smoothTextureId() is null and the caller falls back to the nearest id (the toggle just shows no
-  // smoothing) — the default nearest path is unaffected.
-  texIdLinear_ =
-      ImGui_ImplVulkan_AddTexture(linearSampler_, view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  // D-V4-9: register the SAMPLED_IMAGE descriptor (set = 0). The filter is chosen at DRAW time by
+  // the backend's set-1 sampler descriptors (platform_io.DrawCallback_SetSamplerNearest around the
+  // image for the point-sampled look; the backend default is linear) — never per-texture.
+  texId_ = ImGui_ImplVulkan_AddTexture(view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   w_ = w;
   h_ = h;
   return texId_ != VK_NULL_HANDLE;
