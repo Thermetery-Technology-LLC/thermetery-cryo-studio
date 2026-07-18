@@ -991,9 +991,10 @@ void runPlatePhases() {
       check(r.ok && s.plate.maxTotalCells == std::optional<int64_t>(1'234'567),
             "D-V4-2 reader: fractional cap floors (1234567.9 -> 1234567)");
     }
-    // 0 / -5 / 0.5 / "x" reject to absent (mirror of the web bad-value loop).
+    // 0 / -5 / 0.5 / "x" / null reject to absent (mirror of the web bad-value loop; `null` added
+    // at the D-V4-7 review NOTE-2 — the web twin always iterated [0,-5,0.5,'x',null]).
     for (const std::string& bad : {std::string("0"), std::string("-5"), std::string("0.5"),
-                                   std::string("\"x\"")}) {
+                                   std::string("\"x\""), std::string("null")}) {
       AppState s;
       s.plate.maxTotalCells = 123;  // stale override — rejection must CLEAR, not keep
       const auto r = s.loadDesign(designWithCap(bad));
@@ -1050,7 +1051,7 @@ void runPlatePhases() {
             "D-V4-7 reader: fractional solid cap floors (1234567.9 -> 1234567)");
     }
     for (const std::string& bad : {std::string("0"), std::string("-5"), std::string("0.5"),
-                                   std::string("\"x\"")}) {
+                                   std::string("\"x\""), std::string("null")}) {
       AppState s;
       s.plate.maxSolidCells = 123;  // stale override — rejection must CLEAR, not keep
       const auto r = s.loadDesign(designWithSolidCap(bad));

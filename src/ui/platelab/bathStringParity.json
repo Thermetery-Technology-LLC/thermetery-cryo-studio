@@ -136,6 +136,7 @@
     "Grid cell cap",
     "Solver working set is about 64 B per cell.",
     "Solid cell cap",
+    "Solid cells are the linear solver's unknowns.",
     "Solve for power",
     "Solve for the allowable power of a designated source under a junction-temperature limit.",
     "Designated source",

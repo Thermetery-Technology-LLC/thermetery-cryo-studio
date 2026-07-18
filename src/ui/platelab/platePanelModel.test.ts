@@ -252,6 +252,13 @@ describe('Plate Controls and Channels presentation', () => {
     // D-V4-2: a RAISED cap moves the total-grid threshold; the solid-cell note still fires below it.
     expect(gridCellCapNote(2_500_001, 8_000_000)).toBe(' — may exceed the solid-cell solver cap');
     expect(gridCellCapNote(8_000_001, 8_000_000)).toBe(' — exceeds the total-grid solver cap');
+    // D-V4-7 (review MINOR-1): the solid branch tracks the ACTIVE solid cap.
+    // RAISED solid cap: no over-warn for an estimate the raised cap allows.
+    expect(gridCellCapNote(700_000, 2_500_000, 2_000_000)).toBeNull();
+    // LOWERED solid cap: the advisory fires below the 600k default (no silent under-warn).
+    expect(gridCellCapNote(500_000, 2_500_000, 100_000)).toBe(' — may exceed the solid-cell solver cap');
+    // Total-cap breach still wins over the solid note regardless of the solid cap.
+    expect(gridCellCapNote(2_500_001, 2_500_000, 8_000_000)).toBe(' — exceeds the total-grid solver cap');
     // D-V4-2: ~64 B/cell memory estimate (decimal MB/GB).
     expect(formatCellMemory(2_500_000)).toBe('160 MB');
     expect(formatCellMemory(8_000_000)).toBe('512 MB');

@@ -404,10 +404,20 @@ export function formatCellMemory(cells: number): string {
   return bytes >= 1e9 ? `${fmt(bytes / 1e9, 1)} GB` : `${fmt(bytes / 1e6, 0)} MB`;
 }
 
-/** D-V4-2: `cap` (default 2.5M) is the ACTIVE total-cell cap (maxTotalCells override or the default). */
-export function gridCellCapNote(count: number, cap: number = MAX_TOTAL_CELLS): string | null {
+/**
+ * D-V4-2/D-V4-7: `cap` (default 2.5M) is the ACTIVE total-cell cap and `solidCap` (default 600k)
+ * the ACTIVE solid-cell cap (override or the engine default). Both branches track the user's caps
+ * (D-V4-7 review MINOR-1: a raised solid cap must not over-warn, a lowered one must not stay
+ * silent). `count` is the TOTAL bounding-box estimate — an upper bound on the solid count — so the
+ * solid branch stays a soft "may".
+ */
+export function gridCellCapNote(
+  count: number,
+  cap: number = MAX_TOTAL_CELLS,
+  solidCap: number = MAX_SOLID_CELLS,
+): string | null {
   if (count > cap) return ' — exceeds the total-grid solver cap';
-  if (count > MAX_SOLID_CELLS) return ' — may exceed the solid-cell solver cap';
+  if (count > solidCap) return ' — may exceed the solid-cell solver cap';
   return null;
 }
 

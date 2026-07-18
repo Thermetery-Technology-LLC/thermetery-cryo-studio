@@ -411,7 +411,7 @@ export default function ControlsPanel() {
         {cellEstimate !== null ? (
           <p className="hint">
             grid ≈ <span className="mono">{formatGridCells(cellEstimate)}</span> cells
-            {gridCellCapNote(cellEstimate, activeCellCap)}
+            {gridCellCapNote(cellEstimate, activeCellCap, activeSolidCap)}
           </p>
         ) : null}
       </div>
@@ -459,7 +459,9 @@ export default function ControlsPanel() {
           ariaLabel="Solid cell cap"
           onCommit={(cells) => setPlate({ maxSolidCells: cells })}
         />
-        <p className="hint">Solid cells are the linear solver&apos;s unknowns.</p>
+        {/* Manifest-pinned shared literal — a JS string (not JSX text) so the apostrophe is the
+            byte the native twin + bathStringParity.json carry, not an &apos; entity. */}
+        <p className="hint">{"Solid cells are the linear solver's unknowns."}</p>
         <p className="hint">
           The browser worker solves on one thread, so a large solid count means long solves.
         </p>

@@ -110,16 +110,23 @@ std::string formatCellMemory(double cells) {
   return bytes >= 1e9 ? cryo::app::fmt(bytes / 1e9, 1) + " GB" : cryo::app::fmt(bytes / 1e6, 0) + " MB";
 }
 
-std::optional<std::string> gridCellCapNote(double count, int64_t cap) {
+// D-V4-7 (review MINOR-1): both branches track the ACTIVE caps (a raised solid cap must not
+// over-warn, a lowered one must not stay silent). `count` is the TOTAL bounding-box estimate — an
+// upper bound on the solid count — so the solid branch stays a soft "may".
+std::optional<std::string> gridCellCapNote(double count, int64_t cap, int64_t solidCap) {
   if (count > static_cast<double>(cap)) return " — exceeds the total-grid solver cap";
-  if (count > static_cast<double>(cryo::plate::MAX_SOLID_CELLS))
-    return " — may exceed the solid-cell solver cap";
+  if (count > static_cast<double>(solidCap)) return " — may exceed the solid-cell solver cap";
   return std::nullopt;
 }
 
-// D-V4-2: the default-cap overload resolves MAX_TOTAL_CELLS here (this TU includes voxelize.hpp).
+// D-V4-2/D-V4-7: the default-cap overloads resolve MAX_TOTAL_CELLS / MAX_SOLID_CELLS here (this TU
+// includes voxelize.hpp; the header deliberately does not).
+std::optional<std::string> gridCellCapNote(double count, int64_t cap) {
+  return gridCellCapNote(count, cap, cryo::plate::MAX_SOLID_CELLS);
+}
+
 std::optional<std::string> gridCellCapNote(double count) {
-  return gridCellCapNote(count, cryo::plate::MAX_TOTAL_CELLS);
+  return gridCellCapNote(count, cryo::plate::MAX_TOTAL_CELLS, cryo::plate::MAX_SOLID_CELLS);
 }
 
 double fromGs(double gramsPerSecond) { return gramsPerSecond / 1e3; }
