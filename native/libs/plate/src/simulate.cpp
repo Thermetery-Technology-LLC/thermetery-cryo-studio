@@ -901,15 +901,16 @@ constexpr double kSolveForIntervalRel = 1e-4;
 constexpr double kSolveForIntervalAbsW = 1e-4;
 constexpr int kSolveForMaxBisections = 40;
 
-// Measure the designated source's junction temperature from a FORWARD result. A rect carrying
-// contactResistance reads the α decoration's own label-matched contactSources.junctionTemp —
-// the FULL-PRECISION f64 objective, bit-equal to what the returned result reports, with the
-// D-E7-13 TEC cold-side anchoring already applied by the decoration. A rect WITHOUT
-// contactResistance has no decoration entry: R″ = 0 (D-E5-6, a base-temperature limit) and the
-// objective is the rect's mean base temperature recomputed from the PUBLISHED f32 field (the
-// ≤ 1e-5 K publish rounding is documented and identical in both engines), or the label-matched
-// tecStages Tc for a usable-`tec` rect. A failed/empty forward result yields NaN, which the
-// orchestrator maps to SOLVEFOR_NOT_CONVERGED. Mirror of measureJunction (index.ts).
+// Measure the designated source's junction temperature from a FORWARD result. A junction-bearing
+// rect (lumped R″ or on-slab) reads the α decoration's own label-matched
+// contactSources.junctionTempPeak — the FULL-PRECISION f64 PEAK objective (D-V4-1), bit-equal to
+// what the returned result reports, with the D-E7-13 TEC cold-side anchoring already applied by
+// the decoration. A rect WITHOUT a decoration entry: R″ = 0 (D-E5-6, a base-temperature limit)
+// and the objective is the rect's PEAK base temperature (v0.4 gate review MAJOR-1) recomputed
+// from the PUBLISHED f32 field (the ≤ 1e-5 K publish rounding is documented and identical in
+// both engines), or the label-matched tecStages Tc for a usable-`tec` rect. A failed/empty
+// forward result yields NaN, which the orchestrator maps to SOLVEFOR_NOT_CONVERGED. Mirror of
+// measureJunction (index.ts).
 double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect& rect) {
   // E8/α (D-E8-7 / D-E5-6 addendum): junction-bearing ⇔ lumped R″ present OR on-slab (meshed) —
   // both produce a label-matched contactSources entry whose junctionTemp is the full-precision f64
@@ -922,9 +923,13 @@ double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect
       if (e.label == rect.label) return e.junctionTempPeak;
     }
   }
-  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6). A bare
-  // base-temperature limit (no die stack) stays MEAN-anchored — D-V4-1's peak objective is scoped to
-  // the junction-above-a-stack quantity (junctionTempPeak). Mirror of index.ts.
+  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6). This is a
+  // BASE-temperature limit (no die stack) — and per the v0.4 gate review (lens 1 MAJOR-1 + lens 2
+  // concurrence) it is PEAK-anchored: a mean-anchored bare-base limit under the "Max junction
+  // temperature" label would be the D-V4-1 bug class in the one path the fix did not touch. Peak is
+  // read from the PUBLISHED f32 field over the same loaded cells (max-over-finite, the finalizeResult
+  // TbasePeak seam: -inf seed, n == 0 ⇒ NaN). Affine unchanged (bare single source: uniform P = 0
+  // field ⇒ peak affine; multi-source bare already bisects). Mirror of index.ts.
   if (rect.tec.has_value() && tecSpecUsable(*rect.tec) && r.tecStages.has_value()) {
     for (const cryo::TecStageResult& s : *r.tecStages) {
       if (s.label == rect.label) return s.Tc;
@@ -933,16 +938,16 @@ double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect
   cc::GridView gv{r.grid.nx, r.grid.ny, r.grid.nz, r.grid.dx, &r.solid};
   const std::vector<int64_t> cells =
       cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
-  double sum = 0;
+  double maxT = -std::numeric_limits<double>::infinity();
   int64_t n = 0;
   for (int64_t cell : cells) {
     const double v = static_cast<double>(r.T[static_cast<std::size_t>(cell)]);
     if (std::isfinite(v)) {
-      sum += v;
+      if (v > maxT) maxT = v;
       n++;
     }
   }
-  return n > 0 ? sum / static_cast<double>(n) : qnan();
+  return n > 0 ? maxT : qnan();
 }
 
 }  // namespace

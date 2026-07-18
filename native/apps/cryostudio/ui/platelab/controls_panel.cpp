@@ -679,6 +679,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
     hintText("Solver working set is about 64 B per cell.");
     hintText("≈ " + formatCellMemory(static_cast<double>(activeCellCap)) + " at this cap");
+    // v0.4 review lens-1 NOTE-1: the cap governs the total (bounding-box) grid only — the separate
+    // MAX_SOLID_CELLS solve limit still gates TOO_MANY_SOLID_CELLS. Shared manifest-pinned literal
+    // (byte-verbatim in ControlsPanel.tsx).
+    hintText("Raising the cap does not lift the separate 600,000 solid-cell solve limit.");
     hintText("The GPU backend pairs well with large grids.");
   }
 

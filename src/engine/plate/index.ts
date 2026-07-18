@@ -1211,15 +1211,16 @@ function withDesignatedPower(input: PlateSimInput, index: number, power: number)
 
 /**
  * Measure the designated source's junction temperature from a FORWARD result at probe power
- * `power`. A rect carrying `contactResistance` reads the α decoration's own label-matched
- * `contactSources.junctionTemp` — the FULL-PRECISION f64 objective, bit-equal to what the
- * returned result reports, with the D-E7-13 TEC cold-side anchoring already applied by the
- * decoration. A rect WITHOUT `contactResistance` has no decoration entry: R″ = 0 (D-E5-6, a
- * base-temperature limit) and the objective is the rect's mean base temperature over its
- * loaded cells recomputed from the PUBLISHED f32 field (`result.T` rounds on publish by
- * contract — the ≤ 1e-5 K rounding is documented and identical in both engines; the tecStages
- * Tc anchor mirrors the decoration for a usable-`tec` rect). A failed/empty forward result
- * yields NaN, which the orchestrator maps to SOLVEFOR_NOT_CONVERGED.
+ * `power`. A junction-bearing rect (lumped R″ or on-slab) reads the α decoration's own
+ * label-matched `contactSources.junctionTempPeak` — the FULL-PRECISION f64 PEAK objective
+ * (D-V4-1), bit-equal to what the returned result reports, with the D-E7-13 TEC cold-side
+ * anchoring already applied by the decoration. A rect WITHOUT a decoration entry: R″ = 0
+ * (D-E5-6, a base-temperature limit) and the objective is the rect's PEAK base temperature
+ * over its loaded cells (v0.4 gate review MAJOR-1 — the "Max junction temperature" label
+ * demands the max here too) recomputed from the PUBLISHED f32 field (`result.T` rounds on
+ * publish by contract — the ≤ 1e-5 K rounding is documented and identical in both engines;
+ * the tecStages Tc anchor mirrors the decoration for a usable-`tec` rect). A failed/empty
+ * forward result yields NaN, which the orchestrator maps to SOLVEFOR_NOT_CONVERGED.
  */
 function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
   // E8/α (D-E8-7 / D-E5-6 addendum): the source is JUNCTION-BEARING ⇔ it carries a lumped R″
@@ -1239,9 +1240,14 @@ function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
     }
   }
   // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6). This is a
-  // BASE-temperature limit (no die stack above the plate), and it stays MEAN-anchored — D-V4-1's
-  // peak objective is scoped to the junction-above-a-stack quantity (junctionTempPeak); a bare
-  // base-T limit has no ContactSourceResult entry. Recorded residual (see the lane report).
+  // BASE-temperature limit (no die stack above the plate) — and per the v0.4 gate review (lens 1
+  // MAJOR-1 + lens 2 concurrence) it is PEAK-anchored too: the UI limit says "Max junction
+  // temperature", and a mean-anchored bare-base limit would be the D-V4-1 bug class surviving in
+  // the one path the fix did not touch (converged solve, hotspot over the limit). The peak is read
+  // from the PUBLISHED f32 field over the same loaded cells (max-over-finite, the finalizeResult
+  // TbasePeak seam: -Infinity seed, n === 0 ⇒ NaN). Affine compatibility is unchanged — a bare
+  // SINGLE source has the uniform P = 0 field, so its peak is affine (same shared-intercept proof);
+  // multi-source bare inputs already route to bisection via otherPoweredSource.
   if (rect.tec != null && tecSpecUsable(rect.tec) && result.tecStages) {
     for (const s of result.tecStages) {
       if (s.label === rect.label) return s.Tc;
@@ -1249,16 +1255,16 @@ function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
   }
   const grid = { ...result.grid, solid: result.solid };
   const cells = findLoadedCells(grid, rect);
-  let sum = 0;
+  let maxT = -Infinity;
   let n = 0;
   for (const cell of cells) {
     const v = result.T[cell];
     if (Number.isFinite(v)) {
-      sum += v;
+      if (v > maxT) maxT = v;
       n++;
     }
   }
-  return n > 0 ? sum / n : NaN;
+  return n > 0 ? maxT : NaN;
 }
 
 /**

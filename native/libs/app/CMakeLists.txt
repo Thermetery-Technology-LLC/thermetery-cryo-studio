@@ -124,4 +124,11 @@ if(CRYO_BUILD_TESTS)
   if(TARGET app_loadmap_test)
     target_link_libraries(app_loadmap_test PRIVATE cryo_plate)
   endif()
+
+  # D-V4-2 (v0.4 review lens-2 MINOR-1): the app_state test pins the design-file reader's
+  # over-INT64_MAX saturation AGAINST the engine's MAX_STRUCTURAL_CELLS (the reader duplicates the
+  # ceiling because cryo_core cannot include cryo_plate — this test is the functional tie).
+  if(TARGET app_app_state_test)
+    target_link_libraries(app_app_state_test PRIVATE cryo_plate)
+  endif()
 endif()

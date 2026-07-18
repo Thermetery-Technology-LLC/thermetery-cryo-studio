@@ -427,6 +427,12 @@ export default function ControlsPanel() {
         <p className="hint">
           ≈ <span className="mono">{formatCellMemory(activeCellCap)}</span> at this cap
         </p>
+        {/* v0.4 review lens-1 NOTE-1: the cap governs the total (bounding-box) grid only — the
+            separate MAX_SOLID_CELLS solve limit still gates TOO_MANY_SOLID_CELLS. Shared fact ⇒
+            shared manifest-pinned literal (byte-verbatim in controls_panel.cpp). */}
+        <p className="hint">
+          Raising the cap does not lift the separate 600,000 solid-cell solve limit.
+        </p>
         <p className="hint">
           The browser worker is 32-bit, so a very large grid can exhaust the tab&apos;s memory.
         </p>

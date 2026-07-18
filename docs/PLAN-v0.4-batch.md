@@ -116,3 +116,47 @@ pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every 
   regenerated as `method: "bisection"` and is now EXACT (peak 274.998 vs the 275 K limit,
   −0.0015 K, at 216 W vs the affine 211 W). The single-source affine path (the solveFor unit
   tests) is unchanged (`method: "affine"`, 3 solves).
+- **2026-07-18 — v0.4 gate adversarial review disposition (2-lens, range e174c21..66b4cbd).**
+  Lens 1 (physics + solve-for correctness + determinism): FAIL-WITH-FINDINGS —
+  BLOCKER 0 | MAJOR 1 | MINOR 0 | NOTE 1. Lens 2 (cross-engine parity + contracts +
+  integration): PASS — BLOCKER 0 | MAJOR 0 | MINOR 1 | NOTE 2, with an independent FIX-NOW
+  concurrence on the same residual. Findings and dispositions:
+  - **Lens-1 MAJOR-1 (+ lens-2 residual concurrence) — FIXED NOW.** The Lane-A "recorded
+    residual" (an R″-absent, non-meshed, non-TEC designated solve-for source constrained the
+    MEAN base temperature under the "Max junction temperature" label — the D-V4-1 bug class
+    surviving in the bare-base corner, fully UI-reachable) is closed: the measureJunction
+    fallback tail is PEAK-anchored in both engines (max-over-finite, −Infinity seed,
+    n === 0 ⇒ NaN — the finalizeResult TbasePeak seam), `src/engine/plate/index.ts` /
+    `native/libs/plate/src/simulate.cpp`. Zero golden impact — both lenses independently
+    PROVED both solve-for goldens designate contactResistance-bearing dies (GPU die R″=20 /
+    die R″=25), so neither exercises the fallback and no forward-only golden calls
+    measureJunction; verified post-fix: goldens:check 32/32 with `git status validation/`
+    EMPTY. Affine compatibility per lens 1: a bare SINGLE source keeps the uniform-P=0
+    shared-intercept proof (peak affine-exact, `method:"affine"` unchanged); multi-source
+    bare inputs already bisect via otherPoweredSource — no classifier change. Tests: the
+    R″-absent solveFor test flipped from mean to peak assertions (web + native twin) and a
+    bare-die peak-vs-mean witness added per engine (achieved peak == limit bit-equal to the
+    f32-field walk; mean strictly below).
+  - **Lens-2 MINOR-1 — FIXED.** `native/libs/core/src/design_file.cpp` maxTotalCells read:
+    the raw `static_cast<int64_t>` of a double above INT64_MAX was UB (x86-64: INT64_MIN ⇒ a
+    negative cap that skipped the structural gate and refused GRID_TOO_LARGE, diverging from
+    the web's GRID_CAP_UNSUPPORTED). Now SATURATES: any value above the structural ceiling
+    lands at ceiling + 1, refusing with GRID_CAP_UNSUPPORTED identically to web. The ceiling
+    constant is duplicated in cryo_core (layering forbids including cryo_plate); the
+    app_state_test 1e19 case pins the saturated value > cryo::plate::MAX_STRUCTURAL_CELLS as
+    the functional tie.
+  - **Lens-2 NOTE-1 — FIXED.** Native reader sanitizer bounds now pinned, mirroring the web
+    designFile.test.ts: 1234567.9 → 1234567 (floor); 0 / −5 / 0.5 / "x" → absent (and clear a
+    stale override); 1e19 → saturated (the MINOR-1 case). `app_state_test.cpp` D-V4-2 block;
+    `app_app_state_test` links cryo_plate for the constant pin (the app_loadmap_test
+    precedent).
+  - **Lens-1 NOTE-1 — FIXED.** The Grid-cell-cap helper copy now discloses that the separate
+    MAX_SOLID_CELLS = 600,000 solid-cell solve limit still applies (raising the cap enlarges
+    only the total/bounding-box budget; TOO_MANY_SOLID_CELLS still gates the solve). Shared
+    fact ⇒ SHARED manifest-pinned literal ("Raising the cap does not lift the separate
+    600,000 solid-cell solve limit.") byte-verbatim in ControlsPanel.tsx /
+    controls_panel.cpp + bathStringParity.json.
+  - **Lens-2 NOTE-2 — ACCEPTED BY-DESIGN (recorded).** The native 3D-hover DDA pick vs the
+    depth-sorted splat draw can disagree by one voxel at silhouette edges / the z-cut
+    opening; the web raycasts the same InstancedMesh it renders. This is the architectural
+    web/native split the plan chose; cosmetic, sub-pixel, no fix required.

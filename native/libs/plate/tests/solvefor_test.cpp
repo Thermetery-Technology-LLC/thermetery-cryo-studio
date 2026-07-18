@@ -11,7 +11,8 @@
 //  - label-ambiguity SOLVEFOR_BAD_SOURCE paths (zero / multiple matches, non-finite limit);
 //  - affine exactness cross-checked against bisection forced onto the same E0 solve
 //    (channels present + no SatTable ⇒ CHANNEL_TABLE_MISSING ⇒ the SAME uniform-h solve);
-//  - R″-absent designated source ⇒ a base-temperature limit, NO contactSources leakage;
+//  - R″-absent designated source ⇒ a PEAK base-temperature limit (v0.4 review MAJOR-1), NO
+//    contactSources leakage; plus the bare-die peak-vs-mean witness;
 //  - SOLVEFOR_LIMIT_UNREACHABLE (allowable power 0, converged, solves == 2).
 // ============================================================================================
 #include <algorithm>
@@ -24,10 +25,12 @@
 
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
+#include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, findLoadedCells} (bare-die peak walk)
 #include "golden.hpp"
 
 namespace ct = cryo::testing;
 namespace cp = cryo::plate;
+namespace cc = cryo::conduction;
 
 namespace {
 
@@ -187,6 +190,32 @@ double junctionOf(const cryo::PlateSimResult& r, const std::string& label) {
   for (const cryo::ContactSourceResult& e : *r.contactSources)
     if (e.label.has_value() && *e.label == label) return e.junctionTempPeak;
   return std::numeric_limits<double>::quiet_NaN();
+}
+
+// PEAK + MEAN finite base T over a rect's loaded cells from the PUBLISHED f32 field — the exact
+// walk the R″-absent measureJunction fallback performs (v0.4 gate review MAJOR-1), so peak equality
+// against achievedJunctionTemp is bit-exact. Mirror of the TS basePeakMeanOf.
+struct BasePeakMean {
+  double peak;
+  double mean;
+};
+BasePeakMean basePeakMeanOf(const cryo::PlateSimResult& r, const cryo::HeatSourceRect& rect) {
+  cc::GridView gv{r.grid.nx, r.grid.ny, r.grid.nz, r.grid.dx, &r.solid};
+  const std::vector<int64_t> cells =
+      cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
+  double maxT = -std::numeric_limits<double>::infinity();
+  double sum = 0;
+  int64_t n = 0;
+  for (int64_t cell : cells) {
+    const double v = static_cast<double>(r.T[static_cast<std::size_t>(cell)]);
+    if (std::isfinite(v)) {
+      if (v > maxT) maxT = v;
+      sum += v;
+      n++;
+    }
+  }
+  const double qnan = std::numeric_limits<double>::quiet_NaN();
+  return {n > 0 ? maxT : qnan, n > 0 ? sum / static_cast<double>(n) : qnan};
 }
 
 // The strong equivalence: minus solveForResult, `a` equals a plain forward solve `b` at the
@@ -383,7 +412,9 @@ void testRAbsentBaseTempLimit() {
   base.load.sources[0].contactResistance.reset();
   const cryo::PlateSimResult fwd = cp::simulatePlate(base, std::nullopt);
   ct::check(!fwd.contactSources.has_value(), tag + ": no R\" => no contactSources (alpha rule)");
-  const double limit = fwd.TbaseAvg - 2;
+  // v0.4 gate review MAJOR-1: the R"-absent objective is the PEAK base T over the rect's cells
+  // (was the mean — the D-V4-1 bug class in the bare-base corner). Mirror of solveFor.test.ts.
+  const double limit = basePeakMeanOf(fwd, base.load.sources[0]).peak - 2;
 
   cryo::PlateSimInput input = base;
   input.solveFor = cryo::SolveForSpec{"die", limit};
@@ -391,14 +422,42 @@ void testRAbsentBaseTempLimit() {
   ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
   ct::check(!r.contactSources.has_value(), tag + ": solveFor creates NO contactSources");
   if (!r.solveForResult.has_value()) return;
-  // The R"-absent objective is measured from the PUBLISHED f32 field: <= f32-rounding from
-  // the f64 aggregate TbaseAvg (single source => identical cells).
   ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
                 std::abs(*r.solveForResult->achievedJunctionTemp - limit) <= 0.05,
-            tag + ": round trip vs the base-temperature limit");
+            tag + ": round trip vs the PEAK base-temperature limit");
+  // Achieved is BIT-equal to the f32-field peak walk the fallback performs; the mean sits
+  // strictly below it (nonuniform footprint).
+  const BasePeakMean at = basePeakMeanOf(r, base.load.sources[0]);
   ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
-                std::abs(*r.solveForResult->achievedJunctionTemp - r.TbaseAvg) <= 5e-5,
-            tag + ": achieved == TbaseAvg within f32 publish rounding");
+                *r.solveForResult->achievedJunctionTemp == at.peak,
+            tag + ": achieved == f32-field peak bit-exact");
+  ct::check(at.mean < at.peak, tag + ": mean strictly below the achieved peak");
+}
+
+void testBareDiePeakLimit() {
+  // v0.4 gate review MAJOR-1 (mirror of the web bare-die test): a plain source — no R", no slab,
+  // no TEC — with a real center-to-edge gradient, designated under a "Max junction temperature"
+  // limit. The achieved PEAK meets the limit; the MEAN (the quantity the pre-review fallback
+  // pinned to the limit) sits strictly below it.
+  const std::string tag = "bare-die-peak";
+  cryo::PlateSimInput base = e0Input();
+  base.load.sources[0].contactResistance.reset();
+  const cryo::PlateSimResult fwd = cp::simulatePlate(base, std::nullopt);
+  const BasePeakMean fwdBase = basePeakMeanOf(fwd, base.load.sources[0]);
+  ct::check(fwdBase.peak > fwdBase.mean, tag + ": nonuniform footprint sanity");
+  const double limit = fwdBase.peak - 4;
+
+  cryo::PlateSimInput input = base;
+  input.solveFor = cryo::SolveForSpec{"die", limit};
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt);
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  const BasePeakMean at = basePeakMeanOf(r, base.load.sources[0]);
+  ct::check(std::abs(at.peak - limit) <= 0.05, tag + ": achieved PEAK == limit");
+  ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
+                *r.solveForResult->achievedJunctionTemp == at.peak,
+            tag + ": achievedJunctionTemp bit-equal to the field peak");
+  ct::check(at.mean < limit, tag + ": mean strictly below the limit");
 }
 
 void testE1RoundTrip() {
@@ -478,6 +537,7 @@ int main() {
   testAuthoredAboveCap();
   testUnreachable();
   testRAbsentBaseTempLimit();
+  testBareDiePeakLimit();  // v0.4 gate review MAJOR-1
   testE1RoundTrip();
   testBathRoundTrip();
   return ct::exitCode();

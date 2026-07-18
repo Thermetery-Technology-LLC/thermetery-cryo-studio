@@ -37,6 +37,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
 
@@ -972,6 +973,44 @@ void runPlatePhases() {
     s2.loadDesign(noCap);  // s2 held 8M; loading a cap-less design must CLEAR the stale override
     check(!s2.plate.maxTotalCells.has_value(),
           "D-V4-2: loading a design without maxTotalCells clears a stale override");
+  }
+  // D-V4-2 reader sanitizer bounds (v0.4 review lens-2 NOTE-1 + MINOR-1) — mirror of the web
+  // designFile.test.ts pins: a fractional value FLOORS; 0 / negative / fractional-below-1 /
+  // non-number reject to ABSENT (and clear a stale override — load is authoritative both ways);
+  // an over-INT64_MAX value SATURATES above the structural ceiling instead of UB-narrowing to a
+  // negative cap, preserving the web's GRID_CAP_UNSUPPORTED refusal.
+  {
+    const auto designWithCap = [](const std::string& value) {
+      return std::string(R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)") +
+             R"("plate":{"maxTotalCells":)" + value + "}}";
+    };
+    // Fractional >= 1 floors (mirror: 1234567.9 -> 1234567).
+    {
+      AppState s;
+      const auto r = s.loadDesign(designWithCap("1234567.9"));
+      check(r.ok && s.plate.maxTotalCells == std::optional<int64_t>(1'234'567),
+            "D-V4-2 reader: fractional cap floors (1234567.9 -> 1234567)");
+    }
+    // 0 / -5 / 0.5 / "x" reject to absent (mirror of the web bad-value loop).
+    for (const std::string& bad : {std::string("0"), std::string("-5"), std::string("0.5"),
+                                   std::string("\"x\"")}) {
+      AppState s;
+      s.plate.maxTotalCells = 123;  // stale override — rejection must CLEAR, not keep
+      const auto r = s.loadDesign(designWithCap(bad));
+      check(r.ok && !s.plate.maxTotalCells.has_value(),
+            "D-V4-2 reader: invalid cap rejects to absent (" + bad + ")");
+    }
+    // Over-INT64_MAX (1e19): saturates ABOVE the structural ceiling — positive, > the engine's
+    // real MAX_STRUCTURAL_CELLS (the functional tie to the constant cryo_core cannot include),
+    // so voxelize refuses with GRID_CAP_UNSUPPORTED exactly like the web. The old raw cast was
+    // UB and landed INT64_MIN (negative) on x86-64, skipping the structural gate.
+    {
+      AppState s;
+      const auto r = s.loadDesign(designWithCap("1e19"));
+      check(r.ok && s.plate.maxTotalCells.has_value() && *s.plate.maxTotalCells > 0 &&
+                *s.plate.maxTotalCells > cryo::plate::MAX_STRUCTURAL_CELLS,
+            "D-V4-2 reader: over-INT64_MAX cap saturates above MAX_STRUCTURAL_CELLS (lens-2 MINOR-1)");
+    }
   }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.

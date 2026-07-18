@@ -20,9 +20,10 @@
  * no WASM. Determinism rulebook: no Date.now / Math.random (grep-guard covered).
  */
 import { describe, expect, it } from 'vitest';
-import type { PlateSimInput, PlateSimResult, SatTable } from '../types';
+import type { HeatSourceRect, PlateSimInput, PlateSimResult, SatTable } from '../types';
 import { generateSamplePlate, runPlateSim } from './index';
 import { makeBoxMesh } from './sample';
+import { findLoadedCells } from './voxelize';
 import { canonicalStringify } from '../validation/goldens';
 import { fixtureTable } from './channels/singlePhase/liquidTable.test';
 
@@ -165,6 +166,27 @@ function junctionOf(r: PlateSimResult, label: string): number {
   return e.junctionTempPeak;
 }
 
+/**
+ * PEAK finite base T over a rect's loaded cells from the PUBLISHED f32 field — the exact walk the
+ * R″-absent measureJunction fallback performs (v0.4 gate review MAJOR-1), so equality against
+ * achievedJunctionTemp is bit-exact. Mean returned alongside for the peak-vs-mean assertions.
+ */
+function basePeakMeanOf(r: PlateSimResult, rect: HeatSourceRect): { peak: number; mean: number } {
+  const cells = findLoadedCells({ ...r.grid, solid: r.solid }, rect);
+  let maxT = -Infinity;
+  let sum = 0;
+  let n = 0;
+  for (const cell of cells) {
+    const v = r.T[cell];
+    if (Number.isFinite(v)) {
+      if (v > maxT) maxT = v;
+      sum += v;
+      n++;
+    }
+  }
+  return { peak: n > 0 ? maxT : NaN, mean: n > 0 ? sum / n : NaN };
+}
+
 // ---------------------------------------------------------------------------
 // E0 — affine closed form
 // ---------------------------------------------------------------------------
@@ -266,13 +288,15 @@ describe('E5γ solveFor — E0 affine path', () => {
     expect(Math.abs(pA - pB)).toBeLessThanOrEqual(2e-4 * pA + 2e-4);
   });
 
-  it('R″-absent designated source: a base-temperature limit; solveFor creates NO contactSources', { timeout: 120_000 }, () => {
+  it('R″-absent designated source: a PEAK base-temperature limit; solveFor creates NO contactSources', { timeout: 120_000 }, () => {
     const base = e0Input();
     delete base.load.sources[0].contactResistance;
     const fwd = runPlateSim(base);
     expect(fwd.contactSources).toBeUndefined();
-    // Tj ≡ TbaseAvg when R″ = 0: self-calibrate off the aggregate (single source ⇒ equal).
-    const limit = fwd.TbaseAvg - 2;
+    // v0.4 gate review MAJOR-1: the R″-absent objective is the PEAK base T over the rect's cells
+    // (was the mean — the D-V4-1 bug class in the bare-base corner). Self-calibrate off the
+    // forward solve's f32-field peak (single source ⇒ the rect's cells are the aggregate's cells).
+    const limit = basePeakMeanOf(fwd, base.load.sources[0]).peak - 2;
     expect(limit).toBeGreaterThan(250);
 
     const withSolve = structuredClone(base);
@@ -280,13 +304,39 @@ describe('E5γ solveFor — E0 affine path', () => {
     const r = runPlateSim(withSolve);
     const sfr = r.solveForResult;
     expect(sfr?.converged).toBe(true);
-    expect(sfr?.method).toBe('affine');
+    expect(sfr?.method).toBe('affine'); // bare SINGLE source: uniform P=0 field ⇒ peak affine-exact
     // The α presence rule is untouched: no rect carries R″ ⇒ no contactSources, even under solveFor.
     expect(r.contactSources).toBeUndefined();
-    // Round trip against the aggregate TbaseAvg (single source ⇒ identical cells; the R″-absent
-    // objective is measured from the PUBLISHED f32 field, so ≤ f32-rounding from the f64 mean).
+    // Round trip: the achieved PEAK meets the limit and is bit-equal to the f32-field walk the
+    // fallback performs; the MEAN sits strictly below it (nonuniform footprint).
     expect(Math.abs(sfr!.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.05);
-    expect(sfr!.achievedJunctionTemp!).toBeCloseTo(r.TbaseAvg, 4);
+    const { peak, mean } = basePeakMeanOf(r, base.load.sources[0]);
+    expect(sfr!.achievedJunctionTemp!).toBe(peak);
+    expect(mean).toBeLessThan(sfr!.achievedJunctionTemp!);
+  });
+
+  it('D-V4-1 (gate review MAJOR-1): bare die — the limit constrains the PEAK base T, mean strictly below', { timeout: 120_000 }, () => {
+    // The bare-die shape of the reported bug: a plain source (no R″, no slab, no TEC) with a real
+    // center-to-edge gradient over its footprint, designated under a "Max junction temperature"
+    // limit. Pre-review the fallback drove the MEAN to the limit while the hotspot sat above it.
+    const base = e0Input();
+    delete base.load.sources[0].contactResistance;
+    const fwd = runPlateSim(base);
+    const fwdBase = basePeakMeanOf(fwd, base.load.sources[0]);
+    expect(fwdBase.peak).toBeGreaterThan(fwdBase.mean); // nonuniform footprint sanity
+    const limit = fwdBase.peak - 4;
+
+    const withSolve = structuredClone(base);
+    withSolve.solveFor = { label: 'die', maxJunctionTemp: limit };
+    const r = runPlateSim(withSolve);
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    const at = basePeakMeanOf(r, base.load.sources[0]);
+    // Achieved PEAK == limit (the honest objective), bit-equal to the field walk; the mean — the
+    // quantity the pre-review fallback pinned to the limit — sits strictly below it.
+    expect(Math.abs(at.peak - limit)).toBeLessThanOrEqual(0.05);
+    expect(sfr.achievedJunctionTemp!).toBe(at.peak);
+    expect(at.mean).toBeLessThan(limit);
   });
 
   it('over-range limit on the affine path clamps to the 1e6 W cap as a lower bound (review NOTE-2)', { timeout: 120_000 }, () => {
