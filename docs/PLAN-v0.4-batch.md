@@ -63,12 +63,39 @@ discipline: this plan → executor lanes → 2-lens adversarial review → gates
   lane `-Version 0.4.0` → publish (v0.3.0 release stays as history unless the user asks
   for its removal).
 
+- **D-V4-7 Solid-cell cap override (adopted 2026-07-18, post-0.4.0 — ships as 0.4.1).**
+  User decision after reading the D-V4-2 disclosure string: the 600k `MAX_SOLID_CELLS`
+  solver cap gets the SAME treatment as the grid cap — it is a web-era latency guard
+  (solid cells = CG unknowns; the E1/E4 outer loops and solve-for bisection multiply
+  per-solve cost), not a correctness limit, and it is the next wall for the triggering
+  use case (the user's pot at 0.34 mm ⇒ ~25× the 1 mm solid count ⇒ ~2–3M solid cells).
+  - Engine (identical both sides): `PlateSimInput.maxSolidCells?` — absent ⇒
+    `MAX_SOLID_CELLS` = 600,000 byte-identical INCLUDING the `TOO_MANY_SOLID_CELLS`
+    message text and its suggested-voxel-size formula (both parameterize on the effective
+    cap); a cap above `MAX_STRUCTURAL_CELLS` refuses with the existing
+    `GRID_CAP_UNSUPPORTED` (same guard as `maxTotalCells` — no new warning code).
+  - UI clamp split (extends the recorded D-V4-2 deviation): web field clamps at
+    **2,000,000** (`WEB_MAX_SOLID_CELLS_CLAMP` — preserves the shipped 600k/2.5M
+    solid:total proportion; single-threaded-worker latency caution); native clamps at the
+    structural ceiling. The D-V4-2 remediation disclosure string ("Raising the cap does
+    not lift the separate 600,000 solid-cell solve limit.") is now FALSE — remove it from
+    both engines and the manifest; the two cap fields' own helper copy carries the story.
+  - Persistence: plate-section key `maxSolidCells`, exactly the `maxTotalCells` seams
+    (web serializer/sanitizer; native reader WITH the same over-INT64 saturation, writer,
+    adoption; round-trip + bounds tests mirroring the D-V4-2 pins incl. 1e19).
+  - No golden exercises the solid cap ⇒ zero fixture changes expected (verify).
+  - Review right-sizing (per the recorded cost-control feedback): ONE combined-lens
+    adversarial review (physics/determinism + parity/contracts in a single Opus max
+    pass) — the diff is narrow and pattern-follows a just-reviewed change.
+
 ## Gates
 
 Battery unchanged (web tsc/vitest/lint/goldens/modules/manifest; native ninja + ctest -E
 gpu locally, full gpu battery in the release lane). D-V4-1's regen must leave every
 fixture WITHOUT contactSources byte-untouched, and the review verifies the peak/average
 pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every source).
+D-V4-7: additionally, a headless native proof on the triggering rig at a finer voxel
+(0.5 mm, caps raised) — the old 600k refusal must be reproduced-then-lifted.
 
 ## Revision notes
 
