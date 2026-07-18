@@ -65,7 +65,8 @@ VoxelGridEstimate voxelGridEstimate(const std::array<double, 3>& extents, double
 }
 
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
-                         std::optional<int64_t> maxTotalCells) {
+                         std::optional<int64_t> maxTotalCells,
+                         std::optional<int64_t> maxSolidCells) {
   std::vector<cryo::SimWarning> warnings;
   if (!std::isfinite(voxelSize) || voxelSize <= 0) {
     VoxelizeOutcome out;
@@ -90,6 +91,19 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
     VoxelizeOutcome out;
     out.ok = false;
     out.error = "Grid cell cap exceeds structural limit";
+    out.warnings = std::move(warnings);
+    return out;
+  }
+  // D-V4-7: effective solid-cell cap (nullopt ⇒ 600k default, byte-identical). Refuse a cap above
+  // the structural ceiling identically to maxTotalCells — the EXISTING GRID_CAP_UNSUPPORTED code
+  // (mirror of the TS voxelize; the message names the solid cap it rejected, code-only for parity).
+  const int64_t solidCap = maxSolidCells.value_or(MAX_SOLID_CELLS);
+  if (solidCap > MAX_STRUCTURAL_CELLS) {
+    warnings.push_back(
+        {"GRID_CAP_UNSUPPORTED", cryo::WarningSeverity::Critical, "Solid cell cap exceeds structural limit"});
+    VoxelizeOutcome out;
+    out.ok = false;
+    out.error = "Solid cell cap exceeds structural limit";
     out.warnings = std::move(warnings);
     return out;
   }
@@ -308,7 +322,8 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
   if (parityColumns > 0) {
     warnings.push_back({"MESH_PARITY", cryo::WarningSeverity::Warning, "mesh may not be watertight"});
   }
-  if (solidCount > MAX_SOLID_CELLS) {
+  // D-V4-7: gate on the EFFECTIVE solid cap (absent ⇒ MAX_SOLID_CELLS, byte-identical).
+  if (solidCount > solidCap) {
     warnings.push_back({"TOO_MANY_SOLID_CELLS", cryo::WarningSeverity::Critical, "Too many solid voxels"});
     VoxelizeOutcome out;
     out.ok = false;

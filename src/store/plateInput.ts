@@ -148,6 +148,13 @@ export interface PlateInputState {
    * engine honors it identically both engines; only the UI field clamp diverges (see the panel).
    */
   maxTotalCells?: number;
+  /**
+   * D-V4-7: optional solid-cell (solver-unknown) cap override. A PERSISTED plate-section field.
+   * Absent ⇒ the engine default (600k), byte-identical. Sanitized at the store boundary (finite
+   * positive integer, floored). Preserved as-authored on load even above the web UI field clamp (2M)
+   * — the engine honors it identically both engines; only the UI field clamp diverges (see the panel).
+   */
+  maxSolidCells?: number;
 }
 
 /** Minimal root-state shape consumed by every selector in this module. */
@@ -390,5 +397,7 @@ export function derivePlateInput(state: PlateSelectorState): PlateSimInput | nul
   if (plate.ihsBlock) input.ihsBlock = plate.ihsBlock;
   // D-V4-2: post-assign the grid-cell cap override iff present (absent ⇒ byte-identical input).
   if (plate.maxTotalCells !== undefined) input.maxTotalCells = plate.maxTotalCells;
+  // D-V4-7: post-assign the solid-cell cap override iff present (absent ⇒ byte-identical input).
+  if (plate.maxSolidCells !== undefined) input.maxSolidCells = plate.maxSolidCells;
   return input;
 }

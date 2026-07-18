@@ -388,6 +388,16 @@ export function formatGridCells(count: number): string {
  */
 export const WEB_MAX_TOTAL_CELLS_CLAMP = 8_000_000;
 
+/**
+ * D-V4-7: the web Solid-cell-cap UI FIELD clamp (2,000,000). DELIBERATELY below the native clamp
+ * (the structural ceiling), preserving the shipped 600k/2.5M solid:total proportion: the
+ * single-threaded WASM32 worker's per-solve latency (solid cells are the CG unknowns; the E1/E4
+ * outer loops and solve-for bisection multiply the cost) is tighter than the native app's. Same
+ * same-field-different-clamp divergence D-V4-2 recorded. The ENGINE honors any value identically;
+ * only this UI field limit diverges. A loaded design above it still runs (the panel shows a caution).
+ */
+export const WEB_MAX_SOLID_CELLS_CLAMP = 2_000_000;
+
 /** D-V4-2: approximate solver working-set memory for `cells` at ~64 B/cell (decimal MB/GB). */
 export function formatCellMemory(cells: number): string {
   const bytes = cells * 64;

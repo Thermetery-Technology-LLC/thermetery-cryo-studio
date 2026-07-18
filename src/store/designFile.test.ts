@@ -421,6 +421,36 @@ describe('parseDesignFile persisted-section presence', () => {
     expect('maxTotalCells' in parsed(json).plate.values).toBe(false);
   });
 
+  it('D-V4-7: maxSolidCells round-trips as a modeled optional; preserved above the web clamp; floored; invalid ⇒ absent', () => {
+    const snap = saveSnapshot({ plate: { ...saveSnapshot().plate, maxSolidCells: 2_000_000 } });
+    const json = serializeDesignFile(snap);
+    const design = parsed(json);
+    expect(design.plate.values.maxSolidCells).toBe(2_000_000);
+    // save → load → save is byte-identical (adoption spreads values back).
+    const rebuilt = { ...snap, plate: { ...snap.plate, ...design.plate.values } };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+    // Preserved above the web UI field clamp (2M) so a native-authored design still loads/runs on web.
+    expect(parsed(designJson({ plate: { maxSolidCells: 5_000_000 } })).plate.values.maxSolidCells).toBe(
+      5_000_000,
+    );
+    // A finite value ≥ 1 is FLOORED to an integer.
+    expect(parsed(designJson({ plate: { maxSolidCells: 1_234_567.9 } })).plate.values.maxSolidCells).toBe(
+      1_234_567,
+    );
+    // 0 / negative / fractional-below-1 / non-number ⇒ absent (the default 600k cap applies).
+    for (const bad of [0, -5, 0.5, 'x', null]) {
+      expect(
+        'maxSolidCells' in parsed(designJson({ plate: { maxSolidCells: bad } })).plate.values,
+      ).toBe(false);
+    }
+  });
+
+  it('D-V4-7: absent maxSolidCells ⇒ no key emitted (pre-V4.1 designs stay byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('maxSolidCells')).toBe(false);
+    expect('maxSolidCells' in parsed(json).plate.values).toBe(false);
+  });
+
   it('returns only independently plausible ambient fields', () => {
     expect(
       parsed(designJson({ ambient: { T: 310, relHumidity: 2 } })).ambientPatch,

@@ -737,6 +737,11 @@ struct PlateSimInput {
   /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED). Persists as an additive
   /// optional plate-section design key. Mirror of src/engine/types.ts PlateSimInput.maxTotalCells.
   std::optional<int64_t> maxTotalCells;
+  /// D-V4-7 solid-cell cap override. Absent ⇒ MAX_SOLID_CELLS (600,000), byte-identical. An explicit
+  /// value raises/lowers the solver's solid-unknown cap IDENTICALLY to the web engine; a value above
+  /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED, same guard as maxTotalCells).
+  /// Persists as an additive optional plate-section design key. Mirror of PlateSimInput.maxSolidCells.
+  std::optional<int64_t> maxSolidCells;
   /// E1: absent ⇒ E0 behavior byte-identical.
   std::optional<ChannelFlowSpec> channels;
   /// E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode Bath interior-cavity

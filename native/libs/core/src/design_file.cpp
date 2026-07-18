@@ -359,6 +359,19 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
                                 ? kMaxStructuralCells + 1
                                 : static_cast<int64_t>(v);
     }
+    // D-V4-7: solid-cell cap override — the SAME sanitizer + over-INT64_MAX saturation seam as
+    // maxTotalCells (v0.4 review lens-2 MINOR-1). A finite value >= 1 floors and saturates above the
+    // structural ceiling to ceiling + 1 (so voxelize refuses with GRID_CAP_UNSUPPORTED exactly like
+    // the web); NaN / non-finite / < 1 stays absent (⇒ engine default 600k). Mirror of
+    // sanitizePersistedPlate's maxSolidCells branch.
+    if (p.contains("maxSolidCells") && isFinite(p["maxSolidCells"]) &&
+        p["maxSolidCells"].get<double>() >= 1.0) {
+      constexpr int64_t kMaxStructuralCells = 2'147'483'647;
+      const double v = std::floor(p["maxSolidCells"].get<double>());
+      plate.maxSolidCells = v > static_cast<double>(kMaxStructuralCells)
+                                ? kMaxStructuralCells + 1
+                                : static_cast<int64_t>(v);
+    }
     if (p.contains("meshName") && p["meshName"].is_string())
       plate.meshName = p["meshName"].get<std::string>();
 

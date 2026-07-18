@@ -95,6 +95,7 @@ export function voxelize(
   mesh: TriangleMesh,
   voxelSize: number,
   maxTotalCells?: number,
+  maxSolidCells?: number,
 ): VoxelizeOutcome {
   const warnings: SimWarning[] = [];
   if (!Number.isFinite(voxelSize) || voxelSize <= 0) {
@@ -116,6 +117,21 @@ export function voxelize(
         `structural limit (linear cell indices must fit a signed 32-bit integer). Lower the cap.`,
     });
     return { ok: false, error: 'Grid cell cap exceeds structural limit', warnings };
+  }
+  // D-V4-7: the effective solid-cell cap. Absent ⇒ the 600k default (byte-identical, including the
+  // TOO_MANY_SOLID_CELLS message text below). Like the total cap, an explicit value is honored up to
+  // the structural ceiling; above it the same index arithmetic would overflow, so refuse with the
+  // EXISTING GRID_CAP_UNSUPPORTED (no new code) — the message names the SOLID cap it rejected.
+  const solidCap = maxSolidCells ?? MAX_SOLID_CELLS;
+  if (solidCap > MAX_STRUCTURAL_CELLS) {
+    warnings.push({
+      code: 'GRID_CAP_UNSUPPORTED',
+      severity: 'critical',
+      message:
+        `Solid cell cap ${solidCap.toLocaleString()} exceeds the ${MAX_STRUCTURAL_CELLS.toLocaleString()}-cell ` +
+        `structural limit (linear cell indices must fit a signed 32-bit integer). Lower the cap.`,
+    });
+    return { ok: false, error: 'Solid cell cap exceeds structural limit', warnings };
   }
   const { min, max } = meshBounds(mesh);
   for (let a = 0; a < 3; a++) {
@@ -320,13 +336,15 @@ export function voxelize(
         `jittering; the mesh may not be watertight. Unmatched crossings were dropped in those columns.`,
     });
   }
-  if (solidCount > MAX_SOLID_CELLS) {
-    const suggested = voxelSize * Math.cbrt(solidCount / MAX_SOLID_CELLS);
+  // D-V4-7: gate on the EFFECTIVE solid cap (absent ⇒ MAX_SOLID_CELLS, byte-identical including the
+  // message text and the suggested-voxel-size formula, both parameterized on `solidCap`).
+  if (solidCount > solidCap) {
+    const suggested = voxelSize * Math.cbrt(solidCount / solidCap);
     warnings.push({
       code: 'TOO_MANY_SOLID_CELLS',
       severity: 'critical',
       message:
-        `${solidCount.toLocaleString()} solid voxels exceed the ${MAX_SOLID_CELLS.toLocaleString()}-cell ` +
+        `${solidCount.toLocaleString()} solid voxels exceed the ${solidCap.toLocaleString()}-cell ` +
         `solver cap. Use a coarser voxel size (≥ ~${(suggested * 1000).toFixed(2)} mm).`,
     });
     return { ok: false, error: 'Too many solid voxels', warnings };

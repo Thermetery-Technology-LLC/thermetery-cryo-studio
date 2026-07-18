@@ -10,6 +10,7 @@ import {
   WETTED_SELECT_OPTIONS,
   bathPressureFloorNote,
   channelsCardPresentation,
+  WEB_MAX_SOLID_CELLS_CLAMP,
   WEB_MAX_TOTAL_CELLS_CLAMP,
   defaultPouredValue,
   estimateGridCells,
@@ -256,6 +257,8 @@ describe('Plate Controls and Channels presentation', () => {
     expect(formatCellMemory(8_000_000)).toBe('512 MB');
     expect(formatCellMemory(40_000_000)).toBe('2.6 GB');
     expect(WEB_MAX_TOTAL_CELLS_CLAMP).toBe(8_000_000);
+    // D-V4-7: the web solid-cell field clamp preserves the shipped 600k/2.5M solid:total proportion.
+    expect(WEB_MAX_SOLID_CELLS_CLAMP).toBe(2_000_000);
   });
 
   it('formats box/sphere ports byte-exactly', () => {

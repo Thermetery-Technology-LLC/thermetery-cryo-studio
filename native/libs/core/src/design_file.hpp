@@ -90,6 +90,8 @@ class DesignFile {
     std::optional<IhsBlockSpec> ihsBlock;
     /// D-V4-2: grid-cell cap override — a MODELED optional (absent ⇒ engine default 2.5M).
     std::optional<int64_t> maxTotalCells;
+    /// D-V4-7: solid-cell cap override — a MODELED optional (absent ⇒ engine default 600k).
+    std::optional<int64_t> maxSolidCells;
     std::optional<std::string> meshName;
   };
   const PlateView& plate() const { return plate_; }

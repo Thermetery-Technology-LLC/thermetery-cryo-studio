@@ -501,6 +501,8 @@ export interface DesignSavePlate {
   ihsBlock?: PlateInputState['ihsBlock'];
   /** D-V4-2: grid-cell cap override; present-IFF-set (absent ⇒ byte-identical, engine default). */
   maxTotalCells?: PlateInputState['maxTotalCells'];
+  /** D-V4-7: solid-cell cap override; present-IFF-set (absent ⇒ byte-identical, engine default). */
+  maxSolidCells?: PlateInputState['maxSolidCells'];
   meshName: string | null;
   meshImport: MeshImportSettings;
   channels: PlateChannelsUI;
@@ -539,6 +541,9 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         // D-V4-2: present-IFF an override is set — undefined is dropped by JSON.stringify, so
         // pre-V4 designs (and any design leaving the default cap) stay byte-identical.
         maxTotalCells: snapshot.plate.maxTotalCells,
+        // D-V4-7: solid-cell cap override — emitted right after maxTotalCells (same key order both
+        // engines), present-IFF-set (undefined dropped by JSON.stringify ⇒ byte-identical when absent).
+        maxSolidCells: snapshot.plate.maxSolidCells,
         meshName: snapshot.plate.meshName,
         meshImport: snapshot.plate.meshImport,
         channels: serializeChannelsSection(snapshot.plate.channels),

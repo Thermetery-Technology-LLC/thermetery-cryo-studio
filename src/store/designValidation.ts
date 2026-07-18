@@ -18,6 +18,8 @@ export interface PersistedPlatePatch {
   ihsBlock: IhsBlockSpec;
   /** D-V4-2: grid-cell cap override — a modeled optional (absent ⇒ engine default 2.5M). */
   maxTotalCells: number;
+  /** D-V4-7: solid-cell cap override — a modeled optional (absent ⇒ engine default 600k). */
+  maxSolidCells: number;
 }
 
 /** Match native DesignFile: missing/non-numeric is legacy v1; numeric tokens truncate. */
@@ -142,6 +144,12 @@ export function sanitizePersistedPlate(
   // amendment: no engine divergence); the engine itself refuses only above the structural ceiling.
   if (finiteNumber(plate.maxTotalCells) && plate.maxTotalCells >= 1) {
     patch.maxTotalCells = Math.floor(plate.maxTotalCells);
+  }
+
+  // D-V4-7: solid-cell cap override — same sanitizer as maxTotalCells (finite ≥ 1 floors; anything
+  // else absent ⇒ the engine default 600k). Preserved as-authored even above the web UI clamp (2M).
+  if (finiteNumber(plate.maxSolidCells) && plate.maxSolidCells >= 1) {
+    patch.maxSolidCells = Math.floor(plate.maxSolidCells);
   }
 
   return patch;
