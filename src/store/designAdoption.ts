@@ -46,6 +46,8 @@ export function planDesignAdoption<TPlate extends PlateMeshTransitionState>(
   // D-V4-2: maxTotalCells is likewise a MODELED optional — a loaded design's absence must CLEAR a
   // stale override (load is authoritative both ways, like ihsBlock above).
   withPersistedValues.maxTotalCells = design.plate.values.maxTotalCells;
+  // D-V4-7: maxSolidCells is a MODELED optional too — same clear-stale rule (load authoritative).
+  withPersistedValues.maxSolidCells = design.plate.values.maxSolidCells;
   if (design.plate.channels.present) {
     withPersistedValues.channels = design.plate.channels.value as PlateChannelsUI;
   }

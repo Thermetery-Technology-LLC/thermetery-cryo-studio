@@ -11,6 +11,7 @@ import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/ma
 import ChannelsCard from './ChannelsCard';
 import NumberField from './NumberField';
 import {
+  WEB_MAX_SOLID_CELLS_CLAMP,
   WEB_MAX_TOTAL_CELLS_CLAMP,
   WETTED_HELP,
   WETTED_SELECT_OPTIONS,
@@ -28,7 +29,7 @@ import {
   type PlateControlIntent,
   type WettedSelection,
 } from './platePanelModel';
-import { MAX_TOTAL_CELLS } from '../../engine/plate/voxelize';
+import { MAX_SOLID_CELLS, MAX_TOTAL_CELLS } from '../../engine/plate/voxelize';
 
 function dispatchPlateControlIntent(intent: PlateControlIntent): void {
   const state = useAppStore.getState();
@@ -78,6 +79,9 @@ export default function ControlsPanel() {
   // at the web ceiling, but a loaded design may carry more (preserved by the sanitizer) — hence the
   // over-ceiling caution below.
   const activeCellCap = plate.maxTotalCells ?? MAX_TOTAL_CELLS;
+  // D-V4-7: the ACTIVE solid-cell cap (override or the engine default). Field clamps at the web
+  // ceiling (2M); a loaded design may carry more (preserved by the sanitizer) — hence the caution.
+  const activeSolidCap = plate.maxSolidCells ?? MAX_SOLID_CELLS;
 
   const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running;
   const progressPct = plate.progress?.pct ?? null;
@@ -407,7 +411,7 @@ export default function ControlsPanel() {
         {cellEstimate !== null ? (
           <p className="hint">
             grid ≈ <span className="mono">{formatGridCells(cellEstimate)}</span> cells
-            {gridCellCapNote(cellEstimate, activeCellCap)}
+            {gridCellCapNote(cellEstimate, activeCellCap, activeSolidCap)}
           </p>
         ) : null}
       </div>
@@ -427,12 +431,9 @@ export default function ControlsPanel() {
         <p className="hint">
           ≈ <span className="mono">{formatCellMemory(activeCellCap)}</span> at this cap
         </p>
-        {/* v0.4 review lens-1 NOTE-1: the cap governs the total (bounding-box) grid only — the
-            separate MAX_SOLID_CELLS solve limit still gates TOO_MANY_SOLID_CELLS. Shared fact ⇒
-            shared manifest-pinned literal (byte-verbatim in controls_panel.cpp). */}
-        <p className="hint">
-          Raising the cap does not lift the separate 600,000 solid-cell solve limit.
-        </p>
+        {/* D-V4-7: the old solid-cell-solve-limit disclosure hint is now FALSE (the Solid cell cap
+            field below lifts that limit) — removed from both engines + the manifest; the two cap
+            fields' own helper copy carries the story. */}
         <p className="hint">
           The browser worker is 32-bit, so a very large grid can exhaust the tab&apos;s memory.
         </p>
@@ -440,6 +441,34 @@ export default function ControlsPanel() {
           <p className="warn-text">
             This design&apos;s cap exceeds the {formatGridCells(WEB_MAX_TOTAL_CELLS_CLAMP)}-cell
             browser ceiling; it will still run but may be slow or exhaust memory.
+          </p>
+        ) : null}
+      </div>
+
+      {/* D-V4-7: Solid cell cap — the solver-unknown (CG) cap. Web field clamps at 2M (single-
+          threaded-worker latency); native clamps at the structural ceiling (same-field-different-
+          clamp divergence D-V4-2 recorded). The label is the shared manifest-pinned literal. */}
+      <div className="pl-field">
+        <label htmlFor="pl-solidcap">Solid cell cap</label>
+        <NumberField
+          value={activeSolidCap}
+          digits={0}
+          min={1}
+          max={WEB_MAX_SOLID_CELLS_CLAMP}
+          step={100_000}
+          ariaLabel="Solid cell cap"
+          onCommit={(cells) => setPlate({ maxSolidCells: cells })}
+        />
+        {/* Manifest-pinned shared literal — a JS string (not JSX text) so the apostrophe is the
+            byte the native twin + bathStringParity.json carry, not an &apos; entity. */}
+        <p className="hint">{"Solid cells are the linear solver's unknowns."}</p>
+        <p className="hint">
+          The browser worker solves on one thread, so a large solid count means long solves.
+        </p>
+        {activeSolidCap > WEB_MAX_SOLID_CELLS_CLAMP ? (
+          <p className="warn-text">
+            This design&apos;s cap exceeds the {formatGridCells(WEB_MAX_SOLID_CELLS_CLAMP)}-cell
+            browser ceiling; it will still run but may be very slow.
           </p>
         ) : null}
       </div>

@@ -73,10 +73,10 @@ function errorResult(message: string): PlateSimResult {
 }
 
 /**
- * D-V4-2: store-boundary sanitizer for the grid-cell cap override. A finite value ≥ 1 is FLOORED to
- * an integer; NaN / non-finite / < 1 (0, negative, fractional-below-one) clears the override
- * (undefined ⇒ absent ⇒ the engine default 2.5M). Mirrors the design-load sanitizer in
- * designValidation.ts so the UI and load boundaries agree. No structural-ceiling clamp here — the
+ * D-V4-2/D-V4-7: store-boundary sanitizer for the total- and solid-cell cap overrides. A finite
+ * value ≥ 1 is FLOORED to an integer; NaN / non-finite / < 1 (0, negative, fractional-below-one)
+ * clears the override (undefined ⇒ absent ⇒ the engine default). Mirrors the design-load sanitizer
+ * in designValidation.ts so the UI and load boundaries agree. No structural-ceiling clamp here — the
  * engine refuses caps above the structural limit identically in both engines (GRID_CAP_UNSUPPORTED).
  */
 function sanitizeCellCap(value: number | undefined): number | undefined {
@@ -89,11 +89,12 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
     plateInputRevision: 0,
     setPlate: (patch) => {
       const state = get();
-      // D-V4-2: sanitize the cap override when the patch touches it (store boundary).
-      const clean =
-        'maxTotalCells' in patch
-          ? { ...patch, maxTotalCells: sanitizeCellCap(patch.maxTotalCells) }
-          : patch;
+      // D-V4-2/D-V4-7: sanitize the cap overrides when the patch touches them (store boundary).
+      let clean = patch;
+      if ('maxTotalCells' in clean)
+        clean = { ...clean, maxTotalCells: sanitizeCellCap(clean.maxTotalCells) };
+      if ('maxSolidCells' in clean)
+        clean = { ...clean, maxSolidCells: sanitizeCellCap(clean.maxSolidCells) };
       set({
         plate: { ...state.plate, ...clean },
         plateInputRevision: state.plateInputRevision + 1,

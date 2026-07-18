@@ -991,9 +991,10 @@ void runPlatePhases() {
       check(r.ok && s.plate.maxTotalCells == std::optional<int64_t>(1'234'567),
             "D-V4-2 reader: fractional cap floors (1234567.9 -> 1234567)");
     }
-    // 0 / -5 / 0.5 / "x" reject to absent (mirror of the web bad-value loop).
+    // 0 / -5 / 0.5 / "x" / null reject to absent (mirror of the web bad-value loop; `null` added
+    // at the D-V4-7 review NOTE-2 — the web twin always iterated [0,-5,0.5,'x',null]).
     for (const std::string& bad : {std::string("0"), std::string("-5"), std::string("0.5"),
-                                   std::string("\"x\"")}) {
+                                   std::string("\"x\""), std::string("null")}) {
       AppState s;
       s.plate.maxTotalCells = 123;  // stale override — rejection must CLEAR, not keep
       const auto r = s.loadDesign(designWithCap(bad));
@@ -1010,6 +1011,59 @@ void runPlatePhases() {
       check(r.ok && s.plate.maxTotalCells.has_value() && *s.plate.maxTotalCells > 0 &&
                 *s.plate.maxTotalCells > cryo::plate::MAX_STRUCTURAL_CELLS,
             "D-V4-2 reader: over-INT64_MAX cap saturates above MAX_STRUCTURAL_CELLS (lens-2 MINOR-1)");
+    }
+  }
+  // D-V4-7: maxSolidCells round-trips through serializeDesign → loadDesign (a modeled optional);
+  // absent ⇒ no key (byte-identical to pre-V4.1), and load is authoritative both ways.
+  {
+    AppState s;
+    const DemoDesign& demo = demos().front();
+    s.setGraph(demo.nodes, demo.edges);
+    s.plate.maxSolidCells = 2'000'000;
+    const std::string withCap = s.serializeDesign();
+    check(withCap.find("maxSolidCells") != std::string::npos,
+          "D-V4-7: serializeDesign emits maxSolidCells when set");
+    AppState s2;
+    const auto r = s2.loadDesign(withCap);
+    check(r.ok && s2.plate.maxSolidCells == std::optional<int64_t>(2'000'000),
+          "D-V4-7: maxSolidCells round-trips through load");
+    AppState s3;
+    s3.setGraph(demo.nodes, demo.edges);
+    const std::string noCap = s3.serializeDesign();
+    check(noCap.find("maxSolidCells") == std::string::npos,
+          "D-V4-7: absent maxSolidCells emits no key (byte-identical to pre-V4.1)");
+    s2.loadDesign(noCap);  // s2 held 2M; loading a cap-less design must CLEAR the stale override
+    check(!s2.plate.maxSolidCells.has_value(),
+          "D-V4-7: loading a design without maxSolidCells clears a stale override");
+  }
+  // D-V4-7 reader sanitizer bounds — mirror of the web designFile.test.ts + the D-V4-2 native block:
+  // a fractional value FLOORS; 0 / negative / fractional-below-1 / non-number reject to ABSENT (and
+  // clear a stale override); an over-INT64_MAX value SATURATES above the structural ceiling.
+  {
+    const auto designWithSolidCap = [](const std::string& value) {
+      return std::string(R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)") +
+             R"("plate":{"maxSolidCells":)" + value + "}}";
+    };
+    {
+      AppState s;
+      const auto r = s.loadDesign(designWithSolidCap("1234567.9"));
+      check(r.ok && s.plate.maxSolidCells == std::optional<int64_t>(1'234'567),
+            "D-V4-7 reader: fractional solid cap floors (1234567.9 -> 1234567)");
+    }
+    for (const std::string& bad : {std::string("0"), std::string("-5"), std::string("0.5"),
+                                   std::string("\"x\""), std::string("null")}) {
+      AppState s;
+      s.plate.maxSolidCells = 123;  // stale override — rejection must CLEAR, not keep
+      const auto r = s.loadDesign(designWithSolidCap(bad));
+      check(r.ok && !s.plate.maxSolidCells.has_value(),
+            "D-V4-7 reader: invalid solid cap rejects to absent (" + bad + ")");
+    }
+    {
+      AppState s;
+      const auto r = s.loadDesign(designWithSolidCap("1e19"));
+      check(r.ok && s.plate.maxSolidCells.has_value() && *s.plate.maxSolidCells > 0 &&
+                *s.plate.maxSolidCells > cryo::plate::MAX_STRUCTURAL_CELLS,
+            "D-V4-7 reader: over-INT64_MAX solid cap saturates above MAX_STRUCTURAL_CELLS");
     }
   }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,

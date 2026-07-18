@@ -395,8 +395,9 @@ function runPlateSimForward(
 
   // --- voxelize ---------------------------------------------------------------
   progress(2, 'voxelizing mesh');
-  // D-V4-2: pass the optional cell-cap override through (absent ⇒ MAX_TOTAL_CELLS, byte-identical).
-  const vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells);
+  // D-V4-2/D-V4-7: pass the optional total- and solid-cell cap overrides through (both absent ⇒
+  // MAX_TOTAL_CELLS / MAX_SOLID_CELLS, byte-identical).
+  const vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells, input.maxSolidCells);
   warnings.push(...vox.warnings);
   if (!vox.ok) return emptyResult(vox.error, warnings);
   let grid = vox.grid;

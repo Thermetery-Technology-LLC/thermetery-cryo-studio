@@ -8,6 +8,7 @@ import {
   classifyVoids,
   collectBoundaryFaces,
   findLoadedCells,
+  MAX_SOLID_CELLS,
   MAX_STRUCTURAL_CELLS,
   MAX_TOTAL_CELLS,
   VOID_INTERNAL,
@@ -123,6 +124,46 @@ describe('voxelize', () => {
     const ok = voxelize(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3, MAX_STRUCTURAL_CELLS);
     expect(ok.ok).toBe(true); // exactly at the ceiling is allowed
     const over = voxelize(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3, MAX_STRUCTURAL_CELLS + 1);
+    expect(over.ok).toBe(false);
+    expect(over.warnings.some((w) => w.code === 'GRID_CAP_UNSUPPORTED' && w.severity === 'critical')).toBe(true);
+  });
+
+  it('D-V4-7: maxSolidCells parameterizes TOO_MANY_SOLID_CELLS — a downward cap refuses (small grid, no giant mesh)', () => {
+    const box = makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]); // 10×10×10 = 1000 solid voxels
+    // Absent ⇒ default 600k: a 1000-solid grid passes.
+    expect(voxelize(box, 1e-3).ok).toBe(true);
+    // A DOWNWARD override (100 < 1000) refuses with the parameterized cap + suggested voxel size.
+    const down = voxelize(box, 1e-3, undefined, 100);
+    expect(down.ok).toBe(false);
+    const w = down.warnings.find((x) => x.code === 'TOO_MANY_SOLID_CELLS');
+    expect(w?.severity).toBe('critical');
+    expect(w?.message).toContain('100-cell'); // the OVERRIDE cap, not 600,000
+    // Suggested voxel size = voxelSize · cbrt(solidCount / cap) = 1e-3 · cbrt(1000/100).
+    const suggestedMm = (1e-3 * Math.cbrt(1000 / 100)) * 1000;
+    expect(w?.message).toContain(`${suggestedMm.toFixed(2)} mm`);
+    // An UPWARD override (2000 > 1000) clears the refusal on the same small grid.
+    expect(voxelize(box, 1e-3, undefined, 2000).ok).toBe(true);
+  });
+
+  it('D-V4-7: absent maxSolidCells is byte-identical to the default 600k cap (message text embeds the default)', () => {
+    const box = makeBoxMesh([0, 0, 0], [0.09, 0.09, 0.09]); // 90³ = 729,000 solid > 600,000
+    const a = voxelize(box, 1e-3);
+    const b = voxelize(box, 1e-3, undefined, MAX_SOLID_CELLS);
+    expect(a.ok).toBe(false);
+    expect(b.ok).toBe(false);
+    const wa = a.warnings.find((x) => x.code === 'TOO_MANY_SOLID_CELLS');
+    const wb = b.warnings.find((x) => x.code === 'TOO_MANY_SOLID_CELLS');
+    expect(wa?.message).toBe(wb?.message); // absent ⇒ default, identical text
+    expect(wa?.message).toContain(MAX_SOLID_CELLS.toLocaleString()); // default cap embedded
+    // A raised solid cap above the solid count clears the same >600k grid.
+    expect(voxelize(box, 1e-3, undefined, 800_000).ok).toBe(true);
+  });
+
+  it('D-V4-7: the engine REFUSES a solid cap above the structural int32 ceiling (GRID_CAP_UNSUPPORTED)', () => {
+    const box = makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]);
+    const ok = voxelize(box, 1e-3, undefined, MAX_STRUCTURAL_CELLS);
+    expect(ok.ok).toBe(true); // exactly at the ceiling is allowed
+    const over = voxelize(box, 1e-3, undefined, MAX_STRUCTURAL_CELLS + 1);
     expect(over.ok).toBe(false);
     expect(over.warnings.some((w) => w.code === 'GRID_CAP_UNSUPPORTED' && w.severity === 'critical')).toBe(true);
   });

@@ -57,10 +57,13 @@ struct VoxelizeOutcome {
 
 /// Voxelize a triangle soup at the given uniform edge length (m). Enforces the cell caps
 /// (over-cap ⇒ ok=false with the same error text the TS emits). D-V4-2: `maxTotalCells` overrides
-/// the total-cell cap (nullopt ⇒ MAX_TOTAL_CELLS, byte-identical); a cap above MAX_STRUCTURAL_CELLS
-/// is refused (GRID_CAP_UNSUPPORTED). Mirror of the TS voxelize(mesh, voxelSize, maxTotalCells?).
+/// the total-cell cap (nullopt ⇒ MAX_TOTAL_CELLS, byte-identical); D-V4-7: `maxSolidCells` overrides
+/// the solid-cell (solver-unknown) cap (nullopt ⇒ MAX_SOLID_CELLS, byte-identical). A cap above
+/// MAX_STRUCTURAL_CELLS is refused (GRID_CAP_UNSUPPORTED). Mirror of the TS
+/// voxelize(mesh, voxelSize, maxTotalCells?, maxSolidCells?).
 VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
-                         std::optional<int64_t> maxTotalCells = std::nullopt);
+                         std::optional<int64_t> maxTotalCells = std::nullopt,
+                         std::optional<int64_t> maxSolidCells = std::nullopt);
 
 // ---------------------------------------------------------------------------
 // E8/α — meshed IHS-slab augmentation (D-E8-1) + coverage geometry (D-E8-2/4).

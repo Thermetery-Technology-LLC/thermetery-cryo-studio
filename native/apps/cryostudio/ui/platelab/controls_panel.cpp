@@ -658,9 +658,10 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     if (const std::optional<double> cellEstimate =
             estimateGridCells(plate.meshBounds, plate.voxelSize)) {
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
-      // D-V4-2: the note reflects the ACTIVE cap (override or the 2.5M default).
+      // D-V4-2/D-V4-7: the note reflects the ACTIVE caps (overrides or the 2.5M/600k defaults).
       if (const std::optional<std::string> cap = gridCellCapNote(
-              *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS)))
+              *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS),
+              plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS)))
         note += *cap;
       hintText(note);
     }
@@ -679,11 +680,25 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
     hintText("Solver working set is about 64 B per cell.");
     hintText("≈ " + formatCellMemory(static_cast<double>(activeCellCap)) + " at this cap");
-    // v0.4 review lens-1 NOTE-1: the cap governs the total (bounding-box) grid only — the separate
-    // MAX_SOLID_CELLS solve limit still gates TOO_MANY_SOLID_CELLS. Shared manifest-pinned literal
-    // (byte-verbatim in ControlsPanel.tsx).
-    hintText("Raising the cap does not lift the separate 600,000 solid-cell solve limit.");
+    // D-V4-7: the old solid-cell-solve-limit disclosure hint is now FALSE (the Solid cell cap field
+    // below lifts that limit) — removed from both engines + the manifest; the two cap fields' own
+    // helper copy carries the story.
     hintText("The GPU backend pairs well with large grids.");
+  }
+
+  // ---- Solid cell cap (D-V4-7, mirror of ControlsPanel.tsx) ----
+  {
+    mutedText("Solid cell cap");
+    const int64_t activeSolidCap = plate.maxSolidCells.value_or(cryo::plate::MAX_SOLID_CELLS);
+    // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
+    // field's 2M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
+    if (auto v = plateNumberField(ui, "Solid cell cap", static_cast<double>(activeSolidCap), 0, 1.0,
+                                  static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS), "")) {
+      plate.maxSolidCells = static_cast<int64_t>(std::floor(*v));
+      inputChanged = true;
+    }
+    hintText("Solid cells are the linear solver's unknowns.");
+    hintText("The GPU backend handles large solid counts best.");
   }
 
   // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----

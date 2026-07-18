@@ -34,6 +34,9 @@ std::optional<std::string> gridCellCapNote(double count);
 /// this header does not pull in cryo/plate/voxelize.hpp (cryo_app PRIVATE-links cryo_plate, so its
 /// include dir does not propagate to cryo_app-only translation units); the .cpp resolves the cap.
 std::optional<std::string> gridCellCapNote(double count, int64_t cap);
+/// D-V4-7 (review MINOR-1): the note against EXPLICIT active total AND solid caps — both branches
+/// track the user's overrides. Same overload idiom (defaults resolve in the .cpp, not here).
+std::optional<std::string> gridCellCapNote(double count, int64_t cap, int64_t solidCap);
 double fromGs(double gramsPerSecond);
 std::string portReadout(const std::optional<cryo::PortRegion>& region);
 

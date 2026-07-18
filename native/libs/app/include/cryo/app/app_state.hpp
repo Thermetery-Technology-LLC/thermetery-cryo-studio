@@ -255,6 +255,11 @@ struct PlateLabState {
   /// identically to the web engine; only the UI field clamp diverges (native clamps at the
   /// structural ceiling, web at 8M — see the controls panel).
   std::optional<int64_t> maxTotalCells;
+  /// D-V4-7 solid-cell (solver-unknown) cap override. A PERSISTED plate-section field. Absent ⇒
+  /// engine default (600k), byte-identical. Sanitized at the store boundary (finite positive integer,
+  /// floored). Honored identically to the web engine; only the UI field clamp diverges (native clamps
+  /// at the structural ceiling, web at 2M — see the controls panel).
+  std::optional<int64_t> maxSolidCells;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,

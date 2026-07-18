@@ -63,12 +63,39 @@ discipline: this plan → executor lanes → 2-lens adversarial review → gates
   lane `-Version 0.4.0` → publish (v0.3.0 release stays as history unless the user asks
   for its removal).
 
+- **D-V4-7 Solid-cell cap override (adopted 2026-07-18, post-0.4.0 — ships as 0.4.1).**
+  User decision after reading the D-V4-2 disclosure string: the 600k `MAX_SOLID_CELLS`
+  solver cap gets the SAME treatment as the grid cap — it is a web-era latency guard
+  (solid cells = CG unknowns; the E1/E4 outer loops and solve-for bisection multiply
+  per-solve cost), not a correctness limit, and it is the next wall for the triggering
+  use case (the user's pot at 0.34 mm ⇒ ~25× the 1 mm solid count ⇒ ~2–3M solid cells).
+  - Engine (identical both sides): `PlateSimInput.maxSolidCells?` — absent ⇒
+    `MAX_SOLID_CELLS` = 600,000 byte-identical INCLUDING the `TOO_MANY_SOLID_CELLS`
+    message text and its suggested-voxel-size formula (both parameterize on the effective
+    cap); a cap above `MAX_STRUCTURAL_CELLS` refuses with the existing
+    `GRID_CAP_UNSUPPORTED` (same guard as `maxTotalCells` — no new warning code).
+  - UI clamp split (extends the recorded D-V4-2 deviation): web field clamps at
+    **2,000,000** (`WEB_MAX_SOLID_CELLS_CLAMP` — preserves the shipped 600k/2.5M
+    solid:total proportion; single-threaded-worker latency caution); native clamps at the
+    structural ceiling. The D-V4-2 remediation disclosure string ("Raising the cap does
+    not lift the separate 600,000 solid-cell solve limit.") is now FALSE — remove it from
+    both engines and the manifest; the two cap fields' own helper copy carries the story.
+  - Persistence: plate-section key `maxSolidCells`, exactly the `maxTotalCells` seams
+    (web serializer/sanitizer; native reader WITH the same over-INT64 saturation, writer,
+    adoption; round-trip + bounds tests mirroring the D-V4-2 pins incl. 1e19).
+  - No golden exercises the solid cap ⇒ zero fixture changes expected (verify).
+  - Review right-sizing (per the recorded cost-control feedback): ONE combined-lens
+    adversarial review (physics/determinism + parity/contracts in a single Opus max
+    pass) — the diff is narrow and pattern-follows a just-reviewed change.
+
 ## Gates
 
 Battery unchanged (web tsc/vitest/lint/goldens/modules/manifest; native ninja + ctest -E
 gpu locally, full gpu battery in the release lane). D-V4-1's regen must leave every
 fixture WITHOUT contactSources byte-untouched, and the review verifies the peak/average
 pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every source).
+D-V4-7: additionally, a headless native proof on the triggering rig at a finer voxel
+(0.5 mm, caps raised) — the old 600k refusal must be reproduced-then-lifted.
 
 ## Revision notes
 
@@ -160,3 +187,32 @@ pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every 
     depth-sorted splat draw can disagree by one voxel at silhouette edges / the z-cut
     opening; the web raycasts the same InstancedMesh it renders. This is the architectural
     web/native split the plan chose; cosmetic, sub-pixel, no fix required.
+- **2026-07-18 — D-V4-7 combined-lens adversarial review disposition (range 27d79af..bba4940).**
+  Verdict: PASS — BLOCKER 0 | MAJOR 0 | MINOR 1 | NOTE 4. Findings and dispositions:
+  - **MINOR-1 — FIXED in remediation.** `gridCellCapNote`'s solid-cap advisory branch was
+    hardcoded to the default 600k in BOTH engines (identically — no cross-engine divergence),
+    decoupling the voxel-size hint from the D-V4-7 override in both directions (over-warn on a
+    raised cap along the feature's flagship path; silent under-warn on a lowered one). Fixed:
+    a third `solidCap` parameter in both engines (`platePanelModel.ts` /
+    `plate_panel_model.{hpp,cpp}` — the native default-resolving overload idiom preserved), the
+    two call sites thread the ACTIVE solid cap, and the pinned tests gained raised-cap
+    (no over-warn), lowered-cap (fires below 600k), and total-breach-wins assertions each side.
+    Strings unchanged ⇒ no manifest edit.
+  - **NOTE-1 — FIXED.** The genuinely-shared hint "Solid cells are the linear solver's
+    unknowns." is now manifest-pinned (the D-V4-2 both-shared-literals standard); the web JSX
+    carries it as a JS string literal so the apostrophe byte matches the native twin.
+  - **NOTE-2 — FIXED.** The native reader-bounds bad-value lists (D-V4-7 AND the pre-existing
+    D-V4-2 block, which had the same asymmetry) gained the JSON-`null` case the web twin always
+    had; `isFinite`'s `is_number()` guard rejects it to absent by construction.
+  - **NOTE-3 — CLOSED (gate proof executed by the orchestrator).** The headless native
+    reproduce-then-lift proof on the triggering rig at 0.5 mm: with grid-only caps raised the
+    old TOO_MANY_SOLID_CELLS refusal was reproduced; with `maxSolidCells` 2,000,000 the solve
+    completed — ok=1, grid 132×132×162 = 2.82M total / 1,541,060 solid, 179 iters, die
+    junction −52.48 °C peak / −54.52 °C average.
+  - **NOTE-4 — ACCEPTED BY-DESIGN (recorded).** `WEB_MAX_SOLID_CELLS_CLAMP` (2,000,000) sits
+    BELOW the plan's stated triggering size (~2–3M solid at 0.34 mm): intentional. The web
+    FIELD cannot enter the flagship value directly, but a design file carrying it (authored on
+    native or by hand) still LOADS and RUNS on web — the sanitizer preserves the value and the
+    panel shows the over-ceiling caution (pinned by designFile.test.ts, 5,000,000 preserved).
+    Sub-0.5 mm work on the triggering rig is native territory per the recorded clamp-split
+    decision (single-threaded WASM32 worker latency); no engine divergence.

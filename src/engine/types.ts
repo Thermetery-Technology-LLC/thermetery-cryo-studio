@@ -687,6 +687,19 @@ export interface PlateSimInput {
    */
   maxTotalCells?: number;
   /**
+   * D-V4-7 solid-cell cap override. Absent ⇒ MAX_SOLID_CELLS (600,000) — byte-identical to
+   * pre-V4.1 INCLUDING the TOO_MANY_SOLID_CELLS refusal text and its suggested-voxel-size formula
+   * (both parameterize on the effective cap). An explicit value raises (or lowers) the solver's
+   * solid-unknown cap identically in BOTH engines; a value above MAX_STRUCTURAL_CELLS (2^31−1) is
+   * refused with the EXISTING GRID_CAP_UNSUPPORTED (linear cell indices must fit int32 — same guard
+   * as maxTotalCells, no new warning code). The default 600k cap is a WASM32 single-threaded-worker
+   * latency guard (solid cells are the CG unknowns; the E1/E4 outer loops and solve-for bisection
+   * multiply per-solve cost), not a correctness limit — so this override is honored; per-engine UI
+   * *field clamps* diverge (web 2M / native structural), but the ENGINE behavior does not. Persists
+   * as an additive optional plate-section design key.
+   */
+  maxSolidCells?: number;
+  /**
    * E1: per-channel two-phase march — replaces the uniform hCoolant/Tcoolant
    * BC on fed channels. Absent ⇒ E0 behavior byte-identical.
    */

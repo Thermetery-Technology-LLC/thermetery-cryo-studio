@@ -388,16 +388,36 @@ export function formatGridCells(count: number): string {
  */
 export const WEB_MAX_TOTAL_CELLS_CLAMP = 8_000_000;
 
+/**
+ * D-V4-7: the web Solid-cell-cap UI FIELD clamp (2,000,000). DELIBERATELY below the native clamp
+ * (the structural ceiling), preserving the shipped 600k/2.5M solid:total proportion: the
+ * single-threaded WASM32 worker's per-solve latency (solid cells are the CG unknowns; the E1/E4
+ * outer loops and solve-for bisection multiply the cost) is tighter than the native app's. Same
+ * same-field-different-clamp divergence D-V4-2 recorded. The ENGINE honors any value identically;
+ * only this UI field limit diverges. A loaded design above it still runs (the panel shows a caution).
+ */
+export const WEB_MAX_SOLID_CELLS_CLAMP = 2_000_000;
+
 /** D-V4-2: approximate solver working-set memory for `cells` at ~64 B/cell (decimal MB/GB). */
 export function formatCellMemory(cells: number): string {
   const bytes = cells * 64;
   return bytes >= 1e9 ? `${fmt(bytes / 1e9, 1)} GB` : `${fmt(bytes / 1e6, 0)} MB`;
 }
 
-/** D-V4-2: `cap` (default 2.5M) is the ACTIVE total-cell cap (maxTotalCells override or the default). */
-export function gridCellCapNote(count: number, cap: number = MAX_TOTAL_CELLS): string | null {
+/**
+ * D-V4-2/D-V4-7: `cap` (default 2.5M) is the ACTIVE total-cell cap and `solidCap` (default 600k)
+ * the ACTIVE solid-cell cap (override or the engine default). Both branches track the user's caps
+ * (D-V4-7 review MINOR-1: a raised solid cap must not over-warn, a lowered one must not stay
+ * silent). `count` is the TOTAL bounding-box estimate — an upper bound on the solid count — so the
+ * solid branch stays a soft "may".
+ */
+export function gridCellCapNote(
+  count: number,
+  cap: number = MAX_TOTAL_CELLS,
+  solidCap: number = MAX_SOLID_CELLS,
+): string | null {
   if (count > cap) return ' — exceeds the total-grid solver cap';
-  if (count > MAX_SOLID_CELLS) return ' — may exceed the solid-cell solver cap';
+  if (count > solidCap) return ' — may exceed the solid-cell solver cap';
   return null;
 }
 

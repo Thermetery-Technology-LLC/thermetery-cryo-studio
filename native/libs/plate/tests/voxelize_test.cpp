@@ -212,6 +212,40 @@ void runCellCapAssert() {
   check(MAX_TOTAL_CELLS == 2'500'000, "native: default cap unchanged at 2.5M");
 }
 
+// D-V4-7: the maxSolidCells override parameterizes TOO_MANY_SOLID_CELLS identically to the web
+// engine, and an over-structural solid cap refuses with GRID_CAP_UNSUPPORTED. Mirror of
+// voxelize.test.ts's D-V4-7 cases (native messages are code-only for parity).
+void runSolidCapAssert() {
+  using cryo::plate::MAX_SOLID_CELLS;
+  using cryo::plate::MAX_STRUCTURAL_CELLS;
+  auto hasCode = [](const cryo::plate::VoxelizeOutcome& o, const char* c) {
+    for (const auto& w : o.warnings)
+      if (w.code == c) return true;
+    return false;
+  };
+  const cryo::TriangleMesh box = cryo::plate::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01});  // 1000 solid
+  check(cryo::plate::voxelize(box, 1e-3).ok,
+        "native: absent maxSolidCells ⇒ default 600k accepts a 1000-solid grid");
+  const cryo::plate::VoxelizeOutcome down = cryo::plate::voxelize(box, 1e-3, std::nullopt, 100);
+  check(!down.ok && hasCode(down, "TOO_MANY_SOLID_CELLS"),
+        "native: maxSolidCells=100 refuses a 1000-solid grid (parameterized)");
+  check(cryo::plate::voxelize(box, 1e-3, std::nullopt, 2000).ok,
+        "native: an upward maxSolidCells override clears the refusal on the same small grid");
+  // A REAL >600k-solid box: the default 600k cap refuses; a raised cap clears (upward acceptance).
+  const cryo::TriangleMesh big = cryo::plate::makeBoxMesh({0, 0, 0}, {0.09, 0.09, 0.09});  // 729k solid
+  check(hasCode(cryo::plate::voxelize(big, 1e-3), "TOO_MANY_SOLID_CELLS"),
+        "native: default 600k cap refuses a 729k-solid grid");
+  check(cryo::plate::voxelize(big, 1e-3, std::nullopt, 800'000).ok,
+        "native: maxSolidCells=800k clears the 729k-solid grid");
+  check(MAX_SOLID_CELLS == 600'000, "native: default solid cap unchanged at 600k");
+  check(cryo::plate::voxelize(box, 1e-3, std::nullopt, MAX_STRUCTURAL_CELLS).ok,
+        "native: a solid cap exactly at the structural ceiling is allowed");
+  const cryo::plate::VoxelizeOutcome over =
+      cryo::plate::voxelize(box, 1e-3, std::nullopt, MAX_STRUCTURAL_CELLS + 1);
+  check(!over.ok && hasCode(over, "GRID_CAP_UNSUPPORTED"),
+        "native: a solid cap above the structural ceiling is refused (GRID_CAP_UNSUPPORTED)");
+}
+
 }  // namespace
 
 int main() {
@@ -224,6 +258,7 @@ int main() {
     runInvalidVoxelSizeGuardAssert();
     runGridEstimateAssert();
     runCellCapAssert();  // D-V4-2
+    runSolidCapAssert();  // D-V4-7
   } catch (const std::exception& ex) {
     fail("plate::voxelize threw", ex.what());
   }

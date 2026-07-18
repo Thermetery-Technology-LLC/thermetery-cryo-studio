@@ -48,6 +48,14 @@ int main() {
             gridCellCapNote(8'000'001, 8'000'000) ==
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
         "grid cap note honors a raised cap (mirror of platePanelModel.test.ts)");
+  // D-V4-7 (review MINOR-1): the solid branch tracks the ACTIVE solid cap — a raised cap does not
+  // over-warn, a lowered cap fires below the 600k default, and a total breach still wins.
+  check(!gridCellCapNote(700'000, 2'500'000, 2'000'000).has_value() &&
+            gridCellCapNote(500'000, 2'500'000, 100'000) ==
+                std::optional<std::string>(" — may exceed the solid-cell solver cap") &&
+            gridCellCapNote(2'500'001, 2'500'000, 8'000'000) ==
+                std::optional<std::string>(" — exceeds the total-grid solver cap"),
+        "grid cap note honors the active solid cap (mirror of platePanelModel.test.ts)");
   check(formatCellMemory(2'500'000.0) == "160 MB" && formatCellMemory(8'000'000.0) == "512 MB" &&
             formatCellMemory(40'000'000.0) == "2.6 GB",
         "cell-memory estimate is ~64 B/cell (mirror of formatCellMemory)");
