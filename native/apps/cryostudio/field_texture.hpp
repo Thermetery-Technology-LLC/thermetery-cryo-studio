@@ -29,6 +29,11 @@ class FieldTexture {
   bool upload(int w, int h, const std::vector<std::array<uint8_t, 4>>& rgba);
 
   ImTextureID textureId() const { return reinterpret_cast<ImTextureID>(texId_); }
+  // Smooth-shading variant (D-V4-4): the SAME image viewed through a VK_FILTER_LINEAR sampler, so
+  // the slice view can bilinearly interpolate between texels without re-uploading. The pixels and
+  // the temperature↔color mapping are identical — only the sampler filter differs. VK_NULL_HANDLE
+  // (⇒ falls back to the nearest id) if the linear descriptor could not be created.
+  ImTextureID smoothTextureId() const { return reinterpret_cast<ImTextureID>(texIdLinear_); }
   bool valid() const { return texId_ != VK_NULL_HANDLE; }
   int width() const { return w_; }
   int height() const { return h_; }
@@ -48,8 +53,10 @@ class FieldTexture {
   VkImage image_{VK_NULL_HANDLE};
   VkDeviceMemory memory_{VK_NULL_HANDLE};
   VkImageView view_{VK_NULL_HANDLE};
-  VkSampler sampler_{VK_NULL_HANDLE};
-  VkDescriptorSet texId_{VK_NULL_HANDLE};  // ImGui texture id (from AddTexture)
+  VkSampler sampler_{VK_NULL_HANDLE};        // nearest (voxel-honest) — the default look
+  VkSampler linearSampler_{VK_NULL_HANDLE};  // bilinear — the smooth-shading toggle (D-V4-4)
+  VkDescriptorSet texId_{VK_NULL_HANDLE};        // ImGui texture id, nearest sampler (from AddTexture)
+  VkDescriptorSet texIdLinear_{VK_NULL_HANDLE};  // ImGui texture id, linear sampler (same view)
 };
 
 }  // namespace cryostudio

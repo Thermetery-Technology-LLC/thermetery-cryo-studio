@@ -417,7 +417,8 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
       return cryostudio::ui::PlateViewportTextureView{};
     }
     return cryostudio::ui::PlateViewportTextureView{
-        st.fieldTex->textureId(), st.fieldTex->width(), st.fieldTex->height()};
+        st.fieldTex->textureId(), st.fieldTex->width(), st.fieldTex->height(),
+        st.fieldTex->smoothTextureId()};
   };
   return deps;
 }

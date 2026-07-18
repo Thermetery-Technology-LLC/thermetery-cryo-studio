@@ -21,7 +21,12 @@ import { useAppStore } from '../../store/appStore';
 import { fmtMm, fmtT } from '../units';
 import { finiteTempRange, tempColor } from './geometry';
 import { clampSliceIndex, extractSlice, sliceCount, type SliceAxis } from './slice';
-import { computeStreamlines } from './streamlines';
+import {
+  computeStreamlines,
+  streamlineArrowheads,
+  STREAM_ARROW_SIZE,
+  STREAM_ARROW_SPACING,
+} from './streamlines';
 
 const AXES: SliceAxis[] = ['x', 'y', 'z'];
 const AXIS_LABEL: Record<SliceAxis, string> = {
@@ -62,6 +67,15 @@ export default function SliceView() {
   const [index, setIndex] = useState<number | null>(null);
   const [hover, setHover] = useState<{ c: number; r: number; t: number } | null>(null);
   const [showStreamlines, setShowStreamlines] = useState(false);
+  /**
+   * Bilinear smoothing on the voxel→display upscale (D-V4-4), DEFAULT OFF so the historical
+   * nearest-voxel look is byte-preserved. This is PRESENTATION ONLY: it interpolates between
+   * already-colored texels via the canvas image-rendering filter (the web analog of switching the
+   * native slice sampler nearest→linear). The temperature↔color mapping (tempColor) is UNCHANGED —
+   * only the interpolation between texels differs — and the hover readout below still reports the
+   * exact per-voxel (nearest cell) temperature, never an interpolated value.
+   */
+  const [smoothShading, setSmoothShading] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<HTMLCanvasElement>(null);
 
@@ -131,6 +145,7 @@ export default function SliceView() {
     ctx.lineWidth = Math.max(1, scale * 0.16);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+    const arrowHalf = STREAM_ARROW_SIZE * 0.5;
     for (const line of field.lines) {
       const norm = Math.min(1, Math.max(0, (line.seedMag - mlo) / mspan));
       ctx.strokeStyle = `rgba(245, 245, 250, ${(0.35 + 0.5 * norm).toFixed(3)})`;
@@ -142,6 +157,31 @@ export default function SliceView() {
         else ctx.lineTo(x, y);
       });
       ctx.stroke();
+      // Direction cues (D-V4-3): filled arrowhead glyphs at fixed arc-length spacing, built in
+      // cell space (tip + two barbs, centered on the anchor) and mapped through the SAME flipped
+      // cell→canvas transform as the polyline, so the flow direction reads correctly. Same color
+      // as the line. Pure/deterministic; mirrored in the native draw list.
+      ctx.fillStyle = ctx.strokeStyle;
+      for (const { pos, dir } of streamlineArrowheads(line.points, STREAM_ARROW_SPACING)) {
+        const perpC = -dir[1];
+        const perpR = dir[0];
+        const tipC = pos[0] + dir[0] * arrowHalf;
+        const tipR = pos[1] + dir[1] * arrowHalf;
+        const baseC = pos[0] - dir[0] * arrowHalf;
+        const baseR = pos[1] - dir[1] * arrowHalf;
+        ctx.beginPath();
+        ctx.moveTo((tipC + 0.5) * scale, (slice.rows - 1 - tipR + 0.5) * scale);
+        ctx.lineTo(
+          (baseC + perpC * arrowHalf + 0.5) * scale,
+          (slice.rows - 1 - (baseR + perpR * arrowHalf) + 0.5) * scale,
+        );
+        ctx.lineTo(
+          (baseC - perpC * arrowHalf + 0.5) * scale,
+          (slice.rows - 1 - (baseR - perpR * arrowHalf) + 0.5) * scale,
+        );
+        ctx.closePath();
+        ctx.fill();
+      }
     }
   }, [slice, grid, showStreamlines, materialK]);
 
@@ -163,6 +203,8 @@ export default function SliceView() {
       setHover(null);
       return;
     }
+    // Exact per-voxel (nearest cell) temperature — independent of the smooth-shading display
+    // filter (D-V4-4), which only interpolates colors for the picture, never the readout.
     const t = slice.values[r * slice.cols + c];
     setHover(Number.isFinite(t) ? { c, r, t } : null);
   };
@@ -212,10 +254,18 @@ export default function SliceView() {
         />
         Heat flux streamlines
       </label>
+      <label className="slice-stream-toggle">
+        <input
+          type="checkbox"
+          checked={smoothShading}
+          onChange={(e) => setSmoothShading(e.target.checked)}
+        />
+        Smooth shading
+      </label>
       <div className="slice-canvas-wrap" style={{ aspectRatio: `${slice.cols} / ${slice.rows}` }}>
         <canvas
           ref={canvasRef}
-          className="slice-canvas"
+          className={`slice-canvas${smoothShading ? ' smooth' : ''}`}
           onMouseMove={onMove}
           onMouseLeave={() => setHover(null)}
         />

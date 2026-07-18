@@ -189,4 +189,61 @@ StreamlineField computeStreamlines(const PlateSliceData& slice, double dx, doubl
   return out;
 }
 
+namespace {
+
+// Interpolate one arrowhead (position + unit tangent) at arc length `s` along the polyline.
+StreamArrow arrowAt(const std::vector<std::array<double, 2>>& points,
+                    const std::vector<double>& cumLen, double s) {
+  const std::size_t n = points.size();
+  // First positive-length segment whose far end reaches `s`. Zero-length segments (coincident
+  // vertices) are skipped so the tangent is always taken from a real segment — never 0/0.
+  std::size_t i = 0;
+  while (i < n - 1) {
+    if (cumLen[i + 1] - cumLen[i] > 0 && cumLen[i + 1] >= s) break;
+    ++i;
+  }
+  if (i > n - 2) i = n - 2;
+  const double segLen = cumLen[i + 1] - cumLen[i];
+  const double t = segLen > 0 ? (s - cumLen[i]) / segLen : 0;
+  const double ax = points[i][0];
+  const double ay = points[i][1];
+  const double bx = points[i + 1][0];
+  const double by = points[i + 1][1];
+  const double dxs = bx - ax;
+  const double dys = by - ay;
+  const double len = std::sqrt(dxs * dxs + dys * dys);
+  StreamArrow arrow;
+  arrow.pos = {ax + dxs * t, ay + dys * t};
+  arrow.dir = len > 0 ? std::array<double, 2>{dxs / len, dys / len} : std::array<double, 2>{0, 0};
+  return arrow;
+}
+
+}  // namespace
+
+std::vector<StreamArrow> streamlineArrowheads(const std::vector<std::array<double, 2>>& points,
+                                              double spacing) {
+  std::vector<StreamArrow> arrows;
+  const std::size_t n = points.size();
+  if (n < 2 || !(spacing > 0)) return arrows;
+
+  std::vector<double> cumLen(n, 0.0);
+  for (std::size_t i = 1; i < n; ++i) {
+    const double dx = points[i][0] - points[i - 1][0];
+    const double dy = points[i][1] - points[i - 1][1];
+    cumLen[i] = cumLen[i - 1] + std::sqrt(dx * dx + dy * dy);
+  }
+  const double total = cumLen[n - 1];
+  if (!(total > 0)) return arrows;  // all-coincident polyline: no direction to show, skip cleanly
+
+  const long count = static_cast<long>(std::floor(total / spacing));
+  if (count <= 0) {
+    arrows.push_back(arrowAt(points, cumLen, total / 2));
+  } else {
+    const double start = (total - static_cast<double>(count - 1) * spacing) / 2;
+    for (long i = 0; i < count; ++i)
+      arrows.push_back(arrowAt(points, cumLen, start + static_cast<double>(i) * spacing));
+  }
+  return arrows;
+}
+
 }  // namespace cryostudio::ui
