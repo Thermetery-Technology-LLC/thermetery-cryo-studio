@@ -5,6 +5,7 @@
 // ============================================================================================
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -215,6 +216,98 @@ void testSurfaceOverlayAndUnderside() {
   check(lit > 0, "the underside renders solid from a below-plate camera (base face visible)");
 }
 
+// D-V4-5 cursor pick: a uniform-dx grid of `n^3` cells at the origin, all solid by default.
+cryo::PlateSimResult cubeGrid(int n, double dx) {
+  cryo::PlateSimResult r;
+  r.ok = true;
+  r.grid = cryo::VoxelGridInfo{n, n, n, dx, {0.0, 0.0, 0.0}};
+  const std::size_t total = static_cast<std::size_t>(n) * n * n;
+  r.solid.assign(total, 1);
+  r.T.assign(total, 300.0f);
+  return r;
+}
+
+double vdot(const std::array<double, 3>& a, const std::array<double, 3>& b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+std::array<double, 3> vnorm(const std::array<double, 3>& a) {
+  const double n = std::sqrt(vdot(a, a));
+  return n > 0 ? std::array<double, 3>{a[0] / n, a[1] / n, a[2] / n} : a;
+}
+
+void testCursorRayCenter() {
+  using cryostudio::cursorRay;
+  using cryostudio::makeOrbitCamera;
+  const std::array<double, 3> center{0.002, 0.002, 0.002};
+  const int w = 640, h = 480;
+  const auto cam = makeOrbitCamera(center, 0.004, w, h, 35.0, 33.0);
+  // The exact center pixel (ndc 0,0) unprojects to the camera forward = normalize(center - eye).
+  const auto ray = cursorRay(cam, w, h, w / 2.0, h / 2.0);
+  const std::array<double, 3> toCenter =
+      vnorm({center[0] - cam.eye[0], center[1] - cam.eye[1], center[2] - cam.eye[2]});
+  check(ray.origin[0] == cam.eye[0] && ray.origin[1] == cam.eye[1] && ray.origin[2] == cam.eye[2],
+        "cursorRay origin is the camera eye");
+  check(vdot(ray.dir, toCenter) > 0.99999, "center-pixel ray points from the eye at the look-at target");
+}
+
+void testPickVoxelRay() {
+  using cryostudio::pickVoxelRay;
+  const auto grid = cubeGrid(4, 1.0);  // cells span [0,4]^3, dx=1
+  std::vector<std::uint8_t> solid = grid.solid;
+
+  // +x ray at (y,z)=(0.5,0.5): with cell (0,0,0) carved void, the first solid cell is (1,0,0)=idx 1.
+  solid[0] = 0;
+  const std::int32_t hit =
+      pickVoxelRay({-5.0, 0.5, 0.5}, {1.0, 0.0, 0.0}, grid.grid, solid, -1);
+  check(hit == 1, "pickVoxelRay skips the void entry cell and returns the first solid cell");
+
+  // Same ray pointing AWAY from the box misses.
+  const std::int32_t miss =
+      pickVoxelRay({-5.0, 0.5, 0.5}, {-1.0, 0.0, 0.0}, grid.grid, solid, -1);
+  check(miss == -1, "pickVoxelRay returns -1 when the ray points away from the grid");
+
+  // A downward ray hits the top layer (k=3, idx 48) with no cutoff; with the top two layers cut
+  // away (maxLayers=2) it passes them and lands on k=1 (idx 16) — the pick matches the cut field.
+  const std::int32_t top =
+      pickVoxelRay({0.5, 0.5, 10.0}, {0.0, 0.0, -1.0}, grid.grid, grid.solid, -1);
+  check(top == 48, "downward ray hits the top z-layer with no cutoff");
+  const std::int32_t cut =
+      pickVoxelRay({0.5, 0.5, 10.0}, {0.0, 0.0, -1.0}, grid.grid, grid.solid, 2);
+  check(cut == 16, "z-cutoff makes cut-away top layers non-pickable (lands below the cut)");
+}
+
+void testPickSurfaceVoxelAlignsWithRender() {
+  using cryostudio::makeOrbitCamera;
+  using cryostudio::pickSurfaceVoxel;
+  using cryostudio::projectToScreen;
+  const auto block = cubeGrid(4, 0.001);
+  const int w = 640, h = 480;
+  const std::array<double, 3> center{0.002, 0.002, 0.002};
+  const auto cam = makeOrbitCamera(center, 0.004, w, h, 35.0, 33.0);
+
+  // The center pixel targets the block center → the ray hits a front surface voxel of the solid.
+  const std::int32_t idx =
+      pickSurfaceVoxel(cam, block.grid, block.solid, w, h, w / 2.0, h / 2.0, -1);
+  check(idx >= 0 && static_cast<std::size_t>(idx) < block.solid.size(),
+        "center-pixel pick returns a valid cell index over the block");
+  if (idx >= 0) {
+    check(block.solid[static_cast<std::size_t>(idx)] != 0, "the picked cell is solid");
+    const int nx = block.grid.nx, ny = block.grid.ny;
+    const int i = idx % nx, j = (idx / nx) % ny, k = idx / (nx * ny);
+    const std::array<double, 3> wc{block.grid.origin[0] + (i + 0.5) * block.grid.dx,
+                                   block.grid.origin[1] + (j + 0.5) * block.grid.dx,
+                                   block.grid.origin[2] + (k + 0.5) * block.grid.dx};
+    int px = -1, py = -1;
+    double depth = 0.0;
+    check(projectToScreen(cam, wc, w, h, px, py, depth) && px >= 0 && px < w && py >= 0 && py < h,
+          "the picked voxel projects back inside the rendered image (ray/render share the camera)");
+  }
+
+  // A pixel whose ray clearly points off the tiny block misses.
+  const std::int32_t offMiss = pickSurfaceVoxel(cam, block.grid, block.solid, w, h, -5000.0, -5000.0, -1);
+  check(offMiss == -1, "a far off-image pixel misses the block");
+}
+
 }  // namespace
 
 int main() {
@@ -223,6 +316,9 @@ int main() {
   testProjection();
   testCadPreview();
   testSurfaceOverlayAndUnderside();
+  testCursorRayCenter();
+  testPickVoxelRay();
+  testPickSurfaceVoxelAlignsWithRender();
   if (failures == 0) std::printf("render3d_test: OK\n");
   return failures == 0 ? 0 : 1;
 }
