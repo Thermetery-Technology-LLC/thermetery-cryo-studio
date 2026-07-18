@@ -48,8 +48,10 @@ ctest surface.
 `gpu`-labeled ctests run locally only; `scripts/native/run-gpu-gates.ps1` is mandatory for PRs
 touching `native/shaders/**` or `libs/conduction/src/vk/**`. Fresh clones need
 `git submodule update --init --recursive native/third_party/CoolProp`. **Local ctest + vitest
-are the gates of record** — cloud CI is a non-blocking weekly canary (manual dispatch;
-`native-msvc` is the only job with unique value: the second compiler this box lacks). Private
+are the gates of record, and compilation happens LOCALLY whenever possible (user directive
+2026-07-17)** — cloud CI is `workflow_dispatch` ONLY (no push/PR/cron triggers; never re-add
+them or fire runs unprompted). The one sanctioned cloud use is the manually-dispatched
+`native-msvc` second-compiler check, which this box cannot run. Private
 releases are cut locally: `powershell scripts/native/release.ps1 [-Version x.y.z] [-Publish]`
 — clean clone, full gate battery incl. gpu, portable package under `releases/` (the exe finds
 `shaders/compiled` next to itself), packaged-exe GPU smoke. If `cryostudio.exe` fails to link
