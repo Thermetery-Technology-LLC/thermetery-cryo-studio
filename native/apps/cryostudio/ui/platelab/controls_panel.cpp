@@ -15,6 +15,7 @@
 #include <imgui.h>
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -23,6 +24,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/plate_material.hpp"
 #include "cryo/app/units.hpp"
+#include "cryo/plate/voxelize.hpp"  // D-V4-2: MAX_TOTAL_CELLS / MAX_STRUCTURAL_CELLS (app links cryo_plate)
 #include "cryo/types.hpp"
 
 namespace cryostudio::ui {
@@ -656,9 +658,28 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     if (const std::optional<double> cellEstimate =
             estimateGridCells(plate.meshBounds, plate.voxelSize)) {
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
-      if (const std::optional<std::string> cap = gridCellCapNote(*cellEstimate)) note += *cap;
+      // D-V4-2: the note reflects the ACTIVE cap (override or the 2.5M default).
+      if (const std::optional<std::string> cap = gridCellCapNote(
+              *cellEstimate, plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS)))
+        note += *cap;
       hintText(note);
     }
+  }
+
+  // ---- Grid cell cap (D-V4-2, mirror of ControlsPanel.tsx) ----
+  {
+    mutedText("Grid cell cap");
+    const int64_t activeCellCap = plate.maxTotalCells.value_or(cryo::plate::MAX_TOTAL_CELLS);
+    // The NATIVE field clamps only at the STRUCTURAL ceiling — deliberately higher than the web
+    // field's 8M clamp (the recorded same-field-different-clamp divergence). Floor on commit.
+    if (auto v = plateNumberField(ui, "Grid cell cap", static_cast<double>(activeCellCap), 0, 1.0,
+                                  static_cast<double>(cryo::plate::MAX_STRUCTURAL_CELLS), "")) {
+      plate.maxTotalCells = static_cast<int64_t>(std::floor(*v));
+      inputChanged = true;
+    }
+    hintText("Solver working set is about 64 B per cell.");
+    hintText("≈ " + formatCellMemory(static_cast<double>(activeCellCap)) + " at this cap");
+    hintText("The GPU backend pairs well with large grids.");
   }
 
   // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----

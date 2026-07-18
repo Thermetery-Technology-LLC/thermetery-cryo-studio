@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PlateSimInput } from '../types';
 import { runPlateSim } from './index';
-import { makeBoxMesh } from './sample';
+import { generateSamplePlateDetached, makeBoxMesh } from './sample';
 
 const COPPER = { name: 'Copper', k: 390 };
 
@@ -102,5 +102,53 @@ describe('contactResistance — decoration-only (D-E5-1)', () => {
     expect(result.ok).toBe(true);
     expect(result.warnings.some((w) => w.code === 'LOAD_OUTSIDE_PLATE')).toBe(true);
     expect('contactSources' in result).toBe(false);
+  });
+});
+
+describe('D-V4-1 peak junction temperature', () => {
+  it('junctionTempPeak ≥ junctionTemp; strictly greater on a nonuniform footprint; R″-independent gap', () => {
+    const R = 30; // K·mm²/W
+    // R″ never touches the solve (D-E5-1), so the R″=30 and R″=0 runs share ONE T field ⇒ the same
+    // TbasePeak and TbaseAvg over the die's cells. The die's 5×5-column footprint has a real
+    // center-to-edge gradient, so the peak strictly exceeds the mean.
+    const withR = runPlateSim(boxInput([{ ...DIE, contactResistance: R }])).contactSources![0];
+    const zeroR = runPlateSim(boxInput([{ ...DIE, contactResistance: 0 }])).contactSources![0];
+    expect(withR.junctionTempPeak).toBeGreaterThanOrEqual(withR.junctionTemp);
+    expect(withR.junctionTempPeak).toBeGreaterThan(withR.junctionTemp);
+    // R″=0 ⇒ junctionTemp = TbaseAvg (mean base) and junctionTempPeak = TbasePeak (peak base).
+    expect(zeroR.junctionTemp).toBe(zeroR.TbaseAvg);
+    expect(zeroR.junctionTempPeak).toBeGreaterThan(zeroR.TbaseAvg);
+    // The stack ΔT is shared between peak and mean, so the peak−mean gap is R″-independent
+    // (= TbasePeak − TbaseAvg, from the untouched field). Bit-neutral modulo FP re-association.
+    expect(withR.junctionTempPeak - withR.junctionTemp).toBeCloseTo(
+      zeroR.junctionTempPeak - zeroR.junctionTemp,
+      9,
+    );
+  });
+
+  it('all-excluded rect (ISOLATED_SOLID): junctionTempPeak is NaN, mirroring TbaseAvg/junctionTemp', () => {
+    // The detached-island fixture: internalChannels wets the main plate's bores; the island shares
+    // no wetted face, so a die placed entirely on it has every cell excluded (T = NaN) ⇒ n === 0.
+    const result = runPlateSim({
+      mesh: generateSamplePlateDetached(),
+      voxelSize: 1e-3,
+      material: COPPER,
+      hCoolant: 5000,
+      Tcoolant: 250,
+      wettedMode: 'internalChannels',
+      load: {
+        sources: [
+          { x: 0.01, y: 0.01, w: 0.04, d: 0.04, power: 200, label: 'main' }, // on the plate, keeps the solve alive
+          { x: 0.066, y: 0.026, w: 0.008, d: 0.008, power: 50, label: 'island', contactResistance: 30 },
+        ],
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.warnings.some((w) => w.code === 'ISOLATED_SOLID')).toBe(true);
+    const island = result.contactSources?.find((c) => c.label === 'island');
+    expect(island).toBeDefined();
+    expect(Number.isNaN(island!.TbaseAvg)).toBe(true);
+    expect(Number.isNaN(island!.junctionTemp)).toBe(true);
+    expect(Number.isNaN(island!.junctionTempPeak)).toBe(true);
   });
 });

@@ -56,7 +56,7 @@ describe('E8β app path: meshed preset → derivePlateInput → solve', () => {
     const result = runPlateSim(input!);
     expect(result.ok).toBe(true);
     // e8-ihs provenance stamped present-IFF-slab-active (D-E8-4).
-    expect(result.provenance?.engineVersion).toBe('e8-ihs-0.1.0');
+    expect(result.provenance?.engineVersion).toBe('e8-ihs-0.2.0');
     expect(result.contactSources).toHaveLength(9);
     for (const s of result.contactSources!) {
       expect(s.onIhs).toBe(true);
@@ -89,7 +89,8 @@ describe('E8β app path: meshed preset → derivePlateInput → solve', () => {
     expect(sfr.achievedJunctionTemp).toBeDefined();
     const io = result.contactSources!.find((s) => s.label === 'IO die')!;
     expect(io.onIhs).toBe(true);
-    expect(io.junctionTemp).toBeCloseTo(sfr.achievedJunctionTemp!, 6);
+    // D-V4-1: the solve-for objective is the PEAK meshed junction, so achieved == junctionTempPeak.
+    expect(io.junctionTempPeak).toBeCloseTo(sfr.achievedJunctionTemp!, 6);
     expect(sfr.achievedJunctionTemp!).toBeCloseTo(360, 1); // reached the limit
   });
 });

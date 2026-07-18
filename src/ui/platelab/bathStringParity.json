@@ -133,6 +133,8 @@
     "TIM1 — ",
     "TIM2 — ",
     "IHS slab",
+    "Grid cell cap",
+    "Solver working set is about 64 B per cell.",
     "Solve for power",
     "Solve for the allowable power of a designated source under a junction-temperature limit.",
     "Designated source",

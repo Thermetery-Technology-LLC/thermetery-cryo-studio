@@ -228,9 +228,9 @@ describe('D-E8-5 thickness sweep: Tj(thickness) is non-monotone (an optimum lid 
 describe('D-E8-4 provenance: present-IFF-ihsBlock-active on every solved path (review engine MAJOR-1)', () => {
   const TEC1_12706 = { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 3 };
 
-  it('standalone E0+IHS: engineVersion = e8-ihs-0.1.0 and NO ihsEngineVersion (the α-golden shape)', () => {
+  it('standalone E0+IHS: engineVersion = e8-ihs-0.2.0 and NO ihsEngineVersion (the α-golden shape)', () => {
     const r = runPlateSim(plateInput([{ ...DIE }], SLAB));
-    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.1.0');
+    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.2.0');
     expect('ihsEngineVersion' in (r.provenance as object)).toBe(false);
   });
 
@@ -240,7 +240,7 @@ describe('D-E8-4 provenance: present-IFF-ihsBlock-active on every solved path (r
     expect(r.tecStages).toBeDefined();
     expect(r.contactSources![0].onIhs).toBe(true); // the slab is genuinely active on this path
     expect(r.provenance?.engineVersion).toBe('e7-tec-0.2.0');
-    expect(r.provenance?.ihsEngineVersion).toBe('e8-ihs-0.1.0');
+    expect(r.provenance?.ihsEngineVersion).toBe('e8-ihs-0.2.0');
   });
 
   it('TEC without a slab: no ihsEngineVersion (the IFF holds in the absent direction)', () => {
@@ -303,10 +303,11 @@ describe('D-E8-7 meshed solveFor: an on-slab (tim-only) source is junction-beari
     expect(r.solveForResult).toBeDefined();
     expect(r.solveForResult!.converged).toBe(true);
     const cs = r.contactSources![0];
-    // The achieved junction (the meshed decoration, including the TIM terms) sits at the limit —
-    // if measureJunction had fallen through to the base temperature, junctionTemp would exceed it.
+    // D-V4-1: the achieved junction is the PEAK meshed decoration (including the TIM terms) and
+    // sits at the limit — if measureJunction had fallen through to the base temperature,
+    // junctionTempPeak would exceed it.
     expect(cs.onIhs).toBe(true);
-    expect(cs.junctionTemp).toBeCloseTo(limit, 2);
+    expect(cs.junctionTempPeak).toBeCloseTo(limit, 2);
     expect(r.solveForResult!.achievedJunctionTemp).toBeCloseTo(limit, 2);
     // The base underside temperature is strictly BELOW the junction (the TIM terms are positive).
     expect(cs.TbaseAvg).toBeLessThan(cs.junctionTemp);

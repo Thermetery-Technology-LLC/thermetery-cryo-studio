@@ -159,16 +159,18 @@ int main() {
   contact.appliedPower = 25.0;
   contact.contactResistance = 12.5;
   contact.junctionTemp = 303.0;
+  contact.junctionTempPeak = 305.15;  // D-V4-1: peak 32 °C vs mean 29.9 °C
   result.contactSources = std::vector<cryo::ContactSourceResult>{contact};
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   check(std::get<PlateResultsReadyView>(readyVariant).contacts.has_value() &&
             (*std::get<PlateResultsReadyView>(readyVariant).contacts)[0].label == "source 1" &&
             (*std::get<PlateResultsReadyView>(readyVariant).contacts)[0].value ==
-                "29.9 " + kDegree + "C (+3 K)" &&
+                "32 " + kDegree + "C peak " + kMiddleDot + " 29.9 " + kDegree + "C avg" &&
             (*std::get<PlateResultsReadyView>(readyVariant).contacts)[0].tooltip ==
                 std::optional<std::string>("R" + kDoublePrime + " 12.5 K" + kMiddleDot +
-                                           "mm" + kSuperscriptTwo + "/W over 25 W"),
-        "contact rows own fallback labels, delta, and tooltip");
+                                           "mm" + kSuperscriptTwo + "/W over 25 W " + kMiddleDot +
+                                           " +3 K over mean base"),
+        "contact rows own fallback labels, PEAK/avg headline, and tooltip");
   result.contactSources = std::vector<cryo::ContactSourceResult>{};
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   check(std::get<PlateResultsReadyView>(readyVariant).contacts.has_value() &&
@@ -190,6 +192,7 @@ int main() {
     meshed.appliedPower = 200.0;
     meshed.contactResistance = 0.0;  // ignored on-slab
     meshed.junctionTemp = 320.15;
+    meshed.junctionTempPeak = 323.15;  // D-V4-1: peak 50 °C vs mean 47 °C
     meshed.onIhs = true;
     meshed.spreadRatio = 1.5;
     meshed.tim1R = 2.0;
@@ -199,12 +202,13 @@ int main() {
     const auto& rows = *std::get<PlateResultsReadyView>(meshedVariant).contacts;
     const std::string km2w = "K" + kMiddleDot + "mm" + kSuperscriptTwo + "/W";
     const std::string tooltip = "meshed IHS " + kMiddleDot + " TIM1 2 / TIM2 4 " + km2w + " " +
-                                kMiddleDot + " spread " + kMultiply + "1.5 over 200 W";
+                                kMiddleDot + " spread " + kMultiply + "1.5 over 200 W " + kMiddleDot +
+                                " +5 K over mean base";
     check(rows.size() == 2, "E8β: one meshed source ⇒ two presentation rows");
     check(rows.size() == 2 && rows[0].label == "die" &&
-              rows[0].value == "47 " + kDegree + "C (+5 K)" &&
+              rows[0].value == "50 " + kDegree + "C peak " + kMiddleDot + " 47 " + kDegree + "C avg" &&
               rows[0].tooltip == std::optional<std::string>(tooltip),
-          "E8β: the junction row carries Tj + the meshed tooltip");
+          "E8β: the junction row carries the PEAK/avg headline + the meshed tooltip");
     check(rows.size() == 2 && rows[1].label == "on IHS" &&
               rows[1].value == kMultiply + "1.5 spread " + kMiddleDot + " TIM1 2 / TIM2 4 " + km2w &&
               rows[1].tooltip == std::optional<std::string>(tooltip),

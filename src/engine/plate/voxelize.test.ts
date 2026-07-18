@@ -8,6 +8,8 @@ import {
   classifyVoids,
   collectBoundaryFaces,
   findLoadedCells,
+  MAX_STRUCTURAL_CELLS,
+  MAX_TOTAL_CELLS,
   VOID_INTERNAL,
   VOID_OUTSIDE,
   voxelGridEstimate,
@@ -93,6 +95,36 @@ describe('voxelize', () => {
     expect(out.ok).toBe(false);
     expect(out.warnings.some((w) => w.code === 'GRID_TOO_LARGE')).toBe(true);
     expect(out.warnings[0].message).toMatch(/coarser/i);
+  });
+
+  it('D-V4-2: maxTotalCells raises the total-cell gate (GRID_TOO_LARGE clears above 2.5M)', () => {
+    const mesh = makeBoxMesh([0, 0, 0], [0.15, 0.15, 0.15]); // 150×150×150 = 3.375M cells at 1mm
+    const def = voxelize(mesh, 1e-3);
+    expect(def.ok).toBe(false);
+    expect(def.warnings.some((w) => w.code === 'GRID_TOO_LARGE')).toBe(true); // default 2.5M refuses on total
+    // The raised cap clears the TOTAL-cell gate (no GRID_TOO_LARGE). A separate solid-cell cap may
+    // still apply to a fully-solid box, but the total-grid cap override took effect.
+    const raised = voxelize(mesh, 1e-3, 4_000_000);
+    expect(raised.warnings.some((w) => w.code === 'GRID_TOO_LARGE')).toBe(false);
+  });
+
+  it('D-V4-2: absent maxTotalCells is byte-identical to the default cap (message text unchanged)', () => {
+    const mesh = makeBoxMesh([0, 0, 0], [1, 1, 1]); // 1e9 cells
+    const a = voxelize(mesh, 1e-3);
+    const b = voxelize(mesh, 1e-3, MAX_TOTAL_CELLS);
+    expect(a.ok).toBe(false);
+    expect(b.ok).toBe(false);
+    expect(a.warnings[0].message).toBe(b.warnings[0].message); // absent ⇒ default, identical text
+  });
+
+  it('D-V4-2: the engine REFUSES a cap above the structural int32 ceiling (GRID_CAP_UNSUPPORTED)', () => {
+    // The linear cell index must fit a signed 32-bit integer; MAX_STRUCTURAL_CELLS = 2^31 − 1.
+    expect(MAX_STRUCTURAL_CELLS).toBe(2_147_483_647);
+    const ok = voxelize(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3, MAX_STRUCTURAL_CELLS);
+    expect(ok.ok).toBe(true); // exactly at the ceiling is allowed
+    const over = voxelize(makeBoxMesh([0, 0, 0], [0.01, 0.01, 0.01]), 1e-3, MAX_STRUCTURAL_CELLS + 1);
+    expect(over.ok).toBe(false);
+    expect(over.warnings.some((w) => w.code === 'GRID_CAP_UNSUPPORTED' && w.severity === 'critical')).toBe(true);
   });
 });
 

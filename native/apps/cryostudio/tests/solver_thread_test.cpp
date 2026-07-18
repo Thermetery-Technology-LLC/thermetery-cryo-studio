@@ -365,8 +365,9 @@ void checkBathAppPath() {
 // The plate-e0-solvefor-a100 golden input (E0 uniform-h, the α A100 rects at 400 W total with
 // mixed R″: GPU die 20, HBM1 35, HBM2-6 absent). Exact literals from
 // validation/golden/cases/plate-e0-solvefor-a100.json so the app-path solve pins the golden's
-// allowablePower (247.4980021521391 W) bit-for-bit. solveFor is NOT set here — the app-path test
-// threads it through the SESSION state (AppState::plate.solveFor → plateInput).
+// allowablePower (216.173095703125 W, D-V4-1 bisection — the scenario is multi-source, so the peak
+// objective routes it to bisection). solveFor is NOT set here — the app-path test threads it
+// through the SESSION state (AppState::plate.solveFor → plateInput).
 cryo::PlateSimInput a100SolveForBase() {
   cryo::PlateSimInput input;
   input.mesh = cryo::plate::generateSamplePlate();
@@ -394,8 +395,8 @@ cryo::PlateSimInput a100SolveForBase() {
 // E5γ (D-E5-6): the SESSION solve-for-power state must thread through the REAL app path
 // (AppState::plate.solveFor → plateInput → preparePlateRun → simulatePlate) and yield the same
 // solveForResult the direct engine path produces — pinning the plate-e0-solvefor-a100 golden's
-// affine allowablePower. The disabled toggle drops solveFor entirely (absent ⇒ byte-identical to
-// the plain forward solve at the input powers).
+// bisection allowablePower (D-V4-1). The disabled toggle drops solveFor entirely (absent ⇒
+// byte-identical to the plain forward solve at the input powers).
 void checkSolveForAppPath() {
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
   const auto relOk = [](double a, double e, double tol) {
@@ -432,14 +433,16 @@ void checkSolveForAppPath() {
         "solveFor app path: the E0 solve carries a solveForResult");
   if (rApp.solveForResult.has_value()) {
     const cryo::SolveForResult& sfr = *rApp.solveForResult;
-    check(sfr.label == "GPU die" && sfr.method == "affine" && sfr.converged,
-          "solveFor app path: affine method, converged, matched label");
+    // D-V4-1: this A100 scenario is MULTI-SOURCE (GPU die + HBM1-6), so the peak objective routes it
+    // to the EXACT bisection (the affine closed form is exact only for a single powered source).
+    check(sfr.label == "GPU die" && sfr.method == "bisection" && sfr.converged,
+          "solveFor app path: bisection method, converged, matched label");
     check(sfr.allowablePower.has_value() &&
-              relOk(*sfr.allowablePower, 247.4980021521391, 5e-4),
-          "solveFor app path: allowablePower pins the plate-e0-solvefor-a100 golden 247.498 W");
+              relOk(*sfr.allowablePower, 216.173095703125, 5e-4),
+          "solveFor app path: allowablePower pins the plate-e0-solvefor-a100 golden 216.173 W");
     check(sfr.achievedJunctionTemp.has_value() &&
               std::abs(*sfr.achievedJunctionTemp - 275.0) < 0.01,
-          "solveFor app path: achieved junction recovers the 275 K limit");
+          "solveFor app path: achieved PEAK junction recovers the 275 K limit");
   }
 
   // --- the app-path result is bit-identical to the DIRECT engine path for the same input ---
@@ -614,7 +617,8 @@ void checkIhsAppPath() {
     for (size_t i = 0; i < rApp.contactSources->size(); ++i) {
       const cryo::ContactSourceResult& a = (*rApp.contactSources)[i];
       const cryo::ContactSourceResult& d = (*rDirect.contactSources)[i];
-      identical = identical && a.junctionTemp == d.junctionTemp && a.spreadRatio == d.spreadRatio &&
+      identical = identical && a.junctionTemp == d.junctionTemp &&
+                  a.junctionTempPeak == d.junctionTempPeak && a.spreadRatio == d.spreadRatio &&
                   a.tim1R == d.tim1R && a.tim2R == d.tim2R && a.onIhs == d.onIhs;
     }
     check(identical,
@@ -647,10 +651,11 @@ void checkIhsAppPath() {
       check(sfr.achievedJunctionTemp.has_value(),
             "ihs app path: the meshed solveFor carries achievedJunctionTemp");
       if (sfr.achievedJunctionTemp.has_value() && io != nullptr) {
-        check(std::abs(io->junctionTemp - *sfr.achievedJunctionTemp) < 1e-6,
-              "ihs app path: solveFor objective read the meshed junction (D-E8-7)");
+        // D-V4-1: the objective is now the PEAK meshed junction (junctionTempPeak), not the mean.
+        check(std::abs(io->junctionTempPeak - *sfr.achievedJunctionTemp) < 1e-6,
+              "ihs app path: solveFor objective read the meshed PEAK junction (D-E8-7 / D-V4-1)");
         check(std::abs(*sfr.achievedJunctionTemp - 360.0) < 0.1,
-              "ihs app path: the found power puts the meshed junction at the 360 K limit");
+              "ihs app path: the found power puts the meshed peak junction at the 360 K limit");
       }
     }
   }

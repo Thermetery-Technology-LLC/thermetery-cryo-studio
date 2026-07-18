@@ -187,6 +187,10 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
         ct::check(std::abs(a.junctionTemp - e.at("junctionTemp").get<double>()) <= dTmaxK,
                   caseId + " cs junctionTemp@" + std::to_string(k),
                   "native=" + std::to_string(a.junctionTemp));
+        // D-V4-1: pin the PEAK junction alongside the mean.
+        ct::check(std::abs(a.junctionTempPeak - e.at("junctionTempPeak").get<double>()) <= dTmaxK,
+                  caseId + " cs junctionTempPeak@" + std::to_string(k),
+                  "native=" + std::to_string(a.junctionTempPeak));
       }
     }
   }

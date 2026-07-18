@@ -154,11 +154,15 @@ function bathInput(): PlateSimInput {
 
 const codesOf = (r: PlateSimResult): string[] => r.warnings.map((w) => w.code);
 
-/** The designated source's junction temp read from the α decoration (label-matched). */
+/**
+ * The designated source's PEAK junction temp read from the α decoration (label-matched). D-V4-1:
+ * measureJunction (and thus achievedJunctionTemp) constrains junctionTempPeak — the honest "Max
+ * junction temperature" — so the round-trip limit and the bit-equality checks read it here too.
+ */
 function junctionOf(r: PlateSimResult, label: string): number {
   const e = r.contactSources?.find((c) => c.label === label);
   if (!e) throw new Error(`no contactSources entry for "${label}"`);
-  return e.junctionTemp;
+  return e.junctionTempPeak;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,6 +206,28 @@ describe('E5γ solveFor — E0 affine path', () => {
     const stripped: Record<string, unknown> = { ...r };
     delete stripped.solveForResult;
     expect(canonicalStringify(stripped, 0)).toBe(canonicalStringify(fwdAt, 0));
+  });
+
+  it('D-V4-1: the limit constrains the PEAK — achieved peak = limit while the mean junction sits below it', { timeout: 120_000 }, () => {
+    // The reported bug's shape: a single die with a spatial hot spot. Pre-V4 the MEAN junction was
+    // pinned to the limit and the true peak overshot (die "achieved 85 °C" while the peak hit
+    // 118.7 °C). Now the solve constrains junctionTempPeak; the returned mean junction is strictly
+    // below the limit.
+    const fwd = runPlateSim(e0Input());
+    const dieFwd = fwd.contactSources!.find((c) => c.label === 'die')!;
+    expect(dieFwd.junctionTempPeak).toBeGreaterThan(dieFwd.junctionTemp); // nonuniform footprint
+    const limit = dieFwd.junctionTempPeak - 4;
+
+    const r = runPlateSim(e0Input({ solveFor: { label: 'die', maxJunctionTemp: limit } }));
+    const sfr = r.solveForResult!;
+    expect(sfr.converged).toBe(true);
+    const dieSolved = r.contactSources!.find((c) => c.label === 'die')!;
+    // The achieved PEAK meets the limit (the honest objective) and is bit-equal to the readout.
+    expect(Math.abs(dieSolved.junctionTempPeak - limit)).toBeLessThanOrEqual(0.05);
+    expect(sfr.achievedJunctionTemp!).toBe(dieSolved.junctionTempPeak);
+    // The MEAN junction sits BELOW the limit — the quantity pre-V4 mistakenly pinned to it.
+    expect(dieSolved.junctionTemp).toBeLessThan(limit);
+    expect(dieSolved.junctionTempPeak).toBeGreaterThan(dieSolved.junctionTemp);
   });
 
   it('absent solveFor ⇒ no solveForResult key (presence rule) and byte-identical reruns', { timeout: 120_000 }, () => {

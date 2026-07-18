@@ -677,6 +677,16 @@ export interface PlateSimInput {
   maxIterations?: number; // default 5000
   tolerance?: number; // relative residual, default 1e-6
   /**
+   * D-V4-2 total grid-cell cap override. Absent ⇒ MAX_TOTAL_CELLS (2.5M) — byte-identical to
+   * pre-V4 including the GRID_TOO_LARGE refusal text. An explicit value raises (or lowers) the
+   * cap identically in BOTH engines; the engine refuses any value above MAX_STRUCTURAL_CELLS
+   * (2^31−1) with GRID_CAP_UNSUPPORTED (linear cell indices must fit int32). The default 2.5M cap
+   * exists to bound the WASM32 browser worker's memory + interactive latency, not the solver — so
+   * this override is honored; per-engine UI *field clamps* diverge (web 8M / native structural),
+   * but the ENGINE behavior does not. Persists as an additive optional plate-section design key.
+   */
+  maxTotalCells?: number;
+  /**
    * E1: per-channel two-phase march — replaces the uniform hCoolant/Tcoolant
    * BC on fed channels. Absent ⇒ E0 behavior byte-identical.
    */
@@ -762,6 +772,19 @@ export interface ContactSourceResult {
    * (q″/spreadRatio)·tim2R·1e-6, with q″ = appliedPower/(w·d).
    */
   junctionTemp: number;
+  /**
+   * D-V4-1 PEAK-anchored junction temperature, K — the honest "max junction
+   * temperature" the solve-for-power limit constrains. Identical stack arithmetic
+   * to `junctionTemp` with the base anchor replaced by the PEAK finite base T over
+   * THIS rect's loaded cells (TbasePeak) instead of the mean (TbaseAvg). Because
+   * the peak base T ≥ the mean base T over the same cells and the stack term is
+   * shared, junctionTempPeak ≥ junctionTemp always. A TEC-anchored rect anchors on
+   * the SCALAR cold-side Tc with no spatial field, so peak and mean coincide:
+   * junctionTempPeak === junctionTemp EXACTLY (same expression, same anchor, no
+   * recompute divergence). NaN rules mirror TbaseAvg/junctionTemp (all-excluded ⇒
+   * NaN). `junctionTemp` (mean) is UNCHANGED — the two ship side by side.
+   */
+  junctionTempPeak: number;
   /**
    * E8/α (D-E8-4): meshed-IHS extras. Present IFF this source is ON-SLAB (an active `ihsBlock`
    * whose footprint fully contains this rect). Post-assigned, never in the literal — absent on

@@ -69,3 +69,50 @@ Battery unchanged (web tsc/vitest/lint/goldens/modules/manifest; native ninja + 
 gpu locally, full gpu battery in the release lane). D-V4-1's regen must leave every
 fixture WITHOUT contactSources byte-untouched, and the review verifies the peak/average
 pair against the 118.7 °C screenshot scenario shape (peak ≥ average on every source).
+
+## Revision notes
+
+- **2026-07-18 — D-V4-2 amendment (user decision): the cap override's REACH is
+  native-gated; the ENGINE stays identical.** `PlateSimInput.maxTotalCells` behaves
+  identically in both engines (absent ⇒ 2.5M byte-identical, including the GRID_TOO_LARGE
+  refusal text; any explicit value honored the same). Both engines refuse a cap above the
+  STRUCTURAL ceiling identically — `MAX_STRUCTURAL_CELLS = 2^31 − 1` (the linear cell index
+  `i + nx·(j + ny·k)` must fit a signed 32-bit int: the web `fdm.ts` Int32Array workspaces
+  and the native int index paths) — with `GRID_CAP_UNSUPPORTED` (registered both engines),
+  pinned by a test in each engine (`voxelize.test.ts` / `voxelize_test.cpp`). The UI FIELD
+  CLAMPS DIVERGE — **recorded, accepted: the repo's first same-field-different-clamp
+  deviation** — web clamps user input at **8,000,000** cells (`WEB_MAX_TOTAL_CELLS_CLAMP`,
+  single-threaded WASM32 worker: ~64 B/cell working set, multi-minute solves + tab-memory
+  risk near the ceiling), native clamps only at the structural ceiling (helper shows the
+  live ~64 B/cell memory estimate + a GPU-backend note so the user self-governs). A design
+  file carrying `maxTotalCells` above the web clamp still LOADS and RUNS on web (the store
+  sanitizer preserves the value; no engine divergence), and the web panel shows a caution
+  line when the active cap exceeds the web ceiling. **String-parity:** the two shared
+  literals ("Grid cell cap", "Solver working set is about 64 B per cell.") are
+  manifest-pinned both engines; the divergent clamp values, the composed live memory
+  estimate, and the one-sided caution/GPU sentences ride the composed-with-variable /
+  one-sided exemption and are NOT in the shared pinned set.
+- **2026-07-18 — D-V4-1 affine-exactness finding + fix (recorded, accepted).** The plan's
+  argument that the E0 closed-form affine path stays exact under the peak objective holds
+  EXACTLY only when the designated source is the SOLE heat entering the plate at P = 0 (no
+  other powered source, no ambient gradient): then the P = 0 field is uniformly the coolant
+  temperature, the argmax cell is P-invariant, and `junctionTempPeak(P)` is affine. With
+  MULTIPLE powered sources (or an ambient gradient) the intercept field is non-uniform,
+  `TbasePeak(P) = max_c[a_c + s_c·P]` is convex piecewise-linear, the argmax can switch, and
+  the two-probe secant is inexact — conservative on interpolation but **UNSAFE on
+  extrapolation** (a converged solve reports the die at the limit while the true peak
+  overshoots). Empirically: the flagship multi-source `plate-e0-solvefor-a100` came out 0.50 K
+  conservative, and a multi-source **meshed** die (the `ihsAppPath` app-path test) overshot
+  its 360 K limit by **7.3 K** — a real correctness regression, since an over-limit
+  "converged" solve is exactly the D-V4-1 bug in miniature. The NOTE the brief asked for
+  ("what the verification tolerance would catch if the argument were wrong") is: the argument
+  is wrong for multi-source/ambient, and it is caught here. **Fix:** the STATIC `affine`
+  classification (`index.ts` / `simulate.cpp`) now additionally requires no other powered
+  source AND no ambient gradient; every other pure-E0 solve-for takes the EXACT bisection
+  (which converges the peak to the limit regardless of convexity). Static, input-determined,
+  identical both engines — no runtime tolerance boundary that could classify differently
+  across engines and break the ±2-solve gate; "Bisection modes unchanged" holds (bisection
+  itself is untouched; only which inputs route to it widened). `plate-e0-solvefor-a100`
+  regenerated as `method: "bisection"` and is now EXACT (peak 274.998 vs the 275 K limit,
+  −0.0015 K, at 216 W vs the affine 211 W). The single-source affine path (the solveFor unit
+  tests) is unchanged (`method: "affine"`, 3 solves).

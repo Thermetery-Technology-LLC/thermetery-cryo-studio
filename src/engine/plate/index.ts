@@ -287,19 +287,29 @@ function finalizeResult(args: {
     result.contactSources = args.contactTracks.map(({ rect, cells, meshed }): ContactSourceResult => {
       let sum = 0;
       let n = 0;
+      // D-V4-1: TbasePeak = the PEAK finite base T over the SAME anchor cells (max, not mean).
+      // Seeded to -Infinity so the first finite cell wins; the n === 0 guard below maps the
+      // all-excluded case to NaN exactly as TbaseAvg does (peak/mean share the finite-count `n`).
+      let maxT = -Infinity;
       for (const cell of cells) {
         const v = sol.T[cell];
         if (Number.isFinite(v)) {
           sum += v;
           n++;
+          if (v > maxT) maxT = v;
         }
       }
       const TbaseSrc = n > 0 ? sum / n : NaN;
+      const TbasePeak = n > 0 ? maxT : NaN;
       // E7γ (D-E7-13): a rect carrying `tec` anchors the junction on the TEC COLD side Tc, not the
       // plate-base TbaseSrc — the die → TIM → TEC-cold stack sits above Tc (the cells carry Qh, so
       // TbaseSrc ≈ the HOT side Th). Q_die = rect.power is unchanged (Qc = Q_die).
       const tecTc = args.tecColdByRect?.get(rect);
       const anchor = tecTc !== undefined ? tecTc : TbaseSrc;
+      // D-V4-1: the PEAK anchor. A TEC rect anchors on the SCALAR cold-side Tc (no spatial field),
+      // so its peak anchor IS the same scalar bit-for-bit ⇒ junctionTempPeak === junctionTemp; a
+      // plain rect uses TbasePeak (the max base T over its loaded cells).
+      const anchorPeak = tecTc !== undefined ? tecTc : TbasePeak;
       // E8/α (D-E8-4): meshed-IHS split-TIM decoration for an ON-SLAB source. The IHS through-
       // thickness resistance now lives in the mesh (anchor = slab-underside T); the die stack
       // splits into TIM1 at die flux and TIM2 at the post-spread flux. q″ = power/(w·d) in W/m²
@@ -308,12 +318,17 @@ function finalizeResult(args: {
         const qFlux = rect.power / (rect.w * rect.d);
         const junctionTemp =
           anchor + qFlux * meshed.tim1R * 1e-6 + (qFlux / meshed.spreadRatio) * meshed.tim2R * 1e-6;
+        // D-V4-1: identical split-TIM stack arithmetic on the PEAK anchor (byte-equal to
+        // junctionTemp for a TEC-anchored on-slab source, since anchorPeak === anchor there).
+        const junctionTempPeak =
+          anchorPeak + qFlux * meshed.tim1R * 1e-6 + (qFlux / meshed.spreadRatio) * meshed.tim2R * 1e-6;
         return {
           label: rect.label,
           TbaseAvg: anchor,
           appliedPower: rect.power,
           contactResistance: 0, // the lumped R″ is ignored on-slab — the split TIMs replace it (D-E8-3)
           junctionTemp,
+          junctionTempPeak,
           onIhs: true,
           spreadRatio: meshed.spreadRatio,
           tim1R: meshed.tim1R,
@@ -324,12 +339,16 @@ function finalizeResult(args: {
       // (power / rect area)·R″·1e-6 — flux over the physical interface footprint
       // w·d (not the voxelized cell area); 1e-6 converts R″ mm²→m².
       const junctionTemp = anchor + (rect.power / (rect.w * rect.d)) * R * 1e-6;
+      // D-V4-1: same lumped expression on the PEAK anchor (byte-equal to junctionTemp for a
+      // TEC-anchored rect, since anchorPeak === anchor there).
+      const junctionTempPeak = anchorPeak + (rect.power / (rect.w * rect.d)) * R * 1e-6;
       return {
         label: rect.label,
         TbaseAvg: anchor,
         appliedPower: rect.power,
         contactResistance: R,
         junctionTemp,
+        junctionTempPeak,
       };
     });
   }
@@ -376,7 +395,8 @@ function runPlateSimForward(
 
   // --- voxelize ---------------------------------------------------------------
   progress(2, 'voxelizing mesh');
-  const vox = voxelize(input.mesh, input.voxelSize);
+  // D-V4-2: pass the optional cell-cap override through (absent ⇒ MAX_TOTAL_CELLS, byte-identical).
+  const vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells);
   warnings.push(...vox.warnings);
   if (!vox.ok) return emptyResult(vox.error, warnings);
   let grid = vox.grid;
@@ -432,7 +452,7 @@ function runPlateSimForward(
     if (aug.addedLayers < 2) warnings.push(ihsThinGrid(aug.addedLayers));
   }
   /**
-   * E8/α (D-E8-4, review engine MAJOR-1): stamp `e8-ihs-0.1.0` present-IFF-ihsBlock-active on
+   * E8/α (D-E8-4, review engine MAJOR-1): stamp `e8-ihs-0.2.0` present-IFF-ihsBlock-active on
    * EVERY solved path. When another block owns the top level (bath / E1 / sp / sc bases, or
    * TEC-on-E0), the IHS version rides the `ihsEngineVersion` sub-field — the D-E7-15
    * `tecEngineVersion` precedent. The plain-E0 standalone creation (below, the α-golden shape)
@@ -1211,10 +1231,17 @@ function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
   // it. An R″-absent off-slab source has no entry and correctly falls through to the base limit.
   if (result.contactSources) {
     for (const e of result.contactSources) {
-      if (e.label === rect.label) return e.junctionTemp;
+      // D-V4-1: the objective is the PEAK junction temperature — the UI limit is "Max junction
+      // temperature", and pre-V4 this fed the MEAN-anchored junctionTemp (the reported bug: a die
+      // "achieved" 85 °C while the true peak was 118.7 °C). junctionTempPeak is the same f64 stack
+      // value the returned result reports, so achievedJunctionTemp is bit-equal to the die's peak.
+      if (e.label === rect.label) return e.junctionTempPeak;
     }
   }
-  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6).
+  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6). This is a
+  // BASE-temperature limit (no die stack above the plate), and it stays MEAN-anchored — D-V4-1's
+  // peak objective is scoped to the junction-above-a-stack quantity (junctionTempPeak); a bare
+  // base-T limit has no ContactSourceResult entry. Recorded residual (see the lane report).
   if (rect.tec != null && tecSpecUsable(rect.tec) && result.tecStages) {
     for (const s of result.tecStages) {
       if (s.label === rect.label) return s.Tc;
@@ -1270,7 +1297,7 @@ export function runPlateSim(
   const rect = input.load.sources[index];
   const Tlimit = spec.maxJunctionTemp;
 
-  // --- mode classification (STATIC, input-determined — D-E5-6) --------------------------
+  // --- mode classification (STATIC, input-determined — D-E5-6 / D-V4-1) -----------------
   // The affine closed form applies only when the forward solve is guaranteed to be the pure
   // linear E0 CG (fact #5): a uniform-h wetted mode, no channels (a channels-present input
   // uses bisection even if it degrades to E0 at runtime — the fallback is data-dependent),
@@ -1279,7 +1306,24 @@ export function runPlateSim(
     (input.wettedMode === 'internalChannels' || input.wettedMode === 'allExceptBase') &&
     input.channels === undefined &&
     !input.load.sources.some((r) => r.tec != null && tecSpecUsable(r.tec));
-  const method: SolveForResult['method'] = pureE0 ? 'affine' : 'bisection';
+  // D-V4-1: with the PEAK objective the affine two-probe is EXACT only when the argmax cell of the
+  // designated rect is P-invariant, which holds iff the P = 0 field is UNIFORM over that rect
+  // (then the max is simply the max-slope cell for all P > 0). That uniformity holds iff the
+  // designated source is the ONLY heat entering the plate at P = 0 — no other powered source and no
+  // ambient gradient — so the P = 0 field is uniformly Tcoolant. With multiple powered sources (or
+  // an ambient gradient) the intercept field is non-uniform, TbasePeak(P) = max_c[a_c + s_c·P] is
+  // convex piecewise-linear, the argmax can switch, and the secant is inexact — conservative on
+  // interpolation, UNSAFE (overshoots the limit) on extrapolation (observed: a multi-source meshed
+  // die 7.3 K over its limit). Those inputs take the EXACT bisection instead. The conditions are
+  // STATIC (input-determined, identical both engines) — no runtime tolerance boundary that could
+  // classify differently across engines and break the ±2-solve gate. `power > 0` on a dropped rect
+  // is a SAFE over-approximation (bisection when affine would also have been exact). NOTE: the OLD
+  // mean objective (junctionTemp) was affine even multi-source — averaging is linear — so this
+  // narrowing is specific to the peak objective this decision introduced.
+  const otherPoweredSource = input.load.sources.some((r, i) => i !== index && r.power > 0);
+  const ambientGradient = input.hAmbient !== undefined && input.hAmbient > 0;
+  const affineExact = pureE0 && !otherPoweredSource && !ambientGradient;
+  const method: SolveForResult['method'] = affineExact ? 'affine' : 'bisection';
 
   let solves = 0;
   const probe = (power: number): { Tj: number; result: PlateSimResult } => {
@@ -1350,7 +1394,12 @@ export function runPlateSim(
     // The pure-E0 forward is well-posed at 0 W (the uniform-h Robin set always anchors), so a
     // non-finite zero probe here is a genuine degeneracy (dropped/excluded designated rect).
     if (!zeroKnown) return notConverged('the zero-power junction temperature is not finite');
-    // Two probes + superposition (fact #5): Tj(P) is affine on the pure-E0 path.
+    // Two probes + superposition (fact #5): junctionTempPeak(P) is affine on THIS classified path.
+    // D-V4-1: the classification above admits `affine` only when the designated rect is the sole
+    // heat entering the plate at P = 0 (no other powered source, no ambient gradient), so the P = 0
+    // field is uniformly Tcoolant, the argmax cell is the max-slope cell for all P > 0 (P-invariant),
+    // and the peak IS affine — the two-probe secant is exact. Multi-source / ambient-gradient inputs
+    // were routed to the exact bisection below, so the convex-secant overshoot cannot occur here.
     const P1 = rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W;
     const t1 = probe(P1);
     if (!Number.isFinite(t1.Tj)) return notConverged(`the probe at ${P1.toFixed(1)} W is not finite`);

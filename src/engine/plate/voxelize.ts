@@ -37,8 +37,19 @@
 import type { HeatSourceRect, IhsBlockSpec, SimWarning, TriangleMesh, VoxelGridInfo, WettedMode } from '../types';
 import { meshBounds } from './stl';
 
-/** Hard cap on total grid cells (memory / runtime guard). */
+/** Default cap on total grid cells (memory / runtime guard). Absent `maxTotalCells` ⇒ this. */
 export const MAX_TOTAL_CELLS = 2_500_000;
+/**
+ * D-V4-2 STRUCTURAL ceiling on the total cell count — the largest `maxTotalCells` override the
+ * ENGINE will honor (both engines, identically). This is a correctness limit, NOT the memory/
+ * latency guard the default 2.5M cap is: the linear cell index `i + nx·(j + ny·k)` must stay a
+ * signed-32-bit integer, because the web FDM workspaces (`fdm.ts` comp/active/nbTable) are
+ * `Int32Array` and the native int paths mirror them, so a total ≥ 2^31 would overflow index
+ * arithmetic and silently corrupt the solve. A cap above this is REFUSED (GRID_CAP_UNSUPPORTED);
+ * below it, exceeding available memory fails LOUDLY (allocation error / OOM), which is the user's
+ * accepted risk when they raise the cap. 2^31 − 1 = 2,147,483,647.
+ */
+export const MAX_STRUCTURAL_CELLS = 2_147_483_647;
 /** Hard cap on solid (unknown) cells for the linear solve. */
 export const MAX_SOLID_CELLS = 600_000;
 
@@ -80,13 +91,31 @@ const JITTERS = [0, 1e-7, -3e-7, 1e-5, -3e-5, 1e-3];
 /** Incommensurate y-jitter factor so diagonal edges are escaped too. */
 const JITTER_Y_FACTOR = 0.7548776662466927;
 
-export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome {
+export function voxelize(
+  mesh: TriangleMesh,
+  voxelSize: number,
+  maxTotalCells?: number,
+): VoxelizeOutcome {
   const warnings: SimWarning[] = [];
   if (!Number.isFinite(voxelSize) || voxelSize <= 0) {
     return { ok: false, error: `Invalid voxel size ${voxelSize} m`, warnings };
   }
   if (mesh.positions.length === 0) {
     return { ok: false, error: 'Mesh has no triangles', warnings };
+  }
+  // D-V4-2: the effective total-cell cap. Absent ⇒ the 2.5M default (byte-identical, including the
+  // GRID_TOO_LARGE message text below). The engine honors any explicit value up to the structural
+  // ceiling; above it, index arithmetic would overflow, so refuse (both engines, identically).
+  const cap = maxTotalCells ?? MAX_TOTAL_CELLS;
+  if (cap > MAX_STRUCTURAL_CELLS) {
+    warnings.push({
+      code: 'GRID_CAP_UNSUPPORTED',
+      severity: 'critical',
+      message:
+        `Grid cell cap ${cap.toLocaleString()} exceeds the ${MAX_STRUCTURAL_CELLS.toLocaleString()}-cell ` +
+        `structural limit (linear cell indices must fit a signed 32-bit integer). Lower the cap.`,
+    });
+    return { ok: false, error: 'Grid cell cap exceeds structural limit', warnings };
   }
   const { min, max } = meshBounds(mesh);
   for (let a = 0; a < 3; a++) {
@@ -99,14 +128,14 @@ export function voxelize(mesh: TriangleMesh, voxelSize: number): VoxelizeOutcome
     [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
     dx,
   );
-  if (total > MAX_TOTAL_CELLS) {
-    const suggested = voxelSize * Math.cbrt(total / MAX_TOTAL_CELLS);
+  if (total > cap) {
+    const suggested = voxelSize * Math.cbrt(total / cap);
     warnings.push({
       code: 'GRID_TOO_LARGE',
       severity: 'critical',
       message:
         `Voxel grid ${nx}×${ny}×${nz} = ${total.toLocaleString()} cells exceeds the ` +
-        `${MAX_TOTAL_CELLS.toLocaleString()}-cell cap. Use a coarser voxel size ` +
+        `${cap.toLocaleString()}-cell cap. Use a coarser voxel size ` +
         `(≥ ~${(suggested * 1000).toFixed(2)} mm).`,
     });
     return { ok: false, error: 'Voxel grid too large', warnings };

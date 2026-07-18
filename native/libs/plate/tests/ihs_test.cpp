@@ -68,8 +68,9 @@ cryo::TecStageSpec tec12706() { return cryo::TecStageSpec{57, 66, 6.4, 14.4, 300
 
 void provenanceComposition() {
   {
-    // Standalone E0 + IHS: the block is CREATED with engineVersion = e8-ihs-0.1.0 and NO
-    // ihsEngineVersion — the α-golden shape (byte-stability witness).
+    // Standalone E0 + IHS: the block is CREATED with engineVersion = E8_IHS_ENGINE_VERSION
+    // (e8-ihs-0.2.0 as of D-V4-1) and NO ihsEngineVersion — the α-golden shape (byte-stability
+    // witness). The assertion reads the live constant, so a future bump keeps it correct.
     cryo::PlateSimInput in = baseInput();
     in.ihsBlock = slab12();
     in.load.sources.push_back(die6());
@@ -77,7 +78,7 @@ void provenanceComposition() {
     ct::check(r.ok, "prov standalone: solve ok");
     ct::check(r.provenance.has_value() &&
                   r.provenance->engineVersion == std::string(cryo::E8_IHS_ENGINE_VERSION),
-              "prov standalone: engineVersion = e8-ihs-0.1.0");
+              "prov standalone: engineVersion = E8_IHS_ENGINE_VERSION");
     ct::check(r.provenance.has_value() && !r.provenance->ihsEngineVersion.has_value(),
               "prov standalone: NO ihsEngineVersion (the α-golden shape)");
   }

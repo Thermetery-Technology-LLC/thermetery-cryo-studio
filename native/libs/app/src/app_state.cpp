@@ -226,6 +226,9 @@ ojson plateSectionToOjson(const PlateLabState& p) {
     ihs["thicknessMm"] = ib.thicknessMm;
     j["ihsBlock"] = std::move(ihs);
   }
+  // D-V4-2: the grid-cell cap override — emitted after `ihsBlock`, before `meshName` (the web
+  // serializeDesignFile order), present-IFF-set (absent ⇒ byte-identical, no key).
+  if (p.maxTotalCells.has_value()) j["maxTotalCells"] = *p.maxTotalCells;
   j["meshName"] = p.meshName.has_value() ? ojson(*p.meshName) : ojson(nullptr);
   j["meshImport"] = meshImportToOjson(p.meshImport);
   j["channels"] = channelsToOjson(p.channels);
@@ -1065,6 +1068,8 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   }
   // E8/α (D-E8-1): post-assign the meshed-IHS slab iff present (absent ⇒ byte-identical input).
   if (plate.ihsBlock.has_value()) in.ihsBlock = plate.ihsBlock;
+  // D-V4-2: post-assign the grid-cell cap override iff present (absent ⇒ byte-identical input).
+  if (plate.maxTotalCells.has_value()) in.maxTotalCells = plate.maxTotalCells;
   return in;
 }
 
@@ -1488,6 +1493,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   // E8/α (D-E8-8): ihsBlock is a MODELED optional — the load is authoritative both ways (a
   // design without a slab CLEARS a stale one, mirror of the web designAdoption explicit assign).
   plate.ihsBlock = pv.ihsBlock;
+  // D-V4-2: maxTotalCells is likewise a MODELED optional — load is authoritative both ways (a
+  // design without an override CLEARS a stale one; mirror of the web designAdoption explicit assign).
+  plate.maxTotalCells = pv.maxTotalCells;
 
   // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport
   // (unknown/malformed values fall back to identity defaults; only adopt when the key is

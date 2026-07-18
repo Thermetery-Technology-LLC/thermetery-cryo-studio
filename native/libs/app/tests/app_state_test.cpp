@@ -950,6 +950,29 @@ void runPlatePhases() {
     check(!s.plate.running && !s.plate.progress.has_value(),
           "finishRunPlate clears running + progress");
   }
+  // D-V4-2: maxTotalCells round-trips through serializeDesign → loadDesign (a modeled optional);
+  // absent ⇒ no key (byte-identical to pre-V4), and load is authoritative both ways.
+  {
+    AppState s;
+    const DemoDesign& demo = demos().front();
+    s.setGraph(demo.nodes, demo.edges);
+    s.plate.maxTotalCells = 8'000'000;
+    const std::string withCap = s.serializeDesign();
+    check(withCap.find("maxTotalCells") != std::string::npos,
+          "D-V4-2: serializeDesign emits maxTotalCells when set");
+    AppState s2;
+    const auto r = s2.loadDesign(withCap);
+    check(r.ok && s2.plate.maxTotalCells == std::optional<int64_t>(8'000'000),
+          "D-V4-2: maxTotalCells round-trips through load");
+    AppState s3;
+    s3.setGraph(demo.nodes, demo.edges);
+    const std::string noCap = s3.serializeDesign();
+    check(noCap.find("maxTotalCells") == std::string::npos,
+          "D-V4-2: absent maxTotalCells emits no key (byte-identical to pre-V4)");
+    s2.loadDesign(noCap);  // s2 held 8M; loading a cap-less design must CLEAR the stale override
+    check(!s2.plate.maxTotalCells.has_value(),
+          "D-V4-2: loading a design without maxTotalCells clears a stale override");
+  }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.
   {

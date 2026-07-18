@@ -71,7 +71,8 @@ inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.1.0";
 /// when an ihsBlock is active (present-IFF-ihsBlock-active); an active slab CREATES the block on
 /// the E0 base (the TEC-on-E0 precedent). NEVER into the frozen golden `engine` block. Mirror of
 /// src/engine/plate/ihs/version.ts (E8_IHS_ENGINE_VERSION).
-inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.1.0";
+/// D-V4-1: bumped 0.1.0 → 0.2.0 — the meshed-IHS ContactSourceResult gained junctionTempPeak.
+inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -731,6 +732,11 @@ struct PlateSimInput {
   std::optional<double> Tambient;  ///< K.
   std::optional<int> maxIterations;   ///< Absent ⇒ 5000.
   std::optional<double> tolerance;    ///< Relative residual; absent ⇒ 1e-6.
+  /// D-V4-2 total grid-cell cap override. Absent ⇒ MAX_TOTAL_CELLS (2.5M), byte-identical. An
+  /// explicit value raises/lowers the cap IDENTICALLY to the web engine; a value above
+  /// MAX_STRUCTURAL_CELLS (2^31−1) is refused (GRID_CAP_UNSUPPORTED). Persists as an additive
+  /// optional plate-section design key. Mirror of src/engine/types.ts PlateSimInput.maxTotalCells.
+  std::optional<int64_t> maxTotalCells;
   /// E1: absent ⇒ E0 behavior byte-identical.
   std::optional<ChannelFlowSpec> channels;
   /// E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode Bath interior-cavity
@@ -821,6 +827,11 @@ struct ContactSourceResult {
   /// Lumped: TbaseAvg + (appliedPower/(w·d))·R″·1e-6. Meshed on-slab (E8α, D-E8-4):
   /// TbaseAvg(underside) + q″·tim1R·1e-6 + (q″/spreadRatio)·tim2R·1e-6, q″ = appliedPower/(w·d).
   double junctionTemp{0};
+  /// D-V4-1 PEAK-anchored junction T, K — same stack arithmetic as junctionTemp with the base
+  /// anchor replaced by the PEAK finite base T over this rect's cells (TbasePeak) not the mean.
+  /// junctionTempPeak ≥ junctionTemp always; a TEC-anchored rect (scalar cold-side Tc, no field)
+  /// has peak === mean bit-for-bit. NaN rules mirror TbaseAvg. Mirrors src/engine/types.ts.
+  double junctionTempPeak{0};
   /// E8/α (D-E8-4): meshed-IHS extras, present IFF this source is ON-SLAB (post-assigned, the
   /// presence rule — absent on every lumped/off-slab source so pre-E8 results stay byte-identical).
   std::optional<bool> onIhs;

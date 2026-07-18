@@ -46,6 +46,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
 
       // ---- plate voxelize: plate/voxelize.ts ----
       {"GRID_TOO_LARGE", {kCrit}, "plate/voxelize.ts"},         // voxelize.ts:87
+      {"GRID_CAP_UNSUPPORTED", {kCrit}, "plate/voxelize.ts"},   // D-V4-2 cap > MAX_STRUCTURAL_CELLS
       {"MESH_PARITY", {kWarn}, "plate/voxelize.ts"},            // voxelize.ts:269
       {"TOO_MANY_SOLID_CELLS", {kCrit}, "plate/voxelize.ts"},   // voxelize.ts:279
 

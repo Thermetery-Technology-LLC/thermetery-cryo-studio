@@ -11,11 +11,13 @@ import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/ma
 import ChannelsCard from './ChannelsCard';
 import NumberField from './NumberField';
 import {
+  WEB_MAX_TOTAL_CELLS_CLAMP,
   WETTED_HELP,
   WETTED_SELECT_OPTIONS,
   bathPressureFloorNote,
   defaultPouredValue,
   estimateGridCells,
+  formatCellMemory,
   formatGridCells,
   fromGs,
   gridCellCapNote,
@@ -26,6 +28,7 @@ import {
   type PlateControlIntent,
   type WettedSelection,
 } from './platePanelModel';
+import { MAX_TOTAL_CELLS } from '../../engine/plate/voxelize';
 
 function dispatchPlateControlIntent(intent: PlateControlIntent): void {
   const state = useAppStore.getState();
@@ -71,6 +74,10 @@ export default function ControlsPanel() {
 
   const voxelMm = toMm(plate.voxelSize);
   const cellEstimate = estimateGridCells(plate.meshBounds, plate.voxelSize);
+  // D-V4-2: the ACTIVE total-cell cap (override or the engine default). The field clamps user input
+  // at the web ceiling, but a loaded design may carry more (preserved by the sanitizer) — hence the
+  // over-ceiling caution below.
+  const activeCellCap = plate.maxTotalCells ?? MAX_TOTAL_CELLS;
 
   const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running;
   const progressPct = plate.progress?.pct ?? null;
@@ -400,7 +407,33 @@ export default function ControlsPanel() {
         {cellEstimate !== null ? (
           <p className="hint">
             grid ≈ <span className="mono">{formatGridCells(cellEstimate)}</span> cells
-            {gridCellCapNote(cellEstimate)}
+            {gridCellCapNote(cellEstimate, activeCellCap)}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="pl-field">
+        <label htmlFor="pl-cellcap">Grid cell cap</label>
+        <NumberField
+          value={activeCellCap}
+          digits={0}
+          min={1}
+          max={WEB_MAX_TOTAL_CELLS_CLAMP}
+          step={500_000}
+          ariaLabel="Grid cell cap"
+          onCommit={(cells) => setPlate({ maxTotalCells: cells })}
+        />
+        <p className="hint">Solver working set is about 64 B per cell.</p>
+        <p className="hint">
+          ≈ <span className="mono">{formatCellMemory(activeCellCap)}</span> at this cap
+        </p>
+        <p className="hint">
+          The browser worker is 32-bit, so a very large grid can exhaust the tab&apos;s memory.
+        </p>
+        {activeCellCap > WEB_MAX_TOTAL_CELLS_CLAMP ? (
+          <p className="warn-text">
+            This design&apos;s cap exceeds the {formatGridCells(WEB_MAX_TOTAL_CELLS_CLAMP)}-cell
+            browser ceiling; it will still run but may be slow or exhaust memory.
           </p>
         ) : null}
       </div>

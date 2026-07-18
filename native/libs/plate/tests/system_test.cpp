@@ -198,6 +198,10 @@ void runCase(const std::string& caseId) {
       ct::check(std::abs(a.junctionTemp - e.at("junctionTemp").get<double>()) <= 1e-3,
                 caseId + " cs junctionTemp dTmaxK<=1e-3" + at,
                 "native=" + std::to_string(a.junctionTemp));
+      // D-V4-1: pin the PEAK junction wherever the mean is pinned (both engines' decoration).
+      ct::check(std::abs(a.junctionTempPeak - e.at("junctionTempPeak").get<double>()) <= 1e-3,
+                caseId + " cs junctionTempPeak dTmaxK<=1e-3" + at,
+                "native=" + std::to_string(a.junctionTempPeak));
       // E8/α (D-E8-4) meshed-IHS extras: presence rule (onIhs/spreadRatio/tim1R/tim2R present IFF
       // on-slab) + identity. spreadRatio is a pure geometric ratio (exact cross-engine); tim splits
       // echo the inputs; onIhs is the boolean flag.

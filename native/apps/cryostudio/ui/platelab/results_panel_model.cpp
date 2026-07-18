@@ -204,6 +204,12 @@ PlateResultsView presentPlateResults(
       const std::string label = contact.label.has_value() && !contact.label->empty()
                                     ? *contact.label
                                     : "source " + std::to_string(index + 1);
+      // D-V4-1: headline is the PEAK junction (the "Max junction temperature" the solve-for limit
+      // constrains) with the MEAN alongside; the mean-base rise moves to the tooltip. Composed
+      // readout ⇒ manifest-exempt (the slice-hover precedent), byte-mirrored to the web results
+      // panel. junctionTempPeak ≥ junctionTemp always.
+      const std::string value =
+          fmtT(contact.junctionTempPeak) + " peak " + kMiddleDot + " " + fmtT(contact.junctionTemp) + " avg";
       const std::string dT = fmt(contact.junctionTemp - contact.TbaseAvg, 1);
       const std::string km2w = "K" + kMiddleDot + "mm" + kSuperscriptTwo + "/W";
       // E8β (D-E8-4): a meshed on-slab source shows its split TIMs + spread ratio (presence-gated
@@ -215,21 +221,18 @@ PlateResultsView presentPlateResults(
         const std::string spread = fmt(contact.spreadRatio.value_or(1.0), 2);
         const std::string tooltip = "meshed IHS " + kMiddleDot + " TIM1 " + t1 + " / TIM2 " + t2 +
                                      " " + km2w + " " + kMiddleDot + " spread " + kMultiply +
-                                     spread + " over " + fmt(contact.appliedPower, 1) + " W";
-        view.contacts->push_back(row(label,
-                                     fmtT(contact.junctionTemp) + " (+" + dT + " K)",
-                                     PlateResultTone::Hot, tooltip));
+                                     spread + " over " + fmt(contact.appliedPower, 1) + " W " +
+                                     kMiddleDot + " +" + dT + " K over mean base";
+        view.contacts->push_back(row(label, value, PlateResultTone::Hot, tooltip));
         view.contacts->push_back(row("on IHS",
                                      kMultiply + spread + " spread " + kMiddleDot + " TIM1 " + t1 +
                                          " / TIM2 " + t2 + " " + km2w,
                                      PlateResultTone::Default, tooltip));
       } else {
         view.contacts->push_back(row(
-            label,
-            fmtT(contact.junctionTemp) + " (+" + dT + " K)",
-            PlateResultTone::Hot,
+            label, value, PlateResultTone::Hot,
             "R" + kDoublePrime + " " + fmt(contact.contactResistance, 1) + " " + km2w + " over " +
-                fmt(contact.appliedPower, 1) + " W"));
+                fmt(contact.appliedPower, 1) + " W " + kMiddleDot + " +" + dT + " K over mean base"));
       }
     }
   }

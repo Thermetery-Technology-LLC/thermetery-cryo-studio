@@ -186,6 +186,10 @@ void runTecCase(const std::string& caseId) {
               caseId + ": contactSources anchors on TEC cold-side Tc (not Th)");
     ct::check(std::abs(c0.TbaseAvg - s0.Th) > 1.0,
               caseId + ": contactSources anchor is distinct from the hot-side Th");
+    // D-V4-1: a TEC-anchored source has a SCALAR cold-side anchor (no spatial field), so the peak
+    // and mean junction expressions coincide bit-for-bit.
+    ct::check(c0.junctionTempPeak == c0.junctionTemp,
+              caseId + ": TEC-anchored junctionTempPeak === junctionTemp (scalar cold-side anchor)");
   }
 }
 

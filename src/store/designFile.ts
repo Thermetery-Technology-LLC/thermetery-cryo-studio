@@ -499,6 +499,8 @@ export interface DesignSavePlate {
   load: PlateInputState['load'];
   /** E8/α (D-E8-8): meshed-IHS slab; present-IFF-set (absent ⇒ byte-identical, no slab). */
   ihsBlock?: PlateInputState['ihsBlock'];
+  /** D-V4-2: grid-cell cap override; present-IFF-set (absent ⇒ byte-identical, engine default). */
+  maxTotalCells?: PlateInputState['maxTotalCells'];
   meshName: string | null;
   meshImport: MeshImportSettings;
   channels: PlateChannelsUI;
@@ -534,6 +536,9 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         load: snapshot.plate.load,
         // E8/α (D-E8-8): present-IFF a slab is set — absent keeps pre-E8 designs byte-identical.
         ihsBlock: snapshot.plate.ihsBlock,
+        // D-V4-2: present-IFF an override is set — undefined is dropped by JSON.stringify, so
+        // pre-V4 designs (and any design leaving the default cap) stay byte-identical.
+        maxTotalCells: snapshot.plate.maxTotalCells,
         meshName: snapshot.plate.meshName,
         meshImport: snapshot.plate.meshImport,
         channels: serializeChannelsSection(snapshot.plate.channels),

@@ -206,15 +206,21 @@ function junctionRows(
 
 function contactRows(entry: ContactSourceResult, index: number): PlateResultRow[] {
   const label = entry.label && entry.label.length > 0 ? entry.label : `source ${index + 1}`;
+  // D-V4-1: the headline junction is the PEAK (what "Max junction temperature" means — the
+  // solve-for limit constrains it) with the MEAN alongside; the gap is the die's spatial hot spot.
+  // junctionTempPeak ≥ junctionTemp always. Composed-with-variable readout ⇒ manifest-exempt (the
+  // slice-hover precedent), but byte-mirrored to the native results panel. The junction rise above
+  // the mean base (Δ over base) moves to the tooltip.
+  const value = `${fmtT(entry.junctionTempPeak)} peak · ${fmtT(entry.junctionTemp)} avg`;
   const dT = fmt(entry.junctionTemp - entry.TbaseAvg, 1);
   // E8β (D-E8-4): a meshed on-slab source shows its split TIMs + spread ratio (presence-gated on
   // `onIhs`) instead of a lumped R″; a second muted "on IHS" row surfaces the meshed extras.
   if (entry.onIhs) {
     const tooltip =
       `meshed IHS · TIM1 ${fmt(entry.tim1R ?? 0, 1)} / TIM2 ${fmt(entry.tim2R ?? 0, 1)} K·mm²/W · ` +
-      `spread ×${fmt(entry.spreadRatio ?? 1, 2)} over ${fmt(entry.appliedPower, 1)} W`;
+      `spread ×${fmt(entry.spreadRatio ?? 1, 2)} over ${fmt(entry.appliedPower, 1)} W · +${dT} K over mean base`;
     return [
-      plainRow(label, `${fmtT(entry.junctionTemp)} (+${dT} K)`, 'hot', tooltip),
+      plainRow(label, value, 'hot', tooltip),
       plainRow(
         'on IHS',
         `×${fmt(entry.spreadRatio ?? 1, 2)} spread · TIM1 ${fmt(entry.tim1R ?? 0, 1)} / TIM2 ${fmt(entry.tim2R ?? 0, 1)} K·mm²/W`,
@@ -223,8 +229,9 @@ function contactRows(entry: ContactSourceResult, index: number): PlateResultRow[
       ),
     ];
   }
-  const tooltip = `R″ ${fmt(entry.contactResistance, 1)} K·mm²/W over ${fmt(entry.appliedPower, 1)} W`;
-  return [plainRow(label, `${fmtT(entry.junctionTemp)} (+${dT} K)`, 'hot', tooltip)];
+  const tooltip =
+    `R″ ${fmt(entry.contactResistance, 1)} K·mm²/W over ${fmt(entry.appliedPower, 1)} W · +${dT} K over mean base`;
+  return [plainRow(label, value, 'hot', tooltip)];
 }
 
 // E5γ (D-E5-6) solve-for-power readout. Present IFF the result carried `solveForResult` (the

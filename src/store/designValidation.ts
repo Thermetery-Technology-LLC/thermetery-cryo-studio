@@ -16,6 +16,8 @@ export interface PersistedPlatePatch {
   load: LoadMap;
   /** E8/α (D-E8-8): meshed-IHS slab — a modeled plate-section field (NOT raw-adoption). */
   ihsBlock: IhsBlockSpec;
+  /** D-V4-2: grid-cell cap override — a modeled optional (absent ⇒ engine default 2.5M). */
+  maxTotalCells: number;
 }
 
 /** Match native DesignFile: missing/non-numeric is legacy v1; numeric tokens truncate. */
@@ -131,6 +133,15 @@ export function sanitizePersistedPlate(
     if (x !== null && y !== null && w !== null && d !== null && thicknessMm !== null) {
       patch.ihsBlock = { x, y, w, d, thicknessMm };
     }
+  }
+
+  // D-V4-2: grid-cell cap override — sanitize at the store boundary. A finite value ≥ 1 is FLOORED
+  // to an integer and adopted; NaN / non-finite / < 1 (0, negative, fractional-below-one) is
+  // rejected as absent (the default 2.5M cap applies). The value is preserved as-authored even
+  // above the web UI field clamp (8M) so a native-authored design still loads and runs on web (the
+  // amendment: no engine divergence); the engine itself refuses only above the structural ceiling.
+  if (finiteNumber(plate.maxTotalCells) && plate.maxTotalCells >= 1) {
+    patch.maxTotalCells = Math.floor(plate.maxTotalCells);
   }
 
   return patch;

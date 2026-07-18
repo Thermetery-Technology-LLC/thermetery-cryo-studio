@@ -341,6 +341,7 @@ export function checkPlateParity(
         for (const [field, va, vb] of [
           ['TbaseAvg', ea.TbaseAvg, eb.TbaseAvg],
           ['junctionTemp', ea.junctionTemp, eb.junctionTemp],
+          ['junctionTempPeak', ea.junctionTempPeak, eb.junctionTempPeak], // D-V4-1
         ] as const) {
           if (Number.isFinite(va) !== Number.isFinite(vb)) {
             identity = false;

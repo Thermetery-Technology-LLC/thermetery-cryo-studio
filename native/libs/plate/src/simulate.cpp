@@ -167,20 +167,31 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
     for (const ContactTrack& t : contactTracks) {
       double sum = 0;
       int64_t n = 0;
+      // D-V4-1: TbasePeak = the PEAK finite base T over the SAME cells (max, not mean); -inf seed
+      // so the first finite cell wins, and the n === 0 guard maps all-excluded to NaN like TbaseAvg.
+      double maxT = -std::numeric_limits<double>::infinity();
       for (int64_t cell : t.cells) {
         const double v = sol.T[static_cast<std::size_t>(cell)];
         if (std::isfinite(v)) {
           sum += v;
           n++;
+          if (v > maxT) maxT = v;
         }
       }
       const double TbaseSrc = n > 0 ? sum / static_cast<double>(n) : qnan();
+      const double TbasePeak = n > 0 ? maxT : qnan();
       // E7γ (D-E7-13): a rect carrying `tec` anchors the junction on the TEC COLD side Tc, not the
       // plate-base TbaseSrc (the cells carry Qh ≈ the HOT side Th). Q_die = rect->power unchanged.
       double anchor = TbaseSrc;
+      // D-V4-1: peak anchor — a TEC rect anchors on the SCALAR Tc (no field) so peak === mean
+      // bit-for-bit; a plain rect uses TbasePeak. Mirror of index.ts.
+      double anchorPeak = TbasePeak;
       if (tecColdByRect != nullptr) {
         const auto it = tecColdByRect->find(t.rect);
-        if (it != tecColdByRect->end()) anchor = it->second;
+        if (it != tecColdByRect->end()) {
+          anchor = it->second;
+          anchorPeak = it->second;
+        }
       }
       cryo::ContactSourceResult e;
       e.label = t.rect->label;
@@ -194,6 +205,10 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
         e.contactResistance = 0;  // the lumped R″ is ignored on-slab — the split TIMs replace it
         e.junctionTemp =
             anchor + qFlux * t.meshed->tim1R * 1e-6 + (qFlux / t.meshed->spreadRatio) * t.meshed->tim2R * 1e-6;
+        // D-V4-1: identical split-TIM stack arithmetic on the PEAK anchor (byte-equal to
+        // junctionTemp for a TEC-anchored on-slab source, since anchorPeak === anchor there).
+        e.junctionTempPeak =
+            anchorPeak + qFlux * t.meshed->tim1R * 1e-6 + (qFlux / t.meshed->spreadRatio) * t.meshed->tim2R * 1e-6;
         e.onIhs = true;
         e.spreadRatio = t.meshed->spreadRatio;
         e.tim1R = t.meshed->tim1R;
@@ -206,6 +221,9 @@ cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const Voxe
       // (power / (w·d))·R″·1e-6 — kept as the same arithmetic expression as the web
       // source for exact FP parity; 1e-6 converts R″ mm²→m².
       e.junctionTemp = anchor + (t.rect->power / (t.rect->w * t.rect->d)) * R * 1e-6;
+      // D-V4-1: same lumped expression on the PEAK anchor (byte-equal to junctionTemp for a
+      // TEC-anchored rect, since anchorPeak === anchor there).
+      e.junctionTempPeak = anchorPeak + (t.rect->power / (t.rect->w * t.rect->d)) * R * 1e-6;
       cs.push_back(std::move(e));
     }
     r.contactSources = std::move(cs);
@@ -245,7 +263,8 @@ cryo::PlateSimResult simulatePlateForward(
 
   // --- voxelize ------------------------------------------------------------------------------
   progress(2, "voxelizing mesh");
-  const VoxelizeOutcome vox = voxelize(input.mesh, input.voxelSize);
+  // D-V4-2: pass the optional cell-cap override through (absent ⇒ MAX_TOTAL_CELLS, byte-identical).
+  const VoxelizeOutcome vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells);
   for (const auto& w : vox.warnings) warnings.push_back(w);
   if (!vox.ok) return emptyResult(vox.error, std::move(warnings));
   if (vox.solidCount == 0) {
@@ -898,10 +917,14 @@ double measureJunction(const cryo::PlateSimResult& r, const cryo::HeatSourceRect
   // only) from silently reverting to the base-temperature limit (plan-review B2). Mirror of index.ts.
   if (r.contactSources.has_value()) {
     for (const cryo::ContactSourceResult& e : *r.contactSources) {
-      if (e.label == rect.label) return e.junctionTemp;
+      // D-V4-1: the objective is the PEAK junction T (the UI limit is "Max junction temperature");
+      // pre-V4 this fed the MEAN-anchored junctionTemp (the reported bug). Mirror of index.ts.
+      if (e.label == rect.label) return e.junctionTempPeak;
     }
   }
-  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6).
+  // R″-absent designated source: Tj ≡ the anchor (the R″ = 0 flux term vanishes, D-E5-6). A bare
+  // base-temperature limit (no die stack) stays MEAN-anchored — D-V4-1's peak objective is scoped to
+  // the junction-above-a-stack quantity (junctionTempPeak). Mirror of index.ts.
   if (rect.tec.has_value() && tecSpecUsable(*rect.tec) && r.tecStages.has_value()) {
     for (const cryo::TecStageResult& s : *r.tecStages) {
       if (s.label == rect.label) return s.Tc;
@@ -954,14 +977,25 @@ cryo::PlateSimResult simulatePlate(
   const cryo::HeatSourceRect& rect = input.load.sources[index];
   const double Tlimit = spec.maxJunctionTemp;
 
-  // --- mode classification (STATIC, input-determined — D-E5-6; mirror index.ts) -------------
+  // --- mode classification (STATIC, input-determined — D-E5-6 / D-V4-1; mirror index.ts) -----
   bool anyUsableTec = false;
   for (const cryo::HeatSourceRect& r : input.load.sources)
     anyUsableTec = anyUsableTec || (r.tec.has_value() && tecSpecUsable(*r.tec));
   const bool pureE0 = (input.wettedMode == cryo::WettedMode::InternalChannels ||
                        input.wettedMode == cryo::WettedMode::AllExceptBase) &&
                       !input.channels.has_value() && !anyUsableTec;
-  const std::string method = pureE0 ? "affine" : "bisection";
+  // D-V4-1: the PEAK objective makes the affine two-probe EXACT only when the designated rect is the
+  // sole heat entering the plate at P = 0 (no other powered source, no ambient gradient) ⇒ the P = 0
+  // field is uniformly Tcoolant, the argmax cell is P-invariant, and the peak is affine. Multi-source
+  // / ambient-gradient inputs take the exact bisection (a convex-secant overshoot would otherwise
+  // report converged while exceeding the limit). STATIC conditions — identical both engines, no
+  // runtime tolerance boundary. Mirror of index.ts.
+  bool otherPoweredSource = false;
+  for (std::size_t i = 0; i < input.load.sources.size(); ++i)
+    if (i != index && input.load.sources[i].power > 0.0) otherPoweredSource = true;
+  const bool ambientGradient = input.hAmbient.has_value() && *input.hAmbient > 0.0;
+  const bool affineExact = pureE0 && !otherPoweredSource && !ambientGradient;
+  const std::string method = affineExact ? "affine" : "bisection";
 
   // One working copy; probes mutate only the designated rect's power (the forward solve never
   // mutates its input). Probe solves run with NO progress; only the final solve reports it.

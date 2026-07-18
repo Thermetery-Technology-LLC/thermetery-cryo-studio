@@ -186,6 +186,32 @@ void runGridEstimateAssert() {
         "native: presentation grid estimate shares voxelizer epsilon rule");
 }
 
+// D-V4-2: the maxTotalCells override honored identically to the web engine, and the structural
+// int32 ceiling refusal (GRID_CAP_UNSUPPORTED). Mirror of voxelize.test.ts's D-V4-2 cases.
+void runCellCapAssert() {
+  using cryo::plate::MAX_STRUCTURAL_CELLS;
+  using cryo::plate::MAX_TOTAL_CELLS;
+  const cryo::TriangleMesh big = cryo::plate::makeBoxMesh({0, 0, 0}, {0.15, 0.15, 0.15});  // 3.375M @1mm
+  auto hasCode = [](const cryo::plate::VoxelizeOutcome& o, const char* c) {
+    for (const auto& w : o.warnings)
+      if (w.code == c) return true;
+    return false;
+  };
+  check(hasCode(cryo::plate::voxelize(big, 1e-3), "GRID_TOO_LARGE"),
+        "native: default 2.5M cap refuses a 3.375M-cell grid on the total gate");
+  check(!hasCode(cryo::plate::voxelize(big, 1e-3, 4'000'000), "GRID_TOO_LARGE"),
+        "native: maxTotalCells raises the total-cell gate (GRID_TOO_LARGE clears)");
+  check(MAX_STRUCTURAL_CELLS == 2'147'483'647,
+        "native: structural ceiling is INT32_MAX (linear index must fit int32)");
+  const cryo::TriangleMesh tiny = cryo::plate::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01});
+  check(cryo::plate::voxelize(tiny, 1e-3, MAX_STRUCTURAL_CELLS).ok,
+        "native: a cap exactly at the structural ceiling is allowed");
+  const cryo::plate::VoxelizeOutcome over = cryo::plate::voxelize(tiny, 1e-3, MAX_STRUCTURAL_CELLS + 1);
+  check(!over.ok && hasCode(over, "GRID_CAP_UNSUPPORTED"),
+        "native: a cap above the structural ceiling is refused (GRID_CAP_UNSUPPORTED)");
+  check(MAX_TOTAL_CELLS == 2'500'000, "native: default cap unchanged at 2.5M");
+}
+
 }  // namespace
 
 int main() {
@@ -197,6 +223,7 @@ int main() {
     // Native (non-golden) assertion pinning the invalid-voxelSize guard.
     runInvalidVoxelSizeGuardAssert();
     runGridEstimateAssert();
+    runCellCapAssert();  // D-V4-2
   } catch (const std::exception& ex) {
     fail("plate::voxelize threw", ex.what());
   }

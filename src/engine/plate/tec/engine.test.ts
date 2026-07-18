@@ -646,3 +646,24 @@ describe('E7γ.1 TEC folded into a NONLINEAR base (dry-ice bath, D-E7-13)', () =
     expect(Array.from(a.T)).toEqual(Array.from(b.T));
   });
 });
+
+describe('D-V4-1 peak junction on a TEC-anchored contact source', () => {
+  it('junctionTempPeak === junctionTemp EXACTLY (the cold-side Tc is a scalar, no spatial field)', () => {
+    // A rect carrying BOTH `tec` and `contactResistance` gets a contactSources entry anchored on the
+    // scalar TEC cold-side Tc (tecColdByRect), not the plate-base field. Peak and mean anchors are
+    // then the SAME scalar bit-for-bit, so the two junction expressions must coincide exactly.
+    const r = runPlateSim(
+      plateInput(TEC1_12706, 20, {
+        load: {
+          sources: [
+            { x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 20, label: 'die', tec: TEC1_12706, contactResistance: 30 },
+          ],
+        },
+      }),
+    );
+    expect(r.ok).toBe(true);
+    const die = r.contactSources?.find((c) => c.label === 'die');
+    expect(die).toBeDefined();
+    expect(die!.junctionTempPeak).toBe(die!.junctionTemp);
+  });
+});

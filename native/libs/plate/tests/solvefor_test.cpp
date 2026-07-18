@@ -180,10 +180,12 @@ bool hasWarning(const cryo::PlateSimResult& r, const char* code) {
   return false;
 }
 
+// D-V4-1: the PEAK junction — measureJunction (and achievedJunctionTemp) constrains junctionTempPeak
+// (the honest "Max junction temperature"). Mirror of the TS solveFor.test.ts junctionOf.
 double junctionOf(const cryo::PlateSimResult& r, const std::string& label) {
   if (!r.contactSources.has_value()) return std::numeric_limits<double>::quiet_NaN();
   for (const cryo::ContactSourceResult& e : *r.contactSources)
-    if (e.label.has_value() && *e.label == label) return e.junctionTemp;
+    if (e.label.has_value() && *e.label == label) return e.junctionTempPeak;
   return std::numeric_limits<double>::quiet_NaN();
 }
 

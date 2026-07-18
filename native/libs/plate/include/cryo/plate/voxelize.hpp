@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,11 @@
 namespace cryo::plate {
 
 inline constexpr int64_t MAX_TOTAL_CELLS = 2'500'000;
+/// D-V4-2 STRUCTURAL ceiling on total cells — the largest maxTotalCells override the engine honors
+/// (both engines, identically). Correctness (not memory) limit: the linear cell index must stay a
+/// signed 32-bit int (the web fdm.ts Int32Array workspaces + the native int index paths), so a cap
+/// above 2^31−1 is REFUSED (GRID_CAP_UNSUPPORTED). Mirror of src/engine/plate/voxelize.ts.
+inline constexpr int64_t MAX_STRUCTURAL_CELLS = 2'147'483'647;
 inline constexpr int64_t MAX_SOLID_CELLS = 600'000;
 
 struct VoxelGridEstimate {
@@ -50,8 +56,11 @@ struct VoxelizeOutcome {
 };
 
 /// Voxelize a triangle soup at the given uniform edge length (m). Enforces the cell caps
-/// (over-cap ⇒ ok=false with the same error text the TS emits).
-VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize);
+/// (over-cap ⇒ ok=false with the same error text the TS emits). D-V4-2: `maxTotalCells` overrides
+/// the total-cell cap (nullopt ⇒ MAX_TOTAL_CELLS, byte-identical); a cap above MAX_STRUCTURAL_CELLS
+/// is refused (GRID_CAP_UNSUPPORTED). Mirror of the TS voxelize(mesh, voxelSize, maxTotalCells?).
+VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
+                         std::optional<int64_t> maxTotalCells = std::nullopt);
 
 // ---------------------------------------------------------------------------
 // E8/α — meshed IHS-slab augmentation (D-E8-1) + coverage geometry (D-E8-2/4).

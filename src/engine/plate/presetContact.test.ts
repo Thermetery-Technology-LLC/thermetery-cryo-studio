@@ -204,7 +204,7 @@ describe('preset defaults — meshed sanity Tj re-anchored to computed-at-power 
     const r = meshedPresetSolve(trPreset, 1400, generateThreadripperPlate(), 0.088, 0.072);
     expect(r.ok).toBe(true);
     // Provenance stamps the meshed engine version (present-IFF-slab-active, D-E8-4).
-    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.1.0');
+    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.2.0');
     expect(r.contactSources).toHaveLength(9);
     for (const s of r.contactSources!) {
       expect(s.onIhs).toBe(true);
@@ -233,7 +233,7 @@ describe('preset defaults — meshed sanity Tj re-anchored to computed-at-power 
   it('a100-lidded @ 400 W: 7 on-slab junctions, split-TIM decoration + plausible/pinned Tj', () => {
     const r = meshedPresetSolve(a100LiddedPreset, 400, generateSamplePlate(), 0.06, 0.06);
     expect(r.ok).toBe(true);
-    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.1.0');
+    expect(r.provenance?.engineVersion).toBe('e8-ihs-0.2.0');
     expect(r.contactSources).toHaveLength(7);
     for (const s of r.contactSources!) {
       expect(s.onIhs).toBe(true);
