@@ -41,6 +41,10 @@ struct PlateViewportState {
   /// default off. Drawn each frame via the draw list (not part of the uploaded texture), so it is
   /// deliberately absent from the render key.
   bool showStreamlines{false};
+  /// "Smooth shading" toggle for the 2D section (web SliceView; D-V4-4). Session-local, default off
+  /// so the nearest-voxel look is preserved. It only selects the LINEAR vs NEAREST texture sampler
+  /// at draw time (same pixels, same colormap), so it is deliberately absent from the render key.
+  bool showSmooth{false};
 };
 
 // --------------------------------------------------------------------------------------------

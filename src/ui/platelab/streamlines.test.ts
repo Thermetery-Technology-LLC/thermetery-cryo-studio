@@ -5,7 +5,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { SliceData } from './slice';
-import { computeStreamlines, STREAM_MIN_SPREAD_K, streamlineSeedSpacing } from './streamlines';
+import {
+  computeStreamlines,
+  streamlineArrowheads,
+  STREAM_ARROW_SIZE,
+  STREAM_ARROW_SPACING,
+  STREAM_MIN_SPREAD_K,
+  streamlineSeedSpacing,
+} from './streamlines';
 
 /** Minimal SliceData for the pure module (only cols/rows/values are read). */
 function makeSlice(cols: number, rows: number, fn: (c: number, r: number) => number): SliceData {
@@ -152,5 +159,90 @@ describe('absolute noise floor (STREAM_MIN_SPREAD_K) — review math MINOR-1', (
     const slice = makeSlice(16, 12, (c) => 300 + (c * 0.01) / 15);
     const field = computeStreamlines(slice, DX, K);
     expect(field.lines.length).toBeGreaterThan(0);
+  });
+});
+
+describe('streamlineArrowheads (D-V4-3) — presentation direction cues', () => {
+  /** A straight polyline of `n` unit-spaced points along +x (arc length = n-1). */
+  const straightX = (n: number): Array<[number, number]> =>
+    Array.from({ length: n }, (_, i) => [i, 0] as [number, number]);
+
+  it('exposes the mirrored named constants (byte-shared with the native twin)', () => {
+    expect(STREAM_ARROW_SPACING).toBe(6);
+    expect(STREAM_ARROW_SIZE).toBe(1.6);
+  });
+
+  it('places arrowheads at FIXED arc-length spacing, centered, oriented along the flow', () => {
+    // length 24, spacing 6 → floor(24/6)=4 glyphs; centered start=(24-18)/2=3 → 3,9,15,21.
+    const arrows = streamlineArrowheads(straightX(25), STREAM_ARROW_SPACING);
+    expect(arrows.length).toBe(4);
+    expect(arrows.map((a) => a.pos[0])).toEqual([3, 9, 15, 21]);
+    // consecutive anchors are EXACTLY one spacing apart (arc length, not vertex count)…
+    for (let i = 1; i < arrows.length; i++) {
+      expect(arrows[i].pos[0] - arrows[i - 1].pos[0]).toBe(STREAM_ARROW_SPACING);
+    }
+    // …symmetric end margins (centered): first margin === last margin.
+    expect(arrows[0].pos[0]).toBe(24 - arrows[arrows.length - 1].pos[0]);
+    for (const a of arrows) {
+      expect(a.pos[1]).toBe(0);
+      expect(a.dir).toEqual([1, 0]); // +x = increasing arc length
+    }
+  });
+
+  it('spaces by ARC LENGTH, not vertex count (dense fan-out does not over-populate)', () => {
+    // 100 vertices packed into arc length 3 (< one spacing) → exactly ONE arrowhead at the midpoint.
+    const dense = Array.from({ length: 100 }, (_, i) => [(i * 3) / 99, 0] as [number, number]);
+    const arrows = streamlineArrowheads(dense, STREAM_ARROW_SPACING);
+    expect(arrows).toHaveLength(1);
+    expect(arrows[0].pos[0]).toBeCloseTo(1.5, 12); // arc-length midpoint
+  });
+
+  it('a line shorter than one spacing interval gets exactly one arrowhead at its midpoint', () => {
+    const arrows = streamlineArrowheads(straightX(3), STREAM_ARROW_SPACING); // length 2 < 6
+    expect(arrows).toHaveLength(1);
+    expect(arrows[0].pos).toEqual([1, 0]); // midpoint of a length-2 line
+    expect(arrows[0].dir).toEqual([1, 0]);
+  });
+
+  it('normalizes the tangent to a unit vector on a diagonal line', () => {
+    const diag = Array.from({ length: 11 }, (_, i) => [i, i] as [number, number]); // length 10·√2
+    const arrows = streamlineArrowheads(diag, STREAM_ARROW_SPACING);
+    expect(arrows.length).toBeGreaterThan(0);
+    for (const a of arrows) {
+      expect(Math.hypot(a.dir[0], a.dir[1])).toBeCloseTo(1, 12);
+      expect(a.dir[0]).toBeCloseTo(a.dir[1], 12);
+    }
+  });
+
+  it('skips degenerate polylines cleanly — no arrowheads, no NaN geometry', () => {
+    expect(streamlineArrowheads([[3, 3]], STREAM_ARROW_SPACING)).toHaveLength(0); // single point
+    expect(
+      streamlineArrowheads(
+        [
+          [3, 3],
+          [3, 3],
+        ],
+        STREAM_ARROW_SPACING,
+      ),
+    ).toHaveLength(0); // coincident (zero total length)
+    expect(streamlineArrowheads([], STREAM_ARROW_SPACING)).toHaveLength(0);
+    expect(streamlineArrowheads(straightX(4), 0)).toHaveLength(0); // non-positive spacing
+  });
+
+  it('skips zero-length segments when taking the tangent (no 0/0)', () => {
+    // Coincident vertices interspersed; total length 2, spacing 6 → one arrowhead at midpoint.
+    const withDupes: Array<[number, number]> = [
+      [0, 0],
+      [0, 0],
+      [1, 0],
+      [1, 0],
+      [2, 0],
+    ];
+    const arrows = streamlineArrowheads(withDupes, STREAM_ARROW_SPACING);
+    expect(arrows).toHaveLength(1);
+    expect(arrows[0].pos).toEqual([1, 0]);
+    expect(arrows[0].dir).toEqual([1, 0]);
+    expect(Number.isNaN(arrows[0].dir[0])).toBe(false);
+    expect(Number.isNaN(arrows[0].dir[1])).toBe(false);
   });
 });

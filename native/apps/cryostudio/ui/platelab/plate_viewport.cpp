@@ -217,6 +217,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
                   readout.index + 1, count);
       // Heat-flux streamline overlay toggle (string byte-verbatim with web SliceView; gated).
       ImGui::Checkbox("Heat flux streamlines", &state.showStreamlines);
+      // Smooth-shading toggle (D-V4-4; string byte-verbatim with web SliceView; gated). Selects the
+      // linear vs nearest slice sampler at draw time — no re-upload, colormap unchanged.
+      ImGui::Checkbox("Smooth shading", &state.showSmooth);
     } else {
       const int nz = std::max(1, result->grid.nz);
       int layers = effectivePlateViewportLayers(state, nz);
@@ -265,7 +268,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       ImGui::TextUnformatted("temperature section (blue=cool -> red=hot)");
     }
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
-    ImGui::Image(texture.textureId, size);
+    // Smooth shading (D-V4-4) applies to the 2D section only: draw it through the LINEAR-sampler
+    // view of the same texture when toggled on (falling back to nearest if unavailable). The 3D and
+    // CAD previews always use the nearest sampler.
+    const ImTextureID drawTextureId =
+        (!state.view3d && state.showSmooth && texture.smoothTextureId != ImTextureID{})
+            ? texture.smoothTextureId
+            : texture.textureId;
+    ImGui::Image(drawTextureId, size);
     if (haveResult && cache.legendRange.has_value())
       drawPlateLegend(imagePosition, size, *cache.legendRange);
 
@@ -296,6 +306,28 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           pts.push_back(ImVec2(sx, sy));
         }
         dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, ImDrawFlags_None, thickness);
+        // Direction cues (D-V4-3): filled arrowhead glyphs at fixed arc-length spacing, built in
+        // cell space (tip + two barbs, centered on the anchor) and mapped through the SAME flipped
+        // cell→screen transform as the polyline, so the flow direction reads correctly. Same color
+        // as the line. Pure/deterministic; mirrors web SliceView.
+        const double arrowHalf = kStreamArrowSize * 0.5;
+        for (const StreamArrow& a : streamlineArrowheads(line.points, kStreamArrowSpacing)) {
+          const double perpC = -a.dir[1];
+          const double perpR = a.dir[0];
+          const double tipC = a.pos[0] + a.dir[0] * arrowHalf;
+          const double tipR = a.pos[1] + a.dir[1] * arrowHalf;
+          const double baseC = a.pos[0] - a.dir[0] * arrowHalf;
+          const double baseR = a.pos[1] - a.dir[1] * arrowHalf;
+          auto toScreen = [&](double cc, double rr) {
+            return ImVec2(
+                imagePosition.x + static_cast<float>((cc + 0.5) / slice.cols) * size.x,
+                imagePosition.y +
+                    static_cast<float>((slice.rows - 1 - rr + 0.5) / slice.rows) * size.y);
+          };
+          dl->AddTriangleFilled(toScreen(tipC, tipR),
+                                toScreen(baseC + perpC * arrowHalf, baseR + perpR * arrowHalf),
+                                toScreen(baseC - perpC * arrowHalf, baseR - perpR * arrowHalf), col);
+        }
       }
     }
 

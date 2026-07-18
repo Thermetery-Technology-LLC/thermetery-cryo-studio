@@ -924,6 +924,14 @@
   cursor: crosshair;
 }
 
+/* Smooth-shading toggle (D-V4-4): revert the voxel→display upscale from nearest to the UA's
+   default bilinear filter. Presentation only — the canvas bitmap (voxel-resolution, tempColor)
+   is unchanged; default OFF keeps the pixelated look byte-identical. Native twin: the slice
+   texture sampler switches VK_FILTER_NEAREST → VK_FILTER_LINEAR. */
+.slice-canvas.smooth {
+  image-rendering: auto;
+}
+
 /* Overlay strokes sit above the field; hover must still reach the base canvas. */
 .slice-streamlines {
   pointer-events: none;
