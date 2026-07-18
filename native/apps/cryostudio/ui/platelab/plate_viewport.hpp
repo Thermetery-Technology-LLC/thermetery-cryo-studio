@@ -28,9 +28,14 @@ struct PlateViewportTextureView {
   ImTextureID textureId{};
   int width{0};
   int height{0};
-  /// Smooth-shading (bilinear) view of the SAME texture (D-V4-4); empty ⇒ smoothing unavailable, so
-  /// the slice view keeps the nearest `textureId`. Only the 2D section consumes it (see draw).
-  ImTextureID smoothTextureId{};
+  /// D-V4-9: point-sampling override for the image. The ImGui Vulkan backend ignores per-texture
+  /// samplers and binds a global LINEAR sampler, so the "Smooth shading = off" (and 3D/CAD) images
+  /// must bind a NEAREST sampler descriptor around the ImGui::Image. `bindNearestSamplerCb` is an
+  /// ImDrawList callback that binds `bindNearestSamplerData` (the shell's nearest sampler set) to
+  /// set 1; the viewport follows it with ImDrawCallback_ResetRenderState. Both null ⇒ the nearest
+  /// override is unavailable and the default linear sampler is kept (the pre-fix behaviour).
+  ImDrawCallback bindNearestSamplerCb{nullptr};
+  void* bindNearestSamplerData{nullptr};
 };
 
 // PlateViewportGeometry + PlateViewportRenderKey + makePlateRenderKey live in

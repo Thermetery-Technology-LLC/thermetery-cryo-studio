@@ -29,11 +29,16 @@ class FieldTexture {
   bool upload(int w, int h, const std::vector<std::array<uint8_t, 4>>& rgba);
 
   ImTextureID textureId() const { return reinterpret_cast<ImTextureID>(texId_); }
-  // Smooth-shading variant (D-V4-4): the SAME image viewed through a VK_FILTER_LINEAR sampler, so
-  // the slice view can bilinearly interpolate between texels without re-uploading. The pixels and
-  // the temperature↔color mapping are identical — only the sampler filter differs. VK_NULL_HANDLE
-  // (⇒ falls back to the nearest id) if the linear descriptor could not be created.
-  ImTextureID smoothTextureId() const { return reinterpret_cast<ImTextureID>(texIdLinear_); }
+  // D-V4-9: point-sampling for the slice image. The ImGui Vulkan backend (post-2026-04-22 redesign)
+  // uses SEPARATE image + sampler descriptor sets and IGNORES the sampler passed to AddTexture —
+  // every image is drawn through the backend's GLOBAL LINEAR sampler, so the "nearest" look was a
+  // no-op (D-V4-9). We instead own a NEAREST sampler DESCRIPTOR (set = 1, binding = 0) the viewport
+  // binds around the image via an ImDrawList callback (window_app), then resets to the backend's
+  // default. Returns a stable pointer to the VkDescriptorSet handle for the callback's UserCallbackData
+  // (nullptr when the descriptor could not be created ⇒ the caller keeps the default linear sampler).
+  void* nearestSamplerData() {
+    return nearestSamplerSet_ != VK_NULL_HANDLE ? static_cast<void*>(&nearestSamplerSet_) : nullptr;
+  }
   bool valid() const { return texId_ != VK_NULL_HANDLE; }
   int width() const { return w_; }
   int height() const { return h_; }
@@ -41,6 +46,7 @@ class FieldTexture {
  private:
   bool createImage(int w, int h);
   void destroyImage();
+  void createNearestSamplerDescriptor();  // D-V4-9: own set-1 nearest sampler (ImGui-pipeline-compatible)
 
   VkPhysicalDevice phys_{VK_NULL_HANDLE};
   VkDevice device_{VK_NULL_HANDLE};
@@ -53,10 +59,13 @@ class FieldTexture {
   VkImage image_{VK_NULL_HANDLE};
   VkDeviceMemory memory_{VK_NULL_HANDLE};
   VkImageView view_{VK_NULL_HANDLE};
-  VkSampler sampler_{VK_NULL_HANDLE};        // nearest (voxel-honest) — the default look
-  VkSampler linearSampler_{VK_NULL_HANDLE};  // bilinear — the smooth-shading toggle (D-V4-4)
-  VkDescriptorSet texId_{VK_NULL_HANDLE};        // ImGui texture id, nearest sampler (from AddTexture)
-  VkDescriptorSet texIdLinear_{VK_NULL_HANDLE};  // ImGui texture id, linear sampler (same view)
+  VkSampler sampler_{VK_NULL_HANDLE};  // nearest (voxel-honest) — bound via nearestSamplerSet_
+  VkDescriptorSet texId_{VK_NULL_HANDLE};  // ImGui texture id (SAMPLED_IMAGE, set = 0) from AddTexture
+  // D-V4-9 nearest-sampler descriptor: a VK_DESCRIPTOR_TYPE_SAMPLER set structurally identical to the
+  // ImGui backend's own sampler set (set = 1, binding = 0, FRAGMENT), so it is pipeline-compatible.
+  VkDescriptorSetLayout samplerSetLayout_{VK_NULL_HANDLE};
+  VkDescriptorPool samplerPool_{VK_NULL_HANDLE};
+  VkDescriptorSet nearestSamplerSet_{VK_NULL_HANDLE};
 };
 
 }  // namespace cryostudio

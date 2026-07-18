@@ -404,6 +404,20 @@ ImGuiID drawViewDockspace(cryo::app::AppView view) {
   return dockspaceId;
 }
 
+// D-V4-9: ImDrawList callback that binds a NEAREST sampler descriptor (passed as UserCallbackData,
+// a VkDescriptorSet*) to set 1 of the ImGui Vulkan pipeline. The backend exposes its command buffer
+// + pipeline layout via Renderer_RenderState during ImGui_ImplVulkan_RenderDrawData (the documented
+// "use your own sampler" extension point, imgui_impl_vulkan.cpp). No-op if the render state or the
+// descriptor is unavailable.
+static void bindNearestSamplerCallback(const ImDrawList*, const ImDrawCmd* cmd) {
+  auto* rs = static_cast<ImGui_ImplVulkan_RenderState*>(ImGui::GetPlatformIO().Renderer_RenderState);
+  if (rs == nullptr || cmd->UserCallbackData == nullptr) return;
+  auto* set = static_cast<const VkDescriptorSet*>(cmd->UserCallbackData);
+  if (*set == VK_NULL_HANDLE) return;
+  vkCmdBindDescriptorSets(rs->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, rs->PipelineLayout,
+                          /*firstSet=*/1, 1, set, 0, nullptr);
+}
+
 // The Plate viewport module stays device-neutral. These callbacks are the only bridge to the
 // shell-owned FieldTexture, whose Vulkan descriptor may be recreated by an upload.
 cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
@@ -416,9 +430,18 @@ cryostudio::ui::PlateViewportDeps makePlateViewportDeps(ShellState& st) {
     if (!st.fieldTex || !st.fieldTex->valid()) {
       return cryostudio::ui::PlateViewportTextureView{};
     }
-    return cryostudio::ui::PlateViewportTextureView{
-        st.fieldTex->textureId(), st.fieldTex->width(), st.fieldTex->height(),
-        st.fieldTex->smoothTextureId()};
+    cryostudio::ui::PlateViewportTextureView view{};
+    view.textureId = st.fieldTex->textureId();
+    view.width = st.fieldTex->width();
+    view.height = st.fieldTex->height();
+    // D-V4-9: the nearest-sampler override. bindNearestSamplerData is a stable pointer to the
+    // FieldTexture's VkDescriptorSet handle (null when the descriptor could not be created).
+    void* nearest = st.fieldTex->nearestSamplerData();
+    if (nearest != nullptr) {
+      view.bindNearestSamplerCb = &bindNearestSamplerCallback;
+      view.bindNearestSamplerData = nearest;
+    }
+    return view;
   };
   return deps;
 }

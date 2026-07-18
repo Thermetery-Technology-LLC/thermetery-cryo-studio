@@ -268,14 +268,20 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       ImGui::TextUnformatted("temperature section (blue=cool -> red=hot)");
     }
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
-    // Smooth shading (D-V4-4) applies to the 2D section only: draw it through the LINEAR-sampler
-    // view of the same texture when toggled on (falling back to nearest if unavailable). The 3D and
-    // CAD previews always use the nearest sampler.
-    const ImTextureID drawTextureId =
-        (!state.view3d && state.showSmooth && texture.smoothTextureId != ImTextureID{})
-            ? texture.smoothTextureId
-            : texture.textureId;
-    ImGui::Image(drawTextureId, size);
+    // Smooth shading (D-V4-4) applies to the 2D section only; the 3D and CAD previews are always
+    // point-sampled. D-V4-9: the ImGui Vulkan backend ignores per-texture samplers and binds a
+    // global LINEAR sampler, so LINEAR is the default and a NEAREST choice must bind the shell's
+    // nearest sampler descriptor (set 1) around the image, then reset to the backend default so the
+    // legend/streamlines/fonts stay linear. When the override is unavailable both engines keep the
+    // default linear sampler (harmless — the pre-fix behaviour).
+    const bool wantNearest =
+        viewportImageSampler(state.view3d, state.showSmooth, cadPreview) == ViewportSampler::Nearest;
+    ImDrawList* imageDrawList = ImGui::GetWindowDrawList();
+    const bool bindNearest =
+        wantNearest && texture.bindNearestSamplerCb != nullptr && texture.bindNearestSamplerData != nullptr;
+    if (bindNearest) imageDrawList->AddCallback(texture.bindNearestSamplerCb, texture.bindNearestSamplerData);
+    ImGui::Image(texture.textureId, size);
+    if (bindNearest) imageDrawList->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
     if (haveResult && cache.legendRange.has_value())
       drawPlateLegend(imagePosition, size, *cache.legendRange);
 
