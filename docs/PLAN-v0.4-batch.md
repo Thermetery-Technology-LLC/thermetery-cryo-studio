@@ -258,3 +258,57 @@ must come out CHF-bounded (a small fraction of 7,983 W) with bindingConstraint '
     panel shows the over-ceiling caution (pinned by designFile.test.ts, 5,000,000 preserved).
     Sub-0.5 mm work on the triggering rig is native territory per the recorded clamp-split
     decision (single-threaded WASM32 worker latency); no engine divergence.
+- **2026-07-18 — 0.4.2 combined-lens adversarial review disposition (range 54b4b3e..bf1239f).**
+  Verdict: FAIL-WITH-FINDINGS — BLOCKER 0 | MAJOR 1 | MINOR 1 | NOTE 3. The D-V4-8
+  physics/determinism core and the D-V4-9 fix were cleared as sound and parity-clean; findings
+  and dispositions:
+  - **MAJOR-1 — FIXED IN REMEDIATION.** The D-V4-8 From-cycle plate-local advisory was DEAD CODE
+    in both engines: it gated on `provenance.channelCycleContext`, which is populated ONLY for an
+    E1 channels-from-cycle run, while `bindingConstraint` exists ONLY for pool modes — mutually
+    exclusive, so the advisory could never render, including on the flagship flooded-from-cycle
+    cascade rig. Fixed with a REAL pool-source signal:
+    `PlateResultPresentationProvenance.poolFromCycle`, set by the run path itself (web
+    plateSlice.ts runPlate / native app_state.cpp beginRunPlate) as
+    `wettedMode === floodedPool ∧ channels.source === fromCycle ∧ input.flooded present` (the
+    flooded spec's fromCycle branch resolves only off a solved loop, so flooded-present ⇔ the
+    loop resolved); the advisory now gates on `bindingConstraint present ∧ poolFromCycle`.
+    Recorded, accepted (deviation from the review's literal "floodedPool or bath" condition):
+    BATH is deliberately EXCLUDED — a bath's pool state (bathPressure/bathTemp UI keys) never
+    comes from the cycle, and channels.source DEFAULTS to fromCycle, so including bath would
+    false-fire the plate-local advisory on virtually every bath run; the exclusion is pinned by
+    a dedicated bath test each side. **The false-green-test lesson, called out explicitly: the
+    original unit tests HAND-INJECTED channelCycleContext together with bindingConstraint — a
+    combination the store/app-state can never emit — so they passed over a dead gate. Provenance
+    in presentation tests must be built the way the REAL run path builds it.** The replacement
+    tests do exactly that: plateSlice.test.ts drives runPlate for a flooded-from-cycle store
+    state and asserts the advisory string RENDERS through the store-built provenance (plus
+    manual-source and bath negatives); native mirrors with beginRunPlate→finishRunPlate
+    provenance pins (app_state_test.cpp) and an end-to-end
+    beginRunPlate→finishRunPlate→presentPlateResults advisory assertion
+    (results_panel_model_test.cpp), which also pins that a channels-only context does NOT
+    trigger the pool advisory.
+  - **MINOR-1 + NOTE-1 — FIXED TOGETHER IN REMEDIATION.** The D-V4-9 regression test guarded a
+    fresh selector (`viewportImageSampler`) that the original no-op never involved, leaving the
+    fix's actual mechanism (sampler descriptor + AddCallback/ResetRenderState wiring) uncovered;
+    AND the hand-rolled set-1 NEAREST descriptor (~50 lines of layout/pool/set/lifetime in
+    field_texture.cpp) duplicated a backend built-in. ADOPTED the built-in: the viewport now
+    emits `ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest` (registered by the vendored
+    backend at init, binding the backend's own SamplerNearestDS) around the point-sampled image
+    via the extracted `drawImageWithSampler` (viewport_image_draw.{hpp,cpp}); the custom
+    descriptor machinery, the custom bindNearestSamplerCallback, AND FieldTexture's now-dead
+    per-texture sampler are deleted (AddTexture ignores samplers — 2-arg form). Mechanism guard:
+    `cryostudio::viewport_image_draw` probes a REAL context-free ImDrawList and pins the
+    AddCallback(SetSamplerNearest, null-data) → image → AddCallback(ResetRenderState) pair,
+    its ordering, and the Linear / callback-unavailable no-callback paths. The pure
+    viewportImageSampler selector + its test are KEPT (useful, not sufficient). The review's
+    optional gpu-labeled pin of platform_io.DrawCallback_SetSamplerNearest after backend init is
+    SKIPPED — not cheap: no headless harness initializes the ImGui Vulkan backend (every app
+    ctest early-returns before the window exists); recorded here instead.
+  - **NOTE-2 — ACCEPTED (recorded).** classify()'s strict `Tj > Tlimit` tie-break vs the
+    bracketing's strict `Tj < Tlimit`: at the measure-zero FP point Tj == Tlimit ∧ !over the
+    binding labels as the pool kind rather than 'junction'. Harmless (achievedJunctionTemp is
+    honest either way), essentially unreachable, and the strict/non-strict asymmetry predates
+    D-V4-8.
+  - **NOTE-3 — ACCEPTED (recorded).** On the unreachable-limit path with σ unavailable, finish()
+    can push both SOLVEFOR_BURNOUT_UNBOUNDED and SOLVEFOR_LIMIT_UNREACHABLE (allowable 0 W).
+    Slightly noisy, not wrong; code multiset stays parity-matched; no golden hits it.
