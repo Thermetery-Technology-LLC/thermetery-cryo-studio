@@ -154,6 +154,14 @@ bool sameOwner(const std::weak_ptr<const cryo::PlateSimResult>& left,
   return !left.owner_before(weakRight) && !weakRight.owner_before(left);
 }
 
+// D-V4-8: human label for the pool-boiling binding constraint. Byte-mirrored with the web
+// bindingConstraintLabel (resultsPanelModel.ts); the three literals are manifest-pinned.
+std::string bindingConstraintLabel(const std::string& bc) {
+  if (bc == "chf") return "critical heat flux";
+  if (bc == "filmBoiling") return "film boiling";
+  return "junction temperature";
+}
+
 }  // namespace
 
 PlateResultsView presentPlateResults(
@@ -253,6 +261,14 @@ PlateResultsView presentPlateResults(
     sv.rows.push_back(row(
         "Achieved junction",
         sfr.achievedJunctionTemp.has_value() ? fmtT(*sfr.achievedJunctionTemp) : kEmDash));
+    // D-V4-8: which constraint bound the allowable power — present-IFF a pool-boiling mode ran the
+    // solve-for. A burnout bound (CHF / film boiling) is toned as a warning (the die honestly sits
+    // below the junction limit). Mirror of resultsPanelModel.ts.
+    if (sfr.bindingConstraint.has_value()) {
+      sv.rows.push_back(row("Binding constraint", bindingConstraintLabel(*sfr.bindingConstraint),
+                            *sfr.bindingConstraint == "junction" ? PlateResultTone::Default
+                                                                 : PlateResultTone::Warning));
+    }
     sv.rows.push_back(row(
         "Method", sfr.method == "affine" ? "affine (closed form)" : "bisection"));
     sv.rows.push_back(row("Solves", fmt(static_cast<double>(sfr.solves), 0)));
@@ -263,6 +279,14 @@ PlateResultsView presentPlateResults(
       sv.note = sfr.allowablePower.has_value()
                     ? std::string("Not converged: the allowable power is a lower bound.")
                     : std::string("Not converged: solved at the input powers.");
+    }
+    // The plate-local advisory only makes sense for a pool solve-for whose pool state came From cycle.
+    const bool poolFromCycle =
+        provenance != nullptr && provenance->channelCycleContext.has_value();
+    if (sfr.bindingConstraint.has_value() && poolFromCycle) {
+      sv.advisory = std::string(
+          "Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to "
+          "loop, then re-solve the cycle.");
     }
     view.solveFor = std::move(sv);
   }

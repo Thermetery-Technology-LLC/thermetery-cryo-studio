@@ -272,6 +272,37 @@ int main() {
               view.note == std::optional<std::string>("Not converged: solved at the input powers."),
           "degenerate not-converged: no allowable power, solved-at-input-powers note");
   }
+  {
+    // D-V4-8: a CHF-binding pool solve-for — the binding-constraint row (warning tone) plus the
+    // plate-local advisory (provenance carries a From-cycle loop context).
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 17;
+    sfr.converged = true;
+    sfr.allowablePower = 367.0;
+    sfr.achievedJunctionTemp = 275.0;
+    sfr.bindingConstraint = std::string("chf");
+    result.solveForResult = sfr;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    // Row order: allowable, achieved, BINDING CONSTRAINT, method, solves, convergence.
+    check(view.rows.size() == 6 && view.rows[2].label == "Binding constraint" &&
+              view.rows[2].value == "critical heat flux" &&
+              view.rows[2].tone == PlateResultTone::Warning,
+          "CHF-binding: binding-constraint row present with warning tone");
+    check(view.advisory.has_value() &&
+              view.advisory->find("plate-local at the fixed pool state") != std::string::npos,
+          "From-cycle pool solve-for: plate-local advisory present");
+    // With no From-cycle context the advisory is suppressed (the row remains).
+    const std::optional<cryo::app::PlateChannelCycleContext> saved = provenance.channelCycleContext;
+    provenance.channelCycleContext = std::nullopt;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view2 = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(!view2.advisory.has_value() && view2.rows.size() == 6,
+          "manual pool source: advisory suppressed, binding row kept");
+    provenance.channelCycleContext = saved;
+  }
   result.solveForResult.reset();
 
   result.channels = channelsResult();

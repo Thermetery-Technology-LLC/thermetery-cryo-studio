@@ -60,6 +60,9 @@ export default function ResultsPanel() {
           {presentation.solveFor.note ? (
             <p className="warn-text">{presentation.solveFor.note}</p>
           ) : null}
+          {presentation.solveFor.advisory ? (
+            <p className="warn-text">{presentation.solveFor.advisory}</p>
+          ) : null}
         </>
       ) : null}
 

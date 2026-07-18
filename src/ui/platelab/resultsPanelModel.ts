@@ -10,6 +10,7 @@
 import type {
   BathResult,
   BoilingCorrelation,
+  BindingConstraint,
   ChannelResult,
   ContactSourceResult,
   FloodedChargeResult,
@@ -111,6 +112,13 @@ export interface PlateSolveForPresentation {
    * warning itself rides the standard warning list and is not duplicated here.
    */
   note: string | null;
+  /**
+   * D-V4-8: shown when a POOL-boiling solve-for (bindingConstraint present) ran against a pool
+   * state taken From cycle — the allowable is plate-local at that FIXED pool state and the attached
+   * cycle's capacity must be re-verified (the cascade cannot necessarily absorb the found kilowatts
+   * at the pool temperature). null otherwise.
+   */
+  advisory: string | null;
 }
 
 export interface PlateResultsReadyPresentation {
@@ -240,7 +248,20 @@ function contactRows(entry: ContactSourceResult, index: number): PlateResultRow[
 // are finite-guarded optionals (absent on a degenerate path). The SOLVEFOR_* warnings ride the
 // standard warning list and are NOT duplicated here; the honest not-converged framing is a short
 // note echoing the warning's wording, never a restated solver constant.
-function solveForPresentation(sfr: SolveForResult): PlateSolveForPresentation {
+// D-V4-8: human label for the pool-boiling binding constraint. Byte-mirrored with the native
+// bindingConstraintLabel (results_panel_model.cpp); the three literals are manifest-pinned.
+function bindingConstraintLabel(bc: BindingConstraint): string {
+  switch (bc) {
+    case 'chf':
+      return 'critical heat flux';
+    case 'filmBoiling':
+      return 'film boiling';
+    default:
+      return 'junction temperature';
+  }
+}
+
+function solveForPresentation(sfr: SolveForResult, poolFromCycle: boolean): PlateSolveForPresentation {
   const rows: PlateResultRow[] = [
     plainRow(
       'Allowable power',
@@ -251,6 +272,20 @@ function solveForPresentation(sfr: SolveForResult): PlateSolveForPresentation {
       'Achieved junction',
       sfr.achievedJunctionTemp !== undefined ? fmtT(sfr.achievedJunctionTemp) : '—',
     ),
+  ];
+  // D-V4-8: which constraint bound the allowable power — present-IFF a pool-boiling mode ran the
+  // solve-for. A burnout bound (CHF / film boiling) is toned as a warning: the die honestly sits
+  // below the junction limit, so the power was capped by the pool, not the die.
+  if (sfr.bindingConstraint !== undefined) {
+    rows.push(
+      plainRow(
+        'Binding constraint',
+        bindingConstraintLabel(sfr.bindingConstraint),
+        sfr.bindingConstraint === 'junction' ? 'default' : 'warning',
+      ),
+    );
+  }
+  rows.push(
     plainRow('Method', sfr.method === 'affine' ? 'affine (closed form)' : 'bisection'),
     plainRow('Solves', fmt(sfr.solves, 0)),
     {
@@ -259,13 +294,18 @@ function solveForPresentation(sfr: SolveForResult): PlateSolveForPresentation {
       tone: sfr.converged ? 'ok' : 'warning',
       chip: true,
     },
-  ];
+  );
   const note = sfr.converged
     ? null
     : sfr.allowablePower !== undefined
       ? 'Not converged: the allowable power is a lower bound.'
       : 'Not converged: solved at the input powers.';
-  return { rows, note };
+  // The plate-local advisory only makes sense for a pool solve-for whose pool state came From cycle.
+  const advisory =
+    sfr.bindingConstraint !== undefined && poolFromCycle
+      ? 'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.'
+      : null;
+  return { rows, note, advisory };
 }
 
 function correlationAccuracy(correlation: BoilingCorrelation | null): PlateResultHint {
@@ -551,7 +591,9 @@ export function presentPlateResults(
     contacts: result.contactSources
       ? result.contactSources.flatMap((entry, index) => contactRows(entry, index))
       : null,
-    solveFor: result.solveForResult ? solveForPresentation(result.solveForResult) : null,
+    solveFor: result.solveForResult
+      ? solveForPresentation(result.solveForResult, provenance?.channelCycleContext != null)
+      : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
     flooded: result.flooded ? floodedPresentation(result.flooded) : null,
     bath: result.bath

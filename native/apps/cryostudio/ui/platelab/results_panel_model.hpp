@@ -83,6 +83,10 @@ struct PlateTecView {
 struct PlateSolveForView {
   std::vector<PlateResultRow> rows;
   std::optional<std::string> note;
+  /// D-V4-8: shown when a POOL-boiling solve-for (bindingConstraint present) ran against a pool
+  /// state taken From cycle — the allowable is plate-local at the fixed pool state, so the attached
+  /// cycle's capacity must be re-verified. nullopt otherwise. Mirror of PlateSolveForPresentation.advisory.
+  std::optional<std::string> advisory;
 };
 
 struct PlateResultsEmptyView {

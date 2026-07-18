@@ -237,6 +237,8 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
       ImGui::EndTable();
     }
     if (ready->solveFor->note.has_value()) panel::styledWrapped(*ready->solveFor->note, panel::kWarn);
+    if (ready->solveFor->advisory.has_value())
+      panel::styledWrapped(*ready->solveFor->advisory, panel::kWarn);
   }
 
   if (!ready->junctions.empty()) {
