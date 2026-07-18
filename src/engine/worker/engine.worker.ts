@@ -4,10 +4,17 @@
  */
 import { getProps } from '../props';
 import { solveSystem } from '../cycle';
-import { runPlateSim } from '../plate';
+import { assertNever, runPlateSim } from '../plate';
 import type { PropsAPI } from '../props/api';
+import type { LiquidPropTable, SatTable, SimWarning, SupercriticalPropTable } from '../types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
-import { prepareChannelsRun, prepareFloodedRun } from './channelsPrep';
+import {
+  prepareBathRun,
+  prepareChannelsRun,
+  prepareFloodedRun,
+  prepareSinglePhaseRun,
+  prepareSupercriticalRun,
+} from './channelsPrep';
 
 let props: PropsAPI | null = null;
 
@@ -32,17 +39,58 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       }
       case 'runPlate': {
         if (!props) props = await getProps();
-        // Channels prep when channels are present; else flooded-pool prep when
-        // wettedMode is floodedPool (both pass through verbatim otherwise).
-        const prep = req.input.channels
-          ? prepareChannelsRun(props, req.input)
-          : prepareFloodedRun(props, req.input);
+        // Prep the property source per path: E7β single-phase channels ⇒ a LiquidPropTable
+        // (Water, keyed on T); E1 two-phase channels ⇒ the SatTable; bath ⇒ the nucleatePool
+        // SatTable (naturalConvection passes through); floodedPool ⇒ the pool SatTable (all pass
+        // through verbatim otherwise). runPlateSim takes both slots (one is null per path).
+        const channels = req.input.channels;
+        let prepInput = req.input;
+        let satTable: SatTable | null = null;
+        let liquidTable: LiquidPropTable | null = null;
+        let scTable: SupercriticalPropTable | null = null;
+        let prepWarnings: SimWarning[] = [];
+        if (channels) {
+          // Exhaustive phase dispatch (review contracts#2): singlePhase ⇒ the LiquidPropTable
+          // prep; supercritical ⇒ the SupercriticalPropTable prep (E7ζ); twoPhase/absent ⇒ the
+          // SatTable prep. An unknown ChannelPhase fails closed at assertNever.
+          const phase = channels.phase ?? 'twoPhase';
+          if (phase === 'singlePhase') {
+            const prep = prepareSinglePhaseRun(props, req.input);
+            prepInput = prep.input;
+            liquidTable = prep.liquidTable;
+            prepWarnings = prep.warnings;
+          } else if (phase === 'supercritical') {
+            const prep = prepareSupercriticalRun(props, req.input);
+            prepInput = prep.input;
+            scTable = prep.scTable;
+            prepWarnings = prep.warnings;
+          } else if (phase === 'twoPhase') {
+            const prep = prepareChannelsRun(props, req.input);
+            prepInput = prep.input;
+            satTable = prep.table;
+            prepWarnings = prep.warnings;
+          } else {
+            assertNever(phase, 'channels.phase');
+          }
+        } else if (req.input.wettedMode === 'bath') {
+          const prep = prepareBathRun(props, req.input);
+          prepInput = prep.input;
+          satTable = prep.table;
+          prepWarnings = prep.warnings;
+        } else {
+          const prep = prepareFloodedRun(props, req.input);
+          prepInput = prep.input;
+          satTable = prep.table;
+          prepWarnings = prep.warnings;
+        }
         const result = runPlateSim(
-          prep.input,
+          prepInput,
           (pct, note) => post({ id: req.id, kind: 'progress', pct, note }),
-          prep.table,
+          satTable,
+          liquidTable,
+          scTable,
         );
-        result.warnings.push(...prep.warnings);
+        result.warnings.push(...prepWarnings);
         const transfer: Transferable[] = [result.T.buffer, result.solid.buffer];
         if (result.channels) {
           transfer.push(result.channels.channelId.buffer, result.channels.sBin.buffer);

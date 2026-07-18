@@ -703,6 +703,34 @@ void effectiveChannelSpecBranches() {
     check(spec && spec->inletQuality == std::optional<double>(0.0),
           "manual inletQuality clamps to 0");
   }
+  // E7ζ supercritical (integration Part 3): a fixed-R744 spec from inlet T + ṁ + operating P,
+  // ignoring the cycle/manual source; null when ṁ/P are non-positive. Mirror of the web
+  // selectEffectiveChannelSpec sc tests.
+  {
+    AppState s;
+    s.plate.channels.enabled = true;
+    s.plate.channels.phase = ChannelPhase::Supercritical;
+    s.plate.channels.source = ChannelsSource::FromCycle;  // not consulted for supercritical
+    s.plate.channels.inlet = PortRegion{inletBox};
+    s.plate.channels.outlet = PortRegion{outletBox};
+    s.plate.channels.inletTemperature = 305.0;
+    s.plate.channels.mdotManual = 0.015;
+    s.plate.channels.inletPressureManual = 8e6;
+    auto spec = s.effectiveChannelSpec();
+    check(spec.has_value(), "supercritical → a spec (source not consulted)");
+    if (spec) {
+      check(spec->refrigerant == "R744", "supercritical fixed R744");
+      check(spec->mdotTotal == 0.015 && spec->inletPressure == 8e6 && spec->inletEnthalpy == 0,
+            "supercritical ṁ/operating P/enthalpy-0 (worker resolves)");
+      check(spec->phase == std::optional<ChannelPhase>(ChannelPhase::Supercritical) &&
+                spec->inletTemperature == std::optional<double>(305.0),
+            "supercritical phase + inletTemperature ride the spec");
+      check(!spec->inletQuality.has_value() && !spec->correlation.has_value(),
+            "supercritical spec carries no quality/correlation");
+    }
+    s.plate.channels.mdotManual = 0;
+    check(!s.effectiveChannelSpec().has_value(), "supercritical non-positive ṁ → nullopt");
+  }
   // manual WITHOUT refrigerantManual falls back to the first compressor's refrigerant.
   {
     AppState s;
@@ -1384,6 +1412,157 @@ void v5SchemaRoundTrips() {
   rn.plate.floodVaporH = 75.0;
   check(rn.loadDesign(bad.dump()).ok && rn.plate.floodVaporH == 0.0,
         "v5.1: negative floodVaporH adopts as 0");
+}
+
+// E7δ: bath UI keys on the channels section (runtime-only BathSpec re-derived from them). Default
+// bath config is canonical-absent (the whole block omitted — keeps pre-δ v5 fixtures byte-
+// identical); a non-default (runnable) bath serializes all 7 keys, round-trips byte-idempotently,
+// and reassembles the runtime BathSpec via effectiveBathSpec().
+void bathUiKeysRoundTrip() {
+  // Default bath ⇒ the block is absent from a save (canonical-absent, the floodVaporH pattern).
+  AppState def;
+  const std::string defJson = def.serializeDesign();
+  check(defJson.find("bathFamily") == std::string::npos &&
+            defJson.find("bathSeal") == std::string::npos,
+        "E7δ: default bath config emits no bath keys (canonical-absent)", defJson);
+
+  // A runnable dry-ice pot: wettedMode bath + non-default bath config incl. a seal.
+  AppState s;
+  s.plate.wettedMode = WettedMode::Bath;
+  s.plate.channels.bathFamily = BathFamily::NaturalConvection;
+  s.plate.channels.bathFluid = "IPA";
+  s.plate.channels.bathTemp = 210.0;
+  s.plate.channels.bathPouredBasis = "mass";
+  s.plate.channels.bathPouredValue = 0.006;
+  s.plate.channels.bathSeal = PortRegion{PortBox{{0.006, 0.006, 0.0225}, {0.034, 0.034, 0.05}}};
+
+  const std::string json = s.serializeDesign();
+  check(json.find("\"wettedMode\": \"bath\"") != std::string::npos, "E7δ: wettedMode bath", json);
+  check(json.find("\"bathFamily\": \"naturalConvection\"") != std::string::npos,
+        "E7δ: bathFamily serialized", json);
+  check(json.find("\"bathPouredBasis\": \"mass\"") != std::string::npos,
+        "E7δ: bathPouredBasis serialized", json);
+  check(json.find("\"bathSeal\"") != std::string::npos, "E7δ: bathSeal serialized", json);
+
+  AppState re;
+  AppState::LoadResult lr = re.loadDesign(json);
+  check(lr.ok, "E7δ: bath design reloads", lr.error);
+  check(re.plate.wettedMode == WettedMode::Bath, "E7δ: wettedMode round-trips");
+  check(re.plate.channels.bathFamily == BathFamily::NaturalConvection &&
+            re.plate.channels.bathFluid == "IPA" && re.plate.channels.bathTemp == 210.0 &&
+            re.plate.channels.bathPouredBasis == "mass" &&
+            re.plate.channels.bathPouredValue == 0.006 && re.plate.channels.bathSeal.has_value(),
+        "E7δ: every bath UI key round-trips");
+  check(re.serializeDesign() == json, "E7δ: bath serialize is byte-idempotent through a reload");
+
+  // effectiveBathSpec reassembles the runtime BathSpec (naturalConvection ⇒ bathTemp, volume/mass
+  // discriminant honored; no seal ⇒ nullopt so the engine emits BATH_SOURCE_MISSING).
+  auto spec = re.effectiveBathSpec();
+  check(spec.has_value(), "E7δ: effectiveBathSpec resolves a runnable bath");
+  if (spec.has_value()) {
+    check(spec->family == BathFamily::NaturalConvection && spec->fluid == "IPA" &&
+              spec->bathTemp.has_value() && *spec->bathTemp == 210.0 && !spec->pressure.has_value(),
+          "E7δ: naturalConvection spec carries bathTemp, not pressure");
+    check(spec->poured.massKg.has_value() && *spec->poured.massKg == 0.006 &&
+              !spec->poured.volumeM3.has_value(),
+          "E7δ: mass poured basis honored");
+  }
+  re.plate.channels.bathSeal.reset();
+  check(!re.effectiveBathSpec().has_value(), "E7δ: no seal ⇒ effectiveBathSpec nullopt");
+}
+
+// persist F3 + ui#2: the bath vapor-loop discriminant. F3 — the loop key is strictly default⇒absent
+// (Open = default = absent), so re-saving a pre-δ-final non-default-bath OPEN design does NOT insert
+// bathLoop:"open" (byte-identical to the ε base); a CLOSED loop persists. ui#2 — a naturalConvection
+// bath has no vapor loop to close, so a persisted Closed there coerces to Open on load (sanitizer)
+// and never derives a closed spec (effectiveBathSpec) — the design loads runnable.
+// E7ζ (integration Part 3): the supercritical phase rides the same emit-gated phase key as
+// singlePhase — persists as "supercritical", round-trips, and an unknown persisted phase coerces
+// to TwoPhase (the 3-way whitelist). Mirror of the web designFile.test.ts sc cases.
+void supercriticalPhaseRoundTrips() {
+  AppState src;
+  src.plate.channels.enabled = true;
+  src.plate.channels.phase = ChannelPhase::Supercritical;
+  src.plate.channels.inletTemperature = 305.0;
+  const std::string json = src.serializeDesign();
+  check(json.find("\"phase\": \"supercritical\"") != std::string::npos,
+        "sc: a supercritical phase persists phase:\"supercritical\"", json);
+  check(json.find("\"inletTemperature\"") != std::string::npos,
+        "sc: the phase pair carries inletTemperature", json);
+
+  AppState re;
+  check(re.loadDesign(json).ok, "sc: a supercritical design reloads");
+  check(re.plate.channels.phase == ChannelPhase::Supercritical &&
+            re.plate.channels.inletTemperature == 305.0,
+        "sc: phase + inletTemperature round-trip");
+
+  // Unknown persisted phase ⇒ TwoPhase (the whitelist; mirrors the web sanitizer).
+  std::string doctored = json;
+  const std::string needle = "\"supercritical\"";
+  doctored.replace(doctored.find(needle), needle.size(), "\"plasma\"");
+  AppState re2;
+  check(re2.loadDesign(doctored).ok, "sc: an unknown-phase design still reloads");
+  check(re2.plate.channels.phase == ChannelPhase::TwoPhase,
+        "sc: an unknown persisted phase coerces to twoPhase");
+}
+
+void bathLoopEmitAndCoercion() {
+  const PortRegion seal{PortBox{{0.006, 0.006, 0.0225}, {0.034, 0.034, 0.05}}};
+
+  // F3: an OPEN non-default (Novec649) nucleatePool bath omits the bathLoop key entirely.
+  {
+    AppState s;
+    s.plate.wettedMode = WettedMode::Bath;
+    s.plate.channels.bathFamily = BathFamily::NucleatePool;
+    s.plate.channels.bathFluid = "Novec649";  // non-default ⇒ the bath block is emitted
+    s.plate.channels.bathLoop = BathLoop::Open;  // the default ⇒ canonical-absent
+    s.plate.channels.bathSeal = seal;
+    const std::string json = s.serializeDesign();
+    check(json.find("bathFluid") != std::string::npos, "F3: non-default bath block IS emitted", json);
+    check(json.find("bathLoop") == std::string::npos,
+          "F3: an open loop inserts NO bathLoop key (pre-δ-final byte-identical)", json);
+  }
+
+  // F3: a CLOSED nucleatePool bath persists bathLoop:"closed".
+  {
+    AppState s;
+    s.plate.wettedMode = WettedMode::Bath;
+    s.plate.channels.bathFamily = BathFamily::NucleatePool;
+    s.plate.channels.bathFluid = "Water";
+    s.plate.channels.bathLoop = BathLoop::Closed;
+    s.plate.channels.bathSeal = seal;
+    const std::string json = s.serializeDesign();
+    check(json.find("\"bathLoop\": \"closed\"") != std::string::npos,
+          "F3: a closed loop persists bathLoop:\"closed\"", json);
+    // Round-trips as Closed for a nucleatePool bath.
+    AppState re;
+    check(re.loadDesign(json).ok, "F3: closed nucleatePool design reloads");
+    check(re.plate.channels.bathLoop == BathLoop::Closed, "F3: nucleatePool closed loop round-trips");
+    const auto spec = re.effectiveBathSpec();
+    check(spec.has_value() && spec->loop.has_value() && *spec->loop == BathLoop::Closed,
+          "F3: nucleatePool closed loop derives a closed spec");
+  }
+
+  // ui#2: a naturalConvection bath with a persisted Closed loop coerces to Open on load and never
+  // derives a closed spec (the design loads runnable; the engine refusal is the backstop only).
+  {
+    AppState src;
+    src.plate.wettedMode = WettedMode::Bath;
+    src.plate.channels.bathFamily = BathFamily::NaturalConvection;
+    src.plate.channels.bathFluid = "IPA";
+    src.plate.channels.bathLoop = BathLoop::Closed;  // invalid pairing persisted in the file
+    src.plate.channels.bathSeal = seal;
+    const std::string json = src.serializeDesign();
+    check(json.find("\"bathLoop\": \"closed\"") != std::string::npos,
+          "ui#2: the source file carries the (invalid) closed loop", json);
+    AppState re;
+    check(re.loadDesign(json).ok, "ui#2: naturalConvection+closed design reloads");
+    check(re.plate.channels.bathLoop == BathLoop::Open,
+          "ui#2: sanitizer coerces naturalConvection closed loop → open on load");
+    const auto spec = re.effectiveBathSpec();
+    check(spec.has_value() && !spec->loop.has_value(),
+          "ui#2: effectiveBathSpec derives no closed loop for a naturalConvection bath");
+  }
 }
 
 // E4/P3 M2: commanded compressor charge — canonical-absent node key. Valid (> 0) values
@@ -2207,6 +2386,81 @@ void workshopSectionCoupling(const fs::path& designsDir) {
   }
 }
 
+// E8/α (D-E8-8): the meshed-IHS slab + split TIMs round-trip through serializeDesign / loadDesign
+// byte-identically (with AND without the slab), mirror of the web designFile.test round-trip.
+void ihsBlockRoundTrips() {
+  {
+    AppState s;
+    s.plate.ihsBlock = IhsBlockSpec{0.01, 0.01, 0.04, 0.04, 3.0};
+    s.plate.load.sources.clear();
+    HeatSourceRect r{0.025, 0.025, 0.01, 0.01, 200.0, std::string("die")};
+    r.tim1R = 5.0;
+    r.tim2R = 3.0;
+    s.plate.load.sources.push_back(r);
+    const std::string saved = s.serializeDesign();
+    check(saved.find("\"ihsBlock\"") != std::string::npos, "ihs: ihsBlock serialized", saved);
+    check(saved.find("\"tim1R\": 5") != std::string::npos, "ihs: tim1R rides the raw load", saved);
+    check(saved.find("\"thicknessMm\": 3") != std::string::npos, "ihs: thicknessMm serialized");
+    AppState re;
+    check(re.loadDesign(saved).ok, "ihs: reload ok");
+    check(re.plate.ihsBlock.has_value() && re.plate.ihsBlock->thicknessMm == 3.0,
+          "ihs: slab adopted on load");
+    check(!re.plate.load.sources.empty() && re.plate.load.sources[0].tim1R.has_value() &&
+              *re.plate.load.sources[0].tim1R == 5.0,
+          "ihs: tim1R adopted on load");
+    check(re.serializeDesign() == saved, "ihs: serialize byte-idempotent through a reload");
+  }
+  {
+    // Absent slab ⇒ no key emitted (pre-E8 designs stay byte-identical); loading a no-slab design
+    // over a with-slab state CLEARS the stale slab (load authoritative).
+    AppState s;
+    check(s.serializeDesign().find("ihsBlock") == std::string::npos,
+          "ihs: absent ⇒ no ihsBlock key");
+    s.plate.ihsBlock = IhsBlockSpec{0, 0, 0.01, 0.01, 2.0};
+    const std::string noSlab = AppState{}.serializeDesign();
+    check(s.loadDesign(noSlab).ok, "ihs: load a no-slab design over a with-slab state");
+    check(!s.plate.ihsBlock.has_value(), "ihs: loading a no-slab design clears the stale slab");
+  }
+  {
+    // E8/α review persistence MAJOR-1: preset apply is AUTHORITATIVE for the slab — a stale
+    // ihsBlock (from a loaded slab-bearing design) must never leak a phantom lid into a preset.
+    // Sequence: slab in state → loadPlateDesignPreset → cleared, input carries none, save clean.
+    AppState s;
+    s.plate.ihsBlock = IhsBlockSpec{0.01, 0.01, 0.04, 0.04, 3.0};
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.ihsBlock.has_value(), "ihs preset: apply clears the stale slab");
+    const std::optional<PlateSimInput> in = s.plateInput();
+    check(in.has_value() && !in->ihsBlock.has_value(),
+          "ihs preset: the derived input carries no phantom slab");
+    check(s.serializeDesign().find("ihsBlock") == std::string::npos,
+          "ihs preset: serialization is clean after the preset");
+  }
+  {
+    // E8/α review persistence MINOR-1: malformed persisted values are REJECTED, mirroring the
+    // web sanitize paths — a malformed slab stays absent; a malformed tim split drops the whole
+    // load-map field (the get<LoadMap> catch), like sanitizeLoadMap returning null.
+    AppState s;
+    const auto load = [&](const char* plateBody) {
+      return s.loadDesign(std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [],
+        "edges": [], "plate": {)json") + plateBody + "}}");
+    };
+    check(load(R"("ihsBlock": {"x": 0, "y": 0, "w": 1, "d": 1, "thicknessMm": "bad"})").ok,
+          "ihs malformed: slab design still loads");
+    check(!s.plate.ihsBlock.has_value(), "ihs malformed: non-finite thicknessMm rejects the slab");
+    AppState s2;
+    const std::string defaultLoadJson = [] {
+      AppState fresh;
+      return nlohmann::json::parse(fresh.serializeDesign())["plate"]["load"].dump();
+    }();
+    check(s2.loadDesign(std::string(R"json({"version": 5, "app": "cryo-studio", "nodes": [],
+        "edges": [], "plate": {"load": {"sources": [{"x": 0, "y": 0, "w": 1, "d": 1,
+        "power": 1, "tim1R": "bad"}]}}})json")).ok,
+          "ihs malformed: tim-split design still loads");
+    check(nlohmann::json::parse(s2.serializeDesign())["plate"]["load"].dump() == defaultLoadJson,
+          "ihs malformed: a malformed tim split drops the whole load-map field (default kept)");
+  }
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -2229,6 +2483,10 @@ void run() {
   serializeNewDesignRoundTrips();
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
+  ihsBlockRoundTrips();
+  bathUiKeysRoundTrip();
+  bathLoopEmitAndCoercion();
+  supercriticalPhaseRoundTrips();
   meshImportDerivation();
   workshopSectionCoupling(designsDir);
 }

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -12,6 +13,7 @@
 
 #include <imgui.h>
 
+#include "cryo/types.hpp"  // TriangleMesh
 #include "ui/platelab/plate_viewport_model.hpp"
 
 namespace cryo {
@@ -28,6 +30,10 @@ struct PlateViewportTextureView {
   int height{0};
 };
 
+// PlateViewportGeometry + PlateViewportRenderKey + makePlateRenderKey live in
+// plate_viewport_model.hpp (ImGui-free, regression-pinned by plate_viewport_model_test —
+// P2 viz review MAJOR-1); re-exported here via the model include above.
+
 /// Device-neutral adapter supplied by the window shell. Re-querying `currentTexture` after an
 /// upload is load-bearing because a size change may recreate the descriptor.
 struct PlateViewportDeps {
@@ -40,16 +46,22 @@ struct PlateViewportDeps {
 struct PlateViewportCache {
   std::weak_ptr<const cryo::PlateSimResult> legendResult;
   std::optional<std::array<double, 2>> legendRange;
+  /// Last uploaded render identity; a mismatch (or nullopt) drives a single re-render + upload.
+  std::optional<PlateViewportRenderKey> lastRenderKey;
 };
 
-/// Upload the current 2D slice or 3D surface through the shell adapter. No-op without a
-/// successful result or upload callback.
+/// Upload the current 2D slice, 3D surface (with optional CAD overlay), or pre-solve CAD preview
+/// through the shell adapter. No-op without an upload callback or anything to draw.
 void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
-                          const PlateViewportState& state, const PlateViewportDeps& deps);
+                          const PlateViewportGeometry& geometry, const PlateViewportState& state,
+                          const PlateViewportDeps& deps);
 
-/// Draw controls, field image, legend, orbit interaction, and the 2D point probe.
+/// Draw controls, field image, legend, orbit interaction, the 2D per-voxel hover probe, and the
+/// optional heat-flux streamline overlay (`materialK` = plate material conductivity, W/(m·K),
+/// passed at the call boundary for q = -k·∇T). Renders the derived CAD surface pre-solve and offers
+/// the "CAD surface" overlay toggle post-solve.
 void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
-                       PlateViewportState& state, PlateViewportCache& cache,
-                       const PlateViewportDeps& deps);
+                       const PlateViewportGeometry& geometry, PlateViewportState& state,
+                       PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK);
 
 }  // namespace cryostudio::ui

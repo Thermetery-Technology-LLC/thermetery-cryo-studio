@@ -60,7 +60,7 @@ std::vector<uint8_t> classifyVoids(const GridView& grid) {
 // Boundary-face enumeration
 // ---------------------------------------------------------------------------
 BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8_t>& cls,
-                                   WettedMode mode) {
+                                   WettedMode mode, int64_t baseLayers) {
   const int64_t nx = grid.nx;
   const int64_t ny = grid.ny;
   const int64_t nz = grid.nz;
@@ -104,16 +104,18 @@ BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8
               break;
           }
           if (inGrid && solid[static_cast<size_t>(nIdx)] == 1) continue;  // interior face
-          const bool isBottomPlane = dir == 4 && k == 0;
+          // D-E8γ-1: load-face-region exclusion (baseLayers=0 ⇒ the old isBottomPlane rule).
+          const bool loadFaceExcluded = k < baseLayers || (dir == 4 && k == baseLayers);
           const bool isExterior = !inGrid || cls[static_cast<size_t>(nIdx)] == VOID_OUTSIDE;
           const bool isInternal = inGrid && cls[static_cast<size_t>(nIdx)] == VOID_INTERNAL;
-          const bool isWetted = mode == WettedMode::InternalChannels
-                                    ? isInternal
-                                    : (isExterior && !isBottomPlane);
+          const bool isWetted = loadFaceExcluded
+                                    ? false
+                                    : (mode == WettedMode::InternalChannels ? isInternal : isExterior);
           if (isWetted) {
             out.wetted.push_back(idx);
             out.wettedVoid.push_back(inGrid ? nIdx : -1);
-          } else if (isExterior && !isBottomPlane) {
+            out.dir.push_back(dir);  // E7α, D-E7-19 — outward face-normal index, parallel to wetted.
+          } else if (isExterior && !loadFaceExcluded) {
             out.exteriorUnwetted.push_back(idx);
           }
         }

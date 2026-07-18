@@ -3,10 +3,14 @@ import type { PortRegion, TriangleMesh } from '../../engine/types';
 import { defaultPlateChannelsUI } from '../../store/plateInput';
 import type { MeshImportSettings } from '../../store/plateMeshState';
 import {
+  BATH_SELECTIONS,
   LOAD_FACE_OPTIONS,
   MESH_UNIT_OPTIONS,
   WETTED_HELP,
+  WETTED_SELECT_OPTIONS,
+  bathPressureFloorNote,
   channelsCardPresentation,
+  defaultPouredValue,
   estimateGridCells,
   formatGridCells,
   gridCellCapNote,
@@ -19,6 +23,8 @@ import {
   reducePlateChannelsPatch,
   reducePlateControlIntent,
   savedMeshImportHint,
+  wettedSelectionIntent,
+  wettedSelectionValue,
   type PlateControlState,
 } from './platePanelModel';
 
@@ -228,6 +234,8 @@ describe('Plate Controls and Channels presentation', () => {
         'Every exterior face except the bottom is wetted — plate flooded in a sealed housing.',
       floodedPool:
         'Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.',
+      bath:
+        'Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice natural convection).',
     });
     expect(estimateGridCells(null, 0.001)).toBeNull();
     expect(estimateGridCells([[0, 0, 0], [1, 1, 1]], 0)).toBeNull();
@@ -254,9 +262,13 @@ describe('Plate Controls and Channels presentation', () => {
     const disabled = defaultPlateChannelsUI();
     expect(channelsCardPresentation('internalChannels', disabled, false, false)).toEqual({
       isFlooded: false,
+      isBath: false,
+      isSinglePhase: false,
+      isSupercritical: false,
       showMissingMeshHint: true,
       showSourceMissingHint: false,
       showChannelMarchFields: false,
+      showTwoPhaseSourceFields: false,
       canAutoPropose: false,
       canClearPorts: false,
       showPortsIncompleteWarning: false,
@@ -275,10 +287,167 @@ describe('Plate Controls and Channels presentation', () => {
 
     expect(channelsCardPresentation('floodedPool', disabled, false, false)).toMatchObject({
       isFlooded: true,
+      isBath: false,
       showMissingMeshHint: false,
       showSourceMissingHint: true,
       showChannelMarchFields: false,
       showPortsIncompleteWarning: false,
     });
+
+    // Bath, like flooded, bypasses the per-channel march UI (its controls live in the Plate sim
+    // panel) even with channels.enabled — no march fields, no missing-mesh/ports prompts.
+    const enabledBath = { ...disabled, enabled: true };
+    expect(channelsCardPresentation('bath', enabledBath, false, false)).toMatchObject({
+      isFlooded: false,
+      isBath: true,
+      showMissingMeshHint: false,
+      showChannelMarchFields: false,
+      showPortsIncompleteWarning: false,
+    });
+  });
+});
+
+describe('E7δ bath wetted-mode selection and controls', () => {
+  it('pins the wetted-mode dropdown options and labels (byte-verbatim mirror contract)', () => {
+    expect(WETTED_SELECT_OPTIONS.map(([value, label]) => [value, label])).toEqual([
+      ['internalChannels', 'Internal channels'],
+      ['allExceptBase', 'All except base'],
+      ['floodedPool', 'Flooded pool'],
+      ['bathLn2', 'LN2 pot'],
+      ['bathDryice', 'Dry-ice bath'],
+      ['bathWater', 'Water bath'],
+      ['bathNovec', 'Novec 649 bath'],
+    ]);
+  });
+
+  it('maps wetted mode + bath family to the dropdown selection value', () => {
+    expect(wettedSelectionValue('internalChannels', 'nucleatePool')).toBe('internalChannels');
+    expect(wettedSelectionValue('floodedPool', 'naturalConvection')).toBe('floodedPool');
+    expect(wettedSelectionValue('bath', 'nucleatePool')).toBe('bathLn2');
+    expect(wettedSelectionValue('bath', 'naturalConvection')).toBe('bathDryice');
+  });
+
+  it('maps a dropdown selection to an intent carrying the family and its shipped fluid', () => {
+    expect(wettedSelectionIntent('internalChannels')).toEqual({ wettedMode: 'internalChannels' });
+    expect(wettedSelectionIntent('floodedPool')).toEqual({ wettedMode: 'floodedPool' });
+    expect(wettedSelectionIntent('bathLn2')).toEqual({
+      wettedMode: 'bath',
+      bathFamily: 'nucleatePool',
+      bathFluid: 'Nitrogen',
+    });
+    expect(wettedSelectionIntent('bathDryice')).toEqual({
+      wettedMode: 'bath',
+      bathFamily: 'naturalConvection',
+      bathFluid: 'IPA',
+    });
+  });
+
+  it('reduces a bath-family intent onto the channels UI and coalesces a no-op', () => {
+    const current = controlState({ wettedMode: 'floodedPool' });
+    const next = reducePlateControlIntent(current, wettedSelectionIntent('bathDryice'));
+    expect(next).toMatchObject({
+      wettedMode: 'bath',
+      channels: { bathFamily: 'naturalConvection', bathFluid: 'IPA' },
+    });
+
+    const already = controlState({
+      wettedMode: 'bath',
+      channels: { bathFamily: 'naturalConvection', bathFluid: 'IPA' },
+    });
+    expect(reducePlateControlIntent(already, wettedSelectionIntent('bathDryice'))).toBeNull();
+  });
+
+  it('reseeds a sensible poured default per basis (density conversion is solver-only)', () => {
+    expect(defaultPouredValue('volume')).toBe(1e-5);
+    expect(defaultPouredValue('mass')).toBe(0.006);
+  });
+});
+
+describe('E7β/ε Plate-Lab control additions', () => {
+  const base = (): PlateControlState => ({
+    material: { name: 'Copper', k: 390 },
+    TcoolantMode: 'manual',
+    wettedMode: 'internalChannels',
+    channels: { ...defaultPlateChannelsUI(), enabled: true },
+  });
+
+  it('BATH_SELECTIONS carries the ε dielectric + water rows (one per fluid)', () => {
+    expect(BATH_SELECTIONS.map((e) => [e.fluid, e.label])).toEqual([
+      ['Nitrogen', 'LN2 pot'],
+      ['IPA', 'Dry-ice bath'],
+      ['Water', 'Water bath'],
+      ['Novec649', 'Novec 649 bath'],
+    ]);
+    // The (family, fluid) lookup resolves each fluid to its OWN row (the regress#5 seam).
+    expect(wettedSelectionValue('bath', 'nucleatePool', 'Novec649')).toBe('bathNovec');
+    expect(wettedSelectionValue('bath', 'nucleatePool', 'Water')).toBe('bathWater');
+    expect(wettedSelectionIntent('bathNovec')).toEqual({
+      wettedMode: 'bath',
+      bathFamily: 'nucleatePool',
+      bathFluid: 'Novec649',
+    });
+  });
+
+  it('single-phase presentation shows the sp fields and hides two-phase source fields', () => {
+    const sp = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'singlePhase', source: 'manual' },
+      true,
+      false,
+    );
+    expect(sp.isSinglePhase).toBe(true);
+    expect(sp.showChannelMarchFields).toBe(true);
+    expect(sp.showTwoPhaseSourceFields).toBe(false);
+    // A single-phase march never surfaces the from-cycle "no result" hint.
+    const spFromCycle = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'singlePhase', source: 'fromCycle' },
+      true,
+      false,
+    );
+    expect(spFromCycle.showSourceMissingHint).toBe(false);
+  });
+
+  // Integration Part 3 (E7ζ): the third phase — sc fields shown, two-phase source fields hidden.
+  it('supercritical presentation shows the sc fields and hides two-phase source fields', () => {
+    const sc = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'supercritical', source: 'manual' },
+      true,
+      false,
+    );
+    expect(sc.isSupercritical).toBe(true);
+    expect(sc.isSinglePhase).toBe(false);
+    expect(sc.showChannelMarchFields).toBe(true);
+    expect(sc.showTwoPhaseSourceFields).toBe(false);
+    // A supercritical march never surfaces the from-cycle "no result" hint.
+    const scFromCycle = channelsCardPresentation(
+      'internalChannels',
+      { ...defaultPlateChannelsUI(), enabled: true, phase: 'supercritical', source: 'fromCycle' },
+      true,
+      false,
+    );
+    expect(scFromCycle.showSourceMissingHint).toBe(false);
+    // The supercritical intent reduces onto the channels patch like the others.
+    const intent = reducePlateControlIntent(base(), { channelsPhase: 'supercritical' });
+    expect(intent?.channels?.phase).toBe('supercritical');
+  });
+
+  it('reduces the phase and bath-loop control intents onto the channels patch', () => {
+    const phase = reducePlateControlIntent(base(), { channelsPhase: 'singlePhase' });
+    expect(phase?.channels?.phase).toBe('singlePhase');
+    const loop = reducePlateControlIntent(base(), { bathLoop: 'closed' });
+    expect(loop?.channels?.bathLoop).toBe('closed');
+    // A no-op intent (already the current value) returns null.
+    expect(reducePlateControlIntent(base(), { channelsPhase: 'twoPhase' })).toBeNull();
+  });
+
+  it('bathPressureFloorNote flags below/near-floor pressures from the engine registry', () => {
+    // Water triple point ≈ 611.657 Pa. Below ⇒ refuse copy; within 1.5× ⇒ near copy; well above ⇒ null.
+    expect(bathPressureFloorNote('Water', 500)).toMatch(/cannot exist|refused/);
+    expect(bathPressureFloorNote('Water', 800)).toMatch(/Near/);
+    expect(bathPressureFloorNote('Water', 5000)).toBeNull();
+    // An unregistered fluid has no floor recorded ⇒ no advisory.
+    expect(bathPressureFloorNote('Nonesuch', 1)).toBeNull();
   });
 });

@@ -1,0 +1,34 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-bath-novec-closed",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.2.0" },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 1e-3,
+      "rjcRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "xOutAbsTol": 1e-3,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "bathPot",
+    "voxelSize": 0.002,
+    "material": { "name": "copper", "k": 390 },
+    "hCoolant": 0,
+    "Tcoolant": 322,
+    "wettedMode": "bath",
+    "bath": {
+      "family": "nucleatePool",
+      "fluid": "Novec649",
+      "loop": "closed",
+      "pressure": 101325,
+      "poured": { "massKg": 0.012 },
+      "seal": { "shape": "box", "min": [0.006, 0.006, 0.0225], "max": [0.034, 0.034, 0.05] }
+    },
+    "load": { "sources": [{ "x": 0.014, "y": 0.014, "w": 0.012, "d": 0.012, "power": 20, "label": "die" }] }
+  }
+}

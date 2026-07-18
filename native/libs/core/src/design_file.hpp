@@ -86,6 +86,8 @@ class DesignFile {
     std::optional<double> floodVaporH;
     std::optional<double> voxelSize;
     std::optional<LoadMap> load;
+    /// E8/α (D-E8-8): meshed-IHS slab — a MODELED plate-section field (absent ⇒ no slab).
+    std::optional<IhsBlockSpec> ihsBlock;
     std::optional<std::string> meshName;
   };
   const PlateView& plate() const { return plate_; }
@@ -102,6 +104,19 @@ class DesignFile {
     std::optional<PortRegion> inlet;                 // nullopt when unset
     std::optional<PortRegion> outlet;
     BoilingCorrelation correlation{BoilingCorrelation::GungorWinterton};
+    // E7β single-phase waterblock keys (mirror sanitizeChannelsUI; absent phase ⇒ TwoPhase).
+    ChannelPhase phase{ChannelPhase::TwoPhase};
+    double inletTemperature{300.0};                  // K (single-phase subcooled inlet)
+    // E7ε bath vapor-loop discriminant (mirror sanitizeChannelsUI; absent ⇒ Open).
+    BathLoop bathLoop{BathLoop::Open};
+    // E7δ bath UI keys (mirror sanitizeChannelsUI; defaults per defaultPlateChannelsUI).
+    BathFamily bathFamily{BathFamily::NucleatePool};
+    std::string bathFluid{"Nitrogen"};
+    double bathPressure{101325};
+    double bathTemp{194.7};
+    std::string bathPouredBasis{"volume"};           // "volume" | "mass"
+    double bathPouredValue{1e-5};
+    std::optional<PortRegion> bathSeal;              // nullopt when unset
   };
   const ChannelsUIView& channelsUI() const { return channelsUI_; }
 

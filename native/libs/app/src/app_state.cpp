@@ -28,7 +28,10 @@
 #include <nlohmann/json.hpp>
 
 #include "cryo/app/compile.hpp"     // compileGraph (beginRunCycle)
+#include "cryo/plate/channels/label.hpp"  // classifyVoidsSealed/labelComponents (F10 load guard)
+#include "cryo/plate/sample.hpp"    // generateBathPotMesh (E7δ design presets)
 #include "cryo/plate/stl.hpp"       // rotateMesh90/translateMesh/splitComponents (deriveImportedMesh)
+#include "cryo/plate/voxelize.hpp"  // voxelize (F10 load-path void-classification guard)
 #include "design_file.hpp"          // cryo::DesignFile (private core header)
 #include "graph_io.hpp"             // readGraph/patchGraph/patchAmbient
 #include "json_adapters.hpp"        // to_json for PlateMaterial / LoadMap / PortRegion
@@ -68,8 +71,9 @@ ojson portRegionToOjson(const std::optional<PortRegion>& region) {
   return j;
 }
 
-// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?,contactResistance?} ] } in the
-// HeatSourceRect field order (optional keys emitted only when present).
+// LoadMap -> ordered_json { sources: [ {x,y,w,d,power,label?,contactResistance?,tec?} ] } in the
+// HeatSourceRect field order (optional keys emitted only when present). Mirrors the web
+// serializeDesignFile, which stringifies the raw HeatSourceRect (tec rides on the load subtree).
 ojson loadMapToOjson(const LoadMap& load) {
   ojson sources = ojson::array();
   for (const auto& s : load.sources) {
@@ -81,11 +85,61 @@ ojson loadMapToOjson(const LoadMap& load) {
     sj["power"] = s.power;
     if (s.label.has_value()) sj["label"] = *s.label;
     if (s.contactResistance.has_value()) sj["contactResistance"] = *s.contactResistance;  // E5/α
+    // E7γ (D-E7-11): the nested TEC sub-object. Persists by placement — this hand-rolled writer
+    // must emit it explicitly (the ADL to_json(HeatSourceRect) covers the CLI/golden dump, not
+    // AppState::serializeDesign). TecStageSpec field order (json_adapters to_json); `modules`
+    // optional (absent ⇒ default 1). Absent tec ⇒ key absent, byte-identical to pre-E7γ.
+    if (s.tec.has_value()) {
+      const TecStageSpec& t = *s.tec;
+      ojson tj = ojson::object();
+      tj["qMax"] = t.qMax;
+      tj["dtMax"] = t.dtMax;
+      tj["iMax"] = t.iMax;
+      tj["vMax"] = t.vMax;
+      tj["thRef"] = t.thRef;
+      tj["current"] = t.current;
+      if (t.modules.has_value()) tj["modules"] = *t.modules;
+      sj["tec"] = std::move(tj);
+    }
+    // E8/α (D-E8-3): split TIMs ride the raw load subtree (after tec, the struct order); emitted
+    // only when present so absent ⇒ byte-identical to pre-E8. Mirrors the web raw serialization.
+    if (s.tim1R.has_value()) sj["tim1R"] = *s.tim1R;
+    if (s.tim2R.has_value()) sj["tim2R"] = *s.tim2R;
     sources.push_back(std::move(sj));
   }
   ojson j = ojson::object();
   j["sources"] = std::move(sources);
   return j;
+}
+
+// Deep-equal for a persisted seal PortRegion (nullopt-aware). PortBox/PortSphere carry no
+// operator==, so compare the variant alternatives explicitly — mirror of the web samePortRegion.
+bool samePortRegion(const std::optional<PortRegion>& a, const std::optional<PortRegion>& b) {
+  if (a.has_value() != b.has_value()) return false;
+  if (!a.has_value()) return true;
+  if (a->index() != b->index()) return false;
+  if (const auto* boxA = std::get_if<PortBox>(&*a)) {
+    const auto& boxB = std::get<PortBox>(*b);
+    return boxA->min == boxB.min && boxA->max == boxB.max;
+  }
+  const auto& sphA = std::get<PortSphere>(*a);
+  const auto& sphB = std::get<PortSphere>(*b);
+  return sphA.center == sphB.center && sphA.radius == sphB.radius;
+}
+
+// True when every bath UI key equals its default. The serializer omits the bath keys then so
+// pre-E7δ v5 designs stay byte-identical (the floodVaporH "default ⇒ absent key" pattern; a
+// runnable bath always carries a non-default seal, so its config is always persisted). Mirror of
+// designFile.ts isDefaultBathConfig — the defaults are single-sourced from a default-constructed
+// PlateChannelsUI{} (the struct member-initializers), the seal included, so a future default
+// change can't desync the emit gate from the struct (persist#2 / regress#3).
+bool isDefaultBathConfig(const PlateChannelsUI& ch) {
+  const PlateChannelsUI d{};
+  return ch.bathFamily == d.bathFamily && ch.bathFluid == d.bathFluid &&
+         ch.bathPressure == d.bathPressure && ch.bathTemp == d.bathTemp &&
+         ch.bathPouredBasis == d.bathPouredBasis && ch.bathPouredValue == d.bathPouredValue &&
+         ch.bathLoop == d.bathLoop &&  // E7ε: a non-default loop persists the bath block
+         samePortRegion(ch.bathSeal, d.bathSeal);
 }
 
 // PlateChannelsUI -> ordered_json in defaultPlateChannelsUI key order (plateInput.ts).
@@ -102,6 +156,29 @@ ojson channelsToOjson(const PlateChannelsUI& ch) {
   j["outlet"] = portRegionToOjson(ch.outlet);
   j["correlation"] =
       (ch.correlation == BoilingCorrelation::Kandlikar) ? "kandlikar" : "gungorWinterton";
+  // E7β/E7ζ phase pair: rides iff phase is non-default (SinglePhase or Supercritical), so every
+  // pre-δ two-phase design stays byte-identical (mirror of serializeChannelsSection). Same key
+  // order as the web.
+  if (ch.phase == ChannelPhase::SinglePhase || ch.phase == ChannelPhase::Supercritical) {
+    j["phase"] = std::string(toString(ch.phase));
+    j["inletTemperature"] = ch.inletTemperature;
+  }
+  // E7δ bath UI keys (runtime-only BathSpec re-derived from these). Emitted iff non-default; same
+  // order + encoding as the web serializer (JSON.stringify) — bathSeal null mirrors inlet/outlet.
+  if (!isDefaultBathConfig(ch)) {
+    j["bathFamily"] = std::string(toString(ch.bathFamily));
+    j["bathFluid"] = ch.bathFluid;
+    j["bathPressure"] = ch.bathPressure;
+    j["bathTemp"] = ch.bathTemp;
+    j["bathPouredBasis"] = ch.bathPouredBasis;
+    j["bathPouredValue"] = ch.bathPouredValue;
+    // E7ε vapor-loop discriminant: strictly default⇒absent (Open = default = absent), like the sp
+    // pair above — so re-saving a pre-δ-final non-default-bath design does NOT insert bathLoop:"open"
+    // between bathPouredValue and bathSeal (persist F3; mirror of serializeChannelsSection). A closed
+    // loop is non-default ⇒ persisted; isDefaultBathConfig still gates the block on bathLoop.
+    if (ch.bathLoop == BathLoop::Closed) j["bathLoop"] = std::string(toString(ch.bathLoop));
+    j["bathSeal"] = portRegionToOjson(ch.bathSeal);
+  }
   return j;
 }
 
@@ -137,6 +214,18 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   if (p.floodVaporH > 0) j["floodVaporH"] = p.floodVaporH;  // v5 amendment (E4/P2)
   j["voxelSize"] = p.voxelSize;
   j["load"] = loadMapToOjson(p.load);
+  // E8/α (D-E8-8): the meshed-IHS slab — emitted after `load`, before `meshName` (the web
+  // serializeDesignFile order), present-IFF-set (absent ⇒ byte-identical to pre-E8 designs).
+  if (p.ihsBlock.has_value()) {
+    const IhsBlockSpec& ib = *p.ihsBlock;
+    ojson ihs = ojson::object();
+    ihs["x"] = ib.x;
+    ihs["y"] = ib.y;
+    ihs["w"] = ib.w;
+    ihs["d"] = ib.d;
+    ihs["thicknessMm"] = ib.thicknessMm;
+    j["ihsBlock"] = std::move(ihs);
+  }
   j["meshName"] = p.meshName.has_value() ? ojson(*p.meshName) : ojson(nullptr);
   j["meshImport"] = meshImportToOjson(p.meshImport);
   j["channels"] = channelsToOjson(p.channels);
@@ -558,6 +647,298 @@ void AppState::failRunCycle(const EngineJobToken& token, const std::string& mess
 // Plate lab transitions
 // --------------------------------------------------------------------------------------------
 
+// E7δ parametric design presets (mirror of src/domain/plate/designPresets.ts).
+// Top-seal box over a pot's open rim (D-E7-18; mirror of designPresets.ts bathPotSeal). The z
+// offsets are EMPIRICALLY tuned to the shipped pots, not a general voxel-size derivation (regress#6
+// / ui F6): the `pz - 0.0015` floor caps the top interior cell column for dx ≤ 2 mm (default 1 mm),
+// but at dx ≳ 2.5 mm the discretization leaks the classification (both pots fail the one-cavity
+// invariant at dx ∈ {2.5, 2.9, 3.0} mm) — coarser voxels degrade LOUDLY via BATH_NO_INTERIOR_VOID,
+// so the supported range for the shipped pots is dx ≤ 2 mm. `pz + 0.026` clears the tallest rim.
+PortRegion bathPotSeal(double px, double py, double pz, double wall) {
+  return PortBox{{wall, wall, pz - 0.0015}, {px - wall, py - wall, pz + 0.026}};
+}
+
+const std::vector<PlateDesignPreset>& plateDesignPresets() {
+  static const std::vector<PlateDesignPreset> presets = [] {
+    std::vector<PlateDesignPreset> v;
+    PlateDesignPreset ln2;
+    ln2.id = "ln2-pot";
+    ln2.name = "LN2 pot";
+    ln2.description =
+        "A 40 × 40 × 24 mm copper pot: liquid nitrogen poured into the interior cavity boils on "
+        "the inner walls (nucleate pool boiling) while the die is bolted to the exterior base.";
+    ln2.meshName = "LN2 pot (procedural)";
+    ln2.px = 0.04; ln2.py = 0.04; ln2.pz = 0.024; ln2.wall = 0.006; ln2.floor = 0.006;
+    ln2.material = PlateMaterial{"Copper", 390};
+    ln2.wettedMode = WettedMode::Bath;
+    ln2.load.sources = {HeatSourceRect{0.014, 0.014, 0.012, 0.012, 40, "die"}};
+    ln2.bathFamily = BathFamily::NucleatePool;
+    ln2.bathFluid = "Nitrogen";
+    ln2.bathPressure = 101325;
+    ln2.bathTemp = 194.7;
+    ln2.bathPouredBasis = "mass";
+    ln2.bathPouredValue = 0.006;
+    v.push_back(ln2);
+
+    PlateDesignPreset dry;
+    dry.id = "dry-ice-pot";
+    dry.name = "Dry-ice bath";
+    dry.description =
+        "A wider/shallower 60 × 60 × 16 mm copper pot: a dry-ice/IPA slurry poured into the "
+        "interior cavity cools the inner walls by natural convection while the die is bolted to "
+        "the base.";
+    dry.meshName = "Dry-ice pot (procedural)";
+    dry.px = 0.06; dry.py = 0.06; dry.pz = 0.016; dry.wall = 0.006; dry.floor = 0.006;
+    dry.material = PlateMaterial{"Copper", 390};
+    dry.wettedMode = WettedMode::Bath;
+    dry.load.sources = {HeatSourceRect{0.02, 0.02, 0.02, 0.02, 30, "die"}};
+    dry.bathFamily = BathFamily::NaturalConvection;
+    dry.bathFluid = "IPA";
+    dry.bathPressure = 101325;
+    dry.bathTemp = 194.7;
+    dry.bathPouredBasis = "volume";
+    dry.bathPouredValue = 1.5e-5;
+    v.push_back(dry);
+
+    // E7β waterblock (Q-E7-3 v1): single straight-through-channel, single-phase Water.
+    PlateDesignPreset wb;
+    wb.id = "waterblock";
+    wb.name = "Waterblock";
+    wb.description =
+        "A 60 × 20 × 8 mm copper waterblock with a single straight through-channel: water is pumped "
+        "through the sealed internal channel and carries the die heat away as a sensible temperature "
+        "rise (single-phase — no boiling).";
+    wb.meshName = "Waterblock (procedural)";
+    wb.material = PlateMaterial{"Copper", 390};
+    wb.wettedMode = WettedMode::InternalChannels;
+    wb.load.sources = {HeatSourceRect{0.024, 0.005, 0.012, 0.01, 200, "die"}};
+    wb.wbX = 0.06; wb.wbY = 0.02; wb.wbZ = 0.008; wb.wbChW = 0.005;
+    wb.wbChX0 = 0.002; wb.wbChX1 = 0.058; wb.wbChZ0 = 0.002; wb.wbChZ1 = 0.006;
+    wb.chInletTemperature = 300;
+    wb.chMdot = 0.02;
+    wb.chInletPressure = 2e5;
+    wb.chInlet = PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
+    wb.chOutlet = PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    v.push_back(wb);
+
+    // ---------------------------------------------------------------------------------------
+    // E7 mode-showcase presets (mirror of designPresets.ts). Physics from the VALIDATED golden
+    // case inputs under validation/golden/cases/. The three bath presets reuse the 40×40×24 mm
+    // LN2-pot geometry (their golden seals ARE the LN2-pot seal).
+    // ---------------------------------------------------------------------------------------
+    // sources validation/golden/cases/plate-bath-novec-closed.json
+    PlateDesignPreset novec;
+    novec.id = "novec-immersion";
+    novec.name = "Novec immersion";
+    novec.description =
+        "The LN2-pot copper cavity filled with Novec 649 as a closed-loop nucleate-pool bath: an "
+        "ideal condenser returns the condensate, so the pool boil-off is reported as a vapor-"
+        "generation rate rather than consumed (nothing dries out).";
+    novec.meshName = "LN2 pot (procedural)";
+    novec.px = 0.04; novec.py = 0.04; novec.pz = 0.024; novec.wall = 0.006; novec.floor = 0.006;
+    novec.material = PlateMaterial{"Copper", 390};
+    novec.wettedMode = WettedMode::Bath;
+    novec.load.sources = {HeatSourceRect{0.014, 0.014, 0.012, 0.012, 20, "die"}};
+    novec.bathFamily = BathFamily::NucleatePool;
+    novec.bathFluid = "Novec649";
+    novec.bathPressure = 101325;
+    novec.bathTemp = 194.7;
+    novec.bathPouredBasis = "mass";
+    novec.bathPouredValue = 0.012;
+    novec.bathLoop = BathLoop::Closed;
+    v.push_back(novec);
+
+    // sources validation/golden/cases/plate-bath-water-vac.json
+    PlateDesignPreset watervac;
+    watervac.id = "water-vacuum-bath";
+    watervac.name = "Water vacuum bath";
+    watervac.description =
+        "The LN2-pot copper cavity holding water pumped down to ≈ 5 kPa: the pool boils sub-ambient "
+        "(Tsat ≈ 33 °C). The low-pressure Cooper correlation extrapolation is flagged "
+        "(BATH_LOWPR_COOPER) — an accepted caveat of the sub-atmospheric showcase.";
+    watervac.meshName = "LN2 pot (procedural)";
+    watervac.px = 0.04; watervac.py = 0.04; watervac.pz = 0.024; watervac.wall = 0.006;
+    watervac.floor = 0.006;
+    watervac.material = PlateMaterial{"Copper", 390};
+    watervac.wettedMode = WettedMode::Bath;
+    watervac.load.sources = {HeatSourceRect{0.014, 0.014, 0.012, 0.012, 40, "die"}};
+    watervac.bathFamily = BathFamily::NucleatePool;
+    watervac.bathFluid = "Water";
+    watervac.bathPressure = 5000;
+    watervac.bathTemp = 194.7;
+    watervac.bathPouredBasis = "mass";
+    watervac.bathPouredValue = 0.007;
+    v.push_back(watervac);
+
+    // sources validation/golden/cases/plate-tec-flooded.json (TEC composes with a bath — the E0
+    // alternative has no sealed cavity for the preset void-classification guard).
+    PlateDesignPreset tec;
+    tec.id = "tec-cold-plate";
+    tec.name = "TEC cold plate";
+    tec.description =
+        "A thermoelectric (Peltier) stage under the die, pumping its heat into the LN2-pot copper "
+        "plate cooled by a dry-ice/IPA natural-convection bath (≈ −78.5 °C). The die junction sits "
+        "below the plate base at the TEC cold-side temperature.";
+    tec.meshName = "LN2 pot (procedural)";
+    tec.px = 0.04; tec.py = 0.04; tec.pz = 0.024; tec.wall = 0.006; tec.floor = 0.006;
+    tec.material = PlateMaterial{"Copper", 390};
+    tec.wettedMode = WettedMode::Bath;
+    HeatSourceRect tecDie{0.014, 0.014, 0.012, 0.012, 4, "die"};
+    tecDie.tec = TecStageSpec{57, 66, 6.4, 14.4, 300, 2, std::nullopt};
+    tec.load.sources = {tecDie};
+    tec.bathFamily = BathFamily::NaturalConvection;
+    tec.bathFluid = "IPA";
+    tec.bathPressure = 101325;
+    tec.bathTemp = 194.7;
+    tec.bathPouredBasis = "volume";
+    tec.bathPouredValue = 7e-6;
+    v.push_back(tec);
+
+    // sources validation/golden/cases/plate-sc-sco2-mild.json (waterblock-style channel geometry).
+    PlateDesignPreset sco2;
+    sco2.id = "sco2-block";
+    sco2.name = "Supercritical CO₂ block (EXPERIMENTAL)";
+    sco2.description =
+        "The waterblock channel run with supercritical CO₂ (R744) above the critical point: ≈ 32 °C "
+        "inlet at 80 bar stays a single dense phase (no boiling, no dryout). Uses the EXPERIMENTAL "
+        "Jackson heat-transfer correlation.";
+    sco2.meshName = "Waterblock (procedural)";
+    sco2.material = PlateMaterial{"Copper", 390};
+    sco2.wettedMode = WettedMode::InternalChannels;
+    sco2.load.sources = {HeatSourceRect{0.024, 0.005, 0.012, 0.01, 200, "die"}};
+    sco2.wbX = 0.06; sco2.wbY = 0.02; sco2.wbZ = 0.008; sco2.wbChW = 0.005;
+    sco2.wbChX0 = 0.002; sco2.wbChX1 = 0.058; sco2.wbChZ0 = 0.002; sco2.wbChZ1 = 0.006;
+    sco2.chPhase = ChannelPhase::Supercritical;
+    sco2.chInletTemperature = 305;
+    sco2.chMdot = 0.06;  // the ζ golden's mdotTotal — cleanest solve on the waterblock channel
+    sco2.chInletPressure = 8e6;
+    sco2.chInlet = PortBox{{0.0015, 0, 0}, {0.004, 0.02, 0.008}};
+    sco2.chOutlet = PortBox{{0.056, 0, 0}, {0.0585, 0.02, 0.008}};
+    v.push_back(sco2);
+    return v;
+  }();
+  return presets;
+}
+
+namespace {
+
+// F10 void-classification invariant for a preset at a voxel size (regress#3 / D-E7-18), enforced in
+// the LOAD path before any solve. Faithful, per-family replica of the invariant
+// design_presets_test.cpp asserts: a bath pot seals its rim with the single top-seal (both slots) and
+// must classify EXACTLY one enclosed cavity with interior cells present and NO reachable exterior
+// void (a sealed pot — the seal leaks exterior void in at dx ≳ 2.5 mm, see bathPotSeal); a waterblock
+// seals its enclosed channel with the two ports and is an open slab, so only count == 1 with interior
+// cells is required. false when voxelization fails. Mirror of designPresets.ts
+// presetVoidClassificationHolds.
+bool presetVoidClassificationHolds(const PlateDesignPreset& preset, const TriangleMesh& mesh,
+                                   double voxelSize) {
+  PortRegion sealA;
+  PortRegion sealB;
+  const bool isBath = preset.wettedMode == WettedMode::Bath;
+  if (isBath) {
+    sealA = bathPotSeal(preset.px, preset.py, preset.pz, preset.wall);
+    sealB = sealA;
+  } else {
+    sealA = preset.chInlet;
+    sealB = preset.chOutlet;
+  }
+  const cryo::plate::VoxelizeOutcome vox = cryo::plate::voxelize(mesh, voxelSize);
+  if (!vox.ok) return false;
+  const std::vector<std::uint8_t> cls = cryo::plate::classifyVoidsSealed(vox.grid, sealA, sealB);
+  int internal = 0;
+  int outside = 0;
+  for (std::uint8_t c : cls) {
+    if (c == 2) ++internal;       // VOID_INTERNAL=2 (channels/label.hpp)
+    else if (c == 1) ++outside;   // VOID_OUTSIDE=1
+  }
+  if (cryo::plate::labelComponents(vox.grid, cls).count != 1 || internal == 0) return false;
+  return isBath ? outside == 0 : true;  // sealed pot has no reachable exterior void; open slab does
+}
+
+}  // namespace
+
+// loadPlateDesignPreset (plateSlice.ts): seed mesh (via setPlateMesh — clears the stale result +
+// resets import state, one revision bump) then the plate config + channels-UI bath keys. Unknown
+// id ⇒ no-op (matches the web find-or-return).
+void AppState::loadPlateDesignPreset(const std::string& id) {
+  const std::vector<PlateDesignPreset>& presets = plateDesignPresets();
+  const PlateDesignPreset* preset = nullptr;
+  for (const PlateDesignPreset& p : presets) {
+    if (p.id == id) { preset = &p; break; }
+  }
+  if (!preset) return;
+  // A bath preset builds a pot + seeds the bath keys; a waterblock preset (E7β) builds the single-
+  // channel slab + seeds the single-phase channel keys + ports. Mirror of loadPlateDesignPreset.
+  if (preset->wettedMode == WettedMode::Bath) {
+    setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateBathPotMesh(
+                     preset->px, preset->py, preset->pz, preset->wall, preset->floor)),
+                 preset->meshName);
+  } else {
+    setPlateMesh(std::make_shared<const TriangleMesh>(cryo::plate::generateWaterblockMesh(
+                     preset->wbX, preset->wbY, preset->wbZ, preset->wbChW, preset->wbChX0,
+                     preset->wbChX1, preset->wbChZ0, preset->wbChZ1)),
+                 preset->meshName);
+  }
+  plate.material = preset->material;
+  plate.wettedMode = preset->wettedMode;
+  plate.load = preset->load;
+  // E8/α (D-E8-8, review persistence MAJOR-1): the preset is authoritative for the slab — seed it
+  // UNCONDITIONALLY (no α preset carries one ⇒ clears; the β carrier plugs in here). Without this,
+  // a loaded slab-bearing design leaks a phantom IHS lid into every subsequently applied preset
+  // (the bathLoop unconditional-seed discipline). Mirror of plateSlice.ts.
+  plate.ihsBlock = std::nullopt;
+  if (preset->wettedMode == WettedMode::Bath) {
+    plate.channels.bathFamily = preset->bathFamily;
+    plate.channels.bathFluid = preset->bathFluid;
+    plate.channels.bathPressure = preset->bathPressure;
+    plate.channels.bathTemp = preset->bathTemp;
+    plate.channels.bathPouredBasis = preset->bathPouredBasis;
+    plate.channels.bathPouredValue = preset->bathPouredValue;
+    // E7ε: set unconditionally so a preset load is deterministic (a Closed preset seeds Closed;
+    // every other bath preset resets to Open — loading Novec-closed then Water-vac must not carry
+    // Closed over). Open == default ⇒ still absent on serialize (byte-identical). Mirror of
+    // plateSlice.ts; selectEffectiveBathSpec only honors Closed for a nucleatePool bath.
+    plate.channels.bathLoop = preset->bathLoop;
+    plate.channels.bathSeal = bathPotSeal(preset->px, preset->py, preset->pz, preset->wall);
+  } else {
+    plate.channels.enabled = true;
+    plate.channels.source = ChannelsSource::Manual;
+    // E7β singlePhase (default) or E7ζ supercritical; the derive hardcodes the fluid per phase.
+    plate.channels.phase = preset->chPhase;
+    plate.channels.inletTemperature = preset->chInletTemperature;
+    plate.channels.mdotManual = preset->chMdot;
+    plate.channels.inletPressureManual = preset->chInletPressure;
+    plate.channels.inlet = preset->chInlet;
+    plate.channels.outlet = preset->chOutlet;
+  }
+
+  // F10 void-classification invariant, enforced in the LOAD path before any solve (regress#3):
+  // the shipped presets classify EXACTLY one enclosed cavity at the current voxel size (dx ≤ 2 mm
+  // is the supported range). If not — a coarser voxel, or a regressed generator/seal — refuse
+  // LOUDLY with a failed result rather than silently seeding a wrong/empty wetted set the solve
+  // would then run on. The bath's own BATH_NO_INTERIOR_VOID is a solve-time backstop; this is the
+  // load-time guard. Mirror of the web loadPlateDesignPreset guard (verbatim error string).
+  if (plate.mesh && !presetVoidClassificationHolds(*preset, *plate.mesh, plate.voxelSize)) {
+    constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+    auto r = std::make_shared<PlateSimResult>();
+    r->ok = false;
+    r->grid = VoxelGridInfo{0, 0, 0, 0, {0, 0, 0}};
+    r->Tmax = kNaN;
+    r->TmaxLocation = {0, 0, 0};
+    r->TbaseAvg = kNaN;
+    r->Rjc = kNaN;
+    r->totalPower = 0;
+    r->wettedArea = 0;
+    r->energyBalance = PlateSimResult::EnergyBalance{0, 0, kNaN};
+    r->iterations = 0;
+    r->residual = kNaN;
+    r->error = "Design preset \"" + preset->name +
+               "\" does not classify exactly one enclosed cavity at the current voxel size; the "
+               "wetted set would be wrong. Adjust the voxel size (supported <= 2 mm) before solving.";
+    plate.result = std::move(r);
+  }
+}
+
 // setPlateMesh (plateMeshState.ts replacePlateMesh): triangles = positions/9, bounds via meshBoundsOf, result
 // reset; expectedMeshName resolves when the imported name matches the pending hint. E4/P1:
 // non-import geometry (sample plate / legacy caller) also clears the import pipeline —
@@ -675,6 +1056,15 @@ std::optional<PlateSimInput> AppState::plateInput() const {
   if (auto flooded = effectiveFloodedSpec(); flooded.has_value()) {
     in.flooded = std::move(flooded);
   }
+  if (auto bath = effectiveBathSpec(); bath.has_value()) in.bath = std::move(bath);
+  // E5γ (D-E5-6): carry the solve-for-power spec onto the run request only when the toggle is ON
+  // AND a source label is set (mirror of selectEffectiveSolveFor). The label is passed through
+  // verbatim; the engine owns the exactly-one-match validation (SOLVEFOR_BAD_SOURCE).
+  if (plate.solveFor.enabled && !plate.solveFor.label.empty()) {
+    in.solveFor = SolveForSpec{plate.solveFor.label, plate.solveFor.maxJunctionTemp};
+  }
+  // E8/α (D-E8-1): post-assign the meshed-IHS slab iff present (absent ⇒ byte-identical input).
+  if (plate.ihsBlock.has_value()) in.ihsBlock = plate.ihsBlock;
   return in;
 }
 
@@ -697,6 +1087,7 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
           selectPlateChannelCycleContext(nodes, edges, cycleResult.get());
     }
   }
+  if (input->bath.has_value()) provenance.bathFluid = input->bath->fluid;  // E7ε bath title
   activePlatePresentationProvenance_ = std::move(provenance);
   return PlateRunRequest{std::move(*input), started->token};
 }
@@ -787,12 +1178,49 @@ double AppState::totalLoad() const {
 // selectEffectiveChannelSpec: assemble the solver-facing ChannelFlowSpec.
 // nullopt when disabled, ports unset, or the source is unavailable.
 std::optional<ChannelFlowSpec> AppState::effectiveChannelSpec() const {
-  // E4/P2 (web parity, plateInput.ts): flooded replaces the E1 march — never both at once. The
-  // worker dispatch is channels-first, so without this gate a stale enabled channels config
-  // would route a flooded run through prepareChannelsRun (Gate-P2 adversarial finding).
-  if (plate.wettedMode == WettedMode::FloodedPool) return std::nullopt;
+  // E4/P2 (web parity, plateInput.ts): flooded AND bath (E7δ) replace the E1 march — never both
+  // at once. The worker dispatch is channels-first, so without this gate a stale enabled channels
+  // config would route a flooded/bath run through prepareChannelsRun (Gate-P2 adversarial finding).
+  if (plate.wettedMode == WettedMode::FloodedPool || plate.wettedMode == WettedMode::Bath)
+    return std::nullopt;
   const PlateChannelsUI& ui = plate.channels;
   if (!ui.enabled || !ui.inlet.has_value() || !ui.outlet.has_value()) return std::nullopt;
+
+  // E7β single-phase waterblock (D-E7-8): a fixed-Water sensible march driven by the inlet
+  // temperature + mass flow — it never reads the cycle/manual source. phase + inletTemperature are
+  // post-assigned so a two-phase spec stays byte-identical. Mirror of selectEffectiveChannelSpec.
+  if (ui.phase == ChannelPhase::SinglePhase) {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return std::nullopt;
+    ChannelFlowSpec spec;
+    spec.refrigerant = "Water";
+    spec.mdotTotal = ui.mdotManual;
+    spec.inletPressure = ui.inletPressureManual;
+    spec.inletEnthalpy = 0;  // worker resolves from inletTemperature via the LiquidPropTable
+    spec.inlet = *ui.inlet;
+    spec.outlet = *ui.outlet;
+    spec.phase = ChannelPhase::SinglePhase;
+    spec.inletTemperature = ui.inletTemperature;
+    return spec;
+  }
+
+  // E7ζ supercritical (D-E7-25 — EXPERIMENTAL, integration Part 3): a fixed-CO₂ Jackson march
+  // driven by the inlet temperature + mass flow + OPERATING pressure — like single-phase it never
+  // reads the cycle/manual source. The worker prep validates P > Pcrit (SC_SUBCRITICAL_PRESSURE
+  // refusal) and resolves inletTemperature → inletEnthalpy off the built table's low knot.
+  // Mirror of selectEffectiveChannelSpec (plateInput.ts) + design_lower.cpp.
+  if (ui.phase == ChannelPhase::Supercritical) {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return std::nullopt;
+    ChannelFlowSpec spec;
+    spec.refrigerant = "R744";
+    spec.mdotTotal = ui.mdotManual;
+    spec.inletPressure = ui.inletPressureManual;
+    spec.inletEnthalpy = 0;  // worker resolves from inletTemperature via the SupercriticalPropTable
+    spec.inlet = *ui.inlet;
+    spec.outlet = *ui.outlet;
+    spec.phase = ChannelPhase::Supercritical;
+    spec.inletTemperature = ui.inletTemperature;
+    return spec;
+  }
 
   if (ui.source == ChannelsSource::FromCycle) {
     if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) return std::nullopt;
@@ -885,6 +1313,40 @@ std::optional<FloodedPoolSpec> AppState::effectiveFloodedSpec() const {
       if (item.segment != ChargeSegment::Evaporator) externalKg += item.mass;
     }
     spec.chargeInverse = FloodedChargeInverse{*chargeG / 1000.0, externalKg, loop.massFlow};
+  }
+  return spec;
+}
+
+// selectEffectiveBathSpec (plateInput.ts): assemble the bath source (LN2 pot / dry-ice bath)
+// from the channels UI bath keys. nullopt outside bath mode or when no seal is set (a bath
+// needs a top-seal to classify its interior cavity — VOID_INTERNAL, D-E7-18; unresolved ⇒ the
+// engine emits its own critical BATH_SOURCE_MISSING and never falls back). pressure is carried
+// for NucleatePool, bathTemp for NaturalConvection (the discriminated closure).
+std::optional<BathSpec> AppState::effectiveBathSpec() const {
+  if (plate.wettedMode != WettedMode::Bath) return std::nullopt;
+  const PlateChannelsUI& ui = plate.channels;
+  if (!ui.bathSeal.has_value()) return std::nullopt;
+  BathSpec spec;
+  spec.family = ui.bathFamily;
+  spec.fluid = ui.bathFluid;
+  if (ui.bathPouredBasis == "mass") {
+    spec.poured.massKg = ui.bathPouredValue;
+  } else {
+    spec.poured.volumeM3 = ui.bathPouredValue;
+  }
+  spec.seal = *ui.bathSeal;
+  // E7ε (D-E7-22): post-assign loop only for a closed-loop NUCLEATEPOOL bath — absent ⇒ Open,
+  // byte-identical to every pre-ε design. A naturalConvection bath has no vapor loop to close, so a
+  // stray Closed there coerces to Open here (ui#2) rather than deriving a spec the engine refuses
+  // (BATH_LOOP_INVALID); the sanitizers normalize the stored key too. Lockstep with
+  // selectEffectiveBathSpec / design_lower. Engine refusal stays as the backstop.
+  if (ui.bathLoop == BathLoop::Closed && ui.bathFamily == BathFamily::NucleatePool) {
+    spec.loop = BathLoop::Closed;
+  }
+  if (ui.bathFamily == BathFamily::NucleatePool) {
+    spec.pressure = ui.bathPressure;
+  } else {
+    spec.bathTemp = ui.bathTemp;
   }
   return spec;
 }
@@ -1023,6 +1485,9 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.floodVaporH = pv.floodVaporH.value_or(0.0);
   if (pv.voxelSize.has_value()) plate.voxelSize = *pv.voxelSize;
   if (pv.load.has_value()) plate.load = *pv.load;
+  // E8/α (D-E8-8): ihsBlock is a MODELED optional — the load is authoritative both ways (a
+  // design without a slab CLEARS a stale one, mirror of the web designAdoption explicit assign).
+  plate.ihsBlock = pv.ihsBlock;
 
   // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport
   // (unknown/malformed values fall back to identity defaults; only adopt when the key is
@@ -1079,6 +1544,16 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
     ui.inlet = cv.inlet;
     ui.outlet = cv.outlet;
     ui.correlation = cv.correlation;
+    ui.phase = cv.phase;                    // E7β single-phase waterblock keys
+    ui.inletTemperature = cv.inletTemperature;
+    ui.bathLoop = cv.bathLoop;             // E7ε bath vapor-loop discriminant
+    ui.bathFamily = cv.bathFamily;         // E7δ bath UI keys
+    ui.bathFluid = cv.bathFluid;
+    ui.bathPressure = cv.bathPressure;
+    ui.bathTemp = cv.bathTemp;
+    ui.bathPouredBasis = cv.bathPouredBasis;
+    ui.bathPouredValue = cv.bathPouredValue;
+    ui.bathSeal = cv.bathSeal;
     plate.channels = std::move(ui);
   }
 

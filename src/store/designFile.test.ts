@@ -358,6 +358,39 @@ describe('parseDesignFile persisted-section presence', () => {
     });
   });
 
+  it('E8/α: ihsBlock round-trips as a modeled field; tim splits ride raw with finite validation', () => {
+    const slab = { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 };
+    const snap = saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        ihsBlock: slab,
+        load: { sources: [{ x: 0.025, y: 0.025, w: 0.01, d: 0.01, power: 200, label: 'die', tim1R: 5, tim2R: 3 }] },
+      },
+    });
+    const json = serializeDesignFile(snap);
+    const design = parsed(json);
+    // Modeled ihsBlock is adopted; tim splits survive on the raw load subtree.
+    expect(design.plate.values.ihsBlock).toEqual(slab);
+    expect(design.plate.values.load!.sources[0]).toMatchObject({ tim1R: 5, tim2R: 3 });
+    // save → load → save is byte-identical (adoption spreads values back).
+    const rebuilt = { ...snap, plate: { ...snap.plate, ...design.plate.values } };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+    // A malformed split is rejected (the whole load-map field is ignored), and a malformed slab
+    // stays absent — never reaching the engine unguarded.
+    const badSplit = parsed(
+      designJson({ plate: { load: { sources: [{ x: 0, y: 0, w: 1, d: 1, power: 1, tim1R: 'bad' }] } } }),
+    );
+    expect('load' in badSplit.plate.values).toBe(false);
+    const badSlab = parsed(designJson({ plate: { ihsBlock: { x: 0, y: 0, w: 1, d: 1, thicknessMm: 'bad' } } }));
+    expect('ihsBlock' in badSlab.plate.values).toBe(false);
+  });
+
+  it('E8/α: absent ihsBlock ⇒ no key emitted (pre-E8 designs stay byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('ihsBlock')).toBe(false);
+    expect('ihsBlock' in parsed(json).plate.values).toBe(false);
+  });
+
   it('returns only independently plausible ambient fields', () => {
     expect(
       parsed(designJson({ ambient: { T: 310, relHumidity: 2 } })).ambientPatch,
@@ -554,5 +587,289 @@ describe('serializeDesignFile canonical bytes', () => {
       },
     });
     expect(second).toBe(first);
+  });
+});
+
+describe('E7δ bath UI-key persistence (design v5, additive optionals)', () => {
+  const bathChannels = () => ({
+    ...defaultPlateChannelsUI(),
+    bathFamily: 'naturalConvection' as const,
+    bathFluid: 'IPA',
+    bathPressure: 90000,
+    bathTemp: 210,
+    bathPouredBasis: 'mass' as const,
+    bathPouredValue: 0.006,
+    bathSeal: {
+      shape: 'box' as const,
+      min: [0.006, 0.006, 0.0225] as [number, number, number],
+      max: [0.034, 0.034, 0.05] as [number, number, number],
+    },
+  });
+
+  it('round-trips every bath UI key and wettedMode "bath" (save → parse → identical)', () => {
+    const snapshot = saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        wettedMode: 'bath',
+        channels: bathChannels(),
+      },
+    });
+    const opened = parsed(serializeDesignFile(snapshot));
+    expect(opened.plate.values.wettedMode).toBe('bath');
+    expect(opened.plate.channels).toEqual({ present: true, value: bathChannels() });
+  });
+
+  it('defaults bath keys for old v5 channels sections that omit them', () => {
+    const legacyChannels = {
+      enabled: true,
+      source: 'manual',
+      refrigerantManual: 'R290',
+      mdotManual: 0.005,
+      inletPressureManual: 3e5,
+      inletQualityManual: 0.2,
+      inlet: null,
+      outlet: null,
+      correlation: 'gungorWinterton',
+    };
+    const opened = parsed(designJson({ plate: { channels: legacyChannels } }));
+    expect(opened.plate.channels.present).toBe(true);
+    const value = opened.plate.channels.present ? opened.plate.channels.value : null;
+    const defaults = defaultPlateChannelsUI();
+    expect(value).toMatchObject({
+      bathFamily: defaults.bathFamily,
+      bathFluid: defaults.bathFluid,
+      bathPressure: defaults.bathPressure,
+      bathTemp: defaults.bathTemp,
+      bathPouredBasis: defaults.bathPouredBasis,
+      bathPouredValue: defaults.bathPouredValue,
+      bathSeal: defaults.bathSeal,
+    });
+  });
+
+  it('sanitizes malformed bath keys to defaults (fixed field set)', () => {
+    const opened = parsed(
+      designJson({
+        plate: {
+          channels: {
+            ...defaultPlateChannelsUI(),
+            bathFamily: 'bogus',
+            bathFluid: '',
+            bathPressure: 'x',
+            bathTemp: Number.NaN,
+            bathPouredBasis: 'liters',
+            bathPouredValue: -1,
+            bathSeal: { shape: 'box', min: [0, 0, 0] },
+          },
+        },
+      }),
+    );
+    const defaults = defaultPlateChannelsUI();
+    expect(opened.plate.channels.present ? opened.plate.channels.value : null).toMatchObject({
+      bathFamily: 'nucleatePool',
+      bathFluid: defaults.bathFluid,
+      bathPressure: defaults.bathPressure,
+      bathTemp: defaults.bathTemp,
+      bathPouredBasis: 'volume',
+      bathPouredValue: defaults.bathPouredValue,
+      bathSeal: null,
+    });
+  });
+
+  it('is byte-idempotent through a bath save → parse → save', () => {
+    const snapshot = saveSnapshot({
+      plate: { ...saveSnapshot().plate, wettedMode: 'bath', channels: bathChannels() },
+    });
+    const first = serializeDesignFile(snapshot);
+    const opened = parsed(first);
+    const second = serializeDesignFile({
+      nodes: opened.nodes,
+      edges: opened.edges,
+      ambient: { T: opened.ambientPatch.T!, relHumidity: opened.ambientPatch.relHumidity! },
+      workshop: opened.workshop,
+      plate: {
+        material: opened.plate.values.material!,
+        hCoolant: opened.plate.values.hCoolant!,
+        TcoolantMode: opened.plate.values.TcoolantMode!,
+        TcoolantManual: opened.plate.values.TcoolantManual!,
+        wettedMode: opened.plate.values.wettedMode!,
+        floodLevel: opened.plate.values.floodLevel!,
+        floodVaporH: opened.plate.values.floodVaporH!,
+        voxelSize: opened.plate.values.voxelSize!,
+        load: opened.plate.values.load!,
+        meshName: opened.plate.meshName,
+        meshImport: opened.plate.meshImport.present
+          ? opened.plate.meshImport.value
+          : defaultMeshImportSettings(),
+        channels: opened.plate.channels.present
+          ? opened.plate.channels.value
+          : defaultPlateChannelsUI(),
+      },
+    });
+    expect(second).toBe(first);
+  });
+});
+
+describe('E7δ.0 single-phase + ε.4 loop channel-UI persistence (design v5, additive optionals)', () => {
+  it('round-trips phase + inletTemperature when single-phase (save → parse → identical)', () => {
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      phase: 'singlePhase' as const,
+      inletTemperature: 293.15,
+    };
+    const opened = parsed(serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, channels },
+    })));
+    expect(opened.plate.channels).toEqual({ present: true, value: channels });
+  });
+
+  it('omits phase + inletTemperature bytes when two-phase (pre-δ designs byte-identical)', () => {
+    const withDefault = serializeDesignFile(saveSnapshot());
+    expect(withDefault).not.toContain('"phase"');
+    expect(withDefault).not.toContain('"inletTemperature"');
+    // A single-phase design DOES carry them.
+    const sp = serializeDesignFile(saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        channels: { ...defaultPlateChannelsUI(), phase: 'singlePhase' },
+      },
+    }));
+    expect(sp).toContain('"phase": "singlePhase"');
+    expect(sp).toContain('"inletTemperature"');
+  });
+
+  it('defaults phase to twoPhase for old v5 channels sections that omit it', () => {
+    const opened = parsed(designJson({ plate: { channels: { enabled: false, source: 'fromCycle' } } }));
+    const value = opened.plate.channels.present ? opened.plate.channels.value : null;
+    expect(value).toMatchObject({ phase: 'twoPhase', inletTemperature: 300, bathLoop: 'open' });
+  });
+
+  // Integration Part 3 (E7ζ): 'supercritical' rides the same emit-gated phase key.
+  it('round-trips phase + inletTemperature when supercritical (save → parse → identical)', () => {
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      phase: 'supercritical' as const,
+      inletTemperature: 305,
+    };
+    const opened = parsed(serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, channels },
+    })));
+    expect(opened.plate.channels).toEqual({ present: true, value: channels });
+    const sc = serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, channels },
+    }));
+    expect(sc).toContain('"phase": "supercritical"');
+  });
+
+  it('coerces an unknown persisted phase to twoPhase (the 3-way whitelist)', () => {
+    const opened = parsed(designJson({
+      plate: { channels: { enabled: false, source: 'fromCycle', phase: 'plasma' } },
+    }));
+    const value = opened.plate.channels.present ? opened.plate.channels.value : null;
+    expect(value).toMatchObject({ phase: 'twoPhase' });
+  });
+
+  it('round-trips bathLoop "closed" as part of the non-default bath block', () => {
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      bathFamily: 'nucleatePool' as const,
+      bathFluid: 'Water',
+      bathLoop: 'closed' as const,
+      bathSeal: {
+        shape: 'box' as const,
+        min: [0.006, 0.006, 0.0225] as [number, number, number],
+        max: [0.034, 0.034, 0.05] as [number, number, number],
+      },
+    };
+    const json = serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, wettedMode: 'bath', channels },
+    }));
+    expect(json).toContain('"bathLoop": "closed"');
+    const opened = parsed(json);
+    expect(opened.plate.channels).toEqual({ present: true, value: channels });
+  });
+
+  it('does NOT insert bathLoop:"open" — a pre-δ-final non-default-bath design re-saves byte-identically (persist F3)', () => {
+    // A pre-δ-final-shaped bath block: a non-default fluid (Novec649) makes the bath config
+    // non-default (so the block is emitted), but the loop is the DEFAULT (open). Pre-δ-final designs
+    // had no bathLoop key at all, so re-saving one must NOT insert bathLoop:"open" between
+    // bathPouredValue and bathSeal — the loop key is strictly default⇒absent (open = default = absent).
+    const channels = {
+      ...defaultPlateChannelsUI(),
+      bathFamily: 'nucleatePool' as const,
+      bathFluid: 'Novec649',
+      bathSeal: {
+        shape: 'box' as const,
+        min: [0.006, 0.006, 0.0225] as [number, number, number],
+        max: [0.034, 0.034, 0.05] as [number, number, number],
+      },
+    };
+    expect(channels.bathLoop).toBe('open'); // the default (guards this test's premise)
+    const json = serializeDesignFile(saveSnapshot({
+      plate: { ...saveSnapshot().plate, wettedMode: 'bath', channels },
+    }));
+    // The open loop is canonical-absent: no bathLoop token anywhere in the serialized design.
+    expect(json).not.toContain('bathLoop');
+    // Byte-pin the exact bath block ordering — bathPouredValue is directly followed by bathSeal, the
+    // pre-δ-final (ε base) layout, with no bathLoop key inserted between them.
+    const channelsObj = (JSON.parse(json) as { plate: { channels: Record<string, unknown> } }).plate
+      .channels;
+    expect(Object.keys(channelsObj)).toEqual([
+      'enabled',
+      'source',
+      'refrigerantManual',
+      'mdotManual',
+      'inletPressureManual',
+      'inletQualityManual',
+      'inlet',
+      'outlet',
+      'correlation',
+      'bathFamily',
+      'bathFluid',
+      'bathPressure',
+      'bathTemp',
+      'bathPouredBasis',
+      'bathPouredValue',
+      'bathSeal',
+    ]);
+    // Lossless + idempotent: the open loop reloads as open, so a re-save is byte-identical.
+    const reopened = parsed(json);
+    expect(reopened.plate.channels).toEqual({ present: true, value: channels });
+  });
+
+  it('coerces a persisted naturalConvection + closed loop → open on load (ui#2 loads runnable)', () => {
+    // A naturalConvection (slurry) bath has no vapor loop to close and the loop selector is not even
+    // rendered for it, so a persisted bathLoop:"closed" there is a refused dead-end. The sanitizer
+    // coerces it to "open" at the store boundary so the design loads runnable (the engine refusal is
+    // the defensive backstop only).
+    const dryice = parsed(
+      designJson({
+        plate: { channels: { bathFamily: 'naturalConvection', bathFluid: 'IPA', bathLoop: 'closed' } },
+      }),
+    );
+    const dv = dryice.plate.channels.present ? dryice.plate.channels.value : null;
+    expect(dv?.bathFamily).toBe('naturalConvection');
+    expect(dv?.bathLoop).toBe('open');
+    // A nucleatePool bath keeps its persisted closed loop (the vapor loop is meaningful there).
+    const pool = parsed(
+      designJson({ plate: { channels: { bathFamily: 'nucleatePool', bathLoop: 'closed' } } }),
+    );
+    const pv = pool.plate.channels.present ? pool.plate.channels.value : null;
+    expect(pv?.bathLoop).toBe('closed');
+  });
+
+  it('TEC rides the raw load section (D-E7-11) — HeatSourceRect.tec round-trips untouched', () => {
+    const tec = { qMax: 57, dtMax: 66, iMax: 6.4, vMax: 14.4, thRef: 300, current: 3, modules: 2 };
+    const snapshot = saveSnapshot({
+      plate: {
+        ...saveSnapshot().plate,
+        load: { sources: [{ x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 20, label: 'die', tec }] },
+      },
+    });
+    const json = serializeDesignFile(snapshot);
+    expect(json).toContain('"tec"');
+    const opened = parsed(json);
+    // sanitizePersistedPlate must NOT reconstruct/drop the nested tec sub-object.
+    const source = (opened.plate.values.load!.sources[0]) as unknown as { tec?: typeof tec };
+    expect(source.tec).toEqual(tec);
   });
 });

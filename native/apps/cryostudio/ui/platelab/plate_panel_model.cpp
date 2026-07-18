@@ -11,6 +11,7 @@
 #include "cryo/app/units.hpp"
 #include "cryo/plate/stl.hpp"
 #include "cryo/plate/voxelize.hpp"
+#include "bath_fluids.hpp"  // cryo::plate bath floor verdict/label (libs/plate/src, reached via CMake)
 
 namespace cryostudio::ui {
 
@@ -80,6 +81,8 @@ const char* wettedHelp(cryo::WettedMode mode) {
       return "Every exterior face except the bottom is wetted — plate flooded in a sealed housing.";
     case cryo::WettedMode::FloodedPool:
       return "Flooded pool-boiling evaporator: pool-boiling below the liquid level, vapor space above.";
+    case cryo::WettedMode::Bath:
+      return "Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice natural convection).";
   }
   return "";
 }
@@ -112,6 +115,39 @@ std::optional<std::string> gridCellCapNote(double count) {
 
 double fromGs(double gramsPerSecond) { return gramsPerSecond / 1e3; }
 
+// E5β responsive row packing — see plate_panel_model.hpp for the clipping rationale.
+float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
+                        float suffixW) {
+  return labelW + itemSpacingW + inputW + suffixGapW + suffixW;
+}
+
+bool plateRowWrapBefore(float availW, float nextCellW) { return availW < nextCellW; }
+
+std::vector<int> plateRowWrapPlan(float panelW, float itemSpacingW,
+                                  const std::vector<float>& cellWidths) {
+  std::vector<int> lines;
+  lines.reserve(cellWidths.size());
+  int line = 0;
+  float used = 0.0f;  // width consumed on the current line
+  for (std::size_t i = 0; i < cellWidths.size(); ++i) {
+    if (i == 0) {
+      used = cellWidths[0];
+      lines.push_back(0);
+      continue;
+    }
+    const float cursor = used + itemSpacingW;  // SameLine: after the previous item + spacing
+    const float avail = panelW - cursor;       // GetContentRegionAvail().x at that cursor
+    if (plateRowWrapBefore(avail, cellWidths[i])) {
+      ++line;  // NewLine — the cell starts fresh at the line origin
+      used = cellWidths[i];
+    } else {
+      used = cursor + cellWidths[i];
+    }
+    lines.push_back(line);
+  }
+  return lines;
+}
+
 std::string portReadout(const std::optional<cryo::PortRegion>& region) {
   if (!region.has_value()) return "not set";
   if (std::holds_alternative<cryo::PortBox>(*region)) {
@@ -126,6 +162,14 @@ std::string portReadout(const std::optional<cryo::PortRegion>& region) {
          cryo::app::fmtMm(sphere.center[0], 1) + ", " +
          cryo::app::fmtMm(sphere.center[1], 1) + ", " +
          cryo::app::fmtMm(sphere.center[2], 1) + ")";
+}
+
+std::vector<std::string> solveForSourceLabels(const cryo::LoadMap& load) {
+  std::vector<std::string> labels;
+  for (const cryo::HeatSourceRect& source : load.sources) {
+    if (source.label.has_value() && !source.label->empty()) labels.push_back(*source.label);
+  }
+  return labels;
 }
 
 bool isDefaultMeshImport(const cryo::app::MeshImportSettings& settings) {
@@ -247,6 +291,15 @@ PlateChannelsValueTransition reducePlateChannelsValuePatch(
     transition.next.inletQualityManual = *patch.inletQualityManual;
     transition.changed = true;
   }
+  if (patch.phase.has_value() && transition.next.phase != *patch.phase) {
+    transition.next.phase = *patch.phase;
+    transition.changed = true;
+  }
+  if (patch.inletTemperature.has_value() &&
+      !sameJsNumber(transition.next.inletTemperature, *patch.inletTemperature)) {
+    transition.next.inletTemperature = *patch.inletTemperature;
+    transition.changed = true;
+  }
   return transition;
 }
 
@@ -339,18 +392,85 @@ ChannelsCardPresentation channelsCardPresentation(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
     bool hasMesh, bool hasCycle) {
   const bool isFlooded = wettedMode == cryo::WettedMode::FloodedPool;
+  const bool isBath = wettedMode == cryo::WettedMode::Bath;
+  const bool isSinglePhase = channels.phase == cryo::ChannelPhase::SinglePhase;
+  // E7ζ (integration Part 3): the third phase — fixed CO₂ + inlet T/ṁ/operating P, EXPERIMENTAL.
+  const bool isSupercritical = channels.phase == cryo::ChannelPhase::Supercritical;
+  // Bath, like flooded, replaces the per-channel march — the card mounts none of its march UI.
+  const bool marchBypassed = isFlooded || isBath;
   const bool sourceFieldsMounted = isFlooded || channels.enabled;
   return {
       isFlooded,
-      !isFlooded && !hasMesh,
-      sourceFieldsMounted && channels.source == cryo::app::ChannelsSource::FromCycle &&
-          !hasCycle,
-      !isFlooded && channels.enabled,
+      isBath,
+      isSinglePhase,
+      isSupercritical,
+      !marchBypassed && !hasMesh,
+      // Single-phase/supercritical drive off a fixed fluid + inlet temperature (no cycle source).
+      sourceFieldsMounted && !isSinglePhase && !isSupercritical &&
+          channels.source == cryo::app::ChannelsSource::FromCycle && !hasCycle,
+      !marchBypassed && channels.enabled,
+      !marchBypassed && channels.enabled && !isSinglePhase && !isSupercritical &&
+          channels.source == cryo::app::ChannelsSource::Manual,
       hasMesh,
       channels.inlet.has_value() || channels.outlet.has_value(),
-      !isFlooded && channels.enabled && hasMesh &&
+      !marchBypassed && channels.enabled && hasMesh &&
           (!channels.inlet.has_value() || !channels.outlet.has_value()),
   };
+}
+
+double defaultPouredValue(bool massBasis) { return massBasis ? 0.006 : 1e-5; }
+
+// E7γ default TEC seed: TEC1-12706 datasheet maxima @ Th_ref = 300 K, single module, 3 A drive —
+// the same user-facing datasheet numbers a user would type in (byte-pinned twin of
+// domain/plate/tecDefaults.ts; NOT solver knowledge — the (α,R,K) derivation lives in the engine).
+cryo::TecStageSpec defaultTecStageSpec() {
+  cryo::TecStageSpec t;
+  t.qMax = 57;
+  t.dtMax = 66;
+  t.iMax = 6.4;
+  t.vMax = 14.4;
+  t.thRef = 300;
+  t.current = 3;
+  return t;
+}
+
+const std::vector<BathSelection>& bathSelections() {
+  using cryo::BathFamily;
+  // Byte-twin of platePanelModel.ts BATH_SELECTIONS. E7ε adds Water + Novec 649 dielectric/water
+  // pools (nucleatePool). `fluid` keys the engine BATH_FLUIDS registry (label / floor / film).
+  static const std::vector<BathSelection> kSelections = {
+      {"LN2 pot", BathFamily::NucleatePool, "Nitrogen"},
+      {"Dry-ice bath", BathFamily::NaturalConvection, "IPA"},
+      {"Water bath", BathFamily::NucleatePool, "Water"},
+      {"Novec 649 bath", BathFamily::NucleatePool, "Novec649"},
+  };
+  return kSelections;
+}
+
+std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid) {
+  for (const BathSelection& s : bathSelections()) {
+    if (s.family == family && fluid == s.fluid) return s.label;
+  }
+  // fluid absent/unlisted ⇒ FAMILY-GENERIC fallback, never a fluid-specific guess: "LN2 pot"
+  // (Nitrogen) would mislabel a Water/Novec nucleatePool bath, so nucleatePool falls back to the
+  // family-generic "Nucleate pool" (ui#4 / regress#2). naturalConvection ships one fluid, so its
+  // "Dry-ice bath" is already family-generic. Mirror of resultsPanelModel.ts bathTitle.
+  return family == cryo::BathFamily::NaturalConvection ? "Dry-ice bath" : "Nucleate pool";
+}
+
+std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa) {
+  const cryo::plate::BathFloorVerdict verdict =
+      cryo::plate::bathPressureFloorVerdict(fluid, pressurePa);
+  if (verdict == cryo::plate::BathFloorVerdict::Ok) return std::nullopt;
+  const std::string floorKpa = cryo::app::fmt(cryo::plate::bathFluidFloorPa(fluid) / 1000.0, 2);
+  if (verdict == cryo::plate::BathFloorVerdict::Below) {
+    return "Below the " + floorKpa +
+           " kPa floor for this fluid — the pool cannot exist and the solve is refused.";
+  }
+  const std::string nearKpa = cryo::app::fmt(
+      cryo::plate::bathFluidFloorPa(fluid) * cryo::plate::BATH_NEAR_FLOOR_RATIO / 1000.0, 2);
+  return "Near the " + floorKpa + " kPa floor (within " + nearKpa +
+         " kPa) — properties are least reliable here.";
 }
 
 }  // namespace cryostudio::ui

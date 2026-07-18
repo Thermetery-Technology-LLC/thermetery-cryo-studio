@@ -40,6 +40,7 @@ function provenance(
     loadSources: [],
     channelsCorrelation: null,
     channelCycleContext: null,
+    bathFluid: null,
     ...patch,
   };
 }
@@ -239,6 +240,101 @@ describe('contact-stack presentation', () => {
     expect(ready(result({ contactSources: [] })).contacts).toEqual([]);
     expect(ready(result()).contacts).toBeNull();
   });
+
+  it('E8β: a meshed on-slab source emits the junction row + an "on IHS" detail row', () => {
+    const view = ready(
+      result({
+        contactSources: [
+          {
+            label: 'die',
+            TbaseAvg: 315.15,
+            appliedPower: 200,
+            contactResistance: 0, // ignored on-slab
+            junctionTemp: 320.15,
+            onIhs: true,
+            spreadRatio: 1.5,
+            tim1R: 2,
+            tim2R: 4,
+          },
+        ],
+      }),
+    );
+    const tooltip = 'meshed IHS · TIM1 2 / TIM2 4 K·mm²/W · spread ×1.5 over 200 W';
+    expect(view.contacts).toHaveLength(2); // one contact source ⇒ two presentation rows
+    expect(view.contacts?.[0]).toEqual({
+      label: 'die',
+      value: '47 °C (+5 K)',
+      tone: 'hot',
+      tooltip,
+    });
+    expect(view.contacts?.[1]).toEqual({
+      label: 'on IHS',
+      value: '×1.5 spread · TIM1 2 / TIM2 4 K·mm²/W',
+      tone: 'default',
+      tooltip,
+    });
+  });
+});
+
+describe('E5γ solve-for-power presentation', () => {
+  it('is absent unless the result carried solveForResult (the BAD_SOURCE path shows no section)', () => {
+    expect(ready(result()).solveFor).toBeNull();
+  });
+
+  it('presents a converged affine solve: allowable power, achieved junction, method, solves', () => {
+    const view = ready(
+      result({
+        solveForResult: {
+          label: 'GPU die',
+          method: 'affine',
+          solves: 3,
+          converged: true,
+          allowablePower: 247.498,
+          achievedJunctionTemp: 275,
+        },
+      }),
+    ).solveFor;
+    expect(view).not.toBeNull();
+    expect(namedRow(view!.rows, 'Allowable power')).toMatchObject({ value: '247 W', tone: 'default' });
+    expect(namedRow(view!.rows, 'Achieved junction').value).toBe('1.9 °C');
+    expect(namedRow(view!.rows, 'Method').value).toBe('affine (closed form)');
+    expect(namedRow(view!.rows, 'Solves').value).toBe('3');
+    expect(namedRow(view!.rows, 'Convergence')).toMatchObject({
+      value: 'converged',
+      tone: 'ok',
+      chip: true,
+    });
+    expect(view!.note).toBeNull();
+  });
+
+  it('frames a not-converged lower-bound (cap) honestly — warning tone + lower-bound note', () => {
+    const view = ready(
+      result({
+        solveForResult: {
+          label: 'die',
+          method: 'bisection',
+          solves: 3,
+          converged: false,
+          allowablePower: 1e6,
+        },
+      }),
+    ).solveFor;
+    expect(namedRow(view!.rows, 'Allowable power')).toMatchObject({ value: '1,000,000 W', tone: 'warning' });
+    expect(namedRow(view!.rows, 'Achieved junction').value).toBe('—');
+    expect(namedRow(view!.rows, 'Method').value).toBe('bisection');
+    expect(namedRow(view!.rows, 'Convergence').tone).toBe('warning');
+    expect(view!.note).toBe('Not converged: the allowable power is a lower bound.');
+  });
+
+  it('frames a degenerate not-converged (no allowable power) as solved at the input powers', () => {
+    const view = ready(
+      result({
+        solveForResult: { label: 'die', method: 'bisection', solves: 4, converged: false },
+      }),
+    ).solveFor;
+    expect(namedRow(view!.rows, 'Allowable power').value).toBe('—');
+    expect(view!.note).toBe('Not converged: solved at the input powers.');
+  });
 });
 
 describe('channel presentation', () => {
@@ -407,6 +503,72 @@ describe('flooded and apply-status presentation', () => {
     ).toBeNull();
   });
 
+  it('presents LN2-pot bath readouts (boil-off / time-to-dry / CHF margin / superheat)', () => {
+    const view = ready(
+      result({
+        bath: {
+          family: 'nucleatePool',
+          levelFraction: 0.451,
+          levelHeightM: 0.01,
+          submergedArea: 0.00123,
+          poolDuty: 40,
+          boiloffKgS: 1e-5,
+          boiloffLh: 2.5,
+          timeToDryS: 7200,
+          chfRatio: 0.55,
+          peakWallSuperheat: 8.5,
+        },
+      }),
+      provenance({ bathFluid: 'Nitrogen' }),
+    ).bath!;
+    expect(view.title).toBe('LN2 pot');
+    expect(view.rows.map(({ label, value }) => [label, value])).toEqual([
+      ['Liquid level', '45.1 %'],
+      ['Submerged area', '12.3 cm²'],
+      ['Pool duty', '40 W'],
+      ['Boil-off', '2.5 L/h'],
+      ['Time to dry', '2 h'],
+      ['CHF margin', '0.55'],
+      ['Peak wall superheat', '8.5 K'],
+    ]);
+  });
+
+  it('presents dry-ice bath readouts (bath temperature; no boil-off) and CHF tone banding', () => {
+    const view = ready(
+      result({
+        bath: {
+          family: 'naturalConvection',
+          levelFraction: 0.6,
+          levelHeightM: 0.012,
+          submergedArea: 0.002,
+          poolDuty: 25,
+          Tbath: 195.15,
+        },
+      }),
+    ).bath!;
+    expect(view.title).toBe('Dry-ice bath');
+    expect(view.rows.map(({ label, value }) => [label, value])).toEqual([
+      ['Liquid level', '60 %'],
+      ['Submerged area', '20 cm²'],
+      ['Pool duty', '25 W'],
+      ['Bath temperature', '-78 °C'],
+    ]);
+
+    const critical = ready(
+      result({
+        bath: {
+          family: 'nucleatePool',
+          levelFraction: 0.5,
+          levelHeightM: 0.01,
+          submergedArea: 0.001,
+          poolDuty: 100,
+          chfRatio: 1.1,
+        },
+      }),
+    ).bath!;
+    expect(namedRow(critical.rows, 'CHF margin').tone).toBe('critical');
+  });
+
   it('pins apply success, explicit failure, and empty-reason fallback copy', () => {
     expect(presentPlateApplyStatus(null)).toBeNull();
     expect(presentPlateApplyStatus({ ok: true })).toEqual({
@@ -425,5 +587,188 @@ describe('flooded and apply-status presentation', () => {
       text: 'Could not apply to the loop.',
       tone: 'critical',
     });
+  });
+});
+
+describe('E7β single-phase channel presentation (D-E7-10)', () => {
+  const spChannel = channel({ phase: 'singlePhase', exitQuality: null, Tf: new Float64Array([300, 302.4]) });
+  const spChannels = channels({
+    phase: 'singlePhase',
+    channels: [spChannel],
+    mixedExitTemperature: 302.4,
+  });
+
+  it('shows mixed exit TEMPERATURE (not superheat) and a single-phase accuracy note', () => {
+    const view = ready(result({ channels: spChannels }));
+    const metricLabels = view.channels!.metrics.map((r) => r.label);
+    expect(metricLabels).toContain('Mixed exit T');
+    expect(metricLabels).not.toContain('Mixed exit SH');
+    expect(view.channels!.accuracy.text).toBe('single-phase h: fully-developed laminar (conservative)');
+    expect(view.channels!.txvLine).toBeNull();
+  });
+
+  it('renders the per-channel exit column as a temperature and an inert dryout cell', () => {
+    const view = ready(result({ channels: spChannels }));
+    const row = view.channels!.table[0];
+    expect(row.exit).toBe('302.4 K');
+    expect(row.dryout).toBe('—');
+    expect(row.dryoutChip).toBe(false);
+  });
+});
+
+// Integration Part 3 (E7ζ): the supercritical presentation mirrors the sensible single-phase
+// shape (exit TEMPERATURE, inert dryout) with its own EXPERIMENTAL accuracy badge.
+describe('E7ζ supercritical channel presentation (D-E7-27)', () => {
+  const scChannel = channel({ phase: 'supercritical', exitQuality: null, Tf: new Float64Array([305, 344.6]) });
+  const scChannels = channels({
+    phase: 'supercritical',
+    channels: [scChannel],
+    mixedExitTemperature: 344.6,
+  });
+
+  it('shows mixed exit TEMPERATURE and the EXPERIMENTAL Jackson accuracy badge', () => {
+    const view = ready(result({ channels: scChannels }));
+    const metricLabels = view.channels!.metrics.map((r) => r.label);
+    expect(metricLabels).toContain('Mixed exit T');
+    expect(metricLabels).not.toContain('Mixed exit SH');
+    expect(view.channels!.accuracy.text).toBe('supercritical h: Jackson correlation (EXPERIMENTAL)');
+    expect(view.channels!.txvLine).toBeNull();
+  });
+
+  it('renders the per-channel exit column as a temperature and an inert dryout cell', () => {
+    const view = ready(result({ channels: scChannels }));
+    const row = view.channels!.table[0];
+    expect(row.exit).toBe('344.6 K');
+    expect(row.dryout).toBe('—');
+    expect(row.dryoutChip).toBe(false);
+    expect(row.dryoutTooltip).toBe('supercritical — no dryout');
+  });
+});
+
+describe('E7γ TEC stage presentation (D-E7-14)', () => {
+  const stage = {
+    label: 'die TEC',
+    current: 3,
+    alpha: 0.048,
+    R: 1.755,
+    K: 0.5445,
+    Tc: 280.6,
+    Th: 303.6,
+    Qc: 20,
+    Qh: 39.1,
+    powerElec: 19.1,
+    COP: 1.047,
+  };
+
+  it('renders Tc/Th/lift/Qc/Qh/COP rows for a valid stage', () => {
+    const view = ready(result({ tecStages: [stage] }));
+    expect(view.tec).not.toBeNull();
+    expect(view.tec!.note).toBeNull();
+    const labels = view.tec!.stages[0].rows.map((r) => r.label);
+    expect(labels).toEqual([
+      'Drive current',
+      'T cold (die)',
+      'T hot (plate)',
+      'Cooling lift',
+      'Qc pumped',
+      'Qh rejected',
+      'Electrical power',
+      'COP',
+    ]);
+    expect(view.tec!.stages[0].title).toBe('die TEC');
+  });
+
+  it('omits COP when P_elec is 0 (I=0 compare-off case)', () => {
+    const off = { ...stage, current: 0, powerElec: 0, COP: undefined as number | undefined };
+    delete (off as { COP?: number }).COP;
+    const view = ready(result({ tecStages: [off] }));
+    expect(view.tec!.stages[0].rows.map((r) => r.label)).not.toContain('COP');
+  });
+
+  it('renders "TEC removed — no steady state" on thermal runaway (no stages)', () => {
+    const runaway: SimWarning = {
+      code: 'TEC_THERMAL_RUNAWAY',
+      severity: 'critical',
+      message: 'TEC thermal runaway',
+    };
+    const view = ready(result({ warnings: [runaway] }));
+    expect(view.tec).toEqual({ stages: [], note: 'TEC removed — no steady state' });
+  });
+
+  it('frames "TEC not applied in this cooling mode" on TEC_UNSUPPORTED_MODE (no stages) — ui NOTE 5', () => {
+    // A TEC configured on a plate that ran in a channels/single-phase/bath mode emits
+    // TEC_UNSUPPORTED_MODE and no tecStages; the configured TEC must not silently vanish.
+    const unsupported: SimWarning = {
+      code: 'TEC_UNSUPPORTED_MODE',
+      severity: 'critical',
+      message: 'TEC not applied in this mode',
+    };
+    const view = ready(result({ warnings: [unsupported] }));
+    expect(view.tec).toEqual({ stages: [], note: 'TEC not applied in this cooling mode' });
+  });
+
+  it('is null when no TEC was configured', () => {
+    expect(ready(result()).tec).toBeNull();
+  });
+});
+
+describe('E7ε bath closed-loop relabeling + fluid title', () => {
+  const bath = {
+    family: 'nucleatePool' as const,
+    levelFraction: 0.5,
+    levelHeightM: 0.02,
+    submergedArea: 0.004,
+    poolDuty: 20,
+    boiloffKgS: 2.27e-4,
+    boiloffLh: 0.536,
+  };
+  const condenserWarn: SimWarning = {
+    code: 'BATH_CONDENSER_ASSUMED',
+    severity: 'info',
+    message: 'ideal condenser',
+  };
+
+  it('titles the section from the bath fluid (Novec → "Novec 649 bath")', () => {
+    const view = ready(
+      result({ bath, warnings: [condenserWarn] }),
+      provenance({ bathFluid: 'Novec649' }),
+    );
+    expect(view.bath!.title).toBe('Novec 649 bath');
+  });
+
+  it('relabels boil-off as vapor generation and surfaces condenser duty on a closed loop', () => {
+    const view = ready(
+      result({ bath, warnings: [condenserWarn] }),
+      provenance({ bathFluid: 'Water' }),
+    );
+    const labels = view.bath!.rows.map((r) => r.label);
+    expect(labels).toContain('Vapor generation');
+    expect(labels).not.toContain('Boil-off');
+    expect(labels).toContain('Condenser duty');
+    expect(view.bath!.title).toBe('Water bath');
+  });
+
+  it('keeps the open-loop labels (Boil-off, no condenser duty)', () => {
+    const view = ready(result({ bath }), provenance({ bathFluid: 'Nitrogen' }));
+    const labels = view.bath!.rows.map((r) => r.label);
+    expect(labels).toContain('Boil-off');
+    expect(labels).not.toContain('Vapor generation');
+    expect(labels).not.toContain('Condenser duty');
+    expect(view.bath!.title).toBe('LN2 pot');
+  });
+
+  it('falls back to a FAMILY-GENERIC title when the fluid is absent/unlisted — never mislabels as "LN2 pot" (ui#4)', () => {
+    // A nucleatePool bath whose provenance fluid is missing (or a fluid not in BATH_SELECTIONS, e.g.
+    // a hand-edited FC-72) must NOT title as the Nitrogen-specific "LN2 pot" — the fallback is the
+    // family-generic "Nucleate pool".
+    expect(ready(result({ bath }), provenance({ bathFluid: null })).bath!.title).toBe('Nucleate pool');
+    expect(ready(result({ bath }), provenance({ bathFluid: 'FC72' })).bath!.title).toBe(
+      'Nucleate pool',
+    );
+    // naturalConvection ships one fluid, so its family fallback ("Dry-ice bath") is already generic.
+    const dryice = { ...bath, family: 'naturalConvection' as const };
+    expect(ready(result({ bath: dryice }), provenance({ bathFluid: null })).bath!.title).toBe(
+      'Dry-ice bath',
+    );
   });
 });

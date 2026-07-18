@@ -348,8 +348,11 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     return false;
   };
   // Caller guarantees solidCount > 0 (NO_SOLID_VOXELS is checked upstream).
-  int64_t kminSolid = 0;
-  for (int64_t k = 0; k < nz; ++k) {
+  // D-E8γ-2: the level datum is pinned to the PLATE — scan from k = baseLayers so a meshed-IHS
+  // slab (k < baseLayers) never lowers the datum. baseLayers = 0 ⇒ scan from 0 (byte-identical).
+  const int64_t baseLayers = args.baseLayers;
+  int64_t kminSolid = baseLayers;
+  for (int64_t k = baseLayers; k < nz; ++k) {
     if (layerHasSolid(k)) {
       kminSolid = k;
       break;

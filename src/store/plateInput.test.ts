@@ -9,8 +9,13 @@ import type {
 } from '../engine/types';
 import { defaultPartData, type PartNode } from './graphTypes';
 import {
+  defaultSolveForUiState,
   derivePlateInput,
+  selectEffectiveBathSpec,
+  selectEffectiveChannelSpec,
+  selectEffectiveSolveFor,
   selectTotalLoad,
+  solveForSourceLabels,
   type PlateChannelsUI,
   type PlateInputState,
   type PlateSelectorState,
@@ -55,6 +60,16 @@ const DEFAULT_CHANNELS: PlateChannelsUI = {
   inlet: null,
   outlet: null,
   correlation: 'gungorWinterton',
+  phase: 'twoPhase',
+  inletTemperature: 300,
+  bathLoop: 'open',
+  bathFamily: 'nucleatePool',
+  bathFluid: 'Nitrogen',
+  bathPressure: 101325,
+  bathTemp: 194.7,
+  bathPouredBasis: 'volume',
+  bathPouredValue: 1e-5,
+  bathSeal: null,
 };
 
 interface StateOptions {
@@ -77,6 +92,7 @@ function makeState(options: StateOptions = {}): PlateSelectorState {
     channels: DEFAULT_CHANNELS,
     floodLevel: 0.65,
     floodVaporH: 37,
+    solveFor: defaultSolveForUiState(),
   };
   return {
     nodes: options.nodes ?? [],
@@ -442,6 +458,211 @@ describe('derivePlateInput — flooded eligibility and channel exclusion', () =>
   });
 });
 
+describe('selectEffectiveBathSpec / derivePlateInput — bath eligibility', () => {
+  const SEAL = {
+    shape: 'box' as const,
+    min: [0.006, 0.006, 0.0225] as [number, number, number],
+    max: [0.034, 0.034, 0.05] as [number, number, number],
+  };
+
+  it('assembles a nucleatePool spec carrying pressure (not bathTemp)', () => {
+    const spec = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: {
+          bathFamily: 'nucleatePool',
+          bathFluid: 'Nitrogen',
+          bathPressure: 101325,
+          bathPouredBasis: 'mass',
+          bathPouredValue: 0.006,
+          bathSeal: SEAL,
+        },
+      }),
+    );
+    expect(spec).toEqual({
+      family: 'nucleatePool',
+      fluid: 'Nitrogen',
+      poured: { massKg: 0.006 },
+      seal: SEAL,
+      pressure: 101325,
+    });
+    expect(spec && 'bathTemp' in spec).toBe(false);
+  });
+
+  it('assembles a naturalConvection spec carrying bathTemp (not pressure) and volume poured', () => {
+    const spec = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: {
+          bathFamily: 'naturalConvection',
+          bathFluid: 'IPA',
+          bathTemp: 194.7,
+          bathPouredBasis: 'volume',
+          bathPouredValue: 7e-6,
+          bathSeal: SEAL,
+        },
+      }),
+    );
+    expect(spec).toEqual({
+      family: 'naturalConvection',
+      fluid: 'IPA',
+      poured: { volumeM3: 7e-6 },
+      seal: SEAL,
+      bathTemp: 194.7,
+    });
+    expect(spec && 'pressure' in spec).toBe(false);
+  });
+
+  it('post-assigns input.bath and excludes channels/flooded in bath mode', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: { ...manualChannels({ refrigerantManual: 'R290' }), bathSeal: SEAL },
+      }),
+    );
+    expect(input.bath).toBeDefined();
+    expect('channels' in input).toBe(false);
+    expect('flooded' in input).toBe(false);
+  });
+
+  it('keeps bath absent when no seal is set (BATH_SOURCE_MISSING at solve)', () => {
+    const input = requireInput(
+      makeState({ plate: { wettedMode: 'bath' }, channels: { bathSeal: null } }),
+    );
+    expect('bath' in input).toBe(false);
+    expect(selectEffectiveBathSpec(makeState({ plate: { wettedMode: 'bath' } }))).toBeNull();
+  });
+
+  it('keeps bath absent outside bath mode even when a seal is set', () => {
+    expect(
+      selectEffectiveBathSpec(
+        makeState({ plate: { wettedMode: 'floodedPool' }, channels: { bathSeal: SEAL } }),
+      ),
+    ).toBeNull();
+  });
+
+  it('post-assigns loop "closed" for a closed-loop bath (absent ⇒ open, byte-identical)', () => {
+    const closed = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: { bathFamily: 'nucleatePool', bathFluid: 'Water', bathLoop: 'closed', bathSeal: SEAL },
+      }),
+    );
+    expect(closed?.loop).toBe('closed');
+    const open = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: { bathFamily: 'nucleatePool', bathFluid: 'Water', bathLoop: 'open', bathSeal: SEAL },
+      }),
+    );
+    expect(open && 'loop' in open).toBe(false);
+  });
+
+  it('does not derive a closed loop for a naturalConvection bath — coerces to open (ui#2)', () => {
+    // A closed loop is meaningful only for a nucleatePool (boiling) bath; a naturalConvection slurry
+    // has no vapor loop to close. Even if a stale bathLoop:"closed" survives, the derivation drops it
+    // so the bath solves as an open natural-convection bath (runnable) instead of a spec the engine
+    // refuses (BATH_LOOP_INVALID) — the derivation-side twin of design_lower's guard.
+    const spec = selectEffectiveBathSpec(
+      makeState({
+        plate: { wettedMode: 'bath' },
+        channels: {
+          bathFamily: 'naturalConvection',
+          bathFluid: 'IPA',
+          bathLoop: 'closed',
+          bathSeal: SEAL,
+        },
+      }),
+    );
+    expect(spec?.family).toBe('naturalConvection');
+    expect(spec && 'loop' in spec).toBe(false);
+  });
+});
+
+describe('selectEffectiveChannelSpec — E7β single-phase waterblock (D-E7-8)', () => {
+  it('assembles a fixed-Water single-phase spec from inletTemperature + mdot, ignoring source', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'internalChannels' },
+        channels: fromCycleChannels({ phase: 'singlePhase', inletTemperature: 293.15, mdotManual: 0.02 }),
+      }),
+    );
+    // Fixed Water, T-driven, no correlation/quality; source (fromCycle) is not consulted.
+    expect(input.channels).toEqual({
+      refrigerant: 'Water',
+      mdotTotal: 0.02,
+      inletPressure: DEFAULT_CHANNELS.inletPressureManual,
+      inletEnthalpy: 0,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      phase: 'singlePhase',
+      inletTemperature: 293.15,
+    });
+    expect('inletQuality' in input.channels!).toBe(false);
+    expect('correlation' in input.channels!).toBe(false);
+  });
+
+  it('a two-phase spec omits phase/inletTemperature (absent ⇒ twoPhase exactly)', () => {
+    const input = requireInput(
+      makeState({ plate: { wettedMode: 'internalChannels' }, channels: manualChannels() }),
+    );
+    expect('phase' in input.channels!).toBe(false);
+    expect('inletTemperature' in input.channels!).toBe(false);
+  });
+
+  it('returns null when single-phase mdot/pressure are non-positive', () => {
+    expect(
+      selectEffectiveChannelSpec(
+        makeState({
+          plate: { wettedMode: 'internalChannels' },
+          channels: manualChannels({ phase: 'singlePhase', mdotManual: 0 }),
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
+// Integration Part 3 (E7ζ): the third store mirror — a fixed-CO₂ supercritical spec.
+describe('selectEffectiveChannelSpec — E7ζ supercritical (D-E7-25)', () => {
+  it('assembles a fixed-R744 supercritical spec from inletTemperature + mdot, ignoring source', () => {
+    const input = requireInput(
+      makeState({
+        plate: { wettedMode: 'internalChannels' },
+        channels: fromCycleChannels({
+          phase: 'supercritical',
+          inletTemperature: 305,
+          mdotManual: 0.015,
+          inletPressureManual: 8e6,
+        }),
+      }),
+    );
+    // Fixed CO₂, T-driven, no correlation/quality; source (fromCycle) is not consulted.
+    expect(input.channels).toEqual({
+      refrigerant: 'R744',
+      mdotTotal: 0.015,
+      inletPressure: 8e6,
+      inletEnthalpy: 0,
+      inlet: PORT_A,
+      outlet: PORT_B,
+      phase: 'supercritical',
+      inletTemperature: 305,
+    });
+    expect('inletQuality' in input.channels!).toBe(false);
+    expect('correlation' in input.channels!).toBe(false);
+  });
+
+  it('returns null when supercritical mdot/pressure are non-positive', () => {
+    expect(
+      selectEffectiveChannelSpec(
+        makeState({
+          plate: { wettedMode: 'internalChannels' },
+          channels: manualChannels({ phase: 'supercritical', mdotManual: 0 }),
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
 describe('derivePlateInput — from-cycle flooded charge ownership', () => {
   const chargeInventory: LoopResult['charge'] = {
     total: 0.5,
@@ -510,5 +731,56 @@ describe('derivePlateInput — from-cycle flooded charge ownership', () => {
     );
     expect(input.flooded).toBeDefined();
     expect('chargeInverse' in input.flooded!).toBe(false);
+  });
+});
+
+describe('E5γ solve-for-power — picker labels + run-request threading', () => {
+  it('solveForSourceLabels lists labeled sources in load order and omits unlabeled/empty', () => {
+    expect(solveForSourceLabels(LOAD)).toEqual(['plain', 'zero-contact']);
+    expect(
+      solveForSourceLabels({
+        sources: [
+          { x: 0, y: 0, w: 1, d: 1, power: 1, label: 'die' },
+          { x: 0, y: 0, w: 1, d: 1, power: 1 }, // no label — cannot be designated
+          { x: 0, y: 0, w: 1, d: 1, power: 1, label: '' }, // empty label — omitted
+          { x: 0, y: 0, w: 1, d: 1, power: 1, label: 'die' }, // duplicate is legal, still listed
+        ],
+      }),
+    ).toEqual(['die', 'die']);
+  });
+
+  it('carries solveFor onto the run request when enabled with a designated label (verbatim)', () => {
+    const state = makeState({
+      plate: { solveFor: { enabled: true, label: 'plain', maxJunctionTemp: 349.15 } },
+    });
+    expect(selectEffectiveSolveFor(state)).toEqual({ label: 'plain', maxJunctionTemp: 349.15 });
+    const input = requireInput(state);
+    expect(input.solveFor).toEqual({ label: 'plain', maxJunctionTemp: 349.15 });
+  });
+
+  it('omits solveFor when the toggle is off (absent ⇒ byte-identical forward solve)', () => {
+    const state = makeState({
+      plate: { solveFor: { enabled: false, label: 'plain', maxJunctionTemp: 349.15 } },
+    });
+    expect(selectEffectiveSolveFor(state)).toBeNull();
+    const input = requireInput(state);
+    expect('solveFor' in input).toBe(false);
+  });
+
+  it('omits solveFor when enabled but no source is designated (empty label)', () => {
+    const state = makeState({
+      plate: { solveFor: { enabled: true, label: '', maxJunctionTemp: 349.15 } },
+    });
+    expect(selectEffectiveSolveFor(state)).toBeNull();
+    expect('solveFor' in requireInput(state)).toBe(false);
+  });
+
+  it('passes an unmatched designated label through verbatim (engine owns SOLVEFOR_BAD_SOURCE)', () => {
+    const input = requireInput(
+      makeState({
+        plate: { solveFor: { enabled: true, label: 'gone', maxJunctionTemp: 300 } },
+      }),
+    );
+    expect(input.solveFor).toEqual({ label: 'gone', maxJunctionTemp: 300 });
   });
 });

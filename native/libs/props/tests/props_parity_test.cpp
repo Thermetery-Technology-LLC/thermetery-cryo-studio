@@ -10,6 +10,7 @@
 // column; Pcrit/Tcrit/molarMass <0.01%. The worst per-column relerr is printed for the report.
 // ============================================================================================
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -115,6 +116,50 @@ int main() {
               cryotest::relErr(table.Pcrit, st.at("Pcrit").get<double>()),
               cryotest::relErr(table.Tcrit, st.at("Tcrit").get<double>()),
               cryotest::relErr(table.molarMass, st.at("molarMass").get<double>()));
+
+  // ---- D-E8γ-4: 'eos' column mode (real CoolProp, mirrors the web satTable.test.ts eos block) ----
+  // R134a: 'eos' == 'full' byte-for-byte (transport valid) — no flag, no extra warning.
+  {
+    std::vector<cryo::SimWarning> wf, we;
+    const cryo::SatTable full =
+        cryo::buildSatTable(*props, "R134a", 120000.0, 480000.0, 128, wf, cryo::SatTableColumns::Full);
+    const cryo::SatTable eos =
+        cryo::buildSatTable(*props, "R134a", 120000.0, 480000.0, 128, we, cryo::SatTableColumns::Eos);
+    cryotest::check(eos.P.size() == full.P.size(), "eos R134a: same row count as full");
+    bool identical = eos.muF.size() == full.muF.size();
+    for (std::size_t i = 0; identical && i < full.muF.size(); ++i)
+      identical = eos.muF[i] == full.muF[i] && eos.muG[i] == full.muG[i] &&
+                  eos.kF[i] == full.kF[i] && eos.kG[i] == full.kG[i] && eos.sigma[i] == full.sigma[i];
+    cryotest::check(identical, "eos R134a: transport/sigma byte-identical to full");
+    cryotest::check(!eos.transportValid.has_value(), "eos R134a: transportValid absent (valid)");
+    cryotest::check(we.size() == wf.size(), "eos R134a: no extra warning vs full");
+  }
+  // R1150 (Ethylene): EOS-only — μ/k non-finite both phases (command-verified, coolprop 6.6.0).
+  // 'eos' keeps every row, zero-fills the four transport columns, flags transportValid=false, and
+  // emits ONE CHANNEL_PROPS_RANGE; the EOS/cp/sigma columns are usable (the R1150 flooded unblock).
+  {
+    std::vector<cryo::SimWarning> w;
+    const cryo::SatTable eos = cryo::buildSatTable(*props, "R1150", 0.4 * 5.216e5, 1.6 * 5.216e5,
+                                                   128, w, cryo::SatTableColumns::Eos);
+    cryotest::check(!eos.P.empty(), "eos R1150: table built (EOS columns valid)");
+    cryotest::check(eos.transportValid.has_value() && *eos.transportValid == false,
+                    "eos R1150: transportValid = false");
+    int range = 0;
+    for (const auto& x : w)
+      if (x.code == "CHANNEL_PROPS_RANGE") range++;
+    cryotest::check(range == 1, "eos R1150: exactly one CHANNEL_PROPS_RANGE warning");
+    bool zeros = true;
+    for (double v : eos.muF) zeros = zeros && v == 0.0;
+    for (double v : eos.muG) zeros = zeros && v == 0.0;
+    for (double v : eos.kF) zeros = zeros && v == 0.0;
+    for (double v : eos.kG) zeros = zeros && v == 0.0;
+    cryotest::check(zeros, "eos R1150: transport columns zero-filled");
+    bool eosFinite = !eos.Tdew.empty();
+    for (double v : eos.Tdew) eosFinite = eosFinite && std::isfinite(v) && v > 150.0 && v < 300.0;
+    for (double v : eos.sigma) eosFinite = eosFinite && std::isfinite(v);
+    for (double v : eos.cpF) eosFinite = eosFinite && std::isfinite(v);
+    cryotest::check(eosFinite, "eos R1150: EOS/cp/sigma columns finite and physical");
+  }
 
   return cryotest::summary("props_parity_test");
 }

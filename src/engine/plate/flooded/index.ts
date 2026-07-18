@@ -124,6 +124,13 @@ export interface FloodedArgs {
   neumann: NeumannSource[];
   /** Total applied load power, W (bootstrap flux guess). */
   appliedPower: number;
+  /**
+   * E8/γ (D-E8γ-2): meshed-IHS slab layers below the plate (0 when no slab). The pool floods
+   * the PLATE, so the level datum (`kminSolid` scan) and the charge free-volume profile start at
+   * `k = baseLayers`, NOT 0 — the slab must not lower the level datum by the IHS thickness nor
+   * donate the socket gap to the free-volume inventory. baseLayers = 0 ⇒ byte-identical.
+   */
+  baseLayers?: number;
   onProgress?: (pct: number | null, note: string) => void;
 }
 
@@ -218,8 +225,11 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     return false;
   };
   // Caller guarantees solidCount > 0 (NO_SOLID_VOXELS is checked upstream).
-  let kminSolid = 0;
-  for (let k = 0; k < nz; k++) {
+  // D-E8γ-2: the level datum is pinned to the PLATE — scan from k = baseLayers so a meshed-IHS
+  // slab (k < baseLayers) never lowers the datum. baseLayers = 0 ⇒ scan from 0 (byte-identical).
+  const baseLayers = args.baseLayers ?? 0;
+  let kminSolid = baseLayers;
+  for (let k = baseLayers; k < nz; k++) {
     if (layerHasSolid(k)) {
       kminSolid = k;
       break;

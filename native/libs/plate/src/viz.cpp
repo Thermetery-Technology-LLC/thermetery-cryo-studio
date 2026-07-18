@@ -140,21 +140,4 @@ std::vector<std::array<uint8_t, 4>> buildLut256(Color3 (*ramp)(double)) {
   return lut;
 }
 
-double probePoint(const cryo::VoxelGridInfo& grid, const std::vector<float>& T,
-                  const std::array<double, 3>& p) {
-  const double kNaN = std::numeric_limits<double>::quiet_NaN();
-  if (!(grid.dx > 0) || grid.nx <= 0 || grid.ny <= 0 || grid.nz <= 0) return kNaN;
-  const int i = static_cast<int>(std::floor((p[0] - grid.origin[0]) / grid.dx));
-  const int j = static_cast<int>(std::floor((p[1] - grid.origin[1]) / grid.dx));
-  const int k = static_cast<int>(std::floor((p[2] - grid.origin[2]) / grid.dx));
-  if (i < 0 || i >= grid.nx || j < 0 || j >= grid.ny || k < 0 || k >= grid.nz) return kNaN;
-  const std::size_t idx = static_cast<std::size_t>(i) +
-                          static_cast<std::size_t>(grid.nx) *
-                              (static_cast<std::size_t>(j) +
-                               static_cast<std::size_t>(grid.ny) * static_cast<std::size_t>(k));
-  if (idx >= T.size()) return kNaN;
-  const float t = T[idx];
-  return std::isfinite(t) ? static_cast<double>(t) : kNaN;
-}
-
 }  // namespace cryo::plate::viz

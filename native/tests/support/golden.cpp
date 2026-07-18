@@ -98,6 +98,10 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       "plate::system",
       "plate::e1_coolprop",
       "plate::flooded_coolprop",
+      "plate::bath_golden_test",
+      "plate::singlephase_golden_test",
+      "plate::tec_golden_test",
+      "plate::supercritical_golden_test",
       "cryostudio::cycle_demo1",
       "cryostudio::cycle_demo2",
       "cryostudio::workshop_route_cycle",
@@ -110,8 +114,20 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
   static const std::map<std::string, std::set<std::string>> kDelegatedGatesByKind = {
       {"cycle",
        {"cryostudio::cycle_demo1", "cryostudio::cycle_demo2", "cryostudio::workshop_route_cycle"}},
+      // E5γ: a plate-e0 case CAN be delegated (to the full-orchestrator plate::system gate) —
+      // the cryoparity run-plate-e0 inline runner re-solves at the authored powers and cannot
+      // represent a solveFor inverse solve (D-E5-6).
+      {"plate-e0", {"plate::system"}},
+      // E8α: meshed-IHS goldens are delegated to plate::system so the AUGMENTATION executes (the
+      // cryoparity run-plate-e0 inline runner reads grid+solid from the fixture and would
+      // false-green without ever building the augmented grid — Gate α M2-repo).
+      {"plate-e8", {"plate::system"}},
       {"plate-e1", {"plate::system", "plate::e1_coolprop"}},
       {"plate-flooded", {"plate::flooded_coolprop"}},
+      {"plate-bath", {"plate::bath_golden_test"}},
+      {"plate-sp", {"plate::singlephase_golden_test"}},
+      {"plate-tec", {"plate::tec_golden_test"}},
+      {"plate-sc", {"plate::supercritical_golden_test"}},
   };
   const fs::path root = validationRoot();
   const nlohmann::json doc = loadJsonFile(root / "golden" / "native-ownership.json");

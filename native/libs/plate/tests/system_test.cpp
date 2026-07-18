@@ -65,9 +65,12 @@ cryo::PlateSimInput buildInput(const json& in) {
   // Mesh is a generator reference (triangle soup never embedded, mirrors caseRunner.ts):
   // samplePlate is the 5-bore reference; samplePlateDetached adds a fully detached solid island
   // (no wetted face) that exercises ISOLATED_SOLID / POWER_DROPPED on the E1 branch.
-  input.mesh = in.value("generator", std::string("samplePlate")) == "samplePlateDetached"
-                   ? cp::generateSamplePlateDetached()
-                   : cp::generateSamplePlate();
+  {
+    const std::string gen = in.value("generator", std::string("samplePlate"));
+    if (gen == "samplePlateDetached") input.mesh = cp::generateSamplePlateDetached();
+    else if (gen == "threadripperPlate") input.mesh = cp::generateThreadripperPlate();  // E8/α Gate-α rig
+    else input.mesh = cp::generateSamplePlate();
+  }
   input.voxelSize = in.at("voxelSize").get<double>();
   input.material.k = in.at("material").at("k").get<double>();
   input.material.name = in.at("material").value("name", std::string());
@@ -84,10 +87,27 @@ cryo::PlateSimInput buildInput(const json& in) {
     if (src.contains("label")) r.label = src.at("label").get<std::string>();
     if (src.contains("contactResistance"))  // E5/α
       r.contactResistance = src.at("contactResistance").get<double>();
+    if (src.contains("tim1R")) r.tim1R = src.at("tim1R").get<double>();  // E8/α (D-E8-3)
+    if (src.contains("tim2R")) r.tim2R = src.at("tim2R").get<double>();
     input.load.sources.push_back(r);
+  }
+  if (in.contains("ihsBlock")) {  // E8/α (D-E8-1)
+    cryo::IhsBlockSpec ib;
+    ib.x = in.at("ihsBlock").at("x").get<double>();
+    ib.y = in.at("ihsBlock").at("y").get<double>();
+    ib.w = in.at("ihsBlock").at("w").get<double>();
+    ib.d = in.at("ihsBlock").at("d").get<double>();
+    ib.thicknessMm = in.at("ihsBlock").at("thicknessMm").get<double>();
+    input.ihsBlock = ib;
   }
   if (in.contains("hAmbient")) input.hAmbient = in.at("hAmbient").get<double>();
   if (in.contains("Tambient")) input.Tambient = in.at("Tambient").get<double>();
+  if (in.contains("solveFor")) {  // E5γ (D-E5-6)
+    cryo::SolveForSpec spec;
+    spec.label = in.at("solveFor").at("label").get<std::string>();
+    spec.maxJunctionTemp = in.at("solveFor").at("maxJunctionTemp").get<double>();
+    input.solveFor = spec;
+  }
   if (in.contains("channels")) {
     const json& jc = in.at("channels");
     cryo::ChannelFlowSpec spec;
@@ -178,9 +198,62 @@ void runCase(const std::string& caseId) {
       ct::check(std::abs(a.junctionTemp - e.at("junctionTemp").get<double>()) <= 1e-3,
                 caseId + " cs junctionTemp dTmaxK<=1e-3" + at,
                 "native=" + std::to_string(a.junctionTemp));
+      // E8/α (D-E8-4) meshed-IHS extras: presence rule (onIhs/spreadRatio/tim1R/tim2R present IFF
+      // on-slab) + identity. spreadRatio is a pure geometric ratio (exact cross-engine); tim splits
+      // echo the inputs; onIhs is the boolean flag.
+      if (e.contains("onIhs")) {
+        ct::check(a.onIhs.has_value() && *a.onIhs == e.at("onIhs").get<bool>(), caseId + " cs onIhs" + at);
+        ct::check(a.spreadRatio.has_value() && relOk(*a.spreadRatio, e.at("spreadRatio").get<double>(), 1e-9),
+                  caseId + " cs spreadRatio" + at);
+        ct::check(a.tim1R.has_value() && relOk(*a.tim1R, e.at("tim1R").get<double>(), 1e-9),
+                  caseId + " cs tim1R" + at);
+        ct::check(a.tim2R.has_value() && relOk(*a.tim2R, e.at("tim2R").get<double>(), 1e-9),
+                  caseId + " cs tim2R" + at);
+      } else {
+        ct::check(!a.onIhs.has_value(), caseId + " cs onIhs absent (presence rule)" + at);
+      }
     }
   } else {
     ct::check(!r.contactSources.has_value(), caseId + ": contactSources absent (presence rule)");
+  }
+
+  // E5γ solveForResult gates: presence rule + identity (label/method/converged/solves) +
+  // allowablePower (rel, the Rjc class) + achievedJunctionTemp (abs, the dTmaxK class).
+  if (ex.contains("solveForResult")) {
+    ct::check(r.solveForResult.has_value(), caseId + ": solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& a = *r.solveForResult;
+      const json& e = ex.at("solveForResult");
+      ct::check(a.label == e.at("label").get<std::string>(), caseId + " sf label");
+      ct::check(a.method == e.at("method").get<std::string>(), caseId + " sf method");
+      ct::check(a.converged == e.at("converged").get<bool>(), caseId + " sf converged");
+      // γ-review MINOR-1: `solves` is DIAGNOSTIC metadata whose bisection inputs are only
+      // tolerance-matched cross-engine (the f64 objective carries libm ulps) — a decision flip
+      // near the crossover legitimately changes the count by ~1 on a numerically-fine case, so
+      // the gate is abs <= 2, NOT exact (cross-engine equality is empirical per-case, D-E5-6).
+      ct::check(std::abs(a.solves - e.at("solves").get<int>()) <= 2, caseId + " sf solves abs<=2",
+                "native=" + std::to_string(a.solves));
+      if (e.contains("allowablePower"))
+        ct::check(a.allowablePower.has_value() &&
+                      relOk(*a.allowablePower, e.at("allowablePower").get<double>(), 5e-4),
+                  caseId + " sf allowablePower rel<=5e-4",
+                  a.allowablePower.has_value() ? "native=" + std::to_string(*a.allowablePower)
+                                               : "native=absent");
+      else
+        ct::check(!a.allowablePower.has_value(), caseId + " sf allowablePower absent");
+      if (e.contains("achievedJunctionTemp"))
+        ct::check(a.achievedJunctionTemp.has_value() &&
+                      std::abs(*a.achievedJunctionTemp -
+                               e.at("achievedJunctionTemp").get<double>()) <= 1e-3,
+                  caseId + " sf achievedJunctionTemp dTmaxK<=1e-3",
+                  a.achievedJunctionTemp.has_value()
+                      ? "native=" + std::to_string(*a.achievedJunctionTemp)
+                      : "native=absent");
+      else
+        ct::check(!a.achievedJunctionTemp.has_value(), caseId + " sf achievedJunctionTemp absent");
+    }
+  } else {
+    ct::check(!r.solveForResult.has_value(), caseId + ": solveForResult absent (presence rule)");
   }
 
   // Warning-code multiset.

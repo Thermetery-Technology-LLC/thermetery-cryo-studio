@@ -80,6 +80,75 @@ ChannelsPrepResult prepareChannelsRun(cryo::PropsAPI& props, const cryo::PlateSi
 // (Gate-P2 review fix — the sync path previously prepped channels only, leaving flooded
 // designs unable to run --run-plate/--plate-async/--check-input-vs-lower).
 ChannelsPrepResult prepareFloodedRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+
+// E7α bath app wiring (cap-review MAJOR 1, resolved at integration): worker-side bath prep — 1:1
+// port of channelsPrep.ts prepareBathRun (the prepareFloodedRun twin, D-E7-4). Not a bath input
+// (or `bath` absent) ⇒ verbatim pass-through (the engine's BATH_SOURCE_MISSING case);
+// naturalConvection (dry-ice/IPA) ⇒ pass-through (the IPA liquid table is hardcoded inside
+// simulatePlate); an embedded-table nucleatePool fluid (E7ε, e.g. Novec 649) ⇒ pass-through (the
+// engine supplies the embedded BathSatTable). Otherwise builds the nucleatePool pool SatTable
+// over the same [0.4·P, 1.6·P]/128-knot policy as flooded/channels, centered on the open-pot
+// pressure (absent ⇒ 101325 Pa). A build failure returns table = nullopt + the BUILDER's own
+// warnings; a thrown failure yields a critical CHANNEL_TABLE_MISSING ("prepareBathRun('{fluid}'):
+// {message}"). The ENGINE (runBath) owns the terminal BATH_TABLE_MISSING when the table is
+// absent — this prep never emits it (mirror of the web discipline). NEVER throws.
+ChannelsPrepResult prepareBathRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
+
+// E7ζ: worker-side supercritical (sCO2) prep — 1:1 port of channelsPrep.ts
+// prepareSupercriticalRun (D-E7-25/26, review contracts#1). Reads Pcrit(fluid); when the operating
+// pressure is at/below it, emits a CRITICAL SC_SUBCRITICAL_PRESSURE and returns no table (the
+// refusal — the engine dispatch then falls through to the bare E0 result carrying NEITHER e7-sc
+// provenance NOR SC_EXPERIMENTAL, exactly as the web). Otherwise builds the dense deterministic
+// SupercriticalPropTable over the worker RANGE band [Tin, max(Tin+60, T(h_in+1.5·ΣP/ṁ)+100)] via
+// CoolProp wrapped as an ScPropsSource (PropsError → NaN, the web row-drop equivalent), resolves
+// inletEnthalpy off the low knot on a COPY of the input, and returns the table. This prep is the
+// SOLE emitter of the SC no-table warnings (the recorded deviation from the dispatch-is-sole-emitter
+// rule — it needs Pcrit, which the CoolProp-free plate module cannot read). NEVER throws.
+struct SupercriticalPrepResult {
+  cryo::PlateSimInput input;
+  std::optional<cryo::SupercriticalPropTable> scTable;  ///< nullopt ⇒ E0 (refusal or failed build).
+  std::vector<cryo::SimWarning> warnings;
+};
+SupercriticalPrepResult prepareSupercriticalRun(cryo::PropsAPI& props,
+                                                const cryo::PlateSimInput& input);
+
+// E7β app wiring (the δ-final deferred BLOCKER, resolved at integration): worker-side single-phase
+// prep — 1:1 port of channelsPrep.ts prepareSinglePhaseRun (D-E7-8/D-E7-9). Builds the subcooled
+// LiquidPropTable over [Tin, Tin + max(10, 1.5·ΣP/(ṁ·cp(Tin)))] K at the operating pressure (the
+// worker RANGE policy; the builder clamps the top to Tsat(P) − 0.5 K so every row is unambiguously
+// liquid). FAITHFUL port including the guards the golden-test mirror deliberately omits (the lo>0 /
+// hi>lo range refusal, the per-point props-failure row-drop, the ≥4-valid-points floor). Resolves
+// inletTemperature → inletEnthalpy off the built table's low knot on a COPY (never mutates).
+// DEDUP (β-review contracts#1): this prep NEVER emits SP_PROPS_RANGE — every failure path returns a
+// null table (the caller's simulatePlate dispatch is the SOLE emitter of the one critical
+// SP_PROPS_RANGE and degrades to the uniform-h solve). NEVER throws.
+struct SinglePhasePrepResult {
+  cryo::PlateSimInput input;
+  std::optional<cryo::LiquidPropTable> liquidTable;  ///< nullopt ⇒ E0 (failed build / bad inputs).
+  std::vector<cryo::SimWarning> warnings;  ///< empty today (the dedup rule); kept for shape parity.
+};
+SinglePhasePrepResult prepareSinglePhaseRun(cryo::PropsAPI& props,
+                                            const cryo::PlateSimInput& input);
+
+// Unified channels/flooded prep dispatcher — the native mirror of engine.worker.ts runPlate's
+// phase dispatch (review contracts#1). Both native app seams (the doAuto worker path and the
+// headless plate_e2e_cli sync path) call this so neither can silently E0 a phase-carrying spec:
+//   * channels present ⇒ EXHAUSTIVE switch on channels.phase (no default — a future ChannelPhase
+//     fails to compile): Supercritical ⇒ prepareSupercriticalRun (the sc table + refusal);
+//     SinglePhase ⇒ prepareSinglePhaseRun (the Water LiquidPropTable — the δ-final BLOCKER wiring,
+//     so the waterblock preset genuinely solves single-phase in the app instead of E0-ing);
+//     TwoPhase ⇒ prepareChannelsRun (the two-phase SatTable).
+//   * otherwise ⇒ prepareFloodedRun (the pool SatTable; pass-through when not a resolved pool).
+// The result carries WHICHEVER table the phase produced; the caller passes all three slots into
+// simulatePlate (at most one is engaged). NEVER throws.
+struct PlatePrepResult {
+  cryo::PlateSimInput input;
+  std::optional<cryo::SatTable> table;                  ///< two-phase / flooded path.
+  std::optional<cryo::LiquidPropTable> liquidTable;     ///< E7β single-phase path.
+  std::optional<cryo::SupercriticalPropTable> scTable;  ///< E7ζ supercritical path.
+  std::vector<cryo::SimWarning> warnings;
+};
+PlatePrepResult preparePlateRun(cryo::PropsAPI& props, const cryo::PlateSimInput& input);
 #endif  // CRYO_HAVE_COOLPROP
 
 class SolverThread {

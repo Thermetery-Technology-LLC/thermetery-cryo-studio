@@ -30,6 +30,13 @@
  */
 import type { MarchResult } from './march';
 
+/**
+ * The split reads ONLY `dP` off each per-channel march result and hands the results back
+ * verbatim, so it is generic over the march-result type `M` (the E7β single-phase orchestrator
+ * reuses it with its own SinglePhaseMarchResult — D-E7-8). The default `M = MarchResult` keeps
+ * every two-phase call site (couple.ts) and the flowSplit tests unchanged. Type-only
+ * generalization — byte-identical arithmetic; the native twin templates the same way (β.3).
+ */
 export interface SplitOptions {
   /** Iteration cap. Fixed default 12 (never adaptive). */
   maxIterations?: number;
@@ -47,11 +54,11 @@ export interface SplitOptions {
   initialMdot?: Float64Array;
 }
 
-export interface SplitResult {
+export interface SplitResult<M = MarchResult> {
   /** Converged (or last-iterate) per-channel mass flows, kg/s; Σ = ṁ_total. */
   mdot: Float64Array;
   /** March results at the returned ṁ_i (the states couple.ts consumes). */
-  results: MarchResult[];
+  results: M[];
   /** Per-channel ΔP at the returned ṁ_i, Pa. */
   dP: Float64Array;
   /** Slope-weighted common ΔP target, Pa. */
@@ -71,19 +78,19 @@ const FD_REL_STEP = 1e-3;
 const CLAMP_FRAC = 0.5;
 const FLOOR_FRAC = 0.02;
 
-export function splitFlow(
+export function splitFlow<M extends { dP: number } = MarchResult>(
   mdotTotal: number,
   meanAreas: Float64Array,
-  evalChannel: (i: number, mdot: number) => MarchResult,
+  evalChannel: (i: number, mdot: number) => M,
   opts?: SplitOptions,
-): SplitResult {
+): SplitResult<M> {
   const n = meanAreas.length;
   const cap = opts?.maxIterations ?? 12;
   const tol = opts?.spreadTol ?? 1e-3;
 
   const mdot = new Float64Array(n);
   const dP = new Float64Array(n);
-  let results: MarchResult[] = new Array(n);
+  const results: M[] = new Array(n);
 
   // Trivial single-channel assignment — zero iterations by contract.
   if (n === 1) {

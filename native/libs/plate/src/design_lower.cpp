@@ -69,6 +69,12 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   input.floodVaporH = plate.floodVaporH.value_or(0.0);
   input.voxelSize = plate.voxelSize.value_or(kDefaultVoxelSize);
   input.load = plate.load.value_or(LoadMap{});
+  // E8/α (D-E8-8, review persistence MAJOR-2): the meshed-IHS slab is PERSISTED (not runtime-only
+  // like solveFor), so lowering must carry it — the web twin derivePlateInput and the interactive
+  // AppState::plateInput() both post-assign it; dropping it here lowered slab designs to FLAT
+  // plates (silently wrong physics on the legacy CLI). The PlateView optional is already the
+  // sanitized value; absent stays absent (byte-identical legacy lowering).
+  input.ihsBlock = plate.ihsBlock;
 
   // Tcoolant: the native standalone has no cycle solve, so selectEffectiveTcoolant always falls
   // back to TcoolantManual — regardless of TcoolantMode ("fromCycle" degrades to it).
@@ -80,13 +86,52 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   }
 
   // --- channels (E1): mirror plateInput.ts selectEffectiveChannelSpec (no-cycle context) -------
-  // E4/P2 (web parity): flooded replaces the E1 march — the selector returns null in
-  // floodedPool mode, so a flooded design with a stale enabled channels config must lower with
-  // channels ABSENT (and must not hard-error on unresolvable channel fields the web ignores).
+  // E4/P2 + E7δ (web parity): flooded AND bath replace the E1 march — the selector returns null
+  // in floodedPool OR bath mode, so a flooded/bath design with a stale enabled channels config
+  // must lower with channels ABSENT (and must not hard-error on unresolvable channel fields the
+  // web ignores). Without the `!= Bath` guard a bath design would attach a stale ChannelFlowSpec
+  // and diverge from AppState::plateInput() (which excludes channels in bath mode).
   const auto& ui = design.channelsUI();
-  if (input.wettedMode != WettedMode::FloodedPool && ui.enabled && ui.inlet.has_value() &&
-      ui.outlet.has_value()) {
-    if (ui.source == "manual") {
+  if (input.wettedMode != WettedMode::FloodedPool && input.wettedMode != WettedMode::Bath &&
+      ui.enabled && ui.inlet.has_value() && ui.outlet.has_value()) {
+    if (ui.phase == ChannelPhase::SinglePhase) {
+      // E7β single-phase waterblock (D-E7-8): fixed Water, inletTemperature + mass flow — it never
+      // reads the cycle/manual source. Mirror of selectEffectiveChannelSpec / effectiveChannelSpec.
+      // The caller resolves inletTemperature → inletEnthalpy off a LiquidPropTable (not a SatTable),
+      // so needsSatTable stays false; a bare mdot/pressure guard mirrors the web selector's null.
+      if (ui.mdotManual > 0 && ui.inletPressureManual > 0) {
+        ChannelFlowSpec spec;
+        spec.refrigerant = "Water";
+        spec.mdotTotal = ui.mdotManual;
+        spec.inletPressure = ui.inletPressureManual;
+        spec.inletEnthalpy = 0.0;
+        spec.inlet = *ui.inlet;
+        spec.outlet = *ui.outlet;
+        spec.phase = ChannelPhase::SinglePhase;
+        spec.inletTemperature = ui.inletTemperature;
+        input.channels = std::move(spec);
+      }
+      // else: mdot/pressure non-positive ⇒ effectiveChannelSpec returns null ⇒ E0 (web parity).
+    } else if (ui.phase == ChannelPhase::Supercritical) {
+      // E7ζ supercritical (D-E7-25 — EXPERIMENTAL, integration Part 3): fixed CO₂, inletTemperature
+      // + mass flow + operating pressure — never reads the cycle/manual source. The prep validates
+      // P > Pcrit and resolves inletTemperature → inletEnthalpy off a SupercriticalPropTable (not a
+      // SatTable), so needsSatTable stays false. Third mirror of selectEffectiveChannelSpec /
+      // effectiveChannelSpec (the δ design_lower mirror rule).
+      if (ui.mdotManual > 0 && ui.inletPressureManual > 0) {
+        ChannelFlowSpec spec;
+        spec.refrigerant = "R744";
+        spec.mdotTotal = ui.mdotManual;
+        spec.inletPressure = ui.inletPressureManual;
+        spec.inletEnthalpy = 0.0;
+        spec.inlet = *ui.inlet;
+        spec.outlet = *ui.outlet;
+        spec.phase = ChannelPhase::Supercritical;
+        spec.inletTemperature = ui.inletTemperature;
+        input.channels = std::move(spec);
+      }
+      // else: mdot/pressure non-positive ⇒ effectiveChannelSpec returns null ⇒ E0 (web parity).
+    } else if (ui.source == "manual") {
       // Web: refrigerant = refrigerantManual ?? the COMPRESSOR NODE's refrigerant. The native
       // DesignFile does not reify the builder graph, so when refrigerantManual is unset we cannot
       // tell whether the web would have resolved a refrigerant from the compressor (⇒ E1 march) or
@@ -155,6 +200,40 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
                   "wetted mode.";
       return out;
     }
+  }
+
+  // --- bath (E7δ): mirror plateInput.ts selectEffectiveBathSpec / AppState::effectiveBathSpec ---
+  // The bath family (LN2 pot / dry-ice bath) re-derives its runtime-only BathSpec from the same
+  // persisted channels-UI bath keys the interactive path reads. A bath needs a top-seal to
+  // classify its interior cavity (VOID_INTERNAL, D-E7-18); without one the spec stays absent and
+  // the engine emits its own critical BATH_SOURCE_MISSING (never falls back to another mode) —
+  // byte-for-byte the interactive-path discrimination, so beginRunPlate ≡ lowerDesign
+  // field-for-field on a bath design (the plate_e2e_ui --check-input-vs-lower clause). `pressure`
+  // is carried for NucleatePool, `bathTemp` for NaturalConvection (the discriminated closure).
+  if (input.wettedMode == WettedMode::Bath && ui.bathSeal.has_value()) {
+    BathSpec spec;
+    spec.family = ui.bathFamily;
+    spec.fluid = ui.bathFluid;
+    if (ui.bathPouredBasis == "mass") {
+      spec.poured.massKg = ui.bathPouredValue;
+    } else {
+      spec.poured.volumeM3 = ui.bathPouredValue;
+    }
+    spec.seal = *ui.bathSeal;
+    // E7ε (D-E7-22): post-assign loop only for a closed-loop NUCLEATEPOOL bath — absent ⇒ Open,
+    // byte-identical (mirror of selectEffectiveBathSpec / effectiveBathSpec, so a saved closed-loop
+    // bath lowers identically). A naturalConvection bath has no vapor loop to close, so a stray
+    // Closed coerces to Open here (ui#2); the sanitizer normalizes the stored key too (lockstep).
+    if (ui.bathLoop == BathLoop::Closed && ui.bathFamily == BathFamily::NucleatePool) {
+      spec.loop = BathLoop::Closed;
+    }
+    if (ui.bathFamily == BathFamily::NucleatePool) {
+      spec.pressure = ui.bathPressure;
+      out.needsSatTable = true;  // Nitrogen pool table (like flooded); IPA is internal.
+    } else {
+      spec.bathTemp = ui.bathTemp;
+    }
+    input.bath = std::move(spec);
   }
 
   out.input = std::move(input);

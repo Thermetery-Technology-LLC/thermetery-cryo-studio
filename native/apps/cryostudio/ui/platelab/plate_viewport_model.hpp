@@ -1,26 +1,93 @@
 // ============================================================================================
 // plate_viewport_model.hpp — pure state transitions for the native Plate Lab viewport.
 //
-// This owns presentation policy only: slice selection, 2D/3D mode, camera orbit, and the
-// z-cutoff sentinel. ImGui input and FieldTexture uploads live in plate_viewport.cpp.
+// This owns presentation policy only: slice selection, 2D/3D mode, camera orbit, the z-cutoff
+// sentinel, and the frame render-key identity (makePlateRenderKey — ImGui-free so it is testable;
+// P2 viz review MAJOR-1). ImGui input and FieldTexture uploads live in plate_viewport.cpp.
 // ============================================================================================
 #pragma once
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "cryo/types.hpp"  // TriangleMesh
+
+namespace cryo {
+struct PlateSimResult;
+}
+
 namespace cryostudio::ui {
+
+/// Section-slice axis (twin of src/ui/platelab/slice.ts SliceAxis). X = side, Y = front, Z = plan.
+enum class SliceAxis { X, Y, Z };
 
 struct PlateViewportState {
   int sliceK{0};
+  /// Which axis the 2D section cuts along (web SliceView axis selector). Defaults to Z so a fresh
+  /// result opens on the historical plan-view slice; sliceK is the scrub index along THIS axis.
+  SliceAxis sliceAxis{SliceAxis::Z};
   bool view3d{false};
   double camAz{35.0};
   double camEl{33.0};
   int cutoff3d{-1};  // -1 means the full solid
+  /// "CAD surface" overlay toggle (web uiPrefsStore.plateShowCad). Default on so the imported/
+  /// preset mesh shows immediately pre-solve; reset off when a fresh result arrives so the field
+  /// is visible first (web notePlateResult). The pre-solve preview always shows the mesh.
+  bool showCad{true};
+  /// "Heat flux streamlines" overlay toggle for the 2D section (web SliceView). Session-local,
+  /// default off. Drawn each frame via the draw list (not part of the uploaded texture), so it is
+  /// deliberately absent from the render key.
+  bool showStreamlines{false};
 };
 
-struct PlateProbeIndex {
-  int i{0};
-  int j{0};
-  int k{0};
+// --------------------------------------------------------------------------------------------
+// Section-slice extraction — pure 1:1 twin of src/ui/platelab/slice.ts (regression-pinned by
+// plate_viewport_model_test via the same synthetic-grid trick as slice.test.ts). Values are
+// temperatures in K, row-major (r*cols + c); void voxels come back NaN. Row 0 is the axis MIN
+// (the renderer paints it at the bottom so +z / +y points up, matching web).
+//   axis Z (plan):    cols = x (nx), rows = y (ny).
+//   axis Y (front):   cols = x (nx), rows = z (nz).
+//   axis X (side):    cols = y (ny), rows = z (nz).
+// --------------------------------------------------------------------------------------------
+struct PlateSliceData {
+  SliceAxis axis{SliceAxis::Z};
+  int index{0};
+  double worldPos{0.0};  ///< World coord (m) of the slice plane's voxel-center.
+  int cols{0};
+  int rows{0};
+  SliceAxis colAxis{SliceAxis::X};
+  SliceAxis rowAxis{SliceAxis::Y};
+  double colOrigin{0.0};  ///< World coord (m) of col 0 voxel-center.
+  double rowOrigin{0.0};  ///< World coord (m) of row 0 voxel-center.
+  std::vector<float> values;
+  std::optional<std::array<double, 2>> range;  ///< Finite min/max (K); nullopt when all void.
 };
+
+/// Number of slices available along an axis (nx / ny / nz).
+int plateSliceCount(const cryo::VoxelGridInfo& grid, SliceAxis axis);
+/// Clamp an index into the valid slice range for the axis. (The web twin clampSliceIndex also
+/// rounds fractional input; the native int parameter cannot carry a fraction, so no rounding
+/// happens or is needed here — review math NOTE-1.)
+int clampPlateSliceIndex(const cryo::VoxelGridInfo& grid, SliceAxis axis, int index);
+/// Extract the axis section at `index` (clamped) from the solved field.
+PlateSliceData extractPlateSlice(const cryo::VoxelGridInfo& grid, const std::vector<uint8_t>& solid,
+                                 const std::vector<float>& T, SliceAxis axis, int index);
+/// Select a new section axis and recenter the scrub index to the middle of that axis — mirrors the
+/// web SliceView setIndex(null) → floor(count/2) behavior on an axis switch.
+void setPlateSliceAxis(PlateViewportState& state, SliceAxis axis, const cryo::VoxelGridInfo& grid);
+
+/// Slice-space hover cell for the axis-aware 2D probe. Mirrors web SliceView.onMove: floor the
+/// normalized image coords (v = 0 at the TOP) into (col, rowDisplayed), then un-flip the row
+/// (row 0 = axis min is painted at the BOTTOM). `inside` is false off the painted voxels.
+struct PlateSliceHover {
+  int col{0};
+  int row{0};
+  bool inside{false};
+};
+PlateSliceHover plateSliceHover(float u, float v, int cols, int rows);
 
 void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double elevationDeg);
 void resetPlateViewportCamera(PlateViewportState& state);
@@ -39,8 +106,48 @@ int effectivePlateViewportLayers(const PlateViewportState& state, int nz);
 /// Store a live slider value, canonicalizing the full-solid endpoint back to -1.
 void setPlateViewportLayers(PlateViewportState& state, int layers, int nz);
 
-/// Map normalized image coordinates to the historical truncating, deliberately unclamped voxel
-/// indices used by the hover probe. Exact right/bottom edges therefore produce nx/ny.
-PlateProbeIndex plateViewportProbeIndex(float u, float v, int nx, int ny, int sliceK);
+/// Borrowed derived plate geometry the viewport draws pre-solve (translucent CAD preview) and
+/// overlays post-solve. Mirrors the web Viewport3D selectors: plate.mesh (merged solve mesh),
+/// plate.bodies (ALL split bodies, hidden included), meshImport.hiddenBodies, and meshBounds. All
+/// pointers are borrowed from AppState and must outlive the call. `inputRevision` is
+/// AppState::plateInputRevision — the monotonic counter every mesh mutation bumps — carried so
+/// the render key observes CONTENT edits whose container pointers are reused (P2 viz MAJOR-1:
+/// a Load-face / Center-on-origin re-derive copy-assigns into the same bodies buffer, leaving
+/// bodies->data() unchanged while every vertex moved).
+struct PlateViewportGeometry {
+  const cryo::TriangleMesh* mesh{nullptr};
+  const std::vector<cryo::TriangleMesh>* bodies{nullptr};
+  const std::vector<int>* hiddenBodies{nullptr};
+  std::optional<std::array<std::array<double, 3>, 2>> bounds;
+  std::uint64_t inputRevision{0};
+};
+
+/// Compact identity of what a frame would upload; a change re-renders exactly once (the pre-solve
+/// preview's initial paint, a mesh/hidden/camera edit, a mode/overlay toggle, a new field).
+/// `inputRevision` is the load-bearing mesh-CONTENT identity (P2 viz MAJOR-1): pointer identity
+/// alone (result / meshIdentity) misses a re-derive that reuses the same allocation.
+struct PlateViewportRenderKey {
+  const void* result{nullptr};
+  const void* meshIdentity{nullptr};
+  std::uint64_t inputRevision{0};
+  std::size_t surfaceCount{0};
+  int mode{0};
+  bool showCad{false};
+  int sliceK{0};
+  SliceAxis sliceAxis{SliceAxis::Z};
+  int cutoff3d{-1};
+  double camAz{0.0};
+  double camEl{0.0};
+  std::vector<int> hidden;
+  bool operator==(const PlateViewportRenderKey&) const = default;
+};
+
+/// Build the frame render key (ImGui-free — regression-pinned by plate_viewport_model_test).
+/// `cadSurfaceCount` is CadPlan::surfaces.size() (the plan's shape identity; its contents are a
+/// pure function of geometry + hidden, both keyed).
+PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
+                                          const PlateViewportGeometry& geometry,
+                                          std::size_t cadSurfaceCount,
+                                          const PlateViewportState& state, int mode);
 
 }  // namespace cryostudio::ui

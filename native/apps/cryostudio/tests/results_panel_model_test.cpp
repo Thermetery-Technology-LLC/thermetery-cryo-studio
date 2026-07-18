@@ -10,6 +10,8 @@
 #include <variant>
 
 #include "ui/platelab/results_panel_model.hpp"
+#include "ui/platelab/plate_warning_codes.hpp"  // UI warning-code constants (ui NOTE 7)
+#include "warnings_registry.hpp"                 // isRegisteredCode (core/src, public include path)
 
 namespace {
 
@@ -24,6 +26,7 @@ const std::string kPlusMinus = "\xC2\xB1";
 const std::string kMiddleDot = "\xC2\xB7";
 const std::string kSuperscriptTwo = "\xC2\xB2";
 const std::string kDoublePrime = "\xE2\x80\xB3";
+const std::string kMultiply = "\xC3\x97";  // U+00D7 × (E8β meshed spread readout)
 const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
 
 void check(bool condition, const char* message) {
@@ -77,6 +80,7 @@ int main() {
   using cryostudio::ui::PlateResultsFailedView;
   using cryostudio::ui::PlateResultsPresentationCache;
   using cryostudio::ui::PlateResultsReadyView;
+  using cryostudio::ui::PlateSolveForView;
 
   const auto idle = cryostudio::ui::presentPlateResults(nullptr, false, nullptr);
   const auto solving = cryostudio::ui::presentPlateResults(nullptr, true, nullptr);
@@ -175,6 +179,97 @@ int main() {
   check(!std::get<PlateResultsReadyView>(readyVariant).contacts.has_value(),
         "absent contact field remains absent");
 
+  // E8β: a meshed on-slab source emits the junction row + an "on IHS" detail row (mirror of
+  // resultsPanelModel.test.ts). The composed detail/tooltip ride the composed-with-variable gate
+  // exemption; the "on IHS" literal is manifest-gated.
+  {
+    result = readyResult();
+    cryo::ContactSourceResult meshed;
+    meshed.label = "die";
+    meshed.TbaseAvg = 315.15;
+    meshed.appliedPower = 200.0;
+    meshed.contactResistance = 0.0;  // ignored on-slab
+    meshed.junctionTemp = 320.15;
+    meshed.onIhs = true;
+    meshed.spreadRatio = 1.5;
+    meshed.tim1R = 2.0;
+    meshed.tim2R = 4.0;
+    result.contactSources = std::vector<cryo::ContactSourceResult>{meshed};
+    const auto meshedVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const auto& rows = *std::get<PlateResultsReadyView>(meshedVariant).contacts;
+    const std::string km2w = "K" + kMiddleDot + "mm" + kSuperscriptTwo + "/W";
+    const std::string tooltip = "meshed IHS " + kMiddleDot + " TIM1 2 / TIM2 4 " + km2w + " " +
+                                kMiddleDot + " spread " + kMultiply + "1.5 over 200 W";
+    check(rows.size() == 2, "E8β: one meshed source ⇒ two presentation rows");
+    check(rows.size() == 2 && rows[0].label == "die" &&
+              rows[0].value == "47 " + kDegree + "C (+5 K)" &&
+              rows[0].tooltip == std::optional<std::string>(tooltip),
+          "E8β: the junction row carries Tj + the meshed tooltip");
+    check(rows.size() == 2 && rows[1].label == "on IHS" &&
+              rows[1].value == kMultiply + "1.5 spread " + kMiddleDot + " TIM1 2 / TIM2 4 " + km2w &&
+              rows[1].tooltip == std::optional<std::string>(tooltip),
+          "E8β: the 'on IHS' detail row surfaces spread + split TIMs");
+  }
+
+  // E5γ solve-for-power presentation (mirror of resultsPanelModel.test.ts).
+  result = readyResult();
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+  check(!std::get<PlateResultsReadyView>(readyVariant).solveFor.has_value(),
+        "solve-for section is absent unless the result carried solveForResult");
+  {
+    cryo::SolveForResult sfr;
+    sfr.label = "GPU die";
+    sfr.method = "affine";
+    sfr.solves = 3;
+    sfr.converged = true;
+    sfr.allowablePower = 247.498;
+    sfr.achievedJunctionTemp = 275.0;
+    result.solveForResult = sfr;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(view.rows.size() == 5 && view.rows[0].label == "Allowable power" &&
+              view.rows[0].value == "247 W" && view.rows[0].tone == PlateResultTone::Default &&
+              view.rows[1].label == "Achieved junction" &&
+              view.rows[1].value == "1.9 " + kDegree + "C" &&
+              view.rows[2].label == "Method" && view.rows[2].value == "affine (closed form)" &&
+              view.rows[3].label == "Solves" && view.rows[3].value == "3" &&
+              view.rows[4].label == "Convergence" && view.rows[4].value == "converged" &&
+              view.rows[4].chip && view.rows[4].tone == PlateResultTone::Ok &&
+              !view.note.has_value(),
+          "converged affine solve rows: allowable power, achieved junction, method, solves, chip");
+  }
+  {
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 3;
+    sfr.converged = false;
+    sfr.allowablePower = 1e6;
+    result.solveForResult = sfr;
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(view.rows[0].value == "1,000,000 W" && view.rows[0].tone == PlateResultTone::Warning &&
+              view.rows[1].value == kEmDash && view.rows[2].value == "bisection" &&
+              view.rows[4].tone == PlateResultTone::Warning &&
+              view.note == std::optional<std::string>(
+                               "Not converged: the allowable power is a lower bound."),
+          "not-converged lower-bound: warning tone + honest lower-bound note");
+  }
+  {
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 4;
+    sfr.converged = false;
+    result.solveForResult = sfr;  // allowablePower + achievedJunctionTemp absent (degenerate)
+    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+    check(view.rows[0].value == kEmDash &&
+              view.note == std::optional<std::string>("Not converged: solved at the input powers."),
+          "degenerate not-converged: no allowable power, solved-at-input-powers note");
+  }
+  result.solveForResult.reset();
+
   result.channels = channelsResult();
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
   const auto& channels = *std::get<PlateResultsReadyView>(readyVariant).channels;
@@ -227,6 +322,221 @@ int main() {
             floodedReady.flooded->hint ==
                 std::optional<std::string>("level did not converge"),
         "flooded view owns percentages, mass conversion, and convergence state");
+
+  // E7δ bath readouts. LN2 pot: level/area/duty + boil-off / time-to-dry / CHF margin / superheat.
+  result.flooded.reset();
+  const std::string kSuperscriptTwo = "\xC2\xB2";
+  cryo::BathResult ln2;
+  ln2.family = cryo::BathFamily::NucleatePool;
+  ln2.levelFraction = 0.451;
+  ln2.levelHeightM = 0.01;
+  ln2.submergedArea = 0.00123;
+  ln2.poolDuty = 40.0;
+  ln2.boiloffLh = 2.5;
+  ln2.timeToDryS = 7200.0;
+  ln2.chfRatio = 0.55;
+  ln2.peakWallSuperheat = 8.5;
+  result.bath = ln2;
+  // The shipping flow always captures provenance.bathFluid, so the (family, fluid) lookup resolves
+  // the title exactly ("Nitrogen" ⇒ "LN2 pot"); the family-generic fallback is exercised below.
+  cryo::app::PlateResultPresentationProvenance ln2Prov;
+  ln2Prov.bathFluid = "Nitrogen";
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &ln2Prov);
+  const auto& ln2Ready = std::get<PlateResultsReadyView>(readyVariant);
+  check(ln2Ready.bath.has_value() && ln2Ready.bath->title == "LN2 pot" &&
+            ln2Ready.bath->rows.size() == 7 && ln2Ready.bath->rows[0].value == "45.1 %" &&
+            ln2Ready.bath->rows[1].value == "12.3 cm" + kSuperscriptTwo &&
+            ln2Ready.bath->rows[2].value == "40 W" && ln2Ready.bath->rows[3].value == "2.5 L/h" &&
+            ln2Ready.bath->rows[4].value == "2 h" && ln2Ready.bath->rows[5].value == "0.55" &&
+            ln2Ready.bath->rows[6].value == "8.5 K",
+        "LN2 pot bath view owns boil-off / time-to-dry / CHF margin / superheat rows");
+  // ui#4: with no fluid provenance the title falls back to the FAMILY-GENERIC "Nucleate pool" —
+  // never the fluid-specific "LN2 pot" (which would mislabel a Water/Novec nucleatePool bath).
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  check(std::get<PlateResultsReadyView>(readyVariant).bath.has_value() &&
+            std::get<PlateResultsReadyView>(readyVariant).bath->title == "Nucleate pool",
+        "ui#4: nucleatePool bath with absent fluid provenance titles family-generic, not LN2 pot");
+
+  // Dry-ice bath: bath temperature (no boil-off); a runaway CHF ratio bands critical.
+  cryo::BathResult dry;
+  dry.family = cryo::BathFamily::NaturalConvection;
+  dry.levelFraction = 0.6;
+  dry.levelHeightM = 0.012;
+  dry.submergedArea = 0.002;
+  dry.poolDuty = 25.0;
+  dry.Tbath = 195.15;
+  result.bath = dry;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& dryReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(dryReady.bath.has_value() && dryReady.bath->title == "Dry-ice bath" &&
+            dryReady.bath->rows.size() == 4 && dryReady.bath->rows[3].label == "Bath temperature" &&
+            dryReady.bath->rows[3].value == "-78 " + kDegree + "C",
+        "dry-ice bath view owns the bath temperature row (no boil-off)");
+
+  cryo::BathResult crit;
+  crit.family = cryo::BathFamily::NucleatePool;
+  crit.submergedArea = 0.001;
+  crit.poolDuty = 100.0;
+  crit.chfRatio = 1.1;
+  result.bath = crit;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& critReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(critReady.bath.has_value() && critReady.bath->rows.back().label == "CHF margin" &&
+            critReady.bath->rows.back().tone == PlateResultTone::Critical,
+        "bath CHF margin bands critical at ratio >= 1");
+  result.bath.reset();
+
+  // ---- E7ε bath closed-loop relabel + fluid title (mirror resultsPanelModel.test.ts) ----
+  cryo::BathResult novec;
+  novec.family = cryo::BathFamily::NucleatePool;
+  novec.levelFraction = 0.5;
+  novec.submergedArea = 0.004;
+  novec.poolDuty = 20.0;
+  novec.boiloffLh = 0.536;
+  result.bath = novec;
+  cryo::SimWarning condenserWarn;
+  condenserWarn.code = "BATH_CONDENSER_ASSUMED";
+  condenserWarn.severity = cryo::WarningSeverity::Info;
+  result.warnings = {condenserWarn};
+  cryo::app::PlateResultPresentationProvenance novecProv;
+  novecProv.bathFluid = "Novec649";
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, &novecProv);
+  const auto& novecReady = std::get<PlateResultsReadyView>(readyVariant);
+  {
+    bool hasVaporGen = false, hasCondenser = false, hasBoiloff = false;
+    for (const auto& r : novecReady.bath->rows) {
+      if (r.label == "Vapor generation") hasVaporGen = true;
+      if (r.label == "Condenser duty") hasCondenser = true;
+      if (r.label == "Boil-off") hasBoiloff = true;
+    }
+    check(novecReady.bath->title == "Novec 649 bath" && hasVaporGen && hasCondenser && !hasBoiloff,
+          "closed-loop Novec bath: fluid title, vapor-generation + condenser-duty relabel (E7ε)");
+  }
+  result.bath.reset();
+  result.warnings.clear();
+
+  // ---- E7γ TEC stage presentation (mirror resultsPanelModel.test.ts) ----
+  cryo::TecStageResult stage;
+  stage.label = "die TEC";
+  stage.current = 3.0;
+  stage.Tc = 280.6;
+  stage.Th = 303.6;
+  stage.Qc = 20.0;
+  stage.Qh = 39.1;
+  stage.powerElec = 19.1;
+  stage.COP = 1.047;
+  result.tecStages = std::vector<cryo::TecStageResult>{stage};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& tecReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(tecReady.tec.has_value() && !tecReady.tec->note.has_value() &&
+            tecReady.tec->stages.size() == 1 && tecReady.tec->stages[0].title == "die TEC" &&
+            tecReady.tec->stages[0].rows.size() == 8 &&
+            tecReady.tec->stages[0].rows[0].label == "Drive current" &&
+            tecReady.tec->stages[0].rows[3].label == "Cooling lift" &&
+            tecReady.tec->stages[0].rows.back().label == "COP",
+        "TEC stage view renders current/Tc/Th/lift/Qc/Qh/power/COP (E7γ)");
+  // COP omitted when P_elec = 0 (I = 0 compare-off).
+  cryo::TecStageResult off = stage;
+  off.current = 0.0;
+  off.powerElec = 0.0;
+  off.COP.reset();
+  result.tecStages = std::vector<cryo::TecStageResult>{off};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  check(std::get<PlateResultsReadyView>(readyVariant).tec->stages[0].rows.size() == 7,
+        "TEC COP omitted when P_elec = 0 (E7γ)");
+  result.tecStages.reset();
+
+  // Thermal runaway: no stages + the degraded framing.
+  cryo::SimWarning runaway;
+  runaway.code = "TEC_THERMAL_RUNAWAY";
+  runaway.severity = cryo::WarningSeverity::Critical;
+  result.warnings = {runaway};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& runawayReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(runawayReady.tec.has_value() && runawayReady.tec->stages.empty() &&
+            runawayReady.tec->note == "TEC removed " + kEmDash + " no steady state",
+        "thermal runaway renders 'TEC removed — no steady state' (E7γ)");
+  result.warnings.clear();
+
+  // ui NOTE 5: a TEC configured on a channels/single-phase/bath plate emits TEC_UNSUPPORTED_MODE and
+  // no stages — frame it so the configured TEC never silently vanishes.
+  cryo::SimWarning unsupported;
+  unsupported.code = "TEC_UNSUPPORTED_MODE";
+  unsupported.severity = cryo::WarningSeverity::Critical;
+  result.warnings = {unsupported};
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& unsupportedReady = std::get<PlateResultsReadyView>(readyVariant);
+  check(unsupportedReady.tec.has_value() && unsupportedReady.tec->stages.empty() &&
+            unsupportedReady.tec->note == "TEC not applied in this cooling mode",
+        "unsupported mode renders 'TEC not applied in this cooling mode' (ui NOTE 5)");
+  result.warnings.clear();
+
+  // ui NOTE 7: the result model keys the relabel/framing on these warning-code constants (not bare
+  // literals). Assert each is a REGISTERED engine code (warnings_registry), so a rename that updates
+  // the engine + registry but not plate_warning_codes.hpp fails loudly here rather than silently
+  // breaking the closed-loop relabel / degraded-TEC framing.
+  check(cryo::isRegisteredCode(std::string(cryostudio::ui::kBathCondenserAssumed)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kTecThermalRunaway)) &&
+            cryo::isRegisteredCode(std::string(cryostudio::ui::kTecUnsupportedMode)),
+        "UI warning-code constants are registered engine codes (ui NOTE 7)");
+  // No TEC configured ⇒ tec absent.
+  check(!std::get<PlateResultsReadyView>(
+             cryostudio::ui::presentPlateResults(&result, false, nullptr))
+             .tec.has_value(),
+        "no TEC on the result ⇒ tec view absent (E7γ)");
+
+  // ---- E7β single-phase channel presentation (mirror resultsPanelModel.test.ts) ----
+  cryo::PlateChannelsResult spChannels = channelsResult();
+  spChannels.phase = cryo::ChannelPhase::SinglePhase;
+  spChannels.mixedExitTemperature = 302.4;
+  spChannels.channels[0].phase = cryo::ChannelPhase::SinglePhase;
+  spChannels.channels[0].exitQuality.reset();
+  spChannels.channels[0].dryout = false;
+  spChannels.channels[0].Tf = {300.0, 302.4};
+  result.channels = spChannels;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& spReady = std::get<PlateResultsReadyView>(readyVariant);
+  {
+    bool hasMixedT = false, hasMixedSH = false;
+    for (const auto& r : spReady.channels->rows) {
+      if (r.label == "Mixed exit T") hasMixedT = true;
+      if (r.label == "Mixed exit SH") hasMixedSH = true;
+    }
+    check(hasMixedT && !hasMixedSH && !spReady.channels->txvLine.has_value() &&
+              spReady.channels->accuracy.text ==
+                  "single-phase h: fully-developed laminar (conservative)" &&
+              spReady.channels->table[0].exit == "302.4 K" &&
+              spReady.channels->table[0].dryout == kEmDash,
+          "single-phase channels: mixed exit T, temperature exit column, sp accuracy (E7β)");
+  }
+  result.channels.reset();
+
+  // ---- E7ζ supercritical channel presentation (integration Part 3; mirror of the web case) ----
+  cryo::PlateChannelsResult scChannels = channelsResult();
+  scChannels.phase = cryo::ChannelPhase::Supercritical;
+  scChannels.mixedExitTemperature = 344.6;
+  scChannels.channels[0].phase = cryo::ChannelPhase::Supercritical;
+  scChannels.channels[0].exitQuality.reset();
+  scChannels.channels[0].dryout = false;
+  scChannels.channels[0].Tf = {305.0, 344.6};
+  result.channels = scChannels;
+  readyVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+  const auto& scReady = std::get<PlateResultsReadyView>(readyVariant);
+  {
+    bool hasMixedT = false, hasMixedSH = false;
+    for (const auto& r : scReady.channels->rows) {
+      if (r.label == "Mixed exit T") hasMixedT = true;
+      if (r.label == "Mixed exit SH") hasMixedSH = true;
+    }
+    check(hasMixedT && !hasMixedSH && !scReady.channels->txvLine.has_value() &&
+              scReady.channels->accuracy.text ==
+                  "supercritical h: Jackson correlation (EXPERIMENTAL)" &&
+              scReady.channels->table[0].exit == "344.6 K" &&
+              scReady.channels->table[0].dryout == kEmDash &&
+              scReady.channels->table[0].dryoutTooltip == "supercritical — no dryout",
+          "supercritical channels: mixed exit T, temperature exit column, EXPERIMENTAL badge (E7ζ)");
+  }
+  result.channels.reset();
 
   check(!cryostudio::ui::presentPlateApplyStatus(std::nullopt).has_value(),
         "absent apply status has no presentation");

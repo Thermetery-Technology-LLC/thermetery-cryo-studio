@@ -39,6 +39,10 @@ export function planDesignAdoption<TPlate extends PlateMeshTransitionState>(
     ...current.plate,
     ...design.plate.values,
   } as TPlate;
+  // E8/α (D-E8-8): ihsBlock is a MODELED optional — a loaded design's absence must CLEAR a stale
+  // slab from the prior state (the spread above only overwrites when the key is present). Assigning
+  // the parsed value (present or undefined) makes load authoritative both ways.
+  withPersistedValues.ihsBlock = design.plate.values.ihsBlock;
   if (design.plate.channels.present) {
     withPersistedValues.channels = design.plate.channels.value as PlateChannelsUI;
   }

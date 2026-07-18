@@ -18,10 +18,10 @@ import type {
 const KINDS = Object.keys(PART_PORTS) as PartKind[];
 
 describe('demos: structural validity', () => {
-  it('exports exactly two demos with unique ids and non-empty metadata', () => {
-    expect(demos).toHaveLength(2);
+  it('exports exactly four demos with unique ids and non-empty metadata', () => {
+    expect(demos).toHaveLength(4);
     const ids = demos.map((d) => d.id);
-    expect(new Set(ids).size).toBe(2);
+    expect(new Set(ids).size).toBe(4);
     for (const d of demos) {
       expect(d.name.length).toBeGreaterThan(0);
       expect(d.description.length).toBeGreaterThan(0);
@@ -370,5 +370,77 @@ describe('demo integrity: compileGraph → solveSystem (real CoolProp)', () => {
     expect(low.Te).toBeGreaterThan(base.loops[0].Te);
     // ...but the line ΔP is a small perturbation, not a regime change.
     expect(low.Te - base.loops[0].Te).toBeLessThan(2);
+  });
+
+  // -------------------------------------------------------------------------
+  // Thermetery user-authored demos (real measured compressor data — preserved
+  // verbatim). These are the primary solve-proof for demos[2] and demos[3].
+  // Headline numbers (win32/node, this platform):
+  //   cascade  : Te_low ≈ 203.37 K (−69.8 °C), cap 300 W, COP 0.430, cascadeQ 588.9 W, 6 iters, 0 warnings
+  //   single   : Te ≈ 225.51 K (−47.6 °C), cap 500 W, COP 0.949, PR 16.7, 4 iters, HIGH_PRESSURE_RATIO (critical)
+  // -------------------------------------------------------------------------
+
+  it('demo 3 (Thermetery cascade R404A/R1150) solves: cap ≈ 300 W, low-stage Te < −60 °C, cascadeQ > 300 W, no critical warnings', () => {
+    const spec = compileDemo(2);
+    expect(spec.kind).toBe('cascade');
+    expect(spec.loops[0].refrigerant).toBe('R1150'); // low stage (ethylene) first
+    expect(spec.loops[1].refrigerant).toBe('R404A');
+
+    const result = solveSystem(spec, props);
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(result.netCapacity).toBeCloseTo(300, -1); // delivers the imposed 300 W plate load
+    expect(result.systemCOP).toBeGreaterThan(0.3);
+    expect(result.systemCOP).toBeLessThan(1);
+
+    const [low, high] = result.loops;
+    expect(low.Te).toBeLessThan(213.15); // R1150 low stage reaches < −60 °C (≈ −69.8 °C)
+    expect(low.Te).toBeGreaterThan(193.15); // but not absurdly cold
+    expect(high.Tc).toBeGreaterThan(303.15); // high stage rejects above the 30 °C ambient
+    // the cascade HX carries the low-stage heat rejection into the high stage
+    expect(result.cascadeQ).toBeDefined();
+    expect(result.cascadeQ!).toBeGreaterThan(300);
+    expect(high.Qevap).toBeCloseTo(result.cascadeQ!, -1);
+    expect(high.Te).toBeLessThan(low.Tc); // interstage sits between low condensing and ambient
+    expect(low.suctionSuperheat).toBeCloseTo(6, 1);
+    expect(high.suctionSuperheat).toBeCloseTo(5, 1);
+    expectEnergyBalance(result);
+
+    const critical = [...result.warnings, ...low.warnings, ...high.warnings].filter(
+      (w) => w.severity === 'critical',
+    );
+    expect(critical, JSON.stringify(critical)).toEqual([]);
+  });
+
+  it('demo 4 (Thermetery 2 HP single-stage R404A) solves: cap ≈ 500 W, and surfaces the documented HIGH_PRESSURE_RATIO caveat', () => {
+    const spec = compileDemo(3);
+    expect(spec.kind).toBe('single');
+
+    const result = solveSystem(spec, props);
+    expect(result.error).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(result.netCapacity).toBeCloseTo(500, -1); // delivers the imposed 500 W plate load
+    expect(result.systemCOP).toBeGreaterThan(0.5);
+    expect(result.systemCOP).toBeLessThan(2);
+
+    const loop = result.loops[0];
+    expect(loop.refrigerant).toBe('R404A');
+    expect(loop.Te).toBeLessThan(273.15);
+    expect(loop.Te).toBeGreaterThan(213.15); // floats to ≈ −47.6 °C
+    expect(loop.Tc).toBeGreaterThan(303.15); // condensing above the 30 °C ambient
+    expect(loop.suctionSuperheat).toBeCloseTo(8, 1);
+    expect(loop.subcooling).toBeCloseTo(4, 1);
+    expect(loop.pressureRatio).toBeGreaterThan(10); // aggressive single-stage PR (≈ 16.7)
+    expect(loop.massFlow).toBeGreaterThan(0);
+    expectEnergyBalance(result);
+
+    // DOCUMENTED CAVEAT (finding, not a bug): the user's real 2 HP NJX2219GK is oversized for the
+    // 500 W plate at a 30 °C ambient, so the imposed-load solver floats the evaporator down to
+    // ≈ −47.6 °C, giving a pressure ratio ≈ 16.7 — beyond typical single-stage practice. The engine
+    // raises the critical HIGH_PRESSURE_RATIO advisory. The design is preserved verbatim (measured
+    // compressor characterization); the demo CONVERGES (ok, energy-balanced, delivers 500 W), so the
+    // caveat is asserted as the expected characteristic of this operating point rather than tuned away.
+    const codes = [...result.warnings, ...loop.warnings].map((w) => w.code);
+    expect(codes).toContain('HIGH_PRESSURE_RATIO');
   });
 });

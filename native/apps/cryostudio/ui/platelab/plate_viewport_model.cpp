@@ -4,15 +4,34 @@
 #include "ui/platelab/plate_viewport_model.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+
+#include "cryo/types.hpp"  // VoxelGridInfo
 
 namespace cryostudio::ui {
+
+namespace {
+/// Grid dimension count along a section axis.
+int axisCount(const cryo::VoxelGridInfo& grid, SliceAxis axis) {
+  return axis == SliceAxis::X ? grid.nx : axis == SliceAxis::Y ? grid.ny : grid.nz;
+}
+/// origin[] index for a section axis (x=0, y=1, z=2) — mirrors slice.ts `axisNo`.
+int axisOrigin(SliceAxis axis) { return axis == SliceAxis::X ? 0 : axis == SliceAxis::Y ? 1 : 2; }
+}  // namespace
 
 namespace {
 constexpr double kDefaultAzimuthDeg = 35.0;
 constexpr double kDefaultElevationDeg = 33.0;
 constexpr double kOrbitDegreesPerPixel = 0.4;
-constexpr double kMinElevationDeg = 5.0;
-constexpr double kMaxElevationDeg = 87.0;
+// Full vertical orbit, matching the web OrbitControls (polar 0..pi ⇒ elevation -90..+90). Negative
+// elevation orbits the camera UNDER the plate so the base/CPU-contact face is inspectable (BUG 2).
+// The one-degree pole guard mirrors render3d's makeOrbitCamera limit (the z-up lookAt basis
+// degenerates at exactly ±90°); render3d re-clamps a hair wider (±89°) so it never further
+// restricts a value this model already produced.
+constexpr double kMinElevationDeg = -88.0;
+constexpr double kMaxElevationDeg = 88.0;
 }  // namespace
 
 void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double elevationDeg) {
@@ -36,7 +55,11 @@ void stagePlateViewport3d(PlateViewportState& state, int requestedLayers) {
   state.cutoff3d = requestedLayers < 0 ? -1 : requestedLayers;
 }
 
-void plateViewportResultArrived(PlateViewportState& state, int nz) { state.sliceK = nz / 2; }
+void plateViewportResultArrived(PlateViewportState& state, int nz) {
+  state.sliceK = nz / 2;
+  // Web notePlateResult: a fresh field hides the CAD overlay so the temperature is visible first.
+  state.showCad = false;
+}
 
 int effectivePlateViewportLayers(const PlateViewportState& state, int nz) {
   const int layerCount = std::max(1, nz);
@@ -49,9 +72,123 @@ void setPlateViewportLayers(PlateViewportState& state, int layers, int nz) {
   state.cutoff3d = canonical >= layerCount ? -1 : canonical;
 }
 
-PlateProbeIndex plateViewportProbeIndex(float u, float v, int nx, int ny, int sliceK) {
-  return PlateProbeIndex{static_cast<int>(u * static_cast<float>(nx)),
-                         static_cast<int>(v * static_cast<float>(ny)), sliceK};
+// --------------------------------------------------------------------------------------------
+// Section-slice extraction — expression-for-expression twin of src/ui/platelab/slice.ts.
+// --------------------------------------------------------------------------------------------
+int plateSliceCount(const cryo::VoxelGridInfo& grid, SliceAxis axis) { return axisCount(grid, axis); }
+
+int clampPlateSliceIndex(const cryo::VoxelGridInfo& grid, SliceAxis axis, int index) {
+  const int n = plateSliceCount(grid, axis);
+  return std::min(std::max(index, 0), std::max(0, n - 1));
+}
+
+PlateSliceData extractPlateSlice(const cryo::VoxelGridInfo& grid, const std::vector<uint8_t>& solid,
+                                 const std::vector<float>& T, SliceAxis axis, int index) {
+  const int nx = grid.nx;
+  const int ny = grid.ny;
+  const double dx = grid.dx;
+  const int idx = clampPlateSliceIndex(grid, axis, index);
+
+  const int cols = axis == SliceAxis::Z ? grid.nx : axis == SliceAxis::Y ? grid.nx : grid.ny;
+  const int rows = axis == SliceAxis::Z ? grid.ny : grid.nz;
+  const SliceAxis colAxis = axis == SliceAxis::X ? SliceAxis::Y : SliceAxis::X;
+  const SliceAxis rowAxis = axis == SliceAxis::Z ? SliceAxis::Y : SliceAxis::Z;
+
+  const double worldPos = grid.origin[axisOrigin(axis)] + (idx + 0.5) * dx;
+  const double colOrigin = grid.origin[axisOrigin(colAxis)] + 0.5 * dx;
+  const double rowOrigin = grid.origin[axisOrigin(rowAxis)] + 0.5 * dx;
+
+  PlateSliceData out;
+  out.axis = axis;
+  out.index = idx;
+  out.worldPos = worldPos;
+  out.cols = cols;
+  out.rows = rows;
+  out.colAxis = colAxis;
+  out.rowAxis = rowAxis;
+  out.colOrigin = colOrigin;
+  out.rowOrigin = rowOrigin;
+  out.values.assign(static_cast<std::size_t>(std::max(0, cols)) *
+                        static_cast<std::size_t>(std::max(0, rows)),
+                    std::nanf(""));
+
+  double lo = std::numeric_limits<double>::infinity();
+  double hi = -std::numeric_limits<double>::infinity();
+  for (int r = 0; r < rows; ++r) {
+    for (int c = 0; c < cols; ++c) {
+      int i = 0;
+      int j = 0;
+      int k = 0;
+      if (axis == SliceAxis::Z) {
+        i = c;
+        j = r;
+        k = idx;
+      } else if (axis == SliceAxis::Y) {
+        i = c;
+        j = idx;
+        k = r;
+      } else {
+        i = idx;
+        j = c;
+        k = r;
+      }
+      const std::size_t flat = static_cast<std::size_t>(i) +
+                               static_cast<std::size_t>(nx) *
+                                   (static_cast<std::size_t>(j) +
+                                    static_cast<std::size_t>(ny) * static_cast<std::size_t>(k));
+      const bool inSolid = flat < solid.size() && solid[flat] != 0;
+      const float t = (inSolid && flat < T.size()) ? T[flat] : std::nanf("");
+      out.values[static_cast<std::size_t>(r) * static_cast<std::size_t>(cols) +
+                 static_cast<std::size_t>(c)] = t;
+      if (std::isfinite(t)) {
+        const double td = static_cast<double>(t);
+        if (td < lo) lo = td;
+        if (td > hi) hi = td;
+      }
+    }
+  }
+  if (hi >= lo) out.range = std::array<double, 2>{lo, hi};
+  return out;
+}
+
+void setPlateSliceAxis(PlateViewportState& state, SliceAxis axis, const cryo::VoxelGridInfo& grid) {
+  state.sliceAxis = axis;
+  state.sliceK = plateSliceCount(grid, axis) / 2;  // floor(count/2); mirrors web setIndex(null)
+}
+
+PlateSliceHover plateSliceHover(float u, float v, int cols, int rows) {
+  const int col = static_cast<int>(std::floor(static_cast<double>(u) * cols));
+  const int rowDisp = static_cast<int>(std::floor(static_cast<double>(v) * rows));
+  const int row = rows - 1 - rowDisp;
+  const bool inside = col >= 0 && col < cols && row >= 0 && row < rows;
+  return PlateSliceHover{col, row, inside};
+}
+
+// Frame render-key identity (moved out of plate_viewport.cpp's anonymous namespace so it is
+// testable — P2 viz review MAJOR-1). Pointer members carry allocation identity; inputRevision
+// carries CONTENT identity (a Load-face / Center-on-origin re-derive copy-assigns new vertices
+// into the same bodies buffer, so bodies->data() alone is a stale key).
+PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
+                                          const PlateViewportGeometry& geometry,
+                                          std::size_t cadSurfaceCount,
+                                          const PlateViewportState& state, int mode) {
+  static const std::vector<int> kNoHidden{};
+  PlateViewportRenderKey key;
+  key.result = result;
+  key.meshIdentity = geometry.bodies && !geometry.bodies->empty()
+                         ? static_cast<const void*>(geometry.bodies->data())
+                         : static_cast<const void*>(geometry.mesh);
+  key.inputRevision = geometry.inputRevision;
+  key.surfaceCount = cadSurfaceCount;
+  key.mode = mode;
+  key.showCad = state.showCad;
+  key.sliceK = state.sliceK;
+  key.sliceAxis = state.sliceAxis;
+  key.cutoff3d = state.cutoff3d;
+  key.camAz = state.camAz;
+  key.camEl = state.camEl;
+  key.hidden = geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden;
+  return key;
 }
 
 }  // namespace cryostudio::ui

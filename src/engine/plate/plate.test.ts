@@ -135,7 +135,7 @@ describe('runPlateSim — LOAD_OUTSIDE_PLATE', () => {
 
 describe('loadPresets', () => {
   it('has the three required presets with fractions summing to 1', () => {
-    expect(loadPresets.map((p) => p.id)).toEqual(['uniform', 'threadripper', 'a100']);
+    expect(loadPresets.map((p) => p.id)).toEqual(['uniform', 'threadripper', 'a100', 'a100-lidded']);
     for (const preset of loadPresets) {
       const rects = preset.build(1000);
       const total = rects.reduce((acc, r) => acc + r.power, 0);

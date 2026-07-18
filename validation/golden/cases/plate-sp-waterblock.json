@@ -1,0 +1,67 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-sp-waterblock",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": {
+    "cycle": "cycle-2.2.0",
+    "e1": "e1-0.2.0"
+  },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 0.001,
+      "rjcRelTol": 0.0005,
+      "mdotRelTol": 0.0005,
+      "xOutAbsTol": 0.001,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "samplePlate",
+    "voxelSize": 0.001,
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 5000,
+    "Tcoolant": 300,
+    "wettedMode": "internalChannels",
+    "load": {
+      "sources": [
+        {
+          "x": 0.01,
+          "y": 0.01,
+          "w": 0.04,
+          "d": 0.04,
+          "power": 200
+        }
+      ]
+    },
+    "channels": {
+      "refrigerant": "Water",
+      "mdotTotal": 0.02,
+      "inletPressure": 200000.0,
+      "inletEnthalpy": 0,
+      "phase": "singlePhase",
+      "inletTemperature": 300,
+      "inlet": {
+        "shape": "box",
+        "min": [0.0015, 0, 0],
+        "max": [0.004, 0.06, 0.008]
+      },
+      "outlet": {
+        "shape": "box",
+        "min": [0.056, 0, 0],
+        "max": [0.0585, 0.06, 0.008]
+      },
+      "maxOuterIterations": 30
+    },
+    "liquidTableBuild": {
+      "fluid": "Water",
+      "tLo": 300,
+      "tHi": 310,
+      "pressure": 200000.0
+    }
+  }
+}

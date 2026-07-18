@@ -4,23 +4,54 @@
  * Store state is SI; inputs edit in display units (°C, mm) via units.ts.
  */
 import { selectWorkerStatus, useAppStore } from '../../store/appStore';
-import { fmt, fmtT, fromC, fromMm, toC, toMm } from '../units';
+import type { PlateChannelsUI } from '../../store/appStore';
+import { solveForSourceLabels } from '../../store/plateInput';
+import { fmt, fmtT, fromBar, fromC, fromCm3, fromMm, toBar, toC, toCm3, toGs, toMm } from '../units';
 import { plateMaterialKind, type PlateMaterialKind } from '../../domain/plate/materialPresets';
 import ChannelsCard from './ChannelsCard';
 import NumberField from './NumberField';
 import {
   WETTED_HELP,
+  WETTED_SELECT_OPTIONS,
+  bathPressureFloorNote,
+  defaultPouredValue,
   estimateGridCells,
   formatGridCells,
+  fromGs,
   gridCellCapNote,
+  reducePlateChannelsPatch,
   reducePlateControlIntent,
+  wettedSelectionIntent,
+  wettedSelectionValue,
   type PlateControlIntent,
+  type WettedSelection,
 } from './platePanelModel';
 
 function dispatchPlateControlIntent(intent: PlateControlIntent): void {
   const state = useAppStore.getState();
   const patch = reducePlateControlIntent(state.plate, intent);
   if (patch) state.setPlate(patch);
+}
+
+function patchCurrentChannels(patch: Partial<PlateChannelsUI>): void {
+  const state = useAppStore.getState();
+  const channels = reducePlateChannelsPatch(state.plate.channels, patch);
+  if (channels) state.setPlate({ channels });
+}
+
+// E5γ: toggling the solve-for block ON defaults the designated source to the first labeled
+// heat source when none is chosen (or the chosen label no longer exists), so a one-click enable
+// is immediately runnable; toggling OFF leaves the designation intact for a later re-enable.
+function toggleSolveFor(enabled: boolean): void {
+  const state = useAppStore.getState();
+  const solveFor = state.plate.solveFor;
+  if (!enabled) {
+    state.setPlate({ solveFor: { ...solveFor, enabled: false } });
+    return;
+  }
+  const labels = solveForSourceLabels(state.plate.load);
+  const label = labels.includes(solveFor.label) ? solveFor.label : labels[0] ?? '';
+  state.setPlate({ solveFor: { ...solveFor, enabled: true, label } });
 }
 
 export default function ControlsPanel() {
@@ -43,6 +74,7 @@ export default function ControlsPanel() {
 
   const canRun = plate.mesh !== null && workerStatus === 'ready' && !plate.running;
   const progressPct = plate.progress?.pct ?? null;
+  const solveForLabels = solveForSourceLabels(plate.load);
   // E4/P3 M2: a commanded compressor charge (fromCycle source, solved cycle) drives the
   // level via the level-from-charge inverse — the manual level field is then read-only.
   const levelFromCharge = Boolean(
@@ -163,16 +195,22 @@ export default function ControlsPanel() {
         <label htmlFor="pl-wetted">Wetted surfaces</label>
         <select
           id="pl-wetted"
-          value={plate.wettedMode}
+          value={wettedSelectionValue(
+            plate.wettedMode,
+            plate.channels.bathFamily,
+            plate.channels.bathFluid,
+          )}
           onChange={(e) =>
-            dispatchPlateControlIntent({
-              wettedMode: e.currentTarget.value as 'internalChannels' | 'allExceptBase' | 'floodedPool',
-            })
+            dispatchPlateControlIntent(
+              wettedSelectionIntent(e.currentTarget.value as WettedSelection),
+            )
           }
         >
-          <option value="internalChannels">Internal channels</option>
-          <option value="allExceptBase">All except base</option>
-          <option value="floodedPool">Flooded pool</option>
+          {WETTED_SELECT_OPTIONS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
         <p className="hint">{WETTED_HELP[plate.wettedMode]}</p>
       </div>
@@ -227,6 +265,123 @@ export default function ControlsPanel() {
         </>
       ) : null}
 
+      {plate.wettedMode === 'bath' ? (
+        <>
+          <div className="pl-field">
+            <label>Bath fluid</label>
+            <p className="hint mono">{plate.channels.bathFluid}</p>
+          </div>
+
+          {plate.channels.bathFamily === 'nucleatePool' ? (
+            <>
+            <div className="pl-field">
+              <label htmlFor="pl-bath-p">Pool pressure</label>
+              <NumberField
+                value={toBar(plate.channels.bathPressure)}
+                digits={2}
+                min={0.01}
+                max={2000}
+                step={0.1}
+                suffix="bar"
+                ariaLabel="Bath pool pressure"
+                onCommit={(bar) => patchCurrentChannels({ bathPressure: fromBar(bar) })}
+              />
+              <p className="hint">Open-pot pressure; the pool boils at Tsat of this pressure.</p>
+              {bathPressureFloorNote(plate.channels.bathFluid, plate.channels.bathPressure) ? (
+                <p className="warn-text">
+                  {bathPressureFloorNote(plate.channels.bathFluid, plate.channels.bathPressure)}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="pl-field">
+              <label htmlFor="pl-bath-loop">Vapor loop</label>
+              <select
+                id="pl-bath-loop"
+                value={plate.channels.bathLoop}
+                onChange={(e) =>
+                  dispatchPlateControlIntent({
+                    bathLoop: e.currentTarget.value as 'open' | 'closed',
+                  })
+                }
+              >
+                <option value="open">Open — boil-off vents</option>
+                <option value="closed">Closed — condenser returns condensate</option>
+              </select>
+              <p className="hint">
+                {plate.channels.bathLoop === 'closed'
+                  ? 'Closed loop: nothing is consumed — the boil-off is the vapor-generation rate.'
+                  : 'Open pot: boil-off leaves the system (time-to-dry applies).'}
+              </p>
+            </div>
+            </>
+          ) : (
+            <div className="pl-field">
+              <label htmlFor="pl-bath-t">Bath temperature</label>
+              <NumberField
+                value={toC(plate.channels.bathTemp)}
+                digits={1}
+                min={-120}
+                max={40}
+                step={1}
+                suffix="°C"
+                ariaLabel="Bath bulk temperature"
+                onCommit={(c) => patchCurrentChannels({ bathTemp: fromC(c) })}
+              />
+              <p className="hint">Fixed bath bulk temperature (dry-ice/IPA slurry ≈ −78.5 °C).</p>
+            </div>
+          )}
+
+          <div className="pl-field">
+            <label htmlFor="pl-bath-basis">Poured amount</label>
+            <select
+              id="pl-bath-basis"
+              value={plate.channels.bathPouredBasis}
+              onChange={(e) => {
+                const basis = e.currentTarget.value as 'volume' | 'mass';
+                patchCurrentChannels({
+                  bathPouredBasis: basis,
+                  bathPouredValue: defaultPouredValue(basis),
+                });
+              }}
+            >
+              <option value="volume">by volume</option>
+              <option value="mass">by mass</option>
+            </select>
+            {plate.channels.bathPouredBasis === 'volume' ? (
+              <NumberField
+                value={toCm3(plate.channels.bathPouredValue)}
+                digits={1}
+                min={0.1}
+                max={1000000}
+                step={1}
+                suffix="mL"
+                ariaLabel="Poured volume"
+                onCommit={(mL) => patchCurrentChannels({ bathPouredValue: fromCm3(mL) })}
+              />
+            ) : (
+              <NumberField
+                value={toGs(plate.channels.bathPouredValue)}
+                digits={1}
+                min={0.1}
+                max={1000000}
+                step={1}
+                suffix="g"
+                ariaLabel="Poured mass"
+                onCommit={(g) => patchCurrentChannels({ bathPouredValue: fromGs(g) })}
+              />
+            )}
+          </div>
+
+          {plate.channels.bathSeal === null ? (
+            <p className="warn-text">
+              No interior cavity seal set — load a pot design preset so the bath solve can classify
+              the enclosed cavity.
+            </p>
+          ) : null}
+        </>
+      ) : null}
+
       <div className="pl-field">
         <label htmlFor="pl-voxel">Voxel size</label>
         <NumberField
@@ -247,6 +402,57 @@ export default function ControlsPanel() {
             grid ≈ <span className="mono">{formatGridCells(cellEstimate)}</span> cells
             {gridCellCapNote(cellEstimate)}
           </p>
+        ) : null}
+      </div>
+
+      <div className="pl-field">
+        <label className="pl-check">
+          <input
+            type="checkbox"
+            checked={plate.solveFor.enabled}
+            onChange={(e) => toggleSolveFor(e.currentTarget.checked)}
+          />
+          <span>Solve for power</span>
+        </label>
+        <p className="hint">
+          Solve for the allowable power of a designated source under a junction-temperature limit.
+        </p>
+        {plate.solveFor.enabled ? (
+          solveForLabels.length > 0 ? (
+            <>
+              <label htmlFor="pl-solvefor-src">Designated source</label>
+              <select
+                id="pl-solvefor-src"
+                value={plate.solveFor.label}
+                onChange={(e) =>
+                  setPlate({ solveFor: { ...plate.solveFor, label: e.currentTarget.value } })
+                }
+              >
+                {solveForLabels.map((label, index) => (
+                  <option key={`${label}-${index}`} value={label}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <label htmlFor="pl-solvefor-tj">Max junction temperature</label>
+              <NumberField
+                value={toC(plate.solveFor.maxJunctionTemp)}
+                digits={1}
+                min={-150}
+                max={500}
+                step={1}
+                suffix="°C"
+                ariaLabel="Max junction temperature"
+                onCommit={(c) =>
+                  setPlate({ solveFor: { ...plate.solveFor, maxJunctionTemp: fromC(c) } })
+                }
+              />
+            </>
+          ) : (
+            <p className="warn-text">
+              Label a heat source to designate it as the solve-for source.
+            </p>
+          )
         ) : null}
       </div>
 

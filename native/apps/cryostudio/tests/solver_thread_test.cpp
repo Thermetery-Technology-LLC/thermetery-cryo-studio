@@ -7,6 +7,18 @@
 #include "cryo/plate/sample.hpp"
 #include "solver_thread.hpp"
 
+#ifdef CRYO_HAVE_COOLPROP
+#include <cmath>
+#include <memory>
+#include <string>
+#include "cryo/app/app_state.hpp"  // AppState (the waterblock preset app-path assembly)
+#include "cryo/app/loadmap.hpp"    // applyPreset / PresetApplication (E8β meshed-preset app path)
+#include "cryo/plate/channels/supercritical/scTable.hpp"
+#include "cryo/plate/simulate.hpp"
+#include "cryo/plate/stl.hpp"      // meshBounds (E8β plate footprint)
+#include "cryo/props.hpp"
+#endif
+
 namespace {
 int failures = 0;
 
@@ -15,6 +27,635 @@ void check(bool condition, const char* message) {
   std::fprintf(stderr, "FAIL: %s\n", message);
   failures++;
 }
+
+#ifdef CRYO_HAVE_COOLPROP
+// The E7ζ supercritical (sCO2) sample input the golden case uses (R744 @ 8 MPa, 305 K, 0.015 kg/s,
+// 900 W), parameterized by the operating pressure so the refusal path can pass a sub-Pcrit value.
+cryo::PlateSimInput supercriticalSampleInput(double inletPressure) {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material = cryo::PlateMaterial{"copper", 390};
+  input.hCoolant = 5000;
+  input.Tcoolant = 305;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  input.load.sources.push_back(cryo::HeatSourceRect{0.01, 0.01, 0.04, 0.04, 900, "die"});
+  cryo::ChannelFlowSpec spec;
+  spec.refrigerant = "R744";
+  spec.mdotTotal = 0.015;
+  spec.inletPressure = inletPressure;
+  spec.inletEnthalpy = 0;  // resolved off the built table's low knot by the prep
+  spec.phase = cryo::ChannelPhase::Supercritical;
+  spec.inletTemperature = 305;
+  cryo::PortBox inletBox;
+  inletBox.min = {0.0015, 0, 0};
+  inletBox.max = {0.004, 0.06, 0.008};
+  cryo::PortBox outletBox;
+  outletBox.min = {0.056, 0, 0};
+  outletBox.max = {0.0585, 0.06, 0.008};
+  spec.inlet = inletBox;
+  spec.outlet = outletBox;
+  spec.maxOuterIterations = 30;
+  input.channels = spec;
+  return input;
+}
+
+bool hasCode(const std::vector<cryo::SimWarning>& warnings, const std::string& code) {
+  for (const cryo::SimWarning& w : warnings)
+    if (w.code == code) return true;
+  return false;
+}
+
+// review contracts#1: the native APP layer must dispatch on channels.phase, not silently E0 a
+// supercritical spec. (1) A supercritical spec through the app prep (preparePlateRun) solves the
+// Jackson closure — byte-identical to the direct engine-path invocation (build the sc table, then
+// simulatePlate). (2) A sub-Pcrit spec surfaces the SC_SUBCRITICAL_PRESSURE refusal via the app
+// prep and falls through to the bare E0 result (no channels, no SC_EXPERIMENTAL).
+void checkSupercriticalAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+
+  // --- (1) APP PATH: preparePlateRun dispatches phase==supercritical → builds the sc table -------
+  const cryo::PlateSimInput input = supercriticalSampleInput(8000000.0);
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, input);
+  check(prep.scTable.has_value(), "app prep builds a supercritical table (not a silent E0)");
+  check(!prep.table.has_value(), "app prep leaves the two-phase table slot empty for supercritical");
+  cryo::PlateSimResult appResult =
+      cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {}, std::nullopt, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) appResult.warnings.push_back(w);
+  check(appResult.channels.has_value(), "app-path supercritical solve carries channels (solved sc)");
+  check(appResult.channels.has_value() && appResult.channels->phase.has_value() &&
+            *appResult.channels->phase == cryo::ChannelPhase::Supercritical,
+        "app-path channels.phase == supercritical");
+  check(hasCode(appResult.warnings, "SC_EXPERIMENTAL"),
+        "app-path supercritical result is loudly EXPERIMENTAL (SC_EXPERIMENTAL emitted)");
+  check(appResult.provenance.has_value() && appResult.provenance->engineVersion == "e7-sc-0.1.0",
+        "app-path supercritical result stamps the e7-sc provenance");
+
+  // --- ENGINE PATH: build the table directly (the golden-test invocation) + simulatePlate --------
+  // Replicate the worker RANGE band the prep uses, then build via the same ScPropsSource adapter.
+  const std::string fluid = "R744";
+  const double P = 8000000.0;
+  const double Tin = 305;
+  double totalPower = 0;
+  for (const cryo::HeatSourceRect& s : input.load.sources)
+    if (s.power > 0) totalPower += s.power;
+  const double hIn = props->props("H", "T", Tin, "P", P, fluid);
+  const double hAdb = hIn + (1.5 * totalPower) / 0.015;
+  const double tExit = props->props("T", "H", hAdb, "P", P, fluid);
+  const double tHi = std::max(Tin + 60.0, tExit + 100.0);
+  cryo::plate::ScPropsSource src;
+  src.Pcrit = props->Pcrit(fluid);
+  cryo::PropsAPI* papi = props.get();
+  src.at = [papi, P, fluid](char output, double T) -> double {
+    try {
+      switch (output) {
+        case 'C': return papi->props("C", "T", T, "P", P, fluid);
+        case 'H': return papi->props("H", "T", T, "P", P, fluid);
+        case 'D': return papi->props("D", "T", T, "P", P, fluid);
+        case 'V': return papi->props("V", "T", T, "P", P, fluid);
+        case 'L': return papi->props("L", "T", T, "P", P, fluid);
+        default: return std::nan("");
+      }
+    } catch (...) {
+      return std::nan("");
+    }
+  };
+  cryo::plate::ScBuildResult built = cryo::plate::buildSupercriticalPropTable(src, fluid, Tin, tHi, P);
+  check(built.ok, "engine-path sc table builds");
+  if (built.ok) {
+    cryo::PlateSimInput engineInput = input;
+    engineInput.channels->inletEnthalpy = built.table.h.front();
+    cryo::PlateSimResult engineResult = cryo::plate::simulatePlate(
+        engineInput, std::nullopt, nullptr, {}, std::nullopt, built.table);
+    // The app path and the engine path build the SAME table over the SAME band ⇒ byte-identical.
+    check(appResult.Tmax == engineResult.Tmax,
+          "app-path Tmax is byte-identical to the direct engine-path solve");
+    check(appResult.channels.has_value() && engineResult.channels.has_value() &&
+              appResult.channels->mixedExitTemperature == engineResult.channels->mixedExitTemperature,
+          "app-path mixedExitTemperature is byte-identical to the engine path");
+  }
+
+  // --- (2) REFUSAL: a sub-Pcrit spec surfaces SC_SUBCRITICAL_PRESSURE via the app prep -----------
+  const cryo::PlateSimInput sub = supercriticalSampleInput(6000000.0);  // 6 MPa < Pcrit(R744)
+  cryostudio::PlatePrepResult refusal = cryostudio::preparePlateRun(*props, sub);
+  check(!refusal.scTable.has_value(), "app prep refuses a sub-Pcrit supercritical spec (no table)");
+  check(hasCode(refusal.warnings, "SC_SUBCRITICAL_PRESSURE"),
+        "app prep emits the critical SC_SUBCRITICAL_PRESSURE refusal");
+  cryo::PlateSimResult refusalResult = cryo::plate::simulatePlate(
+      refusal.input, refusal.table, nullptr, {}, std::nullopt, refusal.scTable);
+  check(!refusalResult.channels.has_value(),
+        "the refused supercritical spec falls through to the bare E0 result (no channels)");
+  check(!hasCode(refusalResult.warnings, "SC_EXPERIMENTAL"),
+        "the refusal carries no SC_EXPERIMENTAL (no supercritical solve produced a result)");
+}
+
+// The δ-final deferred BLOCKER (persist F1 / regress#1), resolved at integration: the native APP
+// path must genuinely solve a single-phase spec instead of silently degrading to E0 with
+// SP_PROPS_RANGE. (1) The WATERBLOCK PRESET, assembled through the REAL app path (AppState::
+// loadPlateDesignPreset → plateInput → preparePlateRun → simulatePlate with the prep's
+// LiquidPropTable), solves single-phase and matches the engine-path golden physics: mixed exit
+// T = 300 + 200/(ṁ·cp) ≈ 302.4 K (the plate-sp-waterblock headline — geometry-independent at
+// energy closure). (2) The refusal/fallback semantics are unchanged for absent tables: an
+// unreadable fluid returns a null table and the solve degrades to E0 with exactly one critical
+// SP_PROPS_RANGE (the β dedup discipline).
+void checkSinglePhaseAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+
+  // --- (1) APP PATH: the waterblock preset through the real assembly + prep + solve --------------
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("waterblock");
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "the loaded waterblock preset assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->channels.has_value() && input->channels->phase.has_value() &&
+            *input->channels->phase == cryo::ChannelPhase::SinglePhase,
+        "the assembled waterblock input carries a single-phase channel spec");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  check(prep.liquidTable.has_value(),
+        "app prep builds the Water LiquidPropTable (the BLOCKER wiring — not a silent E0)");
+  check(!prep.table.has_value() && !prep.scTable.has_value(),
+        "app prep leaves the two-phase/supercritical slots empty for single-phase");
+  cryo::PlateSimResult r = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                      prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) r.warnings.push_back(w);
+  check(r.ok, "app-path waterblock single-phase solve succeeds");
+  check(r.channels.has_value() && r.channels->phase.has_value() &&
+            *r.channels->phase == cryo::ChannelPhase::SinglePhase,
+        "app-path channels.phase == singlePhase (the sp march ran, not the E0 fall-through)");
+  check(!hasCode(r.warnings, "SP_PROPS_RANGE"),
+        "app-path waterblock solve carries no SP_PROPS_RANGE (the table was built)");
+  check(r.provenance.has_value() &&
+            r.provenance->engineVersion == std::string(cryo::E7_SP_ENGINE_VERSION),
+        "app-path single-phase result stamps the e7-sp provenance");
+  // Mixed exit T tracks the sp-golden physics: inlet + Q/(ṁ·cp(Tin)) with REAL Water cp — the
+  // analytic reference is self-consistent with the same props backend (≈ 302.4 K).
+  double totalPower = 0;
+  for (const cryo::HeatSourceRect& s : input->load.sources)
+    if (s.power > 0) totalPower += s.power;
+  const double cpIn = props->props("C", "T", *input->channels->inletTemperature, "P",
+                                   input->channels->inletPressure, "Water");
+  const double analytic =
+      *input->channels->inletTemperature + totalPower / (input->channels->mdotTotal * cpIn);
+  check(r.channels.has_value() && r.channels->mixedExitTemperature.has_value() &&
+            std::abs(*r.channels->mixedExitTemperature - analytic) < 0.1 &&
+            std::abs(*r.channels->mixedExitTemperature - 302.4) < 0.5,
+        "app-path waterblock mixed exit T matches the engine-path golden physics (~302.4 K)");
+
+  // --- (2) FALLBACK: an unreadable fluid still degrades to E0 with ONE critical SP_PROPS_RANGE ---
+  cryo::PlateSimInput bad = *input;
+  bad.channels->refrigerant = "NOTAFLUID";
+  cryostudio::PlatePrepResult badPrep = cryostudio::preparePlateRun(*props, bad);
+  check(!badPrep.liquidTable.has_value(), "app prep returns no table for an unreadable fluid");
+  check(badPrep.warnings.empty(),
+        "the prep emits NO warning itself (dedup — the dispatch is the sole SP_PROPS_RANGE emitter)");
+  cryo::PlateSimResult fb = cryo::plate::simulatePlate(badPrep.input, badPrep.table, nullptr, {},
+                                                       badPrep.liquidTable, badPrep.scTable);
+  int spPropsRangeCount = 0;
+  for (const cryo::SimWarning& w : fb.warnings)
+    if (w.code == "SP_PROPS_RANGE") ++spPropsRangeCount;
+  check(spPropsRangeCount == 1,
+        "the failed-table solve degrades to E0 with exactly one critical SP_PROPS_RANGE");
+  check(!fb.channels.has_value(), "the degraded solve carries no channels result (E0)");
+
+  // --- (3) COLUMN-WISE PIN (cap-review MINOR 2): the plate-sp-waterblock golden INPUT through
+  // the app prep + solve, pinned field-by-field against the committed expected fixture within the
+  // case's own toleranceGates (dTmaxK 0.001, rjcRelTol/mdotRelTol 5e-4). A transport-column
+  // corruption in buildAppLiquidPropTable (a μ/k off-by-one) leaves the energy-balance exit T
+  // untouched but wrecks hMean/dP/Rjc — these pins close that hole. Values from
+  // validation/golden/expected/wasm-cpu/plate-sp-waterblock.json (the web oracle).
+  {
+    cryo::PlateSimInput gin;
+    gin.mesh = cryo::plate::generateSamplePlate();
+    gin.voxelSize = 0.001;
+    gin.material = cryo::PlateMaterial{"copper", 390};
+    gin.hCoolant = 5000;
+    gin.Tcoolant = 300;
+    gin.wettedMode = cryo::WettedMode::InternalChannels;
+    gin.load.sources.push_back(cryo::HeatSourceRect{0.01, 0.01, 0.04, 0.04, 200, std::nullopt});
+    cryo::ChannelFlowSpec spec;
+    spec.refrigerant = "Water";
+    spec.mdotTotal = 0.02;
+    spec.inletPressure = 200000.0;
+    spec.inletEnthalpy = 0;
+    spec.phase = cryo::ChannelPhase::SinglePhase;
+    spec.inletTemperature = 300;
+    cryo::PortBox gInlet;
+    gInlet.min = {0.0015, 0, 0};
+    gInlet.max = {0.004, 0.06, 0.008};
+    cryo::PortBox gOutlet;
+    gOutlet.min = {0.056, 0, 0};
+    gOutlet.max = {0.0585, 0.06, 0.008};
+    spec.inlet = gInlet;
+    spec.outlet = gOutlet;
+    spec.maxOuterIterations = 30;
+    gin.channels = spec;
+
+    cryostudio::PlatePrepResult gp = cryostudio::preparePlateRun(*props, gin);
+    check(gp.liquidTable.has_value(), "sp golden pin: app prep builds the table");
+    cryo::PlateSimResult gr = cryo::plate::simulatePlate(gp.input, gp.table, nullptr, {},
+                                                         gp.liquidTable, gp.scTable);
+    check(gr.ok && gr.channels.has_value(), "sp golden pin: app-path solve ok with channels");
+    if (gr.ok && gr.channels.has_value()) {
+      const auto relOk = [](double a, double e, double tol) {
+        return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
+      };
+      // Case gates: dTmaxK 0.001, rjcRelTol 0.0005, mdotRelTol 0.0005.
+      check(std::abs(gr.Tmax - 367.2005589477206) <= 0.001, "sp golden pin: Tmax");
+      check(std::abs(gr.TbaseAvg - 364.8034981538483) <= 0.001, "sp golden pin: TbaseAvg");
+      check(relOk(gr.Rjc, 0.32401749076924147, 0.0005), "sp golden pin: Rjc");
+      check(gr.channels->mixedExitTemperature.has_value() &&
+                std::abs(*gr.channels->mixedExitTemperature - 302.3923367900877) <= 0.001,
+            "sp golden pin: mixedExitTemperature");
+      check(relOk(gr.channels->totalDP, 29.11057797533087, 0.0005), "sp golden pin: totalDP");
+      check(gr.channels->channels.size() == 5, "sp golden pin: 5 channels");
+      if (gr.channels->channels.size() == 5) {
+        const double expDP[5] = {29.11601997044636, 29.10639218246797, 29.10313291210332,
+                                 29.10827618034091, 29.1190685396723};
+        const double expH[5] = {628.5425784998703, 628.5762157325089, 628.5876036480203,
+                                628.5696421344641, 628.5319518145499};
+        for (int i = 0; i < 5; ++i) {
+          const cryo::ChannelResult& ch = gr.channels->channels[static_cast<std::size_t>(i)];
+          check(relOk(ch.mdot, 0.004, 0.0005), "sp golden pin: per-channel mdot");
+          check(relOk(ch.dP, expDP[i], 0.0005), "sp golden pin: per-channel dP");
+          // hMean is THE transport-column-sensitive value (h = Nu·k/Dh via μ through Re).
+          check(relOk(ch.hMean, expH[i], 0.0005), "sp golden pin: per-channel hMean");
+        }
+      }
+    }
+  }
+}
+
+// Cap-review MAJOR 1 (pre-existing, adjacent to the faa2356 sp fix): the native APP path never
+// built the nucleatePool bath SatTable — web routes wettedMode==='bath' → prepareBathRun
+// (engine.worker.ts:75-79), but the native preparePlateRun had NO bath branch, so the shipped
+// "LN2 pot" preset (Nitrogen, CoolProp-sourced) hit runBath's critical BATH_TABLE_MISSING and
+// returned a bare grid via every app/CLI seam, while the web app solves it fine. Dry-ice
+// (naturalConvection/IPA) and Novec 649 (embedded table) were unaffected. This drives the REAL
+// assembly (loadPlateDesignPreset("ln2-pot") → plateInput → preparePlateRun → simulatePlate) and
+// pins the headline + bath readouts column-wise against the α plate-bath-ln2-pot golden expected
+// (the web oracle) within the case's own gates.
+void checkBathAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset("ln2-pot");
+  st.plate.voxelSize = 0.002;  // the golden case's voxel (the preset seeds mesh/config, not voxel)
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "the loaded LN2 pot preset assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->wettedMode == cryo::WettedMode::Bath && input->bath.has_value() &&
+            input->bath->family == cryo::BathFamily::NucleatePool &&
+            input->bath->fluid == "Nitrogen",
+        "the assembled LN2 pot input carries a Nitrogen nucleatePool bath spec");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  check(prep.table.has_value(),
+        "app prep builds the Nitrogen pool SatTable (not a silent BATH_TABLE_MISSING)");
+  check(!prep.liquidTable.has_value() && !prep.scTable.has_value(),
+        "app prep leaves the liquid/supercritical slots empty for bath");
+  cryo::PlateSimResult r = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                      prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) r.warnings.push_back(w);
+  check(r.ok, "app-path LN2 pot bath solve succeeds");
+  check(!hasCode(r.warnings, "BATH_TABLE_MISSING"),
+        "app-path LN2 pot carries no BATH_TABLE_MISSING (the table was built)");
+  check(hasCode(r.warnings, "BATH_OPEN_ATMOSPHERE"),
+        "app-path LN2 pot carries the golden's BATH_OPEN_ATMOSPHERE caveat");
+  check(r.bath.has_value(), "app-path LN2 pot carries bath readouts (the bath solve ran)");
+
+  // Column-wise pin vs validation/golden/expected/wasm-cpu/plate-bath-ln2-pot.json within the
+  // case gates (dTmaxK 0.001, rjcRelTol 5e-4) + the bath_golden_test readout tolerances.
+  const auto relOk = [](double a, double e, double tol) {
+    return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
+  };
+  check(std::abs(r.Tmax - 85.66786175251585) <= 0.001, "bath golden pin: Tmax");
+  check(std::abs(r.TbaseAvg - 85.03317605536036) <= 0.001, "bath golden pin: TbaseAvg");
+  check(relOk(r.Rjc, 0.19195455363549813, 0.0005), "bath golden pin: Rjc");
+  if (r.bath.has_value()) {
+    check(relOk(r.bath->poolDuty, 40.00001373589148, 1e-3), "bath golden pin: poolDuty");
+    check(relOk(r.bath->levelFraction, 0.6455883979797363, 1e-3), "bath golden pin: levelFraction");
+    check(r.bath->boiloffLh.has_value() &&
+              relOk(*r.bath->boiloffLh, 0.8969018725107866, 5e-3),
+          "bath golden pin: boiloffLh");
+    check(r.bath->chfRatio.has_value() && relOk(*r.bath->chfRatio, 0.34173615272921853, 5e-3),
+          "bath golden pin: chfRatio");
+    check(r.bath->timeToDryS.has_value() && relOk(*r.bath->timeToDryS, 29.87639765485573, 5e-3),
+          "bath golden pin: timeToDryS");
+  }
+
+  // FAILURE LEG: an unreadable nucleatePool fluid ⇒ no table from the prep (its warnings are the
+  // builder's own, web-mirrored) and the solve surfaces EXACTLY one critical BATH_TABLE_MISSING
+  // with no bath readouts (runBath owns the terminal code — mirror of the web discipline).
+  cryo::PlateSimInput bad = *input;
+  bad.bath->fluid = "NOTAFLUID";
+  cryostudio::PlatePrepResult badPrep = cryostudio::preparePlateRun(*props, bad);
+  check(!badPrep.table.has_value(), "bath fallback: no table for an unreadable fluid");
+  cryo::PlateSimResult fb = cryo::plate::simulatePlate(badPrep.input, badPrep.table, nullptr, {},
+                                                       badPrep.liquidTable, badPrep.scTable);
+  for (const cryo::SimWarning& w : badPrep.warnings) fb.warnings.push_back(w);
+  int bathTableMissing = 0;
+  for (const cryo::SimWarning& w : fb.warnings)
+    if (w.code == "BATH_TABLE_MISSING") ++bathTableMissing;
+  check(bathTableMissing == 1,
+        "bath fallback: exactly one critical BATH_TABLE_MISSING from the solve core");
+  check(!fb.bath.has_value(), "bath fallback: no bath readouts on the refused solve");
+}
+
+// The plate-e0-solvefor-a100 golden input (E0 uniform-h, the α A100 rects at 400 W total with
+// mixed R″: GPU die 20, HBM1 35, HBM2-6 absent). Exact literals from
+// validation/golden/cases/plate-e0-solvefor-a100.json so the app-path solve pins the golden's
+// allowablePower (247.4980021521391 W) bit-for-bit. solveFor is NOT set here — the app-path test
+// threads it through the SESSION state (AppState::plate.solveFor → plateInput).
+cryo::PlateSimInput a100SolveForBase() {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.001;
+  input.material = cryo::PlateMaterial{"copper", 390};
+  input.hCoolant = 5000;
+  input.Tcoolant = 250;
+  input.wettedMode = cryo::WettedMode::InternalChannels;
+  input.load.sources = {
+      {0.0145, 0.005999999999999998, 0.026, 0.033, 340, std::string("GPU die"),
+       std::optional<double>(20)},
+      {0.005750000000000002, 0.0049999999999999975, 0.00775, 0.011, 10.000000000000002,
+       std::string("HBM1"), std::optional<double>(35)},
+      {0.005750000000000002, 0.016999999999999998, 0.00775, 0.011, 10.000000000000002,
+       std::string("HBM2")},
+      {0.005750000000000002, 0.028999999999999998, 0.00775, 0.011, 10.000000000000002,
+       std::string("HBM3")},
+      {0.0415, 0.0049999999999999975, 0.00775, 0.011, 10.000000000000002, std::string("HBM4")},
+      {0.0415, 0.016999999999999998, 0.00775, 0.011, 10.000000000000002, std::string("HBM5")},
+      {0.0415, 0.028999999999999998, 0.00775, 0.011, 10.000000000000002, std::string("HBM6")},
+  };
+  return input;
+}
+
+// E5γ (D-E5-6): the SESSION solve-for-power state must thread through the REAL app path
+// (AppState::plate.solveFor → plateInput → preparePlateRun → simulatePlate) and yield the same
+// solveForResult the direct engine path produces — pinning the plate-e0-solvefor-a100 golden's
+// affine allowablePower. The disabled toggle drops solveFor entirely (absent ⇒ byte-identical to
+// the plain forward solve at the input powers).
+void checkSolveForAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  const auto relOk = [](double a, double e, double tol) {
+    return std::abs(a - e) <= tol * std::max(1.0, std::abs(e));
+  };
+  const cryo::PlateSimInput base = a100SolveForBase();
+
+  cryo::app::AppState st;
+  st.plate.mesh = std::make_shared<const cryo::TriangleMesh>(base.mesh);
+  st.plate.voxelSize = base.voxelSize;
+  st.plate.material = base.material;
+  st.plate.hCoolant = base.hCoolant;
+  st.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;
+  st.plate.tcoolantManual = base.Tcoolant;  // effectiveTcoolant() ⇒ 250 K
+  st.plate.wettedMode = base.wettedMode;
+  st.plate.load = base.load;
+  st.plate.solveFor = cryo::app::SolveForUiState{true, "GPU die", 275.0};
+
+  // --- ENABLED: session solveFor threads into the assembled input, then the app path solves it ---
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "solveFor app path: the session assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->solveFor.has_value() && input->solveFor->label == "GPU die" &&
+            input->solveFor->maxJunctionTemp == 275.0,
+        "solveFor app path: session solveFor threads verbatim into plateInput");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  check(!prep.table.has_value() && !prep.liquidTable.has_value() && !prep.scTable.has_value(),
+        "solveFor app path: pure E0 prep is a table-free pass-through");
+  cryo::PlateSimResult rApp = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                         prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) rApp.warnings.push_back(w);
+  check(rApp.ok && rApp.solveForResult.has_value(),
+        "solveFor app path: the E0 solve carries a solveForResult");
+  if (rApp.solveForResult.has_value()) {
+    const cryo::SolveForResult& sfr = *rApp.solveForResult;
+    check(sfr.label == "GPU die" && sfr.method == "affine" && sfr.converged,
+          "solveFor app path: affine method, converged, matched label");
+    check(sfr.allowablePower.has_value() &&
+              relOk(*sfr.allowablePower, 247.4980021521391, 5e-4),
+          "solveFor app path: allowablePower pins the plate-e0-solvefor-a100 golden 247.498 W");
+    check(sfr.achievedJunctionTemp.has_value() &&
+              std::abs(*sfr.achievedJunctionTemp - 275.0) < 0.01,
+          "solveFor app path: achieved junction recovers the 275 K limit");
+  }
+
+  // --- the app-path result is bit-identical to the DIRECT engine path for the same input ---
+  cryo::PlateSimInput ref = base;
+  ref.solveFor = cryo::SolveForSpec{"GPU die", 275.0};
+  cryo::PlateSimResult rRef = cryo::plate::simulatePlate(ref, std::nullopt);
+  check(rRef.solveForResult.has_value() && rApp.solveForResult.has_value() &&
+            rApp.solveForResult->allowablePower == rRef.solveForResult->allowablePower &&
+            rApp.solveForResult->solves == rRef.solveForResult->solves,
+        "solveFor app path: allowablePower + solves are bit-identical to the direct engine path");
+
+  // --- DISABLED: the toggle off drops solveFor; the solve is byte-identical to the forward solve ---
+  st.plate.solveFor.enabled = false;
+  const std::optional<cryo::PlateSimInput> inputOff = st.plateInput();
+  check(inputOff.has_value() && !inputOff->solveFor.has_value(),
+        "solveFor app path: disabling the toggle drops solveFor from the assembled input");
+  cryostudio::PlatePrepResult prepOff = cryostudio::preparePlateRun(*props, *inputOff);
+  cryo::PlateSimResult rOff = cryo::plate::simulatePlate(prepOff.input, prepOff.table, nullptr, {},
+                                                         prepOff.liquidTable, prepOff.scTable);
+  check(!rOff.solveForResult.has_value(),
+        "solveFor app path: no solveForResult when the toggle is off");
+  cryo::PlateSimResult rFwd = cryo::plate::simulatePlate(base, std::nullopt);
+  check(rOff.Tmax == rFwd.Tmax && rOff.TbaseAvg == rFwd.TbaseAvg && rOff.Rjc == rFwd.Rjc &&
+            !rFwd.solveForResult.has_value(),
+        "solveFor app path: toggle-off is byte-identical to the forward solve (absent ⇒ identical)");
+}
+
+bool noCritical(const std::vector<cryo::SimWarning>& warnings) {
+  for (const cryo::SimWarning& w : warnings)
+    if (w.severity == cryo::WarningSeverity::Critical) return false;
+  return true;
+}
+
+// This lane — the four E7 mode-showcase presets through the REAL native app path
+// (loadPlateDesignPreset → plateInput → preparePlateRun → simulatePlate), the seam the SolverThread
+// drives. Each must SOLVE with its expected caveat and NO critical warning. Physics are sourced
+// from the validated golden inputs (novec-closed / water-vac / tec-flooded / sc-sco2-mild); the web
+// twin is designPresets.test.ts "E7 mode-showcase presets — app-path solve".
+cryo::PlateSimResult runPresetAppPath(cryo::PropsAPI& props, const std::string& id, double voxel,
+                                      std::optional<cryo::PlateSimInput>& inputOut) {
+  cryo::app::AppState st;
+  st.loadPlateDesignPreset(id);
+  st.plate.voxelSize = voxel;
+  inputOut = st.plateInput();
+  if (!inputOut.has_value()) {
+    check(false, "preset assembles a plate input");
+    return {};
+  }
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(props, *inputOut);
+  cryo::PlateSimResult r = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                      prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) r.warnings.push_back(w);
+  return r;
+}
+
+void checkShowcasePresetAppPaths() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::optional<cryo::PlateSimInput> in;
+
+  // novec-immersion — closed-loop nucleatePool Novec 649 (BATH_CONDENSER_ASSUMED).
+  cryo::PlateSimResult novec = runPresetAppPath(*props, "novec-immersion", 0.002, in);
+  check(in.has_value() && in->bath.has_value() && in->bath->fluid == "Novec649" &&
+            in->bath->loop.has_value() && *in->bath->loop == cryo::BathLoop::Closed,
+        "novec-immersion assembles a closed-loop Novec 649 nucleatePool bath");
+  check(novec.ok, "app-path novec-immersion solves");
+  check(hasCode(novec.warnings, "BATH_CONDENSER_ASSUMED"),
+        "app-path novec-immersion carries BATH_CONDENSER_ASSUMED (closed loop)");
+  check(novec.bath.has_value(), "app-path novec-immersion carries bath readouts");
+  check(noCritical(novec.warnings), "app-path novec-immersion: no critical warning");
+
+  // water-vacuum-bath — sub-atmospheric water pool (BATH_LOWPR_COOPER; open loop).
+  cryo::PlateSimResult wv = runPresetAppPath(*props, "water-vacuum-bath", 0.002, in);
+  check(in.has_value() && in->bath.has_value() && in->bath->fluid == "Water" &&
+            !in->bath->loop.has_value(),
+        "water-vacuum-bath assembles an open-loop Water nucleatePool bath");
+  check(wv.ok, "app-path water-vacuum-bath solves");
+  check(hasCode(wv.warnings, "BATH_LOWPR_COOPER"),
+        "app-path water-vacuum-bath carries the accepted BATH_LOWPR_COOPER caveat");
+  check(!hasCode(wv.warnings, "BATH_CONDENSER_ASSUMED"),
+        "app-path water-vacuum-bath is open loop (no BATH_CONDENSER_ASSUMED)");
+  check(noCritical(wv.warnings), "app-path water-vacuum-bath: no critical warning");
+
+  // tec-cold-plate — TEC over a naturalConvection IPA bath (no TEC_UNSUPPORTED_MODE).
+  cryo::PlateSimResult tec = runPresetAppPath(*props, "tec-cold-plate", 0.002, in);
+  check(tec.ok, "app-path tec-cold-plate solves");
+  check(!hasCode(tec.warnings, "TEC_UNSUPPORTED_MODE"),
+        "app-path tec-cold-plate: TEC composes with the bath");
+  check(tec.tecStages.has_value() && tec.tecStages->size() == 1,
+        "app-path tec-cold-plate lands one TEC stage");
+  check(noCritical(tec.warnings), "app-path tec-cold-plate: no critical warning");
+
+  // sco2-block — supercritical R744 through the waterblock channel (EXPERIMENTAL).
+  cryo::PlateSimResult sco2 = runPresetAppPath(*props, "sco2-block", 0.001, in);
+  check(in.has_value() && in->channels.has_value() && in->channels->phase.has_value() &&
+            *in->channels->phase == cryo::ChannelPhase::Supercritical &&
+            in->channels->refrigerant == "R744",
+        "sco2-block assembles a supercritical R744 channel spec");
+  check(sco2.ok, "app-path sco2-block solves");
+  check(sco2.channels.has_value() && sco2.channels->phase.has_value() &&
+            *sco2.channels->phase == cryo::ChannelPhase::Supercritical,
+        "app-path sco2-block result is supercritical");
+  check(hasCode(sco2.warnings, "SC_EXPERIMENTAL"), "app-path sco2-block is loudly EXPERIMENTAL");
+  check(noCritical(sco2.warnings), "app-path sco2-block: no critical warning");
+}
+
+// E8β — the meshed Threadripper LOAD preset through the REAL native app path (applyPreset →
+// plate state (sources + ihsBlock) → plateInput → preparePlateRun → simulatePlate), the seam the
+// loadmap editor drives. The slab must reach the engine input, decorate the solve with the meshed
+// extras (onIhs / spreadRatio / split TIMs / e8-ihs provenance), and be BIT-IDENTICAL to a direct
+// engine call (no self-generated constants — the checkSolveForAppPath idiom); a solveFor
+// designation on a meshed source round-trips (D-E8-7). Web twin: src/store/ihsAppPath.test.ts.
+void checkIhsAppPath() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  const cryo::TriangleMesh mesh = cryo::plate::generateThreadripperPlate();
+  const cryo::plate::MeshBounds mb = cryo::plate::meshBounds(mesh);
+  const double plateW = mb.max[0] - mb.min[0];
+  const double plateD = mb.max[1] - mb.min[1];
+
+  const std::optional<cryo::app::PresetApplication> app =
+      cryo::app::applyPreset("threadripper", 1400.0, plateW, plateD);
+  check(app.has_value() && app->ihsBlock.has_value(),
+        "ihs app path: the meshed Threadripper preset centers a slab onto the plate");
+  if (!app.has_value() || !app->ihsBlock.has_value()) return;
+
+  cryo::app::AppState st;
+  st.plate.mesh = std::make_shared<const cryo::TriangleMesh>(mesh);
+  st.plate.voxelSize = 0.001;
+  st.plate.material = cryo::PlateMaterial{"Copper", 390};
+  st.plate.hCoolant = 10000;
+  st.plate.tcoolantMode = cryo::app::TcoolantMode::Manual;
+  st.plate.tcoolantManual = 300;
+  st.plate.wettedMode = cryo::WettedMode::InternalChannels;  // a D-E8-2 supported mode
+  st.plate.load.sources = app->sources;
+  st.plate.ihsBlock = app->ihsBlock;
+
+  const std::optional<cryo::PlateSimInput> input = st.plateInput();
+  check(input.has_value(), "ihs app path: the session assembles a plate input");
+  if (!input.has_value()) return;
+  check(input->ihsBlock.has_value() &&
+            input->ihsBlock->thicknessMm == app->ihsBlock->thicknessMm &&
+            input->ihsBlock->w == app->ihsBlock->w && input->ihsBlock->x == app->ihsBlock->x,
+        "ihs app path: the slab threads verbatim into plateInput");
+
+  cryostudio::PlatePrepResult prep = cryostudio::preparePlateRun(*props, *input);
+  cryo::PlateSimResult rApp = cryo::plate::simulatePlate(prep.input, prep.table, nullptr, {},
+                                                         prep.liquidTable, prep.scTable);
+  for (const cryo::SimWarning& w : prep.warnings) rApp.warnings.push_back(w);
+  check(rApp.ok, "ihs app path: the meshed E0 solve succeeds");
+  check(rApp.provenance.has_value() &&
+            rApp.provenance->engineVersion == std::string(cryo::E8_IHS_ENGINE_VERSION),
+        "ihs app path: the solve stamps e8-ihs provenance (slab active)");
+  check(rApp.contactSources.has_value() && rApp.contactSources->size() == 9,
+        "ihs app path: nine on-slab contact sources");
+  if (rApp.contactSources.has_value()) {
+    for (const cryo::ContactSourceResult& c : *rApp.contactSources) {
+      check(c.onIhs.has_value() && *c.onIhs && c.spreadRatio.has_value() && *c.spreadRatio > 1.0 &&
+                c.tim1R.has_value() && *c.tim1R > 0.0 && c.tim2R.has_value() && *c.tim2R > 0.0 &&
+                c.contactResistance == 0.0,
+            "ihs app path: every source carries the meshed split-TIM decoration");
+    }
+  }
+
+  // Bit-identical to a DIRECT engine call on the same input (no self-generated constant — the
+  // app-path threading is proven by equality with the engine, per the checkSolveForAppPath idiom).
+  cryo::PlateSimResult rDirect = cryo::plate::simulatePlate(*input, std::nullopt);
+  check(rDirect.contactSources.has_value() && rApp.contactSources.has_value() &&
+            rDirect.contactSources->size() == rApp.contactSources->size(),
+        "ihs app path: direct engine call agrees on the contact-source count");
+  if (rDirect.contactSources.has_value() && rApp.contactSources.has_value() &&
+      rDirect.contactSources->size() == rApp.contactSources->size()) {
+    bool identical = true;
+    for (size_t i = 0; i < rApp.contactSources->size(); ++i) {
+      const cryo::ContactSourceResult& a = (*rApp.contactSources)[i];
+      const cryo::ContactSourceResult& d = (*rDirect.contactSources)[i];
+      identical = identical && a.junctionTemp == d.junctionTemp && a.spreadRatio == d.spreadRatio &&
+                  a.tim1R == d.tim1R && a.tim2R == d.tim2R && a.onIhs == d.onIhs;
+    }
+    check(identical,
+          "ihs app path: app-path decoration is bit-identical to the direct engine call");
+  }
+
+  // solveFor on a meshed on-slab source round-trips: the objective reads the split-TIM junction
+  // (D-E8-7), so the found power puts the IO die's meshed junction at the limit.
+  st.plate.solveFor = cryo::app::SolveForUiState{true, "IO die", 360.0};
+  const std::optional<cryo::PlateSimInput> sfInput = st.plateInput();
+  check(sfInput.has_value() && sfInput->solveFor.has_value() &&
+            sfInput->solveFor->label == "IO die",
+        "ihs app path: session solveFor threads into the meshed plateInput");
+  if (sfInput.has_value()) {
+    cryostudio::PlatePrepResult sfPrep = cryostudio::preparePlateRun(*props, *sfInput);
+    cryo::PlateSimResult rSf = cryo::plate::simulatePlate(sfPrep.input, sfPrep.table, nullptr, {},
+                                                          sfPrep.liquidTable, sfPrep.scTable);
+    check(rSf.ok && rSf.solveForResult.has_value(),
+          "ihs app path: the meshed solveFor produces a result");
+    if (rSf.solveForResult.has_value() && rSf.contactSources.has_value()) {
+      const cryo::SolveForResult& sfr = *rSf.solveForResult;
+      check(sfr.label == "IO die", "ihs app path: solveFor matched the designated meshed source");
+      const cryo::ContactSourceResult* io = nullptr;
+      for (const cryo::ContactSourceResult& c : *rSf.contactSources)
+        if (c.label.has_value() && *c.label == "IO die") io = &c;
+      check(io != nullptr && io->onIhs.has_value() && *io->onIhs,
+            "ihs app path: the designated IO die solved on-slab");
+      // UNCONDITIONAL presence (β review presets NOTE-4): a future change leaving the field
+      // absent must fail here, never silently no-op the D-E8-7 regression check.
+      check(sfr.achievedJunctionTemp.has_value(),
+            "ihs app path: the meshed solveFor carries achievedJunctionTemp");
+      if (sfr.achievedJunctionTemp.has_value() && io != nullptr) {
+        check(std::abs(io->junctionTemp - *sfr.achievedJunctionTemp) < 1e-6,
+              "ihs app path: solveFor objective read the meshed junction (D-E8-7)");
+        check(std::abs(*sfr.achievedJunctionTemp - 360.0) < 0.1,
+              "ihs app path: the found power puts the meshed junction at the 360 K limit");
+      }
+    }
+  }
+}
+#endif  // CRYO_HAVE_COOLPROP
 
 cryo::PlateSimInput sampleInput() {
   cryo::PlateSimInput input;
@@ -56,5 +697,14 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   check(!solver.busy(), "busy clears after the batch only when no mailbox remains pending");
+
+#ifdef CRYO_HAVE_COOLPROP
+  checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap
+  checkSinglePhaseAppPath();    // the δ-final deferred BLOCKER — native sp app-path wiring
+  checkBathAppPath();           // cap-review MAJOR 1 — native bath app-path SatTable wiring
+  checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
+  checkShowcasePresetAppPaths(); // E7 — the four mode-showcase presets, app path
+  checkIhsAppPath();            // E8β — the meshed Threadripper preset through the app path
+#endif
   return failures == 0 ? 0 : 1;
 }

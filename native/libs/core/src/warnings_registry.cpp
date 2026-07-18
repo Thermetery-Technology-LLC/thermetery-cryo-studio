@@ -64,6 +64,19 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"CHANNEL_TABLE_MISSING", {kCrit}, "plate/index.ts"},   // index.ts:336 + worker/channelsPrep.ts:78
       {"ISOLATED_SOLID", {kWarn}, "plate/index.ts"},          // index.ts:363
 
+      // ---- E5γ solve-for-power (D-E5-6): plate/index.ts orchestrator ----
+      {"SOLVEFOR_BAD_SOURCE", {kCrit}, "plate/index.ts"},         // label matches != 1 rect / invalid limit
+      {"SOLVEFOR_LIMIT_UNREACHABLE", {kWarn}, "plate/index.ts"},  // Tj(0) > limit ⇒ allowable power 0
+      {"SOLVEFOR_NOT_CONVERGED", {kWarn}, "plate/index.ts"},      // non-finite probe / bracket or iteration cap
+
+      // ---- E8α meshed IHS (D-E8-1..4): plate/ihs/warnings.ts ----
+      // Cardinalities: PARTIAL_OVERLAP once/offending source (refuses); TIM_SPLIT_IGNORED
+      // once/offending source; THIN_GRID once/solve (non-refusing). D-E8γ-3: the D-E8-2
+      // IHS_WETTED_MODE_UNSUPPORTED row is RETIRED (all four wetted modes now support a slab).
+      {"IHS_PARTIAL_OVERLAP", {kCrit}, "plate/ihs/warnings.ts"},          // source straddles slab edge; refuse
+      {"IHS_TIM_SPLIT_IGNORED", {kWarn}, "plate/ihs/warnings.ts"},        // split TIMs / lumped R″ mismatch placement
+      {"IHS_THIN_GRID", {kWarn}, "plate/ihs/warnings.ts"},               // slab < 2 voxel layers
+
       // ---- E1 channel geometry / labeling: plate/channels/label.ts ----
       {"CHANNEL_PORT_LEAK", {kCrit}, "plate/channels/label.ts"},       // label.ts:292
       {"CHANNEL_PORT_SNAPPED", {kInfo}, "plate/channels/label.ts"},    // label.ts:382
@@ -108,6 +121,62 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"FLOODED_OVERCHARGED", {kWarn}, "plate/flooded/warnings.ts"},          // warnings.ts:142
       {"FLOODED_VOLUME_MISMATCH", {kInfo}, "plate/flooded/warnings.ts"},      // warnings.ts:158 (factory-only pin)
       {"FLOODED_LEVEL_NOT_CONVERGED", {kWarn}, "plate/flooded/warnings.ts"},  // warnings.ts:172
+
+      // ---- E7α bath family (LN2 pot / dry-ice bath): plate/bath/warnings.ts ----
+      // Code SET frozen at α.0 (D-E7-7). Severities pinned here; emission sites land across
+      // α.0 (dispatch), α.1 (solve), α.2 (outputs/decoration).
+      {"BATH_NO_INTERIOR_VOID", {kCrit}, "plate/bath/warnings.ts"},   // D-E7-18 no enclosed cavity
+      {"BATH_SOURCE_MISSING", {kCrit}, "plate/bath/warnings.ts"},     // input.bath unresolved
+      {"BATH_TABLE_MISSING", {kCrit}, "plate/bath/warnings.ts"},      // nucleatePool SatTable unavailable
+      {"BATH_EMPTY", {kCrit}, "plate/bath/warnings.ts"},             // zero/negative pour, level 0 (D-E7-3)
+      {"BATH_POURED_AMBIGUOUS", {kInfo}, "plate/bath/warnings.ts"},   // both volume+mass (D-E7-3a)
+      {"BATH_OVERFILLED", {kWarn}, "plate/bath/warnings.ts"},         // pour > interior free volume, level 1
+      {"BATH_NO_SUBMERGED", {kCrit}, "plate/bath/warnings.ts"},       // no submerged face, adiabatic vapor
+      {"BATH_OUTER_NOT_CONVERGED", {kWarn}, "plate/bath/warnings.ts"}, // outer CHT cap hit, best iterate
+      {"BATH_CHF_MARGIN", {kWarn, kCrit}, "plate/bath/warnings.ts"},  // >=0.7 warn / >=1.0 crit (LN2)
+      {"BATH_FILM_BOILING_RISK", {kWarn}, "plate/bath/warnings.ts"},  // peak superheat past nucleate validity
+      {"BATH_OPEN_ATMOSPHERE", {kInfo}, "plate/bath/warnings.ts"},    // LN2 open-atmosphere caveat
+      {"BATH_SLURRY_UNCERTAINTY", {kInfo}, "plate/bath/warnings.ts"}, // dry-ice slurry caveat
+      {"BATH_IPA_PROPS_RANGE", {kInfo}, "plate/bath/warnings.ts"},    // film-T outside IPA table band
+
+      // ---- E7ε loop discriminant + pressure semantics + fluid floors: plate/bath/warnings.ts ----
+      // Extends the α set (D-E7-22/23/24 rev). Emission sites land at ε.1 (matrix in outputs.ts +
+      // floor/loop refusals in couple.ts). Severities pinned here.
+      {"BATH_CONDENSER_ASSUMED", {kInfo}, "plate/bath/warnings.ts"},  // closed loop: ideal condenser (D-E7-22)
+      {"BATH_SUBAMBIENT_PUMPED", {kInfo}, "plate/bath/warnings.ts"},  // open + P < 95 kPa: sealed pumped pot
+      {"BATH_PRESSURIZED", {kInfo}, "plate/bath/warnings.ts"},        // open + P > 110 kPa: pressurized vessel
+      {"BATH_LOOP_INVALID", {kCrit}, "plate/bath/warnings.ts"},       // closed + naturalConvection: refuse
+      {"BATH_LOWPR_COOPER", {kWarn}, "plate/bath/warnings.ts"},       // pr < COOPER_PR_FLOOR: extrapolated
+      {"BATH_BELOW_FLUID_FLOOR", {kCrit}, "plate/bath/warnings.ts"},  // P < fluid triple/band floor: refuse
+      {"BATH_NEAR_FLUID_FLOOR", {kInfo}, "plate/bath/warnings.ts"},   // P within margin of the floor: caveat
+
+      // ---- E7β single-phase waterblock: plate/channels/singlePhase/warnings.ts ----
+      // Code SET frozen at β.0 (D-E7-10). LEDINEGG_RISK is DROPPED on this path (review physics#9);
+      // FLOW_MALDISTRIBUTION / CHANNEL_SPLIT_NOT_CONVERGED / CHANNEL_OUTER_NOT_CONVERGED are reused.
+      {"SP_PROPS_RANGE", {kCrit}, "plate/channels/singlePhase/warnings.ts"},    // LiquidPropTable build fail → uniform-h fallback
+      {"SP_BOILING_ONSET", {kWarn}, "plate/channels/singlePhase/warnings.ts"},  // local T_w > Tsat(P): coolant boiling
+      {"SP_HIGH_EXIT_DT", {kInfo}, "plate/channels/singlePhase/warnings.ts"},   // exit ΔT a large fraction of subcooling
+
+      // ---- E7γ TEC (Peltier) stage: plate/tec/warnings.ts ----
+      // Code SET frozen at γ.0 (D-E7-14), extended by one post-γ-review (D-E7-14 rev.):
+      // TEC_UNSUPPORTED_MODE (BLOCKER 1). Severities pinned here.
+      {"TEC_OVERCURRENT", {kWarn}, "plate/tec/warnings.ts"},              // I > Imax (D-E7-14)
+      {"TEC_DELTA_T_EXCEEDED", {kWarn, kCrit}, "plate/tec/warnings.ts"},  // near/at ΔTmax by margin
+      {"TEC_NO_COOLING", {kWarn}, "plate/tec/warnings.ts"},              // lift Th-Tc <= 0, over-driven
+      {"TEC_THERMAL_RUNAWAY", {kCrit}, "plate/tec/warnings.ts"},         // 1 - A*C <= 0 (D-E7-20)
+      {"TEC_DATASHEET_INCONSISTENT", {kInfo}, "plate/tec/warnings.ts"},  // qMax cross-check (D-E7-12)
+      {"TEC_NOT_CONVERGED", {kWarn}, "plate/tec/warnings.ts"},           // folded base-loop cap hit
+      {"TEC_UNSUPPORTED_MODE", {kCrit}, "plate/tec/warnings.ts"},        // tec on E1/sp/sc/E4 (D-E7-14 rev.; sp joined at the β+γ integration, sc at the ζ integration)
+
+      // ---- E7ζ supercritical sCO2 channels: plate/channels/supercritical/warnings.ts ----
+      // Code SET frozen at ζ.0 (D-E7-28/29). SC_EXPERIMENTAL is ALWAYS on a supercritical-solved
+      // result and NEVER on the SC_SUBCRITICAL_PRESSURE refusal (present-IFF-solve-produced-result).
+      {"SC_EXPERIMENTAL", {kInfo}, "plate/channels/supercritical/warnings.ts"},          // the EXPERIMENTAL badge
+      {"SC_SUBCRITICAL_PRESSURE", {kCrit}, "plate/channels/supercritical/warnings.ts"},  // P <= Pcrit refusal
+      {"SC_DETERIORATION_RISK", {kWarn}, "plate/channels/supercritical/warnings.ts"},    // SBO > 5.126e-4 (Zhu 2019)
+      {"SC_PSEUDOCRITICAL_CROSSED", {kInfo}, "plate/channels/supercritical/warnings.ts"}, // bulk T crossed Tpc
+      {"SC_PROPS_RANGE", {kCrit, kInfo}, "plate/channels/supercritical/warnings.ts"},    // build fail (crit) / clamp (info)
+      {"SC_LOW_RE", {kInfo}, "plate/channels/supercritical/warnings.ts"},                // Re_b < 4000 laminar fallback
   };
   return kRegistry;
 }

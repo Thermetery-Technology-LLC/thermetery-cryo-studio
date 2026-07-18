@@ -126,12 +126,19 @@ WettedMode parseWettedMode(const std::string& s) {
   if (s == "internalChannels") return WettedMode::InternalChannels;
   if (s == "allExceptBase") return WettedMode::AllExceptBase;
   if (s == "floodedPool") return WettedMode::FloodedPool;  // design v5 (E4/P1)
+  if (s == "bath") return WettedMode::Bath;                // E7α (D-E7-1)
   throw std::runtime_error("unknown WettedMode: " + s);
 }
 BoilingCorrelation parseBoilingCorrelation(const std::string& s) {
   if (s == "gungorWinterton") return BoilingCorrelation::GungorWinterton;
   if (s == "kandlikar") return BoilingCorrelation::Kandlikar;
   throw std::runtime_error("unknown BoilingCorrelation: " + s);
+}
+ChannelPhase parseChannelPhase(const std::string& s) {
+  if (s == "twoPhase") return ChannelPhase::TwoPhase;
+  if (s == "singlePhase") return ChannelPhase::SinglePhase;
+  if (s == "supercritical") return ChannelPhase::Supercritical;  // E7ζ (D-E7-25)
+  throw std::runtime_error("unknown ChannelPhase: " + s);
 }
 
 // ============================================================================================
@@ -167,12 +174,16 @@ void to_json(json& j, const ResultProvenance& v) {
            {"deterministic", v.deterministicByte ? "byte" : "device-stable"},
            {"engineVersion", v.engineVersion},
            {"audits", v.audits}};
+  writeOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ — absent ⇒ key absent
+  writeOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α — absent ⇒ key absent
 }
 void from_json(const json& j, ResultProvenance& v) {
   v.backend = parseBackend(j.at("backend").get<std::string>());
   v.precisionF64 = j.value("precision", std::string{"f64"}) == "f64";
   v.deterministicByte = j.value("deterministic", std::string{"byte"}) == "byte";
   v.engineVersion = j.value("engineVersion", std::string{});
+  readOpt(j, "tecEngineVersion", v.tecEngineVersion);  // E7γ
+  readOpt(j, "ihsEngineVersion", v.ihsEngineVersion);  // E8α
   v.audits = j.value("audits", std::vector<SolveAudit>{});
 }
 
@@ -557,10 +568,29 @@ void from_json(const json& j, SystemResult& v) {
 // ============================================================================================
 // plate / channels: inputs
 // ============================================================================================
+// E7γ (D-E7-11): TEC datasheet maxima + drive. Nested inside HeatSourceRect.tec; `modules` is the
+// only optional field (absent ⇒ key absent ⇒ default 1 in the engine). Mirror of the TS shape.
+void to_json(json& j, const TecStageSpec& v) {
+  j = json{{"qMax", v.qMax}, {"dtMax", v.dtMax}, {"iMax", v.iMax},
+           {"vMax", v.vMax}, {"thRef", v.thRef}, {"current", v.current}};
+  writeOpt(j, "modules", v.modules);
+}
+void from_json(const json& j, TecStageSpec& v) {
+  v.qMax = j.value("qMax", 0.0);
+  v.dtMax = j.value("dtMax", 0.0);
+  v.iMax = j.value("iMax", 0.0);
+  v.vMax = j.value("vMax", 0.0);
+  v.thRef = j.value("thRef", 0.0);
+  v.current = j.value("current", 0.0);
+  readOpt(j, "modules", v.modules);
+}
 void to_json(json& j, const HeatSourceRect& v) {
   j = json{{"x", v.x}, {"y", v.y}, {"w", v.w}, {"d", v.d}, {"power", v.power}};
   writeOpt(j, "label", v.label);
   writeOpt(j, "contactResistance", v.contactResistance);  // E5/α — absent ⇒ key absent
+  writeOpt(j, "tec", v.tec);  // E7γ — nested TecStageSpec, absent ⇒ key absent
+  writeOpt(j, "tim1R", v.tim1R);  // E8/α — split TIMs, absent ⇒ key absent
+  writeOpt(j, "tim2R", v.tim2R);  // E8/α
 }
 void from_json(const json& j, HeatSourceRect& v) {
   v.x = j.value("x", 0.0);
@@ -570,6 +600,19 @@ void from_json(const json& j, HeatSourceRect& v) {
   v.power = j.value("power", 0.0);
   readOpt(j, "label", v.label);
   readOpt(j, "contactResistance", v.contactResistance);  // E5/α
+  readOpt(j, "tec", v.tec);  // E7γ
+  readOpt(j, "tim1R", v.tim1R);  // E8/α
+  readOpt(j, "tim2R", v.tim2R);  // E8/α
+}
+void to_json(json& j, const IhsBlockSpec& v) {  // E8/α (D-E8-1)
+  j = json{{"x", v.x}, {"y", v.y}, {"w", v.w}, {"d", v.d}, {"thicknessMm", v.thicknessMm}};
+}
+void from_json(const json& j, IhsBlockSpec& v) {
+  v.x = j.value("x", 0.0);
+  v.y = j.value("y", 0.0);
+  v.w = j.value("w", 0.0);
+  v.d = j.value("d", 0.0);
+  v.thicknessMm = j.value("thicknessMm", 0.0);
 }
 void to_json(json& j, const LoadMap& v) { j = json{{"sources", v.sources}}; }
 void from_json(const json& j, LoadMap& v) {
@@ -616,6 +659,8 @@ void to_json(json& j, const ChannelFlowSpec& v) {
   writeOpt(j, "inletQuality", v.inletQuality);
   if (v.correlation.has_value()) j["correlation"] = toString(*v.correlation);
   writeOpt(j, "maxOuterIterations", v.maxOuterIterations);
+  if (v.phase.has_value()) j["phase"] = toString(*v.phase);
+  writeOpt(j, "inletTemperature", v.inletTemperature);
 }
 void from_json(const json& j, ChannelFlowSpec& v) {
   v.refrigerant = j.value("refrigerant", std::string{});
@@ -629,6 +674,10 @@ void from_json(const json& j, ChannelFlowSpec& v) {
   if (it != j.end() && !it->is_null()) v.correlation = parseBoilingCorrelation(it->get<std::string>());
   else v.correlation.reset();
   readOpt(j, "maxOuterIterations", v.maxOuterIterations);
+  auto pit = j.find("phase");
+  if (pit != j.end() && !pit->is_null()) v.phase = parseChannelPhase(pit->get<std::string>());
+  else v.phase.reset();
+  readOpt(j, "inletTemperature", v.inletTemperature);
 }
 
 // ============================================================================================
@@ -666,6 +715,7 @@ void to_json(json& j, const ChannelResult& v) {
            {"qpp", writeF64ArrayNaN(v.qpp)}};
   writeNullableD(j, "exitQuality", v.exitQuality);
   writeNullableD(j, "dryoutS", v.dryoutS);
+  if (v.phase.has_value()) j["phase"] = toString(*v.phase);
 }
 void from_json(const json& j, ChannelResult& v) {
   v.id = j.value("id", 0);
@@ -688,6 +738,9 @@ void from_json(const json& j, ChannelResult& v) {
   readF64ArrayNaN(j, "P", v.P);
   readF64ArrayNaN(j, "Tf", v.Tf);
   readF64ArrayNaN(j, "qpp", v.qpp);
+  auto pit = j.find("phase");
+  if (pit != j.end() && !pit->is_null()) v.phase = parseChannelPhase(pit->get<std::string>());
+  else v.phase.reset();
 }
 
 void to_json(json& j, const PlateChannelsResult& v) {
@@ -701,6 +754,8 @@ void to_json(json& j, const PlateChannelsResult& v) {
            {"converged", v.converged},
            {"channelId", v.channelId},
            {"sBin", v.sBin}};
+  if (v.phase.has_value()) j["phase"] = toString(*v.phase);
+  writeOpt(j, "mixedExitTemperature", v.mixedExitTemperature);
 }
 void from_json(const json& j, PlateChannelsResult& v) {
   v.channels = j.value("channels", std::vector<ChannelResult>{});
@@ -713,6 +768,10 @@ void from_json(const json& j, PlateChannelsResult& v) {
   v.converged = j.value("converged", false);
   v.channelId = j.value("channelId", std::vector<int32_t>{});
   v.sBin = j.value("sBin", std::vector<int16_t>{});
+  auto pit = j.find("phase");
+  if (pit != j.end() && !pit->is_null()) v.phase = parseChannelPhase(pit->get<std::string>());
+  else v.phase.reset();
+  readOpt(j, "mixedExitTemperature", v.mixedExitTemperature);
 }
 
 // ============================================================================================
@@ -737,6 +796,9 @@ void to_json(json& j, const SatTable& v) {
            {"cpF", v.cpF},
            {"cpG", v.cpG},
            {"sigma", v.sigma}};
+  // E8γ (D-E8γ-4, γ-review lens2 NOTE-2): present-IFF-false, matching types.hpp/types.ts —
+  // every embedded/serialized table today is Full (flag absent), so this emits no key for them.
+  writeOpt(j, "transportValid", v.transportValid);
 }
 void from_json(const json& j, SatTable& v) {
   v.fluid = j.value("fluid", std::string{});
@@ -757,6 +819,7 @@ void from_json(const json& j, SatTable& v) {
   v.cpF = j.value("cpF", std::vector<double>{});
   v.cpG = j.value("cpG", std::vector<double>{});
   v.sigma = j.value("sigma", std::vector<double>{});
+  readOpt(j, "transportValid", v.transportValid);  // E8γ (D-E8γ-4) — absent ⇔ nullopt
 }
 
 }  // namespace cryo

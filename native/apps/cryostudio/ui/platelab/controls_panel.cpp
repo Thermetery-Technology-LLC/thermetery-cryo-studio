@@ -85,13 +85,14 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
   const ChannelsCardPresentation presentation =
       channelsCardPresentation(st.plate.wettedMode, channels, hasMesh, hasCycle);
   const bool isFlooded = presentation.isFlooded;
+  const bool isBath = presentation.isBath;
   const bool enabledAtFrameStart = channels.enabled;
   const ChannelsSource sourceAtFrameStart = channels.source;
   PlateChannelsValuePatch valuePatch;
 
   beginCardGroup();
   mutedText("Refrigerant channels");
-  if (!isFlooded) {
+  if (!isFlooded && !isBath) {
     ImGui::SameLine();
     bool enabledChoice = enabledAtFrameStart;
     if (checkboxLine("ch-enable", "enable", enabledChoice,
@@ -104,7 +105,10 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     hintText("Load a mesh to designate ports and run the per-channel march.");
   }
 
-  if (isFlooded) {
+  if (isBath) {
+    hintText("Bath cooling is configured in the Plate sim panel above — the per-channel march "
+             "never runs in bath mode.");
+  } else if (isFlooded) {
     // ---- Pool source ----
     mutedText("Pool source");
     ImGui::PushID("ch-source");
@@ -142,74 +146,153 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
     hintText("Sets the pool state for the flooded solve — the per-channel march never runs in "
              "flooded pool mode.");
   } else if (presentation.showChannelMarchFields) {
-    // ---- Inlet state source ----
-    mutedText("Inlet state source");
-    ImGui::PushID("ch-source");
+    // ---- Coolant phase (E7β + E7ζ) ----
+    mutedText("Coolant phase");
+    ImGui::PushID("ch-phase");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    if (ImGui::BeginCombo("##c", sourceAtFrameStart == ChannelsSource::FromCycle ? "From cycle"
-                                                                                    : "Manual")) {
-      if (ImGui::Selectable("From cycle", sourceAtFrameStart == ChannelsSource::FromCycle)) {
-        if (sourceAtFrameStart != ChannelsSource::FromCycle)
-          intent.channelsSource = ChannelsSource::FromCycle;
+    const bool spNow = channels.phase == cryo::ChannelPhase::SinglePhase;
+    const bool scNow = channels.phase == cryo::ChannelPhase::Supercritical;
+    if (ImGui::BeginCombo("##c", scNow   ? "Supercritical (experimental, sCO₂)"
+                                 : spNow ? "Single-phase (waterblock)"
+                                         : "Two-phase (boiling refrigerant)")) {
+      if (ImGui::Selectable("Two-phase (boiling refrigerant)", !spNow && !scNow) &&
+          (spNow || scNow)) {
+        valuePatch.phase = cryo::ChannelPhase::TwoPhase;
       }
-      if (ImGui::Selectable("Manual", sourceAtFrameStart == ChannelsSource::Manual)) {
-        if (sourceAtFrameStart != ChannelsSource::Manual)
-          intent.channelsSource = ChannelsSource::Manual;
+      if (ImGui::Selectable("Single-phase (waterblock)", spNow) && !spNow) {
+        valuePatch.phase = cryo::ChannelPhase::SinglePhase;
+      }
+      if (ImGui::Selectable("Supercritical (experimental, sCO₂)", scNow) && !scNow) {
+        valuePatch.phase = cryo::ChannelPhase::Supercritical;
       }
       ImGui::EndCombo();
     }
     ImGui::PopID();
-    if (presentation.showSourceMissingHint) {
-      hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
-    }
 
-    if (sourceAtFrameStart == ChannelsSource::Manual) {
-      // ---- Refrigerant (free text) ----
-      drawManualRefrigerantField(channels, valuePatch);
+    if (presentation.isSupercritical) {
+      // ---- E7ζ supercritical fields (fixed CO₂, inlet T + mass flow + operating P) ----
+      mutedText("Coolant fluid");
+      hintText("CO₂ (R744)");
 
-      // ---- Mass flow ṁ ----
+      mutedText("Inlet temperature");
+      if (auto v = plateNumberField(ui, "Supercritical inlet temperature",
+                                    cryo::app::toC(channels.inletTemperature), 1, -20.0, 300.0,
+                                    "°C")) {
+        valuePatch.inletTemperature = cryo::app::fromC(*v);
+      }
+      hintText("Bulk inlet above the critical point stays a single dense phase.");
+
       mutedText("Mass flow ṁ");
-      if (auto v = plateNumberField(ui, "Manual refrigerant mass flow",
+      if (auto v = plateNumberField(ui, "Supercritical mass flow",
                                     cryo::app::toGs(channels.mdotManual), 2, 0.01, 100000.0,
                                     "g/s")) {
         valuePatch.mdotManual = fromGs(*v);
       }
 
-      // ---- Inlet pressure ----
-      mutedText("Inlet pressure");
-      if (auto v = plateNumberField(ui, "Manual inlet pressure",
+      mutedText("Operating pressure");
+      if (auto v = plateNumberField(ui, "Supercritical operating pressure",
                                     cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
                                     2000.0, "bar")) {
         valuePatch.inletPressureManual = cryo::app::fromBar(*v);
       }
+      hintText("Must exceed the CO₂ critical pressure — a sub-critical operating pressure is "
+               "refused before the solve.");
+    } else if (presentation.isSinglePhase) {
+      // ---- Single-phase waterblock fields (fixed Water, inlet T + mass flow) ----
+      mutedText("Coolant fluid");
+      hintText("Water (R718)");
 
-      // ---- Inlet quality ----
-      mutedText("Inlet quality");
-      if (auto v = plateNumberField(ui, "Manual inlet vapor quality",
-                                    channels.inletQualityManual, 2, 0.0, 1.0, nullptr)) {
-        valuePatch.inletQualityManual = *v;
+      mutedText("Inlet temperature");
+      if (auto v = plateNumberField(ui, "Single-phase inlet temperature",
+                                    cryo::app::toC(channels.inletTemperature), 1, 0.0, 95.0,
+                                    "°C")) {
+        valuePatch.inletTemperature = cryo::app::fromC(*v);
       }
-      hintText("0 = saturated liquid, 1 = saturated vapor.");
-    }
+      hintText("Subcooled water inlet; the die temperature rises above it.");
 
-    // ---- Boiling correlation ----
-    mutedText("Boiling correlation");
-    ImGui::PushID("ch-corr");
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
-    if (ImGui::BeginCombo("##c", channels.correlation == BoilingCorrelation::GungorWinterton
-                                      ? "Gungor–Winterton (default)"
-                                      : "Kandlikar (cross-check)")) {
-      if (ImGui::Selectable("Gungor–Winterton (default)",
-                            channels.correlation == BoilingCorrelation::GungorWinterton)) {
-        intent.channelsCorrelation = BoilingCorrelation::GungorWinterton;
+      mutedText("Mass flow ṁ");
+      if (auto v = plateNumberField(ui, "Single-phase mass flow",
+                                    cryo::app::toGs(channels.mdotManual), 2, 0.01, 100000.0,
+                                    "g/s")) {
+        valuePatch.mdotManual = fromGs(*v);
       }
-      if (ImGui::Selectable("Kandlikar (cross-check)",
-                            channels.correlation == BoilingCorrelation::Kandlikar)) {
-        intent.channelsCorrelation = BoilingCorrelation::Kandlikar;
+
+      mutedText("Inlet pressure");
+      if (auto v = plateNumberField(ui, "Single-phase inlet pressure",
+                                    cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
+                                    2000.0, "bar")) {
+        valuePatch.inletPressureManual = cryo::app::fromBar(*v);
       }
-      ImGui::EndCombo();
+    } else {
+      // ---- Inlet state source ----
+      mutedText("Inlet state source");
+      ImGui::PushID("ch-source");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::BeginCombo("##c", sourceAtFrameStart == ChannelsSource::FromCycle ? "From cycle"
+                                                                                      : "Manual")) {
+        if (ImGui::Selectable("From cycle", sourceAtFrameStart == ChannelsSource::FromCycle)) {
+          if (sourceAtFrameStart != ChannelsSource::FromCycle)
+            intent.channelsSource = ChannelsSource::FromCycle;
+        }
+        if (ImGui::Selectable("Manual", sourceAtFrameStart == ChannelsSource::Manual)) {
+          if (sourceAtFrameStart != ChannelsSource::Manual)
+            intent.channelsSource = ChannelsSource::Manual;
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
+      if (presentation.showSourceMissingHint) {
+        hintText("No cycle result yet — run the cycle in Builder, or switch to Manual.");
+      }
+
+      if (presentation.showTwoPhaseSourceFields) {
+        // ---- Refrigerant (free text) ----
+        drawManualRefrigerantField(channels, valuePatch);
+
+        // ---- Mass flow ṁ ----
+        mutedText("Mass flow ṁ");
+        if (auto v = plateNumberField(ui, "Manual refrigerant mass flow",
+                                      cryo::app::toGs(channels.mdotManual), 2, 0.01, 100000.0,
+                                      "g/s")) {
+          valuePatch.mdotManual = fromGs(*v);
+        }
+
+        // ---- Inlet pressure ----
+        mutedText("Inlet pressure");
+        if (auto v = plateNumberField(ui, "Manual inlet pressure",
+                                      cryo::app::toBar(channels.inletPressureManual), 2, 0.1,
+                                      2000.0, "bar")) {
+          valuePatch.inletPressureManual = cryo::app::fromBar(*v);
+        }
+
+        // ---- Inlet quality ----
+        mutedText("Inlet quality");
+        if (auto v = plateNumberField(ui, "Manual inlet vapor quality",
+                                      channels.inletQualityManual, 2, 0.0, 1.0, nullptr)) {
+          valuePatch.inletQualityManual = *v;
+        }
+        hintText("0 = saturated liquid, 1 = saturated vapor.");
+      }
+
+      // ---- Boiling correlation ----
+      mutedText("Boiling correlation");
+      ImGui::PushID("ch-corr");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      if (ImGui::BeginCombo("##c", channels.correlation == BoilingCorrelation::GungorWinterton
+                                        ? "Gungor–Winterton (default)"
+                                        : "Kandlikar (cross-check)")) {
+        if (ImGui::Selectable("Gungor–Winterton (default)",
+                              channels.correlation == BoilingCorrelation::GungorWinterton)) {
+          intent.channelsCorrelation = BoilingCorrelation::GungorWinterton;
+        }
+        if (ImGui::Selectable("Kandlikar (cross-check)",
+                              channels.correlation == BoilingCorrelation::Kandlikar)) {
+          intent.channelsCorrelation = BoilingCorrelation::Kandlikar;
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
     }
-    ImGui::PopID();
 
     // ---- Port regions ----
     mutedText("Port regions");
@@ -379,11 +462,35 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     mutedText("Wetted surfaces");
     ImGui::PushID("wetted");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    using cryo::BathFamily;
+    // E7δ/ε bath-selection registry (regress#5) — the shared byte-twin of platePanelModel.ts
+    // BATH_SELECTIONS (bathSelections() in plate_panel_model, also used by the result title). ONE
+    // row per shipped (family, fluid) bath configuration; ε adds a fluid by adding a row THERE and
+    // in the web table, with no selector-logic edit. The preview/selected state keys on the
+    // (family, fluid) pair — exact match first, then the family's first row.
+    const std::vector<BathSelection>& kBathSelections = bathSelections();
+    // Resolve the active bath row (exact (family,fluid) ?? first-of-family ?? first) — mirror of
+    // wettedSelectionValue. Also gives each Selectable its selected highlight.
+    const BathSelection* activeBath = nullptr;
+    if (plate.wettedMode == WettedMode::Bath) {
+      const BathSelection* byFamily = nullptr;
+      for (const BathSelection& s : kBathSelections) {
+        if (s.family == plate.channels.bathFamily) {
+          if (byFamily == nullptr) byFamily = &s;
+          if (plate.channels.bathFluid == s.fluid) {
+            activeBath = &s;
+            break;
+          }
+        }
+      }
+      if (activeBath == nullptr) activeBath = byFamily != nullptr ? byFamily : &kBathSelections[0];
+    }
     const char* preview = "Internal channels";
     switch (plate.wettedMode) {
       case WettedMode::InternalChannels: preview = "Internal channels"; break;
       case WettedMode::AllExceptBase: preview = "All except base"; break;
       case WettedMode::FloodedPool: preview = "Flooded pool"; break;
+      case WettedMode::Bath: preview = activeBath->label; break;
     }
     if (ImGui::BeginCombo("##c", preview)) {
       if (ImGui::Selectable("Internal channels", plate.wettedMode == WettedMode::InternalChannels)) {
@@ -397,6 +504,16 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       if (ImGui::Selectable("Flooded pool", plate.wettedMode == WettedMode::FloodedPool)) {
         if (plate.wettedMode != WettedMode::FloodedPool)
           controlIntent.wettedMode = WettedMode::FloodedPool;
+      }
+      // Each bath entry carries the family AND its shipped fluid from the registry (v1: one per family).
+      for (const BathSelection& s : kBathSelections) {
+        const bool selected = activeBath == &s;
+        if (ImGui::Selectable(s.label, selected) && !selected) {
+          controlIntent.wettedMode = WettedMode::Bath;
+          plate.channels.bathFamily = s.family;
+          plate.channels.bathFluid = s.fluid;
+          inputChanged = true;
+        }
       }
       ImGui::EndCombo();
     }
@@ -438,6 +555,93 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       hintText("Pool refrigerant + pressure come from the Channels source fields (manual or "
                "from cycle).");
     }
+
+    // ---- E7δ bath controls (mirror of ControlsPanel.tsx bath block) ----
+    if (plate.wettedMode == WettedMode::Bath) {
+      cryo::app::PlateChannelsUI& ch = plate.channels;
+
+      mutedText("Bath fluid");
+      hintText(ch.bathFluid);
+
+      if (ch.bathFamily == cryo::BathFamily::NucleatePool) {
+        mutedText("Pool pressure");
+        if (auto v = plateNumberField(ui, "Bath pool pressure", cryo::app::toBar(ch.bathPressure), 2,
+                                      0.01, 2000.0, "bar")) {
+          ch.bathPressure = cryo::app::fromBar(*v);
+          inputChanged = true;
+        }
+        hintText("Open-pot pressure; the pool boils at Tsat of this pressure.");
+        if (auto note = bathPressureFloorNote(ch.bathFluid, ch.bathPressure)) warnText(*note);
+
+        // E7ε vapor loop (D-E7-22): open (boil-off vents) vs closed (ideal condenser). nucleatePool
+        // only — closed + naturalConvection is refused by the engine (BATH_LOOP_INVALID).
+        mutedText("Vapor loop");
+        ImGui::PushID("bath-loop");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        const bool closed = ch.bathLoop == cryo::BathLoop::Closed;
+        if (ImGui::BeginCombo("##c", closed ? "Closed — condenser returns condensate"
+                                            : "Open — boil-off vents")) {
+          if (ImGui::Selectable("Open — boil-off vents", !closed) && closed) {
+            ch.bathLoop = cryo::BathLoop::Open;
+            inputChanged = true;
+          }
+          if (ImGui::Selectable("Closed — condenser returns condensate", closed) && !closed) {
+            ch.bathLoop = cryo::BathLoop::Closed;
+            inputChanged = true;
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        hintText(closed
+                     ? "Closed loop: nothing is consumed — the boil-off is the vapor-generation rate."
+                     : "Open pot: boil-off leaves the system (time-to-dry applies).");
+      } else {
+        mutedText("Bath temperature");
+        if (auto v = plateNumberField(ui, "Bath bulk temperature", cryo::app::toC(ch.bathTemp), 1,
+                                      -120.0, 40.0, "°C")) {
+          ch.bathTemp = cryo::app::fromC(*v);
+          inputChanged = true;
+        }
+        hintText("Fixed bath bulk temperature (dry-ice/IPA slurry ≈ −78.5 °C).");
+      }
+
+      mutedText("Poured amount");
+      ImGui::PushID("bath-basis");
+      ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+      const bool massBasis = ch.bathPouredBasis == "mass";
+      if (ImGui::BeginCombo("##c", massBasis ? "by mass" : "by volume")) {
+        if (ImGui::Selectable("by volume", !massBasis) && massBasis) {
+          ch.bathPouredBasis = "volume";
+          ch.bathPouredValue = defaultPouredValue(false);
+          inputChanged = true;
+        }
+        if (ImGui::Selectable("by mass", massBasis) && !massBasis) {
+          ch.bathPouredBasis = "mass";
+          ch.bathPouredValue = defaultPouredValue(true);
+          inputChanged = true;
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::PopID();
+      if (massBasis) {
+        if (auto v = plateNumberField(ui, "Poured mass", cryo::app::toGs(ch.bathPouredValue), 1, 0.1,
+                                      1000000.0, "g")) {
+          ch.bathPouredValue = fromGs(*v);
+          inputChanged = true;
+        }
+      } else {
+        if (auto v = plateNumberField(ui, "Poured volume", cryo::app::toCm3(ch.bathPouredValue), 1,
+                                      0.1, 1000000.0, "mL")) {
+          ch.bathPouredValue = cryo::app::fromCm3(*v);
+          inputChanged = true;
+        }
+      }
+
+      if (!ch.bathSeal.has_value()) {
+        warnText("No interior cavity seal set — load a pot design preset so the bath solve can "
+                 "classify the enclosed cavity.");
+      }
+    }
   }
 
   // ---- Voxel size ----
@@ -454,6 +658,75 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       std::string note = "grid ≈ " + formatGridCells(*cellEstimate) + " cells";
       if (const std::optional<std::string> cap = gridCellCapNote(*cellEstimate)) note += *cap;
       hintText(note);
+    }
+  }
+
+  // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----
+  {
+    cryo::app::SolveForUiState& sf = plate.solveFor;
+    const std::vector<std::string> labels = solveForSourceLabels(plate.load);
+
+    // Header + enable toggle on ONE wrap-aware row (the chipSameLineWrap idiom): the toggle drops
+    // to a fresh line if it would clip past the panel edge at the 340·uiScale narrow width, so no
+    // field is hidden behind an (absent) horizontal scrollbar.
+    mutedText("Solve for power");
+    {
+      const ImGuiStyle& style = ImGui::GetStyle();
+      // One toggle cell = [checkbox square (frame height)][SameLine gap]["enable" text], with
+      // ItemInnerSpacing.x as conservative headroom — composed through the SHARED
+      // plateRowCellWidth so the plate_panel_model wrap-plan test drives the same expression
+      // with representative widths (γ-UI review MINOR-1; the kLoadMapFieldWidthPx precedent).
+      const float toggleW =
+          plateRowCellWidth(ImGui::GetFrameHeight(), style.ItemSpacing.x,
+                            ImGui::CalcTextSize("enable").x, style.ItemInnerSpacing.x, 0.0f);
+      ImGui::SameLine();
+      if (plateRowWrapBefore(ImGui::GetContentRegionAvail().x, toggleW)) ImGui::NewLine();
+      bool en = sf.enabled;
+      if (checkboxLine("solvefor-enable", "enable", en)) {
+        if (en) {
+          // Default the designated source to the first labeled source when none is chosen (or the
+          // chosen label no longer exists), so a one-click enable is immediately runnable.
+          bool present = false;
+          for (const std::string& l : labels)
+            if (l == sf.label) { present = true; break; }
+          if (!present) sf.label = labels.empty() ? std::string() : labels.front();
+        }
+        sf.enabled = en;
+        inputChanged = true;
+      }
+    }
+    hintText("Solve for the allowable power of a designated source under a "
+             "junction-temperature limit.");
+
+    if (sf.enabled) {
+      if (!labels.empty()) {
+        mutedText("Designated source");
+        ImGui::PushID("solvefor-src");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (ImGui::BeginCombo("##c", sf.label.c_str())) {
+          for (std::size_t i = 0; i < labels.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(labels[i].c_str(), labels[i] == sf.label) &&
+                labels[i] != sf.label) {
+              sf.label = labels[i];
+              inputChanged = true;
+            }
+            ImGui::PopID();
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::PopID();
+
+        mutedText("Max junction temperature");
+        if (auto v = plateNumberField(ui, "Max junction temperature",
+                                      cryo::app::toC(sf.maxJunctionTemp), 1, -150.0, 500.0,
+                                      "°C")) {
+          sf.maxJunctionTemp = cryo::app::fromC(*v);
+          inputChanged = true;
+        }
+      } else {
+        warnText("Label a heat source to designate it as the solve-for source.");
+      }
     }
   }
 

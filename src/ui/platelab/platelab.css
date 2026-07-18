@@ -551,6 +551,51 @@
   font-size: 10px;
 }
 
+/* E5β: the per-source stack-calculator block — a toggle plus, when open, the TIM/IHS stack
+   picks, the unit-labeled per-layer breakdown lines, and the Apply-to-R″ write. */
+.src-calc {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border, #444);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.src-calc-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.src-calc-grid select {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.src-calc-row {
+  display: block;
+}
+
+.src-calc .pl-btn {
+  align-self: flex-start;
+}
+
+/* E7γ: the per-source TEC (Peltier) stage block — a toggle plus, when on, a datasheet-maxima grid. */
+.src-tec {
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border, #444);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.src-tec-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .lm-footer {
   display: flex;
   align-items: center;
@@ -815,4 +860,93 @@
 .pl-apply-status {
   margin-top: 6px;
   font-size: 12px;
+}
+
+/* ---- section-slice viewer (SliceView.tsx) ---- */
+.slice-panel {
+  flex: 0 0 auto;
+}
+
+.slice-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.slice-controls .vp-seg {
+  flex: 0 0 auto;
+}
+
+.slice-pos {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.slice-pos input[type='range'] {
+  flex: 1;
+  min-width: 60px;
+}
+
+.slice-stream-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.slice-canvas-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.slice-canvas,
+.slice-streamlines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--radius) * 0.5);
+}
+
+.slice-canvas {
+  border: 1px solid var(--border);
+  image-rendering: pixelated;
+  background: var(--panel-2);
+  cursor: crosshair;
+}
+
+/* Overlay strokes sit above the field; hover must still reach the base canvas. */
+.slice-streamlines {
+  pointer-events: none;
+}
+
+.slice-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Swatch fill is set inline from tempColor (SliceView.buildLegendGradient) so it
+   cannot drift from the painter; only the frame lives here. */
+.slice-grad {
+  width: 72px;
+  height: 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.slice-readout {
+  margin-left: auto;
 }

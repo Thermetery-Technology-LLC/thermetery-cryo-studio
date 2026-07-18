@@ -43,6 +43,12 @@ struct LoadRect {
 struct BoundaryFaces {
   std::vector<int64_t> wetted;            ///< owning solid cell per wetted face.
   std::vector<int64_t> wettedVoid;        ///< void neighbor per wetted face (-1 = outside grid).
+  /// Parallel to `wetted`: the outward FACE-NORMAL index (dir 0:-x 1:+x 2:-y 3:+y 4:-z 5:+z) of
+  /// that wetted face (E7α, D-E7-19). The bath natural-convection closure keys orientation off
+  /// it (0–3 ⇒ vertical, 4 ⇒ hot-face-down, 5 ⇒ hot-face-up); it cannot be recovered from
+  /// wettedVoid − wetted because wettedVoid = −1 on domain-boundary faces. Additive: consumers
+  /// that ignore it are unaffected.
+  std::vector<int64_t> dir;
   std::vector<int64_t> exteriorUnwetted;  ///< ambient-candidate exterior faces.
 };
 
@@ -51,9 +57,12 @@ struct BoundaryFaces {
 std::vector<uint8_t> classifyVoids(const GridView& grid);
 
 /// collectBoundaryFaces: enumerate solid boundary faces per WettedMode (dir order 0:-x 1:+x
-/// 2:-y 3:+y 4:-z 5:+z).
+/// 2:-y 3:+y 4:-z 5:+z). E8/γ (D-E8γ-1): `baseLayers` (default 0) marks the meshed-IHS
+/// load-face REGION — a face is LOAD-FACE-EXCLUDED (never wetted, never ambient, every mode)
+/// iff (a) k < baseLayers (a slab layer, all six dirs) or (b) it is a −z face at k == baseLayers
+/// (the original bottom plane). baseLayers = 0 ⇒ byte-identically the old isBottomPlane rule.
 BoundaryFaces collectBoundaryFaces(const GridView& grid, const std::vector<uint8_t>& cls,
-                                   WettedMode mode);
+                                   WettedMode mode, int64_t baseLayers = 0);
 
 /// findLoadedCells: for each (i,j) column whose center lies inside the rect, the LOWEST solid
 /// voxel of that column.

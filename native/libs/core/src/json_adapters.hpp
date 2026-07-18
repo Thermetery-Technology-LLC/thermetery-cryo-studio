@@ -42,6 +42,7 @@ ChargeSegment parseChargeSegment(const std::string& s);
 SystemKind parseSystemKind(const std::string& s);
 WettedMode parseWettedMode(const std::string& s);
 BoilingCorrelation parseBoilingCorrelation(const std::string& s);
+ChannelPhase parseChannelPhase(const std::string& s);
 
 // ---- warnings / provenance -----------------------------------------------------------------
 void to_json(nlohmann::json& j, const SimWarning& v);
@@ -112,8 +113,12 @@ void to_json(nlohmann::json& j, const SystemResult& v);
 void from_json(const nlohmann::json& j, SystemResult& v);
 
 // ---- plate / channels: inputs --------------------------------------------------------------
+void to_json(nlohmann::json& j, const TecStageSpec& v);  // E7γ (nested in HeatSourceRect.tec)
+void from_json(const nlohmann::json& j, TecStageSpec& v);
 void to_json(nlohmann::json& j, const HeatSourceRect& v);
 void from_json(const nlohmann::json& j, HeatSourceRect& v);
+void to_json(nlohmann::json& j, const IhsBlockSpec& v);  // E8/α (D-E8-1)
+void from_json(const nlohmann::json& j, IhsBlockSpec& v);
 void to_json(nlohmann::json& j, const LoadMap& v);
 void from_json(const nlohmann::json& j, LoadMap& v);
 void to_json(nlohmann::json& j, const PlateMaterial& v);

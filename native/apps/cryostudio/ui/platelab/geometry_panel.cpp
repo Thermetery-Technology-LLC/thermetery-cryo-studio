@@ -104,6 +104,25 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     useSamplePlate(st, ui);
   }
 
+  // E7δ: parametric design presets (MeshPanel.tsx "Load design preset"). A one-shot combo that
+  // seeds the mesh + bath cooling mode + interior cavity seal.
+  mutedText("Load design preset");
+  ImGui::PushID("design-preset");
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+  if (ImGui::BeginCombo("##c", "Choose a design…")) {
+    for (const cryo::app::PlateDesignPreset& preset : cryo::app::plateDesignPresets()) {
+      // Field-for-field parity with MeshPanel.tsx (ui F3): loadPlateDesignPreset leaves the
+      // import error untouched on the web, so the native mirror must not clear it either.
+      if (ImGui::Selectable(preset.name.c_str(), false)) st.loadPlateDesignPreset(preset.id);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", preset.description.c_str());
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::PopID();
+  hintText("Procedural pot designs seed the mesh, bath cooling mode, and interior cavity seal.");
+
+  // The STL import error renders AFTER the preset combo, matching MeshPanel.tsx's
+  // [buttons] → [Load design preset] → [error] order (ui F3).
   if (ui.geoError.has_value()) errorText(*ui.geoError);
 
   // E4/P1: load-face / center / body-visibility controls (MeshPanel.tsx additions). Disabled

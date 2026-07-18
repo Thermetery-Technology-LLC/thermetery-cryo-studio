@@ -66,6 +66,8 @@ add_executable(cryostudio
   ui/platelab/loadmap_editor.cpp
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
+  ui/platelab/streamlines.cpp
+  ui/platelab/cad_plan.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
   ui/workshop/tube_inspector_model.cpp
@@ -92,6 +94,10 @@ target_include_directories(cryostudio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # json_adapters.hpp / design_file.hpp live in cryo_core's PRIVATE src dir (symbols compiled into
 # libcryo_core.a; reached via this include path, exactly how the app/cycle tests reach them).
 target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/libs/core/src")
+# E7ε: bath_fluids.hpp (bathPressureFloorVerdict/label/floor — the pressure-floor advisory single
+# source) lives in cryo_plate's PRIVATE src dir; symbols are compiled into libcryo_plate.a and
+# reached via this include path (the same idiom as cryo_core/src above; no solver code is edited).
+target_include_directories(cryostudio PRIVATE "${CMAKE_SOURCE_DIR}/libs/plate/src")
 
 # imgui PUBLIC-links glfw + volk + cryo_vulkan_headers, and carries the
 # IMGUI_IMPL_VULKAN_USE_VOLK + VK_NO_PROTOTYPES compile defs. Linking it transitively brings
@@ -204,10 +210,59 @@ if(CRYO_BUILD_TESTS)
     ui/platelab/plate_viewport_model.cpp)
   target_include_directories(cryostudio_plate_viewport_model_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
+  # cryo/types.hpp (TriangleMesh) — the render key moved into the model layer (P2 viz MAJOR-1).
+  target_link_libraries(cryostudio_plate_viewport_model_test PRIVATE cryo_core)
   cryo_target_warnings(cryostudio_plate_viewport_model_test)
   cryo_fp_strict(cryostudio_plate_viewport_model_test)
   add_test(NAME "cryostudio::plate_viewport_model" COMMAND cryostudio_plate_viewport_model_test)
   set_tests_properties("cryostudio::plate_viewport_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_streamlines_test
+    tests/streamlines_test.cpp
+    ui/platelab/streamlines.cpp)
+  target_include_directories(cryostudio_streamlines_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  # cryo/types.hpp via plate_viewport_model.hpp (PlateSliceData) — pure module, no cryo symbols used.
+  target_link_libraries(cryostudio_streamlines_test PRIVATE cryo_core)
+  cryo_target_warnings(cryostudio_streamlines_test)
+  cryo_fp_strict(cryostudio_streamlines_test)
+  add_test(NAME "cryostudio::streamlines" COMMAND cryostudio_streamlines_test)
+  set_tests_properties("cryostudio::streamlines" PROPERTIES LABELS "cpu;app")
+
+  # Section-slice + streamlines CROSS-ENGINE byte-parity gate, NATIVE half (section-slice review
+  # math MINOR-3 / ui MINOR-2): rebuilds the shared fixture generated from the web modules
+  # (src/ui/platelab/sliceStreamlines.parity.json — the same file
+  # sliceStreamlines.parity.test.ts verifies) and exact-compares every extracted slice value,
+  # world coordinate, range, and streamline vertex. The contactMaterials.parity.json pattern
+  # applied to the mirrored platelab presentation math.
+  add_executable(cryostudio_slice_streamlines_parity_test
+    tests/slice_streamlines_parity_test.cpp
+    ui/platelab/plate_viewport_model.cpp
+    ui/platelab/streamlines.cpp)
+  target_include_directories(cryostudio_slice_streamlines_parity_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_slice_streamlines_parity_test PRIVATE cryo_core nlohmann_json)
+  cryo_target_warnings(cryostudio_slice_streamlines_parity_test)
+  cryo_fp_strict(cryostudio_slice_streamlines_parity_test)
+  add_test(NAME "cryostudio::slice_streamlines_parity"
+           COMMAND cryostudio_slice_streamlines_parity_test)
+  set_tests_properties("cryostudio::slice_streamlines_parity" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_SLICE_PARITY_FIXTURE=${CMAKE_SOURCE_DIR}/../src/ui/platelab/sliceStreamlines.parity.json")
+
+  # E7ζ Plate-Lab CAD viz: buildCadPlan selection parity + the shared orbit camera (below-plate
+  # view) + the translucent CAD raster (pre-solve preview / post-solve overlay). Links cryo_plate
+  # for viz::extractSurfaceVoxels + PlateSimResult; no ImGui/window.
+  add_executable(cryostudio_render3d_test
+    tests/render3d_test.cpp
+    render3d.cpp
+    ui/platelab/cad_plan.cpp)
+  target_include_directories(cryostudio_render3d_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_render3d_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_render3d_test)
+  cryo_fp_strict(cryostudio_render3d_test)
+  add_test(NAME "cryostudio::render3d" COMMAND cryostudio_render3d_test)
+  set_tests_properties("cryostudio::render3d" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_number_field_model_test
     tests/number_field_model_test.cpp
@@ -224,7 +279,7 @@ if(CRYO_BUILD_TESTS)
     tests/plate_panel_model_test.cpp
     ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_plate_panel_model_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
   target_link_libraries(cryostudio_plate_panel_model_test PRIVATE cryo_app cryo_plate)
   cryo_target_warnings(cryostudio_plate_panel_model_test)
   cryo_fp_strict(cryostudio_plate_panel_model_test)
@@ -233,14 +288,32 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_results_panel_model_test
     tests/results_panel_model_test.cpp
-    ui/platelab/results_panel_model.cpp)
+    ui/platelab/results_panel_model.cpp
+    # E7ε: the bath result title single-sources from bathSelectionLabel (plate_panel_model), which
+    # also pulls the bath_fluids.hpp floor helpers — hence the plate/src include below.
+    ui/platelab/plate_panel_model.cpp)
   target_include_directories(cryostudio_results_panel_model_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app)
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")
+  # cryo_plate for the public cryo/plate/bath_outputs.hpp CHF tone constants (ui F1). Header-only,
+  # but the include dir arrives with the link (cryo_app PRIVATE-links cryo_plate, so it does not
+  # propagate the include path to this consumer).
+  target_link_libraries(cryostudio_results_panel_model_test PRIVATE cryo_app cryo_plate)
   cryo_target_warnings(cryostudio_results_panel_model_test)
   cryo_fp_strict(cryostudio_results_panel_model_test)
   add_test(NAME "cryostudio::results_panel_model" COMMAND cryostudio_results_panel_model_test)
   set_tests_properties("cryostudio::results_panel_model" PROPERTIES LABELS "cpu;app")
+
+  # E7δ design presets: void-classification invariant + seeding + the dry-ice natural-convection
+  # solve. Links cryo_plate for voxelize/classifyVoidsSealed/simulatePlate (COOLPROP-free).
+  add_executable(cryostudio_design_presets_test
+    tests/design_presets_test.cpp)
+  target_include_directories(cryostudio_design_presets_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/tests/support")
+  target_link_libraries(cryostudio_design_presets_test PRIVATE cryo_app cryo_plate cryo_test_support)
+  cryo_target_warnings(cryostudio_design_presets_test)
+  cryo_fp_strict(cryostudio_design_presets_test)
+  add_test(NAME "cryostudio::design_presets" COMMAND cryostudio_design_presets_test)
+  set_tests_properties("cryostudio::design_presets" PROPERTIES LABELS "cpu;app;plate")
 
   add_executable(cryostudio_plate_lab_view_model_test
     tests/plate_lab_view_model_test.cpp
@@ -353,11 +426,56 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::plate_cli_json" COMMAND cryostudio_plate_cli_json_test)
   set_tests_properties("cryostudio::plate_cli_json" PROPERTIES LABELS "cpu;app")
 
+  # E7δ persist#1 / regress#2: the bath spec re-derives identically on the interactive app path
+  # and the standalone design-lowering path (input-only --check-input-vs-lower parity; CoolProp-
+  # free, no solve). cryo_app supplies AppState; cryo_plate supplies lowerDesign; plate_cli_json.cpp
+  # supplies the canonical input serializer both paths are compared through.
+  add_executable(cryostudio_design_lower_bath_test
+    tests/design_lower_bath_test.cpp
+    plate_cli_json.cpp)
+  target_include_directories(cryostudio_design_lower_bath_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_SOURCE_DIR}/libs/core/src")
+  target_link_libraries(cryostudio_design_lower_bath_test PRIVATE cryo_app cryo_plate)
+  cryo_target_warnings(cryostudio_design_lower_bath_test)
+  cryo_fp_strict(cryostudio_design_lower_bath_test)
+  add_test(NAME "cryostudio::design_lower_bath" COMMAND cryostudio_design_lower_bath_test)
+  set_tests_properties("cryostudio::design_lower_bath" PROPERTIES LABELS "cpu;app")
+
+  # E7δ ui F2 / regress#8: in-tree bath UI string-parity gate — the NATIVE half verifies the
+  # shared manifest (src/ui/platelab/bathStringParity.json) against the .cpp twins; the web half is
+  # src/ui/platelab/bathStringParity.test.ts. A one-sided edit to any mirrored bath string fails
+  # one side's gate. Paths arrive via env (the CRYO_VALIDATION_DIR convention).
+  add_executable(cryostudio_bath_string_parity_test
+    tests/bath_string_parity_test.cpp)
+  target_include_directories(cryostudio_bath_string_parity_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_bath_string_parity_test PRIVATE nlohmann_json)
+  cryo_target_warnings(cryostudio_bath_string_parity_test)
+  cryo_fp_strict(cryostudio_bath_string_parity_test)
+  add_test(NAME "cryostudio::bath_string_parity" COMMAND cryostudio_bath_string_parity_test)
+  set_tests_properties("cryostudio::bath_string_parity" PROPERTIES
+    LABELS "cpu;app"
+    ENVIRONMENT "CRYO_BATH_STRING_MANIFEST=${CMAKE_SOURCE_DIR}/../src/ui/platelab/bathStringParity.json;CRYO_NATIVE_UI_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab")
+
+  # Determinism grep-guard over the platelab UI sources (section-slice review math MINOR-3):
+  # the pure model twins here (plate_viewport_model, streamlines) are byte-gated against the web
+  # modules via sliceStreamlines.parity.json, so a stray chrono/rand/hardware_concurrency would
+  # poison that gate exactly like a solver source. Reuses libs/plate/cmake/DeterminismGuard.cmake
+  # (a directory scan); the whole ui/platelab dir — ImGui adapters included — is currently clean
+  # of every forbidden token, so all of it is guarded. If an adapter ever legitimately needs a
+  # time primitive, split this into a pure-module file list instead of weakening the token set.
+  add_test(NAME "cryostudio::determinism_guard"
+           COMMAND "${CMAKE_COMMAND}"
+                   -DPLATE_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/ui/platelab
+                   -P "${CMAKE_SOURCE_DIR}/libs/plate/cmake/DeterminismGuard.cmake")
+  set_tests_properties("cryostudio::determinism_guard" PROPERTIES LABELS "determinism;app")
+
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
     solver_thread.cpp)
   target_include_directories(cryostudio_solver_thread_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
   if(CRYO_BUILD_COOLPROP)
     target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_props)

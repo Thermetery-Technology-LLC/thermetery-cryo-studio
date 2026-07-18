@@ -319,4 +319,40 @@ double zuberCHF(double rhoF, double rhoG, double hfg, double sigma) {
   return 0.131 * hfg * std::sqrt(rhoG) * std::pow(sigma * 9.81 * (rhoF - rhoG), 0.25);
 }
 
+// ---------------------------------------------------------------------------
+// Natural convection — Churchill–Chu (1975) / McAdams / Lloyd–Moran (E7α, D-E7-6)
+// 1:1 transliteration of src/engine/plate/channels/correlations.ts (same constants,
+// same guards, same fractional exponents written unreduced for FP parity).
+// ---------------------------------------------------------------------------
+
+double rayleigh(double beta, double dT, double Lc, double Pr, double nu) {
+  if (!(dT > 0) || !(Lc > 0) || !(nu > 0)) return 0;
+  return (9.81 * beta * dT * Lc * Lc * Lc * Pr) / (nu * nu);
+}
+
+double churchillChuVerticalNu(double Ra, double Pr) {
+  // 0.825, 0.387, 0.492, 9/16, 8/27, 1/6: Churchill-Chu 1975 vertical-plate constants.
+  const double denom = std::pow(1 + std::pow(0.492 / Pr, 9.0 / 16.0), 8.0 / 27.0);
+  const double raTerm = Ra > 0 ? (0.387 * std::pow(Ra, 1.0 / 6.0)) / denom : 0;
+  const double root = 0.825 + raTerm;
+  return root * root;
+}
+
+double horizontalPlateNu(double Ra, bool faceUp) {
+  // Conduction floor (rev. 2026-07-16 post-α-review, physics#2 / D-E7-6): floor Nu at the
+  // conduction limit 1 so a low-drive face (McAdams below its 10⁴..10⁷ band) still transfers
+  // ~conduction, mirroring the vertical Churchill-Chu 0.825² floor. Ra ≤ 0 (no buoyant drive)
+  // still returns 0.
+  if (!(Ra > 0)) return 0;
+  double Nu;
+  if (faceUp) {
+    // 0.54, 1/4 (Ra ≤ 1e7); 0.15, 1/3 (Ra > 1e7): McAdams/Lloyd-Moran hot-face-up.
+    Nu = Ra <= 1e7 ? 0.54 * std::pow(Ra, 1.0 / 4.0) : 0.15 * std::pow(Ra, 1.0 / 3.0);
+  } else {
+    // 0.27, 1/4: McAdams hot-face-down (stable stratification, single branch).
+    Nu = 0.27 * std::pow(Ra, 1.0 / 4.0);
+  }
+  return std::max(Nu, 1.0);
+}
+
 }  // namespace cryo::plate

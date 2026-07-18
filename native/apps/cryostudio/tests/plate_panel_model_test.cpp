@@ -4,6 +4,9 @@
 #include <memory>
 #include <string>
 
+#include "cryo/plate/contact_materials.hpp"
+#include "ui/platelab/plate_lab_view_model.hpp"
+
 namespace {
 int failures = 0;
 void check(bool condition, const std::string& message) {
@@ -39,6 +42,137 @@ int main() {
             gridCellCapNote(2'500'001) ==
                 std::optional<std::string>(" — exceeds the total-grid solver cap"),
         "grid cap notes use the solver's real limits");
+
+  // ==========================================================================================
+  // E5β responsive row packing — pins of the ACTUAL defect scenario (Gate-β review ui NOTE-1
+  // upgrade: the user-reported R″-cell clip, not tautologies). Cell widths are built through
+  // plateRowCellWidth from kLoadMapFieldWidthPx (the constant every plateNumberField call
+  // site shares) + representative DejaVu-13px text widths at uiScale 1: labels x/y/w/d ≈ 8,
+  // R″ ≈ 16; suffixes mm ≈ 20, K·mm²/W ≈ 56; ItemSpacing.x = 10, suffix gap = 6. The wrap
+  // INDICES are exact for any text widths in the same regime (±10 px moves no break), and the
+  // reachability inequalities below are what make the R″ cell un-clippable.
+  // ==========================================================================================
+  {
+    const float spacing = 10.0f;
+    const float geomCell =
+        plateRowCellWidth(8.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // x/y/w/d + "mm"
+    const float rCell =
+        plateRowCellWidth(16.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 56.0f);  // R″ + "K·mm²/W"
+    check(geomCell == 108.0f && rCell == 152.0f,
+          "geometry-row cell widths compose from the shared kLoadMapFieldWidthPx constant");
+
+    // The defect: laid on ONE line (the pre-fix layout) the row needs 624 px — far beyond both
+    // panel widths, so "d" clipped and R″ was off-screen (the user-reported E5α bug).
+    const float singleLine = geomCell * 4.0f + rCell + spacing * 4.0f;
+    check(singleLine == 624.0f && singleLine > 400.0f && singleLine > 340.0f,
+          "defect magnitude: the unwrapped x/y/w/d+R2 row cannot fit either panel width");
+
+    // NARROW panel (340·us): wrap happens BEFORE the cell that would clip — w wraps to line 1,
+    // R2 to line 2 — and every line's extent stays inside the panel.
+    const std::vector<float> row = {geomCell, geomCell, geomCell, geomCell, rCell};
+    check(plateRowWrapPlan(340.0f, spacing, row) == std::vector<int>({0, 0, 1, 1, 2}),
+          "340us panel: x,y | w,d | R2 — wraps before the would-clip cells");
+    // WIDE panel (400·us): three cells fit per line; d and R2 wrap together to line 1.
+    check(plateRowWrapPlan(400.0f, spacing, row) == std::vector<int>({0, 0, 0, 1, 1}),
+          "400us panel: x,y,w | d,R2 — wraps before the would-clip cell");
+
+    // Reachability (the load-bearing inequality behind 'R2 cell reachable at all widths'):
+    // every real cell — geometry, R2, the widest TEC cell ("modules", suffix-less) and the
+    // widest calculator cell ("k IHS" + "W/(m·K)") — is narrower than the 340·us minimum
+    // column, so a wrapped cell ALWAYS fits on its fresh line.
+    const float tecWidest = plateRowCellWidth(52.0f, spacing, kLoadMapFieldWidthPx, 0.0f, 0.0f);
+    const float calcWidest =
+        plateRowCellWidth(34.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 52.0f);
+    check(geomCell < 340.0f && rCell < 340.0f && tecWidest < 340.0f && calcWidest < 340.0f,
+          "reachability: every loadmap cell is narrower than the 340us minimum column");
+
+    // Loop-free oversize property: a single cell wider than the panel takes its own line ONCE
+    // (one line index per cell, no spin/zero-width recursion) and the walk continues normally.
+    check(plateRowWrapPlan(340.0f, spacing, {500.0f}) == std::vector<int>({0}),
+          "oversized first cell: single line, no spin");
+    check(plateRowWrapPlan(340.0f, spacing, {geomCell, 500.0f, geomCell}) ==
+              std::vector<int>({0, 1, 2}),
+          "oversized middle cell: own line once, following cell starts fresh");
+
+    // Decision-primitive edges (kept from the original block: strict '<', exact fit stays).
+    check(plateRowWrapBefore(100.0f, 100.5f) && !plateRowWrapBefore(100.0f, 100.0f),
+          "wrap decision is strict: exact fit stays on the line");
+  }
+
+  // ==========================================================================================
+  // E8β meshed-IHS wrap-aware rows — pins the ACTUAL new rows the loadmap editor draws (NOT
+  // tautologies): (a) the IHS-block footprint row x/y/w/d + "t IHS", and (b) the per-source
+  // relabel row x/y/w/d + TIM1 + TIM2 (a source fully inside the slab). Cell widths compose
+  // from the shared kLoadMapFieldWidthPx constant + REPRESENTATIVE ESTIMATES of the DejaVu-13px
+  // label/suffix widths at uiScale 1 (x/y/w/d ≈ 8, "t IHS" ≈ 34, "TIM1"/"TIM2" ≈ 30, "mm" ≈ 20,
+  // "K·mm²/W" ≈ 56; spacing 10, suffix gap 6) — this model test is ImGui-FREE, so the
+  // production CalcTextSize metrics are unavailable; the widths are authoring estimates, not
+  // measurements (β review ui MINOR-4 honesty). The wrap-decision boundary is KNIFE-EDGE for
+  // the 340·us 5-cell row: cell 2 wraps iff geomCell > 320/3 ≈ 106.67 px — only ~1.3 px below
+  // the pinned 108, so the real UI's break MAY sit on the other side of the flip; the flip
+  // itself is asserted explicitly below, and the reachability inequalities (every cell < the
+  // 340·us minimum column) are what keep every cell un-clippable WHEREVER the break lands.
+  // ==========================================================================================
+  {
+    const float spacing = 10.0f;
+    const float geomCell =
+        plateRowCellWidth(8.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // x/y/w/d + "mm"
+    const float tIhsCell =
+        plateRowCellWidth(34.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 20.0f);  // "t IHS" + "mm"
+    const float timCell =
+        plateRowCellWidth(30.0f, spacing, kLoadMapFieldWidthPx, 6.0f, 56.0f);  // "TIM1" + "K·mm²/W"
+    check(geomCell == 108.0f && tIhsCell == 134.0f && timCell == 166.0f,
+          "E8β: IHS/TIM cell widths compose from the shared kLoadMapFieldWidthPx constant");
+
+    // (a) IHS-block footprint row: x, y, w, d, t IHS. Unwrapped it needs 606 px — past both
+    // panels, so it MUST wrap. The wrap plan matches the established geom-row idiom.
+    const std::vector<float> ihsRow = {geomCell, geomCell, geomCell, geomCell, tIhsCell};
+    const float ihsSingleLine = geomCell * 4.0f + tIhsCell + spacing * 4.0f;
+    check(ihsSingleLine == 606.0f && ihsSingleLine > 400.0f && ihsSingleLine > 340.0f,
+          "E8β: the unwrapped IHS footprint row cannot fit either panel width");
+    check(plateRowWrapPlan(340.0f, spacing, ihsRow) == std::vector<int>({0, 0, 1, 1, 2}),
+          "340us panel: IHS footprint x,y | w,d | t — wraps before the would-clip cells");
+    check(plateRowWrapPlan(400.0f, spacing, ihsRow) == std::vector<int>({0, 0, 0, 1, 1}),
+          "400us panel: IHS footprint x,y,w | d,t — wraps before the would-clip cell");
+
+    // (b) On-slab relabel row: x, y, w, d, TIM1, TIM2 (6 cells). The two wide split-TIM cells
+    // wrap onto their own lines rather than clipping past the panel edge.
+    const std::vector<float> timRow = {geomCell, geomCell, geomCell, geomCell, timCell, timCell};
+    check(plateRowWrapPlan(340.0f, spacing, timRow) == std::vector<int>({0, 0, 1, 1, 2, 3}),
+          "340us panel: relabel x,y | w,d | TIM1 | TIM2 — each wide TIM cell takes its own line");
+    check(plateRowWrapPlan(400.0f, spacing, timRow) == std::vector<int>({0, 0, 0, 1, 1, 2}),
+          "400us panel: relabel x,y,w | d,TIM1 | TIM2 — wraps before the would-clip cells");
+
+    // Reachability: every new cell is narrower than the 340·us minimum column, so a wrapped cell
+    // ALWAYS fits on its fresh line (no cell is ever clipped, at either panel width).
+    check(tIhsCell < 340.0f && timCell < 340.0f,
+          "E8β reachability: IHS thickness + split-TIM cells fit the 340us minimum column");
+
+    // The explicit break-flip boundary (β review ui MINOR-4): for the 5-cell row at 340·us the
+    // cell-2 decision is avail = 340 − (2·g + 2·spacing) < g ⇔ g > 320/3 ≈ 106.67 px. The pinned
+    // geomCell = 108 sits ~1.3 px ABOVE the flip (wraps, {0,0,1,1,2}); one representative point
+    // BELOW it (g = 106) packs three-up ({0,0,0,1,1}) — both sides asserted so the knife-edge
+    // margin is visible in the test, not hidden behind a robustness claim.
+    check(320.0f / 3.0f < geomCell && geomCell - 320.0f / 3.0f < 2.0f,
+          "E8β boundary: the pinned geomCell sits ~1.3 px above the 340us cell-2 flip");
+    check(plateRowWrapPlan(340.0f, spacing, {106.0f, 106.0f, 106.0f, 106.0f, tIhsCell}) ==
+              std::vector<int>({0, 0, 0, 1, 1}),
+          "E8β boundary: below the 320/3 flip the same row packs three-up (the other side)");
+  }
+
+  // E5β: the stack-calculator view-model defaults cross-pinned against the gated table —
+  // ContactStackCalcState spells defaultIhs() as literals to keep plate_lab_view_model.hpp
+  // cryo_plate-include-free; this pin makes a one-sided default drift fail here.
+  {
+    const ContactStackCalcState calcDefaults;
+    const cryo::plate::IhsSpec ihs = cryo::plate::defaultIhs();
+    check(calcDefaults.ihsThicknessMm == ihs.thicknessMm &&
+              calcDefaults.ihsKWmK == ihs.kWmK,
+          "stack-calc IHS defaults == cryo::plate::defaultIhs()");
+    check(cryo::plate::contactMaterialById(calcDefaults.tim1Id) != nullptr &&
+              cryo::plate::contactMaterialById(calcDefaults.tim2Id) != nullptr,
+          "stack-calc default TIM ids exist in the gated table");
+  }
 
   cryo::app::MeshImportSettings settings;
   check(meshImportControlsDisabled(false, settings), "default settings without import disable");
@@ -205,6 +339,20 @@ int main() {
             !channelView.showChannelMarchFields,
         "flooded presentation bypasses the channel march");
 
+  // E7δ: bath, like flooded, bypasses the per-channel march UI even with channels.enabled.
+  cryo::app::PlateChannelsUI bathState;
+  bathState.enabled = true;
+  auto bathView = channelsCardPresentation(cryo::WettedMode::Bath, bathState, false, false);
+  check(bathView.isBath && !bathView.isFlooded && !bathView.showChannelMarchFields &&
+            !bathView.showMissingMeshHint && !bathView.showPortsIncompleteWarning,
+        "bath presentation bypasses the channel march (E7δ)");
+  check(std::string(wettedHelp(cryo::WettedMode::Bath)) ==
+            "Bath: coolant poured into a sealed interior pot cavity (LN2 pool boiling / dry-ice "
+            "natural convection).",
+        "bath wetted help is pinned (E7δ)");
+  check(defaultPouredValue(false) == 1e-5 && defaultPouredValue(true) == 0.006,
+        "bath poured defaults per basis (E7δ)");
+
   // The renderer/store adapter calls setMeshImport only for `changed`; prove the no-op path
   // preserves a solved result and input revision rather than re-deriving the import.
   cryo::app::AppState state;
@@ -254,6 +402,134 @@ int main() {
   check(state.plateInputRevision == revision + 1 &&
             state.plate.tcoolantMode == TcoolantMode::Manual && state.plate.channels.enabled,
         "multiple controls publish as one input revision");
+
+  // ---- E7β/ε Plate-Lab control additions (mirror platePanelModel.test.ts) ----
+  // BATH_SELECTIONS carries the ε dielectric + water rows; the (family, fluid) lookup resolves
+  // each fluid to its OWN label (the regress#5 seam).
+  check(bathSelections().size() == 4 &&
+            std::string(bathSelections()[2].fluid) == "Water" &&
+            std::string(bathSelections()[2].label) == "Water bath" &&
+            std::string(bathSelections()[3].fluid) == "Novec649" &&
+            std::string(bathSelections()[3].label) == "Novec 649 bath",
+        "bathSelections carries the ε Water + Novec rows");
+  check(bathSelectionLabel(cryo::BathFamily::NucleatePool, "Novec649") == "Novec 649 bath" &&
+            bathSelectionLabel(cryo::BathFamily::NucleatePool, "Nitrogen") == "LN2 pot" &&
+            bathSelectionLabel(cryo::BathFamily::NaturalConvection, "IPA") == "Dry-ice bath",
+        "bathSelectionLabel resolves the (family, fluid) title");
+  // ui#4 / regress#2: when the fluid is absent/unlisted the fallback is FAMILY-GENERIC, never a
+  // fluid-specific guess — a Water/Novec nucleatePool bath must NOT be titled "LN2 pot".
+  check(bathSelectionLabel(cryo::BathFamily::NucleatePool, "") == "Nucleate pool" &&
+            bathSelectionLabel(cryo::BathFamily::NucleatePool, "FC72") == "Nucleate pool" &&
+            bathSelectionLabel(cryo::BathFamily::NaturalConvection, "") == "Dry-ice bath",
+        "bathSelectionLabel fallback is family-generic (never mislabels non-LN2 as LN2 pot)");
+  // ui#3: the native TEC seed is pinned to the web tecDefaults.ts values {57,66,6.4,14.4,300,3};
+  // a native-only edit fails loudly here instead of silently desyncing from the web copy.
+  {
+    const cryo::TecStageSpec seed = defaultTecStageSpec();
+    check(seed.qMax == 57 && seed.dtMax == 66 && seed.iMax == 6.4 && seed.vMax == 14.4 &&
+              seed.thRef == 300 && seed.current == 3 && !seed.modules.has_value(),
+          "defaultTecStageSpec pinned to the web tecDefaults.ts seed (ui#3)");
+  }
+
+  // Single-phase presentation: sp fields shown, two-phase source fields hidden; no cycle hint.
+  cryo::app::PlateChannelsUI spState;
+  spState.enabled = true;
+  spState.phase = cryo::ChannelPhase::SinglePhase;
+  spState.source = cryo::app::ChannelsSource::FromCycle;
+  auto spView = channelsCardPresentation(cryo::WettedMode::InternalChannels, spState, true, false);
+  check(spView.isSinglePhase && spView.showChannelMarchFields && !spView.showTwoPhaseSourceFields &&
+            !spView.showSourceMissingHint,
+        "single-phase presentation shows sp fields, hides two-phase source (E7β)");
+
+  // Supercritical presentation (integration Part 3): sc fields shown, two-phase source fields
+  // hidden; no cycle hint. Mirror of the web platePanelModel.test.ts sc case.
+  cryo::app::PlateChannelsUI scState;
+  scState.enabled = true;
+  scState.phase = cryo::ChannelPhase::Supercritical;
+  scState.source = cryo::app::ChannelsSource::FromCycle;
+  auto scView = channelsCardPresentation(cryo::WettedMode::InternalChannels, scState, true, false);
+  check(scView.isSupercritical && !scView.isSinglePhase && scView.showChannelMarchFields &&
+            !scView.showTwoPhaseSourceFields && !scView.showSourceMissingHint,
+        "supercritical presentation shows sc fields, hides two-phase source (E7ζ)");
+
+  // reducePlateChannelsValuePatch applies the supercritical phase too.
+  cryo::app::PlateChannelsUI scPhaseState;
+  PlateChannelsValuePatch scPhasePatch;
+  scPhasePatch.phase = cryo::ChannelPhase::Supercritical;
+  auto scPhaseT = reducePlateChannelsValuePatch(scPhaseState, scPhasePatch);
+  check(scPhaseT.changed && scPhaseT.next.phase == cryo::ChannelPhase::Supercritical,
+        "value patch applies the supercritical phase (E7ζ)");
+
+  // reducePlateChannelsValuePatch applies phase + inletTemperature.
+  cryo::app::PlateChannelsUI phaseState;
+  PlateChannelsValuePatch phasePatch;
+  phasePatch.phase = cryo::ChannelPhase::SinglePhase;
+  phasePatch.inletTemperature = 293.15;
+  auto phaseT = reducePlateChannelsValuePatch(phaseState, phasePatch);
+  check(phaseT.changed && phaseT.next.phase == cryo::ChannelPhase::SinglePhase &&
+            phaseT.next.inletTemperature == 293.15,
+        "value patch applies phase + inletTemperature (E7β)");
+
+  // bathPressureFloorNote flags below/near-floor pressures from the engine registry.
+  check(bathPressureFloorNote("Water", 500.0).has_value() &&
+            bathPressureFloorNote("Water", 800.0).has_value() &&
+            !bathPressureFloorNote("Water", 5000.0).has_value() &&
+            !bathPressureFloorNote("Nonesuch", 1.0).has_value(),
+        "bathPressureFloorNote flags below/near, silent above / unregistered (E7ε)");
+
+  // ---- E5γ solve-for-power picker labels (mirror plateInput.test.ts solveForSourceLabels) ----
+  {
+    cryo::LoadMap load;
+    cryo::HeatSourceRect die;
+    die.label = "die";
+    cryo::HeatSourceRect noLabel;  // unlabeled ⇒ cannot be designated, omitted
+    cryo::HeatSourceRect emptyLabel;
+    emptyLabel.label = "";  // empty label ⇒ omitted
+    cryo::HeatSourceRect dupe;
+    dupe.label = "die";  // duplicate label is legal input, still listed (engine warns)
+    load.sources = {die, noLabel, emptyLabel, dupe};
+    check(solveForSourceLabels(load) == std::vector<std::string>{"die", "die"},
+          "solveForSourceLabels lists labeled sources in order, omits unlabeled/empty, keeps dupes");
+    check(solveForSourceLabels(cryo::LoadMap{}).empty(),
+          "solveForSourceLabels is empty for a load with no designatable sources");
+  }
+
+  // E5γ solve-for header + "enable" toggle share ONE wrap-aware row (the chipSameLineWrap
+  // idiom). γ-UI review MINOR-1 fix: pin the ACTUAL row as a wrap PLAN (the E5β idiom above),
+  // not hardcoded-inequality tautologies. The toggle cell composes through the SHARED
+  // plateRowCellWidth — the exact expression controls_panel.cpp passes to plateRowWrapBefore
+  // ([checkbox square = frame height][SameLine gap]["enable" text] + ItemInnerSpacing.x
+  // headroom) — with representative DejaVu-13px widths at uiScale 1 (the β regime): header
+  // "Solve for power" ≈ 98, "enable" ≈ 44, frame height ≈ 20, ItemSpacing.x = 10, inner = 6.
+  // The wrap INDICES are exact for any text widths in the same regime.
+  {
+    const float spacing = 10.0f;
+    const float headerW = 98.0f;  // mutedText("Solve for power")
+    const float toggleCell = plateRowCellWidth(20.0f, spacing, 44.0f, 6.0f, 0.0f);
+    check(toggleCell == 80.0f,
+          "solve-for toggle cell composes through the shared plateRowCellWidth expression");
+
+    // The shipped layout: single-line extent 188 px fits BOTH panel widths, so the toggle stays
+    // beside the header at 400·us AND the 340·us narrow panel — the evidence for "tested at
+    // 340·us" is this plan, not an arithmetic identity.
+    const std::vector<float> row = {headerW, toggleCell};
+    check(headerW + spacing + toggleCell == 188.0f,
+          "solve-for header+toggle single-line extent is 188 px in the representative regime");
+    check(plateRowWrapPlan(340.0f, spacing, row) == std::vector<int>({0, 0}),
+          "340us panel: the enable toggle stays beside the header (no wrap)");
+    check(plateRowWrapPlan(400.0f, spacing, row) == std::vector<int>({0, 0}),
+          "400us panel: the enable toggle stays beside the header (no wrap)");
+    // Below the 188 px extent the toggle WRAPS to line 1 instead of clipping past the panel
+    // edge (a form panel has no horizontal scrollbar).
+    check(plateRowWrapPlan(180.0f, spacing, row) == std::vector<int>({0, 1}),
+          "sub-extent panel: the enable toggle wraps below the header rather than clipping");
+    // Reachability: each cell alone is far narrower than the 340·us minimum column, so a
+    // wrapped cell always fits its fresh line. The oversized-cell no-spin property cannot be
+    // hit by THIS two-cell row (cells and panel scale by the same uiScale) — it stays pinned
+    // generically by the E5β block above.
+    check(headerW < 340.0f && toggleCell < 340.0f,
+          "reachability: both solve-for row cells are narrower than the 340us minimum column");
+  }
 
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";

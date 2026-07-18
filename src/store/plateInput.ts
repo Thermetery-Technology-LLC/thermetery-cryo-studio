@@ -4,13 +4,19 @@
  * It deliberately knows nothing about Zustand, workers, or progress state.
  */
 import type {
+  BathFamily,
+  BathPoured,
+  BathSpec,
   BoilingCorrelation,
   ChannelFlowSpec,
+  ChannelPhase,
   FloodedPoolSpec,
+  IhsBlockSpec,
   LoadMap,
   PlateMaterial,
   PlateSimInput,
   PortRegion,
+  SolveForSpec,
   SystemResult,
   TriangleMesh,
   WettedMode,
@@ -31,6 +37,40 @@ export interface PlateChannelsUI {
   inlet: PortRegion | null;
   outlet: PortRegion | null;
   correlation: BoilingCorrelation;
+  /**
+   * E7β single-phase waterblock (D-E7-8) UI keys. 'twoPhase' (default) ⇒ the E1 boiling march
+   * (byte-identical — the persisted keys below are absent). 'singlePhase' ⇒ the sensible-enthalpy
+   * waterblock march on fixed Water (R718): the store re-derives a ChannelFlowSpec with
+   * `phase: 'singlePhase'` + `inletTemperature`, and the worker resolves T → inlet enthalpy off the
+   * built LiquidPropTable. `inletTemperature` is the subcooled inlet, K; mass flow reuses
+   * `mdotManual` and pressure reuses `inletPressureManual` (the fixed-fluid march ignores `source`).
+   */
+  phase: ChannelPhase;
+  inletTemperature: number; // K (single-phase subcooled inlet)
+  /**
+   * E7ε bath vapor-loop discriminant (D-E7-22). 'open' (default) ⇒ boil-off leaves the system
+   * (byte-identical — the persisted key is absent). 'closed' ⇒ an ideal condenser returns
+   * condensate; the store post-assigns BathSpec.loop = 'closed' and the engine reinterprets the
+   * boil-off as a vapor-generation rate (BATH_CONDENSER_ASSUMED). Meaningful only for
+   * 'nucleatePool' baths (closed + naturalConvection ⇒ the engine's critical BATH_LOOP_INVALID).
+   */
+  bathLoop: 'open' | 'closed';
+  /**
+   * E7δ bath family (LN2 pot / dry-ice bath) UI keys. RUNTIME-ONLY BathSpec (types.ts) is
+   * never a design-file section — the store re-derives it each session from these persisted
+   * keys (the FloodedPoolSpec pattern), assembled by selectEffectiveBathSpec below. The
+   * discriminant is `bathFamily`; `bathPressure` is meaningful for 'nucleatePool' (open-pot
+   * pressure) and `bathTemp` for 'naturalConvection' (fixed bath bulk temperature). `bathSeal`
+   * is the top-seal PortRegion over the pot rim so the interior classifies VOID_INTERNAL
+   * (D-E7-18); null ⇒ no runnable bath (BATH_SOURCE_MISSING at solve).
+   */
+  bathFamily: BathFamily;
+  bathFluid: string;
+  bathPressure: number; // Pa (nucleatePool open-pot pressure)
+  bathTemp: number; // K (naturalConvection bath bulk temperature)
+  bathPouredBasis: 'volume' | 'mass';
+  bathPouredValue: number; // m³ when basis 'volume', kg when basis 'mass'
+  bathSeal: PortRegion | null;
 }
 
 export function defaultPlateChannelsUI(): PlateChannelsUI {
@@ -44,7 +84,37 @@ export function defaultPlateChannelsUI(): PlateChannelsUI {
     inlet: null,
     outlet: null,
     correlation: 'gungorWinterton',
+    phase: 'twoPhase',
+    inletTemperature: 300,
+    bathLoop: 'open',
+    bathFamily: 'nucleatePool',
+    bathFluid: 'Nitrogen',
+    bathPressure: 101325,
+    bathTemp: 194.7,
+    bathPouredBasis: 'volume',
+    bathPouredValue: 1e-5,
+    bathSeal: null,
   };
+}
+
+/**
+ * E5γ (D-E5-6) solve-for-power UI session state. RUNTIME-ONLY — like the runtime `solveFor` on
+ * PlateSimInput it derives, it is NEVER serialized into the design file (the design serializer
+ * lists its keys explicitly, so this field is absent by construction ⇒ a saved design is
+ * byte-identical whether the toggle is on or off). `label` is the designated HeatSourceRect
+ * label (empty ⇒ no source designated); `maxJunctionTemp` is stored SI (K), edited in °C at the
+ * units boundary. The derived spec is carried onto the run request only when the toggle is on
+ * AND a label is set (selectEffectiveSolveFor).
+ */
+export interface SolveForUiState {
+  enabled: boolean;
+  label: string;
+  maxJunctionTemp: number; // K
+}
+
+export function defaultSolveForUiState(): SolveForUiState {
+  // 85 °C — a conservative silicon junction limit; a sensible default the user re-targets.
+  return { enabled: false, label: '', maxJunctionTemp: 358.15 };
 }
 
 /** The plate fields that participate in a solve; session/UI-only fields are excluded. */
@@ -64,6 +134,13 @@ export interface PlateInputState {
   floodLevel: number;
   /** Flooded-pool vapor-side Robin h, W/(m²·K); 0 means adiabatic. */
   floodVaporH: number;
+  /** E5γ solve-for-power UI session state (runtime-only; never serialized). */
+  solveFor: SolveForUiState;
+  /**
+   * E8/α (D-E8-1/8): optional meshed-IHS slab. A PERSISTED plate-section field (unlike the
+   * runtime-only solveFor/bath) — round-trips through the design file. Absent ⇒ byte-identical.
+   */
+  ihsBlock?: IhsBlockSpec;
 }
 
 /** Minimal root-state shape consumed by every selector in this module. */
@@ -97,10 +174,49 @@ export function selectEffectiveChannelSpec(
   state: PlateSelectorState,
 ): ChannelFlowSpec | null {
   const { plate } = state;
-  // Flooded pool replaces the per-channel march; the worker dispatch is channels-first.
-  if (plate.wettedMode === 'floodedPool') return null;
+  // Flooded pool AND bath replace the per-channel march; the worker dispatch is channels-first,
+  // so a stale enabled channels config must not route a flooded/bath run through the E1 march.
+  if (plate.wettedMode === 'floodedPool' || plate.wettedMode === 'bath') return null;
   const ui = plate.channels;
   if (!ui.enabled || !ui.inlet || !ui.outlet) return null;
+
+  // E7β single-phase waterblock (D-E7-8): a fixed-Water sensible march driven by the inlet
+  // temperature + mass flow — it never reads the cycle/manual refrigerant source. `phase` and
+  // `inletTemperature` are post-assigned so a two-phase spec stays byte-identical (absent ⇒
+  // twoPhase exactly). The worker resolves inletTemperature → inletEnthalpy off the LiquidPropTable.
+  if (ui.phase === 'singlePhase') {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return null;
+    return {
+      refrigerant: 'Water',
+      mdotTotal: ui.mdotManual,
+      inletPressure: ui.inletPressureManual,
+      inletEnthalpy: 0,
+      inlet: ui.inlet,
+      outlet: ui.outlet,
+      phase: 'singlePhase',
+      inletTemperature: ui.inletTemperature,
+    };
+  }
+
+  // E7ζ supercritical (D-E7-25 — EXPERIMENTAL, integration Part 3): a fixed-CO₂ Jackson march
+  // driven by the inlet temperature + mass flow + OPERATING pressure — like single-phase it never
+  // reads the cycle/manual refrigerant source. The worker prep validates P > Pcrit (the
+  // SC_SUBCRITICAL_PRESSURE refusal) and resolves inletTemperature → inletEnthalpy off the built
+  // SupercriticalPropTable's low knot. Mirror: app_state.cpp effectiveChannelSpec +
+  // design_lower.cpp (the store 3-mirror rule).
+  if (ui.phase === 'supercritical') {
+    if (!(ui.mdotManual > 0) || !(ui.inletPressureManual > 0)) return null;
+    return {
+      refrigerant: 'R744',
+      mdotTotal: ui.mdotManual,
+      inletPressure: ui.inletPressureManual,
+      inletEnthalpy: 0,
+      inlet: ui.inlet,
+      outlet: ui.outlet,
+      phase: 'supercritical',
+      inletTemperature: ui.inletTemperature,
+    };
+  }
 
   if (ui.source === 'fromCycle') {
     const loop = state.cycleResult?.ok ? state.cycleResult.loops[0] : undefined;
@@ -174,6 +290,68 @@ export function selectEffectiveFloodedSpec(
 }
 
 /**
+ * Assemble the optional E7δ bath runtime input (LN2 pot / dry-ice bath). Runtime-only — the
+ * store re-derives it from the persisted PlateChannelsUI bath keys (the FloodedPoolSpec
+ * pattern). null outside 'bath' mode, or when no seal is set (a bath needs a top-seal to
+ * classify its interior cavity — VOID_INTERNAL, D-E7-18; unresolved ⇒ the engine emits its own
+ * critical BATH_SOURCE_MISSING and never falls back to another wetted mode). `pressure` is
+ * carried for 'nucleatePool', `bathTemp` for 'naturalConvection' (the discriminated closure).
+ */
+export function selectEffectiveBathSpec(state: PlateSelectorState): BathSpec | null {
+  const { plate } = state;
+  if (plate.wettedMode !== 'bath') return null;
+  const ui = plate.channels;
+  if (!ui.bathSeal) return null;
+  const poured: BathPoured =
+    ui.bathPouredBasis === 'mass'
+      ? { massKg: ui.bathPouredValue }
+      : { volumeM3: ui.bathPouredValue };
+  const spec: BathSpec = {
+    family: ui.bathFamily,
+    fluid: ui.bathFluid,
+    poured,
+    seal: ui.bathSeal,
+  };
+  // E7ε (D-E7-22): post-assign `loop` only for a closed-loop NUCLEATEPOOL bath — absent ⇒ 'open',
+  // byte-identical to every pre-ε design. A naturalConvection bath has no vapor loop to close, so a
+  // stray `closed` there coerces to open here (ui#2) rather than deriving a spec the engine would
+  // refuse (BATH_LOOP_INVALID); the sanitizers normalize the stored key too, so this is the
+  // derivation-side twin of design_lower's guard (lockstep). Engine refusal stays as the backstop.
+  if (ui.bathLoop === 'closed' && ui.bathFamily === 'nucleatePool') spec.loop = 'closed';
+  if (ui.bathFamily === 'nucleatePool') spec.pressure = ui.bathPressure;
+  else spec.bathTemp = ui.bathTemp;
+  return spec;
+}
+
+/**
+ * The designatable heat-source labels for the solve-for picker: the load-map sources that carry
+ * a non-empty label, in load order. Sources without a label cannot be designated (the engine
+ * matches on `label === spec.label`), so they are omitted here (recorded decision; duplicate
+ * labels ARE listed — legal input, the engine warns SOLVEFOR_BAD_SOURCE on the multiple match,
+ * the UI need not prevent it). Native mirror: solveForSourceLabels(const LoadMap&).
+ */
+export function solveForSourceLabels(load: LoadMap): string[] {
+  const labels: string[] = [];
+  for (const source of load.sources) {
+    if (source.label !== undefined && source.label.length > 0) labels.push(source.label);
+  }
+  return labels;
+}
+
+/**
+ * Assemble the optional E5γ solve-for-power runtime spec from the UI session state. Carried onto
+ * the run request only when the toggle is ON and a source label is set — an incompletely
+ * configured block (enabled with no designated source, e.g. no labeled sources exist) sends no
+ * `solveFor` and the run is a normal forward solve. The designated label is passed through
+ * verbatim; the engine owns the exactly-one-match validation (SOLVEFOR_BAD_SOURCE).
+ */
+export function selectEffectiveSolveFor(state: PlateSelectorState): SolveForSpec | null {
+  const ui = state.plate.solveFor;
+  if (!ui.enabled || ui.label.length === 0) return null;
+  return { label: ui.label, maxJunctionTemp: ui.maxJunctionTemp };
+}
+
+/**
  * Build the complete worker input, or null when no solve mesh exists. Optional
  * branch inputs are post-assigned so absence is real (`key in input` is false),
  * matching the native std::optional contract.
@@ -197,5 +375,11 @@ export function derivePlateInput(state: PlateSelectorState): PlateSimInput | nul
   if (channels) input.channels = channels;
   const flooded = selectEffectiveFloodedSpec(state);
   if (flooded) input.flooded = flooded;
+  const bath = selectEffectiveBathSpec(state);
+  if (bath) input.bath = bath;
+  const solveFor = selectEffectiveSolveFor(state);
+  if (solveFor) input.solveFor = solveFor;
+  // E8/α (D-E8-1): post-assign the meshed-IHS slab iff present (absent ⇒ byte-identical input).
+  if (plate.ihsBlock) input.ihsBlock = plate.ihsBlock;
   return input;
 }

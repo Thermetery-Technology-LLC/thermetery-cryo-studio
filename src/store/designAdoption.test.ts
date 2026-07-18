@@ -4,7 +4,7 @@ import type { PlateSimResult, TriangleMesh } from '../engine/types';
 import { planDesignAdoption } from './designAdoption';
 import type { ParsedDesign } from './designFile';
 import { defaultPartData, type PartNode } from './graphTypes';
-import { defaultPlateChannelsUI, type PlateInputState } from './plateInput';
+import { defaultPlateChannelsUI, defaultSolveForUiState, type PlateInputState } from './plateInput';
 import {
   defaultMeshImportSettings,
   meshBoundsOf,
@@ -40,6 +40,7 @@ function plate(overrides: Partial<TestPlate> = {}): TestPlate {
     channels: defaultPlateChannelsUI(),
     floodLevel: 0.5,
     floodVaporH: 75,
+    solveFor: defaultSolveForUiState(),
     meshName: 'session.stl',
     meshTriangles: 1,
     meshBounds: meshBoundsOf(mesh),
@@ -48,6 +49,7 @@ function plate(overrides: Partial<TestPlate> = {}): TestPlate {
       loadSources: [{ x: 0, y: 0, w: 1, d: 1, power: 100 }],
       channelsCorrelation: null,
       channelCycleContext: null,
+      bathFluid: null,
     },
     expectedMeshName: 'old-hint.stl',
     meshImport: defaultMeshImportSettings(),

@@ -47,6 +47,31 @@ namespace cryo {
 /// reasoning about fixture provenance).
 inline constexpr const char* TS_CYCLE_ENGINE_VERSION = "cycle-2.2.0";
 inline constexpr const char* TS_E1_ENGINE_VERSION = "e1-0.2.0";
+/// E7α bath engine version (D-E7-15) — stamped onto ResultProvenance.engineVersion ONLY when
+/// the bath path runs (present-IFF-bath-solved); NEVER into the frozen golden `engine` block.
+/// Mirror of src/engine/plate/bath/version.ts (E7_BATH_ENGINE_VERSION).
+inline constexpr const char* E7_BATH_ENGINE_VERSION = "e7-bath-0.3.0";
+/// E7β single-phase (waterblock) engine version (D-E7-15) — stamped onto
+/// ResultProvenance.engineVersion ONLY when the single-phase path runs (present-IFF-single-phase);
+/// NEVER into the frozen golden `engine` block. Mirror of
+/// src/engine/plate/channels/singlePhase/version.ts (E7_SP_ENGINE_VERSION).
+inline constexpr const char* E7_SP_ENGINE_VERSION = "e7-sp-0.2.0";
+/// E7γ TEC engine version (D-E7-15) — stamped onto ResultProvenance ONLY when the TEC path runs
+/// (present-IFF any rect carries `tec`): as `engineVersion` when the base stamps no provenance
+/// (E0/flooded), else as `tecEngineVersion` beside the base version (E1/bath). NEVER into the
+/// frozen golden `engine` block. Mirror of src/engine/plate/tec/version.ts (E7_TEC_ENGINE_VERSION).
+inline constexpr const char* E7_TEC_ENGINE_VERSION = "e7-tec-0.2.0";
+/// E7ζ supercritical (sCO2) engine version (D-E7-29 — EXPERIMENTAL) — stamped onto
+/// ResultProvenance.engineVersion ONLY when a supercritical solve produced a result
+/// (present-IFF-solve-produced-result; the SC_SUBCRITICAL_PRESSURE refusal carries neither this
+/// nor SC_EXPERIMENTAL); NEVER into the frozen golden `engine` block. Mirror of
+/// src/engine/plate/channels/supercritical/version.ts (E7_SC_ENGINE_VERSION).
+inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.1.0";
+/// E8/α meshed-IHS engine version (D-E8-4) — stamped onto ResultProvenance.engineVersion ONLY
+/// when an ihsBlock is active (present-IFF-ihsBlock-active); an active slab CREATES the block on
+/// the E0 base (the TEC-on-E0 precedent). NEVER into the frozen golden `engine` block. Mirror of
+/// src/engine/plate/ihs/version.ts (E8_IHS_ENGINE_VERSION).
+inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.1.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -135,6 +160,15 @@ struct ResultProvenance {
   bool precisionF64{true};       ///< TS 'precision': "f64" | "f32".
   bool deterministicByte{true};  ///< TS 'deterministic': "byte" | "device-stable".
   std::string engineVersion{NATIVE_ENGINE_VERSION};  ///< Solver semver — never a build stamp.
+  /// E7γ (D-E7-15): TEC engine version, present IFF any rect carries `tec` AND the base already
+  /// stamps `engineVersion` (E1/bath). On an E0/flooded base TEC instead writes `engineVersion`
+  /// directly and leaves this absent. Absent ⇒ key absent (writeOpt) — byte-identical.
+  std::optional<std::string> tecEngineVersion;
+  /// E8/α (D-E8-4, review engine MAJOR-1): meshed-IHS engine version, present IFF an ihsBlock is
+  /// active AND another block owns the top level (bath/E1/sp/sc bases, or TEC-on-E0 — the
+  /// tecEngineVersion precedent). Plain E0 + IHS instead CREATES the block with
+  /// engineVersion = E8_IHS_ENGINE_VERSION and leaves this absent (the α-golden standalone shape).
+  std::optional<std::string> ihsEngineVersion;
   std::vector<SolveAudit> audits;
 };
 
@@ -424,6 +458,20 @@ struct TriangleMesh {
 };
 
 /// Rectangle heat source on the plate's bottom face (z = min), meters, plate-local coords.
+/// E7γ (D-E7-11/D-E7-12): single-stage thermoelectric (Peltier) cooler on one heat source.
+/// Datasheet MAXIMA at the reference hot-side temperature `thRef` + the user drive `current` +
+/// an optional module count; the engine (tec.cpp) inverts the maxima to (α, R, K). Mirror of
+/// src/engine/types.ts TecStageSpec. `modules` is optional (default 1). Single-stage only for v1.
+struct TecStageSpec {
+  double qMax{0};    ///< Datasheet max cooling at ΔT = 0, W (per module). Cross-check only.
+  double dtMax{0};   ///< Datasheet max temperature lift ΔTmax at Qc = 0, K (per module).
+  double iMax{0};    ///< Datasheet max drive current Imax, A.
+  double vMax{0};    ///< Datasheet max voltage Vmax, V (per module).
+  double thRef{0};   ///< Reference hot-side temperature the maxima are quoted at, K.
+  double current{0}; ///< User-set drive current, A.
+  std::optional<double> modules;  ///< Series/parallel count scaling (α, R, K); absent ⇒ 1.
+};
+
 struct HeatSourceRect {
   double x{0};      ///< min-corner x from mesh bbox min, m.
   double y{0};      ///< min-corner y, m.
@@ -433,10 +481,22 @@ struct HeatSourceRect {
   std::optional<std::string> label;
   /// E5/α: effective die→plate contact resistance R″ above this source (lumped TIM(s)+IHS
   /// stack), K·mm²/W (D-E5-2). Decoration-only — never feeds back into the solve (D-E5-1).
-  /// Absent ⇒ no contactSources entry; results stay byte-identical. Declared last WITH a
+  /// Absent ⇒ no contactSources entry; results stay byte-identical. Declared WITH a
   /// default member initializer so the positional brace-init literals (presets.cpp etc.)
   /// stay valid under -Wmissing-field-initializers.
   std::optional<double> contactResistance{};
+  /// E7γ (D-E7-11): optional single-stage TEC on this source. Unlike contactResistance, a TEC
+  /// CHANGES the solve (applies Qh instead of power, die junction at Tc below the base). Absent
+  /// ⇒ direct load, byte-identical. Declared AFTER contactResistance — brace-init arity-stable.
+  std::optional<TecStageSpec> tec{};
+  /// E8/α (D-E8-3): split-TIM contact for a MESHED-IHS source, K·mm²/W (canonical-absent-at-0).
+  /// Meaningful ONLY for a source fully inside an active ihsBlock: tim1R is charged at die flux,
+  /// tim2R at the post-spread flux (D-E8-4). Setting either without an active slab or on an
+  /// off-slab source ⇒ IHS_TIM_SPLIT_IGNORED and both ignored; contactResistance on an on-slab
+  /// source is likewise ignored (the two representations never mix). Declared AFTER tec with `{}`
+  /// default member initializers — the E5α arity-stability rule for positional brace-init literals.
+  std::optional<double> tim1R{};
+  std::optional<double> tim2R{};
 };
 
 struct LoadMap {
@@ -450,7 +510,10 @@ struct PlateMaterial {
 
 /// FloodedPool (design v5, E4): flooded pool-boiling evaporator — schema-accepted since
 /// E4/P1; the SOLVER branch lands in E4/P2 (simulatePlate rejects it until then).
-enum class WettedMode : uint8_t { InternalChannels, AllExceptBase, FloodedPool };
+/// Bath (E7α, D-E7-1): the bath family (LN2 pot / dry-ice bath) — liquid poured INSIDE a sealed
+/// interior cavity (wetted set = the enclosed VOID_INTERNAL, collected internalChannels-style,
+/// NOT allExceptBase — D-E7-18). Pool state comes from a runtime-only BathSpec.
+enum class WettedMode : uint8_t { InternalChannels, AllExceptBase, FloodedPool, Bath };
 
 /// SWITCH, not a ternary (E4/P1): a ternary silently mis-serialized any third enum value as
 /// "allExceptBase" — round-trip corruption that parses cleanly. Pinned by the v5 round-trip
@@ -460,6 +523,7 @@ inline constexpr const char* toString(WettedMode m) {
     case WettedMode::InternalChannels: return "internalChannels";
     case WettedMode::AllExceptBase: return "allExceptBase";
     case WettedMode::FloodedPool: return "floodedPool";
+    case WettedMode::Bath: return "bath";
   }
   return "internalChannels";
 }
@@ -478,10 +542,99 @@ struct PortSphere {
 };
 using PortRegion = std::variant<PortBox, PortSphere>;
 
+// ---- E7α bath family (declared before PlateSimInput which carries it) ----
+
+/// Bath family discriminant (D-E7-1) — the PHYSICS closure, not the fluid. Mirror of the web
+/// BathFamily string union.
+enum class BathFamily : uint8_t { NucleatePool, NaturalConvection };
+
+inline constexpr const char* toString(BathFamily f) {
+  switch (f) {
+    case BathFamily::NucleatePool: return "nucleatePool";
+    case BathFamily::NaturalConvection: return "naturalConvection";
+  }
+  return "nucleatePool";
+}
+
+/// E7ε (D-E7-22) vapor-loop discriminant. Absent (std::nullopt) ⇒ Open — byte-identical to the
+/// pre-ε bath goldens, which never author the key. Closed is valid only with NucleatePool.
+enum class BathLoop : uint8_t { Open, Closed };
+
+inline constexpr const char* toString(BathLoop l) {
+  switch (l) {
+    case BathLoop::Open: return "open";
+    case BathLoop::Closed: return "closed";
+  }
+  return "open";
+}
+
+/// Poured coolant amount (D-E7-3a). The web is a DISCRIMINATED union { volumeM3 } | { massKg };
+/// the native mirror keeps two optionals for brace-init simplicity and PINS the rule at the
+/// solver: volumeM3 wins when both present (BATH_POURED_AMBIGUOUS info); neither ⇒ BATH_EMPTY.
+struct BathPoured {
+  std::optional<double> volumeM3;
+  std::optional<double> massKg;
+};
+
+/// Bath pool conditions (E7α, D-E7-1/D-E7-3a/D-E7-18). RUNTIME-ONLY — never a design-file
+/// section (mirror of the web BathSpec). `family` selects the per-face closure; `pressure` is
+/// meaningful for NucleatePool (open-pot pressure, absent ⇒ 101325) and `bathTemp` for
+/// NaturalConvection (fixed bath bulk temperature, absent ⇒ 194.7). `seal` is a logical
+/// top-seal over the pot rim so the interior classifies VOID_INTERNAL (a classification device,
+/// not a physical lid).
+struct BathSpec {
+  BathFamily family{BathFamily::NucleatePool};
+  std::string fluid;
+  std::optional<BathLoop> loop;     ///< E7ε vapor loop (D-E7-22). Absent ⇒ Open (byte-identical).
+  std::optional<double> pressure;   ///< NucleatePool open-pot pressure, Pa. Absent ⇒ 101325.
+  std::optional<double> bathTemp;   ///< NaturalConvection bath temperature, K. Absent ⇒ 194.7.
+  BathPoured poured;
+  PortRegion seal{PortBox{}};
+};
+
+/// Bath solve readouts (E7α, D-E7-7). Present IFF a bath solve produced a result (post-assigned,
+/// the channels/flooded presence rule — early-error bath paths set nothing here). Declared field
+/// order is for the mirror + readability only (the golden canonicalizer sorts keys). LN2-only,
+/// dry-ice-only, and non-finite-guarded scalars are OPTIONAL and set only when finite (D-E7-21).
+struct BathResult {
+  BathFamily family{BathFamily::NucleatePool};
+  double levelFraction{0};   ///< Fraction of the interior-cavity z-extent, 0..1.
+  double levelHeightM{0};    ///< The same level as a height above the solid z-min, m.
+  double submergedArea{0};   ///< Submerged interior wetted area at the solved level, m².
+  double poolDuty{0};        ///< Polished pool duty at the converged field, W.
+  std::optional<double> boiloffKgS;        ///< LN2 boil-off, kg/s (nucleatePool only).
+  std::optional<double> boiloffLh;         ///< LN2 boil-off, L/h (nucleatePool only).
+  std::optional<double> timeToDryS;        ///< Quasi-static time-to-dry, s (finite-guarded).
+  std::optional<double> chfRatio;          ///< Peak pool flux / Zuber CHF (finite-guarded).
+  std::optional<double> Tbath;             ///< Bath bulk temperature, K (naturalConvection).
+  std::optional<double> peakWallSuperheat; ///< Peak wall superheat, K (nucleatePool).
+};
+
 enum class BoilingCorrelation : uint8_t { GungorWinterton, Kandlikar };
 
 inline constexpr const char* toString(BoilingCorrelation c) {
   return c == BoilingCorrelation::GungorWinterton ? "gungorWinterton" : "kandlikar";
+}
+
+/// E7β single-phase discriminant on ChannelFlowSpec (D-E7-8). Absent ⇒ TwoPhase EXACTLY (the two
+/// plate-e1-* goldens stay byte-identical). Supercritical (E7ζ, D-E7-25 — EXPERIMENTAL) is the
+/// sCO2 Jackson march; requires operating P > Pcrit (else SC_SUBCRITICAL_PRESSURE REFUSES).
+/// Mirror of the web `ChannelPhase`.
+enum class ChannelPhase : uint8_t { TwoPhase, SinglePhase, Supercritical };
+
+inline constexpr const char* toString(ChannelPhase p) {
+  // EXHAUSTIVE switch, no default (review contracts#7): a future 4th ChannelPhase fails to compile
+  // here (-Werror=switch) instead of silently serializing as "supercritical" (the old catch-all
+  // ternary's final arm), matching the no-default dispatch guard in simulate.cpp.
+  switch (p) {
+    case ChannelPhase::TwoPhase:
+      return "twoPhase";
+    case ChannelPhase::SinglePhase:
+      return "singlePhase";
+    case ChannelPhase::Supercritical:
+      return "supercritical";
+  }
+  return "twoPhase";  // unreachable (switch is exhaustive); a ChannelPhase absent ⇒ TwoPhase anyway.
 }
 
 /// Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
@@ -498,6 +651,13 @@ struct ChannelFlowSpec {
   PortRegion outlet{PortBox{}};
   std::optional<BoilingCorrelation> correlation;   ///< Absent ⇒ gungorWinterton.
   std::optional<int> maxOuterIterations;           ///< Absent ⇒ 12; clamped to [2, 30].
+  /// E7β (D-E7-8). Absent ⇒ TwoPhase EXACTLY (byte-identical two-phase path); SinglePhase selects
+  /// the sensible-enthalpy waterblock march.
+  std::optional<ChannelPhase> phase;
+  /// E7β single-phase drive input, K (D-E7-8) — the subcooled inlet temperature. inletEnthalpy
+  /// STAYS carried (single-phase callers author inletEnthalpy = 0 and the worker-equivalent layer
+  /// resolves it to h(inletTemperature, inletPressure) off the built LiquidPropTable).
+  std::optional<double> inletTemperature;
 };
 
 /// Level-from-charge inverse inputs (E4/P3 M2). Present iff the compressor carries a
@@ -531,6 +691,25 @@ struct FloodedPoolSpec {
   std::optional<FloodedChargeInverse> chargeInverse;  ///< E4/P3 M2; absent ⇒ M1.
 };
 
+/// E5γ (D-E5-6) solve-for-power designation. `label` must match exactly one HeatSourceRect.
+struct SolveForSpec {
+  std::string label;
+  double maxJunctionTemp{0};  ///< Junction-temperature limit, K.
+};
+
+/// E8/α (D-E8-1) procedural IHS/lid slab. Footprint {x,y,w,d} in METERS, plate-local (mesh-bbox-min
+/// origin) — the SAME convention as HeatSourceRect. thicknessMm is the ONE mm-suffixed field,
+/// converted once at the boundary (t = thicknessMm * 1e-3). After voxelization the grid extends
+/// DOWNWARD by ceil(t/dx) layers (origin.z shifts) and slab voxels are marked solid under the
+/// footprint. Allowed ONLY with internalChannels / bath (D-E8-2). Absent ⇒ byte-identical.
+struct IhsBlockSpec {
+  double x{0};            ///< footprint min-corner x, m (plate-local).
+  double y{0};            ///< footprint min-corner y, m.
+  double w{0};            ///< footprint width (x extent), m.
+  double d{0};            ///< footprint depth (y extent), m.
+  double thicknessMm{0};  ///< slab thickness, MILLIMETERS (t = thicknessMm * 1e-3 at the boundary).
+};
+
 struct PlateSimInput {
   TriangleMesh mesh;
   double voxelSize{0};  ///< Voxel edge length, m (uniform).
@@ -554,6 +733,23 @@ struct PlateSimInput {
   std::optional<double> tolerance;    ///< Relative residual; absent ⇒ 1e-6.
   /// E1: absent ⇒ E0 behavior byte-identical.
   std::optional<ChannelFlowSpec> channels;
+  /// E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode Bath interior-cavity
+  /// pool solve runs; hCoolant/Tcoolant are unused. RUNTIME-ONLY — never serialized. Absent ⇒
+  /// byte-identical.
+  std::optional<BathSpec> bath;
+  /// E5γ (D-E5-6): inverse solve-for-power under a junction-temperature limit. Present ⇒ the
+  /// returned result is the FORWARD SOLVE AT THE FOUND ALLOWABLE POWER of the designated
+  /// source; zero/multiple label matches ⇒ SOLVEFOR_BAD_SOURCE + forward at input powers.
+  /// Absent contactResistance on the designated source ⇒ R″ = 0 (a base-temperature limit).
+  /// RUNTIME-ONLY — never serialized. Absent ⇒ byte-identical.
+  std::optional<SolveForSpec> solveFor;
+  /// E8/α (D-E8-1): optional meshed-IHS slab. Present ⇒ the grid is augmented downward by a fused
+  /// copper slab under the footprint (origin.z shifts), on-slab sources land on the slab underside
+  /// and get the split-TIM decoration (D-E8-4). Supported in EVERY wetted mode (D-E8γ-3 lifted the
+  /// D-E8-2 base-wetting restriction): the slab and mounting annulus are adiabatic load-face-region
+  /// faces (collectBoundaryFaces baseLayers, D-E8γ-1). A design-file plate-section field (D-E8-8),
+  /// not raw-adoption. Absent ⇒ byte-identical.
+  std::optional<IhsBlockSpec> ihsBlock;
 };
 
 struct VoxelGridInfo {
@@ -590,6 +786,9 @@ struct ChannelResult {
   std::vector<double> P;    ///< Pa.
   std::vector<double> Tf;   ///< K, local fluid temperature.
   std::vector<double> qpp;  ///< W/m², wall heat flux.
+  /// E7β (D-E7-10). Present (SinglePhase) ⇒ this channel ran the sensible march. Absent ⇒
+  /// two-phase (byte-identical). Post-assigned (the presence rule).
+  std::optional<ChannelPhase> phase;
 };
 
 struct PlateChannelsResult {
@@ -603,6 +802,12 @@ struct PlateChannelsResult {
   bool converged{false};
   std::vector<int32_t> channelId;  ///< Per-voxel channel id, −1 = not fed. Indexing = solid.
   std::vector<int16_t> sBin;       ///< Per-voxel s-bin index, −1 = n/a.
+  /// E7β (D-E7-10). Present (SinglePhase) ⇒ the single-phase waterblock path ran. Absent ⇒
+  /// two-phase (byte-identical). Post-assigned (the presence rule).
+  std::optional<ChannelPhase> phase;
+  /// E7β mixed exit TEMPERATURE, K (D-E7-10) — the meaningful single-phase output (ṁ-weighted
+  /// mix of per-channel exit temperatures). Present IFF `phase` is SinglePhase; post-assigned.
+  std::optional<double> mixedExitTemperature;
 };
 
 /// E5/α per-source contact-resistance readouts. One entry per load rect that carries
@@ -612,9 +817,48 @@ struct ContactSourceResult {
   std::optional<std::string> label;  ///< Echo of HeatSourceRect.label.
   double TbaseAvg{0};          ///< Mean base T over THIS rect's loaded cells (finite only), K.
   double appliedPower{0};      ///< W this rect applied to the solve.
-  double contactResistance{0}; ///< Echo of the input R″, K·mm²/W.
-  /// TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 — implied junction/case T, K.
+  double contactResistance{0}; ///< Echo of the input R″, K·mm²/W (0 on-slab — the lumped R″ is ignored).
+  /// Lumped: TbaseAvg + (appliedPower/(w·d))·R″·1e-6. Meshed on-slab (E8α, D-E8-4):
+  /// TbaseAvg(underside) + q″·tim1R·1e-6 + (q″/spreadRatio)·tim2R·1e-6, q″ = appliedPower/(w·d).
   double junctionTemp{0};
+  /// E8/α (D-E8-4): meshed-IHS extras, present IFF this source is ON-SLAB (post-assigned, the
+  /// presence rule — absent on every lumped/off-slab source so pre-E8 results stay byte-identical).
+  std::optional<bool> onIhs;
+  std::optional<double> spreadRatio;
+  std::optional<double> tim1R;
+  std::optional<double> tim2R;
+};
+
+/// E5γ (D-E5-6) solve-for-power readouts. allowablePower/achievedJunctionTemp are
+/// finite-guarded optionals (the D-E7-21 rule); both are present on every non-degenerate
+/// path. Field order mirrors src/engine/types.ts (the golden canonicalizer sorts keys).
+struct SolveForResult {
+  std::string label;    ///< Echo of the matched designated-source label.
+  std::string method;   ///< "affine" (pure-E0 closed form) | "bisection" (generic root-find).
+  int solves{0};        ///< Total forward solves consumed (diagnostic metadata, D-E5-6).
+  /// False ⇒ SOLVEFOR_NOT_CONVERGED was pushed (non-finite probe, unbracketable limit at the
+  /// 1e6 W cap, or the bisection iteration cap); the carrying result is then the forward solve
+  /// at the best-known power (the original input powers when no finite estimate exists).
+  bool converged{false};
+  std::optional<double> allowablePower;        ///< W; absent when no finite estimate exists.
+  std::optional<double> achievedJunctionTemp;  ///< K at allowablePower; absent when non-finite.
+};
+
+/// E7γ (D-E7-14) per-stage TEC readouts. One entry per load rect carrying `tec` that landed on
+/// solid cells. Field order is the pinned serialization order (mirrors src/engine/types.ts).
+/// `COP` is optional + finite-guarded (post-assigned only when powerElec > 0, D-E7-21).
+struct TecStageResult {
+  std::optional<std::string> label;  ///< Echo of HeatSourceRect.label.
+  double current{0};   ///< Drive current used, A.
+  double alpha{0};     ///< Derived Seebeck coefficient α (scaled by modules), V/K.
+  double R{0};         ///< Derived electrical resistance R (scaled by modules), Ω.
+  double K{0};         ///< Derived thermal conductance K (scaled by modules), W/K.
+  double Tc{0};        ///< Solved cold-side (die-junction) temperature, K.
+  double Th{0};        ///< Solved hot-side (plate-base) temperature, K.
+  double Qc{0};        ///< Cold-side heat pumped (= die load Q_die), W.
+  double Qh{0};        ///< Hot-side heat rejected into the plate (= Qc + P_elec), W.
+  double powerElec{0}; ///< Electrical power drawn, W (= V·I = Qh − Qc).
+  std::optional<double> COP;  ///< Qc/P_elec; absent when powerElec ≤ 0 (D-E7-21).
 };
 
 struct PlateSimResult {
@@ -650,7 +894,19 @@ struct PlateSimResult {
   /// contactResistance (the channels/flooded presence rule) — inputs without it keep
   /// results byte-identical to pre-E5.
   std::optional<std::vector<ContactSourceResult>> contactSources;
-  std::optional<ResultProvenance> provenance;   ///< E1+ paths only.
+  /// E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
+  /// channels/flooded presence rule). Absent on every non-bath path ⇒ byte-identical.
+  std::optional<BathResult> bath;
+  /// E7γ per-stage TEC readouts (D-E7-14, rev. post-γ-review contracts#5). Present IFF a TEC solve
+  /// produced VALID stages — NOT merely "IFF a rect carries `tec`": ABSENT on thermal runaway
+  /// (D-E7-20), on an unusable datasheet (TEC_DATASHEET_INCONSISTENT), and on the deferred E1/E4
+  /// base modes (TEC_UNSUPPORTED_MODE). Post-assigned; absent on every non-TEC path ⇒ byte-identical.
+  std::optional<std::vector<TecStageResult>> tecStages;
+  /// E5γ (D-E5-6) solve-for-power readout. Present IFF the input carried `solveFor` AND its
+  /// label matched exactly one HeatSourceRect (the SOLVEFOR_BAD_SOURCE path emits nothing
+  /// here). The carrying result IS the forward solve at the found allowable power.
+  std::optional<SolveForResult> solveForResult;
+  std::optional<ResultProvenance> provenance;   ///< E1+ / bath / TEC paths.
 };
 
 // --------------------------------------------------------------------------------------------
@@ -680,6 +936,50 @@ struct SatTable {
   std::vector<double> cpF;
   std::vector<double> cpG;
   std::vector<double> sigma;  ///< N/m.
+  /// E8/γ (D-E8γ-4): present (and false) IFF the table was built in the 'eos' column mode AND at
+  /// least one transport column (muF/muG/kF/kG) had zero valid rows and was zero-filled — the
+  /// transport-dependent closures are unavailable, the EOS/cp/sigma columns usable. nullopt ⇒
+  /// transport valid (the 'full' default + every eos build whose transport resolved).
+  std::optional<bool> transportValid;
+};
+
+/// E7β subcooled-liquid property table for the single-phase waterblock march (D-E7-9). A
+/// SatTable-shaped twin, keyed on TEMPERATURE at one operating pressure (the SatTable liquid side
+/// is REJECTED — it samples saturated-liquid props at Tsat(P), ~2× wrong for a cold subcooled
+/// block). Built worker-side from PropsSI('H'/'D'/'V'/'L'/'C', 'T', T, 'P', pressure, fluid) over
+/// [T_in, T_in + ΔT_max]; C¹-interpolated in T (Fritsch–Carlson). h is ascending (cp > 0) — its
+/// own knot set is inverted to resolve the local T = T(h_local). Mirror of the web LiquidPropTable.
+struct LiquidPropTable {
+  std::string fluid;
+  double pressure{0};  ///< Operating pressure the table was sampled at, Pa.
+  double Tsat{0};      ///< Saturation temperature at `pressure`, K (the SP_BOILING_ONSET reference).
+  std::vector<double> T;    ///< Temperature knots, K (ascending).
+  std::vector<double> h;    ///< Specific enthalpy h(T, pressure), J/kg (ascending — the T↔h key).
+  std::vector<double> rho;  ///< Density ρ(T, pressure), kg/m³.
+  std::vector<double> mu;   ///< Dynamic viscosity μ(T, pressure), Pa·s.
+  std::vector<double> k;    ///< Thermal conductivity k(T, pressure), W/(m·K).
+  std::vector<double> cp;   ///< Specific heat cp(T, pressure), J/(kg·K).
+};
+
+/// E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The
+/// LiquidPropTable's structural twin (T-keyed at one operating pressure P > Pcrit; h ascending —
+/// the T↔h inverse key), but the node placement is NON-UNIFORM: a uniform base grid plus the
+/// accuracy-based deterministic refinement (bisect the Tpc-containing interval) with a ≥90%
+/// cp-capture build assertion. No Tsat (supercritical — no saturation dome); Tpc replaces it.
+/// Mirror of the web SupercriticalPropTable.
+struct SupercriticalPropTable {
+  std::string fluid;
+  double pressure{0};  ///< Operating pressure the table was sampled at, Pa (> Pcrit).
+  double Pcrit{0};     ///< Critical pressure of the fluid, Pa.
+  double Tpc{0};       ///< Pseudo-critical temperature at `pressure`, K (argmax cp over the band).
+  double cpMax{0};     ///< CoolProp cp maximum over the band, J/(kg·K) (capture reference).
+  double ipc{0};       ///< Enthalpy at Tpc, J/kg — the SBO deterioration denominator (D-E7-28).
+  std::vector<double> T;    ///< Temperature knots, K (ascending; non-uniform after refinement).
+  std::vector<double> h;    ///< Specific enthalpy h(T, pressure), J/kg (ascending).
+  std::vector<double> rho;  ///< Density ρ(T, pressure), kg/m³.
+  std::vector<double> mu;   ///< Dynamic viscosity μ(T, pressure), Pa·s.
+  std::vector<double> k;    ///< Thermal conductivity k(T, pressure), W/(m·K).
+  std::vector<double> cp;   ///< Specific heat cp(T, pressure), J/(kg·K).
 };
 
 }  // namespace cryo

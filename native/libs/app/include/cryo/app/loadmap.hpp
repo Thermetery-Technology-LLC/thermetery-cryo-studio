@@ -177,6 +177,40 @@ std::optional<std::vector<cryo::HeatSourceRect>> withTypedGeom(
     double plateW, double plateD);
 
 // --------------------------------------------------------------------------------------------
+// E8β meshed-IHS block (D-E8-1/2/3) — pure model consumed by the loadmap editor twin.
+// Mirror of src/ui/platelab/loadMapModel.ts.
+// --------------------------------------------------------------------------------------------
+
+/// Where a source lands relative to the active slab footprint. None = no active slab;
+/// Inside ⇒ the R″ cell relabels to the split TIM pair; Partial ⇒ the solve would refuse.
+/// EdgeFlush (β review ui MINOR-1): continuously inside BUT voxel-uncontained at the CURRENT
+/// voxel size — the engine's authoritative ihsLandingContained (eps-INCLUSIVE landing vs strict
+/// eps-EXCLUSIVE slab fill) would refuse with IHS_PARTIAL_OVERLAP because a shared edge sits on
+/// a column center. The editor mirrors the SAME column expressions (without the engine's [0,nx)
+/// domain clamps — editor geometry is already plate-clamped; the hint is advisory). Mirror of
+/// loadMapModel.ts classifyRectSlab.
+enum class RectSlabClass : uint8_t { None, Inside, Outside, Partial, EdgeFlush };
+RectSlabClass classifyRectSlab(const cryo::HeatSourceRect& s,
+                               const std::optional<cryo::IhsBlockSpec>& ihsBlock,
+                               double voxelSize);
+
+// D-E8γ-3: the D-E8-2 wetted-mode restriction is RETIRED — the meshed slab is supported in every
+// wetted mode (its load-face region is adiabatic). The former ihsBlockSupported predicate and the
+// UI disable-with-reason it drove are gone.
+
+/// The footprint the IHS-block enable (or meshed calculator) seeds: the bounding box of the
+/// current sources + a 2 mm margin, clamped to the plate (centered default when there are none).
+/// Thickness defaults to 3 mm. Mirror of defaultIhsBlock.
+cryo::IhsBlockSpec defaultIhsBlock(const std::vector<cryo::HeatSourceRect>& sources, double plateW,
+                                   double plateD);
+
+/// Typed footprint edit (mm) to the slab, snap+clamp to the plate like withTypedGeom.
+cryo::IhsBlockSpec withIhsBlockGeom(cryo::IhsBlockSpec block, GeomField f, double valueMm,
+                                    double plateW, double plateD);
+/// Slab-thickness edit (mm, min 0.1 mm floor).
+cryo::IhsBlockSpec withIhsBlockThickness(cryo::IhsBlockSpec block, double thicknessMm);
+
+// --------------------------------------------------------------------------------------------
 // List operations (pure builders — the caller routes results through applyLoadSources)
 // --------------------------------------------------------------------------------------------
 
@@ -200,6 +234,10 @@ std::vector<cryo::HeatSourceRect> withDuplicatedSource(std::vector<cryo::HeatSou
 /// selection.
 struct PresetApplication {
   std::vector<cryo::HeatSourceRect> sources;
+  /// E8/β (D-E8-6): the preset's meshed-IHS slab, centered onto the plate with the SAME offset
+  /// applied to the sources. nullopt ⇒ a lumped preset; the apply path clears any prior slab
+  /// regardless (the α-remediated unconditional-seed rule).
+  std::optional<cryo::IhsBlockSpec> ihsBlock;
   std::optional<std::string> warn;
 };
 std::optional<PresetApplication> applyPreset(const std::string& presetId, double presetPower,

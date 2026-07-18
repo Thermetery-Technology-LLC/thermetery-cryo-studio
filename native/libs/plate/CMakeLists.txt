@@ -43,10 +43,33 @@ add_library(cryo_plate STATIC
   src/channels/warnings.cpp
   # N4.3 coupled CHT
   src/channels/couple.cpp
+  # E7β single-phase (waterblock) channel mode (src/engine/plate/channels/singlePhase/*.ts)
+  src/channels/singlePhase/liquidTable.cpp
+  src/channels/singlePhase/march.cpp
+  src/channels/singlePhase/hField.cpp
+  src/channels/singlePhase/flowSplit.cpp
+  src/channels/singlePhase/warnings.cpp
+  src/channels/singlePhase/couple.cpp
+  # E7ζ supercritical sCO2 channel mode (src/engine/plate/channels/supercritical/*.ts — EXPERIMENTAL)
+  src/channels/supercritical/scTable.cpp
+  src/channels/supercritical/jackson.cpp
+  src/channels/supercritical/march.cpp
+  src/channels/supercritical/hField.cpp
+  src/channels/supercritical/flowSplit.cpp
+  src/channels/supercritical/warnings.cpp
+  src/channels/supercritical/couple.cpp
   # E4/P2 flooded pool-boiling closure (src/engine/plate/flooded/{robin,index,warnings}.ts)
   src/flooded.cpp
   # E4/P3 M2 level-from-charge inverse (src/engine/plate/flooded/level.ts)
   src/level.cpp
+  # E7α bath family closure + IPA liquid table (src/engine/plate/bath/*.ts)
+  src/bath.cpp
+  src/bath_ipa_props.cpp
+  # E7ε fluid registry + embedded saturation tables (src/engine/plate/bath/{fluids,bathSatTable}.ts)
+  src/bath_fluids.cpp
+  src/bath_sat_table.cpp
+  # E7γ TEC (Peltier) stage (src/engine/plate/tec/*.ts)
+  src/tec.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)
@@ -54,7 +77,9 @@ add_library(cryo_plate STATIC
   # N4.4 CPU-side viz helpers (color ramps, surface voxels, LUT)
   src/viz.cpp
   # N7 load-map presets (src/engine/plate/presets.ts port)
-  src/presets.cpp)
+  src/presets.cpp
+  # E5β TIM/IHS contact-stack materials table (src/engine/plate/contactMaterials.ts port)
+  src/contact_materials.cpp)
 target_include_directories(cryo_plate
   PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -86,7 +111,8 @@ if(CRYO_BUILD_TESTS)
       stl voxelize label geodesic
       satTable correlations wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
-      robin flooded flooded_golden level)
+      robin flooded flooded_golden level
+      singlephase_unit supercritical_unit solvefor ihs)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
@@ -152,6 +178,166 @@ if(CRYO_BUILD_TESTS)
     set_tests_properties("plate::flooded_coolprop" PROPERTIES
       LABELS "cpu;plate;coolprop"
       ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E7α bath-family system parity (plate-bath-ln2-pot / -overdriven / -dryice) + embedded IPA-table
+  # parity (review F8). Split gating (review contracts#7): the naturalConvection (dry-ice) case uses
+  # the native IPA table twin (bath_ipa_props, no CoolProp) and checkIpaTableParity is pure, so the
+  # test is registered UNCONDITIONALLY and always gates those. ONLY the two nucleatePool cases need a
+  # CoolProp Nitrogen table (satTableBuild); CRYO_BUILD_COOLPROP gates that path alone — it links
+  # cryo_props and defines CRYO_BUILD_COOLPROP so the test builds/runs the Nitrogen cases, and skips
+  # them (running dry-ice + IPA parity only) in a CoolProp-off preset.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bath_golden_test.cpp")
+    add_executable(plate_bath_golden_test tests/bath_golden_test.cpp)
+    target_link_libraries(plate_bath_golden_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_bath_golden_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    if(CRYO_BUILD_COOLPROP)
+      target_link_libraries(plate_bath_golden_test PRIVATE cryo_props)
+      target_compile_definitions(plate_bath_golden_test PRIVATE CRYO_BUILD_COOLPROP)
+    endif()
+    cryo_target_warnings(plate_bath_golden_test)
+    cryo_fp_strict(plate_bath_golden_test)
+    add_test(NAME "plate::bath_golden_test" COMMAND plate_bath_golden_test)
+    if(CRYO_BUILD_COOLPROP)
+      set_tests_properties("plate::bath_golden_test" PROPERTIES
+        LABELS "cpu;plate;coolprop"
+        ENVIRONMENT "${_plate_test_env}")
+    else()
+      set_tests_properties("plate::bath_golden_test" PROPERTIES
+        LABELS "cpu;plate"
+        ENVIRONMENT "${_plate_test_env}")
+    endif()
+  endif()
+
+  # E7β single-phase (waterblock) system parity gate (plate-sp-waterblock). Single-phase uses
+  # CoolProp Water, so the whole test is CRYO_BUILD_COOLPROP-gated (the simple case). Registered
+  # UNCONDITIONALLY so the cryoparity delegated-owner→registered-ctest gate is satisfied; a
+  # CoolProp-off build skips the body (returns 0). Links cryo_props + defines CRYO_BUILD_COOLPROP
+  # when available (the flooded_coolprop precedent, but the whole test rather than a split path).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/singlephase_golden_test.cpp")
+    add_executable(plate_singlephase_golden_test tests/singlephase_golden_test.cpp)
+    target_link_libraries(plate_singlephase_golden_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_singlephase_golden_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    if(CRYO_BUILD_COOLPROP)
+      target_link_libraries(plate_singlephase_golden_test PRIVATE cryo_props)
+      target_compile_definitions(plate_singlephase_golden_test PRIVATE CRYO_BUILD_COOLPROP)
+    endif()
+    cryo_target_warnings(plate_singlephase_golden_test)
+    cryo_fp_strict(plate_singlephase_golden_test)
+    add_test(NAME "plate::singlephase_golden_test" COMMAND plate_singlephase_golden_test)
+    if(CRYO_BUILD_COOLPROP)
+      set_tests_properties("plate::singlephase_golden_test" PROPERTIES
+        LABELS "cpu;plate;coolprop"
+        ENVIRONMENT "${_plate_test_env}")
+    else()
+      set_tests_properties("plate::singlephase_golden_test" PROPERTIES
+        LABELS "cpu;plate"
+        ENVIRONMENT "${_plate_test_env}")
+    endif()
+  endif()
+
+  # E7ζ supercritical (sCO2) system parity gate (plate-sc-sco2). Supercritical uses CoolProp CO2,
+  # so the body is CRYO_BUILD_COOLPROP-gated (the sp pattern). Registered UNCONDITIONALLY so the
+  # cryoparity delegated-owner→registered-ctest gate is satisfied; a CoolProp-off build skips.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/supercritical_golden_test.cpp")
+    add_executable(plate_supercritical_golden_test tests/supercritical_golden_test.cpp)
+    target_link_libraries(plate_supercritical_golden_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_supercritical_golden_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    if(CRYO_BUILD_COOLPROP)
+      target_link_libraries(plate_supercritical_golden_test PRIVATE cryo_props)
+      target_compile_definitions(plate_supercritical_golden_test PRIVATE CRYO_BUILD_COOLPROP)
+    endif()
+    cryo_target_warnings(plate_supercritical_golden_test)
+    cryo_fp_strict(plate_supercritical_golden_test)
+    add_test(NAME "plate::supercritical_golden_test" COMMAND plate_supercritical_golden_test)
+    if(CRYO_BUILD_COOLPROP)
+      set_tests_properties("plate::supercritical_golden_test" PROPERTIES
+        LABELS "cpu;plate;coolprop"
+        ENVIRONMENT "${_plate_test_env}")
+    else()
+      set_tests_properties("plate::supercritical_golden_test" PROPERTIES
+        LABELS "cpu;plate"
+        ENVIRONMENT "${_plate_test_env}")
+    endif()
+  endif()
+
+  # E7α bath off-nominal / honesty-warning unit coverage (review contracts#2/#3/#4, parity#2): the
+  # native emission of BATH_POURED_AMBIGUOUS (two-optionals), the BATH_IPA_PROPS_RANGE decorate push,
+  # and the BATH_OUTER_NOT_CONVERGED byte-pinned message. COOLPROP-FREE (naturalConvection internal
+  # IPA table + pure decorate/factory paths), so always registered.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bath_unit_test.cpp")
+    add_executable(plate_bath_unit_test tests/bath_unit_test.cpp)
+    target_link_libraries(plate_bath_unit_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_bath_unit_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_bath_unit_test)
+    cryo_fp_strict(plate_bath_unit_test)
+    add_test(NAME "plate::bath_unit" COMMAND plate_bath_unit_test)
+    set_tests_properties("plate::bath_unit" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E7γ TEC native model coverage + native↔web parity smoke (E0 direct solve + folded bath). The
+  # tec goldens land in γ.3; this pins the transliteration early. COOLPROP-FREE (E0 uniform-h +
+  # naturalConvection internal IPA table), so always registered.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/tec_unit_test.cpp")
+    add_executable(plate_tec_unit_test tests/tec_unit_test.cpp)
+    target_link_libraries(plate_tec_unit_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_tec_unit_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_tec_unit_test)
+    cryo_fp_strict(plate_tec_unit_test)
+    add_test(NAME "plate::tec_unit" COMMAND plate_tec_unit_test)
+    set_tests_properties("plate::tec_unit" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E7γ TEC system parity gate (delegated owner plate::tec_golden_test): the three tec goldens vs
+  # the web oracle. COOLPROP-FREE (E0 uniform-h + naturalConvection internal IPA table), always
+  # registered — the E0/runaway cases + the folded dry-ice bath need no CoolProp table.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/tec_golden_test.cpp")
+    add_executable(plate_tec_golden_test tests/tec_golden_test.cpp)
+    target_link_libraries(plate_tec_golden_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_tec_golden_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_tec_golden_test)
+    cryo_fp_strict(plate_tec_golden_test)
+    add_test(NAME "plate::tec_golden_test" COMMAND plate_tec_golden_test)
+    set_tests_properties("plate::tec_golden_test" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env}")
+  endif()
+
+  # E5β contact-materials data-parity gate: the NATIVE half verifies contact_materials.cpp
+  # field-for-field (ids/names/k/provenance + defaultIhs + the t/k·1e3 slab unit contract)
+  # against the SHARED manifest src/engine/plate/contactMaterials.parity.json — the same file
+  # the web contactMaterials.test.ts deep-equals — so a one-sided table edit cannot ship green
+  # (the bathStringParity dynamic-manifest pattern applied to DATA). The manifest path arrives
+  # via CRYO_CONTACT_MANIFEST (the env convention; reaches src/ exactly like the bath string
+  # gate's ${CMAKE_SOURCE_DIR}/../src path). COOLPROP-FREE, always registered.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/contact_materials_test.cpp")
+    add_executable(plate_contact_materials_test tests/contact_materials_test.cpp)
+    target_link_libraries(plate_contact_materials_test PRIVATE cryo_plate cryo_test_support nlohmann_json)
+    target_include_directories(plate_contact_materials_test PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+    cryo_target_warnings(plate_contact_materials_test)
+    cryo_fp_strict(plate_contact_materials_test)
+    add_test(NAME "plate::contact_materials" COMMAND plate_contact_materials_test)
+    set_tests_properties("plate::contact_materials" PROPERTIES
+      LABELS "cpu;plate"
+      ENVIRONMENT "${_plate_test_env};CRYO_CONTACT_MANIFEST=${CMAKE_SOURCE_DIR}/../src/engine/plate/contactMaterials.parity.json")
   endif()
 
   # Determinism grep-guard: no time()/rand()/std::random/std::chrono in plate solver sources.

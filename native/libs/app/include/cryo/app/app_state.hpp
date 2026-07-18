@@ -109,11 +109,43 @@ struct PlateChannelsUI {
   std::optional<PortRegion> inlet;
   std::optional<PortRegion> outlet;
   BoilingCorrelation correlation{BoilingCorrelation::GungorWinterton};
+  /// E7β single-phase waterblock (D-E7-8): TwoPhase (default) ⇒ the E1 boiling march (persisted
+  /// keys absent, byte-identical); SinglePhase ⇒ the sensible march on fixed Water with
+  /// inletTemperature. Mirror of the web PlateChannelsUI phase/inletTemperature keys.
+  ChannelPhase phase{ChannelPhase::TwoPhase};
+  double inletTemperature{300.0};  ///< K (single-phase subcooled inlet)
+  /// E7ε bath vapor-loop discriminant (D-E7-22). Open (default) ⇒ boil-off leaves the system
+  /// (persisted key absent, byte-identical); Closed ⇒ effectiveBathSpec post-assigns loop=Closed.
+  BathLoop bathLoop{BathLoop::Open};
+  /// E7δ bath family (LN2 pot / dry-ice bath) UI keys. Mirror of the web PlateChannelsUI bath
+  /// keys; effectiveBathSpec() re-derives the runtime BathSpec (never a design-file section).
+  /// bathPressure ⇒ NucleatePool open-pot pressure; bathTemp ⇒ NaturalConvection bath temp;
+  /// bathPouredBasis "volume"|"mass" picks the BathPoured member; bathSeal is the top-seal
+  /// PortRegion (D-E7-18), nullopt ⇒ no runnable bath.
+  BathFamily bathFamily{BathFamily::NucleatePool};
+  std::string bathFluid{"Nitrogen"};
+  double bathPressure{101325};        ///< Pa (nucleatePool open-pot pressure)
+  double bathTemp{194.7};             ///< K (naturalConvection bath bulk temperature)
+  std::string bathPouredBasis{"volume"};  ///< "volume" | "mass"
+  double bathPouredValue{1e-5};       ///< m³ (basis "volume") or kg (basis "mass")
+  std::optional<PortRegion> bathSeal;
 };
 
 struct PlateProgress {
   std::optional<double> pct;  ///< nullopt = indeterminate (web pct: null)
   std::string note;
+};
+
+/// E5γ (D-E5-6) solve-for-power UI session state. RUNTIME-ONLY — like the runtime `solveFor` on
+/// PlateSimInput it derives, it is NEVER serialized into the design file (plateSectionToOjson
+/// lists its keys explicitly, so this field is absent by construction ⇒ a saved design is
+/// byte-identical whether the toggle is on or off). `label` is the designated HeatSourceRect
+/// label (empty ⇒ no source designated); `maxJunctionTemp` is stored SI (K), edited in °C at the
+/// units boundary. Mirror of src/store/plateInput.ts SolveForUiState / defaultSolveForUiState.
+struct SolveForUiState {
+  bool enabled{false};
+  std::string label;
+  double maxJunctionTemp{358.15};  ///< K (85 °C — a conservative silicon junction default)
 };
 
 /// Which mesh face carries the heat load (design v5, E4/P1): baked as a rotation at STL
@@ -180,6 +212,8 @@ struct PlateResultPresentationProvenance {
   std::optional<BoilingCorrelation> channelsCorrelation;
   /// From-cycle loop/TXV context captured by the accepted Plate solve.
   std::optional<PlateChannelCycleContext> channelCycleContext;
+  /// E7ε: the bath fluid this solve ran, so the result titles honestly (empty ⇒ not a bath solve).
+  std::string bathFluid;
 };
 
 struct PlateLabState {
@@ -211,6 +245,11 @@ struct PlateLabState {
   /// floodedPool vapor-side Robin h above the level, W/(m²·K); 0 = adiabatic (design v5
   /// amendment, E4/P2). Serialized iff > 0 — the canonical form of 0 is an ABSENT key.
   double floodVaporH{0.0};
+  /// E5γ solve-for-power UI session state (runtime-only; never serialized).
+  SolveForUiState solveFor;
+  /// E8/α (D-E8-1/8) meshed-IHS slab. A PERSISTED plate-section field (unlike the runtime-only
+  /// solveFor/bath) — round-trips through the design file. Absent ⇒ byte-identical.
+  std::optional<IhsBlockSpec> ihsBlock;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,
@@ -221,6 +260,46 @@ struct PlateLabState {
   std::shared_ptr<const TriangleMesh> rawImport;
   std::vector<TriangleMesh> bodies;
 };
+
+// --------------------------------------------------------------------------------------------
+// E7δ parametric plate DESIGN presets (D-E7-16; mirror of src/domain/plate/designPresets.ts).
+// --------------------------------------------------------------------------------------------
+
+/// Top-seal box over a pot's open rim (mirror of designPresets.ts bathPotSeal). The 40×40×24 mm
+/// LN2 pot reproduces the α-golden seal exactly.
+PortRegion bathPotSeal(double px, double py, double pz, double wall);
+
+/// A parametric design preset: a procedural pot mesh + the plate config + channels-UI bath keys.
+struct PlateDesignPreset {
+  std::string id;
+  std::string name;
+  std::string description;
+  std::string meshName;
+  double px{0}, py{0}, pz{0}, wall{0}, floor{0};  ///< generateBathPotMesh params
+  PlateMaterial material;
+  WettedMode wettedMode{WettedMode::Bath};
+  LoadMap load;
+  BathFamily bathFamily{BathFamily::NucleatePool};
+  std::string bathFluid;
+  double bathPressure{101325};
+  double bathTemp{194.7};
+  std::string bathPouredBasis{"volume"};
+  double bathPouredValue{1e-5};
+  // E7ε vapor-loop discriminant (nucleatePool bath only): Closed seeds channels.bathLoop = Closed
+  // (BATH_CONDENSER_ASSUMED). Default Open ⇒ byte-identical to every pre-ε bath preset.
+  BathLoop bathLoop{BathLoop::Open};
+  // E7β waterblock (Q-E7-3): populated when wettedMode == InternalChannels — the single straight-
+  // through-channel mesh params + the channel config the store seeds. `chPhase` selects the march:
+  // SinglePhase (default, fixed Water) or Supercritical (E7ζ, fixed R744 — the derive hardcodes the
+  // fluid per phase, so no fluid field is needed).
+  double wbX{0}, wbY{0}, wbZ{0}, wbChW{0}, wbChX0{0}, wbChX1{0}, wbChZ0{0}, wbChZ1{0};
+  ChannelPhase chPhase{ChannelPhase::SinglePhase};
+  double chInletTemperature{300}, chMdot{0}, chInletPressure{2e5};
+  PortRegion chInlet{PortBox{}}, chOutlet{PortBox{}};
+};
+
+/// The shipped design presets (LN2 pot + dry-ice pot). Registry order mirrors the web.
+const std::vector<PlateDesignPreset>& plateDesignPresets();
 
 // --------------------------------------------------------------------------------------------
 // AppState
@@ -332,6 +411,9 @@ class AppState {
   /// Native panels edit typed plate fields directly; call once for each committed input edit.
   void markPlateInputChanged() { ++plateInputRevision; }
   void setPlateMesh(std::shared_ptr<const TriangleMesh> mesh, std::optional<std::string> name);
+  /// E7δ: seed the plate slice (mesh + config + channels-UI bath keys) from a parametric design
+  /// preset by id (mirror of the web loadPlateDesignPreset store action). Unknown id ⇒ no-op.
+  void loadPlateDesignPreset(const std::string& id);
   /// STL-import entry (web importPlateMesh): keeps the current meshImport when `name`
   /// matches expectedMeshName or the current meshName (a saved design's transforms re-apply
   /// on re-import of its named STL), else resets meshImport to defaults; derives via
@@ -370,6 +452,9 @@ class AppState {
   /// chargeInverse is present only for a from-cycle source with both commanded compressor
   /// charge and a solved loop charge inventory.
   std::optional<FloodedPoolSpec> effectiveFloodedSpec() const;
+  /// E7δ: assemble the bath source (LN2 pot / dry-ice bath) from the channels UI bath keys.
+  /// nullopt outside bath mode or when no seal is set (mirror of selectEffectiveBathSpec).
+  std::optional<BathSpec> effectiveBathSpec() const;
   /// E1 "Apply to loop" (user decision 2026-07-05: duty Q + evapDP ONLY). Writes into the
   /// single cold-plate node (unlinks it); marks the cycle stale.
   struct ApplyResult {

@@ -30,6 +30,43 @@ std::optional<std::string> gridCellCapNote(double count);
 double fromGs(double gramsPerSecond);
 std::string portReadout(const std::optional<cryo::PortRegion>& region);
 
+/// E5γ (D-E5-6): the designatable heat-source labels for the solve-for picker — the load-map
+/// sources that carry a non-empty label, in load order (unlabeled sources cannot be designated
+/// and are omitted; duplicate labels are legal input and stay listed, the engine warns). Mirror
+/// of src/store/plateInput.ts solveForSourceLabels.
+std::vector<std::string> solveForSourceLabels(const cryo::LoadMap& load);
+
+/// E5β responsive row packing (pure halves of the loadmap editor's wrap-aware rows).
+/// ImGui::SameLine never wraps and the platelab-right child has no horizontal scrollbar, so a
+/// row wider than the panel silently clips — the E5α R″-cell bug: the x/y/w/d + R″ quartet
+/// measured ≈ 565+ px in the 400·uiScale right column (340·uiScale in narrow mode), leaving
+/// "d" cut off and the R″ contact cell entirely off-screen. Editors now measure each upcoming
+/// label+field+suffix cell and wrap BEFORE it when it will not fit — the workshop
+/// chipSameLineWrap idiom (workshop_panel_widgets.cpp). A horizontal scrollbar was considered
+/// and REJECTED: a form panel must never hide fields behind a scroll; the web twin wraps via
+/// CSS grid rows instead. Width of one cell: label + item spacing + input + suffix gap +
+/// suffix (pass 0 for the suffix terms of a suffix-less field).
+
+/// The loadmap editors' fixed NumberField width in CSS px (plateNumberField uiScale-multiplies
+/// internally). SINGLE source of truth (Gate-β review ui NOTE-1): numberCellWidth's prediction
+/// and every plateNumberField call site share THIS constant — a one-sided width change cannot
+/// silently mispredict a cell and reintroduce the clip.
+inline constexpr float kLoadMapFieldWidthPx = 64.0f;
+
+float plateRowCellWidth(float labelW, float itemSpacingW, float inputW, float suffixGapW,
+                        float suffixW);
+/// Wrap decision: strict — an exactly-fitting cell stays on the line.
+bool plateRowWrapBefore(float availW, float nextCellW);
+
+/// Pure twin of the editors' sameLineWrap fold (loadmap_editor.cpp): given the panel width,
+/// the SameLine item spacing and the cell widths in draw order, returns each cell's line index
+/// (first cell on line 0; each later cell wraps iff the room left after SameLine is smaller
+/// than the cell — the exact plateRowWrapBefore decision the editor makes). Single forward
+/// pass: an over-wide cell simply takes its own line once and the walk continues (loop-free —
+/// no zero-width spin), matching the straight-line ImGui call sequence.
+std::vector<int> plateRowWrapPlan(float panelW, float itemSpacingW,
+                                  const std::vector<float>& cellWidths);
+
 bool isDefaultMeshImport(const cryo::app::MeshImportSettings& settings);
 bool meshImportControlsDisabled(bool hasRawImport,
                                 const cryo::app::MeshImportSettings& settings);
@@ -85,6 +122,9 @@ struct PlateChannelsValuePatch {
   std::optional<double> mdotManual;
   std::optional<double> inletPressureManual;
   std::optional<double> inletQualityManual;
+  /// E7β single-phase waterblock: the coolant-phase toggle + the single-phase inlet temperature.
+  std::optional<cryo::ChannelPhase> phase;
+  std::optional<double> inletTemperature;
 };
 
 struct PlateChannelsValueTransition {
@@ -140,9 +180,17 @@ bool samePortRegion(const std::optional<cryo::PortRegion>& a,
 
 struct ChannelsCardPresentation {
   bool isFlooded{false};
+  /// E7δ: bath mode also bypasses the E1 per-channel march (its controls live in the Plate sim panel).
+  bool isBath{false};
+  /// E7β: the enabled channels ran the single-phase (fixed-Water) waterblock march, not two-phase.
+  bool isSinglePhase{false};
+  /// E7ζ: the enabled channels ran the supercritical (fixed-CO₂, EXPERIMENTAL) Jackson march.
+  bool isSupercritical{false};
   bool showMissingMeshHint{false};
   bool showSourceMissingHint{false};
   bool showChannelMarchFields{false};
+  /// Two-phase manual source fields (refrigerant/ṁ/pressure/quality) — hidden in single-phase.
+  bool showTwoPhaseSourceFields{false};
   bool canAutoPropose{false};
   bool canClearPorts{false};
   bool showPortsIncompleteWarning{false};
@@ -151,5 +199,37 @@ struct ChannelsCardPresentation {
 ChannelsCardPresentation channelsCardPresentation(
     cryo::WettedMode wettedMode, const cryo::app::PlateChannelsUI& channels,
     bool hasMesh, bool hasCycle);
+
+/// E7δ default poured amount (SI: m³ for "volume", kg for "mass") reseeded when the basis toggles
+/// (mass↔volume conversion needs the fluid density — solver knowledge, not a UI concern). Mirror
+/// of defaultPouredValue in platePanelModel.ts.
+double defaultPouredValue(bool massBasis);
+
+/// E7δ/ε bath-selection registry — the byte-twin of platePanelModel.ts BATH_SELECTIONS. ONE row per
+/// shipped (family, fluid) bath configuration; the E7ε lane adds a fluid by adding a row here and in
+/// the web table. Both the wetted-mode combo (controls_panel) and the bath result title
+/// (results_panel_model) derive from this single seam.
+struct BathSelection {
+  const char* label;
+  cryo::BathFamily family;
+  const char* fluid;
+};
+const std::vector<BathSelection>& bathSelections();
+
+/// The bath section/result title for a (family, fluid): the BATH_SELECTIONS label, single-sourced;
+/// falls back to the family title when the fluid is unlisted. Mirror of resultsPanelModel bathTitle.
+std::string bathSelectionLabel(cryo::BathFamily family, const std::string& fluid);
+
+/// E7ε per-fluid pressure-floor advisory for the bath pressure field (nucleatePool). Uses the engine
+/// BATH_FLUIDS registry (imported — no solver knowledge here): below the triple/band floor the pool
+/// cannot exist and the engine refuses; within a margin of it the result is near-floor. std::nullopt
+/// when comfortably above. Mirror of platePanelModel.ts bathPressureFloorNote.
+std::optional<std::string> bathPressureFloorNote(const std::string& fluid, double pressurePa);
+
+/// E7γ default TEC datasheet seed (TEC1-12706 maxima @ Th_ref = 300 K, single module, 3 A drive) —
+/// the values LoadMapEditor seeds when a TEC is first toggled on. Byte-pinned twin of the web
+/// src/domain/plate/tecDefaults.ts defaultTecStageSpec(); a cross-check test (plate_panel_model_test)
+/// pins the six values so a native-only edit fails loudly instead of desyncing from the web (ui#3).
+cryo::TecStageSpec defaultTecStageSpec();
 
 }  // namespace cryostudio::ui

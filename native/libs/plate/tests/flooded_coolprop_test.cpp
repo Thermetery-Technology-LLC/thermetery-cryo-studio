@@ -72,7 +72,20 @@ cryo::PlateSimInput buildInput(const json& in) {
     r.w = src.at("w").get<double>();
     r.d = src.at("d").get<double>();
     r.power = src.at("power").get<double>();
+    if (src.contains("label")) r.label = src.at("label").get<std::string>();
+    if (src.contains("contactResistance")) r.contactResistance = src.at("contactResistance").get<double>();
+    if (src.contains("tim1R")) r.tim1R = src.at("tim1R").get<double>();  // E8/α (D-E8-3)
+    if (src.contains("tim2R")) r.tim2R = src.at("tim2R").get<double>();
     input.load.sources.push_back(r);
+  }
+  if (in.contains("ihsBlock")) {  // E8/γ (D-E8γ-3): flooded now supports a meshed slab
+    cryo::IhsBlockSpec ib;
+    ib.x = in.at("ihsBlock").at("x").get<double>();
+    ib.y = in.at("ihsBlock").at("y").get<double>();
+    ib.w = in.at("ihsBlock").at("w").get<double>();
+    ib.d = in.at("ihsBlock").at("d").get<double>();
+    ib.thicknessMm = in.at("ihsBlock").at("thicknessMm").get<double>();
+    input.ihsBlock = ib;
   }
   return input;
 }
@@ -93,14 +106,16 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
   const json exWrap = ct::loadSystemExpected(caseId);
   const json& ex = exWrap.at("result");
 
-  // R134a saturation table from CoolProp over the case's satTableBuild range (the worker RANGE
-  // policy 0.4·P..1.6·P), n=128 — identical to the e1_coolprop clause.
+  // Saturation table from CoolProp over the case's satTableBuild range (the worker RANGE policy
+  // 0.4·P..1.6·P), n=128. D-E8γ-4: the floodedPool prep builds in the 'eos' column mode (transport
+  // soft) — mirrors channelsPrep.ts prepareFloodedRun. R134a is byte-identical to 'full'; R1150
+  // (EOS-only) needs it (μ/k non-finite both phases).
   const json& stb = in.at("satTableBuild");
   std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
   std::vector<cryo::SimWarning> tblWarnings;
-  const cryo::SatTable table = cryo::buildSatTable(*props, stb.at("fluid").get<std::string>(),
-                                                   stb.at("pLo").get<double>(),
-                                                   stb.at("pHi").get<double>(), 128, tblWarnings);
+  const cryo::SatTable table = cryo::buildSatTable(
+      *props, stb.at("fluid").get<std::string>(), stb.at("pLo").get<double>(),
+      stb.at("pHi").get<double>(), 128, tblWarnings, cryo::SatTableColumns::Eos);
 
   const cryo::PlateSimInput input = buildInput(in);
   const cryo::PlateSimResult r = cp::simulatePlate(input, table);
@@ -119,12 +134,62 @@ void runFloodedCase(const std::string& caseId, bool expectCharge) {
                 " web=" + std::to_string(ex.at("Rjc").get<double>()));
 
   // Warning-code multiset vs the web oracle (order-normalized; message text excluded here —
-  // the byte-copied message templates are pinned by plate::flooded).
+  // the byte-copied message templates are pinned by plate::flooded). γ-review MINOR-1
+  // (D-E8γ-4): the table-build warnings are MERGED into the compared set — the app's
+  // prepareFloodedRun pushes prep warnings onto the result (solver_thread doAuto / web
+  // engine.worker.ts), and the web golden harness now mirrors that wiring, so the R1150
+  // golden's warningCodes carry the eos CHANNEL_PROPS_RANGE and this gate must see it too.
   std::vector<std::pair<std::string, std::string>> actW, expW;
   for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
+  for (const cryo::SimWarning& w : tblWarnings) actW.emplace_back(w.code, std::string());
   for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
   ct::check(wr.pass, caseId + ": warning codes", wr.describe());
+
+  // γ-review MINOR-1 (lens2 NOTE-1): pin the D-E8γ-4 diagnostic signature on the EOS-only case —
+  // the R1150 build must flag transportValid=false and emit EXACTLY ONE warning-severity
+  // CHANNEL_PROPS_RANGE naming the zero-valid transport columns. Fluids with valid transport
+  // (R134a) must flag/emit NEITHER (eos == full byte-identically).
+  if (stb.at("fluid").get<std::string>() == "R1150") {
+    ct::check(table.transportValid.has_value() && *table.transportValid == false,
+              caseId + ": R1150 eos table flags transportValid=false");
+    int nRange = 0;
+    for (const cryo::SimWarning& w : tblWarnings) {
+      if (w.code == "CHANNEL_PROPS_RANGE") {
+        nRange++;
+        ct::check(w.severity == cryo::WarningSeverity::Warning,
+                  caseId + ": R1150 CHANNEL_PROPS_RANGE is warning-severity");
+      }
+    }
+    ct::check(nRange == 1, caseId + ": exactly one CHANNEL_PROPS_RANGE from the eos build",
+              "got " + std::to_string(nRange));
+  } else {
+    ct::check(!table.transportValid.has_value(),
+              caseId + ": valid-transport eos build carries no transportValid flag");
+    ct::check(tblWarnings.empty(), caseId + ": valid-transport eos build emits no warnings");
+  }
+
+  // E8/γ (D-E8γ-1/4): a flooded + meshed-IHS case carries the meshed contactSources decoration —
+  // the on-slab die's Tj through the slab. Verify present-IFF-onIhs vs the web oracle.
+  if (ex.contains("contactSources") && !ex.at("contactSources").is_null()) {
+    ct::check(r.contactSources.has_value(), caseId + ": contactSources present");
+    const json& ecs = ex.at("contactSources");
+    ct::check(r.contactSources->size() == ecs.size(), caseId + ": contactSources count");
+    for (std::size_t k = 0; k < std::min(r.contactSources->size(), ecs.size()); ++k) {
+      const cryo::ContactSourceResult& a = (*r.contactSources)[k];
+      const json& e = ecs[k];
+      if (e.contains("onIhs")) {
+        ct::check(a.onIhs.has_value() && *a.onIhs == e.at("onIhs").get<bool>(),
+                  caseId + " cs onIhs@" + std::to_string(k));
+        ct::check(a.spreadRatio.has_value() &&
+                      relOk(*a.spreadRatio, e.at("spreadRatio").get<double>(), rjcRelTol),
+                  caseId + " cs spreadRatio@" + std::to_string(k));
+        ct::check(std::abs(a.junctionTemp - e.at("junctionTemp").get<double>()) <= dTmaxK,
+                  caseId + " cs junctionTemp@" + std::to_string(k),
+                  "native=" + std::to_string(a.junctionTemp));
+      }
+    }
+  }
 
   // E4/P3 M2: FloodedChargeResult parity (present-iff-chargeInverse both sides). Level and
   // swell are absolute-gated at 1e-3 (the dTmax spirit: the inner CG/libm noise feeds the
@@ -173,6 +238,7 @@ int main() {
   for (const std::string& caseId : cases) {
     if (caseId == "plate-flooded-r134a") runFloodedCase(caseId, false);
     else if (caseId == "plate-flooded-charge") runFloodedCase(caseId, true);
+    else if (caseId == "plate-e8-flooded-ihs-r1150") runFloodedCase(caseId, false);  // E8/γ (D-E8γ-5)
     else ct::check(false, "flooded owner does not recognize case " + caseId);
   }
 

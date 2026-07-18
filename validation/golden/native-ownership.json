@@ -46,10 +46,35 @@
       "ledgerMode": "run-plate-e0",
       "nativeGate": "plate::system"
     },
+    "plate-e0-solvefor-a100": {
+      "kind": "plate-e0",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
     "plate-e0-sample-200w": {
       "kind": "plate-e0",
       "ledgerMode": "run-plate-e0",
       "nativeGate": "plate::system"
+    },
+    "plate-e8-threadripper-ihs": {
+      "kind": "plate-e8",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
+    "plate-e8-a100-lidded-ihs": {
+      "kind": "plate-e8",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
+    "plate-e8-aeb-ihs": {
+      "kind": "plate-e8",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
+    "plate-e8-flooded-ihs-r1150": {
+      "kind": "plate-flooded",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::flooded_coolprop"
     },
     "plate-e1-detached-solid": {
       "kind": "plate-e1",
@@ -66,6 +91,11 @@
       "ledgerMode": "delegated",
       "nativeGate": "plate::system"
     },
+    "plate-e1-solvefor-synthetic": {
+      "kind": "plate-e1",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::system"
+    },
     "plate-flooded-charge": {
       "kind": "plate-flooded",
       "ledgerMode": "delegated",
@@ -75,6 +105,61 @@
       "kind": "plate-flooded",
       "ledgerMode": "delegated",
       "nativeGate": "plate::flooded_coolprop"
+    },
+    "plate-bath-ln2-pot": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-ln2-overdriven": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-dryice": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-water-vac": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-bath-novec-closed": {
+      "kind": "plate-bath",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::bath_golden_test"
+    },
+    "plate-sp-waterblock": {
+      "kind": "plate-sp",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::singlephase_golden_test"
+    },
+    "plate-sc-sco2": {
+      "kind": "plate-sc",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::supercritical_golden_test"
+    },
+    "plate-sc-sco2-mild": {
+      "kind": "plate-sc",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::supercritical_golden_test"
+    },
+    "plate-tec-e0": {
+      "kind": "plate-tec",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::tec_golden_test"
+    },
+    "plate-tec-flooded": {
+      "kind": "plate-tec",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::tec_golden_test"
+    },
+    "plate-tec-runaway": {
+      "kind": "plate-tec",
+      "ledgerMode": "delegated",
+      "nativeGate": "plate::tec_golden_test"
     }
   }
 }

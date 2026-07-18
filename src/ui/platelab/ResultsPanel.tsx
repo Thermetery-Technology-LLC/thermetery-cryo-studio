@@ -51,6 +51,18 @@ export default function ResultsPanel() {
         <ResultRows rows={presentation.main} />
       </dl>
 
+      {presentation.solveFor !== null ? (
+        <>
+          <h4 className="res-sub">Solve for power</h4>
+          <dl className="res-grid">
+            <ResultRows rows={presentation.solveFor.rows} />
+          </dl>
+          {presentation.solveFor.note ? (
+            <p className="warn-text">{presentation.solveFor.note}</p>
+          ) : null}
+        </>
+      ) : null}
+
       {presentation.junctions.length > 0 ? (
         <>
           <h4 className="res-sub">Junction estimate</h4>
@@ -80,6 +92,36 @@ export default function ResultsPanel() {
           {presentation.flooded.hint ? (
             <p className="hint">{presentation.flooded.hint}</p>
           ) : null}
+        </>
+      ) : null}
+
+      {presentation.bath ? (
+        <>
+          <h4 className="res-sub">{presentation.bath.title}</h4>
+          <dl className="res-grid">
+            <ResultRows rows={presentation.bath.rows} />
+          </dl>
+        </>
+      ) : null}
+
+      {presentation.tec ? (
+        <>
+          <h4 className="res-sub">TEC stage</h4>
+          {presentation.tec.note ? (
+            <p className="warn-text" title="Thermal runaway — the degraded field below is not a steady state">
+              {presentation.tec.note}
+            </p>
+          ) : null}
+          {presentation.tec.stages.map((stage, index) => (
+            <Fragment key={`${stage.title}-${index}`}>
+              {presentation.tec!.stages.length > 1 ? (
+                <p className="hint mono">{stage.title}</p>
+              ) : null}
+              <dl className="res-grid">
+                <ResultRows rows={stage.rows} />
+              </dl>
+            </Fragment>
+          ))}
         </>
       ) : null}
 

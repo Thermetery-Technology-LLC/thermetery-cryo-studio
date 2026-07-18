@@ -38,6 +38,17 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
     json["flooded"] = nullptr;
   }
   json["load"] = input.load;
+  // E8/α (D-E8-8, review persistence MAJOR-3): the canonical INPUT dump must see the slab, or the
+  // --check-input-vs-lower guard is blind to exactly the lowering-drift class MAJOR-2 was (both
+  // sides omitted it ⇒ false MATCH). Present-IFF-set, the plateSectionToOjson field order —
+  // absent emits NO key, so every slab-less legacy dump stays byte-identical.
+  if (input.ihsBlock.has_value()) {
+    json["ihsBlock"] = {{"x", input.ihsBlock->x},
+                        {"y", input.ihsBlock->y},
+                        {"w", input.ihsBlock->w},
+                        {"d", input.ihsBlock->d},
+                        {"thicknessMm", input.ihsBlock->thicknessMm}};
+  }
   json["hAmbient"] =
       input.hAmbient.has_value() ? nlohmann::json(*input.hAmbient) : nlohmann::json(nullptr);
   json["Tambient"] =
@@ -49,6 +60,23 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
       input.tolerance.has_value() ? nlohmann::json(*input.tolerance) : nlohmann::json(nullptr);
   json["channels"] =
       input.channels.has_value() ? nlohmann::json(*input.channels) : nlohmann::json(nullptr);
+  if (input.bath.has_value()) {
+    const cryo::BathSpec& bath = *input.bath;
+    nlohmann::json bathJson{{"family", std::string(cryo::toString(bath.family))},
+                            {"fluid", bath.fluid},
+                            {"seal", bath.seal}};
+    // E7ε: echo `loop` only when present (absent ⇔ nullopt ⇔ 'open', byte-identical).
+    if (bath.loop.has_value()) bathJson["loop"] = std::string(cryo::toString(*bath.loop));
+    if (bath.pressure.has_value()) bathJson["pressure"] = *bath.pressure;
+    if (bath.bathTemp.has_value()) bathJson["bathTemp"] = *bath.bathTemp;
+    nlohmann::json poured = nlohmann::json::object();
+    if (bath.poured.volumeM3.has_value()) poured["volumeM3"] = *bath.poured.volumeM3;
+    if (bath.poured.massKg.has_value()) poured["massKg"] = *bath.poured.massKg;
+    bathJson["poured"] = std::move(poured);
+    json["bath"] = std::move(bathJson);
+  } else {
+    json["bath"] = nullptr;
+  }
   return json;
 }
 
@@ -93,9 +121,59 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
                            {"contactResistance", contact.contactResistance},
                            {"junctionTemp", contact.junctionTemp}};
       if (contact.label.has_value()) entry["label"] = *contact.label;
+      // E8/α (D-E8-4): meshed-IHS extras, present IFF this source is on-slab (post-assigned, the
+      // presence rule — absent on every lumped/off-slab source so pre-E8 results stay byte-identical).
+      if (contact.onIhs.has_value()) entry["onIhs"] = *contact.onIhs;
+      if (contact.spreadRatio.has_value()) entry["spreadRatio"] = *contact.spreadRatio;
+      if (contact.tim1R.has_value()) entry["tim1R"] = *contact.tim1R;
+      if (contact.tim2R.has_value()) entry["tim2R"] = *contact.tim2R;
       contacts.push_back(std::move(entry));
     }
     json["contactSources"] = std::move(contacts);
+  }
+  // E7α bath readouts — present IFF a bath solve produced a result (post-assigned, the
+  // flooded/contactSources presence rule). Optional scalars added only when set (D-E7-21).
+  if (result.bath.has_value()) {
+    const cryo::BathResult& bath = *result.bath;
+    nlohmann::json entry{{"family", std::string(cryo::toString(bath.family))},
+                         {"levelFraction", bath.levelFraction},
+                         {"levelHeightM", bath.levelHeightM},
+                         {"submergedArea", bath.submergedArea},
+                         {"poolDuty", bath.poolDuty}};
+    if (bath.boiloffKgS.has_value()) entry["boiloffKgS"] = *bath.boiloffKgS;
+    if (bath.boiloffLh.has_value()) entry["boiloffLh"] = *bath.boiloffLh;
+    if (bath.timeToDryS.has_value()) entry["timeToDryS"] = *bath.timeToDryS;
+    if (bath.chfRatio.has_value()) entry["chfRatio"] = *bath.chfRatio;
+    if (bath.Tbath.has_value()) entry["Tbath"] = *bath.Tbath;
+    if (bath.peakWallSuperheat.has_value()) entry["peakWallSuperheat"] = *bath.peakWallSuperheat;
+    json["bath"] = std::move(entry);
+  }
+  // E5γ solve-for-power readout — present IFF the input carried solveFor with a uniquely
+  // matched label (the flooded/contactSources presence rule). allowablePower /
+  // achievedJunctionTemp added only when set (finite-guarded, D-E7-21).
+  if (result.solveForResult.has_value()) {
+    const cryo::SolveForResult& s = *result.solveForResult;
+    nlohmann::json entry{{"label", s.label},
+                         {"method", s.method},
+                         {"solves", s.solves},
+                         {"converged", s.converged}};
+    if (s.allowablePower.has_value()) entry["allowablePower"] = *s.allowablePower;
+    if (s.achievedJunctionTemp.has_value()) entry["achievedJunctionTemp"] = *s.achievedJunctionTemp;
+    json["solveForResult"] = std::move(entry);
+  }
+  // E7γ TEC stage readouts — present IFF any rect carries `tec` (post-assigned, the
+  // flooded/contactSources presence rule). COP added only when set (finite-guarded, D-E7-21).
+  if (result.tecStages.has_value()) {
+    nlohmann::json stages = nlohmann::json::array();
+    for (const cryo::TecStageResult& s : *result.tecStages) {
+      nlohmann::json entry{{"current", s.current}, {"alpha", s.alpha}, {"R", s.R},
+                           {"K", s.K},             {"Tc", s.Tc},       {"Th", s.Th},
+                           {"Qc", s.Qc},           {"Qh", s.Qh},       {"powerElec", s.powerElec}};
+      if (s.label.has_value()) entry["label"] = *s.label;
+      if (s.COP.has_value()) entry["COP"] = *s.COP;
+      stages.push_back(std::move(entry));
+    }
+    json["tecStages"] = std::move(stages);
   }
   return json;
 }

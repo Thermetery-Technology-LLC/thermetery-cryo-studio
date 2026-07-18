@@ -30,11 +30,14 @@
 #include "cryo/plate/channels/correlations.hpp"
 #include "golden.hpp"
 
+using cryo::plate::churchillChuVerticalNu;
 using cryo::plate::convectionNumber;
 using cryo::plate::cooperPoolH;
 using cryo::plate::dittusBoelterNu;
 using cryo::plate::froudeL;
 using cryo::plate::gnielinskiNu;
+using cryo::plate::horizontalPlateNu;
+using cryo::plate::rayleigh;
 using cryo::plate::gungorWinterton;
 using cryo::plate::GungorWintertonInput;
 using cryo::plate::GungorWintertonResult;
@@ -424,6 +427,36 @@ void runNativeBranchAsserts() {
                 "native: cooperPoolH pr clamped below to X_MIN (1e-7 == 1e-6)");
   checkBitExact(cooperPoolH(1 - 1e-7, M, q), cooperPoolH(1 - 1e-6, M, q),
                 "native: cooperPoolH pr clamped above to 1-X_MIN (1-1e-7 == 1-1e-6)");
+
+  // (e) E7α natural-convection branches (D-E7-6 / review parity F1). The three nat-convection
+  //     correlations added in E7α are NOT hit by the panel/sweep fixtures nor the dryice golden
+  //     (whose Ra keeps it in the 0.54 up-branch, dir 5), so the 0.27 (dir-4 hot-face-down) and
+  //     0.15 (Ra>1e7 up) branches, the churchill-chu conduction floor, the rayleigh guards, and
+  //     the horizontalPlateNu conduction floor were otherwise native-dark. These mirror the web
+  //     unit values in bath/engine.test.ts:106-126 and are bit-identical by construction (same
+  //     literal/op-chain the correlation runs internally).
+  //   churchill-chu conduction floor at Ra=0: Nu = 0.825².
+  checkBitExact(churchillChuVerticalNu(0.0, 10.0), 0.825 * 0.825,
+                "native: churchillChuVerticalNu(0,Pr)==0.825² (Ra≤0 conduction floor)");
+  //   McAdams hot-face-up: 0.54·Ra^¼ (Ra≤1e7) and the 0.15·Ra^⅓ switch (Ra>1e7).
+  checkBitExact(horizontalPlateNu(1.0e6, true), 0.54 * std::pow(1.0e6, 1.0 / 4.0),
+                "native: horizontalPlateNu(1e6,up)==0.54·Ra^¼ (up 0.54 branch)");
+  checkBitExact(horizontalPlateNu(1.0e8, true), 0.15 * std::pow(1.0e8, 1.0 / 3.0),
+                "native: horizontalPlateNu(1e8,up)==0.15·Ra^⅓ (up Ra>1e7 branch)");
+  //   McAdams hot-face-down (dir 4): the single 0.27·Ra^¼ branch.
+  checkBitExact(horizontalPlateNu(1.0e6, false), 0.27 * std::pow(1.0e6, 1.0 / 4.0),
+                "native: horizontalPlateNu(1e6,down)==0.27·Ra^¼ (down dir-4 branch)");
+  //   Conduction floor (rev. 2026-07-16 post-α-review, physics#2): a low-Ra face floors Nu at 1.
+  checkBitExact(horizontalPlateNu(1.0, true), 1.0,
+                "native: horizontalPlateNu(1,up)==1 (conduction floor binds)");
+  checkBitExact(horizontalPlateNu(1.0, false), 1.0,
+                "native: horizontalPlateNu(1,down)==1 (conduction floor binds)");
+  //   Rayleigh value + the no-buoyant-drive guard (dT≤0 ⇒ 0).
+  checkBitExact(rayleigh(1e-3, 20.0, 0.05, 10.0, 1e-6),
+                (9.81 * 1e-3 * 20.0 * 0.05 * 0.05 * 0.05 * 10.0) / (1e-6 * 1e-6),
+                "native: rayleigh = g·β·ΔT·Lc³·Pr/ν²");
+  checkBitExact(rayleigh(1e-3, -5.0, 0.05, 10.0, 1e-6), 0.0,
+                "native: rayleigh(dT<0)==0 (no buoyant drive)");
 }
 
 }  // namespace

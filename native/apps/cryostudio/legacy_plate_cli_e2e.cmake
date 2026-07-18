@@ -30,10 +30,15 @@ endif()
 
 set(_surface1 "${OUT_DIR}/legacy_surface_1.bmp")
 set(_surface2 "${OUT_DIR}/legacy_surface_2.bmp")
-execute_process(COMMAND "${EXE}" --dump-3d "${_surface1}" --cam 42 -10
+# The camera is pinned to a value IN-RANGE under any historical elevation clamp (P2 viz NOTE-1:
+# the old `--cam 42 -10` silently changed its effective elevation from +2 to -10 when the clamp
+# widened to permit below-plate orbits, and this gate — determinism + BMP-contract only, no golden
+# pixels — could not notice). An explicit in-range camera keeps the gate's rendering independent
+# of clamp semantics.
+execute_process(COMMAND "${EXE}" --dump-3d "${_surface1}" --cam 42 33
                 RESULT_VARIABLE _surface_rc1 OUTPUT_VARIABLE _surface_out1
                 ERROR_VARIABLE _surface_err1)
-execute_process(COMMAND "${EXE}" --dump-3d "${_surface2}" --cam 42 -10
+execute_process(COMMAND "${EXE}" --dump-3d "${_surface2}" --cam 42 33
                 RESULT_VARIABLE _surface_rc2 OUTPUT_VARIABLE _surface_out2
                 ERROR_VARIABLE _surface_err2)
 if(NOT _surface_rc1 EQUAL 0 OR NOT _surface_rc2 EQUAL 0)

@@ -7,6 +7,7 @@ import ControlsPanel from './ControlsPanel';
 import LoadMapEditor from './LoadMapEditor';
 import MeshPanel from './MeshPanel';
 import ResultsPanel from './ResultsPanel';
+import SliceView from './SliceView';
 import Viewport3D from './Viewport3D';
 
 export default function PlateLabView() {
@@ -18,6 +19,7 @@ export default function PlateLabView() {
       </div>
       <div className="platelab-center">
         <Viewport3D />
+        <SliceView />
       </div>
       <div className="platelab-col platelab-right">
         <LoadMapEditor />

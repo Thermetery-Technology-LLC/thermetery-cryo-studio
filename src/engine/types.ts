@@ -54,6 +54,22 @@ export interface ResultProvenance {
   deterministic: 'byte' | 'device-stable';
   /** Solver semver — never a build timestamp. */
   engineVersion: string;
+  /**
+   * E7γ (D-E7-15): the TEC engine version, present IFF any rect carries `tec`. On an E0/flooded
+   * base (which stamps no provenance of its own) TEC CREATES the provenance block with
+   * `engineVersion = E7_TEC_ENGINE_VERSION` and no `tecEngineVersion`; on a base that already
+   * stamps `engineVersion` (E1 / bath), the TEC version rides HERE so the base version is not
+   * overwritten. The goldens:gen provenance gate detects a stale value on either key.
+   */
+  tecEngineVersion?: string;
+  /**
+   * E8/α (D-E8-4, review engine MAJOR-1): the meshed-IHS engine version, present IFF an `ihsBlock`
+   * is active AND another block owns the top level (bath/E1/sp/sc bases, or TEC-on-E0 — the
+   * `tecEngineVersion` sub-field precedent). On the plain E0 base the IHS CREATES the block with
+   * `engineVersion = E8_IHS_ENGINE_VERSION` and no `ihsEngineVersion` (the standalone shape the α
+   * goldens byte-pin). The goldens:gen provenance gate detects a stale value on this key too.
+   */
+  ihsEngineVersion?: string;
   audits: SolveAudit[];
 }
 
@@ -408,6 +424,32 @@ export interface TriangleMesh {
   positions: Float32Array;
 }
 
+/**
+ * E7γ (D-E7-11/D-E7-12): a single-stage thermoelectric (Peltier) cooler inserted between the die
+ * and the plate on ONE heat source. Datasheet MAXIMA at the reference hot-side temperature
+ * `thRef` (the figures a TEC vendor publishes) plus the user-set drive `current` and an optional
+ * series/parallel `modules` count. The engine (`plate/tec.ts`) inverts the maxima to the ideal
+ * single-stage module constants (α, R, K) — the derivation NEVER lives in UI (the
+ * solver-knowledge rule). Absent ⇒ this source is a direct load and results stay byte-identical
+ * (the E5 fast-path discipline). Single-stage only for v1 (cascaded/stacked TECs are out of scope).
+ */
+export interface TecStageSpec {
+  /** Datasheet max cooling power at ΔT = 0, W (per single module). Cross-check only (D-E7-12). */
+  qMax: number;
+  /** Datasheet max temperature lift ΔTmax at Qc = 0, K (per module). */
+  dtMax: number;
+  /** Datasheet max drive current Imax, A. */
+  iMax: number;
+  /** Datasheet max voltage Vmax, V (per module). */
+  vMax: number;
+  /** Reference hot-side temperature the maxima are quoted at, K (e.g. 300 or 323.15). */
+  thRef: number;
+  /** User-set drive current, A. The independent knob; Qc/Tc/COP all follow from it. */
+  current: number;
+  /** Series/parallel module count scaling (α, R, K), default 1. */
+  modules?: number;
+}
+
 /** Rectangle heat source on the plate's bottom face (z = min), meters, plate-local coords. */
 export interface HeatSourceRect {
   x: number; // min-corner x, m (from mesh bounding-box min)
@@ -424,6 +466,30 @@ export interface HeatSourceRect {
    * Declared AFTER label on both sides — native brace-init literals stay arity-stable.
    */
   contactResistance?: number;
+  /**
+   * E7γ (D-E7-11): optional single-stage TEC (Peltier) stage on this source. Unlike
+   * `contactResistance` (decoration-only), a TEC CHANGES the solve — it applies `Qh` (die power +
+   * electrical power) as the Neumann load at this rect instead of `power`, and the die junction
+   * sits at the cold-side `Tc` below the plate base. Composes with any cooling mode (E0/E1/E4/
+   * bath). Declared AFTER `contactResistance` — native brace-init literals stay arity-stable.
+   * Absent ⇒ direct load, byte-identical (D-E7-11). Persists by placement (rides the `load`
+   * section) — no runtime-spec assembly, unlike bath/single-phase.
+   */
+  tec?: TecStageSpec;
+  /**
+   * E8/α (D-E8-3): split-TIM contact for a MESHED-IHS source. When `PlateSimInput.ihsBlock` is
+   * present and this source lands fully INSIDE the slab footprint, the lumped `contactResistance`
+   * is wrong by construction (the IHS is now in the mesh); the die→plate stack splits into
+   * `tim1R` (die-flux, above the die) and `tim2R` (post-spread, below the IHS), both K·mm²/W,
+   * canonical-absent-at-0. Meaningful ONLY for on-slab sources: setting either without an active
+   * `ihsBlock`, or on an off-slab source, ⇒ IHS_TIM_SPLIT_IGNORED (once per offending source) and
+   * both are ignored. `contactResistance` on an on-slab source is likewise ignored with the same
+   * per-source warning (the two representations never mix on one source). Declared AFTER `tec`
+   * with (native) `{}` default member initializers — the E5α arity-stability rule for positional
+   * brace-init literals. Absent ⇒ byte-identical.
+   */
+  tim1R?: number;
+  tim2R?: number;
 }
 
 export interface LoadMap {
@@ -440,8 +506,96 @@ export interface PlateMaterial {
  * cells below the liquid level, low vapor-space h above. Schema-accepted since E4/P1; the
  * SOLVER branch lands in E4/P2 (runPlateSim rejects it until then — never a silent
  * allExceptBase fallback).
+ *
+ * 'bath' (E7α, D-E7-1): the bath family — LN2 pot (nucleate pool boiling) and dry-ice/IPA bath
+ * (natural convection). Unlike floodedPool (a plate IMMERSED in a pool, all exterior faces
+ * wetted), a bath holds liquid INSIDE a sealed interior cavity: the wetted set is the ENCLOSED
+ * interior void (VOID_INTERNAL) collected internalChannels-style, NOT allExceptBase (D-E7-18).
+ * The concrete pool state comes from a runtime-only `bath?: BathSpec` (never a design-file
+ * section — assembled by the store, like FloodedPoolSpec). Absent ⇒ byte-identical.
  */
-export type WettedMode = 'internalChannels' | 'allExceptBase' | 'floodedPool';
+export type WettedMode = 'internalChannels' | 'allExceptBase' | 'floodedPool' | 'bath';
+
+/**
+ * E7α bath family discriminant (D-E7-1). The PHYSICS closure, not the fluid: LN2-pot ≡
+ * 'nucleatePool' + Nitrogen + open atmosphere; dry-ice bath ≡ 'naturalConvection' + IPA +
+ * fixed bath temperature.
+ */
+export type BathFamily = 'nucleatePool' | 'naturalConvection';
+
+/**
+ * Poured-coolant amount (D-E7-3a). A DISCRIMINATED union so exactly one of volume/mass is
+ * expressible (two optionals would admit both/neither with no deterministic tie-break). The
+ * native mirror keeps two optionals for brace-init simplicity and pins the rule: volumeM3
+ * wins when both present (BATH_POURED_AMBIGUOUS info); neither ⇒ BATH_EMPTY.
+ */
+export type BathPoured = { volumeM3: number } | { massKg: number };
+
+/**
+ * Bath pool conditions (E7α, D-E7-1/D-E7-3a/D-E7-18). RUNTIME-ONLY — never a design-file
+ * section; the store assembles it from persisted plate UI keys (the FloodedPoolSpec pattern).
+ * `family` selects the per-face closure; `pressure` is meaningful for 'nucleatePool' (open-pot
+ * pressure, default 101325 Pa — Tsat/pr/props derive from it) and `bathTemp` for
+ * 'naturalConvection' (fixed bath bulk temperature, default 194.7 K). `seal` is a logical
+ * top-seal PortRegion over the pot's open rim so the interior classifies VOID_INTERNAL (a
+ * classification device, not a physical lid — open-atmosphere vapor semantics are unchanged).
+ */
+export interface BathSpec {
+  /** Per-face closure family (the discriminant). */
+  family: BathFamily;
+  /** CoolProp fluid name (nucleatePool) or liquid-table key (naturalConvection). */
+  fluid: string;
+  /**
+   * E7ε (D-E7-22): vapor-loop discriminant. Absent ⇒ 'open' (all pre-ε bath goldens are
+   * byte-frozen — they never author the key). 'closed' is valid ONLY with family
+   * 'nucleatePool' (a slurry natural-convection bath has no vapor loop to close ⇒
+   * BATH_LOOP_INVALID, critical). At steady state the pool solve is IDENTICAL; 'closed' only
+   * changes interpretation/decoration (timeToDry ABSENT; boil-off REINTERPRETED as vapor-
+   * generation; BATH_OPEN_ATMOSPHERE suppressed, BATH_CONDENSER_ASSUMED emitted).
+   */
+  loop?: 'open' | 'closed';
+  /** nucleatePool: open-pot pressure, Pa. Absent ⇒ 101325 (open atmosphere). */
+  pressure?: number;
+  /** naturalConvection: fixed bath bulk temperature, K. Absent ⇒ 194.7 (dry-ice/IPA). */
+  bathTemp?: number;
+  /** Poured coolant amount (volume or mass), resolved to a level on the interior cavity. */
+  poured: BathPoured;
+  /** Interior top-seal over the pot rim so the cavity classifies VOID_INTERNAL (D-E7-18). */
+  seal: PortRegion;
+}
+
+/**
+ * Bath solve readouts (E7α, D-E7-7). Present IFF a bath solve produced a result (post-assigned,
+ * the channels/flooded presence rule — early-error bath paths, e.g. BATH_NO_INTERIOR_VOID,
+ * return a bare grid result and set nothing here). Declared field order is for the native
+ * mirror + readability only (the golden canonicalizer sorts keys). LN2-only, dry-ice-only, and
+ * non-finite-guarded scalars are OPTIONAL and post-assigned only when finite (D-E7-21 — the
+ * golden canonicalizer THROWS on a non-finite scalar).
+ */
+export interface BathResult {
+  /** Echo of the solved family. */
+  family: BathFamily;
+  /** Solved liquid level as a fraction of the interior-cavity z-extent, 0..1. */
+  levelFraction: number;
+  /** The same level as a height above the solid z-min, m. */
+  levelHeightM: number;
+  /** Submerged interior wetted area at the solved level, m². */
+  submergedArea: number;
+  /** Polished pool duty at the converged field (QFinal with accepted h), W. */
+  poolDuty: number;
+  /** LN2 boil-off rate, kg/s (nucleatePool only). */
+  boiloffKgS?: number;
+  /** LN2 boil-off rate, L/h (nucleatePool only). */
+  boiloffLh?: number;
+  /** Quasi-static time-to-dry, s (nucleatePool only; omitted when non-finite, D-E7-21). */
+  timeToDryS?: number;
+  /** Peak pool flux / Zuber CHF (nucleatePool; omitted when non-finite, D-E7-21). */
+  chfRatio?: number;
+  /** Bath bulk temperature, K (naturalConvection only). */
+  Tbath?: number;
+  /** Peak wall superheat max(Tw − Tsat), K (nucleatePool only). */
+  peakWallSuperheat?: number;
+}
 
 /**
  * floodedPool pool conditions (E4/P2). Runtime-only — never a design-file section; the
@@ -466,6 +620,26 @@ export interface FloodedPoolSpec {
     /** Loop mass flow, kg/s — sets the characteristic quality for the Zivi void term. */
     mdotTotal: number;
   };
+}
+
+/**
+ * E8/α (D-E8-1): procedural integrated-heat-spreader (IHS/lid) slab, voxel-level augmentation.
+ * Footprint `{x, y, w, d}` is in the SAME units and coordinate convention as HeatSourceRect
+ * (METERS, plate-local from the mesh bbox min — the SI engine invariant). `thicknessMm` is the
+ * ONE mm-suffixed field, converted once at the boundary (`t = thicknessMm * 1e-3`). Exactly ONE
+ * slab in v1. After voxelization the grid extends DOWNWARD by `ceil(t/dx)` layers (origin.z
+ * shifts down by that many · dx) and slab voxels are marked solid under the footprint — no STL
+ * mutation. The slab inherits `PlateMaterial` k (Cu-on-Cu exact; different-k IHS is out of
+ * scope). Allowed ONLY with wetted modes that do not wet the plate's exterior base
+ * (internalChannels / bath — D-E8-2). Absent ⇒ byte-identical everywhere.
+ */
+export interface IhsBlockSpec {
+  x: number; // footprint min-corner x, m (plate-local, mesh-bbox-min origin)
+  y: number; // footprint min-corner y, m
+  w: number; // footprint width (x extent), m
+  d: number; // footprint depth (y extent), m
+  /** Slab thickness, MILLIMETERS — the one mm-suffixed field; `t = thicknessMm * 1e-3` at the boundary. */
+  thicknessMm: number;
 }
 
 export interface PlateSimInput {
@@ -507,6 +681,40 @@ export interface PlateSimInput {
    * BC on fed channels. Absent ⇒ E0 behavior byte-identical.
    */
   channels?: ChannelFlowSpec;
+  /**
+   * E7α bath family (LN2 pot / dry-ice bath). Present ⇒ the wettedMode 'bath' interior-cavity
+   * pool solve runs; hCoolant/Tcoolant are unused (the pool state comes from here). RUNTIME-ONLY
+   * — never serialized into the design file. Absent ⇒ byte-identical.
+   */
+  bath?: BathSpec;
+  /**
+   * E5γ (D-E5-6): inverse solve-for-power under a junction-temperature limit. Present ⇒ the
+   * returned result is the FORWARD SOLVE AT THE FOUND ALLOWABLE POWER of the designated source
+   * (all other sources held fixed), plus a `solveForResult` readout. `label` must match exactly
+   * one HeatSourceRect (zero/multiple ⇒ SOLVEFOR_BAD_SOURCE, forward solve at input powers).
+   * A designated source with absent `contactResistance` solves with R″ = 0 (the limit is then
+   * effectively a base-temperature limit). RUNTIME-ONLY — never serialized into the design
+   * file. Absent ⇒ byte-identical.
+   */
+  solveFor?: SolveForSpec;
+  /**
+   * E8/α (D-E8-1): optional meshed-IHS slab. Present ⇒ the grid is augmented downward by a fused
+   * copper slab under `ihsBlock`'s footprint (origin.z shifts), on-slab sources land on the slab
+   * underside and get the split-TIM decoration (D-E8-4). Supported in EVERY wetted mode (D-E8γ-3
+   * lifted the D-E8-2 base-wetting restriction): the slab and mounting annulus are adiabatic
+   * load-face-region faces (collectBoundaryFaces baseLayers, D-E8γ-1), so exterior-wetting modes no
+   * longer wet the flanks. Absent ⇒ byte-identical. Persists (D-E8-8) — a design-file plate-section
+   * field, not raw-adoption.
+   */
+  ihsBlock?: IhsBlockSpec;
+}
+
+/** E5γ (D-E5-6) solve-for-power designation. */
+export interface SolveForSpec {
+  /** Label of the designated HeatSourceRect — must match exactly one source. */
+  label: string;
+  /** Junction-temperature limit the designated source must not exceed, K. */
+  maxJunctionTemp: number;
 }
 
 /**
@@ -548,10 +756,56 @@ export interface ContactSourceResult {
   /** Echo of the input R″, K·mm²/W. */
   contactResistance: number;
   /**
-   * Implied die/junction-side temperature above the TIM/IHS stack, K:
-   * TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 (the 1e-6 is mm²→m²).
+   * Implied die/junction-side temperature above the TIM/IHS stack, K.
+   * Lumped (E5α): TbaseAvg + (appliedPower / (w·d)) · R″ · 1e-6 (the 1e-6 is mm²→m²).
+   * Meshed on-slab (E8α, D-E8-4): TbaseAvg(slab underside) + q″·tim1R·1e-6 +
+   * (q″/spreadRatio)·tim2R·1e-6, with q″ = appliedPower/(w·d).
    */
   junctionTemp: number;
+  /**
+   * E8/α (D-E8-4): meshed-IHS extras. Present IFF this source is ON-SLAB (an active `ihsBlock`
+   * whose footprint fully contains this rect). Post-assigned, never in the literal — absent on
+   * every lumped/off-slab source so pre-E8 results stay byte-identical. `contactResistance` on an
+   * on-slab source is 0 (its lumped R″ is ignored — the split TIMs replace it); `tim1R`/`tim2R`
+   * echo the (canonical-absent-at-0) inputs. `spreadRatio = area(clamped 45° cone)/(w·d) ≥ 1`.
+   */
+  onIhs?: boolean;
+  spreadRatio?: number;
+  tim1R?: number;
+  tim2R?: number;
+}
+
+/**
+ * E7γ (D-E7-14) per-stage TEC readouts. One entry per load rect that carries `tec` AND landed on
+ * solid cells. Declared field order is for the native mirror + readability only (the golden
+ * canonicalizer sorts keys alphabetically, so struct order does not affect golden bytes). `COP`
+ * is OPTIONAL and post-assigned only when `P_elec > 0` (D-E7-21): at I = 0 the stage is off,
+ * `P_elec = 0`, and `COP = Qc/P_elec` is non-finite — the golden canonicalizer THROWS on a
+ * non-finite scalar, so it is omitted (never a sentinel 0).
+ */
+export interface TecStageResult {
+  /** Echo of HeatSourceRect.label; omitted when the rect carries none. */
+  label?: string;
+  /** Drive current used, A (echo of the input). */
+  current: number;
+  /** Derived Seebeck coefficient α (scaled by modules), V/K. */
+  alpha: number;
+  /** Derived electrical resistance R (scaled by modules), Ω. */
+  R: number;
+  /** Derived thermal conductance K (scaled by modules), W/K. */
+  K: number;
+  /** Solved cold-side (die-junction) temperature, K. */
+  Tc: number;
+  /** Solved hot-side (plate-base) temperature, K. */
+  Th: number;
+  /** Cold-side heat pumped (= die load Q_die), W. */
+  Qc: number;
+  /** Hot-side heat rejected into the plate (= Qc + P_elec), W. */
+  Qh: number;
+  /** Electrical power drawn, W (= V·I = Qh − Qc). */
+  powerElec: number;
+  /** Coefficient of performance Qc/P_elec; omitted when P_elec ≤ 0 (D-E7-21). */
+  COP?: number;
 }
 
 export interface VoxelGridInfo {
@@ -597,8 +851,59 @@ export interface PlateSimResult {
    * it keep results byte-identical to pre-E5.
    */
   contactSources?: ContactSourceResult[];
+  /**
+   * E7α bath solve readouts. Present IFF a bath solve produced a result (post-assigned, the
+   * channels/flooded presence rule — early-error bath paths return a bare grid result and set
+   * nothing here). Absent on every non-bath path ⇒ results byte-identical.
+   */
+  bath?: BathResult;
+  /**
+   * E7γ per-stage TEC readouts (D-E7-14, rev. post-γ-review contracts#5). Present IFF a TEC solve
+   * produced VALID stages (post-assigned, the channels/flooded presence rule) — NOT merely "IFF a
+   * rect carries `tec`": it is ABSENT on thermal runaway (no steady state, D-E7-20), on an unusable
+   * datasheet (flagged TEC_DATASHEET_INCONSISTENT), and on the deferred E1/E4 base modes (flagged
+   * TEC_UNSUPPORTED_MODE). So a consumer must NOT rely on "rect has `tec` ⇒ tecStages exists".
+   * Absent on every non-TEC path ⇒ results byte-identical.
+   */
+  tecStages?: TecStageResult[];
+  /**
+   * E5γ (D-E5-6) solve-for-power readout. Present IFF the input carried `solveFor` AND its
+   * label matched exactly one HeatSourceRect (post-assigned, the channels/flooded presence
+   * rule; the SOLVEFOR_BAD_SOURCE path emits nothing here). The carrying result IS the forward
+   * solve at the found allowable power — its warnings (CHF, film-boiling, LOWPR, …) are the
+   * honest readouts at that power; solveFor's own warnings are appended after them.
+   */
+  solveForResult?: SolveForResult;
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */
   provenance?: ResultProvenance;
+}
+
+/**
+ * E5γ (D-E5-6) solve-for-power readouts. `allowablePower`/`achievedJunctionTemp` are
+ * finite-guarded optionals (the D-E7-21 rule — the golden canonicalizer throws on a
+ * non-finite scalar); both are present on every non-degenerate path. Field order is the
+ * pinned serialization order (parity/golden discipline; the canonicalizer sorts keys).
+ */
+export interface SolveForResult {
+  /** Echo of the matched designated-source label. */
+  label: string;
+  /**
+   * 'affine' — the pure-E0 closed form (two probe solves + superposition, fact #5);
+   * 'bisection' — the generic deterministic scalar root-find every other path uses.
+   */
+  method: 'affine' | 'bisection';
+  /** Total forward solves consumed (probes + bracketing + bisection + verification). */
+  solves: number;
+  /**
+   * False ⇒ SOLVEFOR_NOT_CONVERGED was pushed: a non-finite probe objective, an unbracketable
+   * limit at the 1e6 W cap, or the bisection iteration cap. The result is the forward solve at
+   * the best-known power (the original input powers when no finite estimate exists).
+   */
+  converged: boolean;
+  /** Found allowable power for the designated source, W. Absent when no finite estimate exists. */
+  allowablePower?: number;
+  /** Junction temperature achieved at `allowablePower` in the returned solve, K. Absent when non-finite. */
+  achievedJunctionTemp?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -616,6 +921,18 @@ export type PortRegion =
   | { shape: 'sphere'; center: [number, number, number]; radius: number };
 
 export type BoilingCorrelation = 'gungorWinterton' | 'kandlikar';
+
+/**
+ * E7β single-phase discriminant on ChannelFlowSpec (D-E7-8). Absent ⇒ `'twoPhase'`
+ * EXACTLY (the two `plate-e1-*` goldens stay byte-identical — the presence rule).
+ * `'singlePhase'` swaps the two-phase march/h-field for the sensible-enthalpy march
+ * and the single-phase liquid h-field; the boiling closure is NEVER reached.
+ * `'supercritical'` (E7ζ, D-E7-25 — EXPERIMENTAL) rides the same enthalpy-state march
+ * but with a dense CO2 property table and the Jackson property-ratio Nusselt closure;
+ * requires operating P > Pcrit (else `SC_SUBCRITICAL_PRESSURE` REFUSES). Absent ⇒
+ * `'twoPhase'` still, so the β sp golden and both E1 goldens stay byte-identical.
+ */
+export type ChannelPhase = 'twoPhase' | 'singlePhase' | 'supercritical';
 
 /**
  * Present ⇒ the E1 per-channel march replaces the uniform coolant BC.
@@ -643,6 +960,20 @@ export interface ChannelFlowSpec {
   correlation?: BoilingCorrelation;
   /** Outer CHT iteration cap. Default 12, clamped to [2, 30]. */
   maxOuterIterations?: number;
+  /**
+   * E7β (D-E7-8). Absent ⇒ `'twoPhase'` EXACTLY (byte-identical two-phase path).
+   * `'singlePhase'` selects the sensible-enthalpy waterblock march.
+   */
+  phase?: ChannelPhase;
+  /**
+   * E7β single-phase drive input, K (D-E7-8). The subcooled inlet temperature.
+   * `inletEnthalpy` STAYS REQUIRED (do NOT loosen it — that would let malformed
+   * two-phase specs typecheck, review contracts#10): single-phase callers author
+   * `inletEnthalpy: 0` alongside `inletTemperature`, and the WORKER resolves it to
+   * the real inlet enthalpy `h(inletTemperature, inletPressure)` off the built
+   * LiquidPropTable (the `inletQuality` precedent).
+   */
+  inletTemperature?: number;
 }
 
 /**
@@ -672,6 +1003,84 @@ export interface SatTable {
   cpG: Float64Array;
   /** Surface tension, N/m (future correlations; range-guarded like the rest). */
   sigma: Float64Array;
+  /**
+   * E8/γ (D-E8γ-4): present (and false) IFF the table was built in the 'eos' column mode AND at
+   * least one transport column (muF/muG/kF/kG) had zero valid saturation points and was zero-filled
+   * — the transport-dependent closures are unavailable, but the EOS/cp/sigma columns are usable
+   * (the flooded pool closure consumes no transport column). Absent ⇒ transport is valid (the 'full'
+   * default and every eos build whose transport resolved). Post-assigned, never in the literal.
+   */
+  transportValid?: boolean;
+}
+
+/**
+ * E7β subcooled-liquid property table for the single-phase waterblock march (D-E7-9).
+ * A SatTable-shaped twin, but keyed on TEMPERATURE at a single operating pressure (the
+ * `SatTable` liquid side is explicitly REJECTED — it samples saturated-liquid props at
+ * `Tsat(P)`, ~2× wrong for a cold subcooled block). Built worker-side from
+ * `PropsSI('H'/'D'/'V'/'L'/'C', 'T', T, 'P', pressure, fluid)` over `[T_in, T_in + ΔT_max]`,
+ * C¹-interpolated in T (Fritsch–Carlson, reusing satTable.ts). All arrays share one length,
+ * T ascending; `h` is therefore ascending too (cp > 0) — its own monotone knot set is what the
+ * march inverts to resolve the local `T = T(h_local)` (review physics#8). The plate module
+ * stays CoolProp-free — it only ever receives the finished table.
+ */
+export interface LiquidPropTable {
+  fluid: string;
+  /** Operating pressure the table was sampled at, Pa. */
+  pressure: number;
+  /** Saturation temperature at `pressure`, K — the `SP_BOILING_ONSET` reference (`T_w > Tsat`). */
+  Tsat: number;
+  /** Temperature knots, K (ascending; band = [first, last]). */
+  T: Float64Array;
+  /** Specific enthalpy h(T, pressure), J/kg (ascending — the T↔h inverse key). */
+  h: Float64Array;
+  /** Density ρ(T, pressure), kg/m³. */
+  rho: Float64Array;
+  /** Dynamic viscosity μ(T, pressure), Pa·s. */
+  mu: Float64Array;
+  /** Thermal conductivity k(T, pressure), W/(m·K). */
+  k: Float64Array;
+  /** Specific heat cp(T, pressure), J/(kg·K). */
+  cp: Float64Array;
+}
+
+/**
+ * E7ζ supercritical property table for the sCO2 Jackson march (D-E7-26 rev — EXPERIMENTAL). The
+ * LiquidPropTable's structural twin (T-keyed at one operating pressure P > Pcrit, C¹-interpolated
+ * in T; `h` ascending because cp > 0 at supercritical pressure, so its knot set inverts to
+ * `T = T(h_local)`), but the node placement is NOT uniform: a stated uniform base grid PLUS an
+ * accuracy-based DETERMINISTIC refinement that bisects the interval containing `Tpc` (argmax cp,
+ * located by a fixed fine scan — inputs are (P, band) ONLY, never solver state) until the midpoint
+ * cp interpolation error falls below `cpTol` or a fixed max depth is hit. `buildSupercriticalPropTable`
+ * ASSERTS the tabulated cp maximum captures ≥ 90 % of the CoolProp cp maximum over the band (the
+ * 8 MPa spike is ~9× and only a fraction of a K wide — a coarse grid corrupts the `cp_b` denominator
+ * in the Jackson ratio). `Tpc` and `cpMax`/`ipc` are carried for the pseudo-critical crossing
+ * detector and the SBO deterioration criterion. No `Tsat` (supercritical — no saturation dome).
+ */
+export interface SupercriticalPropTable {
+  fluid: string;
+  /** Operating pressure the table was sampled at, Pa (> Pcrit). */
+  pressure: number;
+  /** Critical pressure of the fluid, Pa — the P > Pcrit guard reference. */
+  Pcrit: number;
+  /** Pseudo-critical temperature at `pressure`, K (argmax cp over the band). */
+  Tpc: number;
+  /** CoolProp cp maximum over the band, J/(kg·K) — the ≥90%-capture assertion reference. */
+  cpMax: number;
+  /** Specific enthalpy at Tpc, J/kg — the SBO deterioration denominator `i_pc` (D-E7-28). */
+  ipc: number;
+  /** Temperature knots, K (ascending; non-uniform after refinement; band = [first, last]). */
+  T: Float64Array;
+  /** Specific enthalpy h(T, pressure), J/kg (ascending — the T↔h inverse key). */
+  h: Float64Array;
+  /** Density ρ(T, pressure), kg/m³. */
+  rho: Float64Array;
+  /** Dynamic viscosity μ(T, pressure), Pa·s. */
+  mu: Float64Array;
+  /** Thermal conductivity k(T, pressure), W/(m·K). */
+  k: Float64Array;
+  /** Specific heat cp(T, pressure), J/(kg·K). */
+  cp: Float64Array;
 }
 
 export interface ChannelResult {
@@ -708,6 +1117,15 @@ export interface ChannelResult {
   P: Float64Array; // Pa
   Tf: Float64Array; // K, local fluid temperature
   qpp: Float64Array; // W/m², wall heat flux
+  /**
+   * E7β (D-E7-10). Present ⇒ this channel ran the single-phase sensible march
+   * (`exitQuality = null`, `exitSuperheat = 0`, `dryout = false`; `Tf` carries the
+   * sensible temperature rise, exit T = `Tf[last]`). Absent ⇒ two-phase (byte-identical).
+   * `'supercritical'` (E7ζ, D-E7-25) is the sCO2 Jackson march — same non-two-phase
+   * signal (`exitQuality = null`), `Tf` carries the supercritical temperature profile.
+   * Post-assigned — never in the result literal (the presence rule).
+   */
+  phase?: 'singlePhase' | 'supercritical';
 }
 
 export interface PlateChannelsResult {
@@ -726,6 +1144,18 @@ export interface PlateChannelsResult {
   channelId: Int32Array;
   /** Per-voxel s-bin index, -1 = n/a. Indexing = solid. Transferable. */
   sBin: Int16Array;
+  /**
+   * E7β (D-E7-10). Present ⇒ the single-phase waterblock path ran. `'supercritical'`
+   * (E7ζ) ⇒ the sCO2 Jackson path ran. Absent ⇒ two-phase (byte-identical).
+   * Post-assigned (the presence rule).
+   */
+  phase?: 'singlePhase' | 'supercritical';
+  /**
+   * E7β mixed exit TEMPERATURE, K (D-E7-10) — the meaningful single-phase / supercritical
+   * output (the enthalpy-conserving mix `T(mixedExitEnthalpy)` of the per-channel exits).
+   * Present IFF `phase` is `'singlePhase'` or `'supercritical'`; post-assigned.
+   */
+  mixedExitTemperature?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -741,4 +1171,21 @@ export interface LoadPreset {
   footprintD: number;
   /** Sources with power expressed as FRACTION of total (sums to 1). */
   build: (totalPower: number) => HeatSourceRect[];
+  /**
+   * E8/β (D-E8-6): the preset total-power the UI seeds into the preset-power field when this
+   * preset is selected. Absent ⇒ the field keeps its current value (the pre-E8 behavior). The
+   * meshed Threadripper preset carries 1400 W (≈ 148.75 W/CCD — the user operating point of
+   * record; its description discloses that and the 280 W spec-TDP baseline).
+   */
+  defaultPower?: number;
+  /**
+   * E8/β (D-E8-6): optional meshed-IHS slab this preset seeds alongside its sources. Footprint is
+   * in the SAME preset-LOCAL coordinate convention as `build`'s rects (meters, relative to the
+   * preset footprint's min corner); the apply path centers it onto the plate with the identical
+   * offset it applies to the sources (centerPresetSources), so every on-slab source stays fully
+   * inside it. Present ⇒ the preset's sources carry `tim1R`/`tim2R` split TIMs instead of a lumped
+   * `contactResistance` (the meshed representation, D-E8-3). Absent ⇒ the preset is lumped and the
+   * apply path CLEARS any prior slab (the α-remediated unconditional-seed discipline).
+   */
+  ihsBlock?: IhsBlockSpec;
 }

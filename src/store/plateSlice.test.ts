@@ -19,6 +19,7 @@ import type {
   AppStoreSet,
   PlateLabState,
 } from './appStoreTypes';
+import { serializeDesignFile } from './designFile';
 import { createEngineCoordinator, type EngineCoordinator } from './engineCoordinator';
 import { defaultPartData, type PartEdge, type PartNode } from './graphTypes';
 import { defaultPlateChannelsUI } from './plateInput';
@@ -79,6 +80,7 @@ const previousProvenance: PlateResultPresentationProvenance = {
   loadSources: [{ x: 0, y: 0, w: 0.01, d: 0.01, power: 77, label: 'previous solve' }],
   channelsCorrelation: 'kandlikar',
   channelCycleContext: { loopId: 'previous-loop', loopQevap: 77, txvSuperheat: 4 },
+  bathFluid: null,
 };
 
 function solvedCycle(loopId: string, Qevap: number): SystemResult {
@@ -221,6 +223,7 @@ describe('plateSlice run lifecycle', () => {
       loadSources: harness.get().plate.load.sources,
       channelsCorrelation: null,
       channelCycleContext: null,
+      bathFluid: null,
     });
     const solvedSources = harness.get().plate.resultPresentationProvenance?.loadSources;
     harness.get().setPlate({ load: { sources: [] } });
@@ -261,6 +264,7 @@ describe('plateSlice run lifecycle', () => {
       loadSources: harness.get().plate.load.sources,
       channelsCorrelation: 'gungorWinterton',
       channelCycleContext: null,
+      bathFluid: null,
     });
     expect(harness.get().plate.running).toBe(false);
     expect(harness.get().plate.progress).toBeNull();
@@ -384,6 +388,7 @@ describe('plateSlice run lifecycle', () => {
         loopQevap: 875,
         txvSuperheat: 6,
       },
+      bathFluid: null,
     });
 
     harness.get().setPlate({
@@ -478,5 +483,115 @@ describe('plateSlice load-map bridge', () => {
     ]);
 
     expect(harness.updateNodeData).toHaveBeenCalledWith('plate-1', { Q: 400 });
+  });
+});
+
+describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
+  it('seeds mesh + bath config for the LN2 pot and rederives a runnable bath input', () => {
+    const harness = createHarness();
+    const before = harness.get().plateInputRevision;
+
+    harness.get().loadPlateDesignPreset('ln2-pot');
+
+    const plate = harness.get().plate;
+    expect(plate.mesh).not.toBeNull();
+    expect(plate.meshName).toBe('LN2 pot (procedural)');
+    expect(plate.wettedMode).toBe('bath');
+    expect(plate.material).toEqual({ name: 'Copper', k: 390 });
+    expect(plate.load.sources[0].label).toBe('die');
+    expect(plate.channels.bathFamily).toBe('nucleatePool');
+    expect(plate.channels.bathFluid).toBe('Nitrogen');
+    expect(plate.channels.bathPouredBasis).toBe('mass');
+    expect(plate.channels.bathSeal).toEqual({
+      shape: 'box',
+      min: [0.006, 0.006, 0.0225],
+      max: [0.034, 0.034, 0.05],
+    });
+    expect(harness.get().plateInputRevision).toBe(before + 1);
+    // The store re-derives a runnable BathSpec (nucleatePool carries pressure + the seal).
+    const bath = harness.get().effectiveBathSpec();
+    expect(bath).toMatchObject({ family: 'nucleatePool', fluid: 'Nitrogen', pressure: 101325 });
+    expect(bath?.poured).toEqual({ massKg: 0.006 });
+  });
+
+  it('seeds the dry-ice pot with a naturalConvection volume-poured bath', () => {
+    const harness = createHarness();
+    harness.get().loadPlateDesignPreset('dry-ice-pot');
+    const plate = harness.get().plate;
+    expect(plate.channels.bathFamily).toBe('naturalConvection');
+    expect(plate.channels.bathFluid).toBe('IPA');
+    expect(plate.channels.bathPouredBasis).toBe('volume');
+    const bath = harness.get().effectiveBathSpec();
+    expect(bath).toMatchObject({ family: 'naturalConvection', fluid: 'IPA', bathTemp: 194.7 });
+    expect(bath?.poured).toEqual({ volumeM3: 1.5e-5 });
+  });
+
+  it('seeds the waterblock with a single-phase channel config and re-derives a Water spec (E7β)', () => {
+    const harness = createHarness();
+    harness.get().loadPlateDesignPreset('waterblock');
+    const plate = harness.get().plate;
+    expect(plate.meshName).toBe('Waterblock (procedural)');
+    expect(plate.wettedMode).toBe('internalChannels');
+    expect(plate.channels.enabled).toBe(true);
+    expect(plate.channels.phase).toBe('singlePhase');
+    expect(plate.channels.inletTemperature).toBe(300);
+    expect(plate.channels.mdotManual).toBe(0.02);
+    expect(plate.channels.inlet).not.toBeNull();
+    expect(plate.channels.outlet).not.toBeNull();
+    const spec = harness.get().effectiveChannelSpec();
+    expect(spec).toMatchObject({ refrigerant: 'Water', phase: 'singlePhase', inletTemperature: 300 });
+  });
+
+  it('ignores an unknown preset id', () => {
+    const harness = createHarness();
+    const before = harness.get().plateInputRevision;
+    harness.get().loadPlateDesignPreset('nope');
+    expect(harness.get().plateInputRevision).toBe(before);
+    expect(harness.get().plate.wettedMode).toBe('internalChannels');
+  });
+
+  it('loads with a clear result at a supported voxel size (F10 invariant holds)', () => {
+    const harness = createHarness({ plate: { voxelSize: 0.001 } });
+    harness.get().loadPlateDesignPreset('waterblock');
+    expect(harness.get().plate.result).toBeNull();
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    expect(harness.get().plate.result).toBeNull();
+  });
+
+  it('E8/α: preset apply is authoritative for the slab — a stale ihsBlock never leaks into a preset (review persistence MAJOR-1)', () => {
+    // Sequence: a loaded slab-bearing design seeds state.plate.ihsBlock (planDesignAdoption);
+    // applying ANY preset must clear it — otherwise the "bare" preset silently solves a phantom
+    // copper lid (the slab now supports every wetted mode after D-E8γ-3, so the hazard is the
+    // phantom lid, no longer a spurious refusal).
+    const harness = createHarness({
+      plate: { ihsBlock: { x: 0.01, y: 0.01, w: 0.04, d: 0.04, thicknessMm: 3 }, voxelSize: 0.001 },
+    });
+    expect(harness.get().plate.ihsBlock).toBeDefined();
+    harness.get().loadPlateDesignPreset('waterblock');
+    // No phantom: the slab is gone from state, so the derived input carries none (no refusal,
+    // no augmented grid) and a save serializes clean (undefined ⇒ the key is dropped).
+    expect(harness.get().plate.ihsBlock).toBeUndefined();
+    expect(serializeDesignFile({
+      nodes: [],
+      edges: [],
+      ambient: { T: 298.15, relHumidity: 0.45 },
+      workshop: { transforms: {}, routes: {} },
+      plate: harness.get().plate,
+    })).not.toContain('ihsBlock');
+    // The same clear discipline holds for a bath preset — the preset must still not inherit the lid.
+    harness.get().setPlate({ ihsBlock: { x: 0, y: 0, w: 0.01, d: 0.01, thicknessMm: 2 } });
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    expect(harness.get().plate.ihsBlock).toBeUndefined();
+  });
+
+  it('refuses loudly when a preset does not classify one enclosed cavity at the current voxel size (F10 / regress#3)', () => {
+    // The pots leak the seal classification at dx ≳ 2.5 mm (a discretization knife-edge). Loading at
+    // an unsupported voxel size must fail LOUDLY with a failed result rather than silently seeding a
+    // wrong/empty wetted set the solve would then run on (the plan's fails-loudly requirement).
+    const harness = createHarness({ plate: { voxelSize: 0.003 } });
+    harness.get().loadPlateDesignPreset('ln2-pot');
+    const plate = harness.get().plate;
+    expect(plate.result?.ok).toBe(false);
+    expect(plate.result?.error).toContain('does not classify exactly one enclosed cavity');
   });
 });

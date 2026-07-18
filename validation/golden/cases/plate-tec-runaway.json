@@ -1,0 +1,52 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-tec-runaway",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K); TEC datasheet maxima at thRef",
+  "engine": {
+    "cycle": "cycle-2.2.0",
+    "e1": "e1-0.2.0"
+  },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 0.001,
+      "rjcRelTol": 0.0005,
+      "mdotRelTol": 0.0005,
+      "xOutAbsTol": 0.001,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "samplePlate",
+    "voxelSize": 0.002,
+    "material": {
+      "name": "copper",
+      "k": 390
+    },
+    "hCoolant": 30,
+    "Tcoolant": 300,
+    "wettedMode": "internalChannels",
+    "load": {
+      "sources": [
+        {
+          "x": 0.02,
+          "y": 0.02,
+          "w": 0.02,
+          "d": 0.02,
+          "power": 20,
+          "label": "die",
+          "tec": {
+            "qMax": 57,
+            "dtMax": 66,
+            "iMax": 6.4,
+            "vMax": 14.4,
+            "thRef": 300,
+            "current": 6,
+            "modules": 3
+          }
+        }
+      ]
+    }
+  }
+}

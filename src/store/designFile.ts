@@ -285,7 +285,114 @@ function sanitizeChannelsUI(value: unknown): PlateChannelsUI {
     outlet: sanitizePortRegion(channels.outlet),
     correlation:
       channels.correlation === 'kandlikar' ? 'kandlikar' : 'gungorWinterton',
+    // E7β single-phase / E7ζ supercritical keys. Additive optionals with defaults ⇒ design stays
+    // v5; absent phase ⇒ 'twoPhase' EXACTLY (byte-identical two-phase path). inletTemperature is
+    // bounded like the other scalars (open interval, so a persisted 300 survives).
+    phase:
+      channels.phase === 'singlePhase' || channels.phase === 'supercritical'
+        ? channels.phase
+        : 'twoPhase',
+    inletTemperature: number(channels.inletTemperature, defaults.inletTemperature, 0, 1000),
+    // E7ε bath vapor-loop discriminant. Absent/malformed ⇒ 'open' (byte-identical to pre-ε).
+    // A closed loop is meaningful only for a nucleatePool (boiling) bath; a naturalConvection
+    // (slurry) bath has no vapor loop to close, and the loop selector is not even rendered for it,
+    // so a persisted `closed` there is a dead-end the engine refuses (BATH_LOOP_INVALID). Coerce it
+    // to 'open' at the store boundary so the design loads runnable (ui#2); the engine refusal stays
+    // as the defensive backstop. Lockstep with design_file.cpp + selectEffectiveBathSpec/design_lower.
+    bathLoop:
+      channels.bathLoop === 'closed' && channels.bathFamily !== 'naturalConvection'
+        ? 'closed'
+        : 'open',
+    // E7δ bath UI keys (runtime-only BathSpec re-derived from these; the FloodedPoolSpec
+    // pattern). Additive optionals with defaults ⇒ the design file stays v5.
+    bathFamily:
+      channels.bathFamily === 'naturalConvection' ? 'naturalConvection' : 'nucleatePool',
+    bathFluid:
+      typeof channels.bathFluid === 'string' &&
+      channels.bathFluid.length > 0 &&
+      channels.bathFluid.length < 40
+        ? channels.bathFluid
+        : defaults.bathFluid,
+    bathPressure: number(channels.bathPressure, defaults.bathPressure, 0, 2e8),
+    bathTemp: number(channels.bathTemp, defaults.bathTemp, 0, 1000),
+    bathPouredBasis: channels.bathPouredBasis === 'mass' ? 'mass' : 'volume',
+    bathPouredValue: number(channels.bathPouredValue, defaults.bathPouredValue, 0, 1e6),
+    bathSeal: sanitizePortRegion(channels.bathSeal),
   };
+}
+
+/** Deep-equal for a persisted seal PortRegion (null-aware; mirror of platePanelModel samePortRegion). */
+function samePortRegion(a: PortRegion | null, b: PortRegion | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.shape !== b.shape) return false;
+  if (a.shape === 'box' && b.shape === 'box') {
+    return (
+      a.min.every((value, axis) => Object.is(value, b.min[axis])) &&
+      a.max.every((value, axis) => Object.is(value, b.max[axis]))
+    );
+  }
+  if (a.shape === 'sphere' && b.shape === 'sphere') {
+    return Object.is(a.radius, b.radius) && a.center.every((value, axis) => Object.is(value, b.center[axis]));
+  }
+  return false;
+}
+
+/**
+ * True when every bath UI key equals its default (defaultPlateChannelsUI). The serializer omits
+ * the bath keys in that case so pre-E7δ v5 designs stay byte-identical (the floodVaporH
+ * "canonical form of the default is an ABSENT key" pattern). A runnable bath always carries a
+ * non-default seal, so its config is always persisted. Every key — the seal included — compares
+ * to the single-source default (`defaultPlateChannelsUI`), so a future non-null default seal keeps
+ * the emit gate correct and parallel to the native `PlateChannelsUI{}` compare (persist#2 / regress#3).
+ */
+function isDefaultBathConfig(channels: PlateChannelsUI): boolean {
+  const d = defaultPlateChannelsUI();
+  return (
+    channels.bathFamily === d.bathFamily &&
+    channels.bathFluid === d.bathFluid &&
+    channels.bathPressure === d.bathPressure &&
+    channels.bathTemp === d.bathTemp &&
+    channels.bathPouredBasis === d.bathPouredBasis &&
+    channels.bathPouredValue === d.bathPouredValue &&
+    channels.bathLoop === d.bathLoop && // E7ε: a non-default loop persists the bath block
+    samePortRegion(channels.bathSeal, d.bathSeal)
+  );
+}
+
+/** The persisted channels object: the base E1 keys always, the E7δ bath keys iff non-default. */
+function serializeChannelsSection(channels: PlateChannelsUI): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    enabled: channels.enabled,
+    source: channels.source,
+    refrigerantManual: channels.refrigerantManual,
+    mdotManual: channels.mdotManual,
+    inletPressureManual: channels.inletPressureManual,
+    inletQualityManual: channels.inletQualityManual,
+    inlet: channels.inlet,
+    outlet: channels.outlet,
+    correlation: channels.correlation,
+  };
+  // E7β/E7ζ: the phase pair rides iff phase is non-default ('singlePhase' or 'supercritical'),
+  // so every pre-δ two-phase design stays byte-identical (absent phase ⇒ 'twoPhase' on load).
+  if (channels.phase === 'singlePhase' || channels.phase === 'supercritical') {
+    base.phase = channels.phase;
+    base.inletTemperature = channels.inletTemperature;
+  }
+  if (isDefaultBathConfig(channels)) return base;
+  base.bathFamily = channels.bathFamily;
+  base.bathFluid = channels.bathFluid;
+  base.bathPressure = channels.bathPressure;
+  base.bathTemp = channels.bathTemp;
+  base.bathPouredBasis = channels.bathPouredBasis;
+  base.bathPouredValue = channels.bathPouredValue;
+  // E7ε vapor-loop discriminant: strictly default⇒absent (open = default = absent), like the sp
+  // pair above — so re-saving a pre-δ-final non-default-bath design does NOT insert bathLoop:"open"
+  // between bathPouredValue and bathSeal (persist F3). A closed loop is non-default ⇒ persisted;
+  // isDefaultBathConfig still gates the whole block on bathLoop so a closed loop on an otherwise
+  // default bath persists too.
+  if (channels.bathLoop === 'closed') base.bathLoop = channels.bathLoop;
+  base.bathSeal = channels.bathSeal;
+  return base;
 }
 
 export function parseDesignFile(json: string): ParseDesignResult {
@@ -390,6 +497,8 @@ export interface DesignSavePlate {
   floodVaporH: number;
   voxelSize: number;
   load: PlateInputState['load'];
+  /** E8/α (D-E8-8): meshed-IHS slab; present-IFF-set (absent ⇒ byte-identical, no slab). */
+  ihsBlock?: PlateInputState['ihsBlock'];
   meshName: string | null;
   meshImport: MeshImportSettings;
   channels: PlateChannelsUI;
@@ -423,9 +532,11 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
           snapshot.plate.floodVaporH > 0 ? snapshot.plate.floodVaporH : undefined,
         voxelSize: snapshot.plate.voxelSize,
         load: snapshot.plate.load,
+        // E8/α (D-E8-8): present-IFF a slab is set — absent keeps pre-E8 designs byte-identical.
+        ihsBlock: snapshot.plate.ihsBlock,
         meshName: snapshot.plate.meshName,
         meshImport: snapshot.plate.meshImport,
-        channels: snapshot.plate.channels,
+        channels: serializeChannelsSection(snapshot.plate.channels),
       },
     },
     (key, value: unknown) =>

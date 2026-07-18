@@ -304,6 +304,7 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
       if (wm == "internalChannels") plate.wettedMode = WettedMode::InternalChannels;
       else if (wm == "allExceptBase") plate.wettedMode = WettedMode::AllExceptBase;
       else if (wm == "floodedPool") plate.wettedMode = WettedMode::FloodedPool;  // v5 (E4/P1)
+      else if (wm == "bath") plate.wettedMode = WettedMode::Bath;  // E7δ
     }
     if (p.contains("floodLevel") && isFinite(p["floodLevel"]))  // v5 (E4/P1)
       plate.floodLevel = p["floodLevel"].get<double>();
@@ -317,6 +318,25 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
         plate.load = p["load"].get<LoadMap>();
       } catch (...) {
       }
+    }
+    // E8/α (D-E8-8): the meshed-IHS slab is a MODELED plate-section field. Adopt a present,
+    // well-typed object whose x/y/w/d/thicknessMm are absent (⇒ 0) or finite; anything malformed
+    // stays absent (byte-identical to no slab). Mirrors sanitizePersistedPlate's ihsBlock branch.
+    if (p.contains("ihsBlock") && p["ihsBlock"].is_object()) {
+      const auto& ib = p["ihsBlock"];
+      auto fld = [&](const char* key, bool& ok) -> double {
+        if (!ib.contains(key)) return 0.0;
+        if (!isFinite(ib[key])) { ok = false; return 0.0; }
+        return ib[key].get<double>();
+      };
+      bool ok = true;
+      IhsBlockSpec spec;
+      spec.x = fld("x", ok);
+      spec.y = fld("y", ok);
+      spec.w = fld("w", ok);
+      spec.d = fld("d", ok);
+      spec.thicknessMm = fld("thicknessMm", ok);
+      if (ok) plate.ihsBlock = spec;
     }
     if (p.contains("meshName") && p["meshName"].is_string())
       plate.meshName = p["meshName"].get<std::string>();
@@ -353,6 +373,44 @@ DesignOpenResult DesignFile::open(const std::string& jsonText) {
                             c["correlation"].get<std::string>() == "kandlikar")
                                ? BoilingCorrelation::Kandlikar
                                : BoilingCorrelation::GungorWinterton;
+        // E7β/E7ζ phase keys (mirror sanitizeChannelsUI: absent/unknown phase ⇒ TwoPhase; the
+        // 3-way whitelist mirrors the web sanitizer — 'supercritical' added at integration Part 3).
+        chUI.phase = ChannelPhase::TwoPhase;
+        if (c.contains("phase") && c["phase"].is_string()) {
+          const std::string phase = c["phase"].get<std::string>();
+          if (phase == "singlePhase") chUI.phase = ChannelPhase::SinglePhase;
+          else if (phase == "supercritical") chUI.phase = ChannelPhase::Supercritical;
+        }
+        chUI.inletTemperature = numIn("inletTemperature", 300.0, 0, 1000);
+        // E7ε bath vapor-loop discriminant (mirror sanitizeChannelsUI: absent/malformed ⇒ Open).
+        chUI.bathLoop = (c.contains("bathLoop") && c["bathLoop"].is_string() &&
+                         c["bathLoop"].get<std::string>() == "closed")
+                            ? BathLoop::Closed
+                            : BathLoop::Open;
+        // E7δ bath UI keys (mirror sanitizeChannelsUI: fixed field set, malformed ⇒ default).
+        chUI.bathFamily = (c.contains("bathFamily") && c["bathFamily"].is_string() &&
+                           c["bathFamily"].get<std::string>() == "naturalConvection")
+                              ? BathFamily::NaturalConvection
+                              : BathFamily::NucleatePool;
+        // ui#2: a closed loop is meaningful only for a nucleatePool (boiling) bath; a
+        // naturalConvection (slurry) bath has no vapor loop to close (the selector is not rendered
+        // for it), so a persisted `closed` there is a refused dead-end (BATH_LOOP_INVALID). Coerce
+        // it to Open at the store boundary so the design loads runnable; the engine refusal stays as
+        // the backstop. Mirror of sanitizeChannelsUI (lockstep with effectiveBathSpec/design_lower).
+        if (chUI.bathFamily == BathFamily::NaturalConvection) chUI.bathLoop = BathLoop::Open;
+        if (c.contains("bathFluid") && c["bathFluid"].is_string()) {
+          const std::string f = c["bathFluid"].get<std::string>();
+          if (!f.empty() && f.size() < 40) chUI.bathFluid = f;
+        }
+        chUI.bathPressure = numIn("bathPressure", 101325, 0, 2e8);
+        chUI.bathTemp = numIn("bathTemp", 194.7, 0, 1000);
+        chUI.bathPouredBasis = (c.contains("bathPouredBasis") &&
+                                c["bathPouredBasis"].is_string() &&
+                                c["bathPouredBasis"].get<std::string>() == "mass")
+                                   ? "mass"
+                                   : "volume";
+        chUI.bathPouredValue = numIn("bathPouredValue", 1e-5, 0, 1e6);
+        if (c.contains("bathSeal")) chUI.bathSeal = sanitizePortRegion(c["bathSeal"]);
       }
     }
   }

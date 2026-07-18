@@ -80,23 +80,6 @@ int main() {
     ct::check(sv.indices.empty(), "surface: empty grid empty");
   }
 
-  // probePoint: world point → containing-voxel T (CPU-side; no GPU readback).
-  {
-    cryo::VoxelGridInfo g;
-    g.nx = 2; g.ny = 2; g.nz = 2; g.dx = 0.01; g.origin = {0.0, 0.0, 0.0};
-    std::vector<float> T(8);
-    for (int n = 0; n < 8; ++n) T[static_cast<std::size_t>(n)] = 300.0f + static_cast<float>(n);
-    T[3] = std::nanf("");  // voxel (1,1,0) [idx 3] is void
-    // center of voxel (0,0,0) → idx 0 → 300.
-    ct::check(vz::probePoint(g, T, {0.005, 0.005, 0.005}) == 300.0, "probe voxel(0,0,0)=300");
-    // center of voxel (1,0,1): idx = 1 + 2*(0 + 2*1) = 5 → 305.
-    ct::check(vz::probePoint(g, T, {0.015, 0.005, 0.015}) == 305.0, "probe voxel(1,0,1)=305");
-    // void voxel (1,1,0) → NaN.
-    ct::check(std::isnan(vz::probePoint(g, T, {0.015, 0.015, 0.005})), "probe void voxel = NaN");
-    // outside the grid (+x and -x) → NaN.
-    ct::check(std::isnan(vz::probePoint(g, T, {0.025, 0.005, 0.005})), "probe outside +x = NaN");
-    ct::check(std::isnan(vz::probePoint(g, T, {-0.001, 0.005, 0.005})), "probe below origin = NaN");
-  }
 
   return ct::exitCode();
 }

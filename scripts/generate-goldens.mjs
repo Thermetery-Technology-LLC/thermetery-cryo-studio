@@ -408,9 +408,15 @@ async function main() {
       }
       const committed = readFileSync(expectedPath, 'utf8');
       if (committed !== actualText) {
-        const committedEngine = JSON.parse(committed).engine ?? {};
+        const committedParsed = JSON.parse(committed);
+        const committedEngine = committedParsed.engine ?? {};
+        // "bumped" = the shared engine block changed (cycle/e1) OR an E7 per-path
+        // result.provenance version is stale (D-E7-15 — the E7 engines version in provenance,
+        // not in the frozen engine block).
         const bumped =
-          committedEngine.cycle !== current.cycle || committedEngine.e1 !== current.e1;
+          committedEngine.cycle !== current.cycle ||
+          committedEngine.e1 !== current.e1 ||
+          runner.provenanceVersionBumped(committedParsed);
         const diff = firstDiff(committed, actualText);
         mismatches.push({
           caseId: gcase.caseId,
@@ -428,11 +434,16 @@ async function main() {
       console.log(`  ${gcase.caseId}: solved in ${solveMs} ms`);
     } else {
       // --write
-      const committedEngine = exists ? JSON.parse(readFileSync(expectedPath, 'utf8')).engine ?? {} : null;
+      const committedParsed = exists ? JSON.parse(readFileSync(expectedPath, 'utf8')) : null;
+      const committedEngine = committedParsed ? committedParsed.engine ?? {} : null;
+      // Allow a rewrite when the shared engine block changed OR an E7 per-path provenance
+      // version is stale (D-E7-15) — so bumping E7_BATH_ENGINE_VERSION on a numeric fix
+      // regenerates the bath fixture without --force (which would destroy the audit trail).
       const versionDiffers =
         !committedEngine ||
         committedEngine.cycle !== current.cycle ||
-        committedEngine.e1 !== current.e1;
+        committedEngine.e1 !== current.e1 ||
+        runner.provenanceVersionBumped(committedParsed);
       const allowed = force || !exists || versionDiffers;
       if (!allowed) {
         skippedWrite.push(gcase.caseId);

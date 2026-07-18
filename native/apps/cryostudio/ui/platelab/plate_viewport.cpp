@@ -3,8 +3,10 @@
 // ============================================================================================
 #include "ui/platelab/plate_viewport.hpp"
 
-#include "plate_visualization.hpp"
+#include "plate_visualization.hpp"  // colorizeSliceData (the byte-pinned web-paint twin)
 #include "render3d.hpp"
+#include "ui/platelab/cad_plan.hpp"
+#include "ui/platelab/streamlines.hpp"
 #include "ui/ui_scale.hpp"
 
 #include <imgui.h>
@@ -12,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -66,59 +70,185 @@ void drawPlateLegend(ImVec2 imgPos, ImVec2 imgSize, const std::array<double, 2>&
   dl->AddText(ImVec2(x, midY - hiSz.y * 0.5f), text, hi.c_str());
 }
 
+// Offscreen surface/preview render size (mirrors the prior refreshPlateViewport 3D dims).
+constexpr int kSurfaceWidth = 640;
+constexpr int kSurfaceHeight = 480;
+
+const std::vector<cryo::TriangleMesh> kNoBodies{};
+const std::vector<int> kNoHidden{};
+
+CadPlan buildViewportCadPlan(const PlateViewportGeometry& geometry) {
+  return buildCadPlan(geometry.mesh, geometry.bodies ? *geometry.bodies : kNoBodies,
+                      geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden);
+}
+
+// Render-key mode ids: 0 empty / 1 slice2d / 2 voxel3d / 3 voxel3d+CAD overlay / 4 CAD preview.
+int viewportMode(bool haveResult, bool haveCad, const PlateViewportState& state) {
+  if (haveResult) {
+    if (!state.view3d) return 1;
+    return (state.showCad && haveCad) ? 3 : 2;
+  }
+  return haveCad ? 4 : 0;
+}
+
+// Bounding box for the pre-solve camera: meshBounds when present (the merged bbox the web frames
+// on), else derived from the surfaces actually drawn so a ghost-only view still frames. False when
+// there is nothing to bound.
+bool cadPreviewBounds(const PlateViewportGeometry& geometry, const CadPlan& cad,
+                      std::array<double, 3>& mn, std::array<double, 3>& mx) {
+  if (geometry.bounds.has_value()) {
+    mn = (*geometry.bounds)[0];
+    mx = (*geometry.bounds)[1];
+    return true;
+  }
+  const double inf = std::numeric_limits<double>::infinity();
+  mn = {inf, inf, inf};
+  mx = {-inf, -inf, -inf};
+  bool any = false;
+  for (const CadSurfaceRef& surface : cad.surfaces) {
+    if (!surface.positions) continue;
+    const std::vector<float>& p = *surface.positions;
+    for (std::size_t i = 0; i + 2 < p.size(); i += 3) {
+      for (int a = 0; a < 3; ++a) {
+        const double v = p[i + a];
+        if (v < mn[a]) mn[a] = v;
+        if (v > mx[a]) mx[a] = v;
+      }
+      any = true;
+    }
+  }
+  return any;
+}
+
+// makeRenderKey moved to plate_viewport_model.cpp as makePlateRenderKey (ImGui-free, testable —
+// P2 viz review MAJOR-1: the key now folds in geometry.inputRevision so a Load-face /
+// Center-on-origin re-derive that reuses the bodies allocation still re-renders).
+
+// Lowercase axis tag for the hover readout, matching the web SliceView (slice.colAxis / rowAxis are
+// the raw 'x' | 'y' | 'z' values).
+const char* sliceAxisChar(SliceAxis axis) {
+  return axis == SliceAxis::X ? "x" : axis == SliceAxis::Y ? "y" : "z";
+}
+
+// colorizeSliceData (the web SliceView paint twin) moved to plate_visualization.cpp so it is
+// byte-pinned by plate_visualization_test next to the deliberately-different CLI renderer
+// (section-slice review ui MINOR-1; divergence recorded in plate_visualization.hpp).
+
 }  // namespace
 
 void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
-                          const PlateViewportState& state, const PlateViewportDeps& deps) {
-  if (!result || !result->ok || !deps.upload) return;
-  if (state.view3d) {
-    constexpr int kWidth = 640;
-    constexpr int kHeight = 480;
-    const PlateViewportPixels pixels =
-        renderSurface3D(*result, kWidth, kHeight, state.camAz, state.camEl, state.cutoff3d);
-    deps.upload(kWidth, kHeight, pixels);
-  } else {
-    const PlateViewportPixels pixels = colorizePlateSlice(*result, state.sliceK);
-    deps.upload(result->grid.nx, result->grid.ny, pixels);
+                          const PlateViewportGeometry& geometry, const PlateViewportState& state,
+                          const PlateViewportDeps& deps) {
+  if (!deps.upload) return;
+  const bool haveResult = result && result->ok;
+  const CadPlan cad = buildViewportCadPlan(geometry);
+  const bool haveCad = !cad.surfaces.empty();
+  const int mode = viewportMode(haveResult, haveCad, state);
+  switch (mode) {
+    case 1: {  // 2D temperature section (axis-aware — mirrors web SliceView)
+      const auto range = cryo::plate::viz::finiteTempRange(result->solid, result->T);
+      const PlateSliceData slice = extractPlateSlice(result->grid, result->solid, result->T,
+                                                     state.sliceAxis, state.sliceK);
+      const PlateViewportPixels pixels = colorizeSliceData(slice, range);
+      deps.upload(slice.cols, slice.rows, pixels);
+      break;
+    }
+    case 2:
+    case 3: {  // 3D surface voxels, with the CAD overlay in mode 3
+      const std::vector<CadSurfaceRef>* overlay = mode == 3 ? &cad.surfaces : nullptr;
+      const PlateViewportPixels pixels =
+          renderSurface3D(*result, kSurfaceWidth, kSurfaceHeight, state.camAz, state.camEl,
+                          state.cutoff3d, overlay);
+      deps.upload(kSurfaceWidth, kSurfaceHeight, pixels);
+      break;
+    }
+    case 4: {  // pre-solve translucent CAD preview
+      std::array<double, 3> mn{};
+      std::array<double, 3> mx{};
+      if (!cadPreviewBounds(geometry, cad, mn, mx)) break;
+      const PlateViewportPixels pixels = renderCadPreview3D(cad.surfaces, mn, mx, kSurfaceWidth,
+                                                            kSurfaceHeight, state.camAz, state.camEl);
+      deps.upload(kSurfaceWidth, kSurfaceHeight, pixels);
+      break;
+    }
+    default:
+      break;  // nothing to draw
   }
 }
 
 void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result,
-                       PlateViewportState& state, PlateViewportCache& cache,
-                       const PlateViewportDeps& deps) {
+                       const PlateViewportGeometry& geometry, PlateViewportState& state,
+                       PlateViewportCache& cache, const PlateViewportDeps& deps, double materialK) {
   const bool haveResult = result && result->ok;
+  const CadPlan cad = buildViewportCadPlan(geometry);
+  const bool haveCad = !cad.surfaces.empty();
+
   if (haveResult && cache.legendResult.lock() != result) {
     cache.legendResult = result;
     cache.legendRange = cryo::plate::viz::finiteTempRange(result->solid, result->T);
   }
 
+  // ---- controls (post-solve only; the pre-solve preview has no field to slice) ----
   if (haveResult) {
-    if (ImGui::Checkbox("3D surface view", &state.view3d)) {
-      refreshPlateViewport(result, state, deps);
-    }
+    ImGui::Checkbox("3D surface view", &state.view3d);
     if (!state.view3d) {
+      // Section axis selector — labels byte-verbatim with the web SliceView segmented control
+      // (gated in bathStringParity.json; the separator is U+00B7 MIDDLE DOT). Selecting an axis
+      // recenters the scrub to that axis's middle slice (setPlateSliceAxis, mirrors web).
+      if (ImGui::RadioButton("X · side", state.sliceAxis == SliceAxis::X))
+        setPlateSliceAxis(state, SliceAxis::X, result->grid);
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Y · front", state.sliceAxis == SliceAxis::Y))
+        setPlateSliceAxis(state, SliceAxis::Y, result->grid);
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Z · plan", state.sliceAxis == SliceAxis::Z))
+        setPlateSliceAxis(state, SliceAxis::Z, result->grid);
+
+      const int count = plateSliceCount(result->grid, state.sliceAxis);
       int k = state.sliceK;
-      if (ImGui::SliderInt("z slice", &k, 0, std::max(0, result->grid.nz - 1))) {
-        state.sliceK = k;
-        refreshPlateViewport(result, state, deps);
-      }
+      if (ImGui::SliderInt("##slicepos", &k, 0, std::max(0, count - 1))) state.sliceK = k;
+      ImGui::SameLine();
+      // Position readout — same format as web: "<AXIS> = <mm> · <idx+1>/<count>".
+      const PlateSliceData readout =
+          extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
+      const char* axisUpper =
+          state.sliceAxis == SliceAxis::X ? "X" : state.sliceAxis == SliceAxis::Y ? "Y" : "Z";
+      ImGui::Text("%s = %s · %d/%d", axisUpper, cryo::app::fmtMm(readout.worldPos, 1).c_str(),
+                  readout.index + 1, count);
+      // Heat-flux streamline overlay toggle (string byte-verbatim with web SliceView; gated).
+      ImGui::Checkbox("Heat flux streamlines", &state.showStreamlines);
     } else {
       const int nz = std::max(1, result->grid.nz);
       int layers = effectivePlateViewportLayers(state, nz);
-      if (ImGui::SliderInt("##zcutoff", &layers, 1, nz)) {
-        setPlateViewportLayers(state, layers, nz);
-        refreshPlateViewport(result, state, deps);
-      }
+      if (ImGui::SliderInt("##zcutoff", &layers, 1, nz)) setPlateViewportLayers(state, layers, nz);
       ImGui::SameLine();
       const double zTop = result->grid.origin[2] + layers * result->grid.dx;
       ImGui::Text("Z slice ≤ %s", cryo::app::fmtMm(zTop, 1).c_str());
+      // Web "CAD surface" overlay toggle (string byte-verbatim). Only meaningful over the 3D field.
+      if (haveCad) ImGui::Checkbox("CAD surface", &state.showCad);
     }
   }
 
+  const int mode = viewportMode(haveResult, haveCad, state);
+
+  // ---- re-render + upload only when the frame's render identity changed ----
+  const PlateViewportTextureView beforeTexture =
+      deps.currentTexture ? deps.currentTexture() : PlateViewportTextureView{};
+  const bool textureMissing = beforeTexture.textureId == ImTextureID{} ||
+                              beforeTexture.width <= 0 || beforeTexture.height <= 0;
+  if (mode != 0) {
+    const PlateViewportRenderKey key =
+        makePlateRenderKey(result.get(), geometry, cad.surfaces.size(), state, mode);
+    if (!cache.lastRenderKey.has_value() || !(*cache.lastRenderKey == key) || textureMissing) {
+      refreshPlateViewport(result, geometry, state, deps);
+      cache.lastRenderKey = key;
+    }
+  }
+
+  // ---- field / preview image ----
   const PlateViewportTextureView texture =
       deps.currentTexture ? deps.currentTexture() : PlateViewportTextureView{};
-  if (haveResult && texture.textureId != ImTextureID{} && texture.width > 0 &&
-      texture.height > 0) {
+  if (mode != 0 && texture.textureId != ImTextureID{} && texture.width > 0 && texture.height > 0) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float textureWidth = static_cast<float>(texture.width);
     const float textureHeight = static_cast<float>(texture.height);
@@ -126,37 +256,77 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         std::min(avail.x / textureWidth, (avail.y - 4.0f * uiScale()) / textureHeight);
     const ImVec2 size(textureWidth * (scale > 0 ? scale : 1.0f),
                       textureHeight * (scale > 0 ? scale : 1.0f));
-    if (state.view3d) {
+    const bool cadPreview = mode == 4;
+    if (cadPreview) {
+      ImGui::TextUnformatted("CAD surface (drag to rotate)");
+    } else if (state.view3d) {
       ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
     } else {
-      ImGui::Text("temperature slice z=%d (blue=cool -> red=hot)", state.sliceK);
+      ImGui::TextUnformatted("temperature section (blue=cool -> red=hot)");
     }
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
     ImGui::Image(texture.textureId, size);
-    if (cache.legendRange.has_value()) drawPlateLegend(imagePosition, size, *cache.legendRange);
+    if (haveResult && cache.legendRange.has_value())
+      drawPlateLegend(imagePosition, size, *cache.legendRange);
 
-    if (state.view3d && ImGui::IsItemHovered() &&
-        ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    // Heat-flux streamline overlay: drawn over the section quad each frame (draw list, not part of
+    // the uploaded texture). Cell (c,r) maps to the same flipped screen position as the painter.
+    if (haveResult && !state.view3d && state.showStreamlines && size.x > 0 && size.y > 0) {
+      const PlateSliceData slice =
+          extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
+      const StreamlineField field = computeStreamlines(slice, result->grid.dx, materialK);
+      const double mlo = field.magRange ? (*field.magRange)[0] : 0.0;
+      const double mhi = field.magRange ? (*field.magRange)[1] : 1.0;
+      const double mspan = mhi > mlo ? mhi - mlo : 1.0;
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      const float thickness = std::max(1.0f, 1.3f * uiScale());
+      std::vector<ImVec2> pts;
+      for (const Streamline& line : field.lines) {
+        if (line.points.size() < 2) continue;
+        const double norm = std::min(1.0, std::max(0.0, (line.seedMag - mlo) / mspan));
+        const int alpha = static_cast<int>((0.35 + 0.5 * norm) * 255.0 + 0.5);
+        const ImU32 col = IM_COL32(245, 245, 250, alpha);
+        pts.clear();
+        pts.reserve(line.points.size());
+        for (const auto& p : line.points) {
+          const float sx =
+              imagePosition.x + static_cast<float>((p[0] + 0.5) / slice.cols) * size.x;
+          const float sy = imagePosition.y +
+                           static_cast<float>((slice.rows - 1 - p[1] + 0.5) / slice.rows) * size.y;
+          pts.push_back(ImVec2(sx, sy));
+        }
+        dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, ImDrawFlags_None, thickness);
+      }
+    }
+
+    const bool orbitable = (haveResult && state.view3d) || cadPreview;
+    if (orbitable && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
       const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
       orbitPlateViewport(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
       ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
-      refreshPlateViewport(result, state, deps);
+      // No direct refresh: the render-key check re-renders next frame (same latency as before).
     }
 
-    if (!state.view3d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {
+    if (haveResult && !state.view3d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {
+      // Axis-aware per-voxel hover readout — mirrors web SliceView: map the cursor into the slice
+      // cell (with the same row flip), then report the col/row world coordinates and temperature.
       const ImVec2 mouse = ImGui::GetMousePos();
-      const PlateProbeIndex index = plateViewportProbeIndex(
-          (mouse.x - imagePosition.x) / size.x, (mouse.y - imagePosition.y) / size.y,
-          result->grid.nx, result->grid.ny, state.sliceK);
-      const std::array<double, 3> point{
-          result->grid.origin[0] + (index.i + 0.5) * result->grid.dx,
-          result->grid.origin[1] + (index.j + 0.5) * result->grid.dx,
-          result->grid.origin[2] + (index.k + 0.5) * result->grid.dx};
-      const double temperature = cryo::plate::viz::probePoint(result->grid, result->T, point);
-      if (std::isfinite(temperature)) {
-        ImGui::Text("probe (%d,%d,%d): %.2f K", index.i, index.j, index.k, temperature);
-      } else {
-        ImGui::Text("probe (%d,%d,%d): void", index.i, index.j, index.k);
+      const PlateSliceData slice =
+          extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
+      const PlateSliceHover hover =
+          plateSliceHover((mouse.x - imagePosition.x) / size.x,
+                          (mouse.y - imagePosition.y) / size.y, slice.cols, slice.rows);
+      if (hover.inside) {
+        const float t = slice.values[static_cast<std::size_t>(hover.row) *
+                                         static_cast<std::size_t>(slice.cols) +
+                                     static_cast<std::size_t>(hover.col)];
+        if (std::isfinite(t)) {
+          const double cw = slice.colOrigin + hover.col * result->grid.dx;
+          const double rw = slice.rowOrigin + hover.row * result->grid.dx;
+          ImGui::Text("%s %s, %s %s → %s", sliceAxisChar(slice.colAxis),
+                      cryo::app::fmtMm(cw, 1).c_str(), sliceAxisChar(slice.rowAxis),
+                      cryo::app::fmtMm(rw, 1).c_str(), cryo::app::fmtT(t, 2).c_str());
+        }
       }
     }
   } else {

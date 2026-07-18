@@ -514,3 +514,83 @@ lanes (docs/research/gpu-strategy.md).
 
 Amendment 2026-07-05: E1/E2 execution plan adopted — see docs/PLAN-E1-native.md (E2 delivery pivoted
 from Electron+sidecar to a native C++/Vulkan/ImGui application).
+
+## Amendment 2026-07-15 — E7 kickoff DRAFTED: non-cycle Plate Lab cooling modes
+
+**E7 kickoff DRAFTED**: `docs/PLAN-E7-kickoff.md` — non-cycle Plate Lab cooling (LN2 pot +
+dry-ice/IPA bath as a new `wettedMode: 'bath'` reusing the E4 flooded machinery; single-phase
+waterblock channels; per-rect TEC/Peltier stage; Plate Lab UI + parametric preset designs),
+milestones α–δ, decisions D-E7-1..17, open questions Q-E7-1..5. Status: DRAFT, pending user
+sign-off (adversarial plan review in progress). Independent of E6.
+
+## Amendment 2026-07-16 — E7 scope extension: ε (two-phase immersion baths) + ζ (supercritical channels)
+
+**E7ε/ζ ADDED** (user-directed, mid-epic): ε — two-phase immersion baths (Novec 649 / FC-72
+dielectrics + two-phase water) as bath-family extensions: `loop: open|closed` discriminant,
+CoolProp-first fluid registry with cited-table fallback, sub-ambient pressure semantics
+(**resolves Q-E7-1 as (a)** — pumped pots + 5 kPa vacuum water baths expressible). ζ — sCO2
+supercritical channels riding the β enthalpy-state march: dense deterministic property table +
+Jackson property-ratio closure + deterioration/pseudo-critical warning set, always
+EXPERIMENTAL-tagged. Decisions D-E7-22..29; epic estimate 27–34 → ~36–46 agent-days. ε engine
+may start off the α base; ε.4 (UI) requires the δ-bath lane merged; ζ requires β merged.
+
+## Amendment 2026-07-16 — Phase 2 (post-E7): native viz parity + demos/presets
+**Landed on `e7/integration`** (two lane merges): native Plate Lab CAD-surface preview + below-plate
+orbit (`fix/native-platelab-viz` — closes the native viz-parity gap, new `cryostudio::render3d`
+gate), and two Thermetery user-authored cycle demos + four E7 mode-showcase design presets
+(`feat/demos-presets` — novec-immersion / water-vacuum-bath / tec-cold-plate / sco2-block, both
+engines, app-path solved). Evidence + recorded deviations: `docs/design/e7-noncycle-status.md`
+"Phase 2" section.
+
+## Amendment 2026-07-16 — E5 COMPLETE + section-slice/streamlines
+**E5 (contact resistance: IHS + TIM) is COMPLETE** — α (decoration-only R″, 2026-07-10) + β
+(provenanced materials table + per-source stack calculator, merged `a712e7c`) + γ (D-E5-6
+solve-for-power engine, merged `6408bf6`) + γ-UI (solveFor UI + app-path threading, merged
+`8fa8d02`); every D-E5-5 adversarial-review gate passed and dispositioned
+(docs/design/e5-contact-status.md, incl. the epic-close section). **Also landed this round:** the
+section-slice viewer + heat-flux streamline overlay (user-supplied cowork patch, adapted +
+hardened, both engines, cross-engine byte-parity gated; merged `2c9f811`) — dispositions in
+e7-noncycle-status.md.
+
+## Amendment 2026-07-17 — E8 adopted: meshed IHS (spreading-resolved contact stacks)
+
+The E5 plan's scheduled precision spike ran and was adversarially verified
+(`docs/research/e5-contact-precision-memo.md`): at the user's real operating point (150 W per
+8-core CCD, user-provided) the lumped-R″ decoration overstates a Threadripper CCD junction by
++17–24 K — the 1-D IHS charge is largely fictitious once lateral spreading is resolved. Its
+Option (A) is adopted as **E8**: `docs/PLAN-E8-kickoff.md` (decisions D-E8-1..8, milestones
+α engine / β UI+presets) — a single procedural copper slab fused at voxelization through the
+EXISTING pipeline (zero solver changes), split-TIM decoration with the geometric-cone spread
+ratio, presets migrated to the meshed representation with the Threadripper default corrected
+to 1400 W (user directive). Gate α anchors the feature to the memo's independently-reproduced
+reference numbers.
+
+## Amendment 2026-07-17 — E8 COMPLETE: meshed IHS
+
+**E8 (meshed IHS — spreading-resolved contact stacks) is COMPLETE.** The E5 precision memo
+(adversarially verified) found the shipped lumped-R″ contact model overstates a Threadripper CCD
+junction by +17–24 K at the user's real 150 W-per-CCD operating point because lateral IHS spreading is
+unresolved; E8 adopts the memo's Option A — a single procedural copper IHS slab fused at voxelization
+(zero solver changes), split-TIM decoration with a clamped geometric-cone spread ratio, and presets
+migrated to the meshed representation with the Threadripper default corrected to 1400 W (user
+directive). α (engine + contracts + persistence, merged `29c92fd`) and β (UI + presets + calculator,
+merged `2147c64`) both passed their D-E8-9 adversarial-review gates, and the full post-merge battery is
+green (web `npm test` 1759/1759, `goldens:check` 30/30 with `validation/` byte-frozen, native
+`ctest -E gpu` 149/149). Epic-close evidence + the milestone→commit chain: `docs/design/e8-ihs-status.md`
+"E8 epic close" section.
+
+## Amendment 2026-07-17 — E8γ: wetted-mode restriction lifted + EOS-only sat tables
+
+**E8 reopened same day for a γ phase, now COMPLETE** (merged `57551b4`). A user rig — the
+R404A/R1150 cascade design's CPU pot, pool state from the cycle result, meshed Threadripper IHS —
+refused on the D-E8-2 mode guard AND on `buildSatTable('R1150')` (CoolProp 6.6.0 has no
+ethylene transport correlations; every row dropped). γ lifts D-E8-2 for ALL wetted modes via the
+load-face-region exclusion (`collectBoundaryFaces baseLayers` — slab faces + the original base
+plane are never wetted, never ambient; the wetted set is provably the no-slab set index-shifted),
+pins the flooded level datum + charge free-volume to the plate (not the slab), retires
+`IHS_WETTED_MODE_UNSUPPORTED`, and adds `buildSatTable` column modes (`'eos'` softens
+transport columns like sigma; flooded prep only — channels/bath stay `'full'`), generalizing the
+E7ε Novec 649 finding. Decisions D-E8γ-1..5 in `docs/PLAN-E8-kickoff.md`; 2-lens adversarial
+review PASS (0 BLOCKER/0 MAJOR; 2 MINOR + 3 NOTE fixed `7e0fd15`, 2 residuals recorded).
+Battery: web 1771/1771, `goldens:check` 32/32 (30 prior byte-untouched), modules 55/55, string
+manifest 145 both engines, native `ctest -E gpu` 149/149.
