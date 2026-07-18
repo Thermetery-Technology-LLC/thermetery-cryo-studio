@@ -951,6 +951,90 @@ void runPlatePhases() {
     check(!s.plate.running && !s.plate.progress.has_value(),
           "finishRunPlate clears running + progress");
   }
+  // D-V4-8 (0.4.2 review MAJOR-1): the poolFromCycle provenance signal, built by the REAL
+  // beginRunPlate path (not hand-injected — the false-green pattern the review caught). Set IFF a
+  // floodedPool run's pool spec resolved From cycle; false for a manual pool source and for a bath
+  // (whose pool state never comes from the cycle even though channels.source defaults to FromCycle).
+  {
+    // Flooded pool, source From cycle, solved loop ⇒ poolFromCycle true, NO channels context.
+    AppState s;
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("pool.stl"));
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;  // the default — explicit for the claim
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.loopId = "cascade-low";
+    loop.refrigerant = "R1150";
+    loop.Pe = 521600;
+    loop.Te = 203.35;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    s.engineReady({});
+    auto in = s.beginRunPlate();
+    check(in.has_value(), "D-V4-8: flooded-from-cycle beginRunPlate assembles");
+    check(in.has_value() && in->input.flooded.has_value() &&
+              in->input.flooded->refrigerant == "R1150" && in->input.flooded->pressure == 521600,
+          "D-V4-8: the pool spec resolved off the cycle loop");
+    auto ok = std::make_shared<PlateSimResult>();
+    ok->ok = true;
+    check(s.finishRunPlate(in->token, ok), "D-V4-8: finishRunPlate accepts");
+    check(s.plate.resultPresentationProvenance.has_value() &&
+              s.plate.resultPresentationProvenance->poolFromCycle,
+          "D-V4-8: poolFromCycle SET for a flooded-from-cycle run");
+    check(!s.plate.resultPresentationProvenance->channelCycleContext.has_value(),
+          "D-V4-8: a pool run carries NO channels cycle context (the MAJOR-1 mutual exclusion)");
+  }
+  {
+    // Flooded pool, MANUAL source ⇒ poolFromCycle false.
+    AppState s;
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("pool.stl"));
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = "R1150";
+    s.plate.channels.inletPressureManual = 521600;
+    s.engineReady({});
+    auto in = s.beginRunPlate();
+    check(in.has_value() && in->input.flooded.has_value(),
+          "D-V4-8: manual pool spec resolves");
+    auto ok = std::make_shared<PlateSimResult>();
+    ok->ok = true;
+    check(s.finishRunPlate(in->token, ok), "D-V4-8: manual finishRunPlate accepts");
+    check(s.plate.resultPresentationProvenance.has_value() &&
+              !s.plate.resultPresentationProvenance->poolFromCycle,
+          "D-V4-8: poolFromCycle FALSE for a manual pool source");
+  }
+  {
+    // Bath (default FromCycle channels source, solved cycle) ⇒ poolFromCycle false — the bath
+    // pool state comes from the bath UI keys, never the cycle.
+    AppState s;
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("pot.stl"));
+    s.plate.wettedMode = WettedMode::Bath;
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.loopId = "loop-1";
+    loop.refrigerant = "R290";
+    loop.Pe = 3e5;
+    loop.Te = 250;
+    res->loops.push_back(loop);
+    s.cycleResult = res;
+    s.engineReady({});
+    auto in = s.beginRunPlate();
+    check(in.has_value(), "D-V4-8: bath beginRunPlate assembles");
+    auto ok = std::make_shared<PlateSimResult>();
+    ok->ok = true;
+    check(s.finishRunPlate(in->token, ok), "D-V4-8: bath finishRunPlate accepts");
+    check(s.plate.resultPresentationProvenance.has_value() &&
+              !s.plate.resultPresentationProvenance->poolFromCycle,
+          "D-V4-8: poolFromCycle FALSE for a bath (pool state is never from the cycle)");
+  }
   // D-V4-2: maxTotalCells round-trips through serializeDesign → loadDesign (a modeled optional);
   // absent ⇒ no key (byte-identical to pre-V4), and load is authoritative both ways.
   {

@@ -280,9 +280,11 @@ PlateResultsView presentPlateResults(
                     ? std::string("Not converged: the allowable power is a lower bound.")
                     : std::string("Not converged: solved at the input powers.");
     }
-    // The plate-local advisory only makes sense for a pool solve-for whose pool state came From cycle.
-    const bool poolFromCycle =
-        provenance != nullptr && provenance->channelCycleContext.has_value();
+    // The plate-local advisory only makes sense for a pool solve-for whose POOL state came From
+    // cycle. 0.4.2 review MAJOR-1: keyed on provenance.poolFromCycle — the app-state's real
+    // pool-source signal — NOT on channelCycleContext (channels-only, mutually exclusive with a
+    // pool run: the old gate made this advisory dead code). Mirror of resultsPanelModel.ts.
+    const bool poolFromCycle = provenance != nullptr && provenance->poolFromCycle;
     if (sfr.bindingConstraint.has_value() && poolFromCycle) {
       sv.advisory = std::string(
           "Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to "

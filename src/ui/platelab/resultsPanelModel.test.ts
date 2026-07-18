@@ -41,6 +41,7 @@ function provenance(
     channelsCorrelation: null,
     channelCycleContext: null,
     bathFluid: null,
+    poolFromCycle: false,
     ...patch,
   };
 }
@@ -341,6 +342,8 @@ describe('E5γ solve-for-power presentation', () => {
   });
 
   it('D-V4-8: non-pool solve-for has NO binding-constraint row and NO advisory (presence rule)', () => {
+    // Realistic provenance for an E1 from-cycle channels run (channelCycleContext present,
+    // poolFromCycle false — the store never sets both; 0.4.2 review MAJOR-1).
     const view = ready(
       result({
         solveForResult: {
@@ -359,6 +362,9 @@ describe('E5γ solve-for-power presentation', () => {
   });
 
   it('D-V4-8: a CHF-binding pool solve-for shows a warning binding row + the From-cycle advisory', () => {
+    // 0.4.2 review MAJOR-1: the advisory keys on poolFromCycle — the store's REAL pool-source
+    // signal (a flooded run never carries channelCycleContext; the old gate was dead code). The
+    // store-built-provenance path itself is pinned in plateSlice.test.ts.
     const sfr = {
       label: 'die',
       method: 'bisection' as const,
@@ -370,7 +376,7 @@ describe('E5γ solve-for-power presentation', () => {
     };
     const fromCycle = ready(
       result({ solveForResult: sfr }),
-      provenance({ channelCycleContext: { loopId: 'l', loopQevap: 100, txvSuperheat: null } }),
+      provenance({ poolFromCycle: true }), // flooded-from-cycle: channelCycleContext stays null
     ).solveFor;
     expect(namedRow(fromCycle!.rows, 'Binding constraint')).toMatchObject({
       value: 'critical heat flux',
@@ -379,10 +385,17 @@ describe('E5γ solve-for-power presentation', () => {
     expect(fromCycle!.advisory).toBe(
       'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.',
     );
-    // Manual pool source (no from-cycle context): the row stays, the advisory is suppressed.
-    const manual = ready(result({ solveForResult: sfr }), provenance({ channelCycleContext: null })).solveFor;
+    // Manual pool source: the row stays, the advisory is suppressed.
+    const manual = ready(result({ solveForResult: sfr }), provenance({ poolFromCycle: false })).solveFor;
     expect(manual!.rows.some((r) => r.label === 'Binding constraint')).toBe(true);
     expect(manual!.advisory).toBeNull();
+    // channelCycleContext alone must NOT trigger the advisory (the dead-code gate the review
+    // caught — a channels context can never coexist with a pool bindingConstraint).
+    const channelsCtxOnly = ready(
+      result({ solveForResult: sfr }),
+      provenance({ channelCycleContext: { loopId: 'l', loopQevap: 100, txvSuperheat: null } }),
+    ).solveFor;
+    expect(channelsCtxOnly!.advisory).toBeNull();
   });
 
   it('D-V4-8: a junction-bound pool solve-for shows a default-tone binding row', () => {

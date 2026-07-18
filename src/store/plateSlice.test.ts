@@ -25,6 +25,7 @@ import { defaultPartData, type PartEdge, type PartNode } from './graphTypes';
 import { defaultPlateChannelsUI } from './plateInput';
 import type { PlateResultPresentationProvenance } from './plateMeshState';
 import { createPlateSlice } from './plateSlice';
+import { presentPlateResults } from '../ui/platelab/resultsPanelModel';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -81,6 +82,7 @@ const previousProvenance: PlateResultPresentationProvenance = {
   channelsCorrelation: 'kandlikar',
   channelCycleContext: { loopId: 'previous-loop', loopQevap: 77, txvSuperheat: 4 },
   bathFluid: null,
+  poolFromCycle: false,
 };
 
 function solvedCycle(loopId: string, Qevap: number): SystemResult {
@@ -224,6 +226,7 @@ describe('plateSlice run lifecycle', () => {
       channelsCorrelation: null,
       channelCycleContext: null,
       bathFluid: null,
+      poolFromCycle: false,
     });
     const solvedSources = harness.get().plate.resultPresentationProvenance?.loadSources;
     harness.get().setPlate({ load: { sources: [] } });
@@ -265,6 +268,7 @@ describe('plateSlice run lifecycle', () => {
       channelsCorrelation: 'gungorWinterton',
       channelCycleContext: null,
       bathFluid: null,
+      poolFromCycle: false,
     });
     expect(harness.get().plate.running).toBe(false);
     expect(harness.get().plate.progress).toBeNull();
@@ -389,6 +393,7 @@ describe('plateSlice run lifecycle', () => {
         txvSuperheat: 6,
       },
       bathFluid: null,
+      poolFromCycle: false, // channels run — never a pool solve (0.4.2 review MAJOR-1)
     });
 
     harness.get().setPlate({
@@ -402,6 +407,108 @@ describe('plateSlice run lifecycle', () => {
       loopQevap: 875,
       txvSuperheat: 6,
     });
+  });
+
+  // D-V4-8 / 0.4.2 review MAJOR-1: the plate-local advisory must key on the STORE-BUILT
+  // poolFromCycle signal. These tests build provenance the way the REAL runPlate path does —
+  // wettedMode/channels-source state + a solved cycle, through derivePlateInput — instead of
+  // hand-injecting an impossible provenance (the false-green pattern the review caught: the old
+  // tests paired channelCycleContext with a pool bindingConstraint, a combination the store can
+  // never emit, so the dead advisory gate passed).
+  it('D-V4-8: flooded-from-cycle run sets poolFromCycle and the CHF-bound advisory RENDERS', async () => {
+    const cycleResult = solvedCycle('cascade-low', 500);
+    const chfBoundResult: PlateSimResult = {
+      ...plateResult,
+      solveForResult: {
+        label: 'die',
+        method: 'bisection',
+        solves: 17,
+        converged: true,
+        allowablePower: 367,
+        achievedJunctionTemp: 275,
+        bindingConstraint: 'chf',
+      },
+    };
+    engine.runPlate.mockResolvedValueOnce(chfBoundResult);
+    const harness = createHarness({
+      cycleResult,
+      plate: {
+        wettedMode: 'floodedPool',
+        // defaultPlateChannelsUI().source is 'fromCycle' — spelled out for the test's claim.
+        channels: { ...defaultPlateChannelsUI(), source: 'fromCycle' },
+      },
+    });
+
+    await harness.get().runPlate();
+
+    // The run derived a REAL from-cycle pool spec (loop refrigerant + Pe) …
+    expect(engine.runPlate.mock.calls[0][0].wettedMode).toBe('floodedPool');
+    expect(engine.runPlate.mock.calls[0][0].flooded).toMatchObject({
+      refrigerant: 'R290',
+      pressure: 3e5,
+    });
+    // … and the store-built provenance carries the pool-from-cycle signal (channels context null:
+    // a pool run never has one — the mutual exclusion at the heart of MAJOR-1).
+    const provenance = harness.get().plate.resultPresentationProvenance!;
+    expect(provenance.poolFromCycle).toBe(true);
+    expect(provenance.channelCycleContext).toBeNull();
+
+    // End to end: presenting the solve through THIS provenance renders the advisory.
+    const presented = presentPlateResults(chfBoundResult, false, provenance);
+    if (presented.kind !== 'ready') throw new Error(`expected ready, got ${presented.kind}`);
+    expect(presented.solveFor?.advisory).toBe(
+      'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.',
+    );
+  });
+
+  it('D-V4-8: a MANUAL-pool flooded run leaves poolFromCycle false — no advisory', async () => {
+    const chfBoundResult: PlateSimResult = {
+      ...plateResult,
+      solveForResult: {
+        label: 'die',
+        method: 'bisection',
+        solves: 17,
+        converged: true,
+        allowablePower: 367,
+        achievedJunctionTemp: 275,
+        bindingConstraint: 'chf',
+      },
+    };
+    engine.runPlate.mockResolvedValueOnce(chfBoundResult);
+    const harness = createHarness({
+      plate: {
+        wettedMode: 'floodedPool',
+        channels: {
+          ...defaultPlateChannelsUI(),
+          source: 'manual',
+          refrigerantManual: 'R1150',
+          inletPressureManual: 521_600,
+        },
+      },
+    });
+
+    await harness.get().runPlate();
+
+    expect(engine.runPlate.mock.calls[0][0].flooded).toMatchObject({ refrigerant: 'R1150' });
+    const provenance = harness.get().plate.resultPresentationProvenance!;
+    expect(provenance.poolFromCycle).toBe(false);
+    const presented = presentPlateResults(chfBoundResult, false, provenance);
+    if (presented.kind !== 'ready') throw new Error(`expected ready, got ${presented.kind}`);
+    // The binding-constraint row still shows; the plate-local advisory does not.
+    expect(presented.solveFor?.rows.some((row) => row.label === 'Binding constraint')).toBe(true);
+    expect(presented.solveFor?.advisory).toBeNull();
+  });
+
+  it('D-V4-8: a bath run never sets poolFromCycle (its pool state is not from the cycle)', async () => {
+    // channels.source DEFAULTS to fromCycle, and a solved cycle exists — but the bath pool state
+    // comes from the bath UI keys, so the advisory signal must stay false.
+    engine.runPlate.mockResolvedValueOnce(plateResult);
+    const harness = createHarness({
+      cycleResult: solvedCycle('loop-1', 500),
+      plate: { wettedMode: 'bath' },
+    });
+    await harness.get().runPlate();
+    expect(harness.get().plate.resultPresentationProvenance?.poolFromCycle).toBe(false);
   });
 });
 

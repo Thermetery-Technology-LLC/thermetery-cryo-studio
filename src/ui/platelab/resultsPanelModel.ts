@@ -300,7 +300,10 @@ function solveForPresentation(sfr: SolveForResult, poolFromCycle: boolean): Plat
     : sfr.allowablePower !== undefined
       ? 'Not converged: the allowable power is a lower bound.'
       : 'Not converged: solved at the input powers.';
-  // The plate-local advisory only makes sense for a pool solve-for whose pool state came From cycle.
+  // The plate-local advisory only makes sense for a pool solve-for whose POOL state came From
+  // cycle. 0.4.2 review MAJOR-1: keyed on provenance.poolFromCycle — the store's real pool-source
+  // signal — NOT on channelCycleContext (channels-only, mutually exclusive with a pool run: the
+  // old gate made this advisory dead code).
   const advisory =
     sfr.bindingConstraint !== undefined && poolFromCycle
       ? 'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.'
@@ -592,7 +595,7 @@ export function presentPlateResults(
       ? result.contactSources.flatMap((entry, index) => contactRows(entry, index))
       : null,
     solveFor: result.solveForResult
-      ? solveForPresentation(result.solveForResult, provenance?.channelCycleContext != null)
+      ? solveForPresentation(result.solveForResult, provenance?.poolFromCycle === true)
       : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
     flooded: result.flooded ? floodedPresentation(result.flooded) : null,
