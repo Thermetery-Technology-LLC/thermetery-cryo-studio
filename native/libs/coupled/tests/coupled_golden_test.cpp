@@ -1,0 +1,236 @@
+// ============================================================================================
+// coupled_golden_test — v0.5 coupled solve-for-power SYSTEM parity gate (D-V5-6). The native mirror
+// of the web validation ledger's coupled goldens: for every coupled-* case the ownership manifest
+// delegates to `coupled::coupled_golden`, it builds the SAME CoupledPlateArgs the web caseRunner
+// builds (plate seed input from the generator reference + the attached SystemSpec parsed through the
+// shared cycle ADL), runs cryo::coupled::runCoupledPlate on REAL CoolProp, and gates the result
+// against the web (wasm-cpu) oracle. Authored by [F] at Gate γ (Lane D), independently of the
+// engine lane. CoolProp label.
+//
+// CROSS-ENGINE POLICY (design D-V5-7 risk 1 + CLAUDE.md "cross-engine is tolerance-compared"):
+//   * The coupled result is a full flooded-pool CG solve; native CoolProp differs from the WASM
+//     oracle by ulps, so the whole-result byte gate is the WEB goldens:check (web-vs-web on
+//     win32/node24). This native gate is TOLERANCE, exactly like plate::flooded_coolprop.
+//   * DISCRETE fields are gated EXACTLY: bindingConstraint, solveForResult.converged, the warning
+//     code multiset, loop.cycleConverged, and the loop-block presence. `solves` is the plate-
+//     forward count (Lane A made it forward-solves-only so the bracket path matches cross-engine);
+//     it is gated within `solvesAbsTol` (the plate junction/CHF boundary can ulp-flip one bisection
+//     step, the plate::flooded_coolprop ±2 precedent).
+//   * CONTINUOUS pool/plate fields (Tmax, Rjc, achievedJunctionTemp, poolPressure/Temp,
+//     cycleResidual) ride the FINAL re-solved cycle. They are gated only when that cycle CONVERGED
+//     (loop.cycleConverged): the infeasible-at-zero case's pool state is a non-converged Newton
+//     iterate (residual ~1), path-sensitive across engines and not meaningfully gateable — its
+//     PURPOSE (allowable 0, binding 'loop', SOLVEFOR_LIMIT_UNREACHABLE) is fully pinned by the
+//     discrete gates above.
+// ============================================================================================
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "cryo/coupled/coupled.hpp"
+#include "cryo/plate/sample.hpp"  // generateSamplePlate
+#include "cryo/props.hpp"         // makeCoolPropBackend
+#include "cryo/types.hpp"
+#include "golden.hpp"             // cryo::testing loaders + comparators
+#include "json_adapters.hpp"      // cryo_core: SystemSpec ADL parse (via cryo_core PUBLIC include)
+
+using nlohmann::json;
+namespace ct = cryo::testing;
+namespace cp = cryo::plate;
+
+namespace {
+
+cryo::WettedMode parseWettedMode(const std::string& s) {
+  if (s == "internalChannels") return cryo::WettedMode::InternalChannels;
+  if (s == "allExceptBase") return cryo::WettedMode::AllExceptBase;
+  if (s == "floodedPool") return cryo::WettedMode::FloodedPool;
+  throw std::runtime_error("unknown wettedMode " + s);
+}
+
+// Build the plate seed input from the coupled case's `plate` block — the native twin of the web
+// caseRunner.buildPlateInput (mesh from a named generator + the present-IFF optional fields). The
+// coupled module overrides `flooded` per candidate, so the seed table is never built here.
+cryo::PlateSimInput buildPlateInput(const json& in) {
+  cryo::PlateSimInput input;
+  const std::string generator = in.value("generator", std::string("samplePlate"));
+  if (generator == "samplePlate") input.mesh = cp::generateSamplePlate();
+  else throw std::runtime_error("coupled_golden_test: unsupported generator '" + generator + "'");
+  input.voxelSize = in.at("voxelSize").get<double>();
+  input.material.k = in.at("material").at("k").get<double>();
+  input.material.name = in.at("material").value("name", std::string());
+  input.hCoolant = in.at("hCoolant").get<double>();
+  input.Tcoolant = in.at("Tcoolant").get<double>();
+  input.wettedMode = parseWettedMode(in.at("wettedMode").get<std::string>());
+  input.floodLevel = in.at("floodLevel").get<double>();
+  input.floodVaporH = in.at("floodVaporH").get<double>();
+  cryo::FloodedPoolSpec fl;  // per-candidate SEED (overridden from the re-solved cold loop).
+  fl.refrigerant = in.at("flooded").at("refrigerant").get<std::string>();
+  fl.pressure = in.at("flooded").at("pressure").get<double>();
+  input.flooded = std::move(fl);
+  for (const json& src : in.at("load").at("sources")) {
+    cryo::HeatSourceRect r;
+    r.x = src.at("x").get<double>();
+    r.y = src.at("y").get<double>();
+    r.w = src.at("w").get<double>();
+    r.d = src.at("d").get<double>();
+    r.power = src.at("power").get<double>();
+    if (src.contains("label")) r.label = src.at("label").get<std::string>();
+    if (src.contains("contactResistance")) r.contactResistance = src.at("contactResistance").get<double>();
+    if (src.contains("tim1R")) r.tim1R = src.at("tim1R").get<double>();
+    if (src.contains("tim2R")) r.tim2R = src.at("tim2R").get<double>();
+    input.load.sources.push_back(r);
+  }
+  if (in.contains("ihsBlock")) {
+    cryo::IhsBlockSpec ib;
+    ib.x = in.at("ihsBlock").at("x").get<double>();
+    ib.y = in.at("ihsBlock").at("y").get<double>();
+    ib.w = in.at("ihsBlock").at("w").get<double>();
+    ib.d = in.at("ihsBlock").at("d").get<double>();
+    ib.thicknessMm = in.at("ihsBlock").at("thicknessMm").get<double>();
+    input.ihsBlock = ib;
+  }
+  cryo::SolveForSpec sf;
+  sf.label = in.at("solveFor").at("label").get<std::string>();
+  sf.maxJunctionTemp = in.at("solveFor").at("maxJunctionTemp").get<double>();
+  input.solveFor = sf;
+  return input;
+}
+
+bool relOk(double a, double e, double tol) { return std::abs(a - e) <= tol * std::max(1.0, std::abs(e)); }
+
+void runCoupledCase(const std::string& caseId) {
+  const json caseDoc = ct::loadSystemCase(caseId);
+  const json& in = caseDoc.at("input");
+  const json g = caseDoc.at("toleranceGates").at("plate");
+  const double dTmaxK = g.at("dTmaxK").get<double>();
+  const double rjcRelTol = g.at("rjcRelTol").get<double>();
+  const double allowableRelTol = g.value("allowableRelTol", rjcRelTol);
+  const double poolPressureRelTol = g.value("poolPressureRelTol", rjcRelTol);
+  const double poolTempAbsK = g.value("poolTempAbsK", dTmaxK);
+  const double cycleResidualAbsTol = g.value("cycleResidualAbsTol", 1e-3);
+  const int solvesAbsTol = g.value("solvesAbsTol", 2);
+
+  const json exWrap = ct::loadSystemExpected(caseId);
+  const json& ex = exWrap.at("result");
+
+  // Build the coupled args exactly like the web caseRunner: plate seed + attached cycle + optional
+  // commanded charge. The cycleSpec parses through the shared SystemSpec ADL (json_adapters).
+  cryo::coupled::CoupledPlateArgs args;
+  args.input = buildPlateInput(in.at("plate"));
+  args.cycleSpec = in.at("cycleSpec").get<cryo::SystemSpec>();
+  if (in.contains("commandedChargeKg")) args.commandedChargeKg = in.at("commandedChargeKg").get<double>();
+
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+
+  // Coupled provenance stamped (present-IFF the coupled module produced the result).
+  ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
+                *r.provenance->coupledEngineVersion == cryo::COUPLED_ENGINE_VERSION,
+            caseId + ": coupledEngineVersion stamped");
+
+  // ---- solveForResult vs the web oracle -----------------------------------------------------
+  ct::check(ex.contains("solveForResult") && !ex.at("solveForResult").is_null(),
+            caseId + ": web expected carries solveForResult");
+  ct::check(r.solveForResult.has_value(), caseId + ": native solveForResult present");
+  if (!r.solveForResult.has_value()) return;
+  const cryo::SolveForResult& s = *r.solveForResult;
+  const json& e = ex.at("solveForResult");
+
+  // Parity-ledger diagnostic (the numbers the report cross-checks): native vs web oracle.
+  std::printf("[coupled-parity] %s: binding native=%s web=%s | allowable native=%.6f web=%.6f | "
+              "solves native=%d web=%d | poolPressure native=%.3f web=%.3f\n",
+              caseId.c_str(), s.bindingConstraint.value_or("(none)").c_str(),
+              e.value("bindingConstraint", std::string("(none)")).c_str(),
+              s.allowablePower.value_or(std::nan("")), e.value("allowablePower", std::nan("")),
+              s.solves, e.value("solves", -1),
+              s.loop.has_value() ? s.loop->poolPressure : std::nan(""),
+              e.contains("loop") && e.at("loop").contains("poolPressure")
+                  ? e.at("loop").at("poolPressure").get<double>()
+                  : std::nan(""));
+
+  ct::check(s.label == e.at("label").get<std::string>(), caseId + " sf label");
+  ct::check(s.method == e.at("method").get<std::string>(), caseId + " sf method");
+  ct::check(s.converged == e.at("converged").get<bool>(), caseId + " sf converged (exact)");
+  ct::check(std::abs(s.solves - e.at("solves").get<int>()) <= solvesAbsTol,
+            caseId + " sf solves within solvesAbsTol",
+            "native=" + std::to_string(s.solves) + " web=" + std::to_string(e.at("solves").get<int>()));
+
+  // bindingConstraint EXACT (the discrete gate that pins loop vs junction vs chf).
+  ct::check(e.contains("bindingConstraint"), caseId + ": web expected has bindingConstraint");
+  ct::check(s.bindingConstraint.has_value() &&
+                *s.bindingConstraint == e.at("bindingConstraint").get<std::string>(),
+            caseId + " sf bindingConstraint (exact)",
+            s.bindingConstraint.value_or("(none)"));
+
+  // allowablePower rel (covers the allowable-0 edge: max(1,|e|) denom ⇒ absolute there).
+  if (e.contains("allowablePower")) {
+    ct::check(s.allowablePower.has_value() &&
+                  relOk(*s.allowablePower, e.at("allowablePower").get<double>(), allowableRelTol),
+              caseId + " sf allowablePower rel",
+              s.allowablePower.has_value() ? "native=" + std::to_string(*s.allowablePower) : "native=absent");
+  }
+
+  // Loop readout: present both sides; cycleConverged EXACT (the feasibility verdict).
+  ct::check(e.contains("loop") && !e.at("loop").is_null(), caseId + ": web expected carries loop block");
+  ct::check(s.loop.has_value(), caseId + ": native loop block present");
+  if (!s.loop.has_value()) return;
+  const cryo::SolveForLoopReadout& lp = *s.loop;
+  const json& el = e.at("loop");
+  const bool cycleConverged = el.at("cycleConverged").get<bool>();
+  ct::check(lp.cycleConverged == cycleConverged, caseId + " loop.cycleConverged (exact)");
+
+  // Continuous pool/plate fields — gated only when the final cycle CONVERGED (see the header note).
+  if (cycleConverged) {
+    if (e.contains("achievedJunctionTemp"))
+      ct::check(s.achievedJunctionTemp.has_value() &&
+                    std::abs(*s.achievedJunctionTemp - e.at("achievedJunctionTemp").get<double>()) <= dTmaxK,
+                caseId + " sf achievedJunctionTemp dTmaxK",
+                s.achievedJunctionTemp.has_value() ? "native=" + std::to_string(*s.achievedJunctionTemp)
+                                                   : "native=absent");
+    ct::check(relOk(lp.poolPressure, el.at("poolPressure").get<double>(), poolPressureRelTol),
+              caseId + " loop.poolPressure rel",
+              "native=" + std::to_string(lp.poolPressure) + " web=" + std::to_string(el.at("poolPressure").get<double>()));
+    ct::check(std::abs(lp.poolTemp - el.at("poolTemp").get<double>()) <= poolTempAbsK,
+              caseId + " loop.poolTemp abs",
+              "native=" + std::to_string(lp.poolTemp) + " web=" + std::to_string(el.at("poolTemp").get<double>()));
+    ct::check(std::abs(lp.cycleResidual - el.at("cycleResidual").get<double>()) <= cycleResidualAbsTol,
+              caseId + " loop.cycleResidual abs");
+    ct::check(std::abs(r.Tmax - ex.at("Tmax").get<double>()) <= dTmaxK, caseId + ": Tmax dTmaxK",
+              "native=" + std::to_string(r.Tmax) + " web=" + std::to_string(ex.at("Tmax").get<double>()));
+    ct::check(relOk(r.Rjc, ex.at("Rjc").get<double>(), rjcRelTol), caseId + ": Rjc rjcRelTol",
+              "native=" + std::to_string(r.Rjc) + " web=" + std::to_string(ex.at("Rjc").get<double>()));
+  }
+
+  // ---- warning-code multiset vs the web oracle (order-normalized, EXACT) --------------------
+  // MINOR-2 (v0.5 review): when the final cycle did NOT converge, the pool state is a path-sensitive
+  // non-converged Newton iterate (residual ~1), so pool/plate-DERIVED warnings computed over it —
+  // e.g. FLOODED_CHF_MARGIN, a soft margin-band code that fires only near a threshold — can
+  // cross-engine band-flip (native vs WASM CoolProp Pe deltas) and are NOT meaningfully gateable.
+  // This is exactly the header's reason for skipping the continuous pool fields when !cycleConverged:
+  // gate only the SEMANTICALLY-pinned SOLVEFOR_* codes in that case. The web byte-gate (goldens:check,
+  // web-vs-web) still pins the FULL honest multiset (FLOODED_CHF_MARGIN included), so nothing is lost.
+  const auto gateable = [cycleConverged](const std::string& code) {
+    return cycleConverged || code.rfind("SOLVEFOR_", 0) == 0;
+  };
+  std::vector<std::pair<std::string, std::string>> actW, expW;
+  for (const cryo::SimWarning& w : r.warnings)
+    if (gateable(w.code)) actW.emplace_back(w.code, std::string());
+  for (const json& c : exWrap.at("warningCodes")) {
+    const std::string code = c.get<std::string>();
+    if (gateable(code)) expW.emplace_back(code, std::string());
+  }
+  const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
+  ct::check(wr.pass, caseId + ": warning codes (SOLVEFOR_* only when !cycleConverged)", wr.describe());
+}
+
+}  // namespace
+
+int main() {
+  const std::vector<std::string> cases = ct::systemCaseIdsForGate("coupled::coupled_golden");
+  ct::check(!cases.empty(), "native ownership assigns coupled::coupled_golden at least one case");
+  for (const std::string& caseId : cases) runCoupledCase(caseId);
+  return ct::exitCode();
+}

@@ -1,0 +1,278 @@
+// ============================================================================================
+// coupled_test — v0.5 coupled solve-for-power unit gate (D-V5-6), the native mirror of
+// src/engine/coupled/coupled.test.ts. REAL CoolProp (makeCoolPropBackend), the real run path
+// (cryo::coupled::runCoupledPlate). The cascade CHF rig is the 1hp/1hp R404A/R1150 flooded pot
+// (scratchpad/rig-cascade-pot-ihs.cryostudio.json): the cascade cannot absorb kilowatts at
+// −69.8 °C, so the die stays under its junction limit and the LOOP caps the allowable.
+//
+// The mesh is the committed validation/meshes/cpu-evap.stl (binary CAD export in mm, scaled to SI
+// then rotated for loadFace '-y' + body-0 hidden — the deriveImportedMesh contract, replicated with
+// the plate stl primitives). The cascade + single-stage SystemSpecs are HAND-BUILT here (compileGraph
+// lives in the app layer, above cryo_coupled; the web test uses compileGraph, this one transcribes
+// the same params — D-V5-6 documents the choice). CoolProp label.
+// ============================================================================================
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "cryo/coupled/coupled.hpp"
+#include "cryo/plate/stl.hpp"  // parseSTL / scaleMesh / rotateMesh90 / splitComponents
+#include "cryo/props.hpp"      // makeCoolPropBackend
+#include "golden.hpp"          // cryo::testing::{validationRoot, check, exitCode}
+
+namespace ct = cryo::testing;
+namespace cp = cryo::plate;
+
+namespace {
+
+std::vector<std::uint8_t> readBytes(const std::filesystem::path& p) {
+  std::ifstream f(p, std::ios::binary);
+  return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// deriveImportedMesh for the rig (loadFace '-y' ⇒ rotate X·1; hiddenBodies [0]; center false),
+// with the mm→m scale production applies on import. Replicated from the plate stl primitives.
+cryo::TriangleMesh loadRigMesh() {
+  const std::vector<std::uint8_t> bytes = readBytes(ct::validationRoot() / "meshes" / "cpu-evap.stl");
+  const cryo::TriangleMesh raw = cp::scaleMesh(cp::parseSTL(bytes), 0.001);
+  const cryo::TriangleMesh rotated = cp::rotateMesh90(raw, cp::RotAxis::X, 1);
+  const std::vector<cryo::TriangleMesh> comps = cp::splitComponents(rotated);
+  cryo::TriangleMesh merged;
+  for (std::size_t i = 0; i < comps.size(); ++i) {
+    if (i == 0) continue;  // hiddenBodies [0]
+    merged.positions.insert(merged.positions.end(), comps[i].positions.begin(), comps[i].positions.end());
+  }
+  return merged;
+}
+
+cryo::HeatSourceRect rect(double x, double y, double w, double d, double power, const char* label,
+                          double tim1R, double tim2R) {
+  cryo::HeatSourceRect r;
+  r.x = x;
+  r.y = y;
+  r.w = w;
+  r.d = d;
+  r.power = power;
+  r.label = label;
+  r.tim1R = tim1R;
+  r.tim2R = tim2R;
+  return r;
+}
+
+// The rig plate load (GPU die + 6 HBM), transcribed from the rig plate section.
+std::vector<cryo::HeatSourceRect> rigSources() {
+  return {
+      rect(0.02, 0.0165, 0.026, 0.033, 340, "GPU die", 5.882352941176471, 4),
+      rect(0.01125, 0.0155, 0.00775, 0.011, 10, "HBM1", 17.647058823529413, 4),
+      rect(0.01125, 0.0275, 0.00775, 0.011, 10, "HBM2", 17.647058823529413, 4),
+      rect(0.01125, 0.0395, 0.00775, 0.011, 10, "HBM3", 17.647058823529413, 4),
+      rect(0.047, 0.0155, 0.00775, 0.011, 10, "HBM4", 17.647058823529413, 4),
+      rect(0.047, 0.0275, 0.00775, 0.011, 10, "HBM5", 17.647058823529413, 4),
+      rect(0.047, 0.0395, 0.00775, 0.011, 10, "HBM6", 17.647058823529413, 4),
+  };
+}
+
+cryo::PlateSimInput rigInput(const cryo::TriangleMesh& mesh, const char* solveForLabel,
+                             double maxJunctionTemp, std::vector<cryo::HeatSourceRect> sources) {
+  cryo::PlateSimInput in;
+  in.mesh = mesh;
+  in.voxelSize = 0.003;  // coarsened — loop-binding is mesh-independent (see the web test note).
+  in.material.name = "copper";
+  in.material.k = 390;
+  in.hCoolant = 6000;
+  in.Tcoolant = 203.35;
+  in.wettedMode = cryo::WettedMode::FloodedPool;
+  in.floodLevel = 0.8;
+  in.floodVaporH = 40;
+  in.load.sources = std::move(sources);
+  cryo::IhsBlockSpec ihs;
+  ihs.x = 0.0055;
+  ihs.y = 0.0105;
+  ihs.w = 0.055;
+  ihs.d = 0.045;
+  ihs.thicknessMm = 2;
+  in.ihsBlock = ihs;
+  cryo::FloodedPoolSpec seed;  // overridden per candidate
+  seed.refrigerant = "R1150";
+  seed.pressure = 300000;
+  in.flooded = seed;
+  cryo::SolveForSpec sf;
+  sf.label = solveForLabel;
+  sf.maxJunctionTemp = maxJunctionTemp;
+  in.solveFor = sf;
+  return in;
+}
+
+cryo::CompressorParams compressor(double disp, double speed, double etaVol, double etaVolSlope,
+                                  double etaIsen, double heatLoss) {
+  cryo::CompressorParams c;
+  c.displacement = disp;
+  c.speed = speed;
+  c.etaVolumetric = etaVol;
+  c.etaVolSlope = etaVolSlope;
+  c.etaIsentropic = etaIsen;
+  c.heatLossFraction = heatLoss;
+  return c;
+}
+
+// The rig cascade (loops = [low R1150, high R404A]; low has the evaporator, high the condenser).
+cryo::SystemSpec cascadeSpec() {
+  cryo::SystemSpec spec;
+  spec.kind = cryo::SystemKind::Cascade;
+
+  cryo::LoopSpec low;
+  low.id = "thm-comp-lo";
+  low.refrigerant = "R1150";
+  low.compressor = compressor(1.68e-5, 48.33, 0.234, 0.01, 0.55, 0.1);
+  low.expansion = cryo::ExpansionTxv{6};
+  cryo::EvaporatorImposedLoad ev;
+  ev.Q = 300;  // overridden per candidate
+  low.evaporator = ev;
+
+  cryo::LoopSpec high;
+  high.id = "thm-comp-hi";
+  high.refrigerant = "R404A";
+  high.compressor = compressor(1.571e-5, 48.33, 0.958, 0.0225, 0.65, 0.1);
+  high.expansion = cryo::ExpansionTxv{5};
+  cryo::CondenserParams cond;
+  cond.UA = 300;
+  cond.mediumInletT = 303.15;
+  cond.mediumFlowCapacity = 1200;
+  cond.subcooling = 3;
+  high.condenser = cond;
+
+  spec.loops = {low, high};
+  cryo::CascadeHXSpec hx;
+  hx.UA = 19;
+  spec.cascadeHX = hx;
+  return spec;
+}
+
+// A generous single-stage R134a loop condensing at 300 K — never pins ⇒ the plate binds, not the loop.
+cryo::SystemSpec singleGenerousSpec() {
+  cryo::SystemSpec spec;
+  spec.kind = cryo::SystemKind::Single;
+  cryo::LoopSpec loop;
+  loop.id = "loop-ss";
+  loop.refrigerant = "R134a";
+  loop.compressor = compressor(1.5e-5, 50, 0.9, 0.0, 0.7, 0.1);
+  loop.expansion = cryo::ExpansionTxv{5};
+  cryo::CondenserParams cond;
+  cond.UA = 800;
+  cond.mediumInletT = 300;
+  cond.mediumFlowCapacity = 3000;
+  cond.subcooling = 3;
+  loop.condenser = cond;
+  cryo::EvaporatorImposedLoad ev;
+  ev.Q = 300;  // overridden per candidate
+  loop.evaporator = ev;
+  spec.loops = {loop};
+  return spec;
+}
+
+bool hasWarning(const cryo::PlateSimResult& r, const char* code) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code) return true;
+  return false;
+}
+
+}  // namespace
+
+int main() {
+  std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  const cryo::TriangleMesh mesh = loadRigMesh();
+  ct::check(!mesh.positions.empty(), "coupled: rig mesh imported");
+
+  // (a) The cascade CHF rig is loop-limited.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, rigSources());
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled cascade: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "loop",
+                "coupled cascade: binding 'loop'",
+                s.bindingConstraint.value_or("(none)"));
+      ct::check(s.allowablePower.has_value() && *s.allowablePower < 620 && *s.allowablePower > 0,
+                "coupled cascade: 0 < allowable < 620 W",
+                std::to_string(s.allowablePower.value_or(-1)));
+      ct::check(s.loop.has_value() && s.loop->cycleConverged && s.loop->poolPressure > 0,
+                "coupled cascade: loop readout, cycle converged, sub-critical pool");
+    }
+    ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
+    ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
+                  *r.provenance->coupledEngineVersion == "coupled-0.5.0",
+              "coupled cascade: coupledEngineVersion stamped");
+  }
+
+  // (b) A loop-generous single-stage binds on the PLATE (junction/chf), not the loop.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 270, rigSources());
+    args.cycleSpec = singleGenerousSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled loop-generous: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      const std::string b = s.bindingConstraint.value_or("(none)");
+      ct::check(b == "junction" || b == "chf", "coupled loop-generous: binding junction/chf", b);
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 0,
+                "coupled loop-generous: allowable > 0");
+      ct::check(s.loop.has_value() && s.loop->cycleConverged,
+                "coupled loop-generous: loop readout, cycle converged");
+    }
+    ct::check(!hasWarning(r, "SOLVEFOR_LOOP_LIMITED"),
+              "coupled loop-generous: no SOLVEFOR_LOOP_LIMITED");
+  }
+
+  // (c) Infeasible-at-zero: the other sources alone exceed the loop capacity → 0 W, 'loop'.
+  {
+    std::vector<cryo::HeatSourceRect> cranked = rigSources();
+    for (cryo::HeatSourceRect& s : cranked)
+      if (s.label.has_value() && *s.label == "GPU die") s.power = 6000;  // now an "other"
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "HBM1", 358.15, cranked);
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled infeasible-at-zero: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "loop",
+                "coupled infeasible-at-zero: binding 'loop'");
+      ct::check(s.allowablePower.has_value() && *s.allowablePower == 0,
+                "coupled infeasible-at-zero: allowable 0 W");
+    }
+    ct::check(hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
+              "coupled infeasible-at-zero: SOLVEFOR_LIMIT_UNREACHABLE");
+    ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"),
+              "coupled infeasible-at-zero: SOLVEFOR_LOOP_LIMITED");
+  }
+
+  // (d) Determinism: a double solve is byte-identical (allowable + binding + converged).
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, rigSources());
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult a = cryo::coupled::runCoupledPlate(args, *props);
+    const cryo::PlateSimResult b = cryo::coupled::runCoupledPlate(args, *props);
+    const bool same =
+        a.solveForResult.has_value() && b.solveForResult.has_value() &&
+        a.solveForResult->allowablePower == b.solveForResult->allowablePower &&
+        a.solveForResult->achievedJunctionTemp == b.solveForResult->achievedJunctionTemp &&
+        a.solveForResult->bindingConstraint == b.solveForResult->bindingConstraint &&
+        a.solveForResult->solves == b.solveForResult->solves &&
+        a.solveForResult->loop.has_value() && b.solveForResult->loop.has_value() &&
+        a.solveForResult->loop->poolPressure == b.solveForResult->loop->poolPressure &&
+        a.Tmax == b.Tmax;
+    ct::check(same, "coupled: double solve is byte-identical");
+  }
+
+  return ct::exitCode();
+}

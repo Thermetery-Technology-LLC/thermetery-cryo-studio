@@ -40,6 +40,8 @@ struct Options {
   std::string dumpPlateJson;    ///< --dump-plate-json <path>
   bool checkInputVsLower{false};  ///< --check-input-vs-lower
   bool plateAsync{false};         ///< --plate-async
+  bool plateCoupled{false};       ///< --plate-coupled (v0.5 coupled solve-for-power, D-V5-6)
+  std::string plateSolveFor;      ///< --plate-solve-for LABEL:TJC (TJ in °C; coupled designation)
   std::string plateBackend;       ///< --plate-backend <cpu|gpu>
   std::string plateDemo;          ///< --plate-demo <design.json>, windowed staging.
   int view3d{0};                  ///< --view3d <layers>; -1 means full solid.

@@ -83,9 +83,11 @@ struct PlateTecView {
 struct PlateSolveForView {
   std::vector<PlateResultRow> rows;
   std::optional<std::string> note;
-  /// D-V4-8: shown when a POOL-boiling solve-for (bindingConstraint present) ran against a pool
-  /// state taken From cycle — the allowable is plate-local at the fixed pool state, so the attached
-  /// cycle's capacity must be re-verified. nullopt otherwise. Mirror of PlateSolveForPresentation.advisory.
+  /// D-V5-5: shown when the COUPLED module produced this result (the `loop` block is present) — the
+  /// allowable already incorporates the loop capacity (the cycle was re-solved at each candidate
+  /// load). When the loop capacity binds (bindingConstraint == "loop") a second sentence states the
+  /// cycle has no sub-critical operating point above the load. nullopt otherwise (a plate-local
+  /// solve-for carries no loop block). Mirror of PlateSolveForPresentation.advisory.
   std::optional<std::string> advisory;
 };
 

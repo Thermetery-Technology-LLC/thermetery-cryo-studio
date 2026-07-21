@@ -24,6 +24,7 @@ import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { E7_SP_ENGINE_VERSION } from '../plate/channels/singlePhase/version';
 import { E7_SC_ENGINE_VERSION } from '../plate/channels/supercritical/version';
 import { E8_IHS_ENGINE_VERSION } from '../plate/ihs/version';
+import { COUPLED_ENGINE_VERSION } from '../coupled/version';
 import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
 import { E7_TEC_ENGINE_VERSION } from '../plate/tec/version';
 import { bathFluidUsesTable } from '../plate/bath/fluids';
@@ -31,6 +32,7 @@ import { buildSupercriticalPropTable } from '../plate/channels/supercritical/pro
 import { buildSatTable } from '../plate/channels/satTable';
 import { generateBathPot, generateSamplePlate, generateSamplePlateDetached, generateThreadripperPlate } from '../plate/sample';
 import { runPlateSim } from '../plate';
+import { runCoupledPlateSim, type CoupledPlateArgs } from '../coupled';
 import type { PropsAPI } from '../props/api';
 import type {
   BathSpec,
@@ -57,7 +59,7 @@ export const EXPECTED_SCHEMA = 'cryobench-golden-expected-v1';
 /** The single truth backend this phase (design §1.1). */
 export const TRUTH_BACKEND = 'wasm-cpu';
 
-export type CaseKind = 'plate' | 'cycle';
+export type CaseKind = 'plate' | 'cycle' | 'coupled';
 
 /** Engine-version block recorded at authoring time and re-checked on regen. */
 export interface EngineBlock {
@@ -180,6 +182,20 @@ export interface PlateCaseInput {
   scTableBuild?: SupercriticalTableBuild;
 }
 
+/**
+ * v0.5 coupled solve-for-power case input (D-V5-6). `plate` is the existing PlateCaseInput shape
+ * (floodedPool, carrying `solveFor` + `load`; `flooded` is only a per-candidate SEED — the coupled
+ * module overrides it from the re-solved cold loop, so this case never needs a satTable/satTableBuild).
+ * `cycleSpec` is the attached cycle, verbatim (the same SystemSpec shape the cycle cases author).
+ * `commandedChargeKg` (optional) drives the per-candidate chargeInverse, exactly like
+ * selectEffectiveFloodedSpec fromCycle.
+ */
+export interface CoupledCaseInput {
+  plate: PlateCaseInput;
+  cycleSpec: SystemSpec;
+  commandedChargeKg?: number;
+}
+
 export interface GoldenCase {
   schema: typeof CASE_SCHEMA;
   caseId: string;
@@ -187,8 +203,8 @@ export interface GoldenCase {
   units: string;
   engine: EngineBlock;
   toleranceGates: ToleranceGates;
-  /** cycle: a SystemSpec verbatim. plate: a PlateCaseInput. */
-  input: SystemSpec | PlateCaseInput;
+  /** cycle: a SystemSpec verbatim. plate: a PlateCaseInput. coupled: a CoupledCaseInput. */
+  input: SystemSpec | PlateCaseInput | CoupledCaseInput;
 }
 
 export interface GoldenExpected {
@@ -227,6 +243,7 @@ export function currentProvenanceVersions(): Set<string> {
     E7_TEC_ENGINE_VERSION,
     E7_SC_ENGINE_VERSION,
     E8_IHS_ENGINE_VERSION, // sixth entry (D-E8-4) — stamped present-IFF an ihsBlock is active
+    COUPLED_ENGINE_VERSION, // D-V5-4 — stamped present-IFF the coupled module produced the result
   ]);
 }
 
@@ -249,7 +266,7 @@ export function provenanceVersionBumped(
   if (!prov) return false;
   // ihsEngineVersion: the E8α composed-path sub-field (review engine MAJOR-1) — a composed IHS
   // fixture (bath/E1/TEC base + slab) must regen-gate on an E8_IHS_ENGINE_VERSION bump too.
-  for (const key of ['engineVersion', 'tecEngineVersion', 'ihsEngineVersion']) {
+  for (const key of ['engineVersion', 'tecEngineVersion', 'ihsEngineVersion', 'coupledEngineVersion']) {
     const v = prov[key];
     if (typeof v === 'string' && !current.has(v)) return true;
   }
@@ -298,16 +315,14 @@ function satTableFromJson(j: SatTableJson): SatTable {
  * flooded site ONLY — the E1 channels prep has the same structural gap, RECORDED out of γ scope
  * (see the status doc's γ review disposition); every other site keeps dropping them.
  */
-function materializePlate(
-  input: PlateCaseInput,
-  props: PropsAPI,
-): {
-  plateInput: PlateSimInput;
-  table: SatTable | null;
-  liquidTable: LiquidPropTable | null;
-  scTable: SupercriticalPropTable | null;
-  prepWarnings: SimWarning[];
-} {
+/**
+ * Build the PlateSimInput core from a PlateCaseInput: the mesh from the generator reference plus the
+ * present-IFF optional fields (the `channels`/`flooded`/`solveFor`/… presence rule). Shared by the
+ * plate materialization path (which then resolves any SatTable/LiquidPropTable) and the coupled path
+ * (which needs the raw seed input — it builds its own per-candidate tables). Triangle soup is never
+ * embedded in a case file, so the mesh always comes from a named generator.
+ */
+function buildPlateInput(input: PlateCaseInput): PlateSimInput {
   const mesh =
     input.generator === 'bathPot'
       ? generateBathPot()
@@ -316,7 +331,7 @@ function materializePlate(
         : input.generator === 'threadripperPlate'
           ? generateThreadripperPlate()
           : generateSamplePlate();
-  const plateInput: PlateSimInput = {
+  return {
     mesh,
     voxelSize: input.voxelSize,
     material: input.material,
@@ -336,6 +351,19 @@ function materializePlate(
     ...(input.solveFor !== undefined ? { solveFor: input.solveFor } : {}),
     ...(input.ihsBlock !== undefined ? { ihsBlock: input.ihsBlock } : {}),
   };
+}
+
+function materializePlate(
+  input: PlateCaseInput,
+  props: PropsAPI,
+): {
+  plateInput: PlateSimInput;
+  table: SatTable | null;
+  liquidTable: LiquidPropTable | null;
+  scTable: SupercriticalPropTable | null;
+  prepWarnings: SimWarning[];
+} {
+  const plateInput = buildPlateInput(input);
 
   // E7α bath case: nucleatePool consumes a CoolProp SatTable (built from satTableBuild, the same
   // worker RANGE policy prepareBathRun uses); naturalConvection (dry-ice/IPA) uses the hardcoded
@@ -485,6 +513,21 @@ export function solveCase(
 ): { result: SystemResult | PlateSimResult; warningCodes: string[] } {
   if (gcase.kind === 'cycle') {
     const result = solveSystem(reviveCycleSpec(gcase.input as SystemSpec), props);
+    return { result, warningCodes: normalizeWarningCodes(result.warnings) };
+  }
+  if (gcase.kind === 'coupled') {
+    // v0.5 coupled solve-for-power (D-V5-6). The plate seed input comes from the existing
+    // PlateCaseInput materialization (mesh from a generator + present-IFF fields); the coupled module
+    // re-solves the cycle at each candidate load and builds its own per-candidate SatTables, so no
+    // table is materialized here. The cycleSpec is revived (Infinity sentinel + deep copy) exactly
+    // like the cycle path.
+    const ci = gcase.input as CoupledCaseInput;
+    const args: CoupledPlateArgs = {
+      input: buildPlateInput(ci.plate),
+      cycleSpec: reviveCycleSpec(ci.cycleSpec),
+      ...(ci.commandedChargeKg !== undefined ? { commandedChargeKg: ci.commandedChargeKg } : {}),
+    };
+    const result = runCoupledPlateSim(args, props);
     return { result, warningCodes: normalizeWarningCodes(result.warnings) };
   }
   const { plateInput, table, liquidTable, scTable, prepWarnings } = materializePlate(

@@ -72,6 +72,8 @@ add_library(cryo_plate STATIC
   src/tec.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
+  # D-V5-1 solve-for FEASIBILITY policy, single-sourced (lifted from simulate.cpp anon ns)
+  src/solve_for.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)
   src/design_lower.cpp
   # N4.4 CPU-side viz helpers (color ramps, surface voxels, LUT)

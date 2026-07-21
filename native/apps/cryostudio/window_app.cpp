@@ -224,11 +224,23 @@ bool startCycleRun(ShellState& st, bool stay) {
   return true;
 }
 
+// v0.5 (D-V5-2): route a plate submission to the right SolverThread mailbox — the coupled mailbox
+// (re-solve the cycle at each candidate load) when the store flagged the coupled condition, else
+// the byte-identical plate-auto mailbox. Shared by the interactive Run and the plate-demo startup.
+void submitPlateSubmission(ShellState& st, cryostudio::WindowPlateSubmission&& run) {
+  if (run.coupledCycleSpec.has_value()) {
+    st.solver.submitPlateCoupled(std::move(run.input), std::move(*run.coupledCycleSpec),
+                                 run.commandedChargeKg, run.token);
+  } else {
+    st.solver.submitPlateAuto(std::move(run.input), run.token);
+  }
+}
+
 bool startPlateRun(ShellState& st) {
   std::optional<cryostudio::WindowPlateSubmission> run =
       st.asyncController.beginPlateRun(st.app);
   if (!run.has_value()) return false;
-  st.solver.submitPlateAuto(std::move(run->input), run->token);
+  submitPlateSubmission(st, std::move(*run));
   return true;
 }
 
@@ -241,6 +253,16 @@ cryostudio::WindowAsyncEvents takeWindowAsyncEvents(ShellState& st) {
     if (done->token.has_value()) {
       events.plate = cryostudio::WindowPlateCompletion{
           std::move(done->result), *done->token};
+    } else {
+      events.plateCompletionTokenMissing = true;
+    }
+  }
+  // v0.5 (D-V5-2): the coupled mailbox publishes a PlateSimResult through the SAME completion path
+  // as plate-auto (finishRunPlate by token). The plate-auto and coupled mailboxes are mutually
+  // exclusive per run (the store routes to exactly one), so draining both here cannot double-finish.
+  if (auto done = st.solver.takeCoupledResult()) {
+    if (done->token.has_value()) {
+      events.plate = cryostudio::WindowPlateCompletion{std::move(done->result), *done->token};
     } else {
       events.plateCompletionTokenMissing = true;
     }
@@ -456,8 +478,7 @@ void applyWindowAsyncEffects(ShellState& st, cryostudio::WindowAsyncEffects effe
     st.solver.submitCycle(std::move(run.spec), std::move(run.domesWanted), run.token);
   }
   if (effects.plateSubmission.has_value()) {
-    cryostudio::WindowPlateSubmission& run = *effects.plateSubmission;
-    st.solver.submitPlateAuto(std::move(run.input), run.token);
+    submitPlateSubmission(st, std::move(*effects.plateSubmission));
   }
   for (cryostudio::WindowAsyncNotice notice : effects.notices) {
     std::FILE* stream = cryostudio::windowAsyncNoticeIsError(notice) ? stderr : stdout;

@@ -117,6 +117,10 @@ target_link_libraries(cryostudio PRIVATE
 # for the N5.1 headless cycle) arrives transitively via cryo_plate's PUBLIC link.
 if(CRYO_BUILD_COOLPROP)
   target_link_libraries(cryostudio PRIVATE cryo_props)
+  # v0.5 (D-V5-1): the coupled solve-for-power module (SolverThread doCoupled + the CLI
+  # --plate-coupled path) re-solves the cycle at each candidate load, so it needs the CoolProp
+  # lane. cryo_coupled PUBLIC-links cryo_cycle + cryo_plate + cryo_props.
+  target_link_libraries(cryostudio PRIVATE cryo_coupled)
   target_compile_definitions(cryostudio PRIVATE CRYO_HAVE_COOLPROP)
 endif()
 
@@ -494,7 +498,8 @@ if(CRYO_BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
   if(CRYO_BUILD_COOLPROP)
-    target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_props)
+    # v0.5 (D-V5-1): the coupled mailbox (submitPlateCoupled) references cryo::coupled::runCoupledPlate.
+    target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_props cryo_coupled)
     target_compile_definitions(cryostudio_solver_thread_test PRIVATE CRYO_HAVE_COOLPROP)
   endif()
   cryo_target_warnings(cryostudio_solver_thread_test)

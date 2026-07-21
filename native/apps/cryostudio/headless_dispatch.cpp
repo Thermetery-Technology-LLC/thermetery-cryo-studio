@@ -12,7 +12,8 @@ std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   if (opts.solveAsync) return HeadlessCommand::LegacyPlateAsync;
   if (!opts.saveRtIn.empty()) return HeadlessCommand::SaveRoundTrip;
   if (opts.runPlateHeadless || opts.plateUseSample || !opts.dumpPlateJson.empty() ||
-      opts.checkInputVsLower || opts.plateAsync || !opts.checkPlateMesh.empty()) {
+      opts.checkInputVsLower || opts.plateAsync || !opts.checkPlateMesh.empty() ||
+      opts.plateCoupled) {
     return HeadlessCommand::PlateE2e;
   }
   if (!opts.dumpGraphLayout.empty()) return HeadlessCommand::BuilderLayout;

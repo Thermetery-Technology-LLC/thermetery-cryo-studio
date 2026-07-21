@@ -21,6 +21,7 @@ using cryo::app::fmtBoiloff;
 using cryo::app::fmtChfRatio;
 using cryo::app::fmtDeltaP;
 using cryo::app::fmtK;
+using cryo::app::fmtP;
 using cryo::app::fmtQ;
 using cryo::app::fmtRes;
 using cryo::app::fmtT;
@@ -154,12 +155,32 @@ bool sameOwner(const std::weak_ptr<const cryo::PlateSimResult>& left,
   return !left.owner_before(weakRight) && !weakRight.owner_before(left);
 }
 
-// D-V4-8: human label for the pool-boiling binding constraint. Byte-mirrored with the web
-// bindingConstraintLabel (resultsPanelModel.ts); the three literals are manifest-pinned.
+// D-V4-8 / D-V5-5: human label for the solve-for binding constraint. Byte-mirrored with the web
+// bindingConstraintLabel (resultsPanelModel.ts); the four literals are manifest-pinned. 'loop' is
+// the coupled binder — the die is under its junction limit and the loop capped the power.
 std::string bindingConstraintLabel(const std::string& bc) {
   if (bc == "chf") return "critical heat flux";
   if (bc == "filmBoiling") return "film boiling";
+  if (bc == "loop") return "loop capacity";
   return "junction temperature";
+}
+
+// D-V5-5: cycle-residual readout for the coupled loop block, matching JS Number.toExponential(2)
+// byte-for-byte (mirror of results_view.cpp fmtResidual): C's %.2e zero-pads the exponent
+// ("1.23e-05") while JS prints a minimum-width exponent ("1.23e-5"), so strip the leading zeros.
+std::string fmtCycleResidual(double r) {
+  if (!std::isfinite(r)) return kEmDash;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.2e", r);
+  std::string s = buf;
+  const std::size_t e = s.find('e');
+  if (e != std::string::npos && e + 2 < s.size()) {
+    std::size_t d = e + 2;  // first digit after the exponent sign
+    std::size_t nz = d;
+    while (nz + 1 < s.size() && s[nz] == '0') ++nz;
+    if (nz > d) s.erase(d, nz - d);
+  }
+  return s;
 }
 
 }  // namespace
@@ -262,12 +283,28 @@ PlateResultsView presentPlateResults(
         "Achieved junction",
         sfr.achievedJunctionTemp.has_value() ? fmtT(*sfr.achievedJunctionTemp) : kEmDash));
     // D-V4-8: which constraint bound the allowable power — present-IFF a pool-boiling mode ran the
-    // solve-for. A burnout bound (CHF / film boiling) is toned as a warning (the die honestly sits
-    // below the junction limit). Mirror of resultsPanelModel.ts.
+    // solve-for. A burnout bound (CHF / film boiling / loop capacity) is toned as a warning (the die
+    // honestly sits below the junction limit). Mirror of resultsPanelModel.ts.
     if (sfr.bindingConstraint.has_value()) {
       sv.rows.push_back(row("Binding constraint", bindingConstraintLabel(*sfr.bindingConstraint),
                             *sfr.bindingConstraint == "junction" ? PlateResultTone::Default
                                                                  : PlateResultTone::Warning));
+    }
+    // D-V5-5: coupled loop readout — present-IFF the COUPLED module produced this result (the cycle
+    // was re-solved at each candidate load, so the pool state IS the cycle's cold-loop state at the
+    // allowable). Pool pressure in bar, pool temperature in °C, and the cycle residual in the
+    // cycle-results exponential style. Byte-mirrored with resultsPanelModel.ts; labels manifest-pinned.
+    // MINOR-1 (v0.5 review): surface loop.cycleConverged — on the infeasible-at-zero edge the finish()
+    // forward-solve re-solves the cycle at an INFEASIBLE load, so the loop block carries a diverged
+    // Newton iterate whose poolPressure/poolTemp are NOT a real operating point. Suppress the pool rows
+    // to an em dash when the cycle did not converge, and tone the Cycle residual as a warning — the
+    // residual is then the honest non-converged tell. Mirror of resultsPanelModel.ts.
+    if (sfr.loop.has_value()) {
+      const bool cycleConverged = sfr.loop->cycleConverged;
+      sv.rows.push_back(row("Pool pressure", cycleConverged ? fmtP(sfr.loop->poolPressure) : kEmDash));
+      sv.rows.push_back(row("Pool temperature", cycleConverged ? fmtT(sfr.loop->poolTemp) : kEmDash));
+      sv.rows.push_back(row("Cycle residual", fmtCycleResidual(sfr.loop->cycleResidual),
+                            cycleConverged ? PlateResultTone::Default : PlateResultTone::Warning));
     }
     sv.rows.push_back(row(
         "Method", sfr.method == "affine" ? "affine (closed form)" : "bisection"));
@@ -280,15 +317,16 @@ PlateResultsView presentPlateResults(
                     ? std::string("Not converged: the allowable power is a lower bound.")
                     : std::string("Not converged: solved at the input powers.");
     }
-    // The plate-local advisory only makes sense for a pool solve-for whose POOL state came From
-    // cycle. 0.4.2 review MAJOR-1: keyed on provenance.poolFromCycle — the app-state's real
-    // pool-source signal — NOT on channelCycleContext (channels-only, mutually exclusive with a
-    // pool run: the old gate made this advisory dead code). Mirror of resultsPanelModel.ts.
-    const bool poolFromCycle = provenance != nullptr && provenance->poolFromCycle;
-    if (sfr.bindingConstraint.has_value() && poolFromCycle) {
-      sv.advisory = std::string(
-          "Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to "
-          "loop, then re-solve the cycle.");
+    // D-V5-5: the advisory is COUPLED-only now — gated on the loop block (present-IFF the coupled
+    // module ran, which supersedes the 0.4.2 plate-local "verify loop capacity" caveat by actually
+    // re-solving the cycle at each candidate). The loop-binding case adds the honest "no sub-critical
+    // operating point" line. Both literals are manifest-pinned; mirror of resultsPanelModel.ts.
+    if (sfr.loop.has_value()) {
+      std::string advisory =
+          "Allowable incorporates loop capacity — the cycle was re-solved at each candidate load.";
+      if (sfr.bindingConstraint.has_value() && *sfr.bindingConstraint == "loop")
+        advisory += " Loop capacity binds: the cycle has no sub-critical operating point above this load.";
+      sv.advisory = std::move(advisory);
     }
     view.solveFor = std::move(sv);
   }

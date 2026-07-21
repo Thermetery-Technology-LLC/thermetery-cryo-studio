@@ -62,6 +62,10 @@ Options parseArgs(int argc, char** argv) {
       o.checkInputVsLower = true;
     } else if (std::strcmp(argv[i], "--plate-async") == 0) {
       o.plateAsync = true;
+    } else if (std::strcmp(argv[i], "--plate-coupled") == 0) {
+      o.plateCoupled = true;
+    } else if (std::strcmp(argv[i], "--plate-solve-for") == 0 && i + 1 < argc) {
+      o.plateSolveFor = argv[++i];
     } else if (std::strcmp(argv[i], "--plate-backend") == 0 && i + 1 < argc) {
       o.plateBackend = argv[++i];
       if (o.plateBackend != "cpu" && o.plateBackend != "gpu") {

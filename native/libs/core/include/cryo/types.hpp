@@ -73,6 +73,12 @@ inline constexpr const char* E7_SC_ENGINE_VERSION = "e7-sc-0.1.0";
 /// src/engine/plate/ihs/version.ts (E8_IHS_ENGINE_VERSION).
 /// D-V4-1: bumped 0.1.0 → 0.2.0 — the meshed-IHS ContactSourceResult gained junctionTempPeak.
 inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
+/// D-V5-4: coupled solve-for-power engine version — stamped onto
+/// ResultProvenance.coupledEngineVersion ONLY when the coupled module (libs/coupled) produced the
+/// result (present-IFF-coupled): as `engineVersion` when the flooded base stamps no provenance of
+/// its own, else as `coupledEngineVersion` beside the base version (an IHS-lidded flooded plate).
+/// NEVER into the frozen golden `engine` block. Mirror of src/engine/coupled/version.ts.
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.5.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -170,6 +176,12 @@ struct ResultProvenance {
   /// tecEngineVersion precedent). Plain E0 + IHS instead CREATES the block with
   /// engineVersion = E8_IHS_ENGINE_VERSION and leaves this absent (the α-golden standalone shape).
   std::optional<std::string> ihsEngineVersion;
+  /// D-V5-4: coupled solve-for-power engine version, present IFF the coupled module (libs/coupled)
+  /// produced the result AND another block owns the top level (an IHS-lidded flooded plate — the
+  /// tecEngineVersion/ihsEngineVersion precedent). A flooded base with no provenance instead CREATES
+  /// the block with engineVersion = COUPLED_ENGINE_VERSION and leaves this absent (the standalone
+  /// shape). Absent ⇒ key absent (writeOpt) — byte-identical. Mirror of src/engine/types.ts.
+  std::optional<std::string> coupledEngineVersion;
   std::vector<SolveAudit> audits;
 };
 
@@ -845,6 +857,17 @@ struct ContactSourceResult {
   std::optional<double> tim2R;
 };
 
+/// D-V5-4: coupled solve-for-power loop readout — the CYCLE state at the loop-limited allowable.
+/// Post-assigned present-IFF the coupled module (libs/coupled) produced the result (the presence
+/// rule ⇒ the plate goldens, which never run the coupled path, gain no key). Mirror of the web
+/// SolveForResult.loop shape (src/engine/types.ts).
+struct SolveForLoopReadout {
+  double poolPressure{0};    ///< Pool (evaporating) pressure at the allowable, Pa — low loop Pe.
+  double poolTemp{0};        ///< Pool boiling temperature at the allowable, K — low loop dew(Pe).
+  double cycleResidual{0};   ///< Cycle solver max scaled residual at the final (allowable) re-solve.
+  bool cycleConverged{false};  ///< Cycle solver `ok` at the final (allowable) re-solve.
+};
+
 /// E5γ (D-E5-6) solve-for-power readouts. allowablePower/achievedJunctionTemp are
 /// finite-guarded optionals (the D-E7-21 rule); both are present on every non-degenerate
 /// path. Field order mirrors src/engine/types.ts (the golden canonicalizer sorts keys).
@@ -865,6 +888,10 @@ struct SolveForResult {
   /// bound (chfRatio ≥ 1) bound below the junction limit (achievedJunctionTemp then sits BELOW the
   /// limit); "filmBoiling" — the bath's per-fluid nucleate-boiling superheat ceiling bound first.
   std::optional<std::string> bindingConstraint;
+  /// D-V5-4: "loop" — the coupled module found no sub-critical cycle operating point above the load;
+  /// coupled loop readout below, present-IFF the coupled module produced the result (post-assigned,
+  /// the presence rule — absent on every plate-local solve-for so the frozen goldens gain no key).
+  std::optional<SolveForLoopReadout> loop;
 };
 
 /// E7γ (D-E7-14) per-stage TEC readouts. One entry per load rect carrying `tec` that landed on

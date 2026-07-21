@@ -2,16 +2,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const engine = vi.hoisted(() => ({
   runPlate: vi.fn(),
+  runCoupledPlate: vi.fn(),
 }));
 
 vi.mock('../engine/worker/client', () => ({ getEngine: () => engine }));
 
 import type {
   PlateChannelsResult,
+  PlateSimInput,
   PlateSimResult,
+  SatTable,
   SystemResult,
   TriangleMesh,
 } from '../engine/types';
+import { runPlateSim } from '../engine/plate';
+import { makeBoxMesh } from '../engine/plate/sample';
 import { demos } from './demos';
 import type {
   AppStore,
@@ -76,6 +81,58 @@ const channelsResult: PlateChannelsResult = {
   channelId: new Int32Array(0),
   sBin: new Int16Array(0),
 };
+
+// v0.5 (D-V5-5 δ, Lane E): a compact flooded-pool run for the apply-to-loop pool bridge. Synthetic
+// constant-property SatTable + 20×20×10 mm solid box — the flooded.test.ts recipe (CoolProp WASM is
+// not needed once the table is supplied). Produces a genuine channel-less result whose totalPower
+// the bridge imposes on the loop, so the test exercises the REAL run path (no hand-assembled state).
+function syntheticSatTable(): SatTable {
+  const n = 16;
+  const P = new Float64Array(n);
+  const pLo = 5e4;
+  const pHi = 5e5;
+  for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(pLo) + ((Math.log(pHi) - Math.log(pLo)) * i) / (n - 1));
+  const c = (v: number) => {
+    const a = new Float64Array(n);
+    a.fill(v);
+    return a;
+  };
+  return {
+    fluid: 'TESTFLUID',
+    Pcrit: 4e6,
+    Tcrit: 374,
+    molarMass: 0.102,
+    P,
+    Tbubble: c(250),
+    Tdew: c(250),
+    hF: c(200_000),
+    hG: c(400_000),
+    rhoF: c(1200),
+    rhoG: c(10),
+    muF: c(2e-4),
+    muG: c(1e-5),
+    kF: c(0.09),
+    kG: c(0.012),
+    cpF: c(1400),
+    cpG: c(900),
+    sigma: c(0.01),
+  };
+}
+
+function floodedBoxInput(): PlateSimInput {
+  return {
+    mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+    voxelSize: 1e-3,
+    material: { name: 'copper', k: 390 },
+    hCoolant: 0,
+    Tcoolant: Number.NaN,
+    wettedMode: 'floodedPool',
+    floodLevel: 0.5,
+    floodVaporH: 40,
+    flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
+    load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100 }] },
+  };
+}
 
 const previousProvenance: PlateResultPresentationProvenance = {
   loadSources: [{ x: 0, y: 0, w: 0.01, d: 0.01, power: 77, label: 'previous solve' }],
@@ -193,6 +250,7 @@ function createHarness(options: {
 
 beforeEach(() => {
   engine.runPlate.mockReset();
+  engine.runCoupledPlate.mockReset();
 });
 
 describe('plateSlice run lifecycle', () => {
@@ -415,7 +473,7 @@ describe('plateSlice run lifecycle', () => {
   // hand-injecting an impossible provenance (the false-green pattern the review caught: the old
   // tests paired channelCycleContext with a pool bindingConstraint, a combination the store can
   // never emit, so the dead advisory gate passed).
-  it('D-V4-8: flooded-from-cycle run sets poolFromCycle and the CHF-bound advisory RENDERS', async () => {
+  it('D-V4-8/D-V5-5: flooded-from-cycle run sets poolFromCycle; a plate-local result shows no advisory', async () => {
     const cycleResult = solvedCycle('cascade-low', 500);
     const chfBoundResult: PlateSimResult = {
       ...plateResult,
@@ -453,12 +511,13 @@ describe('plateSlice run lifecycle', () => {
     expect(provenance.poolFromCycle).toBe(true);
     expect(provenance.channelCycleContext).toBeNull();
 
-    // End to end: presenting the solve through THIS provenance renders the advisory.
+    // End to end: v0.5 REPLACED the plate-local advisory — it is now gated on the `loop` block the
+    // COUPLED module emits, NOT on provenance.poolFromCycle. This mocked run returns a PLATE-LOCAL
+    // result (no loop block), so the presenter shows no advisory. The coupled loop-block advisory is
+    // pinned against a REAL runCoupledPlateSim run in resultsPanelModel.coupled.test.ts.
     const presented = presentPlateResults(chfBoundResult, false, provenance);
     if (presented.kind !== 'ready') throw new Error(`expected ready, got ${presented.kind}`);
-    expect(presented.solveFor?.advisory).toBe(
-      'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.',
-    );
+    expect(presented.solveFor?.advisory).toBeNull();
   });
 
   it('D-V4-8: a MANUAL-pool flooded run leaves poolFromCycle false — no advisory', async () => {
@@ -510,6 +569,70 @@ describe('plateSlice run lifecycle', () => {
     await harness.get().runPlate();
     expect(harness.get().plate.resultPresentationProvenance?.poolFromCycle).toBe(false);
   });
+
+  // v0.5 (D-V5-2): a From-cycle flooded-pool solve-for is bound by the attached cycle, so runPlate
+  // must route to the coupled engine (runCoupledPlateSim on the worker) instead of the plate-local
+  // solve. REAL run path: the graph compiles through compileGraph exactly as the cycle slice does,
+  // the store forwards the compiled+ambient cycleSpec and the mirror-of-selectEffectiveFloodedSpec
+  // commandedChargeKg, and the pool-from-cycle provenance stays intact. Uses a real demo graph so
+  // the compile is genuine (no hand-assembled spec).
+  it('v0.5: a From-cycle flooded-pool solve-for routes to the coupled engine with a compiled cycle spec', async () => {
+    const demo = demos.find((candidate) => candidate.id === 'r290-chiller-1kw');
+    if (!demo) throw new Error('single-stage demo fixture missing');
+    // The cold loop id is the compressor id (compile pins loop.id = comp.id); stamp a commanded
+    // charge on it so commandedChargeKg = grams/1000 mirrors selectEffectiveFloodedSpec's source.
+    const nodes = demo.nodes.map((node) =>
+      node.id === 'demo1-comp'
+        ? ({ ...node, data: { ...node.data, refrigerantCharge: 500 } } as PartNode)
+        : node,
+    );
+    const cycleResult = solvedCycle('demo1-comp', 875);
+    const coupledResult: PlateSimResult = {
+      ...plateResult,
+      solveForResult: {
+        label: 'die',
+        method: 'bisection',
+        solves: 18,
+        converged: true,
+        allowablePower: 269,
+        achievedJunctionTemp: 300,
+        bindingConstraint: 'loop',
+        loop: { poolPressure: 3e5, poolTemp: 250, cycleResidual: 0, cycleConverged: true },
+      },
+    };
+    engine.runCoupledPlate.mockResolvedValueOnce(coupledResult);
+    const harness = createHarness({
+      nodes,
+      edges: demo.edges,
+      cycleResult,
+      plate: {
+        wettedMode: 'floodedPool',
+        channels: { ...defaultPlateChannelsUI(), source: 'fromCycle' },
+        solveFor: { enabled: true, label: 'die', maxJunctionTemp: 358.15 },
+      },
+    });
+    harness.set({ ambient: { T: 300, relHumidity: 0.5 } });
+
+    await harness.get().runPlate();
+
+    // Routed to the coupled engine; the plate-local path is NOT taken.
+    expect(engine.runPlate).not.toHaveBeenCalled();
+    expect(engine.runCoupledPlate).toHaveBeenCalledOnce();
+    const [inputArg, cycleSpecArg, commandedChargeArg] = engine.runCoupledPlate.mock.calls[0];
+    expect(inputArg.wettedMode).toBe('floodedPool');
+    expect(inputArg.flooded).toBeDefined(); // resolved from-cycle pool seed (loops[0] refrigerant + Pe)
+    expect(inputArg.solveFor).toEqual({ label: 'die', maxJunctionTemp: 358.15 });
+    // A genuine compileGraph spec, with ambient attached exactly as the cycle slice does.
+    expect(cycleSpecArg.loops.length).toBeGreaterThan(0);
+    expect(cycleSpecArg.ambient).toEqual({ T: 300, relHumidity: 0.5 });
+    // commandedChargeKg = 500 g / 1000 (mirror of selectEffectiveFloodedSpec's compressor source).
+    expect(commandedChargeArg).toBe(0.5);
+    // The coupled result publishes through the SAME store path, provenance unchanged.
+    expect(harness.get().plate.result).toBe(coupledResult);
+    expect(harness.get().plate.resultPresentationProvenance?.poolFromCycle).toBe(true);
+    expect(harness.get().plate.running).toBe(false);
+    expect(harness.get().engineCoordinator.active).toBeNull();
+  });
 });
 
 describe('plateSlice applyPlateToLoop bridge', () => {
@@ -547,6 +670,46 @@ describe('plateSlice applyPlateToLoop bridge', () => {
 
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toMatch(/Multiple cold-plate parts/);
+    expect(harness.updateNodeData).not.toHaveBeenCalled();
+  });
+
+  // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run has no per-channel block, but a converged pool
+  // solve applies its total absorbed power to the loop as a flooded imposed load. REAL run path —
+  // the result comes from an actual runPlateSim flooded solve (genuine totalPower, genuinely no
+  // channels), not hand-assembled state.
+  it('imposes a converged flooded-pool totalPower on the sole cold-plate as a flooded load', () => {
+    const result = runPlateSim(floodedBoxInput(), () => {}, syntheticSatTable());
+    expect(result.ok).toBe(true);
+    expect(result.channels).toBeUndefined();
+    expect(result.totalPower).toBeGreaterThan(0);
+
+    const harness = createHarness({
+      nodes: [coldPlate('plate-1')],
+      plate: { wettedMode: 'floodedPool', result },
+    });
+
+    expect(harness.get().applyPlateToLoop()).toEqual({ ok: true });
+    expect(harness.updateNodeData).toHaveBeenCalledOnce();
+    expect(harness.updateNodeData).toHaveBeenCalledWith('plate-1', {
+      Q: result.totalPower,
+      evapDP: 0,
+      flooded: true,
+      linkedToPlateLab: false,
+    });
+  });
+
+  // A flooded-pool result that did NOT converge is not applicable — the byte-frozen channels
+  // reason still stands (the pool branch gates on result.ok).
+  it('leaves the graph untouched when the flooded-pool run did not converge', () => {
+    const harness = createHarness({
+      nodes: [coldPlate('plate-1')],
+      plate: { wettedMode: 'floodedPool', result: { ...plateResult, ok: false } },
+    });
+
+    const outcome = harness.get().applyPlateToLoop();
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toMatch(/per-channel plate result/);
     expect(harness.updateNodeData).not.toHaveBeenCalled();
   });
 });

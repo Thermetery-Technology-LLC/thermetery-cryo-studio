@@ -361,10 +361,12 @@ describe('E5γ solve-for-power presentation', () => {
     expect(view!.advisory).toBeNull();
   });
 
-  it('D-V4-8: a CHF-binding pool solve-for shows a warning binding row + the From-cycle advisory', () => {
-    // 0.4.2 review MAJOR-1: the advisory keys on poolFromCycle — the store's REAL pool-source
-    // signal (a flooded run never carries channelCycleContext; the old gate was dead code). The
-    // store-built-provenance path itself is pinned in plateSlice.test.ts.
+  it('D-V5-5: a plate-local pool solve-for (no loop block) shows the binding row but NO advisory', () => {
+    // v0.5 REPLACES the 0.4.2 plate-local "verify loop capacity" advisory: it is now gated on the
+    // `loop` block the COUPLED module produces, NOT on provenance.poolFromCycle. A plate-local pool
+    // solve-for carries no loop block, so the advisory (and the loop rows) are suppressed regardless
+    // of the pool-source provenance. The coupled loop-block presentation is pinned against a REAL
+    // runCoupledPlateSim run in resultsPanelModel.coupled.test.ts.
     const sfr = {
       label: 'die',
       method: 'bisection' as const,
@@ -374,28 +376,16 @@ describe('E5γ solve-for-power presentation', () => {
       achievedJunctionTemp: 275,
       bindingConstraint: 'chf' as const,
     };
-    const fromCycle = ready(
-      result({ solveForResult: sfr }),
-      provenance({ poolFromCycle: true }), // flooded-from-cycle: channelCycleContext stays null
-    ).solveFor;
-    expect(namedRow(fromCycle!.rows, 'Binding constraint')).toMatchObject({
-      value: 'critical heat flux',
-      tone: 'warning',
-    });
-    expect(fromCycle!.advisory).toBe(
-      'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.',
-    );
-    // Manual pool source: the row stays, the advisory is suppressed.
-    const manual = ready(result({ solveForResult: sfr }), provenance({ poolFromCycle: false })).solveFor;
-    expect(manual!.rows.some((r) => r.label === 'Binding constraint')).toBe(true);
-    expect(manual!.advisory).toBeNull();
-    // channelCycleContext alone must NOT trigger the advisory (the dead-code gate the review
-    // caught — a channels context can never coexist with a pool bindingConstraint).
-    const channelsCtxOnly = ready(
-      result({ solveForResult: sfr }),
-      provenance({ channelCycleContext: { loopId: 'l', loopQevap: 100, txvSuperheat: null } }),
-    ).solveFor;
-    expect(channelsCtxOnly!.advisory).toBeNull();
+    for (const poolFromCycle of [true, false]) {
+      const view = ready(result({ solveForResult: sfr }), provenance({ poolFromCycle })).solveFor;
+      expect(namedRow(view!.rows, 'Binding constraint')).toMatchObject({
+        value: 'critical heat flux',
+        tone: 'warning',
+      });
+      expect(view!.advisory).toBeNull();
+      expect(view!.rows.some((r) => r.label === 'Pool pressure')).toBe(false);
+      expect(view!.rows.some((r) => r.label === 'Cycle residual')).toBe(false);
+    }
   });
 
   it('D-V4-8: a junction-bound pool solve-for shows a default-tone binding row', () => {

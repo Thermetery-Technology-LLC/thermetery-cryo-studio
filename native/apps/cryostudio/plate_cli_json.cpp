@@ -163,6 +163,15 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
     // D-V4-8: pool-boiling binding constraint, present-IFF a pool mode ran solve-for (post-assigned,
     // the presence rule — absent on every non-pool solve-for so the frozen E0/E1 goldens gain no key).
     if (s.bindingConstraint.has_value()) entry["bindingConstraint"] = *s.bindingConstraint;
+    // D-V5-4: coupled loop readout, present-IFF the coupled module produced the result (the presence
+    // rule — absent on every plate-local solve-for so the frozen goldens gain no key). Mirror of the
+    // web SolveForResult.loop shape (the canonicalizer sorts keys, so field order is not load-bearing).
+    if (s.loop.has_value()) {
+      entry["loop"] = nlohmann::json{{"poolPressure", s.loop->poolPressure},
+                                     {"poolTemp", s.loop->poolTemp},
+                                     {"cycleResidual", s.loop->cycleResidual},
+                                     {"cycleConverged", s.loop->cycleConverged}};
+    }
     json["solveForResult"] = std::move(entry);
   }
   // E7γ TEC stage readouts — present IFF any rect carries `tec` (post-assigned, the

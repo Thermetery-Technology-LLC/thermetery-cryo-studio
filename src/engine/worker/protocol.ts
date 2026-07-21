@@ -13,6 +13,20 @@ export type WorkerRequest =
   | { id: number; kind: 'init' }
   | { id: number; kind: 'runCycle'; spec: SystemSpec }
   | { id: number; kind: 'runPlate'; input: PlateSimInput }
+  /**
+   * v0.5 coupled solve-for-power (D-V5-1). A From-cycle flooded-pool solve-for whose allowable is
+   * bound by the attached cycle: the worker re-solves the CYCLE (owning props) at each candidate
+   * load via runCoupledPlateSim. `cycleSpec` is compiled from the graph (loops[0].evaporator is
+   * overridden per candidate); `commandedChargeKg` = compressor refrigerantCharge/1000 (absent ⇒ no
+   * per-candidate chargeInverse). Response reuses `plateResult`; probes are silent, only the final
+   * forward solve reports progress (runCoupledPlateSim owns that). */
+  | {
+      id: number;
+      kind: 'runCoupledPlate';
+      input: PlateSimInput;
+      cycleSpec: SystemSpec;
+      commandedChargeKg?: number;
+    }
   | { id: number; kind: 'dome'; fluid: string };
 
 export type WorkerResponse =
@@ -31,6 +45,14 @@ export interface EngineClient {
   runCycle(spec: SystemSpec): Promise<SystemResult>;
   runPlate(
     input: PlateSimInput,
+    onProgress?: (pct: number | null, note: string) => void,
+  ): Promise<PlateSimResult>;
+  /** v0.5 coupled solve-for-power (D-V5-1): runCoupledPlateSim on the worker (which owns props),
+   *  re-solving `cycleSpec` at each candidate load. Response reuses the plate result. */
+  runCoupledPlate(
+    input: PlateSimInput,
+    cycleSpec: SystemSpec,
+    commandedChargeKg: number | undefined,
     onProgress?: (pct: number | null, note: string) => void,
   ): Promise<PlateSimResult>;
   dome(fluid: string): Promise<SaturationDome>;

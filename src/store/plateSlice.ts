@@ -1,5 +1,6 @@
-import type { PlateSimResult } from '../engine/types';
+import type { PlateSimResult, SystemSpec } from '../engine/types';
 import { getEngine } from '../engine/worker/client';
+import { compileGraph } from '../domain/graph/compile';
 import { selectPlateChannelCycleContext } from '../domain/graph/plateChannelContext';
 import { plateDesignPresets, presetVoidClassificationHolds } from '../domain/plate/designPresets';
 import { canonicalHeatSources } from '../domain/plate/loadMap';
@@ -9,6 +10,7 @@ import {
   defaultPlateChannelsUI,
   defaultSolveForUiState,
   derivePlateInput,
+  selectCommandedChargeKg,
   selectEffectiveBathSpec,
   selectEffectiveChannelSpec,
   selectEffectiveFloodedSpec,
@@ -206,6 +208,31 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       const { plateInputRevision } = state;
       const input = derivePlateInput(state);
       if (!input) return;
+      // v0.5 coupled solve-for-power (D-V5-2): a From-cycle flooded-pool solve-for is bound by the
+      // attached cycle, not just the plate — re-solve the CYCLE at each candidate load. AUTOMATIC
+      // (no new toggle) when the pool state came from the cycle AND solve-for is on: wettedMode
+      // floodedPool ∧ channels.source fromCycle ∧ input.flooded resolved (fromCycle needs a solved
+      // loops[0]) ∧ input.solveFor present. Compile the graph exactly as the cycle slice does (same
+      // compileGraph + ambient attach); commandedChargeKg mirrors selectEffectiveFloodedSpec's
+      // source. Any other path leaves the request byte-identical (runPlate below). A graph that no
+      // longer compiles falls back to the plate-local solve (the existing byte-frozen path).
+      let coupled: { cycleSpec: SystemSpec; commandedChargeKg: number | undefined } | null = null;
+      if (
+        input.wettedMode === 'floodedPool' &&
+        state.plate.channels.source === 'fromCycle' &&
+        input.flooded !== undefined &&
+        input.solveFor !== undefined
+      ) {
+        const { spec } = compileGraph(state.nodes, state.edges);
+        if (spec) {
+          // NOTE-5 (v0.5 review): attach ambient UNCONDITIONALLY, matching the sibling cycleSlice
+          // (spec.ambient = { T, relHumidity }) and the native app_state mirror — state.ambient is
+          // always defined (appStoreTypes: non-optional), so the old `if (state.ambient)` guard was
+          // redundant and only risked a future silent divergence from the cycle the user sees.
+          spec.ambient = { T: state.ambient.T, relHumidity: state.ambient.relHumidity };
+          coupled = { cycleSpec: spec, commandedChargeKg: selectCommandedChargeKg(state) };
+        }
+      }
       const resultPresentationProvenance = {
         loadSources: input.load.sources.map((source) => ({ ...source })),
         channelsCorrelation: input.channels?.correlation ?? (input.channels ? 'gungorWinterton' : null),
@@ -236,17 +263,25 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
         },
       });
       let result: PlateSimResult;
+      const onProgress = (pct: number | null, note: string) => {
+        const current = get();
+        if (
+          !ownsEngineJob(current.engineCoordinator, token) ||
+          current.plateInputRevision !== plateInputRevision
+        ) {
+          return;
+        }
+        set({ plate: { ...current.plate, progress: { pct, note } } });
+      };
       try {
-        result = await getEngine().runPlate(input, (pct, note) => {
-          const current = get();
-          if (
-            !ownsEngineJob(current.engineCoordinator, token) ||
-            current.plateInputRevision !== plateInputRevision
-          ) {
-            return;
-          }
-          set({ plate: { ...current.plate, progress: { pct, note } } });
-        });
+        result = coupled
+          ? await getEngine().runCoupledPlate(
+              input,
+              coupled.cycleSpec,
+              coupled.commandedChargeKg,
+              onProgress,
+            )
+          : await getEngine().runPlate(input, onProgress);
       } catch (error) {
         const current = get();
         if (!ownsEngineJob(current.engineCoordinator, token)) return;
@@ -289,8 +324,34 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
     effectiveBathSpec: () => selectEffectiveBathSpec(get()),
     applyPlateToLoop: () => {
       const state = get();
-      const channels = state.plate.result?.channels;
+      const result = state.plate.result;
+      const channels = result?.channels;
       if (!channels) {
+        // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run carries no per-channel block, yet a
+        // converged pool solve is still applicable — impose its total absorbed power on the
+        // coldplate node as a flooded imposed load ({mode:'imposedLoad', Q, flooded:true} once
+        // compiled). There is no channel flow, so no evaporator ΔP rides the loop (evapDP 0).
+        // linkedToPlateLab stays false exactly as the channels path leaves it. Any other
+        // no-channel result (unconverged, or not a flooded pool) keeps the byte-frozen reason.
+        if (result?.ok === true && state.plate.wettedMode === 'floodedPool') {
+          const plates = state.nodes.filter((node) => node.data.kind === 'coldplate');
+          if (plates.length !== 1) {
+            return {
+              ok: false,
+              reason:
+                plates.length === 0
+                  ? 'The graph has no cold-plate part to receive the plate results.'
+                  : 'Multiple cold-plate parts in the graph — apply the values manually.',
+            };
+          }
+          state.updateNodeData(plates[0].id, {
+            Q: result.totalPower,
+            evapDP: 0,
+            flooded: true,
+            linkedToPlateLab: false,
+          });
+          return { ok: true };
+        }
         return {
           ok: false,
           reason: 'No per-channel plate result to apply — run the plate sim with channels enabled.',

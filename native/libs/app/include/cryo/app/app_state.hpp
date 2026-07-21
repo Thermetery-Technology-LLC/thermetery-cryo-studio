@@ -340,6 +340,13 @@ struct CycleRunRequest {
 struct PlateRunRequest {
   PlateSimInput input;
   EngineJobToken token;
+  /// v0.5 coupled solve-for-power (D-V5-2): present when the coupled condition holds (wettedMode
+  /// floodedPool ∧ channels.source fromCycle ∧ flooded resolved ∧ solveFor). The submit seam then
+  /// routes to SolverThread::submitPlateCoupled instead of submitPlateAuto; absent ⇒ the
+  /// byte-identical plate path. `coupledCycleSpec` is the compiled graph with ambient attached
+  /// (exactly beginRunCycle's spec); `commandedChargeKg` mirrors effectiveFloodedSpec's source.
+  std::optional<SystemSpec> coupledCycleSpec;
+  std::optional<double> commandedChargeKg;
 };
 
 class AppState {
@@ -515,6 +522,11 @@ class AppState {
     ++cycleInputRevision;
     ++plateInputRevision;
   }
+  /// v0.5 (D-V5-1): the commanded charge (kg) of the cold loop's compressor for the coupled
+  /// per-candidate chargeInverse — mirror of effectiveFloodedSpec's compressor source (the loop id
+  /// IS the owning compressor id). nullopt when there is no solved cold loop or the compressor
+  /// carries no positive commanded charge.
+  std::optional<double> commandedChargeKgForColdLoop() const;
   /// Keep the addPart id counter ahead of externally supplied node ids (mirror of
   /// graphActions.ts allocator.observe).
   void advanceNodeCounter();

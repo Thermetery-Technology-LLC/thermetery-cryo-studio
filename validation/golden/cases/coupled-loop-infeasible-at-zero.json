@@ -1,0 +1,84 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "coupled-loop-infeasible-at-zero",
+  "kind": "coupled",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K); coupled solve-for-power (D-V5-6)",
+  "engine": {
+    "cycle": "cycle-2.2.0",
+    "e1": "e1-0.2.0"
+  },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 0.02,
+      "rjcRelTol": 0.0005,
+      "allowableRelTol": 0.0005,
+      "poolPressureRelTol": 0.0005,
+      "poolTempAbsK": 0.02,
+      "cycleResidualAbsTol": 0.001,
+      "solvesAbsTol": 2,
+      "flagsMustMatch": true
+    }
+  },
+  "input": {
+    "plate": {
+      "generator": "samplePlate",
+      "voxelSize": 0.003,
+      "material": {
+        "name": "copper",
+        "k": 390
+      },
+      "hCoolant": 5000,
+      "Tcoolant": 250,
+      "wettedMode": "floodedPool",
+      "floodLevel": 0.5,
+      "floodVaporH": 40,
+      "flooded": { "refrigerant": "R1150", "pressure": 300000 },
+      "load": {
+        "sources": [
+          { "x": 0.008, "y": 0.008, "w": 0.01, "d": 0.01, "power": 10, "label": "die" },
+          { "x": 0.02, "y": 0.02, "w": 0.03, "d": 0.03, "power": 800, "label": "bg" }
+        ]
+      },
+      "solveFor": { "label": "die", "maxJunctionTemp": 358.15 }
+    },
+    "cycleSpec": {
+      "kind": "cascade",
+      "loops": [
+        {
+          "id": "thm-comp-lo",
+          "refrigerant": "R1150",
+          "compressor": {
+            "displacement": 1.68e-5,
+            "speed": 48.33,
+            "etaVolumetric": 0.234,
+            "etaVolSlope": 0.01,
+            "etaIsentropic": 0.55,
+            "heatLossFraction": 0.1
+          },
+          "evaporator": { "mode": "imposedLoad", "Q": 300, "flooded": true },
+          "expansion": { "kind": "txv", "superheat": 6 }
+        },
+        {
+          "id": "thm-comp-hi",
+          "refrigerant": "R404A",
+          "compressor": {
+            "displacement": 1.571e-5,
+            "speed": 48.33,
+            "etaVolumetric": 0.958,
+            "etaVolSlope": 0.0225,
+            "etaIsentropic": 0.65,
+            "heatLossFraction": 0.1
+          },
+          "condenser": {
+            "UA": 300,
+            "mediumInletT": 303.15,
+            "mediumFlowCapacity": 1200,
+            "subcooling": 3
+          },
+          "expansion": { "kind": "txv", "superheat": 5 }
+        }
+      ],
+      "cascadeHX": { "UA": 19 }
+    }
+  }
+}

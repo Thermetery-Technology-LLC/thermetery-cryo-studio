@@ -37,6 +37,8 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
+#include "cryo/plate/simulate.hpp"  // simulatePlate — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
@@ -469,6 +471,100 @@ void addPartAndCounter() {
     const std::string id = s.addPart(PartKind::Evaporator, Vec2{0, 0});
     check(id == "evaporator-1000000001",
           "advanceNodeCounter accepts 1e9 and ignores larger suffixes", id);
+  }
+}
+
+// v0.5 (D-V5-5 δ, Lane E): a compact flooded-pool run for the apply-to-loop pool bridge — the
+// flooded_test.cpp recipe (synthetic constant-property SatTable + 20×20×10 mm solid box). Mirrors
+// the web plateSlice.test.ts helper so the native apply test runs the REAL flooded solver rather
+// than hand-assembling a result.
+SatTable syntheticFloodedTable() {
+  const int n = 16;
+  SatTable t;
+  t.fluid = "TESTFLUID";
+  t.Pcrit = 4e6;
+  t.Tcrit = 374;
+  t.molarMass = 0.102;
+  t.P.resize(n);
+  const double pLo = 5e4;
+  const double pHi = 5e5;
+  for (int i = 0; i < n; ++i)
+    t.P[static_cast<std::size_t>(i)] =
+        std::exp(std::log(pLo) + ((std::log(pHi) - std::log(pLo)) * i) / (n - 1));
+  const auto c = [n](double v) { return std::vector<double>(static_cast<std::size_t>(n), v); };
+  t.Tbubble = c(250);
+  t.Tdew = c(250);
+  t.hF = c(200000);
+  t.hG = c(400000);
+  t.rhoF = c(1200);
+  t.rhoG = c(10);
+  t.muF = c(2e-4);
+  t.muG = c(1e-5);
+  t.kF = c(0.09);
+  t.kG = c(0.012);
+  t.cpF = c(1400);
+  t.cpG = c(900);
+  t.sigma = c(0.01);
+  return t;
+}
+
+PlateSimInput floodedBoxInput() {
+  PlateSimInput in;
+  in.mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.01});
+  in.voxelSize = 1e-3;
+  in.material = {"copper", 390};
+  in.hCoolant = 0;
+  in.Tcoolant = std::numeric_limits<double>::quiet_NaN();
+  in.wettedMode = WettedMode::FloodedPool;
+  in.floodLevel = 0.5;
+  in.floodVaporH = 40;
+  in.flooded = FloodedPoolSpec{"TESTFLUID", 3e5, std::nullopt};
+  in.load.sources.push_back({0.005, 0.005, 0.01, 0.01, 100, std::nullopt});
+  return in;
+}
+
+// ---- applyPlateToLoop flooded-pool bridge (v0.5 D-V5-5 δ, Lane E) ---------------------------
+void applyPlateToLoopFloodedPool() {
+  // REAL run path: a converged compact flooded-pool solve (channel-less) whose totalPower the
+  // bridge imposes on the sole cold-plate node as a flooded imposed load (evapDP 0, flooded true).
+  {
+    const PlateSimResult res = cryo::plate::simulatePlate(floodedBoxInput(), syntheticFloodedTable());
+    check(res.ok, "flooded-pool apply: run ok", res.error.value_or(""));
+    check(!res.channels.has_value(), "flooded-pool apply: no channels block");
+    check(res.totalPower > 0, "flooded-pool apply: positive totalPower");
+
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.result = std::make_shared<PlateSimResult>(res);
+    s.cycleStale = false;
+    auto r = s.applyPlateToLoop();
+    check(r.ok, "flooded-pool apply: success");
+    check(r.reason.empty(), "flooded-pool apply: success reason empty");
+    check(s.cycleStale, "flooded-pool apply: marks stale (via updateNodeData)");
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "coldplate-1"; });
+    const auto& cp = std::get<ColdPlateData>(it->data);
+    check(cp.Q == res.totalPower, "flooded-pool apply: totalPower written to Q");
+    check(cp.evapDP == 0, "flooded-pool apply: evapDP zeroed (no channel flow)");
+    check(cp.flooded == true, "flooded-pool apply: flooded imposed load");
+    check(cp.linkedToPlateLab == false, "flooded-pool apply: cold-plate unlinked");
+  }
+  // An unconverged flooded-pool result is not applicable — the byte-frozen channels reason stands.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    auto res = std::make_shared<PlateSimResult>();
+    res->ok = false;  // no channels, not converged
+    s.plate.result = res;
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "flooded-pool apply: unconverged pool result fails");
+    check(r.reason ==
+              "No per-channel plate result to apply — run the plate sim with channels enabled.",
+          "verbatim reason: unconverged pool falls through to channels reason", r.reason);
   }
 }
 
@@ -2519,6 +2615,127 @@ void beginRunPlateChargeInverseAssembly() {
   }
 }
 
+// ---- beginRunPlate coupled-routing decision (v0.5 D-V5-2, MINOR-3 v0.5 review) --------------
+// The native twin of plateSlice.test.ts's coupled-routing test. A From-cycle flooded-pool
+// solve-for is bound by the attached cycle, so beginRunPlate re-solves the CYCLE at each candidate
+// load: it attaches coupledCycleSpec (the compiled graph + ambient, exactly beginRunCycle's spec)
+// and commandedChargeKg (grams/1000 off the loops[0] compressor, via commandedChargeKgForColdLoop).
+// The web mirror was the only automated gate on this routing decision — ctest now covers it
+// directly. Uses the real r290-chiller-1kw demo so compileGraph is genuine (no hand-assembled spec).
+void beginRunPlateCoupledRouting() {
+  const auto withMesh = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+  };
+  const DemoDesign* demo = findDemo("r290-chiller-1kw");
+  check(demo != nullptr, "coupled routing fixture: r290-chiller-1kw demo present");
+  if (demo == nullptr) return;
+  // The cold loop id IS the compressor id (compile pins loop.id = comp.id); stamp a commanded charge
+  // on demo1-comp so commandedChargeKg = grams/1000 mirrors selectEffectiveFloodedSpec's source.
+  const auto stampedNodes = [&](std::optional<double> chargeG) {
+    std::vector<PartNode> nodes = demo->nodes;
+    for (PartNode& n : nodes) {
+      if (n.id == "demo1-comp") std::get<CompressorData>(n.data).refrigerantCharge = chargeG;
+    }
+    return nodes;
+  };
+  // A solved single-loop cycle whose loops[0] owns "demo1-comp" (loopId match) with R290 + Pe, so
+  // effectiveFloodedSpec resolves fromCycle and commandedChargeKgForColdLoop finds the compressor.
+  const auto solvedCycle = []() {
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.loopId = "demo1-comp";
+    loop.refrigerant = "R290";
+    loop.Pe = 2.8e5;
+    res->loops.push_back(loop);
+    return res;
+  };
+  const auto configure = [&](AppState& s, std::optional<double> chargeG) {
+    withMesh(s);
+    s.setGraph(stampedNodes(chargeG), demo->edges);  // setGraph resets cycleResult — set it after.
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.solveFor = SolveForUiState{true, "die", 358.15};
+    s.cycleResult = solvedCycle();
+    s.setAmbient(300.0, 0.5);
+    s.engineReady({});
+  };
+
+  // Positive: all four conjuncts hold ⇒ coupledCycleSpec present (compiled + ambient), commandedKg set.
+  {
+    AppState s;
+    configure(s, 500.0);
+    auto req = s.beginRunPlate();
+    check(req.has_value(), "coupled routing: beginRunPlate assembles a request");
+    check(req && req->input.wettedMode == WettedMode::FloodedPool &&
+              req->input.flooded.has_value() && req->input.solveFor.has_value(),
+          "coupled routing: from-cycle flooded-pool solve-for input");
+    check(req && req->coupledCycleSpec.has_value(),
+          "coupled routing: coupledCycleSpec attached under the coupled condition");
+    if (req && req->coupledCycleSpec) {
+      check(!req->coupledCycleSpec->loops.empty(),
+            "coupled routing: a genuine compiled cycle spec (loops present)");
+      check(req->coupledCycleSpec->ambient.has_value() &&
+                req->coupledCycleSpec->ambient->T == 300.0 &&
+                req->coupledCycleSpec->ambient->relHumidity == std::optional<double>(0.5),
+            "coupled routing: ambient attached exactly as beginRunCycle does");
+    }
+    check(req && req->commandedChargeKg == std::optional<double>(0.5),
+          "coupled routing: commandedChargeKg = grams/1000 off the loops[0] compressor");
+  }
+  // commandedChargeKgForColdLoop absent branch: no node charge ⇒ coupledCycleSpec still present,
+  // commandedChargeKg absent (the routing does not depend on the charge).
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    auto req = s.beginRunPlate();
+    check(req && req->coupledCycleSpec.has_value() && !req->commandedChargeKg.has_value(),
+          "coupled routing: no compressor charge ⇒ coupled spec present, commandedChargeKg absent");
+  }
+  // Negated conjunct — manual pool (channels.source != fromCycle): the pool spec still resolves from
+  // the manual refrigerant, but the coupled path is NOT taken.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    auto req = s.beginRunPlate();
+    check(req && req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
+          "coupled routing: a manual pool source is NOT rerouted to the coupled engine");
+  }
+  // Negated conjunct — not a flooded pool (e.g. all-except-base): no pool spec, no coupled routing.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.plate.wettedMode = WettedMode::AllExceptBase;
+    auto req = s.beginRunPlate();
+    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
+          "coupled routing: a non-floodedPool wetted mode is not rerouted");
+  }
+  // Negated conjunct — no solve-for: the from-cycle flooded run is plate-local, not coupled.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.plate.solveFor.enabled = false;
+    auto req = s.beginRunPlate();
+    check(req && req->input.flooded.has_value() && !req->input.solveFor.has_value() &&
+              !req->coupledCycleSpec.has_value(),
+          "coupled routing: a from-cycle flooded solve WITHOUT solveFor stays plate-local");
+  }
+  // Negated conjunct — cycle unsolved: the pool spec cannot resolve fromCycle, so no coupled routing.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.cycleResult.reset();
+    auto req = s.beginRunPlate();
+    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
+          "coupled routing: an unsolved cycle leaves the from-cycle pool spec (and coupled) absent");
+  }
+}
+
 // ---- N8/W1: workshop section coupling (loadDesign reify + serializeDesign patch guard) ------
 void workshopSectionCoupling(const fs::path& designsDir) {
   using ojson = nlohmann::ordered_json;
@@ -2670,6 +2887,7 @@ void run() {
   setEdgeLineBranches();
   addPartAndCounter();
   applyPlateToLoopBranches();
+  applyPlateToLoopFloodedPool();
   effectiveTcoolantAndLoad();
   effectiveChannelSpecBranches();
   runCyclePhases();
@@ -2677,6 +2895,7 @@ void run() {
   runPlatePhases();
   beginRunPlateFloodedAssembly();
   beginRunPlateChargeInverseAssembly();
+  beginRunPlateCoupledRouting();
   loadDesignFixtures(designsDir);
   ambientPlausibility();
   loadDesignRejects();

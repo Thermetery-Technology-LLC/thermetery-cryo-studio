@@ -362,9 +362,10 @@ function finalizeResult(args: {
  * E5γ (D-E5-6): the FORWARD solve — the whole pre-γ dispatcher body, unchanged. `runPlateSim`
  * below delegates here directly when `solveFor` is absent (byte-identical fast path) and
  * orchestrates probe/verification calls into it when present. This function never reads
- * `input.solveFor`.
+ * `input.solveFor`. Exported (D-V5-1) so the coupled module runs each candidate's forward E4
+ * solve directly (bypassing solve-for, which it re-implements around the cycle oracle).
  */
-function runPlateSimForward(
+export function runPlateSimForward(
   input: PlateSimInput,
   onProgress?: (pct: number | null, note: string) => void,
   satTable?: SatTable | null,
@@ -1200,15 +1201,20 @@ function runPlateSimForward(
 // forward solve AT the found allowable power (+ a post-assigned solveForResult).
 // ---------------------------------------------------------------------------
 
-/** Fixed root-find policy (D-E5-6) — never adaptive, no wall clock, no randomness. */
-const SOLVEFOR_DEFAULT_HI_W = 100;
-const SOLVEFOR_POWER_CAP_W = 1e6;
-const SOLVEFOR_INTERVAL_REL = 1e-4;
-const SOLVEFOR_INTERVAL_ABS_W = 1e-4;
-const SOLVEFOR_MAX_BISECTIONS = 40;
+/**
+ * Fixed root-find policy (D-E5-6) — never adaptive, no wall clock, no randomness. Exported
+ * (D-V5-1) so the coupled solve-for-power module (src/engine/coupled/) reuses the SAME numeric
+ * policy for its per-candidate bracket + bisection — single-sourced, no second copy to drift.
+ */
+export const SOLVEFOR_DEFAULT_HI_W = 100;
+export const SOLVEFOR_POWER_CAP_W = 1e6;
+export const SOLVEFOR_INTERVAL_REL = 1e-4;
+export const SOLVEFOR_INTERVAL_ABS_W = 1e-4;
+export const SOLVEFOR_MAX_BISECTIONS = 40;
 
-/** Clone the input with the designated rect's power replaced (all other rects shared). */
-function withDesignatedPower(input: PlateSimInput, index: number, power: number): PlateSimInput {
+/** Clone the input with the designated rect's power replaced (all other rects shared).
+ *  Exported (D-V5-1) — the coupled module builds each candidate plate input with it. */
+export function withDesignatedPower(input: PlateSimInput, index: number, power: number): PlateSimInput {
   return {
     ...input,
     load: { sources: input.load.sources.map((r, i) => (i === index ? { ...r, power } : r)) },
@@ -1228,7 +1234,7 @@ function withDesignatedPower(input: PlateSimInput, index: number, power: number)
  * the tecStages Tc anchor mirrors the decoration for a usable-`tec` rect). A failed/empty
  * forward result yields NaN, which the orchestrator maps to SOLVEFOR_NOT_CONVERGED.
  */
-function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
+export function measureJunction(result: PlateSimResult, rect: HeatSourceRect): number {
   // E8/α (D-E8-7 / D-E5-6 addendum): the source is JUNCTION-BEARING ⇔ it carries a lumped R″
   // (E5α) OR it is on-slab (E8α meshed) — BOTH cases produce a label-matched contactSources entry
   // whose junctionTemp is the full-precision f64 objective (with TEC cold-side anchoring already
@@ -1315,7 +1321,7 @@ function readFloodedChf(result: PlateSimResult): FloodedChfScratch | undefined {
 /** The pool-boiling burnout kind for this input's wetted mode, or undefined for a non-pool mode
  *  (no burnout constraint ⇒ solve-for stays Tj-only and no bindingConstraint is post-assigned).
  *  STATIC / input-determined, identical both engines (like the affine classification). */
-function poolBurnoutKind(input: PlateSimInput): 'chf' | 'filmBoiling' | undefined {
+export function poolBurnoutKind(input: PlateSimInput): 'chf' | 'filmBoiling' | undefined {
   if (input.wettedMode === 'floodedPool') return 'chf';
   if (input.wettedMode === 'bath' && input.bath?.family === 'nucleatePool') return 'filmBoiling';
   return undefined;
@@ -1325,7 +1331,7 @@ function poolBurnoutKind(input: PlateSimInput): 'chf' | 'filmBoiling' | undefine
  *  `evaluable` ⇒ the bound could be computed (false ⇒ solve-for warns SOLVEFOR_BURNOUT_UNBOUNDED
  *  and stays Tj-only rather than silently enforcing a bogus bound). IDENTICAL expressions to the
  *  native twin (simulate.cpp). */
-function measureBurnout(
+export function measureBurnout(
   result: PlateSimResult,
   input: PlateSimInput,
   kind: 'chf' | 'filmBoiling',

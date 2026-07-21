@@ -1,0 +1,70 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "coupled-singlestage-loopgenerous-junction",
+  "kind": "coupled",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K); coupled solve-for-power (D-V5-6)",
+  "engine": {
+    "cycle": "cycle-2.2.0",
+    "e1": "e1-0.2.0"
+  },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 0.02,
+      "rjcRelTol": 0.0005,
+      "allowableRelTol": 0.0005,
+      "poolPressureRelTol": 0.0005,
+      "poolTempAbsK": 0.02,
+      "cycleResidualAbsTol": 0.001,
+      "solvesAbsTol": 2,
+      "flagsMustMatch": true
+    }
+  },
+  "input": {
+    "plate": {
+      "generator": "samplePlate",
+      "voxelSize": 0.003,
+      "material": {
+        "name": "copper",
+        "k": 390
+      },
+      "hCoolant": 5000,
+      "Tcoolant": 250,
+      "wettedMode": "floodedPool",
+      "floodLevel": 0.5,
+      "floodVaporH": 40,
+      "flooded": { "refrigerant": "R1150", "pressure": 300000 },
+      "load": {
+        "sources": [
+          { "x": 0.015, "y": 0.015, "w": 0.03, "d": 0.03, "power": 300, "label": "die" },
+          { "x": 0.012, "y": 0.016, "w": 0.008, "d": 0.011, "power": 30, "label": "bg1" },
+          { "x": 0.048, "y": 0.044, "w": 0.008, "d": 0.011, "power": 30, "label": "bg2" }
+        ]
+      },
+      "solveFor": { "label": "die", "maxJunctionTemp": 245 }
+    },
+    "cycleSpec": {
+      "kind": "single",
+      "loops": [
+        {
+          "id": "loop-ss",
+          "refrigerant": "R134a",
+          "compressor": {
+            "displacement": 1.5e-5,
+            "speed": 50,
+            "etaVolumetric": 0.9,
+            "etaIsentropic": 0.7,
+            "heatLossFraction": 0.1
+          },
+          "condenser": {
+            "UA": 800,
+            "mediumInletT": 300,
+            "mediumFlowCapacity": 3000,
+            "subcooling": 3
+          },
+          "evaporator": { "mode": "imposedLoad", "Q": 300, "flooded": true },
+          "expansion": { "kind": "txv", "superheat": 5 }
+        }
+      ]
+    }
+  }
+}

@@ -70,6 +70,16 @@ export interface ResultProvenance {
    * goldens byte-pin). The goldens:gen provenance gate detects a stale value on this key too.
    */
   ihsEngineVersion?: string;
+  /**
+   * D-V5-4: the coupled solve-for-power engine version (COUPLED_ENGINE_VERSION), present IFF the
+   * coupled module (src/engine/coupled/) produced this result. On a flooded base that stamps no
+   * provenance of its own the coupled module CREATES the block with
+   * `engineVersion = COUPLED_ENGINE_VERSION` and leaves this absent (the standalone shape, mirroring
+   * the tec/ihs-on-E0 precedent); on a base that already stamps `engineVersion` (an IHS-lidded
+   * flooded plate) the coupled version rides HERE. The goldens:gen provenance gate detects a stale
+   * value on this key too (caseRunner currentProvenanceVersions/provenanceVersionBumped).
+   */
+  coupledEngineVersion?: string;
   audits: SolveAudit[];
 }
 
@@ -950,10 +960,33 @@ export interface SolveForResult {
    * ceiling bound first. Post-assigned (never in the result literal).
    */
   bindingConstraint?: BindingConstraint;
+  /**
+   * D-V5-4: coupled solve-for-power loop readout — the CYCLE state at the loop-limited allowable.
+   * Post-assigned present-IFF the COUPLED module (src/engine/coupled/) produced this result (the
+   * presence rule ⇒ the 33 plate goldens, which never run the coupled path, gain no key). Absent on
+   * every plate-local solve-for. Present whenever `bindingConstraint === 'loop'` and also on the
+   * junction/chf coupled paths (the cycle was still re-solved at each candidate). Native mirror:
+   * std::optional<SolveForLoopReadout>.
+   */
+  loop?: {
+    /** Pool (evaporating) pressure at the allowable, Pa — the low loop's Pe. */
+    poolPressure: number;
+    /** Pool boiling temperature at the allowable, K — the low loop's dew temperature at Pe. */
+    poolTemp: number;
+    /** The cycle solver's max scaled residual at the final (allowable) re-solve. */
+    cycleResidual: number;
+    /** The cycle solver's `ok` at the final (allowable) re-solve. */
+    cycleConverged: boolean;
+  };
 }
 
-/** D-V4-8 solve-for-power binding constraint (pool-boiling feasibility). */
-export type BindingConstraint = 'junction' | 'chf' | 'filmBoiling';
+/**
+ * D-V4-8 / D-V5-4 solve-for-power binding constraint. 'junction'|'chf'|'filmBoiling' are the
+ * pool-boiling PLATE-LOCAL binders (D-V4-8); 'loop' (D-V5-4) is emitted ONLY by the coupled
+ * module when the attached vapor-compression cycle has no sub-critical operating point above the
+ * candidate load (the die itself stays under its junction limit — the loop capacity capped it).
+ */
+export type BindingConstraint = 'junction' | 'chf' | 'filmBoiling' | 'loop';
 
 // ---------------------------------------------------------------------------
 // E1: refrigerant-channel simulation (per-channel two-phase march)
