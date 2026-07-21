@@ -37,6 +37,8 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
+#include "cryo/plate/simulate.hpp"  // simulatePlate — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
 #include "design_file.hpp"  // DesignFile — the canonical save() the round-trip gate compares to
 #include "golden.hpp"
@@ -469,6 +471,100 @@ void addPartAndCounter() {
     const std::string id = s.addPart(PartKind::Evaporator, Vec2{0, 0});
     check(id == "evaporator-1000000001",
           "advanceNodeCounter accepts 1e9 and ignores larger suffixes", id);
+  }
+}
+
+// v0.5 (D-V5-5 δ, Lane E): a compact flooded-pool run for the apply-to-loop pool bridge — the
+// flooded_test.cpp recipe (synthetic constant-property SatTable + 20×20×10 mm solid box). Mirrors
+// the web plateSlice.test.ts helper so the native apply test runs the REAL flooded solver rather
+// than hand-assembling a result.
+SatTable syntheticFloodedTable() {
+  const int n = 16;
+  SatTable t;
+  t.fluid = "TESTFLUID";
+  t.Pcrit = 4e6;
+  t.Tcrit = 374;
+  t.molarMass = 0.102;
+  t.P.resize(n);
+  const double pLo = 5e4;
+  const double pHi = 5e5;
+  for (int i = 0; i < n; ++i)
+    t.P[static_cast<std::size_t>(i)] =
+        std::exp(std::log(pLo) + ((std::log(pHi) - std::log(pLo)) * i) / (n - 1));
+  const auto c = [n](double v) { return std::vector<double>(static_cast<std::size_t>(n), v); };
+  t.Tbubble = c(250);
+  t.Tdew = c(250);
+  t.hF = c(200000);
+  t.hG = c(400000);
+  t.rhoF = c(1200);
+  t.rhoG = c(10);
+  t.muF = c(2e-4);
+  t.muG = c(1e-5);
+  t.kF = c(0.09);
+  t.kG = c(0.012);
+  t.cpF = c(1400);
+  t.cpG = c(900);
+  t.sigma = c(0.01);
+  return t;
+}
+
+PlateSimInput floodedBoxInput() {
+  PlateSimInput in;
+  in.mesh = cryo::plate::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.01});
+  in.voxelSize = 1e-3;
+  in.material = {"copper", 390};
+  in.hCoolant = 0;
+  in.Tcoolant = std::numeric_limits<double>::quiet_NaN();
+  in.wettedMode = WettedMode::FloodedPool;
+  in.floodLevel = 0.5;
+  in.floodVaporH = 40;
+  in.flooded = FloodedPoolSpec{"TESTFLUID", 3e5, std::nullopt};
+  in.load.sources.push_back({0.005, 0.005, 0.01, 0.01, 100, std::nullopt});
+  return in;
+}
+
+// ---- applyPlateToLoop flooded-pool bridge (v0.5 D-V5-5 δ, Lane E) ---------------------------
+void applyPlateToLoopFloodedPool() {
+  // REAL run path: a converged compact flooded-pool solve (channel-less) whose totalPower the
+  // bridge imposes on the sole cold-plate node as a flooded imposed load (evapDP 0, flooded true).
+  {
+    const PlateSimResult res = cryo::plate::simulatePlate(floodedBoxInput(), syntheticFloodedTable());
+    check(res.ok, "flooded-pool apply: run ok", res.error.value_or(""));
+    check(!res.channels.has_value(), "flooded-pool apply: no channels block");
+    check(res.totalPower > 0, "flooded-pool apply: positive totalPower");
+
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.result = std::make_shared<PlateSimResult>(res);
+    s.cycleStale = false;
+    auto r = s.applyPlateToLoop();
+    check(r.ok, "flooded-pool apply: success");
+    check(r.reason.empty(), "flooded-pool apply: success reason empty");
+    check(s.cycleStale, "flooded-pool apply: marks stale (via updateNodeData)");
+    auto it = std::find_if(s.nodes.begin(), s.nodes.end(),
+                           [](const PartNode& n) { return n.id == "coldplate-1"; });
+    const auto& cp = std::get<ColdPlateData>(it->data);
+    check(cp.Q == res.totalPower, "flooded-pool apply: totalPower written to Q");
+    check(cp.evapDP == 0, "flooded-pool apply: evapDP zeroed (no channel flow)");
+    check(cp.flooded == true, "flooded-pool apply: flooded imposed load");
+    check(cp.linkedToPlateLab == false, "flooded-pool apply: cold-plate unlinked");
+  }
+  // An unconverged flooded-pool result is not applicable — the byte-frozen channels reason stands.
+  {
+    AppState s;
+    PartNode p{"coldplate-1", Vec2{0, 0}, defaultPartData(PartKind::Coldplate)};
+    s.setGraph({p}, {});
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    auto res = std::make_shared<PlateSimResult>();
+    res->ok = false;  // no channels, not converged
+    s.plate.result = res;
+    auto r = s.applyPlateToLoop();
+    check(!r.ok, "flooded-pool apply: unconverged pool result fails");
+    check(r.reason ==
+              "No per-channel plate result to apply — run the plate sim with channels enabled.",
+          "verbatim reason: unconverged pool falls through to channels reason", r.reason);
   }
 }
 
@@ -2670,6 +2766,7 @@ void run() {
   setEdgeLineBranches();
   addPartAndCounter();
   applyPlateToLoopBranches();
+  applyPlateToLoopFloodedPool();
   effectiveTcoolantAndLoad();
   effectiveChannelSpecBranches();
   runCyclePhases();

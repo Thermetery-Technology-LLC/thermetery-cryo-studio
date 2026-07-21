@@ -1404,10 +1404,35 @@ std::optional<BathSpec> AppState::effectiveBathSpec() const {
   return spec;
 }
 
-// applyPlateToLoop (plateSlice.ts): duty Q + evapDP ONLY into the single cold-plate node
-// (unlink it); mark stale. Reason strings VERBATIM.
+// applyPlateToLoop (plateSlice.ts): duty Q + evapDP into the single cold-plate node (unlink it);
+// mark stale. Channels path writes channel duty + ΔP; the v0.5 flooded-pool path (no channels)
+// writes totalPower + flooded:true + evapDP 0. Reason strings VERBATIM.
 AppState::ApplyResult AppState::applyPlateToLoop() {
   if (!(plate.result && plate.result->channels.has_value())) {
+    // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run carries no per-channel block, yet a converged
+    // pool solve is still applicable — impose its total absorbed power on the coldplate node as a
+    // flooded imposed load ({mode:'imposedLoad', Q, flooded:true} once compiled). There is no
+    // channel flow, so no evaporator ΔP rides the loop (evapDP 0). linkedToPlateLab stays false
+    // exactly as the channels path leaves it. Any other no-channel result (unconverged, or not a
+    // flooded pool) keeps the byte-frozen reason. Mirror of plateSlice.ts applyPlateToLoop.
+    if (plate.result && plate.result->ok && plate.wettedMode == WettedMode::FloodedPool) {
+      std::vector<PartNode*> plates;
+      for (PartNode& n : nodes) {
+        if (kindOf(n.data) == PartKind::Coldplate) plates.push_back(&n);
+      }
+      if (plates.size() != 1) {
+        return {false, plates.empty()
+                           ? "The graph has no cold-plate part to receive the plate results."
+                           : "Multiple cold-plate parts in the graph — apply the values manually."};
+      }
+      ColdPlateData patched = std::get<ColdPlateData>(plates[0]->data);
+      patched.Q = plate.result->totalPower;
+      patched.evapDP = 0;
+      patched.flooded = true;
+      patched.linkedToPlateLab = false;
+      updateNodeData(plates[0]->id, PartData{patched});
+      return {true, {}};
+    }
     return {false,
             "No per-channel plate result to apply — run the plate sim with channels enabled."};
   }

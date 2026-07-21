@@ -322,8 +322,34 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
     effectiveBathSpec: () => selectEffectiveBathSpec(get()),
     applyPlateToLoop: () => {
       const state = get();
-      const channels = state.plate.result?.channels;
+      const result = state.plate.result;
+      const channels = result?.channels;
       if (!channels) {
+        // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run carries no per-channel block, yet a
+        // converged pool solve is still applicable — impose its total absorbed power on the
+        // coldplate node as a flooded imposed load ({mode:'imposedLoad', Q, flooded:true} once
+        // compiled). There is no channel flow, so no evaporator ΔP rides the loop (evapDP 0).
+        // linkedToPlateLab stays false exactly as the channels path leaves it. Any other
+        // no-channel result (unconverged, or not a flooded pool) keeps the byte-frozen reason.
+        if (result?.ok === true && state.plate.wettedMode === 'floodedPool') {
+          const plates = state.nodes.filter((node) => node.data.kind === 'coldplate');
+          if (plates.length !== 1) {
+            return {
+              ok: false,
+              reason:
+                plates.length === 0
+                  ? 'The graph has no cold-plate part to receive the plate results.'
+                  : 'Multiple cold-plate parts in the graph — apply the values manually.',
+            };
+          }
+          state.updateNodeData(plates[0].id, {
+            Q: result.totalPower,
+            evapDP: 0,
+            flooded: true,
+            linkedToPlateLab: false,
+          });
+          return { ok: true };
+        }
         return {
           ok: false,
           reason: 'No per-channel plate result to apply — run the plate sim with channels enabled.',

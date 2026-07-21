@@ -9,10 +9,14 @@ vi.mock('../engine/worker/client', () => ({ getEngine: () => engine }));
 
 import type {
   PlateChannelsResult,
+  PlateSimInput,
   PlateSimResult,
+  SatTable,
   SystemResult,
   TriangleMesh,
 } from '../engine/types';
+import { runPlateSim } from '../engine/plate';
+import { makeBoxMesh } from '../engine/plate/sample';
 import { demos } from './demos';
 import type {
   AppStore,
@@ -77,6 +81,58 @@ const channelsResult: PlateChannelsResult = {
   channelId: new Int32Array(0),
   sBin: new Int16Array(0),
 };
+
+// v0.5 (D-V5-5 δ, Lane E): a compact flooded-pool run for the apply-to-loop pool bridge. Synthetic
+// constant-property SatTable + 20×20×10 mm solid box — the flooded.test.ts recipe (CoolProp WASM is
+// not needed once the table is supplied). Produces a genuine channel-less result whose totalPower
+// the bridge imposes on the loop, so the test exercises the REAL run path (no hand-assembled state).
+function syntheticSatTable(): SatTable {
+  const n = 16;
+  const P = new Float64Array(n);
+  const pLo = 5e4;
+  const pHi = 5e5;
+  for (let i = 0; i < n; i++) P[i] = Math.exp(Math.log(pLo) + ((Math.log(pHi) - Math.log(pLo)) * i) / (n - 1));
+  const c = (v: number) => {
+    const a = new Float64Array(n);
+    a.fill(v);
+    return a;
+  };
+  return {
+    fluid: 'TESTFLUID',
+    Pcrit: 4e6,
+    Tcrit: 374,
+    molarMass: 0.102,
+    P,
+    Tbubble: c(250),
+    Tdew: c(250),
+    hF: c(200_000),
+    hG: c(400_000),
+    rhoF: c(1200),
+    rhoG: c(10),
+    muF: c(2e-4),
+    muG: c(1e-5),
+    kF: c(0.09),
+    kG: c(0.012),
+    cpF: c(1400),
+    cpG: c(900),
+    sigma: c(0.01),
+  };
+}
+
+function floodedBoxInput(): PlateSimInput {
+  return {
+    mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+    voxelSize: 1e-3,
+    material: { name: 'copper', k: 390 },
+    hCoolant: 0,
+    Tcoolant: Number.NaN,
+    wettedMode: 'floodedPool',
+    floodLevel: 0.5,
+    floodVaporH: 40,
+    flooded: { refrigerant: 'TESTFLUID', pressure: 3e5 },
+    load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 100 }] },
+  };
+}
 
 const previousProvenance: PlateResultPresentationProvenance = {
   loadSources: [{ x: 0, y: 0, w: 0.01, d: 0.01, power: 77, label: 'previous solve' }],
@@ -614,6 +670,46 @@ describe('plateSlice applyPlateToLoop bridge', () => {
 
     expect(outcome.ok).toBe(false);
     expect(outcome.reason).toMatch(/Multiple cold-plate parts/);
+    expect(harness.updateNodeData).not.toHaveBeenCalled();
+  });
+
+  // v0.5 (D-V5-5 δ, Lane E): a flooded-pool run has no per-channel block, but a converged pool
+  // solve applies its total absorbed power to the loop as a flooded imposed load. REAL run path —
+  // the result comes from an actual runPlateSim flooded solve (genuine totalPower, genuinely no
+  // channels), not hand-assembled state.
+  it('imposes a converged flooded-pool totalPower on the sole cold-plate as a flooded load', () => {
+    const result = runPlateSim(floodedBoxInput(), () => {}, syntheticSatTable());
+    expect(result.ok).toBe(true);
+    expect(result.channels).toBeUndefined();
+    expect(result.totalPower).toBeGreaterThan(0);
+
+    const harness = createHarness({
+      nodes: [coldPlate('plate-1')],
+      plate: { wettedMode: 'floodedPool', result },
+    });
+
+    expect(harness.get().applyPlateToLoop()).toEqual({ ok: true });
+    expect(harness.updateNodeData).toHaveBeenCalledOnce();
+    expect(harness.updateNodeData).toHaveBeenCalledWith('plate-1', {
+      Q: result.totalPower,
+      evapDP: 0,
+      flooded: true,
+      linkedToPlateLab: false,
+    });
+  });
+
+  // A flooded-pool result that did NOT converge is not applicable — the byte-frozen channels
+  // reason still stands (the pool branch gates on result.ok).
+  it('leaves the graph untouched when the flooded-pool run did not converge', () => {
+    const harness = createHarness({
+      nodes: [coldPlate('plate-1')],
+      plate: { wettedMode: 'floodedPool', result: { ...plateResult, ok: false } },
+    });
+
+    const outcome = harness.get().applyPlateToLoop();
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toMatch(/per-channel plate result/);
     expect(harness.updateNodeData).not.toHaveBeenCalled();
   });
 });

@@ -230,3 +230,31 @@ non-coupled result byte-frozen.
     11 vs 10, poolPressure 677040 vs 676873 Pa (rel 2.5e-4); single-stage junction=junction, allowable
     /solves/poolPressure identical to 6 sf; infeasible-at-zero loop=loop, allowable 0=0, solves 1=1.
     `ctest -E gpu` **153/153**.
+
+- **2026-07-21 — integration (integrator + Lane E).** Merged the lane branches into
+  `v0.5/coupled` and landed the optional Lane E apply-to-loop pool fix (milestone δ).
+  - **Merges.** `v0.5/ui` (Lane C `e5bc263`) → merge commit `4d3e1ef`; `v0.5/goldens` (Lane D
+    `15130b5`) → merge commit `a4e6d26`. Both `ort`-clean. The one anticipated overlap —
+    `src/store/plateSlice.test.ts` (Lane B store-routing tests vs Lane C advisory edit) —
+    auto-merged (disjoint hunks) and was verified SEMANTICALLY, not just textually: Lane B's
+    coupled-routing test (the `runCoupledPlate` mock + compiled-spec/`commandedChargeKg`/ambient
+    routing) AND Lane C's renamed `D-V4-8/D-V5-5` expectation (a plate-local result shows NO
+    advisory — the presenter now gates it on the coupled `loop` block, and the old plate-local
+    advisory string is gone) both survive.
+  - **Lane E (D-V5-5 δ, both engines, same commit).** `applyPlateToLoop` extended: when the plate
+    result has NO channels block, `result.ok`, and `plate.wettedMode == floodedPool`, impose
+    `Q = result.totalPower` on the sole cold-plate node as a flooded imposed load (compiles to
+    `{mode:'imposedLoad', Q, flooded:true}` via compile.ts:533-538); `evapDP` 0 (no channel flow),
+    `linkedToPlateLab` false (unchanged apply semantics). Web `src/store/plateSlice.ts` + native
+    `libs/app/src/app_state.cpp`; the three verbatim reason strings are byte-UNCHANGED and no new
+    user-visible string is added, so `bathStringParity.json` is untouched (an unconverged / non-pool
+    channel-less result still falls through to the byte-frozen "run the plate sim with channels
+    enabled" reason). Tests are REAL-run-path on both engines (a compact box + synthetic-SatTable
+    flooded solve → `applyPlateToLoop` → the cold-plate node gets `Q=totalPower`, `evapDP 0`,
+    `flooded true`; plus an unconverged-pool negative): `plateSlice.test.ts` (applyPlateToLoop
+    bridge) and `app_state_test.cpp::applyPlateToLoopFloodedPool`.
+  - **Union gates (all green).** Web: `tsc -b` clean, `lint` clean, `npm test` **123 files / 1843
+    tests**, `goldens:check` **36/36**, `goldens:modules:check` **55/55**. Native (preset
+    dev-w64devkit-full): ninja **122/122**, `ctest -E gpu` **153/153** (incl. `coupled::coupled`,
+    `coupled::coupled_golden`, `app::app_state`). The 33 pre-v0.5 goldens stay byte-frozen
+    (present-IFF `loop` block + `coupledEngineVersion`).
