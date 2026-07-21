@@ -1,0 +1,47 @@
+# libs/coupled — v0.5 coupled solve-for-power (D-V5-1). 1:1 transliteration of
+# src/engine/coupled/index.ts (runCoupledPlate): re-solves the cycle at each candidate load so the
+# reported allowable is LOOP-limited (bindingConstraint may be 'loop'), for a From-cycle flooded pool.
+#
+# CoolProp LANE: uses buildSatTable (cryo_props) + solveSystem (cryo_cycle) + simulatePlate
+# (cryo_plate) + the single-sourced solve-for feasibility helpers (cryo/plate/solve_for.hpp). The
+# whole lib is CRYO_BUILD_COOLPROP-gated because cryo_props (buildSatTable's home) only exists behind
+# that option. The app-dev preset (dev-w64devkit-full) has CoolProp ON.
+
+if(CRYO_BUILD_COOLPROP)
+  add_library(cryo_coupled STATIC src/coupled.cpp)
+  target_include_directories(cryo_coupled
+    PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(cryo_coupled PUBLIC cryo_core cryo_conduction cryo_cycle cryo_plate cryo_props)
+  cryo_target_warnings(cryo_coupled)
+  cryo_fp_strict(cryo_coupled)
+
+  if(CRYO_BUILD_TESTS)
+    set(_coupled_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
+    # D-V5-6 unit gate: the cascade CHF rig (loop-limited), infeasible-at-zero, loop-generous
+    # single-stage, and determinism — REAL CoolProp (makeCoolPropBackend), the real run path. Needs
+    # the plate stl primitives (parseSTL/scaleMesh/rotateMesh90/splitComponents) on the plate public
+    # include path, already visible via cryo_plate.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/coupled_test.cpp")
+      add_executable(coupled_coupled_test tests/coupled_test.cpp)
+      target_link_libraries(coupled_coupled_test PRIVATE cryo_coupled cryo_props cryo_test_support nlohmann_json)
+      target_include_directories(coupled_coupled_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/libs/conduction/src")
+      cryo_target_warnings(coupled_coupled_test)
+      cryo_fp_strict(coupled_coupled_test)
+      add_test(NAME "coupled::coupled" COMMAND coupled_coupled_test)
+      set_tests_properties("coupled::coupled" PROPERTIES
+        LABELS "cpu;coupled;coolprop"
+        ENVIRONMENT "${_coupled_test_env}")
+    endif()
+
+    # Determinism grep-guard: no time()/rand()/std::random/std::chrono in coupled sources (D-V5-6,
+    # mirror of libs/plate). Always registered (pure cmake, no CoolProp needed).
+    add_test(NAME "coupled::determinism_guard"
+             COMMAND "${CMAKE_COMMAND}"
+                     -DCOUPLED_SRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/DeterminismGuard.cmake")
+    set_tests_properties("coupled::determinism_guard" PROPERTIES LABELS "determinism;coupled")
+  endif()
+endif()

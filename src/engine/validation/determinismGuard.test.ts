@@ -21,7 +21,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENGINE_ROOT = path.resolve(HERE, '..'); // src/engine
 
 /** Directories whose live code must be determinism-clean. */
-const GUARDED_DIRS = ['cycle', 'plate', 'worker', 'validation'].map((d) =>
+const GUARDED_DIRS = ['cycle', 'plate', 'worker', 'validation', 'coupled'].map((d) =>
   path.join(ENGINE_ROOT, d),
 );
 

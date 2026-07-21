@@ -1,0 +1,191 @@
+/**
+ * Coupled solve-for-power (v0.5, D-V5-6). REAL CoolProp via getProps — the same backend the
+ * goldens use — and the REAL run path (runCoupledPlateSim). No hand-assembled presentation state.
+ *
+ * The cascade CHF rig is the 1hp/1hp R404A/R1150 flooded pot from the D-V4-8 report
+ * (scratchpad/rig-cascade-pot-ihs.cryostudio.json). Its graph nodes/edges + plate load/IHS are
+ * transcribed inline here so the test is self-contained; the mesh is the committed
+ * validation/meshes/cpu-evap.stl. The cascade SystemSpec comes from compileGraph — which IS
+ * importable from an engine test (a pure domain function, used by the store tests) — so the test
+ * exercises the same compile path production uses (D-V5-6 documents this choice).
+ */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { getProps } from '../props';
+import type { PropsAPI } from '../props/api';
+import type { PlateSimInput, SystemSpec } from '../types';
+import { parseSTL, scaleMesh } from '../plate';
+import { deriveImportedMesh } from '../../store/plateMeshState';
+import { compileGraph } from '../../domain/graph/compile';
+import type { PartEdge, PartNode } from '../../store/graphTypes';
+import { solveSystem } from '../cycle';
+import { runCoupledPlateSim } from './index';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
+const MESH_PATH = path.join(REPO_ROOT, 'validation', 'meshes', 'cpu-evap.stl');
+
+// --- rig graph (transcribed from scratchpad/rig-cascade-pot-ihs.cryostudio.json) ----------------
+const RIG_NODES = [
+  { id: 'thm-comp-hi', type: 'compressor', position: { x: 140, y: 40 }, data: { kind: 'compressor', refrigerant: 'R404A', displacement: 1.571e-5, speed: 48.33, etaVolumetric: 0.958, etaVolSlope: 0.0225, etaIsentropic: 0.65, heatLossFraction: 0.1 } },
+  { id: 'thm-cond', type: 'condenser', position: { x: 740, y: 40 }, data: { kind: 'condenser', UA: 300, mediumInletT: 303.15, mediumFlowCapacity: 1200, subcooling: 3, medium: 'air', airflow: 0 } },
+  { id: 'thm-txv-hi', type: 'txv', position: { x: 740, y: 330 }, data: { kind: 'txv', superheat: 5 } },
+  { id: 'thm-chx', type: 'cascadehx', position: { x: 430, y: 330 }, data: { kind: 'cascadehx', UA: 19 } },
+  { id: 'thm-comp-lo', type: 'compressor', position: { x: 140, y: 620 }, data: { kind: 'compressor', refrigerant: 'R1150', displacement: 1.68e-5, speed: 48.33, etaVolumetric: 0.234, etaVolSlope: 0.01, etaIsentropic: 0.55, heatLossFraction: 0.1 } },
+  { id: 'thm-txv-lo', type: 'txv', position: { x: 740, y: 620 }, data: { kind: 'txv', superheat: 6 } },
+  { id: 'thm-plate', type: 'coldplate', position: { x: 430, y: 860 }, data: { kind: 'coldplate', Q: 300, linkedToPlateLab: false, evapDP: 0 } },
+] as unknown as PartNode[];
+const RIG_EDGES = [
+  { id: 'c1', source: 'thm-comp-hi', sourceHandle: 'out', target: 'thm-cond', targetHandle: 'in' },
+  { id: 'c2', source: 'thm-cond', sourceHandle: 'out', target: 'thm-txv-hi', targetHandle: 'in' },
+  { id: 'c3', source: 'thm-txv-hi', sourceHandle: 'out', target: 'thm-chx', targetHandle: 'cold-in' },
+  { id: 'c4', source: 'thm-chx', sourceHandle: 'cold-out', target: 'thm-comp-hi', targetHandle: 'in' },
+  { id: 'c5', source: 'thm-comp-lo', sourceHandle: 'out', target: 'thm-chx', targetHandle: 'hot-in' },
+  { id: 'c6', source: 'thm-chx', sourceHandle: 'hot-out', target: 'thm-txv-lo', targetHandle: 'in' },
+  { id: 'c7', source: 'thm-txv-lo', sourceHandle: 'out', target: 'thm-plate', targetHandle: 'in' },
+  { id: 'c8', source: 'thm-plate', sourceHandle: 'out', target: 'thm-comp-lo', targetHandle: 'in' },
+] as unknown as PartEdge[];
+
+// Plate load (GPU die + 6 HBM), transcribed from the rig plate section.
+const RIG_SOURCES = [
+  { x: 0.02, y: 0.0165, w: 0.026, d: 0.033, power: 340, label: 'GPU die', tim1R: 5.882352941176471, tim2R: 4 },
+  { x: 0.01125, y: 0.0155, w: 0.00775, d: 0.011, power: 10, label: 'HBM1', tim1R: 17.647058823529413, tim2R: 4 },
+  { x: 0.01125, y: 0.0275, w: 0.00775, d: 0.011, power: 10, label: 'HBM2', tim1R: 17.647058823529413, tim2R: 4 },
+  { x: 0.01125, y: 0.0395, w: 0.00775, d: 0.011, power: 10, label: 'HBM3', tim1R: 17.647058823529413, tim2R: 4 },
+  { x: 0.047, y: 0.0155, w: 0.00775, d: 0.011, power: 10, label: 'HBM4', tim1R: 17.647058823529413, tim2R: 4 },
+  { x: 0.047, y: 0.0275, w: 0.00775, d: 0.011, power: 10, label: 'HBM5', tim1R: 17.647058823529413, tim2R: 4 },
+  { x: 0.047, y: 0.0395, w: 0.00775, d: 0.011, power: 10, label: 'HBM6', tim1R: 17.647058823529413, tim2R: 4 },
+];
+const RIG_IHS = { x: 0.0055, y: 0.0105, w: 0.055, d: 0.045, thicknessMm: 2 };
+const RIG_MESH_IMPORT = { loadFace: '-y' as const, center: false, hiddenBodies: [0] };
+
+// The rig mesh at a COARSENED voxel (loop-binding is mesh-independent — the cascade cycle caps
+// Q_total regardless of plate resolution; a coarser plate keeps junction/CHF non-binding and the
+// per-candidate solve fast). 3 mm keeps the whole coupled solve (~15-20 plate solves + the same
+// number of cycle solves) inside a unit-test budget.
+const VOXEL = 0.003;
+
+let props: PropsAPI;
+let mesh: PlateSimInput['mesh'];
+let cascadeSpec: SystemSpec;
+beforeAll(async () => {
+  props = await getProps();
+  const buf = readFileSync(MESH_PATH);
+  // cpu-evap.stl is a binary CAD export in MILLIMETERS; production scales it to SI meters on import
+  // (MeshPanel's 'mm (typical CAD export)' factor 0.001) BEFORE the loadFace/split transform.
+  const raw = scaleMesh(parseSTL(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)), 0.001);
+  const derived = deriveImportedMesh(raw, RIG_MESH_IMPORT);
+  if (!derived.merged) throw new Error('rig mesh failed to import');
+  mesh = derived.merged;
+  const out = compileGraph(RIG_NODES, RIG_EDGES);
+  if (!out.spec) throw new Error(`rig compile failed: ${out.errors?.join('; ')}`);
+  cascadeSpec = out.spec;
+}, 120_000);
+
+/** Build the rig plate input; `sources` override lets the infeasible-at-zero case crank a source. */
+function rigInput(
+  solveForLabel: string,
+  maxJunctionTemp: number,
+  sources: typeof RIG_SOURCES = RIG_SOURCES,
+): PlateSimInput {
+  return {
+    mesh,
+    voxelSize: VOXEL,
+    material: { name: 'copper', k: 390 },
+    hCoolant: 6000,
+    Tcoolant: 203.35,
+    wettedMode: 'floodedPool',
+    floodLevel: 0.8,
+    floodVaporH: 40,
+    load: { sources: sources.map((s) => ({ ...s })) },
+    ihsBlock: { ...RIG_IHS },
+    flooded: { refrigerant: 'R1150', pressure: 300000 }, // seed — overridden per candidate
+    solveFor: { label: solveForLabel, maxJunctionTemp },
+  };
+}
+
+describe('coupled solve-for-power (D-V5-6)', () => {
+  it('the cascade CHF rig is loop-limited: binding "loop", allowable < 620 W, cycle converged at the boundary', () => {
+    const input = rigInput('GPU die', 358.15);
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.bindingConstraint).toBe('loop');
+    expect(sfr!.allowablePower).toBeLessThan(620);
+    expect(sfr!.allowablePower).toBeGreaterThan(0);
+    expect(sfr!.loop).toBeDefined();
+    expect(sfr!.loop!.cycleConverged).toBe(true);
+    expect(sfr!.loop!.poolPressure).toBeGreaterThan(0);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.5.0');
+
+    // The next power up is cycle-INFEASIBLE (the authoritative loop boundary): at allowable + Σothers
+    // + a step the cascade has no sub-critical operating point — Pc pins to 0.95·Pcrit(R1150) OR the
+    // cascade HX ΔT inverts. Both are the coupled feasibility oracle's infeasibility (cycleFeasible).
+    const sumOthers = RIG_SOURCES.filter((s) => s.label !== 'GPU die').reduce((a, s) => a + s.power, 0);
+    const spec2: SystemSpec = {
+      ...cascadeSpec,
+      loops: cascadeSpec.loops.map((lp, i) =>
+        i === 0 ? { ...lp, evaporator: { mode: 'imposedLoad' as const, Q: sfr!.allowablePower! + sumOthers + 5, flooded: true } } : lp,
+      ),
+    };
+    const cycUp = solveSystem(spec2, props);
+    const pinnedUp = cycUp.loops.some((lp) => lp.Pc >= 0.95 * props.Pcrit(lp.refrigerant) * (1 - 1e-4));
+    const cycFeasibleUp =
+      cycUp.ok && !cycUp.warnings.some((w) => w.code === 'CASCADE_DT_INVERTED') && !pinnedUp;
+    expect(cycFeasibleUp).toBe(false);
+  }, 180_000);
+
+  it('infeasible-at-zero: the other sources alone exceed the loop capacity → 0 W, "loop", SOLVEFOR_LIMIT_UNREACHABLE', () => {
+    // Designate a small HBM but crank the GPU die (now an "other") past the cascade capacity.
+    const cranked = RIG_SOURCES.map((s) => (s.label === 'GPU die' ? { ...s, power: 6000 } : s));
+    const input = rigInput('HBM1', 358.15, cranked);
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.bindingConstraint).toBe('loop');
+    expect(sfr!.allowablePower).toBe(0);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(true);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
+  }, 120_000);
+
+  it('a loop-generous single-stage binds on the PLATE (junction/chf), not the loop', () => {
+    // A single-stage R134a loop condensing at 300 K sits far below 0.95·Pcrit (~3.8 MPa) — it never
+    // pins ⇒ the loop is always feasible, so the allowable is bound by the DIE/plate, not the loop.
+    const singleSpec: SystemSpec = {
+      kind: 'single',
+      loops: [
+        {
+          id: 'loop-ss',
+          refrigerant: 'R134a',
+          compressor: { displacement: 1.5e-5, speed: 50, etaVolumetric: 0.9, etaIsentropic: 0.7, heatLossFraction: 0.1 },
+          condenser: { UA: 800, mediumInletT: 300, mediumFlowCapacity: 3000, subcooling: 3 },
+          evaporator: { mode: 'imposedLoad', Q: 300 }, // overridden per candidate
+          expansion: { kind: 'txv', superheat: 5 },
+        },
+      ],
+    };
+    const input = rigInput('GPU die', 270);
+    const r = runCoupledPlateSim({ input, cycleSpec: singleSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.bindingConstraint).not.toBe('loop');
+    expect(['junction', 'chf']).toContain(sfr!.bindingConstraint);
+    expect(sfr!.allowablePower).toBeGreaterThan(0);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(false);
+    // The loop readout is still present (the cycle WAS re-solved at each candidate), and the cold loop
+    // is sub-critical (converged).
+    expect(sfr!.loop?.cycleConverged).toBe(true);
+  }, 240_000);
+
+  it('is deterministic: a double solve is byte-identical', () => {
+    const input = rigInput('GPU die', 358.15);
+    const a = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const b = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(b.solveForResult));
+    expect(JSON.stringify(a.warnings)).toBe(JSON.stringify(b.warnings));
+    expect(JSON.stringify(a.energyBalance)).toBe(JSON.stringify(b.energyBalance));
+  }, 300_000);
+});

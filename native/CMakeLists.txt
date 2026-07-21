@@ -116,6 +116,7 @@ add_subdirectory(libs/props)
 add_subdirectory(libs/conduction)
 add_subdirectory(libs/cycle)
 add_subdirectory(libs/plate)  # N4 — cold-plate CHT lab
+add_subdirectory(libs/coupled)  # v0.5 — coupled solve-for-power (D-V5-1; CoolProp lane)
 add_subdirectory(libs/app)    # E3/N5 — app-layer store (graph, compile, demos, units)
 
 # ============================================================================================
