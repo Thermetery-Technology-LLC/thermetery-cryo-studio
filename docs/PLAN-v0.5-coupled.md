@@ -1,0 +1,198 @@
+# Cryo Studio — v0.5: Coupled Solve-for-Power
+
+Status: ACTIVE — adopted 2026-07-20 from the approved v0.5 design (Opus design agent,
+verified file:line). Follow-on to the 0.4.2 D-V4-8 pool-boiling feasibility work: that
+decision made solve-for-power honest about the PLATE-LOCAL dryout limit at a FIXED pool
+state, then flagged (From-cycle advisory) that the attached cycle's capacity was still
+unverified — the 1hp/1hp R404A/R1150 cascade rig cannot absorb kilowatts at −69.8 °C even
+though the die is far under its junction limit. v0.5 closes that: solve-for-power for a
+From-cycle flooded pool re-solves the CYCLE at each candidate load and reports the
+loop-limited allowable, with a new `'loop'` binding constraint. New engine module, both
+engines (web source-of-truth + native transliteration), full lane discipline: this plan →
+executor lanes → combined-lens adversarial review → gates → integration.
+
+The decisions of record below are recorded verbatim from the approved design. Lane A (this
+executor) owns the engine core (coupled module web+native, helper single-sourcing, types,
+unit tests); lanes B (plumbing), C (UI/manifest), D (validation/goldens/parity), E (optional
+apply-to-loop pool fix) follow.
+
+## Verified foundation (design §"Verified foundation")
+
+- Solve-for orchestrator `runPlateSim` (src/engine/plate/index.ts:1351-1638) / `simulatePlate`
+  (native/libs/plate/src/simulate.cpp:996-1241): bisects the designated rect's power against a
+  FIXED input.flooded + FIXED SatTable; feasibility `(Tj ≤ L) ∧ !burnout`; bindingConstraint ∈
+  {junction,chf,filmBoiling} from the final infeasible upper bracket. Policy constants
+  :1204-1208 / :903-907. Helpers `measureJunction`/`measureBurnout`/`poolBurnoutKind`/
+  `withDesignatedPower` are file-local today.
+- Cycle solver `solveSystem(spec, props)` (src/engine/cycle/index.ts:24). Load:
+  `loops[0].evaporator = {mode:'imposedLoad', Q, flooded?:true}` (types.ts:133-146). Signals:
+  `ok` = residual < OK_RESIDUAL 1e-3 (report.ts:322); CASCADE_DT_INVERTED when cascadeQ ≤ 0
+  (cascade.ts:239-246); Pc bound = 0.95·Pcrit (loopModel.ts:474); NEAR_CRITICAL_COND soft
+  precursor 0.9·Pcrit (warnings.ts:88-94).
+- Coupling surface (src/store/plateInput.ts:266-304 `selectEffectiveFloodedSpec` fromCycle):
+  loop.Pe→flooded.pressure, loop.refrigerant, chargeInverse from compressor refrigerantCharge +
+  loop.charge/loop.massFlow. SatTable prep `prepareFloodedRun` = 128 knots over [0.4·Pe, 1.6·Pe],
+  'eos' mode (src/engine/worker/channelsPrep.ts:106-135; native solver_thread.cpp:96-125).
+- Layering: plate/ must not import cycle/. Worker owns props (engine.worker.ts); one-job
+  coordinator (engineCoordinator.ts:50-64). Native SolverThread mailboxes.
+- Types: SolveForResult (types.ts:923-953, types.hpp:851-868), BindingConstraint union
+  (types.ts:956); serialized plate_cli_json.cpp:155-166; all present-IFF post-assigned.
+- Registry/guards/goldens: SOLVEFOR_* warnings_registry.cpp:69-72; GUARDED_DIRS=
+  ['cycle','plate','worker','validation'] (determinismGuard.test.ts:24); golden count guard
+  toBe(33) (goldens.test.ts:84); caseRunner.ts CaseKind='plate'|'cycle'.
+
+## Decisions of record
+
+- **D-V5-1 Module placement / APIs.** New sibling engine module, driven inside the worker,
+  taking props as a parameter. Web `src/engine/coupled/index.ts`:
+
+  ```ts
+  export interface CoupledPlateArgs {
+    input: PlateSimInput;        // floodedPool; carries solveFor + load; input.flooded is a seed, overridden per candidate
+    cycleSpec: SystemSpec;       // compiled from the graph; loops[coldIdx].evaporator overridden per candidate
+    commandedChargeKg?: number;  // compressor refrigerantCharge/1000, for per-candidate chargeInverse
+  }
+  export function runCoupledPlateSim(args, props: PropsAPI, onProgress?): PlateSimResult;
+  // = forward E4 solve at the allowable power + post-assigned solveForResult (bindingConstraint may be 'loop', + loop block)
+  ```
+
+  Export shared helpers from plate (extract to src/engine/plate/solveForFeasibility.ts or
+  re-export from index): measureJunction, measureBurnout, poolBurnoutKind, withDesignatedPower,
+  SOLVEFOR_* constants — single-sourced numeric policy.
+
+  Web protocol/worker (lane B): WorkerRequest kind 'runCoupledPlate' {input, cycleSpec,
+  commandedChargeKg?}; response reuses plateResult. EngineClient.runCoupledPlate(...). Probes
+  silent; only the final forward solve reports progress.
+
+  Native: new lib `native/libs/coupled/` (include/cryo/coupled/coupled.hpp, src/coupled.cpp),
+  deps cryo_cycle + cryo_plate (CoolProp lane):
+
+  ```cpp
+  namespace cryo::coupled {
+  struct CoupledPlateArgs { cryo::PlateSimInput input; cryo::SystemSpec cycleSpec; std::optional<double> commandedChargeKg; };
+  cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs&, cryo::PropsAPI&, cc::ConductionBackend*, const ProgressFn& = {});
+  }
+  ```
+
+  Plate helpers exposed via new header cryo/plate/solve_for.hpp (lifted from simulate.cpp anon
+  namespace). SolverThread (lane B): submitPlateCoupled(...) + takeCoupledResult() + doCoupled
+  branch (props() + conductionBackend()).
+
+- **D-V5-2 Semantics.**
+  - AUTOMATIC when poolFromCycle ∧ solveFor enabled (wettedMode==floodedPool ∧
+    channels.source==fromCycle ∧ cycle solved ∧ solveFor). REPLACES the plate-local answer. No
+    new toggle.
+  - Manual pool / bath / channels: coupled inapplicable; plate-local unchanged, byte-frozen;
+    'loop' never appears.
+  - Multi-source: only the designated source varies. Q_total(Q_des) = Q_des + Σ_{i≠des} power_i →
+    evaporator {mode:'imposedLoad', Q:Q_total, flooded:true}.
+  - Monotonicity: rising Q_total → Pc_L rises monotonically to the 0.95·Pcrit ceiling; once pinned
+    stays infeasible; Tj/chfRatio monotone ⇒ bisection valid. Edges handled like today's bracket
+    failures: infeasible-at-0 ⇒ allowable 0 + SOLVEFOR_LIMIT_UNREACHABLE (binding 'loop');
+    feasible-to-cap ⇒ cap lower bound + SOLVEFOR_NOT_CONVERGED.
+
+- **D-V5-3 Cycle feasibility oracle + per-candidate pipeline.**
+
+  ```
+  cycleFeasible(cyc) = cyc.ok ∧ !hasCode(cyc,'CASCADE_DT_INVERTED') ∧ !anyPcPinned(cyc, props)
+  anyPcPinned: any loop with Pc ≥ 0.95·Pcrit(refrigerant)·(1 − PIN_TOL), PIN_TOL = 1e-4
+  ```
+
+  Pc-pin is the authoritative monotone boundary (raw ok is least monotone — backstop only).
+  NEAR_CRITICAL_COND deliberately NOT a gate. Per candidate:
+
+  1. Q_total = Q_des + Σ others.
+  2. spec' = clone(cycleSpec); spec'.loops[coldIdx=0].evaporator = {mode:'imposedLoad',
+     Q:Q_total, flooded:true}.
+  3. cyc = solveSystem(spec', props).
+  4. If !cycleFeasible → 'loop' probe, NO plate solve.
+  5. loop = cyc.loops[0]; flooded = {refrigerant, pressure:loop.Pe}; if commandedChargeKg &&
+     loop.charge: chargeInverse {commandedKg, externalInventoryKg:Σ non-evap items,
+     mdotTotal:loop.massFlow} — exactly selectEffectiveFloodedSpec fromCycle.
+  6. table = buildSatTable(props, refrigerant, 0.4·Pe, 1.6·Pe, 128, 'eos') — exactly
+     prepareFloodedRun.
+  7. cand = {...input, flooded, load:withDesignatedPower(input,index,Q_des), solveFor:undefined}.
+  8. pr = runPlateSimForward(cand, undefined, table, null, null).
+  9. Tj = measureJunction; burnout = measureBurnout(pr, cand, 'chf'); feasible = Tj≤L ∧ !over.
+
+  bindingConstraint at the final infeasible upper bracket: !cycleFeasible ⇒ 'loop'; else Tj>L ⇒
+  'junction'; else 'chf'. Cost: plate-solve count unchanged (~15-20); + 1 cycle solve + 1 128-pt
+  EOS table per candidate ⇒ ≈ +30-50 % wall. No caching in v0.5.
+
+- **D-V5-4 Types / result.**
+  - BindingConstraint += 'loop' (types.ts:956; native already optional<string>).
+  - SolveForResult.loop?: { poolPressure /*Pa*/, poolTemp /*K*/, cycleResidual, cycleConverged } —
+    post-assigned present-IFF-coupled ⇒ 33 goldens gain no key. Native
+    std::optional<SolveForLoopReadout> in types.hpp; serialize in plate_cli_json.cpp present-IFF.
+  - New warning SOLVEFOR_LOOP_LIMITED (severity warning) appended when binding=='loop'; register
+    warnings_registry.cpp + web tests. Reuse SOLVEFOR_LIMIT_UNREACHABLE/NOT_CONVERGED for
+    loop-caused zero/cap edges.
+  - provenance.coupledEngineVersion = 'coupled-0.5.0' (present-IFF coupled); add to
+    currentProvenanceVersions() + provenanceVersionBumped() key list (caseRunner.ts:222-256).
+
+- **D-V5-5 UI (lane C).**
+  - bindingConstraintLabel: 'loop' → "loop capacity" (warning tone; die is under limit, the loop
+    capped it).
+  - New rows when the loop block present: "Pool pressure" (bar), "Pool temperature" (K/°C via
+    units.ts), "Cycle residual".
+  - REPLACE the advisory (same commit, both presenters + manifest): remove
+    bathStringParity.json:160 string; add "Allowable incorporates loop capacity — the cycle was
+    re-solved at each candidate load." and when binding=='loop': "Loop capacity binds: the cycle
+    has no sub-critical operating point above this load."
+  - Apply-to-loop pool fix (milestone δ, optional/cuttable): pool runs (no channels,
+    wettedMode==floodedPool) impose Q = result.totalPower as {mode:'imposedLoad', Q, flooded:true}
+    on the coldplate node (evapDP unchanged/0). Both engines; reason strings byte-verbatim.
+
+- **D-V5-6 Testing / verification.**
+  - Web unit src/engine/coupled/coupled.test.ts (REAL CoolProp via getProps; real-run-path only —
+    hand-assembled presentation state BANNED):
+    - Cascade CHF rig (1hp/1hp R404A/R1150 pot): runCoupledPlateSim → bindingConstraint==='loop'
+      ∧ allowablePower < 620 ∧ cycleConverged at boundary ∧ next-power-up pins Pc_L.
+    - Loop-generous single-stage: binding 'junction'/'chf', ≈ plate-local within tolerance.
+    - Infeasible-at-zero: Σ others alone exceeds capacity → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE.
+    - Determinism double-solve byte-repeat.
+    GUARDED_DIRS += 'coupled'. Native grep-guard: no chrono/rand in libs/coupled.
+  - Goldens/parity (lane D): caseRunner.ts CaseKind 'coupled' (input = {plate, cycleSpec,
+    commandedChargeKg?}); 3 cases (coupled-cascade-r404a-r1150-chf → 'loop', ≪620 W;
+    coupled-singlestage-loopgenerous-junction; coupled-loop-infeasible-at-zero). goldens.test.ts
+    count 33→36; cryoparity dispatch coupled-* → cryo::coupled::runCoupledPlate;
+    COUPLED_ENGINE_VERSION='coupled-0.5.0'. Byte-gate win32/node24, tolerance off-platform;
+    plate-solve count gated exactly, cycle-solve count ±N (PIN_TOL sized to prevent flips).
+  - Native ctest: libs/coupled/tests/coupled_test.cpp (coolprop label) mirroring the four unit
+    cases; solver_thread_test (mailbox), results_panel_model_test (loop block + advisory),
+    bath_string_parity (lanes B/C/D).
+  - Live-rig proof (lane B, CLI): new flags `--plate-coupled --plate-solve-for LABEL:TJ` in
+    plate_e2e_cli.cpp/cli_options.cpp: load rig, compileGraph→SystemSpec, inject solveFor spec,
+    runCoupledPlate, --dump-plate-json. Proof: binding 'loop', allowable < 620 W, sub-critical
+    poolPressure. Rig: scratchpad rig-cascade-pot-ihs.cryostudio.json. solveFor persistence stays
+    OUT of v0.5.
+
+- **D-V5-7 Lanes / milestones / risks.**
+  - Lanes: A engine core (critical path — signatures first: coupled module web+native, helper
+    exports, types, unit tests) · B plumbing (protocol/client/worker; plateSlice runPlate branch
+    compiling spec + commandedChargeKg; SolverThread mailbox; CLI flags) · C UI/manifest · D
+    validation/goldens · E apply-to-loop pool fix (optional).
+  - Milestones: 0.5/α lane A + tests → 0.5/β end-to-end web + native CLI rig proof → 0.5/γ
+    goldens+parity+ONE combined-lens Opus adversarial review → 0.5/δ optional lane E.
+  - Adopted: cold loop index = loops[0]; loop block = 4 fields only.
+  - Risks: (1) cross-engine feasibility-boundary determinism (ulp flips the boundary candidate) →
+    Pc-pin+PIN_TOL authoritative, byte-gate on-platform only, ±N-solve gate; (2) golden
+    byte-freeze regression → present-IFF discipline; coupled is a distinct entry the 33 goldens
+    never call; goldens:check every commit; (3) single-worker perf → EOS-only tables, silent
+    probes, GPU on native, document the cost envelope.
+
+## Gates
+
+Web battery (tsc/vitest/lint/goldens/modules/manifest) with `goldens:check` proving the 33
+existing goldens byte-frozen every commit; native ninja + `ctest -E gpu` (preset
+dev-w64devkit-full) locally, full gpu battery in the release lane. The helper single-sourcing is
+a pure refactor: `runPlateSim` / `simulatePlate` stay byte-identical (the plate goldens +
+`plate::system` ctest are the proof). The coupled module is a DISTINCT engine entry the 33
+existing goldens never call — the present-IFF `loop` block / `coupledEngineVersion` keep every
+non-coupled result byte-frozen.
+
+## Revision notes
+
+- **2026-07-20 — adopted.** Plan authored from the approved design; decisions D-V5-1..7 recorded
+  verbatim. Lane A begins: helper single-sourcing (pure refactor, both engines) → types + registry
+  + serialization (both engines) → coupled module + unit tests (both engines).
