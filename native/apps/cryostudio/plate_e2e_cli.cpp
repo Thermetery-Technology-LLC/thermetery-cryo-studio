@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>  // std::atof (--plate-solve-for TJC parse)
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "bath_fluids.hpp"  // cryo::plate::bathFluidUsesTable (libs/plate/src, reached via CMake)
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/compile.hpp"  // compileGraph (v0.5 --plate-coupled: graph → SystemSpec)
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"
 #include "cryo/plate/sample.hpp"
@@ -29,6 +31,7 @@
 #include "solver_thread.hpp"
 
 #ifdef CRYO_HAVE_COOLPROP
+#include "cryo/coupled/coupled.hpp"  // runCoupledPlate (v0.5 coupled solve-for-power)
 #include "cryo/props.hpp"
 #endif
 
@@ -174,7 +177,53 @@ int runPlateE2eCommand(const Options& opts) {
     }
   }
 
-  if (input->channels.has_value() || needsFloodedPrep || needsBathPrep) {
+  if (opts.plateCoupled) {
+    // v0.5 coupled solve-for-power CLI proof (D-V5-6): inject the --plate-solve-for designation,
+    // compile the graph → SystemSpec (+ambient, exactly beginRunCycle), and call runCoupledPlate —
+    // which re-solves the CYCLE at each candidate load, so the reported allowable is loop-limited.
+    // --plate-solve-for LABEL:TJC splits on the LAST ':' (labels may contain spaces, e.g. "GPU
+    // die", passed quoted); TJC is the junction limit in °C, stored SI (K) like the units boundary.
+    const std::string& sfSpec = opts.plateSolveFor;
+    const std::string::size_type sep = sfSpec.find_last_of(':');
+    if (sfSpec.empty() || sep == std::string::npos || sep == 0 || sep + 1 >= sfSpec.size()) {
+      std::fprintf(stderr,
+                   "plate-e2e: --plate-coupled requires --plate-solve-for LABEL:TJC (TJ in "
+                   "degrees C, e.g. \"GPU die:85\")\n");
+      return 1;
+    }
+    const std::string sfLabel = sfSpec.substr(0, sep);
+    const double sfTjK = std::atof(sfSpec.substr(sep + 1).c_str()) + 273.15;
+    cryo::PlateSimInput coupledInput = *input;
+    coupledInput.solveFor = cryo::SolveForSpec{sfLabel, sfTjK};
+    solvedInput = coupledInput;
+#ifdef CRYO_HAVE_COOLPROP
+    cryo::app::CompileOutput compiled = cryo::app::compileGraph(app.nodes, app.edges);
+    if (!compiled.spec.has_value()) {
+      std::fprintf(stderr, "plate-e2e: --plate-coupled: graph did not compile: %s\n",
+                   compiled.errors.empty() ? "(no error)" : compiled.errors.front().c_str());
+      return 1;
+    }
+    cryo::SystemSpec cycleSpec = std::move(*compiled.spec);
+    cycleSpec.ambient = cryo::AmbientConditions{app.ambient.T, app.ambient.relHumidity};
+    // commandedChargeKg: the cold loop's compiled charge (loops[0].refrigerantCharge is already kg
+    // — grams/1000 at compile). Absent ⇒ no per-candidate chargeInverse (mirror of the store path).
+    std::optional<double> commandedCharge;
+    if (!cycleSpec.loops.empty()) commandedCharge = cycleSpec.loops.front().refrigerantCharge;
+
+    std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+    cryo::coupled::CoupledPlateArgs cargs;
+    cargs.input = coupledInput;
+    cargs.cycleSpec = std::move(cycleSpec);
+    cargs.commandedChargeKg = commandedCharge;
+    cryo::PlateSimResult result =
+        cryo::coupled::runCoupledPlate(cargs, *props, syncBackend.get());
+    app.finishRunPlate(token, std::make_shared<cryo::PlateSimResult>(std::move(result)));
+#else
+    app.failRunPlate(token,
+                     "coupled solve-for-power unavailable — this shell was built without CoolProp. "
+                     "Rebuild with CRYO_BUILD_COOLPROP=ON to re-solve the cycle at each candidate load.");
+#endif
+  } else if (input->channels.has_value() || needsFloodedPrep || needsBathPrep) {
 #ifdef CRYO_HAVE_COOLPROP
     std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
     // preparePlateRun mirrors the web engine.worker runPlate dispatch (channels-by-phase incl. E7ζ
@@ -232,7 +281,9 @@ int runPlateE2eCommand(const Options& opts) {
   }
 
   const std::string syncJson = canonicalPlateResultJson(*sync).dump();
-  if (opts.plateAsync) {
+  // The --plate-async gate compares the plate-auto mailbox to the sync solve; it is not part of the
+  // coupled path (which has its own mailbox, exercised by cryostudio::solver_thread). Skip it there.
+  if (opts.plateAsync && !opts.plateCoupled) {
     SolverThread solver;
     if (syncBackend != nullptr) solver.setInjectedBackend(syncBackend.get());
     solver.submitPlateAuto(*input);
