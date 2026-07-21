@@ -71,7 +71,9 @@ std::optional<WindowPlateSubmission> WindowAsyncController::beginPlateRun(
     cryo::app::AppState& app) {
   std::optional<cryo::app::PlateRunRequest> run = app.beginRunPlate();
   if (!run.has_value()) return std::nullopt;
-  return WindowPlateSubmission{std::move(run->input), run->token};
+  // v0.5 (D-V5-2): carry the coupled routing decision through to the shell submit seam.
+  return WindowPlateSubmission{std::move(run->input), run->token,
+                               std::move(run->coupledCycleSpec), run->commandedChargeKg};
 }
 
 WindowAsyncEffects WindowAsyncController::advance(

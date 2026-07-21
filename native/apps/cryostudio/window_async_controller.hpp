@@ -63,6 +63,11 @@ struct WindowCycleSubmission {
 struct WindowPlateSubmission {
   cryo::PlateSimInput input;
   cryo::app::EngineJobToken token;
+  /// v0.5 coupled solve-for-power (D-V5-2): carried from PlateRunRequest. Present ⇒ the shell routes
+  /// this submission to SolverThread::submitPlateCoupled (re-solve the cycle at each candidate
+  /// load); absent ⇒ the byte-identical submitPlateAuto path.
+  std::optional<cryo::SystemSpec> coupledCycleSpec;
+  std::optional<double> commandedChargeKg;
 };
 
 enum class WindowAsyncNotice {

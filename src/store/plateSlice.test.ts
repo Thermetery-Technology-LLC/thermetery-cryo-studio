@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const engine = vi.hoisted(() => ({
   runPlate: vi.fn(),
+  runCoupledPlate: vi.fn(),
 }));
 
 vi.mock('../engine/worker/client', () => ({ getEngine: () => engine }));
@@ -193,6 +194,7 @@ function createHarness(options: {
 
 beforeEach(() => {
   engine.runPlate.mockReset();
+  engine.runCoupledPlate.mockReset();
 });
 
 describe('plateSlice run lifecycle', () => {
@@ -509,6 +511,70 @@ describe('plateSlice run lifecycle', () => {
     });
     await harness.get().runPlate();
     expect(harness.get().plate.resultPresentationProvenance?.poolFromCycle).toBe(false);
+  });
+
+  // v0.5 (D-V5-2): a From-cycle flooded-pool solve-for is bound by the attached cycle, so runPlate
+  // must route to the coupled engine (runCoupledPlateSim on the worker) instead of the plate-local
+  // solve. REAL run path: the graph compiles through compileGraph exactly as the cycle slice does,
+  // the store forwards the compiled+ambient cycleSpec and the mirror-of-selectEffectiveFloodedSpec
+  // commandedChargeKg, and the pool-from-cycle provenance stays intact. Uses a real demo graph so
+  // the compile is genuine (no hand-assembled spec).
+  it('v0.5: a From-cycle flooded-pool solve-for routes to the coupled engine with a compiled cycle spec', async () => {
+    const demo = demos.find((candidate) => candidate.id === 'r290-chiller-1kw');
+    if (!demo) throw new Error('single-stage demo fixture missing');
+    // The cold loop id is the compressor id (compile pins loop.id = comp.id); stamp a commanded
+    // charge on it so commandedChargeKg = grams/1000 mirrors selectEffectiveFloodedSpec's source.
+    const nodes = demo.nodes.map((node) =>
+      node.id === 'demo1-comp'
+        ? ({ ...node, data: { ...node.data, refrigerantCharge: 500 } } as PartNode)
+        : node,
+    );
+    const cycleResult = solvedCycle('demo1-comp', 875);
+    const coupledResult: PlateSimResult = {
+      ...plateResult,
+      solveForResult: {
+        label: 'die',
+        method: 'bisection',
+        solves: 18,
+        converged: true,
+        allowablePower: 269,
+        achievedJunctionTemp: 300,
+        bindingConstraint: 'loop',
+        loop: { poolPressure: 3e5, poolTemp: 250, cycleResidual: 0, cycleConverged: true },
+      },
+    };
+    engine.runCoupledPlate.mockResolvedValueOnce(coupledResult);
+    const harness = createHarness({
+      nodes,
+      edges: demo.edges,
+      cycleResult,
+      plate: {
+        wettedMode: 'floodedPool',
+        channels: { ...defaultPlateChannelsUI(), source: 'fromCycle' },
+        solveFor: { enabled: true, label: 'die', maxJunctionTemp: 358.15 },
+      },
+    });
+    harness.set({ ambient: { T: 300, relHumidity: 0.5 } });
+
+    await harness.get().runPlate();
+
+    // Routed to the coupled engine; the plate-local path is NOT taken.
+    expect(engine.runPlate).not.toHaveBeenCalled();
+    expect(engine.runCoupledPlate).toHaveBeenCalledOnce();
+    const [inputArg, cycleSpecArg, commandedChargeArg] = engine.runCoupledPlate.mock.calls[0];
+    expect(inputArg.wettedMode).toBe('floodedPool');
+    expect(inputArg.flooded).toBeDefined(); // resolved from-cycle pool seed (loops[0] refrigerant + Pe)
+    expect(inputArg.solveFor).toEqual({ label: 'die', maxJunctionTemp: 358.15 });
+    // A genuine compileGraph spec, with ambient attached exactly as the cycle slice does.
+    expect(cycleSpecArg.loops.length).toBeGreaterThan(0);
+    expect(cycleSpecArg.ambient).toEqual({ T: 300, relHumidity: 0.5 });
+    // commandedChargeKg = 500 g / 1000 (mirror of selectEffectiveFloodedSpec's compressor source).
+    expect(commandedChargeArg).toBe(0.5);
+    // The coupled result publishes through the SAME store path, provenance unchanged.
+    expect(harness.get().plate.result).toBe(coupledResult);
+    expect(harness.get().plate.resultPresentationProvenance?.poolFromCycle).toBe(true);
+    expect(harness.get().plate.running).toBe(false);
+    expect(harness.get().engineCoordinator.active).toBeNull();
   });
 });
 

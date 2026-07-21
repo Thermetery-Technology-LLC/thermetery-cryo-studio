@@ -1107,7 +1107,42 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
                              input->flooded.has_value() &&
                              plate.channels.source == ChannelsSource::FromCycle;
   activePlatePresentationProvenance_ = std::move(provenance);
-  return PlateRunRequest{std::move(*input), started->token};
+  PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
+  // v0.5 coupled routing (D-V5-2), mirror of plateSlice.ts runPlate: a From-cycle flooded-pool
+  // solve-for is bound by the attached cycle, so the submit seam re-solves the CYCLE at each
+  // candidate load. AUTOMATIC (no new toggle) when wettedMode floodedPool ∧ channels.source
+  // fromCycle ∧ the pool spec resolved (fromCycle needs a solved loops[0]) ∧ solveFor present.
+  // Compile the graph exactly as beginRunCycle does (compileGraph + ambient attach); a graph that
+  // no longer compiles leaves coupledCycleSpec absent ⇒ the byte-identical plate path.
+  if (plate.wettedMode == WettedMode::FloodedPool &&
+      plate.channels.source == ChannelsSource::FromCycle && req.input.flooded.has_value() &&
+      req.input.solveFor.has_value()) {
+    CompileOutput compiled = compileGraph(nodes, edges);
+    if (compiled.spec.has_value()) {
+      SystemSpec spec = std::move(*compiled.spec);
+      spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
+      req.coupledCycleSpec = std::move(spec);
+      req.commandedChargeKg = commandedChargeKgForColdLoop();
+    }
+  }
+  return req;
+}
+
+// v0.5 (D-V5-1): the commanded charge (kg) of the cold loop's compressor — the scalar
+// runCoupledPlate needs for the per-candidate chargeInverse. Mirror of effectiveFloodedSpec's
+// compressor source: the loop id IS the owning compressor id (compile pins loop.id = comp.id), so
+// the charge is read from loops[0]'s own compressor, never a sibling circuit's.
+std::optional<double> AppState::commandedChargeKgForColdLoop() const {
+  if (!(cycleResult && cycleResult->ok && !cycleResult->loops.empty())) return std::nullopt;
+  const LoopResult& loop = cycleResult->loops[0];
+  for (const PartNode& n : nodes) {
+    if (n.id == loop.loopId && kindOf(n.data) == PartKind::Compressor) {
+      const std::optional<double> chargeG = std::get<CompressorData>(n.data).refrigerantCharge;
+      if (chargeG.has_value() && *chargeG > 0) return *chargeG / 1000.0;
+      return std::nullopt;
+    }
+  }
+  return std::nullopt;
 }
 
 // setPlateProgress (plateSlice.ts progress callback): both source token and captured

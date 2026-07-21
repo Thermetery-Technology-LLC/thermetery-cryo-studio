@@ -304,6 +304,25 @@ export function selectEffectiveFloodedSpec(
 }
 
 /**
+ * v0.5 coupled solve-for-power (D-V5-1): the commanded system charge (kg) for the cold loop's
+ * compressor — the scalar `runCoupledPlateSim` needs for the per-candidate chargeInverse. Mirrors
+ * `selectEffectiveFloodedSpec` fromCycle EXACTLY: the loop id IS the owning compressor id (compile
+ * pins loop.id = comp.id), so the commanded charge is read from loops[0]'s own compressor, never a
+ * sibling circuit's. Returns undefined when there is no solved cold loop or the compressor carries
+ * no positive commanded charge (⇒ runCoupledPlateSim attaches no chargeInverse). The coupled route
+ * is only taken when `input.flooded` resolved from-cycle, so a solved loops[0] always exists there.
+ */
+export function selectCommandedChargeKg(state: PlateSelectorState): number | undefined {
+  const loop = state.cycleResult?.ok ? state.cycleResult.loops[0] : undefined;
+  if (!loop) return undefined;
+  const compressor = state.nodes.find(
+    (node) => node.id === loop.loopId && node.data.kind === 'compressor',
+  );
+  const chargeG = (compressor?.data as { refrigerantCharge?: number } | undefined)?.refrigerantCharge;
+  return typeof chargeG === 'number' && chargeG > 0 ? chargeG / 1000 : undefined;
+}
+
+/**
  * Assemble the optional E7δ bath runtime input (LN2 pot / dry-ice bath). Runtime-only — the
  * store re-derives it from the persisted PlateChannelsUI bath keys (the FloodedPoolSpec
  * pattern). null outside 'bath' mode, or when no seal is set (a bath needs a top-seal to
