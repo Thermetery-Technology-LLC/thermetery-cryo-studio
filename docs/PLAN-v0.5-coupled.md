@@ -413,3 +413,60 @@ The coupled orchestrator's shared leading probe evaluates the cycle at
   `dev-w64devkit-full` ninja + `ctest -E gpu`; plus the LIVE CLI proof on
   `scratchpad/rig-cascade-pot-ihs.cryostudio.json` (multi-source regression, ≈269 W 'loop') and a
   constructed sole-source variant (`scratchpad/rig-solesource-proof.json`).
+
+### v0.5.1 adversarial review disposition (`scratchpad/review-v051.txt`)
+
+Verdict: **PASS-WITH-CONDITIONS — 1 MAJOR / 1 MINOR / 4 NOTE.** The fix is correct and faithfully
+mirrored for the configuration the field report, every unit test, and all 4 goldens exercise
+(a From-cycle flooded pool whose cold-loop absorber is a COLD-PLATE node ⇒ evaporator mode
+`imposedLoad`, Q_ref > 0). MAJOR-1 fixed exactly; MINOR-1 recorded (genuinely unconstructible, with
+evidence); NOTE-1..4 accepted.
+
+- **MAJOR-1 (FIXED — thermal/UA cold-loop evaporator collapsed Q_ref to 0).** A **thermal** (UA)
+  cold-loop evaporator NODE is reachable via the coupled route — `selectEffectiveFloodedSpec`
+  fromCycle binds the From-cycle pool to `loops[0].Pe` regardless of absorber kind
+  (`plateInput.ts:273-296`), and `compile.ts:525-535` emits evaporator mode `'thermal'` for an
+  evaporator node vs `'imposedLoad'` for a cold-plate node. The old `referenceLoad` returned
+  `Q_ref = 0` for thermal, which (a) restricted turndown to exactly `Q_total == 0` and (b) — via the
+  `Q_ref > 0` seed-reconstruction gate — **voided the documented CLI seed-pool reconstruction**, so a
+  sole-source thermal rig on the raw `--plate-coupled` path (no pre-snapshotted `input.flooded`)
+  re-leaked the ORIGINAL defects (false 0 W + 'loop' + `FLOODED_TABLE/SOURCE_MISSING`). Fixed per the
+  reviewer's option 1 (both engines, identical arithmetic, `index.ts` `resolveReference` ↔
+  `coupled.cpp` `resolveReference`/`ReferenceCtx`): **Q_ref is now honest for thermal** — solve the
+  cycle **as-given** ONCE and read the SOLVED cold-loop heat `loops[0].Qevap` (imposedLoad still reads
+  the exact spec Q with no solve); and the **`Q_ref > 0` gate is dropped** — `!input.flooded` always
+  reconstructs the seed (thermal reuses the as-given reference solve's cold loop directly; imposedLoad
+  solves at Q_ref, matching the per-candidate imposedLoad solves). Coverage added (web + native): a
+  thermal single-stage sole-source run with `input.flooded` ABSENT now returns a POSITIVE allowable
+  (measured 627 W, CHF-bound) with no `FLOODED_*_MISSING` and no false `SOLVEFOR_LIMIT_UNREACHABLE`.
+  **Byte-transparent to all 4 goldens** (every golden is imposedLoad ⇒ takes the exact-spec-Q branch,
+  no as-given solve, Q_ref=300 unchanged): `goldens:check` 37/37; native coupled parity unchanged
+  (269.40/269.38 loop, 0/0, 39.25/39.25, 329.39/329.39). **No `COUPLED_ENGINE_VERSION` bump.**
+- **MINOR-1 (RECORDED — a turndown-FINAL rig is unconstructible for a physically-monotone loop).**
+  D-V5.1-5(d)'s promised test (a returned answer with `loop.cycleConverged === false` ∧
+  `loop.poolPressure ===` the reference Pe) cannot be built. **Proof:** for the returned answer to land
+  in the turndown region (`Q* < turndown floor`), every probed power ≥ floor must be infeasible — but
+  turndown probes evaluate Tj against the WARM reference (seed) pool while just-above-floor converged
+  probes use the SOLVED pool, which by the monotone "higher load ⇒ higher Pe ⇒ warmer pool" property
+  (review NOTE-3) is COLDER than the reference for every load below Q_ref. So any `maxJunctionTemp`
+  that makes the zero probe feasible (`≥ Tj(0, seed)`) also makes the just-above-floor converged probe
+  feasible (`Tj < Tj(0, seed) ≤ maxJ`), and the bisection returns the converged/loop boundary, never a
+  turndown-final; conversely `maxJ < Tj(0, seed)` hits the leading `t0.Tj > Tlimit` branch → 0 W
+  immediately. **Evidence:** an 18-point junction-limit sweep against the reference pool (Te 203.4 K):
+  every feasible limit 205–250 K bound in the CONVERGED region (`cycleConverged=true`, allowable
+  229–329 W) — none turndown-final. The seed-pool loop-readout branch
+  (`attachLoopReadout` poolSource='seed') is therefore a **defensive fallback** (dead for a monotone
+  loop) — retained because it is correct and cannot mislead the UI (review NOTE-1: `cycleConverged=false`
+  ⇒ the presenter suppresses the pool rows to an em dash); the turndown seed-POOL usage itself IS
+  covered (the `!input.flooded` sole-source + thermal tests prove the zero probe consumes the
+  reconstructed seed pool, else the answer collapses to 0 W).
+- **NOTE-1 (accepted).** Turndown-final readout cannot mislead the UI — confirmed; no change.
+- **NOTE-2 (accepted).** Reconstruction determinism/cost OK; the unresolved-seed fallback (revert to
+  old 0-W behavior, no crash) is safe — now only reachable if the as-given/thermal reference solve
+  itself fails (a broken rig), not via Q_ref=0 (fixed by MAJOR-1).
+- **NOTE-3 (accepted).** "Only under-report, never over-report" holds; magnitude bounded to a few W —
+  rests on the monotone Pe↑ assumption (holds for the single-stage + cascade closures), noted for any
+  future loop model that inverts it.
+- **NOTE-4 (accepted).** Seed `poolTemp` provenance differs (`TdewAtP` for a caller-snapshot pool vs
+  `cold.Te` for a reconstructed one); both are Tdew at Pe, immaterial (suppressed in the UI, not
+  byte-gated), and web/native are internally consistent.

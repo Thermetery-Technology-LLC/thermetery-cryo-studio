@@ -205,6 +205,24 @@ const SINGLE_GENEROUS_SPEC: SystemSpec = {
   ],
 };
 
+// A single-stage R134a loop with a THERMAL (UA) cold-loop evaporator — the MAJOR-1 input class the
+// compiler emits for an EVAPORATOR node (vs a cold-plate node's imposedLoad). Its load is NOT in the
+// spec; the coupled module solves the cycle AS-GIVEN to recover Q_ref (= solved Qevap) + the reference
+// pool. Solved reference: Qevap ≈ 409 W, Pe ≈ 78.9 kPa, Te ≈ 241.7 K.
+const THERMAL_SINGLE_SPEC: SystemSpec = {
+  kind: 'single',
+  loops: [
+    {
+      id: 'loop-thermal',
+      refrigerant: 'R134a',
+      compressor: { displacement: 1.5e-5, speed: 50, etaVolumetric: 0.9, etaIsentropic: 0.7, heatLossFraction: 0.1 },
+      condenser: { UA: 800, mediumInletT: 300, mediumFlowCapacity: 3000, subcooling: 3 },
+      evaporator: { mode: 'thermal', UA: 60, mediumInletT: 250, mediumFlowCapacity: 150 },
+      expansion: { kind: 'txv', superheat: 5 },
+    },
+  ],
+};
+
 describe('coupled solve-for-power — sole-source / zero-load turndown (D-V5.1)', () => {
   // The v0.5.1 field report: a SOLE-SOURCE From-cycle flooded pool. The shared leading probe evaluates
   // the cycle at Q_total = Q_des(0) + Σothers = 0 W; with no other sources solveSystem rejects the
@@ -272,6 +290,28 @@ describe('coupled solve-for-power — sole-source / zero-load turndown (D-V5.1)'
       { ...cascadeSpec, loops: cascadeSpec.loops.map((lp, i) => (i === 0 ? { ...lp, evaporator: { mode: 'imposedLoad' as const, Q: Qref, flooded: true } } : lp)) },
       props,
     );
+    expect(ref.loops[0].Pe).toBeGreaterThan(0);
+  }, 240_000);
+
+  it('MAJOR-1: a THERMAL/UA cold-loop evaporator resolves Q_ref from the SOLVED load and reconstructs the seed pool (no CLI re-leak)', () => {
+    // A thermal (UA) cold-loop evaporator NODE is reachable via the coupled route
+    // (selectEffectiveFloodedSpec binds the From-cycle pool to loops[0].Pe regardless of absorber
+    // kind). Pre-fix referenceLoad returned Q_ref=0 for thermal → with input.flooded ABSENT (the raw
+    // --plate-coupled / native-direct path) the seed reconstruction was skipped and the ORIGINAL
+    // defects re-leaked (false 0 W + FLOODED_TABLE/SOURCE_MISSING). The fix solves the cycle as-given,
+    // takes Q_ref = the solved cold-loop Qevap, and reconstructs the reference pool from that solve.
+    const input: PlateSimInput = { ...rigInput('GPU die', 358.15, soleDie()), flooded: undefined };
+    const r = runCoupledPlateSim({ input, cycleSpec: THERMAL_SINGLE_SPEC }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.allowablePower).toBeGreaterThan(0); // NOT the pre-fix false 0 W
+    expect(['junction', 'chf', 'loop']).toContain(sfr!.bindingConstraint);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_TABLE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_SOURCE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(false);
+    // Q_ref for a thermal loop is the SOLVED cold-loop heat; the reconstructed pool is its Pe (both > 0).
+    const ref = solveSystem(THERMAL_SINGLE_SPEC, props);
+    expect(ref.loops[0].Qevap).toBeGreaterThan(0);
     expect(ref.loops[0].Pe).toBeGreaterThan(0);
   }, 240_000);
 

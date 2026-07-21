@@ -124,15 +124,30 @@ std::optional<cryo::SatTable> tableFor(cryo::PropsAPI& props, const cryo::Floode
   return table;
 }
 
-// Q_ref (D-V5.1-1): the reference load the seed cycle converged at — the cold-loop imposed evaporator
-// load in the compiled cycleSpec. 0 when the cold-loop evaporator is not an imposed load (defensive).
-double referenceLoad(const cryo::SystemSpec& cycleSpec) {
-  if (kColdLoopIndex >= cycleSpec.loops.size()) return 0;
-  const std::optional<cryo::EvaporatorSpec>& evOpt = cycleSpec.loops[kColdLoopIndex].evaporator;
-  if (!evOpt.has_value()) return 0;
-  if (const auto* imp = std::get_if<cryo::EvaporatorImposedLoad>(&*evOpt))
-    return std::isfinite(imp->Q) ? imp->Q : 0.0;
-  return 0;
+// Q_ref + the reference solve (D-V5.1-1; MAJOR-1 v0.5.1 review), mirror of resolveReference (index.ts).
+// imposedLoad (COLD-PLATE node): Q_ref = the imposed evaporator Q (exact, no solve). thermal / UA
+// (EVAPORATOR node): solve the cycle AS-GIVEN once and read the SOLVED cold-loop heat (loops[0].Qevap)
+// as Q_ref; that same solve's cold loop is the reference pool (returned so SeedPoolCache reuses it — no
+// second solve). Before this fix a thermal loop returned Q_ref=0, collapsing the turndown interval to
+// Q_total==0 AND (via the old Q_ref>0 seed gate) voiding the CLI seed-pool reconstruction.
+struct ReferenceCtx {
+  double Qref{0};
+  std::optional<cryo::SystemResult> referenceSolve;
+};
+ReferenceCtx resolveReference(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props) {
+  if (kColdLoopIndex < cycleSpec.loops.size()) {
+    const std::optional<cryo::EvaporatorSpec>& evOpt = cycleSpec.loops[kColdLoopIndex].evaporator;
+    if (evOpt.has_value()) {
+      if (const auto* imp = std::get_if<cryo::EvaporatorImposedLoad>(&*evOpt))
+        if (std::isfinite(imp->Q)) return {imp->Q, std::nullopt};
+    }
+  }
+  cryo::SystemResult referenceSolve = cryo::cycle::solveSystem(cycleSpec, props);  // as-given
+  double Qref = 0;
+  if (kColdLoopIndex < referenceSolve.loops.size() &&
+      std::isfinite(referenceSolve.loops[kColdLoopIndex].Qevap))
+    Qref = referenceSolve.loops[kColdLoopIndex].Qevap;
+  return {Qref, std::move(referenceSolve)};
 }
 
 // The reference (seed) pool for turndown-region probes + the empty-loops decoration fallback
@@ -146,6 +161,7 @@ struct SeedPoolCache {
   std::optional<double> commandedChargeKg;
   cryo::PropsAPI& props;
   double Qref;
+  std::optional<cryo::SystemResult> referenceSolve;  // the as-given thermal reference solve (MAJOR-1)
   bool resolved{false};
   std::optional<cryo::FloodedPoolSpec> flooded{};
   std::optional<cryo::SatTable> table{};
@@ -155,11 +171,22 @@ struct SeedPoolCache {
     if (resolved) return;
     resolved = true;
     flooded = input.flooded;
-    if (!flooded.has_value() && Qref > 0) {
-      const cryo::SystemResult ref = cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qref), props);
-      if (kColdLoopIndex < ref.loops.size() && std::isfinite(ref.loops[kColdLoopIndex].Pe)) {
-        flooded = floodedFromLoop(ref.loops[kColdLoopIndex], commandedChargeKg);
-        poolTemp = ref.loops[kColdLoopIndex].Te;  // dew temperature at Pe
+    if (!flooded.has_value()) {
+      // Reconstruct the reference pool when the caller did not snapshot one (the CLI/native path).
+      // Thermal: reuse the as-given reference solve (MAJOR-1 — no Q_ref>0 gate). imposedLoad: solve the
+      // cycle at Q_ref, matching the per-candidate imposedLoad solves.
+      std::optional<cryo::SystemResult> refLocal;
+      const cryo::SystemResult* ref = nullptr;
+      if (referenceSolve.has_value()) {
+        ref = &*referenceSolve;
+      } else if (Qref > 0) {
+        refLocal = cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qref), props);
+        ref = &*refLocal;
+      }
+      if (ref != nullptr && kColdLoopIndex < ref->loops.size() &&
+          std::isfinite(ref->loops[kColdLoopIndex].Pe)) {
+        flooded = floodedFromLoop(ref->loops[kColdLoopIndex], commandedChargeKg);
+        poolTemp = ref->loops[kColdLoopIndex].Te;  // dew temperature at Pe
       }
     }
     if (flooded.has_value() && std::isfinite(flooded->pressure)) {
@@ -259,8 +286,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const std::optional<double>& commandedChargeKg = args.commandedChargeKg;
 
   // --- Q_ref + the reference (seed) pool, established up front (independent of the designation) ----
-  const double Qref = referenceLoad(cycleSpec);
-  SeedPoolCache seedCache{input, cycleSpec, commandedChargeKg, props, Qref};
+  ReferenceCtx refCtx = resolveReference(cycleSpec, props);
+  const double Qref = refCtx.Qref;
+  SeedPoolCache seedCache{input, cycleSpec, commandedChargeKg, props, Qref, std::move(refCtx.referenceSolve)};
 
   // --- designation validation: the label must match EXACTLY ONE source (mirror runCoupledPlateSim) --
   std::vector<std::size_t> matches;

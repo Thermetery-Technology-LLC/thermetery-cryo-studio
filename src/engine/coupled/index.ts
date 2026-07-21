@@ -141,15 +141,29 @@ function tableFor(props: PropsAPI, flooded: FloodedPoolSpec): SatTable | null {
 }
 
 /**
- * Q_ref (D-V5.1-1): the reference load the seed cycle converged at — the cold-loop imposed evaporator
- * load in the compiled cycleSpec (the load the user last solved). 0 when the cold-loop evaporator is
- * not an imposed load (defensive: then no Q_total is ever < Q_ref ⇒ the pre-v0.5.1 "any failure is
- * capacity" behavior, safe). The seed cycle converged at Q_ref by construction, so Q_ref ≥ the loop's
- * turndown floor and rising-load monotonicity ⇒ every cycle failure above Q_ref is a genuine pin.
+ * Q_ref + the reference solve (D-V5.1-1; MAJOR-1 v0.5.1 review). Q_ref is the reference load the seed
+ * cycle converged at — the load the user last solved. The seed cycle converged at Q_ref by
+ * construction, so Q_ref ≥ the loop's turndown floor and rising-load monotonicity ⇒ every cycle
+ * failure above Q_ref is a genuine pin.
+ *
+ * Two cold-loop absorber kinds reach the coupled route (selectEffectiveFloodedSpec binds the
+ * From-cycle pool to loops[0].Pe regardless of absorber kind, plateInput.ts):
+ *  - imposedLoad (a COLD-PLATE node, compile.ts): Q_ref = the imposed evaporator Q (exact, no solve).
+ *  - thermal / UA (an EVAPORATOR node, compile.ts): the load is NOT in the spec — solve the cycle
+ *    AS-GIVEN once and read the SOLVED cold-loop heat (loops[0].Qevap) as Q_ref; that same solve's
+ *    cold loop is the reference pool (returned so makeSeedPool reuses it — no second solve). Before
+ *    this fix referenceLoad returned 0 for thermal, which collapsed the turndown interval to exactly
+ *    Q_total==0 AND (via the old Q_ref>0 seed gate) voided the CLI seed-pool reconstruction, so a
+ *    sole-source thermal rig on raw --plate-coupled re-leaked the original 0-W + FLOODED_TABLE_MISSING
+ *    defects.
  */
-function referenceLoad(cycleSpec: SystemSpec): number {
+function resolveReference(cycleSpec: SystemSpec, props: PropsAPI): { Qref: number; referenceSolve?: SystemResult } {
   const ev = cycleSpec.loops[COLD_LOOP_INDEX]?.evaporator;
-  return ev && ev.mode === 'imposedLoad' && Number.isFinite(ev.Q) ? ev.Q : 0;
+  if (ev && ev.mode === 'imposedLoad' && Number.isFinite(ev.Q)) return { Qref: ev.Q };
+  const referenceSolve = solveSystem(cycleSpec, props); // as-given: the thermal evaporator sets the load
+  const cold = referenceSolve.loops[COLD_LOOP_INDEX];
+  const Qref = cold && Number.isFinite(cold.Qevap) ? cold.Qevap : 0;
+  return { Qref, referenceSolve };
 }
 
 /** The reference (seed) pool used for turndown-region probes + the empty-loops decoration fallback. */
@@ -173,15 +187,20 @@ function makeSeedPool(
   commandedChargeKg: number | undefined,
   props: PropsAPI,
   Qref: number,
+  referenceSolve: SystemResult | undefined,
 ): () => SeedPool {
   let resolved: SeedPool | undefined;
   return () => {
     if (resolved === undefined) {
       let flooded: FloodedPoolSpec | undefined = input.flooded;
       let poolTemp = Number.NaN;
-      if (!flooded && Qref > 0) {
-        const ref = solveSystem(withImposedLoad(cycleSpec, Qref), props);
-        const cold = ref.loops[COLD_LOOP_INDEX];
+      if (!flooded) {
+        // Reconstruct the reference pool when the caller did not snapshot one (the CLI/native-direct
+        // path). Thermal: reuse the as-given reference solve (MAJOR-1 — NO Q_ref>0 gate, so a thermal
+        // loop whose Q_ref is a solved load still reconstructs). imposedLoad: solve the cycle at Q_ref,
+        // matching the per-candidate imposedLoad solves.
+        const ref = referenceSolve ?? (Qref > 0 ? solveSystem(withImposedLoad(cycleSpec, Qref), props) : undefined);
+        const cold = ref?.loops[COLD_LOOP_INDEX];
         if (cold && Number.isFinite(cold.Pe)) {
           flooded = floodedFromLoop(cold, commandedChargeKg);
           poolTemp = cold.Te; // dew temperature at Pe — the loop readout convention
@@ -254,8 +273,8 @@ export function runCoupledPlateSim(
   const spec = input.solveFor;
 
   // --- Q_ref + the reference (seed) pool, established up front (independent of the designation) ----
-  const Qref = referenceLoad(cycleSpec);
-  const getSeed = makeSeedPool(input, cycleSpec, commandedChargeKg, props, Qref);
+  const { Qref, referenceSolve } = resolveReference(cycleSpec, props);
+  const getSeed = makeSeedPool(input, cycleSpec, commandedChargeKg, props, Qref, referenceSolve);
 
   // --- designation validation: the label must match EXACTLY ONE source (mirror runPlateSim) -----
   const matches: number[] = [];

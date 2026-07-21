@@ -175,6 +175,32 @@ cryo::SystemSpec singleGenerousSpec() {
   return spec;
 }
 
+// A single-stage R134a loop with a THERMAL (UA) cold-loop evaporator (the MAJOR-1 input class): the
+// load is NOT in the spec, so the coupled module solves the cycle as-given to recover Q_ref = solved
+// Qevap + the reference pool. Solved reference ≈ Qevap 409 W, Pe 78.9 kPa, Te 241.7 K.
+cryo::SystemSpec thermalSingleSpec() {
+  cryo::SystemSpec spec;
+  spec.kind = cryo::SystemKind::Single;
+  cryo::LoopSpec loop;
+  loop.id = "loop-thermal";
+  loop.refrigerant = "R134a";
+  loop.compressor = compressor(1.5e-5, 50, 0.9, 0.0, 0.7, 0.1);
+  loop.expansion = cryo::ExpansionTxv{5};
+  cryo::CondenserParams cond;
+  cond.UA = 800;
+  cond.mediumInletT = 300;
+  cond.mediumFlowCapacity = 3000;
+  cond.subcooling = 3;
+  loop.condenser = cond;
+  cryo::EvaporatorThermal ev;
+  ev.UA = 60;
+  ev.mediumInletT = 250;
+  ev.mediumFlowCapacity = 150;
+  loop.evaporator = ev;
+  spec.loops = {loop};
+  return spec;
+}
+
 bool hasWarning(const cryo::PlateSimResult& r, const char* code) {
   for (const cryo::SimWarning& w : r.warnings)
     if (w.code == code) return true;
@@ -343,6 +369,30 @@ int main() {
               "coupled sole-source (no seed): no raw FLOODED_TABLE_MISSING");
     ct::check(!hasWarning(r, "FLOODED_SOURCE_MISSING"),
               "coupled sole-source (no seed): no FLOODED_SOURCE_MISSING");
+  }
+
+  // (h) v0.5.1 MAJOR-1: a THERMAL/UA cold-loop evaporator resolves Q_ref from the SOLVED load and
+  // reconstructs the seed pool with input.flooded ABSENT (the raw CLI / native-direct path). Pre-fix
+  // Q_ref=0 for thermal skipped reconstruction => the original 0-W + FLOODED_*_MISSING re-leak.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, soleDie());
+    args.input.flooded = std::nullopt;  // no pre-snapshot — the CLI/native-direct path
+    args.cycleSpec = thermalSingleSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled thermal cold-loop: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 0,
+                "coupled thermal cold-loop: allowable > 0 (Q_ref from solved load, seed reconstructed)",
+                std::to_string(s.allowablePower.value_or(-1)));
+    }
+    ct::check(!hasWarning(r, "FLOODED_TABLE_MISSING"),
+              "coupled thermal cold-loop: no raw FLOODED_TABLE_MISSING");
+    ct::check(!hasWarning(r, "FLOODED_SOURCE_MISSING"),
+              "coupled thermal cold-loop: no FLOODED_SOURCE_MISSING");
+    ct::check(!hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
+              "coupled thermal cold-loop: no false SOLVEFOR_LIMIT_UNREACHABLE");
   }
 
   return ct::exitCode();
