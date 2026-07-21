@@ -105,6 +105,7 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       "cryostudio::cycle_demo1",
       "cryostudio::cycle_demo2",
       "cryostudio::workshop_route_cycle",
+      "coupled::coupled_golden",  // v0.5 (D-V5-6): the coupled solve-for-power system parity gate.
   };
   // Valid kind->gate routings for a `delegated` case. The plate::*/cycle:: gates discover their
   // case list from this ledger (systemCaseIdsForGate), so a case delegated to them is guaranteed
@@ -128,6 +129,10 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       {"plate-sp", {"plate::singlephase_golden_test"}},
       {"plate-tec", {"plate::tec_golden_test"}},
       {"plate-sc", {"plate::supercritical_golden_test"}},
+      // v0.5 (D-V5-6): coupled solve-for-power cases are delegated to the coupled system parity gate
+      // (runCoupledPlate re-solves the cycle per candidate — the cryoparity inline runners only cover
+      // cycle + E0 conduction, so coupled follows the flooded/bath/e1 delegated precedent).
+      {"plate-coupled", {"coupled::coupled_golden"}},
   };
   const fs::path root = validationRoot();
   const nlohmann::json doc = loadJsonFile(root / "golden" / "native-ownership.json");

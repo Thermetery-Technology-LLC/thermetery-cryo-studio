@@ -165,6 +165,21 @@
       "kind": "plate-tec",
       "ledgerMode": "delegated",
       "nativeGate": "plate::tec_golden_test"
+    },
+    "coupled-cascade-r404a-r1150-chf": {
+      "kind": "plate-coupled",
+      "ledgerMode": "delegated",
+      "nativeGate": "coupled::coupled_golden"
+    },
+    "coupled-singlestage-loopgenerous-junction": {
+      "kind": "plate-coupled",
+      "ledgerMode": "delegated",
+      "nativeGate": "coupled::coupled_golden"
+    },
+    "coupled-loop-infeasible-at-zero": {
+      "kind": "plate-coupled",
+      "ledgerMode": "delegated",
+      "nativeGate": "coupled::coupled_golden"
     }
   }
 }

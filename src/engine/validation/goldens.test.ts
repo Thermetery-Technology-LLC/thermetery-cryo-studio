@@ -80,16 +80,25 @@ describe('validation ledger — golden byte-gate', () => {
     // E8γ goldens (plate-e8-aeb-ihs = allExceptBase + slab pins D-E8γ-1;
     // plate-e8-flooded-ihs-r1150 = flooded + slab + EOS-only R1150 pins D-E8γ-1/2/4) + 1
     // D-V4-8 flooded solve-for CHF-binding golden (plate-flooded-solvefor-chf-r1150 —
-    // allowable power is Zuber-CHF-bound, bindingConstraint 'chf', junction below the limit).
-    expect(caseFiles.length).toBe(33);
+    // allowable power is Zuber-CHF-bound, bindingConstraint 'chf', junction below the limit) + 3
+    // v0.5 coupled solve-for-power goldens (D-V5-6: coupled-cascade-r404a-r1150-chf → loop-limited
+    // allowable 269 W ('loop'); coupled-singlestage-loopgenerous-junction → plate-limited
+    // ('junction'); coupled-loop-infeasible-at-zero → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE).
+    expect(caseFiles.length).toBe(36);
   });
+
+  // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every
+  // candidate (no caching in v0.5, D-V5-3), so each case is ~15-20× a single flooded solve — tens of
+  // seconds. The double-solve determinism check runs the whole thing twice. Give the coupled cases a
+  // wider budget than the plate/cycle default (Lane A's coupled.test.ts made the same allowance).
+  const timeoutFor = (kind: string): number => (kind === 'coupled' ? 300_000 : 120_000);
 
   for (const file of caseFiles) {
     const gcase = loadCase(file);
 
     it(
       `${gcase.caseId}: fresh solve is byte-identical to the committed golden`,
-      { timeout: 120_000 },
+      { timeout: timeoutFor(gcase.kind) },
       () => {
         const expectedText = readExpected(gcase.caseId);
         const fx = JSON.parse(expectedText) as {
@@ -165,7 +174,7 @@ describe('validation ledger — golden byte-gate', () => {
 
     it(
       `${gcase.caseId}: double-solve is byte-repeatable`,
-      { timeout: 120_000 },
+      { timeout: timeoutFor(gcase.kind) },
       () => {
         const a = solveCase(gcase, props);
         const b = solveCase(gcase, props);
