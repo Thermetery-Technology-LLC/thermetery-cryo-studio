@@ -83,8 +83,11 @@ describe('validation ledger — golden byte-gate', () => {
     // allowable power is Zuber-CHF-bound, bindingConstraint 'chf', junction below the limit) + 3
     // v0.5 coupled solve-for-power goldens (D-V5-6: coupled-cascade-r404a-r1150-chf → loop-limited
     // allowable 269 W ('loop'); coupled-singlestage-loopgenerous-junction → plate-limited
-    // ('junction'); coupled-loop-infeasible-at-zero → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE).
-    expect(caseFiles.length).toBe(36);
+    // ('junction'); coupled-loop-infeasible-at-zero → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE) + 1
+    // v0.5.1 sole-source turndown golden (D-V5.1: coupled-sole-source-cascade → a single die source,
+    // Σothers = 0 ⇒ the zero probe is TURNDOWN not capacity, so the allowable is a POSITIVE loop bound
+    // rather than the pre-fix false 0 W + FLOODED_TABLE_MISSING).
+    expect(caseFiles.length).toBe(37);
   });
 
   // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every

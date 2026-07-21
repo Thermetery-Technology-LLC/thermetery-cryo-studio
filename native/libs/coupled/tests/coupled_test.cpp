@@ -274,5 +274,76 @@ int main() {
     ct::check(same, "coupled: double solve is byte-identical");
   }
 
+  // The sole-source GPU die alone (Σothers = 0), for the v0.5.1 turndown cases below.
+  const auto soleDie = [&]() {
+    return std::vector<cryo::HeatSourceRect>{rigSources().front()};
+  };
+
+  // (e) v0.5.1 SOLE-SOURCE cascade: the zero probe is Q_total = 0 (TURNDOWN, not capacity), so the
+  // allowable is a POSITIVE loop bound — NOT the pre-fix false 0 W + FLOODED_TABLE_MISSING.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, soleDie());
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled sole-source cascade: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 0,
+                "coupled sole-source cascade: allowable > 0 (not false 0 W)",
+                std::to_string(s.allowablePower.value_or(-1)));
+      const std::string b = s.bindingConstraint.value_or("(none)");
+      ct::check(b == "loop" || b == "chf", "coupled sole-source cascade: binding loop/chf", b);
+      if (b == "loop")
+        ct::check(s.loop.has_value() && s.loop->cycleConverged,
+                  "coupled sole-source cascade: loop readout, cycle converged at boundary");
+    }
+    ct::check(!hasWarning(r, "FLOODED_TABLE_MISSING"),
+              "coupled sole-source cascade: no raw FLOODED_TABLE_MISSING");
+    ct::check(!hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
+              "coupled sole-source cascade: no false SOLVEFOR_LIMIT_UNREACHABLE");
+  }
+
+  // (f) v0.5.1 SOLE-SOURCE single-stage: the plate binds with a positive allowable, not a false 0 W.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 270, soleDie());
+    args.cycleSpec = singleGenerousSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled sole-source single: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 0,
+                "coupled sole-source single: allowable > 0");
+      const std::string b = s.bindingConstraint.value_or("(none)");
+      ct::check(b == "junction" || b == "chf", "coupled sole-source single: binding junction/chf", b);
+    }
+    ct::check(!hasWarning(r, "FLOODED_TABLE_MISSING"),
+              "coupled sole-source single: no raw FLOODED_TABLE_MISSING");
+    ct::check(!hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
+              "coupled sole-source single: no false SOLVEFOR_LIMIT_UNREACHABLE");
+  }
+
+  // (g) v0.5.1 SOLE-SOURCE cascade with input.flooded ABSENT (the CLI/native path): the module must
+  // reconstruct the reference (seed) pool from Q_ref so the zero probe (TURNDOWN) still resolves a
+  // pool — else the answer collapses to 0 W. A positive answer proves the derived seed pool was used.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, soleDie());
+    args.input.flooded = std::nullopt;  // no pre-snapshot — force the Q_ref reconstruction
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled sole-source (no seed): solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 0,
+                "coupled sole-source (no seed): allowable > 0 (reference pool reconstructed)");
+    }
+    ct::check(!hasWarning(r, "FLOODED_TABLE_MISSING"),
+              "coupled sole-source (no seed): no raw FLOODED_TABLE_MISSING");
+    ct::check(!hasWarning(r, "FLOODED_SOURCE_MISSING"),
+              "coupled sole-source (no seed): no FLOODED_SOURCE_MISSING");
+  }
+
   return ct::exitCode();
 }
