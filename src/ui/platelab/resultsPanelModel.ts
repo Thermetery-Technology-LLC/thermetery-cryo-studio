@@ -27,6 +27,7 @@ import {
   fmtChfRatio,
   fmtDeltaP,
   fmtK,
+  fmtP,
   fmtQ,
   fmtRes,
   fmtT,
@@ -113,10 +114,11 @@ export interface PlateSolveForPresentation {
    */
   note: string | null;
   /**
-   * D-V4-8: shown when a POOL-boiling solve-for (bindingConstraint present) ran against a pool
-   * state taken From cycle — the allowable is plate-local at that FIXED pool state and the attached
-   * cycle's capacity must be re-verified (the cascade cannot necessarily absorb the found kilowatts
-   * at the pool temperature). null otherwise.
+   * D-V5-5: shown when the COUPLED module produced this result (the `loop` block is present) — the
+   * allowable already incorporates the loop capacity because the cycle was re-solved at each
+   * candidate load. When the loop capacity binds (bindingConstraint === 'loop'), the second sentence
+   * states the cycle has no sub-critical operating point above the load. null otherwise (a
+   * plate-local solve-for carries no loop block, so no advisory).
    */
   advisory: string | null;
 }
@@ -256,12 +258,15 @@ function bindingConstraintLabel(bc: BindingConstraint): string {
       return 'critical heat flux';
     case 'filmBoiling':
       return 'film boiling';
+    // D-V5-5: the coupled binder — the die is under its junction limit; the loop capped the power.
+    case 'loop':
+      return 'loop capacity';
     default:
       return 'junction temperature';
   }
 }
 
-function solveForPresentation(sfr: SolveForResult, poolFromCycle: boolean): PlateSolveForPresentation {
+function solveForPresentation(sfr: SolveForResult): PlateSolveForPresentation {
   const rows: PlateResultRow[] = [
     plainRow(
       'Allowable power',
@@ -274,14 +279,30 @@ function solveForPresentation(sfr: SolveForResult, poolFromCycle: boolean): Plat
     ),
   ];
   // D-V4-8: which constraint bound the allowable power — present-IFF a pool-boiling mode ran the
-  // solve-for. A burnout bound (CHF / film boiling) is toned as a warning: the die honestly sits
-  // below the junction limit, so the power was capped by the pool, not the die.
+  // solve-for. A burnout bound (CHF / film boiling / loop capacity) is toned as a warning: the die
+  // honestly sits below the junction limit, so the power was capped by the pool or the loop, not
+  // the die.
   if (sfr.bindingConstraint !== undefined) {
     rows.push(
       plainRow(
         'Binding constraint',
         bindingConstraintLabel(sfr.bindingConstraint),
         sfr.bindingConstraint === 'junction' ? 'default' : 'warning',
+      ),
+    );
+  }
+  // D-V5-5: coupled loop readout — present-IFF the COUPLED module produced this result (the cycle
+  // was re-solved at each candidate load, so the pool state IS the cycle's cold-loop state at the
+  // allowable). Pool pressure in bar, pool temperature in °C, and the cycle solver's residual in the
+  // cycle-results exponential style (byte-mirrored with the native results panel; the labels are
+  // manifest-pinned).
+  if (sfr.loop !== undefined) {
+    rows.push(
+      plainRow('Pool pressure', fmtP(sfr.loop.poolPressure)),
+      plainRow('Pool temperature', fmtT(sfr.loop.poolTemp)),
+      plainRow(
+        'Cycle residual',
+        Number.isFinite(sfr.loop.cycleResidual) ? sfr.loop.cycleResidual.toExponential(2) : '—',
       ),
     );
   }
@@ -300,13 +321,16 @@ function solveForPresentation(sfr: SolveForResult, poolFromCycle: boolean): Plat
     : sfr.allowablePower !== undefined
       ? 'Not converged: the allowable power is a lower bound.'
       : 'Not converged: solved at the input powers.';
-  // The plate-local advisory only makes sense for a pool solve-for whose POOL state came From
-  // cycle. 0.4.2 review MAJOR-1: keyed on provenance.poolFromCycle — the store's real pool-source
-  // signal — NOT on channelCycleContext (channels-only, mutually exclusive with a pool run: the
-  // old gate made this advisory dead code).
+  // D-V5-5: the advisory is COUPLED-only now — gated on the loop block (present-IFF the coupled
+  // module ran, which supersedes the 0.4.2 plate-local "verify loop capacity" caveat by actually
+  // re-solving the cycle at each candidate). The loop-binding case adds the honest "no sub-critical
+  // operating point" line. Both literals are manifest-pinned and byte-mirrored with the native panel.
   const advisory =
-    sfr.bindingConstraint !== undefined && poolFromCycle
-      ? 'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.'
+    sfr.loop !== undefined
+      ? sfr.bindingConstraint === 'loop'
+        ? 'Allowable incorporates loop capacity — the cycle was re-solved at each candidate load.' +
+          ' Loop capacity binds: the cycle has no sub-critical operating point above this load.'
+        : 'Allowable incorporates loop capacity — the cycle was re-solved at each candidate load.'
       : null;
   return { rows, note, advisory };
 }
@@ -594,9 +618,7 @@ export function presentPlateResults(
     contacts: result.contactSources
       ? result.contactSources.flatMap((entry, index) => contactRows(entry, index))
       : null,
-    solveFor: result.solveForResult
-      ? solveForPresentation(result.solveForResult, provenance?.poolFromCycle === true)
-      : null,
+    solveFor: result.solveForResult ? solveForPresentation(result.solveForResult) : null,
     channels: result.channels ? channelsPresentation(result.channels, provenance) : null,
     flooded: result.flooded ? floodedPresentation(result.flooded) : null,
     bath: result.bath

@@ -417,7 +417,7 @@ describe('plateSlice run lifecycle', () => {
   // hand-injecting an impossible provenance (the false-green pattern the review caught: the old
   // tests paired channelCycleContext with a pool bindingConstraint, a combination the store can
   // never emit, so the dead advisory gate passed).
-  it('D-V4-8: flooded-from-cycle run sets poolFromCycle and the CHF-bound advisory RENDERS', async () => {
+  it('D-V4-8/D-V5-5: flooded-from-cycle run sets poolFromCycle; a plate-local result shows no advisory', async () => {
     const cycleResult = solvedCycle('cascade-low', 500);
     const chfBoundResult: PlateSimResult = {
       ...plateResult,
@@ -455,12 +455,13 @@ describe('plateSlice run lifecycle', () => {
     expect(provenance.poolFromCycle).toBe(true);
     expect(provenance.channelCycleContext).toBeNull();
 
-    // End to end: presenting the solve through THIS provenance renders the advisory.
+    // End to end: v0.5 REPLACED the plate-local advisory — it is now gated on the `loop` block the
+    // COUPLED module emits, NOT on provenance.poolFromCycle. This mocked run returns a PLATE-LOCAL
+    // result (no loop block), so the presenter shows no advisory. The coupled loop-block advisory is
+    // pinned against a REAL runCoupledPlateSim run in resultsPanelModel.coupled.test.ts.
     const presented = presentPlateResults(chfBoundResult, false, provenance);
     if (presented.kind !== 'ready') throw new Error(`expected ready, got ${presented.kind}`);
-    expect(presented.solveFor?.advisory).toBe(
-      'Allowable is plate-local at the fixed pool state. Verify loop capacity with Apply to loop, then re-solve the cycle.',
-    );
+    expect(presented.solveFor?.advisory).toBeNull();
   });
 
   it('D-V4-8: a MANUAL-pool flooded run leaves poolFromCycle false — no advisory', async () => {

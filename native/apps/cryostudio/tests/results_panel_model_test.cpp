@@ -273,11 +273,10 @@ int main() {
           "degenerate not-converged: no allowable power, solved-at-input-powers note");
   }
   {
-    // D-V4-8: a CHF-binding pool solve-for — the binding-constraint row (warning tone) plus the
-    // plate-local advisory. 0.4.2 review MAJOR-1: the advisory keys on provenance.poolFromCycle
-    // (the app-state's REAL pool-source signal; a pool run never carries channelCycleContext —
-    // the old fabricated channelCycleContext+bindingConstraint combination here was false-green
-    // over a dead gate). The app-state-built-provenance path is pinned in app_state_test.cpp.
+    // D-V5-5: a plate-local pool solve-for (no loop block) shows the binding-constraint row (warning
+    // tone) but NO advisory. v0.5 REPLACED the 0.4.2 plate-local advisory with a COUPLED-only one
+    // gated on the loop block, so it no longer keys on provenance.poolFromCycle. Mirror of
+    // resultsPanelModel.test.ts.
     cryo::SolveForResult sfr;
     sfr.label = "die";
     sfr.method = "bisection";
@@ -287,40 +286,29 @@ int main() {
     sfr.achievedJunctionTemp = 275.0;
     sfr.bindingConstraint = std::string("chf");
     result.solveForResult = sfr;
-    // Realistic flooded-from-cycle provenance: poolFromCycle set, channels context ABSENT.
     const std::optional<cryo::app::PlateChannelCycleContext> savedCtx = provenance.channelCycleContext;
     provenance.channelCycleContext = std::nullopt;
-    provenance.poolFromCycle = true;
-    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
-    const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    // Row order: allowable, achieved, BINDING CONSTRAINT, method, solves, convergence.
-    check(view.rows.size() == 6 && view.rows[2].label == "Binding constraint" &&
-              view.rows[2].value == "critical heat flux" &&
-              view.rows[2].tone == PlateResultTone::Warning,
-          "CHF-binding: binding-constraint row present with warning tone");
-    check(view.advisory.has_value() &&
-              view.advisory->find("plate-local at the fixed pool state") != std::string::npos,
-          "From-cycle pool solve-for: plate-local advisory present");
-    // Manual pool source (poolFromCycle false): the advisory is suppressed, the row remains.
-    provenance.poolFromCycle = false;
-    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
-    const PlateSolveForView& view2 = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(!view2.advisory.has_value() && view2.rows.size() == 6,
-          "manual pool source: advisory suppressed, binding row kept");
-    // A channels-only context must NOT trigger the advisory (the dead-code gate the review
-    // caught — a channels context can never coexist with a pool bindingConstraint).
-    provenance.channelCycleContext = cryo::app::PlateChannelCycleContext{"loop-low", 100.0, 5.0};
-    readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
-    const PlateSolveForView& view3 = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
-    check(!view3.advisory.has_value(),
-          "channels-only cycle context does not trigger the pool advisory");
+    for (bool poolFromCycle : {true, false}) {
+      provenance.poolFromCycle = poolFromCycle;
+      readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+      const PlateSolveForView& view = *std::get<PlateResultsReadyView>(readyVariant).solveFor;
+      // Row order: allowable, achieved, BINDING CONSTRAINT, method, solves, convergence (no loop rows).
+      check(view.rows.size() == 6 && view.rows[2].label == "Binding constraint" &&
+                view.rows[2].value == "critical heat flux" &&
+                view.rows[2].tone == PlateResultTone::Warning,
+            "plate-local CHF-binding: binding-constraint row (warning tone), no loop rows");
+      check(!view.advisory.has_value(),
+            "plate-local pool solve-for: no advisory (v0.5 advisory is coupled-only)");
+    }
     provenance.channelCycleContext = savedCtx;
+    provenance.poolFromCycle = false;
   }
   {
     // 0.4.2 review MAJOR-1 END-TO-END: provenance built by the REAL app-state run path
-    // (beginRunPlate → finishRunPlate) for a flooded-from-cycle solve renders the advisory —
-    // no hand-injected provenance anywhere in the chain (mirror of the plateSlice.test.ts
-    // store-level test).
+    // (beginRunPlate → finishRunPlate) for a flooded-from-cycle solve. v0.5 REPLACED the plate-local
+    // advisory with a COUPLED-only one gated on the loop block, so this PLATE-LOCAL result (no loop
+    // block) shows no advisory even though the app-state provenance carries poolFromCycle (mirror of
+    // the plateSlice.test.ts store-level test).
     cryo::app::AppState s;
     auto mesh = std::make_shared<cryo::TriangleMesh>();
     mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
@@ -356,11 +344,61 @@ int main() {
     const auto e2eVariant = cryostudio::ui::presentPlateResults(
         s.plate.result.get(), false, &*s.plate.resultPresentationProvenance);
     const PlateSolveForView& e2eView = *std::get<PlateResultsReadyView>(e2eVariant).solveFor;
-    check(e2eView.advisory ==
+    check(!e2eView.advisory.has_value(),
+          "e2e: a plate-local result shows no advisory (v0.5 advisory is coupled-only)");
+  }
+  {
+    // D-V5-5: a COUPLED result carries the `loop` readout block. The presenter adds the Pool
+    // pressure / Pool temperature / Cycle residual rows and the coupled advisory; when the loop
+    // capacity binds it uses the "loop capacity" binding label (warning tone) and appends the
+    // loop-binds sentence. The native presenter test hand-assembles the loop block by convention —
+    // the REAL coupled run is gated in libs/coupled/tests + the web coupled presentation test
+    // (resultsPanelModel.coupled.test.ts). Mirror of that web test.
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 21;
+    sfr.converged = true;
+    sfr.allowablePower = 512.0;
+    sfr.achievedJunctionTemp = 300.0;
+    sfr.bindingConstraint = std::string("loop");
+    cryo::SolveForLoopReadout loop;
+    loop.poolPressure = 500000.0;  // fmtP → "5 bar"
+    loop.poolTemp = 173.15;        // fmtT → "-100 °C"
+    loop.cycleResidual = 1e-8;     // toExponential(2) → "1.00e-8"
+    loop.cycleConverged = true;
+    sfr.loop = loop;
+    result.solveForResult = sfr;
+    const auto loopVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& lv = *std::get<PlateResultsReadyView>(loopVariant).solveFor;
+    // Row order: allowable, achieved, BINDING, Pool pressure, Pool temperature, Cycle residual,
+    // method, solves, convergence.
+    check(lv.rows.size() == 9 && lv.rows[2].label == "Binding constraint" &&
+              lv.rows[2].value == "loop capacity" && lv.rows[2].tone == PlateResultTone::Warning,
+          "loop-binding coupled: 'loop capacity' binding row with warning tone");
+    check(lv.rows[3].label == "Pool pressure" && lv.rows[3].value == "5 bar" &&
+              lv.rows[4].label == "Pool temperature" &&
+              lv.rows[4].value == "-100 " + kDegree + "C" &&
+              lv.rows[5].label == "Cycle residual" && lv.rows[5].value == "1.00e-8",
+          "coupled loop rows: pool pressure (bar), pool temperature (°C), cycle residual (exponential)");
+    check(lv.advisory ==
               std::optional<std::string>(
-                  "Allowable is plate-local at the fixed pool state. Verify loop capacity with "
-                  "Apply to loop, then re-solve the cycle."),
-          "e2e: the plate-local advisory RENDERS through real-run-path provenance");
+                  "Allowable incorporates loop capacity " + kEmDash +
+                  " the cycle was re-solved at each candidate load. Loop capacity binds: the cycle "
+                  "has no sub-critical operating point above this load."),
+          "loop-binding coupled: base advisory + loop-binds sentence");
+    // A junction/chf coupled result (loop block present, binding not 'loop') keeps the loop rows but
+    // shows only the BASE advisory.
+    sfr.bindingConstraint = std::string("chf");
+    result.solveForResult = sfr;
+    const auto chfVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& cv = *std::get<PlateResultsReadyView>(chfVariant).solveFor;
+    check(cv.rows.size() == 9 && cv.rows[2].value == "critical heat flux" &&
+              cv.rows[3].label == "Pool pressure" &&
+              cv.advisory ==
+                  std::optional<std::string>("Allowable incorporates loop capacity " + kEmDash +
+                                             " the cycle was re-solved at each candidate load."),
+          "plate-bound coupled: loop rows present, base advisory only (no loop-binds sentence)");
   }
   result.solveForResult.reset();
 
