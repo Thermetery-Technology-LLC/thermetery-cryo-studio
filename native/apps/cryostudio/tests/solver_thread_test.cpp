@@ -660,6 +660,104 @@ void checkIhsAppPath() {
     }
   }
 }
+
+// v0.5 (D-V5-1/D-V5-6): the coupled solve-for-power MAILBOX — submitPlateCoupled → the worker runs
+// cryo::coupled::runCoupledPlate (per-candidate cycle re-solve + EOS SatTable + forward E4) with the
+// worker's own props/conduction backend → takeCoupledResult. Driven by a 1hp/1hp R404A/R1150 cascade
+// (the rig topology): a cascade caps Q_total regardless of plate resolution, so this is the
+// deterministic loop-limited outcome the rig proof shows. This is the MAILBOX transport + end-to-end
+// wiring gate (submit/coalesce/token/busy + a real coupled result through the worker); the
+// bracket/bisection physics is the coupled unit test's (libs/coupled/tests). A coarse sample plate +
+// sibling sources keep sumOthers > 0 (so the leading evaluate(0) probe is a non-degenerate load).
+cryo::PlateSimInput coupledSampleInput() {
+  cryo::PlateSimInput input;
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = 0.003;  // coarse: keep the ~10-15 candidate plate solves cheap for a unit test
+  input.material = cryo::PlateMaterial{"copper", 390};
+  input.hCoolant = 6000;
+  input.Tcoolant = 203.35;  // flooded uses the pool sat temp; carried for shape parity
+  input.wettedMode = cryo::WettedMode::FloodedPool;
+  input.floodLevel = 0.8;
+  input.floodVaporH = 40;
+  // Designated 'die' + two small siblings (sumOthers = 20 W ⇒ the leading probe is non-degenerate).
+  input.load.sources.push_back(cryo::HeatSourceRect{0.02, 0.02, 0.02, 0.02, 300, "die"});
+  input.load.sources.push_back(cryo::HeatSourceRect{0.005, 0.005, 0.006, 0.006, 10, "hbm1"});
+  input.load.sources.push_back(cryo::HeatSourceRect{0.045, 0.045, 0.006, 0.006, 10, "hbm2"});
+  input.flooded = cryo::FloodedPoolSpec{"R1150", 300000, std::nullopt};  // seed — overridden per candidate
+  input.solveFor = cryo::SolveForSpec{"die", 358.15};
+  return input;
+}
+
+// The R404A/R1150 cascade (rig topology): loops[0] = LOW stage (R1150, flooded evaporator, no
+// condenser), loops[1] = HIGH stage (R404A, condenser, no evaporator) — the SystemSpec shape compile
+// emits for a cascade (types.hpp). The low stage caps Q_total near ~0.95·Pcrit(R1150), so the
+// allowable is loop-limited regardless of the plate mesh.
+cryo::SystemSpec cascadeSpec() {
+  cryo::SystemSpec spec;
+  spec.kind = cryo::SystemKind::Cascade;
+  cryo::LoopSpec low;
+  low.id = "comp-lo";
+  low.refrigerant = "R1150";
+  low.compressor = cryo::CompressorParams{1.68e-5, 48.33, 0.234, 0.01, 0.55, 0.1};
+  low.evaporator = cryo::EvaporatorImposedLoad{300, true};  // flooded; overridden per candidate
+  low.expansion = cryo::ExpansionTxv{6};
+  cryo::LoopSpec high;
+  high.id = "comp-hi";
+  high.refrigerant = "R404A";
+  high.compressor = cryo::CompressorParams{1.571e-5, 48.33, 0.958, 0.0225, 0.65, 0.1};
+  high.condenser = cryo::CondenserParams{300, 303.15, 1200, 3};
+  high.expansion = cryo::ExpansionTxv{5};
+  spec.loops.push_back(low);
+  spec.loops.push_back(high);
+  spec.cascadeHX = cryo::CascadeHXSpec{19};
+  return spec;
+}
+
+void checkCoupledMailbox() {
+  cryostudio::SolverThread solver;
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 77};
+  solver.submitPlateCoupled(coupledSampleInput(), cascadeSpec(), std::nullopt, token);
+  check(solver.busy(), "coupled submit marks queued ownership busy before returning");
+  const cryostudio::SolverThread::ProgressSnapshot queued = solver.progressSnapshot();
+  check(queued.token == std::optional(token),
+        "the queued coupled progress snapshot carries the submitted generation token");
+
+  std::optional<cryostudio::SolverThread::Done> done;
+  for (int i = 0; i < 60000 && !done; ++i) {
+    done = solver.takeCoupledResult();
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  // Mailbox transport: the worker publishes exactly one coupled result and preserves the token.
+  check(done.has_value() && done->result != nullptr, "the coupled mailbox publishes a result");
+  check(done.has_value() && done->token == std::optional(token),
+        "the coupled completion preserves its generation token");
+  if (done.has_value() && done->result) {
+    const cryo::PlateSimResult& r = *done->result;
+    // runCoupledPlate ran end-to-end on the worker (a valid designation always post-assigns a
+    // solveForResult with a bindingConstraint + the loop readout for the resolved cold loop).
+    check(r.solveForResult.has_value(),
+          "the coupled mailbox result carries a solveForResult (runCoupledPlate ran end-to-end)");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& sfr = *r.solveForResult;
+      check(sfr.bindingConstraint.has_value(),
+            "the coupled solveForResult carries a bindingConstraint");
+      // The rig cascade is loop-limited: the low stage caps Q_total before the die/plate binds.
+      check(sfr.bindingConstraint.has_value() && *sfr.bindingConstraint == "loop",
+            "the R404A/R1150 cascade is loop-limited (bindingConstraint == 'loop')");
+      check(sfr.loop.has_value(), "the coupled loop readout is present (the cycle was re-solved)");
+    }
+    bool loopLimited = false;
+    for (const cryo::SimWarning& w : r.warnings)
+      if (w.code == "SOLVEFOR_LOOP_LIMITED") loopLimited = true;
+    check(loopLimited, "a loop-limited coupled run emits SOLVEFOR_LOOP_LIMITED (D-V5-4)");
+    // Coupled provenance stamp (present-IFF-coupled, D-V5-4).
+    check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value(),
+          "the coupled result stamps coupledEngineVersion (D-V5-4)");
+  }
+  for (int i = 0; i < 2000 && solver.busy(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  check(!solver.busy(), "busy clears after the coupled batch drains");
+}
 #endif  // CRYO_HAVE_COOLPROP
 
 cryo::PlateSimInput sampleInput() {
@@ -710,6 +808,7 @@ int main() {
   checkSolveForAppPath();       // E5γ — session solveFor threads through the real app path
   checkShowcasePresetAppPaths(); // E7 — the four mode-showcase presets, app path
   checkIhsAppPath();            // E8β — the meshed Threadripper preset through the app path
+  checkCoupledMailbox();        // v0.5 — the coupled solve-for-power mailbox (submitPlateCoupled)
 #endif
   return failures == 0 ? 0 : 1;
 }

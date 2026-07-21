@@ -5,6 +5,7 @@
 import { getProps } from '../props';
 import { solveSystem } from '../cycle';
 import { assertNever, runPlateSim } from '../plate';
+import { runCoupledPlateSim } from '../coupled';
 import type { PropsAPI } from '../props/api';
 import type { LiquidPropTable, SatTable, SimWarning, SupercriticalPropTable } from '../types';
 import type { WorkerRequest, WorkerResponse } from './protocol';
@@ -91,6 +92,24 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
           scTable,
         );
         result.warnings.push(...prepWarnings);
+        const transfer: Transferable[] = [result.T.buffer, result.solid.buffer];
+        if (result.channels) {
+          transfer.push(result.channels.channelId.buffer, result.channels.sBin.buffer);
+        }
+        post({ id: req.id, kind: 'plateResult', result }, transfer);
+        break;
+      }
+      case 'runCoupledPlate': {
+        if (!props) props = await getProps();
+        // v0.5 coupled solve-for-power (D-V5-1): the module owns the whole pipeline — per-candidate
+        // cycle re-solve + EOS SatTable build + forward E4 plate solve — using the worker's props.
+        // It runs the probe solves silently and reports progress only on the final forward solve,
+        // so the same `progress` transport as runPlate carries through unchanged.
+        const result = runCoupledPlateSim(
+          { input: req.input, cycleSpec: req.cycleSpec, commandedChargeKg: req.commandedChargeKg },
+          props,
+          (pct, note) => post({ id: req.id, kind: 'progress', pct, note }),
+        );
         const transfer: Transferable[] = [result.T.buffer, result.solid.buffer];
         if (result.channels) {
           transfer.push(result.channels.channelId.buffer, result.channels.sBin.buffer);

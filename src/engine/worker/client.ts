@@ -117,6 +117,22 @@ class WorkerEngineClient implements EngineClient {
     );
   }
 
+  runCoupledPlate(
+    input: PlateSimInput,
+    cycleSpec: SystemSpec,
+    commandedChargeKg: number | undefined,
+    onProgress?: (pct: number | null, note: string) => void,
+  ): Promise<PlateSimResult> {
+    // Copy positions so the store's copy survives the transfer (mirror of runPlate).
+    const positions = input.mesh.positions.slice();
+    const payload: PlateSimInput = { ...input, mesh: { positions } };
+    return this.send<PlateSimResult>(
+      { kind: 'runCoupledPlate', input: payload, cycleSpec, commandedChargeKg },
+      [positions.buffer],
+      onProgress,
+    );
+  }
+
   dome(fluid: string): Promise<SaturationDome> {
     return this.send<SaturationDome>({ kind: 'dome', fluid });
   }

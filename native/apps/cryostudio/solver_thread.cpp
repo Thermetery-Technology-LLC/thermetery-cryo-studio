@@ -17,6 +17,7 @@
 
 #ifdef CRYO_HAVE_COOLPROP
 #include <cmath>  // std::isfinite, std::nan
+#include "cryo/coupled/coupled.hpp"           // runCoupledPlate (v0.5 coupled solve-for-power — CoolProp lane)
 #include "cryo/cycle/cycle.hpp"               // solveSystem (pulls cryo_cycle/cryo_props — CoolProp lane only)
 #include "cryo/plate/channels/satTable.hpp"   // makeSatInterp / SatInterp / SatSample (COOLPROP-free)
 #include "cryo/plate/channels/supercritical/scTable.hpp"   // buildSupercriticalPropTable / ScPropsSource
@@ -521,6 +522,36 @@ std::optional<SolverThread::Done> SolverThread::takePlateAutoResult() {
   return d;
 }
 
+// -- coupled mailbox (v0.5, D-V5-1) — cycle re-solves + sat tables built on the worker -------
+void SolverThread::submitPlateCoupled(cryo::PlateSimInput input, cryo::SystemSpec cycleSpec,
+                                      std::optional<double> commandedChargeKg,
+                                      std::optional<cryo::app::EngineJobToken> token) {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    pendingCoupledInput_ = std::move(input);
+    pendingCoupledSpec_ = std::move(cycleSpec);
+    pendingCoupledCharge_ = commandedChargeKg;
+    pendingCoupledToken_ = token;
+    hasCoupledJob_ = true;  // coalesce: overwrite any prior not-yet-started coupled job
+    busy_.store(true, std::memory_order_release);
+    // Clear the previous run's terminal progress NOW (the submitPlateAuto discipline): the frame
+    // poll forwards progressSnapshot() while plate.running, so a freshly queued coupled run must
+    // not flash the prior solve's final 100%/"done".
+    publishProgress(std::nullopt, {}, token);
+  }
+  cv_.notify_one();
+}
+
+std::optional<SolverThread::Done> SolverThread::takeCoupledResult() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasCoupledResult_) return std::nullopt;
+  hasCoupledResult_ = false;
+  Done d{std::move(doneCoupledResult_), doneCoupledToken_};
+  doneCoupledResult_.reset();
+  doneCoupledToken_ = std::nullopt;
+  return d;
+}
+
 // -- cycle mailbox (N5.1) --------------------------------------------------------------------
 void SolverThread::submitCycle(cryo::SystemSpec spec, std::vector<std::string> domesWanted,
                                 std::optional<cryo::app::EngineJobToken> token) {
@@ -628,6 +659,7 @@ void SolverThread::run() {
     bool doCycle = false;
     bool doPlate = false;
     bool doAuto = false;
+    bool doCoupled = false;
 
     cryo::PlateSimInput plateJob;
     std::optional<cryo::SatTable> plateTable;
@@ -636,13 +668,19 @@ void SolverThread::run() {
     cryo::PlateSimInput autoJob;
     std::optional<cryo::app::EngineJobToken> autoToken;
 
+    cryo::PlateSimInput coupledJob;
+    cryo::SystemSpec coupledSpec;
+    std::optional<double> coupledCharge;
+    std::optional<cryo::app::EngineJobToken> coupledToken;
+
     cryo::SystemSpec cycleSpec;
     std::vector<std::string> cycleDomes;
     std::optional<cryo::app::EngineJobToken> cycleToken;
     {
       std::unique_lock<std::mutex> lk(m_);
-      cv_.wait(lk,
-               [this] { return stop_ || hasJob_ || hasAutoJob_ || hasCycleJob_ || hasBootJob_; });
+      cv_.wait(lk, [this] {
+        return stop_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ || hasBootJob_;
+      });
       if (stop_) return;
       if (hasBootJob_) {
         doBoot = true;
@@ -670,6 +708,16 @@ void SolverThread::run() {
         autoToken = pendingAutoToken_;
         pendingAutoToken_ = std::nullopt;
         hasAutoJob_ = false;
+      }
+      if (hasCoupledJob_) {
+        doCoupled = true;
+        coupledJob = std::move(pendingCoupledInput_);
+        coupledSpec = std::move(pendingCoupledSpec_);
+        coupledCharge = pendingCoupledCharge_;
+        coupledToken = pendingCoupledToken_;
+        pendingCoupledCharge_ = std::nullopt;
+        pendingCoupledToken_ = std::nullopt;
+        hasCoupledJob_ = false;
       }
     }
 
@@ -831,11 +879,51 @@ void SolverThread::run() {
       hasAutoResult_ = true;
     }
 
+    // ---- coupled: runCoupledPlate (cycle re-solves + sat tables + forward E4 on the worker) ----
+    if (doCoupled) {
+      publishProgress(std::nullopt, {}, coupledToken);
+      auto onProgress = [this, coupledToken](std::optional<double> pct, const std::string& msg) {
+        publishProgress(pct, msg, coupledToken);
+      };
+      std::shared_ptr<const cryo::PlateSimResult> result;
+#ifdef CRYO_HAVE_COOLPROP
+      cryo::PropsAPI* p = props();
+      if (p != nullptr) {
+        // The coupled module owns props for the per-candidate cycle solve + EOS SatTable build; the
+        // conduction backend is the session's (CPU by default, GPU headless-only) — mirror of the
+        // web worker handing runCoupledPlateSim the worker's props.
+        cryo::coupled::CoupledPlateArgs cargs;
+        cargs.input = std::move(coupledJob);
+        cargs.cycleSpec = std::move(coupledSpec);
+        cargs.commandedChargeKg = coupledCharge;
+        cryo::PlateSimResult res =
+            cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(), onProgress);
+        result = std::make_shared<cryo::PlateSimResult>(std::move(res));
+      } else {
+        result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
+            "coupled solve-for-power unavailable — the CoolProp backend failed to initialize."));
+      }
+#else
+      (void)coupledJob;
+      (void)coupledSpec;
+      (void)coupledCharge;
+      (void)onProgress;
+      result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
+          "coupled solve-for-power unavailable — this shell was built without CoolProp. Rebuild "
+          "with CRYO_BUILD_COOLPROP=ON to re-solve the cycle at each candidate load."));
+#endif
+      std::lock_guard<std::mutex> lk(m_);
+      doneCoupledResult_ = std::move(result);
+      doneCoupledToken_ = coupledToken;
+      hasCoupledResult_ = true;
+    }
+
     // Submission sets busy before returning. Keep it true across batch boundaries whenever
     // another mailbox was filled while this batch ran; only clear under the mailbox lock.
     {
       std::lock_guard<std::mutex> lk(m_);
-      const bool pending = hasJob_ || hasAutoJob_ || hasCycleJob_ || hasBootJob_;
+      const bool pending =
+          hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ || hasBootJob_;
       busy_.store(pending, std::memory_order_release);
     }
   }

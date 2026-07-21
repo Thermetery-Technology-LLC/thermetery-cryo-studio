@@ -187,6 +187,23 @@ class SolverThread {
   // the Done shape (result + ownership token).
   std::optional<Done> takePlateAutoResult();
 
+  // -- coupled solve-for-power mailbox (v0.5, D-V5-1) — beside the plate-auto mailbox ----------
+  // Submit a coupled plate job: the worker runs cryo::coupled::runCoupledPlate, which owns the
+  // whole pipeline ("the worker owns props") — the per-candidate cycle re-solve, the EOS pool
+  // SatTable build, and the forward E4 plate solve — via the thread-confined props backend and the
+  // session conduction backend (props() + conductionBackend()). `cycleSpec` is the compiled graph
+  // (loops[COLD_LOOP_INDEX].evaporator overridden per candidate); `commandedChargeKg` = compressor
+  // refrigerantCharge/1000 (nullopt ⇒ no per-candidate chargeInverse). COOLPROP-off ⇒ an
+  // error-shaped result (rebuild-with-CoolProp message). Coalescing: replaces any not-yet-started
+  // coupled job. The coupled module reports progress only on its final forward solve (probes are
+  // silent), carried through the same progress transport as the plate paths.
+  void submitPlateCoupled(cryo::PlateSimInput input, cryo::SystemSpec cycleSpec,
+                          std::optional<double> commandedChargeKg,
+                          std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+  // Poll (UI thread): the most recently finished coupled solve since the last call. Reuses the
+  // Done shape (result + ownership token).
+  std::optional<Done> takeCoupledResult();
+
   // -- cycle mailbox (N5.1) — added BESIDE the plate mailbox ----------------------------------
   // Submit a cycle job (UI thread). Coalescing: replaces any not-yet-started pending cycle job.
   // `domesWanted` = refrigerants whose saturation dome the caller wants for P-h diagrams (the
@@ -276,6 +293,16 @@ class SolverThread {
   bool hasAutoResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneAutoResult_;
   std::optional<cryo::app::EngineJobToken> doneAutoToken_;
+
+  // coupled mailbox (v0.5, D-V5-1) — cycle re-solves + EOS sat tables on the worker; beside the rest
+  bool hasCoupledJob_{false};
+  cryo::PlateSimInput pendingCoupledInput_;
+  cryo::SystemSpec pendingCoupledSpec_;
+  std::optional<double> pendingCoupledCharge_;
+  std::optional<cryo::app::EngineJobToken> pendingCoupledToken_;
+  bool hasCoupledResult_{false};
+  std::shared_ptr<const cryo::PlateSimResult> doneCoupledResult_;
+  std::optional<cryo::app::EngineJobToken> doneCoupledToken_;
 
   // cycle mailbox (N5.1)
   bool hasCycleJob_{false};
