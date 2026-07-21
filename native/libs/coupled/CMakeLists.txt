@@ -36,6 +36,22 @@ if(CRYO_BUILD_COOLPROP)
         ENVIRONMENT "${_coupled_test_env}")
     endif()
 
+    # D-V5-6 SYSTEM parity gate (Lane D): every coupled-* golden the ownership manifest delegates to
+    # coupled::coupled_golden re-solved through cryo::coupled::runCoupledPlate on REAL CoolProp and
+    # gated against the web (wasm-cpu) oracle (tolerance + exact discrete fields — the
+    # plate::flooded_coolprop precedent). Parses the attached SystemSpec through cryo_core's
+    # json_adapters (on cryo_coupled's PUBLIC include path) and the plate seed from the generator.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/coupled_golden_test.cpp")
+      add_executable(coupled_golden_test tests/coupled_golden_test.cpp)
+      target_link_libraries(coupled_golden_test PRIVATE cryo_coupled cryo_props cryo_test_support nlohmann_json)
+      cryo_target_warnings(coupled_golden_test)
+      cryo_fp_strict(coupled_golden_test)
+      add_test(NAME "coupled::coupled_golden" COMMAND coupled_golden_test)
+      set_tests_properties("coupled::coupled_golden" PROPERTIES
+        LABELS "cpu;coupled;coolprop;golden"
+        ENVIRONMENT "${_coupled_test_env}")
+    endif()
+
     # Determinism grep-guard: no time()/rand()/std::random/std::chrono in coupled sources (D-V5-6,
     # mirror of libs/plate). Always registered (pure cmake, no CoolProp needed).
     add_test(NAME "coupled::determinism_guard"

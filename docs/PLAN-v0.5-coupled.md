@@ -196,3 +196,37 @@ non-coupled result byte-frozen.
 - **2026-07-20 — adopted.** Plan authored from the approved design; decisions D-V5-1..7 recorded
   verbatim. Lane A begins: helper single-sourcing (pure refactor, both engines) → types + registry
   + serialization (both engines) → coupled module + unit tests (both engines).
+
+- **2026-07-21 — Lane D goldens/parity disposition (D-V5-6).** Validation layer only (caseRunner,
+  cases, count guard, native parity) — engine/UI/worker untouched.
+  - **caseRunner.** New `CaseKind 'coupled'` with input `{plate: <PlateCaseInput>, cycleSpec:
+    SystemSpec, commandedChargeKg?}`; `solveCase` dispatches to `runCoupledPlateSim` (plate seed via
+    the extracted `buildPlateInput`, cycle revived like the cycle path). `buildExpected`
+    canonicalizes the PlateSimResult through the existing plate path; the present-IFF `loop` block +
+    `coupledEngineVersion` mean the 33 frozen goldens are byte-untouched (verified by sha256, and
+    `goldens:gen` refused-to-overwrite all 33). Provenance regen-gating rides `coupledEngineVersion`
+    (already in `currentProvenanceVersions()`).
+  - **3 cases (samplePlate floodedPool, voxel 0.003).** `coupled-cascade-r404a-r1150-chf` — the
+    1hp/1hp R404A/R1150 cascade pot, solveFor die @ 85 °C → binding **'loop'**, allowable **269.38 W**
+    (≪ 620; the cascade Pc pins to 0.95·Pcrit(R1150)=4.79 MPa at Q_total≈350 W), cycle converged,
+    SOLVEFOR_LOOP_LIMITED. `coupled-singlestage-loopgenerous-junction` — a generous R134a loop (never
+    pins) → binding **'junction'**, allowable **39.25 W**, no loop warning. `coupled-loop-infeasible-
+    at-zero` — a 800 W background source alone exceeds cascade capacity → allowable **0 W**, binding
+    **'loop'**, SOLVEFOR_LIMIT_UNREACHABLE + SOLVEFOR_LOOP_LIMITED. Count guard 33 → **36**;
+    `goldens:check` **36/36** byte-clean.
+  - **Native parity.** coupled-* delegated (ownership manifest) to the new `coupled::coupled_golden`
+    ctest (libs/coupled/tests/coupled_golden_test.cpp) — builds the SAME CoupledPlateArgs from the
+    case (plate seed + SystemSpec via the shared cycle ADL) and re-solves through
+    `cryo::coupled::runCoupledPlate` on real CoolProp, gated vs the web oracle. cryoparity accounts
+    for them as delegated (its inline runners cover only cycle + E0, so coupled follows the
+    flooded/bath/e1 delegated precedent — the aggregate runner is not extended). **Cross-engine is
+    tolerance-gated, NOT byte-identical** (a full flooded CG + native-vs-WASM CoolProp solve —
+    CLAUDE.md's cross-engine rule; the byte gate is the web `goldens:check`). Discrete fields gated
+    EXACTLY (bindingConstraint, converged, loop.cycleConverged, warning-code multiset); `solves` gated
+    ±2 (plate::flooded_coolprop precedent) because the loop Pc-pin boundary ulp-flips one bisection
+    probe cross-engine; continuous pool/plate fields gated on tolerance only when the final cycle
+    converged (the infeasible-at-zero pool is a non-converged Newton iterate, not gateable). Measured
+    native vs web: cascade binding loop=loop, allowable 269.403 vs 269.385 W (rel 6.8e-5), solves
+    11 vs 10, poolPressure 677040 vs 676873 Pa (rel 2.5e-4); single-stage junction=junction, allowable
+    /solves/poolPressure identical to 6 sf; infeasible-at-zero loop=loop, allowable 0=0, solves 1=1.
+    `ctest -E gpu` **153/153**.
