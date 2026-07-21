@@ -404,6 +404,10 @@ function forwardAt(
  * deviation from the tec/ihs standalone precedent: `coupledEngineVersion` is ALWAYS set (a uniform
  * present-IFF-coupled marker), even on the created standalone block — cleaner for the contract, and
  * both keys are recognized by caseRunner.currentProvenanceVersions.
+ * NOTE-4 (v0.5 review): "always" is scoped to the solve-for paths that reach this stamp — the
+ * degenerate SOLVEFOR_BAD_SOURCE forward path (above) returns UNSTAMPED. That is harmless, consistent
+ * cross-engine (native coupled.cpp does the same), and not golden-reachable (every golden designates a
+ * valid source), so the marker is present-IFF (coupled AND a valid designation solved).
  */
 function stampCoupledProvenance(result: PlateSimResult): void {
   const base: ResultProvenance = result.provenance ?? {

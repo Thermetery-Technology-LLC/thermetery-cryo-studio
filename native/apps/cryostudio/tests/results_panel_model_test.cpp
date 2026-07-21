@@ -400,6 +400,39 @@ int main() {
                                              " the cycle was re-solved at each candidate load."),
           "plate-bound coupled: loop rows present, base advisory only (no loop-binds sentence)");
   }
+  {
+    // MINOR-1 (v0.5 review): a coupled result whose final cycle did NOT converge (the
+    // infeasible-at-zero edge — the finish() re-solve runs at an INFEASIBLE load, leaving a diverged
+    // Newton iterate). The presenter SUPPRESSES the Pool pressure / Pool temperature rows to an em
+    // dash (that iterate is not a real operating point) and tones the Cycle residual as a warning —
+    // the residual is the honest non-converged tell. Hand-assembled by convention (NOTE-8: the native
+    // presenter is a unit test); the REAL infeasible-at-zero run is gated web-side in
+    // resultsPanelModel.coupled.test.ts. Mirror of that test's assertions.
+    cryo::SolveForResult sfr;
+    sfr.label = "die";
+    sfr.method = "bisection";
+    sfr.solves = 1;
+    sfr.converged = true;
+    sfr.allowablePower = 0.0;
+    sfr.achievedJunctionTemp = 248.5;
+    sfr.bindingConstraint = std::string("loop");
+    cryo::SolveForLoopReadout loop;
+    loop.poolPressure = 1209335.0;  // the diverged iterate — must NOT surface
+    loop.poolTemp = 227.2;          // the diverged iterate — must NOT surface
+    loop.cycleResidual = 0.9896;    // toExponential(2) → "9.90e-1" (still shown, toned warning)
+    loop.cycleConverged = false;
+    sfr.loop = loop;
+    result.solveForResult = sfr;
+    const auto ncVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& ncv = *std::get<PlateResultsReadyView>(ncVariant).solveFor;
+    check(ncv.rows.size() == 9 && ncv.rows[3].label == "Pool pressure" &&
+              ncv.rows[3].value == kEmDash && ncv.rows[4].label == "Pool temperature" &&
+              ncv.rows[4].value == kEmDash,
+          "non-converged coupled loop: pool pressure/temperature suppressed to an em dash");
+    check(ncv.rows[5].label == "Cycle residual" && ncv.rows[5].value == "9.90e-1" &&
+              ncv.rows[5].tone == PlateResultTone::Warning,
+          "non-converged coupled loop: cycle residual shown but toned as a warning");
+  }
   result.solveForResult.reset();
 
   result.channels = channelsResult();

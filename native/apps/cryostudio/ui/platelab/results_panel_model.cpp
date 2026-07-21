@@ -294,10 +294,17 @@ PlateResultsView presentPlateResults(
     // was re-solved at each candidate load, so the pool state IS the cycle's cold-loop state at the
     // allowable). Pool pressure in bar, pool temperature in °C, and the cycle residual in the
     // cycle-results exponential style. Byte-mirrored with resultsPanelModel.ts; labels manifest-pinned.
+    // MINOR-1 (v0.5 review): surface loop.cycleConverged — on the infeasible-at-zero edge the finish()
+    // forward-solve re-solves the cycle at an INFEASIBLE load, so the loop block carries a diverged
+    // Newton iterate whose poolPressure/poolTemp are NOT a real operating point. Suppress the pool rows
+    // to an em dash when the cycle did not converge, and tone the Cycle residual as a warning — the
+    // residual is then the honest non-converged tell. Mirror of resultsPanelModel.ts.
     if (sfr.loop.has_value()) {
-      sv.rows.push_back(row("Pool pressure", fmtP(sfr.loop->poolPressure)));
-      sv.rows.push_back(row("Pool temperature", fmtT(sfr.loop->poolTemp)));
-      sv.rows.push_back(row("Cycle residual", fmtCycleResidual(sfr.loop->cycleResidual)));
+      const bool cycleConverged = sfr.loop->cycleConverged;
+      sv.rows.push_back(row("Pool pressure", cycleConverged ? fmtP(sfr.loop->poolPressure) : kEmDash));
+      sv.rows.push_back(row("Pool temperature", cycleConverged ? fmtT(sfr.loop->poolTemp) : kEmDash));
+      sv.rows.push_back(row("Cycle residual", fmtCycleResidual(sfr.loop->cycleResidual),
+                            cycleConverged ? PlateResultTone::Default : PlateResultTone::Warning));
     }
     sv.rows.push_back(row(
         "Method", sfr.method == "affine" ? "affine (closed form)" : "bisection"));

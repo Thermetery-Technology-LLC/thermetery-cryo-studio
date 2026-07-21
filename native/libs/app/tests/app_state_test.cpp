@@ -2615,6 +2615,127 @@ void beginRunPlateChargeInverseAssembly() {
   }
 }
 
+// ---- beginRunPlate coupled-routing decision (v0.5 D-V5-2, MINOR-3 v0.5 review) --------------
+// The native twin of plateSlice.test.ts's coupled-routing test. A From-cycle flooded-pool
+// solve-for is bound by the attached cycle, so beginRunPlate re-solves the CYCLE at each candidate
+// load: it attaches coupledCycleSpec (the compiled graph + ambient, exactly beginRunCycle's spec)
+// and commandedChargeKg (grams/1000 off the loops[0] compressor, via commandedChargeKgForColdLoop).
+// The web mirror was the only automated gate on this routing decision — ctest now covers it
+// directly. Uses the real r290-chiller-1kw demo so compileGraph is genuine (no hand-assembled spec).
+void beginRunPlateCoupledRouting() {
+  const auto withMesh = [](AppState& s) {
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    s.setPlateMesh(mesh, std::string("plate.stl"));
+  };
+  const DemoDesign* demo = findDemo("r290-chiller-1kw");
+  check(demo != nullptr, "coupled routing fixture: r290-chiller-1kw demo present");
+  if (demo == nullptr) return;
+  // The cold loop id IS the compressor id (compile pins loop.id = comp.id); stamp a commanded charge
+  // on demo1-comp so commandedChargeKg = grams/1000 mirrors selectEffectiveFloodedSpec's source.
+  const auto stampedNodes = [&](std::optional<double> chargeG) {
+    std::vector<PartNode> nodes = demo->nodes;
+    for (PartNode& n : nodes) {
+      if (n.id == "demo1-comp") std::get<CompressorData>(n.data).refrigerantCharge = chargeG;
+    }
+    return nodes;
+  };
+  // A solved single-loop cycle whose loops[0] owns "demo1-comp" (loopId match) with R290 + Pe, so
+  // effectiveFloodedSpec resolves fromCycle and commandedChargeKgForColdLoop finds the compressor.
+  const auto solvedCycle = []() {
+    auto res = std::make_shared<SystemResult>();
+    res->ok = true;
+    LoopResult loop;
+    loop.loopId = "demo1-comp";
+    loop.refrigerant = "R290";
+    loop.Pe = 2.8e5;
+    res->loops.push_back(loop);
+    return res;
+  };
+  const auto configure = [&](AppState& s, std::optional<double> chargeG) {
+    withMesh(s);
+    s.setGraph(stampedNodes(chargeG), demo->edges);  // setGraph resets cycleResult — set it after.
+    s.plate.wettedMode = WettedMode::FloodedPool;
+    s.plate.channels.source = ChannelsSource::FromCycle;
+    s.plate.solveFor = SolveForUiState{true, "die", 358.15};
+    s.cycleResult = solvedCycle();
+    s.setAmbient(300.0, 0.5);
+    s.engineReady({});
+  };
+
+  // Positive: all four conjuncts hold ⇒ coupledCycleSpec present (compiled + ambient), commandedKg set.
+  {
+    AppState s;
+    configure(s, 500.0);
+    auto req = s.beginRunPlate();
+    check(req.has_value(), "coupled routing: beginRunPlate assembles a request");
+    check(req && req->input.wettedMode == WettedMode::FloodedPool &&
+              req->input.flooded.has_value() && req->input.solveFor.has_value(),
+          "coupled routing: from-cycle flooded-pool solve-for input");
+    check(req && req->coupledCycleSpec.has_value(),
+          "coupled routing: coupledCycleSpec attached under the coupled condition");
+    if (req && req->coupledCycleSpec) {
+      check(!req->coupledCycleSpec->loops.empty(),
+            "coupled routing: a genuine compiled cycle spec (loops present)");
+      check(req->coupledCycleSpec->ambient.has_value() &&
+                req->coupledCycleSpec->ambient->T == 300.0 &&
+                req->coupledCycleSpec->ambient->relHumidity == std::optional<double>(0.5),
+            "coupled routing: ambient attached exactly as beginRunCycle does");
+    }
+    check(req && req->commandedChargeKg == std::optional<double>(0.5),
+          "coupled routing: commandedChargeKg = grams/1000 off the loops[0] compressor");
+  }
+  // commandedChargeKgForColdLoop absent branch: no node charge ⇒ coupledCycleSpec still present,
+  // commandedChargeKg absent (the routing does not depend on the charge).
+  {
+    AppState s;
+    configure(s, std::nullopt);
+    auto req = s.beginRunPlate();
+    check(req && req->coupledCycleSpec.has_value() && !req->commandedChargeKg.has_value(),
+          "coupled routing: no compressor charge ⇒ coupled spec present, commandedChargeKg absent");
+  }
+  // Negated conjunct — manual pool (channels.source != fromCycle): the pool spec still resolves from
+  // the manual refrigerant, but the coupled path is NOT taken.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.plate.channels.source = ChannelsSource::Manual;
+    s.plate.channels.refrigerantManual = std::string("R290");
+    s.plate.channels.inletPressureManual = 3e5;
+    auto req = s.beginRunPlate();
+    check(req && req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
+          "coupled routing: a manual pool source is NOT rerouted to the coupled engine");
+  }
+  // Negated conjunct — not a flooded pool (e.g. all-except-base): no pool spec, no coupled routing.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.plate.wettedMode = WettedMode::AllExceptBase;
+    auto req = s.beginRunPlate();
+    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
+          "coupled routing: a non-floodedPool wetted mode is not rerouted");
+  }
+  // Negated conjunct — no solve-for: the from-cycle flooded run is plate-local, not coupled.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.plate.solveFor.enabled = false;
+    auto req = s.beginRunPlate();
+    check(req && req->input.flooded.has_value() && !req->input.solveFor.has_value() &&
+              !req->coupledCycleSpec.has_value(),
+          "coupled routing: a from-cycle flooded solve WITHOUT solveFor stays plate-local");
+  }
+  // Negated conjunct — cycle unsolved: the pool spec cannot resolve fromCycle, so no coupled routing.
+  {
+    AppState s;
+    configure(s, 500.0);
+    s.cycleResult.reset();
+    auto req = s.beginRunPlate();
+    check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
+          "coupled routing: an unsolved cycle leaves the from-cycle pool spec (and coupled) absent");
+  }
+}
+
 // ---- N8/W1: workshop section coupling (loadDesign reify + serializeDesign patch guard) ------
 void workshopSectionCoupling(const fs::path& designsDir) {
   using ojson = nlohmann::ordered_json;
@@ -2774,6 +2895,7 @@ void run() {
   runPlatePhases();
   beginRunPlateFloodedAssembly();
   beginRunPlateChargeInverseAssembly();
+  beginRunPlateCoupledRouting();
   loadDesignFixtures(designsDir);
   ambientPlausibility();
   loadDesignRejects();

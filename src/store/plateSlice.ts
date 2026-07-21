@@ -225,9 +225,11 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       ) {
         const { spec } = compileGraph(state.nodes, state.edges);
         if (spec) {
-          if (state.ambient) {
-            spec.ambient = { T: state.ambient.T, relHumidity: state.ambient.relHumidity };
-          }
+          // NOTE-5 (v0.5 review): attach ambient UNCONDITIONALLY, matching the sibling cycleSlice
+          // (spec.ambient = { T, relHumidity }) and the native app_state mirror — state.ambient is
+          // always defined (appStoreTypes: non-optional), so the old `if (state.ambient)` guard was
+          // redundant and only risked a future silent divergence from the cycle the user sees.
+          spec.ambient = { T: state.ambient.T, relHumidity: state.ambient.relHumidity };
           coupled = { cycleSpec: spec, commandedChargeKg: selectCommandedChargeKg(state) };
         }
       }

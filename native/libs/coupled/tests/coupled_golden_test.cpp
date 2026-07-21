@@ -205,11 +205,25 @@ void runCoupledCase(const std::string& caseId) {
   }
 
   // ---- warning-code multiset vs the web oracle (order-normalized, EXACT) --------------------
+  // MINOR-2 (v0.5 review): when the final cycle did NOT converge, the pool state is a path-sensitive
+  // non-converged Newton iterate (residual ~1), so pool/plate-DERIVED warnings computed over it —
+  // e.g. FLOODED_CHF_MARGIN, a soft margin-band code that fires only near a threshold — can
+  // cross-engine band-flip (native vs WASM CoolProp Pe deltas) and are NOT meaningfully gateable.
+  // This is exactly the header's reason for skipping the continuous pool fields when !cycleConverged:
+  // gate only the SEMANTICALLY-pinned SOLVEFOR_* codes in that case. The web byte-gate (goldens:check,
+  // web-vs-web) still pins the FULL honest multiset (FLOODED_CHF_MARGIN included), so nothing is lost.
+  const auto gateable = [cycleConverged](const std::string& code) {
+    return cycleConverged || code.rfind("SOLVEFOR_", 0) == 0;
+  };
   std::vector<std::pair<std::string, std::string>> actW, expW;
-  for (const cryo::SimWarning& w : r.warnings) actW.emplace_back(w.code, std::string());
-  for (const json& c : exWrap.at("warningCodes")) expW.emplace_back(c.get<std::string>(), std::string());
+  for (const cryo::SimWarning& w : r.warnings)
+    if (gateable(w.code)) actW.emplace_back(w.code, std::string());
+  for (const json& c : exWrap.at("warningCodes")) {
+    const std::string code = c.get<std::string>();
+    if (gateable(code)) expW.emplace_back(code, std::string());
+  }
   const ct::WarningSetReport wr = ct::compareWarningSets(expW, actW);
-  ct::check(wr.pass, caseId + ": warning codes", wr.describe());
+  ct::check(wr.pass, caseId + ": warning codes (SOLVEFOR_* only when !cycleConverged)", wr.describe());
 }
 
 }  // namespace

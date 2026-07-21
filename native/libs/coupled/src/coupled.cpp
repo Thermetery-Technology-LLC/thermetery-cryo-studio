@@ -45,6 +45,9 @@ bool hasCode(const cryo::SystemResult& cyc, const char* code) {
 // (index.ts): on a flooded base with no provenance the coupled module CREATES the block; on a base
 // that already stamps provenance (an IHS-lidded flooded plate) the version rides as a sub-field.
 // coupledEngineVersion is ALWAYS set (the uniform present-IFF-coupled marker), even standalone.
+// NOTE-4 (v0.5 review): "always" is scoped to the solve-for paths that reach this stamp — the
+// degenerate SOLVEFOR_BAD_SOURCE forward path returns UNSTAMPED (harmless, mirror of index.ts, and
+// not golden-reachable), so the marker is present-IFF (coupled AND a valid designation solved).
 void stampCoupledProvenance(cryo::PlateSimResult& result) {
   if (!result.provenance.has_value()) {
     cryo::ResultProvenance prov;

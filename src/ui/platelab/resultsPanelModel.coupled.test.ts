@@ -104,7 +104,11 @@ beforeAll(async () => {
   cascadeSpec = out.spec;
 }, 120_000);
 
-function rigInput(solveForLabel: string, maxJunctionTemp: number): PlateSimInput {
+function rigInput(
+  solveForLabel: string,
+  maxJunctionTemp: number,
+  sources: typeof RIG_SOURCES = RIG_SOURCES,
+): PlateSimInput {
   return {
     mesh,
     voxelSize: VOXEL,
@@ -114,7 +118,7 @@ function rigInput(solveForLabel: string, maxJunctionTemp: number): PlateSimInput
     wettedMode: 'floodedPool',
     floodLevel: 0.8,
     floodVaporH: 40,
-    load: { sources: RIG_SOURCES.map((s) => ({ ...s })) },
+    load: { sources: sources.map((s) => ({ ...s })) },
     ihsBlock: { ...RIG_IHS },
     flooded: { refrigerant: 'R1150', pressure: 300000 }, // seed — overridden per candidate
     solveFor: { label: solveForLabel, maxJunctionTemp },
@@ -183,4 +187,32 @@ describe('coupled solve-for-power presentation (D-V5-5)', () => {
       'Allowable incorporates loop capacity — the cycle was re-solved at each candidate load.',
     );
   }, 240_000);
+
+  // MINOR-1 (v0.5 review): on the infeasible-at-zero edge the finish() forward-solve re-solves the
+  // cycle at an INFEASIBLE load (the other sources alone exceed the loop capacity), so the loop block
+  // carries a diverged Newton iterate (cycleConverged=false, residual ~1). The presenter must NOT
+  // render that iterate's poolPressure/poolTemp as a real operating point (a ~12-bar pressure would
+  // look sub-critical and contradict the advisory). REAL run (hand-assembled state is BANNED here):
+  // designate a small HBM and crank the GPU die (now an "other") past the cascade capacity — the same
+  // rig Lane A's coupled.test.ts uses for its infeasible-at-zero case.
+  it('a non-converged (infeasible-at-zero) coupled result suppresses the pool rows and tones the residual as a warning', () => {
+    const cranked = RIG_SOURCES.map((s) => (s.label === 'GPU die' ? { ...s, power: 6000 } : s));
+    const r = runCoupledPlateSim(
+      { input: rigInput('HBM1', 358.15, cranked), cycleSpec: cascadeSpec },
+      props,
+    );
+    const sfr = r.solveForResult;
+    // Real-run sanity: the loop block rides the result but the final re-solve did NOT converge.
+    expect(sfr?.loop).toBeDefined();
+    expect(sfr!.loop!.cycleConverged).toBe(false);
+
+    const view = solveForOf(r);
+    // The diverged pool iterate is suppressed — not shown as a real sub-critical operating point.
+    expect(namedRow(view.rows, 'Pool pressure').value).toBe('—');
+    expect(namedRow(view.rows, 'Pool temperature').value).toBe('—');
+    // The residual row still shows the value (the honest non-converged tell) but is toned as a warning.
+    const residual = namedRow(view.rows, 'Cycle residual');
+    expect(residual.value).toBe(sfr!.loop!.cycleResidual.toExponential(2));
+    expect(residual.tone).toBe('warning');
+  }, 180_000);
 });

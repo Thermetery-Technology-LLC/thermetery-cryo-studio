@@ -258,3 +258,58 @@ non-coupled result byte-frozen.
     dev-w64devkit-full): ninja **122/122**, `ctest -E gpu` **153/153** (incl. `coupled::coupled`,
     `coupled::coupled_golden`, `app::app_state`). The 33 pre-v0.5 goldens stay byte-frozen
     (present-IFF `loop` block + `coupledEngineVersion`).
+
+- **2026-07-21 — combined-lens adversarial review (D-V5-5 [F] gate) + remediation.** Verdict:
+  **PASS** — 0 MAJOR / 3 MINOR / 5 NOTE (`scratchpad/review-v05.txt`). Engine core correct and
+  faithfully mirrored; byte-freeze discipline holds; coupled routing is exactly `poolFromCycle ∧
+  solveFor`; determinism guards clean on both engines. All three MINORs fixed exactly; NOTE-4/5
+  applied (trivial, zero-risk); NOTE-6/7/8 accepted. Both presenter twins ride the same commit.
+  - **MINOR-1 (UI honesty — pool readouts from a NON-converged cycle iterate).** The presenter
+    rendered Pool pressure / Pool temperature from the infeasible-at-zero case's diverged Newton
+    iterate (a ~12 bar reading that looks sub-critical and contradicts the advisory), never surfacing
+    `loop.cycleConverged=false`. Fix (byte-mirrored, both engines): when `!cycleConverged`, suppress
+    the Pool pressure / Pool temperature rows to an em dash and tone the Cycle residual row as a
+    **warning** (the residual is then the honest non-converged tell). `resultsPanelModel.ts:299-311`
+    ↔ `results_panel_model.cpp:297-305`. **No new manifest literal** (the em dash is composed;
+    labels unchanged), so `bathStringParity.json` is untouched. Coverage: a REAL infeasible-at-zero
+    run added to `resultsPanelModel.coupled.test.ts` (crank the GPU die to 6000 W, designate HBM1 —
+    the same rig Lane A uses), plus a hand-assembled native presenter case (NOTE-8 scope).
+  - **MINOR-2 (test-integrity — pool-derived code in an exact multiset when !cycleConverged).** The
+    infeasible-at-zero coupled golden gated the warning multiset EXACTLY while including
+    `FLOODED_CHF_MARGIN` — a soft margin-band code computed over the non-converged, cross-engine
+    path-sensitive pool state, which can band-flip and fail-loud. Fix (`coupled_golden_test.cpp:207-`
+    `226`): when `!cycleConverged`, gate only the semantically-pinned `SOLVEFOR_*` codes and exclude
+    pool/plate-derived warnings — consistent with the header's reason for skipping the continuous pool
+    fields. **Test-only change: no engine bytes and no expected-file bytes change** (the web
+    `goldens:check` still byte-pins the full honest multiset, `FLOODED_CHF_MARGIN` included), so **no
+    `COUPLED_ENGINE_VERSION` bump** and **no golden regeneration** — the 3 coupled expected files and
+    all 33 pre-v0.5 goldens stay byte-frozen.
+  - **MINOR-3 (coverage asymmetry — native routing untested).** `beginRunPlate`'s coupled-routing
+    decision + `commandedChargeKgForColdLoop` had no direct native gate (only the web twin). Added
+    `app_state_test.cpp::beginRunPlateCoupledRouting` (real `r290-chiller-1kw` demo, genuine
+    `compileGraph`): asserts `coupledCycleSpec` present (+ ambient attached, + `commandedChargeKg =
+    grams/1000`) under the coupled condition, and absent for each negated conjunct (manual pool /
+    non-floodedPool / no-solveFor / cycle-unsolved), plus the commandedCharge present/absent branches.
+    Mirrors the web `plateSlice.test.ts` routing test.
+  - **NOTE-4 (applied — doc only).** `stampCoupledProvenance` is skipped on the `SOLVEFOR_BAD_SOURCE`
+    path, so the "always set" comment overstated. Tightened both twin comments (`index.ts` ↔
+    `coupled.cpp`) to scope "always" to the solve-for paths (the degenerate forward path returns
+    unstamped — harmless, cross-engine-consistent, not golden-reachable). No behavior change.
+  - **NOTE-5 (applied — parity).** `plateSlice.ts` guarded `if (state.ambient)` while the sibling
+    `cycleSlice.ts` and native `app_state.cpp` attach ambient unconditionally. `state.ambient` is
+    non-optional (`appStoreTypes.ts`), so the guard was redundant; attach unconditionally now, closing
+    the latent divergence risk. Behavior-identical today (verified: the routing test still asserts the
+    attached ambient).
+  - **NOTE-6 (accepted).** `solves` gated ±2 vs the D-V5-6 "exactly" wording — correct (the plate
+    feasibility boundary ulp-flips one bisection step cross-engine), already documented in the Lane D
+    revision note + test header; only the plan wording differed.
+  - **NOTE-7 (accepted).** `SOLVEFOR_BAD_SOURCE` message text differs web↔native — messages are not
+    cross-engine parity-gated (codes only) and the path is not golden-reachable.
+  - **NOTE-8 (accepted).** The native presenter test hand-assembles the loop block — sanctioned for a
+    presenter UNIT test; the REAL coupled→presenter path is gated web-side
+    (`resultsPanelModel.coupled.test.ts`) + native `coupled_test`.
+  - **Remediation gates (all green).** Web: `tsc -b` clean, `lint` clean, `npm test` **123 files /
+    1844 tests** (+1 coupled-presentation test), `goldens:check` **36/36**, `goldens:modules:check`
+    **55/55**. Native (dev-w64devkit-full): ninja clean, `ctest -E gpu` **153/153** (incl.
+    `coupled::coupled_golden`, `app::app_state`, `cryostudio::results_panel_model`). No engine-version
+    bump (all changes are presentation- or test-only).

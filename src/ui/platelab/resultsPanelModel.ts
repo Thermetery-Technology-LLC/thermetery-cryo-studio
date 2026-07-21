@@ -296,13 +296,21 @@ function solveForPresentation(sfr: SolveForResult): PlateSolveForPresentation {
   // allowable). Pool pressure in bar, pool temperature in °C, and the cycle solver's residual in the
   // cycle-results exponential style (byte-mirrored with the native results panel; the labels are
   // manifest-pinned).
+  // MINOR-1 (v0.5 review): surface loop.cycleConverged — the honesty gap v0.5 exists to close. On the
+  // infeasible-at-zero edge the finish() forward-solve re-solves the cycle at an INFEASIBLE load, so
+  // the loop block carries a diverged Newton iterate whose poolPressure/poolTemp are NOT a real
+  // operating point (a plausible-looking sub-critical pressure would contradict the advisory). Suppress
+  // the pool rows to '—' when the cycle did not converge, and tone the Cycle residual as a warning —
+  // the residual is then the honest non-converged tell.
   if (sfr.loop !== undefined) {
+    const cycleConverged = sfr.loop.cycleConverged;
     rows.push(
-      plainRow('Pool pressure', fmtP(sfr.loop.poolPressure)),
-      plainRow('Pool temperature', fmtT(sfr.loop.poolTemp)),
+      plainRow('Pool pressure', cycleConverged ? fmtP(sfr.loop.poolPressure) : '—'),
+      plainRow('Pool temperature', cycleConverged ? fmtT(sfr.loop.poolTemp) : '—'),
       plainRow(
         'Cycle residual',
         Number.isFinite(sfr.loop.cycleResidual) ? sfr.loop.cycleResidual.toExponential(2) : '—',
+        cycleConverged ? 'default' : 'warning',
       ),
     );
   }
