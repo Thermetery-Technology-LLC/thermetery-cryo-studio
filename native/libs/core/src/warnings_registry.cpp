@@ -70,6 +70,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOLVEFOR_LIMIT_UNREACHABLE", {kWarn}, "plate/index.ts"},  // Tj(0) > limit ⇒ allowable power 0
       {"SOLVEFOR_NOT_CONVERGED", {kWarn}, "plate/index.ts"},      // non-finite probe / bracket or iteration cap
       {"SOLVEFOR_BURNOUT_UNBOUNDED", {kWarn}, "plate/index.ts"},  // D-V4-8: qCHF unavailable ⇒ Tj-only fallback
+      {"SOLVEFOR_LOOP_LIMITED", {kWarn}, "coupled/index.ts"},     // D-V5-4: bindingConstraint == 'loop'
 
       // ---- E8α meshed IHS (D-E8-1..4): plate/ihs/warnings.ts ----
       // Cardinalities: PARTIAL_OVERLAP once/offending source (refuses); TIM_SPLIT_IGNORED

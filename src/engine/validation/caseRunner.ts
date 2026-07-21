@@ -24,6 +24,7 @@ import { E7_BATH_ENGINE_VERSION } from '../plate/bath/version';
 import { E7_SP_ENGINE_VERSION } from '../plate/channels/singlePhase/version';
 import { E7_SC_ENGINE_VERSION } from '../plate/channels/supercritical/version';
 import { E8_IHS_ENGINE_VERSION } from '../plate/ihs/version';
+import { COUPLED_ENGINE_VERSION } from '../coupled/version';
 import { buildLiquidPropTable } from '../plate/channels/singlePhase/liquidTable';
 import { E7_TEC_ENGINE_VERSION } from '../plate/tec/version';
 import { bathFluidUsesTable } from '../plate/bath/fluids';
@@ -227,6 +228,7 @@ export function currentProvenanceVersions(): Set<string> {
     E7_TEC_ENGINE_VERSION,
     E7_SC_ENGINE_VERSION,
     E8_IHS_ENGINE_VERSION, // sixth entry (D-E8-4) — stamped present-IFF an ihsBlock is active
+    COUPLED_ENGINE_VERSION, // D-V5-4 — stamped present-IFF the coupled module produced the result
   ]);
 }
 
@@ -249,7 +251,7 @@ export function provenanceVersionBumped(
   if (!prov) return false;
   // ihsEngineVersion: the E8α composed-path sub-field (review engine MAJOR-1) — a composed IHS
   // fixture (bath/E1/TEC base + slab) must regen-gate on an E8_IHS_ENGINE_VERSION bump too.
-  for (const key of ['engineVersion', 'tecEngineVersion', 'ihsEngineVersion']) {
+  for (const key of ['engineVersion', 'tecEngineVersion', 'ihsEngineVersion', 'coupledEngineVersion']) {
     const v = prov[key];
     if (typeof v === 'string' && !current.has(v)) return true;
   }
