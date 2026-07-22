@@ -72,6 +72,8 @@ add_library(cryo_plate STATIC
   src/tec.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
+  # E9/α native-only transient orchestrator (D-E9-2 module B — no web twin by design)
+  src/transient.cpp
   # D-V5-1 solve-for FEASIBILITY policy, single-sourced (lifted from simulate.cpp anon ns)
   src/solve_for.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)

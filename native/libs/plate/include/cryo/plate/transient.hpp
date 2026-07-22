@@ -1,0 +1,292 @@
+// ============================================================================================
+// cryo/plate/transient.hpp — E9/α NATIVE-ONLY transient plate orchestrator (D-E9-2 module B).
+//
+// Backward-Euler march of the plate FDM using the D-E9-3 lumped-mass primitive
+// (ConductionProblem rhoCp/dt/prevT) through the SAME shared assemble() the steady solver uses.
+// α posture (D-E9-9): the pool/coolant boundary condition is FROZEN at the t = 0 seed state —
+// the march re-solves conduction only. IHS inherits the plate ρcp (D-E9-10). This module is
+// deliberately native-only (no web twin — the Vulkan-backend precedent); the mirrored surface
+// is the primitive underneath it, gated by the fdm module-parity golden.
+//
+// Determinism: every schedule time is a PURE function of TransientSpec + the bound profiles
+// (t = segStart + i·segDt, never accumulated; geometric refinement via ldexp — exact powers of
+// two). Results are byte-reproducible across runs and thread counts (D-N5 rides the conduction
+// backend). No clocks, no randomness (plate::determinism_guard covers this header's TU).
+//
+// COOLPROP-FREE: pool-mode seeds (floodedPool / bath nucleatePool) consume the caller-built
+// SatTable exactly like simulatePlate does.
+// ============================================================================================
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cryo/conduction.hpp"  // ConductionBackend
+#include "cryo/types.hpp"       // PlateSimInput, PlateSimResult, SatTable, SimWarning
+
+namespace cryo::plate {
+
+/// D-E9-11: the E9 transient engine version. Stamped into TransientResult.provenance and onto
+/// the additive plate-e9-* golden family (Lane C). Bump + regenerate semantics identical to
+/// E1_ENGINE_VERSION. (Web twin: src/engine/plate/transient/version.ts — version-only module.)
+inline constexpr const char* E9_ENGINE_VERSION = "e9-0.1.0";
+
+// --------------------------------------------------------------------------------------------
+// Power profiles (the PWL primitive, D-E9-5)
+// --------------------------------------------------------------------------------------------
+
+/// One PWL breakpoint. Duplicated `tS` abscissae encode a JUMP: the profile takes the FIRST
+/// duplicate's value approaching from the left and the LAST duplicate's value on the right.
+struct ProfileBreakpoint {
+  double tS{0};      ///< Time, s (nondecreasing across the breakpoint list).
+  double powerW{0};  ///< Source power at tS, W (>= 0).
+};
+
+/// Piecewise-linear power profile. Before the first breakpoint the profile holds the first
+/// value; after the last it holds the last value. A single breakpoint is a constant profile.
+struct PowerProfile {
+  std::vector<ProfileBreakpoint> breakpoints;
+};
+
+/// LEFT-CONTINUOUS evaluation — the ONE evaluator the march, the CSV resampler, and the seed
+/// share. evalProfileLeft(p, t) = lim_{s→t⁻} p(s): interpolate on the segment whose OPEN end
+/// is t, so a backward-Euler step ending exactly on a jump integrates the pre-jump segment,
+/// and the t = 0 seed reads the profile's initial (pre-transient) value. Empty profile ⇒ 0.
+double evalProfileLeft(const PowerProfile& p, double tS);
+
+// Preset generators (D-E9-5) — every preset COMPILES DOWN to a plain PWL; the march knows only
+// breakpoints.
+/// Constant hold at powerW (a single breakpoint at t = 0).
+PowerProfile constantProfile(double powerW);
+/// beforeW until tStepS, then a jump to afterW (duplicated-abscissa breakpoint pair).
+PowerProfile stepProfile(double beforeW, double afterW, double tStepS);
+/// PL2 turbo burst for tauS seconds, then a jump down to the PL1 sustained limit.
+PowerProfile pl1Pl2Profile(double pl2W, double pl1W, double tauS);
+/// Square pulse train: highW for dutyFraction·periodS at the head of each period, lowW for the
+/// rest, starting high at t = 0, generated out to durationS (breakpoint count capped — an
+/// over-long train is truncated and the schedule caps refuse downstream).
+PowerProfile pulseTrainProfile(double lowW, double highW, double periodS, double dutyFraction,
+                               double durationS);
+
+/// CSV → PWL compile (D-E9-5): parse "t,power" rows (comma- or whitespace-delimited, '.' decimal
+/// point, '#' comments, optional non-numeric header row; float parsing is std::from_chars —
+/// locale-INDEPENDENT by construction), then deterministically resample onto the canonical grid
+/// t_k = k·dtResampleS (plus the exact durationS endpoint) with the shared left-continuous
+/// evaluator. The RESAMPLED PWL is the persistable artifact; the raw CSV is never persisted.
+/// Negative powers clamp to 0 (TRANSIENT_CSV_CLAMPED, once). Non-numeric rows after the header,
+/// decreasing t, or fewer than 1 data row refuse (ok = false, TRANSIENT_CSV_MALFORMED).
+struct CsvProfileOutcome {
+  bool ok{false};
+  PowerProfile profile;  ///< Valid iff ok — already resampled onto the canonical grid.
+  std::vector<cryo::SimWarning> warnings;
+  std::string error;  ///< Set iff !ok.
+};
+CsvProfileOutcome compileCsvProfile(const std::string& csvText, double durationS,
+                                    double dtResampleS);
+
+// --------------------------------------------------------------------------------------------
+// Transient input / spec (D-E9-12)
+// --------------------------------------------------------------------------------------------
+
+/// A profile bound to one heat source by LABEL (the solveFor designation precedent: the label
+/// must match exactly one source; an unmatched/ambiguous label warns TRANSIENT_PROFILE_UNMATCHED
+/// and the binding is ignored). Sources without a bound profile hold their static rect power for
+/// the whole march. Label-keyed here because HeatSourceRect is a mirrored contract type — the
+/// native-only persisted `powerProfile` rides Lane C's design-file seam and is lowered to this
+/// binding at the app boundary.
+struct SourceProfile {
+  std::string label;
+  PowerProfile profile;
+};
+
+/// The engine-level transient input: the plate rig (its solveFor, if any, is IGNORED with an
+/// info warning — the transient is a forward march) plus the per-source profile bindings.
+struct TransientInput {
+  cryo::PlateSimInput plate;
+  std::vector<SourceProfile> profiles;
+};
+
+// Cap defaults (D-E9-5; override precedent D-V4-2/D-V4-7 — absent ⇒ default, explicit > 0
+// honored).
+inline constexpr int64_t kTransientDefaultMaxSteps = 20000;
+inline constexpr int64_t kTransientDefaultMaxStepCellProduct = 4000000000;  // steps × grid cells
+inline constexpr int64_t kTransientDefaultFrameBudgetBytes = 512ll << 20;   // ~512 MB
+
+struct TransientStepSpec {
+  double dtMaxS{0};  ///< Max substep length, s (> 0). Each PWL segment subdivides into
+                     ///< ceil(segLen/dtMax) EQUAL substeps (D-E9-5).
+  /// Optional geometric refinement after every forced node (breakpoint): the first equal
+  /// substep of each segment gains r extra nodes at segStart + segDt·2⁻ᵉ, e = r..1 (computed
+  /// with ldexp — exact). Captures the fast post-step transient. Absent/0 ⇒ none.
+  std::optional<int> refineAfterBreakpoint;
+  std::optional<int64_t> maxSteps;  ///< Absent ⇒ kTransientDefaultMaxSteps. Exceeding REFUSES
+                                    ///< (TRANSIENT_STEP_LIMIT) — never a silent truncation.
+};
+
+struct TransientFramesSpec {
+  std::optional<int64_t> budgetBytes;     ///< Absent ⇒ kTransientDefaultFrameBudgetBytes.
+  std::optional<int64_t> keyframeStride;  ///< Explicit stride between regular keyframes (in
+                                          ///< steps); absent ⇒ derived from the byte budget.
+  bool keepPeak{true};                    ///< Always retain the peak-Tj step's field.
+};
+
+struct TransientSpec {
+  double durationS{0};  ///< March horizon, s (> 0, finite).
+  TransientStepSpec step;
+  TransientFramesSpec frames;
+  /// Junction-temperature limit, K — drives timeToLimitS / timeAboveLimitS readouts. Absent ⇒
+  /// those readouts are absent.
+  std::optional<double> junctionLimitK;
+  /// D-E9-5 structural ceiling on totalSteps × total grid cells (memory × time). Absent ⇒
+  /// kTransientDefaultMaxStepCellProduct; exceeding REFUSES (TRANSIENT_STEP_LIMIT).
+  std::optional<int64_t> maxStepCellProduct;
+};
+
+// --------------------------------------------------------------------------------------------
+// Schedule (a pure function of TransientInput + TransientSpec — D-E9-5)
+// --------------------------------------------------------------------------------------------
+
+/// The clock-free time grid. timeS holds the STEP END TIMES (ascending, timeS.back() ==
+/// durationS); t = 0 is the implicit seed state and is NOT an entry. forcedNode[i] flags steps
+/// that end exactly on a forced node (a profile breakpoint or the horizon) — the keyframe ring
+/// always retains those.
+struct TransientSchedule {
+  bool ok{false};
+  std::string error;  ///< Set iff !ok (spec/profile validation or a cap refusal).
+  std::vector<cryo::SimWarning> warnings;
+  std::vector<double> timeS;
+  std::vector<uint8_t> forcedNode;  ///< 1:1 with timeS.
+  int64_t totalSteps{0};            ///< == timeS.size().
+};
+
+/// Build (and validate) the schedule. Deterministic: forced nodes = {profile breakpoints in
+/// (0, durationS)} ∪ {durationS}; each segment [a, b] subdivides into n = ceil((b−a)/dtMaxS)
+/// equal substeps at t = a + i·((b−a)/n) (i < n; the segment END is written EXACTLY as b);
+/// optional geometric refinement per TransientStepSpec. Cap refusals (maxSteps /
+/// maxStepCellProduct — the latter needs the grid size, so runTransient re-checks it) surface
+/// here as ok = false where grid-independent.
+TransientSchedule buildTransientSchedule(const TransientInput& input, const TransientSpec& spec);
+
+// --------------------------------------------------------------------------------------------
+// Result
+// --------------------------------------------------------------------------------------------
+
+/// Per-step energy-ledger terms (the transient analog of energyBalance, D-E9-13): over the step
+/// (t_{n}, t_{n+1}] the backward-Euler identity qIn·dt − qOut·dt − dStored = 0 holds exactly up
+/// to the CG residual; relError reports the defect relative to the largest term.
+struct TransientLedgerStep {
+  double qInW{0};      ///< Applied power at the step end time (post excluded-island drop), W.
+  double qOutW{0};     ///< Σ h·A·(T − Tf) over the frozen Robin set at the solved field, W.
+  double dStoredJ{0};  ///< Σ ρcp·dx³·(Tⁿ⁺¹ − Tⁿ) over active cells, J.
+  double relError{0};  ///< |qIn·dt − qOut·dt − dStored| / max(|qIn·dt|, |qOut·dt|, |dStored|, 1e-9).
+};
+
+/// Per-source junction-temperature series, one per LABELED source. A contact-bearing source
+/// (lumped R″ or on-slab split TIMs) uses the SAME peak-anchored stack arithmetic as
+/// finalizeResult's junctionTempPeak; a plain source reads its peak finite base temperature
+/// over its loaded cells (the measureJunction rule).
+struct TransientSourceSeries {
+  std::string label;
+  std::vector<double> TjK;  ///< 1:1 with TransientResult.timeS.
+};
+
+/// One retained full-field snapshot. `T` is the FULL-GRID f64 field (length nx·ny·nz, NaN on
+/// voids/excluded) — f64 BY CONTRACT: it is the re-march seed and must reproduce downstream
+/// steps byte-exactly (an f32 frame could not). stepIndex 0 = the seed state (t = 0).
+struct TransientKeyframe {
+  int64_t stepIndex{0};
+  double tS{0};
+  std::vector<double> T;
+};
+
+/// The scalars handed to the per-step callback (and recorded into the series).
+struct TransientStepScalars {
+  double TmaxK{0};
+  double TbaseAvgK{0};
+  double TjPeakK{0};   ///< Max per-source Tj this step (NaN when the rig has no applied source).
+  double residual{0};  ///< CG relative residual of this step's solve.
+  double qInW{0};      ///< Applied power at this step's end time, W.
+  double chfRatio{0};  ///< Frozen-pool CHF diagnostic (NaN when not evaluable / not a pool mode).
+};
+
+/// Per-step progress/cancel hook: return false ⇒ CANCEL (the march stops after this step and
+/// returns a well-formed partial result with `cancelled = true`). stepIndex is 1-based over
+/// totalSteps schedule entries; tS is the step end time.
+using TransientStepCallback = std::function<bool(
+    int64_t stepIndex, int64_t totalSteps, double tS, const TransientStepScalars& scalars)>;
+
+struct TransientResult {
+  bool ok{false};
+  bool cancelled{false};  ///< True ⇒ the callback cancelled; series/keyframes are the completed
+                          ///< prefix and lastStep is the finalize of the last completed step.
+  /// Scalar series. Length nCompletedSteps + 1: index 0 is the t = 0 SEED state (the steady
+  /// solve at the profiles' initial powers), then one entry per marched step. energyLedger[0]
+  /// is zero-filled (no interval precedes the seed).
+  std::vector<double> timeS;
+  std::vector<double> TmaxK;
+  std::vector<double> TbaseAvgK;
+  std::vector<double> residual;
+  std::vector<double> chfRatio;  ///< NaN entries when the diagnostic is not evaluable.
+  std::vector<TransientLedgerStep> energyLedger;
+  std::vector<TransientSourceSeries> TjBySource;  ///< One per labeled source, input order.
+  // Derived readouts.
+  double peakTjK{0};          ///< Max of the per-step TjPeak scalar over the whole march (NaN
+                              ///< when never evaluable).
+  int64_t peakTjStepIndex{0};  ///< Series index (0 = seed) of the peak — the retained keyframe.
+  std::optional<double> timeToLimitS;    ///< First upward crossing of junctionLimitK (linear
+                                         ///< interp within the step); absent when never crossed
+                                         ///< or no limit given. 0 when the SEED already exceeds.
+  std::optional<double> timeAboveLimitS; ///< Total time above the limit (piecewise-linear
+                                         ///< measure); absent when no limit given.
+  std::optional<double> timeToCHFS;      ///< First chfRatio ≥ 1 (linear interp); absent when
+                                         ///< never reached / not evaluable.
+  /// The keyframe ring: decimated under frames.budgetBytes; ALWAYS retains the seed (step 0),
+  /// every forced-node step (budget permitting — breakpoints thin deterministically only when
+  /// they alone exceed the budget), and the peak-Tj step. Ascending stepIndex.
+  std::vector<TransientKeyframe> keyframes;
+  /// Full finalized plate result at the LAST COMPLETED step (the finalizeResult decoration —
+  /// Tmax/TbaseAvg/Rjc/energyBalance/contactSources — at the final marched field and powers).
+  /// On refusal paths this is the refusing error result.
+  cryo::PlateSimResult lastStep;
+  /// Orchestrator-level warnings (prep + seed + march). Mirrors lastStep.warnings on the happy
+  /// path so lastStep stands alone as a well-formed PlateSimResult.
+  std::vector<cryo::SimWarning> warnings;
+  std::optional<std::string> error;  ///< Set iff !ok.
+  /// Stamped when the march ran: backend native, f64, byte-deterministic, engineVersion =
+  /// E9_ENGINE_VERSION.
+  std::optional<cryo::ResultProvenance> provenance;
+};
+
+// --------------------------------------------------------------------------------------------
+// Entry points
+// --------------------------------------------------------------------------------------------
+
+/// Run the α transient march. Seed: the STEADY solve at the profiles' initial (t = 0⁻) powers —
+/// its field is T⁰ and, for a pool mode, its converged Robin set is the FROZEN boundary
+/// condition (D-E9-9). Supported rigs: E0 uniform-h (internalChannels / allExceptBase without
+/// channels), floodedPool, bath. Channels (E1/sp/sc) and TEC-bearing rigs REFUSE with
+/// TRANSIENT_UNSUPPORTED_MODE (critical) — deferred past α, never silent. A material without
+/// density AND cp refuses TRANSIENT_MATERIAL_INCAPABLE (D-E9-6, never a silent default).
+/// `table` is required by the pool seeds exactly as simulatePlate requires it. `backend` null ⇒
+/// a fresh CPU-f64 backend; `threadCount` steers the conduction parallel-for width ONLY (D-N5 —
+/// the result is byte-identical at any value).
+TransientResult runTransient(const TransientInput& input, const TransientSpec& spec,
+                             const TransientStepCallback& perStep = {},
+                             const std::optional<cryo::SatTable>& table = std::nullopt,
+                             cryo::conduction::ConductionBackend* backend = nullptr,
+                             int threadCount = 0);
+
+/// Deterministic scrub re-march (D-E9-12): reproduce step k's FULL f64 field (series index k;
+/// 0 = seed) from the nearest keyframe at/below k, byte-equal to the original march's field at
+/// k. A pure function of (input, spec, result.keyframes, k) — it rebuilds the prep, the frozen
+/// seed BC, and the schedule, then marches keyframe→k. Returns empty on invalid k / no keyframe
+/// at/below k / a rig that no longer preps.
+std::vector<double> remarchFieldAtStep(const TransientInput& input, const TransientSpec& spec,
+                                       const TransientResult& result, int64_t k,
+                                       cryo::conduction::ConductionBackend* backend = nullptr,
+                                       int threadCount = 0);
+
+}  // namespace cryo::plate
