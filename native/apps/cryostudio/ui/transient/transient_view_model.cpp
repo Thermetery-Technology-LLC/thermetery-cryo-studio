@@ -1,0 +1,361 @@
+// ============================================================================================
+// ui/transient/transient_view_model.cpp — pure transitions for the native-only transient UI.
+// See transient_view_model.hpp for the contract. ImGui-free; ctest-pinned by
+// tests/transient_view_model_test.cpp.
+// ============================================================================================
+#include "ui/transient/transient_view_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+namespace cryostudio::ui {
+
+namespace {
+bool isFin(double v) { return std::isfinite(v); }
+}  // namespace
+
+// --------------------------------------------------------------------------------------------
+// PWL profile
+// --------------------------------------------------------------------------------------------
+TransientProfile normalizeProfile(TransientProfile profile) {
+  TransientProfile out;
+  out.reserve(profile.size());
+  for (const TransientBreakpoint& bp : profile) {
+    if (!isFin(bp.t) || !isFin(bp.powerW)) continue;  // defensive — the field never commits these
+    out.push_back({bp.t, std::max(0.0, bp.powerW)});
+  }
+  // Stable: equal-t entries keep the user's row order (a duplicate t is a legitimate jump).
+  std::stable_sort(out.begin(), out.end(),
+                   [](const TransientBreakpoint& a, const TransientBreakpoint& b) {
+                     return a.t < b.t;
+                   });
+  return out;
+}
+
+bool profileSortedNonNegative(const TransientProfile& profile) {
+  for (std::size_t i = 0; i < profile.size(); ++i) {
+    if (!isFin(profile[i].t) || !isFin(profile[i].powerW)) return false;
+    if (profile[i].powerW < 0.0) return false;
+    if (i > 0 && profile[i].t < profile[i - 1].t) return false;
+  }
+  return true;
+}
+
+TransientProfile addProfileBreakpoint(TransientProfile profile, double t, double powerW) {
+  profile.push_back({t, powerW});
+  return normalizeProfile(std::move(profile));
+}
+
+TransientProfile removeProfileBreakpoint(TransientProfile profile, std::size_t index) {
+  if (index >= profile.size()) return profile;
+  profile.erase(profile.begin() + static_cast<std::ptrdiff_t>(index));
+  return normalizeProfile(std::move(profile));
+}
+
+TransientProfile setBreakpointTime(TransientProfile profile, std::size_t index, double t) {
+  if (index >= profile.size()) return profile;
+  profile[index].t = t;
+  return normalizeProfile(std::move(profile));
+}
+
+TransientProfile setBreakpointPower(TransientProfile profile, std::size_t index, double powerW) {
+  if (index >= profile.size()) return profile;
+  profile[index].powerW = powerW;
+  return normalizeProfile(std::move(profile));
+}
+
+// --------------------------------------------------------------------------------------------
+// Presets
+// --------------------------------------------------------------------------------------------
+const char* transientPresetLabel(TransientPresetKind kind) {
+  switch (kind) {
+    case TransientPresetKind::Constant: return "Constant";
+    case TransientPresetKind::Step: return "Step";
+    case TransientPresetKind::Pl1Pl2: return "PL1 / PL2 (boost)";
+    case TransientPresetKind::PulseTrain: return "Pulse train";
+  }
+  return "Constant";
+}
+
+TransientPresetFieldMask transientPresetFieldMask(TransientPresetKind kind) {
+  TransientPresetFieldMask m;
+  switch (kind) {
+    case TransientPresetKind::Constant:
+      m.constantW = true;
+      break;
+    case TransientPresetKind::Step:
+      m.step0W = m.step1W = m.stepTimeS = true;
+      break;
+    case TransientPresetKind::Pl1Pl2:
+      m.pl2W = m.pl1W = m.tauS = true;
+      break;
+    case TransientPresetKind::PulseTrain:
+      m.pulseHighW = m.pulseLowW = m.pulsePeriodS = m.pulseDuty = true;
+      break;
+  }
+  return m;
+}
+
+TransientPresetValidation validatePresetParams(TransientPresetKind kind,
+                                                const TransientPresetParams& p, double durationS) {
+  TransientPresetValidation v;
+  const auto negPower = [&](double w, const char* name) {
+    if (!isFin(w) || w < 0.0) v.problems.push_back(std::string(name) + " must be >= 0 W");
+  };
+  switch (kind) {
+    case TransientPresetKind::Constant:
+      negPower(p.constantW, "Power");
+      break;
+    case TransientPresetKind::Step:
+      negPower(p.step0W, "Power before step");
+      negPower(p.step1W, "Power after step");
+      if (!isFin(p.stepTimeS) || p.stepTimeS <= 0.0 || p.stepTimeS >= durationS)
+        v.problems.push_back("Step time must be within (0, duration)");
+      break;
+    case TransientPresetKind::Pl1Pl2:
+      negPower(p.pl2W, "PL2");
+      negPower(p.pl1W, "PL1");
+      if (!isFin(p.tauS) || p.tauS <= 0.0 || p.tauS >= durationS)
+        v.problems.push_back("Tau must be within (0, duration)");
+      break;
+    case TransientPresetKind::PulseTrain:
+      negPower(p.pulseHighW, "Pulse high");
+      negPower(p.pulseLowW, "Pulse low");
+      if (!isFin(p.pulsePeriodS) || p.pulsePeriodS <= 0.0)
+        v.problems.push_back("Period must be > 0 s");
+      if (!isFin(p.pulseDuty) || p.pulseDuty < 0.0 || p.pulseDuty > 1.0)
+        v.problems.push_back("Duty must be within [0, 1]");
+      break;
+  }
+  v.ok = v.problems.empty();
+  return v;
+}
+
+TransientPresetParams normalizePresetParams(TransientPresetKind kind,
+                                            const TransientPresetParams& in, double durationS) {
+  TransientPresetParams p = in;
+  const double dur = (isFin(durationS) && durationS > 0.0) ? durationS : 1.0;
+  const auto clampPower = [](double w) { return (isFin(w) && w > 0.0) ? w : 0.0; };
+  // Clamp a time strictly inside (0, dur) — a tenth of the duration is the fallback interior node.
+  const auto clampInterior = [&](double t) {
+    if (!isFin(t)) return dur * 0.1;
+    return std::min(std::max(t, dur * 1e-3), dur * (1.0 - 1e-3));
+  };
+  switch (kind) {
+    case TransientPresetKind::Constant:
+      p.constantW = clampPower(p.constantW);
+      break;
+    case TransientPresetKind::Step:
+      p.step0W = clampPower(p.step0W);
+      p.step1W = clampPower(p.step1W);
+      p.stepTimeS = clampInterior(p.stepTimeS);
+      break;
+    case TransientPresetKind::Pl1Pl2:
+      p.pl2W = clampPower(p.pl2W);
+      p.pl1W = clampPower(p.pl1W);
+      p.tauS = clampInterior(p.tauS);
+      break;
+    case TransientPresetKind::PulseTrain:
+      p.pulseHighW = clampPower(p.pulseHighW);
+      p.pulseLowW = clampPower(p.pulseLowW);
+      p.pulsePeriodS = (isFin(p.pulsePeriodS) && p.pulsePeriodS > 0.0) ? p.pulsePeriodS : dur * 0.1;
+      p.pulseDuty = std::min(std::max(isFin(p.pulseDuty) ? p.pulseDuty : 0.5, 0.0), 1.0);
+      break;
+  }
+  return p;
+}
+
+TransientProfile compilePresetProfileFallback(TransientPresetKind kind,
+                                              const TransientPresetParams& p, double durationS) {
+  const double dur = (isFin(durationS) && durationS > 0.0) ? durationS : 1.0;
+  TransientProfile out;
+  switch (kind) {
+    case TransientPresetKind::Constant:
+      out = {{0.0, p.constantW}, {dur, p.constantW}};
+      break;
+    case TransientPresetKind::Step: {
+      const double ts = std::min(std::max(p.stepTimeS, 0.0), dur);
+      out = {{0.0, p.step0W}, {ts, p.step0W}, {ts, p.step1W}, {dur, p.step1W}};
+      break;
+    }
+    case TransientPresetKind::Pl1Pl2: {
+      const double tau = std::min(std::max(p.tauS, 0.0), dur);
+      out = {{0.0, p.pl2W}, {tau, p.pl2W}, {tau, p.pl1W}, {dur, p.pl1W}};
+      break;
+    }
+    case TransientPresetKind::PulseTrain: {
+      const double period = (isFin(p.pulsePeriodS) && p.pulsePeriodS > 0.0) ? p.pulsePeriodS : dur;
+      const double high = period * std::min(std::max(p.pulseDuty, 0.0), 1.0);
+      double t = 0.0;
+      int guard = 0;
+      // Hold-then-jump segments (a linear PWL segment between equal-value points is a hold; a
+      // duplicate-t pair is the vertical edge). Guarded so a tiny period cannot explode the list.
+      while (t < dur && guard < 2048) {
+        const double hEnd = std::min(t + high, dur);
+        if (hEnd > t) {
+          out.push_back({t, p.pulseHighW});
+          out.push_back({hEnd, p.pulseHighW});
+        }
+        const double lEnd = std::min(t + period, dur);
+        if (lEnd > hEnd) {
+          out.push_back({hEnd, p.pulseLowW});
+          out.push_back({lEnd, p.pulseLowW});
+        }
+        t += period;
+        ++guard;
+      }
+      if (out.empty()) out = {{0.0, p.pulseHighW}, {dur, p.pulseHighW}};
+      break;
+    }
+  }
+  return normalizeProfile(std::move(out));
+}
+
+// --------------------------------------------------------------------------------------------
+// Spec draft
+// --------------------------------------------------------------------------------------------
+TransientSpecDraft normalizeSpecDraft(TransientSpecDraft d) {
+  if (!isFin(d.durationS) || d.durationS <= 0.0) d.durationS = 1.0;
+  if (!isFin(d.dtMaxS) || d.dtMaxS <= 0.0) d.dtMaxS = 0.1;
+  if (d.maxSteps < 1) d.maxSteps = 1;
+  if (d.keyframeStride < 1) d.keyframeStride = 1;
+  // A field of view a few frames wide is the floor; anything below ~8 MB cannot keep a single
+  // 600k-cell frame, so clamp there (the ring degrades to breakpoints + peak only above it).
+  const double budgetFloor = 8.0 * 1024.0 * 1024.0;
+  if (!isFin(d.frameBudgetBytes) || d.frameBudgetBytes < budgetFloor)
+    d.frameBudgetBytes = budgetFloor;
+  if (!isFin(d.junctionLimitK) || d.junctionLimitK <= 0.0) {
+    d.hasJunctionLimit = false;
+    d.junctionLimitK = 358.15;
+  }
+  return d;
+}
+
+int estimateTransientSteps(const TransientSpecDraft& draft,
+                           const std::vector<double>& breakpointTimes) {
+  const double dur = (isFin(draft.durationS) && draft.durationS > 0.0) ? draft.durationS : 1.0;
+  const double dtMax = (isFin(draft.dtMaxS) && draft.dtMaxS > 0.0) ? draft.dtMaxS : dur;
+  std::set<double> nodes;
+  nodes.insert(0.0);
+  nodes.insert(dur);
+  for (double t : breakpointTimes) {
+    if (isFin(t) && t > 0.0 && t < dur) nodes.insert(t);
+  }
+  long long sum = 0;
+  double prev = 0.0;
+  bool first = true;
+  for (double n : nodes) {
+    if (!first) {
+      const double segLen = n - prev;
+      if (segLen > 0.0) sum += static_cast<long long>(std::ceil(segLen / dtMax));
+    }
+    prev = n;
+    first = false;
+  }
+  if (sum < 1) sum = 1;
+  if (sum > draft.maxSteps) sum = draft.maxSteps;
+  return static_cast<int>(sum);
+}
+
+TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
+                                  bool materialTransientCapable, bool running) {
+  TransientRunGate gate;
+  if (running) gate.reasons.push_back("A transient march is already running");
+  if (!hasMesh) gate.reasons.push_back("No mesh loaded");
+  if (!hasLoad) gate.reasons.push_back("No heat sources in the load map");
+  if (!materialTransientCapable)
+    gate.reasons.push_back("Material has no density/cp — set both to make it transient-capable");
+  if (!isFin(draft.durationS) || draft.durationS <= 0.0)
+    gate.reasons.push_back("Duration must be greater than 0");
+  gate.canRun = gate.reasons.empty();
+  return gate;
+}
+
+// --------------------------------------------------------------------------------------------
+// Scrubber
+// --------------------------------------------------------------------------------------------
+ScrubResolution resolveScrubStep(int step, const std::vector<int>& keyframeSteps, int totalSteps) {
+  ScrubResolution r;
+  if (totalSteps <= 0 || step < 0 || step >= totalSteps) {
+    r.kind = ScrubResolutionKind::OutOfRange;
+    r.keyframeStep = -1;
+    return r;
+  }
+  // Largest keyframe <= step (keyframeSteps is sorted ascending).
+  int nearestEarlier = -1;
+  bool exact = false;
+  for (int k : keyframeSteps) {
+    if (k > step) break;
+    nearestEarlier = k;
+    if (k == step) exact = true;
+  }
+  if (exact) {
+    r.kind = ScrubResolutionKind::Keyframe;
+    r.keyframeStep = step;
+  } else {
+    r.kind = ScrubResolutionKind::NeedsRemarch;
+    r.keyframeStep = nearestEarlier;  // -1 ⇒ march from the t=0 initial state
+  }
+  return r;
+}
+
+std::vector<double> scrubberTickFractions(const std::vector<int>& steps, int totalSteps) {
+  std::vector<double> out;
+  if (totalSteps <= 1) return out;
+  const double denom = static_cast<double>(totalSteps - 1);
+  for (int s : steps) {
+    if (s < 0 || s >= totalSteps) continue;
+    out.push_back(static_cast<double>(s) / denom);
+  }
+  return out;
+}
+
+void requestScrubStep(TransientScrubberState& state, int step) {
+  state.selectedStep = step;
+  state.pendingScrubStep = step;  // coalescing: newest wins
+}
+
+std::optional<int> takeScrubRequest(TransientScrubberState& state) {
+  std::optional<int> req = state.pendingScrubStep;
+  state.pendingScrubStep.reset();
+  return req;
+}
+
+// --------------------------------------------------------------------------------------------
+// Profile store accessors (the integration seam)
+// --------------------------------------------------------------------------------------------
+bool hasTransientProfile(const TransientUiState& state, int sourceIndex) {
+  auto it = state.profiles.find(sourceIndex);
+  return it != state.profiles.end() && !it->second.empty();
+}
+
+const TransientProfile* transientProfileFor(const TransientUiState& state, int sourceIndex) {
+  auto it = state.profiles.find(sourceIndex);
+  if (it == state.profiles.end() || it->second.empty()) return nullptr;
+  return &it->second;
+}
+
+void setTransientProfile(TransientUiState& state, int sourceIndex, TransientProfile profile) {
+  if (profile.empty()) {
+    state.profiles.erase(sourceIndex);
+    return;
+  }
+  state.profiles[sourceIndex] = normalizeProfile(std::move(profile));
+}
+
+void clearTransientProfile(TransientUiState& state, int sourceIndex) {
+  state.profiles.erase(sourceIndex);
+}
+
+std::vector<double> transientBreakpointTimes(const TransientUiState& state, double durationS) {
+  std::set<double> nodes;
+  for (const auto& entry : state.profiles) {
+    for (const TransientBreakpoint& bp : entry.second) {
+      if (isFin(bp.t) && bp.t > 0.0 && bp.t < durationS) nodes.insert(bp.t);
+    }
+  }
+  return std::vector<double>(nodes.begin(), nodes.end());
+}
+
+}  // namespace cryostudio::ui

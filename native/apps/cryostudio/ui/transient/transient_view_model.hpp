@@ -1,0 +1,243 @@
+// ============================================================================================
+// ui/transient/transient_view_model.hpp — E9/α transient UI view-model (NATIVE-ONLY).
+//
+// D-E9-2/D-E9-12: the transient UI is native-only with its OWN view-model/state slice. It is
+// deliberately NOT a mirror of plate_panel_model/results_panel_model, and its strings are NOT in
+// bathStringParity.json (native-only exemption per the approved design). This header owns the
+// PURE, ImGui-free transitions the ctests pin: the PWL breakpoint-table invariants, the preset
+// parameter normalization/validation (the compile-to-PWL itself is Lane B's generator; this is
+// the seam + a preview fallback), the transient-spec draft clamp + run gate, and the scrubber
+// step→keyframe resolution. Draw code (profile_editor.cpp / transient_panel.cpp / tj_chart.cpp /
+// transient_results.cpp / transient_view.cpp) consumes these; the shell wires the run/cancel/
+// scrub controller seam (transient_panels.hpp) against Lane C's SolverThread mailbox.
+//
+// Units: SI throughout the model (seconds, watts, kelvin). Editor fields convert at the
+// presentation boundary (junction limit edited in °C, frame budget in MB) exactly like the rest
+// of the app — those conversions live in the draw code, never here.
+// ============================================================================================
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "ui/platelab/plate_viewport_model.hpp"  // PlateViewportState (ImGui-free)
+
+namespace cryostudio::ui {
+
+// --------------------------------------------------------------------------------------------
+// PWL power profile — the native-only view type. Shape mirrors Lane B's PowerProfile pts
+// ({t seconds, powerW watts}); the orchestrator consumes an equivalent breakpoint list.
+// --------------------------------------------------------------------------------------------
+struct TransientBreakpoint {
+  double t{0.0};       ///< seconds (>= 0)
+  double powerW{0.0};  ///< watts (>= 0)
+};
+using TransientProfile = std::vector<TransientBreakpoint>;
+
+/// Table invariant: non-decreasing in t, power clamped to >= 0. A stable sort keeps user row
+/// order for equal-t entries (a duplicate t is a legitimate vertical jump for a step profile).
+/// Non-finite t/power are dropped (a defensive guard — the number field never commits them).
+TransientProfile normalizeProfile(TransientProfile profile);
+
+/// Invariant predicate the ctests assert after every edit.
+bool profileSortedNonNegative(const TransientProfile& profile);
+
+/// Row edits — each returns a re-normalized profile (sorted-by-t, non-negative power). Index
+/// edits that fall out of range return the input unchanged.
+TransientProfile addProfileBreakpoint(TransientProfile profile, double t, double powerW);
+TransientProfile removeProfileBreakpoint(TransientProfile profile, std::size_t index);
+TransientProfile setBreakpointTime(TransientProfile profile, std::size_t index, double t);
+TransientProfile setBreakpointPower(TransientProfile profile, std::size_t index, double powerW);
+
+// --------------------------------------------------------------------------------------------
+// Preset generators — parameterized in the UI, compiled to PWL. The COMPILE is Lane B's
+// generator (D-E9-5); `compilePresetProfileFallback` is the UI-side preview + standalone
+// fallback the controller seam defaults to until Lane B's generator is wired in. The four
+// shapes are pure PWL geometry (no physics), so the fallback and Lane B's generator agree on
+// the trivial cases the ctests pin; a divergence (e.g. Lane B adds post-breakpoint substep
+// sampling) is reconciled at the seam, not here.
+// --------------------------------------------------------------------------------------------
+enum class TransientPresetKind : std::uint8_t { Constant, Step, Pl1Pl2, PulseTrain };
+
+const char* transientPresetLabel(TransientPresetKind kind);
+
+struct TransientPresetParams {
+  // Constant: `constantW` held for the whole duration.
+  double constantW{400.0};
+  // Step: `step0W` until `stepTimeS`, then `step1W`.
+  double step0W{200.0};
+  double step1W{800.0};
+  double stepTimeS{10.0};
+  // PL1/PL2 (Intel boost model): PL2 (boost) for [0, tauS], then PL1 (sustained) to the end.
+  double pl2W{1000.0};  ///< PL2 boost power
+  double pl1W{500.0};   ///< PL1 sustained power
+  double tauS{28.0};    ///< Tau — the boost window
+  // Pulse train: alternates `pulseHighW`/`pulseLowW` on `pulsePeriodS` at `pulseDuty` (0..1),
+  // repeated across the duration.
+  double pulseHighW{900.0};
+  double pulseLowW{100.0};
+  double pulsePeriodS{5.0};
+  double pulseDuty{0.5};
+};
+
+/// Which param fields a kind uses — drives both the editor's field visibility and the tests.
+struct TransientPresetFieldMask {
+  bool constantW{false};
+  bool step0W{false}, step1W{false}, stepTimeS{false};
+  bool pl2W{false}, pl1W{false}, tauS{false};
+  bool pulseHighW{false}, pulseLowW{false}, pulsePeriodS{false}, pulseDuty{false};
+};
+TransientPresetFieldMask transientPresetFieldMask(TransientPresetKind kind);
+
+struct TransientPresetValidation {
+  bool ok{false};
+  std::vector<std::string> problems;
+};
+/// Reject negative powers, non-positive periods/tau, a step/tau outside (0, duration), and a
+/// duty outside [0, 1] — only for the fields the kind actually uses.
+TransientPresetValidation validatePresetParams(TransientPresetKind kind,
+                                                const TransientPresetParams& params,
+                                                double durationS);
+
+/// The normalized parameter set handed to the generator (the tested "compile parameters"):
+/// negative powers clamped to 0, times clamped into (0, durationS), duty into [0, 1]. Only the
+/// kind's own fields are touched; the rest pass through unchanged.
+TransientPresetParams normalizePresetParams(TransientPresetKind kind,
+                                            const TransientPresetParams& params, double durationS);
+
+/// UI-side preview / standalone fallback compile. Assumes `params` is already normalized.
+TransientProfile compilePresetProfileFallback(TransientPresetKind kind,
+                                              const TransientPresetParams& params, double durationS);
+
+// --------------------------------------------------------------------------------------------
+// Transient spec draft — the editable TransientSpec (D-E9-12). Frame budget is edited in MB and
+// the junction limit in °C at the presentation boundary; this struct is SI (bytes/kelvin) so
+// the run gate and the submit adapter read canonical values.
+// --------------------------------------------------------------------------------------------
+struct TransientSpecDraft {
+  double durationS{60.0};
+  double dtMaxS{1.0};
+  bool refineAfterBreakpoint{false};
+  int maxSteps{20000};
+  double frameBudgetBytes{512.0 * 1024.0 * 1024.0};  ///< default ~512 MB (D-E9-12)
+  int keyframeStride{8};
+  bool keepPeak{true};
+  bool hasJunctionLimit{false};
+  double junctionLimitK{358.15};  ///< 85 °C — a conservative silicon default
+};
+
+/// Clamp the draft to a runnable shape: duration/dtMax strictly positive, maxSteps >= 1,
+/// keyframeStride >= 1, frame budget at a sane floor, junction limit finite-positive.
+TransientSpecDraft normalizeSpecDraft(TransientSpecDraft draft);
+
+/// Estimated march step count for the progress "k / N" display and the maxSteps warning — a
+/// pure function of the spec + the profile breakpoints (Lane B owns the authoritative schedule;
+/// this is the UI's honest estimate: sum over segments of ceil(segLen / dtMax), breakpoints
+/// forced as nodes). `breakpointTimes` are the union of every source profile's breakpoint times
+/// within (0, durationS), already sorted+deduped by the caller.
+int estimateTransientSteps(const TransientSpecDraft& draft,
+                           const std::vector<double>& breakpointTimes);
+
+struct TransientRunGate {
+  bool canRun{false};
+  std::vector<std::string> reasons;  ///< why the Run button is disabled (empty ⇒ runnable)
+};
+/// The Run button's disabled-state logic, consistent with the plate panel idiom: needs a mesh, a
+/// non-empty load, a transient-capable material (density AND cp — Lane A's D-E9-6 fields), a
+/// positive duration, and no march already running.
+TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
+                                  bool materialTransientCapable, bool running);
+
+// --------------------------------------------------------------------------------------------
+// Scrubber — step→keyframe resolution + coalescing re-march request (D-E9-12). Keyframe steps
+// are always kept for breakpoints + the peak-Tj step (Lane B); a scrubbed non-keyframe is
+// re-marched from the nearest EARLIER keyframe (a deterministic pure fn of (spec, k)).
+// --------------------------------------------------------------------------------------------
+enum class ScrubResolutionKind : std::uint8_t { Keyframe, NeedsRemarch, OutOfRange };
+
+struct ScrubResolution {
+  ScrubResolutionKind kind{ScrubResolutionKind::OutOfRange};
+  /// Keyframe: the resolved keyframe step (== the requested step). NeedsRemarch: the nearest
+  /// earlier keyframe to march from (-1 ⇒ march from the t=0 initial state). OutOfRange: -1.
+  int keyframeStep{-1};
+};
+/// `keyframeSteps` must be sorted ascending. `totalSteps` is the march length (valid steps are
+/// 0..totalSteps-1).
+ScrubResolution resolveScrubStep(int step, const std::vector<int>& keyframeSteps, int totalSteps);
+
+/// Normalized slider tick positions (0..1) for a set of step indices (breakpoint + peak steps).
+/// Out-of-range steps are dropped; totalSteps <= 1 yields no ticks.
+std::vector<double> scrubberTickFractions(const std::vector<int>& steps, int totalSteps);
+
+struct TransientScrubberState {
+  int selectedStep{0};
+  /// Coalescing latest-only re-march request (send newest wins — a scrub drag fires many).
+  std::optional<int> pendingScrubStep;
+  /// The step whose field is currently shown in the viewport (keyframe or re-march response).
+  int shownStep{-1};
+  /// A re-march is in flight for `pendingScrubStep` — drives the subtle pending indicator.
+  bool remarchInFlight{false};
+};
+/// Record a scrub to `step` (coalescing: overwrites any pending request).
+void requestScrubStep(TransientScrubberState& state, int step);
+/// Pop the latest pending re-march request (returns + clears it).
+std::optional<int> takeScrubRequest(TransientScrubberState& state);
+
+// --------------------------------------------------------------------------------------------
+// Number-field draft store — the number_field_model draft pattern (blur-commit buffering),
+// self-contained so the transient slice never depends on PlateLabUiState. ImGui-free (ids are
+// stored as their underlying integer); the draw helper `transientNumberField` owns the ImGui id
+// computation + buffering (profile_editor.cpp).
+// --------------------------------------------------------------------------------------------
+struct TransientFieldDraft {
+  std::string text;
+  bool editing{false};
+};
+
+// --------------------------------------------------------------------------------------------
+// The native-only transient UI state slice (held by the shell, ONE per app). ImGui-free so the
+// pure transitions above stay ctest-able; the device-bound viewport texture cache lives in the
+// shell (like plateViewportCache), never here.
+// --------------------------------------------------------------------------------------------
+struct TransientUiState {
+  bool open{false};  ///< the "Transient march (E9α)" dockable window is shown
+
+  TransientSpecDraft spec;
+
+  /// Per-source PWL profiles, keyed by source index. Sources absent from the map fall back to
+  /// their static `power` passthrough. INTEGRATION SEAM: Lane B adds HeatSourceRect.powerProfile
+  /// (rides the raw load, round-trips free per the design); integration repoints these accessors
+  /// onto source.powerProfile so profiles persist. Held here for α so the editor is functional
+  /// + testable before that field lands.
+  std::unordered_map<int, TransientProfile> profiles;
+  int selectedSource{0};  ///< which source the profile editor is editing
+
+  /// Preset row state (the parameters gathered before the compile-to-PWL).
+  TransientPresetKind presetKind{TransientPresetKind::Constant};
+  TransientPresetParams presetParams;
+
+  TransientScrubberState scrubber;
+
+  /// The transient window's own field viewport preferences (2D slice / 3D orbit). The texture
+  /// cache is shell-owned.
+  PlateViewportState viewport;
+
+  /// number_field_model draft buffers, keyed by the fully-scoped ImGui id.
+  std::unordered_map<std::uint32_t, TransientFieldDraft> fieldDrafts;
+};
+
+// --- profile store accessors (the INTEGRATION SEAM described on `profiles`) ------------------
+bool hasTransientProfile(const TransientUiState& state, int sourceIndex);
+const TransientProfile* transientProfileFor(const TransientUiState& state, int sourceIndex);
+void setTransientProfile(TransientUiState& state, int sourceIndex, TransientProfile profile);
+void clearTransientProfile(TransientUiState& state, int sourceIndex);
+
+/// The union of every stored profile's breakpoint times within (0, durationS), sorted+deduped —
+/// the forced schedule nodes for `estimateTransientSteps` and the scrubber tick marks.
+std::vector<double> transientBreakpointTimes(const TransientUiState& state, double durationS);
+
+}  // namespace cryostudio::ui

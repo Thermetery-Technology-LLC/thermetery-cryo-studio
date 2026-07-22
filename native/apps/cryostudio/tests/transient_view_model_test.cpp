@@ -1,0 +1,238 @@
+// ============================================================================================
+// tests/transient_view_model_test.cpp — ctest for the native-only transient UI view-model
+// (D-E9-13 "view-model ctests where the pattern exists"): PWL table invariants, preset compile
+// parameters, spec clamp + run gate + step estimate, scrubber step→keyframe resolution.
+// ============================================================================================
+#include "ui/transient/transient_view_model.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <string>
+
+namespace {
+int failures = 0;
+void check(bool cond, const std::string& msg) {
+  if (!cond) {
+    std::cerr << "FAIL: " << msg << '\n';
+    ++failures;
+  }
+}
+bool approx(double a, double b, double tol = 1e-9) { return std::fabs(a - b) <= tol; }
+}  // namespace
+
+int main() {
+  using namespace cryostudio::ui;
+
+  // ---- PWL table invariants ---------------------------------------------------------------
+  {
+    TransientProfile p;
+    p = addProfileBreakpoint(p, 5.0, 100.0);
+    p = addProfileBreakpoint(p, 1.0, 200.0);
+    p = addProfileBreakpoint(p, 3.0, -50.0);  // negative power clamps to 0
+    check(p.size() == 3, "add: three rows");
+    check(profileSortedNonNegative(p), "add: sorted + non-negative invariant");
+    check(approx(p[0].t, 1.0) && approx(p[1].t, 3.0) && approx(p[2].t, 5.0), "add: sorted by t");
+    check(approx(p[1].powerW, 0.0), "add: negative power clamped to 0");
+
+    p = setBreakpointTime(p, 0, 9.0);  // move first to the end → re-sorts
+    check(profileSortedNonNegative(p), "setTime: still sorted");
+    check(approx(p.back().t, 9.0), "setTime: moved to end");
+
+    p = setBreakpointPower(p, 0, -3.0);  // clamps
+    check(approx(p[0].powerW, 0.0), "setPower: clamp negative");
+
+    const std::size_t before = p.size();
+    p = removeProfileBreakpoint(p, 1);
+    check(p.size() == before - 1, "remove: one fewer row");
+    p = removeProfileBreakpoint(p, 99);  // out of range → unchanged
+    check(p.size() == before - 1, "remove: out-of-range no-op");
+
+    // Non-finite / duplicate-t handling.
+    TransientProfile q = {{2.0, 10.0}, {2.0, 20.0}, {std::nan(""), 5.0}, {1.0, 30.0}};
+    q = normalizeProfile(q);
+    check(q.size() == 3, "normalize: drops non-finite row");
+    check(profileSortedNonNegative(q), "normalize: sorted");
+    check(approx(q[0].t, 1.0) && approx(q[1].t, 2.0) && approx(q[2].t, 2.0),
+          "normalize: duplicate-t (step jump) preserved + ordered");
+    check(approx(q[1].powerW, 10.0) && approx(q[2].powerW, 20.0),
+          "normalize: stable order for equal t");
+  }
+
+  // ---- preset field mask ------------------------------------------------------------------
+  {
+    const TransientPresetFieldMask cm = transientPresetFieldMask(TransientPresetKind::Constant);
+    check(cm.constantW && !cm.step0W && !cm.tauS, "mask: constant uses only constantW");
+    const TransientPresetFieldMask sm = transientPresetFieldMask(TransientPresetKind::Step);
+    check(sm.step0W && sm.step1W && sm.stepTimeS && !sm.constantW, "mask: step fields");
+    const TransientPresetFieldMask pm = transientPresetFieldMask(TransientPresetKind::Pl1Pl2);
+    check(pm.pl1W && pm.pl2W && pm.tauS, "mask: PL1/PL2 fields");
+    const TransientPresetFieldMask um = transientPresetFieldMask(TransientPresetKind::PulseTrain);
+    check(um.pulseHighW && um.pulseLowW && um.pulsePeriodS && um.pulseDuty, "mask: pulse fields");
+  }
+
+  // ---- preset validation ------------------------------------------------------------------
+  {
+    TransientPresetParams p;
+    p.constantW = -5.0;
+    check(!validatePresetParams(TransientPresetKind::Constant, p, 60.0).ok,
+          "validate: negative constant power rejected");
+    p.constantW = 400.0;
+    check(validatePresetParams(TransientPresetKind::Constant, p, 60.0).ok, "validate: constant ok");
+
+    p.stepTimeS = 100.0;  // >= duration
+    check(!validatePresetParams(TransientPresetKind::Step, p, 60.0).ok,
+          "validate: step time outside (0,dur) rejected");
+    p.stepTimeS = 10.0;
+    check(validatePresetParams(TransientPresetKind::Step, p, 60.0).ok, "validate: step ok");
+
+    p.pulseDuty = 1.5;  // out of [0,1]
+    check(!validatePresetParams(TransientPresetKind::PulseTrain, p, 60.0).ok,
+          "validate: duty out of range rejected");
+    p.pulseDuty = 0.4;
+    p.pulsePeriodS = 0.0;  // non-positive
+    check(!validatePresetParams(TransientPresetKind::PulseTrain, p, 60.0).ok,
+          "validate: non-positive period rejected");
+  }
+
+  // ---- preset compile parameters ----------------------------------------------------------
+  {
+    TransientPresetParams p;
+    p.step0W = -10.0;
+    p.step1W = 800.0;
+    p.stepTimeS = 200.0;  // out of range → clamped interior
+    const TransientPresetParams n = normalizePresetParams(TransientPresetKind::Step, p, 60.0);
+    check(approx(n.step0W, 0.0), "normalizeParams: negative power → 0");
+    check(n.stepTimeS > 0.0 && n.stepTimeS < 60.0, "normalizeParams: step time clamped into (0,dur)");
+
+    // Fallback compile produces a valid, sorted profile with the step's before/after powers.
+    const TransientProfile prof = compilePresetProfileFallback(TransientPresetKind::Step, n, 60.0);
+    check(profileSortedNonNegative(prof), "compile: step profile sorted + non-negative");
+    check(approx(prof.front().powerW, n.step0W), "compile: starts at step0");
+    check(approx(prof.back().powerW, n.step1W), "compile: ends at step1");
+
+    // Constant spans [0, dur].
+    TransientPresetParams c;
+    c.constantW = 400.0;
+    const TransientProfile cprof =
+        compilePresetProfileFallback(TransientPresetKind::Constant, c, 30.0);
+    check(cprof.size() == 2 && approx(cprof.front().t, 0.0) && approx(cprof.back().t, 30.0),
+          "compile: constant spans the duration");
+
+    // Pulse train is bounded + sorted.
+    TransientPresetParams u;
+    u.pulsePeriodS = 5.0;
+    u.pulseDuty = 0.5;
+    u.pulseHighW = 900.0;
+    u.pulseLowW = 100.0;
+    const TransientProfile uprof =
+        compilePresetProfileFallback(TransientPresetKind::PulseTrain, u, 20.0);
+    check(!uprof.empty() && profileSortedNonNegative(uprof), "compile: pulse train sorted");
+  }
+
+  // ---- spec clamp -------------------------------------------------------------------------
+  {
+    TransientSpecDraft d;
+    d.durationS = -1.0;
+    d.dtMaxS = 0.0;
+    d.maxSteps = 0;
+    d.keyframeStride = 0;
+    d.frameBudgetBytes = 1.0;
+    d = normalizeSpecDraft(d);
+    check(d.durationS > 0.0, "spec: duration clamped positive");
+    check(d.dtMaxS > 0.0, "spec: dtMax clamped positive");
+    check(d.maxSteps >= 1, "spec: maxSteps >= 1");
+    check(d.keyframeStride >= 1, "spec: stride >= 1");
+    check(d.frameBudgetBytes >= 8.0 * 1024.0 * 1024.0, "spec: budget floored");
+  }
+
+  // ---- step estimate ----------------------------------------------------------------------
+  {
+    TransientSpecDraft d;
+    d.durationS = 10.0;
+    d.dtMaxS = 1.0;
+    d.maxSteps = 100000;
+    check(estimateTransientSteps(d, {}) == 10, "estimate: 10s / 1s = 10 steps");
+    check(estimateTransientSteps(d, {5.0}) == 10, "estimate: breakpoint splits evenly, still 10");
+    d.dtMaxS = 3.0;
+    // segments [0,4],[4,10] with a breakpoint at 4 → ceil(4/3)+ceil(6/3) = 2+2 = 4
+    check(estimateTransientSteps(d, {4.0}) == 4, "estimate: ceil per segment");
+    d.maxSteps = 3;
+    check(estimateTransientSteps(d, {4.0}) == 3, "estimate: capped at maxSteps");
+  }
+
+  // ---- run gate ---------------------------------------------------------------------------
+  {
+    TransientSpecDraft d;  // defaults are valid
+    check(transientRunGate(d, true, true, true, false).canRun, "gate: all satisfied → canRun");
+    check(!transientRunGate(d, false, true, true, false).canRun, "gate: no mesh blocks");
+    check(!transientRunGate(d, true, false, true, false).canRun, "gate: no load blocks");
+    check(!transientRunGate(d, true, true, false, false).canRun, "gate: no density/cp blocks");
+    check(!transientRunGate(d, true, true, true, true).canRun, "gate: running blocks");
+    d.durationS = 0.0;
+    check(!transientRunGate(d, true, true, true, false).canRun, "gate: zero duration blocks");
+  }
+
+  // ---- scrubber resolution ----------------------------------------------------------------
+  {
+    const std::vector<int> kf = {0, 4, 8};
+    ScrubResolution r = resolveScrubStep(4, kf, 10);
+    check(r.kind == ScrubResolutionKind::Keyframe && r.keyframeStep == 4, "scrub: keyframe hit");
+    r = resolveScrubStep(5, kf, 10);
+    check(r.kind == ScrubResolutionKind::NeedsRemarch && r.keyframeStep == 4,
+          "scrub: non-keyframe → nearest earlier keyframe");
+    r = resolveScrubStep(9, kf, 10);
+    check(r.kind == ScrubResolutionKind::NeedsRemarch && r.keyframeStep == 8, "scrub: after last kf");
+    r = resolveScrubStep(-1, kf, 10);
+    check(r.kind == ScrubResolutionKind::OutOfRange, "scrub: negative out of range");
+    r = resolveScrubStep(10, kf, 10);
+    check(r.kind == ScrubResolutionKind::OutOfRange, "scrub: past end out of range");
+    // A step before the first keyframe → march from initial (-1).
+    r = resolveScrubStep(2, {4, 8}, 10);
+    check(r.kind == ScrubResolutionKind::NeedsRemarch && r.keyframeStep == -1,
+          "scrub: before first keyframe → march from initial");
+
+    const std::vector<double> fr = scrubberTickFractions({0, 5, 9, 99}, 10);
+    check(fr.size() == 3, "ticks: out-of-range dropped");
+    check(approx(fr[0], 0.0) && approx(fr[2], 1.0), "ticks: endpoints at 0 and 1");
+    check(scrubberTickFractions({0, 1}, 1).empty(), "ticks: totalSteps<=1 yields none");
+  }
+
+  // ---- scrubber coalescing request --------------------------------------------------------
+  {
+    TransientScrubberState s;
+    requestScrubStep(s, 3);
+    requestScrubStep(s, 7);  // newest wins
+    std::optional<int> req = takeScrubRequest(s);
+    check(req.has_value() && *req == 7, "coalesce: latest request wins");
+    check(!takeScrubRequest(s).has_value(), "coalesce: cleared after take");
+    check(s.selectedStep == 7, "coalesce: selectedStep tracks the request");
+  }
+
+  // ---- profile store accessors + breakpoint-time union ------------------------------------
+  {
+    TransientUiState ui;
+    check(!hasTransientProfile(ui, 0), "store: empty");
+    setTransientProfile(ui, 0, {{0.0, 100.0}, {5.0, 200.0}});
+    setTransientProfile(ui, 1, {{2.0, 50.0}});
+    check(hasTransientProfile(ui, 0) && hasTransientProfile(ui, 1), "store: set two sources");
+    check(transientProfileFor(ui, 0) != nullptr && transientProfileFor(ui, 0)->size() == 2,
+          "store: fetch");
+    setTransientProfile(ui, 0, {});  // empty clears
+    check(!hasTransientProfile(ui, 0), "store: empty profile clears");
+    clearTransientProfile(ui, 1);
+    check(!hasTransientProfile(ui, 1), "store: clear");
+
+    setTransientProfile(ui, 0, {{0.0, 1.0}, {3.0, 2.0}, {7.0, 3.0}});
+    setTransientProfile(ui, 1, {{3.0, 4.0}, {12.0, 5.0}});  // 12 outside dur=10 → dropped; 3 dedup
+    const std::vector<double> bk = transientBreakpointTimes(ui, 10.0);
+    check(bk.size() == 2, "breakpointTimes: interior (0,dur), deduped");
+    check(approx(bk[0], 3.0) && approx(bk[1], 7.0), "breakpointTimes: sorted union");
+  }
+
+  if (failures != 0) {
+    std::cerr << failures << " failure(s)\n";
+    return 1;
+  }
+  std::cout << "transient_view_model_test: ok\n";
+  return 0;
+}
