@@ -844,3 +844,24 @@ describe('E7ε bath closed-loop relabeling + fluid title', () => {
     );
   });
 });
+
+// D-V6-5: the non-fatal critical banner — critical-severity warnings on a SUCCESSFUL result are
+// surfaced near the headline (the inspect-forward-honesty A4/C2 gap: a confident "T max" sat above a
+// buried critical caveat). Pure presenter warning-filter logic; the real-run coupled-forward case
+// (a deep-vacuum HIGH_PRESSURE_RATIO critical on an ok:true result) is exercised in
+// resultsPanelModel.coupled.test.ts.
+describe('critical-warning banner (D-V6-5)', () => {
+  it('surfaces critical warnings on a successful result; omits the banner when none are critical', () => {
+    const info: SimWarning = { code: 'SUBATMOSPHERIC_EVAP', severity: 'info', message: 'below 1 atm' };
+    const warn: SimWarning = { code: 'LOOP_DEEP_VACUUM', severity: 'warning', message: 'deep vacuum' };
+    const crit: SimWarning = {
+      code: 'FLOODED_CHF_MARGIN',
+      severity: 'critical',
+      message: 'peak pool flux is 190.00% of Zuber CHF — fin-tip dryout risk (threshold check, not a prediction)',
+    };
+    // No critical ⇒ no banner (the warning list below the panel still carries info/warning entries).
+    expect(ready(result({ warnings: [info, warn] })).criticalBanner).toBeNull();
+    // A critical present ⇒ the banner lists exactly the critical warnings, in order.
+    expect(ready(result({ warnings: [info, warn, crit] })).criticalBanner).toEqual([crit]);
+  });
+});

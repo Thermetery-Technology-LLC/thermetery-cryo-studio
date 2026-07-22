@@ -224,9 +224,32 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
     return;
   }
 
+  // D-V6-5: a non-fatal critical-warning banner above the T max headline — the failure-card visual
+  // reused so a critical caveat is never buried below the fold on an otherwise successful result.
+  if (!ready->criticalBanner.empty()) {
+    panel::beginCardGroup();
+    panel::styledWrapped("Critical warnings", panel::kDanger);
+    for (const cryo::SimWarning& warning : ready->criticalBanner) {
+      panel::styledWrapped(warning.message, panel::kText);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", warning.code.c_str());
+    }
+    panel::endCardGroup(ImGui::ColorConvertFloat4ToU32(panel::kDanger));
+  }
+
   if (ImGui::BeginTable("##res-main", 2, ImGuiTableFlags_SizingStretchProp)) {
     drawResultRows(ready->main);
     ImGui::EndTable();
+  }
+
+  // D-V6-2/D-V6-3: the coupled-forward loop section — the honest floated operating point, headed with
+  // its load qualifier ("Pool state (at N W)").
+  if (ready->forwardLoop.has_value()) {
+    ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+    panel::mutedText(ready->forwardLoop->title.c_str());
+    if (ImGui::BeginTable("##res-fwdloop", 2, ImGuiTableFlags_SizingStretchProp)) {
+      drawResultRows(ready->forwardLoop->rows);
+      ImGui::EndTable();
+    }
   }
 
   if (ready->solveFor.has_value()) {

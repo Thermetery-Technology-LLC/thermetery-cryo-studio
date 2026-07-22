@@ -101,6 +101,24 @@ int main() {
   check(std::get<PlateResultsFailedView>(failedView).error == "worker failed",
         "failed state preserves explicit error");
 
+  // D-V6-3: the coupled-forward OVERLOAD refusal (LOOP_CAPACITY_EXCEEDED, ok:false) renders through
+  // the EXISTING failed path — the critical warning rides the failed view's warning list, and no
+  // confident "T max" headline is produced. Mirror of the web resultsPanelModel.coupled.test.ts
+  // refusal case (the 8 kW forward run).
+  cryo::PlateSimResult refusedResult;
+  refusedResult.ok = false;
+  refusedResult.error = "Loop capacity exceeded";
+  refusedResult.warnings.push_back(
+      {"LOOP_CAPACITY_EXCEEDED", cryo::WarningSeverity::Critical, "the loop capacity is exceeded"});
+  const auto refusedView = cryostudio::ui::presentPlateResults(&refusedResult, false, nullptr);
+  check(std::holds_alternative<PlateResultsFailedView>(refusedView) &&
+            std::get<PlateResultsFailedView>(refusedView).error == "Loop capacity exceeded" &&
+            std::get<PlateResultsFailedView>(refusedView).warnings.size() == 1 &&
+            std::get<PlateResultsFailedView>(refusedView).warnings[0].code ==
+                "LOOP_CAPACITY_EXCEEDED",
+        "D-V6-3: coupled-forward overload refusal renders via the failed path with "
+        "LOOP_CAPACITY_EXCEEDED");
+
   cryo::app::PlateResultPresentationProvenance provenance;
   cryo::HeatSourceRect source;
   source.x = 0.0;
@@ -433,7 +451,107 @@ int main() {
               ncv.rows[5].tone == PlateResultTone::Warning,
           "non-converged coupled loop: cycle residual shown but toned as a warning");
   }
+  {
+    // D-V6-2: the coupled loop block carries the stage-1 loop capacity ceiling x + the turndown
+    // floor. The presenter renders them as first-class rows AFTER the pool/residual rows and NOT
+    // gated by the em-dash suppression (they are cycle-only quantities, valid regardless of the final
+    // re-solve). The capacity is a Q_total (imposed-load ceiling), NOT the allowable — the tooltip
+    // says so; the turndown floor is a numeric solver limit, not a validated compressor minimum.
+    // Hand-assembled by the native presenter-test convention; the REAL two-stage run is gated
+    // web-side in resultsPanelModel.coupled.test.ts. Mirror of that web test.
+    cryo::SolveForResult sfr;
+    sfr.label = "GPU die";
+    sfr.method = "bisection";
+    sfr.solves = 12;
+    sfr.converged = true;
+    sfr.allowablePower = 269.0;
+    sfr.achievedJunctionTemp = 300.0;
+    sfr.bindingConstraint = std::string("loop");
+    cryo::SolveForLoopReadout loop;
+    loop.poolPressure = 521600.0;
+    loop.poolTemp = 203.35;
+    loop.cycleResidual = 1e-9;
+    loop.cycleConverged = true;
+    loop.capacity = 329.4;      // stage-1 ceiling x (Q_total) → fmt(_, 0) = "329"
+    loop.turndownFloor = 2.25;  // numeric solver limit → fmt(_, 0) = "2"
+    sfr.loop = loop;
+    result.solveForResult = sfr;
+    const auto capVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const PlateSolveForView& cv = *std::get<PlateResultsReadyView>(capVariant).solveFor;
+    // Row order: allowable, achieved, BINDING, Pool pressure, Pool temperature, Cycle residual,
+    // Loop capacity, Loop turndown floor, method, solves, convergence.
+    check(cv.rows.size() == 11 && cv.rows[6].label == "Loop capacity" && cv.rows[6].value == "329 W" &&
+              cv.rows[6].tooltip ==
+                  std::optional<std::string>(
+                      "Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle "
+                      "sustains sub-critically."),
+          "D-V6-2: coupled loop block renders the Loop capacity row (Q_total ceiling) with tooltip");
+    check(cv.rows.size() == 11 && cv.rows[7].label == "Loop turndown floor" &&
+              cv.rows[7].value == "2 W" &&
+              cv.rows[7].tone == PlateResultTone::Default &&
+              cv.rows[7].tooltip == std::optional<std::string>(
+                                        "Numeric solver limit, not a validated compressor minimum."),
+          "D-V6-2: coupled loop block renders the Loop turndown floor row (numeric-limit tooltip)");
+  }
   result.solveForResult.reset();
+
+  {
+    // D-V6-3/D-V6-5: a coupled-forward result carries `forwardLoop`. The presenter renders a
+    // load-labeled "Pool state (at N W)" section keyed on provenance.poolFromCycle (the presenter is
+    // its FIRST reader — write-only until v0.6). Hand-assembled by convention; the REAL
+    // coupled-forward run is gated web-side. Mirror of resultsPanelModel.coupled.test.ts.
+    result = readyResult();  // totalPower = 40 → "Pool state (at 40 W)"
+    cryo::CoupledForwardLoop fl;
+    fl.poolPressure = 73300.0;
+    fl.poolTemp = 164.05;
+    fl.cycleResidual = 1e-9;  // fmtCycleResidual → "1.00e-9"
+    fl.cycleConverged = true;
+    result.forwardLoop = fl;
+    provenance.poolFromCycle = true;
+    const auto fwdVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
+    const auto& fwdReady = std::get<PlateResultsReadyView>(fwdVariant);
+    check(fwdReady.forwardLoop.has_value() &&
+              fwdReady.forwardLoop->title == "Pool state (at 40 W)" &&
+              fwdReady.forwardLoop->rows.size() == 3 &&
+              fwdReady.forwardLoop->rows[0].label == "Pool pressure" &&
+              fwdReady.forwardLoop->rows[1].label == "Pool temperature" &&
+              fwdReady.forwardLoop->rows[2].label == "Cycle residual" &&
+              fwdReady.forwardLoop->rows[2].value == "1.00e-9",
+          "D-V6-3/5: coupled-forward result renders the load-labeled Pool state section");
+    // The poolFromCycle READER gate: without the flag (or with absent provenance), no section.
+    provenance.poolFromCycle = false;
+    check(!std::get<PlateResultsReadyView>(
+               cryostudio::ui::presentPlateResults(&result, false, &provenance))
+               .forwardLoop.has_value(),
+          "D-V6-3: forward-loop section suppressed when poolFromCycle is false");
+    check(!std::get<PlateResultsReadyView>(
+               cryostudio::ui::presentPlateResults(&result, false, nullptr))
+               .forwardLoop.has_value(),
+          "D-V6-3: forward-loop section suppressed when provenance is absent");
+    result.forwardLoop.reset();
+  }
+
+  {
+    // D-V6-5: critical-severity warnings on a SUCCESSFUL result surface as a banner near the headline
+    // (the inspect-forward-honesty A4/C2 gap). Pure warning-filter logic; the real-run deep-vacuum
+    // HIGH_PRESSURE_RATIO-critical case is gated web-side. Mirror of resultsPanelModel.test.ts.
+    result = readyResult();
+    cryo::SimWarning info{"SUBATMOSPHERIC_EVAP", cryo::WarningSeverity::Info, "below 1 atm"};
+    cryo::SimWarning warn{"LOOP_DEEP_VACUUM", cryo::WarningSeverity::Warning, "deep vacuum"};
+    cryo::SimWarning crit{"HIGH_PRESSURE_RATIO", cryo::WarningSeverity::Critical, "pressure ratio critical"};
+    result.warnings = {info, warn};
+    check(std::get<PlateResultsReadyView>(
+              cryostudio::ui::presentPlateResults(&result, false, nullptr))
+              .criticalBanner.empty(),
+          "D-V6-5: a successful result with no critical warning shows no banner");
+    result.warnings = {info, warn, crit};
+    const auto bannerVariant = cryostudio::ui::presentPlateResults(&result, false, nullptr);
+    const auto& bannerReady = std::get<PlateResultsReadyView>(bannerVariant);
+    check(bannerReady.criticalBanner.size() == 1 &&
+              bannerReady.criticalBanner[0].code == "HIGH_PRESSURE_RATIO",
+          "D-V6-5: a successful result with a critical warning surfaces it in the banner");
+    result.warnings.clear();
+  }
 
   result.channels = channelsResult();
   readyVariant = cryostudio::ui::presentPlateResults(&result, false, &provenance);
