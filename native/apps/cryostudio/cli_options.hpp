@@ -43,6 +43,10 @@ struct Options {
   bool plateCoupled{false};       ///< --plate-coupled (v0.5 coupled solve-for-power, D-V5-6)
   std::string plateSolveFor;      ///< --plate-solve-for LABEL:TJC (TJ in °C; coupled designation)
   std::string plateBackend;       ///< --plate-backend <cpu|gpu>
+  bool runTransient{false};       ///< --run-transient (E9/α forward transient march)
+  std::string dumpTransientJson;  ///< --dump-transient-json <path> (canonical scalar/probe/hash dump)
+  double transientDurationS{0};   ///< --transient-duration <s> (spec fallback when the design has none)
+  double transientDtMaxS{0};      ///< --transient-dtmax <s> (spec fallback)
   std::string plateDemo;          ///< --plate-demo <design.json>, windowed staging.
   int view3d{0};                  ///< --view3d <layers>; -1 means full solid.
   std::string importStl;          ///< --import-stl <stl>, app import pipeline.

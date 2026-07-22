@@ -39,6 +39,7 @@ add_executable(cryostudio
   plate_import.cpp
   plate_cli_json.cpp
   plate_e2e_cli.cpp
+  transient_cli.cpp
   plate_visualization.cpp
   gpu_window.cpp
   field_texture.cpp
@@ -539,6 +540,18 @@ if(CRYO_BUILD_TESTS)
                    "${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
                    "${CMAKE_CURRENT_BINARY_DIR}/save_rt_out.json")
   set_tests_properties("cryostudio::save_roundtrip" PROPERTIES LABELS "app")
+
+  # E9/α transient CLI smoke + byte-replay gate: march the sample plate with a flag spec, dump the
+  # canonical result, and require byte-identical output across thread counts (D-N5). COOLPROP-free
+  # (the sample rig is E0). While runTransient is Lane B's not-implemented STUB this validates the
+  # CLI plumbing + replay determinism only; the plate-e9-* golden family adds numeric gating once
+  # the march lands. Exit 0 iff byte-replay matches (a well-formed refusal is a valid outcome).
+  add_test(NAME "cryostudio::transient_cli"
+           COMMAND cryostudio --open
+                   "${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                   --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1
+                   --dump-transient-json "${CMAKE_CURRENT_BINARY_DIR}/transient_cli_out.json")
+  set_tests_properties("cryostudio::transient_cli" PROPERTIES LABELS "app")
 
   # N6 Builder layout goldens: headless (no window/Vulkan) layoutGraph dump through the
   # embedded font atlas, byte-gated against the committed goldens (native self-goldens — they

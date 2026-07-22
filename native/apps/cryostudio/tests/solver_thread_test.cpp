@@ -771,6 +771,64 @@ cryo::PlateSimInput sampleInput() {
   input.load.sources.push_back(cryo::HeatSourceRect{0.01, 0.01, 0.04, 0.04, 200, "test"});
   return input;
 }
+
+// E9/α: the transient run + scrub mailboxes (submitTransient / takeTransientResult /
+// requestTransientCancel / submitScrub / takeScrubResult). This gate proves the MAILBOX transport
+// + token + busy plumbing end-to-end; the march physics is Lane B's engine test, and runTransient
+// is a not-implemented STUB in this build, so the published result/field content is not asserted
+// (only that a result publishes, the token round-trips, and cancel never wedges the transport).
+// COOLPROP-FREE: an E0 (internalChannels, no channels) rig needs no pool seed table.
+void checkTransientMailbox() {
+  cryostudio::SolverThread solver;
+  cryo::plate::TransientInput tin;
+  tin.plate = sampleInput();
+  tin.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};  // transient-capable
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 5;
+  spec.step.dtMaxS = 1;
+
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 91};
+  solver.submitTransient(tin, spec, token);
+  check(solver.busy(), "transient submit marks queued ownership busy before returning");
+  const cryostudio::SolverThread::ProgressSnapshot queued = solver.progressSnapshot();
+  check(queued.token == std::optional(token),
+        "the queued transient progress snapshot carries the submitted generation token");
+
+  std::optional<cryostudio::SolverThread::TransientDone> done;
+  for (int i = 0; i < 20000 && !done; ++i) {
+    done = solver.takeTransientResult();
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(done.has_value() && done->result != nullptr, "the transient mailbox publishes a result");
+  check(done.has_value() && done->token == std::optional(token),
+        "the transient completion preserves its generation token");
+
+  // Scrub mailbox: a re-march request for the seed step publishes a ScrubDone carrying the index
+  // and a (possibly empty while remarch is a stub) shared field.
+  solver.submitScrub(0, token);
+  std::optional<cryostudio::SolverThread::ScrubDone> scrub;
+  for (int i = 0; i < 20000 && !scrub; ++i) {
+    scrub = solver.takeScrubResult();
+    if (!scrub) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(scrub.has_value() && scrub->stepIndex == 0 && scrub->field != nullptr,
+        "the scrub mailbox publishes a ScrubDone with the requested index and a field handle");
+
+  // Cancel is idempotent and never wedges the transport: a fresh submit auto-clears the flag.
+  solver.requestTransientCancel();
+  solver.submitTransient(tin, spec, token);
+  std::optional<cryostudio::SolverThread::TransientDone> done2;
+  for (int i = 0; i < 20000 && !done2; ++i) {
+    done2 = solver.takeTransientResult();
+    if (!done2) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(done2.has_value() && done2->result != nullptr,
+        "a transient job after requestTransientCancel still publishes a result (auto-cleared)");
+
+  for (int i = 0; i < 2000 && solver.busy(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  check(!solver.busy(), "busy clears after the transient/scrub batch drains");
+}
 }  // namespace
 
 int main() {
@@ -800,6 +858,8 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   check(!solver.busy(), "busy clears after the batch only when no mailbox remains pending");
+
+  checkTransientMailbox();  // E9/α — the transient run + scrub mailbox transport (COOLPROP-free)
 
 #ifdef CRYO_HAVE_COOLPROP
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap

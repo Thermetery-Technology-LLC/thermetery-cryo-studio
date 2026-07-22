@@ -391,6 +391,59 @@ describe('parseDesignFile persisted-section presence', () => {
     expect('ihsBlock' in parsed(json).plate.values).toBe(false);
   });
 
+  it('E9/α (D-E9-7): the opaque transient block + per-source powerProfile round-trip preserve-but-ignore', () => {
+    // An arbitrary native-authored subtree, incl. an unknown key the web must NOT interpret away.
+    const transientBlock = {
+      spec: {
+        durationS: 30,
+        step: { dtMaxS: 0.5, maxSteps: 200 },
+        frames: { budgetBytes: 536870912, keyframeStride: 8, keepPeak: true },
+        junctionLimitK: 358.15,
+      },
+      futureKnob: 'preserved',
+    };
+    const powerProfile = {
+      pts: [
+        { t: 0, powerW: 0 },
+        { t: 5, powerW: 2000 },
+        { t: 30, powerW: 2000 },
+      ],
+    };
+    const base = saveSnapshot();
+    const snap = saveSnapshot({
+      plate: {
+        ...base.plate,
+        transientRaw: transientBlock,
+        load: {
+          sources: [
+            { x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 400, label: 'die', powerProfile },
+          ],
+        },
+      },
+    });
+    const json = serializeDesignFile(snap);
+    const design = parsed(json);
+    // Opaque block captured VERBATIM (the unknown key survives — the web never interprets it); the
+    // per-source powerProfile rides the raw load subtree with no web change (sanitizeLoadMap spread).
+    expect(design.plate.transientRaw).toEqual(transientBlock);
+    expect(design.plate.values.load!.sources[0]).toMatchObject({ powerProfile });
+    // Emitted at the native writer's key position — after `load`, before `meshName`.
+    expect(json.indexOf('"transient"')).toBeGreaterThan(json.indexOf('"load"'));
+    expect(json.indexOf('"transient"')).toBeLessThan(json.indexOf('"meshName"'));
+    // save → load → save is byte-identical (adoption threads transientRaw + spreads values back).
+    const rebuilt = {
+      ...snap,
+      plate: { ...snap.plate, ...design.plate.values, transientRaw: design.plate.transientRaw },
+    };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+  });
+
+  it('E9/α (D-E9-7): absent transient ⇒ no key emitted (pre-E9 designs stay byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('"transient"')).toBe(false);
+    expect(parsed(json).plate.transientRaw).toBeUndefined();
+  });
+
   it('E9/α (D-E9-6): material density/cp round-trip as modeled optionals riding the material object', () => {
     const base = saveSnapshot();
     const snap = saveSnapshot({

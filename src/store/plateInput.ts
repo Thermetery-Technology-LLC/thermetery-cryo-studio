@@ -155,6 +155,13 @@ export interface PlateInputState {
    * — the engine honors it identically both engines; only the UI field clamp diverges (see the panel).
    */
   maxSolidCells?: number;
+  /**
+   * E9/α (D-E9-7): the OPAQUE native `plate.transient` subtree, carried through a load→save so a
+   * native → web → native round-trip is content-preserving. Preserve-but-ignore: the web engine
+   * NEVER reads it (transient orchestration is native-only, D-E9-2); it exists only to survive the
+   * design-file round-trip. Absent ⇒ byte-identical to pre-E9 designs.
+   */
+  transientRaw?: unknown;
 }
 
 /** Minimal root-state shape consumed by every selector in this module. */

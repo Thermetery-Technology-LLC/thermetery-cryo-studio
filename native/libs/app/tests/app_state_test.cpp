@@ -1282,6 +1282,76 @@ void runPlatePhases() {
               !s4.plate.material.density.has_value(),
           "E9 (D-E9-6): wrong-typed density drops the WHOLE material field (default kept)");
   }
+  // E9/α (D-E9-7/12): the transient spec block + per-source powerProfile round-trip through
+  // serializeDesign → loadDesign; absent ⇒ no key (byte-stable for pre-E9 designs); load is
+  // authoritative (a design without them CLEARS stale config). The transient config is the
+  // app-level mirror of cryo::plate::TransientSpec (lowered at the cryostudio seam).
+  {
+    AppState s;
+    s.plate.load = LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
+    PlateTransientConfig tc;
+    tc.durationS = 30;
+    tc.dtMaxS = 0.5;
+    tc.maxSteps = 200;
+    tc.frameBudgetBytes = 536870912;
+    tc.keyframeStride = 8;
+    tc.keepPeak = true;
+    tc.junctionLimitK = 358.15;
+    tc.maxStepCellProduct = 4000000000;
+    s.plate.transient = tc;
+    PlateSourcePowerProfile sp;
+    sp.label = "die";  // binds to the single labeled load source
+    sp.breakpoints = {{0.0, 0.0}, {5.0, 2000.0}, {30.0, 2000.0}};
+    s.plate.transientProfiles = {sp};
+
+    const std::string withT = s.serializeDesign();
+    check(withT.find("\"transient\"") != std::string::npos,
+          "E9 (D-E9-12): serializeDesign emits the transient spec block when set");
+    check(withT.find("\"powerProfile\"") != std::string::npos &&
+              withT.find("\"breakpoints\"") != std::string::npos,
+          "E9 (D-E9-7): serializeDesign emits per-source powerProfile riding the labeled source");
+    // The transient block sits at the ihsBlock-neighbor position: for this rig (no ihsBlock/caps)
+    // that is after `load`, before `meshName` (the web transientRaw re-emit slot).
+    check(withT.find("\"transient\"") > withT.find("\"load\"") &&
+              withT.find("\"transient\"") < withT.find("\"meshName\""),
+          "E9 (D-E9-12): the transient block lands at the ihsBlock-neighbor key position");
+
+    AppState s2;
+    const auto r = s2.loadDesign(withT);
+    check(r.ok && s2.plate.transient.has_value() && s2.plate.transient->durationS == 30 &&
+              s2.plate.transient->dtMaxS == 0.5 &&
+              s2.plate.transient->maxSteps == std::optional<int64_t>(200) &&
+              s2.plate.transient->keyframeStride == std::optional<int64_t>(8) &&
+              s2.plate.transient->junctionLimitK == std::optional<double>(358.15) &&
+              s2.plate.transient->maxStepCellProduct == std::optional<int64_t>(4000000000),
+          "E9 (D-E9-12): the transient spec round-trips through load");
+    check(s2.plate.transientProfiles.size() == 1 &&
+              s2.plate.transientProfiles[0].label == "die" &&
+              s2.plate.transientProfiles[0].breakpoints.size() == 3 &&
+              s2.plate.transientProfiles[0].breakpoints[1][0] == 5.0 &&
+              s2.plate.transientProfiles[0].breakpoints[1][1] == 2000.0,
+          "E9 (D-E9-7): the per-source powerProfile round-trips through load");
+    check(s2.serializeDesign() == withT,
+          "E9 (D-E9-12): a transient-bearing design save is byte-idempotent");
+
+    AppState s3;
+    s3.plate.load = LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
+    const std::string noT = s3.serializeDesign();
+    check(noT.find("\"transient\"") == std::string::npos &&
+              noT.find("\"powerProfile\"") == std::string::npos,
+          "E9 (D-E9-12): absent transient/powerProfile emit no keys (pre-E9 byte-identical)");
+    s2.loadDesign(noT);  // s2 held a transient config; a config-less design must CLEAR it
+    check(!s2.plate.transient.has_value() && s2.plate.transientProfiles.empty(),
+          "E9 (D-E9-12): loading a design without a transient block clears stale config");
+
+    // A malformed spec (dtMaxS <= 0) drops the whole transient config (the ihsBlock rule).
+    AppState s4;
+    const auto rBad = s4.loadDesign(
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("plate":{"transient":{"durationS":30,"step":{"dtMaxS":0}}}})");
+    check(rBad.ok && !s4.plate.transient.has_value(),
+          "E9 (D-E9-12): a malformed transient spec (dtMaxS<=0) stays absent");
+  }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.
   {

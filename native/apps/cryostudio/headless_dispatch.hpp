@@ -19,6 +19,7 @@ enum class HeadlessCommand {
   LegacyPlateAsync,
   SaveRoundTrip,
   PlateE2e,
+  Transient,
   BuilderLayout,
   Workshop,
   Cycle,
