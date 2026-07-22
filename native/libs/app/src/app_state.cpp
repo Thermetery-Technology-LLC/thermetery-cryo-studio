@@ -200,6 +200,72 @@ ojson meshImportToOjson(const MeshImportSettings& m) {
 // v5 amendment, E4/P2, emitted iff > 0: the canonical form of 0 is an ABSENT key, which
 // keeps every pre-P2 v5 fixture byte-identical). meshName is `string | null` (null when the
 // session has no mesh name).
+// E9/α (D-E9-12): parse the `plate.transient` spec block with validation (malformed ⇒ nullopt —
+// the ihsBlock "malformed stays absent" rule). durationS/dtMaxS must be finite > 0; every optional
+// adopts a finite/typed value only (else absent ⇒ engine default). Read from the raw document at
+// the app seam (cryo_core's PlateView never models cryo::plate config).
+std::optional<PlateTransientConfig> parseTransientConfig(const ojson& t) {
+  auto finiteNum = [](const ojson& j) { return j.is_number() && std::isfinite(j.get<double>()); };
+  auto finitePos = [&](const ojson& j) { return finiteNum(j) && j.get<double>() > 0.0; };
+  if (!t.is_object()) return std::nullopt;
+  if (!t.contains("durationS") || !finitePos(t["durationS"])) return std::nullopt;
+  if (!t.contains("step") || !t["step"].is_object()) return std::nullopt;
+  const ojson& step = t["step"];
+  if (!step.contains("dtMaxS") || !finitePos(step["dtMaxS"])) return std::nullopt;
+
+  PlateTransientConfig tc;
+  tc.durationS = t["durationS"].get<double>();
+  tc.dtMaxS = step["dtMaxS"].get<double>();
+  if (step.contains("refineAfterBreakpoint") && step["refineAfterBreakpoint"].is_number())
+    tc.refineAfterBreakpoint = step["refineAfterBreakpoint"].get<int>();
+  if (step.contains("maxSteps") && step["maxSteps"].is_number())
+    tc.maxSteps = step["maxSteps"].get<int64_t>();
+  if (t.contains("frames") && t["frames"].is_object()) {
+    const ojson& fr = t["frames"];
+    if (fr.contains("budgetBytes") && fr["budgetBytes"].is_number())
+      tc.frameBudgetBytes = fr["budgetBytes"].get<int64_t>();
+    if (fr.contains("keyframeStride") && fr["keyframeStride"].is_number())
+      tc.keyframeStride = fr["keyframeStride"].get<int64_t>();
+    if (fr.contains("keepPeak") && fr["keepPeak"].is_boolean())
+      tc.keepPeak = fr["keepPeak"].get<bool>();
+  }
+  if (t.contains("junctionLimitK") && finiteNum(t["junctionLimitK"]))
+    tc.junctionLimitK = t["junctionLimitK"].get<double>();
+  if (t.contains("maxStepCellProduct") && t["maxStepCellProduct"].is_number())
+    tc.maxStepCellProduct = t["maxStepCellProduct"].get<int64_t>();
+  return tc;
+}
+
+// E9/α (D-E9-7): lower each LABELED load source's `powerProfile` from the raw plate object into a
+// label-keyed PlateSourcePowerProfile (the app-seam lowering of Lane B's SourceProfile binding). A
+// profile on an unlabeled source, or with a malformed/empty breakpoint list, is skipped.
+std::vector<PlateSourcePowerProfile> parseSourceProfiles(const ojson& plateObj) {
+  auto finiteNum = [](const ojson& j) { return j.is_number() && std::isfinite(j.get<double>()); };
+  std::vector<PlateSourcePowerProfile> out;
+  if (!plateObj.contains("load") || !plateObj["load"].is_object()) return out;
+  const ojson& load = plateObj["load"];
+  if (!load.contains("sources") || !load["sources"].is_array()) return out;
+  for (const ojson& sj : load["sources"]) {
+    if (!sj.is_object() || !sj.contains("powerProfile") || !sj["powerProfile"].is_object()) continue;
+    if (!sj.contains("label") || !sj["label"].is_string()) continue;  // label-keyed binding only
+    const ojson& pp = sj["powerProfile"];
+    if (!pp.contains("breakpoints") || !pp["breakpoints"].is_array()) continue;
+    PlateSourcePowerProfile sp;
+    sp.label = sj["label"].get<std::string>();
+    bool ok = true;
+    for (const ojson& bj : pp["breakpoints"]) {
+      if (!bj.is_object() || !bj.contains("tS") || !bj.contains("powerW") || !finiteNum(bj["tS"]) ||
+          !finiteNum(bj["powerW"])) {
+        ok = false;
+        break;
+      }
+      sp.breakpoints.push_back({bj["tS"].get<double>(), bj["powerW"].get<double>()});
+    }
+    if (ok && !sp.breakpoints.empty()) out.push_back(std::move(sp));
+  }
+  return out;
+}
+
 ojson plateSectionToOjson(const PlateLabState& p) {
   ojson j = ojson::object();
   ojson mat = ojson::object();
@@ -219,6 +285,31 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   if (p.floodVaporH > 0) j["floodVaporH"] = p.floodVaporH;  // v5 amendment (E4/P2)
   j["voxelSize"] = p.voxelSize;
   j["load"] = loadMapToOjson(p.load);
+  // E9/α (D-E9-7): per-source power profiles ride each LABELED load source's `powerProfile`,
+  // appended after that source's existing keys (byte-position-stable; the web preserves it raw via
+  // sanitizeLoadMap's {...source} spread). Matched by label to the source object loadMapToOjson
+  // just wrote; a profile whose label matches no source is dropped (cannot bind — Lane B's rule).
+  if (!p.transientProfiles.empty() && j["load"].contains("sources") &&
+      j["load"]["sources"].is_array()) {
+    for (const PlateSourcePowerProfile& sp : p.transientProfiles) {
+      for (ojson& sj : j["load"]["sources"]) {
+        if (sj.contains("label") && sj["label"].is_string() &&
+            sj["label"].get<std::string>() == sp.label) {
+          ojson bps = ojson::array();
+          for (const std::array<double, 2>& b : sp.breakpoints) {
+            ojson bp = ojson::object();
+            bp["tS"] = b[0];
+            bp["powerW"] = b[1];
+            bps.push_back(std::move(bp));
+          }
+          ojson pp = ojson::object();
+          pp["breakpoints"] = std::move(bps);
+          sj["powerProfile"] = std::move(pp);
+          break;
+        }
+      }
+    }
+  }
   // E8/α (D-E8-8): the meshed-IHS slab — emitted after `load`, before `meshName` (the web
   // serializeDesignFile order), present-IFF-set (absent ⇒ byte-identical to pre-E8 designs).
   if (p.ihsBlock.has_value()) {
@@ -230,6 +321,27 @@ ojson plateSectionToOjson(const PlateLabState& p) {
     ihs["d"] = ib.d;
     ihs["thicknessMm"] = ib.thicknessMm;
     j["ihsBlock"] = std::move(ihs);
+  }
+  // E9/α (D-E9-12): the transient spec block — emitted after `ihsBlock`, before the cap overrides
+  // (exactly the slot the web transientRaw re-emits, D-E9-7), present-IFF-set (absent ⇒ no key ⇒
+  // byte-identical to a pre-E9 design). Optionals ride present-IFF-set (writeOpt discipline).
+  if (p.transient.has_value()) {
+    const PlateTransientConfig& tc = *p.transient;
+    ojson tj = ojson::object();
+    tj["durationS"] = tc.durationS;
+    ojson step = ojson::object();
+    step["dtMaxS"] = tc.dtMaxS;
+    if (tc.refineAfterBreakpoint.has_value()) step["refineAfterBreakpoint"] = *tc.refineAfterBreakpoint;
+    if (tc.maxSteps.has_value()) step["maxSteps"] = *tc.maxSteps;
+    tj["step"] = std::move(step);
+    ojson frames = ojson::object();
+    if (tc.frameBudgetBytes.has_value()) frames["budgetBytes"] = *tc.frameBudgetBytes;
+    if (tc.keyframeStride.has_value()) frames["keyframeStride"] = *tc.keyframeStride;
+    frames["keepPeak"] = tc.keepPeak;
+    tj["frames"] = std::move(frames);
+    if (tc.junctionLimitK.has_value()) tj["junctionLimitK"] = *tc.junctionLimitK;
+    if (tc.maxStepCellProduct.has_value()) tj["maxStepCellProduct"] = *tc.maxStepCellProduct;
+    j["transient"] = std::move(tj);
   }
   // D-V4-2: the grid-cell cap override — emitted after `ihsBlock`, before `meshName` (the web
   // serializeDesignFile order), present-IFF-set (absent ⇒ byte-identical, no key).
@@ -1576,6 +1688,18 @@ AppState::LoadResult AppState::loadDesign(const std::string& json) {
   plate.maxTotalCells = pv.maxTotalCells;
   // D-V4-7: maxSolidCells is a MODELED optional too — same clear-stale rule (load authoritative).
   plate.maxSolidCells = pv.maxSolidCells;
+  // E9/α (D-E9-7/12): the transient spec block + per-source powerProfile are NATIVE-ONLY app-layer
+  // state, read STRAIGHT OFF the document (the meshImport precedent below — cryo_core's PlateView /
+  // design_lower never model cryo::plate config, and cryo_core cannot include cryo_plate). Both are
+  // load-authoritative (a design without them CLEARS stale session state). The typed config is
+  // lowered to cryo::plate::TransientInput at the cryostudio seam (transient_cli / the view-model).
+  plate.transient = std::nullopt;
+  plate.transientProfiles.clear();
+  if (pv.present && df->document().contains("plate") && df->document()["plate"].is_object()) {
+    const auto& pobj = df->document()["plate"];
+    if (pobj.contains("transient")) plate.transient = parseTransientConfig(pobj["transient"]);
+    plate.transientProfiles = parseSourceProfiles(pobj);
+  }
 
   // meshImport: v5 (E4/P1) — sanitized field-by-field like the web sanitizeMeshImport
   // (unknown/malformed values fall back to identity defaults; only adopt when the key is
