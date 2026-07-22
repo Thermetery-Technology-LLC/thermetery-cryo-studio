@@ -224,7 +224,7 @@ struct TransientResult {
                           ///< prefix and lastStep is the finalize of the last completed step.
   /// Scalar series. Length nCompletedSteps + 1: index 0 is the t = 0 SEED state (the steady
   /// solve at the profiles' initial powers), then one entry per marched step. energyLedger[0]
-  /// is zero-filled (no interval precedes the seed).
+  /// carries qInW only (no interval precedes the seed — qOut/dStored/relError are 0).
   std::vector<double> timeS;
   std::vector<double> TmaxK;
   std::vector<double> TbaseAvgK;
@@ -281,11 +281,14 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
 
 /// Deterministic scrub re-march (D-E9-12): reproduce step k's FULL f64 field (series index k;
 /// 0 = seed) from the nearest keyframe at/below k, byte-equal to the original march's field at
-/// k. A pure function of (input, spec, result.keyframes, k) — it rebuilds the prep, the frozen
-/// seed BC, and the schedule, then marches keyframe→k. Returns empty on invalid k / no keyframe
-/// at/below k / a rig that no longer preps.
+/// k. A pure function of (input, spec, table, result.keyframes, k) — it rebuilds the prep, the
+/// frozen seed BC (pool rigs re-run their seed, so pass the SAME `table` the march used), and
+/// the schedule, then marches keyframe→k. Byte-equality holds for the same backend kind (D-N5
+/// covers thread counts; CPU-vs-GPU is tolerance territory). Returns empty on invalid k / no
+/// keyframe at/below k / a rig that no longer preps.
 std::vector<double> remarchFieldAtStep(const TransientInput& input, const TransientSpec& spec,
                                        const TransientResult& result, int64_t k,
+                                       const std::optional<cryo::SatTable>& table = std::nullopt,
                                        cryo::conduction::ConductionBackend* backend = nullptr,
                                        int threadCount = 0);
 
