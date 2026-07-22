@@ -231,10 +231,19 @@ int main() {
                 std::to_string(s.allowablePower.value_or(-1)));
       ct::check(s.loop.has_value() && s.loop->cycleConverged && s.loop->poolPressure > 0,
                 "coupled cascade: loop readout, cycle converged, sub-critical pool");
+      // D-V6-2: the loop block carries the capacity ceiling x (≈329 W = allowable + Σothers) and the
+      // turndown floor (~2.25 W). capacity is a Q_total, distinct from the designated allowablePower.
+      ct::check(s.loop.has_value() && s.loop->capacity.has_value() && *s.loop->capacity > 320 &&
+                    *s.loop->capacity < 340,
+                "coupled cascade: loop capacity ≈329 W",
+                std::to_string(s.loop.has_value() ? s.loop->capacity.value_or(-1) : -1));
+      ct::check(s.loop.has_value() && s.loop->turndownFloor.has_value() && *s.loop->turndownFloor > 1 &&
+                    *s.loop->turndownFloor < 6,
+                "coupled cascade: turndown floor ~2.25 W");
     }
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
     ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
-                  *r.provenance->coupledEngineVersion == "coupled-0.5.0",
+                  *r.provenance->coupledEngineVersion == "coupled-0.6.0",
               "coupled cascade: coupledEngineVersion stamped");
   }
 
@@ -393,6 +402,72 @@ int main() {
               "coupled thermal cold-loop: no FLOODED_SOURCE_MISSING");
     ct::check(!hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
               "coupled thermal cold-loop: no false SOLVEFOR_LIMIT_UNREACHABLE");
+  }
+
+  // (i) D-V6-6 SHIPPING-DEFAULT rig shape: sole source, floodVaporH = 0 (adiabatic vapor space) +
+  // level 0.5. The three field failures were the zero anchor on exactly this shape; the two-stage
+  // search never probes zero flux ⇒ a positive loop-bound answer with a finite junction, no NaN.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, soleDie());
+    args.input.floodVaporH = 0;
+    args.input.floodLevel = 0.5;
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled default-vapor: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 0 && std::isfinite(*s.allowablePower),
+                "coupled default-vapor: positive finite allowable (no zero-anchor bail)",
+                std::to_string(s.allowablePower.value_or(-1)));
+      ct::check(s.loop.has_value() && s.loop->capacity.has_value() && *s.loop->capacity > 328 &&
+                    *s.loop->capacity < 331,
+                "coupled default-vapor: stage-1 x ≈ 329.45 ± 1 W");
+    }
+    ct::check(std::isfinite(r.Tmax), "coupled default-vapor: finite Tmax");
+    ct::check(!hasWarning(r, "SOLVEFOR_NOT_CONVERGED"), "coupled default-vapor: no NOT_CONVERGED");
+    ct::check(!hasWarning(r, "FLOODED_TABLE_MISSING"), "coupled default-vapor: no FLOODED_TABLE_MISSING");
+  }
+
+  // (j) D-V6-3 coupled-FORWARD overload (8 kW, solveFor OFF): the cascade cannot absorb it ⇒ REFUSE
+  // (LOOP_CAPACITY_EXCEEDED critical, ok:false), not a confident junction temperature.
+  {
+    std::vector<cryo::HeatSourceRect> cranked = rigSources();
+    for (cryo::HeatSourceRect& s : cranked)
+      if (s.label.has_value() && *s.label == "GPU die") s.power = 8000;
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, cranked);
+    args.input.solveFor = std::nullopt;  // forward run
+    args.input.floodVaporH = 0;
+    args.input.floodLevel = 0.5;
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(!r.ok, "coupled forward overload: ok:false refusal");
+    ct::check(hasWarning(r, "LOOP_CAPACITY_EXCEEDED"), "coupled forward overload: LOOP_CAPACITY_EXCEEDED");
+    ct::check(!r.solveForResult.has_value(), "coupled forward overload: no solveForResult");
+    ct::check(!r.forwardLoop.has_value(), "coupled forward overload: no loop block on refusal");
+  }
+
+  // (k) D-V6-3 coupled-FORWARD feasible (a sole 50 W die, solveFor OFF): the honest floated pool +
+  // the merged cycle envelope warning (subatmospheric low side at 50 W).
+  {
+    std::vector<cryo::HeatSourceRect> lowDie = {rigSources().front()};
+    lowDie.front().power = 50;
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, lowDie);
+    args.input.solveFor = std::nullopt;  // forward run
+    args.input.floodVaporH = 0;
+    args.input.floodLevel = 0.5;
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.ok, "coupled forward feasible: ok");
+    ct::check(r.forwardLoop.has_value() && r.forwardLoop->poolPressure > 0 &&
+                  r.forwardLoop->cycleConverged,
+              "coupled forward feasible: forwardLoop present, cycle converged");
+    ct::check(r.forwardLoop.has_value() && !r.forwardLoop->capacity.has_value(),
+              "coupled forward feasible: capacity absent on the forward path");
+    ct::check(hasWarning(r, "SUBATMOSPHERIC_EVAP"),
+              "coupled forward feasible: merged SUBATMOSPHERIC_EVAP");
   }
 
   return ct::exitCode();
