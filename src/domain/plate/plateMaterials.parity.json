@@ -1,0 +1,33 @@
+{
+  "_comment": "E9/α plate-material data-parity contract (D-E9-6). The SINGLE source of truth for the mirrored Copper/Aluminum preset table now that presets carry density/cp for the transient mass term (ρcp = density·cp, D-E9-3): both engines verify their own compiled presets against this manifest — materialPresets.test.ts (web) deep-equals PLATE_MATERIAL_PRESETS, app::plate_material (native) compares plate_material.cpp field-for-field via the CRYO_PLATE_MATERIALS_MANIFEST env path (the contactMaterials.parity.json pattern). A one-sided edit to any name/k/density/cp/provenance field fails that side's gate until the manifest AND the other engine move together. All numbers are exact decimal literals: JSON parse and the TS/C++ literals produce the SAME double, so both gates compare with exact equality (no tolerance). kWmK is the pre-existing shipped repo constant (materialPresets.ts, unchanged by E9) carried here for identity completeness; densityKgM3/cpJPerKgK are the E9-sourced values. Every entry carries MANDATORY provenance (sourceUrl/datasheetTitle/retrievedAt/license/confidence — the Parts-DB §M5 shape); values are published-reference claims hand-compiled per Feist, NOT bench-verified by this project. CAVEAT (design risk #1, D-E9-6, deliberately recorded IN this manifest): densityKgM3 and cpJPerKgK are 300 K REFERENCE CONSTANTS. cp is strongly temperature-dependent below ~150 K — cp of copper at 80 K is roughly HALF its 300 K value (Debye rolloff) — so a constant-cp transient at deep-cryo pool temperatures overestimates thermal mass: conservative for heat-up time-to-limit, optimistic for cool-down. cp(T) property tables are the recorded scoped follow-up; until they land, transient results below ~150 K carry this documented bias.",
+  "materials": [
+    {
+      "kind": "copper",
+      "name": "Copper",
+      "kWmK": 390,
+      "densityKgM3": 8960,
+      "cpJPerKgK": 385,
+      "provenance": {
+        "sourceUrl": "https://alloys.copper.org/alloy/C11000",
+        "datasheetTitle": "Copper.org — C11000 (electrolytic tough pitch copper) physical properties",
+        "retrievedAt": "2026-07-22",
+        "license": "freely published property tables; facts hand-compiled per Feist (published reference values, not bench-verified). cp: the copper.org C11000 sheet lists specific heat 0.092 Btu/lb/°F at 68°F = 385 J/(kg·K) — transcribed. density: 8960 kg/m³ is the pure-copper 300 K reference (CRC-class elemental value, matching this preset's idealized k=390 near-pure copper); commercial ETP C11000 publishes 8890–8940 kg/m³ (0.321–0.323 lb/in³) — the spread is recorded here rather than invented precision, and the elemental figure is the documented choice.",
+        "confidence": "derived"
+      }
+    },
+    {
+      "kind": "aluminum",
+      "name": "Aluminum 6061",
+      "kWmK": 167,
+      "densityKgM3": 2700,
+      "cpJPerKgK": 896,
+      "provenance": {
+        "sourceUrl": "https://asm.matweb.com/search/specificmaterial.asp?bassnum=ma6061t6",
+        "datasheetTitle": "ASM Material Data Sheet — Aluminum 6061-T6 (MatWeb)",
+        "retrievedAt": "2026-07-22",
+        "license": "freely published aggregated handbook sheet; facts hand-compiled per Feist (published reference values, not bench-verified). density 2.70 g/cc = 2700 kg/m³ and specific heat 0.896 J/g·°C = 896 J/(kg·K) transcribed from the ASM 6061-T6 sheet; published cp values run 896–900 J/(kg·K) across references — the ASM figure is used and the spread recorded (the E9 design memo's ≈897 rounds the same sources).",
+        "confidence": "datasheet"
+      }
+    }
+  ]
+}
