@@ -54,6 +54,7 @@
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/conduction.hpp"  // ConductionBackend + BackendPreference (D-N6 factory)
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/transient.hpp"  // E9/α: TransientInput/TransientSpec/TransientResult/runTransient
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
 
 namespace cryostudio {
@@ -204,6 +205,47 @@ class SolverThread {
   // Done shape (result + ownership token).
   std::optional<Done> takeCoupledResult();
 
+  // -- transient run mailbox (E9/α, D-E9-12) — added BESIDE the coupled mailbox ----------------
+  // Submit a transient march (UI thread). Coalescing: replaces any not-yet-started transient job.
+  // The worker builds the pool SatTable when needed (floodedPool / nucleatePool bath — "the worker
+  // owns props", the submitPlateAuto pattern; E0 modes need none), then runs
+  // cryo::plate::runTransient with a per-step callback that (1) publishes token-tagged progress
+  // (pct = stepIndex/totalSteps, note "t = … s") and (2) returns false once requestTransientCancel()
+  // has fired — no mid-solve cancel exists (D-E9-12), so the running step completes and runTransient
+  // returns a well-formed PARTIAL result (cancelled = true), which still publishes. The cancel flag
+  // auto-clears on each submit. The steady plate/coupled/cycle paths are untouched.
+  void submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
+                       std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+
+  struct TransientDone {
+    std::shared_ptr<const cryo::plate::TransientResult> result;
+    bool cancelled{false};  ///< true ⇒ the result is the partial captured at the cancel point.
+    std::optional<cryo::app::EngineJobToken> token;
+  };
+  // Poll (UI thread): the most recently finished transient march since the last call, or nullopt.
+  std::optional<TransientDone> takeTransientResult();
+
+  // Cooperative cancel (UI thread): set the atomic the per-step callback polls. Idempotent; the
+  // running step completes and the march returns its partial result. Auto-cleared by the next
+  // submitTransient. No effect on any other mailbox.
+  void requestTransientCancel();
+
+  // -- scrub / re-march mailbox (E9/α) — coalescing (a scrub-drag sends many; only latest wins) --
+  // Request the FULL f64 field at series index `stepIndex` (0 = seed), re-marched from the nearest
+  // keyframe at/below it of the LAST completed transient run (a deterministic pure function per
+  // cryo::plate::remarchFieldAtStep — byte-equal to the original march's field there). The worker
+  // retains that run's (input, spec, result) replay context worker-confined; a scrub before any
+  // completed run, or an invalid index, yields an EMPTY field.
+  void submitScrub(int64_t stepIndex, std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+
+  struct ScrubDone {
+    int64_t stepIndex{-1};
+    std::shared_ptr<const std::vector<double>> field;  ///< empty ⇒ no keyframe / no last run.
+    std::optional<cryo::app::EngineJobToken> token;
+  };
+  // Poll (UI thread): the most recently finished scrub re-march since the last call, or nullopt.
+  std::optional<ScrubDone> takeScrubResult();
+
   // -- cycle mailbox (N5.1) — added BESIDE the plate mailbox ----------------------------------
   // Submit a cycle job (UI thread). Coalescing: replaces any not-yet-started pending cycle job.
   // `domesWanted` = refrigerants whose saturation dome the caller wants for P-h diagrams (the
@@ -303,6 +345,36 @@ class SolverThread {
   bool hasCoupledResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneCoupledResult_;
   std::optional<cryo::app::EngineJobToken> doneCoupledToken_;
+
+  // transient mailbox (E9/α) — beside the coupled mailbox; worker builds the pool table
+  bool hasTransientJob_{false};
+  cryo::plate::TransientInput pendingTransientInput_;
+  cryo::plate::TransientSpec pendingTransientSpec_;
+  std::optional<cryo::app::EngineJobToken> pendingTransientToken_;
+  bool hasTransientResult_{false};
+  std::shared_ptr<const cryo::plate::TransientResult> doneTransientResult_;
+  bool doneTransientCancelled_{false};
+  std::optional<cryo::app::EngineJobToken> doneTransientToken_;
+  // NEW cooperative cancel (D-E9-12): the per-step callback returns false once this is set. Atomic
+  // so requestTransientCancel() can flip it from the UI thread mid-march; the worker auto-clears it
+  // when a fresh transient job starts.
+  std::atomic<bool> transientCancel_{false};
+
+  // scrub / re-march mailbox (E9/α) — coalescing; serviced from the retained replay context below
+  bool hasScrubJob_{false};
+  int64_t pendingScrubStep_{0};
+  std::optional<cryo::app::EngineJobToken> pendingScrubToken_;
+  bool hasScrubResult_{false};
+  int64_t doneScrubStep_{-1};
+  std::shared_ptr<const std::vector<double>> doneScrubField_;
+  std::optional<cryo::app::EngineJobToken> doneScrubToken_;
+  // Retained LAST transient run (worker-thread-only after a march completes) — the pure re-march
+  // rebuilds the prep + frozen seed + schedule from (input, spec, result), so the scrub mailbox
+  // needs only this context. hasLastTransient_ gates a scrub before any completed run.
+  bool hasLastTransient_{false};
+  cryo::plate::TransientInput lastTransientInput_;
+  cryo::plate::TransientSpec lastTransientSpec_;
+  std::shared_ptr<const cryo::plate::TransientResult> lastTransientResult_;
 
   // cycle mailbox (N5.1)
   bool hasCycleJob_{false};
