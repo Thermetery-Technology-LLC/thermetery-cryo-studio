@@ -414,3 +414,45 @@ describe('coupled two-stage — default-vapor rig + forward honesty (D-V6-6)', (
     expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.6.0');
   }, 120_000);
 });
+
+// D-V6-1 LOOSE hardening — a determinism regression (found by Lane B on head 9b64a4c). The
+// loop-generous R134a rig's loop capacity is a NO_CONVERGENCE boundary, NOT a Pc pin: the cycle
+// converges cleanly up to ~4798 W (residual ~3e-8) then degrades to LOOSE_CONVERGENCE by ~4799-4800 W
+// (residual ~9e-5..9.4e-4, a hair under OK_RESIDUAL 1e-3). The v0.5 `ok`-only feasibility oracle
+// accepted that LOOSE point, so the stage-1 capacity bisection landing — serialized as loop.capacity —
+// sat on a CoolProp-guess-state knife-edge and was NOT byte-repeatable across call histories (an
+// intermittent double-solve failure). The hardened oracle rejects LOOSE, landing capacity on the sharp
+// residual cliff (a true, state-insensitive Newton root, ×30–×900 margins).
+describe('coupled two-stage — loop-capacity determinism (D-V6-1 LOOSE hardening)', () => {
+  const atLoad = (Q: number) =>
+    solveSystem(
+      {
+        ...SINGLE_GENEROUS_SPEC,
+        loops: SINGLE_GENEROUS_SPEC.loops.map((lp, i) =>
+          i === 0 ? { ...lp, evaporator: { mode: 'imposedLoad' as const, Q, flooded: true } } : lp,
+        ),
+      },
+      props,
+    );
+
+  it('the `ok`-only oracle would accept a LOOSE knife-edge that the hardened oracle rejects', () => {
+    const loose = atLoad(4799);
+    expect(loose.ok).toBe(true); // `ok` alone (residual < 1e-3) accepts it — the old boundary
+    expect(loose.warnings.some((w) => w.code === 'LOOSE_CONVERGENCE')).toBe(true); // but it is LOOSE
+    const clean = atLoad(4798);
+    expect(clean.warnings.some((w) => w.code === 'LOOSE_CONVERGENCE')).toBe(false); // cleanly converged
+  }, 120_000);
+
+  it('the reported loop capacity lands in the CLEAN region and is byte-repeatable', () => {
+    const input = rigInput('GPU die', 270, [RIG_SOURCES[0]]); // sole die, junction-bound (loop generous)
+    const a = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
+    const b = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
+    const cap = a.solveForResult!.loop!.capacity!;
+    expect(cap).toBeGreaterThan(4700);
+    expect(cap).toBeLessThan(4799); // strictly below the LOOSE band — the clean cliff (~4798.8 W)
+    // The capacity is a cleanly-converged operating point, never the LOOSE knife-edge.
+    expect(atLoad(cap).warnings.some((w) => w.code === 'LOOSE_CONVERGENCE')).toBe(false);
+    // Byte-repeatable in-process (the invariant the intermittent failure violated).
+    expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(b.solveForResult));
+  }, 240_000);
+});

@@ -118,9 +118,24 @@ function anyPcPinned(cyc: SystemResult, props: PropsAPI): boolean {
 }
 
 /** cycleFeasible: raw `ok` is the least monotone signal (a backstop only); NEAR_CRITICAL_COND is
- *  deliberately NOT a gate (it is a soft 0.9·Pcrit precursor). */
+ *  deliberately NOT a gate (it is a soft 0.9·Pcrit precursor).
+ *
+ *  D-V6-1 LOOSE hardening (adopted for DETERMINISM): also reject LOOSE_CONVERGENCE. `ok` alone accepts
+ *  a barely-converged solve whose residual sits just under OK_RESIDUAL (1e-3) — for a rig whose loop
+ *  capacity is a NO_CONVERGENCE boundary (not a Pc pin), the last feasible load is exactly such a
+ *  LOOSE point (residual ≈ 9.4e-4). Whether `ok` holds there is a CoolProp-guess-state knife-edge, so
+ *  the stage-1 capacity bisection landing (serialized as loop.capacity) becomes non-reproducible
+ *  run-to-run. Requiring residual < SOLVE_TOL (⇔ !LOOSE_CONVERGENCE) moves the boundary onto the sharp
+ *  residual cliff (clean-converged one side, ≫1e-7 the other; ×30–×900 margins), which is a true
+ *  Newton root and therefore state-insensitive. Pc-pin boundaries (the cascade) already sit at clean
+ *  convergence, so they are unaffected. */
 function cycleFeasible(cyc: SystemResult, props: PropsAPI): boolean {
-  return cyc.ok && !hasCode(cyc, 'CASCADE_DT_INVERTED') && !anyPcPinned(cyc, props);
+  return (
+    cyc.ok &&
+    !hasCode(cyc, 'LOOSE_CONVERGENCE') &&
+    !hasCode(cyc, 'CASCADE_DT_INVERTED') &&
+    !anyPcPinned(cyc, props)
+  );
 }
 
 /** Build the overridden cycle spec: loops[COLD_LOOP_INDEX].evaporator = {imposedLoad, Qtotal, flooded}. */

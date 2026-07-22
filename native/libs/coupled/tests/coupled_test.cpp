@@ -262,9 +262,24 @@ int main() {
                 "coupled loop-generous: allowable > 0");
       ct::check(s.loop.has_value() && s.loop->cycleConverged,
                 "coupled loop-generous: loop readout, cycle converged");
+      // D-V6-1 LOOSE hardening: the loop capacity is a NO_CONVERGENCE boundary (not a Pc pin). The
+      // cycle converges cleanly to ~4798 W then goes LOOSE (residual ≈ 9e-5..9.4e-4) by ~4799-4800 W;
+      // the `ok`-only oracle accepted that CoolProp-state knife-edge, so loop.capacity was not
+      // byte-repeatable. The hardened oracle lands capacity in the CLEAN region (< the LOOSE band).
+      ct::check(s.loop.has_value() && s.loop->capacity.has_value() && *s.loop->capacity > 4700 &&
+                    *s.loop->capacity < 4799,
+                "coupled loop-generous: capacity in the CLEAN region, not the LOOSE knife-edge",
+                std::to_string(s.loop.has_value() ? s.loop->capacity.value_or(-1) : -1));
     }
     ct::check(!hasWarning(r, "SOLVEFOR_LOOP_LIMITED"),
               "coupled loop-generous: no SOLVEFOR_LOOP_LIMITED");
+    // Byte-repeatable in-process: a second solve reproduces the capacity exactly (the invariant the
+    // intermittent web double-solve failure violated).
+    const cryo::PlateSimResult r2 = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value() && r2.solveForResult.has_value() &&
+                  r.solveForResult->loop.has_value() && r2.solveForResult->loop.has_value() &&
+                  r.solveForResult->loop->capacity == r2.solveForResult->loop->capacity,
+              "coupled loop-generous: loop.capacity is byte-repeatable across solves");
   }
 
   // (c) Infeasible-at-zero: the other sources alone exceed the loop capacity → 0 W, 'loop'.

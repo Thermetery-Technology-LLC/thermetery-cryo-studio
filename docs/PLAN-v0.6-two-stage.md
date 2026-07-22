@@ -42,10 +42,11 @@ shipping path — this is how three releases missed the same class of bug.
   - Oracle: the existing `cycleFeasible` triad UNCHANGED (`coupled/index.ts:99-101`): `cyc.ok ∧
     !hasCode(CASCADE_DT_INVERTED) ∧ !anyPcPinned` (any loop `Pc ≥ 0.95·Pcrit·(1 − PIN_TOL)`,
     `PIN_TOL = 1e-4`). Do NOT gate on `NEAR_CRITICAL_COND` (it fires inside the feasible band).
-    LOOSE-hardening is OPTIONAL and NOT adopted — the Pc-pin is the authoritative monotone boundary
-    and already crisp to < 0.1 W; adding a LOOSE reject would only change which side of a
-    sub-tolerance ulp the boundary lands on, at the cost of a less faithful mirror of the sweep
-    oracle. Recorded, accepted: the triad as-is.
+    LOOSE-hardening is ADOPTED (reject `LOOSE_CONVERGENCE` in the feasibility oracle) — see the
+    2026-07-21 determinism revision note below. It is REQUIRED for byte-determinism on a rig whose
+    loop capacity is a NO_CONVERGENCE boundary (not a Pc pin): the last `ok` load there is a LOOSE
+    knife-edge (residual just under `OK_RESIDUAL`), so `ok` alone makes the serialized `loop.capacity`
+    non-reproducible across CoolProp guess-state histories.
   - Bracketing: seed from `Q_ref` (`resolveReference` — the load the seed cycle converged at,
     feasible by construction). `lo = Q_ref`; `hi` doubles upward until infeasible (cap
     `SOLVEFOR_POWER_CAP_W`); bisect `[lo, hi]` on the BOOLEAN predicate (never residual magnitude —
@@ -180,3 +181,19 @@ capacity-control modeling (VFD / unloaders); E9 uses stage-1 `x` for its β stag
 - **2026-07-21 — adopted.** Plan authored from the user-specified design; decisions D-V6-1..6
   recorded. Lane A begins: plan doc → engine rewrite (twins, same commit) → routing + warnings →
   tests → `COUPLED_ENGINE_VERSION` bump.
+
+- **2026-07-21 — D-V6-1 LOOSE hardening (determinism fix, twins).** Lane B found an intermittent
+  determinism defect on the engine head: the `coupled-singlestage-loopgenerous-junction` double-solve
+  produced different canonical bytes run-to-run. Root cause (diagnosed by a load sweep): that rig's
+  loop capacity is a **NO_CONVERGENCE boundary, not a Pc pin** (PcritFrac only ~0.21). The cycle
+  converges cleanly up to ~4798 W (residual ~3e-8) then jumps to `LOOSE_CONVERGENCE` by ~4799-4800 W
+  (residual ~9e-5..9.4e-4, a hair under `OK_RESIDUAL` 1e-3). The original `ok`-only oracle accepted
+  that LOOSE point, so the stage-1 capacity bisection landing — now SERIALIZED as `loop.capacity`,
+  which v0.5 never produced — sat on a CoolProp-guess-state knife-edge (a 1.06× margin) and was not
+  byte-repeatable. Fix: `cycleFeasible` also rejects `LOOSE_CONVERGENCE` (⇔ residual < `SOLVE_TOL`),
+  moving the boundary onto the sharp residual cliff (×30–×900 margins, a true state-insensitive Newton
+  root). Pc-pin boundaries (the cascade) already sit at clean convergence, so their capacity/allowable
+  are unchanged; only the loop-generous `capacity` moves ~4800.5 → ~4798.8 W (allowable, binding,
+  turndown floor all unchanged). Regression added web + native (a LOOSE point at 4799 W is proven
+  `ok` yet rejected; the reported capacity lands in the clean region and is byte-repeatable). This
+  reverses the initial "LOOSE-hardening not adopted" call above.

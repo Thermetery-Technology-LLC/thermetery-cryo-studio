@@ -76,9 +76,14 @@ bool anyPcPinned(const cryo::SystemResult& cyc, cryo::PropsAPI& props) {
 }
 
 // Raw `ok` is the least monotone signal (a backstop only); NEAR_CRITICAL_COND is deliberately NOT a
-// gate (it is a soft 0.9·Pcrit precursor).
+// gate (it is a soft 0.9·Pcrit precursor). D-V6-1 LOOSE hardening (adopted for DETERMINISM): also
+// reject LOOSE_CONVERGENCE — a barely-converged solve (residual just under OK_RESIDUAL 1e-3) at a
+// NO_CONVERGENCE capacity boundary is a CoolProp-guess-state knife-edge that makes the serialized
+// loop.capacity non-reproducible; requiring residual < SOLVE_TOL puts the boundary on the sharp
+// residual cliff (a true, state-insensitive Newton root). Mirror of index.ts.
 bool cycleFeasible(const cryo::SystemResult& cyc, cryo::PropsAPI& props) {
-  return cyc.ok && !hasCode(cyc, "CASCADE_DT_INVERTED") && !anyPcPinned(cyc, props);
+  return cyc.ok && !hasCode(cyc, "LOOSE_CONVERGENCE") && !hasCode(cyc, "CASCADE_DT_INVERTED") &&
+         !anyPcPinned(cyc, props);
 }
 
 // D-V5-4: stamp the coupled engine version (present-IFF-coupled). Mirror of stampCoupledProvenance
