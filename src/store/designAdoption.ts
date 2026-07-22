@@ -48,6 +48,10 @@ export function planDesignAdoption<TPlate extends PlateMeshTransitionState>(
   withPersistedValues.maxTotalCells = design.plate.values.maxTotalCells;
   // D-V4-7: maxSolidCells is a MODELED optional too — same clear-stale rule (load authoritative).
   withPersistedValues.maxSolidCells = design.plate.values.maxSolidCells;
+  // E9/α (D-E9-7): the opaque transient block rides through a load→save so a native → web → native
+  // trip is content-preserving. Load-authoritative both ways (absent CLEARS a stale block), the
+  // ihsBlock rule — it is a sibling of `values` on ParsedPlateSection, not a modeled patch field.
+  withPersistedValues.transientRaw = design.plate.transientRaw;
   if (design.plate.channels.present) {
     withPersistedValues.channels = design.plate.channels.value as PlateChannelsUI;
   }
