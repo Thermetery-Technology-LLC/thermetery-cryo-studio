@@ -12,6 +12,7 @@
 #include "legacy_plate_cli.hpp"
 #include "plate_e2e_cli.hpp"
 #include "save_roundtrip_cli.hpp"
+#include "transient_cli.hpp"
 #include "workshop_command.hpp"
 #include "workshop_renderer.hpp"
 
@@ -34,6 +35,8 @@ std::optional<int> runHeadlessCommand(const Options& opts) {
       return runSaveRoundTrip(opts.saveRtIn, opts.saveRtOut);
     case HeadlessCommand::PlateE2e:
       return runPlateE2eCommand(opts);
+    case HeadlessCommand::Transient:
+      return runTransientCommand(opts);
     case HeadlessCommand::BuilderLayout:
       return runBuilderLayoutCommand(opts);
     case HeadlessCommand::Workshop:

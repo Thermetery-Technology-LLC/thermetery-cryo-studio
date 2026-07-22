@@ -75,6 +75,14 @@ Options parseArgs(int argc, char** argv) {
                      o.plateBackend.c_str());
         std::exit(2);
       }
+    } else if (std::strcmp(argv[i], "--run-transient") == 0) {
+      o.runTransient = true;
+    } else if (std::strcmp(argv[i], "--dump-transient-json") == 0 && i + 1 < argc) {
+      o.dumpTransientJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--transient-duration") == 0 && i + 1 < argc) {
+      o.transientDurationS = std::atof(argv[++i]);
+    } else if (std::strcmp(argv[i], "--transient-dtmax") == 0 && i + 1 < argc) {
+      o.transientDtMaxS = std::atof(argv[++i]);
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {
