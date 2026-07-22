@@ -1108,15 +1108,15 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
                              plate.channels.source == ChannelsSource::FromCycle;
   activePlatePresentationProvenance_ = std::move(provenance);
   PlateRunRequest req{std::move(*input), started->token, std::nullopt, std::nullopt};
-  // v0.5 coupled routing (D-V5-2), mirror of plateSlice.ts runPlate: a From-cycle flooded-pool
-  // solve-for is bound by the attached cycle, so the submit seam re-solves the CYCLE at each
-  // candidate load. AUTOMATIC (no new toggle) when wettedMode floodedPool ∧ channels.source
-  // fromCycle ∧ the pool spec resolved (fromCycle needs a solved loops[0]) ∧ solveFor present.
-  // Compile the graph exactly as beginRunCycle does (compileGraph + ambient attach); a graph that
-  // no longer compiles leaves coupledCycleSpec absent ⇒ the byte-identical plate path.
+  // Coupled routing (D-V5-2 / D-V6-3), mirror of plateSlice.ts runPlate: a From-cycle flooded pool is
+  // bound by the attached cycle, so the submit seam re-solves the CYCLE. AUTOMATIC (no toggle) when
+  // wettedMode floodedPool ∧ channels.source fromCycle ∧ the pool spec resolved (fromCycle needs a
+  // solved loops[0]). v0.6 DROPS the `solveFor` requirement so a plain FORWARD run also routes here
+  // (the coupled-forward mode: refuse if the loop cannot absorb the load, else the floated-pool solve
+  // + merged envelope warnings — D-V6-3). Compile the graph exactly as beginRunCycle does (compileGraph
+  // + ambient attach); a graph that no longer compiles leaves coupledCycleSpec absent ⇒ plate path.
   if (plate.wettedMode == WettedMode::FloodedPool &&
-      plate.channels.source == ChannelsSource::FromCycle && req.input.flooded.has_value() &&
-      req.input.solveFor.has_value()) {
+      plate.channels.source == ChannelsSource::FromCycle && req.input.flooded.has_value()) {
     CompileOutput compiled = compileGraph(nodes, edges);
     if (compiled.spec.has_value()) {
       SystemSpec spec = std::move(*compiled.spec);

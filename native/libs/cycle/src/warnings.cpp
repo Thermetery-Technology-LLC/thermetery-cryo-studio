@@ -22,6 +22,8 @@ constexpr double T_DISCHARGE_CRIT = 408.15;  // 135 °C
 constexpr double PR_WARN = 10;
 constexpr double PR_CRIT = 16;
 constexpr double P_ATM = 101325;
+constexpr double P_DEEP_VACUUM = 0.5 * P_ATM;  // D-V6-4: deep vacuum below ~0.5 atm.
+constexpr double ETA_VOL_FLOOR = 0.05;         // D-V6-4: the volumetric-efficiency clamp floor.
 constexpr double SUCTION_DP_FRACTION = 0.2;
 constexpr double TWO_PHASE_DP_FRACTION = 0.02;
 
@@ -68,10 +70,25 @@ std::vector<cryo::SimWarning> loopWarnings(const LoopWarningArgs& a) {
                      "Pressure ratio " + toFixed(a.pressureRatio, 1) + " exceeds 10"));
   }
 
+  // D-V6-4: the volumetric-efficiency clamp is active — a deep-turndown fiction.
+  if (a.etaVolEff <= ETA_VOL_FLOOR) {
+    w.push_back(make("COMPRESSOR_TURNDOWN_CLAMPED", S::Warning,
+                     "Volumetric efficiency is clamped at its 0.05 floor — this operating point is "
+                     "enabled by the clamp; a real single-stage machine cannot sustain this pressure "
+                     "ratio"));
+  }
+
   if (a.Pe < P_ATM) {
     w.push_back(make("SUBATMOSPHERIC_EVAP", S::Info,
                      "Evaporating pressure " + toFixed(a.Pe / 1e5, 3) +
                          " bar is below 1 atm — air ingress risk at leaks"));
+  }
+
+  // D-V6-4: deep vacuum (below ~0.5 atm) — a distinct escalation of the subatmospheric caveat.
+  if (a.Pe < P_DEEP_VACUUM) {
+    w.push_back(make("LOOP_DEEP_VACUUM", S::Warning,
+                     "Evaporating pressure " + toFixed(a.Pe / 1e5, 3) +
+                         " bar is below 0.5 atm — deep vacuum; air-ingress and oil-return hazards"));
   }
 
   if (a.Pc > 0.9 * a.Pcrit) {

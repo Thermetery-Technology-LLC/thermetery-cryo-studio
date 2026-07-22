@@ -208,20 +208,21 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
       const { plateInputRevision } = state;
       const input = derivePlateInput(state);
       if (!input) return;
-      // v0.5 coupled solve-for-power (D-V5-2): a From-cycle flooded-pool solve-for is bound by the
-      // attached cycle, not just the plate — re-solve the CYCLE at each candidate load. AUTOMATIC
-      // (no new toggle) when the pool state came from the cycle AND solve-for is on: wettedMode
-      // floodedPool ∧ channels.source fromCycle ∧ input.flooded resolved (fromCycle needs a solved
-      // loops[0]) ∧ input.solveFor present. Compile the graph exactly as the cycle slice does (same
-      // compileGraph + ambient attach); commandedChargeKg mirrors selectEffectiveFloodedSpec's
-      // source. Any other path leaves the request byte-identical (runPlate below). A graph that no
-      // longer compiles falls back to the plate-local solve (the existing byte-frozen path).
+      // Coupled routing (D-V5-2 / D-V6-3): a From-cycle flooded pool is bound by the attached cycle,
+      // not just the plate — re-solve the CYCLE. AUTOMATIC (no toggle) when the pool state came from
+      // the cycle: wettedMode floodedPool ∧ channels.source fromCycle ∧ input.flooded resolved
+      // (fromCycle needs a solved loops[0]). v0.6 DROPS the `input.solveFor` requirement so a plain
+      // FORWARD run also routes here (the coupled-forward mode: one cycle solve at Q_total → refuse if
+      // the loop cannot absorb the load, else the floated-pool solve + merged envelope warnings —
+      // D-V6-3). A solve-for run takes the two-stage search. Compile the graph exactly as the cycle
+      // slice does (same compileGraph + ambient attach); commandedChargeKg mirrors
+      // selectEffectiveFloodedSpec's source. Any other path leaves the request byte-identical (runPlate
+      // below). A graph that no longer compiles falls back to the plate-local solve (byte-frozen).
       let coupled: { cycleSpec: SystemSpec; commandedChargeKg: number | undefined } | null = null;
       if (
         input.wettedMode === 'floodedPool' &&
         state.plate.channels.source === 'fromCycle' &&
-        input.flooded !== undefined &&
-        input.solveFor !== undefined
+        input.flooded !== undefined
       ) {
         const { spec } = compileGraph(state.nodes, state.edges);
         if (spec) {
