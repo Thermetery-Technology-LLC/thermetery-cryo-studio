@@ -1246,6 +1246,42 @@ void runPlatePhases() {
             "D-V4-7 reader: over-INT64_MAX solid cap saturates above MAX_STRUCTURAL_CELLS");
     }
   }
+  // E9/α (D-E9-6): material density/cp round-trip through serializeDesign → loadDesign as
+  // modeled optionals riding the material object; absent ⇒ no keys (pre-E9 designs stay
+  // byte-identical); load is authoritative both ways (a stale density/cp is cleared by a
+  // density/cp-less material).
+  {
+    AppState s;
+    const DemoDesign& demo = demos().front();
+    s.setGraph(demo.nodes, demo.edges);
+    s.plate.material = cryo::PlateMaterial{"Copper", 390, 8960.0, 385.0};
+    const std::string withRhoCp = s.serializeDesign();
+    check(withRhoCp.find("\"density\"") != std::string::npos &&
+              withRhoCp.find("\"cp\"") != std::string::npos,
+          "E9 (D-E9-6): serializeDesign emits density/cp when set");
+    AppState s2;
+    const auto r = s2.loadDesign(withRhoCp);
+    check(r.ok && s2.plate.material.density == std::optional<double>(8960.0) &&
+              s2.plate.material.cp == std::optional<double>(385.0),
+          "E9 (D-E9-6): density/cp round-trip through load");
+    AppState s3;
+    s3.setGraph(demo.nodes, demo.edges);
+    const std::string noRhoCp = s3.serializeDesign();
+    check(noRhoCp.find("\"density\"") == std::string::npos,
+          "E9 (D-E9-6): the default material emits no density key (pre-E9 byte-identical)");
+    s2.loadDesign(noRhoCp);  // s2 held density/cp; a density/cp-less material must CLEAR them
+    check(!s2.plate.material.density.has_value() && !s2.plate.material.cp.has_value(),
+          "E9 (D-E9-6): loading a density/cp-less design clears stale values");
+    // A wrong-typed density rejects the whole material field (from_json throws; the reader's
+    // catch keeps the default material) — the web sanitizePersistedPlate mirror.
+    AppState s4;
+    const auto rBad = s4.loadDesign(
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("plate":{"material":{"name":"Weirdium","k":123,"density":"heavy"}}})");
+    check(rBad.ok && s4.plate.material.name == "Copper" && s4.plate.material.k == 390 &&
+              !s4.plate.material.density.has_value(),
+          "E9 (D-E9-6): wrong-typed density drops the WHOLE material field (default kept)");
+  }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.
   {

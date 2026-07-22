@@ -73,6 +73,15 @@ if(CRYO_BUILD_TESTS)
     LABELS "cpu;golden"
     ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
 
+  # E9/α (D-E9-3): mass-term primitive gates — single-cell closed form, absent-field bit
+  # identity, thread-count determinism with the term active, and module parity vs
+  # validation/golden/modules/fdm/* (the D-E9-13 gate-1 consumer).
+  cryo_add_conduction_test(conduction_transient_test tests/conduction_transient_test.cpp)
+  add_test(NAME "cpu::conduction_transient" COMMAND conduction_transient_test)
+  set_tests_properties("cpu::conduction_transient" PROPERTIES
+    LABELS "cpu;golden"
+    ENVIRONMENT "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
+
   # Grep-guard: no nondeterminism sources in the solver sources.
   add_test(NAME "cpu::conduction_grep_guard"
     COMMAND ${CMAKE_COMMAND}

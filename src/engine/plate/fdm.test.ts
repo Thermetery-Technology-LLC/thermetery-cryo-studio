@@ -10,7 +10,7 @@
  *     tolerance dominated by the cell-centered discretization, not the solver).
  */
 import { describe, expect, it } from 'vitest';
-import { solveConduction, type NeumannSource, type RobinFace } from './fdm';
+import { solveConduction, type ConductionProblem, type NeumannSource, type RobinFace } from './fdm';
 
 describe('solveConduction — analytic slab', () => {
   const nx = 40;
@@ -95,5 +95,112 @@ describe('solveConduction — analytic slab', () => {
     expect(Number.isNaN(sol.T[1])).toBe(true); // void
     // wetted cell: T = Tf + Q/(hA) = 300 + 1/(1000·1e-6) = 1300 K
     expect(sol.T[0]).toBeCloseTo(1300, 3);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// E9/α — lumped-mass backward-Euler term (D-E9-3)
+// ---------------------------------------------------------------------------------------------
+
+describe('solveConduction — E9/α lumped-mass backward-Euler term (D-E9-3)', () => {
+  /** Bit-level equality of two Float64Arrays (NaN bit patterns included). */
+  function bytesEqual(a: Float64Array, b: Float64Array): boolean {
+    if (a.byteLength !== b.byteLength) return false;
+    const ua = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const ub = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    for (let i = 0; i < ua.length; i++) {
+      if (ua[i] !== ub[i]) return false;
+    }
+    return true;
+  }
+
+  it('single-cell BE step matches the closed-form update T¹ = (ΣhA·Tf + Q + mC·T⁰)/(ΣhA + mC)', () => {
+    // One cell ⇒ deg = 0, so the assembled system is (hA + mC)·T¹ = hA·Tf + Q + mC·T⁰ —
+    // exactly the backward-Euler update of the lumped capacitance ODE
+    // ρcp·V·dT/dt = Q + hA·(Tf − T) with mC = ρcp·dx³/dt. Derived from the assembly, not
+    // hand-waved: diag[m] = G·deg + ΣhA + mC and b[m] = ΣhA·Tf + Q + mC·T⁰.
+    const dx = 1e-3;
+    const h = 1000;
+    const Tf = 300;
+    const Q = 2;
+    const rhoCp = 3449600; // 8960 kg/m³ · 385 J/(kg·K) — the copper preset product
+    const dt = 0.01;
+    const T0 = 350;
+    const sol = solveConduction({
+      nx: 1,
+      ny: 1,
+      nz: 1,
+      dx,
+      solid: new Uint8Array([1]),
+      k: 390,
+      robin: [{ cell: 0, h, Tf }],
+      neumann: [{ cell: 0, Q }],
+      tolerance: 1e-12,
+      rhoCp,
+      dt,
+      prevT: Float64Array.of(T0),
+    });
+    expect(sol.ok).toBe(true);
+    const hA = h * dx * dx;
+    const mC = (rhoCp * dx * dx * dx) / dt;
+    const closedForm = (hA * Tf + Q + mC * T0) / (hA + mC);
+    expect(Math.abs(sol.T[0] - closedForm) / closedForm).toBeLessThan(1e-12);
+    // Physics sanity: one BE step from 350 K toward the (Q-shifted) steady point moves the
+    // right way and cannot overshoot it (L-stability of BE on this scalar ODE).
+    const steady = Tf + Q / hA;
+    expect(sol.T[0]).toBeGreaterThan(Math.min(T0, steady) - 1e-9);
+    expect(sol.T[0]).toBeLessThan(Math.max(T0, steady) + 1e-9);
+  });
+
+  function steadySlabProblem(): ConductionProblem {
+    const nx = 8;
+    const ny = 6;
+    const nz = 4;
+    const dx = 1e-3;
+    const solid = new Uint8Array(nx * ny * nz).fill(1);
+    const robin: RobinFace[] = [];
+    const neumann: NeumannSource[] = [];
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        robin.push({ cell: i + nx * j + nx * ny * (nz - 1), h: 3000, Tf: 250 });
+        neumann.push({ cell: i + nx * j, Q: 40 / (nx * ny) });
+      }
+    }
+    return { nx, ny, nz, dx, solid, k: 390, robin, neumann, tolerance: 1e-8 };
+  }
+
+  it('absent fields ⇒ BIT-identical steady result (the guard skips the term, never adds 0.0)', () => {
+    const bare = solveConduction(steadySlabProblem());
+    // Fields present but at their absent-equivalents (0 / 0 / undefined).
+    const zeroed = solveConduction({ ...steadySlabProblem(), rhoCp: 0, dt: 0, prevT: undefined });
+    expect(bare.ok).toBe(true);
+    expect(zeroed.ok).toBe(true);
+    expect(bytesEqual(bare.T, zeroed.T)).toBe(true);
+    expect(zeroed.iterations).toBe(bare.iterations);
+    expect(Object.is(zeroed.residual, bare.residual)).toBe(true);
+
+    // Partial opt-in does NOT activate the term: rhoCp+dt without prevT, prevT without dt.
+    const noPrevT = solveConduction({ ...steadySlabProblem(), rhoCp: 3449600, dt: 0.05 });
+    expect(bytesEqual(bare.T, noPrevT.T)).toBe(true);
+    const total = 8 * 6 * 4;
+    const noDt = solveConduction({
+      ...steadySlabProblem(),
+      rhoCp: 3449600,
+      prevT: new Float64Array(total).fill(300),
+    });
+    expect(bytesEqual(bare.T, noDt.T)).toBe(true);
+  });
+
+  it('the full trio DOES change the result (the guard actually fires)', () => {
+    const bare = solveConduction(steadySlabProblem());
+    const total = 8 * 6 * 4;
+    const transient = solveConduction({
+      ...steadySlabProblem(),
+      rhoCp: 3449600,
+      dt: 0.05,
+      prevT: new Float64Array(total).fill(300),
+    });
+    expect(transient.ok).toBe(true);
+    expect(bytesEqual(bare.T, transient.T)).toBe(false);
   });
 });

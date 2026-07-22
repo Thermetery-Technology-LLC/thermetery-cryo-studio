@@ -391,6 +391,35 @@ describe('parseDesignFile persisted-section presence', () => {
     expect('ihsBlock' in parsed(json).plate.values).toBe(false);
   });
 
+  it('E9/α (D-E9-6): material density/cp round-trip as modeled optionals riding the material object', () => {
+    const base = saveSnapshot();
+    const snap = saveSnapshot({
+      plate: { ...base.plate, material: { name: 'Copper', k: 390, density: 8960, cp: 385 } },
+    });
+    const json = serializeDesignFile(snap);
+    const design = parsed(json);
+    expect(design.plate.values.material).toEqual({
+      name: 'Copper',
+      k: 390,
+      density: 8960,
+      cp: 385,
+    });
+    // save → load → save is byte-identical (adoption spreads values back) — the fields the
+    // pre-E9 sanitizer silently rebuilt away now survive the web round-trip.
+    const rebuilt = { ...snap, plate: { ...snap.plate, ...design.plate.values } };
+    expect(serializeDesignFile(rebuilt)).toBe(json);
+  });
+
+  it('E9/α (D-E9-6): a density/cp-free material emits no new keys (pre-E9 designs stay byte-identical)', () => {
+    const json = serializeDesignFile(saveSnapshot());
+    expect(json.includes('"density"')).toBe(false);
+    expect(json.includes('"cp"')).toBe(false);
+    const legacy = parsed(json).plate.values.material!;
+    expect(legacy).toEqual({ name: 'Copper', k: 390 });
+    expect('density' in legacy).toBe(false);
+    expect('cp' in legacy).toBe(false);
+  });
+
   it('D-V4-2: maxTotalCells round-trips as a modeled optional; preserved above the web clamp; floored; invalid ⇒ absent', () => {
     const snap = saveSnapshot({ plate: { ...saveSnapshot().plate, maxTotalCells: 8_000_000 } });
     const json = serializeDesignFile(snap);

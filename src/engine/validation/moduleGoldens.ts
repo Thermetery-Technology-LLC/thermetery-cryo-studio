@@ -33,7 +33,7 @@ import {
   type GungorWintertonInput,
 } from '../plate/channels/correlations';
 import { E1_ENGINE_VERSION, runCoupledChannels, type CoupleArgs } from '../plate/channels/couple';
-import type { NeumannSource, RobinFace } from '../plate/fdm';
+import { solveConduction, type NeumannSource, type RobinFace } from '../plate/fdm';
 import { buildFloodedRobin } from '../plate/flooded/robin';
 import { channelGeodesic, type ChannelGeodesicInput } from '../plate/channels/geodesic';
 import { classifyVoidsSealed, labelComponents, resolvePorts } from '../plate/channels/label';
@@ -55,7 +55,8 @@ import { Q_HARD_CAP, solveWallFlux, type WallFluxInput } from '../plate/channels
 
 export const MODULE_SCHEMA = 'cryobench-module-golden-v1';
 
-/** Modules covered, in the design §2.2 order (E4/P2 'flooded' appended after 'couple'). */
+/** Modules covered, in the design §2.2 order (E4/P2 'flooded' appended after 'couple';
+ * E9/α 'fdm' appended last — the D-E9-3 mass-term primitive parity gate). */
 export const MODULE_NAMES = [
   'stl',
   'voxelize',
@@ -67,6 +68,7 @@ export const MODULE_NAMES = [
   'flowSplit',
   'couple',
   'flooded',
+  'fdm',
 ] as const;
 export type ModuleName = (typeof MODULE_NAMES)[number];
 
@@ -1755,6 +1757,97 @@ export function buildFloodedCases(): ModuleCase[] {
 }
 
 // ---------------------------------------------------------------------------
+// fdm/ (E9/α — one backward-Euler step of the D-E9-3 mass-term primitive)
+// ---------------------------------------------------------------------------
+
+/**
+ * E9/α (D-E9-13 gate 1): ONE backward-Euler step on a small, fully-embedded grid — the
+ * module-parity golden that gates the mirrored mass-term primitive (web `solveConduction`
+ * with `{rhoCp, dt, prevT}` against the native twin). Self-contained per the module-fixture
+ * rule: the inputs embed the grid, BCs, transient trio, and solver knobs verbatim, so the
+ * native consumer (`cpu::conduction_transient`) re-runs the exact step from the fixture and
+ * tolerance-gates the field (D-N7 — the native side never byte-compares; the WEB byte gate
+ * is moduleGoldens.test.ts on win32/node24 like every module fixture). The grid carves one
+ * interior void cell so the neighbor table has a hole (non-trivial deg + a NaN scatter slot),
+ * and prevT is a non-uniform ramp so the per-cell `mC·prevT[idx]` RHS term is genuinely
+ * exercised (a uniform prevT would hide an indexing bug).
+ */
+export function buildFdmCases(): ModuleCase[] {
+  const nx = 5;
+  const ny = 4;
+  const nz = 3;
+  const dx = 1e-3;
+  const k = 390;
+  const total = nx * ny * nz;
+  const solid = new Uint8Array(total).fill(1);
+  solid[2 + nx * (1 + ny * 1)] = 0; // interior void — deg hole + NaN scatter slot
+  const robin: RobinFace[] = [];
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      robin.push({ cell: i + nx * (j + ny * (nz - 1)), h: 2400, Tf: 250 });
+    }
+  }
+  const neumann: NeumannSource[] = [];
+  for (let j = 1; j <= 2; j++) {
+    for (let i = 1; i <= 3; i++) neumann.push({ cell: i + nx * j, Q: 10 });
+  }
+  const rhoCp = 3449600; // 8960 kg/m³ · 385 J/(kg·K) — the copper preset product (D-E9-6)
+  const dt = 0.05;
+  const prevT = new Float64Array(total);
+  for (let idx = 0; idx < total; idx++) prevT[idx] = 290 + 0.5 * idx;
+  const tolerance = 1e-10;
+  const maxIterations = 2000;
+
+  const sol = solveConduction({
+    nx,
+    ny,
+    nz,
+    dx,
+    solid,
+    k,
+    robin,
+    neumann,
+    tolerance,
+    maxIterations,
+    rhoCp,
+    dt,
+    prevT,
+  });
+  if (!sol.ok) throw new Error(`fdm module case: BE step did not converge (${sol.error})`);
+
+  return [
+    finish(
+      'fdm-transient-be-step',
+      {
+        nx,
+        ny,
+        nz,
+        dx,
+        k,
+        solid: Array.from(solid),
+        robin: robin.map((f) => ({ cell: f.cell, h: f.h, Tf: f.Tf })),
+        neumann: neumann.map((s) => ({ cell: s.cell, Q: s.Q })),
+        tolerance,
+        maxIterations,
+        rhoCp,
+        dt,
+        prevT: Array.from(prevT),
+      },
+      {
+        ok: sol.ok,
+        // Typed array passed THROUGH so the canonicalizer's NaN→null policy covers the void
+        // cell (the geodesic sOfCell precedent).
+        T: sol.T,
+        iterations: sol.iterations,
+        residual: sol.residual,
+        excludedSolidCells: sol.excludedSolidCells,
+        excludedPower: sol.excludedPower,
+      },
+    ),
+  ];
+}
+
+// ---------------------------------------------------------------------------
 // Module builder registry — shared by the Node export script and the vitest
 // byte-gate, so neither side can define a fixture set the other doesn't know
 // about.
@@ -1771,4 +1864,5 @@ export const SYNC_MODULE_BUILDERS: Record<Exclude<ModuleName, 'couple'>, () => M
   march: buildMarchCases,
   flowSplit: buildFlowSplitCases,
   flooded: buildFloodedCases,
+  fdm: buildFdmCases, // E9/α (D-E9-3) — the mass-term primitive parity gate
 };
