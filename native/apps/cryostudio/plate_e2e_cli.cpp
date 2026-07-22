@@ -183,18 +183,27 @@ int runPlateE2eCommand(const Options& opts) {
     // which re-solves the CYCLE at each candidate load, so the reported allowable is loop-limited.
     // --plate-solve-for LABEL:TJC splits on the LAST ':' (labels may contain spaces, e.g. "GPU
     // die", passed quoted); TJC is the junction limit in °C, stored SI (K) like the units boundary.
+    // D-V6-3 coupled-FORWARD proof surface: --plate-coupled with NO --plate-solve-for runs the
+    // forward path (runCoupledPlate with solveFor absent → coupledForward: ONE cycle solve at
+    // Q_total, then either the LOOP_CAPACITY_EXCEEDED critical refusal or the floated-pool forward
+    // E4 solve with the merged cycle envelope warnings). A NON-empty but malformed designation is
+    // still a hard error (a typo must not silently fall through to a forward run).
     const std::string& sfSpec = opts.plateSolveFor;
-    const std::string::size_type sep = sfSpec.find_last_of(':');
-    if (sfSpec.empty() || sep == std::string::npos || sep == 0 || sep + 1 >= sfSpec.size()) {
-      std::fprintf(stderr,
-                   "plate-e2e: --plate-coupled requires --plate-solve-for LABEL:TJC (TJ in "
-                   "degrees C, e.g. \"GPU die:85\")\n");
-      return 1;
-    }
-    const std::string sfLabel = sfSpec.substr(0, sep);
-    const double sfTjK = std::atof(sfSpec.substr(sep + 1).c_str()) + 273.15;
     cryo::PlateSimInput coupledInput = *input;
-    coupledInput.solveFor = cryo::SolveForSpec{sfLabel, sfTjK};
+    if (sfSpec.empty()) {
+      coupledInput.solveFor = std::nullopt;  // forward: no designated-power inverse solve
+    } else {
+      const std::string::size_type sep = sfSpec.find_last_of(':');
+      if (sep == std::string::npos || sep == 0 || sep + 1 >= sfSpec.size()) {
+        std::fprintf(stderr,
+                     "plate-e2e: --plate-solve-for must be LABEL:TJC (TJ in degrees C, e.g. "
+                     "\"GPU die:85\"); omit it entirely for a coupled-forward run\n");
+        return 1;
+      }
+      const std::string sfLabel = sfSpec.substr(0, sep);
+      const double sfTjK = std::atof(sfSpec.substr(sep + 1).c_str()) + 273.15;
+      coupledInput.solveFor = cryo::SolveForSpec{sfLabel, sfTjK};
+    }
     solvedInput = coupledInput;
 #ifdef CRYO_HAVE_COOLPROP
     cryo::app::CompileOutput compiled = cryo::app::compileGraph(app.nodes, app.edges);
@@ -266,6 +275,28 @@ int runPlateE2eCommand(const Options& opts) {
   std::printf("plate-e2e: run-plate ok=%d Tmax %.2f K Rjc %.4f K/W %d iters\n",
               sync->ok ? 1 : 0, sync->Tmax, sync->Rjc, sync->iterations);
 
+  // Write the requested dump BEFORE the degraded-solve gate below: a coupled-FORWARD run can end in
+  // an INTENTIONAL refusal (ok:false + critical LOOP_CAPACITY_EXCEEDED) whose canonical result +
+  // warnings are exactly what the proof needs to capture. The degraded-solve FAIL exit still fires
+  // afterward (a refusal is still a non-zero exit), but the artifact is on disk for inspection.
+  if (!opts.dumpPlateJson.empty()) {
+    nlohmann::json document;
+    document["input"] = canonicalPlateInputJson(solvedInput);
+    document["result"] = canonicalPlateResultJson(*sync);
+    std::ofstream output(opts.dumpPlateJson, std::ios::binary);
+    if (!output) {
+      std::fprintf(stderr, "plate-e2e: cannot open --dump-plate-json '%s'\n",
+                   opts.dumpPlateJson.c_str());
+      return 1;
+    }
+    output << document.dump() << '\n';
+    if (!output) {
+      std::fprintf(stderr, "plate-e2e: dump write failed\n");
+      return 1;
+    }
+    std::printf("plate-e2e: wrote %s\n", opts.dumpPlateJson.c_str());
+  }
+
   bool critical = false;
   for (const cryo::SimWarning& warning : sync->warnings) {
     critical = critical || warning.severity == cryo::WarningSeverity::Critical;
@@ -306,23 +337,6 @@ int runPlateE2eCommand(const Options& opts) {
     }
   }
 
-  if (!opts.dumpPlateJson.empty()) {
-    nlohmann::json document;
-    document["input"] = canonicalPlateInputJson(solvedInput);
-    document["result"] = canonicalPlateResultJson(*sync);
-    std::ofstream output(opts.dumpPlateJson, std::ios::binary);
-    if (!output) {
-      std::fprintf(stderr, "plate-e2e: cannot open --dump-plate-json '%s'\n",
-                   opts.dumpPlateJson.c_str());
-      return 1;
-    }
-    output << document.dump() << '\n';
-    if (!output) {
-      std::fprintf(stderr, "plate-e2e: dump write failed\n");
-      return 1;
-    }
-    std::printf("plate-e2e: wrote %s\n", opts.dumpPlateJson.c_str());
-  }
   return 0;
 }
 

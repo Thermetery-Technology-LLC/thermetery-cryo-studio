@@ -197,3 +197,62 @@ capacity-control modeling (VFD / unloaders); E9 uses stage-1 `x` for its β stag
   turndown floor all unchanged). Regression added web + native (a LOOSE point at 4799 W is proven
   `ok` yet rejected; the reported capacity lands in the clean region and is byte-repeatable). This
   reverses the initial "LOOSE-hardening not adopted" call above.
+
+- **2026-07-22 — Lane C goldens + proofs disposition (D-V6-6).** Validation layer only (goldens
+  regen, the new default-vapor golden, the count guard, native parity discovery, CLI live proofs) —
+  engine/presenters untouched. Regenerated on the fixed engine (post-D-V6-1 LOOSE hardening).
+  - **Goldens regen (`COUPLED_ENGINE_VERSION` `coupled-0.5.0` → `coupled-0.6.0`).** `goldens:gen`
+    rewrote exactly the 4 coupled-* cases + wrote the new #38; the refuse-guard skipped all 33 frozen
+    goldens (engine block `cycle-2.2.0`/`e1-0.2.0` unchanged, provenance versions matched) — `git
+    diff` touches ZERO non-coupled expected. Values (web, real WASM CoolProp): `coupled-cascade-
+    r404a-r1150-chf` loop, allowable **269.30 W**, `loop.capacity` **329.30 W**, `turndownFloor`
+    **2.34 W**, solves 10 → **2**; `coupled-sole-source-cascade` loop, allowable **329.30 W**, solves
+    8 → **2**; `coupled-loop-infeasible-at-zero` loop, allowable **0 W**, capacity 329.30, solves 1;
+    `coupled-singlestage-loopgenerous-junction` junction, allowable **39.25 W** (unchanged), capacity
+    **4798.83 W** (the LOOSE-hardening shift ~4800.5 → ~4798.8), turndownFloor 3.22, solves 20 → **21**.
+    Each carries the new post-assigned `loop.capacity`/`turndownFloor`; the 4 cases' double-solve is
+    byte-repeatable (incl. loop-generous, the D-V6-1 determinism target). The `loop`/`coupledEngine
+    Version` present-IFF discipline keeps the 33 pre-v0.5 goldens byte-frozen.
+  - **New golden #38 `coupled-sole-source-defaultvapor`** (count guard 37 → **38**). The user's rig
+    shape on the SHIPPING-DEFAULT axis (`floodVaporH = 0`, `floodLevel 0.5`, From-cycle cascade) — the
+    axis the entire pre-v0.6 suite missed (every sole-source coupled test/golden pinned the NON-default
+    `floodVaporH = 40`). Under the two-stage solve-for it returns a POSITIVE loop bound: binding
+    **'loop'**, allowable **329.30 W**, capacity 329.30, `Tmax` **257.93 K (finite)**, warnings
+    `{FLOODED_CHF_MARGIN, SOLVEFOR_LOOP_LIMITED}` — NO NaN, no `FLOODED_TABLE_MISSING`. A case
+    `description` field records the axis. (`Tmax` here is the `samplePlate` generator's honest junction;
+    goldens may only use a named generator — native `buildPlateInput` supports `samplePlate` only — so
+    the golden is the `coupled-sole-source-cascade` twin on the one changed axis, not Lane A's IHS unit
+    rig whose `Tmax ≈ 221 K` reflects its finer mesh + `Tcoolant 203.35`/`hCoolant 6000`.)
+  - **Forward golden — DEFERRED (recorded, accepted).** A coupled FORWARD case (`solveFor` absent) is
+    expressible on the WEB `coupled` CaseKind (`runCoupledPlateSim` routes to `coupledForward`), but the
+    native `coupled_golden_test` parity harness HARD-requires a `solveFor` block (`buildPlateInput`) and
+    a `solveForResult` in the expected — a forward refusal (`ok:false`, no `solveForResult`, empty field
+    arrays) needs a NEW native assertion path + manifest branch, i.e. new case plumbing. Per D-V6-6's
+    "note as deferred rather than forcing it" guidance it is deferred; the forward refusal + turndown are
+    covered by Lane A's engine unit tests (`coupled.test.ts` 8 kW → `LOOP_CAPACITY_EXCEEDED`, feasible →
+    floated pool + merged warnings) AND the CLI live proofs 5c/5d below.
+  - **Native parity.** `coupled::coupled_golden` discovers #38 from the ownership manifest (added
+    `coupled-sole-source-defaultvapor` → `plate-coupled`/`delegated`/`coupled::coupled_golden`); no test
+    edit needed. All 5 coupled cases pass on real native CoolProp — native == web to displayed precision
+    (`[coupled-parity]`): cascade/sole-source/#38 allowable **269.297 / 329.297 / 329.297 W**, solves
+    2/2/2, poolPressure 676073.930 identical; loop-generous 39.248657 W, solves 21, poolPressure
+    identical; infeasible-at-zero 0/0, solves 1, poolPressure rel 4e-7 (ungated, `!cycleConverged`).
+  - **CLI live proofs** (native `cryostudio.exe`, `cpu-evap.stl` IHS rig, voxel 0.001; dumps in
+    scratchpad). (a) cascade pot rig `--plate-solve-for "GPU die:85"` → **loop, allowable 269.297 W,
+    capacity 329.297 W**, turndownFloor 2.344, Tmax 220.94 K (`rig-v06-solvefor-proof.json`). (b)
+    sole-source DEFAULT-vapor (`floodVaporH = 0`) solve-for → **loop, allowable 329.297 W, Tmax 222.32 K
+    (finite), no NaN-class warning** (`rig-v06-solesource-proof.json`) — the shipping-default rig that
+    threw "zero-power junction temperature is not finite" pre-v0.6 now answers positively. (c) FORWARD
+    8 kW (no `--plate-solve-for`) → **REFUSAL**: `ok:false`, `LOOP_CAPACITY_EXCEEDED` (critical), no
+    `forwardLoop`, Tmax nan (`rig-v06-overload-proof.json`). (d) FORWARD 10 W → `ok:true`, floated pool
+    **0.295 bar / 150.99 K (−122.16 °C)**, warnings `{COMPRESSOR_TURNDOWN_CLAMPED, LOOP_DEEP_VACUUM,
+    SUBATMOSPHERIC_EVAP, HIGH_PRESSURE_RATIO}` (`rig-v06-turndown-proof.json`).
+  - **CLI proof-harness enablement (headless surface only).** To run the forward proofs (c)/(d),
+    `plate_e2e_cli.cpp` now routes `--plate-coupled` with NO `--plate-solve-for` to the existing
+    `runCoupledPlate` forward path (a malformed non-empty designation still errors), and the
+    `--dump-plate-json` write moved ahead of the degraded-solve FAIL gate so an intentional refusal still
+    captures its artifact (a refusal is still a non-zero exit). No engine change; the interactive/store
+    forward routing (`plateSlice.ts`/`app_state.cpp`) is Lane B's.
+  - **Gates (all green).** Web: `tsc -b` clean, `lint` clean, `npm test` **123 files / 1859 tests**,
+    goldens byte-gate **38/38**, `goldens:modules:check` **55/55**. Native (preset dev-w64devkit-full):
+    ninja **383/383**, `ctest -E gpu` **153/153** incl. `coupled::coupled_golden` (25.16 s).
