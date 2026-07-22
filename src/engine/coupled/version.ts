@@ -6,4 +6,4 @@
  * Bump on any coupled-path numeric change (feasibility oracle, PIN_TOL, loop readout) and
  * regenerate the coupled goldens in the same commit. Native twin: cryo::coupled::COUPLED_ENGINE_VERSION.
  */
-export const COUPLED_ENGINE_VERSION = 'coupled-0.5.0';
+export const COUPLED_ENGINE_VERSION = 'coupled-0.6.0';

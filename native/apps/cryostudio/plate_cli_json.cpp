@@ -167,12 +167,29 @@ nlohmann::json canonicalPlateResultJson(const cryo::PlateSimResult& result) {
     // rule — absent on every plate-local solve-for so the frozen goldens gain no key). Mirror of the
     // web SolveForResult.loop shape (the canonicalizer sorts keys, so field order is not load-bearing).
     if (s.loop.has_value()) {
-      entry["loop"] = nlohmann::json{{"poolPressure", s.loop->poolPressure},
-                                     {"poolTemp", s.loop->poolTemp},
-                                     {"cycleResidual", s.loop->cycleResidual},
-                                     {"cycleConverged", s.loop->cycleConverged}};
+      nlohmann::json loopJson{{"poolPressure", s.loop->poolPressure},
+                              {"poolTemp", s.loop->poolTemp},
+                              {"cycleResidual", s.loop->cycleResidual},
+                              {"cycleConverged", s.loop->cycleConverged}};
+      // D-V6-2: loop capacity `x` + turndown floor, each present-IFF resolved (the canonicalizer
+      // drops undefined; native writes the key only when set — mirror of the web post-assign rule).
+      if (s.loop->capacity.has_value()) loopJson["capacity"] = *s.loop->capacity;
+      if (s.loop->turndownFloor.has_value()) loopJson["turndownFloor"] = *s.loop->turndownFloor;
+      entry["loop"] = std::move(loopJson);
     }
     json["solveForResult"] = std::move(entry);
+  }
+  // D-V6-2/D-V6-3: coupled-FORWARD loop readout — present IFF a From-cycle flooded FORWARD run was
+  // routed through the coupled module and the cycle was feasible (post-assigned, the presence rule —
+  // absent on every plate-local / solve-for path so existing results stay byte-identical).
+  if (result.forwardLoop.has_value()) {
+    const cryo::CoupledForwardLoop& fl = *result.forwardLoop;
+    nlohmann::json flJson{{"poolPressure", fl.poolPressure},
+                          {"poolTemp", fl.poolTemp},
+                          {"cycleResidual", fl.cycleResidual},
+                          {"cycleConverged", fl.cycleConverged}};
+    if (fl.capacity.has_value()) flJson["capacity"] = *fl.capacity;
+    json["forwardLoop"] = std::move(flJson);
   }
   // E7γ TEC stage readouts — present IFF any rect carries `tec` (post-assigned, the
   // flooded/contactSources presence rule). COP added only when set (finite-guarded, D-E7-21).

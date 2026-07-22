@@ -4,16 +4,21 @@
 // cryo/plate/solve_for.hpp). Warning CODES carried verbatim (the cross-engine gate); message text
 // is report-only. See coupled.hpp.
 //
-// v0.5.1 (D-V5.1): cycle feasibility in load is an INTERVAL [turndown, capacity], not [0, capacity].
-// A cycle failure at Q_total < Q_ref (the reference load the seed cycle converged at) is TURNDOWN —
-// the loop is treated as FEASIBLE and the plate probe runs against the conservative reference (seed)
-// pool; a failure at Q_total >= Q_ref stays a genuine capacity bound ('loop'). The decoration solve
-// always builds a table for whatever pool it uses ⇒ FLOODED_TABLE_MISSING is unreachable here.
+// v0.6 (D-V6-1..4): the TWO-STAGE redesign replaces the zero-anchored bisection. Stage 1 (cycle-only)
+// finds the loop capacity ceiling x + the turndown floor, seeded from Q_ref and bracketed UPWARD on
+// the boolean cycleFeasible predicate (never from 0 — the predicate is non-monotone below the floor).
+// Stage 2 (plate) finds the junction/burnout bound anchored at x. The zero probe, the
+// plateDegenerate-at-zero bail, and the D-V5.1 turndown/seed-pool special-casing inside evaluate() are
+// DELETED. solveFor absent ⇒ the D-V6-3 coupled-forward run (refuse if the loop cannot absorb the
+// load, else the floated-pool solve + the merged cycle envelope warnings).
 // ============================================================================================
 #include "cryo/coupled/coupled.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -38,9 +43,23 @@ constexpr double kPinTol = 1e-4;             // Pc-pin tolerance (cross-engine d
 constexpr double kSatTableLoFactor = 0.4;    // prepareFloodedRun RANGE: [0.4·Pe, 1.6·Pe], 128, 'eos'.
 constexpr double kSatTableHiFactor = 1.6;
 constexpr int kSatTableKnots = 128;
+constexpr double kStage1AbsW = 0.5;          // D-V6-1: stage-1 capacity + turndown-floor bisection tol.
 
 cryo::SimWarning W(const char* code, cryo::WarningSeverity sev, std::string msg) {
   return {code, sev, std::move(msg)};
+}
+
+// D-V6-3: the curated cycle-envelope warnings merged into a coupled-forward plate result (codes only —
+// the cross-engine gate is code-only, message text carried verbatim).
+bool isCuratedCycleWarning(const std::string& code) {
+  return code == "SUBATMOSPHERIC_EVAP" || code == "NEAR_CRITICAL_COND" || code == "CASCADE_DT_INVERTED" ||
+         code == "HIGH_DISCHARGE_TEMP" || code == "HIGH_PRESSURE_RATIO" ||
+         code == "COMPRESSOR_TURNDOWN_CLAMPED" || code == "LOOP_DEEP_VACUUM";
+}
+
+void mergeCuratedCycleWarnings(std::vector<cryo::SimWarning>& target, const cryo::SystemResult& cyc) {
+  for (const cryo::SimWarning& w : cyc.warnings)
+    if (isCuratedCycleWarning(w.code)) target.push_back(w);
 }
 
 bool hasCode(const cryo::SystemResult& cyc, const char* code) {
@@ -63,12 +82,8 @@ bool cycleFeasible(const cryo::SystemResult& cyc, cryo::PropsAPI& props) {
 }
 
 // D-V5-4: stamp the coupled engine version (present-IFF-coupled). Mirror of stampCoupledProvenance
-// (index.ts): on a flooded base with no provenance the coupled module CREATES the block; on a base
-// that already stamps provenance (an IHS-lidded flooded plate) the version rides as a sub-field.
-// coupledEngineVersion is ALWAYS set (the uniform present-IFF-coupled marker), even standalone.
-// NOTE-4 (v0.5 review): "always" is scoped to the solve-for paths that reach this stamp — the
-// degenerate SOLVEFOR_BAD_SOURCE forward path returns UNSTAMPED (harmless, mirror of index.ts, and
-// not golden-reachable), so the marker is present-IFF (coupled AND a valid designation solved).
+// (index.ts). ALWAYS set on the two-stage solve-for paths + the coupled-forward feasible path + the
+// forward refusal; the bad-source forward path returns UNSTAMPED (harmless, mirror of index.ts).
 void stampCoupledProvenance(cryo::PlateSimResult& result) {
   if (!result.provenance.has_value()) {
     cryo::ResultProvenance prov;
@@ -124,12 +139,10 @@ std::optional<cryo::SatTable> tableFor(cryo::PropsAPI& props, const cryo::Floode
   return table;
 }
 
-// Q_ref + the reference solve (D-V5.1-1; MAJOR-1 v0.5.1 review), mirror of resolveReference (index.ts).
-// imposedLoad (COLD-PLATE node): Q_ref = the imposed evaporator Q (exact, no solve). thermal / UA
-// (EVAPORATOR node): solve the cycle AS-GIVEN once and read the SOLVED cold-loop heat (loops[0].Qevap)
-// as Q_ref; that same solve's cold loop is the reference pool (returned so SeedPoolCache reuses it — no
-// second solve). Before this fix a thermal loop returned Q_ref=0, collapsing the turndown interval to
-// Q_total==0 AND (via the old Q_ref>0 seed gate) voiding the CLI seed-pool reconstruction.
+// Q_ref + the reference solve (D-V5.1-1; MAJOR-1 v0.5.1 review — SURVIVES v0.6 for reference
+// resolution only), mirror of resolveReference (index.ts). imposedLoad: Q_ref = the imposed Q (exact,
+// no solve). thermal / UA: solve as-given once and read loops[0].Qevap as Q_ref (feasible by
+// construction); that solve's cold loop is the reference pool (returned so SeedPoolCache reuses it).
 struct ReferenceCtx {
   double Qref{0};
   std::optional<cryo::SystemResult> referenceSolve;
@@ -150,11 +163,10 @@ ReferenceCtx resolveReference(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI&
   return {Qref, std::move(referenceSolve)};
 }
 
-// The reference (seed) pool for turndown-region probes + the empty-loops decoration fallback
-// (D-V5.1-1). Prefer the caller-supplied input.flooded (the store's selectEffectiveFloodedSpec
-// snapshot at the reference load); when absent (CLI/native do not pre-snapshot) reconstruct it by
-// solving the cycle once at Q_ref. Both are the reference-load pool — WARMER than a true part-load
-// pool ⇒ conservative. Lazily resolved ONCE.
+// The reference (seed) pool used by the decoration fallbacks (bad-source / stale-seed forward solves).
+// Prefer the caller-supplied input.flooded; else reconstruct by solving the cycle once at Q_ref.
+// Lazily resolved ONCE. (v0.6: the two-stage search never probes below the turndown floor, so the
+// turndown-region seed-pool usage is retired — this survives only for the decoration fallbacks.)
 struct SeedPoolCache {
   const cryo::PlateSimInput& input;
   const cryo::SystemSpec& cycleSpec;
@@ -172,9 +184,6 @@ struct SeedPoolCache {
     resolved = true;
     flooded = input.flooded;
     if (!flooded.has_value()) {
-      // Reconstruct the reference pool when the caller did not snapshot one (the CLI/native path).
-      // Thermal: reuse the as-given reference solve (MAJOR-1 — no Q_ref>0 gate). imposedLoad: solve the
-      // cycle at Q_ref, matching the per-candidate imposedLoad solves.
       std::optional<cryo::SystemResult> refLocal;
       const cryo::SystemResult* ref = nullptr;
       if (referenceSolve.has_value()) {
@@ -210,12 +219,7 @@ struct ForwardOut {
   PoolSource poolSource{PoolSource::Loop};
 };
 
-// One forward solve at an imposed cold-loop load (mirror of forwardAt in index.ts): solve the cycle at
-// Qtotal, choose the pool, build its SatTable, run the forward E4 plate solve. index/Qdes set ⇒ the
-// designated source is set to Qdes; else the input powers ride through. Pool choice (D-V5.1-3): the
-// solved/pinned cold loop when the cycle yields one AND (feasible OR Qtotal >= Qref — the byte-frozen
-// pre-v0.5.1 path); otherwise the reference (seed) pool. A table is ALWAYS built for the pool used ⇒
-// FLOODED_TABLE_MISSING is unreachable from the coupled path.
+// One forward solve at an imposed cold-loop load (mirror of forwardAt in index.ts).
 ForwardOut forwardAt(const cryo::PlateSimInput& input, const cryo::SystemSpec& cycleSpec,
                      const std::optional<double>& commandedChargeKg, cryo::PropsAPI& props,
                      cc::ConductionBackend* backend, double Qtotal, double Qref, SeedPoolCache& seed,
@@ -232,7 +236,6 @@ ForwardOut forwardAt(const cryo::PlateSimInput& input, const cryo::SystemSpec& c
     tableOpt = tableFor(props, spec);
     poolSource = PoolSource::Loop;
   } else {
-    // Turndown (Qtotal < Qref) or empty loops (Qtotal == 0 ⇒ INVALID_SPEC): the reference pool.
     seed.resolve();
     flooded = seed.flooded;
     tableOpt = seed.table;
@@ -247,10 +250,7 @@ ForwardOut forwardAt(const cryo::PlateSimInput& input, const cryo::SystemSpec& c
   return {std::move(result), cyc, poolSource};
 }
 
-// Attach the loop readout (present-IFF a cold loop OR a seed pool is resolvable, D-V5-4 / D-V5.1-3).
-// Loop: the final solve used the solved/pinned cold loop ⇒ report its state (cycleConverged = cyc.ok).
-// Seed: the final load fell in the loop's turndown region ⇒ the plate used the reference pool, report
-// that pool with cycleConverged=false (the MINOR-1 presenter suppresses the pool rows when !converged).
+// Attach the loop readout (mirror of attachLoopReadout, index.ts).
 void attachLoopReadout(cryo::SolveForResult& sfr, const cryo::SystemResult& cyc, PoolSource poolSource,
                        SeedPoolCache& seed) {
   if (poolSource == PoolSource::Loop && kColdLoopIndex < cyc.loops.size()) {
@@ -277,6 +277,108 @@ void attachLoopReadout(cryo::SolveForResult& sfr, const cryo::SystemResult& cyc,
   }
 }
 
+// A bare failed forward result (D-V6-3 refusal) — the emptyResult shape, ok:false, no plate solve.
+cryo::PlateSimResult failedForwardResult(std::string error, std::vector<cryo::SimWarning> warnings) {
+  cryo::PlateSimResult r;
+  r.ok = false;
+  r.Tmax = std::numeric_limits<double>::quiet_NaN();
+  r.TbaseAvg = std::numeric_limits<double>::quiet_NaN();
+  r.Rjc = std::numeric_limits<double>::quiet_NaN();
+  r.energyBalance.relError = std::numeric_limits<double>::quiet_NaN();
+  r.residual = std::numeric_limits<double>::quiet_NaN();
+  r.warnings = std::move(warnings);
+  r.error = std::move(error);
+  return r;
+}
+
+// D-V6-3 coupled-FORWARD run (solveFor absent). One cycle solve at Q_total = Σ input powers.
+cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, const cryo::SystemSpec& cycleSpec,
+                                    const std::optional<double>& commandedChargeKg, cryo::PropsAPI& props,
+                                    cc::ConductionBackend* backend, const ProgressFn& onProgress) {
+  double Qtotal = 0;
+  for (const auto& r : input.load.sources) Qtotal += r.power;
+  const cryo::SystemResult cyc = cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  const bool hasCold = kColdLoopIndex < cyc.loops.size();
+  if (!cycleFeasible(cyc, props) || !hasCold || !std::isfinite(cyc.loops[kColdLoopIndex].Pe)) {
+    std::vector<cryo::SimWarning> warnings;
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.1f", Qtotal);
+    warnings.push_back(W("LOOP_CAPACITY_EXCEEDED", cryo::WarningSeverity::Critical,
+                         std::string("The attached cycle has no sub-critical operating point at the "
+                                     "imposed load ") +
+                             buf +
+                             " W — the loop capacity is exceeded; reduce the load or increase "
+                             "compressor capacity."));
+    cryo::PlateSimResult result = failedForwardResult("Loop capacity exceeded", std::move(warnings));
+    stampCoupledProvenance(result);
+    return result;
+  }
+  const cryo::LoopResult& cold = cyc.loops[kColdLoopIndex];
+  const cryo::FloodedPoolSpec flooded = floodedFromLoop(cold, commandedChargeKg);
+  const std::optional<cryo::SatTable> table = tableFor(props, flooded);
+  cryo::PlateSimInput cand = input;
+  cand.flooded = flooded;
+  cand.solveFor = std::nullopt;
+  cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, table, backend, onProgress);
+  cryo::CoupledForwardLoop fl;
+  fl.poolPressure = cold.Pe;
+  fl.poolTemp = cold.Te;
+  fl.cycleResidual = cyc.residual;
+  fl.cycleConverged = cyc.ok;
+  result.forwardLoop = fl;  // capacity absent — a forward run does one cycle solve, no bisection
+  mergeCuratedCycleWarnings(result.warnings, cyc);
+  stampCoupledProvenance(result);
+  return result;
+}
+
+// Stage-1 loop capacity ceiling x (D-V6-1). Seed feasible; bracket UPWARD to the pin; bisect on the
+// BOOLEAN cycleFeasible predicate. bounded false ⇒ feasible even at the search cap (not reported).
+struct LoopCap {
+  double x;
+  bool bounded;
+};
+LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, double Qref) {
+  double lo = Qref;  // feasible (precondition)
+  double hi = std::min(Qref * 2, cryo::plate::kSolveForPowerCapW);
+  bool hiFeas = cycFeasibleAt(hi);
+  while (hiFeas && hi < cryo::plate::kSolveForPowerCapW) {
+    lo = hi;
+    hi = std::min(hi * 2, cryo::plate::kSolveForPowerCapW);
+    hiFeas = cycFeasibleAt(hi);
+  }
+  if (hiFeas) return {cryo::plate::kSolveForPowerCapW, false};
+  while (hi - lo > kStage1AbsW) {
+    const double mid = 0.5 * (lo + hi);
+    if (cycFeasibleAt(mid))
+      lo = mid;
+    else
+      hi = mid;
+  }
+  return {lo, true};  // lo = feasible side
+}
+
+// Stage-1 turndown floor (D-V6-1) — the lower edge of the feasible cycle interval. Symmetric downward
+// expansion by halving, then bisection. Returns the feasible side (a safe upper estimate).
+double turndownFloorOf(const std::function<bool(double)>& cycFeasibleAt, double Qref) {
+  double hi = Qref;  // feasible (precondition)
+  double lo = Qref * 0.5;
+  bool loFeas = cycFeasibleAt(lo);
+  while (loFeas && lo > kStage1AbsW) {
+    hi = lo;
+    lo = lo * 0.5;
+    loFeas = cycFeasibleAt(lo);
+  }
+  if (loFeas) return lo;
+  while (hi - lo > kStage1AbsW) {
+    const double mid = 0.5 * (lo + hi);
+    if (cycFeasibleAt(mid))
+      hi = mid;
+    else
+      lo = mid;
+  }
+  return hi;  // hi = feasible side = the floor
+}
+
 }  // namespace
 
 cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& props,
@@ -285,7 +387,12 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const cryo::SystemSpec& cycleSpec = args.cycleSpec;
   const std::optional<double>& commandedChargeKg = args.commandedChargeKg;
 
-  // --- Q_ref + the reference (seed) pool, established up front (independent of the designation) ----
+  // --- D-V6-3 coupled-FORWARD mode -------------------------------------------------------------
+  if (!input.solveFor.has_value()) {
+    return coupledForward(input, cycleSpec, commandedChargeKg, props, backend, onProgress);
+  }
+
+  // --- Q_ref + the reference (seed) pool, for the decoration fallbacks + the stage-1 seed --------
   ReferenceCtx refCtx = resolveReference(cycleSpec, props);
   const double Qref = refCtx.Qref;
   SeedPoolCache seedCache{input, cycleSpec, commandedChargeKg, props, Qref, std::move(refCtx.referenceSolve)};
@@ -294,11 +401,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   std::vector<std::size_t> matches;
   for (std::size_t i = 0; i < input.load.sources.size(); ++i) {
     const auto& lbl = input.load.sources[i].label;
-    if (args.input.solveFor.has_value() && lbl.has_value() && *lbl == input.solveFor->label)
-      matches.push_back(i);
+    if (lbl.has_value() && *lbl == input.solveFor->label) matches.push_back(i);
   }
-  if (!input.solveFor.has_value() || matches.size() != 1 ||
-      !std::isfinite(input.solveFor->maxJunctionTemp)) {
+  if (matches.size() != 1 || !std::isfinite(input.solveFor->maxJunctionTemp)) {
     double totalInput = 0;
     for (const auto& r : input.load.sources) totalInput += r.power;
     cryo::PlateSimResult result =
@@ -318,11 +423,16 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   for (std::size_t i = 0; i < input.load.sources.size(); ++i)
     if (i != index) sumOthers += input.load.sources[i].power;
 
-  // A candidate: the cycle result at Q_total, and — IFF the loop was feasible (converged, OR turndown
-  // below Q_ref) — the plate probe. `turndown` ⇒ the probe used the reference (seed) pool (D-V5.1-1).
+  const auto solveCycleAt = [&](double Qtotal) -> cryo::SystemResult {
+    return cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  };
+  const std::function<bool(double)> cycFeasibleAt = [&](double Qtotal) -> bool {
+    return cycleFeasible(solveCycleAt(Qtotal), props);
+  };
+
+  // A stage-2 candidate: the cycle result at Q_total AND — IFF the loop was feasible — the plate probe.
   struct Candidate {
     bool loopFeasible{false};
-    bool turndown{false};
     double Tj{0};  // NaN when the loop was infeasible (no plate solve)
     bool over{false};
     cryo::SystemResult cyc;
@@ -342,23 +452,13 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   };
   const auto evaluate = [&](double Qdes) -> Candidate {
     const double Qtotal = Qdes + sumOthers;
-    const cryo::SystemResult cyc = cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+    const cryo::SystemResult cyc = solveCycleAt(Qtotal);
     if (cycleFeasible(cyc, props)) {
       const cryo::FloodedPoolSpec flooded = floodedFromLoop(cyc.loops[kColdLoopIndex], commandedChargeKg);
       const std::pair<double, bool> tp = probePlate(Qdes, flooded, tableFor(props, flooded));
-      return {true, false, tp.first, tp.second, cyc};
+      return {true, tp.first, tp.second, cyc};
     }
-    // Cycle failed. Below Q_ref (or at Q_total == 0) this is TURNDOWN, not a capacity bound — the loop
-    // is FEASIBLE; probe the plate against the conservative reference (seed) pool (D-V5.1-1).
-    if (Qtotal <= 0 || Qtotal < Qref) {
-      seedCache.resolve();
-      if (seedCache.flooded.has_value() && seedCache.table.has_value()) {
-        const std::pair<double, bool> tp = probePlate(Qdes, *seedCache.flooded, seedCache.table);
-        return {true, true, tp.first, tp.second, cyc};
-      }
-    }
-    // Genuine capacity bound (Q_total >= Q_ref), or turndown with no resolvable seed pool.
-    return {false, false, std::numeric_limits<double>::quiet_NaN(), false, cyc};
+    return {false, std::numeric_limits<double>::quiet_NaN(), false, cyc};
   };
 
   // feasible(Q_des) = loopFeasible ∧ (Tj ≤ L) ∧ !over. Bracketing strict (Tj < L); bisection ≤ L.
@@ -371,17 +471,16 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const auto plateDegenerate = [&](const Candidate& c) {
     return c.loopFeasible && !std::isfinite(c.Tj);
   };
-  // bindingConstraint at the final infeasible upper bracket: loop → junction → chf (D-V5-3).
+  // bindingConstraint at the final infeasible upper bracket (stage 2 only reaches this when the plate
+  // binds): junction → chf (loop is handled by the ceiling check).
   const auto classify = [&](const Candidate& hi) -> std::string {
-    if (!hi.loopFeasible) return "loop";
     return hi.Tj > Tlimit ? "junction" : "chf";
   };
 
-  // Final verification solve at `power` — the RETURNED result (with progress). Re-solves the cycle at
-  // the allowable Q_total for the loop readout, appends SOLVEFOR_LOOP_LIMITED when binding is 'loop',
-  // and stamps the coupled provenance. Mirror of finish (index.ts).
+  // Final verification solve at `power` — the RETURNED result. Mirror of finish (index.ts).
   const auto finish = [&](double power, bool converged, const std::optional<cryo::SimWarning>& extra,
-                          const std::string& binding) -> cryo::PlateSimResult {
+                          const std::string& binding, const std::optional<double>& capacity,
+                          double turndownFloor) -> cryo::PlateSimResult {
     ForwardOut fo = forwardAt(input, cycleSpec, commandedChargeKg, props, backend, power + sumOthers,
                               Qref, seedCache, onProgress, index, power);
     plateSolves++;
@@ -403,6 +502,10 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (std::isfinite(achieved)) sfr.achievedJunctionTemp = achieved;
     sfr.bindingConstraint = binding;
     attachLoopReadout(sfr, fo.cyc, fo.poolSource, seedCache);
+    if (sfr.loop.has_value()) {
+      if (capacity.has_value()) sfr.loop->capacity = *capacity;
+      if (std::isfinite(turndownFloor)) sfr.loop->turndownFloor = turndownFloor;
+    }
     fo.result.solveForResult = std::move(sfr);
     stampCoupledProvenance(fo.result);
     return std::move(fo.result);
@@ -428,51 +531,70 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     return std::move(fo.result);
   };
 
-  // --- shared leading probe at Q_des = 0 --------------------------------------------------------
-  const Candidate t0 = evaluate(0);
-  // Infeasible-at-zero: the cycle has no sub-critical operating point even at Σ others alone — AND that
-  // is a genuine capacity bound (Q_total = Σ others ≥ Q_ref) ⇒ the other sources really do exceed the
-  // loop capacity. A sole-source rig (Σ others = 0 ⇒ Q_total = 0 < Q_ref) is TURNDOWN, never here.
-  if (!t0.loopFeasible) {
+  const auto fmt1 = [](double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
+    return std::string(buf);
+  };
+  const auto fmt3 = [](double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.3f", v);
+    return std::string(buf);
+  };
+
+  // === STAGE 1 (cycle-only): the loop capacity ceiling x + the turndown floor (D-V6-1) ==========
+  if (!(std::isfinite(Qref) && Qref > 0) || !cycFeasibleAt(Qref)) {
+    return notConverged("the attached cycle does not converge at its reference load");
+  }
+  const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
+  const double x = cap.x;
+  const double tf = turndownFloorOf(cycFeasibleAt, Qref);
+  const std::optional<double> capacity = cap.bounded ? std::optional<double>(x) : std::nullopt;
+  const double xDes = x - sumOthers;
+
+  // === STAGE 2 (plate): the junction/burnout bound y, ANCHORED at x (D-V6-1) ====================
+  if (xDes <= 0) {
     return finish(0, true,
                   W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
                     "solveFor(\"" + label +
                         "\"): the attached cycle has no sub-critical operating point even at zero "
                         "designated power (the other sources alone exceed the loop capacity) — the "
                         "allowable power is 0 W."),
-                  "loop");
-  }
-  if (plateDegenerate(t0)) return notConverged("the zero-power junction temperature is not finite");
-  if (t0.Tj > Tlimit) {
-    return finish(0, true,
-                  W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
-                    "solveFor(\"" + label +
-                        "\"): the junction limit is below the zero-power junction temperature — no "
-                        "positive power satisfies it; the allowable power is 0 W."),
-                  "junction");
+                  "loop", capacity, tf);
   }
 
-  // --- deterministic bracket + bisection over Q_des (reusing the SOLVEFOR_* policy) --------------
-  double lo = 0;
-  bool loFeasible = !t0.over;
-  double hi = std::min(rect.power > 0 ? rect.power : cryo::plate::kSolveForDefaultHiW,
-                       cryo::plate::kSolveForPowerCapW);
+  const Candidate cCeil = evaluate(xDes);
+  if (plateDegenerate(cCeil))
+    return notConverged("the probe at the loop ceiling " + fmt1(xDes) + " W is not finite");
+  if (acceptFeasible(cCeil)) {
+    return finish(xDes, true, std::nullopt, "loop", capacity, tf);
+  }
+
+  const double loDes = std::max(0.0, tf - sumOthers);
+  const Candidate cLo = evaluate(loDes);
+  if (plateDegenerate(cLo)) return notConverged("the probe at " + fmt3(loDes) + " W is not finite");
+  if (!acceptFeasible(cLo)) {
+    return finish(loDes, true,
+                  W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
+                    "solveFor(\"" + label +
+                        "\"): even the minimum sustainable load keeps the junction above its limit — "
+                        "no feasible power exists; the allowable power is the minimum sustainable load."),
+                  classify(cLo), capacity, tf);
+  }
+
+  double lo = loDes;
+  double hi = std::min(rect.power > 0 ? rect.power : cryo::plate::kSolveForDefaultHiW, xDes);
+  if (hi <= lo) hi = xDes;
   Candidate th = evaluate(hi);
-  if (plateDegenerate(th)) return notConverged("a probe junction temperature is not finite");
-  while (bracketFeasible(th) && hi < cryo::plate::kSolveForPowerCapW) {
+  if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
+  while (bracketFeasible(th) && hi < xDes) {
     lo = hi;
-    loFeasible = true;
-    hi = std::min(hi * 2, cryo::plate::kSolveForPowerCapW);
+    hi = std::min(hi * 2, xDes);
     th = evaluate(hi);
-    if (plateDegenerate(th)) return notConverged("a probe junction temperature is not finite");
+    if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
   }
   if (bracketFeasible(th)) {
-    return finish(hi, false,
-                  W("SOLVEFOR_NOT_CONVERGED", cryo::WarningSeverity::Warning,
-                    "solveFor(\"" + label +
-                        "\"): the junction limit is not reached even at the bracketing cap — the "
-                        "reported allowable power is a lower bound."),
-                  "junction");
+    return finish(hi, true, std::nullopt, "loop", capacity, tf);
   }
   Candidate hiC = th;
   int iter = 0;
@@ -482,22 +604,14 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   while (hi - lo > width() && iter < cryo::plate::kSolveForMaxBisections) {
     const double mid = 0.5 * (lo + hi);
     const Candidate tm = evaluate(mid);
-    if (plateDegenerate(tm)) return notConverged("a probe junction temperature is not finite");
+    if (plateDegenerate(tm)) return notConverged("the probe at " + fmt3(mid) + " W is not finite");
     if (acceptFeasible(tm)) {
       lo = mid;
-      loFeasible = true;
     } else {
       hi = mid;
       hiC = tm;
     }
     iter++;
-  }
-  if (!loFeasible) {
-    return finish(0, true,
-                  W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
-                    "solveFor(\"" + label +
-                        "\"): no probed power above 0 W keeps the run feasible — the allowable power is 0 W."),
-                  classify(hiC));
   }
   if (hi - lo > width()) {
     return finish(lo, false,
@@ -505,9 +619,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
                     "solveFor(\"" + label +
                         "\"): the bisection iteration cap was reached; the reported allowable power "
                         "is the best feasible iterate."),
-                  classify(hiC));
+                  classify(hiC), capacity, tf);
   }
-  return finish(lo, true, std::nullopt, classify(hiC));
+  return finish(lo, true, std::nullopt, classify(hiC), capacity, tf);
 }
 
 }  // namespace cryo::coupled

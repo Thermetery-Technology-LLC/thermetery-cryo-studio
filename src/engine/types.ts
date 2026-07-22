@@ -920,6 +920,14 @@ export interface PlateSimResult {
    * honest readouts at that power; solveFor's own warnings are appended after them.
    */
   solveForResult?: SolveForResult;
+  /**
+   * D-V6-2/D-V6-3: coupled-FORWARD loop readout. Present IFF a plain (non-solve-for) From-cycle
+   * flooded-pool run was routed through the coupled module and the cycle was FEASIBLE at the imposed
+   * load (the coupled-forward refusal path — LOOP_CAPACITY_EXCEEDED, ok:false — attaches nothing
+   * here). Post-assigned; absent on every plate-local forward run and every solve-for run so all
+   * existing results stay byte-identical.
+   */
+  forwardLoop?: CoupledForwardLoop;
   /** Present on E1+ solver paths only (E0 results stay byte-identical). */
   provenance?: ResultProvenance;
 }
@@ -977,7 +985,46 @@ export interface SolveForResult {
     cycleResidual: number;
     /** The cycle solver's `ok` at the final (allowable) re-solve. */
     cycleConverged: boolean;
+    /**
+     * D-V6-2: the stage-1 loop capacity ceiling `x` — the maximum cold-loop imposed load (Q_total,
+     * W) for which the cycle stays sub-critical (the `cycleFeasible` triad). Post-assigned present-IFF
+     * the loop capped BELOW SOLVEFOR_POWER_CAP_W (a loop generous to the cap leaves this absent — its
+     * capacity is beyond the search range). This is the total imposed load, NOT the designated-source
+     * allowable (`allowablePower` = `capacity − Σ other sources` when the loop binds).
+     */
+    capacity?: number;
+    /**
+     * D-V6-2: the loop turndown floor — the minimum cold-loop imposed load (Q_total, W) at which the
+     * cycle still converges (the lower edge of the feasible interval; below it the deep-turndown
+     * coupling no longer converges). Post-assigned when finite. A NUMERIC solver limit, not a
+     * validated compressor minimum-capacity — a real machine's practical floor is higher.
+     */
+    turndownFloor?: number;
   };
+}
+
+/**
+ * D-V6-2/D-V6-3: coupled-FORWARD loop readout — the CYCLE state at the imposed load on a plain
+ * (non-solve-for) From-cycle flooded-pool run. Attached to PlateSimResult.forwardLoop present-IFF
+ * the coupled-forward path produced the result (the `poolFromCycle` presence rule — the presenter
+ * keys the "Loop capacity"/pool rows on the store's poolFromCycle flag). Distinct from
+ * SolveForResult.loop (which rides the solve-for result); this is the honest floated operating point
+ * of a forward run. Native mirror: std::optional<CoupledForwardLoop>.
+ */
+export interface CoupledForwardLoop {
+  /** Pool (evaporating) pressure at the imposed load, Pa — the low loop's Pe. */
+  poolPressure: number;
+  /** Pool boiling temperature at the imposed load, K — the low loop's dew temperature at Pe. */
+  poolTemp: number;
+  /** The cycle solver's max scaled residual at the forward re-solve. */
+  cycleResidual: number;
+  /** The cycle solver's `ok` at the forward re-solve. */
+  cycleConverged: boolean;
+  /**
+   * The stage-1 loop capacity ceiling, W — present only when cheaply known. A forward run does ONE
+   * cycle solve (no stage-1 bisection), so it is ABSENT on the forward path (D-V6-2/D-V6-3).
+   */
+  capacity?: number;
 }
 
 /**
