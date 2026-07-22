@@ -205,6 +205,11 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   ojson mat = ojson::object();
   mat["name"] = p.material.name;
   mat["k"] = p.material.k;
+  // E9/α (D-E9-6): density/cp present-IFF set, emitted right after k — the same key order the
+  // web serializer's material insertion order produces (name, k, density, cp). Absent keeps
+  // every pre-E9 design byte-identical.
+  if (p.material.density.has_value()) mat["density"] = *p.material.density;
+  if (p.material.cp.has_value()) mat["cp"] = *p.material.cp;
   j["material"] = std::move(mat);
   j["hCoolant"] = p.hCoolant;
   j["TcoolantMode"] = (p.tcoolantMode == TcoolantMode::Manual) ? "manual" : "fromCycle";

@@ -519,6 +519,13 @@ struct LoadMap {
 struct PlateMaterial {
   std::string name;
   double k{0};  ///< W/(m·K).
+  /// E9/α (D-E9-6): optional solid density (kg/m³) and specific heat (J/(kg·K)), 300 K
+  /// reference values — together they make the material transient-capable (ρcp = density·cp
+  /// feeds the D-E9-3 mass term). Declared AFTER k with `{}` defaults — the E5α
+  /// arity-stability rule for positional brace-init literals. Absent ⇒ steady-only material,
+  /// byte-identical everywhere (canonical JSON: absent key ⇔ nullopt).
+  std::optional<double> density{};
+  std::optional<double> cp{};
 };
 
 /// FloodedPool (design v5, E4): flooded pool-boiling evaporator — schema-accepted since

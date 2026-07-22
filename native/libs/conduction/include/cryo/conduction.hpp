@@ -69,6 +69,18 @@ struct ConductionProblem {
   /// Optional warm start: full-grid temperature field (non-finite entries ignored). Empty ⇒
   /// the constant-field guess (E0 byte-identity). When non-empty MUST have length nx·ny·nz.
   std::vector<double> initialT;
+
+  /// E9/α transient primitive (D-E9-3), mirror of fdm.ts `rhoCp?`/`dt?`/`prevT?`: volumetric
+  /// heat capacity ρ·cp (J/(m³·K)), backward-Euler step (s), and Tⁿ (full grid, length
+  /// nx·ny·nz, indexed like initialT). The lumped-mass term is ACTIVE iff
+  /// `rhoCp > 0 && dt > 0 && !prevT.empty()`; when active, assembly adds
+  /// `mC = (rhoCp * dx³) / dt` to every active diagonal and `mC · prevT[idx]` to the RHS.
+  /// Defaults (0 / 0 / empty) are the absent-equivalents ⇒ the term is SKIPPED entirely and
+  /// the result is byte-identical to the steady solver. prevT PRECONDITION: finite on every
+  /// active cell (a previous solve's T qualifies).
+  double rhoCp{0.0};
+  double dt{0.0};
+  std::vector<double> prevT;
 };
 
 // --------------------------------------------------------------------------------------------

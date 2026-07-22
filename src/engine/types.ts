@@ -509,6 +509,17 @@ export interface LoadMap {
 export interface PlateMaterial {
   name: string;
   k: number; // thermal conductivity, W/(m·K)
+  /**
+   * E9/α (D-E9-6): optional solid density, kg/m³ (300 K reference). Together with `cp` it
+   * makes the material transient-capable (ρcp = density·cp feeds the D-E9-3 mass term).
+   * Absent ⇒ steady-only material, byte-identical everywhere; presets carry provenanced
+   * values gated by `src/domain/plate/plateMaterials.parity.json`.
+   */
+  density?: number;
+  /** E9/α (D-E9-6): optional specific heat capacity, J/(kg·K) (300 K constant — see the
+   * manifest caveat: cp(Cu) at 80 K is roughly half the 300 K value; cp(T) tables are the
+   * recorded follow-up). Absent ⇒ steady-only material, byte-identical. */
+  cp?: number;
 }
 
 /**

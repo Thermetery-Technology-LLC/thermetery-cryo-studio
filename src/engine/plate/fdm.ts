@@ -63,6 +63,23 @@ export interface ConductionProblem {
    */
   initialT?: Float64Array;
   /**
+   * E9/α transient primitive (D-E9-3): volumetric heat capacity ρ·cp, J/(m³·K). The lumped-mass
+   * backward-Euler term is ACTIVE iff `rhoCp > 0 && dt > 0 && prevT` is non-empty; when active,
+   * assembly adds `mC = (rhoCp * dx³) / dt` to every active diagonal and `mC · prevT[idx]` to
+   * the RHS. Absent (or any of the trio absent/zero/empty) ⇒ the term is SKIPPED entirely and
+   * the result is byte-identical to the steady solver.
+   */
+  rhoCp?: number;
+  /** E9/α (D-E9-3): backward-Euler step, seconds. See `rhoCp`. */
+  dt?: number;
+  /**
+   * E9/α (D-E9-3): Tⁿ — full-grid temperature at the previous step, length nx·ny·nz, indexed
+   * like `initialT`. PRECONDITION: finite on every active cell (a previous solve's `T` is —
+   * NaN lives only on voids/excluded components, which are never active under unchanged
+   * geometry). See `rhoCp`.
+   */
+  prevT?: Float64Array;
+  /**
    * Called every ~50 CG iterations. `progress01` is monotone in [0,1]:
    * max(iteration fraction, log-scaled residual progress).
    */
