@@ -53,7 +53,8 @@ bool isFin(double v) { return std::isfinite(v); }
 void drawTjChart(const std::vector<double>& timeS, const std::vector<TjChartSeries>& series,
                  std::optional<double> junctionLimitK, std::optional<double> highlightTimeS) {
   const float us = static_cast<float>(cryostudio::ui::uiScale());
-  float itemW = std::clamp(ImGui::GetContentRegionAvail().x, 240.0f * us, W * 2.0f * us);
+  float itemW = std::clamp(ImGui::GetContentRegionAvail().x, 240.0f * us,
+                           static_cast<float>(W) * 2.0f * us);
   const float itemH = itemW * static_cast<float>(H / W);
   const double scaleF = static_cast<double>(itemW) / W;
 

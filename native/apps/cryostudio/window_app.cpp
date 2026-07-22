@@ -31,6 +31,8 @@
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
 #include "ui/transient/transient_panels.hpp"  // E9/α: native-only transient UI (own view-model)
+
+#include "cryo/plate/transient.hpp"  // E9/α: Lane B's PowerProfile + authoritative preset generators
 #include "ui/ui_font.hpp"
 #include "ui/view_registry.hpp"
 #include "ui/workshop/workshop_view.hpp"   // N8: WorkshopViewState + drawWorkshopView
@@ -531,17 +533,39 @@ cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
 //                          (left UNSET here so the editor hides the button until B lands).
 cryostudio::ui::TransientController makeTransientController(ShellState& st) {
   cryostudio::ui::TransientController controller;
+  // compilePreset is wired to Lane B's AUTHORITATIVE generators (real in 85d4d17) so the editor's
+  // compiled PWL matches the engine byte-for-byte; the UI fallback stays the controller's default.
   controller.compilePreset = [](cryostudio::ui::TransientPresetKind kind,
                                 const cryostudio::ui::TransientPresetParams& params, double dur) {
-    return cryostudio::ui::compilePresetProfileFallback(kind, params, dur);
+    namespace cp = cryo::plate;
+    using K = cryostudio::ui::TransientPresetKind;
+    cp::PowerProfile p;
+    switch (kind) {
+      case K::Constant: p = cp::constantProfile(params.constantW); break;
+      case K::Step: p = cp::stepProfile(params.step0W, params.step1W, params.stepTimeS); break;
+      case K::Pl1Pl2: p = cp::pl1Pl2Profile(params.pl2W, params.pl1W, params.tauS); break;
+      case K::PulseTrain:
+        p = cp::pulseTrainProfile(params.pulseLowW, params.pulseHighW, params.pulsePeriodS,
+                                  params.pulseDuty, dur);
+        break;
+    }
+    cryostudio::ui::TransientProfile out;
+    out.reserve(p.breakpoints.size());
+    for (const cp::ProfileBreakpoint& bp : p.breakpoints) out.push_back({bp.tS, bp.powerW});
+    return cryostudio::ui::normalizeProfile(std::move(out));
   };
+  // Run/cancel/scrub STAY stubbed: they need Lane C's SolverThread mailbox (submitTransient /
+  // requestTransientCancel / submitScrub), whose branch is deliberately NOT merged here. At
+  // integration the bodies become the exact calls in the block above makeTransientController.
   controller.submit = [&st]() { (void)st; /* INTEGRATION: st.solver.submitTransient(...) */ };
   controller.cancel = [&st]() { (void)st; /* INTEGRATION: st.solver.requestTransientCancel() */ };
   controller.requestScrub = [&st](int step) {
     (void)st;
     (void)step; /* INTEGRATION: st.solver.submitScrub(step) */
   };
-  // controller.importCsv intentionally unset until Lane B's CSV compile exists (button hidden).
+  // importCsv stays UNSET (the editor hides the button) until Lane B's compileCsvProfile lands
+  // (a stub in 85d4d17). INTEGRATION: openFileDialog → read → cryo::plate::compileCsvProfile(text,
+  // spec.durationS, dtResampleS) → outcome.ok ? toTransientProfile(outcome.profile) : nullopt.
   return controller;
 }
 
