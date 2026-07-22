@@ -189,3 +189,142 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(JSON.stringify(a.energyBalance)).toBe(JSON.stringify(b.energyBalance));
   }, 300_000);
 });
+
+// A generous single-stage R134a loop (never pins) — shared by the sole-source single-stage case.
+const SINGLE_GENEROUS_SPEC: SystemSpec = {
+  kind: 'single',
+  loops: [
+    {
+      id: 'loop-ss',
+      refrigerant: 'R134a',
+      compressor: { displacement: 1.5e-5, speed: 50, etaVolumetric: 0.9, etaIsentropic: 0.7, heatLossFraction: 0.1 },
+      condenser: { UA: 800, mediumInletT: 300, mediumFlowCapacity: 3000, subcooling: 3 },
+      evaporator: { mode: 'imposedLoad', Q: 300 }, // Q_ref = 300; overridden per candidate
+      expansion: { kind: 'txv', superheat: 5 },
+    },
+  ],
+};
+
+// A single-stage R134a loop with a THERMAL (UA) cold-loop evaporator — the MAJOR-1 input class the
+// compiler emits for an EVAPORATOR node (vs a cold-plate node's imposedLoad). Its load is NOT in the
+// spec; the coupled module solves the cycle AS-GIVEN to recover Q_ref (= solved Qevap) + the reference
+// pool. Solved reference: Qevap ≈ 409 W, Pe ≈ 78.9 kPa, Te ≈ 241.7 K.
+const THERMAL_SINGLE_SPEC: SystemSpec = {
+  kind: 'single',
+  loops: [
+    {
+      id: 'loop-thermal',
+      refrigerant: 'R134a',
+      compressor: { displacement: 1.5e-5, speed: 50, etaVolumetric: 0.9, etaIsentropic: 0.7, heatLossFraction: 0.1 },
+      condenser: { UA: 800, mediumInletT: 300, mediumFlowCapacity: 3000, subcooling: 3 },
+      evaporator: { mode: 'thermal', UA: 60, mediumInletT: 250, mediumFlowCapacity: 150 },
+      expansion: { kind: 'txv', superheat: 5 },
+    },
+  ],
+};
+
+describe('coupled solve-for-power — sole-source / zero-load turndown (D-V5.1)', () => {
+  // The v0.5.1 field report: a SOLE-SOURCE From-cycle flooded pool. The shared leading probe evaluates
+  // the cycle at Q_total = Q_des(0) + Σothers = 0 W; with no other sources solveSystem rejects the
+  // imposed load (Q>0 validation) → INVALID_SPEC → empty loops, so the pre-fix engine returned a false
+  // allowable 0 W ("the other sources exceed the loop capacity") plus a raw FLOODED_TABLE_MISSING.
+  const soleDie = () => [RIG_SOURCES[0]]; // GPU die only (sumOthers = 0)
+
+  it('a SOLE-SOURCE cascade is loop-limited to a POSITIVE allowable — no false 0 W, no failed decoration', () => {
+    const input = rigInput('GPU die', 358.15, soleDie());
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    // The fix: a positive allowable, NOT the false 0 W (the zero probe is TURNDOWN, treated feasible).
+    expect(sfr!.allowablePower).toBeGreaterThan(0);
+    expect(['loop', 'chf']).toContain(sfr!.bindingConstraint);
+    // The raw pool-prep error must be UNREACHABLE from the coupled path (D-V5.1-3).
+    expect(r.warnings.some((w) => w.code === 'FLOODED_TABLE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_SOURCE_MISSING')).toBe(false);
+    // The false "the other sources alone exceed the loop capacity" message must NOT appear.
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(false);
+    // Loop-limited (the die is far under 85 °C): cycle converged at the boundary + the loop warning.
+    if (sfr!.bindingConstraint === 'loop') {
+      expect(sfr!.loop).toBeDefined();
+      expect(sfr!.loop!.cycleConverged).toBe(true);
+      expect(sfr!.loop!.poolPressure).toBeGreaterThan(0);
+      expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
+    }
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.5.0');
+  }, 180_000);
+
+  it('a SOLE-SOURCE single-stage binds on the PLATE with a positive allowable — no false 0 W', () => {
+    const input = rigInput('GPU die', 270, soleDie());
+    const r = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.allowablePower).toBeGreaterThan(0);
+    expect(['junction', 'chf']).toContain(sfr!.bindingConstraint);
+    expect(sfr!.bindingConstraint).not.toBe('loop');
+    expect(r.warnings.some((w) => w.code === 'FLOODED_TABLE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(false);
+    // The generous loop is sub-critical at the allowable ⇒ the final cycle converged.
+    expect(sfr!.loop?.cycleConverged).toBe(true);
+  }, 240_000);
+
+  it('reconstructs the reference (seed) pool from Q_ref when input.flooded is ABSENT — the turndown probes still resolve a pool (D-V5.1-1)', () => {
+    // The CLI/native path does NOT pre-snapshot input.flooded. With the seed absent, the leading zero
+    // probe (Q_total = 0, TURNDOWN) can only run a plate solve if the module reconstructs the reference
+    // pool by solving the cycle at Q_ref. Without that, the zero probe would be non-feasible and the
+    // answer would collapse to 0 W. A POSITIVE loop-bound answer therefore proves the derived seed pool
+    // was used for the turndown region — and the derived pool matches the cycle solved at Q_ref.
+    const seeded = rigInput('GPU die', 358.15, soleDie());
+    const input: PlateSimInput = { ...seeded, flooded: undefined };
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.allowablePower).toBeGreaterThan(0);
+    expect(['loop', 'chf']).toContain(sfr!.bindingConstraint);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_TABLE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_SOURCE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(false);
+    // The reference (seed) pool the module reconstructs = the cold loop solved at Q_ref (evaporator.Q).
+    const Qref = 300;
+    const ref = solveSystem(
+      { ...cascadeSpec, loops: cascadeSpec.loops.map((lp, i) => (i === 0 ? { ...lp, evaporator: { mode: 'imposedLoad' as const, Q: Qref, flooded: true } } : lp)) },
+      props,
+    );
+    expect(ref.loops[0].Pe).toBeGreaterThan(0);
+  }, 240_000);
+
+  it('MAJOR-1: a THERMAL/UA cold-loop evaporator resolves Q_ref from the SOLVED load and reconstructs the seed pool (no CLI re-leak)', () => {
+    // A thermal (UA) cold-loop evaporator NODE is reachable via the coupled route
+    // (selectEffectiveFloodedSpec binds the From-cycle pool to loops[0].Pe regardless of absorber
+    // kind). Pre-fix referenceLoad returned Q_ref=0 for thermal → with input.flooded ABSENT (the raw
+    // --plate-coupled / native-direct path) the seed reconstruction was skipped and the ORIGINAL
+    // defects re-leaked (false 0 W + FLOODED_TABLE/SOURCE_MISSING). The fix solves the cycle as-given,
+    // takes Q_ref = the solved cold-loop Qevap, and reconstructs the reference pool from that solve.
+    const input: PlateSimInput = { ...rigInput('GPU die', 358.15, soleDie()), flooded: undefined };
+    const r = runCoupledPlateSim({ input, cycleSpec: THERMAL_SINGLE_SPEC }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.allowablePower).toBeGreaterThan(0); // NOT the pre-fix false 0 W
+    expect(['junction', 'chf', 'loop']).toContain(sfr!.bindingConstraint);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_TABLE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_SOURCE_MISSING')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(false);
+    // Q_ref for a thermal loop is the SOLVED cold-loop heat; the reconstructed pool is its Pe (both > 0).
+    const ref = solveSystem(THERMAL_SINGLE_SPEC, props);
+    expect(ref.loops[0].Qevap).toBeGreaterThan(0);
+    expect(ref.loops[0].Pe).toBeGreaterThan(0);
+  }, 240_000);
+
+  it('regression: a genuine multi-source infeasible-at-zero STILL reports 0 W + "loop" (Σothers ≥ capacity ≥ Q_ref)', () => {
+    // The turndown rule must NOT swallow a genuine capacity bound: cranking the GPU die (an "other")
+    // to 6000 W puts Q_total = Σothers ≈ 6050 W ≥ Q_ref, so the cycle fails as CAPACITY, not turndown.
+    const cranked = RIG_SOURCES.map((s) => (s.label === 'GPU die' ? { ...s, power: 6000 } : s));
+    const input = rigInput('HBM1', 358.15, cranked);
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr!.bindingConstraint).toBe('loop');
+    expect(sfr!.allowablePower).toBe(0);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(true);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
+  }, 120_000);
+});

@@ -313,3 +313,160 @@ non-coupled result byte-frozen.
     **55/55**. Native (dev-w64devkit-full): ninja clean, `ctest -E gpu` **153/153** (incl.
     `coupled::coupled_golden`, `app::app_state`, `cryostudio::results_panel_model`). No engine-version
     bump (all changes are presentation- or test-only).
+
+## v0.5.1 addendum — zero-load / sole-source turndown (D-V5.1-1..6)
+
+Status: ACTIVE — adopted 2026-07-21 on branch `v0.5.1/zero-load` (off `main` `ef189ed`). A
+field report against the freshly-shipped 0.5.0 coupled solve-for-power. This is a diagnose+fix
+follow-on; the decisions of record below are **D-V5.1-1..6**.
+
+### Field report
+
+A **sole-source** flooded-pool rig (a single "die" heat source, 300 W, From-cycle pool) returns
+allowable **0 W** with the warning "the attached cycle has no sub-critical operating point even at
+zero designated power (the other sources alone exceed the loop capacity)" — **false: there are no
+other sources** — plus a failed decoration solve surfacing the raw prep error
+"floodedPool needs a pool refrigerant and pressure — saturation table unavailable"
+(`FLOODED_TABLE_MISSING`). Reproduced on **both** an R404A/R1150 cascade and a 2 hp single-stage
+loop. Every 0.5.0 test/golden used a MULTI-source rig (positive background load at the zero probe),
+so the sole-source path was never exercised.
+
+### Root cause (verified file:line + empirically reproduced)
+
+The coupled orchestrator's shared leading probe evaluates the cycle at
+`Q_total = Q_des(0) + Σ others = 0 W` (`src/engine/coupled/index.ts` `evaluate(0)`; native
+`coupled.cpp`). For a sole-source rig `Σ others = 0`, so `Q_total = 0`.
+
+- **Defect 1 — false 'loop' at zero.** `solveSystem` rejects the imposed load at the **`Q > 0`
+  validation** (`src/engine/cycle/index.ts:115` `else if (!(e.Q > 0)) return "imposed load Q must
+  be > 0 W"`) → `errorResult(..., 'INVALID_SPEC')` (`report.ts:376-387`), which returns
+  **`loops: []`**, `ok:false`, `residual:Infinity`. So `cycleFeasible(cyc)` is false and the
+  `!t0.cycFeasible` branch fires the "other sources exceed loop capacity" `SOLVEFOR_LIMIT_UNREACHABLE`
+  + binding `'loop'` at 0 W. Empirically confirmed (cascade probe): `Q=0 → ok=0 loops=0
+  codes=[INVALID_SPEC]`; `Q=1 → NO_CONVERGENCE` (turndown best-iterate); `Q=5..300 → FEASIBLE`;
+  `Q≥340 → pinned` (genuine capacity). So this is the **`Q>0` validation reject**, distinct from the
+  small-positive turndown non-convergence — both are TURNDOWN, not capacity.
+- **The DESIGN FLAW (owned).** Cycle feasibility in load is an **interval `[turndown, capacity]`**,
+  not `[0, capacity]`. The v0.5 monotonicity argument (D-V5-2) covered only the UPPER boundary
+  (rising `Q_total` → `Pc` pins → infeasible). The lower boundary — below the loop's turndown floor
+  the imposed-load cycle cannot converge (or `Q_total = 0` fails validation) — was never modelled,
+  and every 0.5.0 golden carried a positive background load so `Σ others ≥ turndown` at the zero
+  probe and the lower boundary was never hit.
+- **Defect 2 — raw prep error leaks.** With `loops: []` the final decoration solve
+  (`forwardAt`) has `cold = undefined`, so it left `table = null` while keeping a flooded spec
+  (`input.flooded` seed) → `runPlateSimForward` emits `FLOODED_TABLE_MISSING`
+  ("saturation table unavailable", `flooded/warnings.ts:92-97`). The coupled path must never
+  surface a raw prep error.
+
+### Decisions of record (D-V5.1)
+
+- **D-V5.1-1 — Q_ref + turndown = loop-FEASIBLE.** Define `Q_ref` = the reference load the seed
+  cycle converged at, read from `cycleSpec.loops[COLD_LOOP_INDEX].evaporator.Q` when the cold-loop
+  evaporator is an imposed load (the spec the user last solved; `0` otherwise). A cycle failure at
+  `Q_total < Q_ref` (equivalently `Q_total ≤ 0`) is **TURNDOWN, not capacity** → treated as
+  **loop-FEASIBLE** for the max-power search, with the probe's plate check run against the **SEED
+  pool state** (the reference-load pool: `input.flooded` when the caller supplied it — the store's
+  `selectEffectiveFloodedSpec` snapshot at the reference load — else reconstructed inside the module
+  by solving the cycle once at `Q_ref`; the CLI/native paths do not pre-snapshot flooded). Using the
+  reference-load pool at part load is **physically conservative**: at a reduced load the loop would
+  pull the pool COLDER, so the warmer reference pool understates the die's cooling → a lower, safe
+  allowable. A cycle failure at `Q_total ≥ Q_ref` remains a genuine **capacity** bound → `'loop'`
+  (unchanged); `Q_total == 0` is the degenerate case of the same rule (loop constraint vacuous ⇒
+  feasible). This restores a **monotone feasible set `[0, Q*]`**. The `Pc`-pin oracle + `PIN_TOL`
+  are unchanged for the `≥ Q_ref` region. `Q_ref` is safely between the turndown floor (~5 W on the
+  rig) and capacity (~330 W) because the seed cycle converged at `Q_ref` by definition ⇒
+  `Q_ref ≥ turndown floor`, and rising-load monotonicity ⇒ every failure above `Q_ref` is a pin.
+- **D-V5.1-2 — the false message only when TRUE.** The "no sub-critical operating point even at
+  zero designated power / the other sources alone exceed the loop capacity" `SOLVEFOR_LIMIT_UNREACHABLE`
+  now fires ONLY from the genuine case (`!t0.loopFeasible`, i.e. the cycle fails at `Q_total = Σ others
+  ≥ Q_ref` with `Σ others > 0`). Branching alone fixes WHEN it appears; the message text is left
+  **byte-unchanged** (still accurate whenever reached — a multi-source rig whose background genuinely
+  exceeds capacity), so the infeasible-at-zero golden's serialized warning is untouched and no
+  presenter/manifest (`bathStringParity.json`) edit is required.
+- **D-V5.1-3 — decoration always has a pool.** `forwardAt` now builds a SatTable for **whatever**
+  flooded spec it uses: the solved/pinned cold loop when the cycle gives one (feasible OR
+  `Q_total ≥ Q_ref` — the existing byte-frozen path), else the SEED pool + its table (turndown or
+  empty loops). A present flooded spec is **never** paired with a null table ⇒
+  `FLOODED_TABLE_MISSING` is **unreachable** from the coupled path. A turndown-final answer attaches
+  a loop readout from the seed pool with `cycleConverged=false` (the MINOR-1 presenter already
+  suppresses pool rows and tones the residual when `!cycleConverged`), so the seed provenance is
+  observable.
+- **D-V5.1-4 — no COUPLED_ENGINE_VERSION bump.** The fix is **byte-transparent to all 3 existing
+  coupled goldens**: their leading probes are cycle-feasible (cascade/single-stage `Σ others = 60 ≥
+  turndown`) or genuinely over capacity (`coupled-loop-infeasible-at-zero`, `Σ others = 800 ≥
+  Q_ref = 300`), so the turndown branch never fires and the final decoration keeps `cold` defined
+  (solved / pinned) — the seed branches are unreachable for them. `goldens:check` proves 36/36
+  byte-clean. Bumping to `coupled-0.5.1` would itself change the serialized
+  `provenance.coupledEngineVersion` bytes (forcing a needless regen and breaking the frozen 3), so
+  the version **stays `coupled-0.5.0`** (D-V5-4's "bump on a coupled numeric change" — there is none
+  for the frozen cases). 33 pre-v0.5 goldens untouched (present-IFF discipline).
+- **D-V5.1-5 — tests (web + native, real-run-path).** (a) sole-source cascade (single die,
+  From-cycle pool) → positive loop-/CHF-bound allowable, cycle converged at the boundary, no failed
+  decoration; (b) sole-source single-stage → same; (c) regression — the 4 existing coupled unit
+  cases + 3 goldens keep their semantics (multi-source genuine infeasible-at-zero STILL 0 W + 'loop');
+  (d) a turndown-final rig (junction binds below the loop's turndown floor) asserts the seed pool
+  was used (`loop.cycleConverged === false` ∧ `loop.poolPressure ===` the reference-pool Pe). New
+  golden `coupled-sole-source-cascade` (count guard 36 → 37) added if clean.
+- **D-V5.1-6 — twins + gates.** Web `src/engine/coupled/index.ts` and native
+  `native/libs/coupled/src/coupled.cpp` land the identical arithmetic in the fix commit. Gates: web
+  `npm test` + `goldens:check` + `goldens:modules:check` + `tsc -b` + `lint`; native
+  `dev-w64devkit-full` ninja + `ctest -E gpu`; plus the LIVE CLI proof on
+  `scratchpad/rig-cascade-pot-ihs.cryostudio.json` (multi-source regression, ≈269 W 'loop') and a
+  constructed sole-source variant (`scratchpad/rig-solesource-proof.json`).
+
+### v0.5.1 adversarial review disposition (`scratchpad/review-v051.txt`)
+
+Verdict: **PASS-WITH-CONDITIONS — 1 MAJOR / 1 MINOR / 4 NOTE.** The fix is correct and faithfully
+mirrored for the configuration the field report, every unit test, and all 4 goldens exercise
+(a From-cycle flooded pool whose cold-loop absorber is a COLD-PLATE node ⇒ evaporator mode
+`imposedLoad`, Q_ref > 0). MAJOR-1 fixed exactly; MINOR-1 recorded (genuinely unconstructible, with
+evidence); NOTE-1..4 accepted.
+
+- **MAJOR-1 (FIXED — thermal/UA cold-loop evaporator collapsed Q_ref to 0).** A **thermal** (UA)
+  cold-loop evaporator NODE is reachable via the coupled route — `selectEffectiveFloodedSpec`
+  fromCycle binds the From-cycle pool to `loops[0].Pe` regardless of absorber kind
+  (`plateInput.ts:273-296`), and `compile.ts:525-535` emits evaporator mode `'thermal'` for an
+  evaporator node vs `'imposedLoad'` for a cold-plate node. The old `referenceLoad` returned
+  `Q_ref = 0` for thermal, which (a) restricted turndown to exactly `Q_total == 0` and (b) — via the
+  `Q_ref > 0` seed-reconstruction gate — **voided the documented CLI seed-pool reconstruction**, so a
+  sole-source thermal rig on the raw `--plate-coupled` path (no pre-snapshotted `input.flooded`)
+  re-leaked the ORIGINAL defects (false 0 W + 'loop' + `FLOODED_TABLE/SOURCE_MISSING`). Fixed per the
+  reviewer's option 1 (both engines, identical arithmetic, `index.ts` `resolveReference` ↔
+  `coupled.cpp` `resolveReference`/`ReferenceCtx`): **Q_ref is now honest for thermal** — solve the
+  cycle **as-given** ONCE and read the SOLVED cold-loop heat `loops[0].Qevap` (imposedLoad still reads
+  the exact spec Q with no solve); and the **`Q_ref > 0` gate is dropped** — `!input.flooded` always
+  reconstructs the seed (thermal reuses the as-given reference solve's cold loop directly; imposedLoad
+  solves at Q_ref, matching the per-candidate imposedLoad solves). Coverage added (web + native): a
+  thermal single-stage sole-source run with `input.flooded` ABSENT now returns a POSITIVE allowable
+  (measured 627 W, CHF-bound) with no `FLOODED_*_MISSING` and no false `SOLVEFOR_LIMIT_UNREACHABLE`.
+  **Byte-transparent to all 4 goldens** (every golden is imposedLoad ⇒ takes the exact-spec-Q branch,
+  no as-given solve, Q_ref=300 unchanged): `goldens:check` 37/37; native coupled parity unchanged
+  (269.40/269.38 loop, 0/0, 39.25/39.25, 329.39/329.39). **No `COUPLED_ENGINE_VERSION` bump.**
+- **MINOR-1 (RECORDED — a turndown-FINAL rig is unconstructible for a physically-monotone loop).**
+  D-V5.1-5(d)'s promised test (a returned answer with `loop.cycleConverged === false` ∧
+  `loop.poolPressure ===` the reference Pe) cannot be built. **Proof:** for the returned answer to land
+  in the turndown region (`Q* < turndown floor`), every probed power ≥ floor must be infeasible — but
+  turndown probes evaluate Tj against the WARM reference (seed) pool while just-above-floor converged
+  probes use the SOLVED pool, which by the monotone "higher load ⇒ higher Pe ⇒ warmer pool" property
+  (review NOTE-3) is COLDER than the reference for every load below Q_ref. So any `maxJunctionTemp`
+  that makes the zero probe feasible (`≥ Tj(0, seed)`) also makes the just-above-floor converged probe
+  feasible (`Tj < Tj(0, seed) ≤ maxJ`), and the bisection returns the converged/loop boundary, never a
+  turndown-final; conversely `maxJ < Tj(0, seed)` hits the leading `t0.Tj > Tlimit` branch → 0 W
+  immediately. **Evidence:** an 18-point junction-limit sweep against the reference pool (Te 203.4 K):
+  every feasible limit 205–250 K bound in the CONVERGED region (`cycleConverged=true`, allowable
+  229–329 W) — none turndown-final. The seed-pool loop-readout branch
+  (`attachLoopReadout` poolSource='seed') is therefore a **defensive fallback** (dead for a monotone
+  loop) — retained because it is correct and cannot mislead the UI (review NOTE-1: `cycleConverged=false`
+  ⇒ the presenter suppresses the pool rows to an em dash); the turndown seed-POOL usage itself IS
+  covered (the `!input.flooded` sole-source + thermal tests prove the zero probe consumes the
+  reconstructed seed pool, else the answer collapses to 0 W).
+- **NOTE-1 (accepted).** Turndown-final readout cannot mislead the UI — confirmed; no change.
+- **NOTE-2 (accepted).** Reconstruction determinism/cost OK; the unresolved-seed fallback (revert to
+  old 0-W behavior, no crash) is safe — now only reachable if the as-given/thermal reference solve
+  itself fails (a broken rig), not via Q_ref=0 (fixed by MAJOR-1).
+- **NOTE-3 (accepted).** "Only under-report, never over-report" holds; magnitude bounded to a few W —
+  rests on the monotone Pe↑ assumption (holds for the single-stage + cascade closures), noted for any
+  future loop model that inverts it.
+- **NOTE-4 (accepted).** Seed `poolTemp` provenance differs (`TdewAtP` for a caller-snapshot pool vs
+  `cold.Te` for a reconstructed one); both are Tdew at Pe, immaterial (suppressed in the UI, not
+  byte-gated), and web/native are internally consistent.
