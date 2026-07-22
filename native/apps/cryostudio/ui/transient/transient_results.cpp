@@ -32,10 +32,19 @@ void drawTransientResultsSection(const TransientLiveData& live) {
   ImGui::TextUnformatted("Transient results");
   ImGui::PopStyleColor();
 
+  // E9α seam 2e: an honest refusal (ok=false — TRANSIENT_UNSUPPORTED_MODE / MATERIAL_INCAPABLE /
+  // BAD_SPEC / …) must be SHOWN, never a silent nothing. Render it above everything else.
+  if (live.error.has_value()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, panel::kDanger);
+    ImGui::TextWrapped("March refused: %s", live.error->c_str());
+    ImGui::PopStyleColor();
+  }
+  for (const std::string& w : live.warningLines) panel::warnText(w);
+
   if (live.summary == nullptr) {
     if (live.running) {
       panel::hintText("Marching\xE2\x80\xA6 results appear when the run completes.");
-    } else {
+    } else if (!live.error.has_value()) {
       panel::hintText("Run a transient march to see peak T_j, time-to-limit, and the energy "
                       "ledger.");
     }

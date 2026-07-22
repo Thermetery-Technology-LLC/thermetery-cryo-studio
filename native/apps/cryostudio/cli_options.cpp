@@ -83,6 +83,8 @@ Options parseArgs(int argc, char** argv) {
       o.transientDurationS = std::atof(argv[++i]);
     } else if (std::strcmp(argv[i], "--transient-dtmax") == 0 && i + 1 < argc) {
       o.transientDtMaxS = std::atof(argv[++i]);
+    } else if (std::strcmp(argv[i], "--open-transient") == 0) {
+      o.openTransient = true;
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {

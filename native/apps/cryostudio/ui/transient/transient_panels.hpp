@@ -74,6 +74,15 @@ struct TransientLiveData {
   /// Latest finished (or cancelled-partial) result, summarized. nullptr ⇒ no result yet.
   const TransientResultsSummary* summary{nullptr};
 
+  /// E9α refusal surfacing (integration seam 2e): the march REFUSES unsupported rigs honestly
+  /// (Lane B's TRANSIENT_UNSUPPORTED_MODE / TRANSIENT_MATERIAL_INCAPABLE / BAD_SPEC / …) —
+  /// the UI must show that instead of silently doing nothing. Set ⇒ the last march ended
+  /// ok=false with this message (summary is null then).
+  std::optional<std::string> error;
+  /// "CODE: message" lines from the last march (info/warn — e.g. TRANSIENT_CHF_APPROX badging
+  /// the frozen-qCHF chfRatio diagnostic, TRANSIENT_PROFILE_UNMATCHED). Rendered as warn rows.
+  std::vector<std::string> warningLines;
+
   // Chart data (scalar series are always retained — negligible memory, D-E9 memory strategy).
   std::vector<double> timeS;
   std::vector<TjChartSeries> series;

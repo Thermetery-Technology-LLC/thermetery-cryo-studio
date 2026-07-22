@@ -47,6 +47,7 @@ struct Options {
   std::string dumpTransientJson;  ///< --dump-transient-json <path> (canonical scalar/probe/hash dump)
   double transientDurationS{0};   ///< --transient-duration <s> (spec fallback when the design has none)
   double transientDtMaxS{0};      ///< --transient-dtmax <s> (spec fallback)
+  bool openTransient{false};      ///< --open-transient (E9/α windowed staging: transient window open)
   std::string plateDemo;          ///< --plate-demo <design.json>, windowed staging.
   int view3d{0};                  ///< --view3d <layers>; -1 means full solid.
   std::string importStl;          ///< --import-stl <stl>, app import pipeline.
