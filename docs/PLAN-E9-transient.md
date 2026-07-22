@@ -275,3 +275,59 @@ Adversarial review before the α gate.
   inherits plate ρcp; `E9_ENGINE_VERSION` at `src/engine/plate/transient/version.ts` /
   `cryo/plate/transient.hpp`). Lane A begins: types twin → mass term → presets + manifest →
   module golden + tests.
+
+- **2026-07-22 — α integration (e9-integrator).** Lanes A–D merged on `e9/alpha`
+  (`1e786b1` = e9/app, `b745a44` = e9/ui; both clean — the only shared file,
+  `apps/cryostudio/CMakeLists.txt`, auto-merged to the union). Seam resolutions:
+  - **2a profile binding (label vs index)** — Lane D's `transientProfileFor`/`setTransientProfile`
+    accessor family (its declared single seam) repointed onto the PERSISTED label-keyed
+    `PlateLabState::transientProfiles` store (`TransientProfileStore`), so editor edits persist
+    into the design file and lower to Lane B's `SourceProfile` label binding with one copy of
+    truth. Unlabeled sources keep Lane D's warning and additionally get the profile UI disabled
+    (nothing label-keyed can hold their rows). The `TransientUiState::profiles` index map is
+    deleted. (`eac1f51`; also fixes a latent same-frame Clear-then-deref in the editor.)
+  - **2b remarch signature** — Lane C's scrub mailbox predated Lane B's post-85d4d17
+    `remarchFieldAtStep` SatTable parameter; the merged tree did not compile (loud seam). The
+    worker now retains `lastTransientTable_` beside the replay context and passes it, so pool
+    scrub re-marches use the SAME table the march seeded with (`9cb592e`). The CLI already
+    matched the final signature.
+  - **2c run/cancel/scrub wiring** — the shell's controller now calls the REAL
+    `submitTransient`/`requestTransientCancel`/`submitScrub`; a per-frame drain retains chart
+    series, results summary (incl. cancel-partial flagging), keyframe/tick/peak scrub metadata,
+    and the final-step field; progress rides `progressSnapshot` ("t = … s" + pct). CSV import
+    wired to the real `compileCsvProfile`. Spec drafts persist to `plate.transient` on Run via
+    ONE shared lowering (`transient_cli.hpp`) used by CLI and shell. (`965fefd`, `74231dd`.)
+  - **2d scrubbed-field viz** — a DEDICATED `transientFieldTex` (created/torn down beside
+    `fieldTex`) backs the transient viewport, per Lane D's flagged omission; keyframe scrubs
+    resolve same-frame from the ring, re-marches adapt `lastStep` + f64→f32 T swap.
+  - **2e refusal surfacing** — `TransientLiveData` gained `error`/`warningLines`; ok=false
+    marches render "March refused: …" and every march warning (TRANSIENT_CHF_APPROX badge,
+    PROFILE_UNMATCHED, …) renders as a warn line. Never silent.
+  - **Golden family `plate-e9-*` (D-E9-13 row 4, deferred by Lane C, generated here)** — three
+    additive cases (`plate-e9-tieback-constant`/`-step-junction`/`-pulse-keyframes`) authored as
+    ordinary kind:"plate" STEADY-SEED system cases (web solves the t=0 seed → standard wasm-cpu
+    fixtures; the 38 pre-E9 fixtures byte-frozen) carrying a native-only `transient` block. New
+    gate `cryostudio::transient_golden` marches each block and BYTE-gates committed
+    `expected/native-transient/*.json` dumps (native self-goldens, the N6 layout precedent),
+    stamped `e9-0.1.0` in-dump. Cross-engine anchor: the constant case's marched final f64
+    keyframe holds the WEB steady field to 1.53e-05 K (pure f32 fixture quantization; the f64
+    seed agrees to ~1e-13 K). Web count guard 38 → 41. (`710d58c`.)
+  - **Numeric evidence (cascade pot rig, flooded R1150, 480 steps)** — byte-replay MATCH across
+    thread counts 1 vs 4 AND across two full CLI runs (fc /b identical dumps); CPU-vs-GPU on the
+    shaderFloat64 device: |ΔTmax|∞ = 4.12e-4 K, |ΔTbase|∞ = 3.8e-4 K (tol 1e-3 K) — the first
+    end-to-end proof GPU transient marches work (Lane B had left them unproven beyond the
+    primitive).
+  - **α live proof (the XOC answer)** — user cascade rig + Copper ρ/cp preset + PL2-style spike
+    on "GPU die" (150 W → 600 W @ t=15 s for 30 s → 150 W; 60 W HBM background; dtMax 0.25 s,
+    120 s horizon; junction limit 223.15 K = −50 °C): seed Tj 212.47 K, peak Tj 236.70 K at
+    t = 45 s, timeToLimit 15.247 s, timeAboveLimit 30.229 s, CHF never approached (ratio max
+    0.480), full recovery by end-of-horizon. The 2 kW/30 s variant answers honestly: peak Tj
+    312.09 K, timeToLimit 15.060 s, timeAboveLimit 32.713 s, **timeToCHF 16.362 s** (ratio max
+    1.542) — the frozen-pool diagnostic flags CHF 1.4 s into the spike, i.e. "no, and here is
+    when it lets go".
+  - Recorded α postures: the shell submits transient marches OUTSIDE the engine-coordinator
+    token system (own running flag; progress transport shared with steady solves — a queued
+    steady solve's progress could interleave in display only); the scrubbed viewport's scalar
+    readouts describe `lastStep`, not the scrubbed instant (the viewport draws the field; the
+    results section reads the summary); the UI spec draft emits all UI-visible fields into
+    `plate.transient` (not present-IFF-override) and maps the refine toggle to count 4.
