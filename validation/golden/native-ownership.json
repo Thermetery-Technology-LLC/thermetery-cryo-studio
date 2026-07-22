@@ -190,6 +190,21 @@
       "kind": "plate-coupled",
       "ledgerMode": "delegated",
       "nativeGate": "coupled::coupled_golden"
+    },
+    "plate-e9-tieback-constant": {
+      "kind": "plate-e9",
+      "ledgerMode": "delegated",
+      "nativeGate": "cryostudio::transient_golden"
+    },
+    "plate-e9-step-junction": {
+      "kind": "plate-e9",
+      "ledgerMode": "delegated",
+      "nativeGate": "cryostudio::transient_golden"
+    },
+    "plate-e9-pulse-keyframes": {
+      "kind": "plate-e9",
+      "ledgerMode": "delegated",
+      "nativeGate": "cryostudio::transient_golden"
     }
   }
 }

@@ -11,6 +11,9 @@ std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   if (!opts.dump3dPath.empty()) return HeadlessCommand::Surface3dDump;
   if (opts.solveAsync) return HeadlessCommand::LegacyPlateAsync;
   if (!opts.saveRtIn.empty()) return HeadlessCommand::SaveRoundTrip;
+  // E9/α: the plate-e9-* golden family gate — selected before Transient (its flags are disjoint
+  // from --run-transient; first-match keeps the precedence explicit).
+  if (opts.checkTransientGoldens) return HeadlessCommand::TransientGoldens;
   // E9/α: the transient command owns --run-transient / --dump-transient-json. Selected BEFORE
   // PlateE2e so its distinct flags never fall through to the steady plate runner.
   if (opts.runTransient || !opts.dumpTransientJson.empty()) return HeadlessCommand::Transient;

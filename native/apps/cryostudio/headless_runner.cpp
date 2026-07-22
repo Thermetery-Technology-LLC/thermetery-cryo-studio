@@ -37,6 +37,8 @@ std::optional<int> runHeadlessCommand(const Options& opts) {
       return runPlateE2eCommand(opts);
     case HeadlessCommand::Transient:
       return runTransientCommand(opts);
+    case HeadlessCommand::TransientGoldens:
+      return runTransientGoldensCommand(opts);
     case HeadlessCommand::BuilderLayout:
       return runBuilderLayoutCommand(opts);
     case HeadlessCommand::Workshop:

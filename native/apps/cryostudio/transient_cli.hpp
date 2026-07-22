@@ -31,4 +31,10 @@ std::vector<cryo::plate::SourceProfile> lowerTransientProfiles(
 
 int runTransientCommand(const Options& opts);
 
+// plate-e9-* golden family gate (cryostudio::transient_golden): march every case the ownership
+// ledger delegates here and byte-gate the committed native-transient canonical dumps; the
+// constant-profile case additionally tie-backs against its wasm-cpu steady fixture. See the
+// banner in transient_cli.cpp. --gen-transient-goldens writes MISSING expected files only.
+int runTransientGoldensCommand(const Options& opts);
+
 }  // namespace cryostudio

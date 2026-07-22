@@ -25,6 +25,7 @@
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"        // generateSamplePlate
 #include "cryo/plate/transient.hpp"   // TransientInput/TransientSpec/runTransient/remarch
+#include "golden.hpp"                 // cryo_test_support: ownership ledger + fixture loaders
 #include "plate_import.hpp"           // importStlIntoApp
 #include "solver_thread.hpp"          // preparePlateRun (CoolProp-gated pool seed table)
 
@@ -188,6 +189,217 @@ std::vector<cryo::plate::SourceProfile> lowerTransientProfiles(
     out.push_back(std::move(p));
   }
   return out;
+}
+
+// ============================================================================================
+// plate-e9-* golden family (D-E9-13 row 4) — cryostudio::transient_golden.
+//
+// The family's case files are ORDINARY kind:"plate" system cases in validation/golden/cases/
+// (the web solves each as its STEADY t=0 seed, producing the usual wasm-cpu fixture — the whole
+// existing ledger machinery applies), carrying an extra NATIVE-ONLY "transient" block (spec +
+// label-keyed profiles) the web ignores. This gate, delegated ownership of every plate-e9-*
+// case, marches each block with runTransient and BYTE-compares the canonical dump against the
+// committed validation/golden/expected/native-transient/<caseId>.json — a NATIVE self-golden
+// (the N6 builder-layout precedent: native-generated, byte-gated; D-N5 makes the march
+// byte-deterministic, and the transient_cli replay gate proves it per-run). The engineVersion
+// stamp (E9_ENGINE_VERSION) is inside the dump, so a version bump without regeneration
+// byte-fails loudly. The constant-profile case additionally TIE-BACKS cross-engine: its marched
+// final f64 keyframe must hold the WEB steady field (the wasm-cpu fixture) within tolerance —
+// the D-E9-13 steady tie-back at the system-golden tier.
+//
+// --gen-transient-goldens writes MISSING expected files only (the goldens:gen refuse posture:
+// an existing file is never overwritten — regeneration means deliberately deleting the stale
+// file in the same commit that bumps E9_ENGINE_VERSION).
+// ============================================================================================
+namespace {
+
+// Parse the E0 sample-plate case input (the family's fixed rig shape). Anything this family
+// does not use (channels/flooded/bath/solveFor/ihsBlock/other generators) REFUSES loudly —
+// authoring a richer e9 case means extending this parser deliberately.
+bool buildE9CaseInput(const nlohmann::json& in, cryo::PlateSimInput& input, std::string& err) {
+  const std::string gen = in.value("generator", std::string());
+  if (gen != "samplePlate") {
+    err = "generator '" + gen + "' not supported by the e9 family parser (samplePlate only)";
+    return false;
+  }
+  for (const char* key : {"channels", "flooded", "bath", "solveFor", "ihsBlock", "satTable",
+                          "satTableBuild", "liquidTableBuild", "scTableBuild"}) {
+    if (in.contains(key)) {
+      err = std::string("case key '") + key + "' not supported by the e9 family parser";
+      return false;
+    }
+  }
+  input.mesh = cryo::plate::generateSamplePlate();
+  input.voxelSize = in.at("voxelSize").get<double>();
+  input.material.name = in.at("material").value("name", std::string());
+  input.material.k = in.at("material").at("k").get<double>();
+  if (in.at("material").contains("density"))
+    input.material.density = in.at("material").at("density").get<double>();
+  if (in.at("material").contains("cp"))
+    input.material.cp = in.at("material").at("cp").get<double>();
+  input.hCoolant = in.at("hCoolant").get<double>();
+  input.Tcoolant = in.at("Tcoolant").get<double>();
+  input.wettedMode = in.at("wettedMode").get<std::string>() == "allExceptBase"
+                         ? cryo::WettedMode::AllExceptBase
+                         : cryo::WettedMode::InternalChannels;
+  for (const nlohmann::json& src : in.at("load").at("sources")) {
+    cryo::HeatSourceRect r;
+    r.x = src.at("x").get<double>();
+    r.y = src.at("y").get<double>();
+    r.w = src.at("w").get<double>();
+    r.d = src.at("d").get<double>();
+    r.power = src.at("power").get<double>();
+    if (src.contains("label")) r.label = src.at("label").get<std::string>();
+    input.load.sources.push_back(r);
+  }
+  return true;
+}
+
+// Parse the native-only "transient" block: spec (the design-file schema) + label-keyed profiles.
+void parseE9TransientBlock(const nlohmann::json& tj, cryo::plate::TransientSpec& spec,
+                           std::vector<cryo::plate::SourceProfile>& profiles) {
+  const nlohmann::json& sj = tj.at("spec");
+  spec.durationS = sj.at("durationS").get<double>();
+  const nlohmann::json& st = sj.at("step");
+  spec.step.dtMaxS = st.at("dtMaxS").get<double>();
+  if (st.contains("refineAfterBreakpoint"))
+    spec.step.refineAfterBreakpoint = st.at("refineAfterBreakpoint").get<int>();
+  if (st.contains("maxSteps")) spec.step.maxSteps = st.at("maxSteps").get<int64_t>();
+  if (sj.contains("frames")) {
+    const nlohmann::json& fr = sj.at("frames");
+    if (fr.contains("budgetBytes")) spec.frames.budgetBytes = fr.at("budgetBytes").get<int64_t>();
+    if (fr.contains("keyframeStride"))
+      spec.frames.keyframeStride = fr.at("keyframeStride").get<int64_t>();
+    if (fr.contains("keepPeak")) spec.frames.keepPeak = fr.at("keepPeak").get<bool>();
+  }
+  if (sj.contains("junctionLimitK")) spec.junctionLimitK = sj.at("junctionLimitK").get<double>();
+  if (sj.contains("maxStepCellProduct"))
+    spec.maxStepCellProduct = sj.at("maxStepCellProduct").get<int64_t>();
+  for (const nlohmann::json& pj : tj.at("profiles")) {
+    cryo::plate::SourceProfile p;
+    p.label = pj.at("label").get<std::string>();
+    for (const nlohmann::json& bp : pj.at("breakpoints"))
+      p.profile.breakpoints.push_back({bp.at("tS").get<double>(), bp.at("powerW").get<double>()});
+    profiles.push_back(std::move(p));
+  }
+}
+
+}  // namespace
+
+int runTransientGoldensCommand(const Options& opts) {
+  namespace ct = cryo::testing;
+  namespace fs = std::filesystem;
+  const std::vector<std::string> caseIds = ct::systemCaseIdsForGate("cryostudio::transient_golden");
+  // Count guard (the family's structural pin): exactly the three E9α cases. Extending the
+  // family = author the case + ownership entry + bump this constant deliberately.
+  constexpr std::size_t kE9FamilyCount = 3;
+  if (caseIds.size() != kE9FamilyCount) {
+    std::fprintf(stderr,
+                 "transient-goldens: ownership ledger delegates %zu cases to "
+                 "cryostudio::transient_golden (count guard expects %zu)\n",
+                 caseIds.size(), kE9FamilyCount);
+    return 1;
+  }
+
+  for (const std::string& caseId : caseIds) {
+    const nlohmann::json doc = ct::loadSystemCase(caseId);
+    if (!doc.contains("transient")) {
+      ct::fail(caseId, "case has no native-only 'transient' block");
+      continue;
+    }
+    cryo::PlateSimInput input;
+    std::string err;
+    if (!buildE9CaseInput(doc.at("input"), input, err)) {
+      ct::fail(caseId, err);
+      continue;
+    }
+    cryo::plate::TransientInput tin;
+    tin.plate = std::move(input);
+    cryo::plate::TransientSpec spec;
+    parseE9TransientBlock(doc.at("transient"), spec, tin.profiles);
+
+    const cryo::plate::TransientResult r = cryo::plate::runTransient(tin, spec);
+    ct::check(r.ok, caseId + ": march ok", r.error.value_or(""));
+    ct::check(r.provenance.has_value() &&
+                  r.provenance->engineVersion == std::string(cryo::plate::E9_ENGINE_VERSION),
+              caseId + ": provenance stamped E9_ENGINE_VERSION",
+              r.provenance.has_value() ? r.provenance->engineVersion : "(absent)");
+    if (!r.ok) continue;
+
+    const std::string dump = canonicalTransientResultJson(r).dump() + "\n";
+    const fs::path expDir = ct::validationRoot() / "golden" / "expected" / "native-transient";
+    const fs::path expPath = expDir / (caseId + ".json");
+    std::error_code ec;
+    if (!fs::exists(expPath, ec)) {
+      if (opts.genTransientGoldens) {
+        fs::create_directories(expDir, ec);
+        std::ofstream out(expPath, std::ios::binary);
+        out << dump;
+        if (!out) {
+          ct::fail(caseId, "cannot write missing expected " + expPath.string());
+        } else {
+          std::printf("transient-goldens: %s: WROTE missing expected (%zu bytes)\n",
+                      caseId.c_str(), dump.size());
+        }
+      } else {
+        ct::fail(caseId, "missing committed expected " + expPath.string() +
+                             " (generate with --gen-transient-goldens and commit)");
+      }
+    } else {
+      std::ifstream in(expPath, std::ios::binary);
+      std::ostringstream committed;
+      committed << in.rdbuf();
+      if (committed.str() != dump) {
+        // The engineVersion stamp lives inside the dump, so a bumped E9_ENGINE_VERSION without
+        // regeneration lands here with a self-explanatory first divergence.
+        std::size_t i = 0;
+        const std::string& a = committed.str();
+        while (i < a.size() && i < dump.size() && a[i] == dump[i]) ++i;
+        ct::fail(caseId, "canonical dump differs from committed expected at byte " +
+                             std::to_string(i) + " (committed ..." +
+                             a.substr(i > 40 ? i - 40 : 0, 80) + "... vs actual ..." +
+                             dump.substr(i > 40 ? i - 40 : 0, 80) + "...)");
+      } else {
+        std::printf("transient-goldens: %s: byte-match (%zu bytes)\n", caseId.c_str(),
+                    dump.size());
+      }
+    }
+
+    // Cross-engine steady tie-back (the constant-profile case): the marched FINAL f64 keyframe
+    // must hold the WEB steady field (the case's wasm-cpu fixture) — |dT|inf <= 2e-3 K
+    // (1e-3 native-vs-web steady parity + <1e-6 hold drift + f32 fixture quantization).
+    if (caseId == "plate-e9-tieback-constant") {
+      const nlohmann::json exWrap = ct::loadSystemExpected(caseId);
+      const std::vector<float> webT = ct::loadF32Array(exWrap.at("result").at("T"));
+      ct::check(!r.keyframes.empty(), caseId + ": keyframes present");
+      if (!r.keyframes.empty()) {
+        const cryo::plate::TransientKeyframe& last = r.keyframes.back();
+        ct::check(last.stepIndex == static_cast<int64_t>(r.timeS.size()) - 1,
+                  caseId + ": final keyframe is the last step");
+        ct::check(last.T.size() == webT.size(), caseId + ": tie-back field size",
+                  std::to_string(last.T.size()) + " vs " + std::to_string(webT.size()));
+        if (last.T.size() == webT.size()) {
+          double worst = 0.0;
+          bool nanMismatch = false;
+          for (std::size_t i = 0; i < last.T.size(); ++i) {
+            const bool an = std::isnan(last.T[i]);
+            const bool bn = std::isnan(static_cast<double>(webT[i]));
+            if (an != bn) {
+              nanMismatch = true;
+              break;
+            }
+            if (!an) worst = std::max(worst, std::fabs(last.T[i] - static_cast<double>(webT[i])));
+          }
+          ct::check(!nanMismatch, caseId + ": tie-back NaN topology matches");
+          ct::check(worst <= 2e-3, caseId + ": steady tie-back |dT|inf <= 2e-3 K",
+                    "worst=" + std::to_string(worst));
+          std::printf("transient-goldens: %s: tie-back |dT|inf = %.3g K\n", caseId.c_str(),
+                      worst);
+        }
+      }
+    }
+  }
+  return ct::exitCode();
 }
 
 int runTransientCommand(const Options& opts) {

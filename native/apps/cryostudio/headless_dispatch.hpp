@@ -20,6 +20,7 @@ enum class HeadlessCommand {
   SaveRoundTrip,
   PlateE2e,
   Transient,
+  TransientGoldens,
   BuilderLayout,
   Workshop,
   Cycle,

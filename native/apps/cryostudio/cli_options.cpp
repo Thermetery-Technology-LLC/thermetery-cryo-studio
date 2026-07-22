@@ -85,6 +85,11 @@ Options parseArgs(int argc, char** argv) {
       o.transientDtMaxS = std::atof(argv[++i]);
     } else if (std::strcmp(argv[i], "--open-transient") == 0) {
       o.openTransient = true;
+    } else if (std::strcmp(argv[i], "--check-transient-goldens") == 0) {
+      o.checkTransientGoldens = true;
+    } else if (std::strcmp(argv[i], "--gen-transient-goldens") == 0) {
+      o.checkTransientGoldens = true;  // gen implies the check pass (missing files are written)
+      o.genTransientGoldens = true;
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {

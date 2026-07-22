@@ -1,0 +1,40 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-e9-tieback-constant",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.2.0" },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 1e-3,
+      "rjcRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "xOutAbsTol": 1e-3,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "samplePlate",
+    "voxelSize": 0.001,
+    "material": { "name": "copper", "k": 390, "density": 8960, "cp": 385 },
+    "hCoolant": 5000,
+    "Tcoolant": 250,
+    "wettedMode": "internalChannels",
+    "load": { "sources": [{ "x": 0.01, "y": 0.01, "w": 0.04, "d": 0.04, "power": 200, "label": "die" }] }
+  },
+  "transient": {
+    "_comment": "E9/alpha NATIVE-ONLY block (D-E9-2): the web solves this case as the STEADY t=0 seed (the wasm-cpu fixture above `input`); the native cryostudio::transient_golden gate additionally marches this spec+profiles and byte-gates validation/golden/expected/native-transient/<caseId>.json. Constant profile at the seed power = the D-E9-13 steady tie-back: the marched final field must HOLD the web steady solution.",
+    "spec": {
+      "durationS": 20,
+      "step": { "dtMaxS": 1.0 },
+      "frames": { "keyframeStride": 8, "keepPeak": true }
+    },
+    "profiles": [
+      {
+        "label": "die",
+        "breakpoints": [ { "tS": 0, "powerW": 200 }, { "tS": 20, "powerW": 200 } ]
+      }
+    ]
+  }
+}

@@ -599,6 +599,15 @@ if(CRYO_BUILD_TESTS)
                    --dump-transient-json "${CMAKE_CURRENT_BINARY_DIR}/transient_cli_out.json")
   set_tests_properties("cryostudio::transient_cli" PROPERTIES LABELS "app")
 
+  # E9/α plate-e9-* golden family (D-E9-13 row 4): march every case the ownership ledger
+  # delegates to this gate and BYTE-compare the committed native-transient canonical dumps
+  # (native self-goldens — the N6 layout-golden precedent); the constant-profile case
+  # additionally tie-backs its marched final field against the wasm-cpu steady fixture.
+  # Regenerate deliberately via --gen-transient-goldens (writes MISSING expected only).
+  # COOLPROP-free (the family rig is E0 samplePlate).
+  add_test(NAME "cryostudio::transient_golden" COMMAND cryostudio --check-transient-goldens)
+  set_tests_properties("cryostudio::transient_golden" PROPERTIES LABELS "app;plate")
+
   # N6 Builder layout goldens: headless (no window/Vulkan) layoutGraph dump through the
   # embedded font atlas, byte-gated against the committed goldens (native self-goldens — they
   # trip on font/metric/port-math changes; regenerate + review via --dump-graph-layout).
