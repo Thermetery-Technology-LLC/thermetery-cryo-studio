@@ -86,8 +86,10 @@ describe('validation ledger — golden byte-gate', () => {
     // ('junction'); coupled-loop-infeasible-at-zero → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE) + 1
     // v0.5.1 sole-source turndown golden (D-V5.1: coupled-sole-source-cascade → a single die source,
     // Σothers = 0 ⇒ the zero probe is TURNDOWN not capacity, so the allowable is a POSITIVE loop bound
-    // rather than the pre-fix false 0 W + FLOODED_TABLE_MISSING).
-    expect(caseFiles.length).toBe(37);
+    // rather than the pre-fix false 0 W + FLOODED_TABLE_MISSING) + 1 v0.6 shipping-DEFAULT golden
+    // (D-V6-6: coupled-sole-source-defaultvapor → the user's rig shape on floodVaporH=0, the axis the
+    // pre-v0.6 suite missed; under the two-stage solve-for a positive loop-bound allowable with NO NaN).
+    expect(caseFiles.length).toBe(38);
   });
 
   // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every

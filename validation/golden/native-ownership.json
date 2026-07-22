@@ -185,6 +185,11 @@
       "kind": "plate-coupled",
       "ledgerMode": "delegated",
       "nativeGate": "coupled::coupled_golden"
+    },
+    "coupled-sole-source-defaultvapor": {
+      "kind": "plate-coupled",
+      "ledgerMode": "delegated",
+      "nativeGate": "coupled::coupled_golden"
     }
   }
 }
