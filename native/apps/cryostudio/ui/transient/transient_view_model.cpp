@@ -323,36 +323,72 @@ std::optional<int> takeScrubRequest(TransientScrubberState& state) {
 }
 
 // --------------------------------------------------------------------------------------------
-// Profile store accessors (the integration seam)
+// Profile store accessors (LABEL-keyed — repointed onto the persisted store at E9α integration)
 // --------------------------------------------------------------------------------------------
-bool hasTransientProfile(const TransientUiState& state, int sourceIndex) {
-  auto it = state.profiles.find(sourceIndex);
-  return it != state.profiles.end() && !it->second.empty();
+namespace {
+const cryo::app::PlateSourcePowerProfile* findProfileEntry(const TransientProfileStore& store,
+                                                           const std::string& label) {
+  if (label.empty()) return nullptr;  // unlabeled sources cannot bind (Lane B's label binding)
+  for (const cryo::app::PlateSourcePowerProfile& entry : store) {
+    if (entry.label == label) return &entry;
+  }
+  return nullptr;
+}
+}  // namespace
+
+bool hasTransientProfile(const TransientProfileStore& store, const std::string& label) {
+  const cryo::app::PlateSourcePowerProfile* entry = findProfileEntry(store, label);
+  return entry != nullptr && !entry->breakpoints.empty();
 }
 
-const TransientProfile* transientProfileFor(const TransientUiState& state, int sourceIndex) {
-  auto it = state.profiles.find(sourceIndex);
-  if (it == state.profiles.end() || it->second.empty()) return nullptr;
-  return &it->second;
+std::optional<TransientProfile> transientProfileFor(const TransientProfileStore& store,
+                                                    const std::string& label) {
+  const cryo::app::PlateSourcePowerProfile* entry = findProfileEntry(store, label);
+  if (entry == nullptr || entry->breakpoints.empty()) return std::nullopt;
+  TransientProfile out;
+  out.reserve(entry->breakpoints.size());
+  for (const std::array<double, 2>& bp : entry->breakpoints) out.push_back({bp[0], bp[1]});
+  return out;
 }
 
-void setTransientProfile(TransientUiState& state, int sourceIndex, TransientProfile profile) {
+void setTransientProfile(TransientProfileStore& store, const std::string& label,
+                         TransientProfile profile) {
+  if (label.empty()) return;  // nowhere to bind — the editor disables the UI for unlabeled sources
+  profile = normalizeProfile(std::move(profile));
   if (profile.empty()) {
-    state.profiles.erase(sourceIndex);
+    clearTransientProfile(store, label);
     return;
   }
-  state.profiles[sourceIndex] = normalizeProfile(std::move(profile));
+  std::vector<std::array<double, 2>> rows;
+  rows.reserve(profile.size());
+  for (const TransientBreakpoint& bp : profile) rows.push_back({bp.t, bp.powerW});
+  for (cryo::app::PlateSourcePowerProfile& entry : store) {
+    if (entry.label == label) {
+      entry.breakpoints = std::move(rows);
+      return;
+    }
+  }
+  cryo::app::PlateSourcePowerProfile entry;
+  entry.label = label;
+  entry.breakpoints = std::move(rows);
+  store.push_back(std::move(entry));
 }
 
-void clearTransientProfile(TransientUiState& state, int sourceIndex) {
-  state.profiles.erase(sourceIndex);
+void clearTransientProfile(TransientProfileStore& store, const std::string& label) {
+  for (auto it = store.begin(); it != store.end(); ++it) {
+    if (it->label == label) {
+      store.erase(it);
+      return;
+    }
+  }
 }
 
-std::vector<double> transientBreakpointTimes(const TransientUiState& state, double durationS) {
+std::vector<double> transientBreakpointTimes(const TransientProfileStore& store,
+                                             double durationS) {
   std::set<double> nodes;
-  for (const auto& entry : state.profiles) {
-    for (const TransientBreakpoint& bp : entry.second) {
-      if (isFin(bp.t) && bp.t > 0.0 && bp.t < durationS) nodes.insert(bp.t);
+  for (const cryo::app::PlateSourcePowerProfile& entry : store) {
+    for (const std::array<double, 2>& bp : entry.breakpoints) {
+      if (isFin(bp[0]) && bp[0] > 0.0 && bp[0] < durationS) nodes.insert(bp[0]);
     }
   }
   return std::vector<double>(nodes.begin(), nodes.end());

@@ -209,22 +209,41 @@ int main() {
   }
 
   // ---- profile store accessors + breakpoint-time union ------------------------------------
+  // LABEL-keyed onto the persisted cryo::app::PlateSourcePowerProfile store (the E9α
+  // integration repoint — Lane B's SourceProfile label binding; Lane C's design-file truth).
   {
-    TransientUiState ui;
-    check(!hasTransientProfile(ui, 0), "store: empty");
-    setTransientProfile(ui, 0, {{0.0, 100.0}, {5.0, 200.0}});
-    setTransientProfile(ui, 1, {{2.0, 50.0}});
-    check(hasTransientProfile(ui, 0) && hasTransientProfile(ui, 1), "store: set two sources");
-    check(transientProfileFor(ui, 0) != nullptr && transientProfileFor(ui, 0)->size() == 2,
-          "store: fetch");
-    setTransientProfile(ui, 0, {});  // empty clears
-    check(!hasTransientProfile(ui, 0), "store: empty profile clears");
-    clearTransientProfile(ui, 1);
-    check(!hasTransientProfile(ui, 1), "store: clear");
+    TransientProfileStore store;
+    check(!hasTransientProfile(store, "die"), "store: empty");
+    setTransientProfile(store, "die", {{0.0, 100.0}, {5.0, 200.0}});
+    setTransientProfile(store, "hbm", {{2.0, 50.0}});
+    check(hasTransientProfile(store, "die") && hasTransientProfile(store, "hbm"),
+          "store: set two labels");
+    std::optional<TransientProfile> got = transientProfileFor(store, "die");
+    check(got.has_value() && got->size() == 2, "store: fetch");
+    check(approx((*got)[1].t, 5.0) && approx((*got)[1].powerW, 200.0),
+          "store: fetch round-trips rows");
 
-    setTransientProfile(ui, 0, {{0.0, 1.0}, {3.0, 2.0}, {7.0, 3.0}});
-    setTransientProfile(ui, 1, {{3.0, 4.0}, {12.0, 5.0}});  // 12 outside dur=10 → dropped; 3 dedup
-    const std::vector<double> bk = transientBreakpointTimes(ui, 10.0);
+    // Unlabeled sources cannot bind — set/has/fetch are all inert on the empty label.
+    setTransientProfile(store, "", {{0.0, 5.0}});
+    check(!hasTransientProfile(store, ""), "store: empty label cannot bind");
+    check(!transientProfileFor(store, "").has_value(), "store: empty label fetch is empty");
+    check(store.size() == 2, "store: empty-label set did not add an entry");
+
+    // Setter normalizes (sorted-by-t, negative power clamped) before persisting.
+    setTransientProfile(store, "die", {{5.0, -1.0}, {1.0, 300.0}});
+    got = transientProfileFor(store, "die");
+    check(got.has_value() && approx((*got)[0].t, 1.0) && approx((*got)[1].powerW, 0.0),
+          "store: setter normalizes rows");
+
+    setTransientProfile(store, "die", {});  // empty clears
+    check(!hasTransientProfile(store, "die"), "store: empty profile clears");
+    clearTransientProfile(store, "hbm");
+    check(!hasTransientProfile(store, "hbm"), "store: clear");
+    check(store.empty(), "store: cleared entries removed");
+
+    setTransientProfile(store, "die", {{0.0, 1.0}, {3.0, 2.0}, {7.0, 3.0}});
+    setTransientProfile(store, "hbm", {{3.0, 4.0}, {12.0, 5.0}});  // 12 outside dur=10; 3 dedup
+    const std::vector<double> bk = transientBreakpointTimes(store, 10.0);
     check(bk.size() == 2, "breakpointTimes: interior (0,dur), deduped");
     check(approx(bk[0], 3.0) && approx(bk[1], 7.0), "breakpointTimes: sorted union");
   }

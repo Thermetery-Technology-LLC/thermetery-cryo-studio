@@ -28,6 +28,12 @@ std::string sourceName(const cryo::HeatSourceRect& s, std::size_t index) {
   if (s.label.has_value() && !s.label->empty()) return *s.label;
   return "src " + std::to_string(index + 1);
 }
+
+// The label the persisted store keys on ("" for an unlabeled source — cannot bind, Lane B's
+// SourceProfile label binding).
+std::string sourceLabel(const cryo::HeatSourceRect& s) {
+  return s.label.has_value() ? *s.label : std::string();
+}
 }  // namespace
 
 void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
@@ -49,6 +55,10 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
   if (ui.selectedSource >= static_cast<int>(sources.size()))
     ui.selectedSource = static_cast<int>(sources.size()) - 1;
 
+  // The persisted, LABEL-keyed profile store (Lane C's design-file source of truth — the E9α
+  // integration repoint; profiles ride the design file on each labeled load source).
+  TransientProfileStore& store = st.plate.transientProfiles;
+
   // --- source picker -----------------------------------------------------------------------
   const std::size_t sel = static_cast<std::size_t>(ui.selectedSource);
   const std::string preview = sourceName(sources[sel], sel);
@@ -57,37 +67,47 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
     for (std::size_t i = 0; i < sources.size(); ++i) {
       const bool selected = static_cast<int>(i) == ui.selectedSource;
       std::string label = sourceName(sources[i], i);
-      if (hasTransientProfile(ui, static_cast<int>(i))) label += "  \xE2\x97\x8F";  // ● has profile
+      if (hasTransientProfile(store, sourceLabel(sources[i])))
+        label += "  \xE2\x97\x8F";  // ● has profile
       if (ImGui::Selectable(label.c_str(), selected)) ui.selectedSource = static_cast<int>(i);
     }
     ImGui::EndCombo();
   }
 
-  const int srcIdx = ui.selectedSource;
+  const std::string selLabel = sourceLabel(sources[sel]);
   const double staticW = sources[sel].power;
 
   // Lane B binds profiles to sources BY LABEL (SourceProfile{label, profile}); an unlabeled
-  // source cannot bind (TRANSIENT_PROFILE_UNMATCHED) and would hold its static power. Warn early.
-  if (!sources[sel].label.has_value() || sources[sel].label->empty()) {
+  // source cannot bind, and the label-keyed store has nowhere to hold its rows — warn (the Lane D
+  // behavior, preserved) and keep the profile UI disabled until it gets a label.
+  const bool unlabeled = selLabel.empty();
+  if (unlabeled) {
     panel::warnText(
         "This source has no label — profiles bind by label, so give it a label in the Plate Lab "
         "load map for its profile to apply.");
   }
 
   // --- static passthrough vs. active profile -----------------------------------------------
-  if (!hasTransientProfile(ui, srcIdx)) {
+  if (!hasTransientProfile(store, selLabel)) {
     panel::hintText("Static power (no profile): " + ca::fmtQ(staticW) +
                     " held for the whole march.");
+    ImGui::BeginDisabled(unlabeled);
     if (ImGui::Button("Add profile from static power")) {
-      setTransientProfile(ui, srcIdx, TransientProfile{{0.0, staticW}, {ui.spec.durationS, staticW}});
+      setTransientProfile(store, selLabel,
+                          TransientProfile{{0.0, staticW}, {ui.spec.durationS, staticW}});
     }
+    ImGui::EndDisabled();
   } else {
-    if (ImGui::SmallButton("Clear profile")) clearTransientProfile(ui, srcIdx);
+    if (ImGui::SmallButton("Clear profile")) clearTransientProfile(store, selLabel);
     ImGui::SameLine();
     panel::hintText("This source overrides its static power with the PWL profile below.");
 
     // --- PWL breakpoint table -----------------------------------------------------------------
-    TransientProfile profile = *transientProfileFor(ui, srcIdx);  // copy for edits
+    // The Clear click above may have just erased the entry (same frame) — re-fetch and guard
+    // instead of dereferencing (integration fix: the old code deref'd unconditionally).
+    std::optional<TransientProfile> maybeProfile = transientProfileFor(store, selLabel);
+    if (maybeProfile.has_value()) {
+    TransientProfile profile = std::move(*maybeProfile);  // copy for edits
     bool dirty = false;
 
     if (ImGui::BeginTable("##pwl", 3,
@@ -143,7 +163,8 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
       dirty = true;
     }
 
-    if (dirty) setTransientProfile(ui, srcIdx, std::move(profile));
+    if (dirty) setTransientProfile(store, selLabel, std::move(profile));
+    }  // maybeProfile guard
   }
 
   ImGui::Dummy(ImVec2(0.0f, 4.0f * us));
@@ -189,7 +210,7 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
       validatePresetParams(ui.presetKind, p, ui.spec.durationS);
   for (const std::string& problem : valid.problems) panel::warnText(problem);
 
-  ImGui::BeginDisabled(!valid.ok);
+  ImGui::BeginDisabled(!valid.ok || unlabeled);
   if (ImGui::Button("Compile preset to profile")) {
     const TransientPresetParams norm =
         normalizePresetParams(ui.presetKind, p, ui.spec.durationS);
@@ -197,7 +218,7 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
         controller.compilePreset
             ? controller.compilePreset(ui.presetKind, norm, ui.spec.durationS)
             : compilePresetProfileFallback(ui.presetKind, norm, ui.spec.durationS);
-    setTransientProfile(ui, srcIdx, std::move(compiled));
+    setTransientProfile(store, selLabel, std::move(compiled));
   }
   ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -206,10 +227,12 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
   // --- CSV import --------------------------------------------------------------------------
   if (controller.importCsv) {
     ImGui::SameLine();
+    ImGui::BeginDisabled(unlabeled);
     if (ImGui::Button("Import CSV…")) {
       std::optional<TransientProfile> imported = controller.importCsv();
-      if (imported.has_value()) setTransientProfile(ui, srcIdx, std::move(*imported));
+      if (imported.has_value()) setTransientProfile(store, selLabel, std::move(*imported));
     }
+    ImGui::EndDisabled();
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip(
           "Load a t,power CSV; it is parsed and canonically resampled onto the schedule (the "

@@ -83,7 +83,9 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   }
 
   // Estimated step count (the honest UI estimate; Lane B owns the authoritative schedule).
-  const std::vector<double> bkTimes = transientBreakpointTimes(ui, d.durationS);
+  // Breakpoints come from the PERSISTED label-keyed store (the E9α integration repoint).
+  const std::vector<double> bkTimes =
+      transientBreakpointTimes(st.plate.transientProfiles, d.durationS);
   const int estSteps = estimateTransientSteps(d, bkTimes);
   panel::hintText("Estimated steps: " + std::to_string(estSteps) +
                   (estSteps >= d.maxSteps ? "  (capped at max steps)" : ""));

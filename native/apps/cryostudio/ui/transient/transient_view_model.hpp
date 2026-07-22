@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "cryo/app/plate_transient_config.hpp"   // PlateSourcePowerProfile (the persisted store)
 #include "ui/platelab/plate_viewport_model.hpp"  // PlateViewportState (ImGui-free)
 
 namespace cryostudio::ui {
@@ -208,12 +209,6 @@ struct TransientUiState {
 
   TransientSpecDraft spec;
 
-  /// Per-source PWL profiles, keyed by source index. Sources absent from the map fall back to
-  /// their static `power` passthrough. INTEGRATION SEAM: Lane B adds HeatSourceRect.powerProfile
-  /// (rides the raw load, round-trips free per the design); integration repoints these accessors
-  /// onto source.powerProfile so profiles persist. Held here for α so the editor is functional
-  /// + testable before that field lands.
-  std::unordered_map<int, TransientProfile> profiles;
   int selectedSource{0};  ///< which source the profile editor is editing
 
   /// Preset row state (the parameters gathered before the compile-to-PWL).
@@ -230,14 +225,24 @@ struct TransientUiState {
   std::unordered_map<std::uint32_t, TransientFieldDraft> fieldDrafts;
 };
 
-// --- profile store accessors (the INTEGRATION SEAM described on `profiles`) ------------------
-bool hasTransientProfile(const TransientUiState& state, int sourceIndex);
-const TransientProfile* transientProfileFor(const TransientUiState& state, int sourceIndex);
-void setTransientProfile(TransientUiState& state, int sourceIndex, TransientProfile profile);
-void clearTransientProfile(TransientUiState& state, int sourceIndex);
+// --- profile store accessors (LABEL-keyed — the INTEGRATION seam, repointed at E9α merge) ----
+// The store is the PERSISTED cryo::app::PlateLabState::transientProfiles vector (Lane C's
+// design-file source of truth): profiles bind to sources BY LABEL (Lane B's SourceProfile
+// binding — an unlabeled source cannot hold a profile; the editor warns and disables the
+// profile UI for it). Setters normalize (sorted-by-t, non-negative) before storing; an empty
+// profile clears its entry. Conversion between the view TransientProfile ({t, powerW} rows) and
+// the persisted {tS, powerW} array pairs happens here, at the accessor boundary.
+using TransientProfileStore = std::vector<cryo::app::PlateSourcePowerProfile>;
+
+bool hasTransientProfile(const TransientProfileStore& store, const std::string& label);
+std::optional<TransientProfile> transientProfileFor(const TransientProfileStore& store,
+                                                    const std::string& label);
+void setTransientProfile(TransientProfileStore& store, const std::string& label,
+                         TransientProfile profile);
+void clearTransientProfile(TransientProfileStore& store, const std::string& label);
 
 /// The union of every stored profile's breakpoint times within (0, durationS), sorted+deduped —
 /// the forced schedule nodes for `estimateTransientSteps` and the scrubber tick marks.
-std::vector<double> transientBreakpointTimes(const TransientUiState& state, double durationS);
+std::vector<double> transientBreakpointTimes(const TransientProfileStore& store, double durationS);
 
 }  // namespace cryostudio::ui
