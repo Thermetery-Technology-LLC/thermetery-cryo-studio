@@ -1,0 +1,626 @@
+// ============================================================================================
+// transient_test — E9/α native transient orchestrator gates (D-E9-13 analytic ctests).
+//
+//  UNIT: left-continuous PWL evaluation (jump semantics), presets, CSV compile (determinism,
+//        clamping, refusals), schedule construction (forced nodes, equal substeps, geometric
+//        refinement via ldexp, caps), refusal paths (channels / TEC / material / bad spec).
+//  (a) lumped-capacitance exponential decay τ = ρcpV/(hA) vs the closed form;
+//  (b) 1-D semi-infinite constant-flux slab vs the erfc-family closed form;
+//  (c) per-step energy ledger — ∫qin − ∫qout = Σ ρcpV·ΔT within relError tolerance;
+//  (d) steady-limit tie-back — a step profile marched to large t converges to the EXISTING
+//      steady solver's field for the same rig; a constant profile HOLDS the steady seed;
+//  (e) byte-replay — identical TransientResult across runs AND thread counts (D-N5);
+//  (f) keyframe re-march byte-equality — remarchFieldAtStep from a sparse ring reproduces the
+//      dense march's field bit-for-bit;
+//  (g) cancel-at-step-k returns a well-formed partial result.
+//
+// COOLPROP-FREE: E0 uniform-h rigs only (the pool seeds are exercised by their own suites; the
+// transient march is BC-agnostic once the Robin set is frozen).
+// ============================================================================================
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "cryo/plate/sample.hpp"    // makeBoxMesh, generateSamplePlate
+#include "cryo/plate/simulate.hpp"  // the steady oracle for the tie-back
+#include "cryo/plate/transient.hpp"
+#include "golden.hpp"
+
+namespace ct = cryo::testing;
+namespace cp = cryo::plate;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+bool hasCode(const std::vector<cryo::SimWarning>& ws, const char* code) {
+  for (const auto& w : ws)
+    if (w.code == code) return true;
+  return false;
+}
+
+bool sameDoubles(const std::vector<double>& a, const std::vector<double>& b) {
+  if (a.size() != b.size()) return false;
+  if (a.empty()) return true;
+  return std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+}
+
+// Copper cube 10×10×10 mm, 2 mm voxels (5×5×5 solid), allExceptBase h = 200 (Bi ≈ 0.005 —
+// lumped-valid), Tcoolant 300 K. One full-base source, transient-capable copper.
+cp::TransientInput lumpedRig() {
+  cp::TransientInput in;
+  in.plate.mesh = cp::makeBoxMesh({0, 0, 0}, {0.01, 0.01, 0.01});
+  in.plate.voxelSize = 0.002;
+  in.plate.material = {"copper", 390, 8960.0, 385.0};
+  in.plate.hCoolant = 200;
+  in.plate.Tcoolant = 300;
+  in.plate.wettedMode = cryo::WettedMode::AllExceptBase;
+  cryo::HeatSourceRect r;
+  r.x = 0;
+  r.y = 0;
+  r.w = 0.01;
+  r.d = 0.01;
+  r.power = 0;
+  r.label = "block";
+  in.plate.load.sources.push_back(r);
+  // Seed HOT at 5 W (steady), then drop to 0 at t = 0⁺ — the pure decay.
+  in.profiles.push_back({"block", cp::PowerProfile{{{0.0, 5.0}, {0.0, 0.0}}}});
+  return in;
+}
+
+cp::TransientSpec lumpedSpec(double durationS = 30.0, double dtMaxS = 0.25) {
+  cp::TransientSpec spec;
+  spec.durationS = durationS;
+  spec.step.dtMaxS = dtMaxS;
+  return spec;
+}
+
+// --------------------------------------------------------------------------------------------
+// UNIT: PWL evaluation + presets
+// --------------------------------------------------------------------------------------------
+
+void testProfileEval() {
+  // Left continuity across a duplicated-abscissa jump.
+  cp::PowerProfile jump{{{0.0, 5.0}, {0.0, 0.0}}};
+  ct::check(cp::evalProfileLeft(jump, 0.0) == 5.0, "evalLeft: t=0 reads the pre-jump value");
+  ct::check(cp::evalProfileLeft(jump, 0.1) == 0.0, "evalLeft: t>0 reads the post-jump value");
+  cp::PowerProfile ramp{{{0.0, 1.0}, {2.0, 3.0}}};
+  ct::check(cp::evalProfileLeft(ramp, 1.0) == 2.0, "evalLeft: linear interpolation");
+  ct::check(cp::evalProfileLeft(ramp, 2.0) == 3.0, "evalLeft: exact right endpoint");
+  ct::check(cp::evalProfileLeft(ramp, 5.0) == 3.0, "evalLeft: hold beyond the last breakpoint");
+  ct::check(cp::evalProfileLeft(ramp, -1.0) == 1.0, "evalLeft: hold before the first breakpoint");
+  cp::PowerProfile step{{{0.0, 0.0}, {1.0, 0.0}, {1.0, 10.0}, {2.0, 10.0}}};
+  ct::check(cp::evalProfileLeft(step, 1.0) == 0.0, "evalLeft: left limit at an interior jump");
+  ct::check(cp::evalProfileLeft(step, 1.5) == 10.0, "evalLeft: post-jump plateau");
+  ct::check(cp::evalProfileLeft(cp::PowerProfile{}, 1.0) == 0.0, "evalLeft: empty profile = 0");
+
+  const cp::PowerProfile c = cp::constantProfile(42.0);
+  ct::check(c.breakpoints.size() == 1 && cp::evalProfileLeft(c, 9.0) == 42.0,
+            "constantProfile holds everywhere");
+  const cp::PowerProfile pl = cp::pl1Pl2Profile(250.0, 125.0, 10.0);
+  ct::check(cp::evalProfileLeft(pl, 10.0) == 250.0 && cp::evalProfileLeft(pl, 10.5) == 125.0,
+            "pl1Pl2: PL2 through tau, PL1 after");
+  const cp::PowerProfile tr = cp::pulseTrainProfile(10.0, 100.0, 1.0, 0.25, 3.0);
+  ct::check(cp::evalProfileLeft(tr, 0.1) == 100.0, "pulseTrain: high at the head");
+  ct::check(cp::evalProfileLeft(tr, 0.5) == 10.0, "pulseTrain: low after the duty window");
+  ct::check(cp::evalProfileLeft(tr, 1.2) == 100.0, "pulseTrain: high again next period");
+  ct::check(cp::evalProfileLeft(tr, 0.25) == 100.0, "pulseTrain: falling edge is left-continuous");
+}
+
+// --------------------------------------------------------------------------------------------
+// UNIT: schedule
+// --------------------------------------------------------------------------------------------
+
+void testSchedule() {
+  cp::TransientInput in = lumpedRig();
+  in.profiles.clear();
+  in.profiles.push_back({"block", cp::PowerProfile{{{0.0, 1.0}, {0.5, 1.0}, {0.5, 2.0}}}});
+  cp::TransientSpec spec;
+  spec.durationS = 1.0;
+  spec.step.dtMaxS = 0.4;
+  cp::TransientSchedule s = cp::buildTransientSchedule(in, spec);
+  ct::check(s.ok, "schedule: ok");
+  // Segments [0, 0.5] and [0.5, 1.0], each ceil(0.5/0.4) = 2 equal substeps.
+  ct::check(s.totalSteps == 4, "schedule: 2+2 equal substeps",
+            "got " + std::to_string(s.totalSteps));
+  if (s.totalSteps == 4) {
+    ct::check(s.timeS[0] == 0.25 && s.timeS[1] == 0.5 && s.timeS[2] == 0.75 && s.timeS[3] == 1.0,
+              "schedule: exact node times");
+    ct::check(!s.forcedNode[0] && s.forcedNode[1] && !s.forcedNode[2] && s.forcedNode[3],
+              "schedule: forced-node flags at breakpoints");
+  }
+  // Geometric refinement r = 2: two extra nodes at segStart + segDt/4, segDt/2 per segment.
+  spec.step.refineAfterBreakpoint = 2;
+  s = cp::buildTransientSchedule(in, spec);
+  ct::check(s.ok && s.totalSteps == 8, "schedule: refinement adds r nodes per segment",
+            "got " + std::to_string(s.totalSteps));
+  if (s.totalSteps == 8) {
+    ct::check(s.timeS[0] == 0.0625 && s.timeS[1] == 0.125 && s.timeS[2] == 0.25,
+              "schedule: ldexp-exact refined nodes (first segment)");
+    ct::check(s.timeS[4] == 0.5625 && s.timeS[5] == 0.625,
+              "schedule: refined nodes restart after the breakpoint");
+  }
+  // maxSteps cap refuses (never truncates).
+  spec.step.refineAfterBreakpoint = std::nullopt;
+  spec.step.maxSteps = 3;
+  s = cp::buildTransientSchedule(in, spec);
+  ct::check(!s.ok && hasCode(s.warnings, "TRANSIENT_STEP_LIMIT"), "schedule: maxSteps refusal");
+  // Bad spec refuses.
+  cp::TransientSpec bad;
+  bad.durationS = -1;
+  bad.step.dtMaxS = 0.1;
+  s = cp::buildTransientSchedule(in, bad);
+  ct::check(!s.ok && hasCode(s.warnings, "TRANSIENT_BAD_SPEC"), "schedule: bad duration refusal");
+  // Malformed profile refuses (fail closed).
+  cp::TransientInput badProf = lumpedRig();
+  badProf.profiles.clear();
+  badProf.profiles.push_back({"block", cp::PowerProfile{{{1.0, 1.0}, {0.5, 2.0}}}});
+  s = cp::buildTransientSchedule(badProf, lumpedSpec());
+  ct::check(!s.ok && hasCode(s.warnings, "TRANSIENT_BAD_PROFILE"),
+            "schedule: decreasing breakpoint times refuse");
+  // Unmatched label warns but does not refuse.
+  cp::TransientInput unmatched = lumpedRig();
+  unmatched.profiles.push_back({"nosuch", cp::constantProfile(1.0)});
+  s = cp::buildTransientSchedule(unmatched, lumpedSpec());
+  ct::check(s.ok && hasCode(s.warnings, "TRANSIENT_PROFILE_UNMATCHED"),
+            "schedule: unmatched profile label warns, binding ignored");
+}
+
+// --------------------------------------------------------------------------------------------
+// UNIT: CSV compile
+// --------------------------------------------------------------------------------------------
+
+void testCsv() {
+  const std::string csv = "t,power\n0,100\n1,200\n";
+  cp::CsvProfileOutcome a = cp::compileCsvProfile(csv, 2.0, 0.5);
+  ct::check(a.ok, "csv: compiles", a.error);
+  if (a.ok) {
+    ct::check(a.profile.breakpoints.size() == 5, "csv: canonical grid nodes",
+              "got " + std::to_string(a.profile.breakpoints.size()));
+    ct::check(a.profile.breakpoints[0].powerW == 100.0 && a.profile.breakpoints[1].powerW == 150.0 &&
+                  a.profile.breakpoints[2].powerW == 200.0 && a.profile.breakpoints[4].powerW == 200.0,
+              "csv: resampled values (interp + hold)");
+    ct::check(a.profile.breakpoints[4].tS == 2.0, "csv: exact duration endpoint");
+  }
+  // Determinism: same text twice ⇒ identical breakpoints.
+  cp::CsvProfileOutcome b = cp::compileCsvProfile(csv, 2.0, 0.5);
+  bool same = b.ok && b.profile.breakpoints.size() == a.profile.breakpoints.size();
+  if (same)
+    same = std::memcmp(a.profile.breakpoints.data(), b.profile.breakpoints.data(),
+                       a.profile.breakpoints.size() * sizeof(cp::ProfileBreakpoint)) == 0;
+  ct::check(same, "csv: byte-deterministic recompile");
+  // Whitespace delimiters + comments + negative clamp.
+  cp::CsvProfileOutcome c =
+      cp::compileCsvProfile("# comment\n0 50\n0.5\t-25\n1 75\n", 1.0, 0.25);
+  ct::check(c.ok && hasCode(c.warnings, "TRANSIENT_CSV_CLAMPED"), "csv: negative power clamps");
+  // Refusals.
+  ct::check(!cp::compileCsvProfile("t,power\nx,y\nz,w\n", 1.0, 0.5).ok, "csv: non-numeric refuses");
+  ct::check(!cp::compileCsvProfile("0,1\n2,1\n1,1\n", 3.0, 0.5).ok, "csv: decreasing t refuses");
+  ct::check(!cp::compileCsvProfile("", 1.0, 0.5).ok, "csv: empty refuses");
+  // Locale independence witness: '.' decimal always parses; a comma-decimal row tokenizes into
+  // extra fields whose tail is non-numeric junk for that row shape ("3,5" → t=3, p=5) — the
+  // grammar is fixed by construction, not by the C locale.
+  cp::CsvProfileOutcome d = cp::compileCsvProfile("0,0.5\n1,1.5\n", 1.0, 0.5);
+  ct::check(d.ok && d.profile.breakpoints[0].powerW == 0.5, "csv: dot-decimal parse (from_chars)");
+}
+
+// --------------------------------------------------------------------------------------------
+// UNIT: refusal paths
+// --------------------------------------------------------------------------------------------
+
+void testRefusals() {
+  // Material without density/cp (D-E9-6: never silently defaulted).
+  cp::TransientInput in = lumpedRig();
+  in.plate.material = {"copper", 390};
+  cp::TransientResult r = cp::runTransient(in, lumpedSpec());
+  ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_MATERIAL_INCAPABLE"),
+            "refusal: steady-only material");
+  // Channels are deferred past α.
+  in = lumpedRig();
+  cryo::ChannelFlowSpec ch;
+  ch.refrigerant = "R134a";
+  ch.mdotTotal = 0.01;
+  ch.inletPressure = 2e5;
+  ch.inletEnthalpy = 2e5;
+  in.plate.channels = ch;
+  r = cp::runTransient(in, lumpedSpec());
+  ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_UNSUPPORTED_MODE"), "refusal: channel modes");
+  // TEC rigs are deferred past α.
+  in = lumpedRig();
+  cryo::TecStageSpec tec;
+  tec.qMax = 60;
+  tec.dtMax = 68;
+  tec.iMax = 6;
+  tec.vMax = 15;
+  tec.thRef = 300;
+  tec.current = 3;
+  in.plate.load.sources[0].tec = tec;
+  r = cp::runTransient(in, lumpedSpec());
+  ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_UNSUPPORTED_MODE"), "refusal: TEC rig");
+  // solveFor is ignored with an info warning (march proceeds).
+  in = lumpedRig();
+  in.plate.solveFor = cryo::SolveForSpec{"block", 400.0};
+  r = cp::runTransient(in, lumpedSpec(1.0, 0.5));
+  ct::check(r.ok && hasCode(r.warnings, "TRANSIENT_SOLVEFOR_IGNORED"),
+            "refusal: solveFor ignored, march proceeds");
+  // Structural steps × cells ceiling.
+  in = lumpedRig();
+  cp::TransientSpec spec = lumpedSpec();
+  spec.maxStepCellProduct = 1;
+  r = cp::runTransient(in, spec);
+  ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_STEP_LIMIT"),
+            "refusal: maxStepCellProduct ceiling");
+}
+
+// --------------------------------------------------------------------------------------------
+// (a) Lumped-capacitance exponential decay
+// --------------------------------------------------------------------------------------------
+
+void testLumpedDecay() {
+  const cp::TransientInput in = lumpedRig();
+  const cp::TransientSpec spec = lumpedSpec();
+  const cp::TransientResult r = cp::runTransient(in, spec);
+  ct::check(r.ok, "lumped: march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  ct::check(r.timeS.size() == 121, "lumped: 120 steps + seed",
+            "got " + std::to_string(r.timeS.size()));
+
+  // τ = ρcpV/(hA): V = 125·(2 mm)³, A = 125 wetted faces·(2 mm)² (5 exposed faces of the 5³
+  // cube), h = 200 ⇒ τ = 3.4496e6·1e-6 / (200·5e-4) = 34.496 s.
+  const double rhoCp = 8960.0 * 385.0;
+  const double V = 125.0 * 8e-9;
+  const double A = 125.0 * 4e-6;
+  const double tau = rhoCp * V / (200.0 * A);
+  const double Tf = 300.0;
+  const double theta0 = r.TmaxK[0] - Tf;
+  ct::check(theta0 > 20.0, "lumped: hot seed (steady at 5 W)",
+            "theta0 = " + std::to_string(theta0));
+  double worstRel = 0;
+  for (std::size_t i = 1; i < r.timeS.size(); ++i) {
+    const double expect = theta0 * std::exp(-r.timeS[i] / tau);
+    const double got = r.TmaxK[i] - Tf;
+    const double rel = std::abs(got - expect) / std::max(expect, 1e-9);
+    if (rel > worstRel) worstRel = rel;
+  }
+  // Backward-Euler first-order error at dt/τ ≈ 0.0072 plus the Bi ≈ 0.005 lumped-model error:
+  // measured worst-of-series ≈ sub-percent; pinned at 2% (regression gate, not an accuracy claim).
+  ct::check(worstRel < 0.02, "lumped: exp decay vs closed form (2%)",
+            "worst rel = " + std::to_string(worstRel));
+  ct::check(r.TmaxK.back() - Tf < 0.45 * theta0 && r.TmaxK.back() - Tf > 0.38 * theta0,
+            "lumped: ~e^{-0.87} remains at t = 30 s");
+}
+
+// --------------------------------------------------------------------------------------------
+// (b) 1-D semi-infinite constant-flux slab + (c) energy ledger
+// --------------------------------------------------------------------------------------------
+
+void testSemiInfiniteSlab() {
+  cp::TransientInput in;
+  in.plate.mesh = cp::makeBoxMesh({0, 0, 0}, {0.04, 0.04, 0.02});
+  in.plate.voxelSize = 0.001;
+  in.plate.material = {"copper", 390, 8960.0, 385.0};
+  in.plate.hCoolant = 1e-3;  // near-adiabatic far boundary (semi-infinite posture)
+  in.plate.Tcoolant = 300;
+  in.plate.wettedMode = cryo::WettedMode::AllExceptBase;
+  // The ledger gate (c) measures the BE ACCOUNTING identity, which holds exactly up to the CG
+  // residual — tighten the solver so the check is not floored by the default 1e-6 CG stop
+  // (measured: worst relError 2.7e-3 at tol 1e-6, driven by ‖b‖'s huge mass terms).
+  in.plate.tolerance = 1e-10;
+  cryo::HeatSourceRect r;
+  r.x = 0;
+  r.y = 0;
+  r.w = 0.04;
+  r.d = 0.04;
+  r.power = 0;
+  r.label = "flux";
+  in.plate.load.sources.push_back(r);
+  const double P = 800.0;  // q″ = 5e5 W/m² over the full 40×40 mm base
+  in.profiles.push_back({"flux", cp::stepProfile(0.0, P, 0.0)});
+
+  cp::TransientSpec spec;
+  spec.durationS = 0.5;
+  spec.step.dtMaxS = 0.0025;  // 200 steps
+  spec.frames.keyframeStride = 1;
+  const cp::TransientResult res = cp::runTransient(in, spec);
+  ct::check(res.ok, "slab: march ok", res.error.value_or(""));
+  if (!res.ok) return;
+
+  const auto& g = res.lastStep.grid;
+  ct::check(g.nx == 40 && g.ny == 40 && g.nz == 20, "slab: expected grid",
+            std::to_string(g.nx) + "x" + std::to_string(g.ny) + "x" + std::to_string(g.nz));
+  const double k = 390.0;
+  const double rhoCp = 8960.0 * 385.0;
+  const double alpha = k / rhoCp;
+  const double qpp = P / (0.04 * 0.04);
+  const double dx = 0.001;
+
+  // ΔT(x, t) = (q″/k)·[2√(αt/π)·e^{−x²/4αt} − x·erfc(x/(2√(αt)))], probed on the center
+  // column at cell centers x = (j + 0.5)·dx above the loaded base. Discretization (1 mm
+  // voxels, volumetric first-cell load) + BE dt error measured ≈ small %, pinned at 5% of the
+  // surface ΔT scale (6% for the loaded cell itself).
+  const auto probe = [&](const std::vector<float>& T, double t, const char* tag) {
+    const double scale = (qpp / k) * 2.0 * std::sqrt(alpha * t / kPi);  // surface ΔT
+    const int ci = g.nx / 2, cj = g.ny / 2;
+    for (int layer : {0, 2, 5, 10}) {
+      const std::size_t idx = static_cast<std::size_t>(ci) +
+                              static_cast<std::size_t>(g.nx) *
+                                  (static_cast<std::size_t>(cj) +
+                                   static_cast<std::size_t>(g.ny) * static_cast<std::size_t>(layer));
+      const double x = (static_cast<double>(layer) + 0.5) * dx;
+      const double s = 2.0 * std::sqrt(alpha * t);
+      const double expect =
+          (qpp / k) * (2.0 * std::sqrt(alpha * t / kPi) * std::exp(-(x * x) / (s * s)) -
+                       x * std::erfc(x / s));
+      const double got = static_cast<double>(T[idx]) - 300.0;
+      const double tol = (layer == 0 ? 0.06 : 0.05) * scale;
+      ct::check(std::abs(got - expect) < tol,
+                std::string(tag) + ": erfc profile at layer " + std::to_string(layer),
+                "got dT=" + std::to_string(got) + " expect=" + std::to_string(expect) +
+                    " tol=" + std::to_string(tol));
+    }
+  };
+  probe(res.lastStep.T, 0.5, "slab t=0.5");
+  // Mid-march field via the dense keyframe ring (stride 1): step 100 = t 0.25.
+  const cp::TransientKeyframe* mid = nullptr;
+  for (const auto& kf : res.keyframes)
+    if (kf.stepIndex == 100) mid = &kf;
+  ct::check(mid != nullptr, "slab: dense ring holds the mid keyframe");
+  if (mid != nullptr) {
+    std::vector<float> midT(mid->T.size());
+    for (std::size_t i = 0; i < mid->T.size(); ++i) midT[i] = static_cast<float>(mid->T[i]);
+    probe(midT, 0.25, "slab t=0.25");
+  }
+
+  // (c) per-step energy ledger: the discrete BE identity holds to CG accuracy every step.
+  double worst = 0;
+  for (std::size_t i = 1; i < res.energyLedger.size(); ++i)
+    worst = std::max(worst, res.energyLedger[i].relError);
+  ct::check(worst < 1e-5, "ledger: per-step BE energy identity (1e-5)",
+            "worst relError = " + std::to_string(worst));
+  // The ledger terms are physically sensible: net in ≈ stored (near-adiabatic boundary).
+  const auto& led = res.energyLedger.back();
+  ct::check(led.qInW > 799.0 && std::abs(led.qOutW) < 1.0, "ledger: qIn/qOut magnitudes");
+}
+
+// --------------------------------------------------------------------------------------------
+// (d) steady-limit tie-back
+// --------------------------------------------------------------------------------------------
+
+void testSteadyTieBack() {
+  // The E0 sample-plate rig (solvefor fixture shape) with a 100 → 340 W step at t = 0.
+  cryo::PlateSimInput pin;
+  pin.mesh = cp::generateSamplePlate();
+  pin.voxelSize = 0.002;
+  pin.material = {"copper", 390, 8960.0, 385.0};
+  pin.hCoolant = 5000;
+  pin.Tcoolant = 250;
+  pin.wettedMode = cryo::WettedMode::InternalChannels;
+  cryo::HeatSourceRect r;
+  r.x = 0.015;
+  r.y = 0.01;
+  r.w = 0.026;
+  r.d = 0.033;
+  r.power = 340;
+  r.label = "die";
+  r.contactResistance = 20;
+  pin.load.sources.push_back(r);
+
+  cp::TransientInput in;
+  in.plate = pin;
+  in.profiles.push_back({"die", cp::stepProfile(100.0, 340.0, 0.0)});
+  cp::TransientSpec spec;
+  spec.durationS = 600.0;
+  spec.step.dtMaxS = 2.0;
+  const cp::TransientResult res = cp::runTransient(in, spec);
+  ct::check(res.ok, "tieback: march ok", res.error.value_or(""));
+  if (!res.ok) return;
+
+  const cryo::PlateSimResult steady = cp::simulatePlate(pin, std::nullopt);
+  ct::check(steady.ok, "tieback: steady oracle ok");
+  ct::check(res.lastStep.T.size() == steady.T.size(), "tieback: field sizes match");
+  double worst = 0;
+  for (std::size_t i = 0; i < steady.T.size(); ++i) {
+    const double a = static_cast<double>(res.lastStep.T[i]);
+    const double b = static_cast<double>(steady.T[i]);
+    if (std::isfinite(a) && std::isfinite(b)) worst = std::max(worst, std::abs(a - b));
+    else
+      ct::check(std::isfinite(a) == std::isfinite(b), "tieback: NaN mask matches");
+  }
+  // exp(−600/τ) is negligible for this rig; the residual floor is the CG tolerance. Pinned at
+  // 5e-3 K on |ΔT|∞ (measured well below).
+  ct::check(worst < 5e-3, "tieback: |T − steady|inf at t = 600 s",
+            "worst = " + std::to_string(worst) + " K");
+  ct::check(std::abs(res.lastStep.Tmax - steady.Tmax) < 5e-3, "tieback: Tmax matches steady");
+
+  // A CONSTANT profile holds the steady seed exactly (the BE fixed point IS the steady field).
+  // Tight CG stop so the hold check is not floored by the default tolerance (measured drift
+  // 1.5e-5 K over 10 steps at tol 1e-6 — pure solver noise, not physics).
+  cp::TransientInput hold;
+  hold.plate = pin;
+  hold.plate.tolerance = 1e-9;
+  hold.profiles.push_back({"die", cp::constantProfile(340.0)});
+  cp::TransientSpec holdSpec;
+  holdSpec.durationS = 5.0;
+  holdSpec.step.dtMaxS = 0.5;
+  holdSpec.frames.keyframeStride = 1;  // final-step field in f64 (lastStep.T is f32 BY CONTRACT)
+  const cp::TransientResult hres = cp::runTransient(hold, holdSpec);
+  ct::check(hres.ok, "tieback: constant-profile march ok");
+  if (hres.ok) {
+    const auto& first = hres.keyframes.front().T;
+    const auto& final_ = hres.keyframes.back().T;
+    ct::check(hres.keyframes.back().stepIndex == 10, "tieback: dense ring reaches the final step");
+    double drift = 0;
+    for (std::size_t i = 0; i < final_.size(); ++i) {
+      const double a = final_[i];
+      const double b = first[i];
+      if (std::isfinite(a) && std::isfinite(b)) drift = std::max(drift, std::abs(a - b));
+    }
+    ct::check(drift < 1e-6, "tieback: constant profile holds the steady seed (1e-6 K, f64)",
+              "drift = " + std::to_string(drift) + " K");
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// (e) byte-replay across runs and thread counts (D-N5)
+// --------------------------------------------------------------------------------------------
+
+void compareResults(const cp::TransientResult& a, const cp::TransientResult& b,
+                    const std::string& tag, bool compareFrames = true) {
+  ct::check(a.ok == b.ok && a.cancelled == b.cancelled, tag + ": flags equal");
+  ct::check(sameDoubles(a.timeS, b.timeS), tag + ": timeS byte-equal");
+  ct::check(sameDoubles(a.TmaxK, b.TmaxK), tag + ": TmaxK byte-equal");
+  ct::check(sameDoubles(a.TbaseAvgK, b.TbaseAvgK), tag + ": TbaseAvgK byte-equal");
+  ct::check(sameDoubles(a.residual, b.residual), tag + ": residual byte-equal");
+  bool ledger = a.energyLedger.size() == b.energyLedger.size();
+  if (ledger && !a.energyLedger.empty())
+    ledger = std::memcmp(a.energyLedger.data(), b.energyLedger.data(),
+                         a.energyLedger.size() * sizeof(cp::TransientLedgerStep)) == 0;
+  ct::check(ledger, tag + ": energy ledger byte-equal");
+  bool tj = a.TjBySource.size() == b.TjBySource.size();
+  for (std::size_t j = 0; tj && j < a.TjBySource.size(); ++j)
+    tj = a.TjBySource[j].label == b.TjBySource[j].label &&
+         sameDoubles(a.TjBySource[j].TjK, b.TjBySource[j].TjK);
+  ct::check(tj, tag + ": TjBySource byte-equal");
+  if (compareFrames) {
+    bool frames = a.keyframes.size() == b.keyframes.size();
+    for (std::size_t j = 0; frames && j < a.keyframes.size(); ++j)
+      frames = a.keyframes[j].stepIndex == b.keyframes[j].stepIndex &&
+               a.keyframes[j].tS == b.keyframes[j].tS &&
+               sameDoubles(a.keyframes[j].T, b.keyframes[j].T);
+    ct::check(frames, tag + ": keyframes byte-equal");
+  }
+  bool lastT = a.lastStep.T.size() == b.lastStep.T.size();
+  if (lastT && !a.lastStep.T.empty())
+    lastT = std::memcmp(a.lastStep.T.data(), b.lastStep.T.data(),
+                        a.lastStep.T.size() * sizeof(float)) == 0;
+  ct::check(lastT, tag + ": lastStep field byte-equal");
+}
+
+void testByteReplay() {
+  const cp::TransientInput in = lumpedRig();
+  const cp::TransientSpec spec = lumpedSpec();
+  const cp::TransientResult r1 = cp::runTransient(in, spec, {}, std::nullopt, nullptr, 1);
+  const cp::TransientResult r2 = cp::runTransient(in, spec, {}, std::nullopt, nullptr, 1);
+  compareResults(r1, r2, "replay same-thread");
+  const cp::TransientResult r4 = cp::runTransient(in, spec, {}, std::nullopt, nullptr, 4);
+  compareResults(r1, r4, "replay thread-count 1 vs 4 (D-N5)");
+}
+
+// --------------------------------------------------------------------------------------------
+// (f) keyframe re-march byte-equality
+// --------------------------------------------------------------------------------------------
+
+void testRemarch() {
+  const cp::TransientInput in = lumpedRig();
+  // Dense reference: every step is a keyframe.
+  cp::TransientSpec dense = lumpedSpec();
+  dense.frames.keyframeStride = 1;
+  const cp::TransientResult ref = cp::runTransient(in, dense);
+  ct::check(ref.ok && ref.keyframes.size() == 121, "remarch: dense ring complete",
+            "frames = " + std::to_string(ref.keyframes.size()));
+  // Sparse ring: a tiny byte budget (~4 frames of 125-cell fields).
+  cp::TransientSpec sparse = lumpedSpec();
+  sparse.frames.budgetBytes = 4400;
+  const cp::TransientResult got = cp::runTransient(in, sparse);
+  ct::check(got.ok, "remarch: sparse march ok");
+  ct::check(got.keyframes.size() < 10, "remarch: ring actually decimated",
+            "frames = " + std::to_string(got.keyframes.size()));
+  // Series byte-equality (frames excluded — the rings differ BY DESIGN) witnesses that the
+  // ring budget cannot change the march itself.
+  compareResults(ref, got, "remarch dense-vs-sparse series", /*compareFrames=*/false);
+  for (int64_t k : {int64_t{57}, int64_t{99}, int64_t{120}, int64_t{0}}) {
+    const std::vector<double> field = cp::remarchFieldAtStep(in, sparse, got, k);
+    ct::check(!field.empty(), "remarch: field produced at k=" + std::to_string(k));
+    if (field.empty()) continue;
+    const auto& refT = ref.keyframes[static_cast<std::size_t>(k)].T;
+    ct::check(sameDoubles(field, refT),
+              "remarch: byte-equal field at k=" + std::to_string(k));
+  }
+}
+
+// --------------------------------------------------------------------------------------------
+// (g) cancel-at-step-k partial result
+// --------------------------------------------------------------------------------------------
+
+void testCancel() {
+  const cp::TransientInput in = lumpedRig();
+  const cp::TransientSpec spec = lumpedSpec();
+  int64_t calls = 0;
+  const cp::TransientResult r = cp::runTransient(
+      in, spec,
+      [&](int64_t stepIndex, int64_t totalSteps, double, const cp::TransientStepScalars&) {
+        calls++;
+        ct::check(totalSteps == 120, "cancel: totalSteps reported");
+        return stepIndex < 7;  // cancel AT step 7
+      });
+  ct::check(r.cancelled && r.ok, "cancel: cancelled flag, ok partial");
+  ct::check(calls == 7, "cancel: callback stops the march", "calls = " + std::to_string(calls));
+  ct::check(r.timeS.size() == 8, "cancel: series = seed + 7 completed steps",
+            "got " + std::to_string(r.timeS.size()));
+  ct::check(r.lastStep.ok, "cancel: lastStep finalized");
+  ct::check(!r.keyframes.empty() && r.keyframes.front().stepIndex == 0,
+            "cancel: seed keyframe retained");
+  for (const auto& kf : r.keyframes)
+    ct::check(kf.stepIndex <= 7, "cancel: no keyframe past the cancel step");
+  // The partial result still re-marches.
+  const std::vector<double> f = cp::remarchFieldAtStep(in, spec, r, 5);
+  ct::check(!f.empty(), "cancel: partial result re-marches");
+}
+
+// --------------------------------------------------------------------------------------------
+// Readouts: junction limit crossing on the heat-up rig
+// --------------------------------------------------------------------------------------------
+
+void testLimitReadouts() {
+  // Heat-up: seed cold (0 W), step to 5 W; the lumped block rises toward Tf + 50 K.
+  cp::TransientInput in = lumpedRig();
+  in.profiles.clear();
+  in.profiles.push_back({"block", cp::stepProfile(0.0, 5.0, 0.0)});
+  cp::TransientSpec spec = lumpedSpec(60.0, 0.25);
+  spec.junctionLimitK = 325.0;  // half the 50 K rise ⇒ crossed near t = τ·ln 2
+  const cp::TransientResult r = cp::runTransient(in, spec);
+  ct::check(r.ok, "limit: march ok");
+  if (!r.ok) return;
+  ct::check(r.timeToLimitS.has_value(), "limit: timeToLimitS present");
+  if (r.timeToLimitS.has_value()) {
+    const double tau = 34.496;
+    const double expect = tau * std::log(2.0);  // continuous lumped estimate ≈ 23.9 s
+    // The PEAK-anchored Tj crosses slightly before the lumped-mean estimate (the loaded base
+    // runs ~Bi·ΔT hotter); 10% brackets that plus the BE dt error.
+    ct::check(std::abs(*r.timeToLimitS - expect) < 0.10 * expect,
+              "limit: crossing near τ·ln2 (10%)",
+              "got " + std::to_string(*r.timeToLimitS) + " expect " + std::to_string(expect));
+  }
+  ct::check(r.timeAboveLimitS.has_value(), "limit: timeAboveLimitS present");
+  if (r.timeAboveLimitS.has_value() && r.timeToLimitS.has_value())
+    ct::check(std::abs((60.0 - *r.timeToLimitS) - *r.timeAboveLimitS) < 0.3,
+              "limit: timeAbove ≈ duration − timeToLimit (monotone rise)");
+  ct::check(std::isfinite(r.peakTjK) && r.peakTjK > 325.0, "limit: peakTjK above the limit");
+  ct::check(!r.timeToCHFS.has_value(), "limit: no CHF readout on a non-pool rig");
+  // The seed of a 0 W profile is the cold plate — timeToLimit 0 sanity on a low limit.
+  cp::TransientSpec low = spec;
+  low.junctionLimitK = 299.0;
+  const cp::TransientResult r2 = cp::runTransient(in, low);
+  ct::check(r2.ok && r2.timeToLimitS.has_value() && *r2.timeToLimitS == 0.0,
+            "limit: seed already above ⇒ timeToLimitS = 0");
+}
+
+}  // namespace
+
+int main() {
+  testProfileEval();
+  testSchedule();
+  testCsv();
+  testRefusals();
+  testLumpedDecay();
+  testSemiInfiniteSlab();
+  testSteadyTieBack();
+  testByteReplay();
+  testRemarch();
+  testCancel();
+  testLimitReadouts();
+  return ct::exitCode();
+}

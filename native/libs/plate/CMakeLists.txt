@@ -116,7 +116,7 @@ if(CRYO_BUILD_TESTS)
       satTable correlations wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
       robin flooded flooded_golden level
-      singlephase_unit supercritical_unit solvefor ihs)
+      singlephase_unit supercritical_unit solvefor ihs transient)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()
