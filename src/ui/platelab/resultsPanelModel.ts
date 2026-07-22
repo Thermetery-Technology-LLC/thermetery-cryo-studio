@@ -13,6 +13,7 @@ import type {
   BindingConstraint,
   ChannelResult,
   ContactSourceResult,
+  CoupledForwardLoop,
   FloodedChargeResult,
   PlateChannelsResult,
   PlateSimResult,
@@ -41,6 +42,14 @@ import { junctionEstimates } from './geometry';
 import { BATH_SELECTIONS } from './platePanelModel';
 
 export type PlateResultTone = 'default' | 'hot' | 'ok' | 'warning' | 'critical';
+
+// D-V6-2: loop-capacity / turndown-floor row tooltips. Byte-mirrored with the native
+// results_panel_model.cpp constants; both literals are manifest-pinned (bathStringParity.json).
+// The turndown floor is a NUMERIC solver limit (the lowest cycle-convergent load), NOT a validated
+// compressor minimum-capacity — a real machine's practical floor is higher.
+const LOOP_CAPACITY_TOOLTIP =
+  'Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle sustains sub-critically.';
+const TURNDOWN_FLOOR_TOOLTIP = 'Numeric solver limit, not a validated compressor minimum.';
 
 export interface PlateResultRow {
   label: string;
@@ -123,9 +132,31 @@ export interface PlateSolveForPresentation {
   advisory: string | null;
 }
 
+/**
+ * D-V6-2/D-V6-3: coupled-FORWARD loop readout — the HONEST floated cold-loop operating point of a
+ * plain (non-solve-for) From-cycle flooded-pool run. Present-IFF the store's `poolFromCycle`
+ * provenance AND the result carried `forwardLoop` (the coupled-forward FEASIBLE path). `title` is a
+ * composed, load-qualified header ("Pool state (at N W)") — the D-V6-5 coherence fix that names WHICH
+ * load the pool describes, so it cannot be confused with any solve-for bisection convergence.
+ */
+export interface PlateForwardLoopPresentation {
+  /** Composed load-qualified section header ("Pool state (at N W)"). Manifest-exempt (composed). */
+  title: string;
+  rows: PlateResultRow[];
+}
+
 export interface PlateResultsReadyPresentation {
   kind: 'ready';
   main: PlateResultRow[];
+  /**
+   * D-V6-5: critical-severity warnings on a SUCCESSFUL (ok:true) result — rendered as a banner near
+   * the headline so a confident "T max" value never sits above a buried critical caveat (the
+   * inspect-forward-honesty A4/C2 gap). null when the result carries no critical warning; the full
+   * warning list below the panel is unchanged (the banner is additive, not a replacement).
+   */
+  criticalBanner: SimWarning[] | null;
+  /** D-V6-2/D-V6-3: coupled-forward loop readout — present-IFF poolFromCycle AND `forwardLoop`. */
+  forwardLoop: PlateForwardLoopPresentation | null;
   junctions: PlateResultRow[];
   /** null means the optional result field was absent; [] preserves a present empty field. */
   contacts: PlateResultRow[] | null;
@@ -313,6 +344,28 @@ function solveForPresentation(sfr: SolveForResult): PlateSolveForPresentation {
         cycleConverged ? 'default' : 'warning',
       ),
     );
+    // D-V6-2: the stage-1 loop capacity ceiling x + the turndown floor — first-class readouts.
+    // These are CYCLE-ONLY stage-1 quantities (the feasible interval [turndown, capacity]) that hold
+    // regardless of whether the FINAL allowable re-solve converged, so they are NOT gated by the
+    // cycleConverged em-dash suppression above (which guards only the diverged-iterate pool rows).
+    // Present-IFF the engine set them: capacity when the loop capped below the search cap; the
+    // turndown floor when finite. The capacity is a Q_total (total imposed load), NOT the
+    // designated-source allowable — the tooltip states this.
+    if (sfr.loop.capacity !== undefined) {
+      rows.push(
+        plainRow('Loop capacity', `${fmt(sfr.loop.capacity, 0)} W`, 'default', LOOP_CAPACITY_TOOLTIP),
+      );
+    }
+    if (sfr.loop.turndownFloor !== undefined) {
+      rows.push(
+        plainRow(
+          'Loop turndown floor',
+          `${fmt(sfr.loop.turndownFloor, 0)} W`,
+          'default',
+          TURNDOWN_FLOOR_TOOLTIP,
+        ),
+      );
+    }
   }
   rows.push(
     plainRow('Method', sfr.method === 'affine' ? 'affine (closed form)' : 'bisection'),
@@ -601,6 +654,34 @@ function tecPresentation(
   return null;
 }
 
+// D-V6-2/D-V6-3/D-V6-5: the coupled-forward loop readout — the honest floated cold-loop operating
+// point of a plain From-cycle flooded-pool run at the imposed load. The section header is a composed,
+// load-qualified string ("Pool state (at N W)") so it names the load it describes (the two-"converged"
+// coherence fix — this pool is the operating point at N W, distinct from any solve-for bisection).
+// The pool rows reuse the coupled loop-block labels + the same !cycleConverged em-dash suppression;
+// on the feasible forward path the cycle always converged, but the suppression is mirrored for
+// robustness. `capacity` rides only when cheaply known (absent on the forward path — a forward run
+// does one cycle solve, not the stage-1 bisection).
+function forwardLoopPresentation(
+  loop: CoupledForwardLoop,
+  totalPower: number,
+): PlateForwardLoopPresentation {
+  const cycleConverged = loop.cycleConverged;
+  const rows: PlateResultRow[] = [
+    plainRow('Pool pressure', cycleConverged ? fmtP(loop.poolPressure) : '—'),
+    plainRow('Pool temperature', cycleConverged ? fmtT(loop.poolTemp) : '—'),
+    plainRow(
+      'Cycle residual',
+      Number.isFinite(loop.cycleResidual) ? loop.cycleResidual.toExponential(2) : '—',
+      cycleConverged ? 'default' : 'warning',
+    ),
+  ];
+  if (loop.capacity !== undefined) {
+    rows.push(plainRow('Loop capacity', `${fmt(loop.capacity, 0)} W`, 'default', LOOP_CAPACITY_TOOLTIP));
+  }
+  return { title: `Pool state (at ${fmt(totalPower, 0)} W)`, rows };
+}
+
 export function presentPlateResults(
   result: PlateSimResult | null,
   running: boolean,
@@ -619,9 +700,20 @@ export function presentPlateResults(
       warnings: [...result.warnings],
     };
   }
+  // D-V6-5: critical warnings on a SUCCESSFUL result ride a banner near the headline; null when none.
+  const criticalWarnings = result.warnings.filter((w) => w.severity === 'critical');
   return {
     kind: 'ready',
     main: mainRows(result),
+    criticalBanner: criticalWarnings.length > 0 ? criticalWarnings : null,
+    // D-V6-2/D-V6-3: the coupled-forward loop section — keyed on the store's `poolFromCycle`
+    // provenance (the presenter is its FIRST reader; it was write-only until v0.6) AND the result's
+    // post-assigned `forwardLoop` (present-IFF the coupled-forward feasible path). Both must hold: a
+    // plate-local forward run carries no forwardLoop, and a non-From-cycle pool never sets poolFromCycle.
+    forwardLoop:
+      provenance?.poolFromCycle && result.forwardLoop
+        ? forwardLoopPresentation(result.forwardLoop, result.totalPower)
+        : null,
     junctions: junctionRows(result, provenance),
     contacts: result.contactSources
       ? result.contactSources.flatMap((entry, index) => contactRows(entry, index))

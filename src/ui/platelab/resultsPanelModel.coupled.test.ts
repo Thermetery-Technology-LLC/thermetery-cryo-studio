@@ -20,7 +20,8 @@ import { deriveImportedMesh } from '../../store/plateMeshState';
 import { compileGraph } from '../../domain/graph/compile';
 import type { PartEdge, PartNode } from '../../store/graphTypes';
 import { runCoupledPlateSim } from '../../engine/coupled';
-import { fmtP, fmtT } from '../units';
+import type { PlateResultPresentationProvenance } from '../../store/plateMeshState';
+import { fmt, fmtP, fmtT } from '../units';
 import {
   presentPlateResults,
   type PlateResultRow,
@@ -105,9 +106,10 @@ beforeAll(async () => {
 }, 120_000);
 
 function rigInput(
-  solveForLabel: string,
+  solveForLabel: string | null,
   maxJunctionTemp: number,
   sources: typeof RIG_SOURCES = RIG_SOURCES,
+  opts: { floodVaporH?: number; floodLevel?: number } = {},
 ): PlateSimInput {
   return {
     mesh,
@@ -116,12 +118,25 @@ function rigInput(
     hCoolant: 6000,
     Tcoolant: 203.35,
     wettedMode: 'floodedPool',
-    floodLevel: 0.8,
-    floodVaporH: 40,
+    floodLevel: opts.floodLevel ?? 0.8,
+    floodVaporH: opts.floodVaporH ?? 40,
     load: { sources: sources.map((s) => ({ ...s })) },
     ihsBlock: { ...RIG_IHS },
     flooded: { refrigerant: 'R1150', pressure: 300000 }, // seed — overridden per candidate
-    solveFor: { label: solveForLabel, maxJunctionTemp },
+    // solveFor absent ⇒ the D-V6-3 coupled-forward run (the store gate drops the solveFor requirement).
+    ...(solveForLabel === null ? {} : { solveFor: { label: solveForLabel, maxJunctionTemp } }),
+  };
+}
+
+// A From-cycle presentation provenance — poolFromCycle is the presenter's forward-loop reader signal
+// (write-only until v0.6). The store sets it for a floodedPool + fromCycle + resolved-pool run.
+function fromCycleProvenance(input: PlateSimInput): PlateResultPresentationProvenance {
+  return {
+    loadSources: input.load.sources.map((s) => ({ ...s })),
+    channelsCorrelation: null,
+    channelCycleContext: null,
+    bathFluid: null,
+    poolFromCycle: true,
   };
 }
 
@@ -215,4 +230,103 @@ describe('coupled solve-for-power presentation (D-V5-5)', () => {
     expect(residual.value).toBe(sfr!.loop!.cycleResidual.toExponential(2));
     expect(residual.tone).toBe('warning');
   }, 180_000);
+});
+
+// D-V6-2/D-V6-3/D-V6-5 presentation — the two-stage loop-capacity readouts, the coupled-forward
+// loop section (keyed on poolFromCycle), the overload refusal, and the ok:true critical banner. All
+// through REAL runCoupledPlateSim runs on the SHIPPING-DEFAULT rig shape (floodVaporH = 0, level 0.5);
+// hand-assembled coupled/loop state remains BANNED (the 0.4.2 lesson).
+describe('coupled two-stage / forward-honesty presentation (D-V6-2/D-V6-3/D-V6-5)', () => {
+  const soleDie = (power: number) => [{ ...RIG_SOURCES[0], power }];
+
+  it('a loop-limited solve-for renders the Loop capacity + Loop turndown floor rows (D-V6-2)', () => {
+    const input = rigInput('GPU die', 358.15, RIG_SOURCES, { floodVaporH: 0, floodLevel: 0.5 });
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    // Real-run sanity: the loop block carries the stage-1 capacity ceiling + the turndown floor.
+    expect(sfr?.loop?.capacity).toBeDefined();
+    expect(sfr?.loop?.turndownFloor).toBeDefined();
+
+    const view = solveForOf(r);
+    const capacity = namedRow(view.rows, 'Loop capacity');
+    expect(capacity.value).toBe(`${fmt(sfr!.loop!.capacity!, 0)} W`);
+    // The tooltip states the capacity is a Q_total (imposed-load ceiling), NOT the allowable.
+    expect(capacity.tooltip).toBe(
+      'Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle sustains sub-critically.',
+    );
+    const turndown = namedRow(view.rows, 'Loop turndown floor');
+    expect(turndown.value).toBe(`${fmt(sfr!.loop!.turndownFloor!, 0)} W`);
+    // The turndown floor is labeled a numeric solver limit, not a validated compressor minimum.
+    expect(turndown.tooltip).toBe('Numeric solver limit, not a validated compressor minimum.');
+  }, 240_000);
+
+  it('a coupled-forward FEASIBLE run renders the load-labeled Pool state section, keyed on poolFromCycle (D-V6-3/5)', () => {
+    // A sole 50 W die sits well within [turndown ≈ 2.25, ≈ 329 W]: a feasible forward run with the
+    // honest floated pool. No solve-for (a forward run), so no solveForResult; forwardLoop attaches.
+    const input = rigInput(null, 0, soleDie(50), { floodVaporH: 0, floodLevel: 0.5 });
+    expect(input.solveFor).toBeUndefined();
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    expect(r.ok).toBe(true);
+    expect(r.forwardLoop).toBeDefined();
+    expect(r.forwardLoop!.cycleConverged).toBe(true);
+
+    const view = presentPlateResults(r, false, fromCycleProvenance(input));
+    if (view.kind !== 'ready') throw new Error(`expected ready, got ${view.kind}`);
+    expect(view.forwardLoop).not.toBeNull();
+    // The section header names the imposed load it describes (the two-"converged" coherence fix).
+    expect(view.forwardLoop!.title).toBe(`Pool state (at ${fmt(r.totalPower, 0)} W)`);
+    // The pool rows format the REAL floated operating point through the same units helpers.
+    expect(namedRow(view.forwardLoop!.rows, 'Pool pressure').value).toBe(fmtP(r.forwardLoop!.poolPressure));
+    expect(namedRow(view.forwardLoop!.rows, 'Pool temperature').value).toBe(fmtT(r.forwardLoop!.poolTemp));
+    expect(namedRow(view.forwardLoop!.rows, 'Cycle residual').value).toBe(
+      r.forwardLoop!.cycleResidual.toExponential(2),
+    );
+    // A forward run does ONE cycle solve (no stage-1 bisection) ⇒ capacity absent ⇒ no Loop capacity row.
+    expect(r.forwardLoop!.capacity).toBeUndefined();
+    expect(view.forwardLoop!.rows.find((row) => row.label === 'Loop capacity')).toBeUndefined();
+    // The poolFromCycle READER gate: the same result WITHOUT the provenance flag shows no section.
+    const notFromCycle = presentPlateResults(r, false, {
+      ...fromCycleProvenance(input),
+      poolFromCycle: false,
+    });
+    if (notFromCycle.kind !== 'ready') throw new Error('expected ready');
+    expect(notFromCycle.forwardLoop).toBeNull();
+    const nullProv = presentPlateResults(r, false, null);
+    if (nullProv.kind !== 'ready') throw new Error('expected ready');
+    expect(nullProv.forwardLoop).toBeNull();
+  }, 180_000);
+
+  it('a coupled-forward OVERLOAD refuses via the failed path with LOOP_CAPACITY_EXCEEDED (D-V6-3)', () => {
+    // 8 kW on a sole die: the cascade cannot absorb it, so the run REFUSES (ok:false) rather than
+    // showing a confident junction temperature — rendered through the existing failure path.
+    const input = rigInput(null, 0, soleDie(8000), { floodVaporH: 0, floodLevel: 0.5 });
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    expect(r.ok).toBe(false);
+    const view = presentPlateResults(r, false, fromCycleProvenance(input));
+    expect(view.kind).toBe('failed');
+    if (view.kind !== 'failed') throw new Error('expected failed');
+    expect(view.error.length).toBeGreaterThan(0);
+    // The critical refusal warning rides the failed view's warning list.
+    expect(
+      view.warnings.some((w) => w.code === 'LOOP_CAPACITY_EXCEEDED' && w.severity === 'critical'),
+    ).toBe(true);
+  }, 120_000);
+
+  it('a SUCCESSFUL (ok:true) forward run carrying a critical warning renders the critical banner (D-V6-5)', () => {
+    // At 10 W the cascade low side sits at deep vacuum (Pe ≈ 0.3 bar); the low compressor pressure
+    // ratio escalates HIGH_PRESSURE_RATIO to CRITICAL, merged into the ok:true forward result. The
+    // banner must surface it near the headline (it would otherwise be buried below every readout).
+    const input = rigInput(null, 0, soleDie(10), { floodVaporH: 0, floodLevel: 0.5 });
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    expect(r.ok).toBe(true);
+    const criticals = r.warnings.filter((w) => w.severity === 'critical');
+    expect(criticals.length).toBeGreaterThan(0);
+
+    const view = presentPlateResults(r, false, fromCycleProvenance(input));
+    if (view.kind !== 'ready') throw new Error(`expected ready, got ${view.kind}`);
+    expect(view.criticalBanner).not.toBeNull();
+    // The banner lists exactly the result's critical warnings (the warnings list below is unchanged).
+    expect(view.criticalBanner!.map((w) => w.message)).toEqual(criticals.map((w) => w.message));
+    expect(view.criticalBanner!.every((w) => w.severity === 'critical')).toBe(true);
+  }, 120_000);
 });
