@@ -1,0 +1,135 @@
+// ============================================================================================
+// ui/transient/transient_panel.cpp — Surface 2: transient controls (NATIVE-ONLY). Duration, dt
+// policy, frame budget, junction limit; Run → submit; CANCEL live during a march; progress from
+// the mailbox. Disabled-state logic via transientRunGate (transient_view_model). See
+// transient_panels.hpp.
+// ============================================================================================
+#include "ui/transient/transient_panels.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include "cryo/app/units.hpp"
+#include "ui/platelab/plate_panel_widgets.hpp"
+#include "ui/ui_scale.hpp"
+
+namespace cryostudio::ui {
+
+namespace {
+namespace panel = plate_panel_detail;
+namespace ca = cryo::app;
+constexpr double kKelvinOffset = 273.15;
+}  // namespace
+
+void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
+                           const TransientController& controller, const TransientLiveData& live) {
+  const float us = cryostudio::ui::uiScale();
+  TransientSpecDraft& d = ui.spec;
+  const float fieldW = 92.0f;
+
+  const auto labeledField = [&](const char* label, const char* id, double value, int digits,
+                                std::optional<double> minV, std::optional<double> maxV,
+                                const char* suffix, const char* tip) -> std::optional<double> {
+    panel::mutedText(label);
+    if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+    ImGui::SameLine();
+    return transientNumberField(ui, id, value, digits, minV, maxV, suffix, false, fieldW, tip);
+  };
+
+  // Row 1: duration + dt max.
+  if (auto v = labeledField("Duration", "##dur", d.durationS, 1, 0.001, std::nullopt, "s",
+                            "Total simulated time of the march"))
+    d.durationS = *v;
+  ImGui::SameLine(0.0f, 16.0f * us);
+  if (auto v = labeledField("dt max", "##dtmax", d.dtMaxS, 3, 1e-4, std::nullopt, "s",
+                            "Largest substep; each PWL segment subdivides into ceil(segLen/dtMax)"))
+    d.dtMaxS = *v;
+
+  // Row 2: max steps + keyframe stride.
+  if (auto v = labeledField("Max steps", "##maxsteps", static_cast<double>(d.maxSteps), 0, 1.0,
+                            std::nullopt, nullptr, "Structural ceiling on the march length"))
+    d.maxSteps = static_cast<int>(std::lround(*v));
+  ImGui::SameLine(0.0f, 16.0f * us);
+  if (auto v = labeledField("Keyframe stride", "##kfstride", static_cast<double>(d.keyframeStride),
+                            0, 1.0, std::nullopt, nullptr,
+                            "Keep 1 full field every N steps (breakpoints + peak always kept)"))
+    d.keyframeStride = static_cast<int>(std::lround(*v));
+
+  // Row 3: frame budget (MB) + toggles.
+  const double budgetMB = d.frameBudgetBytes / (1024.0 * 1024.0);
+  if (auto v = labeledField("Frame budget", "##budget", budgetMB, 0, 8.0, std::nullopt, "MB",
+                            "Byte budget for the decimated keyframe ring"))
+    d.frameBudgetBytes = *v * 1024.0 * 1024.0;
+  ImGui::SameLine(0.0f, 16.0f * us);
+  panel::checkboxLine("##refine", "Refine after breakpoint", d.refineAfterBreakpoint,
+                      "Add geometrically-refined substeps just after each breakpoint");
+  ImGui::SameLine(0.0f, 12.0f * us);
+  panel::checkboxLine("##keeppeak", "Keep peak", d.keepPeak,
+                      "Always retain the peak-Tj step's full field for scrubbing");
+
+  // Row 4: junction limit.
+  panel::checkboxLine("##hasjl", "Junction limit", d.hasJunctionLimit,
+                      "Flag time-to-limit / time-above-limit against a junction temperature");
+  if (d.hasJunctionLimit) {
+    ImGui::SameLine();
+    const double degC = d.junctionLimitK - kKelvinOffset;
+    if (auto v = transientNumberField(ui, "##jl", degC, 1, std::nullopt, std::nullopt,
+                                      "\xC2\xB0\x43", false, fieldW,
+                                      "Junction temperature limit"))
+      d.junctionLimitK = *v + kKelvinOffset;
+  }
+
+  // Estimated step count (the honest UI estimate; Lane B owns the authoritative schedule).
+  const std::vector<double> bkTimes = transientBreakpointTimes(ui, d.durationS);
+  const int estSteps = estimateTransientSteps(d, bkTimes);
+  panel::hintText("Estimated steps: " + std::to_string(estSteps) +
+                  (estSteps >= d.maxSteps ? "  (capped at max steps)" : ""));
+
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * us));
+
+  // --- Run / CANCEL + progress -------------------------------------------------------------
+  const bool hasMesh = st.plate.mesh != nullptr;
+  const bool hasLoad = !st.plate.load.sources.empty();
+  const bool matCapable =
+      st.plate.material.density.has_value() && st.plate.material.cp.has_value();
+  const TransientRunGate gate =
+      transientRunGate(d, hasMesh, hasLoad, matCapable, live.running);
+
+  if (live.running) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.20f, 0.20f, 1.0f));
+    if (ImGui::Button("CANCEL") && controller.cancel) controller.cancel();
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    // Progress bar + "step k / N · t = … s".
+    const float frac =
+        live.progressPct.has_value() ? static_cast<float>(*live.progressPct) : -1.0f;
+    std::string overlay = live.progressNote;
+    if (live.progressPct.has_value() && live.totalSteps > 0) {
+      const int k = static_cast<int>(std::lround(*live.progressPct * live.totalSteps));
+      overlay = "step " + std::to_string(k) + " / " + std::to_string(live.totalSteps) +
+                (live.progressNote.empty() ? "" : "  \xC2\xB7  " + live.progressNote);
+    }
+    if (frac >= 0.0f) {
+      ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), overlay.c_str());
+    } else {
+      // Indeterminate — ImGui animates a cycling bar for a negative fraction (plate-panel idiom).
+      ImGui::ProgressBar(-1.0f, ImVec2(-1.0f, 0.0f),
+                         overlay.empty() ? "working\xE2\x80\xA6" : overlay.c_str());
+    }
+  } else {
+    ImGui::BeginDisabled(!gate.canRun);
+    if (ImGui::Button("Run transient march") && controller.submit) controller.submit();
+    ImGui::EndDisabled();
+    if (!gate.canRun && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      std::string why;
+      for (const std::string& r : gate.reasons) why += (why.empty() ? "" : "\n") + std::string("• ") + r;
+      ImGui::SetTooltip("%s", why.c_str());
+    }
+    for (const std::string& r : gate.reasons) panel::hintText(r);
+  }
+}
+
+}  // namespace cryostudio::ui
