@@ -30,6 +30,9 @@
 #include "ui/platelab/loadmap_editor.hpp"  // N7: drawLoadMapEditor
 #include "ui/platelab/plate_panels.hpp"    // N7: PlateLabUiState + the four plate-lab cards
 #include "ui/platelab/plate_viewport.hpp"
+#include "ui/transient/transient_panels.hpp"  // E9/α: native-only transient UI (own view-model)
+
+#include "cryo/plate/transient.hpp"  // E9/α: Lane B's PowerProfile + authoritative preset generators
 #include "ui/ui_font.hpp"
 #include "ui/view_registry.hpp"
 #include "ui/workshop/workshop_view.hpp"   // N8: WorkshopViewState + drawWorkshopView
@@ -122,6 +125,13 @@ struct ShellState {
 
   // N7 Plate Lab parity ------------------------------------------------------------------------
   cryostudio::ui::PlateLabUiState platelab;  // panel + load-map transient UI state
+
+  // E9/α transient (native-only, D-E9-12) -----------------------------------------------------
+  // Own view-model/state slice — NOT a mirror of plate_panel_model/results_panel_model. The
+  // floating "Transient march (E9α)" window (opened from the View menu) owns its own field
+  // viewport preferences (transient.viewport) + this cache.
+  cryostudio::ui::TransientUiState transient;
+  cryostudio::ui::PlateViewportCache transientViewportCache;
 
   // N8 Workshop 3D -----------------------------------------------------------------------------
   cryostudio::ui::WorkshopViewState workshopUi;  // camera + interaction + writeback + renderer
@@ -506,6 +516,71 @@ cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
   return actions;
 }
 
+// E9/α transient controller seam (native-only). ACTION callbacks the transient UI invokes,
+// coded against Lane C's SolverThread mailbox SKETCH (submitTransient / requestTransientCancel /
+// submitScrub) + Lane B's generator. INTEGRATION SEAM — the run/cancel/scrub bodies are STUBBED
+// so the exe launches before Lanes B/C land (their symbols are not yet in this tree; Lane C's
+// branch is deliberately NOT merged here — header-shape agreement via the sketch is the
+// contract). At integration, replace the stub bodies with the exact calls below:
+//
+//   controller.submit  → st.solver.submitTransient(*st.app.plateInput(),
+//                            toTransientSpec(st.transient.spec, st.transient.profiles));
+//   controller.cancel  → st.solver.requestTransientCancel();
+//   controller.requestScrub(k) → st.solver.submitScrub(k);
+//   controller.compilePreset   → Lane B's cryo::plate::generateProfile(kind, params, dur)
+//                                 (adapted to TransientProfile); defaults to the UI fallback.
+//   controller.importCsv → openFileDialog(...) → Lane B's CSV compile → resampled PWL
+//                          (left UNSET here so the editor hides the button until B lands).
+cryostudio::ui::TransientController makeTransientController(ShellState& st) {
+  cryostudio::ui::TransientController controller;
+  // compilePreset is wired to Lane B's AUTHORITATIVE generators (real in 85d4d17) so the editor's
+  // compiled PWL matches the engine byte-for-byte; the UI fallback stays the controller's default.
+  controller.compilePreset = [](cryostudio::ui::TransientPresetKind kind,
+                                const cryostudio::ui::TransientPresetParams& params, double dur) {
+    namespace cp = cryo::plate;
+    using K = cryostudio::ui::TransientPresetKind;
+    cp::PowerProfile p;
+    switch (kind) {
+      case K::Constant: p = cp::constantProfile(params.constantW); break;
+      case K::Step: p = cp::stepProfile(params.step0W, params.step1W, params.stepTimeS); break;
+      case K::Pl1Pl2: p = cp::pl1Pl2Profile(params.pl2W, params.pl1W, params.tauS); break;
+      case K::PulseTrain:
+        p = cp::pulseTrainProfile(params.pulseLowW, params.pulseHighW, params.pulsePeriodS,
+                                  params.pulseDuty, dur);
+        break;
+    }
+    cryostudio::ui::TransientProfile out;
+    out.reserve(p.breakpoints.size());
+    for (const cp::ProfileBreakpoint& bp : p.breakpoints) out.push_back({bp.tS, bp.powerW});
+    return cryostudio::ui::normalizeProfile(std::move(out));
+  };
+  // Run/cancel/scrub STAY stubbed: they need Lane C's SolverThread mailbox (submitTransient /
+  // requestTransientCancel / submitScrub), whose branch is deliberately NOT merged here. At
+  // integration the bodies become the exact calls in the block above makeTransientController.
+  controller.submit = [&st]() { (void)st; /* INTEGRATION: st.solver.submitTransient(...) */ };
+  controller.cancel = [&st]() { (void)st; /* INTEGRATION: st.solver.requestTransientCancel() */ };
+  controller.requestScrub = [&st](int step) {
+    (void)st;
+    (void)step; /* INTEGRATION: st.solver.submitScrub(step) */
+  };
+  // importCsv stays UNSET (the editor hides the button) until Lane B's compileCsvProfile lands
+  // (a stub in 85d4d17). INTEGRATION: openFileDialog → read → cryo::plate::compileCsvProfile(text,
+  // spec.durationS, dtResampleS) → outcome.ok ? toTransientProfile(outcome.profile) : nullopt.
+  return controller;
+}
+
+// E9/α read-side snapshot. INTEGRATION SEAM: assemble from Lane C's mailbox each frame —
+// st.solver.takeTransientResult() → summarize Lane B's TransientResult into a shell-owned
+// TransientResultsSummary (point live.summary at it); build timeS/series/keyframeSteps/tickSteps/
+// peakStep from the result; st.solver.takeScrubResult() → adapt the TransientField to a
+// PlateSimResult for live.scrubbedResult (+ live.scrubbedStep); progress via
+// st.solver.progressSnapshot() (pct + "t = … s" note). STUBBED empty here (pre-run state) so
+// every surface renders its honest placeholder and the exe launches before Lanes B/C land.
+cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
+  (void)st;
+  return cryostudio::ui::TransientLiveData{};
+}
+
 // The plate-lab view (N7): ONE dockable "Plate Lab" window mirroring the web's three-column
 // grid — platelab.css `.platelab`: 300px | minmax(0,1fr) | 400px, gap/padding 10px, with the
 // ≤1200px breakpoint dropping the columns to 260/340 (applied here on the window's content
@@ -655,6 +730,9 @@ void buildUi(ShellState& st) {
       std::snprintf(scaleLabel, sizeof(scaleLabel), "Scale UI with Windows display (%d%%)",
                     static_cast<int>(st.systemScale * 100.0f + 0.5f));
       if (ImGui::MenuItem(scaleLabel, nullptr, &st.scaleWithWindows)) st.uiScaleDirty = true;
+      ImGui::Separator();
+      // E9/α: the native-only transient march window (floating, like About/Credits).
+      ImGui::MenuItem("Transient march (E9\xCE\xB1)", nullptr, &st.transient.open);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -708,6 +786,20 @@ void buildUi(ShellState& st) {
     case cryo::app::AppView::Builder:  drawBuilderWindow(st); break;
     case cryo::app::AppView::Workshop: drawWorkshopWindow(st); break;
     case cryo::app::AppView::Results:  drawResultsWindow(st); break;
+  }
+
+  // E9/α transient march window — native-only, floating (view-independent, like About/Credits).
+  // The controller seam + live-data snapshot are shell-assembled from Lane C's mailbox (STUBBED
+  // pre-B/C; see makeTransientController / takeTransientLiveData). The scrubbed-field viewport
+  // reuses the field-agnostic drawPlateViewport; at integration a second FieldTexture (or a
+  // draw-order guard vs. the plate-lab viewport) avoids sharing the shell texture while both are
+  // visible — until scrubbedResult is non-null (post-integration) the viewport is never drawn.
+  if (st.transient.open) {
+    cryostudio::ui::TransientController controller = makeTransientController(st);
+    cryostudio::ui::TransientLiveData live = takeTransientLiveData(st);
+    cryostudio::ui::drawTransientWindow(st.app, st.transient, controller, live,
+                                        makePlateViewportGeometry(st), st.transientViewportCache,
+                                        makePlateViewportDeps(st), st.app.plate.material.k);
   }
 
   // About / Credits — the embedded third-party manifest (opened from Help > About). License

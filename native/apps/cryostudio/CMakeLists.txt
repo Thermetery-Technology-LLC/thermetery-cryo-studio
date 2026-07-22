@@ -70,6 +70,15 @@ add_executable(cryostudio
   ui/platelab/viewport_image_draw.cpp
   ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
+  ui/transient/transient_view_model.cpp
+  ui/transient/transient_results_model.cpp
+  ui/transient/tj_chart_model.cpp
+  ui/transient/profile_editor.cpp
+  ui/transient/transient_panel.cpp
+  ui/transient/tj_chart.cpp
+  ui/transient/transient_scrubber.cpp
+  ui/transient/transient_results.cpp
+  ui/transient/transient_view.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
   ui/workshop/tube_inspector_model.cpp
@@ -346,6 +355,43 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_plate_lab_view_model_test)
   add_test(NAME "cryostudio::plate_lab_view_model" COMMAND cryostudio_plate_lab_view_model_test)
   set_tests_properties("cryostudio::plate_lab_view_model" PROPERTIES LABELS "cpu;app")
+
+  # E9/α native-only transient UI view-models (D-E9-13 view-model ctests): PWL table invariants,
+  # preset compile parameters, spec clamp/gate/estimate, scrubber step→keyframe resolution;
+  # results-section formatting; Tj-chart bounds/ticks/peak. cryo_app carries cryo/types.hpp
+  # (via plate_viewport_model.hpp) + cryo/app/units.hpp.
+  add_executable(cryostudio_transient_view_model_test
+    tests/transient_view_model_test.cpp
+    ui/transient/transient_view_model.cpp)
+  target_include_directories(cryostudio_transient_view_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_transient_view_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_transient_view_model_test)
+  cryo_fp_strict(cryostudio_transient_view_model_test)
+  add_test(NAME "cryostudio::transient_view_model" COMMAND cryostudio_transient_view_model_test)
+  set_tests_properties("cryostudio::transient_view_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_transient_results_model_test
+    tests/transient_results_model_test.cpp
+    ui/transient/transient_results_model.cpp)
+  target_include_directories(cryostudio_transient_results_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_transient_results_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_transient_results_model_test)
+  cryo_fp_strict(cryostudio_transient_results_model_test)
+  add_test(NAME "cryostudio::transient_results_model" COMMAND cryostudio_transient_results_model_test)
+  set_tests_properties("cryostudio::transient_results_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_tj_chart_model_test
+    tests/tj_chart_model_test.cpp
+    ui/transient/tj_chart_model.cpp)
+  target_include_directories(cryostudio_tj_chart_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_tj_chart_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_tj_chart_model_test)
+  cryo_fp_strict(cryostudio_tj_chart_model_test)
+  add_test(NAME "cryostudio::tj_chart_model" COMMAND cryostudio_tj_chart_model_test)
+  set_tests_properties("cryostudio::tj_chart_model" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_builder_view_model_test
     tests/builder_view_model_test.cpp

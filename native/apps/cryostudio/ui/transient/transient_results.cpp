@@ -1,0 +1,55 @@
+// ============================================================================================
+// ui/transient/transient_results.cpp — Surface 5: transient results section (NATIVE-ONLY). Peak
+// T_j (+ source, + when), time-to-limit, time-above-limit, timeToCHF, energy ledger, march
+// metadata. Formatting from the transient_results_model (own view-model); rows rendered with the
+// shared plate_panel_detail::resRow idiom. See transient_panels.hpp.
+// ============================================================================================
+#include "ui/transient/transient_panels.hpp"
+
+#include <imgui.h>
+
+#include "ui/platelab/plate_panel_widgets.hpp"
+
+namespace cryostudio::ui {
+
+namespace {
+namespace panel = plate_panel_detail;
+
+ImVec4 toneColor(TransientTone tone) {
+  switch (tone) {
+    case TransientTone::Hot: return panel::kHot;
+    case TransientTone::Ok: return panel::kOk;
+    case TransientTone::Warning: return panel::kWarn;
+    case TransientTone::Critical: return panel::kDanger;
+    case TransientTone::Default: return panel::kText;
+  }
+  return panel::kText;
+}
+}  // namespace
+
+void drawTransientResultsSection(const TransientLiveData& live) {
+  ImGui::PushStyleColor(ImGuiCol_Text, panel::kText);
+  ImGui::TextUnformatted("Transient results");
+  ImGui::PopStyleColor();
+
+  if (live.summary == nullptr) {
+    if (live.running) {
+      panel::hintText("Marching\xE2\x80\xA6 results appear when the run completes.");
+    } else {
+      panel::hintText("Run a transient march to see peak T_j, time-to-limit, and the energy "
+                      "ledger.");
+    }
+    return;
+  }
+
+  const std::vector<TransientResultRow> rows = presentTransientResults(*live.summary);
+  if (ImGui::BeginTable("##transient-res", 2, ImGuiTableFlags_SizingStretchProp)) {
+    for (const TransientResultRow& r : rows) {
+      panel::resRow(r.label, r.value, toneColor(r.tone),
+                    r.tooltip.has_value() ? r.tooltip->c_str() : nullptr);
+    }
+    ImGui::EndTable();
+  }
+}
+
+}  // namespace cryostudio::ui
