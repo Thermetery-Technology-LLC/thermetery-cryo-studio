@@ -41,6 +41,13 @@ const std::string kMultiply = "\xC3\x97";  // U+00D7 × (E8β meshed spread read
 const std::string kAccuracyRange = kPlusMinus + "20" + kEnDash + "25%";
 const std::string kSolving = "Solving" + kEllipsis;
 
+// D-V6-2: loop-capacity / turndown-floor row tooltips. Byte-mirrored with resultsPanelModel.ts
+// (LOOP_CAPACITY_TOOLTIP / TURNDOWN_FLOOR_TOOLTIP); both literals are manifest-pinned. The turndown
+// floor is a NUMERIC solver limit, NOT a validated compressor minimum-capacity.
+const std::string kLoopCapacityTooltip =
+    "Stage-1 loop capacity ceiling: the maximum imposed load the attached cycle sustains sub-critically.";
+const std::string kTurndownFloorTooltip = "Numeric solver limit, not a validated compressor minimum.";
+
 PlateResultRow row(std::string label, std::string value,
                    PlateResultTone tone = PlateResultTone::Default,
                    std::optional<std::string> tooltip = std::nullopt, bool chip = false,
@@ -183,6 +190,24 @@ std::string fmtCycleResidual(double r) {
   return s;
 }
 
+// D-V6-2/D-V6-3/D-V6-5: the coupled-forward loop readout — the honest floated cold-loop operating
+// point at the imposed load. The header is a composed, load-qualified string ("Pool state (at N W)")
+// so it names the load it describes (the two-"converged" coherence fix). The pool rows reuse the
+// coupled loop-block labels + the same !cycleConverged em-dash suppression. `capacity` is absent on
+// the forward path (one cycle solve, not the stage-1 bisection). Mirror of forwardLoopPresentation.
+PlateForwardLoopView presentForwardLoop(const cryo::CoupledForwardLoop& loop, double totalPower) {
+  const bool cycleConverged = loop.cycleConverged;
+  std::vector<PlateResultRow> rows;
+  rows.push_back(row("Pool pressure", cycleConverged ? fmtP(loop.poolPressure) : kEmDash));
+  rows.push_back(row("Pool temperature", cycleConverged ? fmtT(loop.poolTemp) : kEmDash));
+  rows.push_back(row("Cycle residual", fmtCycleResidual(loop.cycleResidual),
+                     cycleConverged ? PlateResultTone::Default : PlateResultTone::Warning));
+  if (loop.capacity.has_value())
+    rows.push_back(row("Loop capacity", fmt(*loop.capacity, 0) + " W", PlateResultTone::Default,
+                       kLoopCapacityTooltip));
+  return PlateForwardLoopView{"Pool state (at " + fmt(totalPower, 0) + " W)", std::move(rows)};
+}
+
 }  // namespace
 
 PlateResultsView presentPlateResults(
@@ -210,6 +235,17 @@ PlateResultsView presentPlateResults(
           balanceOk ? PlateResultTone::Ok : PlateResultTone::Warning),
       row("Iterations", fmt(static_cast<double>(result->iterations), 0)),
   };
+
+  // D-V6-5: critical-severity warnings on a SUCCESSFUL result ride a banner near the headline.
+  for (const cryo::SimWarning& w : result->warnings)
+    if (w.severity == cryo::WarningSeverity::Critical) view.criticalBanner.push_back(w);
+
+  // D-V6-2/D-V6-3: the coupled-forward loop section — keyed on the store's `poolFromCycle` provenance
+  // (the presenter is its FIRST reader; it was write-only until v0.6) AND the result's post-assigned
+  // `forwardLoop`. Both must hold: a plate-local forward run carries no forwardLoop, and a
+  // non-From-cycle pool never sets poolFromCycle. Mirror of resultsPanelModel.ts.
+  if (provenance != nullptr && provenance->poolFromCycle && result->forwardLoop.has_value())
+    view.forwardLoop = presentForwardLoop(*result->forwardLoop, result->totalPower);
 
   if (provenance != nullptr && !result->solid.empty() &&
       result->T.size() == result->solid.size()) {
@@ -305,6 +341,15 @@ PlateResultsView presentPlateResults(
       sv.rows.push_back(row("Pool temperature", cycleConverged ? fmtT(sfr.loop->poolTemp) : kEmDash));
       sv.rows.push_back(row("Cycle residual", fmtCycleResidual(sfr.loop->cycleResidual),
                             cycleConverged ? PlateResultTone::Default : PlateResultTone::Warning));
+      // D-V6-2: the stage-1 loop capacity ceiling x + the turndown floor — CYCLE-ONLY quantities that
+      // hold regardless of the final re-solve's convergence, so NOT gated by the em-dash suppression
+      // above. Present-IFF the engine set them. Mirror of resultsPanelModel.ts.
+      if (sfr.loop->capacity.has_value())
+        sv.rows.push_back(row("Loop capacity", fmt(*sfr.loop->capacity, 0) + " W",
+                              PlateResultTone::Default, kLoopCapacityTooltip));
+      if (sfr.loop->turndownFloor.has_value())
+        sv.rows.push_back(row("Loop turndown floor", fmt(*sfr.loop->turndownFloor, 0) + " W",
+                              PlateResultTone::Default, kTurndownFloorTooltip));
     }
     sv.rows.push_back(row(
         "Method", sfr.method == "affine" ? "affine (closed form)" : "bisection"));

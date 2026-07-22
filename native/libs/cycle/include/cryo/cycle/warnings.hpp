@@ -21,6 +21,9 @@ struct LoopWarningArgs {
   double pressureRatio{0};
   double dischargeT{0};
   double Pcrit{0};
+  /** D-V6-4: effective volumetric efficiency at the solved state; at its 0.05 floor the operating
+   *  point is enabled only by the clamp. */
+  double etaVolEff{0};
   bool isCaptube{false};
   bool shPinnedLow{false};
   bool shPinnedHigh{false};

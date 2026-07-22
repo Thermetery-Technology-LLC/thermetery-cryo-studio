@@ -78,7 +78,7 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// result (present-IFF-coupled): as `engineVersion` when the flooded base stamps no provenance of
 /// its own, else as `coupledEngineVersion` beside the base version (an IHS-lidded flooded plate).
 /// NEVER into the frozen golden `engine` block. Mirror of src/engine/coupled/version.ts.
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.5.0";
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.6.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -866,6 +866,25 @@ struct SolveForLoopReadout {
   double poolTemp{0};        ///< Pool boiling temperature at the allowable, K — low loop dew(Pe).
   double cycleResidual{0};   ///< Cycle solver max scaled residual at the final (allowable) re-solve.
   bool cycleConverged{false};  ///< Cycle solver `ok` at the final (allowable) re-solve.
+  /// D-V6-2: the stage-1 loop capacity ceiling `x` (Q_total, W) — max cold-loop imposed load the
+  /// cycle sustains sub-critically. Present-IFF the loop capped below SOLVEFOR_POWER_CAP_W (a loop
+  /// generous to the cap leaves this absent). NOT the designated-source allowable.
+  std::optional<double> capacity;
+  /// D-V6-2: the loop turndown floor (Q_total, W) — min cold-loop imposed load at which the cycle
+  /// still converges. Present when finite. A NUMERIC solver limit, not a validated compressor min.
+  std::optional<double> turndownFloor;
+};
+
+/// D-V6-2/D-V6-3: coupled-FORWARD loop readout — the CYCLE state at the imposed load on a plain
+/// (non-solve-for) From-cycle flooded-pool run. Mirror of the web CoupledForwardLoop
+/// (src/engine/types.ts). Present-IFF the coupled-forward FEASIBLE path produced the result.
+struct CoupledForwardLoop {
+  double poolPressure{0};    ///< Pool (evaporating) pressure at the imposed load, Pa — low loop Pe.
+  double poolTemp{0};        ///< Pool boiling temperature at the imposed load, K — low loop dew(Pe).
+  double cycleResidual{0};   ///< Cycle solver max scaled residual at the forward re-solve.
+  bool cycleConverged{false};  ///< Cycle solver `ok` at the forward re-solve.
+  /// The stage-1 loop capacity, W — absent on the forward path (one cycle solve, no bisection).
+  std::optional<double> capacity;
 };
 
 /// E5γ (D-E5-6) solve-for-power readouts. allowablePower/achievedJunctionTemp are
@@ -956,6 +975,11 @@ struct PlateSimResult {
   /// label matched exactly one HeatSourceRect (the SOLVEFOR_BAD_SOURCE path emits nothing
   /// here). The carrying result IS the forward solve at the found allowable power.
   std::optional<SolveForResult> solveForResult;
+  /// D-V6-2/D-V6-3: coupled-FORWARD loop readout. Present IFF a plain (non-solve-for) From-cycle
+  /// flooded-pool run was routed through the coupled module and the cycle was FEASIBLE at the imposed
+  /// load. Post-assigned; absent on every plate-local forward run and every solve-for run so all
+  /// existing results stay byte-identical.
+  std::optional<CoupledForwardLoop> forwardLoop;
   std::optional<ResultProvenance> provenance;   ///< E1+ / bath / TEC paths.
   /// D-V4-8 solve-for flooded-CHF scratch — the mirror of the web non-enumerable scratch. Attached
   /// on flooded forward solves so the solve-for orchestrator can read the pool's CHF feasibility;

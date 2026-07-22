@@ -160,6 +160,7 @@ cryo::LoopResult buildLoopResult(cryo::PropsAPI& props, const cryo::LoopSpec& sp
   wargs.pressureRatio = core.pressureRatio;
   wargs.dischargeT = T2;
   wargs.Pcrit = Pcrit;
+  wargs.etaVolEff = core.etaVolEff;
   wargs.isCaptube = opts.isCaptube;
   wargs.shPinnedLow = opts.shPinnedLow;
   wargs.shPinnedHigh = opts.shPinnedHigh;

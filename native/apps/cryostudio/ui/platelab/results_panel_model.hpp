@@ -91,6 +91,15 @@ struct PlateSolveForView {
   std::optional<std::string> advisory;
 };
 
+/// D-V6-2/D-V6-3: coupled-FORWARD loop readout — the HONEST floated cold-loop operating point of a
+/// plain (non-solve-for) From-cycle flooded-pool run. Present-IFF the store's `poolFromCycle`
+/// provenance AND the result carried `forwardLoop`. `title` is a composed, load-qualified header
+/// ("Pool state (at N W)") — the D-V6-5 coherence fix. Mirror of PlateForwardLoopPresentation.
+struct PlateForwardLoopView {
+  std::string title;
+  std::vector<PlateResultRow> rows;
+};
+
 struct PlateResultsEmptyView {
   std::string message;
 };
@@ -102,6 +111,12 @@ struct PlateResultsFailedView {
 
 struct PlateResultsReadyView {
   std::vector<PlateResultRow> main;
+  /// D-V6-5: critical-severity warnings on a SUCCESSFUL result — rendered as a banner near the
+  /// headline so a confident "T max" value never sits above a buried critical caveat. Empty ⇒ no
+  /// banner. Mirror of PlateResultsReadyPresentation.criticalBanner (null ⇔ empty here).
+  std::vector<cryo::SimWarning> criticalBanner;
+  /// D-V6-2/D-V6-3: coupled-forward loop readout — present-IFF poolFromCycle AND `forwardLoop`.
+  std::optional<PlateForwardLoopView> forwardLoop;
   std::vector<PlateResultRow> junctions;
   /// nullopt means the optional engine result field was absent; an empty vector preserves a
   /// present-but-empty field, matching JavaScript array truthiness in ResultsPanel.tsx.

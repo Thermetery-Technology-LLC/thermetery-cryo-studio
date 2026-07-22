@@ -47,9 +47,32 @@ export default function ResultsPanel() {
   return (
     <section className="pl-panel">
       <h3>Results</h3>
+
+      {presentation.criticalBanner !== null ? (
+        <div className="res-err-card res-crit-banner">
+          <strong>Critical warnings</strong>
+          <ul className="res-crit-list">
+            {presentation.criticalBanner.map((warning, index) => (
+              <li key={index} title={warning.code}>
+                {warning.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       <dl className="res-grid">
         <ResultRows rows={presentation.main} />
       </dl>
+
+      {presentation.forwardLoop !== null ? (
+        <>
+          <h4 className="res-sub">{presentation.forwardLoop.title}</h4>
+          <dl className="res-grid">
+            <ResultRows rows={presentation.forwardLoop.rows} />
+          </dl>
+        </>
+      ) : null}
 
       {presentation.solveFor !== null ? (
         <>

@@ -84,11 +84,15 @@ beforeAll(async () => {
   cascadeSpec = out.spec;
 }, 120_000);
 
-/** Build the rig plate input; `sources` override lets the infeasible-at-zero case crank a source. */
+/** Build the rig plate input; `sources` override lets the infeasible-at-zero case crank a source.
+ *  `opts` exposes the two axes that masked the zero-flux bug for three releases (D-V6-6): floodVaporH
+ *  (default 0 = adiabatic vapor space, the SHIPPING default) and floodLevel; and lets a forward run
+ *  drop solveFor entirely (the D-V6-3 coupled-forward path). */
 function rigInput(
-  solveForLabel: string,
+  solveForLabel: string | null,
   maxJunctionTemp: number,
   sources: typeof RIG_SOURCES = RIG_SOURCES,
+  opts: { floodVaporH?: number; floodLevel?: number } = {},
 ): PlateSimInput {
   return {
     mesh,
@@ -97,12 +101,12 @@ function rigInput(
     hCoolant: 6000,
     Tcoolant: 203.35,
     wettedMode: 'floodedPool',
-    floodLevel: 0.8,
-    floodVaporH: 40,
+    floodLevel: opts.floodLevel ?? 0.8,
+    floodVaporH: opts.floodVaporH ?? 40,
     load: { sources: sources.map((s) => ({ ...s })) },
     ihsBlock: { ...RIG_IHS },
     flooded: { refrigerant: 'R1150', pressure: 300000 }, // seed — overridden per candidate
-    solveFor: { label: solveForLabel, maxJunctionTemp },
+    ...(solveForLabel === null ? {} : { solveFor: { label: solveForLabel, maxJunctionTemp } }),
   };
 }
 
@@ -119,7 +123,13 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(sfr!.loop!.cycleConverged).toBe(true);
     expect(sfr!.loop!.poolPressure).toBeGreaterThan(0);
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
-    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.5.0');
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.6.0');
+    // D-V6-2: the loop block now carries the capacity ceiling x (≈329.4 W = allowable + Σothers) and
+    // the turndown floor (~2.25 W). capacity is a Q_total (imposed load), distinct from allowablePower.
+    expect(r.solveForResult!.loop!.capacity).toBeGreaterThan(320);
+    expect(r.solveForResult!.loop!.capacity).toBeLessThan(340);
+    expect(r.solveForResult!.loop!.turndownFloor).toBeGreaterThan(1);
+    expect(r.solveForResult!.loop!.turndownFloor).toBeLessThan(6);
 
     // The next power up is cycle-INFEASIBLE (the authoritative loop boundary): at allowable + Σothers
     // + a step the cascade has no sub-critical operating point — Pc pins to 0.95·Pcrit(R1150) OR the
@@ -250,7 +260,7 @@ describe('coupled solve-for-power — sole-source / zero-load turndown (D-V5.1)'
       expect(sfr!.loop!.poolPressure).toBeGreaterThan(0);
       expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
     }
-    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.5.0');
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.6.0');
   }, 180_000);
 
   it('a SOLE-SOURCE single-stage binds on the PLATE with a positive allowable — no false 0 W', () => {
@@ -327,4 +337,130 @@ describe('coupled solve-for-power — sole-source / zero-load turndown (D-V5.1)'
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(true);
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
   }, 120_000);
+});
+
+// D-V6-6: the SHIPPING-DEFAULT rig shape (floodVaporH = 0 = adiabatic vapor space) + the two-stage
+// redesign. The three field failures were all the zero anchor on a default-vapor / fully-flooded rig;
+// the two-stage search never probes at zero, so a sole-source default-vapor rig returns a positive
+// loop-bound answer with no NaN. Plus the D-V6-3 coupled-forward path.
+describe('coupled two-stage — default-vapor rig + forward honesty (D-V6-6)', () => {
+  const soleDie = () => [RIG_SOURCES[0]]; // GPU die only (sumOthers = 0)
+
+  it('sole-source, floodVaporH = 0, level 0.5 (the user rig shape) → a POSITIVE loop bound, no NaN', () => {
+    const input = rigInput('GPU die', 358.15, soleDie(), { floodVaporH: 0, floodLevel: 0.5 });
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    // The zero anchor is GONE: a positive allowable, never the false 0 W nor a non-finite-junction bail.
+    expect(sfr!.allowablePower).toBeGreaterThan(0);
+    expect(Number.isFinite(sfr!.allowablePower!)).toBe(true);
+    expect(Number.isFinite(r.Tmax)).toBe(true);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_NOT_CONVERGED')).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'FLOODED_TABLE_MISSING')).toBe(false);
+    // Stage-1 x is the empirical cascade ceiling (329.45 ± 1 W) — reported on the loop block.
+    expect(['loop', 'chf', 'junction']).toContain(sfr!.bindingConstraint);
+    expect(sfr!.loop!.capacity).toBeGreaterThan(328);
+    expect(sfr!.loop!.capacity).toBeLessThan(331);
+    // Turndown floor readout (~2.25 W band): a distinct lower bound, not the same object as capacity.
+    expect(sfr!.loop!.turndownFloor).toBeGreaterThan(1);
+    expect(sfr!.loop!.turndownFloor).toBeLessThan(6);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.6.0');
+  }, 240_000);
+
+  it('fully-flooded (floodLevel = 1.0) + floodVaporH = 0 is the zero-anchor class — no NaN now', () => {
+    // The second uncovered axis: at 100% liquid there are NO above-level faces, so the old zero probe
+    // was singular even with vapor h. The two-stage search never probes zero flux ⇒ a finite answer.
+    const input = rigInput('GPU die', 358.15, soleDie(), { floodVaporH: 0, floodLevel: 1.0 });
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.allowablePower).toBeGreaterThan(0);
+    expect(Number.isFinite(sfr!.allowablePower!)).toBe(true);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_NOT_CONVERGED')).toBe(false);
+  }, 240_000);
+
+  it('coupled-FORWARD overload (8 kW, solveFor OFF) → LOOP_CAPACITY_EXCEEDED refusal, ok:false', () => {
+    // The 8 kW forward run: the cascade cannot absorb it, so the run REFUSES rather than showing a
+    // confident junction temperature. No solveForResult (it is a forward run), no plate field.
+    const cranked = RIG_SOURCES.map((s) => (s.label === 'GPU die' ? { ...s, power: 8000 } : s));
+    const input = rigInput(null, 0, cranked, { floodVaporH: 0, floodLevel: 0.5 });
+    expect(input.solveFor).toBeUndefined();
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    expect(r.ok).toBe(false);
+    expect(r.warnings.some((w) => w.code === 'LOOP_CAPACITY_EXCEEDED' && w.severity === 'critical')).toBe(true);
+    expect(r.solveForResult).toBeUndefined();
+    expect(r.forwardLoop).toBeUndefined(); // the refusal attaches no loop block
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.6.0');
+  }, 120_000);
+
+  it('coupled-FORWARD feasible (solveFor OFF) → floated pool block + merged cycle envelope warnings', () => {
+    // A feasible forward run at a LOW load (a sole 50 W die, well within [turndown ≈2.25, ≈329 W])
+    // shows the HONEST floated pool at the imposed load (forwardLoop); at 50 W the cascade low side
+    // sits SUBATMOSPHERIC (Pe ≈ 0.73 bar, sweep), and that cycle warning is MERGED into the plate
+    // result so the Plate Lab surfaces it (the coupled module merged NOTHING before v0.6).
+    // NOTE: the authored rig sums to 400 W, which itself EXCEEDS the ≈329 W cascade capacity — that is
+    // exactly why the solve-for finds a loop-limited allowable; a feasible forward needs less load.
+    const lowDie = [{ ...RIG_SOURCES[0], power: 50 }];
+    const input = rigInput(null, 0, lowDie, { floodVaporH: 0, floodLevel: 0.5 });
+    expect(input.solveFor).toBeUndefined();
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    expect(r.ok).toBe(true);
+    expect(r.forwardLoop).toBeDefined();
+    expect(r.forwardLoop!.poolPressure).toBeGreaterThan(0);
+    expect(r.forwardLoop!.cycleConverged).toBe(true);
+    expect(r.forwardLoop!.capacity).toBeUndefined(); // forward runs do not run the stage-1 bisection
+    // The cascade low side runs subatmospheric at 50 W — a curated cycle warning is merged in.
+    expect(r.warnings.some((w) => w.code === 'SUBATMOSPHERIC_EVAP')).toBe(true);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.6.0');
+  }, 120_000);
+});
+
+// D-V6-1 LOOSE hardening — a determinism regression (found by Lane B on head 9b64a4c). The
+// loop-generous R134a rig's loop capacity is a NO_CONVERGENCE boundary, NOT a Pc pin: the cycle
+// converges cleanly up to ~4798 W (residual ~3e-8) then degrades to LOOSE_CONVERGENCE by ~4799-4800 W
+// (residual ~9e-5..9.4e-4, a hair under OK_RESIDUAL 1e-3). The v0.5 `ok`-only feasibility oracle
+// accepted that LOOSE point, so the stage-1 capacity bisection landing — serialized as loop.capacity —
+// sat on a CoolProp-guess-state knife-edge and was NOT byte-repeatable across call histories (an
+// intermittent double-solve failure). The hardened oracle rejects LOOSE, landing capacity on the sharp
+// residual cliff (a true, state-insensitive Newton root, ×30–×900 margins).
+describe('coupled two-stage — loop-capacity determinism (D-V6-1 LOOSE hardening)', () => {
+  const atLoad = (Q: number) =>
+    solveSystem(
+      {
+        ...SINGLE_GENEROUS_SPEC,
+        loops: SINGLE_GENEROUS_SPEC.loops.map((lp, i) =>
+          i === 0 ? { ...lp, evaporator: { mode: 'imposedLoad' as const, Q, flooded: true } } : lp,
+        ),
+      },
+      props,
+    );
+
+  it('the `ok`-only oracle would accept a LOOSE knife-edge that the hardened oracle rejects', () => {
+    const loose = atLoad(4799);
+    expect(loose.ok).toBe(true); // `ok` alone (residual < 1e-3) accepts it — the old boundary
+    expect(loose.warnings.some((w) => w.code === 'LOOSE_CONVERGENCE')).toBe(true); // but it is LOOSE
+    const clean = atLoad(4798);
+    expect(clean.warnings.some((w) => w.code === 'LOOSE_CONVERGENCE')).toBe(false); // cleanly converged
+  }, 120_000);
+
+  it('the reported loop capacity lands in the CLEAN region and is byte-repeatable', () => {
+    const input = rigInput('GPU die', 270, [RIG_SOURCES[0]]); // sole die, junction-bound (loop generous)
+    const a = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
+    const cap = a.solveForResult!.loop!.capacity!;
+    expect(cap).toBeGreaterThan(4700);
+    expect(cap).toBeLessThan(4799); // strictly below the LOOSE band — the clean cliff (~4798.8 W)
+    // The capacity is a cleanly-converged operating point, never the LOOSE knife-edge.
+    expect(atLoad(cap).warnings.some((w) => w.code === 'LOOSE_CONVERGENCE')).toBe(false);
+    // NOTE-4 (v0.6 review): harden the 2-sample gate against guess-state history sensitivity — force
+    // maximally divergent CoolProp state between the repeats (a throwaway solve deep past the boundary
+    // AND one just inside the LOOSE band, exactly the guess-caches the intermittent failure rode), then
+    // assert a third solve is STILL byte-identical. This is the property the failure violated.
+    atLoad(2 * cap);
+    atLoad(4799);
+    const b = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
+    atLoad(9600);
+    const c = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
+    expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(b.solveForResult));
+    expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(c.solveForResult));
+  }, 300_000);
 });

@@ -2663,7 +2663,8 @@ void beginRunPlateCoupledRouting() {
     s.engineReady({});
   };
 
-  // Positive: all four conjuncts hold ⇒ coupledCycleSpec present (compiled + ambient), commandedKg set.
+  // Positive: the coupled condition holds (floodedPool ∧ fromCycle ∧ pool resolved; D-V6-3 drops the
+  // solveFor conjunct) ⇒ coupledCycleSpec present (compiled + ambient), commandedKg set.
   {
     AppState s;
     configure(s, 500.0);
@@ -2715,15 +2716,17 @@ void beginRunPlateCoupledRouting() {
     check(req && !req->input.flooded.has_value() && !req->coupledCycleSpec.has_value(),
           "coupled routing: a non-floodedPool wetted mode is not rerouted");
   }
-  // Negated conjunct — no solve-for: the from-cycle flooded run is plate-local, not coupled.
+  // D-V6-3: a from-cycle flooded FORWARD run (solveFor OFF) now ALSO routes to the coupled engine —
+  // the coupled-forward mode (one cycle solve at Q_total; refuse if the loop cannot absorb the load,
+  // else the floated-pool solve + merged envelope warnings). The v0.5 solveFor requirement is dropped.
   {
     AppState s;
     configure(s, 500.0);
     s.plate.solveFor.enabled = false;
     auto req = s.beginRunPlate();
     check(req && req->input.flooded.has_value() && !req->input.solveFor.has_value() &&
-              !req->coupledCycleSpec.has_value(),
-          "coupled routing: a from-cycle flooded solve WITHOUT solveFor stays plate-local");
+              req->coupledCycleSpec.has_value(),
+          "coupled routing (D-V6-3): a from-cycle flooded run WITHOUT solveFor routes coupled-forward");
   }
   // Negated conjunct — cycle unsolved: the pool spec cannot resolve fromCycle, so no coupled routing.
   {

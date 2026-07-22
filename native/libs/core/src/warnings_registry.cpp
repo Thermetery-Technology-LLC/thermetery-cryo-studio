@@ -20,6 +20,8 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"HIGH_DISCHARGE_TEMP", {kWarn, kCrit}, "cycle/warnings.ts"},   // >110C warn / >135C crit
       {"HIGH_PRESSURE_RATIO", {kWarn, kCrit}, "cycle/warnings.ts"},   // >10 warn / >16 crit
       {"SUBATMOSPHERIC_EVAP", {kInfo}, "cycle/warnings.ts"},
+      {"LOOP_DEEP_VACUUM", {kWarn}, "cycle/warnings.ts"},              // D-V6-4: Pe < ~0.5 atm
+      {"COMPRESSOR_TURNDOWN_CLAMPED", {kWarn}, "cycle/warnings.ts"},   // D-V6-4: etaVolEff at 0.05 floor
       {"NEAR_CRITICAL_COND", {kWarn}, "cycle/warnings.ts"},
       {"CAPTUBE_APPROX", {kInfo}, "cycle/warnings.ts"},
       {"NEGATIVE_SUPERHEAT_LIMIT", {kWarn}, "cycle/warnings.ts"},
@@ -71,6 +73,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOLVEFOR_NOT_CONVERGED", {kWarn}, "plate/index.ts"},      // non-finite probe / bracket or iteration cap
       {"SOLVEFOR_BURNOUT_UNBOUNDED", {kWarn}, "plate/index.ts"},  // D-V4-8: qCHF unavailable ⇒ Tj-only fallback
       {"SOLVEFOR_LOOP_LIMITED", {kWarn}, "coupled/index.ts"},     // D-V5-4: bindingConstraint == 'loop'
+      {"LOOP_CAPACITY_EXCEEDED", {kCrit}, "coupled/index.ts"},    // D-V6-3: coupled-forward refusal (ok:false)
 
       // ---- E8α meshed IHS (D-E8-1..4): plate/ihs/warnings.ts ----
       // Cardinalities: PARTIAL_OVERLAP once/offending source (refuses); TIM_SPLIT_IGNORED

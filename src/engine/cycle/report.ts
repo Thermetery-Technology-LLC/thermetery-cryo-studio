@@ -213,6 +213,7 @@ export function buildLoopResult(
     pressureRatio: core.pressureRatio,
     dischargeT: T2,
     Pcrit,
+    etaVolEff: core.etaVolEff,
     isCaptube: opts.isCaptube,
     shPinnedLow: opts.shPinnedLow,
     shPinnedHigh: opts.shPinnedHigh,

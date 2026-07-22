@@ -22,6 +22,11 @@ const T_DISCHARGE_CRIT = 408.15; // 135 °C
 const PR_WARN = 10;
 const PR_CRIT = 16;
 const P_ATM = 101325;
+/** D-V6-4: below this evaporating pressure the low side is in deep vacuum (~0.5 atm). */
+const P_DEEP_VACUUM = 0.5 * P_ATM;
+/** D-V6-4: the volumetric-efficiency clamp floor (compressor.ts:26). At the floor the operating point
+ *  is a non-physical fiction — a real single-stage machine cannot sustain the pressure ratio. */
+const ETA_VOL_FLOOR = 0.05;
 /** Suction-line ΔP above this fraction of Pe: two-pass model out of range. */
 const SUCTION_DP_FRACTION = 0.2;
 /** Two-phase line ΔP above this fraction of Pe: homogeneous model materially approximate. */
@@ -35,6 +40,9 @@ export interface LoopWarningArgs {
   pressureRatio: number;
   dischargeT: number;
   Pcrit: number;
+  /** D-V6-4: the effective volumetric efficiency at the solved state (compressor.ts). At its 0.05
+   *  floor the operating point is enabled only by the clamp. */
+  etaVolEff: number;
   isCaptube: boolean;
   shPinnedLow: boolean;
   shPinnedHigh: boolean;
@@ -77,11 +85,30 @@ export function loopWarnings(a: LoopWarningArgs): SimWarning[] {
     });
   }
 
+  // D-V6-4: the volumetric-efficiency clamp is active — the operating point is a deep-turndown fiction.
+  if (a.etaVolEff <= ETA_VOL_FLOOR) {
+    w.push({
+      code: 'COMPRESSOR_TURNDOWN_CLAMPED',
+      severity: 'warning',
+      message:
+        'Volumetric efficiency is clamped at its 0.05 floor — this operating point is enabled by the clamp; a real single-stage machine cannot sustain this pressure ratio',
+    });
+  }
+
   if (a.Pe < P_ATM) {
     w.push({
       code: 'SUBATMOSPHERIC_EVAP',
       severity: 'info',
       message: `Evaporating pressure ${(a.Pe / 1e5).toFixed(3)} bar is below 1 atm — air ingress risk at leaks`,
+    });
+  }
+
+  // D-V6-4: deep vacuum (below ~0.5 atm) — a distinct escalation of the subatmospheric caveat.
+  if (a.Pe < P_DEEP_VACUUM) {
+    w.push({
+      code: 'LOOP_DEEP_VACUUM',
+      severity: 'warning',
+      message: `Evaporating pressure ${(a.Pe / 1e5).toFixed(3)} bar is below 0.5 atm — deep vacuum; air-ingress and oil-return hazards`,
     });
   }
 
