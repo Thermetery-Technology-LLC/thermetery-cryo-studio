@@ -11,9 +11,23 @@
 // ============================================================================================
 #pragma once
 
+#include <vector>
+
 #include "cli_options.hpp"
+#include "cryo/app/plate_transient_config.hpp"
+#include "cryo/plate/transient.hpp"
 
 namespace cryostudio {
+
+// Shared app→engine lowering across the cryo_plate boundary (see plate_transient_config.hpp) —
+// ONE definition used by both the headless CLI and the windowed shell's transient controller so
+// the two seams cannot drift (E9α integration hoist out of the CLI's anonymous namespace).
+// lowerTransientSpec maps the persisted PlateTransientConfig 1:1 onto cryo::plate::TransientSpec
+// (absent optional ⇒ engine default); lowerTransientProfiles maps the persisted label-keyed
+// breakpoint rows onto Lane B's SourceProfile label bindings.
+cryo::plate::TransientSpec lowerTransientSpec(const cryo::app::PlateTransientConfig& cfg);
+std::vector<cryo::plate::SourceProfile> lowerTransientProfiles(
+    const std::vector<cryo::app::PlateSourcePowerProfile>& src);
 
 int runTransientCommand(const Options& opts);
 

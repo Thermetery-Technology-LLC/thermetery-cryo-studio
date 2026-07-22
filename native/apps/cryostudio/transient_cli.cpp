@@ -125,23 +125,14 @@ nlohmann::json canonicalTransientResultJson(const cryo::plate::TransientResult& 
   return j;
 }
 
-// Lower the persisted app-level config (PlateTransientConfig) to the engine cryo::plate::TransientSpec
-// (the cryo_plate boundary — see plate_transient_config.hpp). --transient-* flags override/fallback.
+// Merge the persisted config (via the shared lowerTransientSpec) with the --transient-* flag
+// override/fallback semantics — CLI-only policy on top of the shared lowering.
 cryo::plate::TransientSpec lowerSpec(const std::optional<cryo::app::PlateTransientConfig>& cfg,
                                      const Options& opts, bool& haveSpec) {
   cryo::plate::TransientSpec spec;
   haveSpec = false;
   if (cfg.has_value()) {
-    const cryo::app::PlateTransientConfig& tc = *cfg;
-    spec.durationS = tc.durationS;
-    spec.step.dtMaxS = tc.dtMaxS;
-    spec.step.refineAfterBreakpoint = tc.refineAfterBreakpoint;
-    spec.step.maxSteps = tc.maxSteps;
-    spec.frames.budgetBytes = tc.frameBudgetBytes;
-    spec.frames.keyframeStride = tc.keyframeStride;
-    spec.frames.keepPeak = tc.keepPeak;
-    spec.junctionLimitK = tc.junctionLimitK;
-    spec.maxStepCellProduct = tc.maxStepCellProduct;
+    spec = lowerTransientSpec(*cfg);
     haveSpec = true;
   }
   if (opts.transientDurationS > 0) {
@@ -153,21 +144,6 @@ cryo::plate::TransientSpec lowerSpec(const std::optional<cryo::app::PlateTransie
     haveSpec = true;
   }
   return spec;
-}
-
-// Lower the persisted label-keyed profiles to cryo::plate::SourceProfile bindings.
-std::vector<cryo::plate::SourceProfile> lowerProfiles(
-    const std::vector<cryo::app::PlateSourcePowerProfile>& src) {
-  std::vector<cryo::plate::SourceProfile> out;
-  out.reserve(src.size());
-  for (const cryo::app::PlateSourcePowerProfile& sp : src) {
-    cryo::plate::SourceProfile p;
-    p.label = sp.label;
-    for (const std::array<double, 2>& b : sp.breakpoints)
-      p.profile.breakpoints.push_back({b[0], b[1]});
-    out.push_back(std::move(p));
-  }
-  return out;
 }
 
 // Max abs difference between two scalar series (∞ if the lengths differ) — the CPU-vs-GPU gate.
@@ -183,6 +159,36 @@ double seriesMaxAbsDiff(const std::vector<double>& a, const std::vector<double>&
 }
 
 }  // namespace
+
+// Shared app→engine lowering (declared in transient_cli.hpp; used by the CLI below AND the
+// windowed shell's transient controller — one definition, no drift).
+cryo::plate::TransientSpec lowerTransientSpec(const cryo::app::PlateTransientConfig& cfg) {
+  cryo::plate::TransientSpec spec;
+  spec.durationS = cfg.durationS;
+  spec.step.dtMaxS = cfg.dtMaxS;
+  spec.step.refineAfterBreakpoint = cfg.refineAfterBreakpoint;
+  spec.step.maxSteps = cfg.maxSteps;
+  spec.frames.budgetBytes = cfg.frameBudgetBytes;
+  spec.frames.keyframeStride = cfg.keyframeStride;
+  spec.frames.keepPeak = cfg.keepPeak;
+  spec.junctionLimitK = cfg.junctionLimitK;
+  spec.maxStepCellProduct = cfg.maxStepCellProduct;
+  return spec;
+}
+
+std::vector<cryo::plate::SourceProfile> lowerTransientProfiles(
+    const std::vector<cryo::app::PlateSourcePowerProfile>& src) {
+  std::vector<cryo::plate::SourceProfile> out;
+  out.reserve(src.size());
+  for (const cryo::app::PlateSourcePowerProfile& sp : src) {
+    cryo::plate::SourceProfile p;
+    p.label = sp.label;
+    for (const std::array<double, 2>& b : sp.breakpoints)
+      p.profile.breakpoints.push_back({b[0], b[1]});
+    out.push_back(std::move(p));
+  }
+  return out;
+}
 
 int runTransientCommand(const Options& opts) {
   if (opts.openPath.empty()) {
@@ -237,7 +243,7 @@ int runTransientCommand(const Options& opts) {
 
   cryo::plate::TransientInput tin;
   tin.plate = plateRun->input;
-  tin.profiles = lowerProfiles(app.plate.transientProfiles);
+  tin.profiles = lowerTransientProfiles(app.plate.transientProfiles);
 
   // Optional GPU backend for the CPU-vs-GPU tolerance comparison (skip-not-fail when absent).
   std::unique_ptr<cryo::conduction::ConductionBackend> gpuBackend;
