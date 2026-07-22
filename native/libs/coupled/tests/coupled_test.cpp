@@ -274,12 +274,25 @@ int main() {
     ct::check(!hasWarning(r, "SOLVEFOR_LOOP_LIMITED"),
               "coupled loop-generous: no SOLVEFOR_LOOP_LIMITED");
     // Byte-repeatable in-process: a second solve reproduces the capacity exactly (the invariant the
-    // intermittent web double-solve failure violated).
+    // intermittent web double-solve failure violated). NOTE-4 (v0.6 review): force maximally divergent
+    // CoolProp guess-state between the repeats — a cascade solve (R1150 near-critical, a very different
+    // region) pollutes the caches the intermittent failure rode — then assert a THIRD solve is still
+    // byte-equal.
     const cryo::PlateSimResult r2 = cryo::coupled::runCoupledPlate(args, *props);
-    ct::check(r.solveForResult.has_value() && r2.solveForResult.has_value() &&
-                  r.solveForResult->loop.has_value() && r2.solveForResult->loop.has_value() &&
-                  r.solveForResult->loop->capacity == r2.solveForResult->loop->capacity,
-              "coupled loop-generous: loop.capacity is byte-repeatable across solves");
+    {
+      cryo::coupled::CoupledPlateArgs pollute;
+      pollute.input = rigInput(mesh, "GPU die", 358.15, rigSources());
+      pollute.cycleSpec = cascadeSpec();
+      cryo::coupled::runCoupledPlate(pollute, *props);  // divergent guess-state
+    }
+    const cryo::PlateSimResult r3 = cryo::coupled::runCoupledPlate(args, *props);
+    const auto cap = [](const cryo::PlateSimResult& x) {
+      return x.solveForResult.has_value() && x.solveForResult->loop.has_value()
+                 ? x.solveForResult->loop->capacity
+                 : std::optional<double>{};
+    };
+    ct::check(cap(r).has_value() && cap(r) == cap(r2) && cap(r) == cap(r3),
+              "coupled loop-generous: loop.capacity byte-repeatable across divergent-state solves");
   }
 
   // (c) Infeasible-at-zero: the other sources alone exceed the loop capacity → 0 W, 'loop'.

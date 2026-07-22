@@ -633,6 +633,98 @@ describe('plateSlice run lifecycle', () => {
     expect(harness.get().plate.running).toBe(false);
     expect(harness.get().engineCoordinator.active).toBeNull();
   });
+
+  // D-V6-3 / v0.6 review C-1: a From-cycle flooded-pool FORWARD run (solveFor OFF) now ALSO routes to
+  // the coupled engine (the coupled-forward mode) — the v0.6 gate drops the solveFor conjunct. The web
+  // twin of app_state_test.cpp::beginRunPlateCoupledRouting's flipped "routes coupled-forward"
+  // assertion (mirror discipline). A regression re-adding the solveFor conjunct would silently send
+  // forward From-cycle runs back to the plate-local frozen-snapshot path — re-opening the 8000 W
+  // "confident 87.7 °C" and 10 W "−120 °C incoherence" bugs — and this is the only web guard.
+  it('v0.6 (D-V6-3): a From-cycle flooded FORWARD run (solveFor OFF) routes coupled-forward, forwardLoop surfaces', async () => {
+    const demo = demos.find((candidate) => candidate.id === 'r290-chiller-1kw');
+    if (!demo) throw new Error('single-stage demo fixture missing');
+    const nodes = demo.nodes.map((node) =>
+      node.id === 'demo1-comp'
+        ? ({ ...node, data: { ...node.data, refrigerantCharge: 500 } } as PartNode)
+        : node,
+    );
+    const cycleResult = solvedCycle('demo1-comp', 875);
+    const forwardResult: PlateSimResult = {
+      ...plateResult,
+      forwardLoop: { poolPressure: 3e5, poolTemp: 250, cycleResidual: 1e-9, cycleConverged: true },
+    };
+    engine.runCoupledPlate.mockResolvedValueOnce(forwardResult);
+    const harness = createHarness({
+      nodes,
+      edges: demo.edges,
+      cycleResult,
+      plate: {
+        wettedMode: 'floodedPool',
+        channels: { ...defaultPlateChannelsUI(), source: 'fromCycle' },
+        solveFor: { enabled: false, label: 'die', maxJunctionTemp: 358.15 },
+      },
+    });
+    harness.set({ ambient: { T: 300, relHumidity: 0.5 } });
+
+    await harness.get().runPlate();
+
+    // Routed to the coupled engine WITHOUT solveFor (the coupled-forward mode); plate-local NOT taken.
+    expect(engine.runPlate).not.toHaveBeenCalled();
+    expect(engine.runCoupledPlate).toHaveBeenCalledOnce();
+    const [inputArg, cycleSpecArg, commandedChargeArg] = engine.runCoupledPlate.mock.calls[0];
+    expect(inputArg.solveFor).toBeUndefined(); // the coupled-forward key (selectEffectiveSolveFor null)
+    expect(inputArg.flooded).toBeDefined(); // resolved from-cycle pool seed
+    expect(cycleSpecArg.loops.length).toBeGreaterThan(0);
+    expect(cycleSpecArg.ambient).toEqual({ T: 300, relHumidity: 0.5 });
+    expect(commandedChargeArg).toBe(0.5);
+    // The forward result publishes through the SAME store path; forwardLoop + poolFromCycle surface.
+    expect(harness.get().plate.result).toBe(forwardResult);
+    expect(harness.get().plate.result?.forwardLoop).toBeDefined();
+    expect(harness.get().plate.resultPresentationProvenance?.poolFromCycle).toBe(true);
+  });
+
+  it('v0.6 (D-V6-3): a coupled-forward overload REFUSAL (ok:false + LOOP_CAPACITY_EXCEEDED) publishes intact', async () => {
+    const demo = demos.find((candidate) => candidate.id === 'r290-chiller-1kw');
+    if (!demo) throw new Error('single-stage demo fixture missing');
+    const cycleResult = solvedCycle('demo1-comp', 875);
+    const refusal: PlateSimResult = {
+      ...plateResult,
+      ok: false,
+      error: 'Loop capacity exceeded',
+      warnings: [
+        {
+          code: 'LOOP_CAPACITY_EXCEEDED',
+          severity: 'critical',
+          message: 'The attached cycle has no sub-critical operating point at the imposed load.',
+        },
+      ],
+      // A refusal attaches NO forwardLoop and NO solveForResult (voxelize refuse-before-solving style).
+    };
+    engine.runCoupledPlate.mockResolvedValueOnce(refusal);
+    const harness = createHarness({
+      nodes: demo.nodes,
+      edges: demo.edges,
+      cycleResult,
+      plate: {
+        wettedMode: 'floodedPool',
+        channels: { ...defaultPlateChannelsUI(), source: 'fromCycle' },
+        solveFor: { enabled: false, label: 'die', maxJunctionTemp: 358.15 },
+      },
+    });
+    harness.set({ ambient: { T: 300, relHumidity: 0.5 } });
+
+    await harness.get().runPlate();
+
+    expect(engine.runCoupledPlate).toHaveBeenCalledOnce();
+    const published = harness.get().plate.result;
+    expect(published?.ok).toBe(false);
+    expect(
+      published?.warnings.some((w) => w.code === 'LOOP_CAPACITY_EXCEEDED' && w.severity === 'critical'),
+    ).toBe(true);
+    expect(published?.forwardLoop).toBeUndefined();
+    // poolFromCycle keys on the input routing, not the result, so it is true even on the refusal.
+    expect(harness.get().plate.resultPresentationProvenance?.poolFromCycle).toBe(true);
+  });
 });
 
 describe('plateSlice applyPlateToLoop bridge', () => {

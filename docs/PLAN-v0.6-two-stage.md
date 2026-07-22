@@ -136,8 +136,12 @@ shipping path — this is how three releases missed the same class of bug.
 - **D-V6-5 Presentation coherence (Lane B).**
   - Two "converged" senses separated: the solve-for Convergence chip refers ONLY to the bisection;
     pool rows get a load qualifier ("Pool state (at N W)"). The
-    notConverged-with-a-converged-forward-cycle collision (`inspect-forward-honesty` B6) becomes
-    unrepresentable — the zero-anchor fallback path disappears.
+    notConverged-with-a-converged-forward-cycle collision (`inspect-forward-honesty` B6) is
+    eliminated on the common path — the zero-anchor fallback disappears. NOTE-5 (v0.6 review): it is
+    NOT fully unrepresentable — the solve-for `notConverged` fallback (a stale seed: the cycle broken
+    at Q_ref yet feasible at the input powers) still attaches an un-load-qualified pool readout with
+    `cycleConverged=true`; the "Not converged: solved at the input powers." note mitigates it. A
+    degenerate-input corner, recorded accepted (the pool rows are honest, just unlabeled there).
   - Critical-warning visibility: when any critical warning is present on a SUCCESSFUL result, the
     results panel shows a critical banner near the headline (reuse the failure-banner visual,
     non-fatal variant). `Tmax` tone unchanged (it is not an error indicator; the banner carries the
@@ -282,3 +286,55 @@ capacity-control modeling (VFD / unloaders); E9 uses stage-1 `x` for its β stag
     `coupled::coupled_golden` (25.60 s) and Lane B's new `cryostudio::results_panel_model`.
   - **Diff vs `main` (`b217574`): 37 files, +1797 / −330.** Ready for the combined-lens adversarial
     review before 0.6.0 ship.
+
+- **2026-07-22 — combined-lens adversarial review (v0.6 [F] gate) + remediation.** Verdict:
+  **PASS-WITH-CONDITIONS** — 0 MAJOR / 2 MINOR / 6 NOTE (`scratchpad/review-v06.txt`). The two-stage
+  redesign is correct, the zero-anchor singularity is structurally eliminated, the determinism fix is
+  sound and independently reproduced, the C++ twin is faithful, and the shipping-DEFAULT axis is
+  covered. No correctness/determinism/parity/golden break found (all gates re-run by the reviewer:
+  `goldens:check` 38/38, the LOOSE-hardening determinism test reproduced). Both conditions fixed; the
+  NOTEs applied-or-recorded.
+  - **MINOR C-1 (FIXED — test-parity / mirror discipline).** The web store had no coupled-FORWARD
+    routing test while its native twin (`app_state_test.cpp::beginRunPlateCoupledRouting`, the flipped
+    "routes coupled-forward" assertion) did — a regression re-adding the `solveFor` conjunct to
+    `plateSlice.ts:224` would silently re-open the 8000 W / 10 W bugs with no web guard. Added
+    `src/store/plateSlice.test.ts` cases mirroring the native twin (real-run-path): a floodedPool +
+    fromCycle + resolved-pool run with `solveFor` DISABLED dispatches `runCoupledPlate` (not the
+    plate-local `runPlate`), the published result's `forwardLoop` surfaces, and
+    `resultPresentationProvenance.poolFromCycle === true`; plus a refusal variant asserting `ok:false`
+    + `LOOP_CAPACITY_EXCEEDED`.
+  - **MINOR C-2 (FIXED — honesty scope, twins).** The solve-for `finish()`/`notConverged()` paths did
+    not merge the final cycle solve's envelope warnings (only `coupledForward` did), so a loop-limited
+    allowable at a near-critical ceiling omitted `NEAR_CRITICAL_COND` etc. (`inspect-forward-honesty`
+    D3 called for the merge in finish()/notConverged() too). Fix (both engines, identical curation):
+    `mergeCuratedCycleWarnings(result.warnings, cyc)` in `finish()` (after the plate warnings, before
+    the `SOLVEFOR_*` verdict) and `notConverged()`. This changes golden-serialized warning sets → the
+    coupled goldens were regenerated (the `coupled-0.6.0` bump authorizes; `git diff` touches ONLY the
+    coupled expected — the 33 frozen are byte-untouched); native `coupled_golden` re-passes on the
+    fresh oracle. Cases gaining codes: [recorded in the fix commit / see gate log].
+  - **NOTE-3 (applied — comment).** Documented the monotonicity precondition the LOOSE-rejection
+    assumes (no LOOSE island strictly interior to `[tf, x]`) at `loopCapacity` (`index.ts`).
+  - **NOTE-4 (applied — test hardening).** The 2-sample byte-stability gate now interleaves a
+    maximally-divergent CoolProp state between the repeats (web: a throwaway solve at `2·capacity` +
+    one inside the LOOSE band; native: a cascade R1150-near-critical solve) and asserts a THIRD solve
+    is still byte-equal — exercising the exact guess-caches the intermittent failure rode.
+  - **NOTE-5 (applied — PLAN wording).** Softened the D-V6-5 "unrepresentable" claim: the
+    notConverged-with-a-converged-pool collision is eliminated on the common path but survives as a
+    degenerate stale-seed corner (recorded, mitigated by the "solved at the input powers" note).
+  - **NOTE-8 (applied — twin parity).** Added the `std::isfinite(*capacity)` belt to the native
+    `finish()` capacity guard to mirror `index.ts` exactly (behaviorally identical).
+  - **NOTE-6 (accepted).** The coupled-FORWARD path has no byte-golden (native harness limitation,
+    Lane C deferred); its message byte-parity is gated by unit tests + the registry code-multiset gate.
+    The merged curated messages ARE byte-identical web/native. Revisit when the native forward
+    assertion path lands.
+  - **NOTE-7 (accepted).** The post-up-bracket `if (bracketFeasible(th)) return finish(hi,'loop')` is
+    an unreachable-in-range defensive branch (the earlier ceiling check already found
+    `!acceptFeasible(evaluate(xDes))`, same deterministic solve; strict-`<` ⇒ `<=`); the comment
+    already flags it defensive. No change.
+  - **NOTE-8 message part (accepted).** The `SOLVEFOR_BAD_SOURCE` message text differs web↔native —
+    permitted (messages report-only per CLAUDE.md; codes match; the path is unstamped + not
+    golden-reachable).
+  - **Docket dispositions (a)-(f) all concurred** (LOOSE semantics correct; determinism validation
+    sufficient — a repeated-run byte gate already exists; CLI reorder safe; capacity present-IFF sound;
+    capacity/turndown rows correctly NOT suppressed on `!cycleConverged`; forward coverage asymmetric
+    only at the store layer → C-1).

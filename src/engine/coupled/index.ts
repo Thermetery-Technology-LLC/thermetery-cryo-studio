@@ -467,6 +467,12 @@ export function runCoupledPlateSim(
       input, cycleSpec, commandedChargeKg, props, power + sumOthers, Qref, getSeed, onProgress, index, power,
     );
     plateSolves++;
+    // C-2 (v0.6 review): surface the final operating point's cycle envelope. A loop-limited allowable
+    // sits at the near-critical loop ceiling, where NEAR_CRITICAL_COND / SUBATMOSPHERIC_EVAP / etc. fire
+    // on this final cycle solve — merge the SAME curated set the coupled-forward path merges so the Plate
+    // Lab shows them (inspect-forward-honesty D3). Placed after the plate warnings, before the SOLVEFOR_*
+    // verdict warnings.
+    mergeCuratedCycleWarnings(result.warnings, cyc);
     const achieved = measureJunction(result, rect);
     if (extra) result.warnings.push(extra);
     if (binding === 'loop') {
@@ -498,6 +504,9 @@ export function runCoupledPlateSim(
       input, cycleSpec, commandedChargeKg, props, totalInput, Qref, getSeed, onProgress,
     );
     plateSolves++;
+    // C-2 (v0.6 review): merge the curated cycle envelope of the input-powers operating point too
+    // (D3 called for finish() AND notConverged()). Byte-safe for the goldens — none reach notConverged.
+    mergeCuratedCycleWarnings(result.warnings, cyc);
     result.warnings.push({
       code: 'SOLVEFOR_NOT_CONVERGED',
       severity: 'warning',
@@ -605,6 +614,15 @@ export function runCoupledPlateSim(
  * Stage-1 loop capacity ceiling x (D-V6-1). Seed feasible; bracket UPWARD to the pin, then bisect on
  * the BOOLEAN cycleFeasible predicate. `bounded` false ⇒ the loop is feasible even at the search cap
  * (generous beyond the range) ⇒ capacity is not reported.
+ *
+ * PRECONDITION (v0.6 review NOTE-3): cycleFeasible is MONOTONE on the seed's feasible interval [tf, x]
+ * — feasible from the turndown floor up to the capacity, infeasible outside. The LOOSE-rejection in
+ * cycleFeasible assumes no LOOSE "island" strictly interior to [tf, x] (a load band where the residual
+ * drifts into [SOLVE_TOL, OK_RESIDUAL) and back). Such an island would read as an interior infeasible
+ * pocket and the upward-seeded bisection could latch its lower edge as capacity. Not observed for the
+ * reference rigs (inspect-cycle-lowload C2: the interior is monotone, hole-free, residual mostly
+ * < 1e-9); and excluding a load the solver cannot cleanly resolve is defensible — that band is
+ * non-reproducible anyway.
  */
 function loopCapacity(cycFeasibleAt: (Q: number) => boolean, Qref: number): { x: number; bounded: boolean } {
   let lo = Qref; // feasible (precondition)

@@ -489,6 +489,10 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     ForwardOut fo = forwardAt(input, cycleSpec, commandedChargeKg, props, backend, power + sumOthers,
                               Qref, seedCache, onProgress, index, power);
     plateSolves++;
+    // C-2 (v0.6 review): surface the final operating point's cycle envelope (near-critical /
+    // subatmospheric at a loop-limited ceiling) — merge the SAME curated set the coupled-forward path
+    // merges, after the plate warnings and before the SOLVEFOR_* verdict. Mirror of index.ts.
+    mergeCuratedCycleWarnings(fo.result.warnings, fo.cyc);
     const double achieved = cryo::plate::measureJunction(fo.result, rect);
     if (extra.has_value()) fo.result.warnings.push_back(*extra);
     if (binding == "loop") {
@@ -508,7 +512,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     sfr.bindingConstraint = binding;
     attachLoopReadout(sfr, fo.cyc, fo.poolSource, seedCache);
     if (sfr.loop.has_value()) {
-      if (capacity.has_value()) sfr.loop->capacity = *capacity;
+      // NOTE-8 (v0.6 review): mirror index.ts's `capacity !== undefined && Number.isFinite(capacity)`
+      // belt exactly (behaviorally identical — capacity is always finite when bounded — but faithful).
+      if (capacity.has_value() && std::isfinite(*capacity)) sfr.loop->capacity = *capacity;
       if (std::isfinite(turndownFloor)) sfr.loop->turndownFloor = turndownFloor;
     }
     fo.result.solveForResult = std::move(sfr);
@@ -522,6 +528,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     ForwardOut fo = forwardAt(input, cycleSpec, commandedChargeKg, props, backend, totalInput, Qref,
                               seedCache, onProgress, std::nullopt, std::nullopt);
     plateSolves++;
+    // C-2 (v0.6 review): merge the input-powers operating point's curated cycle envelope (D3:
+    // finish() AND notConverged()). Byte-safe for the goldens — none reach notConverged. Mirror.
+    mergeCuratedCycleWarnings(fo.result.warnings, fo.cyc);
     fo.result.warnings.push_back(W("SOLVEFOR_NOT_CONVERGED", cryo::WarningSeverity::Warning,
                                    "solveFor(\"" + label + "\") could not determine an allowable power (" +
                                        why + ") — solved forward at the input powers instead."));

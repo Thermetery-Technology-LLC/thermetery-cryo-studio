@@ -446,13 +446,21 @@ describe('coupled two-stage — loop-capacity determinism (D-V6-1 LOOSE hardenin
   it('the reported loop capacity lands in the CLEAN region and is byte-repeatable', () => {
     const input = rigInput('GPU die', 270, [RIG_SOURCES[0]]); // sole die, junction-bound (loop generous)
     const a = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
-    const b = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
     const cap = a.solveForResult!.loop!.capacity!;
     expect(cap).toBeGreaterThan(4700);
     expect(cap).toBeLessThan(4799); // strictly below the LOOSE band — the clean cliff (~4798.8 W)
     // The capacity is a cleanly-converged operating point, never the LOOSE knife-edge.
     expect(atLoad(cap).warnings.some((w) => w.code === 'LOOSE_CONVERGENCE')).toBe(false);
-    // Byte-repeatable in-process (the invariant the intermittent failure violated).
+    // NOTE-4 (v0.6 review): harden the 2-sample gate against guess-state history sensitivity — force
+    // maximally divergent CoolProp state between the repeats (a throwaway solve deep past the boundary
+    // AND one just inside the LOOSE band, exactly the guess-caches the intermittent failure rode), then
+    // assert a third solve is STILL byte-identical. This is the property the failure violated.
+    atLoad(2 * cap);
+    atLoad(4799);
+    const b = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
+    atLoad(9600);
+    const c = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
     expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(b.solveForResult));
-  }, 240_000);
+    expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(c.solveForResult));
+  }, 300_000);
 });
