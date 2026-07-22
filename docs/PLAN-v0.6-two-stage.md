@@ -256,3 +256,29 @@ capacity-control modeling (VFD / unloaders); E9 uses stage-1 `x` for its β stag
   - **Gates (all green).** Web: `tsc -b` clean, `lint` clean, `npm test` **123 files / 1859 tests**,
     goldens byte-gate **38/38**, `goldens:modules:check` **55/55**. Native (preset dev-w64devkit-full):
     ninja **383/383**, `ctest -E gpu` **153/153** incl. `coupled::coupled_golden` (25.16 s).
+
+- **2026-07-22 — v0.6 integration (Lanes A+B+C merged, union gates).** Integrated the three lanes onto
+  `v0.6/two-stage` (Lane A engine head `f0be7b5`, the LOOSE-hardening determinism fix). `git merge
+  v0.6/ui` (Lane B `3cb0123`, merge commit `5ef9711`) then `git merge v0.6/goldens` (Lane C `0929d66`,
+  merge commit `6cb08f2`), in that order.
+  - **Both merges clean — no manual conflict resolution.** Lane B (presenters: `resultsPanelModel.ts`
+    + `ResultsPanel.tsx` + `platelab.css` + manifest + native `results_panel*`) and Lane C (validation:
+    goldens regen, golden #38, `plate_e2e_cli.cpp`, count guard, ownership manifest) touch disjoint file
+    sets, and neither overlaps Lane A's engine/coupled files. The one shared file `PLAN-v0.6-two-stage.md`
+    did NOT conflict: Lane C branched **off `f0be7b5`** (which already carried A's 2026-07-21 LOOSE-
+    hardening revision), so C's 59-line append sits on top of A's revision and `ort` applied it cleanly —
+    both survive in chronological order (A's revision above, C's disposition below).
+  - **No Lane B expectation-value updates were needed.** The concern was that Lane B (branched off
+    `9b64a4c`, pre-LOOSE-fix) might have pinned the pre-fix loop-generous capacity (~4800.5 W). It did
+    NOT: `resultsPanelModel.coupled.test.ts` real-run assertions compare each row to the **live engine
+    value** it just computed (`fmt(sfr!.loop!.capacity!, 0)` etc.), never to a hardcoded literal, so they
+    absorbed the ~4800.5 → **4798.83 W** shift automatically. No pinned numbers existed to update; all
+    Lane B presenter tests pass green against the post-`f0be7b5` engine.
+  - **Union gates (all green, run sequentially — no stacked load).** Web: `tsc -b` clean, `lint` clean,
+    `npm test` **123 files / 1868 tests** (Lane C's 1859 + Lane B's +9 presenter tests, all passing),
+    `goldens:check` **38/38** byte-clean (33 frozen + 5 coupled), `goldens:modules:check` **55/55**.
+    Native (preset dev-w64devkit-full): ninja **20/20** incremental on the warm 383-target tree (merged
+    `coupled`/`results_panel*`/`plate_e2e_cli` + dependents relinked), `ctest -E gpu` **153/153** incl.
+    `coupled::coupled_golden` (25.60 s) and Lane B's new `cryostudio::results_panel_model`.
+  - **Diff vs `main` (`b217574`): 37 files, +1797 / −330.** Ready for the combined-lens adversarial
+    review before 0.6.0 ship.
