@@ -369,11 +369,15 @@ class SolverThread {
   std::shared_ptr<const std::vector<double>> doneScrubField_;
   std::optional<cryo::app::EngineJobToken> doneScrubToken_;
   // Retained LAST transient run (worker-thread-only after a march completes) — the pure re-march
-  // rebuilds the prep + frozen seed + schedule from (input, spec, result), so the scrub mailbox
-  // needs only this context. hasLastTransient_ gates a scrub before any completed run.
+  // rebuilds the prep + frozen seed + schedule from (input, spec, table, result), so the scrub
+  // mailbox needs only this context. hasLastTransient_ gates a scrub before any completed run.
+  // lastTransientTable_ is the SAME pool SatTable the march seeded with (E9α integration:
+  // remarchFieldAtStep gained the optional SatTable parameter — pool rigs re-run their frozen
+  // seed, so byte-equality requires the identical table; E0 rigs retain nullopt).
   bool hasLastTransient_{false};
   cryo::plate::TransientInput lastTransientInput_;
   cryo::plate::TransientSpec lastTransientSpec_;
+  std::optional<cryo::SatTable> lastTransientTable_;
   std::shared_ptr<const cryo::plate::TransientResult> lastTransientResult_;
 
   // cycle mailbox (N5.1)

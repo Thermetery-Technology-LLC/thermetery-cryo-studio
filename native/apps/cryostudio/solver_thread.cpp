@@ -1046,9 +1046,12 @@ void SolverThread::run() {
       auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
 
       // Retain the replay context for scrub re-marches (worker-thread-only; the pure re-march
-      // rebuilds prep + frozen seed + schedule from these).
+      // rebuilds prep + frozen seed + schedule from these). The seed table rides along: pool
+      // rigs re-run their frozen seed inside remarchFieldAtStep, and byte-equality requires the
+      // SAME table the march used (Lane B's post-85d4d17 signature).
       lastTransientInput_ = std::move(runInput);
       lastTransientSpec_ = transientSpec;
+      lastTransientTable_ = std::move(seedTable);
       lastTransientResult_ = shared;
       hasLastTransient_ = true;
 
@@ -1065,7 +1068,7 @@ void SolverThread::run() {
       if (hasLastTransient_ && lastTransientResult_) {
         field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,
                                                 *lastTransientResult_, scrubStep,
-                                                conductionBackend(), 0);
+                                                lastTransientTable_, conductionBackend(), 0);
       }
       auto sharedField = std::make_shared<std::vector<double>>(std::move(field));
       std::lock_guard<std::mutex> lk(m_);
