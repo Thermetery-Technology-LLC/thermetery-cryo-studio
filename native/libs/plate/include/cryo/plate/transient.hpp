@@ -351,6 +351,17 @@ struct TransientResult {
   std::optional<double> loopCapacityW;       ///< stage-1 x (present IFF supplied via PoolDynamics)
   std::optional<double> poolCapacityExceededEnterS;    ///< first window start with Q̄_pool > x
   std::optional<double> poolCapacityExceededDurationS; ///< Σ window lengths with Q̄_pool > x
+  // --- F-1 (β+γ review): the pool energy books — present-IFF Dynamic, UNCONDITIONAL there
+  // (β included; the γ-gated gamma* fields below mirror them on γ marches, keeping the
+  // committed γ dump block byte-frozen). defect = Σ Q_net·Δτ − (latent + sensible + wall):
+  // the semi-implicit stabilization residue — where it is large the pool series is
+  // quasi-static TRACKING of the moving equilibrium, not conservative integration
+  // (TRANSIENT_POOL_STABILIZED badges past 25% of poolAbsNetJ).
+  std::optional<double> poolLatentJ;        ///< Σ ṁ·Δτ·h_fg
+  std::optional<double> poolSensibleJ;      ///< Σ (m·cp_f + M_v·cp_g)·(dT_sat/dP)·ΔP
+  std::optional<double> poolWallSensibleJ;  ///< Σ C_ev·(dT_sat/dP)·ΔP (identically 0 off-γ)
+  std::optional<double> poolEnergyDefectJ;  ///< Σ Q_net·Δτ − (latent + sensible + wall)
+  std::optional<double> poolAbsNetJ;        ///< Σ |Q_net|·Δτ — the defect's honesty scale
   // --- E9/γ series + readouts (D-E9γ-4). Present-IFF spec.gamma.enabled on a dynamic march
   // (EMPTY vectors / absent optionals otherwise — α and β dumps stay byte-identical). All
   // EXPERIMENTAL (research-grade), badged TRANSIENT_GAMMA_EXPERIMENTAL on the march.

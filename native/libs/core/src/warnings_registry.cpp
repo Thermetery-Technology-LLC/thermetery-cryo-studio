@@ -206,6 +206,8 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"TRANSIENT_POOL_RANGE", {kCrit}, "native transient.cpp"},          // pool state left the SatTable span / update ill-conditioned: abort, partial (fail closed)
       {"TRANSIENT_POOL_DRYOUT", {kCrit}, "native transient.cpp"},         // liquid inventory exhausted: film/transition regime is γ — abort, partial
       {"TRANSIENT_PROFILE_INERT", {kWarn}, "native transient.cpp"},       // profile bound to a LOAD_OUTSIDE_PLATE-dropped source: silently inert no more (N-6)
+      {"TRANSIENT_POOL_STABILIZED", {kWarn}, "native transient.cpp"},     // F-1: |energy defect| > 25% of ∫|Q_net| — pool series is quasi-static tracking, books open
+      {"TRANSIENT_POOL_SLEW_LIMITED", {kWarn}, "native transient.cpp"},   // F-5: the 10%/window slew clamp engaged (count in message) — rate-limited windows, not physics
       // E9/γ (D-E9γ-1): the EXPERIMENTAL badge — always on a γ march's result (the
       // SC_EXPERIMENTAL pattern), absent on spec/mode refusals and on every non-γ march.
       {"TRANSIENT_GAMMA_EXPERIMENTAL", {kInfo}, "native transient.cpp"},  // γ film-boiling switch + reduced-order loop dynamics: research-grade

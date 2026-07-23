@@ -98,7 +98,26 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
     rows.push_back(row("Boil-off", ca::fmt(s.poolBoilOffKg * 1000.0, 2) + " g",
                        s.poolBoilOffKg > 0.0 ? TransientTone::Warning : TransientTone::Ok,
                        "Net liquid inventory converted to vapor (negative = the cycle "
-                       "re-condensed inventory). The ledger closes exactly: ∫ṁ dt = m₀ − m."));
+                       "re-condensed inventory). Exact closure here is MASS BOOKKEEPING only "
+                       "(∫ṁ dt = m₀ − m by construction, with ṁ derived from the damped "
+                       "pressure update) — ENERGY closure is the Pool energy defect row."));
+    // F-1 (β+γ review): the energy books, surfaced on every dynamic march. On a γ march the
+    // γ ledger-defect row below carries the same number — this row self-hides there.
+    if (s.poolEnergyDefectJ.has_value() && !s.hasGamma) {
+      const double defect = *s.poolEnergyDefectJ;
+      const double frac = s.poolAbsNetJ > 0.0 ? std::fabs(defect) / s.poolAbsNetJ : 0.0;
+      rows.push_back(row(
+          "Pool energy defect",
+          formatTransientEnergy(defect) + " (" + ca::fmt(frac * 100.0, 1) + " % of ∫|Q_net|)",
+          frac > 0.25 ? TransientTone::Warning : TransientTone::Default,
+          "Energy the per-window ledger moved off the plate that never landed in the pool "
+          "state: ∫Q_net dt − (latent + sensible). On windows long against the pool "
+          "relaxation time the semi-implicit update damps the pressure move, so the pool "
+          "series TRACKS the moving quasi-static equilibrium rather than conservatively "
+          "integrating the imbalance — a large defect means open books (honest tracking), "
+          "not a demonstrated wrong state. Mass bookkeeping (Boil-off) still closes "
+          "exactly."));
+    }
     rows.push_back(row("Liquid level",
                        ca::fmt(s.poolLevel0, 3) + " → " + ca::fmt(s.poolLevelEnd, 3),
                        TransientTone::Default,
@@ -158,11 +177,18 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                          "stayed nucleate throughout (bitwise the \xCE\xB2 trajectory when "
                          "the dynamics knobs are zero)."));
     }
-    rows.push_back(row("\xCE\xB3 ledger defect", formatTransientEnergy(s.gammaDefectJ),
-                       TransientTone::Default,
+    const double gFrac =
+        s.poolAbsNetJ > 0.0 ? std::fabs(s.gammaDefectJ) / s.poolAbsNetJ : 0.0;
+    rows.push_back(row("\xCE\xB3 ledger defect",
+                       formatTransientEnergy(s.gammaDefectJ) + " (" +
+                           ca::fmt(gFrac * 100.0, 1) + " % of \xE2\x88\xAB|Q_net|)",
+                       gFrac > 0.25 ? TransientTone::Warning : TransientTone::Default,
                        "EXPERIMENTAL. Energy-conservation residue of the semi-implicit pool "
-                       "stabilization + trust region (\xE2\x86\x92 0 at equilibrium) — an "
-                       "honesty readout, not a physical reservoir."));
+                       "update (\xE2\x86\x92 0 at equilibrium) — dominantly the implicit "
+                       "denominator on windows long against the pool relaxation time (the "
+                       "slew clamp is separate and badged when it engages): where this is "
+                       "large the pool series is quasi-static tracking, not conservative "
+                       "integration. An honesty readout, not a physical reservoir."));
   }
 
   // --- march metadata ---

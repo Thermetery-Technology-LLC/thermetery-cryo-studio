@@ -786,6 +786,68 @@ void testPoolSealedDynamics() {
             "pool sealed: no capacity readouts without a cycle");
 }
 
+void testPoolEnergyLedgerUnconditional() {
+  // F-1 (β+γ review, MAJOR): the pool energy books are computed and surfaced on EVERY
+  // dynamic march — β included (they were γ-gated, leaving flagship β numbers with open
+  // books and no readout). Frozen marches stay absent (present-IFF).
+  const std::optional<cryo::SatTable> table = synthTable();
+  cp::TransientInput in = pooledRig(10.0);
+  const cp::TransientResult r = cp::runTransient(in, dynSpec(1.0, 0.1, 4), {}, table);
+  ct::check(r.ok, "pool ledger: beta march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  ct::check(r.poolLatentJ.has_value() && r.poolSensibleJ.has_value() &&
+                r.poolWallSensibleJ.has_value() && r.poolEnergyDefectJ.has_value() &&
+                r.poolAbsNetJ.has_value(),
+            "pool ledger: books present on a beta march (unconditional)");
+  ct::check(*r.poolWallSensibleJ == 0.0,
+            "pool ledger: wall share identically 0 off-gamma (mirrors the march's C_eff)");
+  ct::check(*r.poolAbsNetJ > 0.0, "pool ledger: |Q_net| integral positive under net heating");
+  // Reservoir identity re-derived from the series (the gamma gate-b construction, now beta):
+  // latent + sensible + wall + defect == Σ (q_pool − Q_pump)·dt, summation tolerance only.
+  double eNet = 0.0, eAbs = 0.0;
+  for (std::size_t i = 1; i < r.timeS.size(); ++i) {
+    const double dt = r.timeS[i] - r.timeS[i - 1];
+    eNet += (r.poolQpoolW[i] - r.poolQevapPumpedW[i]) * dt;
+    eAbs += std::abs(r.poolQpoolW[i] - r.poolQevapPumpedW[i]) * dt;
+  }
+  const double sum = *r.poolLatentJ + *r.poolSensibleJ + *r.poolWallSensibleJ +
+                     *r.poolEnergyDefectJ;
+  ct::check(std::abs(sum - eNet) <= 1e-6 * std::max(std::abs(eNet), 1.0),
+            "pool ledger: reservoir identity closes against the series",
+            "sum=" + std::to_string(sum) + " eNet=" + std::to_string(eNet));
+  ct::check(std::abs(*r.poolAbsNetJ - eAbs) <= 1e-6 * std::max(eAbs, 1.0),
+            "pool ledger: absNet matches the series reconstruction",
+            "absNet=" + std::to_string(*r.poolAbsNetJ) + " eAbs=" + std::to_string(eAbs));
+  // Badge coherence: TRANSIENT_POOL_STABILIZED present IFF the accumulated defect fraction
+  // crosses the stated 25% threshold (the message is the readout — dumps carry no warnings).
+  const bool overThreshold = std::abs(*r.poolEnergyDefectJ) > 0.25 * *r.poolAbsNetJ;
+  ct::check(hasCode(r.warnings, "TRANSIENT_POOL_STABILIZED") == overThreshold,
+            "pool ledger: STABILIZED badge tracks the 25% threshold",
+            "defect=" + std::to_string(*r.poolEnergyDefectJ) +
+                " absNet=" + std::to_string(*r.poolAbsNetJ));
+  // Frozen marches carry NONE of it (present-IFF discipline).
+  cp::TransientSpec frozen;
+  frozen.durationS = 1.0;
+  frozen.step.dtMaxS = 0.25;
+  const cp::TransientResult rf = cp::runTransient(in, frozen, {}, table);
+  ct::check(rf.ok && !rf.poolLatentJ.has_value() && !rf.poolSensibleJ.has_value() &&
+                !rf.poolEnergyDefectJ.has_value() && !rf.poolAbsNetJ.has_value() &&
+                !hasCode(rf.warnings, "TRANSIENT_POOL_STABILIZED") &&
+                !hasCode(rf.warnings, "TRANSIENT_POOL_SLEW_LIMITED"),
+            "pool ledger: frozen march carries no books, no badges (present-IFF)");
+  // On a gamma march the gamma* ledger mirrors the pool* ledger BITWISE (one accumulator).
+  cp::TransientSpec gs = dynSpec(1.0, 0.1, 4);  // gammaSpec() is declared further down
+  gs.gamma.enabled = true;
+  const cp::TransientResult g = cp::runTransient(in, gs, {}, table);
+  ct::check(g.ok, "pool ledger: gamma march ok", g.error.value_or(""));
+  if (g.ok) {
+    ct::check(g.poolLatentJ == g.gammaLatentJ && g.poolSensibleJ == g.gammaPoolSensibleJ &&
+                  g.poolWallSensibleJ == g.gammaWallSensibleJ &&
+                  g.poolEnergyDefectJ == g.gammaDefectJ,
+              "pool ledger: gamma mirrors the unconditional books bitwise");
+  }
+}
+
 void testPoolEquilibriumStub() {
   // A stub loop that pumps EXACTLY the plate duty at any suction: Q_net ≈ 0 (CG-floor level),
   // so the pool holds its seed state — the engine-level quasi-static consistency check (the
@@ -1383,6 +1445,7 @@ int main() {
   // E9/β dynamic pool (D-E9β-10 a/c/e/f + refusal/badge coverage):
   testPoolRefusals();
   testPoolSealedDynamics();
+  testPoolEnergyLedgerUnconditional();
   testPoolEquilibriumStub();
   testPoolCapacityBadge();
   testPoolByteReplay();

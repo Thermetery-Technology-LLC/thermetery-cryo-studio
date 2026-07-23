@@ -142,6 +142,18 @@ nlohmann::json canonicalTransientResultJson(const cryo::plate::TransientResult& 
       pool["capacityExceededEnterS"] = *r.poolCapacityExceededEnterS;
     if (r.poolCapacityExceededDurationS.has_value())
       pool["capacityExceededDurationS"] = *r.poolCapacityExceededDurationS;
+    // F-1 (β+γ review): the pool energy books ride the β dump. Present-IFF the march ran
+    // WITHOUT γ — the γ dump already carries the identical ledger in its gamma block, and
+    // pool keys there would move the committed plate-e9-gamma-film golden. The conscious
+    // golden decision of record is ONE regen (plate-e9-dynpool-pulse gains these keys);
+    // unify the two blocks at the next E9_ENGINE_VERSION touch. absNetJ (Σ|Q_net|·Δτ, the
+    // defect's honesty scale) is new — the γ block predates it and stays frozen.
+    if (r.gammaFilmAreaFrac.empty()) {
+      if (r.poolLatentJ.has_value()) pool["latentJ"] = *r.poolLatentJ;
+      if (r.poolSensibleJ.has_value()) pool["poolSensibleJ"] = *r.poolSensibleJ;
+      if (r.poolEnergyDefectJ.has_value()) pool["defectJ"] = *r.poolEnergyDefectJ;
+      if (r.poolAbsNetJ.has_value()) pool["absNetJ"] = *r.poolAbsNetJ;
+    }
     j["pool"] = std::move(pool);
   }
   // E9/γ (D-E9γ-4): the gamma block, PRESENT-IFF the march ran with the EXPERIMENTAL flag

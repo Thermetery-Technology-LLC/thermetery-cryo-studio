@@ -884,6 +884,26 @@ byte-identity, and honest badging are hard requirements.
   Either way the honest post-17.7 s answer is "no thermal runaway: peak Tj ≈ 241-242 K, and
   the new headline risk is the POOL-PRESSURE excursion" — with the recorded vessel-volume
   pessimism biasing that number high.
+- **F-1 + F-5 remediation (β+γ review MAJOR + MINOR, landed 2026-07-23)**: the pool
+  energy-conservation ledger (latent / pool-sensible / wall-sensible / defect, plus the new
+  Σ|Q_net|·Δτ honesty scale) is now computed UNCONDITIONALLY on dynamic marches — it was
+  γ-gated, leaving the flagship β numbers with ~86-90% of net window energy off the books and
+  no readout while the Boil-off row said "closes exactly" (true only as mass BOOKKEEPING —
+  ṁ is derived from the damped Ṗ). Surfaced as `pool*` result fields + a "Pool energy
+  defect" results row + β dump keys (`pool.latentJ/poolSensibleJ/defectJ/absNetJ`), and badged
+  `TRANSIENT_POOL_STABILIZED` (Warning) past 25% of ∫|Q_net| naming the mechanism. F-5:
+  slew-clamp engagements are counted and badged `TRANSIENT_POOL_SLEW_LIMITED` (Warning, count
+  in message) on every dynamic march. **Attribution correction of record** (review-verified
+  against all three proof dumps): the defect is dominated by the semi-implicit DENOMINATOR
+  (Dimpl ≈ 7-10× D on stiff windows) — the slew clamp NEVER engaged on any proof dump (max
+  |ΔP|/P = 9.34% β, 7.54% γ-film, 1.40% γ-proof); the earlier lane-report copy blaming clamp
+  saturation was wrong (this section's D-E9γ-3 text was already correct). **Conscious golden
+  decision (the review's one authorized regen)**: the new pool-block dump keys appear on β
+  marches only (the γ dump already carries the identical ledger in its `gamma` block, which
+  stays byte-frozen — unify at the next `E9_ENGINE_VERSION` touch), so exactly ONE committed
+  expected file regenerates: `expected/native-transient/plate-e9-dynpool-pulse.json` (additive
+  keys, no numeric change, `E9_ENGINE_VERSION` unchanged — a version bump would force all 5
+  family regens against the review's 41-frozen requirement). All other goldens byte-frozen.
 - **F-2 remediation (β+γ review MAJOR, landed 2026-07-23)**: `gammaRewetS` redefined as the
   end of the LAST film episode (engine + hpp doc + results-row tooltip aligned). The shipped
   first-gap scalar reported 17.25 s as "Film fully collapsed" on the acceptance dump while the

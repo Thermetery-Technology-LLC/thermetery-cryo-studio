@@ -914,6 +914,9 @@ void drainTransientMailboxes(ShellState& st) {
           sum.loopCapacityW = r->loopCapacityW;
           sum.capacityExceededEnterS = r->poolCapacityExceededEnterS;
           sum.capacityExceededDurationS = r->poolCapacityExceededDurationS;
+          // F-1: the pool energy books (unconditional on dynamic marches).
+          sum.poolEnergyDefectJ = r->poolEnergyDefectJ;
+          sum.poolAbsNetJ = r->poolAbsNetJ.value_or(0.0);
         }
         // E9/γ (D-E9γ-7): EXPERIMENTAL readouts (present-IFF the march ran with the γ flag).
         if (!r->gammaFilmAreaFrac.empty()) {

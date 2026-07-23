@@ -132,6 +132,30 @@ int main() {
     check(find(sealed, "Loop capacity") == nullptr && find(sealed, "Capacity exceeded") == nullptr,
           "rows: no capacity rows on a sealed-vessel march");
     check(find(sealed, "Pool pressure") != nullptr, "rows: pool rows survive without a cycle");
+    // F-1: the pool energy-defect row — absent without the books (pre-F-1 result), present
+    // with them; Warning tone past the 25% threshold; Boil-off tooltip says MASS BOOKKEEPING.
+    check(find(sealed, "Pool energy defect") == nullptr,
+          "rows: defect row self-hides without the books");
+    const TransientResultRow* boTip = find(sealed, "Boil-off");
+    check(boTip != nullptr && boTip->tooltip.has_value() &&
+              boTip->tooltip->find("MASS BOOKKEEPING") != std::string::npos &&
+              boTip->tooltip->find("Pool energy defect") != std::string::npos,
+          "rows: boil-off tooltip scopes exact closure to mass bookkeeping (F-1)");
+    s.poolEnergyDefectJ = -100.0;
+    s.poolAbsNetJ = 1000.0;  // 10% — under the badge threshold
+    const std::vector<TransientResultRow> mild = presentTransientResults(s);
+    const TransientResultRow* pd = find(mild, "Pool energy defect");
+    check(pd != nullptr && pd->tone == TransientTone::Default &&
+              pd->value.find("10") != std::string::npos &&
+              pd->value.find('%') != std::string::npos,
+          "rows: defect row present with fraction, default tone under 25%");
+    s.poolEnergyDefectJ = -9000.0;  // 90% of ∫|Q_net| — the flagship-rig class
+    const std::vector<TransientResultRow> open = presentTransientResults(s);
+    const TransientResultRow* pd2 = find(open, "Pool energy defect");
+    check(pd2 != nullptr && pd2->tone == TransientTone::Warning,
+          "rows: defect row warning tone past the 25% threshold");
+    s.poolEnergyDefectJ.reset();
+    s.poolAbsNetJ = 0.0;
   }
 
   // ---- E9/γ EXPERIMENTAL rows (present-IFF hasGamma; every tooltip badged) ------------------
@@ -162,7 +186,28 @@ int main() {
           "gamma rows: peak film area formatted as a percentage");
     const TransientResultRow* rewet = find(rows, "Re-wet");
     check(rewet != nullptr && rewet->tone == TransientTone::Ok, "gamma rows: re-wet Ok");
+    check(rewet != nullptr && rewet->tooltip.has_value() &&
+              rewet->tooltip->find("LAST film episode") != std::string::npos,
+          "gamma rows: re-wet tooltip states the LAST-episode semantics (F-2)");
     check(find(rows, "\xCE\xB3 ledger defect") != nullptr, "gamma rows: ledger defect row");
+    // F-1: the gamma defect row carries the fraction + warning tone past 25%, and the pool
+    // defect row self-hides on gamma marches (no duplicate).
+    s.hasPool = true;
+    s.poolEnergyDefectJ = -900.0;
+    s.poolAbsNetJ = 1000.0;
+    s.gammaDefectJ = -900.0;
+    const std::vector<TransientResultRow> openBooks = presentTransientResults(s);
+    check(find(openBooks, "Pool energy defect") == nullptr,
+          "gamma rows: pool defect row self-hides under gamma (the gamma row carries it)");
+    const TransientResultRow* gd = find(openBooks, "\xCE\xB3 ledger defect");
+    check(gd != nullptr && gd->tone == TransientTone::Warning &&
+              gd->value.find("90") != std::string::npos &&
+              gd->value.find('%') != std::string::npos,
+          "gamma rows: gamma defect row fraction + warning tone past 25% (F-1)");
+    s.hasPool = false;
+    s.poolEnergyDefectJ.reset();
+    s.poolAbsNetJ = 0.0;
+    s.gammaDefectJ = -12.0;
     // Sticky film: no re-wet before the horizon ⇒ warning, honest copy.
     s.gammaRewetS.reset();
     const std::vector<TransientResultRow> sticky = presentTransientResults(s);

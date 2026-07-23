@@ -52,6 +52,10 @@ struct TransientResultsSummary {
   std::optional<double> loopCapacityW;              ///< stage-1 x (absent ⇒ sealed vessel)
   std::optional<double> capacityExceededEnterS;     ///< first overloaded window start
   std::optional<double> capacityExceededDurationS;  ///< Σ overloaded window lengths
+  // F-1 (β+γ review): the pool energy books — unconditional on dynamic marches.
+  std::optional<double> poolEnergyDefectJ;  ///< Σ Q_net·Δτ − (latent+sensible+wall); absent
+                                            ///< on pre-F-1 results (row self-hides)
+  double poolAbsNetJ{0.0};                  ///< Σ |Q_net|·Δτ — the defect's honesty scale
 
   // E9/γ (D-E9γ-7): EXPERIMENTAL readouts, shown IFF hasGamma (every row badged).
   bool hasGamma{false};

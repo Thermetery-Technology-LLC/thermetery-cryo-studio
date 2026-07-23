@@ -1315,11 +1315,15 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     std::optional<double> exceededEnterS;
     double exceededDurS{0};
     double capacity{std::numeric_limits<double>::quiet_NaN()};
-    // E9/γ (D-E9γ-3/4): lag states, per-window film fraction, and the γ energy ledger —
-    // engaged IFF ctx.gammaOn (the β path takes none of these branches).
+    // E9/γ (D-E9γ-3/4): lag states + per-window film fraction — engaged IFF ctx.gammaOn.
     double gQs{0}, gLag1{0}, gLag2{0};
     double gFilmFrac{0};
-    double gLatentJ{0}, gPoolSensJ{0}, gWallSensJ{0}, gDefectJ{0};
+    // F-1 (β+γ review): the pool energy-conservation ledger + honesty counters, accumulated
+    // UNCONDITIONALLY on dynamic marches (write-only accumulators — the march arithmetic
+    // never reads them, so β/γ series bytes are untouched; the ledger was γ-gated before,
+    // leaving flagship β books ~86-90% open with no readout).
+    double ledLatentJ{0}, ledPoolSensJ{0}, ledWallSensJ{0}, ledDefectJ{0}, ledAbsNetJ{0};
+    int64_t nWindows{0}, nSlewClamped{0};
   } dp;
   if (poolDynamic) {
     // ctx guarantees a flooded rig (D-E9β-1 refusal) and the prep guard guarantees `table`.
@@ -1445,14 +1449,25 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     // diverges into the fail-closed aborts whenever K·dtMax exceeds the pool's relaxation
     // constant — small stiff pools). Deterministic pure arithmetic; at equilibrium the term
     // is inert (Q_net → 0). A hard slew clamp |ΔP| ≤ 0.1·P per window backs it as a
-    // deterministic trust region (rarely active; fast physical climbs track at ≤ 10%/window).
+    // deterministic trust region (engagements are COUNTED and badged
+    // TRANSIENT_POOL_SLEW_LIMITED — F-5; zero engagements on all three flagship proof dumps).
+    // F-1 honesty note: on stiff windows (Δτ ≫ the pool relaxation time ~D/(G_eff·dT_sat/dP))
+    // Dimpl runs ~7-10× D, so the update TRACKS the moving quasi-static equilibrium instead
+    // of conservatively integrating the imbalance — the measured energy price is the
+    // UNCONDITIONAL defect ledger below, badged TRANSIENT_POOL_STABILIZED past 25% of ∫|Q_net|.
     double Geff = 0;
     for (const cc::RobinFace& f : ctx.frozenRobin) Geff += f.h * ctx.prep.faceArea;
     const double Dimpl = D + dTau * Geff * dTsatDp;
     double Pdot = Qnet / Dimpl;
+    dp.nWindows++;
     const double maxStepPa = 0.10 * dp.P;
-    if (Pdot * dTau > maxStepPa) Pdot = maxStepPa / dTau;
-    else if (Pdot * dTau < -maxStepPa) Pdot = -maxStepPa / dTau;
+    if (Pdot * dTau > maxStepPa) {
+      Pdot = maxStepPa / dTau;
+      dp.nSlewClamped++;  // F-5: activation is disclosed, never silent
+    } else if (Pdot * dTau < -maxStepPa) {
+      Pdot = -maxStepPa / dTau;
+      dp.nSlewClamped++;
+    }
     const double mdot = Vvap * dRhoG * Pdot / denomB;
     const double Pnew = dp.P + Pdot * dTau;
     // The mass ledger is exact BY CONSTRUCTION (gate D-E9β-10a): m is maintained as
@@ -1475,18 +1490,26 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       return false;
     }
     if (Pnew > dp.peakP) dp.peakP = Pnew;
-    // E9/γ (D-E9γ-3): the energy-conservation ledger — reservoir shares per the scheme's own
-    // linearized accounting at the ACTUAL Ṗ taken; the defect is exactly the semi-implicit
-    // stabilization + trust-region residue (an honesty readout, → 0 at equilibrium).
-    if (ctx.gammaOn) {
+    // F-1 (β+γ review, MAJOR — was γ-gated): the energy-conservation ledger — reservoir
+    // shares per the scheme's own linearized accounting at the ACTUAL Ṗ taken — is computed
+    // UNCONDITIONALLY on dynamic marches. The defect is dominated by the semi-implicit
+    // DENOMINATOR (Dimpl ≈ 7-10× D on stiff windows), NOT the slew clamp (zero engagements
+    // on all three flagship proof dumps): where Δτ runs long against the pool relaxation
+    // time the update tracks the moving quasi-static equilibrium instead of conservatively
+    // integrating the imbalance. Honesty readout, → 0 at equilibrium; write-only
+    // accumulators, no march byte moves. The wall share exists only under γ (the march's
+    // C_eff gains evapWallJK only there — the ledger mirrors the march's own closure).
+    {
       const double dP = Pnew - dp.P;
+      const double wallJK = ctx.gammaOn ? spec.gamma.evapWallJK : 0.0;
       const double dLat = mdot * dTau * sat.hfg;
       const double dSens = (dp.m * sat.cpF + Mv * sat.cpG) * dTsatDp * dP;
-      const double dWall = spec.gamma.evapWallJK * dTsatDp * dP;
-      dp.gLatentJ += dLat;
-      dp.gPoolSensJ += dSens;
-      dp.gWallSensJ += dWall;
-      dp.gDefectJ += Qnet * dTau - (dLat + dSens + dWall);
+      const double dWall = wallJK * dTsatDp * dP;
+      dp.ledLatentJ += dLat;
+      dp.ledPoolSensJ += dSens;
+      dp.ledWallSensJ += dWall;
+      dp.ledDefectJ += Qnet * dTau - (dLat + dSens + dWall);
+      dp.ledAbsNetJ += std::abs(Qnet) * dTau;
     }
     dp.P = Pnew;
     dp.m = mNew;
@@ -1720,12 +1743,47 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       R.poolCapacityExceededDurationS = dp.exceededDurS;
     }
     R.poolCapacityExceededEnterS = dp.exceededEnterS;
+    // F-1: the pool energy books, UNCONDITIONAL on every dynamic march (β and γ; on γ the
+    // gamma* mirrors below carry the same values, keeping the committed γ dump block frozen).
+    R.poolLatentJ = dp.ledLatentJ;
+    R.poolSensibleJ = dp.ledPoolSensJ;
+    R.poolWallSensibleJ = dp.ledWallSensJ;
+    R.poolEnergyDefectJ = dp.ledDefectJ;
+    R.poolAbsNetJ = dp.ledAbsNetJ;
+    // F-5: slew-clamp activation is disclosed on EVERY dynamic march (it was invisible on β
+    // — the identical stabilization residue earned a readout only under γ). Message-only:
+    // dumps serialize no warnings, so this is golden-safe.
+    if (dp.nSlewClamped > 0) {
+      ctx.warnings.push_back(W(
+          "TRANSIENT_POOL_SLEW_LIMITED", WarningSeverity::Warning,
+          "transient: the |dP| <= 10%/window slew clamp engaged on " +
+              std::to_string(dp.nSlewClamped) + " of " + std::to_string(dp.nWindows) +
+              " macro windows — the pool pressure series is rate-limited there (a "
+              "deterministic trust region, not physics); read the pool excursion across "
+              "those windows as a lower bound."));
+    }
+    // F-1: threshold badge — when the stabilization defect exceeds 25% of the integrated
+    // |Q_net| the pool books are materially open and the march must say so (the review
+    // measured ~86-90% of net window energy never landing in the pool state on the flagship
+    // rigs, with no readout and an 'exactly closes' mass row inviting false confidence).
+    if (dp.ledAbsNetJ > 0 && std::abs(dp.ledDefectJ) > 0.25 * dp.ledAbsNetJ) {
+      ctx.warnings.push_back(W(
+          "TRANSIENT_POOL_STABILIZED", WarningSeverity::Warning,
+          "transient: the pool energy books do not close on this march — stabilization "
+          "defect " + std::to_string(dp.ledDefectJ) + " J against the integrated |Q_net| = " +
+              std::to_string(dp.ledAbsNetJ) + " J. The macro window runs long against the "
+              "pool relaxation time, so the semi-implicit update TRACKS the moving "
+              "quasi-static equilibrium rather than conservatively integrating the "
+              "imbalance: the pool series is quasi-static tracking, not conservative "
+              "integration. The mass ledger stays exact as BOOKKEEPING (m = m0 - ∫mdot dt "
+              "by construction), not as an energy closure."));
+    }
     // E9/γ (D-E9γ-4): γ scalar readouts (present-IFF γ; EXPERIMENTAL).
     if (ctx.gammaOn) {
-      R.gammaLatentJ = dp.gLatentJ;
-      R.gammaPoolSensibleJ = dp.gPoolSensJ;
-      R.gammaWallSensibleJ = dp.gWallSensJ;
-      R.gammaDefectJ = dp.gDefectJ;
+      R.gammaLatentJ = dp.ledLatentJ;
+      R.gammaPoolSensibleJ = dp.ledPoolSensJ;
+      R.gammaWallSensibleJ = dp.ledWallSensJ;
+      R.gammaDefectJ = dp.ledDefectJ;
       double peakF = 0.0;
       std::optional<double> onset, rewet;
       // F-2 (β+γ review, MAJOR): re-wet is the end of the LAST film episode — the first
