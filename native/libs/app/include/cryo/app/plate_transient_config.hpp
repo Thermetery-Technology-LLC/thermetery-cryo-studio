@@ -37,6 +37,17 @@ struct PlateTransientConfig {
   /// pre-β designs are byte-identical). false ⇒ frozen (the α behavior).
   bool poolDynamic{false};
   std::optional<int64_t> poolMacroStepK;  ///< Macro cadence; absent ⇒ engine default (8).
+  /// E9/γ (D-E9γ-1/6): the EXPERIMENTAL flag. Persisted as `transient.gamma { "enabled": true,
+  /// knobs… }`, PRESENT-IFF enabled (absent/off ⇒ NOT ONE BYTE of α/β change; an
+  /// explicit-disabled foreign block canonicalizes to absent — the recorded B-2 posture).
+  /// Knobs are optionals carried FAITHFULLY (absent ⇒ engine default; the F-5 discipline —
+  /// they have no UI fields and Run must never drop or rewrite them).
+  bool gammaEnabled{false};
+  std::optional<double> gammaTauPulldownS;    ///< compressor/control lag, s (engine default 0)
+  std::optional<double> gammaTauCondenserS;   ///< condenser-side lag, s (engine default 0)
+  std::optional<double> gammaEvapWallJK;      ///< evaporator wall capacity, J/K (engine default 0)
+  std::optional<double> gammaLoopVaporVolM3;  ///< lumped loop vapor volume, m³ (engine default 0)
+  std::optional<double> gammaRewetFraction;   ///< re-wet deadband fraction (engine default 0.90)
 };
 
 /// App-level mirror of cryo::plate::SourceProfile { label, PowerProfile{ breakpoints } }. Persisted

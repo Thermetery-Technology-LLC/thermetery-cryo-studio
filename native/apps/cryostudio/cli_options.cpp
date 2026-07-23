@@ -97,6 +97,8 @@ Options parseArgs(int argc, char** argv) {
       o.transientDurationS = parseDoubleArg(argv[++i]);
     } else if (std::strcmp(argv[i], "--transient-dtmax") == 0 && i + 1 < argc) {
       o.transientDtMaxS = parseDoubleArg(argv[++i]);
+    } else if (std::strcmp(argv[i], "--transient-gamma") == 0) {
+      o.transientGamma = true;  // E9/γ test-infra: enable the EXPERIMENTAL flag (default knobs)
     } else if (std::strcmp(argv[i], "--open-transient") == 0) {
       o.openTransient = true;
     } else if (std::strcmp(argv[i], "--check-transient-goldens") == 0) {

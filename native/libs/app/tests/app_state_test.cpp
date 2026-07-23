@@ -1351,6 +1351,48 @@ void runPlatePhases() {
         R"("plate":{"transient":{"durationS":30,"step":{"dtMaxS":0}}}})");
     check(rBad.ok && !s4.plate.transient.has_value(),
           "E9 (D-E9-12): a malformed transient spec (dtMaxS<=0) stays absent");
+
+    // E9/γ (D-E9γ-6): a non-γ save emits NO gamma key (present-IFF — α/β saves byte-stable).
+    check(withT.find("\"gamma\"") == std::string::npos,
+          "E9gamma (D-E9gamma-6): a non-gamma transient save emits no gamma key");
+    // The gamma block round-trips (enabled + faithful knobs), lands INSIDE the transient
+    // block, and the save is byte-idempotent.
+    AppState s5;
+    s5.plate.load = LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
+    PlateTransientConfig gc;
+    gc.durationS = 30;
+    gc.dtMaxS = 0.5;
+    gc.poolDynamic = true;
+    gc.poolMacroStepK = 4;
+    gc.gammaEnabled = true;
+    gc.gammaTauPulldownS = 6.5;
+    gc.gammaEvapWallJK = 120.0;
+    s5.plate.transient = gc;
+    const std::string withG = s5.serializeDesign();
+    check(withG.find("\"gamma\"") != std::string::npos &&
+              withG.find("\"enabled\"") != std::string::npos &&
+              withG.find("\"gamma\"") > withG.find("\"pool\""),
+          "E9gamma (D-E9gamma-6): the gamma block emits after the pool block");
+    AppState s6;
+    const auto rG = s6.loadDesign(withG);
+    check(rG.ok && s6.plate.transient.has_value() && s6.plate.transient->gammaEnabled &&
+              s6.plate.transient->gammaTauPulldownS == std::optional<double>(6.5) &&
+              s6.plate.transient->gammaEvapWallJK == std::optional<double>(120.0) &&
+              !s6.plate.transient->gammaTauCondenserS.has_value() &&
+              !s6.plate.transient->gammaRewetFraction.has_value(),
+          "E9gamma (D-E9gamma-6): the gamma block round-trips with faithful knobs");
+    check(s6.serializeDesign() == withG,
+          "E9gamma (D-E9gamma-6): a gamma-bearing design save is byte-idempotent");
+    // A foreign explicit-disabled gamma block canonicalizes to ABSENT on save (the recorded
+    // B-2 posture, same class as the explicit-frozen pool block).
+    AppState s7;
+    const auto rOff = s7.loadDesign(
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("plate":{"transient":{"durationS":30,"step":{"dtMaxS":0.5},)"
+        R"("gamma":{"enabled":false,"tauPulldownS":9}}}})");
+    check(rOff.ok && s7.plate.transient.has_value() && !s7.plate.transient->gammaEnabled &&
+              !s7.plate.transient->gammaTauPulldownS.has_value(),
+          "E9gamma (D-E9gamma-6): an explicit-disabled gamma block parses to OFF (knobs dropped)");
   }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.

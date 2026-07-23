@@ -144,6 +144,41 @@ nlohmann::json canonicalTransientResultJson(const cryo::plate::TransientResult& 
       pool["capacityExceededDurationS"] = *r.poolCapacityExceededDurationS;
     j["pool"] = std::move(pool);
   }
+  // E9/γ (D-E9γ-4): the gamma block, PRESENT-IFF the march ran with the EXPERIMENTAL flag
+  // (α and β dumps stay BYTE-IDENTICAL — no key). Regime records ride compactly as
+  // {stepIndex, postChfFaces, hash} (FNV-1a over the regime bytes — byte-replay-gated).
+  if (!r.gammaFilmAreaFrac.empty()) {
+    json gamma = json::object();
+    gamma["filmAreaFrac"] = series(r.gammaFilmAreaFrac);
+    gamma["QevapQsW"] = series(r.gammaQevapQsW);
+    if (r.gammaFilmOnsetS.has_value()) gamma["filmOnsetS"] = *r.gammaFilmOnsetS;
+    if (r.gammaRewetS.has_value()) gamma["rewetS"] = *r.gammaRewetS;
+    if (r.gammaPeakFilmAreaFrac.has_value())
+      gamma["peakFilmAreaFrac"] = *r.gammaPeakFilmAreaFrac;
+    if (r.gammaLatentJ.has_value()) gamma["latentJ"] = *r.gammaLatentJ;
+    if (r.gammaPoolSensibleJ.has_value()) gamma["poolSensibleJ"] = *r.gammaPoolSensibleJ;
+    if (r.gammaWallSensibleJ.has_value()) gamma["wallSensibleJ"] = *r.gammaWallSensibleJ;
+    if (r.gammaDefectJ.has_value()) gamma["defectJ"] = *r.gammaDefectJ;
+    json regime = json::array();
+    for (const cryo::plate::TransientResult::GammaRegimeRecord& rec : r.gammaRegime) {
+      json e = json::object();
+      e["stepIndex"] = rec.stepIndex;
+      int64_t nFilm = 0;
+      for (uint8_t v : rec.faceRegime) nFilm += v == 1 ? 1 : 0;
+      e["postChfFaces"] = nFilm;
+      uint64_t h = 1469598103934665603ULL;
+      for (uint8_t v : rec.faceRegime) {
+        h ^= v;
+        h *= 1099511628211ULL;
+      }
+      char buf[19];
+      std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+      e["hash"] = std::string(buf);
+      regime.push_back(std::move(e));
+    }
+    gamma["regime"] = std::move(regime);
+    j["gamma"] = std::move(gamma);
+  }
   return j;
 }
 
@@ -165,6 +200,9 @@ cryo::plate::TransientSpec lowerSpec(const std::optional<cryo::app::PlateTransie
     spec.step.dtMaxS = opts.transientDtMaxS;
     haveSpec = true;
   }
+  // E9/γ test-infra: --transient-gamma enables the EXPERIMENTAL flag with default knobs (the
+  // design file's gamma block, when present, already rode the shared lowering above).
+  if (opts.transientGamma) spec.gamma.enabled = true;
   return spec;
 }
 
@@ -199,6 +237,17 @@ cryo::plate::TransientSpec lowerTransientSpec(const cryo::app::PlateTransientCon
   if (cfg.poolDynamic) {
     spec.pool.posture = cryo::plate::PoolPosture::Dynamic;
     spec.pool.macroStepK = cfg.poolMacroStepK;
+  }
+  // E9/γ (D-E9γ-6): the EXPERIMENTAL gamma flag + knobs ride the same shared lowering; absent
+  // knobs keep the engine defaults (the engine validates and refuses loudly).
+  if (cfg.gammaEnabled) {
+    spec.gamma.enabled = true;
+    if (cfg.gammaTauPulldownS.has_value()) spec.gamma.tauPulldownS = *cfg.gammaTauPulldownS;
+    if (cfg.gammaTauCondenserS.has_value()) spec.gamma.tauCondenserS = *cfg.gammaTauCondenserS;
+    if (cfg.gammaEvapWallJK.has_value()) spec.gamma.evapWallJK = *cfg.gammaEvapWallJK;
+    if (cfg.gammaLoopVaporVolM3.has_value())
+      spec.gamma.loopVaporVolM3 = *cfg.gammaLoopVaporVolM3;
+    if (cfg.gammaRewetFraction.has_value()) spec.gamma.rewetFraction = *cfg.gammaRewetFraction;
   }
   return spec;
 }
@@ -342,6 +391,20 @@ void parseE9TransientBlock(const nlohmann::json& tj, cryo::plate::TransientSpec&
     if (pool.value("posture", std::string()) == "dynamic")
       spec.pool.posture = cryo::plate::PoolPosture::Dynamic;
     if (pool.contains("macroStepK")) spec.pool.macroStepK = pool.at("macroStepK").get<int64_t>();
+  }
+  // E9/γ (D-E9γ-8g): the EXPERIMENTAL gamma block — extended DELIBERATELY for the γ golden
+  // (only a literal-true "enabled" engages; the engine refuses malformed knobs loudly).
+  if (sj.contains("gamma") && sj.at("gamma").is_object()) {
+    const nlohmann::json& g = sj.at("gamma");
+    if (g.value("enabled", false)) spec.gamma.enabled = true;
+    if (g.contains("tauPulldownS")) spec.gamma.tauPulldownS = g.at("tauPulldownS").get<double>();
+    if (g.contains("tauCondenserS"))
+      spec.gamma.tauCondenserS = g.at("tauCondenserS").get<double>();
+    if (g.contains("evapWallJK")) spec.gamma.evapWallJK = g.at("evapWallJK").get<double>();
+    if (g.contains("loopVaporVolM3"))
+      spec.gamma.loopVaporVolM3 = g.at("loopVaporVolM3").get<double>();
+    if (g.contains("rewetFraction"))
+      spec.gamma.rewetFraction = g.at("rewetFraction").get<double>();
   }
   for (const nlohmann::json& pj : tj.at("profiles")) {
     cryo::plate::SourceProfile p;

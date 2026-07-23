@@ -244,6 +244,26 @@ std::optional<PlateTransientConfig> parseTransientConfig(const ojson& t) {
     if (tc.poolDynamic && pool.contains("macroStepK") && pool["macroStepK"].is_number())
       tc.poolMacroStepK = pool["macroStepK"].get<int64_t>();
   }
+  // E9/γ (D-E9γ-6): the EXPERIMENTAL gamma block. Only a literal-true "enabled" engages γ
+  // (absent/malformed/false stays off — never a guess); knobs adopt finite values only (the
+  // engine refuses out-of-range values loudly — TRANSIENT_BAD_SPEC, the NEW-3 posture).
+  if (t.contains("gamma") && t["gamma"].is_object()) {
+    const ojson& g = t["gamma"];
+    if (g.contains("enabled") && g["enabled"].is_boolean() && g["enabled"].get<bool>())
+      tc.gammaEnabled = true;
+    if (tc.gammaEnabled) {
+      if (g.contains("tauPulldownS") && finiteNum(g["tauPulldownS"]))
+        tc.gammaTauPulldownS = g["tauPulldownS"].get<double>();
+      if (g.contains("tauCondenserS") && finiteNum(g["tauCondenserS"]))
+        tc.gammaTauCondenserS = g["tauCondenserS"].get<double>();
+      if (g.contains("evapWallJK") && finiteNum(g["evapWallJK"]))
+        tc.gammaEvapWallJK = g["evapWallJK"].get<double>();
+      if (g.contains("loopVaporVolM3") && finiteNum(g["loopVaporVolM3"]))
+        tc.gammaLoopVaporVolM3 = g["loopVaporVolM3"].get<double>();
+      if (g.contains("rewetFraction") && finiteNum(g["rewetFraction"]))
+        tc.gammaRewetFraction = g["rewetFraction"].get<double>();
+    }
+  }
   return tc;
 }
 
@@ -372,6 +392,20 @@ ojson plateSectionToOjson(const PlateLabState& p) {
       pool["posture"] = "dynamic";
       if (tc.poolMacroStepK.has_value()) pool["macroStepK"] = *tc.poolMacroStepK;
       tj["pool"] = std::move(pool);
+    }
+    // E9/γ (D-E9γ-6): the gamma block, PRESENT-IFF enabled (off ⇒ no key — α/β saves and every
+    // pre-γ design stay byte-identical; an explicit-disabled foreign block canonicalizes to
+    // absent, the recorded B-2 posture). Knobs ride present-IFF-set, faithfully.
+    if (tc.gammaEnabled) {
+      ojson gamma = ojson::object();
+      gamma["enabled"] = true;
+      if (tc.gammaTauPulldownS.has_value()) gamma["tauPulldownS"] = *tc.gammaTauPulldownS;
+      if (tc.gammaTauCondenserS.has_value()) gamma["tauCondenserS"] = *tc.gammaTauCondenserS;
+      if (tc.gammaEvapWallJK.has_value()) gamma["evapWallJK"] = *tc.gammaEvapWallJK;
+      if (tc.gammaLoopVaporVolM3.has_value())
+        gamma["loopVaporVolM3"] = *tc.gammaLoopVaporVolM3;
+      if (tc.gammaRewetFraction.has_value()) gamma["rewetFraction"] = *tc.gammaRewetFraction;
+      tj["gamma"] = std::move(gamma);
     }
     j["transient"] = std::move(tj);
   }
