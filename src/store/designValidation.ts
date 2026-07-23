@@ -94,8 +94,23 @@ export function sanitizePersistedPlate(
         ? candidate.name
         : null;
     const k = !('k' in candidate) ? 0 : finiteNumber(candidate.k) ? candidate.k : null;
-    if (name !== null && k !== null) {
+    // E9/α (D-E9-6): optional density/cp. Absent OR null ⇒ absent (JSON null is the native
+    // readOpt spelling of absent); present finite adopts; present malformed rejects the whole
+    // material patch (the native from_json throws on a wrong-typed optional, dropping the
+    // material field — mirror that). Previously these keys were silently rebuilt away.
+    const optScalar = (key: 'density' | 'cp'): number | undefined | null =>
+      !(key in candidate) || candidate[key] == null
+        ? undefined
+        : finiteNumber(candidate[key])
+          ? (candidate[key] as number)
+          : null;
+    const density = optScalar('density');
+    const cp = optScalar('cp');
+    if (name !== null && k !== null && density !== null && cp !== null) {
       patch.material = { name, k };
+      // Present-IFF post-assigned — never `density: undefined` in the literal (house rule).
+      if (density !== undefined) patch.material.density = density;
+      if (cp !== undefined) patch.material.cp = cp;
     }
   }
   if (finiteNumber(plate.hCoolant)) patch.hCoolant = plate.hCoolant;

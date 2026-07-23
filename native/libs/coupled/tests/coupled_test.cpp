@@ -21,7 +21,12 @@
 #include <vector>
 
 #include "cryo/coupled/coupled.hpp"
+#include "cryo/coupled/transient_pool.hpp"  // E9/β quasi-static cycle evaluation (D-E9β-6)
+#include "cryo/cycle/cycle.hpp"             // solveSystem (the v0.6 steady anchor)
+#include "cryo/plate/sample.hpp"            // generateSamplePlate (the β march rig)
+#include "cryo/plate/simulate.hpp"          // simulatePlate (the α steady field anchor)
 #include "cryo/plate/stl.hpp"  // parseSTL / scaleMesh / rotateMesh90 / splitComponents
+#include "cryo/plate/transient.hpp"         // runTransient + PoolDynamics (the β march)
 #include "cryo/props.hpp"      // makeCoolPropBackend
 #include "golden.hpp"          // cryo::testing::{validationRoot, check, exitCode}
 
@@ -496,6 +501,149 @@ int main() {
               "coupled forward feasible: capacity absent on the forward path");
     ct::check(hasWarning(r, "SUBATMOSPHERIC_EVAP"),
               "coupled forward feasible: merged SUBATMOSPHERIC_EVAP");
+  }
+
+  // (l) E9/β D-E9β-10b — quasi-static consistency: constant power below capacity, DYNAMIC pool
+  // → the march settles onto the v0.6 coupled STEADY operating point (Pe(Q) from solveSystem
+  // at the imposed load — exactly what the coupled forward path floats the pool to) and the α
+  // steady field at that pool state. Also pins the transient_pool surface: stage-1 capacity +
+  // the Pe(Q) inversion round-trip under the STRICT feasibility predicate.
+  {
+    const cryo::SystemSpec spec = singleGenerousSpec();  // fast single-stage R134a
+    const cryo::coupled::TransientLoopCapacity cap =
+        cryo::coupled::evaluateTransientLoopCapacity(spec, *props);
+    ct::check(cap.ok, "beta pool: capacity evaluation ok", cap.error);
+    ct::check(cap.bounded && cap.capacityW > 4700 && cap.capacityW < 4799,
+              "beta pool: stage-1 x matches the v0.6 hardened capacity band",
+              std::to_string(cap.capacityW));
+
+    // The v0.6 steady anchor at the march duty.
+    const double A = 200.0;
+    cryo::SystemSpec at = spec;
+    {
+      cryo::EvaporatorImposedLoad ev;
+      ev.Q = A;
+      ev.flooded = true;
+      at.loops[0].evaporator = ev;
+    }
+    const cryo::SystemResult cyc = cryo::cycle::solveSystem(at, *props);
+    ct::check(cyc.ok && std::isfinite(cyc.loops[0].Pe), "beta pool: steady anchor solves");
+    const double PeA = cyc.loops[0].Pe;
+
+    // Inversion round-trip: Q_evap(Pe(A)) must recover A within the relaxed tolerance band.
+    const cryo::coupled::TransientCycleDraw draw = cryo::coupled::evalCyclePumpAtPoolPressure(
+        spec, *props, PeA, /*warmStartQW=*/150.0, cap.turndownFloorW, cap.capacityW);
+    ct::check(draw.ok, "beta pool: inversion returns an operating point");
+    ct::check(std::abs(draw.PeSolvedPa - PeA) <= 2e-3 * PeA,
+              "beta pool: inversion suction within the relaxed band",
+              std::to_string(draw.PeSolvedPa) + " vs " + std::to_string(PeA));
+    ct::check(std::abs(draw.QevapW - A) <= 0.05 * A,
+              "beta pool: inversion duty recovers the imposed load (5%)",
+              std::to_string(draw.QevapW));
+
+    // The DYNAMIC march from a perturbed pool state relaxes onto (PeA, the α steady field).
+    cryo::plate::TransientInput tin;
+    tin.plate.mesh = cryo::plate::generateSamplePlate();
+    tin.plate.voxelSize = 0.002;
+    tin.plate.material = {"copper", 390, 8960.0, 385.0};
+    tin.plate.hCoolant = 5000;  // unused in flooded mode
+    tin.plate.Tcoolant = 250;   // unused in flooded mode
+    tin.plate.wettedMode = cryo::WettedMode::FloodedPool;
+    tin.plate.floodLevel = 0.7;
+    tin.plate.floodVaporH = 40;
+    const double P0 = 0.98 * PeA;  // 2% below the steady point
+    {
+      cryo::FloodedPoolSpec pool;
+      pool.refrigerant = "R134a";
+      pool.pressure = P0;
+      tin.plate.flooded = pool;
+    }
+    cryo::HeatSourceRect die;
+    die.x = 0.01;
+    die.y = 0.01;
+    die.w = 0.04;
+    die.d = 0.04;
+    die.power = A;
+    die.label = "die";
+    tin.plate.load.sources.push_back(die);
+    tin.profiles.push_back({"die", cryo::plate::constantProfile(A)});
+
+    std::vector<cryo::SimWarning> tw;
+    const cryo::SatTable table = cryo::buildSatTable(*props, "R134a", 0.4 * P0, 1.8 * PeA, 128,
+                                                     tw, cryo::SatTableColumns::Eos);
+    ct::check(!table.P.empty(), "beta pool: march table built");
+
+    cryo::plate::PoolDynamics dyn;
+    dyn.capacityW = cap.capacityW;
+    dyn.turndownFloorW = cap.turndownFloorW;
+    dyn.cycleEval = [&](double Ppool, double warmQ) {
+      const cryo::coupled::TransientCycleDraw d = cryo::coupled::evalCyclePumpAtPoolPressure(
+          spec, *props, Ppool, warmQ, cap.turndownFloorW, cap.capacityW);
+      cryo::plate::PoolCycleEval ev;
+      ev.ok = d.ok;
+      ev.QevapW = d.QevapW;
+      ev.mdotKgS = d.mdotKgS;
+      return ev;
+    };
+    cryo::plate::TransientSpec mspec;
+    mspec.step.dtMaxS = 0.005;  // sample-plate pool is a few mL — windows must stay ≲ its τ
+    mspec.pool.posture = cryo::plate::PoolPosture::Dynamic;
+    mspec.pool.macroStepK = 2;
+
+    // (l.1) HOLD at the coupled steady point: seeding the pool AT Pe(A) (the plate seed is the
+    // steady solve there), the dynamic pool must stay put — Q̄_pool == A == Q_pump(PeA) up to
+    // the CG floor and the relaxed inversion band. This is the equilibrium identity of
+    // D-E9β-4 measured through the REAL cycle.
+    {
+      cryo::plate::TransientInput hold = tin;
+      hold.plate.flooded->pressure = PeA;
+      cryo::plate::TransientSpec hspec = mspec;
+      hspec.durationS = 0.2;
+      const cryo::plate::TransientResult r =
+          cryo::plate::runTransient(hold, hspec, {}, table, nullptr, 0, &dyn);
+      ct::check(r.ok, "beta pool hold: dynamic march ok", r.error.value_or(""));
+      if (r.ok) {
+        const double Pend = r.poolPressurePa.back();
+        ct::check(std::abs(Pend - PeA) <= 5e-3 * PeA,
+                  "beta pool hold: the pool HOLDS the v0.6 steady point (<0.5% drift)",
+                  "Pend = " + std::to_string(Pend) + " PeA = " + std::to_string(PeA));
+        // α steady field at the pool state.
+        cryo::PlateSimInput steadyIn = hold.plate;
+        const cryo::PlateSimResult steady = cryo::plate::simulatePlate(steadyIn, table);
+        ct::check(steady.ok, "beta pool hold: α steady anchor solves");
+        ct::check(std::abs(r.lastStep.Tmax - steady.Tmax) < 0.5,
+                  "beta pool hold: final field within 0.5 K of the α steady field",
+                  std::to_string(r.lastStep.Tmax) + " vs " + std::to_string(steady.Tmax));
+        bool rising = false;
+        for (const cryo::SimWarning& w : r.warnings)
+          rising = rising || w.code == "TRANSIENT_POOL_RISING";
+        ct::check(!rising, "beta pool hold: no capacity badge below the ceiling");
+      }
+    }
+
+    // (l.2) CONTRACTION from a perturbed pool: seeded 2% below Pe(A) the pool must move
+    // MONOTONICALLY toward the steady point and close ≥ 30% of the gap inside the short
+    // horizon. (Full convergence rides the PLATE's own thermal constant — the seed field is
+    // steady at P0, so part of the duty warms the plate while T_sat chases it; the residual
+    // offset decays with τ_plate ≈ 4 s, far past a ctest horizon. Documented in D-E9β-10b.)
+    {
+      cryo::plate::TransientSpec cspec = mspec;
+      cspec.durationS = 0.12;
+      const cryo::plate::TransientResult r =
+          cryo::plate::runTransient(tin, cspec, {}, table, nullptr, 0, &dyn);
+      ct::check(r.ok, "beta pool contraction: dynamic march ok", r.error.value_or(""));
+      if (r.ok) {
+        const double Pend = r.poolPressurePa.back();
+        ct::check(Pend > P0 && Pend < PeA + 0.01 * PeA,
+                  "beta pool contraction: pool moves toward the steady point, no overshoot",
+                  "P0 = " + std::to_string(P0) + " Pend = " + std::to_string(Pend) +
+                      " PeA = " + std::to_string(PeA));
+        ct::check(std::abs(Pend - PeA) < 0.7 * std::abs(P0 - PeA),
+                  "beta pool contraction: >=30% of the gap closed in the horizon",
+                  "gap0 = " + std::to_string(std::abs(P0 - PeA)) +
+                      " gapEnd = " + std::to_string(std::abs(Pend - PeA)));
+      }
+    }
   }
 
   return ct::exitCode();

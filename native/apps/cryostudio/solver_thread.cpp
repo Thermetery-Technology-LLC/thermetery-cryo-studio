@@ -3,6 +3,10 @@
 // ============================================================================================
 #include "solver_thread.hpp"
 
+#ifdef CRYO_HAVE_COOLPROP
+#include "transient_pool_context.hpp"  // E9/β: the SHARED dynamic-pool run-context builder
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -552,6 +556,75 @@ std::optional<SolverThread::Done> SolverThread::takeCoupledResult() {
   return d;
 }
 
+// -- transient mailbox (E9/α, D-E9-12) — the worker builds the pool table + marches --------------
+void SolverThread::submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
+                                   std::optional<cryo::app::EngineJobToken> token,
+                                   std::optional<cryo::SystemSpec> cycleSpec) {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    pendingTransientInput_ = std::move(input);
+    pendingTransientSpec_ = std::move(spec);
+    pendingTransientCycleSpec_ = std::move(cycleSpec);
+    pendingTransientToken_ = token;
+    hasTransientJob_ = true;  // coalesce: overwrite any prior not-yet-started transient job
+    busy_.store(true, std::memory_order_release);
+    // Mint this job's submit sequence (monotone, never reset). A cancel recorded BEFORE this
+    // point carries an older sequence and cannot touch this march; a cancel recorded after it
+    // (even before the worker captures the job) carries this sequence and cancels it — the
+    // whole clear-timing bug class (N-2 un-cancel / capture-point lost-cancel) is gone.
+    const std::uint64_t seq = transientSubmitSeq_.load(std::memory_order_relaxed) + 1;
+    transientSubmitSeq_.store(seq, std::memory_order_release);
+    pendingTransientSeq_ = seq;
+    // Clear the previous run's terminal progress now (the submitPlateAuto discipline) so a freshly
+    // queued march does not flash the prior solve's final 100%/"done".
+    publishProgress(std::nullopt, {}, token);
+  }
+  cv_.notify_one();
+}
+
+std::optional<SolverThread::TransientDone> SolverThread::takeTransientResult() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasTransientResult_) return std::nullopt;
+  hasTransientResult_ = false;
+  TransientDone d{std::move(doneTransientResult_), doneTransientCancelled_, doneTransientToken_};
+  doneTransientResult_.reset();
+  doneTransientCancelled_ = false;
+  doneTransientToken_ = std::nullopt;
+  return d;
+}
+
+void SolverThread::requestTransientCancel() {
+  // No lock: record the NEWEST submit sequence at call time — every march submitted at or
+  // before this call cancels at its next per-step poll (D-E9-12 — the running step completes,
+  // then the march returns its partial); a march submitted AFTER this call carries a newer
+  // sequence and is untouched. Idempotent (monotone store).
+  transientCancelSeq_.store(transientSubmitSeq_.load(std::memory_order_acquire),
+                            std::memory_order_release);
+}
+
+// -- scrub / re-march mailbox (E9/α) — coalescing; serviced from the retained last-run context ---
+void SolverThread::submitScrub(int64_t stepIndex, std::optional<cryo::app::EngineJobToken> token) {
+  {
+    std::lock_guard<std::mutex> lk(m_);
+    pendingScrubStep_ = stepIndex;
+    pendingScrubToken_ = token;
+    hasScrubJob_ = true;  // coalesce: a scrub-drag sends many; only the latest index matters
+    busy_.store(true, std::memory_order_release);
+  }
+  cv_.notify_one();
+}
+
+std::optional<SolverThread::ScrubDone> SolverThread::takeScrubResult() {
+  std::lock_guard<std::mutex> lk(m_);
+  if (!hasScrubResult_) return std::nullopt;
+  hasScrubResult_ = false;
+  ScrubDone d{doneScrubStep_, std::move(doneScrubField_), doneScrubToken_};
+  doneScrubField_.reset();
+  doneScrubStep_ = -1;
+  doneScrubToken_ = std::nullopt;
+  return d;
+}
+
 // -- cycle mailbox (N5.1) --------------------------------------------------------------------
 void SolverThread::submitCycle(cryo::SystemSpec spec, std::vector<std::string> domesWanted,
                                 std::optional<cryo::app::EngineJobToken> token) {
@@ -660,10 +733,21 @@ void SolverThread::run() {
     bool doPlate = false;
     bool doAuto = false;
     bool doCoupled = false;
+    bool doTransient = false;
+    bool doScrub = false;
 
     cryo::PlateSimInput plateJob;
     std::optional<cryo::SatTable> plateTable;
     std::optional<cryo::app::EngineJobToken> plateToken;
+
+    cryo::plate::TransientInput transientJob;
+    cryo::plate::TransientSpec transientSpec;
+    std::optional<cryo::SystemSpec> transientCycleSpec;
+    std::optional<cryo::app::EngineJobToken> transientToken;
+    std::uint64_t transientSeq = 0;
+
+    int64_t scrubStep = 0;
+    std::optional<cryo::app::EngineJobToken> scrubToken;
 
     cryo::PlateSimInput autoJob;
     std::optional<cryo::app::EngineJobToken> autoToken;
@@ -679,7 +763,8 @@ void SolverThread::run() {
     {
       std::unique_lock<std::mutex> lk(m_);
       cv_.wait(lk, [this] {
-        return stop_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ || hasBootJob_;
+        return stop_ || hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ || hasBootJob_ ||
+               hasTransientJob_ || hasScrubJob_;
       });
       if (stop_) return;
       if (hasBootJob_) {
@@ -718,6 +803,24 @@ void SolverThread::run() {
         pendingCoupledCharge_ = std::nullopt;
         pendingCoupledToken_ = std::nullopt;
         hasCoupledJob_ = false;
+      }
+      if (hasTransientJob_) {
+        doTransient = true;
+        transientJob = std::move(pendingTransientInput_);
+        transientSpec = std::move(pendingTransientSpec_);
+        transientCycleSpec = std::move(pendingTransientCycleSpec_);
+        transientToken = pendingTransientToken_;
+        transientSeq = pendingTransientSeq_;
+        pendingTransientCycleSpec_ = std::nullopt;
+        pendingTransientToken_ = std::nullopt;
+        hasTransientJob_ = false;
+      }
+      if (hasScrubJob_) {
+        doScrub = true;
+        scrubStep = pendingScrubStep_;
+        scrubToken = pendingScrubToken_;
+        pendingScrubToken_ = std::nullopt;
+        hasScrubJob_ = false;
       }
     }
 
@@ -918,12 +1021,114 @@ void SolverThread::run() {
       hasCoupledResult_ = true;
     }
 
+    // ---- transient: build the pool seed table (worker owns props), then march (E9/α) ----------
+    if (doTransient) {
+      publishProgress(std::nullopt, {}, transientToken);
+      // Per-step progress + cooperative cancel (D-E9-12): pct = stepIndex/totalSteps, note "t=… s".
+      // Returning false stops the march after this step ⇒ a well-formed partial (cancelled = true).
+      auto onStep = [this, transientToken, transientSeq](
+                        int64_t stepIndex, int64_t totalSteps, double tS,
+                        const cryo::plate::TransientStepScalars&) -> bool {
+        const double pct =
+            totalSteps > 0 ? static_cast<double>(stepIndex) / static_cast<double>(totalSteps) : 0.0;
+        char note[48];
+        std::snprintf(note, sizeof(note), "t = %.4g s", tS);
+        publishProgress(pct, note, transientToken);
+        // Sequence-scoped cancel: continue iff no cancel at/after THIS job's submit has fired.
+        return transientCancelSeq_.load(std::memory_order_acquire) < transientSeq;
+      };
+
+      // Pool seeds (floodedPool / nucleatePool bath) need the SatTable built here — the worker owns
+      // props (the submitPlateAuto discipline). E0 modes need none; channels/TEC rigs are refused by
+      // runTransient itself, so no channels prep is attempted. A missing table on a pool mode makes
+      // runTransient produce the refusing result (exactly as simulatePlate would).
+      cryo::plate::TransientInput runInput = std::move(transientJob);
+      std::optional<cryo::SatTable> seedTable;
+      const bool needsBathPrep = runInput.plate.wettedMode == cryo::WettedMode::Bath &&
+                                 runInput.plate.bath.has_value() &&
+                                 runInput.plate.bath->family == cryo::BathFamily::NucleatePool &&
+                                 !cryo::plate::bathFluidUsesTable(runInput.plate.bath->fluid);
+      const bool needsPrep = (runInput.plate.wettedMode == cryo::WettedMode::FloodedPool &&
+                              runInput.plate.flooded.has_value()) ||
+                             needsBathPrep;
+      cryo::plate::PoolDynamics poolDynStorage;
+      const cryo::plate::PoolDynamics* poolDyn = nullptr;
+      if (needsPrep) {
+#ifdef CRYO_HAVE_COOLPROP
+        cryo::PropsAPI* p = props();
+        if (p != nullptr) {
+          PlatePrepResult prep = preparePlateRun(*p, runInput.plate);
+          runInput.plate = std::move(prep.input);
+          seedTable = std::move(prep.table);
+          // E9/β (D-E9β-2/6): a DYNAMIC pool march gets the SHARED run context — the wider
+          // table + stage-1 capacity + Pe(Q)-inversion hook (one builder with the CLI, so
+          // UI-Run and --run-transient agree). A failed capacity evaluation degrades to the
+          // sealed-vessel march (the engine badges honestly) rather than wedging the worker.
+          if (transientSpec.pool.posture == cryo::plate::PoolPosture::Dynamic) {
+            TransientPoolRunContext pctx =
+                buildTransientPoolRunContext(*p, runInput.plate, transientCycleSpec);
+            if (!pctx.capacityLine.empty())
+              std::fprintf(stderr, "[solver] transient: %s\n", pctx.capacityLine.c_str());
+            if (pctx.failed)
+              std::fprintf(stderr, "[solver] transient: %s\n", pctx.error.c_str());
+            if (pctx.table.has_value()) seedTable = std::move(pctx.table);
+            if (!pctx.failed && pctx.haveDynamics) {
+              poolDynStorage = std::move(pctx.dynamics);
+              poolDyn = &poolDynStorage;
+            }
+          }
+        }
+#endif
+      }
+
+      cryo::plate::TransientResult res = cryo::plate::runTransient(
+          runInput, transientSpec, onStep, seedTable, conductionBackend(), 0, poolDyn);
+      auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
+
+      // Retain the replay context for scrub re-marches (worker-thread-only; the pure re-march
+      // rebuilds prep + frozen seed + schedule from these). The seed table rides along: pool
+      // rigs re-run their frozen seed inside remarchFieldAtStep, and byte-equality requires the
+      // SAME table the march used (Lane B's post-85d4d17 signature).
+      lastTransientInput_ = std::move(runInput);
+      lastTransientSpec_ = transientSpec;
+      lastTransientTable_ = std::move(seedTable);
+      lastTransientResult_ = shared;
+      lastTransientToken_ = transientToken;  // F-3: scrubs must present this token to be served
+      hasLastTransient_ = true;
+
+      std::lock_guard<std::mutex> lk(m_);
+      doneTransientCancelled_ = shared->cancelled;
+      doneTransientResult_ = std::move(shared);
+      doneTransientToken_ = transientToken;
+      hasTransientResult_ = true;
+    }
+
+    // ---- scrub: re-march the full field at a series index from the retained last run (E9/α) ---
+    if (doScrub) {
+      std::vector<double> field;
+      // F-3 stale-context guard: serve only a scrub minted for the retained march's run
+      // generation (token equality; both-nullopt = legacy token-less pairing). A context
+      // retained across a design load answers a new-generation scrub with the refusal shape
+      // (empty field), never the old design's physics.
+      if (hasLastTransient_ && lastTransientResult_ && scrubToken == lastTransientToken_) {
+        field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,
+                                                *lastTransientResult_, scrubStep,
+                                                lastTransientTable_, conductionBackend(), 0);
+      }
+      auto sharedField = std::make_shared<std::vector<double>>(std::move(field));
+      std::lock_guard<std::mutex> lk(m_);
+      doneScrubStep_ = scrubStep;
+      doneScrubField_ = std::move(sharedField);
+      doneScrubToken_ = scrubToken;
+      hasScrubResult_ = true;
+    }
+
     // Submission sets busy before returning. Keep it true across batch boundaries whenever
     // another mailbox was filled while this batch ran; only clear under the mailbox lock.
     {
       std::lock_guard<std::mutex> lk(m_);
-      const bool pending =
-          hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ || hasBootJob_;
+      const bool pending = hasJob_ || hasAutoJob_ || hasCoupledJob_ || hasCycleJob_ ||
+                           hasBootJob_ || hasTransientJob_ || hasScrubJob_;
       busy_.store(pending, std::memory_order_release);
     }
   }

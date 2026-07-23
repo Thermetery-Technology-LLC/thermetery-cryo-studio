@@ -618,10 +618,16 @@ void to_json(json& j, const LoadMap& v) { j = json{{"sources", v.sources}}; }
 void from_json(const json& j, LoadMap& v) {
   v.sources = j.value("sources", std::vector<HeatSourceRect>{});
 }
-void to_json(json& j, const PlateMaterial& v) { j = json{{"name", v.name}, {"k", v.k}}; }
+void to_json(json& j, const PlateMaterial& v) {
+  j = json{{"name", v.name}, {"k", v.k}};
+  writeOpt(j, "density", v.density);  // E9/α (D-E9-6) — absent ⇒ key absent
+  writeOpt(j, "cp", v.cp);            // E9/α (D-E9-6)
+}
 void from_json(const json& j, PlateMaterial& v) {
   v.name = j.value("name", std::string{});
   v.k = j.value("k", 0.0);
+  readOpt(j, "density", v.density);  // E9/α (D-E9-6) — null/absent ⇒ nullopt
+  readOpt(j, "cp", v.cp);            // E9/α (D-E9-6)
 }
 
 void to_json(json& j, const PortBox& v) {

@@ -23,6 +23,7 @@
 #include "cryo/plate/voxelize.hpp"          // voxelize, VoxelGrid
 #include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, collectBoundaryFaces, findLoadedCells}
 #include "flooded.hpp"  // runFloodedPool, floodedSourceMissing, floodedTableMissing (E4/P2)
+#include "simulate_prep.hpp"  // E9/α (D-E9-8): shared prep + finalize, factored (pure code motion)
 #include "tec.hpp"  // E7γ TEC: runTecE0 (E0 direct solve) + TecFold (folded bath seam)
 
 namespace cryo::plate {
@@ -33,205 +34,20 @@ namespace cc = cryo::conduction;
 using cryo::SimWarning;
 using cryo::WarningSeverity;
 
-SimWarning W(const char* code, WarningSeverity sev, std::string msg) {
-  return {code, sev, std::move(msg)};
-}
-double qnan() { return std::numeric_limits<double>::quiet_NaN(); }
-float fnan() { return std::numeric_limits<float>::quiet_NaN(); }
-
-cryo::PlateSimResult emptyResult(std::string error, std::vector<SimWarning> warnings) {
-  cryo::PlateSimResult r;
-  r.ok = false;
-  r.Tmax = qnan();
-  r.TbaseAvg = qnan();
-  r.Rjc = qnan();
-  r.energyBalance = {0, 0, qnan()};
-  r.residual = qnan();
-  r.warnings = std::move(warnings);
-  r.error = std::move(error);
-  return r;
-}
-
-cryo::PlateSimResult gridResult(const VoxelGrid& grid, std::vector<SimWarning> warnings,
-                                std::string error) {
-  cryo::PlateSimResult r = emptyResult(std::move(error), std::move(warnings));
-  r.grid = grid;  // slices VoxelGrid -> VoxelGridInfo (nx/ny/nz/dx/origin)
-  r.solid = grid.solid;
-  r.T.assign(static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
-                 static_cast<std::size_t>(grid.nz),
-             fnan());
-  return r;
-}
-
-// E5/α: rects that carry contactResistance (lumped), with their loaded cells — tracked per-rect
-// ALONGSIDE the aggregate loadedCellPower dedup (D-E5-4; mirrors index.ts contactTracks). E8/α: an
-// ON-SLAB source instead carries `meshed` (spreadRatio + split TIMs) and gets the D-E8-4 decoration.
-struct MeshedContact {
-  double spreadRatio;
-  double tim1R;
-  double tim2R;
-};
-struct ContactTrack {
-  const cryo::HeatSourceRect* rect;
-  std::vector<int64_t> cells;
-  std::optional<MeshedContact> meshed;  // E8/α — present ⇒ on-slab meshed decoration
-};
-
-// Shared post-processing for E0 and E1 (finalizeResult, index.ts:75-170).
-// TfluidRef: fluid reference temperature for Rjc, K. Defaults to input.Tcoolant (E0/E1); the
-// floodedPool branch passes the pool Tsat instead — hCoolant/Tcoolant are unused (and
-// unvalidated) in that mode (mirrors the web finalizeResult TfluidRef rule).
-cryo::PlateSimResult finalizeResult(const cryo::PlateSimInput& input, const VoxelGrid& grid,
-                                    const cc::ConductionSolution& sol,
-                                    const std::vector<cc::RobinFace>& robin,
-                                    const std::map<int64_t, double>& loadedCellPower,
-                                    const std::vector<ContactTrack>& contactTracks,
-                                    double appliedPower, double droppedPower, double wettedArea,
-                                    double faceArea, std::vector<SimWarning>& warnings,
-                                    std::optional<double> TfluidRefOpt = std::nullopt,
-                                    const std::map<const cryo::HeatSourceRect*, double>* tecColdByRect = nullptr) {
-  const double TfluidRef = TfluidRefOpt.value_or(input.Tcoolant);
-  const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
-                            static_cast<std::size_t>(grid.nz);
-  std::vector<float> T(total);
-  for (std::size_t i = 0; i < total; ++i) T[i] = static_cast<float>(sol.T[i]);  // NaN preserved
-
-  double Tmax = -std::numeric_limits<double>::infinity();
-  int64_t TmaxIdx = -1;
-  for (std::size_t idx = 0; idx < total; ++idx) {
-    const double v = sol.T[idx];
-    if (std::isfinite(v) && v > Tmax) {
-      Tmax = v;
-      TmaxIdx = static_cast<int64_t>(idx);
-    }
-  }
-  std::array<double, 3> TmaxLocation{0, 0, 0};
-  if (TmaxIdx >= 0) {
-    const int64_t nx = grid.nx, ny = grid.ny;
-    const int64_t i = TmaxIdx % nx;
-    const int64_t j = ((TmaxIdx - i) / nx) % ny;
-    const int64_t k = (TmaxIdx - i - nx * j) / (nx * ny);
-    TmaxLocation = {grid.origin[0] + (static_cast<double>(i) + 0.5) * grid.dx,
-                    grid.origin[1] + (static_cast<double>(j) + 0.5) * grid.dx,
-                    grid.origin[2] + (static_cast<double>(k) + 0.5) * grid.dx};
-  } else {
-    Tmax = qnan();
-  }
-
-  double baseSum = 0;
-  int64_t baseN = 0;
-  for (const auto& [cell, power] : loadedCellPower) {
-    (void)power;
-    const double v = sol.T[static_cast<std::size_t>(cell)];
-    if (std::isfinite(v)) {
-      baseSum += v;
-      baseN++;
-    }
-  }
-  const double TbaseAvg = baseN > 0 ? baseSum / static_cast<double>(baseN) : qnan();
-  const double Rjc = appliedPower > 0 ? (TbaseAvg - TfluidRef) / appliedPower : qnan();
-
-  double Qout = 0;
-  for (const cc::RobinFace& f : robin) {
-    const double v = sol.T[static_cast<std::size_t>(f.cell)];
-    if (std::isfinite(v)) Qout += f.h * faceArea * (v - f.Tf);
-  }
-  const double Qin = appliedPower;
-  const double relError = std::abs(Qin - Qout) / std::max(Qin, 1e-9);
-  if (sol.ok && appliedPower > 0 && relError > 0.01)
-    warnings.push_back(W("ENERGY_IMBALANCE", WarningSeverity::Warning, "Energy balance error."));
-  if (droppedPower > 0)
-    warnings.push_back(W("POWER_DROPPED", WarningSeverity::Info, "Requested load partly unapplied."));
-
-  cryo::PlateSimResult r;
-  r.ok = sol.ok;
-  r.grid = grid;
-  r.solid = grid.solid;
-  r.T = std::move(T);
-  r.Tmax = Tmax;
-  r.TmaxLocation = TmaxLocation;
-  r.TbaseAvg = TbaseAvg;
-  r.Rjc = Rjc;
-  r.totalPower = appliedPower;
-  r.wettedArea = wettedArea;
-  r.energyBalance = {Qin, Qout, relError};
-  r.iterations = static_cast<int>(sol.iterations);
-  r.residual = sol.residual;
-  r.warnings = warnings;
-  if (!sol.ok) r.error = sol.error.empty() ? std::string("Solve failed") : sol.error;
-
-  // E5/α decoration: per-source base T + implied junction T above the lumped TIM/IHS stack.
-  // Present IFF any rect carried contactResistance — absent inputs keep results identical
-  // to pre-E5 (mirrors index.ts finalizeResult; the channels/flooded presence rule).
-  if (!contactTracks.empty()) {
-    std::vector<cryo::ContactSourceResult> cs;
-    cs.reserve(contactTracks.size());
-    for (const ContactTrack& t : contactTracks) {
-      double sum = 0;
-      int64_t n = 0;
-      // D-V4-1: TbasePeak = the PEAK finite base T over the SAME cells (max, not mean); -inf seed
-      // so the first finite cell wins, and the n === 0 guard maps all-excluded to NaN like TbaseAvg.
-      double maxT = -std::numeric_limits<double>::infinity();
-      for (int64_t cell : t.cells) {
-        const double v = sol.T[static_cast<std::size_t>(cell)];
-        if (std::isfinite(v)) {
-          sum += v;
-          n++;
-          if (v > maxT) maxT = v;
-        }
-      }
-      const double TbaseSrc = n > 0 ? sum / static_cast<double>(n) : qnan();
-      const double TbasePeak = n > 0 ? maxT : qnan();
-      // E7γ (D-E7-13): a rect carrying `tec` anchors the junction on the TEC COLD side Tc, not the
-      // plate-base TbaseSrc (the cells carry Qh ≈ the HOT side Th). Q_die = rect->power unchanged.
-      double anchor = TbaseSrc;
-      // D-V4-1: peak anchor — a TEC rect anchors on the SCALAR Tc (no field) so peak === mean
-      // bit-for-bit; a plain rect uses TbasePeak. Mirror of index.ts.
-      double anchorPeak = TbasePeak;
-      if (tecColdByRect != nullptr) {
-        const auto it = tecColdByRect->find(t.rect);
-        if (it != tecColdByRect->end()) {
-          anchor = it->second;
-          anchorPeak = it->second;
-        }
-      }
-      cryo::ContactSourceResult e;
-      e.label = t.rect->label;
-      e.TbaseAvg = anchor;
-      e.appliedPower = t.rect->power;
-      // E8/α (D-E8-4): meshed-IHS split-TIM decoration for an ON-SLAB source. The IHS through-
-      // thickness resistance now lives in the mesh (anchor = slab-underside T); the die stack
-      // splits into TIM1 at die flux and TIM2 at the post-spread flux. Same arithmetic as the web.
-      if (t.meshed.has_value()) {
-        const double qFlux = t.rect->power / (t.rect->w * t.rect->d);
-        e.contactResistance = 0;  // the lumped R″ is ignored on-slab — the split TIMs replace it
-        e.junctionTemp =
-            anchor + qFlux * t.meshed->tim1R * 1e-6 + (qFlux / t.meshed->spreadRatio) * t.meshed->tim2R * 1e-6;
-        // D-V4-1: identical split-TIM stack arithmetic on the PEAK anchor (byte-equal to
-        // junctionTemp for a TEC-anchored on-slab source, since anchorPeak === anchor there).
-        e.junctionTempPeak =
-            anchorPeak + qFlux * t.meshed->tim1R * 1e-6 + (qFlux / t.meshed->spreadRatio) * t.meshed->tim2R * 1e-6;
-        e.onIhs = true;
-        e.spreadRatio = t.meshed->spreadRatio;
-        e.tim1R = t.meshed->tim1R;
-        e.tim2R = t.meshed->tim2R;
-        cs.push_back(std::move(e));
-        continue;
-      }
-      const double R = *t.rect->contactResistance;  // K·mm²/W, validated at load placement
-      e.contactResistance = R;
-      // (power / (w·d))·R″·1e-6 — kept as the same arithmetic expression as the web
-      // source for exact FP parity; 1e-6 converts R″ mm²→m².
-      e.junctionTemp = anchor + (t.rect->power / (t.rect->w * t.rect->d)) * R * 1e-6;
-      // D-V4-1: same lumped expression on the PEAK anchor (byte-equal to junctionTemp for a
-      // TEC-anchored rect, since anchorPeak === anchor there).
-      e.junctionTempPeak = anchorPeak + (t.rect->power / (t.rect->w * t.rect->d)) * R * 1e-6;
-      cs.push_back(std::move(e));
-    }
-    r.contactSources = std::move(cs);
-  }
-  return r;
-}
+// E9/α (D-E9-8): the per-solve prep (guards → voxelize → IHS → classify → faces → E0 Robin →
+// loads), finalizeResult, and their helpers moved VERBATIM to simulate_prep.hpp so the
+// transient orchestrator (transient.cpp) shares them without forking the pipeline. The
+// using-declarations keep every remaining call site textually unchanged (byte-identical
+// forward path — the plate goldens gate it).
+using simprep::ContactTrack;
+using simprep::MeshedContact;
+using simprep::PreparedPlate;
+using simprep::W;
+using simprep::emptyResult;
+using simprep::finalizeResult;
+using simprep::gridResult;
+using simprep::preparePlate;
+using simprep::qnan;
 
 // E5γ (D-E5-6): the FORWARD solve — the whole pre-γ dispatcher body, unchanged (1:1 mirror of
 // runPlateSimForward, index.ts). The public simulatePlate below delegates here directly when
@@ -247,89 +63,32 @@ cryo::PlateSimResult simulatePlateForward(
   const auto progress = [&](double pct, const std::string& note) {
     if (onProgress) onProgress(std::optional<double>(pct), note);
   };
-  std::vector<SimWarning> warnings;
 
-  if (input.mesh.positions.empty()) {
-    warnings.push_back(W("EMPTY_MESH", WarningSeverity::Critical, "The mesh has no triangles."));
-    return emptyResult("Empty mesh", std::move(warnings));
-  }
-  // hCoolant/Tcoolant are unused in floodedPool and bath (the pool state comes from
-  // input.flooded / input.bath); validate them only for the modes that consume them (mirrors
-  // plate/index.ts, E4/P2 + E7α).
-  if (input.wettedMode != cryo::WettedMode::FloodedPool &&
-      input.wettedMode != cryo::WettedMode::Bath &&
-      (!(input.hCoolant > 0) || !std::isfinite(input.Tcoolant))) {
-    warnings.push_back(W("BAD_COOLANT_BC", WarningSeverity::Critical, "Invalid coolant BC."));
-    return emptyResult("Invalid coolant boundary condition", std::move(warnings));
-  }
+  // E9/α (D-E9-8): the whole prep block (guards → voxelize → IHS augment → classify voids →
+  // boundary faces → E0 uniform-h Robin → heat loads) moved VERBATIM to simulate_prep.hpp
+  // (preparePlate) so transient.cpp shares it. The bindings below keep every remaining call
+  // site textually unchanged — the forward path is byte-identical (plate goldens gate it).
+  PreparedPlate prep = preparePlate(input, table, progress);
+  if (prep.refusal.has_value()) return std::move(*prep.refusal);
+  std::vector<SimWarning> warnings = std::move(prep.warnings);
 
-  // --- voxelize ------------------------------------------------------------------------------
-  progress(2, "voxelizing mesh");
-  // D-V4-2/D-V4-7: pass the optional total- and solid-cell cap overrides through (both absent ⇒
-  // MAX_TOTAL_CELLS / MAX_SOLID_CELLS, byte-identical).
-  const VoxelizeOutcome vox = voxelize(input.mesh, input.voxelSize, input.maxTotalCells, input.maxSolidCells);
-  for (const auto& w : vox.warnings) warnings.push_back(w);
-  if (!vox.ok) return emptyResult(vox.error, std::move(warnings));
-  if (vox.solidCount == 0) {
-    warnings.push_back(W("NO_SOLID_VOXELS", WarningSeverity::Critical, "No solid voxels."));
-    return gridResult(vox.grid, std::move(warnings), "No solid voxels");
-  }
+  const VoxelGrid& grid = prep.grid();
+  const bool ihsActive = prep.ihsActive;
+  const int64_t addedLayers = prep.addedLayers;
+  const bool isBath = prep.isBath;
+  const std::vector<uint8_t>& cls = prep.cls;
+  const cc::BoundaryFaces& faces = prep.faces;
+  const double faceArea = prep.faceArea;
+  const double wettedArea = prep.wettedArea;
+  const std::vector<cc::RobinFace>& robin = prep.robin;
+  const std::vector<cc::NeumannSource>& neumann = prep.neumann;
+  const std::map<int64_t, double>& loadedCellPower = prep.loadedCellPower;
+  const std::vector<ContactTrack>& contactTracks = prep.contactTracks;
+  const std::vector<TecTrack>& tecTracks = prep.tecTracks;
+  const std::vector<cc::NeumannSource>& nonTecNeumann = prep.nonTecNeumann;
+  double appliedPower = prep.appliedPower;
+  double droppedPower = prep.droppedPower;
 
-  // E8/α (D-E8-1/2): meshed-IHS pre-placement check + voxel augmentation, AFTER voxelization and
-  // BEFORE void classification. The non-IHS path keeps a zero-copy reference to vox.grid; only an
-  // active slab pays for the augmented copy. Absent ⇒ byte-identical. Mirror of plate/index.ts.
-  VoxelGrid gridStorage;
-  const VoxelGrid* gridPtr = &vox.grid;
-  bool ihsActive = false;
-  double ihsT = 0;
-  // D-E8γ-1/2: slab layers below the plate (0 when no slab). Drives the collectBoundaryFaces
-  // load-face-region exclusion and the flooded level datum. Hoisted so both consumers see it.
-  int64_t addedLayers = 0;
-  if (input.ihsBlock.has_value()) {
-    const cryo::IhsBlockSpec& ib = *input.ihsBlock;
-    // D-E8γ-3: the D-E8-2 wetted-mode guard is DELETED — all four wetted modes now support a
-    // meshed slab, the slab and mounting annulus being adiabatic load-face-region faces
-    // (collectBoundaryFaces baseLayers, D-E8γ-1). The coverage / thin-grid guards below stand.
-    // D-E8-2 coverage guard (dedicated pre-placement check): every source fully inside or fully
-    // outside the slab footprint; a partial overlap emits IHS_PARTIAL_OVERLAP per offending source
-    // then refuses. VOXEL resolution (review engine MINOR-1): a continuously-'inside' source must
-    // ALSO land every eps-inclusive loaded column on an eps-exclusive slab-fill column — an
-    // edge-flush source would otherwise load the lifted plate base (z-level mixing). Column
-    // geometry (nx/ny/dx) is identical before and after augmentation. Mirror of index.ts.
-    bool anyPartial = false;
-    for (const cryo::HeatSourceRect& rect : input.load.sources) {
-      if (!(rect.w > 0) || !(rect.d > 0)) continue;
-      const std::string label = rect.label.value_or("unnamed");
-      const SlabCoverage coverage = rectSlabCoverage(rect.x, rect.y, rect.w, rect.d, ib);
-      if (coverage == SlabCoverage::Partial) {
-        warnings.push_back(W("IHS_PARTIAL_OVERLAP", WarningSeverity::Critical,
-                             "Heat source \"" + label +
-                                 "\" partially overlaps the IHS slab footprint; solve refused."));
-        anyPartial = true;
-      } else if (coverage == SlabCoverage::Inside &&
-                 !ihsLandingContained(vox.grid.nx, vox.grid.ny, vox.grid.dx, rect.x, rect.y,
-                                      rect.w, rect.d, ib)) {
-        warnings.push_back(W("IHS_PARTIAL_OVERLAP", WarningSeverity::Critical,
-                             "Heat source \"" + label +
-                                 "\" is edge-flush with the IHS slab at this voxel size; solve refused."));
-        anyPartial = true;
-      }
-    }
-    if (anyPartial)
-      return gridResult(vox.grid, std::move(warnings), "Heat source partially overlaps the IHS slab");
-    // Augment: extend the grid downward, shift origin.z, fill the slab under the footprint.
-    ihsT = ib.thicknessMm * 1e-3;
-    AugmentedGrid aug = augmentGridForIhs(vox.grid, ib);
-    addedLayers = aug.addedLayers;
-    gridStorage = std::move(aug.grid);
-    gridPtr = &gridStorage;
-    ihsActive = true;
-    // D-E8-2 thin-grid guard (once per solve, non-refusing): the slab must be ≥ 2 voxel layers.
-    if (aug.addedLayers < 2)
-      warnings.push_back(W("IHS_THIN_GRID", WarningSeverity::Warning,
-                           "IHS slab is under 2 voxel layers thick; through-thickness under-resolved."));
-  }
-  const VoxelGrid& grid = *gridPtr;
   // E8/α (D-E8-4, review engine MAJOR-1): stamp e8-ihs present-IFF-ihsBlock-active on EVERY
   // solved path. When another block owns the top level (bath/E1/sp/sc, or TEC-on-E0), the IHS
   // version rides the ihsEngineVersion sub-field (the D-E7-15 tecEngineVersion precedent); the
@@ -339,169 +98,6 @@ cryo::PlateSimResult simulatePlateForward(
       result.provenance->ihsEngineVersion = cryo::E8_IHS_ENGINE_VERSION;
     }
   };
-
-  cc::GridView gv{grid.nx, grid.ny, grid.nz, grid.dx, &grid.solid};
-
-  // E7α bath source guard — like the floodedPool guards below, checked before the mode does any
-  // classification so it never falls back to another wetted mode. Placed early because the bath
-  // interior-cavity classification needs the seal from input.bath (mirrors plate/index.ts).
-  const bool isBath = input.wettedMode == cryo::WettedMode::Bath;
-  if (isBath && !input.bath.has_value()) {
-    const std::string msg = "bath source unresolved — set a bath family, fluid and poured amount";
-    warnings.push_back(W("BATH_SOURCE_MISSING", WarningSeverity::Critical, msg));
-    return gridResult(grid, std::move(warnings), msg);
-  }
-
-  // --- classify voids + boundary faces -------------------------------------------------------
-  progress(15, "classifying voids");
-  // E7α bath (D-E7-18): seal the pot rim so the interior cavity classifies VOID_INTERNAL (the E1
-  // seal mechanism, classifyVoidsSealed). The single logical top-seal is passed for both port
-  // slots (the seal mask ORs them). Every other mode uses the plain boundary flood fill.
-  const std::vector<uint8_t> cls =
-      isBath ? classifyVoidsSealed(grid, input.bath->seal, input.bath->seal) : cc::classifyVoids(gv);
-  progress(22, "detecting wetted surfaces");
-  // PINNED DECISION (E4/P2): cc::WettedMode STAYS 2-value — FloodedPool maps to
-  // cc::AllExceptBase because the WETTED SET is identical (every exterior face except the
-  // base; the web collectBoundaryFaces lands 'floodedPool' in the allExceptBase branch). The
-  // liquid-level cutoff is plate policy applied at the Robin build in flooded.cpp, NOT a
-  // conduction concern. Exhaustive switch, not a ternary: a silently mis-mapped new enum
-  // value must fail to compile here.
-  cc::WettedMode mode = cc::WettedMode::AllExceptBase;
-  switch (input.wettedMode) {
-    case cryo::WettedMode::InternalChannels:
-      mode = cc::WettedMode::InternalChannels;
-      break;
-    case cryo::WettedMode::AllExceptBase:
-      mode = cc::WettedMode::AllExceptBase;
-      break;
-    case cryo::WettedMode::FloodedPool:
-      mode = cc::WettedMode::AllExceptBase;
-      break;
-    case cryo::WettedMode::Bath:
-      // D-E7-18: bath wets the ENCLOSED interior cavity (collected internalChannels-style on
-      // the sealed classification above), NOT allExceptBase.
-      mode = cc::WettedMode::InternalChannels;
-      break;
-  }
-  const cc::BoundaryFaces faces = cc::collectBoundaryFaces(gv, cls, mode, addedLayers);
-  const double faceArea = grid.dx * grid.dx;
-  const double wettedArea = static_cast<double>(faces.wetted.size()) * faceArea;
-  // E7α bath (D-E7-18): no enclosed interior cavity ⇒ BATH_NO_INTERIOR_VOID (critical) + a bare
-  // grid result — NO bath solve, NO silent immersion fallback. Checked before the generic
-  // PLATE_NOT_WETTED so bath gets its own honest message.
-  if (isBath && faces.wetted.empty()) {
-    const std::string msg =
-        "bath: no enclosed interior cavity found — add a top-seal over the pot rim so the "
-        "interior classifies as an internal void; the bath is not solved (no immersion fallback)";
-    warnings.push_back(W("BATH_NO_INTERIOR_VOID", WarningSeverity::Critical, msg));
-    return gridResult(grid, std::move(warnings), msg);
-  }
-  if (faces.wetted.empty()) {
-    warnings.push_back(W("PLATE_NOT_WETTED", WarningSeverity::Critical, "Plate is not wetted."));
-    return gridResult(grid, std::move(warnings), "Plate is not wetted");
-  }
-
-  // E4/P2 floodedPool guards — checked at the Robin-build site so the mode NEVER falls back
-  // to another wetted mode (and never builds the uniform-h Robin set below, which reads the
-  // unused hCoolant/Tcoolant). Messages byte-copied from the web (flooded/warnings.ts).
-  if (input.wettedMode == cryo::WettedMode::FloodedPool && !input.flooded.has_value()) {
-    const SimWarning w = floodedSourceMissing();
-    warnings.push_back(w);
-    return gridResult(grid, std::move(warnings), w.message);
-  }
-  if (input.wettedMode == cryo::WettedMode::FloodedPool && !table.has_value()) {
-    const SimWarning w = floodedTableMissing();
-    warnings.push_back(w);
-    return gridResult(grid, std::move(warnings), w.message);
-  }
-
-  // --- E0 uniform-h Robin set (+ ambient) — skipped for floodedPool (flooded.cpp owns its
-  //     Robin sets; the ambient BC is not part of that mode, mirroring plate/index.ts) -------
-  std::vector<cc::RobinFace> robin;
-  if (input.wettedMode != cryo::WettedMode::FloodedPool && !isBath) {
-    robin.reserve(faces.wetted.size());
-    for (int64_t cell : faces.wetted) robin.push_back({cell, input.hCoolant, input.Tcoolant});
-    const bool hasAmbient = input.hAmbient.has_value() || input.Tambient.has_value();
-    const bool ambientValid = input.hAmbient.has_value() && input.Tambient.has_value() &&
-                              *input.hAmbient > 0 && std::isfinite(*input.Tambient);
-    if (hasAmbient && !ambientValid)
-      warnings.push_back(W("AMBIENT_BC_INCOMPLETE", WarningSeverity::Info, "Ambient BC ignored."));
-    if (ambientValid)
-      for (int64_t cell : faces.exteriorUnwetted)
-        robin.push_back({cell, *input.hAmbient, *input.Tambient});
-  }
-
-  // --- heat loads ----------------------------------------------------------------------------
-  progress(26, "applying heat loads");
-  std::vector<cc::NeumannSource> neumann;
-  std::map<int64_t, double> loadedCellPower;
-  std::vector<ContactTrack> contactTracks;  // E5/α — per-rect, beside the aggregate dedup
-  // E7γ: rects carrying a usable `tec` (driven by the solved Qh) + the NON-TEC loads only (the E0
-  // direct solve needs the non-TEC baseline field separately). `neumann` still carries every rect
-  // at its die power so the non-TEC modes + aggregate accounting are byte-unchanged. Composition is
-  // wired for E0 (runTecE0) and the BATH base (TecFold); E1/sp/sc/E4 folding is deferred (mirror of
-  // index.ts — a `tec` rect on those applies as a plain die load, no tecStages).
-  std::vector<TecTrack> tecTracks;
-  std::vector<cc::NeumannSource> nonTecNeumann;
-  double appliedPower = 0;
-  double droppedPower = 0;
-  for (const cryo::HeatSourceRect& rect : input.load.sources) {
-    if (!(rect.power >= 0) || !(rect.w > 0) || !(rect.d > 0)) {
-      warnings.push_back(W("BAD_LOAD_RECT", WarningSeverity::Warning, "Heat source skipped (invalid)."));
-      continue;
-    }
-    const std::vector<int64_t> cells = cc::findLoadedCells(gv, cc::LoadRect{rect.x, rect.y, rect.w, rect.d});
-    if (cells.empty()) {
-      droppedPower += rect.power;
-      warnings.push_back(W("LOAD_OUTSIDE_PLATE", WarningSeverity::Warning, "Heat source covers no solid column."));
-      continue;
-    }
-    const double perCell = rect.power / static_cast<double>(cells.size());
-    for (int64_t cell : cells) {
-      neumann.push_back({cell, perCell});
-      loadedCellPower[cell] += perCell;
-    }
-    appliedPower += rect.power;
-    // E8/α (D-E8-3): meshed split-TIM (on-slab) vs E5α lumped R″ (off-slab / no slab). The two
-    // representations never mix on one source. Partial overlaps were already refused, so a rect is
-    // inside-or-outside here. Mirror of plate/index.ts.
-    const bool onSlab = ihsActive && input.ihsBlock.has_value() &&
-                        rectSlabCoverage(rect.x, rect.y, rect.w, rect.d, *input.ihsBlock) == SlabCoverage::Inside;
-    const bool hasSplit = rect.tim1R.has_value() || rect.tim2R.has_value();
-    if (onSlab) {
-      if (rect.contactResistance.has_value())
-        warnings.push_back(W("IHS_TIM_SPLIT_IGNORED", WarningSeverity::Warning,
-                             "Heat source \"" + rect.label.value_or("unnamed") +
-                                 "\": lumped contact resistance ignored on an on-slab source (split TIMs used)."));
-      const double tim1 =
-          (rect.tim1R.has_value() && std::isfinite(*rect.tim1R) && *rect.tim1R >= 0) ? *rect.tim1R : 0.0;
-      const double tim2 =
-          (rect.tim2R.has_value() && std::isfinite(*rect.tim2R) && *rect.tim2R >= 0) ? *rect.tim2R : 0.0;
-      const double spreadRatio = ihsSpreadRatio(rect.x, rect.y, rect.w, rect.d, *input.ihsBlock, ihsT);
-      contactTracks.push_back({&rect, cells, MeshedContact{spreadRatio, tim1, tim2}});
-    } else {
-      if (hasSplit)
-        warnings.push_back(W("IHS_TIM_SPLIT_IGNORED", WarningSeverity::Warning,
-                             "Heat source \"" + rect.label.value_or("unnamed") +
-                                 "\": split TIMs apply only to an on-slab source; ignored."));
-      if (rect.contactResistance.has_value()) {
-        if (std::isfinite(*rect.contactResistance) && *rect.contactResistance >= 0) {
-          contactTracks.push_back({&rect, cells, std::nullopt});
-        } else {
-          warnings.push_back(W("BAD_CONTACT_RESISTANCE", WarningSeverity::Warning,
-                               "Invalid contact resistance ignored (must be finite and >= 0)."));
-        }
-      }
-    }
-    if (rect.tec.has_value() && tecSpecUsable(*rect.tec)) {
-      tecTracks.push_back({&rect, cells, rect.power, moduleFor(rect)});
-    } else {
-      if (rect.tec.has_value()) warnings.push_back(tecDatasheetUnusable(rect.label));
-      for (int64_t cell : cells) nonTecNeumann.push_back({cell, perCell});
-    }
-  }
-  if (appliedPower <= 0)
-    warnings.push_back(W("NO_LOAD", WarningSeverity::Info, "No heat load applied."));
 
   // Conduction engine: caller-supplied, else a fresh CPU-f64 backend (shared for E0/E1/E4).
   std::unique_ptr<cc::ConductionBackend> owned;

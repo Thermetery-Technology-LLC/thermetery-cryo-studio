@@ -183,6 +183,34 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SC_PSEUDOCRITICAL_CROSSED", {kInfo}, "plate/channels/supercritical/warnings.ts"}, // bulk T crossed Tpc
       {"SC_PROPS_RANGE", {kCrit, kInfo}, "plate/channels/supercritical/warnings.ts"},    // build fail (crit) / clamp (info)
       {"SC_LOW_RE", {kInfo}, "plate/channels/supercritical/warnings.ts"},                // Re_b < 4000 laminar fallback
+
+      // ---- E9α transient orchestrator (D-E9-2 module B): NATIVE-ONLY, no TS emission site —
+      // the anchor is native/libs/plate/src/transient.cpp. These codes never appear in a
+      // cross-engine parity case (the module is native-only BY DESIGN; the mirrored surface is
+      // the D-E9-3 primitive underneath). Registered here so the code set stays single-sourced.
+      {"TRANSIENT_BAD_SPEC", {kCrit}, "native transient.cpp"},            // duration/dtMax/caps invalid: refuse
+      {"TRANSIENT_BAD_PROFILE", {kCrit}, "native transient.cpp"},         // malformed bound PWL: refuse (fail closed)
+      {"TRANSIENT_UNSUPPORTED_MODE", {kCrit}, "native transient.cpp"},    // channels (E1/sp/sc) or TEC rig in α: refuse
+      {"TRANSIENT_MATERIAL_INCAPABLE", {kCrit}, "native transient.cpp"},  // material lacks density/cp (D-E9-6): refuse
+      {"TRANSIENT_STEP_LIMIT", {kCrit}, "native transient.cpp"},          // maxSteps / maxStepCellProduct ceiling: refuse
+      {"TRANSIENT_STEP_FAILED", {kCrit}, "native transient.cpp"},         // seed or mid-march solve failure: abort/partial
+      {"TRANSIENT_PROFILE_UNMATCHED", {kWarn}, "native transient.cpp"},   // profile label matches != 1 source: binding ignored
+      {"TRANSIENT_SOLVEFOR_IGNORED", {kInfo}, "native transient.cpp"},    // solveFor on a transient input: forward march only
+      {"TRANSIENT_CHF_APPROX", {kInfo}, "native transient.cpp"},          // frozen-pool chfRatio series honesty badge (D-E9-9)
+      {"TRANSIENT_CP_CONSTANT", {kInfo}, "native transient.cpp"},         // 300 K constant-cp honesty badge: timeToLimit reads LATE/optimistic below ~250 K (F-4)
+      {"TRANSIENT_CSV_MALFORMED", {kCrit}, "native transient.cpp"},       // CSV compile refusal
+      {"TRANSIENT_CSV_CLAMPED", {kWarn}, "native transient.cpp"},         // negative CSV powers clamped to 0
+      // E9/β dynamic pool (D-E9β-1..10):
+      {"TRANSIENT_POOL_RISING", {kWarn}, "native transient.cpp"},         // window duty > stage-1 capacity x: no equilibrium, pool must climb (honesty anchor)
+      {"TRANSIENT_POOL_NO_CYCLE", {kInfo}, "native transient.cpp"},       // dynamic pool without an attached cycle: sealed-vessel semantics (Q_pump = 0)
+      {"TRANSIENT_POOL_RANGE", {kCrit}, "native transient.cpp"},          // pool state left the SatTable span / update ill-conditioned: abort, partial (fail closed)
+      {"TRANSIENT_POOL_DRYOUT", {kCrit}, "native transient.cpp"},         // liquid inventory exhausted: film/transition regime is γ — abort, partial
+      {"TRANSIENT_PROFILE_INERT", {kWarn}, "native transient.cpp"},       // profile bound to a LOAD_OUTSIDE_PLATE-dropped source: silently inert no more (N-6)
+      {"TRANSIENT_POOL_STABILIZED", {kWarn}, "native transient.cpp"},     // F-1: |energy defect| > 25% of ∫|Q_net| — pool series is quasi-static tracking, books open
+      {"TRANSIENT_POOL_SLEW_LIMITED", {kWarn}, "native transient.cpp"},   // F-5: the 10%/window slew clamp engaged (count in message) — rate-limited windows, not physics
+      // E9/γ (D-E9γ-1): the EXPERIMENTAL badge — always on a γ march's result (the
+      // SC_EXPERIMENTAL pattern), absent on spec/mode refusals and on every non-γ march.
+      {"TRANSIENT_GAMMA_EXPERIMENTAL", {kInfo}, "native transient.cpp"},  // γ film-boiling switch + reduced-order loop dynamics: research-grade
   };
   return kRegistry;
 }

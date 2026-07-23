@@ -106,6 +106,9 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       "cryostudio::cycle_demo2",
       "cryostudio::workshop_route_cycle",
       "coupled::coupled_golden",  // v0.5 (D-V5-6): the coupled solve-for-power system parity gate.
+      // E9/α (D-E9-13 row 4): the plate-e9-* transient family — steady-seed system cases whose
+      // native-only "transient" block is marched + byte-gated by the app-level golden command.
+      "cryostudio::transient_golden",
   };
   // Valid kind->gate routings for a `delegated` case. The plate::*/cycle:: gates discover their
   // case list from this ledger (systemCaseIdsForGate), so a case delegated to them is guaranteed
@@ -133,6 +136,9 @@ std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {
       // (runCoupledPlate re-solves the cycle per candidate — the cryoparity inline runners only cover
       // cycle + E0 conduction, so coupled follows the flooded/bath/e1 delegated precedent).
       {"plate-coupled", {"coupled::coupled_golden"}},
+      // E9/α: transient-family cases are steady-solvable plate cases (the wasm-cpu fixture is the
+      // t=0 seed) whose march is owned by the app-level transient golden gate.
+      {"plate-e9", {"cryostudio::transient_golden"}},
   };
   const fs::path root = validationRoot();
   const nlohmann::json doc = loadJsonFile(root / "golden" / "native-ownership.json");

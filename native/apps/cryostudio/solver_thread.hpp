@@ -43,6 +43,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -54,6 +55,7 @@
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/conduction.hpp"  // ConductionBackend + BackendPreference (D-N6 factory)
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/transient.hpp"  // E9/α: TransientInput/TransientSpec/TransientResult/runTransient
 #include "cryo/props.hpp"  // PropsAPI, SaturationDome, FluidInfo (contract types — no CoolProp linkage)
 
 namespace cryostudio {
@@ -204,6 +206,68 @@ class SolverThread {
   // Done shape (result + ownership token).
   std::optional<Done> takeCoupledResult();
 
+  // -- transient run mailbox (E9/α, D-E9-12) — added BESIDE the coupled mailbox ----------------
+  // Submit a transient march (UI thread). Coalescing: replaces any not-yet-started transient job.
+  // The worker builds the pool SatTable when needed (floodedPool / nucleatePool bath — "the worker
+  // owns props", the submitPlateAuto pattern; E0 modes need none), then runs
+  // cryo::plate::runTransient with a per-step callback that (1) publishes token-tagged progress
+  // (pct = stepIndex/totalSteps, note "t = … s") and (2) returns false once a
+  // requestTransientCancel() issued AT OR AFTER this job's submit has fired — no mid-solve cancel
+  // exists (D-E9-12), so the running step completes and runTransient returns a well-formed
+  // PARTIAL result (cancelled = true), which still publishes. Cancellation is sequence-scoped
+  // (see requestTransientCancel below), so a fresh submit is never affected by a cancel aimed at
+  // an earlier march. The steady plate/coupled/cycle paths are untouched.
+  // E9/β (D-E9β-6): `cycleSpec` is the compiled graph for a DYNAMIC-pool march (the shell's
+  // transientCycleSpec() / the CLI's PlateRunRequest.coupledCycleSpec). Consumed only when
+  // spec.pool.posture == Dynamic on a flooded rig — the worker builds the wider pool table,
+  // the stage-1 capacity, and the Pe(Q)-inversion hook via the SHARED
+  // buildTransientPoolRunContext ("the worker owns props"). Absent ⇒ sealed-vessel semantics
+  // (the engine badges TRANSIENT_POOL_NO_CYCLE); ignored entirely for frozen marches.
+  void submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
+                       std::optional<cryo::app::EngineJobToken> token = std::nullopt,
+                       std::optional<cryo::SystemSpec> cycleSpec = std::nullopt);
+
+  struct TransientDone {
+    std::shared_ptr<const cryo::plate::TransientResult> result;
+    bool cancelled{false};  ///< true ⇒ the result is the partial captured at the cancel point.
+    std::optional<cryo::app::EngineJobToken> token;
+  };
+  // Poll (UI thread): the most recently finished transient march since the last call, or nullopt.
+  std::optional<TransientDone> takeTransientResult();
+
+  // Cooperative cancel (UI thread). SEQUENCE-SCOPED (β-start N-2 discharge, delta-review NEW-1):
+  // cancels every transient march submitted AT OR BEFORE this call — the per-step callback of a
+  // march with submit sequence S polls `cancelSeq >= S`. The running step completes and the march
+  // returns its partial result. Idempotent. Properties the old clear-the-flag scheme lacked:
+  //  - cancel(A) → submit(B): B's sequence is newer than the recorded cancel, so B runs — the
+  //    N-2 un-cancel race (submit-time clear resurrecting A) AND its inverse (a stale cancel
+  //    killing B) are both structurally impossible;
+  //  - submit(B) → cancel before the worker captures B: the cancel records B's sequence, so B
+  //    still cancels at its first poll — no lost-cancel window at the job-capture point (the
+  //    reason this is a monotone sequence rather than the review's suggested capture-time clear;
+  //    same guarantee, no clears at all).
+  // No effect on any other mailbox.
+  void requestTransientCancel();
+
+  // -- scrub / re-march mailbox (E9/α) — coalescing (a scrub-drag sends many; only latest wins) --
+  // Request the FULL f64 field at series index `stepIndex` (0 = seed), re-marched from the nearest
+  // keyframe at/below it of the LAST completed transient run (a deterministic pure function per
+  // cryo::plate::remarchFieldAtStep — byte-equal to the original march's field there). The worker
+  // retains that run's (input, spec, result) replay context worker-confined; a scrub before any
+  // completed run, or an invalid index, yields an EMPTY field. Stale-context guard (review F-3):
+  // `token` must EQUAL the token of the retained march's submit (both-nullopt counts as equal) or
+  // the scrub likewise yields an EMPTY field — a replay context retained for a previous run
+  // generation (e.g. across a design load) can never service a newer scrub.
+  void submitScrub(int64_t stepIndex, std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+
+  struct ScrubDone {
+    int64_t stepIndex{-1};
+    std::shared_ptr<const std::vector<double>> field;  ///< empty ⇒ no keyframe / no last run.
+    std::optional<cryo::app::EngineJobToken> token;
+  };
+  // Poll (UI thread): the most recently finished scrub re-march since the last call, or nullopt.
+  std::optional<ScrubDone> takeScrubResult();
+
   // -- cycle mailbox (N5.1) — added BESIDE the plate mailbox ----------------------------------
   // Submit a cycle job (UI thread). Coalescing: replaces any not-yet-started pending cycle job.
   // `domesWanted` = refrigerants whose saturation dome the caller wants for P-h diagrams (the
@@ -303,6 +367,51 @@ class SolverThread {
   bool hasCoupledResult_{false};
   std::shared_ptr<const cryo::PlateSimResult> doneCoupledResult_;
   std::optional<cryo::app::EngineJobToken> doneCoupledToken_;
+
+  // transient mailbox (E9/α) — beside the coupled mailbox; worker builds the pool table
+  bool hasTransientJob_{false};
+  cryo::plate::TransientInput pendingTransientInput_;
+  cryo::plate::TransientSpec pendingTransientSpec_;
+  std::optional<cryo::SystemSpec> pendingTransientCycleSpec_;  ///< E9/β dynamic-pool coupling
+  std::optional<cryo::app::EngineJobToken> pendingTransientToken_;
+  bool hasTransientResult_{false};
+  std::shared_ptr<const cryo::plate::TransientResult> doneTransientResult_;
+  bool doneTransientCancelled_{false};
+  std::optional<cryo::app::EngineJobToken> doneTransientToken_;
+  // Cooperative cancel, sequence-scoped (D-E9-12; N-2/NEW-1 discharge at β start). Every
+  // submitTransient mints a monotonically increasing submit sequence (never reset, never
+  // reused); requestTransientCancel records the newest sequence at call time; a march with
+  // sequence S polls `transientCancelSeq_ >= S` between steps. NO clear exists anywhere, so the
+  // whole clear-timing bug class (submit-time un-cancel = N-2; capture-time lost-cancel) is
+  // structurally gone. Atomics: the cancel writes and the per-step polls cross threads without
+  // the mailbox lock; submits mutate pendingTransientSeq_ under m_ like the rest of the mailbox.
+  std::atomic<std::uint64_t> transientSubmitSeq_{0};  ///< newest minted submit sequence
+  std::atomic<std::uint64_t> transientCancelSeq_{0};  ///< cancel every march with seq <= this
+  std::uint64_t pendingTransientSeq_{0};              ///< sequence of the pending job (under m_)
+
+  // scrub / re-march mailbox (E9/α) — coalescing; serviced from the retained replay context below
+  bool hasScrubJob_{false};
+  int64_t pendingScrubStep_{0};
+  std::optional<cryo::app::EngineJobToken> pendingScrubToken_;
+  bool hasScrubResult_{false};
+  int64_t doneScrubStep_{-1};
+  std::shared_ptr<const std::vector<double>> doneScrubField_;
+  std::optional<cryo::app::EngineJobToken> doneScrubToken_;
+  // Retained LAST transient run (worker-thread-only after a march completes) — the pure re-march
+  // rebuilds the prep + frozen seed + schedule from (input, spec, table, result), so the scrub
+  // mailbox needs only this context. hasLastTransient_ gates a scrub before any completed run.
+  // lastTransientTable_ is the SAME pool SatTable the march seeded with (E9α integration:
+  // remarchFieldAtStep gained the optional SatTable parameter — pool rigs re-run their frozen
+  // seed, so byte-equality requires the identical table; E0 rigs retain nullopt).
+  bool hasLastTransient_{false};
+  cryo::plate::TransientInput lastTransientInput_;
+  cryo::plate::TransientSpec lastTransientSpec_;
+  std::optional<cryo::SatTable> lastTransientTable_;
+  std::shared_ptr<const cryo::plate::TransientResult> lastTransientResult_;
+  // Token of the retained march's submit (review F-3): scrub requests are serviced ONLY when
+  // their token equals this one, so a stale replay context can never answer a scrub minted for
+  // a different run generation. Worker-thread-only, like the rest of the retained context.
+  std::optional<cryo::app::EngineJobToken> lastTransientToken_;
 
   // cycle mailbox (N5.1)
   bool hasCycleJob_{false};

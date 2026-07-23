@@ -42,6 +42,14 @@ export interface ParsedPlateSection {
   channels: OptionalField<PlateChannelsUI>;
   meshImport: OptionalField<MeshImportSettings>;
   meshName: string | null;
+  /**
+   * E9/α (D-E9-7): the OPAQUE `plate.transient` subtree (native-authored TransientSpec +
+   * per-source powerProfile). Preserve-but-ignore: captured verbatim on parse, re-emitted at the
+   * SAME key position the native writer uses (beside `ihsBlock`) so a native → web → native trip
+   * is content-preserving; the web engine NEVER interprets it. `undefined` ⇔ the key was absent
+   * (pre-E9 designs stay byte-identical).
+   */
+  transientRaw?: unknown;
 }
 
 export interface ParsedDesign {
@@ -448,6 +456,9 @@ export function parseDesignFile(json: string): ParseDesignResult {
           ? { present: true, value: sanitizeMeshImport(plateObject.meshImport) }
           : { present: false },
       meshName: typeof plateObject.meshName === 'string' ? plateObject.meshName : null,
+      // E9/α (D-E9-7): capture the `transient` subtree VERBATIM (JSON.parse preserves key order;
+      // the web never touches it). Present-IFF the key existed, so an absent block stays absent.
+      transientRaw: 'transient' in plateObject ? plateObject.transient : undefined,
     };
 
     const ambientObject =
@@ -499,6 +510,11 @@ export interface DesignSavePlate {
   load: PlateInputState['load'];
   /** E8/α (D-E8-8): meshed-IHS slab; present-IFF-set (absent ⇒ byte-identical, no slab). */
   ihsBlock?: PlateInputState['ihsBlock'];
+  /**
+   * E9/α (D-E9-7): the opaque native `transient` subtree preserved through a load. Re-emitted at
+   * the native writer's key position (after `ihsBlock`); `undefined` ⇒ no key (byte-identical).
+   */
+  transientRaw?: PlateInputState['transientRaw'];
   /** D-V4-2: grid-cell cap override; present-IFF-set (absent ⇒ byte-identical, engine default). */
   maxTotalCells?: PlateInputState['maxTotalCells'];
   /** D-V4-7: solid-cell cap override; present-IFF-set (absent ⇒ byte-identical, engine default). */
@@ -538,6 +554,10 @@ export function serializeDesignFile(snapshot: DesignSaveSnapshot): string {
         load: snapshot.plate.load,
         // E8/α (D-E8-8): present-IFF a slab is set — absent keeps pre-E8 designs byte-identical.
         ihsBlock: snapshot.plate.ihsBlock,
+        // E9/α (D-E9-7): the opaque native transient block, re-emitted at the native writer's key
+        // position (right after `ihsBlock`, before the cap overrides). `undefined` is dropped by
+        // JSON.stringify ⇒ pre-E9 designs stay byte-identical. The web NEVER interprets this.
+        transient: snapshot.plate.transientRaw,
         // D-V4-2: present-IFF an override is set — undefined is dropped by JSON.stringify, so
         // pre-V4 designs (and any design leaving the default cap) stay byte-identical.
         maxTotalCells: snapshot.plate.maxTotalCells,

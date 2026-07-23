@@ -72,6 +72,8 @@ add_library(cryo_plate STATIC
   src/tec.cpp
   # N3.A full plate orchestrator (runPlateSim port)
   src/simulate.cpp
+  # E9/α native-only transient orchestrator (D-E9-2 module B — no web twin by design)
+  src/transient.cpp
   # D-V5-1 solve-for FEASIBILITY policy, single-sourced (lifted from simulate.cpp anon ns)
   src/solve_for.cpp
   # N3.1 design → PlateSimInput lowering (store→worker port; consumes cryo_core DesignFile)
@@ -114,7 +116,7 @@ if(CRYO_BUILD_TESTS)
       satTable correlations wallFlux march hField flowSplit
       couple couple_invariants system viz e2e_design presets
       robin flooded flooded_golden level
-      singlephase_unit supercritical_unit solvefor ihs)
+      singlephase_unit supercritical_unit solvefor ihs transient)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_t}_test.cpp")
       continue()
     endif()

@@ -771,6 +771,135 @@ cryo::PlateSimInput sampleInput() {
   input.load.sources.push_back(cryo::HeatSourceRect{0.01, 0.01, 0.04, 0.04, 200, "test"});
   return input;
 }
+
+// E9/α: the transient run + scrub mailboxes (submitTransient / takeTransientResult /
+// requestTransientCancel / submitScrub / takeScrubResult). This gate proves the MAILBOX transport
+// + token + busy plumbing end-to-end (the march physics itself is Lane B's engine test), plus
+// the F-3 stale-context guard: a scrub is served only when its token matches the retained
+// march's; a mismatched (cross-run-generation) scrub is refused with an EMPTY field.
+// COOLPROP-FREE: an E0 (internalChannels, no channels) rig needs no pool seed table.
+void checkTransientMailbox() {
+  cryostudio::SolverThread solver;
+  cryo::plate::TransientInput tin;
+  tin.plate = sampleInput();
+  tin.plate.material = cryo::PlateMaterial{"copper", 390, 8960.0, 385.0};  // transient-capable
+  cryo::plate::TransientSpec spec;
+  spec.durationS = 5;
+  spec.step.dtMaxS = 1;
+
+  const cryo::app::EngineJobToken token{cryo::app::EngineJobKind::Plate, 91};
+  solver.submitTransient(tin, spec, token);
+  check(solver.busy(), "transient submit marks queued ownership busy before returning");
+  const cryostudio::SolverThread::ProgressSnapshot queued = solver.progressSnapshot();
+  check(queued.token == std::optional(token),
+        "the queued transient progress snapshot carries the submitted generation token");
+
+  std::optional<cryostudio::SolverThread::TransientDone> done;
+  for (int i = 0; i < 20000 && !done; ++i) {
+    done = solver.takeTransientResult();
+    if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(done.has_value() && done->result != nullptr, "the transient mailbox publishes a result");
+  check(done.has_value() && done->token == std::optional(token),
+        "the transient completion preserves its generation token");
+
+  // Scrub mailbox: a re-march request for the seed step publishes a ScrubDone carrying the index
+  // and a (possibly empty while remarch is a stub) shared field.
+  solver.submitScrub(0, token);
+  std::optional<cryostudio::SolverThread::ScrubDone> scrub;
+  for (int i = 0; i < 20000 && !scrub; ++i) {
+    scrub = solver.takeScrubResult();
+    if (!scrub) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(scrub.has_value() && scrub->stepIndex == 0 && scrub->field != nullptr,
+        "the scrub mailbox publishes a ScrubDone with the requested index and a field handle");
+  check(scrub.has_value() && scrub->field != nullptr && !scrub->field->empty(),
+        "a scrub presenting the retained march's token is SERVED (non-empty field)");
+
+  // F-3 stale-context guard (review MAJOR): a scrub minted for a DIFFERENT run generation —
+  // the shape of a scrub crossing a design load — must be answered with the EMPTY refusal
+  // shape, never the retained march's physics.
+  const cryo::app::EngineJobToken staleToken{cryo::app::EngineJobKind::Plate, 92};
+  solver.submitScrub(0, staleToken);
+  std::optional<cryostudio::SolverThread::ScrubDone> staleScrub;
+  for (int i = 0; i < 20000 && !staleScrub; ++i) {
+    staleScrub = solver.takeScrubResult();
+    if (!staleScrub) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(staleScrub.has_value() && staleScrub->field != nullptr && staleScrub->field->empty(),
+        "a scrub whose token mismatches the retained march's run generation is refused EMPTY");
+  check(staleScrub.has_value() && staleScrub->token == std::optional(staleToken),
+        "the refused scrub still echoes its own token (the drain drops it by generation)");
+
+  // Sequence-scoped cancel (β-start N-2 discharge): a cancel issued BEFORE a submit carries an
+  // older sequence, so the fresh march runs to completion — and, unlike the old submit-time
+  // flag clear, nothing about the fresh submit can resurrect an already-cancelled march.
+  solver.requestTransientCancel();
+  solver.submitTransient(tin, spec, token);
+  std::optional<cryostudio::SolverThread::TransientDone> done2;
+  for (int i = 0; i < 20000 && !done2; ++i) {
+    done2 = solver.takeTransientResult();
+    if (!done2) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(done2.has_value() && done2->result != nullptr,
+        "a transient job submitted after a stale requestTransientCancel still publishes");
+  check(done2.has_value() && done2->result != nullptr && !done2->result->cancelled,
+        "a cancel issued BEFORE the submit does not touch the fresh march (older sequence)");
+
+  // NEW-1/N-2 race pin — cancel(A) -> submit(B) with A mid-march: A must land CANCELLED (the
+  // old submit-time clear would resurrect it) and B must run to completion untouched. A long
+  // schedule keeps A reliably in flight while the cancel + resubmit land.
+  cryo::plate::TransientSpec longSpec;
+  longSpec.durationS = 240;
+  longSpec.step.dtMaxS = 0.5;  // 480 steps — seconds of march, ample overlap
+  const cryo::app::EngineJobToken tokenA{cryo::app::EngineJobKind::Plate, 93};
+  const cryo::app::EngineJobToken tokenB{cryo::app::EngineJobKind::Plate, 94};
+  solver.submitTransient(tin, longSpec, tokenA);
+  // Wait until A publishes per-step progress (it is genuinely marching).
+  bool marching = false;
+  for (int i = 0; i < 20000 && !marching; ++i) {
+    const cryostudio::SolverThread::ProgressSnapshot p = solver.progressSnapshot();
+    marching = p.token == std::optional(tokenA) && p.pct.has_value() && *p.pct > 0.0;
+    if (!marching) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(marching, "race pin setup: march A publishes per-step progress");
+  solver.requestTransientCancel();       // aimed at A (records A's sequence)
+  solver.submitTransient(tin, spec, tokenB);  // B queues behind A with a NEWER sequence
+  std::optional<cryostudio::SolverThread::TransientDone> doneA;
+  for (int i = 0; i < 60000 && !doneA; ++i) {
+    doneA = solver.takeTransientResult();
+    if (!doneA) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(doneA.has_value() && doneA->token == std::optional(tokenA),
+        "race pin: the first completion is march A's");
+  check(doneA.has_value() && doneA->cancelled,
+        "cancel(A) -> submit(B) leaves A CANCELLED — the submit cannot un-cancel it (N-2)");
+  std::optional<cryostudio::SolverThread::TransientDone> doneB;
+  for (int i = 0; i < 60000 && !doneB; ++i) {
+    doneB = solver.takeTransientResult();
+    if (!doneB) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(doneB.has_value() && doneB->token == std::optional(tokenB) && !doneB->cancelled,
+        "race pin: march B (newer sequence) completes un-cancelled");
+
+  // Lost-cancel pin: a cancel issued right after a submit — even before the worker captures the
+  // job — must still cancel it (the cancel records THIS submit's sequence; deterministic here,
+  // where a capture-time flag clear would be a timing lottery).
+  const cryo::app::EngineJobToken tokenC{cryo::app::EngineJobKind::Plate, 95};
+  solver.submitTransient(tin, longSpec, tokenC);
+  solver.requestTransientCancel();  // no wait: may land before OR after job capture
+  std::optional<cryostudio::SolverThread::TransientDone> doneC;
+  for (int i = 0; i < 60000 && !doneC; ++i) {
+    doneC = solver.takeTransientResult();
+    if (!doneC) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(doneC.has_value() && doneC->token == std::optional(tokenC) && doneC->cancelled,
+        "a cancel issued immediately after submit cancels that march (no capture-time window)");
+
+  for (int i = 0; i < 2000 && solver.busy(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  check(!solver.busy(), "busy clears after the transient/scrub batch drains");
+}
 }  // namespace
 
 int main() {
@@ -800,6 +929,8 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   check(!solver.busy(), "busy clears after the batch only when no mailbox remains pending");
+
+  checkTransientMailbox();  // E9/α — the transient run + scrub mailbox transport (COOLPROP-free)
 
 #ifdef CRYO_HAVE_COOLPROP
   checkSupercriticalAppPath();  // review contracts#1 — the native app phase-dispatch gap

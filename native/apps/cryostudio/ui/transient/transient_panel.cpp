@@ -1,0 +1,191 @@
+// ============================================================================================
+// ui/transient/transient_panel.cpp — Surface 2: transient controls (NATIVE-ONLY). Duration, dt
+// policy, frame budget, junction limit; Run → submit; CANCEL live during a march; progress from
+// the mailbox. Disabled-state logic via transientRunGate (transient_view_model). See
+// transient_panels.hpp.
+// ============================================================================================
+#include "ui/transient/transient_panels.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include "cryo/app/units.hpp"
+#include "ui/platelab/plate_panel_widgets.hpp"
+#include "ui/ui_scale.hpp"
+
+namespace cryostudio::ui {
+
+namespace {
+namespace panel = plate_panel_detail;
+namespace ca = cryo::app;
+constexpr double kKelvinOffset = 273.15;
+}  // namespace
+
+void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
+                           const TransientController& controller, const TransientLiveData& live) {
+  const float us = cryostudio::ui::uiScale();
+  TransientSpecDraft& d = ui.spec;
+  const float fieldW = 92.0f;
+
+  const auto labeledField = [&](const char* label, const char* id, double value, int digits,
+                                std::optional<double> minV, std::optional<double> maxV,
+                                const char* suffix, const char* tip) -> std::optional<double> {
+    panel::mutedText(label);
+    if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+    ImGui::SameLine();
+    return transientNumberField(ui, id, value, digits, minV, maxV, suffix, false, fieldW, tip);
+  };
+
+  // Row 1: duration + dt max.
+  if (auto v = labeledField("Duration", "##dur", d.durationS, 1, 0.001, std::nullopt, "s",
+                            "Total simulated time of the march"))
+    d.durationS = *v;
+  ImGui::SameLine(0.0f, 16.0f * us);
+  if (auto v = labeledField("dt max", "##dtmax", d.dtMaxS, 3, 1e-4, std::nullopt, "s",
+                            "Largest substep; each PWL segment subdivides into ceil(segLen/dtMax)"))
+    d.dtMaxS = *v;
+
+  // Row 2: max steps + keyframe stride.
+  if (auto v = labeledField("Max steps", "##maxsteps", static_cast<double>(d.maxSteps), 0, 1.0,
+                            std::nullopt, nullptr, "Structural ceiling on the march length"))
+    d.maxSteps = static_cast<int>(std::lround(*v));
+  ImGui::SameLine(0.0f, 16.0f * us);
+  if (auto v = labeledField("Keyframe stride", "##kfstride", static_cast<double>(d.keyframeStride),
+                            0, 0.0, std::nullopt, nullptr,
+                            "Keep 1 full field every N steps (0 = auto from the frame budget; "
+                            "breakpoints + peak always kept)"))
+    d.keyframeStride = static_cast<int>(std::lround(*v));
+
+  // Row 3: frame budget (MB) + toggles.
+  const double budgetMB = d.frameBudgetBytes / (1024.0 * 1024.0);
+  if (auto v = labeledField("Frame budget", "##budget", budgetMB, 0, 8.0, std::nullopt, "MB",
+                            "Byte budget for the decimated keyframe ring"))
+    d.frameBudgetBytes = *v * 1024.0 * 1024.0;
+  ImGui::SameLine(0.0f, 16.0f * us);
+  panel::checkboxLine("##refine", "Refine after breakpoint", d.refineAfterBreakpoint,
+                      "Add geometrically-refined substeps just after each breakpoint");
+  if (d.refineAfterBreakpoint) {
+    // F-5: the COUNT is visible and editable so a persisted refineAfterBreakpoint (e.g. 2 from
+    // a hand/CLI-authored design) is seen and preserved, never silently rewritten.
+    ImGui::SameLine();
+    if (auto v = transientNumberField(ui, "##refinecount", static_cast<double>(d.refineCount), 0,
+                                      0.0, 32.0, nullptr, false, 56.0f,
+                                      "Refinement node count per breakpoint (0-32)"))
+      d.refineCount = static_cast<int>(std::lround(*v));
+  }
+  ImGui::SameLine(0.0f, 12.0f * us);
+  panel::checkboxLine("##keeppeak", "Keep peak", d.keepPeak,
+                      "Always retain the peak-Tj step's full field for scrubbing");
+
+  // Row 3.5 (E9/β, D-E9β-9): pool posture — a SPEC choice, persisted with the block.
+  panel::checkboxLine("##pooldyn", "Dynamic pool (\xCE\xB2)", d.poolDynamic,
+                      "March the pool inventory too: saturation state drifts, boil-off depletes "
+                      "the level, and the attached cycle is re-solved quasi-statically at every "
+                      "macro window (floodedPool rigs only)");
+  if (d.poolDynamic) {
+    ImGui::SameLine();
+    if (auto v = transientNumberField(ui, "##poolk", static_cast<double>(d.poolMacroStepK), 0,
+                                      std::nullopt, std::nullopt, nullptr, false, 56.0f,
+                                      "Macro cadence: pool update + cycle re-solve every K "
+                                      "steps (and at every profile breakpoint)"))
+      d.poolMacroStepK = static_cast<int>(std::lround(*v));
+    panel::hintText("Pool inventory + saturation state march with the plate; the loop is "
+                    "re-solved at each macro window.");
+  } else {
+    panel::hintText("Pool state FROZEN at t = 0 (\xCE\xB1 posture).");
+  }
+
+  // Row 3.6 (E9/γ, D-E9γ-7): the EXPERIMENTAL flag. Enabled to TOGGLE ON only with a dynamic
+  // pool (γ physics is meaningless against a frozen pool — the engine refuses); an already-on
+  // flag can always be toggled off. Knobs are design-file-only (transient.gamma) and ride the
+  // draft faithfully — never dropped or rewritten by Run.
+  ImGui::BeginDisabled(!d.poolDynamic && !d.gammaEnabled);
+  panel::checkboxLine("##gammaexp", "Film boiling + loop dynamics (\xCE\xB3)", d.gammaEnabled,
+                      "EXPERIMENTAL (research-grade): per-face film-boiling regime switch "
+                      "(nucleate \xE2\x86\x92 CHF \xE2\x86\x92 transition/film with re-wet "
+                      "hysteresis) + reduced-order refrigerant-side dynamics (pulldown/"
+                      "condenser lags, evaporator wall mass, lumped loop inventory). Research-"
+                      "grade knobs live in the design file's transient.gamma block.");
+  ImGui::EndDisabled();
+  if (d.gammaEnabled) {
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.94f, 0.71f, 0.16f, 1.0f));
+    ImGui::TextUnformatted("EXPERIMENTAL");
+    ImGui::PopStyleColor();
+    if (d.poolDynamic) {
+      panel::hintText("Research-grade \xCE\xB3 physics — every \xCE\xB3 readout is "
+                      "EXPERIMENTAL (badged on the march).");
+    } else {
+      panel::hintText("\xCE\xB3 requires the Dynamic pool posture — the engine refuses this "
+                      "spec (TRANSIENT_BAD_SPEC).");
+    }
+  }
+
+  // Row 4: junction limit.
+  panel::checkboxLine("##hasjl", "Junction limit", d.hasJunctionLimit,
+                      "Flag time-to-limit / time-above-limit against a junction temperature");
+  if (d.hasJunctionLimit) {
+    ImGui::SameLine();
+    const double degC = d.junctionLimitK - kKelvinOffset;
+    if (auto v = transientNumberField(ui, "##jl", degC, 1, std::nullopt, std::nullopt,
+                                      "\xC2\xB0\x43", false, fieldW,
+                                      "Junction temperature limit"))
+      d.junctionLimitK = *v + kKelvinOffset;
+  }
+
+  // Estimated step count (the honest UI estimate; Lane B owns the authoritative schedule).
+  // Breakpoints come from the PERSISTED label-keyed store (the E9α integration repoint).
+  const std::vector<double> bkTimes =
+      transientBreakpointTimes(st.plate.transientProfiles, d.durationS);
+  const int estSteps = estimateTransientSteps(d, bkTimes);
+  panel::hintText("Estimated steps: " + std::to_string(estSteps) +
+                  (estSteps >= d.maxSteps ? "  (capped at max steps)" : ""));
+
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * us));
+
+  // --- Run / CANCEL + progress -------------------------------------------------------------
+  const bool hasMesh = st.plate.mesh != nullptr;
+  const bool hasLoad = !st.plate.load.sources.empty();
+  const bool matCapable =
+      st.plate.material.density.has_value() && st.plate.material.cp.has_value();
+  const TransientRunGate gate =
+      transientRunGate(d, hasMesh, hasLoad, matCapable, live.running);
+
+  if (live.running) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.20f, 0.20f, 1.0f));
+    if (ImGui::Button("CANCEL") && controller.cancel) controller.cancel();
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    // Progress bar + "step k / N · t = … s".
+    const float frac =
+        live.progressPct.has_value() ? static_cast<float>(*live.progressPct) : -1.0f;
+    std::string overlay = live.progressNote;
+    if (live.progressPct.has_value() && live.totalSteps > 0) {
+      const int k = static_cast<int>(std::lround(*live.progressPct * live.totalSteps));
+      overlay = "step " + std::to_string(k) + " / " + std::to_string(live.totalSteps) +
+                (live.progressNote.empty() ? "" : "  \xC2\xB7  " + live.progressNote);
+    }
+    if (frac >= 0.0f) {
+      ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), overlay.c_str());
+    } else {
+      // Indeterminate — ImGui animates a cycling bar for a negative fraction (plate-panel idiom).
+      ImGui::ProgressBar(-1.0f, ImVec2(-1.0f, 0.0f),
+                         overlay.empty() ? "working\xE2\x80\xA6" : overlay.c_str());
+    }
+  } else {
+    ImGui::BeginDisabled(!gate.canRun);
+    if (ImGui::Button("Run transient march") && controller.submit) controller.submit();
+    ImGui::EndDisabled();
+    if (!gate.canRun && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      std::string why;
+      for (const std::string& r : gate.reasons) why += (why.empty() ? "" : "\n") + std::string("• ") + r;
+      ImGui::SetTooltip("%s", why.c_str());
+    }
+    for (const std::string& r : gate.reasons) panel::hintText(r);
+  }
+}
+
+}  // namespace cryostudio::ui

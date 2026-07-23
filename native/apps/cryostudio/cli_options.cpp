@@ -3,11 +3,25 @@
 // ============================================================================================
 #include "cli_options.hpp"
 
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 namespace cryostudio {
+
+namespace {
+// N-7 (β discharge): the transient test-infra flags parse via std::from_chars — the one
+// float-parse discipline Lane B established for CSV ('.' decimal by construction, never the
+// locale-sensitive atof). Malformed ⇒ 0.0 (the same "not set" the old atof produced for junk).
+double parseDoubleArg(const char* s) {
+  double v = 0.0;
+  const char* last = s + std::strlen(s);
+  const auto res = std::from_chars(s, last, v);
+  if (res.ec != std::errc() || res.ptr != last) return 0.0;
+  return v;
+}
+}  // namespace
 
 Options parseArgs(int argc, char** argv) {
   Options o;
@@ -75,6 +89,23 @@ Options parseArgs(int argc, char** argv) {
                      o.plateBackend.c_str());
         std::exit(2);
       }
+    } else if (std::strcmp(argv[i], "--run-transient") == 0) {
+      o.runTransient = true;
+    } else if (std::strcmp(argv[i], "--dump-transient-json") == 0 && i + 1 < argc) {
+      o.dumpTransientJson = argv[++i];
+    } else if (std::strcmp(argv[i], "--transient-duration") == 0 && i + 1 < argc) {
+      o.transientDurationS = parseDoubleArg(argv[++i]);
+    } else if (std::strcmp(argv[i], "--transient-dtmax") == 0 && i + 1 < argc) {
+      o.transientDtMaxS = parseDoubleArg(argv[++i]);
+    } else if (std::strcmp(argv[i], "--transient-gamma") == 0) {
+      o.transientGamma = true;  // E9/γ test-infra: enable the EXPERIMENTAL flag (default knobs)
+    } else if (std::strcmp(argv[i], "--open-transient") == 0) {
+      o.openTransient = true;
+    } else if (std::strcmp(argv[i], "--check-transient-goldens") == 0) {
+      o.checkTransientGoldens = true;
+    } else if (std::strcmp(argv[i], "--gen-transient-goldens") == 0) {
+      o.checkTransientGoldens = true;  // gen implies the check pass (missing files are written)
+      o.genTransientGoldens = true;
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {

@@ -52,6 +52,7 @@
 #include "cryo/app/engine_coordinator.hpp"
 #include "cryo/app/graph_types.hpp"
 #include "cryo/app/plate_channel_context.hpp"
+#include "cryo/app/plate_transient_config.hpp"  // E9/α: persisted transient config (app-level mirror)
 #include "cryo/app/workshop_state.hpp"  // N8: WorkshopState member + section types
 #include "cryo/props.hpp"  // SaturationDome, FluidInfo (types only — no CoolProp linkage)
 #include "cryo/types.hpp"
@@ -269,6 +270,15 @@ struct PlateLabState {
   /// floored). Honored identically to the web engine; only the UI field clamp diverges (native clamps
   /// at the structural ceiling, web at 2M — see the controls panel).
   std::optional<int64_t> maxSolidCells;
+  /// E9/α (D-E9-12): native-only transient run spec. A PERSISTED plate-section field
+  /// (`plate.transient`) — absent ⇒ no transient config, byte-identical to a pre-E9 design.
+  /// App-level mirror of cryo::plate::TransientSpec, lowered at the cryostudio seam (the cryo_plate
+  /// PRIVATE boundary — see plate_transient_config.hpp). Load-authoritative (absent CLEARS stale).
+  std::optional<PlateTransientConfig> transient;
+  /// E9/α (D-E9-7): per-source power profiles, LABEL-keyed (Lane B's SourceProfile binding).
+  /// Persisted riding each labeled load source's `powerProfile`. Empty ⇒ every source holds its
+  /// static rect power. Load-authoritative (a design without them CLEARS a stale set).
+  std::vector<PlateSourcePowerProfile> transientProfiles;
   /// Mesh-import transform params (design v5, E4/P1) — see MeshImportSettings.
   MeshImportSettings meshImport;
   /// Session-only import pipeline (E4/P1, not serialized): the post-unit-scale,
@@ -478,6 +488,14 @@ class AppState {
   /// chargeInverse is present only for a from-cycle source with both commanded compressor
   /// charge and a solved loop charge inventory.
   std::optional<FloodedPoolSpec> effectiveFloodedSpec() const;
+
+  /// E9/β (D-E9β-6, NATIVE-ONLY — the transient orchestration has no web twin): the compiled
+  /// cycle spec for a DYNAMIC-pool transient march. Present when wettedMode floodedPool ∧ the
+  /// pool spec resolves (manual OR fromCycle — a manual pressure is the dynamic march's
+  /// INITIAL condition, the attached graph still pumps the pool) ∧ the graph compiles; ambient
+  /// attached exactly as beginRunPlate does. CONST: no engine claim, no state change — the
+  /// transient pipeline stays outside the coordinator (recorded α posture).
+  std::optional<SystemSpec> transientCycleSpec() const;
   /// E7δ: assemble the bath source (LN2 pot / dry-ice bath) from the channels UI bath keys.
   /// nullopt outside bath mode or when no seal is set (mirror of selectEffectiveBathSpec).
   std::optional<BathSpec> effectiveBathSpec() const;

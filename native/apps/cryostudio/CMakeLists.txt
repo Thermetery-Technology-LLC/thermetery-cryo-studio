@@ -39,6 +39,8 @@ add_executable(cryostudio
   plate_import.cpp
   plate_cli_json.cpp
   plate_e2e_cli.cpp
+  transient_cli.cpp
+  transient_pool_context.cpp
   plate_visualization.cpp
   gpu_window.cpp
   field_texture.cpp
@@ -69,6 +71,15 @@ add_executable(cryostudio
   ui/platelab/viewport_image_draw.cpp
   ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
+  ui/transient/transient_view_model.cpp
+  ui/transient/transient_results_model.cpp
+  ui/transient/tj_chart_model.cpp
+  ui/transient/profile_editor.cpp
+  ui/transient/transient_panel.cpp
+  ui/transient/tj_chart.cpp
+  ui/transient/transient_scrubber.cpp
+  ui/transient/transient_results.cpp
+  ui/transient/transient_view.cpp
   ui/ui_font.cpp
   ui/view_registry.cpp
   ui/workshop/tube_inspector_model.cpp
@@ -346,6 +357,43 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cryostudio::plate_lab_view_model" COMMAND cryostudio_plate_lab_view_model_test)
   set_tests_properties("cryostudio::plate_lab_view_model" PROPERTIES LABELS "cpu;app")
 
+  # E9/α native-only transient UI view-models (D-E9-13 view-model ctests): PWL table invariants,
+  # preset compile parameters, spec clamp/gate/estimate, scrubber step→keyframe resolution;
+  # results-section formatting; Tj-chart bounds/ticks/peak. cryo_app carries cryo/types.hpp
+  # (via plate_viewport_model.hpp) + cryo/app/units.hpp.
+  add_executable(cryostudio_transient_view_model_test
+    tests/transient_view_model_test.cpp
+    ui/transient/transient_view_model.cpp)
+  target_include_directories(cryostudio_transient_view_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_transient_view_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_transient_view_model_test)
+  cryo_fp_strict(cryostudio_transient_view_model_test)
+  add_test(NAME "cryostudio::transient_view_model" COMMAND cryostudio_transient_view_model_test)
+  set_tests_properties("cryostudio::transient_view_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_transient_results_model_test
+    tests/transient_results_model_test.cpp
+    ui/transient/transient_results_model.cpp)
+  target_include_directories(cryostudio_transient_results_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_transient_results_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_transient_results_model_test)
+  cryo_fp_strict(cryostudio_transient_results_model_test)
+  add_test(NAME "cryostudio::transient_results_model" COMMAND cryostudio_transient_results_model_test)
+  set_tests_properties("cryostudio::transient_results_model" PROPERTIES LABELS "cpu;app")
+
+  add_executable(cryostudio_tj_chart_model_test
+    tests/tj_chart_model_test.cpp
+    ui/transient/tj_chart_model.cpp)
+  target_include_directories(cryostudio_tj_chart_model_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_tj_chart_model_test PRIVATE cryo_app)
+  cryo_target_warnings(cryostudio_tj_chart_model_test)
+  cryo_fp_strict(cryostudio_tj_chart_model_test)
+  add_test(NAME "cryostudio::tj_chart_model" COMMAND cryostudio_tj_chart_model_test)
+  set_tests_properties("cryostudio::tj_chart_model" PROPERTIES LABELS "cpu;app")
+
   add_executable(cryostudio_builder_view_model_test
     tests/builder_view_model_test.cpp
     ui/builder/builder_view_model.cpp)
@@ -493,7 +541,8 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
-    solver_thread.cpp)
+    solver_thread.cpp
+    transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
   target_include_directories(cryostudio_solver_thread_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)
@@ -539,6 +588,41 @@ if(CRYO_BUILD_TESTS)
                    "${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
                    "${CMAKE_CURRENT_BINARY_DIR}/save_rt_out.json")
   set_tests_properties("cryostudio::save_roundtrip" PROPERTIES LABELS "app")
+
+  # E9/α transient CLI smoke + byte-replay gate: march the sample plate with a flag spec, dump the
+  # canonical result, and require byte-identical output across thread counts (D-N5). COOLPROP-free
+  # (the sample rig is E0). While runTransient is Lane B's not-implemented STUB this validates the
+  # CLI plumbing + replay determinism only; the plate-e9-* golden family adds numeric gating once
+  # the march lands. Exit 0 iff byte-replay matches (a well-formed refusal is a valid outcome).
+  add_test(NAME "cryostudio::transient_cli"
+           COMMAND cryostudio --open
+                   "${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                   --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1
+                   --dump-transient-json "${CMAKE_CURRENT_BINARY_DIR}/transient_cli_out.json")
+  set_tests_properties("cryostudio::transient_cli" PROPERTIES LABELS "app")
+
+  # E9/β N-5 discharge (local-only gpu tier, run-gpu-gates.ps1): the SAME CLI gate on the GPU
+  # backend additionally byte-verifies GPU ring-keyframes against a GPU re-march from the seed
+  # (ring vs GPU-re-march — the α review's recorded CPU-only byte-gate gap). No shaderFloat64
+  # device ⇒ SKIP (exit 125), never a spurious fail.
+  add_test(NAME "cryostudio::transient_cli_gpu"
+           COMMAND cryostudio --open
+                   "${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1
+                   --plate-backend gpu
+                   --dump-transient-json "${CMAKE_CURRENT_BINARY_DIR}/transient_cli_gpu_out.json")
+  set_tests_properties("cryostudio::transient_cli_gpu" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_RETURN_CODE 125)
+
+  # E9/α plate-e9-* golden family (D-E9-13 row 4): march every case the ownership ledger
+  # delegates to this gate and BYTE-compare the committed native-transient canonical dumps
+  # (native self-goldens — the N6 layout-golden precedent); the constant-profile case
+  # additionally tie-backs its marched final field against the wasm-cpu steady fixture.
+  # Regenerate deliberately via --gen-transient-goldens (writes MISSING expected only).
+  # COOLPROP-free (the family rig is E0 samplePlate).
+  add_test(NAME "cryostudio::transient_golden" COMMAND cryostudio --check-transient-goldens)
+  set_tests_properties("cryostudio::transient_golden" PROPERTIES LABELS "app;plate")
 
   # N6 Builder layout goldens: headless (no window/Vulkan) layoutGraph dump through the
   # embedded font atlas, byte-gated against the committed goldens (native self-goldens — they

@@ -140,6 +140,16 @@ AssembledSystem assemble(const ConductionProblem& problem) {
 
   // --- assemble diag, RHS, neighbor table ------------------------------------
   const double G = k * dx;  // k·dx²/dx
+  // E9/α lumped-mass backward-Euler term (D-E9-3). ACTIVE iff rhoCp > 0 && dt > 0 && prevT
+  // non-empty; the mass coefficient is computed ONCE here and the per-cell adds live behind
+  // the guard below — when the trio is absent/zero/empty the term is SKIPPED entirely (never
+  // "+ 0.0"), so the steady result stays byte-identical. Expression shape mirrors fdm.ts
+  // character-for-character (exact-FP-parity rule).
+  const double rhoCp = problem.rhoCp;
+  const double dtStep = problem.dt;
+  const std::vector<double>* massPrevT =
+      rhoCp > 0 && dtStep > 0 && !problem.prevT.empty() ? &problem.prevT : nullptr;
+  const double mC = massPrevT ? (rhoCp * dx * dx * dx) / dtStep : 0.0;
   std::vector<double> diag(static_cast<size_t>(n), 0.0);
   std::vector<double> b(static_cast<size_t>(n), 0.0);
   std::vector<int32_t> nbTable(static_cast<size_t>(n * 6), -1);
@@ -164,6 +174,11 @@ AssembledSystem assemble(const ConductionProblem& problem) {
     }
     diag[static_cast<size_t>(m)] = G * static_cast<double>(deg) + getHA(idx);
     b[static_cast<size_t>(m)] = getHAT(idx);
+    if (massPrevT) {
+      // E9/α (D-E9-3): diag[m] += mC; b[m] += mC·Tⁿ[idx] — SPD preserved (diag grows).
+      diag[static_cast<size_t>(m)] += mC;
+      b[static_cast<size_t>(m)] += mC * (*massPrevT)[static_cast<size_t>(idx)];
+    }
   }
   double excludedPower = 0;
   for (const auto& src : neumann) {

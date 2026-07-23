@@ -1246,6 +1246,154 @@ void runPlatePhases() {
             "D-V4-7 reader: over-INT64_MAX solid cap saturates above MAX_STRUCTURAL_CELLS");
     }
   }
+  // E9/α (D-E9-6): material density/cp round-trip through serializeDesign → loadDesign as
+  // modeled optionals riding the material object; absent ⇒ no keys (pre-E9 designs stay
+  // byte-identical); load is authoritative both ways (a stale density/cp is cleared by a
+  // density/cp-less material).
+  {
+    AppState s;
+    const DemoDesign& demo = demos().front();
+    s.setGraph(demo.nodes, demo.edges);
+    s.plate.material = cryo::PlateMaterial{"Copper", 390, 8960.0, 385.0};
+    const std::string withRhoCp = s.serializeDesign();
+    check(withRhoCp.find("\"density\"") != std::string::npos &&
+              withRhoCp.find("\"cp\"") != std::string::npos,
+          "E9 (D-E9-6): serializeDesign emits density/cp when set");
+    AppState s2;
+    const auto r = s2.loadDesign(withRhoCp);
+    check(r.ok && s2.plate.material.density == std::optional<double>(8960.0) &&
+              s2.plate.material.cp == std::optional<double>(385.0),
+          "E9 (D-E9-6): density/cp round-trip through load");
+    AppState s3;
+    s3.setGraph(demo.nodes, demo.edges);
+    const std::string noRhoCp = s3.serializeDesign();
+    check(noRhoCp.find("\"density\"") == std::string::npos,
+          "E9 (D-E9-6): the default material emits no density key (pre-E9 byte-identical)");
+    s2.loadDesign(noRhoCp);  // s2 held density/cp; a density/cp-less material must CLEAR them
+    check(!s2.plate.material.density.has_value() && !s2.plate.material.cp.has_value(),
+          "E9 (D-E9-6): loading a density/cp-less design clears stale values");
+    // A wrong-typed density rejects the whole material field (from_json throws; the reader's
+    // catch keeps the default material) — the web sanitizePersistedPlate mirror.
+    AppState s4;
+    const auto rBad = s4.loadDesign(
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("plate":{"material":{"name":"Weirdium","k":123,"density":"heavy"}}})");
+    check(rBad.ok && s4.plate.material.name == "Copper" && s4.plate.material.k == 390 &&
+              !s4.plate.material.density.has_value(),
+          "E9 (D-E9-6): wrong-typed density drops the WHOLE material field (default kept)");
+  }
+  // E9/α (D-E9-7/12): the transient spec block + per-source powerProfile round-trip through
+  // serializeDesign → loadDesign; absent ⇒ no key (byte-stable for pre-E9 designs); load is
+  // authoritative (a design without them CLEARS stale config). The transient config is the
+  // app-level mirror of cryo::plate::TransientSpec (lowered at the cryostudio seam).
+  {
+    AppState s;
+    s.plate.load = LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
+    PlateTransientConfig tc;
+    tc.durationS = 30;
+    tc.dtMaxS = 0.5;
+    tc.maxSteps = 200;
+    tc.frameBudgetBytes = 536870912;
+    tc.keyframeStride = 8;
+    tc.keepPeak = true;
+    tc.junctionLimitK = 358.15;
+    tc.maxStepCellProduct = 4000000000;
+    s.plate.transient = tc;
+    PlateSourcePowerProfile sp;
+    sp.label = "die";  // binds to the single labeled load source
+    sp.breakpoints = {{0.0, 0.0}, {5.0, 2000.0}, {30.0, 2000.0}};
+    s.plate.transientProfiles = {sp};
+
+    const std::string withT = s.serializeDesign();
+    check(withT.find("\"transient\"") != std::string::npos,
+          "E9 (D-E9-12): serializeDesign emits the transient spec block when set");
+    check(withT.find("\"powerProfile\"") != std::string::npos &&
+              withT.find("\"breakpoints\"") != std::string::npos,
+          "E9 (D-E9-7): serializeDesign emits per-source powerProfile riding the labeled source");
+    // The transient block sits at the ihsBlock-neighbor position: for this rig (no ihsBlock/caps)
+    // that is after `load`, before `meshName` (the web transientRaw re-emit slot).
+    check(withT.find("\"transient\"") > withT.find("\"load\"") &&
+              withT.find("\"transient\"") < withT.find("\"meshName\""),
+          "E9 (D-E9-12): the transient block lands at the ihsBlock-neighbor key position");
+
+    AppState s2;
+    const auto r = s2.loadDesign(withT);
+    check(r.ok && s2.plate.transient.has_value() && s2.plate.transient->durationS == 30 &&
+              s2.plate.transient->dtMaxS == 0.5 &&
+              s2.plate.transient->maxSteps == std::optional<int64_t>(200) &&
+              s2.plate.transient->keyframeStride == std::optional<int64_t>(8) &&
+              s2.plate.transient->junctionLimitK == std::optional<double>(358.15) &&
+              s2.plate.transient->maxStepCellProduct == std::optional<int64_t>(4000000000),
+          "E9 (D-E9-12): the transient spec round-trips through load");
+    check(s2.plate.transientProfiles.size() == 1 &&
+              s2.plate.transientProfiles[0].label == "die" &&
+              s2.plate.transientProfiles[0].breakpoints.size() == 3 &&
+              s2.plate.transientProfiles[0].breakpoints[1][0] == 5.0 &&
+              s2.plate.transientProfiles[0].breakpoints[1][1] == 2000.0,
+          "E9 (D-E9-7): the per-source powerProfile round-trips through load");
+    check(s2.serializeDesign() == withT,
+          "E9 (D-E9-12): a transient-bearing design save is byte-idempotent");
+
+    AppState s3;
+    s3.plate.load = LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
+    const std::string noT = s3.serializeDesign();
+    check(noT.find("\"transient\"") == std::string::npos &&
+              noT.find("\"powerProfile\"") == std::string::npos,
+          "E9 (D-E9-12): absent transient/powerProfile emit no keys (pre-E9 byte-identical)");
+    s2.loadDesign(noT);  // s2 held a transient config; a config-less design must CLEAR it
+    check(!s2.plate.transient.has_value() && s2.plate.transientProfiles.empty(),
+          "E9 (D-E9-12): loading a design without a transient block clears stale config");
+
+    // A malformed spec (dtMaxS <= 0) drops the whole transient config (the ihsBlock rule).
+    AppState s4;
+    const auto rBad = s4.loadDesign(
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("plate":{"transient":{"durationS":30,"step":{"dtMaxS":0}}}})");
+    check(rBad.ok && !s4.plate.transient.has_value(),
+          "E9 (D-E9-12): a malformed transient spec (dtMaxS<=0) stays absent");
+
+    // E9/γ (D-E9γ-6): a non-γ save emits NO gamma key (present-IFF — α/β saves byte-stable).
+    check(withT.find("\"gamma\"") == std::string::npos,
+          "E9gamma (D-E9gamma-6): a non-gamma transient save emits no gamma key");
+    // The gamma block round-trips (enabled + faithful knobs), lands INSIDE the transient
+    // block, and the save is byte-idempotent.
+    AppState s5;
+    s5.plate.load = LoadMap{{HeatSourceRect{0.015, 0.015, 0.03, 0.03, 400, std::string("die")}}};
+    PlateTransientConfig gc;
+    gc.durationS = 30;
+    gc.dtMaxS = 0.5;
+    gc.poolDynamic = true;
+    gc.poolMacroStepK = 4;
+    gc.gammaEnabled = true;
+    gc.gammaTauPulldownS = 6.5;
+    gc.gammaEvapWallJK = 120.0;
+    s5.plate.transient = gc;
+    const std::string withG = s5.serializeDesign();
+    check(withG.find("\"gamma\"") != std::string::npos &&
+              withG.find("\"enabled\"") != std::string::npos &&
+              withG.find("\"gamma\"") > withG.find("\"pool\""),
+          "E9gamma (D-E9gamma-6): the gamma block emits after the pool block");
+    AppState s6;
+    const auto rG = s6.loadDesign(withG);
+    check(rG.ok && s6.plate.transient.has_value() && s6.plate.transient->gammaEnabled &&
+              s6.plate.transient->gammaTauPulldownS == std::optional<double>(6.5) &&
+              s6.plate.transient->gammaEvapWallJK == std::optional<double>(120.0) &&
+              !s6.plate.transient->gammaTauCondenserS.has_value() &&
+              !s6.plate.transient->gammaRewetFraction.has_value(),
+          "E9gamma (D-E9gamma-6): the gamma block round-trips with faithful knobs");
+    check(s6.serializeDesign() == withG,
+          "E9gamma (D-E9gamma-6): a gamma-bearing design save is byte-idempotent");
+    // A foreign explicit-disabled gamma block canonicalizes to ABSENT on save (the recorded
+    // B-2 posture, same class as the explicit-frozen pool block).
+    AppState s7;
+    const auto rOff = s7.loadDesign(
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("plate":{"transient":{"durationS":30,"step":{"dtMaxS":0.5},)"
+        R"("gamma":{"enabled":false,"tauPulldownS":9}}}})");
+    check(rOff.ok && s7.plate.transient.has_value() && !s7.plate.transient->gammaEnabled &&
+              !s7.plate.transient->gammaTauPulldownS.has_value(),
+          "E9gamma (D-E9gamma-6): an explicit-disabled gamma block parses to OFF (knobs dropped)");
+  }
   // A real from-cycle channels request snapshots the actual correlation and owning loop/TXV,
   // then later UI/graph edits cannot rewrite the accepted result's presentation context.
   {

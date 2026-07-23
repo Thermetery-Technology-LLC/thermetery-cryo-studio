@@ -8,7 +8,7 @@
 # that option. The app-dev preset (dev-w64devkit-full) has CoolProp ON.
 
 if(CRYO_BUILD_COOLPROP)
-  add_library(cryo_coupled STATIC src/coupled.cpp)
+  add_library(cryo_coupled STATIC src/coupled.cpp src/transient_pool.cpp)
   target_include_directories(cryo_coupled
     PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

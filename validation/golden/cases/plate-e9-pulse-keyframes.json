@@ -1,0 +1,57 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-e9-pulse-keyframes",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.2.0" },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 1e-3,
+      "rjcRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "xOutAbsTol": 1e-3,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "samplePlate",
+    "voxelSize": 0.001,
+    "material": { "name": "copper", "k": 390, "density": 8960, "cp": 385 },
+    "hCoolant": 5000,
+    "Tcoolant": 250,
+    "wettedMode": "internalChannels",
+    "load": { "sources": [{ "x": 0.01, "y": 0.01, "w": 0.04, "d": 0.04, "power": 100, "label": "die" }] }
+  },
+  "transient": {
+    "_comment": "E9/alpha NATIVE-ONLY block: hand-authored 100/600 W pulse train (period 4 s, 50% duty, jumps via duplicated tS) over 16 s. Seven interior jump nodes force schedule nodes; keyframeStride 4 + keepPeak exercises the decimated ring (forced-node retention + the peak-Tj slot). Seed power (rect 100 W) equals the profile t=0 value.",
+    "spec": {
+      "durationS": 16,
+      "step": { "dtMaxS": 0.5 },
+      "frames": { "keyframeStride": 4, "keepPeak": true }
+    },
+    "profiles": [
+      {
+        "label": "die",
+        "breakpoints": [
+          { "tS": 0, "powerW": 100 },
+          { "tS": 2, "powerW": 100 },
+          { "tS": 2, "powerW": 600 },
+          { "tS": 4, "powerW": 600 },
+          { "tS": 4, "powerW": 100 },
+          { "tS": 6, "powerW": 100 },
+          { "tS": 6, "powerW": 600 },
+          { "tS": 8, "powerW": 600 },
+          { "tS": 8, "powerW": 100 },
+          { "tS": 10, "powerW": 100 },
+          { "tS": 10, "powerW": 600 },
+          { "tS": 12, "powerW": 600 },
+          { "tS": 12, "powerW": 100 },
+          { "tS": 14, "powerW": 100 },
+          { "tS": 14, "powerW": 600 },
+          { "tS": 16, "powerW": 600 }
+        ]
+      }
+    ]
+  }
+}

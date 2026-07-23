@@ -88,8 +88,17 @@ describe('validation ledger — golden byte-gate', () => {
     // Σothers = 0 ⇒ the zero probe is TURNDOWN not capacity, so the allowable is a POSITIVE loop bound
     // rather than the pre-fix false 0 W + FLOODED_TABLE_MISSING) + 1 v0.6 shipping-DEFAULT golden
     // (D-V6-6: coupled-sole-source-defaultvapor → the user's rig shape on floodVaporH=0, the axis the
-    // pre-v0.6 suite missed; under the two-stage solve-for a positive loop-bound allowable with NO NaN).
-    expect(caseFiles.length).toBe(38);
+    // pre-v0.6 suite missed; under the two-stage solve-for a positive loop-bound allowable with NO NaN)
+    // + 3 E9α transient-family cases (plate-e9-tieback-constant / plate-e9-step-junction /
+    // plate-e9-pulse-keyframes — ordinary kind:'plate' STEADY-SEED cases here: the web solves the
+    // t=0 seed rig and byte-pins it like any plate case, while the extra native-only `transient`
+    // block is marched + byte-gated by the native cryostudio::transient_golden gate; the 38
+    // pre-E9 fixtures stay byte-frozen, D-E9-13 row 4)
+    // + 1 E9β dynamic-pool case (plate-e9-dynpool-pulse — a floodedPool STEADY SEED the web
+    // byte-pins like plate-flooded-r134a, whose native-only transient block marches the β
+    // dynamic pool with a refined schedule: the N-8 pool-mode + refined-schedule tier gaps
+    // close in one delegated case; the 41 prior fixtures stay byte-frozen, D-E9β-10f).
+    expect(caseFiles.length).toBe(43);
   });
 
   // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every

@@ -462,5 +462,10 @@ describe('coupled two-stage — loop-capacity determinism (D-V6-1 LOOSE hardenin
     const c = runCoupledPlateSim({ input, cycleSpec: SINGLE_GENEROUS_SPEC }, props);
     expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(b.solveForResult));
     expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(c.solveForResult));
-  }, 300_000);
+    // Timeout is LIVENESS only (no assertion rides it): the test needs ~210 s solo on the
+    // reference box (measured 2026-07-22: 210.45 s at e9/alpha HEAD, 209.27 s at main d9735fb —
+    // the E9 primitive adds ~0.6%), and full-suite worker contention (~2.5× file parallelism)
+    // pushes it past the old 300 s budget (~315 s observed, twice). 600 s keeps the gate
+    // honest about liveness without ever masking a determinism failure.
+  }, 600_000);
 });

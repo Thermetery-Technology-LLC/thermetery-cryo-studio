@@ -1,0 +1,86 @@
+// ============================================================================================
+// ui/transient/transient_results_model.hpp — pure presentation of a finished transient march
+// (NATIVE-ONLY; D-E9-12 transient results section). Own view-model — NOT a mirror of
+// results_panel_model. Formatting reuses the shared cryo::app units helpers (fmtT/fmtQ/
+// fmtTimeToDry/fmtChfRatio) so the numbers read identically to the steady Results panel; the
+// row/tone TYPES are transient-local. ctest-pinned by tests/transient_results_model_test.cpp.
+// ============================================================================================
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cryostudio::ui {
+
+/// Adapter input — the scalar summary the shell derives from Lane B's TransientResult at the
+/// controller seam (peak/limit/CHF diagnostics, energy ledger, march metadata). SI units.
+struct TransientResultsSummary {
+  double peakTjK{0.0};
+  std::string peakSourceLabel;  ///< which designated source held the peak ("" ⇒ Tmax, no source)
+  double peakTimeS{0.0};        ///< when the peak occurred
+
+  bool hasJunctionLimit{false};
+  double junctionLimitK{0.0};
+  std::optional<double> timeToLimitS;    ///< absent ⇒ limit never reached
+  std::optional<double> timeAboveLimitS; ///< absent ⇒ limit never reached (0 ⇒ touched, not held)
+  std::optional<double> timeToCHFS;      ///< absent ⇒ CHF not approached (frozen-pool diagnostic)
+
+  // Energy ledger (∫qin − ∫qout = ΣρcpV·ΔT — the transient analog of energyBalance).
+  double energyInJ{0.0};
+  double energyOutJ{0.0};
+  double energyStoredJ{0.0};
+
+  // March metadata.
+  int steps{0};
+  double dtMinS{0.0};
+  double dtMaxS{0.0};
+  int keyframesKept{0};
+  bool cancelled{false};  ///< a partial result captured at a cooperative cancel
+
+  // E9/β dynamic pool (D-E9β-9): whole-march pool readouts, shown IFF hasPool.
+  bool hasPool{false};
+  double poolPressure0Pa{0.0};
+  double poolPressureEndPa{0.0};
+  double poolPeakPressurePa{0.0};
+  double poolTsat0K{0.0};
+  double poolTsatEndK{0.0};
+  double poolLevel0{0.0};
+  double poolLevelEnd{0.0};
+  double poolBoilOffKg{0.0};
+  std::optional<double> loopCapacityW;              ///< stage-1 x (absent ⇒ sealed vessel)
+  std::optional<double> capacityExceededEnterS;     ///< first overloaded window start
+  std::optional<double> capacityExceededDurationS;  ///< Σ overloaded window lengths
+  // F-1 (β+γ review): the pool energy books — unconditional on dynamic marches.
+  std::optional<double> poolEnergyDefectJ;  ///< Σ Q_net·Δτ − (latent+sensible+wall); absent
+                                            ///< on pre-F-1 results (row self-hides)
+  double poolAbsNetJ{0.0};                  ///< Σ |Q_net|·Δτ — the defect's honesty scale
+
+  // E9/γ (D-E9γ-7): EXPERIMENTAL readouts, shown IFF hasGamma (every row badged).
+  bool hasGamma{false};
+  std::optional<double> gammaFilmOnsetS;   ///< absent ⇒ no face ever left nucleate
+  std::optional<double> gammaRewetS;       ///< end of the LAST film episode (F-2); absent ⇒
+                                           ///< film persisted to the horizon (or no film)
+  double gammaPeakFilmAreaFrac{0.0};       ///< peak submerged-area fraction in post-CHF
+  double gammaDefectJ{0.0};                ///< energy-ledger stabilization residue
+};
+
+enum class TransientTone : std::uint8_t { Default, Hot, Ok, Warning, Critical };
+
+struct TransientResultRow {
+  std::string label;
+  std::string value;
+  TransientTone tone{TransientTone::Default};
+  std::optional<std::string> tooltip;
+};
+
+/// Energy formatter (J → J / kJ / MJ) — kept transient-local (units.ts has no energy helper) and
+/// pinned by the ctest.
+std::string formatTransientEnergy(double joules);
+
+/// Build the display rows for a finished (or cancelled-partial) march. Rows the summary cannot
+/// support (no junction limit ⇒ no time-to-limit rows; no CHF ⇒ no CHF row) are omitted.
+std::vector<TransientResultRow> presentTransientResults(const TransientResultsSummary& summary);
+
+}  // namespace cryostudio::ui

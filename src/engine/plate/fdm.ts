@@ -63,6 +63,23 @@ export interface ConductionProblem {
    */
   initialT?: Float64Array;
   /**
+   * E9/α transient primitive (D-E9-3): volumetric heat capacity ρ·cp, J/(m³·K). The lumped-mass
+   * backward-Euler term is ACTIVE iff `rhoCp > 0 && dt > 0 && prevT` is non-empty; when active,
+   * assembly adds `mC = (rhoCp * dx³) / dt` to every active diagonal and `mC · prevT[idx]` to
+   * the RHS. Absent (or any of the trio absent/zero/empty) ⇒ the term is SKIPPED entirely and
+   * the result is byte-identical to the steady solver.
+   */
+  rhoCp?: number;
+  /** E9/α (D-E9-3): backward-Euler step, seconds. See `rhoCp`. */
+  dt?: number;
+  /**
+   * E9/α (D-E9-3): Tⁿ — full-grid temperature at the previous step, length nx·ny·nz, indexed
+   * like `initialT`. PRECONDITION: finite on every active cell (a previous solve's `T` is —
+   * NaN lives only on voids/excluded components, which are never active under unchanged
+   * geometry). See `rhoCp`.
+   */
+  prevT?: Float64Array;
+  /**
    * Called every ~50 CG iterations. `progress01` is monotone in [0,1]:
    * max(iteration fraction, log-scaled residual progress).
    */
@@ -173,6 +190,18 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
 
   // --- assemble diag, RHS, neighbor table ------------------------------------
   const G = k * dx; // k·dx²/dx
+  // E9/α lumped-mass backward-Euler term (D-E9-3). ACTIVE iff rhoCp > 0 && dt > 0 && prevT
+  // non-empty; the mass coefficient is computed ONCE here and the per-cell adds live behind
+  // the guard below — when the trio is absent/zero/empty the term is SKIPPED entirely (never
+  // "+ 0.0"), so the steady result stays byte-identical. Expression shape mirrors
+  // assemble.cpp character-for-character (exact-FP-parity rule).
+  const rhoCp = problem.rhoCp ?? 0;
+  const dtStep = problem.dt ?? 0;
+  const massPrevT =
+    rhoCp > 0 && dtStep > 0 && problem.prevT !== undefined && problem.prevT.length > 0
+      ? problem.prevT
+      : undefined;
+  const mC = massPrevT ? (rhoCp * dx * dx * dx) / dtStep : 0;
   const diag = new Float64Array(n);
   const b = new Float64Array(n);
   const nbTable = new Int32Array(n * 6).fill(-1);
@@ -200,6 +229,11 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
     }
     diag[m] = G * deg + (sumHA.get(idx) ?? 0);
     b[m] = sumHAT.get(idx) ?? 0;
+    if (massPrevT) {
+      // E9/α (D-E9-3): diag[m] += mC; b[m] += mC·Tⁿ[idx] — SPD preserved (diag grows).
+      diag[m] += mC;
+      b[m] += mC * massPrevT[idx];
+    }
   }
   for (const src of neumann) {
     const m = active[src.cell];

@@ -1,0 +1,436 @@
+// ============================================================================================
+// tests/transient_view_model_test.cpp — ctest for the native-only transient UI view-model
+// (D-E9-13 "view-model ctests where the pattern exists"): PWL table invariants, preset compile
+// parameters, spec clamp + run gate + step estimate, scrubber step→keyframe resolution.
+// ============================================================================================
+#include "ui/transient/transient_view_model.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <string>
+
+namespace {
+int failures = 0;
+void check(bool cond, const std::string& msg) {
+  if (!cond) {
+    std::cerr << "FAIL: " << msg << '\n';
+    ++failures;
+  }
+}
+bool approx(double a, double b, double tol = 1e-9) { return std::fabs(a - b) <= tol; }
+}  // namespace
+
+int main() {
+  using namespace cryostudio::ui;
+
+  // ---- PWL table invariants ---------------------------------------------------------------
+  {
+    TransientProfile p;
+    p = addProfileBreakpoint(p, 5.0, 100.0);
+    p = addProfileBreakpoint(p, 1.0, 200.0);
+    p = addProfileBreakpoint(p, 3.0, -50.0);  // negative power clamps to 0
+    check(p.size() == 3, "add: three rows");
+    check(profileSortedNonNegative(p), "add: sorted + non-negative invariant");
+    check(approx(p[0].t, 1.0) && approx(p[1].t, 3.0) && approx(p[2].t, 5.0), "add: sorted by t");
+    check(approx(p[1].powerW, 0.0), "add: negative power clamped to 0");
+
+    p = setBreakpointTime(p, 0, 9.0);  // move first to the end → re-sorts
+    check(profileSortedNonNegative(p), "setTime: still sorted");
+    check(approx(p.back().t, 9.0), "setTime: moved to end");
+
+    p = setBreakpointPower(p, 0, -3.0);  // clamps
+    check(approx(p[0].powerW, 0.0), "setPower: clamp negative");
+
+    const std::size_t before = p.size();
+    p = removeProfileBreakpoint(p, 1);
+    check(p.size() == before - 1, "remove: one fewer row");
+    p = removeProfileBreakpoint(p, 99);  // out of range → unchanged
+    check(p.size() == before - 1, "remove: out-of-range no-op");
+
+    // Non-finite / duplicate-t handling.
+    TransientProfile q = {{2.0, 10.0}, {2.0, 20.0}, {std::nan(""), 5.0}, {1.0, 30.0}};
+    q = normalizeProfile(q);
+    check(q.size() == 3, "normalize: drops non-finite row");
+    check(profileSortedNonNegative(q), "normalize: sorted");
+    check(approx(q[0].t, 1.0) && approx(q[1].t, 2.0) && approx(q[2].t, 2.0),
+          "normalize: duplicate-t (step jump) preserved + ordered");
+    check(approx(q[1].powerW, 10.0) && approx(q[2].powerW, 20.0),
+          "normalize: stable order for equal t");
+  }
+
+  // ---- preset field mask ------------------------------------------------------------------
+  {
+    const TransientPresetFieldMask cm = transientPresetFieldMask(TransientPresetKind::Constant);
+    check(cm.constantW && !cm.step0W && !cm.tauS, "mask: constant uses only constantW");
+    const TransientPresetFieldMask sm = transientPresetFieldMask(TransientPresetKind::Step);
+    check(sm.step0W && sm.step1W && sm.stepTimeS && !sm.constantW, "mask: step fields");
+    const TransientPresetFieldMask pm = transientPresetFieldMask(TransientPresetKind::Pl1Pl2);
+    check(pm.pl1W && pm.pl2W && pm.tauS, "mask: PL1/PL2 fields");
+    const TransientPresetFieldMask um = transientPresetFieldMask(TransientPresetKind::PulseTrain);
+    check(um.pulseHighW && um.pulseLowW && um.pulsePeriodS && um.pulseDuty, "mask: pulse fields");
+  }
+
+  // ---- preset validation ------------------------------------------------------------------
+  {
+    TransientPresetParams p;
+    p.constantW = -5.0;
+    check(!validatePresetParams(TransientPresetKind::Constant, p, 60.0).ok,
+          "validate: negative constant power rejected");
+    p.constantW = 400.0;
+    check(validatePresetParams(TransientPresetKind::Constant, p, 60.0).ok, "validate: constant ok");
+
+    p.stepTimeS = 100.0;  // >= duration
+    check(!validatePresetParams(TransientPresetKind::Step, p, 60.0).ok,
+          "validate: step time outside (0,dur) rejected");
+    p.stepTimeS = 10.0;
+    check(validatePresetParams(TransientPresetKind::Step, p, 60.0).ok, "validate: step ok");
+
+    p.pulseDuty = 1.5;  // out of [0,1]
+    check(!validatePresetParams(TransientPresetKind::PulseTrain, p, 60.0).ok,
+          "validate: duty out of range rejected");
+    p.pulseDuty = 0.4;
+    p.pulsePeriodS = 0.0;  // non-positive
+    check(!validatePresetParams(TransientPresetKind::PulseTrain, p, 60.0).ok,
+          "validate: non-positive period rejected");
+  }
+
+  // ---- preset compile parameters ----------------------------------------------------------
+  {
+    TransientPresetParams p;
+    p.step0W = -10.0;
+    p.step1W = 800.0;
+    p.stepTimeS = 200.0;  // out of range → clamped interior
+    const TransientPresetParams n = normalizePresetParams(TransientPresetKind::Step, p, 60.0);
+    check(approx(n.step0W, 0.0), "normalizeParams: negative power → 0");
+    check(n.stepTimeS > 0.0 && n.stepTimeS < 60.0, "normalizeParams: step time clamped into (0,dur)");
+
+    // Fallback compile produces a valid, sorted profile with the step's before/after powers.
+    const TransientProfile prof = compilePresetProfileFallback(TransientPresetKind::Step, n, 60.0);
+    check(profileSortedNonNegative(prof), "compile: step profile sorted + non-negative");
+    check(approx(prof.front().powerW, n.step0W), "compile: starts at step0");
+    check(approx(prof.back().powerW, n.step1W), "compile: ends at step1");
+
+    // Constant spans [0, dur].
+    TransientPresetParams c;
+    c.constantW = 400.0;
+    const TransientProfile cprof =
+        compilePresetProfileFallback(TransientPresetKind::Constant, c, 30.0);
+    check(cprof.size() == 2 && approx(cprof.front().t, 0.0) && approx(cprof.back().t, 30.0),
+          "compile: constant spans the duration");
+
+    // Pulse train is bounded + sorted.
+    TransientPresetParams u;
+    u.pulsePeriodS = 5.0;
+    u.pulseDuty = 0.5;
+    u.pulseHighW = 900.0;
+    u.pulseLowW = 100.0;
+    const TransientProfile uprof =
+        compilePresetProfileFallback(TransientPresetKind::PulseTrain, u, 20.0);
+    check(!uprof.empty() && profileSortedNonNegative(uprof), "compile: pulse train sorted");
+  }
+
+  // ---- spec clamp -------------------------------------------------------------------------
+  {
+    TransientSpecDraft d;
+    d.durationS = -1.0;
+    d.dtMaxS = 0.0;
+    d.maxSteps = 0;
+    d.keyframeStride = -3;
+    d.refineCount = 40;
+    d.frameBudgetBytes = 1.0;
+    d = normalizeSpecDraft(d);
+    check(d.durationS > 0.0, "spec: duration clamped positive");
+    check(d.dtMaxS > 0.0, "spec: dtMax clamped positive");
+    check(d.maxSteps >= 1, "spec: maxSteps >= 1");
+    check(d.keyframeStride == 0, "spec: negative stride clamps to 0 (auto — F-5 elide)");
+    // NEW-3: an out-of-range refine count is NOT clamped — it must reach the engine and refuse
+    // loudly (TRANSIENT_BAD_SPEC), matching CLI lowering of the same design file.
+    check(d.refineCount == 40, "spec: out-of-range refine count carried faithfully (NEW-3)");
+    check(d.frameBudgetBytes >= 8.0 * 1024.0 * 1024.0, "spec: budget floored");
+    d.keyframeStride = 4;
+    d = normalizeSpecDraft(d);
+    check(d.keyframeStride == 4, "spec: an explicit stride is preserved");
+  }
+
+  // ---- F-5 persisted-config ⇄ draft round-trip (review MINOR — no silent spec rewrite) -----
+  {
+    // A hand/CLI-authored design: refine COUNT 2 (not the UI's default 4), NO stride key
+    // (budget-derived), a structural cap override, a junction limit.
+    cryo::app::PlateTransientConfig cfg;
+    cfg.durationS = 120.0;
+    cfg.dtMaxS = 0.25;
+    cfg.refineAfterBreakpoint = 2;
+    cfg.maxStepCellProduct = 123456789;
+    cfg.junctionLimitK = 223.15;
+    cfg.keepPeak = false;
+
+    TransientSpecDraft d;
+    seedDraftFromConfig(d, cfg);
+    check(d.refineAfterBreakpoint && d.refineCount == 2,
+          "roundtrip: the persisted refine COUNT seeds the draft (not the constant 4)");
+    check(d.keyframeStride == 0, "roundtrip: absent stride seeds AUTO (0), not a pinned 8");
+    check(d.maxStepCellProduct.has_value() && *d.maxStepCellProduct == 123456789,
+          "roundtrip: maxStepCellProduct carried into the draft");
+
+    const cryo::app::PlateTransientConfig out = transientConfigFromDraft(d);
+    check(out.refineAfterBreakpoint.has_value() && *out.refineAfterBreakpoint == 2,
+          "roundtrip: Run emits the PERSISTED refine count — never a silent rewrite to 4");
+    check(!out.keyframeStride.has_value(),
+          "roundtrip: auto stride stays ABSENT (engine derives from the budget)");
+    check(out.maxStepCellProduct.has_value() && *out.maxStepCellProduct == 123456789,
+          "roundtrip: Run does not DROP the persisted structural cap");
+    check(out.junctionLimitK.has_value() && *out.junctionLimitK == 223.15 && !out.keepPeak,
+          "roundtrip: junction limit + keepPeak value-exact");
+    check(out.durationS == 120.0 && out.dtMaxS == 0.25, "roundtrip: duration/dtMax value-exact");
+
+    // Toggle OFF ⇒ the key is elided; a fresh toggle-ON emits the default count 4.
+    TransientSpecDraft d2 = d;
+    d2.refineAfterBreakpoint = false;
+    check(!transientConfigFromDraft(d2).refineAfterBreakpoint.has_value(),
+          "roundtrip: refine toggle off elides the key");
+    TransientSpecDraft d3;  // fresh draft, never seeded
+    d3.refineAfterBreakpoint = true;
+    const cryo::app::PlateTransientConfig out3 = transientConfigFromDraft(d3);
+    check(out3.refineAfterBreakpoint.has_value() && *out3.refineAfterBreakpoint == 4,
+          "roundtrip: a freshly toggled-on draft emits the default count 4");
+    check(!out3.maxStepCellProduct.has_value() && !out3.keyframeStride.has_value(),
+          "roundtrip: a fresh draft emits neither stride nor cap (absent ⇔ engine default)");
+
+    // E9/β (D-E9β-1): pool posture round-trip — frozen by default (NO pool block emitted);
+    // a dynamic config seeds + re-emits posture and K value-exact; a dynamic block without K
+    // seeds the engine default 8; loading a FROZEN config over a dynamic draft clears it
+    // (load-authoritative both ways).
+    check(!transientConfigFromDraft(d).poolDynamic,
+          "pool roundtrip: default draft emits FROZEN (no pool block)");
+    cryo::app::PlateTransientConfig cfgDyn = cfg;
+    cfgDyn.poolDynamic = true;
+    cfgDyn.poolMacroStepK = 5;
+    TransientSpecDraft dDyn;
+    seedDraftFromConfig(dDyn, cfgDyn);
+    check(dDyn.poolDynamic && dDyn.poolMacroStepK == 5,
+          "pool roundtrip: dynamic posture + K seed the draft value-exact");
+    const cryo::app::PlateTransientConfig outDyn = transientConfigFromDraft(dDyn);
+    check(outDyn.poolDynamic && outDyn.poolMacroStepK.has_value() && *outDyn.poolMacroStepK == 5,
+          "pool roundtrip: Run re-emits the dynamic posture + K");
+    cryo::app::PlateTransientConfig cfgDynNoK = cfg;
+    cfgDynNoK.poolDynamic = true;
+    TransientSpecDraft dNoK;
+    seedDraftFromConfig(dNoK, cfgDynNoK);
+    check(dNoK.poolDynamic && dNoK.poolMacroStepK == 8,
+          "pool roundtrip: a dynamic block without K seeds the engine default 8");
+    seedDraftFromConfig(dNoK, cfg);  // reload a FROZEN config over the dynamic draft
+    check(!dNoK.poolDynamic, "pool roundtrip: a frozen config CLEARS the dynamic posture");
+
+    // NEW-3: an INVALID persisted refine count (outside the engine's [0, 32]) survives the
+    // seed → emit round-trip unclamped, so Run submits it and the ENGINE refuses loudly —
+    // identical outcome to CLI --run-transient on the same file (no UI-vs-CLI divergence).
+    cryo::app::PlateTransientConfig cfgBad = cfg;
+    cfgBad.refineAfterBreakpoint = 40;
+    TransientSpecDraft dBad;
+    seedDraftFromConfig(dBad, cfgBad);
+    check(dBad.refineAfterBreakpoint && dBad.refineCount == 40,
+          "roundtrip: an out-of-range persisted refine count seeds UNCLAMPED (NEW-3)");
+    const cryo::app::PlateTransientConfig outBad = transientConfigFromDraft(dBad);
+    check(outBad.refineAfterBreakpoint.has_value() && *outBad.refineAfterBreakpoint == 40,
+          "roundtrip: Run re-emits the invalid count for the engine to refuse (NEW-3)");
+
+    // E9/γ (D-E9γ-7): the γ flag + design-file-only knobs round-trip FAITHFULLY (the F-5
+    // discipline — Run never drops or rewrites them); off by default (no gamma block emitted);
+    // load-authoritative both ways.
+    check(!transientConfigFromDraft(d).gammaEnabled,
+          "gamma roundtrip: default draft emits no gamma block");
+    cryo::app::PlateTransientConfig cfgG = cfg;
+    cfgG.poolDynamic = true;
+    cfgG.gammaEnabled = true;
+    cfgG.gammaTauPulldownS = 6.5;
+    cfgG.gammaEvapWallJK = 120.0;  // tauCondenser/loopVol/rewet deliberately absent
+    TransientSpecDraft dG;
+    seedDraftFromConfig(dG, cfgG);
+    check(dG.gammaEnabled && dG.gammaTauPulldownS == std::optional<double>(6.5) &&
+              dG.gammaEvapWallJK == std::optional<double>(120.0) &&
+              !dG.gammaTauCondenserS.has_value() && !dG.gammaLoopVaporVolM3.has_value() &&
+              !dG.gammaRewetFraction.has_value(),
+          "gamma roundtrip: flag + present knobs seed the draft; absent knobs stay absent");
+    const cryo::app::PlateTransientConfig outG = transientConfigFromDraft(dG);
+    check(outG.gammaEnabled && outG.gammaTauPulldownS == std::optional<double>(6.5) &&
+              outG.gammaEvapWallJK == std::optional<double>(120.0) &&
+              !outG.gammaTauCondenserS.has_value() && !outG.gammaRewetFraction.has_value(),
+          "gamma roundtrip: Run re-emits the flag + knobs value-exact, absent stays absent");
+    seedDraftFromConfig(dG, cfg);  // reload a γ-less config over the γ draft
+    check(!dG.gammaEnabled && !dG.gammaTauPulldownS.has_value(),
+          "gamma roundtrip: a gamma-less config CLEARS the flag AND the knobs");
+
+    // A design with a stride key round-trips it explicitly (load-authoritative both ways).
+    cryo::app::PlateTransientConfig cfgStride = cfg;
+    cfgStride.keyframeStride = 6;
+    seedDraftFromConfig(d, cfgStride);
+    check(d.keyframeStride == 6, "roundtrip: explicit stride seeds the draft");
+    check(transientConfigFromDraft(d).keyframeStride == std::optional<std::int64_t>(6),
+          "roundtrip: explicit stride re-emits value-exact");
+    seedDraftFromConfig(d, cfg);  // re-seed from the strideless config
+    check(d.keyframeStride == 0,
+          "roundtrip: re-seed clears a previous design's stride (assign-both-ways)");
+  }
+
+  // ---- step estimate ----------------------------------------------------------------------
+  {
+    TransientSpecDraft d;
+    d.durationS = 10.0;
+    d.dtMaxS = 1.0;
+    d.maxSteps = 100000;
+    check(estimateTransientSteps(d, {}) == 10, "estimate: 10s / 1s = 10 steps");
+    check(estimateTransientSteps(d, {5.0}) == 10, "estimate: breakpoint splits evenly, still 10");
+    d.dtMaxS = 3.0;
+    // segments [0,4],[4,10] with a breakpoint at 4 → ceil(4/3)+ceil(6/3) = 2+2 = 4
+    check(estimateTransientSteps(d, {4.0}) == 4, "estimate: ceil per segment");
+    d.maxSteps = 3;
+    check(estimateTransientSteps(d, {4.0}) == 3, "estimate: capped at maxSteps");
+  }
+
+  // ---- run gate ---------------------------------------------------------------------------
+  {
+    TransientSpecDraft d;  // defaults are valid
+    check(transientRunGate(d, true, true, true, false).canRun, "gate: all satisfied → canRun");
+    check(!transientRunGate(d, false, true, true, false).canRun, "gate: no mesh blocks");
+    check(!transientRunGate(d, true, false, true, false).canRun, "gate: no load blocks");
+    check(!transientRunGate(d, true, true, false, false).canRun, "gate: no density/cp blocks");
+    check(!transientRunGate(d, true, true, true, true).canRun, "gate: running blocks");
+    d.durationS = 0.0;
+    check(!transientRunGate(d, true, true, true, false).canRun, "gate: zero duration blocks");
+  }
+
+  // ---- scrubber resolution ----------------------------------------------------------------
+  {
+    const std::vector<int> kf = {0, 4, 8};
+    ScrubResolution r = resolveScrubStep(4, kf, 10);
+    check(r.kind == ScrubResolutionKind::Keyframe && r.keyframeStep == 4, "scrub: keyframe hit");
+    r = resolveScrubStep(5, kf, 10);
+    check(r.kind == ScrubResolutionKind::NeedsRemarch && r.keyframeStep == 4,
+          "scrub: non-keyframe → nearest earlier keyframe");
+    r = resolveScrubStep(9, kf, 10);
+    check(r.kind == ScrubResolutionKind::NeedsRemarch && r.keyframeStep == 8, "scrub: after last kf");
+    r = resolveScrubStep(-1, kf, 10);
+    check(r.kind == ScrubResolutionKind::OutOfRange, "scrub: negative out of range");
+    r = resolveScrubStep(10, kf, 10);
+    check(r.kind == ScrubResolutionKind::OutOfRange, "scrub: past end out of range");
+    // A step before the first keyframe → march from initial (-1).
+    r = resolveScrubStep(2, {4, 8}, 10);
+    check(r.kind == ScrubResolutionKind::NeedsRemarch && r.keyframeStep == -1,
+          "scrub: before first keyframe → march from initial");
+
+    const std::vector<double> fr = scrubberTickFractions({0, 5, 9, 99}, 10);
+    check(fr.size() == 3, "ticks: out-of-range dropped");
+    check(approx(fr[0], 0.0) && approx(fr[2], 1.0), "ticks: endpoints at 0 and 1");
+    check(scrubberTickFractions({0, 1}, 1).empty(), "ticks: totalSteps<=1 yields none");
+  }
+
+  // ---- scrubber coalescing request --------------------------------------------------------
+  {
+    TransientScrubberState s;
+    requestScrubStep(s, 3);
+    requestScrubStep(s, 7);  // newest wins
+    std::optional<int> req = takeScrubRequest(s);
+    check(req.has_value() && *req == 7, "coalesce: latest request wins");
+    check(!takeScrubRequest(s).has_value(), "coalesce: cleared after take");
+    check(s.selectedStep == 7, "coalesce: selectedStep tracks the request");
+  }
+
+  // ---- profile store accessors + breakpoint-time union ------------------------------------
+  // LABEL-keyed onto the persisted cryo::app::PlateSourcePowerProfile store (the E9α
+  // integration repoint — Lane B's SourceProfile label binding; Lane C's design-file truth).
+  {
+    TransientProfileStore store;
+    check(!hasTransientProfile(store, "die"), "store: empty");
+    setTransientProfile(store, "die", {{0.0, 100.0}, {5.0, 200.0}});
+    setTransientProfile(store, "hbm", {{2.0, 50.0}});
+    check(hasTransientProfile(store, "die") && hasTransientProfile(store, "hbm"),
+          "store: set two labels");
+    std::optional<TransientProfile> got = transientProfileFor(store, "die");
+    check(got.has_value() && got->size() == 2, "store: fetch");
+    check(approx((*got)[1].t, 5.0) && approx((*got)[1].powerW, 200.0),
+          "store: fetch round-trips rows");
+
+    // Unlabeled sources cannot bind — set/has/fetch are all inert on the empty label.
+    setTransientProfile(store, "", {{0.0, 5.0}});
+    check(!hasTransientProfile(store, ""), "store: empty label cannot bind");
+    check(!transientProfileFor(store, "").has_value(), "store: empty label fetch is empty");
+    check(store.size() == 2, "store: empty-label set did not add an entry");
+
+    // Setter normalizes (sorted-by-t, negative power clamped) before persisting.
+    setTransientProfile(store, "die", {{5.0, -1.0}, {1.0, 300.0}});
+    got = transientProfileFor(store, "die");
+    check(got.has_value() && approx((*got)[0].t, 1.0) && approx((*got)[1].powerW, 0.0),
+          "store: setter normalizes rows");
+
+    setTransientProfile(store, "die", {});  // empty clears
+    check(!hasTransientProfile(store, "die"), "store: empty profile clears");
+    clearTransientProfile(store, "hbm");
+    check(!hasTransientProfile(store, "hbm"), "store: clear");
+    check(store.empty(), "store: cleared entries removed");
+
+    setTransientProfile(store, "die", {{0.0, 1.0}, {3.0, 2.0}, {7.0, 3.0}});
+    setTransientProfile(store, "hbm", {{3.0, 4.0}, {12.0, 5.0}});  // 12 outside dur=10; 3 dedup
+    const std::vector<double> bk = transientBreakpointTimes(store, 10.0);
+    check(bk.size() == 2, "breakpointTimes: interior (0,dur), deduped");
+    check(approx(bk[0], 3.0) && approx(bk[1], 7.0), "breakpointTimes: sorted union");
+  }
+
+  // ---- F-6 rename-carry (review MINOR — label edits must not orphan keyed profiles) --------
+  {
+    TransientProfileStore store;
+    setTransientProfile(store, "die", {{0.0, 100.0}, {5.0, 600.0}});
+    setTransientProfile(store, "hbm", {{0.0, 10.0}});
+
+    // The plain rename carries the entry (the design-file writer can persist it again).
+    check(renameTransientProfileLabel(store, "die", "gpu die", false),
+          "rename: carries the keyed entry");
+    check(!hasTransientProfile(store, "die") && hasTransientProfile(store, "gpu die"),
+          "rename: old key gone, new key holds the rows");
+    const std::optional<TransientProfile> moved = transientProfileFor(store, "gpu die");
+    check(moved.has_value() && moved->size() == 2 && approx((*moved)[1].powerW, 600.0),
+          "rename: rows ride the rename untouched");
+
+    // Refusals: shared old label (never steal), existing target key (never clobber),
+    // empty labels, no-op rename, missing entry.
+    check(!renameTransientProfileLabel(store, "gpu die", "vrm", true),
+          "rename: refused while another source still carries the old label");
+    check(!renameTransientProfileLabel(store, "gpu die", "hbm", false),
+          "rename: refused when the target key already holds an entry");
+    check(hasTransientProfile(store, "gpu die") && hasTransientProfile(store, "hbm"),
+          "rename: refusals leave the store untouched");
+    check(!renameTransientProfileLabel(store, "", "x", false), "rename: empty old refused");
+    check(!renameTransientProfileLabel(store, "gpu die", "", false),
+          "rename: empty new refused (entry stays put; the writer warns on save)");
+    check(!renameTransientProfileLabel(store, "nosuch", "y", false),
+          "rename: no entry under the old label is a no-op");
+  }
+
+  // ---- F-3 run-generation tokens (review MAJOR — stale-result attribution) -----------------
+  {
+    const cryo::app::EngineJobToken t1 = transientJobToken(1);
+    const cryo::app::EngineJobToken t2 = transientJobToken(2);
+    check((t1.generation & kTransientTokenGenerationBit) != 0,
+          "token: minted in the disjoint (top-bit) generation space");
+    check(!(t1 == t2), "token: distinct generations mint distinct tokens");
+    // The coordinator's generations are small monotonic integers — a coordinator token can
+    // never equal a transient stamp, so a leaked snapshot can never satisfy ownsEngineJob.
+    const cryo::app::EngineJobToken coordinatorish{cryo::app::EngineJobKind::Plate, 1};
+    check(!(t1 == coordinatorish), "token: never collides with a coordinator-issued token");
+
+    check(transientTokenCurrent(t1, 1), "tokenCurrent: matching generation adopts");
+    check(!transientTokenCurrent(t1, 2), "tokenCurrent: a stale generation is dropped");
+    check(!transientTokenCurrent(std::nullopt, 1), "tokenCurrent: a token-less completion drops");
+    check(!transientTokenCurrent(t1, 0),
+          "tokenCurrent: generation 0 (nothing expected — e.g. right after a design load) "
+          "adopts NOTHING");
+    check(!transientTokenCurrent(coordinatorish, 1),
+          "tokenCurrent: a foreign (coordinator-space) token is never adopted");
+  }
+
+  if (failures != 0) {
+    std::cerr << failures << " failure(s)\n";
+    return 1;
+  }
+  std::cout << "transient_view_model_test: ok\n";
+  return 0;
+}

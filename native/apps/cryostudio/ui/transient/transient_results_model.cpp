@@ -1,0 +1,204 @@
+// ============================================================================================
+// ui/transient/transient_results_model.cpp — see transient_results_model.hpp. ImGui-free.
+// ============================================================================================
+#include "ui/transient/transient_results_model.hpp"
+
+#include <cmath>
+
+#include "cryo/app/units.hpp"
+
+namespace cryostudio::ui {
+
+namespace {
+namespace ca = cryo::app;
+
+TransientResultRow row(std::string label, std::string value, TransientTone tone,
+                       std::optional<std::string> tooltip = std::nullopt) {
+  return TransientResultRow{std::move(label), std::move(value), tone, std::move(tooltip)};
+}
+}  // namespace
+
+std::string formatTransientEnergy(double joules) {
+  if (!std::isfinite(joules)) return "—";
+  const double mag = std::fabs(joules);
+  if (mag >= 1e6) return ca::fmt(joules / 1e6, 2) + " MJ";
+  if (mag >= 1e3) return ca::fmt(joules / 1e3, 2) + " kJ";
+  return ca::fmt(joules, 1) + " J";
+}
+
+std::vector<TransientResultRow> presentTransientResults(const TransientResultsSummary& s) {
+  std::vector<TransientResultRow> rows;
+
+  if (s.cancelled) {
+    rows.push_back(row("Status", "Cancelled — partial result", TransientTone::Warning,
+                       "The march was cancelled; series/frames are truncated at the cancel step."));
+  }
+
+  // --- peak junction ---
+  rows.push_back(row("Peak T_j", ca::fmtT(s.peakTjK), TransientTone::Hot,
+                     "Hottest junction reached across the whole march."));
+  rows.push_back(row("Peak source",
+                     s.peakSourceLabel.empty() ? "T_max (no designated source)" : s.peakSourceLabel,
+                     TransientTone::Default));
+  rows.push_back(row("Time of peak", ca::fmtTimeToDry(s.peakTimeS), TransientTone::Default));
+
+  // --- junction-limit diagnostics ---
+  if (s.hasJunctionLimit) {
+    rows.push_back(row("Junction limit", ca::fmtT(s.junctionLimitK), TransientTone::Default));
+    if (s.timeToLimitS.has_value()) {
+      rows.push_back(row("Time to limit", ca::fmtTimeToDry(*s.timeToLimitS), TransientTone::Critical,
+                         "When the junction first crossed the limit. cp is the 300 K constant: "
+                         "below ~250 K the modeled rise is slower than reality, so this reads "
+                         "LATE — an optimistic upper bound, not a conservative margin."));
+    } else {
+      rows.push_back(row("Time to limit", "not reached", TransientTone::Ok,
+                         "The junction stayed under the limit for the whole march. cp is the "
+                         "300 K constant: below ~250 K the modeled rise is slower than reality, "
+                         "so a near-miss can still cross in reality."));
+    }
+    if (s.timeAboveLimitS.has_value()) {
+      const double above = *s.timeAboveLimitS;
+      rows.push_back(row("Time above limit", ca::fmtTimeToDry(above),
+                         above > 0.0 ? TransientTone::Warning : TransientTone::Ok,
+                         "Total time the junction spent above the limit. cp is the 300 K "
+                         "constant, so this is phase-dependent: an episode still above the "
+                         "limit at the end of the horizon UNDER-reads (optimistic); it is "
+                         "conservative only when the episode ends by cool-down in the run."));
+    }
+  }
+
+  // --- CHF (frozen-pool per-step diagnostic; γ owns the regime switch) ---
+  if (s.timeToCHFS.has_value()) {
+    rows.push_back(row("Time to CHF", ca::fmtTimeToDry(*s.timeToCHFS), TransientTone::Critical,
+                       "When the boiling closure first approached the critical heat flux."));
+  }
+
+  // --- energy ledger ---
+  rows.push_back(row("Energy in", formatTransientEnergy(s.energyInJ), TransientTone::Default,
+                     "∫ q_in dt over the march."));
+  rows.push_back(row("Energy out", formatTransientEnergy(s.energyOutJ), TransientTone::Default,
+                     "∫ q_out dt to the coolant/pool over the march."));
+  rows.push_back(row("Energy stored", formatTransientEnergy(s.energyStoredJ), TransientTone::Default,
+                     "Σ ρcpV·ΔT — the change in the plate's stored thermal energy."));
+
+  // --- E9/β dynamic pool (D-E9β-9) — shown IFF the march ran a dynamic pool ---
+  if (s.hasPool) {
+    rows.push_back(row("Pool pressure",
+                       ca::fmt(s.poolPressure0Pa / 1000.0, 1) + " → " +
+                           ca::fmt(s.poolPressureEndPa / 1000.0, 1) + " kPa (peak " +
+                           ca::fmt(s.poolPeakPressurePa / 1000.0, 1) + ")",
+                       s.poolPeakPressurePa > s.poolPressure0Pa * 1.02 ? TransientTone::Warning
+                                                                       : TransientTone::Default,
+                       "Pool saturation pressure over the march (window-start states; the peak "
+                       "includes the final window's update)."));
+    rows.push_back(row("Pool T_sat", ca::fmtT(s.poolTsat0K) + " → " + ca::fmtT(s.poolTsatEndK),
+                       TransientTone::Default,
+                       "Pool saturation temperature follows the pressure — the junction rides "
+                       "above it."));
+    rows.push_back(row("Boil-off", ca::fmt(s.poolBoilOffKg * 1000.0, 2) + " g",
+                       s.poolBoilOffKg > 0.0 ? TransientTone::Warning : TransientTone::Ok,
+                       "Net liquid inventory converted to vapor (negative = the cycle "
+                       "re-condensed inventory). Exact closure here is MASS BOOKKEEPING only "
+                       "(∫ṁ dt = m₀ − m by construction, with ṁ derived from the damped "
+                       "pressure update) — ENERGY closure is the Pool energy defect row."));
+    // F-1 (β+γ review): the energy books, surfaced on every dynamic march. On a γ march the
+    // γ ledger-defect row below carries the same number — this row self-hides there.
+    if (s.poolEnergyDefectJ.has_value() && !s.hasGamma) {
+      const double defect = *s.poolEnergyDefectJ;
+      const double frac = s.poolAbsNetJ > 0.0 ? std::fabs(defect) / s.poolAbsNetJ : 0.0;
+      rows.push_back(row(
+          "Pool energy defect",
+          formatTransientEnergy(defect) + " (" + ca::fmt(frac * 100.0, 1) + " % of ∫|Q_net|)",
+          frac > 0.25 ? TransientTone::Warning : TransientTone::Default,
+          "Energy the per-window ledger moved off the plate that never landed in the pool "
+          "state: ∫Q_net dt − (latent + sensible). On windows long against the pool "
+          "relaxation time the semi-implicit update damps the pressure move, so the pool "
+          "series TRACKS the moving quasi-static equilibrium rather than conservatively "
+          "integrating the imbalance — a large defect means open books (honest tracking), "
+          "not a demonstrated wrong state. Mass bookkeeping (Boil-off) still closes "
+          "exactly."));
+    }
+    rows.push_back(row("Liquid level",
+                       ca::fmt(s.poolLevel0, 3) + " → " + ca::fmt(s.poolLevelEnd, 3),
+                       TransientTone::Default,
+                       "Pool level as a fraction of the solid z-extent (from the inventory via "
+                       "the free-volume profile)."));
+    if (s.loopCapacityW.has_value()) {
+      rows.push_back(row("Loop capacity", ca::fmtQ(*s.loopCapacityW), TransientTone::Default,
+                         "Stage-1 x: the largest load with a sub-critical cycle operating "
+                         "point (the v0.6 strict feasibility predicate)."));
+      if (s.capacityExceededDurationS.has_value() && *s.capacityExceededDurationS > 0.0) {
+        rows.push_back(row(
+            "Capacity exceeded",
+            "from " + ca::fmtTimeToDry(s.capacityExceededEnterS.value_or(0.0)) + ", " +
+                ca::fmtTimeToDry(*s.capacityExceededDurationS) + " total",
+            TransientTone::Warning,
+            "Windows where the pool duty exceeded the loop capacity — no equilibrium exists "
+            "there, the pool MUST climb; the transient headroom is physical but bounded."));
+      } else {
+        rows.push_back(row("Capacity exceeded", "never", TransientTone::Ok));
+      }
+    }
+  }
+
+  // --- E9/γ EXPERIMENTAL (D-E9γ-7) — shown IFF the march ran with the γ flag ---
+  if (s.hasGamma) {
+    rows.push_back(row("\xCE\xB3 regime switch", "EXPERIMENTAL", TransientTone::Warning,
+                       "Research-grade: per-face film-boiling regime switch + reduced-order "
+                       "refrigerant-side dynamics. Correlations are literature forms (Zuber "
+                       "CHF, Berenson minimum film boiling, log-log transition) at "
+                       "research-grade confidence — every \xCE\xB3 readout below shares this "
+                       "badge."));
+    if (s.gammaFilmOnsetS.has_value()) {
+      rows.push_back(row("Film-boiling onset", ca::fmtTimeToDry(*s.gammaFilmOnsetS),
+                         TransientTone::Critical,
+                         "EXPERIMENTAL. First window with submerged area past CHF — the "
+                         "boiling curve collapses onto the transition/film branch there and "
+                         "the wall shows the honest excursion (nucleate-forever would "
+                         "under-read it)."));
+      rows.push_back(row("Peak film area", ca::fmt(s.gammaPeakFilmAreaFrac * 100.0, 1) + " %",
+                         TransientTone::Warning,
+                         "EXPERIMENTAL. Largest fraction of the submerged wetted area riding "
+                         "the post-CHF curve at once."));
+      if (s.gammaRewetS.has_value()) {
+        rows.push_back(row("Re-wet", ca::fmtTimeToDry(*s.gammaRewetS), TransientTone::Ok,
+                           "EXPERIMENTAL. End of the LAST film episode — every face back to "
+                           "nucleate for the remainder of the march (the re-wet deadband "
+                           "crossed downward everywhere; transient re-wet gaps between "
+                           "earlier episodes show as separate chart bands)."));
+      } else {
+        rows.push_back(row("Re-wet", "not reached", TransientTone::Warning,
+                           "EXPERIMENTAL. Some area was still in film/transition at the end "
+                           "of the horizon — film is sticky (the Leidenfrost hysteresis)."));
+      }
+    } else {
+      rows.push_back(row("Film-boiling onset", "never", TransientTone::Ok,
+                         "EXPERIMENTAL. No submerged face crossed CHF — the \xCE\xB3 march "
+                         "stayed nucleate throughout (bitwise the \xCE\xB2 trajectory when "
+                         "the dynamics knobs are zero)."));
+    }
+    const double gFrac =
+        s.poolAbsNetJ > 0.0 ? std::fabs(s.gammaDefectJ) / s.poolAbsNetJ : 0.0;
+    rows.push_back(row("\xCE\xB3 ledger defect",
+                       formatTransientEnergy(s.gammaDefectJ) + " (" +
+                           ca::fmt(gFrac * 100.0, 1) + " % of \xE2\x88\xAB|Q_net|)",
+                       gFrac > 0.25 ? TransientTone::Warning : TransientTone::Default,
+                       "EXPERIMENTAL. Energy-conservation residue of the semi-implicit pool "
+                       "update (\xE2\x86\x92 0 at equilibrium) — dominantly the implicit "
+                       "denominator on windows long against the pool relaxation time (the "
+                       "slew clamp is separate and badged when it engages): where this is "
+                       "large the pool series is quasi-static tracking, not conservative "
+                       "integration. An honesty readout, not a physical reservoir."));
+  }
+
+  // --- march metadata ---
+  rows.push_back(row("Steps", std::to_string(s.steps), TransientTone::Default));
+  rows.push_back(row("dt range", ca::fmt(s.dtMinS, 3) + " – " + ca::fmt(s.dtMaxS, 3) + " s",
+                     TransientTone::Default, "Substep size range across the schedule."));
+  rows.push_back(row("Keyframes kept", std::to_string(s.keyframesKept), TransientTone::Default,
+                     "Full-field snapshots retained in the decimated ring for scrubbing."));
+
+  return rows;
+}
+
+}  // namespace cryostudio::ui

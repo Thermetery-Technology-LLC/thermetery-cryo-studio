@@ -1,0 +1,52 @@
+{
+  "schema": "cryobench-golden-case-v1",
+  "caseId": "plate-e9-dynpool-pulse",
+  "kind": "plate",
+  "units": "SI: Pa, K, J/kg, kg/s, W, m, W/(m2K)",
+  "engine": { "cycle": "cycle-2.2.0", "e1": "e1-0.2.0" },
+  "toleranceGates": {
+    "plate": {
+      "dTmaxK": 1e-3,
+      "rjcRelTol": 5e-4,
+      "mdotRelTol": 5e-4,
+      "xOutAbsTol": 1e-3,
+      "flagsMustMatch": true,
+      "marginEscapeK": 0.5
+    }
+  },
+  "input": {
+    "generator": "samplePlate",
+    "voxelSize": 0.001,
+    "material": { "name": "copper", "k": 390, "density": 8960, "cp": 385 },
+    "hCoolant": 5000,
+    "Tcoolant": 250,
+    "wettedMode": "floodedPool",
+    "floodLevel": 0.5,
+    "floodVaporH": 40,
+    "flooded": { "refrigerant": "R134a", "pressure": 350000 },
+    "load": { "sources": [{ "x": 0.01, "y": 0.01, "w": 0.04, "d": 0.04, "power": 20, "label": "die" }] },
+    "satTableBuild": { "fluid": "R134a", "pLo": 140000, "pHi": 1050000 }
+  },
+  "transient": {
+    "_comment": "E9/beta NATIVE-ONLY block (D-E9beta-10f): the DYNAMIC-pool pulse case. A sealed flooded pool (no cycle attached - the gate stays cycle-free; the engine badges TRANSIENT_POOL_NO_CYCLE) marched through a 20/60 W pulse with refineAfterBreakpoint 2, closing BOTH N-8 tier gaps (pool-mode + refined-schedule) in one delegated case. The satTableBuild span covers the sealed-vessel pressure climb (the gate builds it in-gate via CoolProp with the case's exact pLo/pHi); macroStepK 3 exercises off-K forced boundaries at the pulse edges. Seed power (rect 20 W) equals the profile t=0 value.",
+    "spec": {
+      "durationS": 1.2,
+      "step": { "dtMaxS": 0.1, "refineAfterBreakpoint": 2 },
+      "frames": { "keepPeak": true },
+      "pool": { "posture": "dynamic", "macroStepK": 3 }
+    },
+    "profiles": [
+      {
+        "label": "die",
+        "breakpoints": [
+          { "tS": 0, "powerW": 20 },
+          { "tS": 0.4, "powerW": 20 },
+          { "tS": 0.4, "powerW": 60 },
+          { "tS": 0.8, "powerW": 60 },
+          { "tS": 0.8, "powerW": 20 },
+          { "tS": 1.2, "powerW": 20 }
+        ]
+      }
+    ]
+  }
+}
