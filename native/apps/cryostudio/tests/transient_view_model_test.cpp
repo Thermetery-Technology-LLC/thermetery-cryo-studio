@@ -143,7 +143,9 @@ int main() {
     check(d.dtMaxS > 0.0, "spec: dtMax clamped positive");
     check(d.maxSteps >= 1, "spec: maxSteps >= 1");
     check(d.keyframeStride == 0, "spec: negative stride clamps to 0 (auto — F-5 elide)");
-    check(d.refineCount == 32, "spec: refine count clamped to the engine bound");
+    // NEW-3: an out-of-range refine count is NOT clamped — it must reach the engine and refuse
+    // loudly (TRANSIENT_BAD_SPEC), matching CLI lowering of the same design file.
+    check(d.refineCount == 40, "spec: out-of-range refine count carried faithfully (NEW-3)");
     check(d.frameBudgetBytes >= 8.0 * 1024.0 * 1024.0, "spec: budget floored");
     d.keyframeStride = 4;
     d = normalizeSpecDraft(d);
@@ -193,6 +195,19 @@ int main() {
           "roundtrip: a freshly toggled-on draft emits the default count 4");
     check(!out3.maxStepCellProduct.has_value() && !out3.keyframeStride.has_value(),
           "roundtrip: a fresh draft emits neither stride nor cap (absent ⇔ engine default)");
+
+    // NEW-3: an INVALID persisted refine count (outside the engine's [0, 32]) survives the
+    // seed → emit round-trip unclamped, so Run submits it and the ENGINE refuses loudly —
+    // identical outcome to CLI --run-transient on the same file (no UI-vs-CLI divergence).
+    cryo::app::PlateTransientConfig cfgBad = cfg;
+    cfgBad.refineAfterBreakpoint = 40;
+    TransientSpecDraft dBad;
+    seedDraftFromConfig(dBad, cfgBad);
+    check(dBad.refineAfterBreakpoint && dBad.refineCount == 40,
+          "roundtrip: an out-of-range persisted refine count seeds UNCLAMPED (NEW-3)");
+    const cryo::app::PlateTransientConfig outBad = transientConfigFromDraft(dBad);
+    check(outBad.refineAfterBreakpoint.has_value() && *outBad.refineAfterBreakpoint == 40,
+          "roundtrip: Run re-emits the invalid count for the engine to refuse (NEW-3)");
 
     // A design with a stride key round-trips it explicitly (load-authoritative both ways).
     cryo::app::PlateTransientConfig cfgStride = cfg;

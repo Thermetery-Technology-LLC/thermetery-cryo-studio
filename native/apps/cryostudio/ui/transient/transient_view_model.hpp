@@ -145,9 +145,11 @@ struct TransientSpecDraft {
 };
 
 /// Clamp the draft to a runnable shape: duration/dtMax strictly positive, maxSteps >= 1,
-/// keyframeStride >= 0 (0 = auto/budget-derived), refineCount in [0, 32], frame budget at a
-/// sane floor, junction limit finite-positive. maxStepCellProduct is carried FAITHFULLY (a
-/// nonsensical persisted value is the engine's to refuse loudly, never silently dropped here).
+/// keyframeStride >= 0 (0 = auto/budget-derived), frame budget at a sane floor, junction limit
+/// finite-positive. refineCount and maxStepCellProduct are carried FAITHFULLY — a nonsensical
+/// persisted value is the engine's to refuse loudly (TRANSIENT_BAD_SPEC), never silently
+/// clamped or dropped here, so UI-Run and CLI --run-transient agree on the same design file
+/// (review F-5 philosophy; delta-review NEW-3 removed the old [0, 32] refineCount clamp).
 TransientSpecDraft normalizeSpecDraft(TransientSpecDraft draft);
 
 // --------------------------------------------------------------------------------------------

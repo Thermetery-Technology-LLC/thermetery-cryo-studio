@@ -220,8 +220,11 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft d) {
   if (!isFin(d.dtMaxS) || d.dtMaxS <= 0.0) d.dtMaxS = 0.1;
   if (d.maxSteps < 1) d.maxSteps = 1;
   if (d.keyframeStride < 0) d.keyframeStride = 0;  // 0 = auto (budget-derived; F-5 elide)
-  if (d.refineCount < 0) d.refineCount = 0;
-  if (d.refineCount > 32) d.refineCount = 32;  // the engine's schedule bound
+  // refineCount is deliberately NOT clamped (delta-review NEW-3): a persisted count outside the
+  // engine's [0, 32] schedule bound must reach the engine and refuse LOUDLY (TRANSIENT_BAD_SPEC)
+  // exactly as CLI --run-transient does on the same file — the F-5 philosophy ("a nonsensical
+  // persisted value is the engine's to refuse loudly") applied to this field. A silent clamp
+  // here made UI-Run march a different schedule than the CLI on an invalid design.
   // A field of view a few frames wide is the floor; anything below ~8 MB cannot keep a single
   // 600k-cell frame, so clamp there (the ring degrades to breakpoints + peak only above it).
   const double budgetFloor = 8.0 * 1024.0 * 1024.0;
