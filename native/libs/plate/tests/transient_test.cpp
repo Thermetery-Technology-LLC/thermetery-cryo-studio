@@ -1256,6 +1256,17 @@ void testGammaFilmExcursion() {
               "onset=" + std::to_string(*gamma.gammaFilmOnsetS));
   ct::check(gamma.gammaRewetS.has_value(),
             "gamma film: recovery re-wets after the pulse (deadband crossed downward)");
+  if (gamma.gammaRewetS.has_value()) {
+    // F-2 pin: the scalar is the end of the LAST film episode, recomputed from the series
+    // (holds for ANY episode shape — first-gap semantics would fail this on multi-episode
+    // marches).
+    std::optional<std::size_t> lastFilm;
+    for (std::size_t i = 0; i < gamma.gammaFilmAreaFrac.size(); ++i)
+      if (gamma.gammaFilmAreaFrac[i] > 0) lastFilm = i;
+    ct::check(lastFilm.has_value() && *lastFilm + 1 < gamma.timeS.size() &&
+                  *gamma.gammaRewetS == gamma.timeS[*lastFilm + 1],
+              "gamma film: rewetS == end of the LAST film episode (F-2 semantics)");
+  }
   ct::check(std::isfinite(gamma.peakTjK) && std::isfinite(beta.peakTjK) &&
                 gamma.peakTjK > beta.peakTjK + 0.5,
             "gamma film: the honest excursion exceeds the nucleate-forever fiction",

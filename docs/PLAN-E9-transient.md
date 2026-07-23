@@ -772,7 +772,12 @@ byte-identity, and honest badging are hard requirements.
   in POST_CHF — equal-area faces, so a face-count fraction), `gammaQevapQsW` (the PRE-lag
   quasi-static evaluation; on a γ march `poolQevapPumpedW` carries the DELIVERED lagged duty —
   a γ-only meaning shift, recorded, invisible off-γ). Scalar readouts: `gammaFilmOnsetS`
-  (first series time with film area > 0), `gammaRewetS` (first return to 0 after onset),
+  (first series time with film area > 0), `gammaRewetS` (the end of the LAST film episode —
+  the first film-free time after the final film sample, absent while film persists at the
+  horizon; **F-2 correction of record, 2026-07-23**: the addendum originally specified the
+  first return to 0 after onset, which on multi-episode marches — the norm under the recorded
+  waterline flap — reports the first FLAP GAP as "re-wet": the acceptance dump read 17.25 s
+  while film persisted to 46.25 s. Committed golden single-episode ⇒ byte-frozen),
   `gammaPeakFilmAreaFrac`, + the four ledger scalars. `gammaRegime`: per macro boundary that
   rebuilt a window BC, the per-face regime byte-array (the re-march contract's state,
   in-memory). CLI dump gains a `gamma` object present-IFF γ: the two series, the scalars, and
@@ -879,6 +884,15 @@ byte-identity, and honest badging are hard requirements.
   Either way the honest post-17.7 s answer is "no thermal runaway: peak Tj ≈ 241-242 K, and
   the new headline risk is the POOL-PRESSURE excursion" — with the recorded vessel-volume
   pessimism biasing that number high.
+- **F-2 remediation (β+γ review MAJOR, landed 2026-07-23)**: `gammaRewetS` redefined as the
+  end of the LAST film episode (engine + hpp doc + results-row tooltip aligned). The shipped
+  first-gap scalar reported 17.25 s as "Film fully collapsed" on the acceptance dump while the
+  film-area series held four episodes to 46.25 s — the row contradicted the chart ON-SCREEN
+  and the lane narrative ("full re-wet at 46.25 s") quoted a number the scalar did not
+  contain. After the fix the scalar IS 46.25 s on that rig ("1.25 s after the spike ends"
+  stands, now backed by the readout). Golden-safe: the committed plate-e9-gamma-film case is
+  single-episode (last == first), byte-verified frozen; the ctest pin strengthened from
+  has_value to a series-recomputed last-episode equality.
 - **Waterline regime flap (residual, recorded)**: a face at the swinging waterline (the β
   level-flap risk #3) resets to NUCLEATE when it dries and can re-enter POST_CHF when it
   re-submerges hot — per-face flips at the waterline can exceed the pinned-pool hover bound

@@ -359,7 +359,10 @@ struct TransientResult {
   std::vector<double> gammaQevapQsW;      ///< PRE-lag quasi-static Q_evap(P) (poolQevapPumpedW
                                           ///< carries the DELIVERED lagged duty on a γ march)
   std::optional<double> gammaFilmOnsetS;        ///< first series time with film area > 0
-  std::optional<double> gammaRewetS;            ///< first return to film area == 0 after onset
+  std::optional<double> gammaRewetS;            ///< end of the LAST film episode: the first
+                                                ///< film-free time after the final film sample
+                                                ///< (absent while film persists at the horizon;
+                                                ///< F-2 — NOT the first inter-episode gap)
   std::optional<double> gammaPeakFilmAreaFrac;  ///< max of the film-area series
   // γ energy-conservation ledger (D-E9γ-3): reservoir shares per the scheme's own linearized
   // accounting; defect = the semi-implicit-stabilization/trust-region residue (honesty readout).

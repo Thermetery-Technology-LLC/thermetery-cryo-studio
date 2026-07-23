@@ -56,7 +56,8 @@ struct TransientResultsSummary {
   // E9/γ (D-E9γ-7): EXPERIMENTAL readouts, shown IFF hasGamma (every row badged).
   bool hasGamma{false};
   std::optional<double> gammaFilmOnsetS;   ///< absent ⇒ no face ever left nucleate
-  std::optional<double> gammaRewetS;       ///< absent ⇒ film never fully re-wetted (or no film)
+  std::optional<double> gammaRewetS;       ///< end of the LAST film episode (F-2); absent ⇒
+                                           ///< film persisted to the horizon (or no film)
   double gammaPeakFilmAreaFrac{0.0};       ///< peak submerged-area fraction in post-CHF
   double gammaDefectJ{0.0};                ///< energy-ledger stabilization residue
 };

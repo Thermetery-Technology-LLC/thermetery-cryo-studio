@@ -1728,13 +1728,22 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       R.gammaDefectJ = dp.gDefectJ;
       double peakF = 0.0;
       std::optional<double> onset, rewet;
+      // F-2 (β+γ review, MAJOR): re-wet is the end of the LAST film episode — the first
+      // film-free time after the FINAL film sample (absent while any film persists at the
+      // horizon). The shipped first-gap semantics reported a wrong safety number on
+      // multi-episode marches (the waterline regime flap makes those the norm on real rigs):
+      // the acceptance dump read 17.25 s while film demonstrably persisted to 46.25 s.
+      std::optional<std::size_t> lastFilm;
       for (std::size_t i = 0; i < R.gammaFilmAreaFrac.size(); ++i) {
         const double f = R.gammaFilmAreaFrac[i];
         if (f > peakF) peakF = f;
-        if (!onset.has_value() && f > 0) onset = R.timeS[i];
-        if (onset.has_value() && !rewet.has_value() && f == 0.0 && R.timeS[i] > *onset)
-          rewet = R.timeS[i];
+        if (f > 0) {
+          if (!onset.has_value()) onset = R.timeS[i];
+          lastFilm = i;
+        }
       }
+      if (lastFilm.has_value() && *lastFilm + 1 < R.gammaFilmAreaFrac.size())
+        rewet = R.timeS[*lastFilm + 1];
       R.gammaPeakFilmAreaFrac = peakF;
       R.gammaFilmOnsetS = onset;
       R.gammaRewetS = rewet;

@@ -143,8 +143,10 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                          "the post-CHF curve at once."));
       if (s.gammaRewetS.has_value()) {
         rows.push_back(row("Re-wet", ca::fmtTimeToDry(*s.gammaRewetS), TransientTone::Ok,
-                           "EXPERIMENTAL. Film fully collapsed back to nucleate (the re-wet "
-                           "deadband crossed downward on every face)."));
+                           "EXPERIMENTAL. End of the LAST film episode — every face back to "
+                           "nucleate for the remainder of the march (the re-wet deadband "
+                           "crossed downward everywhere; transient re-wet gaps between "
+                           "earlier episodes show as separate chart bands)."));
       } else {
         rows.push_back(row("Re-wet", "not reached", TransientTone::Warning,
                            "EXPERIMENTAL. Some area was still in film/transition at the end "
