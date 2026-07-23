@@ -1278,12 +1278,13 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
 }
 
 // E9/β (D-E9β-6, NATIVE-ONLY): the compiled cycle spec for a DYNAMIC-pool transient march —
-// exactly the beginRunPlate coupled-routing condition minus solveFor, without the engine claim
-// (the transient pipeline stays outside the coordinator; recorded α posture).
+// the beginRunPlate coupled-routing condition minus solveFor AND minus the fromCycle source
+// requirement (a MANUAL pool pressure is the dynamic march's INITIAL CONDITION; the attached
+// graph is still the machine pumping the pool — without it the march is a sealed vessel and
+// can never recover). No engine claim (the transient pipeline stays outside the coordinator;
+// recorded α posture).
 std::optional<SystemSpec> AppState::transientCycleSpec() const {
-  if (plate.wettedMode != WettedMode::FloodedPool ||
-      plate.channels.source != ChannelsSource::FromCycle)
-    return std::nullopt;
+  if (plate.wettedMode != WettedMode::FloodedPool) return std::nullopt;
   if (!effectiveFloodedSpec().has_value()) return std::nullopt;
   CompileOutput compiled = compileGraph(nodes, edges);
   if (!compiled.spec.has_value()) return std::nullopt;

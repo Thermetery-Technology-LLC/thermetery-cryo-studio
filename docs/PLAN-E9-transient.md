@@ -603,3 +603,49 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   ctest -E gpu → exe smoke), SEQUENTIAL under gate-lock. N-5 (GPU-scrub byte-equality) is
   addressed with a gpu-labeled ctest extension where hardware permits, else recorded again
   with evidence of the attempt.
+
+### β implementation notes (lane-e9beta, recorded deviations from the addendum text)
+
+- **poolQpoolW is the PER-STEP instantaneous plate→pool heat** (the ledger's qOut), not the
+  window average the addendum sketched — strictly more informative on the chart and the window
+  average is recoverable (∫ over the window / Δτ); the UPDATE still consumes the window
+  average exactly as specified. The other five pool series hold window-start states as
+  specified (piecewise-constant).
+- **Mass-ledger exactness by construction**: `m` is maintained as `m₀ − Σ ṁ·Δτ` (not
+  sequentially decremented), so gate (a)'s closure is bitwise, not merely to rounding.
+- **N-2/NEW-1 cancel**: implemented as a monotone SUBMIT-SEQUENCE pair (no clear anywhere)
+  rather than the review's capture-point clear — same guarantee for the un-cancel race,
+  strictly stronger for cancel-immediately-after-submit (deterministically pinned in the
+  solver-thread ctest, which a capture-point clear would make a timing lottery).
+- **Explicit-scheme stability**: the macro update is explicit; for a stiff (small-pool) rig
+  with a strong cycle feedback, a too-long window (K·dtMax ≫ the pool relaxation constant)
+  diverges INTO the fail-closed POOL_RANGE abort — loud, never silently wrong. The abort
+  message names the cadence; choosing K·dtMax ≲ τ_pool is the operator guidance (measured
+  ~0.15 s on the sample-plate rig, seconds on litre-scale pots).
+- **Gate (b) split**: the coupled ctest pins a HOLD at Pe(A) (<0.5% drift, field within
+  0.5 K of the α steady anchor) and a monotone no-overshoot CONTRACTION from a 2%
+  perturbation (≥30% gap closure in the horizon) — full closure rides the PLATE's own
+  thermal constant (~4 s on that rig), physically outside a ctest horizon.
+- **Chart idiom**: the pool state rides the Tj chart as the SAME-AXIS "Pool T_sat" series
+  (it is a temperature; the junction rides above it); pressure/level/mass/pumped-duty read
+  from the shared result handle in the scrubber line + results rows. The addendum's
+  "secondary axis or stacked panel" was satisfied with the same-axis overlay — within the
+  existing chart idiom, zero new chart machinery.
+- **Cycle context for MANUAL pools**: the addendum's app wiring named the fromCycle coupled
+  condition; implemented RELAXED — a manual pool pressure is the dynamic march's INITIAL
+  condition and the attached graph (when it compiles) still pumps the pool. Without this a
+  manual-pool dynamic march could never RECOVER (sealed vessel), and the α proof rig — a
+  manual R1150 pool with the cascade attached — is exactly that shape. A design with no
+  compilable graph stays sealed-vessel, badged.
+- **Dynamic-march tables**: the CLI/worker rebuild the pool table over
+  [0.4·Pe, min(3·Pe, 0.9·Pcrit)] (vs the steady prep's [0.4, 1.6]·Pe), so a dynamic march's
+  SEED interpolates on different knots than the same rig's frozen march — recorded; dynamic
+  is a new output surface, and the frozen posture is untouched.
+- **β-start docket sweep, discharged in this lane**: NEW-1 + N-2 (sequence-scoped cancel +
+  cancel-on-design-load), NEW-2 (time-above phase-dependence, four surfaces), NEW-3
+  (refineCount clamp removed — UI defers to the engine refusal), N-3 (CHF message
+  direction + posture wording), N-6 (TRANSIENT_PROFILE_INERT), N-7 (CLI from_chars),
+  N-8 + F-7 (the dynamic-pool golden with refineAfterBreakpoint 2 + the parser ALLOWLIST
+  flip + explicit wettedMode strings as the kE9FamilyCount 3→4 precondition), N-10 (the β
+  live-data additions ride a shared result handle). Still open for γ/later: N-5 (GPU-scrub
+  byte-equality — see the lane report), N-1/B-2 post-α polish, N-4, N-9, docket #6.

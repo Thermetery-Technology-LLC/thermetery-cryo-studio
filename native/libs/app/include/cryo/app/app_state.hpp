@@ -490,11 +490,11 @@ class AppState {
   std::optional<FloodedPoolSpec> effectiveFloodedSpec() const;
 
   /// E9/β (D-E9β-6, NATIVE-ONLY — the transient orchestration has no web twin): the compiled
-  /// cycle spec for a DYNAMIC-pool transient march. Present under exactly the v0.5 coupled
-  /// routing condition minus solveFor (wettedMode floodedPool ∧ channels.source fromCycle ∧
-  /// the pool spec resolved ∧ the graph compiles), with ambient attached exactly as
-  /// beginRunPlate does. CONST: no engine claim, no state change — the transient pipeline
-  /// stays outside the coordinator (recorded α posture).
+  /// cycle spec for a DYNAMIC-pool transient march. Present when wettedMode floodedPool ∧ the
+  /// pool spec resolves (manual OR fromCycle — a manual pressure is the dynamic march's
+  /// INITIAL condition, the attached graph still pumps the pool) ∧ the graph compiles; ambient
+  /// attached exactly as beginRunPlate does. CONST: no engine claim, no state change — the
+  /// transient pipeline stays outside the coordinator (recorded α posture).
   std::optional<SystemSpec> transientCycleSpec() const;
   /// E7δ: assemble the bath source (LN2 pot / dry-ice bath) from the channels UI bath keys.
   /// nullopt outside bath mode or when no seal is set (mirror of selectEffectiveBathSpec).
