@@ -124,17 +124,44 @@ struct TransientSpecDraft {
   double durationS{60.0};
   double dtMaxS{1.0};
   bool refineAfterBreakpoint{false};
+  /// Refinement COUNT applied when the toggle is on (review F-5: a persisted
+  /// refineAfterBreakpoint count must survive the draft round-trip — the draft used to collapse
+  /// any count to the constant 4, silently rewriting the file AND diverging UI-Run numerics
+  /// from CLI --run-transient on the same design). 4 remains the default for a freshly
+  /// toggled-on draft (Lane C's schema example value).
+  int refineCount{4};
   int maxSteps{20000};
   double frameBudgetBytes{512.0 * 1024.0 * 1024.0};  ///< default ~512 MB (D-E9-12)
-  int keyframeStride{8};
+  /// Keyframe stride in steps; 0 = AUTO (elided from the persisted spec ⇒ the engine derives
+  /// the stride from the byte budget — review F-5: the old pinned 8 was a real
+  /// keyframe-retention behavior change vs the engine's absent default).
+  int keyframeStride{0};
   bool keepPeak{true};
   bool hasJunctionLimit{false};
   double junctionLimitK{358.15};  ///< 85 °C — a conservative silicon default
+  /// Persisted structural ceiling carried through the draft UNTOUCHED (no UI field — review
+  /// F-5: Run must not silently DROP a hand-authored maxStepCellProduct from the design file).
+  std::optional<std::int64_t> maxStepCellProduct;
 };
 
 /// Clamp the draft to a runnable shape: duration/dtMax strictly positive, maxSteps >= 1,
-/// keyframeStride >= 1, frame budget at a sane floor, junction limit finite-positive.
+/// keyframeStride >= 0 (0 = auto/budget-derived), refineCount in [0, 32], frame budget at a
+/// sane floor, junction limit finite-positive. maxStepCellProduct is carried FAITHFULLY (a
+/// nonsensical persisted value is the engine's to refuse loudly, never silently dropped here).
 TransientSpecDraft normalizeSpecDraft(TransientSpecDraft draft);
+
+// --------------------------------------------------------------------------------------------
+// Persisted-config ⇄ draft mapping (review F-5 — ctest-pinned so Run can never silently rewrite
+// the persisted transient spec). The DRAFT is the editable UI state; the persisted
+// cryo::app::PlateTransientConfig (plate.transient, D-E9-7) is the design-file source of truth.
+// Run writes the draft through transientConfigFromDraft, then lowers via the SAME shared
+// lowering the headless CLI uses (transient_cli.hpp), so UI-Run and CLI marches of one design
+// file agree. Round-trip contract: seed(config) then emit reproduces refineAfterBreakpoint /
+// keyframeStride / junctionLimitK / maxStepCellProduct present-IFF and value-exact (maxSteps /
+// frameBudgetBytes pin engine defaults when absent — recorded deviation N-1).
+// --------------------------------------------------------------------------------------------
+cryo::app::PlateTransientConfig transientConfigFromDraft(const TransientSpecDraft& d);
+void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientConfig& cfg);
 
 /// Estimated march step count for the progress "k / N" display and the maxSteps warning — a
 /// pure function of the spec + the profile breakpoints (Lane B owns the authoritative schedule;

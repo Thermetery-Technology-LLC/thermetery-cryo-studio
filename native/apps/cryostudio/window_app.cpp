@@ -195,8 +195,8 @@ void flushWorkshopWrites(ShellState& st) {
   if (st.workshopUi.writeback) st.workshopUi.writeback->flushAll();
 }
 
-// E9/α F-3: transient lifecycle across design loads (defined after seedDraftFromConfig below;
-// forward-declared here because the load actions are wired before the transient seam).
+// E9/α F-3: transient lifecycle across design loads (defined beside the transient seam below;
+// forward-declared here because the load actions are wired before it).
 void resetTransientForDesignLoad(ShellState& st);
 
 // Reverse-order cleanup for every return path after ImGui setup begins. GpuWindow is declared
@@ -592,40 +592,10 @@ cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
   return actions;
 }
 
-// E9/α: persisted-config ⇄ spec-draft mapping (integration). The DRAFT is the editable UI state;
-// the persisted cryo::app::PlateTransientConfig (st.app.plate.transient, D-E9-7) is the design
-// -file source of truth. Run writes the draft through to the store, then lowers via the SAME
-// shared lowering the headless CLI uses (transient_cli.hpp — one definition, no drift).
-cryo::app::PlateTransientConfig transientConfigFromDraft(
-    const cryostudio::ui::TransientSpecDraft& d) {
-  cryo::app::PlateTransientConfig cfg;
-  cfg.durationS = d.durationS;
-  cfg.dtMaxS = d.dtMaxS;
-  // The draft's refine toggle maps to a fixed refinement count (Lane C's schema example value);
-  // a count field in the UI is post-α polish.
-  if (d.refineAfterBreakpoint) cfg.refineAfterBreakpoint = 4;
-  cfg.maxSteps = static_cast<int64_t>(d.maxSteps);
-  cfg.frameBudgetBytes = static_cast<int64_t>(d.frameBudgetBytes);
-  cfg.keyframeStride = static_cast<int64_t>(d.keyframeStride);
-  cfg.keepPeak = d.keepPeak;
-  if (d.hasJunctionLimit) cfg.junctionLimitK = d.junctionLimitK;
-  return cfg;
-}
-
-void seedDraftFromConfig(cryostudio::ui::TransientSpecDraft& d,
-                         const cryo::app::PlateTransientConfig& cfg) {
-  d.durationS = cfg.durationS;
-  d.dtMaxS = cfg.dtMaxS;
-  d.refineAfterBreakpoint = cfg.refineAfterBreakpoint.has_value();
-  if (cfg.maxSteps.has_value()) d.maxSteps = static_cast<int>(*cfg.maxSteps);
-  if (cfg.frameBudgetBytes.has_value())
-    d.frameBudgetBytes = static_cast<double>(*cfg.frameBudgetBytes);
-  if (cfg.keyframeStride.has_value()) d.keyframeStride = static_cast<int>(*cfg.keyframeStride);
-  d.keepPeak = cfg.keepPeak;
-  d.hasJunctionLimit = cfg.junctionLimitK.has_value();
-  if (cfg.junctionLimitK.has_value()) d.junctionLimitK = *cfg.junctionLimitK;
-  d = cryostudio::ui::normalizeSpecDraft(d);
-}
+// E9/α: the persisted-config ⇄ spec-draft mapping (transientConfigFromDraft /
+// seedDraftFromConfig) lives in the view-model since F-5 so its round-trip contract is
+// ctest-pinned — Run persists the draft to plate.transient, then lowers via the SAME shared
+// lowering the headless CLI uses (transient_cli.hpp — one definition, no drift).
 
 // F-3 (review MAJOR): a successful loadDesign/loadDemo replaces the working design; every piece
 // of shell-retained transient state describes the PREVIOUS design and must go with it:
@@ -661,7 +631,7 @@ void resetTransientForDesignLoad(ShellState& st) {
   // when the file carries no transient block) — window open or not.
   st.transient.spec = {};
   if (st.app.plate.transient.has_value()) {
-    seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
+    cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
   }
 }
 
@@ -714,7 +684,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     std::optional<cryo::PlateSimInput> input = st.app.plateInput();
     if (!input.has_value()) return;  // run gate already blocks; defensive
     st.transient.spec = cryostudio::ui::normalizeSpecDraft(st.transient.spec);
-    st.app.plate.transient = transientConfigFromDraft(st.transient.spec);
+    st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
     cryo::plate::TransientInput tin;
     tin.plate = std::move(*input);
     tin.profiles = cryostudio::lowerTransientProfiles(st.app.plate.transientProfiles);
@@ -1206,7 +1176,7 @@ void buildUi(ShellState& st) {
   if (st.transient.open) {
     if (!st.transientRun.windowWasOpen && st.app.plate.transient.has_value()) {
       // Window just opened: seed the editable draft from the persisted design config (D-E9-7).
-      seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
+      cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
     }
     st.transientRun.windowWasOpen = true;
     cryostudio::ui::TransientController controller = makeTransientController(st);

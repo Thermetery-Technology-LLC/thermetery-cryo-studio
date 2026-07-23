@@ -219,7 +219,9 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft d) {
   if (!isFin(d.durationS) || d.durationS <= 0.0) d.durationS = 1.0;
   if (!isFin(d.dtMaxS) || d.dtMaxS <= 0.0) d.dtMaxS = 0.1;
   if (d.maxSteps < 1) d.maxSteps = 1;
-  if (d.keyframeStride < 1) d.keyframeStride = 1;
+  if (d.keyframeStride < 0) d.keyframeStride = 0;  // 0 = auto (budget-derived; F-5 elide)
+  if (d.refineCount < 0) d.refineCount = 0;
+  if (d.refineCount > 32) d.refineCount = 32;  // the engine's schedule bound
   // A field of view a few frames wide is the floor; anything below ~8 MB cannot keep a single
   // 600k-cell frame, so clamp there (the ring degrades to breakpoints + peak only above it).
   const double budgetFloor = 8.0 * 1024.0 * 1024.0;
@@ -230,6 +232,43 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft d) {
     d.junctionLimitK = 358.15;
   }
   return d;
+}
+
+// Persisted-config ⇄ draft mapping (review F-5) — see the header contract.
+cryo::app::PlateTransientConfig transientConfigFromDraft(const TransientSpecDraft& d) {
+  cryo::app::PlateTransientConfig cfg;
+  cfg.durationS = d.durationS;
+  cfg.dtMaxS = d.dtMaxS;
+  // The COUNT rides the toggle (F-5): a design opened with refineAfterBreakpoint: 2 emits 2,
+  // never a silently rewritten constant.
+  if (d.refineAfterBreakpoint) cfg.refineAfterBreakpoint = d.refineCount;
+  cfg.maxSteps = static_cast<std::int64_t>(d.maxSteps);
+  cfg.frameBudgetBytes = static_cast<std::int64_t>(d.frameBudgetBytes);
+  // Stride 0 = auto ⇒ ELIDED (absent ⇔ the engine's budget-derived default — F-5).
+  if (d.keyframeStride > 0) cfg.keyframeStride = static_cast<std::int64_t>(d.keyframeStride);
+  cfg.keepPeak = d.keepPeak;
+  if (d.hasJunctionLimit) cfg.junctionLimitK = d.junctionLimitK;
+  cfg.maxStepCellProduct = d.maxStepCellProduct;  // carried untouched (F-5: never dropped)
+  return cfg;
+}
+
+void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientConfig& cfg) {
+  d.durationS = cfg.durationS;
+  d.dtMaxS = cfg.dtMaxS;
+  d.refineAfterBreakpoint = cfg.refineAfterBreakpoint.has_value();
+  if (cfg.refineAfterBreakpoint.has_value()) d.refineCount = *cfg.refineAfterBreakpoint;
+  if (cfg.maxSteps.has_value()) d.maxSteps = static_cast<int>(*cfg.maxSteps);
+  if (cfg.frameBudgetBytes.has_value())
+    d.frameBudgetBytes = static_cast<double>(*cfg.frameBudgetBytes);
+  // Optionals whose ABSENCE is meaningful assign both ways (load-authoritative — a previous
+  // design's stride/cap must not leak into a design that does not carry one).
+  d.keyframeStride =
+      cfg.keyframeStride.has_value() ? static_cast<int>(*cfg.keyframeStride) : 0;
+  d.keepPeak = cfg.keepPeak;
+  d.hasJunctionLimit = cfg.junctionLimitK.has_value();
+  if (cfg.junctionLimitK.has_value()) d.junctionLimitK = *cfg.junctionLimitK;
+  d.maxStepCellProduct = cfg.maxStepCellProduct;
+  d = normalizeSpecDraft(d);
 }
 
 int estimateTransientSteps(const TransientSpecDraft& draft,

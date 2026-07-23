@@ -54,8 +54,9 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
     d.maxSteps = static_cast<int>(std::lround(*v));
   ImGui::SameLine(0.0f, 16.0f * us);
   if (auto v = labeledField("Keyframe stride", "##kfstride", static_cast<double>(d.keyframeStride),
-                            0, 1.0, std::nullopt, nullptr,
-                            "Keep 1 full field every N steps (breakpoints + peak always kept)"))
+                            0, 0.0, std::nullopt, nullptr,
+                            "Keep 1 full field every N steps (0 = auto from the frame budget; "
+                            "breakpoints + peak always kept)"))
     d.keyframeStride = static_cast<int>(std::lround(*v));
 
   // Row 3: frame budget (MB) + toggles.
@@ -66,6 +67,15 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   ImGui::SameLine(0.0f, 16.0f * us);
   panel::checkboxLine("##refine", "Refine after breakpoint", d.refineAfterBreakpoint,
                       "Add geometrically-refined substeps just after each breakpoint");
+  if (d.refineAfterBreakpoint) {
+    // F-5: the COUNT is visible and editable so a persisted refineAfterBreakpoint (e.g. 2 from
+    // a hand/CLI-authored design) is seen and preserved, never silently rewritten.
+    ImGui::SameLine();
+    if (auto v = transientNumberField(ui, "##refinecount", static_cast<double>(d.refineCount), 0,
+                                      0.0, 32.0, nullptr, false, 56.0f,
+                                      "Refinement node count per breakpoint (0-32)"))
+      d.refineCount = static_cast<int>(std::lround(*v));
+  }
   ImGui::SameLine(0.0f, 12.0f * us);
   panel::checkboxLine("##keeppeak", "Keep peak", d.keepPeak,
                       "Always retain the peak-Tj step's full field for scrubbing");

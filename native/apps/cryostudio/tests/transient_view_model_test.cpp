@@ -135,14 +135,75 @@ int main() {
     d.durationS = -1.0;
     d.dtMaxS = 0.0;
     d.maxSteps = 0;
-    d.keyframeStride = 0;
+    d.keyframeStride = -3;
+    d.refineCount = 40;
     d.frameBudgetBytes = 1.0;
     d = normalizeSpecDraft(d);
     check(d.durationS > 0.0, "spec: duration clamped positive");
     check(d.dtMaxS > 0.0, "spec: dtMax clamped positive");
     check(d.maxSteps >= 1, "spec: maxSteps >= 1");
-    check(d.keyframeStride >= 1, "spec: stride >= 1");
+    check(d.keyframeStride == 0, "spec: negative stride clamps to 0 (auto — F-5 elide)");
+    check(d.refineCount == 32, "spec: refine count clamped to the engine bound");
     check(d.frameBudgetBytes >= 8.0 * 1024.0 * 1024.0, "spec: budget floored");
+    d.keyframeStride = 4;
+    d = normalizeSpecDraft(d);
+    check(d.keyframeStride == 4, "spec: an explicit stride is preserved");
+  }
+
+  // ---- F-5 persisted-config ⇄ draft round-trip (review MINOR — no silent spec rewrite) -----
+  {
+    // A hand/CLI-authored design: refine COUNT 2 (not the UI's default 4), NO stride key
+    // (budget-derived), a structural cap override, a junction limit.
+    cryo::app::PlateTransientConfig cfg;
+    cfg.durationS = 120.0;
+    cfg.dtMaxS = 0.25;
+    cfg.refineAfterBreakpoint = 2;
+    cfg.maxStepCellProduct = 123456789;
+    cfg.junctionLimitK = 223.15;
+    cfg.keepPeak = false;
+
+    TransientSpecDraft d;
+    seedDraftFromConfig(d, cfg);
+    check(d.refineAfterBreakpoint && d.refineCount == 2,
+          "roundtrip: the persisted refine COUNT seeds the draft (not the constant 4)");
+    check(d.keyframeStride == 0, "roundtrip: absent stride seeds AUTO (0), not a pinned 8");
+    check(d.maxStepCellProduct.has_value() && *d.maxStepCellProduct == 123456789,
+          "roundtrip: maxStepCellProduct carried into the draft");
+
+    const cryo::app::PlateTransientConfig out = transientConfigFromDraft(d);
+    check(out.refineAfterBreakpoint.has_value() && *out.refineAfterBreakpoint == 2,
+          "roundtrip: Run emits the PERSISTED refine count — never a silent rewrite to 4");
+    check(!out.keyframeStride.has_value(),
+          "roundtrip: auto stride stays ABSENT (engine derives from the budget)");
+    check(out.maxStepCellProduct.has_value() && *out.maxStepCellProduct == 123456789,
+          "roundtrip: Run does not DROP the persisted structural cap");
+    check(out.junctionLimitK.has_value() && *out.junctionLimitK == 223.15 && !out.keepPeak,
+          "roundtrip: junction limit + keepPeak value-exact");
+    check(out.durationS == 120.0 && out.dtMaxS == 0.25, "roundtrip: duration/dtMax value-exact");
+
+    // Toggle OFF ⇒ the key is elided; a fresh toggle-ON emits the default count 4.
+    TransientSpecDraft d2 = d;
+    d2.refineAfterBreakpoint = false;
+    check(!transientConfigFromDraft(d2).refineAfterBreakpoint.has_value(),
+          "roundtrip: refine toggle off elides the key");
+    TransientSpecDraft d3;  // fresh draft, never seeded
+    d3.refineAfterBreakpoint = true;
+    const cryo::app::PlateTransientConfig out3 = transientConfigFromDraft(d3);
+    check(out3.refineAfterBreakpoint.has_value() && *out3.refineAfterBreakpoint == 4,
+          "roundtrip: a freshly toggled-on draft emits the default count 4");
+    check(!out3.maxStepCellProduct.has_value() && !out3.keyframeStride.has_value(),
+          "roundtrip: a fresh draft emits neither stride nor cap (absent ⇔ engine default)");
+
+    // A design with a stride key round-trips it explicitly (load-authoritative both ways).
+    cryo::app::PlateTransientConfig cfgStride = cfg;
+    cfgStride.keyframeStride = 6;
+    seedDraftFromConfig(d, cfgStride);
+    check(d.keyframeStride == 6, "roundtrip: explicit stride seeds the draft");
+    check(transientConfigFromDraft(d).keyframeStride == std::optional<std::int64_t>(6),
+          "roundtrip: explicit stride re-emits value-exact");
+    seedDraftFromConfig(d, cfg);  // re-seed from the strideless config
+    check(d.keyframeStride == 0,
+          "roundtrip: re-seed clears a previous design's stride (assign-both-ways)");
   }
 
   // ---- step estimate ----------------------------------------------------------------------
