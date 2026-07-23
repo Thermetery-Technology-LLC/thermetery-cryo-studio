@@ -112,8 +112,10 @@ Verified foundation (design anchors, re-verified in this worktree at kickoff):
   ctest via env path). HONESTY CAVEAT (design risk #1, recorded in the manifest itself): the cp
   values are 300 K constants; cp(Cu) at 80 K is roughly HALF the 300 K value, so constant-cp
   misestimates the very time constants deep-cryo XOC cares about. cp(T) property tables are the
-  scoped follow-up; until then results at deep-cryo pool temperatures overestimate thermal mass
-  (conservative for heat-up time-to-limit, optimistic for cool-down). Web parse: the
+  scoped follow-up; until then results at deep-cryo pool temperatures OVERSTATE thermal mass, so
+  the modeled rise is SLOWER than reality: heat-up transients are OPTIMISTIC (real Tj rises
+  faster; timeToLimit reads LATE — an upper bound, NOT conservative) and cool-down/time-above
+  readings are the conservative side. Web parse: the
   `sanitizePersistedPlate` material branch adopts finite `density`/`cp` (absent/null ⇒ absent —
   the native `readOpt` spelling; present-malformed rejects the material patch, mirroring the
   native `from_json` throw). Native: `PlateMaterial` adapters gain `writeOpt`/`readOpt` for
