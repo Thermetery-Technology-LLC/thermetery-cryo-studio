@@ -666,3 +666,182 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   flip + explicit wettedMode strings as the kE9FamilyCount 3→4 precondition), N-10 (the β
   live-data additions ride a shared result handle). Still open for γ/later: N-5 (GPU-scrub
   byte-equality — see the lane report), N-1/B-2 post-α polish, N-4, N-9, docket #6.
+
+## γ design addendum — reduced-order refrigerant-side dynamics + film-boiling regime switch (D-E9γ-1..9)
+
+Adopted 2026-07-22 (lane-e9gamma, design-first — committed BEFORE implementation). γ is the
+honest answer to β's headline finding: on the user's XOC rig the state-tracked chfRatio crosses
+1.0 at t = 17.7 s and β keeps marching the nucleate closure it has just invalidated (badged).
+γ shows what the die actually does after 17.7 s — an EXPERIMENTAL, research-grade stage by
+explicit approval, with engineering discipline NOT relaxed: determinism, flag-off
+byte-identity, and honest badging are hard requirements.
+
+- **D-E9γ-1 EXPERIMENTAL gating (the E7ζ precedent, applied end-to-end).** `TransientSpec`
+  gains a `gamma` block: `{ enabled (default false), tauPulldownS, tauCondenserS, evapWallJK,
+  loopVaporVolM3, rewetFraction }`. Persisted as `plate.transient.gamma { "enabled": true,
+  knobs… }`, PRESENT-IFF enabled (absent ⇒ off ⇒ NOT ONE BYTE of change on any α/β march,
+  dump, golden, or design file — γ code paths are guarded, never arithmetic-neutralized).
+  γ requires `pool.posture = dynamic` on a floodedPool rig — anything else refuses
+  `TRANSIENT_BAD_SPEC` loudly (the film switch and the loop dynamics are meaningless against a
+  frozen pool; never a silent fallback). Every γ march that produces a result carries
+  `TRANSIENT_GAMMA_EXPERIMENTAL` (Info — the SC_EXPERIMENTAL pattern: always on the result,
+  absent on refusals); every γ readout is badged EXPERIMENTAL in the UI and the CLI dump
+  carries the γ block present-IFF γ ran. `E9_ENGINE_VERSION` stays `e9-0.1.0` (γ is additive:
+  no existing path changes numerics, no existing dump changes bytes).
+
+- **D-E9γ-2 Film-boiling regime switch (per-face state machine at macro cadence).**
+  Per-wetted-face regime ∈ {NUCLEATE, POST_CHF} (uint8, indexed over the prep's wetted-face
+  ordering — deterministic), seeded all-NUCLEATE (the seed IS the α/β steady nucleate Picard;
+  a seed already above CHF is a flagged-dubious rig and flips at the first boundary — recorded),
+  updated ONLY at macro boundaries as a pure function of (previous regime, marched wall field
+  at the boundary, window pool state). The boiling curve of record at each window state (every
+  property from the march's ONE SatInterp at the window P; g = 9.81, the house constant):
+  - Nucleate branch: the EXACT β Cooper closure, expression byte-verbatim (`q = (K·dT)^(1/0.33)`).
+  - `q_CHF`: Zuber flat-plate CHF re-derived per window (β verbatim).
+  - `ΔT_CHF = q_CHF^0.33 / K_cooper` (the Cooper inversion at the CHF point).
+  - `q_min = 0.09·ρ_g·h_fg·[σ·g·(ρ_f−ρ_g)/(ρ_f+ρ_g)²]^(1/4)` — Zuber/Berenson minimum
+    film-boiling flux (Berenson, J. Heat Transfer 83:351, 1961).
+  - `ΔT_MFB = 0.127·(ρ_g·h_fg/k_g)·[g(ρ_f−ρ_g)/(ρ_f+ρ_g)]^(2/3)·[σ/(g(ρ_f−ρ_g))]^(1/2)·
+    [μ_g/(g(ρ_f−ρ_g))]^(1/3)` — Berenson's minimum-film-boiling (Leidenfrost) superheat, all
+    inputs carried by SatSample (μ_g, k_g included); guarded `ΔT_MFB ≥ 1.05·ΔT_CHF` so the
+    transition branch is always well-formed (documented guard, active only at odd states).
+  - Post-CHF flux `q_post(ΔT)`: FILM branch for ΔT ≥ ΔT_MFB — `q = q_min·(ΔT/ΔT_MFB)^(3/4)`
+    (the Bromley/Berenson film scaling h ∝ ΔT^(−1/4), anchored at the MFB point: a documented
+    simpler bound chosen over a free-standing Bromley coefficient so the curve is C⁰ at the
+    MFB junction and needs no vapor-film length scale); TRANSITION branch for
+    ΔT_CHF < ΔT < ΔT_MFB — the log-log straight line between (ΔT_CHF, q_CHF) and
+    (ΔT_MFB, q_min) (the classical boiling-curve construction, Incropera & DeWitt §10.4);
+    deadband continuation for 0 < ΔT ≤ ΔT_CHF — constant h = q_CHF/ΔT_CHF (C⁰ at the CHF
+    junction; only reachable inside the re-wet deadband below). ΔT ≤ 0 ⇒ h = 0 (the pinned
+    subcooled rule, both regimes).
+  - Transitions (evaluated per submerged face at each boundary, BEFORE the window's Robin
+    build): NUCLEATE → POST_CHF iff ΔT ≥ ΔT_CHF (the Cooper flux would exceed q_CHF — the
+    same decision the chfRatio diagnostic reports, made per-face); POST_CHF → NUCLEATE
+    (re-wet) iff ΔT ≤ rewetFraction·ΔT_CHF (spec knob, default 0.90, refused outside (0, 1)).
+    The band (rewetFraction·ΔT_CHF, ΔT_CHF] is a genuine hysteresis deadband: a face hovering
+    at the CHF point cannot chatter (gate c). RECORDED research-grade simplification: physical
+    re-wet is the Leidenfrost collapse at the MFB point; on a temperature-marched wall the
+    post-CHF curve already carries the wall THROUGH ΔT_MFB continuously in both directions, so
+    the collapse's hysteresis is expressed as a superheat deadband at the CHF junction (the
+    transition-boiling hysteresis of Witte & Lienhard, Int. J. Heat Mass Transfer 25:771,
+    1982, reduced to one deterministic knob). A face that is NOT submerged at a boundary
+    resets to NUCLEATE (re-submerging is a quench from the vapor space; recorded).
+  - A γ march whose faces never leave NUCLEATE is BYTE-IDENTICAL to the β march of the same
+    rig (the nucleate h expression is verbatim and the transition checks write nothing) —
+    gate (a) pins this bitwise.
+
+- **D-E9γ-3 Reduced-order refrigerant-side dynamics (the PoolCycleHook seam consumed
+  UNCHANGED — libs/coupled untouched; β's macro-step extended, not rewritten).** The hook
+  remains β's quasi-static Pe(Q)-inversion cycle evaluation. γ wraps its output in
+  deterministic lag/storage states inside the macro update (libs/plate, pure arithmetic):
+  - Compressor pulldown lag: `Q₁ ← Q_qs + (Q₁ − Q_qs)·e^(−Δτ/τ_pull)` — the pumped duty
+    relaxes toward the suction-state-dependent quasi-static value over each elapsed window.
+    τ_pull = 0 takes an assignment branch (`Q₁ = Q_qs`), never limit arithmetic.
+  - Condenser-side lag: `Q₂ ← Q₁ + (Q₂ − Q₁)·e^(−Δτ/τ_cond)`; `Q_pump = Q₂`. Two cascaded
+    first-order lags = the reduced-order transfer of compressor/control response + condenser
+    wall thermal mass between the refrigerant and its sink. Time constants from spec,
+    research-grade estimates, documented — there is no validated small-cascade τ dataset;
+    the honest default is 0 (quasi-static, the β limiting case) and the knobs are opt-in.
+  - Evaporator wall metal: lumped `C_ev = evapWallJK` (J/K) rides the pool saturation state —
+    the wall between pool and loop tracks T_sat through the pumped-heat path, so its stored
+    energy enters the 2×2 energy balance as `C_eff += C_ev` (honest lumped reduction when the
+    wall-refrigerant conductance is large against 1/Δτ; recorded).
+  - Lumped two-phase loop inventory: an effective additional saturated-vapor volume
+    `V_loop = loopVaporVolM3` appended to the vapor space in BOTH balance equations
+    (`V_vap → V_vap + V_loop` in M_v, D, and ṁ): as P climbs the loop coil densifies and
+    stores refrigerant drawn from the column. DECISION RECORDED (the memo allowed either):
+    LUMPED over moving-boundary because (i) the quasi-static Pe(Q) inversion already carries
+    the loop's steady distribution at each suction; (ii) in-coil void-migration time constants
+    sit far below the macro cadence K·dt, so a moving boundary would resolve dynamics the
+    scheme cannot see; (iii) a moving boundary needs per-segment coil geometry no design-file
+    field supplies. Level inversion is UNCHANGED (the vessel column only — the loop volume is
+    not vessel free volume).
+  - Seeding: `Q₁ = Q₂ = Q_qs(P_seed)`; all knobs default 0 ⇒ the EXACT β limiting case
+    (assignment branches + additive zeros ⇒ bitwise, gate a). Hook warm starts unchanged
+    (β's expression verbatim). The β semi-implicit stabilization + slew clamp are inherited
+    unmodified (C_eff and V_vap growth only deepen the stabilizing denominator).
+  - γ energy ledger (research-grade honesty, gate b): per window, latent = ṁ·Δτ·h_fg;
+    pool+vapor sensible = (m·cp_f + M_v·cp_g)·(dT_sat/dP)·ΔP; wall sensible =
+    C_ev·(dT_sat/dP)·ΔP; defect = Q_net·Δτ − (latent + sensible + wall) — nonzero exactly
+    where the β-inherited semi-implicit correction and trust-region clamp bite; accumulated
+    into `gammaLatentJ / gammaPoolSensibleJ / gammaWallSensibleJ / gammaDefectJ` readouts.
+    The MASS ledger stays bitwise by the β construction (untouched).
+
+- **D-E9γ-4 Result, series, dump (present-IFF γ).** Series 1:1 with timeS, piecewise-constant
+  per window like the pool series: `gammaFilmAreaFrac` (fraction of submerged wetted-face area
+  in POST_CHF — equal-area faces, so a face-count fraction), `gammaQevapQsW` (the PRE-lag
+  quasi-static evaluation; on a γ march `poolQevapPumpedW` carries the DELIVERED lagged duty —
+  a γ-only meaning shift, recorded, invisible off-γ). Scalar readouts: `gammaFilmOnsetS`
+  (first series time with film area > 0), `gammaRewetS` (first return to 0 after onset),
+  `gammaPeakFilmAreaFrac`, + the four ledger scalars. `gammaRegime`: per macro boundary that
+  rebuilt a window BC, the per-face regime byte-array (the re-march contract's state,
+  in-memory). CLI dump gains a `gamma` object present-IFF γ: the two series, the scalars, and
+  per-boundary regime records serialized compactly as {stepIndex, postChfFaces, hash}
+  (FNV-1a over the regime bytes — byte-replay-gated). Frozen and β dumps byte-identical (no key).
+
+- **D-E9γ-5 Keyframe / re-march contract (regime state rides it).** planKeyframes unchanged
+  (γ rides the dynamic macro-boundary restriction). `remarchFieldAtStep` on a γ march replays
+  the stored pool series (β verbatim) AND the STORED regime records: each window's Robin
+  rebuild reads the regime bytes at that boundary — transitions are NEVER re-evaluated on a
+  scrub — plus the boiling curve re-derived from the stored window P through the same
+  SatInterp. Byte-equality holds by the shared-solveStep argument extended with
+  shared-curve + stored-regime (ctest-pinned incl. re-marches spanning regime flips). A γ
+  re-march whose result lacks the covering regime records returns empty (malformed/foreign
+  result — the existing refusal shape).
+
+- **D-E9γ-6 App plumbing.** `PlateTransientConfig` gains `gammaEnabled` + optional knobs;
+  parse under the malformed-stays-absent rule (`enabled` must be literal true; knobs adopt
+  finite values only) + writer emits the block present-IFF enabled, right after `pool` (same
+  canonicalization class as the β pool block: an explicit-disabled foreign block canonicalizes
+  to absent — the recorded B-2 posture). ONE shared lowering (`lowerTransientSpec`) extended;
+  CLI `--transient-gamma` (test-infra: enables γ with default knobs, the
+  --transient-duration pattern); the SolverThread worker is UNTOUCHED (γ state rides
+  TransientResult through the existing shared result handle — the N-10 seam).
+
+- **D-E9γ-7 UI (minimal, native-only).** Transient panel: γ toggle ("Film boiling + loop
+  dynamics (γ)") with an EXPERIMENTAL badge + research-grade hint, enabled only when the pool
+  posture is Dynamic; the knobs are design-file-only and ride the draft FAITHFULLY with no UI
+  fields (the F-5 maxStepCellProduct pattern — Run never drops or rewrites them). Chart: the
+  film-boiling episode(s) drawn as translucent overlay band(s) labeled "FILM (EXPERIMENTAL)"
+  — a pure `filmEpisodeSpans(timeS, filmAreaFrac)` helper in tj_chart_model (ctest-pinned)
+  feeds the painter. Results section: γ rows (film onset / peak film area / re-wet / ledger
+  defect) under an EXPERIMENTAL-badged header row, tooltips carrying the research-grade
+  caveats. Scrubber status line gains the shownStep film fraction (the docket-#2 coherence
+  rule, read from the shared result handle at shownStep — never lastStep leakage).
+
+- **D-E9γ-8 Validation gates (γ).**
+  (a) Limiting-case tie-back: γ ON, all knobs 0, sub-CHF dynamic rig ⇒ every temperature AND
+      pool series BYTE-EQUAL to the β march of the same rig (documented tolerance = 0 — the
+      memo's "within documented tolerance" strengthened to bitwise) — ctest.
+  (b) γ energy-conservation ledger: the reservoir identity re-derived in-test from the dump
+      series closes against the accumulated scalars, |gammaDefectJ| bounded (documented
+      fraction of the moved energy) on a mild rig, and the mass ledger stays bitwise — ctest.
+  (c) Regime-switch hysteresis sanity: a synthetic CHF-hover rig (duty tuned so hot faces sit
+      at ratio ≈ 1) must NOT flip regimes every window — total flips bounded — ctest.
+  (d) Byte-replay across runs + thread counts for a γ march WITH film flips (all series +
+      regime records byte-equal), and ring-vs-seed re-march byte-equality across flip
+      boundaries — ctest; the CLI replay gate exercises γ whenever the design enables it.
+  (e) Cancel mid-γ-march: well-formed partial (γ series 1:1 with timeS, regime records only
+      for completed boundaries) — ctest.
+  (f) The acceptance scenario: the user's XOC rig (600 W/30 s spike), dynamic pool + γ ON —
+      the post-CHF story (film onset against β's t = 17.7 s crossing, the honest Tj excursion
+      magnitude, re-wet or not on recovery), dump saved as the lane proof artifact and
+      narrated in the lane report.
+  (g) Golden family +1: `plate-e9-gamma-film` (floodedPool samplePlate, dynamic + γ, a
+      CHF-crossing pulse with re-wet) — the E7ζ precedent DOES golden experimental features
+      (plate-sc-sco2 / plate-sc-sco2-mild are committed goldens carrying SC_EXPERIMENTAL), so
+      γ gets one committed case: web 42 → 43 (steady seed fixture), `kE9FamilyCount` 4 → 5,
+      the e9 transient-block parser extended DELIBERATELY for the gamma spec keys. All 42
+      existing goldens byte-frozen; any pre-existing golden shift = STOP AND REPORT.
+  Plus the full union battery, SEQUENTIAL under gate-lock, and the flag-off byte-identity
+  proofs: the committed α AND β proof-rig dumps re-marched under the final γ build must be
+  `fc /b`-identical to their committed artifacts.
+
+- **D-E9γ-9 Honest non-scope (recorded).** No subcooled-film or transition-boiling wetting
+  fraction model; no radiation term in the film branch (cryogenic ΔT keeps it small — bounded
+  and recorded, not modeled); no vapor-blanket/geometry interaction (each face switches
+  independently); no compressor envelope/short-cycle protection dynamics (the turndown clamp
+  is inherited from β); TRANSIENT_POOL_DRYOUT still aborts (the regime switch handles LOCAL
+  film patches on a wetted plate, not global inventory exhaustion); bath pots remain excluded
+  (D-E9β-1). cp(T) (α risk #1) and the vessel-volume field (β follow-up) still apply to every
+  γ number — the badges ride every march.
