@@ -56,6 +56,13 @@ void drawTransientResultsSection(const TransientLiveData& live) {
     for (const TransientResultRow& r : rows) {
       panel::resRow(r.label, r.value, toneColor(r.tone),
                     r.tooltip.has_value() ? r.tooltip->c_str() : nullptr);
+      // [QW-9] visible caveat caption under the row (muted, wrapped across the value column).
+      if (r.caption.has_value()) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TableNextColumn();
+        panel::styledWrapped(*r.caption, panel::kMuted);
+      }
     }
     ImGui::EndTable();
   }

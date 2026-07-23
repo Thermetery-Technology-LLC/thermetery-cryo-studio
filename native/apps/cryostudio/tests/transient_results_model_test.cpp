@@ -91,6 +91,20 @@ int main() {
     const TransientResultRow* above = find(rows, "Time above limit");
     check(above != nullptr && above->tone == TransientTone::Warning, "rows: time-above warning");
     check(find(rows, "Junction limit") != nullptr, "rows: junction limit shown");
+    // [QW-9] the cp-300K caveat is a VISIBLE caption on both limit rows (promoted, not moved:
+    // the fuller tooltip stays), and captions do not leak onto unrelated rows.
+    check(ttl != nullptr && ttl->caption.has_value() &&
+              ttl->caption->find("300 K") != std::string::npos &&
+              ttl->caption->find("LATE") != std::string::npos,
+          "rows: time-to-limit carries the visible cp-300K caption");
+    check(ttl != nullptr && ttl->tooltip.has_value(),
+          "rows: the promotion keeps the fuller tooltip");
+    check(above != nullptr && above->caption.has_value() &&
+              above->caption->find("300 K") != std::string::npos,
+          "rows: time-above-limit carries the visible cp-300K caption");
+    const TransientResultRow* peak = find(rows, "Peak T_j");
+    check(peak != nullptr && !peak->caption.has_value(),
+          "rows: captions do not leak onto unrelated rows");
   }
 
   // ---- E9/β pool rows (present-IFF hasPool) -------------------------------------------------
@@ -233,6 +247,9 @@ int main() {
     const TransientResultRow* ttl = find(rows, "Time to limit");
     check(ttl != nullptr && ttl->value == "not reached" && ttl->tone == TransientTone::Ok,
           "rows: limit not reached → Ok");
+    check(ttl != nullptr && ttl->caption.has_value() &&
+              ttl->caption->find("300 K") != std::string::npos,
+          "rows: [QW-9] not-reached branch also carries the visible cp-300K caption");
   }
 
   // ---- CHF + cancelled --------------------------------------------------------------------

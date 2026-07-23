@@ -13,8 +13,10 @@ namespace {
 namespace ca = cryo::app;
 
 TransientResultRow row(std::string label, std::string value, TransientTone tone,
-                       std::optional<std::string> tooltip = std::nullopt) {
-  return TransientResultRow{std::move(label), std::move(value), tone, std::move(tooltip)};
+                       std::optional<std::string> tooltip = std::nullopt,
+                       std::optional<std::string> caption = std::nullopt) {
+  return TransientResultRow{std::move(label), std::move(value), tone, std::move(tooltip),
+                            std::move(caption)};
 }
 }  // namespace
 
@@ -43,18 +45,25 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
   rows.push_back(row("Time of peak", ca::fmtTimeToDry(s.peakTimeS), TransientTone::Default));
 
   // --- junction-limit diagnostics ---
+  // [QW-9] the cp-300K late-read caveat is PROMOTED from hover-only to a visible caption under
+  // each limit row (audit T1-F6 — for a sub-zero rig it is the load-bearing caveat). The
+  // tooltips keep the fuller text.
   if (s.hasJunctionLimit) {
     rows.push_back(row("Junction limit", ca::fmtT(s.junctionLimitK), TransientTone::Default));
     if (s.timeToLimitS.has_value()) {
       rows.push_back(row("Time to limit", ca::fmtTimeToDry(*s.timeToLimitS), TransientTone::Critical,
                          "When the junction first crossed the limit. cp is the 300 K constant: "
                          "below ~250 K the modeled rise is slower than reality, so this reads "
-                         "LATE — an optimistic upper bound, not a conservative margin."));
+                         "LATE — an optimistic upper bound, not a conservative margin.",
+                         "cp is the 300 K constant — below ~250 K this reads LATE (an "
+                         "optimistic upper bound, not a conservative margin)."));
     } else {
       rows.push_back(row("Time to limit", "not reached", TransientTone::Ok,
                          "The junction stayed under the limit for the whole march. cp is the "
                          "300 K constant: below ~250 K the modeled rise is slower than reality, "
-                         "so a near-miss can still cross in reality."));
+                         "so a near-miss can still cross in reality.",
+                         "cp is the 300 K constant — a near-miss here can still cross in "
+                         "reality."));
     }
     if (s.timeAboveLimitS.has_value()) {
       const double above = *s.timeAboveLimitS;
@@ -63,7 +72,9 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                          "Total time the junction spent above the limit. cp is the 300 K "
                          "constant, so this is phase-dependent: an episode still above the "
                          "limit at the end of the horizon UNDER-reads (optimistic); it is "
-                         "conservative only when the episode ends by cool-down in the run."));
+                         "conservative only when the episode ends by cool-down in the run.",
+                         "cp is the 300 K constant — an episode still above the limit at the "
+                         "horizon's end UNDER-reads."));
     }
   }
 

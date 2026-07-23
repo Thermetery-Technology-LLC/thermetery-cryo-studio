@@ -73,6 +73,11 @@ struct TransientResultRow {
   std::string value;
   TransientTone tone{TransientTone::Default};
   std::optional<std::string> tooltip;
+  /// [QW-9] Visible one-line caption rendered UNDER the row (muted, wrapped) — for caveats too
+  /// load-bearing to live hover-only (the cp-300K late-read caveat on the junction-limit rows;
+  /// audit T1-F6). The tooltip keeps the fuller text; the caption is the promotion, never a
+  /// replacement.
+  std::optional<std::string> caption;
 };
 
 /// Energy formatter (J → J / kJ / MJ) — kept transient-local (units.ts has no energy helper) and
