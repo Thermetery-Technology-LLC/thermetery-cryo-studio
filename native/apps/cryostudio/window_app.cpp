@@ -1187,6 +1187,19 @@ void drawPlateLabView(ShellState& st) {
 
     ImGui::SameLine();
     if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0))) {
+      // [QW-10] transient-open affordance in the NATIVE view composition (this function), NOT
+      // in the mirrored panel files: the transient feature reads exactly the load map drawn
+      // below, so it becomes discoverable where its data lives (audit T1-F1/P1). The web twin
+      // has no transient feature by design (D-E9-2/12), so no mirror is owed.
+      if (ImGui::Button(st.transient.open ? "Transient load \xE2\x80\x94 window open"
+                                          : "Transient load\xE2\x80\xA6")) {
+        st.transient.open = true;
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Open the Transient load window (also in the Simulate menu): per-source power "
+            "profiles over these load-map sources + a T_j(t) march of this rig.");
+      }
       cryostudio::ui::drawLoadMapEditor(st.app, st.platelab);
       cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
     }
