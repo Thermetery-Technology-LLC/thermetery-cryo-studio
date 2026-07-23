@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "cryo/app/engine_coordinator.hpp"       // EngineJobToken (F-3 run-generation stamps)
 #include "cryo/app/plate_transient_config.hpp"   // PlateSourcePowerProfile (the persisted store)
 #include "ui/platelab/plate_viewport_model.hpp"  // PlateViewportState (ImGui-free)
 
@@ -173,6 +174,26 @@ ScrubResolution resolveScrubStep(int step, const std::vector<int>& keyframeSteps
 /// Normalized slider tick positions (0..1) for a set of step indices (breakpoint + peak steps).
 /// Out-of-range steps are dropped; totalSteps <= 1 yields no ticks.
 std::vector<double> scrubberTickFractions(const std::vector<int>& steps, int totalSteps);
+
+// --------------------------------------------------------------------------------------------
+// Run-generation tokens (review F-3, MAJOR). Transient marches live OUTSIDE the engine-
+// coordinator claim system (recorded α posture: the shell keeps its own running flag), but
+// stale completions crossing a design load must still be attributable: the shell stamps every
+// submitTransient/submitScrub with a token minted here from a shell-owned monotonic counter and
+// adopts a TransientDone/ScrubDone ONLY when the echoed token matches the expected generation.
+// The generation space is DISJOINT from coordinator-issued tokens (top bit set, and the
+// coordinator's small monotonic generations can never reach it), so a transient-stamped
+// progress snapshot leaking into the steady forward path can never satisfy ownsEngineJob.
+// --------------------------------------------------------------------------------------------
+inline constexpr std::uint64_t kTransientTokenGenerationBit = 1ull << 63;
+
+/// The stamp for shell transient-run generation `generation` (>= 1; 0 is reserved for "none").
+cryo::app::EngineJobToken transientJobToken(std::uint64_t generation);
+
+/// True iff `token` is present and identifies exactly shell generation `generation`.
+/// generation == 0 ("no march/result expected") matches nothing — every completion is stale.
+bool transientTokenCurrent(const std::optional<cryo::app::EngineJobToken>& token,
+                           std::uint64_t generation);
 
 struct TransientScrubberState {
   int selectedStep{0};

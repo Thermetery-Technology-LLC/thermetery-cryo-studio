@@ -248,6 +248,28 @@ int main() {
     check(approx(bk[0], 3.0) && approx(bk[1], 7.0), "breakpointTimes: sorted union");
   }
 
+  // ---- F-3 run-generation tokens (review MAJOR — stale-result attribution) -----------------
+  {
+    const cryo::app::EngineJobToken t1 = transientJobToken(1);
+    const cryo::app::EngineJobToken t2 = transientJobToken(2);
+    check((t1.generation & kTransientTokenGenerationBit) != 0,
+          "token: minted in the disjoint (top-bit) generation space");
+    check(!(t1 == t2), "token: distinct generations mint distinct tokens");
+    // The coordinator's generations are small monotonic integers — a coordinator token can
+    // never equal a transient stamp, so a leaked snapshot can never satisfy ownsEngineJob.
+    const cryo::app::EngineJobToken coordinatorish{cryo::app::EngineJobKind::Plate, 1};
+    check(!(t1 == coordinatorish), "token: never collides with a coordinator-issued token");
+
+    check(transientTokenCurrent(t1, 1), "tokenCurrent: matching generation adopts");
+    check(!transientTokenCurrent(t1, 2), "tokenCurrent: a stale generation is dropped");
+    check(!transientTokenCurrent(std::nullopt, 1), "tokenCurrent: a token-less completion drops");
+    check(!transientTokenCurrent(t1, 0),
+          "tokenCurrent: generation 0 (nothing expected — e.g. right after a design load) "
+          "adopts NOTHING");
+    check(!transientTokenCurrent(coordinatorish, 1),
+          "tokenCurrent: a foreign (coordinator-space) token is never adopted");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

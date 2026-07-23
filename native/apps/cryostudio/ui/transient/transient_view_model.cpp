@@ -323,6 +323,20 @@ std::optional<int> takeScrubRequest(TransientScrubberState& state) {
 }
 
 // --------------------------------------------------------------------------------------------
+// Run-generation tokens (review F-3) — see the header for the disjoint-space rationale.
+// --------------------------------------------------------------------------------------------
+
+cryo::app::EngineJobToken transientJobToken(std::uint64_t generation) {
+  return cryo::app::EngineJobToken{cryo::app::EngineJobKind::Plate,
+                                   kTransientTokenGenerationBit | generation};
+}
+
+bool transientTokenCurrent(const std::optional<cryo::app::EngineJobToken>& token,
+                           std::uint64_t generation) {
+  return generation != 0 && token.has_value() && *token == transientJobToken(generation);
+}
+
+// --------------------------------------------------------------------------------------------
 // Profile store accessors (LABEL-keyed — repointed onto the persisted store at E9α integration)
 // --------------------------------------------------------------------------------------------
 namespace {

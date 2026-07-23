@@ -774,9 +774,9 @@ cryo::PlateSimInput sampleInput() {
 
 // E9/α: the transient run + scrub mailboxes (submitTransient / takeTransientResult /
 // requestTransientCancel / submitScrub / takeScrubResult). This gate proves the MAILBOX transport
-// + token + busy plumbing end-to-end; the march physics is Lane B's engine test, and runTransient
-// is a not-implemented STUB in this build, so the published result/field content is not asserted
-// (only that a result publishes, the token round-trips, and cancel never wedges the transport).
+// + token + busy plumbing end-to-end (the march physics itself is Lane B's engine test), plus
+// the F-3 stale-context guard: a scrub is served only when its token matches the retained
+// march's; a mismatched (cross-run-generation) scrub is refused with an EMPTY field.
 // COOLPROP-FREE: an E0 (internalChannels, no channels) rig needs no pool seed table.
 void checkTransientMailbox() {
   cryostudio::SolverThread solver;
@@ -813,6 +813,23 @@ void checkTransientMailbox() {
   }
   check(scrub.has_value() && scrub->stepIndex == 0 && scrub->field != nullptr,
         "the scrub mailbox publishes a ScrubDone with the requested index and a field handle");
+  check(scrub.has_value() && scrub->field != nullptr && !scrub->field->empty(),
+        "a scrub presenting the retained march's token is SERVED (non-empty field)");
+
+  // F-3 stale-context guard (review MAJOR): a scrub minted for a DIFFERENT run generation —
+  // the shape of a scrub crossing a design load — must be answered with the EMPTY refusal
+  // shape, never the retained march's physics.
+  const cryo::app::EngineJobToken staleToken{cryo::app::EngineJobKind::Plate, 92};
+  solver.submitScrub(0, staleToken);
+  std::optional<cryostudio::SolverThread::ScrubDone> staleScrub;
+  for (int i = 0; i < 20000 && !staleScrub; ++i) {
+    staleScrub = solver.takeScrubResult();
+    if (!staleScrub) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  check(staleScrub.has_value() && staleScrub->field != nullptr && staleScrub->field->empty(),
+        "a scrub whose token mismatches the retained march's run generation is refused EMPTY");
+  check(staleScrub.has_value() && staleScrub->token == std::optional(staleToken),
+        "the refused scrub still echoes its own token (the drain drops it by generation)");
 
   // Cancel is idempotent and never wedges the transport: a fresh submit auto-clears the flag.
   solver.requestTransientCancel();

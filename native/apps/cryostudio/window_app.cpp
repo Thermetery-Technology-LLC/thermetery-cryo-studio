@@ -163,6 +163,14 @@ struct ShellState {
     // The scrubbed field adapted to a PlateSimResult for the field-agnostic viewport.
     std::shared_ptr<const cryo::PlateSimResult> scrubbedResult;
     int scrubbedStep{-1};
+    // F-3 run-generation attribution (review MAJOR): every submitTransient/submitScrub is
+    // stamped with transientJobToken(generation); a TransientDone/ScrubDone echoing a
+    // non-current token is DROPPED by the drain, and a design load zeroes the expected
+    // generations — stale physics from a previous design can never present as the loaded
+    // rig's. `nextGeneration` is monotonic and never reset, so generations are never reused.
+    uint64_t nextGeneration{1};       ///< mint source for the next submit
+    uint64_t submittedGeneration{0};  ///< generation of the in-flight march (0 = none)
+    uint64_t resultGeneration{0};     ///< generation of the adopted result (0 = none)
   } transientRun;
 
   // N8 Workshop 3D -----------------------------------------------------------------------------
@@ -186,6 +194,10 @@ struct ShellState {
 void flushWorkshopWrites(ShellState& st) {
   if (st.workshopUi.writeback) st.workshopUi.writeback->flushAll();
 }
+
+// E9/α F-3: transient lifecycle across design loads (defined after seedDraftFromConfig below;
+// forward-declared here because the load actions are wired before the transient seam).
+void resetTransientForDesignLoad(ShellState& st);
 
 // Reverse-order cleanup for every return path after ImGui setup begins. GpuWindow is declared
 // before this guard, so the backend/context always disappear before the Vulkan window/device.
@@ -386,6 +398,11 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
       showFileError(st, lr.error);
     } else {
       st.chrome.loadError.clear();
+      // F-3 (review MAJOR): the store is load-authoritative (plate.transient/transientProfiles
+      // re-read, steady result cleared) but the SHELL retains transient run/scrub/draft state —
+      // clear it and invalidate in-flight completions so design A's march can never present,
+      // scrub, or persist inside design B's session.
+      resetTransientForDesignLoad(st);
       st.app.setView(cryo::app::AppView::Builder);
     }
   };
@@ -399,6 +416,9 @@ cryostudio::ui::ChromeActions makeChromeActions(ShellState& st) {
     if (demo == nullptr) return;
     flushWorkshopWrites(st);
     st.app.setGraph(demo->nodes, demo->edges);  // copies (setGraph is by-value + moves internally)
+    // F-3: a demo load replaces the working design the same way a file load does — the shell's
+    // transient state must not survive it either.
+    resetTransientForDesignLoad(st);
     st.app.setView(cryo::app::AppView::Builder);
   };
 
@@ -607,6 +627,44 @@ void seedDraftFromConfig(cryostudio::ui::TransientSpecDraft& d,
   d = cryostudio::ui::normalizeSpecDraft(d);
 }
 
+// F-3 (review MAJOR): a successful loadDesign/loadDemo replaces the working design; every piece
+// of shell-retained transient state describes the PREVIOUS design and must go with it:
+//  - display state (result/summary/chart/warnings/scrubbed field) — else stale physics renders
+//    as if it were the new rig's;
+//  - the scrubber — else moving it re-marches the OLD design on the worker (the worker-side
+//    token guard now also refuses that, see SolverThread::submitScrub);
+//  - the spec DRAFT — else the next Run persists design A's spec into design B's file (the
+//    draft otherwise reseeds only on a window-open TRANSITION, which a load does not cause);
+//  - the expected generations — else a march/scrub in flight during the load completes
+//    afterwards and is adopted as fresh. nextGeneration is deliberately NOT reset (no reuse).
+void resetTransientForDesignLoad(ShellState& st) {
+  ShellState::TransientRunState& run = st.transientRun;
+  run.running = false;
+  run.result.reset();
+  run.summary = {};
+  run.haveSummary = false;
+  run.error.reset();
+  run.warningLines.clear();
+  run.submittedJunctionLimitK.reset();
+  run.submittedBreakpointTimes.clear();
+  run.timeS.clear();
+  run.series.clear();
+  run.keyframeSteps.clear();
+  run.tickSteps.clear();
+  run.peakStep = -1;
+  run.scrubbedResult.reset();
+  run.scrubbedStep = -1;
+  run.submittedGeneration = 0;  // 0 never matches a minted token — in-flight completions drop
+  run.resultGeneration = 0;
+  st.transient.scrubber = {};
+  // Reseed the editable draft from the NEWLY loaded design's persisted config (engine defaults
+  // when the file carries no transient block) — window open or not.
+  st.transient.spec = {};
+  if (st.app.plate.transient.has_value()) {
+    seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
+  }
+}
+
 // Adapt a full-grid f64 field (a keyframe or a scrub re-march) to a PlateSimResult the
 // field-agnostic viewport can draw: the march's finalized lastStep provides grid/solid/
 // decoration; T swaps to the requested step's field (f32 on publish — the T contract). The
@@ -661,15 +719,43 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     tin.plate = std::move(*input);
     tin.profiles = cryostudio::lowerTransientProfiles(st.app.plate.transientProfiles);
     cryo::plate::TransientSpec spec = cryostudio::lowerTransientSpec(*st.app.plate.transient);
-    st.transientRun.running = true;
-    st.transientRun.error.reset();
-    st.transientRun.submittedJunctionLimitK = spec.junctionLimitK;
-    st.transientRun.submittedBreakpointTimes = cryostudio::ui::transientBreakpointTimes(
+    ShellState::TransientRunState& run = st.transientRun;
+    run.running = true;
+    run.error.reset();
+    // F-9 (review MINOR): clear the PREVIOUS march's display state NOW — otherwise the progress
+    // overlay scales the new march's pct onto the old run's step count ("step 240/481" in a
+    // 48-step march) and the chart/results/scrubber keep serving run 1's data unmarked while
+    // run 2 marches. totalSteps = 0 makes the overlay fall back to the honest "t = … s" note.
+    run.result.reset();
+    run.summary = {};
+    run.haveSummary = false;
+    run.warningLines.clear();
+    run.timeS.clear();
+    run.series.clear();
+    run.keyframeSteps.clear();
+    run.tickSteps.clear();
+    run.peakStep = -1;
+    run.scrubbedResult.reset();
+    run.scrubbedStep = -1;
+    run.resultGeneration = 0;  // the previous result is gone; scrubs against it are over
+    st.transient.scrubber = {};
+    // F-3: stamp this march with a fresh run generation; the drain adopts ONLY a completion
+    // echoing this token, and the worker retains it to guard scrub servicing.
+    run.submittedGeneration = run.nextGeneration++;
+    run.submittedJunctionLimitK = spec.junctionLimitK;
+    run.submittedBreakpointTimes = cryostudio::ui::transientBreakpointTimes(
         st.app.plate.transientProfiles, spec.durationS);
-    st.solver.submitTransient(std::move(tin), std::move(spec));
+    st.solver.submitTransient(std::move(tin), std::move(spec),
+                              cryostudio::ui::transientJobToken(run.submittedGeneration));
   };
   controller.cancel = [&st]() { st.solver.requestTransientCancel(); };
-  controller.requestScrub = [&st](int step) { st.solver.submitScrub(step); };
+  controller.requestScrub = [&st](int step) {
+    // F-3: scrubs are stamped with the ADOPTED result's generation — no adopted result, no
+    // scrub (and the worker refuses a token that does not match its retained march anyway).
+    if (st.transientRun.resultGeneration == 0) return;
+    st.solver.submitScrub(step,
+                          cryostudio::ui::transientJobToken(st.transientRun.resultGeneration));
+  };
   // CSV import (Lane B's compileCsvProfile is REAL post-merge): file dialog → read → canonical
   // deterministic resample onto t_k = k·dtMax (+ exact end node). The RESAMPLED PWL is returned;
   // the raw CSV is never stored. Failures surface through the chrome toast.
@@ -713,9 +799,18 @@ void drainTransientMailboxes(ShellState& st) {
   namespace cui = cryostudio::ui;
   ShellState::TransientRunState& run = st.transientRun;
 
-  if (std::optional<cryostudio::SolverThread::TransientDone> done =
-          st.solver.takeTransientResult()) {
+  std::optional<cryostudio::SolverThread::TransientDone> done = st.solver.takeTransientResult();
+  // F-3 (review MAJOR): adopt ONLY the completion of the march this shell submitted for the
+  // CURRENT design. A march in flight across a design load (or any token-less/foreign
+  // completion) is DROPPED — cross-design result attribution is the failure class the steady
+  // path's token discipline exists to prevent.
+  if (done.has_value() &&
+      !cryostudio::ui::transientTokenCurrent(done->token, run.submittedGeneration)) {
+    done.reset();
+  }
+  if (done) {
     run.running = false;
+    run.resultGeneration = run.submittedGeneration;
     run.result = done->result;
     run.haveSummary = false;
     run.error.reset();
@@ -831,9 +926,20 @@ void drainTransientMailboxes(ShellState& st) {
   }
 
   if (std::optional<cryostudio::SolverThread::ScrubDone> sd = st.solver.takeScrubResult()) {
-    if (run.result && run.result->ok && sd->field && !sd->field->empty()) {
-      run.scrubbedResult = adaptScrubbedField(*run.result, *sd->field);
-      run.scrubbedStep = static_cast<int>(sd->stepIndex);
+    // F-3: a scrub response is adopted only for the CURRENT adopted result's generation — a
+    // re-march of a previous design (or previous run) must never paint this session's viewport.
+    if (cryostudio::ui::transientTokenCurrent(sd->token, run.resultGeneration) && run.result &&
+        run.result->ok) {
+      if (sd->field && !sd->field->empty()) {
+        run.scrubbedResult = adaptScrubbedField(*run.result, *sd->field);
+        run.scrubbedStep = static_cast<int>(sd->stepIndex);
+      } else {
+        // Review B-1 (verified with F-3): an EMPTY field is the worker's refusal shape (no
+        // retained run / invalid index). Clear the pending indicator so "re-marching…" cannot
+        // stick forever on a refused scrub.
+        st.transient.scrubber.remarchInFlight = false;
+        st.transient.scrubber.pendingScrubStep.reset();
+      }
     }
   }
 
@@ -861,8 +967,14 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   live.running = run.running;
   if (run.running) {
     cryostudio::SolverThread::ProgressSnapshot p = st.solver.progressSnapshot();
-    live.progressPct = p.pct;
-    live.progressNote = std::move(p.note);
+    // F-10 (rides F-3's tokens): the progress slot is SHARED across every worker job — a
+    // co-pending steady/cycle solve's publishes (or a steady submit's blanking) must not paint
+    // the transient bar. Adopt only snapshots stamped with the in-flight march's token; an
+    // unmatched snapshot leaves the bar indeterminate until the march's next per-step publish.
+    if (cryostudio::ui::transientTokenCurrent(p.token, run.submittedGeneration)) {
+      live.progressPct = p.pct;
+      live.progressNote = std::move(p.note);
+    }
   }
   live.totalSteps = static_cast<int>(run.timeS.size());
   live.summary = run.haveSummary ? &run.summary : nullptr;

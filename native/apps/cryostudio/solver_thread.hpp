@@ -235,7 +235,10 @@ class SolverThread {
   // keyframe at/below it of the LAST completed transient run (a deterministic pure function per
   // cryo::plate::remarchFieldAtStep — byte-equal to the original march's field there). The worker
   // retains that run's (input, spec, result) replay context worker-confined; a scrub before any
-  // completed run, or an invalid index, yields an EMPTY field.
+  // completed run, or an invalid index, yields an EMPTY field. Stale-context guard (review F-3):
+  // `token` must EQUAL the token of the retained march's submit (both-nullopt counts as equal) or
+  // the scrub likewise yields an EMPTY field — a replay context retained for a previous run
+  // generation (e.g. across a design load) can never service a newer scrub.
   void submitScrub(int64_t stepIndex, std::optional<cryo::app::EngineJobToken> token = std::nullopt);
 
   struct ScrubDone {
@@ -379,6 +382,10 @@ class SolverThread {
   cryo::plate::TransientSpec lastTransientSpec_;
   std::optional<cryo::SatTable> lastTransientTable_;
   std::shared_ptr<const cryo::plate::TransientResult> lastTransientResult_;
+  // Token of the retained march's submit (review F-3): scrub requests are serviced ONLY when
+  // their token equals this one, so a stale replay context can never answer a scrub minted for
+  // a different run generation. Worker-thread-only, like the rest of the retained context.
+  std::optional<cryo::app::EngineJobToken> lastTransientToken_;
 
   // cycle mailbox (N5.1)
   bool hasCycleJob_{false};

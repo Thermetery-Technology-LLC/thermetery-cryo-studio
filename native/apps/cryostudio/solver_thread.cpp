@@ -1053,6 +1053,7 @@ void SolverThread::run() {
       lastTransientSpec_ = transientSpec;
       lastTransientTable_ = std::move(seedTable);
       lastTransientResult_ = shared;
+      lastTransientToken_ = transientToken;  // F-3: scrubs must present this token to be served
       hasLastTransient_ = true;
 
       std::lock_guard<std::mutex> lk(m_);
@@ -1065,7 +1066,11 @@ void SolverThread::run() {
     // ---- scrub: re-march the full field at a series index from the retained last run (E9/α) ---
     if (doScrub) {
       std::vector<double> field;
-      if (hasLastTransient_ && lastTransientResult_) {
+      // F-3 stale-context guard: serve only a scrub minted for the retained march's run
+      // generation (token equality; both-nullopt = legacy token-less pairing). A context
+      // retained across a design load answers a new-generation scrub with the refusal shape
+      // (empty field), never the old design's physics.
+      if (hasLastTransient_ && lastTransientResult_ && scrubToken == lastTransientToken_) {
         field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,
                                                 *lastTransientResult_, scrubStep,
                                                 lastTransientTable_, conductionBackend(), 0);
