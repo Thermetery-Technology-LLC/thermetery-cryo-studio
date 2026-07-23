@@ -24,8 +24,9 @@
 #include <string>
 #include <vector>
 
-#include "cryo/conduction.hpp"  // ConductionBackend
-#include "cryo/types.hpp"       // PlateSimInput, PlateSimResult, SatTable, SimWarning
+#include "cryo/conduction.hpp"              // ConductionBackend
+#include "cryo/plate/channels/satTable.hpp" // SatSample (E9/γ boiling-curve inputs)
+#include "cryo/types.hpp"                   // PlateSimInput, PlateSimResult, SatTable, SimWarning
 
 namespace cryo::plate {
 
@@ -177,6 +178,44 @@ struct PoolDynamics {
   std::optional<double> turndownFloorW;
 };
 
+// --- E9/γ EXPERIMENTAL: reduced-order loop dynamics + film-boiling regime switch (D-E9γ) ----
+
+/// D-E9γ-1: the γ EXPERIMENTAL flag + research-grade knobs. `enabled == false` (the default /
+/// absent design-file block) ⇒ NOT ONE BYTE of change on any α/β path — γ code is guarded,
+/// never arithmetic-neutralized. Enabled requires pool.posture == Dynamic on a floodedPool rig
+/// (TRANSIENT_BAD_SPEC otherwise) and badges TRANSIENT_GAMMA_EXPERIMENTAL on every march.
+/// All-zero knobs are the exact β limiting case (gate D-E9γ-8a, bitwise); the film-boiling
+/// regime switch is always armed when enabled.
+struct TransientGammaSpec {
+  bool enabled{false};
+  double tauPulldownS{0};    ///< Compressor/control first-order lag on the pumped duty, s (0 = quasi-static).
+  double tauCondenserS{0};   ///< Condenser-side cascaded first-order lag, s (0 = none).
+  double evapWallJK{0};      ///< Lumped evaporator-wall capacity riding T_sat, J/K (0 = none).
+  double loopVaporVolM3{0};  ///< Lumped two-phase loop inventory as an effective vapor volume, m³ (0 = none).
+  double rewetFraction{0.90};  ///< Re-wet deadband: a POST_CHF face re-wets at ΔT ≤ f·ΔT_CHF (0 < f < 1).
+};
+
+/// D-E9γ-2: the boiling curve of record at one window pool state (all inputs from the march's
+/// SatInterp; g = 9.81, the house constant). Exposed so the ctest can pin the branch values.
+struct GammaBoilingCurve {
+  double cooperK{0};  ///< Cooper prefactor at this P (the β closure's K).
+  double qCHF{0};     ///< Zuber flat-plate CHF, W/m² (the β anchor, re-derived per window).
+  double dTchf{0};    ///< Cooper superheat at the CHF point: q_CHF^0.33 / K.
+  double qMin{0};     ///< Zuber/Berenson minimum film-boiling flux, W/m².
+  double dTmfb{0};    ///< Berenson minimum-film-boiling (Leidenfrost) superheat, K
+                      ///< (guarded ≥ 1.05·dTchf so the transition branch is well-formed).
+};
+
+/// Build the γ boiling curve at pool state P (Pa). `molarGramsPerMol` is the cooperPoolH unit
+/// trap (grams per mole). Pure, deterministic.
+GammaBoilingCurve gammaBoilingCurveAt(double P, double Pcrit, double molarGramsPerMol,
+                                      const SatSample& sat);
+
+/// Post-CHF flux at superheat dT (> 0): FILM branch (dT ≥ dTmfb, q = qMin·(dT/dTmfb)^(3/4)),
+/// TRANSITION branch (dTchf < dT < dTmfb, log-log line (dTchf,qCHF)→(dTmfb,qMin)), deadband
+/// continuation (0 < dT ≤ dTchf, constant h = qCHF/dTchf). C⁰ at both junctions.
+double gammaPostChfFlux(const GammaBoilingCurve& c, double dT);
+
 struct TransientSpec {
   double durationS{0};  ///< March horizon, s (> 0, finite).
   TransientStepSpec step;
@@ -190,6 +229,9 @@ struct TransientSpec {
   /// E9/β (D-E9β-1): pool posture + macro cadence. Default-constructed ⇒ FROZEN ⇒ the α
   /// behavior byte-identical.
   TransientPoolSpec pool;
+  /// E9/γ (D-E9γ-1): EXPERIMENTAL reduced-order loop dynamics + film-boiling regime switch.
+  /// Default-constructed ⇒ OFF ⇒ the α/β behavior byte-identical.
+  TransientGammaSpec gamma;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -309,6 +351,30 @@ struct TransientResult {
   std::optional<double> loopCapacityW;       ///< stage-1 x (present IFF supplied via PoolDynamics)
   std::optional<double> poolCapacityExceededEnterS;    ///< first window start with Q̄_pool > x
   std::optional<double> poolCapacityExceededDurationS; ///< Σ window lengths with Q̄_pool > x
+  // --- E9/γ series + readouts (D-E9γ-4). Present-IFF spec.gamma.enabled on a dynamic march
+  // (EMPTY vectors / absent optionals otherwise — α and β dumps stay byte-identical). All
+  // EXPERIMENTAL (research-grade), badged TRANSIENT_GAMMA_EXPERIMENTAL on the march.
+  std::vector<double> gammaFilmAreaFrac;  ///< fraction of submerged wetted-face area in POST_CHF
+                                          ///< (piecewise-constant per macro window; 1:1 timeS)
+  std::vector<double> gammaQevapQsW;      ///< PRE-lag quasi-static Q_evap(P) (poolQevapPumpedW
+                                          ///< carries the DELIVERED lagged duty on a γ march)
+  std::optional<double> gammaFilmOnsetS;        ///< first series time with film area > 0
+  std::optional<double> gammaRewetS;            ///< first return to film area == 0 after onset
+  std::optional<double> gammaPeakFilmAreaFrac;  ///< max of the film-area series
+  // γ energy-conservation ledger (D-E9γ-3): reservoir shares per the scheme's own linearized
+  // accounting; defect = the semi-implicit-stabilization/trust-region residue (honesty readout).
+  std::optional<double> gammaLatentJ;        ///< Σ ṁ·Δτ·h_fg
+  std::optional<double> gammaPoolSensibleJ;  ///< Σ (m·cp_f + M_v·cp_g)·(dT_sat/dP)·ΔP
+  std::optional<double> gammaWallSensibleJ;  ///< Σ C_ev·(dT_sat/dP)·ΔP
+  std::optional<double> gammaDefectJ;        ///< Σ Q_net·Δτ − (latent + sensible + wall)
+  /// D-E9γ-5: per-face regime state AFTER the boundary update at each macro boundary that
+  /// rebuilt a window BC (0 = NUCLEATE, 1 = POST_CHF; indexed over the prep's wetted-face
+  /// ordering). The re-march REPLAYS these — transitions are never re-evaluated on a scrub.
+  struct GammaRegimeRecord {
+    int64_t stepIndex{0};
+    std::vector<uint8_t> faceRegime;
+  };
+  std::vector<GammaRegimeRecord> gammaRegime;
   /// The keyframe ring: decimated under frames.budgetBytes; ALWAYS retains the seed (step 0),
   /// every forced-node step (budget permitting — breakpoints thin deterministically only when
   /// they alone exceed the budget), and the peak-Tj step. Ascending stepIndex. DYNAMIC marches

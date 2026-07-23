@@ -150,6 +150,13 @@ struct MarchContext {
   // ratio > 0 and a positive seed peak flux.
   bool chfEvaluable{false};
   double qCHF{0};
+  // E9/γ (D-E9γ-1/2): EXPERIMENTAL state — engaged IFF spec.gamma.enabled (the schedule
+  // validated the flag: dynamic posture required, knobs finite). faceRegime is 1:1 with the
+  // prep's wetted-face ordering (0 = NUCLEATE, 1 = POST_CHF); gammaCurve is the CURRENT macro
+  // window's boiling curve.
+  bool gammaOn{false};
+  std::vector<uint8_t> faceRegime;
+  GammaBoilingCurve gammaCurve;
   std::vector<SimWarning> warnings;  ///< schedule + capability + prep + seed accumulations.
 };
 
@@ -291,6 +298,19 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
     return ctx;
   }
   ctx.rhoCp = *pin.material.density * *pin.material.cp;  // ρcp, J/(m³·K) — D-E9-6 seam
+  // E9/γ (D-E9γ-1): badge every γ march that clears the capability gate (the SC_EXPERIMENTAL
+  // pattern: on the result — including mid-march abort partials — absent on the spec/mode
+  // refusals above). The schedule already refused gamma+frozen and bad knobs.
+  if (spec.gamma.enabled) {
+    ctx.gammaOn = true;
+    ctx.warnings.push_back(
+        W("TRANSIENT_GAMMA_EXPERIMENTAL", WarningSeverity::Info,
+          "transient: gamma is EXPERIMENTAL (research-grade) — per-face film-boiling regime "
+          "switch (Cooper nucleate -> Zuber CHF -> transition/Berenson film with a re-wet "
+          "deadband) + reduced-order refrigerant-side dynamics (pulldown/condenser lags, "
+          "evaporator wall mass, lumped loop inventory). The correlations are literature "
+          "forms at research-grade confidence; every gamma readout is EXPERIMENTAL."));
+  }
   // The dominant α model bias, badged machine-readably on EVERY march (review F-4; the CHF
   // approximation already gets a per-march badge — the bigger bias must not ride prose only).
   // Direction (review F-1): constant 300 K cp OVERSTATES thermal mass at cryo temperatures.
@@ -480,7 +500,13 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
       // warnings, so no golden impact.
       ctx.warnings.push_back(W(
           "TRANSIENT_CHF_APPROX", WarningSeverity::Info,
-          spec.pool.posture == PoolPosture::Dynamic
+          ctx.gammaOn
+              ? "transient: the chfRatio series reports the ACTUAL peak submerged flux against "
+                "the Zuber CHF re-derived at each macro-window pool state. With the gamma "
+                "film-boiling regime switch armed, a post-CHF face's flux COLLAPSES onto the "
+                "transition/film curve, so the ratio can fall back below 1 while the wall "
+                "excursion continues — read it beside the gamma film-area series."
+              : spec.pool.posture == PoolPosture::Dynamic
               ? "transient: the chfRatio series is a QUASI-STATIC diagnostic — peak Robin flux "
                 "against the Zuber CHF re-derived at each macro-window pool state; within a "
                 "window the frozen-h flux grows linearly in superheat where real nucleate flux "
@@ -494,6 +520,9 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
                 "lands late (optimistic)."));
     }
   }
+  // E9/γ (D-E9γ-2): seed regime = all NUCLEATE (the seed IS the steady nucleate Picard by
+  // contract; a seed already above CHF flips at the first boundary — recorded).
+  if (ctx.gammaOn) ctx.faceRegime.assign(ctx.prep.faces.wetted.size(), 0);
   return ctx;
 }
 
@@ -644,6 +673,67 @@ std::vector<cc::RobinFace> rebuildPoolRobin(const MarchContext& ctx, const PoolG
     }
     // dT <= 0 ⇒ h stays 0: subcooled face, no Robin entry (the pinned flooded rule).
   }
+  FloodedRobinArgs ra;
+  ra.nx = grid.nx;
+  ra.ny = grid.ny;
+  ra.dx = grid.dx;
+  ra.wetted = &wetted;
+  ra.kminSolid = geom.kminSolid;
+  ra.kmaxSolid = geom.kmaxSolid;
+  ra.floodLevel = level;
+  ra.floodVaporH = geom.floodVaporH;
+  ra.Tsat = TsatNow;
+  ra.hFace = &h;
+  return buildFloodedRobin(ra);
+}
+
+/// E9/γ (D-E9γ-2): the γ Robin rebuild — evaluate the per-face regime transitions at this
+/// boundary (deadband hysteresis; a non-submerged face resets to NUCLEATE), then build h per
+/// branch: NUCLEATE faces byte-VERBATIM the β Cooper expression (a γ march whose faces never
+/// leave nucleate is bitwise the β march — gate D-E9γ-8a); POST_CHF faces ride the post-CHF
+/// curve. `regime` is IN-OUT and owned by the caller; the scrub re-march passes the STORED
+/// record with evalFlips = false (transitions are never re-evaluated on a scrub — D-E9γ-5).
+std::vector<cc::RobinFace> rebuildPoolRobinGamma(const MarchContext& ctx, const PoolGeom& geom,
+                                                 double level, double TsatNow,
+                                                 const GammaBoilingCurve& curve,
+                                                 const std::vector<double>& T,
+                                                 std::vector<uint8_t>& regime, bool evalFlips,
+                                                 double rewetFraction, double& filmFracOut) {
+  const VoxelGrid& grid = ctx.prep.grid();
+  const std::vector<int64_t>& wetted = ctx.prep.faces.wetted;
+  std::vector<double> h(wetted.size(), 0.0);
+  const double zLevel = floodedZLevel(geom.kminSolid, geom.kmaxSolid, grid.dx, level);
+  const std::vector<uint8_t> sub = classifySubmerged(grid.nx, grid.ny, grid.dx, wetted, zLevel);
+  int64_t nSub = 0, nFilm = 0;
+  for (std::size_t i = 0; i < wetted.size(); ++i) {
+    if (sub[i] != 1) {
+      // Dried face: falls to the vapor-space BC below; its regime resets — a re-submerge is a
+      // quench from the vapor space (recorded D-E9γ-2).
+      if (evalFlips) regime[i] = 0;
+      continue;
+    }
+    nSub++;
+    const double v = T[static_cast<std::size_t>(wetted[i])];
+    if (!std::isfinite(v)) continue;
+    const double dT = v - TsatNow;
+    if (evalFlips) {
+      if (regime[i] == 0) {
+        if (dT >= curve.dTchf) regime[i] = 1;  // the Cooper flux would exceed q_CHF
+      } else if (dT <= rewetFraction * curve.dTchf) {
+        regime[i] = 0;  // re-wet through the deadband (the Leidenfrost collapse, reduced)
+      }
+    }
+    if (regime[i] == 1) {
+      nFilm++;
+      if (dT > 0) h[i] = gammaPostChfFlux(curve, dT) / dT;
+      // dT <= 0 ⇒ h stays 0 (the pinned subcooled rule).
+    } else if (dT > 0) {
+      // Exact Cooper closure (flooded.cpp verbatim): q = (K·dT)^(1/0.33); h = q/dT.
+      const double q = std::pow(curve.cooperK * dT, 1 / 0.33);
+      h[i] = q / dT;
+    }
+  }
+  filmFracOut = nSub > 0 ? static_cast<double>(nFilm) / static_cast<double>(nSub) : 0.0;
   FloodedRobinArgs ra;
   ra.nx = grid.nx;
   ra.ny = grid.ny;
@@ -941,6 +1031,24 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
   const int64_t macroK = spec.pool.macroStepK.value_or(kTransientDefaultMacroStepK);
   if (poolDynamic && macroK < 1)
     return refuse("TRANSIENT_BAD_SPEC", "transient: pool.macroStepK must be >= 1");
+  // E9/γ (D-E9γ-1): the EXPERIMENTAL flag is a spec choice with hard validation — refuse,
+  // never guess or silently fall back.
+  if (spec.gamma.enabled) {
+    if (!poolDynamic)
+      return refuse("TRANSIENT_BAD_SPEC",
+                    "transient: gamma (film-boiling regime switch + reduced-order loop "
+                    "dynamics) requires pool.posture 'dynamic' — the gamma physics is "
+                    "meaningless against a frozen pool (D-E9gamma-1).");
+    const auto knobOk = [](double v) { return std::isfinite(v) && v >= 0; };
+    if (!knobOk(spec.gamma.tauPulldownS) || !knobOk(spec.gamma.tauCondenserS) ||
+        !knobOk(spec.gamma.evapWallJK) || !knobOk(spec.gamma.loopVaporVolM3))
+      return refuse("TRANSIENT_BAD_SPEC",
+                    "transient: gamma knobs (tauPulldownS / tauCondenserS / evapWallJK / "
+                    "loopVaporVolM3) must be finite and >= 0");
+    if (!(spec.gamma.rewetFraction > 0) || !(spec.gamma.rewetFraction < 1))
+      return refuse("TRANSIENT_BAD_SPEC",
+                    "transient: gamma.rewetFraction must lie strictly inside (0, 1)");
+  }
 
   // Bound profiles only force nodes; binding warnings surface here (the schedule is the
   // validator both entry points share).
@@ -1024,6 +1132,56 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
   }
   s.ok = true;
   return s;
+}
+
+// --------------------------------------------------------------------------------------------
+// E9/γ boiling curve (D-E9γ-2) — pure, deterministic. g = 9.81 (the house constant, the
+// zuberCHF spelling). Citations (research-grade, EXPERIMENTAL-badged end to end):
+//   - Zuber 1959: flat-plate CHF (the existing β anchor, re-derived per window).
+//   - Berenson, J. Heat Transfer 83:351 (1961): minimum film-boiling flux q_min and the
+//     minimum-film-boiling (Leidenfrost) superheat ΔT_MFB; the film branch is the
+//     Bromley/Berenson h ∝ ΔT^(−1/4) scaling ANCHORED at the MFB point (a documented simpler
+//     bound: C⁰ at the junction, no vapor-film length scale needed).
+//   - Incropera & DeWitt, Fundamentals of Heat and Mass Transfer §10.4: the classical
+//     boiling-curve construction (nucleate → CHF → transition → MFB → film).
+//   - Witte & Lienhard, Int. J. Heat Mass Transfer 25:771 (1982): transition-boiling
+//     hysteresis — the rationale for the re-wet deadband below the CHF-point superheat.
+// --------------------------------------------------------------------------------------------
+
+GammaBoilingCurve gammaBoilingCurveAt(double P, double Pcrit, double molarGramsPerMol,
+                                      const SatSample& sat) {
+  GammaBoilingCurve c;
+  constexpr double g = 9.81;
+  c.cooperK = cooperPoolH(P / Pcrit, molarGramsPerMol, 1);
+  c.qCHF = zuberCHF(sat.rhoF, sat.rhoG, sat.hfg, sat.sigma);
+  c.dTchf = std::pow(c.qCHF, 0.33) / c.cooperK;
+  const double drho = sat.rhoF - sat.rhoG;
+  const double rhoSum = sat.rhoF + sat.rhoG;
+  // Berenson q_min = 0.09·ρg·hfg·[σ·g·(ρf−ρg)/(ρf+ρg)²]^(1/4).
+  c.qMin = 0.09 * sat.rhoG * sat.hfg * std::pow(sat.sigma * g * drho / (rhoSum * rhoSum), 0.25);
+  // Berenson ΔT_MFB = 0.127·(ρg·hfg/kg)·[g(ρf−ρg)/(ρf+ρg)]^(2/3)·[σ/(g(ρf−ρg))]^(1/2)·
+  // [μg/(g(ρf−ρg))]^(1/3) — dimensionally K; every input carried by SatSample.
+  const double gd = g * drho;
+  const double dTmfb = 0.127 * (sat.rhoG * sat.hfg / sat.kG) *
+                       std::pow(gd / rhoSum, 2.0 / 3.0) * std::sqrt(sat.sigma / gd) *
+                       std::pow(sat.muG / gd, 1.0 / 3.0);
+  // Well-formedness guard (documented): the transition branch needs ΔT_MFB > ΔT_CHF.
+  c.dTmfb = dTmfb > 1.05 * c.dTchf ? dTmfb : 1.05 * c.dTchf;
+  return c;
+}
+
+double gammaPostChfFlux(const GammaBoilingCurve& c, double dT) {
+  if (!(dT > 0)) return 0.0;
+  if (dT >= c.dTmfb) return c.qMin * std::pow(dT / c.dTmfb, 0.75);  // FILM branch
+  if (dT > c.dTchf) {
+    // TRANSITION branch: the log-log line (ΔT_CHF, q_CHF) → (ΔT_MFB, q_min).
+    const double f =
+        (std::log(dT) - std::log(c.dTchf)) / (std::log(c.dTmfb) - std::log(c.dTchf));
+    return std::exp(std::log(c.qCHF) + f * (std::log(c.qMin) - std::log(c.qCHF)));
+  }
+  // Deadband continuation (only reachable inside the re-wet hysteresis band): constant h at
+  // the CHF-point value — C⁰ with the transition branch at ΔT_CHF.
+  return (c.qCHF / c.dTchf) * dT;
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1157,6 +1315,11 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     std::optional<double> exceededEnterS;
     double exceededDurS{0};
     double capacity{std::numeric_limits<double>::quiet_NaN()};
+    // E9/γ (D-E9γ-3/4): lag states, per-window film fraction, and the γ energy ledger —
+    // engaged IFF ctx.gammaOn (the β path takes none of these branches).
+    double gQs{0}, gLag1{0}, gLag2{0};
+    double gFilmFrac{0};
+    double gLatentJ{0}, gPoolSensJ{0}, gWallSensJ{0}, gDefectJ{0};
   } dp;
   if (poolDynamic) {
     // ctx guarantees a flooded rig (D-E9β-1 refusal) and the prep guard guarantees `table`.
@@ -1203,6 +1366,14 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       if (std::isfinite(qchf0) && qchf0 > 0) ctx.qCHF = qchf0;
       else ctx.chfEvaluable = false;
     }
+    // E9/γ (D-E9γ-3): seed the lag states at the seed quasi-static operating point (τ = 0
+    // knobs keep them pinned to it — the exact β limiting case) and the seed boiling curve.
+    if (ctx.gammaOn) {
+      dp.gQs = dp.Qpump;
+      dp.gLag1 = dp.gQs;
+      dp.gLag2 = dp.gQs;
+      ctx.gammaCurve = gammaBoilingCurveAt(dp.P, table->Pcrit, dp.geom.molarG, sat0);
+    }
   }
   const auto pushPoolRow = [&](double qPoolW) {
     R.poolPressurePa.push_back(dp.P);
@@ -1211,6 +1382,13 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     R.poolLevelFraction.push_back(dp.level);
     R.poolQpoolW.push_back(qPoolW);  // per-step instantaneous plate→pool heat
     R.poolQevapPumpedW.push_back(dp.Qpump);
+    // E9/γ (D-E9γ-4): the γ series ride 1:1 beside the pool series (present-IFF γ). On a γ
+    // march poolQevapPumpedW above carries the DELIVERED (lagged) duty; the PRE-lag
+    // quasi-static evaluation is its own series.
+    if (ctx.gammaOn) {
+      R.gammaFilmAreaFrac.push_back(dp.gFilmFrac);
+      R.gammaQevapQsW.push_back(dp.gQs);
+    }
   };
   // D-E9β-4: advance the pool state at a macro boundary (the 2×2 saturated closed-vessel
   // update), then rebuild the BC for the next window. Returns false ⇒ abort (partial, loud).
@@ -1242,9 +1420,14 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     const double dRhoG = (satHi.rhoG - satLo.rhoG) / (2 * delta);
     const double dTsatDp = (satHi.Tdew - satLo.Tdew) / (2 * delta);
     const double Vcol = dp.m / dp.rhoMix;
-    const double Vvap = std::max(dp.geom.profile.totalFreeVolume - Vcol, 0.0);
+    double Vvap = std::max(dp.geom.profile.totalFreeVolume - Vcol, 0.0);
+    // E9/γ (D-E9γ-3): the lumped loop inventory rides the vapor space as an effective extra
+    // saturated-vapor volume, and the evaporator wall mass rides C_eff. Guarded — the β path
+    // (γ off) takes no new arithmetic; γ-on zero knobs add bitwise zeros (gate D-E9γ-8a).
+    if (ctx.gammaOn) Vvap += spec.gamma.loopVaporVolM3;
     const double Mv = sat.rhoG * Vvap;
-    const double Ceff = dp.m * sat.cpF + Mv * sat.cpG;
+    double Ceff = dp.m * sat.cpF + Mv * sat.cpG;
+    if (ctx.gammaOn) Ceff += spec.gamma.evapWallJK;
     const double denomB = 1 - sat.rhoG / dp.rhoMix;
     const double D = sat.hfg * Vvap * dRhoG / denomB + Ceff * dTsatDp;
     if (!(denomB > 0) || !std::isfinite(D) || !(D > 0)) {
@@ -1292,6 +1475,19 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       return false;
     }
     if (Pnew > dp.peakP) dp.peakP = Pnew;
+    // E9/γ (D-E9γ-3): the energy-conservation ledger — reservoir shares per the scheme's own
+    // linearized accounting at the ACTUAL Ṗ taken; the defect is exactly the semi-implicit
+    // stabilization + trust-region residue (an honesty readout, → 0 at equilibrium).
+    if (ctx.gammaOn) {
+      const double dP = Pnew - dp.P;
+      const double dLat = mdot * dTau * sat.hfg;
+      const double dSens = (dp.m * sat.cpF + Mv * sat.cpG) * dTsatDp * dP;
+      const double dWall = spec.gamma.evapWallJK * dTsatDp * dP;
+      dp.gLatentJ += dLat;
+      dp.gPoolSensJ += dSens;
+      dp.gWallSensJ += dWall;
+      dp.gDefectJ += Qnet * dTau - (dLat + dSens + dWall);
+    }
     dp.P = Pnew;
     dp.m = mNew;
     dp.lastWindowQpool = Qpool;
@@ -1304,14 +1500,45 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       if (poolDyn != nullptr && poolDyn->cycleEval) {
         const PoolCycleEval ev =
             poolDyn->cycleEval(dp.P, dp.Qpump > 0 ? dp.Qpump : std::max(0.0, ctx.seedAppliedW));
-        dp.Qpump = ev.ok ? ev.QevapW : 0.0;
+        const double qs = ev.ok ? ev.QevapW : 0.0;
         dp.mdotLoop = ev.ok ? ev.mdotKgS : 0.0;
+        if (ctx.gammaOn) {
+          // E9/γ (D-E9γ-3): two cascaded first-order lags between the quasi-static evaluation
+          // and the DELIVERED pumped duty (compressor/control pulldown, condenser wall mass) —
+          // relaxed over the elapsed window. Zero τ takes the assignment branch, never limit
+          // arithmetic (the exact β limiting case, gate D-E9γ-8a).
+          dp.gQs = qs;
+          dp.gLag1 = spec.gamma.tauPulldownS > 0
+                         ? qs + (dp.gLag1 - qs) * std::exp(-dTau / spec.gamma.tauPulldownS)
+                         : qs;
+          dp.gLag2 = spec.gamma.tauCondenserS > 0
+                         ? dp.gLag1 +
+                               (dp.gLag2 - dp.gLag1) * std::exp(-dTau / spec.gamma.tauCondenserS)
+                         : dp.gLag1;
+          dp.Qpump = dp.gLag2;
+        } else {
+          dp.Qpump = qs;
+        }
       }
       const double xChar = characteristicQuality(dp.lastWindowQpool, dp.mdotLoop, satNew.hfg);
       dp.rhoMix = mixtureDensity(ziviVoidFraction(xChar, satNew.rhoG, satNew.rhoF), satNew.rhoF,
                                  satNew.rhoG);
       dp.level = levelFromMass(dp.geom.profile, dp.rhoMix, dp.m);
-      ctx.frozenRobin = rebuildPoolRobin(ctx, dp.geom, dp.level, dp.Tsat, dp.cooperK, field);
+      if (ctx.gammaOn) {
+        // E9/γ (D-E9γ-2/5): re-derive the boiling curve at the new window state, evaluate the
+        // per-face regime transitions against the marched wall field, build the window's Robin
+        // set per branch, and RECORD the post-flip regime (the re-march replays the record).
+        ctx.gammaCurve = gammaBoilingCurveAt(dp.P, table->Pcrit, dp.geom.molarG, satNew);
+        double filmFrac = 0.0;
+        ctx.frozenRobin =
+            rebuildPoolRobinGamma(ctx, dp.geom, dp.level, dp.Tsat, ctx.gammaCurve, field,
+                                  ctx.faceRegime, /*evalFlips=*/true, spec.gamma.rewetFraction,
+                                  filmFrac);
+        dp.gFilmFrac = filmFrac;
+        R.gammaRegime.push_back({s, ctx.faceRegime});
+      } else {
+        ctx.frozenRobin = rebuildPoolRobin(ctx, dp.geom, dp.level, dp.Tsat, dp.cooperK, field);
+      }
       if (ctx.chfEvaluable) {
         const double qchf = zuberCHF(satNew.rhoF, satNew.rhoG, satNew.hfg, satNew.sigma);
         if (std::isfinite(qchf) && qchf > 0) ctx.qCHF = qchf;
@@ -1493,6 +1720,25 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       R.poolCapacityExceededDurationS = dp.exceededDurS;
     }
     R.poolCapacityExceededEnterS = dp.exceededEnterS;
+    // E9/γ (D-E9γ-4): γ scalar readouts (present-IFF γ; EXPERIMENTAL).
+    if (ctx.gammaOn) {
+      R.gammaLatentJ = dp.gLatentJ;
+      R.gammaPoolSensibleJ = dp.gPoolSensJ;
+      R.gammaWallSensibleJ = dp.gWallSensJ;
+      R.gammaDefectJ = dp.gDefectJ;
+      double peakF = 0.0;
+      std::optional<double> onset, rewet;
+      for (std::size_t i = 0; i < R.gammaFilmAreaFrac.size(); ++i) {
+        const double f = R.gammaFilmAreaFrac[i];
+        if (f > peakF) peakF = f;
+        if (!onset.has_value() && f > 0) onset = R.timeS[i];
+        if (onset.has_value() && !rewet.has_value() && f == 0.0 && R.timeS[i] > *onset)
+          rewet = R.timeS[i];
+      }
+      R.gammaPeakFilmAreaFrac = peakF;
+      R.gammaFilmOnsetS = onset;
+      R.gammaRewetS = rewet;
+    }
   }
 
   // --- lastStep finalize at the last completed state ----------------------------------------
@@ -1598,6 +1844,9 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
     if (result.poolPressurePa.size() != nRows || result.poolTsatK.size() != nRows ||
         result.poolLevelFraction.size() != nRows || !table.has_value())
       return {};
+    // E9/γ (D-E9γ-5): a γ re-march REPLAYS the stored regime records — a result without them
+    // (malformed/foreign) refuses with the existing empty shape.
+    if (ctx.gammaOn && result.gammaFilmAreaFrac.size() != nRows) return {};
     geom = buildPoolGeom(input.plate, ctx.prep, *table);
     const auto isBoundary = [&](int64_t s) {
       return s > 0 && s <= ctx.schedule.totalSteps &&
@@ -1616,25 +1865,53 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
       base = alt;
     }
   }
-  const auto rebuildAt = [&](int64_t b, const std::vector<double>& field) {
+  // E9/γ (D-E9γ-5): the γ replay derives each window's boiling curve from the STORED window P
+  // through a fresh SatInterp over the SAME table (deterministic — identical to the march's),
+  // and reads the STORED per-face regime record at the boundary (transitions are never
+  // re-evaluated on a scrub). Built once, outside the per-boundary lambda.
+  std::optional<SatInterp> gInterp;
+  if (poolDynamic && ctx.gammaOn) gInterp.emplace(*table);
+  const auto rebuildAt = [&](int64_t b, const std::vector<double>& field) -> bool {
     const std::size_t row = static_cast<std::size_t>(b) + 1;
-    if (row >= result.poolPressurePa.size()) return;  // no further window to march
+    if (row >= result.poolPressurePa.size()) return true;  // no further window to march
     const double P = result.poolPressurePa[row];
     const double level = result.poolLevelFraction[row];
     const double TsatNow = result.poolTsatK[row];
+    if (ctx.gammaOn) {
+      const cryo::plate::TransientResult::GammaRegimeRecord* rec = nullptr;
+      for (const auto& g : result.gammaRegime) {
+        if (g.stepIndex == b) {
+          rec = &g;
+          break;
+        }
+      }
+      if (rec == nullptr || rec->faceRegime.size() != ctx.faceRegime.size()) return false;
+      ctx.faceRegime = rec->faceRegime;
+      const SatSample sat = gInterp->at(P);
+      const GammaBoilingCurve curve = gammaBoilingCurveAt(P, table->Pcrit, geom.molarG, sat);
+      double filmFrac = 0.0;
+      ctx.frozenRobin =
+          rebuildPoolRobinGamma(ctx, geom, level, TsatNow, curve, field, ctx.faceRegime,
+                                /*evalFlips=*/false, spec.gamma.rewetFraction, filmFrac);
+      return true;
+    }
     const double cooperK = cooperPoolH(P / table->Pcrit, geom.molarG, 1);
     ctx.frozenRobin = rebuildPoolRobin(ctx, geom, level, TsatNow, cooperK, field);
+    return true;
   };
 
   std::vector<double> prevT = base->T;
-  if (poolDynamic && base->stepIndex > 0) rebuildAt(base->stepIndex, prevT);
+  if (poolDynamic && base->stepIndex > 0) {
+    if (!rebuildAt(base->stepIndex, prevT)) return {};
+  }
   for (int64_t s = base->stepIndex + 1; s <= k; ++s) {
     StepOutcome o = solveStep(ctx, be, threadCount, s, prevT);
     if (!o.sol.ok) return {};
     prevT = std::move(o.sol.T);
     if (poolDynamic && s < k &&
-        ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1)
-      rebuildAt(s, prevT);
+        ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1) {
+      if (!rebuildAt(s, prevT)) return {};
+    }
   }
   return prevT;
 }

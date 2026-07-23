@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -944,6 +945,416 @@ void testPoolRangeAbort() {
   ct::check(r.error.has_value(), "pool range: error recorded");
 }
 
+// ============================================================================================
+// E9/γ — EXPERIMENTAL film-boiling regime switch + reduced-order loop dynamics (D-E9γ-8).
+// COOLPROP-FREE like the β groups: the synthetic SatTable + deterministic stub hooks. The
+// CHF-crossing powers are found IN-TEST by bisection on the SEED chfRatio (the seed is the
+// steady solve at the profile's t = 0 power, so its ratio is the settled value) — the tests
+// self-tune to the synthetic table instead of hard-coding fragile powers.
+// ============================================================================================
+
+cp::TransientSpec gammaSpec(double durationS, double dtMaxS, int64_t macroK,
+                            cp::TransientGammaSpec g = {}) {
+  cp::TransientSpec spec = dynSpec(durationS, dtMaxS, macroK);
+  g.enabled = true;
+  spec.gamma = g;
+  return spec;
+}
+
+/// Seed chfRatio of the pooled rig at constant `powerW` (β posture, 2 cheap steps).
+double seedChfRatioAt(double powerW, const std::optional<cryo::SatTable>& table) {
+  const cp::TransientInput in = pooledRig(powerW);
+  const cp::TransientResult r = cp::runTransient(in, dynSpec(0.2, 0.1, 2), {}, table);
+  if (!r.ok || r.chfRatio.empty() || !std::isfinite(r.chfRatio[0])) return -1.0;
+  return r.chfRatio[0];
+}
+
+/// Bisect the constant power whose SEED chfRatio hits `target` (deterministic; the ratio is
+/// monotone in power on this rig). Cached — the γ groups share targets.
+double powerAtSeedRatio(double target, const std::optional<cryo::SatTable>& table) {
+  static std::map<double, double> cache;
+  const auto it = cache.find(target);
+  if (it != cache.end()) return it->second;
+  double lo = 1.0, hi = 4000.0;
+  for (int i = 0; i < 26; ++i) {
+    const double mid = 0.5 * (lo + hi);
+    const double ratio = seedChfRatioAt(mid, table);
+    if (ratio < 0) {
+      hi = mid;  // seed refused at this power — stay below
+      continue;
+    }
+    if (ratio < target) lo = mid;
+    else hi = mid;
+  }
+  const double p = 0.5 * (lo + hi);
+  cache[target] = p;
+  return p;
+}
+
+bool sameRegimeRecords(const std::vector<cp::TransientResult::GammaRegimeRecord>& a,
+                       const std::vector<cp::TransientResult::GammaRegimeRecord>& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].stepIndex != b[i].stepIndex) return false;
+    if (a[i].faceRegime.size() != b[i].faceRegime.size()) return false;
+    if (!a[i].faceRegime.empty() &&
+        std::memcmp(a[i].faceRegime.data(), b[i].faceRegime.data(),
+                    a[i].faceRegime.size()) != 0)
+      return false;
+  }
+  return true;
+}
+
+/// Per-face regime flip count across the record sequence (the chatter metric).
+int64_t maxFlipsPerFace(const std::vector<cp::TransientResult::GammaRegimeRecord>& recs) {
+  if (recs.size() < 2) return 0;
+  int64_t worst = 0;
+  const std::size_t nFaces = recs[0].faceRegime.size();
+  for (std::size_t f = 0; f < nFaces; ++f) {
+    int64_t flips = 0;
+    for (std::size_t i = 1; i < recs.size(); ++i)
+      if (recs[i].faceRegime[f] != recs[i - 1].faceRegime[f]) flips++;
+    if (flips > worst) worst = flips;
+  }
+  return worst;
+}
+
+void testGammaRefusalsAndBadge() {
+  const std::optional<cryo::SatTable> table = synthTable();
+  // γ + frozen posture refuses (D-E9γ-1) and carries NO experimental badge (E7ζ precedent:
+  // absent on refusals).
+  cp::TransientInput pl = pooledRig(10.0);
+  cp::TransientSpec frozen;
+  frozen.durationS = 1.0;
+  frozen.step.dtMaxS = 0.25;
+  frozen.gamma.enabled = true;
+  const cp::TransientResult r0 = cp::runTransient(pl, frozen, {}, table);
+  ct::check(!r0.ok && hasCode(r0.warnings, "TRANSIENT_BAD_SPEC"),
+            "gamma refusal: enabled + frozen posture refuses TRANSIENT_BAD_SPEC");
+  ct::check(!hasCode(r0.warnings, "TRANSIENT_GAMMA_EXPERIMENTAL"),
+            "gamma refusal: EXPERIMENTAL badge absent on a spec refusal");
+  cp::TransientSpec badKnob = gammaSpec(1.0, 0.25, 4);
+  badKnob.gamma.tauPulldownS = -1.0;
+  const cp::TransientResult r1 = cp::runTransient(pl, badKnob, {}, table);
+  ct::check(!r1.ok && hasCode(r1.warnings, "TRANSIENT_BAD_SPEC"),
+            "gamma refusal: negative knob refuses");
+  cp::TransientSpec badRewet = gammaSpec(1.0, 0.25, 4);
+  badRewet.gamma.rewetFraction = 1.0;
+  const cp::TransientResult r2 = cp::runTransient(pl, badRewet, {}, table);
+  ct::check(!r2.ok && hasCode(r2.warnings, "TRANSIENT_BAD_SPEC"),
+            "gamma refusal: rewetFraction 1.0 refuses (the deadband must be non-empty)");
+  // A well-formed γ march badges EXPERIMENTAL + carries the γ series/readouts (present-IFF).
+  const cp::TransientResult r3 = cp::runTransient(pl, gammaSpec(0.5, 0.1, 4), {}, table);
+  ct::check(r3.ok, "gamma badge: march ok", r3.error.value_or(""));
+  if (r3.ok) {
+    ct::check(hasCode(r3.warnings, "TRANSIENT_GAMMA_EXPERIMENTAL"),
+              "gamma badge: EXPERIMENTAL rides the march");
+    ct::check(r3.gammaFilmAreaFrac.size() == r3.timeS.size() &&
+                  r3.gammaQevapQsW.size() == r3.timeS.size(),
+              "gamma badge: γ series 1:1 with timeS");
+    ct::check(r3.gammaPeakFilmAreaFrac.has_value() && r3.gammaLatentJ.has_value() &&
+                  r3.gammaDefectJ.has_value(),
+              "gamma badge: γ readouts present");
+  }
+  // A β march (γ off) carries NO γ series, readouts, or badge (present-IFF — flag-off dumps
+  // stay byte-identical).
+  const cp::TransientResult rb = cp::runTransient(pl, dynSpec(0.5, 0.1, 4), {}, table);
+  ct::check(rb.ok && rb.gammaFilmAreaFrac.empty() && rb.gammaQevapQsW.empty() &&
+                !rb.gammaLatentJ.has_value() && !rb.gammaPeakFilmAreaFrac.has_value() &&
+                rb.gammaRegime.empty() && !hasCode(rb.warnings, "TRANSIENT_GAMMA_EXPERIMENTAL"),
+            "gamma off: β march carries no γ series/readouts/badge");
+}
+
+void testGammaBoilingCurve() {
+  // D-E9γ-2 curve sanity at the synthetic 350 kPa state: anchors ordered, C⁰ at both
+  // junctions, transition falls / film rises, and the post-CHF flux collapses far below the
+  // nucleate extrapolation (the h collapse the regime switch exists to model).
+  const cryo::SatTable t = synthTable();
+  cp::SatInterp interp(t);
+  const cp::SatSample sat = interp.at(350000.0);
+  const cp::GammaBoilingCurve c =
+      cp::gammaBoilingCurveAt(350000.0, t.Pcrit, t.molarMass * 1000.0, sat);
+  ct::check(std::isfinite(c.qCHF) && c.qCHF > 0 && std::isfinite(c.qMin) && c.qMin > 0,
+            "curve: qCHF and qMin finite positive");
+  ct::check(c.qMin < c.qCHF, "curve: q_min below q_CHF",
+            "qMin=" + std::to_string(c.qMin) + " qCHF=" + std::to_string(c.qCHF));
+  ct::check(c.dTmfb > c.dTchf, "curve: dT_MFB above dT_CHF",
+            "dTchf=" + std::to_string(c.dTchf) + " dTmfb=" + std::to_string(c.dTmfb));
+  const double qAtChf = cp::gammaPostChfFlux(c, c.dTchf);
+  const double qAtMfb = cp::gammaPostChfFlux(c, c.dTmfb);
+  ct::check(std::abs(qAtChf - c.qCHF) <= 1e-9 * c.qCHF, "curve: C0 at the CHF junction");
+  ct::check(std::abs(qAtMfb - c.qMin) <= 1e-9 * c.qMin, "curve: C0 at the MFB junction");
+  const double mid = std::sqrt(c.dTchf * c.dTmfb);
+  const double qMid = cp::gammaPostChfFlux(c, mid);
+  ct::check(qMid < c.qCHF && qMid > c.qMin, "curve: transition branch between the anchors");
+  ct::check(cp::gammaPostChfFlux(c, 2.0 * c.dTmfb) > c.qMin, "curve: film branch rises");
+  const double dT = 1.2 * c.dTchf;
+  const double qCooper = std::pow(c.cooperK * dT, 1 / 0.33);
+  ct::check(cp::gammaPostChfFlux(c, dT) < 0.8 * qCooper,
+            "curve: post-CHF flux collapses below the nucleate extrapolation");
+}
+
+void testGammaTieBackBitwise() {
+  // (a) γ ON with all-zero knobs on a sub-CHF rig is BITWISE the β march — temperature, pool,
+  // ledger, keyframes, chfRatio: every series byte-equal (the strengthened tie-back).
+  cp::TransientInput in = pooledRig(10.0);
+  in.profiles.clear();
+  in.profiles.push_back({"die", cp::stepProfile(10.0, 25.0, 0.35)});
+  cp::PoolDynamics dyn;
+  dyn.cycleEval = [](double P, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = 8.0 + (P - 350000.0) * 1e-5;
+    ev.mdotKgS = 0.003;
+    return ev;
+  };
+  const std::optional<cryo::SatTable> table = synthTable();
+  const cp::TransientResult beta =
+      cp::runTransient(in, dynSpec(0.9, 0.1, 3), {}, table, nullptr, 0, &dyn);
+  const cp::TransientResult gamma =
+      cp::runTransient(in, gammaSpec(0.9, 0.1, 3), {}, table, nullptr, 0, &dyn);
+  ct::check(beta.ok && gamma.ok, "gamma tieback: both marches ok",
+            beta.error.value_or("") + " / " + gamma.error.value_or(""));
+  if (!beta.ok || !gamma.ok) return;
+  compareResults(beta, gamma, "gamma tieback beta-vs-gamma");
+  ct::check(sameDoubles(beta.chfRatio, gamma.chfRatio), "gamma tieback: chfRatio byte-equal");
+  ct::check(sameDoubles(beta.poolPressurePa, gamma.poolPressurePa) &&
+                sameDoubles(beta.poolTsatK, gamma.poolTsatK) &&
+                sameDoubles(beta.poolLiquidMassKg, gamma.poolLiquidMassKg) &&
+                sameDoubles(beta.poolLevelFraction, gamma.poolLevelFraction) &&
+                sameDoubles(beta.poolQpoolW, gamma.poolQpoolW) &&
+                sameDoubles(beta.poolQevapPumpedW, gamma.poolQevapPumpedW),
+            "gamma tieback: pool series bitwise equal");
+  bool film0 = true;
+  for (double f : gamma.gammaFilmAreaFrac) film0 = film0 && f == 0.0;
+  ct::check(film0, "gamma tieback: no face ever leaves nucleate on the sub-CHF rig");
+  ct::check(sameDoubles(gamma.gammaQevapQsW, gamma.poolQevapPumpedW),
+            "gamma tieback: zero lags keep quasi-static == delivered duty");
+}
+
+void testGammaDynamicsLedger() {
+  // (b) nonzero knobs: the cascaded lags visibly separate the delivered duty from the
+  // quasi-static evaluation, and the γ energy-conservation ledger's reservoir identity —
+  // re-derived from the SERIES — closes against the accumulated scalars.
+  cp::TransientInput in = pooledRig(10.0);
+  in.profiles.clear();
+  in.profiles.push_back({"die", cp::stepProfile(10.0, 30.0, 0.3)});
+  cp::PoolDynamics dyn;
+  dyn.cycleEval = [](double P, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = 8.0 + (P - 350000.0) * 1e-5;
+    ev.mdotKgS = 0.003;
+    return ev;
+  };
+  cp::TransientGammaSpec g;
+  g.tauPulldownS = 0.5;
+  g.tauCondenserS = 0.3;
+  g.evapWallJK = 20.0;
+  g.loopVaporVolM3 = 1e-6;
+  const cp::TransientResult r =
+      cp::runTransient(in, gammaSpec(1.2, 0.1, 3, g), {}, synthTable(), nullptr, 0, &dyn);
+  ct::check(r.ok, "gamma dyn: march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  bool lagged = false;
+  for (std::size_t i = 1; i < r.poolQevapPumpedW.size(); ++i)
+    lagged = lagged || r.poolQevapPumpedW[i] != r.gammaQevapQsW[i];
+  ct::check(lagged, "gamma dyn: delivered duty lags the quasi-static evaluation");
+  // Reservoir identity: latent + pool sensible + wall sensible + defect == Σ (q_pool −
+  // Q_pump)·dt over every marched step (the exact accumulation the update consumed, re-derived
+  // from the series; FP summation-order tolerance only).
+  double eNet = 0.0, eAbs = 0.0;
+  for (std::size_t i = 1; i < r.timeS.size(); ++i) {
+    const double dt = r.timeS[i] - r.timeS[i - 1];
+    eNet += (r.poolQpoolW[i] - r.poolQevapPumpedW[i]) * dt;
+    eAbs += std::abs(r.poolQpoolW[i] - r.poolQevapPumpedW[i]) * dt;
+  }
+  const double sum = *r.gammaLatentJ + *r.gammaPoolSensibleJ + *r.gammaWallSensibleJ +
+                     *r.gammaDefectJ;
+  ct::check(std::abs(sum - eNet) <= 1e-6 * std::max(std::abs(eNet), 1.0),
+            "gamma dyn: reservoir identity closes against the series",
+            "sum=" + std::to_string(sum) + " eNet=" + std::to_string(eNet));
+  ct::check(std::abs(*r.gammaDefectJ) <= 0.25 * std::max(eAbs, 1e-9),
+            "gamma dyn: the stabilization defect is a bounded residue",
+            "defect=" + std::to_string(*r.gammaDefectJ) + " eAbs=" + std::to_string(eAbs));
+}
+
+void testGammaHoverNoChatter() {
+  // (c) a CHF-hover rig — constant power tuned so the seed sits JUST above the crossing, the
+  // pool pinned by an equilibrium stub — must NOT flip regimes every window: the deadband
+  // hysteresis bounds per-face flips at the one honest entry (+ at most one re-wet).
+  const std::optional<cryo::SatTable> table = synthTable();
+  const double pHover = powerAtSeedRatio(1.02, table);
+  cp::TransientInput in = pooledRig(pHover);
+  cp::PoolDynamics dyn;
+  const double A = pHover;
+  dyn.cycleEval = [A](double, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = A;
+    ev.mdotKgS = 0.005;
+    return ev;
+  };
+  const cp::TransientResult r =
+      cp::runTransient(in, gammaSpec(2.0, 0.1, 2), {}, table, nullptr, 0, &dyn);
+  ct::check(r.ok, "gamma hover: march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  ct::check(!r.gammaRegime.empty(), "gamma hover: regime records present");
+  bool anyFilm = false;
+  for (const auto& rec : r.gammaRegime)
+    for (uint8_t v : rec.faceRegime) anyFilm = anyFilm || v == 1;
+  ct::check(anyFilm, "gamma hover: the hover genuinely enters POST_CHF (seed sits above CHF)");
+  const int64_t flips = maxFlipsPerFace(r.gammaRegime);
+  ct::check(flips <= 2,
+            "gamma hover: no chatter — per-face flips bounded (entry + at most one re-wet)",
+            "maxFlipsPerFace=" + std::to_string(flips) + " over " +
+                std::to_string(r.gammaRegime.size()) + " boundaries");
+}
+
+void testGammaFilmExcursion() {
+  // The γ headline: a pulse WELL past CHF flips the hot faces into transition/film, the wall
+  // shows the honest excursion (γ peak Tj ABOVE the β nucleate-forever fiction), and the
+  // post-pulse recovery re-wets. Pool held by the equilibrium stub so the story is the WALL's.
+  // The marched wall lags the settled seed ratio (the plate's own time constant), so the pulse
+  // must be BOTH hot (settled ratio ≫ 1) and long enough for the crossing; the post-pulse power
+  // is LOW so the wall genuinely cools back through the re-wet deadband (film is sticky —
+  // a half-CHF hold could sustain the vapor blanket, which is the physics, not a bug).
+  const std::optional<cryo::SatTable> table = synthTable();
+  const double pLow = powerAtSeedRatio(0.15, table);
+  const double pHigh = powerAtSeedRatio(8.0, table);
+  cp::TransientInput in = pooledRig(pLow);
+  in.profiles.clear();
+  cp::PowerProfile pulse;
+  pulse.breakpoints = {{0.0, pLow}, {0.3, pLow}, {0.3, pHigh},
+                       {1.8, pHigh}, {1.8, pLow}, {3.5, pLow}};
+  in.profiles.push_back({"die", pulse});
+  // A steeply P-sloped pump stub PINS the pool near its seed state (without it the sealed-ish
+  // pressurization walks T_sat up under the wall and eats the submerged-face superheat — the
+  // probe's honest finding; here the story under test is the WALL's regime flip).
+  cp::PoolDynamics dyn;
+  const double A = pLow;
+  dyn.cycleEval = [A](double P, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = A + (P - 350000.0) * 5e-3;
+    ev.mdotKgS = 0.005;
+    return ev;
+  };
+  const cp::TransientSpec betaSpec = dynSpec(3.5, 0.05, 4);
+  cp::TransientSpec gSpec = gammaSpec(3.5, 0.05, 4);
+  const cp::TransientResult beta = cp::runTransient(in, betaSpec, {}, table, nullptr, 0, &dyn);
+  const cp::TransientResult gamma = cp::runTransient(in, gSpec, {}, table, nullptr, 0, &dyn);
+  ct::check(beta.ok && gamma.ok, "gamma film: both marches ok",
+            beta.error.value_or("") + " / " + gamma.error.value_or(""));
+  if (!beta.ok || !gamma.ok) return;
+  ct::check(gamma.gammaFilmOnsetS.has_value(), "gamma film: film onset detected");
+  ct::check(gamma.gammaPeakFilmAreaFrac.value_or(0.0) > 0.0,
+            "gamma film: film area fraction positive at peak");
+  if (gamma.gammaFilmOnsetS.has_value())
+    ct::check(*gamma.gammaFilmOnsetS >= 0.3 && *gamma.gammaFilmOnsetS <= 1.8,
+              "gamma film: onset inside the pulse window",
+              "onset=" + std::to_string(*gamma.gammaFilmOnsetS));
+  ct::check(gamma.gammaRewetS.has_value(),
+            "gamma film: recovery re-wets after the pulse (deadband crossed downward)");
+  ct::check(std::isfinite(gamma.peakTjK) && std::isfinite(beta.peakTjK) &&
+                gamma.peakTjK > beta.peakTjK + 0.5,
+            "gamma film: the honest excursion exceeds the nucleate-forever fiction",
+            "gammaPeak=" + std::to_string(gamma.peakTjK) +
+                " betaPeak=" + std::to_string(beta.peakTjK));
+  const int64_t flips = maxFlipsPerFace(gamma.gammaRegime);
+  ct::check(flips >= 1 && flips <= 2, "gamma film: per-face flips = entry (+ re-wet), no chatter",
+            "maxFlipsPerFace=" + std::to_string(flips));
+}
+
+void testGammaByteReplayAndRemarch() {
+  // (d) byte-replay across runs + thread counts for a γ march WITH film flips (every series +
+  // the regime records), and ring-vs-seed re-march byte-equality across flip boundaries.
+  const std::optional<cryo::SatTable> table = synthTable();
+  const double pLow = powerAtSeedRatio(0.15, table);
+  const double pHigh = powerAtSeedRatio(8.0, table);
+  cp::TransientInput in = pooledRig(pLow);
+  in.profiles.clear();
+  in.profiles.push_back({"die", cp::stepProfile(pLow, pHigh, 0.25)});
+  cp::PoolDynamics dyn;
+  const double A = pLow;
+  dyn.cycleEval = [A](double P, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = A + (P - 350000.0) * 5e-3;  // pool-pinning stub (the film test's rationale)
+    ev.mdotKgS = 0.004;
+    return ev;
+  };
+  cp::TransientGammaSpec g;
+  g.tauPulldownS = 0.3;
+  g.evapWallJK = 10.0;
+  const cp::TransientSpec spec = gammaSpec(1.6, 0.1, 3, g);
+  const cp::TransientResult a = cp::runTransient(in, spec, {}, table, nullptr, 1, &dyn);
+  const cp::TransientResult b = cp::runTransient(in, spec, {}, table, nullptr, 4, &dyn);
+  const cp::TransientResult c = cp::runTransient(in, spec, {}, table, nullptr, 1, &dyn);
+  ct::check(a.ok && b.ok && c.ok, "gamma replay: marches ok", a.error.value_or(""));
+  if (!a.ok || !b.ok || !c.ok) return;
+  ct::check(a.gammaFilmOnsetS.has_value(), "gamma replay: the rig genuinely flips regimes");
+  compareResults(a, b, "gamma replay threads 1-vs-4");
+  compareResults(a, c, "gamma replay run-vs-run");
+  ct::check(sameDoubles(a.gammaFilmAreaFrac, b.gammaFilmAreaFrac) &&
+                sameDoubles(a.gammaQevapQsW, b.gammaQevapQsW) &&
+                sameDoubles(a.gammaFilmAreaFrac, c.gammaFilmAreaFrac) &&
+                sameDoubles(a.gammaQevapQsW, c.gammaQevapQsW),
+            "gamma replay: γ series byte-equal across runs + threads");
+  ct::check(sameRegimeRecords(a.gammaRegime, b.gammaRegime) &&
+                sameRegimeRecords(a.gammaRegime, c.gammaRegime),
+            "gamma replay: regime records byte-equal across runs + threads");
+  // Re-march: every ring frame reproduced from the ring AND from the seed (whole-trajectory
+  // replay through the STORED pool + regime records — flips included, hook never invoked).
+  cp::TransientResult seedOnly = a;
+  seedOnly.keyframes.assign(1, a.keyframes.front());
+  for (const cp::TransientKeyframe& kf : a.keyframes) {
+    const std::vector<double> viaRing = cp::remarchFieldAtStep(in, spec, a, kf.stepIndex, table);
+    const std::vector<double> viaSeed =
+        cp::remarchFieldAtStep(in, spec, seedOnly, kf.stepIndex, table);
+    ct::check(sameDoubles(viaRing, kf.T),
+              "gamma remarch: ring frame reproduced at k=" + std::to_string(kf.stepIndex));
+    ct::check(sameDoubles(viaSeed, kf.T),
+              "gamma remarch: seed replay byte-equal at k=" + std::to_string(kf.stepIndex));
+  }
+  for (int64_t k : {int64_t{1}, int64_t{5}, int64_t{7}}) {
+    const std::vector<double> nearBase = cp::remarchFieldAtStep(in, spec, a, k, table);
+    const std::vector<double> fromSeed = cp::remarchFieldAtStep(in, spec, seedOnly, k, table);
+    ct::check(!nearBase.empty() && sameDoubles(nearBase, fromSeed),
+              "gamma remarch: base-invariant field at k=" + std::to_string(k));
+  }
+  // A result stripped of its regime records refuses the γ re-march (empty — never a guess).
+  cp::TransientResult noRecords = a;
+  noRecords.gammaRegime.clear();
+  noRecords.keyframes.assign(1, a.keyframes.front());
+  const std::vector<double> refused =
+      cp::remarchFieldAtStep(in, spec, noRecords, a.keyframes.back().stepIndex, table);
+  ct::check(refused.empty(), "gamma remarch: missing regime records refuse (empty)");
+}
+
+void testGammaCancelPartial() {
+  // (e) cancel mid-γ-march: γ series truncate 1:1 with timeS; regime records cover only the
+  // completed boundaries; readouts present on the partial.
+  const std::optional<cryo::SatTable> table = synthTable();
+  const cp::TransientInput in = pooledRig(10.0);
+  const cp::TransientResult r = cp::runTransient(
+      in, gammaSpec(1.0, 0.1, 4),
+      [](int64_t stepIndex, int64_t, double, const cp::TransientStepScalars&) {
+        return stepIndex < 6;  // cancel AT step 6 (one boundary crossed at step 4)
+      },
+      table);
+  ct::check(r.ok && r.cancelled, "gamma cancel: ok partial, cancelled flag");
+  ct::check(r.timeS.size() == 7, "gamma cancel: series = seed + 6 steps",
+            "got " + std::to_string(r.timeS.size()));
+  ct::check(r.gammaFilmAreaFrac.size() == r.timeS.size() &&
+                r.gammaQevapQsW.size() == r.timeS.size(),
+            "gamma cancel: γ series truncated 1:1 with timeS");
+  for (const auto& rec : r.gammaRegime)
+    ct::check(rec.stepIndex <= 6, "gamma cancel: no record beyond the cancel step");
+  ct::check(r.gammaLatentJ.has_value() && r.gammaPeakFilmAreaFrac.has_value(),
+            "gamma cancel: γ readouts present on the partial");
+}
+
 }  // namespace
 
 int main() {
@@ -967,5 +1378,14 @@ int main() {
   testPoolRemarch();
   testPoolCancelPartial();
   testPoolRangeAbort();
+  // E9/γ EXPERIMENTAL (D-E9γ-8 a/b/c/d/e + curve/refusal/badge coverage):
+  testGammaRefusalsAndBadge();
+  testGammaBoilingCurve();
+  testGammaTieBackBitwise();
+  testGammaDynamicsLedger();
+  testGammaHoverNoChatter();
+  testGammaFilmExcursion();
+  testGammaByteReplayAndRemarch();
+  testGammaCancelPartial();
   return ct::exitCode();
 }
