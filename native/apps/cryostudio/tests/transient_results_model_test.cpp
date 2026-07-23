@@ -252,6 +252,46 @@ int main() {
           "rows: [QW-9] not-reached branch also carries the visible cp-300K caption");
   }
 
+  // ---- [QW-4] run identity rows + previous-march line --------------------------------------
+  {
+    TransientResultsSummary s;
+    const std::vector<TransientResultRow> bare = presentTransientResults(s);
+    check(find(bare, "Run at") == nullptr && find(bare, "Spec") == nullptr,
+          "qw4: identity rows hidden when the shell stamped nothing");
+    s.runStampText = "2026-07-23 14:02:11";
+    s.specEchoText = "dur 60.0 s  \xC2\xB7  dt \xE2\x89\xA4 1.000 s  \xC2\xB7  frozen pool";
+    const std::vector<TransientResultRow> stamped = presentTransientResults(s);
+    const TransientResultRow* at = find(stamped, "Run at");
+    check(at != nullptr && at->value == "2026-07-23 14:02:11", "qw4: Run-at row echoes the stamp");
+    const TransientResultRow* spec = find(stamped, "Spec");
+    check(spec != nullptr && spec->value.find("frozen pool") != std::string::npos,
+          "qw4: Spec row echoes the submitted spec");
+
+    // previousMarchLine: peak + time always; limit clause tracks the limit fields; the stamp
+    // rides; cancelled marks the partial.
+    TransientResultsSummary prev;
+    prev.peakTjK = 365.0;
+    prev.peakTimeS = 41.0;
+    const std::string plain = previousMarchLine(prev);
+    check(plain.find("peak") != std::string::npos && plain.find('@') != std::string::npos,
+          "qw4: previous line carries peak @ time");
+    check(plain.find("limit") == std::string::npos,
+          "qw4: no limit clause without a junction limit");
+    prev.hasJunctionLimit = true;
+    prev.timeToLimitS = 12.5;
+    prev.runStampText = "2026-07-23 13:59:01";
+    const std::string limited = previousMarchLine(prev);
+    check(limited.find("limit at") != std::string::npos,
+          "qw4: limit-at clause when the limit was reached");
+    check(limited.find("13:59:01") != std::string::npos, "qw4: the run stamp rides the line");
+    prev.timeToLimitS.reset();
+    check(previousMarchLine(prev).find("limit not reached") != std::string::npos,
+          "qw4: not-reached clause when the limit held");
+    prev.cancelled = true;
+    check(previousMarchLine(prev).find("cancelled") != std::string::npos,
+          "qw4: a cancelled partial is marked");
+  }
+
   // ---- CHF + cancelled --------------------------------------------------------------------
   {
     TransientResultsSummary s;

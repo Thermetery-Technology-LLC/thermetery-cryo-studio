@@ -180,6 +180,16 @@ struct ShellState {
     cryo::app::PlateTransientConfig submittedConfig;
     std::vector<cryo::app::PlateSourcePowerProfile> submittedProfiles;
     uint64_t submittedPlateInputRevision{0};
+    // [QW-4] previous-run retention — an EXPLICIT scalars+metadata kept-copy of the last
+    // adopted summary, moved aside at submit instead of being cleared. The full previous
+    // TransientResult (fields + keyframe ring) is deliberately NOT retained: the ring budget
+    // applies once, the previous run can never be scrubbed/re-marched, and the generation
+    // model is untouched (the kept-copy carries no generation — it is display-only).
+    std::optional<cryostudio::ui::TransientResultsSummary> prevSummary;
+    // [QW-4] the CURRENT march's identity echo, captured at submit; rides the summary on
+    // adoption (and from there into the retention).
+    std::string runStampText;
+    std::string specEchoText;
   } transientRun;
 
   // N8 Workshop 3D -----------------------------------------------------------------------------
@@ -256,6 +266,22 @@ void applyUiScale(ShellState& st) {
   style.FontScaleDpi = s;
   cryostudio::ui::setUiScale(s);
   st.uiScaleDirty = false;
+}
+
+// [QW-4] wall-clock stamp for the transient run-identity echo. UI boundary only (the shell,
+// same posture as dateStampedSaveName below — the engine determinism guards do not cover the
+// app shell, and nothing derived from this string feeds a solve).
+std::string transientRunStampText() {
+  std::time_t now = std::time(nullptr);
+  std::tm tmv{};
+#ifdef _WIN32
+  localtime_s(&tmv, &now);
+#else
+  if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+  char stamp[32] = {0};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tmv);
+  return std::string(stamp);
 }
 
 std::string dateStampedSaveName() {
@@ -646,6 +672,10 @@ void resetTransientForDesignLoad(ShellState& st) {
   run.submittedConfig = {};
   run.submittedProfiles.clear();
   run.submittedPlateInputRevision = 0;
+  // [QW-4] the retained previous-run summary is the previous DESIGN's — it goes too.
+  run.prevSummary.reset();
+  run.runStampText.clear();
+  run.specEchoText.clear();
   st.transient.scrubber = {};
   // Reseed the editable draft from the NEWLY loaded design's persisted config (engine defaults
   // when the file carries no transient block) — window open or not.
@@ -721,6 +751,12 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     ShellState::TransientRunState& run = st.transientRun;
     run.running = true;
     run.error.reset();
+    // [QW-4] retain the previous march's SUMMARY before the F-9 clear below erases it —
+    // scalars + metadata only (never the field/keyframe payload; the ring budget applies).
+    if (run.haveSummary) run.prevSummary = run.summary;
+    // [QW-4] stamp this march's identity (adoption copies both onto the summary).
+    run.runStampText = transientRunStampText();
+    run.specEchoText = cryostudio::ui::transientSpecEcho(st.transient.spec);
     // F-9 (review MINOR): clear the PREVIOUS march's display state NOW — otherwise the progress
     // overlay scales the new march's pct onto the old run's step count ("step 240/481" in a
     // 48-step march) and the chart/results/scrubber keep serving run 1's data unmarked while
@@ -955,6 +991,9 @@ void drainTransientMailboxes(ShellState& st) {
           sum.gammaPeakFilmAreaFrac = r->gammaPeakFilmAreaFrac.value_or(0.0);
           sum.gammaDefectJ = r->gammaDefectJ.value_or(0.0);
         }
+        // [QW-4] the identity echo captured at submit rides the adopted summary.
+        sum.runStampText = run.runStampText;
+        sum.specEchoText = run.specEchoText;
         run.summary = std::move(sum);
         run.haveSummary = true;
 
@@ -1025,6 +1064,8 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   }
   live.totalSteps = static_cast<int>(run.timeS.size());
   live.summary = run.haveSummary ? &run.summary : nullptr;
+  // [QW-4] the retained previous-run summary (display-only kept-copy).
+  live.previousSummary = run.prevSummary.has_value() ? &*run.prevSummary : nullptr;
   live.error = run.error;
   live.warningLines = run.warningLines;
   live.timeS = run.timeS;

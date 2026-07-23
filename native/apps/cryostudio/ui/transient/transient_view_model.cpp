@@ -9,6 +9,8 @@
 #include <cmath>
 #include <set>
 
+#include "cryo/app/units.hpp"  // [QW-4] spec-echo formatting (fmt/fmtT — presentation boundary)
+
 namespace cryostudio::ui {
 
 namespace {
@@ -318,6 +320,22 @@ void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientC
   d.gammaLoopVaporVolM3 = cfg.gammaLoopVaporVolM3;
   d.gammaRewetFraction = cfg.gammaRewetFraction;
   d = normalizeSpecDraft(d);
+}
+
+// [QW-4] — see the header contract.
+std::string transientSpecEcho(const TransientSpecDraft& d) {
+  namespace ca = cryo::app;
+  std::string out = "dur " + ca::fmt(d.durationS, 1) + " s";
+  out += "  \xC2\xB7  dt \xE2\x89\xA4 " + ca::fmt(d.dtMaxS, 3) + " s";
+  if (d.hasJunctionLimit) out += "  \xC2\xB7  limit " + ca::fmtT(d.junctionLimitK);
+  if (d.poolDynamic) {
+    out += "  \xC2\xB7  dynamic pool (K=" + std::to_string(d.poolMacroStepK) + ")";
+  } else {
+    out += "  \xC2\xB7  frozen pool";
+  }
+  // The EXPERIMENTAL badge rides the echo — a retained γ line must not shed its badge.
+  if (d.gammaEnabled) out += "  \xC2\xB7  \xCE\xB3 (EXPERIMENTAL)";
+  return out;
 }
 
 bool seedJunctionLimitFromSolveFor(TransientSpecDraft& d, bool solveForEnabled,

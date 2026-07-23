@@ -189,6 +189,11 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft draft);
 cryo::app::PlateTransientConfig transientConfigFromDraft(const TransientSpecDraft& d);
 void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientConfig& cfg);
 
+/// [QW-4] One-line echo of the spec a march was submitted with — "dur 60.0 s · dt ≤ 1.000 s ·
+/// limit 85.0 °C · dynamic pool (K=8) · γ (EXPERIMENTAL)" — shown on the results' Spec row and
+/// retained with the previous-run summary. Presentation-formatted (the units helpers), pure.
+std::string transientSpecEcho(const TransientSpecDraft& d);
+
 /// [QW-7] Pre-seed the draft's junction limit from Plate Lab solve-for's Max junction
 /// temperature so timeToLimit stops being invisible-by-default (audit T1-F5): IFF the draft
 /// carries NO junction limit, solve-for is enabled, and the limit is finite-positive, flip

@@ -208,8 +208,31 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                      TransientTone::Default, "Substep size range across the schedule."));
   rows.push_back(row("Keyframes kept", std::to_string(s.keyframesKept), TransientTone::Default,
                      "Full-field snapshots retained in the decimated ring for scrubbing."));
+  // [QW-4] run identity echo — when the shell stamped this summary, say WHEN it ran and WITH
+  // WHAT spec, so back-to-back runs stay attributable.
+  if (!s.runStampText.empty()) {
+    rows.push_back(row("Run at", s.runStampText, TransientTone::Default,
+                       "Wall-clock time this march was submitted."));
+  }
+  if (!s.specEchoText.empty()) {
+    rows.push_back(row("Spec", s.specEchoText, TransientTone::Default,
+                       "The submitted spec, echoed for comparison against the previous march."));
+  }
 
   return rows;
+}
+
+// [QW-4] — see the header contract.
+std::string previousMarchLine(const TransientResultsSummary& s) {
+  std::string line = "peak " + ca::fmtT(s.peakTjK) + " @ " + ca::fmtTimeToDry(s.peakTimeS);
+  if (s.hasJunctionLimit) {
+    line += s.timeToLimitS.has_value()
+                ? (", limit at " + ca::fmtTimeToDry(*s.timeToLimitS))
+                : std::string(", limit not reached");
+  }
+  if (s.cancelled) line += " (cancelled \xE2\x80\x94 partial)";
+  if (!s.runStampText.empty()) line += "  \xC2\xB7  run " + s.runStampText;
+  return line;
 }
 
 }  // namespace cryostudio::ui

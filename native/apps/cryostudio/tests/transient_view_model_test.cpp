@@ -489,6 +489,26 @@ int main() {
           "rename: no entry under the old label is a no-op");
   }
 
+  // ---- [QW-4] spec echo --------------------------------------------------------------------
+  {
+    TransientSpecDraft d;  // defaults: 60 s, dt 1 s, no limit, frozen pool, no gamma
+    const std::string frozen = transientSpecEcho(d);
+    check(frozen.find("dur ") != std::string::npos && frozen.find(" s") != std::string::npos,
+          "echo: duration present");
+    check(frozen.find("frozen pool") != std::string::npos, "echo: frozen posture named");
+    check(frozen.find("limit") == std::string::npos, "echo: no limit clause when absent");
+    check(frozen.find("EXPERIMENTAL") == std::string::npos, "echo: no gamma badge when off");
+    d.hasJunctionLimit = true;
+    d.poolDynamic = true;
+    d.poolMacroStepK = 8;
+    d.gammaEnabled = true;
+    const std::string full = transientSpecEcho(d);
+    check(full.find("limit ") != std::string::npos, "echo: limit clause present-IFF set");
+    check(full.find("dynamic pool (K=8)") != std::string::npos, "echo: dynamic posture + K");
+    check(full.find("\xCE\xB3 (EXPERIMENTAL)") != std::string::npos,
+          "echo: the gamma badge rides the echo (never shed)");
+  }
+
   // ---- [QW-3] staleness value-equivalence --------------------------------------------------
   {
     // Config equivalence: exact over every submitted field, optionals included.

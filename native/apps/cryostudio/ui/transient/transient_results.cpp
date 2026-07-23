@@ -55,6 +55,11 @@ void drawTransientResultsSection(const TransientLiveData& live) {
       panel::hintText("Run a transient march to see peak T_j, time-to-limit, and the energy "
                       "ledger.");
     }
+    // [QW-4] the retained previous march stays on screen while the next one runs (or after a
+    // refusal) — the compare loop must not lose its reference point.
+    if (live.previousSummary != nullptr) {
+      panel::hintText("Last march: " + previousMarchLine(*live.previousSummary));
+    }
     return;
   }
 
@@ -72,6 +77,11 @@ void drawTransientResultsSection(const TransientLiveData& live) {
       }
     }
     ImGui::EndTable();
+  }
+
+  // [QW-4] one previous-run line under the current rows — run N vs N-1 without a screenshot.
+  if (live.previousSummary != nullptr) {
+    panel::hintText("Last march: " + previousMarchLine(*live.previousSummary));
   }
 }
 

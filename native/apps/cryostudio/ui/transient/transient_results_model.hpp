@@ -64,6 +64,12 @@ struct TransientResultsSummary {
                                            ///< film persisted to the horizon (or no film)
   double gammaPeakFilmAreaFrac{0.0};       ///< peak submerged-area fraction in post-CHF
   double gammaDefectJ{0.0};                ///< energy-ledger stabilization residue
+
+  // [QW-4] run identity echo, set by the shell at submit and carried onto the adopted summary:
+  // wall-clock stamp + a one-line spec echo. Shown as March-stats rows (present-IFF non-empty)
+  // and preserved by the previous-run retention so run N and N-1 stay attributable.
+  std::string runStampText;  ///< e.g. "2026-07-23 14:02:11"; "" ⇒ row hidden
+  std::string specEchoText;  ///< e.g. "dur 60.0 s · dt ≤ 1.000 s · frozen pool"; "" ⇒ hidden
 };
 
 enum class TransientTone : std::uint8_t { Default, Hot, Ok, Warning, Critical };
@@ -87,5 +93,10 @@ std::string formatTransientEnergy(double joules);
 /// Build the display rows for a finished (or cancelled-partial) march. Rows the summary cannot
 /// support (no junction limit ⇒ no time-to-limit rows; no CHF ⇒ no CHF row) are omitted.
 std::vector<TransientResultRow> presentTransientResults(const TransientResultsSummary& summary);
+
+/// [QW-4] One-line summary of a RETAINED previous march ("peak X @ t=Y, limit at Z s") — the
+/// tweak-run-compare loop's memory, rendered as a single hint line under the current results
+/// (and while the next march runs). Scalars only — the retention never keeps the field payload.
+std::string previousMarchLine(const TransientResultsSummary& prev);
 
 }  // namespace cryostudio::ui

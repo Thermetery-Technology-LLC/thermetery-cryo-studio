@@ -78,6 +78,11 @@ struct TransientLiveData {
   /// Latest finished (or cancelled-partial) result, summarized. nullptr ⇒ no result yet.
   const TransientResultsSummary* summary{nullptr};
 
+  /// [QW-4] the RETAINED previous march's summary (scalars + metadata kept-copy, made at
+  /// submit instead of clearing) — the tweak-run-compare loop's memory. Rendered as one
+  /// "Last march: …" line, including while the next march runs. nullptr ⇒ nothing retained.
+  const TransientResultsSummary* previousSummary{nullptr};
+
   /// E9α refusal surfacing (integration seam 2e): the march REFUSES unsupported rigs honestly
   /// (Lane B's TRANSIENT_UNSUPPORTED_MODE / TRANSIENT_MATERIAL_INCAPABLE / BAD_SPEC / …) —
   /// the UI must show that instead of silently doing nothing. Set ⇒ the last march ended
