@@ -151,8 +151,9 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   const bool hasLoad = !st.plate.load.sources.empty();
   const bool matCapable =
       st.plate.material.density.has_value() && st.plate.material.cp.has_value();
-  const TransientRunGate gate =
-      transientRunGate(d, hasMesh, hasLoad, matCapable, live.running);
+  // [QW-6] the store already holds the saved design's mesh name — the no-mesh reason names it.
+  const TransientRunGate gate = transientRunGate(d, hasMesh, hasLoad, matCapable, live.running,
+                                                 st.plate.expectedMeshName);
 
   if (live.running) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.20f, 0.20f, 1.0f));

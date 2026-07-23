@@ -347,13 +347,30 @@ int estimateTransientSteps(const TransientSpecDraft& draft,
 }
 
 TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
-                                  bool materialTransientCapable, bool running) {
+                                  bool materialTransientCapable, bool running,
+                                  const std::optional<std::string>& expectedMeshName) {
   TransientRunGate gate;
   if (running) gate.reasons.push_back("A transient march is already running");
-  if (!hasMesh) gate.reasons.push_back("No mesh loaded");
-  if (!hasLoad) gate.reasons.push_back("No heat sources in the load map");
+  // [QW-6] deep-linked reasons: name the surface that fixes the gate, and name the design's
+  // saved mesh when the store holds it (geometry_panel's expectedMeshName hint, reused here).
+  if (!hasMesh) {
+    if (expectedMeshName.has_value() && !expectedMeshName->empty()) {
+      gate.reasons.push_back("No mesh loaded \xE2\x80\x94 import \xE2\x80\x9C" +
+                             *expectedMeshName +
+                             "\xE2\x80\x9D in Plate Lab \xE2\x96\xB8 Geometry (the design was "
+                             "saved with it)");
+    } else {
+      gate.reasons.push_back(
+          "No mesh loaded \xE2\x80\x94 import an STL in Plate Lab \xE2\x96\xB8 Geometry");
+    }
+  }
+  if (!hasLoad)
+    gate.reasons.push_back(
+        "No heat sources \xE2\x80\x94 add sources in Plate Lab \xE2\x96\xB8 Heat load map");
   if (!materialTransientCapable)
-    gate.reasons.push_back("Material has no density/cp — set both to make it transient-capable");
+    gate.reasons.push_back(
+        "Material has no density/cp \xE2\x80\x94 set both to make it transient-capable "
+        "(Plate Lab \xE2\x96\xB8 Plate sim \xE2\x96\xB8 Material)");
   if (!isFin(draft.durationS) || draft.durationS <= 0.0)
     gate.reasons.push_back("Duration must be greater than 0");
   gate.canRun = gate.reasons.empty();

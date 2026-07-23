@@ -203,9 +203,12 @@ struct TransientRunGate {
 };
 /// The Run button's disabled-state logic, consistent with the plate panel idiom: needs a mesh, a
 /// non-empty load, a transient-capable material (density AND cp — Lane A's D-E9-6 fields), a
-/// positive duration, and no march already running.
+/// positive duration, and no march already running. [QW-6] reasons are DEEP-LINKED: each names
+/// the Plate Lab surface that fixes it, and when the design was saved with a mesh the no-mesh
+/// reason names that mesh (`expectedMeshName` — the store already holds it).
 TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
-                                  bool materialTransientCapable, bool running);
+                                  bool materialTransientCapable, bool running,
+                                  const std::optional<std::string>& expectedMeshName = std::nullopt);
 
 // --------------------------------------------------------------------------------------------
 // Scrubber — step→keyframe resolution + coalescing re-march request (D-E9-12). Keyframe steps

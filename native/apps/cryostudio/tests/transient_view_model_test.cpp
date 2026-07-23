@@ -342,6 +342,29 @@ int main() {
     check(!transientRunGate(d, true, true, true, true).canRun, "gate: running blocks");
     d.durationS = 0.0;
     check(!transientRunGate(d, true, true, true, false).canRun, "gate: zero duration blocks");
+    d.durationS = 60.0;
+
+    // [QW-6] deep-linked reasons: the no-mesh reason names the design's saved mesh when the
+    // store holds it, and every location-fixable reason names its Plate Lab surface.
+    const TransientRunGate named =
+        transientRunGate(d, false, true, true, false, std::optional<std::string>("cold-plate.stl"));
+    check(named.reasons.size() == 1 &&
+              named.reasons[0].find("cold-plate.stl") != std::string::npos &&
+              named.reasons[0].find("Geometry") != std::string::npos,
+          "gate: no-mesh reason names the expected mesh + the Geometry surface");
+    const TransientRunGate unnamed = transientRunGate(d, false, true, true, false);
+    check(unnamed.reasons.size() == 1 &&
+              unnamed.reasons[0].find("Geometry") != std::string::npos &&
+              unnamed.reasons[0].find("cold-plate.stl") == std::string::npos,
+          "gate: no-mesh reason without a saved name still deep-links Geometry");
+    const TransientRunGate noload = transientRunGate(d, true, false, true, false);
+    check(noload.reasons.size() == 1 &&
+              noload.reasons[0].find("Heat load map") != std::string::npos,
+          "gate: no-load reason deep-links the Heat load map");
+    const TransientRunGate nomat = transientRunGate(d, true, true, false, false);
+    check(nomat.reasons.size() == 1 &&
+              nomat.reasons[0].find("Plate sim") != std::string::npos,
+          "gate: material reason deep-links Plate sim");
   }
 
   // ---- scrubber resolution ----------------------------------------------------------------
