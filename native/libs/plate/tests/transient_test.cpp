@@ -167,6 +167,30 @@ void testSchedule() {
   s = cp::buildTransientSchedule(unmatched, lumpedSpec());
   ct::check(s.ok && hasCode(s.warnings, "TRANSIENT_PROFILE_UNMATCHED"),
             "schedule: unmatched profile label warns, binding ignored");
+
+  // dt = 0 refinement collapse refuses (review F-2, strict-ascent invariant). Refinement
+  // inserts t = a + ldexp(segDt, -e); with a = 1000 s and segDt = 1e-4 s (a breakpoint GAP —
+  // legal per profileValid, exactly the fine-grained measured-CSV shape), ldexp(segDt, -32)
+  // AND -31 are below ulp(a)/2, so t rounds back to EXACTLY a: a byte-duplicate of the
+  // previous segment-end node whose step would march with dt = 0 and silently degrade to a
+  // steady solve. Reachable at fully DEFAULT caps (maxSteps untouched; refine = 32 is a legal
+  // knob at any dtMaxS). The schedule must refuse TRANSIENT_BAD_SPEC, never emit the node.
+  cp::TransientInput sliver = lumpedRig();
+  sliver.profiles.clear();
+  sliver.profiles.push_back(
+      {"block", cp::PowerProfile{{{0.0, 1.0}, {1000.0, 1.0}, {1000.0, 2.0}, {1000.0001, 3.0}}}});
+  cp::TransientSpec sliverSpec;
+  sliverSpec.durationS = 1001.0;
+  sliverSpec.step.dtMaxS = 0.25;               // any dtMax — segDt is the breakpoint gap (n = 1)
+  sliverSpec.step.refineAfterBreakpoint = 32;  // legal; maxSteps stays the DEFAULT
+  s = cp::buildTransientSchedule(sliver, sliverSpec);
+  ct::check(!s.ok && hasCode(s.warnings, "TRANSIENT_BAD_SPEC"),
+            "schedule: dt = 0 refinement collapse refuses (strict ascent)", s.error);
+  // The same rig WITHOUT refinement ascends strictly and must still build (the invariant does
+  // not over-refuse the legal sliver segment itself).
+  sliverSpec.step.refineAfterBreakpoint = std::nullopt;
+  s = cp::buildTransientSchedule(sliver, sliverSpec);
+  ct::check(s.ok, "schedule: the sliver segment without refinement still builds", s.error);
 }
 
 // --------------------------------------------------------------------------------------------

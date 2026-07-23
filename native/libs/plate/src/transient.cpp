@@ -798,6 +798,27 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
     }
     a = bEnd;
   }
+
+  // Strict-ascent invariant (review F-2): every emitted node must strictly advance the clock
+  // (t[0] > 0, t[i] > t[i-1]). Refinement inserts t = a + ldexp(segDt, -e); when
+  // ldexp(segDt, -e) < ulp(a)/2 the sum rounds back to EXACTLY a (reachable at fully default
+  // caps: two nearby breakpoints late in a long horizon, e.g. CSV rows at t = 1000 and
+  // t = 1000.0001 with refineAfterBreakpoint near 32) — a byte-duplicate node whose step would
+  // march with dt = 0 and SILENTLY degrade to a steady solve mid-transient (assemble's mass
+  // guard skips the term unless dtStep > 0). Refuse loudly instead of marching wrong physics;
+  // this loop also future-proofs every other node-generation edge.
+  double prevT = 0.0;
+  for (double t : s.timeS) {
+    if (!(t > prevT))
+      return refuse("TRANSIENT_BAD_SPEC",
+                    "transient: schedule refinement collapses below time resolution near t = " +
+                        std::to_string(prevT) +
+                        " s (a node repeats the previous step time exactly, so the step would "
+                        "march with dt = 0) — lower step.refineAfterBreakpoint or coarsen "
+                        "dtMaxS.");
+    prevT = t;
+  }
+
   s.totalSteps = static_cast<int64_t>(s.timeS.size());
   s.ok = true;
   return s;
