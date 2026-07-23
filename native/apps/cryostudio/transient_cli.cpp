@@ -31,6 +31,7 @@
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/props.hpp"
+#include "transient_pool_context.hpp"  // E9/β: the SHARED dynamic-pool run-context builder
 #endif
 
 namespace cryostudio {
@@ -123,6 +124,25 @@ nlohmann::json canonicalTransientResultJson(const cryo::plate::TransientResult& 
   last["TbaseAvg"] = r.lastStep.TbaseAvg;
   last["Rjc"] = r.lastStep.Rjc;
   j["lastStep"] = std::move(last);
+  // E9/β (D-E9β-7): the pool block, PRESENT-IFF the march ran a dynamic pool (frozen-posture
+  // dumps stay BYTE-IDENTICAL to α — no key).
+  if (!r.poolPressurePa.empty()) {
+    json pool = json::object();
+    pool["pressurePa"] = series(r.poolPressurePa);
+    pool["TsatK"] = series(r.poolTsatK);
+    pool["liquidMassKg"] = series(r.poolLiquidMassKg);
+    pool["levelFraction"] = series(r.poolLevelFraction);
+    pool["QpoolW"] = series(r.poolQpoolW);
+    pool["QevapPumpedW"] = series(r.poolQevapPumpedW);
+    if (r.poolBoilOffKg.has_value()) pool["boilOffKg"] = *r.poolBoilOffKg;
+    if (r.poolPeakPressurePa.has_value()) pool["peakPressurePa"] = *r.poolPeakPressurePa;
+    if (r.loopCapacityW.has_value()) pool["loopCapacityW"] = *r.loopCapacityW;
+    if (r.poolCapacityExceededEnterS.has_value())
+      pool["capacityExceededEnterS"] = *r.poolCapacityExceededEnterS;
+    if (r.poolCapacityExceededDurationS.has_value())
+      pool["capacityExceededDurationS"] = *r.poolCapacityExceededDurationS;
+    j["pool"] = std::move(pool);
+  }
   return j;
 }
 
@@ -174,6 +194,11 @@ cryo::plate::TransientSpec lowerTransientSpec(const cryo::app::PlateTransientCon
   spec.frames.keepPeak = cfg.keepPeak;
   spec.junctionLimitK = cfg.junctionLimitK;
   spec.maxStepCellProduct = cfg.maxStepCellProduct;
+  // E9/β (D-E9β-1): the pool posture rides the ONE shared lowering (UI Run and CLI agree).
+  if (cfg.poolDynamic) {
+    spec.pool.posture = cryo::plate::PoolPosture::Dynamic;
+    spec.pool.macroStepK = cfg.poolMacroStepK;
+  }
   return spec;
 }
 
@@ -474,6 +499,7 @@ int runTransientCommand(const Options& opts) {
   // the plate_e2e sync-path discipline). E0 rigs need none; channels/TEC rigs are refused by
   // runTransient itself.
   std::optional<cryo::SatTable> seedTable;
+  const bool poolDynamic = spec.pool.posture == cryo::plate::PoolPosture::Dynamic;
   const bool needsBathPrep = tin.plate.wettedMode == cryo::WettedMode::Bath &&
                              tin.plate.bath.has_value() &&
                              tin.plate.bath->family == cryo::BathFamily::NucleatePool &&
@@ -481,25 +507,48 @@ int runTransientCommand(const Options& opts) {
   const bool needsPrep = (tin.plate.wettedMode == cryo::WettedMode::FloodedPool &&
                           tin.plate.flooded.has_value()) ||
                          needsBathPrep;
-  if (needsPrep) {
+  cryo::plate::PoolDynamics poolDynStorage;
+  const cryo::plate::PoolDynamics* poolDyn = nullptr;
 #ifdef CRYO_HAVE_COOLPROP
-    std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+  std::unique_ptr<cryo::PropsAPI> props;
+  if (needsPrep || poolDynamic) props = cryo::makeCoolPropBackend();
+  if (needsPrep) {
     PlatePrepResult prep = preparePlateRun(*props, tin.plate);
     tin.plate = std::move(prep.input);
     seedTable = std::move(prep.table);
+  }
+  // E9/β (D-E9β-2/6): the SHARED dynamic-pool run context (wider table + capacity + hook) —
+  // one builder for the CLI and the worker, so UI-Run and --run-transient agree.
+  if (poolDynamic) {
+    TransientPoolRunContext pctx =
+        buildTransientPoolRunContext(*props, tin.plate, plateRun->coupledCycleSpec);
+    if (pctx.failed) {
+      std::fprintf(stderr, "transient: %s\n", pctx.error.c_str());
+      return 1;
+    }
+    if (!pctx.capacityLine.empty()) std::printf("transient: %s\n", pctx.capacityLine.c_str());
+    if (pctx.table.has_value()) seedTable = std::move(pctx.table);
+    if (pctx.haveDynamics) {
+      poolDynStorage = std::move(pctx.dynamics);
+      poolDyn = &poolDynStorage;
+    }
+  }
 #else
+  if (needsPrep || poolDynamic) {
     std::fprintf(stderr,
                  "transient: pool-mode seed needs CoolProp — rebuild with CRYO_BUILD_COOLPROP=ON, "
                  "or use an E0 (internalChannels/allExceptBase) rig\n");
     return 1;
-#endif
   }
+#endif
 
   // ---- CPU byte-replay across thread counts (D-N5): two marches must be byte-identical --------
+  // A DYNAMIC march replays through the REAL cycle hook both times (D-E9β-10c: the hook is part
+  // of the determinism surface).
   const cryo::plate::TransientResult r1 =
-      cryo::plate::runTransient(tin, spec, {}, seedTable, nullptr, 1);
+      cryo::plate::runTransient(tin, spec, {}, seedTable, nullptr, 1, poolDyn);
   const cryo::plate::TransientResult r4 =
-      cryo::plate::runTransient(tin, spec, {}, seedTable, nullptr, 4);
+      cryo::plate::runTransient(tin, spec, {}, seedTable, nullptr, 4, poolDyn);
   const std::string d1 = canonicalTransientResultJson(r1).dump();
   const std::string d4 = canonicalTransientResultJson(r4).dump();
   const bool replayOk = d1 == d4;
@@ -507,6 +556,22 @@ int runTransientCommand(const Options& opts) {
   std::printf("transient: ok=%d cancelled=%d steps=%zu peakTj=%.3f K; byte-replay(threads 1 vs 4)=%s\n",
               r1.ok ? 1 : 0, r1.cancelled ? 1 : 0, r1.timeS.size(), r1.peakTjK,
               replayOk ? "MATCH" : "MISMATCH");
+  if (!r1.poolPressurePa.empty()) {
+    std::printf(
+        "transient: pool P %.0f -> %.0f Pa (peak %.0f), Tsat %.2f -> %.2f K, boil-off %.4g kg, "
+        "level %.3f -> %.3f%s\n",
+        r1.poolPressurePa.front(), r1.poolPressurePa.back(),
+        r1.poolPeakPressurePa.value_or(r1.poolPressurePa.back()), r1.poolTsatK.front(),
+        r1.poolTsatK.back(), r1.poolBoilOffKg.value_or(0.0), r1.poolLevelFraction.front(),
+        r1.poolLevelFraction.back(),
+        r1.poolCapacityExceededDurationS.has_value() && *r1.poolCapacityExceededDurationS > 0
+            ? " [capacity exceeded]"
+            : "");
+    if (r1.poolCapacityExceededEnterS.has_value())
+      std::printf("transient: pool capacity exceeded from t = %.3f s for %.3f s total\n",
+                  *r1.poolCapacityExceededEnterS,
+                  r1.poolCapacityExceededDurationS.value_or(0.0));
+  }
   if (r1.error.has_value())
     std::printf("transient: result carries error/refusal: %s\n", r1.error->c_str());
 
@@ -514,7 +579,7 @@ int runTransientCommand(const Options& opts) {
   bool gpuOk = true;
   if (wantGpu && gpuBackend != nullptr) {
     const cryo::plate::TransientResult rGpu =
-        cryo::plate::runTransient(tin, spec, {}, seedTable, gpuBackend.get(), 0);
+        cryo::plate::runTransient(tin, spec, {}, seedTable, gpuBackend.get(), 0, poolDyn);
     const double dTmax = seriesMaxAbsDiff(r1.TmaxK, rGpu.TmaxK);
     const double dTbase = seriesMaxAbsDiff(r1.TbaseAvgK, rGpu.TbaseAvgK);
     constexpr double kTolK = 1e-3;  // the conduction CPU-vs-GPU |ΔT|∞ gate

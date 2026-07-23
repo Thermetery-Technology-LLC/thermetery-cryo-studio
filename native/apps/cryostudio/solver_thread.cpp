@@ -3,6 +3,10 @@
 // ============================================================================================
 #include "solver_thread.hpp"
 
+#ifdef CRYO_HAVE_COOLPROP
+#include "transient_pool_context.hpp"  // E9/β: the SHARED dynamic-pool run-context builder
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -554,11 +558,13 @@ std::optional<SolverThread::Done> SolverThread::takeCoupledResult() {
 
 // -- transient mailbox (E9/α, D-E9-12) — the worker builds the pool table + marches --------------
 void SolverThread::submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
-                                   std::optional<cryo::app::EngineJobToken> token) {
+                                   std::optional<cryo::app::EngineJobToken> token,
+                                   std::optional<cryo::SystemSpec> cycleSpec) {
   {
     std::lock_guard<std::mutex> lk(m_);
     pendingTransientInput_ = std::move(input);
     pendingTransientSpec_ = std::move(spec);
+    pendingTransientCycleSpec_ = std::move(cycleSpec);
     pendingTransientToken_ = token;
     hasTransientJob_ = true;  // coalesce: overwrite any prior not-yet-started transient job
     busy_.store(true, std::memory_order_release);
@@ -736,6 +742,7 @@ void SolverThread::run() {
 
     cryo::plate::TransientInput transientJob;
     cryo::plate::TransientSpec transientSpec;
+    std::optional<cryo::SystemSpec> transientCycleSpec;
     std::optional<cryo::app::EngineJobToken> transientToken;
     std::uint64_t transientSeq = 0;
 
@@ -801,8 +808,10 @@ void SolverThread::run() {
         doTransient = true;
         transientJob = std::move(pendingTransientInput_);
         transientSpec = std::move(pendingTransientSpec_);
+        transientCycleSpec = std::move(pendingTransientCycleSpec_);
         transientToken = pendingTransientToken_;
         transientSeq = pendingTransientSeq_;
+        pendingTransientCycleSpec_ = std::nullopt;
         pendingTransientToken_ = std::nullopt;
         hasTransientJob_ = false;
       }
@@ -1042,6 +1051,8 @@ void SolverThread::run() {
       const bool needsPrep = (runInput.plate.wettedMode == cryo::WettedMode::FloodedPool &&
                               runInput.plate.flooded.has_value()) ||
                              needsBathPrep;
+      cryo::plate::PoolDynamics poolDynStorage;
+      const cryo::plate::PoolDynamics* poolDyn = nullptr;
       if (needsPrep) {
 #ifdef CRYO_HAVE_COOLPROP
         cryo::PropsAPI* p = props();
@@ -1049,12 +1060,29 @@ void SolverThread::run() {
           PlatePrepResult prep = preparePlateRun(*p, runInput.plate);
           runInput.plate = std::move(prep.input);
           seedTable = std::move(prep.table);
+          // E9/β (D-E9β-2/6): a DYNAMIC pool march gets the SHARED run context — the wider
+          // table + stage-1 capacity + Pe(Q)-inversion hook (one builder with the CLI, so
+          // UI-Run and --run-transient agree). A failed capacity evaluation degrades to the
+          // sealed-vessel march (the engine badges honestly) rather than wedging the worker.
+          if (transientSpec.pool.posture == cryo::plate::PoolPosture::Dynamic) {
+            TransientPoolRunContext pctx =
+                buildTransientPoolRunContext(*p, runInput.plate, transientCycleSpec);
+            if (!pctx.capacityLine.empty())
+              std::fprintf(stderr, "[solver] transient: %s\n", pctx.capacityLine.c_str());
+            if (pctx.failed)
+              std::fprintf(stderr, "[solver] transient: %s\n", pctx.error.c_str());
+            if (pctx.table.has_value()) seedTable = std::move(pctx.table);
+            if (!pctx.failed && pctx.haveDynamics) {
+              poolDynStorage = std::move(pctx.dynamics);
+              poolDyn = &poolDynStorage;
+            }
+          }
         }
 #endif
       }
 
       cryo::plate::TransientResult res = cryo::plate::runTransient(
-          runInput, transientSpec, onStep, seedTable, conductionBackend(), 0);
+          runInput, transientSpec, onStep, seedTable, conductionBackend(), 0, poolDyn);
       auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
 
       // Retain the replay context for scrub re-marches (worker-thread-only; the pure re-march

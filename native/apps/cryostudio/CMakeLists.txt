@@ -40,6 +40,7 @@ add_executable(cryostudio
   plate_cli_json.cpp
   plate_e2e_cli.cpp
   transient_cli.cpp
+  transient_pool_context.cpp
   plate_visualization.cpp
   gpu_window.cpp
   field_texture.cpp
@@ -540,7 +541,8 @@ if(CRYO_BUILD_TESTS)
 
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
-    solver_thread.cpp)
+    solver_thread.cpp
+    transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
   target_include_directories(cryostudio_solver_thread_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
   target_link_libraries(cryostudio_solver_thread_test PRIVATE cryo_plate cryo_app)

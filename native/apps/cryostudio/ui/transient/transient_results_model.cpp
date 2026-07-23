@@ -81,6 +81,47 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
   rows.push_back(row("Energy stored", formatTransientEnergy(s.energyStoredJ), TransientTone::Default,
                      "Σ ρcpV·ΔT — the change in the plate's stored thermal energy."));
 
+  // --- E9/β dynamic pool (D-E9β-9) — shown IFF the march ran a dynamic pool ---
+  if (s.hasPool) {
+    rows.push_back(row("Pool pressure",
+                       ca::fmt(s.poolPressure0Pa / 1000.0, 1) + " → " +
+                           ca::fmt(s.poolPressureEndPa / 1000.0, 1) + " kPa (peak " +
+                           ca::fmt(s.poolPeakPressurePa / 1000.0, 1) + ")",
+                       s.poolPeakPressurePa > s.poolPressure0Pa * 1.02 ? TransientTone::Warning
+                                                                       : TransientTone::Default,
+                       "Pool saturation pressure over the march (window-start states; the peak "
+                       "includes the final window's update)."));
+    rows.push_back(row("Pool T_sat", ca::fmtT(s.poolTsat0K) + " → " + ca::fmtT(s.poolTsatEndK),
+                       TransientTone::Default,
+                       "Pool saturation temperature follows the pressure — the junction rides "
+                       "above it."));
+    rows.push_back(row("Boil-off", ca::fmt(s.poolBoilOffKg * 1000.0, 2) + " g",
+                       s.poolBoilOffKg > 0.0 ? TransientTone::Warning : TransientTone::Ok,
+                       "Net liquid inventory converted to vapor (negative = the cycle "
+                       "re-condensed inventory). The ledger closes exactly: ∫ṁ dt = m₀ − m."));
+    rows.push_back(row("Liquid level",
+                       ca::fmt(s.poolLevel0, 3) + " → " + ca::fmt(s.poolLevelEnd, 3),
+                       TransientTone::Default,
+                       "Pool level as a fraction of the solid z-extent (from the inventory via "
+                       "the free-volume profile)."));
+    if (s.loopCapacityW.has_value()) {
+      rows.push_back(row("Loop capacity", ca::fmtQ(*s.loopCapacityW), TransientTone::Default,
+                         "Stage-1 x: the largest load with a sub-critical cycle operating "
+                         "point (the v0.6 strict feasibility predicate)."));
+      if (s.capacityExceededDurationS.has_value() && *s.capacityExceededDurationS > 0.0) {
+        rows.push_back(row(
+            "Capacity exceeded",
+            "from " + ca::fmtTimeToDry(s.capacityExceededEnterS.value_or(0.0)) + ", " +
+                ca::fmtTimeToDry(*s.capacityExceededDurationS) + " total",
+            TransientTone::Warning,
+            "Windows where the pool duty exceeded the loop capacity — no equilibrium exists "
+            "there, the pool MUST climb; the transient headroom is physical but bounded."));
+      } else {
+        rows.push_back(row("Capacity exceeded", "never", TransientTone::Ok));
+      }
+    }
+  }
+
   // --- march metadata ---
   rows.push_back(row("Steps", std::to_string(s.steps), TransientTone::Default));
   rows.push_back(row("dt range", ca::fmt(s.dtMinS, 3) + " – " + ca::fmt(s.dtMaxS, 3) + " s",

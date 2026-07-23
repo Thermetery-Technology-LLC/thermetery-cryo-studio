@@ -93,6 +93,47 @@ int main() {
     check(find(rows, "Junction limit") != nullptr, "rows: junction limit shown");
   }
 
+  // ---- E9/β pool rows (present-IFF hasPool) -------------------------------------------------
+  {
+    TransientResultsSummary s;
+    const std::vector<TransientResultRow> none = presentTransientResults(s);
+    check(find(none, "Pool pressure") == nullptr && find(none, "Boil-off") == nullptr,
+          "rows: no pool rows without a dynamic pool");
+    s.hasPool = true;
+    s.poolPressure0Pa = 350000.0;
+    s.poolPressureEndPa = 512300.0;
+    s.poolPeakPressurePa = 530100.0;
+    s.poolTsat0K = 247.0;
+    s.poolTsatEndK = 254.2;
+    s.poolLevel0 = 0.5;
+    s.poolLevelEnd = 0.43;
+    s.poolBoilOffKg = 0.0123;
+    s.loopCapacityW = 329.0;
+    s.capacityExceededEnterS = 15.0;
+    s.capacityExceededDurationS = 30.0;
+    const std::vector<TransientResultRow> rows = presentTransientResults(s);
+    const TransientResultRow* pp = find(rows, "Pool pressure");
+    check(pp != nullptr && pp->tone == TransientTone::Warning,
+          "rows: pool pressure row present, warning tone on a real climb");
+    check(find(rows, "Pool T_sat") != nullptr, "rows: pool T_sat row present");
+    const TransientResultRow* bo = find(rows, "Boil-off");
+    check(bo != nullptr && bo->tone == TransientTone::Warning &&
+              bo->value.rfind("12.3", 0) == 0 && bo->value.find(" g") != std::string::npos,
+          "rows: boil-off row present + formatted in grams");
+    check(find(rows, "Liquid level") != nullptr, "rows: level row present");
+    check(find(rows, "Loop capacity") != nullptr, "rows: capacity row present");
+    const TransientResultRow* ce = find(rows, "Capacity exceeded");
+    check(ce != nullptr && ce->tone == TransientTone::Warning,
+          "rows: capacity-exceeded window row present, warning tone");
+    // No capacity known (sealed vessel): the capacity rows self-hide, pool rows stay.
+    s.loopCapacityW.reset();
+    s.capacityExceededDurationS.reset();
+    const std::vector<TransientResultRow> sealed = presentTransientResults(s);
+    check(find(sealed, "Loop capacity") == nullptr && find(sealed, "Capacity exceeded") == nullptr,
+          "rows: no capacity rows on a sealed-vessel march");
+    check(find(sealed, "Pool pressure") != nullptr, "rows: pool rows survive without a cycle");
+  }
+
   // ---- junction limit not reached ---------------------------------------------------------
   {
     TransientResultsSummary s;

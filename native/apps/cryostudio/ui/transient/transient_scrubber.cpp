@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "cryo/app/units.hpp"
+#include "cryo/plate/transient.hpp"  // E9/β: pool-state series (read via live.result)
 #include "ui/platelab/plate_panel_widgets.hpp"
 #include "ui/ui_scale.hpp"
 
@@ -97,6 +98,19 @@ void drawTransientScrubber(TransientUiState& ui, const TransientController& cont
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.49f, 0.58f, 0.66f, 1.0f));
     ImGui::TextUnformatted("  \xE2\x8B\xAF re-marching\xE2\x80\xA6");  // ⋯ re-marching…
     ImGui::PopStyleColor();
+  }
+
+  // --- E9/β pool state AT THE SHOWN STEP (D-E9β-9 scrub coherence: the scrubbed instant shows
+  // ITS OWN pool state, read from the per-step series — never lastStep leakage, the docket-#2
+  // class). Present-IFF the march ran a dynamic pool (frozen ⇒ empty series ⇒ no row).
+  if (live.result != nullptr && !live.result->poolPressurePa.empty() && sc.shownStep >= 0 &&
+      static_cast<std::size_t>(sc.shownStep) < live.result->poolPressurePa.size()) {
+    const auto i = static_cast<std::size_t>(sc.shownStep);
+    const cryo::plate::TransientResult& r = *live.result;
+    panel::mutedText("Pool @ shown step:  " + ca::fmt(r.poolPressurePa[i] / 1000.0, 1) +
+                     " kPa   \xC2\xB7   T_sat " + ca::fmtT(r.poolTsatK[i]) +
+                     "   \xC2\xB7   level " + ca::fmt(r.poolLevelFraction[i], 3) +
+                     "   \xC2\xB7   pumped " + ca::fmt(r.poolQevapPumpedW[i], 1) + " W");
   }
 }
 

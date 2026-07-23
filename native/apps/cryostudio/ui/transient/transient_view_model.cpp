@@ -252,6 +252,11 @@ cryo::app::PlateTransientConfig transientConfigFromDraft(const TransientSpecDraf
   cfg.keepPeak = d.keepPeak;
   if (d.hasJunctionLimit) cfg.junctionLimitK = d.junctionLimitK;
   cfg.maxStepCellProduct = d.maxStepCellProduct;  // carried untouched (F-5: never dropped)
+  // E9/β (D-E9β-1): the pool block rides present-IFF dynamic; the K value is emitted with it
+  // (value-exact round-trip; a foreign absent-K dynamic block pins the default on re-save —
+  // the recorded N-1 posture class).
+  cfg.poolDynamic = d.poolDynamic;
+  if (d.poolDynamic) cfg.poolMacroStepK = static_cast<std::int64_t>(d.poolMacroStepK);
   return cfg;
 }
 
@@ -271,6 +276,11 @@ void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientC
   d.hasJunctionLimit = cfg.junctionLimitK.has_value();
   if (cfg.junctionLimitK.has_value()) d.junctionLimitK = *cfg.junctionLimitK;
   d.maxStepCellProduct = cfg.maxStepCellProduct;
+  // E9/β: posture assigns BOTH ways (load-authoritative — a frozen design must not inherit a
+  // previous design's dynamic posture); K seeds the engine default when absent.
+  d.poolDynamic = cfg.poolDynamic;
+  d.poolMacroStepK =
+      cfg.poolMacroStepK.has_value() ? static_cast<int>(*cfg.poolMacroStepK) : 8;
   d = normalizeSpecDraft(d);
 }
 

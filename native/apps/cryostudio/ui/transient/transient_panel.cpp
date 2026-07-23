@@ -80,6 +80,24 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   panel::checkboxLine("##keeppeak", "Keep peak", d.keepPeak,
                       "Always retain the peak-Tj step's full field for scrubbing");
 
+  // Row 3.5 (E9/β, D-E9β-9): pool posture — a SPEC choice, persisted with the block.
+  panel::checkboxLine("##pooldyn", "Dynamic pool (\xCE\xB2)", d.poolDynamic,
+                      "March the pool inventory too: saturation state drifts, boil-off depletes "
+                      "the level, and the attached cycle is re-solved quasi-statically at every "
+                      "macro window (floodedPool rigs only)");
+  if (d.poolDynamic) {
+    ImGui::SameLine();
+    if (auto v = transientNumberField(ui, "##poolk", static_cast<double>(d.poolMacroStepK), 0,
+                                      std::nullopt, std::nullopt, nullptr, false, 56.0f,
+                                      "Macro cadence: pool update + cycle re-solve every K "
+                                      "steps (and at every profile breakpoint)"))
+      d.poolMacroStepK = static_cast<int>(std::lround(*v));
+    panel::hintText("Pool inventory + saturation state march with the plate; the loop is "
+                    "re-solved at each macro window.");
+  } else {
+    panel::hintText("Pool state FROZEN at t = 0 (\xCE\xB1 posture).");
+  }
+
   // Row 4: junction limit.
   panel::checkboxLine("##hasjl", "Junction limit", d.hasJunctionLimit,
                       "Flag time-to-limit / time-above-limit against a junction temperature");

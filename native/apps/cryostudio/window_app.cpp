@@ -721,8 +721,14 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     run.submittedJunctionLimitK = spec.junctionLimitK;
     run.submittedBreakpointTimes = cryostudio::ui::transientBreakpointTimes(
         st.app.plate.transientProfiles, spec.durationS);
+    // E9/β (D-E9β-6): a DYNAMIC-pool march carries the compiled cycle spec so the worker can
+    // build the quasi-static hook (fromCycle pool only; a manual pool marches sealed-vessel).
+    std::optional<cryo::SystemSpec> cycleSpec;
+    if (spec.pool.posture == cryo::plate::PoolPosture::Dynamic)
+      cycleSpec = st.app.transientCycleSpec();
     st.solver.submitTransient(std::move(tin), std::move(spec),
-                              cryostudio::ui::transientJobToken(run.submittedGeneration));
+                              cryostudio::ui::transientJobToken(run.submittedGeneration),
+                              std::move(cycleSpec));
   };
   controller.cancel = [&st]() { st.solver.requestTransientCancel(); };
   controller.requestScrub = [&st](int step) {
@@ -823,6 +829,16 @@ void drainTransientMailboxes(ShellState& st) {
           e.valuesK = s.TjK;
           run.series.push_back(std::move(e));
         }
+        // E9/β (D-E9β-9): the pool saturation temperature rides the Tj chart on the SAME axis
+        // (it IS a temperature — the junction rides above it; the existing chart idiom). The
+        // pressure/level/mass series read from the shared result handle in the scrubber +
+        // results rows.
+        if (!r->poolTsatK.empty()) {
+          cui::TjChartSeries pool;
+          pool.label = "Pool T_sat";
+          pool.valuesK = r->poolTsatK;
+          run.series.push_back(std::move(pool));
+        }
         // ---- scrub metadata ----
         for (const cryo::plate::TransientKeyframe& kf : r->keyframes)
           run.keyframeSteps.push_back(static_cast<int>(kf.stepIndex));
@@ -884,6 +900,21 @@ void drainTransientMailboxes(ShellState& st) {
         sum.dtMaxS = dtMax;
         sum.keyframesKept = static_cast<int>(r->keyframes.size());
         sum.cancelled = done->cancelled;
+        // E9/β (D-E9β-9): whole-march pool readouts (present-IFF the march ran dynamic).
+        if (!r->poolPressurePa.empty()) {
+          sum.hasPool = true;
+          sum.poolPressure0Pa = r->poolPressurePa.front();
+          sum.poolPressureEndPa = r->poolPressurePa.back();
+          sum.poolPeakPressurePa = r->poolPeakPressurePa.value_or(r->poolPressurePa.back());
+          sum.poolTsat0K = r->poolTsatK.front();
+          sum.poolTsatEndK = r->poolTsatK.back();
+          sum.poolLevel0 = r->poolLevelFraction.front();
+          sum.poolLevelEnd = r->poolLevelFraction.back();
+          sum.poolBoilOffKg = r->poolBoilOffKg.value_or(0.0);
+          sum.loopCapacityW = r->loopCapacityW;
+          sum.capacityExceededEnterS = r->poolCapacityExceededEnterS;
+          sum.capacityExceededDurationS = r->poolCapacityExceededDurationS;
+        }
         run.summary = std::move(sum);
         run.haveSummary = true;
 
@@ -964,6 +995,9 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   live.peakStep = run.peakStep;
   live.scrubbedResult = run.scrubbedResult;
   live.scrubbedStep = run.scrubbedStep;
+  // E9/β (D-E9β-9): the shared result handle — pool series read per-step from here (a
+  // shared_ptr, never a per-frame copy: the N-10 obligation applied to the β seam touch).
+  live.result = run.result;
   return live;
 }
 

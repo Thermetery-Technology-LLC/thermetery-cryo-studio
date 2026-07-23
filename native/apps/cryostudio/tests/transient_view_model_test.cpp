@@ -196,6 +196,31 @@ int main() {
     check(!out3.maxStepCellProduct.has_value() && !out3.keyframeStride.has_value(),
           "roundtrip: a fresh draft emits neither stride nor cap (absent ⇔ engine default)");
 
+    // E9/β (D-E9β-1): pool posture round-trip — frozen by default (NO pool block emitted);
+    // a dynamic config seeds + re-emits posture and K value-exact; a dynamic block without K
+    // seeds the engine default 8; loading a FROZEN config over a dynamic draft clears it
+    // (load-authoritative both ways).
+    check(!transientConfigFromDraft(d).poolDynamic,
+          "pool roundtrip: default draft emits FROZEN (no pool block)");
+    cryo::app::PlateTransientConfig cfgDyn = cfg;
+    cfgDyn.poolDynamic = true;
+    cfgDyn.poolMacroStepK = 5;
+    TransientSpecDraft dDyn;
+    seedDraftFromConfig(dDyn, cfgDyn);
+    check(dDyn.poolDynamic && dDyn.poolMacroStepK == 5,
+          "pool roundtrip: dynamic posture + K seed the draft value-exact");
+    const cryo::app::PlateTransientConfig outDyn = transientConfigFromDraft(dDyn);
+    check(outDyn.poolDynamic && outDyn.poolMacroStepK.has_value() && *outDyn.poolMacroStepK == 5,
+          "pool roundtrip: Run re-emits the dynamic posture + K");
+    cryo::app::PlateTransientConfig cfgDynNoK = cfg;
+    cfgDynNoK.poolDynamic = true;
+    TransientSpecDraft dNoK;
+    seedDraftFromConfig(dNoK, cfgDynNoK);
+    check(dNoK.poolDynamic && dNoK.poolMacroStepK == 8,
+          "pool roundtrip: a dynamic block without K seeds the engine default 8");
+    seedDraftFromConfig(dNoK, cfg);  // reload a FROZEN config over the dynamic draft
+    check(!dNoK.poolDynamic, "pool roundtrip: a frozen config CLEARS the dynamic posture");
+
     // NEW-3: an INVALID persisted refine count (outside the engine's [0, 32]) survives the
     // seed → emit round-trip unclamped, so Run submits it and the ENGINE refuses loudly —
     // identical outcome to CLI --run-transient on the same file (no UI-vs-CLI divergence).

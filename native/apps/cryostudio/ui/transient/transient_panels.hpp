@@ -27,6 +27,9 @@
 namespace cryo {
 struct PlateSimResult;
 }
+namespace cryo::plate {
+struct TransientResult;
+}
 
 namespace cryostudio::ui {
 
@@ -100,6 +103,13 @@ struct TransientLiveData {
   /// scrubber compares this to its selected step to clear the pending indicator once the field
   /// for the requested step has arrived.
   int scrubbedStep{-1};
+
+  /// E9/β (D-E9β-9): SHARED handle onto the adopted march result — the pool-state series is
+  /// read from here per-step (a shared_ptr, never a per-frame copy — the N-10 obligation
+  /// applied to the β touch of this seam). Consumers read POOL data only; the scalar chart
+  /// series above stay the copies they were in α. null ⇒ no adopted result. Frozen marches
+  /// carry EMPTY pool series (present-IFF), so pool readouts self-hide.
+  std::shared_ptr<const cryo::plate::TransientResult> result;
 };
 
 // --------------------------------------------------------------------------------------------

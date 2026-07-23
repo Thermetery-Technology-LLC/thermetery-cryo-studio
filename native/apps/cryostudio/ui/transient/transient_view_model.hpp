@@ -142,6 +142,13 @@ struct TransientSpecDraft {
   /// Persisted structural ceiling carried through the draft UNTOUCHED (no UI field — review
   /// F-5: Run must not silently DROP a hand-authored maxStepCellProduct from the design file).
   std::optional<std::int64_t> maxStepCellProduct;
+  /// E9/β (D-E9β-1/9): pool posture. false = FROZEN (α — the pool state is captured at t = 0);
+  /// true = DYNAMIC (the β inventory + quasi-static cycle model). Persisted as
+  /// `transient.pool { posture: "dynamic", macroStepK }` present-IFF dynamic.
+  bool poolDynamic{false};
+  /// Macro cadence (cycle re-solve / BC rebuild every K steps + at every breakpoint). Carried
+  /// FAITHFULLY (the engine refuses < 1 loudly — the NEW-3 posture). 8 = the engine default.
+  int poolMacroStepK{8};
 };
 
 /// Clamp the draft to a runnable shape: duration/dtMax strictly positive, maxSteps >= 1,

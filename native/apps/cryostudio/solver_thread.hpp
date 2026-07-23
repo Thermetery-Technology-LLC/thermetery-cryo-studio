@@ -217,8 +217,15 @@ class SolverThread {
   // PARTIAL result (cancelled = true), which still publishes. Cancellation is sequence-scoped
   // (see requestTransientCancel below), so a fresh submit is never affected by a cancel aimed at
   // an earlier march. The steady plate/coupled/cycle paths are untouched.
+  // E9/β (D-E9β-6): `cycleSpec` is the compiled graph for a DYNAMIC-pool march (the shell's
+  // transientCycleSpec() / the CLI's PlateRunRequest.coupledCycleSpec). Consumed only when
+  // spec.pool.posture == Dynamic on a flooded rig — the worker builds the wider pool table,
+  // the stage-1 capacity, and the Pe(Q)-inversion hook via the SHARED
+  // buildTransientPoolRunContext ("the worker owns props"). Absent ⇒ sealed-vessel semantics
+  // (the engine badges TRANSIENT_POOL_NO_CYCLE); ignored entirely for frozen marches.
   void submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
-                       std::optional<cryo::app::EngineJobToken> token = std::nullopt);
+                       std::optional<cryo::app::EngineJobToken> token = std::nullopt,
+                       std::optional<cryo::SystemSpec> cycleSpec = std::nullopt);
 
   struct TransientDone {
     std::shared_ptr<const cryo::plate::TransientResult> result;
@@ -365,6 +372,7 @@ class SolverThread {
   bool hasTransientJob_{false};
   cryo::plate::TransientInput pendingTransientInput_;
   cryo::plate::TransientSpec pendingTransientSpec_;
+  std::optional<cryo::SystemSpec> pendingTransientCycleSpec_;  ///< E9/β dynamic-pool coupling
   std::optional<cryo::app::EngineJobToken> pendingTransientToken_;
   bool hasTransientResult_{false};
   std::shared_ptr<const cryo::plate::TransientResult> doneTransientResult_;

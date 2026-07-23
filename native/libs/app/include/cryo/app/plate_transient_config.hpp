@@ -32,6 +32,11 @@ struct PlateTransientConfig {
   bool keepPeak{true};                        ///< Always retain the peak-Tj step's field.
   std::optional<double> junctionLimitK;       ///< Tj limit → time-to/above-limit readouts; absent ⇒ none.
   std::optional<int64_t> maxStepCellProduct;  ///< Structural ceiling; absent ⇒ engine default (4e9).
+  /// E9/β (D-E9β-1): pool posture. Persisted as `transient.pool { "posture": "dynamic",
+  /// "macroStepK"? }`, PRESENT-IFF dynamic (the canonical frozen form is an ABSENT key — α and
+  /// pre-β designs are byte-identical). false ⇒ frozen (the α behavior).
+  bool poolDynamic{false};
+  std::optional<int64_t> poolMacroStepK;  ///< Macro cadence; absent ⇒ engine default (8).
 };
 
 /// App-level mirror of cryo::plate::SourceProfile { label, PowerProfile{ breakpoints } }. Persisted

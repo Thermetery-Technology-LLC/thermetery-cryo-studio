@@ -234,6 +234,16 @@ std::optional<PlateTransientConfig> parseTransientConfig(const ojson& t) {
     tc.junctionLimitK = t["junctionLimitK"].get<double>();
   if (t.contains("maxStepCellProduct") && t["maxStepCellProduct"].is_number())
     tc.maxStepCellProduct = t["maxStepCellProduct"].get<int64_t>();
+  // E9/β (D-E9β-1): the pool posture block. Only the spelled "dynamic" engages β; anything
+  // else (absent, malformed, unknown spelling) stays frozen — the α behavior, never a guess.
+  if (t.contains("pool") && t["pool"].is_object()) {
+    const ojson& pool = t["pool"];
+    if (pool.contains("posture") && pool["posture"].is_string() &&
+        pool["posture"].get<std::string>() == "dynamic")
+      tc.poolDynamic = true;
+    if (tc.poolDynamic && pool.contains("macroStepK") && pool["macroStepK"].is_number())
+      tc.poolMacroStepK = pool["macroStepK"].get<int64_t>();
+  }
   return tc;
 }
 
@@ -354,6 +364,15 @@ ojson plateSectionToOjson(const PlateLabState& p) {
     tj["frames"] = std::move(frames);
     if (tc.junctionLimitK.has_value()) tj["junctionLimitK"] = *tc.junctionLimitK;
     if (tc.maxStepCellProduct.has_value()) tj["maxStepCellProduct"] = *tc.maxStepCellProduct;
+    // E9/β (D-E9β-1): the pool block, PRESENT-IFF dynamic (frozen ⇒ no key — α saves and every
+    // pre-β design stay byte-identical; a foreign-authored explicit-frozen block canonicalizes
+    // to absent on save, the recorded B-2-class posture).
+    if (tc.poolDynamic) {
+      ojson pool = ojson::object();
+      pool["posture"] = "dynamic";
+      if (tc.poolMacroStepK.has_value()) pool["macroStepK"] = *tc.poolMacroStepK;
+      tj["pool"] = std::move(pool);
+    }
     j["transient"] = std::move(tj);
   }
   // D-V4-2: the grid-cell cap override — emitted after `ihsBlock`, before `meshName` (the web
@@ -1256,6 +1275,21 @@ std::optional<PlateRunRequest> AppState::beginRunPlate() {
     }
   }
   return req;
+}
+
+// E9/β (D-E9β-6, NATIVE-ONLY): the compiled cycle spec for a DYNAMIC-pool transient march —
+// exactly the beginRunPlate coupled-routing condition minus solveFor, without the engine claim
+// (the transient pipeline stays outside the coordinator; recorded α posture).
+std::optional<SystemSpec> AppState::transientCycleSpec() const {
+  if (plate.wettedMode != WettedMode::FloodedPool ||
+      plate.channels.source != ChannelsSource::FromCycle)
+    return std::nullopt;
+  if (!effectiveFloodedSpec().has_value()) return std::nullopt;
+  CompileOutput compiled = compileGraph(nodes, edges);
+  if (!compiled.spec.has_value()) return std::nullopt;
+  SystemSpec spec = std::move(*compiled.spec);
+  spec.ambient = AmbientConditions{ambient.T, ambient.relHumidity};
+  return spec;
 }
 
 // v0.5 (D-V5-1): the commanded charge (kg) of the cold loop's compressor — the scalar

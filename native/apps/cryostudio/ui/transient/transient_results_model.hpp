@@ -38,6 +38,20 @@ struct TransientResultsSummary {
   double dtMaxS{0.0};
   int keyframesKept{0};
   bool cancelled{false};  ///< a partial result captured at a cooperative cancel
+
+  // E9/β dynamic pool (D-E9β-9): whole-march pool readouts, shown IFF hasPool.
+  bool hasPool{false};
+  double poolPressure0Pa{0.0};
+  double poolPressureEndPa{0.0};
+  double poolPeakPressurePa{0.0};
+  double poolTsat0K{0.0};
+  double poolTsatEndK{0.0};
+  double poolLevel0{0.0};
+  double poolLevelEnd{0.0};
+  double poolBoilOffKg{0.0};
+  std::optional<double> loopCapacityW;              ///< stage-1 x (absent ⇒ sealed vessel)
+  std::optional<double> capacityExceededEnterS;     ///< first overloaded window start
+  std::optional<double> capacityExceededDurationS;  ///< Σ overloaded window lengths
 };
 
 enum class TransientTone : std::uint8_t { Default, Hot, Ok, Warning, Critical };
