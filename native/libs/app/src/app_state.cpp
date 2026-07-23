@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>   // stderr orphan-profile warning (review F-6)
 #include <limits>
 #include <utility>
 
@@ -288,10 +289,14 @@ ojson plateSectionToOjson(const PlateLabState& p) {
   // E9/α (D-E9-7): per-source power profiles ride each LABELED load source's `powerProfile`,
   // appended after that source's existing keys (byte-position-stable; the web preserves it raw via
   // sanitizeLoadMap's {...source} spread). Matched by label to the source object loadMapToOjson
-  // just wrote; a profile whose label matches no source is dropped (cannot bind — Lane B's rule).
+  // just wrote. A profile whose label matches no source cannot be persisted (nothing to ride) —
+  // that is CONTENT LOSS on save, so it warns LOUDLY instead of dropping silently (review F-6;
+  // the UI rename-carry hook prevents the common cause, but a hand-authored orphan still lands
+  // here). The write itself proceeds — refusing the whole save over one orphan would be worse.
   if (!p.transientProfiles.empty() && j["load"].contains("sources") &&
       j["load"]["sources"].is_array()) {
     for (const PlateSourcePowerProfile& sp : p.transientProfiles) {
+      bool matched = false;
       for (ojson& sj : j["load"]["sources"]) {
         if (sj.contains("label") && sj["label"].is_string() &&
             sj["label"].get<std::string>() == sp.label) {
@@ -305,8 +310,16 @@ ojson plateSectionToOjson(const PlateLabState& p) {
           ojson pp = ojson::object();
           pp["breakpoints"] = std::move(bps);
           sj["powerProfile"] = std::move(pp);
+          matched = true;
           break;
         }
+      }
+      if (!matched) {
+        std::fprintf(stderr,
+                     "[design] WARNING: transient power profile '%s' matches no load-source "
+                     "label — it cannot be persisted and is OMITTED from this save (relabel a "
+                     "source '%s' or clear the profile to silence this).\n",
+                     sp.label.c_str(), sp.label.c_str());
       }
     }
   }

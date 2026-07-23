@@ -309,6 +309,36 @@ int main() {
     check(approx(bk[0], 3.0) && approx(bk[1], 7.0), "breakpointTimes: sorted union");
   }
 
+  // ---- F-6 rename-carry (review MINOR — label edits must not orphan keyed profiles) --------
+  {
+    TransientProfileStore store;
+    setTransientProfile(store, "die", {{0.0, 100.0}, {5.0, 600.0}});
+    setTransientProfile(store, "hbm", {{0.0, 10.0}});
+
+    // The plain rename carries the entry (the design-file writer can persist it again).
+    check(renameTransientProfileLabel(store, "die", "gpu die", false),
+          "rename: carries the keyed entry");
+    check(!hasTransientProfile(store, "die") && hasTransientProfile(store, "gpu die"),
+          "rename: old key gone, new key holds the rows");
+    const std::optional<TransientProfile> moved = transientProfileFor(store, "gpu die");
+    check(moved.has_value() && moved->size() == 2 && approx((*moved)[1].powerW, 600.0),
+          "rename: rows ride the rename untouched");
+
+    // Refusals: shared old label (never steal), existing target key (never clobber),
+    // empty labels, no-op rename, missing entry.
+    check(!renameTransientProfileLabel(store, "gpu die", "vrm", true),
+          "rename: refused while another source still carries the old label");
+    check(!renameTransientProfileLabel(store, "gpu die", "hbm", false),
+          "rename: refused when the target key already holds an entry");
+    check(hasTransientProfile(store, "gpu die") && hasTransientProfile(store, "hbm"),
+          "rename: refusals leave the store untouched");
+    check(!renameTransientProfileLabel(store, "", "x", false), "rename: empty old refused");
+    check(!renameTransientProfileLabel(store, "gpu die", "", false),
+          "rename: empty new refused (entry stays put; the writer warns on save)");
+    check(!renameTransientProfileLabel(store, "nosuch", "y", false),
+          "rename: no entry under the old label is a no-op");
+  }
+
   // ---- F-3 run-generation tokens (review MAJOR — stale-result attribution) -----------------
   {
     const cryo::app::EngineJobToken t1 = transientJobToken(1);

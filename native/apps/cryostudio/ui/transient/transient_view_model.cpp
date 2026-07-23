@@ -427,6 +427,22 @@ void setTransientProfile(TransientProfileStore& store, const std::string& label,
   store.push_back(std::move(entry));
 }
 
+bool renameTransientProfileLabel(TransientProfileStore& store, const std::string& oldLabel,
+                                 const std::string& newLabel, bool otherSourceStillHasOldLabel) {
+  if (oldLabel.empty() || newLabel.empty() || newLabel == oldLabel) return false;
+  if (otherSourceStillHasOldLabel) return false;  // shared label: never steal the entry
+  for (const cryo::app::PlateSourcePowerProfile& sp : store) {
+    if (sp.label == newLabel) return false;  // never clobber an existing entry
+  }
+  for (cryo::app::PlateSourcePowerProfile& sp : store) {
+    if (sp.label == oldLabel) {
+      sp.label = newLabel;  // in place — vector position (and file emission order) preserved
+      return true;
+    }
+  }
+  return false;
+}
+
 void clearTransientProfile(TransientProfileStore& store, const std::string& label) {
   for (auto it = store.begin(); it != store.end(); ++it) {
     if (it->label == label) {

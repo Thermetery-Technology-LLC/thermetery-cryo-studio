@@ -285,6 +285,20 @@ using TransientProfileStore = std::vector<cryo::app::PlateSourcePowerProfile>;
 bool hasTransientProfile(const TransientProfileStore& store, const std::string& label);
 std::optional<TransientProfile> transientProfileFor(const TransientProfileStore& store,
                                                     const std::string& label);
+
+/// F-6 rename-carry (review MINOR): editing a source's label must carry its label-keyed profile
+/// entry along — otherwise the entry orphans and the design-file writer silently loses it on
+/// the next save (it can only ride a source whose label still matches). Renames the entry keyed
+/// `oldLabel` to `newLabel` in place IFF the move is unambiguous and lossless:
+///  - `oldLabel` is non-empty and has an entry (nothing to carry otherwise);
+///  - `newLabel` is non-empty (an empty label cannot key an entry — the profile stays under
+///    `oldLabel`, orphaned, and the WRITER warns loudly rather than this hook guessing);
+///  - no OTHER source still carries `oldLabel` (a shared duplicate label must not be stolen
+///    from the sources that keep it — the duplicate-label mess itself is recorded N-9);
+///  - no entry is already keyed `newLabel` (never silently clobber another source's profile).
+/// Returns true when the entry was renamed.
+bool renameTransientProfileLabel(TransientProfileStore& store, const std::string& oldLabel,
+                                 const std::string& newLabel, bool otherSourceStillHasOldLabel);
 void setTransientProfile(TransientProfileStore& store, const std::string& label,
                          TransientProfile profile);
 void clearTransientProfile(TransientProfileStore& store, const std::string& label);

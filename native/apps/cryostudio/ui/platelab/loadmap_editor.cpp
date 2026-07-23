@@ -29,6 +29,7 @@
 #include "cryo/app/units.hpp"           // toMm, fmt, fmtMm, fmtQ
 #include "cryo/plate/contact_materials.hpp"  // E5β stack calculator (table + breakdown)
 #include "cryo/plate/presets.hpp"       // loadPresets (combo)
+#include "ui/transient/transient_view_model.hpp"  // renameTransientProfileLabel (F-6 rename-carry)
 #include "plate_panel_model.hpp"        // defaultTecStageSpec (E7γ TEC seed, single-sourced)
 #include "plate_panel_widgets.hpp"      // plateNumberField
 
@@ -441,8 +442,21 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     const std::string hint = "src " + std::to_string(i + 1);
     ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 210.0f * uiScale()));
     if (ImGui::InputTextWithHint("##lm_label", hint.c_str(), buf, sizeof(buf))) {
+      const std::string newLabel(buf);
       std::vector<HeatSourceRect> next = sources;
-      next[i].label = std::string(buf);
+      next[i].label = newLabel;
+      // F-6 rename-carry: the transient profile store is LABEL-keyed, so a label edit must
+      // carry this source's keyed entry along — otherwise it orphans and the design-file
+      // writer loses it on the next save. Fires per keystroke (the entry tracks the text);
+      // shared/clobbering renames are refused inside the hook (see its contract).
+      bool otherHasOld = false;
+      for (std::size_t k = 0; k < sources.size(); ++k) {
+        if (k != i && sources[k].label.has_value() && *sources[k].label == cur) {
+          otherHasOld = true;
+          break;
+        }
+      }
+      renameTransientProfileLabel(st.plate.transientProfiles, cur, newLabel, otherHasOld);
       ca::applyLoadSources(st, next);
       sources = st.plate.load.sources;
     }
