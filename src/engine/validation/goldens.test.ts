@@ -93,8 +93,12 @@ describe('validation ledger — golden byte-gate', () => {
     // plate-e9-pulse-keyframes — ordinary kind:'plate' STEADY-SEED cases here: the web solves the
     // t=0 seed rig and byte-pins it like any plate case, while the extra native-only `transient`
     // block is marched + byte-gated by the native cryostudio::transient_golden gate; the 38
-    // pre-E9 fixtures stay byte-frozen, D-E9-13 row 4).
-    expect(caseFiles.length).toBe(41);
+    // pre-E9 fixtures stay byte-frozen, D-E9-13 row 4)
+    // + 1 E9β dynamic-pool case (plate-e9-dynpool-pulse — a floodedPool STEADY SEED the web
+    // byte-pins like plate-flooded-r134a, whose native-only transient block marches the β
+    // dynamic pool with a refined schedule: the N-8 pool-mode + refined-schedule tier gaps
+    // close in one delegated case; the 41 prior fixtures stay byte-frozen, D-E9β-10f).
+    expect(caseFiles.length).toBe(42);
   });
 
   // A coupled solve-for re-solves the whole cycle AND rebuilds a 128-knot EOS SatTable for every

@@ -238,19 +238,27 @@ std::vector<cryo::plate::SourceProfile> lowerTransientProfiles(
 // ============================================================================================
 namespace {
 
-// Parse the E0 sample-plate case input (the family's fixed rig shape). Anything this family
-// does not use (channels/flooded/bath/solveFor/ihsBlock/other generators) REFUSES loudly —
-// authoring a richer e9 case means extending this parser deliberately.
+// Parse the sample-plate case input (the family's fixed rig shape). F-7 (discharged at the β
+// family extension, the recorded precondition of this kE9FamilyCount bump): the parser is an
+// input-key ALLOWLIST (an unknown/web-honored key the two engines would disagree about REFUSES
+// loudly, never a silent divergence of the seed rig) and the wettedMode strings parse
+// EXPLICITLY (β adds floodedPool; anything else refuses — no more silent InternalChannels).
 bool buildE9CaseInput(const nlohmann::json& in, cryo::PlateSimInput& input, std::string& err) {
   const std::string gen = in.value("generator", std::string());
   if (gen != "samplePlate") {
     err = "generator '" + gen + "' not supported by the e9 family parser (samplePlate only)";
     return false;
   }
-  for (const char* key : {"channels", "flooded", "bath", "solveFor", "ihsBlock", "satTable",
-                          "satTableBuild", "liquidTableBuild", "scTableBuild"}) {
-    if (in.contains(key)) {
-      err = std::string("case key '") + key + "' not supported by the e9 family parser";
+  // F-7 allowlist: every key this parser UNDERSTANDS; anything else refuses.
+  for (auto it = in.begin(); it != in.end(); ++it) {
+    const std::string& key = it.key();
+    const bool known = key == "generator" || key == "voxelSize" || key == "material" ||
+                       key == "hCoolant" || key == "Tcoolant" || key == "wettedMode" ||
+                       key == "floodLevel" || key == "floodVaporH" || key == "flooded" ||
+                       key == "load" || key == "satTableBuild";
+    if (!known) {
+      err = "case key '" + key + "' not in the e9 family parser ALLOWLIST — extend the parser "
+            "deliberately (F-7)";
       return false;
     }
   }
@@ -264,9 +272,36 @@ bool buildE9CaseInput(const nlohmann::json& in, cryo::PlateSimInput& input, std:
     input.material.cp = in.at("material").at("cp").get<double>();
   input.hCoolant = in.at("hCoolant").get<double>();
   input.Tcoolant = in.at("Tcoolant").get<double>();
-  input.wettedMode = in.at("wettedMode").get<std::string>() == "allExceptBase"
-                         ? cryo::WettedMode::AllExceptBase
-                         : cryo::WettedMode::InternalChannels;
+  const std::string mode = in.at("wettedMode").get<std::string>();
+  if (mode == "internalChannels") {
+    input.wettedMode = cryo::WettedMode::InternalChannels;
+  } else if (mode == "allExceptBase") {
+    input.wettedMode = cryo::WettedMode::AllExceptBase;
+  } else if (mode == "floodedPool") {
+    input.wettedMode = cryo::WettedMode::FloodedPool;
+  } else {
+    err = "wettedMode '" + mode +
+          "' not supported by the e9 family parser (internalChannels / allExceptBase / "
+          "floodedPool) — F-7 refuses, never a silent default";
+    return false;
+  }
+  if (input.wettedMode == cryo::WettedMode::FloodedPool) {
+    if (!in.contains("flooded")) {
+      err = "floodedPool e9 case needs a 'flooded' pool spec";
+      return false;
+    }
+    cryo::FloodedPoolSpec pool;
+    pool.refrigerant = in.at("flooded").at("refrigerant").get<std::string>();
+    pool.pressure = in.at("flooded").at("pressure").get<double>();
+    input.flooded = pool;
+    if (in.contains("floodLevel")) input.floodLevel = in.at("floodLevel").get<double>();
+    if (in.contains("floodVaporH")) input.floodVaporH = in.at("floodVaporH").get<double>();
+  } else if (in.contains("flooded") || in.contains("floodLevel") || in.contains("floodVaporH") ||
+             in.contains("satTableBuild")) {
+    err = "pool keys (flooded/floodLevel/floodVaporH/satTableBuild) are only valid on a "
+          "floodedPool e9 case";
+    return false;
+  }
   for (const nlohmann::json& src : in.at("load").at("sources")) {
     cryo::HeatSourceRect r;
     r.x = src.at("x").get<double>();
@@ -300,6 +335,13 @@ void parseE9TransientBlock(const nlohmann::json& tj, cryo::plate::TransientSpec&
   if (sj.contains("junctionLimitK")) spec.junctionLimitK = sj.at("junctionLimitK").get<double>();
   if (sj.contains("maxStepCellProduct"))
     spec.maxStepCellProduct = sj.at("maxStepCellProduct").get<int64_t>();
+  // E9/β (D-E9β-1): the pool posture block — only the spelled "dynamic" engages the β model.
+  if (sj.contains("pool") && sj.at("pool").is_object()) {
+    const nlohmann::json& pool = sj.at("pool");
+    if (pool.value("posture", std::string()) == "dynamic")
+      spec.pool.posture = cryo::plate::PoolPosture::Dynamic;
+    if (pool.contains("macroStepK")) spec.pool.macroStepK = pool.at("macroStepK").get<int64_t>();
+  }
   for (const nlohmann::json& pj : tj.at("profiles")) {
     cryo::plate::SourceProfile p;
     p.label = pj.at("label").get<std::string>();
@@ -315,9 +357,10 @@ int runTransientGoldensCommand(const Options& opts) {
   namespace ct = cryo::testing;
   namespace fs = std::filesystem;
   const std::vector<std::string> caseIds = ct::systemCaseIdsForGate("cryostudio::transient_golden");
-  // Count guard (the family's structural pin): exactly the three E9α cases. Extending the
+  // Count guard (the family's structural pin): the three E9α cases + the E9β dynamic-pool case
+  // (D-E9β-10f; the F-7 allowlist flip landed as this bump's precondition). Extending the
   // family = author the case + ownership entry + bump this constant deliberately.
-  constexpr std::size_t kE9FamilyCount = 3;
+  constexpr std::size_t kE9FamilyCount = 4;
   if (caseIds.size() != kE9FamilyCount) {
     std::fprintf(stderr,
                  "transient-goldens: ownership ledger delegates %zu cases to "
@@ -343,7 +386,35 @@ int runTransientGoldensCommand(const Options& opts) {
     cryo::plate::TransientSpec spec;
     parseE9TransientBlock(doc.at("transient"), spec, tin.profiles);
 
-    const cryo::plate::TransientResult r = cryo::plate::runTransient(tin, spec);
+    // E9/β (D-E9β-10f, N-8 discharge): a floodedPool case builds its pool SatTable IN-GATE from
+    // the case's exact satTableBuild span (CoolProp; deterministic — the same policy the seed
+    // fixtures were generated with).
+    std::optional<cryo::SatTable> table;
+    if (tin.plate.wettedMode == cryo::WettedMode::FloodedPool) {
+#ifdef CRYO_HAVE_COOLPROP
+      if (!doc.at("input").contains("satTableBuild")) {
+        ct::fail(caseId, "floodedPool e9 case has no satTableBuild block");
+        continue;
+      }
+      const nlohmann::json& tb = doc.at("input").at("satTableBuild");
+      std::unique_ptr<cryo::PropsAPI> props = cryo::makeCoolPropBackend();
+      std::vector<cryo::SimWarning> tw;
+      cryo::SatTable built = cryo::buildSatTable(
+          *props, tb.at("fluid").get<std::string>(), tb.at("pLo").get<double>(),
+          tb.at("pHi").get<double>(), 128, tw, cryo::SatTableColumns::Eos);
+      if (built.P.empty()) {
+        ct::fail(caseId, "satTableBuild produced an empty table");
+        continue;
+      }
+      table = std::move(built);
+#else
+      ct::fail(caseId,
+               "pool-mode e9 case needs CoolProp in the gate (build with CRYO_BUILD_COOLPROP=ON)");
+      continue;
+#endif
+    }
+
+    const cryo::plate::TransientResult r = cryo::plate::runTransient(tin, spec, {}, table);
     ct::check(r.ok, caseId + ": march ok", r.error.value_or(""));
     ct::check(r.provenance.has_value() &&
                   r.provenance->engineVersion == std::string(cryo::plate::E9_ENGINE_VERSION),
@@ -518,10 +589,14 @@ int runTransientCommand(const Options& opts) {
     seedTable = std::move(prep.table);
   }
   // E9/β (D-E9β-2/6): the SHARED dynamic-pool run context (wider table + capacity + hook) —
-  // one builder for the CLI and the worker, so UI-Run and --run-transient agree.
+  // one builder for the CLI and the worker, so UI-Run and --run-transient agree. The cycle
+  // spec comes from the v0.5 coupled seam (fromCycle pools) or the relaxed transientCycleSpec
+  // (a MANUAL pool pressure is the initial condition; the attached graph still pumps).
   if (poolDynamic) {
+    std::optional<cryo::SystemSpec> cycleSpec = plateRun->coupledCycleSpec;
+    if (!cycleSpec.has_value()) cycleSpec = app.transientCycleSpec();
     TransientPoolRunContext pctx =
-        buildTransientPoolRunContext(*props, tin.plate, plateRun->coupledCycleSpec);
+        buildTransientPoolRunContext(*props, tin.plate, cycleSpec);
     if (pctx.failed) {
       std::fprintf(stderr, "transient: %s\n", pctx.error.c_str());
       return 1;
