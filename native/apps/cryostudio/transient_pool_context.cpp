@@ -20,11 +20,15 @@ TransientPoolRunContext buildTransientPoolRunContext(
   if (plate.wettedMode != cryo::WettedMode::FloodedPool || !plate.flooded.has_value())
     return out;  // the engine refuses dynamic on non-pool rigs — nothing to build here
   const double Pe = plate.flooded->pressure;
-  double hi = 3.0 * Pe;
+  // 6·Pe: an OVERLOADED pool climbs until its T_sat chases the plate temperature (the duty
+  // collapses as the superheat closes), which for a deep-cryo seed can be several times the
+  // seed pressure — span the excursion so the honest climb-and-recover story fits inside the
+  // table instead of aborting POOL_RANGE mid-overload. Still capped below the critical region.
+  double hi = 6.0 * Pe;
   try {
     hi = std::min(hi, 0.9 * props.Pcrit(plate.flooded->refrigerant));
   } catch (...) {
-    // keep 3·Pe — buildSatTable refuses on its own if the span is unusable
+    // keep 6·Pe — buildSatTable refuses on its own if the span is unusable
   }
   std::vector<cryo::SimWarning> tw;
   cryo::SatTable wide = cryo::buildSatTable(props, plate.flooded->refrigerant, 0.4 * Pe, hi, 128,

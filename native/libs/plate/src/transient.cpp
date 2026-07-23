@@ -1254,7 +1254,22 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
             "up to t = " + std::to_string(tS) + " s is returned.";
       return false;
     }
-    const double Pdot = Qnet / D;
+    // D-E9β-4 stabilization (implementation note): the DOMINANT feedback — the plate duty's
+    // first-order response to the T_sat move, dQ̄/dP ≈ −G_eff·(dT_sat/dP) with G_eff = Σ h·A
+    // over the current Robin set — is treated SEMI-IMPLICITLY (backward over the window):
+    //   Ṗ = Q_net / (D + Δτ·G_eff·dT_sat/dP)
+    // Unconditionally stabilizing for that mode (the pure-explicit form oscillates and
+    // diverges into the fail-closed aborts whenever K·dtMax exceeds the pool's relaxation
+    // constant — small stiff pools). Deterministic pure arithmetic; at equilibrium the term
+    // is inert (Q_net → 0). A hard slew clamp |ΔP| ≤ 0.1·P per window backs it as a
+    // deterministic trust region (rarely active; fast physical climbs track at ≤ 10%/window).
+    double Geff = 0;
+    for (const cc::RobinFace& f : ctx.frozenRobin) Geff += f.h * ctx.prep.faceArea;
+    const double Dimpl = D + dTau * Geff * dTsatDp;
+    double Pdot = Qnet / Dimpl;
+    const double maxStepPa = 0.10 * dp.P;
+    if (Pdot * dTau > maxStepPa) Pdot = maxStepPa / dTau;
+    else if (Pdot * dTau < -maxStepPa) Pdot = -maxStepPa / dTau;
     const double mdot = Vvap * dRhoG * Pdot / denomB;
     const double Pnew = dp.P + Pdot * dTau;
     // The mass ledger is exact BY CONSTRUCTION (gate D-E9β-10a): m is maintained as

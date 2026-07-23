@@ -617,11 +617,28 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
   rather than the review's capture-point clear — same guarantee for the un-cancel race,
   strictly stronger for cancel-immediately-after-submit (deterministically pinned in the
   solver-thread ctest, which a capture-point clear would make a timing lottery).
-- **Explicit-scheme stability**: the macro update is explicit; for a stiff (small-pool) rig
-  with a strong cycle feedback, a too-long window (K·dtMax ≫ the pool relaxation constant)
-  diverges INTO the fail-closed POOL_RANGE abort — loud, never silently wrong. The abort
-  message names the cadence; choosing K·dtMax ≲ τ_pool is the operator guidance (measured
-  ~0.15 s on the sample-plate rig, seconds on litre-scale pots).
+- **Update stabilization (semi-implicit + trust region)**: the pure-explicit macro update
+  oscillated and diverged into the fail-closed aborts on the REAL cascade-pot rig (window ≫
+  the pool relaxation constant: P over-relaxed past equilibrium, fully submerged + fully
+  subcooled the plate, and hit the recorded α no-Robin-face guard). The DOMINANT feedback —
+  the plate duty's first-order response to the T_sat move, dQ̄/dP ≈ −G_eff·dT_sat/dP with
+  G_eff = Σ h·A over the current Robin set — is now treated SEMI-IMPLICITLY:
+  `Ṗ = Q_net / (D + Δτ·G_eff·dT_sat/dP)` (backward over the window; unconditionally
+  stabilizing for that mode, inert at equilibrium, deterministic pure arithmetic), backed by a
+  hard slew clamp |ΔP| ≤ 0.1·P per window (a deterministic trust region, rarely active). The
+  mass split (Eq B) consumes the ACTUAL Ṗ taken, so the bitwise ledger closure is untouched.
+  The lane's own new golden was regenerated under the stabilized update (delete + regen in the
+  same change, pre-review; the 3 α goldens + all 38 pre-E9 fixtures stayed byte-frozen
+  throughout — gate d).
+- **Dynamic-table span**: raised to [0.4·Pe, min(6·Pe, 0.9·Pcrit)] — an OVERLOADED pool
+  climbs until T_sat chases the plate (the duty collapses as the superheat closes), several
+  times the seed pressure for a deep-cryo seed; the span covers the honest climb-and-recover
+  story instead of aborting POOL_RANGE mid-overload.
+- **Vessel-volume honesty (inherited)**: the free volume is the E4/P3 bbox-minus-solid
+  approximation — a real pot has more vapor volume (pot walls, suction line) than the plate's
+  bbox, so β OVERSTATES the pressure slew on pot rigs (the state drifts faster than reality;
+  direction: pessimistic on pool excursion, conservative on the transient headroom). Recorded;
+  a vessel-volume field is the scoped follow-up alongside cp(T).
 - **Gate (b) split**: the coupled ctest pins a HOLD at Pe(A) (<0.5% drift, field within
   0.5 K of the α steady anchor) and a monotone no-overshoot CONTRACTION from a 2%
   perturbation (≥30% gap closure in the horizon) — full closure rides the PLATE's own
