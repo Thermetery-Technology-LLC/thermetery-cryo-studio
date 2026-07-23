@@ -969,3 +969,40 @@ bitwise mass ledger, Pe(Q) LOOSE discipline, verbatim coupled code motion, three
 byte-identity, regime byte-replay, present-IFF persistence incl. γ idempotency, the monotone
 cancel/submit pair, and all four posture × load-authority combos. Gates-blindspot inventory
 (what green gates cannot see) retained in the review artifact §"WHAT THE GATES DO NOT COVER".
+
+## D-071 — v0.7.1 transient quick wins (lane-071, 2026-07-23, branch `v0.7.1/quickwins`)
+
+The ten quick wins from the E9 usability audit (audit-usability-e9 §4 "Quick wins"), shipped
+as-specified with one commit per win (`[QW-1]..[QW-10]`). Footprint verified per item: every
+touch is in native-exempt `ui/transient/*` or the shell (`window_app.cpp`) — zero mirrored-file
+edits, zero `bathStringParity.json` churn, zero engine changes, zero web changes. All goldens
+stay byte-frozen (nothing here reaches a dump).
+
+- **QW-1** entry point renamed "Transient load" (epic tag dropped from menu + window title) and
+  relocated to its own **Simulate** menu; `--open-transient` staging unchanged.
+- **QW-2** "Single pulse" preset (power, width) — first-listed + default; compiles through the
+  SAME authoritative `stepProfile(W, 0, width)` generator (no engine code).
+- **QW-3** stale marker: the shell snapshots the submit payload (emitted config + profile store
+  + `plateInputRevision`) and compares by VALUE each frame (`transientConfigsEquivalent` /
+  `transientProfileStoresEquivalent`, ctest-pinned); drift renders the cycle's asterisk idiom
+  on chart, results, and scrubber. Never marked mid-march; dropped on design load.
+- **QW-4** previous-run retention: the last adopted summary is moved aside at submit and shown
+  as one "Last march: peak X @ t=Y, limit at Z s · run <stamp>" line (also while the next march
+  runs). **Retention decision of record:** scalars+metadata ONLY — the full previous
+  `TransientResult` (fields + keyframe ring) is NOT kept, so the frame budget applies once,
+  the previous run can never be scrubbed, and the F-3 generation model is untouched. Each march
+  gains Run-at + Spec echo rows (wall-clock stamp is shell/UI-boundary only; the γ echo keeps
+  its EXPERIMENTAL badge).
+- **QW-5** CSV export of the march series (`transientMarchCsv`, ctest-pinned): SI, %.17g,
+  chart series + pool per-step state + γ film fraction (EXPERIMENTAL marker in the header).
+- **QW-6** deep-linked run-gate reasons ("import "<expectedMeshName>" in Plate Lab ▸ Geometry",
+  Heat load map, Plate sim) — wording only; refusal surfaces intact per the DO-NOT-BREAK list.
+- **QW-7** junction limit pre-seeded from solve-for's Max junction temperature on window open /
+  design load, IFF the draft holds none (never overwrites; visible + editable before Run
+  persists it) — kills T1-F5.
+- **QW-8** the six numerics/memory knobs fold behind a collapsed "Numerics & memory"
+  disclosure; all stay visible under the labeled header and file-persisted (DO-NOT-BREAK #5).
+- **QW-9** the cp-300K late-read caveat PROMOTED to a visible caption under Time to limit /
+  Time above limit (both branches; tooltips retained).
+- **QW-10** "Transient load…" button in the Plate Lab right column (native view composition
+  only — the mirrored panels are untouched; web has no transient by design).
