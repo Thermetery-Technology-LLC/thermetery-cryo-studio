@@ -845,3 +845,47 @@ byte-identity, and honest badging are hard requirements.
   film patches on a wetted plate, not global inventory exhaustion); bath pots remain excluded
   (D-E9β-1). cp(T) (α risk #1) and the vessel-volume field (β follow-up) still apply to every
   γ number — the badges ride every march.
+
+### γ implementation notes (lane-e9gamma, recorded deviations/findings)
+
+- **All-nucleate γ marches are BITWISE β** (gate a landed as byte-equality, ctest-pinned):
+  the nucleate h expression is verbatim, the transition checks write nothing, zero knobs take
+  assignment branches or add bitwise zeros. The Robin rebuild for γ lives in its own
+  `rebuildPoolRobinGamma` (regime in-out, evalFlips off on scrubs).
+- **Regime replay contract**: `TransientResult.gammaRegime` records the post-flip per-face
+  state at every BC-rebuilding boundary; `remarchFieldAtStep` reads the record (never
+  re-evaluates transitions) and re-derives the window curve from the STORED pool P through a
+  fresh SatInterp over the same table (identical values — the interpolator is stateless in
+  its outputs). A γ result stripped of its records refuses the re-march (empty).
+- **chfRatio semantics shift on a γ march** (message updated): the series reports the ACTUAL
+  peak submerged flux against the window Zuber anchor — post-CHF faces' flux COLLAPSES onto
+  the transition/film curve, so the ratio can fall back under 1 while the wall excursion
+  continues; read beside the film-area series. timeToCHFS may be ABSENT on a γ march whose
+  fuller dynamics keep the pool pressure (and with it the Zuber anchor) high — see the lane
+  report's acceptance finding.
+- **The acceptance finding (recorded for the review docket)**: on the user's XOC rig the
+  post-17.7 s outcome is KNOB-SENSITIVE — both runs ship as lane artifacts.
+  - Zero-knob γ (pure film switch): bitwise-β through t = 16.50 s, then the PER-FACE entry
+    fires at 16.75 s — EARLIER than β's interpolated ratio crossing (17.72 s), confirming the
+    N-3 direction by mechanism (the frozen-h ratio under-reads; the ΔT-based state machine
+    does not). A LOCAL film patch (≤ 0.7% of submerged area, 279 faces, under the die) rides
+    the spike; honest peak Tj 242.0 K (+10.2 K over the β nucleate-forever fiction); full
+    re-wet 1.25 s after the spike ends. The film episode's duty feedback + the E4 level swing
+    drive the pool to a 848 kPa peak (vs β's 570) through vapor-space crush.
+  - Research-grade knobs (pulldown/condenser lags, wall mass, loop inventory): the delivered
+    duty lags quasi-static, the pool peaks at 829 kPa, T_sat rides up under the die (peak Tj
+    240.9 K), and the state-tracked Zuber anchor climbs AWAY from the flux — the β CHF
+    crossing DISSOLVES into a pressure excursion (timeToCHFS absent).
+  Either way the honest post-17.7 s answer is "no thermal runaway: peak Tj ≈ 241-242 K, and
+  the new headline risk is the POOL-PRESSURE excursion" — with the recorded vessel-volume
+  pessimism biasing that number high.
+- **Waterline regime flap (residual, recorded)**: a face at the swinging waterline (the β
+  level-flap risk #3) resets to NUCLEATE when it dries and can re-enter POST_CHF when it
+  re-submerges hot — per-face flips at the waterline can exceed the pinned-pool hover bound
+  (gate c pins a PINNED pool; the proof rig shows 4 film-area episodes from this coupling).
+  Deterministic, byte-replayed, honest per the recorded E4 swell model — but a reviewer
+  should weigh a level-hysteresis follow-up alongside the vessel-volume field.
+- **Sealed-vessel γ goldens**: the gamma golden runs cycle-free (the gate builds no hook), so
+  its lag knobs are inert by construction (Q_qs = 0); they ride the spec bytes deliberately.
+  The reservoir knobs (evapWallJK / loopVaporVolM3) ARE active in the 2×2 update and are
+  byte-pinned by the dump.
