@@ -317,6 +317,22 @@ int main() {
           "roundtrip: re-seed clears a previous design's stride (assign-both-ways)");
   }
 
+  // ---- [QW-7] junction-limit seeding from solve-for ----------------------------------------
+  {
+    TransientSpecDraft d;  // hasJunctionLimit defaults false
+    check(seedJunctionLimitFromSolveFor(d, true, 340.0), "jl seed: seeds when absent + enabled");
+    check(d.hasJunctionLimit && approx(d.junctionLimitK, 340.0), "jl seed: value taken");
+    check(!seedJunctionLimitFromSolveFor(d, true, 999.0),
+          "jl seed: an existing limit is never overwritten");
+    check(approx(d.junctionLimitK, 340.0), "jl seed: value untouched on refusal");
+    TransientSpecDraft d2;
+    check(!seedJunctionLimitFromSolveFor(d2, false, 340.0), "jl seed: solve-for off → no seed");
+    check(!d2.hasJunctionLimit, "jl seed: draft untouched when solve-for off");
+    check(!seedJunctionLimitFromSolveFor(d2, true, 0.0), "jl seed: non-positive limit refused");
+    check(!seedJunctionLimitFromSolveFor(d2, true, std::nan("")),
+          "jl seed: non-finite limit refused");
+  }
+
   // ---- step estimate ----------------------------------------------------------------------
   {
     TransientSpecDraft d;

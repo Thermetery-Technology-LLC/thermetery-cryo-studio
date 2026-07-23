@@ -189,6 +189,16 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft draft);
 cryo::app::PlateTransientConfig transientConfigFromDraft(const TransientSpecDraft& d);
 void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientConfig& cfg);
 
+/// [QW-7] Pre-seed the draft's junction limit from Plate Lab solve-for's Max junction
+/// temperature so timeToLimit stops being invisible-by-default (audit T1-F5): IFF the draft
+/// carries NO junction limit, solve-for is enabled, and the limit is finite-positive, flip
+/// hasJunctionLimit on with that value. A limit the draft already holds (persisted or user-set)
+/// is NEVER overwritten. Returns true when it seeded. Called by the shell on the window-open
+/// transition and after a design-load reseed — the seeded value is visible + editable in the
+/// spec panel before any Run persists it.
+bool seedJunctionLimitFromSolveFor(TransientSpecDraft& d, bool solveForEnabled,
+                                   double maxJunctionTempK);
+
 /// Estimated march step count for the progress "k / N" display and the maxSteps warning — a
 /// pure function of the spec + the profile breakpoints (Lane B owns the authoritative schedule;
 /// this is the UI's honest estimate: sum over segments of ceil(segLen / dtMax), breakpoints

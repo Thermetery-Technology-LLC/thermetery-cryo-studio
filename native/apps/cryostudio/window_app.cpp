@@ -639,6 +639,10 @@ void resetTransientForDesignLoad(ShellState& st) {
   if (st.app.plate.transient.has_value()) {
     cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
   }
+  // [QW-7] the loaded design's solve-for limit pre-seeds the junction limit the same way the
+  // window-open transition does (the draft-holds-no-limit guard applies).
+  (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
+      st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
 }
 
 // Adapt a full-grid f64 field (a keyframe or a scrub re-march) to a PlateSimResult the
@@ -1234,9 +1238,16 @@ void buildUi(ShellState& st) {
   // the scrubbed-field viewport draws through its DEDICATED transientFieldTex (seam 2d).
   drainTransientMailboxes(st);
   if (st.transient.open) {
-    if (!st.transientRun.windowWasOpen && st.app.plate.transient.has_value()) {
+    if (!st.transientRun.windowWasOpen) {
       // Window just opened: seed the editable draft from the persisted design config (D-E9-7).
-      cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
+      if (st.app.plate.transient.has_value()) {
+        cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
+      }
+      // [QW-7] pre-seed the junction limit from solve-for's Max junction temperature (audit
+      // T1-F5: timeToLimit was invisible-by-default). Only fires when the draft holds no limit;
+      // the seeded value is visible + editable before any Run persists it.
+      (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
+          st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
     }
     st.transientRun.windowWasOpen = true;
     cryostudio::ui::TransientController controller = makeTransientController(st);

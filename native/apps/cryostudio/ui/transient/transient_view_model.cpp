@@ -320,6 +320,16 @@ void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientC
   d = normalizeSpecDraft(d);
 }
 
+bool seedJunctionLimitFromSolveFor(TransientSpecDraft& d, bool solveForEnabled,
+                                   double maxJunctionTempK) {
+  if (d.hasJunctionLimit) return false;  // never overwrite a limit the draft already holds
+  if (!solveForEnabled) return false;
+  if (!isFin(maxJunctionTempK) || maxJunctionTempK <= 0.0) return false;
+  d.hasJunctionLimit = true;
+  d.junctionLimitK = maxJunctionTempK;
+  return true;
+}
+
 int estimateTransientSteps(const TransientSpecDraft& draft,
                            const std::vector<double>& breakpointTimes) {
   const double dur = (isFin(draft.durationS) && draft.durationS > 0.0) ? draft.durationS : 1.0;
