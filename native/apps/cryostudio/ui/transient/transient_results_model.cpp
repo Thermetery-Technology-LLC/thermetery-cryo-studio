@@ -59,7 +59,11 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
     if (s.timeAboveLimitS.has_value()) {
       const double above = *s.timeAboveLimitS;
       rows.push_back(row("Time above limit", ca::fmtTimeToDry(above),
-                         above > 0.0 ? TransientTone::Warning : TransientTone::Ok));
+                         above > 0.0 ? TransientTone::Warning : TransientTone::Ok,
+                         "Total time the junction spent above the limit. cp is the 300 K "
+                         "constant, so this is phase-dependent: an episode still above the "
+                         "limit at the end of the horizon UNDER-reads (optimistic); it is "
+                         "conservative only when the episode ends by cool-down in the run."));
     }
   }
 

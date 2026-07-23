@@ -114,8 +114,11 @@ Verified foundation (design anchors, re-verified in this worktree at kickoff):
   misestimates the very time constants deep-cryo XOC cares about. cp(T) property tables are the
   scoped follow-up; until then results at deep-cryo pool temperatures OVERSTATE thermal mass, so
   the modeled rise is SLOWER than reality: heat-up transients are OPTIMISTIC (real Tj rises
-  faster; timeToLimit reads LATE — an upper bound, NOT conservative) and cool-down/time-above
-  readings are the conservative side. Web parse: the
+  faster; timeToLimit reads LATE — an upper bound, NOT conservative) and cool-down readings are
+  the conservative side. time-above-limit is PHASE-DEPENDENT (delta-review NEW-2): for a
+  monotone heat-up truncated by the horizon, timeAbove = duration − timeToLimit, so the late
+  modeled crossing UNDER-reads it (optimistic); it is conservative only when the above-limit
+  episode ends by cool-down inside the run. Web parse: the
   `sanitizePersistedPlate` material branch adopts finite `density`/`cp` (absent/null ⇒ absent —
   the native `readOpt` spelling; present-malformed rejects the material patch, mirroring the
   native `from_json` throw). Native: `PlateMaterial` adapters gain `writeOpt`/`readOpt` for
@@ -345,7 +348,7 @@ Adversarial review before the α gate.
   **FIX-NOW → commits:**
   | Finding | Severity | Fix | Commit |
   |---|---|---|---|
-  | F-1 cp-bias safety direction INVERTED in the honesty manifest + this plan | MAJOR | direction corrected everywhere it appears: constant 300 K cp ⇒ thermal mass OVERSTATED ⇒ modeled rise SLOWER ⇒ timeToLimit reads LATE (OPTIMISTIC for heat-up, conservative for cool-down/time-above) | `b528581` |
+  | F-1 cp-bias safety direction INVERTED in the honesty manifest + this plan | MAJOR | direction corrected everywhere it appears: constant 300 K cp ⇒ thermal mass OVERSTATED ⇒ modeled rise SLOWER ⇒ timeToLimit reads LATE (OPTIMISTIC for heat-up, conservative for cool-down; time-above is PHASE-DEPENDENT — see NEW-2, corrected at β start) | `b528581` |
   | F-2 dt=0 schedule collapse silently degraded a step to steady physics | MAJOR | strict-ascent invariant on every emitted node → loud `TRANSIENT_BAD_SPEC` refusal + default-caps-collapse ctest | `22b2638` |
   | F-3 stale transient state across design loads (result/scrub/spec-draft attribution) | MAJOR | FULL fix: shell run-generation tokens on submit/scrub, drain drops non-current completions, worker refuses token-mismatched scrubs (empty field), loadDesign/loadDemo reset shell state + reseed the draft; view-model + solver-thread regression ctests | `9f08aac` |
   | F-4 no machine-readable badge for the dominant cp bias | MINOR | `TRANSIENT_CP_CONSTANT` (Info) on every march + corrected-direction timeToLimit tooltips | `7efd044` |

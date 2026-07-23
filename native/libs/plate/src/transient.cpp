@@ -280,8 +280,9 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
         "transient: material cp/density are 300 K reference constants (cp(T) tables are the "
         "recorded follow-up). cp drops toward cryogenic temperatures, so thermal mass is "
         "OVERSTATED and the modeled rise is SLOWER than reality: below ~250 K timeToLimitS "
-        "is biased LATE (optimistic for heat-up limit crossings; cool-down/time-above "
-        "readings are the conservative side)."));
+        "is biased LATE (optimistic for heat-up limit crossings; cool-down readings are the "
+        "conservative side, and timeAboveLimitS is phase-dependent — a horizon-truncated "
+        "heat-up UNDER-reads it)."));
   if (pin.solveFor.has_value())
     ctx.warnings.push_back(W("TRANSIENT_SOLVEFOR_IGNORED", WarningSeverity::Info,
                              "transient: solveFor is ignored — the transient is a forward "
