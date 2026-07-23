@@ -422,9 +422,11 @@ int runTransientGoldensCommand(const Options& opts) {
   namespace fs = std::filesystem;
   const std::vector<std::string> caseIds = ct::systemCaseIdsForGate("cryostudio::transient_golden");
   // Count guard (the family's structural pin): the three E9α cases + the E9β dynamic-pool case
-  // (D-E9β-10f; the F-7 allowlist flip landed as this bump's precondition). Extending the
-  // family = author the case + ownership entry + bump this constant deliberately.
-  constexpr std::size_t kE9FamilyCount = 4;
+  // (D-E9β-10f; the F-7 allowlist flip landed as this bump's precondition) + the E9γ
+  // EXPERIMENTAL film-boiling case (D-E9γ-8g; the E7ζ precedent goldens experimental
+  // features). Extending the family = author the case + ownership entry + bump this constant
+  // deliberately.
+  constexpr std::size_t kE9FamilyCount = 5;
   if (caseIds.size() != kE9FamilyCount) {
     std::fprintf(stderr,
                  "transient-goldens: ownership ledger delegates %zu cases to "

@@ -210,6 +210,11 @@
       "kind": "plate-e9",
       "ledgerMode": "delegated",
       "nativeGate": "cryostudio::transient_golden"
+    },
+    "plate-e9-gamma-film": {
+      "kind": "plate-e9",
+      "ledgerMode": "delegated",
+      "nativeGate": "cryostudio::transient_golden"
     }
   }
 }
