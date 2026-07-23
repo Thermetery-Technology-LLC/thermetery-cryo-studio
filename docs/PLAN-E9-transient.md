@@ -637,7 +637,10 @@ byte of change on any existing march, dump, golden, or design file (gate D-E9β-
 - **Vessel-volume honesty (inherited)**: the free volume is the E4/P3 bbox-minus-solid
   approximation — a real pot has more vapor volume (pot walls, suction line) than the plate's
   bbox, so β OVERSTATES the pressure slew on pot rigs (the state drifts faster than reality;
-  direction: pessimistic on pool excursion, conservative on the transient headroom). Recorded;
+  direction: pessimistic on pool excursion, conservative on the transient headroom — **N-2
+  qualification (β+γ review)**: that direction holds on the PRESSURE axis only; on the γ
+  FILM-ENTRY axis it runs ANTI-conservative — a larger real vapor volume ⇒ lower P ⇒ lower
+  T_sat and Zuber anchor ⇒ film MORE likely under knobs). Recorded;
   a vessel-volume field is the scoped follow-up alongside cp(T).
 - **Gate (b) split**: the coupled ctest pins a HOLD at Pe(A) (<0.5% drift, field within
   0.5 K of the α steady anchor) and a monotone no-overshoot CONTRACTION from a 2%
@@ -883,7 +886,11 @@ byte-identity, and honest badging are hard requirements.
     crossing DISSOLVES into a pressure excursion (timeToCHFS absent).
   Either way the honest post-17.7 s answer is "no thermal runaway: peak Tj ≈ 241-242 K, and
   the new headline risk is the POOL-PRESSURE excursion" — with the recorded vessel-volume
-  pessimism biasing that number high.
+  pessimism biasing that number high. **N-2 (REQUIRED wording wherever this finding is
+  quoted)**: the E4 vessel-volume bias is ANTI-conservative on the film-entry axis (a larger
+  real vapor volume ⇒ lower P ⇒ lower T_sat/Zuber anchor ⇒ film MORE likely under knobs), so
+  "the β CHF crossing dissolves" is VOLUME-CONDITIONED, and zero knobs is the β limiting case
+  — a MODELING CHOICE, not a validated point.
 - **F-1 + F-5 remediation (β+γ review MAJOR + MINOR, landed 2026-07-23)**: the pool
   energy-conservation ledger (latent / pool-sensible / wall-sensible / defect, plus the new
   Σ|Q_net|·Δτ honesty scale) is now computed UNCONDITIONALLY on dynamic marches — it was
@@ -923,3 +930,42 @@ byte-identity, and honest badging are hard requirements.
   its lag knobs are inert by construction (Q_qs = 0); they ride the spec bytes deliberately.
   The reservoir knobs (evapWallJK / loopVaporVolM3) ARE active in the 2×2 update and are
   byte-pinned by the dump.
+
+## β+γ combined adversarial review — dispositions of record (review-e9betagamma, closed 2026-07-23)
+
+Verdict PASS-WITH-CONDITIONS (MAJOR 2 / MINOR 7 / NOTE 12; zero refuted outright). The two
+MAJORs + the riding MINOR landed pre-ship (delta spot-check only, per the review); everything
+else is recorded here with a one-line rationale. Full text: the review artifact
+`review-e9betagamma.txt` (ship-review scratchpad).
+
+| id | sev | disposition | one-line rationale |
+|---|---|---|---|
+| F-1 | MAJOR | **FIX-NOW (landed)** | Pool energy books ~86-90% open on flagship rigs with no readout + "closes exactly" row + refuted clamp attribution — unconditional ledger + STABILIZED badge + row copy + ONE conscious golden regen (dynpool-pulse, additive keys only). |
+| F-2 | MAJOR | **FIX-NOW (landed)** | gammaRewetS reported the first flap gap (17.25 s) as "Film fully collapsed" while film ran to 46.25 s on the acceptance dump — redefined as LAST-episode end; golden-safe (committed case single-episode). |
+| F-5 | MINOR | **FIX-NOW (landed, rides F-1)** | Slew-clamp/stabilization activation was invisible on β — clamp engagements counted + TRANSIENT_POOL_SLEW_LIMITED; defect accumulator hoisted out of the γ gate (one patch with F-1). |
+| F-3 | MINOR | RECORDED | Re-wet deadband secant h sits ABOVE Cooper below ΔT_CHF (~24% flux excess, self-hastening re-wet) — inverted transition-boiling ordering vs the Witte-Lienhard citation; EXPERIMENTAL-badged; fix (curve at/below Cooper + ordering ctest) queued with the γ curve follow-up, 1 γ-golden regen when taken. |
+| F-4 | MINOR | RECORDED | x_char pairs FULL pool duty with LOOP mass flow and sealed vessels peg the 0.3 quality ceiling from the seed (+inf clamp) — root of the level flap / waterline regime flap; folded into the level-hysteresis + vessel-volume follow-up: (a) min(Q_pool,Q_pump)+boil-off split into x_char, (b) sealed-vessel void closure, (c) vapor-space non-closure note. |
+| F-6 | MINOR | RECORDED | UI-Run degrades a FAILED capacity eval to a sealed-vessel march under the factually-false NO_CYCLE badge while the CLI refuses the same file — fix queued (worker treats pctx.failed as refusal, or dedicated TRANSIENT_POOL_CYCLE_EVAL_FAILED badge); bounded pessimistic-HIGH on pressure. |
+| F-7 | MINOR | RECORDED | Post-CHF-crossing β rows under-surface the invalidated nucleate closure (~10 K measured optimism vs γ) — posture-aware Time-to-CHF tooltip (+ optional TRANSIENT_CHF_EXCEEDED on non-γ marches) queued; copy-only, golden-safe when taken. |
+| F-8 | MINOR | RECORDED | gammaRegime records escape both the frame budget and the step-cell ceiling (~560 MB worst LEGAL case) — count regime bytes against frames.budgetBytes with a loud deterministic refusal at next touch; change-only storage NEEDS an engine-version decision (golden pin + replay exact-match). |
+| F-9 | MINOR | RECORDED | Toggle-off + Run + save silently destroys hand-authored γ knobs — the present-IFF posture STANDS (B-2/D-E9γ-6 ratified, extended to the UI toggle path); queued: writer stderr warning (orphan-profile precedent) + comment scoping ("Run must never drop them" → "while γ stays enabled") + disabled-with-knobs round-trip pin. |
+| N-1 | NOTE | RECORDED | Mid-march cycle-hook ok=false → Q_pump=0 is structurally near-unreachable; the one corner (sub-watt turndown floor substitutes an unverified 1.0 W) fires deterministically from the seed and shows as poolQevapPumpedW == 0 — badge (TRANSIENT_POOL_CYCLE_LOST) or verify loQ when substituted, at next touch; zero draw is the conservative direction. |
+| N-2 | NOTE | RECORDED (wording landed) | Vessel-volume bias is ANTI-conservative on the film-entry axis — REQUIRED sentence added to the acceptance finding + the β-4 "conservative on the transient headroom" phrase qualified (this document, above). |
+| N-3 | NOTE | RECORDED | EXPERIMENTAL badging verified sound (engine badge renders atop every γ result; present-IFF dump key; persistent panel tag) — optional polish only (CLI stdout line, "on this march" wording, film-free chart tag). |
+| N-4 | NOTE | RECORDED | Regime flips are macro-cadence-quantized (film-entry h-collapse depends on intra-window overshoot set by K·dtMax) — add a K=2-vs-K=1 onset/peak-band ctest (the γ analog of dt-refinement) at next touch. |
+| N-5 | NOTE | RECORDED | transient.hpp:345 still documents poolQpoolW as "window average" vs the shipped per-step instantaneous (PLAN records it; the header contract does not) + overcharged edge silently clamps level to 1.0 — two one-line doc fixes at next touch. |
+| N-6 | NOTE | RECORDED | Stale comments: transient_pool_context.hpp says span hi 3·Pe (code: 6·Pe, c279abc); window_app.cpp:725 says manual pools march sealed (transientCycleSpec deliberately supports them, f647407) — update both at next touch. |
+| N-7 | NOTE | RECORDED | Persistence/parse edges: foreign macroStepK 2.5 silently truncates + canonicalizes; malformed/NaN γ knobs take engine defaults instead of refusing; e9 golden parser accepts pool.macroStepK without a posture key — align at the next persistence touch. |
+| N-8 | NOTE | RECORDED | CoolProp guess-state defense HOLDS (r1/r4 byte-match through one shared PropsAPI doubles as the guess-state gate); residual: a feasible/infeasible probe FLIP near the capacity boundary remains in-principle guess-state-sensitive (the accepted v0.6 class); bisection best-probe accept can land outside the 1e-3 band on bracket collapse — deterministic, accepted. |
+| N-9 | NOTE | RECORDED | POOL_RANGE/DRYOUT abort text promises the partial series — TRUE for the CLI dump, FALSE in the UI (drain populates series only when ok) — adopt partial-series-on-pool-abort (cancelled-partial presentation) or reword, at next touch. |
+| N-10 | NOTE | RECORDED | Level results row shows endpoints only, hiding the 0.53 trough / 1.00 crush — add min/max to the row (+ optional waterline-flap note in the band tooltip) at next touch. |
+| N-11 | NOTE | RECORDED | N-10α per-frame copy debt GREW (Pool T_sat deep-copied per frame; filmEpisodeSpans recomputed per frame) — trivial at 481 steps, O(N)/frame at long-march scale; keep N-10 OPEN, fold into the next seam touch. |
+| N-12 | NOTE | RECORDED | Dense CSV profiles make every forced node a macro boundary — macroStepK irrelevant, Pe(Q) inversion every step, hours-scale marches ×2 for byte-replay; deterministic cost only — consider a boundary-density floor with the β-6 solve-count follow-up. |
+| B-1 | (unverified) | RECORDED (advisory) | γ knob VALUES invisible in the UI (the two acceptance runs indistinguishable on screen) — skeptic budget cap left it unverified; spot-check + read-only knob line at any γ panel touch. |
+| γ-1 copy ask | — | RECORDED | State explicitly that zero knobs = the β limiting case, a MODELING CHOICE, not a validated point (wording landed with N-2 above). |
+
+Reviewer-verified-sound in passing (recorded for the record): the 2×2 closed-vessel algebra,
+bitwise mass ledger, Pe(Q) LOOSE discipline, verbatim coupled code motion, three-tier flag-off
+byte-identity, regime byte-replay, present-IFF persistence incl. γ idempotency, the monotone
+cancel/submit pair, and all four posture × load-authority combos. Gates-blindspot inventory
+(what green gates cannot see) retained in the review artifact §"WHAT THE GATES DO NOT COVER".
