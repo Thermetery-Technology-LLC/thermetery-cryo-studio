@@ -132,7 +132,7 @@ struct ShellState {
 
   // E9/α transient (native-only, D-E9-12) -----------------------------------------------------
   // Own view-model/state slice — NOT a mirror of plate_panel_model/results_panel_model. The
-  // floating "Transient march (E9α)" window (opened from the View menu) owns its own field
+  // floating "Transient load" window (opened from the Simulate menu, QW-1) owns its own field
   // viewport preferences (transient.viewport) + this cache.
   cryostudio::ui::TransientUiState transient;
   cryostudio::ui::PlateViewportCache transientViewportCache;
@@ -171,6 +171,25 @@ struct ShellState {
     uint64_t nextGeneration{1};       ///< mint source for the next submit
     uint64_t submittedGeneration{0};  ///< generation of the in-flight march (0 = none)
     uint64_t resultGeneration{0};     ///< generation of the adopted result (0 = none)
+    // [QW-3] staleness snapshot — exactly what the march consumed, captured at submit: the
+    // emitted config, the profile store, and plateInputRevision (mesh/material/load edits all
+    // bump it). Compared by VALUE each frame (transientConfigsEquivalent /
+    // transientProfileStoresEquivalent) so no edit site can be missed; drift marks the
+    // displayed chart/results/scrubber stale (audit T4-F2).
+    bool haveSubmittedSnapshot{false};
+    cryo::app::PlateTransientConfig submittedConfig;
+    std::vector<cryo::app::PlateSourcePowerProfile> submittedProfiles;
+    uint64_t submittedPlateInputRevision{0};
+    // [QW-4] previous-run retention — an EXPLICIT scalars+metadata kept-copy of the last
+    // adopted summary, moved aside at submit instead of being cleared. The full previous
+    // TransientResult (fields + keyframe ring) is deliberately NOT retained: the ring budget
+    // applies once, the previous run can never be scrubbed/re-marched, and the generation
+    // model is untouched (the kept-copy carries no generation — it is display-only).
+    std::optional<cryostudio::ui::TransientResultsSummary> prevSummary;
+    // [QW-4] the CURRENT march's identity echo, captured at submit; rides the summary on
+    // adoption (and from there into the retention).
+    std::string runStampText;
+    std::string specEchoText;
   } transientRun;
 
   // N8 Workshop 3D -----------------------------------------------------------------------------
@@ -247,6 +266,22 @@ void applyUiScale(ShellState& st) {
   style.FontScaleDpi = s;
   cryostudio::ui::setUiScale(s);
   st.uiScaleDirty = false;
+}
+
+// [QW-4] wall-clock stamp for the transient run-identity echo. UI boundary only (the shell,
+// same posture as dateStampedSaveName below — the engine determinism guards do not cover the
+// app shell, and nothing derived from this string feeds a solve).
+std::string transientRunStampText() {
+  std::time_t now = std::time(nullptr);
+  std::tm tmv{};
+#ifdef _WIN32
+  localtime_s(&tmv, &now);
+#else
+  if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+  char stamp[32] = {0};
+  std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tmv);
+  return std::string(stamp);
 }
 
 std::string dateStampedSaveName() {
@@ -632,6 +667,15 @@ void resetTransientForDesignLoad(ShellState& st) {
   run.scrubbedStep = -1;
   run.submittedGeneration = 0;  // 0 never matches a minted token — in-flight completions drop
   run.resultGeneration = 0;
+  // [QW-3] the staleness snapshot describes the previous design's march — drop it with it.
+  run.haveSubmittedSnapshot = false;
+  run.submittedConfig = {};
+  run.submittedProfiles.clear();
+  run.submittedPlateInputRevision = 0;
+  // [QW-4] the retained previous-run summary is the previous DESIGN's — it goes too.
+  run.prevSummary.reset();
+  run.runStampText.clear();
+  run.specEchoText.clear();
   st.transient.scrubber = {};
   // Reseed the editable draft from the NEWLY loaded design's persisted config (engine defaults
   // when the file carries no transient block) — window open or not.
@@ -639,6 +683,10 @@ void resetTransientForDesignLoad(ShellState& st) {
   if (st.app.plate.transient.has_value()) {
     cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
   }
+  // [QW-7] the loaded design's solve-for limit pre-seeds the junction limit the same way the
+  // window-open transition does (the draft-holds-no-limit guard applies).
+  (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
+      st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
 }
 
 // Adapt a full-grid f64 field (a keyframe or a scrub re-march) to a PlateSimResult the
@@ -675,6 +723,11 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
         p = cp::pulseTrainProfile(params.pulseLowW, params.pulseHighW, params.pulsePeriodS,
                                   params.pulseDuty, dur);
         break;
+      case K::SinglePulse:
+        // [QW-2] a single pulse IS a step down to 0 at the pulse width — reuse the SAME
+        // authoritative generator (no new engine code; byte-identical PWL geometry).
+        p = cp::stepProfile(params.singleW, 0.0, params.singleWidthS);
+        break;
     }
     cryostudio::ui::TransientProfile out;
     out.reserve(p.breakpoints.size());
@@ -698,6 +751,12 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     ShellState::TransientRunState& run = st.transientRun;
     run.running = true;
     run.error.reset();
+    // [QW-4] retain the previous march's SUMMARY before the F-9 clear below erases it —
+    // scalars + metadata only (never the field/keyframe payload; the ring budget applies).
+    if (run.haveSummary) run.prevSummary = run.summary;
+    // [QW-4] stamp this march's identity (adoption copies both onto the summary).
+    run.runStampText = transientRunStampText();
+    run.specEchoText = cryostudio::ui::transientSpecEcho(st.transient.spec);
     // F-9 (review MINOR): clear the PREVIOUS march's display state NOW — otherwise the progress
     // overlay scales the new march's pct onto the old run's step count ("step 240/481" in a
     // 48-step march) and the chart/results/scrubber keep serving run 1's data unmarked while
@@ -718,6 +777,12 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     // F-3: stamp this march with a fresh run generation; the drain adopts ONLY a completion
     // echoing this token, and the worker retains it to guard scrub servicing.
     run.submittedGeneration = run.nextGeneration++;
+    // [QW-3] snapshot the submit payload for staleness comparison (config + profiles +
+    // plate-input revision — everything a subsequent edit could drift).
+    run.haveSubmittedSnapshot = true;
+    run.submittedConfig = *st.app.plate.transient;
+    run.submittedProfiles = st.app.plate.transientProfiles;
+    run.submittedPlateInputRevision = st.app.plateInputRevision;
     run.submittedJunctionLimitK = spec.junctionLimitK;
     run.submittedBreakpointTimes = cryostudio::ui::transientBreakpointTimes(
         st.app.plate.transientProfiles, spec.durationS);
@@ -768,6 +833,55 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     for (const cryo::plate::ProfileBreakpoint& bp : out.profile.breakpoints)
       prof.push_back({bp.tS, bp.powerW});
     return cryostudio::ui::normalizeProfile(std::move(prof));
+  };
+  // [QW-5] CSV EXPORT of the adopted march's series — the transient counterpart of the
+  // profile-import affordance (the export gap the audit flagged, T4). Columns: the chart
+  // series (T_max + per-source T_j + Pool T_sat, in K), the pool per-step state when the
+  // march ran dynamic, and the γ film fraction when enabled (its EXPERIMENTAL marker rides
+  // the column header). SI units, %.17g round-trip precision, built by the pure
+  // transientMarchCsv (ctest-pinned).
+  controller.exportCsv = [&st]() {
+    ShellState::TransientRunState& run = st.transientRun;
+    if (!run.result || !run.result->ok || run.timeS.empty()) return;  // UI gates this too
+    std::vector<cryostudio::ui::TransientCsvColumn> cols;
+    for (const cryostudio::ui::TjChartSeries& s : run.series)
+      cols.push_back({s.label + "_K", &s.valuesK});
+    const cryo::plate::TransientResult& r = *run.result;
+    if (!r.poolPressurePa.empty()) {
+      cols.push_back({"pool_pressure_Pa", &r.poolPressurePa});
+      cols.push_back({"pool_level_frac", &r.poolLevelFraction});
+      cols.push_back({"pool_Qevap_pumped_W", &r.poolQevapPumpedW});
+    }
+    if (!r.gammaFilmAreaFrac.empty())
+      cols.push_back({"gamma_film_area_frac_EXPERIMENTAL", &r.gammaFilmAreaFrac});
+    const std::string csv = cryostudio::ui::transientMarchCsv(run.timeS, cols);
+
+    std::time_t now = std::time(nullptr);
+    std::tm tmv{};
+#ifdef _WIN32
+    localtime_s(&tmv, &now);
+#else
+    if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+    char stamp[16] = {0};
+    std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
+    const std::string defaultName = std::string("transient-march-") + stamp + ".csv";
+    std::optional<std::string> path = cryostudio::saveFileDialog(
+        st.hwnd, defaultName,
+        {{"CSV (comma-separated)", "*.csv"}, {"All files (*.*)", "*.*"}}, "csv");
+    if (!path.has_value()) return;  // user cancelled
+    std::ofstream out(*path, std::ios::binary);
+    if (!out) {
+      showFileError(st, "CSV export: cannot create " + *path);
+      return;
+    }
+    out.write(csv.data(), static_cast<std::streamsize>(csv.size()));
+    out.close();
+    if (!out) {
+      showFileError(st, "CSV export: cannot write " + *path);
+      return;
+    }
+    st.chrome.loadError.clear();
   };
   return controller;
 }
@@ -926,6 +1040,9 @@ void drainTransientMailboxes(ShellState& st) {
           sum.gammaPeakFilmAreaFrac = r->gammaPeakFilmAreaFrac.value_or(0.0);
           sum.gammaDefectJ = r->gammaDefectJ.value_or(0.0);
         }
+        // [QW-4] the identity echo captured at submit rides the adopted summary.
+        sum.runStampText = run.runStampText;
+        sum.specEchoText = run.specEchoText;
         run.summary = std::move(sum);
         run.haveSummary = true;
 
@@ -996,6 +1113,8 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   }
   live.totalSteps = static_cast<int>(run.timeS.size());
   live.summary = run.haveSummary ? &run.summary : nullptr;
+  // [QW-4] the retained previous-run summary (display-only kept-copy).
+  live.previousSummary = run.prevSummary.has_value() ? &*run.prevSummary : nullptr;
   live.error = run.error;
   live.warningLines = run.warningLines;
   live.timeS = run.timeS;
@@ -1009,6 +1128,20 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   // E9/β (D-E9β-9): the shared result handle — pool series read per-step from here (a
   // shared_ptr, never a per-frame copy: the N-10 obligation applied to the β seam touch).
   live.result = run.result;
+  // [QW-3] stale detection by VALUE against the submit snapshot: a displayed result (or
+  // refusal) whose spec/profiles/plate input have since drifted is marked stale on the chart,
+  // results, and scrubber (the cycle's asterisk idiom, audit T4-F2). Never marked mid-march —
+  // the in-flight run owns the screen.
+  if (!run.running && run.haveSubmittedSnapshot &&
+      (run.haveSummary || run.error.has_value())) {
+    const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
+        cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+    live.stale =
+        st.app.plateInputRevision != run.submittedPlateInputRevision ||
+        !cryostudio::ui::transientConfigsEquivalent(current, run.submittedConfig) ||
+        !cryostudio::ui::transientProfileStoresEquivalent(st.app.plate.transientProfiles,
+                                                          run.submittedProfiles);
+  }
   return live;
 }
 
@@ -1054,6 +1187,19 @@ void drawPlateLabView(ShellState& st) {
 
     ImGui::SameLine();
     if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0))) {
+      // [QW-10] transient-open affordance in the NATIVE view composition (this function), NOT
+      // in the mirrored panel files: the transient feature reads exactly the load map drawn
+      // below, so it becomes discoverable where its data lives (audit T1-F1/P1). The web twin
+      // has no transient feature by design (D-E9-2/12), so no mirror is owed.
+      if (ImGui::Button(st.transient.open ? "Transient load \xE2\x80\x94 window open"
+                                          : "Transient load\xE2\x80\xA6")) {
+        st.transient.open = true;
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Open the Transient load window (also in the Simulate menu): per-source power "
+            "profiles over these load-map sources + a T_j(t) march of this rig.");
+      }
       cryostudio::ui::drawLoadMapEditor(st.app, st.platelab);
       cryostudio::ui::drawPlateResultsPanel(st.app, st.platelab);
     }
@@ -1152,6 +1298,13 @@ void buildUi(ShellState& st) {
       if (ImGui::MenuItem("Save design...") && actions.onSaveDesign) actions.onSaveDesign();
       ImGui::EndMenu();
     }
+    // [QW-1] v0.7.1: the transient window gets its own menu home — it is a simulation mode,
+    // not a display preference (the audit's discoverability finding: the old View-menu item
+    // "Transient march (E9α)" sat beside the UI-scale toggle under an internal epic tag).
+    if (ImGui::BeginMenu("Simulate")) {
+      ImGui::MenuItem("Transient load\xE2\x80\xA6", nullptr, &st.transient.open);
+      ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("View")) {
       // Follow the Windows resolution scaler (GLFW content scale) for fonts, style metrics,
       // and px-sized widgets. Session-scoped (the persistCamera precedent). The toggle only
@@ -1161,9 +1314,6 @@ void buildUi(ShellState& st) {
       std::snprintf(scaleLabel, sizeof(scaleLabel), "Scale UI with Windows display (%d%%)",
                     static_cast<int>(st.systemScale * 100.0f + 0.5f));
       if (ImGui::MenuItem(scaleLabel, nullptr, &st.scaleWithWindows)) st.uiScaleDirty = true;
-      ImGui::Separator();
-      // E9/α: the native-only transient march window (floating, like About/Credits).
-      ImGui::MenuItem("Transient march (E9\xCE\xB1)", nullptr, &st.transient.open);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
@@ -1225,9 +1375,16 @@ void buildUi(ShellState& st) {
   // the scrubbed-field viewport draws through its DEDICATED transientFieldTex (seam 2d).
   drainTransientMailboxes(st);
   if (st.transient.open) {
-    if (!st.transientRun.windowWasOpen && st.app.plate.transient.has_value()) {
+    if (!st.transientRun.windowWasOpen) {
       // Window just opened: seed the editable draft from the persisted design config (D-E9-7).
-      cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
+      if (st.app.plate.transient.has_value()) {
+        cryostudio::ui::seedDraftFromConfig(st.transient.spec, *st.app.plate.transient);
+      }
+      // [QW-7] pre-seed the junction limit from solve-for's Max junction temperature (audit
+      // T1-F5: timeToLimit was invisible-by-default). Only fires when the draft holds no limit;
+      // the seeded value is visible + editable before any Run persists it.
+      (void)cryostudio::ui::seedJunctionLimitFromSolveFor(
+          st.transient.spec, st.app.plate.solveFor.enabled, st.app.plate.solveFor.maxJunctionTemp);
     }
     st.transientRun.windowWasOpen = true;
     cryostudio::ui::TransientController controller = makeTransientController(st);

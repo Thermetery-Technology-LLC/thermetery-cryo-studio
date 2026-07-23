@@ -68,6 +68,12 @@ int main() {
     check(pm.pl1W && pm.pl2W && pm.tauS, "mask: PL1/PL2 fields");
     const TransientPresetFieldMask um = transientPresetFieldMask(TransientPresetKind::PulseTrain);
     check(um.pulseHighW && um.pulseLowW && um.pulsePeriodS && um.pulseDuty, "mask: pulse fields");
+    // [QW-2] single pulse uses exactly its two fields.
+    const TransientPresetFieldMask gm = transientPresetFieldMask(TransientPresetKind::SinglePulse);
+    check(gm.singleW && gm.singleWidthS && !gm.constantW && !gm.pulseDuty && !gm.stepTimeS,
+          "mask: single-pulse fields");
+    check(std::string(transientPresetLabel(TransientPresetKind::SinglePulse)) == "Single pulse",
+          "label: single pulse");
   }
 
   // ---- preset validation ------------------------------------------------------------------
@@ -92,6 +98,20 @@ int main() {
     p.pulsePeriodS = 0.0;  // non-positive
     check(!validatePresetParams(TransientPresetKind::PulseTrain, p, 60.0).ok,
           "validate: non-positive period rejected");
+
+    // [QW-2] single pulse: width must sit inside (0, duration); negative power rejected.
+    TransientPresetParams sp;
+    sp.singleW = 800.0;
+    sp.singleWidthS = 10.0;
+    check(validatePresetParams(TransientPresetKind::SinglePulse, sp, 60.0).ok,
+          "validate: single pulse ok");
+    sp.singleWidthS = 60.0;  // >= duration
+    check(!validatePresetParams(TransientPresetKind::SinglePulse, sp, 60.0).ok,
+          "validate: single-pulse width outside (0,dur) rejected");
+    sp.singleWidthS = 10.0;
+    sp.singleW = -1.0;
+    check(!validatePresetParams(TransientPresetKind::SinglePulse, sp, 60.0).ok,
+          "validate: negative single-pulse power rejected");
   }
 
   // ---- preset compile parameters ----------------------------------------------------------
@@ -127,6 +147,31 @@ int main() {
     const TransientProfile uprof =
         compilePresetProfileFallback(TransientPresetKind::PulseTrain, u, 20.0);
     check(!uprof.empty() && profileSortedNonNegative(uprof), "compile: pulse train sorted");
+
+    // [QW-2] single pulse compiles to W-for-width then 0-to-end (the step-down shape).
+    TransientPresetParams sp;
+    sp.singleW = 750.0;
+    sp.singleWidthS = 12.0;
+    const TransientPresetParams sn =
+        normalizePresetParams(TransientPresetKind::SinglePulse, sp, 60.0);
+    const TransientProfile sprof =
+        compilePresetProfileFallback(TransientPresetKind::SinglePulse, sn, 60.0);
+    check(profileSortedNonNegative(sprof), "compile: single pulse sorted + non-negative");
+    check(sprof.size() == 4 && approx(sprof.front().t, 0.0) &&
+              approx(sprof.front().powerW, 750.0),
+          "compile: single pulse starts at W");
+    check(approx(sprof[1].t, 12.0) && approx(sprof[1].powerW, 750.0) &&
+              approx(sprof[2].t, 12.0) && approx(sprof[2].powerW, 0.0),
+          "compile: single pulse steps down to 0 at the width");
+    check(approx(sprof.back().t, 60.0) && approx(sprof.back().powerW, 0.0),
+          "compile: single pulse holds 0 to the end");
+    // Out-of-range width normalizes into the interior — never a degenerate all-high profile.
+    TransientPresetParams sw;
+    sw.singleWidthS = 500.0;
+    const TransientPresetParams swn =
+        normalizePresetParams(TransientPresetKind::SinglePulse, sw, 60.0);
+    check(swn.singleWidthS > 0.0 && swn.singleWidthS < 60.0,
+          "normalizeParams: single-pulse width clamped into (0,dur)");
   }
 
   // ---- spec clamp -------------------------------------------------------------------------
@@ -272,6 +317,22 @@ int main() {
           "roundtrip: re-seed clears a previous design's stride (assign-both-ways)");
   }
 
+  // ---- [QW-7] junction-limit seeding from solve-for ----------------------------------------
+  {
+    TransientSpecDraft d;  // hasJunctionLimit defaults false
+    check(seedJunctionLimitFromSolveFor(d, true, 340.0), "jl seed: seeds when absent + enabled");
+    check(d.hasJunctionLimit && approx(d.junctionLimitK, 340.0), "jl seed: value taken");
+    check(!seedJunctionLimitFromSolveFor(d, true, 999.0),
+          "jl seed: an existing limit is never overwritten");
+    check(approx(d.junctionLimitK, 340.0), "jl seed: value untouched on refusal");
+    TransientSpecDraft d2;
+    check(!seedJunctionLimitFromSolveFor(d2, false, 340.0), "jl seed: solve-for off → no seed");
+    check(!d2.hasJunctionLimit, "jl seed: draft untouched when solve-for off");
+    check(!seedJunctionLimitFromSolveFor(d2, true, 0.0), "jl seed: non-positive limit refused");
+    check(!seedJunctionLimitFromSolveFor(d2, true, std::nan("")),
+          "jl seed: non-finite limit refused");
+  }
+
   // ---- step estimate ----------------------------------------------------------------------
   {
     TransientSpecDraft d;
@@ -297,6 +358,29 @@ int main() {
     check(!transientRunGate(d, true, true, true, true).canRun, "gate: running blocks");
     d.durationS = 0.0;
     check(!transientRunGate(d, true, true, true, false).canRun, "gate: zero duration blocks");
+    d.durationS = 60.0;
+
+    // [QW-6] deep-linked reasons: the no-mesh reason names the design's saved mesh when the
+    // store holds it, and every location-fixable reason names its Plate Lab surface.
+    const TransientRunGate named =
+        transientRunGate(d, false, true, true, false, std::optional<std::string>("cold-plate.stl"));
+    check(named.reasons.size() == 1 &&
+              named.reasons[0].find("cold-plate.stl") != std::string::npos &&
+              named.reasons[0].find("Geometry") != std::string::npos,
+          "gate: no-mesh reason names the expected mesh + the Geometry surface");
+    const TransientRunGate unnamed = transientRunGate(d, false, true, true, false);
+    check(unnamed.reasons.size() == 1 &&
+              unnamed.reasons[0].find("Geometry") != std::string::npos &&
+              unnamed.reasons[0].find("cold-plate.stl") == std::string::npos,
+          "gate: no-mesh reason without a saved name still deep-links Geometry");
+    const TransientRunGate noload = transientRunGate(d, true, false, true, false);
+    check(noload.reasons.size() == 1 &&
+              noload.reasons[0].find("Heat load map") != std::string::npos,
+          "gate: no-load reason deep-links the Heat load map");
+    const TransientRunGate nomat = transientRunGate(d, true, true, false, false);
+    check(nomat.reasons.size() == 1 &&
+              nomat.reasons[0].find("Plate sim") != std::string::npos,
+          "gate: material reason deep-links Plate sim");
   }
 
   // ---- scrubber resolution ----------------------------------------------------------------
@@ -403,6 +487,68 @@ int main() {
           "rename: empty new refused (entry stays put; the writer warns on save)");
     check(!renameTransientProfileLabel(store, "nosuch", "y", false),
           "rename: no entry under the old label is a no-op");
+  }
+
+  // ---- [QW-4] spec echo --------------------------------------------------------------------
+  {
+    TransientSpecDraft d;  // defaults: 60 s, dt 1 s, no limit, frozen pool, no gamma
+    const std::string frozen = transientSpecEcho(d);
+    check(frozen.find("dur ") != std::string::npos && frozen.find(" s") != std::string::npos,
+          "echo: duration present");
+    check(frozen.find("frozen pool") != std::string::npos, "echo: frozen posture named");
+    check(frozen.find("limit") == std::string::npos, "echo: no limit clause when absent");
+    check(frozen.find("EXPERIMENTAL") == std::string::npos, "echo: no gamma badge when off");
+    d.hasJunctionLimit = true;
+    d.poolDynamic = true;
+    d.poolMacroStepK = 8;
+    d.gammaEnabled = true;
+    const std::string full = transientSpecEcho(d);
+    check(full.find("limit ") != std::string::npos, "echo: limit clause present-IFF set");
+    check(full.find("dynamic pool (K=8)") != std::string::npos, "echo: dynamic posture + K");
+    check(full.find("\xCE\xB3 (EXPERIMENTAL)") != std::string::npos,
+          "echo: the gamma badge rides the echo (never shed)");
+  }
+
+  // ---- [QW-3] staleness value-equivalence --------------------------------------------------
+  {
+    // Config equivalence: exact over every submitted field, optionals included.
+    TransientSpecDraft d;
+    const cryo::app::PlateTransientConfig base = transientConfigFromDraft(d);
+    check(transientConfigsEquivalent(base, transientConfigFromDraft(d)),
+          "stale: identical drafts emit equivalent configs");
+    TransientSpecDraft dDur = d;
+    dDur.durationS = 61.0;
+    check(!transientConfigsEquivalent(base, transientConfigFromDraft(dDur)),
+          "stale: a duration edit reads as drift");
+    TransientSpecDraft dJl = d;
+    dJl.hasJunctionLimit = true;
+    check(!transientConfigsEquivalent(base, transientConfigFromDraft(dJl)),
+          "stale: toggling the junction limit reads as drift (present vs absent optional)");
+    TransientSpecDraft dPool = d;
+    dPool.poolDynamic = true;
+    check(!transientConfigsEquivalent(base, transientConfigFromDraft(dPool)),
+          "stale: a posture flip reads as drift");
+    TransientSpecDraft dGamma = d;
+    dGamma.poolDynamic = true;
+    dGamma.gammaEnabled = true;
+    dGamma.gammaRewetFraction = 0.8;
+    check(!transientConfigsEquivalent(transientConfigFromDraft(dPool),
+                                      transientConfigFromDraft(dGamma)),
+          "stale: a gamma knob reads as drift");
+
+    // Profile-store equivalence: label + rows, exact.
+    TransientProfileStore a;
+    setTransientProfile(a, "die", {{0.0, 100.0}, {5.0, 600.0}});
+    TransientProfileStore b = a;
+    check(transientProfileStoresEquivalent(a, b), "stale: copied stores equivalent");
+    setTransientProfile(b, "die", {{0.0, 100.0}, {5.0, 601.0}});
+    check(!transientProfileStoresEquivalent(a, b), "stale: a breakpoint edit reads as drift");
+    TransientProfileStore c = a;
+    setTransientProfile(c, "hbm", {{0.0, 10.0}});
+    check(!transientProfileStoresEquivalent(a, c), "stale: an added profile reads as drift");
+    TransientProfileStore e = a;
+    clearTransientProfile(e, "die");
+    check(!transientProfileStoresEquivalent(a, e), "stale: a cleared profile reads as drift");
   }
 
   // ---- F-3 run-generation tokens (review MAJOR — stale-result attribution) -----------------

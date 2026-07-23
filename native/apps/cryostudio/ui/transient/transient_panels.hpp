@@ -53,6 +53,10 @@ struct TransientController {
   /// Lane B's CSV compile, return the resampled PWL (the raw CSV is never stored). nullopt ⇒
   /// cancelled or failed (the reason is surfaced by the shell). Absent callback ⇒ button hidden.
   std::function<std::optional<TransientProfile>()> importCsv;
+  /// [QW-5] CSV EXPORT of the last adopted march's series (t, T_max, per-source T_j, pool
+  /// state, γ film fraction): save dialog + write, columns assembled by the shell from the
+  /// retained run. Absent callback ⇒ button hidden. Failures surface via the chrome toast.
+  std::function<void()> exportCsv;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -77,6 +81,11 @@ struct TransientLiveData {
 
   /// Latest finished (or cancelled-partial) result, summarized. nullptr ⇒ no result yet.
   const TransientResultsSummary* summary{nullptr};
+
+  /// [QW-4] the RETAINED previous march's summary (scalars + metadata kept-copy, made at
+  /// submit instead of clearing) — the tweak-run-compare loop's memory. Rendered as one
+  /// "Last march: …" line, including while the next march runs. nullptr ⇒ nothing retained.
+  const TransientResultsSummary* previousSummary{nullptr};
 
   /// E9α refusal surfacing (integration seam 2e): the march REFUSES unsupported rigs honestly
   /// (Lane B's TRANSIENT_UNSUPPORTED_MODE / TRANSIENT_MATERIAL_INCAPABLE / BAD_SPEC / …) —
@@ -111,6 +120,11 @@ struct TransientLiveData {
   /// series above stay the copies they were in α. null ⇒ no adopted result. Frozen marches
   /// carry EMPTY pool series (present-IFF), so pool readouts self-hide.
   std::shared_ptr<const cryo::plate::TransientResult> result;
+
+  /// [QW-3] the displayed march (summary OR refusal) no longer matches the current
+  /// spec/profiles/plate input — chart, results, and scrubber render a stale marker (the
+  /// cycle's asterisk idiom; audit T4-F2). Computed by the shell from its submit snapshot.
+  bool stale{false};
 };
 
 // --------------------------------------------------------------------------------------------
@@ -150,11 +164,13 @@ void drawTransientScrubber(TransientUiState& ui, const TransientController& cont
                            const TransientLiveData& live);
 
 /// Surface 5 — transient results section (peak Tj + source + when, time-to-limit,
-/// time-above-limit, timeToCHF, energy ledger, march metadata). (transient_results.cpp)
-void drawTransientResultsSection(const TransientLiveData& live);
+/// time-above-limit, timeToCHF, energy ledger, march metadata; [QW-5] the Export CSV…
+/// affordance via the controller). (transient_results.cpp)
+void drawTransientResultsSection(const TransientLiveData& live,
+                                 const TransientController& controller);
 
 /// Window composition — lays out the five surfaces + the scrubbed-field viewport in the dockable
-/// "Transient march (E9α)" window. The viewport reuses the field-agnostic drawPlateViewport with
+/// "Transient load" window. The viewport reuses the field-agnostic drawPlateViewport with
 /// its own texture cache (shell-owned). (transient_view.cpp)
 void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
                          const TransientController& controller, const TransientLiveData& live,

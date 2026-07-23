@@ -64,6 +64,12 @@ struct TransientResultsSummary {
                                            ///< film persisted to the horizon (or no film)
   double gammaPeakFilmAreaFrac{0.0};       ///< peak submerged-area fraction in post-CHF
   double gammaDefectJ{0.0};                ///< energy-ledger stabilization residue
+
+  // [QW-4] run identity echo, set by the shell at submit and carried onto the adopted summary:
+  // wall-clock stamp + a one-line spec echo. Shown as March-stats rows (present-IFF non-empty)
+  // and preserved by the previous-run retention so run N and N-1 stay attributable.
+  std::string runStampText;  ///< e.g. "2026-07-23 14:02:11"; "" ⇒ row hidden
+  std::string specEchoText;  ///< e.g. "dur 60.0 s · dt ≤ 1.000 s · frozen pool"; "" ⇒ hidden
 };
 
 enum class TransientTone : std::uint8_t { Default, Hot, Ok, Warning, Critical };
@@ -73,6 +79,11 @@ struct TransientResultRow {
   std::string value;
   TransientTone tone{TransientTone::Default};
   std::optional<std::string> tooltip;
+  /// [QW-9] Visible one-line caption rendered UNDER the row (muted, wrapped) — for caveats too
+  /// load-bearing to live hover-only (the cp-300K late-read caveat on the junction-limit rows;
+  /// audit T1-F6). The tooltip keeps the fuller text; the caption is the promotion, never a
+  /// replacement.
+  std::optional<std::string> caption;
 };
 
 /// Energy formatter (J → J / kJ / MJ) — kept transient-local (units.ts has no energy helper) and
@@ -82,5 +93,25 @@ std::string formatTransientEnergy(double joules);
 /// Build the display rows for a finished (or cancelled-partial) march. Rows the summary cannot
 /// support (no junction limit ⇒ no time-to-limit rows; no CHF ⇒ no CHF row) are omitted.
 std::vector<TransientResultRow> presentTransientResults(const TransientResultsSummary& summary);
+
+/// [QW-4] One-line summary of a RETAINED previous march ("peak X @ t=Y, limit at Z s") — the
+/// tweak-run-compare loop's memory, rendered as a single hint line under the current results
+/// (and while the next march runs). Scalars only — the retention never keeps the field payload.
+std::string previousMarchLine(const TransientResultsSummary& prev);
+
+// --------------------------------------------------------------------------------------------
+// [QW-5] CSV export of the march series (the only CSV affordance was profile IMPORT). Pure
+// text builder, deterministic: header "t_s,<col>,…" then one row per step; values in SI at
+// full round-trip precision (%.17g); a column shorter than the time axis emits blank cells
+// (present-IFF series stay honest); headers containing commas/quotes are RFC-4180-quoted.
+// The shell assembles the columns from the retained run (chart series in K, pool series,
+// γ film fraction with its EXPERIMENTAL marker in the header) and owns the file dialog/write.
+// --------------------------------------------------------------------------------------------
+struct TransientCsvColumn {
+  std::string header;                          ///< raw header text (writer quotes as needed)
+  const std::vector<double>* values{nullptr};  ///< aligned to timeS; may be shorter (blanks)
+};
+std::string transientMarchCsv(const std::vector<double>& timeS,
+                              const std::vector<TransientCsvColumn>& columns);
 
 }  // namespace cryostudio::ui

@@ -63,7 +63,10 @@ TransientProfile setBreakpointPower(TransientProfile profile, std::size_t index,
 // the trivial cases the ctests pin; a divergence (e.g. Lane B adds post-breakpoint substep
 // sampling) is reconciled at the seam, not here.
 // --------------------------------------------------------------------------------------------
-enum class TransientPresetKind : std::uint8_t { Constant, Step, Pl1Pl2, PulseTrain };
+/// SinglePulse ([QW-2] v0.7.1): the XOC bread-and-butter shape ("W for N s, then 0") — listed
+/// FIRST in the editor; compiles through the SAME authoritative step generator
+/// (stepProfile(W, 0, widthS)) so no period/duty arithmetic is required of the user.
+enum class TransientPresetKind : std::uint8_t { Constant, Step, Pl1Pl2, PulseTrain, SinglePulse };
 
 const char* transientPresetLabel(TransientPresetKind kind);
 
@@ -84,6 +87,9 @@ struct TransientPresetParams {
   double pulseLowW{100.0};
   double pulsePeriodS{5.0};
   double pulseDuty{0.5};
+  // Single pulse ([QW-2]): `singleW` from t = 0 for `singleWidthS`, then 0 to the end.
+  double singleW{800.0};
+  double singleWidthS{10.0};
 };
 
 /// Which param fields a kind uses — drives both the editor's field visibility and the tests.
@@ -92,6 +98,7 @@ struct TransientPresetFieldMask {
   bool step0W{false}, step1W{false}, stepTimeS{false};
   bool pl2W{false}, pl1W{false}, tauS{false};
   bool pulseHighW{false}, pulseLowW{false}, pulsePeriodS{false}, pulseDuty{false};
+  bool singleW{false}, singleWidthS{false};  // [QW-2]
 };
 TransientPresetFieldMask transientPresetFieldMask(TransientPresetKind kind);
 
@@ -182,6 +189,21 @@ TransientSpecDraft normalizeSpecDraft(TransientSpecDraft draft);
 cryo::app::PlateTransientConfig transientConfigFromDraft(const TransientSpecDraft& d);
 void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientConfig& cfg);
 
+/// [QW-4] One-line echo of the spec a march was submitted with — "dur 60.0 s · dt ≤ 1.000 s ·
+/// limit 85.0 °C · dynamic pool (K=8) · γ (EXPERIMENTAL)" — shown on the results' Spec row and
+/// retained with the previous-run summary. Presentation-formatted (the units helpers), pure.
+std::string transientSpecEcho(const TransientSpecDraft& d);
+
+/// [QW-7] Pre-seed the draft's junction limit from Plate Lab solve-for's Max junction
+/// temperature so timeToLimit stops being invisible-by-default (audit T1-F5): IFF the draft
+/// carries NO junction limit, solve-for is enabled, and the limit is finite-positive, flip
+/// hasJunctionLimit on with that value. A limit the draft already holds (persisted or user-set)
+/// is NEVER overwritten. Returns true when it seeded. Called by the shell on the window-open
+/// transition and after a design-load reseed — the seeded value is visible + editable in the
+/// spec panel before any Run persists it.
+bool seedJunctionLimitFromSolveFor(TransientSpecDraft& d, bool solveForEnabled,
+                                   double maxJunctionTempK);
+
 /// Estimated march step count for the progress "k / N" display and the maxSteps warning — a
 /// pure function of the spec + the profile breakpoints (Lane B owns the authoritative schedule;
 /// this is the UI's honest estimate: sum over segments of ceil(segLen / dtMax), breakpoints
@@ -196,9 +218,12 @@ struct TransientRunGate {
 };
 /// The Run button's disabled-state logic, consistent with the plate panel idiom: needs a mesh, a
 /// non-empty load, a transient-capable material (density AND cp — Lane A's D-E9-6 fields), a
-/// positive duration, and no march already running.
+/// positive duration, and no march already running. [QW-6] reasons are DEEP-LINKED: each names
+/// the Plate Lab surface that fixes it, and when the design was saved with a mesh the no-mesh
+/// reason names that mesh (`expectedMeshName` — the store already holds it).
 TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
-                                  bool materialTransientCapable, bool running);
+                                  bool materialTransientCapable, bool running,
+                                  const std::optional<std::string>& expectedMeshName = std::nullopt);
 
 // --------------------------------------------------------------------------------------------
 // Scrubber — step→keyframe resolution + coalescing re-march request (D-E9-12). Keyframe steps
@@ -272,14 +297,15 @@ struct TransientFieldDraft {
 // shell (like plateViewportCache), never here.
 // --------------------------------------------------------------------------------------------
 struct TransientUiState {
-  bool open{false};  ///< the "Transient march (E9α)" dockable window is shown
+  bool open{false};  ///< the "Transient load" dockable window is shown
 
   TransientSpecDraft spec;
 
   int selectedSource{0};  ///< which source the profile editor is editing
 
-  /// Preset row state (the parameters gathered before the compile-to-PWL).
-  TransientPresetKind presetKind{TransientPresetKind::Constant};
+  /// Preset row state (the parameters gathered before the compile-to-PWL). Single pulse is
+  /// the default + first-listed shape ([QW-2] — the XOC bread-and-butter).
+  TransientPresetKind presetKind{TransientPresetKind::SinglePulse};
   TransientPresetParams presetParams;
 
   TransientScrubberState scrubber;
@@ -325,5 +351,19 @@ void clearTransientProfile(TransientProfileStore& store, const std::string& labe
 /// The union of every stored profile's breakpoint times within (0, durationS), sorted+deduped —
 /// the forced schedule nodes for `estimateTransientSteps` and the scrubber tick marks.
 std::vector<double> transientBreakpointTimes(const TransientProfileStore& store, double durationS);
+
+// --------------------------------------------------------------------------------------------
+// [QW-3] Staleness — VALUE equivalence over exactly what a Run consumes. The shell snapshots
+// the emitted config + the profile store (+ plateInputRevision) at submit and compares each
+// frame: any drift marks the displayed chart/results/scrubber stale (the cycle's asterisk
+// idiom, which the transient window lacked — audit T4-F2). Value comparison (not edit
+// instrumentation) so no edit site can be missed. Both are exact compares: any numeric drift
+// IS staleness. Store equivalence is order-sensitive (edits preserve order; a pure reorder
+// reading as stale is accepted — it cannot false-negative).
+// --------------------------------------------------------------------------------------------
+bool transientConfigsEquivalent(const cryo::app::PlateTransientConfig& a,
+                                const cryo::app::PlateTransientConfig& b);
+bool transientProfileStoresEquivalent(const TransientProfileStore& a,
+                                      const TransientProfileStore& b);
 
 }  // namespace cryostudio::ui

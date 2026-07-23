@@ -9,6 +9,8 @@
 #include <cmath>
 #include <set>
 
+#include "cryo/app/units.hpp"  // [QW-4] spec-echo formatting (fmt/fmtT — presentation boundary)
+
 namespace cryostudio::ui {
 
 namespace {
@@ -74,6 +76,7 @@ const char* transientPresetLabel(TransientPresetKind kind) {
     case TransientPresetKind::Step: return "Step";
     case TransientPresetKind::Pl1Pl2: return "PL1 / PL2 (boost)";
     case TransientPresetKind::PulseTrain: return "Pulse train";
+    case TransientPresetKind::SinglePulse: return "Single pulse";  // [QW-2]
   }
   return "Constant";
 }
@@ -92,6 +95,9 @@ TransientPresetFieldMask transientPresetFieldMask(TransientPresetKind kind) {
       break;
     case TransientPresetKind::PulseTrain:
       m.pulseHighW = m.pulseLowW = m.pulsePeriodS = m.pulseDuty = true;
+      break;
+    case TransientPresetKind::SinglePulse:
+      m.singleW = m.singleWidthS = true;  // [QW-2]
       break;
   }
   return m;
@@ -127,6 +133,11 @@ TransientPresetValidation validatePresetParams(TransientPresetKind kind,
       if (!isFin(p.pulseDuty) || p.pulseDuty < 0.0 || p.pulseDuty > 1.0)
         v.problems.push_back("Duty must be within [0, 1]");
       break;
+    case TransientPresetKind::SinglePulse:  // [QW-2]
+      negPower(p.singleW, "Pulse power");
+      if (!isFin(p.singleWidthS) || p.singleWidthS <= 0.0 || p.singleWidthS >= durationS)
+        v.problems.push_back("Pulse width must be within (0, duration)");
+      break;
   }
   v.ok = v.problems.empty();
   return v;
@@ -161,6 +172,10 @@ TransientPresetParams normalizePresetParams(TransientPresetKind kind,
       p.pulseLowW = clampPower(p.pulseLowW);
       p.pulsePeriodS = (isFin(p.pulsePeriodS) && p.pulsePeriodS > 0.0) ? p.pulsePeriodS : dur * 0.1;
       p.pulseDuty = std::min(std::max(isFin(p.pulseDuty) ? p.pulseDuty : 0.5, 0.0), 1.0);
+      break;
+    case TransientPresetKind::SinglePulse:  // [QW-2]
+      p.singleW = clampPower(p.singleW);
+      p.singleWidthS = clampInterior(p.singleWidthS);
       break;
   }
   return p;
@@ -206,6 +221,11 @@ TransientProfile compilePresetProfileFallback(TransientPresetKind kind,
         ++guard;
       }
       if (out.empty()) out = {{0.0, p.pulseHighW}, {dur, p.pulseHighW}};
+      break;
+    }
+    case TransientPresetKind::SinglePulse: {  // [QW-2]: W for widthS, then 0 to the end
+      const double w = std::min(std::max(p.singleWidthS, 0.0), dur);
+      out = {{0.0, p.singleW}, {w, p.singleW}, {w, 0.0}, {dur, 0.0}};
       break;
     }
   }
@@ -302,6 +322,32 @@ void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientC
   d = normalizeSpecDraft(d);
 }
 
+// [QW-4] — see the header contract.
+std::string transientSpecEcho(const TransientSpecDraft& d) {
+  namespace ca = cryo::app;
+  std::string out = "dur " + ca::fmt(d.durationS, 1) + " s";
+  out += "  \xC2\xB7  dt \xE2\x89\xA4 " + ca::fmt(d.dtMaxS, 3) + " s";
+  if (d.hasJunctionLimit) out += "  \xC2\xB7  limit " + ca::fmtT(d.junctionLimitK);
+  if (d.poolDynamic) {
+    out += "  \xC2\xB7  dynamic pool (K=" + std::to_string(d.poolMacroStepK) + ")";
+  } else {
+    out += "  \xC2\xB7  frozen pool";
+  }
+  // The EXPERIMENTAL badge rides the echo — a retained γ line must not shed its badge.
+  if (d.gammaEnabled) out += "  \xC2\xB7  \xCE\xB3 (EXPERIMENTAL)";
+  return out;
+}
+
+bool seedJunctionLimitFromSolveFor(TransientSpecDraft& d, bool solveForEnabled,
+                                   double maxJunctionTempK) {
+  if (d.hasJunctionLimit) return false;  // never overwrite a limit the draft already holds
+  if (!solveForEnabled) return false;
+  if (!isFin(maxJunctionTempK) || maxJunctionTempK <= 0.0) return false;
+  d.hasJunctionLimit = true;
+  d.junctionLimitK = maxJunctionTempK;
+  return true;
+}
+
 int estimateTransientSteps(const TransientSpecDraft& draft,
                            const std::vector<double>& breakpointTimes) {
   const double dur = (isFin(draft.durationS) && draft.durationS > 0.0) ? draft.durationS : 1.0;
@@ -329,13 +375,30 @@ int estimateTransientSteps(const TransientSpecDraft& draft,
 }
 
 TransientRunGate transientRunGate(const TransientSpecDraft& draft, bool hasMesh, bool hasLoad,
-                                  bool materialTransientCapable, bool running) {
+                                  bool materialTransientCapable, bool running,
+                                  const std::optional<std::string>& expectedMeshName) {
   TransientRunGate gate;
   if (running) gate.reasons.push_back("A transient march is already running");
-  if (!hasMesh) gate.reasons.push_back("No mesh loaded");
-  if (!hasLoad) gate.reasons.push_back("No heat sources in the load map");
+  // [QW-6] deep-linked reasons: name the surface that fixes the gate, and name the design's
+  // saved mesh when the store holds it (geometry_panel's expectedMeshName hint, reused here).
+  if (!hasMesh) {
+    if (expectedMeshName.has_value() && !expectedMeshName->empty()) {
+      gate.reasons.push_back("No mesh loaded \xE2\x80\x94 import \xE2\x80\x9C" +
+                             *expectedMeshName +
+                             "\xE2\x80\x9D in Plate Lab \xE2\x96\xB8 Geometry (the design was "
+                             "saved with it)");
+    } else {
+      gate.reasons.push_back(
+          "No mesh loaded \xE2\x80\x94 import an STL in Plate Lab \xE2\x96\xB8 Geometry");
+    }
+  }
+  if (!hasLoad)
+    gate.reasons.push_back(
+        "No heat sources \xE2\x80\x94 add sources in Plate Lab \xE2\x96\xB8 Heat load map");
   if (!materialTransientCapable)
-    gate.reasons.push_back("Material has no density/cp — set both to make it transient-capable");
+    gate.reasons.push_back(
+        "Material has no density/cp \xE2\x80\x94 set both to make it transient-capable "
+        "(Plate Lab \xE2\x96\xB8 Plate sim \xE2\x96\xB8 Material)");
   if (!isFin(draft.durationS) || draft.durationS <= 0.0)
     gate.reasons.push_back("Duration must be greater than 0");
   gate.canRun = gate.reasons.empty();
@@ -481,6 +544,31 @@ void clearTransientProfile(TransientProfileStore& store, const std::string& labe
       return;
     }
   }
+}
+
+// [QW-3] value equivalence over the submit payload — see the header contract.
+bool transientConfigsEquivalent(const cryo::app::PlateTransientConfig& a,
+                                const cryo::app::PlateTransientConfig& b) {
+  return a.durationS == b.durationS && a.dtMaxS == b.dtMaxS &&
+         a.refineAfterBreakpoint == b.refineAfterBreakpoint && a.maxSteps == b.maxSteps &&
+         a.frameBudgetBytes == b.frameBudgetBytes && a.keyframeStride == b.keyframeStride &&
+         a.keepPeak == b.keepPeak && a.junctionLimitK == b.junctionLimitK &&
+         a.maxStepCellProduct == b.maxStepCellProduct && a.poolDynamic == b.poolDynamic &&
+         a.poolMacroStepK == b.poolMacroStepK && a.gammaEnabled == b.gammaEnabled &&
+         a.gammaTauPulldownS == b.gammaTauPulldownS &&
+         a.gammaTauCondenserS == b.gammaTauCondenserS && a.gammaEvapWallJK == b.gammaEvapWallJK &&
+         a.gammaLoopVaporVolM3 == b.gammaLoopVaporVolM3 &&
+         a.gammaRewetFraction == b.gammaRewetFraction;
+}
+
+bool transientProfileStoresEquivalent(const TransientProfileStore& a,
+                                      const TransientProfileStore& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].label != b[i].label) return false;
+    if (a[i].breakpoints != b[i].breakpoints) return false;
+  }
+  return true;
 }
 
 std::vector<double> transientBreakpointTimes(const TransientProfileStore& store,

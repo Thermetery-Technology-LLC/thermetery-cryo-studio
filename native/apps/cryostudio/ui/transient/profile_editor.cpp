@@ -173,7 +173,9 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
   panel::mutedText("Preset");
   ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x - 160.0f * us));
   if (ImGui::BeginCombo("##transient_preset", transientPresetLabel(ui.presetKind))) {
-    const TransientPresetKind kinds[] = {TransientPresetKind::Constant, TransientPresetKind::Step,
+    // [QW-2] Single pulse leads the list — the XOC bread-and-butter shape.
+    const TransientPresetKind kinds[] = {TransientPresetKind::SinglePulse,
+                                         TransientPresetKind::Constant, TransientPresetKind::Step,
                                          TransientPresetKind::Pl1Pl2,
                                          TransientPresetKind::PulseTrain};
     for (TransientPresetKind k : kinds) {
@@ -194,6 +196,8 @@ void drawTransientProfileEditor(cryo::app::AppState& st, TransientUiState& ui,
         transientNumberField(ui, id, value, digits, minV, maxV, suffix, false, fieldW);
     if (v.has_value()) value = *v;
   };
+  pField(mask.singleW, "##psw", "power", p.singleW, 1, 0.0, 100000.0, "W");  // [QW-2]
+  pField(mask.singleWidthS, "##pswd", "for", p.singleWidthS, 2, 0.0, ui.spec.durationS, "s");
   pField(mask.constantW, "##pc", "power", p.constantW, 1, 0.0, 100000.0, "W");
   pField(mask.step0W, "##ps0", "before", p.step0W, 1, 0.0, 100000.0, "W");
   pField(mask.step1W, "##ps1", "after", p.step1W, 1, 0.0, 100000.0, "W");

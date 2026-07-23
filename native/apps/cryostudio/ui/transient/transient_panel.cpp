@@ -39,46 +39,53 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
     return transientNumberField(ui, id, value, digits, minV, maxV, suffix, false, fieldW, tip);
   };
 
-  // Row 1: duration + dt max.
+  // Row 1: duration — the one numeric a first-run user must touch stays primary.
   if (auto v = labeledField("Duration", "##dur", d.durationS, 1, 0.001, std::nullopt, "s",
                             "Total simulated time of the march"))
     d.durationS = *v;
-  ImGui::SameLine(0.0f, 16.0f * us);
-  if (auto v = labeledField("dt max", "##dtmax", d.dtMaxS, 3, 1e-4, std::nullopt, "s",
-                            "Largest substep; each PWL segment subdivides into ceil(segLen/dtMax)"))
-    d.dtMaxS = *v;
 
-  // Row 2: max steps + keyframe stride.
-  if (auto v = labeledField("Max steps", "##maxsteps", static_cast<double>(d.maxSteps), 0, 1.0,
-                            std::nullopt, nullptr, "Structural ceiling on the march length"))
-    d.maxSteps = static_cast<int>(std::lround(*v));
-  ImGui::SameLine(0.0f, 16.0f * us);
-  if (auto v = labeledField("Keyframe stride", "##kfstride", static_cast<double>(d.keyframeStride),
-                            0, 0.0, std::nullopt, nullptr,
-                            "Keep 1 full field every N steps (0 = auto from the frame budget; "
-                            "breakpoints + peak always kept)"))
-    d.keyframeStride = static_cast<int>(std::lround(*v));
+  // [QW-8] "Numerics & memory" — the six determinism knobs (dt max / max steps / keyframe
+  // stride / frame budget / refine + count / keep peak) fold behind a collapsed-by-default
+  // disclosure. DO-NOT-BREAK: every knob stays user-visible under the labeled header and stays
+  // file-persisted — this moves them out of the primary path, it never hides their existence.
+  if (ImGui::TreeNodeEx("Numerics & memory##transient_numerics",
+                        ImGuiTreeNodeFlags_SpanAvailWidth)) {
+    if (auto v = labeledField("dt max", "##dtmax", d.dtMaxS, 3, 1e-4, std::nullopt, "s",
+                              "Largest substep; each PWL segment subdivides into "
+                              "ceil(segLen/dtMax)"))
+      d.dtMaxS = *v;
+    ImGui::SameLine(0.0f, 16.0f * us);
+    if (auto v = labeledField("Max steps", "##maxsteps", static_cast<double>(d.maxSteps), 0, 1.0,
+                              std::nullopt, nullptr, "Structural ceiling on the march length"))
+      d.maxSteps = static_cast<int>(std::lround(*v));
 
-  // Row 3: frame budget (MB) + toggles.
-  const double budgetMB = d.frameBudgetBytes / (1024.0 * 1024.0);
-  if (auto v = labeledField("Frame budget", "##budget", budgetMB, 0, 8.0, std::nullopt, "MB",
-                            "Byte budget for the decimated keyframe ring"))
-    d.frameBudgetBytes = *v * 1024.0 * 1024.0;
-  ImGui::SameLine(0.0f, 16.0f * us);
-  panel::checkboxLine("##refine", "Refine after breakpoint", d.refineAfterBreakpoint,
-                      "Add geometrically-refined substeps just after each breakpoint");
-  if (d.refineAfterBreakpoint) {
-    // F-5: the COUNT is visible and editable so a persisted refineAfterBreakpoint (e.g. 2 from
-    // a hand/CLI-authored design) is seen and preserved, never silently rewritten.
-    ImGui::SameLine();
-    if (auto v = transientNumberField(ui, "##refinecount", static_cast<double>(d.refineCount), 0,
-                                      0.0, 32.0, nullptr, false, 56.0f,
-                                      "Refinement node count per breakpoint (0-32)"))
-      d.refineCount = static_cast<int>(std::lround(*v));
+    if (auto v = labeledField("Keyframe stride", "##kfstride",
+                              static_cast<double>(d.keyframeStride), 0, 0.0, std::nullopt, nullptr,
+                              "Keep 1 full field every N steps (0 = auto from the frame budget; "
+                              "breakpoints + peak always kept)"))
+      d.keyframeStride = static_cast<int>(std::lround(*v));
+    ImGui::SameLine(0.0f, 16.0f * us);
+    const double budgetMB = d.frameBudgetBytes / (1024.0 * 1024.0);
+    if (auto v = labeledField("Frame budget", "##budget", budgetMB, 0, 8.0, std::nullopt, "MB",
+                              "Byte budget for the decimated keyframe ring"))
+      d.frameBudgetBytes = *v * 1024.0 * 1024.0;
+
+    panel::checkboxLine("##refine", "Refine after breakpoint", d.refineAfterBreakpoint,
+                        "Add geometrically-refined substeps just after each breakpoint");
+    if (d.refineAfterBreakpoint) {
+      // F-5: the COUNT is visible and editable so a persisted refineAfterBreakpoint (e.g. 2 from
+      // a hand/CLI-authored design) is seen and preserved, never silently rewritten.
+      ImGui::SameLine();
+      if (auto v = transientNumberField(ui, "##refinecount", static_cast<double>(d.refineCount), 0,
+                                        0.0, 32.0, nullptr, false, 56.0f,
+                                        "Refinement node count per breakpoint (0-32)"))
+        d.refineCount = static_cast<int>(std::lround(*v));
+    }
+    ImGui::SameLine(0.0f, 12.0f * us);
+    panel::checkboxLine("##keeppeak", "Keep peak", d.keepPeak,
+                        "Always retain the peak-Tj step's full field for scrubbing");
+    ImGui::TreePop();
   }
-  ImGui::SameLine(0.0f, 12.0f * us);
-  panel::checkboxLine("##keeppeak", "Keep peak", d.keepPeak,
-                      "Always retain the peak-Tj step's full field for scrubbing");
 
   // Row 3.5 (E9/β, D-E9β-9): pool posture — a SPEC choice, persisted with the block.
   panel::checkboxLine("##pooldyn", "Dynamic pool (\xCE\xB2)", d.poolDynamic,
@@ -151,8 +158,9 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   const bool hasLoad = !st.plate.load.sources.empty();
   const bool matCapable =
       st.plate.material.density.has_value() && st.plate.material.cp.has_value();
-  const TransientRunGate gate =
-      transientRunGate(d, hasMesh, hasLoad, matCapable, live.running);
+  // [QW-6] the store already holds the saved design's mesh name — the no-mesh reason names it.
+  const TransientRunGate gate = transientRunGate(d, hasMesh, hasLoad, matCapable, live.running,
+                                                 st.plate.expectedMeshName);
 
   if (live.running) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.20f, 0.20f, 1.0f));

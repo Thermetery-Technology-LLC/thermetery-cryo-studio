@@ -1,7 +1,8 @@
 // ============================================================================================
-// ui/transient/transient_view.cpp — the "Transient march (E9α)" window composition + the shared
+// ui/transient/transient_view.cpp — the "Transient load" window composition + the shared
 // transient number field. NATIVE-ONLY (D-E9-12). Lays out the five surfaces + the scrubbed-field
 // viewport (the field-agnostic drawPlateViewport, its texture cache shell-owned).
+// [QW-1] v0.7.1: window title dropped the internal epic tag ("Transient march (E9α)").
 // ============================================================================================
 #include "ui/transient/transient_panels.hpp"
 
@@ -87,7 +88,7 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
   const float us = cryostudio::ui::uiScale();
   ImGui::SetNextWindowSize(ImVec2(980.0f * us, 680.0f * us), ImGuiCond_FirstUseEver);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * us, 10.0f * us));
-  const bool open = ImGui::Begin("Transient march (E9\xCE\xB1)", &ui.open);
+  const bool open = ImGui::Begin("Transient load", &ui.open);
   ImGui::PopStyleVar();
   if (open) {
     // D-E9-9 frozen-pool caveat — the α scope the UI must state plainly.
@@ -106,7 +107,7 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
     if (ImGui::BeginChild("transient-left", ImVec2(leftW, 0))) {
       drawTransientProfileEditor(st, ui, controller);
       ImGui::Separator();
-      drawTransientResultsSection(live);
+      drawTransientResultsSection(live, controller);
     }
     ImGui::EndChild();
 
@@ -123,6 +124,9 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
       std::vector<std::pair<double, double>> filmEpisodes;
       if (live.result != nullptr && !live.result->gammaFilmAreaFrac.empty())
         filmEpisodes = filmEpisodeSpans(live.result->timeS, live.result->gammaFilmAreaFrac);
+      // [QW-3] stale marker above the chart — the plotted series predate the current inputs.
+      if (live.stale)
+        panel::warnText("stale* \xE2\x80\x94 inputs changed since this march");
       drawTjChart(live.timeS, live.series, live.junctionLimitK, highlightTimeS, filmEpisodes);
       ImGui::Separator();
 

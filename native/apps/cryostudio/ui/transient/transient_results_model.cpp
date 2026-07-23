@@ -4,6 +4,7 @@
 #include "ui/transient/transient_results_model.hpp"
 
 #include <cmath>
+#include <cstdio>  // [QW-5] snprintf %.17g — round-trip CSV number formatting
 
 #include "cryo/app/units.hpp"
 
@@ -13,8 +14,10 @@ namespace {
 namespace ca = cryo::app;
 
 TransientResultRow row(std::string label, std::string value, TransientTone tone,
-                       std::optional<std::string> tooltip = std::nullopt) {
-  return TransientResultRow{std::move(label), std::move(value), tone, std::move(tooltip)};
+                       std::optional<std::string> tooltip = std::nullopt,
+                       std::optional<std::string> caption = std::nullopt) {
+  return TransientResultRow{std::move(label), std::move(value), tone, std::move(tooltip),
+                            std::move(caption)};
 }
 }  // namespace
 
@@ -43,18 +46,25 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
   rows.push_back(row("Time of peak", ca::fmtTimeToDry(s.peakTimeS), TransientTone::Default));
 
   // --- junction-limit diagnostics ---
+  // [QW-9] the cp-300K late-read caveat is PROMOTED from hover-only to a visible caption under
+  // each limit row (audit T1-F6 — for a sub-zero rig it is the load-bearing caveat). The
+  // tooltips keep the fuller text.
   if (s.hasJunctionLimit) {
     rows.push_back(row("Junction limit", ca::fmtT(s.junctionLimitK), TransientTone::Default));
     if (s.timeToLimitS.has_value()) {
       rows.push_back(row("Time to limit", ca::fmtTimeToDry(*s.timeToLimitS), TransientTone::Critical,
                          "When the junction first crossed the limit. cp is the 300 K constant: "
                          "below ~250 K the modeled rise is slower than reality, so this reads "
-                         "LATE — an optimistic upper bound, not a conservative margin."));
+                         "LATE — an optimistic upper bound, not a conservative margin.",
+                         "cp is the 300 K constant — below ~250 K this reads LATE (an "
+                         "optimistic upper bound, not a conservative margin)."));
     } else {
       rows.push_back(row("Time to limit", "not reached", TransientTone::Ok,
                          "The junction stayed under the limit for the whole march. cp is the "
                          "300 K constant: below ~250 K the modeled rise is slower than reality, "
-                         "so a near-miss can still cross in reality."));
+                         "so a near-miss can still cross in reality.",
+                         "cp is the 300 K constant — a near-miss here can still cross in "
+                         "reality."));
     }
     if (s.timeAboveLimitS.has_value()) {
       const double above = *s.timeAboveLimitS;
@@ -63,7 +73,9 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                          "Total time the junction spent above the limit. cp is the 300 K "
                          "constant, so this is phase-dependent: an episode still above the "
                          "limit at the end of the horizon UNDER-reads (optimistic); it is "
-                         "conservative only when the episode ends by cool-down in the run."));
+                         "conservative only when the episode ends by cool-down in the run.",
+                         "cp is the 300 K constant — an episode still above the limit at the "
+                         "horizon's end UNDER-reads."));
     }
   }
 
@@ -197,8 +209,67 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
                      TransientTone::Default, "Substep size range across the schedule."));
   rows.push_back(row("Keyframes kept", std::to_string(s.keyframesKept), TransientTone::Default,
                      "Full-field snapshots retained in the decimated ring for scrubbing."));
+  // [QW-4] run identity echo — when the shell stamped this summary, say WHEN it ran and WITH
+  // WHAT spec, so back-to-back runs stay attributable.
+  if (!s.runStampText.empty()) {
+    rows.push_back(row("Run at", s.runStampText, TransientTone::Default,
+                       "Wall-clock time this march was submitted."));
+  }
+  if (!s.specEchoText.empty()) {
+    rows.push_back(row("Spec", s.specEchoText, TransientTone::Default,
+                       "The submitted spec, echoed for comparison against the previous march."));
+  }
 
   return rows;
+}
+
+// [QW-5] — see the header contract.
+namespace {
+std::string csvField(const std::string& s) {
+  if (s.find_first_of(",\"\r\n") == std::string::npos) return s;
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"') out += "\"\"";
+    else out.push_back(c);
+  }
+  out += "\"";
+  return out;
+}
+
+std::string csvNumber(double v) {
+  char buf[40];
+  std::snprintf(buf, sizeof(buf), "%.17g", v);
+  return std::string(buf);
+}
+}  // namespace
+
+std::string transientMarchCsv(const std::vector<double>& timeS,
+                              const std::vector<TransientCsvColumn>& columns) {
+  std::string out = "t_s";
+  for (const TransientCsvColumn& c : columns) out += "," + csvField(c.header);
+  out += "\n";
+  for (std::size_t i = 0; i < timeS.size(); ++i) {
+    out += csvNumber(timeS[i]);
+    for (const TransientCsvColumn& c : columns) {
+      out += ",";
+      if (c.values != nullptr && i < c.values->size()) out += csvNumber((*c.values)[i]);
+    }
+    out += "\n";
+  }
+  return out;
+}
+
+// [QW-4] — see the header contract.
+std::string previousMarchLine(const TransientResultsSummary& s) {
+  std::string line = "peak " + ca::fmtT(s.peakTjK) + " @ " + ca::fmtTimeToDry(s.peakTimeS);
+  if (s.hasJunctionLimit) {
+    line += s.timeToLimitS.has_value()
+                ? (", limit at " + ca::fmtTimeToDry(*s.timeToLimitS))
+                : std::string(", limit not reached");
+  }
+  if (s.cancelled) line += " (cancelled \xE2\x80\x94 partial)";
+  if (!s.runStampText.empty()) line += "  \xC2\xB7  run " + s.runStampText;
+  return line;
 }
 
 }  // namespace cryostudio::ui
