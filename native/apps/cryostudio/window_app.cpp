@@ -675,6 +675,11 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
         p = cp::pulseTrainProfile(params.pulseLowW, params.pulseHighW, params.pulsePeriodS,
                                   params.pulseDuty, dur);
         break;
+      case K::SinglePulse:
+        // [QW-2] a single pulse IS a step down to 0 at the pulse width — reuse the SAME
+        // authoritative generator (no new engine code; byte-identical PWL geometry).
+        p = cp::stepProfile(params.singleW, 0.0, params.singleWidthS);
+        break;
     }
     cryostudio::ui::TransientProfile out;
     out.reserve(p.breakpoints.size());

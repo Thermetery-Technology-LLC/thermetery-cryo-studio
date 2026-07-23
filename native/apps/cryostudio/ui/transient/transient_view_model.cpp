@@ -74,6 +74,7 @@ const char* transientPresetLabel(TransientPresetKind kind) {
     case TransientPresetKind::Step: return "Step";
     case TransientPresetKind::Pl1Pl2: return "PL1 / PL2 (boost)";
     case TransientPresetKind::PulseTrain: return "Pulse train";
+    case TransientPresetKind::SinglePulse: return "Single pulse";  // [QW-2]
   }
   return "Constant";
 }
@@ -92,6 +93,9 @@ TransientPresetFieldMask transientPresetFieldMask(TransientPresetKind kind) {
       break;
     case TransientPresetKind::PulseTrain:
       m.pulseHighW = m.pulseLowW = m.pulsePeriodS = m.pulseDuty = true;
+      break;
+    case TransientPresetKind::SinglePulse:
+      m.singleW = m.singleWidthS = true;  // [QW-2]
       break;
   }
   return m;
@@ -127,6 +131,11 @@ TransientPresetValidation validatePresetParams(TransientPresetKind kind,
       if (!isFin(p.pulseDuty) || p.pulseDuty < 0.0 || p.pulseDuty > 1.0)
         v.problems.push_back("Duty must be within [0, 1]");
       break;
+    case TransientPresetKind::SinglePulse:  // [QW-2]
+      negPower(p.singleW, "Pulse power");
+      if (!isFin(p.singleWidthS) || p.singleWidthS <= 0.0 || p.singleWidthS >= durationS)
+        v.problems.push_back("Pulse width must be within (0, duration)");
+      break;
   }
   v.ok = v.problems.empty();
   return v;
@@ -161,6 +170,10 @@ TransientPresetParams normalizePresetParams(TransientPresetKind kind,
       p.pulseLowW = clampPower(p.pulseLowW);
       p.pulsePeriodS = (isFin(p.pulsePeriodS) && p.pulsePeriodS > 0.0) ? p.pulsePeriodS : dur * 0.1;
       p.pulseDuty = std::min(std::max(isFin(p.pulseDuty) ? p.pulseDuty : 0.5, 0.0), 1.0);
+      break;
+    case TransientPresetKind::SinglePulse:  // [QW-2]
+      p.singleW = clampPower(p.singleW);
+      p.singleWidthS = clampInterior(p.singleWidthS);
       break;
   }
   return p;
@@ -206,6 +219,11 @@ TransientProfile compilePresetProfileFallback(TransientPresetKind kind,
         ++guard;
       }
       if (out.empty()) out = {{0.0, p.pulseHighW}, {dur, p.pulseHighW}};
+      break;
+    }
+    case TransientPresetKind::SinglePulse: {  // [QW-2]: W for widthS, then 0 to the end
+      const double w = std::min(std::max(p.singleWidthS, 0.0), dur);
+      out = {{0.0, p.singleW}, {w, p.singleW}, {w, 0.0}, {dur, 0.0}};
       break;
     }
   }

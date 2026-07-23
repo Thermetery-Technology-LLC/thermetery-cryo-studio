@@ -68,6 +68,12 @@ int main() {
     check(pm.pl1W && pm.pl2W && pm.tauS, "mask: PL1/PL2 fields");
     const TransientPresetFieldMask um = transientPresetFieldMask(TransientPresetKind::PulseTrain);
     check(um.pulseHighW && um.pulseLowW && um.pulsePeriodS && um.pulseDuty, "mask: pulse fields");
+    // [QW-2] single pulse uses exactly its two fields.
+    const TransientPresetFieldMask gm = transientPresetFieldMask(TransientPresetKind::SinglePulse);
+    check(gm.singleW && gm.singleWidthS && !gm.constantW && !gm.pulseDuty && !gm.stepTimeS,
+          "mask: single-pulse fields");
+    check(std::string(transientPresetLabel(TransientPresetKind::SinglePulse)) == "Single pulse",
+          "label: single pulse");
   }
 
   // ---- preset validation ------------------------------------------------------------------
@@ -92,6 +98,20 @@ int main() {
     p.pulsePeriodS = 0.0;  // non-positive
     check(!validatePresetParams(TransientPresetKind::PulseTrain, p, 60.0).ok,
           "validate: non-positive period rejected");
+
+    // [QW-2] single pulse: width must sit inside (0, duration); negative power rejected.
+    TransientPresetParams sp;
+    sp.singleW = 800.0;
+    sp.singleWidthS = 10.0;
+    check(validatePresetParams(TransientPresetKind::SinglePulse, sp, 60.0).ok,
+          "validate: single pulse ok");
+    sp.singleWidthS = 60.0;  // >= duration
+    check(!validatePresetParams(TransientPresetKind::SinglePulse, sp, 60.0).ok,
+          "validate: single-pulse width outside (0,dur) rejected");
+    sp.singleWidthS = 10.0;
+    sp.singleW = -1.0;
+    check(!validatePresetParams(TransientPresetKind::SinglePulse, sp, 60.0).ok,
+          "validate: negative single-pulse power rejected");
   }
 
   // ---- preset compile parameters ----------------------------------------------------------
@@ -127,6 +147,31 @@ int main() {
     const TransientProfile uprof =
         compilePresetProfileFallback(TransientPresetKind::PulseTrain, u, 20.0);
     check(!uprof.empty() && profileSortedNonNegative(uprof), "compile: pulse train sorted");
+
+    // [QW-2] single pulse compiles to W-for-width then 0-to-end (the step-down shape).
+    TransientPresetParams sp;
+    sp.singleW = 750.0;
+    sp.singleWidthS = 12.0;
+    const TransientPresetParams sn =
+        normalizePresetParams(TransientPresetKind::SinglePulse, sp, 60.0);
+    const TransientProfile sprof =
+        compilePresetProfileFallback(TransientPresetKind::SinglePulse, sn, 60.0);
+    check(profileSortedNonNegative(sprof), "compile: single pulse sorted + non-negative");
+    check(sprof.size() == 4 && approx(sprof.front().t, 0.0) &&
+              approx(sprof.front().powerW, 750.0),
+          "compile: single pulse starts at W");
+    check(approx(sprof[1].t, 12.0) && approx(sprof[1].powerW, 750.0) &&
+              approx(sprof[2].t, 12.0) && approx(sprof[2].powerW, 0.0),
+          "compile: single pulse steps down to 0 at the width");
+    check(approx(sprof.back().t, 60.0) && approx(sprof.back().powerW, 0.0),
+          "compile: single pulse holds 0 to the end");
+    // Out-of-range width normalizes into the interior — never a degenerate all-high profile.
+    TransientPresetParams sw;
+    sw.singleWidthS = 500.0;
+    const TransientPresetParams swn =
+        normalizePresetParams(TransientPresetKind::SinglePulse, sw, 60.0);
+    check(swn.singleWidthS > 0.0 && swn.singleWidthS < 60.0,
+          "normalizeParams: single-pulse width clamped into (0,dur)");
   }
 
   // ---- spec clamp -------------------------------------------------------------------------

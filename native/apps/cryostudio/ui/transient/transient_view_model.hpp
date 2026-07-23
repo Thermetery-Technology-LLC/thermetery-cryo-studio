@@ -63,7 +63,10 @@ TransientProfile setBreakpointPower(TransientProfile profile, std::size_t index,
 // the trivial cases the ctests pin; a divergence (e.g. Lane B adds post-breakpoint substep
 // sampling) is reconciled at the seam, not here.
 // --------------------------------------------------------------------------------------------
-enum class TransientPresetKind : std::uint8_t { Constant, Step, Pl1Pl2, PulseTrain };
+/// SinglePulse ([QW-2] v0.7.1): the XOC bread-and-butter shape ("W for N s, then 0") — listed
+/// FIRST in the editor; compiles through the SAME authoritative step generator
+/// (stepProfile(W, 0, widthS)) so no period/duty arithmetic is required of the user.
+enum class TransientPresetKind : std::uint8_t { Constant, Step, Pl1Pl2, PulseTrain, SinglePulse };
 
 const char* transientPresetLabel(TransientPresetKind kind);
 
@@ -84,6 +87,9 @@ struct TransientPresetParams {
   double pulseLowW{100.0};
   double pulsePeriodS{5.0};
   double pulseDuty{0.5};
+  // Single pulse ([QW-2]): `singleW` from t = 0 for `singleWidthS`, then 0 to the end.
+  double singleW{800.0};
+  double singleWidthS{10.0};
 };
 
 /// Which param fields a kind uses — drives both the editor's field visibility and the tests.
@@ -92,6 +98,7 @@ struct TransientPresetFieldMask {
   bool step0W{false}, step1W{false}, stepTimeS{false};
   bool pl2W{false}, pl1W{false}, tauS{false};
   bool pulseHighW{false}, pulseLowW{false}, pulsePeriodS{false}, pulseDuty{false};
+  bool singleW{false}, singleWidthS{false};  // [QW-2]
 };
 TransientPresetFieldMask transientPresetFieldMask(TransientPresetKind kind);
 
@@ -278,8 +285,9 @@ struct TransientUiState {
 
   int selectedSource{0};  ///< which source the profile editor is editing
 
-  /// Preset row state (the parameters gathered before the compile-to-PWL).
-  TransientPresetKind presetKind{TransientPresetKind::Constant};
+  /// Preset row state (the parameters gathered before the compile-to-PWL). Single pulse is
+  /// the default + first-listed shape ([QW-2] — the XOC bread-and-butter).
+  TransientPresetKind presetKind{TransientPresetKind::SinglePulse};
   TransientPresetParams presetParams;
 
   TransientScrubberState scrubber;
