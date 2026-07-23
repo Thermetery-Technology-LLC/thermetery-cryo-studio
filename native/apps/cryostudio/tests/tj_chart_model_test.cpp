@@ -74,6 +74,27 @@ int main() {
     check(p2.has_value() && approx(p2->TK, 400.0), "peak: skips non-finite");
   }
 
+  // ---- E9/γ film-episode spans (D-E9γ-7) ---------------------------------------------------
+  {
+    const std::vector<double> t = {0.0, 1.0, 2.0, 3.0, 4.0, 5.0};
+    // One interior episode: opens at t=1, closes at t=3 (first zero after the run).
+    auto spans = filmEpisodeSpans(t, {0.0, 0.3, 0.5, 0.0, 0.0, 0.0});
+    check(spans.size() == 1 && approx(spans[0].first, 1.0) && approx(spans[0].second, 3.0),
+          "film spans: one interior episode");
+    // Two episodes; the second still open at the end closes at the last time.
+    spans = filmEpisodeSpans(t, {0.0, 0.2, 0.0, 0.0, 0.1, 0.4});
+    check(spans.size() == 2 && approx(spans[0].first, 1.0) && approx(spans[0].second, 2.0) &&
+              approx(spans[1].first, 4.0) && approx(spans[1].second, 5.0),
+          "film spans: open episode closes at the series end");
+    // All-zero series (the sub-CHF γ march) → no bands; NaN treated as 0.
+    check(filmEpisodeSpans(t, {0, 0, 0, 0, 0, 0}).empty(), "film spans: all-zero → none");
+    spans = filmEpisodeSpans(t, {0.0, std::nan(""), 0.5, 0.0, 0.0, 0.0});
+    check(spans.size() == 1 && approx(spans[0].first, 2.0), "film spans: NaN reads as 0");
+    // Degenerate inputs refuse quietly.
+    check(filmEpisodeSpans({}, {}).empty() && filmEpisodeSpans(t, {1.0}).empty(),
+          "film spans: empty/mismatched → none");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

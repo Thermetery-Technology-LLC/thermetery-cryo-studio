@@ -149,6 +149,16 @@ struct TransientSpecDraft {
   /// Macro cadence (cycle re-solve / BC rebuild every K steps + at every breakpoint). Carried
   /// FAITHFULLY (the engine refuses < 1 loudly — the NEW-3 posture). 8 = the engine default.
   int poolMacroStepK{8};
+  /// E9/γ (D-E9γ-7): the EXPERIMENTAL flag — a toggle only; the research-grade knobs below are
+  /// design-file-only (no UI fields) and ride the draft FAITHFULLY (the F-5
+  /// maxStepCellProduct pattern: Run must never drop or rewrite them). The engine refuses
+  /// γ + frozen pool and out-of-range knobs loudly (TRANSIENT_BAD_SPEC).
+  bool gammaEnabled{false};
+  std::optional<double> gammaTauPulldownS;
+  std::optional<double> gammaTauCondenserS;
+  std::optional<double> gammaEvapWallJK;
+  std::optional<double> gammaLoopVaporVolM3;
+  std::optional<double> gammaRewetFraction;
 };
 
 /// Clamp the draft to a runnable shape: duration/dtMax strictly positive, maxSteps >= 1,

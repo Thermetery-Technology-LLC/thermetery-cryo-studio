@@ -51,7 +51,8 @@ bool isFin(double v) { return std::isfinite(v); }
 }  // namespace
 
 void drawTjChart(const std::vector<double>& timeS, const std::vector<TjChartSeries>& series,
-                 std::optional<double> junctionLimitK, std::optional<double> highlightTimeS) {
+                 std::optional<double> junctionLimitK, std::optional<double> highlightTimeS,
+                 const std::vector<std::pair<double, double>>& filmEpisodes) {
   const float us = static_cast<float>(cryostudio::ui::uiScale());
   float itemW = std::clamp(ImGui::GetContentRegionAvail().x, 240.0f * us,
                            static_cast<float>(W) * 2.0f * us);
@@ -100,6 +101,18 @@ void drawTjChart(const std::vector<double>& timeS, const std::vector<TjChartSeri
   const double TSpan = (b.TmaxK - b.TminK) > 1e-12 ? (b.TmaxK - b.TminK) : 1.0;
   auto px = [&](double t) { return x0 + (t - b.tMin) / tSpan * (x1 - x0); };
   auto py = [&](double TK) { return y1 - (TK - b.TminK) / TSpan * (y1 - y0); };
+
+  // E9/γ (D-E9γ-7): film-boiling episode bands — translucent EXPERIMENTAL overlay under the
+  // grid and series (empty for every non-γ march; present-IFF the γ film-area series says so).
+  for (std::size_t ei = 0; ei < filmEpisodes.size(); ++ei) {
+    const double t0 = std::max(filmEpisodes[ei].first, b.tMin);
+    const double t1 = std::min(filmEpisodes[ei].second, b.tMax);
+    if (!(t1 > t0)) continue;
+    constexpr ImU32 kFilmBand = IM_COL32(0xf0, 0xb4, 0x29, 34);  // kWarn at ~13% alpha
+    dl->AddRectFilled(S(px(t0), y0), S(px(t1), y1), kFilmBand);
+    if (ei == 0)
+      drawText((px(t0) + px(t1)) / 2.0, y0 + 3.0, kWarn, "FILM (EXPERIMENTAL)", true);
+  }
 
   // Grid + ticks.
   for (double t : niceTicks(b.tMin, b.tMax, 6)) {

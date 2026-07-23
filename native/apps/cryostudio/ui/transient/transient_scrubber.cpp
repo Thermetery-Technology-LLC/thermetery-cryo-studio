@@ -107,10 +107,16 @@ void drawTransientScrubber(TransientUiState& ui, const TransientController& cont
       static_cast<std::size_t>(sc.shownStep) < live.result->poolPressurePa.size()) {
     const auto i = static_cast<std::size_t>(sc.shownStep);
     const cryo::plate::TransientResult& r = *live.result;
-    panel::mutedText("Pool @ shown step:  " + ca::fmt(r.poolPressurePa[i] / 1000.0, 1) +
-                     " kPa   \xC2\xB7   T_sat " + ca::fmtT(r.poolTsatK[i]) +
-                     "   \xC2\xB7   level " + ca::fmt(r.poolLevelFraction[i], 3) +
-                     "   \xC2\xB7   pumped " + ca::fmt(r.poolQevapPumpedW[i], 1) + " W");
+    std::string line = "Pool @ shown step:  " + ca::fmt(r.poolPressurePa[i] / 1000.0, 1) +
+                       " kPa   \xC2\xB7   T_sat " + ca::fmtT(r.poolTsatK[i]) +
+                       "   \xC2\xB7   level " + ca::fmt(r.poolLevelFraction[i], 3) +
+                       "   \xC2\xB7   pumped " + ca::fmt(r.poolQevapPumpedW[i], 1) + " W";
+    // E9/γ (D-E9γ-7): the shown step's film-area fraction rides the same coherence rule
+    // (present-IFF γ; EXPERIMENTAL).
+    if (i < r.gammaFilmAreaFrac.size())
+      line += "   \xC2\xB7   film " + ca::fmt(r.gammaFilmAreaFrac[i] * 100.0, 1) +
+              " % (EXPERIMENTAL)";
+    panel::mutedText(line);
   }
 }
 

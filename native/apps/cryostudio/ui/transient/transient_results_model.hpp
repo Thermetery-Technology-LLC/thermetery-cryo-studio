@@ -52,6 +52,13 @@ struct TransientResultsSummary {
   std::optional<double> loopCapacityW;              ///< stage-1 x (absent ⇒ sealed vessel)
   std::optional<double> capacityExceededEnterS;     ///< first overloaded window start
   std::optional<double> capacityExceededDurationS;  ///< Σ overloaded window lengths
+
+  // E9/γ (D-E9γ-7): EXPERIMENTAL readouts, shown IFF hasGamma (every row badged).
+  bool hasGamma{false};
+  std::optional<double> gammaFilmOnsetS;   ///< absent ⇒ no face ever left nucleate
+  std::optional<double> gammaRewetS;       ///< absent ⇒ film never fully re-wetted (or no film)
+  double gammaPeakFilmAreaFrac{0.0};       ///< peak submerged-area fraction in post-CHF
+  double gammaDefectJ{0.0};                ///< energy-ledger stabilization residue
 };
 
 enum class TransientTone : std::uint8_t { Default, Hot, Ok, Warning, Critical };

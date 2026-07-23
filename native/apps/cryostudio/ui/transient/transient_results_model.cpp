@@ -122,6 +122,47 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
     }
   }
 
+  // --- E9/γ EXPERIMENTAL (D-E9γ-7) — shown IFF the march ran with the γ flag ---
+  if (s.hasGamma) {
+    rows.push_back(row("\xCE\xB3 regime switch", "EXPERIMENTAL", TransientTone::Warning,
+                       "Research-grade: per-face film-boiling regime switch + reduced-order "
+                       "refrigerant-side dynamics. Correlations are literature forms (Zuber "
+                       "CHF, Berenson minimum film boiling, log-log transition) at "
+                       "research-grade confidence — every \xCE\xB3 readout below shares this "
+                       "badge."));
+    if (s.gammaFilmOnsetS.has_value()) {
+      rows.push_back(row("Film-boiling onset", ca::fmtTimeToDry(*s.gammaFilmOnsetS),
+                         TransientTone::Critical,
+                         "EXPERIMENTAL. First window with submerged area past CHF — the "
+                         "boiling curve collapses onto the transition/film branch there and "
+                         "the wall shows the honest excursion (nucleate-forever would "
+                         "under-read it)."));
+      rows.push_back(row("Peak film area", ca::fmt(s.gammaPeakFilmAreaFrac * 100.0, 1) + " %",
+                         TransientTone::Warning,
+                         "EXPERIMENTAL. Largest fraction of the submerged wetted area riding "
+                         "the post-CHF curve at once."));
+      if (s.gammaRewetS.has_value()) {
+        rows.push_back(row("Re-wet", ca::fmtTimeToDry(*s.gammaRewetS), TransientTone::Ok,
+                           "EXPERIMENTAL. Film fully collapsed back to nucleate (the re-wet "
+                           "deadband crossed downward on every face)."));
+      } else {
+        rows.push_back(row("Re-wet", "not reached", TransientTone::Warning,
+                           "EXPERIMENTAL. Some area was still in film/transition at the end "
+                           "of the horizon — film is sticky (the Leidenfrost hysteresis)."));
+      }
+    } else {
+      rows.push_back(row("Film-boiling onset", "never", TransientTone::Ok,
+                         "EXPERIMENTAL. No submerged face crossed CHF — the \xCE\xB3 march "
+                         "stayed nucleate throughout (bitwise the \xCE\xB2 trajectory when "
+                         "the dynamics knobs are zero)."));
+    }
+    rows.push_back(row("\xCE\xB3 ledger defect", formatTransientEnergy(s.gammaDefectJ),
+                       TransientTone::Default,
+                       "EXPERIMENTAL. Energy-conservation residue of the semi-implicit pool "
+                       "stabilization + trust region (\xE2\x86\x92 0 at equilibrium) — an "
+                       "honesty readout, not a physical reservoir."));
+  }
+
   // --- march metadata ---
   rows.push_back(row("Steps", std::to_string(s.steps), TransientTone::Default));
   rows.push_back(row("dt range", ca::fmt(s.dtMinS, 3) + " – " + ca::fmt(s.dtMaxS, 3) + " s",

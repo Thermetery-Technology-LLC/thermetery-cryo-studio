@@ -116,4 +116,24 @@ std::optional<TjPeak> findTjPeak(const std::vector<double>& timeS,
   return best;
 }
 
+std::vector<std::pair<double, double>> filmEpisodeSpans(
+    const std::vector<double>& timeS, const std::vector<double>& filmAreaFrac) {
+  std::vector<std::pair<double, double>> spans;
+  if (timeS.empty() || filmAreaFrac.size() != timeS.size()) return spans;
+  bool open = false;
+  double start = 0.0;
+  for (std::size_t i = 0; i < timeS.size(); ++i) {
+    const double f = isFin(filmAreaFrac[i]) ? filmAreaFrac[i] : 0.0;
+    if (f > 0.0 && !open) {
+      open = true;
+      start = timeS[i];
+    } else if (f <= 0.0 && open) {
+      open = false;
+      spans.emplace_back(start, timeS[i]);
+    }
+  }
+  if (open) spans.emplace_back(start, timeS.back());
+  return spans;
+}
+
 }  // namespace cryostudio::ui

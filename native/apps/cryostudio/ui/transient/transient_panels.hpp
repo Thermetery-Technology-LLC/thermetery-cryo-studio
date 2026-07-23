@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cryo/app/app_state.hpp"
@@ -136,9 +137,12 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
                            const TransientController& controller, const TransientLiveData& live);
 
 /// Surface 3 — Tj-vs-time chart with the junction-limit rule, peak marker, hover readout, and an
-/// optional highlight at the scrubbed time. (tj_chart.cpp)
+/// optional highlight at the scrubbed time. `filmEpisodes` (E9/γ, D-E9γ-7): film-boiling episode
+/// spans drawn as translucent EXPERIMENTAL-labeled overlay bands (empty for non-γ marches).
+/// (tj_chart.cpp)
 void drawTjChart(const std::vector<double>& timeS, const std::vector<TjChartSeries>& series,
-                 std::optional<double> junctionLimitK, std::optional<double> highlightTimeS);
+                 std::optional<double> junctionLimitK, std::optional<double> highlightTimeS,
+                 const std::vector<std::pair<double, double>>& filmEpisodes = {});
 
 /// Surface 4 — timeline scrubber: slider over the march, breakpoint/peak tick marks, pending
 /// re-march indicator. Drives ui.scrubber + the controller's requestScrub. (transient_scrubber.cpp)

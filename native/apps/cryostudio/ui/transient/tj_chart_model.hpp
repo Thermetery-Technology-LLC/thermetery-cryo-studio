@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace cryostudio::ui {
@@ -41,5 +42,12 @@ struct TjPeak {
 /// carries a finite value or `timeS` is shorter than a series.
 std::optional<TjPeak> findTjPeak(const std::vector<double>& timeS,
                                  const std::vector<std::vector<double>>& seriesK);
+
+/// E9/γ (D-E9γ-7): contiguous film-boiling episode spans {tStart, tEnd} from the γ film-area
+/// series (aligned 1:1 to timeS; a sample > 0 means some submerged area rides the post-CHF
+/// curve). An episode still open at the series end closes at the last time. Non-finite samples
+/// are treated as 0; empty/mismatched inputs return {}.
+std::vector<std::pair<double, double>> filmEpisodeSpans(
+    const std::vector<double>& timeS, const std::vector<double>& filmAreaFrac);
 
 }  // namespace cryostudio::ui

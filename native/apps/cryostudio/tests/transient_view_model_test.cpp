@@ -234,6 +234,32 @@ int main() {
     check(outBad.refineAfterBreakpoint.has_value() && *outBad.refineAfterBreakpoint == 40,
           "roundtrip: Run re-emits the invalid count for the engine to refuse (NEW-3)");
 
+    // E9/γ (D-E9γ-7): the γ flag + design-file-only knobs round-trip FAITHFULLY (the F-5
+    // discipline — Run never drops or rewrites them); off by default (no gamma block emitted);
+    // load-authoritative both ways.
+    check(!transientConfigFromDraft(d).gammaEnabled,
+          "gamma roundtrip: default draft emits no gamma block");
+    cryo::app::PlateTransientConfig cfgG = cfg;
+    cfgG.poolDynamic = true;
+    cfgG.gammaEnabled = true;
+    cfgG.gammaTauPulldownS = 6.5;
+    cfgG.gammaEvapWallJK = 120.0;  // tauCondenser/loopVol/rewet deliberately absent
+    TransientSpecDraft dG;
+    seedDraftFromConfig(dG, cfgG);
+    check(dG.gammaEnabled && dG.gammaTauPulldownS == std::optional<double>(6.5) &&
+              dG.gammaEvapWallJK == std::optional<double>(120.0) &&
+              !dG.gammaTauCondenserS.has_value() && !dG.gammaLoopVaporVolM3.has_value() &&
+              !dG.gammaRewetFraction.has_value(),
+          "gamma roundtrip: flag + present knobs seed the draft; absent knobs stay absent");
+    const cryo::app::PlateTransientConfig outG = transientConfigFromDraft(dG);
+    check(outG.gammaEnabled && outG.gammaTauPulldownS == std::optional<double>(6.5) &&
+              outG.gammaEvapWallJK == std::optional<double>(120.0) &&
+              !outG.gammaTauCondenserS.has_value() && !outG.gammaRewetFraction.has_value(),
+          "gamma roundtrip: Run re-emits the flag + knobs value-exact, absent stays absent");
+    seedDraftFromConfig(dG, cfg);  // reload a γ-less config over the γ draft
+    check(!dG.gammaEnabled && !dG.gammaTauPulldownS.has_value(),
+          "gamma roundtrip: a gamma-less config CLEARS the flag AND the knobs");
+
     // A design with a stride key round-trips it explicitly (load-authoritative both ways).
     cryo::app::PlateTransientConfig cfgStride = cfg;
     cfgStride.keyframeStride = 6;

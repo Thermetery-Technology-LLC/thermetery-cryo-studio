@@ -257,6 +257,16 @@ cryo::app::PlateTransientConfig transientConfigFromDraft(const TransientSpecDraf
   // the recorded N-1 posture class).
   cfg.poolDynamic = d.poolDynamic;
   if (d.poolDynamic) cfg.poolMacroStepK = static_cast<std::int64_t>(d.poolMacroStepK);
+  // E9/γ (D-E9γ-7): the flag rides the toggle; the knobs are carried FAITHFULLY (design-file-
+  // only, no UI fields — Run must never drop or rewrite them; the F-5 discipline).
+  cfg.gammaEnabled = d.gammaEnabled;
+  if (d.gammaEnabled) {
+    cfg.gammaTauPulldownS = d.gammaTauPulldownS;
+    cfg.gammaTauCondenserS = d.gammaTauCondenserS;
+    cfg.gammaEvapWallJK = d.gammaEvapWallJK;
+    cfg.gammaLoopVaporVolM3 = d.gammaLoopVaporVolM3;
+    cfg.gammaRewetFraction = d.gammaRewetFraction;
+  }
   return cfg;
 }
 
@@ -281,6 +291,14 @@ void seedDraftFromConfig(TransientSpecDraft& d, const cryo::app::PlateTransientC
   d.poolDynamic = cfg.poolDynamic;
   d.poolMacroStepK =
       cfg.poolMacroStepK.has_value() ? static_cast<int>(*cfg.poolMacroStepK) : 8;
+  // E9/γ: flag + knobs assign BOTH ways (load-authoritative; absent knobs stay absent so a
+  // knob-less design never inherits a previous design's values).
+  d.gammaEnabled = cfg.gammaEnabled;
+  d.gammaTauPulldownS = cfg.gammaTauPulldownS;
+  d.gammaTauCondenserS = cfg.gammaTauCondenserS;
+  d.gammaEvapWallJK = cfg.gammaEvapWallJK;
+  d.gammaLoopVaporVolM3 = cfg.gammaLoopVaporVolM3;
+  d.gammaRewetFraction = cfg.gammaRewetFraction;
   d = normalizeSpecDraft(d);
 }
 

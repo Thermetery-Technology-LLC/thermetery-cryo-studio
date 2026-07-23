@@ -98,6 +98,32 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
     panel::hintText("Pool state FROZEN at t = 0 (\xCE\xB1 posture).");
   }
 
+  // Row 3.6 (E9/γ, D-E9γ-7): the EXPERIMENTAL flag. Enabled to TOGGLE ON only with a dynamic
+  // pool (γ physics is meaningless against a frozen pool — the engine refuses); an already-on
+  // flag can always be toggled off. Knobs are design-file-only (transient.gamma) and ride the
+  // draft faithfully — never dropped or rewritten by Run.
+  ImGui::BeginDisabled(!d.poolDynamic && !d.gammaEnabled);
+  panel::checkboxLine("##gammaexp", "Film boiling + loop dynamics (\xCE\xB3)", d.gammaEnabled,
+                      "EXPERIMENTAL (research-grade): per-face film-boiling regime switch "
+                      "(nucleate \xE2\x86\x92 CHF \xE2\x86\x92 transition/film with re-wet "
+                      "hysteresis) + reduced-order refrigerant-side dynamics (pulldown/"
+                      "condenser lags, evaporator wall mass, lumped loop inventory). Research-"
+                      "grade knobs live in the design file's transient.gamma block.");
+  ImGui::EndDisabled();
+  if (d.gammaEnabled) {
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.94f, 0.71f, 0.16f, 1.0f));
+    ImGui::TextUnformatted("EXPERIMENTAL");
+    ImGui::PopStyleColor();
+    if (d.poolDynamic) {
+      panel::hintText("Research-grade \xCE\xB3 physics — every \xCE\xB3 readout is "
+                      "EXPERIMENTAL (badged on the march).");
+    } else {
+      panel::hintText("\xCE\xB3 requires the Dynamic pool posture — the engine refuses this "
+                      "spec (TRANSIENT_BAD_SPEC).");
+    }
+  }
+
   // Row 4: junction limit.
   panel::checkboxLine("##hasjl", "Junction limit", d.hasJunctionLimit,
                       "Flag time-to-limit / time-above-limit against a junction temperature");

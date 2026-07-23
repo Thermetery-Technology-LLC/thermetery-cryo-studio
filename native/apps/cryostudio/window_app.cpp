@@ -915,6 +915,14 @@ void drainTransientMailboxes(ShellState& st) {
           sum.capacityExceededEnterS = r->poolCapacityExceededEnterS;
           sum.capacityExceededDurationS = r->poolCapacityExceededDurationS;
         }
+        // E9/γ (D-E9γ-7): EXPERIMENTAL readouts (present-IFF the march ran with the γ flag).
+        if (!r->gammaFilmAreaFrac.empty()) {
+          sum.hasGamma = true;
+          sum.gammaFilmOnsetS = r->gammaFilmOnsetS;
+          sum.gammaRewetS = r->gammaRewetS;
+          sum.gammaPeakFilmAreaFrac = r->gammaPeakFilmAreaFrac.value_or(0.0);
+          sum.gammaDefectJ = r->gammaDefectJ.value_or(0.0);
+        }
         run.summary = std::move(sum);
         run.haveSummary = true;
 

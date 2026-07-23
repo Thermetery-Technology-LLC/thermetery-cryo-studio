@@ -134,6 +134,51 @@ int main() {
     check(find(sealed, "Pool pressure") != nullptr, "rows: pool rows survive without a cycle");
   }
 
+  // ---- E9/γ EXPERIMENTAL rows (present-IFF hasGamma; every tooltip badged) ------------------
+  {
+    TransientResultsSummary s;
+    const std::vector<TransientResultRow> none = presentTransientResults(s);
+    check(find(none, "\xCE\xB3 regime switch") == nullptr &&
+              find(none, "Film-boiling onset") == nullptr,
+          "gamma rows: absent without the gamma flag");
+    s.hasGamma = true;
+    s.gammaFilmOnsetS = 17.9;
+    s.gammaRewetS = 52.0;
+    s.gammaPeakFilmAreaFrac = 0.484;
+    s.gammaDefectJ = -12.0;
+    const std::vector<TransientResultRow> rows = presentTransientResults(s);
+    const TransientResultRow* badge = find(rows, "\xCE\xB3 regime switch");
+    check(badge != nullptr && badge->value == "EXPERIMENTAL" &&
+              badge->tone == TransientTone::Warning,
+          "gamma rows: EXPERIMENTAL badge row present, warning tone");
+    const TransientResultRow* onset = find(rows, "Film-boiling onset");
+    check(onset != nullptr && onset->tone == TransientTone::Critical &&
+              onset->tooltip.has_value() &&
+              onset->tooltip->find("EXPERIMENTAL") != std::string::npos,
+          "gamma rows: onset row critical + badged tooltip");
+    const TransientResultRow* area = find(rows, "Peak film area");
+    check(area != nullptr && area->value.find("48.4") != std::string::npos &&
+              area->value.find('%') != std::string::npos,
+          "gamma rows: peak film area formatted as a percentage");
+    const TransientResultRow* rewet = find(rows, "Re-wet");
+    check(rewet != nullptr && rewet->tone == TransientTone::Ok, "gamma rows: re-wet Ok");
+    check(find(rows, "\xCE\xB3 ledger defect") != nullptr, "gamma rows: ledger defect row");
+    // Sticky film: no re-wet before the horizon ⇒ warning, honest copy.
+    s.gammaRewetS.reset();
+    const std::vector<TransientResultRow> sticky = presentTransientResults(s);
+    const TransientResultRow* rw = find(sticky, "Re-wet");
+    check(rw != nullptr && rw->value == "not reached" && rw->tone == TransientTone::Warning,
+          "gamma rows: sticky film → not reached, warning");
+    // γ on but never crossed: the onset row says never, Ok.
+    s.gammaFilmOnsetS.reset();
+    const std::vector<TransientResultRow> quiet = presentTransientResults(s);
+    const TransientResultRow* never = find(quiet, "Film-boiling onset");
+    check(never != nullptr && never->value == "never" && never->tone == TransientTone::Ok,
+          "gamma rows: no crossing → never/Ok");
+    check(find(quiet, "Peak film area") == nullptr && find(quiet, "Re-wet") == nullptr,
+          "gamma rows: area/re-wet rows self-hide without an onset");
+  }
+
   // ---- junction limit not reached ---------------------------------------------------------
   {
     TransientResultsSummary s;

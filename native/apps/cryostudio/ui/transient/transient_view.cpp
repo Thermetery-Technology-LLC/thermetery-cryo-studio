@@ -11,8 +11,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
+#include <vector>
 
+#include "cryo/plate/transient.hpp"  // TransientResult (the γ film-area series)
 #include "ui/platelab/number_field_model.hpp"
+#include "ui/transient/tj_chart_model.hpp"  // filmEpisodeSpans (E9/γ)
 #include "ui/platelab/plate_panel_widgets.hpp"  // plate_panel_detail palette + text helpers
 #include "ui/platelab/plate_viewport.hpp"
 #include "ui/ui_scale.hpp"
@@ -114,7 +118,12 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
           ui.scrubber.shownStep < static_cast<int>(live.timeS.size())) {
         highlightTimeS = live.timeS[static_cast<std::size_t>(ui.scrubber.shownStep)];
       }
-      drawTjChart(live.timeS, live.series, live.junctionLimitK, highlightTimeS);
+      // E9/γ (D-E9γ-7): film-boiling episode bands from the γ film-area series (empty vector —
+      // and so no bands — for every non-γ march; read from the shared result handle).
+      std::vector<std::pair<double, double>> filmEpisodes;
+      if (live.result != nullptr && !live.result->gammaFilmAreaFrac.empty())
+        filmEpisodes = filmEpisodeSpans(live.result->timeS, live.result->gammaFilmAreaFrac);
+      drawTjChart(live.timeS, live.series, live.junctionLimitK, highlightTimeS, filmEpisodes);
       ImGui::Separator();
 
       // Scrubbed-field viewport (the existing field-agnostic viz).
