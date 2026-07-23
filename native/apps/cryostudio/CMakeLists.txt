@@ -601,6 +601,20 @@ if(CRYO_BUILD_TESTS)
                    --dump-transient-json "${CMAKE_CURRENT_BINARY_DIR}/transient_cli_out.json")
   set_tests_properties("cryostudio::transient_cli" PROPERTIES LABELS "app")
 
+  # E9/β N-5 discharge (local-only gpu tier, run-gpu-gates.ps1): the SAME CLI gate on the GPU
+  # backend additionally byte-verifies GPU ring-keyframes against a GPU re-march from the seed
+  # (ring vs GPU-re-march — the α review's recorded CPU-only byte-gate gap). No shaderFloat64
+  # device ⇒ SKIP (exit 125), never a spurious fail.
+  add_test(NAME "cryostudio::transient_cli_gpu"
+           COMMAND cryostudio --open
+                   "${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
+                   --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1
+                   --plate-backend gpu
+                   --dump-transient-json "${CMAKE_CURRENT_BINARY_DIR}/transient_cli_gpu_out.json")
+  set_tests_properties("cryostudio::transient_cli_gpu" PROPERTIES
+    LABELS "gpu;app"
+    SKIP_RETURN_CODE 125)
+
   # E9/α plate-e9-* golden family (D-E9-13 row 4): march every case the ownership ledger
   # delegates to this gate and BYTE-compare the committed native-transient canonical dumps
   # (native self-goldens — the N6 layout-golden precedent); the constant-profile case

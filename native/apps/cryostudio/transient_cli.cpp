@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -661,6 +662,26 @@ int runTransientCommand(const Options& opts) {
     gpuOk = dTmax <= kTolK && dTbase <= kTolK;
     std::printf("transient: CPU-vs-GPU |ΔTmax|=%.3g K |ΔTbase|=%.3g K (tol %.1g K) = %s\n", dTmax,
                 dTbase, kTolK, gpuOk ? "OK" : "EXCEEDED");
+    // N-5 (β discharge): GPU-backed scrub byte-equality — every ring keyframe of the GPU march
+    // must be reproduced BIT-FOR-BIT by a GPU re-march from the seed frame alone (ring vs
+    // GPU-re-march, the exact gap the α review recorded: all byte gates were CPU-only).
+    if (rGpu.ok && !rGpu.keyframes.empty()) {
+      bool remarchOk = true;
+      cryo::plate::TransientResult gpuSeedOnly = rGpu;
+      gpuSeedOnly.keyframes.assign(1, rGpu.keyframes.front());
+      for (const cryo::plate::TransientKeyframe& kf : rGpu.keyframes) {
+        const std::vector<double> f = cryo::plate::remarchFieldAtStep(
+            tin, spec, gpuSeedOnly, kf.stepIndex, seedTable, gpuBackend.get(), 0);
+        const bool same =
+            f.size() == kf.T.size() &&
+            (f.empty() ||
+             std::memcmp(f.data(), kf.T.data(), f.size() * sizeof(double)) == 0);
+        remarchOk = remarchOk && same;
+      }
+      std::printf("transient: GPU ring-vs-re-march byte-equality over %zu keyframes = %s\n",
+                  rGpu.keyframes.size(), remarchOk ? "MATCH" : "MISMATCH");
+      gpuOk = gpuOk && remarchOk;
+    }
   }
 
   // ---- canonical dump ------------------------------------------------------------------------
