@@ -291,6 +291,10 @@ void testLumpedDecay() {
   if (!r.ok) return;
   ct::check(r.timeS.size() == 121, "lumped: 120 steps + seed",
             "got " + std::to_string(r.timeS.size()));
+  // Review F-4: the 300 K constant-cp honesty badge rides EVERY march (Info, machine-readable —
+  // the dominant α model bias must not live in manifest prose only).
+  ct::check(hasCode(r.warnings, "TRANSIENT_CP_CONSTANT"),
+            "lumped: TRANSIENT_CP_CONSTANT badge rides the march");
 
   // τ = ρcpV/(hA): V = 125·(2 mm)³, A = 125 wetted faces·(2 mm)² (5 exposed faces of the 5³
   // cube), h = 200 ⇒ τ = 3.4496e6·1e-6 / (200·5e-4) = 34.496 s.

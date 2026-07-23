@@ -197,6 +197,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"TRANSIENT_PROFILE_UNMATCHED", {kWarn}, "native transient.cpp"},   // profile label matches != 1 source: binding ignored
       {"TRANSIENT_SOLVEFOR_IGNORED", {kInfo}, "native transient.cpp"},    // solveFor on a transient input: forward march only
       {"TRANSIENT_CHF_APPROX", {kInfo}, "native transient.cpp"},          // frozen-pool chfRatio series honesty badge (D-E9-9)
+      {"TRANSIENT_CP_CONSTANT", {kInfo}, "native transient.cpp"},         // 300 K constant-cp honesty badge: timeToLimit reads LATE/optimistic below ~250 K (F-4)
       {"TRANSIENT_CSV_MALFORMED", {kCrit}, "native transient.cpp"},       // CSV compile refusal
       {"TRANSIENT_CSV_CLAMPED", {kWarn}, "native transient.cpp"},         // negative CSV powers clamped to 0
   };

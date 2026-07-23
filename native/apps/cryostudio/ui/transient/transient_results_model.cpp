@@ -47,10 +47,14 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
     rows.push_back(row("Junction limit", ca::fmtT(s.junctionLimitK), TransientTone::Default));
     if (s.timeToLimitS.has_value()) {
       rows.push_back(row("Time to limit", ca::fmtTimeToDry(*s.timeToLimitS), TransientTone::Critical,
-                         "When the junction first crossed the limit."));
+                         "When the junction first crossed the limit. cp is the 300 K constant: "
+                         "below ~250 K the modeled rise is slower than reality, so this reads "
+                         "LATE — an optimistic upper bound, not a conservative margin."));
     } else {
       rows.push_back(row("Time to limit", "not reached", TransientTone::Ok,
-                         "The junction stayed under the limit for the whole march."));
+                         "The junction stayed under the limit for the whole march. cp is the "
+                         "300 K constant: below ~250 K the modeled rise is slower than reality, "
+                         "so a near-miss can still cross in reality."));
     }
     if (s.timeAboveLimitS.has_value()) {
       const double above = *s.timeAboveLimitS;

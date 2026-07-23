@@ -272,6 +272,16 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
     return ctx;
   }
   ctx.rhoCp = *pin.material.density * *pin.material.cp;  // ρcp, J/(m³·K) — D-E9-6 seam
+  // The dominant α model bias, badged machine-readably on EVERY march (review F-4; the CHF
+  // approximation already gets a per-march badge — the bigger bias must not ride prose only).
+  // Direction (review F-1): constant 300 K cp OVERSTATES thermal mass at cryo temperatures.
+  ctx.warnings.push_back(
+      W("TRANSIENT_CP_CONSTANT", WarningSeverity::Info,
+        "transient: material cp/density are 300 K reference constants (cp(T) tables are the "
+        "recorded follow-up). cp drops toward cryogenic temperatures, so thermal mass is "
+        "OVERSTATED and the modeled rise is SLOWER than reality: below ~250 K timeToLimitS "
+        "is biased LATE (optimistic for heat-up limit crossings; cool-down/time-above "
+        "readings are the conservative side)."));
   if (pin.solveFor.has_value())
     ctx.warnings.push_back(W("TRANSIENT_SOLVEFOR_IGNORED", WarningSeverity::Info,
                              "transient: solveFor is ignored — the transient is a forward "
