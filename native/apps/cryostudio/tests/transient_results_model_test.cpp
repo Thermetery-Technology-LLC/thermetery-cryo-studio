@@ -305,6 +305,28 @@ int main() {
     check(rows.front().label == "Status", "rows: status banner first");
   }
 
+  // ---- [QW-5] march-series CSV builder ------------------------------------------------------
+  {
+    const std::vector<double> t = {0.0, 0.5, 1.0};
+    const std::vector<double> tmax = {300.0, 310.25, 320.5};
+    const std::vector<double> shortCol = {1.0};  // shorter than the axis → blank cells
+    const std::vector<TransientCsvColumn> cols = {{"T_max_K", &tmax},
+                                                  {"pool, kPa \"raw\"", &shortCol}};
+    const std::string csv = transientMarchCsv(t, cols);
+    check(csv.rfind("t_s,T_max_K,\"pool, kPa \"\"raw\"\"\"\n", 0) == 0,
+          "csv: header row with RFC-4180 quoting for comma/quote headers");
+    check(csv.find("\n0.5,310.25,\n") != std::string::npos,
+          "csv: data row carries the value and blanks the short column");
+    check(csv.find("\n1,320.5,\n") != std::string::npos, "csv: %.17g trims cleanly");
+    // Row count: header + one row per step, trailing newline.
+    std::size_t lines = 0;
+    for (char c : csv)
+      if (c == '\n') ++lines;
+    check(lines == 4, "csv: header + 3 steps");
+    check(transientMarchCsv({}, cols) == "t_s,T_max_K,\"pool, kPa \"\"raw\"\"\"\n",
+          "csv: empty axis emits the header only");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

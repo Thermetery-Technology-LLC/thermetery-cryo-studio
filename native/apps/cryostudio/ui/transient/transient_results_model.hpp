@@ -99,4 +99,19 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
 /// (and while the next march runs). Scalars only — the retention never keeps the field payload.
 std::string previousMarchLine(const TransientResultsSummary& prev);
 
+// --------------------------------------------------------------------------------------------
+// [QW-5] CSV export of the march series (the only CSV affordance was profile IMPORT). Pure
+// text builder, deterministic: header "t_s,<col>,…" then one row per step; values in SI at
+// full round-trip precision (%.17g); a column shorter than the time axis emits blank cells
+// (present-IFF series stay honest); headers containing commas/quotes are RFC-4180-quoted.
+// The shell assembles the columns from the retained run (chart series in K, pool series,
+// γ film fraction with its EXPERIMENTAL marker in the header) and owns the file dialog/write.
+// --------------------------------------------------------------------------------------------
+struct TransientCsvColumn {
+  std::string header;                          ///< raw header text (writer quotes as needed)
+  const std::vector<double>* values{nullptr};  ///< aligned to timeS; may be shorter (blanks)
+};
+std::string transientMarchCsv(const std::vector<double>& timeS,
+                              const std::vector<TransientCsvColumn>& columns);
+
 }  // namespace cryostudio::ui

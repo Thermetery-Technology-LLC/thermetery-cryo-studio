@@ -27,7 +27,8 @@ ImVec4 toneColor(TransientTone tone) {
 }
 }  // namespace
 
-void drawTransientResultsSection(const TransientLiveData& live) {
+void drawTransientResultsSection(const TransientLiveData& live,
+                                 const TransientController& controller) {
   ImGui::PushStyleColor(ImGuiCol_Text, panel::kText);
   ImGui::TextUnformatted("Transient results");
   ImGui::PopStyleColor();
@@ -82,6 +83,17 @@ void drawTransientResultsSection(const TransientLiveData& live) {
   // [QW-4] one previous-run line under the current rows — run N vs N-1 without a screenshot.
   if (live.previousSummary != nullptr) {
     panel::hintText("Last march: " + previousMarchLine(*live.previousSummary));
+  }
+
+  // [QW-5] the march series leaves the app as data, not a screenshot (the only CSV affordance
+  // used to be profile IMPORT).
+  if (controller.exportCsv) {
+    if (ImGui::Button("Export CSV\xE2\x80\xA6")) controller.exportCsv();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Save the march series as CSV: t, T_max, per-source T_j (K), pool state when "
+          "dynamic, \xCE\xB3 film fraction when enabled (SI units, full precision).");
+    }
   }
 }
 

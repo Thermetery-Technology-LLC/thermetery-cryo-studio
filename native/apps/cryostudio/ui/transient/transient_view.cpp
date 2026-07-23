@@ -107,7 +107,7 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
     if (ImGui::BeginChild("transient-left", ImVec2(leftW, 0))) {
       drawTransientProfileEditor(st, ui, controller);
       ImGui::Separator();
-      drawTransientResultsSection(live);
+      drawTransientResultsSection(live, controller);
     }
     ImGui::EndChild();
 

@@ -4,6 +4,7 @@
 #include "ui/transient/transient_results_model.hpp"
 
 #include <cmath>
+#include <cstdio>  // [QW-5] snprintf %.17g — round-trip CSV number formatting
 
 #include "cryo/app/units.hpp"
 
@@ -220,6 +221,42 @@ std::vector<TransientResultRow> presentTransientResults(const TransientResultsSu
   }
 
   return rows;
+}
+
+// [QW-5] — see the header contract.
+namespace {
+std::string csvField(const std::string& s) {
+  if (s.find_first_of(",\"\r\n") == std::string::npos) return s;
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"') out += "\"\"";
+    else out.push_back(c);
+  }
+  out += "\"";
+  return out;
+}
+
+std::string csvNumber(double v) {
+  char buf[40];
+  std::snprintf(buf, sizeof(buf), "%.17g", v);
+  return std::string(buf);
+}
+}  // namespace
+
+std::string transientMarchCsv(const std::vector<double>& timeS,
+                              const std::vector<TransientCsvColumn>& columns) {
+  std::string out = "t_s";
+  for (const TransientCsvColumn& c : columns) out += "," + csvField(c.header);
+  out += "\n";
+  for (std::size_t i = 0; i < timeS.size(); ++i) {
+    out += csvNumber(timeS[i]);
+    for (const TransientCsvColumn& c : columns) {
+      out += ",";
+      if (c.values != nullptr && i < c.values->size()) out += csvNumber((*c.values)[i]);
+    }
+    out += "\n";
+  }
+  return out;
 }
 
 // [QW-4] — see the header contract.

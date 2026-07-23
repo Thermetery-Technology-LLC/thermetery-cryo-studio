@@ -53,6 +53,10 @@ struct TransientController {
   /// Lane B's CSV compile, return the resampled PWL (the raw CSV is never stored). nullopt ⇒
   /// cancelled or failed (the reason is surfaced by the shell). Absent callback ⇒ button hidden.
   std::function<std::optional<TransientProfile>()> importCsv;
+  /// [QW-5] CSV EXPORT of the last adopted march's series (t, T_max, per-source T_j, pool
+  /// state, γ film fraction): save dialog + write, columns assembled by the shell from the
+  /// retained run. Absent callback ⇒ button hidden. Failures surface via the chrome toast.
+  std::function<void()> exportCsv;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -160,8 +164,10 @@ void drawTransientScrubber(TransientUiState& ui, const TransientController& cont
                            const TransientLiveData& live);
 
 /// Surface 5 — transient results section (peak Tj + source + when, time-to-limit,
-/// time-above-limit, timeToCHF, energy ledger, march metadata). (transient_results.cpp)
-void drawTransientResultsSection(const TransientLiveData& live);
+/// time-above-limit, timeToCHF, energy ledger, march metadata; [QW-5] the Export CSV…
+/// affordance via the controller). (transient_results.cpp)
+void drawTransientResultsSection(const TransientLiveData& live,
+                                 const TransientController& controller);
 
 /// Window composition — lays out the five surfaces + the scrubbed-field viewport in the dockable
 /// "Transient load" window. The viewport reuses the field-agnostic drawPlateViewport with

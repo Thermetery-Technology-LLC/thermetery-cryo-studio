@@ -834,6 +834,55 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
       prof.push_back({bp.tS, bp.powerW});
     return cryostudio::ui::normalizeProfile(std::move(prof));
   };
+  // [QW-5] CSV EXPORT of the adopted march's series — the transient counterpart of the
+  // profile-import affordance (the export gap the audit flagged, T4). Columns: the chart
+  // series (T_max + per-source T_j + Pool T_sat, in K), the pool per-step state when the
+  // march ran dynamic, and the γ film fraction when enabled (its EXPERIMENTAL marker rides
+  // the column header). SI units, %.17g round-trip precision, built by the pure
+  // transientMarchCsv (ctest-pinned).
+  controller.exportCsv = [&st]() {
+    ShellState::TransientRunState& run = st.transientRun;
+    if (!run.result || !run.result->ok || run.timeS.empty()) return;  // UI gates this too
+    std::vector<cryostudio::ui::TransientCsvColumn> cols;
+    for (const cryostudio::ui::TjChartSeries& s : run.series)
+      cols.push_back({s.label + "_K", &s.valuesK});
+    const cryo::plate::TransientResult& r = *run.result;
+    if (!r.poolPressurePa.empty()) {
+      cols.push_back({"pool_pressure_Pa", &r.poolPressurePa});
+      cols.push_back({"pool_level_frac", &r.poolLevelFraction});
+      cols.push_back({"pool_Qevap_pumped_W", &r.poolQevapPumpedW});
+    }
+    if (!r.gammaFilmAreaFrac.empty())
+      cols.push_back({"gamma_film_area_frac_EXPERIMENTAL", &r.gammaFilmAreaFrac});
+    const std::string csv = cryostudio::ui::transientMarchCsv(run.timeS, cols);
+
+    std::time_t now = std::time(nullptr);
+    std::tm tmv{};
+#ifdef _WIN32
+    localtime_s(&tmv, &now);
+#else
+    if (const std::tm* p = std::localtime(&now)) tmv = *p;
+#endif
+    char stamp[16] = {0};
+    std::strftime(stamp, sizeof(stamp), "%Y-%m-%d", &tmv);
+    const std::string defaultName = std::string("transient-march-") + stamp + ".csv";
+    std::optional<std::string> path = cryostudio::saveFileDialog(
+        st.hwnd, defaultName,
+        {{"CSV (comma-separated)", "*.csv"}, {"All files (*.*)", "*.*"}}, "csv");
+    if (!path.has_value()) return;  // user cancelled
+    std::ofstream out(*path, std::ios::binary);
+    if (!out) {
+      showFileError(st, "CSV export: cannot create " + *path);
+      return;
+    }
+    out.write(csv.data(), static_cast<std::streamsize>(csv.size()));
+    out.close();
+    if (!out) {
+      showFileError(st, "CSV export: cannot write " + *path);
+      return;
+    }
+    st.chrome.loadError.clear();
+  };
   return controller;
 }
 
