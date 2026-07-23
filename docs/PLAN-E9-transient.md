@@ -396,3 +396,210 @@ Adversarial review before the α gate.
     badge).
   - **Docket #6 obligation** — any future web GoldenCase strictness pass must allowlist the
     top-level `transient` key (**β checklist**).
+
+## β design addendum — dynamic pool inventory + quasi-static loop dynamics (D-E9β-1..10)
+
+Adopted 2026-07-22 (lane-e9beta, design-first — committed BEFORE implementation). β retires the
+D-E9-9 frozen-pool posture behind an explicit spec choice and adds the quasi-static pool model
+the α design staged. α behavior is byte-frozen: the new posture key ABSENT ⇒ frozen ⇒ not one
+byte of change on any existing march, dump, golden, or design file (gate D-E9β-10d).
+
+- **D-E9β-1 Posture is a spec choice; scope is floodedPool.** `TransientSpec` gains a `pool`
+  block: `posture` ∈ {frozen (DEFAULT), dynamic} + `macroStepK` (positive int, default 8).
+  Persisted as `plate.transient.pool { "posture": "dynamic", "macroStepK"? }`, present-IFF
+  non-frozen (a frozen posture never writes the key — pre-β files and all α saves are
+  byte-identical; the web's opaque `transientRaw` preserve already round-trips the block).
+  DYNAMIC supports **floodedPool rigs only**: bath pots (open, pressure-pinned — their dynamics
+  are a different model) and E0/uniform-h rigs (no pool) REFUSE loudly with
+  `TRANSIENT_BAD_SPEC`; channel/TEC rigs already refuse in α. Film-boiling/regime switches stay
+  γ; β refuses only what is genuinely unanswerable (D-E9β-4 guards), never the merely hard.
+
+- **D-E9β-2 Pool state, properties, and vessel geometry.** Pool state = liquid-column inventory
+  (mass `m`, kg — the SWELLED mixture column mass, the same quantity the E4/P3 level model
+  reports as `liquidMassKg`) + saturation state (`P_pool`, with `T_sat = Tdew(P_pool)`).
+  All properties (ρ_f, ρ_g, h_fg = hG−hF, cp_f, cp_g, σ, Tdew) come from the march's ONE
+  caller-built SatTable through the existing Fritsch–Carlson `SatInterp` (C¹ monotone cubic in
+  ln P) — the module stays CoolProp-free. Table-range guard (fail-closed, the F-2 posture):
+  the marched `P_pool` must stay strictly INSIDE the table's knot span; stepping outside aborts
+  the march at that macro boundary with a well-formed partial, `ok = false`, and a critical
+  `TRANSIENT_POOL_RANGE` (extrapolated saturation props are wrong physics, refused — callers
+  building dynamic-march tables should span the excursion they expect). Dry-out guard: an
+  update driving `m ≤ 0` aborts identically with `TRANSIENT_POOL_DRYOUT` (a dry pool is the
+  film/transition regime — γ). Vessel geometry: the bbox-minus-solid `FreeVolumeProfile` over
+  the solid z-extent (level.hpp machinery verbatim, `baseLayers`-aware per D-E8γ-2), built once
+  at march start; `V_free` = its total free volume.
+
+- **D-E9β-3 Macro-step cadence (K from spec, deterministic).** Macro-window boundaries = every
+  K-th schedule step ∪ every forced node (profile breakpoints + the horizon) ∪ the seed — a
+  pure function of (schedule, K), byte-reproducible. Within a window the pool state and the
+  pool-derived boundary condition are FROZEN (piecewise-frozen quasi-static march); at each
+  boundary the pool state updates from the window's ledger and the BC rebuilds (D-E9β-5).
+
+- **D-E9β-4 Per-window pool update — the equations of record.** Over window [t_a, t_b),
+  Δτ = t_b − t_a, with every coefficient evaluated at the window-start state (P_a, m_a):
+
+  - Plate→pool heat: `Q̄_pool = (Σ_steps qOut·dt) / Δτ` — the march's per-step ledger `qOutW`
+    restricted-by-construction to the pool (in flooded mode EVERY Robin face reads Tf = T_sat:
+    submerged boiling faces + vapor-space faces; there is no ambient Robin in this mode).
+  - Cycle draw: `Q_pump = Q_evap(P_a)` from the quasi-static cycle evaluation (D-E9β-6);
+    `Q_pump = 0` for a manual (no-cycle) pool — sealed-vessel semantics, badged
+    `TRANSIENT_POOL_NO_CYCLE` (Info).
+  - Net: `Q_net = Q̄_pool − Q_pump`.
+  - Saturated two-phase closed-vessel update (2×2 linear solve; the loop's draw/return is
+    mass-neutral and enters only through Q_net). Unknowns: net boil-off rate ṁ (column →
+    vapor space) and saturation drift Ṗ:
+
+        Energy:      Q_net = ṁ·h_fg + C_eff·(dT_sat/dP)·Ṗ,   C_eff = m·cp_f + M_v·cp_g
+        Vapor space: ṁ·(1 − ρ_g/ρ_mix) = V_vap·(dρ_g/dP)·Ṗ
+
+    where `V_vap = V_free − m/ρ_mix` (vapor space above the column), `M_v = ρ_g·V_vap`
+    (saturated vapor fills it), and the derivation of the second equation is
+    d(ρ_g·V_vap)/dt = ṁ with dV_vap/dt = ṁ/ρ_mix (the column shrinks as it boils). Closed
+    form:
+
+        Ṗ = Q_net / D,   D = h_fg·V_vap·(dρ_g/dP)/(1 − ρ_g/ρ_mix) + C_eff·(dT_sat/dP)
+        ṁ = V_vap·(dρ_g/dP)·Ṗ / (1 − ρ_g/ρ_mix)
+
+    Explicit update: `P_b = P_a + Ṗ·Δτ`, `m_b = m_a − ṁ·Δτ`, boil-off ledger
+    `boilOff += ṁ·Δτ` (net; negative windows RECOVER inventory when the cycle out-pumps the
+    plate). Both physical effects fall out consistently: Q_net > 0 ⇒ the pool pressurizes AND
+    boils off; Q_net < 0 ⇒ it relaxes back. The energy split between latent and sensible is not
+    an ad-hoc fraction — it is fixed by the vapor space having to hold saturated vapor at the
+    drifting pressure. First-order (coefficients frozen at the window start, ρ_mix lagged one
+    window — D-E9β-5); K bounds the lag. Derivatives dρ_g/dP and dT_sat/dP by centered
+    differences of the C¹ interpolant at δ = 1e-4·P_a (deterministic pure arithmetic). Guards:
+    D must be finite and > 0 (true strictly below critical; violation ⇒ `TRANSIENT_POOL_RANGE`
+    abort). Equilibrium: Q_net = 0 ⇔ Q_pump(P_eq) = Q̄_pool ⇔ P_eq = Pe(Q̄_pool) — exactly the
+    v0.6 coupled steady operating point, which is what gate D-E9β-10b measures.
+  - Ledger closure (gate D-E9β-10a): `Σ_j ṁ_j·Δτ_j = m_0 − m(t)` holds EXACTLY in the
+    scheme's own accounting by construction; physical sanity is checked against
+    `∫ Q_net/h_fg dt` (they differ by the sensible share, bounded by the C_eff term).
+
+- **D-E9β-5 Boundary-condition rebuild + level + newly-wetted/dried faces.** At each macro
+  boundary, the flooded Robin set rebuilds as a PURE function of (P_a, level_a, wall field at
+  the boundary step):
+  - `T_sat,a = Tdew(P_a)`; Cooper prefactor `K_a = cooperPoolH(P_a/Pcrit, M_g/mol, 1)`;
+  - per-face h via the EXACT α closure at the marched wall field: dT_i = T_wall,i − T_sat,a;
+    dT_i > 0 ⇒ q_i = (K_a·dT_i)^(1/0.33), h_i = q_i/dT_i; dT_i ≤ 0 ⇒ h_i = 0 (subcooled face,
+    no Robin entry — the pinned flooded rule);
+  - `buildFloodedRobin(level_a, floodVaporH, T_sat,a, h)` — ONE closure evaluation, no inner
+    Picard: the march's own BE steps relax the coupling (each window is one lagged-Picard leg;
+    risk #3's per-step cost answer). The t = 0 SEED keeps the α full steady Picard verbatim
+    (frozen-posture byte-identity + the honest initial condition).
+  - Level from inventory: level_a inverts `freeVolumeBelow(profile, L)·ρ_mix = m_a` by
+    monotone bisection on [0, 1] to LEVEL_BISECT_TOL. `ρ_mix = (1−α)·ρ_f + α·ρ_g` with the
+    EXISTING Zivi/x_char machinery: `x_char = clamp(0.5·Q_liq/(ṁ_loop·h_fg), 0, 0.3)` at the
+    PREVIOUS window's pool duty (seed window: the seed applied power — the flooded bootstrap
+    rule) and the cycle eval's ṁ_loop (no cycle ⇒ the level.hpp degradation rules). Seeding:
+    a chargeInverse rig adopts the seed solve's own `FloodedChargeResult`
+    (levelFraction/liquidMassKg — the v0.6 semantics verbatim); an M1 user-level rig seeds
+    `m_0 = freeVolumeBelow(profile, L_0)·ρ_mix,0`.
+  - Newly-wetted/dried faces: entirely emergent from `classifySubmerged` at the new level —
+    a dried face falls to the vapor-space BC (floodVaporH at T_sat, or NO entry when 0 =
+    adiabatic; the existing partial-flood semantics verbatim), a newly-wetted face enters the
+    closure at its CURRENT marched wall temperature. The design memo's newly-wetted-cell IC
+    fallback (T0/ambient) is DISCHARGED BY ARCHITECTURE: the conduction domain never changes —
+    every solid cell carries its own marched temperature history, so there is no cell that
+    needs an invented IC. Recorded here so the memo clause has an explicit disposition.
+  - CHF diagnostic goes state-tracking: `q_CHF,a = zuberCHF(ρ_f, ρ_g, h_fg, σ at P_a)` per
+    window; `chfRatio(t) = peak submerged q″ / q_CHF,window`. The `TRANSIENT_CHF_APPROX`
+    badge text now states the posture-dependent validity + the late-biased/optimistic ramp
+    direction (N-3 discharged here; message-only, dumps serialize no warnings).
+
+- **D-E9β-6 Quasi-static cycle evaluation (the v0.6 coupled machinery, native-only).**
+  - Module boundary: libs/plate stays CoolProp- and cycle-free. `runTransient` gains an
+    optional `PoolCycleHook`: `f(P_pool, warmQ) → {ok, QevapW, mdotKgS}` (a std::function —
+    deterministic by contract). A new NATIVE-ONLY surface `cryo::coupled::transient_pool`
+    (libs/coupled, the Vulkan-backend new-files precedent) builds the hook from
+    (SystemSpec, PropsAPI, commandedChargeKg), REUSING coupled.cpp's mirrored internals
+    (`cycleFeasible` incl. the v0.6 LOOSE hardening, `withImposedLoad`, stage-1
+    `loopCapacity`/`turndownFloorOf`) via a src-private internal header — pure code motion for
+    the mirrored arithmetic (coupled goldens byte-frozen prove it).
+  - The evaluation: `Q_evap(P_pool)` = the imposed cold-loop load Q whose solved cycle sits at
+    suction `Pe(Q) = P_pool`. Pe(Q) is monotone increasing, so a bracketed bisection
+    (warm-started at the previous window's Q, deterministic expansion) inverts it to
+    `|Pe(Q) − P_pool| ≤ 1e-3·P_pool` — the RELAXED mid-march tolerance. Determinism
+    discipline (the v0.6 LOOSE knife-edge lesson): every Pe that the inversion READS comes
+    from a solve passing the STRICT v0.6 `cycleFeasible` predicate (ok ∧ ¬LOOSE_CONVERGENCE ∧
+    ¬CASCADE_DT_INVERTED ∧ ¬Pc-pinned); an infeasible Q reads as Pe = +∞ (monotone). No
+    DECISION boundary sits on the relaxed inversion: the only regime decision
+    (capacity-exceeded, below) compares Q̄_pool against the stage-1 x, which is bisected on
+    the strict boolean predicate to its own kStage1AbsW. The relaxed tolerance perturbs only
+    the CONTINUOUS Q_pump value (bounded by the local slope dQ/dPe), never a branch.
+  - Capacity + the honesty anchor: stage-1 `loopCapacity` x (+ turndown floor) is evaluated
+    ONCE at march start (strict predicate, deterministic). When a window's Q̄_pool > x, NO
+    feasible operating point can absorb the load — the pool MUST climb. That transient
+    headroom is physical (it is why the α XOC answer works) and is ANSWERED, not refused:
+    badge `TRANSIENT_POOL_RISING` (Warning, once) + the capacity-exceeded window readout
+    (first entry time, cumulative duration). The inversion domain is clamped to
+    [turndownFloor, x]: outside it Q_pump saturates at the boundary value (below the floor the
+    real machine short-cycles — recorded β approximation, readout unaffected).
+  - `mdotKgS` (the solved cold loop's massFlow at the accepted Q) feeds the Zivi x_char.
+  - App/CLI wiring: the compiled cycle spec + commandedChargeKg already ride
+    `PlateRunRequest.coupledCycleSpec` (v0.5 seam) — the CLI passes them through; the shell
+    adds a const AppState accessor mirroring the beginRunPlate coupled-condition (fromCycle
+    pool ∧ resolved). The worker/CLI builds the hook where props live ("the worker owns
+    props"). A dynamic march on a fromCycle pool WITHOUT a compilable graph refuses
+    `TRANSIENT_BAD_SPEC` (loud), a manual pool runs sealed-vessel (badged).
+
+- **D-E9β-7 Result, dump, and version.** `TransientResult` gains a pool-state series, 1:1 with
+  `timeS`, PRESENT-IFF posture=dynamic (empty vectors otherwise — the present-IFF rule):
+  `poolPressurePa, poolTsatK, poolLiquidMassKg, poolLevelFraction, poolQpoolW (plate→pool),
+  poolQevapPumpedW (the capacity-at-state readout: what the loop pumps at the current
+  suction)`; scalar readouts `poolBoilOffKg`, `poolPeakPressurePa`, `loopCapacityW?`
+  (stage-1 x, absent without a cycle), `poolCapacityExceededEnterS?` +
+  `poolCapacityExceededDurationS` (the regime window). Series values within a macro window
+  hold the window-start state (piecewise-constant — the honest representation of the scheme).
+  CLI dump: a `pool` object appended present-IFF-dynamic; frozen-posture dumps are
+  BYTE-IDENTICAL to α (gate D-E9β-10d). `E9_ENGINE_VERSION` stays `e9-0.1.0`: β is additive —
+  no existing path changes numerics, no dump changes bytes; the new golden case is new.
+
+- **D-E9β-8 Keyframes, scrub, re-march, cancel (dynamic).** The re-march contract survives by
+  restricting re-march BASE frames to MACRO BOUNDARIES and replaying the pool trajectory from
+  the RESULT (never re-invoking the hook):
+  - `planKeyframes` (dynamic only): candidate steps are macro boundaries (forced nodes already
+    are); stride frames snap to boundary multiples; seed + final always. The peak-Tj frame is
+    retained as in α and servable EXACTLY (kf.stepIndex == k) but is never a re-march base
+    when off-boundary.
+  - `remarchFieldAtStep` (dynamic): base = nearest MACRO-BOUNDARY keyframe at/below k; the BC
+    for each window rebuilds from the STORED pool series values at that boundary (P, level —
+    the keyframe snapshot of pool state the design memo requires, carried by the series the
+    keyframe's stepIndex indexes) + the re-marched wall field at the boundary — byte-equal by
+    the same shared-solveStep argument as α, and independent of CoolProp (scrubs never touch
+    the cycle). Gate D-E9β-10 extends ctest (f) to a dynamic march.
+  - Cancel/partial: the pool series truncates with the scalar series at the cancel step —
+    well-formed partial, same contract as α (gate D-E9β-10e). Generation tokens are untouched
+    (the F-3 discipline is posture-blind).
+
+- **D-E9β-9 UI (native-only, the α surfaces extended).** Posture control (Frozen (α default) /
+  Dynamic) + macro-K field in the transient panel, persisted with the spec block; pool series
+  charted beside the Tj chart per the existing chart idiom (stacked sub-panel: P_pool/T_sat +
+  liquid mass/level); pool rows in the results section (end/peak pool pressure, T_sat drift,
+  total boil-off, end level, loop capacity + capacity-exceeded window, badges as warn lines);
+  SCRUB COHERENCE (docket #2 class): every pool readout that describes a scrubbed instant
+  reads the pool series AT `shownStep` — never lastStep leakage. New live-data fields ride
+  shared_ptr/spans (the N-10 obligation applied to the β touch of the seam).
+
+- **D-E9β-10 Validation gates (β).**
+  (a) Boil-off mass ledger closes exactly (`Σ ṁ_j·Δτ_j = m_0 − m(t)`) + physically sane vs
+      `∫ Q_net/h_fg` (sensible-share bound) — ctest.
+  (b) Quasi-static consistency: constant power below capacity, dynamic pool → settles to the
+      v0.6 coupled STEADY pool state (`|P_∞ − Pe(Q)|` within the inversion tolerance + drift
+      floor) and the α steady field at that pool state (documented tolerance) — coolprop ctest.
+  (c) Byte-replay across runs + thread counts for a dynamic-pool march — ctest + the CLI gate
+      extended (the replay exercises the REAL hook: two full runs must byte-match through the
+      cycle solves).
+  (d) Frozen-posture byte-identity: α marches (all 3 committed plate-e9 goldens + the replay
+      rigs) BYTE-unchanged. Any pre-existing golden shift = STOP AND REPORT, never regen.
+  (e) Cancel mid-dynamic-march yields a well-formed partial (series + pool series truncated
+      coherently) — ctest.
+  (f) Golden family +1: `plate-e9-dynpool-pulse` (floodedPool samplePlate rig, dynamic pool,
+      pulse profile, `refineAfterBreakpoint: 2` — one delegated case closes BOTH N-8 tier gaps:
+      pool-mode AND refined-schedule). Precondition honored in the same change: the F-7
+      allowlist flip + explicit two-string `wettedMode` parse in the e9 case parser, extended
+      deliberately for the pool keys (flooded/floodLevel/floodVaporH/satTableBuild,
+      CoolProp-in-gate). Counts: web 41 → 42, `kE9FamilyCount` 3 → 4.
+  Plus the full union battery (tsc → FULL npm test → goldens → modules → native build +
+  ctest -E gpu → exe smoke), SEQUENTIAL under gate-lock. N-5 (GPU-scrub byte-equality) is
+  addressed with a gpu-labeled ctest extension where hardware permits, else recorded again
+  with evidence of the attempt.
