@@ -111,6 +111,11 @@ struct TransientLiveData {
   /// series above stay the copies they were in α. null ⇒ no adopted result. Frozen marches
   /// carry EMPTY pool series (present-IFF), so pool readouts self-hide.
   std::shared_ptr<const cryo::plate::TransientResult> result;
+
+  /// [QW-3] the displayed march (summary OR refusal) no longer matches the current
+  /// spec/profiles/plate input — chart, results, and scrubber render a stale marker (the
+  /// cycle's asterisk idiom; audit T4-F2). Computed by the shell from its submit snapshot.
+  bool stale{false};
 };
 
 // --------------------------------------------------------------------------------------------

@@ -171,6 +171,15 @@ struct ShellState {
     uint64_t nextGeneration{1};       ///< mint source for the next submit
     uint64_t submittedGeneration{0};  ///< generation of the in-flight march (0 = none)
     uint64_t resultGeneration{0};     ///< generation of the adopted result (0 = none)
+    // [QW-3] staleness snapshot — exactly what the march consumed, captured at submit: the
+    // emitted config, the profile store, and plateInputRevision (mesh/material/load edits all
+    // bump it). Compared by VALUE each frame (transientConfigsEquivalent /
+    // transientProfileStoresEquivalent) so no edit site can be missed; drift marks the
+    // displayed chart/results/scrubber stale (audit T4-F2).
+    bool haveSubmittedSnapshot{false};
+    cryo::app::PlateTransientConfig submittedConfig;
+    std::vector<cryo::app::PlateSourcePowerProfile> submittedProfiles;
+    uint64_t submittedPlateInputRevision{0};
   } transientRun;
 
   // N8 Workshop 3D -----------------------------------------------------------------------------
@@ -632,6 +641,11 @@ void resetTransientForDesignLoad(ShellState& st) {
   run.scrubbedStep = -1;
   run.submittedGeneration = 0;  // 0 never matches a minted token — in-flight completions drop
   run.resultGeneration = 0;
+  // [QW-3] the staleness snapshot describes the previous design's march — drop it with it.
+  run.haveSubmittedSnapshot = false;
+  run.submittedConfig = {};
+  run.submittedProfiles.clear();
+  run.submittedPlateInputRevision = 0;
   st.transient.scrubber = {};
   // Reseed the editable draft from the NEWLY loaded design's persisted config (engine defaults
   // when the file carries no transient block) — window open or not.
@@ -727,6 +741,12 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     // F-3: stamp this march with a fresh run generation; the drain adopts ONLY a completion
     // echoing this token, and the worker retains it to guard scrub servicing.
     run.submittedGeneration = run.nextGeneration++;
+    // [QW-3] snapshot the submit payload for staleness comparison (config + profiles +
+    // plate-input revision — everything a subsequent edit could drift).
+    run.haveSubmittedSnapshot = true;
+    run.submittedConfig = *st.app.plate.transient;
+    run.submittedProfiles = st.app.plate.transientProfiles;
+    run.submittedPlateInputRevision = st.app.plateInputRevision;
     run.submittedJunctionLimitK = spec.junctionLimitK;
     run.submittedBreakpointTimes = cryostudio::ui::transientBreakpointTimes(
         st.app.plate.transientProfiles, spec.durationS);
@@ -1018,6 +1038,20 @@ cryostudio::ui::TransientLiveData takeTransientLiveData(ShellState& st) {
   // E9/β (D-E9β-9): the shared result handle — pool series read per-step from here (a
   // shared_ptr, never a per-frame copy: the N-10 obligation applied to the β seam touch).
   live.result = run.result;
+  // [QW-3] stale detection by VALUE against the submit snapshot: a displayed result (or
+  // refusal) whose spec/profiles/plate input have since drifted is marked stale on the chart,
+  // results, and scrubber (the cycle's asterisk idiom, audit T4-F2). Never marked mid-march —
+  // the in-flight run owns the screen.
+  if (!run.running && run.haveSubmittedSnapshot &&
+      (run.haveSummary || run.error.has_value())) {
+    const cryo::app::PlateTransientConfig current = cryostudio::ui::transientConfigFromDraft(
+        cryostudio::ui::normalizeSpecDraft(st.transient.spec));
+    live.stale =
+        st.app.plateInputRevision != run.submittedPlateInputRevision ||
+        !cryostudio::ui::transientConfigsEquivalent(current, run.submittedConfig) ||
+        !cryostudio::ui::transientProfileStoresEquivalent(st.app.plate.transientProfiles,
+                                                          run.submittedProfiles);
+  }
   return live;
 }
 

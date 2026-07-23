@@ -528,6 +528,31 @@ void clearTransientProfile(TransientProfileStore& store, const std::string& labe
   }
 }
 
+// [QW-3] value equivalence over the submit payload — see the header contract.
+bool transientConfigsEquivalent(const cryo::app::PlateTransientConfig& a,
+                                const cryo::app::PlateTransientConfig& b) {
+  return a.durationS == b.durationS && a.dtMaxS == b.dtMaxS &&
+         a.refineAfterBreakpoint == b.refineAfterBreakpoint && a.maxSteps == b.maxSteps &&
+         a.frameBudgetBytes == b.frameBudgetBytes && a.keyframeStride == b.keyframeStride &&
+         a.keepPeak == b.keepPeak && a.junctionLimitK == b.junctionLimitK &&
+         a.maxStepCellProduct == b.maxStepCellProduct && a.poolDynamic == b.poolDynamic &&
+         a.poolMacroStepK == b.poolMacroStepK && a.gammaEnabled == b.gammaEnabled &&
+         a.gammaTauPulldownS == b.gammaTauPulldownS &&
+         a.gammaTauCondenserS == b.gammaTauCondenserS && a.gammaEvapWallJK == b.gammaEvapWallJK &&
+         a.gammaLoopVaporVolM3 == b.gammaLoopVaporVolM3 &&
+         a.gammaRewetFraction == b.gammaRewetFraction;
+}
+
+bool transientProfileStoresEquivalent(const TransientProfileStore& a,
+                                      const TransientProfileStore& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].label != b[i].label) return false;
+    if (a[i].breakpoints != b[i].breakpoints) return false;
+  }
+  return true;
+}
+
 std::vector<double> transientBreakpointTimes(const TransientProfileStore& store,
                                              double durationS) {
   std::set<double> nodes;

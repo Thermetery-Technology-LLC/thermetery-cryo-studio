@@ -124,6 +124,9 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
       std::vector<std::pair<double, double>> filmEpisodes;
       if (live.result != nullptr && !live.result->gammaFilmAreaFrac.empty())
         filmEpisodes = filmEpisodeSpans(live.result->timeS, live.result->gammaFilmAreaFrac);
+      // [QW-3] stale marker above the chart — the plotted series predate the current inputs.
+      if (live.stale)
+        panel::warnText("stale* \xE2\x80\x94 inputs changed since this march");
       drawTjChart(live.timeS, live.series, live.junctionLimitK, highlightTimeS, filmEpisodes);
       ImGui::Separator();
 

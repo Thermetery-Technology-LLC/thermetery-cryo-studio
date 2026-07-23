@@ -347,4 +347,18 @@ void clearTransientProfile(TransientProfileStore& store, const std::string& labe
 /// the forced schedule nodes for `estimateTransientSteps` and the scrubber tick marks.
 std::vector<double> transientBreakpointTimes(const TransientProfileStore& store, double durationS);
 
+// --------------------------------------------------------------------------------------------
+// [QW-3] Staleness — VALUE equivalence over exactly what a Run consumes. The shell snapshots
+// the emitted config + the profile store (+ plateInputRevision) at submit and compares each
+// frame: any drift marks the displayed chart/results/scrubber stale (the cycle's asterisk
+// idiom, which the transient window lacked — audit T4-F2). Value comparison (not edit
+// instrumentation) so no edit site can be missed. Both are exact compares: any numeric drift
+// IS staleness. Store equivalence is order-sensitive (edits preserve order; a pure reorder
+// reading as stale is accepted — it cannot false-negative).
+// --------------------------------------------------------------------------------------------
+bool transientConfigsEquivalent(const cryo::app::PlateTransientConfig& a,
+                                const cryo::app::PlateTransientConfig& b);
+bool transientProfileStoresEquivalent(const TransientProfileStore& a,
+                                      const TransientProfileStore& b);
+
 }  // namespace cryostudio::ui

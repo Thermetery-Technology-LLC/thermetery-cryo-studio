@@ -32,6 +32,13 @@ void drawTransientResultsSection(const TransientLiveData& live) {
   ImGui::TextUnformatted("Transient results");
   ImGui::PopStyleColor();
 
+  // [QW-3] stale marker (the cycle's asterisk idiom): the rows below describe a march whose
+  // inputs have since been edited.
+  if (live.stale) {
+    panel::warnText(
+        "stale* \xE2\x80\x94 profile/spec/plate inputs changed since this march; run again.");
+  }
+
   // E9α seam 2e: an honest refusal (ok=false — TRANSIENT_UNSUPPORTED_MODE / MATERIAL_INCAPABLE /
   // BAD_SPEC / …) must be SHOWN, never a silent nothing. Render it above everything else.
   if (live.error.has_value()) {

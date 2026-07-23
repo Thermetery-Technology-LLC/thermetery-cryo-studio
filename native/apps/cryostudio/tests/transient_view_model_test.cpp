@@ -489,6 +489,48 @@ int main() {
           "rename: no entry under the old label is a no-op");
   }
 
+  // ---- [QW-3] staleness value-equivalence --------------------------------------------------
+  {
+    // Config equivalence: exact over every submitted field, optionals included.
+    TransientSpecDraft d;
+    const cryo::app::PlateTransientConfig base = transientConfigFromDraft(d);
+    check(transientConfigsEquivalent(base, transientConfigFromDraft(d)),
+          "stale: identical drafts emit equivalent configs");
+    TransientSpecDraft dDur = d;
+    dDur.durationS = 61.0;
+    check(!transientConfigsEquivalent(base, transientConfigFromDraft(dDur)),
+          "stale: a duration edit reads as drift");
+    TransientSpecDraft dJl = d;
+    dJl.hasJunctionLimit = true;
+    check(!transientConfigsEquivalent(base, transientConfigFromDraft(dJl)),
+          "stale: toggling the junction limit reads as drift (present vs absent optional)");
+    TransientSpecDraft dPool = d;
+    dPool.poolDynamic = true;
+    check(!transientConfigsEquivalent(base, transientConfigFromDraft(dPool)),
+          "stale: a posture flip reads as drift");
+    TransientSpecDraft dGamma = d;
+    dGamma.poolDynamic = true;
+    dGamma.gammaEnabled = true;
+    dGamma.gammaRewetFraction = 0.8;
+    check(!transientConfigsEquivalent(transientConfigFromDraft(dPool),
+                                      transientConfigFromDraft(dGamma)),
+          "stale: a gamma knob reads as drift");
+
+    // Profile-store equivalence: label + rows, exact.
+    TransientProfileStore a;
+    setTransientProfile(a, "die", {{0.0, 100.0}, {5.0, 600.0}});
+    TransientProfileStore b = a;
+    check(transientProfileStoresEquivalent(a, b), "stale: copied stores equivalent");
+    setTransientProfile(b, "die", {{0.0, 100.0}, {5.0, 601.0}});
+    check(!transientProfileStoresEquivalent(a, b), "stale: a breakpoint edit reads as drift");
+    TransientProfileStore c = a;
+    setTransientProfile(c, "hbm", {{0.0, 10.0}});
+    check(!transientProfileStoresEquivalent(a, c), "stale: an added profile reads as drift");
+    TransientProfileStore e = a;
+    clearTransientProfile(e, "die");
+    check(!transientProfileStoresEquivalent(a, e), "stale: a cleared profile reads as drift");
+  }
+
   // ---- F-3 run-generation tokens (review MAJOR — stale-result attribution) -----------------
   {
     const cryo::app::EngineJobToken t1 = transientJobToken(1);

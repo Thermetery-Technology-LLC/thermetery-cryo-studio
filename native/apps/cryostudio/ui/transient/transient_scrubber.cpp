@@ -90,6 +90,8 @@ void drawTransientScrubber(TransientUiState& ui, const TransientController& cont
     readout += "   \xC2\xB7   t = " +
                ca::fmt(live.timeS[static_cast<std::size_t>(sc.selectedStep)], 2) + " s";
   }
+  // [QW-3] the scrubbed timeline belongs to a march whose inputs have since changed.
+  if (live.stale) readout += "   \xC2\xB7   stale*";
   panel::mutedText(readout);
 
   const bool pending = sc.remarchInFlight && sc.shownStep != sc.selectedStep;
