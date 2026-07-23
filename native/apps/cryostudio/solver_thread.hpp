@@ -359,8 +359,12 @@ class SolverThread {
   bool doneTransientCancelled_{false};
   std::optional<cryo::app::EngineJobToken> doneTransientToken_;
   // NEW cooperative cancel (D-E9-12): the per-step callback returns false once this is set. Atomic
-  // so requestTransientCancel() can flip it from the UI thread mid-march; the worker auto-clears it
-  // when a fresh transient job starts.
+  // so requestTransientCancel() can flip it from the UI thread mid-march. Cleared at
+  // submitTransient() time (UI thread) — which means an API-level cancel(A) → submit(B) before
+  // A's next poll would un-cancel A. Unreachable by every current caller (the shell's
+  // running-guard serializes submits; the CLI is synchronous; the ctest submits idle-only) and
+  // RECORDED as N-2: when β adds any second submitter, move the clear to the worker's
+  // job-capture point.
   std::atomic<bool> transientCancel_{false};
 
   // scrub / re-march mailbox (E9/α) — coalescing; serviced from the retained replay context below

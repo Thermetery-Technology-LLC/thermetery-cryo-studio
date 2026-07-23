@@ -333,3 +333,63 @@ Adversarial review before the α gate.
     readouts describe `lastStep`, not the scrubbed instant (the viewport draws the field; the
     results section reads the summary); the UI spec draft emits all UI-visible fields into
     `plate.transient` (not present-IFF-override) and maps the refine toggle to count 4.
+    *(Superseded in part by the 2026-07-23 remediation below: transient submits/scrubs are now
+    stamped with shell run-generation tokens — still outside the coordinator CLAIM system — and
+    the draft preserves the persisted refine count / elides stride.)*
+
+- **2026-07-23 — α adversarial review + remediation (e9-remediation).** Combined-lens review of
+  `e9/alpha` @ `5b4835c` returned **FAIL-WITH-FIXES (3 MAJOR / 7 MINOR / 10 NOTE)**; all
+  FIX-NOW findings are remediated on this branch and re-gated (full battery). Full review +
+  finding→commit map: `review-e9alpha.txt` (review scratchpad), REMEDIATION section.
+
+  **FIX-NOW → commits:**
+  | Finding | Severity | Fix | Commit |
+  |---|---|---|---|
+  | F-1 cp-bias safety direction INVERTED in the honesty manifest + this plan | MAJOR | direction corrected everywhere it appears: constant 300 K cp ⇒ thermal mass OVERSTATED ⇒ modeled rise SLOWER ⇒ timeToLimit reads LATE (OPTIMISTIC for heat-up, conservative for cool-down/time-above) | `b528581` |
+  | F-2 dt=0 schedule collapse silently degraded a step to steady physics | MAJOR | strict-ascent invariant on every emitted node → loud `TRANSIENT_BAD_SPEC` refusal + default-caps-collapse ctest | `22b2638` |
+  | F-3 stale transient state across design loads (result/scrub/spec-draft attribution) | MAJOR | FULL fix: shell run-generation tokens on submit/scrub, drain drops non-current completions, worker refuses token-mismatched scrubs (empty field), loadDesign/loadDemo reset shell state + reseed the draft; view-model + solver-thread regression ctests | `9f08aac` |
+  | F-4 no machine-readable badge for the dominant cp bias | MINOR | `TRANSIENT_CP_CONSTANT` (Info) on every march + corrected-direction timeToLimit tooltips | `7efd044` |
+  | F-5 Run silently rewrote the persisted spec (refine count→4, stride pinned 8, cap dropped) | MINOR | draft carries the refine COUNT + `maxStepCellProduct`; stride 0 = auto default-elided; config⇄draft round-trip ctest-pinned (mapping moved into the view-model) | `6cdc670` |
+  | F-6 label rename orphaned its keyed profile; writer dropped zero-match profiles silently | MINOR | `renameTransientProfileLabel` rename-carry hook (refuses shared/clobbering renames) + loud stderr writer warning on zero-match omission | `da649cc` |
+  | F-8 web `E9_ENGINE_VERSION` twin ungated | MINOR | `version.test.ts` pins the constant against the committed native-transient goldens' `engineVersion` stamp (web test count 1892 → 1893) | `5bb09ce` |
+  | F-9 progress "step k/N" scaled onto the PREVIOUS march's totalSteps; stale chart/scrubber during a march | MINOR | clear-at-submit of all previous display state (the review's recommended variant — closes the whole stale-display family) | `9f08aac` |
+  | F-10 token-less transient submits / unfiltered shared progress slot | MINOR | **FIXED-VIA-F-3**: submits are tokened and the live-data snapshot adopts only the in-flight march's tokened progress | `9f08aac` |
+
+  **RECORDED (no gate-blocking code; one-line rationale each):**
+  - **F-7** — e9 golden parser maps unknown `wettedMode` to InternalChannels: latent,
+    authoring-time-only (all 3 shipped cases spell `internalChannels`); **β checklist**: parse
+    the two supported strings explicitly + flip `buildE9CaseInput` to an input-key ALLOWLIST as
+    a precondition of the next `kE9FamilyCount` bump.
+  - **N-1** — post-run UI saves pin maxSteps/frameBudget at engine-default values: verbatim
+    integration deviation #3, post-run-saves-only, values numerically equal defaults; reconcile
+    the `plate_transient_config.hpp` present-IFF doc at post-α polish.
+  - **N-2** — cancel auto-clear at SUBMIT can un-cancel across an API-level cancel→submit race:
+    unreachable by every current caller; header comment corrected to record the truth (this
+    commit); move the clear to the worker's job-capture point when β adds a second submitter.
+  - **N-3** — extend TRANSIENT_CHF_APPROX message + Time-to-CHF tooltip with the late-biased/
+    optimistic ramp direction: message-only, no golden impact; do with the β CHF work.
+  - **N-4** — scrubbed-result scalar fields describe lastStep: declared non-authoritative;
+    NaN-or-caption hardening when a consumer appears.
+  - **N-5** — GPU-backed scrub byte-equality unproven (all byte gates CPU-only): **β
+    checklist** — prove ring-keyframe vs GPU-re-march byte-equality or force CPU re-march.
+  - **N-6** — profile bound to a LOAD_OUTSIDE_PLATE-dropped source is silently inert: warn in
+    buildMarchContext when a binding's source is absent from loadTracks (β polish).
+  - **N-7** — `--transient-duration/--transient-dtmax` parse via locale-sensitive atof:
+    harmless test-infra flags; switch to from_chars for consistency at next CLI touch.
+  - **N-8** — golden tier exercises no refine/cancel/thinning/finite-chfRatio path: **β
+    checklist** — one refined-schedule + one pool-mode delegated case (CoolProp-in-gate);
+    F-2's fix already added the refinement-edge ctest.
+  - **N-9** — duplicate source labels silently share one profile entry in the editor: show
+    warnText + disable the profile UI on ambiguous labels (defer; engine warns at run time).
+  - **N-10** — takeTransientLiveData deep-copies series every frame: fold spans/shared_ptr
+    into any β touch of the live-data seam.
+  - **B-1** (unverified appendix) — CLOSED with F-3 (`9f08aac`): scrub adoption is token/
+    generation-matched and an empty-field response clears the re-marching indicator.
+  - **B-2** (unverified appendix) — corroborated by inspection: the writer emits
+    `frames.keepPeak` unconditionally, so a minimal foreign-authored block gains keys on
+    open→save; make keepPeak optional-or-ratify + add the minimal-block idempotency case at
+    the post-α polish alongside N-1.
+  - **B-3** (unverified appendix) — subsumed by F-1 + F-4 as shipped (tooltip + per-march
+    badge).
+  - **Docket #6 obligation** — any future web GoldenCase strictness pass must allowlist the
+    top-level `transient` key (**β checklist**).
