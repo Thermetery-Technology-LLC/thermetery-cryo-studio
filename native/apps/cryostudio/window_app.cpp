@@ -132,7 +132,7 @@ struct ShellState {
 
   // E9/α transient (native-only, D-E9-12) -----------------------------------------------------
   // Own view-model/state slice — NOT a mirror of plate_panel_model/results_panel_model. The
-  // floating "Transient march (E9α)" window (opened from the View menu) owns its own field
+  // floating "Transient load" window (opened from the Simulate menu, QW-1) owns its own field
   // viewport preferences (transient.viewport) + this cache.
   cryostudio::ui::TransientUiState transient;
   cryostudio::ui::PlateViewportCache transientViewportCache;
@@ -1152,6 +1152,13 @@ void buildUi(ShellState& st) {
       if (ImGui::MenuItem("Save design...") && actions.onSaveDesign) actions.onSaveDesign();
       ImGui::EndMenu();
     }
+    // [QW-1] v0.7.1: the transient window gets its own menu home — it is a simulation mode,
+    // not a display preference (the audit's discoverability finding: the old View-menu item
+    // "Transient march (E9α)" sat beside the UI-scale toggle under an internal epic tag).
+    if (ImGui::BeginMenu("Simulate")) {
+      ImGui::MenuItem("Transient load\xE2\x80\xA6", nullptr, &st.transient.open);
+      ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("View")) {
       // Follow the Windows resolution scaler (GLFW content scale) for fonts, style metrics,
       // and px-sized widgets. Session-scoped (the persistCamera precedent). The toggle only
@@ -1161,9 +1168,6 @@ void buildUi(ShellState& st) {
       std::snprintf(scaleLabel, sizeof(scaleLabel), "Scale UI with Windows display (%d%%)",
                     static_cast<int>(st.systemScale * 100.0f + 0.5f));
       if (ImGui::MenuItem(scaleLabel, nullptr, &st.scaleWithWindows)) st.uiScaleDirty = true;
-      ImGui::Separator();
-      // E9/α: the native-only transient march window (floating, like About/Credits).
-      ImGui::MenuItem("Transient march (E9\xCE\xB1)", nullptr, &st.transient.open);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {

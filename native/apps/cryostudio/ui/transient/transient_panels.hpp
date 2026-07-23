@@ -154,7 +154,7 @@ void drawTransientScrubber(TransientUiState& ui, const TransientController& cont
 void drawTransientResultsSection(const TransientLiveData& live);
 
 /// Window composition — lays out the five surfaces + the scrubbed-field viewport in the dockable
-/// "Transient march (E9α)" window. The viewport reuses the field-agnostic drawPlateViewport with
+/// "Transient load" window. The viewport reuses the field-agnostic drawPlateViewport with
 /// its own texture cache (shell-owned). (transient_view.cpp)
 void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
                          const TransientController& controller, const TransientLiveData& live,

@@ -272,7 +272,7 @@ struct TransientFieldDraft {
 // shell (like plateViewportCache), never here.
 // --------------------------------------------------------------------------------------------
 struct TransientUiState {
-  bool open{false};  ///< the "Transient march (E9α)" dockable window is shown
+  bool open{false};  ///< the "Transient load" dockable window is shown
 
   TransientSpecDraft spec;
 
