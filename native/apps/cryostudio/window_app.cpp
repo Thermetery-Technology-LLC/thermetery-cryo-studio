@@ -609,6 +609,12 @@ cryostudio::ui::PlateLabActions makePlateLabActions(ShellState& st) {
 //    afterwards and is adopted as fresh. nextGeneration is deliberately NOT reset (no reuse).
 void resetTransientForDesignLoad(ShellState& st) {
   ShellState::TransientRunState& run = st.transientRun;
+  // Delta-review NEW-1: setting running=false alone left an in-flight march burning the worker
+  // as an uncancellable zombie (the CANCEL button rides `running`), delaying any post-load
+  // submit behind it. Cancel it cooperatively — the cancel is sequence-scoped to marches
+  // submitted at or before NOW, so the post-load submit (a newer sequence) is untouched, and
+  // the zombie's partial completion is token-dropped by the drain like any stale result.
+  st.solver.requestTransientCancel();
   run.running = false;
   run.result.reset();
   run.summary = {};

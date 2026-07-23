@@ -562,8 +562,13 @@ void SolverThread::submitTransient(cryo::plate::TransientInput input, cryo::plat
     pendingTransientToken_ = token;
     hasTransientJob_ = true;  // coalesce: overwrite any prior not-yet-started transient job
     busy_.store(true, std::memory_order_release);
-    // A fresh march starts NOT-cancelled (auto-clear); the callback re-reads this each step.
-    transientCancel_.store(false, std::memory_order_release);
+    // Mint this job's submit sequence (monotone, never reset). A cancel recorded BEFORE this
+    // point carries an older sequence and cannot touch this march; a cancel recorded after it
+    // (even before the worker captures the job) carries this sequence and cancels it — the
+    // whole clear-timing bug class (N-2 un-cancel / capture-point lost-cancel) is gone.
+    const std::uint64_t seq = transientSubmitSeq_.load(std::memory_order_relaxed) + 1;
+    transientSubmitSeq_.store(seq, std::memory_order_release);
+    pendingTransientSeq_ = seq;
     // Clear the previous run's terminal progress now (the submitPlateAuto discipline) so a freshly
     // queued march does not flash the prior solve's final 100%/"done".
     publishProgress(std::nullopt, {}, token);
@@ -583,9 +588,12 @@ std::optional<SolverThread::TransientDone> SolverThread::takeTransientResult() {
 }
 
 void SolverThread::requestTransientCancel() {
-  // No lock: the flag is atomic and the callback polls it between steps (D-E9-12 — the running
-  // step completes, then the march returns its partial). Idempotent.
-  transientCancel_.store(true, std::memory_order_release);
+  // No lock: record the NEWEST submit sequence at call time — every march submitted at or
+  // before this call cancels at its next per-step poll (D-E9-12 — the running step completes,
+  // then the march returns its partial); a march submitted AFTER this call carries a newer
+  // sequence and is untouched. Idempotent (monotone store).
+  transientCancelSeq_.store(transientSubmitSeq_.load(std::memory_order_acquire),
+                            std::memory_order_release);
 }
 
 // -- scrub / re-march mailbox (E9/α) — coalescing; serviced from the retained last-run context ---
@@ -729,6 +737,7 @@ void SolverThread::run() {
     cryo::plate::TransientInput transientJob;
     cryo::plate::TransientSpec transientSpec;
     std::optional<cryo::app::EngineJobToken> transientToken;
+    std::uint64_t transientSeq = 0;
 
     int64_t scrubStep = 0;
     std::optional<cryo::app::EngineJobToken> scrubToken;
@@ -793,6 +802,7 @@ void SolverThread::run() {
         transientJob = std::move(pendingTransientInput_);
         transientSpec = std::move(pendingTransientSpec_);
         transientToken = pendingTransientToken_;
+        transientSeq = pendingTransientSeq_;
         pendingTransientToken_ = std::nullopt;
         hasTransientJob_ = false;
       }
@@ -1007,14 +1017,16 @@ void SolverThread::run() {
       publishProgress(std::nullopt, {}, transientToken);
       // Per-step progress + cooperative cancel (D-E9-12): pct = stepIndex/totalSteps, note "t=… s".
       // Returning false stops the march after this step ⇒ a well-formed partial (cancelled = true).
-      auto onStep = [this, transientToken](int64_t stepIndex, int64_t totalSteps, double tS,
-                                           const cryo::plate::TransientStepScalars&) -> bool {
+      auto onStep = [this, transientToken, transientSeq](
+                        int64_t stepIndex, int64_t totalSteps, double tS,
+                        const cryo::plate::TransientStepScalars&) -> bool {
         const double pct =
             totalSteps > 0 ? static_cast<double>(stepIndex) / static_cast<double>(totalSteps) : 0.0;
         char note[48];
         std::snprintf(note, sizeof(note), "t = %.4g s", tS);
         publishProgress(pct, note, transientToken);
-        return !transientCancel_.load(std::memory_order_acquire);  // false ⇒ cancel
+        // Sequence-scoped cancel: continue iff no cancel at/after THIS job's submit has fired.
+        return transientCancelSeq_.load(std::memory_order_acquire) < transientSeq;
       };
 
       // Pool seeds (floodedPool / nucleatePool bath) need the SatTable built here — the worker owns

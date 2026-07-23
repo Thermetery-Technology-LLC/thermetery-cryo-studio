@@ -43,6 +43,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -210,10 +211,12 @@ class SolverThread {
   // The worker builds the pool SatTable when needed (floodedPool / nucleatePool bath — "the worker
   // owns props", the submitPlateAuto pattern; E0 modes need none), then runs
   // cryo::plate::runTransient with a per-step callback that (1) publishes token-tagged progress
-  // (pct = stepIndex/totalSteps, note "t = … s") and (2) returns false once requestTransientCancel()
-  // has fired — no mid-solve cancel exists (D-E9-12), so the running step completes and runTransient
-  // returns a well-formed PARTIAL result (cancelled = true), which still publishes. The cancel flag
-  // auto-clears on each submit. The steady plate/coupled/cycle paths are untouched.
+  // (pct = stepIndex/totalSteps, note "t = … s") and (2) returns false once a
+  // requestTransientCancel() issued AT OR AFTER this job's submit has fired — no mid-solve cancel
+  // exists (D-E9-12), so the running step completes and runTransient returns a well-formed
+  // PARTIAL result (cancelled = true), which still publishes. Cancellation is sequence-scoped
+  // (see requestTransientCancel below), so a fresh submit is never affected by a cancel aimed at
+  // an earlier march. The steady plate/coupled/cycle paths are untouched.
   void submitTransient(cryo::plate::TransientInput input, cryo::plate::TransientSpec spec,
                        std::optional<cryo::app::EngineJobToken> token = std::nullopt);
 
@@ -225,9 +228,18 @@ class SolverThread {
   // Poll (UI thread): the most recently finished transient march since the last call, or nullopt.
   std::optional<TransientDone> takeTransientResult();
 
-  // Cooperative cancel (UI thread): set the atomic the per-step callback polls. Idempotent; the
-  // running step completes and the march returns its partial result. Auto-cleared by the next
-  // submitTransient. No effect on any other mailbox.
+  // Cooperative cancel (UI thread). SEQUENCE-SCOPED (β-start N-2 discharge, delta-review NEW-1):
+  // cancels every transient march submitted AT OR BEFORE this call — the per-step callback of a
+  // march with submit sequence S polls `cancelSeq >= S`. The running step completes and the march
+  // returns its partial result. Idempotent. Properties the old clear-the-flag scheme lacked:
+  //  - cancel(A) → submit(B): B's sequence is newer than the recorded cancel, so B runs — the
+  //    N-2 un-cancel race (submit-time clear resurrecting A) AND its inverse (a stale cancel
+  //    killing B) are both structurally impossible;
+  //  - submit(B) → cancel before the worker captures B: the cancel records B's sequence, so B
+  //    still cancels at its first poll — no lost-cancel window at the job-capture point (the
+  //    reason this is a monotone sequence rather than the review's suggested capture-time clear;
+  //    same guarantee, no clears at all).
+  // No effect on any other mailbox.
   void requestTransientCancel();
 
   // -- scrub / re-march mailbox (E9/α) — coalescing (a scrub-drag sends many; only latest wins) --
@@ -358,14 +370,16 @@ class SolverThread {
   std::shared_ptr<const cryo::plate::TransientResult> doneTransientResult_;
   bool doneTransientCancelled_{false};
   std::optional<cryo::app::EngineJobToken> doneTransientToken_;
-  // NEW cooperative cancel (D-E9-12): the per-step callback returns false once this is set. Atomic
-  // so requestTransientCancel() can flip it from the UI thread mid-march. Cleared at
-  // submitTransient() time (UI thread) — which means an API-level cancel(A) → submit(B) before
-  // A's next poll would un-cancel A. Unreachable by every current caller (the shell's
-  // running-guard serializes submits; the CLI is synchronous; the ctest submits idle-only) and
-  // RECORDED as N-2: when β adds any second submitter, move the clear to the worker's
-  // job-capture point.
-  std::atomic<bool> transientCancel_{false};
+  // Cooperative cancel, sequence-scoped (D-E9-12; N-2/NEW-1 discharge at β start). Every
+  // submitTransient mints a monotonically increasing submit sequence (never reset, never
+  // reused); requestTransientCancel records the newest sequence at call time; a march with
+  // sequence S polls `transientCancelSeq_ >= S` between steps. NO clear exists anywhere, so the
+  // whole clear-timing bug class (submit-time un-cancel = N-2; capture-time lost-cancel) is
+  // structurally gone. Atomics: the cancel writes and the per-step polls cross threads without
+  // the mailbox lock; submits mutate pendingTransientSeq_ under m_ like the rest of the mailbox.
+  std::atomic<std::uint64_t> transientSubmitSeq_{0};  ///< newest minted submit sequence
+  std::atomic<std::uint64_t> transientCancelSeq_{0};  ///< cancel every march with seq <= this
+  std::uint64_t pendingTransientSeq_{0};              ///< sequence of the pending job (under m_)
 
   // scrub / re-march mailbox (E9/α) — coalescing; serviced from the retained replay context below
   bool hasScrubJob_{false};
