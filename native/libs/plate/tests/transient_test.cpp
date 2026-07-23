@@ -636,6 +636,314 @@ void testLimitReadouts() {
             "limit: seed already above ⇒ timeToLimitS = 0");
 }
 
+// ============================================================================================
+// E9/β — dynamic pool (D-E9β-1..10). COOLPROP-FREE: the flooded rig runs on a hand-built
+// synthetic (but physically plausible, monotone) SatTable, exactly as the module goldens
+// inject fake interpolators; the cycle hook is a deterministic stub. The REAL CoolProp cycle
+// path is gated by cryostudio::transient_cli + the coupled quasi-static consistency ctest.
+// ============================================================================================
+
+// Pseudo-R134a saturation table over [100, 800] kPa (33 knots): monotone Tsat(ln P), ideal-gas
+// vapor density, gently falling hfg — every column the pool model reads is plausible.
+cryo::SatTable synthTable(double pLo = 1.0e5, double pHi = 8.0e5, int knots = 33) {
+  cryo::SatTable t;
+  t.fluid = "SYNTH";
+  t.Pcrit = 4.06e6;
+  t.Tcrit = 374.2;
+  t.molarMass = 0.102;  // kg/mol
+  for (int i = 0; i < knots; ++i) {
+    const double P = pLo + (pHi - pLo) * static_cast<double>(i) / (knots - 1);
+    const double Tsat = 247.0 + 26.0 * std::log(P / 2.0e5);
+    t.P.push_back(P);
+    t.Tbubble.push_back(Tsat);
+    t.Tdew.push_back(Tsat);
+    const double hF = 200000.0 + 1300.0 * (Tsat - 247.0);
+    t.hF.push_back(hF);
+    t.hG.push_back(hF + (198000.0 - 40.0 * (Tsat - 247.0)));
+    t.rhoF.push_back(1350.0 - 3.0 * (Tsat - 247.0));
+    t.rhoG.push_back(P * 0.102 / (8.314 * Tsat));
+    t.muF.push_back(3.0e-4);
+    t.muG.push_back(1.1e-5);
+    t.kF.push_back(0.095);
+    t.kG.push_back(0.011);
+    t.cpF.push_back(1350.0);
+    t.cpG.push_back(900.0);
+    t.sigma.push_back(0.012);
+  }
+  return t;
+}
+
+// The sample-plate flooded rig (the plate-flooded golden's shape at a coarser voxel), with a
+// constant profile at `powerW` unless the caller replaces it.
+cp::TransientInput pooledRig(double powerW) {
+  cp::TransientInput in;
+  in.plate.mesh = cp::generateSamplePlate();
+  in.plate.voxelSize = 0.002;
+  in.plate.material = {"copper", 390, 8960.0, 385.0};
+  in.plate.hCoolant = 5000;   // unused in flooded mode
+  in.plate.Tcoolant = 250;    // unused in flooded mode
+  in.plate.wettedMode = cryo::WettedMode::FloodedPool;
+  in.plate.floodLevel = 0.5;
+  in.plate.floodVaporH = 40;
+  cryo::FloodedPoolSpec pool;
+  pool.refrigerant = "SYNTH";
+  pool.pressure = 350000.0;
+  in.plate.flooded = pool;
+  cryo::HeatSourceRect r;
+  r.x = 0.01;
+  r.y = 0.01;
+  r.w = 0.04;
+  r.d = 0.04;
+  r.power = powerW;
+  r.label = "die";
+  in.plate.load.sources.push_back(r);
+  in.profiles.push_back({"die", cp::constantProfile(powerW)});
+  return in;
+}
+
+cp::TransientSpec dynSpec(double durationS, double dtMaxS, int64_t macroK) {
+  cp::TransientSpec spec;
+  spec.durationS = durationS;
+  spec.step.dtMaxS = dtMaxS;
+  spec.pool.posture = cp::PoolPosture::Dynamic;
+  spec.pool.macroStepK = macroK;
+  return spec;
+}
+
+bool poolSeriesWellFormed(const cp::TransientResult& r) {
+  const std::size_t n = r.timeS.size();
+  return r.poolPressurePa.size() == n && r.poolTsatK.size() == n &&
+         r.poolLiquidMassKg.size() == n && r.poolLevelFraction.size() == n &&
+         r.poolQpoolW.size() == n && r.poolQevapPumpedW.size() == n;
+}
+
+void testPoolRefusals() {
+  // Dynamic posture on a non-pool rig refuses loudly (D-E9β-1).
+  cp::TransientInput e0 = lumpedRig();
+  cp::TransientSpec spec = lumpedSpec(2.0, 0.5);
+  spec.pool.posture = cp::PoolPosture::Dynamic;
+  const cp::TransientResult r = cp::runTransient(e0, spec);
+  ct::check(!r.ok && hasCode(r.warnings, "TRANSIENT_BAD_SPEC"),
+            "pool: dynamic + E0 rig refuses TRANSIENT_BAD_SPEC");
+  // macroStepK < 1 refuses.
+  cp::TransientInput pl = pooledRig(60.0);
+  cp::TransientSpec bad = dynSpec(2.0, 0.5, 0);
+  const cp::TransientResult r2 = cp::runTransient(pl, bad, {}, synthTable());
+  ct::check(!r2.ok && hasCode(r2.warnings, "TRANSIENT_BAD_SPEC"),
+            "pool: macroStepK 0 refuses TRANSIENT_BAD_SPEC");
+  // FROZEN posture on the same pool rig carries NO pool series (present-IFF).
+  cp::TransientSpec frozen;
+  frozen.durationS = 2.0;
+  frozen.step.dtMaxS = 0.5;
+  const cp::TransientResult rf = cp::runTransient(pl, frozen, {}, synthTable());
+  ct::check(rf.ok, "pool: frozen posture on the pool rig marches");
+  ct::check(rf.poolPressurePa.empty() && !rf.poolBoilOffKg.has_value(),
+            "pool: frozen posture carries NO pool series/readouts (present-IFF)");
+}
+
+void testPoolSealedDynamics() {
+  // Sealed vessel (no hook): plate heat pressurizes the pool and boils inventory off. The
+  // mass ledger closes exactly by construction (m tracked as m0 − Σ ṁ·Δτ); externally we pin
+  // the physical direction + the latent-share bound. The sample-plate pool is a few mL, so a
+  // sealed 10 W drive pressurizes on the ~100 kPa/s scale — the horizon stays inside the table.
+  const cp::TransientInput in = pooledRig(10.0);
+  const cp::TransientSpec spec = dynSpec(1.0, 0.1, 4);  // 10 steps, boundaries 4/8/10
+  const cp::TransientResult r = cp::runTransient(in, spec, {}, synthTable());
+  ct::check(r.ok, "pool sealed: march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  ct::check(poolSeriesWellFormed(r), "pool sealed: series 1:1 with timeS");
+  ct::check(hasCode(r.warnings, "TRANSIENT_POOL_NO_CYCLE"),
+            "pool sealed: TRANSIENT_POOL_NO_CYCLE badged");
+  // Pressure/Tsat climb monotonically (piecewise-constant per window); level/mass fall.
+  bool pMono = true, mMono = true;
+  for (std::size_t i = 1; i < r.poolPressurePa.size(); ++i) {
+    pMono = pMono && r.poolPressurePa[i] >= r.poolPressurePa[i - 1];
+    mMono = mMono && r.poolLiquidMassKg[i] <= r.poolLiquidMassKg[i - 1];
+  }
+  ct::check(pMono && r.poolPressurePa.back() > r.poolPressurePa.front(),
+            "pool sealed: pressure climbs under net heating");
+  ct::check(r.poolTsatK.back() > r.poolTsatK.front(), "pool sealed: Tsat climbs with pressure");
+  ct::check(mMono, "pool sealed: liquid inventory never rises (sealed, heating)");
+  ct::check(r.poolBoilOffKg.has_value() && *r.poolBoilOffKg > 0,
+            "pool sealed: net boil-off positive");
+  ct::check(r.poolPeakPressurePa.has_value() &&
+                *r.poolPeakPressurePa >= r.poolPressurePa.back(),
+            "pool sealed: peak pressure covers the final window's update");
+  // Latent-share sanity (gate a): 0 < boilOff < ∫Q_net dt / min(hfg) — the latent share
+  // cannot exceed the whole net energy (the rest warms the inventory along the sat line).
+  double eNetJ = 0;
+  for (std::size_t i = 1; i < r.timeS.size(); ++i)
+    eNetJ += r.poolQpoolW[i] * (r.timeS[i] - r.timeS[i - 1]);
+  const double hfgFloor = 150000.0;  // synthetic hfg stays well above this
+  ct::check(*r.poolBoilOffKg < eNetJ / hfgFloor,
+            "pool sealed: boil-off bounded by the net latent budget");
+  // Series-level ledger consistency: the inventory drop VISIBLE in the series never exceeds
+  // the total boil-off (the final window's share lands only in the readout).
+  ct::check(r.poolLiquidMassKg.front() - r.poolLiquidMassKg.back() <= *r.poolBoilOffKg + 1e-15,
+            "pool sealed: series inventory drop <= total boil-off ledger");
+  ct::check(!r.loopCapacityW.has_value() && !r.poolCapacityExceededDurationS.has_value(),
+            "pool sealed: no capacity readouts without a cycle");
+}
+
+void testPoolEquilibriumStub() {
+  // A stub loop that pumps EXACTLY the plate duty at any suction: Q_net ≈ 0 (CG-floor level),
+  // so the pool holds its seed state — the engine-level quasi-static consistency check (the
+  // CoolProp-backed v0.6 anchor rides the coupled ctest).
+  const double A = 60.0;
+  const cp::TransientInput in = pooledRig(A);
+  const cp::TransientSpec spec = dynSpec(2.0, 0.25, 4);
+  cp::PoolDynamics dyn;
+  dyn.cycleEval = [A](double, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = A;
+    ev.mdotKgS = 0.005;
+    return ev;
+  };
+  const cp::TransientResult r = cp::runTransient(in, spec, {}, synthTable(), nullptr, 0, &dyn);
+  ct::check(r.ok, "pool equilibrium: march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  ct::check(!hasCode(r.warnings, "TRANSIENT_POOL_NO_CYCLE"),
+            "pool equilibrium: no sealed-vessel badge with a hook");
+  const double P0 = r.poolPressurePa.front();
+  const double Pend = r.poolPressurePa.back();
+  ct::check(std::abs(Pend - P0) < 0.01 * P0,
+            "pool equilibrium: Q_pump == Q_pool holds the pool state (<1% drift)",
+            "P0 = " + std::to_string(P0) + " Pend = " + std::to_string(Pend));
+  ct::check(std::abs(*r.poolBoilOffKg) < 0.02 * r.poolLiquidMassKg.front(),
+            "pool equilibrium: negligible net boil-off at balance");
+}
+
+void testPoolCapacityBadge() {
+  // Capacity BELOW the duty: the overloaded windows badge the honesty anchor + the
+  // capacity-exceeded readout, and the pool climbs. (As the pool pressurizes, T_sat chases
+  // the wall and the plate→pool duty FALLS — physical throttling — so later windows may drop
+  // under x; the readout must reflect exactly the overloaded span.)
+  const double A = 10.0;
+  const cp::TransientInput in = pooledRig(A);
+  const cp::TransientSpec spec = dynSpec(1.0, 0.1, 4);
+  cp::PoolDynamics dyn;
+  dyn.cycleEval = [](double, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = 3.0;  // the loop pumps under a third of the duty
+    ev.mdotKgS = 0.002;
+    return ev;
+  };
+  dyn.capacityW = 5.0;  // stage-1 x below the ~10 W duty
+  const cp::TransientResult r = cp::runTransient(in, spec, {}, synthTable(), nullptr, 0, &dyn);
+  ct::check(r.ok, "pool capacity: march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  ct::check(hasCode(r.warnings, "TRANSIENT_POOL_RISING"),
+            "pool capacity: TRANSIENT_POOL_RISING badged when duty > x");
+  ct::check(r.loopCapacityW.has_value() && *r.loopCapacityW == 5.0,
+            "pool capacity: stage-1 x readout present");
+  ct::check(r.poolCapacityExceededEnterS.has_value() && *r.poolCapacityExceededEnterS == 0.0,
+            "pool capacity: exceeded from the first window");
+  ct::check(r.poolCapacityExceededDurationS.has_value() &&
+                *r.poolCapacityExceededDurationS > 0.0 &&
+                *r.poolCapacityExceededDurationS <= 1.0 + 1e-12,
+            "pool capacity: exceeded duration covers the overloaded span");
+  ct::check(r.poolPressurePa.back() > r.poolPressurePa.front(),
+            "pool capacity: the pool climbs while overloaded");
+}
+
+void testPoolByteReplay() {
+  // (c) dynamic-pool byte-replay across runs and thread counts, hook included.
+  const cp::TransientInput in = pooledRig(10.0);
+  const cp::TransientSpec spec = dynSpec(1.0, 0.1, 4);
+  cp::PoolDynamics dyn;
+  dyn.cycleEval = [](double P, double) {
+    cp::PoolCycleEval ev;
+    ev.ok = true;
+    ev.QevapW = 8.0 + (P - 350000.0) * 1e-5;  // pumps more at higher suction (monotone stub)
+    ev.mdotKgS = 0.003;
+    return ev;
+  };
+  const cp::TransientResult a = cp::runTransient(in, spec, {}, synthTable(), nullptr, 1, &dyn);
+  const cp::TransientResult b = cp::runTransient(in, spec, {}, synthTable(), nullptr, 4, &dyn);
+  ct::check(a.ok && b.ok, "pool replay: both marches ok");
+  compareResults(a, b, "pool replay threads 1-vs-4");
+  ct::check(sameDoubles(a.poolPressurePa, b.poolPressurePa) &&
+                sameDoubles(a.poolTsatK, b.poolTsatK) &&
+                sameDoubles(a.poolLiquidMassKg, b.poolLiquidMassKg) &&
+                sameDoubles(a.poolLevelFraction, b.poolLevelFraction) &&
+                sameDoubles(a.poolQpoolW, b.poolQpoolW) &&
+                sameDoubles(a.poolQevapPumpedW, b.poolQevapPumpedW),
+            "pool replay: pool series byte-equal across thread counts");
+  const cp::TransientResult c = cp::runTransient(in, spec, {}, synthTable(), nullptr, 1, &dyn);
+  compareResults(a, c, "pool replay run-vs-run");
+  ct::check(sameDoubles(a.poolPressurePa, c.poolPressurePa),
+            "pool replay: pool trajectory byte-equal across runs");
+}
+
+void testPoolRemarch() {
+  // (f) dynamic re-march: the stored ring frames AND a full seed-based replay must reproduce
+  // the march bit-for-bit; a stripped-to-seed result forces whole-trajectory window replay.
+  cp::TransientInput in = pooledRig(10.0);
+  // A pulse edge at t = 0.35 s forces an off-K boundary so windows are irregular.
+  in.profiles.clear();
+  in.profiles.push_back({"die", cp::stepProfile(10.0, 25.0, 0.35)});
+  const cp::TransientSpec spec = dynSpec(0.9, 0.1, 3);
+  const std::optional<cryo::SatTable> table = synthTable();
+  const cp::TransientResult r = cp::runTransient(in, spec, {}, table);
+  ct::check(r.ok, "pool remarch: march ok", r.error.value_or(""));
+  if (!r.ok) return;
+  ct::check(r.keyframes.size() > 2, "pool remarch: ring has interior frames");
+  // Every retained frame reproduces from the ring (exact hits) and from the SEED (full window
+  // replay via the stored pool trajectory) — byte-equal both ways.
+  cp::TransientResult seedOnly = r;
+  seedOnly.keyframes.assign(1, r.keyframes.front());  // strip to the seed frame
+  for (const cp::TransientKeyframe& kf : r.keyframes) {
+    const std::vector<double> viaRing = cp::remarchFieldAtStep(in, spec, r, kf.stepIndex, table);
+    const std::vector<double> viaSeed =
+        cp::remarchFieldAtStep(in, spec, seedOnly, kf.stepIndex, table);
+    ct::check(sameDoubles(viaRing, kf.T),
+              "pool remarch: ring frame reproduced at k=" + std::to_string(kf.stepIndex));
+    ct::check(sameDoubles(viaSeed, kf.T),
+              "pool remarch: seed replay byte-equal at k=" + std::to_string(kf.stepIndex));
+  }
+  // Non-boundary steps: nearest-boundary base and full seed replay agree bitwise.
+  for (int64_t k : {int64_t{1}, int64_t{5}, int64_t{7}}) {
+    const std::vector<double> nearBase = cp::remarchFieldAtStep(in, spec, r, k, table);
+    const std::vector<double> fromSeed = cp::remarchFieldAtStep(in, spec, seedOnly, k, table);
+    ct::check(!nearBase.empty() && sameDoubles(nearBase, fromSeed),
+              "pool remarch: base-invariant field at k=" + std::to_string(k));
+  }
+}
+
+void testPoolCancelPartial() {
+  // (e) cancel mid-dynamic-march: series + pool series truncate coherently.
+  const cp::TransientInput in = pooledRig(10.0);
+  const cp::TransientSpec spec = dynSpec(1.0, 0.1, 4);
+  const cp::TransientResult r = cp::runTransient(
+      in, spec,
+      [](int64_t stepIndex, int64_t, double, const cp::TransientStepScalars&) {
+        return stepIndex < 6;  // cancel AT step 6 (one boundary crossed at step 4)
+      },
+      synthTable());
+  ct::check(r.ok && r.cancelled, "pool cancel: ok partial, cancelled flag");
+  ct::check(r.timeS.size() == 7, "pool cancel: series = seed + 6 steps",
+            "got " + std::to_string(r.timeS.size()));
+  ct::check(poolSeriesWellFormed(r), "pool cancel: pool series truncated 1:1 with timeS");
+  ct::check(r.poolBoilOffKg.has_value(), "pool cancel: ledger readout present on a partial");
+}
+
+void testPoolRangeAbort() {
+  // Fail-closed table-range guard: a long sealed march must ABORT (partial, loud) when the
+  // climbing pool pressure reaches the table edge — never extrapolate.
+  const cp::TransientInput in = pooledRig(120.0);
+  const cp::TransientSpec spec = dynSpec(60.0, 0.5, 4);
+  const cp::TransientResult r = cp::runTransient(in, spec, {}, synthTable());
+  ct::check(!r.ok, "pool range: march aborts instead of extrapolating");
+  ct::check(hasCode(r.warnings, "TRANSIENT_POOL_RANGE") ||
+                hasCode(r.warnings, "TRANSIENT_POOL_DRYOUT"),
+            "pool range: abort is badged POOL_RANGE/POOL_DRYOUT");
+  ct::check(!r.timeS.empty() && poolSeriesWellFormed(r),
+            "pool range: partial series well-formed at the abort");
+  ct::check(r.error.has_value(), "pool range: error recorded");
+}
+
 }  // namespace
 
 int main() {
@@ -650,5 +958,14 @@ int main() {
   testRemarch();
   testCancel();
   testLimitReadouts();
+  // E9/β dynamic pool (D-E9β-10 a/c/e/f + refusal/badge coverage):
+  testPoolRefusals();
+  testPoolSealedDynamics();
+  testPoolEquilibriumStub();
+  testPoolCapacityBadge();
+  testPoolByteReplay();
+  testPoolRemarch();
+  testPoolCancelPartial();
+  testPoolRangeAbort();
   return ct::exitCode();
 }

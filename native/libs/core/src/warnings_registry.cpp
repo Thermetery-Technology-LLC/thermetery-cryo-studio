@@ -200,6 +200,12 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"TRANSIENT_CP_CONSTANT", {kInfo}, "native transient.cpp"},         // 300 K constant-cp honesty badge: timeToLimit reads LATE/optimistic below ~250 K (F-4)
       {"TRANSIENT_CSV_MALFORMED", {kCrit}, "native transient.cpp"},       // CSV compile refusal
       {"TRANSIENT_CSV_CLAMPED", {kWarn}, "native transient.cpp"},         // negative CSV powers clamped to 0
+      // E9/β dynamic pool (D-E9β-1..10):
+      {"TRANSIENT_POOL_RISING", {kWarn}, "native transient.cpp"},         // window duty > stage-1 capacity x: no equilibrium, pool must climb (honesty anchor)
+      {"TRANSIENT_POOL_NO_CYCLE", {kInfo}, "native transient.cpp"},       // dynamic pool without an attached cycle: sealed-vessel semantics (Q_pump = 0)
+      {"TRANSIENT_POOL_RANGE", {kCrit}, "native transient.cpp"},          // pool state left the SatTable span / update ill-conditioned: abort, partial (fail closed)
+      {"TRANSIENT_POOL_DRYOUT", {kCrit}, "native transient.cpp"},         // liquid inventory exhausted: film/transition regime is γ — abort, partial
+      {"TRANSIENT_PROFILE_INERT", {kWarn}, "native transient.cpp"},       // profile bound to a LOAD_OUTSIDE_PLATE-dropped source: silently inert no more (N-6)
   };
   return kRegistry;
 }

@@ -133,6 +133,50 @@ struct TransientFramesSpec {
   bool keepPeak{true};                    ///< Always retain the peak-Tj step's field.
 };
 
+// --- E9/β pool dynamics (D-E9β-1..6) --------------------------------------------------------
+
+/// D-E9β-1: the pool posture is a SPEC CHOICE. Frozen (DEFAULT) = the α behavior, byte-identical
+/// everywhere; Dynamic = the β quasi-static pool model (floodedPool rigs only — anything else
+/// refuses TRANSIENT_BAD_SPEC loudly).
+enum class PoolPosture : uint8_t { Frozen, Dynamic };
+
+inline constexpr int64_t kTransientDefaultMacroStepK = 8;
+
+struct TransientPoolSpec {
+  PoolPosture posture{PoolPosture::Frozen};
+  /// Cycle re-solve / BC-rebuild cadence: macro-window boundaries fall on every K-th schedule
+  /// step ∪ every forced node ∪ the horizon (a pure function of the schedule — D-E9β-3).
+  /// Absent ⇒ kTransientDefaultMacroStepK; must be >= 1.
+  std::optional<int64_t> macroStepK;
+};
+
+/// One quasi-static cycle evaluation at a pool state (D-E9β-6): what the attached loop pumps
+/// with its suction at `poolPressurePa`. ok=false ⇒ the evaluation could not bracket a strict
+/// operating point (treated as Q_pump = 0 for the window, capacity badges unaffected).
+struct PoolCycleEval {
+  bool ok{false};
+  double QevapW{0};   ///< Heat the loop absorbs at this suction, W.
+  double mdotKgS{0};  ///< Cold-loop mass flow at that operating point (Zivi x_char), kg/s.
+};
+
+/// Caller-built hook: f(poolPressurePa, warmStartQW) → PoolCycleEval. MUST be deterministic
+/// (byte-replay marches through it twice). libs/plate stays CoolProp-free — the app/CLI builds
+/// this from the native coupled machinery (cryo::coupled::transient_pool). The hook is NEVER
+/// invoked by remarchFieldAtStep (re-marches replay the stored pool trajectory).
+using PoolCycleHook =
+    std::function<PoolCycleEval(double poolPressurePa, double warmStartQW)>;
+
+/// Cycle-coupling context for a DYNAMIC march (D-E9β-6). Null/absent hook ⇒ sealed-vessel
+/// semantics (Q_pump = 0, badged TRANSIENT_POOL_NO_CYCLE).
+struct PoolDynamics {
+  PoolCycleHook cycleEval;
+  /// Stage-1 loop capacity ceiling x (STRICT v0.6 feasibility predicate), W. Present ⇒ the
+  /// TRANSIENT_POOL_RISING regime badge + capacity-exceeded window readout are armed.
+  std::optional<double> capacityW;
+  /// Stage-1 turndown floor, W (the inversion domain's lower clamp).
+  std::optional<double> turndownFloorW;
+};
+
 struct TransientSpec {
   double durationS{0};  ///< March horizon, s (> 0, finite).
   TransientStepSpec step;
@@ -143,6 +187,9 @@ struct TransientSpec {
   /// D-E9-5 structural ceiling on totalSteps × total grid cells (memory × time). Absent ⇒
   /// kTransientDefaultMaxStepCellProduct; exceeding REFUSES (TRANSIENT_STEP_LIMIT).
   std::optional<int64_t> maxStepCellProduct;
+  /// E9/β (D-E9β-1): pool posture + macro cadence. Default-constructed ⇒ FROZEN ⇒ the α
+  /// behavior byte-identical.
+  TransientPoolSpec pool;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -159,6 +206,10 @@ struct TransientSchedule {
   std::vector<cryo::SimWarning> warnings;
   std::vector<double> timeS;
   std::vector<uint8_t> forcedNode;  ///< 1:1 with timeS.
+  /// E9/β (D-E9β-3): macro-window boundary flags, 1:1 with timeS — every K-th step ∪ forced
+  /// nodes ∪ the final step. Populated IFF spec.pool.posture == Dynamic (EMPTY for frozen —
+  /// the α schedule shape is untouched).
+  std::vector<uint8_t> macroBoundary;
   int64_t totalSteps{0};            ///< == timeS.size().
 };
 
@@ -243,9 +294,26 @@ struct TransientResult {
                                          ///< measure); absent when no limit given.
   std::optional<double> timeToCHFS;      ///< First chfRatio ≥ 1 (linear interp); absent when
                                          ///< never reached / not evaluable.
+  // --- E9/β pool-state series (D-E9β-7). Present-IFF spec.pool.posture == Dynamic (EMPTY
+  // vectors / absent optionals otherwise — the present-IFF rule keeps frozen dumps byte-
+  // identical to α). 1:1 with timeS; each row carries the state of the macro window CONTAINING
+  // that step (piecewise-constant — the honest representation of the piecewise-frozen scheme).
+  std::vector<double> poolPressurePa;
+  std::vector<double> poolTsatK;
+  std::vector<double> poolLiquidMassKg;   ///< swelled-column inventory m (the E4/P3 quantity)
+  std::vector<double> poolLevelFraction;  ///< level over the solid z-extent, 0..1
+  std::vector<double> poolQpoolW;         ///< plate→pool heat, the window average Q̄_pool
+  std::vector<double> poolQevapPumpedW;   ///< capacity-at-state: what the loop pumps at this suction
+  std::optional<double> poolBoilOffKg;       ///< Σ ṁ·Δτ over the march (net; exact ledger)
+  std::optional<double> poolPeakPressurePa;  ///< max pool pressure reached (incl. final window)
+  std::optional<double> loopCapacityW;       ///< stage-1 x (present IFF supplied via PoolDynamics)
+  std::optional<double> poolCapacityExceededEnterS;    ///< first window start with Q̄_pool > x
+  std::optional<double> poolCapacityExceededDurationS; ///< Σ window lengths with Q̄_pool > x
   /// The keyframe ring: decimated under frames.budgetBytes; ALWAYS retains the seed (step 0),
   /// every forced-node step (budget permitting — breakpoints thin deterministically only when
-  /// they alone exceed the budget), and the peak-Tj step. Ascending stepIndex.
+  /// they alone exceed the budget), and the peak-Tj step. Ascending stepIndex. DYNAMIC marches
+  /// (D-E9β-8) restrict ring frames to MACRO-BOUNDARY steps (the peak frame excepted — it is
+  /// servable exactly but is never a re-march base).
   std::vector<TransientKeyframe> keyframes;
   /// Full finalized plate result at the LAST COMPLETED step (the finalizeResult decoration —
   /// Tmax/TbaseAvg/Rjc/energyBalance/contactSources — at the final marched field and powers).
@@ -273,19 +341,24 @@ struct TransientResult {
 /// `table` is required by the pool seeds exactly as simulatePlate requires it. `backend` null ⇒
 /// a fresh CPU-f64 backend; `threadCount` steers the conduction parallel-for width ONLY (D-N5 —
 /// the result is byte-identical at any value).
+/// `poolDyn` (E9/β, D-E9β-6): cycle-coupling context consumed ONLY when spec.pool.posture ==
+/// Dynamic — null there means a sealed vessel (Q_pump = 0, badged). Ignored entirely for
+/// frozen marches (α behavior byte-identical).
 TransientResult runTransient(const TransientInput& input, const TransientSpec& spec,
                              const TransientStepCallback& perStep = {},
                              const std::optional<cryo::SatTable>& table = std::nullopt,
                              cryo::conduction::ConductionBackend* backend = nullptr,
-                             int threadCount = 0);
+                             int threadCount = 0, const PoolDynamics* poolDyn = nullptr);
 
 /// Deterministic scrub re-march (D-E9-12): reproduce step k's FULL f64 field (series index k;
 /// 0 = seed) from the nearest keyframe at/below k, byte-equal to the original march's field at
-/// k. A pure function of (input, spec, table, result.keyframes, k) — it rebuilds the prep, the
-/// frozen seed BC (pool rigs re-run their seed, so pass the SAME `table` the march used), and
-/// the schedule, then marches keyframe→k. Byte-equality holds for the same backend kind (D-N5
-/// covers thread counts; CPU-vs-GPU is tolerance territory). Returns empty on invalid k / no
-/// keyframe at/below k / a rig that no longer preps.
+/// k. A pure function of (input, spec, table, result, k) — it rebuilds the prep, the frozen
+/// seed BC (pool rigs re-run their seed, so pass the SAME `table` the march used), and the
+/// schedule, then marches keyframe→k. DYNAMIC marches (D-E9β-8) REPLAY the stored pool-state
+/// series for the per-window BC rebuilds — the cycle hook is never invoked, and the base frame
+/// snaps to the nearest window-start keyframe at/below k. Byte-equality holds for the same
+/// backend kind (D-N5 covers thread counts; CPU-vs-GPU is tolerance territory). Returns empty
+/// on invalid k / no usable keyframe / a rig that no longer preps.
 std::vector<double> remarchFieldAtStep(const TransientInput& input, const TransientSpec& spec,
                                        const TransientResult& result, int64_t k,
                                        const std::optional<cryo::SatTable>& table = std::nullopt,
