@@ -35,18 +35,38 @@ FP parity is gated). See `CLAUDE.md` for the full mirror-discipline contract.
   F3 full CFD, out of scope). F-numbers (physics fidelity) are distinct from E-numbers
   (execution epics below) despite sharing digits.
 - [`docs/PLAN-v2.md`](docs/PLAN-v2.md) — the dated planning ledger of record; per-epic kickoff
-  docs live alongside it (`docs/PLAN-E1-native.md` … `docs/PLAN-E6-kickoff.md`), and
-  command-verified status tables live under [`docs/design/`](docs/design/).
+  docs live alongside it (`docs/PLAN-E1-native.md` … `docs/PLAN-E9-transient.md`) next to the
+  version-milestone ledgers (`docs/PLAN-v0.4-batch.md`, `PLAN-v0.5-coupled.md`,
+  `PLAN-v0.6-two-stage.md`), and command-verified status tables live under
+  [`docs/design/`](docs/design/).
 
 ## Status
 
-Execution epics **E1–E4 are CLOSED** (E1: plate per-channel march; E2: the native app shell +
-CHT lab; E3: native GUI parity with the web app; E4: cold-plate mesh-import + flooded-pool
-evaporator support). **E5** (engine-side contact-resistance modeling for heat-source loads) is
-**ACTIVE** — phase α (decoration-only contact resistance) is done, phases β (materials table +
-stack calculator) and γ (solve-for-power under a junction-temperature limit) are not started.
+The latest release is **0.7.1**. Execution epics **E1–E5, E7, and E8 are CLOSED** and **E9 has
+shipped**:
+
+- **E1** — plate per-channel two-phase march (the F1 cold-plate).
+- **E2** — native app shell + CHT lab (`cryostudio.exe`, C++20 / Vulkan / Dear ImGui).
+- **E3** — native GUI parity with the web app.
+- **E4** — cold-plate mesh-import + flooded-pool evaporator support.
+- **E5** — engine-side contact-resistance for heat-source loads: phase α (decoration-only
+  contact resistance), β (provenanced materials table + stack calculator), and γ
+  (solve-for-power under a junction-temperature limit) are all landed.
+- **E7** — non-cycle Plate Lab cooling modes: LN₂ / dry-ice baths, single-phase waterblock,
+  TEC / Peltier stage, two-phase immersion, and (EXPERIMENTAL) sCO₂ supercritical channels.
+- **E8** — meshed IHS: spreading-resolved contact stacks fused into the plate at voxelization.
+- **E9** — transient thermal ("time as a variable"): the plate transient march, a dynamic pool
+  inventory / boil-off model with quasi-static loop re-solves, and an EXPERIMENTAL reduced-order
+  refrigerant-side + film-boiling regime. Shipped across the **0.7.x** line (0.7.1 adds ten
+  Plate Lab usability quick-wins).
+
 **E6** (inverse system identification — fitting the cycle solver to a measured operating point)
-is drafted, pending sign-off. See `docs/PLAN-v2.md` for the current ledger.
+remains **drafted, pending sign-off**.
+
+Between epics, three release batches landed on their own ledgers: **0.4.x** (correctness + 3D-view
+polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop
+capacity), and **0.6.0** (two-stage solve-for `p = min(x, y)`). See `docs/PLAN-v2.md` and the
+per-epic status tables under [`docs/design/`](docs/design/) for the command-verified detail.
 
 ## Development
 
