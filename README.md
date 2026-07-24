@@ -42,7 +42,7 @@ FP parity is gated). See `CLAUDE.md` for the full mirror-discipline contract.
 
 ## Status
 
-The latest release is **0.7.1**. Execution epics **E1–E5, E7, and E8 are CLOSED** and **E9 has
+The latest release is **0.7.2**. Execution epics **E1–E5, E7, and E8 are CLOSED** and **E9 has
 shipped**:
 
 - **E1** — plate per-channel two-phase march (the F1 cold-plate).
@@ -58,7 +58,7 @@ shipped**:
 - **E9** — transient thermal ("time as a variable"): the plate transient march, a dynamic pool
   inventory / boil-off model with quasi-static loop re-solves, and an EXPERIMENTAL reduced-order
   refrigerant-side + film-boiling regime. Shipped across the **0.7.x** line (0.7.1 adds ten
-  Plate Lab usability quick-wins).
+  Plate Lab usability quick-wins; 0.7.2 is a release-infrastructure patch — no engine change).
 
 **E6** (inverse system identification — fitting the cycle solver to a measured operating point)
 remains **drafted, pending sign-off**.
