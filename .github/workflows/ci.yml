@@ -37,7 +37,9 @@ jobs:
         run: npm run lint
 
       - name: Test
-        run: npx vitest run
+        # `npm test` (not `npx vitest run`) so cloud agrees with local about the
+        # `pretest` typecheck — a red `tsc -b` must not be able to pass the test step.
+        run: npm test
 
       - name: Bench CLI smoke (plain-Node entry point, example fixtures)
         run: >

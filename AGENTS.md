@@ -23,7 +23,13 @@ npm run lint                  # oxlint
 npm run goldens:check         # byte-compare all golden fixtures (see Validation below)
 npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
 npm run goldens:modules:check # per-module port-parity fixtures
+npm run gates:web             # web CORRECTNESS battery in gate order (typecheck→lint→test→goldens); ~15 min
 ```
+
+`npm test` alone does not typecheck (vitest transpiles without checking), which is how a type error
+confined to a test file sat red on `main` — `pretest` now runs `tsc -b` for exactly that reason. Run
+`gates:web` before closing a gate. It is the CORRECTNESS half only: `check:licenses`, `build`,
+`check:bundle` and `bench:validate` run CI-side (`.github/workflows/ci.yml`).
 
 Native (PowerShell; the only local compiler is w64devkit GCC — **PATH must include the
 toolchain bin in a shell whose children inherit it**, or g++ dies with `cannot execute 'as'`):
