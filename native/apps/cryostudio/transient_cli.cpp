@@ -27,13 +27,20 @@
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"        // generateSamplePlate
 #include "cryo/plate/transient.hpp"   // TransientInput/TransientSpec/runTransient/remarch
-#include "golden.hpp"                 // cryo_test_support: ownership ledger + fixture loaders
 #include "plate_import.hpp"           // importStlIntoApp
 #include "solver_thread.hpp"          // preparePlateRun (CoolProp-gated pool seed table)
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/props.hpp"
 #include "transient_pool_context.hpp"  // E9/β: the SHARED dynamic-pool run-context builder
+#endif
+
+// cryo_test_support is linked ONLY under CRYO_BUILD_TESTS AND CRYO_BUILD_COOLPROP (see
+// apps/cryostudio/CMakeLists.txt), so this include — and everything in the golden-family gate
+// that speaks ct:: — must be guarded or the app stops compiling COOLPROP-off (D-E3-5). Same
+// posture as cycle_cli.cpp's --check-golden arm.
+#ifdef CRYO_HAVE_TEST_SUPPORT
+#include "golden.hpp"  // cryo_test_support: ownership ledger + fixture loaders
 #endif
 
 namespace cryostudio {
@@ -231,6 +238,11 @@ double seriesMaxAbsDiff(const std::vector<double>& a, const std::vector<double>&
   return worst;
 }
 
+// The D-E9β-libm tolerance-fallback helpers below are reached ONLY from the golden-family gate,
+// so they share its CRYO_HAVE_TEST_SUPPORT guard (unguarded, they are -Wunused-function under
+// the COOLPROP-off preset).
+#ifdef CRYO_HAVE_TEST_SUPPORT
+
 // D-E9β-libm: is this box the designated byte-reference (the machine whose OS libm froze the
 // goldens)? Only there does a floodedPool case demand strict byte-identity; elsewhere its
 // transcendental-seeded floats fall back to the numeric-tolerance compare below. Truthy = present
@@ -329,6 +341,7 @@ bool jsonNumericClose(const nlohmann::json& a, const nlohmann::json& b, double r
   }
   return true;
 }
+#endif  // CRYO_HAVE_TEST_SUPPORT
 
 }  // namespace
 
@@ -398,6 +411,7 @@ std::vector<cryo::plate::SourceProfile> lowerTransientProfiles(
 // an existing file is never overwritten — regeneration means deliberately deleting the stale
 // file in the same commit that bumps E9_ENGINE_VERSION).
 // ============================================================================================
+#ifdef CRYO_HAVE_TEST_SUPPORT
 namespace {
 
 // Parse the sample-plate case input (the family's fixed rig shape). F-7 (discharged at the β
@@ -710,6 +724,16 @@ int runTransientGoldensCommand(const Options& opts) {
   }
   return ct::exitCode();
 }
+#else
+// COOLPROP-off / tests-off build: the gate's fixture loaders and check/fail state live in
+// cryo_test_support, which is not linked here. Refuse loudly rather than silently passing.
+int runTransientGoldensCommand(const Options&) {
+  std::fprintf(stderr,
+               "transient-goldens: --check-transient-goldens requires a CRYO_BUILD_TESTS + "
+               "CRYO_BUILD_COOLPROP build (cryo_test_support not linked)\n");
+  return 1;
+}
+#endif  // CRYO_HAVE_TEST_SUPPORT
 
 int runTransientCommand(const Options& opts) {
   if (opts.openPath.empty()) {

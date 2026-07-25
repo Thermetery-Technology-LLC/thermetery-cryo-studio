@@ -620,9 +620,16 @@ if(CRYO_BUILD_TESTS)
   # (native self-goldens — the N6 layout-golden precedent); the constant-profile case
   # additionally tie-backs its marched final field against the wasm-cpu steady fixture.
   # Regenerate deliberately via --gen-transient-goldens (writes MISSING expected only).
-  # COOLPROP-free (the family rig is E0 samplePlate).
-  add_test(NAME "cryostudio::transient_golden" COMMAND cryostudio --check-transient-goldens)
-  set_tests_properties("cryostudio::transient_golden" PROPERTIES LABELS "app;plate")
+  #
+  # REQUIRES CoolProp: the family stopped being COOLPROP-free when E9β/γ added the two
+  # floodedPool cases (plate-e9-dynpool-pulse, plate-e9-gamma-film), whose pool seed needs a
+  # satTable — and the gate's fixture loaders live in cryo_test_support, linked only under
+  # CRYO_BUILD_TESTS AND CRYO_BUILD_COOLPROP. Registered unguarded it went red on the
+  # COOLPROP-off preset the moment that preset compiled again (D-E3-5).
+  if(CRYO_BUILD_COOLPROP)
+    add_test(NAME "cryostudio::transient_golden" COMMAND cryostudio --check-transient-goldens)
+    set_tests_properties("cryostudio::transient_golden" PROPERTIES LABELS "app;plate;coolprop")
+  endif()
 
   # N6 Builder layout goldens: headless (no window/Vulkan) layoutGraph dump through the
   # embedded font atlas, byte-gated against the committed goldens (native self-goldens — they
