@@ -40,10 +40,25 @@ from `src/store/demos.ts` + `compileGraph()` (E3/N5.1) — see
 
 `determinismGuard.test.ts` enforces the mechanism behind that sentence: it
 statically scans every non-test source file under
-`src/engine/{cycle,plate,worker,validation}` and fails the build if
-`Date.now`, `Math.random`, or `navigator.hardwareConcurrency` appears outside
-a comment. The ledger's byte-goldens only mean anything if nothing in the
+`src/engine/{cycle,plate,worker,validation,coupled}`, plus `src/engine/format.ts`
+and the two mirrored presentation-math modules
+`src/ui/platelab/{slice,streamlines}.ts`, and fails the build if `Date.now`,
+`Math.random`, `navigator.hardwareConcurrency`, or a host-locale-dependent
+formatter (`toLocale*`, or `Intl.` at a call site) appears outside a comment. The ledger's byte-goldens only mean anything if nothing in the
 solver or generator's output path can vary run to run.
+
+The locale tokens are there because the fixtures byte-serialize warning
+MESSAGES, not just numbers: `toLocaleString()` with no locale argument renders
+`1,000,000,000` on an en-US host and `1.000.000.000` on a de-DE one, which
+makes a committed fixture reproducible only on the machine that froze it (it
+did — see `voxelize-oversized-grid`). An explicit locale tag is not a sufficient
+fix in engine code either: a Node built `--without-intl` degrades
+`toLocaleString` to `String(n)` whatever tag is passed, ICU/CLDR revisions move
+the bytes of option-bearing formats between Node majors, and the C++ mirror has
+no `Intl` at all. Engine-authored strings
+format counts through `formatCount` (`src/engine/format.ts`), pure string
+arithmetic that mirrors `groupInteger` in `native/libs/app/src/units.cpp`; the
+`Intl` lane belongs to the presentation boundary (`src/ui/units.ts`).
 
 ## Regeneration procedure
 
