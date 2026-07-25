@@ -987,7 +987,17 @@ CsvProfileOutcome compileCsvProfile(const std::string& csvText, double durationS
 
   // Deterministic canonical resample onto t_k = k·dtResampleS (+ the exact durationS end).
   // Node times are PRODUCTS, never accumulated; values use the one left-continuous evaluator.
-  const int64_t K = static_cast<int64_t>(std::ceil(durationS / dtResampleS));
+  // Same unguarded-cast class as buildTransientSchedule: durationS and dtResampleS are each
+  // validated finite and > 0 above, but their RATIO is not. durationS = 1e300 with
+  // dtResampleS = 1e-300 gives +inf, and narrowing that to int64_t is UB — which then feeds
+  // `reserve`, so the failure is a throw from deep inside the compiler rather than a refusal.
+  const double resampleCount = std::ceil(durationS / dtResampleS);
+  if (!std::isfinite(resampleCount) || !(resampleCount >= 1.0) ||
+      resampleCount > static_cast<double>(kTransientDefaultMaxSteps))
+    return refuse("transient CSV: durationS / dtResampleS resamples to " +
+                  std::to_string(resampleCount) + " rows (limit " +
+                  std::to_string(kTransientDefaultMaxSteps) + ") — coarsen dtResampleS.");
+  const int64_t K = static_cast<int64_t>(resampleCount);
   PowerProfile res;
   res.breakpoints.reserve(static_cast<std::size_t>(K) + 1);
   for (int64_t k = 0; k < K; ++k) {
@@ -1073,7 +1083,26 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
   for (double bEnd : nodes) {
     const double len = bEnd - a;
     if (!(len > 0)) continue;  // exact-duplicate guard (unique() above should prevent this)
-    const int64_t n = static_cast<int64_t>(std::ceil(len / spec.step.dtMaxS));
+    // The substep count must be checked BEFORE the cast, not after: len/dtMaxS can exceed
+    // INT64_MAX (narrowing that to int64_t is UB — x86-64 lowers it to cvttsd2si, yielding
+    // INT64_MIN) or underflow to +0.0 (n == 0, fully defined IEEE-754). In BOTH cases the emit
+    // loop below runs zero times, so this segment contributes no node at all; with the default
+    // refineAfterBreakpoint = 0 the refinement loop is skipped too, and both maxSteps refusals
+    // live INSIDE those loops. The old code therefore returned ok = true with totalSteps = 0 (or,
+    // with interior breakpoints, a schedule that silently stops at the last breakpoint instead of
+    // durationS) — contradicting transient.hpp's "Exceeding REFUSES … never a silent truncation",
+    // and non-monotonic: just under 2^63 refused loudly while just over reported success.
+    const double substeps = std::ceil(len / spec.step.dtMaxS);
+    if (!std::isfinite(substeps) || !(substeps >= 1.0))
+      return refuse("TRANSIENT_BAD_SPEC",
+                    "transient: durationS / step.dtMaxS is degenerate (the segment would emit no "
+                    "step) — check both values.");
+    if (substeps > static_cast<double>(maxSteps))
+      return refuse("TRANSIENT_STEP_LIMIT",
+                    "transient: the schedule exceeds step.maxSteps (" +
+                        std::to_string(maxSteps) +
+                        ") — raise maxSteps explicitly or coarsen dtMaxS.");
+    const int64_t n = static_cast<int64_t>(substeps);
     const double segDt = len / static_cast<double>(n);
     for (int e = refine; e >= 1; --e) {
       const double t = a + std::ldexp(segDt, -e);
@@ -1097,6 +1126,13 @@ TransientSchedule buildTransientSchedule(const TransientInput& input, const Tran
     }
     a = bEnd;
   }
+
+  // Belt-and-braces: an empty schedule must never be reported ok. The pre-cast guard above makes
+  // this unreachable (durationS > 0 always yields one segment of positive length), but a silent
+  // zero-step "success" is the exact failure mode this gate exists to prevent, so assert it here
+  // rather than trusting the loop above to stay correct.
+  if (s.timeS.empty())
+    return refuse("TRANSIENT_BAD_SPEC", "transient: the schedule emitted no steps.");
 
   // Strict-ascent invariant (review F-2): every emitted node must strictly advance the clock
   // (t[0] > 0, t[i] > t[i-1]). Refinement inserts t = a + ldexp(segDt, -e); when

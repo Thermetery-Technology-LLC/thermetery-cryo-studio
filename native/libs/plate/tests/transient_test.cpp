@@ -192,6 +192,61 @@ void testSchedule() {
   sliverSpec.step.refineAfterBreakpoint = std::nullopt;
   s = cp::buildTransientSchedule(sliver, sliverSpec);
   ct::check(s.ok, "schedule: the sliver segment without refinement still builds", s.error);
+
+  // An out-of-range substep count must REFUSE, never emit an empty schedule reported ok. The
+  // count is ceil(len / dtMaxS); durationS and dtMaxS are each validated finite and > 0, but
+  // their RATIO was not, and both maxSteps refusals live inside the emit loops — so a segment
+  // that emits zero iterations slipped past every guard.
+  //
+  // (i) Overflow: the ratio exceeds INT64_MAX, so the cast is UB (INT64_MIN on x86-64) and
+  //     `for (i = 1; i <= n; ++i)` runs zero times.
+  cp::TransientSpec huge;
+  huge.durationS = 1e19;  // just over 2^63 substeps at dtMaxS = 1
+  huge.step.dtMaxS = 1.0;
+  s = cp::buildTransientSchedule(lumpedRig(), huge);
+  ct::check(!s.ok, "schedule: an over-2^63 substep count refuses (no empty ok schedule)", s.error);
+  ct::check(s.timeS.empty() && s.totalSteps == 0,
+            "schedule: the refused over-2^63 spec emits no steps");
+  // Monotonicity: just UNDER the cast limit already refused loudly via maxSteps; just over must
+  // not report success. Both directions now refuse, so the boundary is no longer a cliff.
+  cp::TransientSpec nearlyHuge;
+  nearlyHuge.durationS = 9.0e18;
+  nearlyHuge.step.dtMaxS = 1.0;
+  s = cp::buildTransientSchedule(lumpedRig(), nearlyHuge);
+  ct::check(!s.ok && hasCode(s.warnings, "TRANSIENT_STEP_LIMIT"),
+            "schedule: just under the cast limit still refuses via maxSteps", s.error);
+
+  // (ii) Underflow: the ratio rounds to +0.0 by IEEE-754, so ceil gives 0 and n == 0.
+  cp::TransientSpec tiny;
+  tiny.durationS = 1e-300;
+  tiny.step.dtMaxS = 1e300;
+  s = cp::buildTransientSchedule(lumpedRig(), tiny);
+  ct::check(!s.ok && hasCode(s.warnings, "TRANSIENT_BAD_SPEC"),
+            "schedule: an underflowing substep ratio refuses TRANSIENT_BAD_SPEC", s.error);
+
+  // (iii) The worse-in-kind variant: with an interior breakpoint, the early segments emit
+  //       normally and only the over-long FINAL segment emits nothing — so the old code returned
+  //       ok with a schedule that silently stopped at the last breakpoint instead of durationS.
+  cp::TransientInput stops = lumpedRig();
+  stops.profiles.clear();
+  stops.profiles.push_back({"block", cp::PowerProfile{{{0.0, 1.0}, {1.0, 2.0}}}});
+  cp::TransientSpec stopsSpec;
+  stopsSpec.durationS = 1e19;
+  stopsSpec.step.dtMaxS = 1.0;
+  s = cp::buildTransientSchedule(stops, stopsSpec);
+  ct::check(!s.ok && hasCode(s.warnings, "TRANSIENT_STEP_LIMIT"),
+            "schedule: a truncating final segment refuses instead of stopping short", s.error);
+  // NOTE the partial nodes from the first segment are still in `s.timeS` — refuse() does not
+  // unwind them, and ok = false is the contract. What matters is that this no longer returns
+  // ok = true with a schedule whose last node is the breakpoint at 1.0 rather than durationS.
+  ct::check(!s.ok, "schedule: the truncating spec is never reported ok");
+
+  // The CSV resample shares the unguarded-cast shape: the ratio feeds a `reserve`, so before the
+  // guard the failure was a throw from inside the allocator rather than a refusal.
+  ct::check(!cp::compileCsvProfile("0,1\n1,2\n", 1e300, 1e-300).ok,
+            "csv: an unrepresentable resample count refuses");
+  ct::check(cp::compileCsvProfile("0,1\n1,2\n", 2.0, 0.5).ok,
+            "csv: an ordinary resample count still compiles");
 }
 
 // --------------------------------------------------------------------------------------------
