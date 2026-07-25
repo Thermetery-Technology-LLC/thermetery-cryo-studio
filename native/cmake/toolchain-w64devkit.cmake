@@ -1,14 +1,19 @@
 # Toolchain file for the local w64devkit GCC (the only compiler on this box) and the
 # CI-fetched w64devkit. Compilers are resolved from CRYO_TOOLCHAIN_ROOT (env var),
-# defaulting to C:/Users/Administrator/tools/native-toolchain.
+# defaulting to D:/cryo-toolchain (the box root; it holds w64devkit/, glslang/, node/, gh/).
 #
 # Used by the dev-w64devkit{,-debug} and ci-gcc presets.
+#
+# The default below is what a fresh clone with no env var hits, so it must be a real path: a
+# wrong root fails configure with "CMAKE_CXX_COMPILER ... is not a full path to an existing
+# compiler tool". CRYO_TOOLCHAIN_ROOT is cached WITHOUT FORCE, so a failed configure bakes the
+# stale value into CMakeCache.txt — delete the build dir before retrying.
 
 # CRYO_TOOLCHAIN_ROOT: env var wins; else the box default.
 if(DEFINED ENV{CRYO_TOOLCHAIN_ROOT})
   set(CRYO_TOOLCHAIN_ROOT "$ENV{CRYO_TOOLCHAIN_ROOT}" CACHE PATH "w64devkit toolchain root")
 else()
-  set(CRYO_TOOLCHAIN_ROOT "C:/Users/Administrator/tools/native-toolchain" CACHE PATH "w64devkit toolchain root")
+  set(CRYO_TOOLCHAIN_ROOT "D:/cryo-toolchain" CACHE PATH "w64devkit toolchain root")
 endif()
 
 set(_w64bin "${CRYO_TOOLCHAIN_ROOT}/w64devkit/bin")

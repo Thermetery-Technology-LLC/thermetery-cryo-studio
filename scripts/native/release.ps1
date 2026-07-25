@@ -58,7 +58,7 @@ function Step([string]$msg) { Write-Host "release: $msg" -ForegroundColor Cyan }
 # ---- roots + toolchain ----------------------------------------------------------------------
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir '..\..')).Path
-$toolRoot = if ($env:CRYO_TOOLCHAIN_ROOT) { $env:CRYO_TOOLCHAIN_ROOT } else { 'C:\Users\Administrator\tools\native-toolchain' }
+$toolRoot = if ($env:CRYO_TOOLCHAIN_ROOT) { $env:CRYO_TOOLCHAIN_ROOT } else { 'D:\cryo-toolchain' }
 if (-not (Test-Path (Join-Path $toolRoot 'w64devkit\bin\g++.exe'))) { Fail "toolchain not found at $toolRoot" }
 $env:PATH = (Join-Path $toolRoot 'w64devkit\bin') + ';' + $env:PATH
 $env:CRYO_TOOLCHAIN_ROOT = $toolRoot
