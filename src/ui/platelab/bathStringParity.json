@@ -10,11 +10,13 @@
     "src/ui/platelab/ViewportHud.tsx",
     "src/domain/plate/designPresets.ts",
     "src/engine/plate/contactMaterials.ts",
-    "src/ui/platelab/SliceView.tsx"
+    "src/ui/platelab/SliceView.tsx",
+    "src/ui/platelab/ResultsPanel.tsx"
   ],
   "nativeSources": [
     "plate_panel_model.cpp",
     "results_panel_model.cpp",
+    "results_panel.cpp",
     "controls_panel.cpp",
     "loadmap_editor.cpp",
     "geometry_panel.cpp",
@@ -185,6 +187,16 @@
     "on IHS",
     "IHS slab thickness (the mesh grows down by ceil(t/dx) layers)",
     "This source is edge-flush with the IHS slab and may refuse at this voxel size — nudge it ≥ dx/2 inboard or grow the slab.",
-    "source outside the IHS footprint"
+    "source outside the IHS footprint",
+    "Critical warnings",
+    "Plate solve failed",
+    "Junction estimate",
+    "Contact stack (junction)",
+    "Flooded level (from charge)",
+    "Refrigerant channels",
+    "Apply duty + ΔP to loop",
+    "ṁ (g/s)",
+    "ΔP (kPa)",
+    "charge (g)"
   ]
 }
