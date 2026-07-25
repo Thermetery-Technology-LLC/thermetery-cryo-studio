@@ -71,7 +71,7 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       {"SOLVEFOR_BAD_SOURCE", {kCrit}, "plate/index.ts"},         // label matches != 1 rect / invalid limit
       {"SOLVEFOR_LIMIT_UNREACHABLE", {kWarn}, "plate/index.ts"},  // Tj(0) > limit ⇒ allowable power 0
       {"SOLVEFOR_NOT_CONVERGED", {kWarn}, "plate/index.ts"},      // non-finite probe / bracket or iteration cap
-      {"SOLVEFOR_BURNOUT_UNBOUNDED", {kWarn}, "plate/index.ts"},  // D-V4-8: qCHF unavailable ⇒ Tj-only fallback
+      {"SOLVEFOR_BURNOUT_UNBOUNDED", {kWarn}, "plate/index.ts + coupled/index.ts"},  // D-V4-8: qCHF unavailable ⇒ Tj-only fallback
       {"SOLVEFOR_LOOP_LIMITED", {kWarn}, "coupled/index.ts"},     // D-V5-4: bindingConstraint == 'loop'
       {"LOOP_CAPACITY_EXCEEDED", {kCrit}, "coupled/index.ts"},    // D-V6-3: coupled-forward refusal (ok:false)
 

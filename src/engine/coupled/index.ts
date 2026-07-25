@@ -474,6 +474,26 @@ export function runCoupledPlateSim(
     // verdict warnings.
     mergeCuratedCycleWarnings(result.warnings, cyc);
     const achieved = measureJunction(result, rect);
+    // D-V4-8 parity: the coupled route is ALWAYS a flooded pool, so the burnout bound is always
+    // requested — but `probePlate` keeps only `.over` and discards `.evaluable`, and nothing
+    // re-measured it here. A From-cycle solve whose accepted state has chfEvaluable === false
+    // therefore reported an allowable power with bindingConstraint 'junction' plus a reassuring
+    // "CHF ratio 0.0 %" row and NO tell, while the same geometry on the plate-local route
+    // (channels.source = 'manual') warned. What was lost is the DISCLOSURE, not the bound: `over`
+    // is ANDed into both feasibility predicates, and in the inevaluable state the plate-local
+    // route cannot enforce CHF either. Emitted before `extra` so the warning order matches the
+    // plate-local twin at plate/index.ts:1459-1470. (`input` is unused by measureBurnout for
+    // 'chf' — it reads the result's flooded CHF block.)
+    if (Number.isFinite(achieved) && !measureBurnout(result, input, 'chf').evaluable) {
+      result.warnings.push({
+        code: 'SOLVEFOR_BURNOUT_UNBOUNDED',
+        severity: 'warning',
+        message:
+          `solveFor("${label}"): the pool-boiling burnout bound could not be evaluated ` +
+          `(critical heat flux unavailable at the pool state) — the allowable power is limited by the ` +
+          `junction temperature ONLY; verify it against the pool's dryout limit separately.`,
+      });
+    }
     if (extra) result.warnings.push(extra);
     if (binding === 'loop') {
       result.warnings.push({

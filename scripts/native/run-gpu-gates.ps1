@@ -37,7 +37,7 @@ if (-not $BuildDir) { $BuildDir = Join-Path $repoRoot 'native\build\dev-w64devki
 if (-not $OutDir)   { $OutDir   = Join-Path $repoRoot 'validation\reports' }
 
 # Toolchain on PATH (ctest lives in w64devkit).
-$toolRoot = if ($env:CRYO_TOOLCHAIN_ROOT) { $env:CRYO_TOOLCHAIN_ROOT } else { 'C:\Users\Administrator\tools\native-toolchain' }
+$toolRoot = if ($env:CRYO_TOOLCHAIN_ROOT) { $env:CRYO_TOOLCHAIN_ROOT } else { 'D:\cryo-toolchain' }
 $env:PATH = (Join-Path $toolRoot 'w64devkit\bin') + ';' + $env:PATH
 
 # Commit identity: short sha + the COMMIT's own timestamp (deterministic report content).

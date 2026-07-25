@@ -419,6 +419,34 @@ describe('PlateViewportRuntime', () => {
     harness.runtime.dispose();
   });
 
+  it('invalidates the cached bounding sphere when a slice widens so hover picks survive', () => {
+    const harness = createRuntime();
+    const scene = plans();
+    const voxels = scene.temperature.voxels!;
+    const narrow = buildSlicePlan(voxels, 50)!;
+    const full = buildSlicePlan(voxels, 100)!;
+    expect(full.instanceCount).toBeGreaterThan(narrow.instanceCount);
+
+    harness.runtime.apply({ ...scene.temperature, slice: narrow });
+    const mesh = internals(harness.runtime).voxelMesh!;
+
+    // three.js computes InstancedMesh.boundingSphere lazily over instances [0, count) on the
+    // first raycast and then caches it — and because the runtime sets frustumCulled = false,
+    // the render path never computes it, so a single hover while sliced is what bakes it.
+    mesh.computeBoundingSphere();
+    const narrowRadius = mesh.boundingSphere!.radius;
+
+    // Widening the slice must not leave that undersized sphere in place: raycast() early-returns
+    // on a sphere miss, so rays aimed at the re-revealed layers would be rejected before any
+    // instance is tested and the hover readout would silently go dead.
+    harness.runtime.apply({ ...scene.temperature, slice: full });
+    expect(mesh.boundingSphere).toBeNull();
+
+    mesh.computeBoundingSphere();
+    expect(mesh.boundingSphere!.radius).toBeGreaterThan(narrowRadius);
+    harness.runtime.dispose();
+  });
+
   it('reverts to base temperature colors when an overlay is cleared without a voxel change', () => {
     const harness = createRuntime();
     const scene = plans();

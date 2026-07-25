@@ -29,7 +29,7 @@ native/
 
 ## Build on this box (the only compiler here is w64devkit GCC 16.1.0)
 
-Toolchain lives at `C:\Users\Administrator\tools\native-toolchain`:
+Toolchain lives at `D:\cryo-toolchain`:
 w64devkit 2.8.0 (GCC 16.1.0, CMake 4.3.2, Ninja 1.13.2), glslang 16.3.0,
 Vulkan-Headers 1.4.356. There is **no MSVC and no Vulkan SDK** locally.
 

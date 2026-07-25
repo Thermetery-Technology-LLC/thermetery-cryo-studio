@@ -394,6 +394,13 @@ export class PlateViewportRuntime {
   private applySlice(plan: SlicePlan | null): void {
     if (!this.voxelMesh || !plan) return;
     this.voxelMesh.count = plan.instanceCount;
+    // three.js computes InstancedMesh.boundingSphere lazily over instances [0, count) and then
+    // caches it; raycast() early-returns on a sphere miss. Because replaceVoxels sets
+    // frustumCulled = false, the render path never computes it, so the FIRST hover after a
+    // narrow slice would bake a small sphere that survives widening the slice back — silently
+    // dropping hover picks over the re-revealed layers. Invalidate so the next raycast
+    // recomputes at the current count.
+    this.voxelMesh.boundingSphere = null;
   }
 
   private replacePorts(plans: readonly PortGizmoPlan[]): void {

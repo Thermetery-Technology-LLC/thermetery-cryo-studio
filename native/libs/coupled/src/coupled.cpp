@@ -395,6 +395,23 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     // merges, after the plate warnings and before the SOLVEFOR_* verdict. Mirror of index.ts.
     mergeCuratedCycleWarnings(fo.result.warnings, fo.cyc);
     const double achieved = cryo::plate::measureJunction(fo.result, rect);
+    // D-V4-8 parity (mirror of index.ts): the coupled route is ALWAYS a flooded pool, so the
+    // burnout bound is always requested — but probePlate above keeps only `.over` and discards
+    // `.evaluable`, and nothing re-measured it here. A From-cycle solve whose accepted state has
+    // chfEvaluable == false reported an allowable power with bindingConstraint "junction" plus a
+    // "CHF ratio 0.0 %" row and NO tell, while the same geometry on the plate-local route warned.
+    // The DISCLOSURE was lost, not the bound (`over` is ANDed into both feasibility predicates).
+    // Emitted before `extra` so the warning order matches the web twin. (`input` is unused by
+    // measureBurnout for Chf — it reads the result's flooded CHF block.)
+    if (std::isfinite(achieved) &&
+        !cryo::plate::measureBurnout(fo.result, input, cryo::plate::PoolBurnout::Chf).evaluable) {
+      fo.result.warnings.push_back(
+          W("SOLVEFOR_BURNOUT_UNBOUNDED", cryo::WarningSeverity::Warning,
+            "solveFor(\"" + label +
+                "\"): the pool-boiling burnout bound could not be evaluated (critical heat flux "
+                "unavailable at the pool state) — the allowable power is limited by the junction "
+                "temperature ONLY; verify it against the pool's dryout limit separately."));
+    }
     if (extra.has_value()) fo.result.warnings.push_back(*extra);
     if (binding == "loop") {
       fo.result.warnings.push_back(

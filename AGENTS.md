@@ -35,8 +35,8 @@ Native (PowerShell; the only local compiler is w64devkit GCC — **PATH must inc
 toolchain bin in a shell whose children inherit it**, or g++ dies with `cannot execute 'as'`):
 
 ```powershell
-$env:PATH = "C:\Users\Administrator\tools\native-toolchain\w64devkit\bin;" + $env:PATH
-$env:CRYO_TOOLCHAIN_ROOT = "C:\Users\Administrator\tools\native-toolchain"
+$env:PATH = "D:\cryo-toolchain\w64devkit\bin;" + $env:PATH
+$env:CRYO_TOOLCHAIN_ROOT = "D:\cryo-toolchain"
 cd native
 cmake --preset dev-w64devkit-full          # the app-dev preset (CoolProp ON); dev-w64devkit = lighter
 ninja -C build\dev-w64devkit-full

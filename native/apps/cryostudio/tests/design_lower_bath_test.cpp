@@ -337,6 +337,54 @@ void assertIhsLowerMatchesApp() {
         "lowered solve stamps e8-ihs provenance");
 }
 
+// D-V4-2 / D-V4-7: the cell-cap overrides are the SAME class as the E8α slab above — persisted
+// PlateView optionals that lowerDesign must carry and that the canonical input dump must SEE. They
+// were the only modeled PlateView fields lowerDesign dropped, and because canonicalPlateInputJson
+// omitted them too, --check-input-vs-lower compared two dumps that were byte-identical regardless
+// of the caps and printed MATCH — the exact MAJOR-2+3 pairing, one epic later.
+void assertCellCapLowerMatchesApp() {
+  cryo::app::AppState app;
+  app.setPlateMesh(std::make_shared<cryo::TriangleMesh>(cryo::plate::generateSamplePlate()),
+                   std::string(cryo::plate::kSampleMeshName));
+  app.plate.wettedMode = cryo::WettedMode::InternalChannels;
+  app.plate.maxTotalCells = 1200000;
+  app.plate.maxSolidCells = 900000;
+
+  const std::optional<cryo::PlateSimInput> appInput = app.plateInput();
+  check(appInput.has_value(), "cap app path produces an input");
+  if (!appInput.has_value()) return;
+  check(appInput->maxTotalCells.value_or(-1) == 1200000 &&
+            appInput->maxSolidCells.value_or(-1) == 900000,
+        "cap app path carries both overrides");
+
+  const std::string designBytes = app.serializeDesign();
+  cryo::DesignFile design;
+  check(design.open(designBytes).ok, "cap design re-opens");
+  const cryo::plate::DesignLowerResult lowered = cryo::plate::lowerDesign(design);
+  check(lowered.ok, "cap design lowers", lowered.error);
+  if (!lowered.ok) return;
+  check(lowered.input.maxTotalCells.value_or(-1) == 1200000,
+        "lowered input carries maxTotalCells");
+  check(lowered.input.maxSolidCells.value_or(-1) == 900000,
+        "lowered input carries maxSolidCells");
+
+  const nlohmann::json appJson = cryostudio::canonicalPlateInputJson(*appInput);
+  const nlohmann::json lowJson = cryostudio::canonicalPlateInputJson(lowered.input);
+  check(appJson.contains("maxTotalCells") && appJson.contains("maxSolidCells"),
+        "canonical input dump EMITS both caps (so the guard can see a drop)");
+  check(appJson == lowJson, "caps: app-path input == lowerDesign input",
+        appJson == lowJson ? "" : nlohmann::json::diff(lowJson, appJson).dump());
+
+  // Legacy direction: a cap-less input dumps with NO cap keys (absent stays absent — every
+  // pre-D-V4-2 input-vs-lower byte pin is untouched).
+  cryo::PlateSimInput bare = *appInput;
+  bare.maxTotalCells.reset();
+  bare.maxSolidCells.reset();
+  const nlohmann::json bareJson = cryostudio::canonicalPlateInputJson(bare);
+  check(!bareJson.contains("maxTotalCells") && !bareJson.contains("maxSolidCells"),
+        "cap-less canonical dump has no cap keys (legacy byte-identical)");
+}
+
 }  // namespace
 
 int main() {
@@ -350,6 +398,7 @@ int main() {
   assertTecRoundTrips();                  // E7γ TEC raw-load round-trip
   assertTecWritersCrossCheck();           // persist F2: loadMapToOjson vs ADL to_json cross-check
   assertIhsLowerMatchesApp();             // E8α: slab lowering + canonical-dump visibility (MAJOR-2+3)
+  assertCellCapLowerMatchesApp();         // D-V4-2/7: cell-cap lowering + dump visibility (R-1)
   if (failures == 0) std::printf("design_lower_bath: OK\n");
   return failures == 0 ? 0 : 1;
 }

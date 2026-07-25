@@ -27,13 +27,20 @@
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"        // generateSamplePlate
 #include "cryo/plate/transient.hpp"   // TransientInput/TransientSpec/runTransient/remarch
-#include "golden.hpp"                 // cryo_test_support: ownership ledger + fixture loaders
 #include "plate_import.hpp"           // importStlIntoApp
 #include "solver_thread.hpp"          // preparePlateRun (CoolProp-gated pool seed table)
 
 #ifdef CRYO_HAVE_COOLPROP
 #include "cryo/props.hpp"
 #include "transient_pool_context.hpp"  // E9/β: the SHARED dynamic-pool run-context builder
+#endif
+
+// cryo_test_support is linked ONLY under CRYO_BUILD_TESTS AND CRYO_BUILD_COOLPROP (see
+// apps/cryostudio/CMakeLists.txt), so this include — and everything in the golden-family gate
+// that speaks ct:: — must be guarded or the app stops compiling COOLPROP-off (D-E3-5). Same
+// posture as cycle_cli.cpp's --check-golden arm.
+#ifdef CRYO_HAVE_TEST_SUPPORT
+#include "golden.hpp"  // cryo_test_support: ownership ledger + fixture loaders
 #endif
 
 namespace cryostudio {
@@ -231,6 +238,11 @@ double seriesMaxAbsDiff(const std::vector<double>& a, const std::vector<double>&
   return worst;
 }
 
+// The D-E9β-libm tolerance-fallback helpers below are reached ONLY from the golden-family gate,
+// so they share its CRYO_HAVE_TEST_SUPPORT guard (unguarded, they are -Wunused-function under
+// the COOLPROP-off preset).
+#ifdef CRYO_HAVE_TEST_SUPPORT
+
 // D-E9β-libm: is this box the designated byte-reference (the machine whose OS libm froze the
 // goldens)? Only there does a floodedPool case demand strict byte-identity; elsewhere its
 // transcendental-seeded floats fall back to the numeric-tolerance compare below. Truthy = present
@@ -329,6 +341,7 @@ bool jsonNumericClose(const nlohmann::json& a, const nlohmann::json& b, double r
   }
   return true;
 }
+#endif  // CRYO_HAVE_TEST_SUPPORT
 
 }  // namespace
 
@@ -398,6 +411,7 @@ std::vector<cryo::plate::SourceProfile> lowerTransientProfiles(
 // an existing file is never overwritten — regeneration means deliberately deleting the stale
 // file in the same commit that bumps E9_ENGINE_VERSION).
 // ============================================================================================
+#ifdef CRYO_HAVE_TEST_SUPPORT
 namespace {
 
 // Parse the sample-plate case input (the family's fixed rig shape). F-7 (discharged at the β
@@ -653,8 +667,11 @@ int runTransientGoldensCommand(const Options& opts) {
             ct::fail(caseId, "committed expected is not valid JSON for the libm-tolerance fallback: " +
                                  expPath.string());
           } else if (jsonNumericClose(expJson, actParsed, 1e-6, 1e-9, "$", why)) {
+            // R-25: this used to claim "hashes exact" on the exact path that SKIPS every field
+            // hash (jsonNumericClose drops `hash` keys — that is the whole point of the libm
+            // fallback). Say what actually held.
             std::printf("transient-goldens: %s: tolerance-match off byte-reference "
-                        "(libm ULP; engineVersion/structure/hashes exact)\n",
+                        "(libm ULP; engineVersion/structure/counts exact, field hashes SKIPPED)\n",
                         caseId.c_str());
           } else {
             ct::fail(caseId, "off-byte-reference numeric compare exceeds tolerance "
@@ -710,6 +727,16 @@ int runTransientGoldensCommand(const Options& opts) {
   }
   return ct::exitCode();
 }
+#else
+// COOLPROP-off / tests-off build: the gate's fixture loaders and check/fail state live in
+// cryo_test_support, which is not linked here. Refuse loudly rather than silently passing.
+int runTransientGoldensCommand(const Options&) {
+  std::fprintf(stderr,
+               "transient-goldens: --check-transient-goldens requires a CRYO_BUILD_TESTS + "
+               "CRYO_BUILD_COOLPROP build (cryo_test_support not linked)\n");
+  return 1;
+}
+#endif  // CRYO_HAVE_TEST_SUPPORT
 
 int runTransientCommand(const Options& opts) {
   if (opts.openPath.empty()) {
@@ -877,7 +904,23 @@ int runTransientCommand(const Options& opts) {
     // N-5 (β discharge): GPU-backed scrub byte-equality — every ring keyframe of the GPU march
     // must be reproduced BIT-FOR-BIT by a GPU re-march from the seed frame alone (ring vs
     // GPU-re-march, the exact gap the α review recorded: all byte gates were CPU-only).
-    if (rGpu.ok && !rGpu.keyframes.empty()) {
+    // The ring compare used to be gated on `rGpu.ok && !rGpu.keyframes.empty()`, which made it
+    // self-disabling in two directions. (a) A design that refuses does so SYMMETRICALLY — every
+    // refusal site is in buildMarchContext, before the backend is touched — so both marches
+    // returned empty series, seriesMaxAbsDiff scored 0.0 (it returns +inf only on a SIZE
+    // mismatch), the tolerance line printed "= OK", and this whole block was skipped: a pass with
+    // nothing compared. (b) A mid-march abort returns ok=false WITH a populated ring, so `rGpu.ok`
+    // also skipped a compare that could have run. Requiring a non-empty ring instead — and failing
+    // if it is empty — closes both. The asymmetric case (a real shader/CG regression) was always
+    // caught, because unequal series lengths give +inf.
+    if (rGpu.keyframes.empty()) {
+      std::fprintf(stderr,
+                   "transient: FAIL — the GPU march produced no keyframe ring, so the N-5 "
+                   "ring-vs-re-march byte gate could not run (ok=%d)\n",
+                   rGpu.ok ? 1 : 0);
+      gpuOk = false;
+    }
+    if (!rGpu.keyframes.empty()) {
       bool remarchOk = true;
       cryo::plate::TransientResult gpuSeedOnly = rGpu;
       gpuSeedOnly.keyframes.assign(1, rGpu.keyframes.front());
@@ -913,9 +956,15 @@ int runTransientCommand(const Options& opts) {
   }
 
   // A refusal (ok=false) is a WELL-FORMED deterministic outcome to capture (e.g. the α
-  // TRANSIENT_MATERIAL_INCAPABLE / UNSUPPORTED_MODE refusals), so the gate fails ONLY on a
+  // TRANSIENT_MATERIAL_INCAPABLE / UNSUPPORTED_MODE refusals), so this COMMAND fails only on a
   // determinism defect: a byte-replay mismatch or a GPU tolerance breach. Numeric correctness is
-  // gated by the additive plate-e9-* golden family (lands with Lane B's march).
+  // gated by the additive plate-e9-* golden family.
+  //
+  // NOTE the exit code is therefore NOT sufficient on its own, which is how
+  // `cryostudio::transient_cli` sat green for an entire epic while comparing two identical
+  // refusals. The ctest registrations now carry a PASS_REGULAR_EXPRESSION requiring
+  // `ok=1 ... steps=[1-9]`, so a refusal (or a wrong-runner fallthrough that never marches) fails
+  // the GATE even though the command still exits 0. Keep that pairing if you touch either side.
   if (!replayOk) {
     std::fprintf(stderr, "transient: FAIL — byte-replay is NOT identical across thread counts\n");
     return 1;

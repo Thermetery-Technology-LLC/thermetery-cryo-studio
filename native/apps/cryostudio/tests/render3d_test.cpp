@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "cryo/plate/viz.hpp"
 #include "cryo/types.hpp"
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
@@ -274,6 +275,25 @@ void testPickVoxelRay() {
   const std::int32_t cut =
       pickVoxelRay({0.5, 0.5, 10.0}, {0.0, 0.0, -1.0}, grid.grid, grid.solid, 2);
   check(cut == 16, "z-cutoff makes cut-away top layers non-pickable (lands below the cut)");
+
+  // R-14: the (0.5, 0.5) column above is the ONE place the cutoff pick cannot misbehave — i == 0
+  // and j == 0 make the landed cell a surface voxel regardless of the cut, so it cannot witness the
+  // header's (former) claim that a cutoff pick is "by construction a SURFACE voxel". Aim at an
+  // INTERIOR column instead: (1.5, 1.5) with the top two layers cut lands on cell (1,1,1) =
+  // 1 + 4*(1 + 4*1) = 21, which extractSurfaceVoxels does NOT contain — a cell the renderer paints
+  // zero pixels for, because renderSurface3D truncates the UNCUT solid's surface list rather than
+  // re-extracting the cut solid's shell. The divergence is accepted by-design; this pins its real
+  // shape so nobody re-derives the false invariant.
+  const std::int32_t interiorCut =
+      pickVoxelRay({1.5, 1.5, 10.0}, {0.0, 0.0, -1.0}, grid.grid, grid.solid, 2);
+  check(interiorCut == 21, "z-cutoff pick on an interior column lands on cell (1,1,1)");
+  const cryo::plate::viz::SurfaceVoxels shell =
+      cryo::plate::viz::extractSurfaceVoxels(4, 4, 4, grid.solid);
+  const bool pickedIsDrawn =
+      std::find(shell.indices.begin(), shell.indices.end(), interiorCut) != shell.indices.end();
+  check(!pickedIsDrawn,
+        "the cutoff pick is NOT a surface voxel — the header's uncut-only invariant does not "
+        "compose with maxLayers");
 }
 
 void testPickSurfaceVoxelAlignsWithRender() {

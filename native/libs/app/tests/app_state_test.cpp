@@ -1293,9 +1293,17 @@ void runPlatePhases() {
     tc.durationS = 30;
     tc.dtMaxS = 0.5;
     tc.maxSteps = 200;
+    // R-19: refineAfterBreakpoint was set on NO fixture, so the writer could drop it and the
+    // byte-idempotence check below could not tell — both sides of that comparison come from the
+    // writer, so an omitted key is absent from both and the equality holds. Deleting
+    // app_state.cpp's emit line failed nothing; a saved design silently lost the key, and
+    // transient.cpp's value_or(0) then marched a DIFFERENT schedule (no post-breakpoint refinement
+    // nodes) than the in-session run. Non-default so absent-vs-present is distinguishable.
+    tc.refineAfterBreakpoint = 2;
     tc.frameBudgetBytes = 536870912;
     tc.keyframeStride = 8;
-    tc.keepPeak = true;
+    // Non-default (the reader defaults keepPeak to TRUE, so `true` round-trips even if dropped).
+    tc.keepPeak = false;
     tc.junctionLimitK = 358.15;
     tc.maxStepCellProduct = 4000000000;
     s.plate.transient = tc;
@@ -1315,6 +1323,16 @@ void runPlatePhases() {
     check(withT.find("\"transient\"") > withT.find("\"load\"") &&
               withT.find("\"transient\"") < withT.find("\"meshName\""),
           "E9 (D-E9-12): the transient block lands at the ihsBlock-neighbor key position");
+    // R-19: assert the WRITER emits each sub-key by name. Byte-idempotence compares two
+    // writer-produced strings and so is blind to a writer-side omission; only a presence check on
+    // the serialized text can see it (the idiom already used for maxTotalCells at :1142/:1204/:1259).
+    check(withT.find("\"refineAfterBreakpoint\"") != std::string::npos,
+          "E9 (D-E9-12): the writer emits refineAfterBreakpoint");
+    // NOTE the JSON key is `frames.budgetBytes`; `frameBudgetBytes` is only the C++ field name.
+    check(withT.find("\"budgetBytes\"") != std::string::npos,
+          "E9 (D-E9-12): the writer emits frames.budgetBytes");
+    check(withT.find("\"keepPeak\"") != std::string::npos,
+          "E9 (D-E9-12): the writer emits keepPeak");
 
     AppState s2;
     const auto r = s2.loadDesign(withT);
@@ -1323,7 +1341,12 @@ void runPlatePhases() {
               s2.plate.transient->maxSteps == std::optional<int64_t>(200) &&
               s2.plate.transient->keyframeStride == std::optional<int64_t>(8) &&
               s2.plate.transient->junctionLimitK == std::optional<double>(358.15) &&
-              s2.plate.transient->maxStepCellProduct == std::optional<int64_t>(4000000000),
+              s2.plate.transient->maxStepCellProduct == std::optional<int64_t>(4000000000) &&
+              // R-19: these three were previously set on the fixture but never asserted on
+              // read-back, so a reader-side drop was invisible too.
+              s2.plate.transient->refineAfterBreakpoint == std::optional<int>(2) &&
+              s2.plate.transient->frameBudgetBytes == std::optional<int64_t>(536870912) &&
+              s2.plate.transient->keepPeak == false,
           "E9 (D-E9-12): the transient spec round-trips through load");
     check(s2.plate.transientProfiles.size() == 1 &&
               s2.plate.transientProfiles[0].label == "die" &&
@@ -3002,6 +3025,31 @@ void ihsBlockRoundTrips() {
           "ihs preset: the derived input carries no phantom slab");
     check(s.serializeDesign().find("ihsBlock") == std::string::npos,
           "ihs preset: serialization is clean after the preset");
+  }
+  {
+    // E9 (D-E9-7/12), the same authority rule for the transient state. The dangerous half is the
+    // SEPARATE label-keyed profile store: every shipped preset labels its single source "die", so
+    // a leaked profile resolves against the preset's own die, emits no TRANSIENT_PROFILE_UNMATCHED,
+    // and silently drives it with the previous design's schedule — then serializeDesign re-attaches
+    // it by label.
+    AppState s;
+    PlateTransientConfig cfg;
+    cfg.durationS = 300.0;
+    cfg.dtMaxS = 0.5;
+    s.plate.transient = cfg;
+    PlateSourcePowerProfile prof;
+    prof.label = "die";
+    prof.breakpoints = {{0.0, 200.0}, {10.0, 500.0}};
+    s.plate.transientProfiles = {prof};
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.transient.has_value(), "transient preset: apply clears the stale spec");
+    check(s.plate.transientProfiles.empty(),
+          "transient preset: apply clears the stale label-keyed profiles");
+    const std::string saved = s.serializeDesign();
+    check(saved.find("\"transient\"") == std::string::npos,
+          "transient preset: serialization emits no transient block after the preset");
+    check(saved.find("powerProfile") == std::string::npos,
+          "transient preset: serialization re-attaches no per-source powerProfile");
   }
   {
     // E8/α review persistence MINOR-1: malformed persisted values are REJECTED, mirroring the

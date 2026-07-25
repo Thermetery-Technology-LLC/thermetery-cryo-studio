@@ -225,10 +225,24 @@ must come out CHF-bounded (a small fraction of 7,983 W) with bindingConstraint '
     fact ⇒ SHARED manifest-pinned literal ("Raising the cap does not lift the separate
     600,000 solid-cell solve limit.") byte-verbatim in ControlsPanel.tsx /
     controls_panel.cpp + bathStringParity.json.
-  - **Lens-2 NOTE-2 — ACCEPTED BY-DESIGN (recorded).** The native 3D-hover DDA pick vs the
-    depth-sorted splat draw can disagree by one voxel at silhouette edges / the z-cut
-    opening; the web raycasts the same InstancedMesh it renders. This is the architectural
-    web/native split the plan chose; cosmetic, sub-pixel, no fix required.
+  - **Lens-2 NOTE-2 — ACCEPTED BY-DESIGN (recorded; magnitude corrected 2026-07-24).** The
+    native 3D-hover DDA pick and the depth-sorted splat draw can disagree, while the web
+    raycasts the same InstancedMesh it renders. This is the architectural web/native split
+    the plan chose and no fix is required — but the original "one voxel ... cosmetic,
+    sub-pixel" quantification was WRONG and is corrected here. At silhouette edges the
+    disagreement is indeed about a voxel. **Under a z-cutoff it is not.** `pickVoxelRay`
+    (`native/apps/cryostudio/render3d.cpp:302-309`) gates only on `k < layers` and `solid != 0`
+    — no surface test, per the contract comment at `render3d.hpp:75-84` — whereas
+    `renderSurface3D` implements the cutoff by TRUNCATING the UNCUT solid's surface-voxel list
+    (`render3d.cpp:345-349`, `sv.indices.resize(cumByLayer[layers])`, over the full-solid
+    surface predicate at `native/libs/plate/src/viz.cpp:38-41`). The newly exposed cut face is
+    therefore never drawn, so the native pick can land on an INTERIOR cell for which the
+    renderer paints zero pixels, and the z-index gap is bounded by **nz−2, not 1**: on a
+    60×60×8 mm plate at 1 mm voxels with `layers = 7`, native reads the cell at z ≈ 6.5 mm
+    where the web reads z ≈ 0.5 mm (the bottom-face voxel, the topmost cell still rendered in
+    that column). It covers every interior column of the cut face, not just a silhouette
+    fringe — a whole-face readout divergence, not a sub-pixel one. Disposition unchanged:
+    accepted by-design.
 - **2026-07-18 — D-V4-7 combined-lens adversarial review disposition (range 27d79af..bba4940).**
   Verdict: PASS — BLOCKER 0 | MAJOR 0 | MINOR 1 | NOTE 4. Findings and dispositions:
   - **MINOR-1 — FIXED in remediation.** `gridCellCapNote`'s solid-cap advisory branch was

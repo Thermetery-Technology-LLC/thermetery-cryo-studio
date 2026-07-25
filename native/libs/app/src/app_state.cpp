@@ -1076,6 +1076,16 @@ void AppState::loadPlateDesignPreset(const std::string& id) {
   // a loaded slab-bearing design leaks a phantom IHS lid into every subsequently applied preset
   // (the bathLoop unconditional-seed discipline). Mirror of plateSlice.ts.
   plate.ihsBlock = std::nullopt;
+  // E9 (D-E9-7/12), the SAME unconditional-seed discipline: the preset is authoritative, so a
+  // transient spec and its label-keyed profiles from the previously loaded design must not ride
+  // through. This matters more natively than on the web because `transientProfiles` is a SEPARATE
+  // label-keyed store: every shipped preset labels its single source "die" (app_state.cpp:863,
+  // designPresets.ts:193), so `resolveBindings` finds exactly one match, emits NO
+  // TRANSIENT_PROFILE_UNMATCHED, and the OLD design's power schedule silently drives the preset's
+  // die — visibly, in the profile editor — and `serializeDesign` re-attaches it by label. These
+  // two lines are the same resets `loadDesign` already does at :1778-1779.
+  plate.transient = std::nullopt;
+  plate.transientProfiles.clear();
   if (preset->wettedMode == WettedMode::Bath) {
     plate.channels.bathFamily = preset->bathFamily;
     plate.channels.bathFluid = preset->bathFluid;

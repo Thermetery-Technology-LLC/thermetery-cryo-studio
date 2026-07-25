@@ -19,11 +19,11 @@ mingw runtime DLLs, no PATH setup — you can double-click it or run it from any
 
 ## Build
 
-Uses the vendored toolchain at `~/tools/native-toolchain` (w64devkit GCC + CMake + Ninja); MSVC is
+Uses the vendored toolchain at `D:\cryo-toolchain` (w64devkit GCC + CMake + Ninja); MSVC is
 not required locally. From `native/`:
 
 ```powershell
-$bin = "C:\Users\Administrator\tools\native-toolchain\w64devkit\bin"; $env:Path = "$bin;$env:Path"
+$bin = "D:\cryo-toolchain\w64devkit\bin"; $env:Path = "$bin;$env:Path"
 
 # Configure once (E0 build — no CoolProp; channels-off designs only):
 cmake --preset dev-w64devkit

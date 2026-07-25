@@ -73,11 +73,23 @@ struct CursorRay {
 CursorRay cursorRay(const OrbitCamera& cam, int w, int h, double px, double py);
 
 // Amanatides–Woo voxel DDA from `origin` along `dir`, returning the linear index
-// (i + nx*(j + ny*k)) of the FIRST solid cell the ray enters, or -1 on a miss. The first solid cell
-// a ray reaches from outside is by construction a SURFACE voxel (it has a void/exterior neighbour
-// toward the camera), so this is the "first solid surface cell" pick without a separate shell test.
-// `maxLayers` mirrors renderSurface3D's z-cutoff (< 0 = all layers; otherwise cells with
-// k >= clamp(maxLayers, 1, nz) are treated as cut away so the pick matches the cut-open field).
+// (i + nx*(j + ny*k)) of the FIRST solid cell the ray enters, or -1 on a miss.
+//
+// WHEN `maxLayers < 0` the first solid cell a ray reaches from outside is by construction a SURFACE
+// voxel (it has a void/exterior neighbour toward the camera), so this is the "first solid surface
+// cell" pick without a separate shell test.
+//
+// THAT ARGUMENT DOES NOT COMPOSE WITH THE CUTOFF, and the header used to claim it did. `maxLayers`
+// mirrors renderSurface3D's z-cutoff (< 0 = all layers; otherwise cells with
+// k >= clamp(maxLayers, 1, nz) are treated as cut away). But renderSurface3D implements that cutoff
+// by TRUNCATING the UNCUT solid's surface-voxel list at cumByLayer[layers] (render3d.cpp:345-349)
+// rather than re-extracting the shell of the cut solid, and the surface predicate (viz.cpp:38) is
+// blind to the cut plane. So the newly exposed cut FACE is never drawn, while this function gates
+// only on `k < layers` with no shell test — meaning under a cutoff the pick CAN return an interior
+// cell for which the renderer paints zero pixels. The z-index gap is bounded by nz-2, not one voxel.
+// Witness in render3d_test (an interior column, (1.5, 1.5)); the user-visible divergence is
+// ACCEPTED BY-DESIGN (docs/PLAN-v0.4-batch.md Lens-2 NOTE-2, magnitude corrected 2026-07-25).
+// Default (cutoff3d = -1 / slicePct 100 => layers = nz) is exact.
 // Pure; unit-tested (render3d_test).
 std::int32_t pickVoxelRay(const std::array<double, 3>& origin, const std::array<double, 3>& dir,
                           const cryo::VoxelGridInfo& grid, const std::vector<std::uint8_t>& solid,

@@ -465,6 +465,18 @@ cryo::PlateSimResult errorPlateResult(const std::string& message) {
 SolverThread::SolverThread() { worker_ = std::thread([this] { run(); }); }
 
 SolverThread::~SolverThread() {
+  // Cancel any in-flight march BEFORE asking the worker to stop. `stop_` is only read by run()'s
+  // wait predicate — i.e. at the top of the NEXT batch — so a running transient march has exactly
+  // one exit: the per-step `transientCancelSeq_` poll (D-E9-12). Without this call, closing the
+  // window mid-march blocked the UI thread inside the join() below for the remainder of the
+  // schedule, with the GLFW/Vulkan window still mapped and no message pump — a "Not Responding"
+  // freeze whose length is the user's chosen horizon. (`gpu` is declared before `ShellState` in
+  // window_app.cpp, so the window outlives this destructor.) The in-flight result is discarded
+  // either way; this bounds the wait to one backward-Euler step rather than N of them.
+  //
+  // Steady jobs are unaffected — solver_thread.hpp records that mid-solve cancellation is not
+  // offered for those, and this is idempotent for a worker with nothing in flight.
+  requestTransientCancel();
   {
     std::lock_guard<std::mutex> lk(m_);
     stop_ = true;
