@@ -423,8 +423,8 @@ describe('PlateViewportRuntime', () => {
     const harness = createRuntime();
     const scene = plans();
     const voxels = scene.temperature.voxels!;
-    const narrow = buildSlicePlan(voxels, 50);
-    const full = buildSlicePlan(voxels, 100);
+    const narrow = buildSlicePlan(voxels, 50)!;
+    const full = buildSlicePlan(voxels, 100)!;
     expect(full.instanceCount).toBeGreaterThan(narrow.instanceCount);
 
     harness.runtime.apply({ ...scene.temperature, slice: narrow });
