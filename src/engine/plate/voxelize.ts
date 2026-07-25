@@ -34,6 +34,7 @@
  *    attempt stays unbalanced (genuinely non-watertight mesh) the unmatched
  *    crossings are dropped and a MESH_PARITY warning is emitted once.
  */
+import { formatCount } from '../format';
 import type { HeatSourceRect, IhsBlockSpec, SimWarning, TriangleMesh, VoxelGridInfo, WettedMode } from '../types';
 import { meshBounds } from './stl';
 
@@ -113,7 +114,7 @@ export function voxelize(
       code: 'GRID_CAP_UNSUPPORTED',
       severity: 'critical',
       message:
-        `Grid cell cap ${cap.toLocaleString()} exceeds the ${MAX_STRUCTURAL_CELLS.toLocaleString()}-cell ` +
+        `Grid cell cap ${formatCount(cap)} exceeds the ${formatCount(MAX_STRUCTURAL_CELLS)}-cell ` +
         `structural limit (linear cell indices must fit a signed 32-bit integer). Lower the cap.`,
     });
     return { ok: false, error: 'Grid cell cap exceeds structural limit', warnings };
@@ -128,7 +129,7 @@ export function voxelize(
       code: 'GRID_CAP_UNSUPPORTED',
       severity: 'critical',
       message:
-        `Solid cell cap ${solidCap.toLocaleString()} exceeds the ${MAX_STRUCTURAL_CELLS.toLocaleString()}-cell ` +
+        `Solid cell cap ${formatCount(solidCap)} exceeds the ${formatCount(MAX_STRUCTURAL_CELLS)}-cell ` +
         `structural limit (linear cell indices must fit a signed 32-bit integer). Lower the cap.`,
     });
     return { ok: false, error: 'Solid cell cap exceeds structural limit', warnings };
@@ -150,8 +151,8 @@ export function voxelize(
       code: 'GRID_TOO_LARGE',
       severity: 'critical',
       message:
-        `Voxel grid ${nx}×${ny}×${nz} = ${total.toLocaleString()} cells exceeds the ` +
-        `${cap.toLocaleString()}-cell cap. Use a coarser voxel size ` +
+        `Voxel grid ${nx}×${ny}×${nz} = ${formatCount(total)} cells exceeds the ` +
+        `${formatCount(cap)}-cell cap. Use a coarser voxel size ` +
         `(≥ ~${(suggested * 1000).toFixed(2)} mm).`,
     });
     return { ok: false, error: 'Voxel grid too large', warnings };
@@ -344,7 +345,7 @@ export function voxelize(
       code: 'TOO_MANY_SOLID_CELLS',
       severity: 'critical',
       message:
-        `${solidCount.toLocaleString()} solid voxels exceed the ${solidCap.toLocaleString()}-cell ` +
+        `${formatCount(solidCount)} solid voxels exceed the ${formatCount(solidCap)}-cell ` +
         `solver cap. Use a coarser voxel size (≥ ~${(suggested * 1000).toFixed(2)} mm).`,
     });
     return { ok: false, error: 'Too many solid voxels', warnings };

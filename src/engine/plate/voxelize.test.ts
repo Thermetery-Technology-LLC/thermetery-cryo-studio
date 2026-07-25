@@ -2,6 +2,7 @@
  * Tests 2 & 4 — voxelizer correctness and wetted-face enumeration.
  */
 import { describe, expect, it } from 'vitest';
+import { formatCount } from '../format';
 import type { TriangleMesh } from '../types';
 import { generateSamplePlate, makeBoxMesh } from './sample';
 import {
@@ -154,7 +155,11 @@ describe('voxelize', () => {
     const wa = a.warnings.find((x) => x.code === 'TOO_MANY_SOLID_CELLS');
     const wb = b.warnings.find((x) => x.code === 'TOO_MANY_SOLID_CELLS');
     expect(wa?.message).toBe(wb?.message); // absent ⇒ default, identical text
-    expect(wa?.message).toContain(MAX_SOLID_CELLS.toLocaleString()); // default cap embedded
+    // Default cap embedded. The expectation is built with formatCount too, NOT a bare
+    // toLocaleString(): a bare call here would follow the host locale and agree with a
+    // regressed bare call in the source, hiding exactly the environment leak that broke
+    // the byte-gated voxelize-oversized-grid module golden.
+    expect(wa?.message).toContain(formatCount(MAX_SOLID_CELLS)); // "600,000"
     // A raised solid cap above the solid count clears the same >600k grid.
     expect(voxelize(box, 1e-3, undefined, 800_000).ok).toBe(true);
   });
