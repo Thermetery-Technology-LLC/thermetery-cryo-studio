@@ -49,6 +49,13 @@ nlohmann::json canonicalPlateInputJson(const cryo::PlateSimInput& input) {
                         {"d", input.ihsBlock->d},
                         {"thicknessMm", input.ihsBlock->thicknessMm}};
   }
+  // D-V4-2 / D-V4-7: same argument for the cell-cap overrides — omitting them here made
+  // --check-input-vs-lower structurally unable to see that lowerDesign dropped both (two dumps
+  // byte-identical regardless of the caps ⇒ false MATCH, in BOTH directions: a raised cap that
+  // the legacy path refuses, and a lowered cap it ignores). Present-IFF-set, so every dump from
+  // a design without caps stays byte-identical.
+  if (input.maxTotalCells.has_value()) json["maxTotalCells"] = *input.maxTotalCells;
+  if (input.maxSolidCells.has_value()) json["maxSolidCells"] = *input.maxSolidCells;
   json["hAmbient"] =
       input.hAmbient.has_value() ? nlohmann::json(*input.hAmbient) : nlohmann::json(nullptr);
   json["Tambient"] =

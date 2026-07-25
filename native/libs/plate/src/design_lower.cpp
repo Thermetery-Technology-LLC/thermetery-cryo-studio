@@ -75,6 +75,14 @@ DesignLowerResult lowerDesign(const cryo::DesignFile& design,
   // plates (silently wrong physics on the legacy CLI). The PlateView optional is already the
   // sanitized value; absent stays absent (byte-identical legacy lowering).
   input.ihsBlock = plate.ihsBlock;
+  // D-V4-2 / D-V4-7: the cell-cap overrides are PERSISTED optionals too, and were the only modeled
+  // PlateView fields this lowering dropped — so a design authoring `maxSolidCells` solved on
+  // --run-plate (AppState::plateInput() post-assigns both, app_state.cpp:1258/1260, mirroring the
+  // web derivePlateInput at src/store/plateInput.ts:425/427) but refused at the shipped 600k
+  // default on every legacy-CLI path that lowers through here (--solve-async / --dump-field /
+  // --dump-3d). Absent stays absent, so legacy lowering is byte-identical.
+  input.maxTotalCells = plate.maxTotalCells;
+  input.maxSolidCells = plate.maxSolidCells;
 
   // Tcoolant: the native standalone has no cycle solve, so selectEffectiveTcoolant always falls
   // back to TcoolantManual — regardless of TcoolantMode ("fromCycle" degrades to it).
