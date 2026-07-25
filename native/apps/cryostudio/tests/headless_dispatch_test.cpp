@@ -48,6 +48,15 @@ void modifiersDoNotSelect() {
   opts.ws.autoRoute = true;
   opts.ws.wsDemo = true;
   opts.ws.checkRouteSpec = "route-case.json";
+  // E9/α + v0.5: the modifiers the range added. `openTransient` matters most — its ENTIRE contract
+  // is that --open-transient stages the windowed shell and must NOT select a headless command, and
+  // nothing pinned that. The two numeric spec fallbacks and the gamma flag are likewise pure
+  // modifiers: they tune a march but never choose one.
+  opts.openTransient = true;
+  opts.transientDurationS = 5.0;
+  opts.transientDtMaxS = 1.0;
+  opts.transientGamma = true;
+  opts.plateSolveFor = "die:85";
 
   expect(opts, std::nullopt, "modifiers and window-staging fields do not select a command");
 }
@@ -71,6 +80,24 @@ void compoundSelectors() {
   opts = {};
   opts.checkPlateMesh = "66x66x79,0.1";
   expect(opts, HeadlessCommand::PlateE2e, "--check-plate-mesh selects plate E2E");
+  // v0.5 (D-V5-6): the SEVENTH PlateE2e disjunct. `|| opts.plateCoupled` could be deleted and no
+  // ctest, script or CI job would notice — nothing in the tree passes --plate-coupled, and the
+  // recorded v0.5/v0.6 live-rig proofs all also pass --dump-plate-json, itself a PlateE2e selector.
+  opts = {};
+  opts.plateCoupled = true;
+  expect(opts, HeadlessCommand::PlateE2e, "--plate-coupled selects plate E2E");
+
+  // E9/α: the two arms the range added. Both were absent from this "exhaustive selector contract".
+  opts = {};
+  opts.runTransient = true;
+  expect(opts, HeadlessCommand::Transient, "--run-transient selects the transient command");
+  opts = {};
+  opts.dumpTransientJson = "transient.json";
+  expect(opts, HeadlessCommand::Transient, "--dump-transient-json selects the transient command");
+  opts = {};
+  opts.checkTransientGoldens = true;
+  expect(opts, HeadlessCommand::TransientGoldens,
+         "--check-transient-goldens selects the golden-family gate");
 
   opts = {};
   opts.ws.dumpWorkshop = "scene.json";
@@ -90,6 +117,8 @@ void exactPrecedence() {
   opts.dump3dPath = "surface.bmp";
   opts.solveAsync = true;
   opts.saveRtIn = "in.json";
+  opts.checkTransientGoldens = true;
+  opts.runTransient = true;
   opts.runPlateHeadless = true;
   opts.dumpGraphLayout = "layout.json";
   opts.ws.dumpWorkshop = "workshop.json";
@@ -108,6 +137,12 @@ void exactPrecedence() {
   expect(opts, HeadlessCommand::SaveRoundTrip,
          "save round-trip precedes every remaining command");
   opts.saveRtIn.clear();
+  // E9/α: both transient arms sit between SaveRoundTrip and PlateE2e, goldens first.
+  expect(opts, HeadlessCommand::TransientGoldens,
+         "the golden-family gate precedes the transient march");
+  opts.checkTransientGoldens = false;
+  expect(opts, HeadlessCommand::Transient, "the transient march precedes plate E2E");
+  opts.runTransient = false;
   expect(opts, HeadlessCommand::PlateE2e, "plate E2E precedes every remaining command");
   opts.runPlateHeadless = false;
   expect(opts, HeadlessCommand::BuilderLayout,
