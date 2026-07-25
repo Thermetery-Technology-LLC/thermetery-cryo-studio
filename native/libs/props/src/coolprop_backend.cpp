@@ -35,21 +35,27 @@ namespace {
 // R508B is intentionally absent: unusable in the pinned build (see index.ts comment).
 const std::vector<FluidInfo>& curatedFluids() {
   static const std::vector<FluidInfo> kFluids = {
+      {"R600a", "R-600a (isobutane)", FluidCategory::HC, 258.0},
+      {"R1234ze(E)", "R-1234ze(E)", FluidCategory::HFO, 258.0},
       {"R134a", "R-134a", FluidCategory::HFC, 248.0},
-      {"R32", "R-32", FluidCategory::HFC, 233.0},
+      {"R1234yf", "R-1234yf", FluidCategory::HFO, 248.0},
+      {"R717", "R-717 (ammonia)", FluidCategory::Natural, 243.0},
       {"R290", "R-290 (propane)", FluidCategory::HC, 233.0},
-      {"R404A", "R-404A", FluidCategory::Blend, 228.0},
       {"R407C", "R-407C", FluidCategory::Blend, 248.0},
+      {"R404A", "R-404A", FluidCategory::Blend, 228.0},
       {"R410A", "R-410A", FluidCategory::Blend, 238.0},
       {"R507A", "R-507A", FluidCategory::Blend, 228.0},
-      {"R600a", "R-600a (isobutane)", FluidCategory::HC, 258.0},
-      {"R717", "R-717 (ammonia)", FluidCategory::Natural, 243.0},
+      {"R1270", "R-1270 (propylene)", FluidCategory::HC, 225.0},
+      {"R32", "R-32", FluidCategory::HFC, 233.0},
+      {"R41", "R-41", FluidCategory::HFC, 225.0},
       {"R744", "R-744 (CO2)", FluidCategory::Natural, 223.0},
-      {"R1234yf", "R-1234yf", FluidCategory::HFO, 248.0},
-      {"R1234ze(E)", "R-1234ze(E)", FluidCategory::HFO, 258.0},
       {"R23", "R-23", FluidCategory::ULT, 188.0},
       {"R170", "R-170 (ethane)", FluidCategory::ULT, 183.0},
-      {"R1150", "R-1150 (ethylene)", FluidCategory::ULT, 173.0},
+      {"R1150", "R-1150 (ethylene)", FluidCategory::ULT, 170.0},
+      {"R14", "R-14", FluidCategory::ULT, 146.0},
+      {"R50", "R-50 (methane)", FluidCategory::ULT,  110.0},
+      {"R740", "R-740 (Argon)", FluidCategory::ULT,  88.0},
+      {"R728", "R-728 (Nitrogen)", FluidCategory::ULT,  78.0},
   };
   return kFluids;
 }
