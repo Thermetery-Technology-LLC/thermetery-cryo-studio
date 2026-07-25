@@ -44,7 +44,12 @@ param(
   [string]$Version = '0.1.0',
   [string]$Ref = 'HEAD',
   [switch]$Publish,
-  [switch]$KeepTemp
+  [switch]$KeepTemp,
+  # D-E9beta-libm strict tier: arm the 1-ULP byte gate for the two floodedPool transient goldens
+  # instead of their cross-machine tolerance fallback. Pass this ONLY on a box that byte-matches all
+  # five plate-e9-* cases — as of 2026-07-25 this box does NOT (plate-e9-dynpool-pulse drifts ~1e-12,
+  # OS-CRT transcendentals), so the default is off and the release lane uses the tolerance tier.
+  [switch]$ByteReference
 )
 
 $ErrorActionPreference = 'Stop'
@@ -102,7 +107,12 @@ $srcNative = Join-Path $src 'native'
 $buildDir = Join-Path $srcNative 'build\dev-w64devkit-full'
 Step 'configure (dev-w64devkit-full)'
 Push-Location $srcNative
-cmake --preset dev-w64devkit-full | Out-Null
+if ($ByteReference) {
+  Write-Host '  (byte-reference tier ARMED: cryostudio::transient_golden byte-gates all five plate-e9-* cases)'
+  cmake --preset dev-w64devkit-full -DCRYO_GOLDEN_BYTE_REFERENCE=ON | Out-Null
+} else {
+  cmake --preset dev-w64devkit-full | Out-Null
+}
 if ($LASTEXITCODE -ne 0) { Pop-Location; Fail 'configure failed' }
 Step 'build (all targets)'
 cmake --build $buildDir

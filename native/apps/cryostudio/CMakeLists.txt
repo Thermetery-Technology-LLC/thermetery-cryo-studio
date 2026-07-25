@@ -591,15 +591,32 @@ if(CRYO_BUILD_TESTS)
 
   # E9/α transient CLI smoke + byte-replay gate: march the sample plate with a flag spec, dump the
   # canonical result, and require byte-identical output across thread counts (D-N5). COOLPROP-free
-  # (the sample rig is E0). While runTransient is Lane B's not-implemented STUB this validates the
-  # CLI plumbing + replay determinism only; the plate-e9-* golden family adds numeric gating once
-  # the march lands. Exit 0 iff byte-replay matches (a well-formed refusal is a valid outcome).
+  # (the sample rig is E0). Exit 0 iff byte-replay matches.
+  #
+  # The design MUST be transient-capable. This gate originally pointed at
+  # plate-e0-sample-200w.design.json, whose material is `{"name":"copper","k":390}` with no
+  # density/cp — nothing back-fills it (`--plate-use-sample` swaps only the mesh, and
+  # plateMaterialForKind is UI-only), so buildMarchContext refused TRANSIENT_MATERIAL_INCAPABLE
+  # before preparePlate, threadCount was never consumed, and the "byte-replay across thread counts"
+  # assertion compared two IDENTICAL REFUSALS — true by construction, marching nothing. That was
+  # correct when written (runTransient was a not-implemented stub, so a refusal WAS the expected
+  # outcome) and silently expired when the march landed; the stale "While runTransient is Lane B's
+  # STUB" comment is why nobody re-asked. plate-e9-transient-gpu.design.json carries
+  # density 8960 / cp 385 and was already committed for the gpu-tier twin below — on a box with no
+  # shaderFloat64 device that twin SKIPs, so before this change zero tests marched through this CLI.
   add_test(NAME "cryostudio::transient_cli"
            COMMAND cryostudio --open
-                   "${CRYO_VALIDATION_DIR}/designs/plate-e0-sample-200w.design.json"
+                   "${CRYO_VALIDATION_DIR}/designs/plate-e9-transient-gpu.design.json"
                    --plate-use-sample --run-transient --transient-duration 5 --transient-dtmax 1
                    --dump-transient-json "${CMAKE_CURRENT_BINARY_DIR}/transient_cli_out.json")
-  set_tests_properties("cryostudio::transient_cli" PROPERTIES LABELS "app")
+  # Require the march to have actually SUCCEEDED with at least one step. `transient_cli.cpp`
+  # deliberately returns 0 on a well-formed refusal, and a wrong-runner fallthrough (e.g. PlateE2e
+  # winning the selector, which this command line also satisfies via --plate-use-sample) exits 0
+  # without writing a transient dump — so exit code alone cannot distinguish "marched" from
+  # "refused" or "never ran". `steps=[1-9]` is what makes this gate non-vacuous.
+  set_tests_properties("cryostudio::transient_cli" PROPERTIES
+    LABELS "app"
+    PASS_REGULAR_EXPRESSION "transient: ok=1 cancelled=0 steps=[1-9][0-9]*.*byte-replay\\(threads 1 vs 4\\)=MATCH")
 
   # E9/β N-5 discharge (local-only gpu tier, run-gpu-gates.ps1): the SAME CLI gate on the GPU
   # backend additionally byte-verifies GPU ring-keyframes against a GPU re-march from the seed
@@ -629,6 +646,36 @@ if(CRYO_BUILD_TESTS)
   if(CRYO_BUILD_COOLPROP)
     add_test(NAME "cryostudio::transient_golden" COMMAND cryostudio --check-transient-goldens)
     set_tests_properties("cryostudio::transient_golden" PROPERTIES LABELS "app;plate;coolprop")
+    # D-E9beta-libm strict tier. The two floodedPool cases fall back to a numeric-tolerance compare
+    # (field hashes skipped) unless CRYO_GOLDEN_BYTE_REFERENCE is set, because their CoolProp/Cooper
+    # pool seed is OS-CRT-transcendental-dependent and drifts ~1 ULP across Windows builds. The
+    # decision of record promises that "the seeding box keeps the strict 1-ULP regression gate" —
+    # but that variable had a READER (transient_cli.cpp) and prose (validation-tiering.md) and NO
+    # SETTER anywhere in the tree, and it is unset in every env scope on the box CLAUDE.md names as
+    # the gate of record. So the strict half was armed by no lane at all, and any sub-1e-6 FP-ordering
+    # drift in those two cases would have taken the fallback and PASSED.
+    #
+    # Default OFF, and that default is EMPIRICAL, not a preference. Arming the tier on this box
+    # (2026-07-25) fails `plate-e9-dynpool-pulse` at byte 30:
+    #     committed 285.89935514952253  vs  actual 285.899355149522
+    # a ~1e-12 relative difference — textbook OS-CRT transcendental drift, i.e. THIS box is not the
+    # machine that seeded that fixture. (Curiously `plate-e9-gamma-film`, the other floodedPool
+    # case, DOES byte-match here.) So the D-E9beta-libm tolerance fallback is load-bearing on the
+    # box CLAUDE.md calls the gate of record, and defaulting the strict tier ON would simply paint
+    # the local battery red.
+    #
+    # What this fixes is therefore the MECHANISM, not the default: the strict tier is now armable by
+    # a lane (`-DCRYO_GOLDEN_BYTE_REFERENCE=ON`, or `release.ps1 -ByteReference`) instead of being a
+    # promise with no setter. Turn it on only on a box that actually byte-matches all five cases.
+    # NOTE `option()` is CACHED: once configured, re-running cmake will NOT pick up a changed
+    # default. To turn it back off pass -DCRYO_GOLDEN_BYTE_REFERENCE=OFF explicitly (or delete the
+    # build dir) — the same stickiness that bites CRYO_TOOLCHAIN_ROOT.
+    option(CRYO_GOLDEN_BYTE_REFERENCE
+           "This box is the byte-reference for the native transient goldens (strict 1-ULP tier)" OFF)
+    if(CRYO_GOLDEN_BYTE_REFERENCE)
+      set_tests_properties("cryostudio::transient_golden" PROPERTIES
+        ENVIRONMENT "CRYO_GOLDEN_BYTE_REFERENCE=1")
+    endif()
   endif()
 
   # N6 Builder layout goldens: headless (no window/Vulkan) layoutGraph dump through the
