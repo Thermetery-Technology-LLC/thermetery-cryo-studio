@@ -946,6 +946,28 @@ describe('plateSlice loadPlateDesignPreset (E7δ)', () => {
     expect(harness.get().plate.ihsBlock).toBeUndefined();
   });
 
+  it('clears a stale E9 transient block when a preset is applied (D-E9-7, the ihsBlock rule)', () => {
+    // Same class as the phantom lid above. `transientRaw` is opaque to the web, but it is
+    // LABEL-KEYED at the native reader and every shipped preset labels its single source "die" —
+    // so a block that rides through re-binds to the preset's own die and drives it with the
+    // previous design's power schedule, emitting no TRANSIENT_PROFILE_UNMATCHED to say so.
+    const harness = createHarness({ plate: { voxelSize: 0.001 } });
+    harness.get().setPlate({
+      transientRaw: { durationS: 300, step: { dtMaxS: 0.5 } },
+    } as Partial<ReturnType<typeof harness.get>['plate']>);
+    expect(harness.get().plate.transientRaw).toBeDefined();
+    harness.get().loadPlateDesignPreset('waterblock');
+    expect(harness.get().plate.transientRaw).toBeUndefined();
+    // And it must not come back out of a save.
+    expect(serializeDesignFile({
+      nodes: [],
+      edges: [],
+      ambient: { T: 298.15, relHumidity: 0.45 },
+      workshop: { transforms: {}, routes: {} },
+      plate: harness.get().plate,
+    })).not.toContain('"transient"');
+  });
+
   it('refuses loudly when a preset does not classify one enclosed cavity at the current voxel size (F10 / regress#3)', () => {
     // The pots leak the seal classification at dx ≳ 2.5 mm (a discretization knife-edge). Loading at
     // an unsupported voxel size must fail LOUDLY with a failed result rather than silently seeding a

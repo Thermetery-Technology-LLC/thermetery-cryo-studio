@@ -184,6 +184,12 @@ export function createPlateSlice(set: AppStoreSet, get: AppStoreGet): PlateSlice
           // here). Without this, a loaded slab-bearing design leaks a phantom IHS lid into every
           // subsequently applied preset (the bathLoop unconditional-seed discipline).
           ihsBlock: undefined,
+          // E9 (D-E9-7), same unconditional-seed discipline as `ihsBlock` above: the preset is
+          // authoritative, so a transient block from the previously loaded design must NOT ride
+          // through. `transientRaw` is opaque here (the web never interprets it), but it is
+          // label-keyed at the native reader, and every shipped preset labels its single source
+          // "die" — so a leaked block silently re-binds to the preset's own die and drives it.
+          transientRaw: undefined,
           result: invariantResult,
         },
         plateInputRevision: state.plateInputRevision + 1,

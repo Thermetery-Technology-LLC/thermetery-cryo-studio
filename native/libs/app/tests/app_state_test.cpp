@@ -3004,6 +3004,31 @@ void ihsBlockRoundTrips() {
           "ihs preset: serialization is clean after the preset");
   }
   {
+    // E9 (D-E9-7/12), the same authority rule for the transient state. The dangerous half is the
+    // SEPARATE label-keyed profile store: every shipped preset labels its single source "die", so
+    // a leaked profile resolves against the preset's own die, emits no TRANSIENT_PROFILE_UNMATCHED,
+    // and silently drives it with the previous design's schedule — then serializeDesign re-attaches
+    // it by label.
+    AppState s;
+    PlateTransientConfig cfg;
+    cfg.durationS = 300.0;
+    cfg.dtMaxS = 0.5;
+    s.plate.transient = cfg;
+    PlateSourcePowerProfile prof;
+    prof.label = "die";
+    prof.breakpoints = {{0.0, 200.0}, {10.0, 500.0}};
+    s.plate.transientProfiles = {prof};
+    s.loadPlateDesignPreset("waterblock");
+    check(!s.plate.transient.has_value(), "transient preset: apply clears the stale spec");
+    check(s.plate.transientProfiles.empty(),
+          "transient preset: apply clears the stale label-keyed profiles");
+    const std::string saved = s.serializeDesign();
+    check(saved.find("\"transient\"") == std::string::npos,
+          "transient preset: serialization emits no transient block after the preset");
+    check(saved.find("powerProfile") == std::string::npos,
+          "transient preset: serialization re-attaches no per-source powerProfile");
+  }
+  {
     // E8/α review persistence MINOR-1: malformed persisted values are REJECTED, mirroring the
     // web sanitize paths — a malformed slab stays absent; a malformed tim split drops the whole
     // load-map field (the get<LoadMap> catch), like sanitizeLoadMap returning null.
