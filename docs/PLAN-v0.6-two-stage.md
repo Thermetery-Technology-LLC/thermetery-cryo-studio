@@ -309,9 +309,12 @@ capacity-control modeling (VFD / unloaders); E9 uses stage-1 `x` for its β stag
     D3 called for the merge in finish()/notConverged() too). Fix (both engines, identical curation):
     `mergeCuratedCycleWarnings(result.warnings, cyc)` in `finish()` (after the plate warnings, before
     the `SOLVEFOR_*` verdict) and `notConverged()`. This changes golden-serialized warning sets → the
-    coupled goldens were regenerated (the `coupled-0.6.0` bump authorizes; `git diff` touches ONLY the
-    coupled expected — the 33 frozen are byte-untouched); native `coupled_golden` re-passes on the
-    fresh oracle. Cases gaining codes: [recorded in the fix commit / see gate log].
+    5 coupled goldens were rewritten in the same commit (`327f2d9`); `git diff` touches ONLY the
+    coupled expected — the 33 frozen are byte-untouched — and native `coupled_golden` re-passes on the
+    fresh oracle. Cases gaining codes: [recorded in the fix commit / see gate log]. **The
+    authorization originally recorded here ("the `coupled-0.6.0` bump authorizes") is FALSE — that bump
+    had already been consumed at `0929d66`, so the refuse-gate skipped all five. See the 2026-07-24
+    record correction (R-6) below.**
   - **NOTE-3 (applied — comment).** Documented the monotonicity precondition the LOOSE-rejection
     assumes (no LOOSE island strictly interior to `[tf, x]`) at `loopCapacity` (`index.ts`).
   - **NOTE-4 (applied — test hardening).** The 2-sample byte-stability gate now interleaves a
@@ -338,3 +341,28 @@ capacity-control modeling (VFD / unloaders); E9 uses stage-1 `x` for its β stag
     sufficient — a repeated-run byte gate already exists; CLI reorder safe; capacity present-IFF sound;
     capacity/turndown rows correctly NOT suppressed on `!cycleConverged`; forward coverage asymmetric
     only at the store layer → C-1).
+
+- **2026-07-24 — record correction (R-6): the MINOR C-2 golden rewrite was NOT version-authorized.**
+  The C-2 disposition above recorded that "the `coupled-0.6.0` bump authorizes" `327f2d9`'s rewrite of
+  the five coupled expected fixtures. That is mechanically FALSE. `COUPLED_ENGINE_VERSION` was set to
+  `coupled-0.6.0` by the Lane A engine commit `ccd2ad8` and CONSUMED by the Lane C regen `0929d66`, so
+  at `327f2d9` each coupled fixture already carried `result.provenance.coupledEngineVersion =
+  coupled-0.6.0` while the frozen engine block still read `cycle-2.2.0`/`e1-0.2.0`. In
+  `scripts/generate-goldens.mjs` that makes `versionDiffers === false` (no engine-block change, and
+  `caseRunner.provenanceVersionBumped` finds every stamped version in `currentProvenanceVersions()`),
+  so `allowed = force || !exists || versionDiffers` is false for all five: each is pushed onto
+  `skippedWrite` and `--write` prints "Refused to overwrite (design §1.3)" instead of writing. The
+  rewrite therefore reached the fixtures past the refuse-gate — via `--force` or delete-then-gen —
+  with no fresh version bump, and which of the two was used is not recorded.
+  - **Consequence: one commit of audit-trail loss.** `coupled-0.6.0` now names TWO distinct
+    warning-emission behaviours — pre-`327f2d9` (solve-for `finish()`/`notConverged()` merge no cycle
+    envelope warnings) and post-`327f2d9` (they do) — so the version string alone no longer identifies
+    the oracle that produced a coupled fixture.
+  - **No numeric or parity consequence.** The C-2 change is warning-multiset only (no value moved) and
+    landed in both twins in the same commit, and the rewritten fixtures match the post-C-2 oracle, so
+    the committed set at HEAD is self-consistent and byte-clean. This is a RECORD correction, not a
+    re-regeneration: do NOT rewrite the fixtures to "repair" the version string.
+  - **Recorded, accepted: the audit-trail gap stands.** Remediation is forward-only — the next
+    coupled-path touch bumps `COUPLED_ENGINE_VERSION` to `coupled-0.6.1` (`src/engine/coupled/version.ts`
+    + the native twin, same commit) and regenerates through the sanctioned no-`--force` flow, which
+    re-anchors the version↔oracle mapping.
