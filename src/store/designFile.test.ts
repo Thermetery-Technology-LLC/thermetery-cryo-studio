@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { HeatSourceRect } from '../engine/types';
 import {
   parseDesignFile,
   serializeDesignFile,
@@ -409,16 +410,34 @@ describe('parseDesignFile persisted-section presence', () => {
         { t: 30, powerW: 2000 },
       ],
     };
+    // `powerProfile` is native-authored and web-UNKNOWN by design: D-E9-7 deliberately keeps it OFF
+    // `HeatSourceRect` so the web never interprets it. Stating the extra key as an intersection is
+    // what lets the fixture typecheck — a bare literal trips the excess-property check, and widening
+    // `HeatSourceRect` to admit the field would erase the very property under test.
+    // Sources: docs/PLAN-E9-transient.md:33 ("the native-only `HeatSourceRect.powerProfile?`
+    // needs NO web change") and native/libs/app/src/app_state.cpp:280, where native reads
+    // sj["powerProfile"] straight off the raw source. Do NOT widen HeatSourceRect.
+    const dieWithProfile: HeatSourceRect & { powerProfile: typeof powerProfile } = {
+      x: 0.015,
+      y: 0.015,
+      w: 0.03,
+      d: 0.03,
+      power: 400,
+      label: 'die',
+      powerProfile,
+    };
+    // Pins the premise: if HeatSourceRect ever gains `powerProfile`, the intersection above
+    // silently degenerates to a no-op and this case stops proving anything. This fails to
+    // compile the day that happens.
+    type UnmodeledOnHeatSource<K extends string> = K extends keyof HeatSourceRect ? never : true;
+    const powerProfileIsUnmodeled: UnmodeledOnHeatSource<'powerProfile'> = true;
+    expect(powerProfileIsUnmodeled).toBe(true); // compile-time claim; the assert just uses the binding
     const base = saveSnapshot();
     const snap = saveSnapshot({
       plate: {
         ...base.plate,
         transientRaw: transientBlock,
-        load: {
-          sources: [
-            { x: 0.015, y: 0.015, w: 0.03, d: 0.03, power: 400, label: 'die', powerProfile },
-          ],
-        },
+        load: { sources: [dieWithProfile] },
       },
     });
     const json = serializeDesignFile(snap);
