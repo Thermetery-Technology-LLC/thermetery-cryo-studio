@@ -293,4 +293,42 @@ describe('planDesignAdoption', () => {
     expect(plan.appPatch.plate.meshTriangles).toBe(1);
     expect(plan.appPatch.plate.expectedMeshName).toBe('expected.stl');
   });
+
+  it('is load-authoritative for the opaque transient block and the cell-cap overrides', () => {
+    const transientBlock = { durationS: 60, step: { dtMaxS: 0.5 } };
+
+    // Present: a native-authored plate.transient rides through a web load→save unread so a
+    // native → web → native trip is content-preserving (D-E9-7). It is a SIBLING of `values` on
+    // ParsedPlateSection, not a member of it, so the spread in planDesignAdoption cannot carry
+    // it — the explicit assignment is the only thing that does.
+    const adopted = planDesignAdoption(
+      design({
+        plate: {
+          values: { floodVaporH: 0, maxTotalCells: 1_200_000, maxSolidCells: 900_000 },
+          channels: { present: false },
+          meshImport: { present: false },
+          meshName: null,
+          transientRaw: transientBlock,
+        },
+      }),
+      { ambient: { T: 295, relHumidity: 0.4 }, plate: plate() },
+    );
+    expect(adopted.appPatch.plate.transientRaw).toBe(transientBlock);
+    expect(adopted.appPatch.plate.maxTotalCells).toBe(1_200_000);
+    expect(adopted.appPatch.plate.maxSolidCells).toBe(900_000);
+
+    // Absent: load is authoritative BOTH ways — a stale block or cap from the prior session must
+    // CLEAR, since the spread only overwrites keys the design actually carries.
+    const cleared = planDesignAdoption(design(), {
+      ambient: { T: 295, relHumidity: 0.4 },
+      plate: plate({
+        transientRaw: transientBlock,
+        maxTotalCells: 1_200_000,
+        maxSolidCells: 900_000,
+      }),
+    });
+    expect(cleared.appPatch.plate.transientRaw).toBeUndefined();
+    expect(cleared.appPatch.plate.maxTotalCells).toBeUndefined();
+    expect(cleared.appPatch.plate.maxSolidCells).toBeUndefined();
+  });
 });

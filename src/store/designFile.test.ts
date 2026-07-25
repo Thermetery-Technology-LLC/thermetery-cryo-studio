@@ -449,7 +449,12 @@ describe('parseDesignFile persisted-section presence', () => {
     // Emitted at the native writer's key position — after `load`, before `meshName`.
     expect(json.indexOf('"transient"')).toBeGreaterThan(json.indexOf('"load"'));
     expect(json.indexOf('"transient"')).toBeLessThan(json.indexOf('"meshName"'));
-    // save → load → save is byte-identical (adoption threads transientRaw + spreads values back).
+    // save → load → save is byte-identical. NOTE the reassembly below MODELS what adoption does
+    // (spread `values`, then thread `transientRaw` explicitly) rather than calling it — this is a
+    // serializer test and has no store harness. The real writer, designAdoption.ts's explicit
+    // `transientRaw` assignment, is covered by designAdoption.test.ts
+    // ('is load-authoritative for the opaque transient block ...'); do not read this case as
+    // gating that line.
     const rebuilt = {
       ...snap,
       plate: { ...snap.plate, ...design.plate.values, transientRaw: design.plate.transientRaw },
