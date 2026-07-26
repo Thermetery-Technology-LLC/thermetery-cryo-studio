@@ -81,15 +81,15 @@ int main() {
   cyctest::closeTo(hxHeatFlow(250.0, 500.0, -8.0), -1573.8773611494662, 8,
                    "hxHeatFlow negative dT");
 
-  // ---- captube: capTubeMassFlow(diameter, length, rho3, Pc, Pe, subcoolK) ----
+  // ---- captube: capTubeMassFlow(diameter, length, rho3, lengthHX, Pc, Pe, subcoolK) ----
 
   // A = π·d²/4 with d=0.0015 → 1.7671458676442586e-06; L/D = 1.5/0.0015 = 1000;
   // mdot = 0.7·A·sqrt(1100·1e6)·1000^-0.48·(1+0.1·5) → 0.0022343851746895434.
-  cyctest::closeTo(capTubeMassFlow(0.0015, 1.5, 1100.0, 1200000.0, 200000.0, 5.0),
+  cyctest::closeTo(capTubeMassFlow(0.0015, 1.5, 1100.0, 0, 1200000.0, 200000.0, 5.0),
                    0.0022343851746895434, 15, "capTubeMassFlow hand case");
 
   // dP clamp: Pc < Pe ⇒ max(0, Pc−Pe) = 0 ⇒ mdot = 0 exactly.
-  cyctest::exact(capTubeMassFlow(0.0015, 1.5, 1100.0, 200000.0, 1200000.0, 5.0), 0.0,
+  cyctest::exact(capTubeMassFlow(0.0015, 1.5, 1100.0, 0, 200000.0, 1200000.0, 5.0), 0.0,
                  "capTubeMassFlow Pc<Pe clamps dP to 0");
 
   // L/D floor: length < diameter ⇒ max(1, L/D) = 1 ⇒ (L/D)^-0.48 = 1.
@@ -97,7 +97,7 @@ int main() {
   {
     const double A = (PI * 0.01 * 0.01) / 4;
     const double expected = 0.7 * A * std::sqrt(1000.0 * 100000.0) * std::pow(1.0, -0.48) * 1.0;
-    cyctest::closeTo(capTubeMassFlow(0.01, 0.005, 1000.0, 200000.0, 100000.0, 0.0), expected, 12,
+    cyctest::closeTo(capTubeMassFlow(0.01, 0.005, 1000.0, 0, 200000.0, 100000.0, 0.0), expected, 12,
                      "capTubeMassFlow L/D floor of 1");
   }
 

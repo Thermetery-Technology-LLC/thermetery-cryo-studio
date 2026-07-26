@@ -41,8 +41,10 @@ cryo::SystemResult solveCascade(const cryo::SystemSpec& spec, cryo::PropsAPI& pr
   const bool capHon = std::holds_alternative<cryo::ExpansionCapTube>(expH);
   const double capLd = capLon ? std::get<cryo::ExpansionCapTube>(expL).diameter : 0;
   const double capLl = capLon ? std::get<cryo::ExpansionCapTube>(expL).length : 0;
+  const double capLlhx = capLon ? std::get<cryo::ExpansionCapTube>(expL).lengthHX : 0;
   const double capHd = capHon ? std::get<cryo::ExpansionCapTube>(expH).diameter : 0;
   const double capHl = capHon ? std::get<cryo::ExpansionCapTube>(expH).length : 0;
+  const double capHlhx = capHon ? std::get<cryo::ExpansionCapTube>(expH).lengthHX : 0;
   // E4/P4 flooded cycle exit (LOW loop only — the high stage's "evaporator" is the cascade HX,
   // never an imposedLoad node): flooded + accumulator pins the low-stage suction to SATURATED
   // VAPOR (x = 1, superheat = 0), bypassing the TXV setpoint; superheat = 0 routes
@@ -162,12 +164,12 @@ cryo::SystemResult solveCascade(const cryo::SystemSpec& spec, cryo::PropsAPI& pr
       try {
         if (capLon) {
           const CapTubeConditions ct = capTubeConditions(props, fluidL, coreL);
-          const double mTube = capTubeMassFlow(capLd, capLl, ct.rho3, ct.Pin, ct.Pout, ct.subcool);
+          const double mTube = capTubeMassFlow(capLd, capLl, ct.rho3, capLlhx, ct.Pin, ct.Pout, ct.subcool);
           r.push_back((mTube - coreL.mdot) / mScaleL);
         }
         if (capHon) {
           const CapTubeConditions ct = capTubeConditions(props, fluidH, coreH);
-          const double mTube = capTubeMassFlow(capHd, capHl, ct.rho3, ct.Pin, ct.Pout, ct.subcool);
+          const double mTube = capTubeMassFlow(capHd, capHl, ct.rho3, capHlhx, ct.Pin, ct.Pout, ct.subcool);
           r.push_back((mTube - coreH.mdot) / mScaleH);
         }
       } catch (const cryo::PropsError&) {

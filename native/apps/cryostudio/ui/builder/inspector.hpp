@@ -33,7 +33,7 @@
 //     "ṁ·cp = <medium> × <flow toFixed(0)> m³/h"; Subcooling K. Evaporator: UA, Medium inlet,
 //     Medium ṁ·cp. ColdPlate: Link to Plate Lab checkbox (link sets Q=totalLoad()), Imposed
 //     load W (disabled when linked, tooltip), linked note "Q follows the Plate Lab load map
-//     (<fmtQ>)". TXV: Superheat K. CapTube: Inner ⌀ mm, Length m. CascadeHX: UA.);
+//     (<fmtQ>)". TXV: Superheat K. CapTube: Inner ⌀ mm, Length m, LengthHX m. CascadeHX: UA.);
 //     "Delete part" danger button -> app.deleteNode.
 #pragma once
 

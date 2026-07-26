@@ -77,11 +77,12 @@ cryo::SystemSpec imposedTxvSpec(double Q) {
 
 // Cap-tube twin: generous bore so the mass-flow balance drives the superheat unknown to a
 // bound — proving the inertness check below covers the non-trivial (warning-emitting) case.
-cryo::SystemSpec imposedCaptubeSpec(double Q, double diameter, double length) {
+cryo::SystemSpec imposedCaptubeSpec(double Q, double diameter, double length, double lengthHX) {
   cryo::SystemSpec spec = imposedTxvSpec(Q);
   cryo::ExpansionCapTube ct;
   ct.diameter = diameter;
   ct.length = length;
+  ct.lengthHX = lengthHX;
   spec.loops[0].expansion = cryo::ExpansionSpec{ct};
   return spec;
 }
@@ -247,7 +248,7 @@ int main() {
     // CoolProp or solver evolution ever un-pins this geometry, the twin check flags it so
     // the case can be re-tuned.)
     const cryo::SystemResult base =
-        cryo::cycle::solveSystem(imposedCaptubeSpec(600, 3e-3, 0.5), *props);
+        cryo::cycle::solveSystem(imposedCaptubeSpec(600, 3e-3, 0.5, 0), *props);
     bool basePinned = false;
     for (const cryo::LoopResult& l : base.loops) {
       basePinned = basePinned || hasCode(l.warnings, "NEGATIVE_SUPERHEAT_LIMIT") ||
@@ -258,7 +259,7 @@ int main() {
 
     // Flooded twin must be byte-identical: superheat float, state points, and warnings —
     // including the honest *_SUPERHEAT_LIMIT pin — all unchanged by the inert flag.
-    cryo::SystemSpec spec = imposedCaptubeSpec(600, 3e-3, 0.5);
+    cryo::SystemSpec spec = imposedCaptubeSpec(600, 3e-3, 0.5, 0);
     setFlooded(spec, true);
     const json jFlooded = cryo::cycle::solveSystem(spec, *props);
     const json jBase = base;

@@ -62,6 +62,7 @@ struct CycleCore {
   double T3{0};
   double h3{0};
   double rho3{0};
+  double lengthHX{0};
   double h4{0};
   double pressureRatio{0};
   double etaVolEff{0};
@@ -106,6 +107,8 @@ CycleCore evalCycleCore(cryo::PropsAPI& props, const std::string& fluid,
 struct CapTubeConditions {
   /** Liquid density at the tube inlet: D(P3', h3); rho3 without line drops. */
   double rho3{0};
+  /** Heat exchange length */
+  double lengthHX{0};
   /** Tube inlet pressure P3' = Pc − ΔP_liq. */
   double Pin{0};
   /** Tube outlet pressure P4 = Pe + ΔP_2ph. */

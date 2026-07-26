@@ -24,6 +24,7 @@ namespace cryo::cycle {
 double capTubeMassFlow(double diameter,  // m
                        double length,    // m
                        double rho3,      // kg/m³ at condenser outlet
+                       double lengthHX,  // m
                        double Pc,        // Pa
                        double Pe,        // Pa
                        double subcoolK   // K

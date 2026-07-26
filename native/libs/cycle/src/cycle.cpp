@@ -65,6 +65,7 @@ std::optional<std::string> validateLoop(const cryo::LoopSpec& loop) {
     const cryo::ExpansionCapTube& ct = std::get<cryo::ExpansionCapTube>(loop.expansion);
     if (!(ct.diameter > 0)) return "loop '" + id + "': cap tube diameter must be > 0";
     if (!(ct.length > 0)) return "loop '" + id + "': cap tube length must be > 0";
+    // may need something here
   }
   if (loop.cascadeSubcooling.has_value() && !(*loop.cascadeSubcooling >= 0))
     return "loop '" + id + "': cascadeSubcooling must be >= 0 K";

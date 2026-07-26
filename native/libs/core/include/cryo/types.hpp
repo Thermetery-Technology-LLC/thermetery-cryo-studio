@@ -247,6 +247,7 @@ struct ExpansionCapTube {
   // kind: "captube" — empirical power-law model; superheat becomes an output.
   double diameter{0};  ///< Inner diameter, m.
   double length{0};    ///< m.
+  double lengthHX{0};  ///< m.
 };
 using ExpansionSpec = std::variant<ExpansionTxv, ExpansionCapTube>;
 

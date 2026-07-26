@@ -144,6 +144,7 @@ struct TxvData {
 struct CapTubeData {
   double diameter{0};          ///< m
   double length{0};            ///< m
+  double lengthHX{0};          ///< m
 };
 
 struct CascadeHxData {

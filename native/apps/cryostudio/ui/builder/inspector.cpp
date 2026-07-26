@@ -444,6 +444,8 @@ void drawEditor(cryo::app::AppState& app, InspectorUiState& ui, cryo::app::PartN
              [d, &patch](double v) { CapTubeData c = d; c.diameter = v; patch(c); });
       numRow(ui, {.label = "Length", .unit = "m", .value = d.length, .digits = 2, .min = 0.05},
              [d, &patch](double v) { CapTubeData c = d; c.length = v; patch(c); });
+      numRow(ui, {.label = "Heat Exchange Length", .unit = "m", .value = d.lengthHX, .digits = 2, .min = 0.0},
+             [d, &patch](double v) { CapTubeData c = d; c.lengthHX = v; patch(c); });
       break;
     }
     case PartKind::Cascadehx: {

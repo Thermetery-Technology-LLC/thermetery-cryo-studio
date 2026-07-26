@@ -329,17 +329,18 @@ CapTubeConditions capTubeConditions(cryo::PropsAPI& props, const std::string& fl
   const double dpLiq = core.lineDrops.has_value() ? core.lineDrops->liquid : 0;
   const double dp2ph = core.lineDrops.has_value() ? core.lineDrops->twoPhase : 0;
   if (dpLiq <= 0 && dp2ph <= 0) {
-    return {core.rho3, core.Pc, core.Pe, core.subcooling};
+    return {core.rho3, core.lengthHX, core.Pc, core.Pe, core.subcooling};
   }
   const double Pin = core.Pc - dpLiq;
   const double Pout = core.Pe + dp2ph;
   double rho3 = core.rho3;
+  double lengthHX = core.lengthHX;
   double subcool = core.subcooling;
   if (dpLiq > 0) {
     rho3 = props.props("D", "P", Pin, "H", core.h3, fluid);  // h3' = h3
     subcool = std::max(0.0, props.TbubbleAtP(fluid, Pin) - core.T3);
   }
-  return {rho3, Pin, Pout, subcool};
+  return {rho3, lengthHX, Pin, Pout, subcool};
 }
 
 // loopModel.ts:460-477
