@@ -75,6 +75,32 @@ collapse `(1 - X) / 8` to a decimal — exact FP parity is gated). UI panels
 byte-verbatim and field-for-field. Every change to a mirrored file needs its twin in the same
 commit.
 
+**Open-core exception (native-only features).** The web engine is the intended open-source
+core; the native app is a proprietary wrapper. A feature may therefore ship NATIVE-ONLY with
+no web twin, which is the one sanctioned way to break "physics lands web-first". Such a
+feature must:
+
+- be **inert when absent** — with the field unset, native results stay byte-identical to the
+  web engine, so every web-authored design still evaluates the same on both sides (no
+  engine-version bump, no golden regeneration);
+- be **canonical-absent on the wire** — `std::optional` + `writeOpt`/`readOpt` at the spec
+  tier and emit-iff-set at the design-file tier, so `--check-spec` parity against
+  web-authored case JSON keeps passing and a design without the feature never gains the key;
+- carry a comment at each site naming it native-only, and be listed below.
+
+Note the accepted cost: the web app silently ignores these keys, so a native design opened
+and re-saved on the web loses them. That is deliberate, not a bug to fix on the web side.
+
+Native-only features (recorded, accepted):
+
+- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): `lengthHX` is
+  plumbed end-to-end (types, persistence, compile bridge, UI), but the physics factor is
+  currently INERT pending a future effectiveness-model rebuild validated against measured
+  data — the π3 = 1-anchored multiplier was retired by adversarial review plus primary-source
+  verification against the licensed 2014 ASHRAE Handbook—Refrigeration. Results with
+  `lengthHX > 0` carry the `CAPTUBE_HX_UNMODELED` info warning; see
+  `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header for the full record.
+
 Determinism rules that gate merges:
 
 - **Absent ⇒ byte-identical.** New optional input fields must leave results byte-identical

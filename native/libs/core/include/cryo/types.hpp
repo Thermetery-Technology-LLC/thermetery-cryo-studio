@@ -247,6 +247,11 @@ struct ExpansionCapTube {
   // kind: "captube" — empirical power-law model; superheat becomes an output.
   double diameter{0};  ///< Inner diameter, m.
   double length{0};    ///< m.
+  /// Suction-line heat-exchange length, m (NATIVE-ONLY; the open-core web engine does not
+  /// model it). Emitted iff set — the web compile emit-rule mirror (--check-spec parity).
+  /// Absent ⇒ adiabatic tube ⇒ results bit-identical to the web engine. Declared LAST so
+  /// native brace-init literals stay arity-stable (the E5 field-order rule).
+  std::optional<double> lengthHX;
 };
 using ExpansionSpec = std::variant<ExpansionTxv, ExpansionCapTube>;
 

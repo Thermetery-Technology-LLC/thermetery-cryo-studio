@@ -102,7 +102,7 @@ void siblingTxvIgnoredForCapTube() {
   const auto& demo = cascadeDemo();
   std::vector<PartNode> nodes = demo.nodes;
   for (PartNode& node : nodes) {
-    if (node.id == "demo2-txv-lo") node.data = CapTubeData{1.3e-3, 2.5};
+    if (node.id == "demo2-txv-lo") node.data = CapTubeData{1.3e-3, 2.5, std::nullopt};
   }
   const SystemResult result = cascadeResult();
   expectContext(selectPlateChannelCycleContext(nodes, demo.edges, &result), "demo2-comp-lo", 400,

@@ -444,6 +444,16 @@ void drawEditor(cryo::app::AppState& app, InspectorUiState& ui, cryo::app::PartN
              [d, &patch](double v) { CapTubeData c = d; c.diameter = v; patch(c); });
       numRow(ui, {.label = "Length", .unit = "m", .value = d.length, .digits = 2, .min = 0.05},
              [d, &patch](double v) { CapTubeData c = d; c.length = v; patch(c); });
+      // Native-only suction-line heat exchange (no web twin). Commit 0 clears the optional
+      // (canonical-absent), matching the Refrigerant charge row.
+      numRow(ui, {.label = "Heat exchange length", .unit = "m",
+              .value = d.lengthHX.value_or(0.0), .digits = 2, .min = 0.0, .max = d.length,
+              .tooltip = "Length soldered to the suction line; 0 = adiabatic tube"},
+             [d, &patch](double v) {
+               CapTubeData c = d;
+               c.lengthHX = v > 0.0 ? std::optional<double>(v) : std::nullopt;
+               patch(c);
+             });
       break;
     }
     case PartKind::Cascadehx: {

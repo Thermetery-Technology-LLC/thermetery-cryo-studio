@@ -211,6 +211,13 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // E9/γ (D-E9γ-1): the EXPERIMENTAL badge — always on a γ march's result (the
       // SC_EXPERIMENTAL pattern), absent on spec/mode refusals and on every non-γ march.
       {"TRANSIENT_GAMMA_EXPERIMENTAL", {kInfo}, "native transient.cpp"},  // γ film-boiling switch + reduced-order loop dynamics: research-grade
+
+      // ---- cap-tube suction-line HX badge: NATIVE-ONLY, no TS emission site — the anchor is
+      // native/libs/cycle/src/warnings.cpp. lengthHX is a native-only ExpansionCapTube field
+      // (open-core exception: the web engine has no such field, per captube.hpp's header
+      // comment); the code never appears in a cross-engine parity case because the web engine
+      // can never set it BY DESIGN. Registered here so the code set stays single-sourced.
+      {"CAPTUBE_HX_UNMODELED", {kInfo}, "native cycle/warnings.cpp"},  // lengthHX > 0: recorded but not yet modeled (see captube.hpp)
   };
   return kRegistry;
 }

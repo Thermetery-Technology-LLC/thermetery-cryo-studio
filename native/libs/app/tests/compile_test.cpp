@@ -255,6 +255,24 @@ void test_evaporator_and_captube() {
     const auto& ct = std::get<ExpansionCapTube>(loop.expansion);
     eqD(ct.diameter, 1.1e-3, "captube: expansion.diameter");
     eqD(ct.length, 3.2, "captube: expansion.length");
+    // Native-only HX length: absent on the node ⇒ absent on the spec, so the emitted JSON
+    // stays field-for-field identical to the web compile.ts output (--check-spec parity).
+    check(!ct.lengthHX.has_value(), "captube: expansion.lengthHX absent when unset");
+  }
+
+  // The same graph with a heat-exchange length set must carry it through to the spec —
+  // otherwise the inspector field would be inert and the solver would never see it.
+  {
+    std::vector<PartNode> hxNodes = nodes;
+    for (PartNode& n : hxNodes)
+      if (n.id == "captube-1") std::get<CapTubeData>(n.data).lengthHX = 1.6;
+    CompileOutput hx = compileGraph(hxNodes, edges);
+    check(hx.errors.empty(), "captube hx: errors == []", hx.errors.empty() ? "" : hx.errors[0]);
+    if (hx.spec && std::holds_alternative<ExpansionCapTube>(hx.spec->loops[0].expansion)) {
+      const auto& ct = std::get<ExpansionCapTube>(hx.spec->loops[0].expansion);
+      check(ct.lengthHX.has_value(), "captube hx: expansion.lengthHX present when set");
+      if (ct.lengthHX) eqD(*ct.lengthHX, 1.6, "captube hx: expansion.lengthHX");
+    }
   }
   check(loop.evaporator && std::holds_alternative<EvaporatorThermal>(*loop.evaporator),
         "captube: evaporator thermal");

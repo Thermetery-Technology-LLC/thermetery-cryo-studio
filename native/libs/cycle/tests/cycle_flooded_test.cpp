@@ -15,6 +15,11 @@
 //      warnings, byte-identical to the non-flooded twin (mirrors the singleStage.ts rule).
 //   4. cascade: the flooded flag on the LOW imposedLoad evaporator pins the low-stage suction;
 //      the high stage is untouched (its "evaporator" is the cascade HX).
+//   5. (native-only rider — this is the solver-level cap-tube site) lengthHX spec → badge path
+//      end-to-end: a set cap-tube lengthHX adds the CAPTUBE_HX_UNMODELED info badge
+//      (buildLoopResult derives hxLengthUnmodeled from the spec, report.cpp) and changes
+//      NOTHING else — solved numbers bit-exact vs the lengthHX-absent twin (captube.hpp:
+//      the factor is deliberately inert pending the effectiveness-model rebuild).
 // ============================================================================================
 #include <algorithm>
 #include <cmath>
@@ -83,6 +88,78 @@ cryo::SystemSpec imposedCaptubeSpec(double Q, double diameter, double length) {
   ct.diameter = diameter;
   ct.length = length;
   spec.loops[0].expansion = cryo::ExpansionSpec{ct};
+  return spec;
+}
+
+// R290 cap-tube with lines/volumes, mirroring validation/golden/cases/
+// cycle-single-r290-captube-lines.json field-for-field — a known-CONVERGING cap-tube case
+// (its expected fixture solves ok with an INTERIOR superheat, ~35.4 K, no bound pin), so
+// section 5 proves the lengthHX identity on meaningful solved numbers rather than on the
+// pinned-edge geometry above.
+cryo::SystemSpec r290CaptubeLinesSpec() {
+  cryo::SystemSpec spec;
+  spec.kind = cryo::SystemKind::Single;
+  cryo::LoopSpec loop;
+  loop.id = "captube-r290";
+  loop.refrigerant = "R290";
+  loop.compressor.displacement = 8e-6;
+  loop.compressor.speed = 48.33;
+  loop.compressor.etaVolumetric = 0.85;
+  loop.compressor.etaVolSlope = 0.015;
+  loop.compressor.etaIsentropic = 0.7;
+  loop.compressor.heatLossFraction = 0.08;
+  {
+    cryo::CondenserParams cd;
+    cd.UA = 200;
+    cd.mediumInletT = 305.15;
+    cd.mediumFlowCapacity = 800;
+    cd.subcooling = 5;
+    loop.condenser = cd;
+  }
+  {
+    cryo::EvaporatorThermal th;
+    th.UA = 120;
+    th.mediumInletT = 298.15;
+    th.mediumFlowCapacity = 400;
+    loop.evaporator = cryo::EvaporatorSpec{th};
+  }
+  {
+    cryo::ExpansionCapTube ct;
+    ct.diameter = 2.5e-3;
+    ct.length = 2.0;
+    loop.expansion = cryo::ExpansionSpec{ct};
+  }
+  {
+    cryo::LoopLines lines;
+    cryo::LineSpec suction;
+    suction.length = 2.0;
+    suction.innerDiameter = 0.01;
+    suction.bendCount = 2;
+    lines.suction = suction;
+    cryo::LineSpec discharge;
+    discharge.length = 1.5;
+    discharge.innerDiameter = 0.008;
+    discharge.bendCount = 2;
+    lines.discharge = discharge;
+    cryo::LineSpec liquid;
+    liquid.length = 2.0;
+    liquid.innerDiameter = 0.006;
+    liquid.bendCount = 1;
+    lines.liquid = liquid;
+    cryo::LineSpec twoPhase;
+    twoPhase.length = 1.0;
+    twoPhase.innerDiameter = 0.008;
+    twoPhase.bendCount = 1;
+    lines.twoPhase = twoPhase;
+    loop.lines = lines;
+  }
+  {
+    cryo::ComponentVolumes vols;
+    vols.condenser = 3e-4;
+    vols.evaporator = 2e-4;
+    loop.volumes = vols;
+  }
+  spec.loops.push_back(loop);
   return spec;
 }
 
@@ -293,6 +370,63 @@ int main() {
       cyctest::lessThan(relDiff(res.netCapacity, 400), 0.005,
                         "flooded cascade netCapacity matches 400 W");
     }
+  }
+
+  // ==== 5. cap-tube lengthHX: recorded + badged, numerically inert (spec → badge path) ======
+  {
+    // End-to-end over solveSystem: buildLoopResult derives hxLengthUnmodeled from the SPEC
+    // (report.cpp's std::get_if on ExpansionCapTube), so this is the only place the whole
+    // spec → LoopWarningArgs → CAPTUBE_HX_UNMODELED chain is exercised — the loopWarnings
+    // unit test in cycle_components_test.cpp enters below that derivation. Contract under
+    // test (captube.hpp): lengthHX is recorded but NOT modeled, so the ONLY difference a set
+    // lengthHX may produce is the Info badge — every solved number is bit-identical.
+    const cryo::SystemSpec specAbsent = r290CaptubeLinesSpec();
+    cryo::SystemSpec specHx = r290CaptubeLinesSpec();
+    std::get<cryo::ExpansionCapTube>(specHx.loops[0].expansion).lengthHX = 0.75;
+
+    const cryo::SystemResult absent = cryo::cycle::solveSystem(specAbsent, *props);
+    const cryo::SystemResult withHx = cryo::cycle::solveSystem(specHx, *props);
+    cyctest::check(absent.ok, "lengthHX absent: golden-mirror cap-tube case solves ok");
+    cyctest::check(withHx.ok,
+                   "lengthHX set: solve still ok (an inert factor cannot break convergence)");
+    cyctest::check(absent.loops.size() == 1 && withHx.loops.size() == 1,
+                   "lengthHX twins: one loop each");
+    if (absent.loops.size() == 1 && withHx.loops.size() == 1) {
+      const cryo::LoopResult& a = absent.loops[0];
+      const cryo::LoopResult& b = withHx.loops[0];
+
+      // (a) The badge is present iff the spec set lengthHX > 0.
+      cyctest::check(!hasCode(a.warnings, "CAPTUBE_HX_UNMODELED"),
+                     "lengthHX absent: no CAPTUBE_HX_UNMODELED");
+      cyctest::check(hasCode(b.warnings, "CAPTUBE_HX_UNMODELED"),
+                     "lengthHX=0.75: loop carries CAPTUBE_HX_UNMODELED");
+      // Interior superheat (the golden fixture holds ~35.4 K, inside [0.5, 40]): the numbers
+      // below come from a genuinely converged balance, not a bound pin.
+      cyctest::check(!hasCode(b.warnings, "NEGATIVE_SUPERHEAT_LIMIT") &&
+                         !hasCode(b.warnings, "HIGH_SUPERHEAT_LIMIT"),
+                     "lengthHX twins: superheat is interior (no bound pin)");
+
+      // (b) Bit-exact identity of the solved numbers (cyctest::exact is vitest toBe: ===).
+      cyctest::exact(b.massFlow, a.massFlow, "lengthHX twins: massFlow bit-identical");
+      cyctest::exact(b.Qevap, a.Qevap, "lengthHX twins: Qevap bit-identical");
+      cyctest::exact(b.COP, a.COP, "lengthHX twins: COP bit-identical");
+      cyctest::exact(b.suctionSuperheat, a.suctionSuperheat,
+                     "lengthHX twins: solved superheat bit-identical");
+      cyctest::exact(b.Pe, a.Pe, "lengthHX twins: Pe bit-identical");
+      cyctest::exact(b.Pc, a.Pc, "lengthHX twins: Pc bit-identical");
+    }
+
+    // And the badge is the ONLY difference anywhere in the result: strip warnings (loop level
+    // AND the system-level aggregate, which replicates loop warnings with a "Loop …" prefix)
+    // and the two serializations must be byte-identical — the file's byte-identity idiom.
+    json jAbsent = absent;
+    json jHx = withHx;
+    jAbsent.erase("warnings");
+    jHx.erase("warnings");
+    for (json& l : jAbsent["loops"]) l.erase("warnings");
+    for (json& l : jHx["loops"]) l.erase("warnings");
+    cyctest::check(jAbsent.dump() == jHx.dump(),
+                   "lengthHX twins byte-identical once warnings stripped (badge is the only diff)");
   }
 
   return cyctest::summary("cycle_flooded_test");

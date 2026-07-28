@@ -276,10 +276,12 @@ void from_json(const json& j, ExpansionTxv& v) {
 }
 void to_json(json& j, const ExpansionCapTube& v) {
   j = json{{"kind", "captube"}, {"diameter", v.diameter}, {"length", v.length}};
+  writeOpt(j, "lengthHX", v.lengthHX);  // native-only — absent ⇒ key absent
 }
 void from_json(const json& j, ExpansionCapTube& v) {
   v.diameter = j.value("diameter", 0.0);
   v.length = j.value("length", 0.0);
+  readOpt(j, "lengthHX", v.lengthHX);
 }
 void to_json(json& j, const ExpansionSpec& v) {
   if (std::holds_alternative<ExpansionTxv>(v)) j = std::get<ExpansionTxv>(v);

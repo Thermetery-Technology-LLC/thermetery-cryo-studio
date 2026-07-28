@@ -144,6 +144,10 @@ struct TxvData {
 struct CapTubeData {
   double diameter{0};          ///< m
   double length{0};            ///< m
+  /// Suction-line heat-exchange length, m (NATIVE-ONLY — no web twin). Canonical-absent:
+  /// adopted iff finite > 0, erased from the document when cleared. Declared LAST so brace-
+  /// init literals stay arity-stable.
+  std::optional<double> lengthHX;
 };
 
 struct CascadeHxData {
