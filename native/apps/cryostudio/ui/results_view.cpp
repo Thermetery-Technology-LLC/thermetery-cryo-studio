@@ -158,6 +158,16 @@ void loopCard(const cryo::LoopResult& loop, const std::string& title) {
             optionalToneColor(cryo::app::dischargeTone(loop)));
     statRow("Superheat / Subcool",
             cryo::app::fmt(loop.suctionSuperheat, 1) + " K / " + cryo::app::fmt(loop.subcooling, 1) + " K");
+    // Native-only SLHX rows (open-core lengthHX — no web twin); D-E10-3: both superheat
+    // readings must be visible when the HX is active — the row above stays the
+    // compressor-flange reading; presence keys off qSuctionHX (present IFF the SLHX term
+    // was active).
+    if (loop.qSuctionHX.has_value()) {
+      statRow("Suction-line HX duty", cryo::app::fmtQ(*loop.qSuctionHX));
+      if (loop.TevapOut.has_value()) {
+        statRow("Superheat at evap outlet", cryo::app::fmtK(*loop.TevapOut - loop.Te, 1));
+      }
+    }
     statRow("Loop COP", cryo::app::fmtCOP(loop.COP));
     ImGui::EndTable();
   }

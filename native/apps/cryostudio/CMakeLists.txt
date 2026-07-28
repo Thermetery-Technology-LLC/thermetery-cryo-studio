@@ -41,6 +41,7 @@ add_executable(cryostudio
   plate_e2e_cli.cpp
   transient_cli.cpp
   transient_pool_context.cpp
+  slhx_check_cli.cpp
   plate_visualization.cpp
   gpu_window.cpp
   field_texture.cpp
@@ -646,6 +647,22 @@ if(CRYO_BUILD_TESTS)
   if(CRYO_BUILD_COOLPROP)
     add_test(NAME "cryostudio::transient_golden" COMMAND cryostudio --check-transient-goldens)
     set_tests_properties("cryostudio::transient_golden" PROPERTIES LABELS "app;plate;coolprop")
+
+    # E10β: the fail-closed SLHX validation gate (D-E10-4). CoolProp-live recompute of the
+    # Wolf & Pate Example-5/6 anchors, the Figure-61 shape checks, the shipped eps-NTU chain
+    # bounds, and the Domanski & Didion sign structure — see slhx_check_cli.cpp for every band
+    # + pin rationale. PASS_REGULAR_EXPRESSION makes the gate non-vacuous against a
+    # wrong-runner fallthrough (the transient_cli precedent): exit 0 without the verdict line
+    # still fails.
+    add_test(NAME "cryostudio::slhx_validation" COMMAND cryostudio --check-slhx-validation)
+    # PASS_REGULAR_EXPRESSION makes ctest ignore the exit code, so the FAIL regex is the
+    # defense-in-depth half: a future printf that happens to contain the pass phrase inside a
+    # failing run still fails on the verdict line (review finding, 2026-07-28).
+    set_tests_properties("cryostudio::slhx_validation" PROPERTIES
+      LABELS "app;cycle;coolprop"
+      TIMEOUT 120
+      PASS_REGULAR_EXPRESSION "SLHX VALIDATION: ALL CHECKS PASSED"
+      FAIL_REGULAR_EXPRESSION "SLHX VALIDATION: FAILED")
     # D-E9beta-libm strict tier. The two floodedPool cases fall back to a numeric-tolerance compare
     # (field hashes skipped) unless CRYO_GOLDEN_BYTE_REFERENCE is set, because their CoolProp/Cooper
     # pool seed is OS-CRT-transcendental-dependent and drifts ~1 ULP across Windows builds. The

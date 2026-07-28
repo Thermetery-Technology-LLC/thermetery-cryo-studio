@@ -14,6 +14,9 @@ std::optional<HeadlessCommand> selectHeadlessCommand(const Options& opts) {
   // E9/α: the plate-e9-* golden family gate — selected before Transient (its flags are disjoint
   // from --run-transient; first-match keeps the precedence explicit).
   if (opts.checkTransientGoldens) return HeadlessCommand::TransientGoldens;
+  // E10β: the fail-closed SLHX validation gate — a dedicated flag with no operands, disjoint
+  // from every other family (same posture as TransientGoldens).
+  if (opts.checkSlhxValidation) return HeadlessCommand::SlhxValidation;
   // E9/α: the transient command owns --run-transient / --dump-transient-json. Selected BEFORE
   // PlateE2e so its distinct flags never fall through to the steady plate runner.
   if (opts.runTransient || !opts.dumpTransientJson.empty()) return HeadlessCommand::Transient;

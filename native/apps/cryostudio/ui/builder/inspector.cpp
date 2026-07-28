@@ -448,7 +448,8 @@ void drawEditor(cryo::app::AppState& app, InspectorUiState& ui, cryo::app::PartN
       // (canonical-absent), matching the Refrigerant charge row.
       numRow(ui, {.label = "Heat exchange length", .unit = "m",
               .value = d.lengthHX.value_or(0.0), .digits = 2, .min = 0.0, .max = d.length,
-              .tooltip = "Length soldered to the suction line; 0 = adiabatic tube"},
+              .tooltip = "Length soldered to the suction line — modeled as a counterflow "
+                         "ε-NTU exchange (correlation-grade UA′); 0 = adiabatic tube"},
              [d, &patch](double v) {
                CapTubeData c = d;
                c.lengthHX = v > 0.0 ? std::optional<double>(v) : std::nullopt;
