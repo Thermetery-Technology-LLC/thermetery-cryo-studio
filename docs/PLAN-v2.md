@@ -616,3 +616,20 @@ rebuild validated against Handbook Examples 5/6." Rebuild kickoff drafted:
 `docs/PLAN-E10-kickoff.md` (DRAFT, pending sign-off).
 Battery: native ctest 169/169 (dev-w64devkit-full, gpu label local); web untouched (no web
 file in the change; no web gate reads `CLAUDE.md`/`AGENTS.md`).
+
+## Amendment 2026-07-27 — E10α: SLHX ε-NTU model live (native-only)
+
+**E10α closed same day it was adopted.** The cap-tube suction-line HX (`lengthHX`) is now
+MODELED: a signed counterflow ε-NTU closure inside `evalCycleCore` (single provisional
+`kSlhxUAPerMeter = 1.5 W/(K·m)`; β calibrates against ASHRAE Handbook Example 5) heats the
+suction gas and subcools the tube inlet; capacity gains the duty through h4; `CAPTUBE_HX_APPROX`
+replaces `CAPTUBE_HX_UNMODELED`; `qSuctionHX`/`TevapOut` surface presence-gated. Three α
+amendments recorded in `docs/PLAN-E10-kickoff.md` (signed duty replacing the max(0,·) clamp —
+the clamp put a Newton-hostile kink at the counterflow pinch; correlation-facing subcool — the
+empirical 0.1/K lever stays condenser-referenced to avoid double-leverage and preserve
+∂r2/∂SH monotonicity; structural gates replacing naive direction gates — measured equilibrium
+redistribution dominates per-mechanism directions). Known α regime limit recorded: long L_hx on
+strongly forward rigs fail-honestly refuses with NEGATIVE_SUPERHEAT_LIMIT (flooded-exit regime
+deferred). Absent ⇒ byte-identical held (no engine-version bump; goldens untouched).
+Adversarial gate review: see the α-close commit message. Battery: native ctest 169/169
+(dev-w64devkit-full); web untouched.

@@ -93,13 +93,14 @@ and re-saved on the web loses them. That is deliberate, not a bug to fix on the 
 
 Native-only features (recorded, accepted):
 
-- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): `lengthHX` is
-  plumbed end-to-end (types, persistence, compile bridge, UI), but the physics factor is
-  currently INERT pending a future effectiveness-model rebuild validated against measured
-  data — the π3 = 1-anchored multiplier was retired by adversarial review plus primary-source
-  verification against the licensed 2014 ASHRAE Handbook—Refrigeration. Results with
-  `lengthHX > 0` carry the `CAPTUBE_HX_UNMODELED` info warning; see
-  `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header for the full record.
+- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): plumbed end-to-end
+  and, as of E10α, MODELED — a signed counterflow ε-NTU closure in `evalCycleCore` heats the
+  suction gas and subcools the tube inlet (single provisional `kSlhxUAPerMeter` constant;
+  β calibrates it against ASHRAE Handbook Example 5). The earlier π3 = 1-anchored multiplier
+  was retired by adversarial review plus primary-source verification against the licensed
+  2014 Handbook. Results with `lengthHX > 0` carry `CAPTUBE_HX_APPROX` and surface
+  `qSuctionHX`; see `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header for the model,
+  its two α amendments, and the retired-π3 record.
 
 Determinism rules that gate merges:
 

@@ -105,15 +105,20 @@ int main() {
                      12, "capTubeMassFlow L/D floor of 1");
   }
 
-  // ---- captube: lengthHX (suction-line heat exchange) is now TOTALLY INERT ------------------
+  // ---- captube: capTubeMassFlow's lengthHX parameter is TOTALLY INERT — BY DESIGN -----------
   // A previous revision modeled a π3 = L_hx/D_c multiplier (ASHRAE Handbook—Refrigeration
   // (2014) Ch. 11 p. 11.31, Table 4 + Eq. (5): π3^0.07751). A primary-source check found that
   // multiplier invalid (non-identifiable level, one-sided physics, solver breakage — see
-  // captube.hpp) so the decision of record made the factor exactly inert, pending a future
-  // effectiveness-model rebuild. lengthHX has NO EFFECT on mass flow at ANY value — this is not
-  // "inert when zero/absent", it is inert everywhere, including large positive values. Bit-exact
-  // equality (not a tolerance) is the whole point: it is what lets the field ride without an
-  // engine-version bump, because capTubeMassFlow's arithmetic never reads lengthHX at all.
+  // captube.hpp) so the decision of record made the factor exactly inert. As of E10α the
+  // suction-line HX IS modeled — but upstream, via a counterflow ε-NTU closure inside
+  // evalCycleCore (loopModel.cpp): suction h1 rises and tube-inlet h3 falls with q_hx, and the
+  // flow effect reaches this correlation only through the base model's existing subcooling/rho3
+  // terms. capTubeMassFlow itself never reads lengthHX, and that is now load-bearing rather than
+  // a placeholder for "not yet modeled": if this function also responded to lengthHX, the flow
+  // boost from the ε-NTU enthalpy shift would be double-counted through two channels. Bit-exact
+  // equality (not a tolerance) is the whole point — the guard that keeps the adiabatic flow
+  // correlation and the SLHX closure from stacking — and it is why lengthHX has NO EFFECT on
+  // this function's output at ANY value, including large positive ones.
   {
     const double adiabatic = capTubeMassFlow(0.0015, 1.5, 0.0, 1100.0, 1200000.0, 200000.0, 5.0);
     cyctest::exact(capTubeMassFlow(0.0015, 1.5, 0.0, 1100.0, 1200000.0, 200000.0, 5.0), adiabatic,
@@ -133,19 +138,22 @@ int main() {
   }
 
   // The exponent is retained, primary-verified (ASHRAE Handbook—Refrigeration (2014) Ch. 11
-  // Eq. (5) π3 coefficient), for a future effectiveness-model rebuild — capTubeMassFlow does not
-  // currently apply it (see captube.hpp). Pinned here so the constant cannot silently drift
-  // before that rebuild lands.
+  // Eq. (5) π3 coefficient), purely as a historical/reference constant: E10α replaced the
+  // retired π3 model with the ε-NTU closure in evalCycleCore, and capTubeMassFlow does not (and
+  // will not) apply this exponent (see captube.hpp). Pinned here so the constant cannot silently
+  // drift out from under the primary-source citation.
   cyctest::exact(kPi3HxLengthExponent, 0.07751,
-                 "π3 exponent is the retained ASHRAE Eq. (5) value 0.07751, kept for a future rebuild");
+                 "π3 exponent is the retained ASHRAE Eq. (5) historical/reference constant 0.07751");
 
-  // ---- cycle/warnings: CAPTUBE_HX_UNMODELED badge --------------------------------------------
+  // ---- cycle/warnings: CAPTUBE_HX_APPROX badge (D-E10-5) ---------------------------------------
   // loopWarnings() has no direct unit test elsewhere: cycle_flooded_test.cpp and
   // result_presentation_test.cpp only reach CAPTUBE_APPROX / the superheat-pin codes indirectly,
   // through solveSystem() or warning-deaggregation respectively. So this constructs
   // LoopWarningArgs directly, right next to the other cap-tube anchors, mirroring the
   // hasCode()-based (a)/(b) contrast style used for the superheat-pin badges elsewhere in this
-  // test tree (e.g. cycle_flooded_test.cpp's NEGATIVE_SUPERHEAT_LIMIT checks).
+  // test tree (e.g. cycle_flooded_test.cpp's NEGATIVE_SUPERHEAT_LIMIT checks). E10α retired the
+  // CAPTUBE_HX_UNMODELED badge and its hxLengthUnmodeled field; the replacement is
+  // CAPTUBE_HX_APPROX / slhxActive, gated the same way — true iff the spec's lengthHX > 0.
   {
     auto hasCode = [](const std::vector<cryo::SimWarning>& ws, const char* code) {
       for (const auto& w : ws) {
@@ -166,13 +174,13 @@ int main() {
     args.etaVolEff = 0.8;
     args.isCaptube = true;
 
-    args.hxLengthUnmodeled = true;
-    cyctest::check(hasCode(loopWarnings(args), "CAPTUBE_HX_UNMODELED"),
-                   "loopWarnings: isCaptube + hxLengthUnmodeled emits CAPTUBE_HX_UNMODELED");
+    args.slhxActive = true;
+    cyctest::check(hasCode(loopWarnings(args), "CAPTUBE_HX_APPROX"),
+                   "loopWarnings: isCaptube + slhxActive emits CAPTUBE_HX_APPROX");
 
-    args.hxLengthUnmodeled = false;
-    cyctest::check(!hasCode(loopWarnings(args), "CAPTUBE_HX_UNMODELED"),
-                   "loopWarnings: isCaptube without hxLengthUnmodeled omits CAPTUBE_HX_UNMODELED");
+    args.slhxActive = false;
+    cyctest::check(!hasCode(loopWarnings(args), "CAPTUBE_HX_APPROX"),
+                   "loopWarnings: isCaptube without slhxActive omits CAPTUBE_HX_APPROX");
   }
 
   return cyctest::summary("cycle_components_test");

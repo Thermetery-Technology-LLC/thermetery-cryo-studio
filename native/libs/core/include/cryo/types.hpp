@@ -441,9 +441,14 @@ struct LoopResult {
   std::optional<double> P1;
   std::optional<double> P2;
   /// Evaporator-outlet temperature (dew(Pe) + evaporator superheat), K — UPSTREAM end of the
-  /// suction line, before suction heat gain. Present iff active lines. NOTE Te +
-  /// suctionSuperheat is NOT a substitute (that sum is algebraically T1).
+  /// suction line, before suction heat gain. Present iff active lines OR the SLHX term is
+  /// active (the solved evaporator-outlet superheat is Te-relative via this field;
+  /// suctionSuperheat stays compressor-flange). NOTE Te + suctionSuperheat is NOT a substitute
+  /// (that sum is algebraically T1).
   std::optional<double> TevapOut;
+  /// SLHX duty moved from the liquid line into the suction gas, W. Present IFF the cap-tube's
+  /// native-only lengthHX > 0 (open-core: the web engine never emits it).
+  std::optional<double> qSuctionHX;
 };
 
 struct SystemResult {

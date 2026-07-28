@@ -1,6 +1,8 @@
 # Cryo Studio — E10 Kickoff: Cap-Tube Suction-Line HX Effectiveness Model (α–β, γ recorded)
 
-Status: DRAFT — proposed 2026-07-27, pending user sign-off. Successor to the PR #19 deferral:
+Status: ACTIVE — proposed 2026-07-27; adopted same day (user directive "Finish E10 alpha");
+**α closed 2026-07-27 with three recorded amendments (see "α amendments" below)**. Successor to
+the PR #19 deferral:
 `lengthHX` shipped plumbed-but-inert with the `CAPTUBE_HX_UNMODELED` badge (PLAN-v2 amendment
 2026-07-27); this epic replaces the badge with real physics. Origin idea: PR #18
 (@sebastianmarrufo) — its "fully implement the full cap tube equation" note is the recorded γ
@@ -91,6 +93,42 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
   model's failure mode, now expected green everywhere); cascade per-stage independence;
   two-phase-inlet conservative path (D-E10-7).
 - **Gate α**: full native battery + adversarial review (D-E3-6 lineage) before close.
+
+### α amendments (recorded at gate close, 2026-07-27)
+
+- **A1 — SIGNED duty (amends D-E10-1).** The max(0,·) clamp is removed: q_hx carries sign, and
+  reverse transfer (suction gas hotter than the condensate → q_hx < 0, gas de-superheats, tube
+  inlet loses subcool) is modeled. Physically real for a soldered contact, and numerically
+  required — the clamp placed a derivative kink exactly where the counterflow equilibrium
+  self-regulates to (drive → 0), and the square solver plateaued on the corner (observed:
+  residual ~6e-2, q pinned at the kink).
+- **A2 — CORRELATION-FACING subcool (amends D-E10-2).** The HX-boosted subcooling is NOT fed
+  into the base model's empirical (1 + 0.1·ΔT_sc) term — that lever stays condenser-referenced
+  as calibrated. Feeding it internal-HX subcool both double-leverages a ±25%-class term (the
+  review's "unvalidated composition" finding) and flips the sign of ∂(m_tube − m_comp)/∂SH
+  (tube-side sensitivity ≈ −0.9%/K overwhelms the compressor's +0.35%/K), which defeats the
+  solver's bisection fallback. The duty reaches the tube through the physical state instead:
+  h3/h4 (capacity) and ρ3 (density).
+- **A3 — STRUCTURAL gates replace naive direction gates (amends the α milestone bullets).**
+  Measured on the forward rig (hot-ambient condenser, q = +32.7 W at 0.75 m): the system-level
+  equilibrium redistribution dominates the per-mechanism directions — flange superheat NET
+  FELL (7.05 → 5.80 K), Qevap netted −0.26%, dischargeT −1 K. α therefore gates what the model
+  guarantees structurally: duty sign per rig (forward > 0, reverse < 0), the definitional
+  superheat lift (flange vs evaporator-outlet, sign follows q), few-percent boundedness of all
+  equilibrium shifts, all-green convergence across the pre-floodback L_hx band, and an HONEST
+  refusal (NEGATIVE_SUPERHEAT_LIMIT + non-convergence, never a silent number) beyond it, where
+  the closure legitimately drives the evaporator outlet to the 0.5 K floor. Magnitude and sign
+  claims at validated operating points belong to β's fail-closed calibration gate.
+
+- **A4 — D-E10-7's flash-conservatism not taken (recorded deviation; review finding).** α
+  computes q_hx from the condenser-referenced sensible states regardless of liquid-line flash —
+  the promised q_hx = 0 under a flashed tube inlet was NOT implemented. Rationale: the ε-model's
+  own mechanism (added subcooling at the tube inlet) physically counteracts flash — the
+  conservatism guarded against the retired π3 term's behavior, not this closure's — and the
+  effective state still raises LIQUID_LINE_FLASH honestly when it flashes. The full
+  two-phase-inlet ε question remains γ scope as listed. Also recorded: solve-level cascade
+  per-stage SLHX coverage is deferred (the closure lives in the shared evalCycleCore funnel;
+  the in-file skip note in cycle_flooded_test.cpp documents the geometry-portability blocker).
 
 ### β — calibration + fail-closed validation + surfacing (~1–2 agent-days, AFTER α)
 
