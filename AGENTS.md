@@ -93,11 +93,13 @@ and re-saved on the web loses them. That is deliberate, not a bug to fix on the 
 
 Native-only features (recorded, accepted):
 
-- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): adds the ASHRAE
-  π3 = L_hx/D_c factor to `capTubeMassFlow`. Web `src/engine/cycle/captube.ts` keeps the
-  adiabatic model and has no `lengthHX` field anywhere. See
-  `native/libs/cycle/include/cryo/cycle/captube.hpp` for the source and its calibration
-  caveat.
+- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): `lengthHX` is
+  plumbed end-to-end (types, persistence, compile bridge, UI), but the physics factor is
+  currently INERT pending a future effectiveness-model rebuild validated against measured
+  data — the π3 = 1-anchored multiplier was retired by adversarial review plus primary-source
+  verification against the licensed 2014 ASHRAE Handbook—Refrigeration. Results with
+  `lengthHX > 0` carry the `CAPTUBE_HX_UNMODELED` info warning; see
+  `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header for the full record.
 
 Determinism rules that gate merges:
 

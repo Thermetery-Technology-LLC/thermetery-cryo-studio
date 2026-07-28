@@ -1,12 +1,12 @@
 // ============================================================================================
 // cryo/cycle/captube.hpp — capillary-tube mass-flow model.
 //
-// NOTE: this file is NO LONGER a 1:1 transliteration of src/engine/cycle/captube.ts. The
-// adiabatic base model below still mirrors the web engine expression-for-expression; the
-// OPTIONAL suction-line heat-exchange term (lengthHX) is a native-only extension that the
-// open-core web engine deliberately does not implement. See the "Open-core split" note in
-// CLAUDE.md. The term is inert when lengthHX is absent/zero, so every web-authored design
-// still evaluates byte-identically on both engines.
+// This file is again a 1:1 transliteration of src/engine/cycle/captube.ts. The OPTIONAL
+// lengthHX (suction-line heat exchange) parameter is a native-only extension — the open-core
+// web engine has no such field — and it is currently INERT: capTubeMassFlow ignores it
+// entirely. Absent or present, at any value, results are byte-identical to the adiabatic
+// model below, which is why carrying this parameter lands without an engine-version bump.
+// See "Suction-line heat exchange" below for why the term was retired and what replaces it.
 //
 // Adiabatic capillary-tube mass-flow model — APPROXIMATE.
 //
@@ -24,61 +24,63 @@
 // solver treats suction superheat as an unknown bounded to [SH_MIN, SH_MAX],
 // closing the loop with the residual m_dot_tube − m_dot_compressor.
 //
-// Suction-line heat exchange (native-only, optional)
-// --------------------------------------------------
+// Suction-line heat exchange (native-only, plumbed, NOT YET MODELED)
+// --------------------------------------------------------------------------------------------
 // A capillary tube soldered to the suction line is non-adiabatic: the cold suction gas
 // subcools the liquid feed, which pushes the flash front downstream and RAISES the mass flow
-// the tube passes for a given (Pc, Pe). The multiplier applied here is the heat-exchange
-// geometry group taken from the Wolf & Pate capillary-tube/suction-line-heat-exchanger
-// dimensionless correlation:
+// the tube passes for a given (Pc, Pe). An earlier revision modeled this with a multiplier
+// taken from the Wolf & Pate capillary-tube/suction-line-heat-exchanger dimensionless
+// correlation. That source is now PRIMARY-VERIFIED against the licensed 2014 ASHRAE
+// Handbook—Refrigeration (SI), Ch. 11 "Refrigerant Control Devices", p. 11.31:
 //
-//   ASHRAE Handbook—Refrigeration (2014, SI), Ch. 11 "Refrigerant Control Devices",
-//   p. 11.31 — Table 4 (Capillary-Tube/Suction-Line Heat Exchanger Dimensionless
-//   Parameters) and Eq. (5), the subcooled-inlet regression:
-//
+//   Eq. (5), the subcooled-inlet regression:
 //     π9 = 0.07602 · π1^−0.4583 · π3^0.07751 · π5^0.7342 · π6^−0.1204
 //                  · π7^0.03774 · π8^−0.04085 · π11^0.1768
+//   Table 4: π3 = L_hx / D_c, "Geometry effect".
+//   Validity: D_c 0.66–1.1 mm, L_c 2032–4572 mm, L_hx 508–2540 mm, ΔT_sc 1–17 K
+//   (suction inlet ΔT_sh 3–22 K).
+//   Eq. (6), the quality-inlet regression, has NO L_hx term at all.
 //
-//   where π3 = L_hx / D_c ("Geometry effect") is the heat-exchange length group and
-//   kPi3HxLengthExponent below is its exponent, 0.07751.
+// An adversarial review plus this primary-source check found the previous π3 = 1-anchored
+// multiplier invalid, for three confirmed reasons:
 //
-// This grafts ONE dimensionless group onto the adiabatic base model — it is NOT the full
-// Wolf & Pate correlation, which also carries entrance-length, suction-geometry, pressure
-// and property groups. Treat it as a first-order capacity trend, not a rating tool.
+//   1. Non-identifiability. In a multiplicative log-linear fit, the LEVEL of one extracted
+//      group is not identified — it is absorbed into the 0.07602 lead coefficient; only
+//      ratios carry information, and the whole fitted band spans just 1.133x. ASHRAE's own
+//      rating method (Figs. 58–61) anchors at a reference configuration D_c = 0.86 mm,
+//      L_c = 3300 mm, L_hx = 1524 mm, with the heat-exchange-length factor φ3 spanning only
+//      ~0.92–1.04; Handbook Example 5 applies ×1.018 at L_hx = 1.8 m on a 1 mm bore, where the
+//      π3 = 1 anchor gave ×1.788.
+//   2. One-sided physics. The term modeled only the liquid-side flow boost; the suction-side
+//      penalty (superheated suction → lower density → less compressor flow) had no
+//      representation, and the solver's superheat closure responded by driving superheat
+//      DOWN — the opposite of the real device.
+//   3. Solver breakage. On the repo's own golden cap-tube case the solve stops converging
+//      (ok=false, NO_CONVERGENCE) beyond ~3 cm of heat-exchange length, because the superheat
+//      unknown's whole admissible band buys at most ~+20% of compressor flow.
 //
-// Correlation validity ranges quoted with Table 4 (outside them the term is an
-// extrapolation): D_c 0.66–1.1 mm, L_c 2032–4572 mm, L_hx 508–2540 mm, ΔT_sc 1–17 K.
+// Decision of record: make the physics factor exactly inert (remove it) pending a future
+// effectiveness-model rebuild, while keeping lengthHX plumbed end-to-end. The planned rebuild
+// computes q_hx = ε · m_dot · cp_v · (T3 − T_evap,out), applied to BOTH streams (suction
+// enthalpy up via the existing suction heat-gain node; cap-tube inlet subcooling up, which the
+// base model's existing sqrt(rho3) and subcooling terms already convert to flow) — naturally
+// anchored (ε → 0 as L_hx → 0), validated against Handbook Examples 5/6 and the Figure 58
+// charts.
 //
-// CALIBRATION CAVEAT — read before trusting the magnitude.
-// The factor is anchored at π3 = 1, i.e. L_hx equal to ONE bore diameter (~1 mm). That anchor
-// is ~400x below the correlation's own lower bound of L_hx = 508 mm, so it is far outside the
-// fitted domain. The consequence is a large step at switch-on rather than a smooth trend:
-// for a 1.3 mm tube the multiplier is 1.00 at L_hx = 0 but already ~1.59 at L_hx = 0.5 m and
-// ~1.70 at 1.25 m, whereas across the whole VALID L_hx band (508–2540 mm) it only spans
-// 1.61–1.90 — a 1.18x spread. In other words the term's shape inside the fitted range is
-// mild; nearly all of the apparent effect comes from extrapolating down to the π3 = 1 anchor.
-// Published capacity gains for capillary-tube/suction-line heat exchangers are typically well
-// below the ~60% step implied here, so treat the ABSOLUTE magnitude as unvalidated. Anchoring
-// instead against a reference length inside the fitted band — (L_hx/L_hx_ref)^k — would keep
-// the same ASHRAE sensitivity without the out-of-domain jump. Left as-is pending measured
-// data; see the CAPTUBE_APPROX warning the results already carry.
-//
-// π3 is clamped to [1, L/D]: heat-exchange length cannot exceed the tube itself, and a zero
-// or absent lengthHX yields π3 = 1, whose 0.07751 power is exactly 1.0 — so the multiplier
-// is bit-for-bit inert (x * 1.0 == x for every finite double) and adiabatic results are
-// unchanged. That inertness is what lets this land without an engine-version bump.
+// Results with lengthHX > 0 carry the CAPTUBE_HX_UNMODELED info warning.
 // ============================================================================================
 #pragma once
 
 namespace cryo::cycle {
 
 /// Exponent on π3 = L_hx/D_c in ASHRAE Handbook—Refrigeration (2014) Ch. 11 Eq. (5).
-/// See the header comment above for the full equation and its validity ranges.
+/// Retained, primary-verified, for the future effectiveness-model rebuild; NOT currently
+/// applied by capTubeMassFlow (see the header comment above). A component test pins its value.
 inline constexpr double kPi3HxLengthExponent = 0.07751;
 
 double capTubeMassFlow(double diameter,  // m
                        double length,    // m
-                       double lengthHX,  // m; suction-line heat-exchange length, 0 = adiabatic
+                       double lengthHX,  // m; recorded but not yet modeled — inert
                        double rho3,      // kg/m³ at condenser outlet
                        double Pc,        // Pa
                        double Pe,        // Pa

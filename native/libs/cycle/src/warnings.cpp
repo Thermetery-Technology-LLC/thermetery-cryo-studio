@@ -101,6 +101,11 @@ std::vector<cryo::SimWarning> loopWarnings(const LoopWarningArgs& a) {
     w.push_back(make("CAPTUBE_APPROX", S::Info,
                      "Capillary tube uses an approximate power-law rating correlation (typically "
                      "±25%); mass flow and superheat are indicative"));
+    if (a.hxLengthUnmodeled) {
+      w.push_back(make("CAPTUBE_HX_UNMODELED", S::Info,
+                       "Suction-line heat-exchange length is recorded but not yet modeled — mass "
+                       "flow uses the adiabatic correlation"));
+    }
     if (a.shPinnedLow) {
       w.push_back(make("NEGATIVE_SUPERHEAT_LIMIT", S::Warning,
                        "Cap-tube balance drove suction superheat to the 0.5 K lower bound — the "

@@ -27,6 +27,10 @@ struct LoopWarningArgs {
   bool isCaptube{false};
   bool shPinnedLow{false};
   bool shPinnedHigh{false};
+  /** True when the cap-tube's native-only lengthHX (suction-line heat-exchange length) is set
+   *  (> 0). The field is recorded but not yet modeled — see captube.hpp — so a solved result
+   *  carries an honesty badge rather than silently implying the length does anything. */
+  bool hxLengthUnmodeled{false};
   /** Per-line pressure drops at the solved state; absent when the loop has no active lines. */
   std::optional<cryo::LineDrops> lineDrops;
   /** True when h3 exceeds the saturated-liquid enthalpy at the liquid-line exit pressure. */

@@ -594,3 +594,24 @@ E7ε Novec 649 finding. Decisions D-E8γ-1..5 in `docs/PLAN-E8-kickoff.md`; 2-le
 review PASS (0 BLOCKER/0 MAJOR; 2 MINOR + 3 NOTE fixed `7e0fd15`, 2 residuals recorded).
 Battery: web 1771/1771, `goldens:check` 32/32 (30 prior byte-untouched), modules 55/55, string
 manifest 145 both engines, native `ctest -E gpu` 149/149.
+
+## Amendment 2026-07-27 — cap-tube suction-line HX: plumbing landed, physics deferred
+
+**Native-only cap-tube suction-line heat exchange (`lengthHX`) plumbing landed on branch
+`claude/captube-hx-plumbing`; the physics factor is deferred.** Optional
+`ExpansionCapTube.lengthHX` is plumbed native-only end-to-end (contracts, design-file
+round-trip, compile bridge, inspector UI); the open-core exception is recorded in
+`CLAUDE.md`/`AGENTS.md`. A multi-fleet adversarial review (three verifier panels per material
+claim) plus primary-source verification against the licensed 2014 ASHRAE Handbook found the
+π3 = 1-anchored Wolf & Pate factor invalid: (1) the level of one extracted π-group is
+non-identified (absorbed in the 0.07602 lead coefficient; fitted band spans only 1.133x;
+ASHRAE's own method anchors at a reference configuration with L_hx = 1524 mm and its Example 5
+applies ×1.018 where the π3 = 1 anchor gave ×1.788); (2) the term modeled only the liquid-side
+boost — the suction-side penalty was absent and the superheat closure moved the wrong way;
+(3) the golden cap-tube case stops converging beyond ~3 cm of HX length. Decision of record:
+"Recorded, accepted: physics deferred — capTubeMassFlow ignores lengthHX (bit-exact adiabatic
+at every value); results with lengthHX > 0 carry CAPTUBE_HX_UNMODELED (native-only registry
+entry); kPi3HxLengthExponent retained, primary-verified, for a future effectiveness-model
+rebuild validated against Handbook Examples 5/6."
+Battery: native ctest 169/169 (dev-w64devkit-full, gpu label local); web untouched (no web
+file in the change; no web gate reads `CLAUDE.md`/`AGENTS.md`).

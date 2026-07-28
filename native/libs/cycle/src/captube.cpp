@@ -1,10 +1,11 @@
 // ============================================================================================
-// captube.cpp — adiabatic base model mirrors src/engine/cycle/captube.ts.
+// captube.cpp — 1:1 transliteration of src/engine/cycle/captube.ts (plus one inert parameter).
 //
 // Arithmetic association preserved verbatim; Math.max/sqrt/pow → std::max/sqrt/pow.
-// The lengthHX (suction-line heat exchange) factor is a native-only extension — see the
-// header for its ASHRAE source. It multiplies by exactly 1.0 when lengthHX <= 0, so the
-// adiabatic path stays bit-identical to the web engine.
+// The lengthHX (suction-line heat exchange) parameter is a native-only extension that is
+// plumbed end-to-end but DELIBERATELY INERT: see the header for why the previously-applied
+// π3 multiplier was retired (invalid anchoring) and what a future effectiveness-model
+// rebuild would look like. Absent or present, this function's output is unaffected.
 // ============================================================================================
 #include "cryo/cycle/captube.hpp"
 
@@ -18,17 +19,16 @@ namespace {
 constexpr double PI = 3.141592653589793;
 }  // namespace
 
-// captube.ts:19-31 (adiabatic terms); the π3 factor is native-only.
+// captube.ts:19-31, exact transliteration.
 double capTubeMassFlow(double diameter, double length, double lengthHX, double rho3, double Pc,
                        double Pe, double subcoolK) {
+  // Recorded but not yet modeled: see the header + the CAPTUBE_HX_UNMODELED info warning.
+  (void)lengthHX;
   const double A = (PI * diameter * diameter) / 4;
   const double dP = std::max(0.0, Pc - Pe);
   const double LD = std::max(1.0, length / diameter);
-  // π3 = L_hx/D_c, clamped to [1, L/D]: the heated section cannot exceed the tube, and
-  // π3 = 1 ⇒ pow(1, k) == 1.0 exactly ⇒ the factor is inert for an adiabatic tube.
-  const double LhxD = std::clamp(lengthHX / diameter, 1.0, LD);
   return 0.7 * A * std::sqrt(rho3 * dP) * std::pow(LD, -0.48) *
-         std::pow(LhxD, kPi3HxLengthExponent) * (1 + 0.1 * std::max(0.0, subcoolK));
+         (1 + 0.1 * std::max(0.0, subcoolK));
 }
 
 }  // namespace cryo::cycle

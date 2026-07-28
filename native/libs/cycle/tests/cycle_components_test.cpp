@@ -15,10 +15,12 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <vector>
 
 #include "cryo/cycle/captube.hpp"
 #include "cryo/cycle/compressor.hpp"
 #include "cryo/cycle/hx.hpp"
+#include "cryo/cycle/warnings.hpp"
 #include "cryo/types.hpp"
 #include "cycle_test_util.hpp"
 
@@ -103,46 +105,75 @@ int main() {
                      12, "capTubeMassFlow L/D floor of 1");
   }
 
-  // ---- captube: the native-only π3 = L_hx/D_c heat-exchange factor -------------------------
-  // ASHRAE Handbook—Refrigeration (2014) Ch. 11 p. 11.31, Table 4 + Eq. (5): the mass flow
-  // scales with π3^0.07751. Everything below pins that factor against the adiabatic base.
-
-  // BIT-EXACT INERTNESS is the whole reason this landed without an engine-version bump:
-  // lengthHX = 0 and lengthHX < 0 must both reproduce the adiabatic result exactly, not
-  // merely to within a tolerance.
+  // ---- captube: lengthHX (suction-line heat exchange) is now TOTALLY INERT ------------------
+  // A previous revision modeled a π3 = L_hx/D_c multiplier (ASHRAE Handbook—Refrigeration
+  // (2014) Ch. 11 p. 11.31, Table 4 + Eq. (5): π3^0.07751). A primary-source check found that
+  // multiplier invalid (non-identifiable level, one-sided physics, solver breakage — see
+  // captube.hpp) so the decision of record made the factor exactly inert, pending a future
+  // effectiveness-model rebuild. lengthHX has NO EFFECT on mass flow at ANY value — this is not
+  // "inert when zero/absent", it is inert everywhere, including large positive values. Bit-exact
+  // equality (not a tolerance) is the whole point: it is what lets the field ride without an
+  // engine-version bump, because capTubeMassFlow's arithmetic never reads lengthHX at all.
   {
     const double adiabatic = capTubeMassFlow(0.0015, 1.5, 0.0, 1100.0, 1200000.0, 200000.0, 5.0);
     cyctest::exact(capTubeMassFlow(0.0015, 1.5, 0.0, 1100.0, 1200000.0, 200000.0, 5.0), adiabatic,
                    "capTubeMassFlow lengthHX=0 is bit-identical to adiabatic");
     cyctest::exact(capTubeMassFlow(0.0015, 1.5, -2.0, 1100.0, 1200000.0, 200000.0, 5.0), adiabatic,
-                   "capTubeMassFlow negative lengthHX clamps to inert");
-    // A heated length below one bore diameter also floors π3 at 1.
+                   "capTubeMassFlow negative lengthHX is bit-identical to adiabatic");
     cyctest::exact(capTubeMassFlow(0.0015, 1.5, 0.001, 1100.0, 1200000.0, 200000.0, 5.0),
-                   adiabatic, "capTubeMassFlow lengthHX < diameter floors π3 at 1");
+                   adiabatic, "capTubeMassFlow lengthHX < diameter is bit-identical to adiabatic");
+    // 0.75 was the former π3=500 hand case (the retired multiplier's biggest test point on this
+    // geometry) — it must now be exact equality, not a magnitude/direction check.
+    cyctest::exact(capTubeMassFlow(0.0015, 1.5, 0.75, 1100.0, 1200000.0, 200000.0, 5.0), adiabatic,
+                   "capTubeMassFlow lengthHX=0.75 (former π3=500 case) is bit-identical to adiabatic");
+    // Larger than the tube itself: the retired model's π3-ceiling clamp no longer exists to test
+    // (there is nothing left to saturate), so this is just another point on the inertness curve.
+    cyctest::exact(capTubeMassFlow(0.0015, 1.5, 5.0, 1100.0, 1200000.0, 200000.0, 5.0), adiabatic,
+                   "capTubeMassFlow lengthHX > tube length is bit-identical to adiabatic");
   }
 
-  // Hand case with heat exchange: d = 0.0015, L = 1.5, L_hx = 0.75 ⇒ π3 = 500.
-  // Expected = adiabatic · 500^0.07751.
+  // The exponent is retained, primary-verified (ASHRAE Handbook—Refrigeration (2014) Ch. 11
+  // Eq. (5) π3 coefficient), for a future effectiveness-model rebuild — capTubeMassFlow does not
+  // currently apply it (see captube.hpp). Pinned here so the constant cannot silently drift
+  // before that rebuild lands.
+  cyctest::exact(kPi3HxLengthExponent, 0.07751,
+                 "π3 exponent is the retained ASHRAE Eq. (5) value 0.07751, kept for a future rebuild");
+
+  // ---- cycle/warnings: CAPTUBE_HX_UNMODELED badge --------------------------------------------
+  // loopWarnings() has no direct unit test elsewhere: cycle_flooded_test.cpp and
+  // result_presentation_test.cpp only reach CAPTUBE_APPROX / the superheat-pin codes indirectly,
+  // through solveSystem() or warning-deaggregation respectively. So this constructs
+  // LoopWarningArgs directly, right next to the other cap-tube anchors, mirroring the
+  // hasCode()-based (a)/(b) contrast style used for the superheat-pin badges elsewhere in this
+  // test tree (e.g. cycle_flooded_test.cpp's NEGATIVE_SUPERHEAT_LIMIT checks).
   {
-    const double adiabatic = capTubeMassFlow(0.0015, 1.5, 0.0, 1100.0, 1200000.0, 200000.0, 5.0);
-    const double expected = adiabatic * std::pow(0.75 / 0.0015, kPi3HxLengthExponent);
-    cyctest::closeTo(capTubeMassFlow(0.0015, 1.5, 0.75, 1100.0, 1200000.0, 200000.0, 5.0),
-                     expected, 15, "capTubeMassFlow π3 factor at L_hx/D = 500");
-    // Direction of the physics: suction-line heat exchange RAISES the tube's capacity.
-    cyctest::check(capTubeMassFlow(0.0015, 1.5, 0.75, 1100.0, 1200000.0, 200000.0, 5.0) >
-                       adiabatic,
-                   "capTubeMassFlow heat exchange increases mass flow");
-  }
+    auto hasCode = [](const std::vector<cryo::SimWarning>& ws, const char* code) {
+      for (const auto& w : ws) {
+        if (w.code == code) return true;
+      }
+      return false;
+    };
 
-  // π3 ceiling: the heated length cannot exceed the tube, so L_hx > L saturates at π3 = L/D.
-  {
-    const double atFull = capTubeMassFlow(0.0015, 1.5, 1.5, 1100.0, 1200000.0, 200000.0, 5.0);
-    cyctest::exact(capTubeMassFlow(0.0015, 1.5, 9.9, 1100.0, 1200000.0, 200000.0, 5.0), atFull,
-                   "capTubeMassFlow lengthHX > length clamps π3 to L/D");
-  }
+    // Other fields are set inside their own non-warning ranges (Pe above 1 atm, Pc well under
+    // 90% Pcrit, PR under 10, discharge under 110 C, etaVolEff off the 0.05 floor) so the only
+    // codes in play are CAPTUBE_APPROX (always, since isCaptube=true) and the one under test.
+    LoopWarningArgs args;
+    args.Pe = 200000.0;
+    args.Pc = 1200000.0;
+    args.pressureRatio = 6.0;
+    args.dischargeT = 350.0;
+    args.Pcrit = 4000000.0;
+    args.etaVolEff = 0.8;
+    args.isCaptube = true;
 
-  // The exponent is the ASHRAE Eq. (5) π3 coefficient, not a rounded stand-in.
-  cyctest::exact(kPi3HxLengthExponent, 0.07751, "π3 exponent is ASHRAE Eq. (5) 0.07751");
+    args.hxLengthUnmodeled = true;
+    cyctest::check(hasCode(loopWarnings(args), "CAPTUBE_HX_UNMODELED"),
+                   "loopWarnings: isCaptube + hxLengthUnmodeled emits CAPTUBE_HX_UNMODELED");
+
+    args.hxLengthUnmodeled = false;
+    cyctest::check(!hasCode(loopWarnings(args), "CAPTUBE_HX_UNMODELED"),
+                   "loopWarnings: isCaptube without hxLengthUnmodeled omits CAPTUBE_HX_UNMODELED");
+  }
 
   return cyctest::summary("cycle_components_test");
 }

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <variant>
 
 #include "cryo/cycle/charge.hpp"        // computeCharge, SegmentMarches
 #include "cryo/cycle/compressor.hpp"    // compressorFlow
@@ -164,6 +165,10 @@ cryo::LoopResult buildLoopResult(cryo::PropsAPI& props, const cryo::LoopSpec& sp
   wargs.isCaptube = opts.isCaptube;
   wargs.shPinnedLow = opts.shPinnedLow;
   wargs.shPinnedHigh = opts.shPinnedHigh;
+  // Derived from the spec (not plumbed through LoopBuildOpts) so no call site can forget it.
+  if (const auto* ct = std::get_if<cryo::ExpansionCapTube>(&spec.expansion)) {
+    wargs.hxLengthUnmodeled = ct->lengthHX.value_or(0.0) > 0.0;
+  }
   wargs.lineDrops = core.lineDrops;
   wargs.liquidLineFlash = liquidLineFlash;
   wargs.viscosityFallback = core.viscosityFallback;
