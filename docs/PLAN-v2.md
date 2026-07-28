@@ -612,6 +612,50 @@ boost — the suction-side penalty was absent and the superheat closure moved th
 "Recorded, accepted: physics deferred — capTubeMassFlow ignores lengthHX (bit-exact adiabatic
 at every value); results with lengthHX > 0 carry CAPTUBE_HX_UNMODELED (native-only registry
 entry); kPi3HxLengthExponent retained, primary-verified, for a future effectiveness-model
-rebuild validated against Handbook Examples 5/6."
+rebuild validated against Handbook Examples 5/6." Rebuild kickoff drafted:
+`docs/PLAN-E10-kickoff.md` (DRAFT, pending sign-off).
 Battery: native ctest 169/169 (dev-w64devkit-full, gpu label local); web untouched (no web
 file in the change; no web gate reads `CLAUDE.md`/`AGENTS.md`).
+
+## Amendment 2026-07-27 — E10α: SLHX ε-NTU model live (native-only)
+
+**E10α closed same day it was adopted.** The cap-tube suction-line HX (`lengthHX`) is now
+MODELED: a signed counterflow ε-NTU closure inside `evalCycleCore` (single provisional
+`kSlhxUAPerMeter = 1.5 W/(K·m)`; β calibrates against ASHRAE Handbook Example 5) heats the
+suction gas and subcools the tube inlet; capacity gains the duty through h4; `CAPTUBE_HX_APPROX`
+replaces `CAPTUBE_HX_UNMODELED`; `qSuctionHX`/`TevapOut` surface presence-gated. Three α
+amendments recorded in `docs/PLAN-E10-kickoff.md` (signed duty replacing the max(0,·) clamp —
+the clamp put a Newton-hostile kink at the counterflow pinch; correlation-facing subcool — the
+empirical 0.1/K lever stays condenser-referenced to avoid double-leverage and preserve
+∂r2/∂SH monotonicity; structural gates replacing naive direction gates — measured equilibrium
+redistribution dominates per-mechanism directions). Known α regime limit recorded: long L_hx on
+strongly forward rigs fail-honestly refuses with NEGATIVE_SUPERHEAT_LIMIT (flooded-exit regime
+deferred). Absent ⇒ byte-identical held (no engine-version bump; goldens untouched).
+Adversarial gate review: see the α-close commit message. Battery: native ctest 169/169
+(dev-w64devkit-full); web untouched.
+
+## Amendment 2026-07-28 — E10 β+γ: SLHX validated fail-closed; epic CLOSED
+
+**E10 closes** (user directive "proceed with both beta and gamma"; status table
+`docs/design/e10-slhx-status.md`). β: the D-E10-4 gate landed re-targeted per amendment B1 —
+the adiabatic base correlation is ~4× low at the Example-5 geometry (L/D = 4000; recorded,
+out of scope) and A2 makes UA′ unidentifiable from flow data, so `cryostudio
+--check-slhx-validation` (ctest `cryostudio::slhx_validation`, PASS_REGULAR_EXPRESSION)
+fail-closes on the PRIMARY source instead: Wolf & Pate Eq.(5) @ Example 5 (+13.9% vs the
+10.5 kg/h four-chart-read product, inside ±16% = their ±10% ⊕ chart-read noise) and Eq.(6) @
+Example 6 (+5.2%, the π11-free convention anchor) with 0.5% regression pins, Figure-61 shape
+ratios, the shipped ε-chain bounds (flow ratio 1.0342 ∈ [1.0, 1.10]; the A2-rejected
+composition measures ×2.11), envelope self-checks, and the Domanski & Didion sign structure
+recomputed with CoolProp (R717/R32 negative, six canonical gainers positive).
+`cycle_slhx_sweep_test` gates ALL 21 curated fluids (component ε-chain physics + solve tier
+absent-and-active with bounded shifts; amendment B2: NTU held comparable at ≈0.3 — the
+floodback boundary is dimensionless, and R717-class suction-density feedback reaches it at
+~5× less NTU). UI surfaces q_hx + both superheat readings (D-E10-3). γ delivered: the
+Eq.(5)/(6) evaluator `cryo/cycle/wolf_pate.{hpp,cpp}` with two primary-source findings
+recorded (Table 4's π11 denominator is a typesetting error — μgc, disambiguated numerically;
+ASHRAE's own Example 6 sits 32 mm below its own fitted Lc floor), the wet-suction close
+(convex-combination analysis + SUCTION_WET_VAPOR detection net, never a floor), and D-E10-8
+(condenser-referenced drive retained for flashed inlets; error bounded ~3.5% of drive).
+Bench-data recalibration stays recorded-blocked (no dataset). Release note per D-E10-6:
+`docs/RELEASE-NOTES.md` "Unreleased". Absent ⇒ byte-identical held throughout (no
+engine-version bump; goldens untouched). Battery: see the β/γ close commits.

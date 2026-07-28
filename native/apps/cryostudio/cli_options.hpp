@@ -51,6 +51,7 @@ struct Options {
   bool openTransient{false};      ///< --open-transient (E9/α windowed staging: transient window open)
   bool checkTransientGoldens{false};  ///< --check-transient-goldens (plate-e9-* family gate)
   bool genTransientGoldens{false};    ///< --gen-transient-goldens (write MISSING expected only)
+  bool checkSlhxValidation{false};    ///< --check-slhx-validation (E10β fail-closed SLHX gate)
   std::string plateDemo;          ///< --plate-demo <design.json>, windowed staging.
   int view3d{0};                  ///< --view3d <layers>; -1 means full solid.
   std::string importStl;          ///< --import-stl <stl>, app import pipeline.

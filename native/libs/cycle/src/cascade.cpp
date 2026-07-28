@@ -96,12 +96,12 @@ cryo::SystemResult solveCascade(const cryo::SystemSpec& spec, cryo::PropsAPI& pr
   const auto coreLAt = [&](const std::vector<double>& x) -> CycleCore {
     return evalCycleCore(props, fluidL, low.compressor, std::exp(x[0]), std::exp(x[1]),
                          capLon ? x[static_cast<std::size_t>(idxShL)] : shLfix,
-                         cascSub, low.lines, low.evapDP.value_or(0));
+                         cascSub, low.lines, low.evapDP.value_or(0), capLlhx);
   };
   const auto coreHAt = [&](const std::vector<double>& x) -> CycleCore {
     return evalCycleCore(props, fluidH, high.compressor, std::exp(x[2]), std::exp(x[3]),
                          capHon ? x[static_cast<std::size_t>(idxShH)] : shHfix, condH.subcooling,
-                         high.lines, high.evapDP.value_or(0));
+                         high.lines, high.evapDP.value_or(0), capHlhx);
   };
 
   // --- Initial guess ---------------------------------------------------------

@@ -167,8 +167,11 @@ cryo::LoopResult buildLoopResult(cryo::PropsAPI& props, const cryo::LoopSpec& sp
   wargs.shPinnedHigh = opts.shPinnedHigh;
   // Derived from the spec (not plumbed through LoopBuildOpts) so no call site can forget it.
   if (const auto* ct = std::get_if<cryo::ExpansionCapTube>(&spec.expansion)) {
-    wargs.hxLengthUnmodeled = ct->lengthHX.value_or(0.0) > 0.0;
+    wargs.slhxActive = ct->lengthHX.value_or(0.0) > 0.0;
   }
+  // E10γ: the wet-suction detection rides the solved core (loopModel.cpp computes it only on
+  // reverse transfer); gated on slhxActive so an inactive SLHX can never surface it.
+  wargs.slhxWetSuction = wargs.slhxActive && core.slhxWetSuction;
   wargs.lineDrops = core.lineDrops;
   wargs.liquidLineFlash = liquidLineFlash;
   wargs.viscosityFallback = core.viscosityFallback;
@@ -193,12 +196,23 @@ cryo::LoopResult buildLoopResult(cryo::PropsAPI& props, const cryo::LoopSpec& sp
   result.statePoints = dp.points;
   result.warnings = warnings;
 
-  // lineDrops/P1/P2/TevapOut present iff the spec had active lines (core.lineDrops set then).
+  // lineDrops/P1/P2 present iff the spec had active lines (core.lineDrops set then).
   if (core.lineDrops.has_value()) {
     result.lineDrops = core.lineDrops;
     result.P1 = core.P1;
     result.P2 = core.P2;
+  }
+  // TevapOut present iff active lines OR the SLHX term is active (D-E10-5).
+  if (core.lineDrops.has_value() || wargs.slhxActive) {
     result.TevapOut = core.TevapOut;
+  }
+  // qSuctionHX present IFF the cap-tube's native-only SLHX term was active — post-assigned,
+  // never in the result literal. Presence follows the INPUT opt-in (lengthHX > 0), not the
+  // solved duty: the SIGNED eps-NTU duty (amendment A1) may be positive (forward transfer),
+  // negative (reverse — suction gas hotter than the condensate), or ~0 at the counterflow
+  // pinch; the key is surfaced in every case so the user sees which regime the HX is in.
+  if (wargs.slhxActive) {
+    result.qSuctionHX = core.slhxQhx;
   }
 
   // Distributed-line decoration (M11.3): iff any role carries `segments`, march each once.

@@ -32,7 +32,9 @@ add_library(cryo_cycle STATIC
   src/env.cpp
   src/singleStage.cpp
   src/cascade.cpp
-  src/cycle.cpp)
+  src/cycle.cpp
+  # ---- E10γ: Wolf & Pate (2002) cross-check evaluator (native-only; never the flow model) ----
+  src/wolf_pate.cpp)
 target_include_directories(cryo_cycle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # cryo_props_headers is the [F] PropsAPI contract (header-only INTERFACE, always available even
 # with COOLPROP OFF) and PUBLIC-links cryo_core_headers, so the pure foundation still sees
@@ -73,6 +75,8 @@ set(_cycle_guard_sources
   src/singleStage.cpp
   src/cascade.cpp
   src/cycle.cpp
+  src/wolf_pate.cpp
+  include/cryo/cycle/wolf_pate.hpp
   include/cryo/cycle/constants.hpp
   include/cryo/cycle/solverUtils.hpp
   include/cryo/cycle/lineLoss.hpp
@@ -172,5 +176,22 @@ if(CRYO_BUILD_TESTS)
     cryo_fp_strict(cycle_flooded_test)
     add_test(NAME "cycle::cycle_flooded_test" COMMAND cycle_flooded_test)
     set_tests_properties("cycle::cycle_flooded_test" PROPERTIES LABELS "cpu;coolprop")
+
+    # ---- cycle_slhx_sweep_test (label cpu;coolprop): E10β refrigerant sweep — the ε-NTU
+    # component chain across the FULL curated fluid list (standing decision: never prune;
+    # R1234ze(E) membership asserted) plus the auto-scaled solve-tier subset. ----
+    add_executable(cycle_slhx_sweep_test tests/cycle_slhx_sweep_test.cpp)
+    target_link_libraries(cycle_slhx_sweep_test PRIVATE
+      cryo_cycle cryo_props cryo_core cryo_test_support nlohmann_json)
+    target_include_directories(cycle_slhx_sweep_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    cryo_target_warnings(cycle_slhx_sweep_test)
+    cryo_fp_strict(cycle_slhx_sweep_test)
+    add_test(NAME "cycle::cycle_slhx_sweep_test" COMMAND cycle_slhx_sweep_test)
+    # TIMEOUT: measured ~6 s; worst case (every fluid exhausting the 8-try bore ladder + 3
+    # HX back-offs ≈ 231 solves) still fits well inside 300 s — a pathological never-converging
+    # ladder should fast-fail the battery, not silently balloon it (review finding).
+    set_tests_properties("cycle::cycle_slhx_sweep_test" PROPERTIES
+      LABELS "cpu;coolprop"
+      TIMEOUT 300)
   endif()
 endif()

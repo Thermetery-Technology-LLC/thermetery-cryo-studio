@@ -75,7 +75,7 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
   const auto coreAt = [&](const std::vector<double>& x) -> CycleCore {
     return evalCycleCore(props, fluid, comp, std::exp(x[0]), std::exp(x[1]),
                          isCaptube ? x[2] : fixedSH, cond.subcooling, loop.lines,
-                         loop.evapDP.value_or(0));
+                         loop.evapDP.value_or(0), capLhx);
   };
 
   // --- Initial guess ---------------------------------------------------------

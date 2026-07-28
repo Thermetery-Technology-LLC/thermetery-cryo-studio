@@ -84,6 +84,17 @@ struct CycleCore {
   double TevapOut{0};
   /** Heat picked up along the suction line, W (mdot·(h1 − hEvapOut)). 0 without lines. */
   double suctionHeatGain{0};
+  /** SLHX duty q_hx, W; > 0 IFF the cap-tube lengthHX term is active. */
+  double slhxQhx{0};
+  /** E10γ: true when REVERSE SLHX transfer (qHx < 0) cooled the compressor-inlet state below
+   *  the dew line (h1 < hdew(P1)) — the sensible-heat ε-NTU closure is then extrapolating and
+   *  the real machine would see wet suction. Detection only, never a floor (a state-conditional
+   *  clamp is the A1 derivative kink); surfaced as SUCTION_WET_VAPOR. */
+  bool slhxWetSuction{false};
+  /** Correlation-facing tube-inlet subcooling: ALWAYS the design (condenser) subcooling, by
+   *  A2 — the empirical (1 + 0.1*dTsc) lever in capTubeMassFlow stays condenser-referenced
+   *  even when the SLHX shifts the physical state 3 (which rho3/h3/h4 carry instead). */
+  double subcoolEff{0};
   /** Per-line pressure drops, Pa. Present iff any line was active. */
   std::optional<cryo::LineDrops> lineDrops;
   /** True when a viscosity lookup failed and a representative fallback was used. */
@@ -93,11 +104,15 @@ struct CycleCore {
 /**
  * Evaluate one loop core. `lines` absent or all zero-length ⇒ v1 fast path (byte-identical).
  * `evapDP` rides the suction ΔP as an additive constant (E1 plate ΔP); absent/0 ⇒ prior behavior.
+ * `slhxLengthHX` is the native-only cap-tube/suction-line HX length (D-E10-1..3;
+ * ExpansionCapTube.lengthHX) — 0 (default) ⇒ inactive, byte-identical to the pre-E10 model;
+ * > 0 forces the v2 path even when `lines`/`evapDP` are absent, because the SLHX add needs the
+ * h1 ≠ hEvapOut split.
  */
 CycleCore evalCycleCore(cryo::PropsAPI& props, const std::string& fluid,
                         const cryo::CompressorParams& comp, double Pe, double Pc, double superheat,
                         double subcooling, const std::optional<cryo::LoopLines>& lines = std::nullopt,
-                        double evapDP = 0);
+                        double evapDP = 0, double slhxLengthHX = 0);
 
 // ---------------------------------------------------------------------------
 // Cap-tube post-line conditions (PLAN-v2 §1.2)

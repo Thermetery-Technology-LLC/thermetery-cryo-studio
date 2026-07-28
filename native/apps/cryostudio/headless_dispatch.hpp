@@ -21,6 +21,7 @@ enum class HeadlessCommand {
   PlateE2e,
   Transient,
   TransientGoldens,
+  SlhxValidation,
   BuilderLayout,
   Workshop,
   Cycle,

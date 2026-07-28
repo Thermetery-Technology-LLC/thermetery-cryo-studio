@@ -93,13 +93,21 @@ and re-saved on the web loses them. That is deliberate, not a bug to fix on the 
 
 Native-only features (recorded, accepted):
 
-- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): `lengthHX` is
-  plumbed end-to-end (types, persistence, compile bridge, UI), but the physics factor is
-  currently INERT pending a future effectiveness-model rebuild validated against measured
-  data — the π3 = 1-anchored multiplier was retired by adversarial review plus primary-source
-  verification against the licensed 2014 ASHRAE Handbook—Refrigeration. Results with
-  `lengthHX > 0` carry the `CAPTUBE_HX_UNMODELED` info warning; see
-  `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header for the full record.
+- **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): plumbed end-to-end
+  and, as of E10α, MODELED — a signed counterflow ε-NTU closure in `evalCycleCore` heats the
+  suction gas and subcools the tube inlet (single `kSlhxUAPerMeter` constant, effectiveness-
+  anchored per E10β amendment B1: flow-side identification from Example 5 is ill-posed once
+  A2 keeps the empirical subcool lever condenser-referenced). E10β validates it FAIL-CLOSED:
+  `cryostudio --check-slhx-validation` (ctest `cryostudio::slhx_validation`) recomputes the
+  Wolf & Pate Eq.(5)/(6) cross-check evaluator (`cryo/cycle/wolf_pate.hpp`, E10γ — including
+  the recorded π11-denominator typo disambiguation) against ASHRAE Handbook Examples 5/6 and
+  the Figure-61 shape, and pins the shipped ε-chain; `cycle_slhx_sweep_test` gates the FULL
+  curated fluid list solving with an active HX. The earlier π3 = 1-anchored multiplier was
+  retired by adversarial review plus primary-source verification against the licensed 2014
+  Handbook. Results with `lengthHX > 0` carry `CAPTUBE_HX_APPROX` (plus `SUCTION_WET_VAPOR`
+  if reverse transfer cools the compressor inlet through the dew line) and surface
+  `qSuctionHX`/`TevapOut`; see `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header
+  for the model, the α/β amendments, the γ dispositions, and the retired-π3 record.
 
 Determinism rules that gate merges:
 

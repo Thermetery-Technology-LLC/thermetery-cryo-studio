@@ -106,6 +106,8 @@ Options parseArgs(int argc, char** argv) {
     } else if (std::strcmp(argv[i], "--gen-transient-goldens") == 0) {
       o.checkTransientGoldens = true;  // gen implies the check pass (missing files are written)
       o.genTransientGoldens = true;
+    } else if (std::strcmp(argv[i], "--check-slhx-validation") == 0) {
+      o.checkSlhxValidation = true;
     } else if (std::strcmp(argv[i], "--plate-demo") == 0 && i + 1 < argc) {
       o.plateDemo = argv[++i];
     } else if (std::strcmp(argv[i], "--view3d") == 0 && i + 1 < argc) {

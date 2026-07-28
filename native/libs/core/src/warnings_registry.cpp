@@ -217,7 +217,16 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // (open-core exception: the web engine has no such field, per captube.hpp's header
       // comment); the code never appears in a cross-engine parity case because the web engine
       // can never set it BY DESIGN. Registered here so the code set stays single-sourced.
-      {"CAPTUBE_HX_UNMODELED", {kInfo}, "native cycle/warnings.cpp"},  // lengthHX > 0: recorded but not yet modeled (see captube.hpp)
+      // α (D-E10-1/5): the term is now MODELED — a single-constant ε-NTU closure — rather than
+      // inert. β (amendment B1): UA′ is EFFECTIVENESS-ANCHORED (flow-side identification is
+      // ill-posed under A2) and gate-pinned by --check-slhx-validation; true recalibration is
+      // the bench-data γ item, recorded-blocked. The badge stays because the magnitude stays
+      // correlation-grade. Still native-only, still parity-exempt.
+      {"CAPTUBE_HX_APPROX", {kInfo}, "native cycle/warnings.cpp"},  // lengthHX > 0: modeled via ε-NTU, UA′ effectiveness-anchored (B1; see captube.hpp)
+      // γ (recorded α limit (b)): REVERSE transfer cooled the compressor inlet below the dew
+      // line — detection only, never a floor (the A1 kink lesson); wet suction is a real
+      // machine risk so this one is a Warning, not Info. Native-only, parity-exempt.
+      {"SUCTION_WET_VAPOR", {kWarn}, "native cycle/warnings.cpp"},  // slhxActive && h1 < hdew(P1) after reverse eps-NTU transfer
   };
   return kRegistry;
 }

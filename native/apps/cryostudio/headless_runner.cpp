@@ -12,6 +12,7 @@
 #include "legacy_plate_cli.hpp"
 #include "plate_e2e_cli.hpp"
 #include "save_roundtrip_cli.hpp"
+#include "slhx_check_cli.hpp"
 #include "transient_cli.hpp"
 #include "workshop_command.hpp"
 #include "workshop_renderer.hpp"
@@ -39,6 +40,8 @@ std::optional<int> runHeadlessCommand(const Options& opts) {
       return runTransientCommand(opts);
     case HeadlessCommand::TransientGoldens:
       return runTransientGoldensCommand(opts);
+    case HeadlessCommand::SlhxValidation:
+      return runSlhxValidationCommand(opts);
     case HeadlessCommand::BuilderLayout:
       return runBuilderLayoutCommand(opts);
     case HeadlessCommand::Workshop:

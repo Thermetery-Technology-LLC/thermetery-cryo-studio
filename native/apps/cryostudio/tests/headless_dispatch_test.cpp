@@ -98,6 +98,11 @@ void compoundSelectors() {
   opts.checkTransientGoldens = true;
   expect(opts, HeadlessCommand::TransientGoldens,
          "--check-transient-goldens selects the golden-family gate");
+  // E10β: the SLHX validation gate arm.
+  opts = {};
+  opts.checkSlhxValidation = true;
+  expect(opts, HeadlessCommand::SlhxValidation,
+         "--check-slhx-validation selects the SLHX validation gate");
 
   opts = {};
   opts.ws.dumpWorkshop = "scene.json";
@@ -118,6 +123,7 @@ void exactPrecedence() {
   opts.solveAsync = true;
   opts.saveRtIn = "in.json";
   opts.checkTransientGoldens = true;
+  opts.checkSlhxValidation = true;
   opts.runTransient = true;
   opts.runPlateHeadless = true;
   opts.dumpGraphLayout = "layout.json";
@@ -141,6 +147,10 @@ void exactPrecedence() {
   expect(opts, HeadlessCommand::TransientGoldens,
          "the golden-family gate precedes the transient march");
   opts.checkTransientGoldens = false;
+  // E10β: the SLHX validation gate sits between the golden-family gate and the march.
+  expect(opts, HeadlessCommand::SlhxValidation,
+         "the SLHX validation gate precedes the transient march");
+  opts.checkSlhxValidation = false;
   expect(opts, HeadlessCommand::Transient, "the transient march precedes plate E2E");
   opts.runTransient = false;
   expect(opts, HeadlessCommand::PlateE2e, "plate E2E precedes every remaining command");

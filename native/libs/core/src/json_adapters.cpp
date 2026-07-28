@@ -505,6 +505,7 @@ void to_json(json& j, const LoopResult& v) {
   writeOpt(j, "P1", v.P1);
   writeOpt(j, "P2", v.P2);
   writeOpt(j, "TevapOut", v.TevapOut);
+  writeOpt(j, "qSuctionHX", v.qSuctionHX);
 }
 void from_json(const json& j, LoopResult& v) {
   v.loopId = j.value("loopId", std::string{});
@@ -529,6 +530,7 @@ void from_json(const json& j, LoopResult& v) {
   readOpt(j, "P1", v.P1);
   readOpt(j, "P2", v.P2);
   readOpt(j, "TevapOut", v.TevapOut);
+  readOpt(j, "qSuctionHX", v.qSuctionHX);
 }
 
 void to_json(json& j, const SystemResult::AmbientEcho& v) {
