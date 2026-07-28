@@ -30,6 +30,9 @@ struct LoopWarningArgs {
   /** True when the cap-tube's native-only suction-line HX term is ACTIVE (lengthHX > 0) — see
    *  captube.hpp — so the result carries an approximation badge, and qSuctionHX is surfaced. */
   bool slhxActive{false};
+  /** E10γ: reverse SLHX transfer cooled the compressor inlet below the dew line (see
+   *  CycleCore::slhxWetSuction) — emits SUCTION_WET_VAPOR. Only meaningful when slhxActive. */
+  bool slhxWetSuction{false};
   /** Per-line pressure drops at the solved state; absent when the loop has no active lines. */
   std::optional<cryo::LineDrops> lineDrops;
   /** True when h3 exceeds the saturated-liquid enthalpy at the liquid-line exit pressure. */

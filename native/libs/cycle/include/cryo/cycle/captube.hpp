@@ -36,8 +36,10 @@
 //   q_hx = ε · ṁ · cp_v · (T3 − T_evapOut),  ε = 1 − exp(−NTU),
 //   NTU  = kSlhxUAPerMeter · L_hx / (ṁ · cp_v)
 //
-// with kSlhxUAPerMeter (below) the single tunable, PROVISIONAL pending β calibration against
-// ASHRAE Handbook Example 5 (D-E10-4). Two α amendments, recorded at the α gate:
+// with kSlhxUAPerMeter (below) the single tunable — EFFECTIVENESS-ANCHORED per β amendment B1
+// (see "β calibration outcome" further down: flow-side identification from Example 5 is
+// ill-posed; true recalibration is the bench-data γ item, recorded-blocked). Two α
+// amendments, recorded at the α gate:
 //
 //   SIGNED duty (amends D-E10-1's max(0,·) clamp). A soldered contact conducts both ways:
 //   when the suction gas leaves the evaporator HOTTER than the subcooled condensate the
@@ -54,14 +56,51 @@
 //   which the square solver's bisection fallback cannot tolerate. This function itself never
 //   reads lengthHX.
 //
-// Known α regime limits: (a) on strongly forward-driven rigs a long L_hx pulls the
-// evaporator-outlet superheat to its 0.5 K floor (the HX pre-heats so much the evaporator no
-// longer dries the flow); the solve then fail-honestly refuses with NEGATIVE_SUPERHEAT_LIMIT —
-// the flooded-evaporator-exit regime is deferred (β/γ). (b) The mirror case is unguarded:
-// deep REVERSE transfer has no explicit floor keeping the cooled suction state above the dew
-// line (a wet compressor inlet would surface only as the sensible-heat approximation drifting,
-// not as a refusal); a T1 >= Tdew(P1) floor or a dedicated wet-suction warning is β/γ work,
-// symmetric to (a). Results with lengthHX > 0 carry the CAPTUBE_HX_APPROX info warning.
+// Known regime limits, as dispositioned at the β/γ gates (2026-07-28):
+//   (a) FLOODBACK (stands, honest refusal): on strongly forward-driven rigs a long L_hx pulls
+//       the evaporator-outlet superheat to its 0.5 K floor (the HX pre-heats so much the
+//       evaporator no longer dries the flow); the solve fail-honestly refuses with
+//       NEGATIVE_SUPERHEAT_LIMIT. The flooded-evaporator-exit regime stays out of E10 —
+//       cycle_flooded_test Part C gates the refusal; the β sweep (cycle_slhx_sweep_test)
+//       showed the boundary is an NTU boundary, not a geometric one (fluids with strong
+//       suction-density feedback — R717 first among them — reach it at 5× less NTU than the
+//       R134a class, which is the D&D penalty structure showing up as solver behavior).
+//   (b) WET SUCTION (closed at γ): with the sensible closure T1 is a CONVEX COMBINATION of
+//       TevapOut and T3pre = TbubbleC − subcool (T1 = (1−ε)·TevapOut + ε·T3pre), so reverse
+//       transfer can only pull the suction gas toward the condensate temperature — crossing
+//       the dew line requires the pathological corner subcool > lift (condensate below the
+//       suction dew point). That analysis closes the generic worry; the corner (and any
+//       cp-path nonlinearity at extreme states) is caught by detection, not a floor (a
+//       state-conditional clamp is exactly the A1 derivative kink): loopModel.cpp checks
+//       h1 < hdew(P1) after reverse transfer and the result carries SUCTION_WET_VAPOR.
+// Results with lengthHX > 0 carry the CAPTUBE_HX_APPROX info warning.
+//
+// β calibration outcome (D-E10-4 as amended B1, 2026-07-28)
+// --------------------------------------------------------------------------------------------
+// UA′ (kSlhxUAPerMeter below) CANNOT be identified from ASHRAE Example 5's mass flow through
+// this closure: A2 deliberately decoupled the correlation's empirical subcool lever, so the
+// model's flow-side response to L_hx is the ρ3 route alone (measured ×1.034 at the Example-5
+// configuration — the same order as the chart's φ3(1.8 m) = 1.018, while the A2-REJECTED
+// composition would have injected ×2.11, the retired-π3 pathology). Inverting ~2%-level
+// chart-read data for UA′ is ill-posed; UA′ therefore stays an effectiveness-anchored
+// engineering constant (ε ≈ 0.66 at the Example-5 configuration at the chart mass flow —
+// the soldered-domestic-SLHX literature band), and the fail-closed validation moved to the
+// primary source itself: cryostudio --check-slhx-validation recomputes Wolf & Pate Eq. (5)/(6)
+// (wolf_pate.hpp — including the π11-denominator disambiguation) against Handbook Examples
+// 5/6 and the Figure-61 shape, and pins this closure's ε-chain at the Example-5 configuration.
+// The adiabatic base correlation's absolute level at the Example-5 geometry (L/D = 4000:
+// 2.51 kg/h vs ~10.3 kg/h chart-adiabatic-equivalent, i.e. the 10.5 product net of its
+// φ3 = 1.018) is RECORDED and out of E10 scope by the kickoff's exclusion ("any change to
+// the adiabatic base correlation").
+//
+// γ two-phase-inlet disposition (D-E10-8, closes D-E10-7's open question)
+// --------------------------------------------------------------------------------------------
+// The drive stays CONDENSER-REFERENCED (T3pre = TbubbleC − subcool) for flashed tube inlets
+// too. Quantified: a liquid-line drop of 40 kPa shifts the true saturation temperature by
+// ~1.2–1.3 K (R134a at 1.2–1.4 MPa) ≈ 3.5% of a ~36 K drive — second-order against a
+// correlation-grade UA′, while a state-conditional drive switch would put a derivative kink
+// at the flash boundary (the A1 lesson). LIQUID_LINE_FLASH continues to carry the honesty
+// (A4); a true two-phase-inlet ε model remains recorded, blocked on measured data.
 //
 // Historical decision record — why the earlier π3 = 1 multiplier was retired
 // --------------------------------------------------------------------------------------------
@@ -109,14 +148,18 @@
 namespace cryo::cycle {
 
 /// Exponent on π3 = L_hx/D_c in ASHRAE Handbook—Refrigeration (2014) Ch. 11 Eq. (5).
-/// Retained, primary-verified, purely as a historical/reference constant: the E10α ε-NTU model
-/// (see the header) does not use it, and neither does capTubeMassFlow. A component test still
-/// pins its value.
+/// Retained, primary-verified, as a reference constant: the ε-NTU model does not use it, and
+/// neither does capTubeMassFlow — but the E10γ cross-check evaluator (wolf_pate.cpp) carries
+/// the full Eq. (5) independently, and the β validation gate checks THIS constant against the
+/// Figure-61 chart band. A component test additionally pins its value.
 inline constexpr double kPi3HxLengthExponent = 0.07751;
 
 /// UA′ of the soldered cap-tube/suction-line contact, W/(K·m of heat-exchange length).
-/// PROVISIONAL engineering estimate — β calibrates it against ASHRAE Handbook Example 5 per
-/// D-E10-4; α gates direction/inertness only, never this magnitude.
+/// EFFECTIVENESS-ANCHORED engineering constant (β amendment B1): flow-side identification
+/// from Example 5 is ill-posed under A2, so the value is justified by the ε it implies at the
+/// Example-5 configuration (≈0.66 at the chart mass flow — the soldered-domestic-SLHX band)
+/// and gate-pinned by --check-slhx-validation. True recalibration is the bench-data γ item
+/// (recorded-blocked: no measured dataset).
 inline constexpr double kSlhxUAPerMeter = 1.5;
 
 double capTubeMassFlow(double diameter,  // m

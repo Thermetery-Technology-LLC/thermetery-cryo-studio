@@ -86,6 +86,11 @@ struct CycleCore {
   double suctionHeatGain{0};
   /** SLHX duty q_hx, W; > 0 IFF the cap-tube lengthHX term is active. */
   double slhxQhx{0};
+  /** E10γ: true when REVERSE SLHX transfer (qHx < 0) cooled the compressor-inlet state below
+   *  the dew line (h1 < hdew(P1)) — the sensible-heat ε-NTU closure is then extrapolating and
+   *  the real machine would see wet suction. Detection only, never a floor (a state-conditional
+   *  clamp is the A1 derivative kink); surfaced as SUCTION_WET_VAPOR. */
+  bool slhxWetSuction{false};
   /** Correlation-facing tube-inlet subcooling: ALWAYS the design (condenser) subcooling, by
    *  A2 — the empirical (1 + 0.1*dTsc) lever in capTubeMassFlow stays condenser-referenced
    *  even when the SLHX shifts the physical state 3 (which rho3/h3/h4 carry instead). */

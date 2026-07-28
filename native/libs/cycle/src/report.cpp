@@ -169,6 +169,9 @@ cryo::LoopResult buildLoopResult(cryo::PropsAPI& props, const cryo::LoopSpec& sp
   if (const auto* ct = std::get_if<cryo::ExpansionCapTube>(&spec.expansion)) {
     wargs.slhxActive = ct->lengthHX.value_or(0.0) > 0.0;
   }
+  // E10γ: the wet-suction detection rides the solved core (loopModel.cpp computes it only on
+  // reverse transfer); gated on slhxActive so an inactive SLHX can never surface it.
+  wargs.slhxWetSuction = wargs.slhxActive && core.slhxWetSuction;
   wargs.lineDrops = core.lineDrops;
   wargs.liquidLineFlash = liquidLineFlash;
   wargs.viscosityFallback = core.viscosityFallback;

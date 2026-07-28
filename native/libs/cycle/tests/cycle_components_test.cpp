@@ -177,10 +177,26 @@ int main() {
     args.slhxActive = true;
     cyctest::check(hasCode(loopWarnings(args), "CAPTUBE_HX_APPROX"),
                    "loopWarnings: isCaptube + slhxActive emits CAPTUBE_HX_APPROX");
+    // Truth-table cell (review finding): active HX with NO wet detection stays silent.
+    cyctest::check(!hasCode(loopWarnings(args), "SUCTION_WET_VAPOR"),
+                   "loopWarnings: slhxActive without slhxWetSuction omits SUCTION_WET_VAPOR");
+
+    // E10γ wet-suction guard (SUCTION_WET_VAPOR): emitted iff BOTH slhxActive and the
+    // detection flag are set. Note the flag is a pathological-corner net, not an expected
+    // path: with the sensible ε-NTU closure T1 is a convex combination of TevapOut and
+    // T3pre = TbubbleC − subcool, so reverse transfer can only pull the suction gas TOWARD
+    // the condensate temperature — crossing the dew line requires subcool > lift (condensate
+    // below the suction dew point). See captube.hpp's γ disposition.
+    args.slhxWetSuction = true;
+    cyctest::check(hasCode(loopWarnings(args), "SUCTION_WET_VAPOR"),
+                   "loopWarnings: slhxActive + slhxWetSuction emits SUCTION_WET_VAPOR");
 
     args.slhxActive = false;
     cyctest::check(!hasCode(loopWarnings(args), "CAPTUBE_HX_APPROX"),
                    "loopWarnings: isCaptube without slhxActive omits CAPTUBE_HX_APPROX");
+    cyctest::check(!hasCode(loopWarnings(args), "SUCTION_WET_VAPOR"),
+                   "loopWarnings: slhxWetSuction without slhxActive stays silent (gated)");
+    args.slhxWetSuction = false;
   }
 
   return cyctest::summary("cycle_components_test");

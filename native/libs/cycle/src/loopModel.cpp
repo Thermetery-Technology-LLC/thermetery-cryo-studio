@@ -139,6 +139,7 @@ CycleCore evalCycleCore(cryo::PropsAPI& props, const std::string& fluid,
     core.suctionHeatGain = 0;
     core.viscosityFallback = false;
     core.slhxQhx = 0;
+    core.slhxWetSuction = false;
     core.subcoolEff = subcooling;
     return core;
   }
@@ -171,6 +172,7 @@ CycleCore evalCycleCore(cryo::PropsAPI& props, const std::string& fluid,
   // keeping absent ⇒ byte-identical. cp_v is evaluated once at the suction-side inlet state,
   // mirroring the hEo state selection above (never a per-iteration mix, per captube.hpp).
   double qHx = 0;
+  bool slhxWetSuction = false;
   if (slhxLengthHX > 0) {
     const double T3pre = TbubbleC - subcooling;
     const double cpv = satEo ? props.props("C", "P", Pe, "Q", 1, fluid)
@@ -233,6 +235,19 @@ CycleCore evalCycleCore(cryo::PropsAPI& props, const std::string& fluid,
     T1 = props.props("T", "P", P1, "H", h1, fluid);
     s1 = props.props("S", "P", P1, "H", h1, fluid);
     rho1 = props.props("D", "P", P1, "H", h1, fluid);
+    // E10γ wet-suction guard (the recorded α limit (b), captube.hpp): REVERSE transfer cools
+    // the suction gas toward the dew line, and the sensible-heat ε-NTU closure keeps marching
+    // on a state that may have crossed into the dome. No FLOOR is imposed — a state-conditional
+    // clamp is exactly the derivative kink amendment A1 removed — the crossing is DETECTED
+    // (decoration-grade: only the final iterate's value ever reaches warnings) and surfaced as
+    // SUCTION_WET_VAPOR. Forward transfer (qHx > 0) dries the gas and cannot wet; skip the
+    // extra props call there.
+    if (qHx < 0) {
+      const double hdew1 = props.props("H", "P", P1, "Q", 1, fluid);
+      slhxWetSuction = h1 < hdew1;
+    } else {
+      slhxWetSuction = false;
+    }
   }
 
   // 3+4. Discharge line + compressor. The discharge LINE is adiabatic.
@@ -366,6 +381,7 @@ CycleCore evalCycleCore(cryo::PropsAPI& props, const std::string& fluid,
   core.TevapOut = TevapOut;
   core.suctionHeatGain = suctionHeatGain;
   core.slhxQhx = qHx;
+  core.slhxWetSuction = slhxWetSuction;
   // D-E10-2 alpha amendment (stability + no double-leverage): the CORRELATION-facing subcool
   // stays condenser-referenced. The empirical (1 + 0.1*dTsc) term in capTubeMassFlow is a
   // +/-25%-class adiabatic-rating lever calibrated against CONDENSER subcooling; feeding it the

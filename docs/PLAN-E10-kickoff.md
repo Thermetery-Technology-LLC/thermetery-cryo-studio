@@ -1,7 +1,10 @@
-# Cryo Studio — E10 Kickoff: Cap-Tube Suction-Line HX Effectiveness Model (α–β, γ recorded)
+# Cryo Studio — E10 Kickoff: Cap-Tube Suction-Line HX Effectiveness Model (α–γ)
 
-Status: ACTIVE — proposed 2026-07-27; adopted same day (user directive "Finish E10 alpha");
-**α closed 2026-07-27 with three recorded amendments (see "α amendments" below)**. Successor to
+Status: CLOSED — proposed 2026-07-27; adopted same day (user directive "Finish E10 alpha");
+**α closed 2026-07-27 with three recorded amendments (see "α amendments" below); β and γ
+closed 2026-07-28 (user directive "proceed with both beta and gamma") with two β amendments,
+D-E10-8, and the bench-data γ item carried as recorded-blocked** (status table:
+docs/design/e10-slhx-status.md). Successor to
 the PR #19 deferral:
 `lengthHX` shipped plumbed-but-inert with the `CAPTUBE_HX_UNMODELED` badge (PLAN-v2 amendment
 2026-07-27); this epic replaces the badge with real physics. Origin idea: PR #18
@@ -143,12 +146,70 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
   note per D-E10-6.
 - **Gate β**: validation gate green + full battery + adversarial review; epic close.
 
-### γ — recorded, not committed
+### β amendments (recorded at gate close, 2026-07-28)
 
-Bench-data recalibration when a measured dataset exists (RP-948 purchase or in-house rig); the
-full Eq. (5) cross-check mode (PR #18's idea — CoolProp has the properties for the remaining
-π-groups; the blocker was never properties, it was the energy balance α supplies); the
-two-phase-inlet ε question (D-E10-7).
+- **B1 — the fail-closed gate anchors on the PRIMARY SOURCE, not the end-to-end solve (amends
+  D-E10-4).** Two measurements forced the re-target. (i) The adiabatic base correlation is
+  ~4× low at the Example-5 geometry (2.508 vs ~10.3 kg/h chart-adiabatic-equivalent) — L/D =
+  4000 is far outside the orifice law's home turf, and the base correlation is out of E10
+  scope by this kickoff's own exclusion, so a ±10% absolute gate through `solveSystem` was
+  never achievable. (ii) UA′ is NOT identifiable from Example 5's mass flow through this
+  closure: A2 decoupled the empirical subcool lever, leaving the ρ3 route as the only
+  flow-side response (measured ×1.034 — same order as the chart's φ3(1.8 m) = 1.018, where
+  the A2-rejected composition would have injected ×2.11 and the retired π3 = 1 anchor ×1.788);
+  inverting ~2%-level chart reads for UA′ is ill-posed. Disposition: UA′ = 1.5 W/(K·m) stays
+  an effectiveness-anchored engineering constant (ε ≈ 0.66 at the Example-5 configuration at
+  the chart mass flow — the soldered-domestic-SLHX band), and `cryostudio
+  --check-slhx-validation` (ctest `cryostudio::slhx_validation`) fail-closes on: Wolf & Pate
+  Eq.(5) @ Example 5 within ±16% of 10.5 kg/h (their ±10% quoted agreement compounded with
+  four-chart-read noise; measured +13.9%) + a 0.5% regression pin; Eq.(6) @ Example 6 (the
+  π11-free convention anchor; measured +5.2%) + pin; the Figure-61 shape ratios; the UA′
+  effectiveness-anchor itself — ε at the Example-5 configuration AT THE CHART MASS FLOW
+  (NTU ≈ 1.08, where ε is genuinely UA′-sensitive; banded [0.55, 0.75] + pinned ≈ 0.661,
+  added at the β gate review after a finding that the mAd-basis ε saturates and its (0,1)
+  band was vacuous); the flow-ratio band [1.0, 1.10] + pin; envelope self-checks; and the
+  D&D sign structure recomputed with CoolProp (zero-excluding bands + per-fluid
+  vapor-side-C_min precondition checks). The Eq.(5)/(6) evaluator itself is the γ
+  cross-check instrument, pulled forward because the β gate needs it. Also recorded (review
+  finding): D-E10-5's specified badge honesty text was reworded at α implementation; the
+  shipped CAPTUBE_HX_APPROX message is the `warnings.cpp` string, restated at β to the B1
+  framing.
+- **B2 — the sweep holds NTU comparable, not tube length (amends the β sweep bullet).**
+  Measured: at these ~250 W auto-scaled rigs a fixed L_hx = 0.75 m is NTU ≈ 1.1 and 20/21
+  fluids honestly refuse into the α floodback regime; the boundary is dimensionless, and
+  fluids with strong suction-density feedback (R717 first — the D&D loser) hit it at ~5× less
+  NTU. `cycle_slhx_sweep_test` therefore sizes per-fluid L_hx to NTU ≈ 0.3 (bounded back-off
+  where needed, value printed) and gates ALL 21 curated fluids solving absent AND active with
+  bounded shifts, plus the component-tier ε-chain physics for every fluid.
+
+### γ — delivered 2026-07-28 (was: recorded, not committed)
+
+- **Eq. (5)/(6) cross-check mode (PR #18's origin idea) — DELIVERED** as
+  `cryo/cycle/wolf_pate.{hpp,cpp}`: the full Wolf & Pate (2002) subcooled- and quality-inlet
+  correlations from CoolProp properties, fitted-envelope guarded (out-of-envelope evaluations
+  are flagged — the golden 2.5 mm geometry correctly trips it), validated against Handbook
+  Examples 5/6 by the β gate. Two primary-source findings recorded in the header: the π11
+  denominator as printed in Table 4 is a typesetting error (μfc → μgc; three independent
+  lines of evidence, the decisive one numeric: −28.5% vs +13.9% against Example 5, with the
+  convention itself validated π11-free by Example 6 at +5.2%); and ASHRAE's own Example 6
+  uses Lc = 2.0 m, 32 mm below Table 4's fitted floor (2.032 m = 80 in) — the handbook's
+  worked example marginally extrapolates its own envelope (the gate asserts exactly that one
+  violation). A per-solve LoopResult diagnostic field was considered and REJECTED (result-
+  surface churn + decoration-path props cost for a correlation-grade number the gate already
+  carries; revisit with bench data).
+- **Wet-suction limit (b) — CLOSED**: analysis first — with the sensible closure T1 is the
+  convex combination (1−ε)·TevapOut + ε·T3pre, so reverse transfer can only pull the suction
+  gas toward the condensate temperature and crossing the dew line requires the pathological
+  corner subcool > lift — plus a detection net, never a floor (the A1 kink lesson):
+  `SUCTION_WET_VAPOR` (Warning, native-only) when h1 < hdew(P1) after reverse transfer.
+- **D-E10-8 (closes D-E10-7's γ question)**: the ε drive stays condenser-referenced for
+  flashed tube inlets. Quantified: 40 kPa of liquid-line drop ≈ 1.2–1.3 K of Tsat shift
+  (R134a, 1.2–1.4 MPa) ≈ 3.5% of a ~36 K drive — second-order against a correlation-grade
+  UA′, where a state-conditional drive switch would put a derivative kink at the flash
+  boundary. LIQUID_LINE_FLASH keeps carrying the honesty (A4).
+- **Bench-data recalibration — REMAINS RECORDED, blocked on data** (RP-948 purchase or an
+  in-house rig). The only γ item not deliverable without a measured dataset; it also settles
+  the π11 typographical question from the original source.
 
 ## Out of scope (explicitly)
 
