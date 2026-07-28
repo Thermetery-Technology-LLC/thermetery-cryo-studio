@@ -336,7 +336,7 @@ void classifyLoop(LoopInfo& info, std::vector<std::string>& fatal) {
     loop.expansion = ExpansionTxv{std::get<TxvData>(exp->node->data).superheat};
   } else {
     const CapTubeData& ct = std::get<CapTubeData>(exp->node->data);
-    loop.expansion = ExpansionCapTube{ct.diameter, ct.length};
+    loop.expansion = ExpansionCapTube{ct.diameter, ct.length, ct.lengthHX};
   }
 
   // compile.ts:462-495 — role + condenser/evaporator projection.

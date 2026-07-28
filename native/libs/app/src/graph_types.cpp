@@ -50,7 +50,7 @@ PartData defaultPartData(PartKind kind) {
     case PartKind::Txv:
       return TxvData{7};
     case PartKind::Captube:
-      return CapTubeData{1.3e-3, 2.5};
+      return CapTubeData{1.3e-3, 2.5, std::nullopt};  // lengthHX absent ⇒ adiabatic tube
     case PartKind::Cascadehx:
       return CascadeHxData{80};
   }

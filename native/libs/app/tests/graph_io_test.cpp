@@ -322,6 +322,78 @@ void realEditWritesGate() {
   check(reparsed["nodes"].is_array() && reparsed["nodes"].empty(), "nodes array emptied");
 }
 
+// ---- cap-tube lengthHX: native-only optional key survives a save→open round trip ----------
+// The suction-line heat-exchange length is reachable from the inspector, so it MUST persist.
+// It is canonical-absent (refrigerantCharge semantics): adopted iff finite > 0, emitted iff
+// set, and ERASED from the document when cleared — a design without heat exchange must never
+// gain a "lengthHX" key, or --check-spec parity against the web-authored case JSON breaks.
+void capTubeLengthHxGate() {
+  const std::string src =
+      R"({"version":4,"app":"cryo-studio","nodes":[{"id":"ct","position":{"x":0,"y":0},)"
+      R"("data":{"kind":"captube","diameter":0.0013,"length":2.5}}],"edges":[]})";
+
+  // 1. Absent in the document ⇒ absent in the reified data, and a no-op patch adds no key.
+  {
+    DesignFile df;
+    check(df.open(src).ok, "lengthHX fixture opens");
+    auto g = graph_io::readGraph(df);
+    check(g.nodes.size() == 1, "captube node reified");
+    const auto& d = std::get<CapTubeData>(g.nodes[0].data);
+    check(!d.lengthHX.has_value(), "absent lengthHX reifies to nullopt (adiabatic)");
+    graph_io::patchGraph(df, g.nodes, g.edges);
+    check(df.save().find("lengthHX") == std::string::npos,
+          "unset lengthHX is never written (canonical-absent)", df.save());
+  }
+
+  // 2. Set in the UI ⇒ written, and survives save → reopen → readGraph. This is the gate that
+  //    fails if graph_io forgets the key: the inspector value would silently reset to 0.
+  {
+    DesignFile df;
+    check(df.open(src).ok, "lengthHX fixture opens (set)");
+    auto g = graph_io::readGraph(df);
+    std::get<CapTubeData>(g.nodes[0].data).lengthHX = 1.75;
+    graph_io::patchGraph(df, g.nodes, g.edges);
+    const std::string saved = df.save();
+    check(saved.find("\"lengthHX\": 1.75") != std::string::npos, "set lengthHX written", saved);
+
+    DesignFile reopened;
+    check(reopened.open(saved).ok, "saved document reopens");
+    auto g2 = graph_io::readGraph(reopened);
+    const auto& d2 = std::get<CapTubeData>(g2.nodes[0].data);
+    check(d2.lengthHX.has_value() && *d2.lengthHX == 1.75,
+          "lengthHX round-trips through save → open");
+  }
+
+  // 3. Cleared in the UI ⇒ the stale document key is ERASED, not left behind.
+  {
+    const std::string withHx =
+        R"({"version":4,"app":"cryo-studio","nodes":[{"id":"ct","position":{"x":0,"y":0},)"
+        R"("data":{"kind":"captube","diameter":0.0013,"length":2.5,"lengthHX":1.2}}],"edges":[]})";
+    DesignFile df;
+    check(df.open(withHx).ok, "lengthHX-bearing fixture opens");
+    auto g = graph_io::readGraph(df);
+    const auto& d = std::get<CapTubeData>(g.nodes[0].data);
+    check(d.lengthHX.has_value() && *d.lengthHX == 1.2, "document lengthHX is adopted");
+    std::get<CapTubeData>(g.nodes[0].data).lengthHX = std::nullopt;
+    graph_io::patchGraph(df, g.nodes, g.edges);
+    check(df.save().find("lengthHX") == std::string::npos,
+          "cleared lengthHX erases the document key", df.save());
+  }
+
+  // 4. Junk / zero / negative never adopts (web sanitizeNode mirror).
+  for (const char* bad : {"0", "-3", "\"1.5\"", "null"}) {
+    const std::string doc =
+        std::string(R"({"version":4,"app":"cryo-studio","nodes":[{"id":"ct",)")
+        + R"("position":{"x":0,"y":0},"data":{"kind":"captube","diameter":0.0013,)"
+        + R"("length":2.5,"lengthHX":)" + bad + R"(}}],"edges":[]})";
+    DesignFile df;
+    check(df.open(doc).ok, std::string("lengthHX junk fixture opens: ") + bad);
+    auto g = graph_io::readGraph(df);
+    check(!std::get<CapTubeData>(g.nodes[0].data).lengthHX.has_value(),
+          std::string("lengthHX rejects non-positive/non-number: ") + bad);
+  }
+}
+
 // ---- WP3: appending many nodes/edges must not dangle the in-place patch pointers ------------
 // patchGraph indexes the existing document nodes/edges by raw ojson* into doc["nodes"]/["edges"],
 // then appends new elements. If a stored pointer is dereferenced AFTER an append reallocates the
@@ -434,6 +506,7 @@ void run() {
   primitiveEdgeDataGate();
   ambientRawGate();
   realEditWritesGate();
+  capTubeLengthHxGate();
   reallocUseAfterFreeGate();
 }
 

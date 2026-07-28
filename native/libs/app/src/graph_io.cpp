@@ -125,6 +125,12 @@ PartData reifyData(PartKind kind, const ojson& data) {
       auto& d = std::get<CapTubeData>(pd);
       overlayNum(data, "diameter", d.diameter);
       overlayNum(data, "length", d.length);
+      // Native-only suction-line heat-exchange length: canonical-absent — adopt iff finite
+      // > 0 (refrigerantCharge mirror; junk/0/negative stays nullopt).
+      if (data.contains("lengthHX") && data["lengthHX"].is_number()) {
+        const double m = data["lengthHX"].get<double>();
+        if (std::isfinite(m) && m > 0) d.lengthHX = m;
+      }
       break;
     }
     case PartKind::Cascadehx: {
@@ -253,6 +259,8 @@ ojson buildNodeObject(const PartNode& n) {
         } else if constexpr (std::is_same_v<T, CapTubeData>) {
           data["diameter"] = d.diameter;
           data["length"] = d.length;
+          // Native-only HX length: emitted iff set (canonical-absent).
+          if (d.lengthHX.has_value()) data["lengthHX"] = *d.lengthHX;
         } else if constexpr (std::is_same_v<T, CascadeHxData>) {
           data["UA"] = d.UA;
         }
@@ -321,6 +329,13 @@ void patchNodeObject(ojson& node, const PartNode& n) {
         } else if constexpr (std::is_same_v<T, CapTubeData>) {
           writeNumIfChanged(data, "diameter", d.diameter);
           writeNumIfChanged(data, "length", d.length);
+          // Native-only HX length: set ⇒ write-if-changed; cleared/unadopted ⇒ ERASE the doc
+          // key, so a stale value cannot survive a native clear (refrigerantCharge mirror).
+          if (d.lengthHX.has_value()) {
+            writeNumIfChanged(data, "lengthHX", *d.lengthHX);
+          } else if (data.contains("lengthHX")) {
+            data.erase("lengthHX");
+          }
         } else if constexpr (std::is_same_v<T, CascadeHxData>) {
           writeNumIfChanged(data, "UA", d.UA);
         }
