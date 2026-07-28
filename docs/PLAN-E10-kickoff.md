@@ -1,0 +1,139 @@
+# Cryo Studio — E10 Kickoff: Cap-Tube Suction-Line HX Effectiveness Model (α–β, γ recorded)
+
+Status: DRAFT — proposed 2026-07-27, pending user sign-off. Successor to the PR #19 deferral:
+`lengthHX` shipped plumbed-but-inert with the `CAPTUBE_HX_UNMODELED` badge (PLAN-v2 amendment
+2026-07-27); this epic replaces the badge with real physics. Origin idea: PR #18
+(@sebastianmarrufo) — its "fully implement the full cap tube equation" note is the recorded γ
+candidate. NATIVE-ONLY throughout (the open-core exception in CLAUDE.md/AGENTS.md continues; no
+web twin anywhere in this epic).
+
+## Why (the review verdict, condensed)
+
+The retired π3 = 1-anchored Wolf & Pate multiplier failed adversarial review + primary-source
+verification (licensed 2014 ASHRAE Handbook—Refrigeration, Ch. 11 pp. 11.29–11.31) three ways:
+the level of one extracted π-group is non-identified (absorbed into the 0.07602 lead
+coefficient; the fitted band spans only 1.133x; ASHRAE's own charts anchor at a reference
+configuration D_c = 0.86 mm / L_c = 3300 mm / L_hx = 1524 mm and its Example 5 applies ×1.018
+where π3 = 1 gave ×1.788); it modeled only the liquid-side flow boost (the suction-side penalty
+was absent and the solver's superheat closure moved the WRONG way — superheat down, the
+opposite of the real device); and it broke convergence on the golden cap-tube case beyond
+~3 cm of HX length. An effectiveness model dissolves all three at once: it is naturally
+anchored (ε → 0 as L_hx → 0, no level to invent), models BOTH streams (superheat rises, as it
+should), and is bounded by thermodynamics (ε < 1) instead of by a regression's extrapolation.
+The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
+
+## Decisions of record (proposed)
+
+- **D-E10-1 Model form: counterflow ε-NTU, vapor side C_min, one calibration constant.**
+  `q_hx = ε · ṁ · cp_v · (T3 − T_evapOut)`, `ε = 1 − exp(−NTU)`, `NTU = UA′·L_hx / (ṁ·cp_v)`,
+  with `UA′` [W/(K·m of soldered contact)] the SINGLE tunable (D-E10-4 pins its default).
+  `q_hx` clamped ≥ 0. cp_v evaluated at the suction-side inlet state (Pe at evaporator-outlet
+  temperature) — the exact evaluation state is pinned in α and documented in the header; it must
+  be one state, never a per-iteration mix. Guard on presence: the entire code path executes ONLY
+  when `lengthHX` is present and > 0 — absent stays bit-identical (the twin gate from PR #19 is
+  extended, not replaced).
+- **D-E10-2 Two-stream application (the both-sides contract).** Suction: `h1 = h_evapOut +
+  q_hx/ṁ`, compressor-inlet state re-flashed at (P1, h1) — rides the existing suction
+  heat-gain node mechanics (`loopModel.cpp` v2 path), with one recorded restructure: today the
+  heat-gain add sits inside the `dPsucTotal > 0` branch; the HX contribution must apply
+  regardless of line ΔP, and existing `suction->heatGain` behavior must stay byte-identical
+  when `lengthHX` is absent. Tube side: `h3′ = h3 − q_hx/ṁ` at the tube inlet
+  (`capTubeConditions` is the seam); subcool and rho3 recomputed from (Pin, h3′); `h4 = h3′`,
+  so Qevap gains exactly q_hx — the classical SLHX benefit, with no new bookkeeping.
+  `resultAnalysis`'s suctionHeatGain term becomes a real number and the energy-closure
+  diagnostic becomes meaningful for the first time on this path. The π3 multiplier stays
+  retired; `kPi3HxLengthExponent` remains a documented reference constant.
+- **D-E10-3 Solver closure: no new unknown.** q_hx is evaluated explicitly inside each residual
+  evaluation from the current iterate (the existing pass-1 mdot pattern), so the 3-unknown
+  square system and the load-bearing unknown↔residual index pairing (bisection fallback) are
+  untouched. Expected perturbations are few-percent (ε-bounded) — inside the superheat
+  unknown's slack, unlike the retired multiplier. Solved behavior to document, not "fix":
+  compressor-INLET superheat rises while solved evaporator-outlet superheat falls (the
+  evaporator floods more area for latent duty) — both are physical; the results panel must
+  surface both temperatures or the drop reads as a bug.
+- **D-E10-4 Calibration + validation, fail-closed.** `UA′` default is backed out from ASHRAE
+  Example 5 (R-134a, 1 mm ID / 4.0 m, L_hx = 1.8 m, 1.2 MPa inlet, 10 K subcool, suction
+  210 kPa / 10 K superheat → 10.5 kg/h). Gate β solves that configuration end-to-end and
+  fail-closes on the predicted mass flow (tolerance proposed ±10%, matching Wolf & Pate's own
+  quoted agreement; final number set at β from the α measurement). Sensitivity cross-check:
+  Figure 61's in-band φ3 ratios (0.5→2.5 m). Because the web engine has no `lengthHX`, this
+  CANNOT be a golden — it is a native fail-closed CLI gate in the transient-CLI-gate pattern.
+  Cycle-level sanity: Domanski & Didion sign structure (low-cp fluids penalized), recomputed
+  with CoolProp properties — the 1994 CSD-EOS magnitudes are known not to transfer.
+- **D-E10-5 Badge swap + result surfacing.** `CAPTUBE_HX_UNMODELED` retires and
+  `CAPTUBE_HX_APPROX` (Info) replaces it — same native-only registry convention, same parity
+  exemption, honesty text ("ε-NTU with a single calibrated UA′; correlation-grade"). Retire and
+  register in the same commit; no golden carries either code. LoopResult surfaces q_hx
+  (post-assigned, present IFF the term was active — the determinism presence rule).
+- **D-E10-6 Version/compat (recorded, accepted).** Absent ⇒ byte-identical, so no
+  `CYCLE_ENGINE_VERSION` bump is owed. Designs saved with `lengthHX > 0` under the inert build
+  WILL change numbers when E10 lands — that is precisely what the badge said would happen
+  ("recorded but not yet modeled"); release note required at close.
+- **D-E10-7 Regime scope: subcooled-inlet only.** The solver floors tube-inlet subcooling at 0,
+  and ASHRAE Eq. (6) (quality inlet) has no L_hx flow term. When the tube inlet is two-phase
+  (liquid-line flash), α ships the conservative choice: q_hx = 0 with the existing
+  LIQUID_LINE_FLASH warning carrying the honesty — a sensible-side ε on a flashing inlet is a γ
+  question, not an α guess.
+
+## Milestones
+
+### α — model + wiring + inertness/direction gates (~1–2 agent-days)
+
+- **[F] contracts**: no new spec fields (`lengthHX` is already plumbed); LoopResult q_hx
+  surfacing per D-E10-5; badge swap registered (retire + replace, one commit).
+- **[O] engine**: D-E10-1/2/3 across the `capTubeConditions` seam, singleStage + cascade (per
+  stage), the suction heat-gain restructure with its byte-identity guard. Determinism greps
+  stay clean (no chrono/rand; FP contraction off).
+- **[O] tests**: absent/zero ⇒ bit-identical (extend the PR #19 solve-level twin gate);
+  direction gates on a converging case (compressor-inlet superheat ↑, discharge T ↑, Qevap ↑ by
+  ≈ q_hx, mdot shift small, evaporator-outlet superheat ↓ documented); ε bounds (0 ≤ ε < 1,
+  monotone in L_hx); convergence sweep L_hx = 0 → L on the golden-mirror case (the retired
+  model's failure mode, now expected green everywhere); cascade per-stage independence;
+  two-phase-inlet conservative path (D-E10-7).
+- **Gate α**: full native battery + adversarial review (D-E3-6 lineage) before close.
+
+### β — calibration + fail-closed validation + surfacing (~1–2 agent-days, AFTER α)
+
+- **[O] calibration**: UA′ from Example 5 per D-E10-4; the fail-closed CLI gate lands with the
+  tolerance frozen; Figure-61 ratio cross-checks in-band.
+- **[O] refrigerant sweep**: smoke across the FULL curated fluid list (including R1234ze(E) —
+  the list is a standing decision) — converges, signs physical, D&D sign structure reproduced
+  qualitatively.
+- **[S] UI/results**: inspector tooltip/copy update; results panel shows q_hx and both
+  superheat readings per D-E10-3.
+- **[S] docs**: CLAUDE/AGENTS open-core entry update (byte-twin), PLAN-v2 amendment, release
+  note per D-E10-6.
+- **Gate β**: validation gate green + full battery + adversarial review; epic close.
+
+### γ — recorded, not committed
+
+Bench-data recalibration when a measured dataset exists (RP-948 purchase or in-house rig); the
+full Eq. (5) cross-check mode (PR #18's idea — CoolProp has the properties for the remaining
+π-groups; the blocker was never properties, it was the energy balance α supplies); the
+two-phase-inlet ε question (D-E10-7).
+
+## Out of scope (explicitly)
+
+Web engine twin (open-core split holds); TXV-system suction-line HX (different device, own
+epic if wanted); transient (E9) interaction; any change to the adiabatic base correlation.
+
+## Risks (mitigations of record)
+
+- **Fixed-point wobble** (q_hx depends on ṁ which depends on q_hx): explicit evaluation off
+  the iterate plus the solver's existing damping; the α convergence sweep is the gate.
+- **The suction heat-gain restructure touches the shared v2 line-loss path**: byte-identity
+  guard on existing `suction->heatGain` behavior with `lengthHX` absent is an α test, not a
+  hope.
+- **Example 5 is chart-derived** (its 10.5 kg/h comes from reading Figs. 58–61): the β
+  tolerance must absorb chart-read noise; the Figure-61 ratio checks derisk the shape
+  independently of the level.
+- **cp_v state ambiguity**: pinned once in α (D-E10-1), asserted in a component test.
+
+## References
+
+- `native/libs/cycle/include/cryo/cycle/captube.hpp` — the decision record this epic executes.
+- `docs/PLAN-v2.md` amendment 2026-07-27; PR #19 (deferral + gates); PR #18 (origin idea).
+- ASHRAE Handbook—Refrigeration (2014, SI), Ch. 11 pp. 11.29–11.31: Figs. 58–61 (reference
+  configuration + φ3 chart), Table 4, Eqs. (5)/(6), Examples 5/6 (licensed copy on file).
+- Domanski, P.A. & Didion, D.A., Int. J. Refrigeration 17(7):487–493 (1994) — NIST scan:
+  https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=910591

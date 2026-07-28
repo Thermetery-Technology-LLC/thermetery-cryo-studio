@@ -612,6 +612,7 @@ boost — the suction-side penalty was absent and the superheat closure moved th
 "Recorded, accepted: physics deferred — capTubeMassFlow ignores lengthHX (bit-exact adiabatic
 at every value); results with lengthHX > 0 carry CAPTUBE_HX_UNMODELED (native-only registry
 entry); kPi3HxLengthExponent retained, primary-verified, for a future effectiveness-model
-rebuild validated against Handbook Examples 5/6."
+rebuild validated against Handbook Examples 5/6." Rebuild kickoff drafted:
+`docs/PLAN-E10-kickoff.md` (DRAFT, pending sign-off).
 Battery: native ctest 169/169 (dev-w64devkit-full, gpu label local); web untouched (no web
 file in the change; no web gate reads `CLAUDE.md`/`AGENTS.md`).
