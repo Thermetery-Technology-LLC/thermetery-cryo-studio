@@ -65,6 +65,15 @@ std::optional<std::string> validateLoop(const cryo::LoopSpec& loop) {
     const cryo::ExpansionCapTube& ct = std::get<cryo::ExpansionCapTube>(loop.expansion);
     if (!(ct.diameter > 0)) return "loop '" + id + "': cap tube diameter must be > 0";
     if (!(ct.length > 0)) return "loop '" + id + "': cap tube length must be > 0";
+    // Native-only suction-line HX length. Absent = adiabatic; when present it must be a
+    // positive length that fits inside the tube. Rejecting rather than silently clamping —
+    // capTubeMassFlow's clamp is a numerical guard, not an input policy.
+    if (ct.lengthHX.has_value()) {
+      if (!(*ct.lengthHX > 0))
+        return "loop '" + id + "': cap tube heat-exchange length must be > 0 when set";
+      if (*ct.lengthHX > ct.length)
+        return "loop '" + id + "': cap tube heat-exchange length must not exceed the tube length";
+    }
   }
   if (loop.cascadeSubcooling.has_value() && !(*loop.cascadeSubcooling >= 0))
     return "loop '" + id + "': cascadeSubcooling must be >= 0 K";

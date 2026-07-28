@@ -34,6 +34,9 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
   const bool isCaptube = std::holds_alternative<cryo::ExpansionCapTube>(expansion);
   const double capD = isCaptube ? std::get<cryo::ExpansionCapTube>(expansion).diameter : 0;
   const double capL = isCaptube ? std::get<cryo::ExpansionCapTube>(expansion).length : 0;
+  // Native-only suction-line HX length; absent ⇒ 0 ⇒ the π3 factor is inert.
+  const double capLhx =
+      isCaptube ? std::get<cryo::ExpansionCapTube>(expansion).lengthHX.value_or(0.0) : 0;
   // E4/P4 flooded cycle exit: a flooded evaporator + suction accumulator pins the compressor
   // suction state to SATURATED VAPOR (x = 1, superheat = 0) and BYPASSES the TXV superheat
   // setpoint. Feeding superheat = 0 routes evalCycleCore into its existing saturated branch
@@ -124,7 +127,8 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
       } catch (const cryo::PropsError&) {
         return std::nullopt;
       }
-      const double mTube = capTubeMassFlow(capD, capL, ct.rho3, ct.Pin, ct.Pout, ct.subcool);
+      const double mTube =
+          capTubeMassFlow(capD, capL, capLhx, ct.rho3, ct.Pin, ct.Pout, ct.subcool);
       r.push_back((mTube - core.mdot) / mScale);
     }
     return r;
