@@ -1,6 +1,9 @@
 # Cryo Studio — E7 Kickoff: Non-Cycle Cooling Modes in the Plate Lab (α–δ)
 
-Status: DRAFT (rev. 2026-07-15 post-review) — proposed 2026-07-15, revised the same day after the
+> **Current status: CLOSED.** E7 was adopted 2026-07-15 and completed across phases α–ζ;
+> see [`docs/design/e7-noncycle-status.md`](design/e7-noncycle-status.md) for the implementation record.
+
+**Historical kickoff status: DRAFT** (rev. 2026-07-15 post-review) — proposed 2026-07-15, revised the same day after the
 pre-α-gate adversarial review (physics / contracts / process lenses; 36 findings, full disposition
 in the "Review disposition" appendix). Engine-first, Plate-Lab-only epic:
 depends on the E4 flooded-pool machinery (`src/engine/plate/flooded/`), the E1 channel hydraulics
