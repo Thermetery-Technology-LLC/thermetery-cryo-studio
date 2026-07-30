@@ -659,3 +659,12 @@ ASHRAE's own Example 6 sits 32 mm below its own fitted Lc floor), the wet-suctio
 Bench-data recalibration stays recorded-blocked (no dataset). Release note per D-E10-6:
 `docs/RELEASE-NOTES.md` "Unreleased". Absent ⇒ byte-identical held throughout (no
 engine-version bump; goldens untouched). Battery: see the β/γ close commits.
+
+
+## Amendment 2026-07-28 — v0.8.0 release and current status
+
+Cryo Studio **0.8.0** was released from `fbbb33f`, including the completed E10
+cap-tube suction-line heat-exchanger model. As of that release, execution epics **E1–E5** and
+**E7–E10** are closed; **E6** remains a draft proposal pending product sign-off. Earlier
+amendments preserve their contemporaneous wording and should be read as a decision history, not
+as the current execution queue. See the [0.8.0 release](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f) for the packaged release.
