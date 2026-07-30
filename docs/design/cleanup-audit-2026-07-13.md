@@ -6,6 +6,10 @@ staged multi-agent review (~30 Opus agents, two waves), every significant findin
 adversarially verified. This doc turns the findings into PR-sized work packages, each with a
 designated subagent brief.
 
+> **Historical snapshot.** This audit records the 2026-07-13 backlog and its original `todo`
+> labels; it is not the current execution roadmap. Use the later epic status records and release
+> notes for current delivery state.
+
 **Overall health:** disciplined codebase — mirror parity holds, determinism respected, almost
 no code-smell markers. Findings are a handful of real bugs plus a well-bounded cleanup backlog.
 
