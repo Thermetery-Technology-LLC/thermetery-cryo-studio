@@ -1,8 +1,7 @@
 # Cryo Studio — E4 Kickoff: Cold-Plate Lab Upgrades (P1–P4)
 
-Status: ACTIVE (kicked off 2026-07-07, user-approved plan of record). Runs BETWEEN E3/N7
-(DONE) and E3/N8 (deferred — Amendment 2 in [PLAN-E3-kickoff.md](PLAN-E3-kickoff.md)).
-Companion status record: [docs/design/e4-coldplate-status.md](design/e4-coldplate-status.md).
+Status: CLOSED — adopted 2026-07-07. P1–P4 and the E4 exit review are complete; see the
+companion [status record](design/e4-coldplate-status.md).
 
 ## What E4 is
 
