@@ -1,6 +1,6 @@
 # Cryo Studio — v0.4 batch: peak-junction honesty + viz/UX polish
 
-Status: ACTIVE — adopted 2026-07-18 from a five-item user report against release 0.3.0
+Status: CLOSED — adopted 2026-07-18 and delivered across the 0.4.x release batch
 (two bugs, three features; screenshots on record). Not a physics epic — a correctness +
 polish batch — but D-V4-1 changes a goldened result shape, so it runs the full lane
 discipline: this plan → executor lanes → 2-lens adversarial review → gates → merge to
