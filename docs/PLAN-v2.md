@@ -656,8 +656,9 @@ recorded (Table 4's π11 denominator is a typesetting error — μgc, disambigua
 ASHRAE's own Example 6 sits 32 mm below its own fitted Lc floor), the wet-suction close
 (convex-combination analysis + SUCTION_WET_VAPOR detection net, never a floor), and D-E10-8
 (condenser-referenced drive retained for flashed inlets; error bounded ~3.5% of drive).
-Bench-data recalibration stays recorded-blocked (no dataset). Release note per D-E10-6:
-`docs/RELEASE-NOTES.md` "Unreleased". Absent ⇒ byte-identical held throughout (no
+Bench-data recalibration stays recorded-blocked (no dataset). At the time of this closeout,
+the D-E10-6 release-note entry was under `docs/RELEASE-NOTES.md` “Unreleased”; it was later
+published in the 0.8.0 release from `fbbb33f`. Absent ⇒ byte-identical held throughout (no
 engine-version bump; goldens untouched). Battery: see the β/γ close commits.
 
 
