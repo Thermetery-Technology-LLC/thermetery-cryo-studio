@@ -1,7 +1,7 @@
 # Cryo Studio — E8 Kickoff: Meshed IHS (spreading-resolved contact stacks)
 
-Status: ACTIVE — proposed and adopted 2026-07-17; **Revision 1 same day** after the 2-lens
-adversarial plan review (4 BLOCKER + 8 MAJOR findings folded — disposition appendix at the end).
+Status: CLOSED — adopted 2026-07-17; phases α–γ are complete. The original Revision 1
+adversarial-plan-review record (4 BLOCKER + 8 MAJOR findings folded) remains below.
 Reopens the spatially-resolved-IHS question that PLAN-E5-kickoff.md explicitly kept out of scope,
 on the strength of the precision memo that plan itself scheduled:
 `docs/research/e5-contact-precision-memo.md` (adversarially verified 2026-07-17 — every headline
