@@ -15,7 +15,11 @@ committed expected file. If the bytes match, the engine has not drifted since
 the fixture was generated. Full schema and canonicalization details live in
 `validation/README.md` — link it, don't re-derive it here.
 
-### What each of the nine golden cases proves
+### Selected foundational cases
+
+The enforced system suite currently contains **43** fixture pairs. The nine cases below are
+foundational examples rather than a complete inventory; subsequent E5, E7, E8, v0.4–v0.6, and E9
+coverage is enforced by the count guard in `src/engine/validation/goldens.test.ts`.
 
 | caseId | proves |
 |---|---|

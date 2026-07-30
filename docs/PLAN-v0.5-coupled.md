@@ -1,6 +1,6 @@
 # Cryo Studio — v0.5: Coupled Solve-for-Power
 
-Status: ACTIVE — adopted 2026-07-20 from the approved v0.5 design (Opus design agent,
+Status: CLOSED — adopted 2026-07-20 and delivered in the 0.5.x release batch (Opus design agent,
 verified file:line). Follow-on to the 0.4.2 D-V4-8 pool-boiling feasibility work: that
 decision made solve-for-power honest about the PLATE-LOCAL dryout limit at a FIXED pool
 state, then flagged (From-cycle advisory) that the attached cycle's capacity was still
@@ -316,7 +316,7 @@ non-coupled result byte-frozen.
 
 ## v0.5.1 addendum — zero-load / sole-source turndown (D-V5.1-1..6)
 
-Status: ACTIVE — adopted 2026-07-21 on branch `v0.5.1/zero-load` (off `main` `ef189ed`). A
+Status: CLOSED — adopted 2026-07-21 and delivered as the 0.5.1 follow-on (branch `v0.5.1/zero-load`, off `main` `ef189ed`). A
 field report against the freshly-shipped 0.5.0 coupled solve-for-power. This is a diagnose+fix
 follow-on; the decisions of record below are **D-V5.1-1..6**.
 

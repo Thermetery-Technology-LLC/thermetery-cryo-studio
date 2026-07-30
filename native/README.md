@@ -1,8 +1,10 @@
 # Cryo Studio — native (Track C)
 
-The native truth backend + (later) ImGui workshop. This is the N0.2 scaffold: vendored
-third-party tree, CMake skeleton, the headless smoke app, the shader pipeline, and the
-determinism ctests. Compute core, cycle port, and the app land in N1–N4.
+The native implementation is the C++20/Vulkan/Dear ImGui desktop app together with its
+thermodynamic, cycle, CHT, and validation libraries. It opens the same design files as the web
+application, mirrors applicable solver surfaces, and supplies release-gated parity checks.
+As of Cryo Studio 0.8.0 (`fbbb33f`), the native app, cycle, plate, and E10 SLHX components are
+shipped.
 
 Everything here is offline after clone **except CoolProp** (one git submodule; see below).
 
@@ -20,11 +22,12 @@ native/
     CoolProp.cmake              submodule static lib (EIGEN_MPL2_ONLY, third_party warnings off)
   third_party/          vendored deps + MANIFEST.json (CoolProp is a submodule)
   shaders/              *.comp + compiled/*.comp.spv (glslang 16.3.0, --target-env vulkan1.2)
-  libs/                 core / props / cycle / conduction   (populated N1+)
+  libs/                 core / props / cycle / conduction / plate / app
   apps/
-    smoke/              N0.2 headless: volk init, VK instance, device + shaderFloat64 print
-    cryoparity/         golden ledger CLI (N-later)
-  tests/                determinism ctests (fp-contraction canary); golden support (N1+)
+    smoke/              headless Vulkan and shader smoke checks
+    cryostudio/         native desktop application
+    cryoparity/         fail-closed native-vs-golden parity ledger
+  tests/                determinism, solver, component, and golden-parity ctests
 ```
 
 ## Build on this box (the only compiler here is w64devkit GCC 16.1.0)
@@ -49,9 +52,9 @@ ninja -C build\dev-w64devkit
 ctest --test-dir build\dev-w64devkit --output-on-failure
 ```
 
-Expected: build green; `apps\smoke\cryo_smoke.exe` prints each device + `shaderFloat64` and
-exits 0; ctest runs `spirv_current::smoke.comp` (byte-compare vs committed .spv),
-`canary::fp_contract`, and `smoke::run`, all green.
+Expected: the configured targets build and `ctest` runs the full registered suite. The smoke
+binary reports the available Vulkan device capabilities; the native app and parity checks are
+built when their configured dependencies are enabled.
 
 `CRYO_TOOLCHAIN_ROOT` (env) overrides the toolchain root; it defaults to the box path above.
 Presets: `dev-w64devkit` (Release), `dev-w64devkit-debug` (Debug).
@@ -62,16 +65,10 @@ Presets: `dev-w64devkit` (Release), `dev-w64devkit-debug` (Debug).
 the **entire** native-vs-golden parity battery in one invocation and emits a deterministic,
 machine-readable ledger. It is the native analogue of the web validation story.
 
-It iterates every system golden under `validation/golden/cases/`:
-
-- `cycle-*`  → `solveSystem` + `makeCoolPropBackend`, gated to the Gate C1 tolerances (same as
-  the `cycle::cycle_golden_test` ctest);
-- `plate-e0-*` → the conduction backend (CPU by default; `--backend gpu` uses
-  `makeConductionBackend(Gpu)`, which degrades to CPU with a recorded reason when no
-  shaderFloat64 device is present), gated `|ΔT|∞ ≤ 1e-3 K` + `Rjc ±0.05%` (same as
-  `cpu::conduction_golden`);
-- `plate-e1-*` → **skipped** with reason "E1 coupled port lands in N4" (listed in the ledger,
-  never silently absent).
+It iterates every ownership entry for the system goldens under `validation/golden/cases/`.
+Aggregate cycle and E0 cases run directly; specialized component, plate, and transient cases are
+delegated to their named native ctest owners. The ownership manifest is fail-closed: a missing,
+extra, malformed, or unimplemented owner is a parity failure, never a skip.
 
 The target is only built when `CRYO_BUILD_COOLPROP=ON` **and** `CRYO_BUILD_TESTS=ON` (it reuses
 `cryo_test_support` for the golden loaders/comparators and the cycle/props libs for the solve).
@@ -91,12 +88,13 @@ The ledger body carries **no wall-clock timestamps** — it is keyed by the git 
 configure time as `-DCRYO_GIT_SHA`, with a runtime `../.git` read and an `"unknown"` fallback),
 so byte-identical reruns for the same sha+backend hold.
 
-**Exit codes:** `0` = all non-skip cases pass (skips allowed); `1` = at least one case failed
-(or a `--check-determinism` mismatch); `2` = usage or environment error (e.g. no `validation/`).
+**Exit codes:** `0` = every direct case and delegated ownership check passes; `1` = at least
+one case or ownership check failed (or a `--check-determinism` mismatch); `2` = usage or
+environment error (e.g. no `validation/`).
 
 The `cryoparity::smoke` ctest (labels `cpu;coolprop;golden`) runs the CLI on the CPU backend and
-asserts exit 0 plus a ledger with ≥5 non-skip cases, all `pass`. Committed reference ledgers for
-both backends live at `validation/reports/parity-<sha>-{cpu,gpu}.json`.
+asserts a successful, fully owned ledger. Committed reference ledgers for both backends live at
+`validation/reports/parity-<sha>-{cpu,gpu}.json`.
 
 ## CoolProp submodule
 
@@ -152,5 +150,6 @@ can optionally pull it to enable the drift check, but it is never build- or merg
 
 GPU gates run locally via `scripts/native/run-gpu-gates.ps1` → `validation/reports/gpu-<sha>.json`.
 
-> **CI jobs are untested-in-CI as of N0.2** — they cannot be validated on this box (no MSVC, no
-> Actions runner). They are wired per D-N2 and expected to need a first-run iteration.
+> GitHub Actions is a non-blocking portability canary. The release gate is run locally with
+> `scripts/native/release.ps1`: a clean-clone build, the full `ctest` suite (including GPU
+> coverage where available), GPU gates, and CPU/GPU `cryoparity` determinism checks.

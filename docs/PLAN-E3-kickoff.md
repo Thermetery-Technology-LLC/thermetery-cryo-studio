@@ -1,6 +1,6 @@
 # Cryo Studio — E3 Kickoff: Native GUI Feature Parity (N5–N8)
 
-Status: ACTIVE (kicked off 2026-07-06). Companion design/status record:
+Status: CLOSED — adopted 2026-07-06. The completion record is in
 [docs/design/e3-native-parity.md](design/e3-native-parity.md).
 
 ## What E3 is

@@ -1,7 +1,7 @@
 # Cryo Studio — E5 Kickoff: Contact Resistance — IHS + TIM (α–β–γ)
 
-Status: ACTIVE — proposed and adopted 2026-07-10 (decisions below are of record). Engine-only
-addition; no dependency on E1–E4 (all closed) beyond building on the existing plate/coldplate
+Status: CLOSED — adopted 2026-07-10; phases α–γ are complete (decisions below remain of record).
+Engine-only addition; no dependency on E1–E4 (all closed) beyond building on the existing plate/coldplate
 contracts. A fourth milestone briefly drafted here (δ — inverse HVAC system identification)
 moved to its own epic before adoption: see `PLAN-E6-kickoff.md`.
 

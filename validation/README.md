@@ -23,7 +23,13 @@ validation/
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
 
-## The 15 cases
+## System golden coverage (43 cases)
+
+The enforced system suite contains **43** fixture pairs. The 15 foundational cases are listed
+below; subsequent E5, E7, E8, v0.4–v0.6, and E9 cases are included in the same suite and protected
+by the count guard in `src/engine/validation/goldens.test.ts`.
+
+### Foundational cases (15)
 
 | caseId | kind | what it proves |
 |---|---|---|

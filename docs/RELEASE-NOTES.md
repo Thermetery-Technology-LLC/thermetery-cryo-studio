@@ -7,9 +7,9 @@ that alters what a user sees or gets — a new result, a different number for an
 badge swap — gets recorded in prose, so anyone updating release tooling or writing release
 copy has a single place to read from.
 
-## Unreleased
+## 0.8.0 — 2026-07-28 (`fbbb33f`)
 
-- **Cap-tube suction-line HX effectiveness model is live (native-only, E10α/β, D-E10-6).** Designs
+- **Cap-tube suction-line HX effectiveness model is live (native-only, E10, D-E10-6).** Designs
   saved with a cap-tube heat-exchange length (`lengthHX > 0`) under builds that carried the inert
   `CAPTUBE_HX_UNMODELED` badge WILL produce different numbers now that the ε-NTU model is live —
   this is exactly what that badge said would happen ("recorded but not yet modeled"). Designs
