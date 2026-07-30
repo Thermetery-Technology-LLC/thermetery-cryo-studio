@@ -1,6 +1,6 @@
 # Cryo Studio — v0.6: Two-stage solve-for (p = min(x, y)) + forward-path honesty
 
-Status: ACTIVE — adopted 2026-07-21 on branch `v0.6/two-stage` (off `main` `b217574`). A
+Status: CLOSED — adopted 2026-07-21 and delivered in 0.6.0 (branch `v0.6/two-stage`, off `main` `b217574`). A
 user-specified redesign of the coupled solve-for-power path plus the From-cycle forward path.
 Follow-on to v0.5 / v0.5.1 (coupled solve-for-power, `docs/PLAN-v0.5-coupled.md`): those made the
 allowable power honest about the attached cycle's capacity at each candidate load, but both were
