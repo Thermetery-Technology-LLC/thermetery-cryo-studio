@@ -42,9 +42,8 @@ FP parity is gated). See `CLAUDE.md` for the full mirror-discipline contract.
 
 ## Status
 
-The latest **tagged release** is **0.7.2**. The current `main` branch additionally contains
-the completed **E10** cap-tube suction-line heat-exchanger (SLHX) effectiveness model; it is
-recorded under **Unreleased** pending the next versioned release.
+The latest release is **[0.8.0](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f)** (commit `fbbb33f`). It includes the
+completed **E10** cap-tube suction-line heat-exchanger (SLHX) effectiveness model.
 
 All adopted execution epics are closed:
 
@@ -63,7 +62,7 @@ All adopted execution epics are closed:
   + film-boiling regime. Shipped across the **0.7.x** line.
 - **E10** — cap-tube SLHX effectiveness model: signed ε-NTU heat exchange, validated across
   the curated fluid set, visible native results, and explicit approximation / wet-suction
-  warnings. It is complete on `main`; see the **Unreleased** release note.
+  warnings. It shipped in **[0.8.0](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f)**.
 
 **E6** (inverse system identification — fitting the cycle solver to a measured operating point)
 is a **draft proposal pending product sign-off**, not an active execution milestone.
@@ -71,8 +70,8 @@ is a **draft proposal pending product sign-off**, not an active execution milest
 Three release batches also landed on their own ledgers: **0.4.x** (correctness + 3D-view
 polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop
 capacity), and **0.6.0** (two-stage solve-for `p = min(x, y)`). See `docs/PLAN-v2.md`, the
-per-epic status tables under [`docs/design/`](docs/design/), and
-[`docs/RELEASE-NOTES.md`](docs/RELEASE-NOTES.md) for command-verified and release detail.
+per-epic status tables under [`docs/design/`](docs/design/), and the
+[0.8.0 release](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f) for release detail.
 
 ## Development
 
