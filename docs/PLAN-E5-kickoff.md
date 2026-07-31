@@ -1,5 +1,8 @@
 # Cryo Studio — E5 Kickoff: Contact Resistance — IHS + TIM (α–β–γ)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Status: CLOSED — adopted 2026-07-10; phases α–γ are complete (decisions below remain of record).
 Engine-only addition; no dependency on E1–E4 (all closed) beyond building on the existing plate/coldplate
 contracts. A fourth milestone briefly drafted here (δ — inverse HVAC system identification)
@@ -269,7 +272,11 @@ decision of record, with the coordinator's mode-scope extension. Recorded before
   fixture still witnesses `CHANNEL_OUTER_NOT_CONVERGED` at the new P\* (and re-validate the
   warning set + `solves`), or re-author the input to one that does.
 
-## Out of scope (explicitly, indefinitely)
+## Historical E5 scope boundary
+
+> **Superseded in part by E8.** E8 later shipped the same-material, spreading-resolved meshed-IHS
+> path. The microscopic contact behavior and multi-material conduction described below remain
+> outside the current solver.
 
 Spatially-resolved, meshed IHS/TIM geometry — asperity/void-level contact modeling,
 pressure-dependent bond-line thickness, TIM pump-out over thermal cycling. This would need
