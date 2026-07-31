@@ -7,6 +7,9 @@
 
 # Cryo Studio — E2 Kickoff: v2.2 Close-Out + the 2D/Native Bifurcation (v3.0-alpha)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Planned 2026-07-05 against repo HEAD `04efbc5` (main, clean). This plan operationalizes the
 remaining milestones of `docs/PLAN-E1-native.md` (M10, M11, Track C through N4) and amends that
 plan where the shipped E1 implementation and the verified environment contradict its text. All
