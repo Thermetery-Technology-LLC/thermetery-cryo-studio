@@ -11,7 +11,8 @@
 // --check-slhx-validation) measures the shipped model against, and the delivered form of the
 // γ "full Eq. (5) cross-check mode" item (PR #18's origin idea).
 //
-// Provenance (licensed copy on file, primary-verified 2026-07-28):
+// Provenance (licensed copies on file; Handbook primary-verified 2026-07-28, RP-948 final
+// report primary-verified 2026-07-30):
 //   2014 ASHRAE Handbook—Refrigeration (SI), Ch. 11 "Refrigerant Control Devices",
 //   pp. 11.30–11.31: Table 4 (dimensionless parameters), Eq. (5) (subcooled inlet),
 //   Eq. (6) (quality inlet), Examples 5 and 6. Underlying data: Wolf & Pate (2002),
@@ -30,32 +31,34 @@
 //     π7 = ΔTsc·Cpfc·Dc²/(μfc²·νfc²)   π8 = ΔTsh·Cpfc·Dc²/(μfc²·νfc²)   π9 = ṁ/(Dc·μfc)
 //     π11 = (μfc − μgc)/μgc  — SEE THE DISAMBIGUATION RECORD BELOW.
 //
-// π11 denominator — recorded deviation from the 2014 printing:
-//   Table 4 as printed gives π11 = (μfc − μgc)/μfc. Three independent lines of evidence say
-//   the printed denominator is a typesetting error for μgc:
-//     1. The same printed table carries a visible artifact in π5's definition ("νfcT").
-//     2. The adiabatic twin (Table 3, p. 11.28, Wolf et al. 1995) prints the analogous
-//        viscous group as (μf − μg)/μg.
-//     3. Numeric disambiguation against the chapter's own worked examples (CoolProp): with
-//        μgc, Eq. (5) at Example 5 gives ≈ +14% vs the 10.5 kg/h four-chart-read product —
-//        inside ±10% correlation agreement compounded with chart-read noise; with the printed
-//        μfc it gives ≈ −28%, irreconcilable with every stated tolerance. The property
-//        convention itself is validated INDEPENDENTLY of π11 by Eq. (6) at Example 6
-//        (no π11 term): ≈ +5% vs the 3.9 kg/h chart product.
-//   Decision of record (E10γ): implement μgc. The recorded bench-data γ item (RP-948 final
-//   report) would settle it from the original source; the --check-slhx-validation gate pins
-//   both Example anchors so any future re-decision fails closed.
+// π11 denominator — direct RP-948 reconstruction settles the publication defect:
+//   The liquid-denominator form, π11 = (μfc − μgc)/μfc, is repeated in RP-948 Table 5.1
+//   (p. 79), Eq. (11.1)'s definitions (p. 183), Appendix H Eq. (H.31) (p. 444), and the
+//   later Handbook Table 4. It is nevertheless not the form used to generate the report's
+//   own results. Reconstructing all 13 R-134a Appendix-I Eq. (11.1) predictions from the
+//   Appendix-A raw inputs and Appendix-F property tables gives:
+//     - μgc denominator: every reported prediction reproduced within about 0.8%
+//       (rounding/interpolation scale);
+//     - printed μfc denominator: predictions about 39.3% low across all 13 runs.
+//   Decision of record (E10γ): implement μgc. This is direct original-source computation
+//   evidence, not an analogy or Example-5 conjecture. The Handbook Example anchors remain
+//   regression checks, not the basis for choosing the denominator.
 //
-// Fitted envelope (Table 4 "where" column; wolfPateEq5/6RangeViolations below): Dc 0.66–1.1 mm,
-// Lc 2032–4572 mm, Lhx 508–2540 mm, ΔTsc 1–17 K, ΔTsh 3–22 K, x 0.02–0.10. Outside it the
-// power law extrapolates without physical bounds — exactly the failure the E10 review found —
-// so every caller MUST consult the violations function and treat out-of-envelope evaluations
-// as unusable for validation. Fluid basis is R-134a/R-22/R-410A/R-600a; the functions do not
-// (cannot) range-check the fluid — callers compare other fluids at their own risk, and the
-// validation gate anchors on R-134a only.
+// Source applicability envelope (Handbook Table 4 plus RP-948 facility geometry;
+// wolfPateEq5/6RangeViolations below): Dc 0.66–1.1 mm, Lc 2032–4572 mm, Lhx 508–2540 mm,
+// ΔTsc 1–17 K, ΔTsh 3–22 K, x 0.02–0.10, adiabatic entrance Li 152.4–609.6 mm, and suction
+// line ID Ds 4.9276–8.1026 mm. Li and Ds did not survive the fitted equations as significant
+// regressors, but they were varied only inside those ranges. RP-948's comparison with Dirik
+// et al.'s roughly 3.40 m entrance data materially overpredicts flow and attributes the miss
+// to flashing before the heat-exchange section; statistical insignificance inside the rig
+// envelope is not permission to extrapolate. Every caller MUST supply Li and Ds, consult the
+// violations function, and treat any missing/out-of-envelope context as unqualified. Fluid
+// basis is R-134a/R-22/R-410A/R-600a; the functions do not (cannot) range-check the fluid —
+// callers compare other fluids at their own risk, and the validation gate anchors on R-134a.
 // ============================================================================================
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -72,6 +75,8 @@ struct WolfPateSubcooledInputs {
   double Psuctin;  ///< suction line inlet pressure, Pa
   double dTsc;     ///< capillary tube inlet subcooling, K
   double dTsh;     ///< suction line inlet superheat, K
+  std::optional<double> Li{};  ///< adiabatic entrance length before soldered contact, m
+  std::optional<double> Ds{};  ///< suction line inside diameter, m
 };
 
 /// Eq. (6) inputs — quality (two-phase) capillary-tube inlet. No Lhx term exists.
@@ -82,13 +87,16 @@ struct WolfPateQualityInputs {
   double Psuctin;  ///< suction line inlet pressure, Pa
   double x;        ///< inlet quality, decimal
   double dTsh;     ///< suction line inlet superheat, K
+  std::optional<double> Li{};  ///< adiabatic entrance length before soldered contact, m
+  std::optional<double> Ds{};  ///< suction line inside diameter, m
 };
 
-/// Fitted-envelope check for Eq. (5). Empty ⇒ inside the Table 4 ranges; else one
-/// human-readable violation per out-of-range input (diagnostic strings, never parity-gated).
+/// Source-applicability check for Eq. (5). Empty ⇒ every required input is supplied and lies
+/// inside the fitted/study ranges; else one human-readable violation per missing/out-of-range
+/// input (diagnostic strings, never parity-gated).
 std::vector<std::string> wolfPateEq5RangeViolations(const WolfPateSubcooledInputs& in);
 
-/// Fitted-envelope check for Eq. (6) (no Lhx range — the equation has no Lhx term).
+/// Source-applicability check for Eq. (6) (no Lhx range — the equation has no Lhx term).
 std::vector<std::string> wolfPateEq6RangeViolations(const WolfPateQualityInputs& in);
 
 /// Eq. (5) mass flow, kg/s. Pure evaluation — does NOT consult the envelope; callers gate on

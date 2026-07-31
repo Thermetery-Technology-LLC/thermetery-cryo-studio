@@ -66,11 +66,13 @@ All adopted execution epics are closed:
   + film-boiling regime. Shipped across the **0.7.x** line.
 - **E10** — cap-tube SLHX effectiveness model: signed ε-NTU heat exchange, validated across
   the curated fluid set, visible native results, and explicit approximation / wet-suction
-  warnings. It shipped in **[0.8.0](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f)**.
+  warnings. It shipped in **[0.8.0](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f)**. Licensed RP-948 access has since unblocked a
+  held-out UA′ recalibration, but no replacement constant has yet qualified.
 
-**E6** (inverse system identification — fitting the cycle solver to a measured operating point)
-is an **unadopted, unimplemented draft**, not an active execution milestone. Its safety and
-identifiability boundaries are summarized in [the scope ledger](docs/SCOPE-STATUS.md).
+**E6** is now a narrow proposal for **RP-948-qualified capillary characterization**. It remains an
+**unadopted, unimplemented product draft**, not an active execution milestone. Charge estimation
+and fault attribution are explicitly outside its claims; see the
+[scope ledger](docs/SCOPE-STATUS.md).
 
 Three release batches also landed on their own ledgers: **0.4.x** (correctness + 3D-view
 polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop

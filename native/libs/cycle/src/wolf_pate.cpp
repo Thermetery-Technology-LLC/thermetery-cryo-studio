@@ -22,6 +22,10 @@ constexpr double kLhxMin = 0.508, kLhxMax = 2.540;
 constexpr double kTscMin = 1.0, kTscMax = 17.0;
 constexpr double kTshMin = 3.0, kTshMax = 22.0;
 constexpr double kXMin = 0.02, kXMax = 0.10;
+// RP-948 experimental facility range. Li and Ds were statistically insignificant only
+// within this tested geometry; they remain required applicability context.
+constexpr double kLiMin = 0.1524, kLiMax = 0.6096;
+constexpr double kDsMin = 4.9276e-3, kDsMax = 8.1026e-3;
 
 void addViolation(std::vector<std::string>& out, const char* name, double value, double lo,
                   double hi, const char* unit) {
@@ -30,6 +34,19 @@ void addViolation(std::vector<std::string>& out, const char* name, double value,
   std::snprintf(buf, sizeof(buf), "%s %.4g %s outside fitted range %.4g-%.4g %s", name, value,
                 unit, lo, hi, unit);
   out.emplace_back(buf);
+}
+
+void addRequiredViolation(std::vector<std::string>& out, const char* name,
+                          const std::optional<double>& value, double scale, double lo,
+                          double hi, const char* unit) {
+  if (!value.has_value()) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%s missing; source applicability requires %.4g-%.4g %s",
+                  name, lo * scale, hi * scale, unit);
+    out.emplace_back(buf);
+    return;
+  }
+  addViolation(out, name, *value * scale, lo * scale, hi * scale, unit);
 }
 
 }  // namespace
@@ -41,6 +58,8 @@ std::vector<std::string> wolfPateEq5RangeViolations(const WolfPateSubcooledInput
   addViolation(v, "Lhx", in.Lhx, kLhxMin, kLhxMax, "m");
   addViolation(v, "dTsc", in.dTsc, kTscMin, kTscMax, "K");
   addViolation(v, "dTsh", in.dTsh, kTshMin, kTshMax, "K");
+  addRequiredViolation(v, "Li", in.Li, 1.0, kLiMin, kLiMax, "m");
+  addRequiredViolation(v, "Ds", in.Ds, 1e3, kDsMin, kDsMax, "mm");
   return v;
 }
 
@@ -50,6 +69,8 @@ std::vector<std::string> wolfPateEq6RangeViolations(const WolfPateQualityInputs&
   addViolation(v, "Lc", in.Lc, kLcMin, kLcMax, "m");
   addViolation(v, "x", in.x, kXMin, kXMax, "-");
   addViolation(v, "dTsh", in.dTsh, kTshMin, kTshMax, "K");
+  addRequiredViolation(v, "Li", in.Li, 1.0, kLiMin, kLiMax, "m");
+  addRequiredViolation(v, "Ds", in.Ds, 1e3, kDsMin, kDsMax, "mm");
   return v;
 }
 
@@ -69,7 +90,7 @@ double wolfPateEq5MassFlow(cryo::PropsAPI& props, const std::string& fluid,
   const double pi6 = in.Psuctin * in.Dc * in.Dc / (muF * muF * nuF);
   const double pi7 = in.dTsc * cpF * in.Dc * in.Dc / (muF * muF * nuF * nuF);
   const double pi8 = in.dTsh * cpF * in.Dc * in.Dc / (muF * muF * nuF * nuF);
-  // μgc denominator — deliberate deviation from the 2014 printing; see the header record.
+  // μgc denominator — direct reconstruction of RP-948 Appendix-I predictions; see header.
   const double pi11 = (muF - muG) / muG;
 
   const double pi9 = 0.07602 * std::pow(pi1, -0.4583) * std::pow(pi3, 0.07751) *

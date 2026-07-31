@@ -219,8 +219,9 @@ const std::vector<WarningRegistryEntry>& warningsRegistry() {
       // can never set it BY DESIGN. Registered here so the code set stays single-sourced.
       // α (D-E10-1/5): the term is now MODELED — a single-constant ε-NTU closure — rather than
       // inert. β (amendment B1): UA′ is EFFECTIVENESS-ANCHORED (flow-side identification is
-      // ill-posed under A2) and gate-pinned by --check-slhx-validation; true recalibration is
-      // the bench-data γ item, recorded-blocked. The badge stays because the magnitude stays
+      // ill-posed under A2) and gate-pinned by --check-slhx-validation. RP-948 source access
+      // unblocked the γ recalibration lane on 2026-07-30; the shipped value remains unchanged
+      // pending fit/holdout qualification. The badge stays because the magnitude remains
       // correlation-grade. Still native-only, still parity-exempt.
       {"CAPTUBE_HX_APPROX", {kInfo}, "native cycle/warnings.cpp"},  // lengthHX > 0: modeled via ε-NTU, UA′ effectiveness-anchored (B1; see captube.hpp)
       // γ (recorded α limit (b)): REVERSE transfer cooled the compressor inlet below the dew

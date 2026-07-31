@@ -7,9 +7,9 @@
 //     11 x 0.95 x 0.982 x 1.018, so the anchor carries chart-read noise on top of
 //     Wolf & Pate's own quoted +-10% agreement -> the 16% anchor band below).
 //   Example 6 (p. 11.31): R-134a, 0.76 mm ID x 2.0 m, 1.0 MPa in / 6% quality, suction
-//     239 kPa / 5 K superheat -> 3.9 kg/h (three chart reads). Eq.(6) has no pi11 term, so
-//     this anchor validates the property-evaluation convention INDEPENDENTLY of the
-//     pi11-denominator decision recorded in wolf_pate.hpp.
+//     239 kPa / 5 K superheat -> 3.9 kg/h (three chart reads).
+//   RP-948 Appendix-I reconstruction, not these Handbook examples, settles pi11: the vapor
+//     denominator reproduces all 13 R-134a predictions within about 0.8%; see wolf_pate.hpp.
 //   Figure 61 (p. 11.30): phi3 runs ~0.90 at 0.5 m -> 1.0 at ~1.5 m -> ~1.05 at 2.5 m.
 //
 // Regression pins: the kg/h pins below were frozen from THIS repo's pinned CoolProp submodule
@@ -97,7 +97,9 @@ int runSlhxValidationCommand(const Options& opts) {
     const WolfPateSubcooledInputs ex5{1.0e-3, 4.0, 1.8, 1.2e6, 210e3, 10.0, 10.0};
     const std::vector<std::string> v5 = cryo::cycle::wolfPateEq5RangeViolations(ex5);
     for (const std::string& v : v5) std::printf("[slhx]   ex5 envelope violation: %s\n", v.c_str());
-    allOk &= bandCheck("ex5 envelope violations", static_cast<double>(v5.size()), 0.0, 0.0);
+    // The Handbook example omits Li and Ds. Numeric equation reconstruction is still useful,
+    // but qualification must fail closed on exactly those two missing context fields.
+    allOk &= bandCheck("ex5 missing-context guards", static_cast<double>(v5.size()), 2.0, 2.0);
     const double mEq5 = cryo::cycle::wolfPateEq5MassFlow(*props, fluid, ex5) * kKgPerSToKgPerH;
     // Anchor: 10.5 kg/h chart product; band = W&P's quoted +-10% compounded with the
     // four-chart-read noise (~5%) -> +-16%. Measured (pinned CoolProp): +13.9%.
@@ -109,14 +111,15 @@ int runSlhxValidationCommand(const Options& opts) {
     // ---- 2. Eq.(6) at Example 6 (property-convention anchor) ---------------------------
     // RECORDED handbook quirk: Example 6's OWN Lc = 2.0 m sits 32 mm below Table 4's fitted
     // floor (2.032 m = 80 in) — ASHRAE's worked example marginally extrapolates its own
-    // envelope. The envelope function must say so (exactly ONE violation, the marginal Lc);
+    // envelope. The applicability function must say so, plus fail closed on the Handbook's
+    // omitted Li and Ds context (exactly THREE violations);
     // the flow anchor stands regardless: |∂ln ṁ/∂ln Lc| = 0.3127, so a 1.6% length
     // extrapolation moves the flow ~0.5%, deep inside the anchor band.
     const WolfPateQualityInputs ex6{0.76e-3, 2.0, 1.0e6, 239e3, 0.06, 5.0};
     const std::vector<std::string> v6 = cryo::cycle::wolfPateEq6RangeViolations(ex6);
     for (const std::string& v : v6) std::printf("[slhx]   ex6 envelope violation: %s\n", v.c_str());
-    allOk &= bandCheck("ex6 envelope: the marginal-Lc quirk", static_cast<double>(v6.size()),
-                       1.0, 1.0);
+    allOk &= bandCheck("ex6 marginal-Lc + context guards", static_cast<double>(v6.size()), 3.0,
+                       3.0);
     const double mEq6 = cryo::cycle::wolfPateEq6MassFlow(*props, fluid, ex6) * kKgPerSToKgPerH;
     allOk &= bandCheck("eq6 @ Example 6 [kg/h]", mEq6, 3.9 * 0.84, 3.9 * 1.16);
     constexpr double kEq6Pin = 4.101353;
@@ -189,14 +192,33 @@ int runSlhxValidationCommand(const Options& opts) {
     allOk &= bandCheck("eps-chain ratio pin (rel err)", std::fabs(ratio - kRatioPin) / kRatioPin,
                        0.0, 5e-3);
 
-    // ---- 5. Envelope self-check: out-of-envelope inputs are flagged --------------------
+    // ---- 5. Applicability self-check: missing/out-of-envelope context is flagged --------
     // The repo's golden cap-tube geometry (2.5 mm bore, 2.0 m) sits OUTSIDE the Wolf & Pate
     // fit (Dc and Lc both out) — the evaluator must say so, or the cross-check would let
     // callers validate against an extrapolated regression (the exact retired-pi3 failure).
     const WolfPateSubcooledInputs golden{2.5e-3, 2.0, 0.75, 1.2e6, 210e3, 10.0, 10.0};
     const std::vector<std::string> vg = cryo::cycle::wolfPateEq5RangeViolations(golden);
     for (const std::string& v : vg) std::printf("[slhx]   golden-geometry violation: %s\n", v.c_str());
-    allOk &= bandCheck("golden geometry flagged out", static_cast<double>(vg.size()), 2.0, 5.0);
+    allOk &= bandCheck("golden geometry + context flagged", static_cast<double>(vg.size()), 4.0,
+                       4.0);
+
+    // Synthetic in-range context proves the new fields can qualify an otherwise in-range
+    // input. The out-of-range variant pins both guards: RP-948 varied Li only to 0.6096 m
+    // and Ds only to 8.1026 mm; neither may be extrapolated merely because it dropped out of
+    // the fitted exponent set.
+    WolfPateSubcooledInputs qualified = ex5;
+    qualified.Li = 0.3048;
+    qualified.Ds = 6.35e-3;
+    const std::vector<std::string> vQualified =
+        cryo::cycle::wolfPateEq5RangeViolations(qualified);
+    allOk &= bandCheck("qualified geometry accepted", static_cast<double>(vQualified.size()),
+                       0.0, 0.0);
+    qualified.Li = 3.40;
+    qualified.Ds = 10.0e-3;
+    const std::vector<std::string> vApplicability =
+        cryo::cycle::wolfPateEq5RangeViolations(qualified);
+    allOk &= bandCheck("Li/Ds extrapolation refused", static_cast<double>(vApplicability.size()),
+                       2.0, 2.0);
 
     // ---- 6. Domanski & Didion sign structure (CoolProp recompute) ----------------------
     // Canonical gainers/losers at the 45 degC / -10 degC rating point, eps = 0.3. R-23 and

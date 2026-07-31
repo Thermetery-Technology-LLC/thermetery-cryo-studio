@@ -7,6 +7,13 @@ that alters what a user sees or gets — a new result, a different number for an
 badge swap — gets recorded in prose, so anyone updating release tooling or writing release
 copy has a single place to read from.
 
+## Unreleased
+
+- **SLHX approximation wording follows the RP-948 evidence state.** The native
+  `CAPTUBE_HX_APPROX` message now says that RP-948 recalibration is pending held-out
+  qualification, rather than saying measured data is unavailable. The shipped UA′ remains
+  1.5 W/(K m); this change does not alter cycle results.
+
 ## 0.8.0 — 2026-07-28 (`fbbb33f`)
 
 - **Cap-tube suction-line HX effectiveness model is live (native-only, E10, D-E10-6).** Designs

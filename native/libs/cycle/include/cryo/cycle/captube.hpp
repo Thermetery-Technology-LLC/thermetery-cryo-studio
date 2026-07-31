@@ -38,7 +38,8 @@
 //
 // with kSlhxUAPerMeter (below) the single tunable — EFFECTIVENESS-ANCHORED per β amendment B1
 // (see "β calibration outcome" further down: flow-side identification from Example 5 is
-// ill-posed; true recalibration is the bench-data γ item, recorded-blocked). Two α
+// ill-posed; RP-948 source access has unblocked the bench-data γ lane, but a held-out
+// recalibration has not yet qualified a replacement value). Two α
 // amendments, recorded at the α gate:
 //
 //   SIGNED duty (amends D-E10-1's max(0,·) clamp). A soldered contact conducts both ways:
@@ -86,7 +87,7 @@
 // engineering constant (ε ≈ 0.66 at the Example-5 configuration at the chart mass flow —
 // the soldered-domestic-SLHX literature band), and the fail-closed validation moved to the
 // primary source itself: cryostudio --check-slhx-validation recomputes Wolf & Pate Eq. (5)/(6)
-// (wolf_pate.hpp — including the π11-denominator disambiguation) against Handbook Examples
+// (wolf_pate.hpp — including the direct RP-948 π11 reconstruction) against Handbook Examples
 // 5/6 and the Figure-61 shape, and pins this closure's ε-chain at the Example-5 configuration.
 // The adiabatic base correlation's absolute level at the Example-5 geometry (L/D = 4000:
 // 2.51 kg/h vs ~10.3 kg/h chart-adiabatic-equivalent, i.e. the 10.5 product net of its
@@ -100,7 +101,8 @@
 // ~1.2–1.3 K (R134a at 1.2–1.4 MPa) ≈ 3.5% of a ~36 K drive — second-order against a
 // correlation-grade UA′, while a state-conditional drive switch would put a derivative kink
 // at the flash boundary (the A1 lesson). LIQUID_LINE_FLASH continues to carry the honesty
-// (A4); a true two-phase-inlet ε model remains recorded, blocked on measured data.
+// (A4); a true two-phase-inlet ε model remains a separate, unimplemented research item and is
+// not implied by the subcooled-forward calibration harness.
 //
 // Historical decision record — why the earlier π3 = 1 multiplier was retired
 // --------------------------------------------------------------------------------------------
@@ -158,8 +160,9 @@ inline constexpr double kPi3HxLengthExponent = 0.07751;
 /// EFFECTIVENESS-ANCHORED engineering constant (β amendment B1): flow-side identification
 /// from Example 5 is ill-posed under A2, so the value is justified by the ε it implies at the
 /// Example-5 configuration (≈0.66 at the chart mass flow — the soldered-domestic-SLHX band)
-/// and gate-pinned by --check-slhx-validation. True recalibration is the bench-data γ item
-/// (recorded-blocked: no measured dataset).
+/// and gate-pinned by --check-slhx-validation. RP-948 source access unblocked the bench-data
+/// γ lane on 2026-07-30; 1.5 remains shipped until a candidate passes the declared fit/holdout
+/// procedure in docs/validation/rp948-slhx-calibration.md.
 inline constexpr double kSlhxUAPerMeter = 1.5;
 
 double capTubeMassFlow(double diameter,  // m

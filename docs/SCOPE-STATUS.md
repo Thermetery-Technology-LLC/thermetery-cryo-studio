@@ -1,7 +1,8 @@
 # Scope status
 
-Current through Cryo Studio 0.8.0 (`fbbb33f`). This page is the reading key for the repository's
-dated architecture and planning records. It does not create a roadmap.
+Current through 2026-07-30; the latest packaged release is Cryo Studio 0.8.0 (`fbbb33f`). This page
+is the reading key for the repository's dated architecture and planning records. It does not
+create a roadmap.
 
 ## How to read scope language
 
@@ -21,8 +22,10 @@ must not be read as the current roadmap by themselves.
 ## Current roadmap state
 
 - Adopted execution epics **E1–E5** and **E7–E10** are closed.
-- **E6 is an unadopted, unimplemented draft.** It has no engine module, golden fixtures, native
-  port, or implementation-status record. It is not an unshipped milestone.
+- **E6 is an unadopted, unimplemented product draft.** It now proposes only RP-948-qualified
+  capillary characterization; the earlier broad inverse-HVAC plan is superseded. It has no
+  product engine module, UI, golden fixtures, or implementation-status record. It is not an
+  unshipped milestone.
 - The complete **F2** fidelity bundle has no adopted kickoff. Some ingredients originally described
   under F2 shipped independently—native Vulkan f64 conduction, routed line segments, and E9
   transient capabilities—but WebGPU live preview and a full coupled flow-network CHT tier have not.
@@ -49,8 +52,8 @@ must not be read as the current roadmap by themselves.
   composition, condenser/pump dynamics, and non-CO2 supercritical-fluid models.
 - Multi-material FDM, multiple independent IHS slabs, measured-effective-area spreading, meshed TIM
   layers, and anisotropic vapor-chamber or heat-pipe lids.
-- E10 composition with E9 transient runs, a TXV suction-line-HX model, a revised base cap-tube
-  correlation, and bench recalibration when a suitable dataset exists.
+- E10 composition with E9 transient runs, a TXV suction-line-HX model, and a revised base
+  cap-tube correlation.
 - v0.6's native forward-golden coverage path, bracketed-secant stage-2 optimization, oil-return
   warnings, and capacity-control models.
 
@@ -58,25 +61,34 @@ These items require a new proposal and adoption before they become roadmap work.
 
 ## E6 proposal boundary
 
-The current E6 document explores field inverse identification from measured operating points. Its
-headline charge and replacement-tube use cases are not supported by the present forward model:
-`refrigerantCharge` does not close the cycle solve, and `computeCharge()` is a partial
-solved-state inventory decoration. A single steady point can identify only conditional effective
-parameters; it cannot establish actual system charge, a physical replacement-tube length, or a
-fault cause.
+The current E6 draft is [RP-948-qualified capillary characterization](PLAN-E6-kickoff.md), not
+general inverse system identification. It separates three possible claims:
 
-The following remain firm safety and identifiability boundaries for any successor proposal:
+- forward correlation prediction for a declared geometry;
+- comparison with independently measured mass flow, reporting inconsistency without diagnosis;
+  and
+- a physical-length interval only for Eq. (11.1) when bore, measured mass flow, oil status,
+  uncertainty, and all source-applicability context are known.
 
-- no grams charging target or charging-by-weight instruction;
+Without independent mass flow, E6 may characterize a declared geometry but cannot infer a
+physical length. Eq. (11.2) quality-inlet use is forward/compare-only. Missing or out-of-range
+adiabatic entrance length or suction-line diameter makes a result unqualified.
+
+The following remain firm safety and identifiability boundaries:
+
+- no grams charging target, charging-by-weight instruction, or presentation of
+  `computeCharge()` as measured system charge;
+- no fault attribution—an inconsistency is not a diagnosis;
 - no cut-once replacement-tube prescription;
-- no fault attribution from a square one-point fit;
-- no inference of unmeasured volume, geometry, bore, motor, or correlation parameters from one
-  operating point; and
-- no presentation of the partial inventory decoration as measured system charge.
+- no inference of bore, oil fraction, unmeasured geometry, compressor condition, or other
+  correlation parameters; and
+- no extension of the RP-948 claim to blends with material glide outside the named R-410A basis,
+  transcritical/cryogenic conditions, or other fluids without new validation.
 
-A future **lab-only, multi-point calibration** concept may be considered for one named
-forward-model parameter, but it would require controlled measured-flow data, held-out prediction
-gates, and a separate product decision. It is not the current E6 milestone.
+The licensed RP-948 report also unblocks the separate E10γ UA′ calibration lane. The committed
+harness keeps source rows operator-local and produces aggregate fit/holdout evidence; it does not
+change the shipped constant or adopt E6. A future constant change and E6 adoption each require
+their own product decision and gates.
 
 ## Durable product and architecture boundaries
 
