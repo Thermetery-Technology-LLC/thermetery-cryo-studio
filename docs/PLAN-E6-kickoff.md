@@ -508,7 +508,7 @@ else is floor-limited by the correlation class.
   execution is external — not an epic-exit blocker) and records where the factor lives;
   web/native parity re-run green; engine constants byte-untouched.
 
-## Out of scope (explicitly)
+## Proposal boundary (v1)
 
 - **Fault diagnosis** (leak detection, compressor wear trending) and **transient/pull-down
   identification** — this epic targets steady-state parameter estimation of a *working*
