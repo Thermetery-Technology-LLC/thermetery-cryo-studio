@@ -1,5 +1,8 @@
 # Cryo Studio — E9 Kickoff: Transient thermal (α plate transient → γ loop dynamics)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Status: CLOSED — adopted 2026-07-22 and shipped across the 0.7.x line. This document
 transcribes the user-approved E9 design (Opus design agent, 2026-07-22, verified file:line
 anchors) into decisions of record `D-E9-1..13`. The five open decisions the design left for
