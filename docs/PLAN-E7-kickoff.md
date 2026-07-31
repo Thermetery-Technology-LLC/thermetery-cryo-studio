@@ -1,5 +1,8 @@
 # Cryo Studio — E7 Kickoff: Non-Cycle Cooling Modes in the Plate Lab (α–δ)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 > **Current status: CLOSED.** E7 was adopted 2026-07-15 and completed across phases α–ζ;
 > see [`docs/design/e7-noncycle-status.md`](design/e7-noncycle-status.md) for the implementation record.
 
@@ -1163,7 +1166,11 @@ pattern, and sp golden-test scaffolding).
   asserted present on every result a supercritical solve produced (and ABSENT on the
   SC_SUBCRITICAL_PRESSURE refusal); native parity; adversarial review (Opus, max effort).
 
-## Out of scope (explicitly)
+## Historical E7 scope boundary
+
+> **Superseded in part by E9.** E9 later shipped dynamic flooded-pool inventory / boil-off and an
+> EXPERIMENTAL transition/film-boiling regime. That work does not extend to E7 bath-pot dynamics;
+> the remaining bullets record E7's adoption boundary and possible future model work.
 
 - **Film / transition boiling** (Bromley, the full LN2 boiling curve past CHF) — E7 warns
   (`BATH_FILM_BOILING_RISK`) and reports the best nucleate estimate; modeling the vapor-film regime
