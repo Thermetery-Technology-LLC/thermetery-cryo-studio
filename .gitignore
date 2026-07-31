@@ -31,3 +31,10 @@ dist-ssr
 
 # Native release lane output (scripts/native/release.ps1)
 releases
+
+# Licensed calibration inputs and derived row-level work stay operator-local.
+# The committed RP-948 harness emits aggregate evidence only.
+validation/bench/private/
+validation/bench/rp948-local/
+**/ASHRAE-D-RP-948.pdf
+*.rp948.csv
