@@ -69,7 +69,7 @@
     "spdx": "Bitstream-Vera",
     "licenseFile": "dejavu-fonts/LICENSE",
     "scope": "shipped",
-    "notes": "UI font for cryostudio (DejaVuSans.ttf only) — replaces ImGui's Latin-1-only ProggyClean so the chrome/results glyphs (snowflake, carets, ellipsis, dashes, rho, degree) render. Bitstream Vera license + DejaVu additions public domain; license text ships via this manifest's Credits screen. Embedded into the binary at configure time (hex read, same pattern as the credits manifest). Provenance + SHA256 in dejavu-fonts/UPSTREAM.md."
+    "notes": "UI font for cryostudio (DejaVuSans.ttf only) — replaces ImGui's Latin-1-only ProggyClean so the chrome/results glyphs (snowflake, carets, ellipsis, dashes, rho, degree) render. Bitstream Vera license + DejaVu additions public domain; license text ships in the packaged THIRD-PARTY-NOTICES.txt; the Credits screen lists component metadata only. Embedded into the binary at configure time (hex read, same pattern as the credits manifest). Provenance + SHA256 in dejavu-fonts/UPSTREAM.md."
   },
   {
     "name": "CoolProp",
@@ -106,6 +106,7 @@
     "licenseFile": "CoolProp/externals/Eigen/COPYING.MPL2",
     "scope": "shipped",
     "mplAcknowledged": true,
+    "sourceUrl": "https://github.com/CoolProp/CoolProp/tree/v6.6.0/externals/Eigen",
     "notes": "MPL-2.0 flag bucket. cmake/CoolProp.cmake defines EIGEN_MPL2_ONLY so ONLY MPL2-licensed Eigen modules compile; the GPL/LGPL-licensed Eigen modules (and their COPYING.GPL/COPYING.LGPL text files in the submodule) are never compiled into libcoolprop.a. Eigen is a transitive submodule, not committed into the main tree."
   },
   {
