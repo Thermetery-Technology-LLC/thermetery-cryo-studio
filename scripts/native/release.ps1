@@ -16,7 +16,8 @@
        BOTH backends.
     4. Packages releases/cryostudio-<version>-<sha7>/: cryostudio.exe + shaders/compiled
        (consumed via the exe-relative SPIR-V lookup, vk/context.cpp resolveSpvDir) +
-       third-party MANIFEST + the gate ledgers + RELEASE.json, then zips it.
+       proprietary LICENSE + third-party MANIFEST and license texts + the gate ledgers +
+       RELEASE.json, then zips it.
     5. DELETES the temp clone, then smokes the PACKAGED exe on a GPU plate solve — the baked
        SPIR-V default (an absolute path into the now-deleted clone) is gone, so exit 0 proves
        the exe-relative lookup carried the release. Exit 125 (GPU degraded) FAILS the lane on
@@ -151,6 +152,10 @@ Copy-Item (Join-Path $buildDir 'apps\cryostudio\cryostudio.exe') $pkg
 New-Item -ItemType Directory -Force (Join-Path $pkg 'shaders\compiled') | Out-Null
 Copy-Item (Join-Path $src 'native\shaders\compiled\*.spv') (Join-Path $pkg 'shaders\compiled')
 Copy-Item (Join-Path $src 'native\third_party\MANIFEST.json') (Join-Path $pkg 'THIRD-PARTY-MANIFEST.json')
+Copy-Item (Join-Path $src 'LICENSE') (Join-Path $pkg 'LICENSE.txt')
+Step 'aggregating third-party license texts'
+& node (Join-Path $src 'scripts\generate-third-party-notices.mjs') --dir $src --out (Join-Path $pkg 'THIRD-PARTY-NOTICES.txt')
+if ($LASTEXITCODE -ne 0) { Fail 'generate-third-party-notices failed' }
 $release = [ordered]@{
   name      = $pkgName
   version   = $Version
