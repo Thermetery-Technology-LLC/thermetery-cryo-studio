@@ -4,11 +4,17 @@ Distilled, developer-facing companion to `docs/PLAN-v2.md`. PLAN-v2 is the bindi
 rationale of record; this document is the "what you need to build against" version: contracts, the
 solver integration rules, the workshop/router data models, and the invariants that must not drift.
 
+> **Current-reading note (0.8.0):** prospective v2 passages below are retained as design history.
+> Current shipped status and scope live in [README.md](../README.md),
+> [SCOPE-STATUS.md](SCOPE-STATUS.md), and the latest plan/status amendments. In particular, E9
+> transients are shipped independently of the still-unadopted F2 bundle.
+
 Scope of v2: full 3D workshop (tube routing coupled to physics from day one) + engine line-loss &
 refrigerant-charge model. 2D builder is retained — both views project the **same** graph store.
 
 > Read alongside `ARCHITECTURE.md` (v1 model + module ownership) and `docs/PLAN-v2.md` (full rationale,
-> milestones M0–M5, tier delegation). Where this doc and PLAN-v2 disagree, PLAN-v2 wins.
+> milestones M0–M5, tier delegation). For current status, README, SCOPE-STATUS, contributor
+> guidance, and the latest dated amendments/status records take precedence over older plan prose.
 
 ---
 
@@ -16,12 +22,11 @@ refrigerant-charge model. 2D builder is retained — both views project the **sa
 
 - **Strict SI in engine + store.** Pa, K, J/kg, kg/s, W, m, m³, kg/m³. Display conversion only via
   `src/ui/units.ts`. CoolProp PropsSI is already SI — never convert around it.
-- **Licensing boundary.** Everything is proprietary for now; the **2D frontend may be open-sourced
-  later**. Potential-OSS surface = `src/ui/builder/`, `src/ui/results/`, `src/store/graphTypes.ts`
-  and the type-only engine contracts they consume. **New code in those directories must not import
-  engine internals beyond `src/engine/types.ts` (types only).** Solver knowledge — correlations,
-  numerics, tuning constants — never lives in a UI file. This makes a future OSS split a repo split,
-  not surgery. The 3D workshop, engine, and CHT solvers stay closed.
+- **Licensing and capability boundary.** The repository is proprietary. The 2D frontend remains a
+  possible future OSS surface; solver knowledge never lives in UI files. Shared engine surfaces
+  follow the TypeScript-reference/native-mirror discipline, while approved native-only capability
+  modules follow the canonical-absent and absent-byte-identity rules in `AGENTS.md` /
+  `CLAUDE.md`. Current examples are E9 transient orchestration and E10 SLHX.
 - **Contract files are `[F]`-only** (Fable / integrator tier): `src/engine/types.ts`,
   `src/store/appStore.ts`, `src/store/appStoreTypes.ts`, `src/store/graphActions.ts`,
   `src/store/designFile.ts`, `src/store/plateInput.ts`, `src/store/plateMeshState.ts`,
@@ -357,9 +362,10 @@ analytic `developedLength`. `θ < 2°` ⇒ no bend. Sweep: `TubeGeometry(curve, 
   source of connection truth with the 2D builder. Deleting a tube = deleting the edge.
 - `defaultRoute.ts`: lead-outs + one/two-elbow axis-aligned dogleg at tube-deck height, segment lengths
   ≥ 2× fillet setback; regenerated on part move **while `autoRouted`**.
-- **Collision detection (tube–part / tube–tube) is explicitly out of scope for v2.0** (noted in UI).
-  Min-bend violations are painted red + listed in `TubeInspector` + a compile warning string; they
-  **do not block simulation**.
+- **Collision status.** The original v2.0 baseline excluded collision handling. Since v2.1,
+  auto-routes attempt part avoidance and all routes receive non-blocking tube–part / tube–tube
+  detection with painted and listed conflicts. Manual-route avoidance and part–part detection
+  remain deferred.
 
 ### 4.4 Writeback flow to the engine
 
@@ -425,18 +431,17 @@ RDNA2, 12 GB, ~384 GB/s — CHT solvers are bandwidth-bound; GPU win ≈ 15–30
 |---|---|---|
 | **F0** | v1 (shipped) | 3D solid conduction FDM, uniform manual h, fixed Tsat from the cycle solve. |
 | **F1** | v2.x (CPU f64) | Correlation-coupled plate: per-channel 1D two-phase march (quality, mass flux, ΔP along each channel; parallel-channel flow split for maldistribution) driving **local h(x)** via boiling correlations (Gungor-Winterton / Kandlikar), outer-iterated with the 3D conduction field. Outputs: per-channel exit superheat, dryout-risk flags, channel-by-channel ΔP feeding the suction-line state. Most of the CHT engineering value for cold plates — **no GPU needed**. Shipped as execution epic E1. |
-| **F2** | v3 (the moat) | Coupled 3D-conduction ↔ 1D two-phase flow-network CHT at engineering precision, GPU-accelerated. **WebGPU f32** for live interactive preview (drag a heat source, watch it re-converge), **native sidecar (HIP/Vulkan, f64)** for truth runs + transients (pull-down, load steps). Preview always visually badged as preview; the engineering number always comes from the f64 path. Line model graduates from lumped ΔP (M1) to distributed per-segment ΔP + heat gain. Not started; no kickoff plan exists. |
+| **F2** | unadopted | Future coupled 3D-conduction ↔ 1D two-phase flow-network CHT plus WebGPU f32 live preview. No F2 kickoff exists. Native Vulkan f64 conduction, routed line segments, and E9 native transients shipped independently; they are not evidence that the complete F2 tier shipped. |
 | **F3** | out of scope | Full 3D two-phase CFD. Research-grade; only via academic collaboration if ever. |
 
 **v2 architecture consequences (cheap now, expensive later):**
 
-1. Worker protocol will gain a `SolverBackend` discriminator (`'wasm-cpu' | 'webgpu-preview' |
-   'native-sidecar'`) when M5's WebGPU spike lands — solvers swappable without UI changes.
+1. A WebGPU-capable `SolverBackend` discriminator remains deferred with any future F2 proposal;
+   it is not part of the current worker contract.
 2. Field solvers stay pure modules with typed-array I/O (already true) — the sidecar implements the same
    protocol over IPC.
-3. Desktop shell (Electron or Tauri) is promoted to a **planned v2.x deliverable**: same codebase,
-   pinned Chromium, elevated WebGPU limits, `powerPreference: 'high-performance'`, filesystem access for
-   STL/STEP, and the sidecar mount point.
+3. The shipped native C++20/Vulkan/ImGui application supersedes the earlier Electron/Tauri
+   sidecar concept. It owns native filesystem, GPU, and approved native-only capability surfaces.
 4. Plate data model keeps **channel topology** (not just wetted faces) so E1's per-channel march has
    geometry to walk — preserve void connectivity/labels in `PlateSimResult` rather than discarding them.
 
