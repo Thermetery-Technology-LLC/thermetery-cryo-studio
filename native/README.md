@@ -135,18 +135,14 @@ Recompile manually:
 
 ## CI (see `.github/workflows/ci.yml`)
 
-Two Windows jobs, both compile all targets (volk needs no Vulkan SDK / import lib) and run
-`ctest -LE gpu` (GPU-labeled tests are compiled but executed only locally):
+The workflow is `workflow_dispatch` only and runs one non-blocking Windows portability job:
 
-- **native-msvc** (`ci-msvc` preset): windows-latest preinstalled MSVC — the portability gate
-  (catches GCC-16-isms MSVC rejects). `CRYO_GLSLANG=OFF` (committed .spv).
-- **native-gcc** (`ci-gcc` preset): windows-latest + w64devkit 2.8.0 fetched with retry+SHA256
-  by `scripts/native/fetch-ci-toolchain.ps1` (cached) — exact-local parity. `CRYO_GLSLANG=OFF`.
+- **native-msvc** (`ci-msvc` preset): `windows-latest` with preinstalled MSVC. It compiles the
+  native targets and runs `ctest -LE gpu`, catching MSVC portability failures that the local
+  w64devkit GCC release lane cannot.
 
-Both presets set `CRYO_GLSLANG=OFF`, so **CI needs no glslang** — the build/ctest is green from
-the committed `.spv` and `spirv_current` is SKIPPED. (glslang publishes prebuilt Windows
-binaries only on its rolling `main-tot` release, which cannot be SHA-pinned; the fetch script
-can optionally pull it to enable the drift check, but it is never build- or merge-blocking.)
+The CI preset uses committed SPIR-V with `CRYO_GLSLANG=OFF`; shader drift and GPU execution stay
+in the local release lane.
 
 GPU gates run locally via `scripts/native/run-gpu-gates.ps1` → `validation/reports/gpu-<sha>.json`.
 
