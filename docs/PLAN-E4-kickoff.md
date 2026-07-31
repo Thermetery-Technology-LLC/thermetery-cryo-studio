@@ -1,5 +1,8 @@
 # Cryo Studio — E4 Kickoff: Cold-Plate Lab Upgrades (P1–P4)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Status: CLOSED — adopted 2026-07-07. P1–P4 and the E4 exit review are complete; see the
 companion [status record](design/e4-coldplate-status.md).
 
@@ -28,7 +31,8 @@ march does NOT model these), and charge-driven liquid levels. Reference part:
   (mesh positions are not serialized — only `meshName`, appStore.ts:753).
 - **D-E4-5 Level-from-charge is load-bearing** (M2/P3); M1 user-set level ships first.
   Level-vs-load is quasi-static (load sweeps via a couple.ts-style outer Picard) — the
-  engine is steady-state; transient level dynamics are out of scope for E4.
+  engine was steady-state at E4 adoption; E9 β later shipped dynamic flooded-pool inventory
+  and boil-off. Those later capabilities are outside E4's historical gate record.
 - **D-E4-6 Delegation tiers**: as D-E3-6 ([S]/[O]/[F], stuck-report rule, adversarial
   review before every [F] gate). Worktree lanes reset onto the branch tip first (the
   N7 worktree-base fix is a standing setup step).

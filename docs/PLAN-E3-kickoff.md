@@ -1,5 +1,8 @@
 # Cryo Studio — E3 Kickoff: Native GUI Feature Parity (N5–N8)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Status: CLOSED — adopted 2026-07-06. The completion record is in
 [docs/design/e3-native-parity.md](design/e3-native-parity.md).
 

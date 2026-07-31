@@ -1,5 +1,8 @@
 # Cryo Studio — E1 + E2 Plan: Correlation-Coupled Plate & the Native CHT Moat
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Planned 2026-07-05 via a 3-explorer + 3-Plan-agent panel (designs verified against code at
 `C:\Users\Administrator\cryobench`, HEAD 738681c). This plan supersedes the E2 "Electron shell +
 sidecar" shape in `docs/research/gpu-strategy.md` Lane C — see Decisions below.

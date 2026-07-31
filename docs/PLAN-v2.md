@@ -666,6 +666,19 @@ engine-version bump; goldens untouched). Battery: see the β/γ close commits.
 
 Cryo Studio **0.8.0** was released from `fbbb33f`, including the completed E10
 cap-tube suction-line heat-exchanger model. As of that release, execution epics **E1–E5** and
-**E7–E10** are closed; **E6** remains a draft proposal pending product sign-off. Earlier
+**E7–E10** are closed; **E6** remains an unadopted, unimplemented draft; it is not an execution milestone. Earlier
 amendments preserve their contemporaneous wording and should be read as a decision history, not
 as the current execution queue. See the [0.8.0 release](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f) for the packaged release.
+
+
+## Amendment 2026-07-30 — documentation scope taxonomy
+
+[docs/SCOPE-STATUS.md](SCOPE-STATUS.md) is now the current reading key for scope claims across
+the dated plans. Earlier uses of “out of scope,” “deferred,” “stretch,” and “droppable” describe
+the relevant epic at adoption unless a current status record explicitly marks a durable product,
+safety, physics, or licensing boundary. They are not the current roadmap.
+
+The ledger records later supersessions without rewriting the original decisions: v2.1 collision
+handling, E8 meshed-IHS work, and E9 transient/dynamic-pool/experimental-film work all reopened
+earlier exclusions. E6 remains design work only; any field inverse-identification or narrower
+lab-calibration successor requires a separate adoption decision.

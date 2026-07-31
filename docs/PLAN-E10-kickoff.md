@@ -1,5 +1,8 @@
 # Cryo Studio — E10 Kickoff: Cap-Tube Suction-Line HX Effectiveness Model (α–γ)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Status: CLOSED — proposed 2026-07-27; adopted same day (user directive "Finish E10 alpha");
 **α closed 2026-07-27 with three recorded amendments (see "α amendments" below); β and γ
 closed 2026-07-28 (user directive "proceed with both beta and gamma") with two β amendments,
@@ -211,10 +214,13 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
   in-house rig). The only γ item not deliverable without a measured dataset; it also settles
   the π11 typographical question from the original source.
 
-## Out of scope (explicitly)
+## Epic boundary at adoption
 
-Web engine twin (open-core split holds); TXV-system suction-line HX (different device, own
-epic if wanted); transient (E9) interaction; any change to the adiabatic base correlation.
+- **Current policy boundary:** no web-engine twin while the approved native-only capability
+  exception holds.
+- **Deferred integration:** E9 transient runs do not yet apply the native SLHX model.
+- **Separate forward-model work:** a TXV suction-line HX and any change to the adiabatic base
+  cap-tube correlation require their own proposal, validation, and compatibility decision.
 
 ## Risks (mitigations of record)
 

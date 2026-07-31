@@ -6,26 +6,30 @@ thermodynamic solve backed by CoolProp, and analyze cold plates / evaporators im
 (STL) against spatially resolved heat loads. Engine and store are strict SI; unit conversion is
 isolated to the presentation layer.
 
-Two mirrored implementations ship from this repo, kept in lockstep field-for-field:
+The web and native applications share a mirrored solver baseline, with documented native-only
+capability exceptions:
 
 - **Web** (`src/`) — Vite + React 19 + TypeScript, zustand, React Flow, three.js. The 2D graph
   builder, the 3D "workshop" scene, the cycle/plate solvers, and CoolProp (WASM) all run in a
   Web Worker.
 - **Native** (`native/`) — a self-contained C++20 / Vulkan / Dear ImGui Windows desktop app
-  (`cryostudio.exe`, Track C). It opens the same design files as the web app and runs the same
-  solves natively: a Workshop 3D view, a Builder canvas, a Plate Lab (channels + flooded pool +
+  (`cryostudio.exe`, Track C). It opens the same design files as the web app and runs the mirrored solver baseline plus approved native-only
+  capabilities: a Workshop 3D view, a Builder canvas, a Plate Lab (channels + flooded pool +
   mesh import), and a Results view with a hand-rolled P-h diagram. Every native feature is
   gated by ctests comparing its output against web-generated goldens within numeric tolerance —
   see [`native/README.md`](native/README.md) and
   [`native/apps/cryostudio/README.md`](native/apps/cryostudio/README.md) for the build and the
   full UI surface.
 
-The web engine is the source of truth: physics lands web-first with tests/goldens, then is
-transliterated 1:1 into the native libs keeping the exact same arithmetic (never simplified —
-FP parity is gated). See `CLAUDE.md` for the full mirror-discipline contract.
+For shared surfaces, the web TypeScript engine is the reference baseline: physics lands web-first
+with tests/goldens, then is transliterated 1:1 into native libraries with the same arithmetic.
+Approved native-only capability modules—currently E9 transient orchestration and E10 SLHX—follow
+the canonical-absent and absent-byte-identity rules in `AGENTS.md` / `CLAUDE.md`.
 
 ## Architecture
 
+- [`docs/SCOPE-STATUS.md`](docs/SCOPE-STATUS.md) — current scope and supersession ledger; use it
+  to interpret “out of scope” and “deferred” language in dated plans.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — the v1 engine: 2D graph builder, steady-state cycle
   solver, and a uniform-h cold-plate FDM lab.
 - [`docs/ARCHITECTURE-v2.md`](docs/ARCHITECTURE-v2.md) — the v2 additions: the 3D workshop
@@ -65,7 +69,8 @@ All adopted execution epics are closed:
   warnings. It shipped in **[0.8.0](https://github.com/Thermetery-Technology-LLC/thermetery-cryo-studio/releases/tag/v0.8.0-fbbb33f)**.
 
 **E6** (inverse system identification — fitting the cycle solver to a measured operating point)
-is a **draft proposal pending product sign-off**, not an active execution milestone.
+is an **unadopted, unimplemented draft**, not an active execution milestone. Its safety and
+identifiability boundaries are summarized in [the scope ledger](docs/SCOPE-STATUS.md).
 
 Three release batches also landed on their own ledgers: **0.4.x** (correctness + 3D-view
 polish, pool-boiling burnout feasibility), **0.5.x** (coupled solve-for-power honoring loop
@@ -93,8 +98,7 @@ npm run build                 # tsc -b && vite build
 Native — see [`native/README.md`](native/README.md) for the full build (the only local
 compiler on this box is w64devkit GCC; MSVC-only steps are CI-only) and
 [`native/apps/cryostudio/README.md`](native/apps/cryostudio/README.md) for running the app.
-Local `ctest` + `vitest` are the gates of record; cloud CI is a non-blocking weekly canary
-(manual dispatch only).
+Local `ctest` + `vitest` are the gates of record; cloud CI is a manually dispatched, non-blocking portability canary.
 
 ## Layout
 

@@ -2,8 +2,9 @@
 
 This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
 
-Cryo Studio: a refrigeration-system builder + steady-state simulator (vapor-compression cycles
-via CoolProp, plus a voxel/FDM cold-plate solver for CAD-imported evaporators). Two mirrored
+Cryo Studio: a refrigeration-system builder + steady-state cycle and transient thermal simulator
+(vapor-compression cycles via CoolProp, plus a voxel/FDM cold-plate solver for CAD-imported
+evaporators). Two
 implementations ship from this repo: the web app (Vite + React 19 + TS, `src/`) and a native
 C++20/Vulkan/ImGui app (`native/`). Architecture docs: `ARCHITECTURE.md` (v1 engine),
 `docs/ARCHITECTURE-v2.md` (workshop/line-loss, cross-cutting rules).
@@ -75,10 +76,10 @@ collapse `(1 - X) / 8` to a decimal — exact FP parity is gated). UI panels
 byte-verbatim and field-for-field. Every change to a mirrored file needs its twin in the same
 commit.
 
-**Open-core exception (native-only features).** The web engine is the intended open-source
-core; the native app is a proprietary wrapper. A feature may therefore ship NATIVE-ONLY with
-no web twin, which is the one sanctioned way to break "physics lands web-first". Such a
-feature must:
+**Native-only capability exception.** The repository is proprietary. On shared surfaces the
+TypeScript engine is the mirrored-reference baseline; the native application may also carry
+approved closed-only capability modules with no executable web twin. This is the one sanctioned
+way to break "physics lands web-first". Such a feature must:
 
 - be **inert when absent** — with the field unset, native results stay byte-identical to the
   web engine, so every web-authored design still evaluates the same on both sides (no
@@ -93,6 +94,10 @@ and re-saved on the web loses them. That is deliberate, not a bug to fix on the 
 
 Native-only features (recorded, accepted):
 
+- **E9 transient orchestration**: the web engine mirrors the backward-Euler conduction primitive
+  and preserves the transient design block without executing it. Native owns the transient march,
+  dynamic flooded-pool inventory / boil-off, quasi-static and reduced-order loop behavior, and
+  the EXPERIMENTAL film/transition-boiling stage.
 - **Cap-tube suction-line heat exchange** (`lengthHX`, PR #18 follow-up): plumbed end-to-end
   and, as of E10α, MODELED — a signed counterflow ε-NTU closure in `evalCycleCore` heats the
   suction gas and subcools the tube inlet (single `kSlhxUAPerMeter` constant, effectiveness-
@@ -146,8 +151,10 @@ tolerance-gated off-platform); `modules/` are per-module port fixtures. Adding a
 author the case JSON, `npm run goldens:gen` (writes only missing expected files), bump the
 count guard in `src/engine/validation/goldens.test.ts`, extend
 `native/libs/plate/tests/system_test.cpp` (its `buildInput` parses fields explicitly) or the
-cycle equivalent, and note `apps/cryoparity` dispatches by caseId prefix (`cycle-*`,
-`plate-e0-*`, `plate-e1-*`). Numeric changes require bumping `CYCLE_ENGINE_VERSION` /
+cycle equivalent, and add an entry to `validation/golden/native-ownership.json`. The ownership
+manifest assigns each case either to the aggregate `cryoparity` runner or to a named specialized
+native ctest; missing, extra, or unresolved ownership fails closed. Numeric changes require bumping
+`CYCLE_ENGINE_VERSION` /
 `E1_ENGINE_VERSION` in the same commit and regenerating. `validation/` changes must be
 additive-only within an epic. Bench/measured-data comparisons run through
 `npm run bench:validate` (fail-closed CSV harness, `docs/validation.md`).
@@ -159,12 +166,13 @@ additive-only within an epic. Bench/measured-data comparisons run through
   square solver (`solverUtils.ts`; the unknown↔residual index pairing is load-bearing for the
   bisection fallback). Cap-tube systems add superheat as a third unknown. `computeCharge` and
   everything in `report.ts` are decoration-time only — nothing there runs inside residuals.
-  `plate/` voxelizes an STL, then solves 7-point FDM conduction (Jacobi-PCG in `fdm.ts`) in
-  one of three branches: E0 uniform-h, E1 coupled channels (Robin sets from a boiling closure,
-  damped-Picard outer loop, `channels/couple.ts`), E4 flooded pool. All three share
-  `finalizeResult` for post-processing/decorations. Props come from CoolProp (WASM in the
-  browser worker, submodule natively); the worker owns props (`src/engine/worker/`,
-  mirrored by `SolverThread` + `channelsPrep` natively).
+  `plate/` voxelizes an STL and solves 7-point FDM conduction (Jacobi-PCG in `fdm.ts`).
+  Its dispatcher covers uniform-h, two-phase, single-phase, and supercritical channel closures;
+  flooded-pool and bath modes; TEC composition; meshed-IHS/contact decoration; and solve-for
+  orchestration. Shared post-processing runs through `finalizeResult`. The web mirrors the
+  backward-Euler primitive; native `libs/plate/src/transient.cpp` owns E9 orchestration.
+  Props come from CoolProp (WASM in the browser worker, submodule natively); the worker owns props
+  (`src/engine/worker/`, mirrored by `SolverThread` + `channelsPrep` natively).
 - **Store** (`src/store/appStore.ts`): design-file v5 serialize/load; `PLATE_FILE_KEYS` adopts
   the plate section (the `load` key rides raw — new HeatSourceRect fields round-trip without
   store changes). Native mirror: `libs/core/src/design_file.cpp` (reads via ADL adapters) +

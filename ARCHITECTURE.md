@@ -1,5 +1,10 @@
 # Cryo Studio (formerly CryoBench) — Architecture
 
+> **Scope:** This file preserves the web-v1 architecture baseline. For the current shipped
+> product, dual-engine and native-only capability rules, and present scope, read
+> [README.md](README.md), [docs/ARCHITECTURE-v2.md](docs/ARCHITECTURE-v2.md), and
+> [docs/SCOPE-STATUS.md](docs/SCOPE-STATUS.md).
+
 A web-based refrigeration system builder + faithful simulator ("PC Building Simulator for HVAC/phase-change").
 Users assemble vapor-compression systems from parts (manually parameterized), run a steady-state
 thermodynamic solve backed by CoolProp (WASM), and analyze cold plates / evaporators imported from CAD (STL)

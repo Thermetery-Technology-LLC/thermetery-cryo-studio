@@ -1,5 +1,9 @@
 # Cryo Studio — E6 Kickoff: Inverse HVAC System Identification (α–ε)
 
+> **Proposal status.** E6 is an unadopted, unimplemented draft—not a committed milestone.
+> Its exclusions record proposal-stage safety and identifiability boundaries. See
+> [Scope status](SCOPE-STATUS.md).
+
 Status: DRAFT — proposed 2026-07-10, pending user sign-off. Upgraded from the 2026-07-10 STUB
 (split out of the E5 kickoff, where it was briefly drafted as milestone δ) after a scoping
 pass against the engine, then revised the same day against a three-lane adversarial review
@@ -504,7 +508,7 @@ else is floor-limited by the correlation class.
   execution is external — not an epic-exit blocker) and records where the factor lives;
   web/native parity re-run green; engine constants byte-untouched.
 
-## Out of scope (explicitly)
+## Proposal boundary (v1)
 
 - **Fault diagnosis** (leak detection, compressor wear trending) and **transient/pull-down
   identification** — this epic targets steady-state parameter estimation of a *working*

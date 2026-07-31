@@ -1,5 +1,8 @@
 # Cryo Studio — E8 Kickoff: Meshed IHS (spreading-resolved contact stacks)
 
+> **Historical scope note.** Exclusions and deferrals below describe this plan at adoption,
+> not the current roadmap. See [Scope status](SCOPE-STATUS.md) for their present disposition.
+
 Status: CLOSED — adopted 2026-07-17; phases α–γ are complete. The original Revision 1
 adversarial-plan-review record (4 BLOCKER + 8 MAJOR findings folded) remains below.
 Reopens the spatially-resolved-IHS question that PLAN-E5-kickoff.md explicitly kept out of scope,
@@ -234,7 +237,7 @@ gating the mode.
   manifest additions.
 - **Gate β**: full battery, string parity, adversarial review, live check in both apps.
 
-## Out of scope (explicitly)
+## Current residual boundary
 
 Multi-material FDM (different-k IHS, meshed TIM layers); multiple slabs; the measured-A_eff
 spread ratio (recorded upgrade, D-E8-4); vapor-chamber/heat-pipe lids (anisotropic k).
