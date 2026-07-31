@@ -531,6 +531,7 @@ function runNpmHalf(root) {
  * @property {string} licenseFile
  * @property {string} scope
  * @property {boolean} [mplAcknowledged]
+ * @property {string} [sourceUrl]
  * @property {string} [notes]
  */
 
@@ -631,14 +632,17 @@ function runNativeHalf(root) {
       } else if (bucket === 'deny') {
         violations.push(`${label}: denied license "${detail}"`);
       } else if (bucket === 'flag') {
-        if (entry.mplAcknowledged === true) {
-          notices.push(
-            `${label}: flagged license "${detail}" — acknowledged (mplAcknowledged: true). ` +
-              'Ensure distribution obligations (source availability / notice) are met.',
-          );
-        } else {
+        if (entry.mplAcknowledged !== true) {
           violations.push(
             `${label}: flagged license "${detail}" requires "mplAcknowledged": true in the MANIFEST entry`,
+          );
+        } else if (typeof entry.sourceUrl !== 'string' || entry.sourceUrl.trim() === '') {
+          violations.push(
+            `${label}: flagged license "${detail}" requires a non-empty "sourceUrl" for executable distribution`,
+          );
+        } else {
+          notices.push(
+            `${label}: flagged license "${detail}" — acknowledged; covered source: ${entry.sourceUrl}`,
           );
         }
       }
