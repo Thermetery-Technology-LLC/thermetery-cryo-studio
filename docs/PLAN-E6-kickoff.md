@@ -1,5 +1,9 @@
 # Cryo Studio — E6 Kickoff: Inverse HVAC System Identification (α–ε)
 
+> **Proposal status.** E6 is an unadopted, unimplemented draft—not a committed milestone.
+> Its exclusions record proposal-stage safety and identifiability boundaries. See
+> [Scope status](SCOPE-STATUS.md).
+
 Status: DRAFT — proposed 2026-07-10, pending user sign-off. Upgraded from the 2026-07-10 STUB
 (split out of the E5 kickoff, where it was briefly drafted as milestone δ) after a scoping
 pass against the engine, then revised the same day against a three-lane adversarial review
