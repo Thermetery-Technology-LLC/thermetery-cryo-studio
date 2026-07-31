@@ -1,8 +1,24 @@
-Copyright (c) 2026 Thermetery Technology Co., Limited. All rights reserved.
+CONFIDENTIAL — PROPRIETARY SOFTWARE
 
-This software and its source code are proprietary. No license is granted to use,
-copy, modify, distribute, or create derivative works of any part of this
-repository without prior written permission from the copyright holder.
+Copyright (c) 2026 Thermetery Technology LLC. All rights reserved.
 
-(A future release may open-source the 2D builder frontend under a separate
-license; until such a release is published, no such grant exists.)
+Except for separately identified third-party components, this repository and
+its nonpublic contents are confidential and proprietary to Thermetery
+Technology LLC. They include source code, algorithms, models, calibration
+data, design files, documentation, and technical know-how that may qualify as
+trade secrets under the Nevada Uniform Trade Secrets Act (NRS Chapter 600A)
+and the federal Defend Trade Secrets Act (18 U.S.C. §§ 1836–1839).
+
+No license or other right is granted to use, copy, reproduce, modify,
+distribute, disclose, publicly display, sublicense, or create derivative
+works from any proprietary portion of this repository without Thermetery's
+prior written authorization. Authorized access does not waive confidentiality
+or trade-secret protection and does not, by itself, grant any license.
+
+Third-party components remain governed by their respective licenses. See
+native/third_party/MANIFEST.json and the THIRD-PARTY-NOTICES.txt included with
+distributed native packages. Nothing in this notice limits rights granted
+under those third-party licenses.
+
+A future release may open-source the 2D builder frontend under a separate
+license. Until Thermetery publishes such a release, no such grant exists.
