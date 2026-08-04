@@ -20,13 +20,21 @@ refrigerant-charge model. 2D builder is retained — both views project the **sa
 
 ## 0. Cross-cutting rules (do not violate)
 
+> **Amendment 2026-08-04 (user decision):** the two-engine mirror discipline is permanently
+> retired in favor of the **open core / closed native** model — the web core (`src/`) will be
+> open-sourced; the native app stays closed and diverges freely. Mirror/parity language in this
+> document (native-mirror discipline, byte-verbatim twins, cross-engine parity gates, tessellator
+> pinning) is historical. The binding statement of what survives (per-engine determinism,
+> design-file read compatibility, gates of record) lives in `CLAUDE.md` § "Open core / closed
+> native" and `docs/PLAN-v2.md` Amendment 2026-08-04.
+
 - **Strict SI in engine + store.** Pa, K, J/kg, kg/s, W, m, m³, kg/m³. Display conversion only via
   `src/ui/units.ts`. CoolProp PropsSI is already SI — never convert around it.
-- **Licensing and capability boundary.** The repository is proprietary. The 2D frontend remains a
-  possible future OSS surface; solver knowledge never lives in UI files. Shared engine surfaces
-  follow the TypeScript-reference/native-mirror discipline, while approved native-only capability
-  modules follow the canonical-absent and absent-byte-identity rules in `AGENTS.md` /
-  `CLAUDE.md`. Current examples are E9 transient orchestration and E10 SLHX.
+- **Licensing and capability boundary.** The web core (`src/`) is the open-source surface
+  (open-sourcing imminent); the native app (`native/`) is the closed-source product and may
+  diverge freely (Amendment 2026-08-04 above — the former native-mirror discipline and
+  native-only-exception rules are retired). Solver knowledge never lives in UI files, on either
+  side.
 - **Contract files are `[F]`-only** (Fable / integrator tier): `src/engine/types.ts`,
   `src/store/appStore.ts`, `src/store/appStoreTypes.ts`, `src/store/graphActions.ts`,
   `src/store/designFile.ts`, `src/store/plateInput.ts`, `src/store/plateMeshState.ts`,
