@@ -3077,6 +3077,164 @@ void ihsBlockRoundTrips() {
   }
 }
 
+// Open-core compatibility: editing a modeled native plate field must not destructively rewrite
+// extensions the native app does not model. This exercises all three preservation levels, nested
+// modeled objects, plus source deletion/reordering through the label-first matching policy.
+void unknownPlateKeysSurviveKnownEdits() {
+  const std::string authored = R"json({
+    "version": 5,
+    "app": "cryo-studio",
+    "nodes": [],
+    "edges": [],
+    "plate": {
+      "hCoolant": 250,
+      "foreignPlate": {"owner": "web-next", "keep": [1, true]},
+      "material": {
+        "name": "Copper",
+        "k": 390,
+        "foreignMaterial": {"temper": "H02"}
+      },
+      "load": {
+        "foreignLoad": {"extensionVersion": 7},
+        "sources": [{
+          "x": 0,
+          "y": 0,
+          "w": 0.01,
+          "d": 0.01,
+          "power": 100,
+          "label": "first",
+          "foreignSource": {"calibration": "first"},
+          "vendorHint": "retain-first"
+        }, {
+          "x": 0.02,
+          "y": 0,
+          "w": 0.01,
+          "d": 0.01,
+          "power": 200,
+          "label": "second",
+          "foreignSource": {"calibration": "second"},
+          "vendorHint": "retain-second",
+          "tec": {
+            "qMax": 20,
+            "dtMax": 60,
+            "iMax": 4,
+            "vMax": 10,
+            "thRef": 300,
+            "current": 2,
+            "foreignTec": "keep-tec"
+          },
+          "powerProfile": {
+            "breakpoints": [{
+              "tS": 0,
+              "powerW": 200,
+              "foreignBreakpoint": "keep-breakpoint"
+            }],
+            "foreignPowerProfile": {"keep": "profile-extension"}
+          }
+        }]
+      },
+      "channels": {
+        "enabled": false,
+        "foreignChannels": {"owner": "web-next"},
+        "inlet": {
+          "shape": "box",
+          "min": [0, 0, 0],
+          "max": [0.01, 0.01, 0.01],
+          "foreignPort": "keep-port"
+        }
+      },
+      "transient": {
+        "durationS": 20,
+        "foreignTransient": "keep-transient",
+        "step": {
+          "dtMaxS": 0.5,
+          "foreignStep": {"keep": true}
+        },
+        "frames": {
+          "keepPeak": true,
+          "foreignFrames": ["keep"]
+        }
+      },
+      "meshImport": {
+        "foreignMeshImport": {"keep": "mesh-extension"}
+      }
+    }
+  })json";
+
+  AppState state;
+  const auto loaded = state.loadDesign(authored);
+  check(loaded.ok, "unknown-key preservation: authored design loads", loaded.error);
+  check(state.plate.load.sources.size() == 2,
+        "unknown-key preservation: modeled sources were reified");
+  if (!loaded.ok || state.plate.load.sources.size() != 2) return;
+
+  // Delete the first source. The second's unique label must select its original document node,
+  // so its foreign source fields do not become attached to (or disappear with) the first source.
+  state.plate.hCoolant = 321.0;
+  state.plate.load.sources.erase(state.plate.load.sources.begin());
+  state.plate.load.sources[0].power = 222.0;
+  const nlohmann::json saved = nlohmann::json::parse(state.serializeDesign());
+  const nlohmann::json& plate = saved.at("plate");
+  const nlohmann::json& savedSource = plate.at("load").at("sources").at(0);
+  check(plate.at("hCoolant") == 321.0,
+        "unknown-key preservation: modeled plate field updates");
+  check(savedSource.at("label") == "second" && savedSource.at("power") == 222.0,
+        "unknown-key preservation: deletion keeps the surviving modeled source");
+  check(savedSource.at("foreignSource") ==
+            nlohmann::json::parse(R"({"calibration":"second"})"),
+        "unknown-key preservation: deletion retains the surviving source extension");
+  check(savedSource.at("vendorHint") == "retain-second",
+        "unknown-key preservation: deletion retains source scalar extension");
+  check(savedSource.at("tec").at("foreignTec") == "keep-tec",
+        "unknown-key preservation: nested TEC extension survives");
+  check(savedSource.at("powerProfile").at("foreignPowerProfile") ==
+            nlohmann::json::parse(R"({"keep":"profile-extension"})"),
+        "unknown-key preservation: nested power-profile extension survives");
+  check(savedSource.at("powerProfile").at("breakpoints").at(0).at("foreignBreakpoint") ==
+            "keep-breakpoint",
+        "unknown-key preservation: nested breakpoint extension survives");
+
+  check(plate.at("foreignPlate") ==
+            nlohmann::json::parse(R"({"owner":"web-next","keep":[1,true]})"),
+        "unknown-key preservation: plate extension survives");
+  check(plate.at("material").at("foreignMaterial") ==
+            nlohmann::json::parse(R"({"temper":"H02"})"),
+        "unknown-key preservation: material extension survives");
+  check(plate.at("load").at("foreignLoad") ==
+            nlohmann::json::parse(R"({"extensionVersion":7})"),
+        "unknown-key preservation: load extension survives");
+  check(plate.at("channels").at("foreignChannels") ==
+            nlohmann::json::parse(R"({"owner":"web-next"})"),
+        "unknown-key preservation: channels extension survives");
+  check(plate.at("channels").at("inlet").at("foreignPort") == "keep-port",
+        "unknown-key preservation: port extension survives");
+  check(plate.at("transient").at("foreignTransient") == "keep-transient",
+        "unknown-key preservation: transient extension survives");
+  check(plate.at("transient").at("step").at("foreignStep") ==
+            nlohmann::json::parse(R"({"keep":true})"),
+        "unknown-key preservation: transient step extension survives");
+  check(plate.at("transient").at("frames").at("foreignFrames") ==
+            nlohmann::json::parse(R"(["keep"])"),
+        "unknown-key preservation: transient frames extension survives");
+  check(plate.at("meshImport").at("foreignMeshImport") ==
+            nlohmann::json::parse(R"({"keep":"mesh-extension"})"),
+        "unknown-key preservation: mesh-import extension survives");
+
+  // Reordering unique labels must move the extension with its source rather than with the slot.
+  AppState reordered;
+  const auto reorderLoaded = reordered.loadDesign(authored);
+  check(reorderLoaded.ok, "unknown-key preservation: reorder fixture loads", reorderLoaded.error);
+  if (!reorderLoaded.ok || reordered.plate.load.sources.size() != 2) return;
+  std::swap(reordered.plate.load.sources[0], reordered.plate.load.sources[1]);
+  const nlohmann::json reorderSaved = nlohmann::json::parse(reordered.serializeDesign());
+  const nlohmann::json& reorderedSources = reorderSaved.at("plate").at("load").at("sources");
+  check(reorderedSources.at(0).at("label") == "second" &&
+            reorderedSources.at(0).at("vendorHint") == "retain-second" &&
+            reorderedSources.at(1).at("label") == "first" &&
+            reorderedSources.at(1).at("vendorHint") == "retain-first",
+        "unknown-key preservation: unique labels carry source extensions through a reorder");
+}
+
 void run() {
   const fs::path designsDir = validationRoot() / "designs";
   check(fs::exists(designsDir), "validation/designs exists", designsDir.string());
@@ -3102,6 +3260,7 @@ void run() {
   v5SchemaRoundTrips();
   commandedChargeRoundTrips();
   ihsBlockRoundTrips();
+  unknownPlateKeysSurviveKnownEdits();
   bathUiKeysRoundTrip();
   bathLoopEmitAndCoercion();
   supercriticalPhaseRoundTrips();
