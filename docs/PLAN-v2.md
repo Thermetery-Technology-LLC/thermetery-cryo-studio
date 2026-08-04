@@ -709,3 +709,30 @@ one-point inverse-HVAC proposal is superseded. Charge estimation and fault attri
 non-claims; physical-length inference requires known bore, independently measured mass flow, oil
 status, and complete in-envelope geometry/context. Eq. (11.2) quality-inlet use is
 forward/compare-only. E6 remains unadopted design work, not an unshipped milestone.
+
+## Amendment 2026-08-04 — mirror discipline retired: open core / closed native (user decision)
+
+The two-engine mirror discipline (TypeScript-reference / native-mirror, physics-lands-web-first,
+byte-verbatim UI twins, twin commits) is **permanently retired**. Business model of record: the
+web core (`src/`) will be open-sourced soon; the native app (`native/`) remains closed-source for
+the foreseeable future, shipping performance updates and features on its own roadmap. The
+"native-only capability exception" machinery is dissolved — native work no longer needs an
+exception to diverge; the E9/E10-SLHX records stand as history.
+
+Survives, per-engine: design-file read compatibility (native keeps reading web-authored v5 files;
+its document-preserving writer keeps unknown keys), per-engine determinism rules (grep guards,
+`-ffp-contract=off`, fixed-shape reductions, canonical JSON, absent ⇒ byte-identical), web goldens
+as the web gate and the native ctest battery as the native gate, SI-only engine/store tiers, and
+"solver knowledge never in UI files."
+
+Retired as policy, with **gate-code removal deferred to a dismantlement epic** (until it lands,
+existing parity gates must be kept green but not extended): cross-engine warning parity,
+`--check-spec` parity as a gate, the `native-ownership.json` manifest, vertex-for-vertex three.js
+tessellator pinning, byte-pinned formatter twins, `goldens:modules` as a cross-engine promise.
+
+Binding text: `CLAUDE.md` / `AGENTS.md` § "Open core / closed native";
+`docs/ARCHITECTURE-v2.md` §0 amendment note. Game epic under the new model: E11
+(`docs/PLAN-E11-kickoff.md`, drafted this date). NVIDIA SIGGRAPH-2026 ov* libraries
+(ovstage/ovrtx/ovui/ovstream) were evaluated for the game layer and rejected
+(NVIDIA-proprietary license, pre-release AS-IS, RTX-hardware lean, w64devkit toolchain mismatch);
+OpenUSD-the-format is kept as an optional one-way `--dump-usda` export in E11δ.
