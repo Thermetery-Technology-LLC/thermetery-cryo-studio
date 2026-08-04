@@ -1,8 +1,9 @@
 # Cryo Studio — native (Track C)
 
-The native implementation is the C++20/Vulkan/Dear ImGui desktop app together with its
-thermodynamic, cycle, CHT, and validation libraries. It opens the same design files as the web
-application, mirrors applicable solver surfaces, and supplies release-gated parity checks.
+The native implementation is the closed C++20/Vulkan/Dear ImGui desktop product together with its
+thermodynamic, cycle, CHT, and validation libraries. It reads web-authored v5 design files,
+preserves unmodelled document keys, and owns its physics, performance work, and feature roadmap
+independently from the open web core.
 As of Cryo Studio 0.8.0 (`fbbb33f`), the native app, cycle, plate, and E10 SLHX components are
 shipped.
 
@@ -44,26 +45,29 @@ Vulkan-Headers 1.4.356. There is **no MSVC and no Vulkan SDK** locally.
 PowerShell:
 
 ```powershell
-$env:PATH = "C:\Users\Administrator\tools\native-toolchain\w64devkit\bin;" + $env:PATH
-$env:CRYO_TOOLCHAIN_ROOT = "C:\Users\Administrator\tools\native-toolchain"
+$env:PATH = "D:\cryo-toolchain\w64devkit\bin;" + $env:PATH
+$env:CRYO_TOOLCHAIN_ROOT = "D:\cryo-toolchain"
 cd native
-cmake --preset dev-w64devkit
-ninja -C build\dev-w64devkit
-ctest --test-dir build\dev-w64devkit --output-on-failure
+cmake --preset dev-w64devkit-full
+ninja -C build\dev-w64devkit-full
+ctest --test-dir build\dev-w64devkit-full --output-on-failure
 ```
 
 Expected: the configured targets build and `ctest` runs the full registered suite. The smoke
 binary reports the available Vulkan device capabilities; the native app and parity checks are
 built when their configured dependencies are enabled.
 
-`CRYO_TOOLCHAIN_ROOT` (env) overrides the toolchain root; it defaults to the box path above.
-Presets: `dev-w64devkit` (Release), `dev-w64devkit-debug` (Debug).
+`CRYO_TOOLCHAIN_ROOT` is authoritative; scripts and presets derive tool paths from it.
+`dev-w64devkit-full` is the CoolProp-enabled app preset. The lighter
+`dev-w64devkit` and debug variants remain useful for narrower library work.
 
-## Release parity check (`cryoparity`)
+## Transitional parity tooling (`cryoparity`)
 
-`apps/cryoparity` is the parity-ledger CLI a release manager runs before tagging: it executes
+`apps/cryoparity` is the legacy parity-ledger CLI. The current local release script still executes
 the **entire** native-vs-golden parity battery in one invocation and emits a deterministic,
-machine-readable ledger. It is the native analogue of the web validation story.
+machine-readable ledger, so keep it green until the dismantlement epic removes or repurposes it.
+It is no longer a permanent cross-engine product promise: native determinism and native ctests are
+the durable gates, while web goldens gate the web engine.
 
 It iterates every ownership entry for the system goldens under `validation/golden/cases/`.
 Aggregate cycle and E0 cases run directly; specialized component, plate, and transient cases are
@@ -148,4 +152,5 @@ GPU gates run locally via `scripts/native/run-gpu-gates.ps1` → `validation/rep
 
 > GitHub Actions is a non-blocking portability canary. The release gate is run locally with
 > `scripts/native/release.ps1`: a clean-clone build, the full `ctest` suite (including GPU
-> coverage where available), GPU gates, and CPU/GPU `cryoparity` determinism checks.
+> coverage where available), GPU gates, and the currently transitional CPU/GPU `cryoparity`
+> checks.

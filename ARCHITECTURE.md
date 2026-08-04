@@ -1,7 +1,7 @@
 # Cryo Studio (formerly CryoBench) — Architecture
 
 > **Scope:** This file preserves the web-v1 architecture baseline. For the current shipped
-> product, dual-engine and native-only capability rules, and present scope, read
+> product, open-core / closed-native boundary, and present scope, read
 > [README.md](README.md), [docs/ARCHITECTURE-v2.md](docs/ARCHITECTURE-v2.md), and
 > [docs/SCOPE-STATUS.md](docs/SCOPE-STATUS.md).
 
@@ -53,17 +53,14 @@ final report instead of editing it. **Never run `npm install`** — all dependen
 | `src/engine/plate/channels/` | plate agent | E1 per-channel two-phase march (label/geodesic/satTable/correlations/march/flowSplit/hField/couple); march/split/couple/wall-flux are [F]-tier — see `docs/ARCHITECTURE-v2.md` §7 |
 | `src/engine/cycle/lineSegments.ts` | cycle agent | Distributed line-segment march (E2 Track B; [F], splices into the fixed two-pass) |
 | `src/engine/validation/` + `validation/` | validation lane | Parity gates, bench agreement harness, golden fixtures ([F] spec / [O] impl) |
-| `native/` | native agent | C++20 + Vulkan + Dear ImGui program (workshop + CHT lab); TS engine is the golden reference — see `docs/ARCHITECTURE-v2.md` §7–8 |
+| `native/` | native agent | Closed C++20 + Vulkan + Dear ImGui product (workshop + CHT lab); reads web-authored v5 designs but owns its solver roadmap and gates — see `docs/ARCHITECTURE-v2.md` §0, §7–8 |
 
-**Licensing boundary (v2).** Everything is proprietary for now, but the **2D frontend may be
-open-sourced later**. Potential-OSS surface = `src/ui/builder/`, `src/ui/results/`,
-`src/store/graphTypes.ts`, and the type-only engine contracts they consume. **New code in those
-directories must not import engine internals beyond `src/engine/types.ts` (types only)** — solver
-knowledge (correlations, numerics, tuning constants) never lives in a UI file. This keeps a future OSS
-split a repo split, not surgery. The 3D workshop (`src/ui/workshop/`), engine, and CHT solvers stay
-closed. See `docs/ARCHITECTURE-v2.md` for the full v2 architecture (line-loss contract, workshop/router
-data models, renderer decision, and the F0–F3 fidelity ladder — not to be confused with the E1/E2/E3
-execution epics of the same numbers; see that doc's §6 naming note).
+**Licensing and capability boundary (amended 2026-08-04).** The complete web app and TypeScript
+engine under `src/` are the designated open-source core. The native application under `native/`
+remains closed and may diverge. Solver knowledge still never lives in UI files. Cross-product
+obligations are limited to native read-compatibility with web-authored v5 designs and preservation
+of unknown document keys; determinism and golden gates are per engine. See
+`docs/ARCHITECTURE-v2.md` §0 for the policy of record.
 
 ## Simulation model (v1)
 

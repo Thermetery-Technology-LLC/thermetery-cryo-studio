@@ -2,8 +2,8 @@
 
 Campaign how-to: ../docs/validation.md
 
-Committed golden fixtures that pin the Cryo Studio engine's numeric output, and
-the tolerance-gate metadata the native truth backend re-validates against. This
+Committed golden fixtures that pin the web engine's numeric output. Legacy
+cross-engine tolerance metadata remains while the retired parity machinery is dismantled. This
 is the M10.1 ledger (design `docs/design/v3alpha-m10-m11.md` §1); the bench
 harness (`validation/bench/`) and the prose how-to (`docs/validation.md`) land
 with M10.2/M10.3.
@@ -16,7 +16,7 @@ validation/
   golden/
     cases/<caseId>.json                  # hand-authored inputs + tolerance-gate metadata
     expected/wasm-cpu/<caseId>.json      # machine-generated canonical results (one truth backend)
-    native-ownership.json                # fail-closed caseId → primary native ctest ownership
+    native-ownership.json                # transitional legacy native-test ownership
 ```
 
 `expected/**` is marked `-diff linguist-generated=true` in `.gitattributes`: the
@@ -54,13 +54,18 @@ The demo-system cases are bootstrapped (once, when missing) by
 the store's default ambient attached — byte-for-byte the spec the native app's
 `beginRunCycle()` must produce from an untouched demo.
 
-## Native ownership
+## Transitional native ownership
 
 `golden/native-ownership.json` assigns every system case to one primary native ctest and records
 whether the aggregate `cryoparity` CLI executes it directly or delegates it to that specialized gate.
 The shared native loader compares the manifest keys to `golden/cases/` and verifies that every case has
 an expected result. Missing, extra, or malformed ownership is a hard failure; adding a fixture can no
 longer silently become an unknown skip. Native gate loops consume this same ledger where practical.
+
+This manifest is still enforced by the current code and must remain green, but the 2026-08-04
+open-core / closed-native decision retired it as policy. New native work does not inherit a
+permanent obligation to adopt every web fixture; removal or repurposing belongs in the dedicated
+dismantlement epic.
 
 ## Fixture schema
 

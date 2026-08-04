@@ -1,6 +1,6 @@
 # Scope status
 
-Current through 2026-07-30; the latest packaged release is Cryo Studio 0.8.0 (`fbbb33f`). This page
+Current through 2026-08-04; the latest packaged release is Cryo Studio 0.8.0 (`fbbb33f`). This page
 is the reading key for the repository's dated architecture and planning records. It does not
 create a roadmap.
 
@@ -26,6 +26,9 @@ must not be read as the current roadmap by themselves.
   capillary characterization; the earlier broad inverse-HVAC plan is superseded. It has no
   product engine module, UI, golden fixtures, or implementation-status record. It is not an
   unshipped milestone.
+- **E11 is a proposed native-first game-layer epic.** Its kickoff covers a parts catalog,
+  compatibility advice, scenario scoring, cost rollups, and one-way OpenUSD export. Until its
+  status line records adoption, it remains a proposal rather than execution evidence.
 - The complete **F2** fidelity bundle has no adopted kickoff. Some ingredients originally described
   under F2 shipped independently—native Vulkan f64 conduction, routed line segments, and E9
   transient capabilities—but WebGPU live preview and a full coupled flow-network CHT tier have not.
@@ -95,6 +98,7 @@ their own product decision and gates.
 - Full 3D two-phase CFD (F3) stays research-grade and outside Cryo Studio's reduced-order solver.
 - Asperity/void-scale TIM contact, pressure-dependent bond-line evolution, and thermal-cycling
   pump-out remain materials-research problems rather than current product features.
-- Repository licensing remains proprietary. Approved native-only capability modules may differ
-  from the mirrored web baseline only under the canonical-absent and absent-byte-identity rules in
-  `AGENTS.md` / `CLAUDE.md`. E9 transient orchestration and E10 SLHX are the recorded examples.
+- The web TypeScript app and engine are the designated open-source core; the native application
+  remains closed and may evolve independently. Native must keep reading web-authored v5 designs
+  and preserve unknown document keys. Determinism and golden/version gates bind each engine
+  separately; former cross-engine mirror/parity rules are transitional dismantlement debt.
