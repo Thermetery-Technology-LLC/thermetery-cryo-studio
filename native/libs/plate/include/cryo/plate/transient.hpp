@@ -1,12 +1,12 @@
 // ============================================================================================
-// cryo/plate/transient.hpp — E9/α NATIVE-ONLY transient plate orchestrator (D-E9-2 module B).
+// cryo/plate/transient.hpp — E9 transient plate orchestrator (D-E9-2 module B).
 //
 // Backward-Euler march of the plate FDM using the D-E9-3 lumped-mass primitive
 // (ConductionProblem rhoCp/dt/prevT) through the SAME shared assemble() the steady solver uses.
 // α posture (D-E9-9): the pool/coolant boundary condition is FROZEN at the t = 0 seed state —
 // the march re-solves conduction only. IHS inherits the plate ρcp (D-E9-10). This module is
-// deliberately native-only (no web twin — the Vulkan-backend precedent); the mirrored surface
-// is the primitive underneath it, gated by the fdm module-parity golden.
+// exposed as a native plate-engine surface; the public DTOs below remain stable application
+// boundary types.
 //
 // Determinism: every schedule time is a PURE function of TransientSpec + the bound profiles
 // (t = segStart + i·segDt, never accumulated; geometric refinement via ldexp — exact powers of
@@ -31,8 +31,8 @@
 namespace cryo::plate {
 
 /// D-E9-11: the E9 transient engine version. Stamped into TransientResult.provenance and onto
-/// the additive plate-e9-* golden family (Lane C). Bump + regenerate semantics identical to
-/// E1_ENGINE_VERSION. (Web twin: src/engine/plate/transient/version.ts — version-only module.)
+/// the additive plate-e9-* golden family. Bump + regenerate semantics match the other plate
+/// engine-versioned outputs.
 inline constexpr const char* E9_ENGINE_VERSION = "e9-0.1.0";
 
 // --------------------------------------------------------------------------------------------
@@ -95,9 +95,8 @@ CsvProfileOutcome compileCsvProfile(const std::string& csvText, double durationS
 /// A profile bound to one heat source by LABEL (the solveFor designation precedent: the label
 /// must match exactly one source; an unmatched/ambiguous label warns TRANSIENT_PROFILE_UNMATCHED
 /// and the binding is ignored). Sources without a bound profile hold their static rect power for
-/// the whole march. Label-keyed here because HeatSourceRect is a mirrored contract type — the
-/// native-only persisted `powerProfile` rides Lane C's design-file seam and is lowered to this
-/// binding at the app boundary.
+/// the whole march. Label-keyed bindings keep persisted design-file profile data independent of
+/// the heat-source rectangle DTO and are lowered at the app boundary.
 struct SourceProfile {
   std::string label;
   PowerProfile profile;
