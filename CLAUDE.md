@@ -67,32 +67,43 @@ kill it to unblock the build, escalating as needed: `taskkill /IM cryostudio.exe
 `taskkill /F /IM cryostudio.exe` (or the POSIX equivalents up to `kill -9` / `sudo kill -9`).
 Any in-flight solve in that instance is lost, which is accepted.
 
-## The two-engine mirror discipline (the core thing to understand)
+## Open core / closed native (the core thing to understand)
 
-The web TS engine is the source of truth; physics lands web-first with tests/goldens, then is
-transliterated 1:1 into `native/libs/` keeping **the same arithmetic expressions** (never
-collapse `(1 - X) / 8` to a decimal — exact FP parity is gated). UI panels
-(`src/ui/platelab/*.tsx` ↔ `native/apps/cryostudio/ui/platelab/*.cpp`) mirror strings
-byte-verbatim and field-for-field. Every change to a mirrored file needs its twin in the same
-commit.
+**Policy of record (2026-08-04, user decision — permanently supersedes the former two-engine
+mirror discipline).** The web TypeScript engine + app (`src/`) is the open-source core
+(open-sourcing imminent). The native app (`native/`) is and remains the closed-source product,
+shipping physics, performance work, and features on its own roadmap. The former mirror rules —
+physics lands web-first, 1:1 arithmetic transliteration into `native/libs/`, byte-verbatim UI
+panel twins, twin commits for mirrored files — are retired, as is the "native-only capability
+exception" machinery (native code no longer needs an exception to diverge). Ledger entry:
+`docs/PLAN-v2.md` Amendment 2026-08-04.
 
-**Native-only capability exception.** The repository is proprietary. On shared surfaces the
-TypeScript engine is the mirrored-reference baseline; the native application may also carry
-approved closed-only capability modules with no executable web twin. This is the one sanctioned
-way to break "physics lands web-first". Such a feature must:
+What still binds (per-engine, not cross-engine):
 
-- be **inert when absent** — with the field unset, native results stay byte-identical to the
-  web engine, so every web-authored design still evaluates the same on both sides (no
-  engine-version bump, no golden regeneration);
-- be **canonical-absent on the wire** — `std::optional` + `writeOpt`/`readOpt` at the spec
-  tier and emit-iff-set at the design-file tier, so `--check-spec` parity against
-  web-authored case JSON keeps passing and a design without the feature never gains the key;
-- carry a comment at each site naming it native-only, and be listed below.
+- **Design-file compatibility.** Native must keep READING web-authored v5 design files, and its
+  document-preserving writer (`nlohmann::ordered_json` in `libs/core/src/design_file.cpp`;
+  `loadMapToOjson` in `libs/app/src/app_state.cpp`) keeps preserving keys it does not model.
+  Byte-identical cross-engine round-trip is demoted from gate to non-goal.
+- **Per-engine determinism** — the "Determinism rules" below, each engine against itself.
+- **Gates of record**: web goldens (`validation/golden/`) gate the web engine; the native ctest
+  battery gates the native app. Engine-version bump + regeneration rules apply within each
+  engine independently.
+- SI-only engine/store tiers, presentation-boundary unit conversion, and "solver knowledge
+  never lives in UI files" — still policy on both sides.
 
-Note the accepted cost: the web app silently ignores these keys, so a native design opened
-and re-saved on the web loses them. That is deliberate, not a bug to fix on the web side.
+Retired as policy (the gate code still exists and runs until a dismantlement epic removes it —
+keep it green or delete it there, but do not extend it):
 
-Native-only features (recorded, accepted):
+- the cross-engine warning-parity gate (warning codes are still registered per engine);
+- `--check-spec` parity against web-authored case JSON as a gate (may survive as a
+  read-compatibility smoke test);
+- the `validation/golden/native-ownership.json` cross-engine ownership manifest;
+- vertex-for-vertex three.js tessellator pinning in `native/libs/app` (native art may diverge);
+- byte-pinned formatter twins (`src/ui/units.ts` stays append-only for the web);
+- `goldens:modules` port-parity fixtures as a cross-engine promise.
+
+Native features with no executable web twin (historical records from the exception era, kept
+for reference; new native-only work needs no such record):
 
 - **E9 transient orchestration**: the web engine mirrors the backward-Euler conduction primitive
   and preserves the transient design block without executing it. Native owns the transient march,
@@ -114,7 +125,7 @@ Native-only features (recorded, accepted):
   `qSuctionHX`/`TevapOut`; see `native/libs/cycle/include/cryo/cycle/captube.hpp`'s header
   for the model, the α/β amendments, the γ dispositions, and the retired-π3 record.
 
-Determinism rules that gate merges:
+Determinism rules that gate merges (per-engine):
 
 - **Absent ⇒ byte-identical.** New optional input fields must leave results byte-identical
   when absent; new result fields are present IFF the input opted in (the
@@ -125,12 +136,12 @@ Determinism rules that gate merges:
   nullopt, never null for absent). The whole-result canonical dump lives in
   `apps/cryostudio/plate_cli_json.{hpp,cpp}` (`canonicalPlateResultJson`) — do NOT add
   PlateSimResult adapters to cryo_core (lane rule documented there).
-- **Warning parity** (the CROSS-ENGINE gate) compares code multisets only; messages are never
-  parity-gated, but codes must match across engines and be registered in
-  `native/libs/core/src/warnings_registry.cpp`. HOWEVER: the web golden fixtures byte-serialize
+- **Warning codes** are registered per engine (native:
+  `native/libs/core/src/warnings_registry.cpp`); the cross-engine code-multiset parity gate is
+  retired as policy (see above). Still true regardless: the web golden fixtures byte-serialize
   the full warning objects (message text included), so rewording a message on a goldened web
   path byte-breaks `goldens:check` — treat message edits like numeric changes (engine-version
-  bump + regeneration), even though no cross-engine gate reads them.
+  bump + regeneration).
 - **Grep-guarded determinism**: no `Date.now`/`Math.random` under `src/engine/{cycle,plate,worker,validation}`
   (determinismGuard.test.ts); no `chrono`/`rand` in `native/libs/conduction`; no
   `hardware_concurrency`/`chrono` in `native/libs/plate` sources. FP contraction is OFF
@@ -148,12 +159,13 @@ Determinism rules that gate merges:
 `validation/golden/cases/*.json` are hand-authored inputs (each embeds `toleranceGates`);
 `expected/wasm-cpu/*.json` are machine-generated on win32/node24 (byte-gated there,
 tolerance-gated off-platform); `modules/` are per-module port fixtures. Adding a system case:
-author the case JSON, `npm run goldens:gen` (writes only missing expected files), bump the
-count guard in `src/engine/validation/goldens.test.ts`, extend
+author the case JSON, `npm run goldens:gen` (writes only missing expected files), and bump the
+count guard in `src/engine/validation/goldens.test.ts`. Extending
 `native/libs/plate/tests/system_test.cpp` (its `buildInput` parses fields explicitly) or the
-cycle equivalent, and add an entry to `validation/golden/native-ownership.json`. The ownership
-manifest assigns each case either to the aggregate `cryoparity` runner or to a named specialized
-native ctest; missing, extra, or unresolved ownership fails closed. Numeric changes require bumping
+cycle equivalent is now optional — native adopts the cases it cares about. The
+`validation/golden/native-ownership.json` manifest and its fail-closed `cryoparity` assignment
+are retired as policy (still enforced by code until the dismantlement epic; new cases must keep
+it green until then). Numeric changes require bumping
 `CYCLE_ENGINE_VERSION` /
 `E1_ENGINE_VERSION` in the same commit and regenerating. `validation/` changes must be
 additive-only within an epic. Bench/measured-data comparisons run through
@@ -172,10 +184,10 @@ additive-only within an epic. Bench/measured-data comparisons run through
   orchestration. Shared post-processing runs through `finalizeResult`. The web mirrors the
   backward-Euler primitive; native `libs/plate/src/transient.cpp` owns E9 orchestration.
   Props come from CoolProp (WASM in the browser worker, submodule natively); the worker owns props
-  (`src/engine/worker/`, mirrored by `SolverThread` + `channelsPrep` natively).
+  (`src/engine/worker/`; the native counterparts are `SolverThread` + `channelsPrep`).
 - **Store** (`src/store/appStore.ts`): design-file v5 serialize/load; `PLATE_FILE_KEYS` adopts
   the plate section (the `load` key rides raw — new HeatSourceRect fields round-trip without
-  store changes). Native mirror: `libs/core/src/design_file.cpp` (reads via ADL adapters) +
+  store changes). Native counterpart: `libs/core/src/design_file.cpp` (reads via ADL adapters) +
   the hand-rolled writer `loadMapToOjson` in `libs/app/src/app_state.cpp` (must learn new
   optional keys explicitly).
 - **Native app** (`apps/cryostudio/`): one `SolverThread` worker services coalescing plate /
@@ -196,6 +208,6 @@ additive-only within an epic. Bench/measured-data comparisons run through
 - An adversarial review precedes every [F] gate (D-E3-6/D-E4-6/D-E5-5); findings are fixed or
   recorded before the gate closes.
 - Units: engine and store are SI-only (K, Pa, W, m); convert at the presentation boundary via
-  `src/ui/units.ts` / `libs/app` units — both sides' formatters are byte-pinned. `units.ts` is
-  append-only ("Contract — do not edit").
+  `src/ui/units.ts` / `libs/app` units. `units.ts` is append-only ("Contract — do not edit");
+  native owns its own formatters (the cross-engine byte-pinning is retired).
 - Solver knowledge (correlations, numerics, tuning constants) never lives in UI files.
