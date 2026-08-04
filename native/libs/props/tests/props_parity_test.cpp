@@ -1,6 +1,7 @@
 // ============================================================================================
-// props_parity_test — buildSatTable('R134a', …) vs the R134a SatTable EMBEDDED in the golden
-// couple fixture (validation/golden/modules/couple/couple-sample-plate-r134a.json → inputs.satTable).
+// props_parity_test — buildSatTable('R134a', …) against the R134a SatTable embedded in the
+// native-owned couple reference fixture (native/tests/fixtures/modules/couple/
+// couple-sample-plate-r134a.json → inputs.satTable).
 //
 // The fixture's satTable is the TS buildSatTable output for R134a over the E1 range
 // [0.4·300000, 1.6·300000] = [120000, 480000] Pa, n = 128 (the inletPressure in the same fixture
@@ -27,11 +28,11 @@ using nlohmann::json;
 namespace {
 
 std::string goldenPath() {
-#ifdef CRYO_VALIDATION_DIR
-  return std::string(CRYO_VALIDATION_DIR) +
-         "/golden/modules/couple/couple-sample-plate-r134a.json";
+#ifdef CRYO_NATIVE_FIXTURES_DIR
+  return std::string(CRYO_NATIVE_FIXTURES_DIR) +
+         "/modules/couple/couple-sample-plate-r134a.json";
 #else
-  return "validation/golden/modules/couple/couple-sample-plate-r134a.json";
+  return "native/tests/fixtures/modules/couple/couple-sample-plate-r134a.json";
 #endif
 }
 

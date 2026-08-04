@@ -1,6 +1,6 @@
 // ============================================================================================
 // geodesic_test.cpp (labels cpu;plate) — bit-exact module gate for channelGeodesic vs the
-// per-module goldens validation/golden/modules/geodesic/<case>.json.
+// native-owned module reference fixtures native/tests/fixtures/modules/geodesic/<case>.json.
 //
 // GATE = BIT-EXACT. For each case: read inputs {nx,ny,nz,dx,cells,inletCells,outletCells,
 // faceSolidCell,faceVoidCell}, run channelGeodesic, compare to expected
@@ -51,7 +51,6 @@ std::vector<double> canonTypedArray(const std::vector<double>& v) {
     out[i] = std::isfinite(v[i]) ? v[i] : std::numeric_limits<double>::quiet_NaN();
   return out;
 }
-
 // Exact integer-array equality (binOfCell / binOfFace are int16 in the port, plain ints in JSON).
 bool i16Equal(const std::vector<int16_t>& a, const std::vector<int32_t>& b) {
   if (a.size() != b.size()) return false;

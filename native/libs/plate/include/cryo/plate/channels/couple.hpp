@@ -13,7 +13,7 @@
 // Determinism: fixed safeguard rule, fixed evaluation cap min(30, max(2, spec.maxOuter ?? 12)),
 // tolerance exits are data-deterministic (nothing finite-differences through this loop). The
 // per-outer onOuterEvaluation hook emits {evalIndex, fNorm, qRes, cgIterations} — the strongest
-// drift detector, gated by validation/golden/modules/couple/.
+// drift detector, gated by native/tests/fixtures/modules/couple/.
 // ============================================================================================
 #pragma once
 

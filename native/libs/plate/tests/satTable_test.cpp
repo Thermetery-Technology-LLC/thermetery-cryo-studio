@@ -1,7 +1,7 @@
 // ============================================================================================
 // satTable_test (labels cpu;plate) — SYNTHETIC-table unit gate for the plate-lane Fritsch–Carlson
 // monotone-cubic interpolator cryo::plate::SatInterp (no CoolProp, no golden fixture: satTable is
-// gated transitively through the couple trajectory, so there is no validation/golden/modules/
+// gated transitively through the couple trajectory, so there is no native/tests/fixtures/modules/
 // satTable/ directory). Mirrors native/libs/props/tests/sat_interp_test.cpp against the plate
 // namespace + the shared cryo::testing harness. Verifies:
 //   1. On-knot exactness: at(P[i]) reproduces the knot value BIT-EXACT for every column.
@@ -44,7 +44,6 @@ void checkRel(double got, double want, double tol, const std::string& what) {
         "got=" + std::to_string(got) + " want=" + std::to_string(want) +
             " relErr=" + std::to_string(r) + " tol=" + std::to_string(tol));
 }
-
 // Build a synthetic SatTable with a chosen P grid and, per column, a chosen function of ln P.
 // We only need a handful of columns to exercise the interpolator; fill all so at() is valid.
 cryo::SatTable makeSynthetic(const std::vector<double>& P) {

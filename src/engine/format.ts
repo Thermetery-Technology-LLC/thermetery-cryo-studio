@@ -5,7 +5,7 @@
  * `Number.prototype.toLocaleString()` with no locale argument resolves the HOST
  * default: "1,000,000,000" on an en-US machine, "1.000.000.000" on a de-DE one.
  * Engine warning messages are byte-serialized into the golden fixtures
- * (`validation/golden/modules/**`, `expected/**`), so a host-locale-dependent
+ * (`native/tests/fixtures/modules/**`, `expected/**`), so a host-locale-dependent
  * separator makes a committed fixture reproducible only on the machine that
  * froze it. Everything here is therefore pure string arithmetic — no `Intl`, no
  * `toLocale*` — so the bytes are identical on every host.
@@ -35,7 +35,6 @@ function groupInteger(intDigits: string): string {
   }
   return out;
 }
-
 /**
  * Format an integer count (cell counts, voxel counts) with US thousands
  * separators, identically on every host: `1000000000` → `"1,000,000,000"`.

@@ -1,6 +1,7 @@
 // ============================================================================================
 // flooded_golden_test.cpp (labels cpu;plate) — module gate for the E4/P2 flooded Robin builder
-// vs the per-module goldens validation/golden/modules/flooded/<case>.json. Authored by [F] at
+// against native-owned reference fixtures under
+// native/tests/fixtures/modules/flooded/<case>.json. Authored by [F] at
 // Gate P2, independently of the port lane (the gate must not be gameable by the executor).
 //
 // GATE (the §2.3 doctrine):
@@ -37,7 +38,6 @@ std::vector<int64_t> loadI64Array(const json& arr) {
   for (const json& v : arr) out.push_back(v.get<int64_t>());
   return out;
 }
-
 std::vector<cryo::conduction::RobinFace> buildFromCase(const json& in,
                                                        const std::vector<int64_t>& wetted,
                                                        const std::vector<double>& hFace) {

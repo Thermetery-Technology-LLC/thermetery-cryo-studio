@@ -1,7 +1,7 @@
 // ============================================================================================
 // couple_test — N4.3 coupled steady-CHT trajectory + final-state gate (Gate C2 core).
 //
-// For each validation/golden/modules/couple/*.json fixture: build the sample-plate mesh
+// For each native/tests/fixtures/modules/couple/*.json fixture: build the sample-plate mesh
 // (generateSamplePlate), voxelize, assemble the SatTable / PlateSimInput / neumann exactly as
 // plate/index.ts does, run runCoupledChannels against the CPU-f64 conduction backend, and gate:
 //   - per-outer TRAJECTORY {evalIndex, fNorm, qRes, cgIterations} — the strongest drift detector.
@@ -52,7 +52,6 @@ cryo::PortRegion parsePortRegion(const json& r) {
   b.max = {mx[0], mx[1], mx[2]};
   return b;
 }
-
 cryo::SatTable parseSatTable(const json& t) {
   cryo::SatTable s;
   s.fluid = t.at("fluid").get<std::string>();

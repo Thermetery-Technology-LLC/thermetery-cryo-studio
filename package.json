@@ -12,16 +12,14 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -b",
-    "gates:web": "npm run typecheck && npm run lint && npm test && npm run goldens:check && npm run goldens:modules:check",
+    "gates:web": "npm run typecheck && npm run lint && npm test && npm run goldens:check",
     "check:bundle": "node scripts/check-bundle.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
     "bench:validate": "node scripts/validate-bench.mjs",
     "rp948:calibrate": "node scripts/calibrate-rp948-slhx.mjs",
     "rp948:test": "node --test scripts/lib/rp948-slhx-calibration.test.mjs",
     "goldens:gen": "node scripts/generate-goldens.mjs --write",
-    "goldens:check": "node scripts/generate-goldens.mjs --check",
-    "goldens:modules:gen": "node scripts/export-e1-goldens.mjs --write",
-    "goldens:modules:check": "node scripts/export-e1-goldens.mjs --check"
+    "goldens:check": "node scripts/generate-goldens.mjs --check"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",

@@ -3,7 +3,7 @@
 //
 // Two gates:
 //
-//  A. FACES cross-check (bit-exact) against validation/golden/modules/voxelize/ for the
+//  A. FACES cross-check (bit-exact) against native/tests/fixtures/modules/voxelize/ for the
 //     sample-plate cases that embed full arrays: classifyVoids → cls; collectBoundaryFaces →
 //     wetted/wettedVoid/exteriorUnwetted (internalChannels) and allExceptBaseWetted/
 //     allExceptBaseExteriorUnwetted (allExceptBase); findLoadedCells → loadedCells. The solid
@@ -56,7 +56,7 @@ bool exactIndexMatch(const std::vector<int64_t>& a, const std::vector<int64_t>& 
   return true;
 }
 
-// ---- Gate A: faces cross-check vs a voxelize module golden that embeds full arrays. --------
+// ---- Gate A: faces cross-check against a native voxelize fixture with full arrays. ---------
 // The voxelize fixture records cls/wetted/... but NOT `solid`; we pass in the solid mask
 // reconstructed from the plate-e0 expected fixture (same sample plate at 1 mm).
 void facesCrossCheck(const std::string& voxCaseId, const std::vector<uint8_t>& solid) {
@@ -123,7 +123,6 @@ void facesCrossCheck(const std::string& voxCaseId, const std::vector<uint8_t>& s
   check(exactIndexMatch(loaded, loadIndexArray(e.at("loadedCells"))),
         voxCaseId + ": findLoadedCells[] bit-exact");
 }
-
 }  // namespace
 
 int main() {

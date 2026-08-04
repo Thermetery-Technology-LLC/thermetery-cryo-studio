@@ -2,12 +2,20 @@
 // tests/support/golden.hpp — golden-fixture loading + comparison for the native ctest
 // suites (D-N7). [F]-AUTHORED SPEC; implementation in golden.cpp is executor work (N1.1).
 //
-// The fixtures are the repo-root validation/ ledger the TS engine generates:
+// System fixtures live in the repo-root validation/ ledger:
 //   validation/golden/cases/<caseId>.json               system-level case inputs + gates
 //   validation/golden/expected/wasm-cpu/<caseId>.json   canonical expected results
-//   validation/golden/modules/<module>/<case>.json      per-module E1 port-parity fixtures
 //
-// Canonical-JSON conventions the loaders MUST honor (src/engine/validation/goldens.ts):
+// Native module fixtures live separately:
+//   native/tests/fixtures/modules/<module>/<case>.json
+//                                                       native-owned inputs + expected results
+//
+// The module fixture tree was detached from the retired web/native mirror on
+// 2026-08-04. It is intentionally not generated or byte-gated by TypeScript:
+// native changes that alter a fixture-covered result must update the native
+// fixture in the same reviewed change. See native/tests/fixtures/README.md.
+
+// Canonical-JSON conventions preserved by the imported fixture format:
 //   - Numbers are shortest-round-trip doubles; nlohmann's strtod path parses them
 //     bit-exactly. Never post-process through float.
 //   - In ARRAYS, null encodes NaN (typed-array voids — e.g. the plate T field). Scalar
@@ -16,9 +24,9 @@
 //     scalar rule.
 //   - Warning-set identity = order-normalized MULTISET of (code, severity) pairs; message
 //     text is report-only (never gated).
-//   - Byte gates are per-environment (fixtures record platform/nodeMajor); the native side
-//     NEVER byte-compares fixtures — it always runs tolerance gates from the case's
-//     toleranceGates metadata (or the per-module gates the N4 tolerance table specifies).
+//   - System-level web fixtures may record platform/nodeMajor. Native module
+//     reference tests select their own explicit tolerances or bit gates; they
+//     never depend on the retired TypeScript byte gate.
 // ============================================================================================
 #pragma once
 
@@ -45,7 +53,11 @@ std::filesystem::path validationRoot();
 /// List <caseId>s present under golden/cases (sorted, deterministic).
 std::vector<std::string> listSystemCaseIds();
 
-/// List fixture case ids under golden/modules/<module> (sorted).
+/// Resolve the native fixture root: $CRYO_NATIVE_FIXTURES_DIR when set, else
+/// CRYO_NATIVE_FIXTURES_DIR_DEFAULT. Missing fixtures fail loudly, never skip.
+std::filesystem::path nativeFixturesRoot();
+
+/// List native-owned module reference case ids (sorted).
 std::vector<std::string> listModuleCaseIds(const std::string& module);
 
 /// Parse a JSON file (UTF-8, LF). Throws on parse failure with the path in the message.
@@ -53,6 +65,7 @@ nlohmann::json loadJsonFile(const std::filesystem::path& p);
 
 nlohmann::json loadSystemCase(const std::string& caseId);      ///< golden/cases/<id>.json
 nlohmann::json loadSystemExpected(const std::string& caseId);  ///< expected/wasm-cpu/<id>.json
+/// Load one native-owned module reference fixture.
 nlohmann::json loadModuleCase(const std::string& module, const std::string& caseId);
 
 /// Fail-closed ownership record from golden/native-ownership.json. `ledgerMode` is one of
