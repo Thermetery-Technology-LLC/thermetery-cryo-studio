@@ -115,8 +115,10 @@ struct ConductionSolution {
 // Solver
 // --------------------------------------------------------------------------------------------
 
-/// Solve the steady conduction problem. `threadCount` controls the parallel-for width only and
-/// CANNOT change the result (D-N5). threadCount <= 0 ⇒ std::thread::hardware_concurrency().
+/// Solve the steady conduction problem with an ephemeral CPU worker pool. `threadCount` controls
+/// the parallel-for width only and CANNOT change the result (D-N5). threadCount <= 0 ⇒
+/// std::thread::hardware_concurrency(). Use a Cpu ConductionBackend for repeated solves such as
+/// a transient march; it retains the pool at the effective width between calls.
 ConductionSolution solveConduction(const ConductionProblem& problem, int threadCount = 0);
 
 // --------------------------------------------------------------------------------------------
@@ -133,15 +135,18 @@ struct GpuFieldHandle;
 enum class BackendPreference { Gpu, Cpu };
 
 /// A conduction solver engine. Both engines consume the SAME assembly (assemble.cpp) and honor
-/// the same ConductionProblem/ConductionSolution shapes. GPU specifics (chunk-quantized
-/// iteration counts, chunk-boundary residualHistory, honest true-residual report) are
-/// documented in src/vk/cg_gpu.hpp.
+/// the same ConductionProblem/ConductionSolution shapes. Backend objects are caller-owned and
+/// must outlive each synchronous solve; portable callers serialize calls to one instance. The
+/// CPU backend retains a worker pool between serialized solves, while the GPU backend owns its
+/// own device state. GPU specifics (chunk-quantized iteration counts, chunk-boundary
+/// residualHistory, honest true-residual report) are documented in src/vk/cg_gpu.hpp.
 class ConductionBackend {
  public:
   virtual ~ConductionBackend() = default;
 
-  /// Solve. `threadCount` steers the CPU engine's parallel-for width only (D-N5); the GPU
-  /// engine ignores it except on its internal-failure CPU fallback.
+  /// Solve. `threadCount` steers the CPU engine's parallel-for width only (D-N5); its retained
+  /// pool is rebuilt only when that effective width changes. The GPU engine ignores it except
+  /// on its internal-failure CPU fallback.
   virtual ConductionSolution solve(const ConductionProblem& problem, int threadCount = 0) = 0;
 
   /// "gpu" or "cpu" — the engine actually running the PCG loop.
