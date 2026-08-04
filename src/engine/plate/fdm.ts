@@ -147,17 +147,45 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
       rSum += sumHA.get(idx) ?? 0;
       const i = idx % nx;
       const j = ((idx - i) / nx) % ny;
-      const kk = (idx - i - nx * j) / nxny;
-      const nbs = [
-        i > 0 ? idx - 1 : -1,
-        i < nx - 1 ? idx + 1 : -1,
-        j > 0 ? idx - nx : -1,
-        j < ny - 1 ? idx + nx : -1,
-        kk > 0 ? idx - nxny : -1,
-        kk < nz - 1 ? idx + nxny : -1,
-      ];
-      for (const nb of nbs) {
-        if (nb >= 0 && solid[nb] === 1 && comp[nb] === -1) {
+      const k = (idx - i - nx * j) / nxny;
+      if (i > 0) {
+        const nb = idx - 1;
+        if (solid[nb] === 1 && comp[nb] === -1) {
+          comp[nb] = c;
+          stack.push(nb);
+        }
+      }
+      if (i < nx - 1) {
+        const nb = idx + 1;
+        if (solid[nb] === 1 && comp[nb] === -1) {
+          comp[nb] = c;
+          stack.push(nb);
+        }
+      }
+      if (j > 0) {
+        const nb = idx - nx;
+        if (solid[nb] === 1 && comp[nb] === -1) {
+          comp[nb] = c;
+          stack.push(nb);
+        }
+      }
+      if (j < ny - 1) {
+        const nb = idx + nx;
+        if (solid[nb] === 1 && comp[nb] === -1) {
+          comp[nb] = c;
+          stack.push(nb);
+        }
+      }
+      if (k > 0) {
+        const nb = idx - nxny;
+        if (solid[nb] === 1 && comp[nb] === -1) {
+          comp[nb] = c;
+          stack.push(nb);
+        }
+      }
+      if (k < nz - 1) {
+        const nb = idx + nxny;
+        if (solid[nb] === 1 && comp[nb] === -1) {
           comp[nb] = c;
           stack.push(nb);
         }
@@ -210,20 +238,48 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
     if (m < 0) continue;
     const i = idx % nx;
     const j = ((idx - i) / nx) % ny;
-    const kk = (idx - i - nx * j) / nxny;
+    const k = (idx - i - nx * j) / nxny;
     let deg = 0;
-    const nbs = [
-      i > 0 ? idx - 1 : -1,
-      i < nx - 1 ? idx + 1 : -1,
-      j > 0 ? idx - nx : -1,
-      j < ny - 1 ? idx + nx : -1,
-      kk > 0 ? idx - nxny : -1,
-      kk < nz - 1 ? idx + nxny : -1,
-    ];
-    for (let d = 0; d < 6; d++) {
-      const nb = nbs[d];
-      if (nb >= 0 && active[nb] >= 0) {
-        nbTable[m * 6 + d] = active[nb];
+    const base = m * 6;
+    if (i > 0) {
+      const nb = active[idx - 1];
+      if (nb >= 0) {
+        nbTable[base] = nb;
+        deg++;
+      }
+    }
+    if (i < nx - 1) {
+      const nb = active[idx + 1];
+      if (nb >= 0) {
+        nbTable[base + 1] = nb;
+        deg++;
+      }
+    }
+    if (j > 0) {
+      const nb = active[idx - nx];
+      if (nb >= 0) {
+        nbTable[base + 2] = nb;
+        deg++;
+      }
+    }
+    if (j < ny - 1) {
+      const nb = active[idx + nx];
+      if (nb >= 0) {
+        nbTable[base + 3] = nb;
+        deg++;
+      }
+    }
+    if (k > 0) {
+      const nb = active[idx - nxny];
+      if (nb >= 0) {
+        nbTable[base + 4] = nb;
+        deg++;
+      }
+    }
+    if (k < nz - 1) {
+      const nb = active[idx + nxny];
+      if (nb >= 0) {
+        nbTable[base + 5] = nb;
         deg++;
       }
     }
