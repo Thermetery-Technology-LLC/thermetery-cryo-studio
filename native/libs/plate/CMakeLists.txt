@@ -2,19 +2,19 @@
 # geodesic, sample, stl), the per-channel two-phase physics (satTable interp, correlations,
 # wallFlux, march, hField, flowSplit), and the coupled steady CHT orchestrator (couple, N4.3).
 #
-# 1:1 transliteration of src/engine/plate/ + src/engine/plate/channels/ (namespace cryo::plate).
-# Everything is f64 (double); mesh positions stay f32 (TriangleMesh). Deterministic FP
-# (cryo_fp_strict: fp-contract off + canary) everywhere — the module goldens gate to a few ulp.
+# Native-owned implementation in namespace cryo::plate. Everything is f64 (double); mesh
+# positions stay f32 (TriangleMesh). Deterministic FP (cryo_fp_strict: fp-contract off + canary)
+# is enforced throughout, with native reference fixtures covering the module contracts.
 #
 # Reuse (do NOT re-port):
 #   - classifyVoids / collectBoundaryFaces / findLoadedCells : cryo_conduction (faces.cpp),
-#     already golden-gated vs validation/golden/modules/voxelize/. couple.cpp consumes them
+#     covered by native/tests/fixtures/modules/voxelize/. couple.cpp consumes them
 #     through the conduction src header (private include path below).
 #   - solveConduction / ConductionBackend / makeConductionBackend : cryo_conduction public API.
 #   - SatTable / plate contract DTOs : cryo_core (cryo/types.hpp).
 # COOLPROP-FREE: the plate lab never links CoolProp. The satTable module re-ports the interp
 #   half (SatSample/SatInterp) — the *build* (buildSatTable) lives in cryo_props and is only
-#   used by the worker/caller; the module + couple goldens embed their SatTable verbatim.
+#   used by the worker/caller; the native module and couple fixtures embed SatTable verbatim.
 
 add_library(cryo_plate_headers INTERFACE)
 target_include_directories(cryo_plate_headers INTERFACE
@@ -105,9 +105,10 @@ cryo_fp_strict(cryo_plate)
 
 # --------------------------------------------------------------------------------------------
 # ctests — one test binary per module family (matches the existing props/conduction idiom).
-# Each binary loops its module's goldens (validation/golden/modules/<module>/) via
+# Each binary loops its native reference fixtures (native/tests/fixtures/modules/<module>/) via
 # cryo_test_support and applies the N4 tolerance table (design v3alpha-native-app.md §2.3).
-# The whole block is TEST-guarded; CRYO_VALIDATION_DIR is exported per-test (D-N7).
+# The whole block is TEST-guarded. CRYO_VALIDATION_DIR remains exported for system consumers;
+# module fixtures resolve through the configured CRYO_NATIVE_FIXTURES_DIR.
 # --------------------------------------------------------------------------------------------
 if(CRYO_BUILD_TESTS)
   set(_plate_test_env "CRYO_VALIDATION_DIR=${CRYO_VALIDATION_DIR}")
