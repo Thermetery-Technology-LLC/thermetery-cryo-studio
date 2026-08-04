@@ -104,8 +104,8 @@ std::vector<cryo::SimWarning> loopWarnings(const LoopWarningArgs& a) {
     if (a.slhxActive) {
       w.push_back(make("CAPTUBE_HX_APPROX", S::Info,
                        "Suction-line heat exchange modeled with a single-constant eps-NTU closure "
-                       "(UA' effectiveness-anchored; recalibration awaits measured data) — treat "
-                       "the magnitude as correlation-grade"));
+                       "(UA' effectiveness-anchored; RP-948 recalibration pending held-out "
+                       "qualification) — treat the magnitude as correlation-grade"));
       if (a.slhxWetSuction) {
         w.push_back(make("SUCTION_WET_VAPOR", S::Warning,
                          "Reverse suction-line heat exchange cooled the compressor inlet below "

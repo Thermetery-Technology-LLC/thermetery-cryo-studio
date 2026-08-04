@@ -123,7 +123,8 @@ endforeach()
 # --------------------------------------------------------------------------------------------
 if(CRYO_BUILD_TESTS)
   # ---- Pure-module suites (label cpu; no CoolProp needed) ----
-  foreach(_t cycle_solver_utils cycle_lineloss cycle_components cycle_result_analysis)
+  foreach(_t cycle_solver_utils cycle_lineloss cycle_components cycle_result_analysis
+             cycle_wolf_pate_applicability)
     add_executable(${_t}_test tests/${_t}_test.cpp)
     target_link_libraries(${_t}_test PRIVATE cryo_cycle cryo_core_headers)
     target_include_directories(${_t}_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")

@@ -682,3 +682,30 @@ The ledger records later supersessions without rewriting the original decisions:
 handling, E8 meshed-IHS work, and E9 transient/dynamic-pool/experimental-film work all reopened
 earlier exclusions. E6 remains design work only; any field inverse-identification or narrower
 lab-calibration successor requires a separate adoption decision.
+
+
+## Amendment 2026-07-30 — RP-948 evidence, E10γ unblocked, E6 narrowed
+
+The licensed ASHRAE RP-948 final report is now available to the company. Direct reconstruction
+replaces E10γ's π11 conjecture: Appendix-A inputs and Appendix-F properties reproduce all 13
+R-134a Appendix-I Eq. (11.1) predictions within about 0.8% with the implemented μgc denominator;
+the repeatedly printed μfc form is about 39.3% low across all 13. The evaluator remains numerically
+unchanged, but its decision record is now original-source evidence.
+
+Source geometry also closes an applicability gap. Adiabatic entrance length Li
+(0.1524–0.6096 m) and suction-line ID Ds (4.9276–8.1026 mm) were insignificant only inside the
+RP-948 apparatus range. They are now required qualification context for Eq. (5)/(6); missing or
+out-of-range values fail closed. The report's roughly 3.40 m Dirik comparison is the concrete
+long-entrance failure case.
+
+E10γ UA′ recalibration is **unblocked, not completed**. A strict internal harness accepts a
+licensed operator-local CSV, fits on a declared split, reports aggregate fit/holdout metrics, and
+commits only synthetic tests. The PDF and extracted rows remain outside Git.
+`kSlhxUAPerMeter = 1.5 W/(K m)` remains shipped until a dedicated held-out multi-fluid calibration
+PR passes the declared procedure and native gates.
+
+The E6 draft is rewritten as **RP-948-qualified capillary characterization**. Its earlier broad
+one-point inverse-HVAC proposal is superseded. Charge estimation and fault attribution are durable
+non-claims; physical-length inference requires known bore, independently measured mass flow, oil
+status, and complete in-envelope geometry/context. Eq. (11.2) quality-inlet use is
+forward/compare-only. E6 remains unadopted design work, not an unshipped milestone.

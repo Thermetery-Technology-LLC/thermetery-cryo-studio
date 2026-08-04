@@ -6,8 +6,9 @@
 Status: CLOSED — proposed 2026-07-27; adopted same day (user directive "Finish E10 alpha");
 **α closed 2026-07-27 with three recorded amendments (see "α amendments" below); β and γ
 closed 2026-07-28 (user directive "proceed with both beta and gamma") with two β amendments,
-D-E10-8, and the bench-data γ item carried as recorded-blocked** (status table:
-docs/design/e10-slhx-status.md). Successor to
+D-E10-8, and the bench-data γ item carried as recorded-blocked at close**. Post-close update
+2026-07-30: licensed RP-948 source access unblocked that item; held-out recalibration is not yet
+complete (status table: docs/design/e10-slhx-status.md). Successor to
 the PR #19 deferral:
 `lengthHX` shipped plumbed-but-inert with the `CAPTUBE_HX_UNMODELED` badge (PLAN-v2 amendment
 2026-07-27); this epic replaces the badge with real physics. Origin idea: PR #18
@@ -185,19 +186,20 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
   where needed, value printed) and gates ALL 21 curated fluids solving absent AND active with
   bounded shifts, plus the component-tier ε-chain physics for every fluid.
 
-### γ — delivered 2026-07-28 (was: recorded, not committed)
+### γ — delivered 2026-07-28; source-evidence follow-up 2026-07-30
 
 - **Eq. (5)/(6) cross-check mode (PR #18's origin idea) — DELIVERED** as
   `cryo/cycle/wolf_pate.{hpp,cpp}`: the full Wolf & Pate (2002) subcooled- and quality-inlet
-  correlations from CoolProp properties, fitted-envelope guarded (out-of-envelope evaluations
-  are flagged — the golden 2.5 mm geometry correctly trips it), validated against Handbook
-  Examples 5/6 by the β gate. Two primary-source findings recorded in the header: the π11
-  denominator as printed in Table 4 is a typesetting error (μfc → μgc; three independent
-  lines of evidence, the decisive one numeric: −28.5% vs +13.9% against Example 5, with the
-  convention itself validated π11-free by Example 6 at +5.2%); and ASHRAE's own Example 6
-  uses Lc = 2.0 m, 32 mm below Table 4's fitted floor (2.032 m = 80 in) — the handbook's
-  worked example marginally extrapolates its own envelope (the gate asserts exactly that one
-  violation). A per-solve LoopResult diagnostic field was considered and REJECTED (result-
+  correlations from CoolProp properties, source-applicability guarded (out-of-envelope
+  evaluations are flagged — the golden 2.5 mm geometry correctly trips it), validated against
+  Handbook Examples 5/6 by the β gate. The original-source decision is now direct: reconstructing
+  all 13 R-134a Appendix-I predictions from RP-948 Appendix A/F reproduces them within about 0.8%
+  with the implemented μgc denominator, while the repeatedly printed μfc form is about 39.3% low
+  throughout. The report also establishes mandatory study-context guards: Li 0.1524–0.6096 m and
+  Ds 4.9276–8.1026 mm. ASHRAE's own Example 6 uses Lc = 2.0 m, 32 mm below Table 4's fitted floor
+  and omits Li/Ds, so the gate now expects three applicability violations while retaining the
+  equation-only numeric anchor. A per-solve LoopResult diagnostic field was considered and
+  REJECTED (result-
   surface churn + decoration-path props cost for a correlation-grade number the gate already
   carries; revisit with bench data).
 - **Wet-suction limit (b) — CLOSED**: analysis first — with the sensible closure T1 is the
@@ -210,9 +212,12 @@ The full record: `native/libs/cycle/include/cryo/cycle/captube.hpp` header.
   (R134a, 1.2–1.4 MPa) ≈ 3.5% of a ~36 K drive — second-order against a correlation-grade
   UA′, where a state-conditional drive switch would put a derivative kink at the flash
   boundary. LIQUID_LINE_FLASH keeps carrying the honesty (A4).
-- **Bench-data recalibration — REMAINS RECORDED, blocked on data** (RP-948 purchase or an
-  in-house rig). The only γ item not deliverable without a measured dataset; it also settles
-  the π11 typographical question from the original source.
+- **Bench-data recalibration — UNBLOCKED, not yet recalibrated (2026-07-30).** The licensed
+  RP-948 report supplies measured temperature and mass-flow tables. The internal strict-CSV
+  harness keeps source rows operator-local, fits on a declared split, and emits aggregate
+  fit/holdout evidence only. A preliminary first-15 R-134a feasibility pass is not a qualifying
+  calibration; the shipped 1.5 W/(K m) constant remains unchanged pending the documented
+  multi-fluid holdout procedure.
 
 ## Epic boundary at adoption
 

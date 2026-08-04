@@ -356,3 +356,13 @@ comparing a measured CSV against a predicted CSV produced however you like
 (hand model, spreadsheet, or a future simulator run) — is the actual M10
 gate. `predict` ships alongside the real measurement campaign, once
 Thermetery rig time is available and there's a campaign to run it against.
+
+## Licensed RP-948 SLHX calibration
+
+E10γ has a separate internal harness for the licensed RP-948 temperature/mass-flow evidence. It
+does not use or extend the public bench CSV kinds above: source rows remain operator-local in an
+ignored directory, repository tests are synthetic, and reports contain aggregates only.
+
+See [RP-948 SLHX UA′ calibration](validation/rp948-slhx-calibration.md) for the exact schema,
+physical checks, fit/holdout procedure, and the evidence required before changing the shipped
+constant.
