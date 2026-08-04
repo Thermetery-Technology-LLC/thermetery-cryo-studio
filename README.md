@@ -88,7 +88,6 @@ npm run typecheck             # tsc -b
 npm run lint                  # oxlint
 npm run goldens:check         # byte-compare all golden fixtures
 npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
-npm run goldens:modules:check # transitional legacy module-parity fixtures
 npm run dev                   # vite dev server
 npm run build                 # tsc -b && vite build
 ```

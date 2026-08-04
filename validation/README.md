@@ -19,6 +19,10 @@ validation/
     native-ownership.json                # transitional legacy native-test ownership
 ```
 
+Native-owned deterministic module reference fixtures live under
+`native/tests/fixtures/modules/`. They are not web golden outputs and are not
+generated or byte-gated by TypeScript.
+
 `expected/**` is marked `-diff linguist-generated=true` in `.gitattributes`: the
 files carry large per-voxel arrays and are reviewed through the regeneration
 workflow below, not line-by-line.
@@ -102,8 +106,6 @@ authored, 2-space indent:
   `goldens.test.ts` certifies with the tolerance parity gates
   (`NATIVE_GATES`/`CYCLE_NATIVE_GATES` from `parity.ts` — the same machinery
   the native port uses against these fixtures) plus warning-set identity.
-  Module goldens (`modules/`) byte-gate only on the generation platform; the
-  native ctest consumer reads tolerance metadata, never bytes.
 - `warningCodes`: sorted unique codes (order-normalized convenience copy).
 - `result`: the canonicalized engine result.
 
