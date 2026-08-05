@@ -1,27 +1,18 @@
 // ============================================================================================
-// app_state.cpp — the web store action rules as pure, synchronous transitions (E3/N5.0,
-// tier [O]). The public web composition root is src/store/appStore.ts; policy is mirrored from
-// graphActions.ts, cycleSlice.ts, plateMeshState.ts, plateInput.ts, plateSlice.ts,
-// designFile.ts, and designAdoption.ts. Web actions become methods (or, for native panel field
-// edits, a typed mutation plus markPlateInputChanged); pure web selectors map to the
-// effective*/plateInput methods with the SAME rule (staleness matrix,
-// onConnect replacement filter, addPart/node-id allocation, begin/finish/fail phases,
-// effective* readouts, applyPlateToLoop, serialize/loadDesign).
+// app_state.cpp — native application state transitions, solver admission, and design-file
+// composition. State mutations are synchronous; asynchronous cycle/plate execution uses the
+// begin/finish/fail split declared in app_state.hpp and completed by the application shell.
 //
-// The web async members (initEngine/runCycle/runPlate) are split into begin/finish/fail
-// transitions per the app_state.hpp async-split contract; the shell wires the solver-thread
-// round-trip between them. Persistence rides the DesignFile backing document (document-
-// preserving): graph/ambient/workshop via graph_io (workshop behind the N8 two-step guard),
-// the plate section patched here in serializeDesign's key order, untouched sections
-// byte-preserved.
-//
-// Error strings (plateSlice.ts applyPlateToLoop reasons and design-file load errors) are
-// VERBATIM — they are the test contract. SI units throughout.
+// Persistence uses DesignFile's backing document: graph, ambient, and workshop patch through
+// graph_io; this file serializes the modeled plate section then delegates its ownership-aware
+// document merge to plate_document_patch. Untouched document extensions remain intact. SI units
+// throughout; user-visible error strings are part of the application contract.
 // ============================================================================================
 #include "cryo/app/app_state.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>   // stderr orphan-profile warning (review F-6)
 #include <limits>
 #include <utility>
@@ -36,6 +27,7 @@
 #include "design_file.hpp"          // cryo::DesignFile (private core header)
 #include "graph_io.hpp"             // readGraph/patchGraph/patchAmbient
 #include "json_adapters.hpp"        // to_json for PlateMaterial / LoadMap / PortRegion
+#include "plate_document_patch.hpp"  // ownership-aware merge of the persisted plate section
 
 namespace cryo::app {
 
@@ -1682,12 +1674,12 @@ std::string AppState::serializeDesign() const {
   graph_io::patchGraph(*doc_, nodes, edges);
   graph_io::patchAmbient(*doc_, ambient.T, ambient.relHumidity);
 
-  // Plate section: patch in place, comparing subtrees so an unchanged plate leaves the document
-  // byte-identical (the plate section is not owned by graph_io). Only rewrite a key on change.
+  // Plate section: patch only this store's owned keys. Unknown plate/load/source fields are
+  // preserved for design-file compatibility, while known optional fields retain their canonical
+  // erase-on-absence behavior.
   ojson& doc = doc_->mutableDocument();
   if (!doc.contains("plate") || !doc["plate"].is_object()) doc["plate"] = ojson::object();
-  const ojson desired = plateSectionToOjson(plate);
-  if (doc["plate"] != desired) doc["plate"] = desired;
+  patchPlateDocumentSection(doc["plate"], plateSectionToOjson(plate));
 
   // Workshop section (N8): two-step guard — sanitize-compare first (designs whose workshop
   // state never changed keep their subtree byte-identical, malformed junk included), else
