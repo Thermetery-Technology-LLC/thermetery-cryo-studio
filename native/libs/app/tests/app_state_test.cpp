@@ -3127,7 +3127,11 @@ void unknownPlateKeysSurviveKnownEdits() {
             "breakpoints": [{
               "tS": 0,
               "powerW": 200,
-              "foreignBreakpoint": "keep-breakpoint"
+              "foreignBreakpoint": "bp-at-0"
+            }, {
+              "tS": 5,
+              "powerW": 300,
+              "foreignBreakpoint": "bp-at-5"
             }],
             "foreignPowerProfile": {"keep": "profile-extension"}
           }
@@ -3191,7 +3195,7 @@ void unknownPlateKeysSurviveKnownEdits() {
             nlohmann::json::parse(R"({"keep":"profile-extension"})"),
         "unknown-key preservation: nested power-profile extension survives");
   check(savedSource.at("powerProfile").at("breakpoints").at(0).at("foreignBreakpoint") ==
-            "keep-breakpoint",
+            "bp-at-0",
         "unknown-key preservation: nested breakpoint extension survives");
 
   check(plate.at("foreignPlate") ==
@@ -3233,6 +3237,49 @@ void unknownPlateKeysSurviveKnownEdits() {
             reorderedSources.at(1).at("label") == "first" &&
             reorderedSources.at(1).at("vendorHint") == "retain-first",
         "unknown-key preservation: unique labels carry source extensions through a reorder");
+
+  // Deleting one labeled source while adding a fresh-labeled one in the same save must NOT donate
+  // the deleted source's document node (and its extensions) to the newcomer: a desired source
+  // whose unique label is absent from the document is NEW, not a positional heir.
+  AppState deleteAdd;
+  const auto deleteAddLoaded = deleteAdd.loadDesign(authored);
+  check(deleteAddLoaded.ok, "unknown-key preservation: delete+add fixture loads",
+        deleteAddLoaded.error);
+  if (!deleteAddLoaded.ok || deleteAdd.plate.load.sources.size() != 2) return;
+  deleteAdd.plate.load.sources.erase(deleteAdd.plate.load.sources.begin() + 1);
+  deleteAdd.plate.load.sources.push_back(
+      HeatSourceRect{0.04, 0, 0.01, 0.01, 50, std::string("third")});
+  const nlohmann::json deleteAddSaved = nlohmann::json::parse(deleteAdd.serializeDesign());
+  const nlohmann::json& deleteAddSources = deleteAddSaved.at("plate").at("load").at("sources");
+  check(deleteAddSources.size() == 2 && deleteAddSources.at(0).at("label") == "first" &&
+            deleteAddSources.at(1).at("label") == "third",
+        "unknown-key preservation: delete+add keeps the modeled source list");
+  check(!deleteAddSources.at(1).contains("foreignSource") &&
+            !deleteAddSources.at(1).contains("vendorHint") &&
+            !deleteAddSources.at(1).contains("tec") &&
+            !deleteAddSources.at(1).contains("powerProfile"),
+        "unknown-key preservation: a deleted source's extensions never migrate to a new label");
+  check(deleteAddSources.at(0).at("vendorHint") == "retain-first",
+        "unknown-key preservation: delete+add leaves the untouched source's extension in place");
+
+  // Deleting the first breakpoint must re-key the survivor by its unique tS, not by slot: the
+  // surviving tS=5 breakpoint keeps ITS extension and never inherits the deleted one's.
+  AppState bpDelete;
+  const auto bpLoaded = bpDelete.loadDesign(authored);
+  check(bpLoaded.ok, "unknown-key preservation: breakpoint fixture loads", bpLoaded.error);
+  if (!bpLoaded.ok || bpDelete.plate.transientProfiles.size() != 1 ||
+      bpDelete.plate.transientProfiles[0].breakpoints.size() != 2) {
+    check(false, "unknown-key preservation: breakpoint fixture reifies one 2-point profile");
+    return;
+  }
+  bpDelete.plate.transientProfiles[0].breakpoints.erase(
+      bpDelete.plate.transientProfiles[0].breakpoints.begin());
+  const nlohmann::json bpSaved = nlohmann::json::parse(bpDelete.serializeDesign());
+  const nlohmann::json& bpArr =
+      bpSaved.at("plate").at("load").at("sources").at(1).at("powerProfile").at("breakpoints");
+  check(bpArr.size() == 1 && bpArr.at(0).at("tS") == 5.0 &&
+            bpArr.at(0).at("foreignBreakpoint") == "bp-at-5",
+        "unknown-key preservation: breakpoint deletion re-keys extensions by tS, not position");
 }
 
 void run() {
