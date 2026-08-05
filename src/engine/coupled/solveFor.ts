@@ -12,6 +12,7 @@ import type {
 import type { PropsAPI } from '../props/api';
 import { solveSystem } from '../cycle';
 import {
+  type ForwardPlateDiagnostics,
   measureBurnout,
   measureJunction,
   runPlateSimForward,
@@ -83,9 +84,10 @@ export function runCoupledSolveFor(
     table: SatTable | null,
   ): { Tj: number; over: boolean } => {
     const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded, solveFor: undefined };
-    const pr = runPlateSimForward(cand, undefined, table, null, null);
+    const diagnostics: ForwardPlateDiagnostics = {};
+    const pr = runPlateSimForward(cand, undefined, table, null, null, diagnostics);
     plateSolves++;
-    return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf').over };
+    return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf', diagnostics).over };
   };
   const evaluate = (Qdes: number): Candidate => {
     const Qtotal = Qdes + sumOthers;
@@ -112,7 +114,7 @@ export function runCoupledSolveFor(
     capacity: number | undefined,
     turndownFloor: number,
   ): PlateSimResult => {
-    const { result, cyc, poolSource } = forwardAt(
+    const { result, cyc, poolSource, diagnostics } = forwardAt(
       input,
       cycleSpec,
       commandedChargeKg,
@@ -127,7 +129,7 @@ export function runCoupledSolveFor(
     plateSolves++;
     mergeCuratedCycleWarnings(result.warnings, cyc);
     const achieved = measureJunction(result, rect);
-    if (Number.isFinite(achieved) && !measureBurnout(result, input, 'chf').evaluable) {
+    if (Number.isFinite(achieved) && !measureBurnout(result, input, 'chf', diagnostics).evaluable) {
       result.warnings.push({
         code: 'SOLVEFOR_BURNOUT_UNBOUNDED',
         severity: 'warning',
