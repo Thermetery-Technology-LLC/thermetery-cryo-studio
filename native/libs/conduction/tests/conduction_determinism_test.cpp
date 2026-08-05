@@ -21,6 +21,8 @@
 // ============================================================================================
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "cryo/conduction.hpp"
@@ -83,6 +85,22 @@ bool bytesEqual(const std::vector<double>& a, const std::vector<double>& b) {
   return std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
 }
 
+// `solveConduction` is deliberately cold/ephemeral; a CPU ConductionBackend retains a pool.
+// Compare every observable solver byte so the optimization cannot change the numerical path.
+void checkSameSolution(const ConductionSolution& cold, const ConductionSolution& reused,
+                       const std::string& label) {
+  check(cold.ok == reused.ok, label + ": ok identical");
+  check(bytesEqual(cold.T, reused.T), label + ": T[] byte-identical");
+  check(bytesEqual(cold.residualHistory, reused.residualHistory),
+        label + ": residual history byte-identical");
+  check(cold.iterations == reused.iterations, label + ": iteration count identical");
+  check(cold.residual == reused.residual, label + ": final residual byte-identical");
+  check(cold.excludedSolidCells == reused.excludedSolidCells,
+        label + ": excluded-solid count identical");
+  check(cold.excludedPower == reused.excludedPower, label + ": excluded power identical");
+  check(cold.error == reused.error, label + ": error identical");
+}
+
 }  // namespace
 
 int main() {
@@ -118,6 +136,39 @@ int main() {
           "iteration count identical across thread counts");
     check(s1a.residual == s8.residual && s1a.residual == s16.residual,
           "final residual byte-identical across thread counts");
+
+    // A CPU backend is the long-lived session used by transient marches. Its first solve at a
+    // width is cold; the next one reuses the same pool. Verify both against the standalone
+    // ephemeral baseline and across the 1/8/16 width changes that force controlled rebuilds.
+    std::unique_ptr<ConductionBackend> backend = makeConductionBackend(BackendPreference::Cpu);
+    check(std::string(backend->kind()) == "cpu", "CPU backend factory returns CPU backend");
+    // Early-outs must remain assembly-only: solve.cpp reaches this result before allocating or
+    // resizing the backend pool, matching standalone solveConduction's existing behavior.
+    ConductionProblem singular = prob;
+    singular.robin.clear();
+    const ConductionSolution early = backend->solve(singular, 16);
+    const std::string singularError =
+        "No Robin faces: the conduction system is singular (nothing carries heat away)";
+    check(!early.ok && early.error == singularError,
+          "backend preserves the no-Robin assembly early-out");
+    const ConductionSolution b1a = backend->solve(prob, 1);
+    const ConductionSolution b1b = backend->solve(prob, 1);
+    const ConductionSolution b8a = backend->solve(prob, 8);
+    const ConductionSolution b8b = backend->solve(prob, 8);
+    const ConductionSolution b16a = backend->solve(prob, 16);
+    const ConductionSolution b16b = backend->solve(prob, 16);
+    const ConductionSolution b8AfterRebuild = backend->solve(prob, 8);
+
+    checkSameSolution(s1a, b1a, "cold standalone vs backend first solve (threads=1)");
+    checkSameSolution(b1a, b1b, "backend pooled rerun (threads=1)");
+    checkSameSolution(s8, b8a, "cold standalone vs backend first solve (threads=8)");
+    checkSameSolution(b8a, b8b, "backend pooled rerun (threads=8)");
+    checkSameSolution(s16, b16a, "cold standalone vs backend first solve (threads=16)");
+    checkSameSolution(b16a, b16b, "backend pooled rerun (threads=16)");
+    checkSameSolution(b8a, b8AfterRebuild,
+                      "backend threads=8 after 16-thread rebuild remains byte-identical");
+    checkSameSolution(b1a, b8a, "backend byte-identity threads 1 vs 8");
+    checkSameSolution(b1a, b16a, "backend byte-identity threads 1 vs 16");
 
     // By-construction block-shape invariance: the reduction uses K=256 fixed contiguous blocks
     // whose ranges are a pure function of n. Recompute them here and confirm 256 contiguous

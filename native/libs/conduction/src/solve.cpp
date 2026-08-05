@@ -14,6 +14,11 @@
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
 #include "cryo/conduction.hpp"
+#include "thread_pool.hpp"
+
+#include <memory>
+#include <mutex>
+#include <utility>
 
 #ifdef CRYO_HAS_VULKAN
 #include "vk/cg_gpu.hpp"
@@ -22,9 +27,12 @@
 namespace cryo::conduction {
 
 ConductionSolution solveConduction(const ConductionProblem& problem, int threadCount) {
+  // Preserve the old early-out behavior: malformed/singular inputs return from assembly before
+  // any worker is created. A successful standalone solve then owns one ephemeral pool.
   AssembledSystem A = assemble(problem);
   if (A.earlyOut) return A.solution;
-  return solveAssembled(A, problem, threadCount);
+  ThreadPool pool(threadCount);
+  return solveAssembled(A, problem, pool);
 }
 
 namespace {
@@ -33,13 +41,27 @@ class CpuBackend final : public ConductionBackend {
  public:
   explicit CpuBackend(std::string fallbackReason = {}) : reason_(std::move(fallbackReason)) {}
   ConductionSolution solve(const ConductionProblem& problem, int threadCount) override {
-    return solveConduction(problem, threadCount);
+    // Assembly is immutable/local, so concurrent callers need not wait for it.  Only the
+    // retained pool and its single mutable job slot require serialization.
+    AssembledSystem A = assemble(problem);
+    if (A.earlyOut) return A.solution;
+    // ThreadPool has one mutable job slot, so serialize a shared backend's calls. This also
+    // makes changing width atomic with respect to the solve that uses the replacement pool.
+    std::lock_guard<std::mutex> lock(solveMutex_);
+    const unsigned requestedWidth = ThreadPool::effectiveThreadCount(threadCount);
+    if (!pool_ || pool_->size() != requestedWidth)
+      pool_ = std::make_unique<ThreadPool>(threadCount);
+    return solveAssembled(A, problem, *pool_);
   }
   const char* kind() const override { return "cpu"; }
   const std::string& fallbackReason() const override { return reason_; }
 
  private:
   std::string reason_;  ///< empty when CPU was the requested preference.
+  // Retained for a transient march (seed + many BE steps). Replaced only after the effective
+  // requested width changes, while the mutex guarantees no worker observes a torn lifetime.
+  std::unique_ptr<ThreadPool> pool_;
+  std::mutex solveMutex_;
 };
 
 }  // namespace
