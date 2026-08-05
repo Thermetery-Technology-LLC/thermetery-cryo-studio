@@ -56,6 +56,9 @@ export function runCoupledSolveFor(
         ? `solveFor is invalid: maxJunctionTemp (${spec.maxJunctionTemp} K) must be finite — solved forward at the input powers instead.`
         : `solveFor label "${spec.label}" matches ${matches.length} heat sources (must match exactly one) — solved forward at the input powers instead.`,
     });
+    // A bad designation still ran through the coupled cycle/pool forward path,
+    // so it carries the same provenance contract as every other coupled return.
+    stampCoupledProvenance(result);
     return result;
   }
   const index = matches[0];

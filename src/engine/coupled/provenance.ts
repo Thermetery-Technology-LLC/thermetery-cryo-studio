@@ -1,7 +1,7 @@
 import type { PlateSimResult, ResultProvenance } from '../types';
 import { COUPLED_ENGINE_VERSION } from './version';
 
-/** Stamp coupled provenance on paths that were already stamped by the original coupled solver. */
+/** Stamp coupled provenance on every result produced through the coupled engine. */
 export function stampCoupledProvenance(result: PlateSimResult): void {
   const base: ResultProvenance = result.provenance ?? {
     backend: 'wasm-cpu',
