@@ -1,0 +1,261 @@
+import type {
+  BindingConstraint,
+  FloodedPoolSpec,
+  PlateSimInput,
+  PlateSimResult,
+  SatTable,
+  SimWarning,
+  SolveForResult,
+  SolveForSpec,
+  SystemResult,
+} from '../types';
+import type { PropsAPI } from '../props/api';
+import { solveSystem } from '../cycle';
+import {
+  measureBurnout,
+  measureJunction,
+  runPlateSimForward,
+  withDesignatedPower,
+  SOLVEFOR_DEFAULT_HI_W,
+  SOLVEFOR_INTERVAL_ABS_W,
+  SOLVEFOR_INTERVAL_REL,
+  SOLVEFOR_MAX_BISECTIONS,
+} from '../plate';
+import { COLD_LOOP_INDEX } from './constants';
+import { cycleFeasible, loopCapacity, turndownFloorOf, withImposedLoad } from './feasibility';
+import { attachLoopReadout, forwardAt, mergeCuratedCycleWarnings } from './forward';
+import { makeSeedPool, resolveReference, tableFor } from './pool';
+import { floodedFromLoop } from './poolMapping';
+import { stampCoupledProvenance } from './provenance';
+import type { CoupledPlateArgs } from './types';
+
+/** Execute the two-stage coupled solve-for path. The public composition root has already established
+ * that spec is present; this module deliberately preserves the original probe and warning order. */
+export function runCoupledSolveFor(
+  args: CoupledPlateArgs,
+  spec: SolveForSpec,
+  props: PropsAPI,
+  onProgress?: (pct: number | null, note: string) => void,
+): PlateSimResult {
+  const { input, cycleSpec, commandedChargeKg } = args;
+
+  const { Qref, referenceSolve } = resolveReference(cycleSpec, props);
+  const getSeed = makeSeedPool(input, cycleSpec, commandedChargeKg, props, Qref, referenceSolve);
+
+  const matches: number[] = [];
+  input.load.sources.forEach((r, i) => {
+    if (r.label === spec.label) matches.push(i);
+  });
+  if (matches.length !== 1 || !Number.isFinite(spec.maxJunctionTemp)) {
+    const totalInput = input.load.sources.reduce((s, r) => s + r.power, 0);
+    const result = forwardAt(input, cycleSpec, commandedChargeKg, props, totalInput, Qref, getSeed, onProgress).result;
+    result.warnings.push({
+      code: 'SOLVEFOR_BAD_SOURCE',
+      severity: 'critical',
+      message: !Number.isFinite(spec.maxJunctionTemp)
+        ? `solveFor is invalid: maxJunctionTemp (${spec.maxJunctionTemp} K) must be finite — solved forward at the input powers instead.`
+        : `solveFor label "${spec.label}" matches ${matches.length} heat sources (must match exactly one) — solved forward at the input powers instead.`,
+    });
+    return result;
+  }
+  const index = matches[0];
+  const rect = input.load.sources[index];
+  const Tlimit = spec.maxJunctionTemp;
+  const label = spec.label;
+  const sumOthers = input.load.sources.reduce((s, r, i) => (i === index ? s : s + r.power), 0);
+
+  const solveCycleAt = (Qtotal: number): SystemResult => solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  const cycFeasibleAt = (Qtotal: number): boolean => cycleFeasible(solveCycleAt(Qtotal), props);
+
+  interface Candidate {
+    loopFeasible: boolean;
+    Tj: number;
+    over: boolean;
+    cyc: SystemResult;
+  }
+  let plateSolves = 0;
+  const probePlate = (
+    Qdes: number,
+    flooded: FloodedPoolSpec,
+    table: SatTable | null,
+  ): { Tj: number; over: boolean } => {
+    const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded, solveFor: undefined };
+    const pr = runPlateSimForward(cand, undefined, table, null, null);
+    plateSolves++;
+    return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf').over };
+  };
+  const evaluate = (Qdes: number): Candidate => {
+    const Qtotal = Qdes + sumOthers;
+    const cyc = solveCycleAt(Qtotal);
+    if (cycleFeasible(cyc, props)) {
+      const loop = cyc.loops[COLD_LOOP_INDEX];
+      const flooded = floodedFromLoop(loop, commandedChargeKg);
+      const { Tj, over } = probePlate(Qdes, flooded, tableFor(props, flooded));
+      return { loopFeasible: true, Tj, over, cyc };
+    }
+    return { loopFeasible: false, Tj: Number.NaN, over: false, cyc };
+  };
+
+  const bracketFeasible = (c: Candidate): boolean => c.loopFeasible && c.Tj < Tlimit && !c.over;
+  const acceptFeasible = (c: Candidate): boolean => c.loopFeasible && c.Tj <= Tlimit && !c.over;
+  const plateDegenerate = (c: Candidate): boolean => c.loopFeasible && !Number.isFinite(c.Tj);
+  const classify = (hi: Candidate): BindingConstraint => (hi.Tj > Tlimit ? 'junction' : 'chf');
+
+  const finish = (
+    power: number,
+    converged: boolean,
+    extra: SimWarning | undefined,
+    binding: BindingConstraint,
+    capacity: number | undefined,
+    turndownFloor: number,
+  ): PlateSimResult => {
+    const { result, cyc, poolSource } = forwardAt(
+      input,
+      cycleSpec,
+      commandedChargeKg,
+      props,
+      power + sumOthers,
+      Qref,
+      getSeed,
+      onProgress,
+      index,
+      power,
+    );
+    plateSolves++;
+    mergeCuratedCycleWarnings(result.warnings, cyc);
+    const achieved = measureJunction(result, rect);
+    if (Number.isFinite(achieved) && !measureBurnout(result, input, 'chf').evaluable) {
+      result.warnings.push({
+        code: 'SOLVEFOR_BURNOUT_UNBOUNDED',
+        severity: 'warning',
+        message:
+          `solveFor("${label}"): the pool-boiling burnout bound could not be evaluated ` +
+          `(critical heat flux unavailable at the pool state) — the allowable power is limited by the ` +
+          `junction temperature ONLY; verify it against the pool's dryout limit separately.`,
+      });
+    }
+    if (extra) result.warnings.push(extra);
+    if (binding === 'loop') {
+      result.warnings.push({
+        code: 'SOLVEFOR_LOOP_LIMITED',
+        severity: 'warning',
+        message:
+          `solveFor("${label}"): the allowable power is capped by the attached cycle — the loop has no ` +
+          `sub-critical operating point above this load, though the die stays under its junction limit.`,
+      });
+    }
+    const sfr: SolveForResult = { label, method: 'bisection', solves: plateSolves, converged };
+    if (Number.isFinite(power)) sfr.allowablePower = power;
+    if (Number.isFinite(achieved)) sfr.achievedJunctionTemp = achieved;
+    sfr.bindingConstraint = binding;
+    attachLoopReadout(sfr, cyc, poolSource, getSeed);
+    if (sfr.loop) {
+      if (capacity !== undefined && Number.isFinite(capacity)) sfr.loop.capacity = capacity;
+      if (Number.isFinite(turndownFloor)) sfr.loop.turndownFloor = turndownFloor;
+    }
+    result.solveForResult = sfr;
+    stampCoupledProvenance(result);
+    return result;
+  };
+
+  const notConverged = (why: string): PlateSimResult => {
+    const totalInput = input.load.sources.reduce((s, r) => s + r.power, 0);
+    const { result, cyc, poolSource } = forwardAt(
+      input,
+      cycleSpec,
+      commandedChargeKg,
+      props,
+      totalInput,
+      Qref,
+      getSeed,
+      onProgress,
+    );
+    plateSolves++;
+    mergeCuratedCycleWarnings(result.warnings, cyc);
+    result.warnings.push({
+      code: 'SOLVEFOR_NOT_CONVERGED',
+      severity: 'warning',
+      message: `solveFor("${label}") could not determine an allowable power (${why}) — solved forward at the input powers instead.`,
+    });
+    const sfr: SolveForResult = { label, method: 'bisection', solves: plateSolves, converged: false };
+    attachLoopReadout(sfr, cyc, poolSource, getSeed);
+    result.solveForResult = sfr;
+    stampCoupledProvenance(result);
+    return result;
+  };
+
+  if (!(Number.isFinite(Qref) && Qref > 0) || !cycFeasibleAt(Qref)) {
+    return notConverged('the attached cycle does not converge at its reference load');
+  }
+  const { x, bounded } = loopCapacity(cycFeasibleAt, Qref);
+  const tf = turndownFloorOf(cycFeasibleAt, Qref);
+  const capacity = bounded ? x : undefined;
+  const xDes = x - sumOthers;
+
+  if (xDes <= 0) {
+    return finish(0, true, {
+      code: 'SOLVEFOR_LIMIT_UNREACHABLE',
+      severity: 'warning',
+      message:
+        `solveFor("${label}"): the attached cycle has no sub-critical operating point even at zero ` +
+        `designated power (the other sources alone exceed the loop capacity) — the allowable power is 0 W.`,
+    }, 'loop', capacity, tf);
+  }
+
+  const cCeil = evaluate(xDes);
+  if (plateDegenerate(cCeil)) return notConverged(`the probe at the loop ceiling ${xDes.toFixed(1)} W is not finite`);
+  if (acceptFeasible(cCeil)) {
+    return finish(xDes, true, undefined, 'loop', capacity, tf);
+  }
+
+  const loDes = Math.max(0, tf - sumOthers);
+  const cLo = evaluate(loDes);
+  if (plateDegenerate(cLo)) return notConverged(`the probe at ${loDes.toFixed(3)} W is not finite`);
+  if (!acceptFeasible(cLo)) {
+    return finish(loDes, true, {
+      code: 'SOLVEFOR_LIMIT_UNREACHABLE',
+      severity: 'warning',
+      message:
+        `solveFor("${label}"): even the minimum sustainable load keeps the junction above its limit — ` +
+        `no feasible power exists; the allowable power is the minimum sustainable load.`,
+    }, classify(cLo), capacity, tf);
+  }
+
+  let lo = loDes;
+  let hi = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, xDes);
+  if (hi <= lo) hi = xDes;
+  let th = evaluate(hi);
+  if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
+  while (bracketFeasible(th) && hi < xDes) {
+    lo = hi;
+    hi = Math.min(hi * 2, xDes);
+    th = evaluate(hi);
+    if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
+  }
+  if (bracketFeasible(th)) {
+    return finish(hi, true, undefined, 'loop', capacity, tf);
+  }
+  let hiC = th;
+  let iter = 0;
+  const width = (): number => Math.max(SOLVEFOR_INTERVAL_REL * hi, SOLVEFOR_INTERVAL_ABS_W);
+  while (hi - lo > width() && iter < SOLVEFOR_MAX_BISECTIONS) {
+    const mid = 0.5 * (lo + hi);
+    const tm = evaluate(mid);
+    if (plateDegenerate(tm)) return notConverged(`the probe at ${mid.toFixed(3)} W is not finite`);
+    if (acceptFeasible(tm)) {
+      lo = mid;
+    } else {
+      hi = mid;
+      hiC = tm;
+    }
+    iter++;
+  }
+  if (hi - lo > width()) {
+    return finish(lo, false, {
+      code: 'SOLVEFOR_NOT_CONVERGED',
+      severity: 'warning',
+      message: `solveFor("${label}"): the bisection iteration cap was reached; the reported allowable power is the best feasible iterate.`,
+    }, classify(hiC), capacity, tf);
+  }
+  return finish(lo, true, undefined, classify(hiC), capacity, tf);
+}
