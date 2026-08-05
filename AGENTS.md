@@ -23,7 +23,6 @@ npx tsc -b                    # typecheck
 npm run lint                  # oxlint
 npm run goldens:check         # byte-compare all golden fixtures (see Validation below)
 npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
-npm run goldens:modules:check # per-module port-parity fixtures
 npm run gates:web             # web CORRECTNESS battery in gate order (typecheck→lint→test→goldens); ~15 min
 ```
 
@@ -100,7 +99,8 @@ keep it green or delete it there, but do not extend it):
 - the `validation/golden/native-ownership.json` cross-engine ownership manifest;
 - vertex-for-vertex three.js tessellator pinning in `native/libs/app` (native art may diverge);
 - byte-pinned formatter twins (`src/ui/units.ts` stays append-only for the web);
-- `goldens:modules` port-parity fixtures as a cross-engine promise.
+- the `goldens:modules` cross-engine fixture generator and byte gate (removed on 2026-08-04;
+  native-owned module reference fixtures now live under `native/tests/fixtures/modules/`).
 
 Native features with no executable web twin (historical records from the exception era, kept
 for reference; new native-only work needs no such record):

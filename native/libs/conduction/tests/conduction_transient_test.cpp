@@ -16,10 +16,10 @@
 //  C. THREAD-COUNT DETERMINISM with the mass term active (D-N5 must survive E9): T and
 //     residual bit-identical at threadCount 1 vs 8.
 //
-//  D. MODULE PARITY vs validation/golden/modules/fdm/* — rebuild the ConductionProblem from
-//     the fixture's embedded inputs, solve, and tolerance-gate |ΔT|∞ ≤ 1e-9 K vs the web
-//     expected field (D-N7: the native side never byte-compares; the web byte gate is
-//     moduleGoldens.test.ts). ok/excluded* compare exactly; iterations/residual report-only.
+//  D. NATIVE REFERENCE FIXTURE under native/tests/fixtures/modules/fdm/* — rebuild the
+//     ConductionProblem from the embedded inputs, solve, and tolerance-gate |ΔT|∞ ≤ 1e-9 K
+//     against the frozen expected field. ok/excluded* compare exactly;
+//     iterations/residual are report-only.
 // ============================================================================================
 #include <cmath>
 #include <cstdint>
@@ -133,7 +133,7 @@ int main() {
                 "C: transient iterations/residual identical across thread counts");
     }
 
-    // ---- Gate D: module parity vs validation/golden/modules/fdm/* ---------------------------
+    // ---- Gate D: native reference fixture under native/tests/fixtures/modules/fdm/* --------
     const std::vector<std::string> ids = ct::listModuleCaseIds("fdm");
     ct::check(!ids.empty(), "D: fdm module has at least one golden case");
     for (const std::string& id : ids) {

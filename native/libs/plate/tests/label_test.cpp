@@ -1,7 +1,7 @@
 // ============================================================================================
-// label_test.cpp (labels cpu;plate) — bit-exact module golden gate for cryo::plate::label.
+// label_test.cpp (labels cpu;plate) — bit-exact native reference gate for cryo::plate::label.
 //
-// Loops validation/golden/modules/label/ (5 cases). For each case we build a VoxelGrid from the
+// Loops native/tests/fixtures/modules/label/ (5 cases). For each case we build a VoxelGrid from the
 // fixture's `expected` grid block (nx/ny/nz/dx/origin + full solid mask — present for every case,
 // including the samplePlate generator cases), parse the two PortRegions from `inputs`, then run
 //   classifyVoidsSealed → cls;  labelComponents(grid, cls) → {compId,count};
@@ -59,7 +59,6 @@ cryo::PortRegion parsePortRegion(const nlohmann::json& j) {
   }
   throw std::runtime_error("unknown PortRegion shape: " + shape);
 }
-
 // Extract (code, severity) pairs from a fixture warnings array (message ignored).
 std::vector<std::pair<std::string, std::string>> expectedWarningPairs(const nlohmann::json& arr) {
   std::vector<std::pair<std::string, std::string>> out;

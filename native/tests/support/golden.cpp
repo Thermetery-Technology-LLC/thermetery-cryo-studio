@@ -21,6 +21,10 @@
 #define CRYO_VALIDATION_DIR_DEFAULT ""
 #endif
 
+#ifndef CRYO_NATIVE_FIXTURES_DIR_DEFAULT
+#define CRYO_NATIVE_FIXTURES_DIR_DEFAULT ""
+#endif
+
 namespace cryo::testing {
 
 namespace fs = std::filesystem;
@@ -48,6 +52,26 @@ fs::path validationRoot() {
   return p;
 }
 
+fs::path nativeFixturesRoot() {
+  std::string dir;
+  if (const char* env = std::getenv("CRYO_NATIVE_FIXTURES_DIR"); env != nullptr && env[0] != '\0') {
+    dir = env;
+  } else {
+    dir = CRYO_NATIVE_FIXTURES_DIR_DEFAULT;
+  }
+  if (dir.empty()) {
+    throw std::runtime_error(
+        "nativeFixturesRoot: neither $CRYO_NATIVE_FIXTURES_DIR nor "
+        "CRYO_NATIVE_FIXTURES_DIR_DEFAULT is set");
+  }
+  fs::path p(dir);
+  if (!fs::exists(p) || !fs::is_directory(p)) {
+    throw std::runtime_error("nativeFixturesRoot: directory does not exist: " + p.string() +
+                             " (set $CRYO_NATIVE_FIXTURES_DIR to native/tests/fixtures)");
+  }
+  return p;
+}
+
 static std::vector<std::string> listJsonStems(const fs::path& dir) {
   std::vector<std::string> ids;
   if (!fs::exists(dir) || !fs::is_directory(dir)) return ids;
@@ -65,7 +89,7 @@ std::vector<std::string> listSystemCaseIds() {
 }
 
 std::vector<std::string> listModuleCaseIds(const std::string& module) {
-  return listJsonStems(validationRoot() / "golden" / "modules" / module);
+  return listJsonStems(nativeFixturesRoot() / "modules" / module);
 }
 
 nlohmann::json loadJsonFile(const fs::path& p) {
@@ -89,7 +113,7 @@ nlohmann::json loadSystemExpected(const std::string& caseId) {
   return loadJsonFile(validationRoot() / "golden" / "expected" / "wasm-cpu" / (caseId + ".json"));
 }
 nlohmann::json loadModuleCase(const std::string& module, const std::string& caseId) {
-  return loadJsonFile(validationRoot() / "golden" / "modules" / module / (caseId + ".json"));
+  return loadJsonFile(nativeFixturesRoot() / "modules" / module / (caseId + ".json"));
 }
 
 std::vector<SystemCaseOwnership> loadSystemCaseOwnership() {

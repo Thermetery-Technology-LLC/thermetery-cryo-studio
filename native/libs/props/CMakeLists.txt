@@ -50,7 +50,7 @@ if(CRYO_BUILD_COOLPROP)
   # targets are cleanly ABSENT when the submodule is not built). ----
   if(CRYO_BUILD_TESTS)
     set(_props_test_defs
-      "CRYO_VALIDATION_DIR=\"${CRYO_VALIDATION_DIR}\"")
+      "CRYO_NATIVE_FIXTURES_DIR=\"${CRYO_NATIVE_FIXTURES_DIR}\"")
 
     foreach(_t props_parity sat_interp inlet_quality dome_smoke)
       add_executable(${_t}_test tests/${_t}_test.cpp)

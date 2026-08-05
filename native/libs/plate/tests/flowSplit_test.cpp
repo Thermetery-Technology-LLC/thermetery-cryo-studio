@@ -1,6 +1,7 @@
 // ============================================================================================
 // flowSplit_test.cpp (labels cpu;plate) — module gate for the parallel-channel flow split
-// (splitFlow) vs the per-module goldens validation/golden/modules/flowSplit/<case>.json.
+// (splitFlow) against native-owned reference fixtures under
+// native/tests/fixtures/modules/flowSplit/<case>.json.
 //
 // GATE (design v3alpha-native-app.md §2.3):
 //   PRIMARY — iterations EXACT (int) AND mdot ≤ 1e-9 REL; also dP/dPCommon/spread/ratio ≤ 1e-9
@@ -10,19 +11,21 @@
 // The evaluator seam (evalChannel(i, ṁ) → MarchResult, splitFlow reads only .dP):
 //   * Five fixtures (two-identical / three-lengths / near-blocked-floor / single-channel /
 //     sample-plate-shaped) carry MARCH inputs (channelBins + qPerBin/qPerBinPerChannel). Their
-//     expected dP values were produced by the REAL march (moduleGoldens.ts `marchChannel`
-//     evalFn), so the test reconstructs each channel's bins + the constant-property FS interp and
-//     calls the native `marchChannel` — a byte-for-byte mirror of the TS builder's `evalFn`. This
+//     expected dP values were produced by the REAL march (the retired TypeScript fixture
+//     exporter's `marchChannel` evalFn), so the test reconstructs each channel's bins and the
+//     constant-property FS interp, then calls the native `marchChannel` — a byte-for-byte mirror
+//     of the TS builder's `evalFn`. This
 //     reuses the already-golden-green native march (plate::march), exactly as couple wires split
 //     to marchChannel.
 //   * One fixture (ledinegg-nshape) carries a `shape` string instead of march inputs: ch0 dP =
 //     2e5 − 1e7·ṁ + 4e8·ṁ²  (the non-monotone N-shape), ch1 dP = 8e6·ṁ (monotone linear). Its
 //     mock evalChannel returns a MarchResult with ONLY .dP set (all other MarchResult fields
-//     default), byte-for-byte matching moduleGoldens.ts `fakeMarchResult(dP)`.
+//     default), byte-for-byte matching the retired TypeScript fixture exporter's
+//     `fakeMarchResult(dP)`.
 //
-// FS constants are the moduleGoldens.ts flowSplit block, copied verbatim (FS_BASE / FS_A0 /
-// FS_DH0 / inletP 300000 / inletH 220000 / pFloor 50000; the interp is `at() => {...FS_BASE}`,
-// i.e. the constant-property FakeInterp with tSlopePerPa = 0).
+// FS constants are copied verbatim from the retired TypeScript fixture exporter's flowSplit
+// block (FS_BASE / FS_A0 / FS_DH0 / inletP 300000 / inletH 220000 / pFloor 50000; the interp is
+// `at() => {...FS_BASE}`, i.e. the constant-property FakeInterp with tSlopePerPa = 0).
 // ============================================================================================
 #include <cmath>
 #include <cstddef>
@@ -61,7 +64,7 @@ namespace {
 constexpr double MDOT_REL_TOL = 1e-9;
 constexpr double DP_REL_TOL = 1e-9;      // dP / dPCommon / spread / ratio
 
-// --- FS constants, copied verbatim from moduleGoldens.ts flowSplit block --------------------
+// --- FS constants copied from the retired TypeScript fixture exporter's flowSplit block -----
 constexpr double FS_A0 = 2e-5;
 const double FS_DH0 = (4 * FS_A0) / 0.018;
 constexpr double FS_INLET_P = 300000;
@@ -97,8 +100,9 @@ struct FsInterp : ISatInterp {
   bool clampedHigh() const noexcept override { return false; }
 };
 
-// fsUniformBins(nBins, ds, A, Dh): uniform channel geometry (moduleGoldens.ts). march reads
-// nBins, ds, A[j], Dh[j]; the sOfCell/binOfCell/binOfFace typed arrays are unused by march.
+// fsUniformBins(nBins, ds, A, Dh): uniform channel geometry from the retired TypeScript fixture
+// exporter. march reads nBins, ds, A[j], Dh[j]; the sOfCell/binOfCell/binOfFace typed arrays are
+// unused by march.
 ChannelBins fsUniformBins(int64_t nBins, double ds, double A, double Dh) {
   ChannelBins b;
   b.nBins = nBins;
@@ -114,7 +118,7 @@ ChannelBins fsUniformBins(int64_t nBins, double ds, double A, double Dh) {
 }
 
 // Minimal fake MarchResult carrying only dP (splitFlow reads nothing else) — matches
-// moduleGoldens.ts fakeMarchResult(dP): all other fields default.
+// the retired TypeScript fixture exporter fakeMarchResult(dP): all other fields default.
 MarchResult fakeMarchResult(double dP) {
   MarchResult r;
   r.dP = dP;
@@ -189,7 +193,8 @@ struct MarchEval {
 };
 
 // Build the per-case march evaluator from the fixture's channelBins + qPerBin[/PerChannel] and
-// the case-specific channel geometry (A/Dh), mirroring moduleGoldens.ts buildFlowSplitCases.
+// the case-specific channel geometry (A/Dh), mirroring the retired TypeScript fixture exporter's
+// buildFlowSplitCases.
 // A[i] == meanAreas[i] for every case; Dh is FS_DH0 except the near-blocked ch1 (FS_DH0/3).
 std::function<MarchResult(int, double)> makeMarchEval(const std::string& id,
                                                       const nlohmann::json& in,
@@ -208,7 +213,7 @@ std::function<MarchResult(int, double)> makeMarchEval(const std::string& id,
   }
 
   // Bin length ds: 0.005 m for cases 1/2/4/5; 0.001 m for the sample-plate-shaped case
-  // (moduleGoldens.ts: fsUniformBins(56, 0.001, ...) vs fsUniformBins(..., 0.005, ...)).
+  // (the retired TypeScript fixture exporter: fsUniformBins(56, 0.001, ...) vs fsUniformBins(..., 0.005, ...)).
   const double ds = (id == "flowsplit-sample-plate-shaped") ? 0.001 : 0.005;
 
   MarchEval ev;
@@ -223,7 +228,6 @@ std::function<MarchResult(int, double)> makeMarchEval(const std::string& id,
   }
   return ev;
 }
-
 // The Ledinegg mock: ch0 = 2e5 − 1e7·m + 4e8·m²; ch1 = 8e6·m. Only .dP is set.
 std::function<MarchResult(int, double)> makeLedineggEval() {
   return [](int i, double m) -> MarchResult {

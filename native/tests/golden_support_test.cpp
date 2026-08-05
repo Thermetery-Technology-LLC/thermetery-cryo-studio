@@ -6,7 +6,7 @@
 //   - approxEqual rel/abs tolerance and NaN==NaN
 //   - compareF64Arrays first-fail + worst-offender reporting
 //   - compareWarningSets missing/extra multiset reporting
-//   - real discovery + load of a committed SYSTEM golden and a committed MODULE golden
+//   - real discovery + load of a committed system golden and a native module reference fixture
 // ============================================================================================
 #include <cmath>
 #include <limits>
@@ -199,7 +199,7 @@ static void run() {
     check(routedOwner, "workshop-routed golden has its specialized native owner");
   }
 
-  // ---- real discovery + load: a committed MODULE golden ----
+  // ---- real discovery + load: a native module reference fixture ----
   {
     auto ids = listModuleCaseIds("couple");
     check(!ids.empty(), "listModuleCaseIds(couple) discovers cases");

@@ -1,13 +1,14 @@
 // ============================================================================================
 // voxelize_test.cpp (plate::voxelize) — golden gate for the mesh → VoxelGrid rasterizer.
 //
-// Drives validation/golden/modules/voxelize/. For each case it builds the input mesh (either
+// Drives native/tests/fixtures/modules/voxelize/. For each case it builds the input mesh (either
 // generateSamplePlate() when inputs.generator == "samplePlate", else a TriangleMesh from the
 // f32 meshPositions, or — for the deliberate over-cap case whose meshPositions is null with no
 // generator — makeBoxMesh([0,0,0],[1,1,1])), runs cryo::plate::voxelize, and gates the parts
 // THIS module owns, BIT-EXACT:
 //   ok; nx; ny; nz; origin (3 doubles bit-equal); solidCount; solidHash (FNV-1a 32-bit over the
-//   solid mask, matching moduleGoldens.ts fnv1a); warnings multiset; and — for the small cases
+//   solid mask, matching the retired TypeScript fixture exporter's fnv1a); warnings multiset;
+//   and — for the small cases
 //   that embed a full `solid` array — the solid mask byte-for-byte (loadU8Array).
 // The over-cap case gates ok=false + the same error text + the same warning codes.
 // Each case is run TWICE and the two VoxelGrids are memcmp'd (determinism).
@@ -35,7 +36,8 @@ using cryo::testing::loadU8Array;
 
 namespace {
 
-/// FNV-1a 32-bit over the solid mask — bit-for-bit port of moduleGoldens.ts `fnv1a`:
+/// FNV-1a 32-bit over the solid mask — bit-for-bit port of the retired TypeScript fixture
+/// exporter's `fnv1a`:
 ///   h = 0x811c9dc5; for each byte: h ^= byte; h = Math.imul(h, 0x01000193);
 ///   return (h >>> 0).toString(16).padStart(8, '0');
 /// uint32 arithmetic wraps mod 2^32 exactly as Math.imul's low 32 bits do.
@@ -69,7 +71,7 @@ std::vector<std::pair<std::string, std::string>> expectedWarnings(const nlohmann
   return out;
 }
 
-/// Build the input mesh for a case exactly as the exporter (moduleGoldens.ts) did.
+/// Build the input mesh for a case exactly as the retired TypeScript fixture exporter did.
 cryo::TriangleMesh buildMesh(const nlohmann::json& inputs) {
   const bool hasGenerator = inputs.contains("generator") && !inputs.at("generator").is_null();
   if (hasGenerator && inputs.at("generator").get<std::string>() == "samplePlate") {
@@ -85,7 +87,6 @@ cryo::TriangleMesh buildMesh(const nlohmann::json& inputs) {
   for (const auto& v : mp) mesh.positions.push_back(static_cast<float>(v.get<double>()));
   return mesh;
 }
-
 /// Bit-exact equality of two VoxelGrids (the determinism memcmp).
 bool sameGrid(const cryo::plate::VoxelizeOutcome& a, const cryo::plate::VoxelizeOutcome& b) {
   if (a.ok != b.ok) return false;

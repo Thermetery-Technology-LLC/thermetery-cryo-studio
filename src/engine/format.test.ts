@@ -3,7 +3,7 @@
  * The literals below are the whole point: they are asserted as exact bytes, so
  * a regression to `toLocaleString()` (host default) fails this suite on any
  * machine whose locale groups with '.' or ' ' — which is exactly the class of
- * bug that made `validation/golden/modules/voxelize/voxelize-oversized-grid.json`
+ * bug that made `native/tests/fixtures/modules/voxelize/voxelize-oversized-grid.json`
  * reproducible only on the machine that froze it.
  */
 import { describe, expect, it } from 'vitest';

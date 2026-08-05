@@ -1,7 +1,7 @@
 // ============================================================================================
 // stl_test.cpp (labels cpu;plate) — bit-exact golden gate for the STL parser port (N4.1).
 //
-// Loops validation/golden/modules/stl/*.json. For each case:
+// Loops native/tests/fixtures/modules/stl/*.json. For each case:
 //   - format "ascii"/"binary": parseSTL(inputs.bytes) → TriangleMesh.
 //   - format "error"          : parseSTL(inputs.bytes) → TriangleMesh (expected empty).
 //   - the scale case          : build a mesh from inputs.positions (f32), apply scaleMesh
@@ -60,7 +60,6 @@ TriangleMesh runCase(const nlohmann::json& c) {
   const std::vector<uint8_t> bytes = loadU8Array(inputs.at("bytes"));
   return parseSTL(bytes);
 }
-
 // Build ASCII-STL bytes wrapping three vertices whose coord tokens are supplied verbatim
 // (so we can feed pathological tokens the goldens don't cover). `prefix` is prepended raw
 // (used to inject a UTF-8 BOM before "solid").

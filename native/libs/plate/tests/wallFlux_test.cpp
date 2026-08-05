@@ -1,7 +1,7 @@
 // ============================================================================================
 // wallFlux_test.cpp (labels cpu;plate) — module gate for the per-face wall-flux closure
-// (solveWallFlux / solveFluxBisection) vs the per-module goldens
-// validation/golden/modules/wallFlux/<case>.json.
+// (solveWallFlux / solveFluxBisection) vs the native-owned module reference fixtures
+// native/tests/fixtures/modules/wallFlux/<case>.json.
 //
 // GATE (design §2.3):
 //   - qpp, h : ≤ 1e-9 REL (40 ln-bisections leave a ~2e-11 bracket).
@@ -53,7 +53,6 @@ double relErr(double got, double expected) {
   if (denom == 0.0) return 0.0;
   return std::fabs(got - expected) / denom;
 }
-
 struct WorstTracker {
   double worst{0.0};
   void note(double got, double expected) { worst = std::max(worst, relErr(got, expected)); }

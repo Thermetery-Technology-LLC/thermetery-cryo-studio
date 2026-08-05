@@ -1,8 +1,8 @@
 // ============================================================================================
 // correlations_test.cpp (labels cpu;plate) — module gate for the single/two-phase heat-transfer
 // correlations (dittusBoelterNu, gnielinskiNu, singlePhaseNu, cooperPoolH, froudeL, gwFactors,
-// gungorWinterton, kandlikarFfl, convectionNumber, kandlikar, zuberCHF) vs the per-module
-// goldens validation/golden/modules/correlations/<case>.json.
+// gungorWinterton, kandlikarFfl, convectionNumber, kandlikar, zuberCHF) against the native-owned
+// reference fixtures under native/tests/fixtures/modules/correlations/<case>.json.
 //
 // GATE (design §2.3):
 //   - libm-derived outputs (anything through std::pow/log/log10/exp/sqrt) : ≤ 2e-13 REL.
@@ -101,7 +101,8 @@ void checkBitExact(double got, double expected, const std::string& what) {
 
 // -------------------------------------------------------------------------------------------
 // The fixed GW1 property block the TS builder embeds in every panel / sweep point
-// (moduleGoldens.ts GW1_STATE). Only G, x, Dh, qpp, pr, horizontal vary per point.
+// (the retired TypeScript fixture exporter's GW1_STATE). Only G, x, Dh, qpp, pr, and horizontal
+// vary per point.
 // -------------------------------------------------------------------------------------------
 struct PointInputs {
   double Dh, G, x, qpp, rhoF, rhoG, muF, muG, kF, PrF, hfg, pr, mGramsPerMol;
@@ -119,7 +120,8 @@ struct PointOutputs {
   double gwFinal, cooperFinal, kandFinal, kandConvective, kandNucleate;
 };
 
-// 1:1 re-implementation of moduleGoldens.ts correlationPanelPoint(): call each correlation with
+// 1:1 reimplementation of the retired TypeScript fixture exporter's correlationPanelPoint():
+// call each correlation with
 // exactly the argument the TS builder passed (note dbNu uses factors.ReL, gnNu uses 1e4, the
 // spNu anchors use 2300/4000, zuber uses sigma=0.0106, kandlikar uses ffl=1.63).
 PointOutputs evalPoint(const PointInputs& in) {
@@ -182,8 +184,8 @@ PointOutputs evalPoint(const PointInputs& in) {
   return o;
 }
 
-// The fixed GW1_STATE properties (moduleGoldens.ts). Applied to sweep points, which only carry
-// the varying fields.
+// The retired TypeScript fixture exporter's fixed GW1_STATE properties. Applied to sweep points,
+// which carry only the varying fields.
 PointInputs gw1Base() {
   PointInputs p;
   p.Dh = 0.005;
@@ -202,7 +204,6 @@ PointInputs gw1Base() {
   p.horizontal = true;
   return p;
 }
-
 // -------------------------------------------------------------------------------------------
 // Determinism: two evalPoint runs must produce bit-identical outputs for every field.
 // -------------------------------------------------------------------------------------------

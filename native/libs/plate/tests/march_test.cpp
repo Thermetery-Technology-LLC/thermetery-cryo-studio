@@ -1,6 +1,7 @@
 // ============================================================================================
 // march_test.cpp (labels cpu;plate) — module gate for the single-channel forward two-phase
-// march (marchChannel) vs the per-module goldens validation/golden/modules/march/<case>.json.
+// march (marchChannel) against native-owned reference fixtures under
+// native/tests/fixtures/modules/march/<case>.json.
 //
 // GATE (design v3alpha-native-app.md §2.3):
 //   - profiles P/h/x/Tf/G : ≤ 1e-11 REL
@@ -15,7 +16,8 @@
 // (absurdly tight channel ⇒ pressureFloored=true); superheated exit (quality null + superheat).
 //
 // The fixtures inject a FAKE interp, NOT a real SatInterp — replicated below byte-for-byte from
-// src/engine/plate/channels/march.test.ts `fakeInterp` (== moduleGoldens.ts `marchFakeInterp`):
+// src/engine/plate/channels/march.test.ts `fakeInterp` (the retired TypeScript fixture
+// exporter's `marchFakeInterp`):
 //   at(P) = { ...base, Tbubble: T, Tdew: T }, T = 250 + tSlopePerPa*(P − pRef), pRef = 300000;
 //   clampedLow/High = false. `base` is the fixture's satSample (hfg carried verbatim).
 // ============================================================================================
@@ -79,7 +81,6 @@ double relErr(double got, double expected) {
   if (denom == 0.0) return 0.0;
   return std::fabs(got - expected) / denom;
 }
-
 struct WorstTracker {
   double worst{0.0};
   void note(double got, double expected) { worst = std::max(worst, relErr(got, expected)); }

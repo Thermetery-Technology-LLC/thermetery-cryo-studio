@@ -30,6 +30,9 @@ option(CRYO_BUILD_COOLPROP "Build the CoolProp static library (requires the subm
 # Golden directory (D-N7): default to repo-root validation/, overridable.
 set(CRYO_VALIDATION_DIR "${CMAKE_SOURCE_DIR}/../validation"
     CACHE PATH "Repo-root validation/ goldens directory")
+# Native-only module references are intentionally separate from the web golden ledger.
+set(CRYO_NATIVE_FIXTURES_DIR "${CMAKE_SOURCE_DIR}/tests/fixtures"
+    CACHE PATH "Native-owned deterministic module reference fixtures")
 
 include(Warnings)
 
@@ -192,7 +195,8 @@ if(CRYO_BUILD_TESTS)
   target_include_directories(cryo_test_support PUBLIC "${CMAKE_SOURCE_DIR}/tests/support")
   target_link_libraries(cryo_test_support PUBLIC cryo_core nlohmann_json)
   target_compile_definitions(cryo_test_support PUBLIC
-    "CRYO_VALIDATION_DIR_DEFAULT=\"${CRYO_VALIDATION_DIR}\"")
+    "CRYO_VALIDATION_DIR_DEFAULT=\"${CRYO_VALIDATION_DIR}\""
+    "CRYO_NATIVE_FIXTURES_DIR_DEFAULT=\"${CRYO_NATIVE_FIXTURES_DIR}\"")
   cryo_target_warnings(cryo_test_support)
   cryo_fp_strict(cryo_test_support)
 
