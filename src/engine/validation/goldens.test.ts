@@ -68,36 +68,9 @@ const caseFiles = readdirSync(CASES_DIR)
   .filter((f) => !DEFERRED_CASE_IDS.has(loadCase(f).caseId));
 
 describe('validation ledger — golden byte-gate', () => {
-  it('the 33 committed cases are all present', () => {
-    // Guards against a case file silently disappearing (which would make the
-    // per-case loop vacuously pass). 15 pre-E7 + 3 E7α bath + 1 E7β single-phase
-    // waterblock + 3 E7γ TEC cases + 2 E7ε bath cases (plate-bath-water-vac,
-    // plate-bath-novec-closed; FC-72 descoped, D-E7-23 rev) + 2 E7ζ supercritical
-    // sCO2 (the deterioration-hot flagship + the in-band clamp-free mild witness,
-    // review physics#1) + 2 E5γ solve-for-power (plate-e0-solvefor-a100 affine,
-    // plate-e1-solvefor-synthetic bisection — D-E5-6) + 2 E8α meshed-IHS goldens
-    // (plate-e8-threadripper-ihs, plate-e8-a100-lidded-ihs — Gate α, D-E8-*) + 2
-    // E8γ goldens (plate-e8-aeb-ihs = allExceptBase + slab pins D-E8γ-1;
-    // plate-e8-flooded-ihs-r1150 = flooded + slab + EOS-only R1150 pins D-E8γ-1/2/4) + 1
-    // D-V4-8 flooded solve-for CHF-binding golden (plate-flooded-solvefor-chf-r1150 —
-    // allowable power is Zuber-CHF-bound, bindingConstraint 'chf', junction below the limit) + 3
-    // v0.5 coupled solve-for-power goldens (D-V5-6: coupled-cascade-r404a-r1150-chf → loop-limited
-    // allowable 269 W ('loop'); coupled-singlestage-loopgenerous-junction → plate-limited
-    // ('junction'); coupled-loop-infeasible-at-zero → 0 W, 'loop', SOLVEFOR_LIMIT_UNREACHABLE) + 1
-    // v0.5.1 sole-source turndown golden (D-V5.1: coupled-sole-source-cascade → a single die source,
-    // Σothers = 0 ⇒ the zero probe is TURNDOWN not capacity, so the allowable is a POSITIVE loop bound
-    // rather than the pre-fix false 0 W + FLOODED_TABLE_MISSING) + 1 v0.6 shipping-DEFAULT golden
-    // (D-V6-6: coupled-sole-source-defaultvapor → the user's rig shape on floodVaporH=0, the axis the
-    // pre-v0.6 suite missed; under the two-stage solve-for a positive loop-bound allowable with NO NaN)
-    // + 3 E9α transient-family cases (plate-e9-tieback-constant / plate-e9-step-junction /
-    // plate-e9-pulse-keyframes — ordinary kind:'plate' STEADY-SEED cases here: the web solves the
-    // t=0 seed rig and byte-pins it like any plate case, while the extra native-only `transient`
-    // block is marched + byte-gated by the native cryostudio::transient_golden gate; the 38
-    // pre-E9 fixtures stay byte-frozen, D-E9-13 row 4)
-    // + 1 E9β dynamic-pool case (plate-e9-dynpool-pulse — a floodedPool STEADY SEED the web
-    // byte-pins like plate-flooded-r134a, whose native-only transient block marches the β
-    // dynamic pool with a refined schedule: the N-8 pool-mode + refined-schedule tier gaps
-    // close in one delegated case; the 41 prior fixtures stay byte-frozen, D-E9β-10f).
+  it('the 43 committed cases are all present', () => {
+    // An explicit count makes a deleted case fail closed. Keep this number in sync only as part
+    // of a reviewed fixture add/remove change; validation/README.md is the coverage inventory.
     expect(caseFiles.length).toBe(43);
   });
 
@@ -198,3 +171,4 @@ describe('validation ledger — golden byte-gate', () => {
     );
   }
 });
+

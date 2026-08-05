@@ -1,14 +1,10 @@
 // ============================================================================================
 // cycle_solver_utils_test — unit tests for solverUtils.cpp (clamp, solveLinear, solveBounded).
 //
-// NOTE ON PROVENANCE: the repo at this HEAD contains NO solverUtils.test.ts (the task brief
-// names it, but it is absent from every git ref — only lineLoss.test.ts exists under
-// src/engine/cycle). These tests are hand-authored against the documented contract of each
-// function (solverUtils.ts docstrings) and exercise the damped-Newton / coordinate-bisection
-// engine on small problems with analytically known answers, plus the recovery-scan and
-// bisection-fallback paths. They pin the exact convergence behaviour so the F reviewer diffing
-// solverUtils.cpp against solverUtils.ts has a runnable equivalence check, and a later
-// Fable-authored solverUtils.test.ts can diff against these anchors.
+// These native tests exercise the same documented bounded-solver contract as
+// src/engine/cycle/solverUtils.test.ts and add native coverage for analytically known roots,
+// recovery scanning, and the coordinate-bisection fallback. The engines now own their numeric
+// roadmaps independently; shared test intent here is historical provenance, not a parity promise.
 // ============================================================================================
 #include <cmath>
 #include <limits>

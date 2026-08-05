@@ -6,25 +6,23 @@ thermodynamic solve backed by CoolProp, and analyze cold plates / evaporators im
 (STL) against spatially resolved heat loads. Engine and store are strict SI; unit conversion is
 isolated to the presentation layer.
 
-The web and native applications share a mirrored solver baseline, with documented native-only
-capability exceptions:
+The repository has an **open-core / closed-native** product boundary:
 
-- **Web** (`src/`) — Vite + React 19 + TypeScript, zustand, React Flow, three.js. The 2D graph
+- **Web core** (`src/`) — the designated open-source surface (publication is imminent):
+  Vite + React 19 + TypeScript, zustand, React Flow, three.js. The 2D graph
   builder, the 3D "workshop" scene, the cycle/plate solvers, and CoolProp (WASM) all run in a
   Web Worker.
-- **Native** (`native/`) — a self-contained C++20 / Vulkan / Dear ImGui Windows desktop app
-  (`cryostudio.exe`, Track C). It opens the same design files as the web app and runs the mirrored solver baseline plus approved native-only
-  capabilities: a Workshop 3D view, a Builder canvas, a Plate Lab (channels + flooded pool +
-  mesh import), and a Results view with a hand-rolled P-h diagram. Every native feature is
-  gated by ctests comparing its output against web-generated goldens within numeric tolerance —
-  see [`native/README.md`](native/README.md) and
+- **Native product** (`native/`) — a closed-source C++20 / Vulkan / Dear ImGui Windows desktop
+  app (`cryostudio.exe`, Track C). It reads web-authored v5 design files but owns its physics,
+  performance work, UI, and roadmap independently. It includes a Workshop 3D view, Builder
+  canvas, Plate Lab, and Results view; see [`native/README.md`](native/README.md) and
   [`native/apps/cryostudio/README.md`](native/apps/cryostudio/README.md) for the build and the
   full UI surface.
 
-For shared surfaces, the web TypeScript engine is the reference baseline: physics lands web-first
-with tests/goldens, then is transliterated 1:1 into native libraries with the same arithmetic.
-Approved native-only capability modules—currently E9 transient orchestration and E10 SLHX—follow
-the canonical-absent and absent-byte-identity rules in `AGENTS.md` / `CLAUDE.md`.
+The engines no longer promise feature or numeric parity. Each keeps its own deterministic gates
+and engine-versioned fixtures. The durable cross-product contract is design-file compatibility:
+native must keep reading web-authored v5 files and preserve keys it does not model. The binding
+policy and transitional legacy-gate rules live in `AGENTS.md` / `CLAUDE.md`.
 
 ## Architecture
 
@@ -39,7 +37,7 @@ the canonical-absent and absent-byte-identity rules in `AGENTS.md` / `CLAUDE.md`
   F3 full CFD, out of scope). F-numbers (physics fidelity) are distinct from E-numbers
   (execution epics below) despite sharing digits.
 - [`docs/PLAN-v2.md`](docs/PLAN-v2.md) — the dated planning ledger of record; per-epic kickoff
-  docs live alongside it (from `docs/PLAN-E1-native.md` through `docs/PLAN-E10-kickoff.md`) next to the
+  docs live alongside it (from `docs/PLAN-E1-native.md` through `docs/PLAN-E11-kickoff.md`) next to the
   version-milestone ledgers (`docs/PLAN-v0.4-batch.md`, `PLAN-v0.5-coupled.md`,
   `PLAN-v0.6-two-stage.md`), and command-verified status tables live under
   [`docs/design/`](docs/design/).
@@ -90,7 +88,6 @@ npm run typecheck             # tsc -b
 npm run lint                  # oxlint
 npm run goldens:check         # byte-compare all golden fixtures
 npm run goldens:gen           # regenerate goldens (refuses to overwrite without an engine-version bump)
-npm run goldens:modules:check # per-module port-parity fixtures
 npm run dev                   # vite dev server
 npm run build                 # tsc -b && vite build
 ```
