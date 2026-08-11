@@ -30,6 +30,7 @@ add_executable(cryostudio
   main.cpp
   builder_layout_cli.cpp
   cli_options.cpp
+  crash_handler.cpp
   credits.cpp
   cycle_cli.cpp
   headless_app_source.cpp
@@ -543,6 +544,7 @@ if(CRYO_BUILD_TESTS)
   add_executable(cryostudio_solver_thread_test
     tests/solver_thread_test.cpp
     solver_thread.cpp
+    crash_handler.cpp             # solver_thread.cpp publishes crash-report breadcrumbs
     transient_pool_context.cpp)  # E9/β: the worker's dynamic-pool run-context builder
   target_include_directories(cryostudio_solver_thread_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/libs/plate/src")  # bath_fluids.hpp (prepareBathRun)
