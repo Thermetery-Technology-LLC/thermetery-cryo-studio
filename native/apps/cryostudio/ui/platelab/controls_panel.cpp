@@ -345,7 +345,8 @@ bool drawChannelsCard(cryo::app::AppState& st, PlateLabUiState& ui,
 }  // namespace
 
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
-                       const PlateLabActions& actions) {
+                       const PlateLabActions& actions, bool& plateGpuEngine,
+                       const std::string& engineDesc) {
   using cryo::app::PlateMaterialKind;
   using cryo::app::TcoolantMode;
   using cryo::WettedMode;
@@ -699,6 +700,22 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
     }
     hintText("Solid cells are the linear solver's unknowns.");
     hintText("The GPU backend handles large solid counts best.");
+  }
+
+  // ---- Conduction engine (native-only session toggle — ShellState::plateGpuEngine) ----
+  // No web twin (mirror discipline retired 2026-08-04; the web engine has no GPU lane). The
+  // toggle applies at the NEXT solve (submitPlateSubmission sets the SolverThread preference
+  // per submit); a request without a float64-capable Vulkan device degrades to the CPU engine
+  // and `engineDesc` discloses what actually ran.
+  {
+    mutedText("Conduction engine");
+    bool gpu = plateGpuEngine;
+    if (checkboxLine("plate-gpu-engine", "GPU (Vulkan f64)", gpu)) plateGpuEngine = gpu;
+    hintText("Applies from the next solve. Needs a float64-capable GPU; falls back to CPU "
+             "with a note otherwise.");
+    hintText("GPU solves are deterministic per device; the CPU engine stays the "
+             "byte-reproducible reference.");
+    if (!engineDesc.empty()) hintText("Engine used: " + engineDesc);
   }
 
   // ---- E5γ Solve for power (mirror of ControlsPanel.tsx) ----

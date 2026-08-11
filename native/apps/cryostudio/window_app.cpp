@@ -206,6 +206,16 @@ struct ShellState {
   bool scaleWithWindows{true};
   float systemScale{1.0f};
   bool uiScaleDirty{false};
+
+  /// Plate Lab ▸ "GPU conduction engine" (native-only; session-scoped like persistCamera —
+  /// deliberately NOT a design-file key: the design describes the rig, not this machine's
+  /// hardware). Applied at every plate submit via SolverThread::setBackendPreference, so a
+  /// toggle takes effect on the NEXT solve. Safe alongside the live render context since the
+  /// conduction lane owns per-context Vulkan dispatch (vk/context.hpp); requests degrade to
+  /// the CPU engine with a visible reason when no shaderFloat64 device exists. CPU default —
+  /// byte-identical results with the web engine; GPU results are deterministic per device but
+  /// differ from CPU in low-order bits (the D-N6 tolerance contract).
+  bool plateGpuEngine{false};
 };
 
 // Workshop route edits are debounced before they update edge.line. Any action that consumes or
@@ -318,6 +328,11 @@ bool startCycleRun(ShellState& st, bool stay) {
 // (re-solve the cycle at each candidate load) when the store flagged the coupled condition, else
 // the byte-identical plate-auto mailbox. Shared by the interactive Run and the plate-demo startup.
 void submitPlateSubmission(ShellState& st, cryostudio::WindowPlateSubmission&& run) {
+  // Conduction-engine preference rides EVERY submit (session toggle, next-solve semantics —
+  // see ShellState::plateGpuEngine). Cheap: SolverThread rebuilds only on an actual change.
+  st.solver.setBackendPreference(st.plateGpuEngine
+                                     ? cryo::conduction::BackendPreference::Gpu
+                                     : cryo::conduction::BackendPreference::Cpu);
   if (run.coupledCycleSpec.has_value()) {
     st.solver.submitPlateCoupled(std::move(run.input), std::move(*run.coupledCycleSpec),
                                  run.commandedChargeKg, run.token);
@@ -1171,7 +1186,8 @@ void drawPlateLabView(ShellState& st) {
 
     if (ImGui::BeginChild("platelab-left", ImVec2(kLeftW, 0))) {
       cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
-      cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions);
+      cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions, st.plateGpuEngine,
+                                        st.solver.engineDescription());
     }
     ImGui::EndChild();
 
@@ -1508,19 +1524,19 @@ int runWindowSession(const Options& opts) {
   // ---- app state (N7: opens with the store defaults — NO startup solve, NO mesh; web parity) ---
   ShellState app;
   ShellSessionLifetime shellLifetime{app, gpu->device()};
-  // The INTERACTIVE shell keeps the CPU conduction engine (the SolverThread default) even when
-  // --plate-backend gpu was given: creating the conduction Vulkan context calls
-  // volkLoadInstance/volkLoadDevice, which rewrite the process-GLOBAL dispatch tables the live
-  // GpuWindow render loop is using — the exact constraint pinned at workshop_renderer.hpp
-  // ("NEVER create a surfaceless [context] while the windowed device is alive"; adversarial
-  // review 2026-07-10 confirmed it applies here, worst on hybrid-GPU boxes). In-app GPU solves
-  // are deferred until the conduction context owns per-context dispatch (VolkDeviceTable, the
-  // VMA pattern) — see e2-native-app-status.md. Headless paths (no window ever exists there)
-  // honor --plate-backend gpu; the CPU engine is now pool-threaded to memory bandwidth.
-  if (opts.plateBackend == "gpu")
-    std::fprintf(stderr,
-                 "[solver] --plate-backend gpu is headless-only for now (windowed shell keeps "
-                 "the CPU engine; volk global-dispatch constraint) — see e2-native-app-status.md\n");
+  // The interactive shell honors --plate-backend gpu (and the Plate Lab's session toggle):
+  // the conduction Vulkan context now owns PER-CONTEXT dispatch (vk/context.hpp) — it loads
+  // its entry points privately from the OS loader and never reads or writes the process-global
+  // volk tables the GpuWindow render loop uses, so the old workshop_renderer.hpp coexistence
+  // constraint ("never create a surfaceless context while the windowed device is alive") no
+  // longer applies to the conduction lane. The preference is applied per submit
+  // (submitPlateSubmission); requests degrade to the CPU engine with a visible reason when no
+  // shaderFloat64 device exists (D-N6).
+  if (opts.plateBackend == "gpu") {
+    app.plateGpuEngine = true;
+    std::fprintf(stderr, "[solver] windowed shell: GPU conduction engine requested "
+                         "(per-context dispatch; applies from the first plate solve)\n");
+  }
   // Windows display scale (150% ⇒ 1.5): follow it by default (View menu toggles). Applied
   // here, before the first frame — fonts rasterize crisply at the scaled size from frame one.
   {

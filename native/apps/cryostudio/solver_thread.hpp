@@ -307,13 +307,27 @@ class SolverThread {
   /// One coherent copy of the last callback and the job generation that emitted it.
   ProgressSnapshot progressSnapshot() const;
 
-  // Choose the conduction engine for plate solves. Call BEFORE the first plate submit — the
-  // backend is created lazily on the worker at the first plate job and reused for the session.
-  // Default Cpu, so every existing headless gate keeps its byte behavior. HEADLESS-ONLY for
-  // Gpu: the conduction Vulkan context loads the process-global volk dispatch tables, so it
-  // must never be created while a GpuWindow is alive (workshop_renderer.hpp constraint).
+  // Choose the conduction engine for plate solves. Default Cpu, so every existing headless
+  // gate keeps its byte behavior. May be called at ANY time (UI thread included): the worker
+  // compares the preference generation at each job start and rebuilds its backend between
+  // jobs when the preference changed — a toggle takes effect on the NEXT solve. Gpu is now
+  // windowed-safe: the conduction context owns per-context dispatch (vk/context.hpp) and
+  // never touches the volk globals the GpuWindow render loop uses.
   void setBackendPreference(cryo::conduction::BackendPreference p) {
-    backendPref_.store(static_cast<int>(p), std::memory_order_release);
+    // Generation bumps ONLY on a real change: callers apply the preference on every submit,
+    // and an unconditional bump would tear down + rebuild the (expensive) engine per solve.
+    const int v = static_cast<int>(p);
+    if (backendPref_.exchange(v, std::memory_order_acq_rel) != v) {
+      prefGeneration_.fetch_add(1, std::memory_order_release);
+    }
+  }
+
+  /// Engine disclosure for the UI (thread-safe copy): the active backend's describe() line
+  /// ("cpu", "gpu — NVIDIA TITAN RTX", "cpu — gpu unavailable: ..."), or the pending
+  /// preference ("cpu (next solve)" style is the caller's concern) when no backend exists yet.
+  std::string engineDescription() const {
+    std::lock_guard<std::mutex> lk(engineDescM_);
+    return engineDesc_;
   }
 
   // Inject an EXTERNAL, non-owning conduction backend the worker uses instead of creating its
@@ -440,6 +454,12 @@ class SolverThread {
   // context; it must never be touched from the UI thread). Preference/injection read once at
   // the first plate job.
   std::atomic<int> backendPref_{static_cast<int>(cryo::conduction::BackendPreference::Cpu)};
+  // Bumped by setBackendPreference; the worker rebuilds its backend when it differs from the
+  // generation the current backend was built with (checked between jobs only).
+  std::atomic<std::uint64_t> prefGeneration_{0};
+  std::uint64_t builtPrefGeneration_{0};  // worker-thread only
+  mutable std::mutex engineDescM_;
+  std::string engineDesc_;  // guarded by engineDescM_; written by the worker at backend build
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};
   std::unique_ptr<cryo::conduction::ConductionBackend> backend_;
   bool backendTried_{false};

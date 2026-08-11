@@ -14,6 +14,8 @@
 #include <limits>
 #include <utility>
 
+#include "crash_handler.hpp"  // solver-progress breadcrumb for crash reports
+
 // bath_fluids.hpp is CoolProp-FREE (cryo_plate registry; libs/plate/src, reached via CMake — the
 // plate_panel_model precedent). Included UNCONDITIONALLY: the doAuto needsPrep predicate consults
 // bathFluidUsesTable on every build so a CoolProp-off dry-ice/Novec pot keeps its props-less solve.
@@ -689,27 +691,48 @@ SolverThread::ProgressSnapshot SolverThread::progressSnapshot() const {
 void SolverThread::publishProgress(
     std::optional<double> pct, std::string note,
     std::optional<cryo::app::EngineJobToken> token) {
+  {
+    // Crash-report breadcrumb: record the last solver activity so a crash report can say what
+    // stage was running (e.g. "solver 90% final conduction solve"). Diagnostics only.
+    char bc[352];
+    if (pct.has_value()) {
+      std::snprintf(bc, sizeof(bc), "solver %.0f%% %s", *pct, note.c_str());
+    } else {
+      std::snprintf(bc, sizeof(bc), "solver (no pct) %s", note.c_str());
+    }
+    crash::setBreadcrumb(bc);
+  }
   std::lock_guard<std::mutex> lk(progressM_);
   progress_ = ProgressSnapshot{pct, std::move(note), token};
 }
 
-// Lazily create the worker-confined conduction backend per backendPref_ (worker thread only).
-// One creation for the session: the GPU engine's Vulkan context is expensive to stand up and
-// legal to reuse across solves; a degraded preference stays degraded (no per-solve retry).
+// Lazily create the worker-confined conduction backend per backendPref_ (worker thread only,
+// called between jobs). The backend is reused across solves (the GPU engine's Vulkan context
+// is expensive to stand up); a PREFERENCE CHANGE (prefGeneration_) rebuilds it before the next
+// job — safe here because the worker runs jobs strictly sequentially, and any GpuFieldHandle
+// published with earlier results keeps the old context alive via its own shared_ptr. A
+// degraded preference stays degraded until the preference is changed again (no per-solve
+// retry, as before).
 cryo::conduction::ConductionBackend* SolverThread::conductionBackend() {
-  if (!backendTried_) {
+  const std::uint64_t gen = prefGeneration_.load(std::memory_order_acquire);
+  if (!backendTried_ || builtPrefGeneration_ != gen) {
     backendTried_ = true;
+    builtPrefGeneration_ = gen;
     cryo::conduction::ConductionBackend* injected =
         injectedBackend_.load(std::memory_order_acquire);
     if (injected == nullptr) {
       const auto pref = static_cast<cryo::conduction::BackendPreference>(
           backendPref_.load(std::memory_order_acquire));
+      backend_.reset();  // destroy the previous engine BEFORE standing up its replacement
       backend_ = cryo::conduction::makeConductionBackend(pref);
     }
     cryo::conduction::ConductionBackend* be = injected != nullptr ? injected : backend_.get();
-    std::string desc = be->kind();
-    if (!be->fallbackReason().empty()) desc += " — " + be->fallbackReason();
+    const std::string desc = be->describe();
     std::fprintf(stderr, "[solver] plate conduction engine: %s\n", desc.c_str());
+    {
+      std::lock_guard<std::mutex> lk(engineDescM_);
+      engineDesc_ = desc;
+    }
   }
   cryo::conduction::ConductionBackend* injected = injectedBackend_.load(std::memory_order_acquire);
   return injected != nullptr ? injected : backend_.get();

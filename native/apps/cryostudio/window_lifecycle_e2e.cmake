@@ -63,7 +63,10 @@ run_window_case(workshop "ws-demo: staged the Workshop view" ""
                 --load-demo r290-chiller-1kw --ws-demo --frames 2)
 run_window_case(open_design "open: staged" ""
                 --open "${OPEN_DESIGN}" --mesh "${OPEN_MESH}" --frames 2)
-run_window_case(cpu_enforced "rendered 2 frames" "headless-only for now"
+# The windowed shell now HONORS --plate-backend gpu (per-context conduction dispatch retired
+# the volk global-table constraint — vk/context.hpp). The case asserts the new acknowledgement
+# note; the deeper coexistence physics gate is gpu::context_coexist in libs/conduction.
+run_window_case(gpu_honored "rendered 2 frames" "GPU conduction engine requested"
                 --plate-backend gpu --frames 2)
 run_window_case(active_worker "demo-run: Run fired" ""
                 --demo-run r290-chiller-1kw --frames 60)
