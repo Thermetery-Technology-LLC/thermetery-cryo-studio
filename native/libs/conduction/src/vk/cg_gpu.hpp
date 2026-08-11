@@ -72,6 +72,7 @@ class GpuBackend final : public ConductionBackend {
   ConductionSolution solve(const ConductionProblem& problem, int threadCount = 0) override;
 
   const char* kind() const override { return "gpu"; }
+  std::string describe() const override { return "gpu — " + ctx_->deviceName(); }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
 

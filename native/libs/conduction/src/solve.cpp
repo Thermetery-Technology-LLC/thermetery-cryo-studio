@@ -11,6 +11,8 @@
 // the N1.2 CPU engine with a human-readable fallbackReason(). Cpu preference is the forced
 // mode the CPU test suites use. The CPU floor always ships.
 // ============================================================================================
+#include <string>
+
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
 #include "cryo/conduction.hpp"
@@ -36,6 +38,9 @@ class CpuBackend final : public ConductionBackend {
     return solveConduction(problem, threadCount);
   }
   const char* kind() const override { return "cpu"; }
+  std::string describe() const override {
+    return reason_.empty() ? std::string("cpu") : "cpu — " + reason_;
+  }
   const std::string& fallbackReason() const override { return reason_; }
 
  private:

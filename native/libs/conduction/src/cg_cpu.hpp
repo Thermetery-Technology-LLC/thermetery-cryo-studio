@@ -14,4 +14,10 @@ namespace cryo::conduction {
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
                                   int threadCount);
 
+/// Corruption tripwire (crash-20260810-063346): index of the first neighbor-table entry
+/// outside [-1, n), or −1 when clean. Shared by the CPU loop (entry + 50-iteration cadence)
+/// and the GPU upload path so a scribbled table becomes a clean solver error, never a wild
+/// pointer chase on a worker thread or the device.
+int64_t firstBadNeighborEntry(const int32_t* nbTable, int64_t n);
+
 }  // namespace cryo::conduction

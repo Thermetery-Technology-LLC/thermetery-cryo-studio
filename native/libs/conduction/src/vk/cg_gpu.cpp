@@ -77,13 +77,13 @@ double dotFixedBlocks(const double* a, const double* b, int64_t n) {
 }
 
 // The probe's proven full memory barrier (compute|transfer → compute|transfer, union masks).
-void fullBarrier(VkCommandBuffer cb) {
+void fullBarrier(const CgContext& ctx, VkCommandBuffer cb) {
   VkMemoryBarrier mb{};
   mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
   mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
   mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
                      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-  vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+  ctx.fn().vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
                        &mb, 0, nullptr, 0, nullptr);
 }
@@ -91,10 +91,10 @@ void fullBarrier(VkCommandBuffer cb) {
 // Bind + push + dispatch one kernel (descriptor set is bound once per command buffer).
 void dispatchKernel(VkCommandBuffer cb, const CgContext& ctx, CgKernel k, const CgPush& pc,
                     uint32_t groups) {
-  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipeline(k));
-  vkCmdPushConstants(cb, ctx.pipelineLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CgPush),
-                     &pc);
-  vkCmdDispatch(cb, groups, 1, 1);
+  ctx.fn().vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipeline(k));
+  ctx.fn().vkCmdPushConstants(cb, ctx.pipelineLayout(), VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                              sizeof(CgPush), &pc);
+  ctx.fn().vkCmdDispatch(cb, groups, 1, 1);
 }
 
 // RAII cleanup for the per-solve device/staging buffers + command buffers.
@@ -104,12 +104,12 @@ struct SolveScope {
   std::vector<VkCommandBuffer> cbs;
   ~SolveScope() {
     if (!ctx) return;
-    vkQueueWaitIdle(ctx->queue());
+    ctx->fn().vkQueueWaitIdle(ctx->queue());
     for (GpuBuffer* b : buffers)
       if (b->buffer != VK_NULL_HANDLE) ctx->destroyBuffer(*b);
     if (!cbs.empty())
-      vkFreeCommandBuffers(ctx->device(), ctx->commandPool(), static_cast<uint32_t>(cbs.size()),
-                           cbs.data());
+      ctx->fn().vkFreeCommandBuffers(ctx->device(), ctx->commandPool(),
+                                     static_cast<uint32_t>(cbs.size()), cbs.data());
   }
 };
 
@@ -128,8 +128,8 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   ai.descriptorSetCount = 1;
   VkDescriptorSetLayout layout = backend->ctx_->descriptorSetLayout();
   ai.pSetLayouts = &layout;
-  if (vkAllocateDescriptorSets(backend->ctx_->device(), &ai, &backend->descriptorSet_) !=
-      VK_SUCCESS) {
+  if (backend->ctx_->fn().vkAllocateDescriptorSets(backend->ctx_->device(), &ai,
+                                                     &backend->descriptorSet_) != VK_SUCCESS) {
     reason = "vkAllocateDescriptorSets failed";
     return nullptr;
   }
@@ -169,6 +169,15 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
 
   if (n <= 0 || n > 100000000) {  // uint32 push-constant + 6n int32 table sanity bound
     reason = "active unknown count out of GPU range (n=" + std::to_string(n) + ")";
+    return false;
+  }
+  // Corruption tripwire (crash-20260810-063346, shared with the CPU loop): a scribbled
+  // neighbor table must become a clean failure, never an out-of-bounds device read. The CPU
+  // fallback re-validates at ITS entry, so a poisoned table is refused on both paths.
+  if (const int64_t bad = firstBadNeighborEntry(A.nbTable.data(), n); bad >= 0) {
+    reason = "neighbor table corrupted before upload (entry " + std::to_string(bad) + " = " +
+             std::to_string(A.nbTable[static_cast<size_t>(bad)]) + ", valid domain [-1, " +
+             std::to_string(n) + ")) — memory corruption";
     return false;
   }
   const uint32_t n32 = static_cast<uint32_t>(n);
@@ -243,7 +252,7 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
       writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[i].pBufferInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(ctx.device(), 10, writes, 0, nullptr);
+    ctx.fn().vkUpdateDescriptorSets(ctx.device(), 10, writes, 0, nullptr);
   }
 
   // ---- fill the upload staging arena ---------------------------------------------------------
@@ -280,99 +289,99 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
 
   // ---- record: init (upload + zero-fill + the CG_KERNELS.md init sequence + rr copy-out) ----
   {
-    vkBeginCommandBuffer(initCb, &beginOnce);
+    ctx.fn().vkBeginCommandBuffer(initCb, &beginOnce);
     VkBufferCopy c{};
     c.srcOffset = 0 * vecBytes; c.dstOffset = 0; c.size = vecBytes;
-    vkCmdCopyBuffer(initCb, upStaging.buffer, X.buffer, 1, &c);
+    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, X.buffer, 1, &c);
     c.srcOffset = 1 * vecBytes; c.size = vecBytes;
-    vkCmdCopyBuffer(initCb, upStaging.buffer, DIAG.buffer, 1, &c);
+    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, DIAG.buffer, 1, &c);
     c.srcOffset = 2 * vecBytes; c.size = vecBytes;
-    vkCmdCopyBuffer(initCb, upStaging.buffer, B.buffer, 1, &c);
+    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, B.buffer, 1, &c);
     c.srcOffset = 3 * vecBytes; c.size = nbBytes;
-    vkCmdCopyBuffer(initCb, upStaging.buffer, NB.buffer, 1, &c);
+    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, NB.buffer, 1, &c);
     c.srcOffset = 3 * vecBytes + nbBytes; c.size = kScalBytes;
-    vkCmdCopyBuffer(initCb, upStaging.buffer, SCAL.buffer, 1, &c);
+    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, SCAL.buffer, 1, &c);
     // Zero-fill the work vectors (p = z + 0·p must not read garbage — 0·NaN would poison p).
-    vkCmdFillBuffer(initCb, R.buffer, 0, VK_WHOLE_SIZE, 0);
-    vkCmdFillBuffer(initCb, Z.buffer, 0, VK_WHOLE_SIZE, 0);
-    vkCmdFillBuffer(initCb, P.buffer, 0, VK_WHOLE_SIZE, 0);
-    vkCmdFillBuffer(initCb, Q.buffer, 0, VK_WHOLE_SIZE, 0);
-    vkCmdFillBuffer(initCb, PART.buffer, 0, VK_WHOLE_SIZE, 0);
-    fullBarrier(initCb);
+    ctx.fn().vkCmdFillBuffer(initCb, R.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, Z.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, P.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, Q.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, PART.buffer, 0, VK_WHOLE_SIZE, 0);
+    fullBarrier(ctx, initCb);
 
-    vkCmdBindDescriptorSets(initCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
+    ctx.fn().vkCmdBindDescriptorSets(initCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
                             &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
     dispatchKernel(initCb, ctx, CgKernel::InitResidual, pcN, kNGroups);  // r = b − A·x0
-    fullBarrier(initCb);
+    fullBarrier(ctx, initCb);
     dispatchKernel(initCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);   // z, {r·z, r·r} partials
-    fullBarrier(initCb);
+    fullBarrier(ctx, initCb);
     dispatchKernel(initCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
-    fullBarrier(initCb);
+    fullBarrier(ctx, initCb);
     dispatchKernel(initCb, ctx, CgKernel::Scalar, CgPush{n32, 2, 0, 0}, 1);  // SCAL[1] ← SCAL[0]
-    fullBarrier(initCb);
+    fullBarrier(ctx, initCb);
     dispatchKernel(initCb, ctx, CgKernel::UpdateP, pcN, kNGroups);       // p = z (β = 0)
-    fullBarrier(initCb);
+    fullBarrier(ctx, initCb);
     VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    vkCmdCopyBuffer(initCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
-    vkEndCommandBuffer(initCb);
+    ctx.fn().vkCmdCopyBuffer(initCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
+    ctx.fn().vkEndCommandBuffer(initCb);
   }
 
   // ---- record: one chunk = K fixed iterations + the 8-byte rr copy-out ----------------------
   {
-    vkBeginCommandBuffer(chunkCb, &beginMulti);
+    ctx.fn().vkBeginCommandBuffer(chunkCb, &beginMulti);
     if (useTimestamps) {
-      vkCmdResetQueryPool(chunkCb, ctx.queryPool(), 0, 2);
-      vkCmdWriteTimestamp(chunkCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
+        ctx.fn().vkCmdResetQueryPool(chunkCb, ctx.queryPool(), 0, 2);
+      ctx.fn().vkCmdWriteTimestamp(chunkCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
     }
-    vkCmdBindDescriptorSets(chunkCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
+    ctx.fn().vkCmdBindDescriptorSets(chunkCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
                             &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
     for (int64_t k = 0; k < kChunkIterations; k++) {
       dispatchKernel(chunkCb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       dispatchKernel(chunkCb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       dispatchKernel(chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotPq, 0}, 1);
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       dispatchKernel(chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 0, 0, 0}, 1);  // α = rz/pq
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       dispatchKernel(chunkCb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       dispatchKernel(chunkCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       // NEW rz into SCAL[0], rr into SCAL[5]; cg_scalar mode 1 must run IMMEDIATELY after —
       // it divides SCAL[0]/SCAL[1] then rotates SCAL[1] ← SCAL[0] (the contract's ordering
       // subtlety).
       dispatchKernel(chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       dispatchKernel(chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 1, 0, 0}, 1);  // β + rotate
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
       dispatchKernel(chunkCb, ctx, CgKernel::UpdateP, pcN, kNGroups);    // p = z + βp
-      fullBarrier(chunkCb);
+      fullBarrier(ctx, chunkCb);
     }
     VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    vkCmdCopyBuffer(chunkCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
+    ctx.fn().vkCmdCopyBuffer(chunkCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
     if (useTimestamps)
-      vkCmdWriteTimestamp(chunkCb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
-    vkEndCommandBuffer(chunkCb);
+      ctx.fn().vkCmdWriteTimestamp(chunkCb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
+    ctx.fn().vkEndCommandBuffer(chunkCb);
   }
 
   // ---- record: final (honest true residual + full-field X readback) --------------------------
   {
-    vkBeginCommandBuffer(finalCb, &beginOnce);
-    vkCmdBindDescriptorSets(finalCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
+    ctx.fn().vkBeginCommandBuffer(finalCb, &beginOnce);
+    ctx.fn().vkCmdBindDescriptorSets(finalCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
                             &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
     dispatchKernel(finalCb, ctx, CgKernel::TrueResidual, pcN, kNGroups);  // (b − A·x)² partials
-    fullBarrier(finalCb);
+    fullBarrier(ctx, finalCb);
     dispatchKernel(finalCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotRr, 0}, 1);
-    fullBarrier(finalCb);
+    fullBarrier(ctx, finalCb);
     VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    vkCmdCopyBuffer(finalCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
+    ctx.fn().vkCmdCopyBuffer(finalCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
     VkBufferCopy xCopy{0, 0, vecBytes};
-    vkCmdCopyBuffer(finalCb, X.buffer, xStaging.buffer, 1, &xCopy);
-    vkEndCommandBuffer(finalCb);
+    ctx.fn().vkCmdCopyBuffer(finalCb, X.buffer, xStaging.buffer, 1, &xCopy);
+    ctx.fn().vkEndCommandBuffer(finalCb);
   }
 
   // ---- run: init → rr(0) --------------------------------------------------------------------
@@ -416,7 +425,7 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     stats_.chunks++;
     if (useTimestamps) {
       uint64_t ts[2] = {0, 0};
-      if (vkGetQueryPoolResults(ctx.device(), ctx.queryPool(), 0, 2, sizeof(ts), ts,
+        if (ctx_->fn().vkGetQueryPoolResults(ctx_->device(), ctx_->queryPool(), 0, 2, sizeof(ts), ts,
                                 sizeof(uint64_t),
                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
         stats_.chunkMs.push_back(static_cast<double>(ts[1] - ts[0]) *
