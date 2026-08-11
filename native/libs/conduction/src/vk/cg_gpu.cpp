@@ -141,6 +141,7 @@ GpuBackend::GpuBackend(std::shared_ptr<CgContext> ctx) : ctx_(std::move(ctx)) {}
 GpuBackend::~GpuBackend() = default;
 
 ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threadCount) {
+  fallbackReason_.clear();  // describe()/fallbackReason() reflect the LAST solve only
   AssembledSystem A = assemble(problem);
   if (A.earlyOut) return A.solution;
 

@@ -324,15 +324,22 @@ bool startCycleRun(ShellState& st, bool stay) {
   return true;
 }
 
+// Conduction-engine preference rides EVERY solve submission (session toggle, next-solve
+// semantics — see ShellState::plateGpuEngine). Cheap: SolverThread rebuilds only on an actual
+// change. Called from ALL paths that reach SolverThread::conductionBackend(): plate/coupled
+// submits AND the transient march + scrub-refine lanes (review 2026-08-10 finding — the
+// transient lanes solve conduction too and must honor the toggle).
+void applyConductionEnginePreference(ShellState& st) {
+  st.solver.setBackendPreference(st.plateGpuEngine
+                                     ? cryo::conduction::BackendPreference::Gpu
+                                     : cryo::conduction::BackendPreference::Cpu);
+}
+
 // v0.5 (D-V5-2): route a plate submission to the right SolverThread mailbox — the coupled mailbox
 // (re-solve the cycle at each candidate load) when the store flagged the coupled condition, else
 // the byte-identical plate-auto mailbox. Shared by the interactive Run and the plate-demo startup.
 void submitPlateSubmission(ShellState& st, cryostudio::WindowPlateSubmission&& run) {
-  // Conduction-engine preference rides EVERY submit (session toggle, next-solve semantics —
-  // see ShellState::plateGpuEngine). Cheap: SolverThread rebuilds only on an actual change.
-  st.solver.setBackendPreference(st.plateGpuEngine
-                                     ? cryo::conduction::BackendPreference::Gpu
-                                     : cryo::conduction::BackendPreference::Cpu);
+  applyConductionEnginePreference(st);
   if (run.coupledCycleSpec.has_value()) {
     st.solver.submitPlateCoupled(std::move(run.input), std::move(*run.coupledCycleSpec),
                                  run.commandedChargeKg, run.token);
@@ -806,6 +813,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     std::optional<cryo::SystemSpec> cycleSpec;
     if (spec.pool.posture == cryo::plate::PoolPosture::Dynamic)
       cycleSpec = st.app.transientCycleSpec();
+    applyConductionEnginePreference(st);
     st.solver.submitTransient(std::move(tin), std::move(spec),
                               cryostudio::ui::transientJobToken(run.submittedGeneration),
                               std::move(cycleSpec));
@@ -815,6 +823,7 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     // F-3: scrubs are stamped with the ADOPTED result's generation — no adopted result, no
     // scrub (and the worker refuses a token that does not match its retained march anyway).
     if (st.transientRun.resultGeneration == 0) return;
+    applyConductionEnginePreference(st);
     st.solver.submitScrub(step,
                           cryostudio::ui::transientJobToken(st.transientRun.resultGeneration));
   };

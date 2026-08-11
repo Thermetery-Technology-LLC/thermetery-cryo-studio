@@ -1,0 +1,71 @@
+﻿{
+    "schema":  "cryo-gpu-gate-v1",
+    "sha":  "f491d90",
+    "commitDate":  "2026-08-10T17:43:01-07:00",
+    "status":  "pass",
+    "device":  "NVIDIA TITAN RTX",
+    "testCount":  10,
+    "passed":  10,
+    "failed":  0,
+    "skipped":  0,
+    "ctestExit":  0,
+    "tests":  [
+                  {
+                      "name":  "gpu::cg_parity",
+                      "result":  "passed",
+                      "seconds":  0.26
+                  },
+                  {
+                      "name":  "gpu::cg_determinism",
+                      "result":  "passed",
+                      "seconds":  0.34
+                  },
+                  {
+                      "name":  "gpu::cg_perf",
+                      "result":  "passed",
+                      "seconds":  0.27
+                  },
+                  {
+                      "name":  "gpu::context_coexist",
+                      "result":  "passed",
+                      "seconds":  0.2
+                  },
+                  {
+                      "name":  "gpu::plate_couple_parity",
+                      "result":  "passed",
+                      "seconds":  15.2
+                  },
+                  {
+                      "name":  "gpu::window_lifecycle",
+                      "result":  "passed",
+                      "seconds":  3.68
+                  },
+                  {
+                      "name":  "gpu::workshop_renderer",
+                      "result":  "passed",
+                      "seconds":  0.21
+                  },
+                  {
+                      "name":  "cryostudio::transient_cli_gpu",
+                      "result":  "passed",
+                      "seconds":  0.63
+                  },
+                  {
+                      "name":  "gpu::workshop_bmp",
+                      "result":  "passed",
+                      "seconds":  0.22
+                  },
+                  {
+                      "name":  "gpu::plate_async_gpu",
+                      "result":  "passed",
+                      "seconds":  0.99
+                  }
+              ],
+    "perf":  {
+                 "msPerIter":  0.1719,
+                 "gateMsPerIter":  2,
+                 "cells":  500000,
+                 "estBandwidthGBs":  465.4,
+                 "bandwidthModel":  "160 B/cell/iter nominal"
+             }
+}

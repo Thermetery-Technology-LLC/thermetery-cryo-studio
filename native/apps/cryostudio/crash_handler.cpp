@@ -36,8 +36,11 @@ char g_crashDir[MAX_PATH] = "";
 std::atomic<unsigned> g_bcSeq{0};
 char g_bc[2][320] = {{0}, {0}};
 
-// One-shot guard: 0 = no crash yet, 1 = a report is being written.
-std::atomic<long> g_crashing{0};
+// One-shot guard: 0 = no crash yet, else the thread id that owns the report. A SECOND thread
+// crashing concurrently parks forever (the winner's TerminateProcess ends it) instead of
+// killing the winner mid-report; the OWNER re-entering (a fault inside the handler itself)
+// terminates immediately (review 2026-08-10).
+std::atomic<unsigned long> g_crashTid{0};
 
 // Scratch for the terminate handler's exception description (single-shot by the guard above).
 char g_terminateWhat[512] = "";
@@ -124,8 +127,13 @@ using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
 // The shared report writer. `ex` may be null (terminate/abort paths — a context is captured
 // here instead so the stack still points at the caller).
 void writeCrashReport(EXCEPTION_POINTERS* ex, const char* reason, const char* detail) {
-  if (g_crashing.exchange(1) != 0) {
-    TerminateProcess(GetCurrentProcess(), 0xDEAD0002);
+  {
+    const DWORD tid = GetCurrentThreadId();
+    unsigned long expected = 0;
+    if (!g_crashTid.compare_exchange_strong(expected, tid)) {
+      if (expected == tid) TerminateProcess(GetCurrentProcess(), 0xDEAD0002);  // handler fault
+      for (;;) Sleep(1000);  // another thread owns the report — park until it terminates us
+    }
   }
 
   SYSTEMTIME st;
@@ -179,7 +187,33 @@ void writeCrashReport(EXCEPTION_POINTERS* ex, const char* reason, const char* de
     FlushFileBuffers(f);
   }
 
-  // Minidump BEFORE the stack walk: dbghelp's own walker is the more robust of the two.
+  // Heap-free section first: the context stack walk uses only RtlLookupFunctionEntry/
+  // RtlVirtualUnwind + stack formatting into fixed buffers.
+  if (f != INVALID_HANDLE_VALUE) {
+#if defined(_M_X64) || defined(__x86_64__)
+    void* frames[64];
+    int n = 0;
+    if (ex != nullptr && ex->ContextRecord != nullptr) {
+      n = captureStackFromContext(*ex->ContextRecord, frames, 64);
+    } else {
+      CONTEXT here;
+      RtlCaptureContext(&here);
+      n = captureStackFromContext(here, frames, 64);
+    }
+    writeLine(f, "stack (module+offset; decode: addr2line -f -e cryostudio.exe 0xOFFSET):");
+    for (int i = 0; i < n; ++i) {
+      char frame[MAX_PATH + 32];
+      formatFrame(frame, sizeof(frame), frames[i]);
+      std::snprintf(line, sizeof(line), "  #%02d %s", i, frame);
+      writeLine(f, line);
+    }
+#endif
+    FlushFileBuffers(f);
+  }
+
+  // Minidump AFTER the heap-free stack walk (review 2026-08-10): LoadLibrary + dbghelp both
+  // allocate and take loader/heap locks — exactly what can hang on a corrupted heap — so the
+  // section that needs neither is written to disk first.
   char dmpPath[MAX_PATH];
   std::snprintf(dmpPath, sizeof(dmpPath), "%s.dmp", stem);
   if (HMODULE dbghelp = LoadLibraryA("dbghelp.dll")) {
@@ -208,28 +242,7 @@ void writeCrashReport(EXCEPTION_POINTERS* ex, const char* reason, const char* de
     }
   }
 
-  if (f != INVALID_HANDLE_VALUE) {
-#if defined(_M_X64) || defined(__x86_64__)
-    void* frames[64];
-    int n = 0;
-    if (ex != nullptr && ex->ContextRecord != nullptr) {
-      n = captureStackFromContext(*ex->ContextRecord, frames, 64);
-    } else {
-      CONTEXT here;
-      RtlCaptureContext(&here);
-      n = captureStackFromContext(here, frames, 64);
-    }
-    writeLine(f, "stack (module+offset; decode: addr2line -f -e cryostudio.exe 0xOFFSET):");
-    for (int i = 0; i < n; ++i) {
-      char frame[MAX_PATH + 32];
-      formatFrame(frame, sizeof(frame), frames[i]);
-      std::snprintf(line, sizeof(line), "  #%02d %s", i, frame);
-      writeLine(f, line);
-    }
-#endif
-    FlushFileBuffers(f);
-    CloseHandle(f);
-  }
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 }
 
 LONG WINAPI unhandledFilter(EXCEPTION_POINTERS* ex) {

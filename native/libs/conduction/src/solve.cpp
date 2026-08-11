@@ -7,7 +7,8 @@
 // early-return singular/all-excluded paths short-circuit before the solve.
 //
 // makeConductionBackend(): the N1.3 degradation ladder — Gpu preference attempts the Vulkan
-// context (volk → shaderFloat64 device → committed SPIR-V pipelines); ANY failure degrades to
+// context (OS-loader per-context dispatch → shaderFloat64 device → committed SPIR-V
+// pipelines); ANY failure degrades to
 // the N1.2 CPU engine with a human-readable fallbackReason(). Cpu preference is the forced
 // mode the CPU test suites use. The CPU floor always ships.
 // ============================================================================================

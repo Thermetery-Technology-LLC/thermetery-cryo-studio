@@ -193,7 +193,14 @@ bool FieldTexture::upload(int w, int h, const std::vector<std::array<uint8_t, 4>
   VkFenceCreateInfo fci{};
   fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
   VkFence fence = VK_NULL_HANDLE;
-  vkCreateFence(device_, &fci, nullptr, &fence);
+  if (vkCreateFence(device_, &fci, nullptr, &fence) != VK_SUCCESS) {
+    // Never submit-then-wait on a null fence (invalid API use, and no validation layers exist
+    // on the target boxes to catch it) — bail with the standard cleanup instead.
+    vkFreeCommandBuffers(device_, cmdPool_, 1, &cb);
+    vkDestroyBuffer(device_, staging, nullptr);
+    vkFreeMemory(device_, stagingMem, nullptr);
+    return false;
+  }
   VkSubmitInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   si.commandBufferCount = 1;

@@ -723,8 +723,13 @@ cryo::conduction::ConductionBackend* SolverThread::conductionBackend() {
     if (injected == nullptr) {
       const auto pref = static_cast<cryo::conduction::BackendPreference>(
           backendPref_.load(std::memory_order_acquire));
-      backend_.reset();  // destroy the previous engine BEFORE standing up its replacement
-      backend_ = cryo::conduction::makeConductionBackend(pref);
+      // A generation bump with an UNCHANGED preference value (a setter racing the loads above)
+      // must not tear down a byte-identical engine — rebuild only on a real value change.
+      if (backend_ == nullptr || pref != builtPrefValue_) {
+        builtPrefValue_ = pref;
+        backend_.reset();  // destroy the previous engine BEFORE standing up its replacement
+        backend_ = cryo::conduction::makeConductionBackend(pref);
+      }
     }
     cryo::conduction::ConductionBackend* be = injected != nullptr ? injected : backend_.get();
     const std::string desc = be->describe();
@@ -736,6 +741,19 @@ cryo::conduction::ConductionBackend* SolverThread::conductionBackend() {
   }
   cryo::conduction::ConductionBackend* injected = injectedBackend_.load(std::memory_order_acquire);
   return injected != nullptr ? injected : backend_.get();
+}
+
+// Re-publish the engine disclosure AFTER a job completes (worker thread only): describe() is
+// per-solve-dynamic on the GPU engine (a mid-session device failure degrades that solve to the
+// CPU engine and fallbackReason_ records it), so the UI line must reflect what actually RAN,
+// not what was built (review 2026-08-10 finding).
+void SolverThread::publishEngineDesc() {
+  cryo::conduction::ConductionBackend* injected = injectedBackend_.load(std::memory_order_acquire);
+  cryo::conduction::ConductionBackend* be = injected != nullptr ? injected : backend_.get();
+  if (be == nullptr) return;
+  const std::string desc = be->describe();
+  std::lock_guard<std::mutex> lk(engineDescM_);
+  engineDesc_ = desc;
 }
 
 // Lazily create the thread-confined props backend (worker thread only). One attempt: a throw is
@@ -935,6 +953,7 @@ void SolverThread::run() {
 
       auto result = std::make_shared<cryo::PlateSimResult>(
           cryo::plate::simulatePlate(plateJob, plateTable, conductionBackend(), onProgress));
+      publishEngineDesc();
 
       std::lock_guard<std::mutex> lk(m_);
       doneResult_ = std::move(result);
@@ -979,6 +998,7 @@ void SolverThread::run() {
               cryo::plate::simulatePlate(prep.input, prep.table, conductionBackend(), onProgress,
                                          prep.liquidTable, prep.scTable);
           for (cryo::SimWarning& w : prep.warnings) res.warnings.push_back(std::move(w));
+          publishEngineDesc();
           result = std::make_shared<cryo::PlateSimResult>(std::move(res));
         } else {
           result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
@@ -1008,6 +1028,7 @@ void SolverThread::run() {
         // No prep needed ⇒ a plain solve; no props needed (works either build).
         cryo::PlateSimResult res =
             cryo::plate::simulatePlate(autoJob, std::nullopt, conductionBackend(), onProgress);
+        publishEngineDesc();
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       }
 
@@ -1027,15 +1048,17 @@ void SolverThread::run() {
 #ifdef CRYO_HAVE_COOLPROP
       cryo::PropsAPI* p = props();
       if (p != nullptr) {
-        // The coupled module owns props for the per-candidate cycle solve + EOS SatTable build; the
-        // conduction backend is the session's (CPU by default, GPU headless-only) — mirror of the
-        // web worker handing runCoupledPlateSim the worker's props.
+        // The coupled module owns props for the per-candidate cycle solve + EOS SatTable build;
+        // the conduction backend is the session's (CPU by default; GPU opt-in via the Plate Lab
+        // toggle or --plate-backend gpu — windowed-safe since the per-context dispatch
+        // conversion).
         cryo::coupled::CoupledPlateArgs cargs;
         cargs.input = std::move(coupledJob);
         cargs.cycleSpec = std::move(coupledSpec);
         cargs.commandedChargeKg = coupledCharge;
         cryo::PlateSimResult res =
             cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(), onProgress);
+        publishEngineDesc();
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       } else {
         result = std::make_shared<cryo::PlateSimResult>(errorPlateResult(
@@ -1059,13 +1082,17 @@ void SolverThread::run() {
     // ---- transient: build the pool seed table (worker owns props), then march (E9/α) ----------
     if (doTransient) {
       publishProgress(std::nullopt, {}, transientToken);
-      // Per-step progress + cooperative cancel (D-E9-12): pct = stepIndex/totalSteps, note "t=… s".
+      // Per-step progress + cooperative cancel (D-E9-12): pct = 100·stepIndex/totalSteps ("t=… s"
+      // note). The publishProgress pct contract is 0..100 on EVERY lane (the plate/coupled solves
+      // already publish 0..100; the transient lane published 0..1 until the 2026-08-10 review —
+      // the crash-report breadcrumb and any cross-lane consumer read one scale now).
       // Returning false stops the march after this step ⇒ a well-formed partial (cancelled = true).
       auto onStep = [this, transientToken, transientSeq](
                         int64_t stepIndex, int64_t totalSteps, double tS,
                         const cryo::plate::TransientStepScalars&) -> bool {
         const double pct =
-            totalSteps > 0 ? static_cast<double>(stepIndex) / static_cast<double>(totalSteps) : 0.0;
+            totalSteps > 0 ? 100.0 * static_cast<double>(stepIndex) / static_cast<double>(totalSteps)
+                           : 0.0;
         char note[48];
         std::snprintf(note, sizeof(note), "t = %.4g s", tS);
         publishProgress(pct, note, transientToken);
@@ -1118,6 +1145,7 @@ void SolverThread::run() {
 
       cryo::plate::TransientResult res = cryo::plate::runTransient(
           runInput, transientSpec, onStep, seedTable, conductionBackend(), 0, poolDyn);
+      publishEngineDesc();
       auto shared = std::make_shared<cryo::plate::TransientResult>(std::move(res));
 
       // Retain the replay context for scrub re-marches (worker-thread-only; the pure re-march
@@ -1149,6 +1177,7 @@ void SolverThread::run() {
         field = cryo::plate::remarchFieldAtStep(lastTransientInput_, lastTransientSpec_,
                                                 *lastTransientResult_, scrubStep,
                                                 lastTransientTable_, conductionBackend(), 0);
+        publishEngineDesc();
       }
       auto sharedField = std::make_shared<std::vector<double>>(std::move(field));
       std::lock_guard<std::mutex> lk(m_);

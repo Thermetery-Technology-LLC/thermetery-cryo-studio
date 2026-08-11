@@ -24,7 +24,7 @@
 // touches Vulkan from the worker (the only cross-thread payloads are CPU-side results).
 //
 // CONDUCTION BACKEND: the worker owns one lazily-created conduction backend (default CPU;
-// setBackendPreference(Gpu) BEFORE the first plate submit opts a session into the Vulkan-f64
+// setBackendPreference(Gpu) (any time; applied at the next solve) opts a session into the Vulkan-f64
 // engine, which degrades to CPU with a fallbackReason when no shaderFloat64 device exists —
 // conduction.hpp D-N6). Results stay deterministic either way: the CPU engine is thread-count-
 // invariant (D-N5) and the GPU engine is byte-deterministic per device, so a fixed preference
@@ -344,6 +344,9 @@ class SolverThread {
   // Lazily create the worker-confined conduction backend per backendPref_. Called ONLY from
   // run(); logs the engine + any degradation reason to stderr once.
   cryo::conduction::ConductionBackend* conductionBackend();
+  // Re-publish engineDesc_ after a job completes (worker only) — describe() is per-solve-dynamic
+  // on the GPU engine (mid-session degradation must reach the UI disclosure line).
+  void publishEngineDesc();
   // Lazily create the thread-confined props backend on the worker thread. Returns nullptr when
   // built without CoolProp. Called ONLY from run().
   cryo::PropsAPI* props();
@@ -458,6 +461,7 @@ class SolverThread {
   // generation the current backend was built with (checked between jobs only).
   std::atomic<std::uint64_t> prefGeneration_{0};
   std::uint64_t builtPrefGeneration_{0};  // worker-thread only
+  cryo::conduction::BackendPreference builtPrefValue_{cryo::conduction::BackendPreference::Cpu};  // worker-thread only
   mutable std::mutex engineDescM_;
   std::string engineDesc_;  // guarded by engineDescM_; written by the worker at backend build
   std::atomic<cryo::conduction::ConductionBackend*> injectedBackend_{nullptr};

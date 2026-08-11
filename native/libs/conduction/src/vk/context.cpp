@@ -16,9 +16,9 @@
 //   * Device pick is a pure function of the enumerated device set: filter (shaderFloat64 +
 //     compute queue) → stable sort by (discrete-first, deviceID, vendorID, enumeration index)
 //     → first. Reruns on the same box always select the same device.
-//   * Queue-family pick prefers a DEDICATED compute family (no graphics bit) when the device
-//     has one — deterministic (first such family), and it keeps in-app solves off the family
-//     the render loop presents on. Falls back to the first compute-capable family.
+//   * Queue-family pick is the FIRST compute-capable family (probe pattern) — deterministic.
+//     A dedicated async-compute family (no graphics bit) was tried and REVERTED: it TDR'd the
+//     NVIDIA display engine during windowed solves (see the note at the selection loop).
 //   * No wall-clock reads, no RNG. Timestamp queries measure but never steer.
 // ============================================================================================
 #include "context.hpp"
@@ -458,7 +458,12 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
 }
 
 CgContext::~CgContext() {
-  if (device_ != VK_NULL_HANDLE) {
+  // Null guards: create() can fail BETWEEN vkCreateDevice/vkCreateInstance succeeding and the
+  // corresponding VkFns half loading (a shimmed loader returning null for a core proc) — the
+  // error-return path then destroys a context whose destroy/wait pointers are still null.
+  // Leaking the handle in that pathological case beats calling a null function pointer.
+  if (device_ != VK_NULL_HANDLE && fns_.vkDeviceWaitIdle != nullptr &&
+      fns_.vkDestroyDevice != nullptr) {
     fns_.vkDeviceWaitIdle(device_);
     if (queryPool_ != VK_NULL_HANDLE) fns_.vkDestroyQueryPool(device_, queryPool_, nullptr);
     if (commandPool_ != VK_NULL_HANDLE) fns_.vkDestroyCommandPool(device_, commandPool_, nullptr);
@@ -473,7 +478,8 @@ CgContext::~CgContext() {
   } else if (allocator_ != VK_NULL_HANDLE) {
     vmaDestroyAllocator(allocator_);
   }
-  if (instance_ != VK_NULL_HANDLE) fns_.vkDestroyInstance(instance_, nullptr);
+  if (instance_ != VK_NULL_HANDLE && fns_.vkDestroyInstance != nullptr)
+    fns_.vkDestroyInstance(instance_, nullptr);
 }
 
 bool CgContext::createDeviceBuffer(VkDeviceSize size, GpuBuffer& out, std::string& reason) const {

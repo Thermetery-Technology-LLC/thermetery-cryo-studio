@@ -169,10 +169,10 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
     ImGui::SameLine();
     // Progress bar + "step k / N · t = … s".
     const float frac =
-        live.progressPct.has_value() ? static_cast<float>(*live.progressPct) : -1.0f;
+        live.progressPct.has_value() ? static_cast<float>(*live.progressPct / 100.0) : -1.0f;
     std::string overlay = live.progressNote;
     if (live.progressPct.has_value() && live.totalSteps > 0) {
-      const int k = static_cast<int>(std::lround(*live.progressPct * live.totalSteps));
+      const int k = static_cast<int>(std::lround(*live.progressPct / 100.0 * live.totalSteps));
       overlay = "step " + std::to_string(k) + " / " + std::to_string(live.totalSteps) +
                 (live.progressNote.empty() ? "" : "  \xC2\xB7  " + live.progressNote);
     }
