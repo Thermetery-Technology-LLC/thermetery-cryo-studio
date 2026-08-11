@@ -7,6 +7,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace cryostudio {
@@ -103,8 +104,22 @@ bool FieldTexture::createImage(int w, int h) {
 }
 
 bool FieldTexture::upload(int w, int h, const std::vector<std::array<uint8_t, 4>>& rgba) {
+  // Diagnostic kill-switch (TDR bisect, 2026-08-10): CRYO_NO_FIELD_UPLOAD=1 skips every field
+  // upload so the viewport draws its placeholder — used to isolate the nvlddmkm hang seen when
+  // a plate result first renders on the NVIDIA box. Remove once the hang is root-caused.
+  static const bool uploadDisabled = std::getenv("CRYO_NO_FIELD_UPLOAD") != nullptr;
+  if (uploadDisabled) return false;
   if (w <= 0 || h <= 0 || rgba.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h))
     return false;
+  // In-flight hazard (root cause of the nvlddmkm 4101 TDR → VK_ERROR_DEVICE_LOST crash that
+  // killed the app the moment a plate result rendered on NVIDIA, 2026-08-10): re-uploads land
+  // in the SAME VkImage the previous frames' still-executing command buffers are sampling —
+  // and a size change even destroyed the in-flight image + its ImGui descriptor. Overwriting
+  // or destroying a live image is undefined behavior; the AMD dev GPU tolerated it, NVIDIA
+  // hangs the device. Drain the queue before touching an EXISTING image (first creation needs
+  // no wait — nothing has sampled it). Uploads only run on render-key changes, so the wait is
+  // off the steady-state frame path.
+  if (image_ != VK_NULL_HANDLE) vkQueueWaitIdle(queue_);
   if (w != w_ || h != h_ || image_ == VK_NULL_HANDLE) {
     if (!createImage(w, h)) return false;
   }
