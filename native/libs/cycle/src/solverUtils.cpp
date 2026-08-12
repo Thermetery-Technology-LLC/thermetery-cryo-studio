@@ -1,9 +1,9 @@
 // ============================================================================================
-// solverUtils.cpp — 1:1 transliteration of src/engine/cycle/solverUtils.ts.
+// solverUtils.cpp — deterministic native bounded root-finder.
 //
-// Line-locked against solverUtils.ts (this is the module the F reviewer diffs). Arithmetic
-// association, damping factors, bracket rules, iteration caps and exit conditions are
-// transliterated verbatim; `double` everywhere; section-anchor comments preserved.
+// Probe ordering, damping factors, bracket rules, iteration caps and exit conditions are part
+// of the native cycle contract. Projection is applied before every residual sample so Newton's
+// local linearization and the fallback both operate on the same feasible manifold.
 // ============================================================================================
 #include "cryo/cycle/solverUtils.hpp"
 
@@ -11,16 +11,15 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace cryo::cycle {
 
-// solverUtils.ts:11-13
 double clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 namespace {
 
-// solverUtils.ts:52-59
 double normInf(const std::vector<double>& r) {
   double m = 0;
   for (const double v : r) {
@@ -34,14 +33,13 @@ double normInf(const std::vector<double>& r) {
   return m;
 }
 
-// solverUtils.ts:61-65
 double norm2(const std::vector<double>& r) {
   double s = 0;
   for (const double v : r) s += v * v;
   return std::sqrt(s);
 }
 
-// solverUtils.ts:95-99 — Deterministic quasi-random fractions for initial-point recovery.
+// Deterministic quasi-random fractions for initial-point recovery.
 constexpr double IRRATIONALS[] = {
     0.6180339887498949, 0.4142135623730951, 0.7320508075688772, 0.3162277660168379,
     0.5477225575051661, 0.2645751311064591,
@@ -52,34 +50,41 @@ using EvalR =
     std::function<std::optional<std::vector<double>>(const std::vector<double>&)>;
 using Project = std::function<void(std::vector<double>&)>;
 
-// solverUtils.ts:225-250
 std::optional<std::vector<std::vector<double>>> jacobian(const BoundedProblem& p,
                                                          const std::vector<double>& x,
                                                          const std::vector<double>& r,
-                                                         const EvalR& evalR) {
+                                                         const EvalR& evalR,
+                                                         const Project& clampProject) {
   std::vector<std::vector<double>> J(
       static_cast<std::size_t>(p.n), std::vector<double>(static_cast<std::size_t>(p.n), 0.0));
   for (int j = 0; j < p.n; j++) {
     double h = p.fdStep[j];
     if (x[j] + h > p.upper[j]) h = -h;
-    std::vector<double> xp = x;
-    xp[j] = clamp(x[j] + h, p.lower[j], p.upper[j]);
-    std::optional<std::vector<double>> rp = evalR(xp);
-    if (!rp) {
-      h = -h;
-      xp = x;
-      xp[j] = clamp(x[j] + h, p.lower[j], p.upper[j]);
-      rp = evalR(xp);
+    const auto probe = [&](double step) {
+      std::vector<double> xp = x;
+      xp[j] = clamp(x[j] + step, p.lower[j], p.upper[j]);
+      clampProject(xp);
+      std::optional<std::vector<double>> rp = evalR(xp);
+      return std::pair{std::move(xp), std::move(rp)};
+    };
+    auto [xp, rp] = probe(h);
+    double dh = xp[j] - x[j];
+    // A coupled projection can make the preferred finite-difference offset a no-op. In that
+    // case, as for an unevaluable preferred point, use the opposite side before abandoning the
+    // Jacobian column. Both probes remain on the residual's feasible manifold.
+    if (!rp || dh == 0) {
+      auto oppositeProbe = probe(-h);
+      xp = std::move(oppositeProbe.first);
+      rp = std::move(oppositeProbe.second);
       if (!rp) return std::nullopt;
+      dh = xp[j] - x[j];
     }
-    const double dh = xp[j] - x[j];
     if (dh == 0) return std::nullopt;
     for (int i = 0; i < p.n; i++) J[i][j] = ((*rp)[i] - r[i]) / dh;
   }
   return J;
 }
 
-// solverUtils.ts:267-340
 void solve1D(const BoundedProblem& p, std::vector<double>& x, int i, const EvalR& evalR,
              const Project& clampProject) {
   const double lo = p.lower[i];
@@ -100,6 +105,7 @@ void solve1D(const BoundedProblem& p, std::vector<double>& x, int i, const EvalR
   ts.push_back(clamp(x[i], lo, hi));
   for (int k = 0; k < GRID; k++) ts.push_back(lo + ((hi - lo) * k) / (GRID - 1));
   std::sort(ts.begin(), ts.end(), [](double a, double b) { return a < b; });
+  ts.erase(std::unique(ts.begin(), ts.end()), ts.end());
 
   struct Sample {
     double t;
@@ -155,7 +161,6 @@ void solve1D(const BoundedProblem& p, std::vector<double>& x, int i, const EvalR
   clampProject(x);
 }
 
-// solverUtils.ts:252-265
 void coordinateSweep(const BoundedProblem& p, std::vector<double>& x, const EvalR& evalR,
                      const Project& clampProject) {
   for (int i = 0; i < p.n; i++) solve1D(p, x, i, evalR, clampProject);
@@ -163,7 +168,6 @@ void coordinateSweep(const BoundedProblem& p, std::vector<double>& x, const Eval
 
 }  // namespace
 
-// solverUtils.ts:67-93
 std::optional<std::vector<double>> solveLinear(const std::vector<std::vector<double>>& A,
                                                const std::vector<double>& b, int n) {
   std::vector<std::vector<double>> M;
@@ -200,7 +204,6 @@ std::optional<std::vector<double>> solveLinear(const std::vector<std::vector<dou
   return sol;
 }
 
-// solverUtils.ts:101-223
 SolveOutcome solveBounded(const BoundedProblem& p, const std::vector<double>& x0,
                           const SolveOptions& opts) {
   const int maxEvals = opts.maxIterations * (p.n + 4);
@@ -213,6 +216,7 @@ SolveOutcome solveBounded(const BoundedProblem& p, const std::vector<double>& x0
   };
 
   const EvalR evalR = [&](const std::vector<double>& x) -> std::optional<std::vector<double>> {
+    if (evals >= maxEvals) return std::nullopt;
     evals++;
     return p.residuals(x);
   };
@@ -287,7 +291,8 @@ SolveOutcome solveBounded(const BoundedProblem& p, const std::vector<double>& x0
     iterations++;
 
     // --- Newton step with finite-difference Jacobian ---
-    const std::optional<std::vector<std::vector<double>>> J = jacobian(p, x, rv, evalR);
+    const std::optional<std::vector<std::vector<double>>> J =
+        jacobian(p, x, rv, evalR, clampProject);
     std::optional<std::vector<double>> step = std::nullopt;
     if (J) {
       std::vector<double> negR(rv.size());

@@ -21,6 +21,8 @@
 // ============================================================================================
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "cryo/conduction.hpp"
@@ -77,10 +79,71 @@ ConductionProblem makeProblem() {
   return prob;
 }
 
+// A second, differently-SHAPED problem (not just a rescale) so a pool sized for `makeProblem()`
+// must actually rebuild its buffers when this one is solved. Kept small so the added coverage
+// stays on the order of seconds. Mirrors makeProblem()'s construction pattern (fixed voids,
+// top-face Robin, bottom-face Neumann) at a different nx/ny/nz.
+ConductionProblem makeSmallProblem() {
+  const int64_t nx = 36, ny = 30, nz = 4;
+  ConductionProblem prob;
+  prob.nx = nx;
+  prob.ny = ny;
+  prob.nz = nz;
+  prob.dx = 1e-3;
+  prob.k = 390.0;
+  const int64_t total = nx * ny * nz;
+  prob.solid.assign(static_cast<size_t>(total), 1);
+
+  // Punch a few internal voids on an interior layer (fixed pattern) to exercise renumbering.
+  const int64_t nxny = nx * ny;
+  for (int64_t j = 5; j < ny - 5; j += 7) {
+    for (int64_t i = 5; i < nx - 5; i += 9) {
+      const int64_t idx = i + nx * j + nxny * 2;
+      prob.solid[static_cast<size_t>(idx)] = 0;
+    }
+  }
+
+  // Top-face Robin over every solid cell of the top layer.
+  for (int64_t j = 0; j < ny; ++j) {
+    for (int64_t i = 0; i < nx; ++i) {
+      const int64_t idx = i + nx * j + nxny * (nz - 1);
+      if (prob.solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
+    }
+  }
+  // A handful of Neumann sources on the bottom layer.
+  double per = 220.0 / 100.0;
+  int64_t placed = 0;
+  for (int64_t j = 10; j < ny - 10 && placed < 100; ++j) {
+    for (int64_t i = 10; i < nx - 10 && placed < 100; ++i) {
+      prob.neumann.push_back({i + nx * j, per});
+      ++placed;
+    }
+  }
+  prob.tolerance = 1e-8;
+  prob.maxIterations = 5000;
+  return prob;
+}
+
 bool bytesEqual(const std::vector<double>& a, const std::vector<double>& b) {
   if (a.size() != b.size()) return false;
   if (a.empty()) return true;
   return std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+}
+
+// `solveConduction` is deliberately cold/ephemeral; a CPU ConductionBackend retains a pool.
+// Compare every observable solver byte so the optimization cannot change the numerical path.
+void checkSameSolution(const ConductionSolution& cold, const ConductionSolution& reused,
+                       const std::string& label) {
+  check(cold.ok == reused.ok, label + ": ok identical");
+  check(bytesEqual(cold.T, reused.T), label + ": T[] byte-identical");
+  check(bytesEqual(cold.residualHistory, reused.residualHistory),
+        label + ": residual history byte-identical");
+  check(cold.iterations == reused.iterations, label + ": iteration count identical");
+  check(cold.residual == reused.residual, label + ": final residual byte-identical");
+  check(cold.excludedSolidCells == reused.excludedSolidCells,
+        label + ": excluded-solid count identical");
+  check(cold.excludedPower == reused.excludedPower, label + ": excluded power identical");
+  check(cold.error == reused.error, label + ": error identical");
 }
 
 }  // namespace
@@ -119,6 +182,39 @@ int main() {
     check(s1a.residual == s8.residual && s1a.residual == s16.residual,
           "final residual byte-identical across thread counts");
 
+    // A CPU backend is the long-lived session used by transient marches. Its first solve at a
+    // width is cold; the next one reuses the same pool. Verify both against the standalone
+    // ephemeral baseline and across the 1/8/16 width changes that force controlled rebuilds.
+    std::unique_ptr<ConductionBackend> backend = makeConductionBackend(BackendPreference::Cpu);
+    check(std::string(backend->kind()) == "cpu", "CPU backend factory returns CPU backend");
+    // Early-outs must remain assembly-only: solve.cpp reaches this result before allocating or
+    // resizing the backend pool, matching standalone solveConduction's existing behavior.
+    ConductionProblem singular = prob;
+    singular.robin.clear();
+    const ConductionSolution early = backend->solve(singular, 16);
+    const std::string singularError =
+        "No Robin faces: the conduction system is singular (nothing carries heat away)";
+    check(!early.ok && early.error == singularError,
+          "backend preserves the no-Robin assembly early-out");
+    const ConductionSolution b1a = backend->solve(prob, 1);
+    const ConductionSolution b1b = backend->solve(prob, 1);
+    const ConductionSolution b8a = backend->solve(prob, 8);
+    const ConductionSolution b8b = backend->solve(prob, 8);
+    const ConductionSolution b16a = backend->solve(prob, 16);
+    const ConductionSolution b16b = backend->solve(prob, 16);
+    const ConductionSolution b8AfterRebuild = backend->solve(prob, 8);
+
+    checkSameSolution(s1a, b1a, "cold standalone vs backend first solve (threads=1)");
+    checkSameSolution(b1a, b1b, "backend pooled rerun (threads=1)");
+    checkSameSolution(s8, b8a, "cold standalone vs backend first solve (threads=8)");
+    checkSameSolution(b8a, b8b, "backend pooled rerun (threads=8)");
+    checkSameSolution(s16, b16a, "cold standalone vs backend first solve (threads=16)");
+    checkSameSolution(b16a, b16b, "backend pooled rerun (threads=16)");
+    checkSameSolution(b8a, b8AfterRebuild,
+                      "backend threads=8 after 16-thread rebuild remains byte-identical");
+    checkSameSolution(b1a, b8a, "backend byte-identity threads 1 vs 8");
+    checkSameSolution(b1a, b16a, "backend byte-identity threads 1 vs 16");
+
     // By-construction block-shape invariance: the reduction uses K=256 fixed contiguous blocks
     // whose ranges are a pure function of n. Recompute them here and confirm 256 contiguous
     // blocks tile [0,n) with no dependence on any thread count.
@@ -147,6 +243,31 @@ int main() {
       check(contiguous, "the 256 reduction blocks are contiguous");
       check(prevEnd == n, "the 256 reduction blocks end exactly at n");
       check(covered == n, "the 256 reduction blocks tile [0,n) exactly (thread-count-free)");
+    }
+
+    // Warm-pool reuse across DIFFERENT problem sizes. The retained-pool tests above only ever
+    // change thread count on the SAME `prob`; the real SolverThread usage pattern keeps ONE
+    // backend per app session and hands it different-shaped problems over its lifetime (e.g. a
+    // plate resize). Solve prob, then a differently-shaped problem, then prob again, all on one
+    // fixed-thread-count backend, and check each step against its own cold ephemeral baseline —
+    // pinning that a warm pool serving a different-size system neither corrupts, nor is
+    // corrupted by, the size change.
+    {
+      const ConductionProblem probSmall = makeSmallProblem();
+      const ConductionSolution coldSmall = solveConduction(probSmall, 8);
+      check(coldSmall.ok, "differently-sized problem converged (threads=8)", coldSmall.error);
+
+      std::unique_ptr<ConductionBackend> sizeBackend = makeConductionBackend(BackendPreference::Cpu);
+      const ConductionSolution first = sizeBackend->solve(prob, 8);
+      const ConductionSolution mid = sizeBackend->solve(probSmall, 8);
+      const ConductionSolution second = sizeBackend->solve(prob, 8);
+
+      checkSameSolution(s8, first,
+                        "warm pool across differently-sized problems: prob (first solve)");
+      checkSameSolution(coldSmall, mid,
+                        "warm pool across differently-sized problems: differently-sized problem");
+      checkSameSolution(s8, second,
+                        "warm pool across differently-sized problems: prob (after size change)");
     }
   } catch (const std::exception& e) {
     fail("conduction_determinism_test threw", e.what());
