@@ -32,6 +32,30 @@
  * 87.7 °C headline); feasible ⇒ the forward plate solve against the FLOATED pool + the forward loop
  * block + the merged cycle envelope warnings.
  *
+ * v0.7 PROBE-EFFICIENCY change set (no physics, no feasibility PREDICATE touched — every change is a
+ * deterministic pure function of the input, and each is documented at its site):
+ *   1. Stage-2 HYBRID SECANT probe selection (this module only — the plate-local solve-for in
+ *      plate/index.ts keeps its pure midpoint). The bracketing phase, the feasibility predicates, the
+ *      width() exit and the bisection cap are IDENTICAL; only the next probe point changes.
+ *   1b. Stage-2 Tj-RESOLUTION EXIT (amendment): a SECOND termination condition beside width() — a
+ *      junction-bound bracket is done once its Tj SPAN is inside the flooded closure's own 0.05 K wall
+ *      tolerance (STAGE2_TJ_RESOLUTION_K). This is the fix for 1×4: the plate warm start changes which
+ *      Picard iterate clears that tolerance, so Tj(Q_des) is non-monotone at ~2e-3 K, while width()
+ *      alone asks the bracket to close ~50× BELOW the closure's resolution — the secant then has no
+ *      usable slope and clamps to its guard band. Measured on the junction rig: 21 probes → 5.
+ *   2. Stage-1 RELATIVE capacity tolerance (0.05 % of the ceiling, floored at the old 0.5 W).
+ *   3. (WITHDRAWN — measured pessimization.) Cycle warm-start seeding was wired here and then unwired;
+ *      the `solveSystem` seed seam survives, unused by this module. See makeRunCache's note.
+ *   4. Plate CROSS-CANDIDATE warm start: each candidate's flooded solve starts from the previous
+ *      candidate's temperature field (types.ts PlateWarmStart) — the plate solves dominate the budget.
+ *   5. Sat-table BUCKET CACHE: one table per (refrigerant, 2 % ln-P bucket) instead of one per
+ *      candidate, built at the bucket's canonical pressure.
+ * 4–5 are pure work-avoidance whose ACCEPTANCE tests are untouched; 1/1b/2 move where the search LANDS
+ * (always on the feasible side, always inside the model's own resolution), which is why
+ * COUPLED_ENGINE_VERSION bumps to coupled-0.7.0 and the 5 coupled goldens regenerate. The other 38
+ * goldens are frozen: the two new optional seams (cycle `seed`, plate `warmStart`) are byte-identical
+ * when absent, and no non-coupled caller passes either.
+ *
  * Layering: a SIBLING engine module (not under plate/), so it may import BOTH plate/ and cycle/. Props
  * are a parameter (the worker owns props). Deterministic: no wall clock, no randomness.
  */
@@ -50,6 +74,7 @@ import type {
   SystemSpec,
 } from '../types';
 import type { PropsAPI } from '../props/api';
+import { makeCachedProps } from '../cycle/propsCache';
 import { solveSystem } from '../cycle';
 import {
   measureBurnout,
@@ -93,9 +118,51 @@ const PIN_TOL = 1e-4;
 const SATTABLE_LO_FACTOR = 0.4;
 const SATTABLE_HI_FACTOR = 1.6;
 const SATTABLE_KNOTS = 128;
-/** Stage-1 (cycle-only) capacity + turndown-floor bisection tolerance, W (D-V6-1: the feasibility
- *  boundary is < 0.1 W sharp, so 0.5 W is already at the physical resolution of the model). */
+/** Stage-1 (cycle-only) bisection tolerance FLOOR, W (D-V6-1: the feasibility boundary is < 0.1 W
+ *  sharp, so 0.5 W is already at the physical resolution of the model). It is the sole tolerance for
+ *  the turndown floor (a small number — a few watts on the reference rigs — where an absolute 0.5 W is
+ *  already ~20 % relative, and a relative rule would resolve it far past any physical meaning). */
 const STAGE1_ABS_W = 0.5;
+/** Stage-1 CAPACITY bisection tolerance, RELATIVE to the ceiling (v0.7): width ≤ max(0.5 W, 5e-4·hi).
+ *  WHY relative: the capacity ceiling spans three decades across the reference rigs (≈329 W cascade,
+ *  ≈4799 W loop-generous single-stage), so a fixed 0.5 W spends log2(hi/0.5) bisections — 13 on the
+ *  cascade, 14 on the single-stage — to resolve a number reported to 0.1 W and consumed as a search
+ *  bound. 0.05 % of the ceiling is ≈0.16 W at 329 W and ≈2.4 W at 4799 W: still far finer than the
+ *  ≈1 W band the coupled tests assert, and it saves ~3–4 cycle solves per stage-1 run. Deterministic:
+ *  a fixed constant times the current bracket top — no adaptivity, no history. */
+const STAGE1_CAPACITY_REL = 5e-4;
+/** SatTable bucket width as a PRESSURE RATIO (v0.7 bucket cache): consecutive bucket canonical
+ *  pressures differ by 2 %, so a candidate sits at most 1 % from its bucket's canonical pressure. */
+const SATTABLE_BUCKET_RATIO = 1.02;
+/** ln of the bucket ratio — the bucket key is round(ln P / this). Module-level so the divisor is one
+ *  fixed value for the whole process (a deterministic pure constant, evaluated once). */
+const SATTABLE_BUCKET_LN = Math.log(SATTABLE_BUCKET_RATIO);
+/** Stage-2 secant guard band, as a fraction of the current bracket width (v0.7). The proposed secant
+ *  point is clamped into [lo + f·(hi−lo), hi − f·(hi−lo)] so EVERY probe shrinks the bracket by at
+ *  least this fraction — the property a pure secant iteration lacks and the reason it can stall. */
+const SECANT_GUARD_FRACTION = 0.1;
+/**
+ * Stage-2 junction-temperature RESOLUTION, K — the second stage-2 termination condition (v0.7
+ * amendment 1). MIRRORS the flooded closure's wall-field tolerance W_TOL_K (plate/flooded/index.ts):
+ * that Picard loop accepts an iterate once the wall field moves less than 0.05 K, so 0.05 K is the
+ * finest Tj distinction the pool solve actually resolves.
+ *
+ * WHY a Tj-side exit exists at all: the pre-existing width() rule is a POWER tolerance
+ * (SOLVEFOR_INTERVAL_REL·hi = 1e-4 relative). On a rig whose junction slope is ≈0.25 K/W that asks the
+ * bracket to close to ≈1e-3 K in Tj — about 50× BELOW the 0.05 K the closure resolves. Every probe
+ * spent under that floor is bisecting noise, not physics: the measured Tj(Q_des) of the coupled search
+ * is non-monotone at the ~2e-3 K level (the cross-candidate warm start changes WHICH Picard iterate
+ * clears W_TOL_K, so the accepted field — and its Tj — varies inside the closure's own tolerance).
+ * That noise is what starved the secant of a usable slope and drove it into the guard band; capping the
+ * search at the resolution floor removes the starved regime instead of tolerating it. Once the Tj SPAN
+ * across the bracket is inside 0.05 K, both endpoints are the same operating point as far as the pool
+ * solve can tell, and `lo` — the FEASIBLE side — is the honest answer.
+ *
+ * DETERMINISM: a fixed constant compared against two already-computed probe values. It cannot be
+ * reached on a CHF- or loop-bound bracket (the guard requires hi's infeasibility to be the junction),
+ * so it never short-circuits a bound whose signal is not Tj.
+ */
+const STAGE2_TJ_RESOLUTION_K = 0.05;
 /** D-V6-3: the cycle envelope warnings merged into a coupled-forward plate result (curated subset —
  *  the loop-capacity + operating-envelope tells the Plate Lab must surface). */
 const CURATED_CYCLE_WARNINGS: ReadonlySet<string> = new Set([
@@ -164,18 +231,75 @@ function floodedFromLoop(loop: LoopResult, commandedChargeKg: number | undefined
   return flooded;
 }
 
-/** Build the SatTable for a flooded spec — [0.4·Pe, 1.6·Pe], 128, 'eos' (prepareFloodedRun). */
-function tableFor(props: PropsAPI, flooded: FloodedPoolSpec): SatTable | null {
+/** Build the SatTable at a pool pressure — [0.4·P, 1.6·P], 128, 'eos' (prepareFloodedRun). */
+function buildTableAt(props: PropsAPI, refrigerant: string, pressure: number): SatTable | null {
   return (
     buildSatTable(
       props,
-      flooded.refrigerant,
-      SATTABLE_LO_FACTOR * flooded.pressure,
-      SATTABLE_HI_FACTOR * flooded.pressure,
+      refrigerant,
+      SATTABLE_LO_FACTOR * pressure,
+      SATTABLE_HI_FACTOR * pressure,
       SATTABLE_KNOTS,
       'eos',
     ).table ?? null
   );
+}
+
+/**
+ * Run-scoped cache shared by every solve of ONE coupled run (v0.7 item 5), plus the single funnel every
+ * cycle solve of the run goes through:
+ *
+ *  - `cycleAt(Qtotal)`: the imposed-load cycle solve. SEEDLESS — see the note below.
+ *  - `table(flooded)`: the SatTable, cached per (refrigerant, 2 % ln-P bucket) instead of rebuilt per
+ *    candidate — ~19 128-knot EOS table builds collapse to a handful.
+ *
+ * NOT SEEDED (v0.7 amendment 2, measured): `solveSystem` grew an optional warm-start `seed` in this same
+ * change set (cycle/seed.ts) and this search was its first consumer — every probe seeded from the nearest
+ * already-solved Q_total. It was UNWIRED after measurement: the run-scoped props memo below already makes
+ * the cold pre-sweeps nearly free, because the coordinate sweep evaluates a FIXED 9-point grid over the
+ * pressure box that is identical for all ~30 stage-1 solves (cache hits from the second solve onward),
+ * and the cold Newton trajectories all start from that same shaped point and largely repeat too. Seeding
+ * deliberately starts each probe somewhere new, so it traded that cached work for fresh CoolProp misses —
+ * 10–25 % SLOWER on the four stage-1-dominated reference rigs, and byte-neutral on all five. The seam is
+ * kept (tested, zero-cost when the parameter is absent) for a later speculative-evaluation lane; do not
+ * re-wire it here without re-measuring against the props memo.
+ *
+ * DETERMINISM: a cached table is bit-equal to the table any other candidate in its bucket would have
+ * built, because it is keyed on the bucket's CANONICAL pressure, never on the candidate's own.
+ */
+interface RunCache {
+  /** Cycle solve at an imposed cold-loop load (seedless — see the note above). */
+  cycleAt(Qtotal: number): SystemResult;
+  /** Bucketed SatTable for a pool spec (null cached too — a fluid whose table fails, fails once). */
+  table(flooded: FloodedPoolSpec): SatTable | null;
+}
+
+function makeRunCache(cycleSpec: SystemSpec, props: PropsAPI): RunCache {
+  const tables = new Map<string, SatTable | null>();
+
+  const cycleAt = (Qtotal: number): SystemResult => solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+
+  const table = (flooded: FloodedPoolSpec): SatTable | null => {
+    const P = flooded.pressure;
+    // A non-finite / non-positive pressure never reaches the cache: bucketing it is meaningless
+    // (ln P is −∞ or NaN), so build at the raw pressure exactly as pre-v0.7 did — buildSatTable owns
+    // the refusal and returns null.
+    if (!(Number.isFinite(P) && P > 0)) return buildTableAt(props, flooded.refrigerant, P);
+    const bucket = Math.round(Math.log(P) / SATTABLE_BUCKET_LN);
+    const key = `${flooded.refrigerant}|${bucket}`;
+    // `has` (not a truthiness test) is what makes a cached NULL a real hit — a fluid whose table
+    // build fails must fail ONCE, not once per candidate.
+    if (tables.has(key)) return tables.get(key) ?? null;
+    // Built at the bucket's CANONICAL pressure, NOT the candidate's: that is what makes one table
+    // legitimately serve every candidate in the bucket. The candidate is then at most 1 % from the
+    // canonical pressure, so the [0.4, 1.6]× window still brackets it with ≈0.4×/1.58× margins —
+    // deeply inside the table's range, nowhere near the edge extrapolation the interpolant guards.
+    const built = buildTableAt(props, flooded.refrigerant, Math.pow(SATTABLE_BUCKET_RATIO, bucket));
+    tables.set(key, built);
+    return built;
+  };
+
+  return { cycleAt, table };
 }
 
 /**
@@ -213,7 +337,7 @@ interface SeedPool {
  */
 function makeSeedPool(
   input: PlateSimInput,
-  cycleSpec: SystemSpec,
+  run: RunCache,
   commandedChargeKg: number | undefined,
   props: PropsAPI,
   Qref: number,
@@ -225,7 +349,7 @@ function makeSeedPool(
       let flooded: FloodedPoolSpec | undefined = input.flooded;
       let poolTemp = Number.NaN;
       if (!flooded) {
-        const ref = referenceSolve ?? (Qref > 0 ? solveSystem(withImposedLoad(cycleSpec, Qref), props) : undefined);
+        const ref = referenceSolve ?? (Qref > 0 ? run.cycleAt(Qref) : undefined);
         const cold = ref?.loops[COLD_LOOP_INDEX];
         if (cold && Number.isFinite(cold.Pe)) {
           flooded = floodedFromLoop(cold, commandedChargeKg);
@@ -234,7 +358,7 @@ function makeSeedPool(
       }
       let table: SatTable | null = null;
       if (flooded && Number.isFinite(flooded.pressure)) {
-        table = tableFor(props, flooded);
+        table = run.table(flooded);
         if (!Number.isFinite(poolTemp)) {
           try {
             poolTemp = props.TdewAtP(flooded.refrigerant, flooded.pressure);
@@ -321,13 +445,15 @@ function failedForwardResult(error: string, warnings: SimWarning[]): PlateSimRes
  */
 function coupledForward(
   input: PlateSimInput,
-  cycleSpec: SystemSpec,
+  run: RunCache,
   commandedChargeKg: number | undefined,
   props: PropsAPI,
   onProgress?: (pct: number | null, note: string) => void,
 ): PlateSimResult {
   const Qtotal = input.load.sources.reduce((s, r) => s + r.power, 0);
-  const cyc = solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  // One cycle solve, so there is no seed to warm-start from and no second table to cache — the run
+  // cache rides this path only to keep ONE solve/table code path for both modes.
+  const cyc = run.cycleAt(Qtotal);
   const cold = cyc.loops[COLD_LOOP_INDEX];
   if (!cycleFeasible(cyc, props) || !cold || !Number.isFinite(cold.Pe)) {
     const warnings: SimWarning[] = [
@@ -346,7 +472,7 @@ function coupledForward(
   }
   // Feasible: solve the plate against the honest FLOATED pool at the imposed load.
   const flooded = floodedFromLoop(cold, commandedChargeKg);
-  const table = tableFor(props, flooded);
+  const table = run.table(flooded);
   const cand: PlateSimInput = { ...input, flooded, solveFor: undefined };
   const result = runPlateSimForward(cand, onProgress, table, null, null);
   // The forward loop block (present-IFF poolFromCycle — always true on this routed path). capacity is
@@ -374,17 +500,39 @@ export function runCoupledPlateSim(
   props: PropsAPI,
   onProgress?: (pct: number | null, note: string) => void,
 ): PlateSimResult {
+  // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys).
+  // solveSystem re-wraps internally per solve, but THIS wrapper spans the whole two-stage search
+  // — the ~48 cycle solves and ~19 table builds of a solve-for overlap heavily in evaluated
+  // states (finish() literally re-solves a Qtotal the search already solved), and per-solve
+  // caches discard all of it. Shadowing the parameter routes every downstream consumer
+  // (solveCycleAt, run.table, resolveReference, makeSeedPool, forwardAt) through one cache.
+  props = makeCachedProps(props);
   const { input, cycleSpec, commandedChargeKg } = args;
   const spec = input.solveFor;
+  // v0.7 run-scoped seeded-cycle + bucketed-sat-table caches (see RunCache): created ONCE per run so
+  // every solve of this run, in both modes, shares them.
+  const run = makeRunCache(cycleSpec, props);
 
   // --- D-V6-3 coupled-FORWARD mode -------------------------------------------------------------
   if (spec === undefined) {
-    return coupledForward(input, cycleSpec, commandedChargeKg, props, onProgress);
+    return coupledForward(input, run, commandedChargeKg, props, onProgress);
   }
+
+  // v0.7 plate cross-candidate warm start: the LAST plate solve's temperature field, handed to the
+  // next one as an initial guess. The coupled module is the sole owner of `input.warmStart` (a
+  // runtime-only field no caller supplies), and every plate solve of a run shares one geometry — same
+  // mesh, voxel size and ihsBlock — so the field always matches the grid. It is APPROXIMATE by design:
+  // `PlateSimResult.T` is Float32Array (the published-rounding contract), widened back to f64 here.
+  let warmField: Float64Array | undefined;
+  const keepWarm = (result: PlateSimResult): void => {
+    // A failed/empty result (refusal shapes carry a zero-length T) leaves the previous field in place
+    // rather than clearing it — a guess is never worse for being one candidate stale.
+    if (result.T.length > 0) warmField = Float64Array.from(result.T);
+  };
 
   // --- Q_ref + the reference (seed) pool, for the decoration fallbacks + the stage-1 seed --------
   const { Qref, referenceSolve } = resolveReference(cycleSpec, props);
-  const getSeed = makeSeedPool(input, cycleSpec, commandedChargeKg, props, Qref, referenceSolve);
+  const getSeed = makeSeedPool(input, run, commandedChargeKg, props, Qref, referenceSolve);
 
   // --- designation validation: the label must match EXACTLY ONE source (mirror runPlateSim) -----
   const matches: number[] = [];
@@ -395,7 +543,9 @@ export function runCoupledPlateSim(
     // Degenerate designation: forward-solve at the input powers through a cycle-derived pool, with
     // SOLVEFOR_BAD_SOURCE — the plate-local runPlateSim's bad-source shape (no solveForResult).
     const totalInput = input.load.sources.reduce((s, r) => s + r.power, 0);
-    const result = forwardAt(input, cycleSpec, commandedChargeKg, props, totalInput, Qref, getSeed, onProgress).result;
+    const result = forwardAt(
+      input, run, commandedChargeKg, props, totalInput, Qref, getSeed, warmField, onProgress,
+    ).result;
     result.warnings.push({
       code: 'SOLVEFOR_BAD_SOURCE',
       severity: 'critical',
@@ -412,7 +562,11 @@ export function runCoupledPlateSim(
   // Only the designated source varies; Q_total(Q_des) = Q_des + Σ others (D-V5-2 multi-source).
   const sumOthers = input.load.sources.reduce((s, r, i) => (i === index ? s : s + r.power), 0);
 
-  const solveCycleAt = (Qtotal: number): SystemResult => solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  // Every cycle solve of the search goes through the run cache, so each one is warm-started from the
+  // nearest already-solved Q_total (v0.7 item 3). The FEASIBILITY it feeds is unchanged: a seeded solve
+  // that does not converge cleanly is discarded and rerun cold inside solveSystem, so `cycFeasibleAt`
+  // reads exactly the verdict the cold path would have produced.
+  const solveCycleAt = (Qtotal: number): SystemResult => run.cycleAt(Qtotal);
   const cycFeasibleAt = (Qtotal: number): boolean => cycleFeasible(solveCycleAt(Qtotal), props);
 
   // A stage-2 candidate: the cycle result at Q_total AND — IFF the loop was feasible — the plate probe.
@@ -427,8 +581,14 @@ export function runCoupledPlateSim(
   let plateSolves = 0;
   const probePlate = (Qdes: number, flooded: FloodedPoolSpec, table: SatTable | null): { Tj: number; over: boolean } => {
     const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded, solveFor: undefined };
+    // v0.7 item 4: hand the previous candidate's field to this one. Consecutive candidates differ by a
+    // few percent of load on the same grid, so the sampled wall field replaces the flooded solver's
+    // uniform-flux bootstrap EVALUATION outright — the dominant cost at fine grids. The candidate's own
+    // field then becomes the next one's guess. Convergence tests are untouched (types.ts / flooded).
+    if (warmField !== undefined) cand.warmStart = { T: warmField };
     const pr = runPlateSimForward(cand, undefined, table, null, null);
     plateSolves++;
+    keepWarm(pr);
     return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf').over };
   };
   const evaluate = (Qdes: number): Candidate => {
@@ -437,7 +597,7 @@ export function runCoupledPlateSim(
     if (cycleFeasible(cyc, props)) {
       const loop = cyc.loops[COLD_LOOP_INDEX];
       const flooded = floodedFromLoop(loop, commandedChargeKg);
-      const { Tj, over } = probePlate(Qdes, flooded, tableFor(props, flooded));
+      const { Tj, over } = probePlate(Qdes, flooded, run.table(flooded));
       return { loopFeasible: true, Tj, over, cyc };
     }
     return { loopFeasible: false, Tj: Number.NaN, over: false, cyc };
@@ -464,7 +624,7 @@ export function runCoupledPlateSim(
     turndownFloor: number,
   ): PlateSimResult => {
     const { result, cyc, poolSource } = forwardAt(
-      input, cycleSpec, commandedChargeKg, props, power + sumOthers, Qref, getSeed, onProgress, index, power,
+      input, run, commandedChargeKg, props, power + sumOthers, Qref, getSeed, warmField, onProgress, index, power,
     );
     plateSolves++;
     // C-2 (v0.6 review): surface the final operating point's cycle envelope. A loop-limited allowable
@@ -521,7 +681,7 @@ export function runCoupledPlateSim(
   const notConverged = (why: string): PlateSimResult => {
     const totalInput = input.load.sources.reduce((s, r) => s + r.power, 0);
     const { result, cyc, poolSource } = forwardAt(
-      input, cycleSpec, commandedChargeKg, props, totalInput, Qref, getSeed, onProgress,
+      input, run, commandedChargeKg, props, totalInput, Qref, getSeed, warmField, onProgress,
     );
     plateSolves++;
     // C-2 (v0.6 review): merge the curated cycle envelope of the input-powers operating point too
@@ -586,13 +746,17 @@ export function runCoupledPlateSim(
 
   // Bracket UP from rect.power, capped at the loop ceiling xDes (so the LOOP-bound case costs ~2 plate
   // solves and the junction/chf-bound case is a normal plate bisection). feasible(lo), search for hi.
+  // `loTj` tracks the junction temperature AT `lo` for the v0.7 secant probe below: it starts as the
+  // cLo probe's Tj (finite — plateDegenerate was checked) and follows every lo update.
   let lo = loDes;
+  let loTj = cLo.Tj;
   let hi = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, xDes);
   if (hi <= lo) hi = xDes;
   let th = evaluate(hi);
   if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
   while (bracketFeasible(th) && hi < xDes) {
     lo = hi;
+    loTj = th.Tj;
     hi = Math.min(hi * 2, xDes);
     th = evaluate(hi);
     if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
@@ -606,19 +770,92 @@ export function runCoupledPlateSim(
   let hiC = th;
   let iter = 0;
   const width = (): number => Math.max(SOLVEFOR_INTERVAL_REL * hi, SOLVEFOR_INTERVAL_ABS_W);
-  while (hi - lo > width() && iter < SOLVEFOR_MAX_BISECTIONS) {
+  /**
+   * v0.7 item 1 — HYBRID SECANT probe selection. This is the ONLY thing that changed in the stage-2
+   * root-find: the bracket invariant (feasible lo, infeasible hi), the two feasibility boundaries, the
+   * width() exit, the SOLVEFOR_MAX_BISECTIONS cap and the lo=feasible-side landing are all untouched,
+   * so a probe policy change can never alter WHICH answer is admissible — only how fast it is found.
+   *
+   * WHY: on the junction-bound branch, Tj(Q_des) is very nearly AFFINE (conduction is linear in the
+   * load; the Cooper pool closure adds mild curvature through h ∝ q″^0.67), so the root of
+   * Tj(Q) = Tlimit is what the bracket is actually hunting. Bisection ignores the two junction
+   * temperatures it already paid for and needs log2(span/width) ≈ 14 probes; the secant through
+   * (lo, loTj)–(hi, hiTj) lands near the root immediately. Each probe is a cycle solve + sat table +
+   * FLOODED plate solve, so this is the most expensive place in the run to throw information away.
+   *
+   * WHEN (all four conditions, else plain midpoint — the conservative default):
+   *   - both endpoints have FINITE Tj (a loop-infeasible endpoint carries NaN, and `lo` may never have
+   *     been probed with a finite Tj at all);
+   *   - lo is genuinely under the limit (loTj < Tlimit);
+   *   - hi's INFEASIBILITY IS THE JUNCTION (hiTj > Tlimit). When hi is infeasible on CHF or the loop
+   *     instead, Tj is not the binding function there and its secant would extrapolate the wrong curve
+   *     entirely — midpoint is the honest choice.
+   * The clamp to [lo + 0.1·span, hi − 0.1·span] is what makes this SAFE rather than merely fast: a pure
+   * secant can propose a point arbitrarily close to an endpoint and stall forever, so the guard band
+   * forces every probe to remove ≥10 % of the bracket. That is a WEAKER per-step guarantee than
+   * bisection's 50 % (0.9^n vs 0.5^n), so a hypothetical rig that clamped on every single probe AND
+   * landed feasible every time could reach SOLVEFOR_MAX_BISECTIONS with the bracket still ≈1.5 % of its
+   * initial span — which is not a correctness hole: that path already exists, reports the best FEASIBLE
+   * iterate, and says so with SOLVEFOR_NOT_CONVERGED. It also needs Tj to be strongly CONVEX near the
+   * root, and pool boiling is the opposite (h rises with flux, so ΔT ∝ q″^0.33 makes Tj concave) — on a
+   * concave Tj the chord root sits at or above the true root, every clamped probe lands infeasible, and
+   * the bracket collapses by 90 % per step instead.
+   *
+   * DETERMINISM: a pure, closed-form function of two already-computed probe values and the bracket —
+   * no adaptivity, no history, no tolerance-dependent branching, and every guard is a total comparison
+   * (the NaN cases fall through to midpoint rather than propagating).
+   */
+  const nextProbe = (): number => {
+    const span = hi - lo;
     const mid = 0.5 * (lo + hi);
+    const hiTj = hiC.Tj;
+    if (!Number.isFinite(loTj) || !Number.isFinite(hiTj)) return mid;
+    if (!(loTj < Tlimit) || !(hiTj > Tlimit)) return mid;
+    const secant = lo + ((Tlimit - loTj) * span) / (hiTj - loTj);
+    if (!Number.isFinite(secant)) return mid;
+    const guard = SECANT_GUARD_FRACTION * span;
+    const qLo = lo + guard;
+    const qHi = hi - guard;
+    if (secant < qLo) return qLo;
+    if (secant > qHi) return qHi;
+    return secant;
+  };
+  /**
+   * v0.7 amendment 1 — the SECOND stage-2 termination condition, sitting alongside (never replacing)
+   * the width() power tolerance: the bracket is DONE once its two endpoints are indistinguishable to
+   * the pool solve, i.e. the Tj SPAN across it is inside STAGE2_TJ_RESOLUTION_K. See that constant for
+   * the full rationale (width() asks for ≈1e-3 K on a 0.25 K/W rig, ~50× under the closure's 0.05 K
+   * wall tolerance, so the tail of the search bisects the closure's own noise).
+   *
+   * GUARDED to junction-bound brackets only — both endpoints finite AND hi infeasible ON THE JUNCTION
+   * (hiTj > Tlimit). A CHF-bound or loop-bound upper endpoint carries a Tj that is not the binding
+   * signal (it can even be far BELOW the limit), so its Tj span says nothing about how resolved the
+   * answer is; those brackets keep the pure width() rule exactly as before.
+   *
+   * This is a CONVERGED exit, not a give-up: the landing is unchanged (`lo`, the feasible side, which
+   * satisfies cycle feasibility ∧ Tj ≤ Tlimit ∧ !over), and `classify(hiC)` necessarily reads
+   * 'junction' here. Only the SOLVEFOR_MAX_BISECTIONS cap still produces SOLVEFOR_NOT_CONVERGED.
+   */
+  const tjResolved = (): boolean => {
+    const hiTj = hiC.Tj;
+    if (!Number.isFinite(loTj) || !Number.isFinite(hiTj)) return false;
+    if (!(hiTj > Tlimit)) return false; // CHF/loop-bound upper endpoint: Tj is not the signal
+    return hiTj - loTj < STAGE2_TJ_RESOLUTION_K;
+  };
+  while (hi - lo > width() && !tjResolved() && iter < SOLVEFOR_MAX_BISECTIONS) {
+    const mid = nextProbe();
     const tm = evaluate(mid);
     if (plateDegenerate(tm)) return notConverged(`the probe at ${mid.toFixed(3)} W is not finite`);
     if (acceptFeasible(tm)) {
       lo = mid;
+      loTj = tm.Tj;
     } else {
       hi = mid;
       hiC = tm;
     }
     iter++;
   }
-  if (hi - lo > width()) {
+  if (hi - lo > width() && !tjResolved()) {
     return finish(lo, false, {
       code: 'SOLVEFOR_NOT_CONVERGED',
       severity: 'warning',
@@ -626,13 +863,15 @@ export function runCoupledPlateSim(
     }, classify(hiC), capacity, tf);
   }
   // P* = lo, the FEASIBLE side: the returned solve satisfies the cycle feasibility, the junction limit,
-  // and the pool CHF bound. The plate (junction/chf) binds below the loop ceiling.
+  // and the pool CHF bound — reached either because the POWER bracket closed (width()) or because the
+  // Tj span closed (tjResolved, v0.7 amendment 1). The plate (junction/chf) binds below the loop ceiling.
   return finish(lo, true, undefined, classify(hiC), capacity, tf);
 }
 
 /**
  * Stage-1 loop capacity ceiling x (D-V6-1). Seed feasible; bracket UPWARD to the pin, then bisect on
- * the BOOLEAN cycleFeasible predicate. `bounded` false ⇒ the loop is feasible even at the search cap
+ * the BOOLEAN cycleFeasible predicate to a width of max(STAGE1_ABS_W, STAGE1_CAPACITY_REL·hi) (v0.7 —
+ * relative, floored at the old absolute). `bounded` false ⇒ the loop is feasible even at the search cap
  * (generous beyond the range) ⇒ capacity is not reported.
  *
  * PRECONDITION (v0.6 review NOTE-3): cycleFeasible is MONOTONE on the seed's feasible interval [tf, x]
@@ -654,7 +893,11 @@ function loopCapacity(cycFeasibleAt: (Q: number) => boolean, Qref: number): { x:
     hiFeas = cycFeasibleAt(hi);
   }
   if (hiFeas) return { x: SOLVEFOR_POWER_CAP_W, bounded: false };
-  while (hi - lo > STAGE1_ABS_W) {
+  // v0.7 item 2: RELATIVE exit — width ≤ max(STAGE1_ABS_W, STAGE1_CAPACITY_REL·hi), i.e. 0.05 % of the
+  // current bracket top, floored at the pre-v0.7 absolute 0.5 W. The ceiling spans three decades across
+  // rigs, so a fixed 0.5 W over-resolves a high ceiling by ~4 bisections for no physical gain (see the
+  // constant's doc). Same predicate, same bracket, same feasible-side landing — only the exit width.
+  while (hi - lo > Math.max(STAGE1_ABS_W, STAGE1_CAPACITY_REL * hi)) {
     const mid = 0.5 * (lo + hi);
     if (cycFeasibleAt(mid)) lo = mid;
     else hi = mid;
@@ -666,6 +909,11 @@ function loopCapacity(cycFeasibleAt: (Q: number) => boolean, Qref: number): { x:
  * Stage-1 turndown floor (D-V6-1) — the lower edge of the feasible cycle interval. Symmetric downward
  * expansion from Q_ref by halving, then bisection on the SAME cycleFeasible predicate. Returns the
  * feasible side (a safe upper estimate of the minimum sustainable load). A NUMERIC solver limit.
+ *
+ * Keeps the ABSOLUTE STAGE1_ABS_W exit (v0.7 made only the CAPACITY tolerance relative): the floor is a
+ * small number — single-digit watts on the reference rigs, and the downward expansion itself stops at
+ * STAGE1_ABS_W — so 0.5 W is already ~20 % of it and a relative rule would both resolve it far past any
+ * physical meaning and interact with that expansion guard.
  */
 function turndownFloorOf(cycFeasibleAt: (Q: number) => boolean, Qref: number): number {
   let hi = Qref; // feasible (precondition) — the upper side going down
@@ -695,27 +943,32 @@ function turndownFloorOf(cycFeasibleAt: (Q: number) => boolean, Qref: number): n
  * Q_total ≥ Q_ref — the loop pin at/above the reference is a genuine operating point); otherwise the
  * reference (seed) pool. A table is ALWAYS built for the pool actually used — a present flooded spec is
  * never paired with a null table (FLOODED_TABLE_MISSING is unreachable from the coupled path).
+ *
+ * `warmStart` (v0.7) is the previous plate solve's field, threaded in explicitly (never defaulted) so
+ * every call site states whether one exists — the returned solve is the expensive one, and it re-solves
+ * a state the search already visited.
  */
 function forwardAt(
   input: PlateSimInput,
-  cycleSpec: SystemSpec,
+  run: RunCache,
   commandedChargeKg: number | undefined,
   props: PropsAPI,
   Qtotal: number,
   Qref: number,
   getSeed: () => SeedPool,
+  warmStart: Float64Array | undefined,
   onProgress?: (pct: number | null, note: string) => void,
   index?: number,
   Qdes?: number,
 ): { result: PlateSimResult; cyc: SystemResult; poolSource: 'loop' | 'seed' } {
-  const cyc = solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  const cyc = run.cycleAt(Qtotal);
   const cold = cyc.loops[COLD_LOOP_INDEX];
   let flooded: FloodedPoolSpec | undefined;
   let table: SatTable | null = null;
   let poolSource: 'loop' | 'seed';
   if (cold && (cycleFeasible(cyc, props) || Qtotal >= Qref)) {
     flooded = floodedFromLoop(cold, commandedChargeKg);
-    table = tableFor(props, flooded);
+    table = run.table(flooded);
     poolSource = 'loop';
   } else {
     const seed = getSeed();
@@ -725,6 +978,7 @@ function forwardAt(
   }
   const base = index !== undefined && Qdes !== undefined ? withDesignatedPower(input, index, Qdes) : input;
   const cand: PlateSimInput = flooded ? { ...base, flooded, solveFor: undefined } : { ...base, solveFor: undefined };
+  if (warmStart !== undefined) cand.warmStart = { T: warmStart };
   const result = runPlateSimForward(cand, onProgress, table, null, null);
   return { result, cyc, poolSource };
 }

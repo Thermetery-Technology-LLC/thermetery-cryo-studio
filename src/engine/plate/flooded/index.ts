@@ -37,8 +37,28 @@
  * result byte-stable. Warnings from intermediate P2 solves are discarded; the
  * accepted iterate's solve contributes its warnings exactly once.
  *
+ * v0.7 (coupled probe-efficiency change set) — CROSS-SOLVE WARM START
+ * (`input.warmStart`, runtime-only, see types.ts): when a previous solve's
+ * full-grid field is supplied and its length matches the grid total, (a) the
+ * FIRST ladder conduction solve starts from it instead of the constant-field
+ * guess, and (b) the Picard wall field is bootstrapped by SAMPLING that field at
+ * the wetted faces INSTEAD of running the uniform-flux bootstrap evaluation —
+ * which is what the bootstrap evaluation exists to produce, so this REPLACES a
+ * whole conduction solve rather than adding one. The coupled orchestrator's
+ * candidates differ by a few percent of load, so the sampled field is a far
+ * better starting wall than the uniform-flux guess. The fixed point, the
+ * convergence tests (W_TOL_K / Q_TOL_REL), the safeguard rule and the evaluation
+ * cap are ALL unchanged: a warm start can only change how many evaluations the
+ * fixed point costs, never whether the accepted iterate met the tolerances.
+ * Absent (or length-mismatched) ⇒ byte-identical to pre-v0.7. On the
+ * chargeInverse quasi-static path the warm start applies to the FIRST level
+ * iterate only — later iterates start from their own level's neighborhood, which
+ * the level loop already tracks.
+ *
  * Determinism: fixed safeguard rule, fixed evaluation cap, no Math.random /
  * Date; tolerance exits are data-deterministic (rulebook, ARCHITECTURE-v2 §8).
+ * The warm start is DATA (a starting guess), not a schedule — and the caller's
+ * choice of field is itself a deterministic function of its input.
  *
  * Integration seam (plate/index.ts): the caller voxelizes, classifies voids,
  * collects faces with the mode passed through (collectBoundaryFaces lands
@@ -261,6 +281,12 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
   const wetted = faces.wetted;
   const nFaces = wetted.length;
 
+  // v0.7 cross-solve warm start. The length check is the whole geometry guard: a field from a
+  // different grid is silently ignored (a wrong-length field cannot be sampled at all, and a
+  // starting guess is never worth a refusal). Absent/mismatched ⇒ null ⇒ the pre-v0.7 cold path.
+  const warmT =
+    input.warmStart && input.warmStart.T.length === nx * ny * nz ? input.warmStart.T : null;
+
   const solve = (robin: RobinFace[], tolerance: number, initialT?: Float64Array): ConductionSolution =>
     solveConduction({
       nx,
@@ -277,7 +303,9 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     });
 
   // --- one full P2 flooded solve at a fixed level ---------------------------------
-  const solveAtLevel = (floodLevel: number): CoreOutcome => {
+  // `useWarmStart` gates input.warmStart for THIS level solve (v0.7): true on the M1 path and on the
+  // chargeInverse loop's FIRST level iterate only.
+  const solveAtLevel = (floodLevel: number, useWarmStart: boolean): CoreOutcome => {
     const coreWarnings: SimWarning[] = [];
     const zLevel = floodedZLevel(kminSolid, kmaxSolid, dx, floodLevel);
     const sub = classifySubmerged(nx, ny, dx, wetted, zLevel);
@@ -285,6 +313,26 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     for (let i = 0; i < nFaces; i++) {
       if (sub[i] === 1) nSubmerged++;
     }
+
+    /**
+     * Sample a full-grid temperature field at the wetted faces → a Picard wall field. Submerged faces
+     * take their cell temperature (non-finite ⇒ Tsat, so a void/excluded cell cannot poison the
+     * closure); non-submerged faces are pinned at Tsat because the Cooper closure and every
+     * fNorm/duty sum below skip them. Extracted (v0.7) so the fixed-point map's own wall extraction
+     * and the warm-start bootstrap use ONE expression — no second copy to drift.
+     */
+    const sampleWall = (T: ArrayLike<number>): Float64Array => {
+      const out = new Float64Array(nFaces);
+      for (let i = 0; i < nFaces; i++) {
+        if (sub[i] === 1) {
+          const v = T[wetted[i]];
+          out[i] = Number.isFinite(v) ? v : Tsat;
+        } else {
+          out[i] = Tsat;
+        }
+      }
+      return out;
+    };
 
     const buildRobin = (hFace: Float64Array): RobinFace[] =>
       buildFloodedRobin({ nx, ny, dx, wetted, kminSolid, kmaxSolid, floodLevel, floodVaporH, Tsat, hFace });
@@ -351,15 +399,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       const robin = buildRobin(h);
       const sol = solve(robin, LADDER_TOL, prevT);
       prevT = sol.T;
-      const wNext = new Float64Array(nFaces);
-      for (let i = 0; i < nFaces; i++) {
-        if (sub[i] === 1) {
-          const v = sol.T[wetted[i]];
-          wNext[i] = Number.isFinite(v) ? v : Tsat;
-        } else {
-          wNext[i] = Tsat;
-        }
-      }
+      const wNext = sampleWall(sol.T);
       let Q = 0;
       for (let i = 0; i < nFaces; i++) {
         if (sub[i] === 1) Q += h[i] * faceArea * (wNext[i] - Tsat);
@@ -377,17 +417,32 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     };
 
     // --- bootstrap + damped Picard fixed point ------------------------------------
-    progress(26, 'bootstrap conduction solve');
+    /** Hard solver failure (e.g. singular system): no wall field to iterate on. Hand the failed
+     *  solution to the caller's post-processing (ok stays false there; floodedPool never falls back
+     *  to another mode). Checked on the FIRST evaluation of whichever bootstrap ran. */
+    const hardFailOutcome = (ev: Evaluation): CoreOutcome => ({
+      kind: 'ok', sol: ev.sol, robin: ev.robin, warnings: coreWarnings, Q: ev.Q, chfRatio: 0, chfEvaluable: false, hardFailed: true,
+    });
     let evals = 0;
-    const boot = evalG(null);
-    evals++;
-    if (!boot.sol.ok && boot.sol.error) {
-      // Hard solver failure (e.g. singular system): no wall field to iterate on.
-      // Hand the failed solution to the caller's post-processing (ok stays false
-      // there; floodedPool never falls back to another mode).
-      return { kind: 'ok', sol: boot.sol, robin: boot.robin, warnings: coreWarnings, Q: boot.Q, chfRatio: 0, chfEvaluable: false, hardFailed: true };
+    let w: Float64Array;
+    /** True until the first fixed-point evaluation has been hard-failure-checked. */
+    let firstEvalUnchecked: boolean;
+    if (useWarmStart && warmT) {
+      // v0.7 warm start: SAMPLING replaces the uniform-flux bootstrap EVALUATION (its only product is
+      // the initial wall field), and the warm field also seeds the first ladder solve via prevT. So
+      // `evals` legitimately starts at 0 — one fewer conduction solve, not one more.
+      progress(26, 'warm-start wall field');
+      prevT = warmT;
+      w = sampleWall(warmT);
+      firstEvalUnchecked = true;
+    } else {
+      progress(26, 'bootstrap conduction solve');
+      const boot = evalG(null);
+      evals++;
+      if (!boot.sol.ok && boot.sol.error) return hardFailOutcome(boot);
+      w = boot.wNext;
+      firstEvalUnchecked = false; // already checked, above
     }
-    let w = boot.wNext;
 
     let accepted: Evaluation | null = null;
     let best: Evaluation | null = null;
@@ -398,6 +453,13 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       progress(30 + Math.round((55 * evals) / FLOODED_MAX_OUTER), `outer evaluation ${evals + 1}/${FLOODED_MAX_OUTER}`);
       const ev = evalG(w);
       evals++;
+      if (firstEvalUnchecked) {
+        // Warm path only (the cold path cleared this flag): give the warm start's first solve the SAME
+        // hard-failure guard the uniform-flux bootstrap gets, so a singular system still bails at once
+        // instead of burning the whole evaluation cap. Never taken on the cold path ⇒ byte-identical.
+        firstEvalUnchecked = false;
+        if (!ev.sol.ok && ev.sol.error) return hardFailOutcome(ev);
+      }
 
       if (best === null || ev.fNorm < best.fNorm) best = ev;
       if (ev.fNorm < W_TOL_K && ev.qRes < Q_TOL_REL) {
@@ -485,7 +547,10 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
 
     while (iter < FLOODED_CHARGE_MAX_OUTER) {
       progress(null, `level-from-charge outer ${iter + 1}/${FLOODED_CHARGE_MAX_OUTER}`);
-      const core = solveAtLevel(cur.levelFraction);
+      // v0.7: the warm start is a field from a solve at a DIFFERENT load (and therefore a different
+      // level), so it earns its keep on the FIRST level iterate only; later iterates are already in
+      // the neighborhood the previous iterate left behind.
+      const core = solveAtLevel(cur.levelFraction, iter === 0);
       iter++;
 
       if (core.kind === 'error') {
@@ -553,7 +618,7 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     warnings.push(floodLevelClamped(rawLevel, floodLevel));
   }
 
-  const core = solveAtLevel(floodLevel);
+  const core = solveAtLevel(floodLevel, true);
   warnings.push(...core.warnings);
   if (core.kind === 'error') {
     return { ok: false, error: core.error, warnings };

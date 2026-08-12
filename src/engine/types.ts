@@ -751,6 +751,35 @@ export interface PlateSimInput {
    * field, not raw-adoption.
    */
   ihsBlock?: IhsBlockSpec;
+  /**
+   * v0.7 (coupled probe-efficiency change set): CROSS-SOLVE warm start — a full-grid temperature
+   * field from a PREVIOUS solve of the SAME geometry, used only as an initial guess. RUNTIME-ONLY —
+   * assembled by the coupled orchestrator between its candidate solves (the FloodedPoolSpec /
+   * SolveForSpec pattern); never serialized into the design file, never authored by a user.
+   * Absent ⇒ byte-identical (the flooded goldens are frozen against this).
+   *
+   * Consumed by the floodedPool solver ONLY: it seeds the first ladder conduction solve and, in place
+   * of the uniform-flux bootstrap EVALUATION, bootstraps the Picard wall field by sampling the field
+   * at the wetted faces. A field whose length does not match the voxel grid total is IGNORED (the
+   * cheap, explicit guard against a geometry mismatch); convergence tests are untouched either way,
+   * so the warm start can only change how many evaluations the fixed point costs — never whether the
+   * accepted iterate satisfies the tolerances.
+   */
+  warmStart?: PlateWarmStart;
+}
+
+/**
+ * v0.7 cross-solve warm start (see `PlateSimInput.warmStart`). `T` is a FULL-GRID temperature field
+ * indexed exactly like `PlateSimResult.T`/`ConductionSolution.T` (length nx·ny·nz, NaN allowed at
+ * void cells — non-finite entries fall back to the cold guess per cell).
+ *
+ * APPROXIMATE BY DESIGN: the coupled orchestrator's source is `PlateSimResult.T`, which is Float32Array
+ * (the published-rounding contract), widened back to f64 here. The warm start is therefore a rounded
+ * copy of the previous field, and it is used ONLY as a starting guess — no result is derived from it.
+ */
+export interface PlateWarmStart {
+  /** Full-grid temperature field, K (length nx·ny·nz). */
+  T: Float64Array;
 }
 
 /** E5γ (D-E5-6) solve-for-power designation. */
