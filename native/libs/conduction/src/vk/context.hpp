@@ -1,22 +1,33 @@
 // ============================================================================================
 // vk/context.hpp — the N1.3 Vulkan compute context for the GPU CG engine (D-N6).
 //
-// One swappable module owning ALL instance/device plumbing (design request R4): volk init,
-// instance, deterministic physical-device pick (shaderFloat64 REQUIRED, discrete preferred,
-// deviceID tie-break so reruns always pick the same device), logical device + one compute
-// queue, VMA allocator, the 10-binding descriptor set layout of CG_KERNELS.md, one pipeline
-// per committed CG kernel (SPIR-V loaded from shaders/compiled/ at runtime — NEVER recompiled
-// in-engine), a command pool, and a 2-slot timestamp query pool.
+// One swappable module owning ALL instance/device plumbing (design request R4): loader
+// bootstrap, instance, deterministic physical-device pick (shaderFloat64 REQUIRED, discrete
+// preferred, deviceID tie-break so reruns always pick the same device), logical device + one
+// compute queue, VMA allocator, the 10-binding descriptor set layout of CG_KERNELS.md, one
+// pipeline per committed CG kernel (SPIR-V loaded from shaders/compiled/ at runtime — NEVER
+// recompiled in-engine), a command pool, and a 2-slot timestamp query pool.
+//
+// PER-CONTEXT DISPATCH (the in-app coexistence fix): this module does NOT use volk. Every
+// Vulkan entry point it calls lives in the context-owned VkFns table below, loaded privately
+// from the OS Vulkan loader (vkGetInstanceProcAddr fetched from vulkan-1.dll / libvulkan
+// directly). volk's process-GLOBAL tables — which the app's GpuWindow render loop owns via
+// volkLoadInstance/volkLoadDevice — are never read and never written, so a conduction context
+// can be created and used WHILE the windowed device is alive (any thread). The old
+// "single-context-at-a-time / never while GpuWindow is alive" constraint is retired; these
+// sources compile without <volk.h> so a stray global vk* call is a COMPILE error, not a
+// latent dispatch-table clobber.
 //
 // Failure policy (D-N6 degradation): CgContext::create() returns nullptr + a reason string.
 // It NEVER throws for missing runtime/device/feature — makeConductionBackend() maps a null
-// context to the CPU fallback. The ONLY hard assumption is single-context-at-a-time per
-// process (volk's global function pointers are process-wide; the CG engine and its tests
-// create contexts strictly sequentially).
+// context to the CPU fallback.
 // ============================================================================================
 #pragma once
 
-#include <volk.h>
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
 
 #include <vk_mem_alloc.h>
 
@@ -54,6 +65,64 @@ struct CgPush {
   uint32_t dstB{0};
 };
 
+// Per-context Vulkan dispatch table (see the header note): every entry point this module and
+// cg_gpu.cpp call. Loaded in three stages — loader (vkGetInstanceProcAddr + vkCreateInstance),
+// instance level, device level — each pointer checked at load; a missing symbol fails
+// CgContext::create() with a reason instead of crashing at call time. Member names equal the
+// API names so call sites read `fn().vkCreateFence(...)`.
+struct VkFns {
+  // loader-level
+  PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr{nullptr};
+  PFN_vkCreateInstance vkCreateInstance{nullptr};
+  // instance-level
+  PFN_vkDestroyInstance vkDestroyInstance{nullptr};
+  PFN_vkEnumeratePhysicalDevices vkEnumeratePhysicalDevices{nullptr};
+  PFN_vkGetPhysicalDeviceFeatures vkGetPhysicalDeviceFeatures{nullptr};
+  PFN_vkGetPhysicalDeviceQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties{nullptr};
+  PFN_vkGetPhysicalDeviceProperties vkGetPhysicalDeviceProperties{nullptr};
+  PFN_vkCreateDevice vkCreateDevice{nullptr};
+  PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr{nullptr};
+  // device-level
+  PFN_vkGetDeviceQueue vkGetDeviceQueue{nullptr};
+  PFN_vkDestroyDevice vkDestroyDevice{nullptr};
+  PFN_vkDeviceWaitIdle vkDeviceWaitIdle{nullptr};
+  PFN_vkCreateDescriptorSetLayout vkCreateDescriptorSetLayout{nullptr};
+  PFN_vkDestroyDescriptorSetLayout vkDestroyDescriptorSetLayout{nullptr};
+  PFN_vkCreatePipelineLayout vkCreatePipelineLayout{nullptr};
+  PFN_vkDestroyPipelineLayout vkDestroyPipelineLayout{nullptr};
+  PFN_vkCreateShaderModule vkCreateShaderModule{nullptr};
+  PFN_vkDestroyShaderModule vkDestroyShaderModule{nullptr};
+  PFN_vkCreateComputePipelines vkCreateComputePipelines{nullptr};
+  PFN_vkDestroyPipeline vkDestroyPipeline{nullptr};
+  PFN_vkCreateDescriptorPool vkCreateDescriptorPool{nullptr};
+  PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool{nullptr};
+  PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets{nullptr};
+  PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets{nullptr};
+  PFN_vkCreateCommandPool vkCreateCommandPool{nullptr};
+  PFN_vkDestroyCommandPool vkDestroyCommandPool{nullptr};
+  PFN_vkAllocateCommandBuffers vkAllocateCommandBuffers{nullptr};
+  PFN_vkFreeCommandBuffers vkFreeCommandBuffers{nullptr};
+  PFN_vkBeginCommandBuffer vkBeginCommandBuffer{nullptr};
+  PFN_vkEndCommandBuffer vkEndCommandBuffer{nullptr};
+  PFN_vkCreateFence vkCreateFence{nullptr};
+  PFN_vkDestroyFence vkDestroyFence{nullptr};
+  PFN_vkQueueSubmit vkQueueSubmit{nullptr};
+  PFN_vkWaitForFences vkWaitForFences{nullptr};
+  PFN_vkQueueWaitIdle vkQueueWaitIdle{nullptr};
+  PFN_vkCreateQueryPool vkCreateQueryPool{nullptr};
+  PFN_vkDestroyQueryPool vkDestroyQueryPool{nullptr};
+  PFN_vkGetQueryPoolResults vkGetQueryPoolResults{nullptr};
+  PFN_vkCmdBindPipeline vkCmdBindPipeline{nullptr};
+  PFN_vkCmdBindDescriptorSets vkCmdBindDescriptorSets{nullptr};
+  PFN_vkCmdPushConstants vkCmdPushConstants{nullptr};
+  PFN_vkCmdDispatch vkCmdDispatch{nullptr};
+  PFN_vkCmdPipelineBarrier vkCmdPipelineBarrier{nullptr};
+  PFN_vkCmdCopyBuffer vkCmdCopyBuffer{nullptr};
+  PFN_vkCmdFillBuffer vkCmdFillBuffer{nullptr};
+  PFN_vkCmdResetQueryPool vkCmdResetQueryPool{nullptr};
+  PFN_vkCmdWriteTimestamp vkCmdWriteTimestamp{nullptr};
+};
+
 // A VMA-backed buffer (storage | transfer src/dst). `mapped` is non-null for host-visible
 // allocations created with the mapped flag.
 struct GpuBuffer {
@@ -81,6 +150,9 @@ class CgContext {
   uint32_t deviceID() const { return deviceID_; }
   bool timestampsValid() const { return timestampsValid_; }
   float timestampPeriodNs() const { return timestampPeriod_; }
+
+  // ---- per-context dispatch (cg_gpu.cpp drives the device through this) ---------------------
+  const VkFns& fn() const { return fns_; }
 
   // ---- raw handles the engine drives -------------------------------------------------------
   VkDevice device() const { return device_; }
@@ -111,6 +183,7 @@ class CgContext {
  private:
   CgContext() = default;
 
+  VkFns fns_{};
   VkInstance instance_{VK_NULL_HANDLE};
   VkPhysicalDevice physical_{VK_NULL_HANDLE};
   VkDevice device_{VK_NULL_HANDLE};

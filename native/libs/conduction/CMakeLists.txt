@@ -114,5 +114,10 @@ if(CRYO_BUILD_TESTS)
     cryo_add_gpu_test(gpu_cg_determinism_test "gpu::cg_determinism" tests/gpu_cg_determinism_test.cpp)
     # ~500k-cell slab, timestamped 50-iteration chunks, ≤ 2 ms/iteration gate.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
+    # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device
+    # stays live and bit-identical while the conduction context creates, solves twice, and
+    # tears down beside it.
+    cryo_add_gpu_test(gpu_context_coexist_test "gpu::context_coexist"
+                      tests/gpu_context_coexist_test.cpp)
   endif()
 endif()

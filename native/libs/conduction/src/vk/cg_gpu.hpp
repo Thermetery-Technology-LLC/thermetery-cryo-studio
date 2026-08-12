@@ -72,6 +72,13 @@ class GpuBackend final : public ConductionBackend {
   ConductionSolution solve(const ConductionProblem& problem, int threadCount = 0) override;
 
   const char* kind() const override { return "gpu"; }
+  /// Discloses per-solve degradation: after a solve that fell back to the CPU engine the line
+  /// names it (fallbackReason_ reflects the LAST solve — cleared at solve() entry).
+  std::string describe() const override {
+    return fallbackReason_.empty()
+               ? "gpu — " + ctx_->deviceName()
+               : "cpu (degraded from gpu — " + ctx_->deviceName() + "): " + fallbackReason_;
+  }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
 
@@ -94,9 +101,10 @@ class GpuBackend final : public ConductionBackend {
   GpuSolveStats stats_;
 };
 
-/// Try to stand up the GPU backend: volk → instance → device pick (shaderFloat64 required) →
-/// pipelines from the committed SPIR-V. nullptr + reason on ANY failure (never throws, never
-/// crashes) — the makeConductionBackend() factory maps that to the CPU fallback.
+/// Try to stand up the GPU backend: OS-loader per-context dispatch (no volk — see context.hpp)
+/// → instance → device pick (shaderFloat64 required) → pipelines from the committed SPIR-V.
+/// nullptr + reason on ANY failure (never throws, never crashes) — the makeConductionBackend()
+/// factory maps that to the CPU fallback.
 std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir = {});
 
 }  // namespace vk

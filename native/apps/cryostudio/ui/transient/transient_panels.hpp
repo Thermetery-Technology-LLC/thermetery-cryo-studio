@@ -75,7 +75,7 @@ struct TjChartSeries {
 // --------------------------------------------------------------------------------------------
 struct TransientLiveData {
   bool running{false};
-  std::optional<double> progressPct;  ///< 0..1 (nullopt ⇒ indeterminate)
+  std::optional<double> progressPct;  ///< 0..100 (nullopt ⇒ indeterminate)
   std::string progressNote;           ///< "t = <t> s" (Lane C's per-step note)
   int totalSteps{0};                  ///< march length (slider range; 0 ⇒ no run yet)
 

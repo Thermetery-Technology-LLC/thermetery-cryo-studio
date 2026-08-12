@@ -31,9 +31,20 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>  // HeapValidate — the CRYO_CG_VALIDATE deep-diagnosis mode only
+#endif
 
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
@@ -46,6 +57,37 @@ namespace {
 
 // Fixed reduction fan-out (D-N5). MUST be a power of two so the combine tree is exact-shaped.
 constexpr int64_t kBlocks = 256;
+
+// ---- corruption tripwire (crash-20260810-063346) --------------------------------------------
+// A wild write into the LIVE neighbor table sent the stencil kernel chasing input[1506540]
+// with n = 1501460 — an access violation on a pool worker, i.e. the reported in-app crash.
+// The table is immutable after assembly by construction, so any out-of-range entry means
+// memory corruption; validating turns that crash into a clean solver error that names the
+// evidence. Pure int reads — no FP, byte-identical results for healthy solves.
+constexpr int64_t kValidateStrideIters = 50;
+
+/// CRYO_CG_VALIDATE=1 → validate EVERY iteration and walk the process heap too (diagnosis
+/// mode for hunting the writer; off by default — the shipped cadence is every 50 iterations).
+bool deepValidateEnabled() {
+  static const bool enabled = std::getenv("CRYO_CG_VALIDATE") != nullptr;
+  return enabled;
+}
+
+/// Deep-mode heap walk: false ⇒ the Win32 heap itself reports corruption.
+bool processHeapHealthy() {
+#ifdef _WIN32
+  return HeapValidate(GetProcessHeap(), 0, nullptr) != 0;
+#else
+  return true;
+#endif
+}
+
+std::string nbCorruptionError(int64_t badIdx, int32_t badValue, int64_t n, int64_t iteration) {
+  return "conduction neighbor table corrupted (entry " + std::to_string(badIdx) + " = " +
+         std::to_string(badValue) + ", valid domain [-1, " + std::to_string(n) +
+         ")) detected at iteration " + std::to_string(iteration) +
+         " — memory corruption; solve refused instead of crashing";
+}
 
 // The [begin,end) range of reduction block b over n elements. Pure function of (n, b).
 struct BlockRange {
@@ -116,6 +158,15 @@ void axpyInto(ThreadPool& pool, double* out, const double* a, double scale, cons
 
 }  // namespace
 
+int64_t firstBadNeighborEntry(const int32_t* nbTable, int64_t n) {
+  const int64_t len = n * 6;
+  for (int64_t i = 0; i < len; ++i) {
+    const int32_t nb = nbTable[i];
+    if (nb < -1 || nb >= n) return i;
+  }
+  return -1;
+}
+
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
                                   ThreadPool& pool) {
   const int64_t total = A.active.size() ? static_cast<int64_t>(A.active.size())
@@ -137,6 +188,21 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   ConductionSolution sol;
   sol.excludedSolidCells = A.excludedSolidCells;
   sol.excludedPower = A.excludedPower;
+
+  // Corruption tripwire at solve entry (see the header note above). The mid-solve checks live
+  // in the CG loop below on a 50-iteration cadence (every iteration under CRYO_CG_VALIDATE).
+  const bool deepValidate = deepValidateEnabled();
+  if (const int64_t bad = firstBadNeighborEntry(nbTable, n); bad >= 0) {
+    ConductionSolution failed;
+    failed.excludedSolidCells = A.excludedSolidCells;
+    failed.excludedPower = A.excludedPower;
+    failed.ok = false;
+    failed.T.assign(static_cast<size_t>(total), std::numeric_limits<double>::quiet_NaN());
+    failed.iterations = 0;
+    failed.residual = std::numeric_limits<double>::quiet_NaN();
+    failed.error = nbCorruptionError(bad, nbTable[bad], n, 0);
+    return failed;
+  }
 
   // finish(): scatter x back onto the full grid (NaN everywhere else) and package the result.
   const double kNaN = std::numeric_limits<double>::quiet_NaN();
@@ -183,6 +249,20 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   int64_t it = 0;
   while (it < maxIterations) {
     it++;
+    // Mid-solve corruption tripwire: cheap cadence shipped (0.7% of the stencil work), every
+    // iteration + a Win32 heap walk under CRYO_CG_VALIDATE (the writer-hunting mode).
+    if (deepValidate || it % kValidateStrideIters == 0) {
+      if (const int64_t bad = firstBadNeighborEntry(nbTable, n); bad >= 0) {
+        return finish(false, it, relRes, nbCorruptionError(bad, nbTable[bad], n, it));
+      }
+      // The heap walk is far costlier than the table scan — keep it on the 50-iteration
+      // cadence even in deep mode (the per-iteration table scan is the fine-grained tell).
+      if (deepValidate && it % kValidateStrideIters == 0 && !processHeapHealthy()) {
+        return finish(false, it, relRes,
+                      "process heap corruption detected at iteration " + std::to_string(it) +
+                          " (CRYO_CG_VALIDATE HeapValidate failed)");
+      }
+    }
     applyA(pool, p.data(), q.data(), diag, nbTable, G, n);
     const double pq = dotReduce(pool, p.data(), q.data(), n);
     if (!(pq > 0.0)) {

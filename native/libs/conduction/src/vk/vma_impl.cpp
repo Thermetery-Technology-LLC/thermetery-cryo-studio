@@ -4,8 +4,9 @@
 // VMA's implementation is vendored code and is never held to our -Werror bar.
 //
 // VK_NO_PROTOTYPES build: no static Vulkan functions exist, so VMA fetches every entry point
-// itself from the volk-provided vkGetInstanceProcAddr/vkGetDeviceProcAddr pair passed via
-// VmaVulkanFunctions at allocator creation (context.cpp).
+// itself from the PER-CONTEXT vkGetInstanceProcAddr/vkGetDeviceProcAddr pair (loaded privately
+// from the OS loader — see vk/context.hpp) passed via VmaVulkanFunctions at allocator creation
+// (context.cpp). This TU still includes <volk.h> only for the Vulkan type declarations.
 // ============================================================================================
 #include <volk.h>
 

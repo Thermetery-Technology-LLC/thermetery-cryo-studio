@@ -7,10 +7,13 @@
 // early-return singular/all-excluded paths short-circuit before the solve.
 //
 // makeConductionBackend(): the N1.3 degradation ladder — Gpu preference attempts the Vulkan
-// context (volk → shaderFloat64 device → committed SPIR-V pipelines); ANY failure degrades to
+// context (OS-loader per-context dispatch → shaderFloat64 device → committed SPIR-V
+// pipelines); ANY failure degrades to
 // the N1.2 CPU engine with a human-readable fallbackReason(). Cpu preference is the forced
 // mode the CPU test suites use. The CPU floor always ships.
 // ============================================================================================
+#include <string>
+
 #include "assemble.hpp"
 #include "cg_cpu.hpp"
 #include "cryo/conduction.hpp"
@@ -54,6 +57,9 @@ class CpuBackend final : public ConductionBackend {
     return solveAssembled(A, problem, *pool_);
   }
   const char* kind() const override { return "cpu"; }
+  std::string describe() const override {
+    return reason_.empty() ? std::string("cpu") : "cpu — " + reason_;
+  }
   const std::string& fallbackReason() const override { return reason_; }
 
  private:

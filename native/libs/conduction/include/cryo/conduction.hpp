@@ -152,6 +152,11 @@ class ConductionBackend {
   /// "gpu" or "cpu" — the engine actually running the PCG loop.
   virtual const char* kind() const = 0;
 
+  /// Human-readable engine line for UI/status disclosure — kind() plus the device name on the
+  /// GPU engine ("gpu — NVIDIA TITAN RTX") and the degradation note when one applies. Default:
+  /// kind() verbatim (the CPU engine).
+  virtual std::string describe() const { return kind(); }
+
   /// Empty when the requested preference was honored; otherwise why the GPU path degraded
   /// (no device, feature absent, allocation failure, ...) — the provenance stamp source.
   virtual const std::string& fallbackReason() const = 0;
@@ -162,7 +167,8 @@ class ConductionBackend {
 };
 
 /// Build a backend per `preference` (D-N6 degradation ladder):
-///   Gpu → attempt the Vulkan context (volk, shaderFloat64 device, committed SPIR-V);
+///   Gpu → attempt the Vulkan context (loader-private dispatch, shaderFloat64 device,
+///         committed SPIR-V); safe to create WHILE an app render context is alive;
 ///         on ANY failure returns the CPU engine with fallbackReason() set. Never throws for
 ///         missing runtime/device; never crashes.
 ///   Cpu → the N1.2 deterministic CPU engine, always available (the CPU floor always ships).

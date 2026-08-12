@@ -65,8 +65,12 @@ void drawGeometryPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 /// channels" card (ChannelsCard.tsx: enable, source, manual inlet-state fields, correlation,
 /// port readouts + Auto-propose/Clear via cryo::app::proposePorts). ChannelsCard is drawn by
 /// this call (the web ControlsPanel renders <ChannelsCard/> as its sibling).
+/// `plateGpuEngine` binds the ShellState session toggle (native-only; the persistCamera
+/// session-scope precedent) and `engineDesc` is SolverThread::engineDescription() — the last
+/// backend disclosure line ("gpu — NVIDIA TITAN RTX"; empty before the first solve).
 void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
-                       const PlateLabActions& actions);
+                       const PlateLabActions& actions, bool& plateGpuEngine,
+                       const std::string& engineDesc);
 
 /// Right column, card 2 (results_panel.cpp) — "Results": no-result/error/ok states, readout grid (Tmax hot-
 /// colored, TbaseAvg, Rjc, ΔT to coolant = Rjc·totalPower, total power, wetted area cm²,
