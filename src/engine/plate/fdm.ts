@@ -147,7 +147,7 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
       rSum += sumHA.get(idx) ?? 0;
       const i = idx % nx;
       const j = ((idx - i) / nx) % ny;
-      const k = (idx - i - nx * j) / nxny;
+      const kk = (idx - i - nx * j) / nxny;
       if (i > 0) {
         const nb = idx - 1;
         if (solid[nb] === 1 && comp[nb] === -1) {
@@ -176,14 +176,14 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
           stack.push(nb);
         }
       }
-      if (k > 0) {
+      if (kk > 0) {
         const nb = idx - nxny;
         if (solid[nb] === 1 && comp[nb] === -1) {
           comp[nb] = c;
           stack.push(nb);
         }
       }
-      if (k < nz - 1) {
+      if (kk < nz - 1) {
         const nb = idx + nxny;
         if (solid[nb] === 1 && comp[nb] === -1) {
           comp[nb] = c;
@@ -238,7 +238,7 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
     if (m < 0) continue;
     const i = idx % nx;
     const j = ((idx - i) / nx) % ny;
-    const k = (idx - i - nx * j) / nxny;
+    const kk = (idx - i - nx * j) / nxny;
     let deg = 0;
     const base = m * 6;
     if (i > 0) {
@@ -269,14 +269,14 @@ export function solveConduction(problem: ConductionProblem): ConductionSolution 
         deg++;
       }
     }
-    if (k > 0) {
+    if (kk > 0) {
       const nb = active[idx - nxny];
       if (nb >= 0) {
         nbTable[base + 4] = nb;
         deg++;
       }
     }
-    if (k < nz - 1) {
+    if (kk < nz - 1) {
       const nb = active[idx + nxny];
       if (nb >= 0) {
         nbTable[base + 5] = nb;

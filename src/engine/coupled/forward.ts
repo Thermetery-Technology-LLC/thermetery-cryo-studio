@@ -11,7 +11,7 @@ import type {
 } from '../types';
 import type { PropsAPI } from '../props/api';
 import { solveSystem } from '../cycle';
-import { runPlateSimForward, withDesignatedPower } from '../plate';
+import { type ForwardPlateDiagnostics, runPlateSimForward, withDesignatedPower } from '../plate';
 import { COLD_LOOP_INDEX, CURATED_CYCLE_WARNINGS } from './constants';
 import { cycleFeasible, withImposedLoad } from './feasibility';
 import { type SeedPool, tableFor } from './pool';
@@ -121,6 +121,9 @@ export interface CoupledForwardAtResult {
   result: PlateSimResult;
   cyc: SystemResult;
   poolSource: 'loop' | 'seed';
+  /** Burnout diagnostics captured beside `result` — required by measureBurnout since the
+   *  PlateSimResult side channel was retired (they never ride on the serializable result). */
+  diagnostics: ForwardPlateDiagnostics;
 }
 
 /** Execute one forward solve at an imposed cold-loop load. */
@@ -153,6 +156,7 @@ export function forwardAt(
   }
   const base = index !== undefined && Qdes !== undefined ? withDesignatedPower(input, index, Qdes) : input;
   const cand: PlateSimInput = flooded ? { ...base, flooded, solveFor: undefined } : { ...base, solveFor: undefined };
-  const result = runPlateSimForward(cand, onProgress, table, null, null);
-  return { result, cyc, poolSource };
+  const diagnostics: ForwardPlateDiagnostics = {};
+  const result = runPlateSimForward(cand, onProgress, table, null, null, diagnostics);
+  return { result, cyc, poolSource, diagnostics };
 }

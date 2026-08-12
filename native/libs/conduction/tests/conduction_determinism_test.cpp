@@ -79,6 +79,51 @@ ConductionProblem makeProblem() {
   return prob;
 }
 
+// A second, differently-SHAPED problem (not just a rescale) so a pool sized for `makeProblem()`
+// must actually rebuild its buffers when this one is solved. Kept small so the added coverage
+// stays on the order of seconds. Mirrors makeProblem()'s construction pattern (fixed voids,
+// top-face Robin, bottom-face Neumann) at a different nx/ny/nz.
+ConductionProblem makeSmallProblem() {
+  const int64_t nx = 36, ny = 30, nz = 4;
+  ConductionProblem prob;
+  prob.nx = nx;
+  prob.ny = ny;
+  prob.nz = nz;
+  prob.dx = 1e-3;
+  prob.k = 390.0;
+  const int64_t total = nx * ny * nz;
+  prob.solid.assign(static_cast<size_t>(total), 1);
+
+  // Punch a few internal voids on an interior layer (fixed pattern) to exercise renumbering.
+  const int64_t nxny = nx * ny;
+  for (int64_t j = 5; j < ny - 5; j += 7) {
+    for (int64_t i = 5; i < nx - 5; i += 9) {
+      const int64_t idx = i + nx * j + nxny * 2;
+      prob.solid[static_cast<size_t>(idx)] = 0;
+    }
+  }
+
+  // Top-face Robin over every solid cell of the top layer.
+  for (int64_t j = 0; j < ny; ++j) {
+    for (int64_t i = 0; i < nx; ++i) {
+      const int64_t idx = i + nx * j + nxny * (nz - 1);
+      if (prob.solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
+    }
+  }
+  // A handful of Neumann sources on the bottom layer.
+  double per = 220.0 / 100.0;
+  int64_t placed = 0;
+  for (int64_t j = 10; j < ny - 10 && placed < 100; ++j) {
+    for (int64_t i = 10; i < nx - 10 && placed < 100; ++i) {
+      prob.neumann.push_back({i + nx * j, per});
+      ++placed;
+    }
+  }
+  prob.tolerance = 1e-8;
+  prob.maxIterations = 5000;
+  return prob;
+}
+
 bool bytesEqual(const std::vector<double>& a, const std::vector<double>& b) {
   if (a.size() != b.size()) return false;
   if (a.empty()) return true;
@@ -198,6 +243,31 @@ int main() {
       check(contiguous, "the 256 reduction blocks are contiguous");
       check(prevEnd == n, "the 256 reduction blocks end exactly at n");
       check(covered == n, "the 256 reduction blocks tile [0,n) exactly (thread-count-free)");
+    }
+
+    // Warm-pool reuse across DIFFERENT problem sizes. The retained-pool tests above only ever
+    // change thread count on the SAME `prob`; the real SolverThread usage pattern keeps ONE
+    // backend per app session and hands it different-shaped problems over its lifetime (e.g. a
+    // plate resize). Solve prob, then a differently-shaped problem, then prob again, all on one
+    // fixed-thread-count backend, and check each step against its own cold ephemeral baseline —
+    // pinning that a warm pool serving a different-size system neither corrupts, nor is
+    // corrupted by, the size change.
+    {
+      const ConductionProblem probSmall = makeSmallProblem();
+      const ConductionSolution coldSmall = solveConduction(probSmall, 8);
+      check(coldSmall.ok, "differently-sized problem converged (threads=8)", coldSmall.error);
+
+      std::unique_ptr<ConductionBackend> sizeBackend = makeConductionBackend(BackendPreference::Cpu);
+      const ConductionSolution first = sizeBackend->solve(prob, 8);
+      const ConductionSolution mid = sizeBackend->solve(probSmall, 8);
+      const ConductionSolution second = sizeBackend->solve(prob, 8);
+
+      checkSameSolution(s8, first,
+                        "warm pool across differently-sized problems: prob (first solve)");
+      checkSameSolution(coldSmall, mid,
+                        "warm pool across differently-sized problems: differently-sized problem");
+      checkSameSolution(s8, second,
+                        "warm pool across differently-sized problems: prob (after size change)");
     }
   } catch (const std::exception& e) {
     fail("conduction_determinism_test threw", e.what());

@@ -16,12 +16,10 @@
 
 namespace cryo::cycle {
 
-// solverUtils.ts:11-13
 double clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 namespace {
 
-// solverUtils.ts:52-59
 double normInf(const std::vector<double>& r) {
   double m = 0;
   for (const double v : r) {
@@ -35,14 +33,13 @@ double normInf(const std::vector<double>& r) {
   return m;
 }
 
-// solverUtils.ts:61-65
 double norm2(const std::vector<double>& r) {
   double s = 0;
   for (const double v : r) s += v * v;
   return std::sqrt(s);
 }
 
-// solverUtils.ts:95-99 — Deterministic quasi-random fractions for initial-point recovery.
+// Deterministic quasi-random fractions for initial-point recovery.
 constexpr double IRRATIONALS[] = {
     0.6180339887498949, 0.4142135623730951, 0.7320508075688772, 0.3162277660168379,
     0.5477225575051661, 0.2645751311064591,
@@ -53,7 +50,6 @@ using EvalR =
     std::function<std::optional<std::vector<double>>(const std::vector<double>&)>;
 using Project = std::function<void(std::vector<double>&)>;
 
-// solverUtils.ts:225-250
 std::optional<std::vector<std::vector<double>>> jacobian(const BoundedProblem& p,
                                                          const std::vector<double>& x,
                                                          const std::vector<double>& r,
@@ -89,7 +85,6 @@ std::optional<std::vector<std::vector<double>>> jacobian(const BoundedProblem& p
   return J;
 }
 
-// solverUtils.ts:267-340
 void solve1D(const BoundedProblem& p, std::vector<double>& x, int i, const EvalR& evalR,
              const Project& clampProject) {
   const double lo = p.lower[i];
@@ -166,7 +161,6 @@ void solve1D(const BoundedProblem& p, std::vector<double>& x, int i, const EvalR
   clampProject(x);
 }
 
-// solverUtils.ts:252-265
 void coordinateSweep(const BoundedProblem& p, std::vector<double>& x, const EvalR& evalR,
                      const Project& clampProject) {
   for (int i = 0; i < p.n; i++) solve1D(p, x, i, evalR, clampProject);
@@ -174,7 +168,6 @@ void coordinateSweep(const BoundedProblem& p, std::vector<double>& x, const Eval
 
 }  // namespace
 
-// solverUtils.ts:67-93
 std::optional<std::vector<double>> solveLinear(const std::vector<std::vector<double>>& A,
                                                const std::vector<double>& b, int n) {
   std::vector<std::vector<double>> M;
@@ -211,7 +204,6 @@ std::optional<std::vector<double>> solveLinear(const std::vector<std::vector<dou
   return sol;
 }
 
-// solverUtils.ts:101-223
 SolveOutcome solveBounded(const BoundedProblem& p, const std::vector<double>& x0,
                           const SolveOptions& opts) {
   const int maxEvals = opts.maxIterations * (p.n + 4);

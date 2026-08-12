@@ -25,42 +25,92 @@ void patchOwnedMember(ojson& object, const char* key, const ojson& desired) {
   if (it == object.end() || *it != desired) object[key] = desired;
 }
 
-// Set one documented member from `desired`, or erase it when the model intentionally omits it.
-// Callers use this in serializer order so newly introduced members keep the canonical order.
-void patchOwnedMemberFromDesired(ojson& target, const ojson& desired, const char* key) {
-  const auto desiredIt = desired.find(key);
-  if (desiredIt != desired.end()) patchOwnedMember(target, key, *desiredIt);
-  else target.erase(key);
-}
-
-// Set each documented member from `desired` and erase it only when the model intentionally
-// omits it. Members not named by the caller are foreign extensions and are never touched.
-void patchOwnedMembers(ojson& target, const ojson& desired, const char* const* keys,
-                       std::size_t count) {
-  for (std::size_t i = 0; i < count; ++i) {
-    patchOwnedMemberFromDesired(target, desired, keys[i]);
+// Insert `key: value` immediately after `anchor` (front when hasAnchor is false), preserving
+// every other member's relative order. ordered_json has no positional object insert, so rebuild.
+void insertMemberAfterAnchor(ojson& object, bool hasAnchor, const std::string& anchor,
+                             const char* key, const ojson& value) {
+  ojson rebuilt = ojson::object();
+  bool placed = false;
+  if (!hasAnchor) {
+    rebuilt[key] = value;
+    placed = true;
   }
+  for (auto it = object.begin(); it != object.end(); ++it) {
+    rebuilt[it.key()] = it.value();
+    if (!placed && it.key() == anchor) {
+      rebuilt[key] = value;
+      placed = true;
+    }
+  }
+  if (!placed) rebuilt[key] = value;
+  object = std::move(rebuilt);
 }
 
 using ObjectPatcher = void (*)(ojson&, const ojson&);
 
-// Apply an object-specific ownership schema when both old and new values are objects. A scalar,
-// null, or malformed old value is replaced with the canonical modeled value; this matches the
-// prior serializer while avoiding a destructive replacement of a valid object with extensions.
-void patchOwnedObjectMember(ojson& target, const char* key, const ojson& desired,
-                            ObjectPatcher patchObject) {
-  const auto desiredIt = desired.find(key);
-  if (desiredIt == desired.end()) {
-    target.erase(key);
-    return;
+// Applies documented members in serializer order while preserving foreign members. An existing
+// member is patched in place (it keeps its document position); a newly introduced modeled member
+// is inserted at its canonical position — immediately after the nearest preceding modeled member
+// present in the document — never appended behind foreign or later modeled keys. One instance
+// must span a whole object's serializer sequence so the anchor tracks across members.
+class OrderedPatch {
+ public:
+  explicit OrderedPatch(ojson& target) : target_(target) {}
+
+  // Set one documented member from `desired`, or erase it when the model intentionally omits it.
+  void member(const ojson& desired, const char* key) {
+    const auto desiredIt = desired.find(key);
+    if (desiredIt == desired.end()) {
+      target_.erase(key);
+      return;
+    }
+    place(key, *desiredIt);
   }
-  if (!desiredIt->is_object() || !target.contains(key) || !target[key].is_object()) {
-    patchOwnedMember(target, key, *desiredIt);
-    return;
+
+  void members(const ojson& desired, const char* const* keys, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) member(desired, keys[i]);
   }
-  ojson child = target[key];
-  patchObject(child, *desiredIt);
-  patchOwnedMember(target, key, child);
+
+  // Apply an object-specific ownership schema when both old and new values are objects. A
+  // scalar, null, or malformed old value is replaced with the canonical modeled value; this
+  // matches the prior serializer while avoiding a destructive replacement of a valid object
+  // with extensions.
+  void object(const ojson& desired, const char* key, ObjectPatcher patchObject) {
+    const auto desiredIt = desired.find(key);
+    if (desiredIt == desired.end()) {
+      target_.erase(key);
+      return;
+    }
+    if (!desiredIt->is_object() || !target_.contains(key) || !target_[key].is_object()) {
+      place(key, *desiredIt);
+      return;
+    }
+    ojson child = target_[key];
+    patchObject(child, *desiredIt);
+    place(key, child);
+  }
+
+ private:
+  void place(const char* key, const ojson& value) {
+    const auto it = target_.find(key);
+    if (it != target_.end()) {
+      if (*it != value) *it = value;  // in-place: the member keeps its document position
+    } else {
+      insertMemberAfterAnchor(target_, hasAnchor_, anchor_, key, value);
+    }
+    anchor_ = key;
+    hasAnchor_ = true;
+  }
+
+  ojson& target_;
+  std::string anchor_;
+  bool hasAnchor_ = false;
+};
+
+void patchOwnedMembers(ojson& target, const ojson& desired, const char* const* keys,
+                       std::size_t count) {
+  OrderedPatch patch(target);
+  patch.members(desired, keys, count);
 }
 
 void patchMaterial(ojson& target, const ojson& desired) {
@@ -94,11 +144,50 @@ void patchBreakpoint(ojson& target, const ojson& desired) {
   patchOwnedMembers(target, desired, kKeys, std::size(kKeys));
 }
 
+// A breakpoint's time is its identity: return `tS` when the entry at `index` carries one that is
+// unique within `breakpoints`, mirroring uniqueSourceLabelAt for load sources.
+std::optional<ojson> uniqueBreakpointTsAt(const ojson& breakpoints, std::size_t index) {
+  if (index >= breakpoints.size() || !breakpoints[index].is_object() ||
+      !breakpoints[index].contains("tS") || !breakpoints[index]["tS"].is_number()) {
+    return std::nullopt;
+  }
+  const ojson& ts = breakpoints[index]["tS"];
+  std::size_t matches = 0;
+  for (const ojson& breakpoint : breakpoints) {
+    if (breakpoint.is_object() && breakpoint.contains("tS") && breakpoint["tS"].is_number() &&
+        breakpoint["tS"] == ts) {
+      ++matches;
+    }
+  }
+  if (matches == 1) return ts;
+  return std::nullopt;
+}
+
+// Match breakpoints by unique `tS` so an insert, delete, or reorder never attaches a foreign
+// extension to the wrong breakpoint. The positional fallback applies only when NEITHER side has
+// a determinable identity at that index (legacy/degenerate documents): donating a time-keyed
+// node positionally is exactly the misattribution this matcher exists to prevent.
 void patchBreakpoints(ojson& target, const ojson& desired) {
+  std::vector<uint8_t> used(target.size(), 0);
   ojson patched = ojson::array();
   for (std::size_t i = 0; i < desired.size(); ++i) {
-    if (i < target.size() && target[i].is_object() && desired[i].is_object()) {
-      ojson breakpoint = target[i];
+    std::optional<std::size_t> matched;
+    const std::optional<ojson> ts = uniqueBreakpointTsAt(desired, i);
+    if (ts.has_value()) {
+      for (std::size_t j = 0; j < target.size(); ++j) {
+        const std::optional<ojson> currentTs = uniqueBreakpointTsAt(target, j);
+        if (!used[j] && currentTs.has_value() && *currentTs == *ts) {
+          matched = j;
+          break;
+        }
+      }
+    } else if (i < target.size() && !used[i] && !uniqueBreakpointTsAt(target, i).has_value()) {
+      matched = i;
+    }
+
+    if (matched.has_value()) used[*matched] = 1;
+    if (matched.has_value() && target[*matched].is_object() && desired[i].is_object()) {
+      ojson breakpoint = target[*matched];
       patchBreakpoint(breakpoint, desired[i]);
       patched.push_back(std::move(breakpoint));
     } else {
@@ -127,13 +216,14 @@ void patchPowerProfile(ojson& target, const ojson& desired) {
 // and must survive an edit to a modeled field.
 void patchLoadSource(ojson& target, const ojson& desired) {
   // Keep the exact load-map / transient-profile append order for newly added sources.
+  OrderedPatch patch(target);
   static constexpr const char* kPrefixKeys[] = {
       "x", "y", "w", "d", "power", "label", "contactResistance"};
-  patchOwnedMembers(target, desired, kPrefixKeys, std::size(kPrefixKeys));
-  patchOwnedObjectMember(target, "tec", desired, patchTecSpec);
+  patch.members(desired, kPrefixKeys, std::size(kPrefixKeys));
+  patch.object(desired, "tec", patchTecSpec);
   static constexpr const char* kTimKeys[] = {"tim1R", "tim2R"};
-  patchOwnedMembers(target, desired, kTimKeys, std::size(kTimKeys));
-  patchOwnedObjectMember(target, "powerProfile", desired, patchPowerProfile);
+  patch.members(desired, kTimKeys, std::size(kTimKeys));
+  patch.object(desired, "powerProfile", patchPowerProfile);
 }
 
 std::optional<std::string> uniqueSourceLabelAt(const ojson& sources, std::size_t index) {
@@ -154,9 +244,12 @@ std::optional<std::string> uniqueSourceLabelAt(const ojson& sources, std::size_t
 }
 
 // The load object currently owns only its ordered `sources` array. A unique label tracks an
-// extension through a deletion/reorder. Duplicate or missing labels retain the conservative,
-// deterministic positional association, but only while that original slot is still unused.
-// Unknown siblings of `load` are deliberately never touched.
+// extension through a deletion/reorder. The positional fallback applies only when NEITHER side
+// has a determinable unique label at that index: a desired source with a fresh label is NEW (its
+// slot's old occupant may be a deleted neighbor whose extensions must not migrate onto it), and
+// a labeled document node whose label vanished from the model was deleted (its extensions must
+// not be donated to whatever now sits at its position). Unknown siblings of `load` are
+// deliberately never touched.
 void patchLoad(ojson& target, const ojson& desired) {
   const ojson& desiredSources = desired.at("sources");
   if (!target.contains("sources") || !target["sources"].is_array()) {
@@ -169,8 +262,8 @@ void patchLoad(ojson& target, const ojson& desired) {
   ojson patched = ojson::array();
   for (std::size_t i = 0; i < desiredSources.size(); ++i) {
     std::optional<std::size_t> matched;
-    if (const std::optional<std::string> label = uniqueSourceLabelAt(desiredSources, i);
-        label.has_value()) {
+    const std::optional<std::string> label = uniqueSourceLabelAt(desiredSources, i);
+    if (label.has_value()) {
       for (std::size_t j = 0; j < currentSources.size(); ++j) {
         const std::optional<std::string> currentLabel = uniqueSourceLabelAt(currentSources, j);
         if (!used[j] && currentLabel.has_value() && *currentLabel == *label) {
@@ -178,8 +271,10 @@ void patchLoad(ojson& target, const ojson& desired) {
           break;
         }
       }
+    } else if (i < currentSources.size() && !used[i] &&
+               !uniqueSourceLabelAt(currentSources, i).has_value()) {
+      matched = i;
     }
-    if (!matched.has_value() && i < currentSources.size() && !used[i]) matched = i;
 
     const ojson& desiredSource = desiredSources[i];
     if (matched.has_value()) used[*matched] = 1;
@@ -220,59 +315,54 @@ void patchTransientGamma(ojson& target, const ojson& desired) {
 void patchTransient(ojson& target, const ojson& desired) {
   // Follow the serializer's emission order. This matters when a valid old object receives a
   // newly modeled member: ordered_json then remains deterministic without rewriting unknowns.
-  patchOwnedMemberFromDesired(target, desired, "durationS");
-  patchOwnedObjectMember(target, "step", desired, patchTransientStep);
-  patchOwnedObjectMember(target, "frames", desired, patchTransientFrames);
-  patchOwnedMemberFromDesired(target, desired, "junctionLimitK");
-  patchOwnedMemberFromDesired(target, desired, "maxStepCellProduct");
-  patchOwnedObjectMember(target, "pool", desired, patchTransientPool);
-  patchOwnedObjectMember(target, "gamma", desired, patchTransientGamma);
+  OrderedPatch patch(target);
+  patch.member(desired, "durationS");
+  patch.object(desired, "step", patchTransientStep);
+  patch.object(desired, "frames", patchTransientFrames);
+  patch.member(desired, "junctionLimitK");
+  patch.member(desired, "maxStepCellProduct");
+  patch.object(desired, "pool", patchTransientPool);
+  patch.object(desired, "gamma", patchTransientGamma);
 }
 
 void patchChannels(ojson& target, const ojson& desired) {
+  OrderedPatch patch(target);
   static constexpr const char* kPrefixKeys[] = {
       "enabled", "source", "refrigerantManual", "mdotManual", "inletPressureManual",
       "inletQualityManual"};
-  patchOwnedMembers(target, desired, kPrefixKeys, std::size(kPrefixKeys));
-  patchOwnedObjectMember(target, "inlet", desired, patchPortRegion);
-  patchOwnedObjectMember(target, "outlet", desired, patchPortRegion);
-  patchOwnedMemberFromDesired(target, desired, "correlation");
-  patchOwnedMemberFromDesired(target, desired, "phase");
-  patchOwnedMemberFromDesired(target, desired, "inletTemperature");
+  patch.members(desired, kPrefixKeys, std::size(kPrefixKeys));
+  patch.object(desired, "inlet", patchPortRegion);
+  patch.object(desired, "outlet", patchPortRegion);
+  patch.member(desired, "correlation");
+  patch.member(desired, "phase");
+  patch.member(desired, "inletTemperature");
   static constexpr const char* kBathKeys[] = {
       "bathFamily", "bathFluid", "bathPressure", "bathTemp", "bathPouredBasis",
       "bathPouredValue", "bathLoop"};
-  patchOwnedMembers(target, desired, kBathKeys, std::size(kBathKeys));
-  patchOwnedObjectMember(target, "bathSeal", desired, patchPortRegion);
+  patch.members(desired, kBathKeys, std::size(kBathKeys));
+  patch.object(desired, "bathSeal", patchPortRegion);
 }
 
 }  // namespace
 
 void patchPlateDocumentSection(ojson& target, const ojson& desired) {
   // Keep the same key order as the modeled serializer whenever a member is newly introduced.
-  patchOwnedObjectMember(target, "material", desired, patchMaterial);
+  OrderedPatch patch(target);
+  patch.object(desired, "material", patchMaterial);
   static constexpr const char* kPlateInputKeys[] = {
       "hCoolant", "TcoolantMode", "TcoolantManual", "wettedMode", "floodLevel",
       "floodVaporH", "voxelSize"};
-  patchOwnedMembers(target, desired, kPlateInputKeys, std::size(kPlateInputKeys));
-
-  // `load` needs label-aware source matching, but occupies its normal serializer position.
-  const ojson& desiredLoad = desired.at("load");
-  if (!target.contains("load") || !target["load"].is_object()) {
-    patchOwnedMember(target, "load", desiredLoad);
-  } else {
-    ojson load = target["load"];
-    patchLoad(load, desiredLoad);
-    patchOwnedMember(target, "load", load);
-  }
-
-  patchOwnedObjectMember(target, "ihsBlock", desired, patchIhsBlock);
-  patchOwnedObjectMember(target, "transient", desired, patchTransient);
-  patchOwnedMemberFromDesired(target, desired, "maxTotalCells");
-  patchOwnedMemberFromDesired(target, desired, "maxSolidCells");
-  patchOwnedMemberFromDesired(target, desired, "meshName");
-  patchOwnedObjectMember(target, "meshImport", desired, patchMeshImport);
-  patchOwnedObjectMember(target, "channels", desired, patchChannels);
+  patch.members(desired, kPlateInputKeys, std::size(kPlateInputKeys));
+  // `load` needs label-aware source matching but occupies its normal serializer position, so it
+  // runs through the same anchor chain as its neighbors.
+  patch.object(desired, "load", patchLoad);
+  patch.object(desired, "ihsBlock", patchIhsBlock);
+  patch.object(desired, "transient", patchTransient);
+  patch.member(desired, "maxTotalCells");
+  patch.member(desired, "maxSolidCells");
+  patch.member(desired, "meshName");
+  patch.object(desired, "meshImport", patchMeshImport);
+  patch.object(desired, "channels", patchChannels);
 }
 
 }  // namespace cryo::app

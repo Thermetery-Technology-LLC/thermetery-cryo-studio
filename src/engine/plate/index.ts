@@ -16,6 +16,7 @@ export {
   withDesignatedPower,
 } from './solveFor';
 export { measureBurnout, poolBurnoutKind } from './burnout';
+export type { ForwardPlateDiagnostics } from './burnout';
 
 export { loadFaceRotation, parseSTL, rotateMesh90, scaleMesh, splitComponents, translateMesh } from './stl';
 export type { RotAxis } from './stl';
