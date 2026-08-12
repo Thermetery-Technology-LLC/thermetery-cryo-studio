@@ -14,18 +14,35 @@
 // so call counts and the errstring→message mapping line up with the TS side. This backend never
 // returns NaN/Infinity silently.
 //
-// Caching: props() itself is uncached here (the cycle port wraps this backend with the
+// Caching: props() itself is VALUE-uncached here (the cycle port wraps this backend with the
 // props_cache memo — see props_cache.cpp / props_cache.hpp — mirroring the TS makeCachedProps
 // layering). The trivial (Props1SI) scalars, Pmin, and the dome ARE cached in-backend, exactly
 // as index.ts caches them (trivialCache / pminCache / domeCache), so those call counts match.
+//
+// AbstractState reuse (perf, 2026-08-10): props() dispatches through a per-fluid CACHED
+// low-level AbstractState (HEOS) instead of string PropsSI. String PropsSI reconstructs the
+// state on EVERY call — fluid re-parse, and for the predefined blends (R404A/R507A/...) a full
+// mixture setup plus TWO backend clones for SatL/SatV — then discards it; measured ~13x that
+// cost on a 128-knot saturation-table build. The low-level path runs the SAME HEOS flash
+// (generate_update_pair → update → keyed_output is exactly what _PropsSImulti does), so values
+// are bit-identical — gated by a byte-compare of the canonical coupled dump. A handle that
+// throws mid-flash is DROPPED (recreated on next use) so no solver guess-state can survive a
+// failure and leak call-history into later results. Unknown parameter names, trivial outputs,
+// and unmappable input pairs fall back to the original string path unchanged. This backend is
+// thread-confined (one instance per SolverThread / CLI run) — the handle cache is unlocked.
 // ============================================================================================
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
-#include "CoolProp.h"  // CoolProp::PropsSI, Props1SI, get_global_param_string
+#include "AbstractState.h"    // low-level per-fluid state handles (the props() fast path)
+#include "CoolProp.h"         // CoolProp::PropsSI, Props1SI, get_global_param_string
+#include "DataStructures.h"   // get_parameter_index / generate_update_pair
 #include "cryo/props.hpp"
 
 namespace cryo {
@@ -100,6 +117,63 @@ class CoolPropBackend final : public PropsAPI {
  public:
   double props(const std::string& output, const std::string& n1, double v1, const std::string& n2,
                double v2, const std::string& fluid) override {
+    // Low-level fast path (see the header note). Any unmappable name/pair falls through to the
+    // string path below; any flash failure converts to the SAME PropsError the string path
+    // raises (PropsSI stores e.what() in errstring — here the exception carries it directly).
+    CoolProp::parameters op{};
+    CoolProp::parameters ip1{};
+    CoolProp::parameters ip2{};
+    bool mapped = true;
+    try {
+      op = CoolProp::get_parameter_index(output);
+      ip1 = CoolProp::get_parameter_index(n1);
+      ip2 = CoolProp::get_parameter_index(n2);
+    } catch (...) {
+      mapped = false;
+    }
+    if (mapped) {
+      // Trivial outputs are STATE-FREE and string PropsSI never runs the flash for them — e.g.
+      // 'M' succeeds even at an out-of-range (P,Q) (the sat-table row gating probes range edges
+      // exactly like that). Running the flash first would throw where the string path returns a
+      // value, flipping caller behavior (observed: coupled::coupled rigs losing their pool
+      // table). Mirror the short-circuit exactly.
+      if (CoolProp::is_trivial_parameter(op)) {
+        try {
+          CoolProp::AbstractState& st = stateFor(fluid);
+          const double value = st.trivial_keyed_output(op);
+          if (isFailureValue(value)) {
+            fail(propsCallText(output, n1, v1, n2, v2, fluid));
+          }
+          return value;
+        } catch (const PropsError&) {
+          throw;
+        } catch (const std::exception& err) {
+          stateCache_.erase(fluid);
+          throw PropsError(err.what(), propsCallText(output, n1, v1, n2, v2, fluid));
+        }
+      }
+      double o1 = 0;
+      double o2 = 0;
+      const CoolProp::input_pairs pair = CoolProp::generate_update_pair(ip1, v1, ip2, v2, o1, o2);
+      if (pair != CoolProp::INPUT_PAIR_INVALID) {
+        try {
+          CoolProp::AbstractState& st = stateFor(fluid);
+          st.update(pair, o1, o2);
+          const double value = st.keyed_output(op);
+          if (isFailureValue(value)) {
+            fail(propsCallText(output, n1, v1, n2, v2, fluid));
+          }
+          return value;
+        } catch (const PropsError&) {
+          throw;
+        } catch (const std::exception& err) {
+          // Never reuse a handle after a failed flash — recreate on next use (determinism:
+          // results must not depend on call history).
+          stateCache_.erase(fluid);
+          throw PropsError(err.what(), propsCallText(output, n1, v1, n2, v2, fluid));
+        }
+      }
+    }
     const double value = CoolProp::PropsSI(output, n1, v1, n2, v2, fluid);
     if (isFailureValue(value)) {
       fail(propsCallText(output, n1, v1, n2, v2, fluid));
@@ -233,9 +307,22 @@ class CoolPropBackend final : public PropsAPI {
     return value;
   }
 
+  // Per-fluid low-level handle (see the header note; dropped on flash failure). Thread-confined.
+  CoolProp::AbstractState& stateFor(const std::string& fluid) {
+    auto it = stateCache_.find(fluid);
+    if (it == stateCache_.end()) {
+      it = stateCache_
+               .emplace(fluid, std::shared_ptr<CoolProp::AbstractState>(
+                                   CoolProp::AbstractState::factory("HEOS", fluid)))
+               .first;
+    }
+    return *it->second;
+  }
+
   std::map<std::string, double> trivialCache_;
   std::map<std::string, double> pminCache_;
   std::map<std::string, SaturationDome> domeCache_;
+  std::map<std::string, std::shared_ptr<CoolProp::AbstractState>> stateCache_;
 };
 
 }  // namespace

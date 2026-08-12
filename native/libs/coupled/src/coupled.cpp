@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -28,6 +29,7 @@
 
 #include "coupled_internal.hpp"       // E9/β: the mirrored internals, factored (pure code motion)
 #include "cryo/cycle/cycle.hpp"       // solveSystem
+#include "props_cache.hpp"            // makeCachedProps (libs/props/src — internal header)
 #include "cryo/plate/simulate.hpp"    // simulatePlate (forward E4 solve when solveFor is nullopt)
 #include "cryo/plate/solve_for.hpp"   // measureJunction / measureBurnout / withDesignatedPower (D-V5-1)
 
@@ -287,8 +289,15 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, const cryo
 
 }  // namespace
 
-cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& props,
+cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& rawProps,
                                      cc::ConductionBackend* backend, const ProgressFn& onProgress) {
+  // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys) —
+  // the TS twin shadows its `props` parameter the same way. solveSystem re-wraps per solve, but
+  // THIS wrapper spans the whole two-stage search: the ~48 cycle solves and ~19 table builds of
+  // a solve-for overlap heavily in evaluated states (finish() re-solves a Qtotal the search
+  // already solved), and per-solve caches discard all of it.
+  std::unique_ptr<cryo::PropsAPI> cachedProps = cryo::makeCachedProps(rawProps);
+  cryo::PropsAPI& props = *cachedProps;
   const cryo::PlateSimInput& input = args.input;
   const cryo::SystemSpec& cycleSpec = args.cycleSpec;
   const std::optional<double>& commandedChargeKg = args.commandedChargeKg;

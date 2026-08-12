@@ -13,6 +13,9 @@ if(CRYO_BUILD_COOLPROP)
     PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(cryo_coupled PUBLIC cryo_core cryo_conduction cryo_cycle cryo_plate cryo_props)
+  # coupled.cpp (runCoupledPlate) needs makeCachedProps from cryo_props (libs/props/src/props_cache.hpp)
+  # — the same PRIVATE-include idiom cryo_cycle uses for its per-solve wrap.
+  target_include_directories(cryo_coupled PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../props/src")
   cryo_target_warnings(cryo_coupled)
   cryo_fp_strict(cryo_coupled)
 
