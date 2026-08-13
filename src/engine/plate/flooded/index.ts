@@ -50,7 +50,9 @@
  * convergence tests (W_TOL_K / Q_TOL_REL), the safeguard rule and the evaluation
  * cap are ALL unchanged: a warm start can only change how many evaluations the
  * fixed point costs, never whether the accepted iterate met the tolerances.
- * Absent (or length-mismatched) ⇒ byte-identical to pre-v0.7. On the
+ * A sampled field with NO submerged face above the new Tsat is rejected and the
+ * cold bootstrap runs instead (warmWallUsable — it would seed zero Robin faces).
+ * Absent (or length-mismatched, or unusable) ⇒ byte-identical to pre-v0.7. On the
  * chargeInverse quasi-static path the warm start applies to the FIRST level
  * iterate only — later iterates start from their own level's neighborhood, which
  * the level loop already tracks.
@@ -423,25 +425,55 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
     const hardFailOutcome = (ev: Evaluation): CoreOutcome => ({
       kind: 'ok', sol: ev.sol, robin: ev.robin, warnings: coreWarnings, Q: ev.Q, chfRatio: 0, chfEvaluable: false, hardFailed: true,
     });
+    /**
+     * Is a sampled warm wall field USABLE as a Picard bootstrap? Exactly one condition: at least one
+     * submerged face sits ABOVE the new Tsat. That is the same `dT = w[i] - Tsat > 0` gate evalG
+     * applies below, so "none" means the Cooper closure produces h = 0 at EVERY submerged face and
+     * buildFloodedRobin emits no submerged entry at all.
+     *
+     * A warm field sampled from a COLDER pool state can sit entirely below the new Tsat (dT ≤ 0
+     * everywhere ⇒ zero Robin faces ⇒ singular); the fallback is deterministic — a pure function of
+     * the sampled field and Tsat — and reduces to the cold bootstrap exactly. The reverse direction
+     * (hot field, colder pool) is benign and keeps the warm start. Found by the native transliteration
+     * lane, 2026-08-12.
+     *
+     * The coupled search steps its candidates in LOAD, and each candidate re-solves the cycle for its
+     * own pool pressure, so a low-load → high-load step raises Tsat above the previous candidate's
+     * entire wall field — the inversion is a normal move in the search, not a pathology. With
+     * floodVaporH = 0 (adiabatic vapor space) there are no vapor-side entries to mask it and the
+     * conduction system is provably singular; with floodVaporH > 0 it is not singular but the warm
+     * field still seeds ZERO pool Robin entries, which is strictly worse than the uniform-flux guess.
+     * One condition covers both, and it is a provable property of the field — nothing heuristic.
+     */
+    const warmWallUsable = (wWarm: Float64Array): boolean => {
+      for (let i = 0; i < nFaces; i++) {
+        if (sub[i] === 1 && wWarm[i] > Tsat) return true;
+      }
+      return false;
+    };
+
     let evals = 0;
     let w: Float64Array;
     /** True until the first fixed-point evaluation has been hard-failure-checked. */
-    let firstEvalUnchecked: boolean;
-    if (useWarmStart && warmT) {
+    let firstEvalUnchecked = false;
+    const wWarm = useWarmStart && warmT ? sampleWall(warmT) : null;
+    if (warmT !== null && wWarm !== null && warmWallUsable(wWarm)) {
       // v0.7 warm start: SAMPLING replaces the uniform-flux bootstrap EVALUATION (its only product is
       // the initial wall field), and the warm field also seeds the first ladder solve via prevT. So
       // `evals` legitimately starts at 0 — one fewer conduction solve, not one more.
       progress(26, 'warm-start wall field');
       prevT = warmT;
-      w = sampleWall(warmT);
+      w = wWarm;
       firstEvalUnchecked = true;
     } else {
+      // Cold uniform-flux bootstrap — the EXACT pre-v0.7 path, reached when no warm field was offered
+      // OR when the offered one is unusable (see warmWallUsable). `prevT` is deliberately left
+      // untouched here so the first ladder solve starts from the constant-field guess, byte-identically.
       progress(26, 'bootstrap conduction solve');
       const boot = evalG(null);
       evals++;
       if (!boot.sol.ok && boot.sol.error) return hardFailOutcome(boot);
       w = boot.wNext;
-      firstEvalUnchecked = false; // already checked, above
     }
 
     let accepted: Evaluation | null = null;

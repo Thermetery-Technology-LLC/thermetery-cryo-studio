@@ -539,3 +539,90 @@ describe('level-from-charge inverse via runPlateSim — E4/P3 M2', () => {
     expect(Array.from(b.T)).toEqual(Array.from(a.T));
   });
 });
+
+// ---------------------------------------------------------------------------
+// v0.7 cross-solve warm start (input.warmStart) — the Tsat-inversion singularity guard
+// ---------------------------------------------------------------------------
+
+/** A synthetic table pinned at an arbitrary Tsat, so a pair of solves can model two candidates
+ *  whose pools differ (the coupled search re-solves the cycle per candidate, so each candidate
+ *  carries its OWN pool pressure and therefore its own Tsat). */
+function tableAtTsat(Tsat: number): SatTable {
+  return syntheticTable({ Tbubble: new Float64Array(16).fill(Tsat), Tdew: new Float64Array(16).fill(Tsat) });
+}
+
+describe('flooded warm start — Tsat-inversion fallback (v0.7, native-lane finding)', () => {
+  // The coupled orchestrator hands candidate N-1's temperature field to candidate N. Stepping
+  // low-load -> high-load raises Tsat ABOVE every wall temperature in the previous field, so the
+  // Cooper gate dT = w - Tsat > 0 is false at EVERY submerged face, no Robin entry is emitted, and
+  // (with an adiabatic vapor space) the conduction system is singular. The guard rejects such a
+  // field and runs the cold uniform-flux bootstrap instead.
+  const ADIABATIC_VAPOR = { floodVaporH: 0, floodLevel: 0.6 };
+
+  it('a warm field entirely BELOW the new Tsat falls back to the cold bootstrap (was: singular)', () => {
+    // Candidate N-1 at a COLD pool (Tsat 250 K).
+    const low = runPlateSim(boxInput(ADIABATIC_VAPOR), () => {}, tableAtTsat(250));
+    expect(low.ok).toBe(true);
+    // Candidate N at a HOTTER pool (Tsat 300 K) — its Tsat is above low's entire wall field.
+    const cold = runPlateSim(boxInput(ADIABATIC_VAPOR), () => {}, tableAtTsat(300));
+    expect(cold.ok).toBe(true);
+
+    const warm = runPlateSim(
+      { ...boxInput(ADIABATIC_VAPOR), warmStart: { T: Float64Array.from(low.T) } },
+      () => {},
+      tableAtTsat(300),
+    );
+    // Pre-guard this returned ok:false with "No Robin faces: the conduction system is singular"
+    // plus ISOLATED_SOLID / NO_CONVERGENCE / POWER_DROPPED.
+    expect(warm.ok).toBe(true);
+    expect(warm.error).toBeUndefined();
+    expect(hasCode(warm, 'NO_CONVERGENCE')).toBe(false);
+    expect(hasCode(warm, 'ISOLATED_SOLID')).toBe(false);
+    // The fallback reduces to the cold bootstrap EXACTLY — same field, byte for byte.
+    expect(warm.Tmax).toBe(cold.Tmax);
+    expect(Array.from(warm.T)).toEqual(Array.from(cold.T));
+  }, 60_000);
+
+  it('the guard also fires with a vapor-side h present (no singularity there, but zero pool faces)', () => {
+    // floodVaporH > 0 keeps the system non-singular, so this is not a crash — but the warm field
+    // still seeds ZERO pool Robin entries, so the same one-line condition rejects it.
+    const vapor = { floodVaporH: 40, floodLevel: 0.6 };
+    const low = runPlateSim(boxInput(vapor), () => {}, tableAtTsat(250));
+    const cold = runPlateSim(boxInput(vapor), () => {}, tableAtTsat(300));
+    const warm = runPlateSim(
+      { ...boxInput(vapor), warmStart: { T: Float64Array.from(low.T) } },
+      () => {},
+      tableAtTsat(300),
+    );
+    expect(warm.ok).toBe(true);
+    expect(Array.from(warm.T)).toEqual(Array.from(cold.T));
+  }, 60_000);
+
+  it('the BENIGN direction (hot field into a colder pool) KEEPS the warm start', () => {
+    // Guard must not disarm the feature it protects: a field with faces above the new Tsat is used,
+    // which shows up as a result that is NOT the cold-bootstrap field (a different accepted iterate).
+    const high = runPlateSim(boxInput(ADIABATIC_VAPOR), () => {}, tableAtTsat(300));
+    const cold = runPlateSim(boxInput(ADIABATIC_VAPOR), () => {}, tableAtTsat(250));
+    const warm = runPlateSim(
+      { ...boxInput(ADIABATIC_VAPOR), warmStart: { T: Float64Array.from(high.T) } },
+      () => {},
+      tableAtTsat(250),
+    );
+    expect(warm.ok).toBe(true);
+    // Same physics within the closure's 0.05 K wall tolerance, but a genuinely warm-started path.
+    expect(warm.Tmax).toBeCloseTo(cold.Tmax, 1);
+    expect(Array.from(warm.T)).not.toEqual(Array.from(cold.T));
+  }, 60_000);
+
+  it('an ABSENT warm start is byte-identical to one whose field is the wrong length', () => {
+    // The length guard and the absent case must be the same code path (both -> cold bootstrap).
+    const base = runPlateSim(boxInput(ADIABATIC_VAPOR), () => {}, tableAtTsat(300));
+    const mismatched = runPlateSim(
+      { ...boxInput(ADIABATIC_VAPOR), warmStart: { T: new Float64Array(7) } },
+      () => {},
+      tableAtTsat(300),
+    );
+    expect(mismatched.ok).toBe(true);
+    expect(Array.from(mismatched.T)).toEqual(Array.from(base.T));
+  }, 60_000);
+});
