@@ -1,11 +1,10 @@
 // ============================================================================================
-// cryo/cycle/constants.hpp — 1:1 transliteration of src/engine/cycle/constants.ts.
+// cryo/cycle/constants.hpp — native cycle-solver policy constants.
 //
 // Cycle-solver policy constants. SI units throughout.
 //
-// Transliteration conventions (docs/design/v3alpha-native-foundation.md, binding): identical
-// camelCase/UPPER_SNAKE names and values, `double` everywhere, section-anchor comments
-// preserved so a side-by-side diff against constants.ts is line-locked.
+// This header is the native numerical contract. Its semantic version advances with intentional
+// changes to native cycle behavior; its arithmetic and validation stay native-owned.
 // ============================================================================================
 #pragma once
 
@@ -20,7 +19,7 @@ namespace cryo::cycle {
  * commit) from silent drift. It is NOT stamped onto SystemResult — the result
  * shape is unchanged (design D-8).
  */
-inline constexpr std::string_view CYCLE_ENGINE_VERSION = "cycle-2.2.0";
+inline constexpr std::string_view CYCLE_ENGINE_VERSION = "cycle-2.2.1";
 
 /** Outer iteration cap for the damped-Newton / bisection solver. */
 inline constexpr int MAX_ITERATIONS = 150;

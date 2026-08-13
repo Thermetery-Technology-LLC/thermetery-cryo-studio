@@ -168,7 +168,7 @@ int64_t firstBadNeighborEntry(const int32_t* nbTable, int64_t n) {
 }
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
-                                  int threadCount) {
+                                  ThreadPool& pool) {
   const int64_t total = A.active.size() ? static_cast<int64_t>(A.active.size())
                                         : problem.nx * problem.ny * problem.nz;
   const int64_t n = A.n;
@@ -177,8 +177,6 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   const double G = A.G;
   const double* diag = A.diag.data();
   const int32_t* nbTable = A.nbTable.data();
-
-  ThreadPool pool(threadCount);
 
   // Working vectors (all length n), mirroring the fdm.ts locals.
   std::vector<double> x = A.x0;  // initial guess (constant field + optional warm start)
@@ -300,6 +298,12 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
                 "CG did not converge in " + std::to_string(maxIterations) +
                     " iterations (relative residual " + std::to_string(relResExp) + ", target " +
                     std::to_string(tolerance) + ")");
+}
+
+ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
+                                  int threadCount) {
+  ThreadPool pool(threadCount);
+  return solveAssembled(A, problem, pool);
 }
 
 }  // namespace cryo::conduction

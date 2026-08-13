@@ -49,11 +49,17 @@ namespace cryo::conduction {
 
 class ThreadPool {
  public:
-  explicit ThreadPool(int requested) {
-    unsigned hw = std::thread::hardware_concurrency();
+  /// Resolve the caller-facing thread-count convention once. Keeping the effective width
+  /// observable lets a long-lived CPU backend retain its pool for `0` and an explicit count
+  /// that resolve to the same width, while still rebuilding when the actual width changes.
+  static unsigned effectiveThreadCount(int requested) {
+    const unsigned hw = std::thread::hardware_concurrency();
     unsigned n = requested > 0 ? static_cast<unsigned>(requested) : (hw > 0 ? hw : 1u);
-    if (n < 1u) n = 1u;
-    nThreads_ = n;
+    return n < 1u ? 1u : n;
+  }
+
+  explicit ThreadPool(int requested) {
+    nThreads_ = effectiveThreadCount(requested);
     if (nThreads_ > 1u) {
       workers_.reserve(nThreads_ - 1u);
       try {

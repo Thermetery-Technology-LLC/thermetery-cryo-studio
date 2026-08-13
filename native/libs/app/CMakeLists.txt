@@ -1,14 +1,11 @@
-# libs/app — the native app-layer store (E3/N5.0): builder-graph model + sanitizer reification
-# (graph_io over the DesignFile document), the graph→SystemSpec compiler (1:1 port of
-# src/domain/graph/compile.ts), canned demos, the AppState store mirror (the composed
-# src/store graph/cycle/plate/persistence rules as pure transitions), display units, and the
-# P-h scale port (N5.3).
+# libs/app — the native application layer: builder graph + document reification (graph_io),
+# graph→SystemSpec compilation, canned demos, application state transitions, display units,
+# and P-h scale presentation.
 #
-# Layering (mirrors the web deliberately): compile/state live in the UI/store layer, OUTSIDE
-# the engine — cryo_core stays the types/DesignFile contract mirror and does not reify the
-# builder graph. cryo_app links cryo_core (+ cryo_props_headers for the SaturationDome/
-# FluidInfo TYPES only) and NEVER links CoolProp, GPU, or ImGui: everything here is
-# ctest-able without a window ("the gate of record on this box is ctest").
+# Layering: graph compilation and application state stay outside the numerical engine.
+# cryo_core supplies shared types and the DesignFile contract but does not reify the builder
+# graph. cryo_app links cryo_core (+ cryo_props_headers for SaturationDome/FluidInfo types)
+# and never links CoolProp, GPU, or ImGui, keeping this layer testable without a window.
 #
 # Contract headers (include/cryo/app/{graph_types,app_state}.hpp) are [F]-owned — same rule
 # as cryo/types.hpp. Do not modify them in port work.
@@ -30,7 +27,8 @@ foreach(_s
     demos         # src/store/demos.ts port (2 canned designs, verbatim)
     compile       # src/domain/graph/compile.ts port (error strings verbatim — test contract)
     graph_io      # DesignFile-document graph reification + patch-back (document-preserving)
-    app_state     # composed web-store action rules as pure transitions
+    app_state     # application state transitions and persistence composition
+    plate_document_patch # ownership-aware persisted plate merge
     result_presentation # shared Results/Workshop pure presentation selectors
     plate_channel_context # Plate E1 result -> owning cycle/TXV presentation context
     ph_scale      # src/ui/results/phScale.ts port (N5.3)

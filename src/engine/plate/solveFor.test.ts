@@ -556,6 +556,8 @@ describe('E5γ solveFor — mode spot checks', () => {
     input.solveFor = { label: 'die', maxJunctionTemp: limit };
     const r = runPlateSim(input, undefined, syntheticTable());
     const sfr = r.solveForResult!;
+    // Burnout diagnostics are carried beside the public result, never through a hidden key.
+    expect('__solveForFloodedChf' in r).toBe(false);
     expect(sfr.converged).toBe(true);
     expect(sfr.bindingConstraint).toBe('junction');
     expect(Math.abs(sfr.achievedJunctionTemp! - limit)).toBeLessThanOrEqual(0.1);

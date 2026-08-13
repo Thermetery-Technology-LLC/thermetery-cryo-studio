@@ -23,7 +23,8 @@ export interface BoundedProblem {
   residuals(x: number[]): number[] | null;
   /**
    * Optional in-place projection enforcing coupled constraints
-   * (e.g. ln Pc >= ln Pe + ln 1.02). Must keep x inside [lower, upper].
+   * (e.g. ln Pc >= ln Pe + ln 1.02). Applied before every residual evaluation,
+   * including finite-difference probes; must keep x inside [lower, upper].
    */
   project?(x: number[]): void;
 }
@@ -52,7 +53,7 @@ export interface SolveOutcome {
    * band. Kept as a defensive convenience signal (used by solverUtils tests).
    */
   converged: boolean;
-  /** Total residual-vector evaluations spent. */
+  /** Residual-vector evaluations actually made; never exceeds maxIterations * (n + 4). */
   evals: number;
 }
 
@@ -129,6 +130,10 @@ export function solveBounded(p: BoundedProblem, x0: number[], opts: SolveOptions
   const clampProject = (x: number[]): void => clampProjectPoint(p, x);
 
   const evalR = (x: number[]): number[] | null => {
+    // This guard belongs at the call boundary rather than only at the outer
+    // iteration loops: recovery, finite-difference probes, line search, and
+    // coordinate bisection all evaluate residuals too.
+    if (evals >= maxEvals) return null;
     evals++;
     return p.residuals(x);
   };
@@ -139,7 +144,7 @@ export function solveBounded(p: BoundedProblem, x0: number[], opts: SolveOptions
 
   // Initial point not evaluable: deterministic quasi-random recovery scan.
   if (!r) {
-    for (let k = 1; k <= 24 && !r; k++) {
+    for (let k = 1; k <= 24 && !r && evals < maxEvals; k++) {
       const xc = new Array<number>(p.n);
       for (let i = 0; i < p.n; i++) {
         const f = (0.5 + k * IRRATIONALS[i % IRRATIONALS.length]) % 1;
@@ -169,6 +174,13 @@ export function solveBounded(p: BoundedProblem, x0: number[], opts: SolveOptions
 
   const runSweep = (): void => {
     coordinateSweep(p, x, evalR, clampProject);
+    if (evals >= maxEvals) {
+      // A partially sampled sweep cannot establish a new best point. Keep the
+      // best fully evaluated point rather than exposing its tentative x.
+      for (let i = 0; i < p.n; i++) x[i] = best.x[i];
+      r = best.r.slice();
+      return;
+    }
     const rs = evalR(x);
     if (rs) {
       r = rs;
@@ -193,7 +205,7 @@ export function solveBounded(p: BoundedProblem, x0: number[], opts: SolveOptions
     iterations++;
 
     // --- Newton step with finite-difference Jacobian ---
-    const J = jacobian(p, x, r, evalR);
+    const J = jacobian(p, x, r, evalR, clampProject);
     let step: number[] | null = null;
     if (J) step = solveLinear(J, r.map((v) => -v), p.n);
 
@@ -201,7 +213,7 @@ export function solveBounded(p: BoundedProblem, x0: number[], opts: SolveOptions
     if (step) {
       const base2 = norm2(r);
       let alpha = 1;
-      for (let ls = 0; ls < 8; ls++, alpha *= 0.5) {
+      for (let ls = 0; ls < 8 && evals < maxEvals; ls++, alpha *= 0.5) {
         const xn = x.map((v, i) => v + alpha * step![i]);
         clampProject(xn);
         const rn = evalR(xn);
@@ -247,22 +259,29 @@ function jacobian(
   x: number[],
   r: number[],
   evalR: (x: number[]) => number[] | null,
+  clampProject: (x: number[]) => void,
 ): number[][] | null {
   const J: number[][] = Array.from({ length: p.n }, () => new Array<number>(p.n).fill(0));
   for (let j = 0; j < p.n; j++) {
     let h = p.fdStep[j];
     if (x[j] + h > p.upper[j]) h = -h;
-    let xp = x.slice();
-    xp[j] = clamp(x[j] + h, p.lower[j], p.upper[j]);
-    let rp = evalR(xp);
-    if (!rp) {
-      h = -h;
-      xp = x.slice();
-      xp[j] = clamp(x[j] + h, p.lower[j], p.upper[j]);
-      rp = evalR(xp);
+    const probe = (step: number): { xp: number[]; rp: number[] | null } => {
+      const xp = x.slice();
+      xp[j] = clamp(x[j] + step, p.lower[j], p.upper[j]);
+      clampProject(xp);
+      return { xp, rp: evalR(xp) };
+    };
+
+    let { xp, rp } = probe(h);
+    let dh = xp[j] - x[j];
+    // A coupled projection can collapse the preferred finite-difference direction. As with an
+    // unevaluable preferred point, probe the opposite direction before abandoning this column.
+    // The preferred-then-opposite order remains fixed for deterministic residual sequencing.
+    if (!rp || dh === 0) {
+      ({ xp, rp } = probe(-h));
       if (!rp) return null;
+      dh = xp[j] - x[j];
     }
-    const dh = xp[j] - x[j];
     if (dh === 0) return null;
     for (let i = 0; i < p.n; i++) J[i][j] = (rp[i] - r[i]) / dh;
   }
@@ -281,7 +300,9 @@ function coordinateSweep(
   evalR: (x: number[]) => number[] | null,
   clampProject: (x: number[]) => void,
 ): void {
-  for (let i = 0; i < p.n; i++) solve1D(p, x, i, evalR, clampProject);
+  for (let i = 0; i < p.n; i++) {
+    solve1D(p, x, i, evalR, clampProject);
+  }
 }
 
 function solve1D(
@@ -307,13 +328,17 @@ function solve1D(
   const ts: number[] = [clamp(x[i], lo, hi)];
   for (let k = 0; k < GRID; k++) ts.push(lo + ((hi - lo) * k) / (GRID - 1));
   ts.sort((a, b) => a - b);
+  const uniqueTs: number[] = [];
+  for (const t of ts) {
+    if (uniqueTs.length === 0 || t !== uniqueTs[uniqueTs.length - 1]) uniqueTs.push(t);
+  }
 
   interface Sample {
     t: number;
     f: number;
   }
   const samples: Sample[] = [];
-  for (const t of ts) {
+  for (const t of uniqueTs) {
     const f = evalAt(t);
     if (f !== null) samples.push({ t, f });
   }

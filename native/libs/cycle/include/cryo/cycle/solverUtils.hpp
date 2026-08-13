@@ -1,5 +1,5 @@
 // ============================================================================================
-// cryo/cycle/solverUtils.hpp — 1:1 transliteration of src/engine/cycle/solverUtils.ts.
+// cryo/cycle/solverUtils.hpp — deterministic bounded root-finder for the native cycle engine.
 //
 // Generic bounded root-finder used by the cycle solver: damped Newton with a
 // finite-difference Jacobian, plus a coordinate-bisection fallback for when
@@ -9,12 +9,9 @@
 // state is not evaluable (property call out of EOS range); the solver treats
 // those points as "worse than anything evaluable".
 //
-// TS→C++ mapping (documented so the F reviewer can diff line-by-line):
-//   number[]                     -> std::vector<double>
-//   number[] | null (residuals)  -> std::optional<std::vector<double>>
-//   Infinity                     -> std::numeric_limits<double>::infinity()
-//   optional project?(x)         -> std::function<void(std::vector<double>&)> (empty == absent)
-//   presweeps?                   -> std::optional<int>
+// Determinism contract: every residual sample, including finite-difference probes, observes the
+// same bounds-and-projection map. The evaluation budget is a hard cap: a stalled fallback may
+// run out of samples but cannot evaluate the residual function beyond it.
 // ============================================================================================
 #pragma once
 
@@ -37,7 +34,8 @@ struct BoundedProblem {
   std::function<std::optional<std::vector<double>>(const std::vector<double>&)> residuals;
   /**
    * Optional in-place projection enforcing coupled constraints
-   * (e.g. ln Pc >= ln Pe + ln 1.02). Must keep x inside [lower, upper].
+   * (e.g. ln Pc >= ln Pe + ln 1.02). It is applied before every residual evaluation,
+   * including finite-difference probes; it must keep x inside [lower, upper].
    */
   std::function<void(std::vector<double>&)> project;
 };
@@ -59,7 +57,7 @@ struct SolveOutcome {
   double norm{0};
   int iterations{0};
   bool converged{false};
-  /** Total residual-vector evaluations spent. */
+  /** Residual-vector evaluations actually made; never exceeds maxIterations * (n + 4). */
   int evals{0};
 };
 

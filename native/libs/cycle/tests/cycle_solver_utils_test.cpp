@@ -1,16 +1,16 @@
 // ============================================================================================
 // cycle_solver_utils_test — unit tests for solverUtils.cpp (clamp, solveLinear, solveBounded).
 //
-// These native tests exercise the same documented bounded-solver contract as
-// src/engine/cycle/solverUtils.test.ts and add native coverage for analytically known roots,
-// recovery scanning, and the coordinate-bisection fallback. The engines now own their numeric
-// roadmaps independently; shared test intent here is historical provenance, not a parity promise.
+// These tests exercise the native damped-Newton / coordinate-bisection contract on small
+// analytically known problems, including recovery, hard residual-evaluation budgets, and
+// coupled projection. They pin deterministic behavior without depending on another engine.
 // ============================================================================================
 #include <cmath>
 #include <limits>
 #include <optional>
 #include <vector>
 
+#include "cryo/cycle/constants.hpp"
 #include "cryo/cycle/solverUtils.hpp"
 #include "cycle_test_util.hpp"
 
@@ -22,6 +22,10 @@ using cryo::cycle::SolveOptions;
 using cryo::cycle::SolveOutcome;
 
 int main() {
+  // The projected-probe and hard-budget semantics below intentionally change cycle numerics.
+  cyctest::check(cryo::cycle::CYCLE_ENGINE_VERSION == "cycle-2.2.1",
+                 "cycle solver semantic version records projected-probe/budget change");
+
   // ---- clamp(v, lo, hi) = v < lo ? lo : v > hi ? hi : v ----
   cyctest::exact(clamp(5.0, 0.0, 10.0), 5.0, "clamp inside");
   cyctest::exact(clamp(-1.0, 0.0, 10.0), 0.0, "clamp below → lo");
@@ -161,6 +165,106 @@ int main() {
     const SolveOutcome out = solveBounded(p, {0.1}, opts);
     cyctest::check(out.converged, "solveBounded presweeps converged");
     cyctest::closeTo(out.x[0], std::sqrt(2.0), 6, "solveBounded presweeps root = sqrt(2)");
+  }
+
+  // (f) The evaluation budget is hard even when recovery, Jacobian construction and the
+  //     coordinate sweep would otherwise make more residual calls. The n=1 budget is five.
+  {
+    int calls = 0;
+    BoundedProblem p;
+    p.n = 1;
+    p.lower = {0.0};
+    p.upper = {1.0};
+    p.fdStep = {1e-6};
+    p.residuals = [&](const std::vector<double>&) -> std::optional<std::vector<double>> {
+      calls++;
+      return std::vector<double>{1.0};  // singular Newton system forces the sweep fallback
+    };
+    SolveOptions opts;
+    opts.maxIterations = 1;
+    opts.tol = 1e-12;
+    const SolveOutcome out = solveBounded(p, {0.5}, opts);
+    cyctest::exact(out.evals, 5, "solveBounded fallback spends no more than n=1 budget");
+    cyctest::exact(calls, 5, "solveBounded residual callable is never invoked past budget");
+
+    opts.maxIterations = 0;
+    const SolveOutcome zeroBudget = solveBounded(p, {0.5}, opts);
+    cyctest::exact(zeroBudget.evals, 0, "solveBounded zero iteration budget has zero evaluations");
+    cyctest::exact(calls, 5, "solveBounded zero budget does not call residuals");
+  }
+
+  // (g) Finite-difference probes must use the same coupled projection as all other samples.
+  //     Before that invariant, the first Newton Jacobian probes the off-manifold points and this
+  //     residual callback records them. The singular projected column deliberately falls back to
+  //     the deterministic coordinate sweep, which still reaches the constrained root.
+  {
+    int offManifoldCalls = 0;
+    BoundedProblem p;
+    p.n = 2;
+    p.lower = {0.0, 0.0};
+    p.upper = {1.0, 1.0};
+    p.fdStep = {1e-6, 1e-6};
+    p.project = [](std::vector<double>& x) { x[1] = x[0]; };
+    p.residuals = [&](const std::vector<double>& x) -> std::optional<std::vector<double>> {
+      if (std::fabs(x[1] - x[0]) > 1e-12) offManifoldCalls++;
+      return std::vector<double>{x[0] - 0.6, x[1] - 0.6};
+    };
+    SolveOptions opts;
+    opts.maxIterations = 20;
+    opts.tol = 1e-7;
+    const SolveOutcome out = solveBounded(p, {0.2, 0.2}, opts);
+    cyctest::exact(offManifoldCalls, 0,
+                   "solveBounded finite-difference probes remain on the projected manifold");
+    cyctest::check(out.converged, "solveBounded projected-manifold problem converged");
+    cyctest::closeTo(out.x[0], 0.6, 6, "solveBounded projected-manifold x0 root");
+    cyctest::closeTo(out.x[1], 0.6, 6, "solveBounded projected-manifold x1 root");
+  }
+
+  // (h) The current point may already be a coarse-grid abscissa. It is one candidate, not two
+  //     residual evaluations: a constant residual makes two deterministic sweeps consume
+  //     1 initial + 2 Jacobians + 2 * (9 unique candidates + 1 post-sweep) = 23 calls.
+  {
+    int calls = 0;
+    BoundedProblem p;
+    p.n = 1;
+    p.lower = {0.0};
+    p.upper = {1.0};
+    p.fdStep = {1e-6};
+    p.residuals = [&](const std::vector<double>&) -> std::optional<std::vector<double>> {
+      calls++;
+      return std::vector<double>{1.0};  // singular Newton system selects coordinate sweeps
+    };
+    SolveOptions opts;
+    opts.maxIterations = 10;
+    opts.tol = 1e-12;
+    const SolveOutcome out = solveBounded(p, {0.5}, opts);
+    cyctest::exact(out.evals, 23, "solveBounded deduplicates a grid-aligned current candidate");
+    cyctest::exact(calls, 23, "solveBounded evaluates each sorted candidate abscissa once");
+  }
+
+  // (i) A useful damped Newton point can occupy the final budget slot. Here the full and half
+  //     steps increase |r|; alpha=0.25 decreases it and is the fifth (last allowed) evaluation.
+  {
+    int calls = 0;
+    BoundedProblem p;
+    p.n = 1;
+    p.lower = {0.0};
+    p.upper = {10.0};
+    p.fdStep = {1e-6};
+    p.residuals = [&](const std::vector<double>& x) -> std::optional<std::vector<double>> {
+      calls++;
+      return std::vector<double>{std::exp(x[0]) - 11.0};
+    };
+    SolveOptions opts;
+    opts.maxIterations = 1;  // n=1 => exactly five residual evaluations
+    opts.tol = 1e-12;
+    const SolveOutcome out = solveBounded(p, {0.0}, opts);
+    cyctest::exact(out.evals, 5, "solveBounded line search consumes the full permitted budget");
+    cyctest::exact(calls, 5, "solveBounded line search calls residuals through final budget slot");
+    cyctest::closeTo(out.x[0], 2.5, 5,
+                     "solveBounded accepts final-slot damped Newton improvement");
+    cyctest::lessThan(std::fabs(out.r[0]), 10.0,
+                       "solveBounded final-slot Newton point improves the residual");
   }
 
   // exact() takes doubles; iterations is int — wrap the 0-iterations check via a double compare.
