@@ -79,6 +79,14 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// its own, else as `coupledEngineVersion` beside the base version (an IHS-lidded flooded plate).
 /// NEVER into the frozen golden `engine` block. Mirror of src/engine/coupled/version.ts.
 ///
+/// coupled-0.7.2 — 2026-08-12 adversarial-review remediation. Final verification now reuses the
+/// warm-field INPUT of the accepted lo probe (not a later rejected probe's output); Tj-resolution
+/// cannot terminate a CHF-over bracket; and flooded warm starts are rejected or cold-restarted when
+/// their seeded Cooper conductance is inadequate or their first Picard step diverges. Native-only
+/// hardening also serializes CoolProp's process-global string error channel and degrades a failed
+/// stage-1 thread spawn to the exact sequential path. The first three repairs can move coupled result
+/// bytes, so the five coupled goldens regenerate; non-coupled callers remain byte-identical.
+///
 /// coupled-0.7.1 — the v0.7 warm-start SINGULARITY GUARD: a warm field sampled from a colder pool
 /// state falls back to the cold uniform-flux bootstrap when it cannot seed a single pool Robin entry
 /// (no submerged face with w > Tsat). Found by the native transliteration lane; also fires
@@ -90,10 +98,10 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// stage-1 capacity tolerance, the cycle warm-start seed seam (cryo/cycle/seed.hpp), the plate
 /// cross-candidate warm start (PlateWarmStart below), and a run-scoped sat-table bucket cache. No
 /// physics and no feasibility semantics changed; the first two move where the search lands and the
-/// last three change how many evaluations each solve costs, so all five shift result bytes on the
+/// last two change how many evaluations each solve costs, so FOUR of the five shift result bytes on the
 /// coupled path only — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate
 /// seams are byte-identical when their optional inputs are absent).
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.1";
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 

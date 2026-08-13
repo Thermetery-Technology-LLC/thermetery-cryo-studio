@@ -58,6 +58,18 @@ constexpr double W_TOL_K = 0.05;
 constexpr double Q_TOL_REL = 0.01;
 constexpr double LADDER_TOL = 1e-5;
 constexpr double FINAL_TOL = 1e-6;
+/// v0.7.2 warm-start ADEQUACY bound. The quotient appliedPower / sum(h_i*A_face)
+/// is the uniform superheat the seeded Robin set would need to carry the load.
+/// Nucleate pool boiling stays in the tens-of-kelvin band; 100 K is deliberately
+/// loose, while the marginal stale fields this catches imply 1e3--1e5 K.
+/// This is a starting-guess guard, not a physics limit.
+constexpr double WARMSTART_MAX_IMPLIED_SUPERHEAT_K = 100;
+/// A healthy first Picard step moves at most tens of kelvin; the weak-Robin
+/// failure jumps by 1e3--1e5 K and cannot recover inside the evaluation cap.
+/// This second layer catches nonuniform fields whose total conductance happens
+/// to pass the adequacy check.
+constexpr double WARMSTART_DIVERGENCE_FNORM_K = 1e3;
+
 
 /// E4/P3 M2: outer convergence tolerance on |level_{i+1} − level_i|.
 constexpr double LEVEL_OUTER_TOL = 0.005;
@@ -553,10 +565,11 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
       return core;
     };
     /**
-     * Is a sampled warm wall field USABLE as a Picard bootstrap? Exactly one condition: at least one
+     * Is a sampled warm wall field USABLE as a Picard bootstrap? First, at least one
      * submerged face sits ABOVE the new Tsat. That is the same `dT = w[i] - Tsat > 0` gate evalG
      * applies above, so "none" means the Cooper closure produces h = 0 at EVERY submerged face and
-     * buildFloodedRobin emits no submerged entry at all.
+     * buildFloodedRobin emits no submerged entry at all. Second, appliedPower / hSum must stay
+     * below the deliberately loose adequacy bound above.
      *
      * A warm field sampled from a COLDER pool state can sit entirely below the new Tsat (dT ≤ 0
      * everywhere ⇒ zero Robin faces ⇒ singular); the fallback is deterministic — a pure function of
@@ -570,13 +583,22 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
      * floodVaporH = 0 (adiabatic vapor space) there are no vapor-side entries to mask it and the
      * conduction system is provably singular; with floodVaporH > 0 it is not singular but the warm
      * field still seeds ZERO pool Robin entries, which is strictly worse than the uniform-flux guess.
-     * One condition covers both, and it is a provable property of the field — nothing heuristic.
+     * The conductance test covers both, and it is a deterministic property of the field.
      */
     auto warmWallUsable = [&](const std::vector<double>& wWarm) -> bool {
+      double hSum = 0;
       for (std::size_t i = 0; i < nFaces; ++i) {
-        if (sub[i] == 1 && wWarm[i] > Tsat) return true;
+        if (sub[i] != 1) continue;
+        const double dT = wWarm[i] - Tsat;
+        if (dT > 0) {
+          // The exact Cooper closure used by evalG: q=(K*dT)^(1/0.33), h=q/dT.
+          const double q = std::pow(K * dT, 1 / 0.33);
+          hSum += (q / dT) * faceArea;
+        }
       }
-      return false;
+      if (!(hSum > 0)) return false;  // zero conductance means zero pool Robin entries
+      return std::max(0.0, args.appliedPower) / hSum <=
+             WARMSTART_MAX_IMPLIED_SUPERHEAT_K;
     };
 
     int evals = 0;
@@ -623,6 +645,20 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
         // instead of burning the whole evaluation cap. Never taken on the cold path ⇒ byte-identical.
         firstEvalUnchecked = false;
         if (!ev.sol.ok && !ev.sol.error.empty()) return hardFailOutcome(ev);
+        // v0.7.2 layer 2: a first step this large is a blow-up, not a slow start.
+        // Discard every bit of warm-path state and run the exact cold uniform-flux
+        // bootstrap. The rejected warm evaluation is extra work, so reset evals to
+        // the post-bootstrap cold value rather than consuming its fixed-point budget.
+        if (ev.fNorm > WARMSTART_DIVERGENCE_FNORM_K) {
+          prevT.clear();
+          prevQ = 0;
+          hasPrevQ = false;
+          Evaluation reboot = evalG(nullptr);
+          evals = 1;
+          if (!reboot.sol.ok && !reboot.sol.error.empty()) return hardFailOutcome(reboot);
+          w = reboot.wNext;
+          continue;
+        }
       }
 
       if (!haveBest || ev.fNorm < best.fNorm) {

@@ -735,7 +735,26 @@ void warmStartTsatInversionCases() {
     check(fieldsEqual(warm, cold), "warm-guard vapor40: T field byte-identical to cold");
   }
 
-  // (3) the BENIGN direction (hot field into a colder pool) KEEPS the warm start.
+  // (3) a MARGINAL stale field can seed nonzero but grossly inadequate Cooper conductance.
+  // The old boolean guard accepted this case and shipped Tmax around 4629 K after exhausting
+  // the Picard cap; both adequacy layers must reduce it to the exact cold trajectory.
+  {
+    const PlateSimResult low = cp::simulatePlate(adiabaticVapor(), tableAtTsat(250));
+    const PlateSimResult cold = cp::simulatePlate(adiabaticVapor(), tableAtTsat(266));
+    PlateSimInput warmIn = adiabaticVapor();
+    warmIn.warmStart = warmFrom(low);
+    const PlateSimResult warm = cp::simulatePlate(warmIn, tableAtTsat(266));
+    check(warm.ok, "warm-guard marginal: solves ok", warm.error.value_or(""));
+    check(!hasCode(warm, "FLOODED_OUTER_NOT_CONVERGED"),
+          "warm-guard marginal: no FLOODED_OUTER_NOT_CONVERGED");
+    check(!hasCode(warm, "NO_CONVERGENCE"), "warm-guard marginal: no NO_CONVERGENCE");
+    check(std::memcmp(&warm.Tmax, &cold.Tmax, sizeof(double)) == 0,
+          "warm-guard marginal: fallback Tmax byte-identical to cold");
+    check(fieldsEqual(warm, cold),
+          "warm-guard marginal: fallback T field byte-identical to cold");
+  }
+
+  // (4) the BENIGN direction (hot field into a colder pool) KEEPS the warm start.
   {
     // Guard must not disarm the feature it protects: a field with faces above the new Tsat is used,
     // which shows up as a result that is NOT the cold-bootstrap field (a different accepted iterate).
@@ -752,7 +771,7 @@ void warmStartTsatInversionCases() {
     check(!fieldsEqual(warm, cold), "warm-guard benign: warm start NOT disarmed (field differs)");
   }
 
-  // (4) an ABSENT warm start is byte-identical to one whose field is the wrong length.
+  // (5) an ABSENT warm start is byte-identical to one whose field is the wrong length.
   {
     // The length guard and the absent case must be the same code path (both -> cold bootstrap).
     const PlateSimResult base = cp::simulatePlate(adiabaticVapor(), tableAtTsat(300));

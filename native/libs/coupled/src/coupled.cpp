@@ -46,6 +46,12 @@
 // the optional second property backend (`auxProps`). See runStage1 below for the design, the
 // props-confinement constraint it satisfies, and why the answer cannot move. Absent ⇒ the previous
 // sequential code path, verbatim.
+//
+// coupled-0.7.2 ADVERSARIAL REMEDIATION: bind final verification to the accepted probe's INPUT
+// field, exclude CHF-over brackets from the Tj-resolution exit, reject/restart pathological warm
+// fields, serialize CoolProp's process-global string error channel, and make stage-1 thread
+// creation failure fall back to the exact sequential path. Lane C itself remains byte-neutral;
+// these correctness repairs are why the engine version now advances.
 // ============================================================================================
 #include "cryo/coupled/coupled.hpp"
 
@@ -60,6 +66,7 @@
 #include <optional>
 #include <exception>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -234,6 +241,14 @@ class RunCache {
     // (ln P is −∞ or NaN), so build at the raw pressure exactly as pre-v0.7 did — buildSatTable owns
     // the refusal and returns nullopt.
     if (!(std::isfinite(P) && P > 0)) return buildTableAt(props_, flooded.refrigerant, P);
+    // CROSS-ENGINE KNIFE EDGE: V8 and MSVC libm may differ by an ulp in log(P),
+    // so an exact half-integer quotient can choose adjacent buckets. Their
+    // canonical pressures are only 2% apart (about a 1.81% knot offset), and the
+    // resulting Tj drift is about 1e-4 K: below both the observed closure noise
+    // (~2e-3 K) and its 0.05 K wall tolerance. No epsilon guard repairs this
+    // symmetrically, and rebuilding at each candidate's P would destroy the
+    // within-engine cache invariant. The measure-zero boundary is accepted; the
+    // native coupled golden policy documents exact discrete-gate triage.
     const double bucket = std::round(std::log(P) / kSatTableBucketLn);
     const std::string key =
         flooded.refrigerant + "|" + std::to_string(static_cast<long long>(bucket));
@@ -277,12 +292,17 @@ class RunCache {
 //   3. CoolProp's own process-global lazy singletons (the JSON fluid library, the predefined-mixture
 //      and binary-pair libraries, the parameter-information table) — all plain
 //      `if (empty) load();` / `if (!p) p = new …;` with no guard.
+//   4. CoolProp's string PropsSI/Props1SI failure channel and errstring are process-global, so an
+//      invocation and its error read must be atomic with respect to every other string-path call.
 // Layers 1–2 are solved by giving the second search a property path of its OWN, end to end: its own
 // memo wrapper over its own backend. This module cannot construct that backend — props ownership is
 // the caller's ("the worker owns props") — hence the optional `auxProps` parameter, which
 // SolverThread's coupled job fills with a second worker-owned makeCoolPropBackend().
 // Layer 3 is solved by WARMING the aux path on THIS thread before the worker starts (warmAuxProps
 // below): every global those searches can touch is force-initialized single-threaded first.
+// Layer 4 is discharged inside coolprop_backend.cpp by a file-local function-static mutex around
+// every string invocation plus its errstring read. Successful low-level AbstractState calls remain
+// lock-free.
 //
 // WHY RESULTS ARE UNCHANGED. Each search's answer is a function of the predicate alone, and the
 // predicate is cycleFeasible(solveSystem(withImposedLoad(spec, Q), props)) — deterministic in
@@ -353,13 +373,21 @@ Stage1Out runStage1(const std::function<bool(double)>& cycFeasibleAt,
   std::exception_ptr auxError;
   // Two threads is a FIXED constant of this algorithm (two independent searches), never derived from
   // the machine — the determinism guard's ban on hardware-derived thread counts is structural here.
-  std::thread turndownWorker([&]() {
-    try {
-      turndownFloor = turndownFloorOf(auxFeasibleAt, Qref);
-    } catch (...) {
-      auxError = std::current_exception();
-    }
-  });
+  std::optional<std::thread> turndownWorker;
+  try {
+    turndownWorker.emplace([&]() {
+      try {
+        turndownFloor = turndownFloorOf(auxFeasibleAt, Qref);
+      } catch (...) {
+        auxError = std::current_exception();
+      }
+    });
+  } catch (const std::system_error&) {
+    // Resource exhaustion must not turn an optional optimization into a failed solve.
+    // No primary work has started yet, so this is the pre-Lane-C sequential path verbatim.
+    const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
+    return {cap, turndownFloorOf(cycFeasibleAt, Qref)};
+  }
 
   LoopCap cap{std::numeric_limits<double>::quiet_NaN(), false};
   std::exception_ptr capError;
@@ -369,7 +397,7 @@ Stage1Out runStage1(const std::function<bool(double)>& cycFeasibleAt,
     capError = std::current_exception();
   }
 
-  turndownWorker.join();  // unconditional: the worker borrows this frame's locals
+  if (turndownWorker.has_value()) turndownWorker->join();  // worker borrows this frame's locals
   if (capError) std::rethrow_exception(capError);
   if (auxError) std::rethrow_exception(auxError);
   return {cap, turndownFloor};
@@ -588,6 +616,11 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   // `PlateSimResult.T` is std::vector<float> (the published-rounding contract, the web's
   // Float32Array), widened back to f64 here.
   std::optional<std::vector<double>> warmField;
+  // Probe identity is the warm-field INPUT to a candidate, not the field it
+  // produces. finish() must replay the accepted lo probe from that same input;
+  // using the live warmField would instead seed it from a later rejected hi.
+  std::optional<std::vector<double>> probeField;
+  std::optional<std::vector<double>> loField;
   const auto keepWarm = [&](const cryo::PlateSimResult& result) -> void {
     // A failed/empty result (refusal shapes carry a zero-length T) leaves the previous field in place
     // rather than clearing it — a guess is never worse for being one candidate stale.
@@ -642,6 +675,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   int plateSolves = 0;
   const auto probePlate = [&](double Qdes, const cryo::FloodedPoolSpec& flooded,
                               const std::optional<cryo::SatTable>& tableOpt) -> std::pair<double, bool> {
+    // Snapshot before keepWarm mutates warmField to this probe's OUTPUT.
+    probeField = warmField;
     cryo::PlateSimInput cand = cryo::plate::withDesignatedPower(input, index, Qdes);
     cand.flooded = flooded;
     cand.solveFor = std::nullopt;
@@ -690,7 +725,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
                           const std::string& binding, const std::optional<double>& capacity,
                           double turndownFloor) -> cryo::PlateSimResult {
     ForwardOut fo = forwardAt(input, run, commandedChargeKg, props, backend, power + sumOthers,
-                              Qref, seedCache, warmField, onProgress, index, power);
+                              Qref, seedCache, loField, onProgress, index, power);
     plateSolves++;
     // C-2 (v0.6 review): surface the final operating point's cycle envelope (near-critical /
     // subatmospheric at a loop-limited ceiling) — merge the SAME curated set the coupled-forward path
@@ -806,12 +841,14 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   if (plateDegenerate(cCeil))
     return notConverged("the probe at the loop ceiling " + fmt1(xDes) + " W is not finite");
   if (acceptFeasible(cCeil)) {
+    loField = probeField;
     return finish(xDes, true, std::nullopt, "loop", capacity, tf);
   }
 
   const double loDes = std::max(0.0, tf - sumOthers);
   const Candidate cLo = evaluate(loDes);
   if (plateDegenerate(cLo)) return notConverged("the probe at " + fmt3(loDes) + " W is not finite");
+  loField = probeField;
   if (!acceptFeasible(cLo)) {
     return finish(loDes, true,
                   W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
@@ -831,6 +868,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   Candidate th = evaluate(hi);
   if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
   while (bracketFeasible(th) && hi < xDes) {
+    loField = probeField;
     lo = hi;
     loTj = th.Tj;
     hi = std::min(hi * 2, xDes);
@@ -838,6 +876,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
   }
   if (bracketFeasible(th)) {
+    loField = probeField;
     return finish(hi, true, std::nullopt, "loop", capacity, tf);
   }
   Candidate hiC = th;
@@ -914,6 +953,10 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
    * that exits on this condition would emit a spurious SOLVEFOR_NOT_CONVERGED.
    */
   const auto tjResolved = [&]() -> bool {
+    // A CHF-over upper endpoint is not a pure junction bracket even when its
+    // temperature also exceeds the limit; its Tj span cannot resolve the binding
+    // burnout boundary.
+    if (hiC.over) return false;
     const double hiTj = hiC.Tj;
     if (!std::isfinite(loTj) || !std::isfinite(hiTj)) return false;
     if (!(hiTj > Tlimit)) return false;  // CHF/loop-bound upper endpoint: Tj is not the signal
@@ -953,6 +996,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     const Candidate tm = evaluate(mid);
     if (plateDegenerate(tm)) return notConverged("the probe at " + fmt3(mid) + " W is not finite");
     if (acceptFeasible(tm)) {
+      loField = probeField;
       lo = mid;
       loTj = tm.Tj;
     } else {

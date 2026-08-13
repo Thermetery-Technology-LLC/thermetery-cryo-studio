@@ -48,10 +48,25 @@
  * candidates differ by a few percent of load, so the sampled field is a far
  * better starting wall than the uniform-flux guess. The fixed point, the
  * convergence tests (W_TOL_K / Q_TOL_REL), the safeguard rule and the evaluation
- * cap are ALL unchanged: a warm start can only change how many evaluations the
- * fixed point costs, never whether the accepted iterate met the tolerances.
- * A sampled field with NO submerged face above the new Tsat is rejected and the
- * cold bootstrap runs instead (warmWallUsable — it would seed zero Robin faces).
+ * cap are ALL unchanged.
+ *
+ * v0.7.2 (2026-08-12 adversarial review, finding 4 — MAJOR): the header used to
+ * claim a warm start "can only change how many evaluations the fixed point
+ * costs". That was FALSE in one narrow band, and two layers now make it true:
+ *   (1) ADEQUACY — a sampled field is rejected unless the Cooper conductance it
+ *       seeds can plausibly carry the applied load (warmWallUsable /
+ *       WARMSTART_MAX_IMPLIED_SUPERHEAT_K). The old test was "at least one
+ *       submerged face above Tsat", which accepts a field whose faces sit
+ *       fractions of a K above the new Tsat: Cooper h = (K·dT)^(1/0.33)/dT → 0
+ *       as dT → 0, so the seeded Robin set is orders of magnitude too weak and
+ *       the first iterate's wall blows up to ~1e3–1e5 K.
+ *   (2) DIVERGENCE RESTART — if the FIRST warm evaluation lands further than
+ *       WARMSTART_DIVERGENCE_FNORM_K from its own image, the warm start is
+ *       discarded mid-loop and the cold uniform-flux bootstrap runs instead.
+ * Neither can fire on the cold path, which stays byte-identical.
+ * A field that fails (1) — including one that seeds zero Robin faces at all — or
+ * (2) falls back to the exact cold bootstrap. Both are pure deterministic
+ * functions of the sampled field, Tsat and the applied load.
  * Absent (or length-mismatched, or unusable) ⇒ byte-identical to pre-v0.7. On the
  * chargeInverse quasi-static path the warm start applies to the FIRST level
  * iterate only — later iterates start from their own level's neighborhood, which
@@ -117,6 +132,46 @@ const LADDER_TOL = 1e-5;
 const FINAL_TOL = 1e-6;
 /** Outer-evaluation cap (bootstrap counts as evaluation 1). */
 export const FLOODED_MAX_OUTER = 12;
+
+/**
+ * v0.7.2 warm-start ADEQUACY bound, K (2026-08-12 review finding 4, layer 1). A sampled warm field is
+ * rejected when the IMPLIED wall superheat of the conductance it seeds —
+ * appliedPower / Σ h(dT_i)·A_face over the submerged faces — exceeds this.
+ *
+ * WHY 100 K. The quantity is the uniform superheat the seeded Robin set would need to carry the whole
+ * applied load, so the bound only has to separate "a plausible pool-boiling wall" from "this field
+ * seeds a conductance that is physically incapable of the job". Nucleate pool boiling never gets near
+ * 100 K: the film-boiling ceilings this codebase already ships are 10 K (Nitrogen), 25 K (Novec 649)
+ * and 30 K (Water) — plate/bath/fluids.ts, calibrated on the Nukiyama curve — and CHF itself arrives
+ * at ΔT ≈ 20–30 K on plain surfaces. 100 K is therefore ≳3× past the hottest ceiling in the model and
+ * cannot reject a field any real candidate produces, while the failure mode it catches is 1–5 ORDERS
+ * of magnitude worse (measured on the box rig: implied superheats of 1e3–1e5 K in the marginal band,
+ * shipping Tmax up to 4629 K against a true 291.6 K). A round number is deliberate: nothing in the
+ * closure is tuned to it, and any value in ~[50, 1e3] separates the two populations identically.
+ *
+ * NOT a physics threshold — a REFUSAL threshold on a starting guess. Crossing it costs one cold
+ * bootstrap evaluation (the exact pre-v0.7 path); it can never change which iterate the fixed point
+ * accepts, only where the iteration starts.
+ */
+const WARMSTART_MAX_IMPLIED_SUPERHEAT_K = 100;
+/**
+ * v0.7.2 warm-start DIVERGENCE bound, K (finding 4, layer 2) — the belt to layer 1's braces. If the
+ * FIRST evaluation off a warm start moves the wall field by more than this, the warm start is
+ * discarded and the cold bootstrap runs.
+ *
+ * WHY 1e3 K. ‖G(w) − w‖∞ on a healthy start is at most tens of K (the whole superheat band of the
+ * plate, bounded by the film-boiling scale above); the pathological trajectory overshoots to 1e3–1e5 K
+ * and then recovers only ~0.6× per evaluation, so the 12-evaluation cap ships a best-fNorm iterate
+ * thousands of K off. 1e3 K sits an order of magnitude above any legitimate first step and an order
+ * below the observed blow-ups — it separates the populations without touching either.
+ *
+ * WHY IT IS NEEDED at all when layer 1 exists: layer 1 reasons about the TOTAL conductance, which is a
+ * sufficient statistic for the uniform case but not for every field (a locally hot patch can seed
+ * enough Σh while leaving the load's own footprint bare). Layer 2 needs no model of the field — it
+ * observes the actual first step. Cost in the pathological case: one extra conduction solve. Cost
+ * otherwise: zero (the test runs once, on the warm path only, against a value already computed).
+ */
+const WARMSTART_DIVERGENCE_FNORM_K = 1e3;
 
 /** E4/P3 M2: quasi-static level-from-charge outer-iteration cap. */
 export const FLOODED_CHARGE_MAX_OUTER = 6;
@@ -426,30 +481,49 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
       kind: 'ok', sol: ev.sol, robin: ev.robin, warnings: coreWarnings, Q: ev.Q, chfRatio: 0, chfEvaluable: false, hardFailed: true,
     });
     /**
-     * Is a sampled warm wall field USABLE as a Picard bootstrap? Exactly one condition: at least one
-     * submerged face sits ABOVE the new Tsat. That is the same `dT = w[i] - Tsat > 0` gate evalG
-     * applies below, so "none" means the Cooper closure produces h = 0 at EVERY submerged face and
-     * buildFloodedRobin emits no submerged entry at all.
+     * Is a sampled warm wall field USABLE as a Picard bootstrap? ONE predicate, two conditions, both
+     * expressed through the CONDUCTANCE the field would seed:
      *
-     * A warm field sampled from a COLDER pool state can sit entirely below the new Tsat (dT ≤ 0
-     * everywhere ⇒ zero Robin faces ⇒ singular); the fallback is deterministic — a pure function of
-     * the sampled field and Tsat — and reduces to the cold bootstrap exactly. The reverse direction
-     * (hot field, colder pool) is benign and keeps the warm start. Found by the native transliteration
-     * lane, 2026-08-12.
+     *   hSum = Σ h(dT_i)·A_face over submerged faces, with the SAME exact Cooper closure evalG runs
+     *          below (dT = w_i − Tsat; q = (K·dT)^(1/0.33); h = q/dT for dT > 0, else 0)
+     *
+     *   (a) hSum > 0 — the ORIGINAL v0.7.1 singularity guard, restated. hSum is zero exactly when no
+     *       submerged face is above the new Tsat, i.e. the Cooper closure yields h = 0 everywhere and
+     *       buildFloodedRobin emits no submerged entry at all. A warm field sampled from a COLDER pool
+     *       state does this (dT ≤ 0 everywhere): with floodVaporH = 0 the conduction system is then
+     *       provably singular; with floodVaporH > 0 it is merely strictly worse than the uniform-flux
+     *       guess. Found by the native transliteration lane, 2026-08-12.
+     *   (b) appliedPower / hSum ≤ WARMSTART_MAX_IMPLIED_SUPERHEAT_K — the v0.7.2 ADEQUACY condition
+     *       (2026-08-12 review finding 4). (a) alone is a BOOLEAN edge of a CONTINUOUS quantity, so it
+     *       leaves a marginal band open: cut the new Tsat just under the previous candidate's PEAK
+     *       wall temperature and a handful of faces survive at dT ~ 0.1 K, where h ∝ dT^2.03 → ~1 W/m²K
+     *       against the thousands the load needs. The guard passed, the first iterate's wall blew up to
+     *       1e3–1e5 K, recovery is only ~0.6× per evaluation, and the 12-evaluation cap shipped the
+     *       best-fNorm garbage iterate with ok:true — while the coupled orchestrator's probePlate reads
+     *       Tj/over off it and DISCARDS the FLOODED_OUTER_NOT_CONVERGED tell. Measured on the box rig:
+     *       shipped Tmax 4629.41 K against a true 291.58 K. The quotient is exactly the uniform
+     *       superheat the seeded set would need to carry the load, so the bound reads as physics.
      *
      * The coupled search steps its candidates in LOAD, and each candidate re-solves the cycle for its
-     * own pool pressure, so a low-load → high-load step raises Tsat above the previous candidate's
-     * entire wall field — the inversion is a normal move in the search, not a pathology. With
-     * floodVaporH = 0 (adiabatic vapor space) there are no vapor-side entries to mask it and the
-     * conduction system is provably singular; with floodVaporH > 0 it is not singular but the warm
-     * field still seeds ZERO pool Robin entries, which is strictly worse than the uniform-flux guess.
-     * One condition covers both, and it is a provable property of the field — nothing heuristic.
+     * own pool pressure, so a low-load → high-load step raises Tsat through (and eventually above) the
+     * previous candidate's wall field — the inversion is a NORMAL move in the search, not a pathology,
+     * and the marginal band is the boundary layer the old boolean left open.
+     *
+     * Determinism: a pure function of the sampled field, Tsat and args.appliedPower — no history, no
+     * tolerance-dependent branching — and the fallback reduces to the cold bootstrap EXACTLY.
      */
     const warmWallUsable = (wWarm: Float64Array): boolean => {
+      let hSum = 0;
       for (let i = 0; i < nFaces; i++) {
-        if (sub[i] === 1 && wWarm[i] > Tsat) return true;
+        if (sub[i] !== 1) continue;
+        const dT = wWarm[i] - Tsat;
+        if (dT > 0) {
+          const q = Math.pow(K * dT, 1 / 0.33);
+          hSum += (q / dT) * faceArea;
+        }
       }
-      return false;
+      if (!(hSum > 0)) return false; // (a) zero seeded pool conductance ⇒ zero Robin entries
+      return Math.max(0, args.appliedPower) / hSum <= WARMSTART_MAX_IMPLIED_SUPERHEAT_K; // (b)
     };
 
     let evals = 0;
@@ -491,6 +565,25 @@ export function runFloodedPool(args: FloodedArgs): FloodedOutcome {
         // instead of burning the whole evaluation cap. Never taken on the cold path ⇒ byte-identical.
         firstEvalUnchecked = false;
         if (!ev.sol.ok && ev.sol.error) return hardFailOutcome(ev);
+        // v0.7.2 layer 2 (finding 4): DIVERGENCE RESTART. A first step this large is not a slow start,
+        // it is a blow-up — the seeded Robin set cannot carry the load, the wall overshoots by orders
+        // of magnitude, and the ~0.6×-per-evaluation recovery cannot get back inside W_TOL_K before the
+        // cap. Discard the warm start and rerun from the cold uniform-flux bootstrap: `prevT`/`prevQ`
+        // are reset so that bootstrap is the EXACT pre-v0.7 one (constant-field ladder start,
+        // qRes = ∞), and `best`/`prevFNorm`/`growthStreak` are still untouched at this point, so the
+        // continuation is the cold trajectory — one extra conduction solve, pathological case only.
+        if (ev.fNorm > WARMSTART_DIVERGENCE_FNORM_K) {
+          prevT = undefined;
+          prevQ = null;
+          const reboot = evalG(null);
+          // The rejected warm evaluation is EXTRA work, not one of the cold trajectory's capped
+          // evaluations. Reset to the exact post-bootstrap cold state so the remaining budget and
+          // every subsequent acceptance decision are byte-identical to a cold-started run.
+          evals = 1;
+          if (!reboot.sol.ok && reboot.sol.error) return hardFailOutcome(reboot);
+          w = reboot.wNext;
+          continue;
+        }
       }
 
       if (best === null || ev.fNorm < best.fNorm) best = ev;

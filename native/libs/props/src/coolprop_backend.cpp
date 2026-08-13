@@ -7,8 +7,8 @@
 // --------------------------------------
 // The high-level CoolProp::PropsSI / Props1SI do NOT throw on a computation failure: they catch
 // internally, return a non-finite sentinel (_HUGE / ±Infinity, or the legacy -9999999), and
-// store the human-readable reason in the global `errstring` parameter (cleared by the next
-// successful call). We convert every non-finite / sentinel result into a cryo::PropsError whose
+// store the human-readable reason in the global errstring parameter. Reading it via
+// get_global_param_string("errstring") returns and clears it. We convert each sentinel into an error.
 //   - message = CoolProp's errstring (falling back to a generic text), and
 //   - call    = the failing invocation rendered like PropsSI('H','P',101325,'Q',1,'R290')
 // so call counts and the errstring→message mapping line up with the TS side. This backend never
@@ -37,6 +37,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,14 @@ std::string props1CallText(const std::string& fluid, const std::string& key) {
   return "Props1SI('" + fluid + "','" + key + "')";
 }
 
+// CoolProp's high-level string API and errstring are a single process-global
+// failure channel. A function-static mutex avoids initialization order concerns
+// while serializing the invocation-to-error-read transaction across backends.
+std::mutex& coolPropStringPathMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
 // ------------------------------------------------------------------------------------------
 // Backend
 // ------------------------------------------------------------------------------------------
@@ -174,9 +183,10 @@ class CoolPropBackend final : public PropsAPI {
         }
       }
     }
+    const std::lock_guard<std::mutex> lock(coolPropStringPathMutex());
     const double value = CoolProp::PropsSI(output, n1, v1, n2, v2, fluid);
     if (isFailureValue(value)) {
-      fail(propsCallText(output, n1, v1, n2, v2, fluid));
+      failLocked(propsCallText(output, n1, v1, n2, v2, fluid));
     }
     return value;
   }
@@ -275,8 +285,8 @@ class CoolPropBackend final : public PropsAPI {
   std::vector<FluidInfo> fluids() override { return curatedFluids(); }
 
  private:
-  // CoolProp's last error message ('' when none). Reading may clear it.
-  static std::string lastErrstring() {
+  // Caller holds coolPropStringPathMutex. Reading clears CoolProp's errstring.
+  static std::string lastErrstringLocked() {
     try {
       std::string s = CoolProp::get_global_param_string("errstring");
       // trim
@@ -289,11 +299,16 @@ class CoolPropBackend final : public PropsAPI {
     }
   }
 
-  [[noreturn]] static void fail(const std::string& call) {
-    const std::string cpMsg = lastErrstring();
+  [[noreturn]] static void failLocked(const std::string& call) {
+    const std::string cpMsg = lastErrstringLocked();
     const std::string message =
         !cpMsg.empty() ? cpMsg : "CoolProp returned an invalid value for " + call;
     throw PropsError(message, call);
+  }
+
+  [[noreturn]] static void fail(const std::string& call) {
+    const std::lock_guard<std::mutex> lock(coolPropStringPathMutex());
+    failLocked(call);
   }
 
   // Trivial (state-independent) property via Props1SI, cached per fluid+key.
@@ -301,8 +316,12 @@ class CoolPropBackend final : public PropsAPI {
     const std::string cacheKey = fluid + " " + key;
     auto it = trivialCache_.find(cacheKey);
     if (it != trivialCache_.end()) return it->second;
-    const double value = CoolProp::Props1SI(fluid, key);
-    if (isFailureValue(value)) fail(props1CallText(fluid, key));
+    double value = 0;
+    {
+      const std::lock_guard<std::mutex> lock(coolPropStringPathMutex());
+      value = CoolProp::Props1SI(fluid, key);
+      if (isFailureValue(value)) failLocked(props1CallText(fluid, key));
+    }
     trivialCache_.emplace(cacheKey, value);
     return value;
   }

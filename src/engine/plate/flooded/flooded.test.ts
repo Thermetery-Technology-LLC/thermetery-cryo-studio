@@ -598,6 +598,27 @@ describe('flooded warm start — Tsat-inversion fallback (v0.7, native-lane find
     expect(Array.from(warm.T)).toEqual(Array.from(cold.T));
   }, 60_000);
 
+  it('a marginal warm field with only barely-superheated faces falls back instead of diverging', () => {
+    // Review reproduction: the 250 K candidate's submerged wall band ends near 266.2 K. Moving the
+    // next pool to 266 K leaves only a few faces barely above Tsat, so the old boolean guard accepted
+    // a Robin set far too weak to carry 100 W. It exhausted the outer cap and published Tmax=4629 K
+    // (true cold solve: ~291.6 K). The conductance-adequacy guard must select the exact cold path.
+    const low = runPlateSim(boxInput(ADIABATIC_VAPOR), () => {}, tableAtTsat(250));
+    const cold = runPlateSim(boxInput(ADIABATIC_VAPOR), () => {}, tableAtTsat(266));
+    const warm = runPlateSim(
+      { ...boxInput(ADIABATIC_VAPOR), warmStart: { T: Float64Array.from(low.T) } },
+      () => {},
+      tableAtTsat(266),
+    );
+
+    expect(warm.ok).toBe(true);
+    expect(warm.error).toBeUndefined();
+    expect(hasCode(warm, 'FLOODED_OUTER_NOT_CONVERGED')).toBe(false);
+    expect(hasCode(warm, 'NO_CONVERGENCE')).toBe(false);
+    expect(warm.Tmax).toBe(cold.Tmax);
+    expect(Array.from(warm.T)).toEqual(Array.from(cold.T));
+  }, 60_000);
+
   it('the BENIGN direction (hot field into a colder pool) KEEPS the warm start', () => {
     // Guard must not disarm the feature it protects: a field with faces above the new Tsat is used,
     // which shows up as a result that is NOT the cold-bootstrap field (a different accepted iterate).

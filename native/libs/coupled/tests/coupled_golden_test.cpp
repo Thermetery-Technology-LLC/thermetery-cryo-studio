@@ -16,6 +16,10 @@
 //     forward count (Lane A made it forward-solves-only so the bracket path matches cross-engine);
 //     it is gated within `solvesAbsTol` (the plate junction/CHF boundary can ulp-flip one bisection
 //     step, the plate::flooded_coolprop ±2 precedent).
+//   * SAT-BUCKET KNIFE EDGE: at the measure-zero half-integer bucket boundary, V8 and MSVC libm may
+//     choose adjacent 2%-spaced canonical pressures. The observed Tj drift (~1e-4 K) remains under
+//     this gate's continuous tolerances. Any resulting DISCRETE binding/warning/convergence flip is
+//     still an exact-gate failure to triage, never something an epsilon bucket guard may mask.
 //   * CONTINUOUS pool/plate fields (Tmax, Rjc, achievedJunctionTemp, poolPressure/Temp,
 //     cycleResidual) ride the FINAL re-solved cycle. They are gated only when that cycle CONVERGED
 //     (loop.cycleConverged): the infeasible-at-zero case's pool state is a non-converged Newton

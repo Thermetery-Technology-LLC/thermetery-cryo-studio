@@ -56,6 +56,19 @@
  * goldens are frozen: the two new optional seams (cycle `seed`, plate `warmStart`) are byte-identical
  * when absent, and no non-coupled caller passes either.
  *
+ * v0.7.2 — the 2026-08-12 ADVERSARIAL-REVIEW REMEDIATION (two changes in THIS module, both
+ * result-moving, hence the version bump + golden regen; see version.ts for the full nine-finding list):
+ *   A. finish/probe IDENTITY (`loField`): the final verification solve now warm-starts from the field
+ *      that was INPUT to the probe which established the accepted `lo`, not from whatever the LAST
+ *      probe left behind. Pre-v0.7 probe and finish were bit-identical solves, so `achieved` was
+ *      byte-equal to `loTj ≤ Tlimit` by construction; the cross-candidate warm start (item 4) broke
+ *      that identity and let a junction-bound landing publish achievedJunctionTemp ABOVE the limit with
+ *      converged:true and no warning. Restoring the input field restores the identity exactly.
+ *   B. tjResolved's CHF guard (`hiC.over`): the Tj-resolution exit (item 1b) documented that it
+ *      "cannot be reached on a CHF- or loop-bound bracket" but only tested hiTj — an upper endpoint
+ *      infeasible on BOTH CHF and junction slipped through, abandoning a well-resolved CHF boundary
+ *      and mislabelling the binding as 'junction'. The exit now tests `over` explicitly.
+ *
  * Layering: a SIBLING engine module (not under plate/), so it may import BOTH plate/ and cycle/. Props
  * are a parameter (the worker owns props). Deterministic: no wall clock, no randomness.
  */
@@ -159,8 +172,10 @@ const SECANT_GUARD_FRACTION = 0.1;
  * solve can tell, and `lo` — the FEASIBLE side — is the honest answer.
  *
  * DETERMINISM: a fixed constant compared against two already-computed probe values. It cannot be
- * reached on a CHF- or loop-bound bracket (the guard requires hi's infeasibility to be the junction),
- * so it never short-circuits a bound whose signal is not Tj.
+ * reached on a CHF- or loop-bound bracket — the guard tests hi's CHF flag (`hiC.over`) EXPLICITLY and
+ * requires hi's infeasibility to be the junction (finite Tj > Tlimit) — so it never short-circuits a
+ * bound whose signal is not Tj. (Testing hiTj alone left the both-infeasible endpoint open; v0.7.2
+ * remediation B.)
  */
 const STAGE2_TJ_RESOLUTION_K = 0.05;
 /** D-V6-3: the cycle envelope warnings merged into a coupled-forward plate result (curated subset —
@@ -285,6 +300,27 @@ function makeRunCache(cycleSpec: SystemSpec, props: PropsAPI): RunCache {
     // (ln P is −∞ or NaN), so build at the raw pressure exactly as pre-v0.7 did — buildSatTable owns
     // the refusal and returns null.
     if (!(Number.isFinite(P) && P > 0)) return buildTableAt(props, flooded.refrigerant, P);
+    // SIZING (v0.7.2 review, finding 3 — the PIN_TOL-style note this knife-edge is owed). The bucket
+    // key is a STEP function of a CONTINUOUS pressure, so unlike PIN_TOL there is no bimodal gap for a
+    // tolerance to sit in and no guard band can remove the boundary — it can only be relocated. What
+    // is bounded is the STEP itself, and that is why it is accepted rather than engineered away:
+    //   * WHY it can flip cross-engine. IEEE 754 does not require correctly-rounded transcendentals,
+    //     so V8's Math.log and MSVC/GCC's std::log may differ by ~1 ulp on identical input (as may
+    //     the divisor, Math.log(1.02) vs std::log(1.02)); and the input Pe itself already differs
+    //     cross-engine by ulps (native CoolProp vs the WASM oracle — coupled_golden_test's own
+    //     header). Any solved Pe within that delta of a bucket boundary buckets differently on the
+    //     two engines, which is a strictly WIDER trigger surface than an exact half-integer tie.
+    //   * HOW BIG the step is. Consecutive buckets are 2 % apart in P, i.e. their 128-knot [0.4, 1.6]
+    //     ln-P grids are offset by ln(1.02)/((ln 1.6 − ln 0.4)/127) ≈ 1.81 knots. The pool properties
+    //     the flooded solver reads (Tsat and the CHF columns, both at P itself) therefore move by an
+    //     interpolation-error-sized amount: ~1e-4 K in Tj — BELOW the flooded closure's own documented
+    //     ~2e-3 K cross-candidate Picard noise, and 500× below the STAGE2_TJ_RESOLUTION_K = 0.05 K
+    //     floor the stage-2 search terminates on.
+    //   * WHY NOT build near-boundary candidates at their own P: that breaks the cache's within-engine
+    //     "bit-equal for every candidate in the bucket" invariant, which is what makes the cache legal
+    //     at all. Per-engine byte determinism is unaffected either way (one libm per process).
+    // Accepted as MEASURE-ZERO: no golden sits on a boundary, and the failure it could cause is a
+    // one-off discrete-gate flip, triaged per the coupled_golden CROSS-ENGINE POLICY note.
     const bucket = Math.round(Math.log(P) / SATTABLE_BUCKET_LN);
     const key = `${flooded.refrigerant}|${bucket}`;
     // `has` (not a truthiness test) is what makes a cached NULL a real hit — a fluid whose table
@@ -509,8 +545,9 @@ export function runCoupledPlateSim(
   props = makeCachedProps(props);
   const { input, cycleSpec, commandedChargeKg } = args;
   const spec = input.solveFor;
-  // v0.7 run-scoped seeded-cycle + bucketed-sat-table caches (see RunCache): created ONCE per run so
-  // every solve of this run, in both modes, shares them.
+  // v0.7 run-scoped cycle FUNNEL + bucketed-sat-table cache (see RunCache): created ONCE per run so
+  // every solve of this run, in both modes, shares them. (The funnel is SEEDLESS — item 3's seeding
+  // was measured and withdrawn; see makeRunCache's NOT SEEDED note.)
   const run = makeRunCache(cycleSpec, props);
 
   // --- D-V6-3 coupled-FORWARD mode -------------------------------------------------------------
@@ -529,6 +566,35 @@ export function runCoupledPlateSim(
     // rather than clearing it — a guess is never worse for being one candidate stale.
     if (result.T.length > 0) warmField = Float64Array.from(result.T);
   };
+  /**
+   * v0.7.2 remediation A — the PROBE/FINISH IDENTITY pair (2026-08-12 review, finding 0).
+   *
+   * `probeField` is the warm start that was handed to the LAST plate probe; `loField` is that same
+   * field for the probe which established the currently-accepted feasible point. finish() then
+   * re-solves the landing power from `loField`, NOT from the live `warmField`.
+   *
+   * WHY: everything else about finish's solve already matches the accepting probe — same designated
+   * power, same Q_total ⇒ same deterministic cycle solve, same bucket-cached table, same flooded spec,
+   * same forward plate call (only the numerically-inert onProgress differs). Before v0.7 that made
+   * `achieved` BYTE-EQUAL to the probe's `loTj ≤ Tlimit`, so a junction-bound answer could not
+   * self-contradict. Item 4's cross-candidate warm start added one more input to that solve, and
+   * keepWarm overwrites it after EVERY probe — so finish was warm-started from whatever the last
+   * probe (usually the INFEASIBLE hi-side one) produced. The flooded Picard loop accepts the first
+   * iterate inside W_TOL_K = 0.05 K, so a different start can accept a different iterate and shift Tj
+   * by ~2e-3 K (this module's own 1×4 measurement) — while the junction-bound landing margin
+   * Tlimit − loTj is bounded only by width() = max(1e-4·hi, 1e-4 W), a few mK at a ≈0.25 K/W slope.
+   * The published result could therefore read achievedJunctionTemp > maxJunctionTemp with
+   * converged:true, bindingConstraint 'junction' and no SOLVEFOR_* tell.
+   *
+   * Feeding finish the ACCEPTING probe's own input field reproduces that probe bit-for-bit, so
+   * achieved == loTj ≤ Tlimit again — the invariant plate/solveFor.test.ts:443 asserts on the
+   * plate-local twin, now gated on the coupled route too (coupled.test.ts / coupled_test.cpp).
+   * DETERMINISM: both are plain aliases of fields the search already computed — no new state, no
+   * history sensitivity, and `undefined` (the run's first probe warm-starts from nothing) is a
+   * first-class value here, not a missing one.
+   */
+  let probeField: Float64Array | undefined;
+  let loField: Float64Array | undefined;
 
   // --- Q_ref + the reference (seed) pool, for the decoration fallbacks + the stage-1 seed --------
   const { Qref, referenceSolve } = resolveReference(cycleSpec, props);
@@ -562,10 +628,12 @@ export function runCoupledPlateSim(
   // Only the designated source varies; Q_total(Q_des) = Q_des + Σ others (D-V5-2 multi-source).
   const sumOthers = input.load.sources.reduce((s, r, i) => (i === index ? s : s + r.power), 0);
 
-  // Every cycle solve of the search goes through the run cache, so each one is warm-started from the
-  // nearest already-solved Q_total (v0.7 item 3). The FEASIBILITY it feeds is unchanged: a seeded solve
-  // that does not converge cleanly is discarded and rerun cold inside solveSystem, so `cycFeasibleAt`
-  // reads exactly the verdict the cold path would have produced.
+  // Every cycle solve of the search goes through the run cache — the ONE funnel that owns the solve
+  // (v0.7 item 3, whose seeding was measured and withdrawn: the funnel stayed, the seed did not — see
+  // makeRunCache's NOT SEEDED note before re-wiring it). The solves are SEEDLESS: each starts from the
+  // same cold shaped point, and what makes the ~48 of them affordable is the RUN-SCOPED PROPS MEMO
+  // above (the fixed 9-point coordinate sweep is a cache hit from the second solve onward), not a warm
+  // start. `cycFeasibleAt` therefore reads exactly the cold-path verdict, by construction.
   const solveCycleAt = (Qtotal: number): SystemResult => run.cycleAt(Qtotal);
   const cycFeasibleAt = (Qtotal: number): boolean => cycleFeasible(solveCycleAt(Qtotal), props);
 
@@ -581,6 +649,9 @@ export function runCoupledPlateSim(
   let plateSolves = 0;
   const probePlate = (Qdes: number, flooded: FloodedPoolSpec, table: SatTable | null): { Tj: number; over: boolean } => {
     const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded, solveFor: undefined };
+    // Record the field this probe RUNS WITH, before keepWarm below replaces it with the probe's own
+    // output (v0.7.2 remediation A — see the loField note).
+    probeField = warmField;
     // v0.7 item 4: hand the previous candidate's field to this one. Consecutive candidates differ by a
     // few percent of load on the same grid, so the sampled wall field replaces the flooded solver's
     // uniform-flux bootstrap EVALUATION outright — the dominant cost at fine grids. The candidate's own
@@ -623,8 +694,10 @@ export function runCoupledPlateSim(
     capacity: number | undefined,
     turndownFloor: number,
   ): PlateSimResult => {
+    // `loField`, NOT `warmField` (v0.7.2 remediation A): this solve must REPRODUCE the probe that
+    // accepted `power`, and the warm start is the only remaining input that could differ.
     const { result, cyc, poolSource } = forwardAt(
-      input, run, commandedChargeKg, props, power + sumOthers, Qref, getSeed, warmField, onProgress, index, power,
+      input, run, commandedChargeKg, props, power + sumOthers, Qref, getSeed, loField, onProgress, index, power,
     );
     plateSolves++;
     // C-2 (v0.6 review): surface the final operating point's cycle envelope. A loop-limited allowable
@@ -726,6 +799,10 @@ export function runCoupledPlateSim(
   const cCeil = evaluate(xDes);
   if (plateDegenerate(cCeil)) return notConverged(`the probe at the loop ceiling ${xDes.toFixed(1)} W is not finite`);
   if (acceptFeasible(cCeil)) {
+    // The ceiling probe IS the accepted point (v0.7.2 remediation A). `probeField` is undefined here —
+    // cCeil is the run's FIRST plate solve — which is exactly the field it ran with, so finish
+    // reproduces it by cold-bootstrapping, as the probe did.
+    loField = probeField;
     return finish(xDes, true, undefined, 'loop', capacity, tf);
   }
 
@@ -733,6 +810,9 @@ export function runCoupledPlateSim(
   // cycle-convergent designated power is plate-feasible (else even the min sustainable load overheats).
   const loDes = Math.max(0, tf - sumOthers);
   const cLo = evaluate(loDes);
+  // The cLo probe seeds the bracket's feasible side (and, on the !acceptFeasible branch below, IS the
+  // reported landing) — capture the field it ran with (v0.7.2 remediation A).
+  loField = probeField;
   if (plateDegenerate(cLo)) return notConverged(`the probe at ${loDes.toFixed(3)} W is not finite`);
   if (!acceptFeasible(cLo)) {
     return finish(loDes, true, {
@@ -757,6 +837,7 @@ export function runCoupledPlateSim(
   while (bracketFeasible(th) && hi < xDes) {
     lo = hi;
     loTj = th.Tj;
+    loField = probeField; // `th` becomes the accepted lo — take its INPUT field (remediation A)
     hi = Math.min(hi * 2, xDes);
     th = evaluate(hi);
     if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
@@ -764,6 +845,7 @@ export function runCoupledPlateSim(
   if (bracketFeasible(th)) {
     // Feasible all the way up to the loop ceiling xDes — the LOOP binds (equivalently, the ceiling
     // check above should have caught it; this covers the bracket reaching xDes from below).
+    loField = probeField; // the landing is `hi` = th's probe (remediation A)
     return finish(hi, true, undefined, 'loop', capacity, tf);
   }
   // Bracketed: feasible(lo), infeasible(hi ≤ xDes). Retain the infeasible upper bracket to classify.
@@ -827,16 +909,26 @@ export function runCoupledPlateSim(
    * the full rationale (width() asks for ≈1e-3 K on a 0.25 K/W rig, ~50× under the closure's 0.05 K
    * wall tolerance, so the tail of the search bisects the closure's own noise).
    *
-   * GUARDED to junction-bound brackets only — both endpoints finite AND hi infeasible ON THE JUNCTION
-   * (hiTj > Tlimit). A CHF-bound or loop-bound upper endpoint carries a Tj that is not the binding
-   * signal (it can even be far BELOW the limit), so its Tj span says nothing about how resolved the
-   * answer is; those brackets keep the pure width() rule exactly as before.
+   * GUARDED to junction-bound brackets only — hi NOT over on CHF, both endpoints finite, AND hi
+   * infeasible ON THE JUNCTION (hiTj > Tlimit). A CHF-bound or loop-bound upper endpoint carries a Tj
+   * that is not the binding signal (it can even be far BELOW the limit), so its Tj span says nothing
+   * about how resolved the answer is; those brackets keep the pure width() rule exactly as before.
+   * The `over` test is explicit (v0.7.2 remediation B, 2026-08-12 review finding 1): testing hiTj
+   * ALONE excluded the CHF-only and loop-bound endpoints but NOT the both-infeasible one (over===true
+   * AND Tj>Tlimit), which is reachable whenever the CHF crossing lies below the junction crossing
+   * inside the bracket. There the true boundary is the CHF crossing — a signal that is ~linear in
+   * power and NOT subject to the 0.05 K Picard resolution this exit is sized against — so firing would
+   * abandon a well-resolved bound, leave a bracket up to 0.05 K/slope wide (≫ width()), and let
+   * classify(hiC) mislabel a CHF-bound answer as 'junction'.
    *
    * This is a CONVERGED exit, not a give-up: the landing is unchanged (`lo`, the feasible side, which
    * satisfies cycle feasibility ∧ Tj ≤ Tlimit ∧ !over), and `classify(hiC)` necessarily reads
    * 'junction' here. Only the SOLVEFOR_MAX_BISECTIONS cap still produces SOLVEFOR_NOT_CONVERGED.
    */
   const tjResolved = (): boolean => {
+    // CHF-infeasible upper endpoint ⇒ pure width() rule (the documented "cannot be reached on a CHF-
+    // or loop-bound bracket" invariant at STAGE2_TJ_RESOLUTION_K's doc — this is what enforces it).
+    if (hiC.over) return false;
     const hiTj = hiC.Tj;
     if (!Number.isFinite(loTj) || !Number.isFinite(hiTj)) return false;
     if (!(hiTj > Tlimit)) return false; // CHF/loop-bound upper endpoint: Tj is not the signal
@@ -849,6 +941,7 @@ export function runCoupledPlateSim(
     if (acceptFeasible(tm)) {
       lo = mid;
       loTj = tm.Tj;
+      loField = probeField; // remediation A: finish must reproduce THIS probe
     } else {
       hi = mid;
       hiC = tm;
