@@ -39,6 +39,13 @@
 //
 // The reported allowable is now conservative by up to the closure's resolution (landing Tj ~0.03 K
 // under the limit) instead of resolving sub-noise power digits.
+//
+// v0.7.2 (Lane C) WALL-CLOCK CONCURRENCY — no arithmetic, no probe policy, no feasibility change, and
+// therefore NO engine-version bump (results are byte-identical, which coupled::coupled_parallel
+// gates directly): the two independent stage-1 searches run on two threads when the caller supplies
+// the optional second property backend (`auxProps`). See runStage1 below for the design, the
+// props-confinement constraint it satisfies, and why the answer cannot move. Absent ⇒ the previous
+// sequential code path, verbatim.
 // ============================================================================================
 #include "cryo/coupled/coupled.hpp"
 
@@ -51,7 +58,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <exception>
 #include <string>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -248,6 +257,124 @@ class RunCache {
   std::map<std::string, std::optional<cryo::SatTable>> tables_;
 };
 
+// =================================================================================================
+// v0.7.2 (Lane C) — CONCURRENT STAGE 1.
+//
+// The two stage-1 searches (loopCapacity, turndownFloorOf) are INDEPENDENT pure boolean searches
+// over the same predicate, both seeded from Q_ref, and neither reads the other's bracket. Stage 1 is
+// cycle-only, so it is also the part of a coupled run the plate/GPU work cannot overlap: on the
+// cascade rigs it is most of the wall clock. Running them on two threads turns
+// `capacity + turndown` into `max(capacity, turndown)`.
+//
+// WHY THIS NEEDS A SECOND BACKEND (the props-confinement constraint)
+// -----------------------------------------------------------------
+// The predicate is pure, but the PATH to it is not thread-safe at three separate layers, and none of
+// them may be shared:
+//   1. this module's run-scoped `makeCachedProps` memo — an unsynchronized unordered_map;
+//   2. the CoolProp backend's trivial / pmin / dome caches and its per-fluid AbstractState handle
+//      cache — unsynchronized, and `AbstractState::update` MUTATES the handle, so even a "read-only"
+//      concurrent property lookup on one backend is a data race, not merely a cache race;
+//   3. CoolProp's own process-global lazy singletons (the JSON fluid library, the predefined-mixture
+//      and binary-pair libraries, the parameter-information table) — all plain
+//      `if (empty) load();` / `if (!p) p = new …;` with no guard.
+// Layers 1–2 are solved by giving the second search a property path of its OWN, end to end: its own
+// memo wrapper over its own backend. This module cannot construct that backend — props ownership is
+// the caller's ("the worker owns props") — hence the optional `auxProps` parameter, which
+// SolverThread's coupled job fills with a second worker-owned makeCoolPropBackend().
+// Layer 3 is solved by WARMING the aux path on THIS thread before the worker starts (warmAuxProps
+// below): every global those searches can touch is force-initialized single-threaded first.
+//
+// WHY RESULTS ARE UNCHANGED. Each search's answer is a function of the predicate alone, and the
+// predicate is cycleFeasible(solveSystem(withImposedLoad(spec, Q), props)) — deterministic in
+// (spec, Q). The property layer contributes only memoized values, and a memo is by construction
+// invisible to results (props_cache.cpp: "results are identical with or without the cache"); the
+// backend beneath it is likewise history-independent, which coupled::coupled (c) already gates by
+// polluting it with a maximally divergent solve between two runs and demanding byte-equality. What
+// the split DOES change is which cache each solve hits — the aux lane's cycle solves no longer warm
+// the primary memo, so a later primary solve may recompute a value it would have found cached. That
+// is a timing difference, not a value difference. coupled::coupled_parallel is the direct proof.
+//
+// NOT parallelized: everything downstream. Stage 2's probes are strictly sequential (each bracket
+// update depends on the previous probe's verdict), the seed pool, the decoration fallbacks and the
+// final `finish()` solve all stay on the primary path, and the aux backend is never touched again
+// after the join. There is exactly ONE fork/join per run, at exactly one place.
+// =================================================================================================
+
+/// Force-initialize every CoolProp process-global the stage-1 aux lane can reach, on the CALLING
+/// thread, before any worker exists (layer 3 above). Touching the four trivial scalars plus Pmin per
+/// loop refrigerant covers all of them: `Pmin` runs a real PdewAtT flash, which constructs the aux
+/// backend's per-fluid AbstractState — and THAT is what pulls in the fluid library, the
+/// predefined-mixture / binary-pair libraries and the parameter-information table. Failures are
+/// swallowed: this is a warm-up, not a probe, and it must not perturb control flow. It is also
+/// result-neutral by the memo argument above — it only pre-populates pure caches.
+void warmAuxProps(cryo::PropsAPI& aux, const cryo::SystemSpec& cycleSpec) {
+  for (const cryo::LoopSpec& loop : cycleSpec.loops) {
+    const std::string& fluid = loop.refrigerant;
+    try { (void)aux.Pcrit(fluid); } catch (...) {}
+    try { (void)aux.Tcrit(fluid); } catch (...) {}
+    try { (void)aux.Tmin(fluid); } catch (...) {}
+    try { (void)aux.Pmin(fluid); } catch (...) {}
+  }
+}
+
+struct Stage1Out {
+  LoopCap cap;
+  double turndownFloor;
+};
+
+/// Stage 1, sequential (auxProps null) or concurrent (auxProps non-null). `cycFeasibleAt` is the
+/// PRIMARY predicate and always drives the capacity search — on the calling thread, so the primary
+/// property path is never touched by more than one thread. The turndown search gets the aux path.
+///
+/// EXCEPTION ORDER is preserved exactly: sequentially, a throw from the capacity search means the
+/// turndown search never runs, so the capacity exception is the one that escapes. Here both may
+/// throw; the worker's is captured, the thread is ALWAYS joined, and the capacity exception is
+/// rethrown first — the same exception the sequential code would have surfaced.
+Stage1Out runStage1(const std::function<bool(double)>& cycFeasibleAt,
+                    const cryo::SystemSpec& cycleSpec, double Qref, cryo::PropsAPI* auxProps) {
+  if (auxProps == nullptr) {
+    // The pre-Lane-C path, verbatim: capacity then turndown, both on the primary property path.
+    const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
+    return {cap, turndownFloorOf(cycFeasibleAt, Qref)};
+  }
+
+  // The aux lane's OWN memo over the caller's OWN second backend — the same two-layer shape the
+  // primary lane has, so the two searches evaluate the identical pure predicate through structurally
+  // identical (but disjoint) caches.
+  std::unique_ptr<cryo::PropsAPI> auxCached = cryo::makeCachedProps(*auxProps);
+  cryo::PropsAPI& aux = *auxCached;
+  warmAuxProps(aux, cycleSpec);
+  RunCache auxRun(cycleSpec, aux);
+  const std::function<bool(double)> auxFeasibleAt = [&](double Qtotal) -> bool {
+    return cycleFeasible(auxRun.cycleAt(Qtotal), aux);
+  };
+
+  double turndownFloor = std::numeric_limits<double>::quiet_NaN();
+  std::exception_ptr auxError;
+  // Two threads is a FIXED constant of this algorithm (two independent searches), never derived from
+  // the machine — the determinism guard's ban on hardware-derived thread counts is structural here.
+  std::thread turndownWorker([&]() {
+    try {
+      turndownFloor = turndownFloorOf(auxFeasibleAt, Qref);
+    } catch (...) {
+      auxError = std::current_exception();
+    }
+  });
+
+  LoopCap cap{std::numeric_limits<double>::quiet_NaN(), false};
+  std::exception_ptr capError;
+  try {
+    cap = loopCapacity(cycFeasibleAt, Qref);
+  } catch (...) {
+    capError = std::current_exception();
+  }
+
+  turndownWorker.join();  // unconditional: the worker borrows this frame's locals
+  if (capError) std::rethrow_exception(capError);
+  if (auxError) std::rethrow_exception(auxError);
+  return {cap, turndownFloor};
+}
+
 // The reference (seed) pool used by the decoration fallbacks (bad-source / stale-seed forward solves).
 // Prefer the caller-supplied input.flooded; else reconstruct by solving the cycle once at Q_ref.
 // Lazily resolved ONCE. (v0.6: the two-stage search never probes below the turndown floor, so the
@@ -427,7 +554,8 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, RunCache& 
 }  // namespace
 
 cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& rawProps,
-                                     cc::ConductionBackend* backend, const ProgressFn& onProgress) {
+                                     cc::ConductionBackend* backend, const ProgressFn& onProgress,
+                                     cryo::PropsAPI* auxProps) {
   // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys) —
   // the TS twin shadows its `props` parameter the same way. solveSystem re-wraps per solve, but
   // THIS wrapper spans the whole two-stage search: the ~48 cycle solves and ~19 table builds of
@@ -435,6 +563,10 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   // already solved), and per-solve caches discard all of it.
   std::unique_ptr<cryo::PropsAPI> cachedProps = cryo::makeCachedProps(rawProps);
   cryo::PropsAPI& props = *cachedProps;
+  // Lane C safety belt: a caller that hands us the SAME backend twice would get two memos over one
+  // unsynchronized CoolProp instance — a data race, not a slowdown. Degrade to sequential instead of
+  // trusting the contract, since the failure mode is silent corruption and the check is one compare.
+  if (auxProps == &rawProps) auxProps = nullptr;
   const cryo::PlateSimInput& input = args.input;
   const cryo::SystemSpec& cycleSpec = args.cycleSpec;
   const std::optional<double>& commandedChargeKg = args.commandedChargeKg;
@@ -443,6 +575,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   RunCache run(cycleSpec, props);
 
   // --- D-V6-3 coupled-FORWARD mode -------------------------------------------------------------
+  // A forward run does ONE cycle solve and no stage-1 search, so there is nothing to overlap: the
+  // aux backend is simply never touched on this path (Lane C).
   if (!input.solveFor.has_value()) {
     return coupledForward(input, run, commandedChargeKg, props, backend, onProgress);
   }
@@ -646,9 +780,14 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   if (!(std::isfinite(Qref) && Qref > 0) || !cycFeasibleAt(Qref)) {
     return notConverged("the attached cycle does not converge at its reference load");
   }
-  const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
+  // v0.7.2 (Lane C): the capacity ceiling and the turndown floor are independent searches over the
+  // same pure predicate, so they run CONCURRENTLY when the caller handed us a second property
+  // backend (see runStage1 for the full design + the byte-identity argument). auxProps null ⇒ the
+  // pre-Lane-C sequential pair, unchanged.
+  const Stage1Out stage1 = runStage1(cycFeasibleAt, cycleSpec, Qref, auxProps);
+  const LoopCap cap = stage1.cap;
   const double x = cap.x;
-  const double tf = turndownFloorOf(cycFeasibleAt, Qref);
+  const double tf = stage1.turndownFloor;
   const std::optional<double> capacity = cap.bounded ? std::optional<double>(x) : std::nullopt;
   const double xDes = x - sumOthers;
 
@@ -780,6 +919,35 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (!(hiTj > Tlimit)) return false;  // CHF/loop-bound upper endpoint: Tj is not the signal
     return hiTj - loTj < kStage2TjResolutionK;
   };
+  /**
+   * Recorded, accepted (v0.7.2 / Lane C): stage-2 SPECULATIVE OVERLAP — precomputing candidate k+1's
+   * cycle solve + sat table on the CPU while candidate k's plate solve runs — was evaluated here and
+   * NOT implemented. Four reasons, in the order they kill it:
+   *
+   *  1. The probe point is not knowable in advance. `nextProbe()` is a pure function of the bracket
+   *     AFTER k resolves, and k's verdict (acceptFeasible) is what moves lo or hi — so true
+   *     speculation must evaluate BOTH successor points, feasible and infeasible. Every step would
+   *     buy one useful cycle solve by paying for two, and the hybrid secant deliberately makes the
+   *     two successors far apart (the whole point of item 1), so neither is a usable approximation
+   *     of the other.
+   *  2. The overlap it targets is the cheap half. Stage 2 costs cycle solve + sat table + FLOODED
+   *     PLATE solve, and the plate solve dominates — that is exactly why v0.7 items 4 and 5 attack
+   *     it. Speculating the cycle solve overlaps ~10 % of an iteration at 2× the cycle cost, while
+   *     the plate solve itself CANNOT be speculated at all: item 4 seeds candidate k+1's Picard loop
+   *     from candidate k's converged FIELD, so it does not exist until k finishes.
+   *  3. It needs a THIRD property backend (props is thread-confined; see runStage1) and, unlike
+   *     stage 1, its output is not a pure boolean that both lanes would compute identically — the
+   *     speculative SystemResult and SatTable would be ADOPTED into the returned answer. That moves
+   *     a result-bearing value across backends, a far stronger claim than stage 1 makes.
+   *  4. It is observably stateful. The speculative lane would write RunCache's bucket table map
+   *     (changing WHICH candidate builds a bucket's table, and needing a lock), and a discarded
+   *     branch must be proven to leak no warning — but the warning ORDER of a stage-2 solve is
+   *     gated exactly (coupled::coupled_golden's warning multiset, the web byte gate).
+   *
+   * Stage 1 has none of these properties, which is why the concurrency landed there instead: two
+   * searches that are independent by construction, both producing a single number from a pure
+   * predicate. Revisit only with a design that keeps the speculative lane's output out of the result.
+   */
   while (hi - lo > width() && !tjResolved() && iter < cryo::plate::kSolveForMaxBisections) {
     const double mid = nextProbe();
     const Candidate tm = evaluate(mid);

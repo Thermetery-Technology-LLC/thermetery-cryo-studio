@@ -33,8 +33,33 @@ using ProgressFn = std::function<void(std::optional<double>, const std::string&)
 /// Returns the forward E4 solve AT the loop-limited allowable power, with a post-assigned
 /// solveForResult (bindingConstraint may be 'loop', + the loop readout block). Probe solves run with
 /// NO progress; only the final forward solve reports it. `backend` null ⇒ CPU-f64 conduction.
+///
+/// `auxProps` (v0.7.2, Lane C — OPTIONAL, default null) is a SECOND, caller-owned property backend
+/// used to run the stage-1 TURNDOWN-FLOOR search concurrently with the stage-1 CAPACITY search. It
+/// exists because a PropsAPI is thread-confined by contract (the CoolProp backend's trivial / pmin /
+/// dome / AbstractState-handle caches are unsynchronized, and this module's own run-scoped
+/// makeCachedProps memo is too), so the only way to give the second search a thread is to give it a
+/// property path of its own — which this module cannot construct, because props ownership belongs to
+/// the caller ("the worker owns props").
+///
+/// Contract for the caller:
+///   * `auxProps` must be a DISTINCT backend instance from `props` (never the same object, never a
+///     wrapper over it), and must not be touched by anyone else for the duration of the call.
+///   * Both backends must outlive the call. `runCoupledPlate` wraps each in its own memo and drops
+///     both wrappers before returning; the backends themselves are untouched afterwards.
+///   * null (the default) ⇒ FULLY SEQUENTIAL: the two stage-1 searches run one after the other on
+///     `props`, in the pre-Lane-C order, on the pre-Lane-C single property path. Every existing
+///     caller (all tests, the headless CLI) takes that path unchanged.
+///
+/// Results are IDENTICAL either way: both searches are pure boolean searches over
+/// cycleFeasible(solveSystem(withImposedLoad(spec, Q), props)), which is a deterministic function of
+/// (spec, Q) alone — the property backends are memo/handle caches whose contents never enter a
+/// result (the in-process guess-state pollution case is already gated by coupled::coupled (c), and
+/// coupled::coupled_parallel gates parallel-vs-sequential directly). ONLY the turndown search moves;
+/// the capacity search, stage 2, and every decoration solve stay on `props`.
 cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& props,
                                      cryo::conduction::ConductionBackend* backend = nullptr,
-                                     const ProgressFn& onProgress = {});
+                                     const ProgressFn& onProgress = {},
+                                     cryo::PropsAPI* auxProps = nullptr);
 
 }  // namespace cryo::coupled

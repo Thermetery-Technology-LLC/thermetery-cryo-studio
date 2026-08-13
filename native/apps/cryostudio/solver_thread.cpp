@@ -776,6 +776,26 @@ cryo::PropsAPI* SolverThread::props() {
 #endif
 }
 
+// Lazily create the SECOND props backend, used ONLY as runCoupledPlate's `auxProps` (v0.7.2 Lane C).
+// Same worker-thread-only, one-attempt policy as props(); a null return simply means the coupled run
+// stays sequential (runCoupledPlate treats a null aux as "no concurrency"), never an error.
+cryo::PropsAPI* SolverThread::auxProps() {
+#ifdef CRYO_HAVE_COOLPROP
+  if (!auxPropsTried_) {
+    auxPropsTried_ = true;
+    try {
+      auxProps_ = cryo::makeCoolPropBackend();
+    } catch (...) {
+      auxProps_.reset();  // leave nullptr — the coupled lane degrades to the sequential stage 1
+    }
+  }
+  return auxProps_.get();
+#else
+  auxPropsTried_ = true;
+  return nullptr;
+#endif
+}
+
 void SolverThread::run() {
   for (;;) {
     // Snapshot which job(s) to run this wake. A cycle and a plate job may both be pending; run
@@ -1056,8 +1076,14 @@ void SolverThread::run() {
         cargs.input = std::move(coupledJob);
         cargs.cycleSpec = std::move(coupledSpec);
         cargs.commandedChargeKg = coupledCharge;
-        cryo::PlateSimResult res =
-            cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(), onProgress);
+        // v0.7.2 Lane C: hand the coupled module a SECOND worker-owned backend so its two stage-1
+        // searches (loop-capacity ceiling, turndown floor) run concurrently instead of back to back.
+        // Both backends are created and used only on this worker thread — the aux one is created
+        // lazily right here, beside props(), and touched by nobody else. Results are byte-identical
+        // to the sequential path (gated by coupled::coupled_parallel); a null aux (CoolProp off, or
+        // the second backend failed to build) silently keeps the sequential stage 1.
+        cryo::PlateSimResult res = cryo::coupled::runCoupledPlate(cargs, *p, conductionBackend(),
+                                                                  onProgress, auxProps());
         publishEngineDesc();
         result = std::make_shared<cryo::PlateSimResult>(std::move(res));
       } else {
