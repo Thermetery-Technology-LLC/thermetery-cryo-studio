@@ -248,7 +248,7 @@ int main() {
     }
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
     ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
-                  *r.provenance->coupledEngineVersion == "coupled-0.6.0",
+                  *r.provenance->coupledEngineVersion == "coupled-0.7.1",
               "coupled cascade: coupledEngineVersion stamped");
   }
 

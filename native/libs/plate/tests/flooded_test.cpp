@@ -652,6 +652,119 @@ void chargeInverseCases() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// v0.7 cross-solve warm start (input.warmStart) — the Tsat-inversion singularity guard
+// ---------------------------------------------------------------------------
+
+/// A synthetic table pinned at an arbitrary Tsat, so a pair of solves can model two candidates
+/// whose pools differ (the coupled search re-solves the cycle per candidate, so each candidate
+/// carries its OWN pool pressure and therefore its own Tsat).
+SatTable tableAtTsat(double Tsat) {
+  SatTable t = syntheticTable();
+  t.Tbubble.assign(t.Tbubble.size(), Tsat);
+  t.Tdew.assign(t.Tdew.size(), Tsat);
+  return t;
+}
+
+/// Exact field equality (the web test's `Array.from(a.T)).toEqual(Array.from(b.T))`).
+bool fieldsEqual(const PlateSimResult& a, const PlateSimResult& b) {
+  return a.T.size() == b.T.size() &&
+         (a.T.empty() || std::memcmp(a.T.data(), b.T.data(), a.T.size() * sizeof(float)) == 0);
+}
+
+/// The v0.7 warm start widened back to f64 exactly as the coupled orchestrator does it
+/// (PlateSimResult.T is f32 by the published-rounding contract).
+cryo::PlateWarmStart warmFrom(const PlateSimResult& r) {
+  return cryo::PlateWarmStart{std::vector<double>(r.T.begin(), r.T.end())};
+}
+
+// The coupled orchestrator hands candidate N-1's temperature field to candidate N. Stepping
+// low-load -> high-load raises Tsat ABOVE every wall temperature in the previous field, so the
+// Cooper gate dT = w - Tsat > 0 is false at EVERY submerged face, no Robin entry is emitted, and
+// (with an adiabatic vapor space) the conduction system is singular. The guard rejects such a
+// field and runs the cold uniform-flux bootstrap instead.
+void warmStartTsatInversionCases() {
+  // ADIABATIC_VAPOR: floodVaporH 0 + floodLevel 0.6 (the coupled-1mm design's settings).
+  const auto adiabaticVapor = []() {
+    PlateSimInput in = boxInput();
+    in.floodVaporH = 0;
+    in.floodLevel = 0.6;
+    return in;
+  };
+
+  // (1) a warm field entirely BELOW the new Tsat falls back to the cold bootstrap (was: singular).
+  {
+    // Candidate N-1 at a COLD pool (Tsat 250 K).
+    const PlateSimResult low = cp::simulatePlate(adiabaticVapor(), tableAtTsat(250));
+    check(low.ok, "warm-guard: cold-pool candidate ok", low.error.value_or(""));
+    // Candidate N at a HOTTER pool (Tsat 300 K) — its Tsat is above low's entire wall field.
+    const PlateSimResult cold = cp::simulatePlate(adiabaticVapor(), tableAtTsat(300));
+    check(cold.ok, "warm-guard: hot-pool cold-bootstrap ok", cold.error.value_or(""));
+
+    PlateSimInput warmIn = adiabaticVapor();
+    warmIn.warmStart = warmFrom(low);
+    const PlateSimResult warm = cp::simulatePlate(warmIn, tableAtTsat(300));
+    // Pre-guard this returned ok:false with "No Robin faces: the conduction system is singular"
+    // plus ISOLATED_SOLID / NO_CONVERGENCE / POWER_DROPPED.
+    check(warm.ok, "warm-guard: inverted warm start solves ok", warm.error.value_or(""));
+    check(!warm.error.has_value(), "warm-guard: inverted warm start has no error");
+    check(!hasCode(warm, "NO_CONVERGENCE"), "warm-guard: no NO_CONVERGENCE");
+    check(!hasCode(warm, "ISOLATED_SOLID"), "warm-guard: no ISOLATED_SOLID");
+    // The fallback reduces to the cold bootstrap EXACTLY — same field, byte for byte.
+    check(std::memcmp(&warm.Tmax, &cold.Tmax, sizeof(double)) == 0,
+          "warm-guard: fallback Tmax byte-identical to cold");
+    check(fieldsEqual(warm, cold), "warm-guard: fallback T field byte-identical to cold");
+  }
+
+  // (2) the guard also fires with a vapor-side h present (no singularity there, but zero pool faces).
+  {
+    // floodVaporH > 0 keeps the system non-singular, so this is not a crash — but the warm field
+    // still seeds ZERO pool Robin entries, so the same one-line condition rejects it.
+    const auto vapor = []() {
+      PlateSimInput in = boxInput();
+      in.floodVaporH = 40;
+      in.floodLevel = 0.6;
+      return in;
+    };
+    const PlateSimResult low = cp::simulatePlate(vapor(), tableAtTsat(250));
+    const PlateSimResult cold = cp::simulatePlate(vapor(), tableAtTsat(300));
+    PlateSimInput warmIn = vapor();
+    warmIn.warmStart = warmFrom(low);
+    const PlateSimResult warm = cp::simulatePlate(warmIn, tableAtTsat(300));
+    check(warm.ok, "warm-guard vapor40: solves ok", warm.error.value_or(""));
+    check(fieldsEqual(warm, cold), "warm-guard vapor40: T field byte-identical to cold");
+  }
+
+  // (3) the BENIGN direction (hot field into a colder pool) KEEPS the warm start.
+  {
+    // Guard must not disarm the feature it protects: a field with faces above the new Tsat is used,
+    // which shows up as a result that is NOT the cold-bootstrap field (a different accepted iterate).
+    const PlateSimResult high = cp::simulatePlate(adiabaticVapor(), tableAtTsat(300));
+    const PlateSimResult cold = cp::simulatePlate(adiabaticVapor(), tableAtTsat(250));
+    PlateSimInput warmIn = adiabaticVapor();
+    warmIn.warmStart = warmFrom(high);
+    const PlateSimResult warm = cp::simulatePlate(warmIn, tableAtTsat(250));
+    check(warm.ok, "warm-guard benign: solves ok", warm.error.value_or(""));
+    // Same physics within the closure's 0.05 K wall tolerance, but a genuinely warm-started path.
+    // vitest toBeCloseTo(x, 1) ⇒ |diff| < 0.5·10^-1.
+    check(std::abs(warm.Tmax - cold.Tmax) < 0.05,
+          "warm-guard benign: Tmax matches cold within the closure tolerance");
+    check(!fieldsEqual(warm, cold), "warm-guard benign: warm start NOT disarmed (field differs)");
+  }
+
+  // (4) an ABSENT warm start is byte-identical to one whose field is the wrong length.
+  {
+    // The length guard and the absent case must be the same code path (both -> cold bootstrap).
+    const PlateSimResult base = cp::simulatePlate(adiabaticVapor(), tableAtTsat(300));
+    PlateSimInput mismatchedIn = adiabaticVapor();
+    mismatchedIn.warmStart = cryo::PlateWarmStart{std::vector<double>(7, 0.0)};
+    const PlateSimResult mismatched = cp::simulatePlate(mismatchedIn, tableAtTsat(300));
+    check(mismatched.ok, "warm-guard length: solves ok", mismatched.error.value_or(""));
+    check(fieldsEqual(mismatched, base),
+          "warm-guard length: wrong-length warm start byte-identical to absent");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -660,5 +773,6 @@ int main() {
   formatterParity();
   floodedLoweringIgnoresChannels();
   chargeInverseCases();
+  warmStartTsatInversionCases();
   return exitCode();
 }

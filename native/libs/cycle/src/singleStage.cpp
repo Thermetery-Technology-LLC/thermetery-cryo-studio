@@ -5,6 +5,10 @@
 // construction, the mScale fixed scale, the BoundedProblem residual/project closures, presweeps=1,
 // and the decoration at the best point are transliterated verbatim; `double` everywhere.
 // The TS `expansion.kind` / `evap.mode` tagged-union dispatch maps to std::variant queries.
+//
+// v0.7 (probe-efficiency change set): an optional WARM-START `seed` may replace the cold initial
+// guess and skip the mandatory pre-sweep. See cryo/cycle/seed.hpp for the contract; the
+// accept-or-rerun-cold rule is implemented at the `solveBounded` call site below.
 // ============================================================================================
 #include "cryo/cycle/singleStage.hpp"
 
@@ -18,11 +22,13 @@
 #include "cryo/cycle/hx.hpp"           // hxHeatFlow
 #include "cryo/cycle/loopModel.hpp"    // evalCycleCore, capTubeConditions, pdewClamped, pressureBounds
 #include "cryo/cycle/report.hpp"       // buildLoopResult, buildSystemResult, noEvalResult
-#include "cryo/cycle/solverUtils.hpp"  // clamp, solveBounded, BoundedProblem
+#include "cryo/cycle/seed.hpp"         // stashSystemSeed
+#include "cryo/cycle/solverUtils.hpp"  // clamp, clampProjectPoint, solveBounded, BoundedProblem
 
 namespace cryo::cycle {
 
-cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI& props) {
+cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI& props,
+                                    const std::optional<cryo::SystemSeed>& seed) {
   const cryo::LoopSpec& loop = spec.loops[0];
   const cryo::CondenserParams& cond = *loop.condenser;  // presence validated in cycle.cpp
   const cryo::EvaporatorSpec& evap = *loop.evaporator;
@@ -137,11 +143,54 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
     if (x[1] < x[0] + lnGap) x[1] = x[0] + lnGap;
   };
 
-  SolveOptions solveOpts;
-  solveOpts.maxIterations = MAX_ITERATIONS;
-  solveOpts.tol = SOLVE_TOL;
-  solveOpts.presweeps = 1;
-  const SolveOutcome outcome = solveBounded(problem, x0, solveOpts);
+  // --- solve: cold (pre-swept) by default, warm-started when a usable seed is supplied ----------
+  // The COLD path is untouched — same x0, same presweeps: 1 — so an absent/unusable seed is
+  // byte-identical to pre-v0.7 (the frozen non-coupled goldens). NOTE mScale above stays derived
+  // from x0 in BOTH paths on purpose: it scales the cap-tube residual, so re-deriving it from the
+  // seed would redefine the residual vector and make "converged below SOLVE_TOL" mean something
+  // different warm than cold (the accept test below compares the two).
+  const auto coldSolve = [&]() -> SolveOutcome {
+    SolveOptions coldOpts;
+    coldOpts.maxIterations = MAX_ITERATIONS;
+    coldOpts.tol = SOLVE_TOL;
+    coldOpts.presweeps = 1;
+    return solveBounded(problem, x0, coldOpts);
+  };
+  /** The seed as an unknown vector on this problem's box, or nullopt when unusable/non-evaluable. */
+  const auto seedVector = [&]() -> std::optional<std::vector<double>> {
+    if (!seed.has_value() || seed->loops.empty()) return std::nullopt;
+    const cryo::SystemSeedLoop& s = seed->loops[0];
+    if (!std::isfinite(s.Pe) || !(s.Pe > 0) || !std::isfinite(s.Pc) || !(s.Pc > 0))
+      return std::nullopt;
+    std::vector<double> xs = {std::log(s.Pe), std::log(s.Pc)};
+    if (isCaptube)
+      xs.push_back(s.superheat.has_value() && std::isfinite(*s.superheat) ? *s.superheat : 5);
+    // CLAMPED, not rejected: an out-of-range but finite/positive pair lands on the SAME box
+    // solveBounded clamps its own x0 onto, so an absurd seed degrades to a box-corner start (one
+    // possibly-wasted solve) rather than being refused — correctness is carried by the accept test
+    // below, never by the seed's plausibility. Only non-finite/non-positive values are refused above.
+    clampProjectPoint(problem, xs);
+    // "Evaluable" is checked HERE, before spending a solve: a non-evaluable seed would otherwise
+    // send solveBounded into its quasi-random recovery scan, which is the cold path's job.
+    if (!problem.residuals(xs).has_value()) return std::nullopt;
+    return xs;
+  };
+  const std::optional<std::vector<double>> xSeed = seedVector();
+  SolveOutcome outcome;
+  if (!xSeed.has_value()) {
+    outcome = coldSolve();
+  } else {
+    // presweeps: 0 — the seed IS the shaped guess. Accept only a CLEAN convergence (norm < SOLVE_TOL,
+    // i.e. `converged`); anything looser (or non-evaluable-everywhere) is discarded and the entire
+    // cold path is rerun, so no verdict — NO_CONVERGENCE, LOOSE_CONVERGENCE, or the coupled
+    // feasibility oracle's reading of them — is ever softened by the presence of a seed.
+    SolveOptions warmOpts;
+    warmOpts.maxIterations = MAX_ITERATIONS;
+    warmOpts.tol = SOLVE_TOL;
+    warmOpts.presweeps = 0;
+    SolveOutcome warm = solveBounded(problem, *xSeed, warmOpts);
+    outcome = warm.converged ? std::move(warm) : coldSolve();
+  }
   if (outcome.r.empty()) return noEvalResult(outcome);
 
   // Decoration at the best point found (props calls hit the per-solve cache).
@@ -161,7 +210,15 @@ cryo::SystemResult solveSingleStage(const cryo::SystemSpec& spec, cryo::PropsAPI
   SystemBuildArgs sargs;
   sargs.loops = {loopResult};
   sargs.outcome = outcome;
-  return buildSystemResult(sargs);
+  cryo::SystemResult result = buildSystemResult(sargs);
+  // v0.7: hand the SOLVED unknown vector back for the next probe to warm-start from. Post-assigned
+  // into the never-serialized SystemResult.solvedSeed (seed.hpp), so the result bytes are unchanged.
+  cryo::SystemSeedLoop seedLoop;
+  seedLoop.Pe = std::exp(outcome.x[0]);
+  seedLoop.Pc = std::exp(outcome.x[1]);
+  if (isCaptube) seedLoop.superheat = outcome.x[2];
+  stashSystemSeed(result, cryo::SystemSeed{{seedLoop}});
+  return result;
 }
 
 }  // namespace cryo::cycle

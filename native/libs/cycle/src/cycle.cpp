@@ -6,6 +6,10 @@
 // transliterated verbatim; `double` everywhere. The TS spec-validation string messages are kept
 // byte-for-byte (they surface via errorResult; only (code, severity) is gated, but the strings
 // carry over for faithful diagnostics).
+//
+// v0.7: the optional warm-start `seed` is threaded straight through to the dispatch (cryo/cycle/
+// seed.hpp owns the contract). It is WIRED here and UNWIRED at every production call site by
+// measurement — see cycle.hpp's header.
 // ============================================================================================
 #include "cryo/cycle/cycle.hpp"
 
@@ -127,14 +131,15 @@ std::optional<std::string> validateSpec(const cryo::SystemSpec& spec) {
 }  // namespace
 
 // index.ts:24-41
-cryo::SystemResult solveSystem(const cryo::SystemSpec& spec, cryo::PropsAPI& props) {
+cryo::SystemResult solveSystem(const cryo::SystemSpec& spec, cryo::PropsAPI& props,
+                               const std::optional<cryo::SystemSeed>& seed) {
   try {
     const std::optional<std::string> specError = validateSpec(spec);
     if (specError.has_value()) return errorResult(*specError, "INVALID_SPEC");
     std::unique_ptr<cryo::PropsAPI> cached = cryo::makeCachedProps(props);
     cryo::SystemResult result = spec.kind == cryo::SystemKind::Single
-                                    ? solveSingleStage(spec, *cached)
-                                    : solveCascade(spec, *cached);
+                                    ? solveSingleStage(spec, *cached, seed)
+                                    : solveCascade(spec, *cached, seed);
     // Advisory only — attaches result.ambient + condensation/frost warnings.
     if (spec.ambient.has_value()) return decorateAmbient(*spec.ambient, result);
     return result;
