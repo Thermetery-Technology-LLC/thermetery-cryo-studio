@@ -5,7 +5,7 @@
 // fixed point must still agree).
 //
 // Gate (design Gate C2): GPU-vs-CPU |ΔT|∞ ≤ 1e-3 K AND duty/ṁ/dP ≤ 0.05% rel; both ok; outer
-// count within ±1. Label "gpu" — runs LOCALLY on the RX 6800M (never CI); a committed report
+// count within ±1. Label "gpu" — runs LOCALLY on the dev GPU (never CI); a committed report
 // captures the numbers. Skips (does NOT fail) if no shaderFloat64 device is reachable.
 //
 // One Vulkan context per process: a single GPU backend is created once and reused for every
@@ -160,7 +160,8 @@ int main() {
     std::printf("SKIP couple_gpu_parity: no GPU-f64 backend (%s)\n", gpu->fallbackReason().c_str());
     return 0;  // skip, not fail — matches the D-N6 degradation policy.
   }
-  std::printf("couple GPU-vs-CPU cross-backend parity (RX 6800M) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel\n");
+  std::printf("couple GPU-vs-CPU cross-backend parity (%s) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel\n",
+              gpu->describe().c_str());
 
   const double DT_GATE = 1e-3, REL_GATE = 5e-4;
 

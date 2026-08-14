@@ -139,7 +139,7 @@ if(CRYO_BUILD_TESTS)
   endforeach()
 
   # N4.3 (b)+(c): coupled solve on the GPU-f64 backend vs CPU, cross-backend toleranced. Label
-  # "gpu" — runs LOCALLY on the RX 6800M only (excluded from CI via the testPreset gpu filter),
+  # "gpu" — runs LOCALLY on the dev GPU only (excluded from CI via the testPreset gpu filter),
   # like the N1.3 conduction GPU gates. Only built with CRYO_BUILD_GPU (the Vulkan path).
   if(CRYO_BUILD_GPU AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/couple_gpu_parity_test.cpp")
     add_executable(plate_couple_gpu_parity_test tests/couple_gpu_parity_test.cpp)
