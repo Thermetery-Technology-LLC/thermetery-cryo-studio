@@ -142,7 +142,7 @@ GpuBackend::~GpuBackend() = default;
 
 ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threadCount) {
   fallbackReason_.clear();  // describe()/fallbackReason() reflect the LAST solve only
-  AssembledSystem A = assemble(problem);
+  AssembledSystem A = asmCache_.assemble(problem);
   if (A.earlyOut) return A.solution;
 
   ConductionSolution sol;
@@ -159,7 +159,7 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
 bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem& problem,
                                ConductionSolution& sol, std::string& reason) {
   const int64_t n = A.n;
-  const int64_t total = static_cast<int64_t>(A.active.size());
+  const int64_t total = static_cast<int64_t>(A.active->size());
   const double tolerance = problem.tolerance;
   const int64_t maxIterations = problem.maxIterations;
 
@@ -175,9 +175,9 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   // Corruption tripwire (crash-20260810-063346, shared with the CPU loop): a scribbled
   // neighbor table must become a clean failure, never an out-of-bounds device read. The CPU
   // fallback re-validates at ITS entry, so a poisoned table is refused on both paths.
-  if (const int64_t bad = firstBadNeighborEntry(A.nbTable.data(), n); bad >= 0) {
+  if (const int64_t bad = firstBadNeighborEntry(A.nbTable->data(), n); bad >= 0) {
     reason = "neighbor table corrupted before upload (entry " + std::to_string(bad) + " = " +
-             std::to_string(A.nbTable[static_cast<size_t>(bad)]) + ", valid domain [-1, " +
+             std::to_string((*A.nbTable)[static_cast<size_t>(bad)]) + ", valid domain [-1, " +
              std::to_string(n) + ")) — memory corruption";
     return false;
   }
@@ -188,8 +188,9 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   auto finish = [&](const double* x, bool ok, int64_t iterations, double residual,
                     std::string error) {
     sol.T.assign(static_cast<size_t>(total), kNaN);
+    const std::vector<int32_t>& active = *A.active;
     for (int64_t idx = 0; idx < total; idx++) {
-      const int32_t m = A.active[static_cast<size_t>(idx)];
+      const int32_t m = active[static_cast<size_t>(idx)];
       if (m >= 0) sol.T[static_cast<size_t>(idx)] = x[m];
     }
     sol.ok = ok;
@@ -262,7 +263,7 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     std::memcpy(base + 0 * vecBytes, A.x0.data(), vecBytes);
     std::memcpy(base + 1 * vecBytes, A.diag.data(), vecBytes);
     std::memcpy(base + 2 * vecBytes, A.b.data(), vecBytes);
-    std::memcpy(base + 3 * vecBytes, A.nbTable.data(), nbBytes);
+    std::memcpy(base + 3 * vecBytes, A.nbTable->data(), nbBytes);
     const double scalInit[8] = {0, 0, 0, 0, 0, 0, A.G, 0};  // SCAL = {0,…,0, G, 0} (host init)
     std::memcpy(base + 3 * vecBytes + nbBytes, scalInit, kScalBytes);
     // No-op on HOST_COHERENT types; required on non-coherent ones (VMA host-access flags

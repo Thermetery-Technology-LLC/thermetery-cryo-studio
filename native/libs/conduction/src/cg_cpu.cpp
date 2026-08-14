@@ -169,14 +169,14 @@ int64_t firstBadNeighborEntry(const int32_t* nbTable, int64_t n) {
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
                                   ThreadPool& pool) {
-  const int64_t total = A.active.size() ? static_cast<int64_t>(A.active.size())
-                                        : problem.nx * problem.ny * problem.nz;
+  const int64_t total = A.active && !A.active->empty() ? static_cast<int64_t>(A.active->size())
+                                                       : problem.nx * problem.ny * problem.nz;
   const int64_t n = A.n;
   const double tolerance = problem.tolerance;
   const int64_t maxIterations = problem.maxIterations;
   const double G = A.G;
   const double* diag = A.diag.data();
-  const int32_t* nbTable = A.nbTable.data();
+  const int32_t* nbTable = A.nbTable->data();
 
   // Working vectors (all length n), mirroring the fdm.ts locals.
   std::vector<double> x = A.x0;  // initial guess (constant field + optional warm start)
@@ -208,8 +208,9 @@ ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProb
   const double kNaN = std::numeric_limits<double>::quiet_NaN();
   auto finish = [&](bool ok, int64_t iterations, double residual, std::string error) {
     sol.T.assign(static_cast<size_t>(total), kNaN);
+    const std::vector<int32_t>& active = *A.active;
     for (int64_t idx = 0; idx < total; idx++) {
-      const int32_t m = A.active[static_cast<size_t>(idx)];
+      const int32_t m = active[static_cast<size_t>(idx)];
       if (m >= 0) sol.T[static_cast<size_t>(idx)] = x[static_cast<size_t>(m)];
     }
     sol.ok = ok;

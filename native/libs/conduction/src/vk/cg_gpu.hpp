@@ -39,7 +39,8 @@ struct GpuFieldHandle {
   std::shared_ptr<vk::CgContext> context;  ///< owning context (device outlives the buffer).
   vk::GpuBuffer x;                         ///< device-resident solution, double[n].
   int64_t n{0};                            ///< active unknown count.
-  std::vector<int32_t> active;             ///< full-grid cell → active index (−1 = none).
+  /// Full-grid cell → active index (−1 = none). Shared with the assembly topology cache.
+  std::shared_ptr<const std::vector<int32_t>> active;
   ~GpuFieldHandle();
   GpuFieldHandle() = default;
   GpuFieldHandle(const GpuFieldHandle&) = delete;
@@ -98,6 +99,7 @@ class GpuBackend final : public ConductionBackend {
   VkDescriptorSet descriptorSet_{VK_NULL_HANDLE};  // allocated once; rewritten once per solve.
   std::string fallbackReason_;
   std::shared_ptr<GpuFieldHandle> lastField_;
+  AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
   GpuSolveStats stats_;
 };
 

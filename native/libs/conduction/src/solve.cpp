@@ -44,9 +44,10 @@ class CpuBackend final : public ConductionBackend {
  public:
   explicit CpuBackend(std::string fallbackReason = {}) : reason_(std::move(fallbackReason)) {}
   ConductionSolution solve(const ConductionProblem& problem, int threadCount) override {
-    // Assembly is immutable/local, so concurrent callers need not wait for it.  Only the
-    // retained pool and its single mutable job slot require serialization.
-    AssembledSystem A = assemble(problem);
+    // Assembly is immutable/local, so concurrent callers need not wait for it (the topology
+    // cache serializes only its snapshot swap internally).  Only the retained pool and its
+    // single mutable job slot require serialization.
+    AssembledSystem A = asmCache_.assemble(problem);
     if (A.earlyOut) return A.solution;
     // ThreadPool has one mutable job slot, so serialize a shared backend's calls. This also
     // makes changing width atomic with respect to the solve that uses the replacement pool.
@@ -68,6 +69,7 @@ class CpuBackend final : public ConductionBackend {
   // requested width changes, while the mutex guarantees no worker observes a torn lifetime.
   std::unique_ptr<ThreadPool> pool_;
   std::mutex solveMutex_;
+  AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
 };
 
 }  // namespace
