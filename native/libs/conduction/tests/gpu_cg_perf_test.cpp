@@ -86,8 +86,12 @@ int main() {
     // was 160 with the fused Jacobi precond_dot1). Effective-bandwidth ESTIMATE only —
     // printed, not gated; the ≤ 2.0 ms gate is per preconditioned iteration. The ONE constant
     // below feeds both the estimate and the printed label (run-gpu-gates.ps1 parses the label
-    // into the gate report's bandwidthModel — they must never drift apart again). Valid for
-    // the compiled default; a CRYO_GPU_PRECOND override changes the actual traffic.
+    // into the gate report's bandwidthModel — they must never drift apart again). NOTE
+    // (2026-08-14): the compiled default is now the multigrid V-cycle, whose traffic depends on
+    // the achieved level shape (Σ_{l≥1} n_l), so no single B/cell/iter constant describes it.
+    // The model below is deliberately kept as the CHEBYSHEV yardstick — a stable reference for
+    // comparing runs — and is NOT the default path's traffic. The GATE is the measured
+    // ms/iter ≤ 2.0, which is preconditioner-agnostic; only the printed estimate is affected.
     constexpr double kTrafficBytesPerCellIter = 256.0;  // 176 + 40·(kChebDegree − 1)
     const double nCells = 500000.0;
     const double gbPerSec = (kTrafficBytesPerCellIter * nCells) / (msPerIter * 1e-3) / 1e9;

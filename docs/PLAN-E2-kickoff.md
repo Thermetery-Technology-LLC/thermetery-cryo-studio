@@ -224,6 +224,37 @@ derivation > loadEngine.mjs.
     Recorded follow-ups: chunk K=25 (measured, separate change) and the geometric-multigrid
     phase (coarse hierarchy in AssemblyTopology; proceeds regardless of the Chebyshev margin
     per the 2026-08-13 user decision).
+  - *Amendment 2026-08-14 (geometric-multigrid V-cycle preconditioner — now the default):*
+    the GPU engine's default preconditioner is one V-cycle of a geometric multigrid over the
+    ASSEMBLED graph (masked full 2×2×2 coarsening, piecewise-constant transfers, Galerkin
+    coarse operator in closed form, Chebyshev smoothers at every level, a wide-interval
+    Chebyshev "solve" at the coarsest). Nine new kernels, bindings 11→21, the push block
+    16→32 B (frozen 0–3 prefix, so no committed `.spv` changed), SCAL 16→48 doubles. Design of
+    record: `docs/design/gpu-multigrid-preconditioner.md` (v2, post-3-lane review); contract:
+    CG_KERNELS.md's multigrid section. λmax = 2 stays EXACT and estimation-free at every level
+    (the Gershgorin bound survives the Galerkin product), so nothing eigenvalue-estimated ever
+    enters the engine — the property that made the Chebyshev flip safe extends unchanged.
+    The iterate-sequence purity claim is unchanged: pure function of inputs + the
+    construction-time CRYO_GPU_PRECOND latch. **Measured (0.5 mm coupled solve-for, single
+    runs):** cheb 21.19 s → **mg 13.14 s (−38 %)** at ν=1/α_s=4/ν_c=12/α_c=200, achieved
+    c = 2 (1.5 M → ~187 k → ~23 k); ν=2 14.99 s, ν=3 16.99 s (unsmoothed aggregation is not
+    level-independent — the cheapest V-cycle that converges wins); readouts identical
+    everywhere (Tmax 265.16 K, Rjc 0.0328).
+    *Flip criteria — all three pass, two of them BY CONSTRUCTION.* The coarsening floor
+    `kMgMinCoarseN = 30000` is deliberately far above any "coarse solve is cheap enough"
+    threshold: it is the ENGAGEMENT POLICY, so multigrid runs only where the sweep proves it
+    wins and every smaller solve takes the DEGENERATE branch, which records the #40 Chebyshev
+    sequence bit for bit. Consequently (1) 0.5 mm win 38 % ≥ 10 %; (2) no 1 mm regression —
+    the 1 mm ladder degenerates and is byte-identical, not merely non-regressed; (3) the
+    `gpu::plate_couple_parity` margin does NOT move: the fixtures degenerate and print the
+    exact cheb numbers 2.783e-4 / 5.694e-4 K, so the binding synthetic case keeps its 1.756×
+    headroom. **The margin watch recorded in the 2026-08-13 amendment therefore still applies
+    to the Chebyshev configuration, and is not further eaten by this change** — but it also
+    means any future lowering of the floor re-opens criteria (2) and (3) and must re-measure
+    both. The "no GPU-side ladder-tolerance lever exists" correction above stands unchanged.
+    `NATIVE_ENGINE_VERSION` → native-0.1.2 (audit-only). CPU engine, assembly, AssemblyCache
+    and all 43 goldens untouched; new gate `gpu::cg_mg` pins the achieved hierarchy shape and
+    the recorded dispatch count `c·(2ν+3)+ν_c+1` as gated facts.
 - **D-N7 Golden consumption:** ctest reads repo-root `validation/` via `CRYO_VALIDATION_DIR`
   (default wired by CMake); shared `native/tests/support/golden.{hpp,cpp}` owns JSON loading
   (nlohmann), tolerance comparators from the golden's metadata block, f64-array decoding, and

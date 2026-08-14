@@ -1,7 +1,9 @@
 // ============================================================================================
-// vk/cg_gpu.cpp — chunked GPU preconditioned CG per native/shaders/CG_KERNELS.md (default
-// preconditioner: Chebyshev–Jacobi at the frozen kChebDegree/kChebAlpha; CRYO_GPU_PRECOND
-// latches "jacobi" as the rollback/A-B reference).
+// vk/cg_gpu.cpp — chunked GPU preconditioned CG per native/shaders/CG_KERNELS.md. Default
+// preconditioner: the geometric-multigrid V-cycle at the frozen kMgNu/kMgAlphaS/kMgNuC/
+// kMgAlphaC constants, engaging only above kMgMinCoarseN unknowns; CRYO_GPU_PRECOND latches
+// "cheb" (the Chebyshev–Jacobi rollback reference, also what every degenerate/small problem
+// records) and "jacobi" (the original A/B reference).
 //
 // The engine makes ZERO CPU-side decisions inside a chunk (determinism invariant 4): one
 // command buffer holding K = 50 full CG iterations is recorded once per solve and resubmitted
@@ -9,8 +11,11 @@
 // feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the device.
 //
 // Sequencing (CG_KERNELS.md "Per-iteration sequencing", incl. the rz-rotation subtlety).
-// PRECOND-APPLY is mode-dependent, fixed at recording: Jacobi = the fused cg_precond_dot1;
-// Chebyshev = cg_cheb_init → (k−1)×cg_cheb_step → cg_cheb_dot1 (see recordPrecondApply):
+// PRECOND-APPLY is mode-dependent, fixed at recording (see recordPrecondApply):
+//   Jacobi     = the fused cg_precond_dot1                                        (1 dispatch)
+//   Chebyshev  = cg_cheb_init → (k−1)×cg_cheb_step → cg_cheb_dot1               (k+1 dispatches)
+//   Multigrid  = the design §7 V-cycle → cg_cheb_dot1        (c·(2ν+3) + ν_c + 1 dispatches)
+// A latched `mg` on a problem too small to coarsen records the Chebyshev sequence verbatim.
 //   init : cg_init_residual → PRECOND-APPLY → cg_dot2(mode 1, dstA=0 rz, dstB=5 rr)
 //          → cg_scalar(mode 2: SCAL[1] ← SCAL[0], so the first mode-1 β sees rz_init)
 //          → cg_update_p (β = 0 from the host SCAL upload ⇒ p = z) → rr copy-out.
@@ -267,26 +272,31 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   std::unique_ptr<GpuBackend> backend(new GpuBackend(std::move(ctx)));
 
   // Preconditioner latch — read the env EXACTLY ONCE, here, before any recording exists.
-  // "jacobi": rollback/A-B reference. "cheb": compiled defaults. "cheb:k=K,alpha=A": dev
-  // grammar for the #40 tuning sweep (K in [2, kChebMaxDegree], A in [4,64]). "mg": the
-  // geometric-multigrid V-cycle at its compiled defaults. "mg:l=…,nu=…,nuc=…,alphas=…,
-  // alphac=…,nmin=…": the design §8 sweep grammar (any key order, no duplicates). getenv is
-  // determinism-clean (CRYO_CG_VALIDATE precedent): the iterate sequence is a pure function
-  // of inputs + this construction-time latch, which the cross-process determinism gate
-  // inherits via the environment.
-  bool useCheb = true;  // compiled default: Chebyshev at the frozen (k, α); env overrides
+  // COMPILED DEFAULT (since 2026-08-14): "mg" at the frozen V-cycle constants. The env
+  // overrides: "jacobi" (the original rollback/A-B reference), "cheb" (the #40 Chebyshev path,
+  // now the rollback reference and still what every DEGENERATE mg arena records),
+  // "cheb:k=K,alpha=A" (the #40 dev grammar, K in [2, kChebMaxDegree], A in [4,64]), "mg"
+  // (explicitly the compiled defaults), and "mg:l=…,nu=…,nuc=…,alphas=…,alphac=…,nmin=…" (the
+  // design §8 sweep grammar; any key order, no duplicates). getenv is determinism-clean
+  // (CRYO_CG_VALIDATE precedent): the iterate sequence is a pure function of inputs + this
+  // construction-time latch, which the cross-process determinism gate inherits via the
+  // environment.
+  bool useCheb = true;
   int degree = kChebDegree;
   double alpha = kChebAlpha;
-  bool useMg = false;
-  MgGrammar mg{};  // in-class initializers ARE the compiled multigrid defaults
+  bool useMg = true;  // compiled default: the multigrid V-cycle at the frozen constants
+  MgGrammar mg{};     // in-class initializers ARE the compiled multigrid defaults
   std::string rejectedEnv;
   if (const char* env = std::getenv("CRYO_GPU_PRECOND")) {
     const std::string mode(env);
     int k = 0;
     double a = 0.0;
     bool accepted = true;
-    if (mode.empty() || mode == "jacobi" || mode == "cheb") {
-      useCheb = (mode != "jacobi");  // empty = unset = compiled default
+    if (mode.empty()) {
+      // Set-but-empty = unset = compiled default. Leave every default in place.
+    } else if (mode == "jacobi" || mode == "cheb") {
+      useMg = false;
+      useCheb = (mode != "jacobi");
     } else if (mode == "mg") {
       useMg = true;
     } else if (mode.compare(0, 3, "mg:") == 0) {
@@ -298,6 +308,7 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
       }
     } else if (std::sscanf(env, "cheb:k=%d,alpha=%lf", &k, &a) == 2 && k >= 2 &&
                k <= kChebMaxDegree && a >= 4.0 && a <= 64.0) {
+      useMg = false;
       useCheb = true;
       degree = k;
       alpha = a;
@@ -305,7 +316,7 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
       accepted = false;
     }
     if (!accepted) {
-      // A rejected value must be LOUD: since the compiled default flipped to Chebyshev, a
+      // A rejected value must be LOUD: the compiled default is now the multigrid V-cycle, so a
       // silently-dropped rollback attempt (CRYO_GPU_PRECOND=JACOBI, a trailing space from a
       // .bat wrapper, an out-of-range sweep point) would run the very preconditioner the
       // operator is trying to switch away from. describe() carries the same disclosure.
@@ -313,11 +324,11 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
                    "[cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='%s' (accepted: jacobi |"
                    " cheb | cheb:k=2..%d,alpha=4..64 | mg |"
                    " mg:l=1..%d,nu=1..%d,nuc=2..%d,alphas=2..64,alphac=4..4096,"
-                   "nmin=64..1000000000) — using the compiled default\n",
+                   "nmin=64..1000000000) — using the compiled default (mg)\n",
                    env, kChebMaxDegree, kMgMaxLevels, kMgMaxNu, kMgMaxNuC);
       rejectedEnv = mode;
-      useCheb = true;  // nothing partial survives a reject
-      useMg = false;
+      useMg = true;  // nothing partial survives a reject: back to the compiled default
+      useCheb = true;
       degree = kChebDegree;
       alpha = kChebAlpha;
       mg = MgGrammar{};

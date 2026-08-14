@@ -40,9 +40,18 @@ namespace cryo::conduction {
 // Coarsening stops when a level has ≤ kMgMinCoarseN unknowns or kMgMaxLevels is reached
 // (counting the fine level). Compile-time constants ⇒ the level count is a pure function of
 // the topology (the mg dev grammar's l=/nmin= knobs only CAP/raise these, latched at backend
-// construction). At 0.5 mm coupled (n ≈ 1.5 M): 1.5 M → ~187 k → ~23 k → ~2.9 k (3 coarse
-// levels); the 500 k perf slab: 62.5 k → 7.8 k → 977.
-inline constexpr int64_t kMgMinCoarseN = 4096;
+// construction).
+//
+// THE FLOOR IS ALSO THE ENGAGEMENT POLICY (frozen 2026-08-14 from the 0.5 mm coupled sweep;
+// see docs/design/gpu-multigrid-preconditioner.md §12). 30000 is far above what a "stop
+// coarsening, the coarse solve is cheap enough" threshold would need — it is chosen so that MG
+// engages ONLY where it demonstrably wins. At 0.5 mm coupled (n ≈ 1.5 M) it yields c = 2
+// (1.5 M → ~187 k → ~23 k) and 21.19 s → 13.14 s; below it, every small solve — the parity
+// fixtures, the 1 mm ladder, the determinism rigs — falls into the DEGENERATE branch and runs
+// the proven Chebyshev path byte-for-byte, so no small-problem regression and no parity-margin
+// movement is possible by construction. Raising the floor is how the sweep and the gates
+// control the achieved depth; lowering it re-exposes small problems to the V-cycle.
+inline constexpr int64_t kMgMinCoarseN = 30000;
 inline constexpr int kMgMaxLevels = 4;
 
 /// One level of the hierarchy. Level 0 (the fine level) carries only n/dims/parent — its

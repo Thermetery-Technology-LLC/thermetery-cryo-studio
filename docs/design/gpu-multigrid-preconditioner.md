@@ -36,12 +36,15 @@ ONE smoothing interval serves the whole hierarchy. nz 8–16 survives the l < 4 
   `parent_{l−1}` (n_{l−1}, never −1). Blocks are contiguous 2-intervals in every axis ⇒ every
   crossing edge lands in one of the six axis neighbors — no corner fill-in, the 6-slot table
   is closed at every level.
-- Level rule: coarsen while `n_l > kMgMinCoarseN (= 4096)` and level count `< kMgMaxLevels
-  (= 4)`. Compile-time constants; the dev grammar's `l=`/`nmin=` knobs (§8) only CAP the
+- Level rule: coarsen while `n_l > kMgMinCoarseN` and level count `< kMgMaxLevels (= 4)`.
+  Compile-time constants; the dev grammar's `l=`/`nmin=` knobs (§8) only CAP the
   count / raise the floor, latched at construction — the level count stays a pure function of
-  (topology, construction-time env). Expected shapes: 0.5 mm coupled 1.5 M → ~187 k → ~23 k →
+  (topology, construction-time env). **The design-time floor of 4096 was raised to 30000 when
+  the defaults were frozen — see §12; the shapes below are the 4096 ones and are kept as the
+  design's worked example.** Expected shapes at 4096: 0.5 mm coupled 1.5 M → ~187 k → ~23 k →
   ~2.9 k (c = 3); the 500 k perf slab 62.5 k → 7.8 k → 977 (c = 3); the 1 mm coupled run and
-  the 12 k determinism rig land at c = 1.
+  the 12 k determinism rig land at c = 1. At the SHIPPED floor of 30000 those become c = 2,
+  c = 2, and c = 0 (degenerate) respectively.
 - **Degenerate rule (review BLOCKER):** if the rule yields c = 0 coarse levels, the `mg`
   latch RECORDS THE PLAIN CHEBYSHEV PRECOND-APPLY (compiled cheb defaults) and allocates NO
   MG pools — never a zero-byte `vkCreateBuffer`, never a descriptor write for an unbacked
@@ -279,3 +282,50 @@ form in the gate (§9) so the recorded shape is a GATED FACT.
 5. Push-block growth: spec-guaranteed prefix compatibility (no validation layers on this box
    to double-check — the enforceable checks are the frozen-prefix rule and a post-growth
    `gpu::cg_determinism` byte compare of the unchanged cheb path).
+
+## 12. Sweep results + frozen defaults (2026-08-14)
+
+The §8 sweep ran on the 0.5 mm coupled solve-for (TITAN RTX; single run per configuration —
+NOT medians, so the ranking is the signal and sub-second gaps are not). Reference: cheb k=3/α=30
+at **21.19 s**.
+
+| configuration | wall | note |
+|---|---|---|
+| cheb k=3 α=30 (previous default) | 21.19 s | reference |
+| **mg ν=1, α_s=4, ν_c=12, α_c=200, nmin=30000** | **13.14 s** | **frozen winner — 38 % wall win, c = 2 (1.5 M → ~187 k → ~23 k)** |
+| mg ν=2 (same otherwise) | 14.99 s | |
+| mg ν=3 (same otherwise) | 16.99 s | |
+| mg ν=1, α_s / ν_c / α_c variants | 13.3–13.4 s | all within noise of the winner |
+
+**Levels resolved first, then ν, then the coarsest run** — the §8 order. The ν result is the
+informative one and it matches risk item 3: with unsmoothed aggregation the V-cycle is NOT
+level-independent, so extra pre/post smoothing costs more traffic than the iteration count it
+buys back. The cheapest V-cycle that still converges wins. α_s, ν_c and α_c turned out to be
+flat at ν = 1, so they keep their design defaults (4 / 12 / 200) rather than being re-frozen on
+noise.
+
+**Readouts identical across every configuration** (Tmax 265.16 K, Rjc 0.0328) — the win is pure
+iteration count, not a different answer.
+
+**Flip criteria (§8) — all three pass:**
+
+1. ≥ 10 % coupled 0.5 mm wall win — **38 %**.
+2. No > 5 % regression at 1 mm — satisfied **by construction**: at `nmin = 30000` the 1 mm run
+   (and every parity fixture, and every determinism rig) falls into the DEGENERATE branch and
+   records the identical Chebyshev sequence, so those paths are byte-unchanged, not merely
+   non-regressed.
+3. `gpu::plate_couple_parity` headroom ≥ 1.5× on every case — the fixtures degenerate, so the
+   printed numbers are the exact cheb numbers `2.783e-04` / `5.694e-04` K, i.e. **1.756×** on the
+   binding case, unchanged from the pre-flip margin. The criterion passes by construction.
+
+**Frozen constants.** `kMgNu = 1`, `kMgAlphaS = 4.0`, `kMgNuC = 12`, `kMgAlphaC = 200.0`
+(`vk/cg_gpu.hpp`); `kMgMinCoarseN = 30000`, `kMgMaxLevels = 4` (`mg_hierarchy.hpp`).
+
+**The floor is the engagement policy.** 30000 is far above what "the coarse solve is cheap
+enough now" would require. It is chosen so multigrid engages ONLY where the sweep proves it
+wins, which is what turns criteria (2) and (3) from measurements into structural guarantees:
+below the floor the engine runs the Chebyshev path that shipped in #40, bit for bit. Lowering
+the floor re-exposes small problems to the V-cycle and re-opens both criteria.
+
+`NATIVE_ENGINE_VERSION` → `native-0.1.2` (audit-only; the CPU engine and every golden are
+untouched, and nothing regenerates from the constant).

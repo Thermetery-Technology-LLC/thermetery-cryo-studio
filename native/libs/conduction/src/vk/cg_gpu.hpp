@@ -2,13 +2,19 @@
 // vk/cg_gpu.hpp — the N1.3 chunked GPU PCG engine (D-N6) behind the ConductionBackend surface.
 //
 // Implements CG_KERNELS.md exactly: one kNumBindings-binding descriptor set written once per
-// arena, host SCAL init (CG scalars + the Chebyshev coefficients), the documented init
+// arena, host SCAL init (CG scalars + the Chebyshev coefficient runs), the documented init
 // sequence (cg_scalar mode 2 rotate), a PRE-RECORDED K = 50-iteration command buffer
 // resubmitted between 8-byte SCAL[rr] readbacks, fixed dispatch shapes (1024×256
 // elementwise/partials, 1 workgroup cg_dot2, 1×1 cg_scalar), and the final cg_true_residual
-// honest-report pass. The preconditioner (default Chebyshev–Jacobi k=3/α=30; CRYO_GPU_PRECOND
-// overrides) is LATCHED at construction, so the iterate sequence stays a pure function of
-// (problem inputs, construction-time env) — see CG_KERNELS.md's Chebyshev section.
+// honest-report pass. The preconditioner is LATCHED at construction, so the iterate sequence
+// stays a pure function of (problem inputs, construction-time env):
+//   * DEFAULT (2026-08-14): the geometric-multigrid V-cycle at the frozen ν=1/α_s=4/ν_c=12/
+//     α_c=200 constants over a hierarchy that only forms above kMgMinCoarseN = 30000 unknowns
+//     — see CG_KERNELS.md's multigrid section and docs/design/gpu-multigrid-preconditioner.md;
+//   * DEGENERATE mg (a problem too small to coarsen) records the Chebyshev apply below —
+//     which is also what every small solve, parity fixture and determinism rig runs;
+//   * CRYO_GPU_PRECOND=cheb — the #40 Chebyshev–Jacobi k=3/α=30 path, the rollback reference;
+//   * CRYO_GPU_PRECOND=jacobi — the original fused Jacobi apply, the A/B reference.
 //
 // Convergence semantics vs the CPU engine (cg_cpu.cpp) — DOCUMENTED QUANTIZATION:
 //   * The exit formula is the CPU's: relRes = sqrt(r·r)/‖b‖ ≤ tolerance, with ‖b‖ computed
@@ -57,24 +63,34 @@ namespace vk {
 inline constexpr int64_t kChunkIterations = 50;
 
 // Compiled Chebyshev–Jacobi defaults, frozen 2026-08-13 from the k×α tuning sweep (rationale
-// + sweep summary above fillChebCoefficients in cg_gpu.cpp). kChebMaxDegree bounds the
-// CRYO_GPU_PRECOND dev grammar and is statically tied to the 16-double SCAL layout
-// (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or neither.
+// + sweep summary above fillChebCoefficients in cg_gpu.cpp). Superseded as the DEFAULT by the
+// multigrid V-cycle below on 2026-08-14, but still load-bearing: these are the constants
+// `CRYO_GPU_PRECOND=cheb` selects AND the ones every DEGENERATE multigrid arena records.
+// kChebMaxDegree bounds the CRYO_GPU_PRECOND dev grammar and is statically tied to the SCAL
+// layout's base-7 region (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or
+// neither.
 inline constexpr int kChebDegree = 3;
 inline constexpr double kChebLambdaMax = 2.0;
 inline constexpr double kChebAlpha = 30.0;
 inline constexpr int kChebMaxDegree = 4;
 
-// Compiled geometric-multigrid defaults (docs/design/gpu-multigrid-preconditioner.md §4).
-// SMOOTHING levels 0..c−1 run a fixed-count Chebyshev polynomial of degree ν = kMgNu over
-// [λmax/α_s, λmax] with λmax = 2 exact at EVERY level (design §3(c) — the Gershgorin bound is
-// estimation-free and level-independent under full coarsening), α_s = kMgAlphaS. The COARSEST
-// level runs its own WIDE-interval run (α_c = kMgAlphaC, degree ν_c = kMgNuC): there the
-// polynomial is an approximate inverse, not a smoother, and widening the interval buys an
+// Compiled geometric-multigrid defaults — the DEFAULT preconditioner since 2026-08-14
+// (docs/design/gpu-multigrid-preconditioner.md §4 for the math, §12 for the sweep that froze
+// these). SMOOTHING levels 0..c−1 run a fixed-count Chebyshev polynomial of degree ν = kMgNu
+// over [λmax/α_s, λmax] with λmax = 2 exact at EVERY level (design §3(c) — the Gershgorin
+// bound is estimation-free and level-independent under full coarsening), α_s = kMgAlphaS. The
+// COARSEST level runs its own WIDE-interval run (α_c = kMgAlphaC, degree ν_c = kMgNuC): there
+// the polynomial is an approximate inverse, not a smoother, and widening the interval buys an
 // order of magnitude more low-mode removal for the same dispatch count. kMgMaxNu/kMgMaxNuC
 // bound the CRYO_GPU_PRECOND "mg:" dev grammar and are statically tied to the 48-double SCAL
 // layout (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or neither.
-inline constexpr int kMgNu = 2;
+//
+// ν = 1 won the 0.5 mm coupled sweep outright (13.14 s vs 14.99 s at ν = 2 and 16.99 s at
+// ν = 3): with unsmoothed aggregation the extra pre/post dispatches cost more traffic than the
+// iteration count they buy back, so the cheapest V-cycle that still converges is the fastest.
+// The coarsening FLOOR that decides where MG engages at all lives with the hierarchy
+// (kMgMinCoarseN in mg_hierarchy.hpp) — see the policy note there.
+inline constexpr int kMgNu = 1;
 inline constexpr int kMgNuC = 12;
 inline constexpr int kMgMaxNu = 3;
 inline constexpr int kMgMaxNuC = 16;
@@ -210,11 +226,13 @@ class GpuBackend final : public ConductionBackend {
   bool arenaFreshlyBuilt_{false};  ///< this solve must use initFullCb (NB not yet uploaded).
 
   /// Preconditioner mode, latched ONCE in makeGpuBackend() from CRYO_GPU_PRECOND ("jacobi" |
-  /// "cheb" | dev grammar "cheb:k=K,alpha=A") — arena recording reads only these members, so
-  /// the iterate sequence stays a pure function of (problem inputs, construction-time env).
-  /// In-class values mirror the compiled default (cheb at the frozen constants above), so a
-  /// hypothetical construction path that skipped the latch could not silently diverge from
-  /// the documented default; makeGpuBackend() always overwrites them anyway.
+  /// "cheb" | "cheb:k=K,alpha=A" | "mg" | "mg:…") — arena recording reads only these members,
+  /// so the iterate sequence stays a pure function of (problem inputs, construction-time env).
+  /// In-class values mirror the compiled default (the multigrid V-cycle at the frozen constants
+  /// above), so a hypothetical construction path that skipped the latch could not silently
+  /// diverge from the documented default; makeGpuBackend() always overwrites them anyway.
+  /// useCheb_ additionally selects what a DEGENERATE mg arena records, which is why it stays
+  /// true under the mg default.
   bool useCheb_{true};
   int chebDegree_{kChebDegree};
   double chebAlpha_{kChebAlpha};
@@ -222,7 +240,7 @@ class GpuBackend final : public ConductionBackend {
   /// the recorded PRECOND-APPLY is the §7 V-cycle and useCheb_ is irrelevant — the recording
   /// dispatches on useMg_ FIRST. Level count stays a pure function of (topology, these latched
   /// thresholds): mgLevelCap_ CAPS the total level count, mgMinCoarseN_ is the coarsening floor.
-  bool useMg_{false};
+  bool useMg_{true};
   int mgNu_{kMgNu};
   int mgNuC_{kMgNuC};
   double mgAlphaS_{kMgAlphaS};
@@ -233,7 +251,7 @@ class GpuBackend final : public ConductionBackend {
   /// mode ensureArena() APPENDS the degenerate disclosure once, at recording time, because the
   /// ACHIEVED coarse-level count is not known until the hierarchy is built (the achieved shape
   /// itself rides in GpuSolveStats::mgLevels/mgLevelN, which describe() cannot carry).
-  std::string precondDesc_{"cheb k=3 a=30"};
+  std::string precondDesc_{"mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000"};
   GpuSolveStats stats_;
 };
 

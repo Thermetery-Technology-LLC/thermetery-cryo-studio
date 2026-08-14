@@ -12,8 +12,11 @@
 // Everything is f64 internally (double). The solver is a matrix-free preconditioned CG on a
 // 7-point finite-volume stencil over a uniform voxel grid (uniform material k, uniform dx).
 // The CPU engine is Jacobi-preconditioned (matching fdm.ts, the tolerance-compared
-// reference); the GPU engine defaults to a Chebyshev–Jacobi polynomial preconditioner
-// (CG_KERNELS.md Chebyshev section; CRYO_GPU_PRECOND latches the mode at construction).
+// reference); the GPU engine defaults to a geometric-multigrid V-cycle preconditioner that
+// engages only above a compiled unknown-count floor, falling back to the Chebyshev–Jacobi
+// polynomial below it (CG_KERNELS.md multigrid + Chebyshev sections; CRYO_GPU_PRECOND latches
+// the mode at construction). All of this is GPU-internal: the cross-backend contract is the
+// tolerance band, never an iterate-by-iterate match.
 //
 // Determinism (D-N5): the result is a pure function of the ConductionProblem — it is
 // byte-identical regardless of `threadCount`. `threadCount` steers ONLY how the parallel-for

@@ -3,7 +3,8 @@
 #
 # cryo_conduction: STATIC lib. Assembly (fdm.ts front-half port), the void/face collection
 # (voxelize.ts ports), the deterministic threaded Jacobi-PCG (D-N5), and — when CRYO_BUILD_GPU
-# — the chunked GPU PCG (shaders/CG_KERNELS.md; Chebyshev–Jacobi-preconditioned by default)
+# — the chunked GPU PCG (shaders/CG_KERNELS.md; geometric-multigrid-preconditioned by default,
+# Chebyshev–Jacobi below the coarsening floor and on the CRYO_GPU_PRECOND rollback path)
 # with the makeConductionBackend() degradation ladder. Public surface is include/cryo/conduction.hpp (no Vulkan types leak: GpuFieldHandle
 # stays opaque there). Strict warnings + deterministic FP everywhere except the vendored VMA
 # implementation TU (third-party warning policy).
