@@ -3,6 +3,8 @@
 // ============================================================================================
 #include "cryo/app/plate_material.hpp"
 
+#include <cmath>
+
 namespace cryo::app {
 
 PlateMaterialKind plateMaterialKind(const cryo::PlateMaterial& material) {
@@ -24,6 +26,27 @@ cryo::PlateMaterial plateMaterialForKind(PlateMaterialKind kind, double currentC
     case PlateMaterialKind::Custom: return cryo::PlateMaterial{"Custom", currentConductivity};
   }
   return cryo::PlateMaterial{"Custom", currentConductivity};
+}
+
+cryo::PlateMaterial materialWithPresetThermalMass(cryo::PlateMaterial material) {
+  // Only a material that carries NEITHER field is an unresolved catalog reference; one set field
+  // is a deliberate user value (see the header).
+  if (material.density.has_value() || material.cp.has_value()) return material;
+  const PlateMaterialKind kind = plateMaterialKind(material);
+  if (kind == PlateMaterialKind::Custom) return material;
+  // ONLY density/cp are copied out of the preset record — `material`'s own name/k are returned
+  // untouched (a preset kind ignores the conductivity argument anyway).
+  const cryo::PlateMaterial preset = plateMaterialForKind(kind, material.k);
+  material.density = preset.density;
+  material.cp = preset.cp;
+  return material;
+}
+
+bool materialTransientCapable(const cryo::PlateMaterial& material) {
+  const cryo::PlateMaterial resolved = materialWithPresetThermalMass(material);
+  return resolved.density.has_value() && std::isfinite(*resolved.density) &&
+         *resolved.density > 0 && resolved.cp.has_value() && std::isfinite(*resolved.cp) &&
+         *resolved.cp > 0;
 }
 
 }  // namespace cryo::app

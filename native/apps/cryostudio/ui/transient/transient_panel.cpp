@@ -12,6 +12,7 @@
 #include <cmath>
 #include <string>
 
+#include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution for the run gate
 #include "cryo/app/units.hpp"
 #include "ui/platelab/plate_panel_widgets.hpp"
 #include "ui/ui_scale.hpp"
@@ -156,8 +157,12 @@ void drawTransientControls(cryo::app::AppState& st, TransientUiState& ui,
   // --- Run / CANCEL + progress -------------------------------------------------------------
   const bool hasMesh = st.plate.mesh != nullptr;
   const bool hasLoad = !st.plate.load.sources.empty();
-  const bool matCapable =
-      st.plate.material.density.has_value() && st.plate.material.cp.has_value();
+  // E9 (D-E9-6) catalog resolution — NOT a raw density/cp presence check: the store default and
+  // every design that merely REFERENCES a preset (`{"name":"Copper","k":390}`) carry no
+  // density/cp, and before this predicate the only way to populate them was a material-combo
+  // round-trip (Custom… → Copper). materialTransientCapable resolves the preset the same way the
+  // combo does; a truly custom material without both still fails the gate below.
+  const bool matCapable = cryo::app::materialTransientCapable(st.plate.material);
   // [QW-6] the store already holds the saved design's mesh name — the no-mesh reason names it.
   const TransientRunGate gate = transientRunGate(d, hasMesh, hasLoad, matCapable, live.running,
                                                  st.plate.expectedMeshName);

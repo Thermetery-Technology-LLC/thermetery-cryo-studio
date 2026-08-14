@@ -351,8 +351,19 @@ PlateControlTransition reducePlateControlIntent(const PlateControlSnapshot& curr
   PlateControlTransition transition{current, false, false};
   if (intent.materialKind.has_value() &&
       cryo::app::plateMaterialKind(transition.next.material) != *intent.materialKind) {
+    // E9/α (D-E9-6): switching to Custom carries the OUTGOING material's transient mass fields
+    // over, resolving a preset reference first — the same carry-over `plateMaterialForKind`
+    // already performs for k, and what makes the read-only preset density/cp fields in the
+    // Material section lossless (picking Custom… is the app's edit affordance for a preset
+    // value). A preset PICK keeps its own catalog values verbatim.
+    const cryo::PlateMaterial outgoing =
+        cryo::app::materialWithPresetThermalMass(transition.next.material);
     transition.next.material = cryo::app::plateMaterialForKind(
         *intent.materialKind, transition.next.material.k);
+    if (*intent.materialKind == cryo::app::PlateMaterialKind::Custom) {
+      transition.next.material.density = outgoing.density;
+      transition.next.material.cp = outgoing.cp;
+    }
     transition.changed = true;
     transition.structureChanged = true;
   }

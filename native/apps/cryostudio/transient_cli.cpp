@@ -23,6 +23,7 @@
 #include "bath_fluids.hpp"  // cryo::plate::bathFluidUsesTable
 #include "cli_options.hpp"
 #include "cryo/app/app_state.hpp"
+#include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution at the transient seam
 #include "cryo/conduction.hpp"
 #include "cryo/plate/design_lower.hpp"  // kSampleMeshName
 #include "cryo/plate/sample.hpp"        // generateSamplePlate
@@ -791,6 +792,11 @@ int runTransientCommand(const Options& opts) {
 
   cryo::plate::TransientInput tin;
   tin.plate = plateRun->input;
+  // E9 (D-E9-6) catalog resolution, TRANSIENT SEAM ONLY — the twin of the windowed shell's Run
+  // (window_app.cpp), so the two seams cannot drift (the lowerTransientSpec discipline). A design
+  // whose material merely REFERENCES a preset marches; one that carries neither density/cp nor a
+  // preset identity still hits TRANSIENT_MATERIAL_INCAPABLE inside buildMarchContext.
+  tin.plate.material = cryo::app::materialWithPresetThermalMass(tin.plate.material);
   tin.profiles = lowerTransientProfiles(app.plate.transientProfiles);
 
   // Optional GPU backend for the CPU-vs-GPU tolerance comparison (skip-not-fail when absent).

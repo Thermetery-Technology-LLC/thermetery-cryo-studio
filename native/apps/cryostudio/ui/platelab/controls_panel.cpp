@@ -388,12 +388,47 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
       ImGui::EndCombo();
     }
     ImGui::PopID();
-    if (matKind == PlateMaterialKind::Custom) {
+    const bool customMaterial = matKind == PlateMaterialKind::Custom;
+    if (customMaterial) {
       if (auto v = plateNumberField(ui, "Custom thermal conductivity", plate.material.k, 1,
                                     0.1, 3000.0, "W/(m·K)")) {
-        plate.material = cryo::app::plateMaterialForKind(PlateMaterialKind::Custom, *v);
+        cryo::PlateMaterial next =
+            cryo::app::plateMaterialForKind(PlateMaterialKind::Custom, *v);
+        // plateMaterialForKind builds a BARE Custom record (D-E9-6: no density/cp). Carry the
+        // transient mass fields through a k edit — they are independent inputs, not a function
+        // of k, and dropping them here would silently un-march a custom material.
+        next.density = plate.material.density;
+        next.cp = plate.material.cp;
+        plate.material = std::move(next);
         inputChanged = true;
       }
+    }
+    // ---- E9/α (D-E9-6) transient mass fields ----
+    // ρcp = density·cp feeds the D-E9-3 mass term; both are transient-ONLY (the steady solve
+    // reads material.k alone). Under a preset they show that preset's 300 K catalog values —
+    // exactly what the march resolves via materialWithPresetThermalMass — read-only, which is the
+    // idiom the k field already uses (a preset is never edited in place; Custom… is where you
+    // edit, and switching carries the values over). Under Custom they are editable and
+    // canonical-absent at 0, the R″/TIM1/TIM2 idiom.
+    {
+      const cryo::PlateMaterial shown = cryo::app::materialWithPresetThermalMass(plate.material);
+      const char* presetTitle =
+          customMaterial ? nullptr : "300 K preset value — pick Custom… to edit";
+      mutedText("density");
+      if (auto v = plateNumberField(ui, "Material density", shown.density.value_or(0.0), 1, 0.0,
+                                    std::nullopt, "kg/m³", !customMaterial, -1.0f, presetTitle)) {
+        plate.material.density = *v > 0.0 ? std::optional<double>(*v) : std::nullopt;
+        inputChanged = true;
+      }
+      mutedText("cp");
+      if (auto v = plateNumberField(ui, "Material cp", shown.cp.value_or(0.0), 1, 0.0,
+                                    std::nullopt, "J/(kg·K)", !customMaterial, -1.0f,
+                                    presetTitle)) {
+        plate.material.cp = *v > 0.0 ? std::optional<double>(*v) : std::nullopt;
+        inputChanged = true;
+      }
+      hintText(customMaterial ? "transient mass ρcp = density · cp; 0 = unset (steady-only)"
+                              : "transient mass ρcp = density · cp; 300 K preset values");
     }
   }
 

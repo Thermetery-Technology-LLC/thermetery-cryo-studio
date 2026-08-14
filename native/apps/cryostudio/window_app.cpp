@@ -69,6 +69,7 @@
 
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"      // cryo::app::demos / findDemo (canned demo designs)
+#include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution at the transient seam
 
 #ifdef _WIN32
 #include <direct.h>  // _mkdir
@@ -768,6 +769,13 @@ cryostudio::ui::TransientController makeTransientController(ShellState& st) {
     st.app.plate.transient = cryostudio::ui::transientConfigFromDraft(st.transient.spec);
     cryo::plate::TransientInput tin;
     tin.plate = std::move(*input);
+    // E9 (D-E9-6) catalog resolution, TRANSIENT SEAM ONLY (the twin of transient_cli's line):
+    // a material that merely REFERENCES a preset adopts that preset's 300 K ρcp here, so a march
+    // needs no material-combo round-trip. Deliberately NOT in AppState::plateInput() — density/cp
+    // are transient-only inputs (the steady solve reads material.k alone), and the steady input
+    // is byte-compared against cryo::plate::lowerDesign's in --check-input-vs-lower, which reads
+    // the design file with no catalog knowledge.
+    tin.plate.material = cryo::app::materialWithPresetThermalMass(tin.plate.material);
     tin.profiles = cryostudio::lowerTransientProfiles(st.app.plate.transientProfiles);
     cryo::plate::TransientSpec spec = cryostudio::lowerTransientSpec(*st.app.plate.transient);
     ShellState::TransientRunState& run = st.transientRun;

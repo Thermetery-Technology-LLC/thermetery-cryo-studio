@@ -37,6 +37,7 @@
 #include "cryo/app/app_state.hpp"
 #include "cryo/app/demos.hpp"
 #include "cryo/app/graph_types.hpp"
+#include "cryo/app/plate_material.hpp"  // E9 (D-E9-6) catalog resolution / run-gate predicate
 #include "cryo/plate/sample.hpp"    // makeBoxMesh — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/simulate.hpp"  // simulatePlate — v0.5 flooded-pool apply-to-loop real run
 #include "cryo/plate/voxelize.hpp"  // MAX_STRUCTURAL_CELLS — pins the D-V4-2 reader saturation
@@ -1281,6 +1282,81 @@ void runPlatePhases() {
     check(rBad.ok && s4.plate.material.name == "Copper" && s4.plate.material.k == 390 &&
               !s4.plate.material.density.has_value(),
           "E9 (D-E9-6): wrong-typed density drops the WHOLE material field (default kept)");
+  }
+  // E9/α (D-E9-6) CATALOG RESOLUTION — the transient run gate is satisfied from EVERY path that
+  // establishes a preset material, with NO material-combo round-trip (the reported MAJOR: only
+  // plateMaterialForKind, i.e. the combo handler, ever wrote density/cp, so a fresh app or a
+  // loaded design showing "Copper" could not march). The store stays density/cp-free (D-E9-6's
+  // byte-identity rule is preserved verbatim, re-pinned below) — resolution happens at the
+  // transient seam and in the run gate via materialTransientCapable.
+  {
+    // 1. App start: the default material, untouched, marches.
+    AppState fresh;
+    check(fresh.plate.material.name == "Copper" && fresh.plate.material.k == 390,
+          "E9 resolution: the store default is still the bare {Copper, 390} reference");
+    check(!fresh.plate.material.density.has_value() && !fresh.plate.material.cp.has_value(),
+          "E9 resolution: the store default stays density/cp-free (D-E9-6 documents unchanged)");
+    check(materialTransientCapable(fresh.plate.material),
+          "E9 resolution: a FRESH app start is transient-capable (no combo round-trip)");
+
+    // 2. Design load: a saved design carrying only name+k (every pre-E9 design) marches, and the
+    //    document is NOT rewritten by the adoption — an unvisited load still serializes verbatim.
+    const std::string presetDesign =
+        R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+        R"("plate":{"material":{"name":"Copper","k":390}}})";
+    AppState loaded;
+    check(loaded.loadDesign(presetDesign).ok, "E9 resolution: preset-material design loads");
+    check(!loaded.plate.material.density.has_value() && !loaded.plate.material.cp.has_value(),
+          "E9 resolution: load does not write density/cp into the store");
+    check(materialTransientCapable(loaded.plate.material),
+          "E9 resolution: a design REFERENCING a preset is transient-capable on load");
+    check(loaded.serializeDesign().find("\"density\"") == std::string::npos,
+          "E9 resolution: re-serializing that design emits no density key (byte-stable)");
+    AppState loadedAl;
+    check(loadedAl
+              .loadDesign(R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+                          R"("plate":{"material":{"name":"Aluminum 6061","k":167}}})")
+              .ok,
+          "E9 resolution: aluminum-preset design loads");
+    check(materialTransientCapable(loadedAl.plate.material),
+          "E9 resolution: an Aluminum reference is transient-capable on load");
+
+    // 3. A truly custom material is untouched and stays incapable (the gate keeps its message).
+    AppState custom;
+    check(custom
+              .loadDesign(R"({"version":5,"app":"cryo-studio","nodes":[],"edges":[],)"
+                          R"("plate":{"material":{"name":"Weirdium","k":390}}})")
+              .ok,
+          "E9 resolution: k-only custom design loads");
+    check(!materialTransientCapable(custom.plate.material),
+          "E9 resolution: a k-only CUSTOM material is NOT transient-capable");
+
+    // 4. Plate DESIGN PRESETS (loadPlateDesignPreset seeds `plate.material = preset->material`,
+    //    another bare preset reference) march too.
+    for (const PlateDesignPreset& preset : plateDesignPresets()) {
+      check(materialTransientCapable(preset.material),
+            "E9 resolution: design preset '" + preset.id + "' has a transient-capable material");
+    }
+    check(!plateDesignPresets().empty(), "E9 resolution: design presets exist to check");
+    if (!plateDesignPresets().empty()) {
+      AppState presetState;
+      presetState.loadPlateDesignPreset(plateDesignPresets().front().id);
+      check(materialTransientCapable(presetState.plate.material),
+            "E9 resolution: loadPlateDesignPreset leaves a transient-capable material");
+    }
+
+    // 5. STEADY PATH UNAFFECTED: plateInput() — the input byte-compared against
+    //    cryo::plate::lowerDesign's in --check-input-vs-lower — carries the material verbatim.
+    //    (The steady solve reads material.k alone; density/cp are transient-only inputs.)
+    AppState steady;
+    check(steady.loadDesign(presetDesign).ok, "E9 resolution: steady-path fixture loads");
+    auto mesh = std::make_shared<TriangleMesh>();
+    mesh->positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    steady.setPlateMesh(mesh, std::string("plate.stl"));
+    const std::optional<PlateSimInput> in = steady.plateInput();
+    check(in.has_value() && in->material.name == "Copper" && in->material.k == 390 &&
+              !in->material.density.has_value() && !in->material.cp.has_value(),
+          "E9 resolution: the STEADY plate input is byte-unchanged (no drive-by density/cp)");
   }
   // E9/α (D-E9-7/12): the transient spec block + per-source powerProfile round-trip through
   // serializeDesign → loadDesign; absent ⇒ no key (byte-stable for pre-E9 designs); load is

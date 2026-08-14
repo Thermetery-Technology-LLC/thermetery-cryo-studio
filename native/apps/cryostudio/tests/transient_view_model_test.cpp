@@ -9,6 +9,8 @@
 #include <iostream>
 #include <string>
 
+#include "cryo/app/plate_material.hpp"  // E9 (D-E9-6): the run gate's capability predicate
+
 namespace {
 int failures = 0;
 void check(bool cond, const std::string& msg) {
@@ -381,6 +383,32 @@ int main() {
     check(nomat.reasons.size() == 1 &&
               nomat.reasons[0].find("Plate sim") != std::string::npos,
           "gate: material reason deep-links Plate sim");
+
+    // E9/α (D-E9-6) catalog resolution — the reported MAJOR: the panel used to feed this gate a
+    // RAW `density.has_value() && cp.has_value()` check, so a preset established anywhere except
+    // the material combo (app start, design load, design presets) read as incapable and the only
+    // workaround was a Custom… → Copper round-trip. The panel now feeds
+    // cryo::app::materialTransientCapable, which resolves the preset reference; these pin the
+    // exact bools the panel computes, with NO combo interaction anywhere.
+    check(transientRunGate(d, true, true, cryo::app::materialTransientCapable({"Copper", 390}),
+                           false)
+              .canRun,
+          "gate: a bare {Copper,390} store material runs — no combo round-trip needed");
+    check(transientRunGate(d, true, true,
+                           cryo::app::materialTransientCapable({"Aluminum 6061", 167}), false)
+              .canRun,
+          "gate: a bare {Aluminum 6061,167} store material runs");
+    const TransientRunGate customGate = transientRunGate(
+        d, true, true, cryo::app::materialTransientCapable({"Weirdium", 390}), false);
+    check(!customGate.canRun && customGate.reasons.size() == 1 &&
+              customGate.reasons[0].find("density/cp") != std::string::npos,
+          "gate: a k-only custom material still blocks with the density/cp message");
+    check(transientRunGate(
+              d, true, true,
+              cryo::app::materialTransientCapable(cryo::PlateMaterial{"Weirdium", 390, 1.0, 2.0}),
+              false)
+              .canRun,
+          "gate: a custom material carrying BOTH fields runs");
   }
 
   // ---- scrubber resolution ----------------------------------------------------------------
