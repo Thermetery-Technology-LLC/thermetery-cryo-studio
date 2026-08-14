@@ -46,9 +46,37 @@ namespace {
 constexpr uint32_t kSlotRz = 0;
 constexpr uint32_t kSlotPq = 2;
 constexpr uint32_t kSlotRr = 5;
-constexpr VkDeviceSize kScalBytes = 8 * sizeof(double);
+constexpr VkDeviceSize kScalBytes = 16 * sizeof(double);  // [0..7] CG scalars, [8..15] Chebyshev
 constexpr VkDeviceSize kRrOffset = kSlotRr * sizeof(double);
 constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
+
+// ---- Chebyshev–Jacobi preconditioner constants (to be frozen after the tuning sweep) --------
+// λmax = 2 is the EXACT Gershgorin bound on D⁻¹A (diag ≥ G·deg, all off-diagonals −G):
+// estimation-free, never tuned. λmin = λmax/α only tunes efficiency, not correctness — the
+// Chebyshev polynomial is positive on all of (0, λmax] for every degree (see CG_KERNELS.md).
+constexpr int kChebDegree = 3;
+constexpr double kChebLambdaMax = 2.0;
+constexpr double kChebAlpha = 20.0;
+
+// Fill SCAL[8..15] with the k-step Chebyshev recurrence coefficients over [λmax/α, λmax]:
+// [8] = cInit = 1/θ; per stencil step j = 1..k−1: [7+2j] = c0_j = ρ_j·ρ_{j−1},
+// [8+2j] = c1_j = 2ρ_j/δ (the shader's SCAL[7+2·dstA]/[8+2·dstA]). Pure f64 function of
+// (degree, α) — identical bits every run, no data dependence.
+void fillChebCoefficients(double* scal, int degree, double alpha) {
+  const double lmax = kChebLambdaMax;
+  const double lmin = lmax / alpha;
+  const double theta = (lmax + lmin) / 2.0;
+  const double delta = (lmax - lmin) / 2.0;
+  const double sigma1 = theta / delta;
+  scal[8] = 1.0 / theta;
+  double rhoPrev = delta / theta;
+  for (int j = 1; j <= degree - 1; j++) {
+    const double rho = 1.0 / (2.0 * sigma1 - rhoPrev);
+    scal[7 + 2 * j] = rho * rhoPrev;
+    scal[8 + 2 * j] = 2.0 * rho / delta;
+    rhoPrev = rho;
+  }
+}
 
 // ‖a·b‖ with the CPU engine's fixed reduction shape (cg_cpu.cpp): exactly 256 contiguous
 // blocks of ceil(n/256), each summed sequentially in ascending index order, combined by the
@@ -216,7 +244,9 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     std::memcpy(base + 0 * vecBytes, A.x0.data(), vecBytes);
     std::memcpy(base + 1 * vecBytes, A.diag.data(), vecBytes);
     std::memcpy(base + 2 * vecBytes, A.b.data(), vecBytes);
-    const double scalInit[8] = {0, 0, 0, 0, 0, 0, A.G, 0};  // SCAL = {0,…,0, G, 0} (host init)
+    // SCAL = {0,…,0, G, 0} (the CG scalars, host init) + the Chebyshev coefficients [8..15].
+    double scalInit[16] = {0, 0, 0, 0, 0, 0, A.G, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    fillChebCoefficients(scalInit, kChebDegree, kChebAlpha);
     std::memcpy(base + 3 * vecBytes + nbBytes, scalInit, kScalBytes);
     // No-op on HOST_COHERENT types; required on non-coherent ones (VMA host-access flags
     // guarantee HOST_VISIBLE only).
@@ -369,6 +399,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
       !ctx.createDeviceBuffer(nbBytes, ar.NB, reason) ||
       !ctx.createDeviceBuffer(kPartBytes, ar.PART, reason) ||
       !ctx.createDeviceBuffer(kScalBytes, ar.SCAL, reason) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.CHEB, reason) ||
       !ctx.createHostBuffer(upBytes, /*forReadback=*/false, ar.upStaging, reason) ||
       !ctx.createHostBuffer(sizeof(double), /*forReadback=*/true, ar.rrStaging, reason) ||
       !ctx.createHostBuffer(vecBytes, /*forReadback=*/true, ar.xStaging, reason)) {
@@ -380,12 +411,13 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
   // The set's contents are read at SUBMIT time, so the pre-recorded command buffers below stay
   // valid for every solve of this arena (all referenced buffers persist with it).
   {
-    const VkBuffer bufs[10] = {ar.X.buffer,    ar.R.buffer, ar.Z.buffer,  ar.P.buffer,
-                               ar.Q.buffer,    ar.DIAG.buffer, ar.B.buffer, ar.NB.buffer,
-                               ar.PART.buffer, ar.SCAL.buffer};
-    VkDescriptorBufferInfo infos[10];
-    VkWriteDescriptorSet writes[10];
-    for (uint32_t i = 0; i < 10; i++) {
+    const VkBuffer bufs[kNumBindings] = {ar.X.buffer,    ar.R.buffer,    ar.Z.buffer,
+                                         ar.P.buffer,    ar.Q.buffer,    ar.DIAG.buffer,
+                                         ar.B.buffer,    ar.NB.buffer,   ar.PART.buffer,
+                                         ar.SCAL.buffer, ar.CHEB.buffer};
+    VkDescriptorBufferInfo infos[kNumBindings];
+    VkWriteDescriptorSet writes[kNumBindings];
+    for (uint32_t i = 0; i < kNumBindings; i++) {
       infos[i] = {bufs[i], 0, VK_WHOLE_SIZE};
       writes[i] = VkWriteDescriptorSet{};
       writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -395,7 +427,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
       writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[i].pBufferInfo = &infos[i];
     }
-    ctx.fn().vkUpdateDescriptorSets(ctx.device(), 10, writes, 0, nullptr);
+    ctx.fn().vkUpdateDescriptorSets(ctx.device(), kNumBindings, writes, 0, nullptr);
   }
 
   // ---- the NB staging region — filled ONCE; per-solve staging writes never touch it ----------
@@ -449,6 +481,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     ctx.fn().vkCmdFillBuffer(initCb, ar.P.buffer, 0, VK_WHOLE_SIZE, 0);
     ctx.fn().vkCmdFillBuffer(initCb, ar.Q.buffer, 0, VK_WHOLE_SIZE, 0);
     ctx.fn().vkCmdFillBuffer(initCb, ar.PART.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, ar.CHEB.buffer, 0, VK_WHOLE_SIZE, 0);
     fullBarrier(ctx, initCb);
 
     ctx.fn().vkCmdBindDescriptorSets(initCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
@@ -536,9 +569,9 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
 void GpuBackend::destroyArena() {
   const CgContext& ctx = *ctx_;
   ctx.fn().vkQueueWaitIdle(ctx.queue());
-  GpuBuffer* bufs[] = {&arena_.X,    &arena_.R,  &arena_.Z,    &arena_.P,
-                       &arena_.Q,    &arena_.DIAG, &arena_.B,  &arena_.NB,
-                       &arena_.PART, &arena_.SCAL, &arena_.upStaging,
+  GpuBuffer* bufs[] = {&arena_.X,    &arena_.R,    &arena_.Z,    &arena_.P,
+                       &arena_.Q,    &arena_.DIAG, &arena_.B,    &arena_.NB,
+                       &arena_.PART, &arena_.SCAL, &arena_.CHEB, &arena_.upStaging,
                        &arena_.rrStaging, &arena_.xStaging};
   for (GpuBuffer* b : bufs)
     if (b->buffer != VK_NULL_HANDLE) ctx.destroyBuffer(*b);

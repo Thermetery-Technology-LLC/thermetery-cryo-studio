@@ -38,7 +38,7 @@
 
 namespace cryo::conduction::vk {
 
-// The nine CG kernels, in a fixed order (indexes pipelines[] and the SPIR-V name table).
+// The CG kernels, in a fixed order (indexes pipelines[] and the SPIR-V name table).
 enum class CgKernel : int {
   InitResidual = 0,  // cg_init_residual.comp — r = b − A·x
   PrecondDot1,       // cg_precond_dot1.comp  — z = r/diag; PART ← {r·z, r·r}
@@ -49,9 +49,17 @@ enum class CgKernel : int {
   Scalar,            // cg_scalar.comp        — α/β/rotate (modes 0/1/2)
   UpdateXr,          // cg_update_xr.comp     — x += α·p; r −= α·q
   TrueResidual,      // cg_true_residual.comp — PART ← (b − A·x)² partials
+  ChebInit,          // cg_cheb_init.comp     — z1 = cInit·r/diag (stencil-free first step)
+  ChebStep,          // cg_cheb_step.comp     — fused stencil + three-term Chebyshev update
+  ChebDot1,          // cg_cheb_dot1.comp     — PART ← {r·z, r·r} over an existing z
   Count
 };
 inline constexpr int kCgKernelCount = static_cast<int>(CgKernel::Count);
+
+// Descriptor bindings 0..9 per the CG_KERNELS.md table, plus binding 10 = CHEB (the
+// Chebyshev recurrence's ping-pong partner of Z). ONE constant so the layout, pool,
+// descriptor writes, and arena stay in lockstep.
+inline constexpr uint32_t kNumBindings = 11;
 
 // Fixed dispatch shape (CG_KERNELS.md determinism invariant 1). Never derived from n.
 inline constexpr uint32_t kNGroups = 1024;    // elementwise/partial kernels: 1024 workgroups

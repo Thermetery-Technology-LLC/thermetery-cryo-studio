@@ -50,6 +50,7 @@ constexpr const char* kSpvNames[kCgKernelCount] = {
     "cg_init_residual.comp.spv", "cg_precond_dot1.comp.spv", "cg_dot2.comp.spv",
     "cg_update_p.comp.spv",      "cg_stencil.comp.spv",      "cg_dot1_pq.comp.spv",
     "cg_scalar.comp.spv",        "cg_update_xr.comp.spv",    "cg_true_residual.comp.spv",
+    "cg_cheb_init.comp.spv",     "cg_cheb_step.comp.spv",    "cg_cheb_dot1.comp.spv",
 };
 
 // Open the OS Vulkan loader once per process and hand out its vkGetInstanceProcAddr. The
@@ -355,8 +356,8 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
     return nullptr;
   }
 
-  // ---- descriptor set layout: the 10-binding CG_KERNELS.md table ----------------------------
-  std::array<VkDescriptorSetLayoutBinding, 10> bindings{};
+  // ---- descriptor set layout: the CG_KERNELS.md table (0..9) + CHEB (10) --------------------
+  std::array<VkDescriptorSetLayoutBinding, kNumBindings> bindings{};
   for (uint32_t i = 0; i < bindings.size(); i++) {
     bindings[i].binding = i;
     bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -421,8 +422,8 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
     }
   }
 
-  // ---- descriptor pool (one set, 10 storage buffers) -----------------------------------------
-  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10};
+  // ---- descriptor pool (one set, kNumBindings storage buffers) -------------------------------
+  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kNumBindings};
   VkDescriptorPoolCreateInfo dpci{};
   dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
   dpci.maxSets = 1;

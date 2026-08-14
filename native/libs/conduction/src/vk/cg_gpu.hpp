@@ -120,6 +120,7 @@ class GpuBackend final : public ConductionBackend {
     std::shared_ptr<const std::vector<int32_t>> topoTag;  ///< the A.nbTable snapshot.
     int64_t n{0};
     GpuBuffer X, R, Z, P, Q, DIAG, B, NB, PART, SCAL;
+    GpuBuffer CHEB;  ///< binding 10 — the Chebyshev recurrence's ping-pong partner of Z.
     GpuBuffer upStaging, rrStaging, xStaging;
     VkCommandBuffer initFullCb{VK_NULL_HANDLE};  ///< upload incl. NB — first solve of a topology.
     VkCommandBuffer initWarmCb{VK_NULL_HANDLE};  ///< upload excl. NB — subsequent solves.
