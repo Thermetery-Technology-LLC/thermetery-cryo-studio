@@ -1,0 +1,7 @@
+82: couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+82:   couple-sample-plate-r134a        |dT|inf=2.783e-04 K  dutyRel=8.701e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)
+82:   couple-sample-plate-synthetic    |dT|inf=5.694e-04 K  dutyRel=4.832e-06  mdotRel=4.991e-05  dPRel=4.125e-05  outer(gpu=11,cpu=11)
+# sha 633c381 | NVIDIA TITAN RTX | MG-default flip (E2 Part 3): both fixtures < kMgMinCoarseN=30000 so the mg
+# default DEGENERATES to the Chebyshev apply on them - numbers identical to the cheb latch BY CONSTRUCTION.
+# headroom vs 1e-3 gate: r134a 3.593x, synthetic 1.756x (unmoved by the flip).
+# A/B by latch: r134a jacobi 2.827e-04 -> cheb 2.783e-04 -> mg 2.783e-04; synth jacobi 2.474e-04 -> cheb 5.694e-04 -> mg 5.694e-04
