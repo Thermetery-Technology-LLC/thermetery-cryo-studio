@@ -34,6 +34,7 @@ if(CRYO_BUILD_GPU)
   cryo_thirdparty_warnings(cryo_vma_impl)
 
   target_sources(cryo_conduction PRIVATE
+    src/mg_hierarchy.cpp
     src/vk/context.cpp
     src/vk/cg_gpu.cpp)
   # PRIVATE: only the gpu ctests reach into src/vk/ headers (they link volk/vma themselves);
@@ -71,6 +72,17 @@ if(CRYO_BUILD_TESTS)
   cryo_add_conduction_test(conduction_assembly_cache_test tests/conduction_assembly_cache_test.cpp)
   add_test(NAME "cpu::conduction_assembly_cache" COMMAND conduction_assembly_cache_test)
   set_tests_properties("cpu::conduction_assembly_cache" PROPERTIES LABELS "cpu")
+
+  # GPU-multigrid hierarchy invariants (host-side, GPU-path-only consumer; mg_hierarchy.cpp is
+  # only compiled under CRYO_BUILD_GPU, so the test registers there too): dense Galerkin
+  # identity per level, direct-from-fine diag cross-check at depth, per-level Gershgorin bound
+  # with strict diag > 0, parent/child bijection, byte-deterministic rebuild — label cpu (no
+  # Vulkan anywhere in the hierarchy code; runs on every builder, GPU or not).
+  if(CRYO_BUILD_GPU)
+    cryo_add_conduction_test(conduction_mg_hierarchy_test tests/conduction_mg_hierarchy_test.cpp)
+    add_test(NAME "cpu::conduction_mg_hierarchy" COMMAND conduction_mg_hierarchy_test)
+    set_tests_properties("cpu::conduction_mg_hierarchy" PROPERTIES LABELS "cpu")
+  endif()
 
   # End-to-end golden parity vs plate-e0-sample-200w + faces cross-check vs voxelize goldens.
   cryo_add_conduction_test(conduction_golden_test tests/conduction_golden_test.cpp)

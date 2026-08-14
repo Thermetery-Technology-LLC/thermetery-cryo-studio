@@ -216,7 +216,11 @@ derivation > loadEngine.mjs.
     couple-sample-plate-synthetic 2.474e-4 → 5.694e-4 K — the one gate whose headroom the
     flip materially eats (4.0× → 1.76×); outer-iteration counts unchanged (12/12, 11/11).
     Watch this margin when re-tuning α, changing chunk K, or bringing up multigrid; if it
-    erodes further, tighten the GPU-side ladder tolerance — never widen the gate.
+    erodes further, re-tune the preconditioner configuration — never widen the gate.
+    (Corrected 2026-08-13: an earlier revision named "tighten the GPU-side ladder tolerance"
+    as the remedy, but no such GPU-only lever exists — the ladder tolerance is shared plate
+    code driving BOTH backends in the parity test, so changing it would move the CPU
+    goldens. The available levers are the preconditioner knobs themselves.)
     Recorded follow-ups: chunk K=25 (measured, separate change) and the geometric-multigrid
     phase (coarse hierarchy in AssemblyTopology; proceeds regardless of the Chebyshev margin
     per the 2026-08-13 user decision).
