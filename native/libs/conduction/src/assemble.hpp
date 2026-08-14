@@ -63,9 +63,10 @@ struct AssemblyTopology;
 /// Single-entry, thread-safe topology reuse across solves on one backend instance.
 ///
 /// assemble() here returns the byte-identical AssembledSystem the free function produces; when
-/// the grid shape, solid mask, and Robin cell set (including which faces carry h == 0) match
-/// the previous solve, the O(total)-grid topology passes (flood fill, renumbering, neighbor
-/// table) are skipped and only the O(n + faces) value half runs. Any Robin face with a
+/// the grid shape, solid mask, and Robin cell set (including which faces carry h·area == 0 —
+/// the product, so underflowed subnormal h keys like h == 0) match the previous solve, the
+/// O(total)-grid topology passes (flood fill, renumbering, neighbor table) are skipped and
+/// only the O(n + faces) value half runs. Any Robin face with a
 /// negative or non-finite h makes the problem uncacheable (component exclusion sums become
 /// sign-dependent) — such solves fall through to a full assembly and never populate the cache.
 ///

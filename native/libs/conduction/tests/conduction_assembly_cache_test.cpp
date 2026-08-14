@@ -161,6 +161,20 @@ int main() {
     checkSystemsEqual(got, assemble(p), "face dropped");
   }
   {
+    // Review finding: a subnormal h whose h·area product underflows to exactly 0.0 excludes
+    // like h == 0, so it must key like h == 0 — both directions of the transition are misses.
+    ConductionProblem sub = base;
+    sub.robin[3].h = 5e-320;  // area = 1e-6 ⇒ h·area < DBL_TRUE_MIN ⇒ exactly 0.0
+    AssembledSystem primed = cache.assemble(base);
+    AssembledSystem gotSub = cache.assemble(sub);
+    checkSystemsEqual(gotSub, assemble(sub), "subnormal h (product underflows)");
+    check(gotSub.nbTable.get() != primed.nbTable.get(), "subnormal h rebuilds topology");
+    AssembledSystem gotBack = cache.assemble(base);  // the review's exact scenario, reversed
+    checkSystemsEqual(gotBack, assemble(base), "normal h after subnormal prime");
+    check(gotBack.nbTable.get() != gotSub.nbTable.get(),
+          "returning to normal h rebuilds topology (no stale exclusion verdict)");
+  }
+  {
     ConductionProblem p = base;
     p.solid[static_cast<size_t>(10 + p.nx * 9 + p.nx * p.ny * 1)] = 0;
     AssembledSystem got = cache.assemble(p);

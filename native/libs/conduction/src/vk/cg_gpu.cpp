@@ -154,6 +154,13 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   sol.excludedSolidCells = A.excludedSolidCells;
   sol.excludedPower = A.excludedPower;
 
+  // Precondition (assemble() contract): a non-early-out system always carries its topology
+  // arrays. Self-check instead of a blind deref — a violation degrades to the CPU engine,
+  // whose entry guard mirrors this.
+  if (!A.active || !A.nbTable) {
+    reason = "assembled system is missing its topology arrays (active/nbTable)";
+    return false;
+  }
   if (n <= 0 || n > 100000000) {  // uint32 push-constant + 6n int32 table sanity bound
     reason = "active unknown count out of GPU range (n=" + std::to_string(n) + ")";
     return false;
@@ -224,10 +231,14 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     lastField_ = nullptr;
     GpuBuffer dst{};
     std::string copyReason;
-    if (!ctx.createDeviceBuffer(vecBytes, dst, copyReason)) return;
+    if (!ctx.createDeviceBuffer(vecBytes, dst, copyReason)) {
+      stats_.fieldPublishError = "field-handle buffer allocation failed: " + copyReason;
+      return;
+    }
     VkCommandBufferBeginInfo begin{};
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     if (ctx.fn().vkBeginCommandBuffer(ar.copyCb, &begin) != VK_SUCCESS) {
+      stats_.fieldPublishError = "field-handle copy: vkBeginCommandBuffer failed";
       GpuBuffer tmp = dst;
       ctx.destroyBuffer(tmp);
       return;
@@ -235,7 +246,10 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     VkBufferCopy c{0, 0, vecBytes};
     ctx.fn().vkCmdCopyBuffer(ar.copyCb, ar.X.buffer, dst.buffer, 1, &c);
     ctx.fn().vkEndCommandBuffer(ar.copyCb);
-    if (ctx.submitAndWait(ar.copyCb) != VK_SUCCESS) {
+    if (const VkResult cvr = ctx.submitAndWait(ar.copyCb); cvr != VK_SUCCESS) {
+      stats_.fieldPublishError =
+          "field-handle copy submit failed (VkResult " + std::to_string(static_cast<int>(cvr)) +
+          ")";
       GpuBuffer tmp = dst;
       ctx.destroyBuffer(tmp);
       return;

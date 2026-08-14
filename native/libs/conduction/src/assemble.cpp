@@ -50,7 +50,7 @@ struct AssemblyTopology {
   double dx{0.0};
   std::vector<uint8_t> solid;
   std::vector<int64_t> robinCells;  ///< f.cell per face, Robin order.
-  std::vector<uint8_t> robinHZero;  ///< f.h == 0.0 per face (an h that VANISHED moves topology).
+  std::vector<uint8_t> robinHZero;  ///< f.h·area == 0.0 per face (a VANISHED h moves topology).
   /// False ⇔ some f.h is negative or non-finite: component exclusion then depends on h
   /// magnitudes (sums can cancel), so the cell set alone is not a sound key.
   bool cacheable{true};
@@ -103,14 +103,19 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
   t.solid = solid;
   t.robinCells.reserve(robin.size());
   t.robinHZero.reserve(robin.size());
+  const double area = dx * dx;
   for (const auto& f : robin) {
     t.robinCells.push_back(f.cell);
-    t.robinHZero.push_back(f.h == 0.0 ? 1 : 0);
+    // The exclusion sums accumulate f.h * area, so THAT product's zero-ness is the key bit —
+    // a subnormal h whose product underflows to exactly 0.0 excludes just like h == 0
+    // (review finding: keying on the raw h literal missed the underflow case). With all
+    // terms >= 0, a per-cell sum is 0 iff every term is exactly 0, so the per-face pattern
+    // fully determines the component-exclusion verdict.
+    t.robinHZero.push_back(f.h * area == 0.0 ? 1 : 0);
     if (!(f.h >= 0.0)) t.cacheable = false;  // negative or NaN h
   }
 
   // --- per-cell Robin accumulation -----------------------------------------
-  const double area = dx * dx;
   std::unordered_map<int64_t, double> sumHA;  // cell → Σ h·A
   for (const auto& f : robin) sumHA[f.cell] += f.h * area;
   auto getHA = [&](int64_t cell) -> double {
@@ -315,18 +320,21 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
 }
 
 /// True ⇔ `t` was built from a problem with the same grid shape, solid mask, and Robin cell
-/// set (with the same h == 0 pattern, all h ≥ 0) — the exact inputs the topology half reads.
+/// set (with the same h·area == 0 pattern, all h ≥ 0) — the exact inputs the topology half
+/// reads. The zero test is on the PRODUCT (matching the exclusion sums), so a subnormal h
+/// whose h·area underflows to 0.0 keys the same as h == 0.
 bool topologyMatches(const AssemblyTopology& t, const ConductionProblem& problem) {
   if (!t.cacheable) return false;
   if (problem.nx != t.nx || problem.ny != t.ny || problem.nz != t.nz || problem.dx != t.dx)
     return false;
   const std::vector<RobinFace>& robin = problem.robin;
   if (robin.size() != t.robinCells.size()) return false;
+  const double area = problem.dx * problem.dx;  // dx already matched t.dx above
   for (size_t i = 0; i < robin.size(); i++) {
     const RobinFace& f = robin[i];
     if (f.cell != t.robinCells[i]) return false;
     if (!(f.h >= 0.0)) return false;  // negative/NaN h: exclusion sums become h-dependent
-    if ((f.h == 0.0) != (t.robinHZero[i] != 0)) return false;
+    if ((f.h * area == 0.0) != (t.robinHZero[i] != 0)) return false;
   }
   if (problem.solid.size() != t.solid.size()) return false;
   if (!std::equal(t.solid.begin(), t.solid.end(), problem.solid.begin())) return false;

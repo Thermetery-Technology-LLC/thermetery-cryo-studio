@@ -59,6 +59,12 @@ struct GpuSolveStats {
   int64_t chunks{0};             ///< 50-iteration chunks submitted (excludes init/final passes).
   int64_t iterations{0};         ///< chunk-quantized iteration count (== chunks·50).
   std::vector<double> chunkMs;   ///< GPU milliseconds per chunk, submission order.
+  /// Non-empty ⇔ the SOLVE succeeded but the device-to-device copy publishing lastField()
+  /// failed (allocation/begin/submit — e.g. VRAM pressure from a coexisting windowed device),
+  /// so lastField() is nullptr for this solve. The solution itself is unaffected. Before the
+  /// arena rework the publish was a non-fallible ownership transfer; the copy made it fallible,
+  /// and this field keeps that failure observable instead of silent.
+  std::string fieldPublishError;
 };
 
 /// The concrete GPU backend. Create via makeGpuBackend(); use through ConductionBackend or
@@ -103,10 +109,13 @@ class GpuBackend final : public ConductionBackend {
   /// x0/diag/b/SCAL staging regions are rewritten and the same buffers resubmitted. X persists
   /// too: the published GpuFieldHandle receives a fresh device buffer via a device-to-device
   /// copy instead of taking X's ownership. `topoTag` pins the assembly snapshot (identity
-  /// compare, ABA-safe because the tag keeps it alive). Torn down on any device failure
-  /// (pre-arena degradation semantics), on topology/n change, and at backend destruction.
-  /// solve() calls were already externally serialized (the single descriptor set); the arena
-  /// adds no new constraint.
+  /// compare, ABA-safe because the tag keeps it alive). Torn down whenever solveOnDevice()
+  /// reports failure — INCLUDING the host-side precondition/n-range/neighbor-table refusals
+  /// that run before the arena is touched (unconditional clean-slate policy: those solves
+  /// degrade to CPU and the next GPU attempt rebuilds; the corruption-tripwire case WANTS the
+  /// teardown) — plus on topology/n change and at backend destruction. solve() calls were
+  /// already externally serialized (the single descriptor set); the arena adds no new
+  /// constraint.
   struct DeviceArena {
     std::shared_ptr<const std::vector<int32_t>> topoTag;  ///< the A.nbTable snapshot.
     int64_t n{0};

@@ -169,8 +169,22 @@ int64_t firstBadNeighborEntry(const int32_t* nbTable, int64_t n) {
 
 ConductionSolution solveAssembled(const AssembledSystem& A, const ConductionProblem& problem,
                                   ThreadPool& pool) {
-  const int64_t total = A.active && !A.active->empty() ? static_cast<int64_t>(A.active->size())
-                                                       : problem.nx * problem.ny * problem.nz;
+  // Precondition (assemble() contract): a non-early-out system always carries its topology
+  // arrays. Self-check instead of a blind deref — mirrors the GPU engine's entry guard.
+  if (!A.active || !A.nbTable) {
+    ConductionSolution failed;
+    failed.excludedSolidCells = A.excludedSolidCells;
+    failed.excludedPower = A.excludedPower;
+    failed.ok = false;
+    failed.T.assign(static_cast<size_t>(problem.nx * problem.ny * problem.nz),
+                    std::numeric_limits<double>::quiet_NaN());
+    failed.iterations = 0;
+    failed.residual = std::numeric_limits<double>::quiet_NaN();
+    failed.error = "assembled system is missing its topology arrays (active/nbTable)";
+    return failed;
+  }
+  const int64_t total = !A.active->empty() ? static_cast<int64_t>(A.active->size())
+                                           : problem.nx * problem.ny * problem.nz;
   const int64_t n = A.n;
   const double tolerance = problem.tolerance;
   const int64_t maxIterations = problem.maxIterations;
