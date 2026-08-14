@@ -1,6 +1,7 @@
 // ============================================================================================
 // vk/context.cpp — CgContext implementation. Loader + instance + deterministic device pick +
-// VMA + descriptor layout + the nine CG pipelines from the COMMITTED SPIR-V.
+// VMA + descriptor layout + one pipeline per committed CG/MG kernel, all from the COMMITTED
+// SPIR-V (kSpvNames below; never recompiled in-engine).
 //
 // Structure and API surface follow the N0.1 probe (tools/vulkan-probe-n01/probe.cpp) — the
 // proven plumbing on this driver. No validation layers exist on the target box, so we stay
@@ -45,12 +46,17 @@ namespace cryo::conduction::vk {
 
 namespace {
 
-// SPIR-V file names, indexed by CgKernel.
+// SPIR-V file names, indexed by CgKernel (order MUST match the enum — every entry is loaded at
+// create(), so a mismatch fails loudly at startup rather than mis-binding a pipeline).
 constexpr const char* kSpvNames[kCgKernelCount] = {
     "cg_init_residual.comp.spv", "cg_precond_dot1.comp.spv", "cg_dot2.comp.spv",
     "cg_update_p.comp.spv",      "cg_stencil.comp.spv",      "cg_dot1_pq.comp.spv",
     "cg_scalar.comp.spv",        "cg_update_xr.comp.spv",    "cg_true_residual.comp.spv",
     "cg_cheb_init.comp.spv",     "cg_cheb_step.comp.spv",    "cg_cheb_dot1.comp.spv",
+    // multigrid preconditioner (design §5) — built here, dispatched by the recorded V-cycle.
+    "mg_residual0.comp.spv",     "mg_cheb_step0.comp.spv",   "mg_cheb_init_w.comp.spv",
+    "mg_cheb_step_w.comp.spv",   "mg_residual_w.comp.spv",   "mg_restrict.comp.spv",
+    "mg_prolong_add_w.comp.spv", "mg_prolong_add0.comp.spv", "mg_diag_restrict.comp.spv",
 };
 
 // Open the OS Vulkan loader once per process and hand out its vkGetInstanceProcAddr. The
@@ -356,7 +362,10 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
     return nullptr;
   }
 
-  // ---- descriptor set layout: the CG_KERNELS.md table (0..9) + CHEB (10) --------------------
+  // ---- descriptor set layout: CG_KERNELS.md (0..9) + CHEB (10) + the MG pools (11..20) ------
+  // Uniform storage-buffer bindings; see kNumBindings in context.hpp for the role list. Every
+  // binding exists in the layout whether or not the arena backs it — a pipeline that never
+  // gets DISPATCHED may leave its bindings unwritten.
   std::array<VkDescriptorSetLayoutBinding, kNumBindings> bindings{};
   for (uint32_t i = 0; i < bindings.size(); i++) {
     bindings[i].binding = i;
@@ -374,7 +383,11 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
     return nullptr;
   }
 
-  // ---- shared pipeline layout ({n,mode,dstA,dstB} push block) --------------------------------
+  // ---- shared pipeline layout (the CgPush block) ---------------------------------------------
+  // The range is derived from sizeof(CgPush), so appending words to that struct grows it
+  // automatically. Words 0–3 are frozen (see context.hpp): a module declaring only the 16-byte
+  // prefix stays spec-valid against the wider range, which is why the twelve pre-multigrid
+  // `.spv` files are byte-unchanged.
   VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CgPush)};
   VkPipelineLayoutCreateInfo plci{};
   plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -388,7 +401,7 @@ std::unique_ptr<CgContext> CgContext::create(std::string& reason, const std::str
     return nullptr;
   }
 
-  // ---- the nine pipelines from the COMMITTED SPIR-V -----------------------------------------
+  // ---- one pipeline per kSpvNames entry, from the COMMITTED SPIR-V ---------------------------
   const std::string dir = resolveSpvDir(spvDir);
   for (int k = 0; k < kCgKernelCount; k++) {
     const std::string path = dir + "/" + kSpvNames[k];

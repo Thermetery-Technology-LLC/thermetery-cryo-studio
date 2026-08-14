@@ -1,0 +1,62 @@
+#version 450
+// Per-solve coarse-DIAGONAL recursion (design §3 — the ONLY value-dependent coarse quantity;
+// mult/intMult are pure topology and never re-uploaded). Dispatched over the COARSE level:
+//   s                          = Σ_{slot = 0..7} fineDiag[child(I, slot)]
+//   MG_DIAG[pc.offCoarse + I]  = s − 2·G·MG_INTM[pc.offCoarse + I]
+//   child(I, slot)             = MG_CHILD[8·(pc.offCoarse + I) + slot]   (−1 = empty slot)
+// `intMult_l(I)` is the sum of level-(l−1) multiplicities over edges BETWEEN I's children —
+// the telescoping term, explicitly NOT "all fine edges internal to I" (that reading agrees at
+// level 1 and diverges from level 2 on, eventually producing NEGATIVE diagonals). Slots are
+// visited in ASCENDING order (di + 2·dj + 4·dk) — the accumulation order is part of the
+// determinism contract. G = SCAL[6]. Robin ΣhA and the E9 mass term ride inside the fine diag
+// through this recursion; nothing is rediscretized.
+//
+// pc.mode bit0: the FINE level is level 0 — 1 ⇒ read the classic DIAG (binding 5),
+//                                           0 ⇒ read MG_DIAG at pc.offFine (levels ≥ 1).
+// pc.offFine  : the fine level's base in the MG_DIAG pool (ignored when bit0 is set — the
+//               classic DIAG is level 0's whole extent). Child indices are LEVEL-LOCAL, so
+//               gathers read at `offFine + child` (or `child` at level 0).
+// pc.offCoarse: the coarse level's base in the MG_DIAG and MG_INTM pools AND in MG_CHILD
+//               (ELEMENT offset in cells; the kernel scales by 8 for MG_CHILD itself).
+// pc.n        : the COARSE level's active-cell count.
+// Levels run SEQUENTIALLY with a full barrier between them, so the fine level's MG_DIAG is
+// complete before the next dispatch reads it. Read and write regions of MG_DIAG are DISJOINT
+// slices. NO atomics. Fixed dispatch 1024×256, grid-stride.
+// See docs/design/gpu-multigrid-preconditioner.md §3 and §6.
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 5) readonly buffer DiagBuf { double DIAG[]; };
+layout(std430, binding = 9) readonly buffer ScalBuf { double SCAL[]; };
+layout(std430, binding = 15) buffer MgDiagBuf { double MG_DIAG[]; };
+layout(std430, binding = 18) readonly buffer MgChildBuf { int MG_CHILD[]; };
+layout(std430, binding = 20) readonly buffer MgIntmBuf { double MG_INTM[]; };
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint mode;
+    uint dstA;
+    uint dstB;
+    uint offFine;
+    uint offCoarse;
+    uint coeffBase;
+    uint spare;
+} pc;
+
+void main() {
+    uint gsize = gl_NumWorkGroups.x * 256u;
+    double G = SCAL[6];
+    bool fineIsL0 = (pc.mode & 1u) != 0u;
+    for (uint I = gl_GlobalInvocationID.x; I < pc.n; I += gsize) {
+        uint o = pc.offCoarse + I;
+        uint base = 8u * o;
+        double s = 0.0lf;
+        // Ascending slot order (di + 2·dj + 4·dk): fixed, and observable in the f64 sum.
+        for (uint slot = 0u; slot < 8u; slot++) {
+            int c = MG_CHILD[base + slot];
+            if (c >= 0) s += fineIsL0 ? DIAG[uint(c)] : MG_DIAG[pc.offFine + uint(c)];
+        }
+        MG_DIAG[o] = s - 2.0lf * G * MG_INTM[o];
+    }
+}

@@ -151,11 +151,11 @@ recording, asserted in the recording code).
   `.spv` modules declare that prefix; new fields are append-only (this is exactly why no
   existing `.spv` changes and the push-range growth is spec-safe; `context.cpp` builds the
   range from `sizeof(CgPush)` so the growth is automatic).
-- **SCAL** widens 16 → 32 doubles: `[16..]` two coefficient runs — the shared pre/post
-  smoother run (degree ν) and the coarsest run (degree ν_c) — each laid out with an explicit
-  leading 0.0 so `coeffBase + 2·dstA` addressing yields (0, cInit) at the first step.
-  `static_assert` ties the maximum (ν, ν_c) grammar bounds to the SCAL extent (the
-  kChebMaxDegree pattern from #40).
+- **SCAL** widens 16 → 48 doubles (§10 layout: the smoother run REUSES base 7 — slots the
+  #40 standalone-cheb region owns, free in mg mode — and the coarsest run sits at base 16
+  needing 2·kMgMaxNuC = 32 slots). Each run is laid out with an explicit leading 0.0 so
+  `coeffBase + 2·dstA` addressing yields (0, cInit) at the first step. `static_assert` ties
+  the grammar bounds to the extent (the kChebMaxDegree pattern from #40).
 - **Arena**: hierarchy + pools + recorded V-cycle live in the DeviceArena (same `topoTag`
   identity key, same unconditional teardown). `mg_diag_restrict` dispatches join both init CB
   variants (level-sequential, fullBarrier between — the init CBs are per-solve resubmitted, so
@@ -230,7 +230,39 @@ form in the gate (§9) so the recorded shape is a GATED FACT.
   `NATIVE_ENGINE_VERSION` bump only if the default flips.
 - `GpuSolveStats` additions: `mgLevels`, `mgLevelN`, `precondDispatchesPerIteration`.
 
-## 10. Risks / open items (post-review)
+## 10. Recording-time details (implementation appendix)
+
+- **Ping-pong parity algebra.** Track `zLoc(l)` (which of the pair holds z_l) statically while
+  recording. Pre-smooth: init writes `initDest(l)`, each step flips ⇒
+  `zLoc_pre(l) = initDest(l) XOR ((ν−1) mod 2)`. Upward pass at level l: prolong-add lands IN
+  PLACE at `zLoc_pre(l)`, then ν post steps flip ⇒ `zLoc_final(l) = zLoc_pre(l) XOR (ν mod 2)`.
+  L0 requirement `zLoc_final(0) = Z` forces **`initDest(0) = CHEB` for EVERY ν** (the two
+  parities cancel: Z ⊕ (ν mod 2) ⊕ ((ν−1) mod 2) = ¬Z). Coarse levels have no endpoint
+  requirement — selectors are just recorded consistently; the recording code asserts
+  `zLoc_final(0) == Z`.
+- **SCAL layout in MG mode** (mg never runs the standalone cheb apply, so the #40 region is
+  repurposed): the smoother run REUSES base 7 — `[7] = 0.0` (the existing spare, which is the
+  j = 0 c0), `[8] = cInit(ν, α_s)`, pairs j ≥ 1 at `[7+2j, 8+2j]` — which means L0
+  pre-smoothing dispatches the EXISTING `cg_cheb_init`/`cg_cheb_step` binaries verbatim
+  (their fixed 7+2j addressing IS this run), and `mg_cheb_step0`/`mg_*_w` pass
+  `coeffBase = 7`. `fillChebCoefficients(scal, ν, α_s)` writes it. The coarsest run sits at
+  `coeffBase = 16`: pairs j = 0..ν_c−1 at `[16+2j, 17+2j]` from
+  `fillChebCoefficients(scal+9, ν_c, α_c)`-style fill (j = 0 pair = (0, cInit_c)). SCAL
+  therefore widens 16 → **48 doubles** (16 + 2·kMgMaxNuC with kMgMaxNuC = 16);
+  `static_assert(16 + 2·kMgMaxNuC <= 48)` ties the grammar bound to the extent. In cheb/jacobi
+  modes slots [16..47] are uploaded (zero) but never read — the #40 CHEB-buffer precedent.
+- **Coefficient-run addressing invariant**: pair j lives at `[base+2j, base+2j+1]` with the
+  j = 0 pair = (0.0, cInit) — identical for base 7 and base 16, so one kernel convention
+  (`c0 = SCAL[base+2·dstA]`, `c1 = SCAL[base+1+2·dstA]`) serves both runs. (The #40 kernels'
+  literal `7+2j/8+2j` is the base-7 instance of the same rule.)
+- **Init-CB additions**: `mg_diag_restrict` level-sequential dispatches (L0→1 with the
+  fine-is-L0 mode bit, then 1→2, …) go in BOTH init variants after the diag upload barrier.
+- **Offsets**: per-level element bases are precomputed at arena build into a small host
+  struct; prolong kernels take the fine level's PARENT-pool base via `pc.spare` (the parent
+  pool includes L0 at offset 0; MG_R/Z/T/DIAG/NB/MULT/INTM pools start at L1 = offset 0;
+  MG_S includes L0 at offset 0).
+
+## 11. Risks / open items (post-review)
 
 1. ~~Galerkin algebra / per-level bound~~ — verified independently by the review (math lane)
    and pinned by the S1 unit suite at depth 3.

@@ -141,6 +141,18 @@ cryo_compile_shader(cg_true_residual.comp)
 cryo_compile_shader(cg_cheb_init.comp)
 cryo_compile_shader(cg_cheb_step.comp)
 cryo_compile_shader(cg_cheb_dot1.comp)
+# Geometric-multigrid preconditioner kernels (GPU-only; design §5 of
+# docs/design/gpu-multigrid-preconditioner.md). Level 0 reuses the unweighted kernels above;
+# the *_w kernels carry the Galerkin edge weights G·mult and run on levels l ≥ 1.
+cryo_compile_shader(mg_residual0.comp)
+cryo_compile_shader(mg_cheb_step0.comp)
+cryo_compile_shader(mg_cheb_init_w.comp)
+cryo_compile_shader(mg_cheb_step_w.comp)
+cryo_compile_shader(mg_residual_w.comp)
+cryo_compile_shader(mg_restrict.comp)
+cryo_compile_shader(mg_prolong_add_w.comp)
+cryo_compile_shader(mg_prolong_add0.comp)
+cryo_compile_shader(mg_diag_restrict.comp)
 # N8 V1 workshop instanced-Lambert graphics pair (the first non-compute stages; the stage
 # flag derives from the extension — see CompileShaders.cmake).
 cryo_compile_shader(workshop_lambert.vert)
