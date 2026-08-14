@@ -6,6 +6,7 @@
 #include "plate_visualization.hpp"  // colorizeSliceData (the byte-pinned web-paint twin)
 #include "render3d.hpp"
 #include "ui/platelab/cad_plan.hpp"
+#include "ui/platelab/slice_heightfield.hpp"  // the section-as-3D-relief lane (native-only)
 #include "ui/platelab/streamlines.hpp"
 #include "ui/platelab/viewport_image_draw.hpp"  // drawImageWithSampler (D-V4-9 nearest wiring)
 #include "ui/ui_scale.hpp"
@@ -83,10 +84,11 @@ CadPlan buildViewportCadPlan(const PlateViewportGeometry& geometry) {
                       geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden);
 }
 
-// Render-key mode ids: 0 empty / 1 slice2d / 2 voxel3d / 3 voxel3d+CAD overlay / 4 CAD preview.
+// Render-key mode ids: 0 empty / 1 slice2d / 2 voxel3d / 3 voxel3d+CAD overlay / 4 CAD preview /
+// 5 section heightfield (the same 2D section drawn as a rotatable 3D relief — native-only).
 int viewportMode(bool haveResult, bool haveCad, const PlateViewportState& state) {
   if (haveResult) {
-    if (!state.view3d) return 1;
+    if (!state.view3d) return state.heightfield ? 5 : 1;
     return (state.showCad && haveCad) ? 3 : 2;
   }
   return haveCad ? 4 : 0;
@@ -172,6 +174,20 @@ void refreshPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& res
       deps.upload(kSurfaceWidth, kSurfaceHeight, pixels);
       break;
     }
+    case 5: {  // 2D section as a 3D temperature relief (native-only; same axis/scrub/colormap)
+      const auto range = cryo::plate::viz::finiteTempRange(result->solid, result->T);
+      const PlateSliceData slice = extractPlateSlice(result->grid, result->solid, result->T,
+                                                     state.sliceAxis, state.sliceK);
+      const HeightfieldMesh mesh =
+          buildSliceHeightfield(slice, kHeightfieldMaxQuads, kHeightfieldPlateauFrac);
+      // COLOR normalizes to the whole-result range (like the flat section paint and the legend);
+      // HEIGHT normalizes to the slice's own range, which buildSliceHeightfield captured.
+      const PlateViewportPixels pixels = renderSliceHeightfield(mesh, range, kSurfaceWidth,
+                                                                kSurfaceHeight, state.hfAz,
+                                                                state.hfEl);
+      deps.upload(kSurfaceWidth, kSurfaceHeight, pixels);
+      break;
+    }
     default:
       break;  // nothing to draw
   }
@@ -216,11 +232,23 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           state.sliceAxis == SliceAxis::X ? "X" : state.sliceAxis == SliceAxis::Y ? "Y" : "Z";
       ImGui::Text("%s = %s · %d/%d", axisUpper, cryo::app::fmtMm(readout.worldPos, 1).c_str(),
                   readout.index + 1, count);
+      // Section heightfield toggle (native-only, no web twin — so NOT a gated parity string).
+      // Offered here, alongside the flat section's controls and ONLY while "3D surface view" is
+      // off, because it renders the very same section: the axis radios and the scrub slider above
+      // keep driving it, live. Drawn first so it reads as a peer of the view itself rather than of
+      // the two flat-view overlays below it.
+      ImGui::Checkbox("Heightfield (3D relief)", &state.heightfield);
+      // The two flat-section overlays below only mean anything on the flat paint: the streamline
+      // polylines are laid out in the section's 2D cell space, and "Smooth shading" picks the
+      // texture sampler for a section texture the relief does not upload. Disabled (not hidden)
+      // under the heightfield so the control block never reflows as the toggle flips.
+      ImGui::BeginDisabled(state.heightfield);
       // Heat-flux streamline overlay toggle (string byte-verbatim with web SliceView; gated).
       ImGui::Checkbox("Heat flux streamlines", &state.showStreamlines);
       // Smooth-shading toggle (D-V4-4; string byte-verbatim with web SliceView; gated). Selects the
       // linear vs nearest slice sampler at draw time — no re-upload, colormap unchanged.
       ImGui::Checkbox("Smooth shading", &state.showSmooth);
+      ImGui::EndDisabled();
     } else {
       const int nz = std::max(1, result->grid.nz);
       int layers = effectivePlateViewportLayers(state, nz);
@@ -261,13 +289,18 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     const ImVec2 size(textureWidth * (scale > 0 ? scale : 1.0f),
                       textureHeight * (scale > 0 ? scale : 1.0f));
     const bool cadPreview = mode == 4;
-    // The 2D temperature section is the only view that mouse-wheel zooms (native-only, no web
-    // twin) — the 3D surface / CAD preview keep drag-to-rotate only, per the task ask.
+    // The FLAT 2D temperature section is the only view that mouse-wheel zooms (native-only, no web
+    // twin) — the 3D surface / CAD preview / heightfield keep drag-to-rotate only. Every 2D-only
+    // affordance below (wheel zoom, pan, the streamline overlay, the per-voxel hover probe) keys
+    // off this flag, so the heightfield's mode 5 opts out of all of them at once.
     const bool section2d = mode == 1;
+    const bool heightfield3d = mode == 5;
     if (cadPreview) {
       ImGui::TextUnformatted("CAD surface (drag to rotate)");
     } else if (state.view3d) {
       ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
+    } else if (heightfield3d) {
+      ImGui::TextUnformatted("temperature relief (height + color = temperature; drag to rotate)");
     } else {
       ImGui::TextUnformatted("temperature section (blue=cool -> red=hot; scroll to zoom)");
     }
@@ -321,7 +354,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     // SetSamplerNearest callback around the image, then resets to the backend default so the
     // legend/streamlines/fonts stay linear (drawImageWithSampler — the guarded wiring).
     drawImageWithSampler(
-        imgDl, viewportImageSampler(state.view3d, state.showSmooth, cadPreview),
+        imgDl, viewportImageSampler(state.view3d, state.showSmooth, cadPreview, heightfield3d),
         texture.setSamplerNearest,
         [&] {
           imgDl->AddImage(texture.textureId, imgPos,
@@ -331,7 +364,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     // Heat-flux streamline overlay: drawn over the section quad each frame (draw list, not part of
     // the uploaded texture). Cell (c,r) maps to the same flipped screen position as the painter,
     // through the zoomed image rect (imgPos/imgSize) so it tracks the zoom; clipped like the image.
-    if (haveResult && !state.view3d && state.showStreamlines && size.x > 0 && size.y > 0) {
+    if (section2d && state.showStreamlines && size.x > 0 && size.y > 0) {
       const PlateSliceData slice =
           extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
       const StreamlineField field = computeStreamlines(slice, result->grid.dx, materialK);
@@ -384,10 +417,16 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     if (haveResult && cache.legendRange.has_value())
       drawPlateLegend(imagePosition, size, *cache.legendRange);
 
-    const bool orbitable = (haveResult && state.view3d) || cadPreview;
+    // Drag-to-rotate, one idiom for every 3D view here. The heightfield writes its OWN camera
+    // pair (hfAz/hfEl) so orbiting the relief never disturbs the surface-voxel framing, and vice
+    // versa — otherwise the same gesture, the same degrees-per-pixel, the same pole clamps.
+    const bool orbitable = (haveResult && state.view3d) || cadPreview || heightfield3d;
     if (orbitable && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
       const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
-      orbitPlateViewport(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
+      if (heightfield3d)
+        orbitPlateHeightfield(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
+      else
+        orbitPlateViewport(state, static_cast<double>(delta.x), static_cast<double>(delta.y));
       ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
       // No direct refresh: the render-key check re-renders next frame (same latency as before).
     }
@@ -428,7 +467,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       }
     }
 
-    if (haveResult && !state.view3d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {
+    // FLAT-section probe only (mode 1). Under the heightfield the image is a 3D render, so this
+    // screen→cell mapping would name a voxel the cursor is not over; the relief has no probe.
+    if (section2d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {
       // Axis-aware per-voxel hover readout — mirrors web SliceView: map the cursor into the slice
       // cell (with the same row flip), then report the col/row world coordinates and temperature.
       // Mapped through imgPos/imgSize (the zoomed/panned rect) so a zoomed hover still lands on

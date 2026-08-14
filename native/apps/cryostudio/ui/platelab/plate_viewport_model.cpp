@@ -41,12 +41,21 @@ void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double
 
 void resetPlateViewportCamera(PlateViewportState& state) {
   setPlateViewportCamera(state, kDefaultAzimuthDeg, kDefaultElevationDeg);
+  // The heightfield keeps its own orbit; "Reset camera" means every 3D view in this viewport.
+  state.hfAz = kDefaultAzimuthDeg;
+  state.hfEl = kDefaultElevationDeg;
 }
 
 void orbitPlateViewport(PlateViewportState& state, double deltaX, double deltaY) {
   state.camAz += deltaX * kOrbitDegreesPerPixel;
   state.camEl = std::clamp(state.camEl - deltaY * kOrbitDegreesPerPixel, kMinElevationDeg,
                            kMaxElevationDeg);
+}
+
+void orbitPlateHeightfield(PlateViewportState& state, double deltaX, double deltaY) {
+  state.hfAz += deltaX * kOrbitDegreesPerPixel;
+  state.hfEl =
+      std::clamp(state.hfEl - deltaY * kOrbitDegreesPerPixel, kMinElevationDeg, kMaxElevationDeg);
 }
 
 void stagePlateViewport3d(PlateViewportState& state, int requestedLayers) {
@@ -187,6 +196,8 @@ PlateViewportRenderKey makePlateRenderKey(const cryo::PlateSimResult* result,
   key.cutoff3d = state.cutoff3d;
   key.camAz = state.camAz;
   key.camEl = state.camEl;
+  key.hfAz = state.hfAz;
+  key.hfEl = state.hfEl;
   key.hidden = geometry.hiddenBodies ? *geometry.hiddenBodies : kNoHidden;
   return key;
 }

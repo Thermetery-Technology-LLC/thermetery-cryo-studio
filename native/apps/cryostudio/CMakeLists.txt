@@ -71,6 +71,7 @@ add_executable(cryostudio
   ui/platelab/plate_viewport_model.cpp
   ui/platelab/plate_viewport.cpp
   ui/platelab/viewport_image_draw.cpp
+  ui/platelab/slice_heightfield.cpp
   ui/platelab/streamlines.cpp
   ui/platelab/cad_plan.cpp
   ui/transient/transient_view_model.cpp
@@ -249,6 +250,23 @@ if(CRYO_BUILD_TESTS)
   cryo_fp_strict(cryostudio_viewport_image_draw_test)
   add_test(NAME "cryostudio::viewport_image_draw" COMMAND cryostudio_viewport_image_draw_test)
   set_tests_properties("cryostudio::viewport_image_draw" PROPERTIES LABELS "cpu;app")
+
+  # Section heightfield (native-only 3D relief of the 2D section): the pure mesh math — stride /
+  # downsampling, height + color normalization, vertex placement, camera framing, NaN void
+  # exclusion — plus a raster smoke gate on the shared render3d projection. Links cryo_plate for
+  # viz::tempColor + PlateSimResult, exactly like render3d_test; no ImGui, no window.
+  add_executable(cryostudio_slice_heightfield_test
+    tests/slice_heightfield_test.cpp
+    ui/platelab/slice_heightfield.cpp
+    ui/platelab/plate_viewport_model.cpp
+    render3d.cpp)
+  target_include_directories(cryostudio_slice_heightfield_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(cryostudio_slice_heightfield_test PRIVATE cryo_plate)
+  cryo_target_warnings(cryostudio_slice_heightfield_test)
+  cryo_fp_strict(cryostudio_slice_heightfield_test)
+  add_test(NAME "cryostudio::slice_heightfield" COMMAND cryostudio_slice_heightfield_test)
+  set_tests_properties("cryostudio::slice_heightfield" PROPERTIES LABELS "cpu;app")
 
   add_executable(cryostudio_streamlines_test
     tests/streamlines_test.cpp

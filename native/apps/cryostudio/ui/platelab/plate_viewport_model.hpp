@@ -54,15 +54,32 @@ struct PlateViewportState {
   double zoom2d{1.0};
   double panPx2dX{0.0};
   double panPx2dY{0.0};
+  /// "Heightfield" toggle for the 2D section (native-only, no web twin). Offered ONLY while the
+  /// 3D surface view is OFF: it re-draws the SAME section — same axis, same scrub index, same
+  /// blue→red colormap and legend — as a rotatable 3D relief whose height is temperature. Unlike
+  /// showStreamlines / showSmooth / zoom2d above, this changes what is RENDERED into the texture
+  /// (a different offscreen image, not a draw-time transform of the section pixels), so it IS
+  /// keyed — through the render key's `mode`, which becomes 5 (see plate_viewport.cpp).
+  bool heightfield{false};
+  /// Heightfield orbit camera, deliberately SEPARATE from camAz/camEl: the relief and the
+  /// surface-voxel field are different objects at different scales, so toggling between them must
+  /// not drag one view's framing onto the other. Same degrees-per-pixel and pole clamps
+  /// (orbitPlateHeightfield); resetPlateViewportCamera resets both.
+  double hfAz{35.0};
+  double hfEl{33.0};
 };
 
-/// D-V4-9: which filter the viewport image is sampled with. The 2D section honours "Smooth shading"
-/// (Linear ⇒ bilinear); the 3D surface and the CAD preview are ALWAYS point-sampled (voxel-honest).
-/// Pure so it is regression-pinnable without a device (plate_viewport_model_test); the draw code
-/// binds a NEAREST sampler for Nearest and keeps the ImGui backend's default LINEAR sampler for Linear.
+/// D-V4-9: which filter the viewport image is sampled with. The FLAT 2D section honours "Smooth
+/// shading" (Linear ⇒ bilinear); the 3D surface, the CAD preview, and the section heightfield are
+/// ALWAYS point-sampled — they are already-shaded 3D renders, and bilinear-stretching them only
+/// blurs the raster. Pure so it is regression-pinnable without a device
+/// (plate_viewport_model_test); the draw code binds a NEAREST sampler for Nearest and keeps the
+/// ImGui backend's default LINEAR sampler for Linear.
 enum class ViewportSampler { Nearest, Linear };
-inline ViewportSampler viewportImageSampler(bool view3d, bool showSmooth, bool cadPreview) {
-  return (!view3d && showSmooth && !cadPreview) ? ViewportSampler::Linear : ViewportSampler::Nearest;
+inline ViewportSampler viewportImageSampler(bool view3d, bool showSmooth, bool cadPreview,
+                                            bool heightfield) {
+  return (!view3d && showSmooth && !cadPreview && !heightfield) ? ViewportSampler::Linear
+                                                                : ViewportSampler::Nearest;
 }
 
 // --------------------------------------------------------------------------------------------
@@ -112,8 +129,13 @@ struct PlateSliceHover {
 PlateSliceHover plateSliceHover(float u, float v, int cols, int rows);
 
 void setPlateViewportCamera(PlateViewportState& state, double azimuthDeg, double elevationDeg);
+/// Reset BOTH orbit cameras (the surface-voxel/CAD one and the section heightfield's) to the
+/// native default framing — the "Reset camera" view action should not leave one view askew.
 void resetPlateViewportCamera(PlateViewportState& state);
 void orbitPlateViewport(PlateViewportState& state, double deltaX, double deltaY);
+/// Drag-to-rotate for the section heightfield. Identical idiom to orbitPlateViewport (same
+/// degrees-per-pixel, same pole clamps) applied to the separate hfAz/hfEl pair.
+void orbitPlateHeightfield(PlateViewportState& state, double deltaX, double deltaY);
 
 /// Apply the --view3d convention: zero leaves the current mode untouched, negative selects the
 /// full solid, and positive values select that many z layers.
@@ -160,6 +182,10 @@ struct PlateViewportRenderKey {
   int cutoff3d{-1};
   double camAz{0.0};
   double camEl{0.0};
+  /// The section heightfield's own orbit (mode 5). Keyed like camAz/camEl so a drag re-renders
+  /// exactly once; inert in every other mode because nothing else reads hfAz/hfEl.
+  double hfAz{0.0};
+  double hfEl{0.0};
   std::vector<int> hidden;
   bool operator==(const PlateViewportRenderKey&) const = default;
 };
