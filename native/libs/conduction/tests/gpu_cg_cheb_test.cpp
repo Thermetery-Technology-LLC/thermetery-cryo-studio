@@ -16,9 +16,12 @@
 // The env latch is process-local (_putenv before each construction, cleared after) — the
 // same pattern the cross-process determinism child uses to inherit its configuration.
 // ============================================================================================
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>

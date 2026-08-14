@@ -211,6 +211,12 @@ derivation > loadEngine.mjs.
     — the parity gates were already tolerance-based (1e-3 K / 5e-4), and the CPU engine stays
     Jacobi as the reference. Measured: coupled solve-for 0.5 mm 25.8 s → 21.3 s (CG lane
     ~1.4×), 1 mm 4.97 s → 4.60 s; coupled readouts agree with Jacobi to ≤ 1.5e-4 K.
+    *Parity-margin disclosure (post-flip A/B on gpu::plate_couple_parity, |dT|∞ gate
+    1e-3 K, TITAN RTX):* couple-sample-plate-r134a 2.827e-4 (jacobi) → 2.783e-4 K (cheb);
+    couple-sample-plate-synthetic 2.474e-4 → 5.694e-4 K — the one gate whose headroom the
+    flip materially eats (4.0× → 1.76×); outer-iteration counts unchanged (12/12, 11/11).
+    Watch this margin when re-tuning α, changing chunk K, or bringing up multigrid; if it
+    erodes further, tighten the GPU-side ladder tolerance — never widen the gate.
     Recorded follow-ups: chunk K=25 (measured, separate change) and the geometric-multigrid
     phase (coarse hierarchy in AssemblyTopology; proceeds regardless of the Chebyshev margin
     per the 2026-08-13 user decision).

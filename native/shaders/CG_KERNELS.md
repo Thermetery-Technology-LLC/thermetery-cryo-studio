@@ -25,7 +25,7 @@ Twelve f64 compute kernels implementing preconditioned CG on the voxel-conductio
 |---------|------|-------------|-------------|----------|
 | 0 | X    | double[]    | n           | solution (device-resident across outer iterations — warm start = don't touch) |
 | 1 | R    | double[]    | n           | residual |
-| 2 | Z    | double[]    | n           | Jacobi-preconditioned residual `r/diag` |
+| 2 | Z    | double[]    | n           | preconditioned residual `M⁻¹r` (`r/diag` in Jacobi mode; the final Chebyshev iterate `z_k` otherwise) |
 | 3 | P    | double[]    | n           | search direction |
 | 4 | Q    | double[]    | n           | `A·p` |
 | 5 | DIAG | double[]    | n           | full diagonal (> 0 for every active cell; plain division, matching the TS solver) |
@@ -103,9 +103,12 @@ At iteration 0 the init sequence leaves `rz` in SCAL[0]; the first loop iteratio
 Three additional kernels implement `M⁻¹r` = a k-step Chebyshev iteration on `D⁻¹A·z = D⁻¹r`
 (zero initial guess) over the FIXED interval `[λmax/α, λmax]` with `λmax = 2` — the exact
 Gershgorin bound on `D⁻¹A` (diag ≥ G·deg, all off-diagonals −G), so no eigenvalue estimation
-ever runs. `M⁻¹ = D^{−1/2} p(S) D^{−1/2}` with `p > 0` on all of `(0, 2]` for every k, so
-SPD is unconditional; α only tunes efficiency. Frozen after the 2026-08-13 sweep: k = 3,
-α = 30 (`cg_gpu.cpp` kChebDegree/kChebAlpha; env `CRYO_GPU_PRECOND` overrides at
+ever runs. `M⁻¹ = D^{−1/2} p(S) D^{−1/2}` with `p > 0` on all of `(0, 2]` for every admitted
+k — and on all of `(0, ∞)` for ODD k, including the shipped k = 3. Even k (dev grammar only)
+cross zero just above `λmax + λmin`, so their SPD rests entirely on the Gershgorin bound
+`spec(D⁻¹A) ⊆ (0, 2]`, which the assembly guarantees for all Robin h ≥ 0 (no caller emits
+h < 0). α only tunes efficiency. Frozen after the 2026-08-13 sweep: k = 3,
+α = 30 (`cg_gpu.hpp` kChebDegree/kChebAlpha; env `CRYO_GPU_PRECOND` overrides at
 construction — "jacobi" | "cheb" | "cheb:k=K,alpha=A" — and the mode is latched before any
 recording, keeping the iterate sequence a pure function of inputs + construction-time env).
 

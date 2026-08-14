@@ -55,6 +55,15 @@ namespace vk {
 // Chunk protocol constant (CG_KERNELS.md / D-N6): iterations per pre-recorded command buffer.
 inline constexpr int64_t kChunkIterations = 50;
 
+// Compiled Chebyshev–Jacobi defaults, frozen 2026-08-13 from the k×α tuning sweep (rationale
+// + sweep summary above fillChebCoefficients in cg_gpu.cpp). kChebMaxDegree bounds the
+// CRYO_GPU_PRECOND dev grammar and is statically tied to the 16-double SCAL layout
+// (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or neither.
+inline constexpr int kChebDegree = 3;
+inline constexpr double kChebLambdaMax = 2.0;
+inline constexpr double kChebAlpha = 30.0;
+inline constexpr int kChebMaxDegree = 4;
+
 /// Perf/diagnostic surface for the gpu ctests. GPU times come from the 2-slot timestamp query
 /// pool written at chunk start/end (absent on queues without timestamp support — chunkMs then
 /// stays empty; the math is identical either way).
@@ -108,8 +117,8 @@ class GpuBackend final : public ConductionBackend {
 
   /// Device state persisted ACROSS solves of one assembly topology (byte-neutral perf; the
   /// coupled ladder issues ~100 same-topology solves per run). Everything here is a pure
-  /// function of the topology snapshot: the ten CG buffers, the staging arena (whose NB region
-  /// is filled once — the 6n·int32 neighbor table re-upload was the bulk of per-solve init),
+  /// function of the topology snapshot: the kNumBindings device buffers, the staging arena
+  /// (whose NB region is filled once — the 6n·int32 re-upload was the bulk of per-solve init),
   /// the descriptor set contents, and the four recorded command buffers. Per solve only the
   /// x0/diag/b/SCAL staging regions are rewritten and the same buffers resubmitted. X persists
   /// too: the published GpuFieldHandle receives a fresh device buffer via a device-to-device
@@ -148,10 +157,14 @@ class GpuBackend final : public ConductionBackend {
   /// Preconditioner mode, latched ONCE in makeGpuBackend() from CRYO_GPU_PRECOND ("jacobi" |
   /// "cheb" | dev grammar "cheb:k=K,alpha=A") — arena recording reads only these members, so
   /// the iterate sequence stays a pure function of (problem inputs, construction-time env).
-  bool useCheb_{false};
-  int chebDegree_{3};
-  double chebAlpha_{20.0};
-  std::string precondDesc_{"jacobi"};  ///< describe() audit string, set at construction.
+  /// In-class values mirror the compiled default (cheb at the frozen constants above), so a
+  /// hypothetical construction path that skipped the latch could not silently diverge from
+  /// the documented default; makeGpuBackend() always overwrites them anyway.
+  bool useCheb_{true};
+  int chebDegree_{kChebDegree};
+  double chebAlpha_{kChebAlpha};
+  /// describe() audit string, set at construction; initializer == the defaults above.
+  std::string precondDesc_{"cheb k=3 a=30"};
   GpuSolveStats stats_;
 };
 

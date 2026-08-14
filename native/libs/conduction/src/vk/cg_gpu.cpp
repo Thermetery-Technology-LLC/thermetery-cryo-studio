@@ -1,17 +1,21 @@
 // ============================================================================================
-// vk/cg_gpu.cpp — chunked GPU Jacobi-PCG per native/shaders/CG_KERNELS.md.
+// vk/cg_gpu.cpp — chunked GPU preconditioned CG per native/shaders/CG_KERNELS.md (default
+// preconditioner: Chebyshev–Jacobi at the frozen kChebDegree/kChebAlpha; CRYO_GPU_PRECOND
+// latches "jacobi" as the rollback/A-B reference).
 //
 // The engine makes ZERO CPU-side decisions inside a chunk (determinism invariant 4): one
 // command buffer holding K = 50 full CG iterations is recorded once per solve and resubmitted
 // unchanged; the only device→host traffic between chunks is the 8-byte SCAL[rr] readback that
 // feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the device.
 //
-// Sequencing (CG_KERNELS.md "Per-iteration sequencing", incl. the rz-rotation subtlety):
-//   init : cg_init_residual → cg_precond_dot1 → cg_dot2(mode 1, dstA=0 rz, dstB=5 rr)
+// Sequencing (CG_KERNELS.md "Per-iteration sequencing", incl. the rz-rotation subtlety).
+// PRECOND-APPLY is mode-dependent, fixed at recording: Jacobi = the fused cg_precond_dot1;
+// Chebyshev = cg_cheb_init → (k−1)×cg_cheb_step → cg_cheb_dot1 (see recordPrecondApply):
+//   init : cg_init_residual → PRECOND-APPLY → cg_dot2(mode 1, dstA=0 rz, dstB=5 rr)
 //          → cg_scalar(mode 2: SCAL[1] ← SCAL[0], so the first mode-1 β sees rz_init)
 //          → cg_update_p (β = 0 from the host SCAL upload ⇒ p = z) → rr copy-out.
 //   iter : cg_stencil → cg_dot1_pq → cg_dot2(mode 0, dstA=2 pq) → cg_scalar(mode 0: α)
-//          → cg_update_xr → cg_precond_dot1 → cg_dot2(mode 1, dstA=0 rz_new, dstB=5 rr)
+//          → cg_update_xr → PRECOND-APPLY → cg_dot2(mode 1, dstA=0 rz_new, dstB=5 rr)
 //          → cg_scalar(mode 1: β = SCAL[0]/SCAL[1], then SCAL[1] ← SCAL[0]) → cg_update_p.
 //   final: cg_true_residual → cg_dot2(mode 0, dstA=5) — the honest ‖b−A·x‖² report — then
 //          the full-field X readback.
@@ -44,24 +48,29 @@ namespace vk {
 
 namespace {
 
-// SCAL slot map (CG_KERNELS.md): [0]=rz [1]=rzOld [2]=pq [3]=alpha [4]=beta [5]=rr [6]=G [7]=spare.
+// SCAL slot map (CG_KERNELS.md): [0]=rz [1]=rzOld [2]=pq [3]=alpha [4]=beta [5]=rr [6]=G
+// [7]=spare, [8]=cInit, [7+2j]/[8+2j]=c0_j/c1_j (Chebyshev stencil step j = 1..k−1).
 constexpr uint32_t kSlotRz = 0;
 constexpr uint32_t kSlotPq = 2;
 constexpr uint32_t kSlotRr = 5;
 constexpr VkDeviceSize kScalBytes = 16 * sizeof(double);  // [0..7] CG scalars, [8..15] Chebyshev
+// cg_cheb_step's top coefficient index is 8 + 2·(k−1); it must fit the 16-double SCAL for
+// every degree the CRYO_GPU_PRECOND grammar admits (nothing else bounds it — the shaders read
+// unguarded, robustBufferAccess is not enabled).
+static_assert(8 + 2 * (kChebMaxDegree - 1) <= 15, "SCAL[16] too small for kChebMaxDegree");
 constexpr VkDeviceSize kRrOffset = kSlotRr * sizeof(double);
 constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
 
-// ---- Chebyshev–Jacobi preconditioner constants (to be frozen after the tuning sweep) --------
-// λmax = 2 is the EXACT Gershgorin bound on D⁻¹A (diag ≥ G·deg, all off-diagonals −G):
-// estimation-free, never tuned. λmin = λmax/α only tunes efficiency, not correctness — the
-// Chebyshev polynomial is positive on all of (0, λmax] for every degree (see CG_KERNELS.md).
+// ---- Chebyshev–Jacobi preconditioner rationale (constants live in cg_gpu.hpp) ---------------
+// λmax = 2 is the EXACT Gershgorin bound on D⁻¹A (diag ≥ G·deg, all off-diagonals −G) for the
+// assembled operator with all Robin h ≥ 0 (no caller emits h < 0): estimation-free, never
+// tuned. λmin = λmax/α only tunes efficiency, not correctness — the Chebyshev polynomial is
+// positive on all of (0, λmax] for every admitted degree, and on all of (0, ∞) for ODD
+// degrees (the shipped k = 3). Even degrees (dev grammar only) cross zero just above
+// λmax + λmin, so they rest entirely on the Gershgorin bound holding — see CG_KERNELS.md.
 // Frozen 2026-08-13 from the tuning sweep (k ∈ {2,3,4} × α ∈ {8,15,20,30,50} on the coupled
 // solve-for benchmarks): k=3/α=30 won at 0.5 mm (25.76 s → 21.06 s wall, CG lane ~1.4×) with
 // no 1 mm regression (4.97 s → 4.60 s); k=4/α=20 was within 1%. Sweep table in the PR.
-constexpr int kChebDegree = 3;
-constexpr double kChebLambdaMax = 2.0;
-constexpr double kChebAlpha = 30.0;
 
 // Fill SCAL[8..15] with the k-step Chebyshev recurrence coefficients over [λmax/α, λmax]:
 // [8] = cInit = 1/θ; per stencil step j = 1..k−1: [7+2j] = c0_j = ρ_j·ρ_{j−1},
@@ -140,26 +149,35 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
 
   // Preconditioner latch — read the env EXACTLY ONCE, here, before any recording exists.
   // "jacobi": rollback/A-B reference. "cheb": compiled defaults. "cheb:k=K,alpha=A": dev
-  // grammar for the tuning sweep (K in [2,4], A in [4,64]; anything malformed falls back to
-  // the compiled default MODE below). getenv is determinism-clean (CRYO_CG_VALIDATE
-  // precedent): the iterate sequence is a pure function of inputs + this construction-time
-  // latch, which the cross-process determinism gate inherits via the environment.
+  // grammar for the tuning sweep (K in [2, kChebMaxDegree], A in [4,64]). getenv is
+  // determinism-clean (CRYO_CG_VALIDATE precedent): the iterate sequence is a pure function
+  // of inputs + this construction-time latch, which the cross-process determinism gate
+  // inherits via the environment.
   bool useCheb = true;  // compiled default: Chebyshev at the frozen (k, α); env overrides
   int degree = kChebDegree;
   double alpha = kChebAlpha;
+  std::string rejectedEnv;
   if (const char* env = std::getenv("CRYO_GPU_PRECOND")) {
     const std::string mode(env);
     int k = 0;
     double a = 0.0;
-    if (mode == "jacobi") {
-      useCheb = false;
-    } else if (mode == "cheb") {
-      useCheb = true;
-    } else if (std::sscanf(env, "cheb:k=%d,alpha=%lf", &k, &a) == 2 && k >= 2 && k <= 4 &&
-               a >= 4.0 && a <= 64.0) {
+    if (mode.empty() || mode == "jacobi" || mode == "cheb") {
+      useCheb = (mode != "jacobi");  // empty = unset = compiled default
+    } else if (std::sscanf(env, "cheb:k=%d,alpha=%lf", &k, &a) == 2 && k >= 2 &&
+               k <= kChebMaxDegree && a >= 4.0 && a <= 64.0) {
       useCheb = true;
       degree = k;
       alpha = a;
+    } else {
+      // A rejected value must be LOUD: since the compiled default flipped to Chebyshev, a
+      // silently-dropped rollback attempt (CRYO_GPU_PRECOND=JACOBI, a trailing space from a
+      // .bat wrapper, an out-of-range sweep point) would run the very preconditioner the
+      // operator is trying to switch away from. describe() carries the same disclosure.
+      std::fprintf(stderr,
+                   "[cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='%s' (accepted: jacobi |"
+                   " cheb | cheb:k=2..%d,alpha=4..64) — using the compiled default\n",
+                   env, kChebMaxDegree);
+      rejectedEnv = mode;
     }
   }
   backend->useCheb_ = useCheb;
@@ -172,8 +190,11 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   } else {
     backend->precondDesc_ = "jacobi";
   }
+  if (!rejectedEnv.empty())
+    backend->precondDesc_ += " (ignored CRYO_GPU_PRECOND='" + rejectedEnv + "')";
 
-  // One descriptor set for the context's lifetime; its 10 writes are refreshed once per solve.
+  // One descriptor set for the context's lifetime; its kNumBindings writes are refreshed at
+  // each arena build.
   VkDescriptorSetAllocateInfo ai{};
   ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
   ai.descriptorPool = backend->ctx_->descriptorPool();
@@ -448,7 +469,8 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     return false;
   }
 
-  // ---- one descriptor set, written once per arena (bindings 0..9 per the contract table) ----
+  // ---- one descriptor set, written once per arena (bindings 0..kNumBindings−1 per the
+  // contract table) ----
   // The set's contents are read at SUBMIT time, so the pre-recorded command buffers below stay
   // valid for every solve of this arena (all referenced buffers persist with it).
   {

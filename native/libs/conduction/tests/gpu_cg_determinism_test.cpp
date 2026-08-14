@@ -1,7 +1,8 @@
 // ============================================================================================
 // gpu_cg_determinism_test.cpp (label gpu) — the GPU byte-identity gate (D-N5/D-N6).
 //
-// Same non-trivial problem as the CPU determinism suite (50×40×6 checkerboard-void slab):
+// The CPU determinism suite's problem apart from a tighter tolerance (50×40×6
+// checkerboard-void slab):
 //   (1) in-process: two solves on ONE backend → memcmp-identical T[] bytes AND identical
 //       chunk-boundary residualHistory bytes;
 //   (2) cross-process: the test re-executes ITSELF (CreateProcess on Windows, std::system
@@ -45,8 +46,9 @@ using cryo::testing::ulpDistance;
 
 namespace {
 
-// The CPU determinism suite's problem, verbatim (conduction_determinism_test.cpp): internal
-// voids exercise renumbering; enough cells for several chunks.
+// The CPU determinism suite's problem (conduction_determinism_test.cpp), verbatim APART FROM
+// the tolerance (see below): internal voids exercise renumbering; enough cells for several
+// chunks.
 ConductionProblem makeProblem() {
   const int64_t nx = 50, ny = 40, nz = 6;
   ConductionProblem prob;
@@ -79,11 +81,13 @@ ConductionProblem makeProblem() {
       ++placed;
     }
   }
-  prob.tolerance = 1e-10;  // tighter than the CPU twin's 1e-8: the Chebyshev preconditioner
-                           // converges this rig inside one 50-iteration chunk at 1e-8, and the
-                           // multi-chunk precondition below (iterations > kChunkIterations)
-                           // must stay non-trivial. Test-RIG change only; the byte-identity
-                           // gates are untouched.
+  prob.tolerance = 1e-10;  // tighter than the CPU twin's 1e-8 as PRECAUTIONARY headroom for
+                           // stronger future preconditioners (multigrid follow-up, chunk
+                           // K=25) against the multi-chunk precondition below (iterations >
+                           // kChunkIterations). Measured on this rig: cheb k=3/α=30 takes 150
+                           // iterations = 3 chunks at BOTH 1e-8 and 1e-10 (same chunk-boundary
+                           // exit), so today the tightening changes no emitted byte. Test-RIG
+                           // change only; the byte-identity gates are untouched.
   prob.maxIterations = 5000;
   return prob;
 }

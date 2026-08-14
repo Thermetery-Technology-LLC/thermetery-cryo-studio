@@ -91,6 +91,7 @@ $runLines | ForEach-Object { Write-Host ([string]$_) }
 
 $passed = 0; $failed = 0; $skipped = 0; $tests = @()
 $device = $null; $msPerIter = $null; $bandwidthGBs = $null; $perfCells = $null
+$bandwidthModel = $null
 foreach ($line in $runLines) {
   $s = [string]$line
   if ($s -match '^\s*\d+/\d+\s+Test\s+#\d+:\s+(.+?)\s+\.+\s*(.+?)\s+([\d.]+)\s+sec\s*$') {
@@ -106,10 +107,14 @@ foreach ($line in $runLines) {
   if ($null -eq $device -and $s -match '\[gpu\] device=(.+?)\s+\(vendorID') {
     $device = $Matches[1].Trim()
   }
-  if ($s -match '\[gpu\] perf ms/iter=([\d.]+).*?@\s*(\d+)\s+cells.*?bandwidth\s+([\d.]+)\s+GB/s') {
+  if ($s -match '\[gpu\] perf ms/iter=([\d.]+).*?@\s*(\d+)\s+cells.*?bandwidth\s+([\d.]+)\s+GB/s\s+\((\d+)\s+B/cell/iter model\)') {
     $msPerIter    = [double]$Matches[1]
     $perfCells    = [long]$Matches[2]
     $bandwidthGBs = [double]$Matches[3]
+    # The model string is PARSED from the test's own label so report and divisor cannot drift
+    # (the pre-Chebyshev reports hardcoded '160 B/cell/iter nominal' here, which went stale
+    # when the traffic model moved to 256 B/cell/iter).
+    $bandwidthModel = "$($Matches[4]) B/cell/iter nominal"
   }
 }
 
@@ -121,7 +126,7 @@ $perf = $null
 if ($null -ne $msPerIter) {
   $perf = [ordered]@{
     msPerIter = $msPerIter; gateMsPerIter = 2.0; cells = $perfCells
-    estBandwidthGBs = $bandwidthGBs; bandwidthModel = '160 B/cell/iter nominal'
+    estBandwidthGBs = $bandwidthGBs; bandwidthModel = $bandwidthModel
   }
 }
 $report = [ordered]@{
