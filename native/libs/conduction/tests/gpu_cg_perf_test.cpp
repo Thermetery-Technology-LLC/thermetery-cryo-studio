@@ -100,9 +100,14 @@ int main() {
     for (size_t i = 0; i < stats.chunkMs.size(); ++i)
       std::printf(" %.3f%s", stats.chunkMs[i], i == 0 ? " (warm-up, excluded)" : "");
     std::printf("\n");
+    // The achieved multigrid shape is APPENDED AFTER the "(… B/cell/iter model)" text so the
+    // gate report records WHAT WAS MEASURED (0 = the preconditioner degenerated to Chebyshev on
+    // this rig, i.e. the number is a cheb measurement). run-gpu-gates.ps1's regex ends at the
+    // model group and is not anchored to end-of-line, so appending here leaves every parsed
+    // field — msPerIter, cells, bandwidth, bandwidthModel — byte-identical.
     std::printf("[gpu] perf ms/iter=%.4f (gate <= 2.0) @ 500000 cells; est. effective bandwidth "
-                "%.1f GB/s (%.0f B/cell/iter model)\n",
-                msPerIter, gbPerSec, kTrafficBytesPerCellIter);
+                "%.1f GB/s (%.0f B/cell/iter model) mgLevels=%d\n",
+                msPerIter, gbPerSec, kTrafficBytesPerCellIter, stats.mgLevels);
     check(msPerIter <= 2.0, "mean per-iteration GPU time <= 2 ms @ 500k cells",
           "measured " + std::to_string(msPerIter) + " ms/iter");
   } catch (const std::exception& ex) {

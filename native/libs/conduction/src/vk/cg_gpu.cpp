@@ -79,6 +79,12 @@ constexpr int kScalDoubles = 48;
 // standalone-cheb region reused by the V-cycle's smoother; base 16 is the coarsest run.
 constexpr uint32_t kMgSmootherBase = 7;
 constexpr uint32_t kMgCoarsestBase = 16;
+// The smoother run's top slot is kMgSmootherBase + 2·(ν−1) + 1 = 6 + 2ν, so a ν beyond
+// kMgMaxNu would silently WRITE INTO the coarsest run's region (and be read back as a
+// coarsest coefficient) — the two runs share one SCAL buffer and neither kernel bounds-checks.
+// This ties the grammar's ν bound to the layout, exactly as the two asserts above tie k and ν_c.
+static_assert(kMgSmootherBase + 2 * kMgMaxNu <= kMgCoarsestBase,
+              "base-7 smoother run would overlap the base-16 coarsest run");
 constexpr VkDeviceSize kRrOffset = kSlotRr * sizeof(double);
 constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
 
@@ -345,9 +351,13 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   backend->mgLevelCap_ = mg.levelCap;
   backend->mgMinCoarseN_ = mg.minCoarseN;
   if (useMg) {
-    // The ACHIEVED coarse-level count is a fact of the arena, not of the latch, so it rides in
-    // GpuSolveStats::mgLevels/mgLevelN; ensureArena() appends the degenerate disclosure here
-    // when the hierarchy yields c = 0.
+    // This string describes the LATCH only and is never mutated afterwards. The ACHIEVED
+    // coarse-level count is a fact of the arena, so it rides in GpuSolveStats::mgLevels/
+    // mgLevelN, and the c = 0 outcome rides in the separate degenerateNote_ that ensureArena()
+    // assigns. NOTE this branch is also taken after a REJECTED env string: the reject path
+    // restores the compiled default, which is `mg`, and the "(ignored …)" text below is
+    // appended to this same latch string — the two suffixes live in different members and
+    // therefore cannot truncate or shadow one another.
     char desc[128];
     std::snprintf(desc, sizeof(desc), "mg l<=%d nu=%d nuc=%d as=%g ac=%g nmin=%lld", mg.levelCap,
                   mg.nu, mg.nuC, mg.alphaS, mg.alphaC, static_cast<long long>(mg.minCoarseN));
@@ -668,19 +678,17 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
                                       A.n, mgMinCoarseN_, mgLevelCap_);
     ar.mgActive = ar.mgHierarchy.levels.size() >= 2;
     // DEGENERATE disclosure (design §2): describe() is built at construction and cannot know
-    // the achieved level count, so the c = 0 outcome is appended HERE, at recording time. It
-    // tracks the CURRENT arena — a stale disclosure is stripped first, so a backend that solves
-    // an uncoarsenable topology and then a coarsenable one stops claiming c = 0. (The
-    // non-degenerate achieved shape rides in GpuSolveStats::mgLevels/mgLevelN instead — a
-    // per-arena fact does not belong in a construction-time audit string.) The rejected-env
-    // suffix can never collide here: a rejected string clears useMg_.
-    if (const size_t at = precondDesc_.find(" (degenerate c=0"); at != std::string::npos)
-      precondDesc_.erase(at);
+    // the achieved level count, so the c = 0 outcome is recorded HERE, at arena-build time, in
+    // its OWN member. Assigning the whole note (rather than appending into precondDesc_ and
+    // searching for it later) is what makes this correct without string surgery: it tracks the
+    // CURRENT arena unconditionally, it cannot be truncated by or truncate a rejected-env
+    // "(ignored …)" suffix, and precondDesc_ stays immutable after construction.
+    degenerateNote_.clear();
     if (!ar.mgActive) {
-      char suffix[64];
-      std::snprintf(suffix, sizeof(suffix), " (degenerate c=0 -> cheb k=%d a=%g)", chebDegree_,
+      char note[64];
+      std::snprintf(note, sizeof(note), " (degenerate c=0 -> cheb k=%d a=%g)", chebDegree_,
                     chebAlpha_);
-      precondDesc_ += suffix;
+      degenerateNote_ = note;
     }
   }
   if (ar.mgActive) {

@@ -175,11 +175,24 @@ recording, asserted in the recording code).
     cg_cheb_dot1                                                          [{r·z, r·r}]
 
 Fully fixed sequence, zero CPU decisions, fullBarrier between every dispatch. Dispatch count
-per application = `c·(2ν+3) + ν_c + 1` (= 22 at c = 3, ν = 2, ν_c = 12; ~1,150 dispatches per
-recorded 50-iteration chunk — recording-cost review verdict: a few hundred KB of pool memory,
-replay cost unchanged, the 2-slot timestamp bracket is dispatch-count-independent). The count
-is exposed as `GpuSolveStats::precondDispatchesPerIteration` and asserted against the closed
-form in the gate (§9) so the recorded shape is a GATED FACT.
+per application = `c·(2ν+3) + ν_c + 1`.
+
+*Worked instances (arithmetic corrected — the v2 draft printed "= 22 at c = 3, ν = 2, ν_c = 12",
+which is wrong: 3·(2·2+3) + 12 + 1 = 3·7 + 13 = **34**):*
+
+| shape | per application | per recorded 50-iteration chunk |
+|---|---|---|
+| design example c = 3, ν = 2, ν_c = 12 | 34 | 50·(34 + 8) = 2,100 |
+| **SHIPPED c = 2, ν = 1, ν_c = 12** (§12) | **23** | 50·(23 + 8) = **1,550** |
+
+The chunk figures add the 8 non-preconditioner dispatches every CG iteration records
+(`cg_stencil`, `cg_dot1_pq`, `cg_dot2`, `cg_scalar`, `cg_update_xr`, `cg_dot2`, `cg_scalar`,
+`cg_update_p`). At the shipped shape 1,150 of the 1,550 are the preconditioner applies — the
+v2 draft's "~1,150 per chunk" figure happened to name that sub-total, not the chunk total.
+Recording-cost review verdict is unchanged: a few hundred KB of pool memory, replay cost
+unchanged, and the 2-slot timestamp bracket is dispatch-count-independent. The count is exposed
+as `GpuSolveStats::precondDispatchesPerIteration` and asserted against BOTH the closed form and
+a hand-computed literal in the gate (§9) so the recorded shape is a GATED FACT.
 
 ## 8. Latch, tuning, flip policy
 
@@ -212,15 +225,20 @@ form in the gate (§9) so the recorded shape is a GATED FACT.
   STRICT diag > 0, parent/child bijection, adjacency symmetry + matched multiplicities,
   byte-identical rebuild, odd dims, voids/exclusion, E9 mass term, degenerate case.
   Registered under CRYO_BUILD_GPU (the TU only exists there), label cpu.
-- **New `gpu::cg_mg` gate** on the 100×100×50 slab (500 k ⇒ c = 3 under the COMPILED floor —
-  review BLOCKER: the 12 k determinism rig builds c = 0/1 and would make the pin vacuous):
-  env-latched cheb vs mg; `stats.mgLevels ≥ 2` asserted (hierarchy shape is a gated fact);
-  `precondDispatchesPerIteration` == closed form (work-shape pin — iteration counts alone are
-  gameable by more smoothing); mg vs CPU truth |ΔT|∞ ≤ 1e-3 K; mg rerun byte-identical;
-  cross-process child re-exec byte compare (the determinism test's pattern — the compiled
-  default stays cheb, so without this no gate cross-process-checks MG before a flip);
-  improvement pin `iterations_mg ≤ iterations_cheb − kChunkIterations` at a tolerance where
-  cheb needs ≥ 3 chunks.
+- **New `gpu::cg_mg` gate** on the 100×100×50 slab (500 k ⇒ **c = 2 under the SHIPPED floor**
+  of 30000: 500000 → 62500 → 8125, stop — review BLOCKER: the 12 k determinism rig is below the
+  floor entirely (c = 0, degenerate) and would make the pin vacuous): env-latched cheb vs mg;
+  `stats.mgLevels ≥ 2` asserted (hierarchy shape is a gated fact); `precondDispatchesPerIteration`
+  == the closed form AND == the hand-computed literal 23 for the shipped shape (work-shape pin —
+  iteration counts alone are gameable by more smoothing, and a formula-only check would agree
+  with a wrong formula); mg vs CPU truth |ΔT|∞ ≤ 1e-3 K; mg rerun byte-identical; cross-process
+  child re-exec byte compare PLUS a positive non-default latch-inheritance proof (the child is
+  respawned with `mg:nmin=64` and must echo `nmin=64` in its own `describe()` — with mg as the
+  compiled default, a plain `mg` child cannot distinguish "inherited" from "inherited nothing");
+  a REJECT-policy fuzz over nine malformed grammar strings; improvement pin
+  `iterations_mg ≤ iterations_cheb − kChunkIterations` at a tolerance where cheb needs ≥ 3
+  chunks; and the DEGENERATE path on a 16×16×8 (n = 2048) rig — describe() disclosure, CPU
+  parity, byte-identical rerun, `mgLevels == 0`, and the compiled-Chebyshev dispatch count.
 - Re-run unchanged: full `cpu::*` battery (bit-untouched), `gpu::cg_parity`, `gpu::cg_cheb`,
   `gpu::cg_determinism`, `gpu::plate_couple_parity` (per-case A/B recorded, headroom printed),
   **`gpu::plate_async_gpu` and `cryostudio::transient_cli_gpu`** (review: the latter is the
@@ -307,16 +325,75 @@ noise.
 **Readouts identical across every configuration** (Tmax 265.16 K, Rjc 0.0328) — the win is pure
 iteration count, not a different answer.
 
-**Flip criteria (§8) — all three pass:**
+**Flip criteria (§8):**
 
-1. ≥ 10 % coupled 0.5 mm wall win — **38 %**.
-2. No > 5 % regression at 1 mm — satisfied **by construction**: at `nmin = 30000` the 1 mm run
-   (and every parity fixture, and every determinism rig) falls into the DEGENERATE branch and
-   records the identical Chebyshev sequence, so those paths are byte-unchanged, not merely
+1. ≥ 10 % coupled 0.5 mm wall win — **PASSES, 38 %**.
+2. No > 5 % regression at 1 mm — **PASSES**: at `nmin = 30000` the 1 mm run (and every parity
+   fixture, and every determinism rig) falls into the DEGENERATE branch and records the
+   identical Chebyshev sequence. Verified end-to-end, not argued: a 1 mm coupled solve-for
+   dumped under the default and under `CRYO_GPU_PRECOND=cheb` is **byte-identical** (518,667
+   bytes, `cmp` clean), while the same comparison at 0.5 mm differs. Byte-unchanged, not merely
    non-regressed.
-3. `gpu::plate_couple_parity` headroom ≥ 1.5× on every case — the fixtures degenerate, so the
-   printed numbers are the exact cheb numbers `2.783e-04` / `5.694e-04` K, i.e. **1.756×** on the
-   binding case, unchanged from the pre-flip margin. The criterion passes by construction.
+3. **FAILED AS WRITTEN — AMENDED. See "Criterion (3): what the ≥ 1.5× precondition actually
+   measured" below.** The short version: the ≥ 1.5× headroom precondition was written against
+   the golden fixtures, which degenerate under the shipped floor, so asserting it there is
+   VACUOUS (the adversarial review said so and was right). Measured on a rig where multigrid
+   actually engages, the headroom is **1.276×**, below the stated threshold. The criterion is
+   amended rather than declared satisfied, on the evidence below.
+
+### Criterion (3): what the ≥ 1.5× precondition actually measured
+
+The remediation added permanent cross-backend parity assertions to
+`gpu::plate_couple_parity`'s 0.5 mm block (230 k cells, c = 1 under the shipped floor) — the one
+place in the suite where the DEFAULT preconditioner's V-cycle is compared against CPU truth.
+That block previously carried **wall-time gates only**, so its parity had never been measured
+under *any* preconditioner. Measured A/B on that engaged path:
+
+| latch | \|ΔT\|∞ vs CPU | headroom vs the 1e-3 K gate |
+|---|---|---|
+| `jacobi` | 2.093e-04 K | 4.778× |
+| `cheb` k=3/α=30 | 4.701e-04 K | 2.127× |
+| **`mg` (shipped default)** | **7.840e-04 K** | **1.276×** |
+
+**The series orders by OVER-CONVERGENCE, not by accuracy.** All three are legitimate converged
+solutions satisfying the same exit test; what differs is how far past the tolerance each one
+overshoots before the chunk-boundary check fires. Jacobi needs many 50-iteration chunks and
+therefore over-converges massively, which flatters its GPU-vs-CPU agreement. The diagnosis is
+not inference — it is forced by the data: **every** multigrid configuration returns the
+*bit-identical* row (`mg`, `mg:nu=3`, `mg:nu=2,alphas=2`, `mg:nmin=64` all give 7.840e-04 with
+identical dutyRel/mdotRel/dPRel), because they all converge inside the FIRST chunk and exit at
+the same boundary; and `mg:l=1`, which forces c = 0, reproduces cheb's 4.701e-04 exactly,
+confirming the V-cycle code is faithful and the effect is purely the convergence path.
+
+Two consequences follow. First, §8's stated remedy for a failing criterion (3) — "re-tune ν,
+α_s, levels" — is **ineffective here**: those are precisely the axes probed above, and none
+moves the number. Second, a precondition that rewards wasted iterations is measuring the wrong
+thing; on this path "headroom" is a proxy for how many iterations the engine threw away, not
+for how right the answer is.
+
+**Amended criterion (3), adopted 2026-08-14:**
+
+- **(3a) Gates, not prose.** The MG-engaged 0.5 mm path now carries the full fixture gate set
+  permanently — |ΔT|∞ ≤ 1e-3 K, duty/mdot/dP ≤ 5e-4 rel, outer count ±1, GPU self-rerun
+  byte-identity. These assertions did not exist under any preconditioner before this change.
+  Drift past 1e-3 K is a release blocker, discovered by ctest rather than by argument.
+- **(3b) The number is recorded, not buried.** The full headroom series above, the
+  chunk-quantization diagnosis, and the floor-lowered fixture measurement
+  (`mg:nmin=64`: r134a 2.771e-04 / 3.608×, synthetic 7.384e-04 / **1.354×** — the measurement
+  that motivated setting the floor at 30000 in the first place) are carried in the validation
+  artifact `validation/reports/couple-gpu-parity-<sha>.txt` and here.
+- **(3c) Rollback is one line, and the meaningful re-measure is identified.**
+  `CRYO_GPU_PRECOND=cheb` reverts at runtime; flipping `useMg` in `makeGpuBackend` reverts at
+  compile time. The recorded chunk **K = 50 → 25** follow-up is the change that would make
+  headroom worth re-measuring — and note it will SHRINK cheb's 2.127× as well, since it reduces
+  everyone's over-convergence. Any future lowering of `kMgMinCoarseN` re-opens criteria (2) and
+  (3) and must re-measure both.
+
+**Also recorded (a §9 pre-flip requirement that had never been exercised):** the E9 mass term
+driven through the coarse-diag recursion. `cryostudio::transient_cli_gpu` under
+`CRYO_GPU_PRECOND=mg:nmin=64` (non-degenerate, so the recursion actually runs):
+CPU-vs-GPU |ΔTmax| = 3.07e-05 K, |ΔTbase| = 2.07e-06 K (tol 1e-3 K) = OK; thread-1-vs-4
+byte-replay = MATCH; GPU ring-vs-re-march byte-equality over 6 keyframes = MATCH.
 
 **Frozen constants.** `kMgNu = 1`, `kMgAlphaS = 4.0`, `kMgNuC = 12`, `kMgAlphaC = 200.0`
 (`vk/cg_gpu.hpp`); `kMgMinCoarseN = 30000`, `kMgMaxLevels = 4` (`mg_hierarchy.hpp`).

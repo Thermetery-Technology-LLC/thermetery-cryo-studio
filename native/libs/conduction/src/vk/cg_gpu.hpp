@@ -144,7 +144,7 @@ class GpuBackend final : public ConductionBackend {
     const std::string base = fallbackReason_.empty()
                ? "gpu — " + ctx_->deviceName()
                : "cpu (degraded from gpu — " + ctx_->deviceName() + "): " + fallbackReason_;
-    return base + " [precond=" + precondDesc_ + "]";
+    return base + " [precond=" + precondDesc_ + degenerateNote_ + "]";
   }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
@@ -247,11 +247,21 @@ class GpuBackend final : public ConductionBackend {
   double mgAlphaC_{kMgAlphaC};
   int mgLevelCap_{kMgMaxLevels};
   int64_t mgMinCoarseN_{kMgMinCoarseN};
-  /// describe() audit string, set at construction; initializer == the defaults above. In mg
-  /// mode ensureArena() APPENDS the degenerate disclosure once, at recording time, because the
-  /// ACHIEVED coarse-level count is not known until the hierarchy is built (the achieved shape
-  /// itself rides in GpuSolveStats::mgLevels/mgLevelN, which describe() cannot carry).
+  /// describe() audit string for the LATCH. Set once at construction and never mutated
+  /// afterwards; initializer == the compiled defaults above.
   std::string precondDesc_{"mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000"};
+  /// describe() audit string for the ARENA, kept SEPARATE from precondDesc_ so the two never
+  /// have to be spliced apart again. Empty except when a latched `mg` built a hierarchy with
+  /// c = 0, where it carries " (degenerate c=0 -> cheb k=… a=…)". ensureArena() assigns it
+  /// wholesale (set on a degenerate build, cleared on a coarsenable one), which is why
+  /// precondDesc_ can stay immutable even though a rejected-env latch also appends its own
+  /// "(ignored …)" text there — the two suffixes never interleave.
+  ///
+  /// SCOPE: this reflects the arena of the MOST RECENT solve. describe() called before any
+  /// solve shows no note (no arena exists yet); on a backend that solves two different
+  /// topologies it tracks the latter. The achieved non-degenerate shape is NOT put here — it
+  /// rides in GpuSolveStats::mgLevels/mgLevelN, which is what the gates assert on.
+  std::string degenerateNote_;
   GpuSolveStats stats_;
 };
 

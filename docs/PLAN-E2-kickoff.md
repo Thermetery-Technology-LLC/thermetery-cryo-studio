@@ -240,18 +240,30 @@ derivation > loadEngine.mjs.
     c = 2 (1.5 M → ~187 k → ~23 k); ν=2 14.99 s, ν=3 16.99 s (unsmoothed aggregation is not
     level-independent — the cheapest V-cycle that converges wins); readouts identical
     everywhere (Tmax 265.16 K, Rjc 0.0328).
-    *Flip criteria — all three pass, two of them BY CONSTRUCTION.* The coarsening floor
-    `kMgMinCoarseN = 30000` is deliberately far above any "coarse solve is cheap enough"
-    threshold: it is the ENGAGEMENT POLICY, so multigrid runs only where the sweep proves it
-    wins and every smaller solve takes the DEGENERATE branch, which records the #40 Chebyshev
-    sequence bit for bit. Consequently (1) 0.5 mm win 38 % ≥ 10 %; (2) no 1 mm regression —
-    the 1 mm ladder degenerates and is byte-identical, not merely non-regressed; (3) the
-    `gpu::plate_couple_parity` margin does NOT move: the fixtures degenerate and print the
-    exact cheb numbers 2.783e-4 / 5.694e-4 K, so the binding synthetic case keeps its 1.756×
-    headroom. **The margin watch recorded in the 2026-08-13 amendment therefore still applies
-    to the Chebyshev configuration, and is not further eaten by this change** — but it also
-    means any future lowering of the floor re-opens criteria (2) and (3) and must re-measure
-    both. The "no GPU-side ladder-tolerance lever exists" correction above stands unchanged.
+    *Flip criteria — (1) and (2) pass; **(3) FAILED AS WRITTEN and was AMENDED on the
+    evidence** (design §12, "Criterion (3): what the ≥ 1.5× precondition actually measured" —
+    read it before relying on the margin).* The coarsening floor `kMgMinCoarseN = 30000` is
+    deliberately far above any "coarse solve is cheap enough" threshold: it is the ENGAGEMENT
+    POLICY, so multigrid runs only where the sweep proves it wins and every smaller solve takes
+    the DEGENERATE branch, which records the #40 Chebyshev sequence bit for bit. Hence (1)
+    0.5 mm win 38 % ≥ 10 %; (2) no 1 mm regression — the 1 mm ladder degenerates and is
+    byte-identical (verified by `cmp` on dumped results), not merely non-regressed. But that
+    same floor makes (3) VACUOUS where it was written: the `gpu::plate_couple_parity` FIXTURES
+    degenerate, so they print the exact cheb numbers 2.783e-4 / 5.694e-4 K and assert nothing
+    about multigrid. Measured on a rig where the V-cycle actually engages (the 0.5 mm 230 k
+    block, which now carries permanent parity gates it never had under ANY preconditioner):
+    jacobi 2.093e-4 / 4.778× → cheb 4.701e-4 / 2.127× → **mg 7.840e-4 / 1.276×**, i.e. below
+    the ≥ 1.5× precondition. That series orders by OVER-CONVERGENCE past tolerance, not by
+    accuracy — every mg configuration lands bit-identically (all converge inside the first
+    50-iteration chunk) and `mg:l=1` reproduces cheb exactly, so re-tuning ν/α_s/levels cannot
+    move it and "headroom" here measures wasted iterations. Amended: (3a) the engaged path is
+    now GATED at 1e-3 K rather than promised in prose; (3b) the series + diagnosis are recorded
+    in the artifact and §12; (3c) rollback is one line and the recorded **chunk K = 50 → 25**
+    follow-up is the change that would make headroom worth re-measuring (it will shrink cheb's
+    margin too). **The margin watch from the 2026-08-13 amendment still applies to the
+    Chebyshev configuration**; any future lowering of the floor re-opens criteria (2) and (3)
+    and must re-measure both. The "no GPU-side ladder-tolerance lever exists" correction above
+    stands unchanged.
     `NATIVE_ENGINE_VERSION` → native-0.1.2 (audit-only). CPU engine, assembly, AssemblyCache
     and all 43 goldens untouched; new gate `gpu::cg_mg` pins the achieved hierarchy shape and
     the recorded dispatch count `c·(2ν+3)+ν_c+1` as gated facts.

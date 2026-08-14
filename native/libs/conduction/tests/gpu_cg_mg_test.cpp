@@ -3,10 +3,11 @@
 // (docs/design/gpu-multigrid-preconditioner.md §9).
 //
 // Builds GPU backends through the CRYO_GPU_PRECOND construction latch and pins the V-cycle on
-// the perf suite's 100×100×50 slab — 500,000 active unknowns, which under the COMPILED floor
-// (kMgMinCoarseN = 4096) and level cap (kMgMaxLevels = 4) coarsens to c = 3. The rig matters:
-// the 12 k determinism rig builds c = 0/1 and would make the shape pin vacuous (design review
-// BLOCKER). Assertions:
+// the perf suite's 100×100×50 slab — 500,000 active unknowns, which under the SHIPPED floor
+// (kMgMinCoarseN = 30000) and level cap (kMgMaxLevels = 4) coarsens to c = 2:
+// 500000 → 62500 → 8125, where 8125 < 30000 stops it. The rig matters: the 12 k determinism rig
+// is BELOW the floor entirely (c = 0, degenerate) and would make the shape pin vacuous (design
+// review BLOCKER). Assertions:
 //   (1) describe() discloses each latched mode (the audit-trail contract);
 //   (2) the mg backend ran ON DEVICE and its ACHIEVED hierarchy is a gated fact —
 //       mgLevels ≥ 2, mgLevelN sized/rooted correctly, and precondDispatchesPerIteration equal
@@ -22,6 +23,8 @@
 //   (7) the DEGENERATE path (design §2): on a rig too small to coarsen (16×16×8 ⇒ n = 2048 <
 //       kMgMinCoarseN ⇒ c = 0) the mg latch records the plain Chebyshev apply, allocates no MG
 //       pools, DISCLOSES the degeneracy in describe(), and stays correct + byte-deterministic.
+// Plus (5b) a POSITIVE latch-inheritance proof across processes and (5c) a REJECT-policy fuzz
+// over nine malformed grammar strings.
 // The env latch is process-local (_putenv before each construction, cleared after) — the same
 // pattern gpu_cg_cheb_test uses; the child inherits it via SetEnvironmentVariable.
 // ============================================================================================
@@ -82,9 +85,16 @@ ConductionProblem slab500k() {
   return prob;
 }
 
-// The DEGENERATE rig: 16×16×8 = 2048 active cells. The coarsening rule stops while
-// n_l > kMgMinCoarseN (4096), so this grid yields ZERO coarse levels — the c = 0 branch. (The
-// determinism suite's 50×40×6 rig has n ≈ 12 k and would build c = 1, which is NOT degenerate.)
+// The DEGENERATE rig: 16×16×8 = 2048 active cells. Coarsening only proceeds while
+// n_l > kMgMinCoarseN (30000), so this grid yields ZERO coarse levels — the c = 0 branch.
+//
+// WHY 16×16×8 AND NOT SOMETHING NEARER THE FLOOR: the rig was sized to be degenerate under the
+// ORIGINAL 4096 floor, which needed n < 4096. It is kept at that size deliberately — it stays
+// degenerate under any floor the grammar admits (nmin >= 64 would still need n <= 64 to make
+// this rig coarsen), so raising or lowering the shipped floor can never silently turn this case
+// non-degenerate and quietly stop testing the c = 0 branch. (The determinism suite's 50×40×6
+// rig, n ≈ 12 k, is ALSO degenerate under the shipped floor — but it was not under 4096, which
+// is exactly the fragility this rig avoids.)
 ConductionProblem tinySlab() {
   const int64_t nx = 16, ny = 16, nz = 8;
   ConductionProblem prob;
@@ -188,15 +198,37 @@ int runChild(const char* outPath) {
   return ok ? 0 : 1;
 }
 
-// Re-execute this binary with the child marker AND the mg latch in the environment block the
-// child inherits. Returns the child exit code (−1 = spawn failure).
-int spawnChild(const char* exePath, const std::string& outPath) {
+// Latch-proof child: construct the backend from the INHERITED environment, write describe() to
+// the file, exit. No solve — this variant exists only to prove a NON-DEFAULT latch crossed the
+// process boundary, which the plain-"mg" child cannot show (its describe() is identical to what
+// a child that inherited nothing would print, because the compiled default is also mg).
+int runChildDescribe(const char* outPath) {
+  std::string reason;
+  std::unique_ptr<vk::GpuBackend> gpu = vk::makeGpuBackend(reason);
+  if (!gpu) {
+    std::printf("[gpu] SKIP: %s\n", reason.c_str());
+    return 125;
+  }
+  std::ofstream f(outPath, std::ios::binary);
+  if (!f.is_open()) return 1;
+  f << gpu->describe();
+  const bool ok = f.good();
+  f.close();
+  return ok ? 0 : 1;
+}
+
+// Re-execute this binary with the child marker AND the given latch in the environment block the
+// child inherits. `describeOnly` selects the latch-proof child above. Returns the child exit
+// code (−1 = spawn failure).
+int spawnChild(const char* exePath, const std::string& outPath, const char* precond,
+               bool describeOnly) {
 #ifdef _WIN32
   std::string cmd = std::string("\"") + exePath + "\"";
   std::vector<char> cmdBuf(cmd.begin(), cmd.end());
   cmdBuf.push_back('\0');
-  SetEnvironmentVariableA("CRYO_GPU_MG_CHILD", outPath.c_str());
-  SetEnvironmentVariableA("CRYO_GPU_PRECOND", "mg");
+  SetEnvironmentVariableA(describeOnly ? "CRYO_GPU_MG_CHILD_DESCRIBE" : "CRYO_GPU_MG_CHILD",
+                          outPath.c_str());
+  SetEnvironmentVariableA("CRYO_GPU_PRECOND", precond);
   STARTUPINFOA si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
@@ -209,15 +241,17 @@ int spawnChild(const char* exePath, const std::string& outPath) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
   }
-  SetEnvironmentVariableA("CRYO_GPU_MG_CHILD", nullptr);
+  SetEnvironmentVariableA(describeOnly ? "CRYO_GPU_MG_CHILD_DESCRIBE" : "CRYO_GPU_MG_CHILD",
+                          nullptr);
   SetEnvironmentVariableA("CRYO_GPU_PRECOND", nullptr);
   return spawned ? static_cast<int>(code) : -1;
 #else
-  setenv("CRYO_GPU_MG_CHILD", outPath.c_str(), 1);
-  setenv("CRYO_GPU_PRECOND", "mg", 1);
+  const char* marker = describeOnly ? "CRYO_GPU_MG_CHILD_DESCRIBE" : "CRYO_GPU_MG_CHILD";
+  setenv(marker, outPath.c_str(), 1);
+  setenv("CRYO_GPU_PRECOND", precond, 1);
   const std::string cmd = std::string("\"") + exePath + "\"";
   const int rc = std::system(cmd.c_str());
-  unsetenv("CRYO_GPU_MG_CHILD");
+  unsetenv(marker);
   unsetenv("CRYO_GPU_PRECOND");
   return rc;
 #endif
@@ -238,6 +272,8 @@ int main(int argc, char** argv) {
   (void)argc;
   if (const char* childOut = std::getenv("CRYO_GPU_MG_CHILD"); childOut && childOut[0])
     return runChild(childOut);
+  if (const char* d = std::getenv("CRYO_GPU_MG_CHILD_DESCRIBE"); d && d[0])
+    return runChildDescribe(d);
 
   const ConductionProblem prob = slab500k();
 
@@ -283,6 +319,17 @@ int main(int argc, char** argv) {
   check(st.precondDispatchesPerIteration == closedForm,
         "recorded precond dispatch count == c(2nu+3)+nuc+1",
         std::to_string(st.precondDispatchesPerIteration) + " vs " + std::to_string(closedForm));
+  // INDEPENDENT expectation, deliberately NOT a restatement of the production invariant: the
+  // check above re-evaluates the same formula the engine used, so a wrong formula would agree
+  // with itself. This literal is the hand-computed answer for the shape this rig is built to
+  // produce — c = 2 on the 500k slab under the shipped floor, ν = kMgNu = 1, ν_c = kMgNuC = 12:
+  //   2·(2·1 + 3) + 12 + 1 = 2·5 + 13 = 23.
+  // If a constant moves, THIS is the assertion that must be re-derived by hand and updated;
+  // the formula check above would silently follow the constant.
+  check(st.mgLevels == 2 && st.precondDispatchesPerIteration == 23,
+        "expected shipped work shape: c=2, 23 precond dispatches/iteration",
+        "c=" + std::to_string(st.mgLevels) + " dispatches=" +
+            std::to_string(st.precondDispatchesPerIteration));
 
   // (3) cross-backend parity band, the standard 1e-3 K.
   const double dvsCpu = maxAbsDiff(sb.T, cpu.T);
@@ -300,7 +347,7 @@ int main(int argc, char** argv) {
   const std::string exe = ownExePath(argv[0]);
   check(!exe.empty(), "own executable path resolvable");
   const std::string outPath = "gpu_cg_mg_child_T.bin";
-  const int rc = spawnChild(exe.c_str(), outPath);
+  const int rc = spawnChild(exe.c_str(), outPath, "mg", /*describeOnly=*/false);
   check(rc == 0, "mg child re-execution succeeded", "exit code " + std::to_string(rc));
   if (rc == 0) {
     std::ifstream f(outPath, std::ios::binary | std::ios::ate);
@@ -322,6 +369,54 @@ int main(int argc, char** argv) {
       f.close();
     }
     std::remove(outPath.c_str());
+  }
+
+  // (5b) POSITIVE latch-inheritance proof. The byte compare above rides on CRYO_GPU_PRECOND=mg,
+  // whose describe() is indistinguishable from a child that inherited NOTHING — the compiled
+  // default is also mg. So it cannot actually prove the environment crossed the process
+  // boundary. This spawn latches a NON-DEFAULT value (nmin=64, which the compiled default never
+  // produces) and reads the child's own describe() back: seeing "nmin=64" there is only
+  // possible if the child parsed the inherited string.
+  {
+    const std::string descPath = "gpu_cg_mg_child_desc.txt";
+    const int drc = spawnChild(exe.c_str(), descPath, "mg:nmin=64", /*describeOnly=*/true);
+    check(drc == 0, "latch-proof child re-execution succeeded", "exit code " + std::to_string(drc));
+    if (drc == 0) {
+      std::ifstream df(descPath, std::ios::binary);
+      std::string childDesc;
+      if (df.is_open()) {
+        std::getline(df, childDesc);
+        df.close();
+      }
+      std::printf("[gpu] child describe (mg:nmin=64 inherited): %s\n", childDesc.c_str());
+      check(childDesc.find("nmin=64") != std::string::npos,
+            "child inherited the NON-DEFAULT mg latch (nmin=64 in its describe())", childDesc);
+      check(childDesc.find("(ignored CRYO_GPU_PRECOND=") == std::string::npos,
+            "child accepted the inherited dev grammar (no reject)", childDesc);
+      std::remove(descPath.c_str());
+    }
+  }
+
+  // (5c) LATCH FUZZ — the REJECT policy is a contract, so it is gated, not just documented.
+  // Every string below is malformed in a different way (empty list, duplicate key, unknown key,
+  // out-of-range low/high, non-integer, trailing empty token, wrong case). Each must produce
+  // BOTH halves of the contract: the "(ignored …)" disclosure in describe() AND an otherwise
+  // intact compiled default — never a clamped or partially-applied configuration. No solves
+  // needed; construction alone exercises the latch.
+  {
+    const char* kBadLatches[] = {"mg:",       "mg:nu=2,nu=3", "mg:bogus=1",     "mg:l=0",
+                                 "mg:nmin=63", "mg:nu=1.5",   "mg:nu=2,",       "mg:alphac=9999",
+                                 "MG"};
+    for (const char* bad : kBadLatches) {
+      std::unique_ptr<vk::GpuBackend> be = makeWithPrecond(bad);
+      const std::string d = be->describe();
+      check(d.find("(ignored CRYO_GPU_PRECOND=") != std::string::npos,
+            std::string("rejected latch '") + bad + "' is disclosed in describe()", d);
+      check(d.find("precond=mg l<=") != std::string::npos,
+            std::string("rejected latch '") + bad + "' leaves the compiled default intact", d);
+    }
+    std::printf("[gpu] latch fuzz: %zu malformed CRYO_GPU_PRECOND strings all rejected loudly\n",
+                sizeof(kBadLatches) / sizeof(kBadLatches[0]));
   }
 
   // (6) the improvement pin, with the cheb reference's headroom asserted rather than assumed.
