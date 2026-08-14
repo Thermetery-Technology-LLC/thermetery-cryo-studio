@@ -97,22 +97,6 @@ void dispatchKernel(VkCommandBuffer cb, const CgContext& ctx, CgKernel k, const 
   ctx.fn().vkCmdDispatch(cb, groups, 1, 1);
 }
 
-// RAII cleanup for the per-solve device/staging buffers + command buffers.
-struct SolveScope {
-  const CgContext* ctx{nullptr};
-  std::vector<GpuBuffer*> buffers;
-  std::vector<VkCommandBuffer> cbs;
-  ~SolveScope() {
-    if (!ctx) return;
-    ctx->fn().vkQueueWaitIdle(ctx->queue());
-    for (GpuBuffer* b : buffers)
-      if (b->buffer != VK_NULL_HANDLE) ctx->destroyBuffer(*b);
-    if (!cbs.empty())
-      ctx->fn().vkFreeCommandBuffers(ctx->device(), ctx->commandPool(),
-                                     static_cast<uint32_t>(cbs.size()), cbs.data());
-  }
-};
-
 }  // namespace
 
 std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir) {
@@ -138,7 +122,7 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
 
 GpuBackend::GpuBackend(std::shared_ptr<CgContext> ctx) : ctx_(std::move(ctx)) {}
 
-GpuBackend::~GpuBackend() = default;
+GpuBackend::~GpuBackend() { destroyArena(); }
 
 ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threadCount) {
   fallbackReason_.clear();  // describe()/fallbackReason() reflect the LAST solve only
@@ -150,9 +134,11 @@ ConductionSolution GpuBackend::solve(const ConductionProblem& problem, int threa
   if (solveOnDevice(A, problem, sol, reason)) return sol;
 
   // Internal device failure (allocation, submit, ...): degrade THIS solve to the CPU engine
-  // and record why — never crash, never return garbage.
+  // and record why — never crash, never return garbage. The arena is torn down so the next
+  // GPU attempt starts from a clean slate (pre-arena per-solve semantics).
   fallbackReason_ = "gpu solve fell back to cpu: " + reason;
   lastField_ = nullptr;
+  destroyArena();
   return solveAssembled(A, problem, threadCount);
 }
 
@@ -181,7 +167,6 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
              std::to_string(n) + ")) — memory corruption";
     return false;
   }
-  const uint32_t n32 = static_cast<uint32_t>(n);
   const double kNaN = std::numeric_limits<double>::quiet_NaN();
 
   // finish(): scatter x onto the full grid — the CPU engine's exact semantics.
@@ -209,193 +194,72 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     return true;
   }
 
-  // ---- device + staging buffers ---------------------------------------------------------------
+  // ---- persistent device arena (buffers + descriptors + recorded command buffers) -------------
+  // Rebuilt only when the assembly topology (or n) moves; a coupled ladder's ~100 same-topology
+  // solves reuse everything and re-upload only x0/diag/b/SCAL below.
+  if (!ensureArena(A, reason)) return false;
+  const DeviceArena& ar = arena_;
+  const CgContext& ctx = *ctx_;
   const VkDeviceSize vecBytes = static_cast<VkDeviceSize>(n) * sizeof(double);
   const VkDeviceSize nbBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(int32_t);
-  const VkDeviceSize upBytes = 3 * vecBytes + nbBytes + kScalBytes;
 
-  GpuBuffer X{}, R{}, Z{}, P{}, Q{}, DIAG{}, B{}, NB{}, PART{}, SCAL{};
-  GpuBuffer upStaging{}, rrStaging{}, xStaging{};
-  SolveScope scope;
-  scope.ctx = ctx_.get();
-  scope.buffers = {&X, &R, &Z, &P, &Q, &DIAG, &B, &NB, &PART, &SCAL,
-                   &upStaging, &rrStaging, &xStaging};
-
-  const CgContext& ctx = *ctx_;
-  if (!ctx.createDeviceBuffer(vecBytes, X, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, R, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, Z, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, P, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, Q, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, DIAG, reason) ||
-      !ctx.createDeviceBuffer(vecBytes, B, reason) ||
-      !ctx.createDeviceBuffer(nbBytes, NB, reason) ||
-      !ctx.createDeviceBuffer(kPartBytes, PART, reason) ||
-      !ctx.createDeviceBuffer(kScalBytes, SCAL, reason) ||
-      !ctx.createHostBuffer(upBytes, /*forReadback=*/false, upStaging, reason) ||
-      !ctx.createHostBuffer(sizeof(double), /*forReadback=*/true, rrStaging, reason) ||
-      !ctx.createHostBuffer(vecBytes, /*forReadback=*/true, xStaging, reason)) {
-    return false;
-  }
-
-  // ---- one descriptor set, written once per solve (bindings 0..9 per the contract table) ----
+  // ---- per-solve staging writes (the NB region was filled at arena build; it never changes) --
   {
-    const VkBuffer bufs[10] = {X.buffer,    R.buffer, Z.buffer,  P.buffer,    Q.buffer,
-                               DIAG.buffer, B.buffer, NB.buffer, PART.buffer, SCAL.buffer};
-    VkDescriptorBufferInfo infos[10];
-    VkWriteDescriptorSet writes[10];
-    for (uint32_t i = 0; i < 10; i++) {
-      infos[i] = {bufs[i], 0, VK_WHOLE_SIZE};
-      writes[i] = VkWriteDescriptorSet{};
-      writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      writes[i].dstSet = descriptorSet_;
-      writes[i].dstBinding = i;
-      writes[i].descriptorCount = 1;
-      writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-      writes[i].pBufferInfo = &infos[i];
-    }
-    ctx.fn().vkUpdateDescriptorSets(ctx.device(), 10, writes, 0, nullptr);
-  }
-
-  // ---- fill the upload staging arena ---------------------------------------------------------
-  {
-    char* base = static_cast<char*>(upStaging.mapped);
+    char* base = static_cast<char*>(ar.upStaging.mapped);
     std::memcpy(base + 0 * vecBytes, A.x0.data(), vecBytes);
     std::memcpy(base + 1 * vecBytes, A.diag.data(), vecBytes);
     std::memcpy(base + 2 * vecBytes, A.b.data(), vecBytes);
-    std::memcpy(base + 3 * vecBytes, A.nbTable->data(), nbBytes);
     const double scalInit[8] = {0, 0, 0, 0, 0, 0, A.G, 0};  // SCAL = {0,…,0, G, 0} (host init)
     std::memcpy(base + 3 * vecBytes + nbBytes, scalInit, kScalBytes);
     // No-op on HOST_COHERENT types; required on non-coherent ones (VMA host-access flags
     // guarantee HOST_VISIBLE only).
-    vmaFlushAllocation(ctx.allocator(), upStaging.allocation, 0, VK_WHOLE_SIZE);
+    vmaFlushAllocation(ctx.allocator(), ar.upStaging.allocation, 0, VK_WHOLE_SIZE);
   }
 
-  // ---- command buffers ------------------------------------------------------------------------
-  VkCommandBuffer initCb = ctx.allocCommandBuffer();
-  VkCommandBuffer chunkCb = ctx.allocCommandBuffer();
-  VkCommandBuffer finalCb = ctx.allocCommandBuffer();
-  if (initCb == VK_NULL_HANDLE || chunkCb == VK_NULL_HANDLE || finalCb == VK_NULL_HANDLE) {
-    reason = "command buffer allocation failed";
-    return false;
-  }
-  scope.cbs = {initCb, chunkCb, finalCb};
-
-  VkCommandBufferBeginInfo beginOnce{};
-  beginOnce.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-  beginOnce.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  VkCommandBufferBeginInfo beginMulti{};  // chunk buffer: resubmitted between fences (flags 0)
-  beginMulti.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-
-  const bool useTimestamps = ctx.timestampsValid();
-
-  // ---- record: init (upload + zero-fill + the CG_KERNELS.md init sequence + rr copy-out) ----
-  {
-    ctx.fn().vkBeginCommandBuffer(initCb, &beginOnce);
-    VkBufferCopy c{};
-    c.srcOffset = 0 * vecBytes; c.dstOffset = 0; c.size = vecBytes;
-    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, X.buffer, 1, &c);
-    c.srcOffset = 1 * vecBytes; c.size = vecBytes;
-    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, DIAG.buffer, 1, &c);
-    c.srcOffset = 2 * vecBytes; c.size = vecBytes;
-    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, B.buffer, 1, &c);
-    c.srcOffset = 3 * vecBytes; c.size = nbBytes;
-    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, NB.buffer, 1, &c);
-    c.srcOffset = 3 * vecBytes + nbBytes; c.size = kScalBytes;
-    ctx.fn().vkCmdCopyBuffer(initCb, upStaging.buffer, SCAL.buffer, 1, &c);
-    // Zero-fill the work vectors (p = z + 0·p must not read garbage — 0·NaN would poison p).
-    ctx.fn().vkCmdFillBuffer(initCb, R.buffer, 0, VK_WHOLE_SIZE, 0);
-    ctx.fn().vkCmdFillBuffer(initCb, Z.buffer, 0, VK_WHOLE_SIZE, 0);
-    ctx.fn().vkCmdFillBuffer(initCb, P.buffer, 0, VK_WHOLE_SIZE, 0);
-    ctx.fn().vkCmdFillBuffer(initCb, Q.buffer, 0, VK_WHOLE_SIZE, 0);
-    ctx.fn().vkCmdFillBuffer(initCb, PART.buffer, 0, VK_WHOLE_SIZE, 0);
-    fullBarrier(ctx, initCb);
-
-    ctx.fn().vkCmdBindDescriptorSets(initCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
-                            &descriptorSet_, 0, nullptr);
-    const CgPush pcN{n32, 0, 0, 0};
-    dispatchKernel(initCb, ctx, CgKernel::InitResidual, pcN, kNGroups);  // r = b − A·x0
-    fullBarrier(ctx, initCb);
-    dispatchKernel(initCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);   // z, {r·z, r·r} partials
-    fullBarrier(ctx, initCb);
-    dispatchKernel(initCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
-    fullBarrier(ctx, initCb);
-    dispatchKernel(initCb, ctx, CgKernel::Scalar, CgPush{n32, 2, 0, 0}, 1);  // SCAL[1] ← SCAL[0]
-    fullBarrier(ctx, initCb);
-    dispatchKernel(initCb, ctx, CgKernel::UpdateP, pcN, kNGroups);       // p = z (β = 0)
-    fullBarrier(ctx, initCb);
-    VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    ctx.fn().vkCmdCopyBuffer(initCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
-    ctx.fn().vkEndCommandBuffer(initCb);
-  }
-
-  // ---- record: one chunk = K fixed iterations + the 8-byte rr copy-out ----------------------
-  {
-    ctx.fn().vkBeginCommandBuffer(chunkCb, &beginMulti);
-    if (useTimestamps) {
-        ctx.fn().vkCmdResetQueryPool(chunkCb, ctx.queryPool(), 0, 2);
-      ctx.fn().vkCmdWriteTimestamp(chunkCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
+  // Publish the device-resident field handle (N4.4 seam): X persists in the arena, so the
+  // handle receives its OWN buffer via a device-to-device copy — its lifetime contract (the
+  // most recent successful solve's field) survives arena reuse and teardown. A failure here
+  // only forfeits the handle, never the solution.
+  auto publishField = [&]() {
+    lastField_ = nullptr;
+    GpuBuffer dst{};
+    std::string copyReason;
+    if (!ctx.createDeviceBuffer(vecBytes, dst, copyReason)) return;
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    if (ctx.fn().vkBeginCommandBuffer(ar.copyCb, &begin) != VK_SUCCESS) {
+      GpuBuffer tmp = dst;
+      ctx.destroyBuffer(tmp);
+      return;
     }
-    ctx.fn().vkCmdBindDescriptorSets(chunkCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
-                            &descriptorSet_, 0, nullptr);
-    const CgPush pcN{n32, 0, 0, 0};
-    for (int64_t k = 0; k < kChunkIterations; k++) {
-      dispatchKernel(chunkCb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
-      fullBarrier(ctx, chunkCb);
-      dispatchKernel(chunkCb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
-      fullBarrier(ctx, chunkCb);
-      dispatchKernel(chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotPq, 0}, 1);
-      fullBarrier(ctx, chunkCb);
-      dispatchKernel(chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 0, 0, 0}, 1);  // α = rz/pq
-      fullBarrier(ctx, chunkCb);
-      dispatchKernel(chunkCb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
-      fullBarrier(ctx, chunkCb);
-      dispatchKernel(chunkCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);
-      fullBarrier(ctx, chunkCb);
-      // NEW rz into SCAL[0], rr into SCAL[5]; cg_scalar mode 1 must run IMMEDIATELY after —
-      // it divides SCAL[0]/SCAL[1] then rotates SCAL[1] ← SCAL[0] (the contract's ordering
-      // subtlety).
-      dispatchKernel(chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
-      fullBarrier(ctx, chunkCb);
-      dispatchKernel(chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 1, 0, 0}, 1);  // β + rotate
-      fullBarrier(ctx, chunkCb);
-      dispatchKernel(chunkCb, ctx, CgKernel::UpdateP, pcN, kNGroups);    // p = z + βp
-      fullBarrier(ctx, chunkCb);
+    VkBufferCopy c{0, 0, vecBytes};
+    ctx.fn().vkCmdCopyBuffer(ar.copyCb, ar.X.buffer, dst.buffer, 1, &c);
+    ctx.fn().vkEndCommandBuffer(ar.copyCb);
+    if (ctx.submitAndWait(ar.copyCb) != VK_SUCCESS) {
+      GpuBuffer tmp = dst;
+      ctx.destroyBuffer(tmp);
+      return;
     }
-    VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    ctx.fn().vkCmdCopyBuffer(chunkCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
-    if (useTimestamps)
-      ctx.fn().vkCmdWriteTimestamp(chunkCb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
-    ctx.fn().vkEndCommandBuffer(chunkCb);
-  }
-
-  // ---- record: final (honest true residual + full-field X readback) --------------------------
-  {
-    ctx.fn().vkBeginCommandBuffer(finalCb, &beginOnce);
-    ctx.fn().vkCmdBindDescriptorSets(finalCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(), 0, 1,
-                            &descriptorSet_, 0, nullptr);
-    const CgPush pcN{n32, 0, 0, 0};
-    dispatchKernel(finalCb, ctx, CgKernel::TrueResidual, pcN, kNGroups);  // (b − A·x)² partials
-    fullBarrier(ctx, finalCb);
-    dispatchKernel(finalCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotRr, 0}, 1);
-    fullBarrier(ctx, finalCb);
-    VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    ctx.fn().vkCmdCopyBuffer(finalCb, SCAL.buffer, rrStaging.buffer, 1, &rrCopy);
-    VkBufferCopy xCopy{0, 0, vecBytes};
-    ctx.fn().vkCmdCopyBuffer(finalCb, X.buffer, xStaging.buffer, 1, &xCopy);
-    ctx.fn().vkEndCommandBuffer(finalCb);
-  }
+    auto field = std::make_shared<GpuFieldHandle>();
+    field->context = ctx_;
+    field->x = dst;
+    field->n = n;
+    field->active = A.active;
+    lastField_ = std::move(field);
+  };
 
   // ---- run: init → rr(0) --------------------------------------------------------------------
-  VkResult vr = ctx.submitAndWait(initCb);
+  const bool useTimestamps = ctx.timestampsValid();
+  VkResult vr = ctx.submitAndWait(arenaFreshlyBuilt_ ? ar.initFullCb : ar.initWarmCb);
+  arenaFreshlyBuilt_ = false;
   if (vr != VK_SUCCESS) {
     reason = "init submit failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
     return false;
   }
   auto readRr = [&]() {
-    vmaInvalidateAllocation(ctx.allocator(), rrStaging.allocation, 0, VK_WHOLE_SIZE);
+    vmaInvalidateAllocation(ctx.allocator(), ar.rrStaging.allocation, 0, VK_WHOLE_SIZE);
     double rr = 0.0;
-    std::memcpy(&rr, rrStaging.mapped, sizeof(double));
+    std::memcpy(&rr, ar.rrStaging.mapped, sizeof(double));
     return rr;
   };
   double relRes = std::sqrt(readRr()) / bNorm;
@@ -403,13 +267,7 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   if (relRes <= tolerance) {
     // Converged at the initial guess (CPU parity: finish(true, 0, relRes)). X still holds x0.
     finish(A.x0.data(), true, 0, relRes, std::string());
-    auto field = std::make_shared<GpuFieldHandle>();
-    field->context = ctx_;
-    field->x = X;
-    X = GpuBuffer{};  // ownership moved to the handle (SolveScope must not free it)
-    field->n = n;
-    field->active = A.active;
-    lastField_ = std::move(field);
+    publishField();
     return true;
   }
 
@@ -418,7 +276,7 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   bool converged = false;
   bool nonFinite = false;
   while (it < maxIterations) {
-    vr = ctx.submitAndWait(chunkCb);
+    vr = ctx.submitAndWait(ar.chunkCb);
     if (vr != VK_SUCCESS) {
       reason = "chunk submit failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
       return false;
@@ -448,14 +306,14 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   stats_.iterations = it;
 
   // ---- run: final (honest residual + X readback) ----------------------------------------------
-  vr = ctx.submitAndWait(finalCb);
+  vr = ctx.submitAndWait(ar.finalCb);
   if (vr != VK_SUCCESS) {
     reason = "final submit failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
     return false;
   }
   const double trueRelRes = std::sqrt(readRr()) / bNorm;
-  vmaInvalidateAllocation(ctx.allocator(), xStaging.allocation, 0, VK_WHOLE_SIZE);
-  const double* x = static_cast<const double*>(xStaging.mapped);
+  vmaInvalidateAllocation(ctx.allocator(), ar.xStaging.allocation, 0, VK_WHOLE_SIZE);
+  const double* x = static_cast<const double*>(ar.xStaging.mapped);
 
   std::string error;
   if (nonFinite) {
@@ -470,14 +328,216 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   finish(x, converged, it, trueRelRes, std::move(error));
 
   // ---- device-resident field handle (N4.4 publish path) --------------------------------------
-  auto field = std::make_shared<GpuFieldHandle>();
-  field->context = ctx_;
-  field->x = X;
-  X = GpuBuffer{};  // ownership moved to the handle (SolveScope must not free it)
-  field->n = n;
-  field->active = A.active;
-  lastField_ = std::move(field);
+  publishField();
   return true;
+}
+
+bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
+  if (arena_.valid && arena_.topoTag == A.nbTable && arena_.n == A.n) return true;
+  destroyArena();
+
+  DeviceArena& ar = arena_;
+  const CgContext& ctx = *ctx_;
+  const int64_t n = A.n;
+  const uint32_t n32 = static_cast<uint32_t>(n);
+  const VkDeviceSize vecBytes = static_cast<VkDeviceSize>(n) * sizeof(double);
+  const VkDeviceSize nbBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(int32_t);
+  const VkDeviceSize upBytes = 3 * vecBytes + nbBytes + kScalBytes;
+
+  // ---- device + staging buffers ---------------------------------------------------------------
+  if (!ctx.createDeviceBuffer(vecBytes, ar.X, reason) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.R, reason) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.Z, reason) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.P, reason) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.Q, reason) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.DIAG, reason) ||
+      !ctx.createDeviceBuffer(vecBytes, ar.B, reason) ||
+      !ctx.createDeviceBuffer(nbBytes, ar.NB, reason) ||
+      !ctx.createDeviceBuffer(kPartBytes, ar.PART, reason) ||
+      !ctx.createDeviceBuffer(kScalBytes, ar.SCAL, reason) ||
+      !ctx.createHostBuffer(upBytes, /*forReadback=*/false, ar.upStaging, reason) ||
+      !ctx.createHostBuffer(sizeof(double), /*forReadback=*/true, ar.rrStaging, reason) ||
+      !ctx.createHostBuffer(vecBytes, /*forReadback=*/true, ar.xStaging, reason)) {
+    destroyArena();
+    return false;
+  }
+
+  // ---- one descriptor set, written once per arena (bindings 0..9 per the contract table) ----
+  // The set's contents are read at SUBMIT time, so the pre-recorded command buffers below stay
+  // valid for every solve of this arena (all referenced buffers persist with it).
+  {
+    const VkBuffer bufs[10] = {ar.X.buffer,    ar.R.buffer, ar.Z.buffer,  ar.P.buffer,
+                               ar.Q.buffer,    ar.DIAG.buffer, ar.B.buffer, ar.NB.buffer,
+                               ar.PART.buffer, ar.SCAL.buffer};
+    VkDescriptorBufferInfo infos[10];
+    VkWriteDescriptorSet writes[10];
+    for (uint32_t i = 0; i < 10; i++) {
+      infos[i] = {bufs[i], 0, VK_WHOLE_SIZE};
+      writes[i] = VkWriteDescriptorSet{};
+      writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[i].dstSet = descriptorSet_;
+      writes[i].dstBinding = i;
+      writes[i].descriptorCount = 1;
+      writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      writes[i].pBufferInfo = &infos[i];
+    }
+    ctx.fn().vkUpdateDescriptorSets(ctx.device(), 10, writes, 0, nullptr);
+  }
+
+  // ---- the NB staging region — filled ONCE; per-solve staging writes never touch it ----------
+  {
+    char* base = static_cast<char*>(ar.upStaging.mapped);
+    std::memcpy(base + 3 * vecBytes, A.nbTable->data(), nbBytes);
+    vmaFlushAllocation(ctx.allocator(), ar.upStaging.allocation, 0, VK_WHOLE_SIZE);
+  }
+
+  // ---- command buffers (all resubmittable — recorded once per arena) -------------------------
+  ar.initFullCb = ctx.allocCommandBuffer();
+  ar.initWarmCb = ctx.allocCommandBuffer();
+  ar.chunkCb = ctx.allocCommandBuffer();
+  ar.finalCb = ctx.allocCommandBuffer();
+  ar.copyCb = ctx.allocCommandBuffer();
+  if (ar.initFullCb == VK_NULL_HANDLE || ar.initWarmCb == VK_NULL_HANDLE ||
+      ar.chunkCb == VK_NULL_HANDLE || ar.finalCb == VK_NULL_HANDLE ||
+      ar.copyCb == VK_NULL_HANDLE) {
+    reason = "command buffer allocation failed";
+    destroyArena();
+    return false;
+  }
+
+  VkCommandBufferBeginInfo beginMulti{};  // flags 0: resubmitted between fences
+  beginMulti.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+
+  const bool useTimestamps = ctx.timestampsValid();
+
+  // ---- record: init (upload + zero-fill + the CG_KERNELS.md init sequence + rr copy-out) ----
+  // Two variants: FULL uploads the neighbor table too (first solve of a topology); WARM skips
+  // that 6n·int32 copy — the only difference. Everything else is identical, including the
+  // zero-fills (p = z + 0·p must not read garbage — 0·NaN would poison p).
+  for (int variant = 0; variant < 2; variant++) {
+    VkCommandBuffer initCb = variant == 0 ? ar.initFullCb : ar.initWarmCb;
+    ctx.fn().vkBeginCommandBuffer(initCb, &beginMulti);
+    VkBufferCopy c{};
+    c.srcOffset = 0 * vecBytes; c.dstOffset = 0; c.size = vecBytes;
+    ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.X.buffer, 1, &c);
+    c.srcOffset = 1 * vecBytes; c.size = vecBytes;
+    ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.DIAG.buffer, 1, &c);
+    c.srcOffset = 2 * vecBytes; c.size = vecBytes;
+    ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.B.buffer, 1, &c);
+    if (variant == 0) {
+      c.srcOffset = 3 * vecBytes; c.size = nbBytes;
+      ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.NB.buffer, 1, &c);
+    }
+    c.srcOffset = 3 * vecBytes + nbBytes; c.size = kScalBytes;
+    ctx.fn().vkCmdCopyBuffer(initCb, ar.upStaging.buffer, ar.SCAL.buffer, 1, &c);
+    ctx.fn().vkCmdFillBuffer(initCb, ar.R.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, ar.Z.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, ar.P.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, ar.Q.buffer, 0, VK_WHOLE_SIZE, 0);
+    ctx.fn().vkCmdFillBuffer(initCb, ar.PART.buffer, 0, VK_WHOLE_SIZE, 0);
+    fullBarrier(ctx, initCb);
+
+    ctx.fn().vkCmdBindDescriptorSets(initCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
+                                     0, 1, &descriptorSet_, 0, nullptr);
+    const CgPush pcN{n32, 0, 0, 0};
+    dispatchKernel(initCb, ctx, CgKernel::InitResidual, pcN, kNGroups);  // r = b − A·x0
+    fullBarrier(ctx, initCb);
+    dispatchKernel(initCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);   // z, {r·z, r·r} partials
+    fullBarrier(ctx, initCb);
+    dispatchKernel(initCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
+    fullBarrier(ctx, initCb);
+    dispatchKernel(initCb, ctx, CgKernel::Scalar, CgPush{n32, 2, 0, 0}, 1);  // SCAL[1] ← SCAL[0]
+    fullBarrier(ctx, initCb);
+    dispatchKernel(initCb, ctx, CgKernel::UpdateP, pcN, kNGroups);       // p = z (β = 0)
+    fullBarrier(ctx, initCb);
+    VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
+    ctx.fn().vkCmdCopyBuffer(initCb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
+    ctx.fn().vkEndCommandBuffer(initCb);
+  }
+
+  // ---- record: one chunk = K fixed iterations + the 8-byte rr copy-out ----------------------
+  {
+    ctx.fn().vkBeginCommandBuffer(ar.chunkCb, &beginMulti);
+    if (useTimestamps) {
+        ctx.fn().vkCmdResetQueryPool(ar.chunkCb, ctx.queryPool(), 0, 2);
+      ctx.fn().vkCmdWriteTimestamp(ar.chunkCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
+    }
+    ctx.fn().vkCmdBindDescriptorSets(ar.chunkCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
+                                     0, 1, &descriptorSet_, 0, nullptr);
+    const CgPush pcN{n32, 0, 0, 0};
+    for (int64_t k = 0; k < kChunkIterations; k++) {
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
+      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
+      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotPq, 0}, 1);
+      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 0, 0, 0}, 1);  // α = rz/pq
+      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
+      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);
+      fullBarrier(ctx, ar.chunkCb);
+      // NEW rz into SCAL[0], rr into SCAL[5]; cg_scalar mode 1 must run IMMEDIATELY after —
+      // it divides SCAL[0]/SCAL[1] then rotates SCAL[1] ← SCAL[0] (the contract's ordering
+      // subtlety).
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
+      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 1, 0, 0}, 1);  // β + rotate
+      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateP, pcN, kNGroups);    // p = z + βp
+      fullBarrier(ctx, ar.chunkCb);
+    }
+    VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
+    ctx.fn().vkCmdCopyBuffer(ar.chunkCb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
+    if (useTimestamps)
+      ctx.fn().vkCmdWriteTimestamp(ar.chunkCb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
+    ctx.fn().vkEndCommandBuffer(ar.chunkCb);
+  }
+
+  // ---- record: final (honest true residual + full-field X readback) --------------------------
+  {
+    ctx.fn().vkBeginCommandBuffer(ar.finalCb, &beginMulti);
+    ctx.fn().vkCmdBindDescriptorSets(ar.finalCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
+                                     0, 1, &descriptorSet_, 0, nullptr);
+    const CgPush pcN{n32, 0, 0, 0};
+    dispatchKernel(ar.finalCb, ctx, CgKernel::TrueResidual, pcN, kNGroups);  // (b − A·x)² partials
+    fullBarrier(ctx, ar.finalCb);
+    dispatchKernel(ar.finalCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotRr, 0}, 1);
+    fullBarrier(ctx, ar.finalCb);
+    VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
+    ctx.fn().vkCmdCopyBuffer(ar.finalCb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
+    VkBufferCopy xCopy{0, 0, vecBytes};
+    ctx.fn().vkCmdCopyBuffer(ar.finalCb, ar.X.buffer, ar.xStaging.buffer, 1, &xCopy);
+    ctx.fn().vkEndCommandBuffer(ar.finalCb);
+  }
+
+  ar.n = n;
+  ar.topoTag = A.nbTable;
+  ar.valid = true;
+  arenaFreshlyBuilt_ = true;
+  return true;
+}
+
+void GpuBackend::destroyArena() {
+  const CgContext& ctx = *ctx_;
+  ctx.fn().vkQueueWaitIdle(ctx.queue());
+  GpuBuffer* bufs[] = {&arena_.X,    &arena_.R,  &arena_.Z,    &arena_.P,
+                       &arena_.Q,    &arena_.DIAG, &arena_.B,  &arena_.NB,
+                       &arena_.PART, &arena_.SCAL, &arena_.upStaging,
+                       &arena_.rrStaging, &arena_.xStaging};
+  for (GpuBuffer* b : bufs)
+    if (b->buffer != VK_NULL_HANDLE) ctx.destroyBuffer(*b);
+  VkCommandBuffer all[] = {arena_.initFullCb, arena_.initWarmCb, arena_.chunkCb, arena_.finalCb,
+                           arena_.copyCb};
+  VkCommandBuffer toFree[5];
+  uint32_t count = 0;
+  for (VkCommandBuffer cb : all)
+    if (cb != VK_NULL_HANDLE) toFree[count++] = cb;
+  if (count > 0)
+    ctx.fn().vkFreeCommandBuffers(ctx.device(), ctx.commandPool(), count, toFree);
+  arena_ = DeviceArena{};
+  arenaFreshlyBuilt_ = false;
 }
 
 }  // namespace vk
