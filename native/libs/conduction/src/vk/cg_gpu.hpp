@@ -80,11 +80,13 @@ class GpuBackend final : public ConductionBackend {
 
   const char* kind() const override { return "gpu"; }
   /// Discloses per-solve degradation: after a solve that fell back to the CPU engine the line
-  /// names it (fallbackReason_ reflects the LAST solve — cleared at solve() entry).
+  /// names it (fallbackReason_ reflects the LAST solve — cleared at solve() entry). Always
+  /// names the latched preconditioner mode (audit trail for the CRYO_GPU_PRECOND latch).
   std::string describe() const override {
-    return fallbackReason_.empty()
+    const std::string base = fallbackReason_.empty()
                ? "gpu — " + ctx_->deviceName()
                : "cpu (degraded from gpu — " + ctx_->deviceName() + "): " + fallbackReason_;
+    return base + " [precond=" + precondDesc_ + "]";
   }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
@@ -139,6 +141,14 @@ class GpuBackend final : public ConductionBackend {
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
   DeviceArena arena_;
   bool arenaFreshlyBuilt_{false};  ///< this solve must use initFullCb (NB not yet uploaded).
+
+  /// Preconditioner mode, latched ONCE in makeGpuBackend() from CRYO_GPU_PRECOND ("jacobi" |
+  /// "cheb" | dev grammar "cheb:k=K,alpha=A") — arena recording reads only these members, so
+  /// the iterate sequence stays a pure function of (problem inputs, construction-time env).
+  bool useCheb_{false};
+  int chebDegree_{3};
+  double chebAlpha_{20.0};
+  std::string precondDesc_{"jacobi"};  ///< describe() audit string, set at construction.
   GpuSolveStats stats_;
 };
 

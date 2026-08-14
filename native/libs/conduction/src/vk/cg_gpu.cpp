@@ -27,6 +27,8 @@
 
 #include <array>
 #include <cmath>
+#include <cstdio>   // snprintf (precond describe string)
+#include <cstdlib>  // getenv (CRYO_GPU_PRECOND latch)
 #include <cstring>
 #include <limits>
 
@@ -132,6 +134,41 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   if (!ctx) return nullptr;
 
   std::unique_ptr<GpuBackend> backend(new GpuBackend(std::move(ctx)));
+
+  // Preconditioner latch — read the env EXACTLY ONCE, here, before any recording exists.
+  // "jacobi": rollback/A-B reference. "cheb": compiled defaults. "cheb:k=K,alpha=A": dev
+  // grammar for the tuning sweep (K in [2,4], A in [4,64]; anything malformed falls back to
+  // the compiled default MODE below). getenv is determinism-clean (CRYO_CG_VALIDATE
+  // precedent): the iterate sequence is a pure function of inputs + this construction-time
+  // latch, which the cross-process determinism gate inherits via the environment.
+  bool useCheb = false;  // compiled default mode: jacobi (flips to cheb once k/α freeze)
+  int degree = kChebDegree;
+  double alpha = kChebAlpha;
+  if (const char* env = std::getenv("CRYO_GPU_PRECOND")) {
+    const std::string mode(env);
+    int k = 0;
+    double a = 0.0;
+    if (mode == "jacobi") {
+      useCheb = false;
+    } else if (mode == "cheb") {
+      useCheb = true;
+    } else if (std::sscanf(env, "cheb:k=%d,alpha=%lf", &k, &a) == 2 && k >= 2 && k <= 4 &&
+               a >= 4.0 && a <= 64.0) {
+      useCheb = true;
+      degree = k;
+      alpha = a;
+    }
+  }
+  backend->useCheb_ = useCheb;
+  backend->chebDegree_ = degree;
+  backend->chebAlpha_ = alpha;
+  if (useCheb) {
+    char desc[48];
+    std::snprintf(desc, sizeof(desc), "cheb k=%d a=%g", degree, alpha);
+    backend->precondDesc_ = desc;
+  } else {
+    backend->precondDesc_ = "jacobi";
+  }
 
   // One descriptor set for the context's lifetime; its 10 writes are refreshed once per solve.
   VkDescriptorSetAllocateInfo ai{};
@@ -244,9 +281,10 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     std::memcpy(base + 0 * vecBytes, A.x0.data(), vecBytes);
     std::memcpy(base + 1 * vecBytes, A.diag.data(), vecBytes);
     std::memcpy(base + 2 * vecBytes, A.b.data(), vecBytes);
-    // SCAL = {0,…,0, G, 0} (the CG scalars, host init) + the Chebyshev coefficients [8..15].
+    // SCAL = {0,…,0, G, 0} (the CG scalars, host init) + the Chebyshev coefficients [8..15]
+    // for the LATCHED (degree, α) — unread when the latched mode is jacobi.
     double scalInit[16] = {0, 0, 0, 0, 0, 0, A.G, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    fillChebCoefficients(scalInit, kChebDegree, kChebAlpha);
+    fillChebCoefficients(scalInit, chebDegree_, chebAlpha_);
     std::memcpy(base + 3 * vecBytes + nbBytes, scalInit, kScalBytes);
     // No-op on HOST_COHERENT types; required on non-coherent ones (VMA host-access flags
     // guarantee HOST_VISIBLE only).
@@ -456,6 +494,36 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
 
   const bool useTimestamps = ctx.timestampsValid();
 
+  // Record ONE preconditioner application ending with z = M⁻¹r in Z and {r·z, r·r} partials
+  // in PART — the latched mode decides which. Jacobi: the fused PrecondDot1. Chebyshev:
+  // ChebInit + (k−1)×ChebStep ping-ponging Z↔CHEB (parity arranged so z_k lands in Z),
+  // then ChebDot1 for the partials. fullBarrier between every dispatch, as everywhere.
+  auto recordPrecondApply = [&](VkCommandBuffer cb) {
+    const CgPush pcN{n32, 0, 0, 0};
+    if (!useCheb_) {
+      dispatchKernel(cb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);
+      fullBarrier(ctx, cb);
+      return;
+    }
+    const int steps = chebDegree_ - 1;               // stencil steps j = 1..k−1
+    const bool initToZ = (steps % 2) == 0;           // z_k must land in Z
+    dispatchKernel(cb, ctx, CgKernel::ChebInit, CgPush{n32, initToZ ? 0u : 1u, 0, 0},
+                   kNGroups);
+    fullBarrier(ctx, cb);
+    bool srcIsZ = initToZ;
+    for (int j = 1; j <= steps; j++) {
+      // mode bit0: 0 = gather Z → write CHEB, 1 = gather CHEB → write Z; bit1: first step
+      // (z_{j−1} = 0). dstA = j selects the coefficient pair SCAL[7+2j]/[8+2j].
+      const uint32_t mode = (srcIsZ ? 0u : 1u) | (j == 1 ? 2u : 0u);
+      dispatchKernel(cb, ctx, CgKernel::ChebStep,
+                     CgPush{n32, mode, static_cast<uint32_t>(j), 0}, kNGroups);
+      fullBarrier(ctx, cb);
+      srcIsZ = !srcIsZ;
+    }
+    dispatchKernel(cb, ctx, CgKernel::ChebDot1, pcN, kNGroups);
+    fullBarrier(ctx, cb);
+  };
+
   // ---- record: init (upload + zero-fill + the CG_KERNELS.md init sequence + rr copy-out) ----
   // Two variants: FULL uploads the neighbor table too (first solve of a topology); WARM skips
   // that 6n·int32 copy — the only difference. Everything else is identical, including the
@@ -489,8 +557,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     const CgPush pcN{n32, 0, 0, 0};
     dispatchKernel(initCb, ctx, CgKernel::InitResidual, pcN, kNGroups);  // r = b − A·x0
     fullBarrier(ctx, initCb);
-    dispatchKernel(initCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);   // z, {r·z, r·r} partials
-    fullBarrier(ctx, initCb);
+    recordPrecondApply(initCb);  // z = M⁻¹r + {r·z, r·r} partials (latched mode)
     dispatchKernel(initCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
     fullBarrier(ctx, initCb);
     dispatchKernel(initCb, ctx, CgKernel::Scalar, CgPush{n32, 2, 0, 0}, 1);  // SCAL[1] ← SCAL[0]
@@ -523,8 +590,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
       fullBarrier(ctx, ar.chunkCb);
       dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
       fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);
-      fullBarrier(ctx, ar.chunkCb);
+      recordPrecondApply(ar.chunkCb);  // z = M⁻¹r + {r·z, r·r} partials (latched mode)
       // NEW rz into SCAL[0], rr into SCAL[5]; cg_scalar mode 1 must run IMMEDIATELY after —
       // it divides SCAL[0]/SCAL[1] then rotates SCAL[1] ← SCAL[0] (the contract's ordering
       // subtlety).
