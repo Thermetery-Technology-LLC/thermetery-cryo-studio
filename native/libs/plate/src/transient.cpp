@@ -20,6 +20,7 @@
 #include "bath_sat_table.hpp"  // bathSatTableFor (embedded-table fluids)
 #include "cryo/plate/channels/correlations.hpp"  // Cooper closure during pool replay
 #include "cryo/plate/channels/satTable.hpp"      // SatInterp / SatSample (β pool state props)
+#include "parallel.hpp"        // cryo::conduction::BlockedFor (deterministic fixed partition)
 #include "simulate_prep.hpp"   // D-E9-8: shared prep + finalize (pure code motion from simulate.cpp)
 #include "transient_frames.hpp"
 #include "transient_pool_dynamics.hpp"
@@ -487,13 +488,34 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   // Scalar extraction shared by the seed row and every step row.
   const auto pushRow = [&](double tS, const std::vector<double>& T, double residual,
                            double qInW, const TransientLedgerStep& ledger) -> double {
+    // PARALLEL (byte-neutral): a per-block max + finiteness flag over a fixed partition, folded
+    // in ASCENDING block order with the same strict `>` the serial scan used. Max over a fixed
+    // partition is exact in any association (no rounding), and `anyFinite` is a boolean OR, so
+    // both scalars are identical at every width. This scan runs once per march STEP over the
+    // whole grid — it was the largest per-step host cost outside the solve.
     double Tmax = -std::numeric_limits<double>::infinity();
     bool anyFinite = false;
-    for (int64_t i = 0; i < totalCells; ++i) {
-      const double v = T[static_cast<std::size_t>(i)];
-      if (std::isfinite(v)) {
+    {
+      cc::BlockedFor sweep(static_cast<std::size_t>(totalCells));
+      std::vector<double> blockMax(sweep.blocks(), -std::numeric_limits<double>::infinity());
+      std::vector<uint8_t> blockAny(sweep.blocks(), 0);
+      sweep.run([&](std::size_t block, std::size_t lo, std::size_t hi) {
+        double best = -std::numeric_limits<double>::infinity();
+        bool any = false;
+        for (std::size_t i = lo; i < hi; ++i) {
+          const double v = T[i];
+          if (std::isfinite(v)) {
+            any = true;
+            if (v > best) best = v;
+          }
+        }
+        blockMax[block] = best;
+        blockAny[block] = any ? 1 : 0;
+      });
+      for (std::size_t b = 0; b < sweep.blocks(); ++b) {
+        if (blockAny[b] == 0) continue;
         anyFinite = true;
-        if (v > Tmax) Tmax = v;
+        if (blockMax[b] > Tmax) Tmax = blockMax[b];
       }
     }
     if (!anyFinite) Tmax = qnan();

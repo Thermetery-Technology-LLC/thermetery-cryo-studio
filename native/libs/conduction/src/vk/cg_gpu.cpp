@@ -45,6 +45,7 @@
 #include <utility>
 
 #include "../cg_cpu.hpp"
+#include "../parallel.hpp"  // BlockedFor — the deterministic host-pass partition
 
 namespace cryo::conduction {
 
@@ -449,10 +450,16 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
                     std::string error) {
     sol.T.assign(static_cast<size_t>(total), kNaN);
     const std::vector<int32_t>& active = *A.active;
-    for (int64_t idx = 0; idx < total; idx++) {
-      const int32_t m = active[static_cast<size_t>(idx)];
-      if (m >= 0) sol.T[static_cast<size_t>(idx)] = x[m];
-    }
+    // PARALLEL (byte-neutral): cell idx writes only sol.T[idx] and reads only active[idx] and
+    // x[m] — disjoint writes, no accumulation, so the scattered field is identical at any
+    // width. This is an O(grid) pass on EVERY solve, including every transient step.
+    BlockedFor sweep(static_cast<std::size_t>(total));
+    sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
+      for (std::size_t idx = lo; idx < hi; idx++) {
+        const int32_t m = active[idx];
+        if (m >= 0) sol.T[idx] = x[m];
+      }
+    });
     sol.ok = ok;
     sol.iterations = iterations;
     sol.residual = residual;
