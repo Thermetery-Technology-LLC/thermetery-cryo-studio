@@ -50,4 +50,47 @@ std::optional<TjPeak> findTjPeak(const std::vector<double>& timeS,
 std::vector<std::pair<double, double>> filmEpisodeSpans(
     const std::vector<double>& timeS, const std::vector<double>& filmAreaFrac);
 
+// --------------------------------------------------------------------------------------------
+// Chart-width layout (D-E9-14, the wide-"Transient load"-tab preview squeeze). tj_chart.cpp
+// paints its viewBox at a FIXED aspect ratio, so a chart width that simply tracks the available
+// width also drags the chart's HEIGHT up on a wide tab — on the "Transient load" window
+// (transient_view.cpp) that steals the vertical room the section-preview viewport + its
+// temperature-gradient legend + the scrub timeline need, even though they are stacked BELOW the
+// chart (same column) rather than competing with it for width. These are exposed (not just
+// applied inside tj_chart.cpp) so transient_view.cpp's reserve-driven cap uses the EXACT same
+// bounds/ratio tj_chart.cpp draws with, and the two can never drift apart. ctest-pinned by
+// tests/tj_chart_model_test.cpp.
+// --------------------------------------------------------------------------------------------
+
+/// tj_chart.cpp's fixed logical viewBox aspect ratio (height / width; mirrors its H/W).
+inline constexpr double kTjChartAspectHOverW = 340.0 / 560.0;
+
+/// The chart's own legibility bounds on its drawn width. A T_j(t) trace is a time series — past
+/// kTjChartMaxWidthPx it reads no better; below kTjChartMinWidthPx the axes/labels stop being
+/// legible. Both are pre-uiScale() units (a caller multiplies, same as every other native
+/// absolute-px constant — see ui_scale.hpp), which is why fitTjChart / maxTjChartWidthForReserve
+/// below take `uiScale` explicitly rather than baking it in.
+inline constexpr double kTjChartMinWidthPx = 240.0;
+inline constexpr double kTjChartMaxWidthPx = 1000.0;
+
+struct TjChartFit {
+  double width{0.0};
+  double height{0.0};
+};
+
+/// tj_chart.cpp's own itemW/itemH sizing, factored out so other layout code can predict it
+/// exactly: clamps `availWidthPx` into [kTjChartMinWidthPx, kTjChartMaxWidthPx] * `uiScale`, and
+/// returns the resulting {width, height} the chart will actually paint at (height derived via
+/// kTjChartAspectHOverW). `availWidthPx` and the result are in the same ui-scaled unit
+/// ImGui::GetContentRegionAvail() already returns.
+TjChartFit fitTjChart(double availWidthPx, double uiScale);
+
+/// Layout guard: the widest the chart may be drawn at (ui-scaled px, like fitTjChart) without
+/// eating into `minReserveH` — the ui-scaled vertical room that must stay available, below the
+/// chart's separator, for whatever is stacked under it. `belowSeparatorAvailH` is the ui-scaled
+/// content height on offer at that point. Floors at kTjChartMinWidthPx * uiScale so the chart is
+/// never crushed to nothing on a very short window — callers additionally run the result through
+/// fitTjChart, which applies the chart's own [min, max] width bounds on top.
+double maxTjChartWidthForReserve(double belowSeparatorAvailH, double minReserveH, double uiScale);
+
 }  // namespace cryostudio::ui

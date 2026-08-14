@@ -95,6 +95,51 @@ int main() {
           "film spans: empty/mismatched → none");
   }
 
+  // ---- chart width/height sizing (D-E9-14, the wide-tab preview squeeze) ------------------
+  {
+    // fitTjChart: below the floor, at/inside the legibility band, and past the ceiling — plus
+    // the height always follows the fixed aspect ratio, and uiScale multiplies both bounds.
+    TjChartFit tiny = fitTjChart(100.0, 1.0);
+    check(approx(tiny.width, kTjChartMinWidthPx), "fitTjChart: floors at kTjChartMinWidthPx");
+    check(approx(tiny.height, kTjChartMinWidthPx * kTjChartAspectHOverW),
+          "fitTjChart: height follows the fixed aspect ratio at the floor");
+
+    TjChartFit mid = fitTjChart(600.0, 1.0);
+    check(approx(mid.width, 600.0), "fitTjChart: passes an in-band width through unchanged");
+    check(approx(mid.height, 600.0 * kTjChartAspectHOverW),
+          "fitTjChart: height follows the fixed aspect ratio in-band");
+
+    TjChartFit huge = fitTjChart(5000.0, 1.0);
+    check(approx(huge.width, kTjChartMaxWidthPx),
+          "fitTjChart: ceilings at kTjChartMaxWidthPx (a time series reads no better beyond it)");
+
+    TjChartFit scaled = fitTjChart(5000.0, 2.0);
+    check(approx(scaled.width, kTjChartMaxWidthPx * 2.0), "fitTjChart: uiScale scales the ceiling");
+
+    // maxTjChartWidthForReserve: the wide-tab fix itself. Plenty of height on offer => the
+    // reserve isn't binding (the cap comes out generous — real panels never hand the chart this
+    // much room, so fitTjChart's own ceiling above is what actually governs then).
+    const double roomy = maxTjChartWidthForReserve(2000.0, 276.0, 1.0);
+    check(roomy > 1500.0, "reserve cap: abundant height => cap not binding");
+
+    // Tight height on offer (the reported bug's regime): the cap must shrink enough that the
+    // reserve is actually protected — i.e. (cap * aspect) + reserve never exceeds the total.
+    const double tight = maxTjChartWidthForReserve(500.0, 276.0, 1.0);
+    check(tight * kTjChartAspectHOverW <= 500.0 - 276.0 + 1e-6,
+          "reserve cap: the reserved height is protected");
+    check(tight < 400.0, "reserve cap: shrinks under a tight vertical budget");
+
+    // The reserve alone can exceed the whole budget on a very short window — the cap still
+    // never crushes the chart below its own floor (callers see the floor via fitTjChart, too).
+    const double crushed = maxTjChartWidthForReserve(100.0, 276.0, 1.0);
+    check(approx(crushed, kTjChartMinWidthPx),
+          "reserve cap: floors at kTjChartMinWidthPx when the reserve exceeds the budget");
+
+    // uiScale scales the floor consistently with fitTjChart.
+    const double crushedScaled = maxTjChartWidthForReserve(100.0, 276.0, 2.0);
+    check(approx(crushedScaled, kTjChartMinWidthPx * 2.0), "reserve cap: uiScale scales the floor");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

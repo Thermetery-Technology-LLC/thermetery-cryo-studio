@@ -54,9 +54,12 @@ void drawTjChart(const std::vector<double>& timeS, const std::vector<TjChartSeri
                  std::optional<double> junctionLimitK, std::optional<double> highlightTimeS,
                  const std::vector<std::pair<double, double>>& filmEpisodes) {
   const float us = static_cast<float>(cryostudio::ui::uiScale());
-  float itemW = std::clamp(ImGui::GetContentRegionAvail().x, 240.0f * us,
-                           static_cast<float>(W) * 2.0f * us);
-  const float itemH = itemW * static_cast<float>(H / W);
+  // Sizing factored into tj_chart_model.hpp (fitTjChart) so transient_view.cpp's reserve-driven
+  // wrapper (the wide-tab preview-squeeze fix, D-E9-14) predicts this EXACT width/height instead
+  // of duplicating the [kTjChartMinWidthPx, kTjChartMaxWidthPx] clamp + aspect ratio.
+  const TjChartFit fit = fitTjChart(ImGui::GetContentRegionAvail().x, us);
+  const float itemW = static_cast<float>(fit.width);
+  const float itemH = static_cast<float>(fit.height);
   const double scaleF = static_cast<double>(itemW) / W;
 
   const ImVec2 origin = ImGui::GetCursorScreenPos();
