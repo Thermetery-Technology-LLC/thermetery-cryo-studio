@@ -131,6 +131,11 @@ if(CRYO_BUILD_TESTS)
     # Byte-identity: in-process rerun + cross-process re-exec bit-compare.
     cryo_add_gpu_test(gpu_cg_determinism_test "gpu::cg_determinism" tests/gpu_cg_determinism_test.cpp)
   cryo_add_gpu_test(gpu_cg_cheb_test "gpu::cg_cheb" tests/gpu_cg_cheb_test.cpp)
+    # Geometric-multigrid V-cycle gate on the 500k slab (c = 3 under the compiled floor):
+    # achieved hierarchy shape + recorded dispatch count as gated facts, CPU parity, in-process
+    # and cross-process byte identity under the mg latch, the iteration improvement pin, and the
+    # degenerate (c = 0 ⇒ plain Chebyshev) path.
+    cryo_add_gpu_test(gpu_cg_mg_test "gpu::cg_mg" tests/gpu_cg_mg_test.cpp)
     # ~500k-cell slab, timestamped 50-iteration chunks, ≤ 2 ms/iteration gate.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
     # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device
