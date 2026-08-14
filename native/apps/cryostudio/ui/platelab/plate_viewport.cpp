@@ -261,28 +261,76 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     const ImVec2 size(textureWidth * (scale > 0 ? scale : 1.0f),
                       textureHeight * (scale > 0 ? scale : 1.0f));
     const bool cadPreview = mode == 4;
+    // The 2D temperature section is the only view that mouse-wheel zooms (native-only, no web
+    // twin) — the 3D surface / CAD preview keep drag-to-rotate only, per the task ask.
+    const bool section2d = mode == 1;
     if (cadPreview) {
       ImGui::TextUnformatted("CAD surface (drag to rotate)");
     } else if (state.view3d) {
       ImGui::TextUnformatted("3D surface voxels (temperature; drag to rotate)");
     } else {
-      ImGui::TextUnformatted("temperature section (blue=cool -> red=hot)");
+      ImGui::TextUnformatted("temperature section (blue=cool -> red=hot; scroll to zoom)");
     }
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
+
+    // Mouse-wheel zoom centered on the cursor, clamped 0.5x-8x: solve the pan (screen-px offset
+    // of the drawn image from imagePosition) that keeps the same texel under the cursor after the
+    // zoom step. Computed BEFORE the item below so the fraction-under-cursor read reflects last
+    // frame's drawn rect, matching the hover math the item's IsItemHovered checks use afterward.
+    if (section2d && size.x > 0 && size.y > 0 &&
+        ImGui::IsMouseHoveringRect(imagePosition,
+                                   ImVec2(imagePosition.x + size.x, imagePosition.y + size.y))) {
+      const float wheel = ImGui::GetIO().MouseWheel;
+      if (wheel != 0.0f) {
+        const double oldZoom = state.zoom2d;
+        const double newZoom =
+            std::clamp(oldZoom * std::pow(1.1, static_cast<double>(wheel)), 0.5, 8.0);
+        if (newZoom != oldZoom) {
+          const ImVec2 mouse = ImGui::GetIO().MousePos;
+          const double oldImgX = imagePosition.x + state.panPx2dX;
+          const double oldImgY = imagePosition.y + state.panPx2dY;
+          const double fracX = (mouse.x - oldImgX) / (size.x * oldZoom);
+          const double fracY = (mouse.y - oldImgY) / (size.y * oldZoom);
+          state.panPx2dX = (mouse.x - fracX * size.x * newZoom) - imagePosition.x;
+          state.panPx2dY = (mouse.y - fracY * size.y * newZoom) - imagePosition.y;
+          state.zoom2d = newZoom;
+        }
+      }
+    }
+    // Identity (imgPos==imagePosition, imgSize==size) outside the 2D section, so the 3D/CAD paths
+    // paint byte-identically to before.
+    const ImVec2 imgPos = section2d
+                              ? ImVec2(imagePosition.x + static_cast<float>(state.panPx2dX),
+                                       imagePosition.y + static_cast<float>(state.panPx2dY))
+                              : imagePosition;
+    const ImVec2 imgSize = section2d
+                               ? ImVec2(size.x * static_cast<float>(state.zoom2d),
+                                        size.y * static_cast<float>(state.zoom2d))
+                               : size;
+
+    // Reserve the ORIGINAL fit footprint as the hoverable/draggable item (so a zoomed section
+    // never reflows the rest of the panel, and orbit/hover below keep testing the same rect they
+    // always have), then paint the — possibly zoomed/panned — texture clipped to that footprint.
+    ImGui::InvisibleButton("##plate_viewport_image", size);
+    ImDrawList* imgDl = ImGui::GetWindowDrawList();
+    imgDl->PushClipRect(imagePosition, ImVec2(imagePosition.x + size.x, imagePosition.y + size.y),
+                        true);
     // Smooth shading (D-V4-4) applies to the 2D section only; the 3D and CAD previews are always
     // point-sampled. D-V4-9: the ImGui Vulkan backend ignores per-texture samplers and binds a
     // global LINEAR sampler, so LINEAR is the default and a NEAREST choice emits the backend's
     // SetSamplerNearest callback around the image, then resets to the backend default so the
     // legend/streamlines/fonts stay linear (drawImageWithSampler — the guarded wiring).
-    drawImageWithSampler(ImGui::GetWindowDrawList(),
-                         viewportImageSampler(state.view3d, state.showSmooth, cadPreview),
-                         texture.setSamplerNearest,
-                         [&] { ImGui::Image(texture.textureId, size); });
-    if (haveResult && cache.legendRange.has_value())
-      drawPlateLegend(imagePosition, size, *cache.legendRange);
+    drawImageWithSampler(
+        imgDl, viewportImageSampler(state.view3d, state.showSmooth, cadPreview),
+        texture.setSamplerNearest,
+        [&] {
+          imgDl->AddImage(texture.textureId, imgPos,
+                          ImVec2(imgPos.x + imgSize.x, imgPos.y + imgSize.y));
+        });
 
     // Heat-flux streamline overlay: drawn over the section quad each frame (draw list, not part of
-    // the uploaded texture). Cell (c,r) maps to the same flipped screen position as the painter.
+    // the uploaded texture). Cell (c,r) maps to the same flipped screen position as the painter,
+    // through the zoomed image rect (imgPos/imgSize) so it tracks the zoom; clipped like the image.
     if (haveResult && !state.view3d && state.showStreamlines && size.x > 0 && size.y > 0) {
       const PlateSliceData slice =
           extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
@@ -290,7 +338,7 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
       const double mlo = field.magRange ? (*field.magRange)[0] : 0.0;
       const double mhi = field.magRange ? (*field.magRange)[1] : 1.0;
       const double mspan = mhi > mlo ? mhi - mlo : 1.0;
-      ImDrawList* dl = ImGui::GetWindowDrawList();
+      ImDrawList* dl = imgDl;
       const float thickness = std::max(1.0f, 1.3f * uiScale());
       std::vector<ImVec2> pts;
       for (const Streamline& line : field.lines) {
@@ -302,9 +350,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         pts.reserve(line.points.size());
         for (const auto& p : line.points) {
           const float sx =
-              imagePosition.x + static_cast<float>((p[0] + 0.5) / slice.cols) * size.x;
-          const float sy = imagePosition.y +
-                           static_cast<float>((slice.rows - 1 - p[1] + 0.5) / slice.rows) * size.y;
+              imgPos.x + static_cast<float>((p[0] + 0.5) / slice.cols) * imgSize.x;
+          const float sy = imgPos.y +
+                           static_cast<float>((slice.rows - 1 - p[1] + 0.5) / slice.rows) * imgSize.y;
           pts.push_back(ImVec2(sx, sy));
         }
         dl->AddPolyline(pts.data(), static_cast<int>(pts.size()), col, ImDrawFlags_None, thickness);
@@ -322,9 +370,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
           const double baseR = a.pos[1] - a.dir[1] * arrowHalf;
           auto toScreen = [&](double cc, double rr) {
             return ImVec2(
-                imagePosition.x + static_cast<float>((cc + 0.5) / slice.cols) * size.x,
-                imagePosition.y +
-                    static_cast<float>((slice.rows - 1 - rr + 0.5) / slice.rows) * size.y);
+                imgPos.x + static_cast<float>((cc + 0.5) / slice.cols) * imgSize.x,
+                imgPos.y +
+                    static_cast<float>((slice.rows - 1 - rr + 0.5) / slice.rows) * imgSize.y);
           };
           dl->AddTriangleFilled(toScreen(tipC, tipR),
                                 toScreen(baseC + perpC * arrowHalf, baseR + perpR * arrowHalf),
@@ -332,6 +380,9 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
         }
       }
     }
+    imgDl->PopClipRect();
+    if (haveResult && cache.legendRange.has_value())
+      drawPlateLegend(imagePosition, size, *cache.legendRange);
 
     const bool orbitable = (haveResult && state.view3d) || cadPreview;
     if (orbitable && ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
@@ -380,12 +431,14 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     if (haveResult && !state.view3d && ImGui::IsItemHovered() && size.x > 0 && size.y > 0) {
       // Axis-aware per-voxel hover readout — mirrors web SliceView: map the cursor into the slice
       // cell (with the same row flip), then report the col/row world coordinates and temperature.
+      // Mapped through imgPos/imgSize (the zoomed/panned rect) so a zoomed hover still lands on
+      // the right voxel; plateSliceHover's `inside` rejects the letterboxed area outside it.
       const ImVec2 mouse = ImGui::GetMousePos();
       const PlateSliceData slice =
           extractPlateSlice(result->grid, result->solid, result->T, state.sliceAxis, state.sliceK);
       const PlateSliceHover hover =
-          plateSliceHover((mouse.x - imagePosition.x) / size.x,
-                          (mouse.y - imagePosition.y) / size.y, slice.cols, slice.rows);
+          plateSliceHover((mouse.x - imgPos.x) / imgSize.x,
+                          (mouse.y - imgPos.y) / imgSize.y, slice.cols, slice.rows);
       if (hover.inside) {
         const float t = slice.values[static_cast<std::size_t>(hover.row) *
                                          static_cast<std::size_t>(slice.cols) +

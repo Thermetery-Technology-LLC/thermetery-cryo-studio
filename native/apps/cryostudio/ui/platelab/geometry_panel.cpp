@@ -52,10 +52,25 @@ void importStlFile(cryo::app::AppState& st, PlateLabUiState& ui, const std::stri
     if (mesh.positions.empty()) throw std::runtime_error("the file contains no triangles");
     const double factor = meshUnitFactor(ui.stlUnit);
     if (factor != 1.0) mesh = cryo::plate::scaleMesh(mesh, factor);
+    // Mirror the keepSettings test AppState::importPlateMesh runs internally (app_state.cpp) so
+    // we know, BEFORE the call, whether this landing is fresh (no saved/prior settings survive
+    // it) or a re-import that keeps a matching name's settings.
+    const bool keepSettings =
+        (st.plate.expectedMeshName.has_value() && *st.plate.expectedMeshName == fileName) ||
+        (st.plate.meshName.has_value() && *st.plate.meshName == fileName);
     // E4/P1: route through the import pipeline (rotate/split/hide/center) instead of the raw
     // setPlateMesh -- importPlateMesh keeps a matching saved meshImport (expectedMeshName /
     // current meshName) and derives rawImport/bodies for the Geometry card's body list.
     st.importPlateMesh(std::make_shared<const cryo::TriangleMesh>(std::move(mesh)), fileName);
+    // Users overwhelmingly wire the load face to -y, so a FRESH import (never a re-import that
+    // kept saved/prior settings) defaults there instead of the engine's -z identity -- the common
+    // case then needs no manual combo flip. Only fires when importPlateMesh itself reset to
+    // identity settings above; a saved design's stored loadFace is untouched.
+    if (!keepSettings) {
+      cryo::app::MeshImportSettings next = st.plate.meshImport;
+      next.loadFace = cryo::app::LoadFace::NegY;
+      st.setMeshImport(next);
+    }
   } catch (const std::exception& e) {
     ui.geoError = "Couldn't read \"" + fileName + "\" as STL — " + e.what();
   }

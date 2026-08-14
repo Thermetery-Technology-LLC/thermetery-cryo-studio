@@ -74,6 +74,16 @@ struct ContactStackCalcState {
   double tim2BltMm{0.05};
 };
 
+/// Native-only mouse-wheel zoom for the heat-load-map 2D canvas (no web twin -- the SVG there has
+/// no zoom control). `panPx` is the screen-px origin offset a zoom leaves behind so the mm point
+/// under the cursor stays put; both fields default to identity (1x, no pan), which collapses the
+/// canvas transform back to the pre-zoom plain mm->px mapping (loadmap_editor.cpp toScreen).
+struct PlateLabCanvasZoom {
+  double zoom{1.0};
+  double panPxX{0.0};
+  double panPxY{0.0};
+};
+
 /// Component-local Plate Lab state. AppState inputs/results and PlateViewportState preferences
 /// deliberately live elsewhere and therefore cannot be reset by the unmount transition.
 struct PlateLabUiState {
@@ -81,6 +91,8 @@ struct PlateLabUiState {
   /// Geometry-panel error line (STL import / sample failures).
   std::optional<std::string> geoError;
   cryo::app::LoadMapUiState loadmap;
+  /// Heat-load-map canvas zoom/pan (unmount resets with the struct, like the rest of this state).
+  PlateLabCanvasZoom loadmapZoom;
   /// E5β stack calculator (per-row open flag + stack inputs; unmount resets with the struct).
   ContactStackCalcState stackCalc;
   /// Results-panel "Apply duty + delta-P to loop" inline status. nullopt until first pressed.

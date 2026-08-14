@@ -45,6 +45,15 @@ struct PlateViewportState {
   /// so the nearest-voxel look is preserved. It only selects the LINEAR vs NEAREST texture sampler
   /// at draw time (same pixels, same colormap), so it is deliberately absent from the render key.
   bool showSmooth{false};
+  /// Native-only mouse-wheel zoom for the 2D temperature section (no web twin). `panPx2d` is the
+  /// screen-px offset of the drawn image from its unzoomed top-left, adjusted on every zoom step
+  /// so the point under the cursor stays fixed. Both are pure draw-time transforms of the already-
+  /// rendered texture (same pixels), so they are deliberately absent from the render key, like
+  /// showStreamlines/showSmooth above. The 3D surface / CAD preview are unaffected (drag-to-rotate
+  /// only; zoom there is out of scope).
+  double zoom2d{1.0};
+  double panPx2dX{0.0};
+  double panPx2dY{0.0};
 };
 
 /// D-V4-9: which filter the viewport image is sampled with. The 2D section honours "Smooth shading"

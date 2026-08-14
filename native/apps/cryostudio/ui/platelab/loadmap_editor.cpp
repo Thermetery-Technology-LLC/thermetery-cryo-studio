@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -155,15 +156,47 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   const ca::LoadMapLayout L = ca::layoutLoadMap(availW, availH, Wmm, Dmm);
   const ImVec2 canvasOrigin = ImGui::GetCursorScreenPos();
 
-  // mm → screen px and its inverse (px = origin + (mm − viewMin)·pxPerMm, viewMin = −3).
+  // Native-only mouse-wheel zoom (no web twin — the SVG has no zoom control): scroll centered on
+  // the cursor, clamped 0.5x-8x. availH above is derived to match the mm viewBox aspect exactly,
+  // so layoutLoadMap's "meet" fit never letterboxes here (L.originX/Y are always 0) — panPx is
+  // therefore the WHOLE effective origin, not an addition to it.
+  if (ImGui::IsMouseHoveringRect(canvasOrigin, ImVec2(canvasOrigin.x + availW, canvasOrigin.y + availH))) {
+    const float wheel = ImGui::GetIO().MouseWheel;
+    if (wheel != 0.0f) {
+      const double oldZoom = ui.loadmapZoom.zoom;
+      const double newZoom =
+          std::clamp(oldZoom * std::pow(1.1, static_cast<double>(wheel)), 0.5, 8.0);
+      if (newZoom != oldZoom) {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const double oldPxPerMm = L.pxPerMm * oldZoom;
+        const double mmUnderCursorX =
+            (mouse.x - canvasOrigin.x - ui.loadmapZoom.panPxX) / oldPxPerMm - 3.0;
+        const double mmUnderCursorY =
+            (mouse.y - canvasOrigin.y - ui.loadmapZoom.panPxY) / oldPxPerMm - 3.0;
+        const double newPxPerMm = L.pxPerMm * newZoom;
+        ui.loadmapZoom.panPxX =
+            (mouse.x - canvasOrigin.x) - (mmUnderCursorX + 3.0) * newPxPerMm;
+        ui.loadmapZoom.panPxY =
+            (mouse.y - canvasOrigin.y) - (mmUnderCursorY + 3.0) * newPxPerMm;
+        ui.loadmapZoom.zoom = newZoom;
+      }
+    }
+  }
+  const double effPxPerMm = L.pxPerMm * ui.loadmapZoom.zoom;
+  const double effOriginX = ui.loadmapZoom.panPxX;
+  const double effOriginY = ui.loadmapZoom.panPxY;
+
+  // mm → screen px and its inverse (px = origin + (mm − viewMin)·pxPerMm, viewMin = −3). origin/
+  // pxPerMm fold in the zoom above (identity at the 1x/no-pan default), so painting and hit-
+  // testing (drag/resize/marquee below) automatically stay pointer-accurate at any zoom.
   auto toScreen = [&](double mmX, double mmY) -> ImVec2 {
-    return ImVec2(static_cast<float>(canvasOrigin.x + L.originX + (mmX + 3.0) * L.pxPerMm),
-                  static_cast<float>(canvasOrigin.y + L.originY + (mmY + 3.0) * L.pxPerMm));
+    return ImVec2(static_cast<float>(canvasOrigin.x + effOriginX + (mmX + 3.0) * effPxPerMm),
+                  static_cast<float>(canvasOrigin.y + effOriginY + (mmY + 3.0) * effPxPerMm));
   };
   auto pointerMm = [&]() -> std::pair<double, double> {
     const ImVec2 m = ImGui::GetIO().MousePos;
-    return {(m.x - canvasOrigin.x - L.originX) / L.pxPerMm - 3.0,
-            (m.y - canvasOrigin.y - L.originY) / L.pxPerMm - 3.0};
+    return {(m.x - canvasOrigin.x - effOriginX) / effPxPerMm - 3.0,
+            (m.y - canvasOrigin.y - effOriginY) / effPxPerMm - 3.0};
   };
 
   // Background item first, allowing later rect/grip items to overlap it (grips submitted last are
@@ -191,9 +224,11 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // rect (move)
     ImGui::SetNextItemAllowOverlap();
     ImGui::SetCursorScreenPos(toScreen(sx, sy));
+    // Sized with effPxPerMm (not L.pxPerMm) to match toScreen — otherwise a zoomed hit-test rect
+    // would drift from the visually zoomed/painted rect below.
     ImGui::InvisibleButton("##lm_rect",
-                           ImVec2(static_cast<float>(sw * L.pxPerMm),
-                                  static_cast<float>(sd * L.pxPerMm)));
+                           ImVec2(static_cast<float>(sw * effPxPerMm),
+                                  static_cast<float>(sd * effPxPerMm)));
     const bool rectAct = ImGui::IsItemActivated();
     const bool rectActive = ImGui::IsItemActive();
     const bool rectDeact = ImGui::IsItemDeactivated();
@@ -201,8 +236,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     // grip (resize) — 2×2 mm at plate-local (x+w, y+d) = svg top-right corner.
     ImGui::SetCursorScreenPos(toScreen(sx + sw - 1.0, sy - 1.0));
     ImGui::InvisibleButton("##lm_grip",
-                           ImVec2(static_cast<float>(2.0 * L.pxPerMm),
-                                  static_cast<float>(2.0 * L.pxPerMm)));
+                           ImVec2(static_cast<float>(2.0 * effPxPerMm),
+                                  static_cast<float>(2.0 * effPxPerMm)));
     const bool gripAct = ImGui::IsItemActivated();
     const bool gripActive = ImGui::IsItemActive();
     const bool gripDeact = ImGui::IsItemDeactivated();
@@ -271,8 +306,8 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   {
     const ImVec2 a = toScreen(0, 0);
     const ImVec2 b = toScreen(Wmm, Dmm);
-    dl->AddRectFilled(a, b, kPanel, static_cast<float>(1.0 * L.pxPerMm));
-    dl->AddRect(a, b, kBorder, static_cast<float>(1.0 * L.pxPerMm));
+    dl->AddRectFilled(a, b, kPanel, static_cast<float>(1.0 * effPxPerMm));
+    dl->AddRect(a, b, kBorder, static_cast<float>(1.0 * effPxPerMm));
   }
   for (std::size_t i = 0; i < sources.size(); ++i) {
     const HeatSourceRect& s = sources[i];
@@ -490,6 +525,28 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     if (ImGui::SmallButton("×")) {
       pendingStructuralAction = StructuralAction{StructuralActionKind::Remove, i};
     }
+    // "center": one-click x/y so the rect sits centered on the plate footprint — same
+    // convention withAddedSource seeds a brand-new source with (loadmap.hpp): x = (plateW −
+    // w)/2, y = (plateD − d)/2. Routed through withTypedGeom (not written directly) so it gets
+    // the identical snap+clamp as a typed edit or a drag, using the source's CURRENT w/d.
+    ImGui::SameLine();
+    if (ImGui::SmallButton("center")) {
+      const double cxMm = ca::toMm((plateW - sources[i].w) / 2.0);
+      const double cyMm = ca::toMm((plateD - sources[i].d) / 2.0);
+      std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
+          sources, static_cast<int>(i), ca::GeomField::X, cxMm, plateW, plateD);
+      if (nr.has_value()) {
+        ca::applyLoadSources(st, *nr);
+        sources = st.plate.load.sources;
+      }
+      nr = ca::withTypedGeom(sources, static_cast<int>(i), ca::GeomField::Y, cyMm, plateW, plateD);
+      if (nr.has_value()) {
+        ca::applyLoadSources(st, *nr);
+        sources = st.plate.load.sources;
+      }
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", "Center this source on the plate (no dragging)");
 
     // Label/power commits replace the local vector snapshot. Reacquire the row by value before
     // using it below; never retain a vector element reference across applyLoadSources.
@@ -503,32 +560,60 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
                              ca::fmt(ca::fluxWcm2(rowSnapshot), 1) + " W/cm²";
     textColored(kMuted, meta.c_str());
 
-    // Typed x/y/w/d quartet: NumberField digits 1, min 0, suffix "mm", fixed
-    // input width — commits snap+clamp through withTypedGeom exactly like the drag path.
+    // Typed x/y and w/d pairs: NumberField digits 1, min 0, suffix "mm", fixed input width —
+    // commits snap+clamp through withTypedGeom exactly like the drag path. Regrouped onto two
+    // explicit lines (position, then size) instead of one width-wrapped run — "w" riding on the
+    // x/y line read as confusing; position and size now always start their own line, and R″/
+    // TIM1+TIM2 below still wrap onto the size line via sameLineWrap when they fit.
     const HeatSourceRect gs = rowSnapshot;  // snapshot the mm values before any cell commits
     const struct {
       const char* lbl;
       ca::GeomField field;
       double mm;
-    } cells[4] = {
+    } posCells[2] = {
         {"x", ca::GeomField::X, ca::toMm(gs.x)},
         {"y", ca::GeomField::Y, ca::toMm(gs.y)},
+    };
+    for (int c = 0; c < 2; ++c) {
+      if (c > 0) sameLineWrap(numberCellWidth(posCells[c].lbl, "mm"));
+      ImGui::PushID(c);
+      textColored(kMuted, posCells[c].lbl);
+      ImGui::SameLine();
+      std::optional<double> v = plateNumberField(ui, "##lm_geom", posCells[c].mm, 1, 0.0,
+                                                 std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+      ImGui::PopID();
+      if (v.has_value()) {
+        std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
+            sources, static_cast<int>(i), posCells[c].field, *v, plateW, plateD);
+        if (nr.has_value()) {
+          ca::applyLoadSources(st, *nr);
+          sources = st.plate.load.sources;
+        }
+      }
+    }
+    // No sameLineWrap before "w": omitting SameLine drops to a fresh line unconditionally (the
+    // size pair never rides the position line, regardless of available width).
+    const struct {
+      const char* lbl;
+      ca::GeomField field;
+      double mm;
+    } sizeCells[2] = {
         {"w", ca::GeomField::W, ca::toMm(gs.w)},
         {"d", ca::GeomField::D, ca::toMm(gs.d)},
     };
-    for (int c = 0; c < 4; ++c) {
+    for (int c = 0; c < 2; ++c) {
       // E5β: wrap-aware packing — never lets a cell clip past the panel edge (was a plain
       // SameLine: "d" clipped and the R″ cell after it was off-screen at both panel widths).
-      if (c > 0) sameLineWrap(numberCellWidth(cells[c].lbl, "mm"));
-      ImGui::PushID(c);
-      textColored(kMuted, cells[c].lbl);
+      if (c > 0) sameLineWrap(numberCellWidth(sizeCells[c].lbl, "mm"));
+      ImGui::PushID(2 + c);
+      textColored(kMuted, sizeCells[c].lbl);
       ImGui::SameLine();
-      std::optional<double> v = plateNumberField(
-          ui, "##lm_geom", cells[c].mm, 1, 0.0, std::nullopt, "mm", false, kLoadMapFieldWidthPx);
+      std::optional<double> v = plateNumberField(ui, "##lm_geom", sizeCells[c].mm, 1, 0.0,
+                                                 std::nullopt, "mm", false, kLoadMapFieldWidthPx);
       ImGui::PopID();
       if (v.has_value()) {
-        std::optional<std::vector<HeatSourceRect>> nr =
-            ca::withTypedGeom(sources, static_cast<int>(i), cells[c].field, *v, plateW, plateD);
+        std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
+            sources, static_cast<int>(i), sizeCells[c].field, *v, plateW, plateD);
         if (nr.has_value()) {
           ca::applyLoadSources(st, *nr);
           sources = st.plate.load.sources;
