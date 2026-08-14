@@ -1,7 +1,7 @@
 ﻿{
     "schema":  "cryo-gpu-gate-v1",
-    "sha":  "8b7adf8",
-    "commitDate":  "2026-08-13T19:15:10-07:00",
+    "sha":  "993958c",
+    "commitDate":  "2026-08-13T19:32:08-07:00",
     "status":  "pass",
     "device":  "NVIDIA TITAN RTX",
     "testCount":  11,
@@ -13,7 +13,7 @@
                   {
                       "name":  "gpu::cg_parity",
                       "result":  "passed",
-                      "seconds":  0.27
+                      "seconds":  0.28
                   },
                   {
                       "name":  "gpu::cg_determinism",
@@ -23,7 +23,7 @@
                   {
                       "name":  "gpu::cg_cheb",
                       "result":  "passed",
-                      "seconds":  0.26
+                      "seconds":  0.27
                   },
                   {
                       "name":  "gpu::cg_perf",
@@ -38,12 +38,12 @@
                   {
                       "name":  "gpu::plate_couple_parity",
                       "result":  "passed",
-                      "seconds":  14.86
+                      "seconds":  14.5
                   },
                   {
                       "name":  "gpu::window_lifecycle",
                       "result":  "passed",
-                      "seconds":  3.73
+                      "seconds":  3.94
                   },
                   {
                       "name":  "gpu::workshop_renderer",
@@ -67,10 +67,10 @@
                   }
               ],
     "perf":  {
-                 "msPerIter":  0.3359,
+                 "msPerIter":  0.3383,
                  "gateMsPerIter":  2,
                  "cells":  500000,
-                 "estBandwidthGBs":  381.1,
+                 "estBandwidthGBs":  378.3,
                  "bandwidthModel":  "160 B/cell/iter nominal"
              }
 }
