@@ -56,9 +56,12 @@ constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
 // λmax = 2 is the EXACT Gershgorin bound on D⁻¹A (diag ≥ G·deg, all off-diagonals −G):
 // estimation-free, never tuned. λmin = λmax/α only tunes efficiency, not correctness — the
 // Chebyshev polynomial is positive on all of (0, λmax] for every degree (see CG_KERNELS.md).
+// Frozen 2026-08-13 from the tuning sweep (k ∈ {2,3,4} × α ∈ {8,15,20,30,50} on the coupled
+// solve-for benchmarks): k=3/α=30 won at 0.5 mm (25.76 s → 21.06 s wall, CG lane ~1.4×) with
+// no 1 mm regression (4.97 s → 4.60 s); k=4/α=20 was within 1%. Sweep table in the PR.
 constexpr int kChebDegree = 3;
 constexpr double kChebLambdaMax = 2.0;
-constexpr double kChebAlpha = 20.0;
+constexpr double kChebAlpha = 30.0;
 
 // Fill SCAL[8..15] with the k-step Chebyshev recurrence coefficients over [λmax/α, λmax]:
 // [8] = cInit = 1/θ; per stencil step j = 1..k−1: [7+2j] = c0_j = ρ_j·ρ_{j−1},
@@ -141,7 +144,7 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   // the compiled default MODE below). getenv is determinism-clean (CRYO_CG_VALIDATE
   // precedent): the iterate sequence is a pure function of inputs + this construction-time
   // latch, which the cross-process determinism gate inherits via the environment.
-  bool useCheb = false;  // compiled default mode: jacobi (flips to cheb once k/α freeze)
+  bool useCheb = true;  // compiled default: Chebyshev at the frozen (k, α); env overrides
   int degree = kChebDegree;
   double alpha = kChebAlpha;
   if (const char* env = std::getenv("CRYO_GPU_PRECOND")) {

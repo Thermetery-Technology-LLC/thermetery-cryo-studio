@@ -1,11 +1,14 @@
 // ============================================================================================
 // vk/cg_gpu.hpp — the N1.3 chunked GPU PCG engine (D-N6) behind the ConductionBackend surface.
 //
-// Implements CG_KERNELS.md exactly: one 10-binding descriptor set written once per solve,
-// host SCAL init {0,0,0,0,0,0,G,0}, the documented init sequence (cg_scalar mode 2 rotate),
-// a PRE-RECORDED K = 50-iteration command buffer resubmitted between 8-byte SCAL[rr]
-// readbacks, fixed dispatch shapes (1024×256 elementwise/partials, 1 workgroup cg_dot2,
-// 1×1 cg_scalar), and the final cg_true_residual honest-report pass.
+// Implements CG_KERNELS.md exactly: one kNumBindings-binding descriptor set written once per
+// arena, host SCAL init (CG scalars + the Chebyshev coefficients), the documented init
+// sequence (cg_scalar mode 2 rotate), a PRE-RECORDED K = 50-iteration command buffer
+// resubmitted between 8-byte SCAL[rr] readbacks, fixed dispatch shapes (1024×256
+// elementwise/partials, 1 workgroup cg_dot2, 1×1 cg_scalar), and the final cg_true_residual
+// honest-report pass. The preconditioner (default Chebyshev–Jacobi k=3/α=30; CRYO_GPU_PRECOND
+// overrides) is LATCHED at construction, so the iterate sequence stays a pure function of
+// (problem inputs, construction-time env) — see CG_KERNELS.md's Chebyshev section.
 //
 // Convergence semantics vs the CPU engine (cg_cpu.cpp) — DOCUMENTED QUANTIZATION:
 //   * The exit formula is the CPU's: relRes = sqrt(r·r)/‖b‖ ≤ tolerance, with ‖b‖ computed

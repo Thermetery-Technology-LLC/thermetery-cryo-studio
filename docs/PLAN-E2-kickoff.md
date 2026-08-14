@@ -201,6 +201,19 @@ derivation > loadEngine.mjs.
   chunked convergence checks every K=50 iters (8-byte readback) ⇒ iterate sequence a pure
   function of input. `makeConductionBackend()` factory: no shaderFloat64 ⇒ CPU-f64 engine +
   provenance stamp. Perf: ~0.3–0.5 ms/iter at 500k cells (4× headroom under the ≤2 ms gate).
+  - *Amendment 2026-08-13 (Chebyshev–Jacobi preconditioner):* the GPU engine's default
+    preconditioner is now a k-step Chebyshev polynomial over the exact Gershgorin interval
+    (λmax = 2, estimation-free; frozen k=3/α=30 after a 15-config sweep) via three new
+    kernels (cg_cheb_init/step/dot1, one extra CHEB buffer, SCAL widened to 16). The
+    iterate-sequence purity claim extends to "pure function of inputs + the construction-time
+    CRYO_GPU_PRECOND latch". This consciously overturns D4's "same algorithm as the CPU/f64
+    paths for iterate-comparable parity testing" rationale (superseded-e2-native-program.md)
+    — the parity gates were already tolerance-based (1e-3 K / 5e-4), and the CPU engine stays
+    Jacobi as the reference. Measured: coupled solve-for 0.5 mm 25.8 s → 21.3 s (CG lane
+    ~1.4×), 1 mm 4.97 s → 4.60 s; coupled readouts agree with Jacobi to ≤ 1.5e-4 K.
+    Recorded follow-ups: chunk K=25 (measured, separate change) and the geometric-multigrid
+    phase (coarse hierarchy in AssemblyTopology; proceeds regardless of the Chebyshev margin
+    per the 2026-08-13 user decision).
 - **D-N7 Golden consumption:** ctest reads repo-root `validation/` via `CRYO_VALIDATION_DIR`
   (default wired by CMake); shared `native/tests/support/golden.{hpp,cpp}` owns JSON loading
   (nlohmann), tolerance comparators from the golden's metadata block, f64-array decoding, and

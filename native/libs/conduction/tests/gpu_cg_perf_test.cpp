@@ -41,7 +41,10 @@ ConductionProblem slab500k() {
       prob.neumann.push_back({i + nx * j, perCell});
     }
   }
-  prob.tolerance = 1e-12;   // unreachable in 300 iterations — every chunk runs full
+  prob.tolerance = 0.0;     // relRes ≤ 0 is impossible — a fixed-300-iteration bandwidth rig
+                            // BY CONSTRUCTION, whatever the preconditioner (1e-12 was merely
+                            // unreachable for Jacobi; Chebyshev would exit early and break
+                            // the chunk-count assertions below)
   prob.maxIterations = 300; // 6 chunks of K = 50
   return prob;
 }
@@ -75,11 +78,13 @@ int main() {
     const double meanChunkMs = sum / static_cast<double>(stats.chunkMs.size() - 1);
     const double msPerIter = meanChunkMs / static_cast<double>(vk::kChunkIterations);
 
-    // Nominal per-iteration traffic model (bytes/cell): stencil 48 + dot1_pq 16 + update_xr 48
-    // + precond_dot1 24 + update_p 24 = 160 (the D-N6 150–200 B/cell/iter band, gather reads
-    // cache-served). Effective-bandwidth ESTIMATE only — printed, not gated.
+    // Nominal per-PRECONDITIONED-iteration traffic model (bytes/cell): stencil 48 + dot1_pq 16
+    // + update_xr 48 + update_p 24 + Chebyshev apply [cheb_init 24 + (k−1)·cheb_step 40 +
+    // cheb_dot1 16] = 176 + 40·(k−1) → 256 at the frozen k = 3 (gather reads cache-served;
+    // was 160 with the fused Jacobi precond_dot1). Effective-bandwidth ESTIMATE only —
+    // printed, not gated; the ≤ 2.0 ms gate is per preconditioned iteration.
     const double nCells = 500000.0;
-    const double gbPerSec = (160.0 * nCells) / (msPerIter * 1e-3) / 1e9;
+    const double gbPerSec = (256.0 * nCells) / (msPerIter * 1e-3) / 1e9;
 
     std::printf("[gpu] perf: chunks ms:");
     for (size_t i = 0; i < stats.chunkMs.size(); ++i)

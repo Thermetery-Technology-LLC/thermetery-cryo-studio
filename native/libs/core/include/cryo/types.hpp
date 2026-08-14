@@ -103,7 +103,12 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// seams are byte-identical when their optional inputs are absent).
 inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
+// native-0.1.1 — the GPU conduction engine's Chebyshev–Jacobi preconditioner (2026-08-13,
+// CG_KERNELS.md Chebyshev section). GPU-only: the CPU engine and every golden are untouched;
+// GPU results move within the existing 1e-3 K / 5e-4 parity bands. Audit-trail bump only —
+// nothing regenerates from this constant (it is deliberately absent from the web
+// caseRunner's provenance gate).
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.1";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)

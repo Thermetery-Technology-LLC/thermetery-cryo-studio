@@ -79,7 +79,11 @@ ConductionProblem makeProblem() {
       ++placed;
     }
   }
-  prob.tolerance = 1e-8;
+  prob.tolerance = 1e-10;  // tighter than the CPU twin's 1e-8: the Chebyshev preconditioner
+                           // converges this rig inside one 50-iteration chunk at 1e-8, and the
+                           // multi-chunk precondition below (iterations > kChunkIterations)
+                           // must stay non-trivial. Test-RIG change only; the byte-identity
+                           // gates are untouched.
   prob.maxIterations = 5000;
   return prob;
 }
