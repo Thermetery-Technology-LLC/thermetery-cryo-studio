@@ -1199,8 +1199,17 @@ void drawPlateLabView(ShellState& st) {
     cryostudio::ui::PlateLabFrameCommands commands;
     cryostudio::ui::PlateLabActions actions = makePlateLabActions(st);
     actions.runPlate = [&commands]() { cryostudio::ui::requestPlateRun(commands); };
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(kGap, 0.0f));
-
+    // Bug fix: this used to PushStyleVar(ItemSpacing, (kGap, 0)) around all three columns below
+    // and pop it only after every BeginChild/EndChild — style vars are a GLOBAL stack, not
+    // window/child-scoped, so EVERY widget drawn in all three columns (geometry/sim panels, the
+    // viewport, the heat-load-map + results) inherited ItemSpacing.y = 0 for as long as this
+    // block ran, packing every row (and its wrap-aware fields — plateRowWrapBefore et al.) far
+    // tighter than the theme intends. kGap is only actually needed as the horizontal gap between
+    // the three SameLine'd columns, so it is passed directly to SameLine below instead — no style
+    // push, and every column's internal ItemSpacing goes back to the theme default. Tighter-than-
+    // intended packing is what let the right column's content height sit within one scrollbar's
+    // width of its fit threshold in the first place — see the AlwaysVerticalScrollbar comment
+    // below for why that mattered.
     if (ImGui::BeginChild("platelab-left", ImVec2(kLeftW, 0))) {
       cryostudio::ui::drawGeometryPanel(st.app, st.platelab, actions, st.persistCamera);
       cryostudio::ui::drawPlateSimPanel(st.app, st.platelab, actions, st.plateGpuEngine,
@@ -1208,9 +1217,27 @@ void drawPlateLabView(ShellState& st) {
     }
     ImGui::EndChild();
 
-    ImGui::SameLine();
+    ImGui::SameLine(0.0f, kGap);
     const float centreW = std::max(1.0f, ImGui::GetContentRegionAvail().x - kRightW - kGap);
-    if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0))) {
+    // Bug fix (frame-to-frame "doubled/ghosted" temperature-gradient legend): a plain scrolling
+    // child's vertical-scrollbar visibility is decided from the PREVIOUS frame's tracked content
+    // height (Dear ImGui core, imgui.cpp ~8456-8461) — there is no anti-oscillation guard for
+    // ScrollbarY (unlike ScrollbarX, which self-stabilizes after a few detected toggles; see the
+    // comment at imgui.cpp ~8464-8469, which names this exact loop class and recommends
+    // AlwaysVerticalScrollbar as the fix). drawPlateViewport's field image is fit to
+    // GetContentRegionAvail() at a FIXED aspect ratio, so its own height shrinks whenever a
+    // scrollbar narrows that avail — meaning a borderline-tall render (content just past this
+    // child's height) could flip the scrollbar on/off every frame: shown (narrower avail) -> a
+    // shorter image -> content now fits -> hidden next frame (wider avail) -> a taller image ->
+    // overflow again -> shown again. That moves the image, and the legend pinned to its
+    // bottom-right corner, by the scrollbar's width every other frame — a flicker no single
+    // screenshot can catch (it only ever freezes on one side of the flip). Reserving the
+    // scrollbar's width UNCONDITIONALLY makes GetContentRegionAvail() here a stable input that
+    // does not depend on last frame's content size, closing the loop at its source (this pairs
+    // with the plate_viewport.cpp fix that removed the systematic one-text-line overflow which
+    // used to trip the scrollbar in the first place).
+    if (ImGui::BeginChild("platelab-center", ImVec2(centreW, 0), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
       const cryostudio::ui::PlateViewportDeps viewportDeps = makePlateViewportDeps(st);
       cryostudio::ui::drawPlateViewport(st.app.plate.result, makePlateViewportGeometry(st),
                                         st.plateViewport, st.plateViewportCache, viewportDeps,
@@ -1218,8 +1245,16 @@ void drawPlateLabView(ShellState& st) {
     }
     ImGui::EndChild();
 
-    ImGui::SameLine();
-    if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0))) {
+    ImGui::SameLine(0.0f, kGap);
+    // Same fix as "platelab-center" above, for the SAME reason applied to the heat-load-map
+    // canvas: drawLoadMapEditor derives its canvas height from GetContentRegionAvail().x at a
+    // FIXED aspect ratio (availH = availW·vbH/vbW, mirroring the web SVG intrinsic sizing), so
+    // this column has the identical width-coupled-to-height shape that lets ScrollbarY's
+    // previous-frame lag oscillate — moving every toScreen()-derived position (the source
+    // rects, their resize grips, and their centered "src N" labels — the reported "heat-load-map
+    // caption") by the scrollbar's width on alternating frames.
+    if (ImGui::BeginChild("platelab-right", ImVec2(kRightW, 0), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
       // [QW-10] transient-open affordance in the NATIVE view composition (this function), NOT
       // in the mirrored panel files: the transient feature reads exactly the load map drawn
       // below, so it becomes discoverable where its data lives (audit T1-F1/P1). The web twin
@@ -1238,7 +1273,6 @@ void drawPlateLabView(ShellState& st) {
     }
     ImGui::EndChild();
 
-    ImGui::PopStyleVar();
     if (cryostudio::ui::takePlateRunRequest(commands)) (void)startPlateRun(st);
   }
   ImGui::End();

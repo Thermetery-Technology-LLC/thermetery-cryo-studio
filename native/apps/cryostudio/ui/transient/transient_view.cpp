@@ -175,9 +175,19 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
       ImGui::EndChild();
       ImGui::Separator();
 
-      // Scrubbed-field viewport (the existing field-agnostic viz).
+      // Scrubbed-field viewport (the existing field-agnostic viz). AlwaysVerticalScrollbar (bug
+      // fix, matching platelab-center in window_app.cpp): drawPlateViewport fits its field image
+      // to GetContentRegionAvail() at a fixed aspect ratio, and a plain scrolling child's
+      // vertical-scrollbar visibility lags one frame behind its own content height (Dear ImGui
+      // core; ScrollbarY has no anti-oscillation guard, unlike ScrollbarX — imgui.cpp
+      // ~8456-8469). Without a stable reservation, a borderline-tall render here could flip the
+      // scrollbar on/off every frame — narrower avail -> a shorter aspect-locked image -> content
+      // fits -> scrollbar hidden -> wider avail -> a taller image -> overflow again — moving the
+      // image, and drawPlateLegend's corner-pinned legend, by the scrollbar's width each frame
+      // (the reported doubled/ghosted legend, invisible in any single screenshot).
       const float vpH = std::max(180.0f * us, ImGui::GetContentRegionAvail().y - 96.0f * us);
-      if (ImGui::BeginChild("transient-viewport", ImVec2(0, vpH))) {
+      if (ImGui::BeginChild("transient-viewport", ImVec2(0, vpH), ImGuiChildFlags_None,
+                            ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
         if (live.scrubbedResult) {
           drawPlateViewport(live.scrubbedResult, geometry, ui.viewport, viewportCache, deps,
                             materialK);

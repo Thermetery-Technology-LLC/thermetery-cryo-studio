@@ -281,13 +281,6 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
   const PlateViewportTextureView texture =
       deps.currentTexture ? deps.currentTexture() : PlateViewportTextureView{};
   if (mode != 0 && texture.textureId != ImTextureID{} && texture.width > 0 && texture.height > 0) {
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float textureWidth = static_cast<float>(texture.width);
-    const float textureHeight = static_cast<float>(texture.height);
-    const float scale =
-        std::min(avail.x / textureWidth, (avail.y - 4.0f * uiScale()) / textureHeight);
-    const ImVec2 size(textureWidth * (scale > 0 ? scale : 1.0f),
-                      textureHeight * (scale > 0 ? scale : 1.0f));
     const bool cadPreview = mode == 4;
     // The FLAT 2D temperature section is the only view that mouse-wheel zooms (native-only, no web
     // twin) — the 3D surface / CAD preview / heightfield keep drag-to-rotate only. Every 2D-only
@@ -295,6 +288,20 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     // off this flag, so the heightfield's mode 5 opts out of all of them at once.
     const bool section2d = mode == 1;
     const bool heightfield3d = mode == 5;
+    // Bug fix — the frame-to-frame "doubled/ghosted" legend: the caption line below must be
+    // drawn BEFORE `avail` is measured, not after. The fit used to read GetContentRegionAvail()
+    // first and print the caption second, so `avail.y` still counted the room this text line was
+    // about to consume — the image below came out systematically one text line too TALL for the
+    // space actually left. On a window whose height sits near this child's scroll threshold, that
+    // overflow could trip the (default, scrolling) child's vertical scrollbar into showing; since
+    // the image's own aspect-locked height shrinks whenever the scrollbar narrows the available
+    // width, the scrollbar's appearance could then oscillate every frame — shown (narrower) -> a
+    // shorter image -> content fits -> hidden next frame (wider) -> a taller image -> overflow
+    // again -> shown again — moving the image, and the legend pinned to its bottom-right corner,
+    // by the scrollbar's width on alternating frames. A single screenshot only ever catches one
+    // side of that flip (looks clean); live, it reads as doubled/ghosted text. Measuring `avail`
+    // AFTER the caption removes the systematic overflow that tripped the scrollbar in the first
+    // place.
     if (cadPreview) {
       ImGui::TextUnformatted("CAD surface (drag to rotate)");
     } else if (state.view3d) {
@@ -304,6 +311,13 @@ void drawPlateViewport(const std::shared_ptr<const cryo::PlateSimResult>& result
     } else {
       ImGui::TextUnformatted("temperature section (blue=cool -> red=hot; scroll to zoom)");
     }
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float textureWidth = static_cast<float>(texture.width);
+    const float textureHeight = static_cast<float>(texture.height);
+    const float scale =
+        std::min(avail.x / textureWidth, (avail.y - 4.0f * uiScale()) / textureHeight);
+    const ImVec2 size(textureWidth * (scale > 0 ? scale : 1.0f),
+                      textureHeight * (scale > 0 ? scale : 1.0f));
     const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
 
     // Mouse-wheel zoom centered on the cursor, clamped 0.5x-8x: solve the pan (screen-px offset

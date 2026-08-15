@@ -156,6 +156,31 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
   const ca::LoadMapLayout L = ca::layoutLoadMap(availW, availH, Wmm, Dmm);
   const ImVec2 canvasOrigin = ImGui::GetCursorScreenPos();
 
+  // Background item first, allowing later rect/grip items to overlap it (grips submitted last are
+  // hit-tested first — loadmap_editor.hpp). A press on the empty background begins a marquee
+  // (svg onPointerDown = startMarquee); a source press captures that item instead (web:
+  // rect/grip stopPropagation), so the marquee begin is guarded on !itemActivated. Submitted
+  // BEFORE the wheel-zoom block below (bug fix) so SetItemKeyOwner has an item to claim the wheel
+  // for — see there.
+  ImGui::SetNextItemAllowOverlap();
+  ImGui::SetCursorScreenPos(canvasOrigin);
+  ImGui::InvisibleButton("##lm_canvas", ImVec2(availW, availH));
+  const bool bgAct = ImGui::IsItemActivated();
+  const bool bgActive = ImGui::IsItemActive();
+  const bool bgDeact = ImGui::IsItemDeactivated();
+  // Bug fix (live-only shimmer no screenshot can catch): scrolling the wheel over the canvas used
+  // to BOTH zoom the map below AND scroll the enclosing "platelab-right" panel underneath it in
+  // the same gesture — nothing had claimed the wheel, so ImGui's default scroll-the-hovered-
+  // window behavior fired in addition to this card's own zoom handling. Two competing transforms
+  // landing in the same frame reads exactly like the reported doubling while it's live (each
+  // wheel tick jumps the whole card AND rescales the map inside it), yet vanishes on a screenshot
+  // (a still frame only ever shows one consistent, already-composited result). SetItemKeyOwner
+  // (the documented idiom: "Button(...); if (SetItemKeyOwner(...)) {...} to make hovering/
+  // activating a button disable wheel for scrolling", imgui.h) claims MouseWheelY for the
+  // just-submitted canvas item so the panel no longer double-consumes the same wheel event.
+  ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+  bool itemActivated = false;  // a rect/grip took this frame's press
+
   // Native-only mouse-wheel zoom (no web twin — the SVG has no zoom control): scroll centered on
   // the cursor, clamped 0.5x-8x. availH above is derived to match the mm viewBox aspect exactly,
   // so layoutLoadMap's "meet" fit never letterboxes here (L.originX/Y are always 0) — panPx is
@@ -198,18 +223,6 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     return {(m.x - canvasOrigin.x - effOriginX) / effPxPerMm - 3.0,
             (m.y - canvasOrigin.y - effOriginY) / effPxPerMm - 3.0};
   };
-
-  // Background item first, allowing later rect/grip items to overlap it (grips submitted last are
-  // hit-tested first — loadmap_editor.hpp). A press on the empty background begins a marquee
-  // (svg onPointerDown = startMarquee); a source press captures that item instead (web:
-  // rect/grip stopPropagation), so the marquee begin is guarded on !itemActivated.
-  ImGui::SetNextItemAllowOverlap();
-  ImGui::SetCursorScreenPos(canvasOrigin);
-  ImGui::InvisibleButton("##lm_canvas", ImVec2(availW, availH));
-  const bool bgAct = ImGui::IsItemActivated();
-  const bool bgActive = ImGui::IsItemActive();
-  const bool bgDeact = ImGui::IsItemDeactivated();
-  bool itemActivated = false;  // a rect/grip took this frame's press
 
   // Per-source interaction items (rect = move, grip = resize; grip AFTER rect).
   for (std::size_t i = 0; i < sources.size(); ++i) {
