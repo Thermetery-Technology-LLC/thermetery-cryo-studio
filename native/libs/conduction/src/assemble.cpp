@@ -28,9 +28,16 @@
 //     result is a pure function of the partition and byte-identical at every width.
 // What stays SERIAL, deliberately: the component flood fill (its rSum is one running FP sum in
 // DFS pop order — re-associating it would change the bits for negative-h inputs), the active
-// renumbering (a sequential rank), and every per-FACE/per-SOURCE accumulation loop (sumHA,
-// sumHAT, hAll/hTAll, the Neumann RHS scatter), which are cross-cell FP sums in face order and
-// are O(faces) — cheap enough that the risk buys nothing.
+// renumbering (a sequential rank), and every per-FACE/per-SOURCE accumulation loop (the value
+// half's Robin walk, hAll/hTAll, the Neumann RHS scatter), which are cross-cell FP sums in face
+// order and are O(faces) — cheap enough that the risk buys nothing.
+//
+// VALUE-HALF TEMPORARIES (perf, byte-neutral). The value half used to build the per-cell Robin
+// sums into two throwaway arrays (sumHA/sumHAT) and then copy them into diag/b. It now
+// accumulates into diag/b directly — same loop, same face order, same association, ~400 MB less
+// allocation and one fewer full read+write pass per solve at 25 M active cells. The consequence
+// for anyone editing assembleValues: diag and b are LIVE ACCUMULATORS from the Robin walk
+// onward, so downstream code may only `+=` into them, never `=`.
 // ============================================================================================
 #include "assemble.hpp"
 
@@ -298,16 +305,26 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   const double area = dx * dx;
   const std::vector<int32_t>& active = *t.active;
 
-  // --- per-active-cell Robin accumulation ------------------------------------
-  // Face order — each cell's partial sums grow in the same order the map-based original
-  // accumulated its entry, so the doubles are bit-equal.
-  std::vector<double> sumHA(static_cast<size_t>(n), 0.0);   // m → Σ h·A
-  std::vector<double> sumHAT(static_cast<size_t>(n), 0.0);  // m → Σ h·A·Tf
+  // --- per-active-cell Robin accumulation, IN PLACE ---------------------------
+  // The Robin sums accumulate straight into the arrays that will BECOME diag and b, instead of
+  // into a pair of sumHA/sumHAT temporaries that were then read once and thrown away (~400 MB
+  // of allocation and a full extra read+write pass at 25 M active cells). Nothing about the
+  // arithmetic moves: the loop is the same deliberately SERIAL walk in Robin FACE ORDER, so
+  // every cell sees the identical addend sequence with the identical association, and the
+  // arrays start at exactly the 0.0 the temporaries did.
+  //
+  // The hazard this creates, and the invariant that answers it: from here on diag and b are
+  // LIVE accumulators. Nothing downstream may ASSIGN to them — only accumulate. The elementwise
+  // pass below folds G·deg into diag with `diag[m] = G·deg[m] + diag[m]` (a read-modify-write,
+  // not the old `= G·deg[m] + sumHA[m]`) and leaves b's running value alone; the E9 mass add
+  // and the Neumann scatter keep their exact positions in the chain after it.
+  std::vector<double> diag(static_cast<size_t>(n), 0.0);  // m → Σ h·A, then G·deg + Σ h·A (+ mC)
+  std::vector<double> b(static_cast<size_t>(n), 0.0);     // m → Σ h·A·Tf (+ mC·Tⁿ + Neumann)
   for (const auto& f : robin) {
     const int32_t m = active[static_cast<size_t>(f.cell)];
     if (m >= 0) {
-      sumHA[static_cast<size_t>(m)] += f.h * area;
-      sumHAT[static_cast<size_t>(m)] += f.h * area * f.Tf;
+      diag[static_cast<size_t>(m)] += f.h * area;
+      b[static_cast<size_t>(m)] += f.h * area * f.Tf;
     }
   }
 
@@ -328,18 +345,22 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
       rhoCp > 0 && dtStep > 0 && problem.prevT && !problem.prevT->empty() ? problem.prevT.get()
                                                                          : nullptr;
   const double mC = massPrevT ? (rhoCp * dx * dx * dx) / dtStep : 0.0;
-  std::vector<double> diag(static_cast<size_t>(n), 0.0);
-  std::vector<double> b(static_cast<size_t>(n), 0.0);
-  // PARALLEL: strictly elementwise in m — diag[m] and b[m] are written by exactly one
-  // iteration and read by none, so no term crosses a block boundary and the expression shape
-  // (and therefore every bit) is the serial one.
+  // PARALLEL: strictly elementwise in m — diag[m] and b[m] are touched by exactly one iteration
+  // and read by no other, so no term crosses a block boundary and the expression shape (and
+  // therefore every bit) is the serial one. The Robin walk above is fully sequenced before this
+  // sweep starts, so its running sums are complete when they are read here.
+  //
+  // diag's fold is a read-modify-write of the value the Robin walk left there: the sum on the
+  // right is the SAME `G·deg[m] + Σh·A` two-term add the sumHA version wrote, one addend from a
+  // register and one from memory. b is NOT reassigned — the Robin sum standing in it IS the old
+  // `b[m] = sumHAT[m]`, so the E9 mass add below (and the Neumann scatter after this block)
+  // land on the same running value, in the same order, that they always did.
   {
     BlockedFor sweep(static_cast<size_t>(n));
     sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
       for (int64_t m = static_cast<int64_t>(lo); m < static_cast<int64_t>(hi); m++) {
         diag[static_cast<size_t>(m)] =
-            G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + sumHA[static_cast<size_t>(m)];
-        b[static_cast<size_t>(m)] = sumHAT[static_cast<size_t>(m)];
+            G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + diag[static_cast<size_t>(m)];
         if (massPrevT) {
           // E9/α (D-E9-3): diag[m] += mC; b[m] += mC·Tⁿ[idx] — SPD preserved (diag grows).
           diag[static_cast<size_t>(m)] += mC;
