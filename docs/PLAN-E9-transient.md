@@ -87,6 +87,9 @@ Verified foundation (design anchors, re-verified in this worktree at kickoff):
     under mass + load — same reason. Both are physically irrelevant for α rigs (every cooled
     plate has wetted faces) and are candidates only for a post-α revisit with its own version
     bump.
+  - 2026-08-15: `prevT`/`initialT`/`solid` became shared immutable buffers (native ownership
+    only — the ACTIVE guard, the expressions and every byte are unchanged; absent is now null
+    OR pointer-to-empty). See `docs/PLAN-v2.md` Amendment 2026-08-15.
 
 - **D-E9-4 Integrator: backward Euler for α.** L-stable — no ringing on XOC step profiles.
   TR-BDF2 is the staged accuracy upgrade behind the SAME assembler seam (the mass-coefficient

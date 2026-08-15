@@ -751,3 +751,93 @@ gate). Non-preset and half-set materials are untouched and still refuse
 `plateInput()` enrichment was rejected: `plate_e2e_import --check-input-vs-lower` and the
 workshop unedited-serialize gate byte-pin the reference semantics. Full qualification with
 gate citations: `docs/PLAN-E9-transient.md` D-E9-6.
+
+## Amendment 2026-08-15 — E9-adjacent perf: transient march zero-copy ownership (D-E9-3 seam, D-N5 preserved)
+
+The transient march rebuilt an entire `ConductionProblem` every step. At 25.5M cells that was
+~433 MB of problem copies per step (solid 25.5 + `initialT` 204 + `prevT` 204 — the last two
+copies of the SAME source vector), plus a 204 MB `prevT = lastSol.T` chaining copy, plus a
+204 MB peak-field capture on heating rigs, around a solve the a14a232 threading work had already
+shown to be host-bound. Landed byte-neutrally on `perf/transient-zero-copy` in four commits
+(`8a0d005`, `e89d2da`, `680d554`, `3c60eee`); the cd633d9 precedent for recording an
+E-adjacent perf change set against its seam.
+
+**Ownership decision.** `ConductionProblem::solid/initialT/prevT` become
+`std::shared_ptr<const std::vector<...>>` — the reviewed a1a0a9b shared-immutable-buffer idiom
+(`AssembledSystem::active/nbTable`) applied to the INPUT side. `robin`/`neumann` stay plain
+vectors. Two rules make it safe, both documented in `cryo/conduction.hpp`:
+
+- **Frozen after handoff.** A buffer handed to a shared field is immutable from that moment;
+  `shared_ptr<const>` enforces it through the pointer and callers must not retain a mutable
+  alias. Producers copy into a fresh `make_shared` or move a buffer they are done with.
+- **ABSENT is null OR pointer-to-empty, in BOTH directions.** This is what carries the D-E9-3
+  absent-equivalents trio across the type change intact: the assembly guards became
+  `ptr && !ptr->empty()`, so a producer wrapping a possibly-empty warm start or Tⁿ skips the
+  mass term at precisely the times the plain-vector version did. No longer prose — GATED, by a
+  new `cpu::conduction_transient` Gate-B case asserting pointer-to-EMPTY `prevT`/`initialT` is
+  bit-identical to NULL against the same steady baseline.
+
+The fdm.ts-mirror note is amended, not dropped: SHAPES and NUMBERS still mirror
+`src/engine/plate/fdm.ts` field for field; OWNERSHIP is native-only, which needs no exception
+under the 2026-08-04 open-core/closed-native policy.
+
+**Disclaimer retired.** `transient_step.cpp:38-39` ("no buffer-reuse claim is made without an
+end-to-end byte-equivalence proof through every backend's `ConductionProblem` ownership path")
+is REPLACED by that proof: the ownership argument (frozen shared fields; `assemble.cpp` is their
+only consumer; neither backend retains a pointer past `solve()`), the value argument (the reused
+Neumann vector is refilled in the same track/cell order; one Tⁿ buffer read independently as
+warm start and mass term), and the evidence below. A per-march `transient_detail::StepSolver`
+now owns the problem; `runTransient` marches a shared chain under one stated invariant
+(`prevTShared` owns the bytes `lastSol.T` carries, restored by ONE post-loop statement covering
+horizon / cancel / step-failure / pool-advance-failure), the pool hook reads `*prevTShared`,
+keepPeak is an alias materialized at most once, and `remarchFieldAtStep` moves its answer out at
+`s == k`.
+
+**AssemblyCache identity-first.** `AssemblyTopology::solid` aliases the caller's frozen buffer
+instead of snapshotting it, so `topologyMatches` answers the mask half of the key by pointer
+identity — equal pointers are the same bytes by construction. Distinct pointers still run the
+exact `std::equal` content compare, so every producer keeps its previous verdict; null and
+pointer-to-empty differ as pointers but agree as content. Negative-h bypass and
+never-evict-on-bypass are untouched.
+
+**New maintenance invariant (`assembleValues`).** The Robin sums now accumulate straight into
+`diag`/`b` instead of into `sumHA`/`sumHAT` temporaries. From the Robin walk onward **`diag` and
+`b` are LIVE ACCUMULATORS: only `+=`, never `=`.** A future assignment silently discards the
+Robin contribution with no diagnostic — the system stays well-formed and is merely wrong. Named
+in the `assemble.cpp` header; recorded here because it is a standing trap, not a one-time note.
+
+**Evidence.** 193/193 ctest on `dev-w64devkit-full` at every commit, zero warnings under
+`-Wall -Wextra -Werror`, both grep guards green; `run-gpu-gates.ps1` 12/12 pass after C2 and C4
+(`validation/reports/gpu-3c60eee.json`). Dump-SHA matrix (the a14a232 protocol) byte-identical
+to a binary built at the pre-change parent `30d0949` — 28 legs, 0 differing, at EVERY commit:
+`--dump-transient-json`, `--dump-plate-json` and `--dump-3d`, each across
+`CRYO_HOST_THREADS ∈ {1,3,20,unset}` × backends `{cpu,gpu}`, plus the GPU transient's CPU-vs-GPU
+tolerance line and its N-5 ring-vs-GPU-re-march byte verdict. With
+`CRYO_GOLDEN_BYTE_REFERENCE=1` armed manually, HEAD's `--check-transient-goldens` output is
+byte-for-byte identical to the reference binary's, including the pre-existing 2026-07-25 byte-30
+drift on `plate-e9-dynpool-pulse` (committed `285.89935514952253` vs this box's
+`285.899355149522`) — evidence FOR neutrality, not against it. Full artifact:
+`validation/reports/transient-zero-copy-3c60eee.txt`.
+
+**Measured**, sample plate at 0.1 mm = 600×600×80 = 28.8M cells, GPU backend, default host
+width, medians of 3 interleaved reps: 8-step march 9.590 → 8.115 s (−15.4%), 16-step
+13.954 → 11.247 s (−19.4%), **per-step 0.546 → 0.393 s/step (−28%)**, **peak RSS 5232.5 →
+4485.0 MB (−747.5 MB)**. Result bit-unchanged (peakTj 261.950688 K; a fold over the whole TmaxK
+series identical).
+
+**Benchmark recipe of record.** `cryostudio --run-transient` structurally cannot time one march:
+it runs the march TWICE (threadCount 1 and 4) for the D-N5 byte-replay gate, and the threads-1
+march at this scale does not finish in ten minutes. March numbers therefore come from a scratch
+harness built OUTSIDE the repo (the a14a232 pattern) calling `runTransient` once, with per-step
+cost isolated by `(T16 − T8) / 8` so voxelization, face collection and the seed solve difference
+out. Not committed — which is also what keeps `<chrono>` out of `libs/plate` under the
+determinism guard.
+
+**Recorded, NOT done.** The steady Picard chains (`channels/couple`, `singlePhase/couple`,
+`supercritical/couple`, `bath`, `flooded`) still `make_shared` a FRESH solid mask on every rung,
+so the identity shortcut never fires there and each rung still pays a ~25 MB copy plus a full
+O(total) content compare. Hoisting one shared mask per solve would zero ~100 of each on the
+0.5 mm coupled ladder — two lines per site, now that the type is in place. Also still recorded
+from the original scope: `TransientKeyframe`/`TransientResult` ring sharing,
+`ConductionSolution::T` / `VoxelGrid::solid` ownership, `robin` as a shared field,
+`buildTopology`'s dense per-grid-cell `sumHA`, and cp(T) tables.
