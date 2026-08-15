@@ -58,12 +58,15 @@ double sumPower(const std::vector<NeumannSource>& neumann) {
 }
 bool isFinite(double v) { return std::isfinite(v); }
 
-/// The solid mask as a plain reference. `ConductionProblem::solid` is a shared frozen buffer
-/// whose NULL state is defined to read exactly like an empty mask (conduction.hpp), so every
-/// consumer below goes through here and none of them needs a null branch of its own.
-const std::vector<uint8_t>& solidOf(const ConductionProblem& problem) {
+/// A shared solid mask as a plain reference. `ConductionProblem::solid` is a shared frozen
+/// buffer whose NULL state is defined to read exactly like an empty mask (conduction.hpp), so
+/// every consumer below goes through here and none of them needs a null branch of its own.
+const std::vector<uint8_t>& derefSolid(const std::shared_ptr<const std::vector<uint8_t>>& p) {
   static const std::vector<uint8_t> kNoSolid;
-  return problem.solid ? *problem.solid : kNoSolid;
+  return p ? *p : kNoSolid;
+}
+const std::vector<uint8_t>& solidOf(const ConductionProblem& problem) {
+  return derefSolid(problem.solid);
 }
 }  // namespace
 
@@ -75,7 +78,11 @@ struct AssemblyTopology {
   // ---- key ----
   int64_t nx{0}, ny{0}, nz{0};
   double dx{0.0};
-  std::vector<uint8_t> solid;
+  /// The caller's mask, ALIASED — not a snapshot copy. It is a frozen shared buffer
+  /// (conduction.hpp), so aliasing it is sound, it keeps the bytes alive for as long as the
+  /// snapshot needs them, and — the point — it lets topologyMatches answer by pointer identity
+  /// instead of an O(total) byte scan when the producer hands over the same buffer again.
+  std::shared_ptr<const std::vector<uint8_t>> solid;
   std::vector<int64_t> robinCells;  ///< f.cell per face, Robin order.
   std::vector<uint8_t> robinHZero;  ///< f.h·area == 0.0 per face (a VANISHED h moves topology).
   /// False ⇔ some f.h is negative or non-finite: component exclusion then depends on h
@@ -127,7 +134,7 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
   t.ny = ny;
   t.nz = nz;
   t.dx = dx;
-  t.solid = solid;
+  t.solid = problem.solid;  // alias the frozen buffer; no ~25 MB snapshot copy per rebuild
   t.robinCells.reserve(robin.size());
   t.robinHZero.reserve(robin.size());
   const double area = dx * dx;
@@ -396,6 +403,15 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
 /// set (with the same h·area == 0 pattern, all h ≥ 0) — the exact inputs the topology half
 /// reads. The zero test is on the PRODUCT (matching the exclusion sums), so a subnormal h
 /// whose h·area underflows to 0.0 keys the same as h == 0.
+///
+/// The mask test is IDENTITY-FIRST. Both sides are frozen shared buffers, so one pointer that
+/// compares equal to the other IS the same bytes — no scan can disagree, and the O(total)
+/// compare (25 MB per solve at grid scale, on the critical path of every one of a coupled
+/// ladder's ~100 rungs and every step of a transient march) is skipped outright. Distinct
+/// pointers fall through to the byte-exact std::equal the cache has always run, so a producer
+/// that rebuilds its mask each solve gets EXACTLY its old verdict — a hit when the bytes match,
+/// a miss when they do not. Null is handled by derefSolid: null and pointer-to-empty are the
+/// same empty mask, so they agree by content even though their pointers differ.
 bool topologyMatches(const AssemblyTopology& t, const ConductionProblem& problem) {
   if (!t.cacheable) return false;
   if (problem.nx != t.nx || problem.ny != t.ny || problem.nz != t.nz || problem.dx != t.dx)
@@ -409,9 +425,11 @@ bool topologyMatches(const AssemblyTopology& t, const ConductionProblem& problem
     if (!(f.h >= 0.0)) return false;  // negative/NaN h: exclusion sums become h-dependent
     if ((f.h * area == 0.0) != (t.robinHZero[i] != 0)) return false;
   }
+  if (problem.solid == t.solid) return true;  // same frozen buffer ⇒ same bytes, by construction
   const std::vector<uint8_t>& solid = solidOf(problem);
-  if (solid.size() != t.solid.size()) return false;
-  if (!std::equal(t.solid.begin(), t.solid.end(), solid.begin())) return false;
+  const std::vector<uint8_t>& tSolid = derefSolid(t.solid);
+  if (solid.size() != tSolid.size()) return false;
+  if (!std::equal(tSolid.begin(), tSolid.end(), solid.begin())) return false;
   return true;
 }
 
