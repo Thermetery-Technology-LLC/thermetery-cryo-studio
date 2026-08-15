@@ -108,7 +108,13 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 // GPU results move within the existing 1e-3 K / 5e-4 parity bands. Audit-trail bump only —
 // nothing regenerates from this constant (it is deliberately absent from the web
 // caseRunner's provenance gate).
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.1";
+// native-0.1.2 — the GPU conduction engine's geometric-multigrid V-cycle preconditioner
+// becomes the default (2026-08-14, CG_KERNELS.md multigrid section). GPU-only, same as above:
+// the CPU engine and every golden are untouched. The coarsening floor (kMgMinCoarseN = 30000)
+// means only LARGE solves change iterate sequence at all — every parity fixture, the 1 mm
+// ladder and the determinism rigs fall into the degenerate branch and reproduce the
+// native-0.1.1 Chebyshev bytes exactly. Audit-trail bump only; nothing regenerates.
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.2";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)

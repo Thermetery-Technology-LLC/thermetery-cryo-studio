@@ -4,9 +4,10 @@
 // One swappable module owning ALL instance/device plumbing (design request R4): loader
 // bootstrap, instance, deterministic physical-device pick (shaderFloat64 REQUIRED, discrete
 // preferred, deviceID tie-break so reruns always pick the same device), logical device + one
-// compute queue, VMA allocator, the 10-binding descriptor set layout of CG_KERNELS.md, one
-// pipeline per committed CG kernel (SPIR-V loaded from shaders/compiled/ at runtime — NEVER
-// recompiled in-engine), a command pool, and a 2-slot timestamp query pool.
+// compute queue, VMA allocator, the kNumBindings-binding descriptor set layout (CG_KERNELS.md
+// bindings 0..10 + the multigrid pool roles 11..20), one pipeline per committed CG/MG kernel
+// (SPIR-V loaded from shaders/compiled/ at runtime — NEVER recompiled in-engine), a command
+// pool, and a 2-slot timestamp query pool.
 //
 // PER-CONTEXT DISPATCH (the in-app coexistence fix): this module does NOT use volk. Every
 // Vulkan entry point it calls lives in the context-owned VkFns table below, loaded privately
@@ -52,25 +53,67 @@ enum class CgKernel : int {
   ChebInit,          // cg_cheb_init.comp     — z1 = cInit·r/diag (stencil-free first step)
   ChebStep,          // cg_cheb_step.comp     — fused stencil + three-term Chebyshev update
   ChebDot1,          // cg_cheb_dot1.comp     — PART ← {r·z, r·r} over an existing z
+  // ---- geometric-multigrid preconditioner (docs/design/gpu-multigrid-preconditioner.md §5).
+  // Registered here (pipelines built at context creation) and INERT until the V-cycle is
+  // recorded: nothing dispatches them yet, and no MG binding is written, which is legal
+  // exactly because no RECORDED pipeline statically uses those bindings.
+  MgResidual0,       // mg_residual0.comp     — uniform-G defect s = r − A₀z at level 0
+  MgChebStep0,       // mg_cheb_step0.comp    — carried-x0 Chebyshev step at level 0 (run coeffs)
+  MgChebInitW,       // mg_cheb_init_w.comp   — z1 = cInit·r/diag on a pooled level ≥ 1
+  MgChebStepW,       // mg_cheb_step_w.comp   — weighted (G·mult) three-term step, level ≥ 1
+  MgResidualW,       // mg_residual_w.comp    — weighted defect at level ≥ 1 → MG_S
+  MgRestrict,        // mg_restrict.comp      — r_{l+1}[I] = Σ_children s_l (≤ 8, slot order)
+  MgProlongAddW,     // mg_prolong_add_w.comp — z_l[i] += z_{l+1}[parent[i]], level ≥ 1
+  MgProlongAdd0,     // mg_prolong_add0.comp  — the level-1 correction into the classic Z/CHEB
+  MgDiagRestrict,    // mg_diag_restrict.comp — per-solve diag recursion (Σ children − 2G·intM)
   Count
 };
 inline constexpr int kCgKernelCount = static_cast<int>(CgKernel::Count);
 
 // Descriptor bindings 0..9 per the CG_KERNELS.md table, plus binding 10 = CHEB (the
-// Chebyshev recurrence's ping-pong partner of Z). ONE constant so the layout, pool,
-// descriptor writes, and arena stay in lockstep.
-inline constexpr uint32_t kNumBindings = 11;
+// Chebyshev recurrence's ping-pong partner of Z) and 11..20 = the pooled multigrid roles
+// (design §6). ONE constant so the layout, pool, descriptor writes, and arena stay in
+// lockstep. Full list, in binding order:
+//   0 X, 1 R, 2 Z, 3 P, 4 Q, 5 DIAG, 6 B, 7 NB (int), 8 PART, 9 SCAL, 10 CHEB,
+//   11 MG_R, 12 MG_Z, 13 MG_T, 14 MG_S, 15 MG_DIAG, 16 MG_NB (int), 17 MG_MULT,
+//   18 MG_CHILD (int), 19 MG_PARENT (int), 20 MG_INTM.
+// MG_S spans ALL levels (it is the restriction source at level 0 too); MG_R/Z/T/DIAG/NB/
+// MULT/INTM span l ≥ 1; MG_CHILD = 8·Σ_{l≥1}; MG_PARENT = Σ_{l<c}. Per-level base offsets are
+// host-precomputed and pushed (CgPush::offFine/offCoarse/spare) — the pools are never
+// re-bound per level.
+inline constexpr uint32_t kNumBindings = 21;
 
 // Fixed dispatch shape (CG_KERNELS.md determinism invariant 1). Never derived from n.
 inline constexpr uint32_t kNGroups = 1024;    // elementwise/partial kernels: 1024 workgroups
 inline constexpr uint32_t kWorkgroupSize = 256;
 
-// Push-constant block shared by every kernel ({ n, mode, dstA, dstB } — 16 bytes).
+// Push-constant block shared by every kernel — 32 bytes (was 16 before the multigrid kernels).
+//
+// WORDS 0–3 ARE FROZEN. Twelve committed `.spv` modules (the CG + Chebyshev set) declare
+// exactly `{ n, mode, dstA, dstB }` as their push block; a shorter declared block is a valid
+// PREFIX of a longer pushed range, so growing the range here changes NONE of their bytes —
+// the spirv_current byte-compare gate proves it. New fields are therefore APPEND-ONLY: never
+// reorder, never repurpose, never insert. context.cpp builds the VkPushConstantRange from
+// `sizeof(CgPush)`, so the growth needs no other edit there.
+//
+// The appended words carry the multigrid V-cycle's per-dispatch level addressing (design §6):
+//   offFine   — the FINE level's base, an ELEMENT offset into the pooled MG buffers (kernels
+//               scale it themselves: ×6 for MG_NB/MG_MULT, ×8 for MG_CHILD)
+//   offCoarse — the COARSE level's base, same convention
+//   coeffBase — the first SCAL slot of this dispatch's Chebyshev coefficient RUN; step j reads
+//               the pair (SCAL[coeffBase + 2j], SCAL[coeffBase + 1 + 2j]) with j = dstA, and a
+//               run's j = 0 pair is (0.0, cInit)
+//   spare     — currently the FINE level's base in the MG_PARENT pool (that pool spans l < c,
+//               so its bases do not coincide with offFine); free for the classic kernels
 struct CgPush {
   uint32_t n{0};
   uint32_t mode{0};
   uint32_t dstA{0};
   uint32_t dstB{0};
+  uint32_t offFine{0};
+  uint32_t offCoarse{0};
+  uint32_t coeffBase{0};
+  uint32_t spare{0};
 };
 
 // Per-context Vulkan dispatch table (see the header note): every entry point this module and

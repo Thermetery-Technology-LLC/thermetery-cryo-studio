@@ -1,7 +1,9 @@
 // ============================================================================================
-// vk/cg_gpu.cpp — chunked GPU preconditioned CG per native/shaders/CG_KERNELS.md (default
-// preconditioner: Chebyshev–Jacobi at the frozen kChebDegree/kChebAlpha; CRYO_GPU_PRECOND
-// latches "jacobi" as the rollback/A-B reference).
+// vk/cg_gpu.cpp — chunked GPU preconditioned CG per native/shaders/CG_KERNELS.md. Default
+// preconditioner: the geometric-multigrid V-cycle at the frozen kMgNu/kMgAlphaS/kMgNuC/
+// kMgAlphaC constants, engaging only above kMgMinCoarseN unknowns; CRYO_GPU_PRECOND latches
+// "cheb" (the Chebyshev–Jacobi rollback reference, also what every degenerate/small problem
+// records) and "jacobi" (the original A/B reference).
 //
 // The engine makes ZERO CPU-side decisions inside a chunk (determinism invariant 4): one
 // command buffer holding K = 50 full CG iterations is recorded once per solve and resubmitted
@@ -9,8 +11,11 @@
 // feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the device.
 //
 // Sequencing (CG_KERNELS.md "Per-iteration sequencing", incl. the rz-rotation subtlety).
-// PRECOND-APPLY is mode-dependent, fixed at recording: Jacobi = the fused cg_precond_dot1;
-// Chebyshev = cg_cheb_init → (k−1)×cg_cheb_step → cg_cheb_dot1 (see recordPrecondApply):
+// PRECOND-APPLY is mode-dependent, fixed at recording (see recordPrecondApply):
+//   Jacobi     = the fused cg_precond_dot1                                        (1 dispatch)
+//   Chebyshev  = cg_cheb_init → (k−1)×cg_cheb_step → cg_cheb_dot1               (k+1 dispatches)
+//   Multigrid  = the design §7 V-cycle → cg_cheb_dot1        (c·(2ν+3) + ν_c + 1 dispatches)
+// A latched `mg` on a problem too small to coarsen records the Chebyshev sequence verbatim.
 //   init : cg_init_residual → PRECOND-APPLY → cg_dot2(mode 1, dstA=0 rz, dstB=5 rr)
 //          → cg_scalar(mode 2: SCAL[1] ← SCAL[0], so the first mode-1 β sees rz_init)
 //          → cg_update_p (β = 0 from the host SCAL upload ⇒ p = z) → rr copy-out.
@@ -30,11 +35,14 @@
 #include "cg_gpu.hpp"
 
 #include <array>
+#include <cctype>   // isspace (mg grammar tokenizer)
+#include <cerrno>   // ERANGE (strtoll/strtod range check)
 #include <cmath>
 #include <cstdio>   // snprintf (precond describe string)
-#include <cstdlib>  // getenv (CRYO_GPU_PRECOND latch)
+#include <cstdlib>  // getenv (CRYO_GPU_PRECOND latch), strtoll/strtod
 #include <cstring>
 #include <limits>
+#include <utility>
 
 #include "../cg_cpu.hpp"
 
@@ -53,11 +61,30 @@ namespace {
 constexpr uint32_t kSlotRz = 0;
 constexpr uint32_t kSlotPq = 2;
 constexpr uint32_t kSlotRr = 5;
-constexpr VkDeviceSize kScalBytes = 16 * sizeof(double);  // [0..7] CG scalars, [8..15] Chebyshev
-// cg_cheb_step's top coefficient index is 8 + 2·(k−1); it must fit the 16-double SCAL for
-// every degree the CRYO_GPU_PRECOND grammar admits (nothing else bounds it — the shaders read
-// unguarded, robustBufferAccess is not enabled).
-static_assert(8 + 2 * (kChebMaxDegree - 1) <= 15, "SCAL[16] too small for kChebMaxDegree");
+// SCAL widened 16 → 48 doubles for the multigrid V-cycle (design §6/§10): [0..7] CG scalars,
+// [7..15] the base-7 Chebyshev coefficient RUN (standalone cheb apply, and — repurposed, since
+// mg never runs that apply — the V-cycle's shared pre/post SMOOTHER run of degree ν), and
+// [16..47] the COARSEST run of degree ν_c at base 16, which needs 2·kMgMaxNuC slots. Both runs
+// use the identical addressing rule (pair j at [base+2j, base+2j+1], j = 0 pair = (0, cInit)),
+// so one kernel convention serves both. In cheb/jacobi modes slots [16..47] are uploaded (zero)
+// and NEVER READ — exactly the #40 precedent for the CHEB buffer under jacobi.
+constexpr VkDeviceSize kScalBytes = 48 * sizeof(double);
+// cg_cheb_step's top coefficient index is 8 + 2·(k−1); mg_cheb_step_w's is 17 + 2·(ν_c−1). Both
+// must fit SCAL for every value the CRYO_GPU_PRECOND grammar admits (nothing else bounds them —
+// the shaders read unguarded, robustBufferAccess is not enabled).
+static_assert(8 + 2 * (kChebMaxDegree - 1) <= 15, "SCAL[0..15] too small for kChebMaxDegree");
+static_assert(16 + 2 * kMgMaxNuC <= 48, "SCAL[48] too small for kMgMaxNuC");
+constexpr int kScalDoubles = 48;
+// The two coefficient-RUN bases pushed as CgPush::coeffBase (design §10). Base 7 is the
+// standalone-cheb region reused by the V-cycle's smoother; base 16 is the coarsest run.
+constexpr uint32_t kMgSmootherBase = 7;
+constexpr uint32_t kMgCoarsestBase = 16;
+// The smoother run's top slot is kMgSmootherBase + 2·(ν−1) + 1 = 6 + 2ν, so a ν beyond
+// kMgMaxNu would silently WRITE INTO the coarsest run's region (and be read back as a
+// coarsest coefficient) — the two runs share one SCAL buffer and neither kernel bounds-checks.
+// This ties the grammar's ν bound to the layout, exactly as the two asserts above tie k and ν_c.
+static_assert(kMgSmootherBase + 2 * kMgMaxNu <= kMgCoarsestBase,
+              "base-7 smoother run would overlap the base-16 coarsest run");
 constexpr VkDeviceSize kRrOffset = kSlotRr * sizeof(double);
 constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
 
@@ -72,24 +99,34 @@ constexpr VkDeviceSize kPartBytes = 2 * 1024 * sizeof(double);
 // solve-for benchmarks): k=3/α=30 won at 0.5 mm (25.76 s → 21.06 s wall, CG lane ~1.4×) with
 // no 1 mm regression (4.97 s → 4.60 s); k=4/α=20 was within 1%. Sweep table in the PR.
 
-// Fill SCAL[8..15] with the k-step Chebyshev recurrence coefficients over [λmax/α, λmax]:
-// [8] = cInit = 1/θ; per stencil step j = 1..k−1: [7+2j] = c0_j = ρ_j·ρ_{j−1},
-// [8+2j] = c1_j = 2ρ_j/δ (the shader's SCAL[7+2·dstA]/[8+2·dstA]). Pure f64 function of
-// (degree, α) — identical bits every run, no data dependence.
-void fillChebCoefficients(double* scal, int degree, double alpha) {
+// Fill ONE Chebyshev coefficient RUN at SCAL[base] with the degree-step recurrence over
+// [λmax/α, λmax] (design §10's addressing invariant): pair j lives at
+// [base+2j] = c0_j, [base+1+2j] = c1_j, with the j = 0 pair pinned to (0.0, cInit = 1/θ) so
+// that a carried-x0 first step reads c0 = 0 and the same `coeffBase + 2·dstA` addressing serves
+// every step. Stencil steps j = 1..degree−1 carry c0_j = ρ_j·ρ_{j−1}, c1_j = 2ρ_j/δ. Pure f64
+// function of (base, degree, α) — identical bits every run, no data dependence.
+void fillChebRun(double* scal, uint32_t base, int degree, double alpha) {
   const double lmax = kChebLambdaMax;
   const double lmin = lmax / alpha;
   const double theta = (lmax + lmin) / 2.0;
   const double delta = (lmax - lmin) / 2.0;
   const double sigma1 = theta / delta;
-  scal[8] = 1.0 / theta;
+  scal[base] = 0.0;
+  scal[base + 1] = 1.0 / theta;
   double rhoPrev = delta / theta;
   for (int j = 1; j <= degree - 1; j++) {
     const double rho = 1.0 / (2.0 * sigma1 - rhoPrev);
-    scal[7 + 2 * j] = rho * rhoPrev;
-    scal[8 + 2 * j] = 2.0 * rho / delta;
+    scal[base + 2 * j] = rho * rhoPrev;
+    scal[base + 2 * j + 1] = 2.0 * rho / delta;
     rhoPrev = rho;
   }
+}
+
+// The base-7 instance: the standalone Chebyshev apply's fixed SCAL[8]=cInit, SCAL[7+2j]/[8+2j]
+// layout IS `fillChebRun(scal, 7, ...)` (the extra scal[7] = 0.0 write is byte-neutral — the
+// per-solve scalInit zero-fills that slot anyway; it is the j = 0 c0 the runs' rule demands).
+void fillChebCoefficients(double* scal, int degree, double alpha) {
+  fillChebRun(scal, 7, degree, alpha);
 }
 
 // ‖a·b‖ with the CPU engine's fixed reduction shape (cg_cpu.cpp): exactly 256 contiguous
@@ -139,6 +176,99 @@ void dispatchKernel(VkCommandBuffer cb, const CgContext& ctx, CgKernel k, const 
   ctx.fn().vkCmdDispatch(cb, groups, 1, 1);
 }
 
+// ---- the `mg:` dev grammar (design §8) -------------------------------------------------------
+// Latched knobs of the multigrid mode. `levelCap` CAPS the total level count (it never
+// overrides the topology floor); `minCoarseN` IS the floor. Both are latched at construction, so
+// the achieved level count stays a pure function of (topology, construction-time env).
+struct MgGrammar {
+  int nu{kMgNu};
+  int nuC{kMgNuC};
+  int levelCap{kMgMaxLevels};
+  double alphaS{kMgAlphaS};
+  double alphaC{kMgAlphaC};
+  int64_t minCoarseN{kMgMinCoarseN};
+};
+
+// strtoll/strtod with FULL consumption (end pointer must reach the terminator) and no leading
+// whitespace — "nu= 2", "nu=2x", "nu=" and "nu=1e999" are all malformed, never clamped.
+bool parseFullI64(const std::string& s, int64_t& out) {
+  if (s.empty() || std::isspace(static_cast<unsigned char>(s[0]))) return false;
+  errno = 0;
+  char* end = nullptr;
+  const long long v = std::strtoll(s.c_str(), &end, 10);
+  if (end != s.c_str() + s.size() || errno == ERANGE) return false;
+  out = static_cast<int64_t>(v);
+  return true;
+}
+bool parseFullF64(const std::string& s, double& out) {
+  if (s.empty() || std::isspace(static_cast<unsigned char>(s[0]))) return false;
+  errno = 0;
+  char* end = nullptr;
+  const double v = std::strtod(s.c_str(), &end);
+  if (end != s.c_str() + s.size() || errno == ERANGE || !std::isfinite(v)) return false;
+  out = v;
+  return true;
+}
+
+// Hand-rolled full-consumption tokenizer for "key=value,key=value,…". REJECT POLICY (identical
+// to the #40 cheb grammar — never clamp, never partially apply): ANY malformed token, unknown
+// key, duplicate key, or out-of-range value rejects the WHOLE string and the caller falls back
+// to the compiled default with a loud stderr line. Keys may appear in any order.
+bool parseMgGrammar(const std::string& body, MgGrammar& g) {
+  if (body.empty()) return false;
+  unsigned seen = 0;
+  size_t pos = 0;
+  for (;;) {
+    const size_t comma = body.find(',', pos);
+    const std::string tok =
+        body.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+    const size_t eq = tok.find('=');
+    if (eq == std::string::npos || eq == 0 || eq + 1 == tok.size()) return false;
+    const std::string key = tok.substr(0, eq);
+    const std::string val = tok.substr(eq + 1);
+    int slot = -1;
+    if (key == "l") slot = 0;
+    else if (key == "nu") slot = 1;
+    else if (key == "nuc") slot = 2;
+    else if (key == "alphas") slot = 3;
+    else if (key == "alphac") slot = 4;
+    else if (key == "nmin") slot = 5;
+    else return false;                                    // unknown key
+    if ((seen & (1u << slot)) != 0) return false;         // duplicate key
+    seen |= (1u << slot);
+    int64_t iv = 0;
+    double dv = 0.0;
+    switch (slot) {
+      case 0:
+        if (!parseFullI64(val, iv) || iv < 1 || iv > kMgMaxLevels) return false;
+        g.levelCap = static_cast<int>(iv);
+        break;
+      case 1:
+        if (!parseFullI64(val, iv) || iv < 1 || iv > kMgMaxNu) return false;
+        g.nu = static_cast<int>(iv);
+        break;
+      case 2:
+        if (!parseFullI64(val, iv) || iv < 2 || iv > kMgMaxNuC) return false;
+        g.nuC = static_cast<int>(iv);
+        break;
+      case 3:
+        if (!parseFullF64(val, dv) || dv < 2.0 || dv > 64.0) return false;
+        g.alphaS = dv;
+        break;
+      case 4:
+        if (!parseFullF64(val, dv) || dv < 4.0 || dv > 4096.0) return false;
+        g.alphaC = dv;
+        break;
+      default:
+        if (!parseFullI64(val, iv) || iv < 64 || iv > 1000000000) return false;
+        g.minCoarseN = iv;
+        break;
+    }
+    if (comma == std::string::npos) return true;
+    pos = comma + 1;
+  }
+}
+
 }  // namespace
 
 std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir) {
@@ -148,42 +278,91 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   std::unique_ptr<GpuBackend> backend(new GpuBackend(std::move(ctx)));
 
   // Preconditioner latch — read the env EXACTLY ONCE, here, before any recording exists.
-  // "jacobi": rollback/A-B reference. "cheb": compiled defaults. "cheb:k=K,alpha=A": dev
-  // grammar for the tuning sweep (K in [2, kChebMaxDegree], A in [4,64]). getenv is
-  // determinism-clean (CRYO_CG_VALIDATE precedent): the iterate sequence is a pure function
-  // of inputs + this construction-time latch, which the cross-process determinism gate
-  // inherits via the environment.
-  bool useCheb = true;  // compiled default: Chebyshev at the frozen (k, α); env overrides
+  // COMPILED DEFAULT (since 2026-08-14): "mg" at the frozen V-cycle constants. The env
+  // overrides: "jacobi" (the original rollback/A-B reference), "cheb" (the #40 Chebyshev path,
+  // now the rollback reference and still what every DEGENERATE mg arena records),
+  // "cheb:k=K,alpha=A" (the #40 dev grammar, K in [2, kChebMaxDegree], A in [4,64]), "mg"
+  // (explicitly the compiled defaults), and "mg:l=…,nu=…,nuc=…,alphas=…,alphac=…,nmin=…" (the
+  // design §8 sweep grammar; any key order, no duplicates). getenv is determinism-clean
+  // (CRYO_CG_VALIDATE precedent): the iterate sequence is a pure function of inputs + this
+  // construction-time latch, which the cross-process determinism gate inherits via the
+  // environment.
+  bool useCheb = true;
   int degree = kChebDegree;
   double alpha = kChebAlpha;
+  bool useMg = true;  // compiled default: the multigrid V-cycle at the frozen constants
+  MgGrammar mg{};     // in-class initializers ARE the compiled multigrid defaults
   std::string rejectedEnv;
   if (const char* env = std::getenv("CRYO_GPU_PRECOND")) {
     const std::string mode(env);
     int k = 0;
     double a = 0.0;
-    if (mode.empty() || mode == "jacobi" || mode == "cheb") {
-      useCheb = (mode != "jacobi");  // empty = unset = compiled default
+    bool accepted = true;
+    if (mode.empty()) {
+      // Set-but-empty = unset = compiled default. Leave every default in place.
+    } else if (mode == "jacobi" || mode == "cheb") {
+      useMg = false;
+      useCheb = (mode != "jacobi");
+    } else if (mode == "mg") {
+      useMg = true;
+    } else if (mode.compare(0, 3, "mg:") == 0) {
+      MgGrammar cand{};  // parse into a COPY: a rejected string applies nothing at all
+      accepted = parseMgGrammar(mode.substr(3), cand);
+      if (accepted) {
+        useMg = true;
+        mg = cand;
+      }
     } else if (std::sscanf(env, "cheb:k=%d,alpha=%lf", &k, &a) == 2 && k >= 2 &&
                k <= kChebMaxDegree && a >= 4.0 && a <= 64.0) {
+      useMg = false;
       useCheb = true;
       degree = k;
       alpha = a;
     } else {
-      // A rejected value must be LOUD: since the compiled default flipped to Chebyshev, a
+      accepted = false;
+    }
+    if (!accepted) {
+      // A rejected value must be LOUD: the compiled default is now the multigrid V-cycle, so a
       // silently-dropped rollback attempt (CRYO_GPU_PRECOND=JACOBI, a trailing space from a
       // .bat wrapper, an out-of-range sweep point) would run the very preconditioner the
       // operator is trying to switch away from. describe() carries the same disclosure.
       std::fprintf(stderr,
                    "[cryo-gpu] ignoring unrecognized CRYO_GPU_PRECOND='%s' (accepted: jacobi |"
-                   " cheb | cheb:k=2..%d,alpha=4..64) — using the compiled default\n",
-                   env, kChebMaxDegree);
+                   " cheb | cheb:k=2..%d,alpha=4..64 | mg |"
+                   " mg:l=1..%d,nu=1..%d,nuc=2..%d,alphas=2..64,alphac=4..4096,"
+                   "nmin=64..1000000000) — using the compiled default (mg)\n",
+                   env, kChebMaxDegree, kMgMaxLevels, kMgMaxNu, kMgMaxNuC);
       rejectedEnv = mode;
+      useMg = true;  // nothing partial survives a reject: back to the compiled default
+      useCheb = true;
+      degree = kChebDegree;
+      alpha = kChebAlpha;
+      mg = MgGrammar{};
     }
   }
   backend->useCheb_ = useCheb;
   backend->chebDegree_ = degree;
   backend->chebAlpha_ = alpha;
-  if (useCheb) {
+  backend->useMg_ = useMg;
+  backend->mgNu_ = mg.nu;
+  backend->mgNuC_ = mg.nuC;
+  backend->mgAlphaS_ = mg.alphaS;
+  backend->mgAlphaC_ = mg.alphaC;
+  backend->mgLevelCap_ = mg.levelCap;
+  backend->mgMinCoarseN_ = mg.minCoarseN;
+  if (useMg) {
+    // This string describes the LATCH only and is never mutated afterwards. The ACHIEVED
+    // coarse-level count is a fact of the arena, so it rides in GpuSolveStats::mgLevels/
+    // mgLevelN, and the c = 0 outcome rides in the separate degenerateNote_ that ensureArena()
+    // assigns. NOTE this branch is also taken after a REJECTED env string: the reject path
+    // restores the compiled default, which is `mg`, and the "(ignored …)" text below is
+    // appended to this same latch string — the two suffixes live in different members and
+    // therefore cannot truncate or shadow one another.
+    char desc[128];
+    std::snprintf(desc, sizeof(desc), "mg l<=%d nu=%d nuc=%d as=%g ac=%g nmin=%lld", mg.levelCap,
+                  mg.nu, mg.nuC, mg.alphaS, mg.alphaC, static_cast<long long>(mg.minCoarseN));
+    backend->precondDesc_ = desc;
+  } else if (useCheb) {
     char desc[48];
     std::snprintf(desc, sizeof(desc), "cheb k=%d a=%g", degree, alpha);
     backend->precondDesc_ = desc;
@@ -293,8 +472,17 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   // ---- persistent device arena (buffers + descriptors + recorded command buffers) -------------
   // Rebuilt only when the assembly topology (or n) moves; a coupled ladder's ~100 same-topology
   // solves reuse everything and re-upload only x0/diag/b/SCAL below.
-  if (!ensureArena(A, reason)) return false;
+  if (!ensureArena(A, problem, reason)) return false;
   const DeviceArena& ar = arena_;
+  // ARENA facts, not solve facts: the recorded preconditioner's dispatch shape and the achieved
+  // multigrid hierarchy belong to the arena, so they are republished after every ensureArena()
+  // (which no-ops on a warm arena) into the per-solve stats the gates read.
+  stats_.precondDispatchesPerIteration = ar.precondDispatches;
+  if (ar.mgActive) {
+    stats_.mgLevels = static_cast<int>(ar.mgHierarchy.levels.size()) - 1;
+    stats_.mgLevelN.reserve(ar.mgHierarchy.levels.size());
+    for (const MgLevel& level : ar.mgHierarchy.levels) stats_.mgLevelN.push_back(level.n);
+  }
   const CgContext& ctx = *ctx_;
   const VkDeviceSize vecBytes = static_cast<VkDeviceSize>(n) * sizeof(double);
   const VkDeviceSize nbBytes = static_cast<VkDeviceSize>(n) * 6 * sizeof(int32_t);
@@ -305,10 +493,20 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
     std::memcpy(base + 0 * vecBytes, A.x0.data(), vecBytes);
     std::memcpy(base + 1 * vecBytes, A.diag.data(), vecBytes);
     std::memcpy(base + 2 * vecBytes, A.b.data(), vecBytes);
-    // SCAL = {0,…,0, G, 0} (the CG scalars, host init) + the Chebyshev coefficients [8..15]
-    // for the LATCHED (degree, α) — unread when the latched mode is jacobi.
-    double scalInit[16] = {0, 0, 0, 0, 0, 0, A.G, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    fillChebCoefficients(scalInit, chebDegree_, chebAlpha_);
+    // SCAL = {0,…,0, G, 0} (the CG scalars, host init) + the Chebyshev coefficient RUN(S) for
+    // the LATCHED mode — unread when the latched mode is jacobi. In MG mode the base-7 region
+    // carries the SMOOTHER run (ν, α_s) instead of the standalone-cheb run (design §10 — mg
+    // never records that apply) and base 16 carries the COARSEST run (ν_c, α_c). A DEGENERATE
+    // mg latch (c = 0) records the plain Chebyshev apply, so it takes the else-branch and gets
+    // the compiled cheb defaults, which is exactly what chebDegree_/chebAlpha_ hold under an mg
+    // latch (the mg grammar has no k/α keys, and a rejected string resets them).
+    double scalInit[kScalDoubles] = {0, 0, 0, 0, 0, 0, A.G, 0};  // remainder value-initialized
+    if (useMg_ && ar.mgActive) {
+      fillChebRun(scalInit, kMgSmootherBase, mgNu_, mgAlphaS_);
+      fillChebRun(scalInit, kMgCoarsestBase, mgNuC_, mgAlphaC_);
+    } else {
+      fillChebCoefficients(scalInit, chebDegree_, chebAlpha_);
+    }
     std::memcpy(base + 3 * vecBytes + nbBytes, scalInit, kScalBytes);
     // No-op on HOST_COHERENT types; required on non-coherent ones (VMA host-access flags
     // guarantee HOST_VISIBLE only).
@@ -438,7 +636,8 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   return true;
 }
 
-bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
+bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& problem,
+                            std::string& reason) {
   if (arena_.valid && arena_.topoTag == A.nbTable && arena_.n == A.n) return true;
   destroyArena();
 
@@ -469,18 +668,213 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     return false;
   }
 
+  // ---- multigrid hierarchy + pooled device buffers (design §2/§6) -----------------------------
+  // Built HERE so it shares the arena's topoTag lifetime exactly (the hierarchy is a pure
+  // function of the same topology snapshot). c = 0 is the DEGENERATE case: no pools, no
+  // descriptor writes for bindings 11..20, and recordPrecondApply falls back to the plain
+  // Chebyshev apply at the compiled defaults.
+  if (useMg_) {
+    ar.mgHierarchy = buildMgHierarchy(problem.nx, problem.ny, problem.nz, *A.active, *A.nbTable,
+                                      A.n, mgMinCoarseN_, mgLevelCap_);
+    ar.mgActive = ar.mgHierarchy.levels.size() >= 2;
+    // DEGENERATE disclosure (design §2): describe() is built at construction and cannot know
+    // the achieved level count, so the c = 0 outcome is recorded HERE, at arena-build time, in
+    // its OWN member. Assigning the whole note (rather than appending into precondDesc_ and
+    // searching for it later) is what makes this correct without string surgery: it tracks the
+    // CURRENT arena unconditionally, it cannot be truncated by or truncate a rejected-env
+    // "(ignored …)" suffix, and precondDesc_ stays immutable after construction.
+    degenerateNote_.clear();
+    if (!ar.mgActive) {
+      char note[64];
+      std::snprintf(note, sizeof(note), " (degenerate c=0 -> cheb k=%d a=%g)", chebDegree_,
+                    chebAlpha_);
+      degenerateNote_ = note;
+    }
+  }
+  if (ar.mgActive) {
+    const std::vector<MgLevel>& lv = ar.mgHierarchy.levels;
+    const int c = static_cast<int>(lv.size()) - 1;
+    if (lv[0].n != n) {  // the hierarchy's fine level IS the assembled system
+      reason = "internal error: multigrid level 0 has n=" + std::to_string(lv[0].n) +
+               ", assembled system has n=" + std::to_string(n);
+      destroyArena();
+      return false;
+    }
+    ar.offPool.assign(lv.size(), 0);
+    ar.offS.assign(lv.size(), 0);
+    ar.offParent.assign(lv.size(), 0);
+    int64_t poolN = 0;  // Σ_{l≥1} n_l — the extent of MG_R/Z/T/DIAG/INTM (×6 NB/MULT, ×8 CHILD)
+    for (int l = 1; l <= c; l++) {
+      ar.offPool[static_cast<size_t>(l)] = poolN;
+      poolN += lv[static_cast<size_t>(l)].n;
+    }
+    for (int l = 1; l <= c; l++)  // MG_S carries a level-0 block at offset 0, so it is shifted
+      ar.offS[static_cast<size_t>(l)] = n + ar.offPool[static_cast<size_t>(l)];
+    const int64_t sN = n + poolN;
+    int64_t parentN = 0;  // Σ_{l<c} n_l — MG_PARENT spans the levels that HAVE a parent map
+    for (int l = 0; l < c; l++) {
+      ar.offParent[static_cast<size_t>(l)] = parentN;
+      parentN += lv[static_cast<size_t>(l)].n;
+    }
+    // mgActive ⇒ c ≥ 1 ⇒ n_1 > 0 ⇒ poolN > 0, and parentN ≥ n_0 > 0. A zero here would mean
+    // the hierarchy contract was violated; a zero-byte vkCreateBuffer is never issued.
+    if (poolN <= 0 || sN <= 0 || parentN <= 0) {
+      reason = "internal error: empty multigrid pool extent (pool=" + std::to_string(poolN) +
+               " s=" + std::to_string(sN) + " parent=" + std::to_string(parentN) + ")";
+      destroyArena();
+      return false;
+    }
+    const VkDeviceSize poolD = static_cast<VkDeviceSize>(poolN) * sizeof(double);
+    const VkDeviceSize nbD = static_cast<VkDeviceSize>(poolN) * 6 * sizeof(int32_t);
+    const VkDeviceSize multD = static_cast<VkDeviceSize>(poolN) * 6 * sizeof(double);
+    const VkDeviceSize childD = static_cast<VkDeviceSize>(poolN) * 8 * sizeof(int32_t);
+    const VkDeviceSize parentD = static_cast<VkDeviceSize>(parentN) * sizeof(int32_t);
+    if (!ctx.createDeviceBuffer(poolD, ar.MG_R, reason) ||
+        !ctx.createDeviceBuffer(poolD, ar.MG_Z, reason) ||
+        !ctx.createDeviceBuffer(poolD, ar.MG_T, reason) ||
+        !ctx.createDeviceBuffer(static_cast<VkDeviceSize>(sN) * sizeof(double), ar.MG_S, reason) ||
+        !ctx.createDeviceBuffer(poolD, ar.MG_DIAG, reason) ||
+        !ctx.createDeviceBuffer(nbD, ar.MG_NB, reason) ||
+        !ctx.createDeviceBuffer(multD, ar.MG_MULT, reason) ||
+        !ctx.createDeviceBuffer(childD, ar.MG_CHILD, reason) ||
+        !ctx.createDeviceBuffer(parentD, ar.MG_PARENT, reason) ||
+        !ctx.createDeviceBuffer(poolD, ar.MG_INTM, reason)) {
+      destroyArena();
+      return false;
+    }
+
+    // ---- ONE-SHOT topology upload (design §3: mult/intMult/childTable/parent are PURE
+    // TOPOLOGY — uploaded once with the arena, never per solve; only diag is value-dependent
+    // and it is restricted on device by mg_diag_restrict in the init CBs). One host staging
+    // buffer holding all five pools back-to-back, one command buffer of copy regions, one
+    // submit + fence wait, then the staging goes away.
+    {
+      auto align8 = [](VkDeviceSize v) { return (v + 7) & ~static_cast<VkDeviceSize>(7); };
+      const VkDeviceSize offNb = 0;
+      const VkDeviceSize offMult = align8(offNb + nbD);
+      const VkDeviceSize offChild = align8(offMult + multD);
+      const VkDeviceSize offIntm = align8(offChild + childD);
+      const VkDeviceSize offParentB = align8(offIntm + poolD);
+      const VkDeviceSize topoBytes = align8(offParentB + parentD);
+      GpuBuffer stage{};
+      if (!ctx.createHostBuffer(topoBytes, /*forReadback=*/false, stage, reason)) {
+        destroyArena();
+        return false;
+      }
+      char* sb = static_cast<char*>(stage.mapped);
+      bool shapeOk = true;
+      for (int l = 1; l <= c; l++) {
+        const MgLevel& L = lv[static_cast<size_t>(l)];
+        const size_t cn = static_cast<size_t>(L.n);
+        if (L.nbTable.size() != cn * 6 || L.mult.size() != cn * 6 ||
+            L.childTable.size() != cn * 8 || L.intMult.size() != cn) {
+          shapeOk = false;
+          break;
+        }
+        const VkDeviceSize e = static_cast<VkDeviceSize>(ar.offPool[static_cast<size_t>(l)]);
+        std::memcpy(sb + offNb + e * 6 * sizeof(int32_t), L.nbTable.data(),
+                    cn * 6 * sizeof(int32_t));
+        std::memcpy(sb + offMult + e * 6 * sizeof(double), L.mult.data(), cn * 6 * sizeof(double));
+        std::memcpy(sb + offChild + e * 8 * sizeof(int32_t), L.childTable.data(),
+                    cn * 8 * sizeof(int32_t));
+        std::memcpy(sb + offIntm + e * sizeof(double), L.intMult.data(), cn * sizeof(double));
+      }
+      for (int l = 0; l < c && shapeOk; l++) {
+        const MgLevel& L = lv[static_cast<size_t>(l)];
+        if (L.parent.size() != static_cast<size_t>(L.n)) {
+          shapeOk = false;
+          break;
+        }
+        std::memcpy(sb + offParentB +
+                        static_cast<VkDeviceSize>(ar.offParent[static_cast<size_t>(l)]) *
+                            sizeof(int32_t),
+                    L.parent.data(), static_cast<size_t>(L.n) * sizeof(int32_t));
+      }
+      if (!shapeOk) {
+        ctx.destroyBuffer(stage);
+        reason = "internal error: multigrid level array shapes disagree with their level n";
+        destroyArena();
+        return false;
+      }
+      vmaFlushAllocation(ctx.allocator(), stage.allocation, 0, VK_WHOLE_SIZE);
+      VkCommandBuffer up = ctx.allocCommandBuffer();
+      if (up == VK_NULL_HANDLE) {
+        ctx.destroyBuffer(stage);
+        reason = "multigrid topology upload: command buffer allocation failed";
+        destroyArena();
+        return false;
+      }
+      VkCommandBufferBeginInfo beginOnce{};
+      beginOnce.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+      beginOnce.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      ctx.fn().vkBeginCommandBuffer(up, &beginOnce);
+      const VkBuffer dsts[5] = {ar.MG_NB.buffer, ar.MG_MULT.buffer, ar.MG_CHILD.buffer,
+                                ar.MG_INTM.buffer, ar.MG_PARENT.buffer};
+      const VkDeviceSize srcs[5] = {offNb, offMult, offChild, offIntm, offParentB};
+      const VkDeviceSize sizes[5] = {nbD, multD, childD, poolD, parentD};
+      for (int i = 0; i < 5; i++) {
+        VkBufferCopy region{srcs[i], 0, sizes[i]};
+        ctx.fn().vkCmdCopyBuffer(up, stage.buffer, dsts[i], 1, &region);
+      }
+      ctx.fn().vkEndCommandBuffer(up);
+      const VkResult uvr = ctx.submitAndWait(up);
+      VkCommandBuffer freeMe[1] = {up};
+      ctx.fn().vkFreeCommandBuffers(ctx.device(), ctx.commandPool(), 1, freeMe);
+      ctx.destroyBuffer(stage);
+      if (uvr != VK_SUCCESS) {
+        reason = "multigrid topology upload submit failed (VkResult " +
+                 std::to_string(static_cast<int>(uvr)) + ")";
+        destroyArena();
+        return false;
+      }
+    }
+  }
+
   // ---- one descriptor set, written once per arena (bindings 0..kNumBindings−1 per the
   // contract table) ----
   // The set's contents are read at SUBMIT time, so the pre-recorded command buffers below stay
   // valid for every solve of this arena (all referenced buffers persist with it).
+  //
+  // EXPLICIT per-binding assignment (never an aggregate initializer): a grown kNumBindings with
+  // a short initializer list zero-fills the tail, which would write VK_NULL_HANDLE descriptors
+  // SILENTLY. Bindings 0..10 are always backed; 11..20 only when the V-cycle is recorded — and
+  // writing just the first 11 is legal precisely because no RECORDED pipeline statically uses
+  // the MG bindings then (design §6). The loud pre-update check pins exactly that split.
   {
-    const VkBuffer bufs[kNumBindings] = {ar.X.buffer,    ar.R.buffer,    ar.Z.buffer,
-                                         ar.P.buffer,    ar.Q.buffer,    ar.DIAG.buffer,
-                                         ar.B.buffer,    ar.NB.buffer,   ar.PART.buffer,
-                                         ar.SCAL.buffer, ar.CHEB.buffer};
+    std::array<VkBuffer, kNumBindings> bufs{};
+    bufs[0] = ar.X.buffer;
+    bufs[1] = ar.R.buffer;
+    bufs[2] = ar.Z.buffer;
+    bufs[3] = ar.P.buffer;
+    bufs[4] = ar.Q.buffer;
+    bufs[5] = ar.DIAG.buffer;
+    bufs[6] = ar.B.buffer;
+    bufs[7] = ar.NB.buffer;
+    bufs[8] = ar.PART.buffer;
+    bufs[9] = ar.SCAL.buffer;
+    bufs[10] = ar.CHEB.buffer;
+    if (ar.mgActive) {
+      bufs[11] = ar.MG_R.buffer;
+      bufs[12] = ar.MG_Z.buffer;
+      bufs[13] = ar.MG_T.buffer;
+      bufs[14] = ar.MG_S.buffer;
+      bufs[15] = ar.MG_DIAG.buffer;
+      bufs[16] = ar.MG_NB.buffer;
+      bufs[17] = ar.MG_MULT.buffer;
+      bufs[18] = ar.MG_CHILD.buffer;
+      bufs[19] = ar.MG_PARENT.buffer;
+      bufs[20] = ar.MG_INTM.buffer;
+    }
+    const uint32_t writeCount = ar.mgActive ? kNumBindings : 11u;
     VkDescriptorBufferInfo infos[kNumBindings];
     VkWriteDescriptorSet writes[kNumBindings];
-    for (uint32_t i = 0; i < kNumBindings; i++) {
+    for (uint32_t i = 0; i < writeCount; i++) {
+      if (bufs[i] == VK_NULL_HANDLE) {
+        reason = "internal error: descriptor binding " + std::to_string(i) +
+                 " has no backing buffer (writeCount " + std::to_string(writeCount) + ")";
+        destroyArena();
+        return false;
+      }
       infos[i] = {bufs[i], 0, VK_WHOLE_SIZE};
       writes[i] = VkWriteDescriptorSet{};
       writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -490,7 +884,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
       writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[i].pBufferInfo = &infos[i];
     }
-    ctx.fn().vkUpdateDescriptorSets(ctx.device(), kNumBindings, writes, 0, nullptr);
+    ctx.fn().vkUpdateDescriptorSets(ctx.device(), writeCount, writes, 0, nullptr);
   }
 
   // ---- the NB staging region — filled ONCE; per-solve staging writes never touch it ----------
@@ -522,14 +916,179 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
   // Record ONE preconditioner application ending with z = M⁻¹r in Z and {r·z, r·r} partials
   // in PART — the latched mode decides which. Jacobi: the fused PrecondDot1. Chebyshev:
   // ChebInit + (k−1)×ChebStep ping-ponging Z↔CHEB (parity arranged so z_k lands in Z),
-  // then ChebDot1 for the partials. fullBarrier between every dispatch, as everywhere.
-  auto recordPrecondApply = [&](VkCommandBuffer cb) {
+  // then ChebDot1 for the partials. Multigrid: the design §7 V-cycle (below).
+  // fullBarrier between every dispatch, as everywhere. Returns the DISPATCH COUNT — the §7
+  // work-shape pin, published as GpuSolveStats::precondDispatchesPerIteration.
+  //
+  // A parity/shape violation is a HARD recording failure (never an assert that compiles out):
+  // the flag below aborts the arena build with a reason string, degrading the solve to the CPU
+  // engine rather than shipping a V-cycle whose final z is in the wrong buffer.
+  bool recordFailed = false;
+  std::string recordReason;
+  auto recordPrecondApply = [&](VkCommandBuffer cb) -> int64_t {
     const CgPush pcN{n32, 0, 0, 0};
+    if (useMg_ && ar.mgActive) {
+      // ---- the V-cycle (design §7, parities per §10) ------------------------------------------
+      const std::vector<MgLevel>& lv = ar.mgHierarchy.levels;
+      const int c = static_cast<int>(lv.size()) - 1;
+      const int nu = mgNu_;
+      const int nuC = mgNuC_;
+      int64_t count = 0;
+      auto u32 = [](int64_t v) { return static_cast<uint32_t>(v); };
+      // zLoc(l): false = the level's PRIMARY buffer (Z at level 0, MG_Z at l ≥ 1), true = its
+      // ping-pong PARTNER (CHEB at level 0, MG_T at l ≥ 1). Every kernel that touches z takes
+      // this as an explicit mode bit — the parity is a recording-time constant, never inferred.
+      std::array<bool, static_cast<size_t>(kMgMaxLevels) + 1> zLoc{};
+      const uint32_t nFine = u32(lv[0].n);
+
+      // ν zero-init smoothing dispatches at level l (1 init + ν−1 stencil steps; the init
+      // elides the first stencil because A·0 = 0). initDest = the PARTNER buffer: at level 0
+      // §10 FORCES that for every ν (the pre/post parities then cancel to leave z_0 in Z);
+      // coarse levels have no endpoint requirement, so the same choice is used for uniformity.
+      auto preSmooth = [&](int l) -> bool {
+        const uint32_t nL = u32(lv[static_cast<size_t>(l)].n);
+        const uint32_t off = u32(l == 0 ? 0 : ar.offPool[static_cast<size_t>(l)]);
+        if (l == 0)
+          dispatchKernel(cb, ctx, CgKernel::ChebInit, CgPush{nL, 1u, 0, 0}, kNGroups);
+        else
+          dispatchKernel(cb, ctx, CgKernel::MgChebInitW,
+                         CgPush{nL, 1u, 0, 0, off, 0, kMgSmootherBase, 0}, kNGroups);
+        fullBarrier(ctx, cb);
+        count++;
+        bool src = true;  // z now lives in the partner buffer
+        for (int j = 1; j <= nu - 1; j++) {
+          // bit0: 1 = gather the PARTNER → write the primary, 0 = the reverse; bit1: first
+          // stencil step (z_{j−1} = 0, so the destination is not read). dstA = j indexes the
+          // smoother run's coefficient pair.
+          const uint32_t mode = (src ? 1u : 0u) | (j == 1 ? 2u : 0u);
+          if (l == 0)
+            dispatchKernel(cb, ctx, CgKernel::ChebStep, CgPush{nL, mode, u32(j), 0}, kNGroups);
+          else
+            dispatchKernel(cb, ctx, CgKernel::MgChebStepW,
+                           CgPush{nL, mode, u32(j), 0, off, 0, kMgSmootherBase, 0}, kNGroups);
+          fullBarrier(ctx, cb);
+          count++;
+          src = !src;
+        }
+        return src;
+      };
+
+      // ν carried-x0 smoothing dispatches at level l starting from z in `src` (the prolongated
+      // correction). The FIRST dispatch uses the run's j = 0 pair (0, cInit) WITH the first-step
+      // flag set: c0 = 0 makes the zold read mathematically dead and the flag keeps the kernel
+      // from reading stale memory at all.
+      auto postSmooth = [&](int l, bool src) -> bool {
+        const uint32_t nL = u32(lv[static_cast<size_t>(l)].n);
+        const uint32_t off = u32(l == 0 ? 0 : ar.offPool[static_cast<size_t>(l)]);
+        for (int j = 0; j <= nu - 1; j++) {
+          const uint32_t mode = (src ? 1u : 0u) | (j == 0 ? 2u : 0u);
+          dispatchKernel(cb, ctx, l == 0 ? CgKernel::MgChebStep0 : CgKernel::MgChebStepW,
+                         CgPush{nL, mode, u32(j), 0, off, 0, kMgSmootherBase, 0}, kNGroups);
+          fullBarrier(ctx, cb);
+          count++;
+          src = !src;
+        }
+        return src;
+      };
+
+      // DOWN: pre-smooth → defect into MG_S → restrict into the coarse MG_R.
+      for (int l = 0; l < c; l++) {
+        zLoc[static_cast<size_t>(l)] = preSmooth(l);
+        const uint32_t nL = u32(lv[static_cast<size_t>(l)].n);
+        const uint32_t zBit = zLoc[static_cast<size_t>(l)] ? 1u : 0u;
+        if (l == 0)
+          // offFine addresses MG_S here (level 0 has no block in the l ≥ 1 pools); offS[0] = 0.
+          dispatchKernel(cb, ctx, CgKernel::MgResidual0,
+                         CgPush{nL, zBit, 0, 0, u32(ar.offS[0]), 0, 0, 0}, kNGroups);
+        else
+          // offFine addresses the l ≥ 1 pools; the MG_S base rides in `spare` (MG_S is shifted
+          // by n₀ relative to those pools).
+          dispatchKernel(cb, ctx, CgKernel::MgResidualW,
+                         CgPush{nL, zBit, 0, 0, u32(ar.offPool[static_cast<size_t>(l)]), 0, 0,
+                                u32(ar.offS[static_cast<size_t>(l)])},
+                         kNGroups);
+        fullBarrier(ctx, cb);
+        count++;
+        // Dispatched over the COARSE level; child indices are LEVEL-LOCAL to l, so the MG_S
+        // gather base is offS[l] and the MG_R/MG_CHILD base is the coarse level's pool base.
+        dispatchKernel(cb, ctx, CgKernel::MgRestrict,
+                       CgPush{u32(lv[static_cast<size_t>(l) + 1].n), 0, 0, 0,
+                              u32(ar.offS[static_cast<size_t>(l)]),
+                              u32(ar.offPool[static_cast<size_t>(l) + 1]), 0, 0},
+                       kNGroups);
+        fullBarrier(ctx, cb);
+        count++;
+      }
+
+      // COARSEST: ν_c dispatches on the WIDE-interval run at base 16 (an approximate inverse,
+      // not a smoother — design §4).
+      {
+        const uint32_t nC = u32(lv[static_cast<size_t>(c)].n);
+        const uint32_t off = u32(ar.offPool[static_cast<size_t>(c)]);
+        dispatchKernel(cb, ctx, CgKernel::MgChebInitW,
+                       CgPush{nC, 1u, 0, 0, off, 0, kMgCoarsestBase, 0}, kNGroups);
+        fullBarrier(ctx, cb);
+        count++;
+        bool src = true;
+        for (int j = 1; j <= nuC - 1; j++) {
+          const uint32_t mode = (src ? 1u : 0u) | (j == 1 ? 2u : 0u);
+          dispatchKernel(cb, ctx, CgKernel::MgChebStepW,
+                         CgPush{nC, mode, u32(j), 0, off, 0, kMgCoarsestBase, 0}, kNGroups);
+          fullBarrier(ctx, cb);
+          count++;
+          src = !src;
+        }
+        zLoc[static_cast<size_t>(c)] = src;
+      }
+
+      // UP: prolong-add IN PLACE at zLoc(l) (so the post-smoother's carried x0 is right where
+      // the pre-smoother left z_l), then ν carried-x0 dispatches.
+      for (int l = c - 1; l >= 0; l--) {
+        const uint32_t nL = u32(lv[static_cast<size_t>(l)].n);
+        // bit0 = DESTINATION at the fine level, bit1 = SOURCE at the coarse level.
+        const uint32_t mode = (zLoc[static_cast<size_t>(l)] ? 1u : 0u) |
+                              (zLoc[static_cast<size_t>(l) + 1] ? 2u : 0u);
+        if (l == 0)
+          dispatchKernel(cb, ctx, CgKernel::MgProlongAdd0,
+                         CgPush{nL, mode, 0, 0, 0, u32(ar.offPool[1]), 0, u32(ar.offParent[0])},
+                         kNGroups);
+        else
+          dispatchKernel(cb, ctx, CgKernel::MgProlongAddW,
+                         CgPush{nL, mode, 0, 0, u32(ar.offPool[static_cast<size_t>(l)]),
+                                u32(ar.offPool[static_cast<size_t>(l) + 1]), 0,
+                                u32(ar.offParent[static_cast<size_t>(l)])},
+                         kNGroups);
+        fullBarrier(ctx, cb);
+        count++;
+        zLoc[static_cast<size_t>(l)] = postSmooth(l, zLoc[static_cast<size_t>(l)]);
+      }
+
+      // The final z MUST be in Z: cg_cheb_dot1 and the whole CG loop after it read Z, and the
+      // parity is a pure function of (ν, ν_c, c) fixed at recording. A violation is fatal.
+      if (zLoc[0] && !recordFailed) {
+        recordFailed = true;
+        recordReason = "internal error: multigrid V-cycle parity left z_0 in CHEB (nu=" +
+                       std::to_string(nu) + ", nuc=" + std::to_string(nuC) +
+                       ", c=" + std::to_string(c) + ")";
+      }
+      dispatchKernel(cb, ctx, CgKernel::ChebDot1, CgPush{nFine, 0, 0, 0}, kNGroups);
+      fullBarrier(ctx, cb);
+      count++;
+      const int64_t closed = static_cast<int64_t>(c) * (2 * nu + 3) + nuC + 1;
+      if (count != closed && !recordFailed) {
+        recordFailed = true;
+        recordReason = "internal error: multigrid V-cycle recorded " + std::to_string(count) +
+                       " dispatches, closed form c·(2ν+3)+ν_c+1 = " + std::to_string(closed);
+      }
+      return count;
+    }
     if (!useCheb_) {
       dispatchKernel(cb, ctx, CgKernel::PrecondDot1, pcN, kNGroups);
       fullBarrier(ctx, cb);
-      return;
+      return 1;
     }
+    // Plain Chebyshev — also the DEGENERATE mg path (design §2), which reaches here with
+    // chebDegree_/chebAlpha_ still at the compiled defaults (the mg grammar has no k/α keys).
     const int steps = chebDegree_ - 1;               // stencil steps j = 1..k−1
     const bool initToZ = (steps % 2) == 0;           // z_k must land in Z
     dispatchKernel(cb, ctx, CgKernel::ChebInit, CgPush{n32, initToZ ? 0u : 1u, 0, 0},
@@ -547,6 +1106,7 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     }
     dispatchKernel(cb, ctx, CgKernel::ChebDot1, pcN, kNGroups);
     fullBarrier(ctx, cb);
+    return static_cast<int64_t>(chebDegree_) + 1;  // init + (k−1) steps + cg_cheb_dot1
   };
 
   // ---- record: init (upload + zero-fill + the CG_KERNELS.md init sequence + rr copy-out) ----
@@ -575,14 +1135,48 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     ctx.fn().vkCmdFillBuffer(initCb, ar.Q.buffer, 0, VK_WHOLE_SIZE, 0);
     ctx.fn().vkCmdFillBuffer(initCb, ar.PART.buffer, 0, VK_WHOLE_SIZE, 0);
     ctx.fn().vkCmdFillBuffer(initCb, ar.CHEB.buffer, 0, VK_WHOLE_SIZE, 0);
+    if (ar.mgActive) {
+      // Same "never read garbage" policy as the classic vectors above. The recorded V-cycle
+      // writes every slice before it reads it (init dispatches cover the whole level; the
+      // first stencil step of each run carries the first-step flag), so these fills are a
+      // belt-and-braces guard, not a correctness dependency — but a zeroed pool turns any
+      // future parity slip into a deterministic wrong answer instead of uninitialized VRAM.
+      // MG_DIAG is filled here and RECOMPUTED by the mg_diag_restrict dispatches below.
+      ctx.fn().vkCmdFillBuffer(initCb, ar.MG_R.buffer, 0, VK_WHOLE_SIZE, 0);
+      ctx.fn().vkCmdFillBuffer(initCb, ar.MG_Z.buffer, 0, VK_WHOLE_SIZE, 0);
+      ctx.fn().vkCmdFillBuffer(initCb, ar.MG_T.buffer, 0, VK_WHOLE_SIZE, 0);
+      ctx.fn().vkCmdFillBuffer(initCb, ar.MG_S.buffer, 0, VK_WHOLE_SIZE, 0);
+      ctx.fn().vkCmdFillBuffer(initCb, ar.MG_DIAG.buffer, 0, VK_WHOLE_SIZE, 0);
+    }
     fullBarrier(ctx, initCb);
 
     ctx.fn().vkCmdBindDescriptorSets(initCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
                                      0, 1, &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
+    if (ar.mgActive) {
+      // Per-solve coarse-diagonal recursion (design §3/§6/§10): level-sequential, a full
+      // barrier between levels so each level's MG_DIAG is complete before the next reads it.
+      // It sits in BOTH init variants because the init CB is resubmitted per solve and diag is
+      // the ONE value-dependent coarse quantity (mult/intMult are pure topology, uploaded once).
+      const std::vector<MgLevel>& lv = ar.mgHierarchy.levels;
+      const int c = static_cast<int>(lv.size()) - 1;
+      for (int l = 0; l < c; l++) {
+        const uint32_t mode = (l == 0) ? 1u : 0u;  // bit0: the FINE level is level 0
+        const uint32_t offFine =
+            static_cast<uint32_t>(l == 0 ? 0 : ar.offPool[static_cast<size_t>(l)]);
+        dispatchKernel(initCb, ctx, CgKernel::MgDiagRestrict,
+                       CgPush{static_cast<uint32_t>(lv[static_cast<size_t>(l) + 1].n), mode, 0, 0,
+                              offFine,
+                              static_cast<uint32_t>(ar.offPool[static_cast<size_t>(l) + 1]), 0, 0},
+                       kNGroups);
+        fullBarrier(ctx, initCb);
+      }
+    }
     dispatchKernel(initCb, ctx, CgKernel::InitResidual, pcN, kNGroups);  // r = b − A·x0
     fullBarrier(ctx, initCb);
-    recordPrecondApply(initCb);  // z = M⁻¹r + {r·z, r·r} partials (latched mode)
+    // z = M⁻¹r + {r·z, r·r} partials (latched mode). The dispatch count is an arena fact — the
+    // recorded sequence is identical in every variant and in every chunk iteration.
+    ar.precondDispatches = recordPrecondApply(initCb);
     dispatchKernel(initCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
     fullBarrier(ctx, initCb);
     dispatchKernel(initCb, ctx, CgKernel::Scalar, CgPush{n32, 2, 0, 0}, 1);  // SCAL[1] ← SCAL[0]
@@ -592,6 +1186,13 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
     ctx.fn().vkCmdCopyBuffer(initCb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
     ctx.fn().vkEndCommandBuffer(initCb);
+  }
+  // A parity/shape violation in the recorded apply is fatal: tear the arena down (freeing the
+  // half-recorded command buffers) and degrade this solve to the CPU engine with the reason.
+  if (recordFailed) {
+    reason = recordReason;
+    destroyArena();
+    return false;
   }
 
   // ---- record: one chunk = K fixed iterations + the 8-byte rr copy-out ----------------------
@@ -615,7 +1216,13 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
       fullBarrier(ctx, ar.chunkCb);
       dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
       fullBarrier(ctx, ar.chunkCb);
-      recordPrecondApply(ar.chunkCb);  // z = M⁻¹r + {r·z, r·r} partials (latched mode)
+      // z = M⁻¹r + {r·z, r·r} partials (latched mode). Every replay records the SAME sequence,
+      // so the dispatch count must not move between the init CBs and any chunk iteration.
+      if (recordPrecondApply(ar.chunkCb) != ar.precondDispatches && !recordFailed) {
+        recordFailed = true;
+        recordReason = "internal error: precond-apply dispatch count differs between the init "
+                       "and chunk command buffers";
+      }
       // NEW rz into SCAL[0], rr into SCAL[5]; cg_scalar mode 1 must run IMMEDIATELY after —
       // it divides SCAL[0]/SCAL[1] then rotates SCAL[1] ← SCAL[0] (the contract's ordering
       // subtlety).
@@ -631,6 +1238,11 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
     if (useTimestamps)
       ctx.fn().vkCmdWriteTimestamp(ar.chunkCb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
     ctx.fn().vkEndCommandBuffer(ar.chunkCb);
+  }
+  if (recordFailed) {
+    reason = recordReason;
+    destroyArena();
+    return false;
   }
 
   // ---- record: final (honest true residual + full-field X readback) --------------------------
@@ -660,10 +1272,16 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, std::string& reason) {
 void GpuBackend::destroyArena() {
   const CgContext& ctx = *ctx_;
   ctx.fn().vkQueueWaitIdle(ctx.queue());
-  GpuBuffer* bufs[] = {&arena_.X,    &arena_.R,    &arena_.Z,    &arena_.P,
-                       &arena_.Q,    &arena_.DIAG, &arena_.B,    &arena_.NB,
-                       &arena_.PART, &arena_.SCAL, &arena_.CHEB, &arena_.upStaging,
-                       &arena_.rrStaging, &arena_.xStaging};
+  // Unconditional teardown list — the MG pools are VK_NULL_HANDLE unless the V-cycle was built,
+  // and the loop below skips those, so one list covers every mode.
+  GpuBuffer* bufs[] = {&arena_.X,         &arena_.R,        &arena_.Z,
+                       &arena_.P,         &arena_.Q,        &arena_.DIAG,
+                       &arena_.B,         &arena_.NB,       &arena_.PART,
+                       &arena_.SCAL,      &arena_.CHEB,     &arena_.upStaging,
+                       &arena_.rrStaging, &arena_.xStaging, &arena_.MG_R,
+                       &arena_.MG_Z,      &arena_.MG_T,     &arena_.MG_S,
+                       &arena_.MG_DIAG,   &arena_.MG_NB,    &arena_.MG_MULT,
+                       &arena_.MG_CHILD,  &arena_.MG_PARENT, &arena_.MG_INTM};
   for (GpuBuffer* b : bufs)
     if (b->buffer != VK_NULL_HANDLE) ctx.destroyBuffer(*b);
   VkCommandBuffer all[] = {arena_.initFullCb, arena_.initWarmCb, arena_.chunkCb, arena_.finalCb,

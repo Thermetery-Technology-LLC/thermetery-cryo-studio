@@ -194,8 +194,12 @@ int main() {
     }
     const int outerDelta = std::abs(og.channels.outerIterations - oc.channels.outerIterations);
 
-    std::printf("  %-32s |dT|inf=%.3e K  dutyRel=%.3e  mdotRel=%.3e  dPRel=%.3e  outer(gpu=%d,cpu=%d)\n",
-                id.c_str(), dT, dutyRel, mdotRel, dPRel, og.channels.outerIterations, oc.channels.outerIterations);
+    // headroom = how much of the |dT|inf gate is still unspent. The MG design's flip criterion
+    // (3) is stated on this number (>= 1.5x on every case), so it is PRINTED, not derived by a
+    // reader doing division — the validation report copies these lines verbatim.
+    std::printf("  %-32s |dT|inf=%.3e K  dutyRel=%.3e  mdotRel=%.3e  dPRel=%.3e  outer(gpu=%d,cpu=%d)  headroom=%.3fx\n",
+                id.c_str(), dT, dutyRel, mdotRel, dPRel, og.channels.outerIterations,
+                oc.channels.outerIterations, DT_GATE / std::max(dT, 1e-30));
 
     ct::check(dT <= DT_GATE, id + ": |dT|inf <= 1e-3 K", "worst=" + std::to_string(dT));
     ct::check(dutyRel <= REL_GATE, id + ": duty <= 5e-4 rel", std::to_string(dutyRel));
@@ -205,11 +209,23 @@ int main() {
               "gpu=" + std::to_string(og.channels.outerIterations) + " cpu=" + std::to_string(oc.channels.outerIterations));
   }
 
-  // --- 0.5mm perf: GPU-vs-CPU wall-time (Gate C2: 0.5mm ≤25s, GPU not slower than CPU) --------
+  // --- 0.5mm: GPU-vs-CPU wall-time AND cross-backend PARITY --------------------------------
   // Local-only (label gpu) — the CPU 0.5mm solve is expensive and must never run in CI. The
   // 0.5mm sample plate (120×120×16 ≈ 230k cells) is where GPU conduction is meant to earn its
   // place; couple's physics (hField/march) is CPU-side for both backends, so this isolates the
   // conduction win.
+  //
+  // WHY THIS BLOCK NOW GATES PARITY, NOT JUST WALL TIME (adversarial-review finding). The
+  // multigrid flip (docs/design/gpu-multigrid-preconditioner.md §12) engages the V-cycle only
+  // above kMgMinCoarseN = 30000 unknowns. Both GOLDEN FIXTURES above sit below that floor, so
+  // they DEGENERATE to the Chebyshev apply and their parity numbers are — by construction —
+  // the pre-flip ones. That makes them a real regression guard for the shipped small-problem
+  // path but a VACUOUS test of the multigrid path, and flip criterion (3) ("A/B parity headroom
+  // >= 1.5x on every case") would have been asserted only where multigrid never runs.
+  // This 230k-cell case is above the floor (c = 1 under the shipped constants), so it is the
+  // one place in the suite where the DEFAULT preconditioner's V-cycle is measured against CPU
+  // truth. The same gates the fixtures use are applied here, and the headroom is printed, so
+  // criterion (3) is a permanent measured gate on the path that actually ships.
   {
     json in05 = ct::loadModuleCase("couple", "couple-sample-plate-synthetic").at("inputs");
     in05["voxelSize"] = 0.0005;
@@ -218,14 +234,38 @@ int main() {
     const auto g0 = std::chrono::steady_clock::now();
     const cp::CoupleOutcome og = cp::runCoupledChannels(a);
     const double gsec = std::chrono::duration<double>(std::chrono::steady_clock::now() - g0).count();
+    const cp::CoupleOutcome og2 = cp::runCoupledChannels(a);  // GPU self-rerun (same device)
     a.backend = nullptr;
     const auto c0 = std::chrono::steady_clock::now();
     const cp::CoupleOutcome oc = cp::runCoupledChannels(a);
     const double csec = std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
     const long long kcells = static_cast<long long>(a.grid.nx * a.grid.ny * a.grid.nz) / 1000;
+    ct::check(og.ok && oc.ok, "0.5mm: both backends ok");
+    if (og.ok && oc.ok) {
+      const double dT = maxAbsDT(og.sol.T, oc.sol.T);
+      const double dutyRel = relErr(og.channels.duty, oc.channels.duty);
+      double mdotRel = 0, dPRel = 0;
+      const std::size_t nch = std::min(og.channels.channels.size(), oc.channels.channels.size());
+      for (std::size_t i = 0; i < nch; ++i) {
+        mdotRel = std::max(mdotRel, relErr(og.channels.channels[i].mdot, oc.channels.channels[i].mdot));
+        dPRel = std::max(dPRel, relErr(og.channels.channels[i].dP, oc.channels.channels[i].dP));
+      }
+      const int outerDelta = std::abs(og.channels.outerIterations - oc.channels.outerIterations);
+      std::printf("  %-32s |dT|inf=%.3e K  dutyRel=%.3e  mdotRel=%.3e  dPRel=%.3e  outer(gpu=%d,cpu=%d)  headroom=%.3fx\n",
+                  "0.5mm-synthetic (MG-ENGAGED)", dT, dutyRel, mdotRel, dPRel,
+                  og.channels.outerIterations, oc.channels.outerIterations,
+                  DT_GATE / std::max(dT, 1e-30));
+      ct::check(ct::bitEqualF64(og.sol.T, og2.sol.T), "0.5mm: GPU self-rerun byte-identical");
+      ct::check(dT <= DT_GATE, "0.5mm: |dT|inf <= 1e-3 K", "worst=" + std::to_string(dT));
+      ct::check(dutyRel <= REL_GATE, "0.5mm: duty <= 5e-4 rel", std::to_string(dutyRel));
+      ct::check(mdotRel <= REL_GATE, "0.5mm: mdot <= 5e-4 rel", std::to_string(mdotRel));
+      ct::check(dPRel <= REL_GATE, "0.5mm: dP <= 5e-4 rel", std::to_string(dPRel));
+      ct::check(outerDelta <= 1, "0.5mm: outer count within +/-1",
+                "gpu=" + std::to_string(og.channels.outerIterations) + " cpu=" +
+                    std::to_string(oc.channels.outerIterations));
+    }
     std::printf("perf 0.5mm (%lldk cells): GPU %.2f s, CPU %.2f s (gate: GPU <=25s, GPU not slower)\n",
                 kcells, gsec, csec);
-    ct::check(og.ok && oc.ok, "0.5mm: both backends ok");
     ct::check(gsec < 25.0, "0.5mm: GPU solve < 25 s (warm path)", std::to_string(gsec) + " s");
     ct::check(gsec <= csec * 1.05, "0.5mm: GPU not slower than CPU",
               "gpu=" + std::to_string(gsec) + " cpu=" + std::to_string(csec));

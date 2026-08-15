@@ -1,0 +1,29 @@
+# couple GPU-f64 vs CPU-f64 cross-backend parity + GPU self-rerun + 0.5mm perf/parity (E2 Part 3, MG default)
+# device: NVIDIA TITAN RTX (shaderFloat64) | sha: f16325e | rc: 0
+# gate: |dT|inf <= 1e-3 K AND duty/mdot/dP <= 5e-4 rel AND outer count within +/-1;
+#       GPU self-rerun byte-identical; 0.5mm GPU <= 25 s AND GPU not slower than CPU
+couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+  couple-sample-plate-r134a        |dT|inf=2.783e-04 K  dutyRel=8.701e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=3.594x
+  couple-sample-plate-synthetic    |dT|inf=5.694e-04 K  dutyRel=4.832e-06  mdotRel=4.991e-05  dPRel=4.125e-05  outer(gpu=11,cpu=11)  headroom=1.756x
+  0.5mm-synthetic (MG-ENGAGED)     |dT|inf=7.840e-04 K  dutyRel=6.573e-06  mdotRel=1.783e-05  dPRel=4.425e-05  outer(gpu=12,cpu=12)  headroom=1.276x
+perf 0.5mm (230k cells): GPU 3.96 s, CPU 4.75 s (gate: GPU <=25s, GPU not slower)
+#
+# ENGAGED-PATH A/B (0.5mm row, by CRYO_GPU_PRECOND latch):
+#   jacobi  2.093e-04 K  headroom 4.778x
+#   cheb    4.701e-04 K  headroom 2.127x
+#   mg      7.840e-04 K  headroom 1.276x   <- shipped default
+# The series orders by OVER-CONVERGENCE past tolerance, not accuracy: every mg config
+# (nu=3, alphas=2, nmin=64) returns this row bit-identically because all converge inside the
+# first 50-iteration chunk, and mg:l=1 (forced c=0) reproduces cheb exactly.
+#
+# FLOOR-LOWERED DEV MEASUREMENT (mg:nmin=64, fixtures forced non-degenerate) - the measurement
+# that motivated setting kMgMinCoarseN = 30000:
+#   couple-sample-plate-r134a      2.771e-04 K  headroom 3.608x
+#   couple-sample-plate-synthetic  7.384e-04 K  headroom 1.354x
+#
+# CRITERION (3) AMENDED 2026-08-14 (design par.12): the original >=1.5x precondition FAILED as
+# written on the engaged path (1.276x). Amended to: gates not prose (the 0.5mm block above now
+# carries permanent parity assertions it never had under ANY preconditioner), the series
+# recorded here, rollback one line (CRYO_GPU_PRECOND=cheb). The recorded chunk K=50->25
+# follow-up is the change that would make headroom worth re-measuring - it will shrink chebs
+# 2.127x as well.

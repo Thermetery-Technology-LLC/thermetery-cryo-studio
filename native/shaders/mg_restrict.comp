@@ -1,0 +1,53 @@
+#version 450
+// Restriction R = active-child-sum (R = Pᵀ with P = injection — piecewise-constant transfers,
+// design §3). Dispatched over the COARSE level's cells:
+//   MG_R[pc.offCoarse + I] = Σ_{slot = 0..7} MG_S[pc.offFine + child(I, slot)]
+//   child(I, slot)         = MG_CHILD[8·(pc.offCoarse + I) + slot]      (−1 = empty slot)
+// A coarse cell is active iff ≥ 1 of its ≤ 8 fine children is active, so at least one slot is
+// always live. Slots are visited in ASCENDING order (fixed (di,dj,dk) order di + 2·dj + 4·dk)
+// — the accumulation order is part of the determinism contract.
+//
+// pc.offCoarse: the coarse level's base in the MG_R pool AND in the MG_CHILD pool (ELEMENT
+//               offset in cells; the kernel scales it by 8 for MG_CHILD itself — childTable
+//               is 8·n_l, indexed by the COARSE cell).
+// pc.offFine  : the fine level's base in the MG_S pool. Child indices are LEVEL-LOCAL
+//               (0-based within the fine level), so gathers read at `offFine + child`. The
+//               fine level may be level 0, which is exactly why MG_S spans all levels.
+// pc.mode     : unused (the source is always MG_S — the residual kernels put the defect there).
+// pc.n        : the COARSE level's active-cell count.
+// Race-free: pure gather; MG_R is written at the own index only. NO atomics — the sum is
+// per-thread and ordered. Fixed dispatch 1024×256, grid-stride.
+// See docs/design/gpu-multigrid-preconditioner.md §5.
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 11) writeonly buffer MgRBuf { double MG_R[]; };
+layout(std430, binding = 14) readonly buffer MgSBuf { double MG_S[]; };
+layout(std430, binding = 18) readonly buffer MgChildBuf { int MG_CHILD[]; };
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint mode;
+    uint dstA;
+    uint dstB;
+    uint offFine;
+    uint offCoarse;
+    uint coeffBase;
+    uint spare;
+} pc;
+
+void main() {
+    uint gsize = gl_NumWorkGroups.x * 256u;
+    for (uint I = gl_GlobalInvocationID.x; I < pc.n; I += gsize) {
+        uint o = pc.offCoarse + I;
+        uint base = 8u * o;
+        double s = 0.0lf;
+        // Ascending slot order (di + 2·dj + 4·dk): fixed, and observable in the f64 sum.
+        for (uint slot = 0u; slot < 8u; slot++) {
+            int c = MG_CHILD[base + slot];
+            if (c >= 0) s += MG_S[pc.offFine + uint(c)];
+        }
+        MG_R[o] = s;
+    }
+}

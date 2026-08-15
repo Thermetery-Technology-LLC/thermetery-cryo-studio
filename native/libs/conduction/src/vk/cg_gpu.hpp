@@ -2,13 +2,19 @@
 // vk/cg_gpu.hpp — the N1.3 chunked GPU PCG engine (D-N6) behind the ConductionBackend surface.
 //
 // Implements CG_KERNELS.md exactly: one kNumBindings-binding descriptor set written once per
-// arena, host SCAL init (CG scalars + the Chebyshev coefficients), the documented init
+// arena, host SCAL init (CG scalars + the Chebyshev coefficient runs), the documented init
 // sequence (cg_scalar mode 2 rotate), a PRE-RECORDED K = 50-iteration command buffer
 // resubmitted between 8-byte SCAL[rr] readbacks, fixed dispatch shapes (1024×256
 // elementwise/partials, 1 workgroup cg_dot2, 1×1 cg_scalar), and the final cg_true_residual
-// honest-report pass. The preconditioner (default Chebyshev–Jacobi k=3/α=30; CRYO_GPU_PRECOND
-// overrides) is LATCHED at construction, so the iterate sequence stays a pure function of
-// (problem inputs, construction-time env) — see CG_KERNELS.md's Chebyshev section.
+// honest-report pass. The preconditioner is LATCHED at construction, so the iterate sequence
+// stays a pure function of (problem inputs, construction-time env):
+//   * DEFAULT (2026-08-14): the geometric-multigrid V-cycle at the frozen ν=1/α_s=4/ν_c=12/
+//     α_c=200 constants over a hierarchy that only forms above kMgMinCoarseN = 30000 unknowns
+//     — see CG_KERNELS.md's multigrid section and docs/design/gpu-multigrid-preconditioner.md;
+//   * DEGENERATE mg (a problem too small to coarsen) records the Chebyshev apply below —
+//     which is also what every small solve, parity fixture and determinism rig runs;
+//   * CRYO_GPU_PRECOND=cheb — the #40 Chebyshev–Jacobi k=3/α=30 path, the rollback reference;
+//   * CRYO_GPU_PRECOND=jacobi — the original fused Jacobi apply, the A/B reference.
 //
 // Convergence semantics vs the CPU engine (cg_cpu.cpp) — DOCUMENTED QUANTIZATION:
 //   * The exit formula is the CPU's: relRes = sqrt(r·r)/‖b‖ ≤ tolerance, with ‖b‖ computed
@@ -31,6 +37,7 @@
 #include <vector>
 
 #include "../assemble.hpp"
+#include "../mg_hierarchy.hpp"
 #include "context.hpp"
 #include "cryo/conduction.hpp"
 
@@ -56,13 +63,39 @@ namespace vk {
 inline constexpr int64_t kChunkIterations = 50;
 
 // Compiled Chebyshev–Jacobi defaults, frozen 2026-08-13 from the k×α tuning sweep (rationale
-// + sweep summary above fillChebCoefficients in cg_gpu.cpp). kChebMaxDegree bounds the
-// CRYO_GPU_PRECOND dev grammar and is statically tied to the 16-double SCAL layout
-// (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or neither.
+// + sweep summary above fillChebCoefficients in cg_gpu.cpp). Superseded as the DEFAULT by the
+// multigrid V-cycle below on 2026-08-14, but still load-bearing: these are the constants
+// `CRYO_GPU_PRECOND=cheb` selects AND the ones every DEGENERATE multigrid arena records.
+// kChebMaxDegree bounds the CRYO_GPU_PRECOND dev grammar and is statically tied to the SCAL
+// layout's base-7 region (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or
+// neither.
 inline constexpr int kChebDegree = 3;
 inline constexpr double kChebLambdaMax = 2.0;
 inline constexpr double kChebAlpha = 30.0;
 inline constexpr int kChebMaxDegree = 4;
+
+// Compiled geometric-multigrid defaults — the DEFAULT preconditioner since 2026-08-14
+// (docs/design/gpu-multigrid-preconditioner.md §4 for the math, §12 for the sweep that froze
+// these). SMOOTHING levels 0..c−1 run a fixed-count Chebyshev polynomial of degree ν = kMgNu
+// over [λmax/α_s, λmax] with λmax = 2 exact at EVERY level (design §3(c) — the Gershgorin
+// bound is estimation-free and level-independent under full coarsening), α_s = kMgAlphaS. The
+// COARSEST level runs its own WIDE-interval run (α_c = kMgAlphaC, degree ν_c = kMgNuC): there
+// the polynomial is an approximate inverse, not a smoother, and widening the interval buys an
+// order of magnitude more low-mode removal for the same dispatch count. kMgMaxNu/kMgMaxNuC
+// bound the CRYO_GPU_PRECOND "mg:" dev grammar and are statically tied to the 48-double SCAL
+// layout (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or neither.
+//
+// ν = 1 won the 0.5 mm coupled sweep outright (13.14 s vs 14.99 s at ν = 2 and 16.99 s at
+// ν = 3): with unsmoothed aggregation the extra pre/post dispatches cost more traffic than the
+// iteration count they buy back, so the cheapest V-cycle that still converges is the fastest.
+// The coarsening FLOOR that decides where MG engages at all lives with the hierarchy
+// (kMgMinCoarseN in mg_hierarchy.hpp) — see the policy note there.
+inline constexpr int kMgNu = 1;
+inline constexpr int kMgNuC = 12;
+inline constexpr int kMgMaxNu = 3;
+inline constexpr int kMgMaxNuC = 16;
+inline constexpr double kMgAlphaS = 4.0;
+inline constexpr double kMgAlphaC = 200.0;
 
 /// Perf/diagnostic surface for the gpu ctests. GPU times come from the 2-slot timestamp query
 /// pool written at chunk start/end (absent on queues without timestamp support — chunkMs then
@@ -77,6 +110,19 @@ struct GpuSolveStats {
   /// arena rework the publish was a non-fallible ownership transfer; the copy made it fallible,
   /// and this field keeps that failure observable instead of silent.
   std::string fieldPublishError;
+
+  // ---- multigrid shape (design §9: the hierarchy is a GATED FACT, not prose) ----------------
+  /// ACHIEVED coarse-level count c of the arena that ran this solve. 0 for jacobi/cheb AND for
+  /// a latched `mg` that degenerated (no coarsening possible ⇒ the plain Chebyshev apply runs).
+  int mgLevels{0};
+  /// Per-level unknown counts INCLUDING level 0, so size() == mgLevels + 1 whenever the
+  /// V-cycle actually ran. Empty for every non-multigrid (or degenerate) arena.
+  std::vector<int64_t> mgLevelN;
+  /// Dispatches in ONE recorded PRECOND-APPLY — the work-shape pin (iteration counts alone are
+  /// gameable by more smoothing). Counted WHILE RECORDING, so it reports the sequence that is
+  /// actually replayed: jacobi = 1, cheb = degree + 1 (init + (k−1) steps + cg_cheb_dot1),
+  /// mg = c·(2ν+3) + ν_c + 1 (design §7's closed form, asserted against the count at record).
+  int64_t precondDispatchesPerIteration{0};
 };
 
 /// The concrete GPU backend. Create via makeGpuBackend(); use through ConductionBackend or
@@ -98,7 +144,7 @@ class GpuBackend final : public ConductionBackend {
     const std::string base = fallbackReason_.empty()
                ? "gpu — " + ctx_->deviceName()
                : "cpu (degraded from gpu — " + ctx_->deviceName() + "): " + fallbackReason_;
-    return base + " [precond=" + precondDesc_ + "]";
+    return base + " [precond=" + precondDesc_ + degenerateNote_ + "]";
   }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
@@ -136,6 +182,27 @@ class GpuBackend final : public ConductionBackend {
     GpuBuffer X, R, Z, P, Q, DIAG, B, NB, PART, SCAL;
     GpuBuffer CHEB;  ///< binding 10 — the Chebyshev recurrence's ping-pong partner of Z.
     GpuBuffer upStaging, rrStaging, xStaging;
+
+    // ---- multigrid (design §6) — built with the arena, keyed by the SAME topoTag, torn down
+    // with it. Present only when the `mg` mode is latched; `mgActive` additionally requires the
+    // hierarchy to have produced at least one coarse level (the degenerate rule of §2: c = 0
+    // allocates NO pools and records the plain Chebyshev apply instead).
+    MgHierarchy mgHierarchy;
+    /// Per-level ELEMENT base in the pools that span l ≥ 1 (MG_R/Z/T/DIAG/INTM, and ×6 for
+    /// MG_NB/MG_MULT, ×8 for MG_CHILD — the kernels do that scaling). Indexed by level;
+    /// entry [0] is unused (level 0 has no block there) and held at 0.
+    std::vector<int64_t> offPool;
+    /// Per-level ELEMENT base in MG_S, which spans ALL levels (it is the restriction source at
+    /// level 0 too), so offS[0] = 0 and offS[l] = n₀ + offPool[l].
+    std::vector<int64_t> offS;
+    /// Per-level ELEMENT base in MG_PARENT, which spans l < c (level 0 has a block here but not
+    /// in the pools above), so offParent[0] = 0. Entry [c] is unused.
+    std::vector<int64_t> offParent;
+    GpuBuffer MG_R, MG_Z, MG_T, MG_S, MG_DIAG, MG_NB, MG_MULT, MG_CHILD, MG_PARENT, MG_INTM;
+    bool mgActive{false};  ///< mg latched AND c ≥ 1 ⇒ MG bindings backed, V-cycle recorded.
+    /// Dispatches in the ONE recorded PRECOND-APPLY of this arena — counted at recording time
+    /// and copied into GpuSolveStats per solve (the arena, not the solve, fixes the shape).
+    int64_t precondDispatches{0};
     VkCommandBuffer initFullCb{VK_NULL_HANDLE};  ///< upload incl. NB — first solve of a topology.
     VkCommandBuffer initWarmCb{VK_NULL_HANDLE};  ///< upload excl. NB — subsequent solves.
     VkCommandBuffer chunkCb{VK_NULL_HANDLE};
@@ -143,7 +210,11 @@ class GpuBackend final : public ConductionBackend {
     VkCommandBuffer copyCb{VK_NULL_HANDLE};      ///< re-recorded per publishField.
     bool valid{false};
   };
-  bool ensureArena(const AssembledSystem& A, std::string& reason);  ///< build iff tag/n moved.
+  /// Build iff tag/n moved. Takes the problem because the multigrid hierarchy is a function of
+  /// the GRID DIMS as well as the assembled graph (design §2 coarsens the grid, not the graph
+  /// numbering) — and the arena is the hierarchy's owner/cache.
+  bool ensureArena(const AssembledSystem& A, const ConductionProblem& problem,
+                   std::string& reason);
   void destroyArena();
 
   std::shared_ptr<CgContext> ctx_;
@@ -155,16 +226,42 @@ class GpuBackend final : public ConductionBackend {
   bool arenaFreshlyBuilt_{false};  ///< this solve must use initFullCb (NB not yet uploaded).
 
   /// Preconditioner mode, latched ONCE in makeGpuBackend() from CRYO_GPU_PRECOND ("jacobi" |
-  /// "cheb" | dev grammar "cheb:k=K,alpha=A") — arena recording reads only these members, so
-  /// the iterate sequence stays a pure function of (problem inputs, construction-time env).
-  /// In-class values mirror the compiled default (cheb at the frozen constants above), so a
-  /// hypothetical construction path that skipped the latch could not silently diverge from
-  /// the documented default; makeGpuBackend() always overwrites them anyway.
+  /// "cheb" | "cheb:k=K,alpha=A" | "mg" | "mg:…") — arena recording reads only these members,
+  /// so the iterate sequence stays a pure function of (problem inputs, construction-time env).
+  /// In-class values mirror the compiled default (the multigrid V-cycle at the frozen constants
+  /// above), so a hypothetical construction path that skipped the latch could not silently
+  /// diverge from the documented default; makeGpuBackend() always overwrites them anyway.
+  /// useCheb_ additionally selects what a DEGENERATE mg arena records, which is why it stays
+  /// true under the mg default.
   bool useCheb_{true};
   int chebDegree_{kChebDegree};
   double chebAlpha_{kChebAlpha};
-  /// describe() audit string, set at construction; initializer == the defaults above.
-  std::string precondDesc_{"cheb k=3 a=30"};
+  /// Multigrid latch (grammar "mg" | "mg:l=L,nu=N,nuc=Nc,alphas=A,alphac=B,nmin=M"). When set,
+  /// the recorded PRECOND-APPLY is the §7 V-cycle and useCheb_ is irrelevant — the recording
+  /// dispatches on useMg_ FIRST. Level count stays a pure function of (topology, these latched
+  /// thresholds): mgLevelCap_ CAPS the total level count, mgMinCoarseN_ is the coarsening floor.
+  bool useMg_{true};
+  int mgNu_{kMgNu};
+  int mgNuC_{kMgNuC};
+  double mgAlphaS_{kMgAlphaS};
+  double mgAlphaC_{kMgAlphaC};
+  int mgLevelCap_{kMgMaxLevels};
+  int64_t mgMinCoarseN_{kMgMinCoarseN};
+  /// describe() audit string for the LATCH. Set once at construction and never mutated
+  /// afterwards; initializer == the compiled defaults above.
+  std::string precondDesc_{"mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000"};
+  /// describe() audit string for the ARENA, kept SEPARATE from precondDesc_ so the two never
+  /// have to be spliced apart again. Empty except when a latched `mg` built a hierarchy with
+  /// c = 0, where it carries " (degenerate c=0 -> cheb k=… a=…)". ensureArena() assigns it
+  /// wholesale (set on a degenerate build, cleared on a coarsenable one), which is why
+  /// precondDesc_ can stay immutable even though a rejected-env latch also appends its own
+  /// "(ignored …)" text there — the two suffixes never interleave.
+  ///
+  /// SCOPE: this reflects the arena of the MOST RECENT solve. describe() called before any
+  /// solve shows no note (no arena exists yet); on a backend that solves two different
+  /// topologies it tracks the latter. The achieved non-degenerate shape is NOT put here — it
+  /// rides in GpuSolveStats::mgLevels/mgLevelN, which is what the gates assert on.
+  std::string degenerateNote_;
   GpuSolveStats stats_;
 };
 

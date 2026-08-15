@@ -1,0 +1,57 @@
+#version 450
+// Prolongation + correction into LEVEL 0 — the level-1 coarse correction added onto the
+// classic Z/CHEB ping-pong pair (P = injection, piecewise-constant — design §3). Dispatched
+// over level 0's cells:
+//   zc       = zsrc[pc.offCoarse + MG_PARENT[pc.spare + i]]     (zsrc in the MG_Z/MG_T pools)
+//   zdst[i] += zc                                               (zdst = Z or CHEB, no offset)
+// Every active fine cell's block is active, so `parent` is NEVER −1 (design §2) — no sentinel
+// branch. Level 0's correction lands in the CLASSIC bindings because level-0 post-smoothing
+// reuses the unweighted kernels (design §5).
+//
+// pc.mode bit0: DESTINATION at level 0     — 0 = Z, 1 = CHEB.
+// pc.mode bit1: SOURCE at the coarse level — 0 = MG_Z, 1 = MG_T.
+//               Both parities are recording-time constants of the latched (ν, ν_c, c).
+// pc.offCoarse: level 1's base in the MG_Z / MG_T pools (those span l ≥ 1, so this is 0 for
+//               level 1 — the add is kept unconditionally all the same).
+// pc.spare    : level 0's base in the MG_PARENT pool (a SEPARATE pool spanning l < c; level 0
+//               has no block in MG_Z/MG_T, which is why the parent offset is its own word).
+// pc.offFine  : unused — the destination is the classic Z/CHEB pair, indexed by i directly.
+// pc.n        : level 0's active-cell count.
+// Race-free: each thread read-modify-writes its own level-0 index; the coarse read is from a
+// different buffer entirely. NO atomics. Fixed dispatch 1024×256, grid-stride.
+// See docs/design/gpu-multigrid-preconditioner.md §5–7.
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 2) buffer ZBuf { double Z[]; };
+layout(std430, binding = 10) buffer ChebBuf { double CHEB[]; };
+layout(std430, binding = 12) readonly buffer MgZBuf { double MG_Z[]; };
+layout(std430, binding = 13) readonly buffer MgTBuf { double MG_T[]; };
+layout(std430, binding = 19) readonly buffer MgParentBuf { int MG_PARENT[]; };
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint mode;
+    uint dstA;
+    uint dstB;
+    uint offFine;
+    uint offCoarse;
+    uint coeffBase;
+    uint spare;
+} pc;
+
+void main() {
+    uint gsize = gl_NumWorkGroups.x * 256u;
+    bool dstCheb = (pc.mode & 1u) != 0u;
+    bool srcT = (pc.mode & 2u) != 0u;
+    for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
+        uint p = pc.offCoarse + uint(MG_PARENT[pc.spare + i]);
+        double zc = srcT ? MG_T[p] : MG_Z[p];
+        if (dstCheb) {
+            CHEB[i] = CHEB[i] + zc;
+        } else {
+            Z[i] = Z[i] + zc;
+        }
+    }
+}

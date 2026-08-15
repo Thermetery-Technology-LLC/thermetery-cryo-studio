@@ -3,7 +3,8 @@
 #
 # cryo_conduction: STATIC lib. Assembly (fdm.ts front-half port), the void/face collection
 # (voxelize.ts ports), the deterministic threaded Jacobi-PCG (D-N5), and — when CRYO_BUILD_GPU
-# — the chunked GPU PCG (shaders/CG_KERNELS.md; Chebyshev–Jacobi-preconditioned by default)
+# — the chunked GPU PCG (shaders/CG_KERNELS.md; geometric-multigrid-preconditioned by default,
+# Chebyshev–Jacobi below the coarsening floor and on the CRYO_GPU_PRECOND rollback path)
 # with the makeConductionBackend() degradation ladder. Public surface is include/cryo/conduction.hpp (no Vulkan types leak: GpuFieldHandle
 # stays opaque there). Strict warnings + deterministic FP everywhere except the vendored VMA
 # implementation TU (third-party warning policy).
@@ -34,6 +35,7 @@ if(CRYO_BUILD_GPU)
   cryo_thirdparty_warnings(cryo_vma_impl)
 
   target_sources(cryo_conduction PRIVATE
+    src/mg_hierarchy.cpp
     src/vk/context.cpp
     src/vk/cg_gpu.cpp)
   # PRIVATE: only the gpu ctests reach into src/vk/ headers (they link volk/vma themselves);
@@ -71,6 +73,17 @@ if(CRYO_BUILD_TESTS)
   cryo_add_conduction_test(conduction_assembly_cache_test tests/conduction_assembly_cache_test.cpp)
   add_test(NAME "cpu::conduction_assembly_cache" COMMAND conduction_assembly_cache_test)
   set_tests_properties("cpu::conduction_assembly_cache" PROPERTIES LABELS "cpu")
+
+  # GPU-multigrid hierarchy invariants (host-side, GPU-path-only consumer; mg_hierarchy.cpp is
+  # only compiled under CRYO_BUILD_GPU, so the test registers there too): dense Galerkin
+  # identity per level, direct-from-fine diag cross-check at depth, per-level Gershgorin bound
+  # with strict diag > 0, parent/child bijection, byte-deterministic rebuild — label cpu (no
+  # Vulkan anywhere in the hierarchy code; runs on every builder, GPU or not).
+  if(CRYO_BUILD_GPU)
+    cryo_add_conduction_test(conduction_mg_hierarchy_test tests/conduction_mg_hierarchy_test.cpp)
+    add_test(NAME "cpu::conduction_mg_hierarchy" COMMAND conduction_mg_hierarchy_test)
+    set_tests_properties("cpu::conduction_mg_hierarchy" PROPERTIES LABELS "cpu")
+  endif()
 
   # End-to-end golden parity vs plate-e0-sample-200w + faces cross-check vs voxelize goldens.
   cryo_add_conduction_test(conduction_golden_test tests/conduction_golden_test.cpp)
@@ -119,6 +132,12 @@ if(CRYO_BUILD_TESTS)
     # Byte-identity: in-process rerun + cross-process re-exec bit-compare.
     cryo_add_gpu_test(gpu_cg_determinism_test "gpu::cg_determinism" tests/gpu_cg_determinism_test.cpp)
   cryo_add_gpu_test(gpu_cg_cheb_test "gpu::cg_cheb" tests/gpu_cg_cheb_test.cpp)
+    # Geometric-multigrid V-cycle gate on the 500k slab (c = 2 under the shipped floor
+    # kMgMinCoarseN = 30000: 500000 → 62500 → 8125, stop): achieved hierarchy shape + recorded
+    # dispatch count as gated facts, CPU parity, in-process and cross-process byte identity
+    # under the mg latch, a positive non-default latch-inheritance proof, the grammar REJECT
+    # fuzz, the iteration improvement pin, and the degenerate (c = 0 ⇒ plain Chebyshev) path.
+    cryo_add_gpu_test(gpu_cg_mg_test "gpu::cg_mg" tests/gpu_cg_mg_test.cpp)
     # ~500k-cell slab, timestamped 50-iteration chunks, ≤ 2 ms/iteration gate.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
     # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device
