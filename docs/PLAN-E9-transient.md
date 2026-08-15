@@ -131,6 +131,33 @@ Verified foundation (design anchors, re-verified in this worktree at kickoff):
   explicit preset PICK (`plateMaterialForKind`) carries the new fields, so new-design documents
   are byte-identical to pre-E9 until the user touches the material control.
 
+  *Qualification 2026-08-14 (native, commit 5f76643 — accepted deviation of record).* The
+  store/document rule above STANDS and stays gated; what changed is the transient SEAM. The
+  rule's UX consequence was a user-reported MAJOR: a fresh app, a loaded design, and a design
+  preset all hold a preset REFERENCE (`{name:"Copper", k:390}`, no density/cp), so "Run
+  transient march" stayed greyed until a `Custom… → Copper` combo round-trip — the only path
+  through `plateMaterialForKind`. Resolution now happens AT USE (the `effectiveTcoolant`
+  idiom — derived, displayed, never serialized): `cryo::app::materialWithPresetThermalMass`
+  (native/libs/app/ plate_material.{hpp,cpp}) resolves a material that (a) identifies as a
+  preset via `plateMaterialKind` (name AND k) and (b) carries NEITHER field to that preset's
+  300 K catalog density/cp, applied at both march seams (`window_app.cpp` submit lambda,
+  `transient_cli.cpp` — the `lowerTransientSpec` two-seams-cannot-drift discipline) and in the
+  run-gate predicate `materialTransientCapable` (`transient_panel.cpp`). This is NOT the
+  "never silently defaults" this decision forbids: a non-preset material (`{"Weirdium",
+  k:390}`) is returned verbatim and still refuses with `TRANSIENT_MATERIAL_INCAPABLE`, and a
+  HALF-set material (exactly one of density/cp) is likewise untouched — one deliberate user
+  value is never paired with a catalog value behind the user's back. Enriching the store or
+  `AppState::plateInput()` instead was REJECTED because two byte gates pin the reference
+  semantics: `cryostudio::plate_e2e_import --check-input-vs-lower` byte-compares the
+  app-derived `PlateSimInput` against `cryo::plate::lowerDesign`'s (whose fixture
+  `validation/designs/cpu-evap-import.design.json` carries exactly `{name:"Copper", k:390}`,
+  and `lowerDesign` lives in the solver lane with no catalog knowledge), and
+  `app_state_test`'s workshop gate asserts an unedited load of `segmented-suction-v4.json`
+  re-serializes byte-equal. Steady solves are unaffected (density/cp are read only at the
+  Lane-B mass-term seam; pinned by test — a bare preset design marches byte-identically to
+  one carrying explicit values). UI: density/cp render pre-filled read-only under a preset,
+  editable under Custom with carry-over (the k-field pattern).
+
 - **D-E9-7 Design-file round-trip strictness — RESOLVED: content-preserving at the plate
   section, opaque `transientRaw` re-emitted at the native writer's key position; whole-file
   byte parity is NOT the contract.** Inspection of record (this kickoff):

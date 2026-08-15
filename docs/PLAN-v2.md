@@ -736,3 +736,18 @@ Binding text: `CLAUDE.md` / `AGENTS.md` § "Open core / closed native";
 (ovstage/ovrtx/ovui/ovstream) were evaluated for the game layer and rejected
 (NVIDIA-proprietary license, pre-release AS-IS, RTX-hardware lean, w64devkit toolchain mismatch);
 OpenUSD-the-format is kept as an optional one-way `--dump-usda` export in E11δ.
+
+## Amendment 2026-08-14 — D-E9-6 qualified: preset thermal mass resolved at the transient seam
+
+D-E9-6's store/document rule stands (defaults stay `{name:"Copper", k:390}`, no density/cp;
+new-design documents byte-identical to pre-E9), but its UX consequence was a user-reported
+MAJOR: every path except the material combo holds a preset REFERENCE, so the transient march
+stayed gated until a `Custom… → Copper` round-trip. Accepted deviation (native, 5f76643):
+a preset-identified material (name AND k, `plateMaterialKind`) carrying neither field is
+resolved to the preset's 300 K catalog density/cp AT THE TRANSIENT SEAM ONLY
+(`materialWithPresetThermalMass` / `materialTransientCapable`; both march seams + the run
+gate). Non-preset and half-set materials are untouched and still refuse
+(`TRANSIENT_MATERIAL_INCAPABLE`) — the "never silently defaults" clause survives. Store /
+`plateInput()` enrichment was rejected: `plate_e2e_import --check-input-vs-lower` and the
+workshop unedited-serialize gate byte-pin the reference semantics. Full qualification with
+gate citations: `docs/PLAN-E9-transient.md` D-E9-6.
