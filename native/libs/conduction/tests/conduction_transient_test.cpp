@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -45,7 +46,7 @@ ConductionProblem steadySlab() {
   p.nz = 4;
   p.dx = 1e-3;
   p.k = 390;
-  p.solid.assign(static_cast<size_t>(8 * 6 * 4), 1);
+  p.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(8 * 6 * 4), 1);
   p.tolerance = 1e-8;
   for (int64_t j = 0; j < 6; j++) {
     for (int64_t i = 0; i < 8; i++) {
@@ -68,13 +69,13 @@ int main() {
       p.nz = 1;
       p.dx = 1e-3;
       p.k = 390;
-      p.solid = {1};
+      p.solid = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{1});
       p.robin.push_back({0, 1000.0, 300.0});
       p.neumann.push_back({0, 2.0});
       p.tolerance = 1e-12;
       p.rhoCp = 3449600.0;  // 8960 · 385 — the copper preset product (D-E9-6)
       p.dt = 0.01;
-      p.prevT = {350.0};
+      p.prevT = std::make_shared<const std::vector<double>>(std::vector<double>{350.0});
       const ConductionSolution s = solveConduction(p, 1);
       ct::check(s.ok, "A: single-cell BE step converges", s.error);
       const double hA = 1000.0 * 1e-3 * 1e-3;
@@ -98,11 +99,26 @@ int main() {
       ConductionProblem zeroed = steadySlab();
       zeroed.rhoCp = 0.0;
       zeroed.dt = 0.0;
-      zeroed.prevT.clear();
+      zeroed.prevT.reset();  // absent form 1: NULL
       const ConductionSolution z = solveConduction(zeroed, 1);
       ct::check(ct::bitEqualF64(bare.T, z.T), "B: explicit absent-equivalents ⇒ T bit-identical");
       ct::check(z.iterations == bare.iterations && z.residual == bare.residual,
                 "B: iterations/residual identical with absent-equivalents");
+
+      // The shared big fields define ABSENT as null OR a pointer to an empty vector, and the
+      // assembly guards test `ptr && !ptr->empty()` for exactly that reason: a producer that
+      // wraps a possibly-empty buffer must land on the same code path a null does. Both
+      // directions, on both fields, against the same steady baseline.
+      ConductionProblem emptyPtrs = steadySlab();
+      emptyPtrs.rhoCp = 3449600.0;
+      emptyPtrs.dt = 0.05;
+      emptyPtrs.prevT = std::make_shared<const std::vector<double>>();     // absent form 2
+      emptyPtrs.initialT = std::make_shared<const std::vector<double>>();  // absent form 2
+      const ConductionSolution ep = solveConduction(emptyPtrs, 1);
+      ct::check(ct::bitEqualF64(bare.T, ep.T),
+                "B: pointer-to-EMPTY prevT/initialT ≡ NULL ⇒ T bit-identical");
+      ct::check(ep.iterations == bare.iterations && ep.residual == bare.residual,
+                "B: iterations/residual identical with pointer-to-empty fields");
 
       ConductionProblem noPrevT = steadySlab();
       noPrevT.rhoCp = 3449600.0;
@@ -113,7 +129,8 @@ int main() {
 
       ConductionProblem noDt = steadySlab();
       noDt.rhoCp = 3449600.0;
-      noDt.prevT.assign(static_cast<size_t>(8 * 6 * 4), 300.0);
+      noDt.prevT =
+          std::make_shared<const std::vector<double>>(static_cast<size_t>(8 * 6 * 4), 300.0);
       const ConductionSolution nd = solveConduction(noDt, 1);
       ct::check(ct::bitEqualF64(bare.T, nd.T),
                 "B: partial opt-in (rhoCp+prevT, no dt) ⇒ bit-identical steady");
@@ -121,7 +138,8 @@ int main() {
       ConductionProblem full = steadySlab();
       full.rhoCp = 3449600.0;
       full.dt = 0.05;
-      full.prevT.assign(static_cast<size_t>(8 * 6 * 4), 300.0);
+      full.prevT =
+          std::make_shared<const std::vector<double>>(static_cast<size_t>(8 * 6 * 4), 300.0);
       const ConductionSolution f = solveConduction(full, 1);
       ct::check(f.ok, "B: transient slab converges", f.error);
       ct::check(!ct::bitEqualF64(bare.T, f.T), "B: the full trio CHANGES the result (guard fires)");
@@ -146,7 +164,7 @@ int main() {
       p.nz = in.at("nz").get<int64_t>();
       p.dx = in.at("dx").get<double>();
       p.k = in.at("k").get<double>();
-      p.solid = ct::loadU8Array(in.at("solid"));
+      p.solid = std::make_shared<const std::vector<uint8_t>>(ct::loadU8Array(in.at("solid")));
       for (const auto& f : in.at("robin")) {
         p.robin.push_back(
             {f.at("cell").get<int64_t>(), f.at("h").get<double>(), f.at("Tf").get<double>()});
@@ -158,7 +176,7 @@ int main() {
       p.maxIterations = in.at("maxIterations").get<int64_t>();
       p.rhoCp = in.at("rhoCp").get<double>();
       p.dt = in.at("dt").get<double>();
-      p.prevT = ct::loadF64Array(in.at("prevT"));
+      p.prevT = std::make_shared<const std::vector<double>>(ct::loadF64Array(in.at("prevT")));
 
       const ConductionSolution s1 = solveConduction(p, 1);
       const nlohmann::json& exp = c.at("expected");

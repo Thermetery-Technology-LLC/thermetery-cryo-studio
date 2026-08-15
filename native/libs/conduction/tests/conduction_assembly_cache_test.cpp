@@ -39,12 +39,13 @@ ConductionProblem makeProblem() {
   prob.k = 390.0;
   const int64_t total = nx * ny * nz;
   const int64_t nxny = nx * ny;
-  prob.solid.assign(static_cast<size_t>(total), 1);
+  // Built mutably, then FROZEN into the problem (conduction.hpp's frozen-after-handoff rule).
+  std::vector<uint8_t> solid(static_cast<size_t>(total), 1);
 
   // Interior voids on layer 2 (fixed pattern).
   for (int64_t j = 3; j < ny - 3; j += 5) {
     for (int64_t i = 3; i < nx - 3; i += 7) {
-      prob.solid[static_cast<size_t>(i + nx * j + nxny * 2)] = 0;
+      solid[static_cast<size_t>(i + nx * j + nxny * 2)] = 0;
     }
   }
   // Isolate a 2×2 island at the -x/-y corner of the bottom layer: sever it with a void moat.
@@ -52,16 +53,17 @@ ConductionProblem makeProblem() {
     for (int64_t i = 0; i <= 2; ++i)
       if (i == 2 || j == 2)
         for (int64_t kk = 0; kk < nz; ++kk)
-          prob.solid[static_cast<size_t>(i + nx * j + nxny * kk)] = 0;
+          solid[static_cast<size_t>(i + nx * j + nxny * kk)] = 0;
 
   // Top-face Robin over every solid top cell EXCEPT the island columns (island stays uncoupled).
   for (int64_t j = 0; j < ny; ++j) {
     for (int64_t i = 0; i < nx; ++i) {
       if (i < 2 && j < 2) continue;
       const int64_t idx = i + nx * j + nxny * (nz - 1);
-      if (prob.solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
+      if (solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
     }
   }
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(std::move(solid));
   // Two Neumann sources: one on the coupled body, one ON THE ISLAND (excludedPower path).
   prob.neumann.push_back({5 + nx * 5, 180.0});
   prob.neumann.push_back({0, 20.0});
@@ -130,8 +132,9 @@ int main() {
   }
   {
     ConductionProblem p = base;
-    p.initialT.assign(static_cast<size_t>(p.nx * p.ny * p.nz), 260.0);
-    p.initialT[100] = std::numeric_limits<double>::quiet_NaN();  // non-finite entries skipped
+    std::vector<double> warm(static_cast<size_t>(p.nx * p.ny * p.nz), 260.0);
+    warm[100] = std::numeric_limits<double>::quiet_NaN();  // non-finite entries skipped
+    p.initialT = std::make_shared<const std::vector<double>>(std::move(warm));
     AssembledSystem got = cache.assemble(p);
     checkSystemsEqual(got, assemble(p), "warm start");
     check(got.nbTable.get() == a1.nbTable.get(), "warm start reuses topology");
@@ -140,7 +143,8 @@ int main() {
     ConductionProblem p = base;
     p.rhoCp = 3.4e6;
     p.dt = 0.05;
-    p.prevT.assign(static_cast<size_t>(p.nx * p.ny * p.nz), 255.0);
+    p.prevT = std::make_shared<const std::vector<double>>(
+        static_cast<size_t>(p.nx * p.ny * p.nz), 255.0);
     AssembledSystem got = cache.assemble(p);
     checkSystemsEqual(got, assemble(p), "E9 mass term");
     check(got.nbTable.get() == a1.nbTable.get(), "mass term reuses topology");
@@ -176,9 +180,28 @@ int main() {
   }
   {
     ConductionProblem p = base;
-    p.solid[static_cast<size_t>(10 + p.nx * 9 + p.nx * p.ny * 1)] = 0;
+    // The mask is frozen once shared, so a topology-moving edit forks a NEW buffer — which is
+    // exactly what a real producer does. (`base` keeps its own, unchanged.)
+    std::vector<uint8_t> moved = *base.solid;
+    moved[static_cast<size_t>(10 + p.nx * 9 + p.nx * p.ny * 1)] = 0;
+    p.solid = std::make_shared<const std::vector<uint8_t>>(std::move(moved));
     AssembledSystem got = cache.assemble(p);
     checkSystemsEqual(got, assemble(p), "solid mask moved");
+  }
+  {
+    // The CONTENT-COMPARE HIT branch: a DIFFERENT buffer carrying the SAME bytes must still
+    // hit. This is the case the pointer-identity fast path must not swallow — every steady
+    // producer (the couple/bath/flooded Picard ladders) rebuilds its mask on each solve, so
+    // their topology reuse rides entirely on this branch, not on identity.
+    AssembledSystem primed = cache.assemble(base);  // re-prime after the mask-moved miss above
+    ConductionProblem p = base;
+    p.solid = std::make_shared<const std::vector<uint8_t>>(*base.solid);  // same bytes, new buffer
+    check(p.solid.get() != base.solid.get(),
+          "content-hit case really does present a distinct buffer");
+    AssembledSystem got = cache.assemble(p);
+    checkSystemsEqual(got, assemble(p), "distinct buffer, identical mask bytes");
+    check(got.nbTable.get() == primed.nbTable.get(),
+          "identical mask bytes through a DIFFERENT pointer still HIT the topology snapshot");
   }
 
   // (4) Negative h: bit-equal via BYPASS, and the stored snapshot is NOT evicted.

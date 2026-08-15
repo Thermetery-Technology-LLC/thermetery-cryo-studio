@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -170,7 +171,7 @@ int main() {
     prob.nz = nz;
     prob.dx = dx;
     prob.k = k;
-    prob.solid = solid;
+    prob.solid = std::make_shared<const std::vector<uint8_t>>(solid);
     prob.tolerance = 1e-6;      // case does not override; matches fdm.ts default (fixture used it)
     prob.maxIterations = 5000;  // fdm.ts default
 

@@ -28,9 +28,16 @@
 //     result is a pure function of the partition and byte-identical at every width.
 // What stays SERIAL, deliberately: the component flood fill (its rSum is one running FP sum in
 // DFS pop order — re-associating it would change the bits for negative-h inputs), the active
-// renumbering (a sequential rank), and every per-FACE/per-SOURCE accumulation loop (sumHA,
-// sumHAT, hAll/hTAll, the Neumann RHS scatter), which are cross-cell FP sums in face order and
-// are O(faces) — cheap enough that the risk buys nothing.
+// renumbering (a sequential rank), and every per-FACE/per-SOURCE accumulation loop (the value
+// half's Robin walk, hAll/hTAll, the Neumann RHS scatter), which are cross-cell FP sums in face
+// order and are O(faces) — cheap enough that the risk buys nothing.
+//
+// VALUE-HALF TEMPORARIES (perf, byte-neutral). The value half used to build the per-cell Robin
+// sums into two throwaway arrays (sumHA/sumHAT) and then copy them into diag/b. It now
+// accumulates into diag/b directly — same loop, same face order, same association, ~400 MB less
+// allocation and one fewer full read+write pass per solve at 25 M active cells. The consequence
+// for anyone editing assembleValues: diag and b are LIVE ACCUMULATORS from the Robin walk
+// onward, so downstream code may only `+=` into them, never `=`.
 // ============================================================================================
 #include "assemble.hpp"
 
@@ -57,6 +64,17 @@ double sumPower(const std::vector<NeumannSource>& neumann) {
   return s;
 }
 bool isFinite(double v) { return std::isfinite(v); }
+
+/// A shared solid mask as a plain reference. `ConductionProblem::solid` is a shared frozen
+/// buffer whose NULL state is defined to read exactly like an empty mask (conduction.hpp), so
+/// every consumer below goes through here and none of them needs a null branch of its own.
+const std::vector<uint8_t>& derefSolid(const std::shared_ptr<const std::vector<uint8_t>>& p) {
+  static const std::vector<uint8_t> kNoSolid;
+  return p ? *p : kNoSolid;
+}
+const std::vector<uint8_t>& solidOf(const ConductionProblem& problem) {
+  return derefSolid(problem.solid);
+}
 }  // namespace
 
 /// Everything assembly derives from the grid shape, the solid mask, and the Robin CELL SET
@@ -67,7 +85,11 @@ struct AssemblyTopology {
   // ---- key ----
   int64_t nx{0}, ny{0}, nz{0};
   double dx{0.0};
-  std::vector<uint8_t> solid;
+  /// The caller's mask, ALIASED — not a snapshot copy. It is a frozen shared buffer
+  /// (conduction.hpp), so aliasing it is sound, it keeps the bytes alive for as long as the
+  /// snapshot needs them, and — the point — it lets topologyMatches answer by pointer identity
+  /// instead of an O(total) byte scan when the producer hands over the same buffer again.
+  std::shared_ptr<const std::vector<uint8_t>> solid;
   std::vector<int64_t> robinCells;  ///< f.cell per face, Robin order.
   std::vector<uint8_t> robinHZero;  ///< f.h·area == 0.0 per face (a VANISHED h moves topology).
   /// False ⇔ some f.h is negative or non-finite: component exclusion then depends on h
@@ -93,7 +115,7 @@ AssembledSystem earlyNoRobin(const ConductionProblem& problem) {
   sol.T.assign(static_cast<size_t>(problem.nx * problem.ny * problem.nz), kNaN);
   sol.iterations = 0;
   sol.residual = kNaN;
-  sol.excludedSolidCells = countSolid(problem.solid);
+  sol.excludedSolidCells = countSolid(solidOf(problem));
   sol.excludedPower = sumPower(problem.neumann);
   sol.error = "No Robin faces: the conduction system is singular (nothing carries heat away)";
   A.earlyOut = true;
@@ -108,7 +130,7 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
   const int64_t ny = problem.ny;
   const int64_t nz = problem.nz;
   const double dx = problem.dx;
-  const std::vector<uint8_t>& solid = problem.solid;
+  const std::vector<uint8_t>& solid = solidOf(problem);
   const std::vector<RobinFace>& robin = problem.robin;
 
   const int64_t total = nx * ny * nz;
@@ -119,7 +141,7 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
   t.ny = ny;
   t.nz = nz;
   t.dx = dx;
-  t.solid = solid;
+  t.solid = problem.solid;  // alias the frozen buffer; no ~25 MB snapshot copy per rebuild
   t.robinCells.reserve(robin.size());
   t.robinHZero.reserve(robin.size());
   const double area = dx * dx;
@@ -132,6 +154,24 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
     // fully determines the component-exclusion verdict.
     t.robinHZero.push_back(f.h * area == 0.0 ? 1 : 0);
     if (!(f.h >= 0.0)) t.cacheable = false;  // negative or NaN h
+  }
+
+  // --- degenerate mask guard -------------------------------------------------
+  // conduction.hpp defines a NULL solid mask as the "no solid cells" degenerate input, and every
+  // sweep below indexes solid[0..total) unguarded — so that documented input has to be answered
+  // here rather than read past the end of an empty vector. Any mask SHORTER than nx·ny·nz gets
+  // the same answer, for the same reason: there is no cell the sweeps could legally read.
+  //
+  // The answer is the one an all-void mask OF THE RIGHT LENGTH already produces: an all-(-1)
+  // active map, n == 0, no excluded solid cells — which sends assembleValues to its
+  // "all components excluded" early-out. BYTE-NEUTRAL for every valid input: a caller honoring
+  // the length contract has solid.size() == total and never reaches this branch (a mask LONGER
+  // than total is untouched too — the extra tail was always ignored).
+  if (solid.size() < static_cast<size_t>(total)) {
+    t.active = std::make_shared<const std::vector<int32_t>>(static_cast<size_t>(total), -1);
+    t.n = 0;
+    t.excludedSolidCells = 0;
+    return t;
   }
 
   // --- per-cell Robin accumulation -----------------------------------------
@@ -283,16 +323,26 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   const double area = dx * dx;
   const std::vector<int32_t>& active = *t.active;
 
-  // --- per-active-cell Robin accumulation ------------------------------------
-  // Face order — each cell's partial sums grow in the same order the map-based original
-  // accumulated its entry, so the doubles are bit-equal.
-  std::vector<double> sumHA(static_cast<size_t>(n), 0.0);   // m → Σ h·A
-  std::vector<double> sumHAT(static_cast<size_t>(n), 0.0);  // m → Σ h·A·Tf
+  // --- per-active-cell Robin accumulation, IN PLACE ---------------------------
+  // The Robin sums accumulate straight into the arrays that will BECOME diag and b, instead of
+  // into a pair of sumHA/sumHAT temporaries that were then read once and thrown away (~400 MB
+  // of allocation and a full extra read+write pass at 25 M active cells). Nothing about the
+  // arithmetic moves: the loop is the same deliberately SERIAL walk in Robin FACE ORDER, so
+  // every cell sees the identical addend sequence with the identical association, and the
+  // arrays start at exactly the 0.0 the temporaries did.
+  //
+  // The hazard this creates, and the invariant that answers it: from here on diag and b are
+  // LIVE accumulators. Nothing downstream may ASSIGN to them — only accumulate. The elementwise
+  // pass below folds G·deg into diag with `diag[m] = G·deg[m] + diag[m]` (a read-modify-write,
+  // not the old `= G·deg[m] + sumHA[m]`) and leaves b's running value alone; the E9 mass add
+  // and the Neumann scatter keep their exact positions in the chain after it.
+  std::vector<double> diag(static_cast<size_t>(n), 0.0);  // m → Σ h·A, then G·deg + Σ h·A (+ mC)
+  std::vector<double> b(static_cast<size_t>(n), 0.0);     // m → Σ h·A·Tf (+ mC·Tⁿ + Neumann)
   for (const auto& f : robin) {
     const int32_t m = active[static_cast<size_t>(f.cell)];
     if (m >= 0) {
-      sumHA[static_cast<size_t>(m)] += f.h * area;
-      sumHAT[static_cast<size_t>(m)] += f.h * area * f.Tf;
+      diag[static_cast<size_t>(m)] += f.h * area;
+      b[static_cast<size_t>(m)] += f.h * area * f.Tf;
     }
   }
 
@@ -305,21 +355,30 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   // character-for-character (exact-FP-parity rule).
   const double rhoCp = problem.rhoCp;
   const double dtStep = problem.dt;
+  // `prevT` is a shared frozen field whose ABSENT state is null OR a pointer to an empty vector
+  // (conduction.hpp). The `ptr && !ptr->empty()` pair keeps the D-E9-3 absent-equivalents trio
+  // exactly as it was: null and empty are indistinguishable here, so a producer wrapping a
+  // possibly-empty buffer skips the term at the same times the plain-vector version did.
   const std::vector<double>* massPrevT =
-      rhoCp > 0 && dtStep > 0 && !problem.prevT.empty() ? &problem.prevT : nullptr;
+      rhoCp > 0 && dtStep > 0 && problem.prevT && !problem.prevT->empty() ? problem.prevT.get()
+                                                                         : nullptr;
   const double mC = massPrevT ? (rhoCp * dx * dx * dx) / dtStep : 0.0;
-  std::vector<double> diag(static_cast<size_t>(n), 0.0);
-  std::vector<double> b(static_cast<size_t>(n), 0.0);
-  // PARALLEL: strictly elementwise in m — diag[m] and b[m] are written by exactly one
-  // iteration and read by none, so no term crosses a block boundary and the expression shape
-  // (and therefore every bit) is the serial one.
+  // PARALLEL: strictly elementwise in m — diag[m] and b[m] are touched by exactly one iteration
+  // and read by no other, so no term crosses a block boundary and the expression shape (and
+  // therefore every bit) is the serial one. The Robin walk above is fully sequenced before this
+  // sweep starts, so its running sums are complete when they are read here.
+  //
+  // diag's fold is a read-modify-write of the value the Robin walk left there: the sum on the
+  // right is the SAME `G·deg[m] + Σh·A` two-term add the sumHA version wrote, one addend from a
+  // register and one from memory. b is NOT reassigned — the Robin sum standing in it IS the old
+  // `b[m] = sumHAT[m]`, so the E9 mass add below (and the Neumann scatter after this block)
+  // land on the same running value, in the same order, that they always did.
   {
     BlockedFor sweep(static_cast<size_t>(n));
     sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
       for (int64_t m = static_cast<int64_t>(lo); m < static_cast<int64_t>(hi); m++) {
         diag[static_cast<size_t>(m)] =
-            G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + sumHA[static_cast<size_t>(m)];
-        b[static_cast<size_t>(m)] = sumHAT[static_cast<size_t>(m)];
+            G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + diag[static_cast<size_t>(m)];
         if (massPrevT) {
           // E9/α (D-E9-3): diag[m] += mC; b[m] += mC·Tⁿ[idx] — SPD preserved (diag grows).
           diag[static_cast<size_t>(m)] += mC;
@@ -351,8 +410,8 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   const double x0scalar = hAll > 0 ? hTAll / hAll : 0.0;
 
   std::vector<double> x0(static_cast<size_t>(n), x0scalar);
-  if (!problem.initialT.empty()) {
-    const std::vector<double>& init = problem.initialT;
+  if (problem.initialT && !problem.initialT->empty()) {  // absent ⇔ null OR empty
+    const std::vector<double>& init = *problem.initialT;
     // Active cells in ascending grid order — the original's idx sweep visited them in exactly
     // this order (m is the rank of its grid idx). PARALLEL: a per-m copy with no accumulation,
     // so the partition is invisible in the result. This is the warm-start path a transient
@@ -383,6 +442,22 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
 /// set (with the same h·area == 0 pattern, all h ≥ 0) — the exact inputs the topology half
 /// reads. The zero test is on the PRODUCT (matching the exclusion sums), so a subnormal h
 /// whose h·area underflows to 0.0 keys the same as h == 0.
+///
+/// The mask test is IDENTITY-FIRST. Both sides are frozen shared buffers, so one pointer that
+/// compares equal to the other IS the same bytes — no scan can disagree, and the O(total)
+/// compare (25 MB per solve at grid scale, on the critical path of every one of a coupled
+/// ladder's ~100 rungs and every step of a transient march) is skipped outright. Distinct
+/// pointers fall through to the byte-exact std::equal the cache has always run, so a producer
+/// that rebuilds its mask each solve gets EXACTLY its old verdict — a hit when the bytes match,
+/// a miss when they do not. Null is handled by derefSolid: null and pointer-to-empty are the
+/// same empty mask, so they agree by content even though their pointers differ.
+///
+/// DEGENERATE MASKS (null, or shorter than nx·ny·nz — buildTopology's guard) key consistently
+/// under exactly the same two tests, because the size compare is the first thing the content
+/// path does: a degenerate snapshot never matches a full-length mask and vice versa (sizes
+/// differ ⇒ miss ⇒ rebuild), two degenerate masks of equal length and bytes hit and describe the
+/// same all-excluded topology, and two degenerate masks that merely differ in bytes take a
+/// conservative miss and rebuild to the same thing. No special case is needed here.
 bool topologyMatches(const AssemblyTopology& t, const ConductionProblem& problem) {
   if (!t.cacheable) return false;
   if (problem.nx != t.nx || problem.ny != t.ny || problem.nz != t.nz || problem.dx != t.dx)
@@ -396,8 +471,11 @@ bool topologyMatches(const AssemblyTopology& t, const ConductionProblem& problem
     if (!(f.h >= 0.0)) return false;  // negative/NaN h: exclusion sums become h-dependent
     if ((f.h * area == 0.0) != (t.robinHZero[i] != 0)) return false;
   }
-  if (problem.solid.size() != t.solid.size()) return false;
-  if (!std::equal(t.solid.begin(), t.solid.end(), problem.solid.begin())) return false;
+  if (problem.solid == t.solid) return true;  // same frozen buffer ⇒ same bytes, by construction
+  const std::vector<uint8_t>& solid = solidOf(problem);
+  const std::vector<uint8_t>& tSolid = derefSolid(t.solid);
+  if (solid.size() != tSolid.size()) return false;
+  if (!std::equal(tSolid.begin(), tSolid.end(), solid.begin())) return false;
   return true;
 }
 

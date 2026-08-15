@@ -70,6 +70,12 @@ struct AssemblyTopology;
 /// negative or non-finite h makes the problem uncacheable (component exclusion sums become
 /// sign-dependent) — such solves fall through to a full assembly and never populate the cache.
 ///
+/// The snapshot ALIASES the caller's solid mask (a frozen shared buffer) instead of copying it,
+/// so the key test is identity-first: a producer that re-offers the same buffer — a transient
+/// march, a warm-started ladder — is matched by one pointer compare instead of an O(total) byte
+/// scan, and one that rebuilds its mask each solve still gets the exact content compare and
+/// therefore its exact previous verdict. See topologyMatches in assemble.cpp.
+///
 /// Thread safety: the stored snapshot swaps under a mutex; the topology/value computation runs
 /// outside it. Concurrent callers with differing topologies at worst rebuild redundantly —
 /// results are unaffected.

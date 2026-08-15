@@ -68,7 +68,7 @@ ConductionProblem column1DProblem() {
   prob.nz = N;
   prob.dx = 1e-3;
   prob.k = 390.0;
-  prob.solid.assign(static_cast<size_t>(N), 1);
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(N), 1);
   prob.robin.push_back({N - 1, 5000.0, 250.0});
   prob.neumann.push_back({0, 3.0});
   prob.tolerance = 1e-10;
@@ -84,7 +84,7 @@ ConductionProblem slabProblem() {
   prob.nz = nz;
   prob.dx = 1e-3;
   prob.k = 390.0;
-  prob.solid.assign(static_cast<size_t>(nx * ny * nz), 1);
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(nx * ny * nz), 1);
   const double perCell = 100.0 / static_cast<double>(nx * ny);
   for (int64_t j = 0; j < ny; ++j) {
     for (int64_t i = 0; i < nx; ++i) {
@@ -103,7 +103,7 @@ ConductionProblem isolatedIslandProblem() {
   prob.nz = 1;
   prob.dx = 1e-3;
   prob.k = 390.0;
-  prob.solid = {1, 0, 1};
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{1, 0, 1});
   prob.robin.push_back({0, 1000.0, 300.0});
   prob.neumann.push_back({0, 1.0});
   prob.neumann.push_back({2, 5.0});
@@ -168,7 +168,7 @@ void plateE0(vk::GpuBackend& gpu) {
   prob.nz = nz;
   prob.dx = dx;
   prob.k = k;
-  prob.solid = solid;
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(solid);
   prob.tolerance = 1e-6;
   prob.maxIterations = 5000;
   for (int64_t cell : faces.wetted) prob.robin.push_back({cell, hCoolant, Tcoolant});

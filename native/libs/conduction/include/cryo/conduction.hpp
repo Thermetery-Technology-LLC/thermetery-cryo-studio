@@ -9,6 +9,23 @@
 //   ConductionSolution ↔  fdm.ts ConductionSolution
 //   solveConduction()  ↔  fdm.ts solveConduction()  (+ an explicit threadCount)
 //
+// WHAT THE MIRROR COVERS, AND WHAT IT NO LONGER DOES. The SHAPES and the NUMBERS mirror fdm.ts
+// field for field — that is the transliteration contract and it still binds. OWNERSHIP does
+// not: the big grid-sized inputs below are native-owned `shared_ptr<const vector<...>>` where
+// the TS twin passes plain arrays, because a native transient march reuses ONE buffer across
+// every step of a march instead of copying ~200 MB per field per step. Divergence of this kind
+// needs no exception under the 2026-08-04 open-core/closed-native policy (CLAUDE.md, PLAN-v2
+// Amendment 2026-08-04) — native ships performance work on its own roadmap.
+//
+// FROZEN-AFTER-HANDOFF INVARIANT (the a1a0a9b `AssembledSystem::active/nbTable` idiom, now on
+// the input side). A buffer handed to one of the shared fields below is IMMUTABLE from that
+// moment on: `shared_ptr<const std::vector<...>>` enforces it through the pointer, and callers
+// must not retain a mutable alias to the same storage and write through it. Production code
+// therefore builds these fields through the rvalue-consuming `freezeMask`/`freezeField` helpers
+// below, which leave the caller nothing to write through. This is what lets an arbitrary number
+// of problems, solves, and AssemblyCache snapshots alias the same bytes with no defensive copy
+// and no ordering hazard.
+//
 // Everything is f64 internally (double). The solver is a matrix-free preconditioned CG on a
 // 7-point finite-volume stencil over a uniform voxel grid (uniform material k, uniform dx).
 // The CPU engine is Jacobi-preconditioned (matching fdm.ts, the tolerance-compared
@@ -50,6 +67,30 @@ struct NeumannSource {
 };
 
 // --------------------------------------------------------------------------------------------
+// Freezing a buffer into a shared big field
+// --------------------------------------------------------------------------------------------
+//
+// These are the SANCTIONED way for production code to fill ConductionProblem::solid / initialT /
+// prevT. They take an RVALUE and consume it, which is what turns the frozen-after-handoff rule
+// above from advice into something the type system helps with: the caller's vector is moved from,
+// so no writable alias to the storage survives the call. A producer that must keep its own copy
+// says so at the call site — `freezeMask(std::vector<uint8_t>(grid.solid))` — which also makes
+// the copy, and its cost, visible in the source instead of hiding inside an assignment.
+//
+// Calling std::make_shared directly is reserved for TESTS, which legitimately build masks and
+// fields in shapes these two signatures do not cover.
+
+/// Freeze a solid mask. The argument is consumed.
+inline std::shared_ptr<const std::vector<uint8_t>> freezeMask(std::vector<uint8_t>&& mask) {
+  return std::make_shared<const std::vector<uint8_t>>(std::move(mask));
+}
+
+/// Freeze a full-grid temperature field (a warm start, or Tⁿ). The argument is consumed.
+inline std::shared_ptr<const std::vector<double>> freezeField(std::vector<double>&& field) {
+  return std::make_shared<const std::vector<double>>(std::move(field));
+}
+
+// --------------------------------------------------------------------------------------------
 // Problem (mirror fdm.ts ConductionProblem)
 // --------------------------------------------------------------------------------------------
 
@@ -59,8 +100,9 @@ struct ConductionProblem {
   int64_t nz{0};
   double dx{0.0};  ///< Voxel edge length, m.
 
-  /// 1 = solid, 0 = void; length nx·ny·nz, x-fastest.
-  std::vector<uint8_t> solid;
+  /// 1 = solid, 0 = void; length nx·ny·nz, x-fastest. Shared + frozen after handoff (header
+  /// note). NULL is read exactly like an empty mask — the "no solid cells" degenerate input.
+  std::shared_ptr<const std::vector<uint8_t>> solid;
 
   double k{0.0};  ///< Thermal conductivity, W/(m·K) (uniform).
 
@@ -72,21 +114,29 @@ struct ConductionProblem {
   /// Max CG iterations, default 5000 (matches fdm.ts).
   int64_t maxIterations{5000};
 
-  /// Optional warm start: full-grid temperature field (non-finite entries ignored). Empty ⇒
-  /// the constant-field guess (E0 byte-identity). When non-empty MUST have length nx·ny·nz.
-  std::vector<double> initialT;
+  /// Optional warm start: full-grid temperature field (non-finite entries ignored). ABSENT ⇒
+  /// the constant-field guess (E0 byte-identity). When present MUST have length nx·ny·nz.
+  /// Shared + frozen after handoff (header note). ABSENT means NULL **or** a pointer to an
+  /// empty vector — the two are exactly equivalent, so a producer that used to hand over a
+  /// possibly-empty `std::vector` keeps its behavior verbatim by wrapping it as-is.
+  std::shared_ptr<const std::vector<double>> initialT;
 
   /// E9/α transient primitive (D-E9-3), mirror of fdm.ts `rhoCp?`/`dt?`/`prevT?`: volumetric
   /// heat capacity ρ·cp (J/(m³·K)), backward-Euler step (s), and Tⁿ (full grid, length
   /// nx·ny·nz, indexed like initialT). The lumped-mass term is ACTIVE iff
-  /// `rhoCp > 0 && dt > 0 && !prevT.empty()`; when active, assembly adds
+  /// `rhoCp > 0 && dt > 0 && prevT is present`; when active, assembly adds
   /// `mC = (rhoCp * dx³) / dt` to every active diagonal and `mC · prevT[idx]` to the RHS.
-  /// Defaults (0 / 0 / empty) are the absent-equivalents ⇒ the term is SKIPPED entirely and
-  /// the result is byte-identical to the steady solver. prevT PRECONDITION: finite on every
-  /// active cell (a previous solve's T qualifies).
+  /// Defaults (0 / 0 / absent) are the absent-equivalents ⇒ the term is SKIPPED entirely and
+  /// the result is byte-identical to the steady solver. As for initialT, ABSENT is NULL or a
+  /// pointer to an empty vector — `null ⇔ empty` in BOTH directions, which is what preserves
+  /// the D-E9-3 absent-equivalents trio through the ownership change. prevT PRECONDITION:
+  /// finite on every active cell (a previous solve's T qualifies).
+  ///
+  /// A transient march is expected to hand the SAME pointer to `initialT` and `prevT` (one
+  /// buffer serving both roles); nothing here requires it, and nothing here forbids it.
   double rhoCp{0.0};
   double dt{0.0};
-  std::vector<double> prevT;
+  std::shared_ptr<const std::vector<double>> prevT;
 };
 
 // --------------------------------------------------------------------------------------------

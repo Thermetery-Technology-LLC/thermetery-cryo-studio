@@ -47,21 +47,22 @@ ConductionProblem smallProblem() {
   prob.k = 390.0;
   const int64_t total = nx * ny * nz;
   const int64_t nxny = nx * ny;
-  prob.solid.assign(static_cast<size_t>(total), 1);
+  std::vector<uint8_t> solid(static_cast<size_t>(total), 1);  // frozen into `prob` below
   for (int64_t i = 2; i < 8; i++)  // void bar on the middle layer
-    prob.solid[static_cast<size_t>(i + nx * 2 + nxny * 1)] = 0;
+    solid[static_cast<size_t>(i + nx * 2 + nxny * 1)] = 0;
   // Isolated 1×1 column at (9,5): sever its in-plane links so component exclusion fires.
-  prob.solid[static_cast<size_t>(8 + nx * 5 + nxny * 0)] = 0;
-  prob.solid[static_cast<size_t>(8 + nx * 5 + nxny * 1)] = 0;
-  prob.solid[static_cast<size_t>(8 + nx * 5 + nxny * 2)] = 0;
-  prob.solid[static_cast<size_t>(9 + nx * 4 + nxny * 0)] = 0;
-  prob.solid[static_cast<size_t>(9 + nx * 4 + nxny * 1)] = 0;
-  prob.solid[static_cast<size_t>(9 + nx * 4 + nxny * 2)] = 0;
+  solid[static_cast<size_t>(8 + nx * 5 + nxny * 0)] = 0;
+  solid[static_cast<size_t>(8 + nx * 5 + nxny * 1)] = 0;
+  solid[static_cast<size_t>(8 + nx * 5 + nxny * 2)] = 0;
+  solid[static_cast<size_t>(9 + nx * 4 + nxny * 0)] = 0;
+  solid[static_cast<size_t>(9 + nx * 4 + nxny * 1)] = 0;
+  solid[static_cast<size_t>(9 + nx * 4 + nxny * 2)] = 0;
   for (int64_t j = 0; j < ny; j++)
     for (int64_t i = 0; i < nx; i++) {
       const int64_t idx = i + nx * j + nxny * (nz - 1);
-      if (prob.solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
+      if (solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
     }
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(std::move(solid));
   prob.neumann.push_back({1 + nx * 1, 5.0});
   prob.neumann.push_back({4 + nx * 3, 3.0});
   return prob;
@@ -79,12 +80,13 @@ ConductionProblem deepProblem() {
   prob.k = 390.0;
   const int64_t total = nx * ny * nz;
   const int64_t nxny = nx * ny;
-  prob.solid.assign(static_cast<size_t>(total), 1);
+  std::vector<uint8_t> solid(static_cast<size_t>(total), 1);  // frozen into `prob` below
   for (int64_t j = 3; j < 9; j += 2)  // scattered voids on two layers
     for (int64_t i = 3; i < 13; i += 3) {
-      prob.solid[static_cast<size_t>(i + nx * j + nxny * 3)] = 0;
-      prob.solid[static_cast<size_t>(i + nx * j + nxny * 5)] = 0;
+      solid[static_cast<size_t>(i + nx * j + nxny * 3)] = 0;
+      solid[static_cast<size_t>(i + nx * j + nxny * 5)] = 0;
     }
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(std::move(solid));
   for (int64_t j = 0; j < ny; j++)
     for (int64_t i = 0; i < nx; i++)
       prob.robin.push_back({i + nx * j + nxny * (nz - 1), 4200.0, 250.0});
@@ -303,7 +305,7 @@ int main() {
       prob.nz = 3;
       prob.dx = 1e-3;
       prob.k = 390.0;
-      prob.solid.assign(static_cast<size_t>(7 * 5 * 3), 1);
+      prob.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(7 * 5 * 3), 1);
       for (int64_t j = 0; j < 5; j++)
         for (int64_t i = 0; i < 7; i++) prob.robin.push_back({i + 7 * j + 35 * 2, 4200.0, 250.0});
       prob.neumann.push_back({3 + 7 * 2, 2.0});
@@ -314,7 +316,8 @@ int main() {
       ConductionProblem prob = smallProblem();  // E9 mass term rides inside diag
       prob.rhoCp = 3.4e6;
       prob.dt = 0.05;
-      prob.prevT.assign(static_cast<size_t>(prob.nx * prob.ny * prob.nz), 300.0);
+      prob.prevT = std::make_shared<const std::vector<double>>(
+          static_cast<size_t>(prob.nx * prob.ny * prob.nz), 300.0);
       runCase(prob, "transient-mass", /*minCoarseN=*/2, /*maxLevels=*/4, /*expectMinLevels=*/3);
     }
 

@@ -47,14 +47,16 @@ ConductionProblem makeProblem() {
   prob.dx = 1e-3;
   prob.k = 390.0;
   const int64_t total = nx * ny * nz;
-  prob.solid.assign(static_cast<size_t>(total), 1);
+  // The mask is built mutably here and FROZEN into the problem below — `solid` is a shared
+  // immutable buffer once handed over (conduction.hpp's frozen-after-handoff invariant).
+  std::vector<uint8_t> solid(static_cast<size_t>(total), 1);
 
   // Punch a few internal voids on an interior layer (fixed pattern) to exercise renumbering.
   const int64_t nxny = nx * ny;
   for (int64_t j = 5; j < ny - 5; j += 7) {
     for (int64_t i = 5; i < nx - 5; i += 9) {
       const int64_t idx = i + nx * j + nxny * 3;
-      prob.solid[static_cast<size_t>(idx)] = 0;
+      solid[static_cast<size_t>(idx)] = 0;
     }
   }
 
@@ -62,9 +64,10 @@ ConductionProblem makeProblem() {
   for (int64_t j = 0; j < ny; ++j) {
     for (int64_t i = 0; i < nx; ++i) {
       const int64_t idx = i + nx * j + nxny * (nz - 1);
-      if (prob.solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
+      if (solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
     }
   }
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(std::move(solid));
   // A handful of Neumann sources on the bottom layer.
   double per = 220.0 / 100.0;
   int64_t placed = 0;
@@ -92,14 +95,14 @@ ConductionProblem makeSmallProblem() {
   prob.dx = 1e-3;
   prob.k = 390.0;
   const int64_t total = nx * ny * nz;
-  prob.solid.assign(static_cast<size_t>(total), 1);
+  std::vector<uint8_t> solid(static_cast<size_t>(total), 1);  // frozen into `prob` below
 
   // Punch a few internal voids on an interior layer (fixed pattern) to exercise renumbering.
   const int64_t nxny = nx * ny;
   for (int64_t j = 5; j < ny - 5; j += 7) {
     for (int64_t i = 5; i < nx - 5; i += 9) {
       const int64_t idx = i + nx * j + nxny * 2;
-      prob.solid[static_cast<size_t>(idx)] = 0;
+      solid[static_cast<size_t>(idx)] = 0;
     }
   }
 
@@ -107,9 +110,10 @@ ConductionProblem makeSmallProblem() {
   for (int64_t j = 0; j < ny; ++j) {
     for (int64_t i = 0; i < nx; ++i) {
       const int64_t idx = i + nx * j + nxny * (nz - 1);
-      if (prob.solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
+      if (solid[static_cast<size_t>(idx)] == 1) prob.robin.push_back({idx, 4200.0, 250.0});
     }
   }
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(std::move(solid));
   // A handful of Neumann sources on the bottom layer.
   double per = 220.0 / 100.0;
   int64_t placed = 0;

@@ -397,13 +397,15 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     problem.ny = ny;
     problem.nz = nz;
     problem.dx = dx;
-    problem.solid = solid;
+    problem.solid = cc::freezeMask(std::vector<std::uint8_t>(solid));
     problem.k = input.material.k;
     problem.robin = robin;
     problem.neumann = args.neumann;
     problem.tolerance = tolerance;
     problem.maxIterations = input.maxIterations.value_or(5000);
-    problem.initialT = initialT;  // empty ⇒ constant-guess start (TS undefined)
+    // empty ⇒ constant-guess start (TS undefined); a shared pointer to an EMPTY vector is the
+    // absent-equivalent of null, so the pre-ownership behavior carries over verbatim.
+    problem.initialT = cc::freezeField(std::vector<double>(initialT));
     return backend->solve(problem, args.threadCount);
   };
 
