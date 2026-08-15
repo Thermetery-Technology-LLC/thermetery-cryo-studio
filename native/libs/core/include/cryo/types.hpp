@@ -114,7 +114,16 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 // means only LARGE solves change iterate sequence at all — every parity fixture, the 1 mm
 // ladder and the determinism rigs fall into the degenerate branch and reproduce the
 // native-0.1.1 Chebyshev bytes exactly. Audit-trail bump only; nothing regenerates.
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.2";
+// native-0.1.3 — the GPU conduction engine's TWO-TIER deterministic chunk schedule (R3,
+// 2026-08-15, CG_KERNELS.md invariant 3 amendment): 10-iteration fine chunks for the first 50
+// iterations, 50-iteration coarse chunks after, so a solve that converges within 50 iterations
+// exits within 10 of its true convergence point instead of executing a full 50. GPU-only. The
+// boundary set is a strict superset of the old multiples-of-50 set, so any solve needing > 50
+// iterations is BYTE-IDENTICAL to native-0.1.2; the ≤ 50 population (warm-started probes,
+// first-chunk convergers) moves within the existing 1e-3 K / 5e-4 parity bands.
+// CRYO_GPU_CHUNK=uniform is the one-line runtime rollback. Audit-trail bump only; the CPU
+// engine and every golden are untouched; nothing regenerates.
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.3";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)

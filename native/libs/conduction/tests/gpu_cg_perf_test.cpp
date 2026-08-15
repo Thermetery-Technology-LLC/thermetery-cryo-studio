@@ -1,13 +1,16 @@
 // ============================================================================================
 // gpu_cg_perf_test.cpp (label gpu) — the D-N6 perf gate: ≤ 2 ms per CG iteration @ ~500k
-// active cells, measured with GPU timestamp queries over whole 50-iteration chunks, warm-up
-// chunk excluded. The measured number is PRINTED (and parsed into the gate report by
+// active cells, measured with GPU timestamp queries over whole COARSE (50-iteration) chunks.
+// The measured number is PRINTED (and parsed into the gate report by
 // scripts/native/run-gpu-gates.ps1).
 //
 // Synthetic problem: a fully solid 100×100×50 slab (exactly 500,000 active unknowns), Robin
-// top face, uniform bottom load. tolerance 0.0 with maxIterations 300 ⇒ exactly 6 chunks
-// (relRes ≤ 0 needs an exactly-zero residual — no convergence exit under ANY preconditioner)
-// — 1 warm-up + 5 measured.
+// top face, uniform bottom load. tolerance 0.0 with maxIterations 300 ⇒ no convergence exit
+// under ANY preconditioner (relRes ≤ 0 needs an exactly-zero residual). Under the R3 two-tier
+// default schedule that is exactly 10 chunks — 5 fine (10 iterations each, the first 50) + 5
+// coarse (50 each) — totalling the same 300 iterations. The gate averages the COARSE chunks
+// only, identified by stats.chunkIters (never by index arithmetic): they are the bandwidth
+// measurement, and the fine prefix doubles as the warm-up the old rig excluded by hand.
 // ============================================================================================
 #include <cstdint>
 #include <cstdio>
@@ -47,7 +50,7 @@ ConductionProblem slab500k() {
                             // whatever the preconditioner (1e-12 was merely unreachable for
                             // Jacobi; Chebyshev would exit early). Any early exit fails the
                             // iterations == 300 assertion below loudly, never silently.
-  prob.maxIterations = 300; // 6 chunks of K = 50
+  prob.maxIterations = 300; // two-tier default: 5 fine (10) + 5 coarse (50) chunks
   return prob;
 }
 
@@ -69,16 +72,34 @@ int main() {
     check(sol.iterations == 300 && stats.iterations == 300,
           "exactly 300 chunk-quantized iterations ran",
           "sol=" + std::to_string(sol.iterations) + " stats=" + std::to_string(stats.iterations));
-    check(stats.chunkMs.size() == static_cast<size_t>(stats.chunks) && stats.chunks == 6,
-          "timestamped all 6 chunks",
+    // R3 two-tier default schedule: 5 fine chunks (10 iterations) then 5 coarse (50) — the
+    // schedule-shape pin for this rig; the dedicated schedule gate is gpu_cg_chunk_test.
+    check(stats.chunkMs.size() == static_cast<size_t>(stats.chunks) && stats.chunks == 10,
+          "timestamped all 10 chunks (5 fine + 5 coarse)",
           "chunks=" + std::to_string(stats.chunks) +
               " timed=" + std::to_string(stats.chunkMs.size()));
+    check(stats.chunkIters.size() == static_cast<size_t>(stats.chunks),
+          "chunkIters records every chunk",
+          "chunkIters=" + std::to_string(stats.chunkIters.size()));
+    int64_t sumIters = 0;
+    for (int64_t ci : stats.chunkIters) sumIters += ci;
+    check(sumIters == 300, "chunkIters sums to the executed count",
+          "sum=" + std::to_string(sumIters));
 
-    // Warm-up chunk excluded; mean over the remaining chunks.
+    // Mean over the COARSE chunks only (identified by chunkIters, never by index): they are
+    // the bandwidth measurement; the fine prefix is the warm-up (it runs first by schedule).
     double sum = 0.0;
-    for (size_t i = 1; i < stats.chunkMs.size(); ++i) sum += stats.chunkMs[i];
-    const double meanChunkMs = sum / static_cast<double>(stats.chunkMs.size() - 1);
-    const double msPerIter = meanChunkMs / static_cast<double>(vk::kChunkIterations);
+    int64_t coarseIters = 0;
+    size_t coarse = 0;
+    for (size_t i = 0; i < stats.chunkMs.size() && i < stats.chunkIters.size(); ++i) {
+      if (stats.chunkIters[i] == vk::kChunkIterations) {
+        sum += stats.chunkMs[i];
+        coarseIters += stats.chunkIters[i];
+        coarse++;
+      }
+    }
+    check(coarse == 5, "5 coarse chunks measured", "coarse=" + std::to_string(coarse));
+    const double msPerIter = sum / static_cast<double>(coarseIters);
 
     // Nominal per-PRECONDITIONED-iteration traffic model (bytes/cell): stencil 48 + dot1_pq 16
     // + update_xr 48 + update_p 24 + Chebyshev apply [cheb_init 24 + (k−1)·cheb_step 40 +
@@ -98,7 +119,10 @@ int main() {
 
     std::printf("[gpu] perf: chunks ms:");
     for (size_t i = 0; i < stats.chunkMs.size(); ++i)
-      std::printf(" %.3f%s", stats.chunkMs[i], i == 0 ? " (warm-up, excluded)" : "");
+      std::printf(" %.3f%s", stats.chunkMs[i],
+                  (i < stats.chunkIters.size() && stats.chunkIters[i] != vk::kChunkIterations)
+                      ? " (fine, excluded)"
+                      : "");
     std::printf("\n");
     // The achieved multigrid shape is APPENDED AFTER the "(… B/cell/iter model)" text so the
     // gate report records WHAT WAS MEASURED (0 = the preconditioner degenerated to Chebyshev on

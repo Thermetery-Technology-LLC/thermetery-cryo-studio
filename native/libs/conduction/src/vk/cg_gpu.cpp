@@ -5,10 +5,14 @@
 // "cheb" (the Chebyshev–Jacobi rollback reference, also what every degenerate/small problem
 // records) and "jacobi" (the original A/B reference).
 //
-// The engine makes ZERO CPU-side decisions inside a chunk (determinism invariant 4): one
-// command buffer holding K = 50 full CG iterations is recorded once per solve and resubmitted
-// unchanged; the only device→host traffic between chunks is the 8-byte SCAL[rr] readback that
-// feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the device.
+// The engine makes ZERO CPU-side decisions inside a chunk (determinism invariant 4): two
+// pre-recorded command buffers — a COARSE K = 50-iteration chunk and (R3, 2026-08-15) a FINE
+// K = 10-iteration chunk — are recorded once per arena and resubmitted unchanged, chosen per
+// boundary by the deterministic two-tier schedule (fine while < 50 iterations executed, coarse
+// after; a pure function of executed-iteration count + the CRYO_GPU_CHUNK construction latch,
+// never of device data). The only device→host traffic between chunks is the 8-byte SCAL[rr]
+// readback that feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the
+// device. CRYO_GPU_CHUNK=uniform latches the pre-R3 single-K=50 schedule (rollback reference).
 //
 // Sequencing (CG_KERNELS.md "Per-iteration sequencing", incl. the rz-rotation subtlety).
 // PRECOND-APPLY is mode-dependent, fixed at recording (see recordPrecondApply):
@@ -373,6 +377,110 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   if (!rejectedEnv.empty())
     backend->precondDesc_ += " (ignored CRYO_GPU_PRECOND='" + rejectedEnv + "')";
 
+  // Chunk-schedule latch (R3) — read the env EXACTLY ONCE, here, before any recording exists;
+  // the CRYO_GPU_PRECOND pattern verbatim. COMPILED DEFAULT: the two-tier schedule at
+  // fine = kFineChunkIterations / prefix = kFinePhaseIterations. The env overrides:
+  // "uniform" (the pre-R3 single-K=50 schedule — the rollback/A-B reference), "twotier"
+  // (explicitly the compiled defaults), and "twotier:fine=F,prefix=P" (the dev sweep grammar;
+  // either key may be omitted, any order, no duplicates; F in [kMinFineChunkIterations,
+  // kChunkIterations], P in [0, kMaxFinePhaseIterations]). REJECT policy: any malformed token,
+  // unknown key, duplicate, or out-of-range value rejects the WHOLE string with a loud stderr
+  // line and the compiled default — never a clamp, never partially applied.
+  {
+    bool twoTier = true;
+    int64_t fineK = kFineChunkIterations;
+    int64_t finePrefix = kFinePhaseIterations;
+    std::string rejectedChunkEnv;
+    if (const char* env = std::getenv("CRYO_GPU_CHUNK")) {
+      const std::string mode(env);
+      bool accepted = true;
+      if (mode.empty()) {
+        // Set-but-empty = unset = compiled default.
+      } else if (mode == "uniform") {
+        twoTier = false;
+      } else if (mode == "twotier") {
+        // compiled defaults, explicitly
+      } else if (mode.compare(0, 8, "twotier:") == 0) {
+        const std::string body = mode.substr(8);
+        int64_t f = fineK;
+        int64_t p = finePrefix;
+        unsigned seen = 0;
+        size_t pos = 0;
+        accepted = !body.empty();
+        while (accepted) {
+          const size_t comma = body.find(',', pos);
+          const std::string tok =
+              body.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+          const size_t eq = tok.find('=');
+          if (eq == std::string::npos || eq == 0 || eq + 1 == tok.size()) {
+            accepted = false;
+            break;
+          }
+          const std::string key = tok.substr(0, eq);
+          const std::string val = tok.substr(eq + 1);
+          int64_t iv = 0;
+          if (key == "fine") {
+            if ((seen & 1u) != 0 || !parseFullI64(val, iv) || iv < kMinFineChunkIterations ||
+                iv > kChunkIterations) {
+              accepted = false;
+              break;
+            }
+            seen |= 1u;
+            f = iv;
+          } else if (key == "prefix") {
+            if ((seen & 2u) != 0 || !parseFullI64(val, iv) || iv < 0 ||
+                iv > kMaxFinePhaseIterations) {
+              accepted = false;
+              break;
+            }
+            seen |= 2u;
+            p = iv;
+          } else {
+            accepted = false;
+            break;
+          }
+          if (comma == std::string::npos) break;
+          pos = comma + 1;
+        }
+        if (accepted) {
+          fineK = f;
+          finePrefix = p;
+        }
+      } else {
+        accepted = false;
+      }
+      if (!accepted) {
+        // A rejected value must be LOUD (the CRYO_GPU_PRECOND reject precedent): a
+        // silently-dropped rollback attempt (CRYO_GPU_CHUNK=UNIFORM, a trailing space) would
+        // run the very schedule the operator is trying to switch away from.
+        std::fprintf(stderr,
+                     "[cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='%s' (accepted: uniform |"
+                     " twotier | twotier:fine=%lld..%lld,prefix=0..%lld) — using the compiled"
+                     " default (twotier)\n",
+                     env, static_cast<long long>(kMinFineChunkIterations),
+                     static_cast<long long>(kChunkIterations),
+                     static_cast<long long>(kMaxFinePhaseIterations));
+        rejectedChunkEnv = mode;
+        twoTier = true;  // nothing partial survives a reject: back to the compiled default
+        fineK = kFineChunkIterations;
+        finePrefix = kFinePhaseIterations;
+      }
+    }
+    backend->useTwoTier_ = twoTier;
+    backend->fineK_ = fineK;
+    backend->finePrefix_ = finePrefix;
+    if (twoTier) {
+      char desc[48];
+      std::snprintf(desc, sizeof(desc), "twotier f=%lld p=%lld", static_cast<long long>(fineK),
+                    static_cast<long long>(finePrefix));
+      backend->chunkDesc_ = desc;
+    } else {
+      backend->chunkDesc_ = "uniform";
+    }
+    if (!rejectedChunkEnv.empty())
+      backend->chunkDesc_ += " (ignored CRYO_GPU_CHUNK='" + rejectedChunkEnv + "')";
+  }
+
   // One descriptor set for the context's lifetime; its kNumBindings writes are refreshed at
   // each arena build.
   VkDescriptorSetAllocateInfo ai{};
@@ -583,17 +691,27 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   }
 
   // ---- run: chunks of K iterations, convergence test ONLY at chunk boundaries ----------------
+  // R3 two-tier schedule: the next chunk's size is a PURE FUNCTION of (iterations executed so
+  // far, the construction latch) — FINE (fineK_) while it < finePrefix_, COARSE
+  // (kChunkIterations) after — so the boundary set {10,20,30,40,50,100,150,…} is a strict
+  // superset of the pre-R3 multiples-of-50 set: any solve needing > finePrefix_ iterations
+  // executes exactly the pre-R3 count (byte-identical T), while a short solve exits within
+  // fineK_ of its true convergence point instead of rounding up to 50. No device data feeds
+  // the choice; the convergence EXIT below is unchanged (the deterministic rr readback).
   int64_t it = 0;
   bool converged = false;
   bool nonFinite = false;
   while (it < maxIterations) {
-    vr = ctx.submitAndWait(ar.chunkCb);
+    const bool fine = useTwoTier_ && it < finePrefix_;
+    const int64_t k = fine ? fineK_ : kChunkIterations;
+    vr = ctx.submitAndWait(fine ? ar.chunkFineCb : ar.chunkCb);
     if (vr != VK_SUCCESS) {
       reason = "chunk submit failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
       return false;
     }
-    it += kChunkIterations;
+    it += k;
     stats_.chunks++;
+    stats_.chunkIters.push_back(k);
     if (useTimestamps) {
       uint64_t ts[2] = {0, 0};
         if (ctx_->fn().vkGetQueryPoolResults(ctx_->device(), ctx_->queryPool(), 0, 2, sizeof(ts), ts,
@@ -939,14 +1057,18 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   }
 
   // ---- command buffers (all resubmittable — recorded once per arena) -------------------------
+  // R3: the FINE chunk CB exists only when the latched schedule can ever submit it (two-tier
+  // with a non-zero prefix) — CRYO_GPU_CHUNK=uniform allocates and records nothing extra.
+  const bool wantFineCb = useTwoTier_ && finePrefix_ > 0;
   ar.initFullCb = ctx.allocCommandBuffer();
   ar.initWarmCb = ctx.allocCommandBuffer();
   ar.chunkCb = ctx.allocCommandBuffer();
+  if (wantFineCb) ar.chunkFineCb = ctx.allocCommandBuffer();
   ar.finalCb = ctx.allocCommandBuffer();
   ar.copyCb = ctx.allocCommandBuffer();
   if (ar.initFullCb == VK_NULL_HANDLE || ar.initWarmCb == VK_NULL_HANDLE ||
-      ar.chunkCb == VK_NULL_HANDLE || ar.finalCb == VK_NULL_HANDLE ||
-      ar.copyCb == VK_NULL_HANDLE) {
+      ar.chunkCb == VK_NULL_HANDLE || (wantFineCb && ar.chunkFineCb == VK_NULL_HANDLE) ||
+      ar.finalCb == VK_NULL_HANDLE || ar.copyCb == VK_NULL_HANDLE) {
     reason = "command buffer allocation failed";
     destroyArena();
     return false;
@@ -1240,29 +1362,34 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   }
 
   // ---- record: one chunk = K fixed iterations + the 8-byte rr copy-out ----------------------
-  {
-    ctx.fn().vkBeginCommandBuffer(ar.chunkCb, &beginMulti);
+  // R3: parameterized over the chunk's iteration count and recorded for BOTH chunk shapes —
+  // the coarse kChunkIterations CB always, the fine fineK_ CB when the latched schedule can
+  // submit it. The per-iteration sequence is IDENTICAL between the two (same lambda, same
+  // recordPrecondApply, same dispatch-count tripwire); only the replay count differs, so a
+  // fine chunk is bit-equivalent to the first fineK_ iterations of a coarse chunk.
+  auto recordChunk = [&](VkCommandBuffer cb, int64_t iters) {
+    ctx.fn().vkBeginCommandBuffer(cb, &beginMulti);
     if (useTimestamps) {
-        ctx.fn().vkCmdResetQueryPool(ar.chunkCb, ctx.queryPool(), 0, 2);
-      ctx.fn().vkCmdWriteTimestamp(ar.chunkCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
+      ctx.fn().vkCmdResetQueryPool(cb, ctx.queryPool(), 0, 2);
+      ctx.fn().vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
     }
-    ctx.fn().vkCmdBindDescriptorSets(ar.chunkCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
+    ctx.fn().vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
                                      0, 1, &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
-    for (int64_t k = 0; k < kChunkIterations; k++) {
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotPq, 0}, 1);
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 0, 0, 0}, 1);  // α = rz/pq
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
-      fullBarrier(ctx, ar.chunkCb);
+    for (int64_t k = 0; k < iters; k++) {
+      dispatchKernel(cb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotPq, 0}, 1);
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Scalar, CgPush{n32, 0, 0, 0}, 1);  // α = rz/pq
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
+      fullBarrier(ctx, cb);
       // z = M⁻¹r + {r·z, r·r} partials (latched mode). Every replay records the SAME sequence,
       // so the dispatch count must not move between the init CBs and any chunk iteration.
-      if (recordPrecondApply(ar.chunkCb) != ar.precondDispatches && !recordFailed) {
+      if (recordPrecondApply(cb) != ar.precondDispatches && !recordFailed) {
         recordFailed = true;
         recordReason = "internal error: precond-apply dispatch count differs between the init "
                        "and chunk command buffers";
@@ -1270,19 +1397,21 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
       // NEW rz into SCAL[0], rr into SCAL[5]; cg_scalar mode 1 must run IMMEDIATELY after —
       // it divides SCAL[0]/SCAL[1] then rotates SCAL[1] ← SCAL[0] (the contract's ordering
       // subtlety).
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 1, 0, 0}, 1);  // β + rotate
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateP, pcN, kNGroups);    // p = z + βp
-      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(cb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Scalar, CgPush{n32, 1, 0, 0}, 1);  // β + rotate
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::UpdateP, pcN, kNGroups);    // p = z + βp
+      fullBarrier(ctx, cb);
     }
     VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    ctx.fn().vkCmdCopyBuffer(ar.chunkCb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
+    ctx.fn().vkCmdCopyBuffer(cb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
     if (useTimestamps)
-      ctx.fn().vkCmdWriteTimestamp(ar.chunkCb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
-    ctx.fn().vkEndCommandBuffer(ar.chunkCb);
-  }
+      ctx.fn().vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
+    ctx.fn().vkEndCommandBuffer(cb);
+  };
+  recordChunk(ar.chunkCb, kChunkIterations);
+  if (wantFineCb) recordChunk(ar.chunkFineCb, fineK_);
   if (recordFailed) {
     reason = recordReason;
     destroyArena();
@@ -1328,9 +1457,9 @@ void GpuBackend::destroyArena() {
                        &arena_.MG_CHILD,  &arena_.MG_PARENT, &arena_.MG_INTM};
   for (GpuBuffer* b : bufs)
     if (b->buffer != VK_NULL_HANDLE) ctx.destroyBuffer(*b);
-  VkCommandBuffer all[] = {arena_.initFullCb, arena_.initWarmCb, arena_.chunkCb, arena_.finalCb,
-                           arena_.copyCb};
-  VkCommandBuffer toFree[5];
+  VkCommandBuffer all[] = {arena_.initFullCb, arena_.initWarmCb, arena_.chunkCb,
+                           arena_.chunkFineCb, arena_.finalCb, arena_.copyCb};
+  VkCommandBuffer toFree[6];
   uint32_t count = 0;
   for (VkCommandBuffer cb : all)
     if (cb != VK_NULL_HANDLE) toFree[count++] = cb;
