@@ -126,7 +126,8 @@ struct GpuSolveStats {
 };
 
 /// The concrete GPU backend. Create via makeGpuBackend(); use through ConductionBackend or
-/// directly (the gpu ctests need lastStats()).
+/// directly (the gpu ctests need lastStats(), and the R5 hierarchy-cache tests need
+/// mgHierarchyBuildCount()/forceArenaTeardownForTest()).
 class GpuBackend final : public ConductionBackend {
  public:
   ~GpuBackend() override;
@@ -151,6 +152,21 @@ class GpuBackend final : public ConductionBackend {
 
   const GpuSolveStats& lastStats() const { return stats_; }
   const CgContext& context() const { return *ctx_; }
+
+  /// R5 diagnostic-only counter: how many times THIS backend has actually invoked
+  /// buildMgHierarchy() (mg_hierarchy.hpp), as opposed to reusing mgHierarchyCache_ on a
+  /// same-topology hit. Never read by production code and never touches the iterate sequence —
+  /// it exists so the cache-hit tests can assert "reused, not rebuilt" by counting instead of
+  /// timing. Persists across solves (unlike GpuSolveStats, which solve() resets every call): it
+  /// counts backend-lifetime builds, matching mgHierarchyCache_'s own backend-lifetime scope.
+  int64_t mgHierarchyBuildCount() const { return mgHierarchyBuilds_; }
+
+  /// Test-only: tears the DeviceArena down exactly like destroyArena() does after an internal
+  /// device failure (see DeviceArena's doc comment and solve()'s catch path), WITHOUT touching
+  /// asmCache_ or the hierarchy cache below — so a test can force the "arena rebuilt, topology
+  /// unchanged" scenario the R5 hierarchy cache exists for. No production caller needs this:
+  /// every real teardown site already reaches destroyArena() as part of a larger failure path.
+  void forceArenaTeardownForTest() { destroyArena(); }
 
  private:
   friend std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::string& spvDir);
@@ -183,10 +199,14 @@ class GpuBackend final : public ConductionBackend {
     GpuBuffer CHEB;  ///< binding 10 — the Chebyshev recurrence's ping-pong partner of Z.
     GpuBuffer upStaging, rrStaging, xStaging;
 
-    // ---- multigrid (design §6) — built with the arena, keyed by the SAME topoTag, torn down
-    // with it. Present only when the `mg` mode is latched; `mgActive` additionally requires the
+    // ---- multigrid (design §6) — POPULATED with the arena, keyed by the SAME topoTag, torn
+    // down with it (destroyArena() resets this to an empty MgHierarchy{} along with everything
+    // else). Present only when the `mg` mode is latched; `mgActive` additionally requires the
     // hierarchy to have produced at least one coarse level (the degenerate rule of §2: c = 0
-    // allocates NO pools and records the plain Chebyshev apply instead).
+    // allocates NO pools and records the plain Chebyshev apply instead). R5: "populated", not
+    // "built" — ensureArena() fills this either by calling buildMgHierarchy() or by copying
+    // GpuBackend::mgHierarchyCache_ on a same-topology hit; either way the bytes are identical
+    // (mgHierarchyCache_'s doc comment covers the cache itself).
     MgHierarchy mgHierarchy;
     /// Per-level ELEMENT base in the pools that span l ≥ 1 (MG_R/Z/T/DIAG/INTM, and ×6 for
     /// MG_NB/MG_MULT, ×8 for MG_CHILD — the kernels do that scaling). Indexed by level;
@@ -212,7 +232,9 @@ class GpuBackend final : public ConductionBackend {
   };
   /// Build iff tag/n moved. Takes the problem because the multigrid hierarchy is a function of
   /// the GRID DIMS as well as the assembled graph (design §2 coarsens the grid, not the graph
-  /// numbering) — and the arena is the hierarchy's owner/cache.
+  /// numbering) — the arena is the hierarchy's OWNER for the life of the arena (ar.mgHierarchy
+  /// is what recordPrecondApply reads), but not its only source: a rebuild first consults
+  /// mgHierarchyCache_ below, which can outlive several arena rebuilds of the same topology.
   bool ensureArena(const AssembledSystem& A, const ConductionProblem& problem,
                    std::string& reason);
   void destroyArena();
@@ -224,6 +246,27 @@ class GpuBackend final : public ConductionBackend {
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
   DeviceArena arena_;
   bool arenaFreshlyBuilt_{false};  ///< this solve must use initFullCb (NB not yet uploaded).
+
+  /// R5 perf: the multigrid hierarchy cache, kept SEPARATE from DeviceArena on purpose.
+  /// buildMgHierarchy() measured 78.7 ms at coupled-benchmark scale (1,484,800 active cells)
+  /// and is a pure function of (grid dims, active map, nbTable, mgMinCoarseN_, mgLevelCap_)
+  /// alone — see mg_hierarchy.hpp — so it must not be recomputed just because DeviceArena was
+  /// torn down for a reason that had nothing to do with the topology (a solve-time device
+  /// failure, a buffer-allocation failure — destroyArena()'s callers in solve() and ensureArena()
+  /// itself tear the WHOLE arena down, hierarchy included, for exactly those reasons). Keyed
+  /// EXACTLY like DeviceArena::topoTag: A.nbTable's identity — the same aliased pointer
+  /// AssemblyCache hands back on every hit of ITS topology cache, whether that hit matched by
+  /// pointer or by content (assemble.cpp's topologyMatches) — so a topology-cache hit always
+  /// implies a hierarchy-cache hit here too. Single-entry, mirroring AssemblyCache's own
+  /// one-slot design. mgMinCoarseN_/mgLevelCap_ are latched once at construction and never
+  /// change for the life of this backend, so they are not part of the key; mgHierarchyTagN_ is
+  /// redundant with the tag's identity (a given topology object always carries the same n — see
+  /// assemble.cpp) but is checked anyway, matching DeviceArena::topoTag's own identity-AND-n
+  /// check in ensureArena().
+  std::shared_ptr<const std::vector<int32_t>> mgHierarchyTag_;
+  int64_t mgHierarchyTagN_{0};
+  std::shared_ptr<const MgHierarchy> mgHierarchyCache_;
+  int64_t mgHierarchyBuilds_{0};  ///< diagnostic; see mgHierarchyBuildCount().
 
   /// Preconditioner mode, latched ONCE in makeGpuBackend() from CRYO_GPU_PRECOND ("jacobi" |
   /// "cheb" | "cheb:k=K,alpha=A" | "mg" | "mg:…") — arena recording reads only these members,

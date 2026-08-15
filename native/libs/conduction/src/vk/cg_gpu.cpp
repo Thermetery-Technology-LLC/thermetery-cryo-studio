@@ -676,13 +676,29 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   }
 
   // ---- multigrid hierarchy + pooled device buffers (design §2/§6) -----------------------------
-  // Built HERE so it shares the arena's topoTag lifetime exactly (the hierarchy is a pure
-  // function of the same topology snapshot). c = 0 is the DEGENERATE case: no pools, no
-  // descriptor writes for bindings 11..20, and recordPrecondApply falls back to the plain
-  // Chebyshev apply at the compiled defaults.
+  // R5 cache check FIRST: buildMgHierarchy() is a pure function of (dims, active, nbTable,
+  // mgMinCoarseN_, mgLevelCap_) — see mg_hierarchy.hpp — and mgMinCoarseN_/mgLevelCap_ are
+  // latched at construction, so A.nbTable's identity alone is a sound key (mirrors
+  // DeviceArena::topoTag's own identity check above). A hit means SOME earlier arena of this
+  // exact topology already paid the ~79 ms build cost and this rebuild — triggered by a reason
+  // that had nothing to do with the topology (a solve-time device failure, an allocation
+  // failure) — does not have to pay it again. A miss (genuinely new topology, or the first
+  // arena ever) builds and refreshes the cache. Either way ar.mgHierarchy ends up holding the
+  // identical bytes a fresh build would have produced, so nothing downstream (recording,
+  // descriptor writes, the topology upload) can tell which path ran. c = 0 is the DEGENERATE
+  // case: no pools, no descriptor writes for bindings 11..20, and recordPrecondApply falls back
+  // to the plain Chebyshev apply at the compiled defaults.
   if (useMg_) {
-    ar.mgHierarchy = buildMgHierarchy(problem.nx, problem.ny, problem.nz, *A.active, *A.nbTable,
-                                      A.n, mgMinCoarseN_, mgLevelCap_);
+    if (mgHierarchyCache_ && mgHierarchyTag_ == A.nbTable && mgHierarchyTagN_ == A.n) {
+      ar.mgHierarchy = *mgHierarchyCache_;  // cache hit — copy, no recompute
+    } else {
+      ar.mgHierarchy = buildMgHierarchy(problem.nx, problem.ny, problem.nz, *A.active,
+                                        *A.nbTable, A.n, mgMinCoarseN_, mgLevelCap_);
+      mgHierarchyTag_ = A.nbTable;
+      mgHierarchyTagN_ = A.n;
+      mgHierarchyCache_ = std::make_shared<const MgHierarchy>(ar.mgHierarchy);
+      mgHierarchyBuilds_++;
+    }
     ar.mgActive = ar.mgHierarchy.levels.size() >= 2;
     // DEGENERATE disclosure (design §2): describe() is built at construction and cannot know
     // the achieved level count, so the c = 0 outcome is recorded HERE, at arena-build time, in

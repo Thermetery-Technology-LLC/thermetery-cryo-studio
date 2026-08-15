@@ -3,10 +3,13 @@
 // (docs/design/gpu-multigrid-preconditioner.md §2–3). GPU-preconditioner support only: the
 // CPU engine never reads any of this, and nothing here touches assemble.cpp or the
 // AssemblyCache — the hierarchy is a pure function of (grid dims, active map, nbTable), built
-// by the GPU backend per topology snapshot and cached alongside its DeviceArena. (This
-// SUPERSEDES the earlier plan phrasing "coarse hierarchy in AssemblyTopology": the hierarchy
-// deliberately lives OUTSIDE the assembly snapshot so the cpu::conduction_assembly_cache
-// byte-identity gate cannot see it.)
+// by the GPU backend per topology snapshot. (This SUPERSEDES the earlier plan phrasing "coarse
+// hierarchy in AssemblyTopology": the hierarchy deliberately lives OUTSIDE the assembly
+// snapshot so the cpu::conduction_assembly_cache byte-identity gate cannot see it.)
+// R5 (perf): the GPU backend caches the built hierarchy keyed on the topology snapshot's
+// identity (the same A.nbTable pointer AssemblyCache aliases out of its topo_), SEPARATELY from
+// its DeviceArena — a topology-cache hit therefore implies a hierarchy-cache hit even across an
+// arena rebuild that had nothing to do with the topology (cg_gpu.hpp's mgHierarchyCache_).
 //
 // Coarsening is masked FULL 2×2×2 (all axes halve — the design-review outcome: x/y-only
 // semi-coarsening makes coarse operators progressively z-dominant, w_z/w_xy = 2^l, and pushes

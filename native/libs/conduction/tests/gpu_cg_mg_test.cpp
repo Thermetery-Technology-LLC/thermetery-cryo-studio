@@ -460,5 +460,59 @@ int main(int argc, char** argv) {
           "degenerate mg rerun residualHistory byte-identical");
   }
 
+  // (8) R5 MG HIERARCHY CACHE (docs/design/gpu-multigrid-preconditioner.md §6). buildMgHierarchy
+  // measured 78.7 ms at coupled-benchmark scale (1,484,800 active cells) and is a PURE function
+  // of the topology alone (mg_hierarchy.hpp) — it must not re-run just because DeviceArena was
+  // torn down for a reason unrelated to the topology (a solve-time device failure, a buffer-
+  // allocation failure — destroyArena()'s callers list both). A fresh, dedicated backend keeps
+  // this block independent of the arena/topology history the earlier sections left behind.
+  // mgHierarchyBuildCount() is diagnostic-only (never touches the iterate sequence, the recorded
+  // command buffers, or any device state) and counts actual buildMgHierarchy() calls, so "reused"
+  // vs "rebuilt" is observed directly instead of timed.
+  {
+    std::unique_ptr<vk::GpuBackend> cache = makeWithPrecond("mg");
+    const ConductionSolution fresh = cache->solve(prob, 0);
+    check(fresh.ok && cache->fallbackReason().empty(), "cache-test mg solve ran on device",
+          cache->fallbackReason() + fresh.error);
+    check(cache->mgHierarchyBuildCount() == 1,
+          "first solve of a topology builds the hierarchy exactly once",
+          std::to_string(cache->mgHierarchyBuildCount()));
+
+    // Tear the arena down WITHOUT touching the topology (asmCache_'s stored snapshot, and the
+    // A.nbTable/A.active it aliases out, are entirely untouched) — exactly what solve() does
+    // after an internal device failure. The next same-topology solve must rebuild the
+    // DeviceArena's buffers/descriptors/command buffers (there is no caching those — Vulkan
+    // objects do not survive destroyArena()) but should REUSE the cached hierarchy: that reuse
+    // is the R5 win.
+    cache->forceArenaTeardownForTest();
+    const ConductionSolution hit = cache->solve(prob, 0);
+    check(hit.ok && cache->fallbackReason().empty(),
+          "post-teardown same-topology solve still runs on device",
+          cache->fallbackReason() + hit.error);
+    check(cache->mgHierarchyBuildCount() == 1,
+          "post-teardown same-topology solve reuses the cached hierarchy (no rebuild)",
+          std::to_string(cache->mgHierarchyBuildCount()));
+    check(bytesEqual(fresh.T, hit.T, "hit-path solve T[]"),
+          "hit-path (cached-hierarchy) solve is byte-identical to the fresh-build solve");
+    check(bytesEqual(fresh.residualHistory, hit.residualHistory, "hit-path residualHistory"),
+          "hit-path residualHistory byte-identical to the fresh-build solve");
+    check(fresh.iterations == hit.iterations, "hit-path iteration count identical");
+    const vk::GpuSolveStats& hitSt = cache->lastStats();
+    check(hitSt.mgLevels == st.mgLevels && hitSt.mgLevelN == st.mgLevelN,
+          "hit-path hierarchy shape identical to the shipped-shape hierarchy (c=2)",
+          "levels=" + std::to_string(hitSt.mgLevels));
+
+    // A genuinely DIFFERENT topology (tinySlab, degenerate c=0) must still rebuild — proves this
+    // is a real cache keyed on identity, not a latch that always hits.
+    const ConductionSolution other = cache->solve(tinySlab(), 0);
+    check(other.ok, "different-topology solve on the cache-test backend succeeds", other.error);
+    check(cache->mgHierarchyBuildCount() == 2,
+          "a genuinely different topology rebuilds the hierarchy",
+          std::to_string(cache->mgHierarchyBuildCount()));
+    std::printf("[gpu] mg hierarchy cache: builds=%lld over 3 solves (fresh, post-teardown hit, "
+                "different topology)\n",
+                static_cast<long long>(cache->mgHierarchyBuildCount()));
+  }
+
   return exitCode();
 }
