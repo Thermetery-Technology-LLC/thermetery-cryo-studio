@@ -1,5 +1,36 @@
 // ============================================================================================
-// transient_step.cpp — owned per-step transient load vector and backward-Euler solve assembly.
+// transient_step.cpp — the march-owned backward-Euler load vector and ConductionProblem.
+//
+// BUFFER REUSE — the proof that authorizes it. This file used to refuse to reuse anything
+// ("no buffer-reuse claim is made without an end-to-end byte-equivalence proof through every
+// backend's ConductionProblem ownership path"), and rebuilt a whole ConductionProblem — mask,
+// warm start, and Tⁿ — from scratch on every step. That proof now exists:
+//
+//   * OWNERSHIP. `solid`/`initialT`/`prevT` are `shared_ptr<const std::vector<...>>` and are
+//     FROZEN AFTER HANDOFF (cryo/conduction.hpp). assemble.cpp is their only consumer; it
+//     reads them inside assembly and neither backend retains a pointer into them past solve()
+//     (the CPU engine copies into the assembled system; the GPU engine uploads and keeps only
+//     device buffers). So a buffer shared by many problems cannot be observed changing, and a
+//     problem reused across steps cannot carry stale state — every field a step reads is
+//     rewritten by that step.
+//   * VALUES. The reused Neumann vector is cleared and refilled in the same track/cell order,
+//     so assembly's face-order accumulation sees the identical addend sequence. Sharing ONE Tⁿ
+//     buffer between `initialT` and `prevT` is a refcount where there were two copies of the
+//     same bytes: the two fields are read independently and never compared, so the assembled
+//     diag/b/x0 are bit-identical either way.
+//   * EVIDENCE. Dump-SHA matrix (the a14a232 protocol) against a pre-change binary:
+//     --dump-transient-json (plate-e9-transient-gpu + --plate-use-sample), --dump-plate-json
+//     and --dump-3d, each across CRYO_HOST_THREADS ∈ {1,3,20,unset} × backends {cpu,gpu} —
+//     every leg byte-identical, including the GPU steady dump and the GPU transient's
+//     ring-vs-re-march verdict. Gates: plate::transient (replay 1v4, ring-vs-re-march, cancel,
+//     pool, gamma bitwise), cryostudio::transient_cli and ::transient_cli_gpu (the N-5 ring
+//     gate), cryostudio::transient_golden, cpu::conduction_{transient,anchor,determinism,
+//     golden,assembly_cache}, the gpu_cg_* suites, every steady plate/coupled golden, and
+//     cryoparity. Recorded in the dated PLAN-v2 amendment for this change set.
+//
+// What is still deliberately NOT reused: the per-step StepOutcome's solution field, which the
+// march moves onward into its own shared chain (see transient.cpp), and the Robin set, which
+// only a macro-window boundary may replace.
 // ============================================================================================
 #include "transient_step.hpp"
 
@@ -26,41 +57,40 @@ void buildStepLoads(const simprep::PreparedPlate& prep,
   }
 }
 
-StepOutcome solveStep(const TransientSchedule& schedule, const simprep::PreparedPlate& prep,
-                      const std::vector<const PowerProfile*>& trackProfile, double k,
-                      double tolerance, int64_t maxIterations,
-                      const std::vector<cc::RobinFace>& robin, double rhoCp,
-                      cc::ConductionBackend* backend, int threadCount, int64_t stepIndex,
-                      const std::vector<double>& prevT) {
+StepSolver::StepSolver(const VoxelGrid& grid, double k, double tolerance, int64_t maxIterations,
+                       double rhoCp, cc::ConductionBackend* backend, int threadCount)
+    : backend_(backend), threadCount_(threadCount) {
+  problem_.nx = grid.nx;
+  problem_.ny = grid.ny;
+  problem_.nz = grid.nz;
+  problem_.dx = grid.dx;
+  // ONE mask copy for the whole march, frozen from here on. As a side effect the backend's
+  // AssemblyCache now sees the same pointer on every step and matches it by identity instead
+  // of re-scanning the mask (assemble.cpp topologyMatches).
+  problem_.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
+  problem_.k = k;
+  problem_.tolerance = tolerance;
+  problem_.maxIterations = maxIterations;
+  problem_.rhoCp = rhoCp;
+}
+
+void StepSolver::setRobin(const std::vector<cc::RobinFace>& robin) { problem_.robin = robin; }
+
+StepOutcome StepSolver::step(const TransientSchedule& schedule,
+                             const simprep::PreparedPlate& prep,
+                             const std::vector<const PowerProfile*>& trackProfile,
+                             int64_t stepIndex,
+                             const std::shared_ptr<const std::vector<double>>& prevT) {
   StepOutcome outcome;
   outcome.tS = schedule.timeS[static_cast<std::size_t>(stepIndex - 1)];
   const double previousTime =
       stepIndex >= 2 ? schedule.timeS[static_cast<std::size_t>(stepIndex - 2)] : 0.0;
   outcome.dtS = outcome.tS - previousTime;
-  // Intentionally a fresh vector: no buffer-reuse claim is made without an end-to-end
-  // byte-equivalence proof through every backend's ConductionProblem ownership path.
-  std::vector<cc::NeumannSource> neumann;
-  buildStepLoads(prep, trackProfile, outcome.tS, neumann, outcome.appliedW);
-  const VoxelGrid& grid = prep.grid();
-  cc::ConductionProblem problem;
-  problem.nx = grid.nx;
-  problem.ny = grid.ny;
-  problem.nz = grid.nz;
-  problem.dx = grid.dx;
-  problem.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
-  problem.k = k;
-  problem.robin = robin;
-  problem.neumann = std::move(neumann);
-  problem.tolerance = tolerance;
-  problem.maxIterations = maxIterations;
-  // C1 is plumbing only: these stay the two independent copies the plain-vector version made.
-  // Collapsing them onto ONE shared buffer (and hoisting the solid mask out of the per-step
-  // problem entirely) is the march restructure, not the type change.
-  problem.initialT = std::make_shared<const std::vector<double>>(prevT);  // warm start from Tⁿ
-  problem.rhoCp = rhoCp;
-  problem.dt = outcome.dtS;
-  problem.prevT = std::make_shared<const std::vector<double>>(prevT);  // D-E9-3 mass-term Tⁿ
-  outcome.sol = backend->solve(problem, threadCount);
+  buildStepLoads(prep, trackProfile, outcome.tS, problem_.neumann, outcome.appliedW);
+  problem_.dt = outcome.dtS;
+  problem_.initialT = prevT;  // warm start from Tⁿ
+  problem_.prevT = prevT;     // the D-E9-3 mass-term Tⁿ — the SAME buffer, held by refcount
+  outcome.sol = backend_->solve(problem_, threadCount_);
   return outcome;
 }
 

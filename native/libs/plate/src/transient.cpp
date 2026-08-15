@@ -614,7 +614,6 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   double peakTrack = std::isfinite(R.peakTjK) ? R.peakTjK : qnan();
   double peakTmaxFallback = R.TmaxK[0];
   int64_t peakStep = 0;
-  std::vector<double> peakField = ctx.seedSol.T;  // the keepPeak side buffer
 
   // --- keyframe plan + ring ------------------------------------------------------------------
   const std::vector<uint8_t> keep =
@@ -622,18 +621,32 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   R.keyframes.push_back({0, 0.0, ctx.seedSol.T});
 
   // --- the march -----------------------------------------------------------------------------
-  std::vector<double> prevT = ctx.seedSol.T;
+  // OWNERSHIP INVARIANT held across the whole loop: `prevTShared` OWNS the bytes `lastSol.T`
+  // carries, and lastSol.T is left moved-from. Every in-loop reader of "the field of the last
+  // completed step" therefore reads *prevTShared — the SAME bytes lastSol.T used to hand them —
+  // and the uniform post-loop restore puts them back into lastSol.T for finalizeResult. That
+  // restore covers all four exits (horizon reached, cancel, step non-convergence, pool-advance
+  // failure) with one statement, so no path can reach finalize with a moved-from field.
+  //
+  // The seed field is thereby shared instead of copied three ways: `peakShared` starts as an
+  // ALIAS of it (the keepPeak side buffer materializes at most once, at ring insertion) and the
+  // per-step warm start / Tⁿ pair is one refcounted buffer. Only the ring keyframe below still
+  // takes its own copy, because the ring outlives the chain.
+  cc::ConductionSolution lastSol = ctx.seedSol;  // the finalize target
+  auto prevTShared = std::make_shared<const std::vector<double>>(std::move(lastSol.T));
+  std::shared_ptr<const std::vector<double>> peakShared = prevTShared;
   double lastCompletedT = 0.0;
   int64_t lastCompletedStep = 0;
   double lastAppliedW = ctx.seedAppliedW;
-  cc::ConductionSolution lastSol = ctx.seedSol;  // the finalize target
   bool failed = false;
+
+  transient_detail::StepSolver solver(grid, ctx.k, ctx.tolerance, ctx.maxIterations, ctx.rhoCp,
+                                      be, threadCount);
+  solver.setRobin(ctx.frozenRobin);
 
   for (int64_t s = 1; s <= N; ++s) {
     transient_detail::StepOutcome o =
-        transient_detail::solveStep(ctx.schedule, ctx.prep, ctx.trackProfile, ctx.k,
-                                    ctx.tolerance, ctx.maxIterations, ctx.frozenRobin, ctx.rhoCp,
-                                    be, threadCount, s, prevT);
+        solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared);
     if (!o.sol.ok) {
       const std::string msg =
           "transient: step " + std::to_string(s) + " (t = " + std::to_string(o.tS) +
@@ -656,8 +669,11 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     }
     led.qOutW = qOut;
     double dStored = 0;
+    // Tⁿ for this step — still the PREVIOUS step's field: prevTShared is not advanced until
+    // after every reader below. (Deliberately serial: one running FP sum in index order.)
+    const std::vector<double>& prevField = *prevTShared;
     for (int64_t i = 0; i < totalCells; ++i) {
-      const double tn = prevT[static_cast<std::size_t>(i)];
+      const double tn = prevField[static_cast<std::size_t>(i)];
       const double tn1 = o.sol.T[static_cast<std::size_t>(i)];
       if (std::isfinite(tn) && std::isfinite(tn1)) dStored += ctx.rhoCp * cellVol * (tn1 - tn);
     }
@@ -689,10 +705,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
         newPeak = true;
       }
     }
-    if (newPeak) {
-      peakStep = s;
-      if (spec.frames.keepPeak) peakField = o.sol.T;
-    }
+    if (newPeak) peakStep = s;
 
     if (keep[static_cast<std::size_t>(s)]) R.keyframes.push_back({s, o.tS, o.sol.T});
 
@@ -700,6 +713,13 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     lastCompletedStep = s;
     lastAppliedW = o.appliedW;
     lastSol = std::move(o.sol);
+    // Re-establish the invariant: prevTShared takes ownership of the field lastSol just
+    // received, leaving lastSol.T moved-from until the post-loop restore. Everything after this
+    // point in the iteration reads *prevTShared, which is the same storage lastSol.T held.
+    prevTShared = std::make_shared<const std::vector<double>>(std::move(lastSol.T));
+    // keepPeak becomes an ALIAS of the winning step's field instead of a 204 MB side copy per
+    // new peak; it materializes at most once, below, if the ring does not already carry it.
+    if (newPeak && spec.frames.keepPeak) peakShared = prevTShared;
 
     // E9/β: pool state advances at macro boundaries (D-E9β-3/4), AFTER the step's row is
     // recorded (rows carry window-start states) and BEFORE the cancel poll (a cancelled march
@@ -707,13 +727,16 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     if (poolDynamic && ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1) {
       std::string perr;
       const char* pcode = "TRANSIENT_POOL_RANGE";
-      if (!transient_detail::advancePoolRuntime(dp, *poolBindings, s, o.tS, lastSol.T, perr,
+      if (!transient_detail::advancePoolRuntime(dp, *poolBindings, s, o.tS, *prevTShared, perr,
                                                 pcode)) {
         ctx.warnings.push_back(W(pcode, WarningSeverity::Critical, perr));
         R.error = perr;
         failed = true;
         break;
       }
+      // The advance REBUILDS ctx.frozenRobin for the new window — hand it to the solver, whose
+      // problem holds the previous window's set.
+      solver.setRobin(ctx.frozenRobin);
     }
 
     if (perStep) {
@@ -726,12 +749,16 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
       sc.chfRatio = R.chfRatio.back();
       if (!perStep(s, N, o.tS, sc)) {
         R.cancelled = true;
-        prevT = lastSol.T;  // keep buffers coherent (unused after the break)
         break;
       }
     }
-    prevT = lastSol.T;
   }
+  // UNIFORM RESTORE — the one statement that covers every exit. On the horizon, cancel and
+  // pool-failure paths prevTShared holds the field of the step lastSol carries; on the
+  // step-failure path lastSol is still the PREVIOUS step's solution and prevTShared holds
+  // exactly that step's field (moved out on the previous iteration). Before the loop it holds
+  // the seed field, which is what an N == 0 march must finalize on.
+  lastSol.T = *prevTShared;
 
   // --- peak keyframe insertion (reserved slot) -----------------------------------------------
   if (spec.frames.keepPeak && peakStep > 0) {
@@ -739,7 +766,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     for (const auto& kf : R.keyframes) present = present || kf.stepIndex == peakStep;
     if (!present) {
       const double tPk = ctx.schedule.timeS[static_cast<std::size_t>(peakStep - 1)];
-      TransientKeyframe kf{peakStep, tPk, std::move(peakField)};
+      TransientKeyframe kf{peakStep, tPk, *peakShared};  // the one materialization
       const auto at = std::lower_bound(
           R.keyframes.begin(), R.keyframes.end(), kf,
           [](const TransientKeyframe& x, const TransientKeyframe& y) {
@@ -999,23 +1026,28 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
     return true;
   };
 
-  std::vector<double> prevT = base->T;
+  // The same shared chain the march runs: each step's field is handed to the next step by
+  // refcount rather than copied into a `prevT` vector, and the step the caller asked for is
+  // MOVED straight out of its StepOutcome.
+  auto prevTShared = std::make_shared<const std::vector<double>>(base->T);
   if (poolDynamic && base->stepIndex > 0) {
-    if (!rebuildAt(base->stepIndex, prevT)) return {};
+    if (!rebuildAt(base->stepIndex, *prevTShared)) return {};
   }
+  transient_detail::StepSolver solver(ctx.prep.grid(), ctx.k, ctx.tolerance, ctx.maxIterations,
+                                      ctx.rhoCp, be, threadCount);
+  solver.setRobin(ctx.frozenRobin);
   for (int64_t s = base->stepIndex + 1; s <= k; ++s) {
     transient_detail::StepOutcome o =
-        transient_detail::solveStep(ctx.schedule, ctx.prep, ctx.trackProfile, ctx.k,
-                                    ctx.tolerance, ctx.maxIterations, ctx.frozenRobin, ctx.rhoCp,
-                                    be, threadCount, s, prevT);
+        solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared);
     if (!o.sol.ok) return {};
-    prevT = std::move(o.sol.T);
-    if (poolDynamic && s < k &&
-        ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1) {
-      if (!rebuildAt(s, prevT)) return {};
+    if (s == k) return std::move(o.sol.T);  // the answer — no chain link needed
+    prevTShared = std::make_shared<const std::vector<double>>(std::move(o.sol.T));
+    if (poolDynamic && ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1) {
+      if (!rebuildAt(s, *prevTShared)) return {};
+      solver.setRobin(ctx.frozenRobin);  // the rebuilt window BC
     }
   }
-  return prevT;
+  return *prevTShared;
 }
 
 }  // namespace cryo::plate

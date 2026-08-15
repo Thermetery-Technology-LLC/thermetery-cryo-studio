@@ -2,9 +2,11 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "cryo/plate/transient.hpp"
+#include "cryo/plate/voxelize.hpp"
 #include "simulate_prep.hpp"
 
 namespace cryo::plate::transient_detail {
@@ -18,17 +20,47 @@ struct StepOutcome {
   double tS{0};
 };
 
-/// The vector intentionally remains per-step-owned: changing its allocation/reuse lifetime
-/// needs a byte-equivalence proof for the backend and is not part of this structural split.
+/// Rebuild the step's Neumann loads IN PLACE — cleared, then refilled track by track, cell by
+/// cell, in the same order — and report the total applied power. Reusing a caller's buffer
+/// reuses its CAPACITY only: every element is rewritten from scratch, so what assembly reads is
+/// element-for-element what a freshly built vector would have carried.
 void buildStepLoads(const simprep::PreparedPlate& prep,
                     const std::vector<const PowerProfile*>& trackProfile, double tS,
                     std::vector<cc::NeumannSource>& neumann, double& appliedW);
 
-StepOutcome solveStep(const TransientSchedule& schedule, const simprep::PreparedPlate& prep,
-                      const std::vector<const PowerProfile*>& trackProfile, double k,
-                      double tolerance, int64_t maxIterations,
-                      const std::vector<cc::RobinFace>& robin, double rhoCp,
-                      cc::ConductionBackend* backend, int threadCount, int64_t stepIndex,
-                      const std::vector<double>& prevT);
+/// Per-march owner of the backward-Euler ConductionProblem.
+///
+/// Everything that does not move between steps — grid dims, dx, k, the solid mask, tolerances,
+/// rhoCp, and the Robin set of the CURRENT macro window — is set once, on construction (or on
+/// setRobin, for the dynamic-pool posture whose BC is rebuilt at window boundaries). A step
+/// rewrites only what actually changes: the Neumann loads (in place), dt, and the Tⁿ handoff.
+///
+/// Tⁿ arrives as a shared frozen field and is installed on BOTH `initialT` (the warm start) and
+/// `prevT` (the D-E9-3 mass term) — one buffer serving both roles by refcount, where the
+/// pre-ownership code copied the caller's vector twice per step. At 25.5M cells that pair of
+/// copies alone was ~408 MB of memcpy + allocation per step, on top of a ~25.5 MB mask copy the
+/// constructor now does once per march.
+///
+/// LIFETIME: `backend` must outlive the solver, and every buffer handed to `step()` must stay
+/// alive until the call returns (the shared_ptr guarantees it).
+class StepSolver {
+ public:
+  StepSolver(const VoxelGrid& grid, double k, double tolerance, int64_t maxIterations,
+             double rhoCp, cc::ConductionBackend* backend, int threadCount);
+
+  /// Install the Robin set for the current macro window. Call once before the first step, and
+  /// again after anything rebuilds the march's frozen set (the dynamic-pool boundary update).
+  void setRobin(const std::vector<cc::RobinFace>& robin);
+
+  /// Solve step `stepIndex` (1-based) from Tⁿ = `*prevT`.
+  StepOutcome step(const TransientSchedule& schedule, const simprep::PreparedPlate& prep,
+                   const std::vector<const PowerProfile*>& trackProfile, int64_t stepIndex,
+                   const std::shared_ptr<const std::vector<double>>& prevT);
+
+ private:
+  cc::ConductionBackend* backend_{nullptr};
+  int threadCount_{0};
+  cc::ConductionProblem problem_;
+};
 
 }  // namespace cryo::plate::transient_detail
