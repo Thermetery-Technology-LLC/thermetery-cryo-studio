@@ -326,6 +326,13 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
     return out;
   };
 
+  // The solid mask is identical for every rung of this ladder AND for the final polish solve, so
+  // freeze it ONCE and share it by pointer. Two things follow: the ~25 MB mask copy stops
+  // happening per rung, and — the bigger one — the backend's AssemblyCache can match the topology
+  // by POINTER IDENTITY instead of re-running an O(total) content compare on each of the ~100
+  // solves a coupled solve-for issues (assemble.cpp topologyMatches).
+  const auto solidShared = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+
   std::vector<double> prevT;  // empty ⇒ undefined (constant-guess warm start).
   std::vector<std::vector<double>> prevQraw;
   bool hasPrevQraw = false;
@@ -375,7 +382,7 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
     problem.ny = static_cast<int64_t>(grid.ny);
     problem.nz = static_cast<int64_t>(grid.nz);
     problem.dx = dx;
-    problem.solid = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+    problem.solid = solidShared;
     problem.k = input.material.k;
     problem.robin = ev.robin;
     problem.neumann = args.neumann;
@@ -493,7 +500,7 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
   finalProblem.ny = static_cast<int64_t>(grid.ny);
   finalProblem.nz = static_cast<int64_t>(grid.nz);
   finalProblem.dx = dx;
-  finalProblem.solid = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+  finalProblem.solid = solidShared;  // same buffer as every rung — cache hits by identity
   finalProblem.k = input.material.k;
   finalProblem.robin = accepted.robin;
   finalProblem.neumann = args.neumann;

@@ -275,20 +275,28 @@ cryo::ResultProvenance tecProvenance(const cc::ConductionSolution& sol, std::opt
 
 namespace {
 
-cc::ConductionSolution solveWith(const TecE0Args& args, const std::vector<cc::NeumannSource>& neumann,
-                                 const std::vector<double>& initialT) {
+/// One conduction solve of the TEC probe/assembly sequence. The mask and the warm start arrive
+/// ALREADY FROZEN and are shared across every call: within one runTecE0 the mask never changes,
+/// and every solve after the baseline warm-starts from the SAME baseline field, so both are
+/// frozen once by the caller. Sharing the mask is what lets the backend's AssemblyCache match
+/// the topology by pointer identity instead of content-scanning it on each of the n+2 solves.
+/// A null `initialT` is the absent warm start (the baseline solve's cold start).
+cc::ConductionSolution solveWith(const TecE0Args& args,
+                                 const std::shared_ptr<const std::vector<std::uint8_t>>& solid,
+                                 const std::vector<cc::NeumannSource>& neumann,
+                                 const std::shared_ptr<const std::vector<double>>& initialT) {
   cc::ConductionProblem problem;
   problem.nx = args.grid.nx;
   problem.ny = args.grid.ny;
   problem.nz = args.grid.nz;
   problem.dx = args.grid.dx;
-  problem.solid = cc::freezeMask(std::vector<std::uint8_t>(args.grid.solid));
+  problem.solid = solid;
   problem.k = args.k;
   problem.robin = args.robin;
   problem.neumann = neumann;
   problem.tolerance = args.tolerance.value_or(1e-6);
   problem.maxIterations = args.maxIterations.value_or(5000);
-  problem.initialT = cc::freezeField(std::vector<double>(initialT));  // empty ⇒ absent
+  problem.initialT = initialT;  // null ⇒ absent, exactly as an empty buffer was
   return args.backend->solve(problem, args.threadCount);
 }
 
@@ -308,7 +316,12 @@ TecOutcome runTecE0(const TecE0Args& args) {
   // subtracting Tcoolant was correct only when the zero-load field is uniformly Tcoolant, which an
   // ambient/heat-loss Robin face (Tambient != Tcoolant) breaks. Byte-identical where nonTecNeumann
   // is empty and T0 = Tcoolant (mirror of tec/couple.ts).
-  const cc::ConductionSolution baseSol = solveWith(args, args.nonTecNeumann, {});
+  // Frozen once for the whole TEC sequence (mask: every solve; warm start: every solve AFTER
+  // the baseline, all of which start from the SAME baseline field — a pure copy of an
+  // unchanging buffer, so sharing it is byte-identical and retires n+1 full-field copies).
+  const auto solidShared = cc::freezeMask(std::vector<std::uint8_t>(args.grid.solid));
+  const cc::ConductionSolution baseSol = solveWith(args, solidShared, args.nonTecNeumann, nullptr);
+  const auto baseWarm = cc::freezeField(std::vector<double>(baseSol.T));
   std::vector<double> b(n);
   for (std::size_t r = 0; r < n; ++r) b[r] = meanCellTemp(baseSol.T, args.tecTracks[r].cells);
   std::vector<std::vector<double>> A(n, std::vector<double>(n, 0.0));
@@ -316,7 +329,7 @@ TecOutcome runTecE0(const TecE0Args& args) {
     std::vector<cc::NeumannSource> probe = args.nonTecNeumann;
     const auto ps = spread(args.tecTracks[c].cells, TEC_PROBE_W);
     probe.insert(probe.end(), ps.begin(), ps.end());
-    const cc::ConductionSolution probeSol = solveWith(args, probe, baseSol.T);
+    const cc::ConductionSolution probeSol = solveWith(args, solidShared, probe, baseWarm);
     for (std::size_t r = 0; r < n; ++r)
       A[r][c] = (meanCellTemp(probeSol.T, args.tecTracks[r].cells) - b[r]) / TEC_PROBE_W;
   }
@@ -344,7 +357,7 @@ TecOutcome runTecE0(const TecE0Args& args) {
       const auto s = spread(t.cells, t.Qdie);
       degraded.insert(degraded.end(), s.begin(), s.end());
     }
-    out.sol = solveWith(args, degraded, baseSol.T);
+    out.sol = solveWith(args, solidShared, degraded, baseWarm);
     out.robin = args.robin;
     out.hasStages = false;
     out.appliedPower = sumNeumann(degraded);
@@ -387,7 +400,7 @@ TecOutcome runTecE0(const TecE0Args& args) {
     out.stages.push_back(std::move(stage));
   }
 
-  out.sol = solveWith(args, finalNeumann, baseSol.T);
+  out.sol = solveWith(args, solidShared, finalNeumann, baseWarm);
   out.robin = args.robin;
   out.hasStages = true;
   out.appliedPower = sumNeumann(finalNeumann);
