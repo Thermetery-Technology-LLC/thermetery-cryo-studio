@@ -1,11 +1,14 @@
 // ============================================================================================
 // vk/cg_gpu.hpp — the N1.3 chunked GPU PCG engine (D-N6) behind the ConductionBackend surface.
 //
-// Implements CG_KERNELS.md exactly: one 10-binding descriptor set written once per solve,
-// host SCAL init {0,0,0,0,0,0,G,0}, the documented init sequence (cg_scalar mode 2 rotate),
-// a PRE-RECORDED K = 50-iteration command buffer resubmitted between 8-byte SCAL[rr]
-// readbacks, fixed dispatch shapes (1024×256 elementwise/partials, 1 workgroup cg_dot2,
-// 1×1 cg_scalar), and the final cg_true_residual honest-report pass.
+// Implements CG_KERNELS.md exactly: one kNumBindings-binding descriptor set written once per
+// arena, host SCAL init (CG scalars + the Chebyshev coefficients), the documented init
+// sequence (cg_scalar mode 2 rotate), a PRE-RECORDED K = 50-iteration command buffer
+// resubmitted between 8-byte SCAL[rr] readbacks, fixed dispatch shapes (1024×256
+// elementwise/partials, 1 workgroup cg_dot2, 1×1 cg_scalar), and the final cg_true_residual
+// honest-report pass. The preconditioner (default Chebyshev–Jacobi k=3/α=30; CRYO_GPU_PRECOND
+// overrides) is LATCHED at construction, so the iterate sequence stays a pure function of
+// (problem inputs, construction-time env) — see CG_KERNELS.md's Chebyshev section.
 //
 // Convergence semantics vs the CPU engine (cg_cpu.cpp) — DOCUMENTED QUANTIZATION:
 //   * The exit formula is the CPU's: relRes = sqrt(r·r)/‖b‖ ≤ tolerance, with ‖b‖ computed
@@ -52,6 +55,15 @@ namespace vk {
 // Chunk protocol constant (CG_KERNELS.md / D-N6): iterations per pre-recorded command buffer.
 inline constexpr int64_t kChunkIterations = 50;
 
+// Compiled Chebyshev–Jacobi defaults, frozen 2026-08-13 from the k×α tuning sweep (rationale
+// + sweep summary above fillChebCoefficients in cg_gpu.cpp). kChebMaxDegree bounds the
+// CRYO_GPU_PRECOND dev grammar and is statically tied to the 16-double SCAL layout
+// (static_assert next to kScalBytes in cg_gpu.cpp) — raise BOTH or neither.
+inline constexpr int kChebDegree = 3;
+inline constexpr double kChebLambdaMax = 2.0;
+inline constexpr double kChebAlpha = 30.0;
+inline constexpr int kChebMaxDegree = 4;
+
 /// Perf/diagnostic surface for the gpu ctests. GPU times come from the 2-slot timestamp query
 /// pool written at chunk start/end (absent on queues without timestamp support — chunkMs then
 /// stays empty; the math is identical either way).
@@ -80,11 +92,13 @@ class GpuBackend final : public ConductionBackend {
 
   const char* kind() const override { return "gpu"; }
   /// Discloses per-solve degradation: after a solve that fell back to the CPU engine the line
-  /// names it (fallbackReason_ reflects the LAST solve — cleared at solve() entry).
+  /// names it (fallbackReason_ reflects the LAST solve — cleared at solve() entry). Always
+  /// names the latched preconditioner mode (audit trail for the CRYO_GPU_PRECOND latch).
   std::string describe() const override {
-    return fallbackReason_.empty()
+    const std::string base = fallbackReason_.empty()
                ? "gpu — " + ctx_->deviceName()
                : "cpu (degraded from gpu — " + ctx_->deviceName() + "): " + fallbackReason_;
+    return base + " [precond=" + precondDesc_ + "]";
   }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
@@ -103,8 +117,8 @@ class GpuBackend final : public ConductionBackend {
 
   /// Device state persisted ACROSS solves of one assembly topology (byte-neutral perf; the
   /// coupled ladder issues ~100 same-topology solves per run). Everything here is a pure
-  /// function of the topology snapshot: the ten CG buffers, the staging arena (whose NB region
-  /// is filled once — the 6n·int32 neighbor table re-upload was the bulk of per-solve init),
+  /// function of the topology snapshot: the kNumBindings device buffers, the staging arena
+  /// (whose NB region is filled once — the 6n·int32 re-upload was the bulk of per-solve init),
   /// the descriptor set contents, and the four recorded command buffers. Per solve only the
   /// x0/diag/b/SCAL staging regions are rewritten and the same buffers resubmitted. X persists
   /// too: the published GpuFieldHandle receives a fresh device buffer via a device-to-device
@@ -120,6 +134,7 @@ class GpuBackend final : public ConductionBackend {
     std::shared_ptr<const std::vector<int32_t>> topoTag;  ///< the A.nbTable snapshot.
     int64_t n{0};
     GpuBuffer X, R, Z, P, Q, DIAG, B, NB, PART, SCAL;
+    GpuBuffer CHEB;  ///< binding 10 — the Chebyshev recurrence's ping-pong partner of Z.
     GpuBuffer upStaging, rrStaging, xStaging;
     VkCommandBuffer initFullCb{VK_NULL_HANDLE};  ///< upload incl. NB — first solve of a topology.
     VkCommandBuffer initWarmCb{VK_NULL_HANDLE};  ///< upload excl. NB — subsequent solves.
@@ -138,6 +153,18 @@ class GpuBackend final : public ConductionBackend {
   AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
   DeviceArena arena_;
   bool arenaFreshlyBuilt_{false};  ///< this solve must use initFullCb (NB not yet uploaded).
+
+  /// Preconditioner mode, latched ONCE in makeGpuBackend() from CRYO_GPU_PRECOND ("jacobi" |
+  /// "cheb" | dev grammar "cheb:k=K,alpha=A") — arena recording reads only these members, so
+  /// the iterate sequence stays a pure function of (problem inputs, construction-time env).
+  /// In-class values mirror the compiled default (cheb at the frozen constants above), so a
+  /// hypothetical construction path that skipped the latch could not silently diverge from
+  /// the documented default; makeGpuBackend() always overwrites them anyway.
+  bool useCheb_{true};
+  int chebDegree_{kChebDegree};
+  double chebAlpha_{kChebAlpha};
+  /// describe() audit string, set at construction; initializer == the defaults above.
+  std::string precondDesc_{"cheb k=3 a=30"};
   GpuSolveStats stats_;
 };
 

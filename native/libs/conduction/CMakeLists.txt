@@ -3,8 +3,8 @@
 #
 # cryo_conduction: STATIC lib. Assembly (fdm.ts front-half port), the void/face collection
 # (voxelize.ts ports), the deterministic threaded Jacobi-PCG (D-N5), and — when CRYO_BUILD_GPU
-# — the chunked GPU PCG (shaders/CG_KERNELS.md) with the makeConductionBackend() degradation
-# ladder. Public surface is include/cryo/conduction.hpp (no Vulkan types leak: GpuFieldHandle
+# — the chunked GPU PCG (shaders/CG_KERNELS.md; Chebyshev–Jacobi-preconditioned by default)
+# with the makeConductionBackend() degradation ladder. Public surface is include/cryo/conduction.hpp (no Vulkan types leak: GpuFieldHandle
 # stays opaque there). Strict warnings + deterministic FP everywhere except the vendored VMA
 # implementation TU (third-party warning policy).
 #
@@ -118,6 +118,7 @@ if(CRYO_BUILD_TESTS)
     cryo_add_gpu_test(gpu_cg_parity_test "gpu::cg_parity" tests/gpu_cg_parity_test.cpp)
     # Byte-identity: in-process rerun + cross-process re-exec bit-compare.
     cryo_add_gpu_test(gpu_cg_determinism_test "gpu::cg_determinism" tests/gpu_cg_determinism_test.cpp)
+  cryo_add_gpu_test(gpu_cg_cheb_test "gpu::cg_cheb" tests/gpu_cg_cheb_test.cpp)
     # ~500k-cell slab, timestamped 50-iteration chunks, ≤ 2 ms/iteration gate.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
     # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device

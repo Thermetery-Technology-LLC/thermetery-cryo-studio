@@ -1,0 +1,59 @@
+#version 450
+// Chebyshev preconditioner, three-term step j (j = 1 … k−1), fused stencil + update:
+//   w       = DIAG[i]·zin[i] − G·Σ zin[NB[6i+d]]     (the exact cg_stencil gather shape —
+//                                                     fixed −x,+x,−y,+y,−z,+z order)
+//   rhat    = (R[i] − w) / DIAG[i]
+//   zold    = firstStep ? 0 : zout[i]                (z_{j−1} lives at the OUTPUT buffer's
+//                                                     own index — the ping-pong invariant)
+//   zout[i] = zin[i] + c0·(zin[i] − zold) + c1·rhat
+// pc.mode bit0: 0 = gather Z → write CHEB; 1 = gather CHEB → write Z.
+// pc.mode bit1: first stencil step (z_{j−1} = 0; the zout read is skipped).
+// pc.dstA = j (1-based step index): c0 = SCAL[7+2j], c1 = SCAL[8+2j] (host-precomputed).
+// Race-free by construction: gathers read only the SOURCE buffer; the destination is
+// read/written at the own index only. Fixed dispatch 1024×256, grid-stride, NO atomics.
+// See CG_KERNELS.md (Chebyshev section).
+#extension GL_ARB_gpu_shader_fp64 : require
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 1) readonly buffer RBuf { double R[]; };
+layout(std430, binding = 2) buffer ZBuf { double Z[]; };
+layout(std430, binding = 5) readonly buffer DiagBuf { double DIAG[]; };
+layout(std430, binding = 7) readonly buffer NbBuf { int NB[]; };
+layout(std430, binding = 9) readonly buffer ScalBuf { double SCAL[]; };
+layout(std430, binding = 10) buffer ChebBuf { double CHEB[]; };
+
+layout(push_constant) uniform PC {
+    uint n;
+    uint mode;
+    uint dstA;
+    uint dstB;
+} pc;
+
+void main() {
+    uint gsize = gl_NumWorkGroups.x * 256u;
+    double G = SCAL[6];
+    double c0 = SCAL[7u + 2u * pc.dstA];
+    double c1 = SCAL[8u + 2u * pc.dstA];
+    bool toZ = (pc.mode & 1u) != 0u;
+    bool firstStep = (pc.mode & 2u) != 0u;
+    for (uint i = gl_GlobalInvocationID.x; i < pc.n; i += gsize) {
+        double zin = toZ ? CHEB[i] : Z[i];
+        double acc = DIAG[i] * zin;
+        uint base = 6u * i;
+        // Fixed neighbor order (−x,+x,−y,+y,−z,+z): the accumulation order is part of the
+        // determinism contract (float addition order is observable).
+        for (uint d = 0u; d < 6u; d++) {
+            int nb = NB[base + d];
+            if (nb >= 0) acc -= G * (toZ ? CHEB[uint(nb)] : Z[uint(nb)]);
+        }
+        double rhat = (R[i] - acc) / DIAG[i];
+        double zold = firstStep ? 0.0lf : (toZ ? Z[i] : CHEB[i]);
+        double znew = zin + c0 * (zin - zold) + c1 * rhat;
+        if (toZ) {
+            Z[i] = znew;
+        } else {
+            CHEB[i] = znew;
+        }
+    }
+}

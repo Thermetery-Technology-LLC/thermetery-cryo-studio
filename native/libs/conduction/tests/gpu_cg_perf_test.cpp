@@ -5,8 +5,9 @@
 // scripts/native/run-gpu-gates.ps1).
 //
 // Synthetic problem: a fully solid 100×100×50 slab (exactly 500,000 active unknowns), Robin
-// top face, uniform bottom load. tolerance 1e-12 with maxIterations 300 ⇒ exactly 6 chunks
-// (no convergence exit) — 1 warm-up + 5 measured.
+// top face, uniform bottom load. tolerance 0.0 with maxIterations 300 ⇒ exactly 6 chunks
+// (relRes ≤ 0 needs an exactly-zero residual — no convergence exit under ANY preconditioner)
+// — 1 warm-up + 5 measured.
 // ============================================================================================
 #include <cstdint>
 #include <cstdio>
@@ -41,7 +42,11 @@ ConductionProblem slab500k() {
       prob.neumann.push_back({i + nx * j, perCell});
     }
   }
-  prob.tolerance = 1e-12;   // unreachable in 300 iterations — every chunk runs full
+  prob.tolerance = 0.0;     // relRes ≤ 0 requires an exactly-zero residual — unreachable at
+                            // 500k cells, making this a fixed-300-iteration bandwidth rig
+                            // whatever the preconditioner (1e-12 was merely unreachable for
+                            // Jacobi; Chebyshev would exit early). Any early exit fails the
+                            // iterations == 300 assertion below loudly, never silently.
   prob.maxIterations = 300; // 6 chunks of K = 50
   return prob;
 }
@@ -59,7 +64,7 @@ int main() {
     const ConductionProblem prob = slab500k();
     const ConductionSolution sol = gpu->solve(prob);
     check(gpu->fallbackReason().empty(), "GPU ran on-device", gpu->fallbackReason());
-    // Convergence is NOT expected (tolerance 1e-12); the perf gate only needs full chunks.
+    // Convergence is NOT expected (tolerance 0.0); the perf gate only needs full chunks.
     const vk::GpuSolveStats& stats = gpu->lastStats();
     check(sol.iterations == 300 && stats.iterations == 300,
           "exactly 300 chunk-quantized iterations ran",
@@ -75,19 +80,25 @@ int main() {
     const double meanChunkMs = sum / static_cast<double>(stats.chunkMs.size() - 1);
     const double msPerIter = meanChunkMs / static_cast<double>(vk::kChunkIterations);
 
-    // Nominal per-iteration traffic model (bytes/cell): stencil 48 + dot1_pq 16 + update_xr 48
-    // + precond_dot1 24 + update_p 24 = 160 (the D-N6 150–200 B/cell/iter band, gather reads
-    // cache-served). Effective-bandwidth ESTIMATE only — printed, not gated.
+    // Nominal per-PRECONDITIONED-iteration traffic model (bytes/cell): stencil 48 + dot1_pq 16
+    // + update_xr 48 + update_p 24 + Chebyshev apply [cheb_init 24 + (k−1)·cheb_step 40 +
+    // cheb_dot1 16] = 176 + 40·(k−1) → 256 at the frozen k = 3 (gather reads cache-served;
+    // was 160 with the fused Jacobi precond_dot1). Effective-bandwidth ESTIMATE only —
+    // printed, not gated; the ≤ 2.0 ms gate is per preconditioned iteration. The ONE constant
+    // below feeds both the estimate and the printed label (run-gpu-gates.ps1 parses the label
+    // into the gate report's bandwidthModel — they must never drift apart again). Valid for
+    // the compiled default; a CRYO_GPU_PRECOND override changes the actual traffic.
+    constexpr double kTrafficBytesPerCellIter = 256.0;  // 176 + 40·(kChebDegree − 1)
     const double nCells = 500000.0;
-    const double gbPerSec = (160.0 * nCells) / (msPerIter * 1e-3) / 1e9;
+    const double gbPerSec = (kTrafficBytesPerCellIter * nCells) / (msPerIter * 1e-3) / 1e9;
 
     std::printf("[gpu] perf: chunks ms:");
     for (size_t i = 0; i < stats.chunkMs.size(); ++i)
       std::printf(" %.3f%s", stats.chunkMs[i], i == 0 ? " (warm-up, excluded)" : "");
     std::printf("\n");
     std::printf("[gpu] perf ms/iter=%.4f (gate <= 2.0) @ 500000 cells; est. effective bandwidth "
-                "%.1f GB/s (160 B/cell/iter model)\n",
-                msPerIter, gbPerSec);
+                "%.1f GB/s (%.0f B/cell/iter model)\n",
+                msPerIter, gbPerSec, kTrafficBytesPerCellIter);
     check(msPerIter <= 2.0, "mean per-iteration GPU time <= 2 ms @ 500k cells",
           "measured " + std::to_string(msPerIter) + " ms/iter");
   } catch (const std::exception& ex) {
