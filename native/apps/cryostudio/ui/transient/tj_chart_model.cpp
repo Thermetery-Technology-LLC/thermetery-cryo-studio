@@ -149,4 +149,10 @@ double maxTjChartWidthForReserve(double belowSeparatorAvailH, double minReserveH
   return std::max(kTjChartMinWidthPx * uiScale, maxChartH / kTjChartAspectHOverW);
 }
 
+double maxTjChartWidthForColumnHeight(double columnAvailH, double heightFraction,
+                                      double uiScale) {
+  const double maxChartH = std::max(0.0, columnAvailH) * std::max(0.0, heightFraction);
+  return std::max(kTjChartMinWidthPx * uiScale, maxChartH / kTjChartAspectHOverW);
+}
+
 }  // namespace cryostudio::ui

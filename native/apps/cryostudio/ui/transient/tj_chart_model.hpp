@@ -93,4 +93,25 @@ TjChartFit fitTjChart(double availWidthPx, double uiScale);
 /// fitTjChart, which applies the chart's own [min, max] width bounds on top.
 double maxTjChartWidthForReserve(double belowSeparatorAvailH, double minReserveH, double uiScale);
 
+/// D-E9-15 (proportional sharing, the e9438ed follow-up): maxTjChartWidthForReserve alone only
+/// guarantees a FIXED minimum floor stays below the chart — on a tall/wide window (4K full-width)
+/// the chart is free to eat every pixel above that floor, so it grows to its own
+/// kTjChartMaxWidthPx ceiling (H = W·kTjChartAspectHOverW, ~1214px tall at a 2000px-wide chart)
+/// while the section preview stacked below it is left with whatever sliver remains, often still
+/// pinned at its own floor. This is the complementary cap: the chart's HEIGHT may never exceed
+/// `heightFraction` (e.g. 0.45) of `columnAvailH` — the ui-scaled height on offer in the right
+/// column, measured ONCE at the top of that column (BEFORE the chart is drawn), the same "stable
+/// snapshot" `maxTjChartWidthForReserve`'s caller already takes for `belowSeparatorAvailH`. A
+/// caller combines both caps (this one AND maxTjChartWidthForReserve, taking the smaller of the
+/// two widths) so neither guard regresses the other: the fixed floor+scrubber reserve stays
+/// protected on a short window (where it is the tighter of the two and this cap is a no-op —
+/// pinned by tj_chart_model_test), and the proportional share caps the chart on a tall window
+/// (where THIS cap is tighter), leaving the majority of the column for whatever is stacked below.
+/// Same floor as maxTjChartWidthForReserve (kTjChartMinWidthPx * uiScale) so the chart is never
+/// crushed to nothing.
+double maxTjChartWidthForColumnHeight(double columnAvailH, double heightFraction, double uiScale);
+
+/// The chart's height share of the right column (D-E9-15) — see maxTjChartWidthForColumnHeight.
+inline constexpr double kTjChartMaxHeightShareOfColumn = 0.45;
+
 }  // namespace cryostudio::ui

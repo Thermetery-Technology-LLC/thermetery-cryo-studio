@@ -142,12 +142,30 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
       // the two can never drift apart. On a narrow tab the chart was already smaller than this
       // cap, so the reserve is never binding there — the min() below is a no-op and narrow-tab
       // layout is BYTE-IDENTICAL to before this fix; only a wide tab is actually clamped.
+      //
+      // D-E9-15 (proportional sharing, e9438ed follow-up): the reserve above only guarantees a
+      // FIXED minimum stays below the chart — on a tall/wide window (4K full-width) the chart is
+      // still free to grow all the way to its own kTjChartMaxWidthPx ceiling (H ~1214px at a
+      // 2000px-wide chart), leaving the preview pinned at its floor rather than sharing the extra
+      // room. maxTjChartWidthForColumnHeight adds a SECOND cap — the chart's height may never
+      // exceed kTjChartMaxHeightShareOfColumn (45%) of the column's available height, measured
+      // ONCE here (columnAvailH), the same stable snapshot the reserve cap already uses — and the
+      // two are combined by taking the SMALLER resulting width, so neither guard regresses the
+      // other. On a short window the reserve cap is the tighter of the two (this one is a no-op,
+      // pinned by tj_chart_model_test); on a tall window the share cap is tighter, and the
+      // now-smaller chart leaves its unused height for the preview below (drawn via
+      // GetContentRegionAvail().y AFTER the chart, so it grows into whatever the chart didn't
+      // take — no separate change needed there).
       const float sepSlack = ImGui::GetStyle().ItemSpacing.y * 2.0f + 1.0f;  // a Separator's footprint
       const float minBelowChartH = 180.0f * us + 96.0f * us;  // == the vpH floor + scrubber estimate
-      const float maxChartWReserve = static_cast<float>(maxTjChartWidthForReserve(
-          ImGui::GetContentRegionAvail().y - sepSlack, minBelowChartH, us));
+      const float columnAvailH = ImGui::GetContentRegionAvail().y;
+      const float maxChartWReserve = static_cast<float>(
+          maxTjChartWidthForReserve(columnAvailH - sepSlack, minBelowChartH, us));
+      const float maxChartWShare = static_cast<float>(maxTjChartWidthForColumnHeight(
+          columnAvailH, kTjChartMaxHeightShareOfColumn, us));
+      const float maxChartW = std::min(maxChartWReserve, maxChartWShare);
       const TjChartFit fit =
-          fitTjChart(std::min(ImGui::GetContentRegionAvail().x, maxChartWReserve), us);
+          fitTjChart(std::min(ImGui::GetContentRegionAvail().x, maxChartW), us);
       if (ImGui::BeginChild("tj-chart-wrap",
                             ImVec2(static_cast<float>(fit.width), static_cast<float>(fit.height)),
                             ImGuiChildFlags_None,
