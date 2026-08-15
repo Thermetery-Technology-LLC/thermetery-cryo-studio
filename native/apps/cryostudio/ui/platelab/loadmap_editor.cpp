@@ -525,28 +525,6 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
     if (ImGui::SmallButton("×")) {
       pendingStructuralAction = StructuralAction{StructuralActionKind::Remove, i};
     }
-    // "center": one-click x/y so the rect sits centered on the plate footprint — same
-    // convention withAddedSource seeds a brand-new source with (loadmap.hpp): x = (plateW −
-    // w)/2, y = (plateD − d)/2. Routed through withTypedGeom (not written directly) so it gets
-    // the identical snap+clamp as a typed edit or a drag, using the source's CURRENT w/d.
-    ImGui::SameLine();
-    if (ImGui::SmallButton("center")) {
-      const double cxMm = ca::toMm((plateW - sources[i].w) / 2.0);
-      const double cyMm = ca::toMm((plateD - sources[i].d) / 2.0);
-      std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
-          sources, static_cast<int>(i), ca::GeomField::X, cxMm, plateW, plateD);
-      if (nr.has_value()) {
-        ca::applyLoadSources(st, *nr);
-        sources = st.plate.load.sources;
-      }
-      nr = ca::withTypedGeom(sources, static_cast<int>(i), ca::GeomField::Y, cyMm, plateW, plateD);
-      if (nr.has_value()) {
-        ca::applyLoadSources(st, *nr);
-        sources = st.plate.load.sources;
-      }
-    }
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s", "Center this source on the plate (no dragging)");
 
     // Label/power commits replace the local vector snapshot. Reacquire the row by value before
     // using it below; never retain a vector element reference across applyLoadSources.
@@ -591,6 +569,33 @@ void drawLoadMapEditor(cryo::app::AppState& st, PlateLabUiState& ui) {
         }
       }
     }
+    // "center": one-click x/y so the rect sits centered on the plate footprint — same
+    // convention withAddedSource seeds a brand-new source with (loadmap.hpp): x = (plateW −
+    // w)/2, y = (plateD − d)/2. Routed through withTypedGeom (not written directly) so it gets
+    // the identical snap+clamp as a typed edit or a drag, using the source's CURRENT w/d.
+    // Lives at the END of the position line (wrap-aware) — its first placement rode the
+    // name/power row after "×" via plain SameLine, which never wraps: that row is already
+    // width-exhausted in the side panel, so the button rendered PAST the right edge, clipped
+    // invisible. sameLineWrap drops it to its own line when the panel is truly narrow.
+    sameLineWrap(ImGui::CalcTextSize("center").x + 2.0f * ImGui::GetStyle().FramePadding.x);
+    if (ImGui::SmallButton("center")) {
+      const double cxMm = ca::toMm((plateW - sources[i].w) / 2.0);
+      const double cyMm = ca::toMm((plateD - sources[i].d) / 2.0);
+      std::optional<std::vector<HeatSourceRect>> nr = ca::withTypedGeom(
+          sources, static_cast<int>(i), ca::GeomField::X, cxMm, plateW, plateD);
+      if (nr.has_value()) {
+        ca::applyLoadSources(st, *nr);
+        sources = st.plate.load.sources;
+      }
+      nr = ca::withTypedGeom(sources, static_cast<int>(i), ca::GeomField::Y, cyMm, plateW, plateD);
+      if (nr.has_value()) {
+        ca::applyLoadSources(st, *nr);
+        sources = st.plate.load.sources;
+      }
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", "Center this source on the plate (no dragging)");
+
     // No sameLineWrap before "w": omitting SameLine drops to a fresh line unconditionally (the
     // size pair never rides the position line, regardless of available width).
     const struct {
