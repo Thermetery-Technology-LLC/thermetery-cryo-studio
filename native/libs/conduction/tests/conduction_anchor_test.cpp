@@ -12,6 +12,8 @@
 // while the analytic constant itself is checked to 1e-3 K.
 // ============================================================================================
 #include <cmath>
+#include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "cryo/conduction.hpp"
@@ -41,7 +43,7 @@ void column1D() {
   prob.nz = N;
   prob.dx = dx;
   prob.k = k;
-  prob.solid.assign(static_cast<size_t>(N), 1);
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(N), 1);
   prob.robin.push_back({N - 1, h, Tf});     // top face of the top cell
   prob.neumann.push_back({0, Q});           // flux into the bottom cell
   prob.tolerance = 1e-10;
@@ -80,7 +82,7 @@ void slab() {
   prob.nz = nz;
   prob.dx = dx;
   prob.k = k;
-  prob.solid.assign(static_cast<size_t>(nx * ny * nz), 1);
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(nx * ny * nz), 1);
   const double perCell = Q / static_cast<double>(nx * ny);
   for (int64_t j = 0; j < ny; ++j) {
     for (int64_t i = 0; i < nx; ++i) {
@@ -124,7 +126,8 @@ void isolatedIsland() {
   prob.nz = 1;
   prob.dx = 1e-3;
   prob.k = 390.0;
-  prob.solid = {1, 0, 1};  // middle void; two isolated blocks
+  // middle void; two isolated blocks
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{1, 0, 1});
   prob.robin.push_back({0, 1000.0, 300.0});
   prob.neumann.push_back({0, 1.0});
   prob.neumann.push_back({2, 5.0});
@@ -149,7 +152,7 @@ void singular() {
   prob.nz = 5;
   prob.dx = 1e-3;
   prob.k = 390.0;
-  prob.solid.assign(static_cast<size_t>(40 * 40 * 5), 1);
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(40 * 40 * 5), 1);
   for (int64_t j = 0; j < 40; ++j)
     for (int64_t i = 0; i < 40; ++i) prob.neumann.push_back({i + 40 * j, 100.0 / 1600.0});
   // no robin faces

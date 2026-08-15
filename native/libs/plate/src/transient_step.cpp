@@ -4,6 +4,8 @@
 #include "transient_step.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -45,16 +47,19 @@ StepOutcome solveStep(const TransientSchedule& schedule, const simprep::Prepared
   problem.ny = grid.ny;
   problem.nz = grid.nz;
   problem.dx = grid.dx;
-  problem.solid = grid.solid;
+  problem.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
   problem.k = k;
   problem.robin = robin;
   problem.neumann = std::move(neumann);
   problem.tolerance = tolerance;
   problem.maxIterations = maxIterations;
-  problem.initialT = prevT;  // warm start from Tⁿ
+  // C1 is plumbing only: these stay the two independent copies the plain-vector version made.
+  // Collapsing them onto ONE shared buffer (and hoisting the solid mask out of the per-step
+  // problem entirely) is the march restructure, not the type change.
+  problem.initialT = std::make_shared<const std::vector<double>>(prevT);  // warm start from Tⁿ
   problem.rhoCp = rhoCp;
   problem.dt = outcome.dtS;
-  problem.prevT = prevT;  // the D-E9-3 mass-term Tⁿ
+  problem.prevT = std::make_shared<const std::vector<double>>(prevT);  // D-E9-3 mass-term Tⁿ
   outcome.sol = backend->solve(problem, threadCount);
   return outcome;
 }

@@ -375,13 +375,13 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
     problem.ny = static_cast<int64_t>(grid.ny);
     problem.nz = static_cast<int64_t>(grid.nz);
     problem.dx = dx;
-    problem.solid = grid.solid;
+    problem.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
     problem.k = input.material.k;
     problem.robin = ev.robin;
     problem.neumann = args.neumann;
     problem.tolerance = LADDER_TOL;
     problem.maxIterations = input.maxIterations.value_or(5000);
-    problem.initialT = prevT;
+    problem.initialT = std::make_shared<const std::vector<double>>(prevT);  // empty ⇒ absent
     ev.sol = backend->solve(problem, args.threadCount);
 
     const DutyOut d = extractDuty(ev.sol.T, ev.hf);
@@ -493,13 +493,13 @@ CoupleOutcome runCoupledChannels(const CoupleArgs& args) {
   finalProblem.ny = static_cast<int64_t>(grid.ny);
   finalProblem.nz = static_cast<int64_t>(grid.nz);
   finalProblem.dx = dx;
-  finalProblem.solid = grid.solid;
+  finalProblem.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
   finalProblem.k = input.material.k;
   finalProblem.robin = accepted.robin;
   finalProblem.neumann = args.neumann;
   finalProblem.tolerance = std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL));
   finalProblem.maxIterations = input.maxIterations.value_or(5000);
-  finalProblem.initialT = accepted.sol.T;
+  finalProblem.initialT = std::make_shared<const std::vector<double>>(accepted.sol.T);
   cc::ConductionSolution solF = backend->solve(finalProblem, args.threadCount);
   const DutyOut finalDuty = extractDuty(solF.T, accepted.hf);
   const std::vector<std::vector<double>>& QF = finalDuty.Qraw;

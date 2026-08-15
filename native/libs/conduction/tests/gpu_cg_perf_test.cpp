@@ -34,7 +34,7 @@ ConductionProblem slab500k() {
   prob.nz = nz;
   prob.dx = 1e-3;
   prob.k = 390.0;
-  prob.solid.assign(static_cast<size_t>(nx * ny * nz), 1);
+  prob.solid = std::make_shared<const std::vector<uint8_t>>(static_cast<size_t>(nx * ny * nz), 1);
   const double perCell = 200.0 / static_cast<double>(nx * ny);
   for (int64_t j = 0; j < ny; ++j) {
     for (int64_t i = 0; i < nx; ++i) {

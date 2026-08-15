@@ -345,7 +345,7 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
     prob.ny = grid.ny;
     prob.nz = grid.nz;
     prob.dx = grid.dx;
-    prob.solid = grid.solid;
+    prob.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
     prob.k = ctx.k;
     prob.robin = ctx.frozenRobin;
     prob.neumann = seedNeumann;

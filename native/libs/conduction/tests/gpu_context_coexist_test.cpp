@@ -60,7 +60,7 @@ cryo::conduction::ConductionProblem slabProblem(std::vector<uint8_t>& solidStora
   p.maxIterations = 5000;
   const int64_t total = p.nx * p.ny * p.nz;
   solidStorage.assign(static_cast<size_t>(total), 1);
-  p.solid = solidStorage;
+  p.solid = std::make_shared<const std::vector<uint8_t>>(solidStorage);
   const int64_t nxny = p.nx * p.ny;
   for (int64_t j = 0; j < p.ny; j++) {
     for (int64_t i = 0; i < p.nx; i++) {

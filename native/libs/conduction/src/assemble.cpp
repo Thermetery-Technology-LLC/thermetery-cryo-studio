@@ -57,6 +57,14 @@ double sumPower(const std::vector<NeumannSource>& neumann) {
   return s;
 }
 bool isFinite(double v) { return std::isfinite(v); }
+
+/// The solid mask as a plain reference. `ConductionProblem::solid` is a shared frozen buffer
+/// whose NULL state is defined to read exactly like an empty mask (conduction.hpp), so every
+/// consumer below goes through here and none of them needs a null branch of its own.
+const std::vector<uint8_t>& solidOf(const ConductionProblem& problem) {
+  static const std::vector<uint8_t> kNoSolid;
+  return problem.solid ? *problem.solid : kNoSolid;
+}
 }  // namespace
 
 /// Everything assembly derives from the grid shape, the solid mask, and the Robin CELL SET
@@ -93,7 +101,7 @@ AssembledSystem earlyNoRobin(const ConductionProblem& problem) {
   sol.T.assign(static_cast<size_t>(problem.nx * problem.ny * problem.nz), kNaN);
   sol.iterations = 0;
   sol.residual = kNaN;
-  sol.excludedSolidCells = countSolid(problem.solid);
+  sol.excludedSolidCells = countSolid(solidOf(problem));
   sol.excludedPower = sumPower(problem.neumann);
   sol.error = "No Robin faces: the conduction system is singular (nothing carries heat away)";
   A.earlyOut = true;
@@ -108,7 +116,7 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
   const int64_t ny = problem.ny;
   const int64_t nz = problem.nz;
   const double dx = problem.dx;
-  const std::vector<uint8_t>& solid = problem.solid;
+  const std::vector<uint8_t>& solid = solidOf(problem);
   const std::vector<RobinFace>& robin = problem.robin;
 
   const int64_t total = nx * ny * nz;
@@ -305,8 +313,13 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   // character-for-character (exact-FP-parity rule).
   const double rhoCp = problem.rhoCp;
   const double dtStep = problem.dt;
+  // `prevT` is a shared frozen field whose ABSENT state is null OR a pointer to an empty vector
+  // (conduction.hpp). The `ptr && !ptr->empty()` pair keeps the D-E9-3 absent-equivalents trio
+  // exactly as it was: null and empty are indistinguishable here, so a producer wrapping a
+  // possibly-empty buffer skips the term at the same times the plain-vector version did.
   const std::vector<double>* massPrevT =
-      rhoCp > 0 && dtStep > 0 && !problem.prevT.empty() ? &problem.prevT : nullptr;
+      rhoCp > 0 && dtStep > 0 && problem.prevT && !problem.prevT->empty() ? problem.prevT.get()
+                                                                         : nullptr;
   const double mC = massPrevT ? (rhoCp * dx * dx * dx) / dtStep : 0.0;
   std::vector<double> diag(static_cast<size_t>(n), 0.0);
   std::vector<double> b(static_cast<size_t>(n), 0.0);
@@ -351,8 +364,8 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   const double x0scalar = hAll > 0 ? hTAll / hAll : 0.0;
 
   std::vector<double> x0(static_cast<size_t>(n), x0scalar);
-  if (!problem.initialT.empty()) {
-    const std::vector<double>& init = problem.initialT;
+  if (problem.initialT && !problem.initialT->empty()) {  // absent ⇔ null OR empty
+    const std::vector<double>& init = *problem.initialT;
     // Active cells in ascending grid order — the original's idx sweep visited them in exactly
     // this order (m is the rank of its grid idx). PARALLEL: a per-m copy with no accumulation,
     // so the partition is invisible in the result. This is the warm-start path a transient
@@ -396,8 +409,9 @@ bool topologyMatches(const AssemblyTopology& t, const ConductionProblem& problem
     if (!(f.h >= 0.0)) return false;  // negative/NaN h: exclusion sums become h-dependent
     if ((f.h * area == 0.0) != (t.robinHZero[i] != 0)) return false;
   }
-  if (problem.solid.size() != t.solid.size()) return false;
-  if (!std::equal(t.solid.begin(), t.solid.end(), problem.solid.begin())) return false;
+  const std::vector<uint8_t>& solid = solidOf(problem);
+  if (solid.size() != t.solid.size()) return false;
+  if (!std::equal(t.solid.begin(), t.solid.end(), solid.begin())) return false;
   return true;
 }
 

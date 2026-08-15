@@ -679,13 +679,13 @@ BathOutcome runBath(const BathArgs& args) {
     problem.ny = ny;
     problem.nz = nz;
     problem.dx = dx;
-    problem.solid = solid;
+    problem.solid = std::make_shared<const std::vector<std::uint8_t>>(solid);
     problem.k = input.material.k;
     problem.robin = robin;
     problem.neumann = tecNeumann;
     problem.tolerance = tolerance;
     problem.maxIterations = input.maxIterations.value_or(5000);
-    problem.initialT = initialT;
+    problem.initialT = std::make_shared<const std::vector<double>>(initialT);  // empty ⇒ absent
     return backend->solve(problem, args.threadCount);
   };
 

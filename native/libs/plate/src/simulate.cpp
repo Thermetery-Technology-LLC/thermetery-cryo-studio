@@ -444,7 +444,7 @@ cryo::PlateSimResult simulatePlateForward(
     problem.ny = grid.ny;
     problem.nz = grid.nz;
     problem.dx = grid.dx;
-    problem.solid = grid.solid;
+    problem.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
     problem.k = input.material.k;
     problem.robin = robin;
     problem.neumann = neumann;
