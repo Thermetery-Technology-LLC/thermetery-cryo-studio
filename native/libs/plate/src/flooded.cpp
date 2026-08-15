@@ -390,6 +390,11 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     warmT = &input.warmStart->T;
   }
 
+  // One frozen mask for every solve this flooded run issues (the level ladder, the charge
+  // inverse, the final polish): it retires the per-solve mask copy and lets the backend's
+  // AssemblyCache match by pointer identity instead of content-scanning the mask each time.
+  const auto solidShared = cc::freezeMask(std::vector<std::uint8_t>(solid));
+
   auto solve = [&](const std::vector<cc::RobinFace>& robin, double tolerance,
                    const std::vector<double>& initialT) -> cc::ConductionSolution {
     cc::ConductionProblem problem;
@@ -397,7 +402,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     problem.ny = ny;
     problem.nz = nz;
     problem.dx = dx;
-    problem.solid = cc::freezeMask(std::vector<std::uint8_t>(solid));
+    problem.solid = solidShared;
     problem.k = input.material.k;
     problem.robin = robin;
     problem.neumann = args.neumann;

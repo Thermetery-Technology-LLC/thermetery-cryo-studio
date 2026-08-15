@@ -313,6 +313,11 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     return out;
   };
 
+  // One frozen mask for every rung and the final polish solve — see the two-phase couple.cpp
+  // note: it retires the per-rung ~25 MB copy and lets AssemblyCache match by pointer identity
+  // instead of content-scanning the mask on every solve of the ladder.
+  const auto solidShared = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+
   std::vector<double> prevT;
   std::vector<std::vector<double>> prevQraw;
   bool hasPrevQraw = false;
@@ -339,7 +344,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     problem.ny = static_cast<int64_t>(grid.ny);
     problem.nz = static_cast<int64_t>(grid.nz);
     problem.dx = dx;
-    problem.solid = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+    problem.solid = solidShared;
     problem.k = input.material.k;
     problem.robin = ev.robin;
     problem.neumann = args.neumann;
@@ -451,7 +456,7 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   finalProblem.ny = static_cast<int64_t>(grid.ny);
   finalProblem.nz = static_cast<int64_t>(grid.nz);
   finalProblem.dx = dx;
-  finalProblem.solid = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
+  finalProblem.solid = solidShared;  // same buffer as every rung — cache hits by identity
   finalProblem.k = input.material.k;
   finalProblem.robin = accepted.robin;
   finalProblem.neumann = args.neumann;

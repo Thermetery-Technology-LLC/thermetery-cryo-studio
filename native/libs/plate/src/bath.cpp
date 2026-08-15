@@ -672,6 +672,10 @@ BathOutcome runBath(const BathArgs& args) {
   // loop). Absent ⇒ tecNeumann == args.neumann and the solve is byte-identical.
   std::vector<cc::NeumannSource> tecNeumann =
       args.tecFold != nullptr ? args.tecFold->neumannFor(nullptr) : args.neumann;
+  // One frozen mask for every iterate of this Picard loop: it retires the per-iterate mask copy
+  // and lets the backend's AssemblyCache match the topology by pointer identity rather than
+  // content-scanning the mask on each solve (assemble.cpp topologyMatches).
+  const auto solidShared = cc::freezeMask(std::vector<std::uint8_t>(solid));
   auto solve = [&](const std::vector<cc::RobinFace>& robin, double tolerance,
                    const std::vector<double>& initialT) -> cc::ConductionSolution {
     cc::ConductionProblem problem;
@@ -679,7 +683,7 @@ BathOutcome runBath(const BathArgs& args) {
     problem.ny = ny;
     problem.nz = nz;
     problem.dx = dx;
-    problem.solid = cc::freezeMask(std::vector<std::uint8_t>(solid));
+    problem.solid = solidShared;
     problem.k = input.material.k;
     problem.robin = robin;
     problem.neumann = tecNeumann;

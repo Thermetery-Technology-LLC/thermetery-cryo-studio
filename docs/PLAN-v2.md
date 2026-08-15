@@ -860,11 +860,16 @@ ctest, gpu gates 12/12). Four fixes worth carrying in the ledger:
   three shared fields through rvalue-consuming helpers that leave the caller nothing to write
   through, making the copy explicit at the call site. Direct `make_shared` is reserved for tests.
 
-**Recorded, NOT done.** The steady Picard chains (`channels/couple`, `singlePhase/couple`,
-`supercritical/couple`, `bath`, `flooded`) still `make_shared` a FRESH solid mask on every rung,
-so the identity shortcut never fires there and each rung still pays a ~25 MB copy plus a full
-O(total) content compare. Hoisting one shared mask per solve would zero ~100 of each on the
-0.5 mm coupled ladder — two lines per site, now that the type is in place. Also still recorded
+**Steady Picard mask hoist — DONE on `perf/steady-mask-hoist`, and the estimate above it was
+wrong.** The chains (`channels/couple`, `singlePhase/couple`, `supercritical/couple`, `bath`,
+`flooded`, `tec`) each now freeze ONE mask per solve scope and share it across every rung, so
+the identity shortcut fires there too. The figure originally recorded here — "~100 × ~25 MB" —
+mistakenly carried the 25.5M-cell TRANSIENT grid's mask size onto the coupled ladder; the
+coupled rig is ~1.8–2.8M cells, so the mask is ~1.8–2.8 MB and the true retired traffic is
+~120–280 MB per run, not ~2.5 GB. Measured at the ~1.5M-active coupled scale: dumps
+byte-identical, wall and CPU unchanged within noise (the retired copy+compare is ~1% of the
+run), and a clean **−31,326 page faults (−7.9%)** = 122 MiB = exactly 70 retired per-rung mask
+allocations. Recorded as an allocation-churn win, not a wall-clock one. Also still recorded
 from the original scope: `TransientKeyframe`/`TransientResult` ring sharing,
 `ConductionSolution::T` / `VoxelGrid::solid` ownership, `robin` as a shared field,
 `buildTopology`'s dense per-grid-cell `sumHA`, and cp(T) tables.
