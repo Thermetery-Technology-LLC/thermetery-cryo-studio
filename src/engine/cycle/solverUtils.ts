@@ -110,15 +110,24 @@ const IRRATIONALS = [
   0.5477225575051661, 0.2645751311064591,
 ];
 
+/**
+ * Bring `x` in-place into the problem's feasible box: clamp to [lower, upper], apply the coupled
+ * projection, clamp again (the projection may push a coordinate back out). Exported (v0.7) so a
+ * caller can land a WARM-START point on exactly the same box the solver would, and then test that
+ * point for evaluability before spending a solve on it — solveBounded uses this very function on its
+ * own initial point, so there is no second copy to drift.
+ */
+export function clampProjectPoint(p: BoundedProblem, x: number[]): void {
+  for (let i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
+  p.project?.(x);
+  for (let i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
+}
+
 export function solveBounded(p: BoundedProblem, x0: number[], opts: SolveOptions): SolveOutcome {
   const maxEvals = opts.maxIterations * (p.n + 4);
   let evals = 0;
 
-  const clampProject = (x: number[]): void => {
-    for (let i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
-    p.project?.(x);
-    for (let i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
-  };
+  const clampProject = (x: number[]): void => clampProjectPoint(p, x);
 
   const evalR = (x: number[]): number[] | null => {
     // This guard belongs at the call boundary rather than only at the outer

@@ -5,9 +5,14 @@
  *   r0 = (Q_evap,cycle − Q_evap,hx) / Qchar    (evaporator balance)
  *   r1 = (Q_cond,cycle − Q_cond,hx) / Qchar    (condenser balance)
  *   r2 = (m_dot,tube − m_dot,comp) / mScale    (cap tube only)
+ *
+ * v0.7 (probe-efficiency change set): an optional WARM-START `seed` may replace the cold initial
+ * guess and skip the mandatory pre-sweep. See seed.ts for the contract; the accept-or-rerun-cold rule
+ * is implemented at the `solveBounded` call site below.
  */
 import type { SystemResult, SystemSpec } from '../types';
 import { PropsError, type PropsAPI } from '../props/api';
+import { stashSystemSeed, type SystemSeed } from './seed';
 import {
   capTubeConditions,
   evalCycleCore,
@@ -18,7 +23,13 @@ import {
 } from './loopModel';
 import { hxHeatFlow } from './hx';
 import { capTubeMassFlow } from './captube';
-import { clamp, solveBounded, type BoundedProblem } from './solverUtils';
+import {
+  clamp,
+  clampProjectPoint,
+  solveBounded,
+  type BoundedProblem,
+  type SolveOutcome,
+} from './solverUtils';
 import {
   MAX_ITERATIONS,
   PC_OVER_PE_MIN,
@@ -29,7 +40,7 @@ import {
 } from './constants';
 import { buildLoopResult, buildSystemResult, noEvalResult } from './report';
 
-export function solveSingleStage(spec: SystemSpec, props: PropsAPI): SystemResult {
+export function solveSingleStage(spec: SystemSpec, props: PropsAPI, seed?: SystemSeed): SystemResult {
   const loop = spec.loops[0];
   const cond = loop.condenser!; // presence validated in index.ts
   const evap = loop.evaporator!;
@@ -147,11 +158,41 @@ export function solveSingleStage(spec: SystemSpec, props: PropsAPI): SystemResul
     },
   };
 
-  const outcome = solveBounded(problem, x0, {
-    maxIterations: MAX_ITERATIONS,
-    tol: SOLVE_TOL,
-    presweeps: 1,
-  });
+  // --- solve: cold (pre-swept) by default, warm-started when a usable seed is supplied ----------
+  // The COLD path is untouched — same x0, same presweeps: 1 — so an absent/unusable seed is
+  // byte-identical to pre-v0.7 (the frozen non-coupled goldens). NOTE mScale above stays derived
+  // from x0 in BOTH paths on purpose: it scales the cap-tube residual, so re-deriving it from the
+  // seed would redefine the residual vector and make "converged below SOLVE_TOL" mean something
+  // different warm than cold (the accept test below compares the two).
+  const coldSolve = (): SolveOutcome =>
+    solveBounded(problem, x0, { maxIterations: MAX_ITERATIONS, tol: SOLVE_TOL, presweeps: 1 });
+  /** The seed as an unknown vector on this problem's box, or null when unusable/non-evaluable. */
+  const seedVector = (): number[] | null => {
+    const s = seed?.loops[0];
+    if (!s || !Number.isFinite(s.Pe) || !(s.Pe > 0) || !Number.isFinite(s.Pc) || !(s.Pc > 0)) return null;
+    const xs = [Math.log(s.Pe), Math.log(s.Pc)];
+    if (capGeom) xs.push(s.superheat !== undefined && Number.isFinite(s.superheat) ? s.superheat : 5);
+    // CLAMPED, not rejected: an out-of-range but finite/positive pair lands on the SAME box
+    // solveBounded clamps its own x0 onto, so an absurd seed degrades to a box-corner start (one
+    // possibly-wasted solve) rather than being refused — correctness is carried by the accept test
+    // below, never by the seed's plausibility. Only non-finite/non-positive values are refused above.
+    clampProjectPoint(problem, xs);
+    // "Evaluable" is checked HERE, before spending a solve: a non-evaluable seed would otherwise
+    // send solveBounded into its quasi-random recovery scan, which is the cold path's job.
+    return problem.residuals(xs) === null ? null : xs;
+  };
+  const xSeed = seedVector();
+  let outcome: SolveOutcome;
+  if (xSeed === null) {
+    outcome = coldSolve();
+  } else {
+    // presweeps: 0 — the seed IS the shaped guess. Accept only a CLEAN convergence (norm < SOLVE_TOL,
+    // i.e. `converged`); anything looser (or non-evaluable-everywhere) is discarded and the entire
+    // cold path is rerun, so no verdict — NO_CONVERGENCE, LOOSE_CONVERGENCE, or the coupled
+    // feasibility oracle's reading of them — is ever softened by the presence of a seed.
+    const warm = solveBounded(problem, xSeed, { maxIterations: MAX_ITERATIONS, tol: SOLVE_TOL, presweeps: 0 });
+    outcome = warm.converged ? warm : coldSolve();
+  }
   if (outcome.r.length === 0) return noEvalResult(outcome);
 
   // Decoration at the best point found (props calls hit the per-solve cache).
@@ -163,5 +204,15 @@ export function solveSingleStage(spec: SystemSpec, props: PropsAPI): SystemResul
     shPinnedHigh: capGeom !== null && outcome.x[2] >= SH_MAX - 1e-3,
   });
 
-  return buildSystemResult({ loops: [loopResult], outcome });
+  const result = buildSystemResult({ loops: [loopResult], outcome });
+  // v0.7: hand the SOLVED unknown vector back for the next probe to warm-start from. Non-enumerable
+  // (seed.ts) and post-assigned, so the serialized result is byte-unchanged.
+  stashSystemSeed(result, {
+    loops: [
+      capGeom
+        ? { Pe: Math.exp(outcome.x[0]), Pc: Math.exp(outcome.x[1]), superheat: outcome.x[2] }
+        : { Pe: Math.exp(outcome.x[0]), Pc: Math.exp(outcome.x[1]) },
+    ],
+  });
+  return result;
 }

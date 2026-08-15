@@ -35,6 +35,25 @@
 // Warnings from intermediate P2 solves are discarded; the accepted iterate's solve
 // contributes its warnings exactly once.
 //
+// v0.7 (coupled probe-efficiency change set) — CROSS-SOLVE WARM START (`input.warmStart`,
+// runtime-only, see cryo/types.hpp PlateWarmStart): when a previous solve's full-grid field is
+// supplied and its length matches the grid total, (a) the FIRST ladder conduction solve starts
+// from it instead of the constant-field guess, and (b) the Picard wall field is bootstrapped by
+// SAMPLING that field at the wetted faces INSTEAD of running the uniform-flux bootstrap
+// evaluation — which is what the bootstrap evaluation exists to produce, so this REPLACES a whole
+// conduction solve rather than adding one. The coupled orchestrator's candidates differ by a few
+// percent of load, so the sampled field is a far better starting wall than the uniform-flux
+// guess. The fixed point, the convergence tests (W_TOL_K / Q_TOL_REL), the safeguard rule and the
+// evaluation cap are ALL unchanged: a warm start can only change how many evaluations the fixed
+// point costs, never whether the accepted iterate met the tolerances. A sampled field with NO
+// submerged face above the new Tsat is rejected and the cold bootstrap runs instead
+// (warmWallUsable — it would seed zero Robin faces). Absent (or length-mismatched, or
+// unusable) ⇒ byte-identical to pre-v0.7. On the chargeInverse quasi-static path the
+// warm start applies to the FIRST level iterate only — later iterates start from their own
+// level's neighborhood, which the level loop already tracks. The warm start is DATA (a starting
+// guess), not a schedule — and the caller's choice of field is itself a deterministic function of
+// its input.
+//
 // warnings.ts half — SimWarning factories. Message strings are PINNED byte-copies of the web
 // (parity compares warning sets verbatim): toFixed/toExponential formatting mirrors JS.
 //

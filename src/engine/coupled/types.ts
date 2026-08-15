@@ -1,4 +1,4 @@
-import type { PlateSimInput, SystemSpec } from '../types';
+import type { FloodedPoolSpec, PlateSimInput, SatTable, SystemResult, SystemSpec } from '../types';
 
 /** Arguments for the coupled run. solveFor present selects the two-stage solve; absent selects
  * the coupled-forward route. */
@@ -10,4 +10,9 @@ export interface CoupledPlateArgs {
   cycleSpec: SystemSpec;
   /** Commanded system charge, kg. Absent leaves chargeInverse absent. */
   commandedChargeKg?: number;
+}
+
+export interface RunCache {
+  cycleAt(Qtotal: number): SystemResult;
+  table(flooded: FloodedPoolSpec): SatTable | null;
 }

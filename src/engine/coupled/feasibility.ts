@@ -1,6 +1,6 @@
 import type { SystemResult, SystemSpec } from '../types';
 import type { PropsAPI } from '../props/api';
-import { COLD_LOOP_INDEX, PC_CEILING_FRACTION, PIN_TOL, STAGE1_ABS_W } from './constants';
+import { COLD_LOOP_INDEX, PC_CEILING_FRACTION, PIN_TOL, STAGE1_ABS_W, STAGE1_CAPACITY_REL } from './constants';
 import { SOLVEFOR_POWER_CAP_W } from '../plate';
 
 function hasCode(cyc: SystemResult, code: string): boolean {
@@ -64,7 +64,7 @@ export function loopCapacity(
     hiFeas = cycFeasibleAt(hi);
   }
   if (hiFeas) return { x: SOLVEFOR_POWER_CAP_W, bounded: false };
-  while (hi - lo > STAGE1_ABS_W) {
+  while (hi - lo > Math.max(STAGE1_ABS_W, STAGE1_CAPACITY_REL * hi)) {
     const mid = 0.5 * (lo + hi);
     if (cycFeasibleAt(mid)) lo = mid;
     else hi = mid;

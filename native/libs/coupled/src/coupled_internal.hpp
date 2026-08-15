@@ -35,7 +35,19 @@ inline constexpr double kPinTol = 1e-4;             // Pc-pin tolerance (cross-e
 inline constexpr double kSatTableLoFactor = 0.4;    // prepareFloodedRun RANGE: [0.4·Pe, 1.6·Pe], 128, 'eos'.
 inline constexpr double kSatTableHiFactor = 1.6;
 inline constexpr int kSatTableKnots = 128;
-inline constexpr double kStage1AbsW = 0.5;          // D-V6-1: stage-1 capacity + turndown-floor bisection tol.
+/// Stage-1 (cycle-only) bisection tolerance FLOOR, W (D-V6-1: the feasibility boundary is < 0.1 W
+/// sharp, so 0.5 W is already at the physical resolution of the model). It is the sole tolerance for
+/// the turndown floor (a small number — a few watts on the reference rigs — where an absolute 0.5 W is
+/// already ~20 % relative, and a relative rule would resolve it far past any physical meaning).
+inline constexpr double kStage1AbsW = 0.5;
+/// Stage-1 CAPACITY bisection tolerance, RELATIVE to the ceiling (v0.7): width ≤ max(0.5 W, 5e-4·hi).
+/// WHY relative: the capacity ceiling spans three decades across the reference rigs (≈329 W cascade,
+/// ≈4799 W loop-generous single-stage), so a fixed 0.5 W spends log2(hi/0.5) bisections — 13 on the
+/// cascade, 14 on the single-stage — to resolve a number reported to 0.1 W and consumed as a search
+/// bound. 0.05 % of the ceiling is ≈0.16 W at 329 W and ≈2.4 W at 4799 W: still far finer than the
+/// ≈1 W band the coupled tests assert, and it saves ~3–4 cycle solves per stage-1 run. Deterministic:
+/// a fixed constant times the current bracket top — no adaptivity, no history.
+inline constexpr double kStage1CapacityRel = 5e-4;
 
 inline bool hasCode(const cryo::SystemResult& cyc, const char* code) {
   for (const cryo::SimWarning& w : cyc.warnings)
@@ -98,7 +110,9 @@ inline ReferenceCtx resolveReference(const cryo::SystemSpec& cycleSpec, cryo::Pr
 }
 
 // Stage-1 loop capacity ceiling x (D-V6-1). Seed feasible; bracket UPWARD to the pin; bisect on the
-// BOOLEAN cycleFeasible predicate. bounded false ⇒ feasible even at the search cap (not reported).
+// BOOLEAN cycleFeasible predicate to a width of max(kStage1AbsW, kStage1CapacityRel·hi) (v0.7 —
+// relative, floored at the old absolute). bounded false ⇒ feasible even at the search cap (not
+// reported).
 struct LoopCap {
   double x;
   bool bounded;
@@ -113,7 +127,11 @@ inline LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, do
     hiFeas = cycFeasibleAt(hi);
   }
   if (hiFeas) return {cryo::plate::kSolveForPowerCapW, false};
-  while (hi - lo > kStage1AbsW) {
+  // v0.7 item 2: RELATIVE exit — width ≤ max(kStage1AbsW, kStage1CapacityRel·hi), i.e. 0.05 % of the
+  // current bracket top, floored at the pre-v0.7 absolute 0.5 W. The ceiling spans three decades across
+  // rigs, so a fixed 0.5 W over-resolves a high ceiling by ~4 bisections for no physical gain (see the
+  // constant's doc). Same predicate, same bracket, same feasible-side landing — only the exit width.
+  while (hi - lo > std::max(kStage1AbsW, kStage1CapacityRel * hi)) {
     const double mid = 0.5 * (lo + hi);
     if (cycFeasibleAt(mid))
       lo = mid;
@@ -125,6 +143,11 @@ inline LoopCap loopCapacity(const std::function<bool(double)>& cycFeasibleAt, do
 
 // Stage-1 turndown floor (D-V6-1) — the lower edge of the feasible cycle interval. Symmetric downward
 // expansion by halving, then bisection. Returns the feasible side (a safe upper estimate).
+//
+// Keeps the ABSOLUTE kStage1AbsW exit (v0.7 made only the CAPACITY tolerance relative): the floor is a
+// small number — single-digit watts on the reference rigs, and the downward expansion itself stops at
+// kStage1AbsW — so 0.5 W is already ~20 % of it and a relative rule would both resolve it far past any
+// physical meaning and interact with that expansion guard.
 inline double turndownFloorOf(const std::function<bool(double)>& cycFeasibleAt, double Qref) {
   double hi = Qref;  // feasible (precondition)
   double lo = Qref * 0.5;

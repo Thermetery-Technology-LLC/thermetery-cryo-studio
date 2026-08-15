@@ -39,7 +39,8 @@ struct GpuFieldHandle {
   std::shared_ptr<vk::CgContext> context;  ///< owning context (device outlives the buffer).
   vk::GpuBuffer x;                         ///< device-resident solution, double[n].
   int64_t n{0};                            ///< active unknown count.
-  std::vector<int32_t> active;             ///< full-grid cell → active index (−1 = none).
+  /// Full-grid cell → active index (−1 = none). Shared with the assembly topology cache.
+  std::shared_ptr<const std::vector<int32_t>> active;
   ~GpuFieldHandle();
   GpuFieldHandle() = default;
   GpuFieldHandle(const GpuFieldHandle&) = delete;
@@ -58,6 +59,12 @@ struct GpuSolveStats {
   int64_t chunks{0};             ///< 50-iteration chunks submitted (excludes init/final passes).
   int64_t iterations{0};         ///< chunk-quantized iteration count (== chunks·50).
   std::vector<double> chunkMs;   ///< GPU milliseconds per chunk, submission order.
+  /// Non-empty ⇔ the SOLVE succeeded but the device-to-device copy publishing lastField()
+  /// failed (allocation/begin/submit — e.g. VRAM pressure from a coexisting windowed device),
+  /// so lastField() is nullptr for this solve. The solution itself is unaffected. Before the
+  /// arena rework the publish was a non-fallible ownership transfer; the copy made it fallible,
+  /// and this field keeps that failure observable instead of silent.
+  std::string fieldPublishError;
 };
 
 /// The concrete GPU backend. Create via makeGpuBackend(); use through ConductionBackend or
@@ -90,14 +97,47 @@ class GpuBackend final : public ConductionBackend {
   explicit GpuBackend(std::shared_ptr<CgContext> ctx);
 
   // Device-side PCG per CG_KERNELS.md. false = device-level failure (reason set) → caller
-  // falls back to the CPU engine for this solve. Never throws.
+  // falls back to the CPU engine for this solve (after destroyArena()). Never throws.
   bool solveOnDevice(const AssembledSystem& A, const ConductionProblem& problem,
                      ConductionSolution& sol, std::string& reason);
 
+  /// Device state persisted ACROSS solves of one assembly topology (byte-neutral perf; the
+  /// coupled ladder issues ~100 same-topology solves per run). Everything here is a pure
+  /// function of the topology snapshot: the ten CG buffers, the staging arena (whose NB region
+  /// is filled once — the 6n·int32 neighbor table re-upload was the bulk of per-solve init),
+  /// the descriptor set contents, and the four recorded command buffers. Per solve only the
+  /// x0/diag/b/SCAL staging regions are rewritten and the same buffers resubmitted. X persists
+  /// too: the published GpuFieldHandle receives a fresh device buffer via a device-to-device
+  /// copy instead of taking X's ownership. `topoTag` pins the assembly snapshot (identity
+  /// compare, ABA-safe because the tag keeps it alive). Torn down whenever solveOnDevice()
+  /// reports failure — INCLUDING the host-side precondition/n-range/neighbor-table refusals
+  /// that run before the arena is touched (unconditional clean-slate policy: those solves
+  /// degrade to CPU and the next GPU attempt rebuilds; the corruption-tripwire case WANTS the
+  /// teardown) — plus on topology/n change and at backend destruction. solve() calls were
+  /// already externally serialized (the single descriptor set); the arena adds no new
+  /// constraint.
+  struct DeviceArena {
+    std::shared_ptr<const std::vector<int32_t>> topoTag;  ///< the A.nbTable snapshot.
+    int64_t n{0};
+    GpuBuffer X, R, Z, P, Q, DIAG, B, NB, PART, SCAL;
+    GpuBuffer upStaging, rrStaging, xStaging;
+    VkCommandBuffer initFullCb{VK_NULL_HANDLE};  ///< upload incl. NB — first solve of a topology.
+    VkCommandBuffer initWarmCb{VK_NULL_HANDLE};  ///< upload excl. NB — subsequent solves.
+    VkCommandBuffer chunkCb{VK_NULL_HANDLE};
+    VkCommandBuffer finalCb{VK_NULL_HANDLE};
+    VkCommandBuffer copyCb{VK_NULL_HANDLE};      ///< re-recorded per publishField.
+    bool valid{false};
+  };
+  bool ensureArena(const AssembledSystem& A, std::string& reason);  ///< build iff tag/n moved.
+  void destroyArena();
+
   std::shared_ptr<CgContext> ctx_;
-  VkDescriptorSet descriptorSet_{VK_NULL_HANDLE};  // allocated once; rewritten once per solve.
+  VkDescriptorSet descriptorSet_{VK_NULL_HANDLE};  // allocated once; rewritten per arena build.
   std::string fallbackReason_;
   std::shared_ptr<GpuFieldHandle> lastField_;
+  AssemblyCache asmCache_;  ///< topology reuse across this backend's solves (byte-neutral).
+  DeviceArena arena_;
+  bool arenaFreshlyBuilt_{false};  ///< this solve must use initFullCb (NB not yet uploaded).
   GpuSolveStats stats_;
 };
 

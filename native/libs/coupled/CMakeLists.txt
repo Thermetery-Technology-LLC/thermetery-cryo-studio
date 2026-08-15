@@ -13,6 +13,9 @@ if(CRYO_BUILD_COOLPROP)
     PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(cryo_coupled PUBLIC cryo_core cryo_conduction cryo_cycle cryo_plate cryo_props)
+  # coupled.cpp (runCoupledPlate) needs makeCachedProps from cryo_props (libs/props/src/props_cache.hpp)
+  # — the same PRIVATE-include idiom cryo_cycle uses for its per-solve wrap.
+  target_include_directories(cryo_coupled PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../props/src")
   cryo_target_warnings(cryo_coupled)
   cryo_fp_strict(cryo_coupled)
 
@@ -49,6 +52,24 @@ if(CRYO_BUILD_COOLPROP)
       add_test(NAME "coupled::coupled_golden" COMMAND coupled_golden_test)
       set_tests_properties("coupled::coupled_golden" PROPERTIES
         LABELS "cpu;coupled;coolprop;golden"
+        ENVIRONMENT "${_coupled_test_env}")
+    endif()
+
+    # v0.7.2 (Lane C) PARALLEL-STAGE-1 equivalence gate: every coupled-* case the ownership manifest
+    # delegates to coupled::coupled_golden, solved TWICE on REAL CoolProp — sequentially (auxProps
+    # absent) and in parallel (auxProps = a second makeCoolPropBackend()) — with the two results
+    # compared EXACTLY (f32 field, warning list incl. text, every solveForResult field). Also prints
+    # per-case sequential-vs-parallel wall times, the only place that speedup is measurable: the
+    # headless CLI stays sequential so the CLI byte-determinism gate keeps covering that path.
+    # Same deps/labels as coupled_golden (cases + SystemSpec ADL + real CoolProp).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/coupled_parallel_test.cpp")
+      add_executable(coupled_parallel_test tests/coupled_parallel_test.cpp)
+      target_link_libraries(coupled_parallel_test PRIVATE cryo_coupled cryo_props cryo_test_support nlohmann_json)
+      cryo_target_warnings(coupled_parallel_test)
+      cryo_fp_strict(coupled_parallel_test)
+      add_test(NAME "coupled::coupled_parallel" COMMAND coupled_parallel_test)
+      set_tests_properties("coupled::coupled_parallel" PROPERTIES
+        LABELS "cpu;coupled;coolprop"
         ENVIRONMENT "${_coupled_test_env}")
     endif()
 

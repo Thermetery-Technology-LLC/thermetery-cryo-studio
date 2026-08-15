@@ -66,6 +66,12 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::conduction_determinism" COMMAND conduction_determinism_test)
   set_tests_properties("cpu::conduction_determinism" PROPERTIES LABELS "cpu")
 
+  # AssemblyCache byte-identity: cached topology reuse must be bit-equal to a fresh assemble()
+  # across value moves, topology moves, bypasses, and early-outs — label cpu.
+  cryo_add_conduction_test(conduction_assembly_cache_test tests/conduction_assembly_cache_test.cpp)
+  add_test(NAME "cpu::conduction_assembly_cache" COMMAND conduction_assembly_cache_test)
+  set_tests_properties("cpu::conduction_assembly_cache" PROPERTIES LABELS "cpu")
+
   # End-to-end golden parity vs plate-e0-sample-200w + faces cross-check vs voxelize goldens.
   cryo_add_conduction_test(conduction_golden_test tests/conduction_golden_test.cpp)
   add_test(NAME "cpu::conduction_golden" COMMAND conduction_golden_test)

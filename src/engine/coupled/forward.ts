@@ -7,16 +7,15 @@ import type {
   SimWarning,
   SolveForResult,
   SystemResult,
-  SystemSpec,
 } from '../types';
 import type { PropsAPI } from '../props/api';
-import { solveSystem } from '../cycle';
 import { type ForwardPlateDiagnostics, runPlateSimForward, withDesignatedPower } from '../plate';
 import { COLD_LOOP_INDEX, CURATED_CYCLE_WARNINGS } from './constants';
-import { cycleFeasible, withImposedLoad } from './feasibility';
-import { type SeedPool, tableFor } from './pool';
+import { cycleFeasible } from './feasibility';
+import { type SeedPool } from './pool';
 import { floodedFromLoop } from './poolMapping';
 import { stampCoupledProvenance } from './provenance';
+import type { RunCache } from './types';
 
 /** Attach the solve-for loop readout, preserving the existing loop-versus-seed presence rules. */
 export function attachLoopReadout(
@@ -77,13 +76,13 @@ function failedForwardResult(error: string, warnings: SimWarning[]): PlateSimRes
 /** One coupled-forward run, selected when solveFor is absent. */
 export function runCoupledForward(
   input: PlateSimInput,
-  cycleSpec: SystemSpec,
+  run: RunCache,
   commandedChargeKg: number | undefined,
   props: PropsAPI,
   onProgress?: (pct: number | null, note: string) => void,
 ): PlateSimResult {
   const Qtotal = input.load.sources.reduce((s, r) => s + r.power, 0);
-  const cyc = solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  const cyc = run.cycleAt(Qtotal);
   const cold = cyc.loops[COLD_LOOP_INDEX];
   if (!cycleFeasible(cyc, props) || !cold || !Number.isFinite(cold.Pe)) {
     const warnings: SimWarning[] = [
@@ -101,7 +100,7 @@ export function runCoupledForward(
     return result;
   }
   const flooded = floodedFromLoop(cold, commandedChargeKg);
-  const table = tableFor(props, flooded);
+  const table = run.table(flooded);
   const cand: PlateSimInput = { ...input, flooded, solveFor: undefined };
   const result = runPlateSimForward(cand, onProgress, table, null, null);
   const forwardLoop: CoupledForwardLoop = {
@@ -129,24 +128,25 @@ export interface CoupledForwardAtResult {
 /** Execute one forward solve at an imposed cold-loop load. */
 export function forwardAt(
   input: PlateSimInput,
-  cycleSpec: SystemSpec,
+  run: RunCache,
   commandedChargeKg: number | undefined,
   props: PropsAPI,
   Qtotal: number,
   Qref: number,
   getSeed: () => SeedPool,
+  warmStart: Float64Array | undefined,
   onProgress?: (pct: number | null, note: string) => void,
   index?: number,
   Qdes?: number,
 ): CoupledForwardAtResult {
-  const cyc = solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  const cyc = run.cycleAt(Qtotal);
   const cold = cyc.loops[COLD_LOOP_INDEX];
   let flooded: FloodedPoolSpec | undefined;
   let table: SatTable | null = null;
   let poolSource: 'loop' | 'seed';
   if (cold && (cycleFeasible(cyc, props) || Qtotal >= Qref)) {
     flooded = floodedFromLoop(cold, commandedChargeKg);
-    table = tableFor(props, flooded);
+    table = run.table(flooded);
     poolSource = 'loop';
   } else {
     const seed = getSeed();
@@ -156,6 +156,7 @@ export function forwardAt(
   }
   const base = index !== undefined && Qdes !== undefined ? withDesignatedPower(input, index, Qdes) : input;
   const cand: PlateSimInput = flooded ? { ...base, flooded, solveFor: undefined } : { ...base, solveFor: undefined };
+  if (warmStart !== undefined) cand.warmStart = { T: warmStart };
   const diagnostics: ForwardPlateDiagnostics = {};
   const result = runPlateSimForward(cand, onProgress, table, null, null, diagnostics);
   return { result, cyc, poolSource, diagnostics };

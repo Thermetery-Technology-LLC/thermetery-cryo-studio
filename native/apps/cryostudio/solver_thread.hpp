@@ -350,6 +350,11 @@ class SolverThread {
   // Lazily create the thread-confined props backend on the worker thread. Returns nullptr when
   // built without CoolProp. Called ONLY from run().
   cryo::PropsAPI* props();
+  // Lazily create the SECOND, coupled-only props backend (v0.7.2 Lane C). Same worker-owned,
+  // one-attempt shape as props(); returns nullptr when built without CoolProp or if creation threw.
+  // Handed to runCoupledPlate as `auxProps` so its two stage-1 searches can run concurrently — the
+  // worker owns BOTH backends and never uses this one for anything else. Called ONLY from run().
+  cryo::PropsAPI* auxProps();
   void publishProgress(std::optional<double> pct, std::string note,
                        std::optional<cryo::app::EngineJobToken> token);
 
@@ -452,6 +457,12 @@ class SolverThread {
   // or if creation threw). Worker-thread-only after construction — never touched from the UI.
   std::unique_ptr<cryo::PropsAPI> props_;
   bool propsTried_{false};  // guards a single creation attempt (a throw is not retried)
+  // SECOND props backend, coupled-lane only (v0.7.2 Lane C): runCoupledPlate's optional `auxProps`,
+  // which its stage-1 turndown search runs on while the capacity search uses props_. Created lazily
+  // on the worker thread beside props_ and, like it, worker-thread-only for the rest of the session.
+  // A PropsAPI is thread-confined by contract, so the concurrency needs two INSTANCES, not sharing.
+  std::unique_ptr<cryo::PropsAPI> auxProps_;
+  bool auxPropsTried_{false};  // same one-attempt policy as propsTried_
 
   // Conduction backend — worker-thread-only after creation (the GPU engine owns a Vulkan
   // context; it must never be touched from the UI thread). Preference/injection read once at

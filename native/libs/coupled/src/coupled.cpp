@@ -11,6 +11,47 @@
 // plateDegenerate-at-zero bail, and the D-V5.1 turndown/seed-pool special-casing inside evaluate() are
 // DELETED. solveFor absent ⇒ the D-V6-3 coupled-forward run (refuse if the loop cannot absorb the
 // load, else the floated-pool solve + the merged cycle envelope warnings).
+//
+// v0.7 PROBE-EFFICIENCY change set (no physics, no feasibility PREDICATE touched — every change is a
+// deterministic pure function of the input, and each is documented at its site):
+//   1. Stage-2 HYBRID SECANT probe selection (this module only — the plate-local solve-for in
+//      plate/solve_for.cpp keeps its pure midpoint). The bracketing phase, the feasibility predicates,
+//      the width() exit and the bisection cap are IDENTICAL; only the next probe point changes.
+//   1b. Stage-2 Tj-RESOLUTION EXIT (amendment): a SECOND termination condition beside width() — a
+//      junction-bound bracket is done once its Tj SPAN is inside the flooded closure's own 0.05 K wall
+//      tolerance (kStage2TjResolutionK). This is the fix for 1×4: the plate warm start changes which
+//      Picard iterate clears that tolerance, so Tj(Q_des) is non-monotone at ~2e-3 K, while width()
+//      alone asks the bracket to close ~50× BELOW the closure's resolution — the secant then has no
+//      usable slope and clamps to its guard band. Measured on the junction rig: 21 probes → 5.
+//   2. Stage-1 RELATIVE capacity tolerance (0.05 % of the ceiling, floored at the old 0.5 W).
+//   3. (WITHDRAWN — measured pessimization.) Cycle warm-start seeding was wired here and then unwired;
+//      the `solveSystem` seed seam survives (cryo/cycle/seed.hpp), unused by this module. See
+//      RunCache's note.
+//   4. Plate CROSS-CANDIDATE warm start: each candidate's flooded solve starts from the previous
+//      candidate's temperature field (types.hpp PlateWarmStart) — the plate solves dominate the budget.
+//   5. Sat-table BUCKET CACHE: one table per (refrigerant, 2 % ln-P bucket) instead of one per
+//      candidate, built at the bucket's canonical pressure.
+// 4–5 are pure work-avoidance whose ACCEPTANCE tests are untouched; 1/1b/2 move where the search LANDS
+// (always on the feasible side, always inside the model's own resolution), which is why
+// COUPLED_ENGINE_VERSION bumps to coupled-0.7.0 and the 5 coupled goldens regenerate. The other 38
+// goldens are frozen: the two new optional seams (cycle `seed`, plate `warmStart`) are byte-identical
+// when absent, and no non-coupled caller passes either.
+//
+// The reported allowable is now conservative by up to the closure's resolution (landing Tj ~0.03 K
+// under the limit) instead of resolving sub-noise power digits.
+//
+// v0.7.2 (Lane C) WALL-CLOCK CONCURRENCY — no arithmetic, no probe policy, no feasibility change, and
+// therefore NO engine-version bump (results are byte-identical, which coupled::coupled_parallel
+// gates directly): the two independent stage-1 searches run on two threads when the caller supplies
+// the optional second property backend (`auxProps`). See runStage1 below for the design, the
+// props-confinement constraint it satisfies, and why the answer cannot move. Absent ⇒ the previous
+// sequential code path, verbatim.
+//
+// coupled-0.7.2 ADVERSARIAL REMEDIATION: bind final verification to the accepted probe's INPUT
+// field, exclude CHF-over brackets from the Tj-resolution exit, reject/restart pathological warm
+// fields, serialize CoolProp's process-global string error channel, and make stage-1 thread
+// creation failure fall back to the exact sequential path. Lane C itself remains byte-neutral;
+// these correctness repairs are why the engine version now advances.
 // ============================================================================================
 #include "cryo/coupled/coupled.hpp"
 
@@ -20,14 +61,20 @@
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <map>
+#include <memory>
 #include <optional>
+#include <exception>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "coupled_internal.hpp"       // E9/β: the mirrored internals, factored (pure code motion)
 #include "cryo/cycle/cycle.hpp"       // solveSystem
+#include "props_cache.hpp"            // makeCachedProps (libs/props/src — internal header)
 #include "cryo/plate/simulate.hpp"    // simulatePlate (forward E4 solve when solveFor is nullopt)
 #include "cryo/plate/solve_for.hpp"   // measureJunction / measureBurnout / withDesignatedPower (D-V5-1)
 
@@ -44,6 +91,7 @@ using detail::kSatTableLoFactor;
 using detail::kSatTableHiFactor;
 using detail::kSatTableKnots;
 using detail::kStage1AbsW;
+using detail::kStage1CapacityRel;
 using detail::hasCode;
 using detail::anyPcPinned;
 using detail::cycleFeasible;
@@ -57,6 +105,42 @@ using detail::turndownFloorOf;
 cryo::SimWarning W(const char* code, cryo::WarningSeverity sev, std::string msg) {
   return {code, sev, std::move(msg)};
 }
+
+// --- v0.7 probe-efficiency constants (mirror of index.ts) ----------------------------------------
+/// SatTable bucket width as a PRESSURE RATIO (v0.7 bucket cache): consecutive bucket canonical
+/// pressures differ by 2 %, so a candidate sits at most 1 % from its bucket's canonical pressure.
+constexpr double kSatTableBucketRatio = 1.02;
+/// ln of the bucket ratio — the bucket key is round(ln P / this). Namespace-scope so the divisor is one
+/// fixed value for the whole process (a deterministic pure constant, evaluated once). `const` rather
+/// than `constexpr` only because std::log is not a constant expression; the value is identical to the
+/// web's module-level Math.log(1.02).
+const double kSatTableBucketLn = std::log(kSatTableBucketRatio);
+/// Stage-2 secant guard band, as a fraction of the current bracket width (v0.7). The proposed secant
+/// point is clamped into [lo + f·(hi−lo), hi − f·(hi−lo)] so EVERY probe shrinks the bracket by at
+/// least this fraction — the property a pure secant iteration lacks and the reason it can stall.
+constexpr double kSecantGuardFraction = 0.1;
+/**
+ * Stage-2 junction-temperature RESOLUTION, K — the second stage-2 termination condition (v0.7
+ * amendment 1). MIRRORS the flooded closure's wall-field tolerance W_TOL_K (plate/src/flooded.cpp):
+ * that Picard loop accepts an iterate once the wall field moves less than 0.05 K, so 0.05 K is the
+ * finest Tj distinction the pool solve actually resolves.
+ *
+ * WHY a Tj-side exit exists at all: the pre-existing width() rule is a POWER tolerance
+ * (kSolveForIntervalRel·hi = 1e-4 relative). On a rig whose junction slope is ≈0.25 K/W that asks the
+ * bracket to close to ≈1e-3 K in Tj — about 50× BELOW the 0.05 K the closure resolves. Every probe
+ * spent under that floor is bisecting noise, not physics: the measured Tj(Q_des) of the coupled search
+ * is non-monotone at the ~2e-3 K level (the cross-candidate warm start changes WHICH Picard iterate
+ * clears W_TOL_K, so the accepted field — and its Tj — varies inside the closure's own tolerance).
+ * That noise is what starved the secant of a usable slope and drove it into the guard band; capping the
+ * search at the resolution floor removes the starved regime instead of tolerating it. Once the Tj SPAN
+ * across the bracket is inside 0.05 K, both endpoints are the same operating point as far as the pool
+ * solve can tell, and `lo` — the FEASIBLE side — is the honest answer.
+ *
+ * DETERMINISM: a fixed constant compared against two already-computed probe values. It cannot be
+ * reached on a CHF- or loop-bound bracket (the guard requires hi's infeasibility to be the junction),
+ * so it never short-circuits a bound whose signal is not Tj.
+ */
+constexpr double kStage2TjResolutionK = 0.05;
 
 // D-V6-3: the curated cycle-envelope warnings merged into a coupled-forward plate result (codes only —
 // the cross-engine gate is code-only, message text carried verbatim).
@@ -105,16 +189,218 @@ cryo::FloodedPoolSpec floodedFromLoop(const cryo::LoopResult& loop,
   return flooded;
 }
 
-// Build the SatTable for a flooded spec — [0.4·Pe, 1.6·Pe], 128, 'eos' (prepareFloodedRun). nullopt
-// when the table is unusable (empty).
-std::optional<cryo::SatTable> tableFor(cryo::PropsAPI& props, const cryo::FloodedPoolSpec& flooded) {
+// Build the SatTable at a pool pressure — [0.4·P, 1.6·P], 128, 'eos' (prepareFloodedRun). nullopt
+// when the table is unusable (empty). Mirror of buildTableAt (index.ts).
+std::optional<cryo::SatTable> buildTableAt(cryo::PropsAPI& props, const std::string& refrigerant,
+                                          double pressure) {
   std::vector<cryo::SimWarning> tw;
   cryo::SatTable table =
-      cryo::buildSatTable(props, flooded.refrigerant, kSatTableLoFactor * flooded.pressure,
-                          kSatTableHiFactor * flooded.pressure, kSatTableKnots, tw,
+      cryo::buildSatTable(props, refrigerant, kSatTableLoFactor * pressure,
+                          kSatTableHiFactor * pressure, kSatTableKnots, tw,
                           cryo::SatTableColumns::Eos);
   if (table.P.empty()) return std::nullopt;
   return table;
+}
+
+/**
+ * Run-scoped cache shared by every solve of ONE coupled run (v0.7 item 5), plus the single funnel every
+ * cycle solve of the run goes through:
+ *
+ *  - `cycleAt(Qtotal)`: the imposed-load cycle solve. SEEDLESS — see the note below.
+ *  - `table(flooded)`: the SatTable, cached per (refrigerant, 2 % ln-P bucket) instead of rebuilt per
+ *    candidate — ~19 128-knot EOS table builds collapse to a handful.
+ *
+ * NOT SEEDED (v0.7 amendment 2, measured): `solveSystem` grew an optional warm-start `seed` in this same
+ * change set (cryo/cycle/seed.hpp) and this search was its first consumer — every probe seeded from the
+ * nearest already-solved Q_total. It was UNWIRED after measurement: the run-scoped props memo in
+ * runCoupledPlate already makes the cold pre-sweeps nearly free, because the coordinate sweep evaluates
+ * a FIXED 9-point grid over the pressure box that is identical for all ~30 stage-1 solves (cache hits
+ * from the second solve onward), and the cold Newton trajectories all start from that same shaped point
+ * and largely repeat too. Seeding deliberately starts each probe somewhere new, so it traded that cached
+ * work for fresh CoolProp misses — 10–25 % SLOWER on the four stage-1-dominated reference rigs, and
+ * byte-neutral on all five. The seam is kept (tested, zero-cost when the parameter is absent) for a later
+ * speculative-evaluation lane; do not re-wire it here without re-measuring against the props memo.
+ *
+ * DETERMINISM: a cached table is bit-equal to the table any other candidate in its bucket would have
+ * built, because it is keyed on the bucket's CANONICAL pressure, never on the candidate's own.
+ */
+class RunCache {
+ public:
+  RunCache(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props)
+      : cycleSpec_(cycleSpec), props_(props) {}
+
+  /// Cycle solve at an imposed cold-loop load (seedless — see the class note above).
+  cryo::SystemResult cycleAt(double Qtotal) const {
+    return cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+  }
+
+  /// Bucketed SatTable for a pool spec (nullopt cached too — a fluid whose table fails, fails once).
+  std::optional<cryo::SatTable> table(const cryo::FloodedPoolSpec& flooded) {
+    const double P = flooded.pressure;
+    // A non-finite / non-positive pressure never reaches the cache: bucketing it is meaningless
+    // (ln P is −∞ or NaN), so build at the raw pressure exactly as pre-v0.7 did — buildSatTable owns
+    // the refusal and returns nullopt.
+    if (!(std::isfinite(P) && P > 0)) return buildTableAt(props_, flooded.refrigerant, P);
+    // CROSS-ENGINE KNIFE EDGE: V8 and MSVC libm may differ by an ulp in log(P),
+    // so an exact half-integer quotient can choose adjacent buckets. Their
+    // canonical pressures are only 2% apart (about a 1.81% knot offset), and the
+    // resulting Tj drift is about 1e-4 K: below both the observed closure noise
+    // (~2e-3 K) and its 0.05 K wall tolerance. No epsilon guard repairs this
+    // symmetrically, and rebuilding at each candidate's P would destroy the
+    // within-engine cache invariant. The measure-zero boundary is accepted; the
+    // native coupled golden policy documents exact discrete-gate triage.
+    const double bucket = std::round(std::log(P) / kSatTableBucketLn);
+    const std::string key =
+        flooded.refrigerant + "|" + std::to_string(static_cast<long long>(bucket));
+    // `find` (not a truthiness test) is what makes a cached NULL a real hit — a fluid whose table
+    // build fails must fail ONCE, not once per candidate.
+    const auto it = tables_.find(key);
+    if (it != tables_.end()) return it->second;
+    // Built at the bucket's CANONICAL pressure, NOT the candidate's: that is what makes one table
+    // legitimately serve every candidate in the bucket. The candidate is then at most 1 % from the
+    // canonical pressure, so the [0.4, 1.6]× window still brackets it with ≈0.4×/1.58× margins —
+    // deeply inside the table's range, nowhere near the edge extrapolation the interpolant guards.
+    std::optional<cryo::SatTable> built =
+        buildTableAt(props_, flooded.refrigerant, std::pow(kSatTableBucketRatio, bucket));
+    tables_.emplace(key, built);
+    return built;
+  }
+
+ private:
+  const cryo::SystemSpec& cycleSpec_;
+  cryo::PropsAPI& props_;
+  std::map<std::string, std::optional<cryo::SatTable>> tables_;
+};
+
+// =================================================================================================
+// v0.7.2 (Lane C) — CONCURRENT STAGE 1.
+//
+// The two stage-1 searches (loopCapacity, turndownFloorOf) are INDEPENDENT pure boolean searches
+// over the same predicate, both seeded from Q_ref, and neither reads the other's bracket. Stage 1 is
+// cycle-only, so it is also the part of a coupled run the plate/GPU work cannot overlap: on the
+// cascade rigs it is most of the wall clock. Running them on two threads turns
+// `capacity + turndown` into `max(capacity, turndown)`.
+//
+// WHY THIS NEEDS A SECOND BACKEND (the props-confinement constraint)
+// -----------------------------------------------------------------
+// The predicate is pure, but the PATH to it is not thread-safe at three separate layers, and none of
+// them may be shared:
+//   1. this module's run-scoped `makeCachedProps` memo — an unsynchronized unordered_map;
+//   2. the CoolProp backend's trivial / pmin / dome caches and its per-fluid AbstractState handle
+//      cache — unsynchronized, and `AbstractState::update` MUTATES the handle, so even a "read-only"
+//      concurrent property lookup on one backend is a data race, not merely a cache race;
+//   3. CoolProp's own process-global lazy singletons (the JSON fluid library, the predefined-mixture
+//      and binary-pair libraries, the parameter-information table) — all plain
+//      `if (empty) load();` / `if (!p) p = new …;` with no guard.
+//   4. CoolProp's string PropsSI/Props1SI failure channel and errstring are process-global, so an
+//      invocation and its error read must be atomic with respect to every other string-path call.
+// Layers 1–2 are solved by giving the second search a property path of its OWN, end to end: its own
+// memo wrapper over its own backend. This module cannot construct that backend — props ownership is
+// the caller's ("the worker owns props") — hence the optional `auxProps` parameter, which
+// SolverThread's coupled job fills with a second worker-owned makeCoolPropBackend().
+// Layer 3 is solved by WARMING the aux path on THIS thread before the worker starts (warmAuxProps
+// below): every global those searches can touch is force-initialized single-threaded first.
+// Layer 4 is discharged inside coolprop_backend.cpp by a file-local function-static mutex around
+// every string invocation plus its errstring read. Successful low-level AbstractState calls remain
+// lock-free.
+//
+// WHY RESULTS ARE UNCHANGED. Each search's answer is a function of the predicate alone, and the
+// predicate is cycleFeasible(solveSystem(withImposedLoad(spec, Q), props)) — deterministic in
+// (spec, Q). The property layer contributes only memoized values, and a memo is by construction
+// invisible to results (props_cache.cpp: "results are identical with or without the cache"); the
+// backend beneath it is likewise history-independent, which coupled::coupled (c) already gates by
+// polluting it with a maximally divergent solve between two runs and demanding byte-equality. What
+// the split DOES change is which cache each solve hits — the aux lane's cycle solves no longer warm
+// the primary memo, so a later primary solve may recompute a value it would have found cached. That
+// is a timing difference, not a value difference. coupled::coupled_parallel is the direct proof.
+//
+// NOT parallelized: everything downstream. Stage 2's probes are strictly sequential (each bracket
+// update depends on the previous probe's verdict), the seed pool, the decoration fallbacks and the
+// final `finish()` solve all stay on the primary path, and the aux backend is never touched again
+// after the join. There is exactly ONE fork/join per run, at exactly one place.
+// =================================================================================================
+
+/// Force-initialize every CoolProp process-global the stage-1 aux lane can reach, on the CALLING
+/// thread, before any worker exists (layer 3 above). Touching the four trivial scalars plus Pmin per
+/// loop refrigerant covers all of them: `Pmin` runs a real PdewAtT flash, which constructs the aux
+/// backend's per-fluid AbstractState — and THAT is what pulls in the fluid library, the
+/// predefined-mixture / binary-pair libraries and the parameter-information table. Failures are
+/// swallowed: this is a warm-up, not a probe, and it must not perturb control flow. It is also
+/// result-neutral by the memo argument above — it only pre-populates pure caches.
+void warmAuxProps(cryo::PropsAPI& aux, const cryo::SystemSpec& cycleSpec) {
+  for (const cryo::LoopSpec& loop : cycleSpec.loops) {
+    const std::string& fluid = loop.refrigerant;
+    try { (void)aux.Pcrit(fluid); } catch (...) {}
+    try { (void)aux.Tcrit(fluid); } catch (...) {}
+    try { (void)aux.Tmin(fluid); } catch (...) {}
+    try { (void)aux.Pmin(fluid); } catch (...) {}
+  }
+}
+
+struct Stage1Out {
+  LoopCap cap;
+  double turndownFloor;
+};
+
+/// Stage 1, sequential (auxProps null) or concurrent (auxProps non-null). `cycFeasibleAt` is the
+/// PRIMARY predicate and always drives the capacity search — on the calling thread, so the primary
+/// property path is never touched by more than one thread. The turndown search gets the aux path.
+///
+/// EXCEPTION ORDER is preserved exactly: sequentially, a throw from the capacity search means the
+/// turndown search never runs, so the capacity exception is the one that escapes. Here both may
+/// throw; the worker's is captured, the thread is ALWAYS joined, and the capacity exception is
+/// rethrown first — the same exception the sequential code would have surfaced.
+Stage1Out runStage1(const std::function<bool(double)>& cycFeasibleAt,
+                    const cryo::SystemSpec& cycleSpec, double Qref, cryo::PropsAPI* auxProps) {
+  if (auxProps == nullptr) {
+    // The pre-Lane-C path, verbatim: capacity then turndown, both on the primary property path.
+    const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
+    return {cap, turndownFloorOf(cycFeasibleAt, Qref)};
+  }
+
+  // The aux lane's OWN memo over the caller's OWN second backend — the same two-layer shape the
+  // primary lane has, so the two searches evaluate the identical pure predicate through structurally
+  // identical (but disjoint) caches.
+  std::unique_ptr<cryo::PropsAPI> auxCached = cryo::makeCachedProps(*auxProps);
+  cryo::PropsAPI& aux = *auxCached;
+  warmAuxProps(aux, cycleSpec);
+  RunCache auxRun(cycleSpec, aux);
+  const std::function<bool(double)> auxFeasibleAt = [&](double Qtotal) -> bool {
+    return cycleFeasible(auxRun.cycleAt(Qtotal), aux);
+  };
+
+  double turndownFloor = std::numeric_limits<double>::quiet_NaN();
+  std::exception_ptr auxError;
+  // Two threads is a FIXED constant of this algorithm (two independent searches), never derived from
+  // the machine — the determinism guard's ban on hardware-derived thread counts is structural here.
+  std::optional<std::thread> turndownWorker;
+  try {
+    turndownWorker.emplace([&]() {
+      try {
+        turndownFloor = turndownFloorOf(auxFeasibleAt, Qref);
+      } catch (...) {
+        auxError = std::current_exception();
+      }
+    });
+  } catch (const std::system_error&) {
+    // Resource exhaustion must not turn an optional optimization into a failed solve.
+    // No primary work has started yet, so this is the pre-Lane-C sequential path verbatim.
+    const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
+    return {cap, turndownFloorOf(cycFeasibleAt, Qref)};
+  }
+
+  LoopCap cap{std::numeric_limits<double>::quiet_NaN(), false};
+  std::exception_ptr capError;
+  try {
+    cap = loopCapacity(cycFeasibleAt, Qref);
+  } catch (...) {
+    capError = std::current_exception();
+  }
+
+  if (turndownWorker.has_value()) turndownWorker->join();  // worker borrows this frame's locals
+  if (capError) std::rethrow_exception(capError);
+  if (auxError) std::rethrow_exception(auxError);
+  return {cap, turndownFloor};
 }
 
 // The reference (seed) pool used by the decoration fallbacks (bad-source / stale-seed forward solves).
@@ -123,7 +409,7 @@ std::optional<cryo::SatTable> tableFor(cryo::PropsAPI& props, const cryo::Floode
 // turndown-region seed-pool usage is retired — this survives only for the decoration fallbacks.)
 struct SeedPoolCache {
   const cryo::PlateSimInput& input;
-  const cryo::SystemSpec& cycleSpec;
+  RunCache& run;
   std::optional<double> commandedChargeKg;
   cryo::PropsAPI& props;
   double Qref;
@@ -143,7 +429,7 @@ struct SeedPoolCache {
       if (referenceSolve.has_value()) {
         ref = &*referenceSolve;
       } else if (Qref > 0) {
-        refLocal = cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qref), props);
+        refLocal = run.cycleAt(Qref);
         ref = &*refLocal;
       }
       if (ref != nullptr && kColdLoopIndex < ref->loops.size() &&
@@ -153,7 +439,7 @@ struct SeedPoolCache {
       }
     }
     if (flooded.has_value() && std::isfinite(flooded->pressure)) {
-      table = tableFor(props, *flooded);
+      table = run.table(*flooded);
       if (!std::isfinite(poolTemp)) {
         try {
           poolTemp = props.TdewAtP(flooded->refrigerant, flooded->pressure);
@@ -174,12 +460,17 @@ struct ForwardOut {
 };
 
 // One forward solve at an imposed cold-loop load (mirror of forwardAt in index.ts).
-ForwardOut forwardAt(const cryo::PlateSimInput& input, const cryo::SystemSpec& cycleSpec,
+//
+// `warmStart` (v0.7) is the previous plate solve's field, threaded in explicitly (never defaulted) so
+// every call site states whether one exists — the returned solve is the expensive one, and it re-solves
+// a state the search already visited.
+ForwardOut forwardAt(const cryo::PlateSimInput& input, RunCache& run,
                      const std::optional<double>& commandedChargeKg, cryo::PropsAPI& props,
                      cc::ConductionBackend* backend, double Qtotal, double Qref, SeedPoolCache& seed,
+                     const std::optional<std::vector<double>>& warmStart,
                      const ProgressFn& onProgress, std::optional<std::size_t> index,
                      std::optional<double> Qdes) {
-  const cryo::SystemResult cyc = cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  const cryo::SystemResult cyc = run.cycleAt(Qtotal);
   const bool hasCold = kColdLoopIndex < cyc.loops.size();
   std::optional<cryo::FloodedPoolSpec> flooded;
   std::optional<cryo::SatTable> tableOpt;
@@ -187,7 +478,7 @@ ForwardOut forwardAt(const cryo::PlateSimInput& input, const cryo::SystemSpec& c
   if (hasCold && (cycleFeasible(cyc, props) || Qtotal >= Qref)) {
     const cryo::FloodedPoolSpec spec = floodedFromLoop(cyc.loops[kColdLoopIndex], commandedChargeKg);
     flooded = spec;
-    tableOpt = tableFor(props, spec);
+    tableOpt = run.table(spec);
     poolSource = PoolSource::Loop;
   } else {
     seed.resolve();
@@ -200,6 +491,7 @@ ForwardOut forwardAt(const cryo::PlateSimInput& input, const cryo::SystemSpec& c
                                  : input;
   cand.flooded = flooded;
   cand.solveFor = std::nullopt;
+  if (warmStart.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmStart};
   cryo::PlateSimResult result = cryo::plate::simulatePlate(cand, tableOpt, backend, onProgress);
   return {std::move(result), cyc, poolSource};
 }
@@ -246,12 +538,14 @@ cryo::PlateSimResult failedForwardResult(std::string error, std::vector<cryo::Si
 }
 
 // D-V6-3 coupled-FORWARD run (solveFor absent). One cycle solve at Q_total = Σ input powers.
-cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, const cryo::SystemSpec& cycleSpec,
+cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, RunCache& run,
                                     const std::optional<double>& commandedChargeKg, cryo::PropsAPI& props,
                                     cc::ConductionBackend* backend, const ProgressFn& onProgress) {
   double Qtotal = 0;
   for (const auto& r : input.load.sources) Qtotal += r.power;
-  const cryo::SystemResult cyc = cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  // One cycle solve, so there is no seed to warm-start from and no second table to cache — the run
+  // cache rides this path only to keep ONE solve/table code path for both modes.
+  const cryo::SystemResult cyc = run.cycleAt(Qtotal);
   const bool hasCold = kColdLoopIndex < cyc.loops.size();
   if (!cycleFeasible(cyc, props) || !hasCold || !std::isfinite(cyc.loops[kColdLoopIndex].Pe)) {
     std::vector<cryo::SimWarning> warnings;
@@ -269,7 +563,7 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, const cryo
   }
   const cryo::LoopResult& cold = cyc.loops[kColdLoopIndex];
   const cryo::FloodedPoolSpec flooded = floodedFromLoop(cold, commandedChargeKg);
-  const std::optional<cryo::SatTable> table = tableFor(props, flooded);
+  const std::optional<cryo::SatTable> table = run.table(flooded);
   cryo::PlateSimInput cand = input;
   cand.flooded = flooded;
   cand.solveFor = std::nullopt;
@@ -287,21 +581,56 @@ cryo::PlateSimResult coupledForward(const cryo::PlateSimInput& input, const cryo
 
 }  // namespace
 
-cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& props,
-                                     cc::ConductionBackend* backend, const ProgressFn& onProgress) {
+cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAPI& rawProps,
+                                     cc::ConductionBackend* backend, const ProgressFn& onProgress,
+                                     cryo::PropsAPI* auxProps) {
+  // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys) —
+  // the TS twin shadows its `props` parameter the same way. solveSystem re-wraps per solve, but
+  // THIS wrapper spans the whole two-stage search: the ~48 cycle solves and ~19 table builds of
+  // a solve-for overlap heavily in evaluated states (finish() re-solves a Qtotal the search
+  // already solved), and per-solve caches discard all of it.
+  std::unique_ptr<cryo::PropsAPI> cachedProps = cryo::makeCachedProps(rawProps);
+  cryo::PropsAPI& props = *cachedProps;
+  // Lane C safety belt: a caller that hands us the SAME backend twice would get two memos over one
+  // unsynchronized CoolProp instance — a data race, not a slowdown. Degrade to sequential instead of
+  // trusting the contract, since the failure mode is silent corruption and the check is one compare.
+  if (auxProps == &rawProps) auxProps = nullptr;
   const cryo::PlateSimInput& input = args.input;
   const cryo::SystemSpec& cycleSpec = args.cycleSpec;
   const std::optional<double>& commandedChargeKg = args.commandedChargeKg;
+  // v0.7 run-scoped seedless-cycle funnel + bucketed-sat-table cache (see RunCache): created ONCE per
+  // run so every solve of this run, in both modes, shares them.
+  RunCache run(cycleSpec, props);
 
   // --- D-V6-3 coupled-FORWARD mode -------------------------------------------------------------
+  // A forward run does ONE cycle solve and no stage-1 search, so there is nothing to overlap: the
+  // aux backend is simply never touched on this path (Lane C).
   if (!input.solveFor.has_value()) {
-    return coupledForward(input, cycleSpec, commandedChargeKg, props, backend, onProgress);
+    return coupledForward(input, run, commandedChargeKg, props, backend, onProgress);
   }
+
+  // v0.7 plate cross-candidate warm start: the LAST plate solve's temperature field, handed to the
+  // next one as an initial guess. The coupled module is the sole owner of `input.warmStart` (a
+  // runtime-only field no caller supplies), and every plate solve of a run shares one geometry — same
+  // mesh, voxel size and ihsBlock — so the field always matches the grid. It is APPROXIMATE by design:
+  // `PlateSimResult.T` is std::vector<float> (the published-rounding contract, the web's
+  // Float32Array), widened back to f64 here.
+  std::optional<std::vector<double>> warmField;
+  // Probe identity is the warm-field INPUT to a candidate, not the field it
+  // produces. finish() must replay the accepted lo probe from that same input;
+  // using the live warmField would instead seed it from a later rejected hi.
+  std::optional<std::vector<double>> probeField;
+  std::optional<std::vector<double>> loField;
+  const auto keepWarm = [&](const cryo::PlateSimResult& result) -> void {
+    // A failed/empty result (refusal shapes carry a zero-length T) leaves the previous field in place
+    // rather than clearing it — a guess is never worse for being one candidate stale.
+    if (!result.T.empty()) warmField = std::vector<double>(result.T.begin(), result.T.end());
+  };
 
   // --- Q_ref + the reference (seed) pool, for the decoration fallbacks + the stage-1 seed --------
   ReferenceCtx refCtx = resolveReference(cycleSpec, props);
   const double Qref = refCtx.Qref;
-  SeedPoolCache seedCache{input, cycleSpec, commandedChargeKg, props, Qref, std::move(refCtx.referenceSolve)};
+  SeedPoolCache seedCache{input, run, commandedChargeKg, props, Qref, std::move(refCtx.referenceSolve)};
 
   // --- designation validation: the label must match EXACTLY ONE source (mirror runCoupledPlateSim) --
   std::vector<std::size_t> matches;
@@ -313,8 +642,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     double totalInput = 0;
     for (const auto& r : input.load.sources) totalInput += r.power;
     cryo::PlateSimResult result =
-        forwardAt(input, cycleSpec, commandedChargeKg, props, backend, totalInput, Qref, seedCache,
-                  onProgress, std::nullopt, std::nullopt)
+        forwardAt(input, run, commandedChargeKg, props, backend, totalInput, Qref, seedCache,
+                  warmField, onProgress, std::nullopt, std::nullopt)
             .result;
     result.warnings.push_back(W("SOLVEFOR_BAD_SOURCE", cryo::WarningSeverity::Critical,
                                 "solveFor is invalid (label must match exactly one heat source and "
@@ -329,9 +658,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   for (std::size_t i = 0; i < input.load.sources.size(); ++i)
     if (i != index) sumOthers += input.load.sources[i].power;
 
-  const auto solveCycleAt = [&](double Qtotal) -> cryo::SystemResult {
-    return cryo::cycle::solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
-  };
+  // Every cycle solve of the search goes through the run cache — the ONE funnel that owns the solve
+  // (v0.7 item 3, whose seeding was measured and withdrawn: the funnel stayed, the seed did not).
+  const auto solveCycleAt = [&](double Qtotal) -> cryo::SystemResult { return run.cycleAt(Qtotal); };
   const std::function<bool(double)> cycFeasibleAt = [&](double Qtotal) -> bool {
     return cycleFeasible(solveCycleAt(Qtotal), props);
   };
@@ -346,11 +675,19 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   int plateSolves = 0;
   const auto probePlate = [&](double Qdes, const cryo::FloodedPoolSpec& flooded,
                               const std::optional<cryo::SatTable>& tableOpt) -> std::pair<double, bool> {
+    // Snapshot before keepWarm mutates warmField to this probe's OUTPUT.
+    probeField = warmField;
     cryo::PlateSimInput cand = cryo::plate::withDesignatedPower(input, index, Qdes);
     cand.flooded = flooded;
     cand.solveFor = std::nullopt;
+    // v0.7 item 4: hand the previous candidate's field to this one. Consecutive candidates differ by a
+    // few percent of load on the same grid, so the sampled wall field replaces the flooded solver's
+    // uniform-flux bootstrap EVALUATION outright — the dominant cost at fine grids. The candidate's own
+    // field then becomes the next one's guess. Convergence tests are untouched (types.hpp / flooded).
+    if (warmField.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmField};
     const cryo::PlateSimResult pr = cryo::plate::simulatePlate(cand, tableOpt, backend);
     plateSolves++;
+    keepWarm(pr);
     const double Tj = cryo::plate::measureJunction(pr, rect);
     const cryo::plate::BurnoutState b =
         cryo::plate::measureBurnout(pr, cand, cryo::plate::PoolBurnout::Chf);
@@ -361,7 +698,7 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     const cryo::SystemResult cyc = solveCycleAt(Qtotal);
     if (cycleFeasible(cyc, props)) {
       const cryo::FloodedPoolSpec flooded = floodedFromLoop(cyc.loops[kColdLoopIndex], commandedChargeKg);
-      const std::pair<double, bool> tp = probePlate(Qdes, flooded, tableFor(props, flooded));
+      const std::pair<double, bool> tp = probePlate(Qdes, flooded, run.table(flooded));
       return {true, tp.first, tp.second, cyc};
     }
     return {false, std::numeric_limits<double>::quiet_NaN(), false, cyc};
@@ -387,8 +724,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const auto finish = [&](double power, bool converged, const std::optional<cryo::SimWarning>& extra,
                           const std::string& binding, const std::optional<double>& capacity,
                           double turndownFloor) -> cryo::PlateSimResult {
-    ForwardOut fo = forwardAt(input, cycleSpec, commandedChargeKg, props, backend, power + sumOthers,
-                              Qref, seedCache, onProgress, index, power);
+    ForwardOut fo = forwardAt(input, run, commandedChargeKg, props, backend, power + sumOthers,
+                              Qref, seedCache, loField, onProgress, index, power);
     plateSolves++;
     // C-2 (v0.6 review): surface the final operating point's cycle envelope (near-critical /
     // subatmospheric at a loop-limited ceiling) — merge the SAME curated set the coupled-forward path
@@ -443,8 +780,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const auto notConverged = [&](const std::string& why) -> cryo::PlateSimResult {
     double totalInput = 0;
     for (const auto& r : input.load.sources) totalInput += r.power;
-    ForwardOut fo = forwardAt(input, cycleSpec, commandedChargeKg, props, backend, totalInput, Qref,
-                              seedCache, onProgress, std::nullopt, std::nullopt);
+    ForwardOut fo = forwardAt(input, run, commandedChargeKg, props, backend, totalInput, Qref,
+                              seedCache, warmField, onProgress, std::nullopt, std::nullopt);
     plateSolves++;
     // C-2 (v0.6 review): merge the input-powers operating point's curated cycle envelope (D3:
     // finish() AND notConverged()). Byte-safe for the goldens — none reach notConverged. Mirror.
@@ -478,9 +815,14 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   if (!(std::isfinite(Qref) && Qref > 0) || !cycFeasibleAt(Qref)) {
     return notConverged("the attached cycle does not converge at its reference load");
   }
-  const LoopCap cap = loopCapacity(cycFeasibleAt, Qref);
+  // v0.7.2 (Lane C): the capacity ceiling and the turndown floor are independent searches over the
+  // same pure predicate, so they run CONCURRENTLY when the caller handed us a second property
+  // backend (see runStage1 for the full design + the byte-identity argument). auxProps null ⇒ the
+  // pre-Lane-C sequential pair, unchanged.
+  const Stage1Out stage1 = runStage1(cycFeasibleAt, cycleSpec, Qref, auxProps);
+  const LoopCap cap = stage1.cap;
   const double x = cap.x;
-  const double tf = turndownFloorOf(cycFeasibleAt, Qref);
+  const double tf = stage1.turndownFloor;
   const std::optional<double> capacity = cap.bounded ? std::optional<double>(x) : std::nullopt;
   const double xDes = x - sumOthers;
 
@@ -499,12 +841,14 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   if (plateDegenerate(cCeil))
     return notConverged("the probe at the loop ceiling " + fmt1(xDes) + " W is not finite");
   if (acceptFeasible(cCeil)) {
+    loField = probeField;
     return finish(xDes, true, std::nullopt, "loop", capacity, tf);
   }
 
   const double loDes = std::max(0.0, tf - sumOthers);
   const Candidate cLo = evaluate(loDes);
   if (plateDegenerate(cLo)) return notConverged("the probe at " + fmt3(loDes) + " W is not finite");
+  loField = probeField;
   if (!acceptFeasible(cLo)) {
     return finish(loDes, true,
                   W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
@@ -514,18 +858,25 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
                   classify(cLo), capacity, tf);
   }
 
+  // Bracket UP from rect.power, capped at the loop ceiling xDes. `loTj` tracks the junction temperature
+  // AT `lo` for the v0.7 secant probe below: it starts as the cLo probe's Tj (finite — plateDegenerate
+  // was checked) and follows every lo update.
   double lo = loDes;
+  double loTj = cLo.Tj;
   double hi = std::min(rect.power > 0 ? rect.power : cryo::plate::kSolveForDefaultHiW, xDes);
   if (hi <= lo) hi = xDes;
   Candidate th = evaluate(hi);
   if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
   while (bracketFeasible(th) && hi < xDes) {
+    loField = probeField;
     lo = hi;
+    loTj = th.Tj;
     hi = std::min(hi * 2, xDes);
     th = evaluate(hi);
     if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
   }
   if (bracketFeasible(th)) {
+    loField = probeField;
     return finish(hi, true, std::nullopt, "loop", capacity, tf);
   }
   Candidate hiC = th;
@@ -533,19 +884,128 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const auto width = [&]() {
     return std::max(cryo::plate::kSolveForIntervalRel * hi, cryo::plate::kSolveForIntervalAbsW);
   };
-  while (hi - lo > width() && iter < cryo::plate::kSolveForMaxBisections) {
+  /**
+   * v0.7 item 1 — HYBRID SECANT probe selection. This is the ONLY thing that changed in the stage-2
+   * root-find: the bracket invariant (feasible lo, infeasible hi), the two feasibility boundaries, the
+   * width() exit, the kSolveForMaxBisections cap and the lo=feasible-side landing are all untouched,
+   * so a probe policy change can never alter WHICH answer is admissible — only how fast it is found.
+   *
+   * WHY: on the junction-bound branch, Tj(Q_des) is very nearly AFFINE (conduction is linear in the
+   * load; the Cooper pool closure adds mild curvature through h ∝ q″^0.67), so the root of
+   * Tj(Q) = Tlimit is what the bracket is actually hunting. Bisection ignores the two junction
+   * temperatures it already paid for and needs log2(span/width) ≈ 14 probes; the secant through
+   * (lo, loTj)–(hi, hiTj) lands near the root immediately. Each probe is a cycle solve + sat table +
+   * FLOODED plate solve, so this is the most expensive place in the run to throw information away.
+   *
+   * WHEN (all four conditions, else plain midpoint — the conservative default):
+   *   - both endpoints have FINITE Tj (a loop-infeasible endpoint carries NaN, and `lo` may never have
+   *     been probed with a finite Tj at all);
+   *   - lo is genuinely under the limit (loTj < Tlimit);
+   *   - hi's INFEASIBILITY IS THE JUNCTION (hiTj > Tlimit). When hi is infeasible on CHF or the loop
+   *     instead, Tj is not the binding function there and its secant would extrapolate the wrong curve
+   *     entirely — midpoint is the honest choice.
+   * The clamp to [lo + 0.1·span, hi − 0.1·span] is what makes this SAFE rather than merely fast: a pure
+   * secant can propose a point arbitrarily close to an endpoint and stall forever, so the guard band
+   * forces every probe to remove ≥10 % of the bracket. That is a WEAKER per-step guarantee than
+   * bisection's 50 % (0.9^n vs 0.5^n), so a hypothetical rig that clamped on every single probe AND
+   * landed feasible every time could reach kSolveForMaxBisections with the bracket still ≈1.5 % of its
+   * initial span — which is not a correctness hole: that path already exists, reports the best FEASIBLE
+   * iterate, and says so with SOLVEFOR_NOT_CONVERGED. It also needs Tj to be strongly CONVEX near the
+   * root, and pool boiling is the opposite (h rises with flux, so ΔT ∝ q″^0.33 makes Tj concave) — on a
+   * concave Tj the chord root sits at or above the true root, every clamped probe lands infeasible, and
+   * the bracket collapses by 90 % per step instead.
+   *
+   * DETERMINISM: a pure, closed-form function of two already-computed probe values and the bracket —
+   * no adaptivity, no history, no tolerance-dependent branching, and every guard is a total comparison
+   * (the NaN cases fall through to midpoint rather than propagating).
+   */
+  const auto nextProbe = [&]() -> double {
+    const double span = hi - lo;
     const double mid = 0.5 * (lo + hi);
+    const double hiTj = hiC.Tj;
+    if (!std::isfinite(loTj) || !std::isfinite(hiTj)) return mid;
+    if (!(loTj < Tlimit) || !(hiTj > Tlimit)) return mid;
+    const double secant = lo + ((Tlimit - loTj) * span) / (hiTj - loTj);
+    if (!std::isfinite(secant)) return mid;
+    const double guard = kSecantGuardFraction * span;
+    const double qLo = lo + guard;
+    const double qHi = hi - guard;
+    if (secant < qLo) return qLo;
+    if (secant > qHi) return qHi;
+    return secant;
+  };
+  /**
+   * v0.7 amendment 1 — the SECOND stage-2 termination condition, sitting alongside (never replacing)
+   * the width() power tolerance: the bracket is DONE once its two endpoints are indistinguishable to
+   * the pool solve, i.e. the Tj SPAN across it is inside kStage2TjResolutionK. See that constant for
+   * the full rationale (width() asks for ≈1e-3 K on a 0.25 K/W rig, ~50× under the closure's 0.05 K
+   * wall tolerance, so the tail of the search bisects the closure's own noise).
+   *
+   * GUARDED to junction-bound brackets only — both endpoints finite AND hi infeasible ON THE JUNCTION
+   * (hiTj > Tlimit). A CHF-bound or loop-bound upper endpoint carries a Tj that is not the binding
+   * signal (it can even be far BELOW the limit), so its Tj span says nothing about how resolved the
+   * answer is; those brackets keep the pure width() rule exactly as before.
+   *
+   * This is a CONVERGED exit, not a give-up: the landing is unchanged (`lo`, the feasible side, which
+   * satisfies cycle feasibility ∧ Tj ≤ Tlimit ∧ !over), and `classify(hiC)` necessarily reads
+   * "junction" here. Only the kSolveForMaxBisections cap still produces SOLVEFOR_NOT_CONVERGED — which
+   * is why the post-loop guard below tests !tjResolved() too: without that, EVERY junction-bound solve
+   * that exits on this condition would emit a spurious SOLVEFOR_NOT_CONVERGED.
+   */
+  const auto tjResolved = [&]() -> bool {
+    // A CHF-over upper endpoint is not a pure junction bracket even when its
+    // temperature also exceeds the limit; its Tj span cannot resolve the binding
+    // burnout boundary.
+    if (hiC.over) return false;
+    const double hiTj = hiC.Tj;
+    if (!std::isfinite(loTj) || !std::isfinite(hiTj)) return false;
+    if (!(hiTj > Tlimit)) return false;  // CHF/loop-bound upper endpoint: Tj is not the signal
+    return hiTj - loTj < kStage2TjResolutionK;
+  };
+  /**
+   * Recorded, accepted (v0.7.2 / Lane C): stage-2 SPECULATIVE OVERLAP — precomputing candidate k+1's
+   * cycle solve + sat table on the CPU while candidate k's plate solve runs — was evaluated here and
+   * NOT implemented. Four reasons, in the order they kill it:
+   *
+   *  1. The probe point is not knowable in advance. `nextProbe()` is a pure function of the bracket
+   *     AFTER k resolves, and k's verdict (acceptFeasible) is what moves lo or hi — so true
+   *     speculation must evaluate BOTH successor points, feasible and infeasible. Every step would
+   *     buy one useful cycle solve by paying for two, and the hybrid secant deliberately makes the
+   *     two successors far apart (the whole point of item 1), so neither is a usable approximation
+   *     of the other.
+   *  2. The overlap it targets is the cheap half. Stage 2 costs cycle solve + sat table + FLOODED
+   *     PLATE solve, and the plate solve dominates — that is exactly why v0.7 items 4 and 5 attack
+   *     it. Speculating the cycle solve overlaps ~10 % of an iteration at 2× the cycle cost, while
+   *     the plate solve itself CANNOT be speculated at all: item 4 seeds candidate k+1's Picard loop
+   *     from candidate k's converged FIELD, so it does not exist until k finishes.
+   *  3. It needs a THIRD property backend (props is thread-confined; see runStage1) and, unlike
+   *     stage 1, its output is not a pure boolean that both lanes would compute identically — the
+   *     speculative SystemResult and SatTable would be ADOPTED into the returned answer. That moves
+   *     a result-bearing value across backends, a far stronger claim than stage 1 makes.
+   *  4. It is observably stateful. The speculative lane would write RunCache's bucket table map
+   *     (changing WHICH candidate builds a bucket's table, and needing a lock), and a discarded
+   *     branch must be proven to leak no warning — but the warning ORDER of a stage-2 solve is
+   *     gated exactly (coupled::coupled_golden's warning multiset, the web byte gate).
+   *
+   * Stage 1 has none of these properties, which is why the concurrency landed there instead: two
+   * searches that are independent by construction, both producing a single number from a pure
+   * predicate. Revisit only with a design that keeps the speculative lane's output out of the result.
+   */
+  while (hi - lo > width() && !tjResolved() && iter < cryo::plate::kSolveForMaxBisections) {
+    const double mid = nextProbe();
     const Candidate tm = evaluate(mid);
     if (plateDegenerate(tm)) return notConverged("the probe at " + fmt3(mid) + " W is not finite");
     if (acceptFeasible(tm)) {
+      loField = probeField;
       lo = mid;
+      loTj = tm.Tj;
     } else {
       hi = mid;
       hiC = tm;
     }
     iter++;
   }
-  if (hi - lo > width()) {
+  if (hi - lo > width() && !tjResolved()) {
     return finish(lo, false,
                   W("SOLVEFOR_NOT_CONVERGED", cryo::WarningSeverity::Warning,
                     "solveFor(\"" + label +
@@ -553,6 +1013,9 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
                         "is the best feasible iterate."),
                   classify(hiC), capacity, tf);
   }
+  // P* = lo, the FEASIBLE side: the returned solve satisfies the cycle feasibility, the junction limit,
+  // and the pool CHF bound — reached either because the POWER bracket closed (width()) or because the
+  // Tj span closed (tjResolved, v0.7 amendment 1). The plate (junction/chf) binds below the loop ceiling.
   return finish(lo, true, std::nullopt, classify(hiC), capacity, tf);
 }
 

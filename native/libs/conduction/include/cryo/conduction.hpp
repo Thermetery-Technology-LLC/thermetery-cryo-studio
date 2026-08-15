@@ -162,7 +162,9 @@ class ConductionBackend {
   virtual const std::string& fallbackReason() const = 0;
 
   /// GPU backend: the device-resident field of the most recent successful solve (nullptr
-  /// before the first solve). CPU backend: always nullptr.
+  /// before the first solve, and — rarely — nullptr after a successful solve whose field-handle
+  /// publish copy failed under device-memory pressure; GpuSolveStats::fieldPublishError then
+  /// records why). CPU backend: always nullptr.
   virtual std::shared_ptr<GpuFieldHandle> lastField() const { return nullptr; }
 };
 

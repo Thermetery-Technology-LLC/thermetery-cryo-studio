@@ -6,10 +6,22 @@
 // per-cell Robin accumulation, connected-component exclusion, active renumbering, the neighbor
 // table (6 per cell, −1 sentinel, fixed −x/+x/−y/+y/−z/+z order matching CG_KERNELS.md
 // binding 7), the diagonal, the RHS, and the x0 initial guess.
+//
+// TOPOLOGY/VALUE split (perf, byte-neutral): assembly factors into a TOPOLOGY half (connected
+// components, active numbering, per-cell degree, neighbor table) that depends only on the grid
+// shape, the solid mask, and WHICH cells carry Robin coupling — and a VALUE half (diag, b, x0,
+// excludedPower) that also reads the Robin h/Tf magnitudes, the Neumann loads, the E9 mass
+// term, and the warm-start field. A coupled solve-for run issues ~100 conduction solves whose
+// topology is identical (only h/Tf, the die power, and the warm start move between Picard
+// rungs), so AssemblyCache below reuses the topology half across solves. Both halves preserve
+// the original per-cell FP accumulation order (see assemble.cpp), so the produced system — and
+// therefore every solver result — is byte-identical with or without the cache.
 // ============================================================================================
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -20,6 +32,9 @@ namespace cryo::conduction {
 /// Outcome of assembly. When `earlyOut` is set the caller returns `solution` verbatim (the
 /// fdm.ts early-return paths: no Robin faces, or all components excluded). Otherwise the
 /// assembled fields describe an n-unknown SPD system A·x = b with A = diag − G·(neighbors).
+///
+/// `nbTable` and `active` are immutable and shared with the AssemblyCache topology snapshot
+/// (never mutated after assembly — a cache hit aliases them instead of copying ~50 MB).
 struct AssembledSystem {
   // ---- early-out (mirrors the fdm.ts early `return` before the solve) ----
   bool earlyOut{false};
@@ -30,16 +45,41 @@ struct AssembledSystem {
   double G{0.0};                       ///< off-diagonal conductance k·dx (one scalar).
   std::vector<double> diag;            ///< length n; G·deg + ΣhA (> 0).
   std::vector<double> b;               ///< length n; Neumann + Robin hAT.
-  std::vector<int32_t> nbTable;        ///< length 6n; active neighbor idx, −1 sentinel.
+  std::shared_ptr<const std::vector<int32_t>> nbTable;  ///< 6n; active neighbor idx, −1 none.
   std::vector<double> x0;              ///< length n; initial guess (constant field + warm start).
 
   // ---- scatter-back + bookkeeping ----
-  std::vector<int32_t> active;         ///< length total; active idx per grid cell, −1 if none.
+  std::shared_ptr<const std::vector<int32_t>> active;  ///< total; active idx per cell, −1 none.
   int64_t excludedSolidCells{0};
   double excludedPower{0.0};
 };
 
 /// Assemble the system from `problem`. Never throws for malformed BCs; mirrors fdm.ts guards.
 AssembledSystem assemble(const ConductionProblem& problem);
+
+/// Internal topology snapshot (defined in assemble.cpp).
+struct AssemblyTopology;
+
+/// Single-entry, thread-safe topology reuse across solves on one backend instance.
+///
+/// assemble() here returns the byte-identical AssembledSystem the free function produces; when
+/// the grid shape, solid mask, and Robin cell set (including which faces carry h·area == 0 —
+/// the product, so underflowed subnormal h keys like h == 0) match the previous solve, the
+/// O(total)-grid topology passes (flood fill, renumbering, neighbor table) are skipped and
+/// only the O(n + faces) value half runs. Any Robin face with a
+/// negative or non-finite h makes the problem uncacheable (component exclusion sums become
+/// sign-dependent) — such solves fall through to a full assembly and never populate the cache.
+///
+/// Thread safety: the stored snapshot swaps under a mutex; the topology/value computation runs
+/// outside it. Concurrent callers with differing topologies at worst rebuild redundantly —
+/// results are unaffected.
+class AssemblyCache {
+ public:
+  AssembledSystem assemble(const ConductionProblem& problem);
+
+ private:
+  std::mutex mu_;
+  std::shared_ptr<const AssemblyTopology> topo_;
+};
 
 }  // namespace cryo::conduction

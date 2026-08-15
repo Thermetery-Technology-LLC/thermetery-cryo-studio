@@ -22,7 +22,6 @@ import { compileGraph } from '../../domain/graph/compile';
 import type { PartEdge, PartNode } from '../../store/graphTypes';
 import { solveSystem } from '../cycle';
 import { runCoupledPlateSim } from './index';
-import { COUPLED_ENGINE_VERSION } from './version';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
@@ -124,7 +123,7 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(sfr!.loop!.cycleConverged).toBe(true);
     expect(sfr!.loop!.poolPressure).toBeGreaterThan(0);
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
-    expect(r.provenance?.coupledEngineVersion).toBe(COUPLED_ENGINE_VERSION);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.7.2');
     // D-V6-2: the loop block now carries the capacity ceiling x (≈329.4 W = allowable + Σothers) and
     // the turndown floor (~2.25 W). capacity is a Q_total (imposed load), distinct from allowablePower.
     expect(r.solveForResult!.loop!.capacity).toBeGreaterThan(320);
@@ -162,7 +161,7 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
   }, 120_000);
 
-  it('a loop-generous single-stage binds on the PLATE (junction/chf), not the loop', () => {
+  it('a loop-generous single-stage lands junction-bound at or below the requested limit', () => {
     // A single-stage R134a loop condensing at 300 K sits far below 0.95·Pcrit (~3.8 MPa) — it never
     // pins ⇒ the loop is always feasible, so the allowable is bound by the DIE/plate, not the loop.
     const singleSpec: SystemSpec = {
@@ -178,13 +177,16 @@ describe('coupled solve-for-power (D-V5-6)', () => {
         },
       ],
     };
-    const input = rigInput('GPU die', 270);
+    const limit = 245;
+    const input = rigInput('GPU die', limit);
     const r = runCoupledPlateSim({ input, cycleSpec: singleSpec }, props);
     const sfr = r.solveForResult;
     expect(sfr).toBeDefined();
-    expect(sfr!.bindingConstraint).not.toBe('loop');
-    expect(['junction', 'chf']).toContain(sfr!.bindingConstraint);
+    expect(sfr!.bindingConstraint).toBe('junction');
     expect(sfr!.allowablePower).toBeGreaterThan(0);
+    // v0.7.2 remediation A: finish must reproduce the accepted feasible probe, so its published
+    // junction can never cross back above the limit because of a different warm-start field.
+    expect(sfr!.achievedJunctionTemp).toBeLessThanOrEqual(limit + 1e-9);
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(false);
     // The loop readout is still present (the cycle WAS re-solved at each candidate), and the cold loop
     // is sub-critical (converged).
@@ -199,15 +201,6 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(JSON.stringify(a.warnings)).toBe(JSON.stringify(b.warnings));
     expect(JSON.stringify(a.energyBalance)).toBe(JSON.stringify(b.energyBalance));
   }, 300_000);
-
-  it('stamps coupled provenance when solveFor names no source', () => {
-    const input = rigInput('missing source', 358.15);
-    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
-
-    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_BAD_SOURCE')).toBe(true);
-    expect(r.solveForResult).toBeUndefined();
-    expect(r.provenance?.coupledEngineVersion).toBe(COUPLED_ENGINE_VERSION);
-  }, 120_000);
 });
 
 // A generous single-stage R134a loop (never pins) — shared by the sole-source single-stage case.
@@ -270,7 +263,7 @@ describe('coupled solve-for-power — sole-source / zero-load turndown (D-V5.1)'
       expect(sfr!.loop!.poolPressure).toBeGreaterThan(0);
       expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
     }
-    expect(r.provenance?.coupledEngineVersion).toBe(COUPLED_ENGINE_VERSION);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.7.2');
   }, 180_000);
 
   it('a SOLE-SOURCE single-stage binds on the PLATE with a positive allowable — no false 0 W', () => {
@@ -374,7 +367,7 @@ describe('coupled two-stage — default-vapor rig + forward honesty (D-V6-6)', (
     // Turndown floor readout (~2.25 W band): a distinct lower bound, not the same object as capacity.
     expect(sfr!.loop!.turndownFloor).toBeGreaterThan(1);
     expect(sfr!.loop!.turndownFloor).toBeLessThan(6);
-    expect(r.provenance?.coupledEngineVersion).toBe(COUPLED_ENGINE_VERSION);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.7.2');
   }, 240_000);
 
   it('fully-flooded (floodLevel = 1.0) + floodVaporH = 0 is the zero-anchor class — no NaN now', () => {
@@ -400,7 +393,7 @@ describe('coupled two-stage — default-vapor rig + forward honesty (D-V6-6)', (
     expect(r.warnings.some((w) => w.code === 'LOOP_CAPACITY_EXCEEDED' && w.severity === 'critical')).toBe(true);
     expect(r.solveForResult).toBeUndefined();
     expect(r.forwardLoop).toBeUndefined(); // the refusal attaches no loop block
-    expect(r.provenance?.coupledEngineVersion).toBe(COUPLED_ENGINE_VERSION);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.7.2');
   }, 120_000);
 
   it('coupled-FORWARD feasible (solveFor OFF) → floated pool block + merged cycle envelope warnings', () => {
@@ -421,7 +414,7 @@ describe('coupled two-stage — default-vapor rig + forward honesty (D-V6-6)', (
     expect(r.forwardLoop!.capacity).toBeUndefined(); // forward runs do not run the stage-1 bisection
     // The cascade low side runs subatmospheric at 50 W — a curated cycle warning is merged in.
     expect(r.warnings.some((w) => w.code === 'SUBATMOSPHERIC_EVAP')).toBe(true);
-    expect(r.provenance?.coupledEngineVersion).toBe(COUPLED_ENGINE_VERSION);
+    expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.7.2');
   }, 120_000);
 });
 

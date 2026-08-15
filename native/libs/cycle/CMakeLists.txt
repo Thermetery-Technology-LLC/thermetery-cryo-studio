@@ -33,6 +33,8 @@ add_library(cryo_cycle STATIC
   src/singleStage.cpp
   src/cascade.cpp
   src/cycle.cpp
+  # ---- v0.7 probe-efficiency change set: the cycle warm-start seed seam (tested, UNWIRED) ----
+  src/seed.cpp
   # ---- E10γ: Wolf & Pate (2002) cross-check evaluator (native-only; never the flow model) ----
   src/wolf_pate.cpp)
 target_include_directories(cryo_cycle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -75,6 +77,7 @@ set(_cycle_guard_sources
   src/singleStage.cpp
   src/cascade.cpp
   src/cycle.cpp
+  src/seed.cpp
   src/wolf_pate.cpp
   include/cryo/cycle/wolf_pate.hpp
   include/cryo/cycle/constants.hpp
@@ -92,7 +95,8 @@ set(_cycle_guard_sources
   include/cryo/cycle/env.hpp
   include/cryo/cycle/singleStage.hpp
   include/cryo/cycle/cascade.hpp
-  include/cryo/cycle/cycle.hpp)
+  include/cryo/cycle/cycle.hpp
+  include/cryo/cycle/seed.hpp)
 # Forbidden non-determinism sources. Word-ish anchors so ordinary identifiers don't false-trip.
 set(_cycle_forbidden
   "std::rand"
@@ -177,6 +181,21 @@ if(CRYO_BUILD_TESTS)
     cryo_fp_strict(cycle_flooded_test)
     add_test(NAME "cycle::cycle_flooded_test" COMMAND cycle_flooded_test)
     set_tests_properties("cycle::cycle_flooded_test" PROPERTIES LABELS "cpu;coolprop")
+
+    # ---- cycle_seed_test (label cpu;coolprop): the v0.7 cycle warm-start seed seam
+    # (src/seed.cpp + the singleStage/cascade warm paths + solverUtils' clampProjectPoint).
+    # Transliteration of src/engine/cycle/seed.test.ts: absent ⇒ byte-identical, the stash rides
+    # back invisibly for both shapes, a nearby seed lands the cold root, garbage is refused and an
+    # out-of-box seed is CLAMPED (not rejected). Real CoolProp — the seam is about Newton's start
+    # point. NO production caller passes `seed`; this file is what keeps the seam honest. ----
+    add_executable(cycle_seed_test tests/cycle_seed_test.cpp)
+    target_link_libraries(cycle_seed_test PRIVATE
+      cryo_cycle cryo_props cryo_core cryo_test_support nlohmann_json)
+    target_include_directories(cycle_seed_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    cryo_target_warnings(cycle_seed_test)
+    cryo_fp_strict(cycle_seed_test)
+    add_test(NAME "cycle::cycle_seed_test" COMMAND cycle_seed_test)
+    set_tests_properties("cycle::cycle_seed_test" PROPERTIES LABELS "cpu;coolprop")
 
     # ---- cycle_slhx_sweep_test (label cpu;coolprop): E10β refrigerant sweep — the ε-NTU
     # component chain across the FULL curated fluid list (standing decision: never prune;

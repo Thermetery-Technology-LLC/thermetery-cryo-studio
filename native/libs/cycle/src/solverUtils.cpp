@@ -204,16 +204,21 @@ std::optional<std::vector<double>> solveLinear(const std::vector<std::vector<dou
   return sol;
 }
 
+// solverUtils.ts:112-122 (v0.7 extraction) — the body lifted VERBATIM out of solveBounded's
+// clampProject lambda, which now delegates to it, so there is no second copy to drift.
+void clampProjectPoint(const BoundedProblem& p, std::vector<double>& x) {
+  for (int i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
+  if (p.project) p.project(x);
+  for (int i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
+}
+
+// solverUtils.ts:101-223
 SolveOutcome solveBounded(const BoundedProblem& p, const std::vector<double>& x0,
                           const SolveOptions& opts) {
   const int maxEvals = opts.maxIterations * (p.n + 4);
   int evals = 0;
 
-  const auto clampProject = [&](std::vector<double>& x) -> void {
-    for (int i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
-    if (p.project) p.project(x);
-    for (int i = 0; i < p.n; i++) x[i] = clamp(x[i], p.lower[i], p.upper[i]);
-  };
+  const auto clampProject = [&](std::vector<double>& x) -> void { clampProjectPoint(p, x); };
 
   const EvalR evalR = [&](const std::vector<double>& x) -> std::optional<std::vector<double>> {
     if (evals >= maxEvals) return std::nullopt;

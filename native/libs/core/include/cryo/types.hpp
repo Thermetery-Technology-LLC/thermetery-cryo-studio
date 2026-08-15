@@ -78,7 +78,30 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// result (present-IFF-coupled): as `engineVersion` when the flooded base stamps no provenance of
 /// its own, else as `coupledEngineVersion` beside the base version (an IHS-lidded flooded plate).
 /// NEVER into the frozen golden `engine` block. Mirror of src/engine/coupled/version.ts.
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.6.0";
+///
+/// coupled-0.7.2 — 2026-08-12 adversarial-review remediation. Final verification now reuses the
+/// warm-field INPUT of the accepted lo probe (not a later rejected probe's output); Tj-resolution
+/// cannot terminate a CHF-over bracket; and flooded warm starts are rejected or cold-restarted when
+/// their seeded Cooper conductance is inadequate or their first Picard step diverges. Native-only
+/// hardening also serializes CoolProp's process-global string error channel and degrades a failed
+/// stage-1 thread spawn to the exact sequential path. The first three repairs can move coupled result
+/// bytes, so the five coupled goldens regenerate; non-coupled callers remain byte-identical.
+///
+/// coupled-0.7.1 — the v0.7 warm-start SINGULARITY GUARD: a warm field sampled from a colder pool
+/// state falls back to the cold uniform-flux bootstrap when it cannot seed a single pool Robin entry
+/// (no submerged face with w > Tsat). Found by the native transliteration lane; also fires
+/// (legitimately, ~1e-5 K drift) on the junction rig whose warm field silently seeded zero pool
+/// entries under floodVaporH = 40. Guard lives in libs/plate/src/flooded.cpp (warmWallUsable).
+///
+/// coupled-0.7.0 — the PROBE-EFFICIENCY change set (see libs/coupled/src/coupled.cpp's header for
+/// the full list): stage-2 hybrid-secant probe selection + the Tj-resolution exit, a relative
+/// stage-1 capacity tolerance, the cycle warm-start seed seam (cryo/cycle/seed.hpp), the plate
+/// cross-candidate warm start (PlateWarmStart below), and a run-scoped sat-table bucket cache. No
+/// physics and no feasibility semantics changed; the first two move where the search lands and the
+/// last two change how many evaluations each solve costs, so FOUR of the five shift result bytes on the
+/// coupled path only — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate
+/// seams are byte-identical when their optional inputs are absent).
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.0";
 
@@ -451,6 +474,23 @@ struct LoopResult {
   std::optional<double> qSuctionHX;
 };
 
+/// v0.7 cycle warm-start seed — ONE loop's initial unknowns. Mirror of src/engine/cycle/seed.ts
+/// SystemSeedLoop. `superheat` is meaningful for a CAP-TUBE loop only (a TXV loop's superheat is a
+/// fixed setpoint, not an unknown); it is ignored when the loop has no cap tube.
+struct SystemSeedLoop {
+  double Pe{0};  ///< Evaporating pressure, Pa (the solver's exp(ln Pe)).
+  double Pc{0};  ///< Condensing pressure, Pa (the solver's exp(ln Pc)).
+  /// Cap-tube floating suction superheat, K. Absent ⇒ the cold default is used.
+  std::optional<double> superheat;
+};
+
+/// v0.7 cycle warm-start seed — the cycle solver's UNKNOWN VECTOR in physical units, per loop and in
+/// `SystemSpec.loops` order (single: [loop]; cascade: [low, high]). Mirror of the web SystemSeed.
+/// The contract, the accept-or-rerun-cold rule and the UNWIRED status live in cryo/cycle/seed.hpp.
+struct SystemSeed {
+  std::vector<SystemSeedLoop> loops;
+};
+
 struct SystemResult {
   bool ok{false};
   std::vector<LoopResult> loops;  ///< Same order as SystemSpec.loops.
@@ -467,6 +507,14 @@ struct SystemResult {
     std::optional<double> dewPoint;  ///< K, Magnus; present iff relHumidity was given.
   };
   std::optional<AmbientEcho> ambient;
+  /// v0.7 solved-unknown-vector stash — the native mirror of the web's NON-ENUMERABLE
+  /// `__cycleSolvedSeed` property (seed.ts): `canonicalize()`/`JSON.stringify` walk Object.keys
+  /// there, and here `to_json(SystemResult)` is an explicit allowlist that does NOT write this
+  /// field, so the stash is invisible to every golden fixture — the same device
+  /// PlateSimResult.solveForFloodedChf uses. Written by stashSystemSeed on every solve that reached
+  /// an evaluable point (seeded or not); read with readSystemSeed. Absent on the no-eval / spec-error
+  /// shapes. NEVER a design-file field.
+  std::optional<SystemSeed> solvedSeed;
 };
 
 // --------------------------------------------------------------------------------------------
@@ -727,6 +775,18 @@ struct SolveForSpec {
   double maxJunctionTemp{0};  ///< Junction-temperature limit, K.
 };
 
+/// v0.7 cross-solve warm start (see `PlateSimInput.warmStart`). `T` is a FULL-GRID temperature field
+/// indexed exactly like `PlateSimResult.T` / `ConductionSolution.T` (length nx·ny·nz, NaN allowed at
+/// void cells — non-finite entries fall back to the cold guess per cell).
+///
+/// APPROXIMATE BY DESIGN: the coupled orchestrator's source is `PlateSimResult.T`, which is
+/// std::vector<float> (the published-rounding contract, the web's Float32Array), widened back to f64
+/// here. The warm start is therefore a rounded copy of the previous field, and it is used ONLY as a
+/// starting guess — no result is derived from it. Mirror of the web PlateWarmStart (types.ts).
+struct PlateWarmStart {
+  std::vector<double> T;  ///< Full-grid temperature field, K (length nx·ny·nz).
+};
+
 /// E8/α (D-E8-1) procedural IHS/lid slab. Footprint {x,y,w,d} in METERS, plate-local (mesh-bbox-min
 /// origin) — the SAME convention as HeatSourceRect. thicknessMm is the ONE mm-suffixed field,
 /// converted once at the boundary (t = thicknessMm * 1e-3). After voxelization the grid extends
@@ -790,6 +850,20 @@ struct PlateSimInput {
   /// faces (collectBoundaryFaces baseLayers, D-E8γ-1). A design-file plate-section field (D-E8-8),
   /// not raw-adoption. Absent ⇒ byte-identical.
   std::optional<IhsBlockSpec> ihsBlock;
+  /// v0.7 (coupled probe-efficiency change set): CROSS-SOLVE warm start — a full-grid temperature
+  /// field from a PREVIOUS solve of the SAME geometry, used only as an initial guess. RUNTIME-ONLY —
+  /// assembled by the coupled orchestrator between its candidate solves (the FloodedPoolSpec /
+  /// SolveForSpec pattern); never serialized into the design file (canonicalPlateInputJson is an
+  /// explicit allowlist and does not write it), never authored by a user. Absent ⇒ byte-identical
+  /// (the flooded goldens are frozen against this).
+  ///
+  /// Consumed by the floodedPool solver ONLY (libs/plate/src/flooded.cpp): it seeds the first ladder
+  /// conduction solve and, in place of the uniform-flux bootstrap EVALUATION, bootstraps the Picard
+  /// wall field by sampling the field at the wetted faces. A field whose length does not match the
+  /// voxel grid total is IGNORED (the cheap, explicit guard against a geometry mismatch); convergence
+  /// tests are untouched either way, so the warm start can only change how many evaluations the fixed
+  /// point costs — never whether the accepted iterate satisfies the tolerances.
+  std::optional<PlateWarmStart> warmStart;
 };
 
 struct VoxelGridInfo {

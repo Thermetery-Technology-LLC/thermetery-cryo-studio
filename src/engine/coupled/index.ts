@@ -11,8 +11,10 @@
  */
 import type { PlateSimResult } from '../types';
 import type { PropsAPI } from '../props/api';
+import { makeCachedProps } from '../cycle/propsCache';
 import { runCoupledForward } from './forward';
 import { runCoupledSolveFor } from './solveFor';
+import { makeRunCache } from './pool';
 import type { CoupledPlateArgs } from './types';
 
 export type { CoupledPlateArgs } from './types';
@@ -24,10 +26,12 @@ export function runCoupledPlateSim(
   props: PropsAPI,
   onProgress?: (pct: number | null, note: string) => void,
 ): PlateSimResult {
+  props = makeCachedProps(props);
   const { input, cycleSpec, commandedChargeKg } = args;
   const spec = input.solveFor;
+  const run = makeRunCache(cycleSpec, props);
   if (spec === undefined) {
-    return runCoupledForward(input, cycleSpec, commandedChargeKg, props, onProgress);
+    return runCoupledForward(input, run, commandedChargeKg, props, onProgress);
   }
-  return runCoupledSolveFor(args, spec, props, onProgress);
+  return runCoupledSolveFor(args, spec, run, props, onProgress);
 }

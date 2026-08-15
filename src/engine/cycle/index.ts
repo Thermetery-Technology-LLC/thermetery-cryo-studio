@@ -1,10 +1,25 @@
 /**
  * Steady-state vapor-compression cycle solver (single stage + cascade).
  *
- * solveSystem() is a pure function of (spec, props): it validates the spec,
+ * solveSystem() is a pure function of (spec, props, seed): it validates the spec,
  * wraps the PropsAPI in a per-solve memoization layer, dispatches to the
  * single-stage or cascade solver, and converts any PropsError into an
  * ok=false SystemResult instead of throwing.
+ *
+ * v0.7 (probe-efficiency change set) adds the optional WARM-START `seed` — the
+ * previous nearby solve's unknown vector. Present + evaluable ⇒ Newton starts
+ * there and the mandatory pre-sweeps are skipped; a seeded solve that fails to
+ * converge cleanly is DISCARDED and the entire cold path is rerun, so worst-case
+ * robustness is unchanged. ABSENT ⇒ no branch is taken and results are
+ * byte-identical to pre-v0.7. Contract + determinism rationale: `seed.ts`.
+ *
+ * NO PRODUCTION CALLER PASSES `seed` TODAY. Wired experimentally into the coupled
+ * two-stage search 2026-08-12 and UNWIRED the same day: with the run-scoped props
+ * memo the cold pre-sweeps are nearly free (fixed probe grid ⇒ cache hits across
+ * all stage-1 solves), and seeding replaced that cached work with fresh cache
+ * misses — measured 10–25 % slower on stage-1-dominated rigs. Kept as tested,
+ * zero-cost-when-absent infrastructure (`seed.test.ts`) for a later speculative-
+ * evaluation lane. Re-wire only with a fresh measurement against the props memo.
  *
  * Model summary (see ARCHITECTURE.md "Cycle solver" — binding):
  *  - Primary unknowns are pressures (ln Pe, ln Pc per loop) so temperature-
@@ -20,14 +35,18 @@ import { solveSingleStage } from './singleStage';
 import { solveCascade } from './cascade';
 import { errorResult } from './report';
 import { decorateAmbient } from './env';
+import type { SystemSeed } from './seed';
 
-export function solveSystem(spec: SystemSpec, props: PropsAPI): SystemResult {
+export type { SystemSeed, SystemSeedLoop } from './seed';
+export { readSystemSeed } from './seed';
+
+export function solveSystem(spec: SystemSpec, props: PropsAPI, seed?: SystemSeed): SystemResult {
   try {
     const specError = validateSpec(spec);
     if (specError) return errorResult(specError, 'INVALID_SPEC');
     const cached = makeCachedProps(props);
     const result =
-      spec.kind === 'single' ? solveSingleStage(spec, cached) : solveCascade(spec, cached);
+      spec.kind === 'single' ? solveSingleStage(spec, cached, seed) : solveCascade(spec, cached, seed);
     // Advisory only — attaches result.ambient + condensation/frost warnings;
     // absent ambient leaves the result byte-identical (determinism test).
     return spec.ambient ? decorateAmbient(spec.ambient, result) : result;

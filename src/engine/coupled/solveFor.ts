@@ -10,7 +10,6 @@ import type {
   SystemResult,
 } from '../types';
 import type { PropsAPI } from '../props/api';
-import { solveSystem } from '../cycle';
 import {
   type ForwardPlateDiagnostics,
   measureBurnout,
@@ -22,26 +21,27 @@ import {
   SOLVEFOR_INTERVAL_REL,
   SOLVEFOR_MAX_BISECTIONS,
 } from '../plate';
-import { COLD_LOOP_INDEX } from './constants';
-import { cycleFeasible, loopCapacity, turndownFloorOf, withImposedLoad } from './feasibility';
+import { COLD_LOOP_INDEX, SECANT_GUARD_FRACTION, STAGE2_TJ_RESOLUTION_K } from './constants';
+import { cycleFeasible, loopCapacity, turndownFloorOf } from './feasibility';
 import { attachLoopReadout, forwardAt, mergeCuratedCycleWarnings } from './forward';
-import { makeSeedPool, resolveReference, tableFor } from './pool';
+import { makeSeedPool, resolveReference } from './pool';
 import { floodedFromLoop } from './poolMapping';
 import { stampCoupledProvenance } from './provenance';
-import type { CoupledPlateArgs } from './types';
+import type { CoupledPlateArgs, RunCache } from './types';
 
 /** Execute the two-stage coupled solve-for path. The public composition root has already established
  * that spec is present; this module deliberately preserves the original probe and warning order. */
 export function runCoupledSolveFor(
   args: CoupledPlateArgs,
   spec: SolveForSpec,
+  run: RunCache,
   props: PropsAPI,
   onProgress?: (pct: number | null, note: string) => void,
 ): PlateSimResult {
   const { input, cycleSpec, commandedChargeKg } = args;
 
   const { Qref, referenceSolve } = resolveReference(cycleSpec, props);
-  const getSeed = makeSeedPool(input, cycleSpec, commandedChargeKg, props, Qref, referenceSolve);
+  const getSeed = makeSeedPool(input, run, commandedChargeKg, props, Qref, referenceSolve);
 
   const matches: number[] = [];
   input.load.sources.forEach((r, i) => {
@@ -49,7 +49,7 @@ export function runCoupledSolveFor(
   });
   if (matches.length !== 1 || !Number.isFinite(spec.maxJunctionTemp)) {
     const totalInput = input.load.sources.reduce((s, r) => s + r.power, 0);
-    const result = forwardAt(input, cycleSpec, commandedChargeKg, props, totalInput, Qref, getSeed, onProgress).result;
+    const result = forwardAt(input, run, commandedChargeKg, props, totalInput, Qref, getSeed, undefined, onProgress).result;
     result.warnings.push({
       code: 'SOLVEFOR_BAD_SOURCE',
       severity: 'critical',
@@ -68,7 +68,7 @@ export function runCoupledSolveFor(
   const label = spec.label;
   const sumOthers = input.load.sources.reduce((s, r, i) => (i === index ? s : s + r.power), 0);
 
-  const solveCycleAt = (Qtotal: number): SystemResult => solveSystem(withImposedLoad(cycleSpec, Qtotal), props);
+  const solveCycleAt = (Qtotal: number): SystemResult => run.cycleAt(Qtotal);
   const cycFeasibleAt = (Qtotal: number): boolean => cycleFeasible(solveCycleAt(Qtotal), props);
 
   interface Candidate {
@@ -78,15 +78,24 @@ export function runCoupledSolveFor(
     cyc: SystemResult;
   }
   let plateSolves = 0;
+  let warmField: Float64Array | undefined;
+  const keepWarm = (result: PlateSimResult): void => {
+    if (result.T.length > 0) warmField = Float64Array.from(result.T);
+  };
+  let probeField: Float64Array | undefined;
+  let loField: Float64Array | undefined;
   const probePlate = (
     Qdes: number,
     flooded: FloodedPoolSpec,
     table: SatTable | null,
   ): { Tj: number; over: boolean } => {
     const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded, solveFor: undefined };
+    probeField = warmField;
+    if (warmField !== undefined) cand.warmStart = { T: warmField };
     const diagnostics: ForwardPlateDiagnostics = {};
     const pr = runPlateSimForward(cand, undefined, table, null, null, diagnostics);
     plateSolves++;
+    keepWarm(pr);
     return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf', diagnostics).over };
   };
   const evaluate = (Qdes: number): Candidate => {
@@ -95,7 +104,7 @@ export function runCoupledSolveFor(
     if (cycleFeasible(cyc, props)) {
       const loop = cyc.loops[COLD_LOOP_INDEX];
       const flooded = floodedFromLoop(loop, commandedChargeKg);
-      const { Tj, over } = probePlate(Qdes, flooded, tableFor(props, flooded));
+      const { Tj, over } = probePlate(Qdes, flooded, run.table(flooded));
       return { loopFeasible: true, Tj, over, cyc };
     }
     return { loopFeasible: false, Tj: Number.NaN, over: false, cyc };
@@ -116,12 +125,13 @@ export function runCoupledSolveFor(
   ): PlateSimResult => {
     const { result, cyc, poolSource, diagnostics } = forwardAt(
       input,
-      cycleSpec,
+      run,
       commandedChargeKg,
       props,
       power + sumOthers,
       Qref,
       getSeed,
+      loField,
       onProgress,
       index,
       power,
@@ -167,12 +177,13 @@ export function runCoupledSolveFor(
     const totalInput = input.load.sources.reduce((s, r) => s + r.power, 0);
     const { result, cyc, poolSource } = forwardAt(
       input,
-      cycleSpec,
+      run,
       commandedChargeKg,
       props,
       totalInput,
       Qref,
       getSeed,
+      warmField,
       onProgress,
     );
     plateSolves++;
@@ -210,11 +221,13 @@ export function runCoupledSolveFor(
   const cCeil = evaluate(xDes);
   if (plateDegenerate(cCeil)) return notConverged(`the probe at the loop ceiling ${xDes.toFixed(1)} W is not finite`);
   if (acceptFeasible(cCeil)) {
+    loField = probeField;
     return finish(xDes, true, undefined, 'loop', capacity, tf);
   }
 
   const loDes = Math.max(0, tf - sumOthers);
   const cLo = evaluate(loDes);
+  loField = probeField;
   if (plateDegenerate(cLo)) return notConverged(`the probe at ${loDes.toFixed(3)} W is not finite`);
   if (!acceptFeasible(cLo)) {
     return finish(loDes, true, {
@@ -227,35 +240,59 @@ export function runCoupledSolveFor(
   }
 
   let lo = loDes;
+  let loTj = cLo.Tj;
   let hi = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, xDes);
   if (hi <= lo) hi = xDes;
   let th = evaluate(hi);
   if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
   while (bracketFeasible(th) && hi < xDes) {
     lo = hi;
+    loTj = th.Tj;
+    loField = probeField;
     hi = Math.min(hi * 2, xDes);
     th = evaluate(hi);
     if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
   }
   if (bracketFeasible(th)) {
+    loField = probeField;
     return finish(hi, true, undefined, 'loop', capacity, tf);
   }
   let hiC = th;
   let iter = 0;
   const width = (): number => Math.max(SOLVEFOR_INTERVAL_REL * hi, SOLVEFOR_INTERVAL_ABS_W);
-  while (hi - lo > width() && iter < SOLVEFOR_MAX_BISECTIONS) {
+  const nextProbe = (): number => {
+    const span = hi - lo;
     const mid = 0.5 * (lo + hi);
+    const hiTj = hiC.Tj;
+    if (!Number.isFinite(loTj) || !Number.isFinite(hiTj)) return mid;
+    if (!(loTj < Tlimit) || !(hiTj > Tlimit)) return mid;
+    const secant = lo + ((Tlimit - loTj) * span) / (hiTj - loTj);
+    if (!Number.isFinite(secant)) return mid;
+    const guard = SECANT_GUARD_FRACTION * span;
+    return Math.max(lo + guard, Math.min(hi - guard, secant));
+  };
+  const tjResolved = (): boolean => {
+    if (hiC.over) return false;
+    const hiTj = hiC.Tj;
+    if (!Number.isFinite(loTj) || !Number.isFinite(hiTj)) return false;
+    if (!(hiTj > Tlimit)) return false;
+    return hiTj - loTj < STAGE2_TJ_RESOLUTION_K;
+  };
+  while (hi - lo > width() && !tjResolved() && iter < SOLVEFOR_MAX_BISECTIONS) {
+    const mid = nextProbe();
     const tm = evaluate(mid);
     if (plateDegenerate(tm)) return notConverged(`the probe at ${mid.toFixed(3)} W is not finite`);
     if (acceptFeasible(tm)) {
       lo = mid;
+      loTj = tm.Tj;
+      loField = probeField;
     } else {
       hi = mid;
       hiC = tm;
     }
     iter++;
   }
-  if (hi - lo > width()) {
+  if (hi - lo > width() && !tjResolved()) {
     return finish(lo, false, {
       code: 'SOLVEFOR_NOT_CONVERGED',
       severity: 'warning',

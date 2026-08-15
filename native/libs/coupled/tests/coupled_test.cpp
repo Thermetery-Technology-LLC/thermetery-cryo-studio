@@ -248,23 +248,27 @@ int main() {
     }
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
     ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
-                  *r.provenance->coupledEngineVersion == "coupled-0.6.0",
+                  *r.provenance->coupledEngineVersion == "coupled-0.7.2",
               "coupled cascade: coupledEngineVersion stamped");
   }
 
-  // (b) A loop-generous single-stage binds on the PLATE (junction/chf), not the loop.
+  // (b) A loop-generous single-stage lands junction-bound at or below its requested limit.
   {
+    constexpr double limit = 245;
     cryo::coupled::CoupledPlateArgs args;
-    args.input = rigInput(mesh, "GPU die", 270, rigSources());
+    args.input = rigInput(mesh, "GPU die", limit, rigSources());
     args.cycleSpec = singleGenerousSpec();
     const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
     ct::check(r.solveForResult.has_value(), "coupled loop-generous: solveForResult present");
     if (r.solveForResult.has_value()) {
       const cryo::SolveForResult& s = *r.solveForResult;
       const std::string b = s.bindingConstraint.value_or("(none)");
-      ct::check(b == "junction" || b == "chf", "coupled loop-generous: binding junction/chf", b);
+      ct::check(b == "junction", "coupled loop-generous: binding junction", b);
       ct::check(s.allowablePower.has_value() && *s.allowablePower > 0,
                 "coupled loop-generous: allowable > 0");
+      ct::check(s.achievedJunctionTemp.has_value() &&
+                    *s.achievedJunctionTemp <= limit + 1e-9,
+                "coupled loop-generous: achieved junction at or below requested limit");
       ct::check(s.loop.has_value() && s.loop->cycleConverged,
                 "coupled loop-generous: loop readout, cycle converged");
       // D-V6-1 LOOSE hardening: the loop capacity is a NO_CONVERGENCE boundary (not a Pc pin). The

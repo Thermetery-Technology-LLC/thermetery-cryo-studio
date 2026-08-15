@@ -58,6 +58,18 @@ constexpr double W_TOL_K = 0.05;
 constexpr double Q_TOL_REL = 0.01;
 constexpr double LADDER_TOL = 1e-5;
 constexpr double FINAL_TOL = 1e-6;
+/// v0.7.2 warm-start ADEQUACY bound. The quotient appliedPower / sum(h_i*A_face)
+/// is the uniform superheat the seeded Robin set would need to carry the load.
+/// Nucleate pool boiling stays in the tens-of-kelvin band; 100 K is deliberately
+/// loose, while the marginal stale fields this catches imply 1e3--1e5 K.
+/// This is a starting-guess guard, not a physics limit.
+constexpr double WARMSTART_MAX_IMPLIED_SUPERHEAT_K = 100;
+/// A healthy first Picard step moves at most tens of kelvin; the weak-Robin
+/// failure jumps by 1e3--1e5 K and cannot recover inside the evaluation cap.
+/// This second layer catches nonuniform fields whose total conductance happens
+/// to pass the adequacy check.
+constexpr double WARMSTART_DIVERGENCE_FNORM_K = 1e3;
+
 
 /// E4/P3 M2: outer convergence tolerance on |level_{i+1} − level_i|.
 constexpr double LEVEL_OUTER_TOL = 0.005;
@@ -369,6 +381,15 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
   const std::vector<int64_t>& wetted = faces.wetted;
   const std::size_t nFaces = wetted.size();
 
+  // v0.7 cross-solve warm start. The length check is the whole geometry guard: a field from a
+  // different grid is silently ignored (a wrong-length field cannot be sampled at all, and a
+  // starting guess is never worth a refusal). Absent/mismatched ⇒ null ⇒ the pre-v0.7 cold path.
+  const std::vector<double>* warmT = nullptr;
+  if (input.warmStart.has_value() &&
+      input.warmStart->T.size() == static_cast<std::size_t>(nx * ny * nz)) {
+    warmT = &input.warmStart->T;
+  }
+
   auto solve = [&](const std::vector<cc::RobinFace>& robin, double tolerance,
                    const std::vector<double>& initialT) -> cc::ConductionSolution {
     cc::ConductionProblem problem;
@@ -407,7 +428,9 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     bool hardFailed{false};
   };
 
-  auto solveAtLevel = [&](double floodLevel) -> CoreOutcome {
+  // `useWarmStart` gates input.warmStart for THIS level solve (v0.7): true on the M1 path and on the
+  // chargeInverse loop's FIRST level iterate only.
+  auto solveAtLevel = [&](double floodLevel, bool useWarmStart) -> CoreOutcome {
     CoreOutcome core;
     const double zLevel = floodedZLevel(kminSolid, kmaxSolid, dx, floodLevel);
     const std::vector<uint8_t> sub = classifySubmerged(nx, ny, dx, wetted, zLevel);
@@ -415,6 +438,26 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     for (std::size_t i = 0; i < nFaces; ++i) {
       if (sub[i] == 1) nSubmerged++;
     }
+
+    /**
+     * Sample a full-grid temperature field at the wetted faces → a Picard wall field. Submerged faces
+     * take their cell temperature (non-finite ⇒ Tsat, so a void/excluded cell cannot poison the
+     * closure); non-submerged faces are pinned at Tsat because the Cooper closure and every
+     * fNorm/duty sum below skip them. Extracted (v0.7) so the fixed-point map's own wall extraction
+     * and the warm-start bootstrap use ONE expression — no second copy to drift.
+     */
+    auto sampleWall = [&](const std::vector<double>& T) -> std::vector<double> {
+      std::vector<double> out(nFaces, 0.0);
+      for (std::size_t i = 0; i < nFaces; ++i) {
+        if (sub[i] == 1) {
+          const double v = T[static_cast<std::size_t>(wetted[i])];
+          out[i] = std::isfinite(v) ? v : Tsat;
+        } else {
+          out[i] = Tsat;
+        }
+      }
+      return out;
+    };
 
     auto buildRobin = [&](const std::vector<double>& hFace) -> std::vector<cc::RobinFace> {
       FloodedRobinArgs ra;
@@ -490,15 +533,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
       ev.robin = buildRobin(ev.h);
       ev.sol = solve(ev.robin, LADDER_TOL, prevT);
       prevT = ev.sol.T;
-      ev.wNext.assign(nFaces, 0.0);
-      for (std::size_t i = 0; i < nFaces; ++i) {
-        if (sub[i] == 1) {
-          const double v = ev.sol.T[static_cast<std::size_t>(wetted[i])];
-          ev.wNext[i] = std::isfinite(v) ? v : Tsat;
-        } else {
-          ev.wNext[i] = Tsat;
-        }
-      }
+      ev.wNext = sampleWall(ev.sol.T);
       double Q = 0;
       for (std::size_t i = 0; i < nFaces; ++i) {
         if (sub[i] == 1) Q += ev.h[i] * faceArea * (ev.wNext[i] - Tsat);
@@ -519,21 +554,77 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     };
 
     // --- bootstrap + damped Picard fixed point ---------------------------------------------------
-    progress(26, "bootstrap conduction solve");
-    int evals = 0;
-    Evaluation boot = evalG(nullptr);
-    evals++;
-    if (!boot.sol.ok && !boot.sol.error.empty()) {
-      // Hard solver failure (e.g. singular system): no wall field to iterate on. Hand the
-      // failed solution to the caller's post-processing (ok stays false there; floodedPool
-      // never falls back to another mode).
-      core.sol = std::move(boot.sol);
-      core.robin = std::move(boot.robin);
-      core.Q = boot.Q;
+    /// Hard solver failure (e.g. singular system): no wall field to iterate on. Hand the failed
+    /// solution to the caller's post-processing (ok stays false there; floodedPool never falls back
+    /// to another mode). Checked on the FIRST evaluation of whichever bootstrap ran.
+    auto hardFailOutcome = [&](Evaluation& ev) -> CoreOutcome {
+      core.sol = std::move(ev.sol);
+      core.robin = std::move(ev.robin);
+      core.Q = ev.Q;
       core.hardFailed = true;
       return core;
+    };
+    /**
+     * Is a sampled warm wall field USABLE as a Picard bootstrap? First, at least one
+     * submerged face sits ABOVE the new Tsat. That is the same `dT = w[i] - Tsat > 0` gate evalG
+     * applies above, so "none" means the Cooper closure produces h = 0 at EVERY submerged face and
+     * buildFloodedRobin emits no submerged entry at all. Second, appliedPower / hSum must stay
+     * below the deliberately loose adequacy bound above.
+     *
+     * A warm field sampled from a COLDER pool state can sit entirely below the new Tsat (dT ≤ 0
+     * everywhere ⇒ zero Robin faces ⇒ singular); the fallback is deterministic — a pure function of
+     * the sampled field and Tsat — and reduces to the cold bootstrap exactly. The reverse direction
+     * (hot field, colder pool) is benign and keeps the warm start. Found by the native transliteration
+     * lane, 2026-08-12.
+     *
+     * The coupled search steps its candidates in LOAD, and each candidate re-solves the cycle for its
+     * own pool pressure, so a low-load → high-load step raises Tsat above the previous candidate's
+     * entire wall field — the inversion is a normal move in the search, not a pathology. With
+     * floodVaporH = 0 (adiabatic vapor space) there are no vapor-side entries to mask it and the
+     * conduction system is provably singular; with floodVaporH > 0 it is not singular but the warm
+     * field still seeds ZERO pool Robin entries, which is strictly worse than the uniform-flux guess.
+     * The conductance test covers both, and it is a deterministic property of the field.
+     */
+    auto warmWallUsable = [&](const std::vector<double>& wWarm) -> bool {
+      double hSum = 0;
+      for (std::size_t i = 0; i < nFaces; ++i) {
+        if (sub[i] != 1) continue;
+        const double dT = wWarm[i] - Tsat;
+        if (dT > 0) {
+          // The exact Cooper closure used by evalG: q=(K*dT)^(1/0.33), h=q/dT.
+          const double q = std::pow(K * dT, 1 / 0.33);
+          hSum += (q / dT) * faceArea;
+        }
+      }
+      if (!(hSum > 0)) return false;  // zero conductance means zero pool Robin entries
+      return std::max(0.0, args.appliedPower) / hSum <=
+             WARMSTART_MAX_IMPLIED_SUPERHEAT_K;
+    };
+
+    int evals = 0;
+    std::vector<double> w;
+    /// True until the first fixed-point evaluation has been hard-failure-checked.
+    bool firstEvalUnchecked = false;
+    const bool haveWarm = useWarmStart && warmT != nullptr;
+    const std::vector<double> wWarm = haveWarm ? sampleWall(*warmT) : std::vector<double>();
+    if (haveWarm && warmWallUsable(wWarm)) {
+      // v0.7 warm start: SAMPLING replaces the uniform-flux bootstrap EVALUATION (its only product is
+      // the initial wall field), and the warm field also seeds the first ladder solve via prevT. So
+      // `evals` legitimately starts at 0 — one fewer conduction solve, not one more.
+      progress(26, "warm-start wall field");
+      prevT = *warmT;
+      w = wWarm;
+      firstEvalUnchecked = true;
+    } else {
+      // Cold uniform-flux bootstrap — the EXACT pre-v0.7 path, reached when no warm field was offered
+      // OR when the offered one is unusable (see warmWallUsable). `prevT` is deliberately left
+      // untouched here so the first ladder solve starts from the constant-field guess, byte-identically.
+      progress(26, "bootstrap conduction solve");
+      Evaluation boot = evalG(nullptr);
+      evals++;
+      if (!boot.sol.ok && !boot.sol.error.empty()) return hardFailOutcome(boot);
+      w = boot.wNext;
     }
-    std::vector<double> w = boot.wNext;
 
     Evaluation accepted;
     bool haveAccepted = false;
@@ -548,6 +639,27 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
                    std::to_string(FLOODED_MAX_OUTER));
       Evaluation ev = evalG(&w);
       evals++;
+      if (firstEvalUnchecked) {
+        // Warm path only (the cold path cleared this flag): give the warm start's first solve the SAME
+        // hard-failure guard the uniform-flux bootstrap gets, so a singular system still bails at once
+        // instead of burning the whole evaluation cap. Never taken on the cold path ⇒ byte-identical.
+        firstEvalUnchecked = false;
+        if (!ev.sol.ok && !ev.sol.error.empty()) return hardFailOutcome(ev);
+        // v0.7.2 layer 2: a first step this large is a blow-up, not a slow start.
+        // Discard every bit of warm-path state and run the exact cold uniform-flux
+        // bootstrap. The rejected warm evaluation is extra work, so reset evals to
+        // the post-bootstrap cold value rather than consuming its fixed-point budget.
+        if (ev.fNorm > WARMSTART_DIVERGENCE_FNORM_K) {
+          prevT.clear();
+          prevQ = 0;
+          hasPrevQ = false;
+          Evaluation reboot = evalG(nullptr);
+          evals = 1;
+          if (!reboot.sol.ok && !reboot.sol.error.empty()) return hardFailOutcome(reboot);
+          w = reboot.wNext;
+          continue;
+        }
+      }
 
       if (!haveBest || ev.fNorm < best.fNorm) {
         best = ev;
@@ -661,7 +773,10 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     while (iter < FLOODED_CHARGE_MAX_OUTER) {
       progress(std::nullopt, "level-from-charge outer " + std::to_string(iter + 1) + "/" +
                                  std::to_string(FLOODED_CHARGE_MAX_OUTER));
-      CoreOutcome core = solveAtLevel(cur.levelFraction);
+      // v0.7: the warm start is a field from a solve at a DIFFERENT load (and therefore a different
+      // level), so it earns its keep on the FIRST level iterate only; later iterates are already in
+      // the neighborhood the previous iterate left behind.
+      CoreOutcome core = solveAtLevel(cur.levelFraction, iter == 0);
       iter++;
 
       if (core.error) {
@@ -751,7 +866,7 @@ FloodedOutcome runFloodedPool(const FloodedArgs& args) {
     warnings.push_back(floodLevelClamped(rawLevel, floodLevel));
   }
 
-  CoreOutcome core = solveAtLevel(floodLevel);
+  CoreOutcome core = solveAtLevel(floodLevel, true);
   for (const SimWarning& w : core.warnings) warnings.push_back(w);
   if (core.error) {
     FloodedOutcome out;

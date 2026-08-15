@@ -61,6 +61,15 @@ struct SolveOutcome {
   int evals{0};
 };
 
+/**
+ * Bring `x` in-place into the problem's feasible box: clamp to [lower, upper], apply the coupled
+ * projection, clamp again (the projection may push a coordinate back out). Exposed (v0.7) so a
+ * caller can land a WARM-START point on exactly the same box the solver would, and then test that
+ * point for evaluability before spending a solve on it — solveBounded uses this very function on its
+ * own initial point, so there is no second copy to drift.
+ */
+void clampProjectPoint(const BoundedProblem& p, std::vector<double>& x);
+
 /** Gaussian elimination with partial pivoting. Returns null when singular. */
 std::optional<std::vector<double>> solveLinear(const std::vector<std::vector<double>>& A,
                                                const std::vector<double>& b, int n);
