@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "cryo/conduction.hpp"
@@ -163,6 +165,47 @@ void singular() {
         "excludedPower=" + std::to_string(sol.excludedPower));
 }
 
+// ---- degenerate solid mask: conduction.hpp documents a NULL mask as the "no solid cells"
+// input, so it must reach the all-excluded early-out rather than reading past the end of an
+// empty vector. Same for any mask shorter than nx·ny·nz. Both forms must agree, byte for byte,
+// with an all-void mask OF THE RIGHT LENGTH, and none of the three may crash.
+void degenerateMask() {
+  const int64_t nx = 8, ny = 6, nz = 4;
+  const auto total = static_cast<size_t>(nx * ny * nz);
+  ConductionProblem base;
+  base.nx = nx;
+  base.ny = ny;
+  base.nz = nz;
+  base.dx = 1e-3;
+  base.k = 390.0;
+  // Robin faces AND a load, so the no-Robin early-out is NOT what answers this.
+  for (int64_t j = 0; j < ny; ++j)
+    for (int64_t i = 0; i < nx; ++i) base.robin.push_back({i + nx * j, 5000.0, 250.0});
+  base.neumann.push_back({0, 7.0});
+
+  ConductionProblem allVoid = base;  // the reference shape: right length, every cell void
+  allVoid.solid = std::make_shared<const std::vector<uint8_t>>(total, 0);
+  ConductionProblem nullMask = base;  // solid stays default-constructed => NULL
+  ConductionProblem shortMask = base;
+  shortMask.solid = std::make_shared<const std::vector<uint8_t>>(total / 2, 1);
+
+  const ConductionSolution ref = solveConduction(allVoid, 1);
+  check(!ref.ok && !ref.error.empty(), "degenerate: all-void mask reports the excluded failure");
+  check(ref.T.size() == total, "degenerate: all-void T is full-grid length");
+  for (const auto& [label, prob] :
+       {std::pair<const char*, const ConductionProblem*>{"null mask", &nullMask},
+        std::pair<const char*, const ConductionProblem*>{"short mask", &shortMask}}) {
+    const ConductionSolution s = solveConduction(*prob, 1);  // must not read out of bounds
+    check(s.ok == ref.ok && s.error == ref.error,
+          std::string("degenerate: ") + label + " matches the all-void verdict");
+    check(s.T.size() == ref.T.size(), std::string("degenerate: ") + label + " T length");
+    check(s.excludedSolidCells == ref.excludedSolidCells,
+          std::string("degenerate: ") + label + " excludedSolidCells");
+    check(s.excludedPower == ref.excludedPower,
+          std::string("degenerate: ") + label + " excludedPower (the dropped load)");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -171,6 +214,7 @@ int main() {
     slab();
     isolatedIsland();
     singular();
+    degenerateMask();
   } catch (const std::exception& e) {
     fail("conduction_anchor_test threw", e.what());
   }

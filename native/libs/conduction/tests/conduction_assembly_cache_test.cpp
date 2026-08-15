@@ -188,6 +188,21 @@ int main() {
     AssembledSystem got = cache.assemble(p);
     checkSystemsEqual(got, assemble(p), "solid mask moved");
   }
+  {
+    // The CONTENT-COMPARE HIT branch: a DIFFERENT buffer carrying the SAME bytes must still
+    // hit. This is the case the pointer-identity fast path must not swallow — every steady
+    // producer (the couple/bath/flooded Picard ladders) rebuilds its mask on each solve, so
+    // their topology reuse rides entirely on this branch, not on identity.
+    AssembledSystem primed = cache.assemble(base);  // re-prime after the mask-moved miss above
+    ConductionProblem p = base;
+    p.solid = std::make_shared<const std::vector<uint8_t>>(*base.solid);  // same bytes, new buffer
+    check(p.solid.get() != base.solid.get(),
+          "content-hit case really does present a distinct buffer");
+    AssembledSystem got = cache.assemble(p);
+    checkSystemsEqual(got, assemble(p), "distinct buffer, identical mask bytes");
+    check(got.nbTable.get() == primed.nbTable.get(),
+          "identical mask bytes through a DIFFERENT pointer still HIT the topology snapshot");
+  }
 
   // (4) Negative h: bit-equal via BYPASS, and the stored snapshot is NOT evicted.
   {

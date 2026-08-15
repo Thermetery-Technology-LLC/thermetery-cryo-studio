@@ -20,10 +20,11 @@
 // FROZEN-AFTER-HANDOFF INVARIANT (the a1a0a9b `AssembledSystem::active/nbTable` idiom, now on
 // the input side). A buffer handed to one of the shared fields below is IMMUTABLE from that
 // moment on: `shared_ptr<const std::vector<...>>` enforces it through the pointer, and callers
-// must not retain a mutable alias to the same storage and write through it. Producers therefore
-// either copy into a fresh `make_shared` or `std::move` a buffer they are done with. This is
-// what lets an arbitrary number of problems, solves, and AssemblyCache snapshots alias the same
-// bytes with no defensive copy and no ordering hazard.
+// must not retain a mutable alias to the same storage and write through it. Production code
+// therefore builds these fields through the rvalue-consuming `freezeMask`/`freezeField` helpers
+// below, which leave the caller nothing to write through. This is what lets an arbitrary number
+// of problems, solves, and AssemblyCache snapshots alias the same bytes with no defensive copy
+// and no ordering hazard.
 //
 // Everything is f64 internally (double). The solver is a matrix-free preconditioned CG on a
 // 7-point finite-volume stencil over a uniform voxel grid (uniform material k, uniform dx).
@@ -64,6 +65,30 @@ struct NeumannSource {
   int64_t cell{0};
   double Q{0.0};
 };
+
+// --------------------------------------------------------------------------------------------
+// Freezing a buffer into a shared big field
+// --------------------------------------------------------------------------------------------
+//
+// These are the SANCTIONED way for production code to fill ConductionProblem::solid / initialT /
+// prevT. They take an RVALUE and consume it, which is what turns the frozen-after-handoff rule
+// above from advice into something the type system helps with: the caller's vector is moved from,
+// so no writable alias to the storage survives the call. A producer that must keep its own copy
+// says so at the call site — `freezeMask(std::vector<uint8_t>(grid.solid))` — which also makes
+// the copy, and its cost, visible in the source instead of hiding inside an assignment.
+//
+// Calling std::make_shared directly is reserved for TESTS, which legitimately build masks and
+// fields in shapes these two signatures do not cover.
+
+/// Freeze a solid mask. The argument is consumed.
+inline std::shared_ptr<const std::vector<uint8_t>> freezeMask(std::vector<uint8_t>&& mask) {
+  return std::make_shared<const std::vector<uint8_t>>(std::move(mask));
+}
+
+/// Freeze a full-grid temperature field (a warm start, or Tⁿ). The argument is consumed.
+inline std::shared_ptr<const std::vector<double>> freezeField(std::vector<double>&& field) {
+  return std::make_shared<const std::vector<double>>(std::move(field));
+}
 
 // --------------------------------------------------------------------------------------------
 // Problem (mirror fdm.ts ConductionProblem)

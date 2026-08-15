@@ -40,10 +40,23 @@ REFERENCE SHA-256 (identical at C1, C2, C3 and C4 — 0 differing legs out of 28
 
 PER-COMMIT VERDICTS
   commit    subject                                            ctest    gpu gates   dump matrix
-  8a0d005   perf(conduction): shared big-field plumbing        193/193  (n/a)       28/28 IDENTICAL
+  8a0d005   perf(conduction): shared big-field plumbing        193/193  see note A  28/28 IDENTICAL
   e89d2da   perf(conduction): AssemblyCache identity-first     193/193  12/12 pass  28/28 IDENTICAL
-  680d554   perf(plate/transient): march the shared field      193/193  (n/a)       28/28 IDENTICAL
+  680d554   perf(plate/transient): march the shared field      193/193  see note B  28/28 IDENTICAL
   3c60eee   perf(conduction): Robin sums straight into diag/b  193/193  12/12 pass  28/28 IDENTICAL
+  (post-review remediation, same branch)                       193/193  12/12 pass  28/28 IDENTICAL
+
+  note A  C1 is a type change with no GPU surface; run-gpu-gates.ps1 was run at C2, one commit
+          later, over the same conduction library.
+  note B  C3 touches libs/plate only — no shader, no libs/conduction/src/vk change, so the
+          mandatory-gates trigger does not apply. All twelve gpu-labeled tests nevertheless ran
+          GREEN inside C3's own 193/193 battery (gpu::cg_{parity,determinism,cheb,mg,perf},
+          gpu::{context_coexist,plate_couple_parity,plate_async_gpu,window_lifecycle,
+          workshop_renderer,workshop_bmp}, cryostudio::transient_cli_gpu), and C3's most
+          load-bearing GPU evidence — the N-5 ring-vs-GPU-re-march byte verdict — is pinned in
+          the dump matrix above. A standalone report was produced at C2, C4 and at the
+          remediation commit (validation/reports/gpu-*.json).
+
   Zero warnings under -Wall -Wextra -Werror at every commit; cpu::conduction_grep_guard,
   plate::determinism_guard, coupled::determinism_guard and cryostudio::determinism_guard green
   at every commit. Load-bearing byte gates green throughout: plate::transient,
@@ -68,16 +81,34 @@ default is OFF on this box, see native/apps/cryostudio/CMakeLists.txt:686-715)
 MARCH PERFORMANCE (the point of the change set)
   Rig: procedural sample plate at voxelSize 1e-4 m => 600x600x80 = 28,800,000 cells (the
   25.5M-class shape of a14a232), GPU backend on the TITAN RTX, default host width, backward-Euler
-  march with dtMax 1 s. 3 interleaved reps per configuration; medians below, spread < 1.5%.
+  march with dtMax 1 s. 3 interleaved reps per configuration, ONE session; spread < 1.5%.
 
-    configuration                     8-step      16-step     per-step      peak RSS
-    pre-change (e89d2da)               9.590 s    13.954 s    0.546 s/step   5232.5 MB
-    + C3 march restructure (680d554)   8.710 s    12.485 s    0.482 s/step   4572.9 MB
-    + C4 in-place assembly (3c60eee)   8.115 s    11.247 s    0.393 s/step   4485.0 MB
-    net                               -15.4%      -19.4%      -28.0%         -747.5 MB
+  BASELINE ROW IS e89d2da (post-C1/C2), NOT the branch point. The harness was built after C2, so
+  30d0949 itself was never timed and the table's totals are the C3+C4 delta, not the four-commit
+  delta. The two are expected to coincide on this rig, structurally: C1 is copy-for-copy
+  identical to the code it replaced (its producers make exactly the copies they made before),
+  and C2's identity shortcut provably NEVER FIRED on the march before the post-review
+  remediation below — the seed solve and StepSolver each allocated their own mask, so every step
+  still took the content-compare path. Read the totals as "C3 + C4", with C1/C2 contributing
+  nothing measurable to the march (C2's win lands on the coupled ladder, not here).
+
+    configuration                     8-step       16-step      per-step      peak RSS
+                                     min / med    min / med     (min-based)
+    baseline at e89d2da (post-C1/C2)  9.588/9.590  13.953/13.954  0.546 s/step  5232.5 MB
+    + C3 march restructure (680d554)  8.598/8.710  12.452/12.485  0.482 s/step  4572.9 MB
+    + C4 in-place assembly (3c60eee)  8.072/8.115  11.216/11.247  0.393 s/step  4485.0 MB
+    net (C3+C4)                        -15.4% med   -19.4% med    -28.0%        -747.5 MB
 
   per-step is prep-free: (T16 - T8) / 8, which differences out voxelization, boundary-face
-  collection and the t=0 seed solve. The 8-/16-step columns include them.
+  collection and the t=0 seed solve; the 8-/16-step columns include them. The per-step column is
+  computed from the MIN of each set, which is why it is stated beside both min and median rather
+  than differenced from the medians alone — median-based differencing gives 0.546 / 0.472 /
+  0.392 s/step, the same -28.2% end to end.
+
+  An EARLIER, separate 4-rep session (quoted in commit 680d554, min-based) measured C3 alone as
+  8-step 9.631 -> 8.773 s, 16-step 14.049 -> 12.435 s, per-step 0.552 -> 0.458 s/step (-17.1%).
+  Same direction, different noise realization; the session above is the one of record because
+  its spread is tighter and it covers all three configurations without crossing sessions.
 
   Result identity across all three: peakTj 261.950688 K and a fold over the entire TmaxK series
   bit-identical (2357.5571369241316).
@@ -88,6 +119,51 @@ MARCH PERFORMANCE (the point of the change set)
   harness built OUTSIDE the repo (the a14a232 pattern) that calls cryo::plate::runTransient once
   and times it, linked against the same static libs; it is deliberately not committed, which is
   also what keeps <chrono> out of libs/plate under the determinism guard.
+
+POST-REVIEW REMEDIATION (same branch, after an 8-finding adversarial review; 0 refuted, no MAJOR)
+  Byte-neutral: full 28-leg matrix re-run against the SAME stashed reference, 0 differing legs;
+  193/193 ctest; zero warnings; run-gpu-gates.ps1 status=pass 12/12 skipped=0 failed=0 on
+  NVIDIA TITAN RTX, cg_perf 0.476 ms/iter @ 500k cells (gate 2.0), all of
+  gpu::{cg_parity,cg_determinism,cg_cheb,cg_mg,cg_perf,context_coexist,plate_couple_parity,
+  plate_async_gpu,window_lifecycle,workshop_renderer,workshop_bmp} and
+  cryostudio::transient_cli_gpu green.
+
+  No gpu-<sha>.json ships in the remediation commit itself: run-gpu-gates.ps1 names its report
+  after the commit UNDER TEST, and a file cannot name the commit that contains it — every
+  gpu-*.json already in this directory was committed one commit after the sha it names
+  (gpu-f16325e.json in c7478c6, gpu-f491d90.json in 4947e95, gpu-9affaf0.json in 173dcfa). The
+  verdict is recorded here instead; regenerate the JSON at final branch HEAD before the PR.
+
+  1. Degenerate-mask guard (assemble.cpp buildTopology). conduction.hpp documents a NULL solid
+     mask as the "no solid cells" input, but every sweep indexed solid[0..total) unguarded.
+     MUTATION-VERIFIED: with the new guard disabled the added cpu::conduction_anchor case exits
+     0xC0000005 (access violation); with it, a null mask and a short mask both reproduce the
+     all-void mask's verdict exactly (ok, error text, T length, excludedSolidCells,
+     excludedPower). Unreachable from current callers — the contract, not a live bug.
+  2. The march identity fast path now actually fires. buildMarchContext's seed solve primed the
+     AssemblyCache with its own mask while StepSolver allocated a different one, so C2's
+     shortcut never engaged on a march and every step content-scanned. MarchContext::solidMask
+     is now built once and handed to BOTH.
+  3. cpu::conduction_assembly_cache gained the content-compare HIT case it was missing
+     (distinct buffer, identical bytes => hit, asserted by nbTable pointer identity against the
+     primed snapshot) — the branch every steady Picard producer actually rides.
+  4. freezeMask/freezeField (conduction.hpp), rvalue-consuming, now the sanctioned way for
+     production code to fill the three shared fields; all production producers routed through
+     them. Direct make_shared is reserved for tests.
+
+  MEASURED EFFECT OF (2) — reported honestly: it does NOT move the march wall clock. 5
+  interleaved reps, same rig, min / median:
+     8-step   3c60eee 8.106/8.172 s   remediated 7.995/8.049 s
+     16-step  3c60eee 11.233/11.257 s remediated 11.245/11.278 s
+     per-step 3c60eee 0.391/0.386     remediated 0.406/0.404 s/step
+     peak RSS 3c60eee 4484.3 MB       remediated 4457.2 MB      (-27.1 MB, repeatable)
+  The 16-step totals agree to 0.2%, which bounds the true per-step effect well below the rig's
+  resolution; the per-step column's apparent +4% is differencing noise, not a regression. That
+  is the expected size: the retired scan is one std::equal over 28.8 MB, ~3 ms at streaming
+  bandwidth, i.e. ~0.8% of a ~390 ms step. The clean, repeatable signal is the -27.1 MB peak RSS
+  from the duplicate mask copy StepSolver no longer makes. The change is kept because it makes
+  C2's shortcut do on a march what C2 claimed it does, and because the memory is real — not
+  because it buys march wall time on this rig.
 
 COPY LEDGER RETIRED (per march step, at 25.5M cells / 204 MB per field)
   433 MB  fresh ConductionProblem  (solid 25.5 + initialT 204 + prevT 204, the last two copies

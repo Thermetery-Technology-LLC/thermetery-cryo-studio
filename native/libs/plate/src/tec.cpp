@@ -282,13 +282,13 @@ cc::ConductionSolution solveWith(const TecE0Args& args, const std::vector<cc::Ne
   problem.ny = args.grid.ny;
   problem.nz = args.grid.nz;
   problem.dx = args.grid.dx;
-  problem.solid = std::make_shared<const std::vector<std::uint8_t>>(args.grid.solid);
+  problem.solid = cc::freezeMask(std::vector<std::uint8_t>(args.grid.solid));
   problem.k = args.k;
   problem.robin = args.robin;
   problem.neumann = neumann;
   problem.tolerance = args.tolerance.value_or(1e-6);
   problem.maxIterations = args.maxIterations.value_or(5000);
-  problem.initialT = std::make_shared<const std::vector<double>>(initialT);  // empty ⇒ absent
+  problem.initialT = cc::freezeField(std::vector<double>(initialT));  // empty ⇒ absent
   return args.backend->solve(problem, args.threadCount);
 }
 

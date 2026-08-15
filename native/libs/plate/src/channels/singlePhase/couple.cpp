@@ -339,13 +339,13 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
     problem.ny = static_cast<int64_t>(grid.ny);
     problem.nz = static_cast<int64_t>(grid.nz);
     problem.dx = dx;
-    problem.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
+    problem.solid = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
     problem.k = input.material.k;
     problem.robin = ev.robin;
     problem.neumann = args.neumann;
     problem.tolerance = LADDER_TOL;
     problem.maxIterations = input.maxIterations.value_or(5000);
-    problem.initialT = std::make_shared<const std::vector<double>>(prevT);  // empty ⇒ absent
+    problem.initialT = cc::freezeField(std::vector<double>(prevT));  // empty ⇒ absent
     ev.sol = backend->solve(problem, args.threadCount);
 
     const DutyOut d = extractDuty(ev.sol.T, ev.hf);
@@ -451,13 +451,13 @@ SinglePhaseCoupleOutcome runSinglePhaseChannels(const SinglePhaseCoupleArgs& arg
   finalProblem.ny = static_cast<int64_t>(grid.ny);
   finalProblem.nz = static_cast<int64_t>(grid.nz);
   finalProblem.dx = dx;
-  finalProblem.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
+  finalProblem.solid = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
   finalProblem.k = input.material.k;
   finalProblem.robin = accepted.robin;
   finalProblem.neumann = args.neumann;
   finalProblem.tolerance = std::min(FINAL_TOL, input.tolerance.value_or(FINAL_TOL));
   finalProblem.maxIterations = input.maxIterations.value_or(5000);
-  finalProblem.initialT = std::make_shared<const std::vector<double>>(accepted.sol.T);
+  finalProblem.initialT = cc::freezeField(std::vector<double>(accepted.sol.T));
   cc::ConductionSolution solF = backend->solve(finalProblem, args.threadCount);
   const DutyOut finalDuty = extractDuty(solF.T, accepted.hf);
   const std::vector<std::vector<double>>& QF = finalDuty.Qraw;

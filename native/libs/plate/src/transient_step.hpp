@@ -38,15 +38,20 @@ void buildStepLoads(const simprep::PreparedPlate& prep,
 /// Tⁿ arrives as a shared frozen field and is installed on BOTH `initialT` (the warm start) and
 /// `prevT` (the D-E9-3 mass term) — one buffer serving both roles by refcount, where the
 /// pre-ownership code copied the caller's vector twice per step. At 25.5M cells that pair of
-/// copies alone was ~408 MB of memcpy + allocation per step, on top of a ~25.5 MB mask copy the
-/// constructor now does once per march.
+/// copies alone was ~408 MB of memcpy + allocation per step, on top of the ~25.5 MB mask copy
+/// the march now makes exactly once, before the seed solve.
+///
+/// The mask arrives ALREADY FROZEN and is expected to be the very buffer the march's seed solve
+/// used (MarchContext::solidMask): same backend, same pointer, so the backend's AssemblyCache
+/// matches it by identity from step 1 instead of content-scanning the mask on every solve.
 ///
 /// LIFETIME: `backend` must outlive the solver, and every buffer handed to `step()` must stay
 /// alive until the call returns (the shared_ptr guarantees it).
 class StepSolver {
  public:
-  StepSolver(const VoxelGrid& grid, double k, double tolerance, int64_t maxIterations,
-             double rhoCp, cc::ConductionBackend* backend, int threadCount);
+  StepSolver(const VoxelGrid& grid, std::shared_ptr<const std::vector<std::uint8_t>> solid,
+             double k, double tolerance, int64_t maxIterations, double rhoCp,
+             cc::ConductionBackend* backend, int threadCount);
 
   /// Install the Robin set for the current macro window. Call once before the first step, and
   /// again after anything rebuilds the march's frozen set (the dynamic-pool boundary update).

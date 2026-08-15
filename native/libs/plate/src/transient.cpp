@@ -55,6 +55,10 @@ struct MarchContext {
   std::string error;
 
   PreparedPlate prep;
+  /// The march's ONE frozen solid mask, built once in buildMarchContext. The seed problem and
+  /// StepSolver share THIS pointer, so the backend's AssemblyCache matches it by identity from
+  /// the first step instead of content-scanning ~25 MB on every solve. Empty until prep runs.
+  std::shared_ptr<const std::vector<std::uint8_t>> solidMask;
   TransientSchedule schedule;
   transient_detail::ProfileBindings bindings;  // bySource, 1:1 with pin.load.sources
   std::vector<const PowerProfile*> trackProfile;  // 1:1 with prep.loadTracks
@@ -215,6 +219,9 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
   for (const auto& w : ctx.prep.warnings) ctx.warnings.push_back(w);
   ctx.prep.warnings.clear();
   const VoxelGrid& grid = ctx.prep.grid();
+  // The march's single frozen mask (see MarchContext::solidMask). One copy here; every
+  // conduction problem this march builds — the seed below and every StepSolver step — shares it.
+  ctx.solidMask = cc::freezeMask(std::vector<std::uint8_t>(grid.solid));
 
   // --- structural ceiling: steps × cells (D-E9-5; the D-V4-2/7 override style) --------------
   const int64_t totalCells = static_cast<int64_t>(grid.nx) * grid.ny * grid.nz;
@@ -345,7 +352,7 @@ MarchContext buildMarchContext(const TransientInput& input, const TransientSpec&
     prob.ny = grid.ny;
     prob.nz = grid.nz;
     prob.dx = grid.dx;
-    prob.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
+    prob.solid = ctx.solidMask;  // the march's mask — primes the cache for step 1's identity hit
     prob.k = ctx.k;
     prob.robin = ctx.frozenRobin;
     prob.neumann = seedNeumann;
@@ -633,15 +640,15 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
   // per-step warm start / Tⁿ pair is one refcounted buffer. Only the ring keyframe below still
   // takes its own copy, because the ring outlives the chain.
   cc::ConductionSolution lastSol = ctx.seedSol;  // the finalize target
-  auto prevTShared = std::make_shared<const std::vector<double>>(std::move(lastSol.T));
+  auto prevTShared = cc::freezeField(std::move(lastSol.T));
   std::shared_ptr<const std::vector<double>> peakShared = prevTShared;
   double lastCompletedT = 0.0;
   int64_t lastCompletedStep = 0;
   double lastAppliedW = ctx.seedAppliedW;
   bool failed = false;
 
-  transient_detail::StepSolver solver(grid, ctx.k, ctx.tolerance, ctx.maxIterations, ctx.rhoCp,
-                                      be, threadCount);
+  transient_detail::StepSolver solver(grid, ctx.solidMask, ctx.k, ctx.tolerance,
+                                      ctx.maxIterations, ctx.rhoCp, be, threadCount);
   solver.setRobin(ctx.frozenRobin);
 
   for (int64_t s = 1; s <= N; ++s) {
@@ -716,7 +723,7 @@ TransientResult runTransient(const TransientInput& input, const TransientSpec& s
     // Re-establish the invariant: prevTShared takes ownership of the field lastSol just
     // received, leaving lastSol.T moved-from until the post-loop restore. Everything after this
     // point in the iteration reads *prevTShared, which is the same storage lastSol.T held.
-    prevTShared = std::make_shared<const std::vector<double>>(std::move(lastSol.T));
+    prevTShared = cc::freezeField(std::move(lastSol.T));
     // keepPeak becomes an ALIAS of the winning step's field instead of a 204 MB side copy per
     // new peak; it materializes at most once, below, if the ring does not already carry it.
     if (newPeak && spec.frames.keepPeak) peakShared = prevTShared;
@@ -1029,19 +1036,19 @@ std::vector<double> remarchFieldAtStep(const TransientInput& input, const Transi
   // The same shared chain the march runs: each step's field is handed to the next step by
   // refcount rather than copied into a `prevT` vector, and the step the caller asked for is
   // MOVED straight out of its StepOutcome.
-  auto prevTShared = std::make_shared<const std::vector<double>>(base->T);
+  auto prevTShared = cc::freezeField(std::vector<double>(base->T));
   if (poolDynamic && base->stepIndex > 0) {
     if (!rebuildAt(base->stepIndex, *prevTShared)) return {};
   }
-  transient_detail::StepSolver solver(ctx.prep.grid(), ctx.k, ctx.tolerance, ctx.maxIterations,
-                                      ctx.rhoCp, be, threadCount);
+  transient_detail::StepSolver solver(ctx.prep.grid(), ctx.solidMask, ctx.k, ctx.tolerance,
+                                      ctx.maxIterations, ctx.rhoCp, be, threadCount);
   solver.setRobin(ctx.frozenRobin);
   for (int64_t s = base->stepIndex + 1; s <= k; ++s) {
     transient_detail::StepOutcome o =
         solver.step(ctx.schedule, ctx.prep, ctx.trackProfile, s, prevTShared);
     if (!o.sol.ok) return {};
     if (s == k) return std::move(o.sol.T);  // the answer — no chain link needed
-    prevTShared = std::make_shared<const std::vector<double>>(std::move(o.sol.T));
+    prevTShared = cc::freezeField(std::move(o.sol.T));
     if (poolDynamic && ctx.schedule.macroBoundary[static_cast<std::size_t>(s - 1)] == 1) {
       if (!rebuildAt(s, *prevTShared)) return {};
       solver.setRobin(ctx.frozenRobin);  // the rebuilt window BC

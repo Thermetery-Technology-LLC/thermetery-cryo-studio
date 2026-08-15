@@ -156,6 +156,24 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
     if (!(f.h >= 0.0)) t.cacheable = false;  // negative or NaN h
   }
 
+  // --- degenerate mask guard -------------------------------------------------
+  // conduction.hpp defines a NULL solid mask as the "no solid cells" degenerate input, and every
+  // sweep below indexes solid[0..total) unguarded — so that documented input has to be answered
+  // here rather than read past the end of an empty vector. Any mask SHORTER than nx·ny·nz gets
+  // the same answer, for the same reason: there is no cell the sweeps could legally read.
+  //
+  // The answer is the one an all-void mask OF THE RIGHT LENGTH already produces: an all-(-1)
+  // active map, n == 0, no excluded solid cells — which sends assembleValues to its
+  // "all components excluded" early-out. BYTE-NEUTRAL for every valid input: a caller honoring
+  // the length contract has solid.size() == total and never reaches this branch (a mask LONGER
+  // than total is untouched too — the extra tail was always ignored).
+  if (solid.size() < static_cast<size_t>(total)) {
+    t.active = std::make_shared<const std::vector<int32_t>>(static_cast<size_t>(total), -1);
+    t.n = 0;
+    t.excludedSolidCells = 0;
+    return t;
+  }
+
   // --- per-cell Robin accumulation -----------------------------------------
   // Dense (cell → Σ h·A) instead of a hash map. The flood fill below reads this once per solid
   // cell — 20 M hash probes at grid scale — and the accumulation order is unchanged (Robin face
@@ -433,6 +451,13 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
 /// that rebuilds its mask each solve gets EXACTLY its old verdict — a hit when the bytes match,
 /// a miss when they do not. Null is handled by derefSolid: null and pointer-to-empty are the
 /// same empty mask, so they agree by content even though their pointers differ.
+///
+/// DEGENERATE MASKS (null, or shorter than nx·ny·nz — buildTopology's guard) key consistently
+/// under exactly the same two tests, because the size compare is the first thing the content
+/// path does: a degenerate snapshot never matches a full-length mask and vice versa (sizes
+/// differ ⇒ miss ⇒ rebuild), two degenerate masks of equal length and bytes hit and describe the
+/// same all-excluded topology, and two degenerate masks that merely differ in bytes take a
+/// conservative miss and rebuild to the same thing. No special case is needed here.
 bool topologyMatches(const AssemblyTopology& t, const ConductionProblem& problem) {
   if (!t.cacheable) return false;
   if (problem.nx != t.nx || problem.ny != t.ny || problem.nz != t.nz || problem.dx != t.dx)

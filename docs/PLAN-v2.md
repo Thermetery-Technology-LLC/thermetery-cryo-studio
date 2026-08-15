@@ -820,10 +820,14 @@ drift on `plate-e9-dynpool-pulse` (committed `285.89935514952253` vs this box's
 `validation/reports/transient-zero-copy-3c60eee.txt`.
 
 **Measured**, sample plate at 0.1 mm = 600×600×80 = 28.8M cells, GPU backend, default host
-width, medians of 3 interleaved reps: 8-step march 9.590 → 8.115 s (−15.4%), 16-step
-13.954 → 11.247 s (−19.4%), **per-step 0.546 → 0.393 s/step (−28%)**, **peak RSS 5232.5 →
-4485.0 MB (−747.5 MB)**. Result bit-unchanged (peakTj 261.950688 K; a fold over the whole TmaxK
-series identical).
+width, medians of 3 interleaved reps, baseline **at `e89d2da` (post-C1/C2), not the branch
+point**: 8-step march 9.590 → 8.115 s (−15.4%), 16-step 13.954 → 11.247 s (−19.4%), **per-step
+0.546 → 0.393 s/step (−28%)** (min-based; median-based differencing gives the same −28.2%),
+**peak RSS 5232.5 → 4485.0 MB (−747.5 MB)**. So the totals are the C3+C4 delta. They are
+expected to equal the four-commit delta on this rig for a structural reason: C1 is copy-for-copy
+identical to what it replaced, and C2's identity shortcut provably never fired on a march until
+the remediation below. Result bit-unchanged throughout (peakTj 261.950688 K; a fold over the
+whole TmaxK series identical).
 
 **Benchmark recipe of record.** `cryostudio --run-transient` structurally cannot time one march:
 it runs the march TWICE (threadCount 1 and 4) for the D-N5 byte-replay gate, and the threads-1
@@ -832,6 +836,29 @@ harness built OUTSIDE the repo (the a14a232 pattern) calling `runTransient` once
 cost isolated by `(T16 − T8) / 8` so voxelization, face collection and the seed solve difference
 out. Not committed — which is also what keeps `<chrono>` out of `libs/plate` under the
 determinism guard.
+
+**Post-review remediation** (same branch; 8 findings confirmed, 0 refuted, none MAJOR; all
+byte-neutral — the 28-leg matrix re-ran identical against the same stashed reference, 193/193
+ctest, gpu gates 12/12). Four fixes worth carrying in the ledger:
+
+- **Degenerate-mask guard.** `buildTopology` indexed `solid[0..total)` unguarded while this
+  header documents a NULL mask as the "no solid cells" input. It now short-circuits any mask
+  shorter than nx·ny·nz to the all-excluded topology — the answer an all-void mask of the right
+  length already gives, so byte-neutral for every valid input. MUTATION-VERIFIED: with the guard
+  disabled the new `cpu::conduction_anchor` case exits `0xC0000005`. Unreachable from current
+  callers; it was a contract defect, not a live bug.
+- **The march identity fast path never fired.** `buildMarchContext`'s seed solve primed the cache
+  with its own mask while `StepSolver` allocated a second one, so every step still content-scanned
+  and C2 bought the march nothing. `MarchContext::solidMask` is now built once and handed to both.
+  Honest measurement: this does NOT move march wall time (16-step totals agree to 0.2%; the
+  retired scan is ~3 ms, ~0.8% of a step) — it buys a repeatable −27.1 MB peak RSS and makes the
+  shortcut do what C2 claimed. Recorded that way rather than as a speedup.
+- **Cache test gap.** `cpu::conduction_assembly_cache` had lost coverage of the content-compare
+  HIT branch (distinct buffer, identical bytes ⇒ hit) — the branch every steady Picard producer
+  actually rides. Restored, asserted through `nbTable` pointer identity.
+- **`freezeMask`/`freezeField`.** Frozen-after-handoff was advisory; production code now fills the
+  three shared fields through rvalue-consuming helpers that leave the caller nothing to write
+  through, making the copy explicit at the call site. Direct `make_shared` is reserved for tests.
 
 **Recorded, NOT done.** The steady Picard chains (`channels/couple`, `singlePhase/couple`,
 `supercritical/couple`, `bath`, `flooded`) still `make_shared` a FRESH solid mask on every rung,

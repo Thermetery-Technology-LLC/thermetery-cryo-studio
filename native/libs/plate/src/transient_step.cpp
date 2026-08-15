@@ -57,17 +57,19 @@ void buildStepLoads(const simprep::PreparedPlate& prep,
   }
 }
 
-StepSolver::StepSolver(const VoxelGrid& grid, double k, double tolerance, int64_t maxIterations,
-                       double rhoCp, cc::ConductionBackend* backend, int threadCount)
+StepSolver::StepSolver(const VoxelGrid& grid,
+                       std::shared_ptr<const std::vector<std::uint8_t>> solid, double k,
+                       double tolerance, int64_t maxIterations, double rhoCp,
+                       cc::ConductionBackend* backend, int threadCount)
     : backend_(backend), threadCount_(threadCount) {
   problem_.nx = grid.nx;
   problem_.ny = grid.ny;
   problem_.nz = grid.nz;
   problem_.dx = grid.dx;
-  // ONE mask copy for the whole march, frozen from here on. As a side effect the backend's
-  // AssemblyCache now sees the same pointer on every step and matches it by identity instead
-  // of re-scanning the mask (assemble.cpp topologyMatches).
-  problem_.solid = std::make_shared<const std::vector<std::uint8_t>>(grid.solid);
+  // The march's ONE frozen mask, shared — not re-copied here. Because it is the same buffer the
+  // seed solve primed the backend's AssemblyCache with, topologyMatches answers by pointer
+  // identity from step 1 and never re-scans the mask (assemble.cpp).
+  problem_.solid = std::move(solid);
   problem_.k = k;
   problem_.tolerance = tolerance;
   problem_.maxIterations = maxIterations;

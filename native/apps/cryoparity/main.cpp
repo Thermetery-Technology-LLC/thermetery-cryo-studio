@@ -453,7 +453,7 @@ std::string runPlateE0Case(const std::string& caseId, bool useGpu, ojson& entry,
     prob.nz = nz;
     prob.dx = dx;
     prob.k = k;
-    prob.solid = std::make_shared<const std::vector<std::uint8_t>>(solid);
+    prob.solid = freezeMask(std::vector<std::uint8_t>(solid));
     prob.tolerance = 1e-6;
     prob.maxIterations = 5000;
 
