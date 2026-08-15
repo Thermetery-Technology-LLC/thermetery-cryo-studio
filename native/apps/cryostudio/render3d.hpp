@@ -51,6 +51,20 @@ struct OrbitCamera {
 OrbitCamera makeOrbitCamera(const std::array<double, 3>& center, double maxExtent, int w, int h,
                             double azimuthDeg, double elevationDeg);
 
+// Float-precision projection of a world point through `cam`: pixel coordinates (top-left origin)
+// plus the view-space distance (-view.z, > 0 in front). ok=false when the point is behind the
+// camera or the projection is degenerate. This is the ONE projection the CAD raster and the
+// section heightfield (ui/platelab/slice_heightfield.cpp) share, so a camera change cannot move
+// one lane without the other. The voxel-splat path deliberately inlines the same math verbatim
+// for --dump-3d byte stability.
+struct ScreenPoint {
+  double sx, sy;  // pixel coordinates (top-left origin)
+  double dist;    // -view.z, > 0 in front
+  bool ok;
+};
+ScreenPoint projectScreenPoint(const OrbitCamera& cam, const std::array<double, 3>& world, int w,
+                               int h);
+
 // Project a world point to an integer screen pixel + view-space distance (-view.z, > 0 in front).
 // Returns false when the point is behind the camera or the projection is degenerate. Mirrors the
 // splat path's projection math (truncating pixel conversion). Exposed for unit tests.

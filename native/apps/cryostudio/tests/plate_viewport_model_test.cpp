@@ -29,6 +29,10 @@ int main() {
   check(state.sliceK == 0 && !state.view3d && state.camAz == 35.0 && state.camEl == 33.0 &&
             state.cutoff3d == -1 && state.showCad && state.sliceAxis == SliceAxis::Z,
         "defaults preserve the native viewport framing, full-solid sentinel, CAD-on, plan axis");
+  // The section heightfield is opt-in and starts on the same default framing as the other 3D
+  // views, in its OWN camera pair.
+  check(!state.heightfield && state.hfAz == 35.0 && state.hfEl == 33.0,
+        "heightfield defaults off, on the native default orbit");
 
   cryostudio::ui::setPlateViewportCamera(state, -12.5, 61.25);
   check(state.camAz == -12.5 && state.camEl == 61.25,
@@ -47,6 +51,26 @@ int main() {
   cryostudio::ui::orbitPlateViewport(state, 0.0, 200.0);
   check(state.camAz == 35.0 && state.camEl == -47.0,
         "orbit reaches a below-plate elevation to inspect the base face");
+
+  // The heightfield orbits on its OWN camera with the same idiom, and the two never cross-talk:
+  // dragging the relief must not re-frame the surface-voxel view (or the CAD preview), and vice
+  // versa. Reset restores both.
+  cryostudio::ui::resetPlateViewportCamera(state);
+  cryostudio::ui::orbitPlateHeightfield(state, 10.0, -25.0);
+  check(state.hfAz == 39.0 && state.hfEl == 43.0,
+        "heightfield orbit applies the same 0.4 degrees per pixel");
+  check(state.camAz == 35.0 && state.camEl == 33.0,
+        "heightfield orbit leaves the surface-voxel camera untouched");
+  cryostudio::ui::orbitPlateViewport(state, 10.0, 0.0);
+  check(state.hfAz == 39.0 && state.hfEl == 43.0,
+        "surface-voxel orbit leaves the heightfield camera untouched");
+  cryostudio::ui::orbitPlateHeightfield(state, 0.0, -1000.0);
+  check(state.hfEl == 88.0, "heightfield orbit clamps elevation high");
+  cryostudio::ui::orbitPlateHeightfield(state, 0.0, 1000.0);
+  check(state.hfEl == -88.0, "heightfield orbit clamps elevation low (relief seen from below)");
+  cryostudio::ui::resetPlateViewportCamera(state);
+  check(state.camAz == 35.0 && state.camEl == 33.0 && state.hfAz == 35.0 && state.hfEl == 33.0,
+        "camera reset restores BOTH orbit cameras");
 
   cryostudio::ui::stagePlateViewport3d(state, 0);
   check(!state.view3d && state.cutoff3d == -1, "zero --view3d leaves mode untouched");
@@ -263,16 +287,41 @@ int main() {
     using cryostudio::ui::ViewportSampler;
     // 2D section: the toggle flips the sampler (this is the D-V4-9 regression — the OFF case must
     // NOT stay linear).
-    check(viewportImageSampler(/*view3d=*/false, /*showSmooth=*/true, /*cadPreview=*/false) ==
-              ViewportSampler::Linear,
+    check(viewportImageSampler(/*view3d=*/false, /*showSmooth=*/true, /*cadPreview=*/false,
+                               /*heightfield=*/false) == ViewportSampler::Linear,
           "2D section + smooth ON ⇒ linear");
-    check(viewportImageSampler(false, false, false) == ViewportSampler::Nearest,
+    check(viewportImageSampler(false, false, false, false) == ViewportSampler::Nearest,
           "2D section + smooth OFF ⇒ nearest (the blocky voxel look — the D-V4-9 fix)");
-    // 3D surface and CAD preview are always point-sampled, regardless of the toggle.
-    check(viewportImageSampler(/*view3d=*/true, true, false) == ViewportSampler::Nearest,
+    // 3D surface, CAD preview, and the section heightfield are always point-sampled, regardless
+    // of the toggle — all three are already-shaded 3D renders, not section texels.
+    check(viewportImageSampler(/*view3d=*/true, true, false, false) == ViewportSampler::Nearest,
           "3D surface ⇒ nearest even with smooth ON");
-    check(viewportImageSampler(false, true, /*cadPreview=*/true) == ViewportSampler::Nearest,
+    check(viewportImageSampler(false, true, /*cadPreview=*/true, false) == ViewportSampler::Nearest,
           "CAD preview ⇒ nearest even with smooth ON");
+    check(viewportImageSampler(false, true, false, /*heightfield=*/true) == ViewportSampler::Nearest,
+          "section heightfield ⇒ nearest even with smooth ON");
+  }
+
+  // The heightfield's orbit is part of the frame render identity, so a drag re-renders the relief
+  // exactly once — the same contract camAz/camEl already carry for the surface-voxel view.
+  {
+    using cryostudio::ui::makePlateRenderKey;
+    using cryostudio::ui::PlateViewportGeometry;
+    PlateViewportState hfState;
+    const PlateViewportGeometry geo;
+    const auto base = makePlateRenderKey(nullptr, geo, 0, hfState, 5);
+    hfState.hfAz += 4.0;
+    const auto turned = makePlateRenderKey(nullptr, geo, 0, hfState, 5);
+    check(!(base == turned), "render key: a heightfield orbit changes the frame identity");
+    hfState.hfAz -= 4.0;
+    hfState.hfEl += 4.0;
+    check(!(base == makePlateRenderKey(nullptr, geo, 0, hfState, 5)),
+          "render key: a heightfield elevation change changes the frame identity");
+    // Toggling the heightfield reaches the key through `mode` (1 ⇒ 5), not a separate flag.
+    PlateViewportState flatState;
+    check(!(makePlateRenderKey(nullptr, geo, 0, flatState, 1) ==
+            makePlateRenderKey(nullptr, geo, 0, flatState, 5)),
+          "render key: the flat section and the relief are distinct render identities");
   }
 
   return failures == 0 ? 0 : 1;

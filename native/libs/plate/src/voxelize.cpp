@@ -8,6 +8,17 @@
 //
 // The POST-voxelization geometry (classifyVoids / collectBoundaryFaces / findLoadedCells) is NOT
 // here — it is reused from cryo_conduction (faces.cpp). This module owns only mesh → VoxelGrid.
+//
+// HOST PARALLELISM (perf, byte-neutral): the COLUMN RAY-CAST pass runs through parallel.hpp's
+// fixed partition. Every column (i, j) casts its own rays and marks only cells in its own
+// column, so the writes into `solid` are disjoint by construction and the per-column arithmetic
+// (jitter ladder, crossing collection, stable sort, interval build) is untouched — the scratch
+// buffers it used simply become per-block instead of shared. `solidCount` and `parityColumns`
+// are INTEGER counters accumulated per block and summed in ascending block order: exact in any
+// order, and pinned to the serial value by that ordering anyway. The TRIANGLE BUCKETING pass
+// above it stays serial — a bucket's triangle list order feeds a stable_sort tie-break inside
+// the cast, so it is an ordering contract, and at ~1/3 of the pass it is not worth the
+// per-block bucket concatenation that preserving it would cost.
 // ============================================================================================
 #include "cryo/plate/voxelize.hpp"
 
@@ -17,6 +28,8 @@
 #include <limits>
 #include <utility>
 #include <vector>
+
+#include "parallel.hpp"  // cryo::conduction::BlockedFor (deterministic fixed partition)
 
 namespace cryo::plate {
 
@@ -172,121 +185,143 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
   const double xyScale = std::max(max[0] - min[0], std::max(max[1] - min[1], dx));
   const double denomEps = 1e-14 * xyScale * xyScale;
 
-  /**
-   * Collect SIGNED z crossings of the +z ray through (px,py) against bucket
-   * triangles into crossZ/crossS. `denom` is the z-component of the triangle
-   * normal (twice the signed projected area), so its sign tells whether the
-   * ray enters the solid (downward-facing triangle, denom < 0 → +1) or exits
-   * it (upward-facing, denom > 0 → −1).
-   */
-  std::vector<double> crossZ;
-  std::vector<double> crossS;
-  const auto castColumn = [&](double px, double py, const std::vector<int64_t>& tris) {
-    crossZ.clear();
-    crossS.clear();
-    for (const int64_t t : tris) {
-      const int64_t b = t * 9;
-      const double x1 = static_cast<double>(positions[b]);
-      const double y1 = static_cast<double>(positions[b + 1]);
-      const double z1 = static_cast<double>(positions[b + 2]);
-      const double x2 = static_cast<double>(positions[b + 3]);
-      const double y2 = static_cast<double>(positions[b + 4]);
-      const double z2 = static_cast<double>(positions[b + 5]);
-      const double x3 = static_cast<double>(positions[b + 6]);
-      const double y3 = static_cast<double>(positions[b + 7]);
-      const double z3 = static_cast<double>(positions[b + 8]);
-      const double denom = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3);
-      if (std::abs(denom) < denomEps) continue;  // vertical wall
-      const double wa = ((y2 - y3) * (px - x3) + (x3 - x2) * (py - y3)) / denom;
-      const double wb = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / denom;
-      const double wc = 1 - wa - wb;
-      if (wa >= 0 && wb >= 0 && wc >= 0) {
-        crossZ.push_back(wa * z1 + wb * z2 + wc * z3);
-        crossS.push_back(denom < 0 ? 1 : -1);
-      }
-    }
-  };
-
   std::vector<uint8_t> solid(static_cast<size_t>(total), 0);
   int64_t solidCount = 0;
   int64_t parityColumns = 0;
   const int64_t nxny = nx * ny;
   const double zEps = 1e-6 * dx;
 
-  // Crossing order (indices into crossZ/crossS): ascending z; at exactly equal
-  // z process entering crossings first so a mating-plane exit/enter pair keeps
-  // one continuous inside interval.
-  std::vector<int64_t> order;
-  // byZThenEnterFirst(a,b) = crossZ[a] - crossZ[b] || crossS[b] - crossS[a]; JS sort is stable
-  // (std::stable_sort) — comparator "less": a precedes b iff that expression is < 0.
-  const auto byZThenEnterFirst = [&](int64_t a, int64_t b) -> bool {
-    const double d = crossZ[static_cast<size_t>(a)] - crossZ[static_cast<size_t>(b)];
-    if (d != 0) return d < 0;
-    return (crossS[static_cast<size_t>(b)] - crossS[static_cast<size_t>(a)]) < 0;
-  };
-
-  /** Inside intervals [z0,z1] as flat pairs, rebuilt per cast. */
-  std::vector<double> ivals;
-
-  /**
-   * Build the inside intervals of the current cast via winding depth
-   * (increment on entering, decrement on exiting; inside where depth > 0).
-   * SAME-orientation crossings closer than zEps collapse to one — a ray
-   * through the shared edge/vertex of coplanar-adjacent triangles of one
-   * surface registers the same geometric crossing once per triangle. Opposite
-   * orientations are kept: coincident exit/enter pairs from mating faces of a
-   * multi-body mesh cancel through the depth (the interval is stitched back
-   * together when it would restart within zEps of where it ended).
-   * Returns false when the column is degenerate — an exit with depth already
-   * 0, or unmatched enters at the end — so the caller re-casts with jitter;
-   * the (best-effort) intervals ignore such unmatched crossings.
-   */
-  const auto buildIntervals = [&]() -> bool {
-    ivals.clear();
-    const int64_t n = static_cast<int64_t>(crossZ.size());
-    order.resize(static_cast<size_t>(n));
-    for (int64_t m = 0; m < n; m++) order[static_cast<size_t>(m)] = m;
-    std::stable_sort(order.begin(), order.end(), byZThenEnterFirst);
-    bool balanced = true;
-    int64_t depth = 0;
-    double start = 0;
-    double keptZ = -std::numeric_limits<double>::infinity();
-    double keptS = 0;
-    for (int64_t m = 0; m < n; m++) {
-      const double z = crossZ[static_cast<size_t>(order[static_cast<size_t>(m)])];
-      const double s = crossS[static_cast<size_t>(order[static_cast<size_t>(m)])];
-      if (s == keptS && z - keptZ <= zEps) continue;  // shared-edge double hit
-      keptZ = z;
-      keptS = s;
-      if (s > 0) {
-        if (depth == 0) {
-          if (ivals.size() > 0 && z - ivals[ivals.size() - 1] <= zEps) {
-            // Re-entering right where the previous interval ended (mating
-            // plane between two bodies): continue that interval instead.
-            start = ivals[ivals.size() - 2];
-            ivals.resize(ivals.size() - 2);
-          } else {
-            start = z;
-          }
+  // --- column ray-cast pass (PARALLEL over columns; see the header note) ---------------------
+  // Column c = i + nx·j, ascending — the same visitation the j→i loop nest had. Every scratch
+  // buffer below is per-block, every `solid` write belongs to exactly one column, and the two
+  // counters are per-block integers combined in ascending block order afterwards.
+  // Grain in COLUMNS, not cells: one element here is a full jitter-ladder ray cast against the
+  // column's triangle bucket, orders of magnitude more work than a per-cell body, so the pool
+  // pays for itself at a far smaller count than parallel.hpp's cell-sized default.
+  constexpr std::size_t kColumnGrain = 1u << 14;
+  cryo::conduction::BlockedFor columns(static_cast<std::size_t>(nxny), kColumnGrain);
+  std::vector<int64_t> blockSolid(columns.blocks(), 0);
+  std::vector<int64_t> blockParity(columns.blocks(), 0);
+  columns.run([&](std::size_t block, std::size_t colLo, std::size_t colHi) {
+    /**
+     * Collect SIGNED z crossings of the +z ray through (px,py) against bucket
+     * triangles into crossZ/crossS. `denom` is the z-component of the triangle
+     * normal (twice the signed projected area), so its sign tells whether the
+     * ray enters the solid (downward-facing triangle, denom < 0 → +1) or exits
+     * it (upward-facing, denom > 0 → −1).
+     */
+    std::vector<double> crossZ;
+    std::vector<double> crossS;
+    const auto castColumn = [&](double px, double py, const std::vector<int64_t>& tris) {
+      crossZ.clear();
+      crossS.clear();
+      for (const int64_t t : tris) {
+        const int64_t b = t * 9;
+        const double x1 = static_cast<double>(positions[b]);
+        const double y1 = static_cast<double>(positions[b + 1]);
+        const double z1 = static_cast<double>(positions[b + 2]);
+        const double x2 = static_cast<double>(positions[b + 3]);
+        const double y2 = static_cast<double>(positions[b + 4]);
+        const double z2 = static_cast<double>(positions[b + 5]);
+        const double x3 = static_cast<double>(positions[b + 6]);
+        const double y3 = static_cast<double>(positions[b + 7]);
+        const double z3 = static_cast<double>(positions[b + 8]);
+        const double denom = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3);
+        if (std::abs(denom) < denomEps) continue;  // vertical wall
+        const double wa = ((y2 - y3) * (px - x3) + (x3 - x2) * (py - y3)) / denom;
+        const double wb = ((y3 - y1) * (px - x3) + (x1 - x3) * (py - y3)) / denom;
+        const double wc = 1 - wa - wb;
+        if (wa >= 0 && wb >= 0 && wc >= 0) {
+          crossZ.push_back(wa * z1 + wb * z2 + wc * z3);
+          crossS.push_back(denom < 0 ? 1 : -1);
         }
-        depth++;
-      } else if (depth > 0) {
-        depth--;
-        if (depth == 0) {
-          ivals.push_back(start);
-          ivals.push_back(z);
-        }
-      } else {
-        balanced = false;  // exit with no matching enter — dropped
       }
-    }
-    if (depth != 0) balanced = false;  // unmatched enter(s) — interval dropped
-    return balanced;
-  };
+    };
 
-  for (int64_t j = 0; j < ny; j++) {
-    for (int64_t i = 0; i < nx; i++) {
-      const std::vector<int64_t>& tris = buckets[static_cast<size_t>(i + nx * j)];
+    int64_t localSolid = 0;
+    int64_t localParity = 0;
+
+    // Crossing order (indices into crossZ/crossS): ascending z; at exactly equal
+    // z process entering crossings first so a mating-plane exit/enter pair keeps
+    // one continuous inside interval.
+    std::vector<int64_t> order;
+    // byZThenEnterFirst(a,b) = crossZ[a] - crossZ[b] || crossS[b] - crossS[a]; JS sort is stable
+    // (std::stable_sort) — comparator "less": a precedes b iff that expression is < 0.
+    const auto byZThenEnterFirst = [&](int64_t a, int64_t b) -> bool {
+      const double d = crossZ[static_cast<size_t>(a)] - crossZ[static_cast<size_t>(b)];
+      if (d != 0) return d < 0;
+      return (crossS[static_cast<size_t>(b)] - crossS[static_cast<size_t>(a)]) < 0;
+    };
+
+    /** Inside intervals [z0,z1] as flat pairs, rebuilt per cast. */
+    std::vector<double> ivals;
+
+    /**
+     * Build the inside intervals of the current cast via winding depth
+     * (increment on entering, decrement on exiting; inside where depth > 0).
+     * SAME-orientation crossings closer than zEps collapse to one — a ray
+     * through the shared edge/vertex of coplanar-adjacent triangles of one
+     * surface registers the same geometric crossing once per triangle. Opposite
+     * orientations are kept: coincident exit/enter pairs from mating faces of a
+     * multi-body mesh cancel through the depth (the interval is stitched back
+     * together when it would restart within zEps of where it ended).
+     * Returns false when the column is degenerate — an exit with depth already
+     * 0, or unmatched enters at the end — so the caller re-casts with jitter;
+     * the (best-effort) intervals ignore such unmatched crossings.
+     */
+    const auto buildIntervals = [&]() -> bool {
+      ivals.clear();
+      const int64_t n = static_cast<int64_t>(crossZ.size());
+      order.resize(static_cast<size_t>(n));
+      for (int64_t m = 0; m < n; m++) order[static_cast<size_t>(m)] = m;
+      std::stable_sort(order.begin(), order.end(), byZThenEnterFirst);
+      bool balanced = true;
+      int64_t depth = 0;
+      double start = 0;
+      double keptZ = -std::numeric_limits<double>::infinity();
+      double keptS = 0;
+      for (int64_t m = 0; m < n; m++) {
+        const double z = crossZ[static_cast<size_t>(order[static_cast<size_t>(m)])];
+        const double s = crossS[static_cast<size_t>(order[static_cast<size_t>(m)])];
+        if (s == keptS && z - keptZ <= zEps) continue;  // shared-edge double hit
+        keptZ = z;
+        keptS = s;
+        if (s > 0) {
+          if (depth == 0) {
+            if (ivals.size() > 0 && z - ivals[ivals.size() - 1] <= zEps) {
+              // Re-entering right where the previous interval ended (mating
+              // plane between two bodies): continue that interval instead.
+              start = ivals[ivals.size() - 2];
+              ivals.resize(ivals.size() - 2);
+            } else {
+              start = z;
+            }
+          }
+          depth++;
+        } else if (depth > 0) {
+          depth--;
+          if (depth == 0) {
+            ivals.push_back(start);
+            ivals.push_back(z);
+          }
+        } else {
+          balanced = false;  // exit with no matching enter — dropped
+        }
+      }
+      if (depth != 0) balanced = false;  // unmatched enter(s) — interval dropped
+      return balanced;
+    };
+
+    // (i, j) ride an odometer seeded once per block rather than a division per column.
+    int64_t ci = static_cast<int64_t>(colLo) % nx;
+    int64_t cj = static_cast<int64_t>(colLo) / nx;
+    for (std::size_t col = colLo; col < colHi; col++) {
+      const int64_t i = ci, j = cj;
+      if (++ci == nx) {  // advance BEFORE the empty-bucket skip below
+        ci = 0;
+        ++cj;
+      }
+      const std::vector<int64_t>& tris = buckets[col];
       if (tris.empty()) continue;
       const double cx = ox + (static_cast<double>(i) + 0.5) * dx;
       const double cy = oy + (static_cast<double>(j) + 0.5) * dx;
@@ -299,7 +334,7 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
         }
       }
       // Non-watertight mesh: keep the last cast's best-effort intervals.
-      if (!balanced) parityColumns++;
+      if (!balanced) localParity++;
       for (int64_t m = 0; m + 1 < static_cast<int64_t>(ivals.size()); m += 2) {
         const double z0 = ivals[static_cast<size_t>(m)];
         const double z1 = ivals[static_cast<size_t>(m + 1)];
@@ -312,11 +347,17 @@ VoxelizeOutcome voxelize(const cryo::TriangleMesh& mesh, double voxelSize,
           const int64_t idx = i + nx * j + nxny * k;
           if (solid[static_cast<size_t>(idx)] == 0) {
             solid[static_cast<size_t>(idx)] = 1;
-            solidCount++;
+            localSolid++;
           }
         }
       }
     }
+    blockSolid[block] = localSolid;
+    blockParity[block] = localParity;
+  });
+  for (std::size_t b = 0; b < columns.blocks(); b++) {  // ascending block order
+    solidCount += blockSolid[b];
+    parityColumns += blockParity[b];
   }
 
   if (parityColumns > 0) {

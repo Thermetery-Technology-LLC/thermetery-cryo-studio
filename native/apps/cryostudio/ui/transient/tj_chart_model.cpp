@@ -136,4 +136,23 @@ std::vector<std::pair<double, double>> filmEpisodeSpans(
   return spans;
 }
 
+TjChartFit fitTjChart(double availWidthPx, double uiScale) {
+  const double lo = kTjChartMinWidthPx * uiScale;
+  const double hi = std::max(lo, kTjChartMaxWidthPx * uiScale);
+  const double w = std::clamp(availWidthPx, lo, hi);
+  return TjChartFit{w, w * kTjChartAspectHOverW};
+}
+
+double maxTjChartWidthForReserve(double belowSeparatorAvailH, double minReserveH,
+                                 double uiScale) {
+  const double maxChartH = std::max(0.0, belowSeparatorAvailH - minReserveH);
+  return std::max(kTjChartMinWidthPx * uiScale, maxChartH / kTjChartAspectHOverW);
+}
+
+double maxTjChartWidthForColumnHeight(double columnAvailH, double heightFraction,
+                                      double uiScale) {
+  const double maxChartH = std::max(0.0, columnAvailH) * std::max(0.0, heightFraction);
+  return std::max(kTjChartMinWidthPx * uiScale, maxChartH / kTjChartAspectHOverW);
+}
+
 }  // namespace cryostudio::ui

@@ -30,6 +30,7 @@
 #include "cryo/types.hpp"
 #include "faces.hpp"    // cryo::conduction::{GridView, LoadRect, WettedMode, classifyVoids, ...}
 #include "flooded.hpp"  // floodedSourceMissing, floodedTableMissing (E4/P2 guards)
+#include "parallel.hpp"  // cryo::conduction::BlockedFor (deterministic fixed partition)
 #include "tec.hpp"      // TecTrack, tecSpecUsable, moduleFor, tecDatasheetUnusable (E7γ)
 
 namespace cryo::plate::simprep {
@@ -104,15 +105,40 @@ inline cryo::PlateSimResult finalizeResult(
   const std::size_t total = static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny) *
                             static_cast<std::size_t>(grid.nz);
   std::vector<float> T(total);
-  for (std::size_t i = 0; i < total; ++i) T[i] = static_cast<float>(sol.T[i]);  // NaN preserved
-
+  // PARALLEL (byte-neutral), ONE sweep doing both O(grid) passes — the f32 narrowing copy and
+  // the Tmax argmax — because a BlockedFor owns its pool and two sweeps would pay for two.
+  //   * T[i] is a per-cell narrowing cast: disjoint writes, no accumulation.
+  //   * the argmax keeps the serial tie-break. Each block takes the FIRST strict maximum over
+  //     its own contiguous range; the blocks fold in ASCENDING order under the same strict `>`
+  //     the serial loop used, so an earlier block's value only loses to a strictly greater later
+  //     one — exactly the serial sweep's outcome. TmaxIdx lands on the same cell (and
+  //     TmaxLocation on the same coordinates) at any width. Max needs no rounding, so the value
+  //     is bit-equal too.
   double Tmax = -std::numeric_limits<double>::infinity();
   int64_t TmaxIdx = -1;
-  for (std::size_t idx = 0; idx < total; ++idx) {
-    const double v = sol.T[idx];
-    if (std::isfinite(v) && v > Tmax) {
-      Tmax = v;
-      TmaxIdx = static_cast<int64_t>(idx);
+  {
+    cc::BlockedFor sweep(total);
+    std::vector<double> blockMax(sweep.blocks(), -std::numeric_limits<double>::infinity());
+    std::vector<int64_t> blockIdx(sweep.blocks(), -1);
+    sweep.run([&](std::size_t block, std::size_t lo, std::size_t hi) {
+      double best = -std::numeric_limits<double>::infinity();
+      int64_t bestIdx = -1;
+      for (std::size_t idx = lo; idx < hi; ++idx) {
+        const double v = sol.T[idx];
+        T[idx] = static_cast<float>(v);  // NaN preserved
+        if (std::isfinite(v) && v > best) {
+          best = v;
+          bestIdx = static_cast<int64_t>(idx);
+        }
+      }
+      blockMax[block] = best;
+      blockIdx[block] = bestIdx;
+    });
+    for (std::size_t b = 0; b < sweep.blocks(); ++b) {
+      if (blockIdx[b] >= 0 && blockMax[b] > Tmax) {
+        Tmax = blockMax[b];
+        TmaxIdx = blockIdx[b];
+      }
     }
   }
   std::array<double, 3> TmaxLocation{0, 0, 0};

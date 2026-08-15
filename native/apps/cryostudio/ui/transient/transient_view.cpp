@@ -127,12 +127,67 @@ void drawTransientWindow(cryo::app::AppState& st, TransientUiState& ui,
       // [QW-3] stale marker above the chart — the plotted series predate the current inputs.
       if (live.stale)
         panel::warnText("stale* \xE2\x80\x94 inputs changed since this march");
-      drawTjChart(live.timeS, live.series, live.junctionLimitK, highlightTimeS, filmEpisodes);
+
+      // Layout fix (D-E9-14, the wide-"Transient load"-tab preview squeeze): drawTjChart paints
+      // its viewBox at a FIXED aspect ratio, so a chart width that simply tracks
+      // GetContentRegionAvail().x also drags the chart's HEIGHT up on a wide tab — eating the
+      // vertical room the section-preview viewport + its temperature-gradient legend + the scrub
+      // timeline need, even though they are stacked BELOW the chart in this SAME column rather
+      // than competing with it for width. Reserve that footprint FIRST — the same 180*us floor +
+      // 96*us scrubber estimate the viewport sizing below already treats as its minimum — then
+      // draw the chart inside a fixed-size wrapper child capped to whatever width leaves the
+      // reserve intact (drawTjChart itself just reads GetContentRegionAvail().x, so a wrapper is
+      // the only way to hand it a smaller budget). maxTjChartWidthForReserve / fitTjChart
+      // (tj_chart_model.hpp, ctest-pinned) are the SAME clamp tj_chart.cpp applies internally, so
+      // the two can never drift apart. On a narrow tab the chart was already smaller than this
+      // cap, so the reserve is never binding there — the min() below is a no-op and narrow-tab
+      // layout is BYTE-IDENTICAL to before this fix; only a wide tab is actually clamped.
+      //
+      // D-E9-15 (proportional sharing, e9438ed follow-up): the reserve above only guarantees a
+      // FIXED minimum stays below the chart — on a tall/wide window (4K full-width) the chart is
+      // still free to grow all the way to its own kTjChartMaxWidthPx ceiling (H ~1214px at a
+      // 2000px-wide chart), leaving the preview pinned at its floor rather than sharing the extra
+      // room. maxTjChartWidthForColumnHeight adds a SECOND cap — the chart's height may never
+      // exceed kTjChartMaxHeightShareOfColumn (45%) of the column's available height, measured
+      // ONCE here (columnAvailH), the same stable snapshot the reserve cap already uses — and the
+      // two are combined by taking the SMALLER resulting width, so neither guard regresses the
+      // other. On a short window the reserve cap is the tighter of the two (this one is a no-op,
+      // pinned by tj_chart_model_test); on a tall window the share cap is tighter, and the
+      // now-smaller chart leaves its unused height for the preview below (drawn via
+      // GetContentRegionAvail().y AFTER the chart, so it grows into whatever the chart didn't
+      // take — no separate change needed there).
+      const float sepSlack = ImGui::GetStyle().ItemSpacing.y * 2.0f + 1.0f;  // a Separator's footprint
+      const float minBelowChartH = 180.0f * us + 96.0f * us;  // == the vpH floor + scrubber estimate
+      const float columnAvailH = ImGui::GetContentRegionAvail().y;
+      const float maxChartWReserve = static_cast<float>(
+          maxTjChartWidthForReserve(columnAvailH - sepSlack, minBelowChartH, us));
+      const float maxChartWShare = static_cast<float>(maxTjChartWidthForColumnHeight(
+          columnAvailH, kTjChartMaxHeightShareOfColumn, us));
+      const float maxChartW = std::min(maxChartWReserve, maxChartWShare);
+      const TjChartFit fit =
+          fitTjChart(std::min(ImGui::GetContentRegionAvail().x, maxChartW), us);
+      if (ImGui::BeginChild("tj-chart-wrap",
+                            ImVec2(static_cast<float>(fit.width), static_cast<float>(fit.height)),
+                            ImGuiChildFlags_None,
+                            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        drawTjChart(live.timeS, live.series, live.junctionLimitK, highlightTimeS, filmEpisodes);
+      }
+      ImGui::EndChild();
       ImGui::Separator();
 
-      // Scrubbed-field viewport (the existing field-agnostic viz).
+      // Scrubbed-field viewport (the existing field-agnostic viz). AlwaysVerticalScrollbar (bug
+      // fix, matching platelab-center in window_app.cpp): drawPlateViewport fits its field image
+      // to GetContentRegionAvail() at a fixed aspect ratio, and a plain scrolling child's
+      // vertical-scrollbar visibility lags one frame behind its own content height (Dear ImGui
+      // core; ScrollbarY has no anti-oscillation guard, unlike ScrollbarX — imgui.cpp
+      // ~8456-8469). Without a stable reservation, a borderline-tall render here could flip the
+      // scrollbar on/off every frame — narrower avail -> a shorter aspect-locked image -> content
+      // fits -> scrollbar hidden -> wider avail -> a taller image -> overflow again — moving the
+      // image, and drawPlateLegend's corner-pinned legend, by the scrollbar's width each frame
+      // (the reported doubled/ghosted legend, invisible in any single screenshot).
       const float vpH = std::max(180.0f * us, ImGui::GetContentRegionAvail().y - 96.0f * us);
-      if (ImGui::BeginChild("transient-viewport", ImVec2(0, vpH))) {
+      if (ImGui::BeginChild("transient-viewport", ImVec2(0, vpH), ImGuiChildFlags_None,
+                            ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
         if (live.scrubbedResult) {
           drawPlateViewport(live.scrubbedResult, geometry, ui.viewport, viewportCache, deps,
                             materialK);

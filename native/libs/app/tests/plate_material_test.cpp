@@ -72,6 +72,61 @@ int main() {
   check(plateMaterialKind({"Copper", 390}) == PlateMaterialKind::Copper,
         "a density/cp-free legacy material still identifies the preset (matching is name+k)");
 
+  // ---- E9/α (D-E9-6) CATALOG RESOLUTION: preset references are transient-capable -------------
+  // The store default and every design that merely references a preset carry no density/cp
+  // (D-E9-6 keeps new-design documents byte-identical to pre-E9), which made the transient march
+  // reachable ONLY after a material-combo round-trip. materialWithPresetThermalMass resolves the
+  // reference the same way the combo does; nothing else is touched.
+  {
+    const cryo::PlateMaterial resolvedCopper =
+        cryo::app::materialWithPresetThermalMass({"Copper", 390});
+    check(resolvedCopper.name == "Copper" && resolvedCopper.k == 390,
+          "resolution leaves name/k untouched (steady solve reads k alone)");
+    check(resolvedCopper.density.has_value() && *resolvedCopper.density == 8960.0 &&
+              resolvedCopper.cp.has_value() && *resolvedCopper.cp == 385.0,
+          "a density/cp-free Copper reference adopts the preset's 300 K catalog values");
+    const cryo::PlateMaterial resolvedAl =
+        cryo::app::materialWithPresetThermalMass({"Aluminum 6061", 167});
+    check(resolvedAl.density.has_value() && *resolvedAl.density == 2700.0 &&
+              resolvedAl.cp.has_value() && *resolvedAl.cp == 896.0,
+          "a density/cp-free Aluminum reference adopts 2700 / 896");
+
+    // A truly custom material is NEVER given a thermal mass — the D-E9-6 "never silently
+    // defaulted" rule; the orchestrator still refuses it (TRANSIENT_MATERIAL_INCAPABLE).
+    const cryo::PlateMaterial customK = cryo::app::materialWithPresetThermalMass({"Weirdium", 390});
+    check(!customK.density.has_value() && !customK.cp.has_value(),
+          "a k-only CUSTOM material stays density/cp-free (matching k is not identity)");
+    check(!cryo::app::materialWithPresetThermalMass({"copper", 390}).density.has_value(),
+          "preset identity is exact: a differently-spelled name is custom, not resolved");
+
+    // Already-set and HALF-set materials are returned verbatim (one deliberate user value must
+    // never be paired with a catalog value behind the user's back).
+    cryo::PlateMaterial edited{"Copper", 390, 9000.0, 400.0};
+    const cryo::PlateMaterial keptEdited = cryo::app::materialWithPresetThermalMass(edited);
+    check(keptEdited.density == std::optional<double>(9000.0) &&
+              keptEdited.cp == std::optional<double>(400.0),
+          "an explicitly-valued preset material is returned verbatim");
+    cryo::PlateMaterial half{"Copper", 390};
+    half.density = 9000.0;
+    const cryo::PlateMaterial keptHalf = cryo::app::materialWithPresetThermalMass(half);
+    check(keptHalf.density == std::optional<double>(9000.0) && !keptHalf.cp.has_value(),
+          "a HALF-set preset material is returned verbatim (stays transient-incapable)");
+
+    // The run gate's predicate: capability WITHOUT any combo interaction.
+    check(cryo::app::materialTransientCapable({"Copper", 390}),
+          "gate predicate: a bare Copper reference is transient-capable (no round-trip needed)");
+    check(cryo::app::materialTransientCapable({"Aluminum 6061", 167}),
+          "gate predicate: a bare Aluminum reference is transient-capable");
+    check(!cryo::app::materialTransientCapable({"Weirdium", 390}),
+          "gate predicate: a k-only custom material is NOT transient-capable");
+    check(!cryo::app::materialTransientCapable(half),
+          "gate predicate: a half-set material is NOT transient-capable");
+    check(cryo::app::materialTransientCapable(cryo::PlateMaterial{"Weirdium", 390, 1.0, 2.0}),
+          "gate predicate: a custom material with BOTH fields is transient-capable");
+    check(!cryo::app::materialTransientCapable(cryo::PlateMaterial{"Weirdium", 390, 0.0, 385.0}),
+          "gate predicate: a non-positive density is NOT capable (buildMarchContext's rule)");
+  }
+
   // ---- E9/α (D-E9-6): cross-engine identity vs the shared provenance manifest ----
   const char* manifestPath = std::getenv("CRYO_PLATE_MATERIALS_MANIFEST");
   check(manifestPath != nullptr && *manifestPath != '\0',

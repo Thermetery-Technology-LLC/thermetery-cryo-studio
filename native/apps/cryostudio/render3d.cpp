@@ -67,26 +67,9 @@ constexpr double kPi = 3.14159265358979323846;
 // a one-degree pole guard: at exactly ±90° the z-up lookAt basis (cross(f, up)) collapses.
 constexpr double kMaxElevationDeg = 89.0;
 
-// Project a world point through `cam` to floating-point screen coordinates + view-space distance
-// (-view.z, > 0 in front). ok=false when behind the camera / degenerate. The splat path inlines
-// the same math (kept there verbatim for --dump-3d byte stability); this drives the CAD raster.
-struct ScreenPoint {
-  double sx, sy;   // pixel coordinates (top-left origin)
-  double dist;     // -view.z, > 0 in front
-  bool ok;
-};
-ScreenPoint projectScreenD(const OrbitCamera& cam, const Vec3& world, int w, int h) {
-  const auto vpos = mulVec(cam.view, world, 1.0);
-  const double depth = vpos[2];
-  if (depth >= -1e-6) return {0, 0, 0, false};  // behind the camera
-  const auto clip = mulVec(cam.vp, world, 1.0);
-  if (clip[3] <= 0) return {0, 0, 0, false};
-  const double ndcx = clip[0] / clip[3];
-  const double ndcy = clip[1] / clip[3];
-  const double sx = (ndcx * 0.5 + 0.5) * w;
-  const double sy = (1.0 - (ndcy * 0.5 + 0.5)) * h;
-  return {sx, sy, -depth, true};
-}
+// projectScreenD moved to the exported projectScreenPoint (render3d.hpp) so the section
+// heightfield raster shares ONE projection with the CAD raster. The splat path below still
+// inlines the same math verbatim, for --dump-3d byte stability.
 
 // The web CAD surface color (viewportRuntime MeshStandardMaterial color 0x64809c) and its two
 // opacities (visible 0.55 / hidden ghost 0.12).
@@ -138,9 +121,9 @@ void rasterizeCadSurfaces(std::vector<std::array<std::uint8_t, 4>>& img, int w, 
       const Vec3 v0{p[o + 0], p[o + 1], p[o + 2]};
       const Vec3 v1{p[o + 3], p[o + 4], p[o + 5]};
       const Vec3 v2{p[o + 6], p[o + 7], p[o + 8]};
-      const ScreenPoint a = projectScreenD(cam, v0, w, h);
-      const ScreenPoint b = projectScreenD(cam, v1, w, h);
-      const ScreenPoint c = projectScreenD(cam, v2, w, h);
+      const ScreenPoint a = projectScreenPoint(cam, v0, w, h);
+      const ScreenPoint b = projectScreenPoint(cam, v1, w, h);
+      const ScreenPoint c = projectScreenPoint(cam, v2, w, h);
       if (!a.ok || !b.ok || !c.ok) continue;  // no near-plane clipping; skip straddling tris
       const Vec3 n = normalize(cross(sub(v1, v0), sub(v2, v0)));
       const double shade = 0.35 + 0.65 * std::fabs(dot(n, cam.light));
@@ -213,9 +196,22 @@ OrbitCamera makeOrbitCamera(const Vec3& center, double maxExtent, int w, int h, 
   return OrbitCamera{view, vp, eye, focalPx, light};
 }
 
+ScreenPoint projectScreenPoint(const OrbitCamera& cam, const Vec3& world, int w, int h) {
+  const auto vpos = mulVec(cam.view, world, 1.0);
+  const double depth = vpos[2];
+  if (depth >= -1e-6) return {0, 0, 0, false};  // behind the camera
+  const auto clip = mulVec(cam.vp, world, 1.0);
+  if (clip[3] <= 0) return {0, 0, 0, false};
+  const double ndcx = clip[0] / clip[3];
+  const double ndcy = clip[1] / clip[3];
+  const double sx = (ndcx * 0.5 + 0.5) * w;
+  const double sy = (1.0 - (ndcy * 0.5 + 0.5)) * h;
+  return {sx, sy, -depth, true};
+}
+
 bool projectToScreen(const OrbitCamera& cam, const Vec3& world, int w, int h, int& px, int& py,
                      double& depth) {
-  const ScreenPoint sp = projectScreenD(cam, world, w, h);
+  const ScreenPoint sp = projectScreenPoint(cam, world, w, h);
   if (!sp.ok) return false;
   px = static_cast<int>(sp.sx);
   py = static_cast<int>(sp.sy);

@@ -10,17 +10,36 @@
 //   * diag stays the two-term `G·deg + ΣhA` add; the E9 mass add and the Neumann adds keep
 //     their original positions in the accumulation chain;
 //   * x0's conductance-weighted mean runs the verbatim original loop.
-// The topology half keeps the original flood-fill arithmetic (map-based rSum) so component
-// exclusion is bit-equal for ANY input, including pathological negative-h faces (which are
-// simply never cached — their exclusion verdict depends on h magnitudes, not the cell set).
+// The topology half keeps the original flood-fill arithmetic (per-cell Σh·A added in the same
+// DFS pop order) so component exclusion is bit-equal for ANY input, including pathological
+// negative-h faces (which are simply never cached — their exclusion verdict depends on h
+// magnitudes, not the cell set).
+//
+// HOST PARALLELISM (perf, byte-neutral). Assembly was the largest single-threaded block in a
+// GPU-backed solve: ~2.9 s of the ~4.9 s wall time of a cold 25.5 M-cell plate solve, while the
+// device idled. Two changes, neither of which moves a bit:
+//   * the per-cell Σh·A lookup the component flood fill performs ONCE PER SOLID CELL moved from
+//     an unordered_map to a dense per-cell array. Same values, filled in the same Robin-face
+//     order, so every rSum sees the identical addend sequence — but one predictable load
+//     instead of a hash probe (~2× on the flood fill at grid scale).
+//   * the neighbor-table/degree sweep and the value half's two O(n) elementwise loops run
+//     through parallel.hpp's fixed partition. Every one of them writes DISJOINTLY (index m owns
+//     diag[m], b[m], x0[m], deg[m], nbTable[6m..6m+5]) — no cross-index accumulation — so the
+//     result is a pure function of the partition and byte-identical at every width.
+// What stays SERIAL, deliberately: the component flood fill (its rSum is one running FP sum in
+// DFS pop order — re-associating it would change the bits for negative-h inputs), the active
+// renumbering (a sequential rank), and every per-FACE/per-SOURCE accumulation loop (sumHA,
+// sumHAT, hAll/hTAll, the Neumann RHS scatter), which are cross-cell FP sums in face order and
+// are O(faces) — cheap enough that the risk buys nothing.
 // ============================================================================================
 #include "assemble.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <unordered_map>
 #include <utility>
+
+#include "parallel.hpp"
 
 namespace cryo::conduction {
 
@@ -116,12 +135,16 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
   }
 
   // --- per-cell Robin accumulation -----------------------------------------
-  std::unordered_map<int64_t, double> sumHA;  // cell → Σ h·A
-  for (const auto& f : robin) sumHA[f.cell] += f.h * area;
-  auto getHA = [&](int64_t cell) -> double {
-    auto it = sumHA.find(cell);
-    return it == sumHA.end() ? 0.0 : it->second;
-  };
+  // Dense (cell → Σ h·A) instead of a hash map. The flood fill below reads this once per solid
+  // cell — 20 M hash probes at grid scale — and the accumulation order is unchanged (Robin face
+  // order), so every cell's Σ h·A double is bit-equal to the map-based original and so is every
+  // rSum built from them. Zero-initialized, so an absent cell reads exactly 0.0, matching the
+  // map's miss branch. Costs 8 bytes per GRID cell for the duration of the topology build
+  // (~200 MB at 25 M cells) — deliberate, and modest beside the 6n·int32 neighbor table this
+  // same function is about to allocate. Indexing is unguarded exactly as assembleValues'
+  // `active[f.cell]` already is: an out-of-range Robin cell is a caller bug on both paths.
+  std::vector<double> sumHA(static_cast<size_t>(total), 0.0);  // cell → Σ h·A
+  for (const auto& f : robin) sumHA[static_cast<size_t>(f.cell)] += f.h * area;
 
   // --- connected components; keep only those with Robin coupling ------------
   // comp: -1 void/unvisited; otherwise component id.
@@ -138,7 +161,7 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
     while (!stack.empty()) {
       const int64_t idx = stack.back();
       stack.pop_back();
-      rSum += getHA(idx);
+      rSum += sumHA[static_cast<size_t>(idx)];
       const int64_t i = idx % nx;
       const int64_t j = ((idx - i) / nx) % ny;
       const int64_t kk = (idx - i - nx * j) / nxny;
@@ -177,30 +200,54 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
   }
 
   // --- neighbor table + degree (the topological half of the assembly loop) ----
-  t.activeIdx.reserve(static_cast<size_t>(n));
+  // PARALLEL over the grid sweep (the single largest topology pass after the flood fill). Every
+  // write is keyed on m = active[idx], and m is unique per idx, so activeIdx[m], deg[m] and the
+  // six nbTable[6m+d] slots are owned by exactly one iteration: disjoint writes, no
+  // accumulation, no ordering. The serial `activeIdx.push_back(idx)` becomes an indexed store —
+  // identical because m IS the rank of idx in the ascending sweep (the renumbering above
+  // assigns m in ascending idx order), so the vector it fills is the same one, element for
+  // element. The arithmetic per cell is untouched.
+  t.activeIdx.assign(static_cast<size_t>(n), 0);
   t.deg.assign(static_cast<size_t>(n), 0);
   auto nbTable = std::make_shared<std::vector<int32_t>>(static_cast<size_t>(n * 6), -1);
-  for (int64_t idx = 0; idx < total; idx++) {
-    const int32_t m = (*active)[static_cast<size_t>(idx)];
-    if (m < 0) continue;
-    t.activeIdx.push_back(idx);
-    const int64_t i = idx % nx;
-    const int64_t j = ((idx - i) / nx) % ny;
-    const int64_t kk = (idx - i - nx * j) / nxny;
-    int64_t deg = 0;
-    const int64_t nbs[6] = {
-        i > 0 ? idx - 1 : -1,       i < nx - 1 ? idx + 1 : -1,
-        j > 0 ? idx - nx : -1,      j < ny - 1 ? idx + nx : -1,
-        kk > 0 ? idx - nxny : -1,   kk < nz - 1 ? idx + nxny : -1,
-    };
-    for (int d = 0; d < 6; d++) {
-      const int64_t nb = nbs[d];
-      if (nb >= 0 && (*active)[static_cast<size_t>(nb)] >= 0) {
-        (*nbTable)[static_cast<size_t>(m * 6 + d)] = (*active)[static_cast<size_t>(nb)];
-        deg++;
+  {
+    const std::vector<int32_t>& act = *active;
+    std::vector<int32_t>& nbt = *nbTable;
+    BlockedFor sweep(static_cast<size_t>(total));
+    sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
+      // (i, j, k) ride an odometer seeded once per block — three 64-bit divisions per active
+      // cell would otherwise dominate this body (same lesson as faces.cpp).
+      int64_t ii = static_cast<int64_t>(lo) % nx;
+      int64_t jj = (static_cast<int64_t>(lo) / nx) % ny;
+      int64_t kkk = static_cast<int64_t>(lo) / nxny;
+      for (int64_t idx = static_cast<int64_t>(lo); idx < static_cast<int64_t>(hi); idx++) {
+        const int64_t i = ii, j = jj, kk = kkk;
+        if (++ii == nx) {  // advance BEFORE the skip so `continue` cannot desync the odometer
+          ii = 0;
+          if (++jj == ny) {
+            jj = 0;
+            ++kkk;
+          }
+        }
+        const int32_t m = act[static_cast<size_t>(idx)];
+        if (m < 0) continue;
+        t.activeIdx[static_cast<size_t>(m)] = idx;
+        int64_t deg = 0;
+        const int64_t nbs[6] = {
+            i > 0 ? idx - 1 : -1,       i < nx - 1 ? idx + 1 : -1,
+            j > 0 ? idx - nx : -1,      j < ny - 1 ? idx + nx : -1,
+            kk > 0 ? idx - nxny : -1,   kk < nz - 1 ? idx + nxny : -1,
+        };
+        for (int d = 0; d < 6; d++) {
+          const int64_t nb = nbs[d];
+          if (nb >= 0 && act[static_cast<size_t>(nb)] >= 0) {
+            nbt[static_cast<size_t>(m * 6 + d)] = act[static_cast<size_t>(nb)];
+            deg++;
+          }
+        }
+        t.deg[static_cast<size_t>(m)] = static_cast<uint8_t>(deg);
       }
-    }
-    t.deg[static_cast<size_t>(m)] = static_cast<uint8_t>(deg);
+    });
   }
   t.active = std::move(active);
   t.nbTable = std::move(nbTable);
@@ -263,16 +310,24 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   const double mC = massPrevT ? (rhoCp * dx * dx * dx) / dtStep : 0.0;
   std::vector<double> diag(static_cast<size_t>(n), 0.0);
   std::vector<double> b(static_cast<size_t>(n), 0.0);
-  for (int64_t m = 0; m < n; m++) {
-    diag[static_cast<size_t>(m)] =
-        G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + sumHA[static_cast<size_t>(m)];
-    b[static_cast<size_t>(m)] = sumHAT[static_cast<size_t>(m)];
-    if (massPrevT) {
-      // E9/α (D-E9-3): diag[m] += mC; b[m] += mC·Tⁿ[idx] — SPD preserved (diag grows).
-      diag[static_cast<size_t>(m)] += mC;
-      b[static_cast<size_t>(m)] +=
-          mC * (*massPrevT)[static_cast<size_t>(t.activeIdx[static_cast<size_t>(m)])];
-    }
+  // PARALLEL: strictly elementwise in m — diag[m] and b[m] are written by exactly one
+  // iteration and read by none, so no term crosses a block boundary and the expression shape
+  // (and therefore every bit) is the serial one.
+  {
+    BlockedFor sweep(static_cast<size_t>(n));
+    sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
+      for (int64_t m = static_cast<int64_t>(lo); m < static_cast<int64_t>(hi); m++) {
+        diag[static_cast<size_t>(m)] =
+            G * static_cast<double>(t.deg[static_cast<size_t>(m)]) + sumHA[static_cast<size_t>(m)];
+        b[static_cast<size_t>(m)] = sumHAT[static_cast<size_t>(m)];
+        if (massPrevT) {
+          // E9/α (D-E9-3): diag[m] += mC; b[m] += mC·Tⁿ[idx] — SPD preserved (diag grows).
+          diag[static_cast<size_t>(m)] += mC;
+          b[static_cast<size_t>(m)] +=
+              mC * (*massPrevT)[static_cast<size_t>(t.activeIdx[static_cast<size_t>(m)])];
+        }
+      }
+    });
   }
   double excludedPower = 0;
   for (const auto& src : neumann) {
@@ -299,12 +354,17 @@ AssembledSystem assembleValues(const ConductionProblem& problem, const AssemblyT
   if (!problem.initialT.empty()) {
     const std::vector<double>& init = problem.initialT;
     // Active cells in ascending grid order — the original's idx sweep visited them in exactly
-    // this order (m is the rank of its grid idx).
-    for (int64_t m = 0; m < n; m++) {
-      const int64_t idx = t.activeIdx[static_cast<size_t>(m)];
-      if (isFinite(init[static_cast<size_t>(idx)]))
-        x0[static_cast<size_t>(m)] = init[static_cast<size_t>(idx)];
-    }
+    // this order (m is the rank of its grid idx). PARALLEL: a per-m copy with no accumulation,
+    // so the partition is invisible in the result. This is the warm-start path a transient
+    // march takes on EVERY step.
+    BlockedFor sweep(static_cast<size_t>(n));
+    sweep.run([&](std::size_t, std::size_t lo, std::size_t hi) {
+      for (int64_t m = static_cast<int64_t>(lo); m < static_cast<int64_t>(hi); m++) {
+        const int64_t idx = t.activeIdx[static_cast<size_t>(m)];
+        if (isFinite(init[static_cast<size_t>(idx)]))
+          x0[static_cast<size_t>(m)] = init[static_cast<size_t>(idx)];
+      }
+    });
   }
 
   A.earlyOut = false;
