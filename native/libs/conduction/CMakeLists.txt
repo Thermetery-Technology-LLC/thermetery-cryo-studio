@@ -74,6 +74,15 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::conduction_assembly_cache" COMMAND conduction_assembly_cache_test)
   set_tests_properties("cpu::conduction_assembly_cache" PROPERTIES LABELS "cpu")
 
+  # Component exclusion: the parallel flood-fill fast path must produce the SERIAL fill's keep
+  # mask bit for bit (both partitions), the topology half must agree end-to-end across a
+  # fast/slow-path pair, the order-sensitive rigs must stay off the fast path, and the digest
+  # must be byte-identical at CRYO_HOST_THREADS 1/3/20 (re-exec — the width latches per
+  # process) — label cpu.
+  cryo_add_conduction_test(conduction_floodfill_test tests/conduction_floodfill_test.cpp)
+  add_test(NAME "cpu::conduction_floodfill" COMMAND conduction_floodfill_test)
+  set_tests_properties("cpu::conduction_floodfill" PROPERTIES LABELS "cpu")
+
   # GPU-multigrid hierarchy invariants (host-side, GPU-path-only consumer; mg_hierarchy.cpp is
   # only compiled under CRYO_BUILD_GPU, so the test registers there too): dense Galerkin
   # identity per level, direct-from-fine diag cross-check at depth, per-level Gershgorin bound

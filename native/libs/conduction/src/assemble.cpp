@@ -13,7 +13,9 @@
 // The topology half keeps the original flood-fill arithmetic (per-cell Σh·A added in the same
 // DFS pop order) so component exclusion is bit-equal for ANY input, including pathological
 // negative-h faces (which are simply never cached — their exclusion verdict depends on h
-// magnitudes, not the cell set).
+// magnitudes, not the cell set). Since the parallel fast path landed (below) that sentence
+// describes the SLOW path, which every such input still takes verbatim; the fast path reaches
+// the same verdict without forming rSum at all.
 //
 // HOST PARALLELISM (perf, byte-neutral). Assembly was the largest single-threaded block in a
 // GPU-backed solve: ~2.9 s of the ~4.9 s wall time of a cold 25.5 M-cell plate solve, while the
@@ -26,11 +28,38 @@
 //     through parallel.hpp's fixed partition. Every one of them writes DISJOINTLY (index m owns
 //     diag[m], b[m], x0[m], deg[m], nbTable[6m..6m+5]) — no cross-index accumulation — so the
 //     result is a pure function of the partition and byte-identical at every width.
-// What stays SERIAL, deliberately: the component flood fill (its rSum is one running FP sum in
-// DFS pop order — re-associating it would change the bits for negative-h inputs), the active
-// renumbering (a sequential rank), and every per-FACE/per-SOURCE accumulation loop (the value
-// half's Robin walk, hAll/hTAll, the Neumann RHS scatter), which are cross-cell FP sums in face
-// order and are O(faces) — cheap enough that the risk buys nothing.
+// What stays SERIAL, deliberately: the active renumbering (a sequential rank), and every
+// per-FACE/per-SOURCE accumulation loop (the value half's Robin walk, hAll/hTAll, the Neumann
+// RHS scatter), which are cross-cell FP sums in face order and are O(faces) — cheap enough that
+// the risk buys nothing.
+//
+// THE COMPONENT FLOOD FILL (perf, byte-neutral) — this list used to name it as the largest
+// deliberately-serial block, on the grounds that its rSum is one running FP sum in DFS pop
+// order and re-associating it would change the bits for negative-h inputs. That reasoning was
+// sound but over-broad, and at 33 ns/cell (60.2 ms at 1.84 M cells, ~0.95 s extrapolated to the
+// 28.8 M-cell transient grid) it was the largest single-threaded host block left in a cold
+// solve. What it actually costs is three 64-bit divisions per pop; what it actually DECIDES is
+// one bit per cell — `keep`, the component-exclusion verdict the renumbering below reads. rSum
+// itself never leaves the fill.
+//
+// The fill now lives in floodfill.hpp behind componentKeep(), which picks between two
+// implementations ON THE INPUT ALONE:
+//   * every Robin face satisfies `f.h · area >= 0.0` (non-NaN, non-negative — a pure function
+//     of `robin` and `dx`) ⇒ the PARALLEL path. With no negative addend there is nothing to
+//     cancel: a sum of such addends is > 0 iff SOME addend is > 0 (floodfill.hpp proves the
+//     round-to-nearest monotonicity step), so the verdict collapses from "the bits of a running
+//     sum" to a boolean OR over each component's cells. A boolean OR does not care about DFS
+//     pop order, seed order, block partition, or thread count, and the 6-connected partition of
+//     a mask is a mathematical invariant every correct labeling agrees on — so `keep`, and
+//     therefore every downstream byte, is identical to what the serial fill produces. The path
+//     is a per-cell descriptor byte (kills the divisions), a block-local fill through
+//     parallel.hpp's fixed partition, a union-find merge over the cross-cut edges only, and a
+//     per-cell verdict write.
+//   * anything else — any negative h, any NaN h·area — ⇒ the VERBATIM serial fill, arithmetic
+//     and pop order untouched, because there the cancellation really can decide the verdict.
+// Both write the same `keep` mask, so the renumbering below is one piece of code that cannot
+// tell which fill ran. The choice is a function of the input, never of scheduling, so
+// determinism-in-input is preserved as strictly as before.
 //
 // VALUE-HALF TEMPORARIES (perf, byte-neutral). The value half used to build the per-cell Robin
 // sums into two throwaway arrays (sumHA/sumHAT) and then copy them into diag/b. It now
@@ -46,6 +75,7 @@
 #include <limits>
 #include <utility>
 
+#include "floodfill.hpp"
 #include "parallel.hpp"
 
 namespace cryo::conduction {
@@ -123,8 +153,8 @@ AssembledSystem earlyNoRobin(const ConductionProblem& problem) {
   return A;
 }
 
-/// Topology half: per-cell Robin accumulation (for the exclusion sums), connected components,
-/// active renumbering, degree + neighbor table. Verbatim arithmetic from the original body.
+/// Topology half: connected-component exclusion (floodfill.hpp), active renumbering, degree +
+/// neighbor table. Verbatim arithmetic from the original body.
 AssemblyTopology buildTopology(const ConductionProblem& problem) {
   const int64_t nx = problem.nx;
   const int64_t ny = problem.ny;
@@ -174,60 +204,22 @@ AssemblyTopology buildTopology(const ConductionProblem& problem) {
     return t;
   }
 
-  // --- per-cell Robin accumulation -----------------------------------------
-  // Dense (cell → Σ h·A) instead of a hash map. The flood fill below reads this once per solid
-  // cell — 20 M hash probes at grid scale — and the accumulation order is unchanged (Robin face
-  // order), so every cell's Σ h·A double is bit-equal to the map-based original and so is every
-  // rSum built from them. Zero-initialized, so an absent cell reads exactly 0.0, matching the
-  // map's miss branch. Costs 8 bytes per GRID cell for the duration of the topology build
-  // (~200 MB at 25 M cells) — deliberate, and modest beside the 6n·int32 neighbor table this
-  // same function is about to allocate. Indexing is unguarded exactly as assembleValues'
-  // `active[f.cell]` already is: an out-of-range Robin cell is a caller bug on both paths.
-  std::vector<double> sumHA(static_cast<size_t>(total), 0.0);  // cell → Σ h·A
-  for (const auto& f : robin) sumHA[static_cast<size_t>(f.cell)] += f.h * area;
-
   // --- connected components; keep only those with Robin coupling ------------
-  // comp: -1 void/unvisited; otherwise component id.
-  std::vector<int32_t> comp(static_cast<size_t>(total), -1);
-  std::vector<double> compRobin;
-  std::vector<int64_t> stack;
-  int32_t nComp = 0;
-  for (int64_t s = 0; s < total; s++) {
-    if (solid[static_cast<size_t>(s)] == 0 || comp[static_cast<size_t>(s)] != -1) continue;
-    const int32_t c = nComp++;
-    double rSum = 0;
-    comp[static_cast<size_t>(s)] = c;
-    stack.push_back(s);
-    while (!stack.empty()) {
-      const int64_t idx = stack.back();
-      stack.pop_back();
-      rSum += sumHA[static_cast<size_t>(idx)];
-      const int64_t i = idx % nx;
-      const int64_t j = ((idx - i) / nx) % ny;
-      const int64_t kk = (idx - i - nx * j) / nxny;
-      const int64_t nbs[6] = {
-          i > 0 ? idx - 1 : -1,       i < nx - 1 ? idx + 1 : -1,
-          j > 0 ? idx - nx : -1,      j < ny - 1 ? idx + nx : -1,
-          kk > 0 ? idx - nxny : -1,   kk < nz - 1 ? idx + nxny : -1,
-      };
-      for (int d = 0; d < 6; d++) {
-        const int64_t nb = nbs[d];
-        if (nb >= 0 && solid[static_cast<size_t>(nb)] == 1 && comp[static_cast<size_t>(nb)] == -1) {
-          comp[static_cast<size_t>(nb)] = c;
-          stack.push_back(nb);
-        }
-      }
-    }
-    compRobin.push_back(rSum);
-  }
+  // One bit per cell — "solid AND my component carries Robin coupling" — from whichever of
+  // floodfill.hpp's two fills the INPUT selects. See this file's header and floodfill.hpp's for
+  // why the two are byte-identical; nothing here, or below, can tell which one ran.
+  std::vector<uint8_t> keep;
+  componentKeep(nx, ny, nz, solid, robin, area, keep);
 
   // --- active-cell numbering -------------------------------------------------
+  // Deliberately serial: m is a sequential rank, and the neighbor-table sweep below depends on
+  // m being exactly the rank of idx in this ascending walk.
   auto active = std::make_shared<std::vector<int32_t>>(static_cast<size_t>(total), -1);
   int64_t n = 0;
   int64_t excludedSolidCells = 0;
   for (int64_t idx = 0; idx < total; idx++) {
     if (solid[static_cast<size_t>(idx)] == 0) continue;
-    if (compRobin[static_cast<size_t>(comp[static_cast<size_t>(idx)])] > 0)
+    if (keep[static_cast<size_t>(idx)] != 0)
       (*active)[static_cast<size_t>(idx)] = static_cast<int32_t>(n++);
     else
       excludedSolidCells++;
