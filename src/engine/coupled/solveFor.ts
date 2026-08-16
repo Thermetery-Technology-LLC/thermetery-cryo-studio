@@ -84,6 +84,30 @@ export function runCoupledSolveFor(
   };
   let probeField: Float64Array | undefined;
   let loField: Float64Array | undefined;
+  /**
+   * R1/C2 (coupled-0.8.0) — the ACCEPTED-PROBE REPLAY CACHE. finish()'s verification solve replays
+   * the probe that last set loField byte-identically BY CONSTRUCTION: same designated power (the
+   * exact number travels from the probe site into finish unmodified), same Qtotal, same
+   * deterministic cycle solve, same bucket table (RunCache map hit), same candidate
+   * (withDesignatedPower + flooded + solveFor undefined), and — the coupled-0.7.2 invariant this
+   * cache is keyed to — the same warm-field INPUT (`loField` IS the probeField snapshot taken
+   * before that probe ran; loProbe binds at exactly the loField assignment sites so the two can
+   * never desynchronize). So the controller retains the probe's full plate + cycle results (and
+   * its burnout diagnostics, which measureBurnout needs since the result side channel was
+   * retired) and finish() returns them instead of re-solving — the returned result is still a
+   * VERIFIED solve at the returned power, verified by the very solve that admitted it. `solves`
+   * intentionally does NOT count a replayed finish (it reports plate forwards actually run),
+   * which is why COUPLED_ENGINE_VERSION bumps and the five coupled goldens regenerate — their
+   * diff (solves + provenance strings ONLY) is the recorded byte-identity proof.
+   */
+  interface ProbeSnapshot {
+    Qdes: number;
+    plate: PlateSimResult;
+    cyc: SystemResult;
+    diagnostics: ForwardPlateDiagnostics;
+  }
+  let lastProbe: ProbeSnapshot | undefined; // the most recent stage-2 probe (any verdict)
+  let loProbe: ProbeSnapshot | undefined; // the probe finish() may replay (binds with loField)
   const probePlate = (
     Qdes: number,
     flooded: FloodedPoolSpec,
@@ -96,6 +120,9 @@ export function runCoupledSolveFor(
     const pr = runPlateSimForward(cand, undefined, table, null, null, diagnostics);
     plateSolves++;
     keepWarm(pr);
+    // R1/C2: retain the full probe result + diagnostics for the finish() replay cache
+    // (evaluate() completes the snapshot with its cycle result).
+    lastProbe = { Qdes, plate: pr, cyc: undefined as unknown as SystemResult, diagnostics };
     return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf', diagnostics).over };
   };
   const evaluate = (Qdes: number): Candidate => {
@@ -105,6 +132,7 @@ export function runCoupledSolveFor(
       const loop = cyc.loops[COLD_LOOP_INDEX];
       const flooded = floodedFromLoop(loop, commandedChargeKg);
       const { Tj, over } = probePlate(Qdes, flooded, run.table(flooded));
+      if (lastProbe !== undefined) lastProbe.cyc = cyc; // R1/C2: complete the snapshot
       return { loopFeasible: true, Tj, over, cyc };
     }
     return { loopFeasible: false, Tj: Number.NaN, over: false, cyc };
@@ -123,20 +151,40 @@ export function runCoupledSolveFor(
     capacity: number | undefined,
     turndownFloor: number,
   ): PlateSimResult => {
-    const { result, cyc, poolSource, diagnostics } = forwardAt(
-      input,
-      run,
-      commandedChargeKg,
-      props,
-      power + sumOthers,
-      Qref,
-      getSeed,
-      loField,
-      onProgress,
-      index,
-      power,
-    );
-    plateSolves++;
+    // R1/C2 (coupled-0.8.0): serve the verification from the accepted probe when it IS that probe —
+    // see ProbeSnapshot above for the byte-identity argument. The exact-number key is sufficient:
+    // `power` only ever takes the value of a probe point that set loField (lo / hi / xDes / loDes),
+    // and loProbe binds at those same sites. The one caller with NO probe behind it — the
+    // xDes <= 0 LIMIT_UNREACHABLE finish(0) — misses (loProbe is undefined there) and replays.
+    let result: PlateSimResult;
+    let cyc: SystemResult;
+    let poolSource: 'loop' | 'seed';
+    let diagnostics: ForwardPlateDiagnostics;
+    if (loProbe !== undefined && loProbe.Qdes === power) {
+      ({ plate: result, cyc, diagnostics } = loProbe);
+      // Probes exist only where evaluate() saw a FEASIBLE cycle, so the replayed pool source is
+      // the loop by construction (forwardAt would re-derive exactly this branch from the same cyc).
+      poolSource = 'loop';
+      // NOT plateSolves++ — `solves` reports plate forwards actually run. The probe itself ran
+      // without a progress channel, so emit the terminal event the replay used to produce.
+      onProgress?.(100, 'done');
+    } else {
+      const fo = forwardAt(
+        input,
+        run,
+        commandedChargeKg,
+        props,
+        power + sumOthers,
+        Qref,
+        getSeed,
+        loField,
+        onProgress,
+        index,
+        power,
+      );
+      plateSolves++;
+      ({ result, cyc, poolSource, diagnostics } = fo);
+    }
     mergeCuratedCycleWarnings(result.warnings, cyc);
     const achieved = measureJunction(result, rect);
     if (Number.isFinite(achieved) && !measureBurnout(result, input, 'chf', diagnostics).evaluable) {
@@ -222,12 +270,16 @@ export function runCoupledSolveFor(
   if (plateDegenerate(cCeil)) return notConverged(`the probe at the loop ceiling ${xDes.toFixed(1)} W is not finite`);
   if (acceptFeasible(cCeil)) {
     loField = probeField;
+    loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
+    lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
     return finish(xDes, true, undefined, 'loop', capacity, tf);
   }
 
   const loDes = Math.max(0, tf - sumOthers);
   const cLo = evaluate(loDes);
   loField = probeField;
+  loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
+  lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
   if (plateDegenerate(cLo)) return notConverged(`the probe at ${loDes.toFixed(3)} W is not finite`);
   if (!acceptFeasible(cLo)) {
     return finish(loDes, true, {
@@ -249,12 +301,16 @@ export function runCoupledSolveFor(
     lo = hi;
     loTj = th.Tj;
     loField = probeField;
+    loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
+    lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
     hi = Math.min(hi * 2, xDes);
     th = evaluate(hi);
     if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
   }
   if (bracketFeasible(th)) {
     loField = probeField;
+    loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
+    lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
     return finish(hi, true, undefined, 'loop', capacity, tf);
   }
   let hiC = th;
@@ -286,6 +342,8 @@ export function runCoupledSolveFor(
       lo = mid;
       loTj = tm.Tj;
       loField = probeField;
+      loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
+      lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
     } else {
       hi = mid;
       hiC = tm;

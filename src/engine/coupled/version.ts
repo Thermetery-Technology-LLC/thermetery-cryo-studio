@@ -6,6 +6,19 @@
  * Bump on any coupled-path numeric change (feasibility oracle, PIN_TOL, loop readout) and
  * regenerate the coupled goldens in the same commit. Native twin: cryo::coupled::COUPLED_ENGINE_VERSION.
  *
+ * coupled-0.8.0 — R1/C2 (2026-08-15): finish()'s verification solve is served from the ACCEPTED
+ * probe when it replays that probe — which, since the 0.7.2 remediation bound verification to the
+ * accepted probe's input warm field, it does byte-identically BY CONSTRUCTION (same designated
+ * power, same deterministic cycle solve, same bucket table, same warm-field input, plus the
+ * probe's own burnout diagnostics retained beside it; see solveFor.ts's ProbeSnapshot note for
+ * the full argument). The returned result is still a verified solve at the returned power —
+ * verified by the very solve that admitted it. The ONLY observable movement is
+ * `solveForResult.solves`, which honestly drops by one on every replayed finish (it counts plate
+ * forwards actually run), plus this provenance string — which is exactly what the five
+ * regenerated coupled goldens' diffs show, and is the recorded byte-identity proof. Paths with no
+ * probe behind them (the infeasible-at-zero finish(0)) and every notConverged/bad-source path
+ * replay as before.
+ *
  * coupled-0.7.2 — the 2026-08-12 ADVERSARIAL-REVIEW REMEDIATION of the coupled perf epic. Three of
  * the nine findings move coupled result bytes and therefore land here:
  *   • finish/probe IDENTITY (finding 0): `finish` re-solved the landing power with the LAST probe's
@@ -41,4 +54,4 @@
  * shifts none) — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate seams are
  * byte-identical when their optional inputs are absent).
  */
-export const COUPLED_ENGINE_VERSION = 'coupled-0.7.2';
+export const COUPLED_ENGINE_VERSION = 'coupled-0.8.0';

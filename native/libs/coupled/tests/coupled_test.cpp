@@ -245,10 +245,15 @@ int main() {
       ct::check(s.loop.has_value() && s.loop->turndownFloor.has_value() && *s.loop->turndownFloor > 1 &&
                     *s.loop->turndownFloor < 6,
                 "coupled cascade: turndown floor ~2.25 W");
+      // R1/C2 probe-budget pin: the loop-limited path is ONE plate solve — the ceiling probe,
+      // whose accepted result the finish() replay cache returns verbatim (coupled-0.8.0). A
+      // regression that re-runs the verification (or adds probes) fails this loudly.
+      ct::check(s.solves == 1, "coupled cascade: solves == 1 (ceiling probe + replayed finish)",
+                std::to_string(s.solves));
     }
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
     ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
-                  *r.provenance->coupledEngineVersion == "coupled-0.7.2",
+                  *r.provenance->coupledEngineVersion == "coupled-0.8.0",
               "coupled cascade: coupledEngineVersion stamped");
   }
 
@@ -320,6 +325,10 @@ int main() {
                 "coupled infeasible-at-zero: binding 'loop'");
       ct::check(s.allowablePower.has_value() && *s.allowablePower == 0,
                 "coupled infeasible-at-zero: allowable 0 W");
+      // R1/C2: this finish(0) has NO probe behind it (xDes <= 0 — stage 2 never ran), so the
+      // replay cache must MISS and the verification forward must still run: exactly one solve.
+      ct::check(s.solves == 1, "coupled infeasible-at-zero: solves == 1 (uncached finish ran)",
+                std::to_string(s.solves));
     }
     ct::check(hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
               "coupled infeasible-at-zero: SOLVEFOR_LIMIT_UNREACHABLE");

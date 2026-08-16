@@ -87,6 +87,17 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// stage-1 thread spawn to the exact sequential path. The first three repairs can move coupled result
 /// bytes, so the five coupled goldens regenerate; non-coupled callers remain byte-identical.
 ///
+/// coupled-0.8.0 — R1/C2 (2026-08-15): finish()'s verification solve is served from the ACCEPTED
+/// probe when it replays that probe — which, since the 0.7.2 remediation bound verification to the
+/// accepted probe's input warm field, it does byte-identically BY CONSTRUCTION (same designated
+/// power, same memoized cycle solve, same bucket table, same warm-field input; see coupled.cpp's
+/// ProbeSnapshot note for the full argument). The returned result is still a verified solve at the
+/// returned power — verified by the very solve that admitted it. The ONLY observable movement is
+/// `solveForResult.solves`, which honestly drops by one on every replayed finish (it counts plate
+/// forwards actually run), plus this provenance string — which is exactly what the five regenerated
+/// coupled goldens' diffs show, and is the recorded byte-identity proof. Paths with no probe behind
+/// them (the infeasible-at-zero finish(0)) and every notConverged/bad-source path replay as before.
+///
 /// coupled-0.7.1 — the v0.7 warm-start SINGULARITY GUARD: a warm field sampled from a colder pool
 /// state falls back to the cold uniform-flux bootstrap when it cannot seed a single pool Robin entry
 /// (no submerged face with w > Tsat). Found by the native transliteration lane; also fires
@@ -101,7 +112,7 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// last two change how many evaluations each solve costs, so FOUR of the five shift result bytes on the
 /// coupled path only — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate
 /// seams are byte-identical when their optional inputs are absent).
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 // native-0.1.1 — the GPU conduction engine's Chebyshev–Jacobi preconditioner (2026-08-13,
 // CG_KERNELS.md Chebyshev section). GPU-only: the CPU engine and every golden are untouched;
