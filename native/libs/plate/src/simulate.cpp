@@ -450,6 +450,18 @@ cryo::PlateSimResult simulatePlateForward(
     problem.neumann = neumann;
     problem.tolerance = input.tolerance.value_or(1e-6);
     problem.maxIterations = input.maxIterations.value_or(5000);
+    // R2 (2026-08-15, native-0.1.4): honor the v0.7 cross-solve warm start on the E0 uniform-h
+    // branch too — the flooded.cpp consumption pattern verbatim (length is the whole geometry
+    // guard; a wrong-length field is ignored, never refused; non-finite entries fall back to
+    // the constant guess PER CELL inside assembly). warmStart is runtime-only and set ONLY by
+    // the solve-for controllers (the plate-local orchestrator below and libs/coupled), so every
+    // plain forward solve keeps the ABSENT ⇒ byte-identical contract (types.hpp). NATIVE-ONLY:
+    // the web plate controller stays cold (2026-08-04 open-core policy — no mirror).
+    if (input.warmStart.has_value() &&
+        input.warmStart->T.size() ==
+            static_cast<std::size_t>(grid.nx * grid.ny * grid.nz)) {
+      problem.initialT = cc::freezeField(std::vector<double>(input.warmStart->T));
+    }
     sol = be->solve(problem);
   }
 
@@ -563,6 +575,30 @@ cryo::PlateSimResult simulatePlate(
   // mutates its input). Probe solves run with NO progress; only the final solve reports it.
   cryo::PlateSimInput work = input;
   int solves = 0;
+  // R2 (2026-08-15, native-0.1.4) — PROBE warm start, the coupled controller's v0.7 idiom
+  // (libs/coupled/src/coupled.cpp keepWarm): each probe starts from the MOST RECENT solved
+  // field (f32 published T widened to f64 — the PlateWarmStart "approximate by design"
+  // contract), captured after every probe with no assumption about probe order or count (the
+  // R1 probe-reduction arc composes freely). Consumed by the E0 uniform-h branch; ignored by
+  // bath/TEC/E1/sp/sc (they own their internal warm chains). A refusal result (empty T) leaves
+  // the previous field in place — a guess is never worse for being one probe stale. NATIVE-ONLY
+  // divergence from the web twin (index.ts probes stay cold; 2026-08-04 open-core policy).
+  //
+  // NON-POOL PROBES ONLY (measured, 2026-08-15): a warm-started FLOODED probe changes which
+  // Picard iterate clears the closure's 0.05 K wall tolerance, so the probe's Tj/chfRatio move
+  // at the closure's own resolution — and a CHF-bound bracket's landing power then drifts at
+  // ~1e-3 relative, past the 5e-4 cross-engine gate (observed on plate-flooded-solvefor-chf-
+  // r1150). The coupled controller absorbs exactly this noise with its Tj-RESOLUTION exit
+  // (coupled.cpp kStage2TjResolutionK, v0.7 amendment 1b); this controller's pure width()
+  // bisection has no such exit, so its pool-mode probes stay COLD until one is ported. The
+  // pool paths were never the profiled bottleneck (the cold-probe fingerprint is the E0
+  // branch); the production flooded solve-for route is the coupled module, which owns its own
+  // warm start.
+  std::optional<std::vector<double>> warmField;
+  const auto keepWarm = [&](const cryo::PlateSimResult& r) {
+    if (!r.T.empty()) warmField = std::vector<double>(r.T.begin(), r.T.end());
+  };
+  const bool warmStartProbes = (poolKind == PoolBurnout::None);
   // A probe's junction objective + pool-burnout state (`over` ⇒ burnt out; `evaluable` ⇒ the burnout
   // bound could be computed). Non-pool probes are { over=false, evaluable=true }. Mirror of index.ts.
   struct Probe {
@@ -572,9 +608,13 @@ cryo::PlateSimResult simulatePlate(
   };
   const auto probe = [&](double power) -> Probe {
     work.load.sources[index].power = power;
+    // R2: non-pool probes warm-start; the probe's own field then seeds the next one (keepWarm).
+    if (warmStartProbes && warmField.has_value())
+      work.warmStart = cryo::PlateWarmStart{*warmField};
     const cryo::PlateSimResult r =
         simulatePlateForward(work, table, backend, {}, liquidTable, scTable);
     solves++;
+    if (warmStartProbes) keepWarm(r);  // pool probes never consume it — skip the copy too
     const double Tj = measureJunction(r, work.load.sources[index]);
     if (poolKind == PoolBurnout::None) return {Tj, false, true};
     const BurnoutState b = measureBurnout(r, input, poolKind);
@@ -597,6 +637,12 @@ cryo::PlateSimResult simulatePlate(
   const auto finish = [&](double power, bool converged, const std::optional<SimWarning>& extra,
                           const std::optional<std::string>& bindingConstraint) -> cryo::PlateSimResult {
     work.load.sources[index].power = power;
+    // R2: the verification replay stays COLD — the returned result must remain byte-identical
+    // to a plain user-runnable forward solve at the found power (the strong-equivalence
+    // contract, solvefor_test checkForwardEquivalence; warmStart is runtime-only, so a user
+    // re-running forward cannot supply one). This deliberately diverges from the coupled
+    // controller's loField replay (coupled.cpp finish), which has no such equivalence gate.
+    work.warmStart.reset();
     cryo::PlateSimResult r =
         simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable);
     solves++;

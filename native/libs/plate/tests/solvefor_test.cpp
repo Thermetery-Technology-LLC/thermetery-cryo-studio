@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -251,6 +252,32 @@ BasePeakMean basePeakMeanOf(const cryo::PlateSimResult& r, const cryo::HeatSourc
   const double qnan = std::numeric_limits<double>::quiet_NaN();
   return {n > 0 ? maxT : qnan, n > 0 ? sum / static_cast<double>(n) : qnan};
 }
+
+// R2 (native-0.1.4): a recording decorator over the CPU backend — pins the probe warm-start
+// THREADING contract (which conduction solves received an initialT) and its effectiveness
+// (a warm probe near the landing power costs strictly fewer CG iterations, and starts at a
+// strictly smaller first-boundary residual, than the cold verification replay at the landing
+// power). Injected through simulatePlate's `backend` parameter, so the orchestrator under test
+// is the production one.
+struct RecordingBackend final : cc::ConductionBackend {
+  std::unique_ptr<cc::ConductionBackend> inner =
+      cc::makeConductionBackend(cc::BackendPreference::Cpu);
+  struct Rec {
+    bool warm{false};  ///< problem.initialT present (non-null, non-empty)
+    int64_t iterations{0};
+    double rr0{std::numeric_limits<double>::quiet_NaN()};  ///< residualHistory[0]
+  };
+  std::vector<Rec> recs;
+  cc::ConductionSolution solve(const cc::ConductionProblem& p, int threadCount) override {
+    cc::ConductionSolution s = inner->solve(p, threadCount);
+    recs.push_back({p.initialT != nullptr && !p.initialT->empty(), s.iterations,
+                    s.residualHistory.empty() ? std::numeric_limits<double>::quiet_NaN()
+                                              : s.residualHistory.front()});
+    return s;
+  }
+  const char* kind() const override { return inner->kind(); }
+  const std::string& fallbackReason() const override { return inner->fallbackReason(); }
+};
 
 // The strong equivalence: minus solveForResult, `a` equals a plain forward solve `b` at the
 // found power — T bytes (NaN==NaN), the finalize scalars, and the warning-code multiset.
@@ -682,7 +709,94 @@ void testNonPoolNoBinding() {
 
 }  // namespace
 
+// R2 (native-0.1.4): the E0 probe warm-start pin, on the bisection-forced E0 rig (channels
+// present + no SatTable ⇒ CHANNEL_TABLE_MISSING ⇒ every forward call is ONE uniform-h E0
+// conduction solve, so backend records map 1:1 onto controller solves). Pins:
+//   * THREADING: solve #1 (the P = 0 probe) is COLD; every intermediate probe is WARM; the
+//     LAST solve (the verification replay) is COLD — the strong-equivalence contract's
+//     load-bearing half, asserted at the backend seam rather than inferred from bytes;
+//   * EFFECTIVENESS: the last warm probe (bracketed within width() of the landing power)
+//     costs strictly fewer CG iterations than the cold replay at the landing power, and its
+//     first-boundary residual (rr0) is strictly smaller — the "rr0 frozen across probes"
+//     profiling fingerprint is dead at the plate level.
+void testE0WarmStartThreading() {
+  const std::string tag = "e0-warmstart";
+  const cryo::PlateSimResult fwd = cp::simulatePlate(e0Input(), std::nullopt);
+  const double limit = junctionOf(fwd, "die") - 3;
+
+  cryo::PlateSimInput input = e1Input();  // channels + no table => the same E0 solve, bisection
+  input.voxelSize = 0.002;
+  input.load = e0Input().load;
+  input.solveFor = cryo::SolveForSpec{"die", limit};
+  RecordingBackend rec;
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, &rec);
+  ct::check(hasWarning(r, "CHANNEL_TABLE_MISSING"), tag + ": E0-fallback bisection route");
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  ct::check(r.solveForResult->method == "bisection", tag + ": method bisection");
+  ct::check(static_cast<int>(rec.recs.size()) == r.solveForResult->solves,
+            tag + ": one conduction solve per controller solve",
+            std::to_string(rec.recs.size()) + " vs solves=" +
+                std::to_string(r.solveForResult->solves));
+  ct::check(rec.recs.size() >= 4, tag + ": enough probes to exercise the warm chain",
+            std::to_string(rec.recs.size()));
+  if (rec.recs.size() < 4) return;
+  ct::check(!rec.recs.front().warm, tag + ": probe #1 (P = 0) is cold");
+  ct::check(!rec.recs.back().warm, tag + ": the verification replay is COLD (equivalence)");
+  bool middleWarm = true;
+  for (std::size_t i = 1; i + 1 < rec.recs.size(); ++i) middleWarm = middleWarm && rec.recs[i].warm;
+  ct::check(middleWarm, tag + ": every intermediate probe is warm-started");
+  const RecordingBackend::Rec& lastProbe = rec.recs[rec.recs.size() - 2];
+  const RecordingBackend::Rec& coldReplay = rec.recs.back();
+  ct::check(lastProbe.iterations < coldReplay.iterations,
+            tag + ": warm probe iterations < cold replay iterations",
+            std::to_string(lastProbe.iterations) + " vs " +
+                std::to_string(coldReplay.iterations));
+  ct::check(lastProbe.rr0 < coldReplay.rr0, tag + ": warm probe rr0 < cold replay rr0",
+            std::to_string(lastProbe.rr0) + " vs " + std::to_string(coldReplay.rr0));
+}
+
+// R2 (native-0.1.4): the input.warmStart -> flooded consumption seam, pinned per FORWARD CALL
+// (flooded's own Picard chain passes initialT internally from the second ladder solve on, so
+// "any warm record" cannot distinguish the hand-off — the FIRST record of a call can):
+//   * a COLD flooded forward's first conduction solve is the uniform-flux bootstrap with an
+//     EMPTY initialT (the pre-v0.7 path, byte-frozen);
+//   * a WARM-STARTED forward's first conduction solve carries initialT (prevT = *warmT) AND
+//     the run issues one FEWER conduction solve (sampling replaces the bootstrap EVALUATION —
+//     flooded.cpp's "evals legitimately starts at 0").
+// NOTE the plate-local CONTROLLER deliberately never hands pool-mode probes a warm start
+// (simulate.cpp's warmStartProbes scoping — a warm Picard probe moves a CHF-bound landing past
+// the 5e-4 cross-engine gate), so this test drives the consumption seam DIRECTLY with a manual
+// warmStart, exactly as the coupled module (the seam's production caller) does. The controller
+// side for non-pool probes is pinned by testE0WarmStartThreading.
+void testFloodedWarmStartThreading() {
+  const std::string tag = "flooded-warmstart";
+  const std::optional<cryo::SatTable> table = syntheticTable();
+  RecordingBackend recCold;
+  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(50), table, &recCold);
+  ct::check(fwd.ok, tag + ": cold forward ok");
+  ct::check(!recCold.recs.empty() && !recCold.recs.front().warm,
+            tag + ": cold forward's FIRST conduction solve has no initialT (bootstrap)");
+
+  cryo::PlateSimInput warmIn = floodedInput(50);
+  warmIn.warmStart = cryo::PlateWarmStart{std::vector<double>(fwd.T.begin(), fwd.T.end())};
+  RecordingBackend recWarm;
+  const cryo::PlateSimResult warm = cp::simulatePlate(warmIn, table, &recWarm);
+  ct::check(warm.ok, tag + ": warm forward ok");
+  ct::check(!recWarm.recs.empty() && recWarm.recs.front().warm,
+            tag + ": warm forward's FIRST conduction solve consumed the warm start");
+  ct::check(recWarm.recs.size() < recCold.recs.size(),
+            tag + ": warm start replaces the bootstrap evaluation (fewer conduction solves)",
+            std::to_string(recWarm.recs.size()) + " vs " + std::to_string(recCold.recs.size()));
+  ct::check(recWarm.recs.front().rr0 < recCold.recs.front().rr0,
+            tag + ": warm first-solve rr0 < cold bootstrap rr0",
+            std::to_string(recWarm.recs.front().rr0) + " vs " +
+                std::to_string(recCold.recs.front().rr0));
+}
+
 int main() {
+  testE0WarmStartThreading();
+  testFloodedWarmStartThreading();
   testE0Affine();
   testAffineVsBisection();
   testBadSource();

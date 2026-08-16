@@ -123,7 +123,22 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 // first-chunk convergers) moves within the existing 1e-3 K / 5e-4 parity bands.
 // CRYO_GPU_CHUNK=uniform is the one-line runtime rollback. Audit-trail bump only; the CPU
 // engine and every golden are untouched; nothing regenerates.
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.3";
+// native-0.1.4 — plate-local solve-for PROBE warm start (R2, 2026-08-15): the simulate.cpp
+// orchestrator threads each NON-POOL probe's field into the next probe via
+// PlateSimInput::warmStart (the coupled v0.7 idiom), and the E0 uniform-h branch now consumes
+// warmStart into ConductionProblem::initialT (both backends — the warm start is a pure
+// function of the input, never of the engine). POOL-MODE probes (flooded/bath) stay COLD:
+// measured on plate-flooded-solvefor-chf-r1150, a warm-started Picard probe moves the
+// CHF-bound landing power at ~1e-3 relative — past the 5e-4 cross-engine gate — because this
+// controller lacks the coupled module's Tj-resolution exit (simulate.cpp's scoping note; the
+// gate is never widened, the injection is scoped instead). The FINAL verification replay
+// stays COLD, so the RETURNED artifact is unchanged on bisection paths (same probe-count
+// policy, same dyadic landing, cold finish) except measure-zero feasibility knife-edges; the
+// affine path's closed-form power moves at ~1e-5 relative. Probe-internal results move within
+// the solver tolerance on both engines. No goldens regenerate (native gates are tolerance vs
+// the web oracle; warmStart absent ⇒ byte-identical for every plain forward). NATIVE-ONLY:
+// the web plate controller stays cold (2026-08-04 open-core policy).
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.4";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)
@@ -872,17 +887,25 @@ struct PlateSimInput {
   std::optional<IhsBlockSpec> ihsBlock;
   /// v0.7 (coupled probe-efficiency change set): CROSS-SOLVE warm start — a full-grid temperature
   /// field from a PREVIOUS solve of the SAME geometry, used only as an initial guess. RUNTIME-ONLY —
-  /// assembled by the coupled orchestrator between its candidate solves (the FloodedPoolSpec /
-  /// SolveForSpec pattern); never serialized into the design file (canonicalPlateInputJson is an
-  /// explicit allowlist and does not write it), never authored by a user. Absent ⇒ byte-identical
-  /// (the flooded goldens are frozen against this).
+  /// assembled by the solve-for orchestrators between their candidate solves (the coupled module
+  /// since v0.7, for its flooded candidates; the plate-local controller in simulate.cpp since R2 /
+  /// native-0.1.4, for its NON-POOL probes only — pool probes stay cold because that controller's
+  /// pure width() bisection lacks the Tj-resolution exit the coupled module uses to absorb
+  /// warm-start-induced closure noise; see simulate.cpp's scoping note); never serialized into the
+  /// design file (canonicalPlateInputJson is an explicit allowlist and does not write it), never
+  /// authored by a user. Absent ⇒ byte-identical (the flooded goldens are frozen against this).
   ///
-  /// Consumed by the floodedPool solver ONLY (libs/plate/src/flooded.cpp): it seeds the first ladder
-  /// conduction solve and, in place of the uniform-flux bootstrap EVALUATION, bootstraps the Picard
-  /// wall field by sampling the field at the wetted faces. A field whose length does not match the
-  /// voxel grid total is IGNORED (the cheap, explicit guard against a geometry mismatch); convergence
-  /// tests are untouched either way, so the warm start can only change how many evaluations the fixed
-  /// point costs — never whether the accepted iterate satisfies the tolerances.
+  /// Consumed by TWO branches of the forward dispatcher — everywhere else it is ignored:
+  ///   * the floodedPool solver (libs/plate/src/flooded.cpp): seeds the first ladder conduction
+  ///     solve and, in place of the uniform-flux bootstrap EVALUATION, bootstraps the Picard wall
+  ///     field by sampling the field at the wetted faces;
+  ///   * the E0 uniform-h branch (simulate.cpp, R2): threads the field into
+  ///     ConductionProblem::initialT so consecutive solve-for probes stop restarting the CG from
+  ///     the constant-field guess.
+  /// A field whose length does not match the voxel grid total is IGNORED (the cheap, explicit
+  /// guard against a geometry mismatch); convergence tests are untouched either way, so the warm
+  /// start can only change how many evaluations the fixed point costs — never whether the
+  /// accepted iterate satisfies the tolerances.
   std::optional<PlateWarmStart> warmStart;
 };
 
