@@ -1,0 +1,72 @@
+# NEGATIVE RESULT — pool-probe warm-start un-scoping, measured post-R1/C4 (2026-08-16)
+# branch perf/pool-warmstart @ b780640 (R1 tip, PR #48); experiment REVERTED per the
+# pre-registered decision rule; this record is the deliverable. Box: TITAN RTX host, CPU
+# backend rigs (the movement is engine-independent — the probes' Picard fixed points move).
+#
+# HYPOTHESIS UNDER TEST: R2 (native-0.1.4) scoped the plate-local solve-for warm start to
+# non-pool probes because the controller had no resolution exit to absorb warm-start closure
+# noise. R1/C4 (native-0.2.0) added the Chf-armed Tj-resolution exit (kSolveForTjResolutionK =
+# 0.05 K + guarded Illinois). Does that exit make pool-probe warm-starting safe now?
+#
+# ANSWER: NO for the CHF-BOUND population — the Tj exit correctly refuses to arm on `over`
+# (burnout-signal) brackets, so the CHF crossing still has no absorber, and the landing still
+# moves a full dyadic step. YES (by design) for the junction-bound population — but that is not
+# separable at the controller seam without a per-bracket-signal warm-start policy, which would
+# be a probe-identity change, not a scoping flip.
+#
+# ---------------------------------------------------------------------------------------------
+# THE ACCEPTANCE GATE (plate::flooded_coolprop, plate-flooded-solvefor-chf-r1150, CoolProp):
+#
+#           allowablePower          rel vs web       achieved Tj        solves
+#   cold    367.041015625 (== web bit-exact, rel 0)  dK = 6.404e-05     17 == 17
+#   WARM    367.480468750           1.197e-03        dK = 7.953e-02     17 == 17
+#                                   ^^^^^^^^^ BREACHES the 5e-4 gate by 2.4x
+#
+#   The movement is EXACTLY one bisection-verdict flip: 367.480468750 - 367.041015625 =
+#   0.439453125, a single dyadic step at the bracket's halving depth — a warm-started probe's
+#   accepted Picard iterate moves chfRatio at the closure's own noise level, flipping one
+#   over/not-over verdict adjacent to the CHF crossing. Identical breach magnitude to the
+#   original pre-C4 measurement (R2 scoping decision): C4 changed NOTHING for this population,
+#   as predicted by its own hiProbe.over exclusion. Tmax/TbaseAvg breach dTmaxK identically
+#   (5.8e-2 / 4.7e-2 K). Probe COUNT stays 17 (bracket arithmetic is power-only).
+#
+# ---------------------------------------------------------------------------------------------
+# THE 2x2 ON THE SYNTHETIC RIGS (solvefor_test fixtures via scratch harness, CPU, medians of 3):
+#
+#   CHF rig (limit 1250 K, DISARMED tail):
+#            solves  allowable      inner-solves  CG iters  wall      hash
+#     cold   17      92.0776367     113 (96 warm) 3986      1868.6ms  c32dab7f026a5e36
+#     WARM   17      92.1875        73  (70 warm) 2639      1246.7ms  ace27af8b17c34bc
+#     -> would-have-been win: -35% inner solves, -33% wall. UNBANKABLE: the landing moved
+#        +1.098633e-1 W = +1.2e-3 rel — the same single-verdict dyadic flip as r1150.
+#
+#   Junction rig (limit Tj(30W)-1, ARMED tail — the C4 absorber working exactly as designed):
+#            solves  allowable      achieved (limit 269.016190)  inner  CG    wall
+#     cold   7       27.6415179     269.003941 (limit - 0.0122)  33     1322  618.2ms
+#     WARM   7       27.6555214     269.010000 (limit - 0.0062)  27     975   463.3ms
+#     -> band [limit - 0.05, limit] HELD; landing moved 6.1e-3 K, inside the closure's own
+#        resolution; probe count unchanged; -18% inner solves, -26% CG iterations, -25% wall.
+#
+# ---------------------------------------------------------------------------------------------
+# DECISION (pre-registered rule, branch (ii)): the r1150 breach reverts the flip. The scoping
+# `warmStartProbes = (poolKind == PoolBurnout::None)` STAYS. No pins changed, no goldens
+# touched, no tolerance moved; the flip + instrumentation were reverted before commit — this
+# branch is docs-only. Full battery re-verified green after the revert (flooded_coolprop and
+# solvefor both pass; the by-design pin failures observed under the flip were flooded_coolprop's
+# four tolerance checks — the cold-probe pins were not exercised further once the acceptance
+# gate had already decided the rule).
+#
+# PREREQUISITE for a future un-scoping (the recorded follow-up): a CHF-MARGIN RESOLUTION EXIT —
+# the burnout-signal analogue of kSolveForTjResolutionK: terminate a CHF-signal bracket once
+# the chfRatio span across it is inside the closure's own margin resolution (which must first
+# be MEASURED, the W_TOL_K -> 0.05 K derivation redone for flux: the wall tolerance implies a
+# q'' resolution via the Cooper closure's h(q'') slope at the operating point). With that exit,
+# the landing question becomes "same operating point within the model's resolution" instead of
+# "same dyadic verdict sequence", exactly as C4 did for the junction signal — and the measured
+# -33% wall on CHF-bound solve-for becomes bankable. Until then, the junction-side win is
+# already banked by C4 itself (7 solves vs 17), and pool probes stay cold.
+#
+# Note on the armed-path result: it is a genuine positive datum — the C4 exit absorbs warm-probe
+# noise on its signal exactly as the coupled module's twin exit does — but un-scoping ONLY
+# junction-bound brackets is not reachable from warmStartProbes (the binding signal is a
+# property of the BRACKET, discovered during the search, not of the input poolKind).
