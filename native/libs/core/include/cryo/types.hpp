@@ -168,7 +168,22 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.1";
 // the solver tolerance on both engines. No goldens regenerate (native gates are tolerance vs
 // the web oracle; warmStart absent ⇒ byte-identical for every plain forward). NATIVE-ONLY:
 // the web plate controller stays cold (2026-08-04 open-core policy).
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.4";
+// native-0.2.0 — plate-local FLOODED solve-for tail: value-informed probes + resolution exit
+// (R1/C4, 2026-08-15). On a floodedPool bracket whose upper endpoint is infeasible ON THE
+// JUNCTION, the simulate.cpp tail replaces blind midpoint probes with a guarded Illinois
+// false-position (10 % guard band, stale-endpoint halving, at most 2 consecutive interpolated
+// probes before a forced midpoint) and terminates once the bracket's Tj span is inside the
+// flooded closure's own 0.05 K wall tolerance (kSolveForTjResolutionK — the coupled
+// kStage2TjResolutionK provenance, including the 0.7.2 `over` exclusion). MINOR bump, not a
+// patch: solve-for results MOVE on that path (fewer probes, a landing conservative by up to the
+// closure's resolution). Frozen by the guard: CHF-bound flooded brackets (every infeasible upper
+// endpoint is `over` ⇒ the exact pre-C4 midpoint sequence — the committed flooded-CHF golden is
+// untouched, gated by plate::flooded_coolprop), all non-pool paths (E0/E1/bath), the affine path,
+// and the COLD verification replay (the R2 strong-equivalence contract). This exit is the
+// enabling piece for the recorded pool-warm-start follow-up (R2 scoped pool probes cold for want
+// of exactly this). NATIVE-ONLY: the web plate controller keeps its pure midpoint (2026-08-04
+// open-core policy). No goldens regenerate.
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.2.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)

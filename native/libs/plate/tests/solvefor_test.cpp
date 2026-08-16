@@ -594,6 +594,46 @@ void testBathRoundTrip() {
             tag + ": achieved bit-equal to contactSources.junctionTemp");
 }
 
+// R1/C4 (native-0.2.0): the flooded junction-bound tail's value-informed policy — probe budget,
+// resolution-band landing, and the strong-equivalence contract on the flooded path.
+//   * BUDGET: the guarded Illinois + the Tj-resolution exit cut the pre-C4 midpoint tail
+//     (~16-17 solves on this rig) to single digits; the pin fails loudly on a regression to
+//     blind halving.
+//   * LANDING: feasible side (achieved ≤ limit) and inside the resolution band (the Tj-exit
+//     guarantees limit − Tj(lo) < 0.05 K; a width() exit lands even tighter).
+//   * STRONG EQUIVALENCE: the returned artifact byte-equals a plain forward solve at the found
+//     power — the R2 cold-replay contract, now asserted on the flooded path too (probes are
+//     cold here: pool-mode probes carry no warm start until the recorded follow-up lands).
+void testFloodedValueInformedTail() {
+  const std::string tag = "flooded-value-tail";
+  const std::optional<cryo::SatTable> table = syntheticTable();
+  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(30), table);
+  const double limit = junctionOf(fwd, "die") - 1;
+
+  cryo::PlateSimInput input = floodedInput(30);
+  input.solveFor = cryo::SolveForSpec{"die", limit};
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  const cryo::SolveForResult& s = *r.solveForResult;
+  ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "junction",
+            tag + ": bindingConstraint junction");
+  ct::check(s.solves <= 9, tag + ": probe budget (solves <= 9, vs ~17 pre-C4)",
+            "solves=" + std::to_string(s.solves));
+  ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp <= limit + 1e-9 &&
+                *s.achievedJunctionTemp >= limit - 0.06,
+            tag + ": feasible-side landing inside the 0.05 K resolution band",
+            s.achievedJunctionTemp.has_value()
+                ? "achieved=" + std::to_string(*s.achievedJunctionTemp) +
+                      " limit=" + std::to_string(limit)
+                : "achieved=absent");
+  // The strong equivalence on the flooded path: the returned solve IS the plain forward solve at
+  // the found power (cold probes + cold replay ⇒ byte-identity, the checkForwardEquivalence gate).
+  cryo::PlateSimInput at = floodedInput(*s.allowablePower);
+  const cryo::PlateSimResult fwdAt = cp::simulatePlate(at, table);
+  checkForwardEquivalence(tag, r, fwdAt);
+}
+
 // D-V4-8: flooded Tj-binding — a LOW junction limit binds before CHF ⇒ bindingConstraint 'junction'.
 void testFloodedTjBinding() {
   const std::string tag = "flooded-tj-binding";
@@ -637,6 +677,13 @@ void testFloodedChfBinding() {
   const cryo::PlateSimResult hot = cp::simulatePlate(hotter, table);
   ct::check(severityOf(hot, "FLOODED_CHF_MARGIN") == "critical", tag + ": hotter power burns out");
   ct::check(junctionOf(hot, "die") < limit, tag + ": junction alone would still allow it");
+  // R1/C4 freeze pin: a CHF-bound bracket must keep the EXACT pre-C4 pure-midpoint sequence
+  // (every infeasible upper endpoint is `over` ⇒ the value-informed branch never arms). The count
+  // is pure bracket arithmetic: t0 + th(100 W, over) + ceil(log2(100 / max(1e-4·100, 1e-4)))
+  // = 14 halvings + the verification = 17. A drop means the guard leaked the Illinois/Tj-exit
+  // policy onto a burnout-signal bracket; a rise means probes regressed.
+  ct::check(s.solves == 17, tag + ": CHF-bound tail byte-frozen (solves == 17)",
+            "solves=" + std::to_string(s.solves));
 }
 
 // D-V4-8: σ unavailable ⇒ SOLVEFOR_BURNOUT_UNBOUNDED + a Tj-only 'junction' binding (not silent).
@@ -870,6 +917,7 @@ int main() {
   testE1RoundTrip();
   testBathRoundTrip();
   // D-V4-8 pool-boiling feasibility.
+  testFloodedValueInformedTail();  // R1/C4
   testFloodedTjBinding();
   testFloodedChfBinding();
   testFloodedSigmaUnavailable();

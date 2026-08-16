@@ -30,6 +30,28 @@ inline constexpr double kSolveForIntervalRel = 1e-4;
 inline constexpr double kSolveForIntervalAbsW = 1e-4;
 inline constexpr int kSolveForMaxBisections = 40;
 
+// --- R1/C4 (native-0.2.0, NATIVE-ONLY) — the plate-local FLOODED tail's value-informed policy ---
+// The generic bisection tail stays pure midpoint for every path EXCEPT a flooded-pool (Chf)
+// bracket whose upper endpoint is infeasible ON THE JUNCTION: there the probes carry a usable
+// signal (near-affine Tj) and the closure carries a RESOLUTION (its Picard wall tolerance
+// W_TOL_K = 0.05 K, plate/src/flooded.cpp) below which further probing bisects noise. These
+// constants mirror the coupled module's kSecantGuardFraction / kStage2TjResolutionK
+// (libs/coupled/src/coupled.cpp — same provenance, same rationale); the policy itself lives in
+// simulate.cpp's tail comment. The web plate controller keeps its pure midpoint (2026-08-04
+// open-core policy — no mirror; divergence recorded in the R1 ledger amendment).
+/// Guard band for an interpolated probe, as a fraction of the current bracket width: every
+/// interpolated probe is clamped into [lo + f·span, hi − f·span] so it removes ≥ this fraction.
+inline constexpr double kSolveForSecantGuardFraction = 0.1;
+/// Junction-temperature resolution, K — the flooded closure's own W_TOL_K: once the bracket's Tj
+/// span is inside it, both endpoints are the same operating point as far as the pool solve
+/// resolves, and `lo` (the feasible side) is the honest answer.
+inline constexpr double kSolveForTjResolutionK = 0.05;
+/// At most this many CONSECUTIVE interpolated probes before one midpoint is FORCED — the
+/// alternation bound that keeps the adversarial worst case within ~2× of pure bisection (each
+/// interpolated probe still removes ≥ the guard fraction; every third probe removes ≥ 50 %),
+/// under the unchanged kSolveForMaxBisections cap.
+inline constexpr int kSolveForMaxInterpStreak = 2;
+
 // D-V4-8: pool-boiling FEASIBILITY for solve-for-power. A candidate power is infeasible when the
 // pool burns out even under the junction limit — floodedPool: chfRatio ≥ 1; nucleatePool bath:
 // peakWallSuperheat > the per-fluid film-boiling ceiling. Both monotone in power.
