@@ -1,0 +1,81 @@
+﻿{
+    "schema":  "cryo-gpu-gate-v1",
+    "sha":  "e825713",
+    "commitDate":  "2026-08-15T22:37:59-07:00",
+    "status":  "pass",
+    "device":  "NVIDIA TITAN RTX",
+    "testCount":  12,
+    "passed":  12,
+    "failed":  0,
+    "skipped":  0,
+    "ctestExit":  0,
+    "tests":  [
+                  {
+                      "name":  "gpu::cg_parity",
+                      "result":  "passed",
+                      "seconds":  0.28
+                  },
+                  {
+                      "name":  "gpu::cg_determinism",
+                      "result":  "passed",
+                      "seconds":  0.34
+                  },
+                  {
+                      "name":  "gpu::cg_cheb",
+                      "result":  "passed",
+                      "seconds":  0.27
+                  },
+                  {
+                      "name":  "gpu::cg_mg",
+                      "result":  "passed",
+                      "seconds":  2.57
+                  },
+                  {
+                      "name":  "gpu::cg_perf",
+                      "result":  "passed",
+                      "seconds":  0.36
+                  },
+                  {
+                      "name":  "gpu::context_coexist",
+                      "result":  "passed",
+                      "seconds":  0.2
+                  },
+                  {
+                      "name":  "gpu::plate_couple_parity",
+                      "result":  "passed",
+                      "seconds":  18.93
+                  },
+                  {
+                      "name":  "gpu::window_lifecycle",
+                      "result":  "passed",
+                      "seconds":  3.81
+                  },
+                  {
+                      "name":  "gpu::workshop_renderer",
+                      "result":  "passed",
+                      "seconds":  0.21
+                  },
+                  {
+                      "name":  "cryostudio::transient_cli_gpu",
+                      "result":  "passed",
+                      "seconds":  0.43
+                  },
+                  {
+                      "name":  "gpu::workshop_bmp",
+                      "result":  "passed",
+                      "seconds":  0.23
+                  },
+                  {
+                      "name":  "gpu::plate_async_gpu",
+                      "result":  "passed",
+                      "seconds":  0.74
+                  }
+              ],
+    "perf":  {
+                 "msPerIter":  0.426,
+                 "gateMsPerIter":  2,
+                 "cells":  500000,
+                 "estBandwidthGBs":  300.5,
+                 "bandwidthModel":  "256 B/cell/iter nominal"
+             }
+}
