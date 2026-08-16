@@ -4,6 +4,20 @@
 #          668d842 (C3, coupled-0.8.1) + c0812aa (C4, native-0.2.0)
 # box: TITAN RTX (shaderFloat64), w64devkit GCC, dev-w64devkit-full
 #
+# REBASE ADDENDUM (2026-08-15): the base branch was rebased onto the hardened R5 tip and
+# remediated (…-> 1b0bafa); this stack was rebased with --onto (no textual conflicts). Sha map:
+# C1 098d95b -> 7a254a0, C2 cc57abb -> eec763e, C3 668d842 -> bbf0bdc, C4 c0812aa -> 511b887,
+# C5 -> 635635b (the file keeps its original name — the warmstart-chunk-schedule-c7c7c83
+# precedent). Re-verified on the rebased stack: 194/194 ctest at the head (the first time the
+# R2+R3 remediation — entry warmStart.reset(), the pool-cold RecordingBackend rigs — ran with
+# the R1 controllers; the pool-cold pins and the C4 tail compose: C4 keeps pool probes cold and
+# only changes junction-signal probe SELECTION); the full 8-leg dump-SHA matrix run THREE ways:
+# new-base(1b0bafa) vs rebased-C1(7a254a0) BYTE-IDENTICAL on all 8 legs (C1 neutrality
+# reconfirmed), new-base vs old-base(c0eb933) BYTE-IDENTICAL on the CPU legs (the remediation
+# moved no CPU leg — every number in this artifact carries over), rebased head vs the
+# pre-rebase C4 build BYTE-IDENTICAL on all 8 legs. run-gpu-gates 13/13 at the rebased tip
+# (gpu-635635b.json); web battery green (tsc, lint, vitest, coupled 20/20, goldens:check 43/43).
+#
 # GATES: ctest 194/194 at every commit; run-gpu-gates.ps1 13/13 at the head (gpu-c0812aa.json);
 # both grep guards clean at every commit; web (C2, C3): tsc, lint, vitest 1879 (one unrelated
 # wall-clock smoke - cycle S12 - flaked ONLY under the concurrent native battery and passes
