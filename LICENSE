@@ -3,13 +3,19 @@ Cryo Studio — Proprietary Software Notice
 Copyright (c) 2026 Thermetery Technology LLC, Las Vegas, Nevada, USA.
 All rights reserved.
 
-NOTICE OF PROPRIETARY AND CONFIDENTIAL MATERIAL. This repository — including
-all source code, documentation, physics models, solver correlations and tuning
-constants, validation fixtures, measured bench data, and design files — is the
+NOTICE OF PROPRIETARY AND CONFIDENTIAL MATERIAL. This repository is the
 proprietary and confidential property of Thermetery Technology LLC
-("Thermetery") and constitutes trade secrets of Thermetery within the meaning
-of the Nevada Uniform Trade Secrets Act (NRS Chapter 600A) and the federal
-Defend Trade Secrets Act (18 U.S.C. § 1836 et seq.).
+("Thermetery"). All material in this repository that has not been published
+by Thermetery under the WEB-CORE RELEASE DESIGNATION below — including the
+native application source code (native/), the project documentation (docs/),
+physics models, solver correlations and tuning constants, unpublished
+validation fixtures and validation reports, measured bench data, and design
+files — constitutes trade secrets of Thermetery within the meaning of the
+Nevada Uniform Trade Secrets Act (NRS Chapter 600A) and the federal Defend
+Trade Secrets Act (18 U.S.C. § 1836 et seq.). Material actually published by
+Thermetery under the WEB-CORE RELEASE DESIGNATION ceases, upon publication,
+to be claimed as a trade secret; Thermetery's copyright in it and the terms
+of its open-source license are unaffected by this paragraph.
 
 NO LICENSE. No license or other right — express, implied, by estoppel, or
 otherwise — is granted to use, copy, reproduce, modify, distribute, publicly
@@ -35,10 +41,19 @@ native/third_party/MANIFEST.json and the npm package metadata referenced by
 package.json). Nothing in this notice restricts any rights granted by those
 licenses in those components.
 
-FUTURE OPEN-SOURCE CARVE-OUT. A future release may open-source the 2D builder
-frontend under a separate license; until such a release is published by
-Thermetery, no such grant exists and this notice governs the entire
-repository.
+WEB-CORE RELEASE DESIGNATION. The web core — the web application source tree
+(src/) together with its build configuration and the validation fixtures
+enumerated by scripts/export-web-core.mjs — is designated for release under
+the Apache License, Version 2.0, via the separately-published "Cryo Studio
+Web Core" cut produced by scripts/export-web-core.mjs (policy of record:
+docs/PLAN-v2.md Amendments 2026-08-04 and 2026-08-16;
+docs/legal/license-posture.md). Until such a release is published by
+Thermetery, no license grant exists and this notice governs the entire
+repository. Upon publication, the Apache-2.0 grant applies solely to the
+material actually published in that cut, as licensed there; all other
+material — including native/, docs/, validation reports, unpublished
+fixtures, and this repository itself — remains proprietary and confidential
+under this notice.
 
 NO WARRANTY. To anyone lawfully granted access, this repository is provided
 "AS IS", without warranty of any kind, express or implied.
