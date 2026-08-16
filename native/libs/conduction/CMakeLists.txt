@@ -81,7 +81,14 @@ if(CRYO_BUILD_TESTS)
   # process) — label cpu.
   cryo_add_conduction_test(conduction_floodfill_test tests/conduction_floodfill_test.cpp)
   add_test(NAME "cpu::conduction_floodfill" COMMAND conduction_floodfill_test)
-  set_tests_properties("cpu::conduction_floodfill" PROPERTIES LABELS "cpu")
+  # CRYO_HOST_THREADS is PINNED for this suite rather than inherited from the runner's core
+  # count. The fills under test only take a multi-block partition when hostParallelWidth() > 1,
+  # so on a 1-vCPU runner an unpinned suite would run the union-find merge ZERO times and still
+  # report green (review finding). The suite asserts the block count it got, and re-pins itself
+  # to the same value if this is ever dropped.
+  set_tests_properties("cpu::conduction_floodfill" PROPERTIES
+    LABELS "cpu"
+    ENVIRONMENT "CRYO_HOST_THREADS=4")
 
   # GPU-multigrid hierarchy invariants (host-side, GPU-path-only consumer; mg_hierarchy.cpp is
   # only compiled under CRYO_BUILD_GPU, so the test registers there too): dense Galerkin

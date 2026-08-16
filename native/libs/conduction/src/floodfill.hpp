@@ -42,15 +42,22 @@
 // every other input (any negative h, and any h·area that is NaN — e.g. an infinite h against a
 // zero dx), where the cancellation the lemma rules out really can decide the verdict.
 //
-// Note −0.0 passes the gate deliberately: it is admitted (`−0.0 >= 0.0` is true), it can only
-// arise from h = −0.0 or from a negative h against a zero area, and in both cases the lemma's
-// third bullet gives the serial path `rSum > 0 == false` and the fast path `addend > 0 == false`
-// — the same verdict. The gate keys on the PRODUCT, not on h, for the same reason
-// AssemblyTopology::robinHZero does: a subnormal h whose product underflows is a zero addend,
-// and an infinite h against a zero area is a NaN one.
+// Two notes on how the gate is written (robinExclusionOrderInert has the full argument):
+//   * it screens BOTH `f.h >= 0.0` and `f.h * area >= 0.0`. The h conjunct is what makes the
+//     "any negative h ⇒ serial" invariant literally true, and it is what keeps the lemma from
+//     depending on FP CONTRACTION. The lemma as stated reasons about the addend the fill
+//     actually sums; with contraction enabled a compiler could fuse `h * area` into the
+//     accumulation and sum a product this gate never rounded. cryo_fp_strict compiles this
+//     library with -ffp-contract=off (/fp:precise + fp_contract(off) on MSVC), so no such
+//     fusion exists — but the h conjunct means the gate is sound even if that flag were lost.
+//   * `h == −0.0` is admitted deliberately: it is a zero addend, not a negative one, and
+//     lemma bullet 3 gives both paths the same verdict.
+// The PRODUCT conjunct is still required on its own account, for the same reason
+// AssemblyTopology::robinHZero keys on the product: a subnormal h whose product underflows is a
+// zero addend, and an infinite h against a zero area is a NaN one.
 //
-// THE PARALLEL SCHEME (fast path). One BlockedFor partition of [0, total), three dispatches
-// through ONE pool:
+// THE PARALLEL SCHEME (fast path). One BlockedFor partition of [0, total), FOUR dispatches
+// through ONE pool, with two short serial folds between them:
 //   (1) a per-cell descriptor byte — "solid", the six "in-grid solid neighbour" bits, and
 //       (folded in afterwards, over faces) "carries a positive Robin addend". This is what
 //       removes the three 64-bit divisions per DFS pop that dominate the serial fill; the DFS
@@ -58,20 +65,32 @@
 //   (2) a BLOCK-LOCAL flood fill: each block labels only cells inside its own [lo, hi) and ORs
 //       the hot bit into a per-block, per-local-component flag. Writes are confined to the
 //       block's own index range, so the label array is partitioned, not shared.
-//   (3) after a serial boundary merge (below), a per-cell `keep` write.
-// Between (2) and (3), serially: the per-block local-component counts are prefix-summed in
-// ASCENDING BLOCK ORDER (parallel.hpp's ordered-concatenation contract) into one global id
-// space, and the components a cut split apart are re-joined by union-find over the CROSS-CUT
-// EDGES only. Every edge (a, a+s) severed by a cut at p has s in {1, nx, nx·ny} and a >= p − s,
-// so the merge visits nx·ny + nx + 1 candidate pairs per cut and provably misses none. Finally
-// the hot flags are folded onto union-find roots — a boolean OR again.
+//       — serial fold: per-block local-component counts prefix-summed in ASCENDING BLOCK ORDER
+//         (parallel.hpp's ordered-concatenation contract) into one global id space.
+//   (3) a parallel CROSS-CUT SCAN — block b scans the cut that opens it and emits the distinct
+//       consecutive id pairs it finds. THIS IS THE ONE DISPATCH WHOSE WORKERS READ CELLS THEY
+//       DID NOT WRITE: a cut's scan reads `lab` and `desc` on both sides of the cut, i.e. in
+//       neighbouring blocks. It is safe because it is a SEPARATE dispatch: BlockedFor::run
+//       delegates to ThreadPool::parallelFor, which does not return until every worker has
+//       checked in for that epoch (release on the worker's pending_ decrement, acquire on the
+//       dispatcher's wait), so every descriptor and label write in (1) and (2) happens-before
+//       every read here. Merging inside (2) instead would be a data race; it is not an
+//       optimization that was passed over, it is a correctness boundary.
+//       — serial fold: union-find over the concatenated pair lists, then the hot flags folded
+//         onto roots (a boolean OR again).
+//   (4) a per-cell `keep` write.
+// Every edge (a, a+s) severed by a cut at p has s in {1, nx, nx·ny} and a >= p − s, so the scan
+// visits nx·ny + nx + 1 candidates per cut and provably misses none.
 //
 // WHY THE BYTES CANNOT MOVE. The 6-connected partition of a mask is a mathematical invariant:
 // every correct labeling agrees on it, whatever the seed order or the block decomposition. The
 // per-component verdict is a boolean OR over that partition's members. `keep` is therefore a
 // pure function of (solid, which cells carry a positive Robin addend) — thread count, block
 // count and traversal order are unobservable in it, which is D-N5 for this pass. The internal
-// ids DO vary with width; they are never read after the fold.
+// ids DO vary with width; they are never read after the fold. Note this is a THIRD body shape
+// beside the two parallel.hpp sanctions — partition-DEPENDENT intermediates projected back
+// through a partition-INVARIANT function — and parallel.hpp documents it there, with this file
+// as the exemplar.
 // ============================================================================================
 #pragma once
 
@@ -91,8 +110,20 @@ namespace cryo::conduction {
 /// INPUT alone, never by scheduling.
 inline bool robinExclusionOrderInert(const std::vector<RobinFace>& robin, double area) {
   for (const RobinFace& f : robin) {
-    // Deliberately `!(x >= 0.0)`, not `x < 0.0`: this rejects a NaN product too.
-    if (!(f.h * area >= 0.0)) return false;
+    // TWO conjuncts, and the first is not redundant. Testing only the product admits a
+    // STRICTLY NEGATIVE h whose product underflows to −0.0 (h = −1e-320 at dx = 1e-3), which
+    // contradicts this function's own "any negative h ⇒ serial" invariant and makes soundness
+    // depend on the build's FP contraction setting: under FMA the serial fill could accumulate
+    // the EXACT negative product while this gate only ever saw the ROUNDED one, and a divergent
+    // input exists (dx = 2^-269). Screening h itself first removes the whole class, so the
+    // invariant is literally true and contraction is irrelevant to it.
+    //
+    // Both are written `!(x >= 0.0)` rather than `x < 0.0` so each also rejects NaN — a NaN h,
+    // and a NaN product from an infinite h against a zero area.
+    //
+    // `h == −0.0` still passes (−0.0 >= 0.0 is true), which is correct and deliberate: it is a
+    // zero addend, not a negative one, and both paths agree on it (header, lemma bullet 3).
+    if (!(f.h >= 0.0) || !(f.h * area >= 0.0)) return false;
   }
   return true;
 }
@@ -198,6 +229,19 @@ inline bool componentKeepParallel(int64_t nx, int64_t ny, int64_t nz,
   BlockedFor sweep(static_cast<size_t>(total), grain);
   const std::size_t nBlocks = sweep.blocks();
 
+  // Block b owns [b·chunk, …), and `begin(1)` IS chunk — the one shape fact the cross-cut scan
+  // needs to map an arbitrary cell back to the block that labelled it. (Irrelevant when there is
+  // only one block: there are then no cuts at all.)
+  const int64_t chunk =
+      nBlocks > 1 ? static_cast<int64_t>(sweep.begin(1)) : (total > 0 ? total : 1);
+  // …and VERIFY it rather than assume it. parallel.hpp calls the partition a performance knob,
+  // so a future revision could legitimately reshape it (uneven blocks, a different chunking
+  // rule) without thinking about this file — and the scan would then silently attribute cells to
+  // the wrong block and merge the wrong components. Fail CLOSED: a shape we do not recognize
+  // declines to the serial fill, which is always correct. O(nBlocks), before any dispatch.
+  for (std::size_t b = 0; b < nBlocks; b++)
+    if (static_cast<int64_t>(sweep.begin(b)) != static_cast<int64_t>(b) * chunk) return false;
+
   // ---- (1) per-cell descriptor ---------------------------------------------
   // Bits 0..5 mark the neighbours the serial fill would traverse (in-grid AND `solid[nb] == 1`,
   // its exact test); bit 6 marks a seed (`solid[s] != 0`, its exact test). One byte per grid
@@ -290,6 +334,12 @@ inline bool componentKeepParallel(int64_t nx, int64_t ny, int64_t nz,
   std::vector<int64_t> offset(nBlocks + 1, 0);
   for (std::size_t b = 0; b < nBlocks; b++)
     offset[b + 1] = offset[b] + static_cast<int64_t>(blockHot[b].size());
+  // nComp counts BLOCK-LOCAL components, so it is bounded differently from the serial fill's
+  // count: one true component cut into k pieces contributes k here. The bound that matters is
+  // still the same one — every local component owns at least one solid cell, so nComp <= total —
+  // and voxelize.hpp caps total at MAX_STRUCTURAL_CELLS = 2^31−1 precisely so a cell index fits
+  // a signed 32-bit int. The ids below therefore fit int32 for exactly the reason the serial
+  // fill's do, at the same ceiling.
   const int64_t nComp = offset[nBlocks];
   std::vector<uint8_t> compHot(static_cast<size_t>(nComp), 0);
   for (std::size_t b = 0; b < nBlocks; b++)
@@ -309,21 +359,18 @@ inline bool componentKeepParallel(int64_t nx, int64_t ny, int64_t nz,
     }
     return g;
   };
-  // Block b owns [b·chunk, …), and `begin(1)` IS chunk — the one shape fact the merge needs to
-  // map an arbitrary cell back to the block that labelled it. (Irrelevant when there is only
-  // one block: there are then no cuts at all.)
-  const int64_t chunk = nBlocks > 1 ? static_cast<int64_t>(sweep.begin(1)) : (total > 0 ? total : 1);
-
   // Each cut's boundary layer is O(nx·ny) cells and there are nBlocks−1 of them, so at the
   // widths this box runs (chunk shrinks toward nx·ny) a serial scan costs as much as the fill it
   // is there to stitch — measured: it turned a 6.3× win at width 8 into 3.7× at width 20. So the
-  // SCAN rides the pool (block b takes the cut that opens it: nBlocks−1 identical work items,
-  // perfectly balanced) and emits only the DISTINCT CONSECUTIVE id pairs it sees — along a cut
-  // plane the same pair repeats for thousands of cells, so a one-entry memo collapses ~nx·ny
-  // candidates to a handful. The union-find itself then runs serially over the concatenated
-  // lists in ASCENDING BLOCK ORDER. It is order-free regardless (union-find builds the same
-  // partition from any permutation of the same edge set, and that partition is all we read), but
-  // an ordered fold keeps parallel.hpp's contract literal rather than merely satisfied.
+  // SCAN rides the pool: block b takes the cut that OPENS it, which is nBlocks−1 equal-sized
+  // work items spread over nBlocks workers — block 0 opens no cut and idles, so it is one worker
+  // short of balanced, not "perfectly balanced". It emits only the DISTINCT CONSECUTIVE id pairs
+  // it sees — along a cut plane the same pair repeats for thousands of cells, so a one-entry
+  // memo collapses ~nx·ny candidates to a handful. The union-find itself then runs serially over
+  // the concatenated lists in ASCENDING BLOCK ORDER. It is order-free regardless (union-find
+  // builds the same partition from any permutation of the same edge set, and that partition is
+  // all we read), but an ordered fold keeps parallel.hpp's contract literal rather than merely
+  // satisfied. See the file header for why this must be its OWN dispatch and not part of (2).
   std::vector<std::vector<std::pair<int32_t, int32_t>>> blockPairs(nBlocks);
   sweep.run([&](std::size_t b, std::size_t, std::size_t) {
     if (b == 0) return;  // block 0 opens no cut
@@ -334,6 +381,13 @@ inline bool componentKeepParallel(int64_t nx, int64_t ny, int64_t nz,
     // exist (the reverse ones are the same edges seen from the other end), so a ranges over
     // exactly [p−s, p) per stride — nx·ny + nx + 1 candidates, and no severed edge is missed.
     for (int dd = 1; dd < 6; dd += 2) {
+      // A dimension of extent 1 has no forward neighbour along that axis anywhere in the grid,
+      // so descriptor bit dd is never set and this stride can sever nothing. Skipping is exact,
+      // and it is what keeps a single-layer plate (nz == 1, the common thin-plate shape) from
+      // paying an nx·ny-per-cut scan that could only ever find nothing — ~nBlocks·total/2
+      // iterations of pure waste.
+      const int64_t extent = dd == 1 ? nx : (dd == 3 ? ny : nz);
+      if (extent < 2) continue;
       const int64_t s = step[dd];
       const uint8_t bit = static_cast<uint8_t>(1u << dd);
       int64_t a = p - s > 0 ? p - s : 0;
@@ -345,6 +399,13 @@ inline bool componentKeepParallel(int64_t nx, int64_t ny, int64_t nz,
         while (a >= endA) { ba++; endA += chunk; }
         const int64_t q = a + s;
         while (q >= endQ) { bq++; endQ += chunk; }
+        // ORDER MATTERS HERE, and it is safe in this order only. `q` may be OUT OF GRID
+        // (q >= total) when a sits on a +x/+y/+z boundary, and the advance above then runs bq
+        // past the last real block. That is harmless precisely because the descriptor guard
+        // below returns first: bit dd is set only when the serial fill would traverse to q, so
+        // reaching `offset[bq]` implies q is an in-grid solid cell, hence q < total and
+        // bq < nBlocks. bq tracks floor(q/chunk) monotonically for every q either way, so a
+        // skipped candidate never desynchronizes a later one.
         if ((desc[static_cast<size_t>(a)] & bit) == 0) continue;  // no traversable neighbour
         const int32_t ga =
             static_cast<int32_t>(offset[static_cast<size_t>(ba)] + lab[static_cast<size_t>(a)]);

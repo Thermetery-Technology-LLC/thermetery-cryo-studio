@@ -23,7 +23,9 @@
 //   * the per-cell Σh·A lookup the component flood fill performs ONCE PER SOLID CELL moved from
 //     an unordered_map to a dense per-cell array. Same values, filled in the same Robin-face
 //     order, so every rSum sees the identical addend sequence — but one predictable load
-//     instead of a hash probe (~2× on the flood fill at grid scale).
+//     instead of a hash probe (~2× on the flood fill at grid scale). NOTE this bullet is
+//     history: that dense array now lives in floodfill.hpp's SERIAL fill, which is the only
+//     path that still forms per-cell Σh·A at all. The fast path never builds it.
 //   * the neighbor-table/degree sweep and the value half's two O(n) elementwise loops run
 //     through parallel.hpp's fixed partition. Every one of them writes DISJOINTLY (index m owns
 //     diag[m], b[m], x0[m], deg[m], nbTable[6m..6m+5]) — no cross-index accumulation — so the
@@ -36,11 +38,12 @@
 // THE COMPONENT FLOOD FILL (perf, byte-neutral) — this list used to name it as the largest
 // deliberately-serial block, on the grounds that its rSum is one running FP sum in DFS pop
 // order and re-associating it would change the bits for negative-h inputs. That reasoning was
-// sound but over-broad, and at 33 ns/cell (60.2 ms at 1.84 M cells, ~0.95 s extrapolated to the
-// 28.8 M-cell transient grid) it was the largest single-threaded host block left in a cold
-// solve. What it actually costs is three 64-bit divisions per pop; what it actually DECIDES is
-// one bit per cell — `keep`, the component-exclusion verdict the renumbering below reads. rSum
-// itself never leaves the fill.
+// sound but over-broad, and the fill was the largest single-threaded host block left in a cold
+// solve: MEASURED 64.3 ms (34.9 ns/cell) on the 1.84 M-cell sample plate at 0.25 mm, and
+// 1267 ms (44.0 ns/cell — the rate worsens with grid size, so the earlier flat-rate estimate of
+// ~0.95 s understated it) on the 28.8 M-cell transient grid shape. What it actually costs is
+// three 64-bit divisions per pop; what it actually DECIDES is one bit per cell — `keep`, the
+// component-exclusion verdict the renumbering below reads. rSum itself never leaves the fill.
 //
 // The fill now lives in floodfill.hpp behind componentKeep(), which picks between two
 // implementations ON THE INPUT ALONE:

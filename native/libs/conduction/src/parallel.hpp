@@ -20,6 +20,21 @@
 //   * A body that performs CROSS-INDEX FLOATING-POINT ACCUMULATION (one running sum over the
 //     whole range) does NOT qualify and must stay serial: re-associating it changes the bits.
 //     Those passes are called out at their sites.
+//   * A third form, admitted 2026-08-15 with floodfill.hpp's component fill as its only current
+//     user: PARTITION-DEPENDENT INTERMEDIATES projected back through a PARTITION-INVARIANT
+//     function. The two forms above both keep every intermediate identical at every width; this
+//     one does not even try. The block-local component ids the fill assigns, how many of them
+//     there are, and which cut-crossing edges the merge sees are ALL functions of the partition
+//     and all differ at different widths. What is published is `keep`, one bit per cell, and
+//     that bit is a boolean OR over the 6-connected component the cell belongs to — a
+//     mathematical invariant of the mask that no labeling scheme can disagree about. The
+//     determinism obligation for this form is therefore stated at the OUTPUT, not the
+//     intermediates: prove the published result is invariant under the partition, and prove no
+//     partition-dependent intermediate leaks past the projection. A body claiming this form
+//     must carry that proof at its site, because — unlike the first two — it cannot be checked
+//     by inspecting the loop shape. Note also that such a body typically needs MORE THAN ONE
+//     dispatch: the moment a worker reads an index another block wrote, the read must be in a
+//     later run() call, since only the dispatch boundary provides the happens-before.
 //
 // Width comes from the same source the CPU solver uses (ThreadPool::effectiveThreadCount).
 // CRYO_HOST_THREADS overrides it, latched once — a PERFORMANCE knob only: every pass dispatched
