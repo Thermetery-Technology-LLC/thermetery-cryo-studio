@@ -4,8 +4,9 @@ Status: DESIGN, revised after the 3-lane adversarial design review (25 findings:
 8 MAJOR, 12 NOTE, 3 lanes clean on the remainder — all folded in below; v1 is superseded).
 Branch `perf/gpu-multigrid`, stacked on `perf/gpu-cheb-precond` (PR #40). GPU-only, same
 ground rules as the Chebyshev change: CPU engine untouched, zero golden moves, per-device
-byte determinism, no atomics, fixed dispatch shapes, chunk protocol K = 50 untouched, mode
-latched at construction.
+byte determinism, no atomics, fixed dispatch shapes, chunk protocol K = 50 untouched *(true
+at this design's date; R3 2026-08-15 later replaced the uniform K = 50 with the two-tier
+10/50 schedule — CG_KERNELS.md invariant 3)*, mode latched at construction.
 
 ## 1. Target and win model (qualified)
 
@@ -191,10 +192,14 @@ per application = `c·(2ν+3) + ν_c + 1`.
 *Worked instances (arithmetic corrected — the v2 draft printed "= 22 at c = 3, ν = 2, ν_c = 12",
 which is wrong: 3·(2·2+3) + 12 + 1 = 3·7 + 13 = **34**):*
 
-| shape | per application | per recorded 50-iteration chunk |
+| shape | per application | per recorded 50-iteration (coarse) chunk |
 |---|---|---|
 | design example c = 3, ν = 2, ν_c = 12 | 34 | 50·(34 + 8) = 2,100 |
 | **SHIPPED c = 2, ν = 1, ν_c = 12** (§12) | **23** | 50·(23 + 8) = **1,550** |
+
+*(R3 2026-08-15: the arena additionally records one FINE 10-iteration chunk — the same
+per-iteration sequence replayed 10×, i.e. +10·(23+8) = +310 dispatches ≈ +20% recording — for
+the two-tier schedule's fine prefix.)*
 
 The chunk figures add the 8 non-preconditioner dispatches every CG iteration records
 (`cg_stencil`, `cg_dot1_pq`, `cg_dot2`, `cg_scalar`, `cg_update_xr`, `cg_dot2`, `cg_scalar`,
@@ -397,7 +402,12 @@ for how right the answer is.
   `CRYO_GPU_PRECOND=cheb` reverts at runtime; flipping `useMg` in `makeGpuBackend` reverts at
   compile time. The recorded chunk **K = 50 → 25** follow-up is the change that would make
   headroom worth re-measuring — and note it will SHRINK cheb's 2.127× as well, since it reduces
-  everyone's over-convergence. Any future lowering of `kMgMinCoarseN` re-opens criteria (2) and
+  everyone's over-convergence. *(TAKEN, DIFFERENTLY — R3 2026-08-15: instead of a uniform
+  K = 25, the shipped change is the two-tier 10/50 schedule (CG_KERNELS.md invariant 3;
+  `CRYO_GPU_CHUNK`). The re-measure landed the GOOD way — headroom improved on every case,
+  1.276× → 1.384× on this MG-engaged row — see
+  `validation/reports/couple-gpu-parity-c7c7c83.txt`.)* Any future lowering of
+  `kMgMinCoarseN` re-opens criteria (2) and
   (3) and must re-measure both.
 
 **Also recorded (a §9 pre-flip requirement that had never been exercised):** the E9 mass term

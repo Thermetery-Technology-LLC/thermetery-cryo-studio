@@ -118,11 +118,16 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 // 2026-08-15, CG_KERNELS.md invariant 3 amendment): 10-iteration fine chunks for the first 50
 // iterations, 50-iteration coarse chunks after, so a solve that converges within 50 iterations
 // exits within 10 of its true convergence point instead of executing a full 50. GPU-only. The
-// boundary set is a strict superset of the old multiples-of-50 set, so any solve needing > 50
-// iterations is BYTE-IDENTICAL to native-0.1.2; the ≤ 50 population (warm-started probes,
-// first-chunk convergers) moves within the existing 1e-3 K / 5e-4 parity bands.
-// CRYO_GPU_CHUNK=uniform is the one-line runtime rollback. Audit-trail bump only; the CPU
-// engine and every golden are untouched; nothing regenerates.
+// boundary set is a strict superset of the old multiples-of-50 set; the PROVABLE consequence
+// is that the executed count never exceeds the pre-R3 count, and equals it (byte-identical T)
+// whenever no ADDED boundary satisfies an exit test and maxIterations > 50 — the added
+// boundaries run the same exit tests, so true fine-phase convergence (the warm-started-probe
+// population), a below-tolerance recursive-rr dip, or a non-finite trip can each legitimately
+// fire earlier (src/vk/cg_gpu.hpp enumerates them; movement stays within the existing
+// 1e-3 K / 5e-4 parity bands). maxIterations ∈ [1, 50] edge: the fine phase caps at
+// 10·ceil(max/10) instead of the old 50-overshoot — closer to the CPU per-iteration cap
+// semantics. CRYO_GPU_CHUNK=uniform is the one-line runtime rollback. Audit-trail bump only;
+// the CPU engine and every golden are untouched; nothing regenerates.
 // native-0.1.4 — plate-local solve-for PROBE warm start (R2, 2026-08-15): the simulate.cpp
 // orchestrator threads each NON-POOL probe's field into the next probe via
 // PlateSimInput::warmStart (the coupled v0.7 idiom), and the E0 uniform-h branch now consumes

@@ -383,9 +383,16 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   // "uniform" (the pre-R3 single-K=50 schedule — the rollback/A-B reference), "twotier"
   // (explicitly the compiled defaults), and "twotier:fine=F,prefix=P" (the dev sweep grammar;
   // either key may be omitted, any order, no duplicates; F in [kMinFineChunkIterations,
-  // kChunkIterations], P in [0, kMaxFinePhaseIterations]). REJECT policy: any malformed token,
-  // unknown key, duplicate, or out-of-range value rejects the WHOLE string with a loud stderr
-  // line and the compiled default — never a clamp, never partially applied.
+  // kChunkIterations] and a DIVISOR of kChunkIterations, P in [0, kMaxFinePhaseIterations]
+  // and a MULTIPLE of kChunkIterations). The divisibility rules are what keep every admitted
+  // configuration inside the boundary-SUPERSET guarantee the header states: fine=3 would skip
+  // 50/100/150 entirely, and fine=10,prefix=20 would put the coarse boundaries at 70,120,…
+  // (executed counts could then EXCEED uniform's — e.g. fine=20,prefix=100 runs 60 where
+  // uniform ran 50). REJECT policy: any malformed token, unknown key, duplicate, or
+  // out-of-range/non-divisible value rejects the WHOLE string with a loud stderr line and the
+  // compiled default — never a clamp, never partially applied. P = 0 is admitted and submits
+  // no fine chunks at all (behaviorally the uniform schedule; describe() still reports the
+  // twotier latch verbatim — the disclosure names what was LATCHED, not a normalization).
   {
     bool twoTier = true;
     int64_t fineK = kFineChunkIterations;
@@ -442,6 +449,9 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
           if (comma == std::string::npos) break;
           pos = comma + 1;
         }
+        // Boundary-superset divisibility (see the block comment above): F | 50 and 50 | P.
+        if (accepted && (kChunkIterations % f != 0 || p % kChunkIterations != 0))
+          accepted = false;
         if (accepted) {
           fineK = f;
           finePrefix = p;
@@ -455,9 +465,12 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
         // run the very schedule the operator is trying to switch away from.
         std::fprintf(stderr,
                      "[cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='%s' (accepted: uniform |"
-                     " twotier | twotier:fine=%lld..%lld,prefix=0..%lld) — using the compiled"
+                     " twotier | twotier:fine=F,prefix=P with F a divisor of %lld in"
+                     " [%lld,%lld] and P a multiple of %lld in [0,%lld]) — using the compiled"
                      " default (twotier)\n",
-                     env, static_cast<long long>(kMinFineChunkIterations),
+                     env, static_cast<long long>(kChunkIterations),
+                     static_cast<long long>(kMinFineChunkIterations),
+                     static_cast<long long>(kChunkIterations),
                      static_cast<long long>(kChunkIterations),
                      static_cast<long long>(kMaxFinePhaseIterations));
         rejectedChunkEnv = mode;
@@ -694,10 +707,13 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   // R3 two-tier schedule: the next chunk's size is a PURE FUNCTION of (iterations executed so
   // far, the construction latch) — FINE (fineK_) while it < finePrefix_, COARSE
   // (kChunkIterations) after — so the boundary set {10,20,30,40,50,100,150,…} is a strict
-  // superset of the pre-R3 multiples-of-50 set: any solve needing > finePrefix_ iterations
-  // executes exactly the pre-R3 count (byte-identical T), while a short solve exits within
-  // fineK_ of its true convergence point instead of rounding up to 50. No device data feeds
-  // the choice; the convergence EXIT below is unchanged (the deterministic rr readback).
+  // superset of the pre-R3 multiples-of-50 set. The provable consequence: the executed count
+  // never EXCEEDS the pre-R3 count, and equals it (byte-identical T) whenever no added
+  // boundary satisfies an exit test and maxIterations > 50 — the added boundaries run the
+  // SAME exit tests (convergence, non-finite trip, the maxIterations bound in the loop
+  // condition), any of which can now legitimately fire up to 40 iterations earlier (the
+  // cg_gpu.hpp header enumerates the three ways). No device data feeds the chunk choice; the
+  // convergence EXIT below is unchanged (the deterministic rr readback).
   int64_t it = 0;
   bool converged = false;
   bool nonFinite = false;
@@ -1411,7 +1427,9 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
     ctx.fn().vkEndCommandBuffer(cb);
   };
   recordChunk(ar.chunkCb, kChunkIterations);
-  if (wantFineCb) recordChunk(ar.chunkFineCb, fineK_);
+  // A coarse-recording failure already dooms the arena — skip the fine CB rather than record
+  // into a build that is about to be torn down (recordFailed keeps the FIRST reason either way).
+  if (wantFineCb && !recordFailed) recordChunk(ar.chunkFineCb, fineK_);
   if (recordFailed) {
     reason = recordReason;
     destroyArena();

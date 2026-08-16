@@ -794,9 +794,71 @@ void testFloodedWarmStartThreading() {
                 std::to_string(recCold.recs.front().rr0));
 }
 
+// R2 remediation (adversarial review): the POOL-COLD scoping pin — always built, CoolProp-free
+// (the only prior guard was one CoolProp-conditional golden with ~2x margin, and bath-kind
+// pool solve-for had no guard at all). The seam invariant it rides: on the cold-probe path
+// BOTH pool families start every forward call with a COLD conduction solve (the bootstrap —
+// flooded.cpp evalG(nullptr) / bath.cpp evalG with empty prevT) and every later solve of that
+// call is internally warm (ladder prevT, polish from the accepted field). So the number of
+// COLD records equals the number of forward calls (one slack allowed for the bath zero-flux
+// refusal, which can decline to solve at 0 W). Flipping simulate.cpp's warmStartProbes to true
+// removes the cold bootstrap from every probe after the first (flooded: sampling REPLACES the
+// bootstrap evaluation and the first ladder solve arrives warm), collapsing the cold count to
+// ~2 — un-scoping the pool paths is now a deliberate, test-visible act.
+void testPoolProbesStayCold() {
+  const std::string tag = "pool-cold";
+  {  // flooded, CHF-binding — the family the scoping measurement came from.
+    const std::optional<cryo::SatTable> table = syntheticTable();
+    cryo::PlateSimInput input = floodedInput(100);
+    input.solveFor = cryo::SolveForSpec{"die", 1250};  // junction cannot bind: CHF does
+    RecordingBackend rec;
+    const cryo::PlateSimResult r = cp::simulatePlate(input, table, &rec);
+    ct::check(r.solveForResult.has_value() && r.solveForResult->converged,
+              tag + ": flooded chf solve-for converged");
+    if (!r.solveForResult.has_value()) return;
+    const int solves = r.solveForResult->solves;
+    int cold = 0;
+    for (const auto& rr : rec.recs)
+      if (!rr.warm) cold++;
+    ct::check(solves >= 4, tag + ": flooded chain long enough to expose a flip",
+              "solves=" + std::to_string(solves));
+    ct::check(!rec.recs.empty() && !rec.recs.front().warm, tag + ": flooded first solve cold");
+    ct::check(cold == solves,
+              tag + ": every flooded forward call starts with a COLD bootstrap (probes stay cold)",
+              "cold=" + std::to_string(cold) + " solves=" + std::to_string(solves) +
+                  " records=" + std::to_string(rec.recs.size()));
+  }
+  {  // bath (nucleate pool, film-boiling family) — previously ungated entirely.
+    const std::optional<cryo::SatTable> table = nitrogenTable();
+    cryo::PlateSimInput base = bathInput();
+    base.load.sources[0].power = 40;  // nucleate regime (the bath round-trip rig)
+    const cryo::PlateSimResult fwd = cp::simulatePlate(base, table);
+    const double limit = junctionOf(fwd, "die") - 0.5;
+    cryo::PlateSimInput input = base;
+    input.solveFor = cryo::SolveForSpec{"die", limit};
+    RecordingBackend rec;
+    const cryo::PlateSimResult r = cp::simulatePlate(input, table, &rec);
+    ct::check(r.solveForResult.has_value() && r.solveForResult->converged,
+              tag + ": bath solve-for converged");
+    if (!r.solveForResult.has_value()) return;
+    const int solves = r.solveForResult->solves;
+    int cold = 0;
+    for (const auto& rr : rec.recs)
+      if (!rr.warm) cold++;
+    ct::check(solves >= 4, tag + ": bath chain long enough to expose a flip",
+              "solves=" + std::to_string(solves));
+    ct::check(!rec.recs.empty() && !rec.recs.front().warm, tag + ": bath first solve cold");
+    ct::check(cold >= solves - 1 && cold <= solves,
+              tag + ": every bath forward call starts COLD (one slack for the 0 W refusal)",
+              "cold=" + std::to_string(cold) + " solves=" + std::to_string(solves) +
+                  " records=" + std::to_string(rec.recs.size()));
+  }
+}
+
 int main() {
   testE0WarmStartThreading();
   testFloodedWarmStartThreading();
+  testPoolProbesStayCold();
   testE0Affine();
   testAffineVsBisection();
   testBadSource();

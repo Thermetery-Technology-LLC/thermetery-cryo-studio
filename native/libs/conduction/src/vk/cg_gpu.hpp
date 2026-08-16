@@ -25,13 +25,23 @@
 //     executed, COARSE chunks of kChunkIterations = 50 thereafter — so the boundary set is
 //     {10, 20, 30, 40, 50, 100, 150, …}, a strict superset of the old multiples-of-50 set.
 //     The schedule is a pure function of (executed-iteration count, the CRYO_GPU_CHUNK
-//     construction latch); it reads NO device data. Consequence: a solve needing more than 50
-//     iterations executes EXACTLY the count it did under the pre-R3 uniform schedule
-//     (byte-identical T), while a solve needing ≤ 50 now quantizes up to the next multiple of
-//     10 instead of executing a full 50 — that population's T legitimately moves within the
-//     cross-backend tolerance bands. CRYO_GPU_CHUNK=uniform latches the pre-R3 single-K=50
-//     schedule (the rollback/A-B reference, the CRYO_GPU_PRECOND=cheb precedent). The SOLUTION
-//     gate is toleranced (|ΔT|∞, Rjc); the iteration count is report-only for the GPU path.
+//     construction latch); it reads NO device data. Consequence (the PROVABLE form): the
+//     executed count NEVER EXCEEDS the pre-R3 count, and EQUALS it — byte-identical T —
+//     whenever no ADDED boundary (10..40) satisfies an exit test and maxIterations > 50. The
+//     added boundaries run the same exit tests the old ones did, so a solve can legitimately
+//     leave earlier than it used to in three ways: (i) the common case, true convergence
+//     within the fine phase (the warm-started-probe population — its T moves within the
+//     cross-backend tolerance bands); (ii) a BELOW-TOLERANCE DIP of the recursive chunk rr at
+//     an added boundary (CG's recursive residual is not monotone; such an exit reports ok with
+//     the honest true residual possibly above tolerance, exactly as a dip at an old boundary
+//     always could); (iii) non-finite breakdown now detected at the first fine boundary
+//     instead of iteration 50. EDGE: maxIterations ∈ [1, 50] caps the fine phase at
+//     10·ceil(max/10) instead of the old single 50-chunk overshoot, so a run that previously
+//     converged inside its cap overshoot can now honestly report ok=false at the cap — closer
+//     to the CPU engine's per-iteration cap semantics; documented, not special-cased.
+//     CRYO_GPU_CHUNK=uniform latches the pre-R3 single-K=50 schedule (the rollback/A-B
+//     reference, the CRYO_GPU_PRECOND=cheb precedent). The SOLUTION gate is toleranced
+//     (|ΔT|∞, Rjc); the iteration count is report-only for the GPU path.
 //   * sol.residual is the HONEST true residual ‖b−A·x‖/‖b‖ from cg_true_residual (contract
 //     "final" step), not the recursive CG residual the CPU engine reports. Both satisfy the
 //     tolerance at convergence.
@@ -74,9 +84,13 @@ namespace vk {
 // improvement pins and the uniform rollback schedule are stated in. kFineChunkIterations is
 // the FINE chunk used while fewer than kFinePhaseIterations iterations have executed; both are
 // compiled defaults of the CRYO_GPU_CHUNK construction latch (grammar in makeGpuBackend). The
-// kMax* bounds cap the dev grammar exactly as kChebMaxDegree/kMgMaxNuC cap theirs — a fine
-// chunk larger than the coarse chunk or a prefix past 1000 iterations is a rejected latch,
-// never a clamp.
+// kMin/kMax bounds cap the dev grammar exactly as kChebMaxDegree/kMgMaxNuC cap theirs, and the
+// grammar ADDITIONALLY requires fine | kChunkIterations and prefix ≡ 0 (mod kChunkIterations)
+// — the divisibility pair that keeps every admitted configuration inside the boundary-superset
+// guarantee (a non-divisor fine skips the old boundaries; a prefix that is not a multiple of
+// 50 offsets every coarse boundary after it, and can even RAISE the executed count above
+// uniform's). Anything else is a rejected latch, never a clamp. The compiled defaults satisfy
+// both by construction (10 | 50, 50 ≡ 0).
 inline constexpr int64_t kChunkIterations = 50;
 inline constexpr int64_t kFineChunkIterations = 10;
 inline constexpr int64_t kFinePhaseIterations = 50;
@@ -125,11 +139,14 @@ struct GpuSolveStats {
   int64_t chunks{0};             ///< chunks submitted (excludes init/final passes).
   int64_t iterations{0};         ///< chunk-quantized iteration count (== Σ chunkIters).
   std::vector<double> chunkMs;   ///< GPU milliseconds per chunk, submission order.
-  /// Iterations per submitted chunk, submission order — ALWAYS filled (unlike chunkMs, which
-  /// needs timestamp support), size() == chunks. Under the default two-tier schedule the
-  /// entries are kFineChunkIterations for the fine prefix and kChunkIterations after it; under
-  /// CRYO_GPU_CHUNK=uniform every entry is kChunkIterations. The perf gate divides each
-  /// chunk's measured ms by ITS OWN entry here, never by a global constant.
+  /// Iterations per submitted chunk, submission order — ALWAYS filled, size() == chunks.
+  /// Under the default two-tier schedule the entries are kFineChunkIterations for the fine
+  /// prefix and kChunkIterations after it; under CRYO_GPU_CHUNK=uniform every entry is
+  /// kChunkIterations. NOT index-parallel with chunkMs in general: chunkMs is empty on queues
+  /// without timestamp support and silently SKIPS any chunk whose query readback fails
+  /// mid-solve, so chunkMs.size() <= chunkIters.size() and a consumer pairing them (the perf
+  /// gate divides each chunk's ms by its own iteration count) must treat equal sizes as the
+  /// precondition, not an invariant.
   std::vector<int64_t> chunkIters;
   /// Non-empty ⇔ the SOLVE succeeded but the device-to-device copy publishing lastField()
   /// failed (allocation/begin/submit — e.g. VRAM pressure from a coexisting windowed device),

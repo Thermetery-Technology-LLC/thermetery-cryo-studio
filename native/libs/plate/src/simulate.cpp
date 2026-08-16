@@ -574,15 +574,23 @@ cryo::PlateSimResult simulatePlate(
   // One working copy; probes mutate only the designated rect's power (the forward solve never
   // mutates its input). Probe solves run with NO progress; only the final solve reports it.
   cryo::PlateSimInput work = input;
+  // R2 hardening: the controller OWNS work.warmStart from here on. No production caller passes
+  // warmStart together with solveFor (warmStart is runtime-only, assembled by the solve-for
+  // orchestrators themselves), but a hypothetical one would otherwise leak its stale field
+  // into every pool-mode probe and into the pre-warmField probes, while notConverged() —
+  // which replays the pristine `input` — would NOT see it. Clearing at entry closes that
+  // asymmetry: probes/finish start from a field this controller captured or nothing.
+  work.warmStart.reset();
   int solves = 0;
   // R2 (2026-08-15, native-0.1.4) — PROBE warm start, the coupled controller's v0.7 idiom
   // (libs/coupled/src/coupled.cpp keepWarm): each probe starts from the MOST RECENT solved
   // field (f32 published T widened to f64 — the PlateWarmStart "approximate by design"
   // contract), captured after every probe with no assumption about probe order or count (the
   // R1 probe-reduction arc composes freely). Consumed by the E0 uniform-h branch; ignored by
-  // bath/TEC/E1/sp/sc (they own their internal warm chains). A refusal result (empty T) leaves
-  // the previous field in place — a guess is never worse for being one probe stale. NATIVE-ONLY
-  // divergence from the web twin (index.ts probes stay cold; 2026-08-04 open-core policy).
+  // bath/TEC/E1/sp/sc (they own their internal warm chains). An EMPTY-shaped refusal result
+  // leaves the previous field in place — a guess is never worse for being one probe stale
+  // (the full-length all-NaN refusal shape is covered below keepWarm). NATIVE-ONLY divergence
+  // from the web twin (index.ts probes stay cold; 2026-08-04 open-core policy).
   //
   // NON-POOL PROBES ONLY (measured, 2026-08-15): a warm-started FLOODED probe changes which
   // Picard iterate clears the closure's 0.05 K wall tolerance, so the probe's Tj/chfRatio move
@@ -594,6 +602,12 @@ cryo::PlateSimResult simulatePlate(
   // pool paths were never the profiled bottleneck (the cold-probe fingerprint is the E0
   // branch); the production flooded solve-for route is the coupled module, which owns its own
   // warm start.
+  //
+  // keepWarm's empty-T guard covers the EMPTY-shaped refusals (emptyResult); the OTHER refusal
+  // shape — gridResult's full-length all-NaN field — is deliberately allowed through: an
+  // all-NaN warm start is harmless because assembly overlays initialT per cell only where the
+  // entry is finite (assemble.cpp), so it degrades to the cold constant guess, and the next
+  // successful probe overwrites it.
   std::optional<std::vector<double>> warmField;
   const auto keepWarm = [&](const cryo::PlateSimResult& r) {
     if (!r.T.empty()) warmField = std::vector<double>(r.T.begin(), r.T.end());

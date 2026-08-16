@@ -18,10 +18,23 @@ perf 0.5mm (230k cells): GPU 3.85 s, CPU 4.77 s (gate: GPU <=25s, GPU not slower
 #   couple-sample-plate-synthetic   5.694e-04 K (1.756x)        2.540e-04 K (3.937x)
 #   0.5mm-synthetic (MG-ENGAGED)    7.840e-04 K (1.276x)        7.225e-04 K (1.384x)
 #
-# Headroom IMPROVED on every case: the f16325e diagnosis said the series ordered by
-# OVER-CONVERGENCE, and removing surplus iterations here happened to land the (internally
-# warm-started) ladder rungs closer to the CPU fixed-point trajectory rather than farther. The
-# armed fallback ladder (fine=25 -> prefix trim -> uniform default) was NOT taken; the compiled
-# default is fine=10/prefix=50. No gate widened; the 0.5mm block's permanent assertions (3a)
-# all pass. Rollback remains one line: CRYO_GPU_CHUNK=uniform (schedule), CRYO_GPU_PRECOND=cheb
+# Headroom IMPROVED on every case at the shipped fine=10. The armed fallback ladder
+# (fine=25 -> prefix trim -> uniform default) was NOT taken; the compiled default is
+# fine=10/prefix=50. No gate widened; the 0.5mm block's permanent assertions (3a) all pass.
+# Rollback remains one line: CRYO_GPU_CHUNK=uniform (schedule), CRYO_GPU_PRECOND=cheb
 # (preconditioner) — the two latches compose.
+#
+# WHAT THE IMPROVEMENT IS AND IS NOT (remediation re-measure, 2026-08-15): a fine=25
+# intermediate point was run to test the "less over-convergence -> closer to CPU" reading:
+#
+#   case                            uniform (K=50)        fine=25               fine=10 (shipped)
+#   couple-sample-plate-r134a       2.783e-04 (3.594x)    2.856e-04 (3.502x)    2.185e-04 (4.576x)
+#   couple-sample-plate-synthetic   5.694e-04 (1.756x)    5.810e-04 (1.721x)    2.540e-04 (3.937x)
+#   0.5mm-synthetic (MG-ENGAGED)    7.840e-04 (1.276x)    7.800e-04 (1.282x)    7.225e-04 (1.384x)
+#
+# The series is NOT monotone in exit resolution — fine=25 sits at (or slightly below) uniform
+# on two of three cases. So the fine=10 improvement is a property of WHICH iterate each ladder
+# rung happens to exit on under that particular boundary set, not a general
+# "finer-resolution-is-closer" mechanism. The improvement is recorded as a measured fact of
+# the shipped configuration, with no mechanism claim; the binding fact remains the 1e-3 K gate
+# itself, which every configuration above passes.

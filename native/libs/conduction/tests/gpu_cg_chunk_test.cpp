@@ -11,19 +11,29 @@
 //       so it executes EXACTLY the pre-R3 count (150) with chunkIters {10,10,10,10,10,50,50},
 //       and its T[] is byte-identical to the same solve under CRYO_GPU_CHUNK=uniform (which
 //       executes {50,50,50}) — the schedule cannot move any solve that needs > 50 iterations.
-//   (2) FINE-EXIT RESOLUTION: a warm-started resume (initialT = the 1e-8 solution, same
-//       tolerance) exits within ONE fine chunk (iterations ≤ 10) instead of the 50 the uniform
-//       schedule pays — asserted against the uniform latch on the identical warm problem.
+//   (1b) shared-boundary VALUE equality: the surviving boundaries carry the same iterate, so
+//       the recorded residuals match BIT-FOR-BIT against the uniform run — the byte half of
+//       boundary preservation, not just the counts.
+//   (2) FINE-EXIT RESOLUTION, two rigs: (a) a warm resume from the CONVERGED 1e-8 field
+//       (legitimately exits at the guess — the pre-loop path); (b) the NON-VACUOUS pin: a
+//       deterministic integer-hash PERTURBATION of that field pushes rr0 back above tolerance,
+//       and the resume must then converge INSIDE the fine phase (0 < iterations < 50) while
+//       the uniform latch pays exactly one full coarse chunk on the identical problem.
 //   (3) rr0 NO LONGER FROZEN: the warm solve's residualHistory[0] is strictly below the cold
 //       solve's (the profiling fingerprint R2 exists to kill, pinned at the engine level).
 //   (4) WARM-START EFFECTIVENESS across a tolerance tightening: resuming a 1e-10 solve from
 //       the 1e-8 field costs strictly fewer iterations than the cold 1e-10 solve.
 //   (5) per-device byte determinism: the warm two-tier solve reruns bit-identically
 //       (T[] + residualHistory + iteration count), and chunkIters sums to iterations.
-//   (6) the dev grammar drives the schedule: twotier:fine=25,prefix=100 executes {25,25} on
-//       the warm resume; describe() discloses every latch (default, uniform, dev grammar).
-//   (7) REJECT-policy fuzz over malformed CRYO_GPU_CHUNK strings — "(ignored …)" disclosure +
-//       an intact compiled default, never a clamp or partial application.
+//   (6) the dev grammar drives the schedule: twotier:fine=25,prefix=100 solves the cold rig
+//       with chunk shape {25,25,25,25,50} and byte-identical T (its boundary set is also a
+//       superset at the 150-iteration exit); describe() discloses every latch, and the edge
+//       values the divisibility rules admit (fine=50, prefix=0, fine=2/prefix=1000) are
+//       acceptance-pinned.
+//   (7) REJECT-policy fuzz over malformed CRYO_GPU_CHUNK strings — including the
+//       superset-breaking divisibility violations (fine=3; fine=20,prefix=100; prefix=20) —
+//       "(ignored …)" disclosure + an intact compiled default, never a clamp or partial
+//       application.
 //   (8) cross-process latch inheritance: a child re-execution with CRYO_GPU_CHUNK=uniform in
 //       its environment constructs a backend whose describe() says so (the NON-default value —
 //       the mg-test 5b precedent: the default cannot prove the environment crossed).
@@ -254,6 +264,17 @@ int main(int argc, char** argv) {
   check(coldT.residualHistory.size() == coldSt.chunkIters.size() + 1,
         "residualHistory = init + one entry per chunk",
         std::to_string(coldT.residualHistory.size()));
+  // (1b) shared-boundary VALUE equality: entries at {init, 50, 100, 150} are computed from
+  // the same iterate under both schedules — bit-equal doubles, the byte half of preservation.
+  check(coldU.residualHistory.size() == 4, "uniform history = init + 3 chunks",
+        std::to_string(coldU.residualHistory.size()));
+  if (coldT.residualHistory.size() == 8 && coldU.residualHistory.size() == 4) {
+    check(coldT.residualHistory[0] == coldU.residualHistory[0] &&
+              coldT.residualHistory[5] == coldU.residualHistory[1] &&
+              coldT.residualHistory[6] == coldU.residualHistory[2] &&
+              coldT.residualHistory[7] == coldU.residualHistory[3],
+          "residualHistory bit-equal at the shared boundaries {init, 50, 100, 150}");
+  }
 
   // (2)+(3) fine-exit resolution + rr0 no longer frozen: warm resume at the SAME tolerance.
   ConductionProblem warm8 = prob8;
@@ -270,6 +291,9 @@ int main(int argc, char** argv) {
   check(warmT.iterations <= vk::kFineChunkIterations,
         "warm resume exits within ONE fine chunk under two-tier",
         std::to_string(warmT.iterations));
+  // On this rig the 150-boundary exit lands FAR below 1e-8, so the resume converges AT THE
+  // GUESS under both schedules (iterations 0 — the pre-loop exit; the || covers a driver whose
+  // rr lands within an ulp of the boundary). The STRICT fine-boundary pins live in (2b/2c).
   check(warmU.iterations == 0 || warmU.iterations == vk::kChunkIterations,
         "uniform warm resume pays the full coarse quantum (or converges at the guess)",
         std::to_string(warmU.iterations));
@@ -277,6 +301,46 @@ int main(int argc, char** argv) {
         "warm rr0 strictly below the cold rr0 (no longer frozen)",
         std::to_string(warmT.residualHistory[0]) + " vs " +
             std::to_string(coldT.residualHistory[0]));
+
+  // (2c) CONVERGENCE EXIT AT A FINE BOUNDARY — the non-vacuous pin. A deterministic
+  // integer-hash perturbation (Knuth multiplicative, no <random> anywhere near the solver
+  // sources) pushes the converged field's rr0 back above tolerance by a calibrated amount, so
+  // the resume does REAL work and must exit inside the fine phase; the uniform latch on the
+  // identical problem pays exactly one full coarse chunk (no converge-at-guess escape: rr0 >
+  // tol is asserted first).
+  {
+    std::vector<double> pert = coldT.T;  // full grid; NaN void entries preserved (assembly skips)
+    for (std::size_t i = 0; i < pert.size(); ++i) {
+      if (std::isfinite(pert[i])) {
+        // Magnitude calibrated so rr0 lands decades above tolerance yet the resume converges
+        // comfortably inside the 50-iteration fine phase (~30 needed at the Chebyshev rate of
+        // roughly 20 iterations/decade on this rig; measured counts in the commit message).
+        const double noise =
+            static_cast<double>((static_cast<uint32_t>(i) * 2654435761u) % 1024u) / 1024.0 - 0.5;
+        pert[i] += 2e-7 * noise;
+      }
+    }
+    ConductionProblem warmPert = prob8;
+    warmPert.initialT = std::make_shared<const std::vector<double>>(std::move(pert));
+    const ConductionSolution wp = def->solve(warmPert, 0);
+    const vk::GpuSolveStats wpSt = def->lastStats();
+    const ConductionSolution wpU = uni->solve(warmPert, 0);
+    std::printf("[gpu] chunk: perturbed resume twotier=%lld iters (chunks %s, rr0=%.3e) "
+                "uniform=%lld iters\n",
+                static_cast<long long>(wp.iterations), itersOf(wpSt).c_str(),
+                wp.residualHistory.empty() ? -1.0 : wp.residualHistory[0],
+                static_cast<long long>(wpU.iterations));
+    check(wp.ok && wpU.ok, "perturbed resumes converge", wp.error + wpU.error);
+    check(!wp.residualHistory.empty() && wp.residualHistory[0] > prob8.tolerance,
+          "perturbed rr0 above tolerance (the resume does real work)",
+          wp.residualHistory.empty() ? "empty" : std::to_string(wp.residualHistory[0]));
+    check(wp.iterations > 0 && wp.iterations < vk::kChunkIterations,
+          "perturbed resume converges INSIDE the fine phase (0 < iters < 50)",
+          std::to_string(wp.iterations));
+    check(wpU.iterations == vk::kChunkIterations,
+          "uniform pays exactly one full coarse chunk on the identical resume",
+          std::to_string(wpU.iterations));
+  }
 
   // (2b) SCHEDULE MECHANICS with zero convergence dependence: tolerance 0 (unreachable) and
   //      maxIterations 30 forces the loop to run to the cap — two-tier must submit exactly
@@ -350,13 +414,37 @@ int main(int argc, char** argv) {
           "dev-grammar cold T[] byte-identical (boundary superset at 150)");
   }
 
+  // (6b) divisibility-edge ACCEPTANCE pins: the values the grammar admits at its bounds must
+  // construct with the exact latch disclosed and no reject note — a future tightening that
+  // silently drops them fails here, not in a sweep.
+  {
+    const struct {
+      const char* mode;
+      const char* want;
+    } kAccept[] = {{"twotier:fine=50", "[chunk=twotier f=50 p=50]"},
+                   {"twotier:prefix=0", "[chunk=twotier f=10 p=0]"},
+                   {"twotier:fine=2,prefix=1000", "[chunk=twotier f=2 p=1000]"}};
+    for (const auto& a : kAccept) {
+      std::unique_ptr<vk::GpuBackend> be = makeWithChunk(a.mode);
+      const std::string d = be->describe();
+      check(d.find(a.want) != std::string::npos,
+            std::string("accepted latch '") + a.mode + "' disclosed verbatim", d);
+      check(d.find("(ignored CRYO_GPU_CHUNK=") == std::string::npos,
+            std::string("accepted latch '") + a.mode + "' carries no reject note", d);
+    }
+  }
+
   // (7) latch fuzz — the REJECT policy is a contract, so it is gated, not just documented.
+  // The last three are the boundary-superset DIVISIBILITY violations: fine=3 skips every old
+  // boundary; fine=20,prefix=100 can EXECUTE MORE than uniform (60 where uniform ran 50);
+  // prefix=20 shifts every coarse boundary off the multiples of 50.
   {
     const char* kBadLatches[] = {"twotier:",           "twotier:fine=1",
                                  "twotier:fine=60",    "twotier:prefix=1001",
                                  "twotier:fine=10,fine=10", "twotier:bogus=1",
                                  "twotier:fine=10,",   "TWOTIER",
-                                 "uniform "};
+                                 "uniform ",           "twotier:fine=3",
+                                 "twotier:fine=20,prefix=100", "twotier:prefix=20"};
     for (const char* bad : kBadLatches) {
       std::unique_ptr<vk::GpuBackend> be = makeWithChunk(bad);
       const std::string d = be->describe();
