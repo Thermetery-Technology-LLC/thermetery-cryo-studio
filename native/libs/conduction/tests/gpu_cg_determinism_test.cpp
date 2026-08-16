@@ -125,6 +125,14 @@ int runChild(const char* outPath) {
     std::fprintf(stderr, "child: GPU solve failed: %s\n", sol.error.c_str());
     return 1;
   }
+  // On-device check (mirrors the gpu_cg_mg_test child): a transient device hiccup degrades the
+  // solve to the CPU engine and the dumped CPU bytes would masquerade as a determinism
+  // violation. A degraded child is an infra failure, not a sample.
+  if (!gpu->fallbackReason().empty()) {
+    std::fprintf(stderr, "child: solve degraded to CPU (%s) — not a determinism sample\n",
+                 gpu->fallbackReason().c_str());
+    return 1;
+  }
   std::ofstream f(outPath, std::ios::binary);
   if (!f.is_open()) {
     std::fprintf(stderr, "child: cannot open %s\n", outPath);
