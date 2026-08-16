@@ -461,14 +461,20 @@ int main(int argc, char** argv) {
   }
 
   // (8) R5 MG HIERARCHY CACHE (docs/design/gpu-multigrid-preconditioner.md §6). buildMgHierarchy
-  // measured 78.7 ms at coupled-benchmark scale (1,484,800 active cells) and is a PURE function
-  // of the topology alone (mg_hierarchy.hpp) — it must not re-run just because DeviceArena was
-  // torn down for a reason unrelated to the topology (a solve-time device failure, a buffer-
-  // allocation failure — destroyArena()'s callers list both). A fresh, dedicated backend keeps
-  // this block independent of the arena/topology history the earlier sections left behind.
-  // mgHierarchyBuildCount() is diagnostic-only (never touches the iterate sequence, the recorded
-  // command buffers, or any device state) and counts actual buildMgHierarchy() calls, so "reused"
-  // vs "rebuilt" is observed directly instead of timed.
+  // measured 79.02 ms median (10 reps, standalone -O3 harness against this exact function) at
+  // n=1,481,040 — sized to reproduce the original profiling point (1,484,800 active cells; that
+  // figure came from an ad hoc, never-committed fixture, so it is not independently reproducible
+  // — cite the harness figure instead) — and is a PURE function of the topology alone
+  // (mg_hierarchy.hpp): it must not re-run just because DeviceArena was torn down for a reason
+  // unrelated to the topology (a solve-time device failure, a buffer-allocation failure —
+  // destroyArena()'s callers list both). A fresh, dedicated backend keeps this block independent
+  // of the arena/topology history the earlier sections left behind. mgHierarchyBuildCount() is
+  // diagnostic-only (never touches the iterate sequence, the recorded command buffers, or any
+  // device state) and counts actual buildMgHierarchy() calls, so "reused" vs "rebuilt" is
+  // observed directly instead of timed. This cache does NOT guarantee every topology-cache hit
+  // is a hierarchy-cache hit (cg_gpu.hpp's mgHierarchyCache_ documents two rare, byte-neutral
+  // exceptions) — the checks below pin the common case and the eviction case, not that stronger
+  // claim.
   {
     std::unique_ptr<vk::GpuBackend> cache = makeWithPrecond("mg");
     const ConductionSolution fresh = cache->solve(prob, 0);
@@ -509,9 +515,103 @@ int main(int argc, char** argv) {
     check(cache->mgHierarchyBuildCount() == 2,
           "a genuinely different topology rebuilds the hierarchy",
           std::to_string(cache->mgHierarchyBuildCount()));
-    std::printf("[gpu] mg hierarchy cache: builds=%lld over 3 solves (fresh, post-teardown hit, "
-                "different topology)\n",
+
+    // EVICTION WITNESS (adversarial review NIT): the cache is single-entry (mirrors
+    // AssemblyCache), so the tinySlab() detour above didn't just build ITS OWN hierarchy — it
+    // evicted `prob`'s. Returning to `prob` is a topology-cache HIT in asmCache_ (single-entry
+    // there too, but tinySlab evicted it just the same, so this is actually a topology-cache
+    // MISS as well — AssemblyCache rebuilds a fresh AssemblyTopology, a fresh nbTable pointer)
+    // — either way the hierarchy cache is keyed on that (possibly new) pointer and was left
+    // tagged to tinySlab's, so this is a hierarchy-cache MISS: build count goes to 3, not back
+    // to a hit. This is the same single-entry-eviction shape as finding 2(a) in the review
+    // (an uncacheable interleave evicting a cacheable entry) — cheaper to demonstrate here with
+    // two ordinary, cacheable topologies.
+    const ConductionSolution again = cache->solve(prob, 0);
+    check(again.ok, "re-solving the original topology after the detour succeeds", again.error);
+    check(cache->mgHierarchyBuildCount() == 3,
+          "single-entry cache: the tinySlab detour evicted prob's hierarchy, so returning to "
+          "prob rebuilds a third time",
+          std::to_string(cache->mgHierarchyBuildCount()));
+    check(bytesEqual(fresh.T, again.T, "re-solve after eviction T[]"),
+          "rebuilt-after-eviction resolve of the original topology is still byte-identical to "
+          "the very first solve");
+
+    std::printf("[gpu] mg hierarchy cache: builds=%lld over 4 solves (fresh, post-teardown hit, "
+                "different topology, evicted re-solve)\n",
                 static_cast<long long>(cache->mgHierarchyBuildCount()));
+  }
+
+  // (9) NON-MG LATCHES NEVER TOUCH THE CACHE (adversarial review NIT). useMg_ is false for
+  // cheb/jacobi, so ensureArena()'s entire `if (useMg_)` block — including the cache check —
+  // never runs; mgHierarchyBuildCount() must stay 0 no matter how many times such a backend
+  // solves, including across an arena teardown (there is no hierarchy for a teardown to threaten
+  // here, but the count should be inert regardless of WHY the arena rebuilds).
+  {
+    std::unique_ptr<vk::GpuBackend> chebOnly = makeWithPrecond("cheb");
+    const ConductionSolution c1 = chebOnly->solve(prob, 0);
+    check(c1.ok && chebOnly->fallbackReason().empty(), "cheb-latched solve ran on device",
+          chebOnly->fallbackReason() + c1.error);
+    check(chebOnly->mgHierarchyBuildCount() == 0,
+          "cheb latch: mgHierarchyBuildCount stays 0 after the first solve",
+          std::to_string(chebOnly->mgHierarchyBuildCount()));
+    chebOnly->forceArenaTeardownForTest();
+    const ConductionSolution c2 = chebOnly->solve(prob, 0);
+    check(c2.ok && chebOnly->fallbackReason().empty(),
+          "cheb-latched post-teardown resolve ran on device",
+          chebOnly->fallbackReason() + c2.error);
+    check(chebOnly->mgHierarchyBuildCount() == 0,
+          "cheb latch: mgHierarchyBuildCount stays 0 even after an arena teardown+rebuild",
+          std::to_string(chebOnly->mgHierarchyBuildCount()));
+
+    std::unique_ptr<vk::GpuBackend> jacobiOnly = makeWithPrecond("jacobi");
+    const ConductionSolution j1 = jacobiOnly->solve(prob, 0);
+    check(j1.ok && jacobiOnly->fallbackReason().empty(), "jacobi-latched solve ran on device",
+          jacobiOnly->fallbackReason() + j1.error);
+    check(jacobiOnly->mgHierarchyBuildCount() == 0, "jacobi latch: mgHierarchyBuildCount stays 0",
+          std::to_string(jacobiOnly->mgHierarchyBuildCount()));
+  }
+
+  // (10) TEARDOWN-THEN-HIT ON THE DEGENERATE TOPOLOGY (adversarial review NIT): section (8)
+  // only exercised a teardown+hit replay on a NON-degenerate (c=2) hierarchy. The degenerate
+  // path (c=0, a single level, ar.mgActive false) is a distinct shape — no pools, no coarse
+  // levels — and the cache stores and replays it exactly the same way: buildMgHierarchy() still
+  // runs once, still gets cached, and a post-teardown resolve should still be a cache hit
+  // (build count unchanged) reproducing the identical degenerate solve.
+  {
+    const ConductionProblem tiny = tinySlab();
+    std::unique_ptr<vk::GpuBackend> deg = makeWithPrecond("mg");
+    const ConductionSolution degFresh = deg->solve(tiny, 0);
+    check(degFresh.ok && deg->fallbackReason().empty(), "degenerate cache-test solve ran on device",
+          deg->fallbackReason() + degFresh.error);
+    check(deg->mgHierarchyBuildCount() == 1,
+          "degenerate topology: first solve builds the (1-level) hierarchy once",
+          std::to_string(deg->mgHierarchyBuildCount()));
+    check(deg->describe().find("degenerate") != std::string::npos,
+          "degenerate cache-test backend discloses degeneracy", deg->describe());
+
+    deg->forceArenaTeardownForTest();
+    const ConductionSolution degHit = deg->solve(tiny, 0);
+    check(degHit.ok && deg->fallbackReason().empty(),
+          "degenerate post-teardown same-topology solve still runs on device",
+          deg->fallbackReason() + degHit.error);
+    check(deg->mgHierarchyBuildCount() == 1,
+          "degenerate topology: post-teardown resolve reuses the cached 1-level hierarchy (no "
+          "rebuild)",
+          std::to_string(deg->mgHierarchyBuildCount()));
+    check(bytesEqual(degFresh.T, degHit.T, "degenerate hit-path T[]"),
+          "degenerate hit-path solve is byte-identical to the degenerate fresh-build solve");
+    check(bytesEqual(degFresh.residualHistory, degHit.residualHistory,
+                     "degenerate hit-path residualHistory"),
+          "degenerate hit-path residualHistory byte-identical to the fresh-build solve");
+    check(degFresh.iterations == degHit.iterations,
+          "degenerate hit-path iteration count identical");
+    const vk::GpuSolveStats& degHitSt = deg->lastStats();
+    check(degHitSt.mgLevels == 0 && degHitSt.mgLevelN.empty(),
+          "degenerate hit-path still reports no coarse levels (c=0 replayed correctly)",
+          "mgLevels=" + std::to_string(degHitSt.mgLevels));
+    check(deg->describe().find("degenerate") != std::string::npos,
+          "degenerate cache-test backend still discloses degeneracy after the hit-path resolve",
+          deg->describe());
   }
 
   return exitCode();

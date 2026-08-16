@@ -680,24 +680,36 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   // mgMinCoarseN_, mgLevelCap_) — see mg_hierarchy.hpp — and mgMinCoarseN_/mgLevelCap_ are
   // latched at construction, so A.nbTable's identity alone is a sound key (mirrors
   // DeviceArena::topoTag's own identity check above). A hit means SOME earlier arena of this
-  // exact topology already paid the ~79 ms build cost and this rebuild — triggered by a reason
-  // that had nothing to do with the topology (a solve-time device failure, an allocation
-  // failure) — does not have to pay it again. A miss (genuinely new topology, or the first
-  // arena ever) builds and refreshes the cache. Either way ar.mgHierarchy ends up holding the
-  // identical bytes a fresh build would have produced, so nothing downstream (recording,
-  // descriptor writes, the topology upload) can tell which path ran. c = 0 is the DEGENERATE
-  // case: no pools, no descriptor writes for bindings 11..20, and recordPrecondApply falls back
-  // to the plain Chebyshev apply at the compiled defaults.
+  // exact topology already paid the ~79 ms build cost (measured harness figure — see
+  // mgHierarchyCache_'s doc comment in cg_gpu.hpp) and this rebuild — triggered by a reason that
+  // had nothing to do with the topology (a solve-time device failure, an allocation failure) —
+  // does not have to pay it again. cg_gpu.hpp's cache comment covers the PRECISE guarantee (a
+  // topology hit does not always imply a hierarchy hit — two rare, byte-neutral exceptions) and
+  // the memory this cache retains. A miss (genuinely new topology, or the first arena ever)
+  // builds and refreshes the cache. Either way ar.mgHierarchy ends up holding the identical
+  // bytes a fresh build would have produced, so nothing downstream (recording, descriptor
+  // writes, the topology upload) can tell which path ran. c = 0 is the DEGENERATE case: no
+  // pools, no descriptor writes for bindings 11..20, and recordPrecondApply falls back to the
+  // plain Chebyshev apply at the compiled defaults.
   if (useMg_) {
     if (mgHierarchyCache_ && mgHierarchyTag_ == A.nbTable && mgHierarchyTagN_ == A.n) {
       ar.mgHierarchy = *mgHierarchyCache_;  // cache hit — copy, no recompute
     } else {
       ar.mgHierarchy = buildMgHierarchy(problem.nx, problem.ny, problem.nz, *A.active,
                                         *A.nbTable, A.n, mgMinCoarseN_, mgLevelCap_);
+      mgHierarchyBuilds_++;
+      // Populate the CACHE before retagging (adversarial review, exception-ordering): the
+      // make_shared deep-copy below is the only step here that can throw (bad_alloc). Doing it
+      // FIRST and only touching mgHierarchyTag_/mgHierarchyTagN_ after it succeeds means a throw
+      // leaves the cache exactly as it was — still correctly tagged to whatever it held before —
+      // instead of retagged to THIS topology while still holding a DIFFERENT one's bytes (which
+      // would silently mis-serve a same-n different-topology hit, or degrade every later hit
+      // for an unrelated reason). mgHierarchyTag_/mgHierarchyTagN_ are a shared_ptr copy and an
+      // int64 store — both noexcept — so nothing between them and the assignment above can
+      // throw.
+      mgHierarchyCache_ = std::make_shared<const MgHierarchy>(ar.mgHierarchy);
       mgHierarchyTag_ = A.nbTable;
       mgHierarchyTagN_ = A.n;
-      mgHierarchyCache_ = std::make_shared<const MgHierarchy>(ar.mgHierarchy);
-      mgHierarchyBuilds_++;
     }
     ar.mgActive = ar.mgHierarchy.levels.size() >= 2;
     // DEGENERATE disclosure (design §2): describe() is built at construction and cannot know
@@ -717,9 +729,18 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   if (ar.mgActive) {
     const std::vector<MgLevel>& lv = ar.mgHierarchy.levels;
     const int c = static_cast<int>(lv.size()) - 1;
-    if (lv[0].n != n) {  // the hierarchy's fine level IS the assembled system
-      reason = "internal error: multigrid level 0 has n=" + std::to_string(lv[0].n) +
-               ", assembled system has n=" + std::to_string(n);
+    // The hierarchy's fine level IS the assembled system — n AND dims. Runs identically on the
+    // cache-hit and freshly-built paths (free hardening, adversarial review NIT: a hit trusts
+    // mgHierarchyTagN_ == A.n before ever copying, so lv[0].n mismatching here would already be
+    // an internal-consistency bug rather than a cache-key gap — this guard catches it either way
+    // without caring which path populated ar.mgHierarchy).
+    if (lv[0].n != n || lv[0].nx != problem.nx || lv[0].ny != problem.ny ||
+        lv[0].nz != problem.nz) {
+      reason = "internal error: multigrid level 0 is n=" + std::to_string(lv[0].n) + " dims=" +
+               std::to_string(lv[0].nx) + "x" + std::to_string(lv[0].ny) + "x" +
+               std::to_string(lv[0].nz) + ", assembled system is n=" + std::to_string(n) +
+               " dims=" + std::to_string(problem.nx) + "x" + std::to_string(problem.ny) + "x" +
+               std::to_string(problem.nz);
       destroyArena();
       return false;
     }

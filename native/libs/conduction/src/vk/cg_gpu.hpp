@@ -248,21 +248,52 @@ class GpuBackend final : public ConductionBackend {
   bool arenaFreshlyBuilt_{false};  ///< this solve must use initFullCb (NB not yet uploaded).
 
   /// R5 perf: the multigrid hierarchy cache, kept SEPARATE from DeviceArena on purpose.
-  /// buildMgHierarchy() measured 78.7 ms at coupled-benchmark scale (1,484,800 active cells)
-  /// and is a pure function of (grid dims, active map, nbTable, mgMinCoarseN_, mgLevelCap_)
-  /// alone — see mg_hierarchy.hpp — so it must not be recomputed just because DeviceArena was
-  /// torn down for a reason that had nothing to do with the topology (a solve-time device
-  /// failure, a buffer-allocation failure — destroyArena()'s callers in solve() and ensureArena()
-  /// itself tear the WHOLE arena down, hierarchy included, for exactly those reasons). Keyed
-  /// EXACTLY like DeviceArena::topoTag: A.nbTable's identity — the same aliased pointer
-  /// AssemblyCache hands back on every hit of ITS topology cache, whether that hit matched by
-  /// pointer or by content (assemble.cpp's topologyMatches) — so a topology-cache hit always
-  /// implies a hierarchy-cache hit here too. Single-entry, mirroring AssemblyCache's own
-  /// one-slot design. mgMinCoarseN_/mgLevelCap_ are latched once at construction and never
-  /// change for the life of this backend, so they are not part of the key; mgHierarchyTagN_ is
-  /// redundant with the tag's identity (a given topology object always carries the same n — see
-  /// assemble.cpp) but is checked anyway, matching DeviceArena::topoTag's own identity-AND-n
-  /// check in ensureArena().
+  /// buildMgHierarchy() measured 79.02 ms median (10 reps, standalone -O3 harness against this
+  /// exact function) at n=1,481,040 — a slab sized to reproduce the task's original profiling
+  /// point (1,484,800 active cells; that original figure, 78.7 ms, came from an ad hoc fixture
+  /// that was never committed, so it is not independently reproducible — cite the harness figure
+  /// above instead). It is a pure function of (grid dims, active map, nbTable, mgMinCoarseN_,
+  /// mgLevelCap_) alone — see mg_hierarchy.hpp — so it must not be recomputed just because
+  /// DeviceArena was torn down for a reason that had nothing to do with the topology (a solve-
+  /// time device failure, a buffer-allocation failure — destroyArena()'s callers in solve() and
+  /// ensureArena() itself tear the WHOLE arena down, hierarchy included, for exactly those
+  /// reasons). Keyed EXACTLY like DeviceArena::topoTag: A.nbTable's identity — the same aliased
+  /// pointer AssemblyCache hands back on every hit of ITS topology cache, whether that hit
+  /// matched by pointer or by content (assemble.cpp's topologyMatches).
+  ///
+  /// PRECISE GUARANTEE (adversarial review 2026-08-15 — "a topology-cache hit always implies a
+  /// hierarchy-cache hit" was an overclaim, falsifiable two ways): a topology-cache hit implies
+  /// a hierarchy-cache hit PROVIDED this exact topology object is still the one this cache last
+  /// tagged. Two reachable cases where that proviso fails, both byte-neutral and perf-only
+  /// (rebuild produces identical bytes; only the rebuild COUNT moves):
+  ///   (a) UNCACHEABLE INTERLEAVE — AssemblyCache never retains a topology built from a
+  ///       negative/NaN-h problem (assemble.cpp: cacheable=false ⇒ topo_ is left unchanged), but
+  ///       every hierarchy-cache MISS here retags unconditionally. Solving cacheable problem P,
+  ///       then uncacheable problem U, then P again: AssemblyCache still HITS on P (topo_ was
+  ///       never overwritten by U), handing back P's original nbTable — but U's solve retagged
+  ///       this cache to U in between, so the P resolve is a hierarchy-cache MISS despite the
+  ///       topology-cache HIT. A wider (multi-entry) cache would close this but would multiply
+  ///       the memory cost below for a rare, purely-perf edge case — not worth it here.
+  ///   (b) FIRST-BUILD ALLOCATION FAILURE — ensureArena's buffer-allocation calls run BEFORE the
+  ///       MG hierarchy block; if one fails on a topology's first-ever arena build, destroyArena()
+  ///       runs having never reached buildMgHierarchy(), so nothing is cached yet. The retry
+  ///       (same topology ⇒ topology-cache hit) is necessarily a hierarchy-cache MISS — there
+  ///       is nothing to have hit.
+  /// Single-entry, mirroring AssemblyCache's own one-slot design. mgMinCoarseN_/mgLevelCap_ are
+  /// latched once at construction and never change for the life of this backend, so they are not
+  /// part of the key; mgHierarchyTagN_ is redundant with the tag's identity (a given topology
+  /// object always carries the same n — see assemble.cpp) but is checked anyway, matching
+  /// DeviceArena::topoTag's own identity-AND-n check in ensureArena().
+  ///
+  /// MEMORY (adversarial review): this cache retains a SECOND full deep copy of the hierarchy
+  /// for the backend's lifetime, on top of the arena's own ar.mgHierarchy copy — entry COUNT is
+  /// tiny (one), but entry SIZE is not: ~20–35 MB at the coupled-benchmark scale above, and on
+  /// the order of 0.5 GB if a 25.5 M-cell plate solve is ever run GPU+MG. A cache-MISS transiently
+  /// peaks at a THIRD live copy (the old mgHierarchyCache_ entry is not released until the new
+  /// std::make_shared construction below completes and the assignment retires the old
+  /// shared_ptr). Accepted cost: it buys back a ~76 ms rebuild without touching DeviceArena's own
+  /// (much larger) buffer lifetime, and it is exactly one hierarchy's worth of memory, not one
+  /// per solve.
   std::shared_ptr<const std::vector<int32_t>> mgHierarchyTag_;
   int64_t mgHierarchyTagN_{0};
   std::shared_ptr<const MgHierarchy> mgHierarchyCache_;
