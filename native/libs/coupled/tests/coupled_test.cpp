@@ -253,7 +253,7 @@ int main() {
     }
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
     ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
-                  *r.provenance->coupledEngineVersion == "coupled-0.8.0",
+                  *r.provenance->coupledEngineVersion == "coupled-0.8.1",
               "coupled cascade: coupledEngineVersion stamped");
   }
 
@@ -284,6 +284,12 @@ int main() {
                     *s.loop->capacity < 4799,
                 "coupled loop-generous: capacity in the CLEAN region, not the LOOSE knife-edge",
                 std::to_string(s.loop.has_value() ? s.loop->capacity.value_or(-1) : -1));
+      // R1/C3 probe-budget pin: cCeil + the (infeasible) authored-power probe + the floor probe +
+      // the hybrid-secant tail (~5 probes, ±1 inside the closure's noise) + a REPLAYED finish
+      // (C2). A regression toward the pre-R1 count (11: extra bracket probe, un-cached finish)
+      // fails loudly.
+      ct::check(s.solves <= 9, "coupled loop-generous: probe budget (solves <= 9, R1)",
+                std::to_string(s.solves));
     }
     ct::check(!hasWarning(r, "SOLVEFOR_LOOP_LIMITED"),
               "coupled loop-generous: no SOLVEFOR_LOOP_LIMITED");
@@ -334,6 +340,41 @@ int main() {
               "coupled infeasible-at-zero: SOLVEFOR_LIMIT_UNREACHABLE");
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"),
               "coupled infeasible-at-zero: SOLVEFOR_LOOP_LIMITED");
+  }
+
+  // (c2) R1/C3 — LIMIT_UNREACHABLE at the FLOOR under the demoted floor-probe order. Designate a
+  // 10 W HBM while the OTHER sources (die at 200 W + 5 HBM) pin Q_total ≥ 250 W — the pool then
+  // cannot ride the turndown into deep vacuum (the sole-source trap: at ~2 W total this cascade's
+  // pool legitimately reaches ~140 K), so a 150 K junction limit is genuinely unreachable at
+  // every load. The certified-ceiling flow must still CERTIFY that with actual probes, in the
+  // NEW order: cCeil (junction-infeasible), then the INTERIOR authored-power probe p0 = 10 W
+  // (infeasible → tightens hi), then the floor probe at loDes = 0 (infeasible → the certificate),
+  // and finish() REPLAYS the floor probe (C2 cache) — exactly three plate solves, landing 0 W,
+  // classified from the floor probe.
+  {
+    std::vector<cryo::HeatSourceRect> reduced = rigSources();
+    for (cryo::HeatSourceRect& s : reduced)
+      if (s.label.has_value() && *s.label == "GPU die") s.power = 200;  // Σothers = 250 < capacity
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "HBM1", 150.0, reduced);
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled floor-unreachable: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.converged, "coupled floor-unreachable: converged (the floor is a definite answer)");
+      ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "junction",
+                "coupled floor-unreachable: classified from the floor probe (junction)",
+                s.bindingConstraint.value_or("(none)"));
+      ct::check(s.allowablePower.has_value() && *s.allowablePower == 0,
+                "coupled floor-unreachable: allowable == loDes == 0 W",
+                std::to_string(s.allowablePower.value_or(-1)));
+      ct::check(s.solves == 3,
+                "coupled floor-unreachable: solves == 3 (ceiling + interior + floor, replayed finish)",
+                std::to_string(s.solves));
+    }
+    ct::check(hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
+              "coupled floor-unreachable: SOLVEFOR_LIMIT_UNREACHABLE certified");
   }
 
   // (d) Determinism: a double solve is byte-identical (allowable + binding + converged).

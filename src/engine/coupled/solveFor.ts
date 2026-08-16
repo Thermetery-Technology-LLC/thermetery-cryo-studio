@@ -138,7 +138,8 @@ export function runCoupledSolveFor(
     return { loopFeasible: false, Tj: Number.NaN, over: false, cyc };
   };
 
-  const bracketFeasible = (c: Candidate): boolean => c.loopFeasible && c.Tj < Tlimit && !c.over;
+  // (R1/C3: the STRICT bracketing predicate (Tj < L) retired with the doubling phase — every
+  // remaining acceptance is the <= L rule.)
   const acceptFeasible = (c: Candidate): boolean => c.loopFeasible && c.Tj <= Tlimit && !c.over;
   const plateDegenerate = (c: Candidate): boolean => c.loopFeasible && !Number.isFinite(c.Tj);
   const classify = (hi: Candidate): BindingConstraint => (hi.Tj > Tlimit ? 'junction' : 'chf');
@@ -275,45 +276,100 @@ export function runCoupledSolveFor(
     return finish(xDes, true, undefined, 'loop', capacity, tf);
   }
 
+  /**
+   * R1/C3 (coupled-0.8.1) — CERTIFIED-CEILING bracket + floor-probe demotion.
+   *
+   * cCeil is already a certified INFEASIBLE upper endpoint (we are past the acceptFeasible return),
+   * so it seeds the bracket directly: hi = xDes, hiC = cCeil, and `hi` only ever moves DOWN. The
+   * v0.6 doubling phase — and its `if (hi <= lo) hi = xDes` / rect.power >= xDes paths that RE-RAN
+   * evaluate(xDes) — is deleted outright. That re-probe was not verbatim: it re-ran the identical
+   * designated power under a DIFFERENT warm field (the v0.7 cross-candidate chain), so within the
+   * closure's ~2e-3 K noise it could contradict cCeil's verdict and flip the loop/junction
+   * classification at the old bracketFeasible(th)-at-xDes exit on noise alone. Loop-limited
+   * classification remains reachable exactly where it is CERTIFIED: the acceptFeasible(cCeil)
+   * return above and the xDes <= 0 return.
+   *
+   * The turndown-floor probe (cLo) is DEMOTED to a fallback. It exists to certify
+   * SOLVEFOR_LIMIT_UNREACHABLE ("even the minimum sustainable load is infeasible") and to seed the
+   * bracket's feasible side — but when the AUTHORED power (the old bracket start) is itself
+   * feasible, it already IS a feasible lo, and the floor probe proves nothing the search needs:
+   * if ANY feasible point exists, LIMIT_UNREACHABLE is false by definition. So the authored power
+   * is probed first (interior points only), and the floor is probed only when that probe is
+   * infeasible or out of range. Certification is UNCHANGED where it matters: LIMIT_UNREACHABLE is
+   * still issued only after an actual infeasible floor probe, still classified from that probe,
+   * still landed at loDes — and finish() still replays that probe (the C2 cache binds on it).
+   *
+   * The hybrid-secant loop below is UNTOUCHED (width() exit, Tj-resolution exit, guard band,
+   * SOLVEFOR_MAX_BISECTIONS cap, feasible-side landing). `loTj` tracks the junction temperature
+   * AT `lo` for the secant and follows every lo update, exactly as before.
+   */
+  let hi = xDes;
+  let hiC = cCeil;
+  let lo = Number.NaN;
+  let loTj = Number.NaN;
+  let haveLo = false;
   const loDes = Math.max(0, tf - sumOthers);
-  const cLo = evaluate(loDes);
-  loField = probeField;
-  loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
-  lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
-  if (plateDegenerate(cLo)) return notConverged(`the probe at ${loDes.toFixed(3)} W is not finite`);
-  if (!acceptFeasible(cLo)) {
-    return finish(loDes, true, {
-      code: 'SOLVEFOR_LIMIT_UNREACHABLE',
-      severity: 'warning',
-      message:
-        `solveFor("${label}"): even the minimum sustainable load keeps the junction above its limit — ` +
-        `no feasible power exists; the allowable power is the minimum sustainable load.`,
-    }, classify(cLo), capacity, tf);
+  const p0 = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, xDes);
+  if (loDes < p0 && p0 < xDes) {
+    const c0 = evaluate(p0);
+    if (plateDegenerate(c0)) return notConverged(`the probe at ${p0.toFixed(1)} W is not finite`);
+    if (acceptFeasible(c0)) {
+      loField = probeField;
+      loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
+      lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
+      lo = p0;
+      loTj = c0.Tj;
+      haveLo = true;
+    } else {
+      hi = p0;
+      hiC = c0;
+    }
   }
-
-  let lo = loDes;
-  let loTj = cLo.Tj;
-  let hi = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, xDes);
-  if (hi <= lo) hi = xDes;
-  let th = evaluate(hi);
-  if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
-  while (bracketFeasible(th) && hi < xDes) {
-    lo = hi;
-    loTj = th.Tj;
+  if (!haveLo) {
+    const cLo = evaluate(loDes);
+    if (plateDegenerate(cLo)) return notConverged(`the probe at ${loDes.toFixed(3)} W is not finite`);
     loField = probeField;
     loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
     lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
-    hi = Math.min(hi * 2, xDes);
-    th = evaluate(hi);
-    if (plateDegenerate(th)) return notConverged(`the probe at ${hi.toFixed(1)} W is not finite`);
+    if (!acceptFeasible(cLo)) {
+      return finish(loDes, true, {
+        code: 'SOLVEFOR_LIMIT_UNREACHABLE',
+        severity: 'warning',
+        message:
+          `solveFor("${label}"): even the minimum sustainable load keeps the junction above its limit — ` +
+          `no feasible power exists; the allowable power is the minimum sustainable load.`,
+      }, classify(cLo), capacity, tf);
+    }
+    lo = loDes;
+    loTj = cLo.Tj;
   }
-  if (bracketFeasible(th)) {
-    loField = probeField;
-    loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
-    lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
-    return finish(hi, true, undefined, 'loop', capacity, tf);
+  /**
+   * R1/C3 refinement (measured): a CHF-OVER ceiling gives the secant no usable signal — Tj is not
+   * the binding function on an `over` endpoint (the 0.7.2 tjResolved exclusion's argument), so a
+   * wide [lo, xDes] bracket under a CHF-over cCeil would grind hi down by midpoint / guard-band
+   * steps (measured +3 probes on the CHF-bound reference leg vs the v0.6 doubling). Restore the
+   * v0.6 geometric tightening for EXACTLY that case: double UP from the feasible lo until an
+   * interior infeasible point tightens hi. Unlike v0.6 this never probes xDes itself (cCeil stays
+   * the certified endpoint; the candidate is strictly below it), and it never runs when the
+   * ceiling is infeasible on the junction alone — the secant's own regime, where a wide bracket
+   * costs nothing (near-affine Tj). `lo > 0` guards the degenerate floor-at-zero shape, whose
+   * bracket was equally wide pre-C3 (the old flow re-probed xDes there and midpoint-bisected).
+   */
+  while (hiC.over && hi >= xDes && lo > 0 && lo * 2 < xDes) {
+    const next = lo * 2;
+    const cd = evaluate(next);
+    if (plateDegenerate(cd)) return notConverged(`the probe at ${next.toFixed(1)} W is not finite`);
+    if (acceptFeasible(cd)) {
+      loField = probeField;
+      loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
+      lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
+      lo = next;
+      loTj = cd.Tj;
+    } else {
+      hi = next;
+      hiC = cd;
+    }
   }
-  let hiC = th;
   let iter = 0;
   const width = (): number => Math.max(SOLVEFOR_INTERVAL_REL * hi, SOLVEFOR_INTERVAL_ABS_W);
   const nextProbe = (): number => {

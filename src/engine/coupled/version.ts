@@ -19,6 +19,20 @@
  * probe behind them (the infeasible-at-zero finish(0)) and every notConverged/bad-source path
  * replay as before.
  *
+ * coupled-0.8.1 — R1/C3 (2026-08-15): CERTIFIED-CEILING stage-2 bracket + floor-probe demotion.
+ * The infeasible ceiling probe (cCeil) now seeds the bracket's upper endpoint directly — the
+ * doubling phase, whose `hi = xDes` paths RE-RAN the ceiling's designated power under a different
+ * warm field (and could contradict cCeil's verdict within the closure's ~2e-3 K noise, flipping
+ * the loop/junction classification on noise), is deleted; and the turndown-floor probe runs only
+ * when the authored-power probe is infeasible or out of range (a feasible authored power already
+ * seeds the bracket, and LIMIT_UNREACHABLE is false by definition once any feasible point
+ * exists). Guarantees unchanged: LIMIT_UNREACHABLE is still certified only by an actual
+ * infeasible floor probe (same landing, same classification), loop-limited classification lives
+ * at its two certified sites (acceptFeasible(cCeil) and xDes <= 0), and the hybrid-secant loop
+ * (width + Tj-resolution exits, cap, feasible-side landing) is untouched. Probe COUNT and ORDER
+ * change — the warm-start chain reorders — so bracket-path landings move within the closure's own
+ * resolution and the five coupled goldens regenerate.
+ *
  * coupled-0.7.2 — the 2026-08-12 ADVERSARIAL-REVIEW REMEDIATION of the coupled perf epic. Three of
  * the nine findings move coupled result bytes and therefore land here:
  *   • finish/probe IDENTITY (finding 0): `finish` re-solved the landing power with the LAST probe's
@@ -54,4 +68,4 @@
  * shifts none) — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate seams are
  * byte-identical when their optional inputs are absent).
  */
-export const COUPLED_ENGINE_VERSION = 'coupled-0.8.0';
+export const COUPLED_ENGINE_VERSION = 'coupled-0.8.1';

@@ -98,6 +98,20 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// coupled goldens' diffs show, and is the recorded byte-identity proof. Paths with no probe behind
 /// them (the infeasible-at-zero finish(0)) and every notConverged/bad-source path replay as before.
 ///
+/// coupled-0.8.1 — R1/C3 (2026-08-15): CERTIFIED-CEILING stage-2 bracket + floor-probe demotion.
+/// The infeasible ceiling probe (cCeil) now seeds the bracket's upper endpoint directly — the
+/// doubling phase, whose `hi = xDes` paths RE-RAN the ceiling's designated power under a different
+/// warm field (and could contradict cCeil's verdict within the closure's ~2e-3 K noise, flipping
+/// the loop/junction classification on noise), is deleted; and the turndown-floor probe runs only
+/// when the authored-power probe is infeasible or out of range (a feasible authored power already
+/// seeds the bracket, and LIMIT_UNREACHABLE is false by definition once any feasible point exists).
+/// Guarantees unchanged: LIMIT_UNREACHABLE is still certified only by an actual infeasible floor
+/// probe (same landing, same classification), loop-limited classification lives at its two
+/// certified sites (acceptFeasible(cCeil) and xDes ≤ 0), and the hybrid-secant loop (width +
+/// Tj-resolution exits, cap, feasible-side landing) is untouched. Probe COUNT and ORDER change —
+/// the warm-start chain reorders — so bracket-path landings move within the closure's own
+/// resolution and the five coupled goldens regenerate.
+///
 /// coupled-0.7.1 — the v0.7 warm-start SINGULARITY GUARD: a warm field sampled from a colder pool
 /// state falls back to the cold uniform-flux bootstrap when it cannot seed a single pool Robin entry
 /// (no submerged face with w > Tsat). Found by the native transliteration lane; also fires
@@ -112,7 +126,7 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// last two change how many evaluations each solve costs, so FOUR of the five shift result bytes on the
 /// coupled path only — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate
 /// seams are byte-identical when their optional inputs are absent).
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.0";
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.1";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 // native-0.1.1 — the GPU conduction engine's Chebyshev–Jacobi preconditioner (2026-08-13,
 // CG_KERNELS.md Chebyshev section). GPU-only: the CPU engine and every golden are untouched;
