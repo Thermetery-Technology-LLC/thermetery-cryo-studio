@@ -1,0 +1,27 @@
+# couple GPU-f64 vs CPU-f64 cross-backend parity + GPU self-rerun + 0.5mm perf/parity (R3 two-tier chunk schedule)
+# device: NVIDIA TITAN RTX (shaderFloat64) | sha: c7c7c83 | rc: 0
+# gate: |dT|inf <= 1e-3 K AND duty/mdot/dP <= 5e-4 rel AND outer count within +/-1;
+#       GPU self-rerun byte-identical; 0.5mm GPU <= 25 s AND GPU not slower than CPU
+couple GPU-vs-CPU cross-backend parity (gpu — NVIDIA TITAN RTX [precond=mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000] [chunk=twotier f=10 p=50]) — gate |dT|inf<=1e-3 K, duty/mdot/dP<=5e-4 rel
+  couple-sample-plate-r134a        |dT|inf=2.185e-04 K  dutyRel=4.230e-06  mdotRel=1.217e-05  dPRel=1.079e-06  outer(gpu=12,cpu=12)  headroom=4.576x
+  couple-sample-plate-synthetic    |dT|inf=2.540e-04 K  dutyRel=3.233e-06  mdotRel=2.598e-05  dPRel=1.981e-05  outer(gpu=11,cpu=11)  headroom=3.937x
+  0.5mm-synthetic (MG-ENGAGED)     |dT|inf=7.225e-04 K  dutyRel=6.263e-06  mdotRel=1.382e-05  dPRel=4.239e-05  outer(gpu=12,cpu=12)  headroom=1.384x
+perf 0.5mm (230k cells): GPU 3.85 s, CPU 4.77 s (gate: GPU <=25s, GPU not slower)
+#
+# R3 RE-MEASURE (the criterion-3 (3c) follow-up the f16325e report named: "the recorded chunk
+# K = 50 -> 25 follow-up is the change that would make headroom worth re-measuring"). The shipped
+# change is the finer TWO-TIER schedule (fine K=10 for the first 50 iterations, coarse K=50 after;
+# CRYO_GPU_CHUNK=uniform = pre-R3 rollback). Headroom vs the pre-R3 (f16325e/1ebbc16) series:
+#
+#   case                            pre-R3 |dT|inf (headroom)   R3 |dT|inf (headroom)
+#   couple-sample-plate-r134a       2.783e-04 K (3.594x)        2.185e-04 K (4.576x)
+#   couple-sample-plate-synthetic   5.694e-04 K (1.756x)        2.540e-04 K (3.937x)
+#   0.5mm-synthetic (MG-ENGAGED)    7.840e-04 K (1.276x)        7.225e-04 K (1.384x)
+#
+# Headroom IMPROVED on every case: the f16325e diagnosis said the series ordered by
+# OVER-CONVERGENCE, and removing surplus iterations here happened to land the (internally
+# warm-started) ladder rungs closer to the CPU fixed-point trajectory rather than farther. The
+# armed fallback ladder (fine=25 -> prefix trim -> uniform default) was NOT taken; the compiled
+# default is fine=10/prefix=50. No gate widened; the 0.5mm block's permanent assertions (3a)
+# all pass. Rollback remains one line: CRYO_GPU_CHUNK=uniform (schedule), CRYO_GPU_PRECOND=cheb
+# (preconditioner) — the two latches compose.

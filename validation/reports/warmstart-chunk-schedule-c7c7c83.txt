@@ -1,0 +1,57 @@
+# R2+R3 evidence — solve-for probe warm start + two-tier deterministic chunk schedule
+# branch perf/warmstart-chunk-schedule (stacked on R5 perf/mg-hierarchy-cache @ 1ebbc16)
+# commits: 6c5f3d4 (R3, native-0.1.3) + c7c7c83 (R2, native-0.1.4)
+# box: TITAN RTX (shaderFloat64), w64devkit GCC, dev-w64devkit-full
+#
+# GATES: ctest 194/194 at both commits (193 base + gpu::cg_chunk, new in R3);
+# run-gpu-gates.ps1 13/13 (gpu-6c5f3d4.json, gpu-c7c7c83.json); both grep guards clean;
+# parity headroom series in couple-gpu-parity-c7c7c83.txt (improved on every case; no
+# fallback branch of the pre-registered decision tree was needed).
+#
+# ---------------------------------------------------------------------------------------------
+# DUMP-SHA MATRIX (12 legs, ref binary = R5 tip 1ebbc16), verdicts identical at C1 and C2
+# except the solve-for legs which C2 moves (isolating R2):
+#
+#   leg                              ref vs C1        C1 vs C2
+#   plate-1mm  x {cpu} x {1,20}      IDENTICAL        IDENTICAL
+#   plate-1mm  x {gpu} x {1,20}      DIFFERS (R3)     IDENTICAL   <- E1 inner solves, no solve-for
+#   transient  x {cpu,gpu} x {1,20}  IDENTICAL        IDENTICAL   <- dump is the CPU march; GPU
+#                                                        compare lane: |dTmax| 2.54e-06 K vs 1e-3
+#   dump-3d    x {1,20}              IDENTICAL        IDENTICAL   <- CPU-only path
+#   sf-0.5mm coupled-E0 x gpu x{1,20} DIFFERS (R3)    DIFFERS (R2)
+#
+# Tolerance evidence on the moved legs (Tmax/Rjc at print precision):
+#   plate-1mm-gpu:  ref 269.95 K / 0.0338 / final 50 iters -> C1 269.95 K / 0.0338 / 20 iters
+#   sf-0.5mm-gpu:   ref 358.15 K / 0.0347 / final 50 iters -> C2 358.15 K / 0.0347 / 30 iters
+#   sf-1mm-cpu (C1 vs C2): 358.15 -> 358.11 K achieved Tj (inside coupled's 0.05 K
+#     Tj-resolution band), Rjc 0.0338 both, final solve 320 -> 186 iterations.
+#
+# ---------------------------------------------------------------------------------------------
+# PER-PROBE FINGERPRINT (uncommitted scratch harness, the a14a232 pattern: plate-local E0
+# bisection solve-for, sample plate @ 0.25 mm = 1,843,200 cells, GPU MG, 17 solves; the 2x2 is
+# {probes cold|warm} x {uniform K=50 | two-tier}):
+#
+#   BEFORE (cold + uniform)  : probes 2..17 ALL 50 iters, rr0 FROZEN at 1.516e-01 from probe 7
+#                              (the profiled fingerprint) — wall 1.911 s (median of 3)
+#   R3 only (cold + twotier) : probes exit at fine boundaries (40), cold finish 40 — 1.745 s (-8.7%)
+#   R2 only (warm + uniform) : probes warm but EVERY solve still rounds to 50 — 1.929 s (+0.9%,
+#                              the copies; confirms "warm-start pays nothing while K=50")
+#   AFTER  (warm + twotier)  : rr0 decays 1.16e-01 -> 2.3e-04 across probes, iterations step
+#                              40 -> 30 -> 20, cold finish 40 — 1.636 s (-14.4% wall,
+#                              -39% executed CG iterations: 850 -> 520)
+#   Landing invariance: allowable 525.635 W and achieved 299.999 K IDENTICAL in all four
+#   configs (count-stable bisection + cold verification replay).
+#
+# ---------------------------------------------------------------------------------------------
+# CLI RECIPE (coupled solve-for die:85, GPU, cpu-evap stand-in fixture — the R5 stand-in:
+# cpu-evap-import plate section + demo1-r290-chiller graph, E0-route; medians of 3 interleaved):
+#
+#   scale     ref(1ebbc16)   C1 (R3)          C2 (R2+R3)
+#   0.5 mm    4.44 s         4.23 s (-4.7%)   4.29 s (-3.4%)
+#   1 mm      2.41 s         2.34 s (-2.9%)   2.33 s (-3.3%)   <- no 1 mm regression (<=5% gate)
+#
+# The recipe's wall is cycle-lane (CoolProp stage-1) + per-probe voxelize/assembly dominated;
+# the conduction-lane share is where the fingerprint numbers above live. R2 is neutral-to-noise
+# on THIS recipe (few stage-2 plate probes; coupled's Tj-resolution exit already minimizes
+# them) and decisive on the plate-local rig. gpu::cg_perf bandwidth unchanged: 0.5139 vs
+# 0.5076 ms/iter (coarse-chunk measurement, noise).
