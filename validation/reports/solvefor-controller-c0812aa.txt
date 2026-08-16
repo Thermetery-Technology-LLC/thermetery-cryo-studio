@@ -1,0 +1,98 @@
+# R1 evidence — solve-for controller probe reduction (the "cut redundant solves" arc)
+# branch perf/solvefor-controller (stacked on R2+R3 perf/warmstart-chunk-schedule @ c0eb933)
+# commits: 098d95b (C1, byte-neutral memo) + cc57abb (C2, coupled-0.8.0) +
+#          668d842 (C3, coupled-0.8.1) + c0812aa (C4, native-0.2.0)
+# box: TITAN RTX (shaderFloat64), w64devkit GCC, dev-w64devkit-full
+#
+# GATES: ctest 194/194 at every commit; run-gpu-gates.ps1 13/13 at the head (gpu-c0812aa.json);
+# both grep guards clean at every commit; web (C2, C3): tsc, lint, vitest 1879 (one unrelated
+# wall-clock smoke - cycle S12 - flaked ONLY under the concurrent native battery and passes
+# unloaded), coupled suite 20/20, goldens:gen wrote exactly the five coupled fixtures per bump,
+# goldens:check 43/43.
+#
+# ---------------------------------------------------------------------------------------------
+# DUMP-SHA MATRIX (8 legs, CPU, --dump-plate-json canonical JSON; uncommitted merged fixtures -
+# the R5-stand-in pattern: A = demo2-cascade graph + plate-flooded plate (sample mesh, 2 mm);
+# C = demo1-r290 graph + plate-flooded plate (floodLevel 0.8, 2 mm); B = demo1-r290 graph +
+# cpu-evap-import plate (allExceptBase => coupled E0-route, 1 mm); P = committed plain designs):
+#
+#   leg                                ref(c0eb933) -> C1 -> C2 -> C3 -> C4
+#   A-fwd  coupled flooded forward     IDENT | IDENT | IDENT | IDENT
+#   C-fwd  coupled flooded forward     IDENT | IDENT | IDENT | IDENT
+#   P-fl   plain flooded forward       IDENT | IDENT | IDENT | IDENT
+#   P-e0   plain E0 forward            IDENT | IDENT | IDENT | IDENT
+#   A-lu   LIMIT_UNREACHABLE at floor  solves 3 | 3 | 2 (solves ONLY) | 3 (+interior probe;
+#            landing/binding/certificate unchanged) | 3
+#   C-jn   flooded junction-bound      solves 11 | 11 | 10 (solves ONLY) | 10 (landing -1.1e-4 W,
+#            achieved -6e-5 K - warm-chain reorder) | 10
+#   C-chf  flooded CHF-bound bracket   solves 19 | 19 | 18 (solves ONLY) | 17 (allowable
+#            BIT-EQUAL to C2 - the restored tightening reproduces the exact old bracket +
+#            midpoint sequence, minus the floor probe) | 17
+#   B-e0   coupled E0-route junction   solves 11 | 11 | 10 (solves ONLY) | 7 (authored power
+#            feasible: floor probe skipped, secant on the certified bracket) | 7
+#
+# C1 is BYTE-IDENTICAL on all 8 legs. C2 differs in EXACTLY $.result.solveForResult.solves on
+# the four solve-for legs (the recorded byte-identity proof; the CLI canonical dump carries no
+# provenance block). C4 is byte-identical on all 8 legs vs C3 (the changed path has no CLI
+# exposure). C3 moves the bracket-path legs as recorded above.
+#
+# GOLDEN FIXTURE DIFFS (validation/golden/expected/wasm-cpu, regenerated per version bump):
+#   C2 (coupled-0.8.0): cascade-chf / sole-source-cascade / sole-source-defaultvapor
+#     solves 2 -> 1; singlestage-loopgenerous-junction solves 9 -> 8;
+#     loop-infeasible-at-zero unchanged (1). Plus the two provenance strings on all five.
+#     ZERO numeric, warning, or field movement anywhere else.
+#   C3 (coupled-0.8.1): FOUR of five fixtures provenance-strings-only; the junction rig:
+#     solves 8 -> 8, allowable -6.905e-4 W (rel -1.77e-5), achieved -7.629e-5 K,
+#     binding/converged/warnings/capacity/turndownFloor unchanged, T field at the f32
+#     warm-chain noise floor (~3e-5 K/cell). ~1000x inside the 0.02 K / 5e-4 gates.
+#
+# ---------------------------------------------------------------------------------------------
+# PROBE-COUNT ARITHMETIC (realized vs the R1 plan):
+#   loop-limited coupled (3 golden rigs):    2 -> 1        (plan: 1)  [ceiling probe + replay]
+#   infeasible-at-zero:                      1 -> 1        (plan: 1)  [uncached finish, pinned]
+#   junction golden rig (authored infeasible) 9 -> 8       (plan: 8 +/- 1)
+#   coupled junction, authored FEASIBLE (B-e0) 11 -> 7     (plan: 5-6; the delta is this rig's
+#     secant tail needing 4 probes, not 3-4 at the plan's optimistic end)
+#   coupled CHF-bound bracket (C-chf):       19 -> 17      (plan: "comparable +0-1"; realized
+#     BETTER after the measured refinement - the naive certified-bracket draft measured 21 and
+#     was fixed IN C3 by scoping the v0.6 tightening to CHF-over ceilings)
+#   LIMIT_UNREACHABLE at floor (A-lu):       3 -> 3        (2 at C2; +1 at C3 - the interior
+#     probe precedes the floor certificate; the plan predicted and accepted this class)
+#   plate-local flooded junction (synthetic): 17 -> 7      (plan: 6-8) - solvefor_test pin <= 9;
+#     landing 0.012 K under the limit (inside the 0.05 K resolution band); CHF-bound plate rig
+#     BYTE-FROZEN at 17 (== the closed-form bracket arithmetic; new exact pin)
+#
+# ---------------------------------------------------------------------------------------------
+# BENCHMARK (recipe of record: coupled solve-for "die:85", cpu-evap-import plate + demo1-r290
+# graph; medians of 3; ref = the R2+R3 head c0eb933 binary vs the R1 head build; the 0.5 mm
+# fixture raises maxTotalCells/maxSolidCells to 6e6/4e6 - the design-file modeled keys - since
+# the 0.5 mm cpu-evap grid exceeds MAX_TOTAL_CELLS):
+#
+#   leg                        ref        R1 head     delta
+#   coupled-e0 0.5 mm gpu      4.020 s    3.197 s     -20.5 %   (solves 11 -> 7)
+#   coupled-e0 1 mm   gpu      2.307 s    1.968 s     -14.7 %   (solves 11 -> 7)
+#   coupled-fl junction cpu    3.769 s    3.919 s     +4.0 %    (solves 11 -> 10; 2 mm sample
+#     plate - plate probes are cheap here and the reordered warm-field lineage costs a few
+#     Picard iterations per probe; the rig is stage-1/CoolProp dominated)
+#   coupled-fl CHF cpu         4.424 s    3.964 s     -10.4 %   (solves 19 -> 17)
+#
+# Plate-local flooded junction rig (scratch harness, a14a232 pattern, CPU, synthetic table,
+# 1 mm box): 7 solves / 647 ms at the R1 head; pre-C4 the same rig runs the 17-solve midpoint
+# tail (analytic count == the new freeze pin), i.e. ~2.4x the probes for the same landing class.
+#
+# ---------------------------------------------------------------------------------------------
+# GUARANTEE AUDIT (each verified by a gate):
+#   LIMIT_UNREACHABLE certification: coupled_test (c) infeasible-at-zero + NEW (c2)
+#     floor-unreachable rig (ceiling + interior + floor probes, replayed finish, solves == 3,
+#     landing 0 W, junction-classified). The sole-source deep-vacuum finding is recorded there:
+#     at ~2 W total this cascade's pool legitimately reaches ~140 K, so a 150 K sole-source
+#     limit is REACHABLE (allowable ~8 W) - sumOthers pins the pool warm in the rig instead.
+#   Feasible-side landing: unchanged hybrid-loop invariant + solvefor_test resolution-band
+#     assertions (achieved in [limit - 0.06, limit]).
+#   Binding classification: coupled_golden exact gates green; the C3 removal of the noise-
+#     sensitive xDes re-probe makes loop/junction classification CONSISTENT by construction.
+#   Verified-return: the C2 replay IS the accepted probe (byte-identity proof above); the
+#     plate-local replay stays COLD (R2 strong-equivalence, RecordingBackend-pinned, plus the
+#     new flooded-path checkForwardEquivalence).
+#   Determinism: coupled_test (d) double-solve byte gate green; coupled_parallel green; both
+#     grep guards clean; no new primitives (std::map / optionals only).

@@ -912,3 +912,63 @@ medians of 3): cold+K50 1.911 s with the profiled rr0-frozen-at-0.15 fingerprint
 identical to 6 digits in all four A/B configs). R2-alone at K = 50 is +0.9% — the package
 coupling the profiling predicted ("warm-start pays nothing while K = 50 rounds up") measured
 exactly. CLI coupled recipe: 0.5 mm 4.44 → 4.29 s, 1 mm 2.41 → 2.33 s (no regression).
+
+## Amendment 2026-08-15 — solve-for perf remediation R1: cut redundant solves out of the controllers
+
+**Branch `perf/solvefor-controller` (stacked on R2+R3), commits 098d95b (C1) → cc57abb (C2,
+coupled-0.8.0) → 668d842 (C3, coupled-0.8.1) → c0812aa (C4, native-0.2.0). Evidence artifact:
+`validation/reports/solvefor-controller-c0812aa.txt`; gates 194/194 ctest at every commit,
+run-gpu-gates 13/13 at the head, web gates + goldens:check 43/43 at C2 and C3.**
+
+**C1 — Qtotal → SystemResult memo (native, byte-neutral).** RunCache memoizes the imposed-load
+cycle solve on the exact double; the stage-2 ceiling probe and finish() re-solved loads stage 1 /
+the search had already solved. Byte-neutrality by the Lane C memo argument, proven by the 8-leg
+dump-SHA matrix (all legs byte-identical vs the R2+R3 head binary).
+
+**C2 — finish() served from the accepted probe (both engines, coupled-0.8.0).** The 0.7.2
+remediation bound final verification to the accepted probe's input warm field, making the replay
+byte-identical BY CONSTRUCTION; both engines now retain that probe (`ProbeSnapshot`, bound at
+exactly the `loField` assignment sites) and finish() returns it instead of re-solving. The five
+coupled fixtures' regen diff — `solves` −1 on the four replay cases, provenance-only on
+infeasible-at-zero, nothing else — is the recorded byte-identity proof. `solves` now counts
+plate forwards actually run; new exact pins (loop-limited == 1, infeasible-at-zero == 1 with the
+uncached finish RUNNING) keep both directions loud.
+
+**C3 — certified-ceiling bracket + floor-probe demotion (both engines, coupled-0.8.1).** cCeil
+seeds the bracket's upper endpoint (the doubling phase's `hi = xDes` re-probe — which could
+contradict cCeil's verdict within closure noise and flip the loop/junction classification — is
+deleted); the turndown-floor probe runs only when the authored-power probe is infeasible or out
+of range (LIMIT_UNREACHABLE is false by definition once any feasible point exists; certification
+still requires an actual infeasible floor probe — new rig pins the new order end to end, and
+records the sole-source deep-vacuum finding: at ~2 W total the cascade pool legitimately reaches
+~140 K, so low sole-source limits are reachable, not test bugs). **Measured refinement:** a
+CHF-over ceiling gives the Tj-secant no signal (the 0.7.2 `over`-exclusion argument), so the
+naive certified bracket regressed the CHF-bound leg 18 → 21; the v0.6 geometric tightening is
+restored for exactly that case (doubling up from the feasible lo, never probing xDes, never
+running under a junction-only-infeasible ceiling) — final counts 19 → 17 with the allowable
+BIT-EQUAL to C2. Junction-rig fixture movement: allowable −6.9e-4 W (rel −1.8e-5), achieved
+−7.6e-5 K — ~1000× inside the cross-engine gates.
+
+**C4 — plate-local flooded value-informed tail (NATIVE-ONLY, native-0.2.0).** On a floodedPool
+bracket whose upper endpoint is junction-infeasible, the simulate.cpp tail runs a guarded
+Illinois false-position (10 % guard band, stale-endpoint halving, ≤ 2 consecutive interpolated
+probes before a forced midpoint) and exits once the bracket's Tj span is inside the flooded
+closure's own 0.05 K wall tolerance (`kSolveForTjResolutionK`, the coupled amendment-1b
+provenance incl. the `over` exclusion). CHF-bound brackets keep the exact midpoint sequence
+byte-for-byte (freeze pin: the synthetic CHF rig's 17 solves == the closed-form bracket
+arithmetic; the CoolProp CHF golden untouched); non-pool paths and the COLD verification replay
+(the R2 strong-equivalence contract) unchanged; the web plate controller keeps pure midpoint
+(2026-08-04 policy — recorded divergence). **This exit is the enabling piece for the R2-recorded
+pool-warm-start follow-up**, which remains a separate, measurable change (NOT taken here).
+
+**Probe counts (realized):** loop-limited coupled 2 → 1; junction golden rig 9 → 8; coupled
+junction with feasible authored power 11 → 7; coupled CHF-bound 19 → 17; LIMIT_UNREACHABLE at
+floor 3 → 3 (2 at C2; the interior probe precedes the floor certificate — the one accepted +1
+class); plate-local flooded junction 17 → 7 (landing 0.012 K under the limit).
+
+**Measured** (recipe of record, coupled solve-for die:85 on cpu-evap + r290 graph, medians of 3,
+ref = the R2+R3 head binary): **0.5 mm GPU 4.020 → 3.197 s (−20.5 %)**, 1 mm GPU 2.307 → 1.968 s
+(−14.7 %); flooded CHF CPU leg −10.4 %; the small flooded-junction CPU leg +4.0 % (same probe
+count; the reordered warm-field lineage costs a few Picard iterations per probe on a rig whose
+wall is stage-1/CoolProp dominated — recorded, accepted). Plate-local flooded junction rig:
+17 → 7 solves (~2.4× fewer) at ~92 ms/probe on the 1 mm synthetic harness.
