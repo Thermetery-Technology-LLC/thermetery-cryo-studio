@@ -206,7 +206,18 @@ std::optional<cryo::SatTable> buildTableAt(cryo::PropsAPI& props, const std::str
  * Run-scoped cache shared by every solve of ONE coupled run (v0.7 item 5), plus the single funnel every
  * cycle solve of the run goes through:
  *
- *  - `cycleAt(Qtotal)`: the imposed-load cycle solve. SEEDLESS — see the note below.
+ *  - `cycleAt(Qtotal)`: the imposed-load cycle solve. SEEDLESS — see the note below. MEMOIZED on the
+ *    exact double Qtotal (R1/C1, 2026-08-15): the search legitimately re-visits loads it has already
+ *    solved — stage 2's ceiling probe re-solves the exact capacity value stage 1 landed on
+ *    (loopCapacity returns its last feasible probe), and finish() re-solves the accepted probe's
+ *    Qtotal — and a memo hit is BYTE-EQUAL to a recompute: solveSystem is deterministic in
+ *    (spec, Qtotal, property values), the props memo beneath it is result-invisible by contract
+ *    (props_cache.cpp: "results are identical with or without the cache"), and the backend's
+ *    history-independence is gated directly by coupled::coupled (c)/(d) and coupled_parallel. The
+ *    key is the exact bit pattern through std::map's total order (no epsilon — two loads are the
+ *    same solve IFF they are the same double); non-finite loads bypass the memo (NaN keys poison
+ *    ordered containers, and no legitimate revisit carries one). Per-instance, so the Lane C aux
+ *    lane keeps its own memo over its own backend (thread confinement unchanged).
  *  - `table(flooded)`: the SatTable, cached per (refrigerant, 2 % ln-P bucket) instead of rebuilt per
  *    candidate — ~19 128-knot EOS table builds collapse to a handful.
  *
@@ -229,9 +240,15 @@ class RunCache {
   RunCache(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props)
       : cycleSpec_(cycleSpec), props_(props) {}
 
-  /// Cycle solve at an imposed cold-loop load (seedless — see the class note above).
-  cryo::SystemResult cycleAt(double Qtotal) const {
-    return cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+  /// Cycle solve at an imposed cold-loop load (seedless, memoized — see the class note above).
+  cryo::SystemResult cycleAt(double Qtotal) {
+    if (!std::isfinite(Qtotal))
+      return cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+    const auto it = cycles_.find(Qtotal);
+    if (it != cycles_.end()) return it->second;
+    cryo::SystemResult result = cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+    cycles_.emplace(Qtotal, result);
+    return result;
   }
 
   /// Bucketed SatTable for a pool spec (nullopt cached too — a fluid whose table fails, fails once).
@@ -270,6 +287,7 @@ class RunCache {
   const cryo::SystemSpec& cycleSpec_;
   cryo::PropsAPI& props_;
   std::map<std::string, std::optional<cryo::SatTable>> tables_;
+  std::map<double, cryo::SystemResult> cycles_;  ///< R1/C1: exact-Qtotal cycle-solve memo.
 };
 
 // =================================================================================================
@@ -587,8 +605,10 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys) —
   // the TS twin shadows its `props` parameter the same way. solveSystem re-wraps per solve, but
   // THIS wrapper spans the whole two-stage search: the ~48 cycle solves and ~19 table builds of
-  // a solve-for overlap heavily in evaluated states (finish() re-solves a Qtotal the search
-  // already solved), and per-solve caches discard all of it.
+  // a solve-for overlap heavily in evaluated states, and per-solve caches discard all of it.
+  // (R1/C1: the WHOLE-solve revisits — the stage-2 ceiling probe at stage 1's landing, finish()'s
+  // re-solve of the accepted probe's Qtotal — are now absorbed one level up by RunCache's
+  // cycle-solve memo; this props memo still carries the heavy lifting BETWEEN distinct loads.)
   std::unique_ptr<cryo::PropsAPI> cachedProps = cryo::makeCachedProps(rawProps);
   cryo::PropsAPI& props = *cachedProps;
   // Lane C safety belt: a caller that hands us the SAME backend twice would get two memos over one
