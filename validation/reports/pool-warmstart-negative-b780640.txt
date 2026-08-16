@@ -22,12 +22,19 @@
 #   WARM    367.480468750           1.197e-03        dK = 7.953e-02     17 == 17
 #                                   ^^^^^^^^^ BREACHES the 5e-4 gate by 2.4x
 #
-#   The movement is EXACTLY one bisection-verdict flip: 367.480468750 - 367.041015625 =
-#   0.439453125, a single dyadic step at the bracket's halving depth — a warm-started probe's
-#   accepted Picard iterate moves chfRatio at the closure's own noise level, flipping one
-#   over/not-over verdict adjacent to the CHF crossing. Identical breach magnitude to the
-#   original pre-C4 measurement (R2 scoping decision): C4 changed NOTHING for this population,
-#   as predicted by its own hiProbe.over exclusion. Tmax/TbaseAvg breach dTmaxK identically
+#   MECHANISM (corrected by the Fable review — the movement is NOT a single dyadic step): on
+#   the [200, 400] bracket the landings sit on the 200/2^13 = 0.0244140625 W terminal grid at
+#   6842 (cold) vs 6860 (warm) units — a displacement of 18 units = 0.439453125 W
+#   (= 200/2^9 + 200/2^12 as a dyadic sum; no single 200/2^k equals it). Decoding the verdict
+#   sequences: the runs share a prefix down to depth 7, where the midpoint 367.1875 W (step
+#   1.5625 W) flips from over (cold) to not-over (warm) — and the warm run then ALSO accepts
+#   367.3828125 and 367.48046875 as not-over. Three coherent verdicts, not one knife-edge:
+#   the warm closure's apparent CHF crossing DISPLACED upward by ~0.44 W (~1.2e-3 relative)
+#   and the bisection faithfully tracked the displaced crossing. This is a SYSTEMATIC
+#   closure-level shift — it would not vanish under luckier bracket geometry — which
+#   strengthens the revert rationale. Identical breach magnitude to the original pre-C4
+#   measurement (R2 scoping decision): C4 changed NOTHING for this population, as predicted by
+#   its own hiProbe.over exclusion. Tmax/TbaseAvg breach dTmaxK identically
 #   (5.8e-2 / 4.7e-2 K). Probe COUNT stays 17 (bracket arithmetic is power-only).
 #
 # ---------------------------------------------------------------------------------------------
@@ -38,7 +45,9 @@
 #     cold   17      92.0776367     113 (96 warm) 3986      1868.6ms  c32dab7f026a5e36
 #     WARM   17      92.1875        73  (70 warm) 2639      1246.7ms  ace27af8b17c34bc
 #     -> would-have-been win: -35% inner solves, -33% wall. UNBANKABLE: the landing moved
-#        +1.098633e-1 W = +1.2e-3 rel — the same single-verdict dyadic flip as r1150.
+#        +0.10986328125 W = +1.2e-3 rel — the same displaced-crossing pattern as r1150
+#        (18 x 50/2^13 terminal-grid units, verdict flip at depth 5, subsequent warm verdicts
+#        coherent with a ~1.2e-3-relative crossing displacement).
 #
 #   Junction rig (limit Tj(30W)-1, ARMED tail — the C4 absorber working exactly as designed):
 #            solves  allowable      achieved (limit 269.016190)  inner  CG    wall
@@ -46,6 +55,10 @@
 #     WARM   7       27.6555214     269.010000 (limit - 0.0062)  27     975   463.3ms
 #     -> band [limit - 0.05, limit] HELD; landing moved 6.1e-3 K, inside the closure's own
 #        resolution; probe count unchanged; -18% inner solves, -26% CG iterations, -25% wall.
+#        (The allowable moved 5.066e-4 rel — marginally above the 5e-4 FIGURE the r1150 gate
+#        uses, but that power criterion does not apply here: the ARMED path is correctly judged
+#        on the Tj resolution band, the C4 landing semantics, and no cross-engine power gate
+#        exists on this synthetic rig. Noted to preempt misapplying the r1150 criterion.)
 #
 # ---------------------------------------------------------------------------------------------
 # DECISION (pre-registered rule, branch (ii)): the r1150 breach reverts the flip. The scoping
@@ -60,10 +73,14 @@
 # the burnout-signal analogue of kSolveForTjResolutionK: terminate a CHF-signal bracket once
 # the chfRatio span across it is inside the closure's own margin resolution (which must first
 # be MEASURED, the W_TOL_K -> 0.05 K derivation redone for flux: the wall tolerance implies a
-# q'' resolution via the Cooper closure's h(q'') slope at the operating point). With that exit,
-# the landing question becomes "same operating point within the model's resolution" instead of
-# "same dyadic verdict sequence", exactly as C4 did for the junction signal — and the measured
-# -33% wall on CHF-bound solve-for becomes bankable. Until then, the junction-side win is
+# q'' resolution via the Cooper closure's h(q'') slope at the operating point). SIZING NOTE
+# (from the corrected mechanism): the quantity the exit must absorb is the ~1.2e-3-RELATIVE
+# CROSSING DISPLACEMENT the warm closure exhibits — a systematic shift of the apparent CHF
+# boundary, not one flipped verdict — so the derived resolution constant must come out at or
+# above that displacement for the exit to declare the two landings the same operating point.
+# With that exit, the landing question becomes "same operating point within the model's
+# resolution" instead of "same dyadic verdict sequence", exactly as C4 did for the junction
+# signal — and the measured -33% wall on CHF-bound solve-for becomes bankable. Until then, the junction-side win is
 # already banked by C4 itself (7 solves vs 17), and pool probes stay cold.
 #
 # Note on the armed-path result: it is a genuine positive datum — the C4 exit absorbs warm-probe

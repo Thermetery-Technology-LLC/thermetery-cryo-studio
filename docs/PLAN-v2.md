@@ -1036,20 +1036,25 @@ junction fixture (binding margin 28×, max T-cell delta 9.1553e-5 K) is in the e
 
 ## Amendment 2026-08-16 — pool warm-start un-scoping: measured post-C4, NEGATIVE, reverted
 
-The recorded R2 follow-up ("port a Tj-resolution exit, then revisit the pool-probe warm-start
-scoping") was measured on the R1/C4 controller (`perf/pool-warmstart` @ b780640, experiment
-flipped `warmStartProbes` unconditional, then reverted per the pre-registered decision rule).
-Full record: `validation/reports/pool-warmstart-negative-b780640.txt`.
+The recorded R2 follow-up — port a resolution exit to the plate-local pool paths, then revisit
+the pool-probe warm-start scoping — was measured on the R1/C4 controller (`perf/pool-warmstart`
+@ b780640, experiment flipped `warmStartProbes` unconditional, then reverted per the
+pre-registered decision rule). Full record:
+`validation/reports/pool-warmstart-negative-b780640.txt`.
 
 **Result: the CHF-bound landing still breaches — rel 1.197e-3 vs the 5e-4 cross-engine gate
 (2.4×), identical to the pre-C4 measurement.** C4's Tj-resolution exit correctly refuses to arm
-on burnout-signal (`over`) brackets, so the CHF crossing has no noise absorber: a warm probe's
-Picard iterate moves chfRatio at closure resolution and flips exactly one bisection verdict
-(the landing moves one full dyadic step, 0.4395 W on r1150). The armed junction-bound path
+on burnout-signal (`over`) brackets, so the CHF crossing has no noise absorber. Mechanism
+(verdict-sequence decode, corrected in review): the warm closure's apparent CHF crossing
+coherently DISPLACES ~0.44 W (~1.2e-3 relative) — the r1150 verdict flip at depth 7 is followed
+by two more warm not-over verdicts, and the landing moves 18 terminal-grid units
+(0.439453125 W, a two-term dyadic sum, not any single step) — a systematic closure-level shift
+the bisection faithfully tracks, not a knife-edge flip. The armed junction-bound path
 conversely HELD its band (landing within 6.1e-3 K of cold, well inside 0.05 K) with −25% wall —
 a positive datum for C4's absorber, but not separable at the controller seam (the binding
 signal is a bracket property, not an input property). The would-have-been CHF-side win (−33%
 wall, −35% inner solves) is unbankable until a **CHF-margin resolution exit** exists: the
 burnout-signal analogue of `kSolveForTjResolutionK`, with the chfRatio resolution constant
-first derived from W_TOL_K through the Cooper h(q″) slope. Scoping stays
+first derived from W_TOL_K through the Cooper h(q″) slope — sized against the operative
+quantity, the ~1.2e-3-relative crossing displacement (not one dyadic step). Scoping stays
 `poolKind == PoolBurnout::None`; no pins, goldens, or tolerances were touched.
