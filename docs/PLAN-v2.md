@@ -946,8 +946,10 @@ CHF-over ceiling gives the Tj-secant no signal (the 0.7.2 `over`-exclusion argum
 naive certified bracket regressed the CHF-bound leg 18 → 21; the v0.6 geometric tightening is
 restored for exactly that case (doubling up from the feasible lo, never probing xDes, never
 running under a junction-only-infeasible ceiling) — final counts 19 → 17 with the allowable
-BIT-EQUAL to C2. Junction-rig fixture movement: allowable −6.9e-4 W (rel −1.8e-5), achieved
-−7.6e-5 K — ~1000× inside the cross-engine gates.
+BIT-EQUAL to C2. Junction-rig fixture movement: allowable −6.9e-4 W (rel −1.8e-5, 28× inside its
+5e-4 gate — the BINDING margin), achieved −7.6e-5 K (262× inside dTmaxK 0.02 K); the full 13-path
+enumeration with per-band margins lives in the evidence artifact (remediation-corrected — an
+earlier "~1000×" here blurred the binding gate's margin with the T-cell noise margin).
 
 **C4 — plate-local flooded value-informed tail (NATIVE-ONLY, native-0.2.0).** On a floodedPool
 bracket whose upper endpoint is junction-infeasible, the simulate.cpp tail runs a guarded
@@ -972,3 +974,62 @@ ref = the R2+R3 head binary): **0.5 mm GPU 4.020 → 3.197 s (−20.5 %)**, 1 mm
 count; the reordered warm-field lineage costs a few Picard iterations per probe on a rig whose
 wall is stage-1/CoolProp dominated — recorded, accepted). Plate-local flooded junction rig:
 17 → 7 solves (~2.4× fewer) at ~92 ms/probe on the 1 mm synthetic harness.
+
+## Amendment 2026-08-16 — R1 adversarial-review remediation (5-lens Opus; mechanism intact)
+
+The R1 arc passed review with the implementation intact (one lens independently reproduced the C2
+fixture byte-identity proof to the byte). Findings concentrated in one algorithmic contract, the
+pin package, and evidence precision — all remediated on `perf/solvefor-controller`:
+
+**Worst-case contract (MAJOR).** The C4 alternation bound's adversarial worst case is 2.31× pure
+bisection (an I,I,M cycle shrinks ≥ 0.9·0.9·0.5 = 0.405 per 3 probes), not the "~2×" the comments
+claimed — under the shared 40-probe cap an adversarially concave junction-bound flooded rig could
+have returned SOLVEFOR_NOT_CONVERGED where pre-C4 midpoint (≤ 34 probes on the default bracket)
+always converged. The ARMED path now carries its own cap `kSolveForMaxBisectionsValueInformed =
+ceil(2.31·34) = 79` (byte-neutral for every committed rig — realized tail iterations top out at
+17), and the derivation is spelled in solve_for.hpp. Realized behavior was never the problem (the
+reviewer's physically-shaped concave calibration: 11 vs midpoint's 18); the stated guarantee was.
+
+**Latent hazards made structural.** finish()'s cache consumption now resets the snapshot in both
+engines (a moved-from `std::optional` stays ENGAGED with its double key intact — a hypothetical
+second finish() must MISS, not return an empty result); the web snapshot's cycle placeholder is a
+real empty SystemResult rather than a lied-about `undefined`. C1's memo moves into the map (one
+copy per miss) and its key comment now says what std::less<double> actually provides (±0.0 are one
+key — correct, they impose the identical load).
+
+**Deliberate arming disposition.** The σ-unavailable flooded degeneracy (burnout bound
+unevaluable, SOLVEFOR_BURNOUT_UNBOUNDED) ARMS the C4 tail — Tj is the only signal there and the
+search is Tj-only by declaration. Documented in the tail's enumeration and pinned (solves == 8 vs
+the frozen 17).
+
+**Pin package** (two lenses proved the originals admitted pre-branch behavior; every pin below
+states its realized value): coupled junction budget == 8 (was ≤ 9, which a full revert passed);
+replay-identity invariant `totalPower == allowablePower + Σothers` on every cache-hit rig; the
+floor certificate's junction must EXCEED the limit (a wrong-power replay reporting 0 W passed the
+original five assertions); a POSITIVE-floor LIMIT_UNREACHABLE rig (sole die, 100 K limit:
+allowable == tf ≈ 2.25 W > 0, solves == 2); the headline authored-FEASIBLE junction rig (E0
+route, allowable > authored 340 W, solves == 7 — the interior-probe-first block now has a
+committed witness); a geometric-tightening rig (R290 chiller + 1 cm² box die: CHF-over ceiling
+proved by a forward-at-capacity burnout, doubling from lo = 20 W, solves == 18, binding chf); a
+mixed-bracket exclusion pin (limit between the CHF landing's Tj and Tj(100 W): the over-exclusions
+hold the pure-midpoint sequence — solves == 17, landing BIT-EQUAL to the 1250 K rig; deleting
+either 0.7.2-style exclusion moves it); plate budget == 7, landing band tightened to
+[limit − kSolveForTjResolutionK, limit], ARMED-path cold-probe RecordingBackend pin
+(cold records == solves), and the duplicate flooded junction rigs merged. Web twins: loop-limited
+solves == 1, infeasible-at-zero solves == 1 (the uncached finish RAN), and the floor-certificate
+rig (solves == 3, achieved > limit, totalPower == 250 W) — the C3 floor path's first web coverage.
+coupled_test (d) now earns its "byte-identical" label (full T-field compare, NaN==NaN, + scalars).
+
+**Recorded disclosures.** (1) C2/C3 are both-engines NOT as revived mirror doctrine but because
+`coupled_golden_test` gates native output against the web oracle (solves ±2, allowable 5e-4,
+dTmaxK 0.02) — bands sized for identical algorithms; the 0.7.x precedent applies until the
+dismantlement epic retires that gate. (2) Statement-order divergence: C2 extended each engine's
+existing cLo micro-order (web bound loField before its degenerate check, native after); C3 unified
+both on evaluate → degenerate-check → bind — behaviorally identical (the degenerate path ignores
+the bindings), recorded here. (3) Progress-stream change: a cache-hit finish emits one terminal
+`(100, "done")` event instead of the final solve's progress ramp — the app's coupled solve-for
+progress bar goes indeterminate→done; user-visible, outside the "only observable movement is
+`solves`" claim, which covers the RESULT artifact. (4) `gpu-c0812aa.json` is named for a
+pre-rebase sha (the report-name-keeps-its-sha precedent); `gpu-635635b.json` and the follow-up
+tip report are the rebased-stack gates of record. (5) The corrected margin enumeration for the C3
+junction fixture (binding margin 28×, max T-cell delta 9.1553e-5 K) is in the evidence artifact.

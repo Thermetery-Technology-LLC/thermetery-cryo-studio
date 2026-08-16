@@ -227,10 +227,11 @@ std::optional<cryo::SatTable> buildTableAt(cryo::PropsAPI& props, const std::str
  *    (spec, Qtotal, property values), the props memo beneath it is result-invisible by contract
  *    (props_cache.cpp: "results are identical with or without the cache"), and the backend's
  *    history-independence is gated directly by coupled::coupled (c)/(d) and coupled_parallel. The
- *    key is the exact bit pattern through std::map's total order (no epsilon — two loads are the
- *    same solve IFF they are the same double); non-finite loads bypass the memo (NaN keys poison
- *    ordered containers, and no legitimate revisit carries one). Per-instance, so the Lane C aux
- *    lane keeps its own memo over its own backend (thread confinement unchanged).
+ *    key is the exact VALUE under std::less<double> — no epsilon; note +0.0 and −0.0 are ONE key
+ *    (value equivalence, not bit identity), which is correct: they impose the identical load —
+ *    and non-finite loads bypass the memo (NaN keys poison ordered containers, and no legitimate
+ *    revisit carries one). Per-instance, so the Lane C aux lane keeps its own memo over its own
+ *    backend (thread confinement unchanged).
  *  - `table(flooded)`: the SatTable, cached per (refrigerant, 2 % ln-P bucket) instead of rebuilt per
  *    candidate — ~19 128-knot EOS table builds collapse to a handful.
  *
@@ -259,9 +260,11 @@ class RunCache {
       return cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
     const auto it = cycles_.find(Qtotal);
     if (it != cycles_.end()) return it->second;
-    cryo::SystemResult result = cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
-    cycles_.emplace(Qtotal, result);
-    return result;
+    // Move into the map, return the stored entry — one SystemResult copy per miss, not two
+    // (adversarial-review polish).
+    const auto stored = cycles_.emplace(
+        Qtotal, cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_));
+    return stored.first->second;
   }
 
   /// Bucketed SatTable for a pool spec (nullopt cached too — a fluid whose table fails, fails once).
@@ -666,9 +669,11 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
    * the two can never desynchronize). `onProgress` is the one argument the probe lacked, and it
    * feeds reporting only (simulate.cpp's progress()), never arithmetic. So the controller RETAINS
    * the probe's full plate + cycle results and finish() returns them instead of re-solving —
-   * the returned result is still a VERIFIED solve at the returned power, verified by the very solve
-   * that admitted it. The 0.7.2 bug class (verification seeded from a later rejected probe's
-   * OUTPUT field) cannot reappear: there is no re-solve left to mis-seed.
+   * the returned result is still a VERIFIED solve at the returned power: the ACCEPTING lo probe on
+   * converged paths, the certifying (rejected) floor probe on the LIMIT_UNREACHABLE-at-floor path
+   * (there the replay proves the landing infeasible rather than admitting it). The 0.7.2 bug class
+   * (verification seeded from a later rejected probe's OUTPUT field) cannot reappear: there is no
+   * re-solve left to mis-seed.
    *
    * `solves` intentionally does NOT count a replayed finish — it reports plate forwards actually
    * run (the golden gates' "plate-forward count"), which is why COUPLED_ENGINE_VERSION bumps and
@@ -798,6 +803,11 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (loProbe.has_value() && loProbe->Qdes == power) {
       result = std::move(loProbe->plate);
       cyc = std::move(loProbe->cyc);
+      // Move-assign leaves the optional ENGAGED around a moved-from snapshot whose Qdes (a
+      // trivially-copyable double) SURVIVES the move — a hypothetical second finish() at the same
+      // power would silently return an empty result. finish() is terminal today; the reset makes
+      // the hazard structural rather than conventional (adversarial-review remediation).
+      loProbe.reset();
       // Probes exist only where evaluate() saw a FEASIBLE cycle, so the replayed pool source is the
       // loop by construction (forwardAt would re-derive exactly this branch from the same cyc).
       poolSource = PoolSource::Loop;

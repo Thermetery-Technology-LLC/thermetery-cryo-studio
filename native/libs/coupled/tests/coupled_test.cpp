@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -212,6 +213,69 @@ bool hasWarning(const cryo::PlateSimResult& r, const char* code) {
   return false;
 }
 
+bool hasCriticalWarning(const cryo::PlateSimResult& r, const char* code) {
+  for (const cryo::SimWarning& w : r.warnings)
+    if (w.code == code && w.severity == cryo::WarningSeverity::Critical) return true;
+  return false;
+}
+
+// R1 remediation: the demo1-r290-chiller loop, hand-transcribed (the compileGraph rule — the app
+// layer sits above cryo_coupled). A generous single-stage R290 chiller whose FLOODED plate hits
+// the pool CHF bound long before the loop capacity — the geometric-tightening rig's cycle.
+cryo::SystemSpec r290ChillerSpec() {
+  cryo::SystemSpec spec;
+  spec.kind = cryo::SystemKind::Single;
+  cryo::LoopSpec loop;
+  loop.id = "loop-r290";
+  loop.refrigerant = "R290";
+  loop.compressor = compressor(1.6e-5, 48.33, 0.85, 0.02, 0.65, 0.1);
+  loop.expansion = cryo::ExpansionTxv{6};
+  cryo::CondenserParams cond;
+  cond.UA = 250;
+  cond.mediumInletT = 298.15;
+  cond.mediumFlowCapacity = 800;
+  cond.subcooling = 3;
+  loop.condenser = cond;
+  cryo::EvaporatorImposedLoad ev;
+  ev.Q = 300;  // overridden per candidate
+  loop.evaporator = ev;
+  spec.loops = {loop};
+  return spec;
+}
+
+// The box-mesh flooded plate (the solvefor_test floodedInput shape, floodLevel 0.8) — a sole
+// 10×10 mm die on a 20×20×10 mm block, submerged to 80 %: the pool CHF binds at a load far
+// below the R290 chiller's multi-kW ceiling, so the stage-2 ceiling probe is CHF-OVER.
+cryo::PlateSimInput boxFloodedInput(double power, const char* solveForLabel, double maxJunctionTemp) {
+  cryo::PlateSimInput in;
+  in.mesh = cp::makeBoxMesh({0, 0, 0}, {0.02, 0.02, 0.01});
+  in.voxelSize = 1e-3;
+  in.material = {"copper", 390};
+  in.hCoolant = 0;
+  in.Tcoolant = std::numeric_limits<double>::quiet_NaN();
+  in.wettedMode = cryo::WettedMode::FloodedPool;
+  in.floodLevel = 0.8;
+  in.floodVaporH = 40;
+  cryo::FloodedPoolSpec seed;  // overridden per candidate
+  seed.refrigerant = "R290";
+  seed.pressure = 100000;
+  in.flooded = seed;
+  cryo::HeatSourceRect r;
+  r.x = 0.005;
+  r.y = 0.005;
+  r.w = 0.01;
+  r.d = 0.01;
+  r.power = power;
+  r.label = "die";
+  r.contactResistance = 20;
+  in.load.sources.push_back(r);
+  cryo::SolveForSpec sf;
+  sf.label = solveForLabel;
+  sf.maxJunctionTemp = maxJunctionTemp;
+  in.solveFor = sf;
+  return in;
+}
+
 }  // namespace
 
 int main() {
@@ -250,6 +314,12 @@ int main() {
       // regression that re-runs the verification (or adds probes) fails this loudly.
       ct::check(s.solves == 1, "coupled cascade: solves == 1 (ceiling probe + replayed finish)",
                 std::to_string(s.solves));
+      // R1 remediation (replay-identity invariant): the replayed ceiling probe ran AT the
+      // returned power — totalPower == allowablePower + Σothers (60 W of HBMs).
+      ct::check(s.allowablePower.has_value() &&
+                    std::abs(r.totalPower - (*s.allowablePower + 60.0)) < 1e-6,
+                "coupled cascade: replayed finish ran AT the returned power",
+                std::to_string(r.totalPower));
     }
     ct::check(hasWarning(r, "SOLVEFOR_LOOP_LIMITED"), "coupled cascade: SOLVEFOR_LOOP_LIMITED");
     ct::check(r.provenance.has_value() && r.provenance->coupledEngineVersion.has_value() &&
@@ -284,12 +354,20 @@ int main() {
                     *s.loop->capacity < 4799,
                 "coupled loop-generous: capacity in the CLEAN region, not the LOOSE knife-edge",
                 std::to_string(s.loop.has_value() ? s.loop->capacity.value_or(-1) : -1));
-      // R1/C3 probe-budget pin: cCeil + the (infeasible) authored-power probe + the floor probe +
-      // the hybrid-secant tail (~5 probes, ±1 inside the closure's noise) + a REPLAYED finish
-      // (C2). A regression toward the pre-R1 count (11: extra bracket probe, un-cached finish)
-      // fails loudly.
-      ct::check(s.solves <= 9, "coupled loop-generous: probe budget (solves <= 9, R1)",
+      // R1 probe-budget pin (adversarial review: "<= 9" admitted the FULL pre-branch count —
+      // reverting C2+C3 still passed; the pin is now the realized integer): cCeil + the
+      // (infeasible) authored-power probe + the floor probe + 5 hybrid-secant probes + a
+      // REPLAYED finish = 8. Any probe-policy or cache drift moves this.
+      ct::check(s.solves == 8, "coupled loop-generous: probe budget (solves == 8, R1)",
                 std::to_string(s.solves));
+      // R1 remediation (the replay-identity invariant at the test seam): the returned artifact
+      // must be a solve AT the returned power — totalPower == allowablePower + Σothers (60 W of
+      // HBMs). A wrong-power replay (any other cached probe) breaks this equality.
+      ct::check(s.allowablePower.has_value() &&
+                    std::abs(r.totalPower - (*s.allowablePower + 60.0)) < 1e-6,
+                "coupled loop-generous: replayed finish ran AT the returned power",
+                "totalPower=" + std::to_string(r.totalPower) +
+                    " allowable+60=" + std::to_string(s.allowablePower.value_or(-1) + 60.0));
     }
     ct::check(!hasWarning(r, "SOLVEFOR_LOOP_LIMITED"),
               "coupled loop-generous: no SOLVEFOR_LOOP_LIMITED");
@@ -372,28 +450,82 @@ int main() {
       ct::check(s.solves == 3,
                 "coupled floor-unreachable: solves == 3 (ceiling + interior + floor, replayed finish)",
                 std::to_string(s.solves));
+      // R1 remediation (adversarial review: a wrong-power replay reporting 0 W passed all five
+      // original assertions): the replayed floor probe must show its own INFEASIBLE temperature —
+      // the certificate is a solve whose junction EXCEEDS the limit — and the returned artifact
+      // must be a solve AT the landing (totalPower == 0 + Σothers = 250 W).
+      ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp > 150.0,
+                "coupled floor-unreachable: the certificate's junction EXCEEDS the limit",
+                std::to_string(s.achievedJunctionTemp.value_or(-1)));
+      ct::check(std::abs(r.totalPower - 250.0) < 1e-6,
+                "coupled floor-unreachable: replayed certificate ran AT the landing (250 W total)",
+                std::to_string(r.totalPower));
     }
     ct::check(hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
               "coupled floor-unreachable: SOLVEFOR_LIMIT_UNREACHABLE certified");
   }
 
-  // (d) Determinism: a double solve is byte-identical (allowable + binding + converged).
+  // (c3) R1 remediation — LIMIT_UNREACHABLE at a POSITIVE floor (adversarial review: the (c2)
+  // allowable==loDes assertion is degenerate at 0). Sole source ⇒ loDes = tf ≈ 2.25 W > 0, and a
+  // 100 K limit sits below anything this pool can reach even at the deep-vacuum floor (~140 K —
+  // the (c2) note's measurement; R1150's triple point is ~104 K). p0 = min(340, xDes≈329) = xDes
+  // is NOT interior, so the flow is: cCeil (infeasible) → floor probe at tf (infeasible, the
+  // certificate) → REPLAYED finish. Exactly two plate solves, landing tf > 0.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 100.0, {rigSources().front()});  // sole die
+    args.cycleSpec = cascadeSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled floor-unreachable+: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.converged, "coupled floor-unreachable+: converged");
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 0 && *s.allowablePower < 6,
+                "coupled floor-unreachable+: allowable == the POSITIVE floor",
+                std::to_string(s.allowablePower.value_or(-1)));
+      ct::check(s.loop.has_value() && s.loop->turndownFloor.has_value() &&
+                    s.allowablePower.has_value() &&
+                    *s.allowablePower == *s.loop->turndownFloor,
+                "coupled floor-unreachable+: landing IS loDes (= tf, sole source)");
+      ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp > 100.0,
+                "coupled floor-unreachable+: the certificate's junction EXCEEDS the limit",
+                std::to_string(s.achievedJunctionTemp.value_or(-1)));
+      ct::check(s.solves == 2,
+                "coupled floor-unreachable+: solves == 2 (ceiling + floor, replayed finish)",
+                std::to_string(s.solves));
+      ct::check(s.allowablePower.has_value() &&
+                    std::abs(r.totalPower - *s.allowablePower) < 1e-6,
+                "coupled floor-unreachable+: replayed certificate ran AT the landing",
+                std::to_string(r.totalPower));
+    }
+    ct::check(hasWarning(r, "SOLVEFOR_LIMIT_UNREACHABLE"),
+              "coupled floor-unreachable+: SOLVEFOR_LIMIT_UNREACHABLE certified");
+  }
+
+  // (d) Determinism: a double solve is byte-identical. R1 remediation: the old label said
+  // "byte-identical" while comparing six scalars — the compare is now the FULL published field
+  // (T bytes, NaN==NaN) plus the solve-for block and the finalize scalars, so the label is earned.
   {
     cryo::coupled::CoupledPlateArgs args;
     args.input = rigInput(mesh, "GPU die", 358.15, rigSources());
     args.cycleSpec = cascadeSpec();
     const cryo::PlateSimResult a = cryo::coupled::runCoupledPlate(args, *props);
     const cryo::PlateSimResult b = cryo::coupled::runCoupledPlate(args, *props);
+    bool sameT = a.T.size() == b.T.size();
+    for (std::size_t i = 0; sameT && i < a.T.size(); ++i)
+      sameT = a.T[i] == b.T[i] || (std::isnan(a.T[i]) && std::isnan(b.T[i]));
+    const auto deq = [](double x, double y) { return x == y || (std::isnan(x) && std::isnan(y)); };
     const bool same =
-        a.solveForResult.has_value() && b.solveForResult.has_value() &&
+        sameT && a.solveForResult.has_value() && b.solveForResult.has_value() &&
         a.solveForResult->allowablePower == b.solveForResult->allowablePower &&
         a.solveForResult->achievedJunctionTemp == b.solveForResult->achievedJunctionTemp &&
         a.solveForResult->bindingConstraint == b.solveForResult->bindingConstraint &&
         a.solveForResult->solves == b.solveForResult->solves &&
         a.solveForResult->loop.has_value() && b.solveForResult->loop.has_value() &&
         a.solveForResult->loop->poolPressure == b.solveForResult->loop->poolPressure &&
-        a.Tmax == b.Tmax;
-    ct::check(same, "coupled: double solve is byte-identical");
+        deq(a.Tmax, b.Tmax) && deq(a.TbaseAvg, b.TbaseAvg) && deq(a.Rjc, b.Rjc) &&
+        a.totalPower == b.totalPower && a.warnings.size() == b.warnings.size();
+    ct::check(same, "coupled: double solve is byte-identical (full T field + scalars)");
   }
 
   // The sole-source GPU die alone (Σothers = 0), for the v0.5.1 turndown cases below.
@@ -514,6 +646,78 @@ int main() {
     ct::check(std::isfinite(r.Tmax), "coupled default-vapor: finite Tmax");
     ct::check(!hasWarning(r, "SOLVEFOR_NOT_CONVERGED"), "coupled default-vapor: no NOT_CONVERGED");
     ct::check(!hasWarning(r, "FLOODED_TABLE_MISSING"), "coupled default-vapor: no FLOODED_TABLE_MISSING");
+  }
+
+  // (m) R1 remediation — the HEADLINE path had no committed rig (adversarial review: deleting the
+  // interior-probe-first block stayed green): an authored-FEASIBLE junction-bound rig on the
+  // E0 route (allExceptBase — burnout is never evaluable, `over` stays false, so the ceiling is
+  // junction-infeasible-only and the SECANT works the certified [authored, xDes] bracket with no
+  // floor probe and no doubling). The path is: cCeil (junction-infeasible) → p0 = 340 W FEASIBLE
+  // (becomes lo directly — the cLo demotion's win) → hybrid-secant tail → REPLAYED finish.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = rigInput(mesh, "GPU die", 358.15, rigSources());
+    args.input.wettedMode = cryo::WettedMode::AllExceptBase;  // E0 route: over never arms
+    args.cycleSpec = singleGenerousSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled authored-feasible: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.converged, "coupled authored-feasible: converged");
+      ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "junction",
+                "coupled authored-feasible: binding junction",
+                s.bindingConstraint.value_or("(none)"));
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 340.0,
+                "coupled authored-feasible: allowable ABOVE the authored power",
+                std::to_string(s.allowablePower.value_or(-1)));
+      ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp <= 358.15 + 1e-9 &&
+                    *s.achievedJunctionTemp >= 358.15 - 0.06,
+                "coupled authored-feasible: landing inside the Tj-resolution band",
+                std::to_string(s.achievedJunctionTemp.value_or(-1)));
+      ct::check(s.solves == 7,
+                "coupled authored-feasible: solves == 7 (ceiling + authored + 4 secant, replayed finish)",
+                std::to_string(s.solves));
+      ct::check(s.allowablePower.has_value() &&
+                    std::abs(r.totalPower - (*s.allowablePower + 60.0)) < 1e-6,
+                "coupled authored-feasible: replayed finish ran AT the returned power",
+                std::to_string(r.totalPower));
+    }
+  }
+
+  // (n) R1 remediation — the GEOMETRIC-TIGHTENING loop had zero coverage in either engine
+  // (adversarial review). The rig arms every entry condition: the ceiling probe on the R290
+  // chiller + 1 cm² box die is CHF-OVER (proved below by the forward-at-capacity check), the
+  // authored 20 W probe is FEASIBLE (lo = 20 > 0), hi == xDes, and lo·2 < xDes — so the loop
+  // doubles up from lo (40, 80, …, never probing xDes itself) until an interior over point
+  // tightens hi, then the midpoint tail lands on the CHF bound.
+  {
+    cryo::coupled::CoupledPlateArgs args;
+    args.input = boxFloodedInput(20, "die", 358.15);
+    args.cycleSpec = r290ChillerSpec();
+    const cryo::PlateSimResult r = cryo::coupled::runCoupledPlate(args, *props);
+    ct::check(r.solveForResult.has_value(), "coupled tightening: solveForResult present");
+    if (r.solveForResult.has_value()) {
+      const cryo::SolveForResult& s = *r.solveForResult;
+      ct::check(s.converged, "coupled tightening: converged");
+      ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "chf",
+                "coupled tightening: binding chf", s.bindingConstraint.value_or("(none)"));
+      ct::check(s.allowablePower.has_value() && *s.allowablePower > 20.0,
+                "coupled tightening: allowable above the authored 20 W",
+                std::to_string(s.allowablePower.value_or(-1)));
+      ct::check(s.solves == 18, "coupled tightening: solves == 18 (doubling + midpoint, replayed finish)",
+                std::to_string(s.solves));
+      // The arming condition, proved not assumed: a coupled FORWARD at the loop capacity must
+      // burn out (critical FLOODED_CHF_MARGIN) — the ceiling probe was CHF-over.
+      if (s.loop.has_value() && s.loop->capacity.has_value()) {
+        cryo::coupled::CoupledPlateArgs fargs;
+        fargs.input = boxFloodedInput(*s.loop->capacity, "die", 358.15);
+        fargs.input.solveFor = std::nullopt;  // forward run
+        fargs.cycleSpec = r290ChillerSpec();
+        const cryo::PlateSimResult fr = cryo::coupled::runCoupledPlate(fargs, *props);
+        ct::check(hasCriticalWarning(fr, "FLOODED_CHF_MARGIN"),
+                  "coupled tightening: the ceiling IS CHF-over (forward at capacity burns out)");
+      }
+    }
   }
 
   // (j) D-V6-3 coupled-FORWARD overload (8 kW, solveFor OFF): the cascade cannot absorb it ⇒ REFUSE

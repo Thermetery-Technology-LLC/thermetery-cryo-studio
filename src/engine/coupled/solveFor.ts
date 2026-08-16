@@ -95,7 +95,8 @@ export function runCoupledSolveFor(
    * never desynchronize). So the controller retains the probe's full plate + cycle results (and
    * its burnout diagnostics, which measureBurnout needs since the result side channel was
    * retired) and finish() returns them instead of re-solving — the returned result is still a
-   * VERIFIED solve at the returned power, verified by the very solve that admitted it. `solves`
+   * VERIFIED solve at the returned power: the ACCEPTING lo probe on converged paths, the
+   * certifying (rejected) floor probe on the LIMIT_UNREACHABLE-at-floor path. `solves`
    * intentionally does NOT count a replayed finish (it reports plate forwards actually run),
    * which is why COUPLED_ENGINE_VERSION bumps and the five coupled goldens regenerate — their
    * diff (solves + provenance strings ONLY) is the recorded byte-identity proof.
@@ -121,8 +122,20 @@ export function runCoupledSolveFor(
     plateSolves++;
     keepWarm(pr);
     // R1/C2: retain the full probe result + diagnostics for the finish() replay cache
-    // (evaluate() completes the snapshot with its cycle result).
-    lastProbe = { Qdes, plate: pr, cyc: undefined as unknown as SystemResult, diagnostics };
+    // (evaluate() completes the snapshot with its cycle result). The placeholder is a REAL empty
+    // SystemResult, not a lied-about `undefined` (adversarial-review remediation): if a future
+    // edit ever consumed the snapshot before evaluate() completes it, both engines now fail the
+    // same honest way — an empty non-converged cycle — instead of the web throwing on undefined.
+    const emptyCyc: SystemResult = {
+      ok: false,
+      loops: [],
+      netCapacity: Number.NaN,
+      systemCOP: Number.NaN,
+      iterations: 0,
+      residual: Number.NaN,
+      warnings: [],
+    };
+    lastProbe = { Qdes, plate: pr, cyc: emptyCyc, diagnostics };
     return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf', diagnostics).over };
   };
   const evaluate = (Qdes: number): Candidate => {
@@ -163,6 +176,10 @@ export function runCoupledSolveFor(
     let diagnostics: ForwardPlateDiagnostics;
     if (loProbe !== undefined && loProbe.Qdes === power) {
       ({ plate: result, cyc, diagnostics } = loProbe);
+      // Mirror of the native loProbe.reset(): finish() is terminal today, but a hypothetical
+      // second finish() at the same power must MISS rather than alias the consumed snapshot
+      // (adversarial-review remediation — same latent hazard, same failure mode, both engines).
+      loProbe = undefined;
       // Probes exist only where evaluate() saw a FEASIBLE cycle, so the replayed pool source is
       // the loop by construction (forwardAt would re-derive exactly this branch from the same cyc).
       poolSource = 'loop';

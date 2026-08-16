@@ -55,10 +55,23 @@
 #     solves 2 -> 1; singlestage-loopgenerous-junction solves 9 -> 8;
 #     loop-infeasible-at-zero unchanged (1). Plus the two provenance strings on all five.
 #     ZERO numeric, warning, or field movement anywhere else.
-#   C3 (coupled-0.8.1): FOUR of five fixtures provenance-strings-only; the junction rig:
-#     solves 8 -> 8, allowable -6.905e-4 W (rel -1.77e-5), achieved -7.629e-5 K,
-#     binding/converged/warnings/capacity/turndownFloor unchanged, T field at the f32
-#     warm-chain noise floor (~3e-5 K/cell). ~1000x inside the 0.02 K / 5e-4 gates.
+#   C3 (coupled-0.8.1): FOUR of five fixtures provenance-strings-only; the junction rig moved
+#     the two provenance strings, the 1200-cell T field (max |dT| = 9.1553e-5 K — six f32 ulps
+#     at ~240 K; not separately gated native-side, regenerated web-side), and THIRTEEN coherent
+#     numeric paths, all consistent with the -6.905e-4 W landing shift. Per-band margins where
+#     coupled_golden_test gates them (adversarial-review precision — the earlier "~1000x" blurred
+#     the binding gate with the T-cell noise):
+#       allowablePower  -6.905e-4 W (rel -1.77e-5)  vs allowableRelTol 5e-4      -> 28x  (BINDING)
+#       achievedJunction -7.629e-5 K                 vs dTmaxK 0.02 K             -> 262x
+#       Tmax            -7.031e-5 K                  vs dTmaxK 0.02 K             -> 284x
+#       Rjc             +2.167e-6 (rel 8.3e-6)       vs rjcRelTol 5e-4            -> 60x
+#       loop.poolPressure -0.1352 Pa (rel 6.9e-6)    vs poolPressureRelTol 5e-4   -> 73x
+#       loop.poolTemp   -1.098e-4 K                  vs poolTempAbsK 0.02 K       -> 182x
+#       loop.cycleResidual -1.2e-13                  vs cycleResidualAbsTol 1e-3  -> ~8e9x
+#       TbaseAvg -7.477e-5 K, totalPower/energyBalance.Qin/Qout -6.905e-4 W,
+#       energyBalance.relError -2.2e-10, residual -7.5e-9: not separately banded in
+#       coupled_golden_test (pinned by the web-vs-web byte gate's regeneration).
+#     binding/converged/warnings/capacity/turndownFloor unchanged.
 #
 # ---------------------------------------------------------------------------------------------
 # PROBE-COUNT ARITHMETIC (realized vs the R1 plan):
@@ -110,3 +123,40 @@
 #     new flooded-path checkForwardEquivalence).
 #   Determinism: coupled_test (d) double-solve byte gate green; coupled_parallel green; both
 #     grep guards clean; no new primitives (std::map / optionals only).
+#
+# ---------------------------------------------------------------------------------------------
+# ADVERSARIAL-REVIEW REMEDIATION (2026-08-16, 5-lens Opus; mechanism intact — one lens
+# reproduced the C2 fixture byte-identity proof to the byte). Ledger: the PLAN-v2 amendment of
+# this date. Realized pin values (every pin non-vacuous, stated):
+#
+#   ARMED-path cap: kSolveForMaxBisectionsValueInformed = ceil(2.31*34) = 79 (the I,I,M cycle's
+#     exact 0.405-per-3-probes worst case; the "~2x" claim was wrong and the shared 40-cap could
+#     have produced a NEW NOT_CONVERGED class on adversarially concave rigs). Byte-neutral for
+#     every committed rig: realized tail iterations top out at 17 (the CHF freeze rigs' 14-probe
+#     midpoint tails + the mixed rig; armed junction rigs realize 3-5 tail probes).
+#   coupled loop-limited solves == 1 (+ replay-identity: totalPower == allowable + 60 W)
+#   coupled junction budget == 8 (was <= 9, which a full C2+C3 revert passed)
+#   coupled floor certificate: achieved 216.6 K > the 150 K limit; totalPower == 250 W; solves == 3
+#   coupled POSITIVE-floor rig (sole die, 100 K): allowable == tf in (0, 6) W; solves == 2;
+#     achieved > 100 K; totalPower == allowable
+#   coupled authored-FEASIBLE junction rig (E0 route, the headline path): allowable > 340 W
+#     authored; landing in [358.15 - 0.06, 358.15]; solves == 7; totalPower == allowable + 60
+#   coupled geometric-tightening rig (R290 chiller + 1 cm^2 box die, authored 20 W): binding chf,
+#     solves == 18, ceiling CHF-over PROVED by a forward-at-capacity critical FLOODED_CHF_MARGIN
+#   plate armed junction rig: solves == 7 (17 pre-C4); landing in
+#     [limit - kSolveForTjResolutionK, limit] (realized limit - 0.012 K); cold records == solves
+#     (the ARMED path stays cold); strong equivalence vs the plain forward at P*
+#   plate mixed-bracket exclusion pin: limit midway between Tj_chf (293.85 K) and Tj(100 W)
+#     (296.70 K) -> solves == 17 and landing BIT-EQUAL to the 1250 K CHF rig (the 0.7.2-style
+#     over-exclusions hold the pure-midpoint sequence; deleting either moves count or binding)
+#   plate sigma-unavailable rig: ARMED by disposition (Tj is the only signal) — solves == 8,
+#     junction, SOLVEFOR_BURNOUT_UNBOUNDED (documented in simulate.cpp's enumeration)
+#   web twins: loop-limited solves == 1, infeasible-at-zero solves == 1 (uncached finish RAN),
+#     floor-certificate rig solves == 3 / achieved > 150 K / totalPower == 250 W
+#   coupled_test (d) "byte-identical" now compares the FULL published T field + scalars.
+#
+# Code fixes beside the cap: loProbe consumed-snapshot reset (both engines — a moved-from
+# optional stays engaged with its key intact), the web snapshot's real empty-SystemResult
+# placeholder, C1 move-emplace (one SystemResult copy per miss) + the std::less<double> key
+# wording (+0.0/-0.0 are one key), the 0.8.0 changelog's certification wording (the
+# LIMIT_UNREACHABLE-at-floor replay proves the landing INFEASIBLE rather than admitting it).

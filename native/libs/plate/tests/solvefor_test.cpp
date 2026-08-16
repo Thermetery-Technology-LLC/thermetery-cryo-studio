@@ -26,6 +26,7 @@
 
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/solve_for.hpp"  // R1 remediation: kSolveForTjResolutionK (the landing band)
 #include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, findLoadedCells} (bare-die peak walk)
 #include "golden.hpp"
 
@@ -594,64 +595,59 @@ void testBathRoundTrip() {
             tag + ": achieved bit-equal to contactSources.junctionTemp");
 }
 
-// R1/C4 (native-0.2.0): the flooded junction-bound tail's value-informed policy — probe budget,
-// resolution-band landing, and the strong-equivalence contract on the flooded path.
-//   * BUDGET: the guarded Illinois + the Tj-resolution exit cut the pre-C4 midpoint tail
-//     (~16-17 solves on this rig) to single digits; the pin fails loudly on a regression to
-//     blind halving.
-//   * LANDING: feasible side (achieved ≤ limit) and inside the resolution band (the Tj-exit
-//     guarantees limit − Tj(lo) < 0.05 K; a width() exit lands even tighter).
+// R1/C4 (native-0.2.0): the flooded junction-bound (ARMED) tail — probe budget, resolution-band
+// landing, cold-probe threading, and the strong-equivalence contract on the flooded path. This
+// rig ABSORBED the former testFloodedTjBinding (identical fixture: floodedInput(30), limit
+// Tj(30) − 1 — the adversarial review flagged the duplication); its D-V4-8 assertions (binding
+// 'junction', CHF did not bind) live on below.
+//   * BUDGET == 7 (exact; adversarial review — "<= 9" admitted the exit-alone regression): the
+//     guarded Illinois + the Tj-resolution exit cut the pre-C4 midpoint tail (17 solves on this
+//     rig, the closed-form count) to 7. Any policy drift moves this integer.
+//   * LANDING: feasible side (achieved ≤ limit) and STRICTLY inside the resolution band — the
+//     Tj-exit guarantees limit − Tj(lo) < kSolveForTjResolutionK because limit < hiTj and
+//     hiTj − loTj < the band; a width() exit lands tighter. (Realized: limit − 0.012 K.)
+//   * COLD PROBES (adversarial review — the pool-cold rigs only covered the DISARMED CHF rig):
+//     the ARMED path must not warm-start either; every forward call's FIRST conduction solve is
+//     the cold bootstrap, so cold records == solves (the testPoolProbesStayCold invariant).
 //   * STRONG EQUIVALENCE: the returned artifact byte-equals a plain forward solve at the found
-//     power — the R2 cold-replay contract, now asserted on the flooded path too (probes are
-//     cold here: pool-mode probes carry no warm start until the recorded follow-up lands).
+//     power — the R2 cold-replay contract, asserted on the flooded path too.
 void testFloodedValueInformedTail() {
   const std::string tag = "flooded-value-tail";
   const std::optional<cryo::SatTable> table = syntheticTable();
-  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(30), table);
+  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(30), table);  // 30 W: below CHF
   const double limit = junctionOf(fwd, "die") - 1;
 
   cryo::PlateSimInput input = floodedInput(30);
   input.solveFor = cryo::SolveForSpec{"die", limit};
-  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+  RecordingBackend rec;
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table, &rec);
   ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
   if (!r.solveForResult.has_value()) return;
   const cryo::SolveForResult& s = *r.solveForResult;
   ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "junction",
             tag + ": bindingConstraint junction");
-  ct::check(s.solves <= 9, tag + ": probe budget (solves <= 9, vs ~17 pre-C4)",
+  ct::check(severityOf(r, "FLOODED_CHF_MARGIN") != "critical", tag + ": CHF did not bind");
+  ct::check(s.solves == 7, tag + ": probe budget (solves == 7; 17 pre-C4)",
             "solves=" + std::to_string(s.solves));
   ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp <= limit + 1e-9 &&
-                *s.achievedJunctionTemp >= limit - 0.06,
-            tag + ": feasible-side landing inside the 0.05 K resolution band",
+                *s.achievedJunctionTemp >= limit - cp::kSolveForTjResolutionK,
+            tag + ": feasible-side landing inside the resolution band",
             s.achievedJunctionTemp.has_value()
                 ? "achieved=" + std::to_string(*s.achievedJunctionTemp) +
                       " limit=" + std::to_string(limit)
                 : "achieved=absent");
+  // ARMED path stays cold: one cold bootstrap per forward call (flooded's internal ladder passes
+  // its own prevT from the second solve of a call on — only the FIRST record of a call is cold).
+  int cold = 0;
+  for (const auto& rr : rec.recs)
+    if (!rr.warm) cold++;
+  ct::check(cold == s.solves, tag + ": ARMED probes stay cold (cold records == solves)",
+            "cold=" + std::to_string(cold) + " solves=" + std::to_string(s.solves));
   // The strong equivalence on the flooded path: the returned solve IS the plain forward solve at
   // the found power (cold probes + cold replay ⇒ byte-identity, the checkForwardEquivalence gate).
   cryo::PlateSimInput at = floodedInput(*s.allowablePower);
   const cryo::PlateSimResult fwdAt = cp::simulatePlate(at, table);
   checkForwardEquivalence(tag, r, fwdAt);
-}
-
-// D-V4-8: flooded Tj-binding — a LOW junction limit binds before CHF ⇒ bindingConstraint 'junction'.
-void testFloodedTjBinding() {
-  const std::string tag = "flooded-tj-binding";
-  const std::optional<cryo::SatTable> table = syntheticTable();
-  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(30), table);  // 30 W: below CHF
-  const double limit = junctionOf(fwd, "die") - 1;
-  cryo::PlateSimInput input = floodedInput(30);
-  input.solveFor = cryo::SolveForSpec{"die", limit};
-  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
-  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
-  if (!r.solveForResult.has_value()) return;
-  ct::check(r.solveForResult->bindingConstraint.has_value() &&
-                *r.solveForResult->bindingConstraint == "junction",
-            tag + ": bindingConstraint junction");
-  ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
-                std::abs(*r.solveForResult->achievedJunctionTemp - limit) <= 0.1,
-            tag + ": achieved ~ limit");
-  ct::check(severityOf(r, "FLOODED_CHF_MARGIN") != "critical", tag + ": CHF did not bind");
 }
 
 // D-V4-8: flooded CHF-binding — an absurdly high junction limit lets Zuber CHF (chfRatio ≥ 1) bind
@@ -684,6 +680,37 @@ void testFloodedChfBinding() {
   // policy onto a burnout-signal bracket; a rise means probes regressed.
   ct::check(s.solves == 17, tag + ": CHF-bound tail byte-frozen (solves == 17)",
             "solves=" + std::to_string(s.solves));
+
+  // R1 remediation — the MIXED-BRACKET exclusion pin (adversarial review: deleting the
+  // hiProbe.over exclusions from nextProbe/tjResolved passed the whole suite, because this rig's
+  // 1250 K limit keeps every hi endpoint's Tj far BELOW the limit and the sign guards mask the
+  // deletion). A limit BETWEEN the CHF landing's Tj and Tj(100 W) makes the very first bracket
+  // endpoint over ∧ Tj > Tlimit — the mixed case the exclusions exist for. With them, Tj is
+  // ignored on `over` endpoints and the search runs the IDENTICAL pure-midpoint sequence as the
+  // 1250 K rig (same probes, bit-equal landing, 17 solves, 'chf'). Without them, the secant arms
+  // on the wrong signal and/or the Tj-resolution exit fires near the CHF boundary — sequence,
+  // count, and (via classify) even the binding can move. Realized: solves 17, landing bit-equal.
+  {
+    const cryo::PlateSimResult fwd100 = cp::simulatePlate(floodedInput(100), table);
+    const double Lmixed = 0.5 * (*s.achievedJunctionTemp + junctionOf(fwd100, "die"));
+    cryo::PlateSimInput mixed = floodedInput(100);
+    mixed.solveFor = cryo::SolveForSpec{"die", Lmixed};
+    const cryo::PlateSimResult rm = cp::simulatePlate(mixed, table);
+    ct::check(rm.solveForResult.has_value() && rm.solveForResult->converged,
+              tag + ": mixed-bracket rig converged");
+    if (rm.solveForResult.has_value()) {
+      ct::check(rm.solveForResult->bindingConstraint.has_value() &&
+                    *rm.solveForResult->bindingConstraint == "chf",
+                tag + ": mixed-bracket binding stays chf (over-exclusion holds)",
+                rm.solveForResult->bindingConstraint.value_or("(none)"));
+      ct::check(rm.solveForResult->solves == 17,
+                tag + ": mixed-bracket sequence frozen (solves == 17)",
+                "solves=" + std::to_string(rm.solveForResult->solves));
+      ct::check(rm.solveForResult->allowablePower.has_value() &&
+                    *rm.solveForResult->allowablePower == *s.allowablePower,
+                tag + ": mixed-bracket landing BIT-EQUAL to the pure-CHF rig's");
+    }
+  }
 }
 
 // D-V4-8: σ unavailable ⇒ SOLVEFOR_BURNOUT_UNBOUNDED + a Tj-only 'junction' binding (not silent).
@@ -707,6 +734,14 @@ void testFloodedSigmaUnavailable() {
   ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
                 std::abs(*r.solveForResult->achievedJunctionTemp - limit) <= 0.1,
             tag + ": achieved ~ limit (Tj-only)");
+  // R1 remediation (A5 disposition): the σ-unavailable degeneracy DELIBERATELY ARMS the C4 tail —
+  // measureBurnout returns {over:false, evaluable:false}, so with the burnout bound unevaluable
+  // Tj is the only signal and the search is Tj-only by declaration; it is value-informed, NOT
+  // part of the byte-frozen set (simulate.cpp's enumeration). Pin the armed count so the
+  // disposition is test-visible: 8 solves (vs 17 for the frozen midpoint tail on this bracket).
+  ct::check(r.solveForResult->solves == 8,
+            tag + ": sigma-unavailable path is ARMED (solves == 8, not the frozen 17)",
+            "solves=" + std::to_string(r.solveForResult->solves));
 }
 
 // D-V4-8: nucleatePool bath film boiling — a high junction limit lets the per-fluid superheat ceiling
@@ -917,8 +952,7 @@ int main() {
   testE1RoundTrip();
   testBathRoundTrip();
   // D-V4-8 pool-boiling feasibility.
-  testFloodedValueInformedTail();  // R1/C4
-  testFloodedTjBinding();
+  testFloodedValueInformedTail();  // R1/C4 (absorbed testFloodedTjBinding — same fixture)
   testFloodedChfBinding();
   testFloodedSigmaUnavailable();
   testBathFilmBoiling();

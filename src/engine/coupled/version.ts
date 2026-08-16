@@ -12,7 +12,10 @@
  * power, same deterministic cycle solve, same bucket table, same warm-field input, plus the
  * probe's own burnout diagnostics retained beside it; see solveFor.ts's ProbeSnapshot note for
  * the full argument). The returned result is still a verified solve at the returned power —
- * verified by the very solve that admitted it. The ONLY observable movement is
+ * verified by the very probe whose solve the search landed on: the ACCEPTING lo probe on
+ * converged paths, and the certifying (rejected) floor probe on the LIMIT_UNREACHABLE-at-floor
+ * path, where the replay proves the landing infeasible rather than admitting it
+ * (adversarial-review wording fix). The ONLY observable movement is
  * `solveForResult.solves`, which honestly drops by one on every replayed finish (it counts plate
  * forwards actually run), plus this provenance string — which is exactly what the five
  * regenerated coupled goldens' diffs show, and is the recorded byte-identity proof. Paths with no

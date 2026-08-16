@@ -786,9 +786,12 @@ cryo::PlateSimResult simulatePlate(
   //     midpoint ignores both measurements it already paid for. The classic Illinois stale-
   //     endpoint halving keeps BOTH endpoints moving; the guard band clamps every interpolated
   //     probe to [lo + f·span, hi − f·span] (each removes ≥ 10 % of the bracket); and at most
-  //     kSolveForMaxInterpStreak interpolated probes run before one midpoint is FORCED, keeping
-  //     the adversarial worst case within ~2× of pure bisection under the unchanged
-  //     kSolveForMaxBisections cap.
+  //     kSolveForMaxInterpStreak interpolated probes run before one midpoint is FORCED. The
+  //     adversarial worst case is EXACTLY 2.31× pure bisection (an I,I,M cycle shrinks by
+  //     ≥ 0.405 per 3 probes — see the constants' derivation in solve_for.hpp), which is why the
+  //     ARMED path carries its own kSolveForMaxBisectionsValueInformed = 79 cap: under the shared
+  //     40-probe cap an adversarially concave rig could have returned SOLVEFOR_NOT_CONVERGED
+  //     where pre-C4 midpoint (≤ 34 probes on the default bracket) always converged.
   //   * A RESOLUTION EXIT (tjResolved): the flooded closure accepts a wall field once it moves
   //     less than W_TOL_K = 0.05 K (flooded.cpp), so once the bracket's Tj SPAN is inside
   //     kSolveForTjResolutionK both endpoints are the same operating point as far as the pool
@@ -800,6 +803,11 @@ cryo::PlateSimResult simulatePlate(
   //   (the coupled 0.7.2 tjResolved exclusion), so CHF-bound brackets keep the exact pre-C4
   //   midpoint sequence byte-for-byte (the committed flooded-CHF golden stays frozen, gated by
   //   plate::flooded_coolprop), and non-pool paths (E0/E1/bath) never enter the guarded branch.
+  //   DELIBERATELY ARMED (adversarial-review disposition): the σ-unavailable flooded degeneracy —
+  //   measureBurnout {over:false, evaluable:false}, the SOLVEFOR_BURNOUT_UNBOUNDED path — arms the
+  //   tail, because with the burnout bound unevaluable Tj IS the only signal and the search is
+  //   Tj-only by declaration; its solve-for is therefore value-informed too (pinned in
+  //   solvefor_test's sigma-unavailable case), not part of the byte-frozen set.
   // The verification replay stays COLD (the R2 strong-equivalence contract, RecordingBackend-
   // pinned) — this exit is also the enabling piece for the recorded pool-warm-start follow-up:
   // R2 scoped pool-mode probes COLD precisely because this tail had no resolution exit to absorb
@@ -840,7 +848,11 @@ cryo::PlateSimResult simulatePlate(
     interpStreak++;
     return std::min(std::max(illinois, lo + guard), hi - guard);
   };
-  while (hi - lo > width() && !tjResolved() && iter < kSolveForMaxBisections) {
+  // R1 remediation: the ARMED tail's proved worst case is 2.31× midpoint's, so it carries its own
+  // cap (79 = ceil(2.31 · 34)); disarmed paths keep kSolveForMaxBisections verbatim. Byte-neutral
+  // for every committed rig — realized tail iterations top out at 17.
+  const int iterCap = valueInformed ? kSolveForMaxBisectionsValueInformed : kSolveForMaxBisections;
+  while (hi - lo > width() && !tjResolved() && iter < iterCap) {
     const double mid = nextProbe();
     const Probe tm = probe(mid);
     if (!std::isfinite(tm.Tj)) return notConverged("a probe junction temperature is not finite");
@@ -872,9 +884,14 @@ cryo::PlateSimResult simulatePlate(
                   classify(hiProbe));
   }
   if (hi - lo > width() && !tjResolved()) {
-    // Unreachable for pure midpoint with the fixed policy (<= 34 halvings from the 1e6 W cap to
-    // the 1e-4 W floor) — kept as a hard determinism guard. R1/C4: guarded by !tjResolved() too,
-    // exactly the coupled pattern — a resolution-exit landing is CONVERGED, not a give-up.
+    // Kept as a hard determinism guard. UNREACHABLE on the disarmed paths (pure midpoint closes
+    // the default bracket in <= 34 halvings from the 1e6 W cap to the 1e-4 W floor, under the
+    // 40-probe cap) AND on the armed path (the guarded scheme's proved worst case is
+    // ceil(2.31 * 34) = 79 probes, exactly its cap — see solve_for.hpp's derivation; the pre-
+    // remediation shared 40-probe cap made this reachable on an adversarially concave armed rig,
+    // which would have been a NEW NOT_CONVERGED class vs pre-C4). R1/C4: guarded by
+    // !tjResolved() too, exactly the coupled pattern — a resolution-exit landing is CONVERGED,
+    // not a give-up.
     return finish(lo, false,
                   W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
                     "solveFor: the bisection iteration cap was reached; the reported allowable "

@@ -46,11 +46,22 @@ inline constexpr double kSolveForSecantGuardFraction = 0.1;
 /// span is inside it, both endpoints are the same operating point as far as the pool solve
 /// resolves, and `lo` (the feasible side) is the honest answer.
 inline constexpr double kSolveForTjResolutionK = 0.05;
-/// At most this many CONSECUTIVE interpolated probes before one midpoint is FORCED — the
-/// alternation bound that keeps the adversarial worst case within ~2× of pure bisection (each
-/// interpolated probe still removes ≥ the guard fraction; every third probe removes ≥ 50 %),
-/// under the unchanged kSolveForMaxBisections cap.
+/// At most this many CONSECUTIVE interpolated probes before one midpoint is FORCED. Exact
+/// worst-case arithmetic (adversarial review, 2026-08-15): an I,I,M cycle shrinks the bracket by
+/// at least 0.9 · 0.9 · 0.5 = 0.405 per 3 probes, i.e. log2(1/0.405)/3 ≈ 0.4346 bits/probe vs
+/// midpoint's 1 bit/probe — a 3/log2(1/0.405) ≈ 2.31× probe-count factor, NOT "~2×". Pure
+/// midpoint's documented worst case (the default 1e6 W bracket down to the 1e-4 W floor) is
+/// ≤ 34 probes; the armed scheme's proved bound is therefore ceil(2.31 · 34) = 79, and the ARMED
+/// path carries its own cap below so the guarantee "an armed search can always close the default
+/// bracket before its cap" is restored — under the old shared 40-probe cap an adversarially
+/// concave junction-bound rig could have returned SOLVEFOR_NOT_CONVERGED where pre-C4 midpoint
+/// always converged. (Realized counts sit at 4–7 probes; the reviewer's physically-shaped
+/// concave calibration rig ran 11 vs midpoint's 18.)
 inline constexpr int kSolveForMaxInterpStreak = 2;
+/// The iteration cap for the ARMED (value-informed) tail: ceil(2.31 · 34) — see the derivation
+/// above. Byte-neutral for every committed rig (none exceeds 17 tail iterations); the DISARMED
+/// paths keep kSolveForMaxBisections verbatim.
+inline constexpr int kSolveForMaxBisectionsValueInformed = 79;
 
 // D-V4-8: pool-boiling FEASIBILITY for solve-for-power. A candidate power is infeasible when the
 // pool burns out even under the junction limit — floodedPool: chfRatio ≥ 1; nucleatePool bath:

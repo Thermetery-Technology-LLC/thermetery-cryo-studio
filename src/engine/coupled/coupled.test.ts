@@ -124,6 +124,11 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(sfr!.loop!.poolPressure).toBeGreaterThan(0);
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
     expect(r.provenance?.coupledEngineVersion).toBe('coupled-0.8.1');
+    // R1 remediation (web twin of the native pins): the loop-limited path is ONE plate solve —
+    // the ceiling probe, whose accepted result the finish() replay cache returns verbatim — and
+    // the replayed finish ran AT the returned power (totalPower == allowable + Σothers of 60 W).
+    expect(sfr!.solves).toBe(1);
+    expect(Math.abs(r.totalPower - (sfr!.allowablePower! + 60))).toBeLessThan(1e-6);
     // D-V6-2: the loop block now carries the capacity ceiling x (≈329.4 W = allowable + Σothers) and
     // the turndown floor (~2.25 W). capacity is a Q_total (imposed load), distinct from allowablePower.
     expect(r.solveForResult!.loop!.capacity).toBeGreaterThan(320);
@@ -159,7 +164,32 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(sfr!.allowablePower).toBe(0);
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(true);
     expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LOOP_LIMITED')).toBe(true);
+    // R1 remediation: this finish(0) has NO probe behind it (xDes <= 0 — stage 2 never ran), so
+    // the replay cache must MISS and the verification forward must still run: exactly one solve.
+    expect(sfr!.solves).toBe(1);
   }, 120_000);
+
+  it('R1: LIMIT_UNREACHABLE at the floor is CERTIFIED by an actual floor probe under the demoted order (coupled-0.8.1)', () => {
+    // The native (c2) rig, mirrored: the die at 200 W + 5 HBMs pin Q_total >= 250 W (the pool
+    // cannot ride the turndown into deep vacuum), so a 150 K junction limit is genuinely
+    // unreachable at every load. New order: cCeil (junction-infeasible) -> the INTERIOR
+    // authored-power probe p0 = 10 W (infeasible -> tightens hi) -> the floor probe at
+    // loDes = 0 (infeasible -> the certificate) -> a REPLAYED finish. Exactly three plate
+    // solves; the certificate's own junction EXCEEDS the limit; the returned artifact ran AT
+    // the landing (0 W designated + 250 W others).
+    const reduced = RIG_SOURCES.map((s) => (s.label === 'GPU die' ? { ...s, power: 200 } : s));
+    const input = rigInput('HBM1', 150.0, reduced);
+    const r = runCoupledPlateSim({ input, cycleSpec: cascadeSpec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.converged).toBe(true);
+    expect(sfr!.bindingConstraint).toBe('junction');
+    expect(sfr!.allowablePower).toBe(0);
+    expect(sfr!.achievedJunctionTemp).toBeGreaterThan(150);
+    expect(sfr!.solves).toBe(3);
+    expect(Math.abs(r.totalPower - 250)).toBeLessThan(1e-6);
+    expect(r.warnings.some((w) => w.code === 'SOLVEFOR_LIMIT_UNREACHABLE')).toBe(true);
+  }, 180_000);
 
   it('a loop-generous single-stage lands junction-bound at or below the requested limit', () => {
     // A single-stage R134a loop condensing at 300 K sits far below 0.95·Pcrit (~3.8 MPa) — it never

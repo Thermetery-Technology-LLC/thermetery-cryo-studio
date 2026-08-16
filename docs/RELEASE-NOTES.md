@@ -20,8 +20,10 @@ copy has a single place to read from.
   (which now counts solves actually run). Flooded plate-local solve-for (manual pool) with a
   junction-bound limit converges in roughly half the probes via value-informed probing plus a
   resolution exit at the pool closure's own 0.05 K wall tolerance; its answer lands feasible-side
-  within that band. CHF-bound searches, non-pool solve-for, forward runs, and every plain solve
-  are unchanged. Wall clock on the 0.5 mm coupled solve-for recipe: −20 %.
+  within that band — **native desktop only**: the browser build's plate-local controller keeps its
+  pure midpoint search (the coupled From-cycle improvements apply to both builds). CHF-bound
+  searches, non-pool solve-for, forward runs, and every plain solve are unchanged. Wall clock on
+  the 0.5 mm coupled solve-for recipe: −20 %.
 
 - **SLHX approximation wording follows the RP-948 evidence state.** The native
   `CAPTUBE_HX_APPROX` message now says that RP-948 recalibration is pending held-out
