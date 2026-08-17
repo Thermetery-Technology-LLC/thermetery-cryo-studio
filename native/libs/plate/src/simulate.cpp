@@ -614,11 +614,14 @@ cryo::PlateSimResult simulatePlate(
   };
   const bool warmStartProbes = (poolKind == PoolBurnout::None);
   // A probe's junction objective + pool-burnout state (`over` ⇒ burnt out; `evaluable` ⇒ the burnout
-  // bound could be computed). Non-pool probes are { over=false, evaluable=true }. Mirror of index.ts.
+  // bound could be computed; `chfRatio` = the SAME stashed ratio the `over` verdict was decided from,
+  // NaN off the Chf path — the CHF-resolution exit's signal). Non-pool probes are
+  // { over=false, evaluable=true }. Mirror of solveFor.ts.
   struct Probe {
     double Tj{0};
     bool over{false};
     bool evaluable{true};
+    double chfRatio{std::numeric_limits<double>::quiet_NaN()};
   };
   const auto probe = [&](double power) -> Probe {
     work.load.sources[index].power = power;
@@ -632,7 +635,7 @@ cryo::PlateSimResult simulatePlate(
     const double Tj = measureJunction(r, work.load.sources[index]);
     if (poolKind == PoolBurnout::None) return {Tj, false, true};
     const BurnoutState b = measureBurnout(r, input, poolKind);
-    return {Tj, b.over, b.evaluable};
+    return {Tj, b.over, b.evaluable, b.chfRatio};
   };
   // feasible(P) = (Tj ≤ L) ∧ (below burnout). Bracketing keeps the strict Tj<L boundary the pre-V4.2
   // Tj-only path used, AND-ing !over, so every non-pool (over===false) path is byte-identical.
@@ -752,6 +755,9 @@ cryo::PlateSimResult simulatePlate(
   // R1/C4: Tj AT `lo`, for the flooded tail's value-informed policy below (NaN when unknown —
   // the zero-flux closure refusal leaves Tj(0) unknowable). Follows every lo update.
   double loTj = zeroKnown ? t0.Tj : std::numeric_limits<double>::quiet_NaN();
+  // CHF-resolution exit: the stashed chfRatio AT `lo` (NaN off the Chf path / when inevaluable).
+  // Follows every lo update, exactly like loTj.
+  double loRatio = t0.chfRatio;
   // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
   // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
   // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
@@ -762,6 +768,7 @@ cryo::PlateSimResult simulatePlate(
     lo = hi;
     loFeasible = true;
     loTj = th.Tj;
+    loRatio = th.chfRatio;
     hi = std::min(hi * 2, kSolveForPowerCapW);
     th = probe(hi);
     if (!std::isfinite(th.Tj)) return notConverged("a probe junction temperature is not finite");
@@ -800,19 +807,28 @@ cryo::PlateSimResult simulatePlate(
   //     that noise. This is a CONVERGED exit: the landing is unchanged in kind (`lo`, the
   //     feasible side) and classify(hiProbe) necessarily reads 'junction' under the guard.
   //   Junction-signal brackets ONLY — an `over` upper endpoint's Tj is not the binding function
-  //   (the coupled 0.7.2 tjResolved exclusion), so CHF-bound brackets keep the exact pre-C4
-  //   midpoint sequence byte-for-byte (the committed flooded-CHF golden stays frozen, gated by
-  //   plate::flooded_coolprop), and non-pool paths (E0/E1/bath) never enter the guarded branch.
+  //   (the coupled 0.7.2 tjResolved exclusion), so CHF-bound brackets keep the pure MIDPOINT
+  //   probe policy (no CHF-margin interpolation — R1 deprioritized it on the C3 tightening
+  //   evidence), and non-pool paths (E0/E1/bath) never enter the guarded branch. What CHF-bound
+  //   brackets DID gain (2026-08-17, the recorded prerequisite from the pool warm-start negative
+  //   result) is a TERMINATION of their own — chfResolved below, the burnout-signal analogue of
+  //   tjResolved: once the bracket's stashed-chfRatio span is inside kSolveForChfResolutionRel
+  //   (see solve_for.hpp for the measured + analytic derivation), both endpoints are the same
+  //   operating point as far as the closure resolves its CHF margin, and `lo` is the honest
+  //   CONVERGED landing. Unlike the Tj exit this one is BOTH-ENGINES (solveFor.ts carries the
+  //   identical exit; the wasm-cpu oracle regenerated, native-0.3.0): it moves the landing of
+  //   plate-flooded-solvefor-chf-r1150, whose native output is gated on the web oracle at 5e-4
+  //   rel — the 0.7.x/coupled-0.8.x output-moving precedent, not revived mirror doctrine.
   //   DELIBERATELY ARMED (adversarial-review disposition): the σ-unavailable flooded degeneracy —
   //   measureBurnout {over:false, evaluable:false}, the SOLVEFOR_BURNOUT_UNBOUNDED path — arms the
   //   tail, because with the burnout bound unevaluable Tj IS the only signal and the search is
   //   Tj-only by declaration; its solve-for is therefore value-informed too (pinned in
   //   solvefor_test's sigma-unavailable case), not part of the byte-frozen set.
   // The verification replay stays COLD (the R2 strong-equivalence contract, RecordingBackend-
-  // pinned) — this exit is also the enabling piece for the recorded pool-warm-start follow-up:
-  // R2 scoped pool-mode probes COLD precisely because this tail had no resolution exit to absorb
-  // warm-start closure noise. Un-scoping them is a separate, measured change. NATIVE-ONLY
-  // divergence from the web twin (2026-08-04 open-core policy; R1 ledger amendment).
+  // pinned). The VALUE-INFORMED half (Illinois + tjResolved) remains a NATIVE-ONLY divergence
+  // from the web twin (2026-08-04 open-core policy; R1 ledger amendment); the CHF-resolution
+  // exit is both-engines (see above). The pool-warm-start un-scoping this exit was the recorded
+  // prerequisite for stays a separate, measured decision (the warmStartProbes scoping comment).
   Probe hiProbe = th;
   int iter = 0;
   const auto width = [&]() { return std::max(kSolveForIntervalRel * hi, kSolveForIntervalAbsW); };
@@ -830,6 +846,19 @@ cryo::PlateSimResult simulatePlate(
     if (!(std::isfinite(loTj) && std::isfinite(hiProbe.Tj))) return false;
     if (!(hiProbe.Tj > Tlimit)) return false;  // not a junction-signal bracket
     return hiProbe.Tj - loTj < kSolveForTjResolutionK;
+  };
+  // The CHF-margin resolution exit (both engines; mirror of solveFor.ts chfResolved): fires only
+  // on the population tjResolved refuses — a burnout-signal (`over`) bracket — once the span of
+  // the STASHED chfRatio across the bracket is inside the closure's own margin resolution. The
+  // ratios are the same values the `over` verdicts were decided from (measureBurnout's stash —
+  // the jet-arc composition invariant), so `over(hi)` ⇒ ratio(hi) ≥ 1 and feasible `lo` ⇒
+  // ratio(lo) < 1: the span is positive and the landing's ratio sits in (1 − band, 1). An
+  // inevaluable endpoint (NaN — the SOLVEFOR_BURNOUT_UNBOUNDED degeneracy) falls through to the
+  // width() rule. This is a CONVERGED exit landing `lo`, exactly the tjResolved semantics.
+  const auto chfResolved = [&]() -> bool {
+    if (poolKind != PoolBurnout::Chf || !hiProbe.over) return false;
+    if (!(std::isfinite(loRatio) && std::isfinite(hiProbe.chfRatio))) return false;
+    return hiProbe.chfRatio - loRatio < kSolveForChfResolutionRel;
   };
   const auto nextProbe = [&]() -> double {
     const double span = hi - lo;
@@ -852,7 +881,7 @@ cryo::PlateSimResult simulatePlate(
   // cap (79 = ceil(2.31 · 34)); disarmed paths keep kSolveForMaxBisections verbatim. Byte-neutral
   // for every committed rig — realized tail iterations top out at 17.
   const int iterCap = valueInformed ? kSolveForMaxBisectionsValueInformed : kSolveForMaxBisections;
-  while (hi - lo > width() && !tjResolved() && iter < iterCap) {
+  while (hi - lo > width() && !tjResolved() && !chfResolved() && iter < iterCap) {
     const double mid = nextProbe();
     const Probe tm = probe(mid);
     if (!std::isfinite(tm.Tj)) return notConverged("a probe junction temperature is not finite");
@@ -860,6 +889,7 @@ cryo::PlateSimResult simulatePlate(
       lo = mid;
       loFeasible = true;
       loTj = tm.Tj;
+      loRatio = tm.chfRatio;
       fLo = tm.Tj - Tlimit;
       loStreak++;
       hiStreak = 0;
@@ -883,7 +913,7 @@ cryo::PlateSimResult simulatePlate(
                     "no positive power satisfies it; the allowable power is 0 W."),
                   classify(hiProbe));
   }
-  if (hi - lo > width() && !tjResolved()) {
+  if (hi - lo > width() && !tjResolved() && !chfResolved()) {
     // Kept as a hard determinism guard. UNREACHABLE on the disarmed paths (pure midpoint closes
     // the default bracket in <= 34 halvings from the 1e6 W cap to the 1e-4 W floor, under the
     // 40-probe cap) AND on the armed path (the guarded scheme's proved worst case is
@@ -891,7 +921,8 @@ cryo::PlateSimResult simulatePlate(
     // remediation shared 40-probe cap made this reachable on an adversarially concave armed rig,
     // which would have been a NEW NOT_CONVERGED class vs pre-C4). R1/C4: guarded by
     // !tjResolved() too, exactly the coupled pattern — a resolution-exit landing is CONVERGED,
-    // not a give-up.
+    // not a give-up; !chfResolved() joins it for the same reason (the coupled pattern's
+    // NOT_CONVERGED guard clause).
     return finish(lo, false,
                   W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
                     "solveFor: the bisection iteration cap was reached; the reported allowable "
@@ -899,8 +930,9 @@ cryo::PlateSimResult simulatePlate(
                   classify(hiProbe));
   }
   // P* = lo, the FEASIBLE side: the returned solve satisfies BOTH the limit and the burnout bound —
-  // reached because the POWER bracket closed (width()) or because the Tj span closed inside the
-  // flooded closure's own resolution (tjResolved, R1/C4).
+  // reached because the POWER bracket closed (width()), the Tj span closed inside the flooded
+  // closure's own resolution (tjResolved, R1/C4), or the chfRatio span closed inside the closure's
+  // own CHF-margin resolution (chfResolved, both engines).
   return finish(lo, true, std::nullopt, classify(hiProbe));
 }
 

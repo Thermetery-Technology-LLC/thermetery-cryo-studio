@@ -592,6 +592,16 @@ describe('E5γ solveFor — mode spot checks', () => {
     // The die is honestly BELOW the limit — CHF, not junction temperature, capped the power.
     expect(sfr.achievedJunctionTemp!).toBeLessThan(limit);
     expect(limit - sfr.achievedJunctionTemp!).toBeGreaterThan(100); // comfortably below, not faked to L
+    // CHF-resolution exit pin (2026-08-17, both engines): the midpoint tail on [0, 100] now
+    // terminates once the bracket's stashed-chfRatio span is inside SOLVEFOR_CHF_RESOLUTION_REL —
+    // realized after 8 tail probes, so t0 + th(100 W, over) + 8 + verification = 11 (17 under the
+    // pure width() rule). The native twin pins the identical count (solvefor_test) — the two
+    // engines run the same midpoint sequence and exit at the same probe on CHF-bound brackets.
+    expect(sfr.solves).toBe(11);
+    // The landing is CONSERVATIVE within the band: the exit's landing power is below the CHF
+    // crossing, so no critical FLOODED_CHF_MARGIN fires at the returned solve (its ratio sits in
+    // (1 − band, 1) — the warning-band 0.7 threshold makes it a plain warning).
+    expect(r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')?.severity).toBe('warning');
     // "allowable < Tj-only allowable": a higher power the junction alone would permit BURNS OUT
     // (chfRatio ≥ 1 ⇒ FLOODED_CHF_MARGIN critical) while its junction is still under the limit.
     const hotter = structuredClone(base);

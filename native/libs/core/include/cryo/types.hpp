@@ -186,7 +186,20 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.1";
 // enabling piece for the recorded pool-warm-start follow-up (R2 scoped pool probes cold for want
 // of exactly this). NATIVE-ONLY: the web plate controller keeps its pure midpoint (2026-08-04
 // open-core policy). No goldens regenerate.
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.2.0";
+// native-0.3.0 — CHF-MARGIN RESOLUTION EXIT on the plate-local flooded solve-for tail
+// (2026-08-17, BOTH ENGINES — the prerequisite recorded by the pool warm-start negative result,
+// validation/reports/pool-warmstart-negative-b780640.txt). A burnout-signal (`over`) bracket —
+// the population the R1/C4 Tj exit deliberately refuses — now terminates once the span of the
+// stashed chfRatio across the bracket is inside kSolveForChfResolutionRel = 5e-3 (solve_for.hpp
+// carries the measured + analytic derivation), landing `lo` CONVERGED. Probe policy stays pure
+// midpoint on those brackets (no CHF-margin interpolation). MINOR bump: CHF-bound solve-for
+// landings MOVE (fewer probes; a landing conservative by up to the band — chfRatio(landing) in
+// (1 − band, 1)). This is an OUTPUT-MOVING change on the gated flooded solve-for path, so it
+// lands in BOTH engines and plate-flooded-solvefor-chf-r1150 REGENERATED (delete+missing, the
+// D-V4-1 no-isolatable-owning-version precedent) — solves 17 → 11 there, landing
+// 367.041015625 → 365.625 W. Frozen: junction-bound (armed) brackets, σ-unavailable
+// (inevaluable ratio ⇒ NaN guard), all non-pool paths, the affine path, the cold replay.
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.3.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)

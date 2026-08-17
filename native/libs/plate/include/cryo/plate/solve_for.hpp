@@ -16,6 +16,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 
 #include "cryo/types.hpp"  // PlateSimInput, PlateSimResult, HeatSourceRect
 
@@ -63,15 +64,58 @@ inline constexpr int kSolveForMaxInterpStreak = 2;
 /// paths keep kSolveForMaxBisections verbatim.
 inline constexpr int kSolveForMaxBisectionsValueInformed = 79;
 
+// --- CHF-margin resolution exit (BOTH ENGINES — the 0.7.x/coupled-0.8.x precedent, not revived
+// mirror doctrine: the exit moves the landing of the gated flooded solve-for path, so the web
+// plate controller carries the identical exit and the wasm-cpu oracle regenerated with it) -----
+/// CHF-margin resolution, RELATIVE TO THE CHF DENOMINATOR (a chfRatio band, never an absolute
+/// flux): a burnout-signal (`over`) bracket terminates once ratio(hi) − ratio(lo) < this band,
+/// landing `lo` (the feasible side) — the burnout-signal analogue of kSolveForTjResolutionK,
+/// the recorded prerequisite from the pool warm-start negative result (validation/reports/
+/// pool-warmstart-negative-b780640.txt). The exit consumes the SAME stashed chfRatio that
+/// measureBurnout consumes (PlateSimResult::solveForFloodedChf / the web FloodedChfDiagnostics),
+/// so a future effective-CHF multiplier (jet-impingement arc) rescales the verdict and the exit
+/// TOGETHER — composition with zero interaction, the design invariant of record.
+///
+/// DERIVATION (measured 2026-08-17 on the two committed CHF rigs; W_TOL_K = 0.05 K,
+/// plate/src/flooded.cpp):
+///   * ANALYTIC PERMISSION (the W_TOL_K → q″ propagation through the Cooper slope): the closure
+///     solves q″ = (K·ΔT)^(1/0.33), so ∂ln q″ = (1/0.33)·∂ΔT/ΔT and the Picard acceptance
+///     tolerance permits a peak-flux uncertainty up to (1/0.33)·W_TOL_K/ΔT_wall relative —
+///     9.1e-3 on the synthetic CHF rig (ΔT_wall = 16.62 K at its crossing) and 1.62e-2 on
+///     plate-flooded-solvefor-chf-r1150 (ΔT_wall = 9.33 K). NOTE (measured, recorded): this is
+///     an upper PERMISSION, not a realized floor — the accepted Picard iterate converges well
+///     past its acceptance threshold, so the realized displacement is ~7–13× smaller. Freezing
+///     the band at the permission (≥ 9.1e-3) would quantize landings at ~1% for no measured
+///     benefit; the constant is deliberately frozen BELOW it and ABOVE every measurement.
+///   * MEASURED DISPLACEMENT (what the exit must absorb — the warm-start crossing displacement
+///     of the negative result): end-to-end realized ~1.2e-3 relative on BOTH rigs (b780640);
+///     the fixed-power warm-seed chfRatio distribution spans up to 2.55e-3 for realistic
+///     late-search seed distances (≤ ±5 % of P*) and up to 4.20e-3 over the full adversarial
+///     single-hop envelope (seeds 0.5×–2× of P*, r1150; 3.54e-3 synthetic).
+///   * FROZEN: 5e-3 — ≥ the worst measured displacement (4.20e-3, 19 % headroom) and ≤ 0.55× the
+///     tightest analytic permission (9.1e-3). FLAGGED per the sizing rule (> the ~2–3e-3 comfort
+///     band): the landing quantum at the exit is ~c/slope ≈ 4.4e-3 relative power (slope
+///     dln ratio/dln P ≈ 1.09–1.13 measured), far coarser than the r1150 5e-4 cross-engine gate —
+///     that gate holds because both engines run the IDENTICAL midpoint sequence and exit at the
+///     identical probe (re-measured bit-exact at the regeneration), not because the band is
+///     small. An ulp-level cross-engine disagreement at the exit threshold (or the pre-existing
+///     ratio ≥ 1 over-verdict) would displace landings by the exit quantum — the same knife-edge
+///     class as every existing verdict boundary, empirically bit-exact, accepted and recorded.
+inline constexpr double kSolveForChfResolutionRel = 5e-3;
+
 // D-V4-8: pool-boiling FEASIBILITY for solve-for-power. A candidate power is infeasible when the
 // pool burns out even under the junction limit — floodedPool: chfRatio ≥ 1; nucleatePool bath:
 // peakWallSuperheat > the per-fluid film-boiling ceiling. Both monotone in power.
 enum class PoolBurnout { None, Chf, FilmBoiling };
 // `over` ⇒ infeasible (burnt out); `evaluable` ⇒ the bound could be computed (false ⇒ solve-for
-// warns SOLVEFOR_BURNOUT_UNBOUNDED and stays Tj-only).
+// warns SOLVEFOR_BURNOUT_UNBOUNDED and stays Tj-only). `chfRatio` is the SAME stashed ratio the
+// `over` verdict is decided from (PlateSimResult::solveForFloodedChf) — NaN unless kind == Chf
+// AND the bound is evaluable — surfaced here so the CHF-margin resolution exit and the verdict
+// consume one value (the jet-arc composition invariant; see kSolveForChfResolutionRel).
 struct BurnoutState {
   bool over{false};
   bool evaluable{false};
+  double chfRatio{std::numeric_limits<double>::quiet_NaN()};
 };
 
 // Measure the designated source's junction temperature from a FORWARD result (mirror of the web

@@ -84,22 +84,25 @@ PoolBurnout poolBurnoutKind(const cryo::PlateSimInput& input) {
 }
 
 // `over` ⇒ infeasible (burnt out); `evaluable` ⇒ the bound could be computed (false ⇒ solve-for warns
-// SOLVEFOR_BURNOUT_UNBOUNDED and stays Tj-only). IDENTICAL expressions to measureBurnout (index.ts).
+// SOLVEFOR_BURNOUT_UNBOUNDED and stays Tj-only). IDENTICAL expressions to measureBurnout (burnout.ts).
+// The Chf branch also surfaces the stashed chfRatio it decided `over` from (NaN when inevaluable) —
+// the ONE value the CHF-margin resolution exit consumes (kSolveForChfResolutionRel's composition
+// invariant: a future effective-CHF multiplier rescales verdict and exit together).
 BurnoutState measureBurnout(const cryo::PlateSimResult& r, const cryo::PlateSimInput& input,
                             PoolBurnout kind) {
   if (kind == PoolBurnout::Chf) {
     if (!r.solveForFloodedChf.has_value() || !r.solveForFloodedChf->evaluable ||
         !std::isfinite(r.solveForFloodedChf->ratio))
-      return {false, false};
-    return {r.solveForFloodedChf->ratio >= 1.0, true};
+      return {false, false, qnan()};
+    return {r.solveForFloodedChf->ratio >= 1.0, true, r.solveForFloodedChf->ratio};
   }
   // FilmBoiling (nucleatePool bath): the same peakWallSuperheat > per-fluid ceiling BATH_FILM_BOILING_RISK uses.
   if (!r.bath.has_value() || !r.bath->peakWallSuperheat.has_value() ||
       !std::isfinite(*r.bath->peakWallSuperheat))
-    return {false, false};
+    return {false, false, qnan()};
   const std::string fluid = input.bath.has_value() ? input.bath->fluid : std::string();
   const double ceilingK = bathFilmBoilingSuperheatK(fluid, BATH_FILM_BOILING_SUPERHEAT_K);
-  return {*r.bath->peakWallSuperheat > ceilingK, true};
+  return {*r.bath->peakWallSuperheat > ceilingK, true, qnan()};
 }
 
 // Clone the input with the designated rect's power replaced (all other rects shared). Mirror of the
