@@ -1,0 +1,195 @@
+# CHF-MARGIN RESOLUTION EXIT — arc evidence (the recorded prerequisite from the pool warm-start
+# negative result, validation/reports/pool-warmstart-negative-b780640.txt; first domino of the
+# jet-impingement CHF roadmap). Branch perf/chf-resolution-exit off main @ 7ef1e9f.
+# Commits: dee1a5a (plate-local exit, both engines, native-0.3.0)
+#          2dd4b36 (coupled twin, both engines, coupled-0.9.0)
+#          + the docs/experiment commit carrying this file.
+# Box: TITAN RTX host, w64devkit GCC, dev-w64devkit-full, CPU rigs throughout.
+#
+# GATES: native ctest 195/195 at every commit (27 coolprop + 168); web tsc 0 / oxlint 0 /
+# vitest 1880 passed / goldens:check 43/43 at every commit touching src/; both grep guards ride
+# inside those batteries (determinismGuard.test.ts; native canary/guard ctests).
+#
+# ---------------------------------------------------------------------------------------------
+# M1 — THE FROZEN CONSTANT: kSolveForChfResolutionRel = SOLVEFOR_CHF_RESOLUTION_REL = 5e-3
+# (relative to the CHF denominator — a chfRatio band, never an absolute flux).
+#
+# ANALYTIC (the W_TOL_K -> q'' propagation the prerequisite prescribed): the closure solves
+# q'' = (K*dT)^(1/0.33) (Cooper), so dln q'' = (1/0.33)*dDT/DT and the Picard acceptance
+# tolerance W_TOL_K = 0.05 K (flooded.cpp) PERMITS a relative peak-flux uncertainty of
+# (1/0.33)*0.05/dT_wall at the operating superheat. Measured at the CHF crossings (harness):
+#
+#   rig                      pool state              dT_wall    analytic permission
+#   synthetic (solvefor_test) TESTFLUID 3e5 Pa,      16.62 K    9.12e-3
+#                             pr .075, K=3.7407,
+#                             qCHF=272336 W/m2
+#   r1150 (committed golden)  R1150 521.6 kPa,        9.33 K    1.62e-2
+#                             pr .1035, K=7.9742,
+#                             qCHF=468983 W/m2
+#
+#   RECORDED READING (deviation-with-rationale from the prerequisite's "≥ the analytic floor"
+#   wording): this quantity is an upper PERMISSION, not a realized floor — the accepted Picard
+#   iterate converges well past its acceptance threshold, so the realized displacement is 7-13x
+#   smaller (below). Freezing at the permission (≥ 9.1e-3) would fail the prerequisite's own
+#   ~2-3e-3 comfort check by 3-6x and quantize landings at ~1-1.4 % for no measured benefit.
+#   The constant is frozen BELOW the permission and ABOVE every measurement.
+#
+# EMPIRICAL (the quantity the exit absorbs — the warm-start crossing displacement): chfRatio at
+# fixed P* under a warm start sampled from a cold solve at seed*P*, minus cold (ratio units ==
+# relative-to-CHF; slope dln(ratio)/dln(P) = 1.092 (synthetic) / 1.134 (r1150) converts bands):
+#
+#   seed     synthetic dRatio    r1150 dRatio
+#   0.50     -3.380e-3           -4.198e-3
+#   0.70     -3.543e-3           -3.031e-3
+#   0.90     -2.623e-3           -2.497e-3
+#   0.95     -1.900e-3           -2.550e-3
+#   0.99     -1.738e-3           -2.052e-3
+#   1.01     -8.090e-4           -1.159e-3
+#   1.05     +6.487e-5           -4.475e-4
+#   1.20     +3.184e-4           +5.296e-4
+#   2.00     +9.968e-4           +3.141e-3
+#
+#   End-to-end realized crossing displacement: ~1.2e-3 relative, both rigs (b780640).
+#   Worst single-hop |dRatio|: 4.20e-3 (r1150), 3.54e-3 (synthetic).
+#
+# FROZEN: 5e-3 = measured-envelope worst (4.20e-3) + 19 % headroom, 0.55x the tightest analytic
+# permission (9.12e-3). FLAG RAISED per the prerequisite's sizing rule (> ~2-3e-3): the landing
+# quantum is ~c/slope ≈ 4.4e-3 relative power, far coarser than the r1150 5e-4 cross-engine
+# gate — the gate holds because both engines run the IDENTICAL midpoint sequence and exit at the
+# IDENTICAL probe (M2 re-measure below: native lands bit-equal on the regenerated oracle), not
+# because the band is small. Knife-edge note (recorded, accepted): an ulp-level cross-engine
+# disagreement at the exit threshold or the pre-existing ratio >= 1 over-verdict now displaces
+# a landing by the exit quantum instead of the 6.7e-5 terminal-grid quantum — the same
+# determinism class as every existing verdict boundary, empirically bit-exact.
+#
+# ---------------------------------------------------------------------------------------------
+# M2 — IMPLEMENTATION, BOTH ENGINES (the 0.7.x/coupled-0.8.x output-moving precedent):
+#
+# The exit consumes the SAME stashed chfRatio the `over` verdicts are decided from — native
+# BurnoutState.chfRatio surfaced by measureBurnout (solve_for.cpp, PlateSimResult::
+# solveForFloodedChf), web measureBurnout(...).chfRatio (burnout.ts FloodedChfDiagnostics) —
+# and terminates a burnout-signal (`over`) bracket once ratio(hi) - ratio(lo) < band, landing
+# `lo` CONVERGED (loop condition + NOT_CONVERGED guard, the tjResolved pattern). Probe policy
+# stays pure midpoint on `over` brackets (NO CHF-margin interpolation — R1's C3 evidence; scope
+# discipline). Controllers: plate simulate.cpp + web solveFor.ts (dee1a5a); coupled coupled.cpp
+# + web coupled/solveFor.ts (2dd4b36), constant single-sourced from cryo/plate/solve_for.hpp /
+# plate solveFor.ts (D-V5-1).
+#
+# VERSIONS: NATIVE_ENGINE_VERSION native-0.2.0 -> native-0.3.0; COUPLED_ENGINE_VERSION
+# coupled-0.8.1 -> coupled-0.9.0 (both engines). Web plate solve-for has NO provenance version
+# (r1150 expected carries provenance null), so the moved fixture regenerated via delete+missing
+# — the D-V4-1 "no isolatable owning version" precedent, recorded in dee1a5a.
+#
+# FIXTURE DIFFS (the movement evidence):
+#   plate-flooded-solvefor-chf-r1150 (the ONLY numeric mover, web-regenerated, native bit-equal):
+#     allowablePower  367.041015625 -> 365.625 W   (-3.86e-3 rel; landing chfRatio 99.56 %,
+#                                                    inside (1-band, 1))
+#     solves          17 -> 11                      (t0 + th + 8 tail + verification)
+#     achievedJunctionTemp 275.06682 -> 274.81073 K; Tmax 256.71477 -> 256.52948 K;
+#     FLOODED_CHF_MARGIN message "100.00 %" -> "99.56 %" (severity warning, unchanged kind)
+#   five coupled fixtures: PROVENANCE-STRINGS-ONLY (engineVersion + coupledEngineVersion
+#     coupled-0.8.1 -> coupled-0.9.0; verified leaf-by-leaf) — the byte-identity proof that no
+#     committed coupled golden numerics moved: NONE of the five exercises a multi-probe CHF
+#     bracket (they land loop x4 / junction x1), which is the evidence basis for the coupled
+#     twin landing without a coupled-golden movement (decision recorded in 2dd4b36).
+#
+# PROBE-COUNT PINS (updated deliberately, one cause each — the exit doing its job):
+#   plate solvefor_test CHF rig:            solves 17 -> 11 (exact pin; + landing-band pin
+#                                           chfRatio in (1-band, 1))
+#   plate solvefor_test mixed-bracket rig:  solves 17 -> 11, landing BIT-EQUAL to the pure rig
+#                                           (the over-exclusion pin composes: the exit is
+#                                           Tj-blind, fires at the identical probe)
+#   web solveFor.test.ts CHF rig:           solves == 11 pinned (same sequence both engines)
+#   coupled_test geometric-tightening rig:  solves 18 -> 13 (exact pin)
+#   r1150 golden:                           solves 17 -> 11 (fixture; native within the ±2 gate,
+#                                           realized equal)
+#   FROZEN pins untouched: armed junction rig 7; sigma-unavailable 8; bath 17; e0/e1 17;
+#   coupled loop-limited 1; coupled authored-feasible junction 7; LIMIT_UNREACHABLE floor 3.
+#
+# DUMP-SHA MATRIX (11 legs, CPU, canonicalPlateResultJson, scratch harness; ref = 7ef1e9f):
+#
+#   leg      population                          ref -> dee1a5a -> 2dd4b36
+#   e0-sf    E0-route bisection solve-for        IDENT | IDENT
+#   e1-sf    E1 channels solve-for               IDENT | IDENT
+#   bath-sf  nucleate-bath solve-for             IDENT | IDENT
+#   fl-jn    flooded junction-bound (armed)      IDENT | IDENT
+#   fl-sig   sigma-unavailable (armed)           IDENT | IDENT
+#   fl-fwd   flooded forward (no solveFor)       IDENT | IDENT
+#   fl-chf   flooded CHF-bound (synthetic)       MOVED (the designed mover) | IDENT
+#   r1150    committed CHF golden case           MOVED (the designed mover) | IDENT
+#   cp-loop  coupled cascade loop-limited        IDENT | IDENT
+#   cp-jn    coupled authored-feasible junction  IDENT | IDENT
+#   cp-chf   coupled tightening CHF rig          IDENT | MOVED (the designed mover)
+#
+#   Every byte-frozen population is byte-identical at every commit; each commit moves exactly
+#   its designed movers. The final docs-tree rebuild reproduces the 2dd4b36 SHAs on all 11 legs
+#   (comment-only edits proved byte-neutral).
+#
+# ---------------------------------------------------------------------------------------------
+# M3 — THE PRE-REGISTERED ACCEPTANCE EXPERIMENT (pool warm-start un-scoping vs the REGENERATED
+# r1150 gate). warmStartProbes flipped unconditional on the exit-bearing controller, measured,
+# REVERTED before commit (the b780640 protocol). DECISION RULE BRANCH (ii) FIRED — the scoping
+# stays:
+#
+#   r1150 (vs the regenerated gate, cold expected 365.625 W):
+#     warm lands 367.1875 W = +4.274e-3 rel — an 8.5x breach of the 5e-4 gate (solves 11 == 11;
+#     achieved dTj +2.83e-1 K vs the 1e-3 band; ctest verdict: 4 tolerance FAILs — Tmax,
+#     TbaseAvg, allowablePower rel, achieved Tj — the by-design failures).
+#   synthetic CHF rig reproduces it: warm 92.1875 vs cold 91.796875 = +4.255e-3 rel (solves 12
+#     vs 11).
+#   junction-bound (armed) rig HELD its band warm: dP 5.066e-4 rel, dTj 6.06e-3 K, solves 7 == 7
+#     — the C4 absorber working on its signal, unchanged from b780640.
+#   bath solve-for: BIT-IDENTICAL warm (the film-boiling path has no flooded warm consumption).
+#
+#   MECHANISM (the post-exit displacement is the EXIT QUANTUM, not the closure displacement):
+#   the warm closure still displaces the apparent crossing ~1.2e-3, flipping the verdict of the
+#   probe adjacent to the crossing (cold r1150: 367.1875 over -> land 365.625; warm: 367.1875
+#   not-over -> lo, one more probe over -> land 367.1875). With a lo-side landing the two
+#   searches then FREEZE one bracket-span apart — the exit quantum c/slope ≈ 4.4e-3 — so the
+#   displacement is LARGER than pre-exit (1.197e-3), not absorbed.
+#
+#   WHAT CONSTANT WOULD ABSORB IT: NONE, under a power-equality gate and a lo-side landing —
+#   widening the band widens the quantum proportionally; narrowing it below the closure's
+#   ~1.4e-3-ratio displacement revives the noise-bisection the exit exists to end. Un-scoping
+#   would need a verdict-side-independent landing (the bracket's ratio-interpolated crossing —
+#   CHF-margin interpolation, R1-deprioritized, out of scope) or a ratio-metric acceptance gate.
+#   Recorded as the honest shape of any future un-scoping attempt.
+#
+#   PER THE RULE: the exit ships alone, and it pays on probe counts COLD (below) — the -33 %
+#   CHF-side wall the negative result called "would-have-been/unbankable" via warm starts is
+#   DELIVERED (and exceeded on the plate rigs) by the exit itself, warm start not required.
+#
+# ---------------------------------------------------------------------------------------------
+# M4 — BENCHMARKS (CHF-bound rigs, CPU, medians of 3, recording backend; ref = the 7ef1e9f
+# sources rebuilt in the same tree/toolchain; run-to-run spread < 0.5 %):
+#
+#   rig      metric            ref(7ef1e9f)   head        delta
+#   fl-chf   wall              1935.2 ms      1264.7 ms   -34.6 %
+#            solves            17             11          -35 %
+#            conduction solves 113            71          -37 %
+#            CG iterations     3986           2606        -34.6 %
+#            landing           92.0776367 W   91.796875 W -3.05e-3 rel (inside the band)
+#   r1150    wall              1613.6 ms      1005.4 ms   -37.7 %
+#            solves            17             11
+#            conduction solves 115            73          -36.5 %
+#            CG iterations     3493           2185        -37.4 %
+#            landing           367.0410156 W  365.625 W   -3.86e-3 rel (inside the band)
+#   cp-chf   wall              3517.4 ms      3279.2 ms   -6.8 %  (stage-1/cycle dominated)
+#            solves            18             13          -28 %
+#            conduction solves 96             81          -15.6 %
+#            CG iterations     3823           3381        -11.6 %
+#            landing           106.09375 W    105.9375 W  -1.47e-3 rel (inside the band)
+#
+# ---------------------------------------------------------------------------------------------
+# THE COMPOSITION CONSTRAINT OF RECORD (design invariant for the future jet-impingement
+# effective-CHF multiplier — recorded verbatim from the jet-CHF architecture evaluation):
+#
+#   "the exit's resolution constant must be expressed RELATIVE to the CHF denominator (a ratio
+#    band, never an absolute flux), and the exit must consume the same stashed chfRatio that
+#    measureBurnout consumes (solve_for.cpp:88-103 -> PlateSimResult::solveForFloodedChf) —
+#    this makes a future effective-CHF multiplier compose with zero interaction."
+#
+# Both implementations honor it structurally: the ratio and the verdict travel through ONE
+# seam (BurnoutState.chfRatio / measureBurnout().chfRatio), so a multiplier applied at the
+# qCHF denominator rescales the verdict and the exit together, and the band keeps meaning
+# "0.5 % of the (effective) CHF" with no second constant to retune.

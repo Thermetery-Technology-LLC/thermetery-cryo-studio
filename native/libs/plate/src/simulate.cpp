@@ -592,16 +592,24 @@ cryo::PlateSimResult simulatePlate(
   // (the full-length all-NaN refusal shape is covered below keepWarm). NATIVE-ONLY divergence
   // from the web twin (index.ts probes stay cold; 2026-08-04 open-core policy).
   //
-  // NON-POOL PROBES ONLY (measured, 2026-08-15): a warm-started FLOODED probe changes which
-  // Picard iterate clears the closure's 0.05 K wall tolerance, so the probe's Tj/chfRatio move
-  // at the closure's own resolution — and a CHF-bound bracket's landing power then drifts at
-  // ~1e-3 relative, past the 5e-4 cross-engine gate (observed on plate-flooded-solvefor-chf-
-  // r1150). The coupled controller absorbs exactly this noise with its Tj-RESOLUTION exit
-  // (coupled.cpp kStage2TjResolutionK, v0.7 amendment 1b); this controller's pure width()
-  // bisection has no such exit, so its pool-mode probes stay COLD until one is ported. The
-  // pool paths were never the profiled bottleneck (the cold-probe fingerprint is the E0
-  // branch); the production flooded solve-for route is the coupled module, which owns its own
-  // warm start.
+  // NON-POOL PROBES ONLY (measured 2026-08-15; RE-MEASURED 2026-08-17 post-CHF-exit, decision
+  // rule branch (ii) — the scoping STAYS): a warm-started FLOODED probe changes which Picard
+  // iterate clears the closure's 0.05 K wall tolerance, so the probe's Tj/chfRatio move at the
+  // closure's own resolution and the apparent CHF crossing displaces ~1.2e-3 relative. The
+  // junction signal now has its absorber (tjResolved, R1/C4 — the armed rig held its band warm:
+  // 5.07e-4 rel power, dTj 6.1e-3 K) and the burnout signal has one too (chfResolved,
+  // native-0.3.0) — but the CHF exit lands `lo`-side, so a warm-displaced verdict at the probe
+  // adjacent to the crossing flips one late bracket move and the landing then FREEZES a full
+  // exit quantum (~kSolveForChfResolutionRel/slope ≈ 4.3e-3 rel) away from the cold landing:
+  // measured warm vs the regenerated r1150 gate, 367.1875 vs 365.625 W = +4.27e-3 rel, an 8.5×
+  // breach of the 5e-4 gate (the synthetic CHF rig reproduces it: +4.26e-3). No resolution-band
+  // constant absorbs a POWER-equality gate under a lo-side landing — widening the band widens
+  // the quantum, narrowing it below the closure displacement revives the noise-bisection — so
+  // un-scoping would need a side-independent landing (ratio-interpolated crossing: CHF-margin
+  // interpolation, deprioritized) or a ratio-metric gate. Pool probes stay COLD; the exit still
+  // pays cold (17 → 11 / 18 → 13 probes on the committed CHF rigs). The pool paths were never
+  // the profiled bottleneck (the cold-probe fingerprint is the E0 branch); the production
+  // flooded solve-for route is the coupled module, which owns its own warm start.
   //
   // keepWarm's empty-T guard covers the EMPTY-shaped refusals (emptyResult); the OTHER refusal
   // shape — gridResult's full-length all-NaN field — is deliberately allowed through: an

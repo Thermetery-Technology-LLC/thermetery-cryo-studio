@@ -9,6 +9,20 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **CHF-limited solve-for-power answers arrive in roughly two-thirds the solves; the reported
+  allowable power lands conservatively within the pool model's own CHF-margin resolution
+  (native-0.3.0 / coupled-0.9.0, BOTH builds — web and native).** A solve-for search whose
+  binding constraint is pool burnout (bindingConstraint "chf") now stops once the bracket's
+  peak-flux-to-CHF ratio is resolved to 0.5 % — the finest distinction the flooded pool closure
+  actually resolves — instead of grinding the power bracket to a 1e-4-relative width against the
+  closure's own noise. A design saved before this change can report a slightly SMALLER allowable
+  power (up to ~0.5 % — e.g. the r1150 reference case moves 367.04 → 365.63 W, its landing at
+  99.56 % of Zuber CHF) and a smaller `solves` count (17 → 11 on that case). The landing is
+  always on the feasible side: the returned solve's CHF ratio sits strictly below 100 %.
+  Junction-bound, loop-bound, film-boiling, non-pool solve-for, and every forward run are
+  byte-unchanged. Wall clock on the committed CHF rigs: −35 % (plate synthetic), −38 %
+  (r1150), −7 % (coupled CHF, cycle-solve dominated).
+
 - **Solve-for-power answers arrive with fewer solves; reported numbers move within the model's
   own resolution (R1, coupled-0.8.1 / native-0.2.0).** The From-cycle (coupled) solve-for no
   longer re-runs its final verification solve — the returned result IS the probe that
