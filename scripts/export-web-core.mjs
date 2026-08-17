@@ -1233,6 +1233,12 @@ const STRING_TRANSFORMS = [
     old: '       * (compile emit rule — native mirrors for --check-spec parity).\n',
     new: '       * (compile emit rule — the closed-source native compiler mirrors it for spec parity).\n',
   },
+  {
+    // Final-cut audit (post-#50): a native CLI flag name — same disclosure class as --check-spec.
+    file: 'src/engine/coupled/coupled.test.ts',
+    old: '    // --plate-coupled / native-direct path) the seed reconstruction was skipped and the ORIGINAL\n',
+    new: '    // native-direct path) the seed reconstruction was skipped and the ORIGINAL\n',
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1329,7 +1335,7 @@ const SWEEP_HARD_TERMS = [
   { name: 'cpp-scope', re: /\b(?:plate|app|std|AppState|LoadMap|ImGui)::/g },
   {
     name: 'native-symbol',
-    re: /\b(?:kBathSelections|checkIhsAppPath|beginRunPlateCoupledRouting|SolveForLoopReadout|transient_golden|bath_string_parity|slice_streamlines_parity|workshop_route_cycle|testUnsupportedMode\w*|brace-init|check-spec)\b/g,
+    re: /\b(?:kBathSelections|checkIhsAppPath|beginRunPlateCoupledRouting|SolveForLoopReadout|transient_golden|bath_string_parity|slice_streamlines_parity|workshop_route_cycle|testUnsupportedMode\w*|brace-init|check-spec|plate-coupled)\b/g,
   },
   { name: 'imgui', re: /imgui/gi },
   { name: 'ctest', re: /\bctest\b/gi },
