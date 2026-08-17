@@ -154,7 +154,12 @@ if(CRYO_BUILD_TESTS)
     # under the mg latch, a positive non-default latch-inheritance proof, the grammar REJECT
     # fuzz, the iteration improvement pin, and the degenerate (c = 0 ⇒ plain Chebyshev) path.
     cryo_add_gpu_test(gpu_cg_mg_test "gpu::cg_mg" tests/gpu_cg_mg_test.cpp)
-    # ~500k-cell slab, timestamped 50-iteration chunks, ≤ 2 ms/iteration gate.
+    # R3 two-tier chunk-schedule gate: ≥50-boundary preservation (byte-identical vs the uniform
+    # rollback latch on a >100-iteration solve), fine-exit resolution on warm resumes, the rr0
+    # no-longer-frozen pin, warm rerun byte identity, the CRYO_GPU_CHUNK dev grammar + REJECT
+    # fuzz, and cross-process latch inheritance.
+    cryo_add_gpu_test(gpu_cg_chunk_test "gpu::cg_chunk" tests/gpu_cg_chunk_test.cpp)
+    # ~500k-cell slab, timestamped coarse chunks (two-tier fine prefix excluded), ≤ 2 ms/iter.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
     # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device
     # stays live and bit-identical while the conduction context creates, solves twice, and
