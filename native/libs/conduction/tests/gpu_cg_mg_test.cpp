@@ -186,6 +186,16 @@ int runChild(const char* outPath) {
     std::fprintf(stderr, "child: GPU solve failed: %s\n", sol.error.c_str());
     return 1;
   }
+  // The child must have solved ON DEVICE: a transient device hiccup (VRAM pressure from a
+  // coexisting app, a TDR) silently degrades the solve to the CPU engine, and the dumped CPU
+  // bytes would fail the parent's byte compare as a MYSTERY diff. Fail loudly here instead —
+  // the parent then reports a child failure, not a false determinism violation. (Observed
+  // once in the wild as a one-off cross-process byte mismatch that never reproduced.)
+  if (!gpu->fallbackReason().empty()) {
+    std::fprintf(stderr, "child: solve degraded to CPU (%s) — not a determinism sample\n",
+                 gpu->fallbackReason().c_str());
+    return 1;
+  }
   std::ofstream f(outPath, std::ios::binary);
   if (!f.is_open()) {
     std::fprintf(stderr, "child: cannot open %s\n", outPath);

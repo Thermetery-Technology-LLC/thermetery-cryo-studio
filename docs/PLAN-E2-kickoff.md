@@ -198,8 +198,9 @@ derivation > loadEngine.mjs.
   cg_dot2 (1 workgroup tree-reduces fixed 1024 partials — the probe's exact pattern) /
   cg_scalar / cg_update_p / cg_true_residual / cg_init; f64 GLSL, workgroup 256, fixed dispatch
   shapes, no atomics; α/β device-resident; command buffer pre-recorded per chunk shape;
-  chunked convergence checks every K=50 iters (8-byte readback) ⇒ iterate sequence a pure
-  function of input. `makeConductionBackend()` factory: no shaderFloat64 ⇒ CPU-f64 engine +
+  chunked convergence checks at every chunk boundary (8-byte readback; K=50 as designed here —
+  since R3 2026-08-15 the shipped schedule is two-tier 10/50, CG_KERNELS.md invariant 3) ⇒
+  iterate sequence a pure function of input. `makeConductionBackend()` factory: no shaderFloat64 ⇒ CPU-f64 engine +
   provenance stamp. Perf: ~0.3–0.5 ms/iter at 500k cells (4× headroom under the ≤2 ms gate).
   - *Amendment 2026-08-13 (Chebyshev–Jacobi preconditioner):* the GPU engine's default
     preconditioner is now a k-step Chebyshev polynomial over the exact Gershgorin interval

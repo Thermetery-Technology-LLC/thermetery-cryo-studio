@@ -873,3 +873,42 @@ allocations. Recorded as an allocation-churn win, not a wall-clock one. Also sti
 from the original scope: `TransientKeyframe`/`TransientResult` ring sharing,
 `ConductionSolution::T` / `VoxelGrid::solid` ownership, `robin` as a shared field,
 `buildTopology`'s dense per-grid-cell `sumHA`, and cp(T) tables.
+
+## Amendment 2026-08-15 — solve-for perf remediation R2+R3: probe warm start + two-tier chunk exit
+
+Branch `perf/warmstart-chunk-schedule` (stacked on R5 `perf/mg-hierarchy-cache`), two commits,
+each 194/194 ctest + 13/13 gpu gates; evidence artifact
+`validation/reports/warmstart-chunk-schedule-c7c7c83.txt`, parity series
+`couple-gpu-parity-c7c7c83.txt` (headroom IMPROVED on every case — the f16325e criterion-3
+"chunk follow-up" re-measure landed the good way, so the pre-registered fallback ladder was
+not taken).
+
+**R3 (native-0.1.3, GPU-only).** The chunk protocol's exit resolution — not per-chunk overhead
+(measured 0.19%) — was the waste: every solve rounded UP to a multiple of K = 50. The engine
+now submits a deterministic TWO-TIER schedule (fine K = 10 chunks for the first 50 iterations,
+coarse K = 50 after) — a pure function of executed-iteration count + the new `CRYO_GPU_CHUNK`
+construction latch (`uniform` = pre-R3 rollback; REJECT-policy dev grammar; disclosed in
+`describe()`). The boundary set is a strict superset of the old one, so any solve needing > 50
+iterations is byte-identical; the ≤ 50 population exits within 10 of its true convergence
+point. CG_KERNELS.md invariants 3/4 amended in place; `residualHistory` stays the
+rerun-compared surface at the new boundaries; new gate `gpu::cg_chunk` pins boundary
+preservation (byte-compare vs the uniform latch), fine-exit resolution, the rr0 pin, a
+convergence-independent cap rig, the grammar fuzz, and cross-process latch inheritance.
+
+**R2 (native-0.1.4, both engines).** `PlateSimInput::warmStart` (v0.7, flooded-only) is now
+consumed by the E0 uniform-h branch into `ConductionProblem::initialT`, and the plate-local
+solve-for controller threads each NON-POOL probe's field into the next (the coupled `keepWarm`
+idiom; "most recent converged field", no probe-order assumptions — R1 composes freely). The
+verification replay stays COLD (the solvefor strong-equivalence gate binds the returned
+artifact to a user-runnable forward). POOL probes stay cold — measured, not argued: a
+warm-started flooded Picard probe moved `plate-flooded-solvefor-chf-r1150`'s CHF-bound landing
+~1e-3 rel, past the 5e-4 cross-engine gate, because this controller lacks the coupled module's
+Tj-resolution exit (v0.7 amendment 1b); the gate was not widened, the injection was scoped.
+Porting a resolution exit to the plate-local pool paths is the recorded follow-up.
+
+**Measured** (TITAN RTX; harness = plate-local E0 bisection solve-for, 1.84M cells, 17 solves,
+medians of 3): cold+K50 1.911 s with the profiled rr0-frozen-at-0.15 fingerprint → warm+two-tier
+1.636 s (**−14.4% wall, −39% executed CG iterations**, rr0 decaying to 2e-4, landing power
+identical to 6 digits in all four A/B configs). R2-alone at K = 50 is +0.9% — the package
+coupling the profiling predicted ("warm-start pays nothing while K = 50 rounds up") measured
+exactly. CLI coupled recipe: 0.5 mm 4.44 → 4.29 s, 1 mm 2.41 → 2.33 s (no regression).

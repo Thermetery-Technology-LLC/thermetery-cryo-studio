@@ -19,15 +19,35 @@
 // Convergence semantics vs the CPU engine (cg_cpu.cpp) — DOCUMENTED QUANTIZATION:
 //   * The exit formula is the CPU's: relRes = sqrt(r·r)/‖b‖ ≤ tolerance, with ‖b‖ computed
 //     host-side by the SAME fixed-256-block + binary-tree reduction shape the CPU uses.
-//   * The test runs ONLY at chunk boundaries (every 50 iterations — determinism invariant 3),
-//     so the GPU iteration count quantizes UP to the next multiple of 50 past the point the
-//     CPU engine would have stopped. The SOLUTION gate is toleranced (|ΔT|∞, Rjc); the
-//     iteration count is report-only for the GPU path.
+//   * The test runs ONLY at chunk boundaries (determinism invariant 3). Since R3 (2026-08-15)
+//     the boundary spacing follows the TWO-TIER deterministic schedule: FINE chunks of
+//     kFineChunkIterations = 10 while fewer than kFinePhaseIterations = 50 iterations have
+//     executed, COARSE chunks of kChunkIterations = 50 thereafter — so the boundary set is
+//     {10, 20, 30, 40, 50, 100, 150, …}, a strict superset of the old multiples-of-50 set.
+//     The schedule is a pure function of (executed-iteration count, the CRYO_GPU_CHUNK
+//     construction latch); it reads NO device data. Consequence (the PROVABLE form): the
+//     executed count NEVER EXCEEDS the pre-R3 count, and EQUALS it — byte-identical T —
+//     whenever no ADDED boundary (10..40) satisfies an exit test and maxIterations > 50. The
+//     added boundaries run the same exit tests the old ones did, so a solve can legitimately
+//     leave earlier than it used to in three ways: (i) the common case, true convergence
+//     within the fine phase (the warm-started-probe population — its T moves within the
+//     cross-backend tolerance bands); (ii) a BELOW-TOLERANCE DIP of the recursive chunk rr at
+//     an added boundary (CG's recursive residual is not monotone; such an exit reports ok with
+//     the honest true residual possibly above tolerance, exactly as a dip at an old boundary
+//     always could); (iii) non-finite breakdown now detected at the first fine boundary
+//     instead of iteration 50. EDGE: maxIterations ∈ [1, 50] caps the fine phase at
+//     10·ceil(max/10) instead of the old single 50-chunk overshoot, so a run that previously
+//     converged inside its cap overshoot can now honestly report ok=false at the cap — closer
+//     to the CPU engine's per-iteration cap semantics; documented, not special-cased.
+//     CRYO_GPU_CHUNK=uniform latches the pre-R3 single-K=50 schedule (the rollback/A-B
+//     reference, the CRYO_GPU_PRECOND=cheb precedent). The SOLUTION gate is toleranced
+//     (|ΔT|∞, Rjc); the iteration count is report-only for the GPU path.
 //   * sol.residual is the HONEST true residual ‖b−A·x‖/‖b‖ from cg_true_residual (contract
 //     "final" step), not the recursive CG residual the CPU engine reports. Both satisfy the
 //     tolerance at convergence.
-//   * residualHistory holds CHUNK-BOUNDARY values only (init + one entry per chunk), by
-//     construction — per-iteration residuals never leave the device.
+//   * residualHistory holds CHUNK-BOUNDARY values only (init + one entry per chunk, in
+//     schedule order — non-uniform spacing under the two-tier schedule), by construction —
+//     per-iteration residuals never leave the device.
 // ============================================================================================
 #pragma once
 
@@ -59,8 +79,23 @@ struct GpuFieldHandle {
 
 namespace vk {
 
-// Chunk protocol constant (CG_KERNELS.md / D-N6): iterations per pre-recorded command buffer.
+// Chunk protocol constants (CG_KERNELS.md / D-N6 + the R3 two-tier schedule, 2026-08-15).
+// kChunkIterations is the COARSE chunk — the pre-R3 constant, unchanged, still what the
+// improvement pins and the uniform rollback schedule are stated in. kFineChunkIterations is
+// the FINE chunk used while fewer than kFinePhaseIterations iterations have executed; both are
+// compiled defaults of the CRYO_GPU_CHUNK construction latch (grammar in makeGpuBackend). The
+// kMin/kMax bounds cap the dev grammar exactly as kChebMaxDegree/kMgMaxNuC cap theirs, and the
+// grammar ADDITIONALLY requires fine | kChunkIterations and prefix ≡ 0 (mod kChunkIterations)
+// — the divisibility pair that keeps every admitted configuration inside the boundary-superset
+// guarantee (a non-divisor fine skips the old boundaries; a prefix that is not a multiple of
+// 50 offsets every coarse boundary after it, and can even RAISE the executed count above
+// uniform's). Anything else is a rejected latch, never a clamp. The compiled defaults satisfy
+// both by construction (10 | 50, 50 ≡ 0).
 inline constexpr int64_t kChunkIterations = 50;
+inline constexpr int64_t kFineChunkIterations = 10;
+inline constexpr int64_t kFinePhaseIterations = 50;
+inline constexpr int64_t kMinFineChunkIterations = 2;
+inline constexpr int64_t kMaxFinePhaseIterations = 1000;
 
 // Compiled Chebyshev–Jacobi defaults, frozen 2026-08-13 from the k×α tuning sweep (rationale
 // + sweep summary above fillChebCoefficients in cg_gpu.cpp). Superseded as the DEFAULT by the
@@ -101,9 +136,18 @@ inline constexpr double kMgAlphaC = 200.0;
 /// pool written at chunk start/end (absent on queues without timestamp support — chunkMs then
 /// stays empty; the math is identical either way).
 struct GpuSolveStats {
-  int64_t chunks{0};             ///< 50-iteration chunks submitted (excludes init/final passes).
-  int64_t iterations{0};         ///< chunk-quantized iteration count (== chunks·50).
+  int64_t chunks{0};             ///< chunks submitted (excludes init/final passes).
+  int64_t iterations{0};         ///< chunk-quantized iteration count (== Σ chunkIters).
   std::vector<double> chunkMs;   ///< GPU milliseconds per chunk, submission order.
+  /// Iterations per submitted chunk, submission order — ALWAYS filled, size() == chunks.
+  /// Under the default two-tier schedule the entries are kFineChunkIterations for the fine
+  /// prefix and kChunkIterations after it; under CRYO_GPU_CHUNK=uniform every entry is
+  /// kChunkIterations. NOT index-parallel with chunkMs in general: chunkMs is empty on queues
+  /// without timestamp support and silently SKIPS any chunk whose query readback fails
+  /// mid-solve, so chunkMs.size() <= chunkIters.size() and a consumer pairing them (the perf
+  /// gate divides each chunk's ms by its own iteration count) must treat equal sizes as the
+  /// precondition, not an invariant.
+  std::vector<int64_t> chunkIters;
   /// Non-empty ⇔ the SOLVE succeeded but the device-to-device copy publishing lastField()
   /// failed (allocation/begin/submit — e.g. VRAM pressure from a coexisting windowed device),
   /// so lastField() is nullptr for this solve. The solution itself is unaffected. Before the
@@ -140,12 +184,13 @@ class GpuBackend final : public ConductionBackend {
   const char* kind() const override { return "gpu"; }
   /// Discloses per-solve degradation: after a solve that fell back to the CPU engine the line
   /// names it (fallbackReason_ reflects the LAST solve — cleared at solve() entry). Always
-  /// names the latched preconditioner mode (audit trail for the CRYO_GPU_PRECOND latch).
+  /// names the latched preconditioner mode (audit trail for the CRYO_GPU_PRECOND latch) and
+  /// the latched chunk schedule (the CRYO_GPU_CHUNK latch — R3's audit trail).
   std::string describe() const override {
     const std::string base = fallbackReason_.empty()
                ? "gpu — " + ctx_->deviceName()
                : "cpu (degraded from gpu — " + ctx_->deviceName() + "): " + fallbackReason_;
-    return base + " [precond=" + precondDesc_ + degenerateNote_ + "]";
+    return base + " [precond=" + precondDesc_ + degenerateNote_ + "] [chunk=" + chunkDesc_ + "]";
   }
   const std::string& fallbackReason() const override { return fallbackReason_; }
   std::shared_ptr<GpuFieldHandle> lastField() const override { return lastField_; }
@@ -225,7 +270,12 @@ class GpuBackend final : public ConductionBackend {
     int64_t precondDispatches{0};
     VkCommandBuffer initFullCb{VK_NULL_HANDLE};  ///< upload incl. NB — first solve of a topology.
     VkCommandBuffer initWarmCb{VK_NULL_HANDLE};  ///< upload excl. NB — subsequent solves.
-    VkCommandBuffer chunkCb{VK_NULL_HANDLE};
+    VkCommandBuffer chunkCb{VK_NULL_HANDLE};     ///< kChunkIterations (COARSE) per submit.
+    /// R3: the FINE chunk — the identical per-iteration sequence recorded fineK_ times instead
+    /// of kChunkIterations. Recorded only when the latched schedule can ever submit it
+    /// (two-tier with a non-zero prefix); VK_NULL_HANDLE under CRYO_GPU_CHUNK=uniform, so the
+    /// rollback schedule pays zero recording/memory cost. ~20 % of chunkCb's recording size.
+    VkCommandBuffer chunkFineCb{VK_NULL_HANDLE};
     VkCommandBuffer finalCb{VK_NULL_HANDLE};
     VkCommandBuffer copyCb{VK_NULL_HANDLE};      ///< re-recorded per publishField.
     bool valid{false};
@@ -324,6 +374,19 @@ class GpuBackend final : public ConductionBackend {
   /// describe() audit string for the LATCH. Set once at construction and never mutated
   /// afterwards; initializer == the compiled defaults above.
   std::string precondDesc_{"mg l<=4 nu=1 nuc=12 as=4 ac=200 nmin=30000"};
+  /// R3 chunk-schedule latch, read ONCE in makeGpuBackend() from CRYO_GPU_CHUNK ("twotier" |
+  /// "uniform" | "twotier:fine=F,prefix=P") — the CRYO_GPU_PRECOND pattern verbatim: the
+  /// submit loop and arena recording read only these members, so the boundary set stays a pure
+  /// function of (executed-iteration count, construction-time env). useTwoTier_ false ⇒ the
+  /// pre-R3 uniform K=50 schedule (rollback/A-B reference); fineK_/finePrefix_ are the
+  /// two-tier knobs at the compiled defaults unless the dev grammar overrides them. In-class
+  /// values mirror the compiled default (two-tier at 10/50), the precond-latch precedent.
+  bool useTwoTier_{true};
+  int64_t fineK_{kFineChunkIterations};
+  int64_t finePrefix_{kFinePhaseIterations};
+  /// describe() audit string for the chunk latch. Set once at construction, never mutated;
+  /// carries the "(ignored CRYO_GPU_CHUNK='…')" reject disclosure exactly like precondDesc_.
+  std::string chunkDesc_{"twotier f=10 p=50"};
   /// describe() audit string for the ARENA, kept SEPARATE from precondDesc_ so the two never
   /// have to be spliced apart again. Empty except when a latched `mg` built a hierarchy with
   /// c = 0, where it carries " (degenerate c=0 -> cheb k=… a=…)". ensureArena() assigns it

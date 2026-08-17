@@ -14,10 +14,17 @@ Twenty-one f64 compute kernels implementing preconditioned CG on the voxel-condu
 2. **No atomics anywhere.** Reductions are per-thread ordered grid-stride accumulation →
    fixed-shape shared-memory binary tree → one partial per workgroup → `cg_dot2` tree.
 3. **α/β/rz/pq/rr never leave the device** except the chunk-boundary `rr` readback (8 bytes,
-   every K = 50 iterations) and the final scalars. Convergence tests happen ONLY at chunk
-   boundaries, so the iterate sequence is a pure function of the inputs.
+   once per chunk) and the final scalars. Convergence tests happen ONLY at chunk boundaries,
+   so the iterate sequence is a pure function of the inputs. *(Amended R3, 2026-08-15: chunk
+   length follows the deterministic TWO-TIER schedule — K = 10 fine chunks while fewer than 50
+   iterations have executed, K = 50 coarse chunks after, so the boundary set is
+   {10, 20, 30, 40, 50, 100, 150, …}, a strict superset of the original multiples-of-50 set.
+   The schedule is a pure function of (executed-iteration count, the CRYO_GPU_CHUNK
+   construction latch) — it reads no device data, so the purity claim above is unchanged.
+   `CRYO_GPU_CHUNK=uniform` latches the original single-K=50 schedule.)*
 4. Command buffers are pre-recorded per chunk shape and resubmitted (no per-iteration CPU
-   decisions inside a chunk).
+   decisions inside a chunk). *(R3: two chunk shapes exist per arena — one coarse, one fine —
+   each recorded once and resubmitted unchanged; the invariant binds both.)*
 
 ## Descriptor set (one layout, one set for the whole solve; std430 SSBOs)
 
