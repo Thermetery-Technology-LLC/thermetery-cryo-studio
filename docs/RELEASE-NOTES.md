@@ -9,6 +9,22 @@ copy has a single place to read from.
 
 ## Unreleased
 
+- **Solve-for-power answers arrive with fewer solves; reported numbers move within the model's
+  own resolution (R1, coupled-0.8.1 / native-0.2.0).** The From-cycle (coupled) solve-for no
+  longer re-runs its final verification solve — the returned result IS the probe that
+  established feasibility (byte-identical by construction since the coupled-0.7.2 remediation) —
+  and its bracket starts from the already-certified loop-ceiling probe instead of re-probing it,
+  probing the turndown floor only when the authored power is infeasible. A design saved before
+  this change can report a slightly different allowable power (observed ~1e-5 relative on the
+  reference rigs — inside the pool closure's 0.05 K resolution) and a smaller `solves` count
+  (which now counts solves actually run). Flooded plate-local solve-for (manual pool) with a
+  junction-bound limit converges in roughly half the probes via value-informed probing plus a
+  resolution exit at the pool closure's own 0.05 K wall tolerance; its answer lands feasible-side
+  within that band — **native desktop only**: the browser build's plate-local controller keeps its
+  pure midpoint search (the coupled From-cycle improvements apply to both builds). CHF-bound
+  searches, non-pool solve-for, forward runs, and every plain solve are unchanged. Wall clock on
+  the 0.5 mm coupled solve-for recipe: −20 %.
+
 - **SLHX approximation wording follows the RP-948 evidence state.** The native
   `CAPTUBE_HX_APPROX` message now says that RP-948 recalibration is pending held-out
   qualification, rather than saying measured data is unavailable. The shipped UA′ remains

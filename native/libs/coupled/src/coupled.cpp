@@ -52,6 +52,19 @@
 // fields, serialize CoolProp's process-global string error channel, and make stage-1 thread
 // creation failure fall back to the exact sequential path. Lane C itself remains byte-neutral;
 // these correctness repairs are why the engine version now advances.
+//
+// R1 (2026-08-15) — CUT REDUNDANT SOLVES OUT OF THE CONTROLLER:
+//   C1. RunCache memoizes the cycle solve on the exact Qtotal (byte-neutral — see RunCache's note).
+//   C2 (coupled-0.8.0). finish() is served from the ACCEPTED probe's retained result instead of
+//       re-solving it: the 0.7.2 remediation made the replay byte-identical by construction, so the
+//       re-solve carried no information (see ProbeSnapshot below for the proof obligations).
+//       `solves` drops by one on every replayed finish — the only observable movement; the five
+//       coupled goldens regenerate under this version.
+//   C3 (coupled-0.8.1). CERTIFIED-CEILING bracket + floor-probe demotion: cCeil seeds the bracket's
+//       upper endpoint (never re-probed — the doubling phase and its noise-sensitive re-run of the
+//       ceiling are deleted), and the turndown-floor probe runs only when the authored-power probe
+//       is infeasible or out of range. See the stage-2 comment at the bracket for the guarantee
+//       audit; probe count/order change, so the goldens regenerate again under this version.
 // ============================================================================================
 #include "cryo/coupled/coupled.hpp"
 
@@ -206,7 +219,19 @@ std::optional<cryo::SatTable> buildTableAt(cryo::PropsAPI& props, const std::str
  * Run-scoped cache shared by every solve of ONE coupled run (v0.7 item 5), plus the single funnel every
  * cycle solve of the run goes through:
  *
- *  - `cycleAt(Qtotal)`: the imposed-load cycle solve. SEEDLESS — see the note below.
+ *  - `cycleAt(Qtotal)`: the imposed-load cycle solve. SEEDLESS — see the note below. MEMOIZED on the
+ *    exact double Qtotal (R1/C1, 2026-08-15): the search legitimately re-visits loads it has already
+ *    solved — stage 2's ceiling probe re-solves the exact capacity value stage 1 landed on
+ *    (loopCapacity returns its last feasible probe), and finish() re-solves the accepted probe's
+ *    Qtotal — and a memo hit is BYTE-EQUAL to a recompute: solveSystem is deterministic in
+ *    (spec, Qtotal, property values), the props memo beneath it is result-invisible by contract
+ *    (props_cache.cpp: "results are identical with or without the cache"), and the backend's
+ *    history-independence is gated directly by coupled::coupled (c)/(d) and coupled_parallel. The
+ *    key is the exact VALUE under std::less<double> — no epsilon; note +0.0 and −0.0 are ONE key
+ *    (value equivalence, not bit identity), which is correct: they impose the identical load —
+ *    and non-finite loads bypass the memo (NaN keys poison ordered containers, and no legitimate
+ *    revisit carries one). Per-instance, so the Lane C aux lane keeps its own memo over its own
+ *    backend (thread confinement unchanged).
  *  - `table(flooded)`: the SatTable, cached per (refrigerant, 2 % ln-P bucket) instead of rebuilt per
  *    candidate — ~19 128-knot EOS table builds collapse to a handful.
  *
@@ -229,9 +254,17 @@ class RunCache {
   RunCache(const cryo::SystemSpec& cycleSpec, cryo::PropsAPI& props)
       : cycleSpec_(cycleSpec), props_(props) {}
 
-  /// Cycle solve at an imposed cold-loop load (seedless — see the class note above).
-  cryo::SystemResult cycleAt(double Qtotal) const {
-    return cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+  /// Cycle solve at an imposed cold-loop load (seedless, memoized — see the class note above).
+  cryo::SystemResult cycleAt(double Qtotal) {
+    if (!std::isfinite(Qtotal))
+      return cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_);
+    const auto it = cycles_.find(Qtotal);
+    if (it != cycles_.end()) return it->second;
+    // Move into the map, return the stored entry — one SystemResult copy per miss, not two
+    // (adversarial-review polish).
+    const auto stored = cycles_.emplace(
+        Qtotal, cryo::cycle::solveSystem(withImposedLoad(cycleSpec_, Qtotal), props_));
+    return stored.first->second;
   }
 
   /// Bucketed SatTable for a pool spec (nullopt cached too — a fluid whose table fails, fails once).
@@ -270,6 +303,7 @@ class RunCache {
   const cryo::SystemSpec& cycleSpec_;
   cryo::PropsAPI& props_;
   std::map<std::string, std::optional<cryo::SatTable>> tables_;
+  std::map<double, cryo::SystemResult> cycles_;  ///< R1/C1: exact-Qtotal cycle-solve memo.
 };
 
 // =================================================================================================
@@ -587,8 +621,10 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   // Run-scoped props memo (byte-safe: makeCachedProps is purely functional, exact-float keys) —
   // the TS twin shadows its `props` parameter the same way. solveSystem re-wraps per solve, but
   // THIS wrapper spans the whole two-stage search: the ~48 cycle solves and ~19 table builds of
-  // a solve-for overlap heavily in evaluated states (finish() re-solves a Qtotal the search
-  // already solved), and per-solve caches discard all of it.
+  // a solve-for overlap heavily in evaluated states, and per-solve caches discard all of it.
+  // (R1/C1: the WHOLE-solve revisits — the stage-2 ceiling probe at stage 1's landing, finish()'s
+  // re-solve of the accepted probe's Qtotal — are now absorbed one level up by RunCache's
+  // cycle-solve memo; this props memo still carries the heavy lifting BETWEEN distinct loads.)
   std::unique_ptr<cryo::PropsAPI> cachedProps = cryo::makeCachedProps(rawProps);
   cryo::PropsAPI& props = *cachedProps;
   // Lane C safety belt: a caller that hands us the SAME backend twice would get two memos over one
@@ -621,6 +657,36 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   // using the live warmField would instead seed it from a later rejected hi.
   std::optional<std::vector<double>> probeField;
   std::optional<std::vector<double>> loField;
+  /**
+   * R1/C2 (coupled-0.8.0) — the ACCEPTED-PROBE REPLAY CACHE. finish()'s verification solve replays
+   * the probe that last set loField byte-identically BY CONSTRUCTION: same designated power (the
+   * exact double travels from the probe site into finish unmodified), same Qtotal (`power +
+   * sumOthers` is the same IEEE sum evaluate() formed), same deterministic cycle solve (RunCache's
+   * memo — R1/C1 — literally returns the same SystemResult), same bucket table (RunCache::table map
+   * hit), same candidate (withDesignatedPower + flooded + solveFor=nullopt), and — the coupled-0.7.2
+   * invariant this cache is keyed to — the same warm-field INPUT (`loField` IS the probeField
+   * snapshot taken before that probe ran; loProbe binds at exactly the loField assignment sites so
+   * the two can never desynchronize). `onProgress` is the one argument the probe lacked, and it
+   * feeds reporting only (simulate.cpp's progress()), never arithmetic. So the controller RETAINS
+   * the probe's full plate + cycle results and finish() returns them instead of re-solving —
+   * the returned result is still a VERIFIED solve at the returned power: the ACCEPTING lo probe on
+   * converged paths, the certifying (rejected) floor probe on the LIMIT_UNREACHABLE-at-floor path
+   * (there the replay proves the landing infeasible rather than admitting it). The 0.7.2 bug class
+   * (verification seeded from a later rejected probe's OUTPUT field) cannot reappear: there is no
+   * re-solve left to mis-seed.
+   *
+   * `solves` intentionally does NOT count a replayed finish — it reports plate forwards actually
+   * run (the golden gates' "plate-forward count"), which is why COUPLED_ENGINE_VERSION bumps and
+   * the five coupled goldens regenerate with this change (the fixture diff is solves + provenance
+   * ONLY — the recorded byte-identity proof).
+   */
+  struct ProbeSnapshot {
+    double Qdes{std::numeric_limits<double>::quiet_NaN()};
+    cryo::PlateSimResult plate;
+    cryo::SystemResult cyc;
+  };
+  std::optional<ProbeSnapshot> lastProbe;  // the most recent stage-2 probe (any verdict)
+  std::optional<ProbeSnapshot> loProbe;    // the probe finish() may replay (binds with loField)
   const auto keepWarm = [&](const cryo::PlateSimResult& result) -> void {
     // A failed/empty result (refusal shapes carry a zero-length T) leaves the previous field in place
     // rather than clearing it — a guess is never worse for being one candidate stale.
@@ -685,12 +751,15 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     // uniform-flux bootstrap EVALUATION outright — the dominant cost at fine grids. The candidate's own
     // field then becomes the next one's guess. Convergence tests are untouched (types.hpp / flooded).
     if (warmField.has_value()) cand.warmStart = cryo::PlateWarmStart{*warmField};
-    const cryo::PlateSimResult pr = cryo::plate::simulatePlate(cand, tableOpt, backend);
+    cryo::PlateSimResult pr = cryo::plate::simulatePlate(cand, tableOpt, backend);
     plateSolves++;
     keepWarm(pr);
     const double Tj = cryo::plate::measureJunction(pr, rect);
     const cryo::plate::BurnoutState b =
         cryo::plate::measureBurnout(pr, cand, cryo::plate::PoolBurnout::Chf);
+    // R1/C2: retain the full probe result for the finish() replay cache (evaluate() composes the
+    // snapshot with its cycle result). Moved, not copied — `pr` was previously discarded here.
+    lastProbe = ProbeSnapshot{Qdes, std::move(pr), cryo::SystemResult{}};
     return {Tj, b.over};
   };
   const auto evaluate = [&](double Qdes) -> Candidate {
@@ -699,15 +768,14 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (cycleFeasible(cyc, props)) {
       const cryo::FloodedPoolSpec flooded = floodedFromLoop(cyc.loops[kColdLoopIndex], commandedChargeKg);
       const std::pair<double, bool> tp = probePlate(Qdes, flooded, run.table(flooded));
+      if (lastProbe.has_value()) lastProbe->cyc = cyc;  // R1/C2: complete the snapshot
       return {true, tp.first, tp.second, cyc};
     }
     return {false, std::numeric_limits<double>::quiet_NaN(), false, cyc};
   };
 
-  // feasible(Q_des) = loopFeasible ∧ (Tj ≤ L) ∧ !over. Bracketing strict (Tj < L); bisection ≤ L.
-  const auto bracketFeasible = [&](const Candidate& c) {
-    return c.loopFeasible && c.Tj < Tlimit && !c.over;
-  };
+  // feasible(Q_des) = loopFeasible ∧ (Tj ≤ L) ∧ !over. (R1/C3: the STRICT bracketing predicate
+  // (Tj < L) retired with the doubling phase — every remaining acceptance is the ≤ L rule.)
   const auto acceptFeasible = [&](const Candidate& c) {
     return c.loopFeasible && c.Tj <= Tlimit && !c.over;
   };
@@ -724,14 +792,42 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
   const auto finish = [&](double power, bool converged, const std::optional<cryo::SimWarning>& extra,
                           const std::string& binding, const std::optional<double>& capacity,
                           double turndownFloor) -> cryo::PlateSimResult {
-    ForwardOut fo = forwardAt(input, run, commandedChargeKg, props, backend, power + sumOthers,
-                              Qref, seedCache, loField, onProgress, index, power);
-    plateSolves++;
+    // R1/C2 (coupled-0.8.0): serve the verification from the accepted probe when it IS that probe —
+    // see ProbeSnapshot above for the byte-identity argument. The exact-double key is sufficient:
+    // `power` only ever takes the value of a probe point that set loField (lo / hi / xDes / loDes),
+    // and loProbe binds at those same sites. The one caller with NO probe behind it — the
+    // xDes ≤ 0 LIMIT_UNREACHABLE finish(0) — misses (loProbe is empty there) and replays as before.
+    cryo::PlateSimResult result;
+    cryo::SystemResult cyc;
+    PoolSource poolSource;
+    if (loProbe.has_value() && loProbe->Qdes == power) {
+      result = std::move(loProbe->plate);
+      cyc = std::move(loProbe->cyc);
+      // Move-assign leaves the optional ENGAGED around a moved-from snapshot whose Qdes (a
+      // trivially-copyable double) SURVIVES the move — a hypothetical second finish() at the same
+      // power would silently return an empty result. finish() is terminal today; the reset makes
+      // the hazard structural rather than conventional (adversarial-review remediation).
+      loProbe.reset();
+      // Probes exist only where evaluate() saw a FEASIBLE cycle, so the replayed pool source is the
+      // loop by construction (forwardAt would re-derive exactly this branch from the same cyc).
+      poolSource = PoolSource::Loop;
+      // NOT plateSolves++ — `solves` reports plate forwards actually run (the golden gates'
+      // "plate-forward count"), and the cached return runs none. The probe itself ran without a
+      // progress channel, so emit the terminal event the replay used to produce (report-only).
+      if (onProgress) onProgress(std::optional<double>(100.0), "done");
+    } else {
+      ForwardOut fo = forwardAt(input, run, commandedChargeKg, props, backend, power + sumOthers,
+                                Qref, seedCache, loField, onProgress, index, power);
+      plateSolves++;
+      result = std::move(fo.result);
+      cyc = std::move(fo.cyc);
+      poolSource = fo.poolSource;
+    }
     // C-2 (v0.6 review): surface the final operating point's cycle envelope (near-critical /
     // subatmospheric at a loop-limited ceiling) — merge the SAME curated set the coupled-forward path
     // merges, after the plate warnings and before the SOLVEFOR_* verdict. Mirror of index.ts.
-    mergeCuratedCycleWarnings(fo.result.warnings, fo.cyc);
-    const double achieved = cryo::plate::measureJunction(fo.result, rect);
+    mergeCuratedCycleWarnings(result.warnings, cyc);
+    const double achieved = cryo::plate::measureJunction(result, rect);
     // D-V4-8 parity (mirror of index.ts): the coupled route is ALWAYS a flooded pool, so the
     // burnout bound is always requested — but probePlate above keeps only `.over` and discards
     // `.evaluable`, and nothing re-measured it here. A From-cycle solve whose accepted state has
@@ -739,19 +835,19 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     // "CHF ratio 0.0 %" row and NO tell, while the same geometry on the plate-local route warned.
     // The DISCLOSURE was lost, not the bound (`over` is ANDed into both feasibility predicates).
     // Emitted before `extra` so the warning order matches the web twin. (`input` is unused by
-    // measureBurnout for Chf — it reads the result's flooded CHF block.)
+    // measureBurnout for Chf — it reads the result's flooded CHF block, cached with the probe.)
     if (std::isfinite(achieved) &&
-        !cryo::plate::measureBurnout(fo.result, input, cryo::plate::PoolBurnout::Chf).evaluable) {
-      fo.result.warnings.push_back(
+        !cryo::plate::measureBurnout(result, input, cryo::plate::PoolBurnout::Chf).evaluable) {
+      result.warnings.push_back(
           W("SOLVEFOR_BURNOUT_UNBOUNDED", cryo::WarningSeverity::Warning,
             "solveFor(\"" + label +
                 "\"): the pool-boiling burnout bound could not be evaluated (critical heat flux "
                 "unavailable at the pool state) — the allowable power is limited by the junction "
                 "temperature ONLY; verify it against the pool's dryout limit separately."));
     }
-    if (extra.has_value()) fo.result.warnings.push_back(*extra);
+    if (extra.has_value()) result.warnings.push_back(*extra);
     if (binding == "loop") {
-      fo.result.warnings.push_back(
+      result.warnings.push_back(
           W("SOLVEFOR_LOOP_LIMITED", cryo::WarningSeverity::Warning,
             "solveFor(\"" + label +
                 "\"): the allowable power is capped by the attached cycle — the loop has no "
@@ -765,16 +861,16 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (std::isfinite(power)) sfr.allowablePower = power;
     if (std::isfinite(achieved)) sfr.achievedJunctionTemp = achieved;
     sfr.bindingConstraint = binding;
-    attachLoopReadout(sfr, fo.cyc, fo.poolSource, seedCache);
+    attachLoopReadout(sfr, cyc, poolSource, seedCache);
     if (sfr.loop.has_value()) {
       // NOTE-8 (v0.6 review): mirror index.ts's `capacity !== undefined && Number.isFinite(capacity)`
       // belt exactly (behaviorally identical — capacity is always finite when bounded — but faithful).
       if (capacity.has_value() && std::isfinite(*capacity)) sfr.loop->capacity = *capacity;
       if (std::isfinite(turndownFloor)) sfr.loop->turndownFloor = turndownFloor;
     }
-    fo.result.solveForResult = std::move(sfr);
-    stampCoupledProvenance(fo.result);
-    return std::move(fo.result);
+    result.solveForResult = std::move(sfr);
+    stampCoupledProvenance(result);
+    return result;
   };
 
   const auto notConverged = [&](const std::string& why) -> cryo::PlateSimResult {
@@ -842,44 +938,107 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     return notConverged("the probe at the loop ceiling " + fmt1(xDes) + " W is not finite");
   if (acceptFeasible(cCeil)) {
     loField = probeField;
+    loProbe = std::move(lastProbe);  // R1/C2: the replay-cache binding rides every loField update
+    lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS (empty), never hit a moved-from
     return finish(xDes, true, std::nullopt, "loop", capacity, tf);
   }
 
+  /**
+   * R1/C3 (coupled-0.8.1) — CERTIFIED-CEILING bracket + floor-probe demotion.
+   *
+   * cCeil is already a certified INFEASIBLE upper endpoint (we are past the acceptFeasible return),
+   * so it seeds the bracket directly: hi = xDes, hiC = cCeil, and `hi` only ever moves DOWN. The
+   * v0.6 doubling phase — and its `if (hi <= lo) hi = xDes` / rect.power ≥ xDes paths that RE-RAN
+   * evaluate(xDes) — is deleted outright. That re-probe was not verbatim: it re-ran the identical
+   * designated power under a DIFFERENT warm field (the v0.7 cross-candidate chain), so within the
+   * closure's ~2e-3 K noise it could contradict cCeil's verdict and flip the loop/junction
+   * classification at the old bracketFeasible(th)-at-xDes exit on noise alone. Loop-limited
+   * classification remains reachable exactly where it is CERTIFIED: the acceptFeasible(cCeil)
+   * return above and the xDes ≤ 0 return.
+   *
+   * The turndown-floor probe (cLo) is DEMOTED to a fallback. It exists to certify
+   * SOLVEFOR_LIMIT_UNREACHABLE ("even the minimum sustainable load is infeasible") and to seed the
+   * bracket's feasible side — but when the AUTHORED power (the old bracket start) is itself
+   * feasible, it already IS a feasible lo, and the floor probe proves nothing the search needs:
+   * if ANY feasible point exists, LIMIT_UNREACHABLE is false by definition. So the authored power
+   * is probed first (interior points only), and the floor is probed only when that probe is
+   * infeasible or out of range. Certification is UNCHANGED where it matters: LIMIT_UNREACHABLE is
+   * still issued only after an actual infeasible floor probe, still classified from that probe,
+   * still landed at loDes — and finish() still replays that probe (the C2 cache binds on it).
+   *
+   * The hybrid-secant loop below is UNTOUCHED (width() exit, Tj-resolution exit, guard band,
+   * kSolveForMaxBisections cap, feasible-side landing). On a junction-bound bracket the secant is
+   * insensitive to the wider initial span (near-affine Tj — see nextProbe); on a CHF-bound bracket
+   * the loop bisects [lo, hi] with a probe count comparable to the old doubling+bisection tail.
+   * `loTj` tracks the junction temperature AT `lo` for the secant and follows every lo update,
+   * exactly as before.
+   */
+  double hi = xDes;
+  Candidate hiC = cCeil;
+  double lo = std::numeric_limits<double>::quiet_NaN();
+  double loTj = std::numeric_limits<double>::quiet_NaN();
+  bool haveLo = false;
   const double loDes = std::max(0.0, tf - sumOthers);
-  const Candidate cLo = evaluate(loDes);
-  if (plateDegenerate(cLo)) return notConverged("the probe at " + fmt3(loDes) + " W is not finite");
-  loField = probeField;
-  if (!acceptFeasible(cLo)) {
-    return finish(loDes, true,
-                  W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
-                    "solveFor(\"" + label +
-                        "\"): even the minimum sustainable load keeps the junction above its limit — "
-                        "no feasible power exists; the allowable power is the minimum sustainable load."),
-                  classify(cLo), capacity, tf);
+  const double p0 = std::min(rect.power > 0 ? rect.power : cryo::plate::kSolveForDefaultHiW, xDes);
+  if (loDes < p0 && p0 < xDes) {
+    const Candidate c0 = evaluate(p0);
+    if (plateDegenerate(c0)) return notConverged("the probe at " + fmt1(p0) + " W is not finite");
+    if (acceptFeasible(c0)) {
+      loField = probeField;
+      loProbe = std::move(lastProbe);  // R1/C2: the replay-cache binding rides every loField update
+      lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS, never hit a moved-from
+      lo = p0;
+      loTj = c0.Tj;
+      haveLo = true;
+    } else {
+      hi = p0;
+      hiC = c0;
+    }
   }
-
-  // Bracket UP from rect.power, capped at the loop ceiling xDes. `loTj` tracks the junction temperature
-  // AT `lo` for the v0.7 secant probe below: it starts as the cLo probe's Tj (finite — plateDegenerate
-  // was checked) and follows every lo update.
-  double lo = loDes;
-  double loTj = cLo.Tj;
-  double hi = std::min(rect.power > 0 ? rect.power : cryo::plate::kSolveForDefaultHiW, xDes);
-  if (hi <= lo) hi = xDes;
-  Candidate th = evaluate(hi);
-  if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
-  while (bracketFeasible(th) && hi < xDes) {
+  if (!haveLo) {
+    const Candidate cLo = evaluate(loDes);
+    if (plateDegenerate(cLo)) return notConverged("the probe at " + fmt3(loDes) + " W is not finite");
     loField = probeField;
-    lo = hi;
-    loTj = th.Tj;
-    hi = std::min(hi * 2, xDes);
-    th = evaluate(hi);
-    if (plateDegenerate(th)) return notConverged("the probe at " + fmt1(hi) + " W is not finite");
+    loProbe = std::move(lastProbe);  // R1/C2: the replay-cache binding rides every loField update
+    lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS, never hit a moved-from
+    if (!acceptFeasible(cLo)) {
+      return finish(loDes, true,
+                    W("SOLVEFOR_LIMIT_UNREACHABLE", cryo::WarningSeverity::Warning,
+                      "solveFor(\"" + label +
+                          "\"): even the minimum sustainable load keeps the junction above its limit — "
+                          "no feasible power exists; the allowable power is the minimum sustainable load."),
+                    classify(cLo), capacity, tf);
+    }
+    lo = loDes;
+    loTj = cLo.Tj;
   }
-  if (bracketFeasible(th)) {
-    loField = probeField;
-    return finish(hi, true, std::nullopt, "loop", capacity, tf);
+  /**
+   * R1/C3 refinement (measured): a CHF-OVER ceiling gives the secant no usable signal — Tj is not
+   * the binding function on an `over` endpoint (the 0.7.2 tjResolved exclusion's argument), so a
+   * wide [lo, xDes] bracket under a CHF-over cCeil would grind hi down by midpoint / guard-band
+   * steps (measured +3 probes on the CHF-bound reference leg vs the v0.6 doubling). Restore the
+   * v0.6 geometric tightening for EXACTLY that case: double UP from the feasible lo until an
+   * interior infeasible point tightens hi. Unlike v0.6 this never probes xDes itself (cCeil stays
+   * the certified endpoint; the candidate is strictly below it), and it never runs when the
+   * ceiling is infeasible on the junction alone — the secant's own regime, where a wide bracket
+   * costs nothing (near-affine Tj). `lo > 0` guards the degenerate floor-at-zero shape, whose
+   * bracket was equally wide pre-C3 (the old flow re-probed xDes there and midpoint-bisected).
+   */
+  while (hiC.over && hi >= xDes && lo > 0 && lo * 2 < xDes) {
+    const double next = lo * 2;
+    const Candidate cd = evaluate(next);
+    if (plateDegenerate(cd)) return notConverged("the probe at " + fmt1(next) + " W is not finite");
+    if (acceptFeasible(cd)) {
+      loField = probeField;
+      loProbe = std::move(lastProbe);  // R1/C2: the replay-cache binding rides every loField update
+      lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS, never hit a moved-from
+      lo = next;
+      loTj = cd.Tj;
+    } else {
+      hi = next;
+      hiC = cd;
+    }
   }
-  Candidate hiC = th;
   int iter = 0;
   const auto width = [&]() {
     return std::max(cryo::plate::kSolveForIntervalRel * hi, cryo::plate::kSolveForIntervalAbsW);
@@ -997,6 +1156,8 @@ cryo::PlateSimResult runCoupledPlate(const CoupledPlateArgs& args, cryo::PropsAP
     if (plateDegenerate(tm)) return notConverged("the probe at " + fmt3(mid) + " W is not finite");
     if (acceptFeasible(tm)) {
       loField = probeField;
+      loProbe = std::move(lastProbe);  // R1/C2: the replay-cache binding rides every loField update
+      lastProbe.reset();  // fail-safe: a hypothetical re-bind must MISS (empty), never hit a moved-from
       lo = mid;
       loTj = tm.Tj;
     } else {
