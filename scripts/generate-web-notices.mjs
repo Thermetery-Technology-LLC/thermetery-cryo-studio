@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 /**
- * generate-web-notices.mjs — aggregate third-party notices for the WEB app's
- * PRODUCTION npm dependency tree (docs/legal/license-posture.md §5; closes the
- * open-sourcing audit's B4 gap: the native release lane has had
- * generate-third-party-notices.mjs since license-posture action 5, but the web
- * bundle had no npm-tree equivalent).
+ * generate-web-notices.mjs — aggregate third-party notices for this product's
+ * PRODUCTION npm dependency closure.
  *
- * Enumerates the production dependency set from package-lock.json's v3
- * `packages` map (same enumeration as scripts/check-licenses.mjs: every
- * non-root entry under node_modules/ whose `dev` flag is falsy), reads each
- * installed package's package.json for name / version / license / author, and
- * emits one THIRD-PARTY-NOTICES.md containing, per unique name@version:
+ * Scope: the production dependency closure of package-lock.json — every
+ * package npm would install without --omit=dev, i.e. everything the shipped
+ * bundle may draw from. Development-only tooling (compilers, linters, test
+ * runners) is not distributed and is not listed.
+ *
+ * Enumerates that closure from package-lock.json's v3 `packages` map (same
+ * enumeration as scripts/check-licenses.mjs: every non-root entry under
+ * node_modules/ whose `dev` flag is falsy), reads each installed package's
+ * package.json for name / version / license / author, and emits one
+ * THIRD-PARTY-NOTICES.md containing, per unique name@version:
  *
  *   - name, version, declared SPDX license expression, author/copyright line;
  *   - the VERBATIM text of the package's bundled LICENSE/LICENCE/COPYING file
@@ -113,10 +115,25 @@ function authorLine(pkg) {
   return null;
 }
 
-/** First "Copyright ..." line found in a license text, or null. */
+/**
+ * First plausible "Copyright ..." NOTICE line found in a license text, or null.
+ *
+ * Case-sensitive and plausibility-filtered (remediation C12): the old /i match
+ * grabbed the Apache-2.0 body's own prose ("copyright notice that is included
+ * in or attached to the work") as a dependency's attribution. A line counts
+ * only when it starts with capital-C "Copyright" AND carries a real notice
+ * signal — "(c)", the © sign, or a 4-digit year — and is not the Apache
+ * appendix template ("[yyyy] [name of copyright owner]").
+ */
 function copyrightLineFrom(text) {
-  const m = /^[ \t]*(Copyright[^\n\r]*)$/im.exec(text);
-  return m ? m[1].trim() : null;
+  const re = /^[ \t]*(Copyright[^\n\r]*)$/gm;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const line = m[1].trim();
+    if (/\[yyyy\]/i.test(line)) continue; // Apache-2.0 appendix template, not a notice
+    if (/\((c)\)|©|\b\d{4}\b/i.test(line)) return line;
+  }
+  return null;
 }
 
 /** License/notice text files bundled in a package dir, sorted for determinism. */
@@ -245,11 +262,12 @@ function main() {
   lines.push('');
   lines.push(
     `${product} includes the third-party npm packages listed below (the`,
-    'production dependency tree of `package-lock.json`), which remain governed by',
-    'their own licenses. The bundled license text of each package is reproduced',
-    'verbatim after its entry, as those licenses require. Development-only',
-    'dependencies (compilers, linters, test runners) are not distributed with the',
-    'product and are not listed.',
+    'production dependency closure of `package-lock.json` — every package npm',
+    'would install without `--omit=dev`), which remain governed by their own',
+    'licenses. The bundled license text of each package is reproduced verbatim',
+    'after its entry, as those licenses require. Development-only dependencies',
+    '(compilers, linters, test runners) are not distributed with the product and',
+    'are not listed.',
     '',
   );
   lines.push(`Packages: ${entries.length} unique name@version. By declared license:`);
