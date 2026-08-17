@@ -101,6 +101,18 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// coupled goldens' diffs show, and is the recorded byte-identity proof. Paths with no probe behind
 /// them (the infeasible-at-zero finish(0)) and every notConverged/bad-source path replay as before.
 ///
+/// coupled-0.9.0 — CHF-MARGIN RESOLUTION EXIT on the stage-2 bracket (2026-08-17, both engines —
+/// the plate-local controller's twin; constant + derivation in cryo/plate/solve_for.hpp,
+/// kSolveForChfResolutionRel = 5e-3). A burnout-signal (`over`) bracket — the population the
+/// v0.7-amendment-1 Tj exit deliberately refuses — terminates once the span of the stashed
+/// chfRatio across it is inside the flooded closure's own margin resolution, landing `lo`
+/// CONVERGED. MINOR bump: CHF-bound stage-2 landings MOVE (fewer probes, a landing conservative
+/// by up to the band). NO committed coupled golden exercises a multi-probe CHF bracket (the five
+/// land loop×4 / junction×1), so the five fixtures regenerate with provenance-strings-only diffs
+/// — the recorded byte-identity proof that loop- and junction-bound coupled solve-for is frozen;
+/// the movement evidence lives in the native ctest CHF rigs (geometric-tightening solves 18 → 13)
+/// and the canonical-dump SHA matrix's cp-chf leg.
+///
 /// coupled-0.8.1 — R1/C3 (2026-08-15): CERTIFIED-CEILING stage-2 bracket + floor-probe demotion.
 /// The infeasible ceiling probe (cCeil) now seeds the bracket's upper endpoint directly — the
 /// doubling phase, whose `hi = xDes` paths RE-RAN the ceiling's designated power under a different
@@ -129,7 +141,7 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// last two change how many evaluations each solve costs, so FOUR of the five shift result bytes on the
 /// coupled path only — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate
 /// seams are byte-identical when their optional inputs are absent).
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.1";
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.9.0";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 // native-0.1.1 — the GPU conduction engine's Chebyshev–Jacobi preconditioner (2026-08-13,
 // CG_KERNELS.md Chebyshev section). GPU-only: the CPU engine and every golden are untouched;

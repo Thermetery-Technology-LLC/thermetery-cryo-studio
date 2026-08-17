@@ -16,6 +16,7 @@ import {
   measureJunction,
   runPlateSimForward,
   withDesignatedPower,
+  SOLVEFOR_CHF_RESOLUTION_REL,
   SOLVEFOR_DEFAULT_HI_W,
   SOLVEFOR_INTERVAL_ABS_W,
   SOLVEFOR_INTERVAL_REL,
@@ -71,10 +72,14 @@ export function runCoupledSolveFor(
   const solveCycleAt = (Qtotal: number): SystemResult => run.cycleAt(Qtotal);
   const cycFeasibleAt = (Qtotal: number): boolean => cycleFeasible(solveCycleAt(Qtotal), props);
 
+  // `chfRatio` is the SAME stashed ratio the `over` verdict was decided from (measureBurnout's
+  // stash; NaN when the loop was infeasible or the bound inevaluable) — the CHF-resolution exit's
+  // signal (chfResolved below).
   interface Candidate {
     loopFeasible: boolean;
     Tj: number;
     over: boolean;
+    chfRatio: number;
     cyc: SystemResult;
   }
   let plateSolves = 0;
@@ -113,7 +118,7 @@ export function runCoupledSolveFor(
     Qdes: number,
     flooded: FloodedPoolSpec,
     table: SatTable | null,
-  ): { Tj: number; over: boolean } => {
+  ): { Tj: number; over: boolean; chfRatio: number } => {
     const cand: PlateSimInput = { ...withDesignatedPower(input, index, Qdes), flooded, solveFor: undefined };
     probeField = warmField;
     if (warmField !== undefined) cand.warmStart = { T: warmField };
@@ -136,7 +141,8 @@ export function runCoupledSolveFor(
       warnings: [],
     };
     lastProbe = { Qdes, plate: pr, cyc: emptyCyc, diagnostics };
-    return { Tj: measureJunction(pr, rect), over: measureBurnout(pr, cand, 'chf', diagnostics).over };
+    const b = measureBurnout(pr, cand, 'chf', diagnostics);
+    return { Tj: measureJunction(pr, rect), over: b.over, chfRatio: b.chfRatio };
   };
   const evaluate = (Qdes: number): Candidate => {
     const Qtotal = Qdes + sumOthers;
@@ -144,11 +150,11 @@ export function runCoupledSolveFor(
     if (cycleFeasible(cyc, props)) {
       const loop = cyc.loops[COLD_LOOP_INDEX];
       const flooded = floodedFromLoop(loop, commandedChargeKg);
-      const { Tj, over } = probePlate(Qdes, flooded, run.table(flooded));
+      const { Tj, over, chfRatio } = probePlate(Qdes, flooded, run.table(flooded));
       if (lastProbe !== undefined) lastProbe.cyc = cyc; // R1/C2: complete the snapshot
-      return { loopFeasible: true, Tj, over, cyc };
+      return { loopFeasible: true, Tj, over, chfRatio, cyc };
     }
-    return { loopFeasible: false, Tj: Number.NaN, over: false, cyc };
+    return { loopFeasible: false, Tj: Number.NaN, over: false, chfRatio: Number.NaN, cyc };
   };
 
   // (R1/C3: the STRICT bracketing predicate (Tj < L) retired with the doubling phase — every
@@ -316,14 +322,18 @@ export function runCoupledSolveFor(
    * still issued only after an actual infeasible floor probe, still classified from that probe,
    * still landed at loDes — and finish() still replays that probe (the C2 cache binds on it).
    *
-   * The hybrid-secant loop below is UNTOUCHED (width() exit, Tj-resolution exit, guard band,
-   * SOLVEFOR_MAX_BISECTIONS cap, feasible-side landing). `loTj` tracks the junction temperature
-   * AT `lo` for the secant and follows every lo update, exactly as before.
+   * The hybrid-secant loop below keeps the C3 shape (width() exit, Tj-resolution exit, guard band,
+   * SOLVEFOR_MAX_BISECTIONS cap, feasible-side landing) — plus, since 2026-08-17, the CHF-margin
+   * resolution exit on burnout-signal brackets (chfResolved below). `loTj` tracks the junction
+   * temperature AT `lo` for the secant and follows every lo update, exactly as before (`loRatio`
+   * rides the same updates for chfResolved).
    */
   let hi = xDes;
   let hiC = cCeil;
   let lo = Number.NaN;
   let loTj = Number.NaN;
+  // CHF-resolution exit: the stashed chfRatio AT `lo` (NaN when unknown/inevaluable).
+  let loRatio = Number.NaN;
   let haveLo = false;
   const loDes = Math.max(0, tf - sumOthers);
   const p0 = Math.min(rect.power > 0 ? rect.power : SOLVEFOR_DEFAULT_HI_W, xDes);
@@ -336,6 +346,7 @@ export function runCoupledSolveFor(
       lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
       lo = p0;
       loTj = c0.Tj;
+      loRatio = c0.chfRatio;
       haveLo = true;
     } else {
       hi = p0;
@@ -359,6 +370,7 @@ export function runCoupledSolveFor(
     }
     lo = loDes;
     loTj = cLo.Tj;
+    loRatio = cLo.chfRatio;
   }
   /**
    * R1/C3 refinement (measured): a CHF-OVER ceiling gives the secant no usable signal — Tj is not
@@ -382,6 +394,7 @@ export function runCoupledSolveFor(
       lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
       lo = next;
       loTj = cd.Tj;
+      loRatio = cd.chfRatio;
     } else {
       hi = next;
       hiC = cd;
@@ -407,13 +420,29 @@ export function runCoupledSolveFor(
     if (!(hiTj > Tlimit)) return false;
     return hiTj - loTj < STAGE2_TJ_RESOLUTION_K;
   };
-  while (hi - lo > width() && !tjResolved() && iter < SOLVEFOR_MAX_BISECTIONS) {
+  /**
+   * The CHF-MARGIN RESOLUTION EXIT (2026-08-17, both engines — the plate-local controller's twin,
+   * solveFor.ts chfResolved; constant + derivation at SOLVEFOR_CHF_RESOLUTION_REL): the
+   * population tjResolved refuses — a burnout-signal (`over`) upper endpoint — terminates once
+   * the span of the STASHED chfRatio across the bracket is inside the closure's own margin
+   * resolution. over(hi) ⇒ ratio(hi) ≥ 1 and feasible lo ⇒ ratio(lo) < 1, so the landing's ratio
+   * sits in (1 − band, 1). Loop-infeasible / inevaluable endpoints carry NaN and fall through to
+   * the width() rule. CONVERGED landing at `lo`, exactly the tjResolved semantics. Native twin:
+   * chfResolved in coupled.cpp.
+   */
+  const chfResolved = (): boolean => {
+    if (!hiC.over) return false;
+    if (!Number.isFinite(loRatio) || !Number.isFinite(hiC.chfRatio)) return false;
+    return hiC.chfRatio - loRatio < SOLVEFOR_CHF_RESOLUTION_REL;
+  };
+  while (hi - lo > width() && !tjResolved() && !chfResolved() && iter < SOLVEFOR_MAX_BISECTIONS) {
     const mid = nextProbe();
     const tm = evaluate(mid);
     if (plateDegenerate(tm)) return notConverged(`the probe at ${mid.toFixed(3)} W is not finite`);
     if (acceptFeasible(tm)) {
       lo = mid;
       loTj = tm.Tj;
+      loRatio = tm.chfRatio;
       loField = probeField;
       loProbe = lastProbe; // R1/C2: the replay-cache binding rides every loField update
       lastProbe = undefined; // fail-safe: a hypothetical re-bind must MISS, never alias a stale probe
@@ -423,7 +452,7 @@ export function runCoupledSolveFor(
     }
     iter++;
   }
-  if (hi - lo > width() && !tjResolved()) {
+  if (hi - lo > width() && !tjResolved() && !chfResolved()) {
     return finish(lo, false, {
       code: 'SOLVEFOR_NOT_CONVERGED',
       severity: 'warning',
