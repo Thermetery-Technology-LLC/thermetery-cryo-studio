@@ -934,72 +934,39 @@ The whole ctest battery is blind to it because `MAX_SOLID_CELLS` ships at 600'00
 sits under that cap; reproducing it needs a design that raises the cap. Handed to the
 `fix/plate-cpu-determinism` lane; this entry is the discovery record, not a dispensation.
 
-## Amendment 2026-08-17 — perf: CHF-margin resolution exit (both engines; pool warm-start un-scoping re-measured, branch (ii))
+## Amendment 2026-08-16 — web-core OSS mechanics: Apache-2.0, the exporter, web-classic deprecated (user decision; counsel review pending)
 
-The recorded prerequisite from the pool warm-start negative result
-(`validation/reports/pool-warmstart-negative-b780640.txt`) landed as a three-commit arc on
-`perf/chf-resolution-exit` (evidence artifact:
-`validation/reports/chf-resolution-exit-2dd4b36.txt`):
+Executes the 2026-08-04 open-core decision. The **"Licensing & IP posture (added 2026-07-04)"**
+section above is SUPERSEDED on the web side (amend-don't-delete: it stands as history). What
+changed against it: the open-source surface is ALL of `src/` (not the 2D-builder subset that
+section sketched), and the license is now selected.
 
-- **The exit** (`dee1a5a` plate-local, native-0.3.0; `2dd4b36` coupled twin, coupled-0.9.0): a
-  burnout-signal (`over`) solve-for bracket — the population the R1/C4 Tj-resolution exit
-  deliberately refuses — terminates once the span of the **stashed chfRatio** across the bracket
-  is inside `kSolveForChfResolutionRel = 5e-3`, landing `lo` (feasible side) CONVERGED. Probe
-  policy stays pure midpoint on those brackets (no CHF-margin interpolation — the R1/C3
-  deprioritization stands). The constant is **measured-and-derived** (the W_TOL_K → q″ Cooper-slope
-  propagation gives a 9.1e-3–1.62e-2 analytic *permission*; the measured warm-displacement
-  envelope tops at 4.2e-3; frozen between them with the >2–3e-3 flag raised and the knife-edge
-  consequence recorded) — full derivation in `cryo/plate/solve_for.hpp` / plate `solveFor.ts`.
-- **Both engines, not revived mirror doctrine**: the exit moves the landing of
-  `plate-flooded-solvefor-chf-r1150`, whose native output is gated on the web oracle at 5e-4 rel
-  — the 0.7.x/coupled-0.8.x output-moving precedent. The web plate controller carries the
-  identical exit; the fixture regenerated via delete+missing (the D-V4-1
-  no-isolatable-owning-version precedent): 367.041015625 → 365.625 W, solves 17 → 11, landing at
-  99.56 % of Zuber CHF. The five coupled fixtures moved provenance-strings-only (no committed
-  coupled golden exercises a multi-probe CHF bracket — loop×4/junction×1 — the recorded evidence
-  basis for the coupled twin). Byte-frozen populations proved by an 11-leg canonical-dump SHA
-  matrix: junction-bound (armed), σ-unavailable, E0/E1/bath, flooded forward, coupled
-  loop/junction — byte-identical at every commit.
-- **M3, pre-registered, branch (ii) — the scoping stays**: `warmStartProbes` flipped
-  unconditional against the REGENERATED r1150 gate lands warm at 367.1875 W = **+4.27e-3 rel, an
-  8.5× breach** — the post-exit displacement is the **exit quantum** (~band/slope ≈ 4.4e-3), not
-  the closure's 1.2e-3 crossing displacement: a lo-side landing freezes the warm and cold
-  searches one bracket-span apart once the adjacent verdict flips. **No resolution-band constant
-  absorbs a power-equality gate under a lo-side landing** (widening the band widens the quantum;
-  narrowing revives the noise-bisection); a future un-scoping needs a verdict-side-independent
-  landing (ratio-interpolated crossing — CHF-margin interpolation) or a ratio-metric gate.
-  Recorded; flip reverted; pool probes stay cold. The junction-bound (armed) rig HELD its band
-  warm (5.07e-4 rel, 6.1e-3 K), reconfirming the C4 absorber.
-- **The win, banked cold**: the −33 % CHF-side wall the negative result called unbankable via
-  warm starts is delivered by the exit alone — fl-chf −34.6 %, r1150 −37.7 %, coupled cp-chf
-  −6.8 % wall (medians of 3 vs 7ef1e9f; probe counts 17→11, 17→11, 18→13; CG iterations
-  −34.6 %/−37.4 %/−11.6 %).
-
-**Design invariant of record (for the jet-impingement effective-CHF multiplier), verbatim:**
-"the exit's resolution constant must be expressed RELATIVE to the CHF denominator (a ratio band,
-never an absolute flux), and the exit must consume the same stashed chfRatio that measureBurnout
-consumes (solve_for.cpp:88-103 → PlateSimResult::solveForFloodedChf) — this makes a future
-effective-CHF multiplier compose with zero interaction." Honored structurally: verdict and exit
-read ONE stash (`BurnoutState.chfRatio` / web `measureBurnout().chfRatio`); a multiplier at the
-qCHF denominator rescales both together, and the band keeps meaning "0.5 % of the (effective)
-CHF" with no second constant to retune.
-
-### Addendum 2026-08-17 (same date, post-review remediation) — r1150 gate metric correction + coverage closure
-
-The arc's 2-lens adversarial review upheld the implementation (incl. the 5e-3 constant on first
-principles) and forced five evidence/coverage remediations, landed in the remediation commit:
-(1) **gate metric correction** — under the exit the r1150 power-equality criterion (5e-4) became
-BIMODAL (0 on identical sequences, or one full exit quantum +1.5625 W on a knife-edge verdict
-flip; its pass rested on measured margins of +1.72e-4/+4.48e-4 ratio units, comparable to
-D3-tolerated cross-platform noise), so the CHF-bound solve-for fixture class is now gated on the
-RATIO-metric landing criterion — the returned solve's chfRatio ∈ (1−band, 1) — with the
-rationale recorded at the check site (`flooded_coolprop_test.cpp`); Tj/Tmax/Rjc/solves gates
-unchanged; a future r1150 parity failure of exactly +1.5625 W is the flip mechanism, not a
-numerics regression. (2) The web coupled `chfResolved` gained its first FIRING coverage (the
-R290-chiller tightening-rig twin; solves == 13 pinned, landing band pinned) — previously a
-web-side guard drift would have passed every committed gate. (3) The byte-frozen matrix now
-records actual SHA-256 values, 12 legs (film-boiling-bound solve-for added). (4) Citations in
-the evidence artifact repointed to committed sources (b780640's sizing wording; this amendment
-as the invariant's origin). (5) Constant headers carry the per-rig-family headroom caveat
-(ΔT_wall 9.3–16.6 K measured; graceful degradation outside). Full record:
-`validation/reports/chf-resolution-exit-2dd4b36.txt`, Remediation addendum.
+- **License: Apache License 2.0** for the web core — permissive with an express patent grant,
+  verified compatible with the production npm tree (all-permissive: MIT/ISC/Apache-2.0/
+  BSD-3-Clause; `scripts/check-licenses.mjs` remains the gate). Entity of record on every new
+  legal artifact: **Thermetery Technology LLC** (the `web-classic` LICENSE still carried the
+  superseded "Co., Limited" spelling; fixed on its deprecation branch).
+- **Cut mechanism**: `scripts/export-web-core.mjs` (new) materializes the "Cryo Studio Web
+  Core" cut from a source ref — the audit-verified manifest (src/ minus three native-fixture
+  tests; build config; gate scripts; the 43-case golden ledger; bench examples), the scrub
+  transforms (closed-source paths/symbols out of narration comments; `bathStringParity.json`
+  reduced to its web half; the rp948 scripts dropped from package.json), the legal artifacts
+  (Apache-2.0 LICENSE, NOTICE, README with provenance, THIRD-PARTY-NOTICES.md generated over
+  the production npm tree by the new `scripts/generate-web-notices.mjs` — closes audit gap B4),
+  a fail-closed disclosure sweep, a manifest log, and a standalone verification battery run in
+  the output workspace. Deterministic and idempotent; exact-match transforms fail loudly on
+  upstream drift.
+- **Staging**: ~~the cut lands on the parentless orphan branch `web-core` in the private repo~~
+  **[SUPERSEDED 2026-08-16, same-day user hygiene decision — remediation round]**: NO staging
+  branch, ever. The exporter now emits a STANDALONE REPOSITORY (git init + single provenance
+  commit in the output workspace, verified in a fresh clone); publication = the user creates an
+  empty public repo and pushes FROM THE OUTPUT WORKSPACE, never from the monorepo. The old
+  `web-core` orphan branch is superseded and will be disposed of. Unchanged: NOTHING is public
+  until the user publishes; the root LICENSE's re-scoped web-core release designation states
+  exactly that. The root trade-secret assertion is re-scoped to the NON-published material (a
+  post-publication trade-secret claim over published `src/` would be incoherent).
+- **web-classic is DEPRECATED**: superseded by the web-core cut; no OSS grant will be issued
+  from that branch. Banner + entity fix land on `legal/web-classic-deprecation`.
+- Posture ledger: `docs/legal/license-posture.md` (new — also un-dangles the three
+  "license-posture.md §5" citations that predated the file). **Counsel review is recommended
+  before any publication step**; every commit in this change set carries that flag.
