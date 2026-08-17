@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Exporter workspace sentinel (scripts/export-web-core.mjs writes it AFTER the
+# initial commit; it must never be tracked).
+.web-core-export
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

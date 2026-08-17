@@ -14,28 +14,32 @@ configuration, gate scripts, and golden validation fixtures) from the
 Thermetery private monorepo at commit `{{SOURCE_SHA}}`
 (source commit date {{SOURCE_COMMIT_DATE}}), produced by that repository's
 `scripts/export-web-core.mjs`. The exporter is deterministic: re-running it
-against the same source commit reproduces this tree byte-for-byte. Some code
-comments reference design documents (`docs/...`) that live in the private
-monorepo and are not part of this cut.
+against the same source commit reproduces this tree byte-for-byte. A few code
+comments cite internal design records and review ledgers by shorthand; those
+records live in the private monorepo and are not part of this cut.
 
 ## Relationship to the closed-source native app
 
 Cryo Studio also ships as a closed-source native desktop application that is
 developed in the same monorepo and shares this product's design-file format,
 warning-code vocabulary, and parts of its physics lineage. The web core here
-is complete and self-contained — everything needed to build, test, and run the
-web app is in this tree — but a few comments and data manifests honestly note
-where a counterpart implementation exists in the closed native product. Three
-test files from the source tree are not included because they verify
-cross-engine artifacts of the closed native product and cannot run outside the
-private monorepo:
+builds, tests, and runs standalone from this tree, and a few comments and data
+manifests honestly note where a counterpart implementation exists in the
+closed native product. Three test files from the source tree are not included
+because they verify cross-engine artifacts of the closed native product and
+cannot run outside the private monorepo, and one version-constant module is
+excluded with its test:
 
 - `src/engine/plate/transient/version.test.ts` (pins a version constant
   against native-generated transient golden dumps),
 - `src/store/nativeWorkshopFixture.test.ts` (verifies a native-app-edited
   design-file fixture),
 - `src/engine/validation/thirdPartyNotices.test.ts` (self-tests the native
-  release lane's notices generator, which is not part of this cut).
+  release lane's notices generator, which is not part of this cut),
+- `src/engine/plate/transient/version.ts` (the version-only web home of the
+  native-only transient engine constant; it has no consumer in this tree and
+  its only test is the excluded `version.test.ts`, so shipping it would add
+  uncovered dead code).
 
 Everything else in the test suite — including the 43-case golden byte-gate —
 runs standalone here.
