@@ -933,3 +933,40 @@ the identical mask is provably stable — so it lives in `cg_cpu`'s PCG or the p
 The whole ctest battery is blind to it because `MAX_SOLID_CELLS` ships at 600'000 and every rig
 sits under that cap; reproducing it needs a design that raises the cap. Handed to the
 `fix/plate-cpu-determinism` lane; this entry is the discovery record, not a dispensation.
+
+## Amendment 2026-08-16 — web-core OSS mechanics: Apache-2.0, the exporter, web-classic deprecated (user decision; counsel review pending)
+
+Executes the 2026-08-04 open-core decision. The **"Licensing & IP posture (added 2026-07-04)"**
+section above is SUPERSEDED on the web side (amend-don't-delete: it stands as history). What
+changed against it: the open-source surface is ALL of `src/` (not the 2D-builder subset that
+section sketched), and the license is now selected.
+
+- **License: Apache License 2.0** for the web core — permissive with an express patent grant,
+  verified compatible with the production npm tree (all-permissive: MIT/ISC/Apache-2.0/
+  BSD-3-Clause; `scripts/check-licenses.mjs` remains the gate). Entity of record on every new
+  legal artifact: **Thermetery Technology LLC** (the `web-classic` LICENSE still carried the
+  superseded "Co., Limited" spelling; fixed on its deprecation branch).
+- **Cut mechanism**: `scripts/export-web-core.mjs` (new) materializes the "Cryo Studio Web
+  Core" cut from a source ref — the audit-verified manifest (src/ minus three native-fixture
+  tests; build config; gate scripts; the 43-case golden ledger; bench examples), the scrub
+  transforms (closed-source paths/symbols out of narration comments; `bathStringParity.json`
+  reduced to its web half; the rp948 scripts dropped from package.json), the legal artifacts
+  (Apache-2.0 LICENSE, NOTICE, README with provenance, THIRD-PARTY-NOTICES.md generated over
+  the production npm tree by the new `scripts/generate-web-notices.mjs` — closes audit gap B4),
+  a fail-closed disclosure sweep, a manifest log, and a standalone verification battery run in
+  the output workspace. Deterministic and idempotent; exact-match transforms fail loudly on
+  upstream drift.
+- **Staging**: ~~the cut lands on the parentless orphan branch `web-core` in the private repo~~
+  **[SUPERSEDED 2026-08-16, same-day user hygiene decision — remediation round]**: NO staging
+  branch, ever. The exporter now emits a STANDALONE REPOSITORY (git init + single provenance
+  commit in the output workspace, verified in a fresh clone); publication = the user creates an
+  empty public repo and pushes FROM THE OUTPUT WORKSPACE, never from the monorepo. The old
+  `web-core` orphan branch is superseded and will be disposed of. Unchanged: NOTHING is public
+  until the user publishes; the root LICENSE's re-scoped web-core release designation states
+  exactly that. The root trade-secret assertion is re-scoped to the NON-published material (a
+  post-publication trade-secret claim over published `src/` would be incoherent).
+- **web-classic is DEPRECATED**: superseded by the web-core cut; no OSS grant will be issued
+  from that branch. Banner + entity fix land on `legal/web-classic-deprecation`.
+- Posture ledger: `docs/legal/license-posture.md` (new — also un-dangles the three
+  "license-posture.md §5" citations that predated the file). **Counsel review is recommended
+  before any publication step**; every commit in this change set carries that flag.
