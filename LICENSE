@@ -8,9 +8,10 @@ proprietary and confidential property of Thermetery Technology LLC
 ("Thermetery"). All material in this repository that has not been published
 by Thermetery under the WEB-CORE RELEASE DESIGNATION below — including the
 native application source code (native/), the project documentation (docs/),
-physics models, solver correlations and tuning constants, unpublished
-validation fixtures and validation reports, measured bench data, and design
-files — constitutes trade secrets of Thermetery within the meaning of the
+unpublished physics models, unpublished solver correlations and tuning
+constants, unpublished validation fixtures and validation reports, measured
+bench data, and design files — constitutes trade secrets of Thermetery within
+the meaning of the
 Nevada Uniform Trade Secrets Act (NRS Chapter 600A) and the federal Defend
 Trade Secrets Act (18 U.S.C. § 1836 et seq.). Material actually published by
 Thermetery under the WEB-CORE RELEASE DESIGNATION ceases, upon publication,
@@ -41,19 +42,20 @@ native/third_party/MANIFEST.json and the npm package metadata referenced by
 package.json). Nothing in this notice restricts any rights granted by those
 licenses in those components.
 
-WEB-CORE RELEASE DESIGNATION. The web core — the web application source tree
-(src/) together with its build configuration and the validation fixtures
-enumerated by scripts/export-web-core.mjs — is designated for release under
-the Apache License, Version 2.0, via the separately-published "Cryo Studio
-Web Core" cut produced by scripts/export-web-core.mjs (policy of record:
-docs/PLAN-v2.md Amendments 2026-08-04 and 2026-08-16;
-docs/legal/license-posture.md). Until such a release is published by
-Thermetery, no license grant exists and this notice governs the entire
-repository. Upon publication, the Apache-2.0 grant applies solely to the
-material actually published in that cut, as licensed there; all other
-material — including native/, docs/, validation reports, unpublished
-fixtures, and this repository itself — remains proprietary and confidential
-under this notice.
+WEB-CORE RELEASE DESIGNATION. The web core — the material enumerated by the
+copy manifest of scripts/export-web-core.mjs in this repository (its archive
+roots minus its documented exclusions, as transformed by its scrub tables) —
+is designated for release under the Apache License, Version 2.0, via the
+separately-published "Cryo Studio Web Core" repository that
+scripts/export-web-core.mjs produces (policy of record: docs/PLAN-v2.md
+Amendments 2026-08-04 and 2026-08-16; docs/legal/license-posture.md). Until
+such a release is published by Thermetery, no license grant exists and this
+notice governs the entire repository. Upon publication, the Apache-2.0 grant
+applies solely to the material actually published in that cut, as licensed
+there. The copy of that material retained in this repository is, upon
+publication, subject to the same Apache-2.0 grant. All other material —
+including native/, docs/, validation reports, unpublished fixtures, and this
+repository itself — remains proprietary and confidential under this notice.
 
 NO WARRANTY. To anyone lawfully granted access, this repository is provided
 "AS IS", without warranty of any kind, express or implied.

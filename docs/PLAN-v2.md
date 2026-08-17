@@ -896,11 +896,15 @@ section sketched), and the license is now selected.
   a fail-closed disclosure sweep, a manifest log, and a standalone verification battery run in
   the output workspace. Deterministic and idempotent; exact-match transforms fail loudly on
   upstream drift.
-- **Staging**: the cut lands on the parentless orphan branch `web-core` in the private repo.
-  NOTHING is public until the user publishes; the root LICENSE's re-scoped web-core release
-  designation states exactly that. The root trade-secret assertion is re-scoped to the
-  NON-published material (a post-publication trade-secret claim over published `src/` would be
-  incoherent).
+- **Staging**: ~~the cut lands on the parentless orphan branch `web-core` in the private repo~~
+  **[SUPERSEDED 2026-08-16, same-day user hygiene decision — remediation round]**: NO staging
+  branch, ever. The exporter now emits a STANDALONE REPOSITORY (git init + single provenance
+  commit in the output workspace, verified in a fresh clone); publication = the user creates an
+  empty public repo and pushes FROM THE OUTPUT WORKSPACE, never from the monorepo. The old
+  `web-core` orphan branch is superseded and will be disposed of. Unchanged: NOTHING is public
+  until the user publishes; the root LICENSE's re-scoped web-core release designation states
+  exactly that. The root trade-secret assertion is re-scoped to the NON-published material (a
+  post-publication trade-secret claim over published `src/` would be incoherent).
 - **web-classic is DEPRECATED**: superseded by the web-core cut; no OSS grant will be issued
   from that branch. Banner + entity fix land on `legal/web-classic-deprecation`.
 - Posture ledger: `docs/legal/license-posture.md` (new — also un-dangles the three
