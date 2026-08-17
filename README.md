@@ -1,5 +1,14 @@
 # Cryo Studio (formerly CryoBench) — web-classic
 
+> **DEPRECATED 2026-08-16.** This branch is superseded by the web-core cut — a fresh,
+> clean extraction of the current web software from `main`, produced by the main repo's
+> `scripts/export-web-core.mjs` as a standalone repository. **No OSS grant will be
+> issued from this branch.** It remains only as a historical snapshot; do not
+> cherry-pick into it, base work on it, or publish from it.
+
+> **Superseded 2026-08-16 — historical.** Everything below this line describes the
+> pre-deprecation state of this branch and is retained unedited for the record.
+
 > **OSS-prep snapshot.** This branch is the web-only snapshot of Cryo Studio, cut 2026-07-05 at
 > tag `web-classic-base` (commit `962995d`, = tag `v2.2`) — immediately before the first
 > `native/` commit landed on `main`. It contains no native code and seeds a future open-source
