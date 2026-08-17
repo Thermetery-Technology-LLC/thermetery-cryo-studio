@@ -874,187 +874,62 @@ from the original scope: `TransientKeyframe`/`TransientResult` ring sharing,
 `ConductionSolution::T` / `VoxelGrid::solid` ownership, `robin` as a shared field,
 `buildTopology`'s dense per-grid-cell `sumHA`, and cp(T) tables.
 
-## Amendment 2026-08-15 — solve-for perf remediation R2+R3: probe warm start + two-tier chunk exit
+## Amendment 2026-08-15 — perf: component flood fill parallelized on an order-inert fast path
 
-Branch `perf/warmstart-chunk-schedule` (stacked on R5 `perf/mg-hierarchy-cache`), two commits,
-each 194/194 ctest + 13/13 gpu gates; evidence artifact
-`validation/reports/warmstart-chunk-schedule-c7c7c83.txt`, parity series
-`couple-gpu-parity-c7c7c83.txt` (headroom IMPROVED on every case — the f16325e criterion-3
-"chunk follow-up" re-measure landed the good way, so the pre-registered fallback ladder was
-not taken).
+`buildTopology`'s connected-component flood fill was the largest single-threaded host block left
+in a cold solve — measured 64.3 ms (34.9 ns/cell) at 1.84M cells and 1267 ms (44.0 ns/cell) at
+the 28.8M-cell transient grid shape. A previous arc refused to touch it because its running
+`rSum` is one FP sum in DFS pop order. That refusal was right for the general input and
+over-broad: `rSum` never leaves the fill, and the only thing assembly reads out of it is one bit
+per cell (`keep`). When every Robin addend `f.h · area` is a non-NaN value ≥ 0, a sum of such
+addends is > 0 iff SOME addend is > 0, so the verdict collapses to a boolean OR over each
+component — order-, partition- and thread-count-free, over a component partition that is a
+mathematical invariant. Inputs failing that gate (any negative h, any NaN product) still take the
+VERBATIM serial fill. `native/libs/conduction/src/floodfill.hpp` carries the full argument;
+`parallel.hpp` gained a THIRD sanctioned body form for it (partition-dependent intermediates
+projected through a partition-invariant function), since the two existing forms both require
+every intermediate to be width-identical and this one does not.
 
-**R3 (native-0.1.3, GPU-only).** The chunk protocol's exit resolution — not per-chunk overhead
-(measured 0.19%) — was the waste: every solve rounded UP to a multiple of K = 50. The engine
-now submits a deterministic TWO-TIER schedule (fine K = 10 chunks for the first 50 iterations,
-coarse K = 50 after) — a pure function of executed-iteration count + the new `CRYO_GPU_CHUNK`
-construction latch (`uniform` = pre-R3 rollback; REJECT-policy dev grammar; disclosed in
-`describe()`). The boundary set is a strict superset of the old one, so any solve needing > 50
-iterations is byte-identical; the ≤ 50 population exits within 10 of its true convergence
-point. CG_KERNELS.md invariants 3/4 amended in place; `residualHistory` stays the
-rerun-compared surface at the new boundaries; new gate `gpu::cg_chunk` pins boundary
-preservation (byte-compare vs the uniform latch), fine-exit resolution, the rr0 pin, a
-convergence-independent cap rig, the grammar fuzz, and cross-process latch inheritance.
+Measured: fill 10.7× at 1.84M and 13.7× at 28.8M; full `assemble()` 3.39× / 4.45×; ~1.17 s off
+each cold topology build at transient scale. Byte evidence: the a14a232 28-leg dump-SHA matrix
+identical vs a pre-change binary; a ref-vs-new harness over 12 rigs (negative-h, NaN, subnormal,
+−0.0, degenerate masks, order-sensitive pairs, a 1M multi-component rig) collapsing to one
+SHA-256 across CRYO_HOST_THREADS {1,3,20,unset}; and `assemble()` over the real 1.84M mask
+hashing identically for the reference build, this build, and this build at widths 1/3/20.
 
-**R2 (native-0.1.4, both engines).** `PlateSimInput::warmStart` (v0.7, flooded-only) is now
-consumed by the E0 uniform-h branch into `ConductionProblem::initialT`, and the plate-local
-solve-for controller threads each NON-POOL probe's field into the next (the coupled `keepWarm`
-idiom; "most recent converged field", no probe-order assumptions — R1 composes freely). The
-verification replay stays COLD (the solvefor strong-equivalence gate binds the returned
-artifact to a user-runnable forward). POOL probes stay cold — measured, not argued: a
-warm-started flooded Picard probe moved `plate-flooded-solvefor-chf-r1150`'s CHF-bound landing
-~1e-3 rel, past the 5e-4 cross-engine gate, because this controller lacks the coupled module's
-Tj-resolution exit (v0.7 amendment 1b); the gate was not widened, the injection was scoped.
-Porting a resolution exit to the plate-local pool paths is the recorded follow-up.
+**Post-review remediation** (5-lens adversarial review; the algorithm survived every attack,
+including an independent exhaustive differential harness — 2^12-mask sweeps on seven shapes
+across widths, ~200k randomized rigs, 0 mismatches. The defects were in the GATE, not the code):
 
-**Measured** (TITAN RTX; harness = plate-local E0 bisection solve-for, 1.84M cells, 17 solves,
-medians of 3): cold+K50 1.911 s with the profiled rr0-frozen-at-0.15 fingerprint → warm+two-tier
-1.636 s (**−14.4% wall, −39% executed CG iterations**, rr0 decaying to 2e-4, landing power
-identical to 6 digits in all four A/B configs). R2-alone at K = 50 is +0.9% — the package
-coupling the profiling predicted ("warm-start pays nothing while K = 50 rounds up") measured
-exactly. CLI coupled recipe: 0.5 mm 4.44 → 4.29 s, 1 mm 2.41 → 2.33 s (no regression).
+- **The gate admitted a class it documented as excluded.** Keying only on the product let a
+  STRICTLY NEGATIVE h whose product underflows to −0.0 (h = −1e-320 at dx = 1e-3) onto the fast
+  path, and on that class soundness silently depended on `-ffp-contract=off` — under FMA the
+  serial fill could sum an exact negative product the gate only ever saw rounded. The gate now
+  screens `f.h >= 0.0` AND `f.h * area >= 0.0`, which makes the invariant literally true and
+  contraction irrelevant to it.
+- **The test gate ran the merge zero times.** Every rig is a few thousand cells against
+  `kParallelGrain` = 1 Mi, so every fill was single-block, `hostParallelWidth()` was never
+  called, and the CRYO_HOST_THREADS {1,3,20} re-exec legs compared three identical
+  single-threaded runs. The suite now forces multi-block partitions through
+  `componentKeepParallel`'s `grain` seam, PINS its own width, ASSERTS the block count it got
+  (parent 4; children 1/3/20, the width-20 child at chunk 384 < nx·ny 768 — the multi-cut-
+  spanning shape), and digests the grain-1 fills so a child's partition tracks its width.
+- **Untested arms, now pinned by rigs that fail without them**: the gate's NaN arm (serial
+  excludes on NaN, the fast path would keep — asserted as an actual divergence), PRODUCT-not-h
+  keying in both directions, and the non-0/1-mask decline at a multi-block partition. Added an
+  exhaustive 12-cell sweep (65,536 shape × mask × robin cases) and a randomized multi-block
+  sweep at grain 1 as permanent property gates.
+- **MUTATION-VERIFIED**, which is the evidence that the gate now bites: a NaN-blind gate, an
+  h-keyed hot test, reverting the h conjunct, skipping the cross-cut union entirely, and merging
+  only the +z stride are each killed by exactly the assertions written for them; the unmutated
+  suite survives.
 
-## Amendment 2026-08-15 — solve-for perf remediation R1: cut redundant solves out of the controllers
-
-**Branch `perf/solvefor-controller` (stacked on R2+R3), commits 098d95b (C1) → cc57abb (C2,
-coupled-0.8.0) → 668d842 (C3, coupled-0.8.1) → c0812aa (C4, native-0.2.0). Evidence artifact:
-`validation/reports/solvefor-controller-c0812aa.txt`; gates 194/194 ctest at every commit,
-run-gpu-gates 13/13 at the head, web gates + goldens:check 43/43 at C2 and C3.**
-
-**C1 — Qtotal → SystemResult memo (native, byte-neutral).** RunCache memoizes the imposed-load
-cycle solve on the exact double; the stage-2 ceiling probe and finish() re-solved loads stage 1 /
-the search had already solved. Byte-neutrality by the Lane C memo argument, proven by the 8-leg
-dump-SHA matrix (all legs byte-identical vs the R2+R3 head binary).
-
-**C2 — finish() served from the accepted probe (both engines, coupled-0.8.0).** The 0.7.2
-remediation bound final verification to the accepted probe's input warm field, making the replay
-byte-identical BY CONSTRUCTION; both engines now retain that probe (`ProbeSnapshot`, bound at
-exactly the `loField` assignment sites) and finish() returns it instead of re-solving. The five
-coupled fixtures' regen diff — `solves` −1 on the four replay cases, provenance-only on
-infeasible-at-zero, nothing else — is the recorded byte-identity proof. `solves` now counts
-plate forwards actually run; new exact pins (loop-limited == 1, infeasible-at-zero == 1 with the
-uncached finish RUNNING) keep both directions loud.
-
-**C3 — certified-ceiling bracket + floor-probe demotion (both engines, coupled-0.8.1).** cCeil
-seeds the bracket's upper endpoint (the doubling phase's `hi = xDes` re-probe — which could
-contradict cCeil's verdict within closure noise and flip the loop/junction classification — is
-deleted); the turndown-floor probe runs only when the authored-power probe is infeasible or out
-of range (LIMIT_UNREACHABLE is false by definition once any feasible point exists; certification
-still requires an actual infeasible floor probe — new rig pins the new order end to end, and
-records the sole-source deep-vacuum finding: at ~2 W total the cascade pool legitimately reaches
-~140 K, so low sole-source limits are reachable, not test bugs). **Measured refinement:** a
-CHF-over ceiling gives the Tj-secant no signal (the 0.7.2 `over`-exclusion argument), so the
-naive certified bracket regressed the CHF-bound leg 18 → 21; the v0.6 geometric tightening is
-restored for exactly that case (doubling up from the feasible lo, never probing xDes, never
-running under a junction-only-infeasible ceiling) — final counts 19 → 17 with the allowable
-BIT-EQUAL to C2. Junction-rig fixture movement: allowable −6.9e-4 W (rel −1.8e-5, 28× inside its
-5e-4 gate — the BINDING margin), achieved −7.6e-5 K (262× inside dTmaxK 0.02 K); the full 13-path
-enumeration with per-band margins lives in the evidence artifact (remediation-corrected — an
-earlier "~1000×" here blurred the binding gate's margin with the T-cell noise margin).
-
-**C4 — plate-local flooded value-informed tail (NATIVE-ONLY, native-0.2.0).** On a floodedPool
-bracket whose upper endpoint is junction-infeasible, the simulate.cpp tail runs a guarded
-Illinois false-position (10 % guard band, stale-endpoint halving, ≤ 2 consecutive interpolated
-probes before a forced midpoint) and exits once the bracket's Tj span is inside the flooded
-closure's own 0.05 K wall tolerance (`kSolveForTjResolutionK`, the coupled amendment-1b
-provenance incl. the `over` exclusion). CHF-bound brackets keep the exact midpoint sequence
-byte-for-byte (freeze pin: the synthetic CHF rig's 17 solves == the closed-form bracket
-arithmetic; the CoolProp CHF golden untouched); non-pool paths and the COLD verification replay
-(the R2 strong-equivalence contract) unchanged; the web plate controller keeps pure midpoint
-(2026-08-04 policy — recorded divergence). **This exit is the enabling piece for the R2-recorded
-pool-warm-start follow-up**, which remains a separate, measurable change (NOT taken here).
-
-**Probe counts (realized):** loop-limited coupled 2 → 1; junction golden rig 9 → 8; coupled
-junction with feasible authored power 11 → 7; coupled CHF-bound 19 → 17; LIMIT_UNREACHABLE at
-floor 3 → 3 (2 at C2; the interior probe precedes the floor certificate — the one accepted +1
-class); plate-local flooded junction 17 → 7 (landing 0.012 K under the limit).
-
-**Measured** (recipe of record, coupled solve-for die:85 on cpu-evap + r290 graph, medians of 3,
-ref = the R2+R3 head binary): **0.5 mm GPU 4.020 → 3.197 s (−20.5 %)**, 1 mm GPU 2.307 → 1.968 s
-(−14.7 %); flooded CHF CPU leg −10.4 %; the small flooded-junction CPU leg +4.0 % (same probe
-count; the reordered warm-field lineage costs a few Picard iterations per probe on a rig whose
-wall is stage-1/CoolProp dominated — recorded, accepted). Plate-local flooded junction rig:
-17 → 7 solves (~2.4× fewer) at ~92 ms/probe on the 1 mm synthetic harness.
-
-## Amendment 2026-08-16 — R1 adversarial-review remediation (5-lens Opus; mechanism intact)
-
-The R1 arc passed review with the implementation intact (one lens independently reproduced the C2
-fixture byte-identity proof to the byte). Findings concentrated in one algorithmic contract, the
-pin package, and evidence precision — all remediated on `perf/solvefor-controller`:
-
-**Worst-case contract (MAJOR).** The C4 alternation bound's adversarial worst case is 2.31× pure
-bisection (an I,I,M cycle shrinks ≥ 0.9·0.9·0.5 = 0.405 per 3 probes), not the "~2×" the comments
-claimed — under the shared 40-probe cap an adversarially concave junction-bound flooded rig could
-have returned SOLVEFOR_NOT_CONVERGED where pre-C4 midpoint (≤ 34 probes on the default bracket)
-always converged. The ARMED path now carries its own cap `kSolveForMaxBisectionsValueInformed =
-ceil(2.31·34) = 79` (byte-neutral for every committed rig — realized tail iterations top out at
-17), and the derivation is spelled in solve_for.hpp. Realized behavior was never the problem (the
-reviewer's physically-shaped concave calibration: 11 vs midpoint's 18); the stated guarantee was.
-
-**Latent hazards made structural.** finish()'s cache consumption now resets the snapshot in both
-engines (a moved-from `std::optional` stays ENGAGED with its double key intact — a hypothetical
-second finish() must MISS, not return an empty result); the web snapshot's cycle placeholder is a
-real empty SystemResult rather than a lied-about `undefined`. C1's memo moves into the map (one
-copy per miss) and its key comment now says what std::less<double> actually provides (±0.0 are one
-key — correct, they impose the identical load).
-
-**Deliberate arming disposition.** The σ-unavailable flooded degeneracy (burnout bound
-unevaluable, SOLVEFOR_BURNOUT_UNBOUNDED) ARMS the C4 tail — Tj is the only signal there and the
-search is Tj-only by declaration. Documented in the tail's enumeration and pinned (solves == 8 vs
-the frozen 17).
-
-**Pin package** (two lenses proved the originals admitted pre-branch behavior; every pin below
-states its realized value): coupled junction budget == 8 (was ≤ 9, which a full revert passed);
-replay-identity invariant `totalPower == allowablePower + Σothers` on every cache-hit rig; the
-floor certificate's junction must EXCEED the limit (a wrong-power replay reporting 0 W passed the
-original five assertions); a POSITIVE-floor LIMIT_UNREACHABLE rig (sole die, 100 K limit:
-allowable == tf ≈ 2.25 W > 0, solves == 2); the headline authored-FEASIBLE junction rig (E0
-route, allowable > authored 340 W, solves == 7 — the interior-probe-first block now has a
-committed witness); a geometric-tightening rig (R290 chiller + 1 cm² box die: CHF-over ceiling
-proved by a forward-at-capacity burnout, doubling from lo = 20 W, solves == 18, binding chf); a
-mixed-bracket exclusion pin (limit between the CHF landing's Tj and Tj(100 W): the over-exclusions
-hold the pure-midpoint sequence — solves == 17, landing BIT-EQUAL to the 1250 K rig; deleting
-either 0.7.2-style exclusion moves it); plate budget == 7, landing band tightened to
-[limit − kSolveForTjResolutionK, limit], ARMED-path cold-probe RecordingBackend pin
-(cold records == solves), and the duplicate flooded junction rigs merged. Web twins: loop-limited
-solves == 1, infeasible-at-zero solves == 1 (the uncached finish RAN), and the floor-certificate
-rig (solves == 3, achieved > limit, totalPower == 250 W) — the C3 floor path's first web coverage.
-coupled_test (d) now earns its "byte-identical" label (full T-field compare, NaN==NaN, + scalars).
-
-**Recorded disclosures.** (1) C2/C3 are both-engines NOT as revived mirror doctrine but because
-`coupled_golden_test` gates native output against the web oracle (solves ±2, allowable 5e-4,
-dTmaxK 0.02) — bands sized for identical algorithms; the 0.7.x precedent applies until the
-dismantlement epic retires that gate. (2) Statement-order divergence: C2 extended each engine's
-existing cLo micro-order (web bound loField before its degenerate check, native after); C3 unified
-both on evaluate → degenerate-check → bind — behaviorally identical (the degenerate path ignores
-the bindings), recorded here. (3) Progress-stream change: a cache-hit finish emits one terminal
-`(100, "done")` event instead of the final solve's progress ramp — the app's coupled solve-for
-progress bar goes indeterminate→done; user-visible, outside the "only observable movement is
-`solves`" claim, which covers the RESULT artifact. (4) `gpu-c0812aa.json` is named for a
-pre-rebase sha (the report-name-keeps-its-sha precedent); `gpu-635635b.json` and the follow-up
-tip report are the rebased-stack gates of record. (5) The corrected margin enumeration for the C3
-junction fixture (binding margin 28×, max T-cell delta 9.1553e-5 K) is in the evidence artifact.
-
-## Amendment 2026-08-16 — pool warm-start un-scoping: measured post-C4, NEGATIVE, reverted
-
-The recorded R2 follow-up — port a resolution exit to the plate-local pool paths, then revisit
-the pool-probe warm-start scoping — was measured on the R1/C4 controller (`perf/pool-warmstart`
-@ b780640, experiment flipped `warmStartProbes` unconditional, then reverted per the
-pre-registered decision rule). Full record:
-`validation/reports/pool-warmstart-negative-b780640.txt`.
-
-**Result: the CHF-bound landing still breaches — rel 1.197e-3 vs the 5e-4 cross-engine gate
-(2.4×), identical to the pre-C4 measurement.** C4's Tj-resolution exit correctly refuses to arm
-on burnout-signal (`over`) brackets, so the CHF crossing has no noise absorber. Mechanism
-(verdict-sequence decode, corrected in review): the warm closure's apparent CHF crossing
-coherently DISPLACES ~0.44 W (~1.2e-3 relative) — the r1150 verdict flip at depth 7 is followed
-by two more warm not-over verdicts, and the landing moves 18 terminal-grid units
-(0.439453125 W, a two-term dyadic sum, not any single step) — a systematic closure-level shift
-the bisection faithfully tracks, not a knife-edge flip. The armed junction-bound path
-conversely HELD its band (landing within 6.1e-3 K of cold, well inside 0.05 K) with −25% wall —
-a positive datum for C4's absorber, but not separable at the controller seam (the binding
-signal is a bracket property, not an input property). The would-have-been CHF-side win (−33%
-wall, −35% inner solves) is unbankable until a **CHF-margin resolution exit** exists: the
-burnout-signal analogue of `kSolveForTjResolutionK`, with the chfRatio resolution constant
-first derived from W_TOL_K through the Cooper h(q″) slope — sized against the operative
-quantity, the ~1.2e-3-relative crossing displacement (not one dyadic step). Scoping stays
-`poolKind == PoolBurnout::None`; no pins, goldens, or tolerances were touched.
+**Recorded, found and handed off — NOT accepted:** while gathering the byte evidence above, the
+app proved nondeterministic run-to-run (~1 in 5) at 1.84M cells on BOTH this branch and a binary
+built from `main@62b5391`, at every width INCLUDING `CRYO_HOST_THREADS=1`. `result.residual`
+moves at ~1e-13 relative, `Tmax`/`energyBalance` follow, and occasionally 1–2 of the 1.48M
+float32-quantized `T` entries flip by one ULP. It is DOWNSTREAM of assembly — `assemble()` over
+the identical mask is provably stable — so it lives in `cg_cpu`'s PCG or the plate finalization.
+The whole ctest battery is blind to it because `MAX_SOLID_CELLS` ships at 600'000 and every rig
+sits under that cap; reproducing it needs a design that raises the cap. Handed to the
+`fix/plate-cpu-determinism` lane; this entry is the discovery record, not a dispensation.
