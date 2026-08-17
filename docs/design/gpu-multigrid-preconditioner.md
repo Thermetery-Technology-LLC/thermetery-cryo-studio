@@ -159,10 +159,21 @@ recording, asserted in the recording code).
   needing 2·kMgMaxNuC = 32 slots). Each run is laid out with an explicit leading 0.0 so
   `coeffBase + 2·dstA` addressing yields (0, cInit) at the first step. `static_assert` ties
   the grammar bounds to the extent (the kChebMaxDegree pattern from #40).
-- **Arena**: hierarchy + pools + recorded V-cycle live in the DeviceArena (same `topoTag`
-  identity key, same unconditional teardown). `mg_diag_restrict` dispatches join both init CB
-  variants (level-sequential, fullBarrier between — the init CBs are per-solve resubmitted, so
-  the diag recursion re-runs with each solve's fresh diag upload).
+- **Arena**: pools + recorded V-cycle live in the DeviceArena (same `topoTag` identity key, same
+  unconditional teardown); the arena's `mgHierarchy` field is POPULATED from there too, but as
+  of R5 (2026-08-15) its data may come from `GpuBackend::mgHierarchyCache_` instead of a fresh
+  `buildMgHierarchy()` call — a separate, backend-lifetime, single-entry cache keyed on the same
+  `topoTag` identity, so a topology-cache hit USUALLY implies a hierarchy-cache hit across arena
+  rebuilds that have nothing to do with the topology (a solve-time device failure, an allocation
+  failure). Two rare, byte-neutral, perf-only exceptions (adversarial review 2026-08-15) —an
+  uncacheable-problem interleave evicting the single cache slot; a first-ever arena whose buffer
+  allocation failed before reaching the hierarchy step, so nothing was cached yet to hit — are
+  documented precisely on `GpuBackend::mgHierarchyCache_` (cg_gpu.hpp); both leave a plain
+  rebuild as the fallback, never a wrong answer. The cache retains ONE hierarchy's worth of
+  memory beyond the arena's own copy (small entry count, non-trivial entry size — order
+  0.5 GB at 25.5 M cells GPU+MG — see the same comment). `mg_diag_restrict` dispatches join both
+  init CB variants (level-sequential, fullBarrier between — the init CBs are per-solve
+  resubmitted, so the diag recursion re-runs with each solve's fresh diag upload).
 
 ## 7. Recorded V-cycle (PRECOND-APPLY, MG mode; c ≥ 1)
 
