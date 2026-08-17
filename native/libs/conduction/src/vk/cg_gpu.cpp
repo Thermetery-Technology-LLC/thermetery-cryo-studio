@@ -5,10 +5,14 @@
 // "cheb" (the Chebyshev–Jacobi rollback reference, also what every degenerate/small problem
 // records) and "jacobi" (the original A/B reference).
 //
-// The engine makes ZERO CPU-side decisions inside a chunk (determinism invariant 4): one
-// command buffer holding K = 50 full CG iterations is recorded once per solve and resubmitted
-// unchanged; the only device→host traffic between chunks is the 8-byte SCAL[rr] readback that
-// feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the device.
+// The engine makes ZERO CPU-side decisions inside a chunk (determinism invariant 4): two
+// pre-recorded command buffers — a COARSE K = 50-iteration chunk and (R3, 2026-08-15) a FINE
+// K = 10-iteration chunk — are recorded once per arena and resubmitted unchanged, chosen per
+// boundary by the deterministic two-tier schedule (fine while < 50 iterations executed, coarse
+// after; a pure function of executed-iteration count + the CRYO_GPU_CHUNK construction latch,
+// never of device data). The only device→host traffic between chunks is the 8-byte SCAL[rr]
+// readback that feeds the chunk-boundary convergence test. α/β/rz/pq live and die on the
+// device. CRYO_GPU_CHUNK=uniform latches the pre-R3 single-K=50 schedule (rollback reference).
 //
 // Sequencing (CG_KERNELS.md "Per-iteration sequencing", incl. the rz-rotation subtlety).
 // PRECOND-APPLY is mode-dependent, fixed at recording (see recordPrecondApply):
@@ -373,6 +377,123 @@ std::unique_ptr<GpuBackend> makeGpuBackend(std::string& reason, const std::strin
   if (!rejectedEnv.empty())
     backend->precondDesc_ += " (ignored CRYO_GPU_PRECOND='" + rejectedEnv + "')";
 
+  // Chunk-schedule latch (R3) — read the env EXACTLY ONCE, here, before any recording exists;
+  // the CRYO_GPU_PRECOND pattern verbatim. COMPILED DEFAULT: the two-tier schedule at
+  // fine = kFineChunkIterations / prefix = kFinePhaseIterations. The env overrides:
+  // "uniform" (the pre-R3 single-K=50 schedule — the rollback/A-B reference), "twotier"
+  // (explicitly the compiled defaults), and "twotier:fine=F,prefix=P" (the dev sweep grammar;
+  // either key may be omitted, any order, no duplicates; F in [kMinFineChunkIterations,
+  // kChunkIterations] and a DIVISOR of kChunkIterations, P in [0, kMaxFinePhaseIterations]
+  // and a MULTIPLE of kChunkIterations). The divisibility rules are what keep every admitted
+  // configuration inside the boundary-SUPERSET guarantee the header states: fine=3 would skip
+  // 50/100/150 entirely, and fine=10,prefix=20 would put the coarse boundaries at 70,120,…
+  // (executed counts could then EXCEED uniform's — e.g. fine=20,prefix=100 runs 60 where
+  // uniform ran 50). REJECT policy: any malformed token, unknown key, duplicate, or
+  // out-of-range/non-divisible value rejects the WHOLE string with a loud stderr line and the
+  // compiled default — never a clamp, never partially applied. P = 0 is admitted and submits
+  // no fine chunks at all (behaviorally the uniform schedule; describe() still reports the
+  // twotier latch verbatim — the disclosure names what was LATCHED, not a normalization).
+  {
+    bool twoTier = true;
+    int64_t fineK = kFineChunkIterations;
+    int64_t finePrefix = kFinePhaseIterations;
+    std::string rejectedChunkEnv;
+    if (const char* env = std::getenv("CRYO_GPU_CHUNK")) {
+      const std::string mode(env);
+      bool accepted = true;
+      if (mode.empty()) {
+        // Set-but-empty = unset = compiled default.
+      } else if (mode == "uniform") {
+        twoTier = false;
+      } else if (mode == "twotier") {
+        // compiled defaults, explicitly
+      } else if (mode.compare(0, 8, "twotier:") == 0) {
+        const std::string body = mode.substr(8);
+        int64_t f = fineK;
+        int64_t p = finePrefix;
+        unsigned seen = 0;
+        size_t pos = 0;
+        accepted = !body.empty();
+        while (accepted) {
+          const size_t comma = body.find(',', pos);
+          const std::string tok =
+              body.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+          const size_t eq = tok.find('=');
+          if (eq == std::string::npos || eq == 0 || eq + 1 == tok.size()) {
+            accepted = false;
+            break;
+          }
+          const std::string key = tok.substr(0, eq);
+          const std::string val = tok.substr(eq + 1);
+          int64_t iv = 0;
+          if (key == "fine") {
+            if ((seen & 1u) != 0 || !parseFullI64(val, iv) || iv < kMinFineChunkIterations ||
+                iv > kChunkIterations) {
+              accepted = false;
+              break;
+            }
+            seen |= 1u;
+            f = iv;
+          } else if (key == "prefix") {
+            if ((seen & 2u) != 0 || !parseFullI64(val, iv) || iv < 0 ||
+                iv > kMaxFinePhaseIterations) {
+              accepted = false;
+              break;
+            }
+            seen |= 2u;
+            p = iv;
+          } else {
+            accepted = false;
+            break;
+          }
+          if (comma == std::string::npos) break;
+          pos = comma + 1;
+        }
+        // Boundary-superset divisibility (see the block comment above): F | 50 and 50 | P.
+        if (accepted && (kChunkIterations % f != 0 || p % kChunkIterations != 0))
+          accepted = false;
+        if (accepted) {
+          fineK = f;
+          finePrefix = p;
+        }
+      } else {
+        accepted = false;
+      }
+      if (!accepted) {
+        // A rejected value must be LOUD (the CRYO_GPU_PRECOND reject precedent): a
+        // silently-dropped rollback attempt (CRYO_GPU_CHUNK=UNIFORM, a trailing space) would
+        // run the very schedule the operator is trying to switch away from.
+        std::fprintf(stderr,
+                     "[cryo-gpu] ignoring unrecognized CRYO_GPU_CHUNK='%s' (accepted: uniform |"
+                     " twotier | twotier:fine=F,prefix=P with F a divisor of %lld in"
+                     " [%lld,%lld] and P a multiple of %lld in [0,%lld]) — using the compiled"
+                     " default (twotier)\n",
+                     env, static_cast<long long>(kChunkIterations),
+                     static_cast<long long>(kMinFineChunkIterations),
+                     static_cast<long long>(kChunkIterations),
+                     static_cast<long long>(kChunkIterations),
+                     static_cast<long long>(kMaxFinePhaseIterations));
+        rejectedChunkEnv = mode;
+        twoTier = true;  // nothing partial survives a reject: back to the compiled default
+        fineK = kFineChunkIterations;
+        finePrefix = kFinePhaseIterations;
+      }
+    }
+    backend->useTwoTier_ = twoTier;
+    backend->fineK_ = fineK;
+    backend->finePrefix_ = finePrefix;
+    if (twoTier) {
+      char desc[48];
+      std::snprintf(desc, sizeof(desc), "twotier f=%lld p=%lld", static_cast<long long>(fineK),
+                    static_cast<long long>(finePrefix));
+      backend->chunkDesc_ = desc;
+    } else {
+      backend->chunkDesc_ = "uniform";
+    }
+    if (!rejectedChunkEnv.empty())
+      backend->chunkDesc_ += " (ignored CRYO_GPU_CHUNK='" + rejectedChunkEnv + "')";
+  }
+
   // One descriptor set for the context's lifetime; its kNumBindings writes are refreshed at
   // each arena build.
   VkDescriptorSetAllocateInfo ai{};
@@ -583,17 +704,30 @@ bool GpuBackend::solveOnDevice(const AssembledSystem& A, const ConductionProblem
   }
 
   // ---- run: chunks of K iterations, convergence test ONLY at chunk boundaries ----------------
+  // R3 two-tier schedule: the next chunk's size is a PURE FUNCTION of (iterations executed so
+  // far, the construction latch) — FINE (fineK_) while it < finePrefix_, COARSE
+  // (kChunkIterations) after — so the boundary set {10,20,30,40,50,100,150,…} is a strict
+  // superset of the pre-R3 multiples-of-50 set. The provable consequence: the executed count
+  // never EXCEEDS the pre-R3 count, and equals it (byte-identical T) whenever no added
+  // boundary satisfies an exit test and maxIterations > 50 — the added boundaries run the
+  // SAME exit tests (convergence, non-finite trip, the maxIterations bound in the loop
+  // condition), any of which can now legitimately fire up to 40 iterations earlier (the
+  // cg_gpu.hpp header enumerates the three ways). No device data feeds the chunk choice; the
+  // convergence EXIT below is unchanged (the deterministic rr readback).
   int64_t it = 0;
   bool converged = false;
   bool nonFinite = false;
   while (it < maxIterations) {
-    vr = ctx.submitAndWait(ar.chunkCb);
+    const bool fine = useTwoTier_ && it < finePrefix_;
+    const int64_t k = fine ? fineK_ : kChunkIterations;
+    vr = ctx.submitAndWait(fine ? ar.chunkFineCb : ar.chunkCb);
     if (vr != VK_SUCCESS) {
       reason = "chunk submit failed (VkResult " + std::to_string(static_cast<int>(vr)) + ")";
       return false;
     }
-    it += kChunkIterations;
+    it += k;
     stats_.chunks++;
+    stats_.chunkIters.push_back(k);
     if (useTimestamps) {
       uint64_t ts[2] = {0, 0};
         if (ctx_->fn().vkGetQueryPoolResults(ctx_->device(), ctx_->queryPool(), 0, 2, sizeof(ts), ts,
@@ -676,13 +810,41 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   }
 
   // ---- multigrid hierarchy + pooled device buffers (design §2/§6) -----------------------------
-  // Built HERE so it shares the arena's topoTag lifetime exactly (the hierarchy is a pure
-  // function of the same topology snapshot). c = 0 is the DEGENERATE case: no pools, no
-  // descriptor writes for bindings 11..20, and recordPrecondApply falls back to the plain
-  // Chebyshev apply at the compiled defaults.
+  // R5 cache check FIRST: buildMgHierarchy() is a pure function of (dims, active, nbTable,
+  // mgMinCoarseN_, mgLevelCap_) — see mg_hierarchy.hpp — and mgMinCoarseN_/mgLevelCap_ are
+  // latched at construction, so A.nbTable's identity alone is a sound key (mirrors
+  // DeviceArena::topoTag's own identity check above). A hit means SOME earlier arena of this
+  // exact topology already paid the ~79 ms build cost (measured harness figure — see
+  // mgHierarchyCache_'s doc comment in cg_gpu.hpp) and this rebuild — triggered by a reason that
+  // had nothing to do with the topology (a solve-time device failure, an allocation failure) —
+  // does not have to pay it again. cg_gpu.hpp's cache comment covers the PRECISE guarantee (a
+  // topology hit does not always imply a hierarchy hit — two rare, byte-neutral exceptions) and
+  // the memory this cache retains. A miss (genuinely new topology, or the first arena ever)
+  // builds and refreshes the cache. Either way ar.mgHierarchy ends up holding the identical
+  // bytes a fresh build would have produced, so nothing downstream (recording, descriptor
+  // writes, the topology upload) can tell which path ran. c = 0 is the DEGENERATE case: no
+  // pools, no descriptor writes for bindings 11..20, and recordPrecondApply falls back to the
+  // plain Chebyshev apply at the compiled defaults.
   if (useMg_) {
-    ar.mgHierarchy = buildMgHierarchy(problem.nx, problem.ny, problem.nz, *A.active, *A.nbTable,
-                                      A.n, mgMinCoarseN_, mgLevelCap_);
+    if (mgHierarchyCache_ && mgHierarchyTag_ == A.nbTable && mgHierarchyTagN_ == A.n) {
+      ar.mgHierarchy = *mgHierarchyCache_;  // cache hit — copy, no recompute
+    } else {
+      ar.mgHierarchy = buildMgHierarchy(problem.nx, problem.ny, problem.nz, *A.active,
+                                        *A.nbTable, A.n, mgMinCoarseN_, mgLevelCap_);
+      mgHierarchyBuilds_++;
+      // Populate the CACHE before retagging (adversarial review, exception-ordering): the
+      // make_shared deep-copy below is the only step here that can throw (bad_alloc). Doing it
+      // FIRST and only touching mgHierarchyTag_/mgHierarchyTagN_ after it succeeds means a throw
+      // leaves the cache exactly as it was — still correctly tagged to whatever it held before —
+      // instead of retagged to THIS topology while still holding a DIFFERENT one's bytes (which
+      // would silently mis-serve a same-n different-topology hit, or degrade every later hit
+      // for an unrelated reason). mgHierarchyTag_/mgHierarchyTagN_ are a shared_ptr copy and an
+      // int64 store — both noexcept — so nothing between them and the assignment above can
+      // throw.
+      mgHierarchyCache_ = std::make_shared<const MgHierarchy>(ar.mgHierarchy);
+      mgHierarchyTag_ = A.nbTable;
+      mgHierarchyTagN_ = A.n;
+    }
     ar.mgActive = ar.mgHierarchy.levels.size() >= 2;
     // DEGENERATE disclosure (design §2): describe() is built at construction and cannot know
     // the achieved level count, so the c = 0 outcome is recorded HERE, at arena-build time, in
@@ -701,9 +863,18 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   if (ar.mgActive) {
     const std::vector<MgLevel>& lv = ar.mgHierarchy.levels;
     const int c = static_cast<int>(lv.size()) - 1;
-    if (lv[0].n != n) {  // the hierarchy's fine level IS the assembled system
-      reason = "internal error: multigrid level 0 has n=" + std::to_string(lv[0].n) +
-               ", assembled system has n=" + std::to_string(n);
+    // The hierarchy's fine level IS the assembled system — n AND dims. Runs identically on the
+    // cache-hit and freshly-built paths (free hardening, adversarial review NIT: a hit trusts
+    // mgHierarchyTagN_ == A.n before ever copying, so lv[0].n mismatching here would already be
+    // an internal-consistency bug rather than a cache-key gap — this guard catches it either way
+    // without caring which path populated ar.mgHierarchy).
+    if (lv[0].n != n || lv[0].nx != problem.nx || lv[0].ny != problem.ny ||
+        lv[0].nz != problem.nz) {
+      reason = "internal error: multigrid level 0 is n=" + std::to_string(lv[0].n) + " dims=" +
+               std::to_string(lv[0].nx) + "x" + std::to_string(lv[0].ny) + "x" +
+               std::to_string(lv[0].nz) + ", assembled system is n=" + std::to_string(n) +
+               " dims=" + std::to_string(problem.nx) + "x" + std::to_string(problem.ny) + "x" +
+               std::to_string(problem.nz);
       destroyArena();
       return false;
     }
@@ -902,14 +1073,18 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   }
 
   // ---- command buffers (all resubmittable — recorded once per arena) -------------------------
+  // R3: the FINE chunk CB exists only when the latched schedule can ever submit it (two-tier
+  // with a non-zero prefix) — CRYO_GPU_CHUNK=uniform allocates and records nothing extra.
+  const bool wantFineCb = useTwoTier_ && finePrefix_ > 0;
   ar.initFullCb = ctx.allocCommandBuffer();
   ar.initWarmCb = ctx.allocCommandBuffer();
   ar.chunkCb = ctx.allocCommandBuffer();
+  if (wantFineCb) ar.chunkFineCb = ctx.allocCommandBuffer();
   ar.finalCb = ctx.allocCommandBuffer();
   ar.copyCb = ctx.allocCommandBuffer();
   if (ar.initFullCb == VK_NULL_HANDLE || ar.initWarmCb == VK_NULL_HANDLE ||
-      ar.chunkCb == VK_NULL_HANDLE || ar.finalCb == VK_NULL_HANDLE ||
-      ar.copyCb == VK_NULL_HANDLE) {
+      ar.chunkCb == VK_NULL_HANDLE || (wantFineCb && ar.chunkFineCb == VK_NULL_HANDLE) ||
+      ar.finalCb == VK_NULL_HANDLE || ar.copyCb == VK_NULL_HANDLE) {
     reason = "command buffer allocation failed";
     destroyArena();
     return false;
@@ -1203,29 +1378,34 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
   }
 
   // ---- record: one chunk = K fixed iterations + the 8-byte rr copy-out ----------------------
-  {
-    ctx.fn().vkBeginCommandBuffer(ar.chunkCb, &beginMulti);
+  // R3: parameterized over the chunk's iteration count and recorded for BOTH chunk shapes —
+  // the coarse kChunkIterations CB always, the fine fineK_ CB when the latched schedule can
+  // submit it. The per-iteration sequence is IDENTICAL between the two (same lambda, same
+  // recordPrecondApply, same dispatch-count tripwire); only the replay count differs, so a
+  // fine chunk is bit-equivalent to the first fineK_ iterations of a coarse chunk.
+  auto recordChunk = [&](VkCommandBuffer cb, int64_t iters) {
+    ctx.fn().vkBeginCommandBuffer(cb, &beginMulti);
     if (useTimestamps) {
-        ctx.fn().vkCmdResetQueryPool(ar.chunkCb, ctx.queryPool(), 0, 2);
-      ctx.fn().vkCmdWriteTimestamp(ar.chunkCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
+      ctx.fn().vkCmdResetQueryPool(cb, ctx.queryPool(), 0, 2);
+      ctx.fn().vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx.queryPool(), 0);
     }
-    ctx.fn().vkCmdBindDescriptorSets(ar.chunkCb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
+    ctx.fn().vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout(),
                                      0, 1, &descriptorSet_, 0, nullptr);
     const CgPush pcN{n32, 0, 0, 0};
-    for (int64_t k = 0; k < kChunkIterations; k++) {
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotPq, 0}, 1);
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 0, 0, 0}, 1);  // α = rz/pq
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
-      fullBarrier(ctx, ar.chunkCb);
+    for (int64_t k = 0; k < iters; k++) {
+      dispatchKernel(cb, ctx, CgKernel::Stencil, pcN, kNGroups);    // q = A·p
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Dot1Pq, pcN, kNGroups);     // p·q partials
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Dot2, CgPush{n32, 0, kSlotPq, 0}, 1);
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Scalar, CgPush{n32, 0, 0, 0}, 1);  // α = rz/pq
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::UpdateXr, pcN, kNGroups);   // x += αp; r −= αq
+      fullBarrier(ctx, cb);
       // z = M⁻¹r + {r·z, r·r} partials (latched mode). Every replay records the SAME sequence,
       // so the dispatch count must not move between the init CBs and any chunk iteration.
-      if (recordPrecondApply(ar.chunkCb) != ar.precondDispatches && !recordFailed) {
+      if (recordPrecondApply(cb) != ar.precondDispatches && !recordFailed) {
         recordFailed = true;
         recordReason = "internal error: precond-apply dispatch count differs between the init "
                        "and chunk command buffers";
@@ -1233,19 +1413,23 @@ bool GpuBackend::ensureArena(const AssembledSystem& A, const ConductionProblem& 
       // NEW rz into SCAL[0], rr into SCAL[5]; cg_scalar mode 1 must run IMMEDIATELY after —
       // it divides SCAL[0]/SCAL[1] then rotates SCAL[1] ← SCAL[0] (the contract's ordering
       // subtlety).
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::Scalar, CgPush{n32, 1, 0, 0}, 1);  // β + rotate
-      fullBarrier(ctx, ar.chunkCb);
-      dispatchKernel(ar.chunkCb, ctx, CgKernel::UpdateP, pcN, kNGroups);    // p = z + βp
-      fullBarrier(ctx, ar.chunkCb);
+      dispatchKernel(cb, ctx, CgKernel::Dot2, CgPush{n32, 1, kSlotRz, kSlotRr}, 1);
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::Scalar, CgPush{n32, 1, 0, 0}, 1);  // β + rotate
+      fullBarrier(ctx, cb);
+      dispatchKernel(cb, ctx, CgKernel::UpdateP, pcN, kNGroups);    // p = z + βp
+      fullBarrier(ctx, cb);
     }
     VkBufferCopy rrCopy{kRrOffset, 0, sizeof(double)};
-    ctx.fn().vkCmdCopyBuffer(ar.chunkCb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
+    ctx.fn().vkCmdCopyBuffer(cb, ar.SCAL.buffer, ar.rrStaging.buffer, 1, &rrCopy);
     if (useTimestamps)
-      ctx.fn().vkCmdWriteTimestamp(ar.chunkCb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
-    ctx.fn().vkEndCommandBuffer(ar.chunkCb);
-  }
+      ctx.fn().vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ctx.queryPool(), 1);
+    ctx.fn().vkEndCommandBuffer(cb);
+  };
+  recordChunk(ar.chunkCb, kChunkIterations);
+  // A coarse-recording failure already dooms the arena — skip the fine CB rather than record
+  // into a build that is about to be torn down (recordFailed keeps the FIRST reason either way).
+  if (wantFineCb && !recordFailed) recordChunk(ar.chunkFineCb, fineK_);
   if (recordFailed) {
     reason = recordReason;
     destroyArena();
@@ -1291,9 +1475,9 @@ void GpuBackend::destroyArena() {
                        &arena_.MG_CHILD,  &arena_.MG_PARENT, &arena_.MG_INTM};
   for (GpuBuffer* b : bufs)
     if (b->buffer != VK_NULL_HANDLE) ctx.destroyBuffer(*b);
-  VkCommandBuffer all[] = {arena_.initFullCb, arena_.initWarmCb, arena_.chunkCb, arena_.finalCb,
-                           arena_.copyCb};
-  VkCommandBuffer toFree[5];
+  VkCommandBuffer all[] = {arena_.initFullCb, arena_.initWarmCb, arena_.chunkCb,
+                           arena_.chunkFineCb, arena_.finalCb, arena_.copyCb};
+  VkCommandBuffer toFree[6];
   uint32_t count = 0;
   for (VkCommandBuffer cb : all)
     if (cb != VK_NULL_HANDLE) toFree[count++] = cb;

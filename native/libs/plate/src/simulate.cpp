@@ -450,6 +450,18 @@ cryo::PlateSimResult simulatePlateForward(
     problem.neumann = neumann;
     problem.tolerance = input.tolerance.value_or(1e-6);
     problem.maxIterations = input.maxIterations.value_or(5000);
+    // R2 (2026-08-15, native-0.1.4): honor the v0.7 cross-solve warm start on the E0 uniform-h
+    // branch too — the flooded.cpp consumption pattern verbatim (length is the whole geometry
+    // guard; a wrong-length field is ignored, never refused; non-finite entries fall back to
+    // the constant guess PER CELL inside assembly). warmStart is runtime-only and set ONLY by
+    // the solve-for controllers (the plate-local orchestrator below and libs/coupled), so every
+    // plain forward solve keeps the ABSENT ⇒ byte-identical contract (types.hpp). NATIVE-ONLY:
+    // the web plate controller stays cold (2026-08-04 open-core policy — no mirror).
+    if (input.warmStart.has_value() &&
+        input.warmStart->T.size() ==
+            static_cast<std::size_t>(grid.nx * grid.ny * grid.nz)) {
+      problem.initialT = cc::freezeField(std::vector<double>(input.warmStart->T));
+    }
     sol = be->solve(problem);
   }
 
@@ -562,7 +574,45 @@ cryo::PlateSimResult simulatePlate(
   // One working copy; probes mutate only the designated rect's power (the forward solve never
   // mutates its input). Probe solves run with NO progress; only the final solve reports it.
   cryo::PlateSimInput work = input;
+  // R2 hardening: the controller OWNS work.warmStart from here on. No production caller passes
+  // warmStart together with solveFor (warmStart is runtime-only, assembled by the solve-for
+  // orchestrators themselves), but a hypothetical one would otherwise leak its stale field
+  // into every pool-mode probe and into the pre-warmField probes, while notConverged() —
+  // which replays the pristine `input` — would NOT see it. Clearing at entry closes that
+  // asymmetry: probes/finish start from a field this controller captured or nothing.
+  work.warmStart.reset();
   int solves = 0;
+  // R2 (2026-08-15, native-0.1.4) — PROBE warm start, the coupled controller's v0.7 idiom
+  // (libs/coupled/src/coupled.cpp keepWarm): each probe starts from the MOST RECENT solved
+  // field (f32 published T widened to f64 — the PlateWarmStart "approximate by design"
+  // contract), captured after every probe with no assumption about probe order or count (the
+  // R1 probe-reduction arc composes freely). Consumed by the E0 uniform-h branch; ignored by
+  // bath/TEC/E1/sp/sc (they own their internal warm chains). An EMPTY-shaped refusal result
+  // leaves the previous field in place — a guess is never worse for being one probe stale
+  // (the full-length all-NaN refusal shape is covered below keepWarm). NATIVE-ONLY divergence
+  // from the web twin (index.ts probes stay cold; 2026-08-04 open-core policy).
+  //
+  // NON-POOL PROBES ONLY (measured, 2026-08-15): a warm-started FLOODED probe changes which
+  // Picard iterate clears the closure's 0.05 K wall tolerance, so the probe's Tj/chfRatio move
+  // at the closure's own resolution — and a CHF-bound bracket's landing power then drifts at
+  // ~1e-3 relative, past the 5e-4 cross-engine gate (observed on plate-flooded-solvefor-chf-
+  // r1150). The coupled controller absorbs exactly this noise with its Tj-RESOLUTION exit
+  // (coupled.cpp kStage2TjResolutionK, v0.7 amendment 1b); this controller's pure width()
+  // bisection has no such exit, so its pool-mode probes stay COLD until one is ported. The
+  // pool paths were never the profiled bottleneck (the cold-probe fingerprint is the E0
+  // branch); the production flooded solve-for route is the coupled module, which owns its own
+  // warm start.
+  //
+  // keepWarm's empty-T guard covers the EMPTY-shaped refusals (emptyResult); the OTHER refusal
+  // shape — gridResult's full-length all-NaN field — is deliberately allowed through: an
+  // all-NaN warm start is harmless because assembly overlays initialT per cell only where the
+  // entry is finite (assemble.cpp), so it degrades to the cold constant guess, and the next
+  // successful probe overwrites it.
+  std::optional<std::vector<double>> warmField;
+  const auto keepWarm = [&](const cryo::PlateSimResult& r) {
+    if (!r.T.empty()) warmField = std::vector<double>(r.T.begin(), r.T.end());
+  };
+  const bool warmStartProbes = (poolKind == PoolBurnout::None);
   // A probe's junction objective + pool-burnout state (`over` ⇒ burnt out; `evaluable` ⇒ the burnout
   // bound could be computed). Non-pool probes are { over=false, evaluable=true }. Mirror of index.ts.
   struct Probe {
@@ -572,9 +622,13 @@ cryo::PlateSimResult simulatePlate(
   };
   const auto probe = [&](double power) -> Probe {
     work.load.sources[index].power = power;
+    // R2: non-pool probes warm-start; the probe's own field then seeds the next one (keepWarm).
+    if (warmStartProbes && warmField.has_value())
+      work.warmStart = cryo::PlateWarmStart{*warmField};
     const cryo::PlateSimResult r =
         simulatePlateForward(work, table, backend, {}, liquidTable, scTable);
     solves++;
+    if (warmStartProbes) keepWarm(r);  // pool probes never consume it — skip the copy too
     const double Tj = measureJunction(r, work.load.sources[index]);
     if (poolKind == PoolBurnout::None) return {Tj, false, true};
     const BurnoutState b = measureBurnout(r, input, poolKind);
@@ -597,6 +651,12 @@ cryo::PlateSimResult simulatePlate(
   const auto finish = [&](double power, bool converged, const std::optional<SimWarning>& extra,
                           const std::optional<std::string>& bindingConstraint) -> cryo::PlateSimResult {
     work.load.sources[index].power = power;
+    // R2: the verification replay stays COLD — the returned result must remain byte-identical
+    // to a plain user-runnable forward solve at the found power (the strong-equivalence
+    // contract, solvefor_test checkForwardEquivalence; warmStart is runtime-only, so a user
+    // re-running forward cannot supply one). This deliberately diverges from the coupled
+    // controller's loField replay (coupled.cpp finish), which has no such equivalence gate.
+    work.warmStart.reset();
     cryo::PlateSimResult r =
         simulatePlateForward(work, table, backend, onProgress, liquidTable, scTable);
     solves++;
@@ -689,6 +749,9 @@ cryo::PlateSimResult simulatePlate(
   // --- generic deterministic bisection (every non-pure-E0 path; mirror index.ts) -------------
   double lo = 0;                // invariant once loFeasible: feasible(lo) (Tj ≤ Tlimit ∧ below burnout)
   bool loFeasible = zeroKnown;  // zeroKnown ⇒ Tj(0) ≤ Tlimit ∧ (0 W never burns out) — feasible
+  // R1/C4: Tj AT `lo`, for the flooded tail's value-informed policy below (NaN when unknown —
+  // the zero-flux closure refusal leaves Tj(0) unknowable). Follows every lo update.
+  double loTj = zeroKnown ? t0.Tj : std::numeric_limits<double>::quiet_NaN();
   // Review NOTE-3 (γ adversarial review): the initial bracket is clamped to the cap so the
   // 1e6 W invariant holds even when the authored power exceeds it (and the cap-reached
   // NOT_CONVERGED message stays accurate — it reports the cap, never the authored power).
@@ -698,6 +761,7 @@ cryo::PlateSimResult simulatePlate(
   while (bracketFeasible(th) && hi < kSolveForPowerCapW) {
     lo = hi;
     loFeasible = true;
+    loTj = th.Tj;
     hi = std::min(hi * 2, kSolveForPowerCapW);
     th = probe(hi);
     if (!std::isfinite(th.Tj)) return notConverged("a probe junction temperature is not finite");
@@ -712,21 +776,101 @@ cryo::PlateSimResult simulatePlate(
                   poolKind == PoolBurnout::None ? std::optional<std::string>{} : std::optional<std::string>("junction"));
   }
   // Bracketed: feasible(lo) and infeasible(hi). Retain the infeasible upper probe for the
-  // bindingConstraint classification (no extra solve). Pure interval bisection; termination SOLELY
-  // on the interval width (count-stable across engines — no function-value early exit).
+  // bindingConstraint classification (no extra solve).
+  //
+  // R1/C4 (native-0.2.0, NATIVE-ONLY): the tail stays the pure width()-exit midpoint — count-
+  // stable, signal-blind — for every path EXCEPT a floodedPool (Chf) bracket whose upper endpoint
+  // is infeasible ON THE JUNCTION. There it ports the coupled module's two v0.7/0.7.2 lessons:
+  //   * VALUE-INFORMED PROBES (guarded Illinois): Tj is near-affine in the designated power, so
+  //     the false-position point through (lo, Tj(lo))–(hi, Tj(hi)) lands near the root while
+  //     midpoint ignores both measurements it already paid for. The classic Illinois stale-
+  //     endpoint halving keeps BOTH endpoints moving; the guard band clamps every interpolated
+  //     probe to [lo + f·span, hi − f·span] (each removes ≥ 10 % of the bracket); and at most
+  //     kSolveForMaxInterpStreak interpolated probes run before one midpoint is FORCED. The
+  //     adversarial worst case is EXACTLY 2.31× pure bisection (an I,I,M cycle shrinks by
+  //     ≥ 0.405 per 3 probes — see the constants' derivation in solve_for.hpp), which is why the
+  //     ARMED path carries its own kSolveForMaxBisectionsValueInformed = 79 cap: under the shared
+  //     40-probe cap an adversarially concave rig could have returned SOLVEFOR_NOT_CONVERGED
+  //     where pre-C4 midpoint (≤ 34 probes on the default bracket) always converged.
+  //   * A RESOLUTION EXIT (tjResolved): the flooded closure accepts a wall field once it moves
+  //     less than W_TOL_K = 0.05 K (flooded.cpp), so once the bracket's Tj SPAN is inside
+  //     kSolveForTjResolutionK both endpoints are the same operating point as far as the pool
+  //     solve resolves — the measured pre-R1 fingerprint (the published field frozen from
+  //     probe #7 while the tail kept halving toward a 1e-4-relative POWER width) was bisecting
+  //     that noise. This is a CONVERGED exit: the landing is unchanged in kind (`lo`, the
+  //     feasible side) and classify(hiProbe) necessarily reads 'junction' under the guard.
+  //   Junction-signal brackets ONLY — an `over` upper endpoint's Tj is not the binding function
+  //   (the coupled 0.7.2 tjResolved exclusion), so CHF-bound brackets keep the exact pre-C4
+  //   midpoint sequence byte-for-byte (the committed flooded-CHF golden stays frozen, gated by
+  //   plate::flooded_coolprop), and non-pool paths (E0/E1/bath) never enter the guarded branch.
+  //   DELIBERATELY ARMED (adversarial-review disposition): the σ-unavailable flooded degeneracy —
+  //   measureBurnout {over:false, evaluable:false}, the SOLVEFOR_BURNOUT_UNBOUNDED path — arms the
+  //   tail, because with the burnout bound unevaluable Tj IS the only signal and the search is
+  //   Tj-only by declaration; its solve-for is therefore value-informed too (pinned in
+  //   solvefor_test's sigma-unavailable case), not part of the byte-frozen set.
+  // The verification replay stays COLD (the R2 strong-equivalence contract, RecordingBackend-
+  // pinned) — this exit is also the enabling piece for the recorded pool-warm-start follow-up:
+  // R2 scoped pool-mode probes COLD precisely because this tail had no resolution exit to absorb
+  // warm-start closure noise. Un-scoping them is a separate, measured change. NATIVE-ONLY
+  // divergence from the web twin (2026-08-04 open-core policy; R1 ledger amendment).
   Probe hiProbe = th;
   int iter = 0;
   const auto width = [&]() { return std::max(kSolveForIntervalRel * hi, kSolveForIntervalAbsW); };
-  while (hi - lo > width() && iter < kSolveForMaxBisections) {
+  // Illinois working values: f = Tj − Tlimit per endpoint, HALVED on the stale side when the
+  // other side updates twice consecutively (the classic anti-stall). tjResolved reads the RAW
+  // endpoint temperatures (loTj / hiProbe.Tj), never the scaled working values.
+  double fLo = loTj - Tlimit;  // NaN when Tj(lo) is unknown — the guard falls back to midpoint
+  double fHi = th.Tj - Tlimit;
+  int loStreak = 0;
+  int hiStreak = 0;
+  int interpStreak = 0;
+  const bool valueInformed = poolKind == PoolBurnout::Chf;
+  const auto tjResolved = [&]() -> bool {
+    if (!valueInformed || hiProbe.over) return false;
+    if (!(std::isfinite(loTj) && std::isfinite(hiProbe.Tj))) return false;
+    if (!(hiProbe.Tj > Tlimit)) return false;  // not a junction-signal bracket
+    return hiProbe.Tj - loTj < kSolveForTjResolutionK;
+  };
+  const auto nextProbe = [&]() -> double {
+    const double span = hi - lo;
     const double mid = 0.5 * (lo + hi);
+    if (!valueInformed || hiProbe.over || interpStreak >= kSolveForMaxInterpStreak ||
+        !(std::isfinite(fLo) && std::isfinite(fHi)) || !(fLo < 0.0) || !(fHi > 0.0)) {
+      interpStreak = 0;
+      return mid;
+    }
+    const double illinois = lo - (fLo * span) / (fHi - fLo);
+    if (!std::isfinite(illinois)) {
+      interpStreak = 0;
+      return mid;
+    }
+    const double guard = kSolveForSecantGuardFraction * span;
+    interpStreak++;
+    return std::min(std::max(illinois, lo + guard), hi - guard);
+  };
+  // R1 remediation: the ARMED tail's proved worst case is 2.31× midpoint's, so it carries its own
+  // cap (79 = ceil(2.31 · 34)); disarmed paths keep kSolveForMaxBisections verbatim. Byte-neutral
+  // for every committed rig — realized tail iterations top out at 17.
+  const int iterCap = valueInformed ? kSolveForMaxBisectionsValueInformed : kSolveForMaxBisections;
+  while (hi - lo > width() && !tjResolved() && iter < iterCap) {
+    const double mid = nextProbe();
     const Probe tm = probe(mid);
     if (!std::isfinite(tm.Tj)) return notConverged("a probe junction temperature is not finite");
     if (tm.Tj <= Tlimit && !tm.over) {
       lo = mid;
       loFeasible = true;
+      loTj = tm.Tj;
+      fLo = tm.Tj - Tlimit;
+      loStreak++;
+      hiStreak = 0;
+      if (loStreak >= 2) fHi *= 0.5;  // Illinois: the hi endpoint is stale — halve its pull
     } else {
       hi = mid;
       hiProbe = tm;
+      fHi = tm.Tj - Tlimit;
+      hiStreak++;
+      loStreak = 0;
+      if (hiStreak >= 2) fLo *= 0.5;  // Illinois: the lo endpoint is stale — halve its pull
     }
     iter++;
   }
@@ -739,16 +883,24 @@ cryo::PlateSimResult simulatePlate(
                     "no positive power satisfies it; the allowable power is 0 W."),
                   classify(hiProbe));
   }
-  if (hi - lo > width()) {
-    // Unreachable with the fixed policy (<= 34 halvings from the 1e6 W cap to the 1e-4 W
-    // floor) — kept as a hard determinism guard.
+  if (hi - lo > width() && !tjResolved()) {
+    // Kept as a hard determinism guard. UNREACHABLE on the disarmed paths (pure midpoint closes
+    // the default bracket in <= 34 halvings from the 1e6 W cap to the 1e-4 W floor, under the
+    // 40-probe cap) AND on the armed path (the guarded scheme's proved worst case is
+    // ceil(2.31 * 34) = 79 probes, exactly its cap — see solve_for.hpp's derivation; the pre-
+    // remediation shared 40-probe cap made this reachable on an adversarially concave armed rig,
+    // which would have been a NEW NOT_CONVERGED class vs pre-C4). R1/C4: guarded by
+    // !tjResolved() too, exactly the coupled pattern — a resolution-exit landing is CONVERGED,
+    // not a give-up.
     return finish(lo, false,
                   W("SOLVEFOR_NOT_CONVERGED", WarningSeverity::Warning,
                     "solveFor: the bisection iteration cap was reached; the reported allowable "
                     "power is the best feasible iterate."),
                   classify(hiProbe));
   }
-  // P* = lo, the FEASIBLE side: the returned solve satisfies BOTH the limit and the burnout bound.
+  // P* = lo, the FEASIBLE side: the returned solve satisfies BOTH the limit and the burnout bound —
+  // reached because the POWER bracket closed (width()) or because the Tj span closed inside the
+  // flooded closure's own resolution (tjResolved, R1/C4).
   return finish(lo, true, std::nullopt, classify(hiProbe));
 }
 

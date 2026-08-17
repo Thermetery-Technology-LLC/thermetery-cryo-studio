@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -25,6 +26,7 @@
 
 #include "cryo/plate/sample.hpp"
 #include "cryo/plate/simulate.hpp"
+#include "cryo/plate/solve_for.hpp"  // R1 remediation: kSolveForTjResolutionK (the landing band)
 #include "faces.hpp"  // cryo::conduction::{GridView, LoadRect, findLoadedCells} (bare-die peak walk)
 #include "golden.hpp"
 
@@ -251,6 +253,32 @@ BasePeakMean basePeakMeanOf(const cryo::PlateSimResult& r, const cryo::HeatSourc
   const double qnan = std::numeric_limits<double>::quiet_NaN();
   return {n > 0 ? maxT : qnan, n > 0 ? sum / static_cast<double>(n) : qnan};
 }
+
+// R2 (native-0.1.4): a recording decorator over the CPU backend — pins the probe warm-start
+// THREADING contract (which conduction solves received an initialT) and its effectiveness
+// (a warm probe near the landing power costs strictly fewer CG iterations, and starts at a
+// strictly smaller first-boundary residual, than the cold verification replay at the landing
+// power). Injected through simulatePlate's `backend` parameter, so the orchestrator under test
+// is the production one.
+struct RecordingBackend final : cc::ConductionBackend {
+  std::unique_ptr<cc::ConductionBackend> inner =
+      cc::makeConductionBackend(cc::BackendPreference::Cpu);
+  struct Rec {
+    bool warm{false};  ///< problem.initialT present (non-null, non-empty)
+    int64_t iterations{0};
+    double rr0{std::numeric_limits<double>::quiet_NaN()};  ///< residualHistory[0]
+  };
+  std::vector<Rec> recs;
+  cc::ConductionSolution solve(const cc::ConductionProblem& p, int threadCount) override {
+    cc::ConductionSolution s = inner->solve(p, threadCount);
+    recs.push_back({p.initialT != nullptr && !p.initialT->empty(), s.iterations,
+                    s.residualHistory.empty() ? std::numeric_limits<double>::quiet_NaN()
+                                              : s.residualHistory.front()});
+    return s;
+  }
+  const char* kind() const override { return inner->kind(); }
+  const std::string& fallbackReason() const override { return inner->fallbackReason(); }
+};
 
 // The strong equivalence: minus solveForResult, `a` equals a plain forward solve `b` at the
 // found power — T bytes (NaN==NaN), the finalize scalars, and the warning-code multiset.
@@ -567,24 +595,59 @@ void testBathRoundTrip() {
             tag + ": achieved bit-equal to contactSources.junctionTemp");
 }
 
-// D-V4-8: flooded Tj-binding — a LOW junction limit binds before CHF ⇒ bindingConstraint 'junction'.
-void testFloodedTjBinding() {
-  const std::string tag = "flooded-tj-binding";
+// R1/C4 (native-0.2.0): the flooded junction-bound (ARMED) tail — probe budget, resolution-band
+// landing, cold-probe threading, and the strong-equivalence contract on the flooded path. This
+// rig ABSORBED the former testFloodedTjBinding (identical fixture: floodedInput(30), limit
+// Tj(30) − 1 — the adversarial review flagged the duplication); its D-V4-8 assertions (binding
+// 'junction', CHF did not bind) live on below.
+//   * BUDGET == 7 (exact; adversarial review — "<= 9" admitted the exit-alone regression): the
+//     guarded Illinois + the Tj-resolution exit cut the pre-C4 midpoint tail (17 solves on this
+//     rig, the closed-form count) to 7. Any policy drift moves this integer.
+//   * LANDING: feasible side (achieved ≤ limit) and STRICTLY inside the resolution band — the
+//     Tj-exit guarantees limit − Tj(lo) < kSolveForTjResolutionK because limit < hiTj and
+//     hiTj − loTj < the band; a width() exit lands tighter. (Realized: limit − 0.012 K.)
+//   * COLD PROBES (adversarial review — the pool-cold rigs only covered the DISARMED CHF rig):
+//     the ARMED path must not warm-start either; every forward call's FIRST conduction solve is
+//     the cold bootstrap, so cold records == solves (the testPoolProbesStayCold invariant).
+//   * STRONG EQUIVALENCE: the returned artifact byte-equals a plain forward solve at the found
+//     power — the R2 cold-replay contract, asserted on the flooded path too.
+void testFloodedValueInformedTail() {
+  const std::string tag = "flooded-value-tail";
   const std::optional<cryo::SatTable> table = syntheticTable();
   const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(30), table);  // 30 W: below CHF
   const double limit = junctionOf(fwd, "die") - 1;
+
   cryo::PlateSimInput input = floodedInput(30);
   input.solveFor = cryo::SolveForSpec{"die", limit};
-  const cryo::PlateSimResult r = cp::simulatePlate(input, table);
+  RecordingBackend rec;
+  const cryo::PlateSimResult r = cp::simulatePlate(input, table, &rec);
   ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
   if (!r.solveForResult.has_value()) return;
-  ct::check(r.solveForResult->bindingConstraint.has_value() &&
-                *r.solveForResult->bindingConstraint == "junction",
+  const cryo::SolveForResult& s = *r.solveForResult;
+  ct::check(s.bindingConstraint.has_value() && *s.bindingConstraint == "junction",
             tag + ": bindingConstraint junction");
-  ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
-                std::abs(*r.solveForResult->achievedJunctionTemp - limit) <= 0.1,
-            tag + ": achieved ~ limit");
   ct::check(severityOf(r, "FLOODED_CHF_MARGIN") != "critical", tag + ": CHF did not bind");
+  ct::check(s.solves == 7, tag + ": probe budget (solves == 7; 17 pre-C4)",
+            "solves=" + std::to_string(s.solves));
+  ct::check(s.achievedJunctionTemp.has_value() && *s.achievedJunctionTemp <= limit + 1e-9 &&
+                *s.achievedJunctionTemp >= limit - cp::kSolveForTjResolutionK,
+            tag + ": feasible-side landing inside the resolution band",
+            s.achievedJunctionTemp.has_value()
+                ? "achieved=" + std::to_string(*s.achievedJunctionTemp) +
+                      " limit=" + std::to_string(limit)
+                : "achieved=absent");
+  // ARMED path stays cold: one cold bootstrap per forward call (flooded's internal ladder passes
+  // its own prevT from the second solve of a call on — only the FIRST record of a call is cold).
+  int cold = 0;
+  for (const auto& rr : rec.recs)
+    if (!rr.warm) cold++;
+  ct::check(cold == s.solves, tag + ": ARMED probes stay cold (cold records == solves)",
+            "cold=" + std::to_string(cold) + " solves=" + std::to_string(s.solves));
+  // The strong equivalence on the flooded path: the returned solve IS the plain forward solve at
+  // the found power (cold probes + cold replay ⇒ byte-identity, the checkForwardEquivalence gate).
+  cryo::PlateSimInput at = floodedInput(*s.allowablePower);
+  const cryo::PlateSimResult fwdAt = cp::simulatePlate(at, table);
+  checkForwardEquivalence(tag, r, fwdAt);
 }
 
 // D-V4-8: flooded CHF-binding — an absurdly high junction limit lets Zuber CHF (chfRatio ≥ 1) bind
@@ -610,6 +673,44 @@ void testFloodedChfBinding() {
   const cryo::PlateSimResult hot = cp::simulatePlate(hotter, table);
   ct::check(severityOf(hot, "FLOODED_CHF_MARGIN") == "critical", tag + ": hotter power burns out");
   ct::check(junctionOf(hot, "die") < limit, tag + ": junction alone would still allow it");
+  // R1/C4 freeze pin: a CHF-bound bracket must keep the EXACT pre-C4 pure-midpoint sequence
+  // (every infeasible upper endpoint is `over` ⇒ the value-informed branch never arms). The count
+  // is pure bracket arithmetic: t0 + th(100 W, over) + ceil(log2(100 / max(1e-4·100, 1e-4)))
+  // = 14 halvings + the verification = 17. A drop means the guard leaked the Illinois/Tj-exit
+  // policy onto a burnout-signal bracket; a rise means probes regressed.
+  ct::check(s.solves == 17, tag + ": CHF-bound tail byte-frozen (solves == 17)",
+            "solves=" + std::to_string(s.solves));
+
+  // R1 remediation — the MIXED-BRACKET exclusion pin (adversarial review: deleting the
+  // hiProbe.over exclusions from nextProbe/tjResolved passed the whole suite, because this rig's
+  // 1250 K limit keeps every hi endpoint's Tj far BELOW the limit and the sign guards mask the
+  // deletion). A limit BETWEEN the CHF landing's Tj and Tj(100 W) makes the very first bracket
+  // endpoint over ∧ Tj > Tlimit — the mixed case the exclusions exist for. With them, Tj is
+  // ignored on `over` endpoints and the search runs the IDENTICAL pure-midpoint sequence as the
+  // 1250 K rig (same probes, bit-equal landing, 17 solves, 'chf'). Without them, the secant arms
+  // on the wrong signal and/or the Tj-resolution exit fires near the CHF boundary — sequence,
+  // count, and (via classify) even the binding can move. Realized: solves 17, landing bit-equal.
+  {
+    const cryo::PlateSimResult fwd100 = cp::simulatePlate(floodedInput(100), table);
+    const double Lmixed = 0.5 * (*s.achievedJunctionTemp + junctionOf(fwd100, "die"));
+    cryo::PlateSimInput mixed = floodedInput(100);
+    mixed.solveFor = cryo::SolveForSpec{"die", Lmixed};
+    const cryo::PlateSimResult rm = cp::simulatePlate(mixed, table);
+    ct::check(rm.solveForResult.has_value() && rm.solveForResult->converged,
+              tag + ": mixed-bracket rig converged");
+    if (rm.solveForResult.has_value()) {
+      ct::check(rm.solveForResult->bindingConstraint.has_value() &&
+                    *rm.solveForResult->bindingConstraint == "chf",
+                tag + ": mixed-bracket binding stays chf (over-exclusion holds)",
+                rm.solveForResult->bindingConstraint.value_or("(none)"));
+      ct::check(rm.solveForResult->solves == 17,
+                tag + ": mixed-bracket sequence frozen (solves == 17)",
+                "solves=" + std::to_string(rm.solveForResult->solves));
+      ct::check(rm.solveForResult->allowablePower.has_value() &&
+                    *rm.solveForResult->allowablePower == *s.allowablePower,
+                tag + ": mixed-bracket landing BIT-EQUAL to the pure-CHF rig's");
+    }
+  }
 }
 
 // D-V4-8: σ unavailable ⇒ SOLVEFOR_BURNOUT_UNBOUNDED + a Tj-only 'junction' binding (not silent).
@@ -633,6 +734,14 @@ void testFloodedSigmaUnavailable() {
   ct::check(r.solveForResult->achievedJunctionTemp.has_value() &&
                 std::abs(*r.solveForResult->achievedJunctionTemp - limit) <= 0.1,
             tag + ": achieved ~ limit (Tj-only)");
+  // R1 remediation (A5 disposition): the σ-unavailable degeneracy DELIBERATELY ARMS the C4 tail —
+  // measureBurnout returns {over:false, evaluable:false}, so with the burnout bound unevaluable
+  // Tj is the only signal and the search is Tj-only by declaration; it is value-informed, NOT
+  // part of the byte-frozen set (simulate.cpp's enumeration). Pin the armed count so the
+  // disposition is test-visible: 8 solves (vs 17 for the frozen midpoint tail on this bracket).
+  ct::check(r.solveForResult->solves == 8,
+            tag + ": sigma-unavailable path is ARMED (solves == 8, not the frozen 17)",
+            "solves=" + std::to_string(r.solveForResult->solves));
 }
 
 // D-V4-8: nucleatePool bath film boiling — a high junction limit lets the per-fluid superheat ceiling
@@ -682,7 +791,156 @@ void testNonPoolNoBinding() {
 
 }  // namespace
 
+// R2 (native-0.1.4): the E0 probe warm-start pin, on the bisection-forced E0 rig (channels
+// present + no SatTable ⇒ CHANNEL_TABLE_MISSING ⇒ every forward call is ONE uniform-h E0
+// conduction solve, so backend records map 1:1 onto controller solves). Pins:
+//   * THREADING: solve #1 (the P = 0 probe) is COLD; every intermediate probe is WARM; the
+//     LAST solve (the verification replay) is COLD — the strong-equivalence contract's
+//     load-bearing half, asserted at the backend seam rather than inferred from bytes;
+//   * EFFECTIVENESS: the last warm probe (bracketed within width() of the landing power)
+//     costs strictly fewer CG iterations than the cold replay at the landing power, and its
+//     first-boundary residual (rr0) is strictly smaller — the "rr0 frozen across probes"
+//     profiling fingerprint is dead at the plate level.
+void testE0WarmStartThreading() {
+  const std::string tag = "e0-warmstart";
+  const cryo::PlateSimResult fwd = cp::simulatePlate(e0Input(), std::nullopt);
+  const double limit = junctionOf(fwd, "die") - 3;
+
+  cryo::PlateSimInput input = e1Input();  // channels + no table => the same E0 solve, bisection
+  input.voxelSize = 0.002;
+  input.load = e0Input().load;
+  input.solveFor = cryo::SolveForSpec{"die", limit};
+  RecordingBackend rec;
+  const cryo::PlateSimResult r = cp::simulatePlate(input, std::nullopt, &rec);
+  ct::check(hasWarning(r, "CHANNEL_TABLE_MISSING"), tag + ": E0-fallback bisection route");
+  ct::check(r.solveForResult.has_value() && r.solveForResult->converged, tag + ": converged");
+  if (!r.solveForResult.has_value()) return;
+  ct::check(r.solveForResult->method == "bisection", tag + ": method bisection");
+  ct::check(static_cast<int>(rec.recs.size()) == r.solveForResult->solves,
+            tag + ": one conduction solve per controller solve",
+            std::to_string(rec.recs.size()) + " vs solves=" +
+                std::to_string(r.solveForResult->solves));
+  ct::check(rec.recs.size() >= 4, tag + ": enough probes to exercise the warm chain",
+            std::to_string(rec.recs.size()));
+  if (rec.recs.size() < 4) return;
+  ct::check(!rec.recs.front().warm, tag + ": probe #1 (P = 0) is cold");
+  ct::check(!rec.recs.back().warm, tag + ": the verification replay is COLD (equivalence)");
+  bool middleWarm = true;
+  for (std::size_t i = 1; i + 1 < rec.recs.size(); ++i) middleWarm = middleWarm && rec.recs[i].warm;
+  ct::check(middleWarm, tag + ": every intermediate probe is warm-started");
+  const RecordingBackend::Rec& lastProbe = rec.recs[rec.recs.size() - 2];
+  const RecordingBackend::Rec& coldReplay = rec.recs.back();
+  ct::check(lastProbe.iterations < coldReplay.iterations,
+            tag + ": warm probe iterations < cold replay iterations",
+            std::to_string(lastProbe.iterations) + " vs " +
+                std::to_string(coldReplay.iterations));
+  ct::check(lastProbe.rr0 < coldReplay.rr0, tag + ": warm probe rr0 < cold replay rr0",
+            std::to_string(lastProbe.rr0) + " vs " + std::to_string(coldReplay.rr0));
+}
+
+// R2 (native-0.1.4): the input.warmStart -> flooded consumption seam, pinned per FORWARD CALL
+// (flooded's own Picard chain passes initialT internally from the second ladder solve on, so
+// "any warm record" cannot distinguish the hand-off — the FIRST record of a call can):
+//   * a COLD flooded forward's first conduction solve is the uniform-flux bootstrap with an
+//     EMPTY initialT (the pre-v0.7 path, byte-frozen);
+//   * a WARM-STARTED forward's first conduction solve carries initialT (prevT = *warmT) AND
+//     the run issues one FEWER conduction solve (sampling replaces the bootstrap EVALUATION —
+//     flooded.cpp's "evals legitimately starts at 0").
+// NOTE the plate-local CONTROLLER deliberately never hands pool-mode probes a warm start
+// (simulate.cpp's warmStartProbes scoping — a warm Picard probe moves a CHF-bound landing past
+// the 5e-4 cross-engine gate), so this test drives the consumption seam DIRECTLY with a manual
+// warmStart, exactly as the coupled module (the seam's production caller) does. The controller
+// side for non-pool probes is pinned by testE0WarmStartThreading.
+void testFloodedWarmStartThreading() {
+  const std::string tag = "flooded-warmstart";
+  const std::optional<cryo::SatTable> table = syntheticTable();
+  RecordingBackend recCold;
+  const cryo::PlateSimResult fwd = cp::simulatePlate(floodedInput(50), table, &recCold);
+  ct::check(fwd.ok, tag + ": cold forward ok");
+  ct::check(!recCold.recs.empty() && !recCold.recs.front().warm,
+            tag + ": cold forward's FIRST conduction solve has no initialT (bootstrap)");
+
+  cryo::PlateSimInput warmIn = floodedInput(50);
+  warmIn.warmStart = cryo::PlateWarmStart{std::vector<double>(fwd.T.begin(), fwd.T.end())};
+  RecordingBackend recWarm;
+  const cryo::PlateSimResult warm = cp::simulatePlate(warmIn, table, &recWarm);
+  ct::check(warm.ok, tag + ": warm forward ok");
+  ct::check(!recWarm.recs.empty() && recWarm.recs.front().warm,
+            tag + ": warm forward's FIRST conduction solve consumed the warm start");
+  ct::check(recWarm.recs.size() < recCold.recs.size(),
+            tag + ": warm start replaces the bootstrap evaluation (fewer conduction solves)",
+            std::to_string(recWarm.recs.size()) + " vs " + std::to_string(recCold.recs.size()));
+  ct::check(recWarm.recs.front().rr0 < recCold.recs.front().rr0,
+            tag + ": warm first-solve rr0 < cold bootstrap rr0",
+            std::to_string(recWarm.recs.front().rr0) + " vs " +
+                std::to_string(recCold.recs.front().rr0));
+}
+
+// R2 remediation (adversarial review): the POOL-COLD scoping pin — always built, CoolProp-free
+// (the only prior guard was one CoolProp-conditional golden with ~2x margin, and bath-kind
+// pool solve-for had no guard at all). The seam invariant it rides: on the cold-probe path
+// BOTH pool families start every forward call with a COLD conduction solve (the bootstrap —
+// flooded.cpp evalG(nullptr) / bath.cpp evalG with empty prevT) and every later solve of that
+// call is internally warm (ladder prevT, polish from the accepted field). So the number of
+// COLD records equals the number of forward calls (one slack allowed for the bath zero-flux
+// refusal, which can decline to solve at 0 W). Flipping simulate.cpp's warmStartProbes to true
+// removes the cold bootstrap from every probe after the first (flooded: sampling REPLACES the
+// bootstrap evaluation and the first ladder solve arrives warm), collapsing the cold count to
+// ~2 — un-scoping the pool paths is now a deliberate, test-visible act.
+void testPoolProbesStayCold() {
+  const std::string tag = "pool-cold";
+  {  // flooded, CHF-binding — the family the scoping measurement came from.
+    const std::optional<cryo::SatTable> table = syntheticTable();
+    cryo::PlateSimInput input = floodedInput(100);
+    input.solveFor = cryo::SolveForSpec{"die", 1250};  // junction cannot bind: CHF does
+    RecordingBackend rec;
+    const cryo::PlateSimResult r = cp::simulatePlate(input, table, &rec);
+    ct::check(r.solveForResult.has_value() && r.solveForResult->converged,
+              tag + ": flooded chf solve-for converged");
+    if (!r.solveForResult.has_value()) return;
+    const int solves = r.solveForResult->solves;
+    int cold = 0;
+    for (const auto& rr : rec.recs)
+      if (!rr.warm) cold++;
+    ct::check(solves >= 4, tag + ": flooded chain long enough to expose a flip",
+              "solves=" + std::to_string(solves));
+    ct::check(!rec.recs.empty() && !rec.recs.front().warm, tag + ": flooded first solve cold");
+    ct::check(cold == solves,
+              tag + ": every flooded forward call starts with a COLD bootstrap (probes stay cold)",
+              "cold=" + std::to_string(cold) + " solves=" + std::to_string(solves) +
+                  " records=" + std::to_string(rec.recs.size()));
+  }
+  {  // bath (nucleate pool, film-boiling family) — previously ungated entirely.
+    const std::optional<cryo::SatTable> table = nitrogenTable();
+    cryo::PlateSimInput base = bathInput();
+    base.load.sources[0].power = 40;  // nucleate regime (the bath round-trip rig)
+    const cryo::PlateSimResult fwd = cp::simulatePlate(base, table);
+    const double limit = junctionOf(fwd, "die") - 0.5;
+    cryo::PlateSimInput input = base;
+    input.solveFor = cryo::SolveForSpec{"die", limit};
+    RecordingBackend rec;
+    const cryo::PlateSimResult r = cp::simulatePlate(input, table, &rec);
+    ct::check(r.solveForResult.has_value() && r.solveForResult->converged,
+              tag + ": bath solve-for converged");
+    if (!r.solveForResult.has_value()) return;
+    const int solves = r.solveForResult->solves;
+    int cold = 0;
+    for (const auto& rr : rec.recs)
+      if (!rr.warm) cold++;
+    ct::check(solves >= 4, tag + ": bath chain long enough to expose a flip",
+              "solves=" + std::to_string(solves));
+    ct::check(!rec.recs.empty() && !rec.recs.front().warm, tag + ": bath first solve cold");
+    ct::check(cold >= solves - 1 && cold <= solves,
+              tag + ": every bath forward call starts COLD (one slack for the 0 W refusal)",
+              "cold=" + std::to_string(cold) + " solves=" + std::to_string(solves) +
+                  " records=" + std::to_string(rec.recs.size()));
+  }
+}
+
 int main() {
+  testE0WarmStartThreading();
+  testFloodedWarmStartThreading();
+  testPoolProbesStayCold();
   testE0Affine();
   testAffineVsBisection();
   testBadSource();
@@ -694,7 +952,7 @@ int main() {
   testE1RoundTrip();
   testBathRoundTrip();
   // D-V4-8 pool-boiling feasibility.
-  testFloodedTjBinding();
+  testFloodedValueInformedTail();  // R1/C4 (absorbed testFloodedTjBinding — same fixture)
   testFloodedChfBinding();
   testFloodedSigmaUnavailable();
   testBathFilmBoiling();

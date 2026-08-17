@@ -162,8 +162,11 @@ struct ConductionSolution {
   std::string error;
 
   /// Per-chunk relative-residual history (one entry per CG iteration that computed a residual,
-  /// in order). This is the "residual history" the determinism gate memcmp-compares across
-  /// thread counts and reruns. Not part of the TS shape — a native diagnostic surface.
+  /// in order — on the GPU engine that means one entry per CHUNK BOUNDARY, whose spacing
+  /// follows the deterministic two-tier schedule since R3: init + boundaries at 10, 20, 30,
+  /// 40, 50, 100, 150, … iterations; see src/vk/cg_gpu.hpp). This is the "residual history"
+  /// the determinism gate memcmp-compares across thread counts and reruns. Not part of the TS
+  /// shape — a native diagnostic surface.
   std::vector<double> residualHistory;
 };
 

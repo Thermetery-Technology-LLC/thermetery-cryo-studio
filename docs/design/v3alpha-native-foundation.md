@@ -110,8 +110,10 @@ fused with r·z and r·r partials), `cg_dot1_pq`, `cg_dot2` (1 workgroup tree-re
 `cg_update_p`, `cg_true_residual`, `cg_init`. α/β never leave the device. One descriptor set
 (≈10 storage buffers + push constants {n, phase}), written once per solve; one pipeline per
 kernel; command buffer **pre-recorded per chunk shape and resubmitted**. Chunking: K = 50
-iterations per submit; 8-byte `rr` staging readback and convergence test only at chunk
-boundaries ⇒ iterate sequence is a pure function of the input. Tolerance 1e-6 to match TS.
+iterations per submit *(as designed; since R3 2026-08-15 the shipped schedule is TWO-TIER —
+K = 10 fine chunks for the first 50 iterations, K = 50 after — see CG_KERNELS.md invariant 3)*;
+8-byte `rr` staging readback and convergence test only at chunk boundaries ⇒ iterate sequence
+is a pure function of the input. Tolerance 1e-6 to match TS.
 Degradation: `makeConductionBackend()` factory — device enumeration requires `shaderFloat64`;
 absent/failed ⇒ N1.2 CPU engine + provenance stamp; CPU floor always ships. Perf budget:
 ~150–200 B/cell/iter at 333 GB/s ⇒ ~0.3–0.5 ms per 500k-cell iteration (4× headroom under the

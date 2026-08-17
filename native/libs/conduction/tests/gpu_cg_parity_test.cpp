@@ -8,8 +8,11 @@
 //       the faces port exactly like conduction_golden_test. GPU |ΔT|∞ ≤ 1e-3 K and
 //       Rjc within ±0.05% vs BOTH the CPU result and the fixture.
 //
-// Iteration counts are report-only for the GPU path: the chunk protocol (K = 50) quantizes
-// the GPU count up to the next multiple of 50 past the CPU count (see vk/cg_gpu.hpp).
+// Iteration counts are report-only for the GPU path: the chunk protocol quantizes the GPU
+// count up to the next boundary of the R3 two-tier schedule past the CPU count — every 10
+// iterations for the first 50, every 50 after (see vk/cg_gpu.hpp). NOTE these small anchors
+// ARE the ≤ 50-iteration population whose executed counts (and bytes) R3 legitimately moved;
+// the |ΔT|∞ ≤ 1e-3 K band here is the gate that says the movement is inside tolerance.
 // ============================================================================================
 #include <cmath>
 #include <cstdint>

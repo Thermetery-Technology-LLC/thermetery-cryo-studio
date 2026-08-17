@@ -74,6 +74,22 @@ if(CRYO_BUILD_TESTS)
   add_test(NAME "cpu::conduction_assembly_cache" COMMAND conduction_assembly_cache_test)
   set_tests_properties("cpu::conduction_assembly_cache" PROPERTIES LABELS "cpu")
 
+  # Component exclusion: the parallel flood-fill fast path must produce the SERIAL fill's keep
+  # mask bit for bit (both partitions), the topology half must agree end-to-end across a
+  # fast/slow-path pair, the order-sensitive rigs must stay off the fast path, and the digest
+  # must be byte-identical at CRYO_HOST_THREADS 1/3/20 (re-exec — the width latches per
+  # process) — label cpu.
+  cryo_add_conduction_test(conduction_floodfill_test tests/conduction_floodfill_test.cpp)
+  add_test(NAME "cpu::conduction_floodfill" COMMAND conduction_floodfill_test)
+  # CRYO_HOST_THREADS is PINNED for this suite rather than inherited from the runner's core
+  # count. The fills under test only take a multi-block partition when hostParallelWidth() > 1,
+  # so on a 1-vCPU runner an unpinned suite would run the union-find merge ZERO times and still
+  # report green (review finding). The suite asserts the block count it got, and re-pins itself
+  # to the same value if this is ever dropped.
+  set_tests_properties("cpu::conduction_floodfill" PROPERTIES
+    LABELS "cpu"
+    ENVIRONMENT "CRYO_HOST_THREADS=4")
+
   # GPU-multigrid hierarchy invariants (host-side, GPU-path-only consumer; mg_hierarchy.cpp is
   # only compiled under CRYO_BUILD_GPU, so the test registers there too): dense Galerkin
   # identity per level, direct-from-fine diag cross-check at depth, per-level Gershgorin bound
@@ -138,7 +154,12 @@ if(CRYO_BUILD_TESTS)
     # under the mg latch, a positive non-default latch-inheritance proof, the grammar REJECT
     # fuzz, the iteration improvement pin, and the degenerate (c = 0 ⇒ plain Chebyshev) path.
     cryo_add_gpu_test(gpu_cg_mg_test "gpu::cg_mg" tests/gpu_cg_mg_test.cpp)
-    # ~500k-cell slab, timestamped 50-iteration chunks, ≤ 2 ms/iteration gate.
+    # R3 two-tier chunk-schedule gate: ≥50-boundary preservation (byte-identical vs the uniform
+    # rollback latch on a >100-iteration solve), fine-exit resolution on warm resumes, the rr0
+    # no-longer-frozen pin, warm rerun byte identity, the CRYO_GPU_CHUNK dev grammar + REJECT
+    # fuzz, and cross-process latch inheritance.
+    cryo_add_gpu_test(gpu_cg_chunk_test "gpu::cg_chunk" tests/gpu_cg_chunk_test.cpp)
+    # ~500k-cell slab, timestamped coarse chunks (two-tier fine prefix excluded), ≤ 2 ms/iter.
     cryo_add_gpu_test(gpu_cg_perf_test "gpu::cg_perf" tests/gpu_cg_perf_test.cpp)
     # Per-context dispatch coexistence (the in-app GPU enabler): a volk-driven "window" device
     # stays live and bit-identical while the conduction context creates, solves twice, and

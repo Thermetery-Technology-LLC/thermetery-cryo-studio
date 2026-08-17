@@ -87,6 +87,34 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// stage-1 thread spawn to the exact sequential path. The first three repairs can move coupled result
 /// bytes, so the five coupled goldens regenerate; non-coupled callers remain byte-identical.
 ///
+/// coupled-0.8.0 — R1/C2 (2026-08-15): finish()'s verification solve is served from the ACCEPTED
+/// probe when it replays that probe — which, since the 0.7.2 remediation bound verification to the
+/// accepted probe's input warm field, it does byte-identically BY CONSTRUCTION (same designated
+/// power, same memoized cycle solve, same bucket table, same warm-field input; see coupled.cpp's
+/// ProbeSnapshot note for the full argument). The returned result is still a verified solve at the
+/// returned power — verified by the very probe whose solve the search landed on: the ACCEPTING lo
+/// probe on converged paths, and the certifying (rejected) floor probe on the
+/// LIMIT_UNREACHABLE-at-floor path, where the replay proves the landing infeasible rather than
+/// admitting it (adversarial-review wording fix). The ONLY observable movement is
+/// `solveForResult.solves`, which honestly drops by one on every replayed finish (it counts plate
+/// forwards actually run), plus this provenance string — which is exactly what the five regenerated
+/// coupled goldens' diffs show, and is the recorded byte-identity proof. Paths with no probe behind
+/// them (the infeasible-at-zero finish(0)) and every notConverged/bad-source path replay as before.
+///
+/// coupled-0.8.1 — R1/C3 (2026-08-15): CERTIFIED-CEILING stage-2 bracket + floor-probe demotion.
+/// The infeasible ceiling probe (cCeil) now seeds the bracket's upper endpoint directly — the
+/// doubling phase, whose `hi = xDes` paths RE-RAN the ceiling's designated power under a different
+/// warm field (and could contradict cCeil's verdict within the closure's ~2e-3 K noise, flipping
+/// the loop/junction classification on noise), is deleted; and the turndown-floor probe runs only
+/// when the authored-power probe is infeasible or out of range (a feasible authored power already
+/// seeds the bracket, and LIMIT_UNREACHABLE is false by definition once any feasible point exists).
+/// Guarantees unchanged: LIMIT_UNREACHABLE is still certified only by an actual infeasible floor
+/// probe (same landing, same classification), loop-limited classification lives at its two
+/// certified sites (acceptFeasible(cCeil) and xDes ≤ 0), and the hybrid-secant loop (width +
+/// Tj-resolution exits, cap, feasible-side landing) is untouched. Probe COUNT and ORDER change —
+/// the warm-start chain reorders — so bracket-path landings move within the closure's own
+/// resolution and the five coupled goldens regenerate.
+///
 /// coupled-0.7.1 — the v0.7 warm-start SINGULARITY GUARD: a warm field sampled from a colder pool
 /// state falls back to the cold uniform-flux bootstrap when it cannot seed a single pool Robin entry
 /// (no submerged face with w > Tsat). Found by the native transliteration lane; also fires
@@ -101,7 +129,7 @@ inline constexpr const char* E8_IHS_ENGINE_VERSION = "e8-ihs-0.2.0";
 /// last two change how many evaluations each solve costs, so FOUR of the five shift result bytes on the
 /// coupled path only — the 5 coupled goldens regenerate, the other 38 do NOT (the new cycle/plate
 /// seams are byte-identical when their optional inputs are absent).
-inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
+inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.8.1";
 /// Stamped by the native truth backend (ResultProvenance.engineVersion).
 // native-0.1.1 — the GPU conduction engine's Chebyshev–Jacobi preconditioner (2026-08-13,
 // CG_KERNELS.md Chebyshev section). GPU-only: the CPU engine and every golden are untouched;
@@ -114,7 +142,51 @@ inline constexpr const char* COUPLED_ENGINE_VERSION = "coupled-0.7.2";
 // means only LARGE solves change iterate sequence at all — every parity fixture, the 1 mm
 // ladder and the determinism rigs fall into the degenerate branch and reproduce the
 // native-0.1.1 Chebyshev bytes exactly. Audit-trail bump only; nothing regenerates.
-inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.1.2";
+// native-0.1.3 — the GPU conduction engine's TWO-TIER deterministic chunk schedule (R3,
+// 2026-08-15, CG_KERNELS.md invariant 3 amendment): 10-iteration fine chunks for the first 50
+// iterations, 50-iteration coarse chunks after, so a solve that converges within 50 iterations
+// exits within 10 of its true convergence point instead of executing a full 50. GPU-only. The
+// boundary set is a strict superset of the old multiples-of-50 set; the PROVABLE consequence
+// is that the executed count never exceeds the pre-R3 count, and equals it (byte-identical T)
+// whenever no ADDED boundary satisfies an exit test and maxIterations > 50 — the added
+// boundaries run the same exit tests, so true fine-phase convergence (the warm-started-probe
+// population), a below-tolerance recursive-rr dip, or a non-finite trip can each legitimately
+// fire earlier (src/vk/cg_gpu.hpp enumerates them; movement stays within the existing
+// 1e-3 K / 5e-4 parity bands). maxIterations ∈ [1, 50] edge: the fine phase caps at
+// 10·ceil(max/10) instead of the old 50-overshoot — closer to the CPU per-iteration cap
+// semantics. CRYO_GPU_CHUNK=uniform is the one-line runtime rollback. Audit-trail bump only;
+// the CPU engine and every golden are untouched; nothing regenerates.
+// native-0.1.4 — plate-local solve-for PROBE warm start (R2, 2026-08-15): the simulate.cpp
+// orchestrator threads each NON-POOL probe's field into the next probe via
+// PlateSimInput::warmStart (the coupled v0.7 idiom), and the E0 uniform-h branch now consumes
+// warmStart into ConductionProblem::initialT (both backends — the warm start is a pure
+// function of the input, never of the engine). POOL-MODE probes (flooded/bath) stay COLD:
+// measured on plate-flooded-solvefor-chf-r1150, a warm-started Picard probe moves the
+// CHF-bound landing power at ~1e-3 relative — past the 5e-4 cross-engine gate — because this
+// controller lacks the coupled module's Tj-resolution exit (simulate.cpp's scoping note; the
+// gate is never widened, the injection is scoped instead). The FINAL verification replay
+// stays COLD, so the RETURNED artifact is unchanged on bisection paths (same probe-count
+// policy, same dyadic landing, cold finish) except measure-zero feasibility knife-edges; the
+// affine path's closed-form power moves at ~1e-5 relative. Probe-internal results move within
+// the solver tolerance on both engines. No goldens regenerate (native gates are tolerance vs
+// the web oracle; warmStart absent ⇒ byte-identical for every plain forward). NATIVE-ONLY:
+// the web plate controller stays cold (2026-08-04 open-core policy).
+// native-0.2.0 — plate-local FLOODED solve-for tail: value-informed probes + resolution exit
+// (R1/C4, 2026-08-15). On a floodedPool bracket whose upper endpoint is infeasible ON THE
+// JUNCTION, the simulate.cpp tail replaces blind midpoint probes with a guarded Illinois
+// false-position (10 % guard band, stale-endpoint halving, at most 2 consecutive interpolated
+// probes before a forced midpoint) and terminates once the bracket's Tj span is inside the
+// flooded closure's own 0.05 K wall tolerance (kSolveForTjResolutionK — the coupled
+// kStage2TjResolutionK provenance, including the 0.7.2 `over` exclusion). MINOR bump, not a
+// patch: solve-for results MOVE on that path (fewer probes, a landing conservative by up to the
+// closure's resolution). Frozen by the guard: CHF-bound flooded brackets (every infeasible upper
+// endpoint is `over` ⇒ the exact pre-C4 midpoint sequence — the committed flooded-CHF golden is
+// untouched, gated by plate::flooded_coolprop), all non-pool paths (E0/E1/bath), the affine path,
+// and the COLD verification replay (the R2 strong-equivalence contract). This exit is the
+// enabling piece for the recorded pool-warm-start follow-up (R2 scoped pool probes cold for want
+// of exactly this). NATIVE-ONLY: the web plate controller keeps its pure midpoint (2026-08-04
+// open-core policy). No goldens regenerate.
+inline constexpr const char* NATIVE_ENGINE_VERSION = "native-0.2.0";
 
 /// Suction-flange pressure floor as a fraction of Pe (loopModel.ts contract):
 ///   P1 = max(Pe − ΔP_suc − evapDP, SUCTION_P1_FLOOR · Pe)
@@ -863,17 +935,25 @@ struct PlateSimInput {
   std::optional<IhsBlockSpec> ihsBlock;
   /// v0.7 (coupled probe-efficiency change set): CROSS-SOLVE warm start — a full-grid temperature
   /// field from a PREVIOUS solve of the SAME geometry, used only as an initial guess. RUNTIME-ONLY —
-  /// assembled by the coupled orchestrator between its candidate solves (the FloodedPoolSpec /
-  /// SolveForSpec pattern); never serialized into the design file (canonicalPlateInputJson is an
-  /// explicit allowlist and does not write it), never authored by a user. Absent ⇒ byte-identical
-  /// (the flooded goldens are frozen against this).
+  /// assembled by the solve-for orchestrators between their candidate solves (the coupled module
+  /// since v0.7, for its flooded candidates; the plate-local controller in simulate.cpp since R2 /
+  /// native-0.1.4, for its NON-POOL probes only — pool probes stay cold because that controller's
+  /// pure width() bisection lacks the Tj-resolution exit the coupled module uses to absorb
+  /// warm-start-induced closure noise; see simulate.cpp's scoping note); never serialized into the
+  /// design file (canonicalPlateInputJson is an explicit allowlist and does not write it), never
+  /// authored by a user. Absent ⇒ byte-identical (the flooded goldens are frozen against this).
   ///
-  /// Consumed by the floodedPool solver ONLY (libs/plate/src/flooded.cpp): it seeds the first ladder
-  /// conduction solve and, in place of the uniform-flux bootstrap EVALUATION, bootstraps the Picard
-  /// wall field by sampling the field at the wetted faces. A field whose length does not match the
-  /// voxel grid total is IGNORED (the cheap, explicit guard against a geometry mismatch); convergence
-  /// tests are untouched either way, so the warm start can only change how many evaluations the fixed
-  /// point costs — never whether the accepted iterate satisfies the tolerances.
+  /// Consumed by TWO branches of the forward dispatcher — everywhere else it is ignored:
+  ///   * the floodedPool solver (libs/plate/src/flooded.cpp): seeds the first ladder conduction
+  ///     solve and, in place of the uniform-flux bootstrap EVALUATION, bootstraps the Picard wall
+  ///     field by sampling the field at the wetted faces;
+  ///   * the E0 uniform-h branch (simulate.cpp, R2): threads the field into
+  ///     ConductionProblem::initialT so consecutive solve-for probes stop restarting the CG from
+  ///     the constant-field guess.
+  /// A field whose length does not match the voxel grid total is IGNORED (the cheap, explicit
+  /// guard against a geometry mismatch); convergence tests are untouched either way, so the warm
+  /// start can only change how many evaluations the fixed point costs — never whether the
+  /// accepted iterate satisfies the tolerances.
   std::optional<PlateWarmStart> warmStart;
 };
 

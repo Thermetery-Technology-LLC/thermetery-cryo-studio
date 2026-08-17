@@ -874,6 +874,66 @@ from the original scope: `TransientKeyframe`/`TransientResult` ring sharing,
 `ConductionSolution::T` / `VoxelGrid::solid` ownership, `robin` as a shared field,
 `buildTopology`'s dense per-grid-cell `sumHA`, and cp(T) tables.
 
+## Amendment 2026-08-15 — perf: component flood fill parallelized on an order-inert fast path
+
+`buildTopology`'s connected-component flood fill was the largest single-threaded host block left
+in a cold solve — measured 64.3 ms (34.9 ns/cell) at 1.84M cells and 1267 ms (44.0 ns/cell) at
+the 28.8M-cell transient grid shape. A previous arc refused to touch it because its running
+`rSum` is one FP sum in DFS pop order. That refusal was right for the general input and
+over-broad: `rSum` never leaves the fill, and the only thing assembly reads out of it is one bit
+per cell (`keep`). When every Robin addend `f.h · area` is a non-NaN value ≥ 0, a sum of such
+addends is > 0 iff SOME addend is > 0, so the verdict collapses to a boolean OR over each
+component — order-, partition- and thread-count-free, over a component partition that is a
+mathematical invariant. Inputs failing that gate (any negative h, any NaN product) still take the
+VERBATIM serial fill. `native/libs/conduction/src/floodfill.hpp` carries the full argument;
+`parallel.hpp` gained a THIRD sanctioned body form for it (partition-dependent intermediates
+projected through a partition-invariant function), since the two existing forms both require
+every intermediate to be width-identical and this one does not.
+
+Measured: fill 10.7× at 1.84M and 13.7× at 28.8M; full `assemble()` 3.39× / 4.45×; ~1.17 s off
+each cold topology build at transient scale. Byte evidence: the a14a232 28-leg dump-SHA matrix
+identical vs a pre-change binary; a ref-vs-new harness over 12 rigs (negative-h, NaN, subnormal,
+−0.0, degenerate masks, order-sensitive pairs, a 1M multi-component rig) collapsing to one
+SHA-256 across CRYO_HOST_THREADS {1,3,20,unset}; and `assemble()` over the real 1.84M mask
+hashing identically for the reference build, this build, and this build at widths 1/3/20.
+
+**Post-review remediation** (5-lens adversarial review; the algorithm survived every attack,
+including an independent exhaustive differential harness — 2^12-mask sweeps on seven shapes
+across widths, ~200k randomized rigs, 0 mismatches. The defects were in the GATE, not the code):
+
+- **The gate admitted a class it documented as excluded.** Keying only on the product let a
+  STRICTLY NEGATIVE h whose product underflows to −0.0 (h = −1e-320 at dx = 1e-3) onto the fast
+  path, and on that class soundness silently depended on `-ffp-contract=off` — under FMA the
+  serial fill could sum an exact negative product the gate only ever saw rounded. The gate now
+  screens `f.h >= 0.0` AND `f.h * area >= 0.0`, which makes the invariant literally true and
+  contraction irrelevant to it.
+- **The test gate ran the merge zero times.** Every rig is a few thousand cells against
+  `kParallelGrain` = 1 Mi, so every fill was single-block, `hostParallelWidth()` was never
+  called, and the CRYO_HOST_THREADS {1,3,20} re-exec legs compared three identical
+  single-threaded runs. The suite now forces multi-block partitions through
+  `componentKeepParallel`'s `grain` seam, PINS its own width, ASSERTS the block count it got
+  (parent 4; children 1/3/20, the width-20 child at chunk 384 < nx·ny 768 — the multi-cut-
+  spanning shape), and digests the grain-1 fills so a child's partition tracks its width.
+- **Untested arms, now pinned by rigs that fail without them**: the gate's NaN arm (serial
+  excludes on NaN, the fast path would keep — asserted as an actual divergence), PRODUCT-not-h
+  keying in both directions, and the non-0/1-mask decline at a multi-block partition. Added an
+  exhaustive 12-cell sweep (65,536 shape × mask × robin cases) and a randomized multi-block
+  sweep at grain 1 as permanent property gates.
+- **MUTATION-VERIFIED**, which is the evidence that the gate now bites: a NaN-blind gate, an
+  h-keyed hot test, reverting the h conjunct, skipping the cross-cut union entirely, and merging
+  only the +z stride are each killed by exactly the assertions written for them; the unmutated
+  suite survives.
+
+**Recorded, found and handed off — NOT accepted:** while gathering the byte evidence above, the
+app proved nondeterministic run-to-run (~1 in 5) at 1.84M cells on BOTH this branch and a binary
+built from `main@62b5391`, at every width INCLUDING `CRYO_HOST_THREADS=1`. `result.residual`
+moves at ~1e-13 relative, `Tmax`/`energyBalance` follow, and occasionally 1–2 of the 1.48M
+float32-quantized `T` entries flip by one ULP. It is DOWNSTREAM of assembly — `assemble()` over
+the identical mask is provably stable — so it lives in `cg_cpu`'s PCG or the plate finalization.
+The whole ctest battery is blind to it because `MAX_SOLID_CELLS` ships at 600'000 and every rig
+sits under that cap; reproducing it needs a design that raises the cap. Handed to the
+`fix/plate-cpu-determinism` lane; this entry is the discovery record, not a dispensation.
+
 ## Amendment 2026-08-16 — web-core OSS mechanics: Apache-2.0, the exporter, web-classic deprecated (user decision; counsel review pending)
 
 Executes the 2026-08-04 open-core decision. The **"Licensing & IP posture (added 2026-07-04)"**
