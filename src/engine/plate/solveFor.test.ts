@@ -21,7 +21,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { HeatSourceRect, PlateSimInput, PlateSimResult, SatTable } from '../types';
-import { generateSamplePlate, runPlateSim } from './index';
+import {
+  SOLVEFOR_CHF_RESOLUTION_REL,
+  generateSamplePlate,
+  runPlateSim,
+  runPlateSimForward,
+  type ForwardPlateDiagnostics,
+} from './index';
 import { makeBoxMesh } from './sample';
 import { findLoadedCells } from './voxelize';
 import { canonicalStringify } from '../validation/goldens';
@@ -602,6 +608,20 @@ describe('E5γ solveFor — mode spot checks', () => {
     // crossing, so no critical FLOODED_CHF_MARGIN fires at the returned solve (its ratio sits in
     // (1 − band, 1) — the warning-band 0.7 threshold makes it a plain warning).
     expect(r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN')?.severity).toBe('warning');
+    // F8 landing-band pin (the native solvefor_test twin): the landing's OWN stashed chfRatio —
+    // read through the same forward + diagnostics seam the controller's verdicts used — sits
+    // strictly inside (1 − band, 1). over(hi) ⇒ ratio(hi) ≥ 1 and the exit ⇒ span < band, so
+    // this is the "same operating point within the closure's margin resolution" invariant.
+    {
+      const atLanding = structuredClone(base);
+      atLanding.load.sources[0].power = sfr.allowablePower!;
+      const diagnostics: ForwardPlateDiagnostics = {};
+      runPlateSimForward(atLanding, undefined, syntheticTable(), null, null, diagnostics);
+      const ratio = diagnostics.floodedChf?.ratio;
+      expect(ratio).toBeDefined();
+      expect(ratio!).toBeLessThan(1);
+      expect(ratio!).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+    }
     // "allowable < Tj-only allowable": a higher power the junction alone would permit BURNS OUT
     // (chfRatio ≥ 1 ⇒ FLOODED_CHF_MARGIN critical) while its junction is still under the limit.
     const hotter = structuredClone(base);

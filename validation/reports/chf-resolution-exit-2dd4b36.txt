@@ -27,12 +27,14 @@
 #                             pr .1035, K=7.9742,
 #                             qCHF=468983 W/m2
 #
-#   RECORDED READING (deviation-with-rationale from the prerequisite's "≥ the analytic floor"
-#   wording): this quantity is an upper PERMISSION, not a realized floor — the accepted Picard
-#   iterate converges well past its acceptance threshold, so the realized displacement is 7-13x
-#   smaller (below). Freezing at the permission (≥ 9.1e-3) would fail the prerequisite's own
-#   ~2-3e-3 comfort check by 3-6x and quantize landings at ~1-1.4 % for no measured benefit.
-#   The constant is frozen BELOW the permission and ABOVE every measurement.
+#   RECORDED READING (upheld by the 2-lens review on first principles): this Cooper-slope
+#   quantity — the derivation the committed prerequisite prescribed (b780640: "the wall
+#   tolerance implies a q'' resolution via the Cooper closure's h(q'') slope") — is an upper
+#   PERMISSION under a full acceptance-window perturbation, not a realized floor: the accepted
+#   Picard iterate converges well past its acceptance threshold (contraction surplus), so the
+#   realized displacement is 7-13x smaller (below). Freezing at the permission (≥ 9.1e-3) would
+#   quantize landings at ~1-1.4 % for no measured benefit. The constant is frozen BELOW the
+#   permission and ABOVE every measurement.
 #
 # EMPIRICAL (the quantity the exit absorbs — the warm-start crossing displacement): chfRatio at
 # fixed P* under a warm start sampled from a cold solve at seed*P*, minus cold (ratio units ==
@@ -53,14 +55,18 @@
 #   Worst single-hop |dRatio|: 4.20e-3 (r1150), 3.54e-3 (synthetic).
 #
 # FROZEN: 5e-3 = measured-envelope worst (4.20e-3) + 19 % headroom, 0.55x the tightest analytic
-# permission (9.12e-3). FLAG RAISED per the prerequisite's sizing rule (> ~2-3e-3): the landing
-# quantum is ~c/slope ≈ 4.4e-3 relative power, far coarser than the r1150 5e-4 cross-engine
-# gate — the gate holds because both engines run the IDENTICAL midpoint sequence and exit at the
-# IDENTICAL probe (M2 re-measure below: native lands bit-equal on the regenerated oracle), not
-# because the band is small. Knife-edge note (recorded, accepted): an ulp-level cross-engine
-# disagreement at the exit threshold or the pre-existing ratio >= 1 over-verdict now displaces
-# a landing by the exit quantum instead of the 6.7e-5 terminal-grid quantum — the same
-# determinism class as every existing verdict boundary, empirically bit-exact.
+# permission (9.12e-3). This satisfies the SIZING NOTE OF RECORD (b780640, quoted exactly: "the
+# derived resolution constant must come out at or above that displacement" — the ~1.2e-3
+# crossing displacement) with the whole measured envelope absorbed, not just the one
+# realization. FLAG (this arc's own recorded consequence of the band's size): the landing
+# quantum is ~c/slope ≈ 4.4e-3 relative power, far coarser than the r1150 5e-4 power-equality
+# criterion — the gate holds because both engines run the IDENTICAL midpoint sequence and exit
+# at the IDENTICAL probe (M2 re-measure below: native lands bit-equal on the regenerated
+# oracle), not because the band is small; the remediation addendum below records the metric
+# CORRECTION this forced on the gate. Knife-edge note (recorded, accepted): an ulp-level
+# cross-engine disagreement at the exit threshold or the pre-existing ratio >= 1 over-verdict
+# now displaces a landing by the exit quantum instead of the 6.7e-5 terminal-grid quantum — the
+# same determinism class as every existing verdict boundary, empirically bit-exact.
 #
 # ---------------------------------------------------------------------------------------------
 # M2 — IMPLEMENTATION, BOTH ENGINES (the 0.7.x/coupled-0.8.x output-moving precedent):
@@ -84,7 +90,10 @@
 #   plate-flooded-solvefor-chf-r1150 (the ONLY numeric mover, web-regenerated, native bit-equal):
 #     allowablePower  367.041015625 -> 365.625 W   (-3.86e-3 rel; landing chfRatio 99.56 %,
 #                                                    inside (1-band, 1))
-#     solves          17 -> 11                      (t0 + th + 8 tail + verification)
+#     solves          17 -> 11                      (t0 + probe(200 W, feasible) + doubling
+#                                                    probe(400 W, over) + 7 tail + verification;
+#                                                    the synthetic rig's 11 decomposes t0 +
+#                                                    th(100 W, over) + 8 tail + verification)
 #     achievedJunctionTemp 275.06682 -> 274.81073 K; Tmax 256.71477 -> 256.52948 K;
 #     FLOODED_CHF_MARGIN message "100.00 %" -> "99.56 %" (severity warning, unchanged kind)
 #   five coupled fixtures: PROVENANCE-STRINGS-ONLY (engineVersion + coupledEngineVersion
@@ -103,8 +112,12 @@
 #   coupled_test geometric-tightening rig:  solves 18 -> 13 (exact pin)
 #   r1150 golden:                           solves 17 -> 11 (fixture; native within the ±2 gate,
 #                                           realized equal)
-#   FROZEN pins untouched: armed junction rig 7; sigma-unavailable 8; bath 17; e0/e1 17;
-#   coupled loop-limited 1; coupled authored-feasible junction 7; LIMIT_UNREACHABLE floor 3.
+#   FROZEN, untouched — ctest pins: armed junction rig 7; sigma-unavailable 8; coupled
+#   loop-limited 1 (+replay identity); coupled authored-feasible junction 7; coupled
+#   floor-certificate 3. (No bath solve-count pin exists anywhere; the bath legs are covered by
+#   the dump-SHA matrix + the behavioral gates.) FROZEN fixture solves inventory: plate
+#   e0-solvefor-a100 17, e1-solvefor-synthetic 18; the five coupled fixtures 1, 1, 1, 1, 8 —
+#   all unchanged.
 #
 # DUMP-SHA MATRIX (11 legs, CPU, canonicalPlateResultJson, scratch harness; ref = 7ef1e9f):
 #
@@ -182,7 +195,8 @@
 #
 # ---------------------------------------------------------------------------------------------
 # THE COMPOSITION CONSTRAINT OF RECORD (design invariant for the future jet-impingement
-# effective-CHF multiplier — recorded verbatim from the jet-CHF architecture evaluation):
+# effective-CHF multiplier — committed source of record: docs/PLAN-v2.md, Amendment 2026-08-17,
+# which this arc authored as the invariant's origin):
 #
 #   "the exit's resolution constant must be expressed RELATIVE to the CHF denominator (a ratio
 #    band, never an absolute flux), and the exit must consume the same stashed chfRatio that
@@ -193,3 +207,100 @@
 # seam (BurnoutState.chfRatio / measureBurnout().chfRatio), so a multiplier applied at the
 # qCHF denominator rescales the verdict and the exit together, and the band keeps meaning
 # "0.5 % of the (effective) CHF" with no second constant to retune.
+#
+# =============================================================================================
+# REMEDIATION ADDENDUM (2026-08-17, post 2-lens Fable review — implementation upheld intact,
+# incl. the 5e-3 deviation on first principles; the file keeps its original name per the
+# c7c7c83 precedent; this addendum lands with the remediation commit on this branch):
+#
+# (A) GATE METRIC CORRECTION — the r1150 cross-engine criterion for CHF-bound solve-for.
+#   Carried by: native/libs/plate/tests/flooded_coolprop_test.cpp (runFloodedCase — the native
+#   gate of record for plate::flooded_coolprop; the amendment rationale is IN the test at the
+#   check site, not only here). Criterion: for a solve-for fixture whose bindingConstraint is
+#   "chf", the former allowablePower rel-equality (rjcRelTol = 5e-4) is REPLACED by the
+#   ratio-metric landing criterion — the returned solve's own stashed chfRatio must sit inside
+#   (1 - kSolveForChfResolutionRel, 1). Non-CHF solve-for fixtures keep the power gate
+#   verbatim; the Tj/Tmax/TbaseAvg/Rjc and solves(±2) gates are unchanged.
+#   RATIONALE OF RECORD (metric CORRECTION, not a widening — the deliberate-amendment
+#   protocol): under the exit the power-equality criterion is BIMODAL — it observes 0 (both
+#   engines run the identical midpoint sequence and exit at the identical probe; the realized
+#   case, bit-equal) or >= 2.1e-3 rel (one cross-engine verdict flip displaces the landing one
+#   full exit quantum, +1.5625 W on this bracket), never a graded tolerance — so 5e-4 stopped
+#   performing graded duty on this fixture class. Its pass/fail rested on two UNMEASURED
+#   margins, now measured (cold, this box, ratio units):
+#     exit-comparison slack   band - [ratio(367.1875) - ratio(365.625)]
+#                             = 5e-3 - 4.828245e-3             = +1.717554e-4
+#     adjacent over-verdict   ratio(367.1875) - 1              = +4.475474e-4
+#     landing-band margin     ratio(365.625) - (1 - band)      = +6.193029e-4
+#     (ratio(365.625) = 0.995619302852, ratio(367.1875) = 1.000447547422)
+#   — margins comparable to the cross-platform noise the D3 environment-provenance policy
+#   tolerates off-platform (the review's ratio-equivalent estimate ~3.2e-4), i.e. the old
+#   criterion's pass hinged on slack of the same order as tolerated environmental drift. The
+#   ratio criterion is the exit's own "same operating point" invariant, consumes the same
+#   stashed chfRatio the verdicts used, and stays graded.
+#   FLAKE DIAGNOSIS NOTE (standing): any future r1150 parity failure of exactly +1.5625 W
+#   (one terminal bracket span; achieved-Tj co-moving ~+0.28 K, Tmax ~+0.20 K) is this
+#   verdict-flip mechanism at one of the two margins above — NOT a numerics regression.
+#
+# (B) EVIDENCE CORRECTIONS AND COMPLETIONS.
+#   * CITATIONS repointed to committed sources: the sizing rule of record is b780640's actual
+#     wording ("the derived resolution constant must come out at or above that displacement",
+#     ~1.2e-3 — satisfied 4x over); the composition invariant's committed origin is
+#     docs/PLAN-v2.md Amendment 2026-08-17 (authored by this arc). The main body above has been
+#     corrected in place; no committed document titled "jet-CHF architecture evaluation" or
+#     containing a "~2-3e-3 sizing rule" exists.
+#   * PIN TABLE corrected in place: no bath solve-count pin exists; e1-solvefor-synthetic's
+#     fixture count is 18; the r1150 count anatomy is t0 + probe(200, feasible) + doubling
+#     probe(400, over) + 7 tail + verification; the coupled fixture solves inventory is
+#     1, 1, 1, 1, 8.
+#   * NEW WEB PINS closing the review's coverage findings:
+#     - F8: solveFor.test.ts pins the web landing band directly — a forward re-run at the
+#       landing with diagnostics asserts ratio in (1 - band, 1) through the same stash seam.
+#     - DISEASE-CLASS FIX: the web coupled chfResolved previously had ZERO firing coverage (no
+#       committed web rig landed a multi-probe CHF bracket — a web-side guard drift would have
+#       passed every gate). coupled.test.ts now carries the web twin of the native
+#       geometric-tightening rig (R290 chiller + 1 cm^2 box die, authored 20 W): binding "chf",
+#       solves == 13 REALIZED AND PINNED (the native twin's count; 18 under the pure width()
+#       grind — the pin is non-vacuous by that 5-solve gap), landing band pinned through the
+#       FLOODED_CHF_MARGIN stash (severity warning => ratio < 1; message percentage
+#       > (1 - band)*100). Verified green (vitest, 53 s).
+#   * F1 SCOPE CAVEAT added to both constant headers (solve_for.hpp / solveFor.ts): the
+#     measured-headroom sandwich holds per-rig-family (dT_wall 9.3-16.6 K measured); the
+#     analytic permission scales as 1/dT_wall, so the ordering inverts for dT_wall >~ 30 K —
+#     degradation is graceful (earlier, coarser, still feasible-side landings), and the
+#     envelope must be re-measured when a family shifts the operating superheat (jet arc).
+#   * F7: the RELEASE-NOTES power claim now states the band bounds the RATIO and the power
+#     quantum scales as band/slope (slope 1.09-1.13 measured).
+#
+# (C) THE BYTE-FROZEN MATRIX, RE-RUN WITH VALUES (12 legs now — film-boiling-bound solve-for
+#   added; ref = 7ef1e9f sources rebuilt in-tree, which also re-verified the original 11 ref
+#   SHAs byte-for-byte). SHA-256 of the canonical whole-result JSON per leg:
+#
+#   leg      ref(7ef1e9f)                                                      head
+#   e0-sf    9ea0f9e9d4eac2b7a7bf8d91f784d4de36e07000065575e613a6a93e5d6aad57  IDENT
+#   e1-sf    affcd26070cf775409435b7fd87674ed903ff35b8ed4a6965ee457e603e26c1c  IDENT
+#   bath-sf  edad2a206d3f1685b1ec6edd9a7d3e0b79a9bcf52562b437c473807aa5359241  IDENT
+#   bath-fb  ec7456922fcfd303910cd85ca837e12c00a73f8652b0874898dd063ce95f8af5  IDENT
+#   fl-jn    e969d08b16b9d43788e3462f7db657c533bcd68731c7e3f7927079cf007c3122  IDENT
+#   fl-sig   8fa69994b84ab981a177305480ab3082244b00da7609da456ed5c59ffa9ff213  IDENT
+#   fl-fwd   bf4c0b441a37210c6005b77639e7016cb59771999cb7b252c84a1fa00111a547  IDENT
+#   fl-chf   34ba2f954ef6b6ff5bd684c4a2e3275415d68500c3bf9760549047d3e12d9ba4  MOVED ->
+#            6cf7972444b9ec125629a9d9e368c4e4a077bb4b3eccc242a8f062d8822d4beb  (designed, A)
+#   r1150    e331fd0a872489ccfdeda0567c8f723b2f5764e6fc675085ffbd72d9ffe4cb37  MOVED ->
+#            557d1b1fe72292c1dcc35758345fb3480bd4eb4500ebfe4bd063d68011cfb0ab  (designed, A)
+#   cp-loop  0bca0430b628c75c22932defd07851b4463a434d3b7a42355621164760b3617f  IDENT
+#   cp-jn    f94fb8d3d64140c488d08ccfe7acb1ff45fb37b149e9140448dfa91d550355f7  IDENT
+#   cp-chf   ff5130d15f3d06b082bbfb6f696971408e0ce70dc13728424503f4a86acc15f5  MOVED ->
+#            8cc7b1837e14a8db9f6f976c1a71b5cede3981c133ae27e009c48a14fb9bb1f4  (designed, B)
+#
+#   bath-fb (film-boiling-BOUND solve-for, the FilmBoiling burnout population: `over` rides the
+#   superheat ceiling, chfRatio is NaN by construction so the exit structurally cannot engage —
+#   now also byte-proved, solves 17 ref == head, identical SHA). Transient (E9) coverage note:
+#   no transient path touches solve-for; the transient populations are covered by the standing
+#   43-golden web byte gate (goldens:check green at every commit) and the native ctest battery,
+#   not by this matrix.
+#
+# Gates at the remediation tree: native ctest 195/195; web tsc 0 / oxlint 0 / vitest full
+# battery green incl. the two new pins / goldens:check 43/43 (no fixture moves — the gate
+# amendment and pins are test/doc-side only; the 12-leg matrix re-verified IDENT on every
+# frozen leg at the final tree).

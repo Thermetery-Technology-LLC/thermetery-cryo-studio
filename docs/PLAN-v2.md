@@ -983,3 +983,23 @@ effective-CHF multiplier compose with zero interaction." Honored structurally: v
 read ONE stash (`BurnoutState.chfRatio` / web `measureBurnout().chfRatio`); a multiplier at the
 qCHF denominator rescales both together, and the band keeps meaning "0.5 % of the (effective)
 CHF" with no second constant to retune.
+
+### Addendum 2026-08-17 (same date, post-review remediation) — r1150 gate metric correction + coverage closure
+
+The arc's 2-lens adversarial review upheld the implementation (incl. the 5e-3 constant on first
+principles) and forced five evidence/coverage remediations, landed in the remediation commit:
+(1) **gate metric correction** — under the exit the r1150 power-equality criterion (5e-4) became
+BIMODAL (0 on identical sequences, or one full exit quantum +1.5625 W on a knife-edge verdict
+flip; its pass rested on measured margins of +1.72e-4/+4.48e-4 ratio units, comparable to
+D3-tolerated cross-platform noise), so the CHF-bound solve-for fixture class is now gated on the
+RATIO-metric landing criterion — the returned solve's chfRatio ∈ (1−band, 1) — with the
+rationale recorded at the check site (`flooded_coolprop_test.cpp`); Tj/Tmax/Rjc/solves gates
+unchanged; a future r1150 parity failure of exactly +1.5625 W is the flip mechanism, not a
+numerics regression. (2) The web coupled `chfResolved` gained its first FIRING coverage (the
+R290-chiller tightening-rig twin; solves == 13 pinned, landing band pinned) — previously a
+web-side guard drift would have passed every committed gate. (3) The byte-frozen matrix now
+records actual SHA-256 values, 12 legs (film-boiling-bound solve-for added). (4) Citations in
+the evidence artifact repointed to committed sources (b780640's sizing wording; this amendment
+as the invariant's origin). (5) Constant headers carry the per-rig-family headroom caveat
+(ΔT_wall 9.3–16.6 K measured; graceful degradation outside). Full record:
+`validation/reports/chf-resolution-exit-2dd4b36.txt`, Remediation addendum.

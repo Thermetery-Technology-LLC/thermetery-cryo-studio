@@ -16,7 +16,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { getProps } from '../props';
 import type { PropsAPI } from '../props/api';
 import type { PlateSimInput, SystemSpec } from '../types';
-import { parseSTL, scaleMesh } from '../plate';
+import { SOLVEFOR_CHF_RESOLUTION_REL, parseSTL, scaleMesh } from '../plate';
+import { makeBoxMesh } from '../plate/sample';
 import { deriveImportedMesh } from '../../store/plateMeshState';
 import { compileGraph } from '../../domain/graph/compile';
 import type { PartEdge, PartNode } from '../../store/graphTypes';
@@ -230,6 +231,60 @@ describe('coupled solve-for-power (D-V5-6)', () => {
     expect(JSON.stringify(a.solveForResult)).toBe(JSON.stringify(b.solveForResult));
     expect(JSON.stringify(a.warnings)).toBe(JSON.stringify(b.warnings));
     expect(JSON.stringify(a.energyBalance)).toBe(JSON.stringify(b.energyBalance));
+  }, 300_000);
+
+  it('CHF-bound bracket FIRES the CHF-resolution exit: binding "chf", solves == 13, landing inside the band (coupled-0.9.0)', () => {
+    // The web twin of the native geometric-tightening rig (coupled_test (n)): a generous R290
+    // chiller whose FLOODED box plate (1 cm² die, submerged to 80 %) hits the pool CHF bound far
+    // below the loop's multi-kW ceiling, so the stage-2 ceiling probe is CHF-OVER, the C3
+    // tightening doubles up from the feasible authored 20 W, and the midpoint tail terminates on
+    // the CHF-MARGIN RESOLUTION EXIT (chfResolved). Before this rig existed the web chfResolved
+    // had ZERO firing coverage — no committed web rig landed a multi-probe CHF bracket, so a
+    // web-side guard drift would have passed every gate (the disease-class this rig closes).
+    // solves == 13 is the native twin's realized count (18 under the pure width() grind) — the
+    // two engines run the identical doubling + midpoint sequence and exit at the identical probe.
+    const r290Spec: SystemSpec = {
+      kind: 'single',
+      loops: [
+        {
+          id: 'loop-r290',
+          refrigerant: 'R290',
+          compressor: { displacement: 1.6e-5, speed: 48.33, etaVolumetric: 0.85, etaVolSlope: 0.02, etaIsentropic: 0.65, heatLossFraction: 0.1 },
+          condenser: { UA: 250, mediumInletT: 298.15, mediumFlowCapacity: 800, subcooling: 3 },
+          evaporator: { mode: 'imposedLoad', Q: 300 }, // overridden per candidate
+          expansion: { kind: 'txv', superheat: 6 },
+        },
+      ],
+    };
+    const input: PlateSimInput = {
+      mesh: makeBoxMesh([0, 0, 0], [0.02, 0.02, 0.01]),
+      voxelSize: 1e-3,
+      material: { name: 'copper', k: 390 },
+      hCoolant: 0,
+      Tcoolant: NaN,
+      wettedMode: 'floodedPool',
+      floodLevel: 0.8,
+      floodVaporH: 40,
+      flooded: { refrigerant: 'R290', pressure: 100000 }, // seed — overridden per candidate
+      load: { sources: [{ x: 0.005, y: 0.005, w: 0.01, d: 0.01, power: 20, label: 'die', contactResistance: 20 }] },
+      solveFor: { label: 'die', maxJunctionTemp: 358.15 },
+    };
+    const r = runCoupledPlateSim({ input, cycleSpec: r290Spec }, props);
+    const sfr = r.solveForResult;
+    expect(sfr).toBeDefined();
+    expect(sfr!.converged).toBe(true);
+    expect(sfr!.bindingConstraint).toBe('chf');
+    expect(sfr!.allowablePower).toBeGreaterThan(20); // authored power was feasible; tightening doubled up
+    expect(sfr!.solves).toBe(13);
+    // Landing-band pin, read through the same stash the verdicts used: FLOODED_CHF_MARGIN at the
+    // returned solve is generated from the landing's chfRatio — severity 'warning' (not critical)
+    // proves ratio < 1, and the message's own percentage proves ratio > 1 − band.
+    const margin = r.warnings.find((w) => w.code === 'FLOODED_CHF_MARGIN');
+    expect(margin?.severity).toBe('warning');
+    const pct = Number(/peak pool flux is ([\d.]+)% of Zuber CHF/.exec(margin!.message)?.[1]);
+    expect(Number.isFinite(pct)).toBe(true);
+    expect(pct / 100).toBeGreaterThan(1 - SOLVEFOR_CHF_RESOLUTION_REL);
+    expect(pct / 100).toBeLessThanOrEqual(1);
   }, 300_000);
 });
 

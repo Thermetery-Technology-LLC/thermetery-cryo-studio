@@ -46,17 +46,24 @@ export const SOLVEFOR_MAX_BISECTIONS = 40;
  * inside this band, landing `lo` (the feasible side) CONVERGED. The exit consumes the SAME
  * stashed chfRatio that measureBurnout decides `over` from (FloodedChfDiagnostics — burnout.ts),
  * so a future effective-CHF multiplier rescales the verdict and the exit together (the
- * composition invariant recorded for the jet-impingement arc). Derivation (measured on the two
- * committed CHF rigs; the closure's wall tolerance W_TOL_K = 0.05 K):
+ * composition invariant of record — docs/PLAN-v2.md, Amendment 2026-08-17). Derivation
+ * (measured on the two committed CHF rigs; the closure's wall tolerance W_TOL_K = 0.05 K):
  *   - analytic permission via the Cooper slope q″ = (K·ΔT)^(1/0.33): ∂ln q″ =
  *     (1/0.33)·∂ΔT/ΔT ⇒ the Picard acceptance tolerance permits up to 9.1e-3 (synthetic rig,
  *     ΔT_wall 16.62 K) / 1.62e-2 (r1150 rig, ΔT_wall 9.33 K) relative flux uncertainty — an
  *     upper bound the band must stay BELOW;
- *   - measured warm-start displacement (the quantity the exit absorbs): ~1.2e-3 end-to-end,
- *     up to 4.2e-3 over the adversarial single-hop warm-seed envelope;
+ *   - measured warm-start displacement (the quantity the exit absorbs): ~1.2e-3 end-to-end —
+ *     the sizing note of record (the b780640 report: the constant "must come out at or above
+ *     that displacement") — up to 4.2e-3 over the adversarial single-hop warm-seed envelope;
  *   - frozen at 5e-3: above every measurement (19 % headroom), 0.55× the tightest analytic
  *     permission. Native twin: cryo::plate::kSolveForChfResolutionRel (solve_for.hpp carries
- *     the full derivation record).
+ *     the full derivation record, the gate-amendment rationale, and the knife-edge note).
+ * SCOPE OF THE MEASURED HEADROOM (per-rig-family): established at ΔT_wall 9.3–16.6 K. The
+ * analytic permission scales as 1/ΔT_wall, so the "band ≤ permission" ordering inverts for a
+ * family with ΔT_wall ≳ 30 K — degradation is graceful (an earlier, coarser, still
+ * feasible-side landing; the width() rule still bounds every bracket), never an invalid
+ * landing. Re-measure the envelope when a new family shifts the operating superheat (e.g. a
+ * jet-impingement effective-CHF multiplier).
  */
 export const SOLVEFOR_CHF_RESOLUTION_REL = 5e-3;
 

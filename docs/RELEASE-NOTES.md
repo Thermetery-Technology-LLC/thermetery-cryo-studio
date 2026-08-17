@@ -16,8 +16,10 @@ copy has a single place to read from.
   peak-flux-to-CHF ratio is resolved to 0.5 % — the finest distinction the flooded pool closure
   actually resolves — instead of grinding the power bracket to a 1e-4-relative width against the
   closure's own noise. A design saved before this change can report a slightly SMALLER allowable
-  power (up to ~0.5 % — e.g. the r1150 reference case moves 367.04 → 365.63 W, its landing at
-  99.56 % of Zuber CHF) and a smaller `solves` count (17 → 11 on that case). The landing is
+  power — the 0.5 % band bounds the CHF *ratio*; the power movement scales as band divided by the
+  rig's ratio-vs-power slope (measured ≈ 1.09–1.13 on the committed rigs, so ~0.45 % in power
+  there; e.g. the r1150 reference case moves 367.04 → 365.63 W, its landing at 99.56 % of Zuber
+  CHF) — and a smaller `solves` count (17 → 11 on that case). The landing is
   always on the feasible side: the returned solve's CHF ratio sits strictly below 100 %.
   Junction-bound, loop-bound, film-boiling, non-pool solve-for, and every forward run are
   byte-unchanged. Wall clock on the committed CHF rigs: −35 % (plate synthetic), −38 %

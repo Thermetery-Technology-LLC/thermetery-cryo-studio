@@ -74,7 +74,8 @@ inline constexpr int kSolveForMaxBisectionsValueInformed = 79;
 /// pool-warmstart-negative-b780640.txt). The exit consumes the SAME stashed chfRatio that
 /// measureBurnout consumes (PlateSimResult::solveForFloodedChf / the web FloodedChfDiagnostics),
 /// so a future effective-CHF multiplier (jet-impingement arc) rescales the verdict and the exit
-/// TOGETHER — composition with zero interaction, the design invariant of record.
+/// TOGETHER — composition with zero interaction, the design invariant of record (its committed
+/// source: docs/PLAN-v2.md, Amendment 2026-08-17).
 ///
 /// DERIVATION (measured 2026-08-17 on the two committed CHF rigs; W_TOL_K = 0.05 K,
 /// plate/src/flooded.cpp):
@@ -93,14 +94,27 @@ inline constexpr int kSolveForMaxBisectionsValueInformed = 79;
 ///     late-search seed distances (≤ ±5 % of P*) and up to 4.20e-3 over the full adversarial
 ///     single-hop envelope (seeds 0.5×–2× of P*, r1150; 3.54e-3 synthetic).
 ///   * FROZEN: 5e-3 — ≥ the worst measured displacement (4.20e-3, 19 % headroom) and ≤ 0.55× the
-///     tightest analytic permission (9.1e-3). FLAGGED per the sizing rule (> the ~2–3e-3 comfort
-///     band): the landing quantum at the exit is ~c/slope ≈ 4.4e-3 relative power (slope
-///     dln ratio/dln P ≈ 1.09–1.13 measured), far coarser than the r1150 5e-4 cross-engine gate —
-///     that gate holds because both engines run the IDENTICAL midpoint sequence and exit at the
-///     identical probe (re-measured bit-exact at the regeneration), not because the band is
-///     small. An ulp-level cross-engine disagreement at the exit threshold (or the pre-existing
-///     ratio ≥ 1 over-verdict) would displace landings by the exit quantum — the same knife-edge
-///     class as every existing verdict boundary, empirically bit-exact, accepted and recorded.
+///     tightest analytic permission (9.1e-3). This satisfies the sizing note of record (the
+///     b780640 report: "the derived resolution constant must come out at or above that
+///     displacement", the ~1.2e-3 crossing displacement) with the whole measured envelope
+///     absorbed, not just the one realization. FLAGGED (this arc's recorded consequence): the
+///     landing quantum at the exit is ~c/slope ≈ 4.4e-3 relative power (slope dln ratio/dln P ≈
+///     1.09–1.13 measured), far coarser than a 5e-4 power-equality criterion — which is why the
+///     r1150 cross-engine gate was amended to the RATIO-metric landing criterion for CHF-bound
+///     fixtures (flooded_coolprop_test, gate amendment 2026-08-17): under the exit a power
+///     equality is BIMODAL (0 when both engines run the identical sequence — the realized case —
+///     or one full quantum on a knife-edge verdict flip), never graded. An ulp-level
+///     cross-engine disagreement at the exit threshold (or the pre-existing ratio ≥ 1
+///     over-verdict) would displace landings by the exit quantum — the same knife-edge class as
+///     every existing verdict boundary, empirically bit-exact, accepted and recorded.
+///   * SCOPE OF THE MEASURED HEADROOM (per-rig-family): the sandwich above was established on
+///     rigs with ΔT_wall between 9.3 and 16.6 K at the crossing. The analytic permission scales
+///     as 1/ΔT_wall, so the "band ≤ permission" ordering inverts for a rig family with
+///     ΔT_wall ≳ 30 K — DEGRADATION IS GRACEFUL there (the exit lands earlier than the closure
+///     could resolve, i.e. a coarser but still feasible-side, still `over`-certified landing;
+///     the width() rule still bounds every bracket), never an invalid landing. Re-measure the
+///     envelope when a new family shifts the operating superheat materially — e.g. the
+///     jet-impingement effective-CHF multiplier (the PLAN-v2 2026-08-17 invariant).
 inline constexpr double kSolveForChfResolutionRel = 5e-3;
 
 // D-V4-8: pool-boiling FEASIBILITY for solve-for-power. A candidate power is infeasible when the
