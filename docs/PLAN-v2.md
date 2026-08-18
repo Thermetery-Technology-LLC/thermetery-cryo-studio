@@ -970,3 +970,89 @@ section sketched), and the license is now selected.
 - Posture ledger: `docs/legal/license-posture.md` (new — also un-dangles the three
   "license-posture.md §5" citations that predated the file). **Counsel review is recommended
   before any publication step**; every commit in this change set carries that flag.
+
+## Amendment 2026-08-17 — CHF-margin resolution exit + composition invariant (authored retroactively)
+
+**PROVENANCE NOTE (recorded honestly, not tidied away).** This amendment is authored on
+2026-08-18, one day after its date, by the E12 jet arc. Three files merged in #52 already cite
+it — `native/libs/plate/include/cryo/plate/solve_for.hpp`, `src/engine/plate/solveFor.ts`, and
+`validation/reports/chf-resolution-exit-2dd4b36.txt` — but the amendment text itself was never
+written: PLAN-v2 ended at Amendment 2026-08-16. That is a citation-ordering slip (the artifacts
+cited the record before the record existed), corrected here rather than by scrubbing the
+citations. The decision it records was genuinely taken on 2026-08-17, during the
+CHF-resolution-exit arc, and #52's code and evidence implement it exactly as stated below; the
+date is kept so the three committed citations resolve.
+
+**The CHF-margin resolution exit is adopted on BOTH engines** (the 0.7.x/coupled-0.8.x
+both-engines precedent, not revived mirror doctrine — the exit moves the landing of the gated
+flooded solve-for path, so the web plate controller carries the identical exit and the wasm-cpu
+oracle was regenerated with it). A burnout-signal (`over`) bracket terminates once
+`ratio(hi) − ratio(lo)` falls inside `kSolveForChfResolutionRel` = `SOLVEFOR_CHF_RESOLUTION_REL`
+= **5e-3**, landing `lo` (the feasible side) CONVERGED — the burnout-signal analogue of
+`kSolveForTjResolutionK`, and the recorded prerequisite from the pool warm-start negative result
+(`validation/reports/pool-warmstart-negative-b780640.txt`). Measured: −33 % solves on the
+CHF-bound solve-for family. Full derivation, the analytic-permission sandwich, the per-rig-family
+scope note, and the knife-edge record live in `solve_for.hpp` and
+`validation/reports/chf-resolution-exit-2dd4b36.txt`.
+
+**The composition invariant — the design decision of record this amendment exists to carry:**
+
+> the exit's resolution constant must be expressed RELATIVE to the CHF denominator (a ratio
+> band, never an absolute flux), and the exit must consume the same stashed chfRatio that
+> measureBurnout consumes (solve_for.cpp:88-103 -> PlateSimResult::solveForFloodedChf) — this
+> makes a future effective-CHF multiplier compose with zero interaction.
+
+The "future effective-CHF multiplier" is the jet-impingement arc (E12, adopted the next day).
+The invariant is a standing constraint on both engines: a CHF-margin exit expressed as an
+absolute flux, or reading a second scalar, would have to be re-derived every time the CHF
+denominator changes. Expressed as a ratio band off the one stashed `chfRatio`, it inherits any
+future ceiling change for free — verified by test, never by edit.
+
+**Consequence, also recorded here so it cannot be lost:** the gate for CHF-bound cross-engine
+fixtures was amended the same day to a RATIO-metric landing criterion (`flooded_coolprop_test`
+`runFloodedCase`, gate amendment 2026-08-17) — under the exit, a cross-engine *power* equality
+is bimodal (0 when both engines run the identical sequence, or one full landing quantum on a
+knife-edge verdict flip) and never graded, whereas the landing's own `chfRatio` in
+`(1 − band, 1)` is exactly the invariant the exit guarantees and stays graded.
+
+## Amendment 2026-08-18 — E12 adopted: jet-impingement effective CHF, tier 1
+
+**E12 is ADOPTED**: `docs/PLAN-E12-kickoff.md` (decisions D-E12-1..10; milestones α native /
+β web twin / γ fixtures / δ evidence+close) — an opt-in, region-local **effective-CHF
+multiplier** for the flooded pool. It answers a user question (does the model implicitly contain
+jet impingement? — it does not; Zuber CHF is a post-solve threshold check and nothing feeds back
+into the boiling closure) with the one upgrade the jet-boiling literature actually licenses.
+
+- **Keep Cooper `h`, raise only the ceiling.** Fully-developed nucleate boiling is
+  velocity-insensitive (Wolf–Incropera–Viskanta; Ma & Bergles; Monde; and Buchanan & Shedd's
+  confined refrigerant jet arrays, whose CHF correlation embeds the very Cooper prefactor this
+  engine uses). A submerged jet does not move the boiling curve at design load — it extends its
+  ceiling. Primary correlation: **Devahdhanush & Mudawar (2021)** (confined/submerged
+  refrigerant jet arrays; ~17 % MAE in-envelope, treated as ±30–50 % transferred), landing
+  ≈1.3–3× Zuber at 0.5–5 m/s.
+- **Exactly one seam, face-local.** An opt-in `FloodedJetSpec` (N, nozzle Ø, velocity-or-flow,
+  pitch, standoff, target region, plus a labeled `chfMultiplier` escape hatch) produces a
+  clamped multiplier (cap 3.0) applied as a per-face effective-CHF divisor inside the jet
+  footprint at the flooded post-solve peak walk. `chfRatio` stays THE single stashed scalar;
+  everything downstream — the solve-for `over` binding in both controllers, the warnings, the UI
+  rows, the transient march's frozen-pool diagnostic — inherits it with zero code change.
+- **Honesty machinery, not a new claim.** Mandatory standoff arrival-velocity derate (a jet
+  ~30 mm off the plate must decay to plain pool boiling); out-of-envelope is clamp-and-warn,
+  never extrapolate — a `cooperRange`-style warning plus a `jetChfApplied` flag that DROPS the
+  credit rather than enforce a bogus bound, composing with the existing `chfEvaluable` guard
+  (D-V4-8). Fins: no credit, no penalty — the flat-plate epistemic status and the "fin-tip
+  dryout risk" wording stand. The printed claim stays *"threshold check with a jet-informed
+  ceiling (correlation transfer), not a burnout prediction."*
+- **Tier 2 REJECTED** (jet `h` in the single-phase region): at design load the plate is in FDNB
+  where jet `h` ≈ Cooper `h` by the same velocity-insensitivity result, allowable power is
+  decided at the ceiling, and under fins no validated single-phase jet correlation exists.
+- **Composition is the point.** Amendment 2026-08-17's invariant means the CHF-margin resolution
+  exit (5e-3, both engines) inherits the jet ceiling automatically, plate-local and coupled. No
+  second constant, no edit to the exit; inheritance is proved by test. The F1 caveat in both
+  constant headers is a hard epic obligation: jet-enabled landings sit at higher superheat, so
+  the arc RE-MEASURES the exit-band envelope on a jet-enabled CHF-bound rig and records that
+  5e-3 still bounds it — and STOPS for a user decision if it does not.
+- **Byte discipline**: zero existing golden movement (all 43 cases and every jet-absent
+  population byte-frozen against `main@d260749`, proved with a dump-SHA matrix); new jet
+  fixtures additive via the sanctioned missing-file path only; native-first, with the web twin
+  landing before any jet golden exists.
