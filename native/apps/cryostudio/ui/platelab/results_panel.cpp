@@ -161,6 +161,18 @@ void drawFloodedResults(const PlateResultsReadyView& results) {
   if (results.flooded->hint.has_value()) panel::hintText(*results.flooded->hint);
 }
 
+// E12β jet-impingement CHF readout — the effective ceiling + the applied/dropped/capped/floored
+// state, drawn immediately after the flooded block so it sits with the CHF-margin surface.
+void drawJetChfResults(const PlateResultsReadyView& results) {
+  ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
+  panel::mutedText("Jet CHF");
+  if (ImGui::BeginTable("##res-jetchf", 2, ImGuiTableFlags_SizingStretchProp)) {
+    drawResultRows(results.jetChf->rows);
+    ImGui::EndTable();
+  }
+  if (results.jetChf->hint.has_value()) panel::hintText(*results.jetChf->hint);
+}
+
 void drawBathResults(const PlateResultsReadyView& results) {
   ImGui::Dummy(ImVec2(0.0f, 4.0f * cryostudio::ui::uiScale()));
   panel::mutedText(results.bath->title.c_str());
@@ -284,6 +296,7 @@ void drawPlateResultsPanel(cryo::app::AppState& state, PlateLabUiState& ui) {
 
   if (ready->channels.has_value()) drawChannelsResults(state, ui, *ready->channels);
   if (ready->flooded.has_value()) drawFloodedResults(*ready);
+  if (ready->jetChf.has_value()) drawJetChfResults(*ready);
   if (ready->bath.has_value()) drawBathResults(*ready);
   if (ready->tec.has_value()) drawTecResults(*ready);
   if (!ready->warnings.empty()) warnList(ready->warnings);

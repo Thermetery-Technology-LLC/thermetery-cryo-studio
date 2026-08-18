@@ -33,6 +33,10 @@ using namespace plate_panel_detail;
 
 namespace {
 
+// U+00D7 MULTIPLICATION SIGN, byte-explicit like the results-model literals (independent of the
+// host source encoding). The E12β multiplier-override field's suffix.
+constexpr const char* kMultiplySign = "\xC3\x97";
+
 std::string trimAscii(const std::string& s) {
   std::size_t b = 0;
   std::size_t e = s.size();
@@ -592,6 +596,144 @@ void drawPlateSimPanel(cryo::app::AppState& st, PlateLabUiState& ui,
 
       hintText("Pool refrigerant + pressure come from the Channels source fields (manual or "
                "from cycle).");
+
+      // ---- E12β jet impingement (D-E12-1..6) — the OPT-IN array over the pool ----------------
+      // Absent ⇒ no design key, no runtime spec, the byte-frozen jet-absent solve. Every field
+      // here is authoring only: the engine owns the envelope (transfer bands, hard drops, the cap
+      // and the floor) and states its verdict in the JET_CHF_* warnings + the Jet CHF readout.
+      mutedText("Jet impingement");
+      ImGui::SameLine();
+      bool jetOn = plate.jet.has_value();
+      if (checkboxLine("jet-enable", "enable", jetOn,
+                       "Raise the CHF ceiling inside a target footprint with an impinging jet "
+                       "array (the pool boiling closure itself does not change)")) {
+        if (jetOn) plate.jet = defaultJetUi(plate.meshBounds);
+        else plate.jet.reset();
+        inputChanged = true;
+      }
+      if (plate.jet.has_value()) {
+        cryo::app::PlateJetUI& jet = *plate.jet;
+
+        mutedText("Jets");
+        if (auto v = plateNumberField(ui, "Jet count", static_cast<double>(jet.jets), 0, 1.0,
+                                      std::nullopt, nullptr, false, -1.0f,
+                                      "N nozzles in the array")) {
+          jet.jets = static_cast<int>(*v);
+          inputChanged = true;
+        }
+
+        mutedText("Nozzle diameter");
+        if (auto v = plateNumberField(ui, "Nozzle diameter", cryo::app::toMm(jet.nozzleDiameter), 3,
+                                      0.0, std::nullopt, "mm")) {
+          jet.nozzleDiameter = cryo::app::fromMm(*v);
+          inputChanged = true;
+        }
+
+        // The drive is EXCLUSIVE (D-E12-5): the state keeps both numbers so a toggle loses
+        // nothing, but exactly one is lowered and exactly one is persisted.
+        mutedText("Drive");
+        ImGui::PushID("jet-drive");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        const bool byFlow = jet.drive == cryo::app::JetDrive::VolumetricFlow;
+        if (ImGui::BeginCombo("##c", byFlow ? "Volumetric flow (array total)"
+                                            : "Nozzle-exit velocity")) {
+          if (ImGui::Selectable("Nozzle-exit velocity", !byFlow) && byFlow) {
+            jet.drive = cryo::app::JetDrive::Velocity;
+            inputChanged = true;
+          }
+          if (ImGui::Selectable("Volumetric flow (array total)", byFlow) && !byFlow) {
+            jet.drive = cryo::app::JetDrive::VolumetricFlow;
+            inputChanged = true;
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        if (byFlow) {
+          mutedText("Volumetric flow");
+          if (auto v = plateNumberField(ui, "Jet volumetric flow", cryo::app::toCm3(jet.volumetricFlow),
+                                        2, 0.0, std::nullopt, "cm³/s", false, -1.0f,
+                                        "array TOTAL; per-jet exit velocity is Q/(N·π·d²/4)")) {
+            jet.volumetricFlow = cryo::app::fromCm3(*v);
+            inputChanged = true;
+          }
+        } else {
+          mutedText("Nozzle velocity");
+          if (auto v = plateNumberField(ui, "Jet nozzle velocity", jet.nozzleVelocity, 3, 0.0,
+                                        std::nullopt, "m/s")) {
+            jet.nozzleVelocity = *v;
+            inputChanged = true;
+          }
+        }
+
+        mutedText("Pitch");
+        if (auto v = plateNumberField(ui, "Jet pitch", cryo::app::toMm(jet.pitch), 2, 0.0,
+                                      std::nullopt, "mm", false, -1.0f,
+                                      "centre-to-centre spacing of the square array cell")) {
+          jet.pitch = cryo::app::fromMm(*v);
+          inputChanged = true;
+        }
+
+        mutedText("Standoff");
+        if (auto v = plateNumberField(ui, "Jet standoff", cryo::app::toMm(jet.standoff), 2, 0.0,
+                                      std::nullopt, "mm", false, -1.0f,
+                                      "nozzle exit to plate surface")) {
+          jet.standoff = cryo::app::fromMm(*v);
+          inputChanged = true;
+        }
+
+        // Target footprint (plate-local, the HeatSourceRect convention) — x/y/w/d in mm.
+        mutedText("Target footprint");
+        struct JetTargetField {
+          const char* label;
+          const char* id;
+          double* value;
+        };
+        const JetTargetField targetFields[] = {
+            {"x", "Jet target x", &jet.target.x},
+            {"y", "Jet target y", &jet.target.y},
+            {"w", "Jet target w", &jet.target.w},
+            {"d", "Jet target d", &jet.target.d},
+        };
+        for (const JetTargetField& f : targetFields) {
+          mutedText(f.label);
+          if (auto v = plateNumberField(ui, f.id, cryo::app::toMm(*f.value), 2, std::nullopt,
+                                        std::nullopt, "mm")) {
+            *f.value = cryo::app::fromMm(*v);
+            inputChanged = true;
+          }
+        }
+        if (ImGui::Button("Cover the plate footprint",
+                          ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
+          jet.target = plateFootprintTarget(plate.meshBounds);
+          inputChanged = true;
+        }
+        if (auto note = jetFootprintNote(jet.target, plate.meshBounds)) warnText(*note);
+
+        // D-E12-6 escape hatch — LABELED as what it is. It bypasses the correlation entirely
+        // (and every envelope test on its inputs); the cap and the floor still apply, and the
+        // engine says so in its own JET_CHF_OVERRIDE / _CAPPED / _FLOORED warning.
+        mutedText("Advanced");
+        bool overrideOn = jet.chfMultiplier.has_value();
+        if (checkboxLine("jet-override", "override the multiplier", overrideOn,
+                         "Bypass the correlation and impose a multiplier directly — the "
+                         "correlation is then never evaluated")) {
+          if (overrideOn) jet.chfMultiplier = 1.0;
+          else jet.chfMultiplier.reset();
+          inputChanged = true;
+        }
+        if (jet.chfMultiplier.has_value()) {
+          if (auto v = plateNumberField(ui, "Jet CHF multiplier override", *jet.chfMultiplier, 3,
+                                        0.0, std::nullopt, kMultiplySign, false, -1.0f,
+                                        "an authored ceiling multiplier, not a correlation "
+                                        "result; the cap and the floor still bind")) {
+            jet.chfMultiplier = *v;
+            inputChanged = true;
+          }
+          hintText("Override in force — the jet correlation is not evaluated.");
+        }
+        hintText("Raises the CHF ceiling inside the footprint only; faces outside it keep the "
+                 "plain Zuber ceiling. Threshold check with a jet-informed ceiling.");
+      }
     }
 
     // ---- E7δ bath controls (mirror of ControlsPanel.tsx bath block) ----

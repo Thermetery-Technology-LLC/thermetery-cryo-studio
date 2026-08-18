@@ -9,6 +9,7 @@
 #include "cryo/app/plate_geometry.hpp"
 #include "cryo/app/units.hpp"
 #include "cryo/plate/bath_outputs.hpp"  // BATH_CHF_WARN_RATIO / BATH_CHF_CRIT_RATIO (ui F1)
+#include "cryo/plate/channels/jetChf.hpp"  // E12β: kJetChfMultiplierCap (the cap is NEVER retyped)
 #include "ui/platelab/plate_panel_model.hpp"  // bathSelectionLabel (the ε bath title, single-sourced)
 #include "ui/platelab/plate_warning_codes.hpp"  // warning-code constants (ui NOTE 7)
 
@@ -391,6 +392,63 @@ PlateResultsView presentPlateResults(
         },
         flooded.converged ? std::nullopt
                           : std::optional<std::string>("level did not converge")};
+  }
+
+  // E12β: the jet-impingement CHF readout, beside the flooded CHF-margin surface. Present IFF the
+  // ACCEPTED run asked for a jet (provenance) AND the solve stashed its flooded-CHF diagnostics —
+  // the result alone cannot distinguish "no jet authored" from "jet authored and DROPPED", and a
+  // dropped credit is exactly the case a reader must not miss. Every value comes from existing
+  // fields (jetApplied / jetMultiplier / jetCapped / jetFloored / ratio); the REASONS stay with the
+  // engine's JET_CHF_* warnings, which already flow to the warning list unchanged.
+  if (provenance != nullptr && provenance->jetRequested && result->solveForFloodedChf.has_value()) {
+    const cryo::PlateSimResult::SolveForFloodedChf& chf = *result->solveForFloodedChf;
+    // The ceiling can only be stated RELATIVE to Zuber: no result field publishes the Zuber value,
+    // and recomputing it here would duplicate solver knowledge in the presentation layer.
+    const std::string zuber = kMultiply + " Zuber";
+    const std::string capText = fmt(cryo::plate::kJetChfMultiplierCap, 2);
+    std::string ceiling;
+    std::string state;
+    PlateResultTone stateTone = PlateResultTone::Ok;
+    std::string ceilingTip;
+    if (!chf.jetApplied) {
+      // HARD-DROP class: multiplier is exactly 1.0 and the ceiling is the plain Zuber value on
+      // EVERY face. Never claim a credit that was refused.
+      ceiling = fmt(1.0, 2) + zuber + " (no credit)";
+      state = "not applied";
+      stateTone = PlateResultTone::Warning;
+      ceilingTip = "no jet credit was granted — the effective ceiling is the plain Zuber value "
+                   "everywhere; the JET_CHF_DROPPED warning names the reason";
+    } else if (chf.jetCapped) {
+      // The cap is load-bearing machinery that fires in normal operation: the honest claim is the
+      // CAP, not the correlation value it clamped (the arc's honesty rule, jetChf.hpp).
+      ceiling = "capped at " + capText + zuber;
+      state = "applied, capped";
+      ceilingTip = "the correlation asked for more and was clamped to the " + capText +
+                   kMultiply + " cap — the ceiling claim is the cap, not the correlation value";
+    } else if (chf.jetFloored) {
+      // applied == true with multiplier == 1.0 is a REAL third state: the credit was granted and
+      // evaluated, it simply bought nothing.
+      ceiling = "floored at " + fmt(1.0, 2) + zuber;
+      state = "applied, floored";
+      ceilingTip = "the correlation came out below 1 and was floored — a jet never lowers the "
+                   "ceiling, so the claim is the plain Zuber value";
+    } else {
+      ceiling = fmt(chf.jetMultiplier, 2) + zuber;
+      state = "applied";
+      ceilingTip = "inside the jet footprint only — faces outside it keep the plain Zuber ceiling";
+    }
+    PlateJetChfView jv;
+    jv.rows.push_back(row("CHF ceiling", ceiling, PlateResultTone::Default, ceilingTip));
+    jv.rows.push_back(row("Jet credit", state, stateTone));
+    // The margin against that ceiling, untoned: the WARNING thresholds are the engine's and are
+    // already carried by FLOODED_CHF_MARGIN (whose jet arm names the ceiling and the multiplier).
+    if (chf.evaluable) {
+      jv.rows.push_back(row("Peak flux / ceiling", fmtChfRatio(chf.ratio), PlateResultTone::Default,
+                            "peak submerged-face flux over the effective ceiling (jet-multiplied "
+                            "inside the footprint, plain Zuber outside)"));
+    }
+    jv.hint = "Threshold check with a jet-informed ceiling.";
+    view.jetChf = std::move(jv);
   }
 
   // E7δ bath readouts (BathResult). Level/area/duty always; the LN2-only boil-off / time-to-dry /

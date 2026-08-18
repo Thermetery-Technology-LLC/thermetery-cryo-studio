@@ -548,6 +548,43 @@ int main() {
           "reachability: both solve-for row cells are narrower than the 340us minimum column");
   }
 
+  // E12β jet footprint policy. The target rect is PLATE-LOCAL (mesh-bbox-min origin), so a full
+  // cover is {0,0,W,D}; the enable toggle seeds exactly that (E3's F-1 finding: on a symmetric rig
+  // a proper sub-rect can leave the peak-flux face family untouched and the credit then moves
+  // nothing — a full cover is the demo-safe seed). Without bounds nothing is invented.
+  {
+    using cryostudio::ui::defaultJetUi;
+    using cryostudio::ui::jetFootprintNote;
+    using cryostudio::ui::plateFootprintTarget;
+    const std::optional<std::array<std::array<double, 3>, 2>> bounds =
+        std::array<std::array<double, 3>, 2>{std::array<double, 3>{-0.03, -0.03, 0.0},
+                                             std::array<double, 3>{0.03, 0.03, 0.008}};
+    const cryo::FloodedJetTarget full = plateFootprintTarget(bounds);
+    check(full.x == 0.0 && full.y == 0.0 && full.w == 0.06 && full.d == 0.06,
+          "E12beta: the plate-covering target is {0,0,W,D} in plate-local metres");
+    const cryo::FloodedJetTarget none = plateFootprintTarget(std::nullopt);
+    check(none.w == 0.0 && none.d == 0.0,
+          "E12beta: without mesh bounds no footprint is invented");
+
+    const cryo::app::PlateJetUI seeded = defaultJetUi(bounds);
+    // The seed IS the struct's own defaults — E1's reference array (N9 / d 1 mm / pitch 5 mm /
+    // H 4 mm, inside the 6.2*d potential core) at 1 m/s — plus the covering footprint.
+    check(seeded.jets == 9 && seeded.nozzleDiameter == 1e-3 && seeded.pitch == 5e-3 &&
+              seeded.standoff == 4e-3 && seeded.drive == cryo::app::JetDrive::Velocity &&
+              seeded.nozzleVelocity == 1.0 && !seeded.chfMultiplier.has_value() &&
+              seeded.target.w == 0.06 && seeded.target.d == 0.06,
+          "E12beta: the enable seed is the reference array over the whole plate footprint");
+
+    check(!jetFootprintNote(full, bounds).has_value(),
+          "E12beta: a covering footprint draws no advisory");
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.0, 0.0, 0.0, 0.06}, bounds).has_value(),
+          "E12beta: a zero-extent footprint is called out (no face inside it)");
+    check(jetFootprintNote(cryo::FloodedJetTarget{0.04, 0.0, 0.04, 0.06}, bounds).has_value(),
+          "E12beta: a footprint reaching past the plate is called out");
+    check(!jetFootprintNote(cryo::FloodedJetTarget{0.01, 0.01, 0.02, 0.02}, bounds).has_value(),
+          "E12beta: an INTERIOR sub-rect is legal here — the envelope is the engine's, not the UI's");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;
